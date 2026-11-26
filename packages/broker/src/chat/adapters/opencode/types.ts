@@ -11,6 +11,8 @@ export const READY_TIMEOUT_MS = 30_000
 export const READY_TIMEOUT_WITH_PLUGINS_MS = 90_000
 export const TERMINATE_GRACE_MS = 3_000
 export const CATALOG_REFRESH_DEBOUNCE_MS = 120
+export const BACKGROUND_CHILD_RECONCILE_MS = 15_000
+export const CHILD_PROGRESS_THROTTLE_MS = 2_500
 export const SHELL_OUTPUT_POLL_MS = 250
 export const SHELL_OUTPUT_FAST_MS = 10
 /** 单次 shell 输出读取上限；远小于 MAX_CHAT_TEXT_CHARS，保证一帧放得下。 */

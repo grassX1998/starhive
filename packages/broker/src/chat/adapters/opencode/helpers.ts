@@ -211,6 +211,29 @@ export function summariseTool(name: string, input: unknown): string {
       MAX_SUMMARY_CHARS,
     )
   }
+  if (lower === 'task_status' || lower === 'taskstatus') {
+    const target = extractSubagentSessionFromInput(record)
+    return target !== undefined ? truncate(`查询子代理状态 ${target}`, MAX_SUMMARY_CHARS) : '查询子代理状态'
+  }
+  if (lower === 'task_cancel' || lower === 'taskcancel' || lower === 'background_cancel') {
+    const target = extractSubagentSessionFromInput(record)
+    return target !== undefined ? truncate(`停止子代理 ${target}`, MAX_SUMMARY_CHARS) : '停止子代理'
+  }
+  if (lower === 'task_revive' || lower === 'taskrevive') {
+    const target = extractSubagentSessionFromInput(record)
+    return target !== undefined ? truncate(`唤醒子代理 ${target}`, MAX_SUMMARY_CHARS) : '唤醒子代理'
+  }
+  if (lower === 'task_reply' || lower === 'taskreply') {
+    return '回复子代理确认请求'
+  }
+  if (lower === 'task_message' || lower === 'taskmessage') {
+    return '向子代理发送消息'
+  }
+  if (lower === 'task_report' || lower === 'taskreport' || lower === 'background_output') {
+    return '获取子代理结果'
+  }
+  if (lower === 'wait_for_background_tasks') return '等待后台子代理完成'
+  if (lower === 'wait_for_user') return '等待用户响应'
   if (lower === 'todowrite') return '更新待办'
   if (lower === 'question') return '向你确认问题'
   const command = stringField(record.command)
@@ -538,11 +561,39 @@ export function isSubagentTool(name: string): boolean {
 }
 
 const BACKGROUND_SUBAGENT_LAUNCH_RE =
-  /^\s*The subagent is working in the background \(sessionID:\s*([^\s)]+)\)/i
+  /The subagent is working in the background \(sessionID:\s*([^\s)]+)\)/i
 const SUBAGENT_TAG_SESSION_RE = /<subagent\b[^>]*\bsessionID=["']([^"']+)["']/i
 const TASK_TAG_ID_RE = /<task\b[^>]*\bid=["']([^"']+)["']/i
-const SUBAGENT_FAILURE_SESSION_RE = /^\s*Subagent (?:failed|cancelled) \(sessionID:\s*([^\s)]+)\)/i
+const SUBAGENT_FAILURE_SESSION_RE = /Subagent (?:failed|cancelled) \(sessionID:\s*([^\s)]+)\)/i
+const SUBAGENT_GENERIC_SESSION_RE = /\b(?:sessionID|sessionId|session_id)\s*[:=]\s*["']?(ses_[A-Za-z0-9_-]+)/i
 const RUNNING_SUBAGENT_TAG_RE = /<(?:subagent|task)\b[^>]*\bstate=["']running["']/i
+
+/** 从工具入参提取目标子会话 ID（兼容 sessionID / sessionId / taskID / taskId / id）。 */
+export function extractSubagentSessionFromInput(input: unknown): string | undefined {
+  if (!isRecord(input)) return undefined
+  return (
+    stringField(input.sessionID) ??
+    stringField(input.sessionId) ??
+    stringField(input.childSessionID) ??
+    stringField(input.childSessionId) ??
+    stringField(input.taskID) ??
+    stringField(input.taskId) ??
+    stringField(input.task_id)
+  )
+}
+
+/** 从工具 metadata 提取子会话 ID（兼容多种命名）。 */
+export function extractSubagentSessionFromMetadata(metadata: unknown): string | undefined {
+  if (!isRecord(metadata)) return undefined
+  return (
+    stringField(metadata.sessionID) ??
+    stringField(metadata.sessionId) ??
+    stringField(metadata.childSessionID) ??
+    stringField(metadata.childSessionId) ??
+    stringField(metadata.taskID) ??
+    stringField(metadata.taskId)
+  )
+}
 
 /** 从 subagent/task 工具输出中兜底提取子会话 ID（metadata 缺失 sessionID 时使用）。 */
 export function extractSubagentSessionFromOutput(output: string | undefined): string | undefined {
@@ -551,7 +602,21 @@ export function extractSubagentSessionFromOutput(output: string | undefined): st
     BACKGROUND_SUBAGENT_LAUNCH_RE.exec(output)?.[1] ??
     SUBAGENT_TAG_SESSION_RE.exec(output)?.[1] ??
     TASK_TAG_ID_RE.exec(output)?.[1] ??
-    SUBAGENT_FAILURE_SESSION_RE.exec(output)?.[1]
+    SUBAGENT_FAILURE_SESSION_RE.exec(output)?.[1] ??
+    SUBAGENT_GENERIC_SESSION_RE.exec(output)?.[1]
+  )
+}
+
+/** 判断 metadata 是否明确声明了终态状态（completed / succeeded / error / failed / cancelled）。 */
+export function hasTerminalSubagentMetadataStatus(metadata: unknown): boolean {
+  if (!isRecord(metadata)) return false
+  const status = stringField(metadata.status)?.toLowerCase()
+  return (
+    status === 'completed' ||
+    status === 'succeeded' ||
+    status === 'error' ||
+    status === 'failed' ||
+    status === 'cancelled'
   )
 }
 
@@ -560,17 +625,15 @@ export function extractSubagentSessionFromOutput(output: string | undefined): st
  * OpenCode 2.4+ 中 subagent 默认后台执行，启动工具会立即返回 `metadata.status === 'running'`
  * 及「The subagent is working in the background (sessionID: ...)」，真正的完成要跟踪子会话生命周期。
  */
-export function isBackgroundSubagentLaunch(metadata: unknown, output: string | undefined): boolean {
+export function isBackgroundSubagentLaunch(
+  metadata: unknown,
+  output: string | undefined,
+  input?: unknown,
+): boolean {
   if (isRecord(metadata)) {
     const status = stringField(metadata.status)?.toLowerCase()
     if (status === 'running') return true
-    if (
-      status === 'completed' ||
-      status === 'succeeded' ||
-      status === 'error' ||
-      status === 'failed' ||
-      status === 'cancelled'
-    ) {
+    if (hasTerminalSubagentMetadataStatus(metadata)) {
       return false
     }
     if (metadata.background === true) return true
@@ -578,6 +641,9 @@ export function isBackgroundSubagentLaunch(metadata: unknown, output: string | u
   if (output !== undefined && output.length > 0) {
     if (BACKGROUND_SUBAGENT_LAUNCH_RE.test(output)) return true
     if (RUNNING_SUBAGENT_TAG_RE.test(output)) return true
+  }
+  if (isRecord(input) && (input.background === true || input.run_in_background === true)) {
+    return true
   }
   return false
 }

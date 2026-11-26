@@ -133,7 +133,33 @@ export function applyChatStateEvent(state: ReconstructedChat, event: ChatStreamE
       break
     case 'tool_call':
       if (event.status === 'started' || event.status === 'running') {
-        state.runningTools.set(event.id, event)
+        const previous = state.runningTools.get(event.id)
+        if (previous !== undefined) {
+          state.runningTools.set(event.id, {
+            ...previous,
+            ...event,
+            ...(event.input === undefined && previous.input !== undefined
+              ? { input: previous.input }
+              : {}),
+            ...(event.inputRef === undefined && previous.inputRef !== undefined
+              ? { inputRef: previous.inputRef }
+              : {}),
+            ...(event.childRef === undefined && previous.childRef !== undefined
+              ? { childRef: previous.childRef }
+              : {}),
+            ...(event.detail === undefined && previous.detail !== undefined
+              ? { detail: previous.detail }
+              : {}),
+            ...(event.parentId === undefined && previous.parentId !== undefined
+              ? { parentId: previous.parentId }
+              : {}),
+            ...(event.kind === undefined && previous.kind !== undefined
+              ? { kind: previous.kind }
+              : {}),
+          })
+        } else {
+          state.runningTools.set(event.id, event)
+        }
       } else {
         state.runningTools.delete(event.id)
       }
@@ -264,6 +290,11 @@ export function reconstructChat(
     if (snapshot.plan !== undefined) {
       const { truncated: _t, ...plan } = snapshot.plan
       state.plan = plan
+    }
+    for (const tool of snapshot.runningTools ?? []) {
+      if (tool.status === 'started' || tool.status === 'running') {
+        state.runningTools.set(tool.id, tool)
+      }
     }
   }
 

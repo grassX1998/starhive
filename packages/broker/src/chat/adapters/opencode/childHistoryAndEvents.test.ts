@@ -391,4 +391,126 @@ describe('OpenCode subagent status, inbox filtering & childHistory', () => {
     expect(subToolEvents.at(-2)?.status).toBe('succeeded')
     expect(subToolEvents.at(-1)?.status).toBe('running')
   })
+
+  it('adopts untracked/resumed background child sessions via session.created or discoverRunningChildren and reconciles completion', () => {
+    const events: AdapterEvent[] = []
+    let bgChangedCount = 0
+    const router = new OpencodeEventRouter({
+      http: {} as unknown as OpencodeHttpClient,
+      shellPoller: {
+        startShellPoll: () => undefined,
+        stopShellPoll: () => undefined,
+        handleExplicitShellStarted: () => undefined,
+        handleShellEnded: () => undefined,
+      } as unknown as OpencodeShellPoller,
+      interactions: {} as unknown as OpencodeInteractionManager,
+      getSessionId: () => 'ses_root',
+      getActiveTurn: () => null,
+      beginTurn: () => ({
+        id: 'turn-1',
+        text: '',
+        partStart: 0,
+        partText: '',
+        rejected: false,
+        errorEmitted: false,
+      }),
+      finishTurn: () => undefined,
+      getCurrentModel: () => null,
+      getCurrentAgent: () => null,
+      getPendingAgent: () => null,
+      setCurrentAgent: () => undefined,
+      noteCurrentModel: () => undefined,
+      noteSessionTitle: () => undefined,
+      modelLimitFor: () => undefined,
+      scheduleCatalogRefresh: () => undefined,
+      loadModelLimits: async () => undefined,
+      onBackgroundSubagentsChanged: () => {
+        bgChangedCount += 1
+      },
+      emit: event => events.push(event),
+    })
+
+    // 1. 插件或外部唤醒产生未绑定的子会话（session.created + subagent.session.created + session.tool.called）。
+    router.handleEvent({
+      type: 'session.created',
+      data: {
+        info: {
+          id: 'ses_fixer_adopted',
+          parentID: 'ses_root',
+          title: '修复授权来源测试',
+          agent: 'fixer',
+        },
+      },
+    })
+    router.handleEvent({
+      type: 'session.tool.called',
+      data: {
+        sessionID: 'ses_fixer_adopted',
+        id: 'child_edit_1',
+        input: { path: '/repo/auth.test.ts' },
+      },
+    })
+    expect(router.activeBackgroundSubagentChildIds()).toEqual(['ses_fixer_adopted'])
+    expect(bgChangedCount).toBeGreaterThanOrEqual(1)
+    const adoptedCard = events.find(
+      (e): e is Extract<AdapterEvent, { type: 'tool_call' }> =>
+        e.type === 'tool_call' && e.childRef === 'ses_fixer_adopted' && e.status === 'running',
+    )
+    expect(adoptedCard).toMatchObject({
+      kind: 'task',
+      childRef: 'ses_fixer_adopted',
+      detail: { description: '修复授权来源测试', subagentType: 'fixer' },
+    })
+    const nestedChildTool = events.find(
+      (e): e is Extract<AdapterEvent, { type: 'tool_call' }> =>
+        e.type === 'tool_call' && e.id === 'child_edit_1',
+    )
+    expect(nestedChildTool?.parentId).toBe(adoptedCard?.id)
+
+    // 2. 启动/恢复时通过 discoverRunningChildren 收养仍在运行的子会话，并收尾已 idle 的子会话。
+    router.discoverRunningChildren({
+      data: [
+        {
+          id: 'ses_fixer_adopted',
+          parentID: 'ses_root',
+          agent: 'fixer',
+          title: '修复授权来源测试',
+          status: { type: 'idle' },
+        },
+        {
+          id: 'ses_explorer_resumed',
+          parentID: 'ses_root',
+          agent: 'explorer',
+          title: '扫描 Mars 仓库改动',
+          status: { type: 'busy' },
+        },
+        {
+          id: 'ses_other_unrelated',
+          parentID: 'ses_someone_else',
+          agent: 'fixer',
+          status: { type: 'busy' },
+        },
+      ],
+    })
+
+    expect(router.activeBackgroundSubagentChildIds()).toEqual(['ses_explorer_resumed'])
+    const fixerFinished = events.find(
+      (e): e is Extract<AdapterEvent, { type: 'tool_call' }> =>
+        e.type === 'tool_call' && e.childRef === 'ses_fixer_adopted' && e.status === 'succeeded',
+    )
+    expect(fixerFinished).toBeDefined()
+    const explorerAdopted = events.find(
+      (e): e is Extract<AdapterEvent, { type: 'tool_call' }> =>
+        e.type === 'tool_call' && e.childRef === 'ses_explorer_resumed' && e.status === 'running',
+    )
+    expect(explorerAdopted).toMatchObject({
+      kind: 'task',
+      detail: { description: '扫描 Mars 仓库改动', subagentType: 'explorer' },
+    })
+    expect(
+      events.some(
+        e => e.type === 'tool_call' && 'childRef' in e && e.childRef === 'ses_other_unrelated',
+      ),
+    ).toBe(false)
+  })
 })

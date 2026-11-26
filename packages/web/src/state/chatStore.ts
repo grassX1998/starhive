@@ -229,13 +229,28 @@ function finalizeReasoning(
   )
 }
 
-function upsertTool(state: ChatState, event: Extract<ChatStreamEvent, { type: 'tool_call' }>): ChatState {
+function upsertTool(
+  state: ChatState,
+  event: Extract<ChatStreamEvent, { type: 'tool_call' }>,
+  receivedAt?: string,
+): ChatState {
+  const isActive = event.status === 'started' || event.status === 'running'
+  const parsedReceived = receivedAt !== undefined ? Date.parse(receivedAt) : Number.NaN
+  const nowMs = Number.isNaN(parsedReceived) ? Date.now() : parsedReceived
   const index = state.items.findIndex(item => item.kind === 'tool' && item.toolId === event.id)
   if (index >= 0) {
     const items = [...state.items]
     const previous = items[index]
     if (previous !== undefined && previous.kind === 'tool') {
-      items[index] = {
+      const wasActive = previous.status === 'started' || previous.status === 'running'
+      const nextStartedAt = isActive
+        ? event.durationMs !== undefined
+          ? Math.max(0, nowMs - event.durationMs)
+          : wasActive
+            ? (previous.startedAt ?? nowMs)
+            : nowMs
+        : previous.startedAt
+      const updated: ChatToolItem = {
         ...previous,
         name: event.name,
         status: event.status,
@@ -249,13 +264,25 @@ function upsertTool(state: ChatState, event: Extract<ChatStreamEvent, { type: 't
         ...(event.detail === undefined ? {} : { detail: event.detail }),
         ...(event.durationMs === undefined ? {} : { durationMs: event.durationMs }),
         ...(event.outputRef === undefined ? {} : { outputRef: event.outputRef }),
+        ...(nextStartedAt === undefined ? {} : { startedAt: nextStartedAt }),
       }
+      // 二次唤醒（如 task_revive）从终态回到 running 时清理旧轮输出，避免误显示上轮结果。
+      if (isActive && !wasActive && event.output === undefined) {
+        delete updated.output
+        delete updated.outputRef
+      }
+      items[index] = updated
     }
     return { ...state, items }
   }
   // 新工具开始调用说明此前的思考阶段已结束，先收尾思考草稿，避免旧「正在思考…」一直转圈。
   const base = finalizeReasoningDrafts(state)
   const { id, next } = itemId(base, 'tool')
+  const startedAt = isActive
+    ? event.durationMs !== undefined
+      ? Math.max(0, nowMs - event.durationMs)
+      : nowMs
+    : undefined
   const item: ChatToolItem = {
     kind: 'tool',
     id,
@@ -272,6 +299,7 @@ function upsertTool(state: ChatState, event: Extract<ChatStreamEvent, { type: 't
     ...(event.detail === undefined ? {} : { detail: event.detail }),
     ...(event.durationMs === undefined ? {} : { durationMs: event.durationMs }),
     ...(event.outputRef === undefined ? {} : { outputRef: event.outputRef }),
+    ...(startedAt === undefined ? {} : { startedAt }),
   }
   return pushItem(base, item, next)
 }
@@ -549,7 +577,7 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent, receivedAt?: s
     case 'reasoning_end':
       return finalizeReasoning(state, event)
     case 'tool_call':
-      return upsertTool(state, event)
+      return upsertTool(state, event, receivedAt)
     case 'file_diff':
       return upsertDiff(state, event)
     case 'approval_req':
@@ -749,15 +777,52 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       pageState = finalizeDrafts(pageState)
       const prefix = `hist-${action.events[0]?.seq ?? 0}-`
       const existingIds = new Set(state.items.map(item => item.id))
-      const olderItems = pageState.items.map((item, idx) => {
+      const existingToolIndex = new Map<string, number>()
+      state.items.forEach((item, idx) => {
+        if (item.kind === 'tool') existingToolIndex.set(item.toolId, idx)
+      })
+      let currentItems = state.items
+      const olderItems: ChatItem[] = []
+      pageState.items.forEach((item, idx) => {
+        if (item.kind === 'tool') {
+          const matchIdx = existingToolIndex.get(item.toolId)
+          if (matchIdx !== undefined) {
+            // 同一 toolId 已在较新页中出现（如跨页运行中子代理或已完成工具）：仅补齐缺失静态字段，不前置旧状态副本。
+            const newer = currentItems[matchIdx] as ChatToolItem
+            const merged: ChatToolItem = {
+              ...newer,
+              ...(newer.input === undefined && item.input !== undefined ? { input: item.input } : {}),
+              ...(newer.inputRef === undefined && item.inputRef !== undefined
+                ? { inputRef: item.inputRef }
+                : {}),
+              ...(newer.toolKind === undefined && item.toolKind !== undefined
+                ? { toolKind: item.toolKind }
+                : {}),
+              ...(newer.parentId === undefined && item.parentId !== undefined
+                ? { parentId: item.parentId }
+                : {}),
+              ...(newer.childRef === undefined && item.childRef !== undefined
+                ? { childRef: item.childRef }
+                : {}),
+              ...(newer.detail === undefined && item.detail !== undefined
+                ? { detail: item.detail }
+                : {}),
+            }
+            if (currentItems === state.items) currentItems = [...state.items]
+            currentItems[matchIdx] = merged
+            return
+          }
+        }
         const candidate = `${prefix}${item.id}`
-        return existingIds.has(candidate)
-          ? { ...item, id: `${prefix}${idx}-${item.id}` }
-          : { ...item, id: candidate }
+        olderItems.push(
+          existingIds.has(candidate)
+            ? { ...item, id: `${prefix}${idx}-${item.id}` }
+            : { ...item, id: candidate },
+        )
       })
       return {
         ...state,
-        items: [...olderItems, ...state.items],
+        items: [...olderItems, ...currentItems],
         historyBeforeSeq: nextBefore,
       }
     }

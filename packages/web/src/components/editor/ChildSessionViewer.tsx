@@ -124,11 +124,19 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
     }
   }, [chatId, childRef, connection, connectionOpen, deviceId, engine, refreshSeq, sessionKey])
 
+  const hasActiveTail = items.some(
+    item =>
+      (item.kind === 'tool' && (item.status === 'running' || item.status === 'started')) ||
+      ((item.kind === 'assistant' || item.kind === 'reasoning') && item.draft),
+  )
+  /** 支持下钻孙子代理：即便父对话快照未收录其 running 状态，若子会话内仍有活跃工具/草稿也持续轮询。 */
+  const effectiveRunning = running || hasActiveTail
+
   // 子代理运行中每 3 秒增量刷新；刚结束时再补拉一次最终结论。
   useEffect(() => {
     if (connection === null || !connectionOpen) return
     let cancelled = false
-    if (!running) {
+    if (!effectiveRunning) {
       if (wasRunningRef.current) {
         wasRunningRef.current = false
         void fetchHistory(true)
@@ -151,7 +159,7 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
       cancelled = true
       if (timer !== undefined) clearTimeout(timer)
     }
-  }, [connection, connectionOpen, fetchHistory, running])
+  }, [connection, connectionOpen, fetchHistory, effectiveRunning])
 
   const loadBlob = useMemo(
     () => createSessionBlobLoader(connection, deviceId, chatId),
@@ -167,12 +175,7 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
         : 'text' in lastItem
           ? `${lastItem.kind}:${lastItem.text.length}`
           : lastItem.kind
-  const hasActiveTail = items.some(
-    item =>
-      (item.kind === 'tool' && (item.status === 'running' || item.status === 'started')) ||
-      ((item.kind === 'assistant' || item.kind === 'reasoning') && item.draft),
-  )
-  const showLiveFoot = running && items.length > 0 && !hasActiveTail
+  const showLiveFoot = effectiveRunning && items.length > 0 && !hasActiveTail
   const signature = `${sessionKey}:${items.length}:${lastDigest}:${showLiveFoot ? 1 : 0}`
 
   return (

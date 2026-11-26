@@ -204,4 +204,70 @@ describe('AgentInspectorPanel', () => {
     expect(hasExplicitStepNumber('Stage a rollout')).toBe(false)
     expect(hasExplicitStepNumber('i.e. 说明')).toBe(false)
   })
+
+  it('子 AGENT 卡片支持按 childRef 合并轮次、展示实时步数/当前动作、失败原因并展开超过 6 条的历史记录', () => {
+    const finished = Array.from({ length: 7 }, (_, i) => ({
+      kind: 'tool' as const,
+      id: `done-${i}`,
+      toolId: `tool-done-${i}`,
+      name: 'subagent',
+      toolKind: 'task',
+      status: (i === 6 ? 'failed' : 'succeeded') as 'failed' | 'succeeded',
+      summary: `explorer：历史任务 ${i + 1}`,
+      detail: { description: `历史任务 ${i + 1}`, subagentType: 'explorer' },
+      childRef: `ses_done_${i}`,
+      durationMs: 10_000,
+      ...(i === 6 ? { output: '权限被拒绝：目录只读' } : {}),
+    }))
+
+    render(
+      <AgentInspectorPanel
+        snapshot={makeSnapshot({
+          subagents: [
+            {
+              kind: 'tool',
+              id: 'fixer-r1',
+              toolId: 'tool-fixer-1',
+              name: 'subagent',
+              toolKind: 'task',
+              status: 'succeeded',
+              summary: 'fixer：修复授权来源测试',
+              detail: { description: '修复授权来源测试', subagentType: 'fixer' },
+              childRef: 'ses_fixer',
+              durationMs: 30_000,
+            },
+            {
+              kind: 'tool',
+              id: 'fixer-r2',
+              toolId: 'tool-fixer-2',
+              name: 'subagent',
+              toolKind: 'task',
+              status: 'running',
+              summary: 'fixer：修复授权来源测试',
+              detail: { description: '修复授权来源测试', subagentType: 'fixer' },
+              childRef: 'ses_fixer',
+              durationMs: 45_000,
+            },
+            ...finished,
+          ],
+          subagentStats: {
+            'tool-fixer-1': { stepCount: 3, lastToolSummary: '读取 auth.ts' },
+            'tool-fixer-2': { stepCount: 5, activeToolSummary: '修改 auth.test.ts' },
+          },
+          runningSubagents: 1,
+        })}
+      />,
+    )
+
+    // 同一 childRef 合并为 1 项并标注总步数与 2 轮，展示当前活动。
+    expect(screen.getAllByText('fixer：修复授权来源测试')).toHaveLength(1)
+    expect(screen.getByText('运行中 · 45s · 8 步 · 2 轮')).toBeInTheDocument()
+    expect(screen.getByText('修改 auth.test.ts')).toBeInTheDocument()
+    // 失败子代理展示错误摘要。
+    expect(screen.getByText('权限被拒绝：目录只读')).toBeInTheDocument()
+    // 超过 6 条的历史记录可点击展开。
+    expect(screen.queryByText('explorer：历史任务 1')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 1 条' }))
+    expect(screen.getByText('explorer：历史任务 1')).toBeInTheDocument()
+  })
 })

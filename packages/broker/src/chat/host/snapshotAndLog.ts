@@ -100,7 +100,7 @@ export async function maybeCompactChatLog(options: {
   if (meta === null || state === null) return null
   // 读到未来格式时不压缩：旧形状快照会覆盖新版本写下的状态。
   if (state.unknownFormat) return null
-  if (state.turnState !== 'idle') return null
+  if (state.turnState !== 'idle' || state.runningTools.size > 0) return null
   const size = await chatLogSize(root, chatId)
   if (size < (options.compactBytes ?? 32 * 1024 * 1024)) return null
   return compactChatLog(root, meta, state)
@@ -180,12 +180,17 @@ export async function buildOpSnapshot(
       }
       // 只回放最近若干轮完整事件，并在前缘下发不含重复 messages 的状态边界快照；
       // 前端识别 baseSeq > 0 且 messages 为空时，可通过 chat.history 向上按页加载更早历史。
+      const pageToolIds = new Set<string>()
+      for (const entry of events) {
+        if (entry.event.type === 'tool_call') pageToolIds.add(entry.event.id)
+      }
       return {
         summary,
         replayTo,
         snapshot: buildChatSnapshot(meta, state, {
           baseSeq: page.oldestSeq - 1,
           omitMessages: true,
+          excludeToolIds: pageToolIds,
         }),
         events,
       }

@@ -12,7 +12,7 @@ import {
 } from './helpers.js'
 import type { OpencodeHttpClient } from './httpClient.js'
 import type { OpencodeInteractionManager } from './interactions.js'
-import { API_PREFIX, type ActiveTurn } from './types.js'
+import { API_PREFIX, BACKGROUND_CHILD_RECONCILE_MS, type ActiveTurn } from './types.js'
 
 export interface OpencodeSseContext {
   http: OpencodeHttpClient
@@ -26,6 +26,7 @@ export interface OpencodeSseContext {
   onEvent: (raw: unknown) => void
   noteSessionTitle: (title: string) => void
   getActiveBackgroundChildIds: () => string[]
+  discoverRunningChildren?: (raw: unknown) => void
   reconcileBackgroundChild: (
     childSessionId: string,
     state: 'idle' | 'error' | 'missing',
@@ -40,6 +41,8 @@ export class OpencodeSseController {
   private sseRes: IncomingMessage | null = null
   private reconcilingSse = false
   private reconnectingSse = false
+  private reconcilingChildren = false
+  private bgChildReconcileTimer: NodeJS.Timeout | null = null
   private bufferedSseEvents: unknown[] = []
   private readonly anchoredUserMessageIds = new Set<string>()
 
@@ -232,9 +235,27 @@ export class OpencodeSseController {
       }
     }
 
-    // 6. 后台子代理状态对账：若断线期间子会话已结束（idle / 404），按快照收尾。
+    // 6. 发现断线期间新启动的子会话并对账所有活跃后台子代理状态。
+    const sessionsRes = await this.ctx.http.request('GET', '/api/session').catch(() => null)
+    if (
+      !this.ctx.isClosing() &&
+      !this.ctx.isChildExited() &&
+      sessionsRes !== null &&
+      sessionsRes.status >= 200 &&
+      sessionsRes.status < 300
+    ) {
+      this.ctx.discoverRunningChildren?.(this.ctx.http.parseJson(sessionsRes.body))
+    }
+    await this.reconcileBackgroundChildren()
+  }
+
+  /** 对账当前跟踪的全部活跃后台子代理（用于 SSE 重连与定时兜底，防止漏终态导致永久运行中）。 */
+  async reconcileBackgroundChildren(): Promise<void> {
+    if (this.reconcilingChildren || this.ctx.isClosing() || this.ctx.isChildExited()) return
     const childIds = this.ctx.getActiveBackgroundChildIds()
-    if (childIds.length > 0) {
+    if (childIds.length === 0) return
+    this.reconcilingChildren = true
+    try {
       await Promise.all(
         childIds.map(async childId => {
           const encodedChild = encodeURIComponent(childId)
@@ -288,6 +309,8 @@ export class OpencodeSseController {
           }
         }),
       )
+    } finally {
+      this.reconcilingChildren = false
     }
   }
 
@@ -338,7 +361,35 @@ export class OpencodeSseController {
     })
   }
 
+  syncBackgroundChildReconcileTimer(): void {
+    const hasActive =
+      !this.ctx.isClosing() &&
+      !this.ctx.isChildExited() &&
+      this.ctx.getActiveBackgroundChildIds().length > 0
+    if (!hasActive) {
+      this.clearBackgroundChildReconcileTimer()
+      return
+    }
+    if (this.bgChildReconcileTimer !== null) return
+    this.bgChildReconcileTimer = setInterval(() => {
+      if (this.ctx.isClosing() || this.ctx.isChildExited()) {
+        this.clearBackgroundChildReconcileTimer()
+        return
+      }
+      void this.reconcileBackgroundChildren()
+    }, BACKGROUND_CHILD_RECONCILE_MS)
+    this.bgChildReconcileTimer.unref?.()
+  }
+
+  clearBackgroundChildReconcileTimer(): void {
+    if (this.bgChildReconcileTimer !== null) {
+      clearInterval(this.bgChildReconcileTimer)
+      this.bgChildReconcileTimer = null
+    }
+  }
+
   destroyEventStream(): void {
+    this.clearBackgroundChildReconcileTimer()
     const response = this.sseRes
     this.sseRes = null
     if (response !== null) {

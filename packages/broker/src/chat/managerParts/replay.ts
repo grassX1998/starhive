@@ -182,12 +182,17 @@ export async function collectSnapshot(
       ]
       events.sort((left, right) => left.seq - right.seq)
       if (page.hasMore && page.oldestSeq !== undefined && page.oldestSeq > meta.baseSeq + 1) {
+        const pageToolIds = new Set<string>()
+        for (const entry of events) {
+          if (entry.event.type === 'tool_call') pageToolIds.add(entry.event.id)
+        }
         return {
           summary,
           replayTo,
           snapshot: buildChatSnapshot(meta, state, {
             baseSeq: page.oldestSeq - 1,
             omitMessages: true,
+            excludeToolIds: pageToolIds,
           }),
           events,
         }

@@ -8,7 +8,12 @@ import type { ReactNode } from 'react'
 
 import { CHAT_UI, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
-import type { ChatApprovalState, ChatQuestionState, ChatToolItem } from '../../state/chatStore'
+import type {
+  ChatApprovalState,
+  ChatItem,
+  ChatQuestionState,
+  ChatToolItem,
+} from '../../state/chatStore'
 import { ApprovalBar } from './ApprovalBar'
 import { BackgroundTasksBar } from './BackgroundTasksBar'
 import { PlanCard, type PlanDecision } from './PlanCard'
@@ -26,6 +31,8 @@ export interface ChatInteractionDockProps {
   reconnected: boolean
   features: ReadonlySet<ChatCatalogFeature>
   bgTasks: readonly ChatToolItem[]
+  allItems?: readonly ChatItem[]
+  expectedRunningSubagents?: number
   todo?: ChatTodoState
   question?: ChatQuestionState
   proposal?: ChatApprovalState
@@ -59,6 +66,8 @@ export function ChatInteractionDock({
   reconnected,
   features,
   bgTasks,
+  allItems,
+  expectedRunningSubagents = 0,
   todo,
   question,
   proposal,
@@ -85,9 +94,11 @@ export function ChatInteractionDock({
 
   return (
     <>
-      {bgTasks.length > 0 ? (
+      {bgTasks.length > 0 || expectedRunningSubagents > 0 ? (
         <BackgroundTasksBar
           tasks={bgTasks}
+          {...(allItems === undefined ? {} : { allItems })}
+          expectedRunningSubagents={expectedRunningSubagents}
           v3={v3}
           {...(onOpenChildSession === undefined ? {} : { onOpenChildSession })}
           onFocusTool={onFocusTool}

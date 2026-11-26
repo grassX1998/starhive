@@ -146,11 +146,18 @@ export const CHAT_UI = {
   todoDone: '全部完成',
   /** 运行中后台任务条（子代理 + 后台命令/任务）。 */
   bgTasksTitle: (count: number): string => `后台任务（${count}）`,
+  bgTasksHeader: (subagents: number, bgTasks: number): string => {
+    if (subagents > 0 && bgTasks === 0) return `子 Agent 运行中（${subagents}）`
+    if (subagents > 0 && bgTasks > 0) return `子 Agent（${subagents}）· 后台任务（${bgTasks}）`
+    return `后台任务（${bgTasks}）`
+  },
   bgTaskAgent: '子代理',
   bgTaskShell: '后台命令',
   bgTaskOther: '后台任务',
   bgTaskView: '查看',
   bgTaskLocate: '定位',
+  bgTaskSteps: (count: number): string => `${count} 步`,
+  bgTaskSyncingSubagents: (count: number): string => `${count} 个子 Agent 正在后台运行，等待同步详情…`,
   /** chat.v3：上下文环与详情。 */
   contextTitle: '上下文',
   contextUsage: (percent: number): string => `已用 ${percent}%`,
