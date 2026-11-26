@@ -444,10 +444,11 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     }
     const probe = await system.probe(engine)
     if (probe.status.status !== 'ready' || probe.binPath === undefined) {
+      const binary = getAgentPlugin(engine).lifecycle.binary
       return {
         unavailable: {
           reason: 'not-installed',
-          message: probe.status.error ?? `${label} 未安装：在设备上安装 agy 并登录`,
+          message: probe.status.error ?? `${label} 未安装：在设备上安装 ${binary} 并登录`,
         },
       }
     }

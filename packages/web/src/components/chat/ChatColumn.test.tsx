@@ -476,7 +476,7 @@ describe('ChatColumn：对话列', () => {
 
     const card = await screen.findByRole('button', { name: /Antigravity/ })
     expect(card).toBeDisabled()
-    expect(card).toHaveAttribute('title', CHAT_UI.systemEngineMissing)
+    expect(card).toHaveAttribute('title', CHAT_UI.systemEngineMissing('agy'))
     expect(within(card).getByText('在设备上安装 agy 并登录后可用')).toBeInTheDocument()
     // 托管引擎都就绪：不出现「引擎版本」入口（那里装不了 agy）。
     expect(screen.queryByRole('button', { name: CHAT_UI.openEngineSettings })).toBeNull()
@@ -502,9 +502,72 @@ describe('ChatColumn：对话列', () => {
       activeChatId: mine.chatId,
     })
     render(<ChatColumn {...props} />)
-    const banner = await screen.findByText(CHAT_UI.systemEngineMissing, { selector: '.cbreak span' })
+    const banner = await screen.findByText(CHAT_UI.systemEngineMissing('agy'), { selector: '.cbreak span' })
     expect(banner).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: CHAT_UI.openEngineSettings })).toBeNull()
+  })
+
+  it('opencode 缺失时按对应命令提示，且不会误报 agy', async () => {
+    const mine = makeSummary({ chatId: 'occhat12345', engine: 'opencode', mode: 'default', title: 'oc 对话' })
+    const connection = makeConnection([mine])
+    const device = makeDevice({
+      caps: ['chat'],
+      tools: { claude: true, codex: true, opencode: false, agy: true },
+      engines: {
+        claude: { status: 'ready', activeVersion: '2.1.308' },
+        codex: { status: 'ready', activeVersion: '0.162.1' },
+        opencode: { status: 'missing' },
+        agy: { status: 'ready', activeVersion: '1.5.18' },
+      },
+    })
+    const props = makeProps({
+      device,
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: mine.chatId,
+    })
+    render(<ChatColumn {...props} />)
+    const banner = await screen.findByText('在设备上安装 opencode 并登录后可用', { selector: '.cbreak span' })
+    expect(banner).toBeInTheDocument()
+    expect(screen.queryByText(/安装 agy/)).toBeNull()
+  })
+
+  it('自更新失败但已有可用版本（activeVersion）时不弹警告且可继续对话；无版本失败才提示查看原因', async () => {
+    const claudeChat = makeSummary({ chatId: 'clchat12345', engine: 'claude', mode: 'default', title: 'claude 对话' })
+    const codexChat = makeSummary({ chatId: 'cxchat12345', engine: 'codex', mode: 'default', title: 'codex 对话' })
+    const connection = makeConnection([claudeChat, codexChat])
+    const device = makeDevice({
+      caps: ['chat'],
+      tools: { claude: true, codex: false, opencode: true },
+      engines: {
+        claude: { status: 'failed', activeVersion: '2.1.301', error: 'EACCES' },
+        codex: { status: 'failed', error: '网络不可达' },
+        opencode: { status: 'ready', activeVersion: '2.2.5' },
+      },
+    })
+    const { container, rerender } = render(
+      <ChatColumn
+        {...makeProps({
+          device,
+          connection: connection as unknown as ChatColumnProps['connection'],
+          activeChatId: claudeChat.chatId,
+        })}
+      />,
+    )
+    await waitFor(() => expect(connection.listChats).toHaveBeenCalled())
+    expect(await screen.findByRole('textbox')).toBeInTheDocument()
+    expect(container.querySelector('.cbreak.warn')).toBeNull()
+
+    rerender(
+      <ChatColumn
+        {...makeProps({
+          device,
+          connection: connection as unknown as ChatColumnProps['connection'],
+          activeChatId: codexChat.chatId,
+        })}
+      />,
+    )
+    expect(await screen.findByText(CHAT_UI.engineFailedHint)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: CHAT_UI.openEngineSettings })).toBeInTheDocument()
   })
 
   it('折叠为 36px 轨道后可展开', () => {

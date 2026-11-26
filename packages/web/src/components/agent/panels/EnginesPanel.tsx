@@ -103,19 +103,20 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
 
   const handleUpdateAllSystem = async (engine: EngineName): Promise<void> => {
     if (updatingAll[engine] === true) return
+    const updateCmd = getAgentPlugin(engine).lifecycle.updateCommandDisplay
     setUpdatingAll(prev => ({ ...prev, [engine]: true }))
     try {
       const res = await ctx.api.updateSystemEngineAll({ engine })
       const failed = res.results.filter(item => item.status === 'failed').length
       if (res.dispatched.length === 0 && failed === 0) {
-        ctx.onToast(AGENT_UI.enginesV2.agyNoOnlineInstalled)
+        ctx.onToast(AGENT_UI.enginesV2.agyNoOnlineInstalled(ENGINE_LABEL[engine]))
       } else if (failed > 0) {
         ctx.onToast(AGENT_UI.enginesV2.agyUpdateAllPartial(res.dispatched.length, failed))
       } else {
-        ctx.onToast(AGENT_UI.enginesV2.agyUpdateAllDone(res.dispatched.length))
+        ctx.onToast(AGENT_UI.enginesV2.agyUpdateAllDone(res.dispatched.length, updateCmd))
       }
     } catch {
-      ctx.onToast(AGENT_UI.engines.updateSystemFailed)
+      ctx.onToast(AGENT_UI.engines.updateSystemFailed(updateCmd))
     } finally {
       setUpdatingAll(prev => ({ ...prev, [engine]: false }))
     }
@@ -127,12 +128,13 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
   ): Promise<void> => {
     const key = `${device.deviceId}:${engine}`
     if (pending[key] === true) return
+    const updateCmd = getAgentPlugin(engine).lifecycle.updateCommandDisplay
     setPending(current => ({ ...current, [key]: true }))
     try {
       await ctx.api.updateDeviceSystemEngine(device.deviceId, engine)
-      ctx.onToast(AGENT_UI.engines.updateSystemToast(device.hostname))
+      ctx.onToast(AGENT_UI.engines.updateSystemToast(device.hostname, updateCmd))
     } catch {
-      ctx.onToast(AGENT_UI.engines.updateSystemFailed)
+      ctx.onToast(AGENT_UI.engines.updateSystemFailed(updateCmd))
     } finally {
       setPending(current => ({ ...current, [key]: false }))
     }
@@ -388,7 +390,10 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     return (
       <>
         <span className="pill na">{AGENT_UI.engines.statusSystemMissing}</span>
-        <span className="sub">{AGENT_UI.engines.statusSystemMissingHint}</span>
+        <span className="sub">
+          {AGENT_UI.engines.statusSystemMissingHint(getAgentPlugin(engine).lifecycle.binary)}
+        </span>
+        {status.error !== undefined ? <span className="sub">{status.error}</span> : null}
         {renderAuthStatus(device, engine, status)}
         {disabledNote}
       </>

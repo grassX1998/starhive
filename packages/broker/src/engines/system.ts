@@ -100,7 +100,7 @@ function binaryNameFor(engine: EngineName): string {
 function updateArgsFor(engine: EngineName): readonly string[] {
   return getAgentPlugin(engine).lifecycle.updateArgs
 }
-const VERSION_PATTERN = /\b(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/
+const VERSION_PATTERN = /\bv?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/i
 
 /** 默认执行：独立进程组，stdin /dev/null，超时 SIGKILL 整组（交互 shell 可能留下子进程）。 */
 export const defaultSystemExec: SystemExec = (file, args, options) =>
@@ -267,7 +267,11 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
     const reported = await exec(binPath, ['--version'], { env, timeoutMs })
     const version = reported.code === 0 ? parseVersion(reported.stdout) : undefined
     if (version === undefined) {
-      const reason = reported.error ?? `退出码 ${reported.code ?? '未知'}`
+      const reason =
+        reported.error ??
+        (reported.code === 0
+          ? `无法从输出解析版本（${reported.stdout.trim().slice(0, 80) || '空输出'}）`
+          : `退出码 ${reported.code ?? '未知'}`)
       return { status: { status: 'missing', error: `${name} --version 失败：${reason}`.slice(0, 4000) } }
     }
     return { status: { status: 'ready', activeVersion: version }, binPath }
