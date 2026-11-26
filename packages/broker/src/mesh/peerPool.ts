@@ -1,0 +1,546 @@
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https'
+
+import {
+  BROKER_FEATURES,
+  FEATURE_HEADER,
+  MAX_TEXT_FRAME_BYTES,
+  decodeTerminalFrame,
+  encodeTerminalFrame,
+  formatFeatureHeader,
+  parseBrokerFrame,
+  parseBrokerResponse,
+  parseFeatureHeader,
+  type BrokerEvtBody,
+  type BrokerFeature,
+  type BrokerReqBody,
+  type BrokerReqOp,
+  type BrokerResBody,
+  type DeviceCap,
+  type DeviceSummary,
+  type PeerDirectoryDocument,
+  type PeerDirectoryEntry,
+  type TermClosedReason,
+} from '@starhive/protocol'
+import { WebSocket, type RawData } from 'ws'
+
+import { silentLogger, type Logger } from '../log.js'
+import { pendingKey, rawToBuffer, type PendingRequest } from '../rpc/clientTypes.js'
+import { BrokerRequestError } from '../rpc/router.js'
+import { extractDeviceIdFromCert, type DeviceTlsMaterial } from './certManager.js'
+
+export interface PeerPoolCallbacks {
+  onDeviceChanged(summary: DeviceSummary): void
+  onPeerDisconnected(deviceId: string, gen: number): void
+  onExecOutput(deviceId: string, body: BrokerEvtBody<'exec.output'>): void
+  onExecExit(deviceId: string, body: BrokerEvtBody<'exec.exit'>): void
+  onFsChanged(deviceId: string, body: BrokerEvtBody<'fs.changed'>): void
+  onChatEvent(deviceId: string, body: BrokerEvtBody<'chat.event'>): void
+  onTaskSetupProgress(deviceId: string, body: BrokerEvtBody<'task.setupProgress'>): void
+  onTaskRemoteStatus(deviceId: string, body: BrokerEvtBody<'task.remoteStatus'>): void
+  onEnginesStatus(deviceId: string, body: BrokerEvtBody<'engines.status'>): void
+  onProjectsChanged(deviceId: string, body: BrokerEvtBody<'projects.changed'>): void
+  onTerminalData(deviceId: string, channel: number, payload: Uint8Array, gen: number): void
+  onTermClosed(deviceId: string, channel: number, reason: TermClosedReason, gen: number): void
+}
+
+export interface MtlsPeerPoolOptions {
+  selfDeviceId: string
+  getTls: () => DeviceTlsMaterial | null
+  isRevoked: (deviceId: string) => boolean
+  callbacks: PeerPoolCallbacks
+  /** 测试可覆盖目标设备连接地址（例如本地测试都走 127.0.0.1）。 */
+  resolveEndpoint?: (entry: PeerDirectoryEntry) => { host: string; port: number } | null
+  requestTimeoutMs?: number
+  reconnectMinMs?: number
+  reconnectMaxMs?: number
+  logger?: Logger
+}
+
+interface PeerLink {
+  deviceId: string
+  host: string
+  port: number
+  ws: WebSocket | null
+  connected: boolean
+  gen: number
+  features: Set<BrokerFeature>
+  caps: Set<DeviceCap>
+  summary: DeviceSummary
+  pending: Map<string, PendingRequest>
+  reqSeq: number
+  reconnectTimer: NodeJS.Timeout | null
+  reconnectDelay: number
+  closing: boolean
+}
+
+function defaultResolveEndpoint(entry: PeerDirectoryEntry): { host: string; port: number } | null {
+  if (entry.peerPort <= 0) return null
+  if (entry.tailnetIp !== undefined && entry.tailnetIp.trim().length > 0) {
+    return { host: entry.tailnetIp.trim(), port: entry.peerPort }
+  }
+  return null
+}
+
+function summaryFromEntry(entry: PeerDirectoryEntry, online: boolean): DeviceSummary {
+  return {
+    deviceId: entry.deviceId,
+    hostname: entry.hostname,
+    os: entry.os,
+    arch: entry.arch,
+    version: entry.version,
+    status: online ? 'online' : 'offline',
+    lastSeenAt: entry.lastSeenAt,
+    ...(entry.home !== undefined ? { home: entry.home } : {}),
+    ...(entry.caps.length > 0 ? { caps: [...entry.caps] } : {}),
+    ...(entry.tailnetIp !== undefined && entry.tailnetName !== undefined
+      ? { tailnet: { ip: entry.tailnetIp, name: entry.tailnetName } }
+      : {}),
+    ...(entry.peerPort > 0 ? { peerPort: entry.peerPort } : {}),
+    webEnabled: entry.webEnabled,
+    ...(entry.webBind !== undefined ? { webBind: entry.webBind } : {}),
+    ...(entry.webPort !== undefined ? { webPort: entry.webPort } : {}),
+    ...(online ? { linkMode: 'direct' as const } : {}),
+  }
+}
+
+/**
+ * 出站 mTLS Peer 直连连接池：
+ * - 根据签名 Peer 目录自动维护到域内其他设备的直连 `wss://<tailnetIp>:<peerPort>/ws/peer`；
+ * - 严格校验远端服务端证书的 `SPIFFE URI === spiffe://starhive/device/<targetDeviceId>`（防冒充）；
+ * - 收到吊销列表变更时立即断开被吊销设备。
+ */
+export class MtlsPeerPool {
+  private readonly selfDeviceId: string
+  private readonly getTls: () => DeviceTlsMaterial | null
+  private readonly isRevoked: (deviceId: string) => boolean
+  private readonly callbacks: PeerPoolCallbacks
+  private readonly resolveEndpoint: (entry: PeerDirectoryEntry) => { host: string; port: number } | null
+  private readonly requestTimeoutMs: number
+  private readonly reconnectMinMs: number
+  private readonly reconnectMaxMs: number
+  private readonly logger: Logger
+  private readonly links = new Map<string, PeerLink>()
+  private readonly directoryEntries = new Map<string, PeerDirectoryEntry>()
+  private genSeq = 0
+  private active = false
+  private closed = false
+
+  constructor(options: MtlsPeerPoolOptions) {
+    this.selfDeviceId = options.selfDeviceId
+    this.getTls = options.getTls
+    this.isRevoked = options.isRevoked
+    this.callbacks = options.callbacks
+    this.resolveEndpoint = options.resolveEndpoint ?? defaultResolveEndpoint
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 10_000
+    this.reconnectMinMs = options.reconnectMinMs ?? 500
+    this.reconnectMaxMs = options.reconnectMaxMs ?? 15_000
+    this.logger = options.logger ?? silentLogger
+  }
+
+  /** 按需激活或休眠连接池（本地 Web 开启且有浏览器活跃时激活）。 */
+  setActive(nextActive: boolean): void {
+    if (this.closed || this.active === nextActive) return
+    this.active = nextActive
+    if (nextActive) {
+      for (const entry of this.directoryEntries.values()) {
+        this.ensureLink(entry)
+      }
+    }
+  }
+
+  /** 应用新版 Peer 目录：更新目标端点、移除已吊销/删除的设备。 */
+  syncDirectory(doc: PeerDirectoryDocument): void {
+    if (this.closed) return
+    const nextIds = new Set<string>()
+    for (const entry of doc.devices) {
+      if (entry.deviceId === this.selfDeviceId) continue
+      if (this.isRevoked(entry.deviceId)) continue
+      nextIds.add(entry.deviceId)
+      this.directoryEntries.set(entry.deviceId, entry)
+      if (this.active) this.ensureLink(entry)
+    }
+    for (const id of [...this.directoryEntries.keys()]) {
+      if (!nextIds.has(id)) this.directoryEntries.delete(id)
+    }
+    for (const [id, link] of [...this.links]) {
+      if (!nextIds.has(id) || this.isRevoked(id)) {
+        this.teardownLink(link)
+        this.links.delete(id)
+      }
+    }
+  }
+
+  /** 显式等待某台远端设备完成直连（供测试或按需唤醒使用）。 */
+  async ensureConnected(deviceId: string, timeoutMs = 5_000): Promise<boolean> {
+    const existing = this.links.get(deviceId)
+    if (existing?.connected === true) return true
+    const entry = this.directoryEntries.get(deviceId)
+    if (entry === undefined) return false
+    this.ensureLink(entry)
+    const link = this.links.get(deviceId)
+    if (link === undefined) return false
+    if (link.connected) return true
+    const deadline = Date.now() + timeoutMs
+    while (!link.connected && !link.closing && !this.closed && Date.now() < deadline) {
+      await new Promise<void>(resolve => setTimeout(resolve, 25))
+    }
+    return link.connected
+  }
+
+  isOnline(deviceId: string): boolean {
+    return this.links.get(deviceId)?.connected === true
+  }
+
+  hasCap(deviceId: string, cap: DeviceCap): boolean {
+    const link = this.links.get(deviceId)
+    return link !== undefined && link.connected && link.caps.has(cap)
+  }
+
+  hasFeature(deviceId: string, feature: BrokerFeature): boolean {
+    const link = this.links.get(deviceId)
+    return link !== undefined && link.connected && link.features.has(feature)
+  }
+
+  currentGen(deviceId: string): number | undefined {
+    const link = this.links.get(deviceId)
+    return link !== undefined && link.connected ? link.gen : undefined
+  }
+
+  getSummary(deviceId: string): DeviceSummary | undefined {
+    const link = this.links.get(deviceId)
+    if (link !== undefined) return { ...link.summary, status: link.connected ? 'online' : 'offline' }
+    const entry = this.directoryEntries.get(deviceId)
+    return entry === undefined ? undefined : summaryFromEntry(entry, false)
+  }
+
+  listSummaries(): DeviceSummary[] {
+    const result: DeviceSummary[] = []
+    for (const entry of this.directoryEntries.values()) {
+      const link = this.links.get(entry.deviceId)
+      if (link !== undefined) {
+        result.push({
+          ...link.summary,
+          status: link.connected ? 'online' : 'offline',
+          ...(link.connected ? { linkMode: 'direct' as const } : {}),
+        })
+      } else {
+        result.push(summaryFromEntry(entry, false))
+      }
+    }
+    return result
+  }
+
+  request<T extends BrokerReqOp>(
+    deviceId: string,
+    op: T,
+    body: BrokerReqBody<T>,
+    timeoutMs = this.requestTimeoutMs,
+  ): Promise<BrokerResBody<T>> {
+    const link = this.links.get(deviceId)
+    if (link === undefined || !link.connected || link.ws === null) {
+      return Promise.reject(new BrokerRequestError('BROKER_DISCONNECTED', `peer ${deviceId} is not connected`))
+    }
+    const id = `p${++link.reqSeq}`
+    const key = pendingKey(id)
+    return new Promise<BrokerResBody<T>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (link.pending.delete(key)) {
+          reject(new BrokerRequestError('TIMEOUT', `peer ${op} timed out after ${timeoutMs}ms`))
+        }
+      }, timeoutMs)
+      timer.unref()
+      link.pending.set(key, {
+        op,
+        resolve: resolve as (v: unknown) => void,
+        reject,
+        timer,
+      })
+      try {
+        link.ws!.send(JSON.stringify({ t: 'req', id, op, body }))
+      } catch (error) {
+        clearTimeout(timer)
+        link.pending.delete(key)
+        reject(new BrokerRequestError('BROKER_DISCONNECTED', String(error)))
+      }
+    })
+  }
+
+  sendTerminalFrame(deviceId: string, channel: number, payload: Uint8Array, gen?: number): boolean {
+    const link = this.links.get(deviceId)
+    if (link === undefined || !link.connected || link.ws === null) return false
+    if (gen !== undefined && link.gen !== gen) return false
+    try {
+      link.ws.send(encodeTerminalFrame(channel, payload))
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  close(): void {
+    this.closed = true
+    this.active = false
+    for (const link of this.links.values()) this.teardownLink(link)
+    this.links.clear()
+  }
+
+  private ensureLink(entry: PeerDirectoryEntry): void {
+    const endpoint = this.resolveEndpoint(entry)
+    if (endpoint === null) return
+    const existing = this.links.get(entry.deviceId)
+    if (existing !== undefined) {
+      if (existing.host === endpoint.host && existing.port === endpoint.port) {
+        if (!existing.connected && existing.ws === null && existing.reconnectTimer === null) {
+          this.connectLink(existing)
+        }
+        return
+      }
+      this.teardownLink(existing)
+      this.links.delete(entry.deviceId)
+    }
+    const link: PeerLink = {
+      deviceId: entry.deviceId,
+      host: endpoint.host,
+      port: endpoint.port,
+      ws: null,
+      connected: false,
+      gen: 0,
+      features: new Set(entry.features),
+      caps: new Set(entry.caps),
+      summary: summaryFromEntry(entry, false),
+      pending: new Map(),
+      reqSeq: 0,
+      reconnectTimer: null,
+      reconnectDelay: this.reconnectMinMs,
+      closing: false,
+    }
+    this.links.set(entry.deviceId, link)
+    this.connectLink(link)
+  }
+
+  private connectLink(link: PeerLink): void {
+    if (this.closed || link.closing || this.isRevoked(link.deviceId)) return
+    const tls = this.getTls()
+    if (tls === null) return
+
+    const url = `wss://${link.host.includes(':') ? `[${link.host}]` : link.host}:${link.port}/ws/peer`
+    const agent = new HttpsAgent({
+      ca: tls.caPem,
+      cert: tls.certPem,
+      key: tls.keyPem,
+      rejectUnauthorized: true,
+      // 强制核验远端证书的 SPIFFE URI 等于目标 deviceId，杜绝合法证书跨设备冒充！
+      checkServerIdentity: (_host, cert) => {
+        const pem = cert.raw
+          ? `-----BEGIN CERTIFICATE-----\n${cert.raw.toString('base64').match(/.{1,64}/g)?.join('\n') ?? ''}\n-----END CERTIFICATE-----\n`
+          : ''
+        const actualId = extractDeviceIdFromCert(pem)
+        if (actualId !== link.deviceId) {
+          return new Error(`peer certificate SPIFFE mismatch: expected ${link.deviceId}, got ${actualId ?? 'none'}`)
+        }
+        return undefined
+      },
+    })
+    const ws = new WebSocket(url, {
+      agent,
+      headers: {
+        [FEATURE_HEADER]: formatFeatureHeader(BROKER_FEATURES),
+      },
+      maxPayload: MAX_TEXT_FRAME_BYTES,
+    })
+
+    link.ws = ws
+    ws.on('upgrade', response => {
+      if (link.ws !== ws) return
+      const raw = response.headers[FEATURE_HEADER]
+      const value = Array.isArray(raw) ? raw.join(',') : raw
+      link.features = new Set(parseFeatureHeader(value ?? null))
+    })
+
+    ws.on('open', () => {
+      if (link.ws !== ws) return
+      link.connected = true
+      link.gen = ++this.genSeq
+      link.reconnectDelay = this.reconnectMinMs
+      link.summary = { ...link.summary, status: 'online', linkMode: 'direct' }
+      this.callbacks.onDeviceChanged(link.summary)
+      void this.refreshPeerInfo(link, tls)
+    })
+
+    ws.on('message', (data: RawData, isBinary: boolean) => {
+      if (link.ws !== ws) return
+      this.handleMessage(link, data, isBinary)
+    })
+
+    ws.on('error', error => {
+      if (link.ws !== ws) return
+      this.logger.debug(`peer link ${link.deviceId} ws error: ${error.message}`)
+    })
+
+    ws.on('close', () => {
+      if (link.ws !== ws) return
+      link.ws = null
+      const wasConnected = link.connected
+      const oldGen = link.gen
+      link.connected = false
+      for (const pending of link.pending.values()) {
+        clearTimeout(pending.timer)
+        pending.reject(new BrokerRequestError('BROKER_DISCONNECTED', `peer ${link.deviceId} disconnected`))
+      }
+      link.pending.clear()
+      if (wasConnected) {
+        const { linkMode: _lm, ...offlineRest } = link.summary
+        link.summary = { ...offlineRest, status: 'offline' }
+        this.callbacks.onPeerDisconnected(link.deviceId, oldGen)
+        this.callbacks.onDeviceChanged(link.summary)
+      }
+      if (!this.closed && !link.closing && this.active && !this.isRevoked(link.deviceId)) {
+        const delay = link.reconnectDelay
+        link.reconnectDelay = Math.min(this.reconnectMaxMs, link.reconnectDelay * 2)
+        link.reconnectTimer = setTimeout(() => {
+          link.reconnectTimer = null
+          this.connectLink(link)
+        }, delay)
+        link.reconnectTimer.unref()
+      }
+    })
+  }
+
+  private async refreshPeerInfo(link: PeerLink, tls: DeviceTlsMaterial): Promise<void> {
+    try {
+      const info = await new Promise<{ device?: DeviceSummary }>((resolve, reject) => {
+        const req = httpsRequest(
+          {
+            hostname: link.host,
+            port: link.port,
+            path: '/peer/info',
+            method: 'GET',
+            ca: tls.caPem,
+            cert: tls.certPem,
+            key: tls.keyPem,
+            rejectUnauthorized: true,
+            checkServerIdentity: (_host, cert) => {
+              const pem = cert.raw
+                ? `-----BEGIN CERTIFICATE-----\n${cert.raw.toString('base64').match(/.{1,64}/g)?.join('\n') ?? ''}\n-----END CERTIFICATE-----\n`
+                : ''
+              return extractDeviceIdFromCert(pem) === link.deviceId
+                ? undefined
+                : new Error('peer certificate SPIFFE mismatch')
+            },
+            timeout: 5_000,
+          },
+          res => {
+            const chunks: Buffer[] = []
+            res.on('data', (c: Buffer) => chunks.push(c))
+            res.on('end', () => {
+              if ((res.statusCode ?? 500) !== 200) {
+                reject(new Error(`HTTP ${res.statusCode}`))
+                return
+              }
+              try {
+                resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as { device?: DeviceSummary })
+              } catch (e) {
+                reject(e)
+              }
+            })
+          },
+        )
+        req.on('error', reject)
+        req.on('timeout', () => req.destroy(new Error('timeout')))
+        req.end()
+      })
+      if (!link.connected || info.device === undefined) return
+      link.caps = new Set(info.device.caps ?? [])
+      link.summary = { ...info.device, status: 'online', linkMode: 'direct' }
+      this.callbacks.onDeviceChanged(link.summary)
+    } catch (error) {
+      this.logger.debug(`peer /peer/info refresh failed for ${link.deviceId}: ${String(error)}`)
+    }
+  }
+
+  private handleMessage(link: PeerLink, data: RawData, isBinary: boolean): void {
+    if (isBinary) {
+      const decoded = decodeTerminalFrame(rawToBuffer(data))
+      if (!decoded.ok) return
+      this.callbacks.onTerminalData(link.deviceId, decoded.channelId, decoded.payload, link.gen)
+      return
+    }
+    const text = rawToBuffer(data).toString('utf8')
+    const parsed = parseBrokerFrame(text)
+    if (!parsed.ok) return
+    const frame = parsed.frame
+    if (frame.t === 'res') {
+      const key = pendingKey(frame.id)
+      const pending = link.pending.get(key)
+      if (pending === undefined) return
+      link.pending.delete(key)
+      clearTimeout(pending.timer)
+      const validated = parseBrokerResponse(pending.op, text)
+      if (!validated.ok) {
+        pending.reject(new BrokerRequestError('BAD_REQUEST', validated.error.message))
+        return
+      }
+      if (!validated.frame.ok) {
+        pending.reject(new BrokerRequestError(validated.frame.error.code, validated.frame.error.message))
+        return
+      }
+      pending.resolve(validated.frame.body)
+      return
+    }
+    if (frame.t !== 'evt') return
+    switch (frame.op) {
+      case 'exec.output':
+        this.callbacks.onExecOutput(link.deviceId, frame.body)
+        return
+      case 'exec.exit':
+        this.callbacks.onExecExit(link.deviceId, frame.body)
+        return
+      case 'term.closed':
+        this.callbacks.onTermClosed(link.deviceId, frame.body.channel, frame.body.reason, link.gen)
+        return
+      case 'fs.changed':
+        this.callbacks.onFsChanged(link.deviceId, frame.body)
+        return
+      case 'chat.event':
+        this.callbacks.onChatEvent(link.deviceId, frame.body)
+        return
+      case 'task.setupProgress':
+        this.callbacks.onTaskSetupProgress(link.deviceId, frame.body)
+        return
+      case 'task.remoteStatus':
+        this.callbacks.onTaskRemoteStatus(link.deviceId, frame.body)
+        return
+      case 'engines.status':
+        this.callbacks.onEnginesStatus(link.deviceId, frame.body)
+        return
+      case 'projects.changed':
+        this.callbacks.onProjectsChanged(link.deviceId, frame.body)
+        return
+      default:
+        return
+    }
+  }
+
+  private teardownLink(link: PeerLink): void {
+    link.closing = true
+    if (link.reconnectTimer !== null) {
+      clearTimeout(link.reconnectTimer)
+      link.reconnectTimer = null
+    }
+    for (const pending of link.pending.values()) {
+      clearTimeout(pending.timer)
+      pending.reject(new BrokerRequestError('BROKER_DISCONNECTED', 'peer pool closing'))
+    }
+    link.pending.clear()
+    if (link.ws !== null) {
+      try {
+        link.ws.close(1000, 'peer_pool_close')
+        link.ws.terminate()
+      } catch {
+        // ignore
+      }
+      link.ws = null
+    }
+    link.connected = false
+  }
+}

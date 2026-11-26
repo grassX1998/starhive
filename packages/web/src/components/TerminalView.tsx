@@ -2,11 +2,20 @@ import '../styles/xterm-vendor.css'
 import { FitAddon } from '@xterm/addon-fit'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { Terminal } from '@xterm/xterm'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 
 import type { ConnectionEvent, UiConnection } from '../conn/UiConnection'
+import { isMac } from '../hooks/useHotkeys'
 import { useActiveTheme } from '../hooks/useScheme'
 import type { TerminalTab } from '../state/appState'
+import { ContextMenu, type MenuState } from './ContextMenu'
+import {
+  copyTextToClipboard,
+  createTerminalMouseBridge,
+  decodeOsc52Text,
+  evaluateTerminalShortcut,
+  readTextFromClipboard,
+} from './terminalClipboard'
 import { xtermThemeFor } from './terminalTheme'
 
 export interface TerminalViewProps {
@@ -20,11 +29,13 @@ export interface TerminalViewProps {
   focusRequest?: number
 }
 
-/** xterm + fit：二进制帧收发、resize 防抖；非正常状态不接受输入。 */
+/** xterm + fit：二进制帧收发、resize 防抖、本地选区复制、OSC 52 与右键菜单。 */
 export function TerminalView({ tab, active, connection, focusRequest = 0 }: TerminalViewProps): ReactNode {
   const hostRef = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
+  const pendingOscCopyRef = useRef<string | null>(null)
+  const [contextMenu, setContextMenu] = useState<MenuState | null>(null)
   const statusRef = useRef(tab.status)
   statusRef.current = tab.status
   const activeRef = useRef(active)
@@ -45,6 +56,8 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
       theme: xtermThemeFor(activeThemeRef.current),
       // 浅色档下 TUI 常输出浅灰/浅黄，尽量把 16 色拉到可读对比度。
       minimumContrastRatio: 4.5,
+      // 即使遇到未拦截的混合鼠标序列，macOS 仍允许 Option+拖拽强制使用本地选区。
+      macOptionClickForcesSelection: true,
       allowProposedApi: true,
       // FitAddon 会给未启用的 overview ruler 固定预留 14px，导致右侧多出一块空白。
       // 我们不用 overview ruler，用极小宽度让它按真实内容区计算列数。
@@ -59,6 +72,9 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
     terminal.open(host)
     terminalRef.current = terminal
     fitRef.current = fit
+    pendingOscCopyRef.current = null
+
+    const mouseBridge = createTerminalMouseBridge()
 
     // tmux attach 会下发 DA1 (\x1b[c) / DA2 (\x1b[>c) 查询并设 5 秒超时（TTY_REQUEST_TIMEOUT）；
     // 浏览器后台标签页节流 setTimeout、弱网重连或重复应答会让 xterm 回发的 \x1b[?1;2c / \x1b[>0;276;0c
@@ -70,6 +86,76 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
       { prefix: '>', final: 'c' },
       () => true,
     )
+    // 拦截远端（tmux mouse on）的鼠标追踪模式，使鼠标拖拽始终使用 xterm 本地选区
+    // （松手保留高亮、按 ⌘C / Ctrl+Shift+C 或右键再复制），滚轮由下方自定义处理器继续发给 tmux 翻历史。
+    const mouseSetSubscription = terminal.parser?.registerCsiHandler(
+      { prefix: '?', final: 'h' },
+      params => mouseBridge.handlePrivateModeSet(params),
+    )
+    const mouseResetSubscription = terminal.parser?.registerCsiHandler(
+      { prefix: '?', final: 'l' },
+      params => mouseBridge.handlePrivateModeReset(params),
+    )
+    // 接收 tmux copy-mode 或 TUI（如 vim / claude）发出的 OSC 52 剪贴板写入。
+    const osc52Subscription = terminal.parser?.registerOscHandler?.(52, data => {
+      const text = decodeOsc52Text(data)
+      if (text === null) return true
+      pendingOscCopyRef.current = text
+      void copyTextToClipboard(text).then(copied => {
+        if (copied && pendingOscCopyRef.current === text) {
+          pendingOscCopyRef.current = null
+        }
+      })
+      return true
+    })
+
+    terminal.attachCustomWheelEventHandler?.(event => {
+      const encoded = mouseBridge.encodeWheelEvent(
+        event,
+        host.getBoundingClientRect(),
+        terminal.cols,
+        terminal.rows,
+      )
+      if (encoded === null) return true
+      event.preventDefault()
+      if (encoded.length > 0 && statusRef.current === 'ok') {
+        connection.writeTerminal(tab.key, encoded)
+      }
+      return false
+    })
+
+    terminal.attachCustomKeyEventHandler?.(event => {
+      const hasSelection = typeof terminal.hasSelection === 'function' && terminal.hasSelection()
+      const action = evaluateTerminalShortcut({
+        type: event.type,
+        code: event.code,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+        mac: isMac(),
+        hasSelection,
+        hasPendingOscCopy: pendingOscCopyRef.current !== null,
+      })
+      if (action === 'copy' || action === 'copy-and-clear') {
+        event.preventDefault()
+        const selected =
+          hasSelection && typeof terminal.getSelection === 'function' ? terminal.getSelection() : ''
+        const text = selected.length > 0 ? selected : (pendingOscCopyRef.current ?? '')
+        if (text.length > 0) {
+          if (selected.length === 0 && pendingOscCopyRef.current === text) {
+            pendingOscCopyRef.current = null
+          }
+          void copyTextToClipboard(text)
+        }
+        if (action === 'copy-and-clear' && typeof terminal.clearSelection === 'function') {
+          terminal.clearSelection()
+        }
+        return false
+      }
+      if (action === 'paste-native') return false
+      return true
+    })
 
     const dataSubscription = terminal.onData(data => {
       if (statusRef.current !== 'ok') return
@@ -90,6 +176,7 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
         if (needsResetOnNextOk || channelChanged) {
           // 重连或重新 attach 拿到新通道前清空旧屏幕与滚动区（DECSTBM），防止新旧画面叠影。
           if (typeof terminal.reset === 'function') terminal.reset()
+          mouseBridge.reset()
         }
         hasAttachedOnce = true
         needsResetOnNextOk = false
@@ -158,7 +245,20 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
     const handleFocus = (): void => {
       fitNow(true)
     }
+    // 浏览器菜单「编辑→复制」或同步 copy 事件兜底：无本地选区时补写待复制的 OSC 52 文本。
+    const handleCopy = (event: ClipboardEvent): void => {
+      const hasSelection = typeof terminal.hasSelection === 'function' && terminal.hasSelection()
+      if (hasSelection) return
+      const pending = pendingOscCopyRef.current
+      if (pending === null || pending.length === 0) return
+      if (event.clipboardData !== null) {
+        event.clipboardData.setData('text/plain', pending)
+        event.preventDefault()
+        pendingOscCopyRef.current = null
+      }
+    }
     host.addEventListener('focusin', handleFocus)
+    host.addEventListener('copy', handleCopy)
     const initial = fittedInitially ? undefined : setTimeout(() => fitNow(), 0)
 
     return () => {
@@ -167,6 +267,7 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
       observer?.disconnect()
       window.removeEventListener('resize', scheduleFit)
       host.removeEventListener('focusin', handleFocus)
+      host.removeEventListener('copy', handleCopy)
       // 解绑只归还 channel，不结束设备上的 tmux 会话。
       connection.detachTerminal(tab.key)
       dataStreamUnsubscribe?.()
@@ -174,9 +275,13 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
       dataSubscription.dispose()
       da1Subscription?.dispose()
       da2Subscription?.dispose()
+      mouseSetSubscription?.dispose()
+      mouseResetSubscription?.dispose()
+      osc52Subscription?.dispose()
       terminal.dispose()
       terminalRef.current = null
       fitRef.current = null
+      pendingOscCopyRef.current = null
     }
   }, [connection, tab.key])
 
@@ -187,6 +292,10 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
       terminal.options.theme = xtermThemeFor(activeTheme)
     }
   }, [activeTheme])
+
+  useEffect(() => {
+    if (!active) setContextMenu(null)
+  }, [active, tab.key])
 
   // 从隐藏切回可见时重新按容器尺寸 fit；首次挂载已由主 effect 完成。
   const prevActiveRef = useRef(active)
@@ -233,15 +342,87 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
     return () => clearTimeout(timer)
   }, [active, focusRequest])
 
+  const handleContextMenu = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    event.preventDefault()
+    event.stopPropagation()
+    const terminal = terminalRef.current
+    const selected =
+      terminal !== null &&
+      typeof terminal.hasSelection === 'function' &&
+      terminal.hasSelection() &&
+      typeof terminal.getSelection === 'function'
+        ? terminal.getSelection()
+        : ''
+    const copyCandidate = selected.length > 0 ? selected : (pendingOscCopyRef.current ?? '')
+    const mac = isMac()
+    setContextMenu({
+      x: event.clientX,
+      y: event.clientY,
+      label: `${tab.displayName} 终端操作`,
+      items: [
+        {
+          label: '复制',
+          icon: 'copy',
+          shortcut: mac ? '⌘C' : 'Ctrl+Shift+C',
+          disabled: copyCandidate.length === 0,
+          onSelect: () => {
+            if (copyCandidate.length > 0) {
+              if (selected.length === 0 && pendingOscCopyRef.current === copyCandidate) {
+                pendingOscCopyRef.current = null
+              }
+              void copyTextToClipboard(copyCandidate)
+            }
+            terminalRef.current?.focus()
+          },
+        },
+        {
+          label: '粘贴',
+          icon: 'paste',
+          shortcut: mac ? '⌘V' : 'Ctrl+Shift+V',
+          disabled: statusRef.current !== 'ok',
+          onSelect: () => {
+            void readTextFromClipboard().then(text => {
+              const current = terminalRef.current
+              if (current === null) return
+              if (text !== null && text.length > 0 && statusRef.current === 'ok') {
+                if (typeof current.paste === 'function') {
+                  current.paste(text)
+                } else {
+                  connection.writeTerminal(tab.key, text)
+                }
+              }
+              current.focus()
+            })
+          },
+        },
+        { separator: true },
+        {
+          label: '全选',
+          ...(mac ? { shortcut: '⌘A' } : {}),
+          disabled: terminal === null,
+          onSelect: () => {
+            const current = terminalRef.current
+            if (current !== null && typeof current.selectAll === 'function') {
+              current.selectAll()
+            }
+            current?.focus()
+          },
+        },
+      ],
+    })
+  }
+
   return (
     <div
       className={`terminal-pane${active ? '' : ' hidden'}${tab.status === 'ok' ? '' : ' dim'}`}
       role="application"
       aria-label={`终端：${tab.displayName}`}
+      onContextMenu={handleContextMenu}
     >
       <div className="terminal-host">
         <div ref={hostRef} className="terminal-fit" />
       </div>
+      <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
     </div>
   )
 }

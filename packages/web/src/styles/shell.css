@@ -309,8 +309,16 @@ button.row {
   flex: none;
 }
 .row.prj-ses:hover .ses-arch,
-.row.prj-ses:focus-within .ses-arch {
+.row.prj-ses:focus-within .ses-arch,
+.row.prj-ses .ses-arch.recyclable {
   display: inline-grid;
+}
+.row.prj-ses .ses-arch.recyclable {
+  color: var(--ok);
+}
+.row.prj-ses .ses-arch.recyclable:hover {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 15%, transparent);
 }
 .row.prj-ses .ses-arch:hover {
   color: var(--text);

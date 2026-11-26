@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { sessionDisplayName, sessionDisplayNames } from './copy'
+import { formatMessageRelativeTime, sessionDisplayName, sessionDisplayNames } from './copy'
 import { iso, makeSession } from './test/fixtures'
 
 const HOME = '/home/alpha'
@@ -65,5 +65,19 @@ describe('会话显示名冲突', () => {
     expect(firstLabel).not.toBe(secondLabel)
     expect(firstLabel).toContain('Shell · alpha')
     expect(secondLabel).toContain('Shell · alpha')
+  })
+})
+
+describe('对话消息相对时间 formatMessageRelativeTime', () => {
+  const now = Date.parse('2026-11-25T12:00:00.000Z')
+
+  it('覆盖刚刚 / 几秒前 / 几分钟前 / 几小时前 / 几天前与无效值', () => {
+    expect(formatMessageRelativeTime(undefined, now)).toBeNull()
+    expect(formatMessageRelativeTime('invalid', now)).toBeNull()
+    expect(formatMessageRelativeTime(new Date(now - 3_000).toISOString(), now)).toBe('刚刚')
+    expect(formatMessageRelativeTime(new Date(now - 18_000).toISOString(), now)).toBe('18 秒前')
+    expect(formatMessageRelativeTime(new Date(now - 5 * 60_000).toISOString(), now)).toBe('5 分钟前')
+    expect(formatMessageRelativeTime(new Date(now - 3 * 3_600_000).toISOString(), now)).toBe('3 小时前')
+    expect(formatMessageRelativeTime(new Date(now - 2 * 86_400_000).toISOString(), now)).toBe('2 天前')
   })
 })

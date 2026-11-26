@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest'
 
 import {
   normalizeChildHistoryTimestamp,
+  paginateChildHistoryEntries,
   paginateChildHistoryMessages,
   sanitizeChildHistoryMessage,
+  type ChildHistoryEntry,
 } from './childHistory.js'
 
 describe('childHistory helpers', () => {
@@ -67,5 +69,47 @@ describe('childHistory helpers', () => {
     }
     expect(pages).toBe(3)
     expect(collected).toEqual(['m-0', 'm-1', 'm-2', 'm-3', 'm-4', 'm-5'])
+  })
+
+  it('paginates structured ChildHistoryEntry lists by messages, events, and byte budget', () => {
+    const fallback = '2026-11-25T00:00:00.000Z'
+    const entries: ChildHistoryEntry[] = [
+      {
+        message: sanitizeChildHistoryMessage({ id: 'u1', role: 'user', text: '调研', at: fallback }, 0, fallback),
+        events: [{ type: 'message', message: { id: 'u1', role: 'user', text: '调研', at: fallback } }],
+      },
+      {
+        events: [{ type: 'reasoning_delta', text: '思考过程', blockId: 'r1' }],
+      },
+      {
+        message: sanitizeChildHistoryMessage(
+          { id: 'a1', role: 'assistant', text: '结论', at: fallback },
+          2,
+          fallback,
+        ),
+        events: [
+          {
+            type: 'tool_call',
+            id: 't1',
+            name: 'Read',
+            status: 'succeeded',
+            summary: '读取文件 /repo/a.ts',
+            kind: 'read',
+            detail: { path: '/repo/a.ts' },
+          },
+          { type: 'message', message: { id: 'a1', role: 'assistant', text: '结论', at: fallback } },
+        ],
+      },
+    ]
+
+    const page1 = paginateChildHistoryEntries(entries, undefined, { maxEvents: 2 })
+    expect(chatChildHistoryResponseSchema.safeParse(page1).success).toBe(true)
+    expect(page1.events?.map(e => e.type)).toEqual(['message', 'reasoning_delta'])
+    expect(page1.nextCursor).toBe('2')
+
+    const page2 = paginateChildHistoryEntries(entries, page1.nextCursor, { maxEvents: 2 })
+    expect(chatChildHistoryResponseSchema.safeParse(page2).success).toBe(true)
+    expect(page2.events?.map(e => e.type)).toEqual(['tool_call', 'message'])
+    expect(page2.nextCursor).toBeUndefined()
   })
 })

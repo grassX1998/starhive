@@ -1,6 +1,7 @@
 import type {
   GitRemoteEntry,
   GitRemoteInfoResponse,
+  ProjectDeliveryDefaults,
   ProjectScmConfig,
   ScmAccountPutBody,
   ScmAccountSummary,
@@ -11,12 +12,18 @@ import type {
   ScmProjectPutResponse,
   ScmProvider,
   TaskCiSummary,
+  TaskMergeMethod,
   TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import { readChatMeta } from '../chat/log.js'
 import type { GitManager } from '../git/runner.js'
-import { createGitHubAdapter, type GitHubAdapter } from './github.js'
+import {
+  createGitHubAdapter,
+  type AutoMergeAttemptResult,
+  type GitHubAdapter,
+  type MergePrResult,
+} from './github.js'
 import { createGitLabAdapter, type GitLabAdapter } from './gitlab.js'
 import type { ResolvedGitAuth } from './gitAuth.js'
 import { ScmError } from './errors.js'
@@ -63,7 +70,11 @@ export interface ScmManager {
   resolveGitAuth(repoRoot: string, remoteName?: string): Promise<ResolvedGitAuth | null>
   getProjectTaskDefaults(
     projectPath: string,
-  ): Promise<{ copyPatterns?: string[]; setupCommand?: string } | null>
+  ): Promise<{
+    copyPatterns?: string[]
+    setupCommand?: string
+    deliveryDefaults?: ProjectDeliveryDefaults
+  } | null>
   resolveTaskRemote(meta: {
     cwd: string
     projectPath?: string
@@ -73,6 +84,18 @@ export interface ScmManager {
     ctx: ResolvedTaskRemoteContext,
     opts?: { headSha?: string; etag?: string; previous?: TaskRemoteStatus },
   ): Promise<ScmPollResult>
+  enableAutoMerge(
+    ctx: ResolvedTaskRemoteContext,
+    opts: { prNumber: number; headSha?: string; nodeId?: string; mergeMethod: TaskMergeMethod },
+  ): Promise<AutoMergeAttemptResult>
+  disableAutoMerge(
+    ctx: ResolvedTaskRemoteContext,
+    opts: { prNumber: number; nodeId?: string },
+  ): Promise<{ ok: boolean; reason?: string }>
+  mergePr(
+    ctx: ResolvedTaskRemoteContext,
+    opts: { prNumber: number; headSha?: string; mergeMethod: TaskMergeMethod },
+  ): Promise<MergePrResult>
   fetchFailedCheckLog(ctx: ResolvedTaskRemoteContext, checkId: string): Promise<FailedCheckLogResult>
 }
 
@@ -235,12 +258,19 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
 
   async function getProjectTaskDefaults(
     projectPath: string,
-  ): Promise<{ copyPatterns?: string[]; setupCommand?: string } | null> {
+  ): Promise<{
+    copyPatterns?: string[]
+    setupCommand?: string
+    deliveryDefaults?: ProjectDeliveryDefaults
+  } | null> {
     const saved = await store.getProjectConfig(projectPath)
     if (saved === null) return null
     return {
       ...(saved.worktreeInclude !== undefined ? { copyPatterns: saved.worktreeInclude } : {}),
       ...(saved.setupCommand !== undefined ? { setupCommand: saved.setupCommand } : {}),
+      ...(saved.deliveryDefaults !== undefined
+        ? { deliveryDefaults: saved.deliveryDefaults }
+        : {}),
     }
   }
 
@@ -432,6 +462,81 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     return result
   }
 
+  async function enableAutoMerge(
+    ctx: ResolvedTaskRemoteContext,
+    opts: { prNumber: number; headSha?: string; nodeId?: string; mergeMethod: TaskMergeMethod },
+  ): Promise<AutoMergeAttemptResult> {
+    if (ctx.provider === 'github') {
+      return github.enableAutoMerge({
+        account: ctx.account,
+        token: ctx.token,
+        ownerRepo: ctx.ownerRepo,
+        prNumber: opts.prNumber,
+        ...(opts.nodeId !== undefined ? { nodeId: opts.nodeId } : {}),
+        mergeMethod: opts.mergeMethod,
+        ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
+      })
+    }
+    return gitlab.enableAutoMerge({
+      account: ctx.account,
+      token: ctx.token,
+      ownerRepo: ctx.ownerRepo,
+      prNumber: opts.prNumber,
+      ...(opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
+      mergeMethod: opts.mergeMethod,
+      ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
+    })
+  }
+
+  async function disableAutoMerge(
+    ctx: ResolvedTaskRemoteContext,
+    opts: { prNumber: number; nodeId?: string },
+  ): Promise<{ ok: boolean; reason?: string }> {
+    if (ctx.provider === 'github') {
+      return github.disableAutoMerge({
+        account: ctx.account,
+        token: ctx.token,
+        ownerRepo: ctx.ownerRepo,
+        prNumber: opts.prNumber,
+        ...(opts.nodeId !== undefined ? { nodeId: opts.nodeId } : {}),
+        ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
+      })
+    }
+    return gitlab.disableAutoMerge({
+      account: ctx.account,
+      token: ctx.token,
+      ownerRepo: ctx.ownerRepo,
+      prNumber: opts.prNumber,
+      ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
+    })
+  }
+
+  async function mergePr(
+    ctx: ResolvedTaskRemoteContext,
+    opts: { prNumber: number; headSha?: string; mergeMethod: TaskMergeMethod },
+  ): Promise<MergePrResult> {
+    if (ctx.provider === 'github') {
+      return github.mergePr({
+        account: ctx.account,
+        token: ctx.token,
+        ownerRepo: ctx.ownerRepo,
+        prNumber: opts.prNumber,
+        ...(opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
+        mergeMethod: opts.mergeMethod,
+        ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
+      })
+    }
+    return gitlab.mergePr({
+      account: ctx.account,
+      token: ctx.token,
+      ownerRepo: ctx.ownerRepo,
+      prNumber: opts.prNumber,
+      ...(opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
+      mergeMethod: opts.mergeMethod,
+      ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
+    })
+  }
+
   async function fetchFailedCheckLog(
     ctx: ResolvedTaskRemoteContext,
     checkId: string,
@@ -460,6 +565,9 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     getProjectTaskDefaults,
     resolveTaskRemote,
     pollTaskRemote,
+    enableAutoMerge,
+    disableAutoMerge,
+    mergePr,
     fetchFailedCheckLog,
   }
 }

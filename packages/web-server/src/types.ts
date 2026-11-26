@@ -1,0 +1,102 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+
+import type {
+  BrokerFeature,
+  BrokerReqBody,
+  BrokerReqOp,
+  BrokerResBody,
+  DeviceCap,
+  DeviceSummary,
+  PeerLinkMode,
+  Project,
+  UpdateRecord,
+  UsageQueryResponse,
+} from '@starhive/protocol'
+
+export interface WebLogger {
+  info(message: string): void
+  warn(message: string): void
+  error(message: string): void
+  debug?(message: string): void
+}
+
+export interface WebSessionResult {
+  cookieValue: string
+  expiresAt: string
+}
+
+/** 浏览器登录与会话校验接口（支持 Authority 本地 Auth 与分布式节点 scrypt-v1 + 一次性 Ticket Auth）。 */
+export interface WebAuthProvider {
+  readonly sessionTtlMs: number
+  login(token: string): Promise<WebSessionResult | undefined> | WebSessionResult | undefined
+  loginWithTicket?(ticket: string): WebSessionResult | undefined
+  verifySession(cookieValue: string): boolean
+  logout(cookieValue: string): void
+}
+
+/**
+ * 统一设备通信路由器抽象（取代原 UiHub 对单点 BrokerHub 的硬依赖）：
+ * - 本机设备走进程内零拷贝直调（mode = 'local'）；
+ * - 远端入域设备走 Tailnet mTLS P2P 直连（mode = 'direct'）；
+ * - 未升级老设备可选走过渡期中继（mode = 'relay'）。
+ */
+export interface PeerRouter {
+  readonly selfDeviceId?: string
+  isOnline(deviceId: string): boolean
+  hasCap(deviceId: string, cap: DeviceCap): boolean
+  hasFeature(deviceId: string, feature: BrokerFeature): boolean
+  hasEnginesV2(deviceId: string): boolean
+  currentGen(deviceId: string): number | undefined
+  getSummary(deviceId: string): DeviceSummary | undefined
+  listSummaries(): DeviceSummary[]
+  getLinkMode(deviceId: string): PeerLinkMode | 'offline'
+
+  request<T extends BrokerReqOp>(
+    deviceId: string,
+    op: T,
+    body: BrokerReqBody<T>,
+    timeoutMs?: number,
+  ): Promise<BrokerResBody<T>>
+
+  startExec(deviceId: string, execId: string, body: BrokerReqBody<'exec.start'>): Promise<void>
+  hasActiveExec(deviceId: string, execId: string): boolean
+  sendTerminalFrame(deviceId: string, channel: number, payload: Uint8Array, gen?: number): boolean
+
+  /** 分布式项目聚合与直连写入。 */
+  listProjects(): Promise<Project[]>
+  addProject(deviceId: string, path: string): Promise<Project>
+  deleteProject(deviceId: string, path: string): Promise<void>
+
+  /** 分布式用量聚合查询。 */
+  queryUsage?(params: URLSearchParams): Promise<UsageQueryResponse>
+}
+
+/**
+ * 控制面代理接口：本地 Web 节点收到全局管理写操作时转发给 Authority；
+ * Authority 离线时返回优雅降级错误（503），不影响本地及 P2P 直连开发工作。
+ */
+export interface AuthorityBridge {
+  /** 是否配置了远端 Authority 地址。 */
+  readonly available: boolean
+  /** 转发受支持的全局管理路由（/api/agent-config*、/api/join-tokens、DELETE /api/devices/:id、/api/artifacts*、/api/updates*、/api/config*）。 */
+  proxyRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    sessionCookie: string,
+  ): Promise<boolean>
+  /** 查询全局升级记录（供 /ws/ui resume 回填，离线返回空数组）。 */
+  listUpdates(ids?: readonly string[]): UpdateRecord[]
+}
+
+export interface WebTlsMaterial {
+  keyPem: string
+  certPem: string
+  caPem: string
+}
+
+export interface WebTlsPublicInfo {
+  caFingerprint: string
+  serverPin: string
+  caUrl: string
+}

@@ -16,6 +16,7 @@ import {
 } from '@starhive/protocol'
 
 import type { EngineRuntime, SendPayload } from '../../contracts.js'
+import { prependPathDirs } from '../shared/redactor.js'
 import type { QueueDelivery } from './types.js'
 
 export const MAX_SUMMARY_CHARS = 500
@@ -682,7 +683,12 @@ export function isGitWorktree(cwd: string): Promise<boolean> {
   })
 }
 
-export { extractSessionMessages, fetchSessionMessagesAsc } from './messages.js'
+export {
+  extractChildHistoryEntries,
+  extractSessionMessages,
+  fetchChildHistoryEntriesAsc,
+  fetchSessionMessagesAsc,
+} from './messages.js'
 
 export function buildOpencodeModelRef(
   rawModel: string,
@@ -839,8 +845,10 @@ export function buildOpencodeSpawnEnv(params: {
     }
   }
   const noProxyValue = needsProxy ? noProxyEntries.join(',') : '*'
+  const basePath = process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin'
+  const mergedPath = prependPathDirs(basePath, runtime.extraPathDirs) ?? basePath
   return {
-    PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    PATH: mergedPath,
     ...(process.env.LANG !== undefined ? { LANG: process.env.LANG } : {}),
     ...(process.env.SHELL !== undefined ? { SHELL: process.env.SHELL } : {}),
     ...proxyEnv,

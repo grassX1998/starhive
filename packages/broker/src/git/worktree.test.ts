@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -62,6 +62,30 @@ describe('git worktree parser helpers', () => {
       '',
       '',
     ].join('\0')
+    expect(parseWorktrees(output)).toEqual([
+      { path: '/repo', headSha: '11111111', branch: 'main', isMain: true, locked: false, prunable: false },
+      { path: '/wt/feat-a', headSha: '22222222', branch: 'feat/a', isMain: false, locked: true, prunable: false },
+      { path: '/wt/detached', headSha: '33333333', branch: null, isMain: false, locked: false, prunable: true },
+    ])
+  })
+
+  it('parses newline-delimited worktree porcelain output for Git < 2.36', () => {
+    const output = [
+      'worktree /repo',
+      'HEAD 11111111',
+      'branch refs/heads/main',
+      '',
+      'worktree /wt/feat-a',
+      'HEAD 22222222',
+      'branch refs/heads/feat/a',
+      'locked reason',
+      '',
+      'worktree /wt/detached',
+      'HEAD 33333333',
+      'detached',
+      'prunable gitdir file points to non-existent location',
+      '',
+    ].join('\n')
     expect(parseWorktrees(output)).toEqual([
       { path: '/repo', headSha: '11111111', branch: 'main', isMain: true, locked: false, prunable: false },
       { path: '/wt/feat-a', headSha: '22222222', branch: 'feat/a', isMain: false, locked: true, prunable: false },
@@ -231,6 +255,44 @@ describe('GitManager worktree lifecycle & guards', () => {
     expect(upstreamCheck.trim()).toBe('')
   })
 
+  it('uses FETCH_HEAD over stale remote-tracking ref when remote fetch refspec is restricted', async () => {
+    const remoteRepo = await newDir('starhive-remote-refspec-')
+    await git(remoteRepo, ['init', '--bare', '-q', '-b', 'main'])
+    const localRepo = await createRepo()
+    await git(localRepo, ['remote', 'add', 'origin', remoteRepo])
+    await git(localRepo, ['push', '-u', 'origin', 'main'])
+    await git(localRepo, ['checkout', '-q', '-b', 'release'])
+    await git(localRepo, ['push', '-u', 'origin', 'release'])
+    await git(localRepo, ['checkout', '-q', 'main'])
+    // Simulate a single-branch refspec that only updates refs/remotes/origin/main
+    await git(localRepo, [
+      'config',
+      'remote.origin.fetch',
+      '+refs/heads/main:refs/remotes/origin/main',
+    ])
+
+    // Push a newer commit on release from another clone
+    const otherClone = await newDir('starhive-other-refspec-')
+    await git(otherClone, ['clone', '-q', '-b', 'release', remoteRepo, '.'])
+    await git(otherClone, ['config', 'user.email', 'other@example.com'])
+    await git(otherClone, ['config', 'user.name', 'Other'])
+    await writeFile(join(otherClone, 'release-new.txt'), 'fresh release\n')
+    await git(otherClone, ['add', '--', 'release-new.txt'])
+    await git(otherClone, ['commit', '-q', '-m', 'release advance'])
+    await git(otherClone, ['push', 'origin', 'release'])
+
+    const wtRoot = await newDir('starhive-wt-refspec-')
+    const gitMgr = createGitManager({ home: localRepo, worktreesDir: wtRoot, logger: silentLogger })
+    const created = await gitMgr.worktreeCreate({
+      root: localRepo,
+      baseRef: 'release',
+      branch: 'feat/from-fresh-release',
+      fetchRemote: true,
+    })
+
+    expect(await readFile(join(created.path, 'release-new.txt'), 'utf8')).toBe('fresh release\n')
+  })
+
   it('blocks git.checkout when beforeCheckout guard throws CONFLICT', async () => {
     const repo = await createRepo()
     await git(repo, ['branch', 'other'])
@@ -298,5 +360,133 @@ describe('GitManager worktree lifecycle & guards', () => {
     })
     expect(resetCheck.isAncestor).toBe(true)
     expect(resetCheck.hasCommits).toBe(false)
+  })
+
+  it('uses remote tracking base ref when local base branch is stale behind origin/main', async () => {
+    const remoteRepo = await newDir('starhive-remote-stale-')
+    await git(remoteRepo, ['init', '--bare', '-q', '-b', 'main'])
+    const localRepo = await createRepo()
+    await git(localRepo, ['remote', 'add', 'origin', remoteRepo])
+    await git(localRepo, ['push', '-u', 'origin', 'main'])
+
+    // Advance origin/main by two commits in another clone while localRepo main stays stale
+    const otherClone = await newDir('starhive-other-stale-')
+    await git(otherClone, ['clone', '-q', remoteRepo, '.'])
+    await git(otherClone, ['config', 'user.email', 'other@example.com'])
+    await git(otherClone, ['config', 'user.name', 'Other'])
+    await writeFile(join(otherClone, 'u1.txt'), 'one\n')
+    await git(otherClone, ['add', '--', 'u1.txt'])
+    await git(otherClone, ['commit', '-q', '-m', 'upstream 1'])
+    await writeFile(join(otherClone, 'u2.txt'), 'two\n')
+    await git(otherClone, ['add', '--', 'u2.txt'])
+    await git(otherClone, ['commit', '-q', '-m', 'upstream 2'])
+    await git(otherClone, ['push', 'origin', 'main'])
+
+    const wtRoot = await newDir('starhive-wt-stale-')
+    const gitMgr = createGitManager({ home: localRepo, worktreesDir: wtRoot, logger: silentLogger })
+    const created = await gitMgr.worktreeCreate({
+      root: localRepo,
+      baseRef: 'main',
+      branch: 'task/from-origin',
+      fetchRemote: true,
+    })
+
+    // Fresh branch off origin/main must not report stale commits between local main and origin/main
+    const freshCheck = await gitMgr.mergeCheck({
+      root: created.path,
+      branch: 'task/from-origin',
+      baseRef: 'main',
+    })
+    expect(freshCheck.isAncestor).toBe(true)
+    expect(freshCheck.hasCommits).toBe(false)
+    expect(freshCheck.unpushedCommits).toBe(0)
+
+    // Add 1 commit: unpushedCommits and diffBranch should only count this 1 commit
+    await writeFile(join(created.path, 'feat.txt'), 'feature\n')
+    await gitMgr.stage({ root: created.path, paths: ['feat.txt'] })
+    await gitMgr.commit({ root: created.path, message: 'feat: one commit' })
+
+    const beforeMerge = await gitMgr.mergeCheck({
+      root: created.path,
+      branch: 'task/from-origin',
+      baseRef: 'main',
+    })
+    expect(beforeMerge.isAncestor).toBe(false)
+    expect(beforeMerge.hasCommits).toBe(true)
+    expect(beforeMerge.unpushedCommits).toBe(1)
+
+    const diffBranch = await gitMgr.diffBranch({ root: created.path, baseRef: 'main' })
+    expect(diffBranch.aheadCommits).toHaveLength(1)
+    expect(diffBranch.aheadCommits[0]?.subject).toBe('feat: one commit')
+
+    // Push branch, merge into origin/main from otherClone, fetch origin/main (local main still stale)
+    await git(created.path, ['push', '-u', 'origin', 'task/from-origin'])
+    await git(otherClone, ['fetch', 'origin'])
+    await git(otherClone, ['merge', '--no-ff', '-m', 'merge feat', 'origin/task/from-origin'])
+    await git(otherClone, ['push', 'origin', 'main'])
+    await git(localRepo, ['fetch', 'origin', 'main'])
+
+    const afterRemoteMerge = await gitMgr.mergeCheck({
+      root: created.path,
+      branch: 'task/from-origin',
+      baseRef: 'main',
+    })
+    expect(afterRemoteMerge.isAncestor).toBe(true)
+    expect(afterRemoteMerge.hasCommits).toBe(true)
+    expect(afterRemoteMerge.unpushedCommits).toBe(0)
+  })
+
+  it('falls back to porcelain without -z on Git < 2.36 when listing and removing worktrees', async () => {
+    const repo = await createRepo()
+    const wtRoot = await newDir('starhive-wt-oldgit-')
+    const fakeBinDir = await newDir('starhive-fakegit-')
+    const realGit = (
+      await new Promise<string>((resolve, reject) => {
+        execFile('/bin/sh', ['-lc', 'command -v git'], { encoding: 'utf8' }, (err, out) => {
+          if (err !== null) reject(err)
+          else resolve(out.trim())
+        })
+      })
+    ).trim()
+    const fakeGitPath = join(fakeBinDir, 'git')
+    await writeFile(
+      fakeGitPath,
+      [
+        '#!/bin/sh',
+        'for arg in "$@"; do',
+        '  if [ "$arg" = "-z" ]; then has_z=1; fi',
+        '  if [ "$arg" = "worktree" ]; then has_wt=1; fi',
+        '  if [ "$arg" = "list" ]; then has_list=1; fi',
+        'done',
+        'if [ "$has_wt" = "1" ] && [ "$has_list" = "1" ] && [ "$has_z" = "1" ]; then',
+        "  printf '%s\\n' \"error: unknown switch \\`z'\" >&2",
+        '  printf "%s\\n" "usage: git worktree list [<options>]" >&2',
+        '  exit 129',
+        'fi',
+        `exec "${realGit}" "$@"`,
+        '',
+      ].join('\n'),
+    )
+    await chmod(fakeGitPath, 0o755)
+
+    const gitMgr = createGitManager({
+      home: repo,
+      worktreesDir: wtRoot,
+      env: { ...process.env, PATH: `${fakeBinDir}:${process.env.PATH ?? ''}` },
+      logger: silentLogger,
+    })
+
+    const created = await gitMgr.worktreeCreate({
+      root: repo,
+      baseRef: 'main',
+      branch: 'feat/git-234',
+    })
+    const listed = await gitMgr.worktreeList({ root: repo })
+    expect(listed.worktrees).toHaveLength(2)
+    expect(listed.worktrees.find(wt => wt.branch === 'feat/git-234')).toBeDefined()
+
+    await gitMgr.worktreeRemove({ root: repo, path: created.path, force: true })
+    await gitMgr.branchDelete({ root: repo, branch: 'feat/git-234', force: true })
+    expect((await gitMgr.worktreeList({ root: repo })).worktrees).toHaveLength(1)
   })
 })

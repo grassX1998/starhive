@@ -18,6 +18,7 @@ import {
   apiErrorResponseSchema,
   artifactListResponseSchema,
   artifactUploadResponseSchema,
+  autoUpdateSetResponseSchema,
   configReloadResponseSchema,
   configResponseSchema,
   createJoinTokenResponseSchema,
@@ -29,17 +30,27 @@ import {
   engineVersionsCheckResponseSchema,
   engineVersionsPutResponseSchema,
   gatewayInfoResponseSchema,
+  githubReleasesResponseSchema,
+  githubSyncResponseSchema,
   killExecResponseSchema,
   killSessionResponseSchema,
   listSessionsResponseSchema,
   loginResponseSchema,
   logoutResponseSchema,
+  nodeWebConfigResponseSchema,
+  releaseSourceUpdateResponseSchema,
   removeDeviceResponseSchema,
   updateListResponseSchema,
   updateResponseSchema,
   usageQueryResponseSchema,
   type ArtifactInfo,
   type ArtifactUploadRequest,
+  type AutoUpdateSetResponse,
+  type GitHubReleasesResponse,
+  type GitHubSyncRequest,
+  type GitHubSyncResponse,
+  type ReleaseSourceUpdateRequest,
+  type ReleaseSourceUpdateResponse,
   type AgentConfigGetResponse,
   type AgentConfigImportApplyRequest,
   type AgentConfigImportApplyResponse,
@@ -73,6 +84,8 @@ import {
   type EngineVersionsPutResponse,
   type ExecRequest,
   type LoginResponse,
+  type NodeWebConfigResponse,
+  type NodeWebConfigSetBody,
   type SessionInfo,
   type SessionKind,
   type SystemEngine,
@@ -191,6 +204,31 @@ export class ApiClient {
     return this.request('POST', '/api/login', loginResponseSchema, { token })
   }
 
+  /** 本机 `starhive web open` 一次性登录票据核销（mesh.v1）。 */
+  loginWithTicket(ticket: string): Promise<LoginResponse> {
+    return this.request('POST', '/api/login/ticket', loginResponseSchema, { ticket })
+  }
+
+  getNodeWebConfig(deviceId: string): Promise<NodeWebConfigResponse> {
+    return this.request(
+      'GET',
+      `/api/devices/${encodeURIComponent(deviceId)}/web-config`,
+      nodeWebConfigResponseSchema,
+    )
+  }
+
+  setNodeWebConfig(
+    deviceId: string,
+    patch: NodeWebConfigSetBody,
+  ): Promise<NodeWebConfigResponse> {
+    return this.request(
+      'PUT',
+      `/api/devices/${encodeURIComponent(deviceId)}/web-config`,
+      nodeWebConfigResponseSchema,
+      patch,
+    )
+  }
+
   logout(): Promise<{ ok: true }> {
     return this.request('POST', '/api/logout', logoutResponseSchema)
   }
@@ -297,6 +335,31 @@ export class ApiClient {
 
   uploadArtifact(body: ArtifactUploadRequest): Promise<{ artifact: ArtifactInfo }> {
     return this.request('POST', '/api/artifacts', artifactUploadResponseSchema, body)
+  }
+
+  /** GitHub Release 同步状态、Changelog 列表与自动更新开关；旧后端 404 时返回 undefined。 */
+  async getGitHubReleases(): Promise<GitHubReleasesResponse | undefined> {
+    try {
+      return await this.request('GET', '/api/releases/github', githubReleasesResponseSchema)
+    } catch (error) {
+      if (isApiError(error) && (error.status === 404 || error.code === 'NOT_FOUND')) return undefined
+      throw error
+    }
+  }
+
+  updateReleaseSource(body: ReleaseSourceUpdateRequest): Promise<ReleaseSourceUpdateResponse> {
+    return this.request('PUT', '/api/releases/source', releaseSourceUpdateResponseSchema, body)
+  }
+
+  syncGitHubReleases(body: GitHubSyncRequest = {}): Promise<GitHubSyncResponse> {
+    return this.request('POST', '/api/releases/sync', githubSyncResponseSchema, body)
+  }
+
+  setAutoUpdate(target: string, enabled: boolean): Promise<AutoUpdateSetResponse> {
+    return this.request('PUT', '/api/releases/auto-update', autoUpdateSetResponseSchema, {
+      target,
+      enabled,
+    })
   }
 
   createJoinToken(options?: CreateJoinTokenRequest | number): Promise<CreateJoinTokenResponse> {

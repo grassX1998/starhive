@@ -51,6 +51,7 @@ export interface EditorAreaProps {
   activeDocId: string | null
   connection?: UiConnection | null
   deviceId?: string
+  deviceHome?: string
   agentRuntime?: AgentRuntimeSnapshot | null
   connectionOpen: boolean
   canWrite: boolean
@@ -67,6 +68,7 @@ export interface EditorAreaProps {
   onToggleViewMode?: (id: string) => void
   onOpenFile?: (path: string, line?: number) => void
   onOpenDiff?: (path: string) => void
+  onOpenChildSession?: (childRef: string, title: string) => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
   onExternalViewDiff: (id: string) => void
   onExternalReload: (id: string) => void
@@ -398,8 +400,12 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
               running={childRunning}
               refreshSeq={childRefreshSeq}
               cwd={props.rootPath}
+              {...(props.deviceHome === undefined ? {} : { deviceHome: props.deviceHome })}
               onOpenDiff={path => props.onOpenDiff?.(path)}
               {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+              {...(props.onOpenChildSession === undefined
+                ? {}
+                : { onOpenChildSession: props.onOpenChildSession })}
               {...(props.loadImage === undefined ? {} : { loadImage: props.loadImage })}
             />
           </Suspense>

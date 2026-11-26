@@ -36,9 +36,21 @@ import { createSystemEngineProbe, type SystemEngineProbe } from '../engines/syst
 import type { Credentials } from '../enroll.js'
 import { createExecManager, type ExecManager } from '../exec.js'
 import { createFsManager, type FsManager } from '../fs.js'
-import { GitError, createGitManager, type GitManager } from '../git/runner.js'
+import { createGitManager, GitError, type GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
+import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import {
+  createMeshClusterTransport,
+  type MeshSubtaskPeerPool,
+} from '../mesh/subtaskTransport.js'
 import { createScmManager, type ScmManager } from '../scm/manager.js'
+import {
+  createAutopilotClientMessageId,
+  createDeliveryAutopilot,
+  isChatDiskStateIdle,
+  type DeliveryAutopilot,
+} from '../scm/deliveryAutopilot.js'
+import { createTaskBridgeServer, type TaskBridgeServer } from '../scm/taskBridge.js'
 import { createTaskMonitor, type TaskMonitor } from '../scm/taskMonitor.js'
 import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import { createTmuxManager, type TmuxManager } from '../tmux.js'
@@ -73,6 +85,8 @@ export interface BrokerServices {
   subtaskIpc: SubtaskIpcServer | null
   scm: ScmManager | null
   taskMonitor: TaskMonitor | null
+  deliveryAutopilot: DeliveryAutopilot | null
+  taskBridge: TaskBridgeServer | null
 }
 
 export interface CreateBrokerServicesParams {
@@ -84,7 +98,10 @@ export interface CreateBrokerServicesParams {
   os: string
   arch: string
   home: string
+  hostname?: string
   root: string | null
+  localProjects?: LocalProjectsStore | null
+  getMeshPeerPool?: () => MeshSubtaskPeerPool | null
   tmuxManaged: boolean
   ca: string | null
   toolsEnv: NodeJS.ProcessEnv
@@ -99,6 +116,19 @@ export interface CreateBrokerServicesParams {
   sendBinary: (frame: Uint8Array) => void
   sendEvent: <T extends BrokerEvtOp>(op: T, body: BrokerEvtBody<T>) => boolean
   request: <T extends BrokerReqOp>(op: T, body: BrokerReqBody<T>) => Promise<BrokerResBody<T>>
+  /** mesh.v1：将设备级事件扇出到所有活跃 PeerSession（不影响旧 Hub 通道）。 */
+  onFanoutChatEvent?: (body: BrokerEvtBody<'chat.event'>) => boolean
+  onFanoutTaskSetupProgress?: (body: BrokerEvtBody<'task.setupProgress'>) => boolean
+  onFanoutTaskRemoteStatus?: (body: BrokerEvtBody<'task.remoteStatus'>) => boolean
+  onFanoutEnginesStatus?: (engines: import('@starhive/protocol').EngineStatusMap) => void
+  onLocalUsageRecord?: (record: import('@starhive/protocol').UsageLedgerRecord) => void
+  /** mesh.v1：多会话聚合 exec/terminal 视图，供 Updater drain 协同使用。 */
+  totalActiveExecs?: () => number
+  killAllSessionExecs?: (reason: import('@starhive/protocol').ExecExitReason) => void
+  closeAllSessionTerminals?: (
+    reason: import('@starhive/protocol').TermClosedReason,
+    options?: { notify?: boolean },
+  ) => void
 }
 
 export function createBrokerServices(params: CreateBrokerServicesParams): BrokerServices {
@@ -191,8 +221,19 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             progress: body => params.sendEvent('update.progress', body),
             failed: body => params.sendEvent('update.failed', body),
           },
-          exec,
-          terminal,
+          exec: {
+            activeCount: () => exec.activeCount() + (params.totalActiveExecs?.() ?? 0),
+            killAll: reason => {
+              exec.killAll(reason)
+              params.killAllSessionExecs?.(reason)
+            },
+          },
+          terminal: {
+            closeAll: (reason, opts) => {
+              terminal.closeAll(reason, opts)
+              params.closeAllSessionTerminals?.(reason, opts)
+            },
+          },
           ...(options.updaterTimeouts !== undefined ? { timeouts: options.updaterTimeouts } : {}),
           ...(options.updaterExit !== undefined ? { exit: options.updaterExit } : {}),
           logger,
@@ -241,6 +282,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
         engines: projectEnginesForNegotiated(params.getNegotiated(), map),
       })
     }
+    params.onFanoutEnginesStatus?.(map)
   })
 
   let authProbeTimer: ReturnType<typeof setInterval> | null = null
@@ -301,6 +343,36 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           },
         })
   scmRef = scm
+  const deliveryAutopilot: DeliveryAutopilot | null =
+    root === null || scm === null
+      ? null
+      : createDeliveryAutopilot({
+          brokerRoot: root,
+          scm,
+          getGit: () => git,
+          getChatBridge: () =>
+            chatRef === null
+              ? null
+              : {
+                  isChatIdleAndReady: chatId => isChatDiskStateIdle(root, chatId),
+                  sendAutopilotPrompt: async (chatId, prompt) => {
+                    await chatRef?.dispatch('chat.send', {
+                      chatId,
+                      clientMessageId: createAutopilotClientMessageId(),
+                      input: { kind: 'prompt', text: prompt },
+                      clientProto: 3,
+                    })
+                  },
+                  invalidateChatSummary: chatId => {
+                    chatRef?.invalidateChatSummary?.(chatId)
+                  },
+                },
+          sendTaskRemoteStatus: body =>
+            hasScmV1(params.getNegotiated())
+              ? params.sendEvent('task.remoteStatus', body)
+              : false,
+          logger,
+        })
   const taskMonitor: TaskMonitor | null =
     root === null || scm === null
       ? null
@@ -308,10 +380,17 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           brokerRoot: root,
           scm,
           getGit: () => git,
-          sendTaskRemoteStatus: body =>
-            hasScmV1(params.getNegotiated())
+          sendTaskRemoteStatus: body => {
+            const hubSent = hasScmV1(params.getNegotiated())
               ? params.sendEvent('task.remoteStatus', body)
-              : false,
+              : false
+            const peerSent = params.onFanoutTaskRemoteStatus?.(body) ?? false
+            return hubSent || peerSent
+          },
+          onStatusPolled:
+            deliveryAutopilot !== null
+              ? (chatId, status) => deliveryAutopilot.onRemoteStatus(chatId, status)
+              : undefined,
           onRemoteStatusChanged: chatId => {
             chatRef?.invalidateChatSummary?.(chatId)
           },
@@ -322,7 +401,18 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   const mcpNodePath = options.chat?.nodePath ?? process.execPath
   const mcpEntryPath =
     options.chat?.agentHostEntry ?? (root !== null ? join(root, 'current', 'main.mjs') : '')
-
+  const taskBridge: TaskBridgeServer | null =
+    root === null || scm === null
+      ? null
+      : createTaskBridgeServer({
+          brokerRoot: root,
+          scm,
+          getGit: () => git,
+          getTaskMonitor: () => taskMonitor,
+          getDeliveryAutopilot: () => deliveryAutopilot,
+          ...(options.chat?.nodePath !== undefined ? { nodePath: options.chat.nodePath } : {}),
+          logger,
+        })
   const chat =
     root === null
       ? null
@@ -379,17 +469,22 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
                   event: projectChatEventWithoutLazy(projected.seq, projected.event),
                 }
               }
-              return params.sendEvent(
+              const hubSent = params.sendEvent(
                 'chat.event',
                 params.hasFeature('chat.images.v1')
                   ? projected
                   : { ...projected, event: downgradeChatEventImages(projected.event) },
               )
+              const peerSent = params.onFanoutChatEvent?.(body) ?? false
+              return hubSent || peerSent
             },
-            sendTaskSetupProgress: body =>
-              hasTasksV1(params.getNegotiated())
+            sendTaskSetupProgress: body => {
+              const hubSent = hasTasksV1(params.getNegotiated())
                 ? params.sendEvent('task.setupProgress', body)
-                : false,
+                : false
+              const peerSent = params.onFanoutTaskSetupProgress?.(body) ?? false
+              return hubSent || peerSent
+            },
             ...(params.onChatsChanged !== undefined ? { onChatsChanged: params.onChatsChanged } : {}),
           },
           systemEnginesAllowed: () => hasEnginesV2(params.getNegotiated()),
@@ -401,30 +496,75 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           ...(scm !== null
             ? { getProjectTaskDefaults: projectPath => scm.getProjectTaskDefaults(projectPath) }
             : {}),
+          ...(scm !== null && taskBridge !== null
+            ? {
+                resolveTaskRuntimePatch: async meta => {
+                  if (meta.kind !== 'task' || meta.worktree === undefined) return null
+                  const bridgeCtx = await taskBridge.issueForChat(meta.chatId)
+                  const remoteCtx = await scm.resolveTaskRemote(meta).catch(() => null)
+                  const defaults =
+                    meta.projectPath !== undefined
+                      ? (await scm.getProjectTaskDefaults(meta.projectPath).catch(() => null))
+                          ?.deliveryDefaults
+                      : undefined
+                  const promptEnabled =
+                    meta.parentTask === undefined &&
+                    remoteCtx !== null &&
+                    defaults?.deliveryPromptEnabled !== false
+                  return {
+                    env: {
+                      STARHIVE_TASK_MODE: '1',
+                      STARHIVE_TASK_BRANCH: meta.worktree.branch,
+                      STARHIVE_TASK_BASE_BRANCH: meta.worktree.baseBranch,
+                      STARHIVE_TASK_DELIVERY_PROMPT: promptEnabled ? '1' : '0',
+                      STARHIVE_TASK_BRIDGE_SOCKET: bridgeCtx.socketPath,
+                      STARHIVE_TASK_BRIDGE_TOKEN: bridgeCtx.token,
+                    },
+                    extraPathDirs: [bridgeCtx.binDir],
+                  }
+                },
+              }
+            : {}),
+          ...(deliveryAutopilot !== null
+            ? { onChatInterrupt: chatId => deliveryAutopilot.onUserInterrupt(chatId) }
+            : {}),
+          ...(taskBridge !== null
+            ? { onChatClosed: chatId => taskBridge.revokeForChat(chatId) }
+            : {}),
           ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
             ? { brokerVersion: version }
             : {}),
-          ...(usage !== null ? { onUsage: record => usage.record(record) } : {}),
+          ...(usage !== null || params.onLocalUsageRecord !== undefined
+            ? {
+                onUsage: record => {
+                  usage?.record(record)
+                  params.onLocalUsageRecord?.(record)
+                },
+              }
+            : {}),
           logger,
           random,
         })
   chatRef = chat
 
-  const clusterTransport: ClusterTransport = {
+  const clusterTransport: ClusterTransport = createMeshClusterTransport({
     selfNodeId: credentials.deviceId,
-    async listClusterProjects() {
-      if (!hasSubtasksV1(params.getNegotiated())) return []
-      const res = await params.request('cluster.projects', {})
-      return res.projects
+    getSelfHostname: () => params.hostname ?? credentials.deviceId,
+    listLocalProjects: () => params.localProjects?.list() ?? [],
+    getPeerPool: () => params.getMeshPeerPool?.() ?? null,
+    fallbackGateway: {
+      hasSubtasks: () => hasSubtasksV1(params.getNegotiated()),
+      async listProjects() {
+        const res = await params.request('cluster.projects', {})
+        return res.projects
+      },
+      async callNode(targetNodeId, op, body) {
+        const res = await params.request('cluster.nodeCall', { targetNodeId, op, body })
+        return res.result
+      },
     },
-    async callNode(targetNodeId, op, body) {
-      if (!hasSubtasksV1(params.getNegotiated())) {
-        throw new Error('当前连接未协商 subtasks.v1，无法跨节点编排 Subtask')
-      }
-      const res = await params.request('cluster.nodeCall', { targetNodeId, op, body })
-      return res.result
-    },
-  }
+    logger,
+  })
 
   const subtaskIpc: SubtaskIpcServer | null =
     root === null || chat === null
@@ -461,5 +601,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     subtaskIpc,
     scm,
     taskMonitor,
+    deliveryAutopilot,
+    taskBridge,
   }
 }

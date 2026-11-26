@@ -11,18 +11,25 @@ import { runTaskMcpServer } from './chat/taskMcpServer.js'
 import { enrollDevice, updateGatewayUrl } from './enroll.js'
 import { createBroker } from './index.js'
 import { createConsoleLogger, type Logger } from './log.js'
+import { sendControlCommand } from './mesh/controlSocket.js'
 import { addTrustKeyFile } from './trust.js'
 import { loadPendingUpdateReceipt, markUpdateReceiptReported } from './update-receipt.js'
 
 export const DEFAULT_ROOT = join(homedir(), '.local/share/starhive-broker2')
 
 export interface CliCommand {
-  name: 'enroll' | 'run' | 'trust' | 'set-gateway' | 'agent-host' | 'task-mcp' | 'help'
+  name: 'enroll' | 'run' | 'trust' | 'set-gateway' | 'agent-host' | 'task-mcp' | 'web' | 'help'
   root: string
   gatewayUrl?: string
   token?: string
   /** agent-host 子命令的对话 id。 */
   chatId?: string
+  /** web 子命令动作：enable | disable | status | open。 */
+  webAction?: 'enable' | 'disable' | 'status' | 'open'
+  webBind?: 'loopback' | 'tailnet'
+  webPort?: number
+  peerPort?: number
+  webDir?: string
   /** 从 stdin 读取 join token（优先于 --token，避免出现在进程参数里）。 */
   tokenStdin?: boolean
   /** 钉扎 gateway CA 的 PEM 文件路径。 */
@@ -43,7 +50,19 @@ export interface CliIo {
   logger?: Logger
 }
 
-const VALUE_OPTIONS = new Set(['gateway', 'token', 'root', 'tmux-socket', 'trust', 'drain-ms', 'ca'])
+const VALUE_OPTIONS = new Set([
+  'gateway',
+  'token',
+  'root',
+  'tmux-socket',
+  'trust',
+  'drain-ms',
+  'ca',
+  'bind',
+  'port',
+  'peer-port',
+  'web-dir',
+])
 const FLAG_OPTIONS = new Set(['token-stdin', 'tmux-managed'])
 
 function parsePositiveInt(name: string, raw: string): number {
@@ -104,6 +123,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
     name !== 'set-gateway' &&
     name !== 'agent-host' &&
     name !== 'task-mcp' &&
+    name !== 'web' &&
     name !== 'help'
   ) {
     throw new Error(`unknown command: ${name}`)
@@ -112,6 +132,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
   let trustKeyFile: string | undefined = values.get('trust')
   let gatewayUrl: string | undefined = values.get('gateway')
   let chatId: string | undefined
+  let webAction: 'enable' | 'disable' | 'status' | 'open' | undefined
   if (name === 'trust') {
     if (positionals[1] !== 'add') throw new Error('usage: trust add <pubkey.pem> [--root <dir>]')
     trustKeyFile = positionals[2]
@@ -131,17 +152,37 @@ export function parseCliArgs(argv: string[]): CliCommand {
       throw new Error('usage: agent-host <chatId> --root <dir>')
     }
     if (positionals.length > 2) throw new Error(`unexpected argument: ${positionals[2] ?? ''}`)
+  } else if (name === 'web') {
+    const action = positionals[1]
+    if (action !== 'enable' && action !== 'disable' && action !== 'status' && action !== 'open') {
+      throw new Error('usage: web enable|disable|status|open [--bind loopback|tailnet] [--port <port>] [--root <dir>]')
+    }
+    webAction = action
+    if (positionals.length > 2) throw new Error(`unexpected argument: ${positionals[2] ?? ''}`)
   } else if (positionals.length > 1) {
     throw new Error(`unexpected argument: ${positionals[1] ?? ''}`)
   }
 
   const drainRaw = values.get('drain-ms')
   const drainTimeoutMs = drainRaw !== undefined ? parsePositiveInt('--drain-ms', drainRaw) : undefined
+  const webBindRaw = values.get('bind')
+  if (webBindRaw !== undefined && webBindRaw !== 'loopback' && webBindRaw !== 'tailnet') {
+    throw new Error('--bind must be loopback or tailnet')
+  }
+  const webPortRaw = values.get('port')
+  const webPort = webPortRaw !== undefined ? parsePositiveInt('--port', webPortRaw) : undefined
+  const peerPortRaw = values.get('peer-port')
+  const peerPort = peerPortRaw !== undefined ? parsePositiveInt('--peer-port', peerPortRaw) : undefined
 
   return {
     name,
     root: values.get('root') ?? rootFromEnv(),
     ...(chatId !== undefined ? { chatId } : {}),
+    ...(webAction !== undefined ? { webAction } : {}),
+    ...(webBindRaw !== undefined ? { webBind: webBindRaw } : {}),
+    ...(webPort !== undefined ? { webPort } : {}),
+    ...(peerPort !== undefined ? { peerPort } : {}),
+    ...(values.get('web-dir') !== undefined ? { webDir: values.get('web-dir') } : {}),
     ...(gatewayUrl !== undefined ? { gatewayUrl } : {}),
     ...(values.get('token') !== undefined ? { token: values.get('token') } : {}),
     ...(flags.has('token-stdin') ? { tokenStdin: true } : {}),
@@ -163,7 +204,8 @@ function printUsage(): void {
     [
       'usage:',
       '  starhive-broker enroll --gateway <url> (--token-stdin | --token <join-token>) [--ca <ca.pem>] [--root <dir>] [--trust <pubkey.pem>]',
-      '  starhive-broker run [--root <dir>] [--tmux-socket <name>] [--tmux-managed] [--drain-ms <ms>]',
+      '  starhive-broker run [--root <dir>] [--tmux-socket <name>] [--tmux-managed] [--drain-ms <ms>] [--peer-port <port>] [--web-dir <dir>]',
+      '  starhive-broker web enable|disable|status|open [--bind loopback|tailnet] [--port <port>] [--root <dir>]',
       '  starhive-broker trust add <pubkey.pem> [--root <dir>]',
       '  starhive-broker set-gateway <url> [--root <dir>]',
       '  starhive-broker agent-host <chatId> --root <dir>   (由 broker 内部拉起)',
@@ -254,6 +296,29 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
     }
   }
 
+  if (command.name === 'web') {
+    const action = command.webAction ?? 'status'
+    try {
+      const controlAction =
+        action === 'enable'
+          ? 'web.enable'
+          : action === 'disable'
+            ? 'web.disable'
+            : action === 'open'
+              ? 'web.open'
+              : 'web.status'
+      const params: Record<string, unknown> = {}
+      if (command.webBind !== undefined) params.bind = command.webBind
+      if (command.webPort !== undefined) params.port = command.webPort
+      const res = await sendControlCommand(command.root, controlAction, params)
+      stdout.write(`${JSON.stringify(res, null, 2)}\n`)
+      return 0
+    } catch (error) {
+      logger.error(`web ${action} failed: ${(error as Error).message}`)
+      return 1
+    }
+  }
+
   if (command.name === 'set-gateway') {
     if (command.gatewayUrl === undefined) {
       logger.error('set-gateway requires a URL')
@@ -339,6 +404,13 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
       ? { updaterTimeouts: { drainMs: command.drainTimeoutMs } }
       : {}),
     ...(pendingUpdateReceipt !== null ? { pendingUpdateReceipt } : {}),
+    mesh: {
+      peerEnabled: true,
+      webSupported: true,
+      controlSocket: true,
+      ...(command.peerPort !== undefined ? { peerPort: command.peerPort } : {}),
+      ...(command.webDir !== undefined ? { webDir: command.webDir } : {}),
+    },
     onUpdateReceiptReported: txnId => markUpdateReceiptReported(command.root, txnId),
     logger: io.logger ?? createConsoleLogger(),
     onReady: () => {

@@ -32,6 +32,13 @@ export default [
     rules: ban(['@starhive/*'], 'protocol is pure and must not import another @starhive/* package.'),
   },
   {
+    files: ['packages/web-server/src/**/*.{ts,tsx}'],
+    rules: ban(
+      ['@starhive/gateway', '@starhive/broker', '@starhive/web', '@starhive/launcher', '@starhive/release'],
+      'web-server must stay decoupled from gateway, broker, web, launcher, and release.',
+    ),
+  },
+  {
     files: ['packages/launcher/src/**/*.{ts,tsx}'],
     rules: ban(['@starhive/gateway', '@starhive/broker', '@starhive/web'], 'launcher must stay business-agnostic.'),
   },

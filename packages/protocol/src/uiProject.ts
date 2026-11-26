@@ -24,9 +24,17 @@ export interface LegacyDeviceStatusBody {
   device: LegacyDeviceSummary
 }
 
-/** 去掉 DeviceSummary 上 Phase C 新增的 engines 字段，并剥离 engines.v2 的 tools.agy。 */
+/** 去掉 DeviceSummary 上 Phase C 新增的 engines 字段，并剥离 engines.v2 的 tools.agy 与 mesh.v1 字段。 */
 export function projectLegacyDeviceSummary(device: DeviceSummary): LegacyDeviceSummary {
-  const { engines: _engines, ...legacy } = device
+  const {
+    engines: _engines,
+    peerPort: _peerPort,
+    webEnabled: _webEnabled,
+    webBind: _webBind,
+    webPort: _webPort,
+    linkMode: _linkMode,
+    ...legacy
+  } = device
   if (legacy.tools?.agy !== undefined) {
     return { ...legacy, tools: projectDeviceToolsWithoutSystemEngines(legacy.tools) }
   }
@@ -151,4 +159,26 @@ export function projectUiEnginesStatusBodyWithoutAuth(body: {
 export function projectResumeResponseWithoutEngineAuth(response: ResumeResponse): ResumeResponse {
   const devices = response.devices.map(projectDeviceSummaryWithoutEngineAuth)
   return { ...response, devices }
+}
+
+/** 未协商 mesh.v1 的 Web：设备摘要去掉 mesh.v1 字段。 */
+export function projectDeviceSummaryWithoutMesh(device: DeviceSummary): DeviceSummary {
+  if (
+    device.peerPort === undefined &&
+    device.webEnabled === undefined &&
+    device.webBind === undefined &&
+    device.webPort === undefined &&
+    device.linkMode === undefined
+  ) {
+    return device
+  }
+  const {
+    peerPort: _peerPort,
+    webEnabled: _webEnabled,
+    webBind: _webBind,
+    webPort: _webPort,
+    linkMode: _linkMode,
+    ...rest
+  } = device
+  return rest
 }

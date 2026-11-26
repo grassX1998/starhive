@@ -1,3 +1,5 @@
+import { delimiter } from 'node:path'
+
 /** 代理类环境变量名：值可能是局域网 URL，不应作为密钥脱敏目标以免误伤日志。 */
 export const PROXY_ENV_NAMES: ReadonlySet<string> = new Set([
   'http_proxy',
@@ -10,7 +12,7 @@ export const PROXY_ENV_NAMES: ReadonlySet<string> = new Set([
   'ALL_PROXY',
 ])
 
-/** Starhive 会话非敏感元数据环境变量：路径/ID 永不当作密钥脱敏。 */
+/** Starhive 会话非敏感元数据环境变量：路径/ID 永不当作密钥脱敏（注意：不含 BRIDGE_TOKEN）。 */
 export const NON_SECRET_STARHIVE_ENV_NAMES: ReadonlySet<string> = new Set([
   'STARHIVE_CHAT_ID',
   'STARHIVE_PLAN_DIR',
@@ -18,7 +20,38 @@ export const NON_SECRET_STARHIVE_ENV_NAMES: ReadonlySet<string> = new Set([
   'STARHIVE_TASKS_FILE',
   'STARHIVE_TASK_IPC',
   'STARHIVE_SUBTASK_PARENT',
+  'STARHIVE_TASK_MODE',
+  'STARHIVE_TASK_BRANCH',
+  'STARHIVE_TASK_BASE_BRANCH',
+  'STARHIVE_TASK_DELIVERY_PROMPT',
+  'STARHIVE_TASK_BRIDGE_SOCKET',
 ])
+
+/** 把额外目录安全地前置到 PATH（去重且不覆盖原 PATH）。 */
+export function prependPathDirs(
+  currentPath: string | undefined,
+  extraDirs: readonly string[] | undefined,
+): string | undefined {
+  if (extraDirs === undefined || extraDirs.length === 0) return currentPath
+  const existing = (currentPath ?? '').split(delimiter).filter(Boolean)
+  const next: string[] = []
+  const seen = new Set<string>()
+  for (const dir of [...extraDirs, ...existing]) {
+    if (dir.length === 0 || seen.has(dir)) continue
+    seen.add(dir)
+    next.push(dir)
+  }
+  return next.join(delimiter)
+}
+
+/** 原地把额外 PATH 目录前置到目标环境变量对象（无额外目录时无副作用）。 */
+export function applyExtraPathDirs(
+  env: NodeJS.ProcessEnv,
+  extraDirs: readonly string[] | undefined,
+): void {
+  const merged = prependPathDirs(env.PATH, extraDirs)
+  if (merged !== undefined) env.PATH = merged
+}
 
 const DEFAULT_MIN_SECRET_LENGTH = 8
 

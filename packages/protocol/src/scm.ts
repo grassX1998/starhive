@@ -11,24 +11,43 @@ import {
   GIT_REMOTE_TRANSPORTS,
   SCM_PROVIDERS,
   SCM_PROXY_MODES,
+  TASK_AUTO_MERGE_MODES,
   TASK_CI_STATES,
+  TASK_CONFLICT_STRATEGIES,
+  TASK_DELIVERY_PHASES,
+  TASK_MERGE_METHODS,
+  TASK_PR_MERGE_STATES,
   TASK_PR_STATES,
   gitRemoteTransportSchema,
   scmProviderSchema,
   scmProxyModeSchema,
+  taskAutoMergeModeSchema,
   taskCiCheckSchema,
   taskCiStateSchema,
   taskCiSummarySchema,
+  taskConflictStrategySchema,
+  taskDeliveryPhaseSchema,
+  taskDeliveryPolicySchema,
+  taskDeliveryStateSchema,
+  taskMergeMethodSchema,
   taskPrInfoSchema,
+  taskPrMergeStateSchema,
   taskPrStateSchema,
   taskRemoteStatusSchema,
   type GitRemoteTransport,
   type ScmProvider,
   type ScmProxyMode,
+  type TaskAutoMergeMode,
   type TaskCiCheck,
   type TaskCiState,
   type TaskCiSummary,
+  type TaskConflictStrategy,
+  type TaskDeliveryPhase,
+  type TaskDeliveryPolicy,
+  type TaskDeliveryState,
+  type TaskMergeMethod,
   type TaskPrInfo,
+  type TaskPrMergeState,
   type TaskPrState,
   type TaskRemoteStatus,
 } from './scmStatus.js'
@@ -37,24 +56,43 @@ export {
   GIT_REMOTE_TRANSPORTS,
   SCM_PROVIDERS,
   SCM_PROXY_MODES,
+  TASK_AUTO_MERGE_MODES,
   TASK_CI_STATES,
+  TASK_CONFLICT_STRATEGIES,
+  TASK_DELIVERY_PHASES,
+  TASK_MERGE_METHODS,
+  TASK_PR_MERGE_STATES,
   TASK_PR_STATES,
   gitRemoteTransportSchema,
   scmProviderSchema,
   scmProxyModeSchema,
+  taskAutoMergeModeSchema,
   taskCiCheckSchema,
   taskCiStateSchema,
   taskCiSummarySchema,
+  taskConflictStrategySchema,
+  taskDeliveryPhaseSchema,
+  taskDeliveryPolicySchema,
+  taskDeliveryStateSchema,
+  taskMergeMethodSchema,
   taskPrInfoSchema,
+  taskPrMergeStateSchema,
   taskPrStateSchema,
   taskRemoteStatusSchema,
   type GitRemoteTransport,
   type ScmProvider,
   type ScmProxyMode,
+  type TaskAutoMergeMode,
   type TaskCiCheck,
   type TaskCiState,
   type TaskCiSummary,
+  type TaskConflictStrategy,
+  type TaskDeliveryPhase,
+  type TaskDeliveryPolicy,
+  type TaskDeliveryState,
+  type TaskMergeMethod,
   type TaskPrInfo,
+  type TaskPrMergeState,
   type TaskPrState,
   type TaskRemoteStatus,
 }
@@ -204,6 +242,19 @@ export const scmAccountTestResponseSchema = z
 
 export type ScmAccountTestResponse = z.infer<typeof scmAccountTestResponseSchema>
 
+export const projectDeliveryDefaultsSchema = z
+  .object({
+    deliveryPromptEnabled: z.boolean().optional(),
+    defaultMergeMethod: taskMergeMethodSchema.optional(),
+    allowBrokerFallbackMerge: z.boolean().optional(),
+    conflictStrategy: taskConflictStrategySchema.optional(),
+    maxCiFixRounds: z.number().int().min(0).max(10).optional(),
+    maxConflictRounds: z.number().int().min(0).max(10).optional(),
+  })
+  .strict()
+
+export type ProjectDeliveryDefaults = z.infer<typeof projectDeliveryDefaultsSchema>
+
 export const projectScmConfigSchema = z
   .object({
     remoteName: nonEmptyStringSchema.max(128),
@@ -213,6 +264,7 @@ export const projectScmConfigSchema = z
     worktreeInclude: z.array(nonEmptyStringSchema.max(256)).max(64).optional(),
     setupCommand: z.string().max(1024).optional(),
     ciMonitorEnabled: z.boolean(),
+    deliveryDefaults: projectDeliveryDefaultsSchema.optional(),
   })
   .strict()
 
@@ -255,6 +307,10 @@ export const scmPrCreateBodySchema = z
     body: z.string().max(16384).optional(),
     baseBranch: nonEmptyStringSchema.max(255).optional(),
     draft: z.boolean().optional(),
+    autoMerge: z.boolean().optional(),
+    mergeMethod: taskMergeMethodSchema.optional(),
+    autoFixCi: z.boolean().optional(),
+    autoResolveConflict: z.boolean().optional(),
   })
   .strict()
 
@@ -268,6 +324,32 @@ export const scmPrCreateResponseSchema = z
   .strict()
 
 export type ScmPrCreateResponse = z.infer<typeof scmPrCreateResponseSchema>
+
+export const taskDeliveryUpdateBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    action: z.enum(['configure', 'pause', 'resume', 'disable']),
+    autoMerge: z.boolean().optional(),
+    mergeMethod: taskMergeMethodSchema.optional(),
+    autoFixCi: z.boolean().optional(),
+    autoResolveConflict: z.boolean().optional(),
+    conflictStrategy: taskConflictStrategySchema.optional(),
+    maxCiFixRounds: z.number().int().min(0).max(10).optional(),
+    maxConflictRounds: z.number().int().min(0).max(10).optional(),
+    reason: z.string().max(512).optional(),
+  })
+  .strict()
+
+export type TaskDeliveryUpdateBody = z.infer<typeof taskDeliveryUpdateBodySchema>
+
+export const taskDeliveryUpdateResponseSchema = z
+  .object({
+    delivery: taskDeliveryStateSchema,
+    remoteStatus: taskRemoteStatusSchema.optional(),
+  })
+  .strict()
+
+export type TaskDeliveryUpdateResponse = z.infer<typeof taskDeliveryUpdateResponseSchema>
 
 // ---------------------------------------------------------------------------
 // task.refreshRemote / task.failedCheckLog / task.remoteStatus（scm.v1）
@@ -332,6 +414,7 @@ export const SCM_V1_ONLY_OPS = [
   'scm.prCreate',
   'task.refreshRemote',
   'task.failedCheckLog',
+  'task.deliveryUpdate',
   'task.remoteStatus',
 ] as const
 

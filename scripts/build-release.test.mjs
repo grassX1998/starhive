@@ -10,7 +10,9 @@ import {
   artifactBaseName,
   assertIntegrity,
   assertMachOArch,
+  decodeSigningKeyEnv,
   machoArchOfPlatform,
+  normalizeExplicitVersion,
   parseArgs,
   prepareNodePtyDarwin,
   readMachOCpuTypes,
@@ -196,5 +198,17 @@ describe('制品命名与参数', () => {
   it('非法平台与缺值报错', () => {
     expect(() => parseArgs(['--platform', 'windows-x64'])).toThrow(/--platform must be one of/)
     expect(() => parseArgs(['--platform'])).toThrow(/missing value for --platform/)
+  })
+
+  it('支持 --version 显式版本号与 STARHIVE_RELEASE_SIGNING_KEY 解析', () => {
+    expect(parseArgs(['--version', 'v0.2.0'])).toMatchObject({ version: '0.2.0' })
+    expect(normalizeExplicitVersion('0.2.0-rc.1')).toBe('0.2.0-rc.1')
+    expect(() => normalizeExplicitVersion('../bad')).toThrow(/invalid --version/)
+
+    const pem = '-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----'
+    expect(decodeSigningKeyEnv(pem)).toBe(`${pem}\n`)
+    expect(decodeSigningKeyEnv(Buffer.from(pem).toString('base64'))).toBe(`${pem}\n`)
+    expect(decodeSigningKeyEnv('')).toBeUndefined()
+    expect(() => decodeSigningKeyEnv('not-a-key')).toThrow(/STARHIVE_RELEASE_SIGNING_KEY/)
   })
 })

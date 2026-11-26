@@ -1,0 +1,364 @@
+import { createHash, randomBytes, X509Certificate } from 'node:crypto'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, join } from 'node:path'
+
+import {
+  DEFAULT_WEB_PORT,
+  nodeWebConfigSchema,
+  type DeviceSummary,
+  type NodeWebConfig,
+  type PeerDirectoryDocument,
+  type PeerDirectoryEntry,
+} from '@starhive/protocol'
+import {
+  LocalWebAuth,
+  MeshUiHub,
+  createMeshWebServer,
+  type MeshWebServer,
+} from '@starhive/web-server'
+
+import { silentLogger, type Logger } from '../log.js'
+import { MtlsAuthorityBridge } from './authorityBridge.js'
+import type { DeviceTlsMaterial, MeshCertManager } from './certManager.js'
+import { MtlsPeerPool } from './peerPool.js'
+import { MeshPeerRouter } from './peerRouter.js'
+import type { DeviceRuntime, WebConfigController } from './peerSession.js'
+
+const NODE_CONFIG_VERSION = 1
+
+interface StoredNodeConfig {
+  version: number
+  web: NodeWebConfig
+}
+
+export interface LocalWebServiceOptions {
+  root: string
+  selfDeviceId: string
+  version: string
+  webDir: string
+  authorityUrl: string
+  gatewayCa?: string | null
+  runtime: DeviceRuntime
+  certManager: MeshCertManager
+  getSelfSummary: () => DeviceSummary
+  getTailnetIp?: () => string | undefined
+  resolvePeerEndpoint?: (entry: PeerDirectoryEntry) => { host: string; port: number } | null
+  initialConfig?: Partial<NodeWebConfig>
+  onConfigChanged?: (config: NodeWebConfig) => void
+  logger?: Logger
+}
+
+function defaultWebConfig(overrides?: Partial<NodeWebConfig>): NodeWebConfig {
+  return {
+    enabled: overrides?.enabled ?? false,
+    bind: overrides?.bind ?? 'loopback',
+    port: overrides?.port ?? DEFAULT_WEB_PORT,
+  }
+}
+
+function tlsPublicInfoOf(material: DeviceTlsMaterial): {
+  caFingerprint: string
+  serverPin: string
+  caUrl: string
+} {
+  const caCert = new X509Certificate(material.caPem)
+  const serverCert = new X509Certificate(material.certPem)
+  const spki = serverCert.publicKey.export({ type: 'spki', format: 'der' })
+  return {
+    caFingerprint: createHash('sha256').update(caCert.raw).digest('hex'),
+    serverPin: `sha256//${createHash('sha256').update(spki).digest('base64')}`,
+    caUrl: '/ca.crt',
+  }
+}
+
+/**
+ * 节点可开关本地 Web 服务管理器：
+ * - 持久化 `<root>/state/node-config.json`；
+ * - 支持运行时热启停（`setConfig({ enabled: true/false })`），不重启守护进程、不断 tmux / PeerServer；
+ * - 内置 `MeshPeerRouter`（本机 0 跳零拷贝 + 远端 mTLS 1 跳直连）与 `LocalWebAuth`（scrypt 域口令 + 60s 一次性 open ticket）。
+ */
+export class LocalWebService implements WebConfigController {
+  private readonly configPath: string
+  private readonly options: LocalWebServiceOptions
+  private readonly logger: Logger
+  private readonly startedAt: string
+  private readonly bridge: MtlsAuthorityBridge
+  private readonly auth: LocalWebAuth
+  private readonly pool: MtlsPeerPool
+  private readonly router: MeshPeerRouter
+  private readonly uiHub: MeshUiHub
+  private config: NodeWebConfig
+  private server: MeshWebServer | null = null
+  private boundPort = 0
+  private boundHosts: string[] = []
+  private closing = false
+
+  constructor(options: LocalWebServiceOptions) {
+    this.options = options
+    this.logger = options.logger ?? silentLogger
+    this.startedAt = new Date().toISOString()
+    this.configPath = join(options.root, 'state', 'node-config.json')
+    this.config = this.loadConfig(options.initialConfig)
+
+    let authRef: LocalWebAuth | null = null
+    this.bridge = new MtlsAuthorityBridge({
+      authorityUrl: options.authorityUrl,
+      getCaPem: () => options.certManager.tlsMaterial?.caPem ?? options.gatewayCa ?? null,
+      getAuthorityCookie: localCookie => authRef?.getAuthorityCookie(localCookie),
+    })
+
+    this.auth = new LocalWebAuth({
+      getVerifier: () => options.certManager.currentDirectory?.adminAuth,
+      exchangeAuthoritySession: token => this.bridge.exchangeAdminSession(token),
+    })
+    authRef = this.auth
+
+    let uiHubRef: MeshUiHub | null = null
+    let routerRef: MeshPeerRouter | null = null
+    const callbacks = {
+      onDeviceChanged: (summary: DeviceSummary) => uiHubRef?.deviceStatus(summary),
+      onPeerDisconnected: (deviceId: string, gen: number) => uiHubRef?.peerDisconnected(deviceId, gen),
+      onExecOutput: (deviceId: string, body: Parameters<MeshUiHub['execOutput']>[1]) =>
+        uiHubRef?.execOutput(deviceId, body),
+      onExecExit: (deviceId: string, body: Parameters<MeshUiHub['execExit']>[1]) => {
+        routerRef?.markExecExited(deviceId, body.execId)
+        uiHubRef?.execExit(deviceId, body)
+      },
+      onFsChanged: (deviceId: string, body: Parameters<MeshUiHub['fsChanged']>[1]) =>
+        uiHubRef?.fsChanged(deviceId, body),
+      onChatEvent: (deviceId: string, body: Parameters<MeshUiHub['chatEvent']>[1]) =>
+        uiHubRef?.chatEvent(deviceId, body),
+      onTaskSetupProgress: (deviceId: string, body: Parameters<MeshUiHub['taskSetupProgress']>[1]) =>
+        uiHubRef?.taskSetupProgress(deviceId, body),
+      onTaskRemoteStatus: (deviceId: string, body: Parameters<MeshUiHub['taskRemoteStatus']>[1]) =>
+        uiHubRef?.taskRemoteStatus(deviceId, body),
+      onEnginesStatus: (deviceId: string, body: { engines: Parameters<MeshUiHub['enginesStatus']>[1] }) =>
+        uiHubRef?.enginesStatus(deviceId, body.engines),
+      onProjectsChanged: (
+        deviceId: string,
+        body: { projects: readonly { path: string; addedAt: string }[] },
+      ) => {
+        routerRef?.updateCachedPeerProjects(deviceId, body.projects)
+        void routerRef?.listProjects().then(all => uiHubRef?.projectsChanged(all)).catch(() => undefined)
+      },
+      onTerminalData: (deviceId: string, channel: number, payload: Uint8Array, gen: number) =>
+        uiHubRef?.terminalData(deviceId, channel, payload, gen),
+      onTermClosed: (
+        deviceId: string,
+        channel: number,
+        reason: Parameters<MeshUiHub['termClosed']>[2],
+        gen: number,
+      ) => uiHubRef?.termClosed(deviceId, channel, reason, gen),
+    }
+
+    this.pool = new MtlsPeerPool({
+      selfDeviceId: options.selfDeviceId,
+      getTls: () => options.certManager.tlsMaterial,
+      isRevoked: id => options.certManager.isRevoked(id),
+      callbacks,
+      ...(options.resolvePeerEndpoint !== undefined
+        ? { resolveEndpoint: options.resolvePeerEndpoint }
+        : {}),
+      logger: this.logger,
+    })
+
+    this.router = new MeshPeerRouter({
+      selfDeviceId: options.selfDeviceId,
+      runtime: options.runtime,
+      getSelfSummary: options.getSelfSummary,
+      pool: this.pool,
+      callbacks,
+    })
+    routerRef = this.router
+
+    this.uiHub = new MeshUiHub({
+      router: this.router,
+      listUpdates: ids => this.bridge.listUpdates(ids),
+      logger: this.logger,
+    })
+    uiHubRef = this.uiHub
+
+    if (options.certManager.currentDirectory !== null) {
+      this.pool.syncDirectory(options.certManager.currentDirectory)
+    }
+  }
+
+  get peerPool(): MtlsPeerPool {
+    return this.pool
+  }
+
+  get peerRouter(): MeshPeerRouter {
+    return this.router
+  }
+
+  get activePort(): number {
+    return this.boundPort
+  }
+
+  get isRunning(): boolean {
+    return this.server !== null
+  }
+
+  getConfig(): { config: NodeWebConfig; urls: string[] } {
+    const effectivePort =
+      this.config.port > 0
+        ? this.config.port
+        : this.boundPort > 0
+          ? this.boundPort
+          : DEFAULT_WEB_PORT
+    return {
+      config: { ...this.config, port: effectivePort },
+      urls: this.currentUrls(),
+    }
+  }
+
+  onDirectoryUpdated(doc: PeerDirectoryDocument): void {
+    this.pool.syncDirectory(doc)
+    for (const summary of this.router.listSummaries()) {
+      this.uiHub.deviceStatus(summary)
+    }
+  }
+
+  reloadTls(material: DeviceTlsMaterial): void {
+    this.server?.reloadTls(material)
+  }
+
+  /** 启动时按持久化配置决定是否开启本地 Web。 */
+  async startIfEnabled(): Promise<void> {
+    if (this.config.enabled) {
+      await this.startServer()
+    }
+  }
+
+  /** 运行时热修改并切换本地 Web 开关/绑定模式/端口。 */
+  async setConfig(
+    patch: Partial<NodeWebConfig>,
+  ): Promise<{ config: NodeWebConfig; urls: string[] }> {
+    const next: NodeWebConfig = {
+      enabled: patch.enabled ?? this.config.enabled,
+      bind: patch.bind ?? this.config.bind,
+      port: patch.port ?? this.config.port,
+    }
+    const needRestart =
+      this.server !== null &&
+      (next.bind !== this.config.bind || next.port !== this.config.port)
+    this.config = next
+
+    if (!next.enabled) {
+      await this.stopServer()
+    } else if (needRestart) {
+      await this.stopServer()
+      await this.startServer()
+    } else if (this.server === null) {
+      await this.startServer()
+    }
+    this.persistConfig(this.getConfig().config)
+    this.options.onConfigChanged?.(this.getConfig().config)
+    return this.getConfig()
+  }
+
+  /** 签发 60 秒一次性 `starhive web open` 快捷登录链接。 */
+  issueOpenUrl(): { url: string; expiresAt: string } {
+    if (this.server === null) {
+      throw new Error('local web service is not enabled; run `web enable` first')
+    }
+    const { ticket, expiresAt } = this.auth.issueTicket()
+    const base = this.currentUrls()[0] ?? `https://127.0.0.1:${this.boundPort}`
+    return { url: `${base}/#login_ticket=${ticket}`, expiresAt }
+  }
+
+  async close(): Promise<void> {
+    this.closing = true
+    await this.stopServer()
+    this.uiHub.close()
+    this.pool.close()
+    await this.router.close()
+  }
+
+  private async startServer(): Promise<void> {
+    if (this.closing || this.server !== null) return
+    const tls = this.options.certManager.tlsMaterial
+    if (tls === null) {
+      throw new Error('cannot start local web service before device TLS certificate is ready')
+    }
+    const hosts = ['127.0.0.1']
+    if (this.config.bind === 'tailnet') {
+      const tip = this.options.getTailnetIp?.()
+      if (tip !== undefined && tip !== '127.0.0.1') hosts.push(tip)
+    }
+
+    const server = createMeshWebServer({
+      webDir: this.options.webDir,
+      version: this.options.version,
+      startedAt: this.startedAt,
+      auth: this.auth,
+      router: this.router,
+      uiHub: this.uiHub,
+      authorityBridge: this.bridge,
+      tls,
+      getTlsInfo: () => {
+        const mat = this.options.certManager.tlsMaterial
+        return mat === null ? undefined : tlsPublicInfoOf(mat)
+      },
+      logger: this.logger,
+    })
+    const listenRes = await server.listen(hosts, this.config.port)
+    this.server = server
+    this.boundPort = listenRes.port
+    this.boundHosts = listenRes.bound
+    this.pool.setActive(true)
+    this.logger.info(`local web service listening on ${this.currentUrls().join(', ')}`)
+  }
+
+  private async stopServer(): Promise<void> {
+    this.pool.setActive(false)
+    const srv = this.server
+    this.server = null
+    this.boundPort = 0
+    this.boundHosts = []
+    if (srv !== null) await srv.close()
+  }
+
+  private currentUrls(): string[] {
+    if (this.server === null || this.boundPort === 0) return []
+    return this.boundHosts.map(h => {
+      const host = h.includes(':') ? `[${h}]` : h
+      return `https://${host}:${this.boundPort}`
+    })
+  }
+
+  private loadConfig(overrides?: Partial<NodeWebConfig>): NodeWebConfig {
+    if (existsSync(this.configPath)) {
+      try {
+        const raw = JSON.parse(readFileSync(this.configPath, 'utf8')) as Partial<StoredNodeConfig>
+        const parsed = nodeWebConfigSchema.safeParse(raw.web)
+        if (parsed.success) {
+          return {
+            enabled: overrides?.enabled ?? parsed.data.enabled,
+            bind: overrides?.bind ?? parsed.data.bind,
+            port: overrides?.port ?? parsed.data.port,
+          }
+        }
+      } catch {
+        // ignore corrupted config
+      }
+    }
+    return defaultWebConfig(overrides)
+  }
+
+  private persistConfig(web: NodeWebConfig): void {
+    mkdirSync(dirname(this.configPath), { recursive: true, mode: 0o700 })
+    const payload: StoredNodeConfig = { version: NODE_CONFIG_VERSION, web }
+    const tmp = `${this.configPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
+    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 })
+    chmodSync(tmp, 0o600)
+    renameSync(tmp, this.configPath)
+  }
+}

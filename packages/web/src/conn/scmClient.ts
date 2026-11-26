@@ -88,4 +88,11 @@ export class ScmRpcClient {
   ): Promise<UiResBody<'task.failedCheckLog'>> {
     return this.host.request('task.failedCheckLog', { deviceId, chatId, checkId })
   }
+
+  taskDeliveryUpdate(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.deliveryUpdate'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.deliveryUpdate'>> {
+    return this.host.request('task.deliveryUpdate', { deviceId, ...body })
+  }
 }

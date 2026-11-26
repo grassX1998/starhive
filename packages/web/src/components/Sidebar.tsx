@@ -37,6 +37,7 @@ import { projectHintKey } from '../state/persistence'
 import { Button, IconButton } from '../ui'
 import { EnginePickerButton } from './chat/ChatColumnViews'
 import { pickerEngines } from './chat/chatCache'
+import { DeviceIcon } from './DeviceIcon'
 import { SidebarDeviceMarker, latestUpdateFor } from './sidebar/SidebarDeviceMarker'
 import { SidebarProjectItem } from './sidebar/SidebarProjectItem'
 import { SidebarTaskQueue } from './sidebar/SidebarTaskQueue'
@@ -354,7 +355,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
           <div className="tree" role="tree" aria-labelledby="device-tree-label">
         {props.devices.map(device => {
           const offline = device.status === 'offline'
-          const dotClass = props.connection !== 'open' ? 'idle' : offline ? 'off' : ''
           const group = byDevice.get(device.deviceId)
           const isOpen = props.expanded[device.deviceId] ?? false
           const update = latestUpdateFor(props.updates, device.deviceId)
@@ -396,7 +396,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
                 }}
               >
                 <Icon name="chev" className={`chev${isOpen ? ' open' : ''}`} />
-                <span className={`dot ${dotClass}`} aria-hidden="true" />
+                <DeviceIcon device={device} connection={props.connection} />
                 <span className="lbl">{device.hostname}</span>
                 <SidebarDeviceMarker
                   device={device}

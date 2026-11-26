@@ -9,6 +9,7 @@ import type {
   ChatCatalogMcp,
   ChatCatalogModel,
   ChatCatalogSkill,
+  ChatChildHistoryResponse,
   ChatEngine,
   ChatInteractionRequestKind,
   ChatMention,
@@ -58,6 +59,8 @@ export interface EngineRuntime {
    * 不得写入 argv、日志、jsonl、tmux 环境或任何落盘文件。
    */
   env: Record<string, string>
+  /** 可选追加到引擎子进程 PATH 前端的受控目录（如 Broker 托管的 starhive-task 桥接目录）。 */
+  extraPathDirs?: string[]
   /** 各引擎默认模型（magpie 别名，如 `group/main`）；未配置则交给引擎默认。 */
   model?: string
   /**
@@ -535,7 +538,7 @@ export interface EngineAdapter {
   childHistory?(req: {
     childRef: string
     cursor?: string
-  }): Promise<{ messages: ChatMessage[]; nextCursor?: string }>
+  }): Promise<ChatChildHistoryResponse>
   close(): Promise<void>
 }
 

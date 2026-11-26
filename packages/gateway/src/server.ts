@@ -36,6 +36,7 @@ import {
   type Auth,
 } from './auth.js'
 import type { AgentConfigService } from './agentConfigService.js'
+import type { AuthorityService } from './authority.js'
 import type { BrokerHub } from './brokerHub.js'
 import type { ConfigManager, TailnetConfig } from './config.js'
 import type { EngineService } from './engineService.js'
@@ -57,6 +58,7 @@ import {
 } from './http/helpers.js'
 import { handleAgentConfigRoutes } from './http/routes/agentConfig.js'
 import { handleDeviceRoutes } from './http/routes/devices.js'
+import { handleMeshRoutes } from './http/routes/mesh.js'
 import { handleReleasesAndConfigRoutes } from './http/routes/releases.js'
 import { handleUsageRoutes } from './http/routes/usage.js'
 import { serveStatic } from './http/static.js'
@@ -74,6 +76,8 @@ import {
   type HubArtifactKind,
   type ReleasesHub,
 } from './releases.js'
+import type { AutoUpdateOrchestrator } from './releases/autoUpdater.js'
+import type { GitHubReleaseSyncService } from './releases/githubSync.js'
 import type { NetService } from './net.js'
 import type { Store } from './store.js'
 import type { TlsInfo, TlsMaterial } from './tls.js'
@@ -89,9 +93,12 @@ export interface HttpServerDeps {
   brokerHub: BrokerHub
   uiHub: UiHub
   releases: ReleasesHub
+  githubSync?: GitHubReleaseSyncService
+  autoUpdater?: AutoUpdateOrchestrator
   agentConfig: AgentConfigService
   engines: EngineService
   usage?: UsageService
+  authority?: AuthorityService
   isMaintenance: () => boolean
   /** 当前运行版本（launcher current 版本 / 构建注入 / 包版本）。 */
   getGatewayVersion: () => string
@@ -342,8 +349,14 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
     }
 
     if (pathname.startsWith('/api/')) {
-      // 浏览器写操作校验 Origin/Host；enroll 由设备凭 join token 调用，没有浏览器 Origin。
-      if (method !== 'GET' && method !== 'HEAD' && pathname !== '/api/enroll') {
+      // 浏览器写操作校验 Origin/Host；设备侧 enroll 与证书签发/续签没有浏览器 Origin。
+      if (
+        method !== 'GET' &&
+        method !== 'HEAD' &&
+        pathname !== '/api/enroll' &&
+        pathname !== '/api/certs/bootstrap' &&
+        pathname !== '/api/certs/renew'
+      ) {
         requireSameOrigin(req)
       }
       // gateway 自升级维护态：停止一切写类 API（进程即将切链退出）。
@@ -513,11 +526,42 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       }
       // 设备已 enroll：后台按 pre-auth key 找到 headscale node 并绑定 node id。
       deps.net?.onEnrolled(sha256Hex(body.token))
-      assertDto(enrollResponseSchema, enrolled)
-      sendJson(res, 200, enrolled)
+      let responsePayload: Record<string, unknown> = enrolled
+      if (body.csrPem !== undefined && deps.authority !== undefined) {
+        try {
+          const issued = deps.authority.issueDeviceCert({
+            deviceId: enrolled.deviceId,
+            csrPem: body.csrPem,
+            ...(body.tailnetIp !== undefined ? { tailnetIp: body.tailnetIp } : {}),
+            ...(body.tailnetName !== undefined ? { tailnetName: body.tailnetName } : {}),
+            ...(body.peerPort !== undefined ? { peerPort: body.peerPort } : {}),
+            ...(body.webEnabled !== undefined ? { webEnabled: body.webEnabled } : {}),
+            ...(body.webBind !== undefined ? { webBind: body.webBind } : {}),
+            ...(body.webPort !== undefined ? { webPort: body.webPort } : {}),
+          })
+          responsePayload = {
+            ...enrolled,
+            certPem: issued.certPem,
+            caPem: issued.caPem,
+            certSerial: issued.serial,
+            certExpiresAt: issued.expiresAt,
+            authorityPublicKeyPem: issued.authorityPublicKeyPem,
+            directory: issued.directory,
+          }
+        } catch (error) {
+          deps.logger.warn(
+            `enroll cert issuance failed for ${enrolled.deviceId}: ${errorMessage(error)}`,
+          )
+        }
+      } else {
+        deps.authority?.onMeshStateChanged()
+      }
+      assertDto(enrollResponseSchema, responsePayload)
+      sendJson(res, 200, responsePayload, { compress: false })
       return
     }
 
+    if (await handleMeshRoutes(req, res, url, method, deps)) return
     if (await handleDeviceRoutes(req, res, url, method, deps)) return
     if (await handleAgentConfigRoutes(req, res, pathname, method, deps)) return
     if (deps.usage !== undefined && handleUsageRoutes(req, res, url, method, { auth: deps.auth, usage: deps.usage })) return

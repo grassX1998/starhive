@@ -199,6 +199,9 @@ importers:
       '@starhive/release':
         specifier: workspace:*
         version: link:../release
+      '@starhive/web-server':
+        specifier: workspace:*
+        version: link:../web-server
       node-pty:
         specifier: 1.1.0
         version: 1.1.0
@@ -312,6 +315,19 @@ importers:
       vite:
         specifier: ^6.4.6
         version: 6.4.6(@types/node@22.20.5)
+
+  packages/web-server:
+    dependencies:
+      '@starhive/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      ws:
+        specifier: ^8.23.0
+        version: 8.23.0
+    devDependencies:
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
 
 packages:
 

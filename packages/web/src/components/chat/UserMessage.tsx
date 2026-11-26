@@ -1,7 +1,7 @@
 import type { ChatAttachment, ChatCatalogFeature, ChatEngine, ChatMessageAction } from '@starhive/protocol'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
-import { CHAT_UI } from '../../copy'
+import { CHAT_UI, formatDateTime, formatMessageRelativeTime } from '../../copy'
 import { Icon } from '../../icons'
 import { FloatingMenu, type FloatingRectAnchor } from '../../layout'
 import type { ChatUserItem } from '../../state/chatStore'
@@ -91,11 +91,23 @@ function filterAllowedUserActions(
   })
 }
 
+/** 消息上次更新的相对时间标签；悬停展示精确本地日期时间。 */
+export function MessageTime({ at, now }: { at?: string; now: number }): ReactNode {
+  const label = formatMessageRelativeTime(at, now)
+  if (label === null || at === undefined) return null
+  return (
+    <time className="cmsg-time" dateTime={at} title={CHAT_UI.msgUpdatedAt(formatDateTime(at))}>
+      {label}
+    </time>
+  )
+}
+
 export interface UserMessageProps {
   item: ChatUserItem
   engine?: ChatEngine
   v3: boolean
   features?: ReadonlySet<ChatCatalogFeature>
+  now?: number
   loadImage?: (path: string, mimeType: string) => Promise<string>
   onOpenFile?: (path: string, line?: number) => void
   onUserAction?: (item: ChatUserItem, action: ChatMessageAction) => void
@@ -106,6 +118,7 @@ export function UserMessage({
   engine,
   v3,
   features,
+  now,
   loadImage,
   onOpenFile,
   onUserAction,
@@ -292,7 +305,20 @@ export function UserMessage({
           ))}
         </div>
       )}
-      {item.text === '' ? null : <div className="cbubble">{item.text}</div>}
+      {item.text === '' ? null : item.text.startsWith('[Starhive 自动托管') ? (
+        <div className="cbubble autopilot">
+          <div className="cmsg-autopilot-tag">
+            <Icon name="refresh" />
+            <span>{item.text.split('\n', 1)[0]?.replace(/^\[|\]$/g, '') ?? 'Starhive 自动托管'}</span>
+          </div>
+          <div className="cmsg-autopilot-body">
+            {item.text.slice(item.text.indexOf('\n') + 1).trim()}
+          </div>
+        </div>
+      ) : (
+        <div className="cbubble">{item.text}</div>
+      )}
+      <MessageTime at={item.at} now={now ?? Date.now()} />
     </div>
   )
 }

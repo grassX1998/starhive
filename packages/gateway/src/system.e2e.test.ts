@@ -321,7 +321,11 @@ describe('system hot update e2e (real gateway + real broker + real launcher)', (
     async () => {
       await withStack({ bundles, heartbeatIntervalMs: 200 }, async stack => {
         const ui = await connectUi(stack)
-        const connBefore = brokerConnGen(stack)
+        const connBefore = await waitFor(() => brokerConnGen(stack), {
+          timeoutMs: 5000,
+          intervalMs: 50,
+          label: 'broker hello accepted connGen',
+        })
         expect(connBefore).toBeGreaterThan(0)
 
         const before = (await (await stack.api('/api/config')).json()) as { rev: number }

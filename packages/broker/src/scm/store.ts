@@ -299,6 +299,9 @@ export function createScmStore(root: string, now: () => Date = () => new Date())
             : {}),
           ...(config.setupCommand !== undefined ? { setupCommand: config.setupCommand } : {}),
           ciMonitorEnabled: config.ciMonitorEnabled,
+          ...(config.deliveryDefaults !== undefined
+            ? { deliveryDefaults: config.deliveryDefaults }
+            : {}),
         },
       }
       await writeAtomicPrivateJson(projectsFile, { projects: nextProjects })

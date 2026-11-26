@@ -27,6 +27,8 @@ export const FEATURE_QUERY = 'features'
  *   Agent 配置去掉 systemEngines。
  * - chat.lazy.v1：对话思考/diff/工具长载荷按需加载（reasoning_start、reasoning_end.textRef、
  *   file_diff.patchRef、tool_call.inputRef）。未协商的连接由发送端投影剥离引用并转成同 seq gap。
+ * - chat.childEvents.v1：子会话历史（chat.childHistory）携带结构化事件流（events），
+ *   与主对话保持一致的思考块、工具卡、工具组与文件改动展示；未协商的连接投影剥离 events。
  * - tasks.v1：Task vs Session 建模、Git Worktree 严格隔离原语、Draft 延迟创建与归档门禁
  *   （依赖 chat.v3，用 `hasTasksV1` 判断）。
  * - scm.v1：Broker 侧 GitHub/GitLab 凭据配置、git fetch/push、PR/MR 与分支 CI 监控
@@ -36,6 +38,7 @@ export const BROKER_FEATURES = [
   'chat.v2',
   'chat.v3',
   'chat.lazy.v1',
+  'chat.childEvents.v1',
   'agentConfig.v1',
   'agentConfig.v2',
   'agentConfig.v3',
@@ -46,6 +49,7 @@ export const BROKER_FEATURES = [
   'tasks.v1',
   'scm.v1',
   'subtasks.v1',
+  'mesh.v1',
 ] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
@@ -60,6 +64,12 @@ export function hasEnginesV2(features: Iterable<string>): boolean {
 export function hasChatLazyV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('chat.v3') && set.has('chat.lazy.v1')
+}
+
+/** `chat.childEvents.v1` 只在同时协商 `chat.v3` 时生效（依赖 chat.childHistory 与 v3 events）。 */
+export function hasChatChildEventsV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('chat.v3') && set.has('chat.childEvents.v1')
 }
 
 /** 是否协商 tasks.v1（Task 建模、Git Worktree 隔离与归档门禁，依赖 chat.v3）。 */
@@ -90,6 +100,12 @@ export function hasAgentConfigV3(features: Iterable<string>): boolean {
 export function hasUsageV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('usage.v1')
+}
+
+/** 是否协商 mesh.v1（分布式 P2P 直连、本地项目与可开关本地 Web）。 */
+export function hasMeshV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('mesh.v1')
 }
 
 /** 已知 feature 名。 */

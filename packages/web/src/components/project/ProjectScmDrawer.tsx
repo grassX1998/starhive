@@ -46,6 +46,12 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
   const [worktreeIncludeText, setWorktreeIncludeText] = useState('')
   const [setupCommand, setSetupCommand] = useState('')
   const [ciMonitorEnabled, setCiMonitorEnabled] = useState(true)
+  const [deliveryPromptEnabled, setDeliveryPromptEnabled] = useState(true)
+  const [defaultMergeMethod, setDefaultMergeMethod] = useState<'squash' | 'merge' | 'rebase'>('squash')
+  const [allowBrokerFallbackMerge, setAllowBrokerFallbackMerge] = useState(true)
+  const [conflictStrategy, setConflictStrategy] = useState<'merge' | 'rebase'>('merge')
+  const [maxCiFixRounds, setMaxCiFixRounds] = useState(3)
+  const [maxConflictRounds, setMaxConflictRounds] = useState(2)
 
   useEffect(() => {
     let active = true
@@ -72,6 +78,13 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
         setWorktreeIncludeText((projRes.config.worktreeInclude ?? []).join('\n'))
         setSetupCommand(projRes.config.setupCommand ?? '')
         setCiMonitorEnabled(projRes.config.ciMonitorEnabled)
+        const dd = projRes.config.deliveryDefaults
+        setDeliveryPromptEnabled(dd?.deliveryPromptEnabled !== false)
+        setDefaultMergeMethod(dd?.defaultMergeMethod ?? 'squash')
+        setAllowBrokerFallbackMerge(dd?.allowBrokerFallbackMerge !== false)
+        setConflictStrategy(dd?.conflictStrategy ?? 'merge')
+        setMaxCiFixRounds(dd?.maxCiFixRounds ?? 3)
+        setMaxConflictRounds(dd?.maxConflictRounds ?? 2)
       })
       .catch(failure => {
         if (active) setError(errorText(failure))
@@ -101,6 +114,14 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
       ...(patterns.length > 0 ? { worktreeInclude: patterns } : {}),
       ...(trimmedSetup !== '' ? { setupCommand: trimmedSetup } : {}),
       ciMonitorEnabled,
+      deliveryDefaults: {
+        deliveryPromptEnabled,
+        defaultMergeMethod,
+        allowBrokerFallbackMerge,
+        conflictStrategy,
+        maxCiFixRounds: Math.max(0, Math.min(10, Math.trunc(maxCiFixRounds))),
+        maxConflictRounds: Math.max(0, Math.min(10, Math.trunc(maxConflictRounds))),
+      },
     }
     setSaving(true)
     setError(null)
@@ -272,6 +293,79 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
                 />
                 <span className="small">{PROJECT_SCM_UI.ciMonitorLabel}</span>
               </label>
+
+              <div className="scm-detect-box" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <span className="small muted">{PROJECT_SCM_UI.deliverySectionTitle}</span>
+                <label className="scm-check">
+                  <input
+                    type="checkbox"
+                    checked={deliveryPromptEnabled}
+                    onChange={event => setDeliveryPromptEnabled(event.target.checked)}
+                  />
+                  <span className="small">{PROJECT_SCM_UI.deliveryPromptLabel}</span>
+                </label>
+                <div className="scm-form-grid">
+                  <label className="scm-field">
+                    <span>{PROJECT_SCM_UI.defaultMergeMethodLabel}</span>
+                    <select
+                      className="input"
+                      value={defaultMergeMethod}
+                      onChange={event =>
+                        setDefaultMergeMethod(event.target.value as 'squash' | 'merge' | 'rebase')
+                      }
+                    >
+                      <option value="squash">{PROJECT_SCM_UI.mergeMethodSquash}</option>
+                      <option value="merge">{PROJECT_SCM_UI.mergeMethodMerge}</option>
+                      <option value="rebase">{PROJECT_SCM_UI.mergeMethodRebase}</option>
+                    </select>
+                  </label>
+                  <label className="scm-field">
+                    <span>{PROJECT_SCM_UI.conflictStrategyLabel}</span>
+                    <select
+                      className="input"
+                      value={conflictStrategy}
+                      onChange={event =>
+                        setConflictStrategy(event.target.value as 'merge' | 'rebase')
+                      }
+                    >
+                      <option value="merge">{PROJECT_SCM_UI.conflictStrategyMerge}</option>
+                      <option value="rebase">{PROJECT_SCM_UI.conflictStrategyRebase}</option>
+                    </select>
+                  </label>
+                </div>
+                <label className="scm-check">
+                  <input
+                    type="checkbox"
+                    checked={allowBrokerFallbackMerge}
+                    onChange={event => setAllowBrokerFallbackMerge(event.target.checked)}
+                  />
+                  <span className="small">{PROJECT_SCM_UI.allowFallbackMergeLabel}</span>
+                </label>
+                <div className="scm-form-grid">
+                  <label className="scm-field">
+                    <span>{PROJECT_SCM_UI.maxCiFixRoundsLabel}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      className="input"
+                      value={maxCiFixRounds}
+                      onChange={event => setMaxCiFixRounds(Number(event.target.value) || 0)}
+                    />
+                  </label>
+                  <label className="scm-field">
+                    <span>{PROJECT_SCM_UI.maxConflictRoundsLabel}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      className="input"
+                      value={maxConflictRounds}
+                      onChange={event => setMaxConflictRounds(Number(event.target.value) || 0)}
+                    />
+                  </label>
+                </div>
+              </div>
             </>
           )}
         </div>

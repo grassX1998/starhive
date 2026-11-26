@@ -211,6 +211,9 @@ export function AppModals(props: AppModalsProps): ReactNode {
           availableVersion={props.availableVersionFor(device)}
           gatewayUpdating={props.gatewayUpdating}
           now={props.clock}
+          api={props.api}
+          canWrite={props.canWrite}
+          {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
           onClose={close}
           onUpdate={version => props.onDeviceUpdate(device.deviceId, version)}
           onAck={updateId => dispatch({ type: 'ack-update', updateId })}
@@ -231,6 +234,27 @@ export function AppModals(props: AppModalsProps): ReactNode {
               modal: { type: 'remove-device', deviceId: device.deviceId },
             })
           }
+          onToggleWeb={async enabled => {
+            try {
+              const res = await props.api.setNodeWebConfig(device.deviceId, { enabled })
+              wsDispatch({
+                type: 'device-upsert',
+                device: {
+                  ...device,
+                  webEnabled: res.config.enabled,
+                  webBind: res.config.bind,
+                  webPort: res.config.port,
+                },
+              })
+              props.onToast?.(
+                res.config.enabled
+                  ? `已开启 ${device.hostname} 本地 Web（:${res.config.port}）`
+                  : `已关闭 ${device.hostname} 本地 Web`,
+              )
+            } catch (error) {
+              props.onToast?.(error instanceof Error ? error.message : '切换本地 Web 失败')
+            }
+          }}
         />,
       )
     }
@@ -288,6 +312,7 @@ export function AppModals(props: AppModalsProps): ReactNode {
           updates={props.updates}
           artifacts={props.artifacts}
           connection={props.connectionPhase}
+          api={props.api}
           {...(props.uiConnection !== undefined ? { uiConnection: props.uiConnection } : {})}
           canWrite={props.canWrite}
           now={props.clock}
@@ -299,6 +324,16 @@ export function AppModals(props: AppModalsProps): ReactNode {
           onGatewayUpdate={props.onGatewayUpdate}
           onDeviceUpdate={props.onDeviceUpdate}
           onUpload={props.onUploadArtifact}
+          onArtifactsSynced={() => {
+            void props.api
+              .getGatewayInfo()
+              .then(info => dispatch({ type: 'gateway-info', info }))
+              .catch(() => undefined)
+            void props.api
+              .listArtifacts()
+              .then(result => dispatch({ type: 'artifacts', artifacts: result.artifacts }))
+              .catch(() => undefined)
+          }}
           onLogout={props.onLogout}
           onOpenAgentConfig={() => {
             close()

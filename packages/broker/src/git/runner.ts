@@ -18,6 +18,7 @@ import {
 
 import { silentLogger, type Logger } from '../log.js'
 import { withGitAuth, type ResolvedGitAuth } from '../scm/gitAuth.js'
+import { resolveEffectiveBaseRef, runBranchMergeCheck } from './baseRef.js'
 import {
   GitError,
   buildGitEnv,
@@ -146,6 +147,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
 
   let gitPath: string | null = null
   let locating: Promise<string> | null = null
+  let worktreeListZSupported = true
   const repoLocks = new Map<string, Promise<void>>()
 
   function locateGit(): Promise<string> {
@@ -364,7 +366,8 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
       }
       let mergeBase: string
       try {
-        mergeBase = (await runRead(root, ['merge-base', targetRef, 'HEAD'])).trim()
+        const effectiveBase = await resolveEffectiveBaseRef(execGitWithStatus, root, targetRef)
+        mergeBase = (await runRead(root, ['merge-base', effectiveBase, 'HEAD'])).trim()
       } catch (error) {
         if (isMissingBase(error) || isUnbornHead(error)) {
           return { data: '', eof: true, totalSize: 0 }
@@ -542,7 +545,19 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     input: BrokerReqBody<'git.worktreeList'>,
   ): Promise<BrokerResBody<'git.worktreeList'>> {
     const root = resolveRoot(input.root)
-    const output = await runRead(root, ['worktree', 'list', '--porcelain', '-z'])
+    if (worktreeListZSupported) {
+      const check = await execGitWithStatus(root, ['worktree', 'list', '--porcelain', '-z'])
+      if (check.exitCode === 0) {
+        return { worktrees: parseWorktrees(check.stdout.toString('utf8')) }
+      }
+      // Git < 2.36（如 Ubuntu 22.04 默认 Git 2.34.1）不支持 `worktree list -z`，回退到 `--porcelain`
+      if (/unknown switch|unknown option|usage:\s*git worktree/i.test(check.stderr)) {
+        worktreeListZSupported = false
+      } else {
+        throw classifyFailure(check.stderr, check.exitCode)
+      }
+    }
+    const output = await runRead(root, ['worktree', 'list', '--porcelain'])
     return { worktrees: parseWorktrees(output) }
   }
 
@@ -599,12 +614,20 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
             },
           )
         })
-        const remoteRef = `refs/remotes/${remoteName}/${remoteBranch}^{commit}`
-        const check = await execGitWithStatus(repoRoot, ['rev-parse', '--verify', '--quiet', remoteRef])
-        if (check.exitCode === 0 && check.stdout.toString('utf8').trim().length > 0) {
-          startSha = check.stdout.toString('utf8').trim()
+        const fetchHeadCheck = await execGitWithStatus(repoRoot, [
+          'rev-parse',
+          '--verify',
+          '--quiet',
+          'FETCH_HEAD^{commit}',
+        ])
+        if (fetchHeadCheck.exitCode === 0 && fetchHeadCheck.stdout.toString('utf8').trim().length > 0) {
+          startSha = fetchHeadCheck.stdout.toString('utf8').trim()
         } else {
-          startSha = await resolveCommitSha(repoRoot, 'FETCH_HEAD')
+          const remoteRef = `refs/remotes/${remoteName}/${remoteBranch}^{commit}`
+          const check = await execGitWithStatus(repoRoot, ['rev-parse', '--verify', '--quiet', remoteRef])
+          if (check.exitCode === 0 && check.stdout.toString('utf8').trim().length > 0) {
+            startSha = check.stdout.toString('utf8').trim()
+          }
         }
         hooks?.onStage?.('fetch', 'done', `${remoteName}/${remoteBranch}`)
       }
@@ -814,7 +837,8 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     }
     let mergeBase: string
     try {
-      mergeBase = (await runRead(root, ['merge-base', input.baseRef, 'HEAD'])).trim()
+      const effectiveBase = await resolveEffectiveBaseRef(execGitWithStatus, root, input.baseRef)
+      mergeBase = (await runRead(root, ['merge-base', effectiveBase, 'HEAD'])).trim()
     } catch (error) {
       if (isMissingBase(error) || isUnbornHead(error)) {
         return { baseRef: input.baseRef, aheadCommits: [], files: [] }
@@ -844,106 +868,17 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     if (!isValidGitRefName(input.branch) || !isValidGitRefName(input.baseRef)) {
       throw new GitError('BAD_REQUEST', '非法分支名')
     }
-    const headCheck = await execGitWithStatus(root, [
-      'rev-parse',
-      '--verify',
-      '--quiet',
-      `refs/heads/${input.branch}^{commit}`,
-    ])
-    const headSha =
-      headCheck.exitCode === 0 && headCheck.stdout.toString('utf8').trim().length > 0
-        ? headCheck.stdout.toString('utf8').trim()
-        : null
-
-    let isAncestor = false
-    if (headSha !== null) {
-      const ancestorCheck = await execGitWithStatus(root, [
-        'merge-base',
-        '--is-ancestor',
-        `refs/heads/${input.branch}`,
-        input.baseRef,
-      ])
-      if (ancestorCheck.exitCode === 0) {
-        isAncestor = true
-      } else if (ancestorCheck.exitCode === 1) {
-        isAncestor = false
-      } else {
-        throw classifyFailure(ancestorCheck.stderr, ancestorCheck.exitCode)
-      }
-    }
-
-    let hasCommits = false
-    if (headSha !== null) {
-      let originBaseSha: string | null = null
-      const baseCfgCheck = await execGitWithStatus(root, [
-        'config',
-        '--get',
-        `branch.${input.branch}.starhiveBaseSha`,
-      ])
-      if (baseCfgCheck.exitCode === 0) {
-        const raw = baseCfgCheck.stdout.toString('utf8').trim()
-        if (raw.length > 0) originBaseSha = raw
-      }
-      if (originBaseSha === null) {
-        const reflogCheck = await execGitWithStatus(root, [
-          'reflog',
-          'show',
-          '--format=%H',
-          `refs/heads/${input.branch}`,
-        ])
-        if (reflogCheck.exitCode === 0) {
-          const lines = reflogCheck.stdout
-            .toString('utf8')
-            .split('\n')
-            .map(line => line.trim())
-            .filter(line => line.length > 0)
-          const earliest = lines.at(-1)
-          if (earliest !== undefined) originBaseSha = earliest
-        }
-      }
-      if (originBaseSha !== null && originBaseSha !== headSha) {
-        const commitCountCheck = await execGitWithStatus(root, [
-          'rev-list',
-          '--count',
-          `${originBaseSha}..refs/heads/${input.branch}`,
-        ])
-        if (commitCountCheck.exitCode === 0) {
-          const parsedCount = Number.parseInt(commitCountCheck.stdout.toString('utf8').trim(), 10)
-          hasCommits = Number.isSafeInteger(parsedCount) && parsedCount > 0
-        }
-      }
-    }
-
     const workdirExists = await lstat(root)
       .then(() => true)
       .catch(() => false)
     const dirtyFiles = workdirExists ? (await status({ root })).changes.length : 0
-
-    let unpushedCommits = 0
-    if (headSha !== null) {
-      const upstreamCheck = await execGitWithStatus(root, [
-        'rev-parse',
-        '--abbrev-ref',
-        '--symbolic-full-name',
-        `${input.branch}@{upstream}`,
-      ])
-      const upstreamRef =
-        upstreamCheck.exitCode === 0 ? upstreamCheck.stdout.toString('utf8').trim() : ''
-      const compareBase = upstreamRef.length > 0 ? upstreamRef : input.baseRef
-      const countCheck = await execGitWithStatus(root, [
-        'rev-list',
-        '--count',
-        `${compareBase}..refs/heads/${input.branch}`,
-      ])
-      if (countCheck.exitCode === 0) {
-        const parsedCount = Number.parseInt(countCheck.stdout.toString('utf8').trim(), 10)
-        if (Number.isSafeInteger(parsedCount) && parsedCount >= 0) {
-          unpushedCommits = parsedCount
-        }
-      }
-    }
-
-    return { isAncestor, hasCommits, dirtyFiles, unpushedCommits, headSha }
+    return runBranchMergeCheck({
+      execGitWithStatus,
+      root,
+      branch: input.branch,
+      baseRef: input.baseRef,
+      dirtyFiles,
+    })
   }
 
   const remoteOps = createGitRemoteOps({

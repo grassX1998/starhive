@@ -465,6 +465,7 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
             activeDocId={files.effectiveActiveDocId}
             connection={connection}
             deviceId={tab.deviceId}
+            {...(props.device?.home === undefined ? {} : { deviceHome: props.device.home })}
             agentRuntime={props.agentRuntime ?? null}
             connectionOpen={connectionOpen}
             canWrite={canWrite}
@@ -479,6 +480,19 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
             onToggleViewMode={files.toggleFileViewMode}
             onOpenFile={openLinkedFile}
             onOpenDiff={path => void files.openDiff(path, 'HEAD')}
+            onOpenChildSession={(childRef, title) => {
+              const currentDoc = files.activeDoc
+              if (currentDoc?.kind === 'child-session') {
+                files.openChildSession({
+                  chatId: currentDoc.chatId,
+                  childRef,
+                  title,
+                  engine: currentDoc.engine,
+                })
+                return
+              }
+              props.onOpenChildSession?.(childRef, title)
+            }}
             loadImage={loadImage}
             onExternalViewDiff={files.externalViewDiff}
             onExternalReload={files.externalReload}

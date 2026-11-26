@@ -43,6 +43,7 @@ export interface BrokerWsTransportOptions {
   onOpen: (ws: WebSocket) => void
   onClose: () => void
   onRequest: (frame: BrokerRequestFrame) => void
+  onEvent?: (frame: Extract<BrokerFrame, { t: 'evt' }>) => void
   onBinaryTerminal: (channelId: number, payload: Uint8Array) => void
 }
 
@@ -368,6 +369,10 @@ export class BrokerWsTransport {
     }
     if (frame.t === 'req') {
       this.options.onRequest(frame)
+      return
+    }
+    if (frame.t === 'evt' && this.options.onEvent !== undefined) {
+      this.options.onEvent(frame)
       return
     }
     this.options.logger.debug(`unexpected evt from gateway: ${frame.op}`)

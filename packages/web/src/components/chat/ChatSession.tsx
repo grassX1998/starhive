@@ -378,7 +378,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       items: [],
       loading: true,
     })
-    void loadChildItems(connection, props.deviceId, props.chatId, childRef)
+    void loadChildItems(connection, props.deviceId, props.chatId, childRef, props.engine)
       .then(items => {
         setChildView({
           childRef,
@@ -416,7 +416,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     }
     let cancelled = false
     const refresh = (): Promise<void> =>
-      loadChildItems(connection, props.deviceId, props.chatId, childRef)
+      loadChildItems(connection, props.deviceId, props.chatId, childRef, props.engine)
         .then(items => {
           if (cancelled) return
           setChildView(prev =>

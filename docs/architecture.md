@@ -190,6 +190,13 @@ broker（每台设备）──WS──▶ gateway
    - broker 离线超过 10 分钟仍未对账的，记为 `unknown`，等它再上线时补记。
 - 状态查询：`GET /api/updates/:id` 与 `/api/updates?target=`，Web 轮询或通过 `/ws/ui` 事件推送。
 
+### GitHub Release 同步、Changelog 与每设备独立自动更新（2026-11-25 新增）
+- **发布流水线**：`.github/workflows/release.yml` 在推送 `v*` tag（或手动 dispatch）时先跑构建/类型检查/lint/测试，再通过 `scripts/build-release.mjs --version <ver>`（私钥取自 GitHub Secret `STARHIVE_RELEASE_SIGNING_KEY`）构建并签名全平台制品与 `release-index.json`，经 `scripts/generate-changelog.mjs` 从 `CHANGELOG.md` 提取（缺失时按 Conventional Commits 自动生成）Release Notes，最终创建 GitHub Release。
+- **Hub 集中同步与验签**：`GitHubReleaseSyncService`（配置存 `state/release-source.json` 0600，Token 不回显；缓存存 `state/github-releases.json`）定期或按需拉取 GitHub Releases 与 Changelog（支持 HTTP CONNECT 代理、`If-None-Match` 304、跨源 302 重定向自动剥离 `Authorization`），按 Hub 与已注册设备平台集合下载三件套并完整经 `ReleasesHub.uploadArtifact`（ed25519 验签 + sha256 + 严格解包）入库；保留手动上传作为离线兜底。
+- **版本比较**：`compareArtifactVersions` 对不同 SemVer 核心三段按数值比较（防止后同步的旧 Release 引发错误降级），对同核心开发/测试后缀回退 `uploadedAt` 比较。
+- **独立自动更新开关与编排**：DB Migration v11 在 `devices` 表增加 `auto_update` 列并新增 `gateway_settings` 表，Hub 自身与每台设备各自独立开关自动更新（默认关闭）；`AutoUpdateOrchestrator` 在同步入库、手动上传、开启开关、设备上线及前次更新终态时评估触发，严格遵守「先 Hub 后 Broker」与失败/回滚/halted 版本防循环跳过。
+- **REST 接口**：`GET /api/releases/github`、`PUT /api/releases/source`、`POST /api/releases/sync`、`PUT /api/releases/auto-update`（均需管理员鉴权与同源校验）；Web 在设置「版本与更新」与「设备信息」弹窗内展示 Changelog、同步源配置及各自独立的自动更新开关。
+
 ### 热加载（不重启即生效）
 - gateway 的 Web 静态资源始终从 `current/web` 读取，Vite 构建的文件名带 hash，换版本后刷新页面即为新 UI。
 - gateway 配置（`state/config.json` 中的心跳周期、背压上限、在线阈值）：
@@ -372,3 +379,35 @@ broker（每台设备）──WS──▶ gateway
   - CA 失陷或需要换钥时：执行 `tls rotate-ca`，然后在每台设备上重新运行安装命令（用设备鉴权的修复路径）。
 - **broker 的所有 https 请求**（enroll、制品下载、热更新下载）都用 `state/gateway-ca.pem` 严格校验。
 - 只换叶子证书、CA 不变时，已接入的 broker 无需任何操作。IP 地址不适用 HSTS，不加。
+
+---
+
+## 8. 分布式 Mesh 架构（`mesh.v1`）
+
+2026-11-25 起引入 `mesh.v1` 分布式能力：保留轻量级 Domain Authority（运行于 `glu-server` 现有 `gateway` 进程内）负责身份签发与成员目录，数据面由设备间直连承载，每个入域节点均可按需热启停本地 Web 服务。
+
+### 8.1 控制面与数据面职责划分
+
+- **Domain Authority（控制面，低频）**
+  - 私有 CA 签发/续签 30 天设备 mTLS 证书（`POST /api/certs/bootstrap`、`POST /api/certs/renew`，强制绑定 `URI:spiffe://starhive/device/<deviceId>` 与 `serverAuth,clientAuth`，忽略 CSR 扩展防伪造）。
+  - 使用独立 Ed25519 密钥（`<root>/state/authority/authority.key`）签发单调递增 `epoch` 的 `SignedPeerDirectory`（`GET /api/directory` + 控制面事件 `directory.sync`），内含在线节点地址、`revoked` 吊销表与管理员口令单向 `scrypt-v1` 校验器（绝不广播明文令牌）。
+  - 仍是全局 `AgentConfig`/Secrets、一次性入域码、设备吊销与签名制品仓库的唯一写入口。
+- **Device Node（数据面，P2P 直连）**
+  - 每个节点默认监听 mTLS Peer 服务（`:8445`，`requestCert: true, rejectUnauthorized: true`，强制核验对端证书 SPIFFE URI 与吊销表，支持多并发隔离 `PeerSession` 共享单例 `DeviceRuntime`）。
+  - 节点本地持久化自身项目清单（`<root>/state/projects.json`）与用量账本（`<root>/state/usage-ledger.jsonl`）；Tailnet ACL 放行 `tag:starhive-device -> tag:starhive-device:8445, tag:starhive-hub:8445`。
+  - 节点可按需开启本地 Web BFF（`@starhive/web-server`，默认关闭，监听 `127.0.0.1:8443` 或 Tailnet IP）：
+    - 访问本机设备走进程内零拷贝 `LocalPeerSession`（`linkMode: 'local'`）；
+    - 访问域内其他设备走按需建立的 1 跳 mTLS 直连池 `MtlsPeerPool`（`linkMode: 'direct'`，强制校验对端证书 SPIFFE URI 等于目标 `deviceId`）；
+    - Authority 临时离线时，本地 Web 凭缓存的 `directory.json` 与 `scrypt-v1` 校验器仍可正常登录并直连全部在线节点，仅全局管理写操作降级返回 `503 AUTHORITY_OFFLINE`。
+
+### 8.2 本地 Web 热启停与认证
+
+- **认证**：浏览器访问任意节点本地 Web 均使用统一域管理员口令（本地 `scrypt-v1` 校验，在线时同步向 Authority 换取独立管理员 Cookie 隔离权限，防止节点证书提权），或使用本机 CLI 生成 60 秒一次性登录链接。
+- **热启停（不重启守护进程、不断 tmux / PeerServer）**：
+  - CLI（经 `<root>/state/control.sock` `0600`）：
+    - `current/main.mjs web enable [--bind loopback|tailnet] [--port 8443]`
+    - `current/main.mjs web disable`
+    - `current/main.mjs web status`
+    - `current/main.mjs web open`（签发 `https://127.0.0.1:8443/#login_ticket=<60s单次票据>`）
+  - 远程 API / Web UI：`GET / PUT /api/devices/:id/web-config`（经 `node.webConfig.get|set` RPC），设备信息弹窗可直接切换。
+- **制品内嵌**：`scripts/build-release.mjs` 打包 `broker` 时自动内嵌 `packages/web/dist` 至 `web/` 目录，滚动升级 broker 即可具备本地 Web 能力。

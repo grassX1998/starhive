@@ -189,6 +189,11 @@ describe('ACL', () => {
 
   it('limits devices to the hub on 8443 and gives admin full access', () => {
     expect(acl.acls).toContainEqual({ action: 'accept', src: ['tag:starhive-device'], dst: ['tag:starhive-hub:8443'] })
+    expect(acl.acls).toContainEqual({
+      action: 'accept',
+      src: ['tag:starhive-device'],
+      dst: ['tag:starhive-device:8445', 'tag:starhive-hub:8445'],
+    })
     expect(acl.acls).toContainEqual({ action: 'accept', src: ['tag:starhive-admin'], dst: ['*:*'] })
   })
 

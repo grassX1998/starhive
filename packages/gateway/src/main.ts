@@ -488,6 +488,7 @@ async function main(): Promise<void> {
     port: cli.port,
     logger,
     autoSyncProviderModels: true,
+    autoStartReleaseSync: true,
   }
   if (cli.webDir !== undefined) options.webDir = cli.webDir
   if (cli.publicUrl !== undefined) options.publicUrl = cli.publicUrl

@@ -21,6 +21,8 @@ export interface TaskMonitorDeps {
   getGit: () => GitManager | undefined
   sendTaskRemoteStatus: (body: BrokerEvtBody<'task.remoteStatus'>) => boolean
   onRemoteStatusChanged?: (chatId: string) => void | Promise<void>
+  /** 拉取到远端状态后的交付托管钩子（附加 delivery 状态并执行自动合并/自动修复/解冲突判定）。 */
+  onStatusPolled?: (chatId: string, status: TaskRemoteStatus) => Promise<TaskRemoteStatus>
   isConnected?: () => boolean
   now?: () => Date
   tickIntervalMs?: number
@@ -73,6 +75,14 @@ export function computeAdaptiveIntervalMs(
       status.pr?.state === 'closed'
     ) {
       nextMs = intervals.idleMs
+    } else if (
+      status.delivery !== undefined &&
+      (status.delivery.phase === 'watching' ||
+        status.delivery.phase === 'fixing_ci' ||
+        status.delivery.phase === 'resolving_conflict' ||
+        status.delivery.phase === 'merging')
+    ) {
+      nextMs = intervals.runningMs
     } else if (status.pr?.state === 'open') {
       nextMs = intervals.openMs
     } else {
@@ -166,28 +176,38 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
       ...(previous !== undefined ? { previous } : {}),
     })
 
+    const finalStatus =
+      deps.onStatusPolled !== undefined
+        ? await deps.onStatusPolled(meta.chatId, result.status).catch(error => {
+            logger.warn(
+              `delivery autopilot hook failed for ${meta.chatId}: ${(error as Error).message}`,
+            )
+            return result.status
+          })
+        : result.status
+
     const nowMs = now().getTime()
     const connected = deps.isConnected?.() ?? true
-    const nextInterval = computeAdaptiveIntervalMs(result.status, connected, intervals, nowMs)
-    const fp = statusFingerprint(result.status)
-    const changed = result.notModified !== true && fp !== prevFingerprint
+    const nextInterval = computeAdaptiveIntervalMs(finalStatus, connected, intervals, nowMs)
+    const fp = statusFingerprint(finalStatus)
+    const changed = fp !== prevFingerprint
 
     entry = {
       lastPolledAt: nowMs,
       nextDueAt: nowMs + nextInterval,
       ...(result.etag !== undefined ? { etag: result.etag } : {}),
-      status: result.status,
+      status: finalStatus,
       fingerprint: fp,
     }
     entries.set(meta.chatId, entry)
 
     if (changed || opts.force === true || previous === undefined) {
-      await writeTaskRemoteStatus(deps.brokerRoot, meta.chatId, result.status)
-      deps.sendTaskRemoteStatus({ chatId: meta.chatId, status: result.status })
+      await writeTaskRemoteStatus(deps.brokerRoot, meta.chatId, finalStatus)
+      deps.sendTaskRemoteStatus({ chatId: meta.chatId, status: finalStatus })
       await deps.onRemoteStatusChanged?.(meta.chatId)
     }
 
-    return { remoteStatus: result.status }
+    return { remoteStatus: finalStatus }
   }
 
   async function refreshTask(

@@ -18,10 +18,12 @@ import {
   updatePhaseSchema,
   updateReceiptSchema,
   u32Schema,
+  webBindModeSchema,
   type DeviceCap,
   type DeviceTools,
   type TailnetInfo,
   type UpdateReceipt,
+  type WebBindMode,
 } from './common.js'
 import {
   engineStatusMapSchema,
@@ -59,6 +61,11 @@ export const helloBodySchema = z
     /** 三引擎安装状态；旧 broker 省略，只有协商 engines.v1 后上报。 */
     engines: engineStatusMapSchema.optional(),
     update: updateReceiptSchema.optional(),
+    /** mesh.v1：设备 Peer Server 监听端口与本地 Web 状态（仅协商 mesh.v1 后上报）。 */
+    peerPort: z.number().int().min(0).max(65535).optional(),
+    webEnabled: z.boolean().optional(),
+    webBind: webBindModeSchema.optional(),
+    webPort: z.number().int().min(1).max(65535).optional(),
   })
   .strict()
 
@@ -76,6 +83,10 @@ export interface BrokerHelloData {
   tailnet?: TailnetInfo | null
   update?: UpdateReceipt
   engines?: EngineStatusMap
+  peerPort?: number
+  webEnabled?: boolean
+  webBind?: WebBindMode
+  webPort?: number
 }
 
 /**
@@ -114,6 +125,10 @@ export function buildBrokerHelloBody(
     ...(has('engines.v1') && data.engines !== undefined
       ? { engines: projectEnginesForNegotiated(negotiated, data.engines) }
       : {}),
+    ...(has('mesh.v1') && data.peerPort !== undefined ? { peerPort: data.peerPort } : {}),
+    ...(has('mesh.v1') && data.webEnabled !== undefined ? { webEnabled: data.webEnabled } : {}),
+    ...(has('mesh.v1') && data.webBind !== undefined ? { webBind: data.webBind } : {}),
+    ...(has('mesh.v1') && data.webPort !== undefined ? { webPort: data.webPort } : {}),
   }
   return helloBodySchema.parse(body)
 }

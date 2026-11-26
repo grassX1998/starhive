@@ -31,7 +31,7 @@ import {
 import { createChatOpDispatcher } from './managerParts/ops.js'
 import { createChatRuntime, createChatsChangedNotifier } from './managerParts/replay.js'
 import { createSubtaskOpHandlers, enrichRuntimeWithSubtaskIpc } from './managerParts/subtasks.js'
-import { checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
+import { applyTaskRuntimePatch, checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
 import type {
   CachedListSummary,
   ChatManager,
@@ -270,7 +270,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         meta.configRev > 0 ? { configRev: meta.configRev } : undefined,
       )
       if ('unavailable' in result) return { unavailable: result.unavailable }
-      return enrichRuntimeWithSubtaskIpc(result, meta, options.subtaskRuntimeFor)
+      const withSubtask = enrichRuntimeWithSubtaskIpc(result, meta, options.subtaskRuntimeFor)
+      return applyTaskRuntimePatch(meta, withSubtask, options.resolveTaskRuntimePatch, logger)
     } catch (error) {
       return { unavailable: { reason: 'install-failed', message: (error as Error).message } }
     }
@@ -848,6 +849,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     ...(options.selfNodeId !== undefined ? { selfNodeId: options.selfNodeId } : {}),
     ...(options.checkRemoteMerged !== undefined ? { checkRemoteMerged: options.checkRemoteMerged } : {}),
     ...(options.getProjectTaskDefaults !== undefined ? { getProjectTaskDefaults: options.getProjectTaskDefaults } : {}),
+    ...(options.onChatInterrupt !== undefined ? { onChatInterrupt: options.onChatInterrupt } : {}),
+    ...(options.onChatClosed !== undefined ? { onChatClosed: options.onChatClosed } : {}),
     notifyChatsChanged,
     runtimes,
     listSummaryCache,

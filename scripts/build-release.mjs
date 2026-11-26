@@ -83,7 +83,9 @@ async function loadWorkspaceApis() {
 const USAGE = `Usage: node scripts/build-release.mjs [options]
 
   --out <dir>             输出目录（默认 dist）
-  --key <file>            签名私钥（默认 ~/.config/starhive-hub/release-signing.key；不存在则生成）
+  --key <file>            签名私钥（默认 ~/.config/starhive-hub/release-signing.key；
+                          若未指定 --key 且设置了 STARHIVE_RELEASE_SIGNING_KEY 环境变量，则使用环境变量私钥）
+  --version <ver>         显式指定发布版本号（如 0.2.0 或 v0.2.0，用于 GitHub Release tag 构建）
   --version-suffix <s>    追加版本后缀（测试造 v1/v2）
   --only <kind>           只构建指定目标，可重复：gateway|broker|runtime|launcher
   --platform <p>          目标平台，可重复：linux-x64|darwin-arm64|darwin-x64
@@ -112,10 +114,32 @@ const DARWIN_NODE_SHA256 = {
 }
 
 
+const EXPLICIT_VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$/
+
+export function normalizeExplicitVersion(raw) {
+  const trimmed = String(raw ?? '').trim().replace(/^v/i, '')
+  if (!EXPLICIT_VERSION_PATTERN.test(trimmed)) {
+    throw new Error(`invalid --version value: ${JSON.stringify(raw)}`)
+  }
+  return trimmed
+}
+
+/** 解析环境变量中的签名私钥（支持 PEM 原文或 base64 编码的 PEM）。 */
+export function decodeSigningKeyEnv(raw) {
+  const trimmed = String(raw ?? '').trim()
+  if (trimmed === '') return undefined
+  if (trimmed.includes('-----BEGIN')) return `${trimmed}\n`
+  const decoded = Buffer.from(trimmed, 'base64').toString('utf8').trim()
+  if (decoded.includes('-----BEGIN')) return `${decoded}\n`
+  throw new Error('STARHIVE_RELEASE_SIGNING_KEY must be a PEM private key or base64-encoded PEM')
+}
+
 export function parseArgs(argv) {
   const options = {
     out: 'dist',
     key: join(homedir(), '.config', 'starhive-hub', 'release-signing.key'),
+    keyExplicit: false,
+    version: undefined,
     suffix: undefined,
     only: [],
     platforms: [],
@@ -138,6 +162,10 @@ export function parseArgs(argv) {
         break
       case '--key':
         options.key = value
+        options.keyExplicit = true
+        break
+      case '--version':
+        options.version = normalizeExplicitVersion(value)
         break
       case '--version-suffix':
         options.suffix = value
@@ -164,7 +192,10 @@ export function parseArgs(argv) {
   return options
 }
 
-function makeVersion(pkgVersion, suffix) {
+function makeVersion(pkgVersion, suffix, explicitVersion) {
+  if (explicitVersion !== undefined) {
+    return suffix === undefined ? explicitVersion : `${explicitVersion}-${sanitizeSuffix(suffix)}`
+  }
   return makeRepoVersion(repoRoot, pkgVersion, suffix)
 }
 
@@ -367,6 +398,8 @@ async function buildBroker({
   const payload = join(stagingRoot, `broker-${platform}`)
   await mkdir(payload, { recursive: true })
   await cp(bundle, join(payload, 'main.mjs'))
+  // mesh.v1：节点制品内嵌 Web 静态资源，任意设备开启本地 Web 后开箱即用。
+  await writeWeb(payload)
   let nodePty
   if (platform === GATEWAY_PLATFORM) {
     nodePty = await copyNodePtyLinux(payload)
@@ -531,25 +564,36 @@ async function main() {
   const platforms =
     parsed.platforms.length === 0 ? [...TARGET_PLATFORMS] : [...new Set(parsed.platforms)]
   const cacheDir = resolve(expandHome(parsed.cacheDir))
-  const keyPath = resolve(expandHome(parsed.key))
   await loadWorkspaceApis()
-
-  const key = await releaseApi.generateSigningKey(keyPath)
-  const publicKeyPath = join(outDir, 'release-signing.pub.pem')
-  await writeFile(publicKeyPath, key.publicKeyPem, { mode: 0o644 })
-  process.stdout.write(
-    `${key.created ? 'generated' : 'reusing'} signing key ${key.keyPath}\n` +
-      `public key: ${publicKeyPath}\n` +
-      `fingerprint: ${key.fingerprint}\n` +
-      `platforms: ${platforms.join(', ')}\n` +
-      `cache: ${cacheDir}\n`,
-  )
-  const privateKeyPem = await readFile(key.keyPath, 'utf8')
 
   const stagingRoot = await mkdtemp(join(tmpdir(), 'starhive-release-'))
   try {
+    let keyPath = resolve(expandHome(parsed.key))
+    const envPrivateKeyPem = parsed.keyExplicit
+      ? undefined
+      : decodeSigningKeyEnv(process.env.STARHIVE_RELEASE_SIGNING_KEY)
+    if (envPrivateKeyPem !== undefined) {
+      keyPath = join(stagingRoot, 'env-signing.key')
+      await writeFile(keyPath, envPrivateKeyPem, { mode: 0o600 })
+    }
+
+    const key = await releaseApi.generateSigningKey(keyPath)
+    const publicKeyPath = join(outDir, 'release-signing.pub.pem')
+    await writeFile(publicKeyPath, key.publicKeyPem, { mode: 0o644 })
+    process.stdout.write(
+      `${envPrivateKeyPem !== undefined ? 'using env' : key.created ? 'generated' : 'reusing'} signing key ${
+        envPrivateKeyPem !== undefined ? 'STARHIVE_RELEASE_SIGNING_KEY' : key.keyPath
+      }\n` +
+        `public key: ${publicKeyPath}\n` +
+        `fingerprint: ${key.fingerprint}\n` +
+        `platforms: ${platforms.join(', ')}\n` +
+        `cache: ${cacheDir}\n`,
+    )
+    const privateKeyPem = await readFile(key.keyPath, 'utf8')
+
     const kinds =
       parsed.only.length === 0 ? [...ARTIFACT_KINDS] : [...new Set(parsed.only)]
+    const builtArtifacts = []
 
     // broker 的 JS bundle 三个平台共用同一份，只打一次。
     let brokerVersion
@@ -558,6 +602,7 @@ async function main() {
       brokerVersion = makeVersion(
         await readPackageVersion(join(repoRoot, 'packages/broker')),
         parsed.suffix,
+        parsed.version,
       )
       brokerBundle = await bundleEntry({
         entry: join(repoRoot, 'packages/broker/src/main.ts'),
@@ -565,6 +610,23 @@ async function main() {
         outName: 'main',
         define: { 'process.env.STARHIVE_BROKER_VERSION': JSON.stringify(brokerVersion) },
         external: ['node-pty'],
+      })
+    }
+
+    const recordBuilt = async result => {
+      await reportBuilt(result, outDir)
+      const base = artifactBaseName(result.kind, result.manifest.version, result.platform)
+      builtArtifacts.push({
+        kind: result.kind,
+        name: result.manifest.name,
+        version: result.manifest.version,
+        platform: result.platform,
+        protocol: result.manifest.protocol,
+        sha256: result.manifest.sha256,
+        sizeBytes: result.tgz.byteLength,
+        filename: `${base}.tgz`,
+        manifestFilename: `${base}.manifest.json`,
+        signatureFilename: `${base}.manifest.sig`,
       })
     }
 
@@ -577,8 +639,9 @@ async function main() {
         const version = makeVersion(
           await readPackageVersion(join(repoRoot, 'packages/gateway')),
           parsed.suffix,
+          parsed.version,
         )
-        await reportBuilt(
+        await recordBuilt(
           await buildGateway({
             version,
             platform: GATEWAY_PLATFORM,
@@ -586,7 +649,6 @@ async function main() {
             outDir,
             privateKeyPem,
           }),
-          outDir,
         )
         continue
       }
@@ -594,10 +656,10 @@ async function main() {
         const version = makeVersion(
           await readPackageVersion(join(repoRoot, 'packages/launcher')),
           parsed.suffix,
+          parsed.version,
         )
-        await reportBuilt(
+        await recordBuilt(
           await buildLauncher({ version, stagingRoot, outDir, privateKeyPem }),
-          outDir,
         )
         continue
       }
@@ -622,9 +684,25 @@ async function main() {
                 privateKeyPem,
                 cacheDir,
               })
-        await reportBuilt(result, outDir)
+        await recordBuilt(result)
       }
     }
+
+    const indexPayload = {
+      schemaVersion: 1,
+      releaseVersion:
+        parsed.version ??
+        builtArtifacts.find(item => item.kind === 'gateway' || item.kind === 'broker')?.version ??
+        '0.0.0',
+      generatedAt: new Date().toISOString(),
+      signerFingerprint: key.fingerprint,
+      artifacts: builtArtifacts,
+    }
+    await writeFile(
+      join(outDir, 'release-index.json'),
+      `${JSON.stringify(indexPayload, null, 2)}\n`,
+      { mode: 0o644 },
+    )
   } finally {
     await rm(stagingRoot, { recursive: true, force: true }).catch(() => undefined)
   }
