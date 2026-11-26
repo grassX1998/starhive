@@ -2,12 +2,14 @@ name: Release
 
 on:
   push:
+    branches:
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.2.0); defaults to current ref name'
+        description: 'Release tag (e.g. v0.3.0); leave empty to auto-calculate next version'
         required: false
         type: string
       prerelease:
@@ -16,12 +18,91 @@ on:
         default: false
         type: boolean
 
+# 自动发版串行执行（不取消正在发布的构建，防止半残 Release；排队期间的新提交会自动合并为最后一次待发版运行）
+concurrency:
+  group: release-${{ github.event_name == 'push' && github.ref_type == 'tag' && format('tag-{0}', github.ref_name) || 'auto' }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
 jobs:
+  plan:
+    name: Plan release version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_release: ${{ steps.resolve.outputs.should_release }}
+      mode: ${{ steps.resolve.outputs.mode }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
+      previous_tag: ${{ steps.resolve.outputs.previous_tag }}
+      bump: ${{ steps.resolve.outputs.bump }}
+      reason: ${{ steps.resolve.outputs.reason }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.0
+
+      - name: Resolve release plan
+        id: resolve
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          ARGS=(--to-ref HEAD --github-output "$GITHUB_OUTPUT")
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
+            ARGS+=(--explicit-tag "$REF_NAME")
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ -n "$INPUT_TAG" ]; then
+              ARGS+=(--explicit-tag "$INPUT_TAG")
+            elif [ "$REF_TYPE" = "tag" ]; then
+              ARGS+=(--explicit-tag "$REF_NAME")
+            else
+              ARGS+=(--force)
+            fi
+          fi
+          if [ "$INPUT_PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease true)
+          fi
+          node scripts/resolve-next-version.mjs "${ARGS[@]}"
+
+      - name: Write step summary
+        shell: bash
+        env:
+          SHOULD_RELEASE: ${{ steps.resolve.outputs.should_release }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+          MODE: ${{ steps.resolve.outputs.mode }}
+          BUMP: ${{ steps.resolve.outputs.bump }}
+          PREVIOUS_TAG: ${{ steps.resolve.outputs.previous_tag }}
+          PRERELEASE: ${{ steps.resolve.outputs.prerelease }}
+          REASON: ${{ steps.resolve.outputs.reason }}
+        run: |
+          if [ "$SHOULD_RELEASE" = "true" ]; then
+            printf '### Release Plan: `%s`\n' "$TAG" >> "$GITHUB_STEP_SUMMARY"
+            printf -- '- Mode: `%s` (`%s`)\n' "$MODE" "$BUMP" >> "$GITHUB_STEP_SUMMARY"
+            printf -- '- Previous tag: `%s`\n' "${PREVIOUS_TAG:-"(none)"}" >> "$GITHUB_STEP_SUMMARY"
+            printf -- '- Prerelease: `%s`\n' "$PRERELEASE" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '### Release Skipped (`%s`)\n' "$REASON" >> "$GITHUB_STEP_SUMMARY"
+            printf -- '- Latest tag: `%s`\n' "${PREVIOUS_TAG:-"(none)"}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   verify:
     name: Verify before release
+    needs: plan
+    if: ${{ needs.plan.outputs.should_release == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -45,11 +126,12 @@ jobs:
           pnpm build
           pnpm typecheck
           pnpm lint
-          npx vitest run packages/protocol/src/releases.test.ts scripts/generate-changelog.test.mjs scripts/build-release.test.mjs packages/gateway/src/releases/githubSync.test.ts packages/web/src/App.updates.test.tsx
+          npx vitest run packages/protocol/src/releases.test.ts scripts/resolve-next-version.test.mjs scripts/generate-changelog.test.mjs scripts/build-release.test.mjs packages/gateway/src/releases/githubSync.test.ts packages/web/src/App.updates.test.tsx
 
   release:
     name: Build Signed Artifacts & Publish GitHub Release
-    needs: verify
+    needs: [plan, verify]
+    if: ${{ needs.plan.outputs.should_release == 'true' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -65,6 +147,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22.22.0
+          cache: pnpm
 
       - name: Install dependencies (fresh native build on ubuntu-22.04)
         run: |
@@ -72,27 +155,10 @@ jobs:
           node -e 'require("./packages/broker/node_modules/node-pty/build/Release/pty.node")'
           objdump -T packages/broker/node_modules/node-pty/build/Release/pty.node | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -u || true
 
-      - name: Resolve release tag & version
-        id: meta
-        shell: bash
-        run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z._+-]+)?$ ]]; then
-            echo "Invalid release tag: $TAG (expected vX.Y.Z)" >&2
-            exit 1
-          fi
-          VERSION="${TAG#v}"
-          IS_PRERELEASE="${{ inputs.prerelease }}"
-          if [[ "$VERSION" == *-* ]]; then
-            IS_PRERELEASE="true"
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
-
       - name: Build & sign multi-platform release artifacts
         env:
           STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         shell: bash
         run: |
           if [ -z "$STARHIVE_RELEASE_SIGNING_KEY" ]; then
@@ -102,25 +168,30 @@ jobs:
           pnpm build
           node scripts/build-release.mjs \
             --out dist/release \
-            --version "${{ steps.meta.outputs.version }}"
+            --version "$RELEASE_VERSION"
           objdump -T packages/broker/node_modules/node-pty/build/Release/pty.node | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -u || true
 
       - name: Extract or generate changelog
         shell: bash
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          PREVIOUS_TAG: ${{ needs.plan.outputs.previous_tag }}
         run: |
-          node scripts/generate-changelog.mjs \
-            --version "${{ steps.meta.outputs.tag }}" \
-            --to-ref HEAD \
-            --out dist/release-notes.md
+          ARGS=(--version "$TAG" --to-ref HEAD --out dist/release-notes.md)
+          if [ -n "$PREVIOUS_TAG" ]; then
+            ARGS+=(--from-ref "$PREVIOUS_TAG")
+          fi
+          node scripts/generate-changelog.mjs "${ARGS[@]}"
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.plan.outputs.prerelease }}
         shell: bash
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
           EXTRA_ARGS=()
-          if [ "${{ steps.meta.outputs.prerelease }}" = "true" ]; then
+          if [ "$IS_PRERELEASE" = "true" ]; then
             EXTRA_ARGS+=(--prerelease)
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -128,6 +199,7 @@ jobs:
             gh release edit "$TAG" --notes-file dist/release-notes.md "${EXTRA_ARGS[@]}"
           else
             gh release create "$TAG" dist/release/* \
+              --target "$GITHUB_SHA" \
               --title "$TAG" \
               --notes-file dist/release-notes.md \
               "${EXTRA_ARGS[@]}"

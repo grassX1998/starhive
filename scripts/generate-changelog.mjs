@@ -120,6 +120,46 @@ function runGit(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 }
 
+function parseSemverTag(raw) {
+  const match = /^v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-(.+))?$/.exec(String(raw ?? '').trim())
+  if (match === null) return undefined
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ?? '',
+  }
+}
+
+export function selectPreviousTag(tags, currentTag) {
+  const normalizedCurrent = normalizeVersion(currentTag)
+  const candidates = tags
+    .map(line => String(line ?? '').trim())
+    .filter(tag => tag !== '' && normalizeVersion(tag) !== normalizedCurrent)
+
+  if (candidates.length === 0) return undefined
+
+  candidates.sort((a, b) => {
+    const sa = parseSemverTag(a)
+    const sb = parseSemverTag(b)
+    if (sa && sb) {
+      if (sa.major !== sb.major) return sb.major - sa.major
+      if (sa.minor !== sb.minor) return sb.minor - sa.minor
+      if (sa.patch !== sb.patch) return sb.patch - sa.patch
+      // 同核心三段时稳定版优先于预发布版
+      if ((sa.prerelease === '') !== (sb.prerelease === '')) {
+        return sa.prerelease === '' ? -1 : 1
+      }
+      return sb.prerelease.localeCompare(sa.prerelease)
+    }
+    if (sa) return -1
+    if (sb) return 1
+    return 0
+  })
+
+  return candidates[0]
+}
+
 export function findPreviousTag(cwd, currentTag, toRef = 'HEAD') {
   let raw
   try {
@@ -127,14 +167,7 @@ export function findPreviousTag(cwd, currentTag, toRef = 'HEAD') {
   } catch {
     return undefined
   }
-  const normalizedCurrent = normalizeVersion(currentTag)
-  for (const line of raw.split(/\r?\n/)) {
-    const tag = line.trim()
-    if (tag === '') continue
-    if (normalizeVersion(tag) === normalizedCurrent) continue
-    return tag
-  }
-  return undefined
+  return selectPreviousTag(raw.split(/\r?\n/), currentTag)
 }
 
 export function readGitCommits(cwd, fromRef, toRef = 'HEAD') {

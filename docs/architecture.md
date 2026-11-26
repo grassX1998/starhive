@@ -191,7 +191,7 @@ broker（每台设备）──WS──▶ gateway
 - 状态查询：`GET /api/updates/:id` 与 `/api/updates?target=`，Web 轮询或通过 `/ws/ui` 事件推送。
 
 ### GitHub Release 同步、Changelog 与每设备独立自动更新（2026-11-25 新增）
-- **发布流水线**：`.github/workflows/release.yml` 在推送 `v*` tag（或手动 dispatch）时先跑构建/类型检查/lint/测试，再通过 `scripts/build-release.mjs --version <ver>`（私钥取自 GitHub Secret `STARHIVE_RELEASE_SIGNING_KEY`）构建并签名全平台制品与 `release-index.json`，经 `scripts/generate-changelog.mjs` 从 `CHANGELOG.md` 提取（缺失时按 Conventional Commits 自动生成）Release Notes，最终创建 GitHub Release。
+- **发布流水线**：`.github/workflows/release.yml` 监听 `master` 分支推送、手动 `v*` tag 推送与 `workflow_dispatch`，内置串行 `concurrency` 防并发竞态；先通过 `scripts/resolve-next-version.mjs` 判断是否需要发版并按 Conventional Commits 自动递增版本号（仅非发版提交、已打 tag 或含 `[skip release]` 时跳过），再跑构建/类型检查/lint/测试，最后在 `ubuntu-22.04` 上通过 `scripts/build-release.mjs --version <ver>`（私钥取自 GitHub Secret `STARHIVE_RELEASE_SIGNING_KEY`）构建并签名全平台制品与 `release-index.json`，经 `scripts/generate-changelog.mjs` 从 `CHANGELOG.md` 提取（缺失时按 Conventional Commits 自动生成）Release Notes，最终以 `--target $GITHUB_SHA` 创建 GitHub Release 与对应 tag。
 - **Hub 集中同步与验签**：`GitHubReleaseSyncService`（配置存 `state/release-source.json` 0600，Token 不回显；缓存存 `state/github-releases.json`）定期或按需拉取 GitHub Releases 与 Changelog（支持 HTTP CONNECT 代理、`If-None-Match` 304、跨源 302 重定向自动剥离 `Authorization`），按 Hub 与已注册设备平台集合下载三件套并完整经 `ReleasesHub.uploadArtifact`（ed25519 验签 + sha256 + 严格解包）入库；保留手动上传作为离线兜底。
 - **版本比较**：`compareArtifactVersions` 对不同 SemVer 核心三段按数值比较（防止后同步的旧 Release 引发错误降级），对同核心开发/测试后缀回退 `uploadedAt` 比较。
 - **独立自动更新开关与编排**：DB Migration v11 在 `devices` 表增加 `auto_update` 列并新增 `gateway_settings` 表，Hub 自身与每台设备各自独立开关自动更新（默认关闭）；`AutoUpdateOrchestrator` 在同步入库、手动上传、开启开关、设备上线及前次更新终态时评估触发，严格遵守「先 Hub 后 Broker」与失败/回滚/halted 版本防循环跳过。
