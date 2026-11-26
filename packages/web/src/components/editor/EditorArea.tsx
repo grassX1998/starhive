@@ -1,6 +1,6 @@
 import { forwardRef, Suspense, useImperativeHandle, useRef, useState, type ReactNode } from 'react'
 
-import type { ChatAttachment } from '@starhive/protocol'
+import type { ChatAttachment, ChatSummary, DeviceSummary } from '@starhive/protocol'
 
 import {
   EDITOR_EXTERNAL_CHANGED_TEXT,
@@ -26,6 +26,7 @@ import {
   type FileConflict,
   type FileDoc,
   type OpenDoc,
+  type SubtaskDoc,
 } from './editorTypes'
 import { isMarkdownPath } from './filePreviewUtils'
 import { isUnder } from './projectFilesHelpers'
@@ -35,8 +36,19 @@ import type { MonacoSelection } from './MonacoPane'
 const ChildSessionViewer = lazyWithRecovery(() =>
   import('./ChildSessionViewer').then(module => ({ default: module.ChildSessionViewer })),
 )
+const SubtaskViewer = lazyWithRecovery(() =>
+  import('./SubtaskViewer').then(module => ({ default: module.SubtaskViewer })),
+)
 
-export { isFileDirty, type ChildSessionDoc, type DiffDoc, type FileConflict, type FileDoc, type OpenDoc }
+export {
+  isFileDirty,
+  type ChildSessionDoc,
+  type DiffDoc,
+  type FileConflict,
+  type FileDoc,
+  type OpenDoc,
+  type SubtaskDoc,
+}
 
 const MAX_ATTACHMENT_TEXT = 192 * 1024
 const MAX_ATTACHMENT_TOTAL = 192 * 1024
@@ -53,6 +65,8 @@ export interface EditorAreaProps {
   deviceId?: string
   deviceHome?: string
   agentRuntime?: AgentRuntimeSnapshot | null
+  allDevices?: readonly DeviceSummary[]
+  allProjectChats?: Record<string, ChatSummary[]>
   connectionOpen: boolean
   canWrite: boolean
   /** 文件树列折叠时在子标签栏左端显示呼出按钮。 */
@@ -66,6 +80,9 @@ export interface EditorAreaProps {
   onRevertDoc: (id: string) => void
   onToggleDiffMode: (id: string) => void
   onToggleViewMode?: (id: string) => void
+  onChangeSubtaskTab?: (id: string, tab: 'process' | 'diff') => void
+  onOpenProjectChat?: (projectKey: string, chatId: string) => void
+  onRequestArchiveSubtask?: (projectKey: string, chat: ChatSummary) => void
   onOpenFile?: (path: string, line?: number) => void
   onOpenDiff?: (path: string) => void
   onOpenChildSession?: (childRef: string, title: string) => void
@@ -107,7 +124,9 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
   const doc = props.docs.find(item => item.id === props.activeDocId)
   const dirty = props.docs.some(isFileDirty)
   const isChildSessionDoc = doc?.kind === 'child-session'
-  const isExternal = doc !== undefined && !isChildSessionDoc && !isUnder(doc.path, props.rootPath)
+  const isSubtaskDoc = doc?.kind === 'subtask'
+  const isExternal =
+    doc !== undefined && !isChildSessionDoc && !isSubtaskDoc && !isUnder(doc.path, props.rootPath)
   const isMarkdownDoc = doc?.kind === 'file' && !doc.readOnly && isMarkdownPath(doc.path)
   const isImageDoc = doc?.kind === 'file' && doc.imageUrl !== undefined
   const childRunning =
@@ -118,6 +137,22 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
         item.childRef === doc.childRef &&
         (item.status === 'running' || item.status === 'started'),
     )
+  const subtaskLiveSummary = isSubtaskDoc
+    ? props.allProjectChats?.[doc.targetProjectKey]?.find(chat => chat.chatId === doc.targetChatId)
+    : undefined
+  const subtaskDevice = isSubtaskDoc
+    ? props.allDevices?.find(device => device.deviceId === doc.targetNodeId)
+    : undefined
+  const subtaskOnline = isSubtaskDoc
+    ? subtaskDevice === undefined
+      ? subtaskLiveSummary !== undefined
+      : subtaskDevice.status === 'online'
+    : false
+  const subtaskRunning =
+    subtaskLiveSummary !== undefined &&
+    (subtaskLiveSummary.turnState === 'running' ||
+      (subtaskLiveSummary.runningSubagents ?? 0) > 0 ||
+      (subtaskLiveSummary.runningBgTasks ?? 0) > 0)
 
   const requestClose = (item: OpenDoc): void => {
     if (item.kind === 'file' && isFileDirty(item)) {
@@ -194,6 +229,43 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
               <span className="diff-badge">{EDITOR_UI.childSessionBadge}</span>
             )}
           </>
+        ) : isSubtaskDoc ? (
+          <>
+            <span
+              className="crumbs ed-child-crumb"
+              title={`${doc.targetProjectName} · ${doc.name}`}
+            >
+              <Icon name="worktree" />
+              <span>{doc.targetProjectName}</span>
+              <span className="sep">/</span>
+              <b>{doc.name}</b>
+            </span>
+            {subtaskRunning ? (
+              <span className="ed-child-live">
+                <Spinner size="sm" />
+                运行中
+              </span>
+            ) : (
+              <span className="diff-badge">只读 Subtask</span>
+            )}
+            {props.onChangeSubtaskTab !== undefined ? (
+              <SegmentedControl
+                variant="segmented"
+                size="sm"
+                label="Subtask 视图切换"
+                value={doc.viewTab}
+                options={[
+                  { value: 'process', label: '过程' },
+                  { value: 'diff', label: '变更 Diff' },
+                ]}
+                onChange={next => {
+                  if (next === 'process' || next === 'diff') {
+                    props.onChangeSubtaskTab?.(doc.id, next)
+                  }
+                }}
+              />
+            ) : null}
+          </>
         ) : (
           <span className="crumbs" title={doc?.path}>
             {doc === undefined
@@ -261,7 +333,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
           </>
         ) : null}
         <span className="grow" />
-        {isChildSessionDoc ? (
+        {isChildSessionDoc || isSubtaskDoc ? (
           <>
             <Button
               size="sm"
@@ -407,6 +479,30 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
                 ? {}
                 : { onOpenChildSession: props.onOpenChildSession })}
               {...(props.loadImage === undefined ? {} : { loadImage: props.loadImage })}
+            />
+          </Suspense>
+        ) : doc.kind === 'subtask' ? (
+          <Suspense
+            fallback={
+              <div className="ed-loading">
+                <Spinner size="sm" label={EDITOR_UI.loading} />
+              </div>
+            }
+          >
+            <SubtaskViewer
+              connection={props.connection ?? null}
+              connectionOpen={props.connectionOpen}
+              doc={doc}
+              {...(subtaskLiveSummary === undefined ? {} : { liveSummary: subtaskLiveSummary })}
+              online={subtaskOnline}
+              refreshSeq={childRefreshSeq}
+              {...(subtaskDevice?.home === undefined ? {} : { deviceHome: subtaskDevice.home })}
+              {...(props.onOpenProjectChat === undefined
+                ? {}
+                : { onOpenProjectChat: props.onOpenProjectChat })}
+              {...(props.onRequestArchiveSubtask === undefined
+                ? {}
+                : { onRequestArchive: props.onRequestArchiveSubtask })}
             />
           </Suspense>
         ) : isImageDoc ? (

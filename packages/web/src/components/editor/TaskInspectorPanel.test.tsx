@@ -1,11 +1,15 @@
 import type { ChatSummary, Project } from '@starhive/protocol'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+import type { UiConnection } from '../../conn/UiConnection'
 import { projectKey } from '../../state/projects'
 import { makeDevice } from '../../test/fixtures'
+import { TaskArchiveDialog } from '../chat/TaskArchiveDialog'
 import { SidebarProjectItem } from '../sidebar/SidebarProjectItem'
+import { resolveSubtasksForParent } from '../sidebar/subtaskGraph'
 import { selectSidebarTaskQueue } from '../sidebar/taskQueue'
+import { SubtaskViewer } from './SubtaskViewer'
 import { TaskInspectorPanel } from './TaskInspectorPanel'
 
 function makeProject(deviceId: string, path: string): Project {
@@ -147,7 +151,9 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
     expect(queue.items[0]?.bucket).toBe('attention')
     expect(queue.items[0]?.attentionKind).toBe('subtask_attention')
 
-    // 目标项目侧栏默认折叠「Subtasks · 跨项目托管 (1)」
+    // 目标项目侧栏默认折叠「Subtasks · 跨项目托管 (1)」，展开后可点击「跳转到父 Task」
+    const onJumpToParentTask = vi.fn()
+    const onActivateProjectChat = vi.fn()
     render(
       <SidebarProjectItem
         item={{ key: keyB, path: '/work/sdk', project: makeProject('dev-b', '/work/sdk'), sessions: [] }}
@@ -165,6 +171,8 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
         sessionOrder={undefined}
         onSetExpanded={vi.fn()}
         onActivateProject={vi.fn()}
+        onActivateProjectChat={onActivateProjectChat}
+        onJumpToParentTask={onJumpToParentTask}
         onProjectMenu={vi.fn()}
       />,
     )
@@ -174,5 +182,175 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(within(document.body).getByText('更新 SDK')).toBeInTheDocument()
+    expect(within(document.body).getByText('↑ starhive')).toBeInTheDocument()
+
+    const jumpBtn = screen.getByRole('button', { name: /跳转到父 Task/ })
+    fireEvent.click(jumpBtn)
+    expect(onJumpToParentTask).toHaveBeenCalledWith(keyA, 't-parent')
+    expect(onActivateProjectChat).not.toHaveBeenCalled()
+  })
+
+  it('父 Task 视角：提供编辑器内只读下钻（过程 + Diff）与直接归档子任务快捷按钮', () => {
+    const onInspectSubtask = vi.fn()
+    const onRequestArchiveSubtask = vi.fn()
+    const onOpenProjectChat = vi.fn()
+    render(
+      <TaskInspectorPanel
+        deviceId="dev-a"
+        activeChat={parentTask}
+        allDevices={[devA, devB]}
+        allProjectChats={allProjectChats}
+        onInspectSubtask={onInspectSubtask}
+        onRequestArchiveSubtask={onRequestArchiveSubtask}
+        onOpenProjectChat={onOpenProjectChat}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '只读查看' }))
+    expect(onInspectSubtask).toHaveBeenCalledWith(expect.objectContaining({ targetChatId: 't-child-1' }), 'process')
+    expect(onOpenProjectChat).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '查看 Diff' }))
+    expect(onInspectSubtask).toHaveBeenCalledWith(expect.objectContaining({ targetChatId: 't-child-1' }), 'diff')
+
+    fireEvent.click(screen.getByRole('button', { name: '归档' }))
+    expect(onRequestArchiveSubtask).toHaveBeenCalledWith(keyB, childSubtask)
+
+    fireEvent.click(screen.getByRole('button', { name: '打开项目' }))
+    expect(onOpenProjectChat).toHaveBeenCalledWith(keyB, 't-child-1')
+  })
+
+  it('SubtaskViewer：右侧编辑器内只读展示对话过程与变更 Diff，不切离父 Task 且无输入框', async () => {
+    const fakeConn = {
+      chatHistory: vi.fn().mockResolvedValue({
+        events: [
+          {
+            seq: 1,
+            event: {
+              type: 'message',
+              message: { id: 'm1', role: 'user', text: '同步 SDK 类型字段', at: '2026-11-25T01:00:00Z' },
+            },
+          },
+          {
+            seq: 2,
+            event: {
+              type: 'message',
+              message: { id: 'm2', role: 'assistant', text: '已完成 SDK 字段补齐与单测', at: '2026-11-25T01:02:00Z' },
+            },
+          },
+        ],
+        hasMore: false,
+      }),
+      gitDiffBranch: vi.fn().mockResolvedValue({
+        baseRef: 'main',
+        aheadCommits: [],
+        files: [{ path: 'src/types.ts', status: 'modified', additions: 2, deletions: 1 }],
+      }),
+      gitStatus: vi.fn().mockResolvedValue({ branch: 'task/sdk', changes: [] }),
+      gitDiffBase: vi.fn().mockResolvedValue('export const version = 1\n'),
+      readFile: vi.fn().mockResolvedValue({ content: 'export const version = 2\nexport const ok = true\n' }),
+    } as unknown as UiConnection
+
+    const baseDoc = {
+      kind: 'subtask' as const,
+      id: 'subtask:dev-b:t-child-1',
+      path: 'subtask:dev-b:t-child-1',
+      name: '更新 SDK',
+      targetNodeId: 'dev-b',
+      targetChatId: 't-child-1',
+      targetProjectKey: keyB,
+      targetProjectName: 'sdk',
+      targetProjectPath: '/work/sdk',
+      worktreePath: '/wt/sdk/t-child-1',
+      branch: 'task/sdk',
+      baseBranch: 'main',
+      engine: 'claude' as const,
+      viewTab: 'process' as const,
+    }
+
+    const { rerender } = render(
+      <SubtaskViewer
+        connection={fakeConn}
+        connectionOpen
+        doc={baseDoc}
+        liveSummary={childSubtask}
+        online
+        refreshSeq={0}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('已完成 SDK 字段补齐与单测')).toBeInTheDocument()
+    })
+    expect(screen.getByText(/严格只读托管/)).toBeInTheDocument()
+    expect(screen.queryByRole('textbox')).toBeNull()
+
+    rerender(
+      <SubtaskViewer
+        connection={fakeConn}
+        connectionOpen
+        doc={{ ...baseDoc, viewTab: 'diff' }}
+        liveSummary={childSubtask}
+        online
+        refreshSeq={0}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: /src\/types\.ts/ })).toBeInTheDocument()
+      expect(screen.getByText(/export const version = 2/)).toBeInTheDocument()
+    })
+  })
+
+  it('TaskArchiveDialog：归档含未合并/运行中 Subtask 的父 Task 时列出明细并要求确认勾选', async () => {
+    const fakeConn = {
+      gitMergeCheck: vi.fn().mockResolvedValue({
+        isAncestor: true,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+        headSha: 'abc123',
+        hasCommits: true,
+      }),
+      archiveTask: vi.fn().mockResolvedValue({ archived: true, cleanup: { sharedByOthers: false } }),
+    } as unknown as UiConnection
+
+    const rollup = resolveSubtasksForParent({
+      parentNodeId: 'dev-a',
+      parentChat: parentTask,
+      allProjectChats,
+      devices: [devA, devB],
+    })
+    const onOpenSubtask = vi.fn()
+    const onCancel = vi.fn()
+
+    render(
+      <TaskArchiveDialog
+        connection={fakeConn}
+        deviceId="dev-a"
+        chat={parentTask}
+        terminalCount={0}
+        sharedForkCount={0}
+        subtaskRollup={rollup}
+        onOpenSubtask={onOpenSubtask}
+        onCancel={onCancel}
+        onArchived={vi.fn()}
+      />,
+    )
+
+    const warnRegion = await screen.findByRole('region', { name: '未归档关联 Subtask 提醒' })
+    expect(within(warnRegion).getByText(/不会自动清理/)).toBeInTheDocument()
+    expect(within(warnRegion).getByText('待审批')).toBeInTheDocument()
+
+    // 未勾选子任务风险确认前，归档提交按钮保持禁用。
+    const submitBtn = screen.getByRole('button', { name: /归档/ })
+    expect(submitBtn).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('checkbox'))
+    expect(submitBtn).toBeEnabled()
+
+    // 点击子任务「查看」关闭弹窗并跳转。
+    fireEvent.click(screen.getByRole('button', { name: '查看' }))
+    expect(onCancel).toHaveBeenCalled()
+    expect(onOpenSubtask).toHaveBeenCalledWith(keyB, 't-child-1')
   })
 })
