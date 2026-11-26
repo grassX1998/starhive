@@ -95,6 +95,8 @@ export interface AuthorityBridge {
   syncDeviceUpdates?(sessionCookie: string, options?: { force?: boolean }): Promise<void>
   /** 可选：读取已缓存的设备可更新版本（若目标版本等于当前运行版本则自动忽略）。 */
   getDeviceUpdateAvailable?(deviceId: string, currentVersion: string): UpdateAvailable | undefined
+  /** 可选：向 Authority 查询全量历史用量统计（离线或无控制面会话时返回 undefined，交由本机联邦聚合兜底）。 */
+  getUsage?(search: string, sessionCookie: string): Promise<UsageQueryResponse | undefined>
 }
 
 export interface WebTlsMaterial {

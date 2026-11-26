@@ -1,9 +1,13 @@
 import {
   BROKER_FEATURES,
+  aggregateUsageReport,
   decodeTerminalFrame,
+  effectiveProvidersOf,
   hasEnginesV2,
+  parseUsageQueryParams,
   peerProjectsToProjects,
   protocolError,
+  sinceMsForUsageRange,
   type BrokerEvtBody,
   type BrokerEvtOp,
   type BrokerFeature,
@@ -15,7 +19,11 @@ import {
   type DeviceSummary,
   type PeerLinkMode,
   type Project,
+  type ProviderConfig,
   type UpdateAvailable,
+  type UsageAggregationRow,
+  type UsageLedgerRecord,
+  type UsageQueryResponse,
 } from '@starhive/protocol'
 import type { PeerRouter } from '@starhive/web-server'
 
@@ -279,6 +287,103 @@ export class MeshPeerRouter implements PeerRouter {
 
   updateCachedPeerProjects(deviceId: string, items: readonly { path: string; addedAt: string }[]): void {
     this.cachedProjects.set(deviceId, peerProjectsToProjects(deviceId, items))
+  }
+
+  async queryUsage(params: URLSearchParams): Promise<UsageQueryResponse> {
+    const parsed = parseUsageQueryParams(params)
+    if (!parsed.ok) {
+      throw protocolError('BAD_REQUEST', parsed.message)
+    }
+    const filter = parsed.filter
+    const range = filter.range ?? '30d'
+    const nowMs = Date.now()
+    const sinceMs = sinceMsForUsageRange(range, nowMs)
+
+    const summaries = this.listSummaries()
+    const rows: UsageAggregationRow[] = []
+    const toRow = (deviceId: string, item: UsageLedgerRecord): UsageAggregationRow => {
+      const parsedTs = Date.parse(item.ts)
+      return {
+        deviceId,
+        chatId: item.chatId,
+        seq: item.seq,
+        ts: Number.isFinite(parsedTs) ? parsedTs : 0,
+        cwd: item.cwd,
+        engine: item.engine,
+        authMode: item.authMode,
+        ...(item.providerId !== undefined ? { providerId: item.providerId } : {}),
+        ...(item.model !== undefined ? { model: item.model } : {}),
+        inputTokens: item.inputTokens,
+        outputTokens: item.outputTokens,
+        reasoningTokens: item.reasoningTokens,
+        cacheReadTokens: item.cacheReadTokens,
+        cacheWriteTokens: item.cacheWriteTokens,
+        totalTokens: item.totalTokens,
+        ...(item.nativeCostUsd !== undefined ? { nativeCostUsd: item.nativeCostUsd } : {}),
+      }
+    }
+
+    const targets = summaries.filter(
+      summary => filter.deviceId === undefined || summary.deviceId === filter.deviceId,
+    )
+    await Promise.all(
+      targets.map(async summary => {
+        if (summary.deviceId === this.selfDeviceId) {
+          const localRecords =
+            this.runtime.deps.localUsage === null
+              ? []
+              : await this.runtime.deps.localUsage.query(sinceMs).catch(() => [])
+          for (const rec of localRecords) rows.push(toRow(this.selfDeviceId, rec))
+          return
+        }
+        if (summary.status !== 'online' || !this.pool.hasFeature(summary.deviceId, 'mesh.v1')) {
+          return
+        }
+        try {
+          const res = await this.pool.request(
+            summary.deviceId,
+            'usage.query',
+            sinceMs !== undefined ? { sinceMs } : {},
+            5_000,
+          )
+          for (const rec of res.records) rows.push(toRow(summary.deviceId, rec))
+        } catch {
+          // 单节点超时或离线不阻断其他在线节点用量聚合。
+        }
+      }),
+    )
+
+    const projects = await this.listProjects().catch(() => [])
+    const cfg = this.runtime.deps.agentConfig?.currentConfig() ?? null
+    const providers: ProviderConfig[] =
+      cfg === null
+        ? []
+        : effectiveProvidersOf({
+            model: cfg.model ?? {
+              name: '未配置',
+              baseUrl: 'https://unused.invalid',
+              keySecret: { secretId: 'unused' },
+              defaultModels: {},
+            },
+            ...(cfg.providers !== undefined ? { providers: cfg.providers } : {}),
+            ...(cfg.engineAuth !== undefined ? { engineAuth: cfg.engineAuth } : {}),
+          })
+
+    return aggregateUsageReport({
+      filter: { ...filter, range },
+      rows,
+      devices: summaries.map(summary => ({
+        id: summary.deviceId,
+        hostname: summary.hostname,
+        os: summary.os,
+      })),
+      projects: projects.map(project => ({
+        deviceId: project.deviceId,
+        path: project.path,
+      })),
+      providers,
+      nowMs,
+    })
   }
 
   async close(): Promise<void> {
