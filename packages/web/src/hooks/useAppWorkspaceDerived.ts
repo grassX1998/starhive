@@ -13,6 +13,7 @@ import { subscribeChatSeenSeq } from '../components/chat/chatCache'
 import type { MenuState } from '../components/ContextMenu'
 import type { ProjectWorkspaceHandle } from '../components/project/ProjectWorkspace'
 import type { TerminalRuntime } from '../components/project/terminalTab'
+import { isAutoMergeWaitingCi } from '../components/chat/SessionStatusIcon'
 import { projectMarks, type ProjectMark } from '../components/ProjectStatusDot'
 import { buildDeviceMenu, buildProjectMenu, buildShellMenu } from '../components/shell/appMenus'
 import {
@@ -152,7 +153,20 @@ export function useAppWorkspaceDerived({
             chat.turnState !== 'running' &&
             ((chat.runningSubagents ?? 0) > 0 || (chat.runningBgTasks ?? 0) > 0),
         )
-        result[group.key] = projectMarks({ pending, disconnected, dirty, running, subrunning })
+        const automerge = chats.some(
+          chat =>
+            chat.archived !== true &&
+            chat.worktree?.cleanedAt === undefined &&
+            isAutoMergeWaitingCi(chat.remoteStatus),
+        )
+        result[group.key] = projectMarks({
+          pending,
+          disconnected,
+          dirty,
+          running,
+          subrunning,
+          automerge,
+        })
       }
     }
     for (const orphan of selectOrphanWorkspaces(ws)) {

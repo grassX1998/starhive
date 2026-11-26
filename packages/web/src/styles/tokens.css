@@ -21,6 +21,7 @@
     --on-accent: #fff;
     --run: #2563eb;
     --subrun: #7c3aed;
+    --automerge: #0f766e;
     --ok: #1f7a47;
     --okbg: #eef7f1;
     --okbd: #a9d8bd;
@@ -111,6 +112,7 @@
     --on-accent: #fff;
     --run: #60a5fa;
     --subrun: #a78bfa;
+    --automerge: #2dd4bf;
     --ok: #4fbb7e;
     --okbg: #1d2e24;
     --okbd: #2f5a40;
@@ -215,6 +217,41 @@
     stroke-width: 1.5;
     stroke-linecap: round;
     stroke-linejoin: round;
+  }
+  svg.i .amc-track {
+    stroke-width: 1.25;
+    stroke-dasharray: 2 2.2;
+    opacity: 0.34;
+  }
+  svg.i .amc-arc {
+    stroke-width: 1.6;
+    transform-origin: 8px 8px;
+    animation: s 2.2s linear infinite;
+  }
+  svg.i .amc-merge {
+    stroke-width: 1.35;
+  }
+  svg.i .amc-dot {
+    fill: currentColor;
+    stroke: none;
+  }
+  svg.i .amc-target {
+    animation: amc-pulse 2.2s ease-in-out infinite;
+  }
+  @keyframes amc-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.45;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    svg.i .amc-arc,
+    svg.i .amc-target {
+      animation: none;
+    }
   }
 
   .grow {

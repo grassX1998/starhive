@@ -881,6 +881,9 @@ svg.i.ft-icon {
 .ed-act-dot.subrunning {
   background: var(--subrun);
 }
+.ed-act-dot.automerge {
+  background: var(--automerge);
+}
 .ed-act-dot.waiting {
   background: var(--warn-dot);
 }
@@ -944,6 +947,9 @@ svg.i.ft-icon {
 .ai-state.subrunning {
   color: var(--subrun);
 }
+.ai-state.automerge {
+  color: var(--automerge);
+}
 .ai-state.waiting {
   color: var(--warn);
 }
@@ -969,6 +975,10 @@ svg.i.ft-icon {
 .ai-banner.subrunning {
   background: color-mix(in srgb, var(--subrun) 12%, transparent);
   border-color: color-mix(in srgb, var(--subrun) 30%, transparent);
+}
+.ai-banner.automerge {
+  background: color-mix(in srgb, var(--automerge) 12%, transparent);
+  border-color: color-mix(in srgb, var(--automerge) 32%, transparent);
 }
 .ai-banner.waiting {
   background: var(--warnbg);

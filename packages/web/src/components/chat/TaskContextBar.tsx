@@ -10,6 +10,7 @@ import type { GitMergeCheckResult, UiConnection } from '../../conn/UiConnection'
 import { basename, TASK_CI_UI, TASK_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ParentSubtaskRollup } from '../sidebar/subtaskGraph'
+import { isAutoMergeWaitingCi } from './SessionStatusIcon'
 import { TaskChecksPopover } from './TaskChecksPopover'
 
 export interface TaskContextBarProps {
@@ -206,6 +207,7 @@ export function TaskContextBar({
   const showCiPill = ci !== undefined && (ci.state !== 'none' || ci.total > 0)
   const showDeliveryPill =
     !cleaned && pr !== undefined && pr.state === 'open' && !pr.draft
+  const waitingAutoMergeCi = !cleaned && isAutoMergeWaitingCi(remoteStatus)
   const hasPendingChanges =
     !cleaned &&
     !merged &&
@@ -282,14 +284,18 @@ export function TaskContextBar({
           {showDeliveryPill ? (
             <button
               type="button"
-              className={`task-delivery-pill ${delivery?.phase ?? 'off'}`}
+              className={`task-delivery-pill ${delivery?.phase ?? 'off'}${waitingAutoMergeCi ? ' waiting-ci' : ''}`}
               aria-expanded={deliveryOpen}
-              title={delivery?.pausedReason ?? TASK_CI_UI.deliveryPopoverTitle}
+              title={
+                delivery?.pausedReason ??
+                (waitingAutoMergeCi ? TASK_CI_UI.deliveryWaitingCiTitle : TASK_CI_UI.deliveryPopoverTitle)
+              }
               onClick={() => {
                 setChecksOpen(false)
                 setDeliveryOpen(open => !open)
               }}
             >
+              {waitingAutoMergeCi ? <Icon name="autoMergeCi" /> : null}
               <span>{delivery !== undefined ? deliveryPillText(delivery) : TASK_CI_UI.deliveryConfigureBtn}</span>
             </button>
           ) : null}
