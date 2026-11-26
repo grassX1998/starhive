@@ -4,7 +4,7 @@ import type {
   ChatCatalogCurrent,
   ChatCatalogMcp,
   ChatCatalogSkill,
-  ChatMessage,
+  ChatChildHistoryResponse,
   ChatMode,
   ChatRevertState,
 } from '@starhive/protocol'
@@ -13,6 +13,7 @@ import type { AdapterCatalog, AdapterEvent } from '../../contracts.js'
 import {
   dataArrayOf,
   diffFiles,
+  fetchChildHistoryEntriesAsc,
   fetchSessionMessagesAsc,
   isGitWorktree,
   isRecord,
@@ -23,8 +24,8 @@ import {
   type OpencodeModelRef,
 } from './helpers.js'
 import {
-  paginateChildHistoryMessages,
-  sanitizeChildHistoryMessage,
+  paginateChildHistoryEntries,
+  type ChildHistoryEntry,
 } from '../shared/childHistory.js'
 import type { OpencodeHttpClient } from './httpClient.js'
 import { OPENCODE_CATALOG_FEATURES, OPENCODE_CHAT_MODES } from './types.js'
@@ -53,7 +54,7 @@ export class OpencodeSessionOps {
   private revertVersion = 0
   private readonly childHistoryCache = new Map<
     string,
-    { messages: ChatMessage[]; fetchedAt: number }
+    { entries: ChildHistoryEntry[]; fetchedAt: number }
   >()
 
   constructor(private readonly ctx: OpencodeSessionOpsContext) {}
@@ -339,45 +340,35 @@ export class OpencodeSessionOps {
   async childHistory(req: {
     childRef: string
     cursor?: string
-  }): Promise<{ messages: ChatMessage[]; nextCursor?: string }> {
+  }): Promise<ChatChildHistoryResponse> {
     if (this.ctx.isClosing()) throw new Error('opencode adapter is closed')
     const nowMs = Date.now()
     const cached =
       req.cursor !== undefined ? this.childHistoryCache.get(req.childRef) : undefined
-    let all: ChatMessage[]
+    let all: ChildHistoryEntry[]
     if (cached !== undefined && nowMs - cached.fetchedAt <= CHILD_HISTORY_CACHE_TTL_MS) {
-      all = cached.messages
+      all = cached.entries
     } else {
-      const fetched = await fetchSessionMessagesAsc(this.ctx.http, req.childRef, undefined, {
-        includeToolSummary: true,
-        skipEmpty: true,
-      }).catch(error => {
+      const fallbackIso = new Date(nowMs).toISOString()
+      const fetched = await fetchChildHistoryEntriesAsc(
+        this.ctx.http,
+        req.childRef,
+        fallbackIso,
+      ).catch(error => {
         throw this.ctx.http.redactError(error)
       })
       if (!fetched.ok) {
         throw new Error(`读取子会话历史失败（HTTP ${fetched.status}）`)
       }
-      const fallbackIso = new Date(nowMs).toISOString()
-      all = fetched.messages.map((item, index) =>
-        sanitizeChildHistoryMessage(
-          {
-            id: item.id,
-            role: item.role,
-            text: item.text,
-            ...(item.createdAt !== undefined ? { at: item.createdAt } : {}),
-          },
-          index,
-          fallbackIso,
-        ),
-      )
+      all = fetched.entries
       this.childHistoryCache.delete(req.childRef)
-      this.childHistoryCache.set(req.childRef, { messages: all, fetchedAt: nowMs })
+      this.childHistoryCache.set(req.childRef, { entries: all, fetchedAt: nowMs })
       if (this.childHistoryCache.size > CHILD_HISTORY_CACHE_MAX) {
         const oldest = this.childHistoryCache.keys().next().value
         if (oldest !== undefined) this.childHistoryCache.delete(oldest)
       }
     }
-    return paginateChildHistoryMessages(all, req.cursor)
+    return paginateChildHistoryEntries(all, req.cursor)
   }
 
   async catalog(): Promise<AdapterCatalog> {

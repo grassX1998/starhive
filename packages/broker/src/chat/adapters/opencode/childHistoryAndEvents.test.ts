@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { AdapterEvent } from '../../contracts.js'
 import { OpencodeEventRouter } from './events.js'
-import { extractSessionMessages } from './helpers.js'
+import { extractChildHistoryEntries, extractSessionMessages } from './helpers.js'
 import type { OpencodeHttpClient } from './httpClient.js'
 import { OpencodeInteractionManager } from './interactions.js'
 import { OpencodeSessionOps } from './sessionOps.js'
@@ -50,6 +50,106 @@ describe('OpenCode subagent status, inbox filtering & childHistory', () => {
     expect(childMsgs.map(m => m.id)).toEqual(['msg_u1', 'msg_a2_tool_only', 'msg_a3_final'])
     expect(childMsgs[1]?.text).toBe('[grep] 搜索 TankStore')
     expect(childMsgs[2]?.text).toBe('调研完成：共 3 个核心模块。')
+
+    // 结构化子会话条目保留思考块、工具调用（含 detail/status）与消息。
+    const entries = extractChildHistoryEntries(raw, '2026-11-25T00:00:00.000Z')
+    const allEvents = entries.flatMap(entry => entry.events)
+    expect(allEvents.map(event => event.type)).toEqual([
+      'message',
+      'reasoning_delta',
+      'tool_call',
+      'message',
+    ])
+    expect(allEvents[1]).toMatchObject({ type: 'reasoning_delta', text: 'internal thinking' })
+    expect(allEvents[2]).toMatchObject({
+      type: 'tool_call',
+      name: 'grep',
+      status: 'succeeded',
+      kind: 'search',
+      detail: { pattern: 'TankStore' },
+    })
+  })
+
+  it('extractChildHistoryEntries preserves tool output, durationMs, file_diff and nested childRef', () => {
+    const raw = {
+      data: [
+        {
+          id: 'msg_a_rich',
+          type: 'assistant',
+          time: { created: 1_795_343_240_000, completed: 1_795_343_245_000 },
+          parts: [
+            {
+              type: 'reasoning',
+              text: '先编辑文件再派孙子代理核验',
+              time: { start: 1_795_343_240_000, end: 1_795_343_241_500 },
+            },
+            {
+              type: 'tool',
+              callID: 'call_edit_1',
+              name: 'edit',
+              state: {
+                status: 'completed',
+                input: { path: '/repo/src/a.ts' },
+                output: 'edited ok',
+                time: { start: 1_795_343_241_500, end: 1_795_343_242_000 },
+                metadata: {
+                  files: [{ file: '/repo/src/a.ts', additions: 3, deletions: 1, patch: '+const x = 1' }],
+                },
+              },
+            },
+            {
+              type: 'tool',
+              callID: 'call_sub_2',
+              name: 'subagent',
+              state: {
+                status: 'completed',
+                input: { agent: 'reviewer', description: '代码审查' },
+                output: 'ok',
+                metadata: { sessionID: 'ses_grandchild_1' },
+              },
+            },
+            { type: 'text', text: '全部修改完成。' },
+          ],
+        },
+      ],
+    }
+
+    const entries = extractChildHistoryEntries(raw, '2026-11-25T00:00:00.000Z')
+    expect(entries).toHaveLength(1)
+    const evs = entries[0]!.events
+    expect(evs.map(e => e.type)).toEqual([
+      'reasoning_delta',
+      'reasoning_end',
+      'tool_call',
+      'file_diff',
+      'tool_call',
+      'message',
+    ])
+    expect(evs[1]).toMatchObject({ type: 'reasoning_end', durationMs: 1500 })
+    expect(evs[2]).toMatchObject({
+      type: 'tool_call',
+      id: 'call_edit_1',
+      kind: 'edit',
+      status: 'succeeded',
+      output: 'edited ok',
+      durationMs: 500,
+    })
+    expect(evs[3]).toMatchObject({
+      type: 'file_diff',
+      path: '/repo/src/a.ts',
+      added: 3,
+      removed: 1,
+    })
+    expect(evs[4]).toMatchObject({
+      type: 'tool_call',
+      id: 'call_sub_2',
+      kind: 'task',
+      childRef: 'ses_grandchild_1',
+    })
+    expect(evs[5]).toMatchObject({
+      type: 'message',
+      message: { role: 'assistant', text: '全部修改完成。' },
+    })
   })
 
   it('OpencodeSessionOps.childHistory reuses short-lived cache across paginated cursor calls', async () => {

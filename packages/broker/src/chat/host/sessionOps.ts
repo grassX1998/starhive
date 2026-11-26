@@ -647,6 +647,7 @@ export class HostSessionOps {
   /** V8 `chat.childHistory`：分页只读读取子会话历史。 */
   async opChildHistory(body: unknown): Promise<{
     messages: ChatMessage[]
+    events?: ChatStreamEvent[]
     nextCursor?: string
   }> {
     const meta = this.ctx.getMeta()
@@ -671,6 +672,7 @@ export class HostSessionOps {
     })
     return {
       messages: result.messages.slice(0, 200),
+      ...(result.events !== undefined ? { events: result.events.slice(0, 500) } : {}),
       ...(result.nextCursor !== undefined ? { nextCursor: result.nextCursor } : {}),
     }
   }
