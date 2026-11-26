@@ -44,10 +44,11 @@ interface TranscriptEntry {
   id: string
   role: 'user' | 'assistant'
   parts: string[]
-  textParts: string[]
+  pendingTextParts: string[]
   events: ChatStreamEvent[]
   at: string
-  textAt?: string
+  pendingTextAt?: string
+  segmentSeq: number
 }
 
 export type BuiltQuestions =
@@ -473,12 +474,12 @@ export async function locateSubagentTranscript(
 }
 
 function transcriptUserText(content: unknown): string | undefined {
-  if (typeof content === 'string') return content.length > 0 ? content : undefined
+  if (typeof content === 'string') return content.trim().length > 0 ? content : undefined
   if (!Array.isArray(content)) return undefined
   const texts: string[] = []
   for (const block of content) {
     if (isObject(block) && block['type'] === 'text' && typeof block['text'] === 'string') {
-      if (block['text'].length > 0) texts.push(block['text'])
+      if (block['text'].trim().length > 0) texts.push(block['text'])
     }
   }
   return texts.length > 0 ? texts.join('\n\n') : undefined
@@ -524,6 +525,26 @@ export async function readSubagentTranscriptEntries(
   const toolCallsById = new Map<string, { event: ToolCallStreamEvent; startedAtMs?: number }>()
   let reasoningSeq = 0
   let fallbackToolSeq = 0
+
+  const flushAssistantText = (entry: TranscriptEntry): void => {
+    if (entry.pendingTextParts.length === 0) return
+    const joined = entry.pendingTextParts.join('\n\n').trim()
+    const at = entry.pendingTextAt ?? entry.at
+    entry.pendingTextParts = []
+    entry.pendingTextAt = undefined
+    if (joined.length === 0) return
+    entry.segmentSeq += 1
+    const segId = entry.segmentSeq === 1 ? entry.id : `${entry.id}-t${entry.segmentSeq}`
+    entry.events.push({
+      type: 'message',
+      message: {
+        id: segId.slice(0, 128),
+        role: 'assistant',
+        text: joined.slice(0, MAX_CHAT_TEXT_CHARS),
+        at,
+      },
+    })
+  }
 
   const lines = createInterface({
     input: createReadStream(file, { encoding: 'utf8' }),
@@ -575,24 +596,32 @@ export async function readSubagentTranscriptEntries(
       }
       const text = transcriptUserText(content)
       if (text === undefined) continue
-      entries.push({ id, role: 'user', parts: [text], textParts: [text], events: [], at, textAt: at })
+      entries.push({
+        id,
+        role: 'user',
+        parts: [text],
+        pendingTextParts: [],
+        events: [],
+        at,
+        segmentSeq: 0,
+      })
       continue
     }
 
     const messageId = stringField(message, 'id')
     let target = messageId !== undefined ? byMessageId.get(messageId) : undefined
     if (target === undefined) {
-      target = { id, role: 'assistant', parts: [], textParts: [], events: [], at }
+      target = { id, role: 'assistant', parts: [], pendingTextParts: [], events: [], at, segmentSeq: 0 }
       entries.push(target)
       if (messageId !== undefined) byMessageId.set(messageId, target)
     }
 
     const content = message['content']
     if (typeof content === 'string') {
-      if (content.length > 0) {
+      if (content.trim().length > 0) {
         target.parts.push(content)
-        target.textParts.push(content)
-        target.textAt = at
+        target.pendingTextParts.push(content)
+        target.pendingTextAt = at
       }
       continue
     }
@@ -610,6 +639,7 @@ export async function readSubagentTranscriptEntries(
               : ''
         const trimmed = thinking.trim()
         if (trimmed.length > 0) {
+          flushAssistantText(target)
           reasoningSeq += 1
           target.events.push({
             type: 'reasoning_delta',
@@ -619,13 +649,14 @@ export async function readSubagentTranscriptEntries(
         }
         continue
       }
-      if (blockType === 'text' && typeof block['text'] === 'string' && block['text'].length > 0) {
+      if (blockType === 'text' && typeof block['text'] === 'string' && block['text'].trim().length > 0) {
         target.parts.push(block['text'])
-        target.textParts.push(block['text'])
-        target.textAt = at
+        target.pendingTextParts.push(block['text'])
+        target.pendingTextAt = at
         continue
       }
       if (blockType === 'tool_use' && typeof block['name'] === 'string' && block['name'].length > 0) {
+        flushAssistantText(target)
         const rawName = block['name']
         const input = isObject(block['input']) ? block['input'] : {}
         const summary = summarizeToolCall(rawName, input)
@@ -662,6 +693,7 @@ export async function readSubagentTranscriptEntries(
 
   const result: ChildHistoryEntry[] = []
   for (const entry of entries) {
+    if (entry.role === 'assistant') flushAssistantText(entry)
     if (entry.parts.length === 0 && entry.events.length === 0) continue
     const fallbackMessage: ChatMessage | undefined =
       entry.parts.length > 0
@@ -675,16 +707,6 @@ export async function readSubagentTranscriptEntries(
     const events: ChatStreamEvent[] = [...entry.events]
     if (entry.role === 'user' && fallbackMessage !== undefined) {
       events.push({ type: 'message', message: fallbackMessage })
-    } else if (entry.textParts.length > 0) {
-      events.push({
-        type: 'message',
-        message: {
-          id: entry.id,
-          role: 'assistant',
-          text: entry.textParts.join('\n\n').slice(0, MAX_CHAT_TEXT_CHARS),
-          at: entry.textAt ?? entry.at,
-        },
-      })
     }
     result.push({
       ...(fallbackMessage !== undefined ? { message: fallbackMessage } : {}),

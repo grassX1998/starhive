@@ -4,6 +4,11 @@ import { inferToolKind, protocolToolKind, type ToolCardKind } from './toolKind'
 
 export type ChatReasoningItem = Extract<ChatItem, { kind: 'reasoning' }>
 
+/** 既无文本也不在流式输出中的空助手占位项：既不应渲染孤立时间戳，也不应打断工作块聚合。 */
+export function isEmptyAssistantItem(item: ChatItem | undefined): boolean {
+  return item !== undefined && item.kind === 'assistant' && !item.draft && item.text.trim() === ''
+}
+
 export function toolKindOf(item: ChatToolItem, v3: boolean): ToolCardKind {
   return (v3 ? protocolToolKind(item.toolKind) : undefined) ?? inferToolKind(item.name, item.summary)
 }
@@ -79,6 +84,11 @@ export function scanWorkBlockRun(
   for (let next = start; next < items.length; next += 1) {
     const candidate = items[next]
     if (candidate === undefined) break
+
+    if (isEmptyAssistantItem(candidate)) {
+      end = next
+      continue
+    }
 
     if (subagents && candidate.kind === 'tool' && childIds.has(candidate.toolId)) {
       end = next

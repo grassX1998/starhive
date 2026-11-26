@@ -167,7 +167,13 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
         : 'text' in lastItem
           ? `${lastItem.kind}:${lastItem.text.length}`
           : lastItem.kind
-  const signature = `${sessionKey}:${items.length}:${lastDigest}`
+  const hasActiveTail = items.some(
+    item =>
+      (item.kind === 'tool' && (item.status === 'running' || item.status === 'started')) ||
+      ((item.kind === 'assistant' || item.kind === 'reasoning') && item.draft),
+  )
+  const showLiveFoot = running && items.length > 0 && !hasActiveTail
+  const signature = `${sessionKey}:${items.length}:${lastDigest}:${showLiveFoot ? 1 : 0}`
 
   return (
     <ScrollPane
@@ -209,21 +215,28 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
           <EmptyState icon="agent" description={CHAT_UI.childEmpty} />
         )
       ) : (
-        <MessageList
-          items={items}
-          engine={engine}
-          {...(props.cwd === undefined ? {} : { cwd: props.cwd })}
-          {...(props.deviceHome === undefined ? {} : { deviceHome: props.deviceHome })}
-          onOpenDiff={props.onOpenDiff}
-          {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
-          {...(props.onOpenChildSession === undefined
-            ? {}
-            : { onOpenChildSession: props.onOpenChildSession })}
-          loadImage={props.loadImage}
-          loadBlob={loadBlob}
-          v3
-          features={CHILD_VIEW_FEATURES}
-        />
+        <>
+          <MessageList
+            items={items}
+            engine={engine}
+            {...(props.cwd === undefined ? {} : { cwd: props.cwd })}
+            {...(props.deviceHome === undefined ? {} : { deviceHome: props.deviceHome })}
+            onOpenDiff={props.onOpenDiff}
+            {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+            {...(props.onOpenChildSession === undefined
+              ? {}
+              : { onOpenChildSession: props.onOpenChildSession })}
+            loadImage={props.loadImage}
+            loadBlob={loadBlob}
+            v3
+            features={CHILD_VIEW_FEATURES}
+          />
+          {showLiveFoot ? (
+            <div className="cthinking ed-child-live-foot" role="status">
+              <Spinner size="sm" label={CHAT_UI.thinking} />
+            </div>
+          ) : null}
+        </>
       )}
     </ScrollPane>
   )

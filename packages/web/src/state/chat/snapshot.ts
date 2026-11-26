@@ -80,16 +80,27 @@ export function applyMessageEvent(
   }
 
   // assistant message 是本轮最终全文：替换之前累积的 text_delta 草稿。
+  const emptyAssistant = message.text.trim() === ''
   for (let cursor = state.items.length - 1; cursor >= 0; cursor -= 1) {
     const item = state.items[cursor]
     if (item === undefined) continue
     if (item.kind === 'assistant' && item.draft) {
       const items = [...state.items]
-      items[cursor] = { ...item, text: message.text, at: message.at, draft: false }
+      if (emptyAssistant && item.text.trim() === '') {
+        items.splice(cursor, 1)
+      } else {
+        items[cursor] = {
+          ...item,
+          text: emptyAssistant ? item.text : message.text,
+          at: message.at,
+          draft: false,
+        }
+      }
       return { ...state, items }
     }
     if (item.kind === 'user') break
   }
+  if (emptyAssistant) return state
   const { id, next } = helpers.itemId(state, 'assistant')
   return helpers.pushItem(
     state,
@@ -118,7 +129,7 @@ export function applySnapshotEvent(
         ...(message.actions === undefined ? {} : { actions: message.actions }),
         ...attachments,
       })
-    } else {
+    } else if (message.text.trim() !== '') {
       items.push({
         kind: 'assistant',
         id: message.id || `assistant-${nextItemId}`,

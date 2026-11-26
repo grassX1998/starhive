@@ -54,7 +54,7 @@ function extractMessageText(
     const partType = stringField(part.type)
     if (partType === undefined || partType === 'text') {
       const text = stringField(part.text)
-      if (text !== undefined) chunks.push(text)
+      if (text !== undefined && text.trim().length > 0) chunks.push(text)
       continue
     }
     if (
@@ -185,7 +185,7 @@ function resolveChildToolStatus(
     (state !== null ? stringField(state.status) : undefined) ?? stringField(part.status)
   )?.toLowerCase()
   if (raw === 'running' || raw === 'in_progress') return 'running'
-  if (raw === 'pending' || raw === 'started') return 'started'
+  if (raw === 'pending' || raw === 'started' || raw === 'streaming') return 'started'
   if (raw === 'error' || raw === 'failed') return 'failed'
   if (raw === 'completed' || raw === 'succeeded' || raw === 'success' || raw === 'done') {
     return 'succeeded'
@@ -217,8 +217,8 @@ function resolvePartDurationMs(container: Record<string, unknown> | null): numbe
   if (container === null) return undefined
   const time = isRecord(container.time) ? container.time : null
   if (time === null) return undefined
-  const start = numberField(time.start)
-  const end = numberField(time.end)
+  const start = numberField(time.start) ?? numberField(time.ran) ?? numberField(time.created)
+  const end = numberField(time.end) ?? numberField(time.completed)
   if (start === undefined || end === undefined || end < start) return undefined
   return Math.round(end - start)
 }
