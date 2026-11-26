@@ -39,11 +39,6 @@ jobs:
         run: pnpm lint
 
       - name: Run Vitest suite
-        env:
-          HTTP_PROXY: ''
-          HTTPS_PROXY: ''
-          http_proxy: ''
-          https_proxy: ''
-          ALL_PROXY: ''
-          all_proxy: ''
-        run: pnpm exec vitest run --maxWorkers=8
+        run: |
+          unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
+          pnpm exec vitest run --maxWorkers=8
