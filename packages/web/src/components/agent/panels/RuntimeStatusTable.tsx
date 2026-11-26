@@ -375,6 +375,11 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
                           plugin.descriptor.lifecycle.binary,
                         )}
                       </span>
+                      {status.error !== undefined ? (
+                        <span className="rt-err-gist" title={status.error}>
+                          {extractErrorGist(status.error)}
+                        </span>
+                      ) : null}
                       {!enabled ? (
                         <span className="rt-sub">{AGENT_UI.engines.statusSystemDisabled}</span>
                       ) : null}
@@ -446,7 +451,9 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
                       </button>
                     ) : null}
 
-                    {hasEngines && status.status === 'failed' && status.error !== undefined ? (
+                    {hasEngines &&
+                    (status.status === 'failed' || status.status === 'missing') &&
+                    status.error !== undefined ? (
                       <button
                         type="button"
                         className={`btn sm${logOpen ? ' rt-err-btn' : ' ghost'}`}
@@ -494,17 +501,21 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
                       </button>
                     ) : null}
 
-                    {(!hasEngines ||
-                      (status.status === 'missing' &&
-                        !showLoginAction &&
-                        !(props.showProbePerRow === true && isOnline))) ? (
+                    {!hasEngines ||
+                    (status.status === 'missing' &&
+                      status.error === undefined &&
+                      !showLoginAction &&
+                      !(props.showProbePerRow === true && isOnline)) ? (
                       <span className="faint small">—</span>
                     ) : null}
                   </div>
                 </td>
               </tr>
 
-              {hasEngines && status.status === 'failed' && logOpen && status.error !== undefined ? (
+              {hasEngines &&
+              (status.status === 'failed' || status.status === 'missing') &&
+              logOpen &&
+              status.error !== undefined ? (
                 <tr className="rt-err-drawer-row">
                   <td colSpan={4}>
                     <div className="rt-err-drawer">

@@ -581,6 +581,71 @@ describe('AgentConfigView', () => {
     )
     await waitFor(() => expect(api.updateDeviceSystemEngine).toHaveBeenCalledWith('d-1', 'agy'))
     expect(onToast).toHaveBeenCalledWith('已通知 alpha 执行 agy update')
+
+    // 触发非 Antigravity 引擎更新时提示各自 CLI 命令
+    fireEvent.click(screen.getByRole('button', { name: /Claude.*claude update/ }))
+    const claudeCard = screen
+      .getByRole('button', { name: /Claude.*claude update/ })
+      .closest('.rt-card') as HTMLElement
+    fireEvent.click(
+      within(claudeCard).getByRole('button', { name: '更新 alpha 上的 Claude' }),
+    )
+    await waitFor(() => expect(api.updateDeviceSystemEngine).toHaveBeenCalledWith('d-1', 'claude'))
+    expect(onToast).toHaveBeenCalledWith('已通知 alpha 执行 claude update')
+  })
+
+  it('未安装引擎按各自二进制名称提示，探测出错时可展开查看原因', async () => {
+    const api = makeFakeApi(makeConfig())
+    const devices = makeDevices().map(device =>
+      device.deviceId === 'd-1'
+        ? {
+            ...device,
+            engines: {
+              claude: { status: 'missing' as const },
+              codex: { status: 'ready' as const, activeVersion: '0.162.1' },
+              opencode: {
+                status: 'missing' as const,
+                error: 'opencode --version 失败：退出码 0',
+              },
+              agy: { status: 'missing' as const },
+            },
+          }
+        : device,
+    )
+    render(
+      <AgentConfigView
+        api={api}
+        devices={devices}
+        connection={null}
+        connectionPhase="open"
+        canWrite
+        onToast={() => undefined}
+        onDirtyChange={() => undefined}
+      />,
+    )
+    await waitForView()
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+
+    // OpenCode 存在探测错误，自动展开并在全宽错误抽屉展示探测错误日志
+    const opencodeCard = (
+      await screen.findByRole('button', { name: /OpenCode.*opencode upgrade/ })
+    ).closest('.rt-card') as HTMLElement
+    expect(within(opencodeCard).getByText('在设备上安装 opencode CLI 后自动探测')).toBeInTheDocument()
+    expect(opencodeCard).not.toHaveTextContent('安装 agy')
+    fireEvent.click(within(opencodeCard).getByRole('button', { name: '查看原因' }))
+    expect(within(opencodeCard).getByRole('button', { name: '复制错误' })).toBeInTheDocument()
+    expect(within(opencodeCard).getAllByText('opencode --version 失败：退出码 0').length).toBeGreaterThan(0)
+
+    // 切换到「按设备」并展开未安装项，验证 Claude / Antigravity 各自使用对应二进制名称提示
+    const groupSwitch = screen.getByRole('group', { name: '运行状态分组视角' })
+    fireEvent.click(within(groupSwitch).getByRole('button', { name: /按设备/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /alpha.*linux/i }))
+    const alphaCard = screen
+      .getByRole('button', { name: /alpha.*linux/i })
+      .closest('.rt-card') as HTMLElement
+    fireEvent.click(within(alphaCard).getByRole('button', { name: '展开明细' }))
+    expect(within(alphaCard).getByText('在设备上安装 claude CLI 后自动探测')).toBeInTheDocument()
+    expect(within(alphaCard).getByText('在设备上安装 agy CLI 后自动探测')).toBeInTheDocument()
   })
 
   it('Antigravity 插件全局开关与设备覆盖随保存写入 systemEngines，且支持 Subagents 标签页', async () => {

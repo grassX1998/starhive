@@ -1,5 +1,6 @@
 import {
   CHAT_ENGINE_MODES,
+  getAgentPlugin,
   type ChatEngine,
   type ChatMode,
   type ChatStreamEvent,
@@ -201,17 +202,20 @@ export type EngineState = 'ready' | 'installing' | 'failed' | 'missing'
 
 export function engineState(device: DeviceSummary | undefined, engine: ChatEngine): EngineState {
   const status = device?.engines?.[engine]
-  if (status !== undefined) return status.status
+  if (status !== undefined) {
+    // 更新失败但设备已有可用版本时，原有版本不受影响，对话可正常使用。
+    if (status.status === 'failed' && status.activeVersion !== undefined) return 'ready'
+    return status.status
+  }
   if (engine === 'agy') return 'missing'
   return sessionKindAvailable(device, engine) ? 'ready' : 'missing'
 }
 
 export function engineStateHint(state: EngineState, engine: ChatEngine): string | undefined {
   if (state === 'ready') return undefined
-  if (engine === 'agy') return CHAT_UI.systemEngineMissing
   if (state === 'installing') return CHAT_UI.engineInstalling
   if (state === 'failed') return CHAT_UI.engineFailed
-  return CHAT_UI.engineMissing
+  return CHAT_UI.systemEngineMissingFor(getAgentPlugin(engine).lifecycle.binary)
 }
 
 export function readLastEngine(): ChatEngine {

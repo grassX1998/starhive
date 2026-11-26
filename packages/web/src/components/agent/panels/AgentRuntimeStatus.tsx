@@ -105,16 +105,16 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
 
     const activePlugins = matchedPlugins.filter(plugin => {
       if (live === undefined) return true
-      return (protocolEngineStatusOf(live, plugin.descriptor.id)?.status ?? 'missing') !== 'missing'
+      const status = protocolEngineStatusOf(live, plugin.descriptor.id)
+      return (status?.status ?? 'missing') !== 'missing' || status?.error !== undefined
     })
     const missingPlugins =
       live === undefined
         ? []
-        : matchedPlugins.filter(
-            plugin =>
-              (protocolEngineStatusOf(live, plugin.descriptor.id)?.status ?? 'missing') ===
-              'missing',
-          )
+        : matchedPlugins.filter(plugin => {
+            const status = protocolEngineStatusOf(live, plugin.descriptor.id)
+            return (status?.status ?? 'missing') === 'missing' && status?.error === undefined
+          })
     const showMissingRows = showMissingInCard[device.deviceId] === true
     const visiblePlugins = showMissingRows ? matchedPlugins : activePlugins
 
@@ -325,18 +325,24 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
     if (filter !== 'all' && matchedDevices.length === 0) return null
     if (query !== '' && !pluginMatches && matchedDevices.length === 0) return null
 
-    const defaultOpen = filter === 'error' || summary.failedCount > 0 || query !== ''
+    const hasProbeError = matchedDevices.some(device => {
+      const live = ctx.liveEngines[device.deviceId] ?? device.engines
+      return live !== undefined && protocolEngineStatusOf(live, engine)?.error !== undefined
+    })
+    const defaultOpen = filter === 'error' || summary.failedCount > 0 || hasProbeError || query !== ''
     const isOpen = openCards[engine] ?? defaultOpen
 
     const activeDevices = matchedDevices.filter(device => {
       const live = ctx.liveEngines[device.deviceId] ?? device.engines
       if (live === undefined) return true
-      return (protocolEngineStatusOf(live, engine)?.status ?? 'missing') !== 'missing'
+      const status = protocolEngineStatusOf(live, engine)
+      return (status?.status ?? 'missing') !== 'missing' || status?.error !== undefined
     })
     const missingDevices = matchedDevices.filter(device => {
       const live = ctx.liveEngines[device.deviceId] ?? device.engines
       if (live === undefined) return false
-      return (protocolEngineStatusOf(live, engine)?.status ?? 'missing') === 'missing'
+      const status = protocolEngineStatusOf(live, engine)
+      return (status?.status ?? 'missing') === 'missing' && status?.error === undefined
     })
     const showMissingRows = showMissingInCard[engine] === true
     const visibleDevices = showMissingRows ? matchedDevices : activeDevices

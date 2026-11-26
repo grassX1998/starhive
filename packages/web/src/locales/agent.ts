@@ -200,7 +200,7 @@ export const AGENT_UI = {
     agySelfUpdateBadge: '本机自更新',
     agyUpdateAll: '更新全部在线设备',
     agyUpdatingAll: '正在更新…',
-    noOnlineInstalled: (label: string): string => `没有已安装 ${label} 的在线设备`,
+    noOnlineInstalled: (label = 'Antigravity'): string => `没有已安装 ${label} 的在线设备`,
     agyVersionSummary: (version: string, ready: number, online: number): string =>
       `v${version.replace(/^v/i, '')} · ${ready}/${online} 在线已装`,
     agyOfflineVersionSummary: (version: string, count: number): string =>
@@ -209,7 +209,7 @@ export const AGENT_UI = {
       `多版本 (${versions.map(v => `v${v.replace(/^v/i, '')}`).join(' / ')})`,
     agyUpdatingCount: (count: number): string => `正在更新 ${count} 台设备`,
     agyNotDetected: '在线设备未检测到',
-    updateAllDone: (count: number, cmd: string): string =>
+    updateAllDone: (count: number, cmd = 'agy update'): string =>
       `已通知 ${count} 台在线设备执行 ${cmd}`,
     agyUpdateAllPartial: (ok: number, failed: number): string =>
       `已通知 ${ok} 台设备更新，${failed} 台触发失败`,
@@ -529,7 +529,7 @@ export const AGENT_UI = {
     sections: '安装状态',
     /** 系统 CLI 引擎通用提示（由各插件 descriptor 驱动）。 */
     systemTitle: 'Antigravity（系统安装）',
-    systemHint: (label: string, cmd: string): string =>
+    systemHint: (label = 'Antigravity', cmd = 'agy update'): string =>
       `使用设备本机安装的 ${label} CLI，可在此一键触发 ${cmd} 自更新。停用后不能新建 ${label} 对话。`,
     systemOn: '启用',
     systemOff: '停用',
@@ -540,12 +540,12 @@ export const AGENT_UI = {
     statusSystem: (version: string | undefined): string =>
       version === undefined ? '系统安装' : `系统安装 · v${version.replace(/^v/i, '')}`,
     statusSystemMissing: '未安装',
-    statusSystemMissingHint: (binary: string): string => `在设备上安装 ${binary} CLI 后自动探测`,
+    statusSystemMissingHint: (binary = 'agy'): string => `在设备上安装 ${binary} CLI 后自动探测`,
     statusSystemFailed: '更新失败',
     statusSystemUpdating: '更新中',
     updateSystem: '更新',
     updatingSystem: '更新中…',
-    updateSystemToast: (host: string, cmd: string): string => `已通知 ${host} 执行 ${cmd}`,
+    updateSystemToast: (host: string, cmd = 'agy update'): string => `已通知 ${host} 执行 ${cmd}`,
     opencodePluginsTitle: 'OpenCode 插件与轻量模型',
     opencodePluginsLead: '统一管理 OpenCode 的 small_model、oh-my-opencode-slim 编排插件与 opencode-dcp 上下文压缩插件。',
     opencodeSmallModel: '轻量模型（small_model）',
@@ -569,7 +569,7 @@ export const AGENT_UI = {
     opencodeDcpMinLimit: '最小触发上下文',
     opencodeDcpMaxLimit: '最大触发上下文',
     opencodeDcpSubAgents: '允许压缩子代理上下文',
-    updateSystemFailed: (cmd: string): string => `触发 ${cmd} 失败`,
+    updateSystemFailed: (cmd = 'agy update'): string => `触发 ${cmd} 失败`,
     statusSystemDisabled: '已在 Agent 配置中停用',
   },
 
