@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import type {
   ChatCatalogMcp,
-  ChatMessage,
+  ChatChildHistoryResponse,
   ChatRewindFilesResponse,
   ChatUsageState,
 } from '@starhive/protocol'
@@ -18,12 +18,12 @@ import {
   locateSubagentTranscript,
   nonNegativeInt,
   positiveInt,
-  readSubagentTranscript,
+  readSubagentTranscriptEntries,
   stringArray,
   stringifyTruncated,
   substituteEnv,
 } from './helpers.js'
-import { paginateChildHistoryMessages } from '../shared/childHistory.js'
+import { paginateChildHistoryEntries } from '../shared/childHistory.js'
 import {
   CHILD_HISTORY_PAGE_SIZE,
   CLAUDE_CHILD_REF_RE,
@@ -292,7 +292,7 @@ export class ClaudeControlChannel {
   async childHistory(req: {
     childRef: string
     cursor?: string
-  }): Promise<{ messages: ChatMessage[]; nextCursor?: string }> {
+  }): Promise<ChatChildHistoryResponse> {
     const match = CLAUDE_CHILD_REF_RE.exec(req.childRef)
     if (match === null) throw new Error('无效的子会话引用')
     const configDir = this.deps.getConfigDir()
@@ -300,8 +300,8 @@ export class ClaudeControlChannel {
     const [, sessionId, agentId] = match as unknown as [string, string, string]
     const file = await locateSubagentTranscript(configDir, sessionId, agentId)
     if (file === undefined) throw new Error('子会话记录不存在')
-    const all = await readSubagentTranscript(file)
-    return paginateChildHistoryMessages(all, req.cursor, { pageSize: CHILD_HISTORY_PAGE_SIZE })
+    const all = await readSubagentTranscriptEntries(file, sessionId)
+    return paginateChildHistoryEntries(all, req.cursor, { pageSize: CHILD_HISTORY_PAGE_SIZE })
   }
 }
 

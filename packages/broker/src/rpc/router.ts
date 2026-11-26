@@ -1,5 +1,6 @@
 import {
   downgradeChatEventImages,
+  hasChatChildEventsV1,
   hasChatLazyV1,
   hasEnginesV2,
   hasScmV1,
@@ -21,6 +22,7 @@ import {
   type BrokerFeature,
   type BrokerRequestFrame,
   type BrokerResBody,
+  type ChatChildHistoryResponse,
   type ChatHistoryResponse,
   type ChatListResponse,
   type ChatSubscribeResponse,
@@ -522,6 +524,27 @@ export async function dispatchBrokerRequest(
               return ev === entry.event ? entry : { seq: entry.seq, event: ev }
             }),
           }
+        }
+        if (frame.op === 'chat.childHistory') {
+          const child = result as ChatChildHistoryResponse
+          if (child.events === undefined) return child
+          if (!hasChatChildEventsV1(ctx.negotiated)) {
+            const { events: _events, ...rest } = child
+            return rest
+          }
+          const allowLazy = hasChatLazyV1(ctx.negotiated)
+          const allowImages = ctx.hasFeature('chat.images.v1')
+          if (!allowLazy || !allowImages) {
+            return {
+              ...child,
+              events: child.events.map((event, index) => {
+                let ev = allowLazy ? event : projectChatEventWithoutLazy(index + 1, event)
+                if (!allowImages) ev = downgradeChatEventImages(ev)
+                return ev
+              }),
+            }
+          }
+          return child
         }
         return result
       }
