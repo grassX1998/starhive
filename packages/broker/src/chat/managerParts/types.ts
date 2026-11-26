@@ -196,4 +196,5 @@ export interface ChatManagerOpsContext {
     timeoutMs?: number,
   ) => Promise<unknown>
   emit: (chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string) => void
+  handleLiveEvent: (runtime: ChatRuntime, seq: number, event: ChatStreamEvent) => void
 }

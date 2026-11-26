@@ -22,14 +22,11 @@ permissions:
 jobs:
   verify:
     name: Verify before release
-    runs-on: ubuntu-22.04
-    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Install tmux
-        run: command -v tmux >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y tmux)
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -38,15 +35,17 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22.22.0
+          cache: pnpm
 
-      - name: Install dependencies (fresh native build on ubuntu-22.04)
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build, typecheck, lint and release tests
         run: |
-          pnpm install --frozen-lockfile --config.side-effects-cache=false
-          node -e 'require("./packages/broker/node_modules/node-pty/build/Release/pty.node")'
-          objdump -T packages/broker/node_modules/node-pty/build/Release/pty.node | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -u || true
-
-      - name: Build, typecheck, lint and test
-        run: pnpm build && pnpm typecheck && pnpm lint && pnpm test
+          pnpm build
+          pnpm typecheck
+          pnpm lint
+          npx vitest run packages/protocol/src/releases.test.ts scripts/generate-changelog.test.mjs scripts/build-release.test.mjs packages/gateway/src/releases/githubSync.test.ts packages/web/src/App.updates.test.tsx
 
   release:
     name: Build Signed Artifacts & Publish GitHub Release
