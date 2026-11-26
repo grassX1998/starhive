@@ -4,9 +4,14 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { BROKER_FEATURES, type BrokerEvtBody, type BrokerEvtOp } from '@starhive/protocol'
+
+import { silentLogger } from '../log.js'
+import { DEFAULT_TIMEOUTS } from '../rpc/clientTypes.js'
 import { LocalControlServer, sendControlCommand } from './controlSocket.js'
 import { LocalProjectsStore, normalizeLocalProjectPath } from './localProjects.js'
 import { LocalUsageStore } from './localUsage.js'
+import { DeviceRuntime } from './peerSession.js'
 
 describe('Phase 1 broker local stores & control socket', () => {
   const dirs: string[] = []
@@ -110,5 +115,71 @@ describe('Phase 1 broker local stores & control socket', () => {
       { bind: 'loopback', port: 8443 },
     )
     expect(res).toEqual({ echo: 'web.enable', params: { bind: 'loopback', port: 8443 } })
+  })
+
+  it('fans out live summary-affecting chat events to unsubscribed chat.v2 peer sessions', async () => {
+    const runtime = new DeviceRuntime({
+      deviceId: 'dev-a',
+      home: '/tmp',
+      toolsEnv: {},
+      timeouts: DEFAULT_TIMEOUTS,
+      logger: silentLogger,
+      chatSupported: true,
+      tmux: {} as never,
+      git: {} as never,
+      chat: null,
+      scm: null,
+      taskMonitor: null,
+      engines: null,
+      systemEngines: null,
+      agentConfig: null,
+      updater: null,
+      projects: null,
+      localUsage: null,
+    })
+    const sent: Array<{ op: BrokerEvtOp; body: unknown }> = []
+    const session = runtime.createSession({
+      peerDeviceId: 'dev-b',
+      negotiated: BROKER_FEATURES,
+      sink: {
+        sendEvent: <Op extends BrokerEvtOp>(op: Op, body: BrokerEvtBody<Op>) => {
+          sent.push({ op, body })
+          return true
+        },
+        sendBinary: () => undefined,
+        bufferedAmount: () => 0,
+      },
+    })
+
+    // 未订阅该 chatId 时，高频 text_delta 与定向回放帧不扇出；但影响侧栏状态的 turn_state / question_res 应扇出。
+    runtime.fanoutChatEvent({
+      chatId: 'chat00000001',
+      seq: 1,
+      event: { type: 'text_delta', text: 'hello' },
+    })
+    runtime.fanoutChatEvent({
+      chatId: 'chat00000001',
+      seq: 2,
+      subscriptionId: 'sub-other',
+      event: { type: 'turn_state', state: 'running', turnId: 't1' },
+    })
+    expect(sent).toHaveLength(0)
+
+    runtime.fanoutChatEvent({
+      chatId: 'chat00000001',
+      seq: 3,
+      event: { type: 'turn_state', state: 'running', turnId: 't1' },
+    })
+    runtime.fanoutChatEvent({
+      chatId: 'chat00000001',
+      seq: 4,
+      event: { type: 'question_res', requestId: 'abcd1234-1', status: 'answered', by: 'user' },
+    })
+    expect(sent).toHaveLength(2)
+    expect(sent.map(item => (item.body as BrokerEvtBody<'chat.event'>).event.type)).toEqual([
+      'turn_state',
+      'question_res',
+    ])
+    await session.close()
   })
 })

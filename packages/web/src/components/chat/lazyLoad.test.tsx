@@ -1,4 +1,4 @@
-import type { ChatBlobRef, ChatStreamEvent, DeviceSummary } from '@starhive/protocol'
+import type { ChatBlobRef, ChatStreamEvent, ChatSummary, DeviceSummary } from '@starhive/protocol'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -124,6 +124,137 @@ describe('chat.lazy.v1 前端懒加载与缓存', () => {
       await new Promise(resolve => setTimeout(resolve, 160))
     })
     expect(listChats.mock.calls.length).toBe(countBeforeChanged + 2)
+  })
+
+  it('useDeviceChats 忽略回放期历史事件不重复累加 pendingApprovals，且实时事件与旧列表响应不回退状态', async () => {
+    const listeners = new Set<(event: ConnectionEvent) => void>()
+    const baseSummary: ChatSummary = {
+      chatId: 'chat00000001',
+      engine: 'agy',
+      cwd: '/proj',
+      mode: 'default',
+      turnState: 'idle',
+      pendingApprovals: 1,
+      createdAt: '2026-11-26T00:00:00.000Z',
+      updatedAt: '2026-11-26T00:00:00.000Z',
+      lastSeq: 10,
+    }
+    let resolveSecondList: ((value: { chats: ChatSummary[]; nextCursor?: string }) => void) | null = null
+    let callCount = 0
+    const listChats = vi.fn(async () => {
+      callCount += 1
+      if (callCount === 1) return { chats: [baseSummary], nextCursor: undefined }
+      return new Promise<{ chats: ChatSummary[]; nextCursor?: string }>(resolve => {
+        resolveSecondList = resolve
+      })
+    })
+    const fakeConnection = {
+      listChats,
+      subscribe: (listener: (event: ConnectionEvent) => void) => {
+        listeners.add(listener)
+        return () => {
+          listeners.delete(listener)
+        }
+      },
+    } as unknown as UiConnection
+
+    const deviceOnline = makeOnlineDevice()
+    const projectRefs = [{ deviceId: 'dev-1', path: '/proj' }]
+    let latest: ChatSummary | undefined
+
+    function Harness() {
+      const { chatsByDevice } = useDeviceChats({
+        connection: fakeConnection,
+        connectionOpen: true,
+        devices: [deviceOnline],
+        projects: projectRefs,
+      })
+      latest = chatsByDevice['dev-1']?.[0]
+      return null
+    }
+
+    render(<Harness />)
+    await waitFor(() => expect(latest?.pendingApprovals).toBe(1))
+
+    // 1) 订阅回执后回放 seq <= 10 的历史 question_req：不得把 pendingApprovals 从 1 累加到 2。
+    await act(async () => {
+      for (const listener of listeners) {
+        listener({
+          type: 'chat-subscribed',
+          deviceId: 'dev-1',
+          chatId: baseSummary.chatId,
+          subscriptionId: 'sub-1',
+          summary: baseSummary,
+          replayTo: 10,
+        })
+        listener({
+          type: 'chat-event',
+          deviceId: 'dev-1',
+          chatId: baseSummary.chatId,
+          seq: 10,
+          event: {
+            type: 'question_req',
+            requestId: 'abcd1234-1',
+            ownerRef: 'sess-1',
+            questions: [
+              {
+                key: 'pr',
+                question: '是否提交 PR？',
+                multiSelect: false,
+                allowOther: false,
+                required: true,
+                options: [
+                  { value: 'yes', label: '是' },
+                  { value: 'no', label: '否' },
+                ],
+              },
+            ],
+          },
+        })
+      }
+    })
+    expect(latest?.pendingApprovals).toBe(1)
+    expect(latest?.lastSeq).toBe(10)
+
+    // 2) 实时回答（seq=11）与新轮次开始（seq=12）：pendingApprovals 归零、turnState 变为 running。
+    await act(async () => {
+      for (const listener of listeners) {
+        listener({
+          type: 'chat-event',
+          deviceId: 'dev-1',
+          chatId: baseSummary.chatId,
+          seq: 11,
+          event: { type: 'question_res', requestId: 'abcd1234-1', status: 'answered', by: 'user' },
+        })
+        listener({
+          type: 'chat-event',
+          deviceId: 'dev-1',
+          chatId: baseSummary.chatId,
+          seq: 12,
+          event: { type: 'turn_state', state: 'running', turnId: 'turn-2' },
+        })
+      }
+    })
+    expect(latest?.pendingApprovals).toBe(0)
+    expect(latest?.turnState).toBe('running')
+    expect(latest?.lastSeq).toBe(12)
+
+    // 3) 若迟到的 chat.list（lastSeq=10）在此之后返回，不应把更新的实时状态回退成旧态。
+    await act(async () => {
+      for (const listener of listeners) {
+        listener({ type: 'chats-changed', deviceId: 'dev-1' })
+      }
+      await new Promise(resolve => setTimeout(resolve, 150))
+    })
+    expect(resolveSecondList).not.toBeNull()
+    await act(async () => {
+      resolveSecondList?.({ chats: [{ ...baseSummary, title: '新标题' }] })
+      await Promise.resolve()
+    })
+    expect(latest?.title).toBe('新标题')
+    expect(latest?.pendingApprovals).toBe(0)
+    expect(latest?.turnState).toBe('running')
+    expect(latest?.lastSeq).toBe(12)
   })
 
   it('chatBlobCache 并发去重、单订阅取消不误杀、命中 LRU 后免 RPC', async () => {

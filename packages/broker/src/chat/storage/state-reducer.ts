@@ -1,5 +1,8 @@
 import {
   MAX_CHAT_TEXT_CHARS,
+  isExplicitBgToolCall,
+  isInteractiveQuestionToolName,
+  isSubagentToolCall,
   type ChatApprovalDecision,
   type ChatApprovalKind,
   type ChatMessage,
@@ -51,75 +54,14 @@ export interface ReconstructedChat {
   unknownFormat: boolean
 }
 
-const EXPLICIT_BG_TOOL_NAMES = new Set(['schedule', 'monitor', 'croncreate'])
-const INTERACTIVE_QUESTION_TOOL_NAMES = new Set([
-  'ask_question',
-  'askuserquestion',
-  'request_user_input',
-])
-const SUBAGENT_TOOL_NAMES = new Set([
-  'task',
-  'agent',
-  'subagent',
-  'invoke_subagent',
-  'dispatch_agent',
-  'spawn_agent',
-  'run_subagent',
-  'delegate',
-  'delegate_task',
-])
-const NON_SUBAGENT_TOOL_NAMES = new Set([
-  'manage_task',
-  'manage_subagents',
-  'define_subagent',
-  'taskoutput',
-  'task_output',
-  'taskstop',
-  'task_stop',
-  'tasklist',
-  'task_list',
-  'taskget',
-  'task_get',
-  'taskcreate',
-  'task_create',
-  'taskupdate',
-  'task_update',
-])
-
 export type RunningToolEvent = Extract<ChatStreamEvent, { type: 'tool_call' }>
 
 export function isSubagentToolEvent(event: RunningToolEvent): boolean {
-  if (event.childRef !== undefined) return true
-  const lower = event.name.toLowerCase()
-  if (NON_SUBAGENT_TOOL_NAMES.has(lower)) return false
-  if (event.kind === 'agent' || event.kind === 'task') return true
-  return SUBAGENT_TOOL_NAMES.has(lower)
+  return isSubagentToolCall(event)
 }
 
 export function isExplicitBgToolEvent(event: RunningToolEvent): boolean {
-  const lower = event.name.toLowerCase()
-  if (EXPLICIT_BG_TOOL_NAMES.has(lower)) return true
-  const raw = event.input
-  if (raw === undefined || raw.length === 0) return false
-  if (
-    !raw.includes('run_in_background') &&
-    !raw.includes('IsDaemon') &&
-    !raw.includes('"background"')
-  ) {
-    return false
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false
-    const record = parsed as Record<string, unknown>
-    return (
-      record['run_in_background'] === true ||
-      record['IsDaemon'] === true ||
-      record['background'] === true
-    )
-  } catch {
-    return false
-  }
+  return isExplicitBgToolCall(event)
 }
 
 /** 统计当前运行中的子 Agent 与后台任务数量（用于 ChatSummary 驱动左侧四态状态图标）。 */
@@ -131,7 +73,7 @@ export function countRunningTasks(
   let runningBgTasks = 0
   for (const tool of runningTools.values()) {
     if (tool.parentId !== undefined) continue
-    if (INTERACTIVE_QUESTION_TOOL_NAMES.has(tool.name.toLowerCase())) continue
+    if (isInteractiveQuestionToolName(tool.name)) continue
     if (isSubagentToolEvent(tool)) {
       runningSubagents += 1
     } else if (turnState !== 'running' || isExplicitBgToolEvent(tool)) {
