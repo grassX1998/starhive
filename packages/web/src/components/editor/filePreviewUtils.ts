@@ -11,6 +11,7 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
 }
 
 const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx'])
+const HTML_EXTS = new Set(['html', 'htm'])
 
 /** 编辑器内直接预览远程图片的大小上限（16 MiB）。 */
 export const MAX_PREVIEW_IMAGE_BYTES = 16 * 1024 * 1024
@@ -25,6 +26,15 @@ function extensionOf(path: string): string {
 
 export function isMarkdownPath(path: string): boolean {
   return MARKDOWN_EXTS.has(extensionOf(path))
+}
+
+export function isHtmlPath(path: string): boolean {
+  return HTML_EXTS.has(extensionOf(path))
+}
+
+/** 支持在右侧编辑器内切换「预览 / 源码」的文本文档（Markdown、HTML）。 */
+export function isPreviewableDocPath(path: string): boolean {
+  return isMarkdownPath(path) || isHtmlPath(path)
 }
 
 export function imageMimeForPath(path: string): string | undefined {
@@ -133,6 +143,27 @@ export function resolveLocalImagePath(src: string | undefined, baseDir?: string)
     return parseFileLinkHref(trimmed)?.path ?? null
   }
   const clean = safeDecode(trimmed.split(/[?#]/)[0] ?? trimmed)
+  if (clean.startsWith('/')) return normalizePosixPath(clean)
+  if (baseDir !== undefined) {
+    return normalizePosixPath(`${baseDir.replace(/\/+$/, '')}/${clean}`)
+  }
+  return null
+}
+
+/**
+ * 解析 HTML 文档里引用的本地相对 / `file://` 资源路径（CSS / JS / 图片等）。
+ * 跳过外链协议（`http(s):` / `data:` / `blob:` / `javascript:`）、协议相对地址（`//...`）与纯锚点（`#...`）。
+ */
+export function resolveLocalAssetPath(raw: string | undefined, baseDir?: string): string | null {
+  if (raw === undefined) return null
+  const trimmed = raw.trim()
+  if (trimmed === '' || trimmed.startsWith('#') || trimmed.startsWith('//')) return null
+  if (/^file:\/\//i.test(trimmed)) {
+    return parseFileLinkHref(trimmed)?.path ?? null
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null
+  const clean = safeDecode(trimmed.split(/[?#]/)[0] ?? trimmed)
+  if (clean === '') return null
   if (clean.startsWith('/')) return normalizePosixPath(clean)
   if (baseDir !== undefined) {
     return normalizePosixPath(`${baseDir.replace(/\/+$/, '')}/${clean}`)

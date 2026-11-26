@@ -39,7 +39,7 @@ export interface EditorGuard {
 /** 快捷键等外部入口用：请求关闭当前文件（未保存时先确认）。 */
 export interface EditorWorkspaceHandle {
   requestCloseActive: () => void
-  /** 打开任意设备文件（含工作区外的 Markdown 预览 / 图片预览）。 */
+  /** 打开任意设备文件（含工作区外的 Markdown / HTML / 图片预览）。 */
   openFile: (path: string, options?: OpenFileOptions) => void
   /** 打开某文件的 Diff 子标签（对话 Diff 卡「在编辑器打开」）。 */
   openDiff: (path: string, ref: 'HEAD' | 'INDEX' | 'MERGE_BASE', baseRef?: string) => void

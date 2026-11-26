@@ -1,15 +1,21 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+import type { UiConnection } from '../../conn/UiConnection'
 import { EDITOR_UI } from '../../copy'
 import { MarkdownView } from '../chat/MarkdownView'
 import { UserMessage } from '../chat/UserMessage'
 import { EditorArea } from './EditorArea'
+import { HTML_PREVIEW_SANDBOX } from './HtmlPreview'
+import { hasLocalHtmlAssets, inlineHtmlLocalAssets } from './htmlPreviewAssets'
 import { editableDoc, imageDoc } from './projectFilesHelpers'
 import {
   imageMimeForPath,
+  isHtmlPath,
   isMarkdownPath,
+  isPreviewableDocPath,
   parseFileLinkHref,
+  resolveLocalAssetPath,
   resolveLocalImagePath,
 } from './filePreviewUtils'
 
@@ -33,16 +39,81 @@ describe('filePreviewUtils', () => {
     expect(parseFileLinkHref('#section', '/home/u/docs')).toBeNull()
   })
 
-  it('识别 Markdown、图片扩展名与本地图片路径', () => {
+  it('识别 Markdown、HTML、图片扩展名与本地资源路径', () => {
     expect(isMarkdownPath('/tmp/notes.md')).toBe(true)
     expect(isMarkdownPath('/tmp/notes.MDX')).toBe(true)
     expect(isMarkdownPath('/tmp/app.ts')).toBe(false)
+    expect(isHtmlPath('/tmp/prototype.html')).toBe(true)
+    expect(isHtmlPath('/tmp/INDEX.HTM')).toBe(true)
+    expect(isHtmlPath('/tmp/notes.md')).toBe(false)
+    expect(isPreviewableDocPath('/tmp/notes.md')).toBe(true)
+    expect(isPreviewableDocPath('/tmp/prototype.html')).toBe(true)
+    expect(isPreviewableDocPath('/tmp/app.ts')).toBe(false)
     expect(imageMimeForPath('/tmp/demo.png')).toBe('image/png')
     expect(imageMimeForPath('/tmp/photo.JPG')).toBe('image/jpeg')
     expect(imageMimeForPath('/tmp/app.ts')).toBeUndefined()
     expect(resolveLocalImagePath('/home/u/a.png')).toBe('/home/u/a.png')
     expect(resolveLocalImagePath('./a.png', '/home/u/brain')).toBe('/home/u/brain/a.png')
     expect(resolveLocalImagePath('https://cdn.example/a.png', '/home/u/brain')).toBeNull()
+    expect(resolveLocalAssetPath('./style.css?v=1', '/home/u/demo')).toBe('/home/u/demo/style.css')
+    expect(resolveLocalAssetPath('../shared/app.js', '/home/u/demo')).toBe('/home/u/shared/app.js')
+    expect(resolveLocalAssetPath('file:///home/u/a.css', '/home/u/demo')).toBe('/home/u/a.css')
+    expect(resolveLocalAssetPath('https://cdn.example/a.css', '/home/u/demo')).toBeNull()
+    expect(resolveLocalAssetPath('//cdn.example/a.js', '/home/u/demo')).toBeNull()
+    expect(resolveLocalAssetPath('data:image/png;base64,AA==', '/home/u/demo')).toBeNull()
+    expect(resolveLocalAssetPath('#section', '/home/u/demo')).toBeNull()
+  })
+})
+
+describe('htmlPreviewAssets 本地资源内联', () => {
+  it('单文件自包含 HTML 原样返回，不触发任何远程读取，且不误伤脚本内字符串', async () => {
+    const html =
+      '<!DOCTYPE html><html><body><h1>Demo</h1><script>const s = "<img src=\'./fake.png\'>"</script></body></html>'
+    expect(hasLocalHtmlAssets(html, '/home/u/demo')).toBe(false)
+    const readText = vi.fn(async () => '')
+    const readBytes = vi.fn(async () => new Uint8Array())
+    const out = await inlineHtmlLocalAssets(html, '/home/u/demo', { readText, readBytes })
+    expect(out).toBe(html)
+    expect(readText).not.toHaveBeenCalled()
+    expect(readBytes).not.toHaveBeenCalled()
+  })
+
+  it('按需内联本地相对 CSS、JS 与图片，跳过外链并容忍缺失资源', async () => {
+    const html = [
+      '<!DOCTYPE html>',
+      '<html>',
+      '<head>',
+      '<link rel="stylesheet" href="./style.css" media="screen">',
+      '<link rel="stylesheet" href="https://cdn.example/ext.css">',
+      '<link rel="stylesheet" href="./missing.css">',
+      '</head>',
+      '<body>',
+      '<img src="./logo.png" alt="logo">',
+      '<script src="./app.js" integrity="sha256-abc"></script>',
+      '</body>',
+      '</html>',
+    ].join('')
+    expect(hasLocalHtmlAssets(html, '/home/u/demo')).toBe(true)
+
+    const readText = vi.fn(async (path: string) => {
+      if (path === '/home/u/demo/style.css') return 'body { color: red; }'
+      if (path === '/home/u/demo/app.js') return 'console.log("</script>")'
+      throw new Error('not found')
+    })
+    const readBytes = vi.fn(async (path: string) => {
+      if (path === '/home/u/demo/logo.png') return new Uint8Array([137, 80, 78, 71])
+      throw new Error('not found')
+    })
+
+    const out = await inlineHtmlLocalAssets(html, '/home/u/demo', { readText, readBytes })
+    expect(out.startsWith('<!DOCTYPE html>\n')).toBe(true)
+    expect(out).toContain('<style media="screen">body { color: red; }</style>')
+    expect(out).toContain('href="https://cdn.example/ext.css"')
+    expect(out).toContain('href="./missing.css"')
+    expect(out).toContain('src="data:image/png;base64,iVBORw=="')
+    expect(out).toContain('console.log("<\\/script>")')
+    expect(out).not.toContain('integrity="sha256-abc"')
+    expect(out).not.toContain('src="./app.js"')
   })
 })
 
@@ -161,6 +232,74 @@ describe('EditorArea 工作区外 Markdown 与图片预览', () => {
 
     fireEvent.click(screen.getByRole('button', { name: EDITOR_UI.source }))
     expect(onToggleViewMode).toHaveBeenCalledWith(doc.id)
+  })
+
+  it('工作区外 HTML 文件默认沙箱 iframe 预览，支持切换源码、刷新与全屏', async () => {
+    const html = '<!DOCTYPE html><html><body><h1>交互原型 Demo</h1></body></html>'
+    const doc = editableDoc('/home/u/.gemini/prototype.html', html, 'sha-html', {
+      viewMode: 'preview',
+    })
+    const onToggleViewMode = vi.fn()
+    const { container } = render(
+      <EditorArea
+        {...baseProps}
+        docs={[doc]}
+        activeDocId={doc.id}
+        onToggleViewMode={onToggleViewMode}
+      />,
+    )
+
+    expect(screen.getByText(EDITOR_UI.externalBadge)).toBeInTheDocument()
+    const frame = container.querySelector('iframe.ed-html-frame')
+    expect(frame).not.toBeNull()
+    expect(frame).toHaveAttribute('title', 'prototype.html')
+    expect(frame).toHaveAttribute('srcdoc', html)
+    expect(frame).toHaveAttribute('sandbox', HTML_PREVIEW_SANDBOX)
+    expect(frame?.getAttribute('sandbox')).toContain('allow-scripts')
+    expect(frame?.getAttribute('sandbox')).not.toContain('allow-same-origin')
+    expect(frame?.getAttribute('sandbox')).not.toContain('allow-top-navigation')
+
+    // 点击全屏保持 iframe 实例不重建，并可用 Escape 退出全屏。
+    fireEvent.click(screen.getByRole('button', { name: EDITOR_UI.htmlFullscreen }))
+    expect(screen.getByRole('dialog', { name: `prototype.html · ${EDITOR_UI.preview}` })).toBeInTheDocument()
+    expect(container.querySelector('iframe.ed-html-frame')).toBe(frame)
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    // 点击刷新会重建 iframe 以重置原型交互状态。
+    fireEvent.click(screen.getByRole('button', { name: EDITOR_UI.refresh }))
+    expect(container.querySelector('iframe.ed-html-frame')).not.toBe(frame)
+
+    // 切回源码回调 onToggleViewMode。
+    fireEvent.click(screen.getByRole('button', { name: EDITOR_UI.source }))
+    expect(onToggleViewMode).toHaveBeenCalledWith(doc.id)
+  })
+
+  it('HTML 预览引用本地相对样式时通过连接自动内联进 iframe srcDoc', async () => {
+    const html = '<!DOCTYPE html><html><head><link rel="stylesheet" href="./demo.css"></head><body>Hi</body></html>'
+    const doc = editableDoc('/home/u/demo/index.html', html, 'sha-html-2', {
+      viewMode: 'preview',
+    })
+    const connection = {
+      readFile: vi.fn(async () => ({ content: 'body { background: #111; }', totalSize: 26 })),
+      readFileBytes: vi.fn(async () => new Uint8Array()),
+    } as unknown as UiConnection
+
+    const { container } = render(
+      <EditorArea
+        {...baseProps}
+        docs={[doc]}
+        activeDocId={doc.id}
+        connection={connection}
+        deviceId="dev-1"
+      />,
+    )
+
+    await waitFor(() => {
+      const frame = container.querySelector('iframe.ed-html-frame')
+      expect(frame?.getAttribute('srcdoc')).toContain('<style>body { background: #111; }</style>')
+    })
   })
 
   it('图片文件直接渲染图片预览并支持切换原始尺寸', () => {

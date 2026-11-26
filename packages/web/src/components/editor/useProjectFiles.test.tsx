@@ -257,6 +257,75 @@ describe('useProjectFiles 编辑状态', () => {
     })
     expect(onToast).toHaveBeenCalledTimes(1)
   })
+
+  it('HTML 文件从对话链接或工作区外打开默认进入预览，工作区内点击默认编辑并支持切预览/跳转行号', async () => {
+    const fake = makeConnection({
+      '/r/index.html': '<h1>Home</h1>',
+      '/tmp/prototype.html': '<h1>Prototype</h1>',
+    })
+    const { result } = renderFiles(fake.connection)
+
+    // 工作区内直接打开：默认源码编辑模式。
+    await act(async () => {
+      await result.current.openFile('/r/index.html')
+    })
+    expect(result.current.activeDoc).toMatchObject({
+      kind: 'file',
+      path: '/r/index.html',
+      viewMode: 'edit',
+    })
+
+    // 同一文件从对话链接（preview: true）再次打开：切换到预览模式。
+    await act(async () => {
+      await result.current.openFile('/r/index.html', { preview: true })
+    })
+    expect(result.current.activeDoc).toMatchObject({
+      kind: 'file',
+      path: '/r/index.html',
+      viewMode: 'preview',
+    })
+
+    // 带行号再次打开：切回源码并记录跳转行号。
+    await act(async () => {
+      await result.current.openFile('/r/index.html', { line: 8, preview: true })
+    })
+    expect(result.current.activeDoc).toMatchObject({
+      kind: 'file',
+      path: '/r/index.html',
+      viewMode: 'edit',
+      revealLine: { line: 8, seq: 1 },
+    })
+
+    // 工作区外 HTML 文件：默认直接预览。
+    await act(async () => {
+      await result.current.openFile('/tmp/prototype.html')
+    })
+    expect(result.current.activeDoc).toMatchObject({
+      kind: 'file',
+      path: '/tmp/prototype.html',
+      viewMode: 'preview',
+    })
+  })
+
+  it('恢复现场时工作区外 HTML 文件默认保持预览模式', async () => {
+    const fake = makeConnection({ '/tmp/prototype.html': '<h1>Demo</h1>' })
+    const { result } = renderFiles(fake.connection)
+
+    await act(async () => {
+      await result.current.restoreScene({
+        version: 1,
+        view: 'files',
+        activePath: '/tmp/prototype.html',
+        openFiles: ['/tmp/prototype.html'],
+      })
+    })
+
+    expect(result.current.activeDoc).toMatchObject({
+      kind: 'file',
+      path: '/tmp/prototype.html',
+      viewMode: 'preview',
+    })
+  })
 })
 
 describe('useProjectFiles 能力门禁', () => {
