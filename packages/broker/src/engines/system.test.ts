@@ -90,6 +90,15 @@ describe('系统引擎探测（A1）', () => {
     expect(bad.status.status).toBe('missing')
     expect(bad.status.error).toContain('--version')
 
+    const unparseable = createSystemEngineProbe({
+      env: {},
+      exec: fakeExec({ version: () => ({ code: 0, stdout: 'unknown format\n' }) }).exec,
+    })
+    const unparsed = await unparseable.probe('opencode')
+    expect(unparsed.status.status).toBe('missing')
+    expect(unparsed.status.error).toContain('无法从输出解析版本')
+    expect(unparsed.status.error).toContain('unknown format')
+
     const timeout = createSystemEngineProbe({
       env: {},
       exec: fakeExec({ locate: () => ({ code: null, stdout: '', error: '超时（5000ms）' }) }).exec,
@@ -156,11 +165,14 @@ describe('系统引擎探测（A1）', () => {
 
   it('解析辅助：版本、哨兵、env -0 与 npm 前缀推断', () => {
     expect(parseVersion('1.5.14\n')).toBe('1.5.14')
+    expect(parseVersion('opencode v2.2.5\n')).toBe('2.2.5')
     expect(parseVersion('opencode v2.2.1\n')).toBe('2.2.1')
+    expect(parseVersion('V0.162.1')).toBe('0.162.1')
     expect(parseVersion('V1.2.3')).toBe('1.2.3')
     expect(parseVersion('codex-cli 0.162.1\n')).toBe('0.162.1')
     expect(parseVersion('2.1.326 (Claude Code)\n')).toBe('2.1.326')
     expect(parseVersion('agy version 2.0.0-beta.1 (abc)')).toBe('2.0.0-beta.1')
+    expect(parseVersion('foo1.2.3')).toBeUndefined()
     expect(parseVersion('no version')).toBeUndefined()
     expect(betweenSentinels(`a${BEGIN}x\ny${END}b`)).toBe('x\ny')
     expect(betweenSentinels('nothing')).toBeNull()
@@ -332,7 +344,8 @@ describe('系统引擎探测（A1）', () => {
       if (args[0] === '-lic') return { code: 0, stdout: `${BEGIN}${END}` }
       if (args[0] === '--version') {
         const name = file.split('/').pop() ?? ''
-        return { code: 0, stdout: `${name} ${versions[name]}\n` }
+        const formatted = name === 'opencode' ? `v${versions[name]}` : versions[name]
+        return { code: 0, stdout: `${name} ${formatted}\n` }
       }
       updateCalls.push({ file, args })
       const name = file.split('/').pop() ?? ''

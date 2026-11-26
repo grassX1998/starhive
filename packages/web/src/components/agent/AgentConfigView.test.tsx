@@ -487,17 +487,19 @@ describe('AgentConfigView', () => {
 
   it('引擎表统一显示系统安装版本 / 未安装 / 失败，并可一键触发原生自更新', async () => {
     const api = makeFakeApi(makeConfig())
-    renderView(api)
+    const { onToast } = renderView(api)
     await waitForView()
 
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
     expect((await screen.findAllByText(/系统安装 · v/)).length).toBeGreaterThan(0)
     expect(screen.getAllByText('未安装').length).toBeGreaterThan(0)
+    expect(screen.getByText('在设备上安装 codex 并登录后可用')).toBeInTheDocument()
     expect(screen.getAllByText('更新失败').length).toBeGreaterThan(0)
     expect(screen.getByText('网络超时，已中止')).toBeInTheDocument()
     const updateClaudeBtn = screen.getByRole('button', { name: '更新 alpha 上的 Claude' })
     fireEvent.click(updateClaudeBtn)
     await waitFor(() => expect(api.updateDeviceSystemEngine).toHaveBeenCalledWith('d-1', 'claude'))
+    expect(onToast).toHaveBeenCalledWith('已通知 alpha 执行 claude update')
   })
 
   it('统一版本管理与引擎表展示全部四引擎与 Antigravity 版本，支持一键触发原生自更新（未安装设备不显示）', async () => {
