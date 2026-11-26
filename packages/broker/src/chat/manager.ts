@@ -31,11 +31,8 @@ import {
 } from './log.js'
 import { createChatOpDispatcher } from './managerParts/ops.js'
 import { createChatRuntime, createChatsChangedNotifier } from './managerParts/replay.js'
-import {
-  applyTaskRuntimePatch,
-  checkRunningChatInCheckout,
-  syncWorktreeBranchMeta,
-} from './managerParts/tasks.js'
+import { createSubtaskOpHandlers, enrichRuntimeWithSubtaskIpc } from './managerParts/subtasks.js'
+import { applyTaskRuntimePatch, checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
 import type {
   CachedListSummary,
   ChatManager,
@@ -263,11 +260,10 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         meta.engine,
         meta.configRev > 0 ? { configRev: meta.configRev } : undefined,
       )
-      return 'unavailable' in result ? { unavailable: result.unavailable } : result
+      if ('unavailable' in result) return { unavailable: result.unavailable }
+      return enrichRuntimeWithSubtaskIpc(result, meta, options.subtaskRuntimeFor)
     } catch (error) {
-      return {
-        unavailable: { reason: 'install-failed', message: (error as Error).message },
-      }
+      return { unavailable: { reason: 'install-failed', message: (error as Error).message } }
     }
   }
 
@@ -799,7 +795,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     })
   }
 
-  const dispatch = createChatOpDispatcher({
+  const opsCtx = {
     root,
     logger,
     now,
@@ -812,6 +808,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     systemEnginesAllowed,
     lazyEventsAllowed,
     tasksAllowed,
+    ...(options.selfNodeId !== undefined ? { selfNodeId: options.selfNodeId } : {}),
     ...(options.checkRemoteMerged !== undefined ? { checkRemoteMerged: options.checkRemoteMerged } : {}),
     ...(options.getProjectTaskDefaults !== undefined ? { getProjectTaskDefaults: options.getProjectTaskDefaults } : {}),
     ...(options.onChatInterrupt !== undefined ? { onChatInterrupt: options.onChatInterrupt } : {}),
@@ -834,7 +831,9 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     requestHost,
     emit,
     handleLiveEvent,
-  })
+  }
+  const subtaskHandlers = createSubtaskOpHandlers(opsCtx)
+  const dispatch = createChatOpDispatcher(opsCtx, subtaskHandlers)
 
   // -------------------------------------------------------------------------
   // 启停
@@ -955,7 +954,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     notifyChatsChanged()
   }
 
-  return { start, stop, dispatch, onAgentConfigApplied, hasRunningChatInCheckout, syncWorktreeBranch, invalidateChatSummary }
+  return { start, stop, dispatch, onAgentConfigApplied, hasRunningChatInCheckout, syncWorktreeBranch, invalidateChatSummary, attachSubtaskLink: subtaskHandlers.attachSubtaskLink }
 }
 
 export { agentHostSessionName }

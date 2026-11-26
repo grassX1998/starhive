@@ -24,6 +24,8 @@ export const ERROR_CODES = [
   'REVERT_STAGED',
   /** Task 归档时分支尚未合并进基准分支或存在未提交改动，且未传 force（tasks.v1）。 */
   'TASK_NOT_MERGED',
+  /** 严格只读托管 Subtask 拒绝用户直接对话/分叉/回退（subtasks.v1）。 */
+  'SUBTASK_READ_ONLY',
 ] as const
 
 export type ErrorCode = (typeof ERROR_CODES)[number]

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { notifyReady } from '@starhive/launcher/txn'
 
 import { startAgentHost } from './chat/agent-host.js'
+import { runTaskMcpServer } from './chat/taskMcpServer.js'
 import { enrollDevice, updateGatewayUrl } from './enroll.js'
 import { createBroker } from './index.js'
 import { createConsoleLogger, type Logger } from './log.js'
@@ -17,7 +18,7 @@ import { loadPendingUpdateReceipt, markUpdateReceiptReported } from './update-re
 export const DEFAULT_ROOT = join(homedir(), '.local/share/starhive-broker2')
 
 export interface CliCommand {
-  name: 'enroll' | 'run' | 'trust' | 'set-gateway' | 'agent-host' | 'web' | 'help'
+  name: 'enroll' | 'run' | 'trust' | 'set-gateway' | 'agent-host' | 'task-mcp' | 'web' | 'help'
   root: string
   gatewayUrl?: string
   token?: string
@@ -121,6 +122,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
     name !== 'trust' &&
     name !== 'set-gateway' &&
     name !== 'agent-host' &&
+    name !== 'task-mcp' &&
     name !== 'web' &&
     name !== 'help'
   ) {
@@ -253,6 +255,13 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
   if (command.name === 'help') {
     printUsage()
     return 0
+  }
+
+  if (command.name === 'task-mcp') {
+    return runTaskMcpServer(process.env, {
+      ...(io.stdin !== undefined ? { stdin: io.stdin } : {}),
+      ...(io.stdout !== undefined ? { stdout: io.stdout } : {}),
+    })
   }
 
   if (command.name === 'agent-host') {

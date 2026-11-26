@@ -5,6 +5,7 @@ import {
   hasChatLazyV1,
   hasEnginesV2,
   hasScmV1,
+  hasSubtasksV1,
   hasTasksV1,
   normalizePlatform,
   projectChatEventWithoutLazy,
@@ -22,6 +23,11 @@ import { createTmuxAgentHostLauncher } from '../chat/launcher.js'
 import { listChatMetas } from '../chat/log.js'
 import { createChatManager, type ChatManager } from '../chat/manager.js'
 import {
+  createSubtaskIpcServer,
+  type ClusterTransport,
+  type SubtaskIpcServer,
+} from '../chat/subtaskIpc.js'
+import {
   createEngineManager,
   probeAllLocalEngineAuth,
   type EngineManager,
@@ -30,8 +36,13 @@ import { createSystemEngineProbe, type SystemEngineProbe } from '../engines/syst
 import type { Credentials } from '../enroll.js'
 import { createExecManager, type ExecManager } from '../exec.js'
 import { createFsManager, type FsManager } from '../fs.js'
-import { GitError, createGitManager, type GitManager } from '../git/runner.js'
+import { createGitManager, GitError, type GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
+import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import {
+  createMeshClusterTransport,
+  type MeshSubtaskPeerPool,
+} from '../mesh/subtaskTransport.js'
 import { createScmManager, type ScmManager } from '../scm/manager.js'
 import {
   createAutopilotClientMessageId,
@@ -71,6 +82,7 @@ export interface BrokerServices {
   usage: UsageReporter | null
   agentConfig: AgentConfigManager | null
   chat: ChatManager | null
+  subtaskIpc: SubtaskIpcServer | null
   scm: ScmManager | null
   taskMonitor: TaskMonitor | null
   deliveryAutopilot: DeliveryAutopilot | null
@@ -86,7 +98,10 @@ export interface CreateBrokerServicesParams {
   os: string
   arch: string
   home: string
+  hostname?: string
   root: string | null
+  localProjects?: LocalProjectsStore | null
+  getMeshPeerPool?: () => MeshSubtaskPeerPool | null
   tmuxManaged: boolean
   ca: string | null
   toolsEnv: NodeJS.ProcessEnv
@@ -382,6 +397,10 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           isConnected: () => params.getNegotiated().length > 0,
           logger,
         })
+  let subtaskIpcRef: SubtaskIpcServer | null = null
+  const mcpNodePath = options.chat?.nodePath ?? process.execPath
+  const mcpEntryPath =
+    options.chat?.agentHostEntry ?? (root !== null ? join(root, 'current', 'main.mjs') : '')
   const taskBridge: TaskBridgeServer | null =
     root === null || scm === null
       ? null
@@ -400,6 +419,31 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
       : createChatManager({
           root,
           home,
+          selfNodeId: credentials.deviceId,
+          subtaskRuntimeFor: (chatId, meta) => {
+            if (subtaskIpcRef === null) return null
+            const token = subtaskIpcRef.issueToken(chatId)
+            const env: Record<string, string> = {
+              STARHIVE_TASK_IPC: subtaskIpcRef.socketPath,
+              STARHIVE_TASK_TOKEN: token,
+            }
+            if (meta.parentTask !== undefined) {
+              env.STARHIVE_SUBTASK_PARENT = `${meta.parentTask.parent.projectPath}:${meta.parentTask.parent.chatId}`
+            }
+            return {
+              env,
+              ...(mcpEntryPath.length > 0
+                ? {
+                    acpMcpServer: {
+                      name: 'starhive-tasks',
+                      command: mcpNodePath,
+                      args: [mcpEntryPath, 'task-mcp'],
+                      env: Object.entries(env).map(([name, value]) => ({ name, value })),
+                    },
+                  }
+                : {}),
+            }
+          },
           runtimeProvider: options.chat?.runtimeProvider ?? agentConfig ?? unavailableRuntimeProvider,
           launcher:
             options.chat?.launcher ??
@@ -464,7 +508,9 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
                           ?.deliveryDefaults
                       : undefined
                   const promptEnabled =
-                    remoteCtx !== null && defaults?.deliveryPromptEnabled !== false
+                    meta.parentTask === undefined &&
+                    remoteCtx !== null &&
+                    defaults?.deliveryPromptEnabled !== false
                   return {
                     env: {
                       STARHIVE_TASK_MODE: '1',
@@ -501,6 +547,44 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
         })
   chatRef = chat
 
+  const clusterTransport: ClusterTransport = createMeshClusterTransport({
+    selfNodeId: credentials.deviceId,
+    getSelfHostname: () => params.hostname ?? credentials.deviceId,
+    listLocalProjects: () => params.localProjects?.list() ?? [],
+    getPeerPool: () => params.getMeshPeerPool?.() ?? null,
+    fallbackGateway: {
+      hasSubtasks: () => hasSubtasksV1(params.getNegotiated()),
+      async listProjects() {
+        const res = await params.request('cluster.projects', {})
+        return res.projects
+      },
+      async callNode(targetNodeId, op, body) {
+        const res = await params.request('cluster.nodeCall', { targetNodeId, op, body })
+        return res.result
+      },
+    },
+    logger,
+  })
+
+  const subtaskIpc: SubtaskIpcServer | null =
+    root === null || chat === null
+      ? null
+      : createSubtaskIpcServer({
+          root,
+          local: {
+            dispatch: (op, body) => chat.dispatch(op, body),
+            attachSubtaskLink: (parentChatId, link) => {
+              if (chat.attachSubtaskLink === undefined) {
+                throw new Error('chat manager does not support attachSubtaskLink')
+              }
+              return chat.attachSubtaskLink(parentChatId, link)
+            },
+          },
+          transport: clusterTransport,
+          logger,
+        })
+  subtaskIpcRef = subtaskIpc
+
   return {
     tmux,
     exec,
@@ -514,6 +598,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     usage,
     agentConfig,
     chat,
+    subtaskIpc,
     scm,
     taskMonitor,
     deliveryAutopilot,

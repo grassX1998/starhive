@@ -1,9 +1,10 @@
-import type {
-  ChatAttachment,
-  ChatEngine,
-  ChatSummary,
-  DeviceSummary,
-  Project,
+import {
+  isSubtaskSummary,
+  type ChatAttachment,
+  type ChatEngine,
+  type ChatSummary,
+  type DeviceSummary,
+  type Project,
 } from '@starhive/protocol'
 import {
   forwardRef,
@@ -27,6 +28,10 @@ import {
   ChatEmptyPicker,
   ChatOldDeviceEmpty,
 } from './ChatColumnViews'
+import {
+  resolveParentForSubtask,
+  resolveSubtasksForParent,
+} from '../sidebar/subtaskGraph'
 import type { AgentRuntimeSnapshot } from '../editor/AgentInspectorPanel'
 import { ChatSession, type ChatSessionHandle } from './ChatSession'
 import { SessionStatusIcon } from './SessionStatusIcon'
@@ -57,6 +62,8 @@ export interface ChatColumnHandle {
   openChildSession: (childRef: string, title: string) => void
   /** 从右侧 Agent 状态面板定位并展开对应工具卡片。 */
   focusTool: (toolId: string) => void
+  /** 从右侧 Task 状态面板把 Subtask 摘要回填到父 Task 输入框。 */
+  prefillInput: (text: string) => void
 }
 
 export interface ChatColumnProps {
@@ -73,6 +80,10 @@ export interface ChatColumnProps {
   activeChatId: string | null
   /** 设备级对话缓存传入的当前项目摘要，用于侧栏新建后在 chat.list 返回前即刻展示。 */
   knownChats?: readonly ChatSummary[]
+  allDevices?: readonly DeviceSummary[]
+  allProjectChats?: Record<string, ChatSummary[]>
+  onOpenProjectChat?: (projectKey: string, chatId: string) => void
+  onOpenTaskPanel?: () => void
   onPatch: (patch: WorkspacePatch) => void
   onShowSidebar: () => void
   onNotice: (message: string) => void
@@ -308,6 +319,11 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           props.onPatch({ layout: { chatCollapsed: false } })
           sessionRef.current?.focusTool(toolId)
         },
+        prefillInput: text => {
+          props.onPatch({ layout: { chatCollapsed: false } })
+          prefillSeq.current += 1
+          setPrefill({ seq: prefillSeq.current, text })
+        },
       }),
       [addAttachment, props.onPatch],
     )
@@ -403,6 +419,31 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       )
     } else if (active !== undefined) {
       const activeState = engineState(props.device, active.engine)
+      const activeIsSubtask = isSubtaskSummary(active)
+      const parentResolved = activeIsSubtask
+        ? resolveParentForSubtask({
+            subtask: active,
+            ...(props.allProjectChats === undefined ? {} : { allProjectChats: props.allProjectChats }),
+            ...(props.allDevices === undefined ? {} : { devices: props.allDevices }),
+          })
+        : null
+      const subtaskRollup =
+        active.kind === 'task' && !activeIsSubtask
+          ? resolveSubtasksForParent({
+              parentNodeId: props.deviceId,
+              parentChat: active,
+              ...(props.allProjectChats === undefined ? {} : { allProjectChats: props.allProjectChats }),
+              ...(props.allDevices === undefined ? {} : { devices: props.allDevices }),
+            })
+          : undefined
+      const openParent =
+        parentResolved !== null && props.onOpenProjectChat !== undefined
+          ? () =>
+              props.onOpenProjectChat?.(
+                parentResolved.parentProjectKey,
+                parentResolved.link.parent.chatId,
+              )
+          : undefined
       body = (
         <>
           {active.kind === 'task' && active.worktree !== undefined ? (
@@ -412,6 +453,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               deviceOnline={online}
               deviceId={props.deviceId}
               chat={active}
+              {...(subtaskRollup !== undefined && subtaskRollup.total > 0 ? { subtaskRollup } : {})}
+              {...(props.onOpenTaskPanel === undefined ? {} : { onOpenTaskPanel: props.onOpenTaskPanel })}
+              {...(openParent === undefined ? {} : { onOpenParentTask: openParent })}
               onRequestArchive={chat => props.onArchiveChat?.(chat)}
               onFixCi={prompt => {
                 prefillSeq.current += 1
@@ -448,6 +492,15 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             ref={sessionRef}
             key={`${active.chatId}:${active.engine}`}
             connection={props.connection}
+            {...(parentResolved !== null
+              ? {
+                  subtaskReadOnly: {
+                    parentProjectName: parentResolved.parentProjectName,
+                    goal: parentResolved.link.goal,
+                    ...(openParent === undefined ? {} : { onOpenParent: openParent }),
+                  },
+                }
+              : {})}
             deviceId={props.deviceId}
             chatId={active.chatId}
             engine={active.engine}

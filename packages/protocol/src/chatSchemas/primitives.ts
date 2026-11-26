@@ -1,5 +1,11 @@
 import { z } from 'zod'
-import { filePathSchema, nonEmptyStringSchema, opaqueIdSchema, sha256HexSchema, timestampSchema } from '../common.js'
+import {
+  filePathSchema,
+  nonEmptyStringSchema,
+  opaqueIdSchema,
+  sha256HexSchema,
+  timestampSchema,
+} from '../common.js'
 import { MAX_CHAT_QUEUE_ITEMS, MAX_CHAT_TEXT_CHARS } from '../constants.js'
 import { ENGINE_NAMES, engineNameSchema, type EngineName } from '../engines.js'
 import { taskRemoteStatusSchema } from '../scmStatus.js'
@@ -605,6 +611,70 @@ export const chatWorktreeSchema = z
 
 export type ChatWorktree = z.infer<typeof chatWorktreeSchema>
 
+/** subtasks.v1：跨项目/跨节点全局唯一 Task 坐标。 */
+export const taskRefSchema = z
+  .object({
+    nodeId: opaqueIdSchema,
+    chatId: chatIdSchema,
+    projectPath: filePathSchema,
+    repoId: nonEmptyStringSchema.max(256).optional(),
+  })
+  .strict()
+
+export type TaskRef = z.infer<typeof taskRefSchema>
+
+export const SUBTASK_RELATIONS = ['subtask', 'blocks'] as const
+
+export const subtaskRelationSchema = z.enum(SUBTASK_RELATIONS)
+
+export type SubtaskRelation = z.infer<typeof subtaskRelationSchema>
+
+/** subtasks.v1：子 Task 记录的父任务入边与防环祖先链。 */
+export const parentTaskLinkSchema = z
+  .object({
+    linkId: opaqueIdSchema,
+    parent: taskRefSchema,
+    ancestors: z.array(taskRefSchema).max(8),
+    depth: z.number().int().min(1).max(8),
+    relation: subtaskRelationSchema,
+    goal: z.string().min(1).max(2000),
+    idempotencyKey: nonEmptyStringSchema.max(160),
+    parentTitle: z.string().max(200).optional(),
+    createdAt: timestampSchema,
+  })
+  .strict()
+
+export type ParentTaskLink = z.infer<typeof parentTaskLinkSchema>
+
+/** subtasks.v1：对端节点离线时在父 Task 侧保留的轻量快照。 */
+export const linkedSubtaskSnapshotSchema = z
+  .object({
+    title: z.string().max(200).optional(),
+    branch: nonEmptyStringSchema.optional(),
+    baseBranch: nonEmptyStringSchema.optional(),
+    archived: z.boolean().optional(),
+    merged: z.boolean().optional(),
+    updatedAt: timestampSchema.optional(),
+  })
+  .strict()
+
+export type LinkedSubtaskSnapshot = z.infer<typeof linkedSubtaskSnapshotSchema>
+
+/** subtasks.v1：父 Task 记录的下属跨项目 Subtask 出边。 */
+export const linkedSubtaskRefSchema = z
+  .object({
+    linkId: opaqueIdSchema,
+    target: taskRefSchema,
+    relation: subtaskRelationSchema,
+    goal: z.string().min(1).max(2000),
+    idempotencyKey: nonEmptyStringSchema.max(160),
+    createdAt: timestampSchema,
+    snapshot: linkedSubtaskSnapshotSchema.optional(),
+  })
+  .strict()
+
+export type LinkedSubtaskRef = z.infer<typeof linkedSubtaskRefSchema>
+
 const chatSummaryObjectSchema = z
   .object({
     chatId: chatIdSchema,
@@ -635,6 +705,10 @@ const chatSummaryObjectSchema = z
     archiveReason: chatArchiveReasonSchema.optional(),
     /** scm.v1：最近一次同步的 PR/MR 与分支 CI 状态摘要。 */
     remoteStatus: taskRemoteStatusSchema.optional(),
+    /** subtasks.v1：当前 Task 若为严格只读 Subtask，记录来源父任务与防环祖先链。 */
+    parentTask: parentTaskLinkSchema.optional(),
+    /** subtasks.v1：当前父 Task 派发的跨项目 Subtask 出边引用列表。 */
+    subtasks: z.array(linkedSubtaskRefSchema).max(32).optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
     /** 已写入 jsonl 的最后一条事件 seq；新对话为 0 表示尚无事件。 */

@@ -1,9 +1,15 @@
-import type { ChatSummary, TaskDeliveryState, TaskRemoteStatus } from '@starhive/protocol'
+import {
+  isSubtaskSummary,
+  type ChatSummary,
+  type TaskDeliveryState,
+  type TaskRemoteStatus,
+} from '@starhive/protocol'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import type { GitMergeCheckResult, UiConnection } from '../../conn/UiConnection'
-import { TASK_CI_UI, TASK_UI } from '../../copy'
+import { basename, TASK_CI_UI, TASK_UI } from '../../copy'
 import { Icon } from '../../icons'
+import type { ParentSubtaskRollup } from '../sidebar/subtaskGraph'
 import { TaskChecksPopover } from './TaskChecksPopover'
 
 export interface TaskContextBarProps {
@@ -12,6 +18,9 @@ export interface TaskContextBarProps {
   deviceOnline: boolean
   deviceId: string
   chat: ChatSummary
+  subtaskRollup?: ParentSubtaskRollup
+  onOpenTaskPanel?: () => void
+  onOpenParentTask?: () => void
   onRequestArchive: (chat: ChatSummary) => void
   onFixCi?: (prompt: string) => void
   onRemoteUpdated?: (status: TaskRemoteStatus) => void
@@ -71,6 +80,9 @@ export function TaskContextBar({
   deviceOnline,
   deviceId,
   chat,
+  subtaskRollup,
+  onOpenTaskPanel,
+  onOpenParentTask,
   onRequestArchive,
   onFixCi,
   onRemoteUpdated,
@@ -285,6 +297,31 @@ export function TaskContextBar({
             <span className="task-ctx-badge warn" title={remoteStatus.error ?? TASK_CI_UI.rateLimited}>
               {TASK_CI_UI.rateLimited}
             </span>
+          ) : null}
+          {isSubtaskSummary(chat) && chat.parentTask !== undefined ? (
+            <button
+              type="button"
+              className="task-link-pill"
+              title={`来源父任务：${chat.parentTask.parent.projectPath}`}
+              onClick={() => (onOpenParentTask !== undefined ? onOpenParentTask() : onOpenTaskPanel?.())}
+            >
+              <span>↑ 来自 {basename(chat.parentTask.parent.projectPath)}</span>
+            </button>
+          ) : subtaskRollup !== undefined && subtaskRollup.total > 0 ? (
+            <button
+              type="button"
+              className={`task-link-pill${subtaskRollup.attention > 0 ? ' warn' : ''}`}
+              title="查看跨项目 Subtask 追踪面板"
+              onClick={() => onOpenTaskPanel?.()}
+            >
+              <span>
+                {subtaskRollup.attention > 0
+                  ? `子任务待处理 (${subtaskRollup.attention}/${subtaskRollup.total})`
+                  : subtaskRollup.running > 0
+                    ? `子任务 ${subtaskRollup.running}/${subtaskRollup.total} 运行中`
+                    : `${subtaskRollup.total} 个子任务`}
+              </span>
+            </button>
           ) : null}
         </div>
 
