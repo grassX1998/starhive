@@ -224,7 +224,10 @@ export class BrokerClient {
       maxWsBufferedBytes: this.timeouts.maxWsBufferedBytes,
       logger: this.logger,
       random: this.random,
-      ...(this.onChatsChanged !== undefined ? { onChatsChanged: this.onChatsChanged } : {}),
+      onChatsChanged: () => {
+        this.onChatsChanged?.()
+        this.localWebService?.notifyLocalChatsChanged()
+      },
       scheduleTmuxProbe: () => this.tmuxProbe.schedule(),
       hasFeature: feature => this.hasFeature(feature),
       getNegotiated: () => this.transport.negotiatedFeatures,

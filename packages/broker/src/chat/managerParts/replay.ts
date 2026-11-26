@@ -211,12 +211,12 @@ export function replayFrames(fromSeq: number, result: ChatSnapshotResult): ChatR
 
 export function flushLiveBuffer(
   runtime: ChatRuntime,
-  emit: (chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string) => void,
+  onLiveEvent: (seq: number, event: ChatStreamEvent) => void,
 ): void {
   const buffered = runtime.liveBuffer
   runtime.liveBuffer = []
   for (const entry of buffered) {
-    emit(runtime.chatId, entry.seq, entry.event)
+    onLiveEvent(entry.seq, entry.event)
   }
 }
 
@@ -228,12 +228,14 @@ export function scheduleReplay(
   frames: readonly ChatReplayEvent[],
   replayTo: number,
   emit: (chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string) => void,
+  onLiveEvent: (seq: number, event: ChatStreamEvent) => void = (seq, event) =>
+    emit(runtime.chatId, seq, event),
 ): void {
   runtime.replayDepth += 1
   let index = 0
   const finish = (): void => {
     runtime.replayDepth = Math.max(0, runtime.replayDepth - 1)
-    if (runtime.replayDepth === 0) flushLiveBuffer(runtime, emit)
+    if (runtime.replayDepth === 0) flushLiveBuffer(runtime, onLiveEvent)
   }
   const sendBatch = (): void => {
     try {
