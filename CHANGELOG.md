@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-26
+
+### 问题修复
+- 固定 GitHub Release 构建环境为 `ubuntu-22.04`（GLIBC 2.35），修复 `linux-x64` 设备端 `node-pty` 原生模块在 Ubuntu 22.04 / 24.04 上因 `GLIBC_2.42` 缺失导致回滚的问题。
+
 ## [0.2.0] - 2026-11-25
 
 ### 新特性
