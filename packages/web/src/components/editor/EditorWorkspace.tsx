@@ -39,7 +39,7 @@ export interface EditorGuard {
 /** 快捷键等外部入口用：请求关闭当前文件（未保存时先确认）。 */
 export interface EditorWorkspaceHandle {
   requestCloseActive: () => void
-  /** 打开任意设备文件（含工作区外的 Markdown 预览 / 图片预览）。 */
+  /** 打开任意设备文件（含工作区外的 Markdown / HTML / 图片预览）。 */
   openFile: (path: string, options?: OpenFileOptions) => void
   /** 打开某文件的 Diff 子标签（对话 Diff 卡「在编辑器打开」）。 */
   openDiff: (path: string, ref: 'HEAD' | 'INDEX' | 'MERGE_BASE', baseRef?: string) => void
@@ -75,6 +75,7 @@ export interface EditorWorkspaceProps {
   onOpenProjectChat?: (projectKey: string, chatId: string) => void
   onSyncSubtaskSummary?: (text: string) => void
   onRequestArchiveChat?: (chat: ChatSummary) => void
+  onRequestArchiveProjectChat?: (projectKey: string, chat: ChatSummary) => void
   /** Task Worktree 基线分支；传入后 SCM 面板解锁「分支总改动 vs base」。 */
   baseBranch?: string
   chatId?: string
@@ -433,6 +434,23 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                     {...(props.allProjectChats === undefined
                       ? {}
                       : { allProjectChats: props.allProjectChats })}
+                    onInspectSubtask={(item, viewTab) => {
+                      files.openSubtask({
+                        targetNodeId: item.targetNodeId,
+                        targetChatId: item.targetChatId,
+                        targetProjectKey: item.targetProjectKey,
+                        targetProjectName: item.targetProjectName,
+                        targetProjectPath: item.targetProjectPath,
+                        title: item.title,
+                        ...(item.liveSummary?.worktree?.path === undefined
+                          ? {}
+                          : { worktreePath: item.liveSummary.worktree.path }),
+                        ...(item.branch === undefined ? {} : { branch: item.branch }),
+                        ...(item.baseBranch === undefined ? {} : { baseBranch: item.baseBranch }),
+                        engine: item.liveSummary?.engine ?? 'claude',
+                        viewTab,
+                      })
+                    }}
                     {...(props.onOpenProjectChat === undefined
                       ? {}
                       : { onOpenProjectChat: props.onOpenProjectChat })}
@@ -442,6 +460,9 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                     {...(props.onRequestArchiveChat === undefined
                       ? {}
                       : { onRequestArchive: props.onRequestArchiveChat })}
+                    {...(props.onRequestArchiveProjectChat === undefined
+                      ? {}
+                      : { onRequestArchiveSubtask: props.onRequestArchiveProjectChat })}
                   />
                 </div>
               </aside>
@@ -467,6 +488,10 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
             deviceId={tab.deviceId}
             {...(props.device?.home === undefined ? {} : { deviceHome: props.device.home })}
             agentRuntime={props.agentRuntime ?? null}
+            {...(props.allDevices === undefined ? {} : { allDevices: props.allDevices })}
+            {...(props.allProjectChats === undefined
+              ? {}
+              : { allProjectChats: props.allProjectChats })}
             connectionOpen={connectionOpen}
             canWrite={canWrite}
             treeHidden={treeCollapsed}
@@ -478,6 +503,13 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
             onRevertDoc={files.revertDoc}
             onToggleDiffMode={files.toggleDiffMode}
             onToggleViewMode={files.toggleFileViewMode}
+            onChangeSubtaskTab={files.setSubtaskDocTab}
+            {...(props.onOpenProjectChat === undefined
+              ? {}
+              : { onOpenProjectChat: props.onOpenProjectChat })}
+            {...(props.onRequestArchiveProjectChat === undefined
+              ? {}
+              : { onRequestArchiveSubtask: props.onRequestArchiveProjectChat })}
             onOpenFile={openLinkedFile}
             onOpenDiff={path => void files.openDiff(path, 'HEAD')}
             onOpenChildSession={(childRef, title) => {

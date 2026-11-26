@@ -138,23 +138,57 @@ export function describeChildHistoryError(error: unknown): string {
   return CHAT_UI.childFailed
 }
 
-export function readChatSeenSeq(chatId: string): number {
+const seenSeqListeners = new Set<() => void>()
+
+function emitChatSeenSeqChanged(): void {
+  for (const listener of seenSeqListeners) listener()
+}
+
+/** 订阅本地已读游标变更（点开对话或后台完成同步后即时驱动侧栏刷新）。 */
+export function subscribeChatSeenSeq(listener: () => void): () => void {
+  seenSeqListeners.add(listener)
+  return () => {
+    seenSeqListeners.delete(listener)
+  }
+}
+
+/** 读取本地已读游标原始记录：`null` 表示尚未记录过基线，`>= 0` 表示已记录。 */
+export function readChatSeenSeqRecord(chatId: string): number | null {
   try {
     const raw = window.localStorage.getItem(`${READ_SEQ_KEY_PREFIX}${chatId}`)
-    if (raw === null) return 0
+    if (raw === null) return null
     const parsed = Number.parseInt(raw, 10)
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
   } catch {
-    return 0
+    return null
+  }
+}
+
+export function readChatSeenSeq(chatId: string): number {
+  const record = readChatSeenSeqRecord(chatId)
+  return record !== null && record > 0 ? record : 0
+}
+
+/** 首次发现某对话时静默写入基线游标，避免历史已完成任务在首次加载时全量误报未读。 */
+export function seedChatSeenBaseline(chatId: string, seq: number): void {
+  if (!Number.isFinite(seq) || seq < 0) return
+  try {
+    if (readChatSeenSeqRecord(chatId) !== null) return
+    window.localStorage.setItem(`${READ_SEQ_KEY_PREFIX}${chatId}`, String(Math.floor(seq)))
+  } catch {
+    // 忽略。
   }
 }
 
 export function writeChatSeenSeq(chatId: string, seq: number): void {
-  if (seq <= 0) return
+  if (!Number.isFinite(seq) || seq < 0) return
+  const normalized = Math.floor(seq)
+  if (normalized <= 0) return
   try {
-    const prev = readChatSeenSeq(chatId)
-    if (seq > prev) {
-      window.localStorage.setItem(`${READ_SEQ_KEY_PREFIX}${chatId}`, String(seq))
+    const prev = readChatSeenSeqRecord(chatId)
+    if (prev === null || normalized > prev) {
+      window.localStorage.setItem(`${READ_SEQ_KEY_PREFIX}${chatId}`, String(normalized))
+      emitChatSeenSeqChanged()
     }
   } catch {
     // 忽略。

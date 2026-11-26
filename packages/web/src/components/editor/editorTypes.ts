@@ -55,7 +55,25 @@ export interface ChildSessionDoc {
   engine: ChatEngine
 }
 
-export type OpenDoc = FileDoc | DiffDoc | ChildSessionDoc
+export interface SubtaskDoc {
+  kind: 'subtask'
+  id: string
+  /** 仅用于内部标识，不写入文件现场持久化。 */
+  path: string
+  name: string
+  targetNodeId: string
+  targetChatId: string
+  targetProjectKey: string
+  targetProjectName: string
+  targetProjectPath: string
+  worktreePath?: string
+  branch?: string
+  baseBranch?: string
+  engine: ChatEngine
+  viewTab: 'process' | 'diff'
+}
+
+export type OpenDoc = FileDoc | DiffDoc | ChildSessionDoc | SubtaskDoc
 
 export function isFileDirty(doc: OpenDoc): boolean {
   return doc.kind === 'file' && !doc.readOnly && doc.content !== doc.savedContent

@@ -8,7 +8,7 @@ import type { FileDoc, OpenDoc } from './editorTypes'
 import {
   MAX_PREVIEW_IMAGE_BYTES,
   imageMimeForPath,
-  isMarkdownPath,
+  isPreviewableDocPath,
 } from './filePreviewUtils'
 import {
   editableDoc,
@@ -153,7 +153,7 @@ export function useProjectScene(options: UseProjectSceneOptions): {
           }
           const read = await connection.readFile(deviceId, path)
           const viewMode =
-            isMarkdownPath(path) && !isUnder(path, rootPath) ? 'preview' : undefined
+            isPreviewableDocPath(path) && !isUnder(path, rootPath) ? 'preview' : undefined
           restored.push(
             editableDoc(
               path,

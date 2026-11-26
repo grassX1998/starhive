@@ -15,9 +15,13 @@ export interface TaskInspectorPanelProps {
   activeChat: ChatSummary | null
   allDevices?: readonly DeviceSummary[]
   allProjectChats?: Record<string, ChatSummary[]>
+  /** 在右侧编辑器内以只读标签页打开 Subtask（不切离当前父 Task）。 */
+  onInspectSubtask?: (item: ResolvedSubtask, tab: 'process' | 'diff') => void
   onOpenProjectChat?: (projectKey: string, chatId: string) => void
   onSyncSubtaskSummary?: (text: string) => void
   onRequestArchive?: (chat: ChatSummary) => void
+  /** 直接归档/回收某个关联 Subtask（走统一 TaskArchiveDialog）。 */
+  onRequestArchiveSubtask?: (projectKey: string, chat: ChatSummary) => void
 }
 
 function subtaskStatusLabel(item: ResolvedSubtask): string {
@@ -55,9 +59,11 @@ export function TaskInspectorPanel({
   activeChat,
   allDevices,
   allProjectChats,
+  onInspectSubtask,
   onOpenProjectChat,
   onSyncSubtaskSummary,
   onRequestArchive,
+  onRequestArchiveSubtask,
 }: TaskInspectorPanelProps): ReactNode {
   if (activeChat === null || activeChat.kind !== 'task') {
     return (
@@ -235,14 +241,27 @@ export function TaskInspectorPanel({
                       {item.pr !== undefined ? <span>· #{item.pr.number}</span> : null}
                     </div>
                     <div className="ti-sub-acts">
-                      {onOpenProjectChat !== undefined ? (
+                      {onInspectSubtask !== undefined || onOpenProjectChat !== undefined ? (
                         <button
                           type="button"
                           className="ai-act"
                           disabled={!item.online}
-                          onClick={() => onOpenProjectChat(item.targetProjectKey, item.targetChatId)}
+                          onClick={() => {
+                            if (onInspectSubtask !== undefined) onInspectSubtask(item, 'process')
+                            else onOpenProjectChat?.(item.targetProjectKey, item.targetChatId)
+                          }}
                         >
                           只读查看
+                        </button>
+                      ) : null}
+                      {onInspectSubtask !== undefined ? (
+                        <button
+                          type="button"
+                          className="ai-act"
+                          disabled={!item.online}
+                          onClick={() => onInspectSubtask(item, 'diff')}
+                        >
+                          查看 Diff
                         </button>
                       ) : null}
                       {onSyncSubtaskSummary !== undefined ? (
@@ -252,6 +271,32 @@ export function TaskInspectorPanel({
                           onClick={() => onSyncSubtaskSummary(buildSyncPrompt(item))}
                         >
                           同步到父对话
+                        </button>
+                      ) : null}
+                      {onRequestArchiveSubtask !== undefined &&
+                      item.online &&
+                      !item.archived &&
+                      item.liveSummary?.worktree !== undefined &&
+                      item.liveSummary.worktree.cleanedAt === undefined ? (
+                        <button
+                          type="button"
+                          className="ai-act"
+                          onClick={() =>
+                            onRequestArchiveSubtask(item.targetProjectKey, item.liveSummary!)
+                          }
+                        >
+                          {item.merged ? '回收' : '归档'}
+                        </button>
+                      ) : null}
+                      {onInspectSubtask !== undefined && onOpenProjectChat !== undefined ? (
+                        <button
+                          type="button"
+                          className="ai-act"
+                          disabled={!item.online}
+                          title={`跳转到 ${item.targetProjectName} 工作区`}
+                          onClick={() => onOpenProjectChat(item.targetProjectKey, item.targetChatId)}
+                        >
+                          打开项目
                         </button>
                       ) : null}
                     </div>

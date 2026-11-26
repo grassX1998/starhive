@@ -13,7 +13,7 @@ import { isFileDirty, joinRemotePath, type FileDoc, type OpenDoc } from './edito
 import {
   MAX_PREVIEW_IMAGE_BYTES,
   imageMimeForPath,
-  isMarkdownPath,
+  isPreviewableDocPath,
 } from './filePreviewUtils'
 import {
   childSessionDoc,
@@ -24,9 +24,12 @@ import {
   isUnder,
   operationError,
   readOnlyDoc,
+  subtaskDoc,
+  subtaskDocId,
   type LeftPaneView,
   type OpenChildSessionOptions,
   type OpenFileOptions,
+  type OpenSubtaskOptions,
   type ProjectFilesApi,
   type UseProjectFilesOptions,
 } from './projectFilesHelpers'
@@ -158,11 +161,29 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
     setActiveDocId(id)
   }, [])
 
+  const openSubtask = useCallback((opts: OpenSubtaskOptions): void => {
+    const id = subtaskDocId(opts.targetNodeId, opts.targetChatId)
+    const nextDoc = subtaskDoc(opts)
+    setDocs(current => {
+      const exists = current.some(item => item.id === id)
+      return exists
+        ? current.map(item => (item.id === id ? nextDoc : item))
+        : [...current, nextDoc]
+    })
+    setActiveDocId(id)
+  }, [])
+
+  const setSubtaskDocTab = useCallback((id: string, viewTab: 'process' | 'diff'): void => {
+    setDocs(current =>
+      current.map(doc => (doc.id === id && doc.kind === 'subtask' ? { ...doc, viewTab } : doc)),
+    )
+  }, [])
+
   const openFile = useCallback(
     async (path: string, options?: OpenFileOptions): Promise<void> => {
       const existing = docsRef.current.find(doc => doc.kind === 'file' && doc.path === path)
       if (existing !== undefined && existing.kind === 'file' && existing.pendingRead !== true) {
-        if (options?.line !== undefined || (options?.preview === true && isMarkdownPath(path))) {
+        if (options?.line !== undefined || (options?.preview === true && isPreviewableDocPath(path))) {
           updateDoc(existing.id, {
             ...(options.line !== undefined
               ? {
@@ -220,7 +241,7 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
         }
         const result = await connection.readFile(deviceId, path)
         const sha = stat.sha256
-        const viewMode = isMarkdownPath(path)
+        const viewMode = isPreviewableDocPath(path)
           ? options?.line !== undefined
             ? 'edit'
             : options?.preview === true || !isUnder(path, rootPath)
@@ -446,6 +467,8 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       setActiveDocId,
       openFile,
       openChildSession,
+      openSubtask,
+      setSubtaskDocTab,
       closeDoc,
       updateDocContent,
       revertDoc,
@@ -499,9 +522,11 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       onGitStatus,
       openChildSession,
       openFile,
+      openSubtask,
       restoreScene,
       revertDoc,
       savingCount,
+      setSubtaskDocTab,
       toggleDiffMode,
       toggleFileViewMode,
       toggleDir,

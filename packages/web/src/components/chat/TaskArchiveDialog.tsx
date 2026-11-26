@@ -10,6 +10,7 @@ import {
 import { KIND_LABEL, TASK_CI_UI, TASK_UI, apiErrorText } from '../../copy'
 import { Icon } from '../../icons'
 import { Modal } from '../Modal'
+import type { ParentSubtaskRollup, ResolvedSubtask } from '../sidebar/subtaskGraph'
 
 export interface TaskArchiveDialogProps {
   connection: UiConnection | null
@@ -17,8 +18,20 @@ export interface TaskArchiveDialogProps {
   chat: ChatSummary
   terminalCount: number
   sharedForkCount: number
+  /** 若待归档任务为父 Task，透传关联跨项目 Subtask 聚合结果用于风险提醒。 */
+  subtaskRollup?: ParentSubtaskRollup | null
+  onOpenSubtask?: (projectKey: string, chatId: string) => void
   onCancel: () => void
   onArchived: (result: Extract<TaskArchiveResult, { archived: true }>) => void
+}
+
+function subtaskArchiveBadge(item: ResolvedSubtask): { label: string; tone: 'warn' | 'run' | 'ok' } {
+  if (item.status === 'waiting') return { label: '待审批', tone: 'warn' }
+  if (item.status === 'ci_failed') return { label: 'CI 失败', tone: 'warn' }
+  if (item.status === 'running') return { label: '运行中', tone: 'run' }
+  if (item.merged) return { label: '已合并', tone: 'ok' }
+  if (item.status === 'offline') return { label: '离线', tone: 'warn' }
+  return { label: '未合并', tone: 'warn' }
 }
 
 type BlockedInfo = Extract<TaskArchiveResult, { archived: false }>['blocked']
@@ -57,6 +70,8 @@ export function TaskArchiveDialog({
   chat,
   terminalCount,
   sharedForkCount,
+  subtaskRollup,
+  onOpenSubtask,
   onCancel,
   onArchived,
 }: TaskArchiveDialogProps): ReactNode {
@@ -68,11 +83,20 @@ export function TaskArchiveDialog({
   const remoteMerged =
     chat.remoteStatus?.mergedIntoBase === true || chat.remoteStatus?.pr?.state === 'merged'
   const label = chat.title ?? worktreeBranch ?? KIND_LABEL[chat.engine]
+  const activeSubtasks = (subtaskRollup?.items ?? []).filter(item => !item.archived)
+  const riskySubtasks = activeSubtasks.filter(
+    item =>
+      !item.merged ||
+      item.status === 'running' ||
+      item.status === 'waiting' ||
+      item.status === 'ci_failed',
+  )
 
   const [checking, setChecking] = useState(!cleaned && worktree !== undefined)
   const [mergeCheck, setMergeCheck] = useState<GitMergeCheckResult | null>(null)
   const [blocked, setBlocked] = useState<BlockedInfo | null>(null)
   const [confirmedForce, setConfirmedForce] = useState(false)
+  const [confirmedSubtaskRisk, setConfirmedSubtaskRisk] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const mountedRef = useRef(true)
@@ -87,6 +111,7 @@ export function TaskArchiveDialog({
   useEffect(() => {
     setBlocked(null)
     setConfirmedForce(false)
+    setConfirmedSubtaskRisk(false)
     setError(null)
   }, [worktreePath, worktreeBranch, worktreeBaseBranch])
 
@@ -323,6 +348,57 @@ export function TaskArchiveDialog({
           </>
         )}
 
+        {activeSubtasks.length > 0 ? (
+          <div className="task-arch-subtasks" role="region" aria-label="未归档关联 Subtask 提醒">
+            <div className="note warn">
+              <Icon name="warn" />
+              <div>
+                存在 <strong>{activeSubtasks.length}</strong> 个未归档的跨项目 Subtask
+                {riskySubtasks.length > 0 ? `（其中 ${riskySubtasks.length} 个仍在运行或未合并）` : ''}
+                。归档父 Task 不会自动清理这些子任务的 Worktree 与分支。
+              </div>
+            </div>
+            <ul className="task-arch-sublist">
+              {activeSubtasks.map(item => {
+                const badge = subtaskArchiveBadge(item)
+                return (
+                  <li key={`${item.targetNodeId}:${item.targetChatId}`}>
+                    <span className="task-arch-subinfo">
+                      <strong>{item.targetProjectName}</strong>
+                      <span>· {item.title}</span>
+                      {item.branch !== undefined ? <code>{item.branch}</code> : null}
+                    </span>
+                    <span className={`task-arch-subbadge ${badge.tone}`}>{badge.label}</span>
+                    {onOpenSubtask !== undefined && item.online ? (
+                      <button
+                        type="button"
+                        className="linkbtn"
+                        onClick={() => {
+                          onCancel()
+                          onOpenSubtask(item.targetProjectKey, item.targetChatId)
+                        }}
+                      >
+                        查看
+                      </button>
+                    ) : null}
+                  </li>
+                )
+              })}
+            </ul>
+            {riskySubtasks.length > 0 && !isBlocked ? (
+              <label className="task-arch-confirm">
+                <input
+                  type="checkbox"
+                  checked={confirmedSubtaskRisk}
+                  disabled={submitting}
+                  onChange={event => setConfirmedSubtaskRisk(event.target.checked)}
+                />
+                <span>已知晓存在运行中或未合并的子任务，仍继续归档父 Task</span>
+              </label>
+            ) : null}
+          </div>
+        ) : null}
+
         {error !== null ? (
           <div className="note err" role="alert" style={{ marginTop: 10 }}>
             <Icon name="alert" />
@@ -349,7 +425,11 @@ export function TaskArchiveDialog({
           <button
             type="button"
             className="btn pri"
-            disabled={checking || submitting}
+            disabled={
+              checking ||
+              submitting ||
+              (riskySubtasks.length > 0 && !confirmedSubtaskRisk)
+            }
             onClick={() => void submitArchive(false)}
           >
             {submitting ? <span className="spin" aria-hidden="true" /> : null}

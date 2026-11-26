@@ -2,7 +2,13 @@ import type { ChatEngine, DeviceSummary } from '@starhive/protocol'
 
 import { ConnectionError, type FsEntry, type GitChange, type UiConnection } from '../../conn/UiConnection'
 import { APP_UI, DEVICE_NEEDS_UPDATE_TEXT, apiErrorText } from '../../copy'
-import { remoteBasename, type ChildSessionDoc, type FileDoc, type OpenDoc } from './editorTypes'
+import {
+  remoteBasename,
+  type ChildSessionDoc,
+  type FileDoc,
+  type OpenDoc,
+  type SubtaskDoc,
+} from './editorTypes'
 
 /** 工作区指向：v1 用编辑器标签 key，v2 用 projectKey；只依赖设备与根目录。 */
 export interface ProjectFilesTarget {
@@ -46,7 +52,7 @@ export interface UseProjectFilesOptions {
 export interface OpenFileOptions {
   /** 指定跳转行号（例如从 `file://...#L10-L20` 打开）。 */
   line?: number
-  /** 对 Markdown 文件优先以渲染预览方式打开（例如从对话链接点击）。 */
+  /** 对 Markdown / HTML 文件优先以渲染预览方式打开（例如从对话链接点击）。 */
   preview?: boolean
 }
 
@@ -55,6 +61,20 @@ export interface OpenChildSessionOptions {
   childRef: string
   title: string
   engine: ChatEngine
+}
+
+export interface OpenSubtaskOptions {
+  targetNodeId: string
+  targetChatId: string
+  targetProjectKey: string
+  targetProjectName: string
+  targetProjectPath: string
+  title: string
+  worktreePath?: string
+  branch?: string
+  baseBranch?: string
+  engine: ChatEngine
+  viewTab?: 'process' | 'diff'
 }
 
 export interface ProjectFilesApi {
@@ -87,6 +107,8 @@ export interface ProjectFilesApi {
   setActiveDocId: (id: string | null) => void
   openFile: (path: string, options?: OpenFileOptions) => Promise<void>
   openChildSession: (options: OpenChildSessionOptions) => void
+  openSubtask: (options: OpenSubtaskOptions) => void
+  setSubtaskDocTab: (id: string, tab: 'process' | 'diff') => void
   closeDoc: (id: string) => void
   updateDocContent: (id: string, content: string) => void
   revertDoc: (id: string) => void
@@ -133,6 +155,30 @@ export function childSessionDoc(options: OpenChildSessionOptions): ChildSessionD
     chatId: options.chatId,
     childRef: options.childRef,
     engine: options.engine,
+  }
+}
+
+export function subtaskDocId(targetNodeId: string, targetChatId: string): string {
+  return `subtask:${targetNodeId}:${targetChatId}`
+}
+
+export function subtaskDoc(options: OpenSubtaskOptions): SubtaskDoc {
+  const id = subtaskDocId(options.targetNodeId, options.targetChatId)
+  return {
+    kind: 'subtask',
+    id,
+    path: id,
+    name: options.title,
+    targetNodeId: options.targetNodeId,
+    targetChatId: options.targetChatId,
+    targetProjectKey: options.targetProjectKey,
+    targetProjectName: options.targetProjectName,
+    targetProjectPath: options.targetProjectPath,
+    ...(options.worktreePath === undefined ? {} : { worktreePath: options.worktreePath }),
+    ...(options.branch === undefined ? {} : { branch: options.branch }),
+    ...(options.baseBranch === undefined ? {} : { baseBranch: options.baseBranch }),
+    engine: options.engine,
+    viewTab: options.viewTab ?? 'process',
   }
 }
 
