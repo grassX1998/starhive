@@ -1,0 +1,400 @@
+import { z } from 'zod'
+
+import {
+  deviceCapsSchema,
+  nonEmptyStringSchema,
+  sha256HexSchema,
+  timestampSchema,
+  webBindModeSchema,
+} from './common.js'
+import { BROKER_FEATURES } from './features.js'
+import { adminAuthVerifierSchema } from './mesh.js'
+
+/**
+ * Zero-Hub Workspace 协议核心 Schema（workspace.v1，纯函数/纯类型，不碰 IO）。
+ */
+
+export const MAX_CLOCK_DRIFT_MS = 60_000
+export const TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000
+export const MAX_PENDING_JOIN_REQUESTS = 16
+export const DEFAULT_JOIN_REQUEST_TTL_MS = 24 * 60 * 60 * 1000
+
+/** 域分隔符前缀（防跨类型签名重放攻击）。 */
+export const WORKSPACE_DOMAIN_SEP = {
+  member: 'starhive.ws.v1.ns1.member\n',
+  delegation: 'starhive.ws.v1.ns1.delegation\n',
+  revoke: 'starhive.ws.v1.ns1.revoke\n',
+  webAuth: 'starhive.ws.v1.ns1.webAuth\n',
+  checkpoint: 'starhive.ws.v1.ns1.checkpoint\n',
+  gcFloor: 'starhive.ws.v1.ns1.gcFloor\n',
+  ns2Entry: 'starhive.ws.v1.ns2.entry\n',
+  joinRequest: 'starhive.ws.v1.ns3.joinRequest\n',
+  joinReject: 'starhive.ws.v1.ns3.joinReject\n',
+  presence: 'starhive.ws.v1.ns4.presence\n',
+} as const
+
+export const hlcSchema = z
+  .object({
+    pt: z.number().int().nonnegative(),
+    lc: z.number().int().min(0).max(65_535),
+    nodeId: z.string().max(128),
+  })
+  .strict()
+
+export type Hlc = z.infer<typeof hlcSchema>
+
+export const ZERO_HLC: Hlc = { pt: 0, lc: 0, nodeId: '' }
+
+/** 严格确定性全序比较：依次比较 pt、lc、nodeId（UTF-8 码点序）。 */
+export function compareHlc(a: Hlc, b: Hlc): number {
+  if (a.pt !== b.pt) return a.pt < b.pt ? -1 : 1
+  if (a.lc !== b.lc) return a.lc < b.lc ? -1 : 1
+  if (a.nodeId === b.nodeId) return 0
+  return a.nodeId < b.nodeId ? -1 : 1
+}
+
+export function isZeroHlc(hlc: Hlc): boolean {
+  return hlc.pt === 0 && hlc.lc === 0 && hlc.nodeId === ''
+}
+
+export function formatHlc(hlc: Hlc): string {
+  return `${hlc.pt}:${hlc.lc}:${hlc.nodeId}`
+}
+
+export const workspaceRoleSchema = z.enum(['root', 'trusted', 'untrusted'])
+export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>
+
+export const workspaceIdSchema = z.string().regex(/^ws_[a-z2-7]{26}$/)
+
+const brokerFeatureEnumSchema = z.enum(BROKER_FEATURES)
+
+/** 通用签名信封工厂。 */
+export function signedRecordSchema<T extends z.ZodTypeAny>(dataSchema: T) {
+  return z
+    .object({
+      data: dataSchema,
+      signerDeviceId: nonEmptyStringSchema,
+      signature: nonEmptyStringSchema,
+    })
+    .strict()
+}
+
+export interface SignedRecord<T> {
+  data: T
+  signerDeviceId: string
+  signature: string
+}
+
+// ---------------------------------------------------------------------------
+// NS1: Membership & Trust
+// ---------------------------------------------------------------------------
+
+export const memberRecordSchema = z
+  .object({
+    workspaceId: workspaceIdSchema,
+    deviceId: nonEmptyStringSchema,
+    signPubKey: nonEmptyStringSchema,
+    boxPubKey: nonEmptyStringSchema,
+    role: workspaceRoleSchema,
+    label: nonEmptyStringSchema,
+    approvedAt: timestampSchema,
+    approvedBy: nonEmptyStringSchema,
+    hlc: hlcSchema,
+  })
+  .strict()
+
+export type MemberRecord = z.infer<typeof memberRecordSchema>
+export const signedMemberRecordSchema = signedRecordSchema(memberRecordSchema)
+export type SignedMemberRecord = z.infer<typeof signedMemberRecordSchema>
+
+export const trustedDelegationCertSchema = z
+  .object({
+    workspaceId: workspaceIdSchema,
+    deviceId: nonEmptyStringSchema,
+    signPubKey: nonEmptyStringSchema,
+    certEpoch: z.number().int().positive(),
+    issuedAt: timestampSchema,
+    hlc: hlcSchema,
+  })
+  .strict()
+
+export type TrustedDelegationCert = z.infer<typeof trustedDelegationCertSchema>
+export const signedTrustedDelegationCertSchema = signedRecordSchema(trustedDelegationCertSchema)
+export type SignedTrustedDelegationCert = z.infer<typeof signedTrustedDelegationCertSchema>
+
+export const revokeRecordSchema = z
+  .object({
+    workspaceId: workspaceIdSchema,
+    deviceId: nonEmptyStringSchema,
+    revokedAt: timestampSchema,
+    revokedBy: nonEmptyStringSchema,
+    reason: z.string().max(256).optional(),
+    hlc: hlcSchema,
+  })
+  .strict()
+
+export type RevokeRecord = z.infer<typeof revokeRecordSchema>
+export const signedRevokeRecordSchema = signedRecordSchema(revokeRecordSchema)
+export type SignedRevokeRecord = z.infer<typeof signedRevokeRecordSchema>
+
+export const workspaceWebAuthRecordSchema = z
+  .object({
+    workspaceId: workspaceIdSchema,
+    verifier: adminAuthVerifierSchema,
+    epoch: z.number().int().positive(),
+    hlc: hlcSchema,
+  })
+  .strict()
+
+export type WorkspaceWebAuthRecord = z.infer<typeof workspaceWebAuthRecordSchema>
+export const signedWorkspaceWebAuthRecordSchema = signedRecordSchema(workspaceWebAuthRecordSchema)
+export type SignedWorkspaceWebAuthRecord = z.infer<typeof signedWorkspaceWebAuthRecordSchema>
+
+export const configCheckpointRecordSchema = z
+  .object({
+    workspaceId: workspaceIdSchema,
+    epoch: z.number().int().positive(),
+    issuedAt: timestampSchema,
+    reason: z.string().max(256).optional(),
+    hlc: hlcSchema,
+  })
+  .strict()
+
+export type ConfigCheckpointRecord = z.infer<typeof configCheckpointRecordSchema>
+export const signedConfigCheckpointRecordSchema = signedRecordSchema(configCheckpointRecordSchema)
+export type SignedConfigCheckpointRecord = z.infer<typeof signedConfigCheckpointRecordSchema>
+
+export const gcFloorRecordSchema = z
+  .object({
+    workspaceId: workspaceIdSchema,
+    floorHlc: hlcSchema,
+    hlc: hlcSchema,
+  })
+  .strict()
+
+export type GcFloorRecord = z.infer<typeof gcFloorRecordSchema>
+export const signedGcFloorRecordSchema = signedRecordSchema(gcFloorRecordSchema)
+export type SignedGcFloorRecord = z.infer<typeof signedGcFloorRecordSchema>
+
+export const ns1StateSchema = z
+  .object({
+    workspaceId: workspaceIdSchema,
+    rootDeviceId: nonEmptyStringSchema,
+    rootPubKey: nonEmptyStringSchema,
+    checkpoint: signedConfigCheckpointRecordSchema,
+    gcFloor: signedGcFloorRecordSchema,
+    webAuth: signedWorkspaceWebAuthRecordSchema,
+    members: z.record(nonEmptyStringSchema, signedMemberRecordSchema),
+    delegations: z.record(nonEmptyStringSchema, signedTrustedDelegationCertSchema),
+    revoked: z.record(nonEmptyStringSchema, signedRevokeRecordSchema),
+  })
+  .strict()
+
+export type Ns1State = z.infer<typeof ns1StateSchema>
+
+export const ns1DeltaSchema = z
+  .object({
+    checkpoint: signedConfigCheckpointRecordSchema.optional(),
+    gcFloor: signedGcFloorRecordSchema.optional(),
+    webAuth: signedWorkspaceWebAuthRecordSchema.optional(),
+    members: z.array(signedMemberRecordSchema).optional(),
+    delegations: z.array(signedTrustedDelegationCertSchema).optional(),
+    revoked: z.array(signedRevokeRecordSchema).optional(),
+  })
+  .strict()
+
+export type Ns1Delta = z.infer<typeof ns1DeltaSchema>
+
+// ---------------------------------------------------------------------------
+// NS2: Authoritative Config & Secrets (Delta-State CRDT)
+// ---------------------------------------------------------------------------
+
+export const NS2_BUCKETS = [
+  'model',
+  'instructions',
+  'engines',
+  'skill',
+  'mcp',
+  'agent',
+  'secret',
+  'release',
+  'other',
+] as const
+
+export const ns2BucketNameSchema = z.enum(NS2_BUCKETS)
+export type Ns2BucketName = z.infer<typeof ns2BucketNameSchema>
+
+/** 将 NS2 原子 key 映射到 9 个固定一级分桶，用于分桶 Anti-Entropy 对账。 */
+export function ns2BucketOfKey(key: string): Ns2BucketName {
+  if (key === 'model' || key.startsWith('model.')) return 'model'
+  if (key === 'instructions' || key.startsWith('instructions.')) return 'instructions'
+  if (key === 'engines' || key.startsWith('engines.')) return 'engines'
+  if (key.startsWith('skill:')) return 'skill'
+  if (key.startsWith('mcp:')) return 'mcp'
+  if (key.startsWith('agent:')) return 'agent'
+  if (key.startsWith('secret:')) return 'secret'
+  if (key === 'release' || key.startsWith('release.')) return 'release'
+  return 'other'
+}
+
+export const sealedKeyEnvelopeSchema = z
+  .object({
+    ephPub: nonEmptyStringSchema,
+    nonce: nonEmptyStringSchema,
+    ct: nonEmptyStringSchema,
+  })
+  .strict()
+
+export type SealedKeyEnvelope = z.infer<typeof sealedKeyEnvelopeSchema>
+
+export const sealedPayloadSchema = z
+  .object({
+    nonce: nonEmptyStringSchema,
+    ciphertext: nonEmptyStringSchema,
+    sealedKeys: z.record(nonEmptyStringSchema, sealedKeyEnvelopeSchema),
+  })
+  .strict()
+
+export type SealedPayload = z.infer<typeof sealedPayloadSchema>
+
+export const blobRefSchema = z
+  .object({
+    sha256: sha256HexSchema,
+    size: z.number().int().nonnegative(),
+  })
+  .strict()
+
+export type BlobRef = z.infer<typeof blobRefSchema>
+
+export const ns2EntryDataSchema = z
+  .object({
+    workspaceId: workspaceIdSchema,
+    key: nonEmptyStringSchema,
+    epoch: z.number().int().positive(),
+    hlc: hlcSchema,
+    deleted: z.boolean(),
+    mode: z.enum(['plain', 'sealed']),
+    plainValue: z.unknown().optional(),
+    sealed: sealedPayloadSchema.optional(),
+    blobRefs: z.array(blobRefSchema).optional(),
+  })
+  .strict()
+
+export type Ns2EntryData = z.infer<typeof ns2EntryDataSchema>
+export const ns2EntrySchema = signedRecordSchema(ns2EntryDataSchema)
+export type Ns2Entry = z.infer<typeof ns2EntrySchema>
+
+// ---------------------------------------------------------------------------
+// NS3: Pending Join Queue
+// ---------------------------------------------------------------------------
+
+export const joinRequestDataSchema = z
+  .object({
+    requestId: nonEmptyStringSchema,
+    workspaceId: workspaceIdSchema,
+    deviceId: nonEmptyStringSchema,
+    signPubKey: nonEmptyStringSchema,
+    boxPubKey: nonEmptyStringSchema,
+    hostname: nonEmptyStringSchema,
+    os: nonEmptyStringSchema,
+    arch: nonEmptyStringSchema,
+    sasCode: z.string().regex(/^\d{6}$/),
+    inviteHash: sha256HexSchema,
+    createdAt: timestampSchema,
+    expiresAt: timestampSchema,
+  })
+  .strict()
+
+export type JoinRequestData = z.infer<typeof joinRequestDataSchema>
+export const signedJoinRequestSchema = signedRecordSchema(joinRequestDataSchema)
+export type SignedJoinRequest = z.infer<typeof signedJoinRequestSchema>
+
+export const joinRejectDataSchema = z
+  .object({
+    requestId: nonEmptyStringSchema,
+    workspaceId: workspaceIdSchema,
+    deviceId: nonEmptyStringSchema,
+    rejectedAt: timestampSchema,
+    reason: z.string().max(256).optional(),
+    hlc: hlcSchema,
+  })
+  .strict()
+
+export type JoinRejectData = z.infer<typeof joinRejectDataSchema>
+export const signedJoinRejectSchema = signedRecordSchema(joinRejectDataSchema)
+export type SignedJoinReject = z.infer<typeof signedJoinRejectSchema>
+
+export const ns3StateSchema = z
+  .object({
+    requests: z.record(nonEmptyStringSchema, signedJoinRequestSchema),
+    rejected: z.record(nonEmptyStringSchema, signedJoinRejectSchema),
+  })
+  .strict()
+
+export type Ns3State = z.infer<typeof ns3StateSchema>
+
+export const ns3DeltaSchema = z
+  .object({
+    requests: z.array(signedJoinRequestSchema).optional(),
+    rejected: z.array(signedJoinRejectSchema).optional(),
+  })
+  .strict()
+
+export type Ns3Delta = z.infer<typeof ns3DeltaSchema>
+
+// ---------------------------------------------------------------------------
+// NS4: Peer Presence
+// ---------------------------------------------------------------------------
+
+export const peerPresenceDataSchema = z
+  .object({
+    workspaceId: workspaceIdSchema,
+    deviceId: nonEmptyStringSchema,
+    tailnetIp: nonEmptyStringSchema.optional(),
+    tailnetName: nonEmptyStringSchema.optional(),
+    lanIps: z.array(nonEmptyStringSchema).optional(),
+    peerPort: z.number().int().min(0).max(65535),
+    hostname: nonEmptyStringSchema,
+    os: nonEmptyStringSchema,
+    arch: nonEmptyStringSchema,
+    version: nonEmptyStringSchema,
+    home: nonEmptyStringSchema.optional(),
+    webEnabled: z.boolean(),
+    webBind: webBindModeSchema.optional(),
+    webPort: z.number().int().min(1).max(65535).optional(),
+    features: z.array(brokerFeatureEnumSchema),
+    caps: deviceCapsSchema,
+    hlc: hlcSchema,
+  })
+  .strict()
+
+export type PeerPresenceData = z.infer<typeof peerPresenceDataSchema>
+export const signedPeerPresenceSchema = signedRecordSchema(peerPresenceDataSchema)
+export type SignedPeerPresence = z.infer<typeof signedPeerPresenceSchema>
+
+// ---------------------------------------------------------------------------
+// 完整快照（Snapshot Reset & 磁盘持久化）
+// ---------------------------------------------------------------------------
+
+export const workspaceSnapshotSchema = z
+  .object({
+    version: z.literal(1),
+    ns1: ns1StateSchema,
+    ns2: z.record(nonEmptyStringSchema, ns2EntrySchema),
+    ns3: ns3StateSchema,
+    ns4: z.record(nonEmptyStringSchema, signedPeerPresenceSchema),
+  })
+  .strict()
+
+export type WorkspaceSnapshot = z.infer<typeof workspaceSnapshotSchema>
+
+export const workspaceDeltaSchema = z
+  .object({
+    ns1: ns1DeltaSchema.optional(),
+    ns2: z.array(ns2EntrySchema).optional(),
+    ns3: ns3DeltaSchema.optional(),
+    ns4: z.array(signedPeerPresenceSchema).optional(),
+  })
+  .strict()
+
+export type WorkspaceDelta = z.infer<typeof workspaceDeltaSchema>
