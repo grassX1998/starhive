@@ -46,7 +46,7 @@ export interface UseProjectFilesOptions {
 export interface OpenFileOptions {
   /** 指定跳转行号（例如从 `file://...#L10-L20` 打开）。 */
   line?: number
-  /** 对 Markdown 文件优先以渲染预览方式打开（例如从对话链接点击）。 */
+  /** 对 Markdown / HTML 文件优先以渲染预览方式打开（例如从对话链接点击）。 */
   preview?: boolean
 }
 

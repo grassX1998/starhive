@@ -1,4 +1,4 @@
-import { forwardRef, Suspense, useImperativeHandle, useRef, useState, type ReactNode } from 'react'
+import { forwardRef, Suspense, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react'
 
 import type { ChatAttachment } from '@starhive/protocol'
 
@@ -27,7 +27,8 @@ import {
   type FileDoc,
   type OpenDoc,
 } from './editorTypes'
-import { isMarkdownPath } from './filePreviewUtils'
+import { isHtmlPath, isMarkdownPath } from './filePreviewUtils'
+import { HtmlPreview } from './HtmlPreview'
 import { isUnder } from './projectFilesHelpers'
 import { lazyWithRecovery } from '../../lazy'
 import type { MonacoSelection } from './MonacoPane'
@@ -103,13 +104,22 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
   const [saving, setSaving] = useState(false)
   const [imageActualSize, setImageActualSize] = useState(false)
   const [childRefreshSeq, setChildRefreshSeq] = useState(0)
+  const [htmlRefreshSeq, setHtmlRefreshSeq] = useState(0)
+  const [htmlFullscreen, setHtmlFullscreen] = useState(false)
   const selectionRef = useRef<{ docId: string; selection: MonacoSelection } | null>(null)
   const doc = props.docs.find(item => item.id === props.activeDocId)
   const dirty = props.docs.some(isFileDirty)
   const isChildSessionDoc = doc?.kind === 'child-session'
   const isExternal = doc !== undefined && !isChildSessionDoc && !isUnder(doc.path, props.rootPath)
   const isMarkdownDoc = doc?.kind === 'file' && !doc.readOnly && isMarkdownPath(doc.path)
+  const isHtmlDoc = doc?.kind === 'file' && !doc.readOnly && isHtmlPath(doc.path)
+  const isPreviewableDoc = isMarkdownDoc || isHtmlDoc
+  const isHtmlPreviewActive = isHtmlDoc && doc.viewMode === 'preview'
   const isImageDoc = doc?.kind === 'file' && doc.imageUrl !== undefined
+
+  useEffect(() => {
+    if (!isHtmlPreviewActive) setHtmlFullscreen(false)
+  }, [doc?.id, isHtmlPreviewActive])
   const childRunning =
     isChildSessionDoc &&
     props.agentRuntime?.chatId === doc.chatId &&
@@ -229,22 +239,45 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
               onChange={() => props.onToggleDiffMode(doc.id)}
             />
           </>
-        ) : isMarkdownDoc && props.onToggleViewMode !== undefined ? (
-          <SegmentedControl
-            variant="segmented"
-            size="sm"
-            label={EDITOR_UI.viewMode}
-            value={doc.viewMode === 'preview' ? 'preview' : 'source'}
-            options={[
-              { value: 'preview', label: EDITOR_UI.preview },
-              { value: 'source', label: EDITOR_UI.source },
-            ]}
-            onChange={next => {
-              if ((doc.viewMode === 'preview' ? 'preview' : 'source') !== next) {
-                props.onToggleViewMode?.(doc.id)
-              }
-            }}
-          />
+        ) : isPreviewableDoc && props.onToggleViewMode !== undefined ? (
+          <>
+            <SegmentedControl
+              variant="segmented"
+              size="sm"
+              label={EDITOR_UI.viewMode}
+              value={doc.viewMode === 'preview' ? 'preview' : 'source'}
+              options={[
+                { value: 'preview', label: EDITOR_UI.preview },
+                { value: 'source', label: EDITOR_UI.source },
+              ]}
+              onChange={next => {
+                if ((doc.viewMode === 'preview' ? 'preview' : 'source') !== next) {
+                  props.onToggleViewMode?.(doc.id)
+                }
+              }}
+            />
+            {isHtmlPreviewActive ? (
+              <>
+                <Button
+                  size="sm"
+                  title={EDITOR_UI.htmlRefreshHint}
+                  onClick={() => setHtmlRefreshSeq(seq => seq + 1)}
+                >
+                  <Icon name="refresh" />
+                  {EDITOR_UI.refresh}
+                </Button>
+                <Button
+                  size="sm"
+                  active={htmlFullscreen}
+                  aria-pressed={htmlFullscreen}
+                  onClick={() => setHtmlFullscreen(value => !value)}
+                >
+                  <Icon name="monitor" />
+                  {htmlFullscreen ? EDITOR_UI.htmlExitFullscreen : EDITOR_UI.htmlFullscreen}
+                </Button>
+              </>
+            ) : null}
+          </>
         ) : isImageDoc ? (
           <>
             {doc.imageSize === undefined ? null : (
@@ -434,6 +467,19 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
               {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
             />
           </div>
+        ) : isHtmlPreviewActive ? (
+          <HtmlPreview
+            html={doc.content}
+            path={doc.path}
+            name={doc.name}
+            connection={props.connection ?? null}
+            connectionOpen={props.connectionOpen}
+            {...(props.deviceId === undefined ? {} : { deviceId: props.deviceId })}
+            refreshSeq={htmlRefreshSeq}
+            fullscreen={htmlFullscreen}
+            onRefresh={() => setHtmlRefreshSeq(seq => seq + 1)}
+            onToggleFullscreen={() => setHtmlFullscreen(value => !value)}
+          />
         ) : (
           <Suspense
             fallback={

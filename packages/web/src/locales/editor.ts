@@ -51,6 +51,9 @@ export const EDITOR_UI = {
   childSessionBadge: '只读子会话',
   childSessionRunning: '运行中',
   refresh: '刷新',
+  htmlRefreshHint: '重新加载 HTML 预览',
+  htmlFullscreen: '全屏',
+  htmlExitFullscreen: '退出全屏',
 } as const
 
 export const FILE_TREE_UI = {
