@@ -24,6 +24,7 @@ import {
   buildGitEnv,
   classifyFailure,
   isMissingBase,
+  isMissingRemoteRef,
   isUnbornHead,
   normalizeGitPath,
 } from './env.js'
@@ -608,34 +609,64 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
           }
         }
         const fetchAuth = (await options.resolveGitAuth?.(repoRoot, remoteName)) ?? null
-        await withGitAuth(fetchAuth, env, async gitAuth => {
-          await execGit(
-            repoRoot,
-            [...gitAuth.extraArgs, 'fetch', '--no-tags', remoteName, remoteBranch],
-            {
-              write: true,
-              timeoutMs: fetchTimeoutMs,
-              envOverrides: gitAuth.envOverrides,
-              redactSecretsList: gitAuth.secrets,
-            },
-          )
-        })
-        const fetchHeadCheck = await execGitWithStatus(repoRoot, [
-          'rev-parse',
-          '--verify',
-          '--quiet',
-          'FETCH_HEAD^{commit}',
-        ])
-        if (fetchHeadCheck.exitCode === 0 && fetchHeadCheck.stdout.toString('utf8').trim().length > 0) {
-          startSha = fetchHeadCheck.stdout.toString('utf8').trim()
-        } else {
-          const remoteRef = `refs/remotes/${remoteName}/${remoteBranch}^{commit}`
-          const check = await execGitWithStatus(repoRoot, ['rev-parse', '--verify', '--quiet', remoteRef])
-          if (check.exitCode === 0 && check.stdout.toString('utf8').trim().length > 0) {
-            startSha = check.stdout.toString('utf8').trim()
+        let fellBackToLocal = false
+        try {
+          await withGitAuth(fetchAuth, env, async gitAuth => {
+            await execGit(
+              repoRoot,
+              [...gitAuth.extraArgs, 'fetch', '--no-tags', remoteName, remoteBranch],
+              {
+                write: true,
+                timeoutMs: fetchTimeoutMs,
+                envOverrides: gitAuth.envOverrides,
+                redactSecretsList: gitAuth.secrets,
+              },
+            )
+          })
+        } catch (fetchError) {
+          if (isMissingRemoteRef(fetchError)) {
+            const localCandidate =
+              input.baseRef === 'HEAD'
+                ? 'HEAD^{commit}'
+                : input.baseRef.startsWith('refs/heads/')
+                  ? `${input.baseRef}^{commit}`
+                  : `refs/heads/${input.baseRef}^{commit}`
+            const localCheck = await execGitWithStatus(repoRoot, [
+              'rev-parse',
+              '--verify',
+              '--quiet',
+              localCandidate,
+            ])
+            const localSha = localCheck.stdout.toString('utf8').trim()
+            if (localCheck.exitCode === 0 && localSha.length > 0) {
+              startSha = localSha
+              fellBackToLocal = true
+              hooks?.onStage?.('fetch', 'warning', `远端无 ${remoteName}/${remoteBranch}，已改用本地分支`)
+            } else {
+              throw fetchError
+            }
+          } else {
+            throw fetchError
           }
         }
-        hooks?.onStage?.('fetch', 'done', `${remoteName}/${remoteBranch}`)
+        if (!fellBackToLocal) {
+          const fetchHeadCheck = await execGitWithStatus(repoRoot, [
+            'rev-parse',
+            '--verify',
+            '--quiet',
+            'FETCH_HEAD^{commit}',
+          ])
+          if (fetchHeadCheck.exitCode === 0 && fetchHeadCheck.stdout.toString('utf8').trim().length > 0) {
+            startSha = fetchHeadCheck.stdout.toString('utf8').trim()
+          } else {
+            const remoteRef = `refs/remotes/${remoteName}/${remoteBranch}^{commit}`
+            const check = await execGitWithStatus(repoRoot, ['rev-parse', '--verify', '--quiet', remoteRef])
+            if (check.exitCode === 0 && check.stdout.toString('utf8').trim().length > 0) {
+              startSha = check.stdout.toString('utf8').trim()
+            }
+          }
+          hooks?.onStage?.('fetch', 'done', `${remoteName}/${remoteBranch}`)
+        }
       }
     } else {
       hooks?.onStage?.('fetch', 'skipped')

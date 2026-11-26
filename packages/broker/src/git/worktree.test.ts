@@ -490,6 +490,63 @@ describe('GitManager worktree lifecycle & guards', () => {
     expect((await gitMgr.worktreeList({ root: repo })).worktrees).toHaveLength(1)
   })
 
+  it('falls back to local branch with warning when fetchRemote is true and remote lacks baseRef', async () => {
+    const remoteRepo = await newDir('starhive-remote-local-only-')
+    await git(remoteRepo, ['init', '--bare', '-q', '-b', 'main'])
+    const localRepo = await createRepo()
+    await git(localRepo, ['remote', 'add', 'origin', remoteRepo])
+    await git(localRepo, ['push', '-u', 'origin', 'main'])
+
+    await git(localRepo, ['checkout', '-q', '-b', 'feat/local-wip'])
+    await writeFile(join(localRepo, 'local-wip.txt'), 'unpushed local branch\n')
+    await git(localRepo, ['add', '--', 'local-wip.txt'])
+    await git(localRepo, ['commit', '-q', '-m', 'local wip commit'])
+
+    const stages: Array<{ id: string; status: string; detail?: string }> = []
+    const wtRoot = await newDir('starhive-wt-local-only-')
+    const gitMgr = createGitManager({ home: localRepo, worktreesDir: wtRoot, logger: silentLogger })
+    const created = await gitMgr.worktreeCreate(
+      {
+        root: localRepo,
+        baseRef: 'feat/local-wip',
+        branch: 'task/from-local-wip',
+        fetchRemote: true,
+      },
+      {
+        onStage: (id, status, detail) => {
+          stages.push({ id, status, ...(detail !== undefined ? { detail } : {}) })
+        },
+      },
+    )
+
+    expect(created.baseBranch).toBe('feat/local-wip')
+    expect(await readFile(join(created.path, 'local-wip.txt'), 'utf8')).toBe('unpushed local branch\n')
+    expect(
+      stages.find(s => s.id === 'fetch' && s.status === 'warning')?.detail,
+    ).toContain('origin/feat/local-wip')
+
+    // Missing both remotely and locally still fails
+    await expect(
+      gitMgr.worktreeCreate({
+        root: localRepo,
+        baseRef: 'feat/nowhere',
+        branch: 'task/nowhere',
+        fetchRemote: true,
+      }),
+    ).rejects.toThrow(/couldn't find remote ref|找不到该引用/i)
+
+    // Non-missing-ref fetch failure (e.g. unreachable remote) still fails instead of using stale local main
+    await git(localRepo, ['remote', 'set-url', 'origin', join(wtRoot, 'missing-remote.git')])
+    await expect(
+      gitMgr.worktreeCreate({
+        root: localRepo,
+        baseRef: 'main',
+        branch: 'task/unreachable',
+        fetchRemote: true,
+      }),
+    ).rejects.toThrow()
+  })
+
   it('mergeCheck reports NOT_FOUND instead of missing git binary when worktree directory was removed', async () => {
     const repo = await createRepo()
     const wtRoot = await newDir('starhive-wt-missing-')

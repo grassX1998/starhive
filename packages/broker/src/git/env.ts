@@ -109,3 +109,11 @@ export function isUnbornHead(error: unknown): boolean {
     raw,
   )
 }
+
+export function isMissingRemoteRef(error: unknown): boolean {
+  if (!(error instanceof GitError)) return false
+  const raw = error.rawStderr ?? error.message
+  return /couldn't find remote ref|remote ref does not exist|no such ref was fetched|remote branch .* not found/i.test(
+    raw,
+  )
+}
