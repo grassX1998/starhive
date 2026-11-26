@@ -35,6 +35,7 @@ import {
   nodeWebConfigResponseSchema,
   nodeWebConfigSetBodySchema,
   parseFeatureHeader,
+  parseUsageQueryParams,
   projectDeviceSummaryWithoutEngineAuth,
   projectDeviceSummaryWithoutMesh,
   projectDeviceSummaryWithoutSystemEngines,
@@ -42,6 +43,7 @@ import {
   projectListResponseSchema,
   projectRequestSchema,
   projectSessionsWithoutSystemEngines,
+  usageQueryResponseSchema,
   type DeviceSummary,
   type ErrorCode,
 } from '@starhive/protocol'
@@ -498,10 +500,22 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
       throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
     }
 
-    if (pathname === '/api/usage' && method === 'GET' && deps.router.queryUsage !== undefined) {
-      const usage = await deps.router.queryUsage(url.searchParams)
-      sendJson(req, res, 200, usage)
-      return
+    if (pathname === '/api/usage') {
+      if (method !== 'GET') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      const parsed = parseUsageQueryParams(url.searchParams)
+      if (!parsed.ok) throw new WebHttpError(400, 'BAD_REQUEST', parsed.message)
+      // 控制面在线且持有管理会话时优先查 Authority（含离线设备与完整历史账本）；
+      // 控制面离线或经本机一次性票据登录时，优雅降级走本地 + mTLS 联邦聚合。
+      const fromAuthority = await deps.authorityBridge?.getUsage?.(url.search, sessionCookie)
+      if (fromAuthority !== undefined) {
+        sendJson(req, res, 200, usageQueryResponseSchema.parse(fromAuthority))
+        return
+      }
+      if (deps.router.queryUsage !== undefined) {
+        const usage = await deps.router.queryUsage(url.searchParams)
+        sendJson(req, res, 200, usageQueryResponseSchema.parse(usage))
+        return
+      }
     }
 
     // 全局控制面管理路由：经 AuthorityBridge 转发给 Authority（控制面离线时返回 503 优雅降级）。

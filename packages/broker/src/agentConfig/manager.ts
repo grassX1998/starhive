@@ -97,6 +97,7 @@ export interface AgentConfigManager extends AgentRuntimeProvider {
   scanBlobGet(body: AgentConfigScanBlobGetBody): Promise<BlobChunk>
   modelTest(providerId?: string): Promise<AgentConfigModelTestResponse>
   currentRev(): number | null
+  currentConfig(): EffectiveAgentConfig | null
   /** 当前 rev 下某引擎的隔离配置目录（尚未下发配置时按 rev 构造）。 */
   configDirFor(rev: number, engine: ManagedEngine): string
   /** 运行中对话引用某配置 rev；GC 不会删除被引用的 rev。 */
@@ -749,6 +750,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     scanBlobGet,
     modelTest,
     currentRev: () => currentRev,
+    currentConfig: () => currentConfig,
     configDirFor: engineDir,
     retainRev,
     releaseRev,

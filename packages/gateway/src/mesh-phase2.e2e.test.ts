@@ -14,6 +14,7 @@ import { WebSocket } from 'ws'
 
 import { createGateway, type GatewayInstance } from './index.js'
 import { makeArtifact, makeSigningKey, writeTrust } from './release-test-utils.js'
+import { Store } from './store.js'
 
 const silentLogger = { info() {}, warn() {}, error() {}, debug() {} }
 
@@ -675,5 +676,261 @@ describe('Phase 2 e2e: Local Web BFF, 0-hop local + mTLS P2P direct, offline res
     })
     expect(offlineGw.status).toBe(200)
     expect(JSON.parse(offlineGw.body)).toMatchObject({ version: '0.1.0-f0aeadb0' })
+  }, 60_000)
+
+  it('serves /api/usage via Authority when online and falls back to federated P2P usage.query for ticket sessions or when Authority is offline', async () => {
+    const gwRoot = makeDir('sh-p2-usage-gw-')
+    const rootA = makeDir('sh-p2-usage-a-')
+    const rootB = makeDir('sh-p2-usage-b-')
+    const adminToken = 'phase2-usage-admin-password-0001'
+    const nowIso = new Date().toISOString()
+
+    // 预置 Node A 与 Node B 的本地用量账本（模拟已累计的本机与远端节点记录）
+    mkdirSync(join(rootA, 'state'), { recursive: true })
+    writeFileSync(
+      join(rootA, 'state', 'usage-ledger.jsonl'),
+      `${JSON.stringify({
+        chatId: 'chat0000000a',
+        seq: 1,
+        ts: nowIso,
+        cwd: rootA,
+        engine: 'claude',
+        authMode: 'subscription',
+        model: 'claude-sonnet-4-6',
+        inputTokens: 1_000_000,
+        outputTokens: 100_000,
+        reasoningTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        totalTokens: 1_100_000,
+      })}\n`,
+    )
+    mkdirSync(join(rootB, 'state'), { recursive: true })
+    writeFileSync(
+      join(rootB, 'state', 'usage-ledger.jsonl'),
+      `${JSON.stringify({
+        chatId: 'chat0000000b',
+        seq: 1,
+        ts: nowIso,
+        cwd: rootB,
+        engine: 'agy',
+        authMode: 'subscription',
+        model: 'gemini-2.5-pro',
+        inputTokens: 500_000,
+        outputTokens: 50_000,
+        reasoningTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        totalTokens: 550_000,
+      })}\n`,
+    )
+
+    const gw = await createGateway({
+      root: gwRoot,
+      port: 0,
+      adminToken,
+      logger: silentLogger,
+    })
+    gateways.push(gw)
+
+    const gwLogin = await fetch(`${gw.url}/api/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: new URL(gw.url).origin },
+      body: JSON.stringify({ token: adminToken }),
+    })
+    const gwCookie = gwLogin.headers.get('set-cookie')?.split(';')[0] ?? ''
+
+    const credA = await enrollDevice({
+      gatewayUrl: gw.url,
+      token: await issueJoinToken(gw.url, gwCookie),
+      root: rootA,
+      hostname: 'mac-usage',
+    })
+    const credB = await enrollDevice({
+      gatewayUrl: gw.url,
+      token: await issueJoinToken(gw.url, gwCookie),
+      root: rootB,
+      hostname: 'linux-usage',
+    })
+
+    // 向 Authority SQLite 写入一条仅存在控制面历史账本中的记录，验证在线走 Authority 返回全量历史
+    const seedStore = new Store(join(gwRoot, 'state', 'gateway.db'))
+    try {
+      seedStore.insertUsageBatch(credA.deviceId, [
+        {
+          chatId: 'chathistory1',
+          seq: 9,
+          ts: nowIso,
+          cwd: rootA,
+          engine: 'claude',
+          authMode: 'provider',
+          model: 'claude-sonnet-4-6',
+          inputTokens: 2_000_000,
+          outputTokens: 0,
+          reasoningTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 2_000_000,
+        },
+      ])
+    } finally {
+      seedStore.close()
+    }
+
+    const nodeB = new BrokerClient({
+      credentials: credB,
+      gatewayUrl: gw.url,
+      root: rootB,
+      home: rootB,
+      tmuxSocket: `sh-p2-usageb-${process.pid}`,
+      version: '0.3.1',
+      hostname: 'linux-usage',
+      toolsDetector: async () => ({ codex: false, claude: false, opencode: false, agy: false }),
+      tailnetDetector: async () => ({ ip: '127.0.0.1', name: 'linux-usage' }),
+      logger: silentLogger,
+      mesh: {
+        peerEnabled: true,
+        peerPort: 0,
+        peerHosts: ['127.0.0.1'],
+        webSupported: true,
+        webEnabled: false,
+        webPort: 0,
+        controlSocket: false,
+        directoryPollMs: 0,
+        certCheckMs: 0,
+      },
+    })
+    brokers.push(nodeB)
+    nodeB.start()
+    const peerPortB = await nodeB.startPeerServer()
+    await nodeB.meshCertManager!.ensureCert({
+      tailnetIp: '127.0.0.1',
+      tailnetName: 'linux-usage',
+      peerPort: peerPortB,
+      webEnabled: false,
+    })
+
+    const nodeA = new BrokerClient({
+      credentials: credA,
+      gatewayUrl: gw.url,
+      root: rootA,
+      home: rootA,
+      tmuxSocket: `sh-p2-usagea-${process.pid}`,
+      version: '0.3.1',
+      hostname: 'mac-usage',
+      toolsDetector: async () => ({ codex: false, claude: false, opencode: false, agy: false }),
+      tailnetDetector: async () => ({ ip: '127.0.0.1', name: 'mac-usage' }),
+      logger: silentLogger,
+      mesh: {
+        peerEnabled: true,
+        peerPort: 0,
+        peerHosts: ['127.0.0.1'],
+        webSupported: true,
+        webEnabled: true,
+        webBind: 'loopback',
+        webPort: 0,
+        resolvePeerEndpoint: entry =>
+          entry.deviceId === credB.deviceId ? { host: '127.0.0.1', port: peerPortB } : null,
+        controlSocket: true,
+        directoryPollMs: 0,
+        certCheckMs: 0,
+      },
+    })
+    brokers.push(nodeA)
+    nodeA.start()
+    await nodeA.startPeerServer()
+    await nodeA.meshCertManager!.syncDirectory()
+
+    const webPortA = nodeA.localWeb!.activePort
+    const caPem = nodeA.meshCertManager!.tlsMaterial!.caPem
+    expect(await nodeA.localWeb!.peerPool.ensureConnected(credB.deviceId, 15_000)).toBe(true)
+
+    // 1. 管理员口令登录本地 Web → 命中 Authority，拿到控制面历史账本（2,000,000 tokens）
+    const passLogin = await localHttpsRequest({
+      port: webPortA,
+      caPem,
+      method: 'POST',
+      path: '/api/login',
+      body: { token: adminToken },
+    })
+    expect(passLogin.status).toBe(200)
+    const rawPassCookie = passLogin.headers['set-cookie']
+    const passCookie = (Array.isArray(rawPassCookie) ? rawPassCookie[0] : rawPassCookie)?.split(';')[0] ?? ''
+
+    const onlineUsage = await localHttpsRequest({
+      port: webPortA,
+      caPem,
+      method: 'GET',
+      path: '/api/usage?range=7d',
+      cookie: passCookie,
+    })
+    expect(onlineUsage.status).toBe(200)
+    expect(JSON.parse(onlineUsage.body)).toMatchObject({
+      range: '7d',
+      totals: { totalTokens: 2_000_000, turns: 1, chats: 1 },
+    })
+
+    // 非法查询参数稳定返回 400
+    const badParam = await localHttpsRequest({
+      port: webPortA,
+      caPem,
+      method: 'GET',
+      path: '/api/usage?range=invalid',
+      cookie: passCookie,
+    })
+    expect(badParam.status).toBe(400)
+
+    // 2. 一次性票据登录（无 Authority Cookie）→ 自动降级走 0 跳本机 + 1 跳 mTLS 联邦聚合
+    const openInfo = await sendControlCommand<{ url: string; expiresAt: string }>(rootA, 'web.open')
+    const ticket = new URL(openInfo.url).hash.replace('#login_ticket=', '')
+    const ticketLogin = await localHttpsRequest({
+      port: webPortA,
+      caPem,
+      method: 'POST',
+      path: '/api/login/ticket',
+      body: { ticket },
+    })
+    expect(ticketLogin.status).toBe(200)
+    const rawTicketCookie = ticketLogin.headers['set-cookie']
+    const ticketCookie =
+      (Array.isArray(rawTicketCookie) ? rawTicketCookie[0] : rawTicketCookie)?.split(';')[0] ?? ''
+
+    const federatedUsage = await localHttpsRequest({
+      port: webPortA,
+      caPem,
+      method: 'GET',
+      path: '/api/usage?range=7d',
+      cookie: ticketCookie,
+    })
+    expect(federatedUsage.status).toBe(200)
+    const fedBody = JSON.parse(federatedUsage.body) as {
+      totals: { totalTokens: number; turns: number; chats: number; subscriptionValueUsd: number }
+      devices: Array<{ deviceId: string; totalTokens: number }>
+    }
+    expect(fedBody.totals.totalTokens).toBe(1_650_000)
+    expect(fedBody.totals.turns).toBe(2)
+    expect(fedBody.totals.chats).toBe(2)
+    expect(fedBody.totals.subscriptionValueUsd).toBeGreaterThan(0)
+    expect(fedBody.devices.map(d => d.deviceId).sort()).toEqual(
+      [credA.deviceId, credB.deviceId].sort(),
+    )
+
+    // 3. 关闭 Authority 后，即使持有原口令会话，仍无缝降级走联邦聚合不报 404/503
+    await gw.close()
+    gateways.pop()
+
+    const offlineUsage = await localHttpsRequest({
+      port: webPortA,
+      caPem,
+      method: 'GET',
+      path: `/api/usage?range=7d&deviceId=${encodeURIComponent(credB.deviceId)}`,
+      cookie: passCookie,
+    })
+    expect(offlineUsage.status).toBe(200)
+    expect(JSON.parse(offlineUsage.body)).toMatchObject({
+      range: '7d',
+      totals: { totalTokens: 550_000, turns: 1, chats: 1 },
+      devices: [{ deviceId: credB.deviceId, hostname: 'linux-usage', totalTokens: 550_000 }],
+    })
   }, 60_000)
 })

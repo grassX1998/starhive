@@ -8,9 +8,11 @@ import {
   gatewayInfoResponseSchema,
   updateListResponseSchema,
   updateResponseSchema,
+  usageQueryResponseSchema,
   type GatewayInfoResponse,
   type UpdateAvailable,
   type UpdateRecord,
+  type UsageQueryResponse,
 } from '@starhive/protocol'
 import type { AuthorityBridge } from '@starhive/web-server'
 
@@ -137,6 +139,31 @@ export class MtlsAuthorityBridge implements AuthorityBridge {
       })
       if (res.status !== 200) return undefined
       const parsed = gatewayInfoResponseSchema.safeParse(JSON.parse(res.body.toString('utf8')))
+      return parsed.success ? parsed.data : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** 查询 Authority 全量用量统计（含离线设备与历史账本）；Authority 离线或无管理会话时返回 undefined。 */
+  async getUsage(search: string, sessionCookie: string): Promise<UsageQueryResponse | undefined> {
+    if (!this.available || this.closed) return undefined
+    const authCookie = this.getAuthorityCookie(sessionCookie)
+    if (authCookie === undefined) return undefined
+    const origin = new URL(this.authorityUrl).origin
+    const ca = this.getCaPem()
+    try {
+      const res = await gatewayRequest(`${this.authorityUrl}/api/usage${search}`, {
+        method: 'GET',
+        headers: {
+          cookie: authCookie,
+          origin,
+        },
+        ...(ca !== null ? { ca } : {}),
+        timeoutMs: 10_000,
+      })
+      if (res.status !== 200) return undefined
+      const parsed = usageQueryResponseSchema.safeParse(JSON.parse(res.body.toString('utf8')))
       return parsed.success ? parsed.data : undefined
     } catch {
       return undefined
