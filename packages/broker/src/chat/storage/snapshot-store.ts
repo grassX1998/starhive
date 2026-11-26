@@ -14,11 +14,13 @@ import {
   chatRevertSnapshotSchema,
   chatStreamEventSchema,
   chatTodoSnapshotSchema,
+  chatToolCallEventSchema,
   chatTurnStateSchema,
   chatUsageSnapshotSchema,
   defaultChatModeFor,
   isChatModeFor,
   type ChatMessage,
+  type ChatStreamEvent,
   type ChatSummary,
 } from '@starhive/protocol'
 
@@ -138,6 +140,20 @@ function parseSnapshotLoose(value: unknown): ChatSnapshotEvent | null {
   if (revert.success) snapshot.revert = revert.data
   const plan = chatPlanSnapshotSchema.safeParse(record.plan)
   if (plan.success) snapshot.plan = plan.data
+  if (Array.isArray(record.runningTools)) {
+    const runningTools: Extract<ChatStreamEvent, { type: 'tool_call' }>[] = []
+    for (const item of record.runningTools) {
+      const parsed = chatToolCallEventSchema.safeParse(item)
+      if (
+        parsed.success &&
+        (parsed.data.status === 'started' || parsed.data.status === 'running') &&
+        runningTools.length < 64
+      ) {
+        runningTools.push(parsed.data)
+      }
+    }
+    if (runningTools.length > 0) snapshot.runningTools = runningTools
+  }
   return snapshot
 }
 
@@ -213,7 +229,12 @@ export async function loadChatState(
 export function buildChatSnapshot(
   meta: ChatMeta,
   state: ReconstructedChat,
-  options: { budgetBytes?: number; baseSeq?: number; omitMessages?: boolean } = {},
+  options: {
+    budgetBytes?: number
+    baseSeq?: number
+    omitMessages?: boolean
+    excludeToolIds?: ReadonlySet<string>
+  } = {},
 ): ChatSnapshotEvent {
   let messages = options.omitMessages === true ? [] : state.messages.slice(-CHAT_SNAPSHOT_MAX_MESSAGES)
   let preTrimmed = options.omitMessages === true ? false : messages.length < state.messages.length
@@ -232,6 +253,17 @@ export function buildChatSnapshot(
     messages = kept
   }
 
+  const excludeToolIds = options.excludeToolIds
+  const runningTools = [...state.runningTools.values()]
+    .filter(tool => excludeToolIds === undefined || !excludeToolIds.has(tool.id))
+    .sort((left, right) => {
+    const leftTop = left.parentId === undefined ? 0 : 1
+    const rightTop = right.parentId === undefined ? 0 : 1
+    if (leftTop !== rightTop) return leftTop - rightTop
+    const leftSub = left.childRef !== undefined ? 0 : 1
+    const rightSub = right.childRef !== undefined ? 0 : 1
+    return leftSub - rightSub
+  })
   const baseSeq = options.baseSeq ?? meta.baseSeq
   const result = buildChatSnapshotEvent({
     chatId: meta.chatId,
@@ -256,6 +288,7 @@ export function buildChatSnapshot(
     ...(state.revert !== undefined ? { revert: state.revert } : {}),
     ...(state.plan !== undefined ? { plan: state.plan } : {}),
     ...(state.questions.size > 0 ? { questions: [...state.questions.values()] } : {}),
+    ...(runningTools.length > 0 ? { runningTools } : {}),
   })
   if (!result.ok) throw new Error(`build chat snapshot failed: ${result.error.message}`)
   const event = result.frame.event as ChatSnapshotEvent

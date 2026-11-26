@@ -133,7 +133,7 @@ describe('BackgroundTasksBar 与运行中后台任务提取', () => {
       />,
     )
 
-    expect(screen.getByText(CHAT_UI.bgTasksTitle(2))).toBeInTheDocument()
+    expect(screen.getByText(CHAT_UI.bgTasksHeader(1, 1))).toBeInTheDocument()
     expect(screen.getByText(CHAT_UI.bgTaskAgent)).toBeInTheDocument()
     expect(screen.getByText(CHAT_UI.bgTaskShell)).toBeInTheDocument()
 
@@ -144,7 +144,7 @@ describe('BackgroundTasksBar 与运行中后台任务提取', () => {
     expect(onFocus).toHaveBeenCalledWith('toolu_bash')
 
     // 点击标题栏可折叠列表。
-    fireEvent.click(screen.getByRole('button', { name: new RegExp(CHAT_UI.bgTasksTitle(2)) }))
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(CHAT_UI.bgTasksHeader(1, 1)) }))
     expect(screen.queryByRole('button', { name: CHAT_UI.bgTaskLocate })).toBeNull()
   })
 
@@ -169,29 +169,81 @@ describe('BackgroundTasksBar 与运行中后台任务提取', () => {
     expect(container.querySelector('[data-tool-id="c1"]')).not.toBeNull()
   })
 
-  it('子代理带有 subagentType 时在后台任务条直接显示类型名而非通用「子代理」', () => {
+  it('子代理带有 subagentType 时在后台任务条直接显示类型名、步骤进度与实时动作，并支持同步兜底提示', () => {
     const onOpenChild = vi.fn()
+    const fixer = tool({
+      id: 't-fixer',
+      toolId: 'toolu_fixer',
+      name: 'subagent',
+      toolKind: 'task',
+      childRef: 'ses_fixer',
+      summary: '子代理：修复构建脚本',
+      detail: { description: '修复构建脚本', subagentType: 'fixer' },
+      durationMs: 75_000,
+    })
+    const nestedStep1 = tool({
+      id: 'c-1',
+      toolId: 'child_1',
+      parentId: 'toolu_fixer',
+      name: 'read',
+      toolKind: 'read',
+      status: 'succeeded',
+      summary: '读取文件 build.ts',
+    })
+    const nestedStep2 = tool({
+      id: 'c-2',
+      toolId: 'child_2',
+      parentId: 'toolu_fixer',
+      name: 'edit',
+      toolKind: 'edit',
+      status: 'running',
+      summary: '修改文件 auth.test.ts',
+    })
     render(
       <BackgroundTasksBar
-        tasks={[
-          tool({
-            id: 't-fixer',
-            toolId: 'toolu_fixer',
-            name: 'subagent',
-            toolKind: 'task',
-            childRef: 'ses_fixer',
-            summary: '子代理：修复构建脚本',
-            detail: { description: '修复构建脚本', subagentType: 'fixer' },
-          }),
-        ]}
+        tasks={[fixer]}
+        allItems={[fixer, nestedStep1, nestedStep2]}
+        expectedRunningSubagents={2}
         v3
         onOpenChildSession={onOpenChild}
       />,
     )
 
+    expect(screen.getByText(CHAT_UI.bgTasksHeader(2, 0))).toBeInTheDocument()
     expect(screen.getByText('fixer')).toBeInTheDocument()
     expect(screen.getByText('修复构建脚本')).toBeInTheDocument()
+    expect(screen.getByText(/1m15s · 2 步 · 修改文件 auth\.test\.ts/)).toBeInTheDocument()
+    expect(screen.getByText(CHAT_UI.bgTaskSyncingSubagents(1))).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.bgTaskView }))
     expect(onOpenChild).toHaveBeenCalledWith('ses_fixer', 'fixer：修复构建脚本')
+  })
+
+  it('task_status / task_cancel 控制工具不误判为子 Agent，且同一 childRef 在任务条中去重', () => {
+    const statusCheck = tool({
+      id: 'ts1',
+      toolId: 'ts1',
+      name: 'task_status',
+      toolKind: undefined,
+      summary: '查询子代理状态',
+    })
+    expect(isSubagentTool(statusCheck, true)).toBe(false)
+
+    const run1 = tool({
+      id: 's-1',
+      toolId: 'sub-1',
+      name: 'subagent',
+      toolKind: 'task',
+      childRef: 'ses_same',
+      summary: 'fixer：第一轮',
+    })
+    const run2 = tool({
+      id: 's-2',
+      toolId: 'sub-2',
+      name: 'subagent',
+      toolKind: 'task',
+      childRef: 'ses_same',
+      summary: 'fixer：第二轮',
+    })
+    expect(activeBackgroundTasks([run1, run2], 'idle', true).map(t => t.toolId)).toEqual(['sub-2'])
   })
 })

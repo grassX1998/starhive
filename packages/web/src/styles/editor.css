@@ -1086,6 +1086,10 @@ svg.i.ft-icon {
   border: 1px solid var(--line);
   min-width: 0;
 }
+.ai-item.active {
+  border-color: color-mix(in srgb, var(--subrun) 35%, var(--line));
+  background: color-mix(in srgb, var(--subrun) 6%, var(--sub));
+}
 .ai-item svg.i {
   flex: none;
   color: var(--muted);
@@ -1102,6 +1106,9 @@ svg.i.ft-icon {
   flex: 1;
   min-width: 0;
 }
+.ai-item-body.clickable {
+  cursor: pointer;
+}
 .ai-item-title {
   font-size: 11.5px;
   color: var(--text);
@@ -1115,6 +1122,32 @@ svg.i.ft-icon {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ai-item-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 1px;
+}
+.ai-item-sub.err {
+  color: var(--err);
+}
+.ai-more {
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+  padding: 4px 8px;
+  cursor: pointer;
+  text-align: center;
+}
+.ai-more:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 .ai-plan-box {
   background: var(--sub);

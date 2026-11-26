@@ -6,13 +6,19 @@ import type {
   ChatTurnState,
   ChatUsageState,
 } from '@starhive/protocol'
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import { CHAT_MODE_LABELS, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatApprovalState, ChatToolItem } from '../../state/chatStore'
 import { SessionStatusIcon, sessionStatusDetail, sessionStatusOf } from '../chat/SessionStatusIcon'
-import { subagentDisplayTitle } from '../chat/toolKind'
+import {
+  effectiveToolDurationMs,
+  formatCompactDurationMs,
+  groupSubagentsByChildRef,
+  subagentDisplayTitle,
+  type SubagentActivityStats,
+} from '../chat/toolKind'
 import type { AgentPlanArtifact, AgentPlanSummary } from './agentPlan'
 
 export interface AgentRuntimeSnapshot {
@@ -33,17 +39,11 @@ export interface AgentRuntimeSnapshot {
   latestPlan?: AgentPlanSummary
   planArtifacts?: readonly AgentPlanArtifact[]
   subagents: readonly ChatToolItem[]
+  /** 按父 toolId 汇总的子代理嵌套工具步数与当前动作。 */
+  subagentStats?: Readonly<Record<string, SubagentActivityStats>>
   bgTasks: readonly ChatToolItem[]
   runningSubagents: number
   runningBgTasks: number
-}
-
-function formatDurationMs(durationMs?: number): string {
-  if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return ''
-  const sec = Math.max(0, Math.round(durationMs / 1000))
-  if (sec < 60) return `${sec}s`
-  const min = Math.floor(sec / 60)
-  return `${min}m${sec % 60}s`
 }
 
 function formatTokens(n: number): string {
@@ -85,6 +85,24 @@ export function AgentInspectorPanel({
   onFocusTool,
   onOpenFile,
 }: AgentInspectorPanelProps): ReactNode {
+  const [showAllSubagents, setShowAllSubagents] = useState(false)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  const hasTimedActive =
+    snapshot !== null &&
+    (snapshot.subagents.some(
+      item => (item.status === 'running' || item.status === 'started') && item.startedAt !== undefined,
+    ) ||
+      snapshot.bgTasks.some(
+        item => (item.status === 'running' || item.status === 'started') && item.startedAt !== undefined,
+      ))
+
+  useEffect(() => {
+    if (!hasTimedActive) return
+    const timer = setInterval(() => setNowMs(Date.now()), 1_000)
+    return () => clearInterval(timer)
+  }, [hasTimedActive])
+
   if (snapshot === null) {
     return (
       <div className="agent-insp empty">
@@ -236,13 +254,20 @@ export function AgentInspectorPanel({
     latestPlan !== undefined ||
     mergedDocs.length > 0
 
-  const runningSub = snapshot.subagents.filter(
-    item => item.status === 'running' || item.status === 'started',
+  const groupedSubagents = groupSubagentsByChildRef(snapshot.subagents)
+  const runningSub = groupedSubagents.filter(
+    entry => entry.item.status === 'running' || entry.item.status === 'started',
   )
-  const finishedSub = snapshot.subagents.filter(
-    item => item.status !== 'running' && item.status !== 'started',
+  const finishedSub = groupedSubagents.filter(
+    entry => entry.item.status !== 'running' && entry.item.status !== 'started',
   )
-  const orderedSubagents = [...runningSub, ...finishedSub.slice(-6).reverse()]
+  const visibleFinishedSub = showAllSubagents
+    ? [...finishedSub].reverse()
+    : finishedSub.slice(-6).reverse()
+  const hiddenFinishedSubCount = Math.max(0, finishedSub.length - visibleFinishedSub.length)
+  const orderedSubagents = [...runningSub, ...visibleFinishedSub]
+  const missingRunningSub = Math.max(0, snapshot.runningSubagents - runningSub.length)
+  const totalRunningSub = runningSub.length + missingRunningSub
 
   const runningBg = snapshot.bgTasks.filter(
     item => item.status === 'running' || item.status === 'started',
@@ -451,17 +476,41 @@ export function AgentInspectorPanel({
         <div className="ai-card-h">
           <span>子 AGENT</span>
           <span>
-            {runningSub.length > 0 ? `${runningSub.length} 运行中` : `${snapshot.subagents.length} 条`}
+            {totalRunningSub > 0
+              ? `${totalRunningSub} 运行中`
+              : `${groupedSubagents.length} 条`}
           </span>
         </div>
-        {orderedSubagents.length === 0 ? (
+        {orderedSubagents.length === 0 && missingRunningSub === 0 ? (
           <div className="muted small">暂无子 Agent 记录</div>
         ) : (
           <div className="ai-list">
-            {orderedSubagents.map(sub => {
+            {orderedSubagents.map(entry => {
+              const sub = entry.item
               const active = sub.status === 'running' || sub.status === 'started'
-              const dur = formatDurationMs(sub.durationMs)
+              const dur = formatCompactDurationMs(effectiveToolDurationMs(sub, nowMs))
               const display = subagentDisplayTitle(sub)
+              let stepCount = 0
+              let activeToolSummary: string | undefined
+              let lastToolSummary: string | undefined
+              for (const toolId of entry.toolIds) {
+                const stat = snapshot.subagentStats?.[toolId]
+                if (stat === undefined) continue
+                stepCount += stat.stepCount
+                if (stat.activeToolSummary !== undefined) activeToolSummary = stat.activeToolSummary
+                if (stat.lastToolSummary !== undefined) lastToolSummary = stat.lastToolSummary
+              }
+              const activity = activeToolSummary ?? lastToolSummary
+              const metaParts: string[] = [
+                active ? '运行中' : sub.status === 'failed' ? '失败' : '已完成',
+              ]
+              if (dur !== '') metaParts.push(dur)
+              if (stepCount > 0) metaParts.push(`${stepCount} 步`)
+              if (entry.runs > 1) metaParts.push(`${entry.runs} 轮`)
+              const errorSnippet =
+                sub.status === 'failed' && sub.output !== undefined && sub.output.trim() !== ''
+                  ? sub.output.trim().split('\n')[0]!.slice(0, 120)
+                  : undefined
               return (
                 <div key={sub.id} className={`ai-item${active ? ' active' : ''}`}>
                   {active ? (
@@ -474,14 +523,23 @@ export function AgentInspectorPanel({
                   ) : (
                     <Icon name="check" className="ok" />
                   )}
-                  <div className="ai-item-body">
+                  <div
+                    className={`ai-item-body${onFocusTool !== undefined ? ' clickable' : ''}`}
+                    onClick={onFocusTool !== undefined ? () => onFocusTool(sub.toolId) : undefined}
+                  >
                     <div className="ai-item-title" title={display.fullTitle}>
                       {display.fullTitle}
                     </div>
-                    <div className="ai-item-meta">
-                      {active ? '运行中' : sub.status === 'failed' ? '失败' : '已完成'}
-                      {active || dur === '' ? '' : ` · ${dur}`}
-                    </div>
+                    <div className="ai-item-meta">{metaParts.join(' · ')}</div>
+                    {active && activity !== undefined ? (
+                      <div className="ai-item-sub" title={activity}>
+                        {activity}
+                      </div>
+                    ) : errorSnippet !== undefined ? (
+                      <div className="ai-item-sub err" title={errorSnippet}>
+                        {errorSnippet}
+                      </div>
+                    ) : null}
                   </div>
                   {sub.childRef !== undefined && onOpenChildSession !== undefined ? (
                     <button
@@ -499,6 +557,27 @@ export function AgentInspectorPanel({
                 </div>
               )
             })}
+            {missingRunningSub > 0 ? (
+              <div className="ai-item active">
+                <span className="sst subrun" aria-hidden="true">
+                  <span className="ring" />
+                  <span className="core" />
+                </span>
+                <div className="ai-item-body">
+                  <div className="ai-item-title">{missingRunningSub} 个子 Agent 正在后台运行</div>
+                  <div className="ai-item-meta">等待同步详情…</div>
+                </div>
+              </div>
+            ) : null}
+            {hiddenFinishedSubCount > 0 || (showAllSubagents && finishedSub.length > 6) ? (
+              <button
+                type="button"
+                className="ai-more"
+                onClick={() => setShowAllSubagents(value => !value)}
+              >
+                {showAllSubagents ? '收起历史记录' : `展开其余 ${hiddenFinishedSubCount} 条`}
+              </button>
+            ) : null}
           </div>
         )}
       </div>
@@ -516,7 +595,7 @@ export function AgentInspectorPanel({
           <div className="ai-list">
             {orderedBg.map(task => {
               const active = task.status === 'running' || task.status === 'started'
-              const dur = formatDurationMs(task.durationMs)
+              const dur = formatCompactDurationMs(effectiveToolDurationMs(task, nowMs))
               return (
                 <div key={task.id} className={`ai-item${active ? ' active' : ''}`}>
                   {active ? (

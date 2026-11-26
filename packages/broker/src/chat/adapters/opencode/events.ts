@@ -9,8 +9,9 @@ import {
 import type { AdapterEvent } from '../../contracts.js'
 import {
   diffFiles,
+  extractSubagentSessionFromInput,
+  extractSubagentSessionFromMetadata,
   extractSubagentSessionFromOutput,
-  isBackgroundSubagentLaunch,
   isRecord,
   isSubagentTool,
   modelRefOf,
@@ -31,6 +32,7 @@ import {
 import type { OpencodeHttpClient } from './httpClient.js'
 import type { OpencodeInteractionManager } from './interactions.js'
 import type { OpencodeShellPoller } from './shellPoller.js'
+import { OpencodeSubagentTracker } from './subagents.js'
 import { CATALOG_SIGNAL_EVENTS, type ActiveTurn, type ReasoningBlock } from './types.js'
 
 export interface OpencodeEventRouterContext {
@@ -53,25 +55,8 @@ export interface OpencodeEventRouterContext {
   modelLimitFor: (model: OpencodeModelRef | null) => number | undefined
   scheduleCatalogRefresh: () => void
   loadModelLimits: () => Promise<void>
+  onBackgroundSubagentsChanged?: () => void
   emit: (event: AdapterEvent) => void
-}
-
-interface BackgroundSubagentRecord {
-  toolId: string
-  childSessionId: string
-  name: string
-  input: unknown
-  startedAt: number
-  launchOutput?: string
-  lastText?: string
-  done: boolean
-}
-
-interface ChildSessionRunState {
-  state: 'running' | 'succeeded' | 'failed' | 'interrupted'
-  error?: string
-  lastText?: string
-  at: number
 }
 
 /** OpenCode SSE 原生事件到 AdapterEvent 的转换与工具/思考/子会话/diff 状态跟踪。 */
@@ -82,30 +67,71 @@ export class OpencodeEventRouter {
   private readonly emittedDiffs = new Set<string>()
   /** 工具开始时间（本地计时，用于 chat.v3 durationMs）。 */
   private readonly toolStartedAt = new Map<string, number>()
-  /** 子会话 ID → 父工具调用 ID（OpenCode subagent 的 metadata.sessionID）。 */
-  private readonly childParents = new Map<string, string>()
-  /** 正在后台运行的子代理（按父工具调用 ID 索引，跨主轮次保留）。 */
-  private readonly backgroundSubagents = new Map<string, BackgroundSubagentRecord>()
-  /** 子会话 ID → 当前后台运行中的父工具调用 ID。 */
-  private readonly bgSubagentByChild = new Map<string, string>()
-  /** 子会话 ID → 最近一次后台子代理记录（用于同任务多轮唤醒，如 fallback 或孙子代理回报）。 */
-  private readonly lastBackgroundByChild = new Map<string, BackgroundSubagentRecord>()
-  /** 非根子会话最近观测到的执行状态（防止子会话在父工具 success 之前就已结束的竞态）。 */
-  private readonly childSessionStates = new Map<string, ChildSessionRunState>()
   /** 子会话当前步骤模型（session.step.started 记录，供 session.step.ended 归因用量）。 */
   private readonly childStepModels = new Map<string, OpencodeModelRef>()
   /** 子会话最近选中的模型（session.model.selected / session.step.started 记录，作兜底）。 */
   private readonly childSessionModels = new Map<string, OpencodeModelRef>()
+  private readonly subagents: OpencodeSubagentTracker
   private stepModel: OpencodeModelRef | null = null
   private lastUsageTokens: number | null = null
   private reasoningBlock: ReasoningBlock | null = null
 
-  constructor(private readonly ctx: OpencodeEventRouterContext) {}
+  constructor(private readonly ctx: OpencodeEventRouterContext) {
+    this.subagents = new OpencodeSubagentTracker({
+      http: ctx.http,
+      getSessionId: ctx.getSessionId,
+      getToolMeta: toolId => {
+        const name = this.toolNames.get(toolId)
+        const startedAt = this.toolStartedAt.get(toolId)
+        return {
+          ...(name !== undefined ? { name } : {}),
+          input: this.toolInputs.get(toolId),
+          ...(startedAt !== undefined ? { startedAt } : {}),
+        }
+      },
+      setToolMeta: (toolId, name, input, startedAt) => {
+        this.toolNames.set(toolId, name)
+        this.toolInputs.set(toolId, input)
+        this.toolStartedAt.set(toolId, startedAt)
+      },
+      deleteToolMeta: toolId => {
+        this.toolNames.delete(toolId)
+        this.toolInputs.delete(toolId)
+        this.toolStartedAt.delete(toolId)
+        this.toolParents.delete(toolId)
+      },
+      clearChildToolsOfParent: parentId => {
+        for (const [childToolId, parent] of [...this.toolParents]) {
+          if (parent === parentId) {
+            this.toolParents.delete(childToolId)
+            this.toolNames.delete(childToolId)
+            this.toolInputs.delete(childToolId)
+            this.toolStartedAt.delete(childToolId)
+          }
+        }
+      },
+      hasPendingUnboundSubagentTool: childRefFor => {
+        for (const [toolId, name] of this.toolNames) {
+          if (this.toolParents.has(toolId)) continue
+          if (!isSubagentTool(name)) continue
+          if (childRefFor(toolId) === undefined) return true
+        }
+        return false
+      },
+      ...(ctx.onBackgroundSubagentsChanged !== undefined
+        ? { onBackgroundSubagentsChanged: ctx.onBackgroundSubagentsChanged }
+        : {}),
+      onChildFinished: childSessionId => {
+        this.childStepModels.delete(childSessionId)
+      },
+      emit: ctx.emit,
+    })
+  }
 
   resetTurnToolState(): void {
-    const keepIds = new Set<string>(this.backgroundSubagents.keys())
+    const keepIds = new Set<string>(this.subagents.activeBackgroundParentIds())
     for (const [toolId, parentId] of this.toolParents) {
-      if (this.backgroundSubagents.has(parentId)) keepIds.add(toolId)
+      if (this.subagents.hasBackgroundParent(parentId)) keepIds.add(toolId)
     }
     const prune = (map: Map<string, unknown>): void => {
       for (const id of [...map.keys()]) {
@@ -123,23 +149,19 @@ export class OpencodeEventRouter {
     this.toolInputs.clear()
     this.toolParents.clear()
     this.toolStartedAt.clear()
-    this.childParents.clear()
-    this.backgroundSubagents.clear()
-    this.bgSubagentByChild.clear()
-    this.lastBackgroundByChild.clear()
-    this.childSessionStates.clear()
     this.childStepModels.clear()
     this.childSessionModels.clear()
     this.emittedDiffs.clear()
+    this.subagents.clear()
+  }
+
+  /** 启动/恢复或 SSE 重连后扫描 `/api/session` 列表，收养当前仍在运行的子会话并收尾已结束项。 */
+  discoverRunningChildren(raw: unknown): void {
+    this.subagents.discoverRunningChildren(raw)
   }
 
   activeBackgroundSubagentChildIds(): string[] {
-    const ids: string[] = []
-    for (const [childSessionId, toolId] of this.bgSubagentByChild) {
-      const record = this.backgroundSubagents.get(toolId)
-      if (record !== undefined && !record.done) ids.push(childSessionId)
-    }
-    return ids
+    return this.subagents.activeBackgroundChildIds()
   }
 
   /** SSE 重连对账：根据 `/api/session/:childId` 快照收尾断线期间已结束的后台子代理。 */
@@ -148,18 +170,7 @@ export class OpencodeEventRouter {
     state: 'idle' | 'error' | 'missing',
     lastText?: string,
   ): void {
-    if (lastText !== undefined && lastText.length > 0) {
-      this.noteChildText(childSessionId, lastText)
-    }
-    if (state === 'idle') {
-      this.finishChildSession(childSessionId, 'succeeded')
-      return
-    }
-    this.finishChildSession(
-      childSessionId,
-      'failed',
-      state === 'missing' ? '子会话已不存在' : '子代理执行失败',
-    )
+    this.subagents.reconcileBackgroundChild(childSessionId, state, lastText)
   }
 
   // -------------------------------------------------------------------------
@@ -286,7 +297,7 @@ export class OpencodeEventRouter {
       sessionID === undefined || rootSessionId === null || sessionID === rootSessionId
     const childParent =
       sessionID !== undefined && rootSessionId !== null && sessionID !== rootSessionId
-        ? this.childParents.get(sessionID)
+        ? this.subagents.childParentFor(sessionID)
         : undefined
 
     // 目录 / MCP / 模型来源变化的全局信号（不带 sessionID 也会到达）。
@@ -297,9 +308,19 @@ export class OpencodeEventRouter {
       }
     }
 
+    if (type === 'session.created' || type === 'subagent.session.created') {
+      this.subagents.handleSessionCreated(data)
+      return
+    }
+
     if (type === 'session.renamed') {
-      if (!fromRoot) return
       const title = normalizeOpencodeSessionTitle(data.title)
+      if (!fromRoot) {
+        if (sessionID !== undefined && title !== undefined) {
+          this.subagents.handleChildRenamed(sessionID, title)
+        }
+        return
+      }
       if (title !== undefined) this.ctx.noteSessionTitle(title)
       return
     }
@@ -379,7 +400,7 @@ export class OpencodeEventRouter {
     if (type === 'session.error') {
       if (!fromRoot) {
         if (sessionID !== undefined) {
-          this.finishChildSession(sessionID, 'failed', this.errorMessageOf(data))
+          this.subagents.finishChildSession(sessionID, 'failed', this.errorMessageOf(data))
         }
         return
       }
@@ -388,7 +409,7 @@ export class OpencodeEventRouter {
     }
     if (type === 'session.idle') {
       if (!fromRoot) {
-        if (sessionID !== undefined) this.handleChildIdle(sessionID)
+        if (sessionID !== undefined) this.subagents.handleChildIdle(sessionID)
         return
       }
       this.ctx.finishTurn('completed')
@@ -400,9 +421,9 @@ export class OpencodeEventRouter {
         stringField(data.status) ?? (status !== null ? stringField(status.type) : undefined)
       if (!fromRoot) {
         if (sessionID !== undefined) {
-          if (state === 'idle') this.handleChildIdle(sessionID)
+          if (state === 'idle') this.subagents.handleChildIdle(sessionID)
           else if (state === 'busy' || state === 'running' || state === 'retry') {
-            this.handleChildRunning(sessionID)
+            this.subagents.handleChildRunning(sessionID)
           }
         }
         return
@@ -419,7 +440,7 @@ export class OpencodeEventRouter {
       if (sessionID !== undefined) {
         switch (type) {
           case 'session.step.started':
-            this.handleChildRunning(sessionID)
+            this.subagents.handleChildRunning(sessionID)
             this.handleChildStepStarted(sessionID, data)
             return
           case 'session.step.ended':
@@ -427,20 +448,22 @@ export class OpencodeEventRouter {
             this.handleChildStepFinished(sessionID, data)
             return
           case 'session.execution.started':
-            this.handleChildRunning(sessionID)
+            this.subagents.handleChildRunning(sessionID)
             return
           case 'session.execution.succeeded':
-            this.finishChildSession(sessionID, 'succeeded')
+            this.subagents.finishChildSession(sessionID, 'succeeded')
             return
           case 'session.execution.failed':
-            this.finishChildSession(sessionID, 'failed', this.errorMessageOf(data))
+            this.subagents.finishChildSession(sessionID, 'failed', this.errorMessageOf(data))
             return
           case 'session.execution.interrupted':
-            this.finishChildSession(sessionID, 'interrupted', '子代理已停止')
+            this.subagents.finishChildSession(sessionID, 'interrupted', '子代理已停止')
             return
           case 'session.text.ended': {
             const full = stringField(data.text)
-            if (full !== undefined && full.length > 0) this.noteChildText(sessionID, full)
+            if (full !== undefined && full.length > 0) {
+              this.subagents.noteChildText(sessionID, full)
+            }
             return
           }
           default:
@@ -448,22 +471,36 @@ export class OpencodeEventRouter {
         }
       }
       // 子会话：工具调用做父子关联，步骤用量已在上方独立上报（不带 context），不混入父对话的文本/待办。
-      if (childParent === undefined) return
+      if (
+        sessionID !== undefined &&
+        (type === 'session.tool.input.started' ||
+          type === 'session.tool.called' ||
+          type === 'session.tool.progress')
+      ) {
+        this.subagents.handleChildRunning(sessionID)
+      }
+      const resolvedChildParent =
+        childParent ??
+        (sessionID !== undefined && rootSessionId !== null && sessionID !== rootSessionId
+          ? this.subagents.childParentFor(sessionID)
+          : undefined)
+      if (resolvedChildParent === undefined) return
       switch (type) {
         case 'session.tool.input.started':
-          this.handleToolInputStarted(data, childParent)
+          this.handleToolInputStarted(data, resolvedChildParent)
           break
         case 'session.tool.called':
-          this.handleToolCalled(data, childParent)
+          this.handleToolCalled(data, resolvedChildParent)
+          if (sessionID !== undefined) this.subagents.noteChildToolActivity(sessionID)
           break
         case 'session.tool.progress':
-          this.handleToolProgress(data, childParent)
+          this.handleToolProgress(data, resolvedChildParent)
           break
         case 'session.tool.success':
-          this.handleToolFinished(data, 'succeeded', childParent)
+          this.handleToolFinished(data, 'succeeded', resolvedChildParent)
           break
         case 'session.tool.failed':
-          this.handleToolFinished(data, 'failed', childParent)
+          this.handleToolFinished(data, 'failed', resolvedChildParent)
           break
         default:
           break
@@ -633,7 +670,7 @@ export class OpencodeEventRouter {
 
   private canAcceptToolEvent(parentId?: string): boolean {
     if (this.ctx.getActiveTurn() !== null) return true
-    return parentId !== undefined && this.backgroundSubagents.has(parentId)
+    return parentId !== undefined && this.subagents.hasBackgroundParent(parentId)
   }
 
   private handleToolInputStarted(data: Record<string, unknown>, parentId?: string): void {
@@ -663,10 +700,10 @@ export class OpencodeEventRouter {
     if (!this.toolStartedAt.has(id)) this.toolStartedAt.set(id, Date.now())
     const presentation = toolPresentation(name, input)
     if (parentId === undefined && isSubagentTool(name)) {
-      const childSession = isRecord(input) ? stringField(input.sessionID) : undefined
-      if (childSession !== undefined) this.bindChild(id, childSession)
+      const childSession = extractSubagentSessionFromInput(input)
+      if (childSession !== undefined) this.subagents.bindChild(id, childSession)
     }
-    const childRef = this.childRefFor(id)
+    const childRef = this.subagents.childRefFor(id)
     this.ctx.emit({
       type: 'tool_call',
       id,
@@ -688,8 +725,10 @@ export class OpencodeEventRouter {
     const id = stringField(data.id)
     if (!this.canAcceptToolEvent(parentId) || id === undefined) return
     const metadata = isRecord(data.metadata) ? data.metadata : {}
-    const childSession = stringField(metadata.sessionID)
-    if (parentId === undefined && childSession !== undefined) this.bindChild(id, childSession)
+    const childSession = extractSubagentSessionFromMetadata(metadata)
+    if (parentId === undefined && childSession !== undefined) {
+      this.subagents.bindChild(id, childSession)
+    }
     const shellID = stringField(metadata.shellID)
     if (parentId === undefined && shellID !== undefined) {
       this.ctx.shellPoller.startShellPoll(id, shellID)
@@ -713,64 +752,33 @@ export class OpencodeEventRouter {
       startedAt !== undefined ? Math.max(0, Math.floor(Date.now() - startedAt)) : undefined
     this.ctx.shellPoller.stopShellPoll(id)
     const childSession =
-      (isRecord(metadata) ? stringField(metadata.sessionID) : undefined) ??
+      extractSubagentSessionFromMetadata(metadata) ??
       (parentId === undefined && isSubagentTool(name)
-        ? extractSubagentSessionFromOutput(output)
+        ? (extractSubagentSessionFromOutput(output) ?? extractSubagentSessionFromInput(input))
         : undefined)
     const boundNow =
-      parentId === undefined && childSession !== undefined ? this.bindChild(id, childSession) : false
-    const childRef = this.childRefFor(id)
+      parentId === undefined && childSession !== undefined
+        ? this.subagents.bindChild(id, childSession)
+        : false
+    const childRef = this.subagents.childRefFor(id)
     if (parentId === undefined && isRecord(metadata)) {
       this.emitTodo(todoItemsOf(metadata.todos))
     }
 
     if (
       parentId === undefined &&
-      status === 'succeeded' &&
-      isSubagentTool(name) &&
-      childRef !== undefined &&
-      isBackgroundSubagentLaunch(metadata, output)
-    ) {
-      const effectiveStartedAt = startedAt ?? Date.now()
-      const observed = this.childSessionStates.get(childRef)
-      if (observed !== undefined && observed.at >= effectiveStartedAt && observed.state !== 'running') {
-        this.toolStartedAt.delete(id)
-        this.toolParents.delete(id)
-        const finalStatus: ChatToolStatus = observed.state === 'succeeded' ? 'succeeded' : 'failed'
-        const finalOutput =
-          observed.state === 'succeeded'
-            ? (observed.lastText ?? output)
-            : (observed.error ?? (observed.state === 'interrupted' ? '子代理已停止' : '子代理执行失败'))
-        this.ctx.emit({
-          type: 'tool_call',
-          id,
-          name,
-          status: finalStatus,
-          summary: summariseTool(name, input),
-          ...(finalOutput !== undefined ? { output: finalOutput } : {}),
-          ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
-          ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
-          durationMs: Math.max(0, Math.floor(Date.now() - effectiveStartedAt)),
-          childRef,
-        })
-        return
-      }
-      const record: BackgroundSubagentRecord = {
-        toolId: id,
-        childSessionId: childRef,
+      this.subagents.handleRootSubagentFinished({
+        id,
         name,
         input,
-        startedAt: effectiveStartedAt,
-        ...(output !== undefined ? { launchOutput: output } : {}),
-        ...(observed?.lastText !== undefined && observed.at >= effectiveStartedAt
-          ? { lastText: observed.lastText }
-          : {}),
-        done: false,
-      }
-      this.backgroundSubagents.set(id, record)
-      this.bgSubagentByChild.set(childRef, id)
-      this.lastBackgroundByChild.set(childRef, record)
-      if (!boundNow) this.emitRunningSubagentCard(id, name, input, childRef)
+        metadata,
+        output,
+        status,
+        startedAt,
+        childRef,
+        boundNow,
+      })
+    ) {
       return
     }
 
@@ -790,138 +798,6 @@ export class OpencodeEventRouter {
       ...(childRef !== undefined ? { childRef } : {}),
     })
     if (parentId === undefined && status === 'succeeded') this.emitDiffs(diffFiles(metadata))
-  }
-
-  private noteChildText(childSessionId: string, text: string): void {
-    const trimmed = truncate(text, MAX_CHAT_TEXT_CHARS)
-    const prev = this.childSessionStates.get(childSessionId)
-    this.childSessionStates.set(childSessionId, {
-      state: prev?.state ?? 'running',
-      ...(prev?.error !== undefined ? { error: prev.error } : {}),
-      lastText: trimmed,
-      at: Date.now(),
-    })
-    const bgToolId = this.bgSubagentByChild.get(childSessionId)
-    if (bgToolId !== undefined) {
-      const record = this.backgroundSubagents.get(bgToolId)
-      if (record !== undefined && !record.done) record.lastText = trimmed
-    }
-  }
-
-  private emitRunningSubagentCard(
-    toolId: string,
-    name: string,
-    input: unknown,
-    childRef: string,
-  ): void {
-    const presentation = toolPresentation(name, input)
-    this.ctx.emit({
-      type: 'tool_call',
-      id: toolId,
-      name,
-      status: 'running',
-      summary: summariseTool(name, input),
-      ...(input !== undefined ? { input: truncate(JSON.stringify(input), MAX_CHAT_TEXT_CHARS) } : {}),
-      ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
-      ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
-      childRef,
-    })
-  }
-
-  private handleChildRunning(childSessionId: string): void {
-    this.childSessionStates.set(childSessionId, { state: 'running', at: Date.now() })
-    const activeToolId = this.bgSubagentByChild.get(childSessionId)
-    if (activeToolId !== undefined && this.backgroundSubagents.has(activeToolId)) return
-    const previous = this.lastBackgroundByChild.get(childSessionId)
-    if (previous === undefined || this.childParents.get(childSessionId) !== previous.toolId) return
-    previous.done = false
-    previous.lastText = undefined
-    this.backgroundSubagents.set(previous.toolId, previous)
-    this.bgSubagentByChild.set(childSessionId, previous.toolId)
-    this.emitRunningSubagentCard(previous.toolId, previous.name, previous.input, childSessionId)
-  }
-
-  private handleChildIdle(childSessionId: string): void {
-    const prev = this.childSessionStates.get(childSessionId)
-    // OpenCode 在 failed/interrupted 之后也会补发 session.idle / session.status(idle)，不得覆盖终态。
-    if (prev !== undefined && (prev.state === 'failed' || prev.state === 'interrupted')) {
-      return
-    }
-    this.finishChildSession(childSessionId, 'succeeded')
-  }
-
-  private finishChildSession(
-    childSessionId: string,
-    outcome: 'succeeded' | 'failed' | 'interrupted',
-    error?: string,
-  ): void {
-    const prev = this.childSessionStates.get(childSessionId)
-    this.childStepModels.delete(childSessionId)
-    this.childSessionStates.set(childSessionId, {
-      state: outcome,
-      ...(error !== undefined ? { error } : {}),
-      ...(prev?.lastText !== undefined ? { lastText: prev.lastText } : {}),
-      at: Date.now(),
-    })
-    const toolId = this.bgSubagentByChild.get(childSessionId)
-    if (toolId === undefined) return
-    const record = this.backgroundSubagents.get(toolId)
-    if (record === undefined || record.done) return
-    record.done = true
-    this.backgroundSubagents.delete(toolId)
-    this.bgSubagentByChild.delete(childSessionId)
-    this.toolNames.delete(toolId)
-    this.toolInputs.delete(toolId)
-    this.toolStartedAt.delete(toolId)
-    for (const [childToolId, parent] of [...this.toolParents]) {
-      if (parent === toolId) {
-        this.toolParents.delete(childToolId)
-        this.toolNames.delete(childToolId)
-        this.toolInputs.delete(childToolId)
-        this.toolStartedAt.delete(childToolId)
-      }
-    }
-    const presentation = toolPresentation(record.name, record.input)
-    const status: ChatToolStatus = outcome === 'succeeded' ? 'succeeded' : 'failed'
-    const output =
-      outcome === 'succeeded'
-        ? (record.lastText ?? prev?.lastText ?? record.launchOutput)
-        : (error ?? (outcome === 'interrupted' ? '子代理已停止' : '子代理执行失败'))
-    this.ctx.emit({
-      type: 'tool_call',
-      id: record.toolId,
-      name: record.name,
-      status,
-      summary: summariseTool(record.name, record.input),
-      ...(output !== undefined ? { output } : {}),
-      ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
-      ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
-      durationMs: Math.max(0, Math.floor(Date.now() - record.startedAt)),
-      childRef: childSessionId,
-    })
-  }
-
-  private childRefFor(toolId: string): string | undefined {
-    for (const [childSession, parentId] of this.childParents) {
-      if (parentId === toolId) return childSession
-    }
-    return undefined
-  }
-
-  /** 把子会话绑定到父工具调用，并在父卡上补发一次带 childRef 的更新。返回是否新发了更新。 */
-  private bindChild(parentId: string, childSession: string): boolean {
-    const rootSessionId = this.ctx.getSessionId()
-    if (rootSessionId === null || childSession === rootSessionId) return false
-    const existing = this.childParents.get(childSession)
-    this.childParents.set(childSession, parentId)
-    if (existing === parentId) return false
-    this.emitRunningSubagentCard(
-      parentId,
-      this.toolNames.get(parentId) ?? 'subagent',
-      this.toolInputs.get(parentId),
-      childSession,
-    )
-    return true
   }
 
   private handleDiffEvent(data: Record<string, unknown>): void {

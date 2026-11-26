@@ -97,6 +97,8 @@ export type ChatToolItem = {
   /** chat.v3：按 kind 的有界结构。 */
   detail?: ChatToolDetail
   durationMs?: number
+  /** 客户端观测到的工具开始时间戳（ms），用于运行中子代理/后台任务实时计时。 */
+  startedAt?: number
   /** chat.v3：完整输出 blob；点开后再分块拉取。 */
   outputRef?: ChatBlobRef
   /** tool_output 已应用到该字节位置；用于去重。 */

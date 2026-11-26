@@ -244,6 +244,115 @@ describe('chatStore：chat.v3 状态', () => {
     expect(new Set(state.items.map(item => item.id)).size).toBe(5)
   })
 
+  it('v3 snapshot 恢复 runningTools 并保留计时起点，prepend-history 按 toolId 去重不回退终态', () => {
+    let state = initial()
+    state = chatReducer(state, {
+      type: 'batch-events',
+      events: [
+        {
+          seq: 20,
+          event: {
+            type: 'snapshot',
+            baseSeq: 20,
+            messages: [],
+            pending: [],
+            turnState: 'idle',
+            mode: 'orchestrator',
+            truncated: false,
+            runningTools: [
+              {
+                type: 'tool_call',
+                id: 'sub-fixer-1',
+                name: 'subagent',
+                kind: 'task',
+                status: 'running',
+                summary: 'fixer：修复测试',
+                detail: { description: '修复测试', subagentType: 'fixer' },
+                childRef: 'ses_fixer_1',
+                durationMs: 45_000,
+              },
+            ],
+          },
+        },
+        {
+          seq: 21,
+          event: {
+            type: 'tool_call',
+            id: 'sub-done-2',
+            name: 'subagent',
+            kind: 'task',
+            status: 'succeeded',
+            summary: 'explorer：扫描仓库',
+            childRef: 'ses_exp_2',
+            durationMs: 12_000,
+          },
+        },
+      ],
+    })
+    const restoredFixer = state.items.find(
+      item => item.kind === 'tool' && item.toolId === 'sub-fixer-1',
+    )
+    expect(restoredFixer).toMatchObject({
+      kind: 'tool',
+      status: 'running',
+      childRef: 'ses_fixer_1',
+      durationMs: 45_000,
+    })
+    if (restoredFixer?.kind === 'tool') {
+      expect(restoredFixer.startedAt).toBeDefined()
+    }
+
+    // 向上翻页拿到早先的 sub-fixer-1（带完整 input）与 sub-done-2（旧 running 状态）：不重复前置且不覆盖终态。
+    state = chatReducer(state, {
+      type: 'prepend-history',
+      events: [
+        {
+          seq: 5,
+          event: {
+            type: 'tool_call',
+            id: 'sub-fixer-1',
+            name: 'subagent',
+            kind: 'task',
+            status: 'started',
+            summary: 'fixer：修复测试',
+            input: '{"agent":"fixer","description":"修复测试"}',
+            childRef: 'ses_fixer_1',
+          },
+        },
+        {
+          seq: 6,
+          event: {
+            type: 'tool_call',
+            id: 'sub-done-2',
+            name: 'subagent',
+            kind: 'task',
+            status: 'running',
+            summary: 'explorer：扫描仓库',
+            input: '{"agent":"explorer"}',
+            childRef: 'ses_exp_2',
+          },
+        },
+      ],
+      hasMore: false,
+    })
+    const fixerItems = state.items.filter(
+      item => item.kind === 'tool' && item.toolId === 'sub-fixer-1',
+    )
+    const expItems = state.items.filter(
+      item => item.kind === 'tool' && item.toolId === 'sub-done-2',
+    )
+    expect(fixerItems).toHaveLength(1)
+    expect(fixerItems[0]).toMatchObject({
+      status: 'running',
+      input: '{"agent":"fixer","description":"修复测试"}',
+    })
+    expect(expItems).toHaveLength(1)
+    expect(expItems[0]).toMatchObject({
+      status: 'succeeded',
+      input: '{"agent":"explorer"}',
+    })
+  })
+
   it('todo / usage / model_changed 全量替换状态；context 上限保留', () => {
     let state = initial()
     state = apply(state, 1, {
