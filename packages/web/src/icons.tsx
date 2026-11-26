@@ -283,6 +283,16 @@ const PATHS = {
       <path d="M4.5 5.3v5.4M8 3.8h2c.8 0 1.5.7 1.5 1.5v5M8 3.8l1.6-1.5M8 3.8l1.6 1.5" />
     </>
   ),
+  autoMergeCi: (
+    <>
+      <circle className="amc-track" cx="8" cy="8" r="6.3" />
+      <path className="amc-arc" d="M8 1.7A6.3 6.3 0 0113.46 11.15" />
+      <path className="amc-merge" d="M5.95 5.6v4.8M5.95 6.2c0 1.9 1.35 3 3.5 3" />
+      <circle className="amc-dot amc-target" cx="5.95" cy="5.2" r="1.15" />
+      <circle className="amc-dot" cx="5.95" cy="10.8" r="1.15" />
+      <circle className="amc-dot" cx="10.05" cy="9.2" r="1.15" />
+    </>
+  ),
   shield: (
     <path d="M8 2.2l4.8 1.8v3.9c0 3-2 5.2-4.8 6.1C5.2 13.1 3.2 10.9 3.2 7.9V4z" />
   ),

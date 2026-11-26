@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { UiConnection } from '../../conn/UiConnection'
 import { makeDevice } from '../../test/fixtures'
 import { SidebarProjectItem } from '../sidebar/SidebarProjectItem'
+import { SessionStatusIcon, isAutoMergeWaitingCi, sessionStatusDetail, sessionStatusOf } from './SessionStatusIcon'
 import { TaskArchiveDialog } from './TaskArchiveDialog'
 import { TaskContextBar } from './TaskContextBar'
 
@@ -468,5 +469,107 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
       }),
     )
     expect(await screen.findByText('已手动暂停自动托管')).toBeInTheDocument()
+  })
+
+  it('托管自动合并且等待 CI 时，顶栏胶囊与侧栏 SessionStatusIcon 展示专属 autoMergeCi 图标', () => {
+    const waitingCiStatus = makeRemoteStatus({
+      ci: {
+        state: 'running',
+        total: 4,
+        passed: 1,
+        failed: 0,
+        pending: 3,
+        checks: [],
+      },
+      delivery: {
+        phase: 'watching',
+        policy: {
+          autoMerge: true,
+          autoMergeMode: 'native',
+          mergeMethod: 'squash',
+          autoFixCi: true,
+          autoResolveConflict: true,
+          conflictStrategy: 'merge',
+          maxCiFixRounds: 3,
+          maxConflictRounds: 2,
+        },
+        ciFixRounds: 0,
+        conflictRounds: 0,
+        updatedAt: '2026-11-26T13:00:00.000Z',
+      },
+    })
+
+    const waitingTask = makeTask(waitingCiStatus)
+    expect(isAutoMergeWaitingCi(waitingCiStatus)).toBe(true)
+    expect(sessionStatusOf(waitingTask)).toBe('automerge')
+    expect(sessionStatusDetail(waitingTask)).toBe('托管自动合并 · 等待 CI (1/4)')
+
+    // 优先级：主 Agent 运行中 > 托管自动合并等 CI
+    expect(sessionStatusOf({ ...waitingTask, turnState: 'running' })).toBe('running')
+    expect(sessionStatusOf({ ...waitingTask, pendingApprovals: 1 })).toBe('waiting')
+
+    // CI 已失败或未开启自动合并时不命中
+    expect(
+      isAutoMergeWaitingCi({
+        ...waitingCiStatus,
+        ci: { ...waitingCiStatus.ci, state: 'failed', failed: 1 },
+      }),
+    ).toBe(false)
+    expect(
+      isAutoMergeWaitingCi({
+        ...waitingCiStatus,
+        delivery: {
+          ...waitingCiStatus.delivery!,
+          policy: { ...waitingCiStatus.delivery!.policy, autoMerge: false },
+        },
+      }),
+    ).toBe(false)
+
+    const connection = {
+      gitMergeCheck: vi.fn(async () => ({
+        isAncestor: false,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+        headSha: 'abc',
+      })),
+    } as unknown as UiConnection
+
+    const { container: barContainer, rerender } = render(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="d-1"
+        chat={waitingTask}
+        onRequestArchive={vi.fn()}
+      />,
+    )
+
+    const deliveryBtn = screen.getByRole('button', { name: '托管 · 自动合并' })
+    expect(deliveryBtn).toHaveClass('watching', 'waiting-ci')
+    expect(barContainer.querySelector('.task-delivery-pill .amc-arc')).not.toBeNull()
+
+    // CI 变为 passed 后，不再显示专属等 CI 图标
+    rerender(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="d-1"
+        chat={makeTask({
+          ...waitingCiStatus,
+          ci: { ...waitingCiStatus.ci, state: 'passed', passed: 4, pending: 0 },
+        })}
+        onRequestArchive={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole('button', { name: '托管 · 自动合并' })).not.toHaveClass('waiting-ci')
+    expect(barContainer.querySelector('.task-delivery-pill .amc-arc')).toBeNull()
+
+    // 侧栏与 SessionStatusIcon 展示专属 automerge 状态而非 done 绿勾
+    const { container: iconContainer } = render(<SessionStatusIcon chat={waitingTask} />)
+    expect(iconContainer.querySelector('.sst.automerge .amc-arc')).not.toBeNull()
+    expect(iconContainer.querySelector('.sst.done')).toBeNull()
+    expect(screen.getByLabelText('托管自动合并 · 等待 CI (1/4)')).toBeInTheDocument()
   })
 })

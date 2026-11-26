@@ -386,6 +386,23 @@ button.row {
   border-color: color-mix(in srgb, var(--subrun) 35%, transparent);
   border-top-color: var(--subrun);
 }
+.row.prj .prj-amc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--automerge);
+}
+.row.prj .prj-amc svg.i {
+  width: 14px;
+  height: 14px;
+}
+.sst.automerge {
+  color: var(--automerge);
+}
+.sst.automerge svg.i {
+  width: 16px;
+  height: 16px;
+}
 .sst.wait {
   width: 17px;
   height: 17px;

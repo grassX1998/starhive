@@ -40,4 +40,10 @@ describe('项目状态点', () => {
     const { container } = render(<ProjectStatusDot marks={projectMarks({})} />)
     expect(container).toBeEmptyDOMElement()
   })
+
+  it('存在托管自动合并并等待 CI 的 Task 时展示专属 autoMergeCi 图标', () => {
+    const { container } = render(<ProjectStatusDot marks={projectMarks({ automerge: true })} />)
+    expect(container.querySelector('.prj-amc .amc-arc')).not.toBeNull()
+    expect(screen.getByLabelText('有 Task 托管自动合并并等待 CI')).toBeInTheDocument()
+  })
 })

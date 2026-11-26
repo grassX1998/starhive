@@ -31,6 +31,7 @@ export function themeToCssVars(theme: StarhiveTheme): Record<string, string> {
     '--on-accent': ink.onAccent,
     '--run': semantic.run,
     '--subrun': semantic.subrun,
+    '--automerge': semantic.automerge,
     '--ok': semantic.ok,
     '--okbg': semantic.okBg,
     '--okbd': semantic.okBd,
