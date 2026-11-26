@@ -1,0 +1,487 @@
+import {
+  NS2_BUCKETS,
+  compareHlc,
+  isZeroHlc,
+  workspaceSyncMessageSchema,
+  type Ns2BucketName,
+  type Ns2Entry,
+  type SyncNamespace,
+  type WorkspaceDelta,
+  type WorkspaceSnapshot,
+  type WorkspaceSyncMessage,
+} from '@starhive/protocol'
+
+import type { WorkspaceStore } from './store.js'
+
+export interface SyncTransport {
+  listOnlinePeers(): string[]
+  send(peerId: string, message: WorkspaceSyncMessage): void | Promise<void>
+  disconnectPeer(peerId: string, reason: string): void
+}
+
+export interface SyncEngineCallbacks {
+  onStateChanged?: (changedDelta: WorkspaceDelta, sourcePeerId: string | null) => void
+  onDeviceRevoked?: (deviceId: string) => void
+  onRejected?: (fromPeerId: string, reasons: readonly string[]) => void
+  onSnapshotReset?: (fromPeerId: string) => void
+}
+
+export interface SyncEngineOptions {
+  store: WorkspaceStore
+  transport: SyncTransport
+  callbacks?: SyncEngineCallbacks
+  random?: () => number
+}
+
+/**
+ * Zero-Hub Workspace 双轨同步引擎（Eager Push + 分桶 Anti-Entropy + Anti-Loop）：
+ * - 传输无关（可直连 `:8445` mTLS PeerPool，也可运行于纯内存多节点仿真网络）；
+ * - 严格按 `NS1 → NS2 → NS3 → NS4` 顺序对账，确保成员与吊销表始终先于配置生效；
+ * - 内置 Blob-Before-Commit 延迟提交与 90 天超长离线 Snapshot Reset 机制。
+ */
+export class WorkspaceSyncEngine {
+  readonly store: WorkspaceStore
+  private readonly transport: SyncTransport
+  private readonly callbacks: SyncEngineCallbacks
+  private readonly random: () => number
+  /** 等待缺失 Blob 拉齐后再提交的 NS2 条目（按来源 peer 分组）。 */
+  private readonly pendingNs2ByPeer = new Map<string, Ns2Entry[]>()
+  /** 等待缺失 Blob 拉齐后再应用的 Snapshot Reset。 */
+  private readonly pendingSnapshotByPeer = new Map<string, WorkspaceSnapshot>()
+  /** 记录已确认超长离线的对端，拒绝接收其陈旧增量直到其完成 Snapshot Reset。 */
+  private readonly stalePeers = new Set<string>()
+
+  constructor(options: SyncEngineOptions) {
+    this.store = options.store
+    this.transport = options.transport
+    this.callbacks = options.callbacks ?? {}
+    this.random = options.random ?? Math.random
+  }
+
+  /** 构造当前节点的 sync.hello 摘要帧（< 300B）。 */
+  buildHello(): Extract<WorkspaceSyncMessage, { type: 'sync.hello' }> {
+    return {
+      type: 'sync.hello',
+      workspaceId: this.store.workspaceId,
+      configEpoch: this.store.configEpoch,
+      gcFloorHlc: this.store.gcFloorHlc,
+      lastSyncedHlc: this.store.getLastSyncedHlc(),
+      digests: this.store.getDigests(),
+    }
+  }
+
+  /** 与新建立连接的 Peer 立即启动一次反熵握手。 */
+  async onPeerConnected(peerId: string): Promise<void> {
+    if (this.store.isRevoked(peerId)) {
+      this.transport.disconnectPeer(peerId, 'device_revoked')
+      return
+    }
+    await this.transport.send(peerId, this.buildHello())
+  }
+
+  /** 本地产生新变更后触发 Eager Push，推送给当前所有在线直连 Peer。 */
+  async broadcastLocalDelta(delta: WorkspaceDelta): Promise<void> {
+    const peers = this.transport.listOnlinePeers()
+    const msg: WorkspaceSyncMessage = {
+      type: 'sync.delta',
+      workspaceId: this.store.workspaceId,
+      delta,
+    }
+    for (const peerId of peers) {
+      if (this.store.isRevoked(peerId)) continue
+      await this.transport.send(peerId, msg)
+    }
+  }
+
+  /** 周期性反熵：随机挑选至多 maxPeers 个在线 Peer 交换摘要。 */
+  async runAntiEntropyRound(maxPeers = 2): Promise<void> {
+    const peers = this.transport.listOnlinePeers().filter(id => !this.store.isRevoked(id))
+    if (peers.length === 0) return
+    const shuffled = [...peers]
+    for (let i = shuffled.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(this.random() * (i + 1))
+      const tmp = shuffled[i] as string
+      shuffled[i] = shuffled[j] as string
+      shuffled[j] = tmp
+    }
+    const targets = shuffled.slice(0, Math.max(1, maxPeers))
+    const hello = this.buildHello()
+    for (const peerId of targets) {
+      await this.transport.send(peerId, hello)
+    }
+  }
+
+  /** 处理来自远端 Peer 的任意同步帧。 */
+  async handleMessage(fromPeerId: string, raw: unknown): Promise<void> {
+    if (this.store.isRevoked(fromPeerId)) {
+      this.transport.disconnectPeer(fromPeerId, 'device_revoked')
+      return
+    }
+    const parsed = workspaceSyncMessageSchema.safeParse(raw)
+    if (!parsed.success) return
+    const msg = parsed.data
+    if (msg.workspaceId !== this.store.workspaceId) return
+
+    switch (msg.type) {
+      case 'sync.hello':
+        await this.handleHello(fromPeerId, msg)
+        return
+      case 'sync.delta':
+        await this.handleIncomingDelta(fromPeerId, msg.delta, false)
+        return
+      case 'sync.bucketDiffReq':
+        await this.handleBucketDiffReq(fromPeerId, msg.buckets)
+        return
+      case 'sync.bucketDiffRes':
+        await this.handleBucketDiffRes(fromPeerId, msg.differingBuckets)
+        return
+      case 'sync.keyIndexReq':
+        await this.handleKeyIndexReq(fromPeerId, msg.namespace, msg.buckets)
+        return
+      case 'sync.keyIndexRes':
+        await this.handleKeyIndexRes(fromPeerId, msg.namespace, msg.index, msg.buckets)
+        return
+      case 'sync.getEntriesReq':
+        await this.handleGetEntriesReq(fromPeerId, msg.namespace, msg.keys)
+        return
+      case 'sync.getEntriesRes':
+        await this.handleIncomingDelta(fromPeerId, msg.delta, msg.namespace === 'ns1')
+        return
+      case 'sync.getBlobsReq':
+        await this.handleGetBlobsReq(fromPeerId, msg.sha256s)
+        return
+      case 'sync.getBlobsRes':
+        await this.handleGetBlobsRes(fromPeerId, msg.blobs)
+        return
+      case 'sync.snapshotReq':
+        await this.transport.send(fromPeerId, {
+          type: 'sync.snapshotRes',
+          workspaceId: this.store.workspaceId,
+          snapshot: this.store.getSnapshot(),
+        })
+        return
+      case 'sync.snapshotRes':
+        await this.handleSnapshotRes(fromPeerId, msg.snapshot)
+        return
+    }
+  }
+
+  private async handleHello(
+    fromPeerId: string,
+    msg: Extract<WorkspaceSyncMessage, { type: 'sync.hello' }>,
+  ): Promise<void> {
+    const localGc = this.store.gcFloorHlc
+    const localLast = this.store.getLastSyncedHlc()
+
+    // 1. 若本机超长离线（落后于对端 GC 基准线），强制执行全量 Snapshot Reset，杜绝僵尸配置复活。
+    if (!isZeroHlc(msg.gcFloorHlc) && compareHlc(localLast, msg.gcFloorHlc) < 0) {
+      await this.transport.send(fromPeerId, {
+        type: 'sync.snapshotReq',
+        workspaceId: this.store.workspaceId,
+      })
+      return
+    }
+
+    // 2. 若对端超长离线（落后于本机 GC 基准线），拒绝其陈旧增量并回发本机 hello 促使其重置。
+    if (!isZeroHlc(localGc) && compareHlc(msg.lastSyncedHlc, localGc) < 0) {
+      this.stalePeers.add(fromPeerId)
+      await this.transport.send(fromPeerId, this.buildHello())
+      return
+    }
+    this.stalePeers.delete(fromPeerId)
+
+    const localDigests = this.store.getDigests()
+
+    // 3. 严格强序：若 NS1 摘要不等，必须先收敛 NS1 再对账 NS2/NS3/NS4。
+    if (msg.digests.ns1 !== localDigests.ns1) {
+      await this.transport.send(fromPeerId, {
+        type: 'sync.keyIndexReq',
+        workspaceId: this.store.workspaceId,
+        namespace: 'ns1',
+      })
+      return
+    }
+
+    // 4. NS1 已一致：并行触发不等的 NS2（分桶）、NS3、NS4 对账。
+    if (msg.digests.ns2 !== localDigests.ns2) {
+      await this.transport.send(fromPeerId, {
+        type: 'sync.bucketDiffReq',
+        workspaceId: this.store.workspaceId,
+        buckets: this.store.getNs2BucketDigests(),
+      })
+    }
+    if (msg.digests.ns3 !== localDigests.ns3) {
+      await this.transport.send(fromPeerId, {
+        type: 'sync.keyIndexReq',
+        workspaceId: this.store.workspaceId,
+        namespace: 'ns3',
+      })
+    }
+    if (msg.digests.ns4 !== localDigests.ns4) {
+      await this.transport.send(fromPeerId, {
+        type: 'sync.keyIndexReq',
+        workspaceId: this.store.workspaceId,
+        namespace: 'ns4',
+      })
+    }
+  }
+
+  private async handleBucketDiffReq(
+    fromPeerId: string,
+    remoteBuckets: Partial<Record<Ns2BucketName, string>>,
+  ): Promise<void> {
+    const localBuckets = this.store.getNs2BucketDigests()
+    const differing: Ns2BucketName[] = []
+    for (const bucket of NS2_BUCKETS) {
+      if (localBuckets[bucket] !== remoteBuckets[bucket]) {
+        differing.push(bucket)
+      }
+    }
+    await this.transport.send(fromPeerId, {
+      type: 'sync.bucketDiffRes',
+      workspaceId: this.store.workspaceId,
+      differingBuckets: differing,
+      buckets: localBuckets,
+    })
+  }
+
+  private async handleBucketDiffRes(
+    fromPeerId: string,
+    differingBuckets: readonly Ns2BucketName[],
+  ): Promise<void> {
+    if (differingBuckets.length === 0) return
+    await this.transport.send(fromPeerId, {
+      type: 'sync.keyIndexReq',
+      workspaceId: this.store.workspaceId,
+      namespace: 'ns2',
+      buckets: [...differingBuckets],
+    })
+  }
+
+  private async handleKeyIndexReq(
+    fromPeerId: string,
+    namespace: SyncNamespace,
+    buckets?: readonly Ns2BucketName[],
+  ): Promise<void> {
+    const index = this.store.getKeyIndex(namespace, buckets)
+    await this.transport.send(fromPeerId, {
+      type: 'sync.keyIndexRes',
+      workspaceId: this.store.workspaceId,
+      namespace,
+      ...(buckets !== undefined ? { buckets: [...buckets] } : {}),
+      index,
+    })
+  }
+
+  private async handleKeyIndexRes(
+    fromPeerId: string,
+    namespace: SyncNamespace,
+    remoteIndex: Record<string, { pt: number; lc: number; nodeId: string }>,
+    buckets?: readonly Ns2BucketName[],
+  ): Promise<void> {
+    const localIndex = this.store.getKeyIndex(namespace, buckets)
+    const needFromRemote: string[] = []
+    const pushToRemote: string[] = []
+
+    const allKeys = new Set([...Object.keys(localIndex), ...Object.keys(remoteIndex)])
+    for (const key of allKeys) {
+      const localHlc = localIndex[key]
+      const remoteHlc = remoteIndex[key]
+      if (remoteHlc !== undefined && (localHlc === undefined || compareHlc(remoteHlc, localHlc) > 0)) {
+        needFromRemote.push(key)
+      } else if (
+        localHlc !== undefined &&
+        (remoteHlc === undefined || compareHlc(localHlc, remoteHlc) > 0)
+      ) {
+        pushToRemote.push(key)
+      }
+    }
+
+    if (needFromRemote.length > 0) {
+      await this.transport.send(fromPeerId, {
+        type: 'sync.getEntriesReq',
+        workspaceId: this.store.workspaceId,
+        namespace,
+        keys: needFromRemote,
+      })
+    }
+
+    // 双向收敛：把本机更新的条目主动推给对端（仅在对方非超长离线态时）。
+    if (pushToRemote.length > 0 && !this.stalePeers.has(fromPeerId)) {
+      const delta = this.store.exportEntriesByKeys(namespace, pushToRemote)
+      await this.transport.send(fromPeerId, {
+        type: 'sync.delta',
+        workspaceId: this.store.workspaceId,
+        delta,
+      })
+    }
+  }
+
+  private async handleGetEntriesReq(
+    fromPeerId: string,
+    namespace: SyncNamespace,
+    keys: readonly string[],
+  ): Promise<void> {
+    const delta = this.store.exportEntriesByKeys(namespace, keys)
+    await this.transport.send(fromPeerId, {
+      type: 'sync.getEntriesRes',
+      workspaceId: this.store.workspaceId,
+      namespace,
+      delta,
+    })
+  }
+
+  private async handleIncomingDelta(
+    fromPeerId: string,
+    delta: WorkspaceDelta,
+    fromNs1Sync: boolean,
+  ): Promise<void> {
+    // 拒绝超长离线节点的陈旧增量（防僵尸复活），回发 hello 引导其 Snapshot Reset。
+    if (this.stalePeers.has(fromPeerId)) {
+      await this.transport.send(fromPeerId, this.buildHello())
+      return
+    }
+
+    const res = this.store.mergeDelta(delta)
+
+    if (res.rejectedReasons.length > 0) {
+      this.callbacks.onRejected?.(fromPeerId, res.rejectedReasons)
+    }
+
+    for (const kicked of res.kickedDevices) {
+      this.transport.disconnectPeer(kicked, 'device_revoked')
+      this.callbacks.onDeviceRevoked?.(kicked)
+    }
+
+    // Blob-Before-Commit：若存在缺失 Blob，暂存条目并向来源 Peer 拉取 Blob。
+    if (res.pendingNs2Entries.length > 0 && res.missingBlobs.length > 0) {
+      const existing = this.pendingNs2ByPeer.get(fromPeerId) ?? []
+      const mergedMap = new Map<string, Ns2Entry>()
+      for (const e of existing) mergedMap.set(e.data.key, e)
+      for (const e of res.pendingNs2Entries) mergedMap.set(e.data.key, e)
+      this.pendingNs2ByPeer.set(fromPeerId, [...mergedMap.values()])
+
+      await this.transport.send(fromPeerId, {
+        type: 'sync.getBlobsReq',
+        workspaceId: this.store.workspaceId,
+        sha256s: res.missingBlobs,
+      })
+    }
+
+    if (res.hasChanges) {
+      this.callbacks.onStateChanged?.(res.changedDelta, fromPeerId)
+      // Anti-Loop 转发：仅转发实际引发本地状态跃迁的 delta 给除来源外的在线 Peer。
+      await this.forwardDeltaExcept(fromPeerId, res.changedDelta)
+    }
+
+    // 若刚完成 NS1 收敛，立即重发 hello 继续追齐 NS2/NS3/NS4。
+    if (fromNs1Sync && !this.store.isRevoked(fromPeerId)) {
+      await this.transport.send(fromPeerId, this.buildHello())
+    }
+  }
+
+  private async handleGetBlobsReq(
+    fromPeerId: string,
+    sha256s: readonly string[],
+  ): Promise<void> {
+    const blobs: Record<string, string> = {}
+    const missing: string[] = []
+    for (const sha of sha256s) {
+      const bytes = this.store.blobs.get(sha)
+      if (bytes === undefined) {
+        missing.push(sha)
+      } else {
+        blobs[sha] = bytes.toString('base64')
+      }
+    }
+    await this.transport.send(fromPeerId, {
+      type: 'sync.getBlobsRes',
+      workspaceId: this.store.workspaceId,
+      blobs,
+      missing,
+    })
+  }
+
+  private async handleGetBlobsRes(
+    fromPeerId: string,
+    blobs: Record<string, string>,
+  ): Promise<void> {
+    for (const [sha, b64] of Object.entries(blobs)) {
+      const bytes = Buffer.from(b64, 'base64')
+      // 强制哈希核验，不匹配的恶意伪造 Blob 一律丢弃。
+      this.store.blobs.putVerified(sha, bytes)
+    }
+
+    // 1. 优先重试等待中的 Snapshot Reset。
+    const pendingSnap = this.pendingSnapshotByPeer.get(fromPeerId)
+    if (pendingSnap !== undefined) {
+      const snapRes = this.store.applySnapshotReset(pendingSnap)
+      if (snapRes.applied) {
+        this.pendingSnapshotByPeer.delete(fromPeerId)
+        for (const kicked of snapRes.kickedDevices) {
+          this.transport.disconnectPeer(kicked, 'device_revoked')
+          this.callbacks.onDeviceRevoked?.(kicked)
+        }
+        this.callbacks.onSnapshotReset?.(fromPeerId)
+      }
+    }
+
+    // 2. 重试因缺失 Blob 暂缓提交的 NS2 条目。
+    const pendingEntries = this.pendingNs2ByPeer.get(fromPeerId)
+    if (pendingEntries !== undefined && pendingEntries.length > 0) {
+      const res = this.store.mergeDelta({ ns2: pendingEntries })
+      if (res.pendingNs2Entries.length === 0) {
+        this.pendingNs2ByPeer.delete(fromPeerId)
+      } else {
+        this.pendingNs2ByPeer.set(fromPeerId, res.pendingNs2Entries)
+      }
+      if (res.hasChanges) {
+        this.callbacks.onStateChanged?.(res.changedDelta, fromPeerId)
+        await this.forwardDeltaExcept(fromPeerId, res.changedDelta)
+      }
+    }
+  }
+
+  private async handleSnapshotRes(
+    fromPeerId: string,
+    snapshot: WorkspaceSnapshot,
+  ): Promise<void> {
+    try {
+      const res = this.store.applySnapshotReset(snapshot)
+      if (!res.applied && res.missingBlobs.length > 0) {
+        this.pendingSnapshotByPeer.set(fromPeerId, snapshot)
+        await this.transport.send(fromPeerId, {
+          type: 'sync.getBlobsReq',
+          workspaceId: this.store.workspaceId,
+          sha256s: res.missingBlobs,
+        })
+        return
+      }
+      if (res.applied) {
+        for (const kicked of res.kickedDevices) {
+          this.transport.disconnectPeer(kicked, 'device_revoked')
+          this.callbacks.onDeviceRevoked?.(kicked)
+        }
+        this.callbacks.onSnapshotReset?.(fromPeerId)
+      }
+    } catch {
+      this.callbacks.onRejected?.(fromPeerId, ['snapshot_reset:invalid_integrity'])
+    }
+  }
+
+  private async forwardDeltaExcept(
+    sourcePeerId: string,
+    delta: WorkspaceDelta,
+  ): Promise<void> {
+    const msg: WorkspaceSyncMessage = {
+      type: 'sync.delta',
+      workspaceId: this.store.workspaceId,
+      delta,
+    }
+    for (const peerId of this.transport.listOnlinePeers()) {
+      if (peerId === sourcePeerId) continue
+      if (this.store.isRevoked(peerId)) continue
+      await this.transport.send(peerId, msg)
+    }
+  }
+}

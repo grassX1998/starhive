@@ -50,6 +50,7 @@ export const BROKER_FEATURES = [
   'scm.v1',
   'subtasks.v1',
   'mesh.v1',
+  'workspace.v1',
 ] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
@@ -106,6 +107,12 @@ export function hasUsageV1(features: Iterable<string>): boolean {
 export function hasMeshV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('mesh.v1')
+}
+
+/** 是否协商 workspace.v1（Zero-Hub Workspace 双级信任与去中心化状态同步）。 */
+export function hasWorkspaceV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('workspace.v1')
 }
 
 /** 已知 feature 名。 */

@@ -375,3 +375,4 @@ export type {
   ScanResult,
   SecretValueLookup,
 } from './agentConfig/index.js'
+export * from './workspace/index.js'
