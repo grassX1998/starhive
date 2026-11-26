@@ -240,8 +240,20 @@ describe('broker feature negotiation', () => {
     const connection = await gateway.waitForConnection(0)
     const hello = await connection.waitForHello()
     expect(gateway.featureRequests[0]).not.toContain('chat.v2')
+    expect(gateway.featureRequests[0]).not.toContain('chat.lazy.v1')
     expect(hello.caps).toEqual(['fs', 'git'])
     expect(hello.engines).toBeDefined()
+  })
+
+  it('具备 chat 能力时请求 chat.lazy.v1', async () => {
+    const { gateway } = await setup({
+      features: ['chat.v2', 'chat.v3', 'chat.lazy.v1', 'agentConfig.v1', 'engines.v1'],
+      chatSupported: true,
+    })
+    const connection = await gateway.waitForConnection(0)
+    await connection.waitForHello()
+    expect(gateway.featureRequests[0]).toContain('chat.v3')
+    expect(gateway.featureRequests[0]).toContain('chat.lazy.v1')
   })
 
   it('重连后重新协商：协商结果绑定当前连接', async () => {

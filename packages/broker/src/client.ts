@@ -477,7 +477,14 @@ export class BrokerClient {
     if (this.agentConfig !== null) features.push('agentConfig.v1', 'agentConfig.v2', 'agentConfig.v3')
     if (this.engines !== null) features.push('engines.v1', 'engines.v2')
     if (this.chatSupported && this.chat !== null) {
-      features.push('chat.v2', 'chat.v3', 'chat.childEvents.v1', 'chat.images.v1', 'tasks.v1')
+      features.push(
+        'chat.v2',
+        'chat.v3',
+        'chat.lazy.v1',
+        'chat.childEvents.v1',
+        'chat.images.v1',
+        'tasks.v1',
+      )
     }
     if (this.scm !== null) features.push('scm.v1')
     if (this.usage !== null) features.push('usage.v1')

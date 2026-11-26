@@ -596,4 +596,79 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const remainingBranches = (await gitMgr.branches({ root: repo })).branches.map(b => b.name)
     expect(remainingBranches).not.toContain('feat/delivered-mr')
   })
+
+  it('ensureHost applies resolveTaskRuntimePatch on initial Task chat launch', async () => {
+    const brokerRoot = await newDir('starhive-task-runtime-patch-')
+    const repo = await createRepo()
+    const wtRoot = join(brokerRoot, 'worktrees')
+    const gitMgr = createGitManager({ home: brokerRoot, worktreesDir: wtRoot, logger: silentLogger })
+    const capturedRuntimes: Array<{ env: Record<string, string>; extraPathDirs?: string[] }> = []
+
+    class CapturingStubAdapter extends StubEngineAdapter {
+      override async start(options: Parameters<StubEngineAdapter['start']>[0]): Promise<void> {
+        capturedRuntimes.push({
+          env: { ...options.runtime.env },
+          ...(options.runtime.extraPathDirs !== undefined
+            ? { extraPathDirs: [...options.runtime.extraPathDirs] }
+            : {}),
+        })
+        await super.start(options)
+      }
+    }
+
+    const manager = createChatManager({
+      root: brokerRoot,
+      home: brokerRoot,
+      git: gitMgr,
+      runtimeProvider: runtimeProvider(),
+      launcher: new InProcessLauncher(engine => new CapturingStubAdapter(engine)),
+      tasksAllowed: () => true,
+      resolveTaskRuntimePatch: async meta => {
+        if (meta.kind !== 'task' || meta.worktree === undefined) return null
+        return {
+          env: {
+            STARHIVE_TASK_MODE: '1',
+            STARHIVE_TASK_BRANCH: meta.worktree.branch,
+            STARHIVE_TASK_BASE_BRANCH: meta.worktree.baseBranch,
+            STARHIVE_TASK_DELIVERY_PROMPT: '1',
+            STARHIVE_TASK_BRIDGE_SOCKET: '/tmp/starhive-bridge.sock',
+            STARHIVE_TASK_BRIDGE_TOKEN: 'tok-test',
+          },
+          extraPathDirs: ['/tmp/starhive-task-bin'],
+        }
+      },
+      sink: { sendEvent: () => true },
+      logger: silentLogger,
+    })
+    managers.push(manager)
+    await manager.start()
+
+    const created = (await manager.dispatch('task.create', {
+      opId: 'patch-1',
+      projectPath: repo,
+      engine: 'claude',
+      baseRef: 'main',
+      branch: 'task/runtime-patch',
+      clientProto: 3,
+    })) as TaskCreateResponse
+
+    await manager.dispatch('chat.send', {
+      chatId: created.chatId,
+      text: 'check task env',
+      clientProto: 3,
+    })
+
+    await vi.waitFor(() => expect(capturedRuntimes.length).toBeGreaterThan(0))
+    expect(capturedRuntimes[0]).toMatchObject({
+      env: {
+        STARHIVE_TASK_MODE: '1',
+        STARHIVE_TASK_BRANCH: 'task/runtime-patch',
+        STARHIVE_TASK_BASE_BRANCH: 'main',
+        STARHIVE_TASK_DELIVERY_PROMPT: '1',
+        STARHIVE_TASK_BRIDGE_SOCKET: '/tmp/starhive-bridge.sock',
+        STARHIVE_TASK_BRIDGE_TOKEN: 'tok-test',
+      },
+      extraPathDirs: ['/tmp/starhive-task-bin'],
+    })
+  })
 })
