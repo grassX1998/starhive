@@ -545,6 +545,9 @@ export class BrokerClient {
     this.systemEngines?.start()
     this.authProbe?.start()
     this.taskMonitor?.start()
+    void this.taskBridge?.start().catch(error => {
+      this.logger.warn(`task bridge start failed: ${(error as Error).message}`)
+    })
     void this.subtaskIpc?.start().catch(error => {
       this.logger.warn(`subtask IPC start failed: ${(error as Error).message}`)
     })

@@ -1150,6 +1150,10 @@ svg.i.ft-icon {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+.ai-plan-steps.plain {
+  list-style: none;
+  padding-left: 0;
+}
 .ai-subh {
   font-size: 10.5px;
   font-weight: 600;

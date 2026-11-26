@@ -52,6 +52,22 @@ function formatTokens(n: number): string {
   return String(n)
 }
 
+const EXPLICIT_STEP_NUMBER_RE =
+  /^(?:\d+(?:\.\d+)*[.．、:：)）]|\d+(?:\.\d+)+\s+|[(（](?:\d+|[一二三四五六七八九十]+)[)）]|[一二三四五六七八九十]+[、.．:：)）]|第\s*(?:\d+|[一二三四五六七八九十百]+)\s*[步阶段章节部分条项]|(?:步骤|阶段|任务|里程碑)\s*(?:\d+|[一二三四五六七八九十]+))/
+const EXPLICIT_STEP_EN_RE =
+  /^(?:step|phase|stage|task|milestone|part)\s*\d+(?:[\s.:：\-—–)）]|$)/i
+const EXPLICIT_STEP_ROMAN_RE = /^[IVX]+[.．、)）]\s*/
+
+/** 判断计划步骤标题本身是否已带显式序数/章节编号，避免与 `<ol>` 默认序号叠加出现两列序数。 */
+export function hasExplicitStepNumber(step: string): boolean {
+  const trimmed = step.trim()
+  return (
+    EXPLICIT_STEP_NUMBER_RE.test(trimmed) ||
+    EXPLICIT_STEP_EN_RE.test(trimmed) ||
+    EXPLICIT_STEP_ROMAN_RE.test(trimmed)
+  )
+}
+
 export interface AgentInspectorPanelProps {
   snapshot: AgentRuntimeSnapshot | null
   onOpenChildSession?: (childRef: string, title: string) => void
@@ -360,7 +376,13 @@ export function AgentInspectorPanel({
               ) : null}
             </div>
             {latestPlan.steps.length > 0 ? (
-              <ol className="ai-plan-steps">
+              <ol
+                className={
+                  latestPlan.steps.some(hasExplicitStepNumber)
+                    ? 'ai-plan-steps plain'
+                    : 'ai-plan-steps'
+                }
+              >
                 {latestPlan.steps.map((step, idx) => (
                   <li key={`${idx}-${step}`}>{step}</li>
                 ))}
