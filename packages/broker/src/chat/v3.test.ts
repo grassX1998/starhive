@@ -554,7 +554,7 @@ describe('chat.v3 上行约束与消息幂等', () => {
       input: { kind: 'command', name: 'review' },
       clientProto: 3,
     })
-    await waitFor(
+    const cmdMsg = await waitFor(
       () =>
         frames.find(
           frame =>
@@ -564,6 +564,18 @@ describe('chat.v3 上行约束与消息幂等', () => {
         ),
       5_000,
       'command message',
+    )
+    await waitFor(
+      () =>
+        frames.find(
+          frame =>
+            frame.chatId === chatId &&
+            frame.seq > cmdMsg.seq &&
+            frame.event.type === 'turn_state' &&
+            frame.event.state === 'idle',
+        ),
+      5_000,
+      'command turn idle',
     )
 
     await manager.dispatch('chat.send', {

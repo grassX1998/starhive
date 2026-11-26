@@ -21,6 +21,11 @@ import { seedWorkspaceState } from './components/shell/appHelpers'
 import { AppMainContent } from './components/shell/AppMainContent'
 import { AppModals } from './components/shell/AppModals'
 import { readProjectOpen, Sidebar } from './components/Sidebar'
+import {
+  readSidebarTaskOpen,
+  readSidebarTaskScope,
+  type TaskQueueScope,
+} from './components/sidebar/taskQueue'
 import { StatusBar } from './components/StatusBar'
 import { ToastList } from './components/Toasts'
 import { ConnectionError, type SocketFactory, type UiConnection } from './conn/UiConnection'
@@ -580,6 +585,8 @@ export function App(props: AppProps): ReactNode {
   }, [archiveConfirm, archivingChat, performArchiveChat])
 
   const [projectOpen, setProjectOpen] = useState<Record<string, boolean>>(() => readProjectOpen())
+  const [taskQueueOpen, setTaskQueueOpen] = useState<boolean>(() => readSidebarTaskOpen())
+  const [taskQueueScope, setTaskQueueScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
   const {
     showAgentConfig,
     activePath,
@@ -601,6 +608,8 @@ export function App(props: AppProps): ReactNode {
     groupsCache,
     projectChatsByKey,
     projectOpen,
+    taskQueueOpen,
+    taskQueueScope,
     terminalRuntime,
     menu,
     setMenu,
@@ -689,6 +698,10 @@ export function App(props: AppProps): ReactNode {
           sessionOrder={sessionOrder}
           projectOpen={projectOpen}
           onProjectOpenChange={setProjectOpen}
+          taskQueueOpen={taskQueueOpen}
+          onTaskQueueOpenChange={setTaskQueueOpen}
+          taskQueueScope={taskQueueScope}
+          onTaskQueueScopeChange={setTaskQueueScope}
           hints={hints}
           orphans={selectOrphanWorkspaces(ws).map(orphan => ({
             key: orphan.key,
@@ -768,6 +781,14 @@ export function App(props: AppProps): ReactNode {
           draftRequests={taskDraftRequests}
           onDraftDismiss={dismissTaskDraft}
           onArchiveChat={handleArchiveProjectChat}
+          onOpenProjectChat={(key, chatId) => {
+            dismissTaskDraft(key)
+            activateProject(key)
+            patchProject(key, {
+              activeChatId: chatId,
+              layout: { chatCollapsed: false },
+            })
+          }}
           onChatListChanged={refreshDeviceChats}
           onReportChatTasks={reportChatTasks}
           onCloseExecPanel={() => dispatch({ type: 'panel', open: false })}

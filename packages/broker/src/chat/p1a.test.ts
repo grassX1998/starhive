@@ -255,7 +255,9 @@ function onHostLines(
 afterEach(async () => {
   for (const manager of managers.splice(0)) await manager.stop().catch(() => undefined)
   for (const socket of sockets.splice(0)) socket.destroy()
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+  for (const root of roots.splice(0)) {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
 })
 
 describe('P1a 兼容底座', () => {

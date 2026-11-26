@@ -107,9 +107,10 @@ afterEach(async () => {
   }
   for (const host of hosts.splice(0)) {
     host.hardStop()
+    await host.done.catch(() => undefined)
   }
   for (const dir of dirs.splice(0)) {
-    await rm(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 })
 

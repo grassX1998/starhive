@@ -81,6 +81,17 @@ import {
   taskSetupProgressBodySchema,
 } from './task.js'
 import {
+  clusterNodeCallBodySchema,
+  clusterNodeCallResponseSchema,
+  clusterProjectsResponseSchema,
+  subtaskCreateBodySchema,
+  subtaskCreateResponseSchema,
+  subtaskDetailBodySchema,
+  subtaskDetailResponseSchema,
+  subtaskDispatchBodySchema,
+  subtaskDispatchResponseSchema,
+} from './subtask.js'
+import {
   gitFetchBodySchema,
   gitPushBodySchema,
   gitPushResponseSchema,
@@ -557,6 +568,36 @@ export const brokerOps = {
     kind: 'evt',
     direction: 'broker->gateway',
     body: taskSetupProgressBodySchema,
+  },
+  'subtask.create': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: subtaskCreateBodySchema,
+    response: subtaskCreateResponseSchema,
+  },
+  'subtask.dispatch': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: subtaskDispatchBodySchema,
+    response: subtaskDispatchResponseSchema,
+  },
+  'subtask.detail': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: subtaskDetailBodySchema,
+    response: subtaskDetailResponseSchema,
+  },
+  'cluster.projects': {
+    kind: 'req',
+    direction: 'broker->gateway',
+    body: ackBodySchema,
+    response: clusterProjectsResponseSchema,
+  },
+  'cluster.nodeCall': {
+    kind: 'req',
+    direction: 'broker->gateway',
+    body: clusterNodeCallBodySchema,
+    response: clusterNodeCallResponseSchema,
   },
   'task.refreshRemote': {
     kind: 'req',

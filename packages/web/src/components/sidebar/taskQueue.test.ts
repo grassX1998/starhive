@@ -1,0 +1,174 @@
+import type { ChatSummary, Project } from '@starhive/protocol'
+import { describe, expect, it } from 'vitest'
+
+import { projectKey } from '../../state/projects'
+import type { DeviceGroups } from '../../state/workspaceState'
+import { makeDevice } from '../../test/fixtures'
+import { selectSidebarTaskQueue } from './taskQueue'
+
+function makeProject(deviceId: string, path: string): Project {
+  return { deviceId, path, addedAt: '2026-11-25T00:00:00.000Z' }
+}
+
+function makeChat(overrides: Partial<ChatSummary> & { chatId: string }): ChatSummary {
+  return {
+    engine: 'agy',
+    cwd: '/work/starhive',
+    mode: 'default',
+    title: overrides.chatId,
+    turnState: 'idle',
+    pendingApprovals: 0,
+    kind: 'task',
+    worktree: {
+      path: `/wt/${overrides.chatId}`,
+      branch: `task/${overrides.chatId}`,
+      baseBranch: 'main',
+      managed: true,
+    },
+    createdAt: '2026-11-25T00:00:00Z',
+    updatedAt: '2026-11-25T01:00:00Z',
+    lastSeq: 1,
+    ...overrides,
+  }
+}
+
+describe('selectSidebarTaskQueue', () => {
+  it('按 待处理(提问>CI失败) > 已完成(可回收优先) > 进行中(主>子) > 离线 排序，同组按更新时间倒序', () => {
+    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'hub-node', status: 'online' })
+    const d2 = makeDevice({ deviceId: 'd-2', hostname: 'mac-air', status: 'offline' })
+    const k1 = projectKey('d-1', '/home/a/starhive')
+    const k2 = projectKey('d-2', '/Users/a/starhive')
+
+    const groups: DeviceGroups[] = [
+      {
+        device: d1,
+        groups: [{ key: k1, path: '/home/a/starhive', project: makeProject('d-1', '/home/a/starhive'), sessions: [] }],
+        loose: [],
+        suggestions: [],
+      },
+      {
+        device: d2,
+        groups: [{ key: k2, path: '/Users/a/starhive', project: makeProject('d-2', '/Users/a/starhive'), sessions: [] }],
+        loose: [],
+        suggestions: [],
+      },
+    ]
+
+    const result = selectSidebarTaskQueue({
+      groups,
+      scope: 'tasks',
+      projectChats: {
+        [k1]: [
+          makeChat({ chatId: 't-run-sub', turnState: 'idle', runningSubagents: 1, updatedAt: '2026-11-25T05:00:00Z' }),
+          makeChat({ chatId: 't-run-main', turnState: 'running', updatedAt: '2026-11-25T04:00:00Z' }),
+          makeChat({ chatId: 't-done-old', updatedAt: '2026-11-25T02:00:00Z' }),
+          makeChat({ chatId: 't-done-new', updatedAt: '2026-11-25T03:00:00Z' }),
+          makeChat({
+            chatId: 't-merged',
+            updatedAt: '2026-11-25T01:00:00Z',
+            remoteStatus: {
+              provider: 'github',
+              host: 'github.com',
+              ownerRepo: 'org/starhive',
+              branch: 'task/t-merged',
+              baseBranch: 'main',
+              mergedIntoBase: true,
+              ci: { state: 'passed', total: 2, passed: 2, failed: 0, pending: 0, checks: [] },
+              syncedAt: '2026-11-25T01:00:00Z',
+            },
+          }),
+          makeChat({
+            chatId: 't-ci-fail',
+            updatedAt: '2026-11-25T02:30:00Z',
+            remoteStatus: {
+              provider: 'github',
+              host: 'github.com',
+              ownerRepo: 'org/starhive',
+              branch: 'task/t-ci-fail',
+              baseBranch: 'main',
+              mergedIntoBase: false,
+              ci: { state: 'failed', total: 2, passed: 1, failed: 1, pending: 0, checks: [] },
+              syncedAt: '2026-11-25T02:30:00Z',
+            },
+          }),
+          makeChat({ chatId: 't-wait', pendingApprovals: 1, updatedAt: '2026-11-25T01:30:00Z' }),
+          makeChat({ chatId: 't-archived', archived: true, pendingApprovals: 2 }),
+        ],
+        [k2]: [makeChat({ chatId: 't-offline', pendingApprovals: 1, updatedAt: '2026-11-25T09:00:00Z' })],
+      },
+    })
+
+    expect(result.items.map(item => item.chat.chatId)).toEqual([
+      't-wait',
+      't-ci-fail',
+      't-merged',
+      't-done-new',
+      't-done-old',
+      't-run-main',
+      't-run-sub',
+      't-offline',
+    ])
+    expect(result.attentionCount).toBe(2)
+    expect(result.sections.map(sec => [sec.bucket, sec.items.length])).toEqual([
+      ['attention', 2],
+      ['finished', 3],
+      ['running', 2],
+      ['offline', 1],
+    ])
+    // 跨设备同名项目标记 duplicateProject
+    expect(result.items.every(item => item.duplicateProject)).toBe(true)
+  })
+
+  it('仅 Task 模式下默认排除普通 Session，但待审批的普通 Session 会临时浮入待处理；含会话模式全部展示', () => {
+    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'hub-node', status: 'online' })
+    const k1 = projectKey('d-1', '/home/a/demo-proxy')
+    const groups: DeviceGroups[] = [
+      {
+        device: d1,
+        groups: [{ key: k1, path: '/home/a/demo-proxy', project: makeProject('d-1', '/home/a/demo-proxy'), sessions: [] }],
+        loose: [],
+        suggestions: [],
+      },
+    ]
+    const projectChats: Record<string, ChatSummary[]> = {
+      [k1]: [
+        makeChat({ chatId: 't-1', kind: 'task', updatedAt: '2026-11-25T01:00:00Z' }),
+        {
+          chatId: 's-idle',
+          engine: 'claude',
+          cwd: '/home/a/demo-proxy',
+          mode: 'default',
+          title: '普通已完成会话',
+          kind: 'session',
+          turnState: 'idle',
+          pendingApprovals: 0,
+          createdAt: '2026-11-25T00:00:00Z',
+          updatedAt: '2026-11-25T02:00:00Z',
+          lastSeq: 1,
+        },
+        {
+          chatId: 's-wait',
+          engine: 'claude',
+          cwd: '/home/a/demo-proxy',
+          mode: 'default',
+          title: '提问中的普通会话',
+          kind: 'session',
+          turnState: 'idle',
+          pendingApprovals: 1,
+          createdAt: '2026-11-25T00:00:00Z',
+          updatedAt: '2026-11-25T01:30:00Z',
+          lastSeq: 2,
+        },
+      ],
+    }
+
+    const tasksOnly = selectSidebarTaskQueue({ groups, projectChats, scope: 'tasks' })
+    expect(tasksOnly.items.map(item => item.chat.chatId)).toEqual(['s-wait', 't-1'])
+    expect(tasksOnly.items[0]?.promotedSession).toBe(true)
+    expect(tasksOnly.hasAnySession).toBe(true)
+
+    const allScope = selectSidebarTaskQueue({ groups, projectChats, scope: 'all' })
+    expect(allScope.items.map(item => item.chat.chatId)).toEqual(['s-wait', 's-idle', 't-1'])
+    expect(allScope.items[0]?.promotedSession).toBe(false)
+  })
+})
