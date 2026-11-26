@@ -15,6 +15,7 @@ import {
   type DeviceSummary,
   type PeerLinkMode,
   type Project,
+  type UpdateAvailable,
 } from '@starhive/protocol'
 import type { PeerRouter } from '@starhive/web-server'
 
@@ -27,6 +28,7 @@ export interface MeshPeerRouterOptions {
   getSelfSummary: () => DeviceSummary
   pool: MtlsPeerPool
   callbacks: PeerPoolCallbacks
+  getUpdateAvailable?: (deviceId: string, currentVersion: string) => UpdateAvailable | undefined
 }
 
 /**
@@ -40,6 +42,10 @@ export class MeshPeerRouter implements PeerRouter {
   private readonly getSelfSummary: () => DeviceSummary
   private readonly pool: MtlsPeerPool
   private readonly callbacks: PeerPoolCallbacks
+  private readonly getUpdateAvailable?: (
+    deviceId: string,
+    currentVersion: string,
+  ) => UpdateAvailable | undefined
   private readonly localSession: PeerSession
   private readonly localGen = 1
   private readonly activeExecs = new Map<string, Set<string>>()
@@ -51,6 +57,7 @@ export class MeshPeerRouter implements PeerRouter {
     this.getSelfSummary = options.getSelfSummary
     this.pool = options.pool
     this.callbacks = options.callbacks
+    this.getUpdateAvailable = options.getUpdateAvailable
 
     this.localSession = this.runtime.createSession({
       peerDeviceId: this.selfDeviceId,
@@ -107,20 +114,31 @@ export class MeshPeerRouter implements PeerRouter {
     return this.pool.isOnline(deviceId) ? 'direct' : 'offline'
   }
 
+  enrichSummary(summary: DeviceSummary): DeviceSummary {
+    const updateAvailable = this.getUpdateAvailable?.(summary.deviceId, summary.version)
+    if (updateAvailable === undefined) {
+      if (summary.updateAvailable === undefined) return summary
+      const { updateAvailable: _ignored, ...rest } = summary
+      return rest
+    }
+    return { ...summary, updateAvailable }
+  }
+
   getSummary(deviceId: string): DeviceSummary | undefined {
     if (deviceId === this.selfDeviceId) {
-      return { ...this.getSelfSummary(), status: 'online', linkMode: 'local' }
+      return this.enrichSummary({ ...this.getSelfSummary(), status: 'online', linkMode: 'local' })
     }
-    return this.pool.getSummary(deviceId)
+    const remote = this.pool.getSummary(deviceId)
+    return remote === undefined ? undefined : this.enrichSummary(remote)
   }
 
   listSummaries(): DeviceSummary[] {
-    const selfSummary: DeviceSummary = {
+    const selfSummary: DeviceSummary = this.enrichSummary({
       ...this.getSelfSummary(),
       status: 'online',
       linkMode: 'local',
-    }
-    return [selfSummary, ...this.pool.listSummaries()]
+    })
+    return [selfSummary, ...this.pool.listSummaries().map(summary => this.enrichSummary(summary))]
   }
 
   async request<T extends BrokerReqOp>(

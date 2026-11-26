@@ -79,6 +79,8 @@ export const gatewayInfoResponseSchema = z
   })
   .strict()
 
+export type GatewayInfoResponse = z.infer<typeof gatewayInfoResponseSchema>
+
 /** POST /api/login */
 export const loginRequestSchema = z
   .object({

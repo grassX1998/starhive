@@ -108,10 +108,19 @@ export class LocalWebService implements WebConfigController {
     this.config = this.loadConfig(options.initialConfig)
 
     let authRef: LocalWebAuth | null = null
+    let uiHubRef: MeshUiHub | null = null
+    let routerRef: MeshPeerRouter | null = null
     this.bridge = new MtlsAuthorityBridge({
       authorityUrl: options.authorityUrl,
       getCaPem: () => options.certManager.tlsMaterial?.caPem ?? options.gatewayCa ?? null,
       getAuthorityCookie: localCookie => authRef?.getAuthorityCookie(localCookie),
+      onDeviceUpdatesChanged: () => {
+        if (routerRef === null || uiHubRef === null) return
+        for (const summary of routerRef.listSummaries()) {
+          uiHubRef.deviceStatus(summary)
+        }
+      },
+      onUpdateStatus: update => uiHubRef?.updateStatus(update),
     })
 
     this.auth = new LocalWebAuth({
@@ -120,10 +129,9 @@ export class LocalWebService implements WebConfigController {
     })
     authRef = this.auth
 
-    let uiHubRef: MeshUiHub | null = null
-    let routerRef: MeshPeerRouter | null = null
     const callbacks = {
-      onDeviceChanged: (summary: DeviceSummary) => uiHubRef?.deviceStatus(summary),
+      onDeviceChanged: (summary: DeviceSummary) =>
+        uiHubRef?.deviceStatus(routerRef?.enrichSummary(summary) ?? summary),
       onPeerDisconnected: (deviceId: string, gen: number) => uiHubRef?.peerDisconnected(deviceId, gen),
       onExecOutput: (deviceId: string, body: Parameters<MeshUiHub['execOutput']>[1]) =>
         uiHubRef?.execOutput(deviceId, body),
@@ -175,6 +183,8 @@ export class LocalWebService implements WebConfigController {
       getSelfSummary: options.getSelfSummary,
       pool: this.pool,
       callbacks,
+      getUpdateAvailable: (deviceId, currentVersion) =>
+        this.bridge.getDeviceUpdateAvailable(deviceId, currentVersion),
     })
     routerRef = this.router
 
@@ -280,6 +290,7 @@ export class LocalWebService implements WebConfigController {
 
   async close(): Promise<void> {
     this.closing = true
+    this.bridge.close()
     await this.stopServer()
     this.uiHub.close()
     this.pool.close()

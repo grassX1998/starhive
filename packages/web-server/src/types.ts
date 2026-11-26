@@ -7,8 +7,10 @@ import type {
   BrokerResBody,
   DeviceCap,
   DeviceSummary,
+  GatewayInfoResponse,
   PeerLinkMode,
   Project,
+  UpdateAvailable,
   UpdateRecord,
   UsageQueryResponse,
 } from '@starhive/protocol'
@@ -87,6 +89,12 @@ export interface AuthorityBridge {
   ): Promise<boolean>
   /** 查询全局升级记录（供 /ws/ui resume 回填，离线返回空数组）。 */
   listUpdates(ids?: readonly string[]): UpdateRecord[]
+  /** 可选：向 Authority 查询控制面版本与可更新状态（离线/无会话返回 undefined，调用方降级本机信息）。 */
+  getGatewayInfo?(sessionCookie: string): Promise<GatewayInfoResponse | undefined>
+  /** 可选：向 Authority 同步各设备可更新版本缓存（内置短期去重；离线静默忽略）。 */
+  syncDeviceUpdates?(sessionCookie: string, options?: { force?: boolean }): Promise<void>
+  /** 可选：读取已缓存的设备可更新版本（若目标版本等于当前运行版本则自动忽略）。 */
+  getDeviceUpdateAvailable?(deviceId: string, currentVersion: string): UpdateAvailable | undefined
 }
 
 export interface WebTlsMaterial {

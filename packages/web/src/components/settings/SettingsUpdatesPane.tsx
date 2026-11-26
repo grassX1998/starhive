@@ -163,8 +163,8 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
       .then(res => {
         setGithubState(res.state)
         syncFormFromSource(res.state)
+        props.onArtifactsSynced?.()
         if (res.importedCount > 0) {
-          props.onArtifactsSynced?.()
           props.onToast?.(`已从 GitHub 同步并校验 ${res.importedCount} 个新制品`)
         } else if (res.state.lastError !== undefined) {
           props.onToast?.(`同步完成但有告警：${res.state.lastError}`)

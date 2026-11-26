@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-11-26
+
+### 问题修复
+- 补齐分布式本地 Web（`@starhive/web-server` + `MtlsAuthorityBridge`）的服务更新能力：同步展示控制面真实版本与可更新标记、合并每台设备的 `updateAvailable` 至 REST 与 `/ws/ui` 推送、代理升级后实时轮询并广播 `update.status`，控制面离线时保持优雅降级。
+- 点击「检查更新」后同步刷新设备列表、服务信息与制品列表，避免界面状态滞后。
+
 ## [0.2.2] - 2026-11-26
 
 ### 问题修复

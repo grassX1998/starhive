@@ -330,6 +330,13 @@ export function AppModals(props: AppModalsProps): ReactNode {
               .then(info => dispatch({ type: 'gateway-info', info }))
               .catch(() => undefined)
             void props.api
+              .getDevices()
+              .then(result => {
+                dispatch({ type: 'devices', devices: result.devices })
+                wsDispatch({ type: 'devices', devices: result.devices })
+              })
+              .catch(() => undefined)
+            void props.api
               .listArtifacts()
               .then(result => dispatch({ type: 'artifacts', artifacts: result.artifacts }))
               .catch(() => undefined)

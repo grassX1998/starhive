@@ -362,18 +362,27 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
     if (pathname === '/api/gateway') {
       if (method !== 'GET') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
       const tlsInfo = deps.getTlsInfo?.()
-      const payload = gatewayInfoResponseSchema.parse({
-        version: deps.version,
-        protocol: PROTOCOL_VERSION,
-        startedAt: deps.startedAt,
-        ...(tlsInfo !== undefined ? { tls: tlsInfo } : {}),
-      })
+      const authorityInfo = await deps.authorityBridge?.getGatewayInfo?.(sessionCookie)
+      const payload = gatewayInfoResponseSchema.parse(
+        authorityInfo !== undefined
+          ? {
+              ...authorityInfo,
+              ...(tlsInfo !== undefined ? { tls: tlsInfo } : {}),
+            }
+          : {
+              version: deps.version,
+              protocol: PROTOCOL_VERSION,
+              startedAt: deps.startedAt,
+              ...(tlsInfo !== undefined ? { tls: tlsInfo } : {}),
+            },
+      )
       sendJson(req, res, 200, payload)
       return
     }
 
     if (pathname === '/api/devices') {
       if (method !== 'GET') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      await deps.authorityBridge?.syncDeviceUpdates?.(sessionCookie)
       const statusFilter = url.searchParams.get('status')
       let devices = deps.router.listSummaries()
       if (statusFilter === 'online' || statusFilter === 'offline') {

@@ -1,6 +1,17 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import type { UpdateRecord } from '@starhive/protocol'
+import {
+  BROKER_FEATURES,
+  FEATURE_HEADER,
+  deviceListResponseSchema,
+  formatFeatureHeader,
+  gatewayInfoResponseSchema,
+  updateListResponseSchema,
+  updateResponseSchema,
+  type GatewayInfoResponse,
+  type UpdateAvailable,
+  type UpdateRecord,
+} from '@starhive/protocol'
 import type { AuthorityBridge } from '@starhive/web-server'
 
 import { gatewayRequest } from '../http.js'
@@ -14,16 +25,33 @@ const AUTHORITY_PREFIXES = [
   '/api/config',
 ]
 
+const DEVICE_UPDATES_SYNC_TTL_MS = 10_000
+const UPDATE_POLL_INTERVAL_MS = 1_000
+const UPDATE_POLL_MAX_DURATION_MS = 90_000
+const MAX_CACHED_UPDATES = 100
+
 function isAuthorityRoute(method: string, pathname: string): boolean {
   if (AUTHORITY_PREFIXES.some(p => pathname === p || pathname.startsWith(`${p}/`))) return true
   if (method === 'DELETE' && /^\/api\/devices\/[^/]+$/.test(pathname)) return true
   return false
 }
 
+function isActiveUpdateStatus(status: UpdateRecord['status']): boolean {
+  return status === 'pending' || status === 'running'
+}
+
+function updateRecordKey(update: UpdateRecord): string {
+  return `${update.status}\u0000${update.detail ?? ''}\u0000${update.finishedAt ?? ''}`
+}
+
 export interface AuthorityBridgeOptions {
   authorityUrl: string
   getCaPem: () => string | null
   getAuthorityCookie: (localSessionCookie: string) => string | undefined
+  /** Authority 返回的设备可更新版本发生变化时触发（用于广播 device.status）。 */
+  onDeviceUpdatesChanged?: () => void
+  /** 经代理发起的升级任务状态变化时触发（用于广播 update.status）。 */
+  onUpdateStatus?: (update: UpdateRecord) => void
 }
 
 async function readRawBody(req: IncomingMessage): Promise<Buffer> {
@@ -38,17 +66,28 @@ async function readRawBody(req: IncomingMessage): Promise<Buffer> {
  * 分布式 Web BFF → Authority 的安全控制面代理：
  * - 仅代理全局管理路由（AgentConfig / 入域令牌 / 设备移除 / 制品与升级）；
  * - 严格使用用户登录时由管理员口令换取的 Authority Admin Session Cookie（绝不用设备 cert 越权）；
- * - 当 Authority 离线或不可达时返回 503，明确告知不影响本地与直连开发。
+ * - 同步控制面版本、设备可用更新（`updateAvailable`）与升级进度，保证分布式本地 Web 升级体验与中心一致；
+ * - 当 Authority 离线或不可达时返回 503 或静默降级，绝不影响本地与直连开发。
  */
 export class MtlsAuthorityBridge implements AuthorityBridge {
   private readonly authorityUrl: string
   private readonly getCaPem: () => string | null
   private readonly getAuthorityCookie: (localSessionCookie: string) => string | undefined
+  private readonly onDeviceUpdatesChanged?: () => void
+  private readonly onUpdateStatus?: (update: UpdateRecord) => void
+  private readonly updateAvailableByDevice = new Map<string, UpdateAvailable>()
+  private readonly activePolls = new Map<string, NodeJS.Timeout>()
+  private cachedUpdates: UpdateRecord[] = []
+  private lastDeviceUpdatesSyncMs = 0
+  private syncInflight: Promise<void> | null = null
+  private closed = false
 
   constructor(options: AuthorityBridgeOptions) {
     this.authorityUrl = options.authorityUrl.replace(/\/+$/, '')
     this.getCaPem = options.getCaPem
     this.getAuthorityCookie = options.getAuthorityCookie
+    this.onDeviceUpdatesChanged = options.onDeviceUpdatesChanged
+    this.onUpdateStatus = options.onUpdateStatus
   }
 
   get available(): boolean {
@@ -77,6 +116,60 @@ export class MtlsAuthorityBridge implements AuthorityBridge {
     } catch {
       return undefined
     }
+  }
+
+  /** 查询 Authority 真实服务版本与可更新状态；Authority 离线或无管理会话时返回 undefined。 */
+  async getGatewayInfo(sessionCookie: string): Promise<GatewayInfoResponse | undefined> {
+    if (!this.available || this.closed) return undefined
+    const authCookie = this.getAuthorityCookie(sessionCookie)
+    if (authCookie === undefined) return undefined
+    const origin = new URL(this.authorityUrl).origin
+    const ca = this.getCaPem()
+    try {
+      const res = await gatewayRequest(`${this.authorityUrl}/api/gateway`, {
+        method: 'GET',
+        headers: {
+          cookie: authCookie,
+          origin,
+        },
+        ...(ca !== null ? { ca } : {}),
+        timeoutMs: 5_000,
+      })
+      if (res.status !== 200) return undefined
+      const parsed = gatewayInfoResponseSchema.safeParse(JSON.parse(res.body.toString('utf8')))
+      return parsed.success ? parsed.data : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** 从 Authority 拉取最新设备可更新版本缓存（内置短期去重；离线静默忽略）。 */
+  async syncDeviceUpdates(
+    sessionCookie: string,
+    options?: { force?: boolean },
+  ): Promise<void> {
+    if (!this.available || this.closed) return
+    const authCookie = this.getAuthorityCookie(sessionCookie)
+    if (authCookie === undefined) return
+    const force = options?.force === true
+    if (!force && Date.now() - this.lastDeviceUpdatesSyncMs < DEVICE_UPDATES_SYNC_TTL_MS) {
+      return
+    }
+    if (this.syncInflight !== null) {
+      if (!force) return this.syncInflight
+      await this.syncInflight.catch(() => undefined)
+    }
+    const run = this.fetchDeviceUpdates(authCookie).finally(() => {
+      if (this.syncInflight === run) this.syncInflight = null
+    })
+    this.syncInflight = run
+    return run
+  }
+
+  getDeviceUpdateAvailable(deviceId: string, currentVersion: string): UpdateAvailable | undefined {
+    const cached = this.updateAvailableByDevice.get(deviceId)
+    if (cached === undefined || cached.version === currentVersion) return undefined
+    return cached
   }
 
   async proxyRequest(
@@ -125,6 +218,11 @@ export class MtlsAuthorityBridge implements AuthorityBridge {
         ...(ca !== null ? { ca } : {}),
         timeoutMs: 15_000,
       })
+
+      if (upstream.status >= 200 && upstream.status < 300) {
+        await this.observeProxySuccess(method, url.pathname, upstream.body, sessionCookie, authCookie)
+      }
+
       res.statusCode = upstream.status
       const ct = upstream.headers['content-type']
       if (typeof ct === 'string') res.setHeader('content-type', ct)
@@ -147,7 +245,184 @@ export class MtlsAuthorityBridge implements AuthorityBridge {
     }
   }
 
-  listUpdates(_ids?: readonly string[]): UpdateRecord[] {
-    return []
+  listUpdates(ids?: readonly string[]): UpdateRecord[] {
+    if (ids === undefined || ids.length === 0) return [...this.cachedUpdates]
+    const set = new Set(ids)
+    return this.cachedUpdates.filter(item => set.has(item.updateId))
+  }
+
+  close(): void {
+    this.closed = true
+    for (const timer of this.activePolls.values()) clearTimeout(timer)
+    this.activePolls.clear()
+  }
+
+  private async fetchDeviceUpdates(authCookie: string): Promise<void> {
+    if (this.closed) return
+    const origin = new URL(this.authorityUrl).origin
+    const ca = this.getCaPem()
+    try {
+      const res = await gatewayRequest(`${this.authorityUrl}/api/devices`, {
+        method: 'GET',
+        headers: {
+          cookie: authCookie,
+          origin,
+          [FEATURE_HEADER]: formatFeatureHeader(BROKER_FEATURES),
+        },
+        ...(ca !== null ? { ca } : {}),
+        timeoutMs: 5_000,
+      })
+      if (res.status !== 200 || this.closed) return
+      const parsed = deviceListResponseSchema.safeParse(JSON.parse(res.body.toString('utf8')))
+      if (!parsed.success) return
+      this.lastDeviceUpdatesSyncMs = Date.now()
+      const next = new Map<string, UpdateAvailable>()
+      for (const device of parsed.data.devices) {
+        if (device.updateAvailable !== undefined) {
+          next.set(device.deviceId, device.updateAvailable)
+        }
+      }
+      if (this.replaceDeviceUpdates(next)) {
+        this.onDeviceUpdatesChanged?.()
+      }
+    } catch {
+      // Authority 离线时不阻断本地与直连设备摘要返回。
+    }
+  }
+
+  private replaceDeviceUpdates(next: Map<string, UpdateAvailable>): boolean {
+    let changed = next.size !== this.updateAvailableByDevice.size
+    if (!changed) {
+      for (const [id, value] of next) {
+        if (this.updateAvailableByDevice.get(id)?.version !== value.version) {
+          changed = true
+          break
+        }
+      }
+    }
+    if (!changed) return false
+    this.updateAvailableByDevice.clear()
+    for (const [id, value] of next) this.updateAvailableByDevice.set(id, value)
+    return true
+  }
+
+  private async observeProxySuccess(
+    method: string,
+    pathname: string,
+    body: Buffer,
+    sessionCookie: string,
+    authCookie: string,
+  ): Promise<void> {
+    if (method === 'GET' && pathname === '/api/updates') {
+      try {
+        const parsed = updateListResponseSchema.safeParse(JSON.parse(body.toString('utf8')))
+        if (parsed.success) {
+          this.cachedUpdates = parsed.data.updates.slice(0, MAX_CACHED_UPDATES)
+        }
+      } catch {
+        // ignore parse failure
+      }
+      return
+    }
+
+    if (method === 'GET' && pathname === '/api/releases/github') {
+      void this.syncDeviceUpdates(sessionCookie)
+      return
+    }
+
+    if (method === 'POST' && (pathname === '/api/releases/sync' || pathname === '/api/artifacts')) {
+      await this.syncDeviceUpdates(sessionCookie, { force: true })
+      return
+    }
+
+    if (method === 'POST' && pathname === '/api/updates') {
+      try {
+        const parsed = updateResponseSchema.safeParse(JSON.parse(body.toString('utf8')))
+        if (!parsed.success) return
+        const update = parsed.data.update
+        this.upsertCachedUpdate(update)
+        this.onUpdateStatus?.(update)
+        if (isActiveUpdateStatus(update.status)) {
+          this.startUpdatePolling(update, sessionCookie, authCookie)
+        } else {
+          void this.syncDeviceUpdates(sessionCookie, { force: true })
+        }
+      } catch {
+        // ignore parse failure
+      }
+    }
+  }
+
+  private upsertCachedUpdate(update: UpdateRecord): void {
+    this.cachedUpdates = [
+      update,
+      ...this.cachedUpdates.filter(item => item.updateId !== update.updateId),
+    ]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, MAX_CACHED_UPDATES)
+  }
+
+  private startUpdatePolling(
+    initial: UpdateRecord,
+    sessionCookie: string,
+    authCookie: string,
+  ): void {
+    if (this.closed) return
+    const existing = this.activePolls.get(initial.updateId)
+    if (existing !== undefined) clearTimeout(existing)
+
+    const startedAtMs = Date.now()
+    let lastKey = updateRecordKey(initial)
+
+    const schedule = (): void => {
+      if (this.closed) return
+      const timer = setTimeout(() => {
+        void pollOnce()
+      }, UPDATE_POLL_INTERVAL_MS)
+      timer.unref()
+      this.activePolls.set(initial.updateId, timer)
+    }
+
+    const pollOnce = async (): Promise<void> => {
+      this.activePolls.delete(initial.updateId)
+      if (this.closed) return
+      if (Date.now() - startedAtMs > UPDATE_POLL_MAX_DURATION_MS) return
+
+      const origin = new URL(this.authorityUrl).origin
+      const ca = this.getCaPem()
+      try {
+        const res = await gatewayRequest(
+          `${this.authorityUrl}/api/updates/${encodeURIComponent(initial.updateId)}`,
+          {
+            method: 'GET',
+            headers: { cookie: authCookie, origin },
+            ...(ca !== null ? { ca } : {}),
+            timeoutMs: 5_000,
+          },
+        )
+        if (this.closed) return
+        if (res.status === 200) {
+          const parsed = updateResponseSchema.safeParse(JSON.parse(res.body.toString('utf8')))
+          if (parsed.success) {
+            const current = parsed.data.update
+            const key = updateRecordKey(current)
+            if (key !== lastKey) {
+              lastKey = key
+              this.upsertCachedUpdate(current)
+              this.onUpdateStatus?.(current)
+            }
+            if (!isActiveUpdateStatus(current.status)) {
+              void this.syncDeviceUpdates(sessionCookie, { force: true })
+              return
+            }
+          }
+        }
+      } catch {
+        // 控制面自升级重启期间短暂不可达，继续轮询至恢复。
+      }
+      schedule()
+    }
+
+    schedule()
   }
 }
