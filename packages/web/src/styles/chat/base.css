@@ -98,6 +98,20 @@
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+.cmsg-time {
+  display: block;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted);
+  user-select: none;
+}
+.cmsg.user .cmsg-time {
+  text-align: right;
+  margin-top: -2px;
+}
+.cmsg.assistant .cmsg-time {
+  margin-top: 4px;
+}
 .cmsg.assistant.draft .md::after {
   content: '';
   display: inline-block;

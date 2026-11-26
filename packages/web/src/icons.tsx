@@ -132,6 +132,18 @@ const PATHS = {
       <path d="M5 4.7h.1M5 11.2h.1" />
     </>
   ),
+  laptop: (
+    <>
+      <rect x="2.5" y="3" width="11" height="7.5" rx="1.4" />
+      <path d="M1.5 12.5h13" />
+    </>
+  ),
+  monitor: (
+    <>
+      <rect x="2" y="2.5" width="12" height="8.5" rx="1.5" />
+      <path d="M5.5 13.5h5M8 11v2.5" />
+    </>
+  ),
   key: (
     <>
       <circle cx="5.5" cy="10.5" r="2.8" />

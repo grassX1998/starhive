@@ -85,13 +85,17 @@ export function applyMessageEvent(
     if (item === undefined) continue
     if (item.kind === 'assistant' && item.draft) {
       const items = [...state.items]
-      items[cursor] = { ...item, text: message.text, draft: false }
+      items[cursor] = { ...item, text: message.text, at: message.at, draft: false }
       return { ...state, items }
     }
     if (item.kind === 'user') break
   }
   const { id, next } = helpers.itemId(state, 'assistant')
-  return helpers.pushItem(state, { kind: 'assistant', id, text: message.text, draft: false }, next)
+  return helpers.pushItem(
+    state,
+    { kind: 'assistant', id, text: message.text, at: message.at, draft: false },
+    next,
+  )
 }
 
 export function applySnapshotEvent(
@@ -119,6 +123,7 @@ export function applySnapshotEvent(
         kind: 'assistant',
         id: message.id || `assistant-${nextItemId}`,
         text: message.text,
+        at: message.at,
         draft: false,
       })
     }
@@ -129,6 +134,7 @@ export function applySnapshotEvent(
       kind: 'assistant',
       id: `assistant-${nextItemId}`,
       text: event.draft.text,
+      ...(state.summary?.updatedAt === undefined ? {} : { at: state.summary.updatedAt }),
       draft: true,
     })
     nextItemId += 1

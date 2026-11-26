@@ -507,4 +507,59 @@ describe('chat.lazy.v1 host buffering, blob offloading & history compaction', ()
     }
     expect(BROKER_FEATURES).toContain('chat.lazy.v1')
   })
+
+  it('negotiates chat.lazy.v1 with gateway and delivers reasoning_start and blob refs without unsupported_event gap', async () => {
+    const gw = new FakeGateway({ features: [...BROKER_FEATURES] })
+    gateways.push(gw)
+    const gwUrl = await gw.start()
+    const root = await tempRoot('starhive-lazy-on-root-')
+    const home = await tempRoot('starhive-lazy-on-home-')
+    const tmux = uniqueTmuxSocket('sh2lazyon')
+    tmuxSockets.push(tmux)
+    await enrollDevice({ gatewayUrl: gwUrl, token: gw.token, root })
+    const launcher = new LazyStubLauncher(() => new RichLazyAdapter())
+    launchers.push(launcher)
+    const broker = createBroker({
+      root,
+      home,
+      tmuxSocket: tmux,
+      logger: silentLogger,
+      toolsDetector: async () => ({ codex: false, claude: false, opencode: false }),
+      tailnetDetector: async () => null,
+      chatSupported: true,
+      chat: { runtimeProvider, launcher },
+    })
+    brokers.push(broker)
+    await broker.start()
+    const conn = await waitFor(() => gw.connections[0], 3000, 'fake gateway connection')
+    await waitFor(() => (conn.helloBodies.length > 0 ? true : undefined), 3000, 'broker hello')
+    expect(gw.featureRequests[0]).toContain('chat.lazy.v1')
+
+    const created = (await conn.request('chat.create', {
+      engine: 'claude',
+      cwd: home,
+    })) as { chatId: string }
+    await conn.request('chat.send', { chatId: created.chatId, text: 'hello' })
+    await waitFor(
+      () =>
+        conn.events.some(
+          ev =>
+            ev.op === 'chat.event' &&
+            (ev.body as any)?.event?.type === 'turn_state' &&
+            (ev.body as any)?.event?.state === 'idle',
+        ) || undefined,
+      3000,
+      'lazy gateway turn idle',
+    )
+    const chatEvents = conn.events
+      .filter(ev => ev.op === 'chat.event')
+      .map(ev => (ev.body as { event: Record<string, unknown> }).event)
+    expect(chatEvents.some(e => e.type === 'reasoning_start')).toBe(true)
+    expect(chatEvents.some(e => e.type === 'reasoning_end' && e.textRef !== undefined)).toBe(true)
+    expect(chatEvents.some(e => e.type === 'file_diff' && e.patchRef !== undefined)).toBe(true)
+    expect(chatEvents.some(e => e.type === 'tool_call' && e.inputRef !== undefined)).toBe(true)
+    expect(
+      chatEvents.some(e => e.type === 'gap' && e.reason === 'unsupported_event'),
+    ).toBe(false)
+  })
 })

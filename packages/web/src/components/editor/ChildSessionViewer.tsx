@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import type { ChatEngine } from '@starhive/protocol'
+import type { ChatCatalogFeature, ChatEngine } from '@starhive/protocol'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
@@ -8,12 +8,22 @@ import { Icon } from '../../icons'
 import { ScrollPane } from '../../layout'
 import type { ChatItem } from '../../state/chatStore'
 import { EmptyState, Notice, Spinner, Button } from '../../ui'
+import { createSessionBlobLoader } from '../chat/chatBlobCache'
 import {
   CHILD_LIVE_REFRESH_MS,
   describeChildHistoryError,
   loadChildItems,
 } from '../chat/chatCache'
 import { MessageList } from '../chat/MessageList'
+
+/** 子会话渲染启用的 chat.v3 展示能力集，与主对话 MessageList 保持一致。 */
+const CHILD_VIEW_FEATURES: ReadonlySet<ChatCatalogFeature> = new Set([
+  'subagents',
+  'toolOutput',
+  'childHistory',
+  'reasoningEnd',
+  'compaction',
+])
 
 export interface ChildSessionViewerProps {
   connection: UiConnection | null
@@ -31,6 +41,7 @@ export interface ChildSessionViewerProps {
   deviceHome?: string
   onOpenDiff: (path: string) => void
   onOpenFile?: (path: string, line?: number) => void
+  onOpenChildSession?: (childRef: string, title: string) => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
 }
 
@@ -61,7 +72,7 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
         setError(null)
       }
       try {
-        const next = await loadChildItems(connection, deviceId, chatId, childRef)
+        const next = await loadChildItems(connection, deviceId, chatId, childRef, engine)
         setItems(next)
         setLoading(false)
         setError(null)
@@ -75,7 +86,7 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
         return false
       }
     },
-    [chatId, childRef, connection, connectionOpen, deviceId],
+    [chatId, childRef, connection, connectionOpen, deviceId, engine],
   )
 
   // 切换子会话或手动点击刷新时立即拉取。
@@ -95,7 +106,7 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
     }
     setLoading(keyChanged || refreshSeq === 0 || itemsCountRef.current === 0)
     setError(null)
-    void loadChildItems(connection, deviceId, chatId, childRef)
+    void loadChildItems(connection, deviceId, chatId, childRef, engine)
       .then(next => {
         if (!active) return
         setItems(next)
@@ -111,7 +122,7 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
     return () => {
       active = false
     }
-  }, [chatId, childRef, connection, connectionOpen, deviceId, refreshSeq, sessionKey])
+  }, [chatId, childRef, connection, connectionOpen, deviceId, engine, refreshSeq, sessionKey])
 
   // 子代理运行中每 3 秒增量刷新；刚结束时再补拉一次最终结论。
   useEffect(() => {
@@ -142,8 +153,21 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
     }
   }, [connection, connectionOpen, fetchHistory, running])
 
+  const loadBlob = useMemo(
+    () => createSessionBlobLoader(connection, deviceId, chatId),
+    [chatId, connection, deviceId],
+  )
+
   const lastItem = items[items.length - 1]
-  const signature = `${sessionKey}:${items.length}:${lastItem !== undefined && 'text' in lastItem ? lastItem.text.length : 0}`
+  const lastDigest =
+    lastItem === undefined
+      ? ''
+      : lastItem.kind === 'tool'
+        ? `${lastItem.toolId}:${lastItem.status}:${lastItem.output?.length ?? 0}`
+        : 'text' in lastItem
+          ? `${lastItem.kind}:${lastItem.text.length}`
+          : lastItem.kind
+  const signature = `${sessionKey}:${items.length}:${lastDigest}`
 
   return (
     <ScrollPane
@@ -177,7 +201,13 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
           {error}
         </Notice>
       ) : items.length === 0 ? (
-        <EmptyState icon="agent" description={CHAT_UI.childEmpty} />
+        running ? (
+          <div className="cthinking">
+            <Spinner size="sm" label={CHAT_UI.thinking} />
+          </div>
+        ) : (
+          <EmptyState icon="agent" description={CHAT_UI.childEmpty} />
+        )
       ) : (
         <MessageList
           items={items}
@@ -186,8 +216,13 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
           {...(props.deviceHome === undefined ? {} : { deviceHome: props.deviceHome })}
           onOpenDiff={props.onOpenDiff}
           {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+          {...(props.onOpenChildSession === undefined
+            ? {}
+            : { onOpenChildSession: props.onOpenChildSession })}
           loadImage={props.loadImage}
+          loadBlob={loadBlob}
           v3
+          features={CHILD_VIEW_FEATURES}
         />
       )}
     </ScrollPane>

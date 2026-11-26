@@ -614,7 +614,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
                 {...(!inChildView && props.onUserAction !== undefined
                   ? { onUserAction: props.onUserAction }
                   : {})}
-                {...(!inChildView && props.onOpenChildSession !== undefined
+                {...(props.onOpenChildSession !== undefined
                   ? { onOpenChildSession: props.onOpenChildSession }
                   : {})}
                 loadImage={props.loadImage}

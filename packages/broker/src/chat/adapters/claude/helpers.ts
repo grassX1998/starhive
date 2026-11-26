@@ -6,19 +6,22 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 
-import { MAX_CHAT_TEXT_CHARS } from '@starhive/protocol'
+import { MAX_CHAT_DELTA_CHARS, MAX_CHAT_TEXT_CHARS } from '@starhive/protocol'
 import type {
   ChatApprovalKind,
   ChatAttachment,
   ChatCatalogMcp,
   ChatMessage,
   ChatQuestion,
+  ChatStreamEvent,
   ChatTodoItem,
   ChatToolDetail,
 } from '@starhive/protocol'
 
 import type { EngineRuntime, EngineStartOptions, SendPayload } from '../../contracts.js'
+import type { ChildHistoryEntry } from '../shared/childHistory.js'
 import { buildUnifiedDiff, splitDiffLines } from '../shared/diff.js'
+import { CLAUDE_CHILD_REF_RE } from './types.js'
 
 export const TOOL_DETAIL_TEXT_LIMIT = 4_000
 export const QUEUE_PREVIEW_LIMIT = 500
@@ -41,7 +44,10 @@ interface TranscriptEntry {
   id: string
   role: 'user' | 'assistant'
   parts: string[]
+  textParts: string[]
+  events: ChatStreamEvent[]
   at: string
+  textAt?: string
 }
 
 export type BuiltQuestions =
@@ -478,21 +484,9 @@ function transcriptUserText(content: unknown): string | undefined {
   return texts.length > 0 ? texts.join('\n\n') : undefined
 }
 
-function transcriptAssistantParts(content: unknown): string[] {
-  if (typeof content === 'string') return content.length > 0 ? [content] : []
-  if (!Array.isArray(content)) return []
-  const parts: string[] = []
-  for (const block of content) {
-    if (!isObject(block)) continue
-    if (block['type'] === 'text' && typeof block['text'] === 'string' && block['text'].length > 0) {
-      parts.push(block['text'])
-    } else if (block['type'] === 'tool_use' && typeof block['name'] === 'string') {
-      const input = isObject(block['input']) ? block['input'] : {}
-      parts.push(`[${block['name']}] ${summarizeToolCall(block['name'], input)}`)
-    }
-  }
-  return parts
-}
+const SUBAGENT_REASONING_MAX_CHARS = Math.min(16_000, MAX_CHAT_DELTA_CHARS)
+
+type ToolCallStreamEvent = Extract<ChatStreamEvent, { type: 'tool_call' }>
 
 function transcriptTimestamp(value: unknown): string {
   if (typeof value === 'string') {
@@ -502,9 +496,35 @@ function transcriptTimestamp(value: unknown): string {
   return new Date().toISOString()
 }
 
-export async function readSubagentTranscript(file: string): Promise<ChatMessage[]> {
+function transcriptTimestampMs(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined
+  const ms = Date.parse(value)
+  return Number.isNaN(ms) ? undefined : ms
+}
+
+function extractNestedChildRef(
+  toolName: string,
+  toolUseResult: Record<string, unknown> | undefined,
+  sessionId: string | undefined,
+): string | undefined {
+  if (sessionId === undefined || toolUseResult === undefined) return undefined
+  if (toolName !== 'Agent' && toolName !== 'Task') return undefined
+  const nestedAgentId = stringField(toolUseResult, 'agentId')
+  if (nestedAgentId === undefined) return undefined
+  const candidate = `${sessionId}:${nestedAgentId}`
+  return CLAUDE_CHILD_REF_RE.test(candidate) ? candidate : undefined
+}
+
+export async function readSubagentTranscriptEntries(
+  file: string,
+  sessionId?: string,
+): Promise<ChildHistoryEntry[]> {
   const entries: TranscriptEntry[] = []
   const byMessageId = new Map<string, TranscriptEntry>()
+  const toolCallsById = new Map<string, { event: ToolCallStreamEvent; startedAtMs?: number }>()
+  let reasoningSeq = 0
+  let fallbackToolSeq = 0
+
   const lines = createInterface({
     input: createReadStream(file, { encoding: 'utf8' }),
     crlfDelay: Infinity,
@@ -523,37 +543,162 @@ export async function readSubagentTranscript(file: string): Promise<ChatMessage[
     const message = parsed['message']
     if (!isObject(message)) continue
     const at = transcriptTimestamp(parsed['timestamp'])
+    const atMs = transcriptTimestampMs(parsed['timestamp'])
     const uuid = stringField(parsed, 'uuid')
     const fallbackId = `line-${entries.length}`
     const id = uuid !== undefined && uuid.length <= 128 ? uuid : fallbackId
+
     if (type === 'user') {
-      const text = transcriptUserText(message['content'])
+      const content = message['content']
+      const toolUseResult = isObject(parsed['tool_use_result']) ? parsed['tool_use_result'] : undefined
+      if (Array.isArray(content)) {
+        for (const block of content) {
+          if (!isObject(block) || block['type'] !== 'tool_result') continue
+          const toolUseId = stringField(block, 'tool_use_id')
+          if (toolUseId === undefined) continue
+          const tracked = toolCallsById.get(toolUseId)
+          if (tracked === undefined) continue
+          const failed = block['is_error'] === true
+          tracked.event.status = failed ? 'failed' : 'succeeded'
+          const rawOutput = contentToText(block['content']).trimEnd()
+          if (rawOutput.length > 0) {
+            tracked.event.output = truncate(rawOutput, TOOL_DETAIL_TEXT_LIMIT)
+          }
+          if (atMs !== undefined && tracked.startedAtMs !== undefined && atMs >= tracked.startedAtMs) {
+            tracked.event.durationMs = Math.round(atMs - tracked.startedAtMs)
+          }
+          const nestedRef = extractNestedChildRef(tracked.event.name, toolUseResult, sessionId)
+          if (nestedRef !== undefined) {
+            tracked.event.childRef = nestedRef
+          }
+        }
+      }
+      const text = transcriptUserText(content)
       if (text === undefined) continue
-      entries.push({ id, role: 'user', parts: [text], at })
+      entries.push({ id, role: 'user', parts: [text], textParts: [text], events: [], at, textAt: at })
       continue
     }
-    const parts = transcriptAssistantParts(message['content'])
+
     const messageId = stringField(message, 'id')
-    const existing = messageId !== undefined ? byMessageId.get(messageId) : undefined
-    if (existing !== undefined) {
-      existing.parts.push(...parts)
+    let target = messageId !== undefined ? byMessageId.get(messageId) : undefined
+    if (target === undefined) {
+      target = { id, role: 'assistant', parts: [], textParts: [], events: [], at }
+      entries.push(target)
+      if (messageId !== undefined) byMessageId.set(messageId, target)
+    }
+
+    const content = message['content']
+    if (typeof content === 'string') {
+      if (content.length > 0) {
+        target.parts.push(content)
+        target.textParts.push(content)
+        target.textAt = at
+      }
       continue
     }
-    const entry: TranscriptEntry = { id, role: 'assistant', parts, at }
-    entries.push(entry)
-    if (messageId !== undefined) byMessageId.set(messageId, entry)
+    if (!Array.isArray(content)) continue
+
+    for (const block of content) {
+      if (!isObject(block)) continue
+      const blockType = block['type']
+      if (blockType === 'thinking') {
+        const thinking =
+          typeof block['thinking'] === 'string'
+            ? block['thinking']
+            : typeof block['text'] === 'string'
+              ? block['text']
+              : ''
+        const trimmed = thinking.trim()
+        if (trimmed.length > 0) {
+          reasoningSeq += 1
+          target.events.push({
+            type: 'reasoning_delta',
+            text: truncate(trimmed, SUBAGENT_REASONING_MAX_CHARS),
+            blockId: `sub-reason-${reasoningSeq}`,
+          })
+        }
+        continue
+      }
+      if (blockType === 'text' && typeof block['text'] === 'string' && block['text'].length > 0) {
+        target.parts.push(block['text'])
+        target.textParts.push(block['text'])
+        target.textAt = at
+        continue
+      }
+      if (blockType === 'tool_use' && typeof block['name'] === 'string' && block['name'].length > 0) {
+        const rawName = block['name']
+        const input = isObject(block['input']) ? block['input'] : {}
+        const summary = summarizeToolCall(rawName, input)
+        target.parts.push(`[${rawName}] ${summary}`)
+        const rawToolId = stringField(block, 'id')
+        fallbackToolSeq += 1
+        const toolId = (rawToolId ?? `sub-tool-${fallbackToolSeq}`).slice(0, 128)
+        const described = describeTool(rawName, input)
+        const toolEvent: ToolCallStreamEvent = {
+          type: 'tool_call',
+          id: toolId,
+          name: rawName.slice(0, 128),
+          status: 'running',
+          summary: summary.slice(0, MAX_CHAT_TEXT_CHARS),
+          input: stringifyTruncated(input),
+          ...(described.kind !== undefined ? { kind: described.kind } : {}),
+          ...(described.detail !== undefined ? { detail: described.detail } : {}),
+        }
+        target.events.push(toolEvent)
+        toolCallsById.set(toolId, { event: toolEvent, ...(atMs !== undefined ? { startedAtMs: atMs } : {}) })
+        const diff = computeFileDiff(rawName, input)
+        if (diff !== undefined) {
+          target.events.push({
+            type: 'file_diff',
+            path: diff.path,
+            added: diff.added,
+            removed: diff.removed,
+            ...(diff.patch !== undefined ? { patch: diff.patch.slice(0, MAX_CHAT_TEXT_CHARS) } : {}),
+          })
+        }
+      }
+    }
   }
-  const messages: ChatMessage[] = []
+
+  const result: ChildHistoryEntry[] = []
   for (const entry of entries) {
-    if (entry.parts.length === 0) continue
-    messages.push({
-      id: entry.id,
-      role: entry.role,
-      text: entry.parts.join('\n\n').slice(0, MAX_CHAT_TEXT_CHARS),
-      at: entry.at,
+    if (entry.parts.length === 0 && entry.events.length === 0) continue
+    const fallbackMessage: ChatMessage | undefined =
+      entry.parts.length > 0
+        ? {
+            id: entry.id,
+            role: entry.role,
+            text: entry.parts.join('\n\n').slice(0, MAX_CHAT_TEXT_CHARS),
+            at: entry.at,
+          }
+        : undefined
+    const events: ChatStreamEvent[] = [...entry.events]
+    if (entry.role === 'user' && fallbackMessage !== undefined) {
+      events.push({ type: 'message', message: fallbackMessage })
+    } else if (entry.textParts.length > 0) {
+      events.push({
+        type: 'message',
+        message: {
+          id: entry.id,
+          role: 'assistant',
+          text: entry.textParts.join('\n\n').slice(0, MAX_CHAT_TEXT_CHARS),
+          at: entry.textAt ?? entry.at,
+        },
+      })
+    }
+    result.push({
+      ...(fallbackMessage !== undefined ? { message: fallbackMessage } : {}),
+      events,
     })
   }
-  return messages
+  return result
+}
+
+export async function readSubagentTranscript(file: string): Promise<ChatMessage[]> {
+  const entries = await readSubagentTranscriptEntries(file)
+  return entries
+    .map(entry => entry.message)
+    .filter((message): message is ChatMessage => message !== undefined)
 }
 
 export function computeFileDiff(

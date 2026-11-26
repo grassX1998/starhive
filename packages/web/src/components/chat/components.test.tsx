@@ -492,4 +492,56 @@ describe('ChatView / MessageList', () => {
     expect(cpp.container.querySelector('.ccode-lang')).toHaveTextContent('cpp')
     await waitFor(() => expect(cpp.container.querySelector('code.hljs .hljs-keyword')).toBeTruthy())
   })
+
+  it('每条用户与助手消息均展示上次更新相对时间，且流式增量与定稿均正确维护时间戳', () => {
+    vi.useFakeTimers()
+    try {
+      const baseMs = Date.parse('2026-11-25T12:00:00.000Z')
+      vi.setSystemTime(baseMs)
+
+      let state = createChatState({ deviceId: 'd-1', chatId: 'time-chat', engine: 'claude', mode: 'default' })
+      state = chatReducer(state, {
+        type: 'event',
+        seq: 1,
+        event: {
+          type: 'message',
+          message: {
+            id: 'u1',
+            role: 'user',
+            text: '查一下状态',
+            at: new Date(baseMs - 90_000).toISOString(),
+          },
+        },
+      })
+      state = chatReducer(state, {
+        type: 'event',
+        seq: 2,
+        at: new Date(baseMs - 12_000).toISOString(),
+        event: { type: 'text_delta', text: '正在整理…' },
+      })
+
+      const { rerender } = render(<MessageList items={state.items} />)
+      expect(screen.getByText('1 分钟前')).toBeInTheDocument()
+      expect(screen.getByText('12 秒前')).toBeInTheDocument()
+
+      // 定稿 message 到达后采用服务端 message.at，并在时间推进后自动更新展示。
+      state = chatReducer(state, {
+        type: 'event',
+        seq: 3,
+        event: {
+          type: 'message',
+          message: {
+            id: 'a1',
+            role: 'assistant',
+            text: '状态正常。',
+            at: new Date(baseMs - 3_600_000 * 2).toISOString(),
+          },
+        },
+      })
+      rerender(<MessageList items={state.items} />)
+      expect(screen.getByText('2 小时前')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

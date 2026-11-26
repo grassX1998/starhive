@@ -325,6 +325,19 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     )
   }
 
+  async function populateRuntime(meta: ChatMeta, runtime: ChatRuntime): Promise<void> {
+    if (runtime.runtime !== null && !('unavailable' in runtime.runtime)) return
+    const resolved = await resolveRuntimeFor(meta)
+    if (isDeferredMissingSecret(resolved)) {
+      runtime.runtime = null
+      return
+    }
+    await bindRuntimeMeta(meta, resolved).catch(error => {
+      logger.warn(`failed to bind runtime meta: ${(error as Error).message}`)
+    })
+    runtime.runtime = await applyTaskRuntimePatch(meta, resolved, options.resolveTaskRuntimePatch, logger)
+  }
+
   async function sendRuntime(runtime: ChatRuntime): Promise<void> {
     if (runtime.runtimeSending !== null) {
       await runtime.runtimeSending
@@ -334,15 +347,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       if (runtime.runtime === null || 'unavailable' in runtime.runtime) {
         const meta = await readChatMeta(root, runtime.chatId)
         if (meta === null) return
-        const resolved = await resolveRuntimeFor(meta)
-        if (isDeferredMissingSecret(resolved)) {
-          runtime.runtime = null
-          return
-        }
-        await bindRuntimeMeta(meta, resolved).catch(error => {
-          logger.warn(`failed to bind runtime meta: ${(error as Error).message}`)
-        })
-        runtime.runtime = await applyTaskRuntimePatch(meta, resolved, options.resolveTaskRuntimePatch, logger)
+        await populateRuntime(meta, runtime)
       }
       const result = runtime.runtime
       if (result === null) return
@@ -692,13 +697,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       if (runtime.unoperable) {
         throw new ChatOpError('SERVICE_UNAVAILABLE', '对话服务不可操作')
       }
-      if (runtime.runtime === null || 'unavailable' in runtime.runtime) {
-        const resolved = await resolveRuntimeFor(meta)
-        runtime.runtime = isDeferredMissingSecret(resolved) ? null : resolved
-      }
-      await bindRuntimeMeta(meta, runtime.runtime).catch(error => {
-        logger.warn(`failed to bind runtime meta: ${(error as Error).message}`)
-      })
+      await populateRuntime(meta, runtime)
       const alive = await options.launcher.isAlive(chatId).catch(() => false)
       if (!alive) {
         await options.launcher.ensure({ chatId, root, cwd: meta.cwd })
