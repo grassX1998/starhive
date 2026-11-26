@@ -5,6 +5,7 @@ import {
   decodeTerminalFrame,
   downgradeChatEventImages,
   encodeTerminalFrame,
+  hasChatChildEventsV1,
   hasChatLazyV1,
   hasEnginesV2,
   hasMeshV1,
@@ -605,6 +606,36 @@ export class MeshUiHub {
         ...projected,
         chats: projected.chats.map(c => projectChatSummary(conn, c)),
       }
+    }
+    if (frame.op === 'chat.history') {
+      const historyResult = result as BrokerResBody<'chat.history'>
+      if (!hasChatLazyV1(conn.features) || !conn.features.has('chat.images.v1')) {
+        return {
+          ...historyResult,
+          events: historyResult.events.map(entry => ({
+            seq: entry.seq,
+            event: projectChatEvent(conn, entry),
+          })),
+        }
+      }
+      return historyResult
+    }
+    if (frame.op === 'chat.childHistory') {
+      const childResult = result as BrokerResBody<'chat.childHistory'>
+      if (childResult.events === undefined) return childResult
+      if (!hasChatChildEventsV1(conn.features)) {
+        const { events: _events, ...rest } = childResult
+        return rest
+      }
+      if (!hasChatLazyV1(conn.features) || !conn.features.has('chat.images.v1')) {
+        return {
+          ...childResult,
+          events: childResult.events.map((event, index) =>
+            projectChatEvent(conn, { seq: index + 1, event }),
+          ),
+        }
+      }
+      return childResult
     }
     if (frame.op === 'chat.create' || frame.op === 'chat.close' || frame.op === 'chat.rename' || frame.op === 'chat.archive' || frame.op === 'task.create' || frame.op === 'task.archive') {
       this.chatsChanged(deviceId)

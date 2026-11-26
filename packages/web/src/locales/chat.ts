@@ -5,6 +5,22 @@ export function formatDurationSeconds(seconds: number): string {
   return rest === 0 ? `${minutes} 分钟` : `${minutes} 分 ${rest} 秒`
 }
 
+/** 对话消息相对时间（「刚刚 / N 秒前 / N 分钟前 / N 小时前 / N 天前」）；无效时间戳返回 null。 */
+export function formatMessageRelativeTime(
+  iso: string | null | undefined,
+  now: number = Date.now(),
+): string | null {
+  if (iso === null || iso === undefined || iso === '') return null
+  const seen = Date.parse(iso)
+  if (Number.isNaN(seen)) return null
+  const seconds = Math.max(0, Math.floor((now - seen) / 1000))
+  if (seconds < 5) return '刚刚'
+  if (seconds < 60) return `${seconds} 秒前`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`
+  return `${Math.floor(seconds / 86400)} 天前`
+}
+
 export const CHAT_UI = {
   upcomingHint: '对话界面正在准备中。上线后可以在这里阅读分析、审查改动，并把建议一键应用到编辑器。',
   outdatedHint: '更新这台设备后，就能使用图形化对话。',
@@ -363,6 +379,7 @@ export const CHAT_UI = {
   planExpiredHint: '计划审阅已失效，不会再执行',
   /** chat.v3 第三批：消息操作菜单（分叉 / 回退）。 */
   msgActions: '消息操作',
+  msgUpdatedAt: (dateTime: string): string => `上次更新：${dateTime}`,
   msgCopy: '复制',
   msgCopied: '已复制这条消息',
   msgFork: '从这里分叉',

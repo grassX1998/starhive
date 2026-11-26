@@ -1,4 +1,5 @@
 import {
+  hasChatChildEventsV1,
   hasChatLazyV1,
   hasEnginesV2,
   hasImageAttachment,
@@ -353,6 +354,23 @@ async function handleForwardedOp(
       } as UiResBody<typeof frame.op>
     }
     return historyResult as UiResBody<typeof frame.op>
+  }
+  if (frame.op === 'chat.childHistory') {
+    const childResult = result as BrokerResBody<'chat.childHistory'>
+    if (childResult.events === undefined) return childResult as UiResBody<typeof frame.op>
+    if (!hasChatChildEventsV1(conn.features)) {
+      const { events: _events, ...rest } = childResult
+      return rest as UiResBody<typeof frame.op>
+    }
+    if (!hasChatLazyV1(conn.features) || !conn.features.has('chat.images.v1')) {
+      return {
+        ...childResult,
+        events: childResult.events.map((event, index) =>
+          chatEventFor(conn, { seq: index + 1, event }),
+        ),
+      } as UiResBody<typeof frame.op>
+    }
+    return childResult as UiResBody<typeof frame.op>
   }
   return result as UiResBody<typeof frame.op>
 }

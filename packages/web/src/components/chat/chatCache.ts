@@ -2,12 +2,13 @@ import {
   CHAT_ENGINE_MODES,
   type ChatEngine,
   type ChatMode,
+  type ChatStreamEvent,
   type DeviceSummary,
 } from '@starhive/protocol'
 
 import { ConnectionError, type UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI, sessionKindAvailable } from '../../copy'
-import type { ChatItem, ChatState } from '../../state/chatStore'
+import { foldChatStreamEvents, type ChatItem, type ChatState } from '../../state/chatStore'
 
 /** 新建对话的托管引擎（由 starhive 安装，缺失时去「引擎版本」处理）。 */
 export const MANAGED_CHAT_ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
@@ -68,32 +69,54 @@ export function pickerEngines(device: DeviceSummary | undefined): readonly ChatE
     : [...MANAGED_CHAT_ENGINES, 'agy']
 }
 
-/** 拉取子会话历史（跟随 nextCursor 分页）并映射为只读消息项。 */
+/** 拉取子会话历史（跟随 nextCursor 分页）并映射为与主对话一致的消息项。 */
 export async function loadChildItems(
   connection: UiConnection,
   deviceId: string,
   chatId: string,
   childRef: string,
+  engine: ChatEngine = 'claude',
 ): Promise<ChatItem[]> {
-  const items: ChatItem[] = []
+  const fallbackItems: ChatItem[] = []
+  const streamEvents: ChatStreamEvent[] = []
+  let hasStructuredEvents = false
   let cursor: string | undefined
   for (let page = 0; page < CHILD_HISTORY_MAX_PAGES; page += 1) {
     const result = await connection.chatChildHistory(deviceId, chatId, {
       childRef,
       ...(cursor === undefined ? {} : { cursor }),
     })
+    if (result.events !== undefined) {
+      hasStructuredEvents = true
+      streamEvents.push(...result.events)
+    }
     for (const msg of result.messages) {
-      const idx = items.length
-      items.push(
+      const idx = fallbackItems.length
+      fallbackItems.push(
         msg.role === 'user'
-          ? { kind: 'user', id: msg.id || `cuser-${idx}`, text: msg.text, at: msg.at }
-          : { kind: 'assistant', id: msg.id || `casst-${idx}`, text: msg.text, draft: false },
+          ? {
+              kind: 'user',
+              id: msg.id || `cuser-${idx}`,
+              text: msg.text,
+              at: msg.at,
+              ...(msg.attachments === undefined ? {} : { attachments: msg.attachments }),
+            }
+          : {
+              kind: 'assistant',
+              id: msg.id || `casst-${idx}`,
+              text: msg.text,
+              at: msg.at,
+              draft: false,
+            },
       )
     }
     cursor = result.nextCursor
     if (cursor === undefined) break
   }
-  return items
+  if (hasStructuredEvents && streamEvents.length > 0) {
+    return foldChatStreamEvents(streamEvents, engine)
+  }
+  return fallbackItems
 }
 
 /** 将子会话历史拉取失败映射为面向用户的明确提示，避免吞掉具体原因。 */
