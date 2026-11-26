@@ -81,6 +81,8 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
 
     const baseSelect = await screen.findByRole('combobox')
     expect(baseSelect).toHaveValue('main')
+    const fetchRemoteCheckbox = screen.getByRole('checkbox', { name: '从远端最新拉起' })
+    expect(fetchRemoteCheckbox).toBeChecked()
     expect(connection.createTask).not.toHaveBeenCalled()
 
     const textarea = screen.getByPlaceholderText(/描述这项任务的目标/)
@@ -90,8 +92,10 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
     await waitFor(() => expect(connection.createTask).toHaveBeenCalledTimes(1))
     const callBody = (connection.createTask as ReturnType<typeof vi.fn>).mock.calls[0]![1] as {
       opId: string
+      fetchRemote?: boolean
       initialInput: { text: string }
     }
+    expect(callBody.fetchRemote).toBe(true)
     expect(callBody.initialInput.text).toBe('修复认证流程')
 
     act(() => {
@@ -120,6 +124,74 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
       worktree: { path: '/wt/feat', branch: 'feat/fix-auth', baseBranch: 'main' },
     })
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-new', 'claude'))
+  })
+
+  it('远端拉取失败后解除表单锁定，允许取消勾选从远端最新拉起并重试', async () => {
+    const createTask = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("fatal: couldn't find remote ref local-only"))
+      .mockResolvedValueOnce({
+        chatId: 't-local',
+        worktree: { path: '/wt/local', branch: 'task/local', baseBranch: 'local-only' },
+      })
+    const connection = {
+      subscribe: () => () => undefined,
+      gitBranches: vi.fn(async () => ({
+        current: 'local-only',
+        branches: [{ name: 'local-only', current: true }],
+      })),
+      createTask,
+    } as unknown as UiConnection
+
+    const onCreated = vi.fn()
+    render(
+      <TaskDraftView
+        connection={connection}
+        connectionOpen
+        deviceId="d-1"
+        projectPath="/home/alpha/starhive"
+        device={makeDevice({
+          deviceId: 'd-1',
+          caps: ['fs', 'git', 'chat'],
+          tools: { claude: true, codex: false },
+        })}
+        onDismiss={vi.fn()}
+        onCreated={onCreated}
+        onNotice={vi.fn()}
+      />,
+    )
+
+    await screen.findByRole('combobox')
+    const fetchRemoteCheckbox = screen.getByRole('checkbox', { name: '从远端最新拉起' })
+    expect(fetchRemoteCheckbox).toBeChecked()
+
+    fireEvent.change(screen.getByPlaceholderText(/描述这项任务的目标/), {
+      target: { value: '从本地分支拉起' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送并创建 Task' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /couldn't find remote ref local-only/,
+    )
+    expect(createTask).toHaveBeenNthCalledWith(
+      1,
+      'd-1',
+      expect.objectContaining({ baseRef: 'local-only', fetchRemote: true }),
+    )
+
+    // 失败后允许修改配置并重试
+    expect(fetchRemoteCheckbox).toBeEnabled()
+    fireEvent.click(fetchRemoteCheckbox)
+    expect(fetchRemoteCheckbox).not.toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(createTask).toHaveBeenCalledTimes(2))
+    expect(createTask).toHaveBeenNthCalledWith(
+      2,
+      'd-1',
+      expect.objectContaining({ baseRef: 'local-only', fetchRemote: false }),
+    )
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-local', 'claude'))
   })
 
   it('非 Git 仓库自动退回 Session 模式并直接新建普通对话', async () => {
