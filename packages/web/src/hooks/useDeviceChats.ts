@@ -86,7 +86,30 @@ export function useDeviceChats(options: {
         }
         if (gensRef.current[deviceId] !== gen) return
         const activeOnly = sortChats(all.filter(chat => chat.archived !== true))
-        setChatsByDevice(current => ({ ...current, [deviceId]: activeOnly }))
+        setChatsByDevice(current => {
+          const prevList = current[deviceId]
+          if (prevList === undefined || prevList.length === 0) {
+            return { ...current, [deviceId]: activeOnly }
+          }
+          const prevById = new Map(prevList.map(item => [item.chatId, item]))
+          const merged = activeOnly.map(fresh => {
+            const existing = prevById.get(fresh.chatId)
+            if (existing === undefined || existing.lastSeq <= fresh.lastSeq) return fresh
+            return {
+              ...fresh,
+              turnState: existing.turnState,
+              pendingApprovals: existing.pendingApprovals,
+              lastSeq: existing.lastSeq,
+              ...(existing.runningSubagents !== undefined
+                ? { runningSubagents: existing.runningSubagents }
+                : {}),
+              ...(existing.runningBgTasks !== undefined
+                ? { runningBgTasks: existing.runningBgTasks }
+                : {}),
+            }
+          })
+          return { ...current, [deviceId]: merged }
+        })
       } catch {
         // 静默容错；单项目 ChatColumn 仍有独立提示。
       }
@@ -144,9 +167,13 @@ export function useDeviceChats(options: {
         return
       }
       if (event.type === 'chat-subscribed') {
+        const syncedSummary: ChatSummary =
+          event.replayTo > event.summary.lastSeq
+            ? { ...event.summary, lastSeq: event.replayTo }
+            : event.summary
         setChatsByDevice(current => ({
           ...current,
-          [event.deviceId]: upsertSummary(current[event.deviceId] ?? [], event.summary),
+          [event.deviceId]: upsertSummary(current[event.deviceId] ?? [], syncedSummary),
         }))
         return
       }
@@ -181,22 +208,25 @@ export function useDeviceChats(options: {
           let changed = false
           const next = list.map(chat => {
             if (chat.chatId !== event.chatId) return chat
+            // 回放事件（seq <= summary.lastSeq）已包含在 chat.list / chat.subscribe 摘要中，
+            // 不可再次累加 pendingApprovals 或用旧轮次 turn_state 覆写当前状态。
+            if (event.seq <= chat.lastSeq) return chat
             if (inner.type === 'turn_state') {
-              const turnState: ChatSummary['turnState'] =
-                inner.state === 'running' ? 'running' : 'idle'
-              if (chat.turnState === turnState) return chat
               changed = true
-              return { ...chat, turnState }
+              return { ...chat, turnState: inner.state, lastSeq: event.seq }
             }
             if (inner.type === 'approval_req' || inner.type === 'question_req') {
               changed = true
-              return { ...chat, pendingApprovals: chat.pendingApprovals + 1 }
+              return {
+                ...chat,
+                pendingApprovals: chat.pendingApprovals + 1,
+                lastSeq: event.seq,
+              }
             }
             if (inner.type === 'approval_res' || inner.type === 'question_res') {
               const count = Math.max(0, chat.pendingApprovals - 1)
-              if (count === chat.pendingApprovals) return chat
               changed = true
-              return { ...chat, pendingApprovals: count }
+              return { ...chat, pendingApprovals: count, lastSeq: event.seq }
             }
             return chat
           })

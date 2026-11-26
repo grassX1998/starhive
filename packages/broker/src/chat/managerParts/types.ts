@@ -206,4 +206,5 @@ export interface ChatManagerOpsContext {
   recycleIfStale: (runtime: ChatRuntime) => Promise<void>
   requestHost: (runtime: ChatRuntime, op: ChatHostOp, body: unknown) => Promise<unknown>
   emit: (chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string) => void
+  handleLiveEvent: (runtime: ChatRuntime, seq: number, event: ChatStreamEvent) => void
 }

@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises'
 import { createServer, connect, type Server, type Socket } from 'node:net'
 
 import {
+  ChatSummaryChangeTracker,
   HOST_PROTO,
   chatIdSchema,
   chatStreamEventSchema,
@@ -41,7 +42,6 @@ import type {
   ConnectWaiter,
   PendingHostOp,
 } from './managerParts/types.js'
-import { countRunningTasks, isExplicitBgToolEvent, isSubagentToolEvent } from './storage/state-reducer.js'
 import { KeyedLock } from './shared/keyed-lock.js'
 import { chatSocketPath, ensureSocketDir, removeSocketFile } from './socket-path.js'
 import {
@@ -74,18 +74,9 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   let stopping = false
   let startScanPromise: Promise<void> | null = null
   const knownTurnStates = new Map<string, ChatTurnState>()
-  const activeTaskToolIds = new Map<string, Set<string>>()
+  const summaryTracker = new ChatSummaryChangeTracker()
   const chatsChanged = createChatsChangedNotifier(options.sink.onChatsChanged, () => stopping)
   const notifyChatsChanged = chatsChanged.notify
-
-  function taskToolsFor(chatId: string): Set<string> {
-    let set = activeTaskToolIds.get(chatId)
-    if (set === undefined) {
-      set = new Set<string>()
-      activeTaskToolIds.set(chatId, set)
-    }
-    return set
-  }
 
   async function withCwdLock<T>(cwd: string, action: () => Promise<T>): Promise<T> {
     return cwdLock.run(cwd, action)
@@ -270,8 +261,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         meta.configRev > 0 ? { configRev: meta.configRev } : undefined,
       )
       if ('unavailable' in result) return { unavailable: result.unavailable }
-      const withSubtask = enrichRuntimeWithSubtaskIpc(result, meta, options.subtaskRuntimeFor)
-      return applyTaskRuntimePatch(meta, withSubtask, options.resolveTaskRuntimePatch, logger)
+      return enrichRuntimeWithSubtaskIpc(result, meta, options.subtaskRuntimeFor)
     } catch (error) {
       return { unavailable: { reason: 'install-failed', message: (error as Error).message } }
     }
@@ -331,6 +321,19 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     )
   }
 
+  async function populateRuntime(meta: ChatMeta, runtime: ChatRuntime): Promise<void> {
+    if (runtime.runtime !== null && !('unavailable' in runtime.runtime)) return
+    const resolved = await resolveRuntimeFor(meta)
+    if (isDeferredMissingSecret(resolved)) {
+      runtime.runtime = null
+      return
+    }
+    await bindRuntimeMeta(meta, resolved).catch(error => {
+      logger.warn(`failed to bind runtime meta: ${(error as Error).message}`)
+    })
+    runtime.runtime = await applyTaskRuntimePatch(meta, resolved, options.resolveTaskRuntimePatch, logger)
+  }
+
   async function sendRuntime(runtime: ChatRuntime): Promise<void> {
     if (runtime.runtimeSending !== null) {
       await runtime.runtimeSending
@@ -340,15 +343,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       if (runtime.runtime === null || 'unavailable' in runtime.runtime) {
         const meta = await readChatMeta(root, runtime.chatId)
         if (meta === null) return
-        const resolved = await resolveRuntimeFor(meta)
-        if (isDeferredMissingSecret(resolved)) {
-          runtime.runtime = null
-          return
-        }
-        await bindRuntimeMeta(meta, resolved).catch(error => {
-          logger.warn(`failed to bind runtime meta: ${(error as Error).message}`)
-        })
-        runtime.runtime = resolved
+        await populateRuntime(meta, runtime)
       }
       const result = runtime.runtime
       if (result === null) return
@@ -572,6 +567,10 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       if (runtime.liveBuffer.length > CHAT_EVENT_RING_LIMIT) runtime.liveBuffer.shift()
       return
     }
+    handleLiveEvent(runtime, seq, event)
+  }
+
+  function handleLiveEvent(runtime: ChatRuntime, seq: number, event: ChatStreamEvent): void {
     emit(runtime.chatId, seq, event)
     if (event.type === 'usage' && event.turn !== undefined && options.onUsage !== undefined) {
       void reportUsageEvent(runtime.chatId, seq, event, runtime.runtime).catch(error => {
@@ -580,41 +579,10 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     }
     if (event.type === 'turn_state') {
       knownTurnStates.set(runtime.chatId, event.state)
+    }
+    if (summaryTracker.observe(runtime.chatId, event)) {
       listSummaryCache.delete(runtime.chatId)
       notifyChatsChanged()
-    } else if (
-      event.type === 'approval_req' ||
-      event.type === 'approval_res' ||
-      event.type === 'question_req' ||
-      event.type === 'question_res'
-    ) {
-      listSummaryCache.delete(runtime.chatId)
-      notifyChatsChanged()
-    } else if (event.type === 'tool_call') {
-      // 普通前台工具（Read/Edit/Bash 等）不影响 ChatSummary，避免每步触发全客户端 chat.list 风暴；
-      // 仅子代理、显式后台任务或非 running 轮次任务状态跃迁时通知。
-      const lowerName = event.name.toLowerCase()
-      const isQuestionTool =
-        lowerName === 'ask_question' ||
-        lowerName === 'askuserquestion' ||
-        lowerName === 'request_user_input'
-      if (event.parentId === undefined && !isQuestionTool) {
-        const taskSet = taskToolsFor(runtime.chatId)
-        const active = event.status === 'started' || event.status === 'running'
-        const isTrackedKind = isSubagentToolEvent(event) || isExplicitBgToolEvent(event)
-        if (active) {
-          const turnState = knownTurnStates.get(runtime.chatId)
-          const countsAsTask = isTrackedKind || (turnState !== undefined && turnState !== 'running')
-          if (countsAsTask && !taskSet.has(event.id)) {
-            taskSet.add(event.id)
-            listSummaryCache.delete(runtime.chatId)
-            notifyChatsChanged()
-          }
-        } else if (taskSet.delete(event.id) || isTrackedKind) {
-          listSummaryCache.delete(runtime.chatId)
-          notifyChatsChanged()
-        }
-      }
     }
     if (
       event.type === 'turn_state' &&
@@ -642,7 +610,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     if (runtime.socket !== socket) return
     runtime.socket = null
     runtime.connected = false
-    activeTaskToolIds.delete(runtime.chatId)
+    summaryTracker.clearKey(runtime.chatId)
     knownTurnStates.delete(runtime.chatId)
     listSummaryCache.delete(runtime.chatId)
     for (const [id, pending] of runtime.pendingOps) {
@@ -725,13 +693,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       if (runtime.unoperable) {
         throw new ChatOpError('SERVICE_UNAVAILABLE', '对话服务不可操作')
       }
-      if (runtime.runtime === null || 'unavailable' in runtime.runtime) {
-        const resolved = await resolveRuntimeFor(meta)
-        runtime.runtime = isDeferredMissingSecret(resolved) ? null : resolved
-      }
-      await bindRuntimeMeta(meta, runtime.runtime).catch(error => {
-        logger.warn(`failed to bind runtime meta: ${(error as Error).message}`)
-      })
+      await populateRuntime(meta, runtime)
       const alive = await options.launcher.isAlive(chatId).catch(() => false)
       if (!alive) {
         await options.launcher.ensure({ chatId, root, cwd: meta.cwd })
@@ -868,6 +830,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     recycleIfStale,
     requestHost,
     emit,
+    handleLiveEvent,
   }
   const subtaskHandlers = createSubtaskOpHandlers(opsCtx)
   const dispatch = createChatOpDispatcher(opsCtx, subtaskHandlers)

@@ -350,7 +350,9 @@ class AgentHostRuntime {
         resolved.type === 'message' ||
         resolved.type === 'mode_changed' ||
         resolved.type === 'approval_req' ||
-        resolved.type === 'approval_res'
+        resolved.type === 'approval_res' ||
+        resolved.type === 'question_req' ||
+        resolved.type === 'question_res'
       ) {
         this.touchMeta()
         await this.persistMeta()

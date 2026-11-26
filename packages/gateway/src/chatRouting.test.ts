@@ -123,4 +123,59 @@ describe('chat replay routing', () => {
       await test.cleanup()
     }
   })
+
+  it('broadcasts debounced chats.changed to unsubscribed chat.v2 UIs on live summary-affecting chat.event', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2', 'chat.v3'])
+      const legacyUi = await connectUi(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials, ['chat.v2', 'chat.v3'])
+      try {
+        await brokerHello(broker, { protocol: 2, caps: ['chat'] })
+
+        // 高频 text_delta 与定向回放帧（带 subscriptionId）均不应触发 chats.changed。
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 1,
+          event: { type: 'text_delta', text: 'stream' },
+        })
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 2,
+          subscriptionId: 'replay-sub-1',
+          event: { type: 'turn_state', state: 'running', turnId: 't1' },
+        })
+        await expect(ui.nextEvent('chats.changed', 160)).rejects.toThrow(/timed out/)
+
+        // 实时 turn_state（未订阅该 chatId 的 UI 也能收到 chats.changed，用于实时刷新左侧状态图标）。
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 3,
+          event: { type: 'turn_state', state: 'running', turnId: 't1' },
+        })
+        expect((await ui.nextEvent('chats.changed')).body).toEqual({
+          deviceId: credentials.deviceId,
+        })
+        await expect(legacyUi.nextEvent('chats.changed', 150)).rejects.toThrow(/timed out/)
+
+        // 实时 question_res 也应触发 chats.changed，解除左侧等待态图标。
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 4,
+          event: { type: 'question_res', requestId: 'abcd1234-1', status: 'answered', by: 'user' },
+        })
+        expect((await ui.nextEvent('chats.changed')).body).toEqual({
+          deviceId: credentials.deviceId,
+        })
+      } finally {
+        broker.close()
+        ui.close()
+        legacyUi.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
 })

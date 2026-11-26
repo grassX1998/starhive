@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import {
+  ChatSummaryChangeTracker,
   downgradeChatEventImages,
   hasChatLazyV1,
   hasEnginesV2,
@@ -330,6 +331,7 @@ export class PeerSession {
 export class DeviceRuntime {
   readonly deps: DeviceRuntimeDeps
   private readonly sessions = new Set<PeerSession>()
+  private readonly summaryTracker = new ChatSummaryChangeTracker()
 
   constructor(deps: DeviceRuntimeDeps) {
     this.deps = deps
@@ -353,14 +355,23 @@ export class DeviceRuntime {
     return [...this.sessions]
   }
 
-  /** 扇出 chat.event：定向回放帧只发给拥有该 subscriptionId 的会话，实时帧发给所有订阅该 chatId 的会话。 */
+  /**
+   * 扇出 chat.event：
+   * - 定向回放帧只发给拥有该 subscriptionId 的会话；
+   * - 实时帧发给订阅该 chatId 的会话；若该实时事件会影响 ChatSummary（turn_state / 审批 / 问题卡 /
+   *   模式 / 子 Agent 与后台任务），也同步发给其余 chat.v2 会话，以驱动远端 MeshUiHub 实时刷新侧栏状态。
+   */
   fanoutChatEvent(body: BrokerEvtBody<'chat.event'>): boolean {
+    const summaryChanged =
+      body.subscriptionId === undefined
+        ? this.summaryTracker.observe(body.chatId, body.event)
+        : false
     let delivered = false
     for (const session of this.sessions) {
       if (session.isClosed || !session.hasFeature('chat.v2')) continue
       if (body.subscriptionId !== undefined) {
         if (!session.ownsSubscriptionId(body.subscriptionId)) continue
-      } else if (!session.ownsChat(body.chatId)) {
+      } else if (!summaryChanged && !session.ownsChat(body.chatId)) {
         continue
       }
       let projected = session.hasFeature('chat.v3') ? body : projectChatEventBodyToV2(body)
