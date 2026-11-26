@@ -898,6 +898,34 @@ describe('chat.v3 第三批上行转发与摘要投影', () => {
             },
           },
         ])
+
+        // chat.childHistory 对未协商 chat.childEvents.v1 的旧 UI 剥离 events 字段，避免 strict 解析失败。
+        oldV3Ui.sendRequest('child-old', 'chat.childHistory', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          childRef: 'sub-1',
+        })
+        const childReq = await broker.nextRequest('chat.childHistory')
+        broker.sendResponse(childReq.id, {
+          messages: [{ id: 'm1', role: 'assistant', text: 'done', at: AT }],
+          events: [
+            {
+              type: 'tool_call',
+              id: 't1',
+              name: 'Read',
+              status: 'succeeded',
+              summary: '读取文件 /repo/a.ts',
+              kind: 'read',
+              detail: { path: '/repo/a.ts' },
+            },
+          ],
+        })
+        const childRes = await oldV3Ui.nextResponse('child-old')
+        expect(childRes.ok).toBe(true)
+        expect(childRes.body).toEqual({
+          messages: [{ id: 'm1', role: 'assistant', text: 'done', at: AT }],
+        })
+        expect(childRes.body).not.toHaveProperty('events')
       } finally {
         broker.close()
         lazyUi.close()

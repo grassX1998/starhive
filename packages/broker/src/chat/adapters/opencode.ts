@@ -7,8 +7,8 @@ import { join } from 'node:path'
 import type {
   ChatApprovalDecision,
   ChatCatalogMcp,
+  ChatChildHistoryResponse,
   ChatEngine,
-  ChatMessage,
   ChatMode,
   ChatRevertState,
 } from '@starhive/protocol'
@@ -586,7 +586,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
   childHistory(req: {
     childRef: string
     cursor?: string
-  }): Promise<{ messages: ChatMessage[]; nextCursor?: string }> {
+  }): Promise<ChatChildHistoryResponse> {
     return this.sessionOps.childHistory(req)
   }
 
