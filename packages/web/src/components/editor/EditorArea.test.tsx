@@ -333,4 +333,64 @@ describe('EditorArea 三种编辑状态', () => {
     // 消息时间标签正确渲染。
     expect(container.querySelectorAll('time.cmsg-time').length).toBe(2)
   })
+
+  it('只读子会话回退到旧版 messages 时过滤空白助手占位消息，并在运行中显示底部加载指示', async () => {
+    const chatChildHistory = vi.fn(async () => ({
+      messages: [
+        { id: 'u1', role: 'user' as const, text: '网关删 SpAuth 补 Scope', at: '2026-11-24T00:00:00.000Z' },
+        { id: 'a1', role: 'assistant' as const, text: '', at: '2026-11-24T00:01:00.000Z' },
+        { id: 'a2', role: 'assistant' as const, text: '   \n\n  ', at: '2026-11-24T00:02:00.000Z' },
+        { id: 'a3', role: 'assistant' as const, text: '', at: '2026-11-24T00:03:00.000Z' },
+      ],
+    }))
+    const connection = { chatChildHistory } as unknown as EditorAreaProps['connection']
+    const childDoc = {
+      kind: 'child-session' as const,
+      id: 'child:chat-1:ses_legacy',
+      path: 'child:chat-1:ses_legacy',
+      name: 'fixer: 网关删 SpAuth 补 Scope',
+      chatId: 'chat-1',
+      childRef: 'ses_legacy',
+      engine: 'opencode' as const,
+    }
+    const { container } = render(
+      <EditorArea
+        {...makeProps({
+          docs: [makeDoc(), childDoc],
+          activeDocId: childDoc.id,
+          connection,
+          deviceId: 'dev-1',
+          agentRuntime: {
+            deviceId: 'dev-1',
+            chatId: 'chat-1',
+            engine: 'opencode',
+            title: '主任务',
+            turnState: 'running',
+            mode: 'build',
+            pendingApprovals: [],
+            pendingQuestionsCount: 0,
+            subagents: [
+              {
+                kind: 'tool',
+                id: 't-sub-legacy',
+                toolId: 't-sub-legacy',
+                name: 'subagent',
+                status: 'running',
+                summary: 'fixer: 网关删 SpAuth 补 Scope',
+                childRef: 'ses_legacy',
+              },
+            ],
+            bgTasks: [],
+            runningSubagents: 1,
+            runningBgTasks: 0,
+          },
+        })}
+      />,
+    )
+
+    expect(await screen.findByText('网关删 SpAuth 补 Scope')).toBeInTheDocument()
+    // 仅用户消息保留 1 个相对时间，3 条空助手消息不得渲染成孤立时间戳。
+    expect(container.querySelectorAll('time.cmsg-time').length).toBe(1)
+    expect(container.querySelector('.ed-child-live-foot')).not.toBeNull()
+  })
 })

@@ -152,6 +152,65 @@ describe('OpenCode subagent status, inbox filtering & childHistory', () => {
     })
   })
 
+  it('extractChildHistoryEntries supports OpenCode 2.4 created/ran/completed timestamps, streaming tool state and skips whitespace text', () => {
+    const raw = {
+      data: [
+        {
+          id: 'msg_a_v24',
+          type: 'assistant',
+          time: { created: 1_795_343_240_000, completed: 1_795_343_246_000 },
+          content: [
+            { type: 'text', text: '  \n\n ' },
+            {
+              type: 'reasoning',
+              text: '核对 2.4 时间戳格式',
+              time: { created: 1_795_343_240_000, completed: 1_795_343_242_200 },
+            },
+            {
+              type: 'tool',
+              id: 'call_done_1',
+              name: 'read',
+              time: { created: 1_795_343_242_200, ran: 1_795_343_242_500, completed: 1_795_343_243_800 },
+              state: {
+                status: 'completed',
+                input: { path: '/repo/src/x.ts' },
+                content: [{ type: 'text', text: 'export const x = 1' }],
+              },
+            },
+            {
+              type: 'tool',
+              id: 'call_stream_2',
+              name: 'bash',
+              time: { created: 1_795_343_244_000 },
+              state: {
+                status: 'streaming',
+                input: '{"command":"pnpm test',
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    const entries = extractChildHistoryEntries(raw, '2026-11-26T00:00:00.000Z')
+    expect(entries).toHaveLength(1)
+    const evs = entries[0]!.events
+    expect(evs.map(e => e.type)).toEqual(['reasoning_delta', 'reasoning_end', 'tool_call', 'tool_call'])
+    expect(evs[1]).toMatchObject({ type: 'reasoning_end', durationMs: 2200 })
+    expect(evs[2]).toMatchObject({
+      type: 'tool_call',
+      id: 'call_done_1',
+      status: 'succeeded',
+      durationMs: 1300,
+      output: 'export const x = 1',
+    })
+    expect(evs[3]).toMatchObject({
+      type: 'tool_call',
+      id: 'call_stream_2',
+      status: 'started',
+    })
+  })
+
   it('OpencodeSessionOps.childHistory reuses short-lived cache across paginated cursor calls', async () => {
     let httpCalls = 0
     const http = {

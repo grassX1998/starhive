@@ -324,6 +324,8 @@ svg.i.ft-icon {
   gap: 6px;
   height: 30px;
   padding: 0 8px;
+  min-width: 0;
+  overflow: hidden;
   background: var(--ed-subbar);
   border-bottom: 1px solid var(--ed-line);
   color: var(--ed-muted);
@@ -1218,6 +1220,17 @@ svg.i.ft-icon {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--sans);
+  font-size: 12.5px;
+}
+.ed-child-crumb b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ed-child-crumb svg.i {
   width: 14px;
@@ -1232,6 +1245,7 @@ svg.i.ft-icon {
   height: 20px;
   padding: 0 7px;
   border-radius: 999px;
+  font-family: var(--sans);
   font-size: 11px;
   color: var(--subrun, var(--pri));
   background: color-mix(in srgb, var(--subrun, var(--pri)) 14%, transparent);
@@ -1254,6 +1268,9 @@ svg.i.ft-icon {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+.ed-child-live-foot {
+  padding: 6px 2px 2px;
 }
 
 /* SCM 工作区改动 / 分支总改动分段切换 */

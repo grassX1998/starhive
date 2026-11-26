@@ -22,7 +22,7 @@ import { ToolCard } from './ToolCard'
 import { ToolGroup } from './ToolGroup'
 import { protocolToolKind, toolDetailLines } from './toolKind'
 import { MessageTime, UserMessage } from './UserMessage'
-import { isGroupableTool, scanWorkBlockRun } from './workBlock'
+import { isEmptyAssistantItem, isGroupableTool, scanWorkBlockRun } from './workBlock'
 
 /** 自适应刷新时钟：1 分钟内消息每秒刷新，1 小时内每 30 秒，更早每 60 秒；无时间戳消息不启动定时器。 */
 function useRelativeClock(items: readonly ChatItem[]): number {
@@ -128,7 +128,7 @@ export function computeVisualBlockStarts(
   const starts: number[] = []
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]
-    if (item === undefined) continue
+    if (item === undefined || isEmptyAssistantItem(item)) continue
     if (subagents && item.kind === 'tool' && childIds.has(item.toolId)) continue
     starts.push(index)
     const run = scanWorkBlockRun(
@@ -352,6 +352,7 @@ export function MessageList({
           />
         )
       case 'assistant':
+        if (!item.draft && item.text.trim() === '') return null
         return (
           <div className={`cmsg assistant${item.draft ? ' draft' : ''}`}>
             <MarkdownView
@@ -402,7 +403,7 @@ export function MessageList({
   let dimmed = initialDimmed
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]
-    if (item === undefined) continue
+    if (item === undefined || isEmptyAssistantItem(item)) continue
     if (revertedMessageId !== undefined && item.kind === 'user' && item.id === revertedMessageId) {
       dimmed = true
     }

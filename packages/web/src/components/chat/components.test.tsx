@@ -544,4 +544,30 @@ describe('ChatView / MessageList', () => {
       vi.useRealTimers()
     }
   })
+
+  it('空白助手消息既不入流也不渲染孤立时间戳，且不打断工具聚合', () => {
+    let state = createChatState({ deviceId: 'd-1', chatId: 'empty-asst', engine: 'claude', mode: 'default' })
+    state = chatReducer(state, {
+      type: 'event',
+      seq: 1,
+      event: {
+        type: 'message',
+        message: { id: 'a-blank', role: 'assistant', text: '  \n\n ', at: '2026-11-25T12:00:00.000Z' },
+      },
+    })
+    expect(state.items).toHaveLength(0)
+
+    const { container } = render(
+      <MessageList
+        v3
+        items={[
+          { kind: 'tool', id: 't1', toolId: 't1', name: 'Read', status: 'succeeded', summary: '读取 a.ts' },
+          { kind: 'assistant', id: 'a-empty', text: '   ', at: '2026-11-25T12:00:00.000Z', draft: false },
+          { kind: 'tool', id: 't2', toolId: 't2', name: 'Read', status: 'succeeded', summary: '读取 b.ts' },
+        ]}
+      />,
+    )
+    expect(container.querySelectorAll('time.cmsg-time')).toHaveLength(0)
+    expect(screen.getByText('读取 2 个文件')).toBeInTheDocument()
+  })
 })

@@ -2709,6 +2709,89 @@ describe('claude adapter：子代理', () => {
     }
   })
 
+  it('childHistory：跳过纯空白文本块并按原始块顺序输出交错的文本与工具事件', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'claude-child-order-'))
+    const agentId = 'a1122334455667788'
+    const subagentsDir = join(dir, 'projects', '-slug', BG.session, 'subagents')
+    await mkdir(subagentsDir, { recursive: true })
+    const lines: unknown[] = [
+      {
+        type: 'user',
+        uuid: 'u-0',
+        timestamp: '2026-11-26T10:00:00.000Z',
+        message: { role: 'user', content: '检查并修复' },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a-1',
+        timestamp: '2026-11-26T10:00:01.000Z',
+        message: {
+          id: 'msg_interleaved',
+          role: 'assistant',
+          content: [
+            { type: 'text', text: '  \n\n  ' },
+            { type: 'text', text: '先读取目标文件' },
+            { type: 'tool_use', id: 'tu-1', name: 'Read', input: { file_path: '/repo/a.ts' } },
+          ],
+        },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a-2',
+        timestamp: '2026-11-26T10:00:02.000Z',
+        message: {
+          id: 'msg_interleaved',
+          role: 'assistant',
+          content: [{ type: 'text', text: '\n\n' }],
+        },
+      },
+      {
+        type: 'user',
+        uuid: 'u-1',
+        timestamp: '2026-11-26T10:00:03.000Z',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'tu-1', content: 'ok' }],
+        },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a-3',
+        timestamp: '2026-11-26T10:00:04.000Z',
+        message: {
+          id: 'msg_done',
+          role: 'assistant',
+          content: [{ type: 'text', text: '检查完成' }],
+        },
+      },
+    ]
+    await writeFile(
+      join(subagentsDir, `agent-${agentId}.jsonl`),
+      `${lines.map(line => JSON.stringify(line)).join('\n')}\n`,
+    )
+    const session = await startFakeSession(dir)
+    try {
+      const result = await session.adapter.childHistory!({ childRef: `${BG.session}:${agentId}` })
+      expect(result.events?.map(e => e.type)).toEqual(['message', 'message', 'tool_call', 'message'])
+      expect(result.events?.[1]).toMatchObject({
+        type: 'message',
+        message: { role: 'assistant', text: '先读取目标文件' },
+      })
+      expect(result.events?.[2]).toMatchObject({
+        type: 'tool_call',
+        id: 'tu-1',
+        status: 'succeeded',
+      })
+      expect(result.events?.[3]).toMatchObject({
+        type: 'message',
+        message: { role: 'assistant', text: '检查完成' },
+      })
+    } finally {
+      await stopFakeSession(session)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('后台 Bash 任务（local_bash）：tool_result 后保持 running 且不设 childRef，task_notification 回填 output_file 尾部并收尾', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'claude-bg-bash-'))
     const outputFile = join(dir, 'task-bg1.output')
