@@ -348,8 +348,9 @@ export const CHAT_UI = {
   engineFailedHint: '引擎没有装好，去「Agent 配置 › 引擎与版本」看看原因',
   engineMissing: '未安装',
   engineNotReady: '引擎还没有准备好',
-  /** 系统引擎（Antigravity）由设备自己安装与登录，界面不提供安装。 */
+  /** 系统引擎由设备自己安装与登录，界面不提供安装。 */
   systemEngineMissing: '在设备上安装 agy 并登录后可用',
+  systemEngineMissingFor: (binary: string): string => `在设备上安装 ${binary} 并登录后可用`,
   openEngineSettings: '打开 Agent 配置 › 引擎与版本',
   newChat: '新建对话',
   newChatTitle: (engine: string): string => `新建 ${engine} 对话`,

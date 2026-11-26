@@ -558,6 +558,59 @@ describe('AgentConfigView', () => {
     fireEvent.click(within(alphaAgy).getByRole('button', { name: '更新 alpha 上的 Antigravity' }))
     await waitFor(() => expect(api.updateDeviceSystemEngine).toHaveBeenCalledWith('d-1', 'agy'))
     expect(onToast).toHaveBeenCalledWith('已通知 alpha 执行 agy update')
+
+    // 触发非 Antigravity 引擎更新时提示各自 CLI 命令
+    const alphaClaude = within(alpha).getAllByRole('cell')[1]!
+    fireEvent.click(within(alphaClaude).getByRole('button', { name: '更新 alpha 上的 Claude' }))
+    await waitFor(() => expect(api.updateDeviceSystemEngine).toHaveBeenCalledWith('d-1', 'claude'))
+    expect(onToast).toHaveBeenCalledWith('已通知 alpha 执行 claude update')
+  })
+
+  it('未安装引擎按各自二进制名称提示，探测出错时可展开查看原因', async () => {
+    const api = makeFakeApi(makeConfig())
+    const devices = makeDevices().map(device =>
+      device.deviceId === 'd-1'
+        ? {
+            ...device,
+            engines: {
+              claude: { status: 'missing' as const },
+              codex: { status: 'ready' as const, activeVersion: '0.162.1' },
+              opencode: {
+                status: 'missing' as const,
+                error: 'opencode --version 失败：退出码 0',
+              },
+              agy: { status: 'missing' as const },
+            },
+          }
+        : device,
+    )
+    render(
+      <AgentConfigView
+        api={api}
+        devices={devices}
+        connection={null}
+        connectionPhase="open"
+        canWrite
+        onToast={() => undefined}
+        onDirtyChange={() => undefined}
+      />,
+    )
+    await waitForView()
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+
+    const table = await screen.findByRole('table')
+    const alphaRow = within(table)
+      .getAllByRole('row')
+      .find(row => row.textContent?.includes('alpha'))!
+    const cells = within(alphaRow).getAllByRole('cell')
+    expect(cells[1]).toHaveTextContent('在设备上安装 claude 并登录后可用')
+    expect(cells[1]).not.toHaveTextContent('安装 agy')
+    expect(cells[3]).toHaveTextContent('在设备上安装 opencode 并登录后可用')
+    expect(cells[3]).not.toHaveTextContent('安装 agy')
+    expect(cells[4]).toHaveTextContent('在设备上安装 agy 并登录后可用')
+
+    fireEvent.click(within(cells[3]!).getByRole('button', { name: '查看原因' }))
+    expect(cells[3]).toHaveTextContent('opencode --version 失败：退出码 0')
   })
 
   it('Antigravity 插件全局开关与设备覆盖随保存写入 systemEngines，且支持 Subagents 标签页', async () => {

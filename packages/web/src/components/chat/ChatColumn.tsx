@@ -1,4 +1,5 @@
 import {
+  getAgentPlugin,
   isSubtaskSummary,
   type ChatAttachment,
   type ChatEngine,
@@ -477,7 +478,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               <span className="grow">
                 {activeState === 'installing'
                   ? CHAT_UI.engineInstallingHint
-                  : CHAT_UI.systemEngineMissing}
+                  : CHAT_UI.systemEngineMissingFor(
+                      getAgentPlugin(active.engine).lifecycle.binary,
+                    )}
               </span>
             </div>
           )}
