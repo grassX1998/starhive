@@ -1,4 +1,4 @@
-import type { ChatEngine, DeviceSummary } from '@starhive/protocol'
+import type { ChatEngine, DeviceSummary, TaskSetupStage } from '@starhive/protocol'
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react'
 
 import {
@@ -262,27 +262,39 @@ export function TaskDraftView({
         setErrorMsg(TASK_UI.unsupportedHint)
       } else {
         const message = error instanceof Error ? error.message : TASK_UI.setupFailedTitle
+        const terminalPhase = cancelling ? 'cancelled' : 'failed'
         setErrorMsg(message)
-        setProgress(current =>
-          current !== null
-            ? current
-            : {
-                opId,
-                phase: cancelling ? 'cancelled' : 'failed',
-                stages: [
-                  fetchRemote
-                    ? { id: 'fetch', status: 'failed', detail: message }
-                    : { id: 'fetch', status: 'skipped' },
-                  fetchRemote
-                    ? { id: 'checkout', status: 'pending' }
-                    : { id: 'checkout', status: 'failed', detail: message },
-                  { id: 'files', status: 'pending' },
-                  { id: 'setup-script', status: 'skipped' },
-                  { id: 'agent', status: 'pending' },
-                ],
-                error: message,
-              },
-        )
+        setProgress(current => {
+          if (current !== null && (current.phase === 'failed' || current.phase === 'cancelled')) {
+            return current
+          }
+          if (current !== null) {
+            return {
+              ...current,
+              phase: terminalPhase,
+              stages: current.stages.map((stage: TaskSetupStage) =>
+                stage.status === 'running' ? { ...stage, status: 'failed' } : stage,
+              ),
+              error: current.error ?? message,
+            }
+          }
+          return {
+            opId,
+            phase: terminalPhase,
+            stages: [
+              fetchRemote
+                ? { id: 'fetch', status: 'failed', detail: message }
+                : { id: 'fetch', status: 'skipped' },
+              fetchRemote
+                ? { id: 'checkout', status: 'pending' }
+                : { id: 'checkout', status: 'failed', detail: message },
+              { id: 'files', status: 'pending' },
+              { id: 'setup-script', status: 'skipped' },
+              { id: 'agent', status: 'pending' },
+            ],
+            error: message,
+          }
+        })
       }
     } finally {
       setBusy(false)

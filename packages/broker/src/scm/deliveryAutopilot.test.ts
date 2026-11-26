@@ -12,6 +12,7 @@ import type { GitManager } from '../git/runner.js'
 import {
   AUTOPILOT_MESSAGE_PREFIX,
   createDeliveryAutopilot,
+  resolveDefaultPolicy,
 } from './deliveryAutopilot.js'
 import type { ScmManager } from './manager.js'
 import { writeTaskRemoteStatus } from './remoteStatusStore.js'
@@ -416,5 +417,108 @@ describe('DeliveryAutopilot & TaskBridge', () => {
     } finally {
       await bridge.stop()
     }
+  })
+
+  it('默认托管重试轮数提升为 CI 6 轮、冲突 5 轮，且 Base branch was modified 瞬时合并错误自动重试', async () => {
+    const defaults = resolveDefaultPolicy()
+    expect(defaults.maxCiFixRounds).toBe(6)
+    expect(defaults.maxConflictRounds).toBe(5)
+
+    const { root, chatId } = await createTempBroker()
+    const mergePr = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error('合并 GitHub Pull Request 失败：Base branch was modified. Review and try the merge again.'),
+      )
+      .mockRejectedValueOnce(
+        new Error('合并 GitHub Pull Request 失败：Base branch was modified. Review and try the merge again.'),
+      )
+      .mockResolvedValueOnce({ merged: true })
+
+    const scm = makeMockScm({
+      enableAutoMerge: vi.fn(async () => ({
+        ok: false,
+        fallbackAllowed: true,
+        reason: 'repo auto-merge disabled',
+      })),
+      mergePr,
+    })
+
+    const autopilot = createDeliveryAutopilot({
+      brokerRoot: root,
+      scm,
+      getGit: () => undefined,
+      getChatBridge: () => null,
+      sendTaskRemoteStatus: () => true,
+      now: () => new Date('2026-11-26T05:20:00.000Z'),
+    })
+
+    await writeTaskRemoteStatus(root, chatId, makeRemoteStatus())
+    await autopilot.configureAfterPr(chatId, {
+      autoMerge: true,
+      mergeMethod: 'squash',
+      prNumber: 18,
+      headSha: 'sha-111',
+    })
+
+    const passedStatus = makeRemoteStatus({
+      headSha: 'sha-111',
+      ci: {
+        state: 'passed',
+        total: 1,
+        passed: 1,
+        failed: 0,
+        pending: 0,
+        checks: [{ id: 'chk-1', name: 'unit-test', status: 'completed', conclusion: 'success' }],
+      },
+    })
+
+    // 前两次遇到 Base branch was modified 保持 watching 以便下轮重试
+    const first = await autopilot.onRemoteStatus(chatId, passedStatus)
+    expect(first.delivery?.phase).toBe('watching')
+    const second = await autopilot.onRemoteStatus(chatId, passedStatus)
+    expect(second.delivery?.phase).toBe('watching')
+
+    // 第三次合并成功
+    const third = await autopilot.onRemoteStatus(chatId, passedStatus)
+    expect(mergePr).toHaveBeenCalledTimes(3)
+    expect(third.delivery?.phase).toBe('merged')
+    expect(third.mergedIntoBase).toBe(true)
+
+    // 若连续 3 次都遇瞬时错误则暂停
+    const { root: root2, chatId: chatId2 } = await createTempBroker()
+    const alwaysFail = vi
+      .fn()
+      .mockRejectedValue(
+        new Error('合并 GitHub Pull Request 失败：Base branch was modified. Review and try the merge again.'),
+      )
+    const autopilot2 = createDeliveryAutopilot({
+      brokerRoot: root2,
+      scm: makeMockScm({
+        enableAutoMerge: vi.fn(async () => ({
+          ok: false,
+          fallbackAllowed: true,
+          reason: 'repo auto-merge disabled',
+        })),
+        mergePr: alwaysFail,
+      }),
+      getGit: () => undefined,
+      getChatBridge: () => null,
+      sendTaskRemoteStatus: () => true,
+      now: () => new Date('2026-11-26T05:20:00.000Z'),
+    })
+    await writeTaskRemoteStatus(root2, chatId2, makeRemoteStatus())
+    await autopilot2.configureAfterPr(chatId2, {
+      autoMerge: true,
+      mergeMethod: 'squash',
+      prNumber: 18,
+      headSha: 'sha-222',
+    })
+    const passed2 = { ...passedStatus, headSha: 'sha-222' }
+    expect((await autopilot2.onRemoteStatus(chatId2, passed2)).delivery?.phase).toBe('watching')
+    expect((await autopilot2.onRemoteStatus(chatId2, passed2)).delivery?.phase).toBe('watching')
+    const paused = await autopilot2.onRemoteStatus(chatId2, passed2)
+    expect(paused.delivery?.phase).toBe('paused')
+    expect(paused.delivery?.pausedReason).toContain('Base branch was modified')
   })
 })

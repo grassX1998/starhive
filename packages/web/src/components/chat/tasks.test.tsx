@@ -194,6 +194,86 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-local', 'claude'))
   })
 
+  it('running 阶段收到 createTask 异常但未推送终态进度时仍解锁表单并可重试', async () => {
+    let emit: ((event: ConnectionEvent) => void) | undefined
+    let rejectFirst: ((err: Error) => void) | undefined
+    const createTask = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFirst = reject
+          }),
+      )
+      .mockResolvedValueOnce({
+        chatId: 't-recovered',
+        worktree: { path: '/wt/rec', branch: 'task/rec', baseBranch: 'main' },
+      })
+
+    const connection = {
+      subscribe: (listener: (event: ConnectionEvent) => void) => {
+        emit = listener
+        return () => undefined
+      },
+      gitBranches: vi.fn(async () => ({
+        current: 'main',
+        branches: [{ name: 'main', current: true }],
+      })),
+      createTask,
+    } as unknown as UiConnection
+
+    const onCreated = vi.fn()
+    render(
+      <TaskDraftView
+        connection={connection}
+        connectionOpen
+        deviceId="d-1"
+        projectPath="/home/alpha/starhive"
+        device={makeDevice({
+          deviceId: 'd-1',
+          caps: ['fs', 'git', 'chat'],
+          tools: { claude: true, codex: false },
+        })}
+        onDismiss={vi.fn()}
+        onCreated={onCreated}
+        onNotice={vi.fn()}
+      />,
+    )
+
+    await screen.findByRole('combobox')
+    fireEvent.change(screen.getByPlaceholderText(/描述这项任务的目标/), {
+      target: { value: '异常恢复测试' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送并创建 Task' }))
+    await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1))
+
+    const firstOpId = (createTask.mock.calls[0]![1] as { opId: string }).opId
+    act(() => {
+      emit?.({
+        type: 'task-setup-progress',
+        deviceId: 'd-1',
+        opId: firstOpId,
+        phase: 'running',
+        stages: [
+          { id: 'fetch', status: 'running', detail: 'main' },
+          { id: 'checkout', status: 'pending' },
+          { id: 'files', status: 'pending' },
+          { id: 'setup-script', status: 'skipped' },
+          { id: 'agent', status: 'pending' },
+        ],
+      })
+    })
+
+    act(() => {
+      rejectFirst?.(new Error('rpc error: connection dropped'))
+    })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/rpc error: connection dropped/)
+    expect(screen.getByRole('checkbox', { name: '从远端最新拉起' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-recovered', 'claude'))
+  })
+
   it('非 Git 仓库自动退回 Session 模式并直接新建普通对话', async () => {
     const connection = {
       subscribe: () => () => undefined,
