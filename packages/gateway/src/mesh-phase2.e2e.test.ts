@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpsRequest } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 
 import { createGateway, type GatewayInstance } from './index.js'
+import { makeArtifact, makeSigningKey, writeTrust } from './release-test-utils.js'
 
 const silentLogger = { info() {}, warn() {}, error() {}, debug() {} }
 
@@ -409,5 +410,256 @@ describe('Phase 2 e2e: Local Web BFF, 0-hop local + mTLS P2P direct, offline res
     expect(nodeB.localWeb!.isRunning).toBe(false)
     const fsBAfterDisable = await uiRpc(uiWs, 'fb3', 'fs.list', { deviceId: credB.deviceId, path: rootB })
     expect(fsBAfterDisable.ok).toBe(true)
+  }, 30_000)
+
+  it('propagates Authority gateway version and device updateAvailable through local Mesh Web REST and WS, degrading gracefully offline', async () => {
+    const gwRoot = makeDir('sh-p2-upd-gw-')
+    const rootA = makeDir('sh-p2-upd-a-')
+    const rootB = makeDir('sh-p2-upd-b-')
+    const signingDir = makeDir('sh-p2-upd-sign-')
+    const adminToken = 'phase2-updates-admin-password-0001'
+
+    const signing = await makeSigningKey(signingDir)
+    writeTrust(gwRoot, signing.publicKeyPem, signing.fingerprint)
+    mkdirSync(join(gwRoot, 'current'), { recursive: true })
+    writeFileSync(
+      join(gwRoot, 'current', 'manifest.json'),
+      `${JSON.stringify(
+        {
+          name: '@starhive/gateway',
+          version: '0.2.2',
+          protocol: { min: 1, max: 2 },
+          sha256: '0'.repeat(64),
+          node: '>=22.22.0',
+          platform: `${process.platform}-${process.arch}`,
+        },
+        null,
+        2,
+      )}\n`,
+    )
+
+    const gw = await createGateway({
+      root: gwRoot,
+      port: 0,
+      adminToken,
+      logger: silentLogger,
+    })
+    gateways.push(gw)
+
+    const gwLogin = await fetch(`${gw.url}/api/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: new URL(gw.url).origin },
+      body: JSON.stringify({ token: adminToken }),
+    })
+    const gwCookie = gwLogin.headers.get('set-cookie')?.split(';')[0] ?? ''
+
+    const credA = await enrollDevice({
+      gatewayUrl: gw.url,
+      token: await issueJoinToken(gw.url, gwCookie),
+      root: rootA,
+      hostname: 'mac-local',
+    })
+    const credB = await enrollDevice({
+      gatewayUrl: gw.url,
+      token: await issueJoinToken(gw.url, gwCookie),
+      root: rootB,
+      hostname: 'linux-peer',
+    })
+
+    const nodeB = new BrokerClient({
+      credentials: credB,
+      gatewayUrl: gw.url,
+      root: rootB,
+      home: rootB,
+      tmuxSocket: `sh-p2-updb-${process.pid}`,
+      version: '0.2.2',
+      hostname: 'linux-peer',
+      toolsDetector: async () => ({ codex: false, claude: false, opencode: false, agy: false }),
+      tailnetDetector: async () => ({ ip: '127.0.0.1', name: 'linux-peer' }),
+      logger: silentLogger,
+      mesh: {
+        peerEnabled: true,
+        peerPort: 0,
+        peerHosts: ['127.0.0.1'],
+        webSupported: true,
+        webEnabled: false,
+        webPort: 0,
+        controlSocket: false,
+        directoryPollMs: 0,
+        certCheckMs: 0,
+      },
+    })
+    brokers.push(nodeB)
+    nodeB.start()
+    const peerPortB = await nodeB.startPeerServer()
+    await nodeB.meshCertManager!.ensureCert({
+      tailnetIp: '127.0.0.1',
+      tailnetName: 'linux-peer',
+      peerPort: peerPortB,
+      webEnabled: false,
+    })
+
+    const nodeA = new BrokerClient({
+      credentials: credA,
+      gatewayUrl: gw.url,
+      root: rootA,
+      home: rootA,
+      tmuxSocket: `sh-p2-upda-${process.pid}`,
+      version: '0.1.0-f0aeadb0',
+      hostname: 'mac-local',
+      toolsDetector: async () => ({ codex: false, claude: false, opencode: false, agy: false }),
+      tailnetDetector: async () => ({ ip: '127.0.0.1', name: 'mac-local' }),
+      logger: silentLogger,
+      mesh: {
+        peerEnabled: true,
+        peerPort: 0,
+        peerHosts: ['127.0.0.1'],
+        webSupported: true,
+        webEnabled: true,
+        webBind: 'loopback',
+        webPort: 0,
+        resolvePeerEndpoint: entry =>
+          entry.deviceId === credB.deviceId ? { host: '127.0.0.1', port: peerPortB } : null,
+        controlSocket: false,
+        directoryPollMs: 0,
+        certCheckMs: 0,
+      },
+    })
+    brokers.push(nodeA)
+    nodeA.start()
+    await nodeA.startPeerServer()
+    await nodeA.meshCertManager!.syncDirectory()
+
+    const webPortA = nodeA.localWeb!.activePort
+    const caPem = nodeA.meshCertManager!.tlsMaterial!.caPem
+    expect(await nodeA.localWeb!.peerPool.ensureConnected(credB.deviceId, 5_000)).toBe(true)
+
+    // Wait until Authority sees both brokers online with their versions
+    const deadline = Date.now() + 5_000
+    while (Date.now() < deadline) {
+      const check = await fetch(`${gw.url}/api/devices`, {
+        headers: { cookie: gwCookie, origin: new URL(gw.url).origin },
+      })
+      const body = (await check.json()) as { devices: Array<{ deviceId: string; status: string }> }
+      if (
+        body.devices.find(d => d.deviceId === credA.deviceId)?.status === 'online' &&
+        body.devices.find(d => d.deviceId === credB.deviceId)?.status === 'online'
+      ) {
+        break
+      }
+      await new Promise(r => setTimeout(r, 100))
+    }
+
+    // Login to Node A's local Mesh Web using domain admin password
+    const passLogin = await localHttpsRequest({
+      port: webPortA,
+      caPem,
+      method: 'POST',
+      path: '/api/login',
+      body: { token: adminToken },
+    })
+    expect(passLogin.status).toBe(200)
+    const rawSetCookie = passLogin.headers['set-cookie']
+    const cookieA = (Array.isArray(rawSetCookie) ? rawSetCookie[0] : rawSetCookie)?.split(';')[0] ?? ''
+
+    // Upload signed 0.2.2 broker artifact & 0.2.3 gateway artifact to Authority
+    const brokerArt = await makeArtifact({
+      kind: 'broker',
+      version: '0.2.2',
+      files: { 'main.mjs': 'console.log("broker 0.2.2")\n' },
+      signing,
+    })
+    const gwArt = await makeArtifact({
+      kind: 'gateway',
+      version: '0.2.3',
+      files: { 'main.mjs': 'console.log("gateway 0.2.3")\n' },
+      signing,
+    })
+    const uploadToGw = async (art: typeof brokerArt): Promise<Response> =>
+      fetch(`${gw.url}/api/artifacts`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: gwCookie,
+          origin: new URL(gw.url).origin,
+        },
+        body: JSON.stringify({
+          tgzBase64: art.tgz.toString('base64'),
+          manifestBase64: art.manifestBytes.toString('base64'),
+          signature: art.signature,
+        }),
+      })
+    expect((await uploadToGw(brokerArt)).status).toBe(200)
+    expect((await uploadToGw(gwArt)).status).toBe(200)
+
+    // Local Mesh Web GET /api/gateway returns real Authority version (0.2.2) + updateAvailable (0.2.3)
+    const gwInfoRes = await localHttpsRequest({
+      port: webPortA,
+      caPem,
+      method: 'GET',
+      path: '/api/gateway',
+      cookie: cookieA,
+    })
+    expect(gwInfoRes.status).toBe(200)
+    expect(JSON.parse(gwInfoRes.body)).toMatchObject({
+      version: '0.2.2',
+      updateAvailable: { version: '0.2.3' },
+    })
+
+    // Local Mesh Web GET /api/devices returns updateAvailable for Node A (0.1.0-f0aeadb0 -> 0.2.2), none for Node B (already 0.2.2)
+    const devicesRes = await localHttpsRequest({
+      port: webPortA,
+      caPem,
+      method: 'GET',
+      path: '/api/devices',
+      cookie: cookieA,
+    })
+    expect(devicesRes.status).toBe(200)
+    const { devices } = JSON.parse(devicesRes.body) as {
+      devices: Array<{ deviceId: string; version: string; updateAvailable?: { version: string } }>
+    }
+    expect(devices.find(d => d.deviceId === credA.deviceId)?.updateAvailable).toEqual({
+      version: '0.2.2',
+    })
+    expect(devices.find(d => d.deviceId === credB.deviceId)?.updateAvailable).toBeUndefined()
+
+    // Local Mesh Web /ws/ui devices.subscribe also includes updateAvailable
+    const uiWs = new WebSocket(
+      `wss://127.0.0.1:${webPortA}/ws/ui?features=${encodeURIComponent(formatFeatureHeader(BROKER_FEATURES))}`,
+      {
+        ca: caPem,
+        rejectUnauthorized: true,
+        headers: { cookie: cookieA, origin: `https://127.0.0.1:${webPortA}` },
+      },
+    )
+    sockets.push(uiWs)
+    await new Promise<void>((resolve, reject) => {
+      uiWs.once('open', () => resolve())
+      uiWs.once('error', reject)
+    })
+    const subRes = await uiRpc(uiWs, 'sub1', 'devices.subscribe', {})
+    expect(subRes.ok).toBe(true)
+    const wsDevices = (
+      subRes.body as {
+        devices: Array<{ deviceId: string; updateAvailable?: { version: string } }>
+      }
+    ).devices
+    expect(wsDevices.find(d => d.deviceId === credA.deviceId)?.updateAvailable).toEqual({
+      version: '0.2.2',
+    })
+    expect(wsDevices.find(d => d.deviceId === credB.deviceId)?.updateAvailable).toBeUndefined()
+
+    // Authority shutdown -> GET /api/gateway gracefully falls back to local node version
+    await gw.close()
+    gateways.pop()
+    const offlineGw = await localHttpsRequest({
+      port: webPortA,
+      caPem,
+      method: 'GET',
+      path: '/api/gateway',
+      cookie: cookieA,
+    })
+    expect(offlineGw.status).toBe(200)
+    expect(JSON.parse(offlineGw.body)).toMatchObject({ version: '0.1.0-f0aeadb0' })
   }, 30_000)
 })

@@ -234,6 +234,10 @@ export class MeshUiHub {
     for (const conn of this.connections) this.sendEvent(conn, 'device.removed', { deviceId })
   }
 
+  updateStatus(update: UpdateRecord): void {
+    for (const conn of this.connections) this.sendEvent(conn, 'update.status', { update })
+  }
+
   projectsChanged(projects: Project[]): void {
     for (const conn of this.connections) this.sendEvent(conn, 'projects', { projects })
   }
