@@ -13,7 +13,7 @@ import { isFileDirty, joinRemotePath, type FileDoc, type OpenDoc } from './edito
 import {
   MAX_PREVIEW_IMAGE_BYTES,
   imageMimeForPath,
-  isMarkdownPath,
+  isPreviewableDocPath,
 } from './filePreviewUtils'
 import {
   childSessionDoc,
@@ -183,7 +183,7 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
     async (path: string, options?: OpenFileOptions): Promise<void> => {
       const existing = docsRef.current.find(doc => doc.kind === 'file' && doc.path === path)
       if (existing !== undefined && existing.kind === 'file' && existing.pendingRead !== true) {
-        if (options?.line !== undefined || (options?.preview === true && isMarkdownPath(path))) {
+        if (options?.line !== undefined || (options?.preview === true && isPreviewableDocPath(path))) {
           updateDoc(existing.id, {
             ...(options.line !== undefined
               ? {
@@ -241,7 +241,7 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
         }
         const result = await connection.readFile(deviceId, path)
         const sha = stat.sha256
-        const viewMode = isMarkdownPath(path)
+        const viewMode = isPreviewableDocPath(path)
           ? options?.line !== undefined
             ? 'edit'
             : options?.preview === true || !isUnder(path, rootPath)

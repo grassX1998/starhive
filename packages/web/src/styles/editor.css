@@ -450,6 +450,48 @@ svg.i.ft-icon {
   margin: 0 auto;
   font-size: 13.5px;
 }
+.ed-html-preview {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+}
+.ed-html-preview.fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  background: var(--ed-bg);
+}
+.ed-html-fs-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  flex: none;
+  background: var(--ed-subbar);
+  border-bottom: 1px solid var(--ed-line);
+  color: var(--text);
+  font: 12px var(--mono);
+}
+.ed-html-fs-bar .grow {
+  flex: 1;
+}
+.ed-html-fs-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.ed-html-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  display: block;
+  background: #fff;
+}
 .ed-img-view {
   position: absolute;
   inset: 0;
