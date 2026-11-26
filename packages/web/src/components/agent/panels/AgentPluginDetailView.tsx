@@ -227,7 +227,13 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
                 <div className="l">
                   系统本机自更新（
                   <span className="mono">{descriptor.lifecycle.updateCommandDisplay}</span>）
-                  <small>{AGENT_UI.engines.systemHint}</small>
+                  <small>
+                    {AGENT_UI.engines.systemHint(
+                      descriptor.lifecycle.binary,
+                      descriptor.lifecycle.updateCommandDisplay,
+                      descriptor.label,
+                    )}
+                  </small>
                 </div>
                 {ctx.canWrite ? (
                   <div className="chips">

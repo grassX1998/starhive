@@ -437,7 +437,9 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     engine: SystemEngine,
     pin?: EngineRuntimePin,
   ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }> {
-    const label = getAgentPlugin(engine).label
+    const plugin = getAgentPlugin(engine)
+    const label = plugin.label
+    const binary = plugin.lifecycle.binary
     const system = options.system
     if (system === undefined) {
       return { unavailable: { reason: 'not-installed', message: `${label} 未安装` } }
@@ -447,7 +449,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       return {
         unavailable: {
           reason: 'not-installed',
-          message: probe.status.error ?? `${label} 未安装：在设备上安装 agy 并登录`,
+          message: probe.status.error ?? `${label} 未安装：在设备上安装 ${binary} 并登录`,
         },
       }
     }
