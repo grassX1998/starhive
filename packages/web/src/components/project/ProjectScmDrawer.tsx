@@ -50,8 +50,8 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
   const [defaultMergeMethod, setDefaultMergeMethod] = useState<'squash' | 'merge' | 'rebase'>('squash')
   const [allowBrokerFallbackMerge, setAllowBrokerFallbackMerge] = useState(true)
   const [conflictStrategy, setConflictStrategy] = useState<'merge' | 'rebase'>('merge')
-  const [maxCiFixRounds, setMaxCiFixRounds] = useState(3)
-  const [maxConflictRounds, setMaxConflictRounds] = useState(2)
+  const [maxCiFixRounds, setMaxCiFixRounds] = useState(6)
+  const [maxConflictRounds, setMaxConflictRounds] = useState(5)
 
   useEffect(() => {
     let active = true
@@ -83,8 +83,8 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
         setDefaultMergeMethod(dd?.defaultMergeMethod ?? 'squash')
         setAllowBrokerFallbackMerge(dd?.allowBrokerFallbackMerge !== false)
         setConflictStrategy(dd?.conflictStrategy ?? 'merge')
-        setMaxCiFixRounds(dd?.maxCiFixRounds ?? 3)
-        setMaxConflictRounds(dd?.maxConflictRounds ?? 2)
+        setMaxCiFixRounds(dd?.maxCiFixRounds ?? 6)
+        setMaxConflictRounds(dd?.maxConflictRounds ?? 5)
       })
       .catch(failure => {
         if (active) setError(errorText(failure))

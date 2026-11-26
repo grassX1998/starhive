@@ -189,10 +189,22 @@
 }
 .note {
   display: flex;
+  align-items: flex-start;
   gap: 10px;
   padding: 10px 12px;
   border-radius: 8px;
   margin-top: 12px;
+  min-width: 0;
+}
+.note > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.note > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .note.warn {
   background: var(--warnbg);

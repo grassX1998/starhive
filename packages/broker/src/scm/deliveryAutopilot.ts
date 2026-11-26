@@ -25,10 +25,17 @@ export const AUTOPILOT_MESSAGE_PREFIX = '[Starhive 自动托管'
 
 const DEFAULT_MERGE_METHOD: TaskMergeMethod = 'squash'
 const DEFAULT_CONFLICT_STRATEGY: TaskConflictStrategy = 'merge'
-const DEFAULT_MAX_CI_FIX_ROUNDS = 3
-const DEFAULT_MAX_CONFLICT_ROUNDS = 2
+const DEFAULT_MAX_CI_FIX_ROUNDS = 6
+const DEFAULT_MAX_CONFLICT_ROUNDS = 5
+const DEFAULT_MAX_TRANSIENT_MERGE_RETRIES = 3
 const DEFAULT_STALE_WATCH_MS = 2 * 60 * 60 * 1000 // 2h 无进展自动熔断暂停
 const MAX_FAILED_CHECKS_TO_FETCH = 3
+
+function isTransientMergeError(message: string): boolean {
+  return /base branch was modified|head branch was modified|try the merge again|mergeability/i.test(
+    message,
+  )
+}
 
 export interface DeliveryChatBridge {
   isChatIdleAndReady(chatId: string): Promise<boolean>
@@ -162,6 +169,7 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
   const logger = deps.logger ?? silentLogger
   const staleWatchMs = deps.staleWatchMs ?? DEFAULT_STALE_WATCH_MS
   const locks = new Map<string, Promise<void>>()
+  const transientMergeRetries = new Map<string, { key: string; count: number }>()
 
   function serialized<T>(chatId: string, fn: () => Promise<T>): Promise<T> {
     const prev = locks.get(chatId) ?? Promise.resolve()
@@ -449,6 +457,7 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
 
       const active = autoMergeEnabled || autoFixCi || autoResolveConflict
       const resetCounters = body.action === 'resume'
+      if (resetCounters) transientMergeRetries.delete(body.chatId)
       const next: TaskDeliveryState = {
         phase: active ? 'watching' : 'off',
         policy: {
@@ -602,6 +611,7 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
               ...(incoming.headSha !== undefined ? { headSha: incoming.headSha } : {}),
             })
             if (mergeRes.merged) {
+              transientMergeRetries.delete(chatId)
               const mergedAt = now().toISOString()
               state = { ...state, phase: 'merged', updatedAt: mergedAt }
               delete state.pausedReason
@@ -616,11 +626,27 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
             state = { ...state, phase: 'watching', updatedAt: now().toISOString() }
             await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
           } catch (error) {
-            logger.warn(`broker fallback merge failed for ${chatId}: ${(error as Error).message}`)
+            const errMsg = (error as Error).message
+            if (isTransientMergeError(errMsg)) {
+              const retryKey = `${pr.number}:${incoming.headSha ?? ''}`
+              const prevRetry = transientMergeRetries.get(chatId)
+              const nextCount = prevRetry?.key === retryKey ? prevRetry.count + 1 : 1
+              transientMergeRetries.set(chatId, { key: retryKey, count: nextCount })
+              if (nextCount < DEFAULT_MAX_TRANSIENT_MERGE_RETRIES) {
+                logger.warn(
+                  `broker fallback merge transient failure for ${chatId} (${nextCount}/${DEFAULT_MAX_TRANSIENT_MERGE_RETRIES}), keeping watching: ${errMsg}`,
+                )
+                state = { ...state, phase: 'watching', updatedAt: now().toISOString() }
+                await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+                return { ...incoming, delivery: state }
+              }
+            }
+            transientMergeRetries.delete(chatId)
+            logger.warn(`broker fallback merge failed for ${chatId}: ${errMsg}`)
             state = {
               ...state,
               phase: 'paused',
-              pausedReason: `自动合并失败：${(error as Error).message.slice(0, 300)}`,
+              pausedReason: `自动合并失败：${errMsg.slice(0, 300)}`,
               updatedAt: now().toISOString(),
             }
             await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
