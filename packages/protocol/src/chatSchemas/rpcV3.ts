@@ -423,9 +423,13 @@ export const chatChildHistoryBodySchema = z
 export const chatChildHistoryResponseSchema = z
   .object({
     messages: z.array(chatMessageSchema).max(200),
+    /** chat.childEvents.v1：结构化子会话事件流（思考、工具调用、改动与消息），用于对齐主对话渲染。 */
+    events: z.array(chatStreamEventSchema).max(500).optional(),
     nextCursor: nonEmptyStringSchema.max(256).optional(),
   })
   .strict()
+
+export type ChatChildHistoryResponse = z.infer<typeof chatChildHistoryResponseSchema>
 
 /** chat.v3：按 seq 向前分页加载更早的完整事件流（用于大对话渐进式回溯，不丢工具卡与改动）。 */
 export const chatHistoryBodySchema = z

@@ -4,8 +4,8 @@ import { randomUUID } from 'node:crypto'
 import type {
   ChatApprovalDecision,
   ChatCatalogMcp,
+  ChatChildHistoryResponse,
   ChatEngine,
-  ChatMessage,
   ChatMode,
   ChatQueueItem,
   ChatRewindFilesResponse,
@@ -438,7 +438,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
   async childHistory(req: {
     childRef: string
     cursor?: string
-  }): Promise<{ messages: ChatMessage[]; nextCursor?: string }> {
+  }): Promise<ChatChildHistoryResponse> {
     return this.control.childHistory(req)
   }
 

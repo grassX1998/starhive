@@ -255,6 +255,44 @@ describe('GitManager worktree lifecycle & guards', () => {
     expect(upstreamCheck.trim()).toBe('')
   })
 
+  it('uses FETCH_HEAD over stale remote-tracking ref when remote fetch refspec is restricted', async () => {
+    const remoteRepo = await newDir('starhive-remote-refspec-')
+    await git(remoteRepo, ['init', '--bare', '-q', '-b', 'main'])
+    const localRepo = await createRepo()
+    await git(localRepo, ['remote', 'add', 'origin', remoteRepo])
+    await git(localRepo, ['push', '-u', 'origin', 'main'])
+    await git(localRepo, ['checkout', '-q', '-b', 'release'])
+    await git(localRepo, ['push', '-u', 'origin', 'release'])
+    await git(localRepo, ['checkout', '-q', 'main'])
+    // Simulate a single-branch refspec that only updates refs/remotes/origin/main
+    await git(localRepo, [
+      'config',
+      'remote.origin.fetch',
+      '+refs/heads/main:refs/remotes/origin/main',
+    ])
+
+    // Push a newer commit on release from another clone
+    const otherClone = await newDir('starhive-other-refspec-')
+    await git(otherClone, ['clone', '-q', '-b', 'release', remoteRepo, '.'])
+    await git(otherClone, ['config', 'user.email', 'other@example.com'])
+    await git(otherClone, ['config', 'user.name', 'Other'])
+    await writeFile(join(otherClone, 'release-new.txt'), 'fresh release\n')
+    await git(otherClone, ['add', '--', 'release-new.txt'])
+    await git(otherClone, ['commit', '-q', '-m', 'release advance'])
+    await git(otherClone, ['push', 'origin', 'release'])
+
+    const wtRoot = await newDir('starhive-wt-refspec-')
+    const gitMgr = createGitManager({ home: localRepo, worktreesDir: wtRoot, logger: silentLogger })
+    const created = await gitMgr.worktreeCreate({
+      root: localRepo,
+      baseRef: 'release',
+      branch: 'feat/from-fresh-release',
+      fetchRemote: true,
+    })
+
+    expect(await readFile(join(created.path, 'release-new.txt'), 'utf8')).toBe('fresh release\n')
+  })
+
   it('blocks git.checkout when beforeCheckout guard throws CONFLICT', async () => {
     const repo = await createRepo()
     await git(repo, ['branch', 'other'])

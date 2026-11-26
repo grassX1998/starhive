@@ -58,6 +58,8 @@ export type ChatAssistantItem = {
   kind: 'assistant'
   id: string
   text: string
+  /** 消息上次更新的 ISO 时间戳（流式增量实时刷新，定稿时写入服务端 message.at）。 */
+  at?: string
   /** 仍在流式累积（text_delta）时为 true；最终 message 事件后为 false。 */
   draft: boolean
 }
@@ -206,7 +208,7 @@ export interface ChatInit {
 export type ChatAction =
   | { type: 'reset'; init: ChatInit }
   | { type: 'summary'; summary: ChatSummary }
-  | { type: 'event'; seq: number; event: ChatStreamEvent }
+  | { type: 'event'; seq: number; event: ChatStreamEvent; at?: string }
   | { type: 'batch-events'; events: ReadonlyArray<{ seq: number; event: ChatStreamEvent }> }
   | {
       type: 'prepend-history'

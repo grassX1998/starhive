@@ -1,0 +1,78 @@
+@layer primitives {
+  .wrap {
+    --device-icon-ring: var(--side);
+    position: relative;
+    width: 16px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    color: var(--text);
+  }
+
+  .wrap :global(svg.i) {
+    width: 16px;
+    height: 16px;
+  }
+
+  .sm {
+    width: 14px;
+    height: 14px;
+  }
+
+  .sm :global(svg.i) {
+    width: 14px;
+    height: 14px;
+  }
+
+  .surfaceCard {
+    --device-icon-ring: var(--card);
+  }
+
+  .online :global(svg.i) {
+    opacity: 0.82;
+  }
+
+  .idle {
+    color: var(--muted);
+  }
+
+  .offline {
+    color: var(--faint);
+  }
+
+  .badge {
+    position: absolute;
+    right: -2px;
+    bottom: -1.5px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    pointer-events: none;
+  }
+
+  .sm .badge {
+    right: -1.5px;
+    bottom: -1px;
+    width: 6px;
+    height: 6px;
+  }
+
+  .badgeOnline {
+    background: var(--ok);
+    box-shadow: 0 0 0 1.6px var(--device-icon-ring);
+  }
+
+  .badgeOffline {
+    background: var(--device-icon-ring);
+    box-shadow:
+      inset 0 0 0 1.4px var(--faint),
+      0 0 0 1.5px var(--device-icon-ring);
+  }
+
+  .badgeIdle {
+    background: var(--faint);
+    box-shadow: 0 0 0 1.6px var(--device-icon-ring);
+  }
+}

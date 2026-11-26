@@ -1188,14 +1188,16 @@ svg.i.ft-icon {
   background: var(--chat-bg);
 }
 .ed-child-scroll {
-  padding: 20px 28px 36px;
+  padding: 14px 20px 28px;
 }
 .ed-child-body {
-  max-width: 920px;
+  width: 100%;
+  min-width: 0;
+  max-width: 820px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 /* SCM 工作区改动 / 分支总改动分段切换 */

@@ -23,6 +23,7 @@ import {
   type ChatBlobRef,
   type ChatCatalogMcp,
   type ChatCatalogResponse,
+  type ChatChildHistoryResponse,
   type ChatEngine,
   type ChatForkResponse,
   type ChatHistoryResponse,
@@ -520,10 +521,7 @@ export function createChatOpDispatcher(
     })) as { patch: string; added: number; removed: number; truncated?: boolean }
   }
 
-  async function handleChildHistory(body: unknown): Promise<{
-    messages: ChatMessage[]
-    nextCursor?: string
-  }> {
+  async function handleChildHistory(body: unknown): Promise<ChatChildHistoryResponse> {
     if (!isRecord(body) || typeof body.chatId !== 'string') {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.childHistory body')
     }
@@ -534,7 +532,7 @@ export function createChatOpDispatcher(
     return (await ctx.requestHost(runtime, 'childHistory', {
       ...parsed.data,
       clientProto: 3,
-    })) as { messages: ChatMessage[]; nextCursor?: string }
+    })) as ChatChildHistoryResponse
   }
 
   async function handleHistory(body: unknown): Promise<ChatHistoryResponse> {

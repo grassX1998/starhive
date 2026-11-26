@@ -432,4 +432,43 @@ describe('Sidebar：设备 → 项目', () => {
     expect(onDeviceUpdate).toHaveBeenCalledWith('d-1', '0.2.0')
     expect(onDeviceUpdate).toHaveBeenCalledWith('d-2', '0.2.0')
   })
+
+  it('设备行按设备类型与连接状态展示线性设备图标及角标', () => {
+    const mac = makeDevice({
+      deviceId: 'd-mac',
+      hostname: 'GrassdeMacBook-Air.local',
+      os: 'darwin',
+      status: 'online',
+    })
+    const server = makeDevice({
+      deviceId: 'd-srv',
+      hostname: 'glu-server',
+      os: 'linux',
+      status: 'offline',
+    })
+    const devBox = makeDevice({
+      deviceId: 'd-dev',
+      hostname: 'DP-DEV-ZHANGJP',
+      os: 'linux',
+      status: 'online',
+    })
+    const props = makeProps(mac, {
+      devices: [mac, server, devBox],
+      groups: [makeGroups(mac), makeGroups(server), makeGroups(devBox)],
+      expanded: {},
+    })
+    const { rerender } = render(<Sidebar {...props} />)
+
+    const macRow = screen.getByText('GrassdeMacBook-Air.local').closest('.row.dev') as HTMLElement
+    expect(macRow.querySelector('[data-device-icon="laptop"][data-device-status="online"]')).not.toBeNull()
+
+    const srvRow = screen.getByText('glu-server').closest('.row.dev') as HTMLElement
+    expect(srvRow.querySelector('[data-device-icon="server"][data-device-status="offline"]')).not.toBeNull()
+
+    const devRow = screen.getByText('DP-DEV-ZHANGJP').closest('.row.dev') as HTMLElement
+    expect(devRow.querySelector('[data-device-icon="monitor"][data-device-status="online"]')).not.toBeNull()
+
+    rerender(<Sidebar {...props} connection="reconnecting" />)
+    expect(macRow.querySelector('[data-device-icon="laptop"][data-device-status="idle"]')).not.toBeNull()
+  })
 })
