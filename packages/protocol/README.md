@@ -837,6 +837,19 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
   - 轮询间隔：存在运行中 CI checks 时 `20s`；CI 已终态且 PR/MR 仍 `open` 时 `60s`；无活跃 UI 或断线时退避至 `5min`；`git.push` / `scm.prCreate` / `task.refreshRemote` 触发立即刷新。
   - GitHub `check-runs` 请求带 `If-None-Match` ETag（304 不扣配额）；遇 403/429 rate-limit 自动解析 `Retry-After` / `X-RateLimit-Reset` 暂停轮询并设置 `rateLimitedUntil`。
 
+## agentConfig.v4：Agent 插件化、内置 Skill 启停与版本自动热更新
+
+- **特性位**：`BROKER_FEATURES` / `REST_FEATURES` 新增 `'agentConfig.v4'`（`hasAgentConfigV4`）。对未声明 `agentConfig.v4` 的旧客户端或旧 broker，Gateway 通过 `projectAgentConfigWithoutV4` / `projectEffectiveAgentConfigWithoutV4` 剥离 v4 字段，并在旧 Web `PUT /api/agent-config` 时经 `preserveAgentConfigV4OnLegacyPut` 保留既有 v4 配置不误覆盖。
+- **插件注册表（`src/agentPlugins/`）**：导出 `AgentPluginDescriptor`、`AGENT_PLUGINS`、`MANAGED_AGENT_PLUGINS`、`SYSTEM_AGENT_PLUGINS`、`getAgentPlugin`、`pluginCompat` 等，声明各引擎的运行形态（`managed` / `system`）、npm 包/二进制、指令与 Skill 投递模式、Subagents 能力模型与内置 Skill 适配策略。
+- **`AgentConfig` 新增可选字段**：
+  - `instructions.byEngine.agy?: { append?: AgentText }`：扩展至全部已注册插件。
+  - `builtinSkills?: Record<string, { enabled?: boolean; engines?: Partial<Record<EngineName, { enabled: boolean }>> }>`：控制 `starhive-plan` / `starhive-cross-task` / `starhive-task-delivery` 的全局与按插件启停；设备覆盖使用 `deviceOverrides[deviceId]['builtinSkill:<id>']`（`inherit` / `custom` / `off`）。
+  - `engineAutoUpdate?: { enabled: boolean; checkIntervalMin?: number; byEngine?: Partial<Record<EngineName, { enabled: boolean }>> }`：Agent 版本自动热更新策略（支持全局开关 + 周期 + 按插件覆盖）。
+- **新增 REST 接口**：
+  - `GET /api/agent-config/engines/auto-update` → `EngineAutoUpdateStatusResponse`（返回运行状态、上次/下次检查时间与各插件最近热更结果）。
+  - `POST /api/agent-config/engines/auto-update/run`（请求体 `{ engine?: EngineName }`）→ `EngineAutoUpdateRunResponse`（手动触发立即检查并热更新下发）。
+- **内置 Skill 渲染**：`SystemSkillSpec` 移除硬编码 `agyInstructionBrief`，统一提供 `renderBrief(plugin)` 与 `renderSystemSkillBrief(skill, pluginOrEngine)` 及 `systemSkillsFingerprintData()`。
+
 ## 脚本
 
 ```bash

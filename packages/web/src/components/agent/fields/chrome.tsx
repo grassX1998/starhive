@@ -183,11 +183,10 @@ export function SectionNav(props: {
 }): ReactNode {
   const iconFor: Record<string, IconName> = {
     providers: 'server',
-    engines: 'up',
+    engines: 'agent',
     instructions: 'book',
     skills: 'flask',
     mcp: 'plug',
-    agents: 'agent',
     usage: 'layers',
   }
   const runtimeEntries: Array<[string, string, string]> = [
@@ -198,7 +197,6 @@ export function SectionNav(props: {
     ['instructions', AGENT_UI.sections.instructions, 'instructions'],
     ['skills', AGENT_UI.sections.skills, 'skill'],
     ['mcp', AGENT_UI.sections.mcp, 'mcp'],
-    ['agents', AGENT_UI.sections.agents, 'agent'],
   ]
   const renderRow = ([id, label, countKey]: [string, string, string]): ReactNode => (
     <button

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { lstat, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { dirname, join, resolve as resolvePath } from 'node:path'
@@ -7,14 +7,15 @@ import { dirname, join, resolve as resolvePath } from 'node:path'
 import {
   MANAGED_ENGINES,
   MAX_AGENT_BLOB_CHUNK_BYTES,
-  SYSTEM_SKILLS,
   buildImportScanResponse,
   collectSecretRefs,
   effectiveEngineAuthOf,
   effectiveProvidersOf,
+  getAgentPlugin,
   isSystemEngine,
   isSystemEngineEnabled,
   resolveAgyMcpServers,
+  systemSkillsFingerprintData,
   type AgentConfigAppliedBody,
   type AgentConfigApplyBody,
   type AgentConfigModelTestResponse,
@@ -26,6 +27,8 @@ import {
   type ManagedEngine,
   type SystemEngine,
 } from '@starhive/protocol'
+
+import { getBrokerAgentPlugin } from '../agentPlugins/index.js'
 
 import type {
   AgentRuntimeProvider,
@@ -110,14 +113,6 @@ interface ScanSession {
 
 const POINTER_FILE = 'current'
 const META_FILE = 'meta.json'
-
-/** 引擎展示名（不可用原因文案）。 */
-const ENGINE_LABEL: Record<ChatEngine, string> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  opencode: 'OpenCode',
-  agy: 'Antigravity',
-}
 const FINGERPRINT_FILE = '.fingerprint'
 /** 系统引擎 agy 的全局指令正文（rev 目录根，非渲染目录；A5）。 */
 const SYSTEM_INSTRUCTIONS_FILE = 'agy-instructions.md'
@@ -231,7 +226,9 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   }
 
   function fingerprintOf(config: EffectiveAgentConfig): string {
-    return sha256Hex(Buffer.from(JSON.stringify({ config, systemSkills: SYSTEM_SKILLS }), 'utf8'))
+    return sha256Hex(
+      Buffer.from(JSON.stringify({ config, systemSkills: systemSkillsFingerprintData() }), 'utf8'),
+    )
   }
 
   function secretValue(secretId: string): string | undefined {
@@ -341,7 +338,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
         const targetDir = join(tmpDir, engine)
         await writeRenderedFiles(targetDir, result)
         const resolved = resolveEngineProvider(config, engine)
-        await syncSubscriptionSymlinks(engine, resolved.mode, targetDir, home)
+        await getBrokerAgentPlugin(engine).syncSubscriptionSymlinks?.(resolved.mode, targetDir, home)
       }
       const systemInstructions = renderSystemInstructions(config, blobs)
       if (systemInstructions.length > 0) {
@@ -436,7 +433,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     engine: SystemEngine,
     pin?: EngineRuntimePin,
   ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }> {
-    const label = ENGINE_LABEL[engine]
+    const label = getAgentPlugin(engine).label
     const system = options.system
     if (system === undefined) {
       return { unavailable: { reason: 'not-installed', message: `${label} 未安装` } }
@@ -506,7 +503,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     await load()
     if (isSystemEngine(engine)) return resolveSystemRuntime(engine, pin)
     const status = options.engines.statusOf(engine)
-    const label = ENGINE_LABEL[engine]
+    const label = getAgentPlugin(engine).label
     if (status.status === 'missing') {
       return { unavailable: { reason: 'not-installed', message: `${label} 未安装` } }
     }
@@ -568,16 +565,15 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       retainRev(resolvedRev)
     }
     const targetDir = engineDir(resolvedRev, engine)
-    await syncSubscriptionSymlinks(engine, resolvedProvider.mode, targetDir, home)
+    const plugin = getBrokerAgentPlugin(engine)
+    await plugin.syncSubscriptionSymlinks?.(resolvedProvider.mode, targetDir, home)
     const base = buildEngineEnv(config, engine, secretValue)
     const models =
       resolvedProvider.mode === 'provider'
         ? (resolvedProvider.provider?.models?.[engine] ?? config.model?.models?.[engine])
         : undefined
-    const omoSlimEnabled = engine === 'opencode' && config.opencode?.omoSlim?.enabled === true
-    const hasPlugins =
-      engine === 'opencode' &&
-      Boolean(omoSlimEnabled || config.opencode?.dcp?.enabled)
+    const extraRuntime =
+      plugin.resolveExtraRuntime?.({ root, config, resolvedProvider }) ?? {}
     return {
       engine,
       version: installed.version,
@@ -589,77 +585,9 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       ...(resolvedProvider.mode === 'provider' && resolvedProvider.providerId !== undefined
         ? { providerId: resolvedProvider.providerId }
         : {}),
-      ...(engine === 'opencode'
-        ? {
-            sharedCacheDir: join(root, 'state', 'opencode-cache'),
-            ...(resolvedProvider.mode === 'provider' && resolvedProvider.provider?.baseUrl !== undefined
-              ? { providerBaseUrl: resolvedProvider.provider.baseUrl }
-              : {}),
-            ...(hasPlugins ? { hasPlugins: true } : {}),
-            ...(omoSlimEnabled ? { omoSlimEnabled: true } : {}),
-          }
-        : {}),
+      ...extraRuntime,
       ...(base.model !== undefined ? { model: base.model } : {}),
       ...(models !== undefined ? { models } : {}),
-    }
-  }
-
-  async function ensureHostSymlink(hostFile: string, linkPath: string): Promise<void> {
-    const isFile = await stat(hostFile).then(
-      stats => stats.isFile(),
-      () => false,
-    )
-    if (!isFile) return
-    try {
-      const existing = await lstat(linkPath)
-      if (existing.isSymbolicLink()) {
-        const currentTarget = await readlink(linkPath)
-        if (currentTarget === hostFile) return
-        await unlink(linkPath)
-      } else {
-        return
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
-    await mkdir(dirname(linkPath), { recursive: true, mode: 0o700 })
-    await symlink(hostFile, linkPath)
-  }
-
-  async function removeSymlinkIfPresent(linkPath: string): Promise<void> {
-    try {
-      const existing = await lstat(linkPath)
-      if (existing.isSymbolicLink()) await unlink(linkPath)
-    } catch {
-      // ignore missing path
-    }
-  }
-
-  async function syncSubscriptionSymlinks(
-    engine: ManagedEngine,
-    mode: 'provider' | 'subscription',
-    targetDir: string,
-    userHome: string | undefined,
-  ): Promise<void> {
-    if (engine === 'claude') {
-      const credsLink = join(targetDir, '.credentials.json')
-      const stateLink = join(targetDir, '.claude.json')
-      if (mode === 'subscription' && userHome !== undefined) {
-        await ensureHostSymlink(join(userHome, '.claude', '.credentials.json'), credsLink)
-        await ensureHostSymlink(join(userHome, '.claude.json'), stateLink)
-      } else {
-        await removeSymlinkIfPresent(credsLink)
-        await removeSymlinkIfPresent(stateLink)
-      }
-      return
-    }
-    if (engine === 'codex') {
-      const authLink = join(targetDir, 'auth.json')
-      if (mode === 'subscription' && userHome !== undefined) {
-        await ensureHostSymlink(join(userHome, '.codex', 'auth.json'), authLink)
-      } else {
-        await removeSymlinkIfPresent(authLink)
-      }
     }
   }
 

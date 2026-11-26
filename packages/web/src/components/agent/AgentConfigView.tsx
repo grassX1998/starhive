@@ -1,7 +1,7 @@
 import '../../styles/agent.css'
 import '../../styles/agent-wizard.css'
 
-import type { ChatEngine, DeviceSummary } from '@starhive/protocol'
+import { AGENT_PLUGINS, SYSTEM_SKILLS, type ChatEngine, type DeviceSummary } from '@starhive/protocol'
 import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
@@ -107,9 +107,10 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
       ).length
     const systemOverride = config.systemEngines?.agy?.devices?.[scope] !== undefined ? 1 : 0
     return {
-      engines: count(key => key.startsWith('engineAuth:')) + systemOverride,
+      engines:
+        count(key => key.startsWith('engineAuth:') || key.startsWith('agent:')) + systemOverride,
       instructions: count(key => key === 'instructions'),
-      skills: count(key => key.startsWith('skill:')),
+      skills: count(key => key.startsWith('skill:') || key.startsWith('builtinSkill:')),
       mcp: count(key => key.startsWith('mcp:')),
       agents: count(key => key.startsWith('agent:')),
     }
@@ -147,9 +148,9 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
     return {
       counts: {
         providers: providersOf(config).length,
-        engines: 0,
+        engines: AGENT_PLUGINS.length,
         instructions: 0,
-        skill: visible('skill'),
+        skill: SYSTEM_SKILLS.length + visible('skill'),
         mcp: visible('mcp'),
         agent: visible('agent'),
         usage: 0,
@@ -256,8 +257,11 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
 
   const empty = config !== undefined && isEmptyConfig(config) && !forceEditor
   const splitSection =
-    section === 'providers' || section === 'skills' || section === 'mcp' || section === 'agents'
-  const wideSection = section === 'engines' || section === 'usage'
+    section === 'providers' ||
+    section === 'engines' ||
+    section === 'skills' ||
+    section === 'mcp'
+  const wideSection = section === 'usage'
 
   const body = ((): ReactNode => {
     if (controller.status === 'loading' && config === undefined) {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import {
-  MANAGED_ENGINES,
+  ENGINE_NAMES,
   MAX_AGENT_BLOB_CHUNK_BYTES,
   isStandardBase64,
   type AgentTextBlob,
@@ -54,7 +54,7 @@ export function collectBlobRefs(config: EffectiveAgentConfig): BlobRef[] {
   const refs = new Map<string, BlobRef>()
   addTextRef(refs, config.instructions.text)
   addTextRef(refs, config.instructions.deviceAppend)
-  for (const engine of MANAGED_ENGINES) {
+  for (const engine of ENGINE_NAMES) {
     addTextRef(refs, config.instructions.byEngine?.[engine]?.append)
   }
   for (const skill of config.skills) {

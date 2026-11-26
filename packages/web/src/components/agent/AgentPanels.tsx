@@ -8,7 +8,6 @@ import { McpPanel } from './panels/McpPanel'
 import { ProvidersPanel } from './panels/ProvidersPanel'
 import { compatFor, itemMode, type AgentPanelContext } from './panels/shared'
 import { SkillsPanel } from './panels/SkillsPanel'
-import { SubagentsPanel } from './panels/SubagentsPanel'
 
 const LazyUsagePanel = lazyWithRecovery(() =>
   import('./panels/UsagePanel').then(module => ({ default: module.UsagePanel })),
@@ -30,7 +29,6 @@ export {
   McpPanel,
   ProvidersPanel,
   SkillsPanel,
-  SubagentsPanel,
   type AgentPanelContext,
 }
 
@@ -43,6 +41,5 @@ export const PANEL_BY_SECTION: Record<
   instructions: InstructionsPanel,
   skills: SkillsPanel,
   mcp: McpPanel,
-  agents: SubagentsPanel,
   usage: UsagePanel,
 }

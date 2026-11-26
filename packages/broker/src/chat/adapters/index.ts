@@ -1,24 +1,11 @@
 import type { ChatEngine } from '@starhive/protocol'
 
+import { getBrokerAgentPlugin } from '../../agentPlugins/index.js'
 import type { EngineAdapter } from '../contracts.js'
 
-import { createAgyAdapter } from './agy.js'
-import { createClaudeAdapter } from './claude.js'
-import { createCodexAdapter } from './codex.js'
-import { createOpenCodeAdapter } from './opencode.js'
-
-/** 生产默认引擎适配器工厂：按对话引擎创建对应的真实适配器。 */
+/** 生产默认引擎适配器工厂：委托给 Broker Agent 插件注册表。 */
 export function createEngineAdapter(engine: ChatEngine): EngineAdapter {
-  switch (engine) {
-    case 'claude':
-      return createClaudeAdapter()
-    case 'codex':
-      return createCodexAdapter()
-    case 'opencode':
-      return createOpenCodeAdapter()
-    case 'agy':
-      return createAgyAdapter()
-  }
+  return getBrokerAgentPlugin(engine).createChatAdapter()
 }
 
 export { createAgyAdapter } from './agy.js'

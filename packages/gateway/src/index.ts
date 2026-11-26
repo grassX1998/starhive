@@ -9,6 +9,7 @@ import { Auth } from './auth.js'
 import { AuthorityService } from './authority.js'
 import { BrokerEventBus } from './broker/events.js'
 import { BrokerHub } from './brokerHub.js'
+import { EngineAutoUpdater } from './engineAutoUpdater.js'
 import { EngineService } from './engineService.js'
 import { normalizePublicUrl } from './install-script.js'
 import { NetService } from './net.js'
@@ -267,6 +268,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
     let ensureAllOnline: (
       engines?: readonly ('claude' | 'codex' | 'opencode')[],
     ) => Array<{ deviceId: string; engine: 'claude' | 'codex' | 'opencode'; version: string }> = () => []
+    let onAgentConfigChanged: () => void = () => {}
 
     const agentConfigStore = new AgentConfigStore(root, logger)
     const agentConfigService = new AgentConfigService({
@@ -281,6 +283,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
         ? { autoSyncProviderModels: options.autoSyncProviderModels }
         : {}),
       onEngineVersionsUpdated: engines => ensureAllOnline(engines),
+      onConfigChanged: () => onAgentConfigChanged(),
     })
     brokerEvents.on('brokerDisconnected', (deviceId, gen) =>
       agentConfigService.onBrokerDisconnected(deviceId, gen),
@@ -340,6 +343,16 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       getEngineVersions: () => agentConfigStore.getConfig().engineVersions,
     })
     ensureAllOnline = engines => engineService.ensureAllOnline(engines)
+    const engineAutoUpdater = new EngineAutoUpdater({
+      getConfig: () => agentConfigStore.getConfig(),
+      checkEngineUpdates: () => agentConfigService.checkEngineUpdates(),
+      updateEngineVersions: req => agentConfigService.updateEngineVersions(req),
+      updateSystemAllOnline: engine => engineService.updateSystemAllOnline(engine),
+      clock,
+      logger,
+      ...(options.autoStartReleaseSync === false ? { autoStart: false } : {}),
+    })
+    onAgentConfigChanged = () => engineAutoUpdater.onConfigChanged()
     brokerEvents.on('brokerHello', deviceId => engineService.onHello(deviceId))
     brokerEvents.on('enginesUpdated', (deviceId, gen) => engineService.onEnginesUpdated(deviceId, gen))
 
@@ -441,6 +454,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       autoUpdater,
       agentConfig: agentConfigService,
       engines: engineService,
+      engineAutoUpdater,
       usage: usageService,
       authority,
       isMaintenance: () => releasesHub?.isMaintenance() ?? false,
@@ -491,6 +505,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
         tlsManager?.close()
         net?.close()
         githubSync.close()
+        engineAutoUpdater.close()
         autoUpdater?.close()
         releasesHub?.close()
         uiHub?.close()

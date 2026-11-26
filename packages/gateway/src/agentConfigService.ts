@@ -14,6 +14,7 @@ import {
   projectEffectiveAgentConfigWithoutModels,
   projectEffectiveAgentConfigWithoutSystemEngines,
   projectEffectiveAgentConfigWithoutV3,
+  projectEffectiveAgentConfigWithoutV4,
   resolveAgentConfig,
   syncLegacyModelFromProviders,
   validateAgentConfig,
@@ -87,6 +88,7 @@ export interface AgentConfigServiceDeps {
   onEngineVersionsUpdated?: (
     engines: readonly ManagedEngine[],
   ) => Array<{ deviceId: string; engine: ManagedEngine; version: string }>
+  onConfigChanged?: () => void
 }
 
 interface DeliveryRecord {
@@ -192,6 +194,7 @@ export class AgentConfigService {
     const config: AgentConfig = { ...normalized, rev, updatedAt }
     this.deps.store.saveConfig(config)
     this.deps.uiHub()?.agentConfigChanged(rev)
+    this.deps.onConfigChanged?.()
     this.scheduleDeliverAll()
     this.scheduleAutoSyncMissingModels()
     const response: AgentConfigPutResponse = { rev, updatedAt }
@@ -553,9 +556,13 @@ export class AgentConfigService {
       ? withModels
       : projectEffectiveAgentConfigWithoutSystemEngines(withModels)
     // agentConfig.v3：未协商的 broker 投影掉多 Provider 与 engineAuth（同时避免派发未引用的密钥）。
-    const effective = this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v3')
+    const withV3 = this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v3')
       ? withSystem
       : projectEffectiveAgentConfigWithoutV3(withSystem)
+    // agentConfig.v4：未协商的 broker 投影掉 builtinSkills 与 instructions.byEngine.agy。
+    const effective = this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v4')
+      ? withV3
+      : projectEffectiveAgentConfigWithoutV4(withV3)
     const secrets: Record<string, string> = {}
     for (const secretId of collectSecretRefs(effective)) {
       const record = this.deps.store.getSecret(secretId)

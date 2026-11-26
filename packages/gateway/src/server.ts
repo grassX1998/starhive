@@ -39,6 +39,7 @@ import type { AgentConfigService } from './agentConfigService.js'
 import type { AuthorityService } from './authority.js'
 import type { BrokerHub } from './brokerHub.js'
 import type { ConfigManager, TailnetConfig } from './config.js'
+import type { EngineAutoUpdater } from './engineAutoUpdater.js'
 import type { EngineService } from './engineService.js'
 import {
   HttpError,
@@ -97,6 +98,7 @@ export interface HttpServerDeps {
   autoUpdater?: AutoUpdateOrchestrator
   agentConfig: AgentConfigService
   engines: EngineService
+  engineAutoUpdater?: EngineAutoUpdater
   usage?: UsageService
   authority?: AuthorityService
   isMaintenance: () => boolean

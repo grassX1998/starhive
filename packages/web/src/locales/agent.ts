@@ -29,8 +29,8 @@ export const AGENT_UI = {
 
   sections: {
     providers: 'Provider',
-    engines: '引擎与版本',
-    instructions: '全局指令',
+    engines: 'Agents',
+    instructions: '统一 AGENTS.md',
     skills: 'Skills',
     mcp: 'MCP 服务',
     agents: 'Subagents',
@@ -38,8 +38,8 @@ export const AGENT_UI = {
   },
 
   sectionGroups: {
-    runtime: '接入与运行',
-    shared: '共享配置',
+    runtime: '接入与插件',
+    shared: '统一规范与能力',
     usage: '用量统计',
     device: '设备',
   },

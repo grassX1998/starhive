@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 
-import type { EngineStatus, SystemEngine } from '@starhive/protocol'
+import { getSystemAgentPlugin, type EngineStatus, type SystemEngine } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
 import { EngineError } from './installer.js'
@@ -92,7 +92,13 @@ export const PROXY_ENV_NAMES: readonly string[] = [
   'NO_PROXY',
 ]
 
-const BINARY_NAME: Record<SystemEngine, string> = { agy: 'agy' }
+function binaryNameFor(engine: SystemEngine): string {
+  return getSystemAgentPlugin(engine).lifecycle.binary
+}
+
+function updateArgsFor(engine: SystemEngine): readonly string[] {
+  return getSystemAgentPlugin(engine).lifecycle.updateArgs
+}
 const VERSION_PATTERN = /\b(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/
 
 /** 默认执行：独立进程组，stdin /dev/null，超时 SIGKILL 整组（交互 shell 可能留下子进程）。 */
@@ -216,7 +222,7 @@ function formatUpdateError(engine: SystemEngine, res: SystemExecResult): string 
     .map(part => (part === undefined ? '' : sanitizeUpdateError(part)))
     .find(part => part.length > 0)
   if (detail !== undefined) return detail
-  return `${BINARY_NAME[engine]} update 失败（退出码 ${res.code ?? '未知'}）`
+  return `${binaryNameFor(engine)} update 失败（退出码 ${res.code ?? '未知'}）`
 }
 
 export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}): SystemEngineProbe {
@@ -243,7 +249,7 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
   }
 
   async function resolveBinary(engine: SystemEngine): Promise<SystemProbeResult> {
-    const name = BINARY_NAME[engine]
+    const name = binaryNameFor(engine)
     const shell = loginShell(env)
     const located = await exec(shell, ['-lc', sentinelScript(`command -v ${name}`)], { env, timeoutMs })
     if (located.error !== undefined) {
@@ -296,7 +302,7 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
     try {
       const proxy = await proxyEnv()
       const updateEnv = { ...env, ...proxy }
-      const res = await exec(binPath, ['update'], {
+      const res = await exec(binPath, updateArgsFor(engine), {
         env: updateEnv,
         timeoutMs: updateTimeoutMs,
         captureStderr: true,
@@ -325,7 +331,7 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
         status: {
           status: 'failed',
           ...(prevVersion !== undefined ? { activeVersion: prevVersion } : {}),
-          error: reason || `${BINARY_NAME[engine]} update failed`,
+          error: reason || `${binaryNameFor(engine)} update failed`,
         },
         binPath,
       })
@@ -341,7 +347,7 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
     }
     const binPath = known.binPath
     if (binPath === undefined) {
-      throw new EngineError('BAD_REQUEST', `未在设备上检测到 ${BINARY_NAME[engine]}，请先安装后再更新`)
+      throw new EngineError('BAD_REQUEST', `未在设备上检测到 ${binaryNameFor(engine)}，请先安装后再更新`)
     }
     if (updating.has(engine)) return 'accepted'
 

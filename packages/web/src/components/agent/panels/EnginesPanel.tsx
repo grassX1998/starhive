@@ -1,15 +1,18 @@
 import {
   ENGINE_LOCK,
   engineStatusOf as protocolEngineStatusOf,
+  isManagedEngine,
   type ChatEngine,
   type DeviceSummary,
+  type EngineAutoUpdateStatusResponse,
   type EngineEnsureResponse,
   type EngineInstallPolicy,
   type EngineName,
   type EngineStatus,
-  type ProviderConfig,
   type EngineVersionsCheckResponse,
   type ManagedEngine,
+  type ProviderConfig,
+  type SystemEngine,
 } from '@starhive/protocol'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 
@@ -17,37 +20,34 @@ import { AGENT_UI, relativeTime } from '../../../copy'
 import { Icon } from '../../../icons'
 import { SegControl } from '../AgentConfigFields'
 import {
-  defaultModelOptionsFor,
   ENGINE_LABEL,
   ENGINES,
   engineAuthInScope,
+  engineAutoUpdateSummary,
   isGlobalScope,
   providersOf,
-  systemEngineDeviceChoice,
+  subagentsForPlugin,
   systemEngineEnabledIn,
-  systemEngineGlobalEnabled,
-  withEngineAuthDeviceMode,
-  withEngineAuthInScope,
   withProviderModelsSynced,
-  withSystemEngineDevice,
-  withSystemEngineEnabled,
-  type SystemEngineDeviceChoice,
 } from '../agentModel'
+import { getWebAgentPlugin, WEB_AGENT_PLUGINS } from '../plugins/registry'
+import { AgentAutoUpdateCard } from './AgentAutoUpdateCard'
+import { AgentPluginDetailView } from './AgentPluginDetailView'
 import { EngineVersionsCard } from './EngineVersionsCard'
-import { OpencodePluginsCard } from './OpencodePluginsCard'
 import type { AgentPanelContext } from './shared'
+
+const OVERVIEW_ID = '__overview__'
 
 function lockedVersion(engine: ManagedEngine): string {
   return ENGINE_LOCK[engine]['linux-x64'].version
 }
 
 function loginCommandFor(engine: ManagedEngine): string {
-  if (engine === 'claude') return 'claude auth login'
-  if (engine === 'codex') return 'codex login'
-  return 'opencode auth login'
+  return getWebAgentPlugin(engine).descriptor.auth.loginCommand ?? `${engine} auth login`
 }
 
 export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
+  const [selectedId, setSelectedId] = useState<string>(OVERVIEW_ID)
   const [policies, setPolicies] = useState<Record<string, EngineInstallPolicy>>({})
   const [pending, setPending] = useState<Record<string, boolean>>({})
   const [probingDevice, setProbingDevice] = useState<Record<string, boolean>>({})
@@ -64,6 +64,10 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
   const [applyingEngine, setApplyingEngine] = useState<ManagedEngine | undefined>(undefined)
   const [updatingAllAgy, setUpdatingAllAgy] = useState(false)
   const [syncingModels, setSyncingModels] = useState(false)
+  const [autoUpdateStatus, setAutoUpdateStatus] = useState<
+    EngineAutoUpdateStatusResponse | undefined
+  >(undefined)
+  const [runningAutoUpdate, setRunningAutoUpdate] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -87,13 +91,27 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     }
   }, [ctx.api, ctx.devices])
 
+  useEffect(() => {
+    let cancelled = false
+    if (ctx.api.getEngineAutoUpdateStatus === undefined) return
+    void ctx.api
+      .getEngineAutoUpdateStatus()
+      .then(res => {
+        if (!cancelled) setAutoUpdateStatus(res)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [ctx.api, ctx.config.rev])
+
   const autoOn = useMemo(() => {
     if (ctx.devices.length === 0) return false
     return ctx.devices.every(device => (policies[device.deviceId] ?? 'auto') === 'auto')
   }, [ctx.devices, policies])
 
   const providers = providersOf(ctx.config)
-  const globalSystemEnabled = systemEngineGlobalEnabled(ctx.config, 'agy')
+  const autoUpdate = engineAutoUpdateSummary(ctx.config)
   const devices = isGlobalScope(ctx.scope)
     ? ctx.devices
     : ctx.devices.filter(device => device.deviceId === ctx.scope)
@@ -146,6 +164,34 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     }
   }
 
+  const handleRunAutoUpdate = async (engine?: EngineName): Promise<void> => {
+    if (runningAutoUpdate || ctx.api.runEngineAutoUpdate === undefined) return
+    setRunningAutoUpdate(true)
+    try {
+      const res = await ctx.api.runEngineAutoUpdate(engine === undefined ? {} : { engine })
+      setAutoUpdateStatus(prev => ({
+        running: false,
+        lastCheckedAt: res.checkedAt,
+        ...(prev?.nextCheckAt !== undefined ? { nextCheckAt: prev.nextCheckAt } : {}),
+        items: res.items,
+      }))
+      const updated = res.items.filter(item => item.status === 'updated')
+      const failed = res.items.filter(item => item.status === 'failed')
+      if (updated.length > 0) {
+        if (!ctx.dirty) await ctx.onReloadConfig()
+        ctx.onToast(`已自动热更新并下发 ${updated.length} 个 Agent 插件`)
+      } else if (failed.length > 0) {
+        ctx.onToast(`自动热更新检查完成，${failed.length} 项失败`)
+      } else {
+        ctx.onToast('自动热更新检查完成，当前均已是最新')
+      }
+    } catch {
+      ctx.onToast('触发自动热更新失败')
+    } finally {
+      setRunningAutoUpdate(false)
+    }
+  }
+
   const handleApplyVersion = async (engine: ManagedEngine): Promise<void> => {
     const target = (
       targetInputs[engine] ??
@@ -166,11 +212,11 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     }
   }
 
-  const handleUpdateAllAgy = async (): Promise<void> => {
+  const handleUpdateAllSystem = async (engine: SystemEngine = 'agy'): Promise<void> => {
     if (updatingAllAgy) return
     setUpdatingAllAgy(true)
     try {
-      const res = await ctx.api.updateSystemEngineAll({ engine: 'agy' })
+      const res = await ctx.api.updateSystemEngineAll({ engine })
       const failed = res.results.filter(item => item.status === 'failed').length
       if (res.dispatched.length === 0 && failed === 0) {
         ctx.onToast(AGENT_UI.enginesV2.agyNoOnlineInstalled)
@@ -186,12 +232,15 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     }
   }
 
-  const handleUpdateSystemEngine = async (device: DeviceSummary): Promise<void> => {
-    const key = `${device.deviceId}:agy`
+  const handleUpdateSystemEngine = async (
+    device: DeviceSummary,
+    engine: SystemEngine = 'agy',
+  ): Promise<void> => {
+    const key = `${device.deviceId}:${engine}`
     if (pending[key] === true) return
     setPending(current => ({ ...current, [key]: true }))
     try {
-      await ctx.api.updateDeviceSystemEngine(device.deviceId, 'agy')
+      await ctx.api.updateDeviceSystemEngine(device.deviceId, engine)
       ctx.onToast(AGENT_UI.engines.updateSystemToast(device.hostname))
     } catch {
       ctx.onToast(AGENT_UI.engines.updateSystemFailed)
@@ -294,11 +343,11 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
   ): ReactNode => {
     const effective = probedEngines[device.deviceId]?.[engine] ?? status
     const auth = effective?.auth
-    const modeOnDevice =
-      engine === 'agy' ? 'subscription' : engineAuthInScope(ctx.config, device.deviceId, engine).mode
+    const modeOnDevice = isManagedEngine(engine)
+      ? engineAuthInScope(ctx.config, device.deviceId, engine).mode
+      : 'subscription'
 
     if (auth === undefined && modeOnDevice !== 'subscription') return null
-
     if (auth?.loggedIn === true) {
       const detail = auth.account ?? auth.source
       return (
@@ -309,8 +358,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
         </div>
       )
     }
-
-    if (engine === 'agy') {
+    if (!isManagedEngine(engine)) {
       if (auth?.loggedIn === false) {
         return (
           <div className="auth-line">
@@ -322,7 +370,6 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
       }
       return null
     }
-
     if (auth?.loggedIn === false || modeOnDevice === 'subscription') {
       return (
         <div className="auth-line">
@@ -463,8 +510,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     )
   }
 
-  /** 系统引擎：检测状态并支持对在线已安装设备触发 `agy update`。 */
-  const systemCell = (device: DeviceSummary): ReactNode => {
+  const systemCell = (device: DeviceSummary, engine: SystemEngine = 'agy'): ReactNode => {
     const live = ctx.liveEngines[device.deviceId] ?? device.engines
     if (live === undefined) {
       return (
@@ -474,12 +520,12 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
         </>
       )
     }
-    const status = protocolEngineStatusOf(live, 'agy') ?? { status: 'missing' as const }
-    const enabled = systemEngineEnabledIn(ctx.config, 'agy', device.deviceId)
+    const status = protocolEngineStatusOf(live, engine) ?? { status: 'missing' as const }
+    const enabled = systemEngineEnabledIn(ctx.config, engine, device.deviceId)
     const disabledNote = enabled ? null : (
       <span className="sub">{AGENT_UI.engines.statusSystemDisabled}</span>
     )
-    const key = `${device.deviceId}:agy`
+    const key = `${device.deviceId}:${engine}`
     if (status.status === 'installing') {
       return (
         <>
@@ -492,7 +538,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
               ? `${AGENT_UI.engines.statusCurrent(status.activeVersion)} · agy update`
               : 'agy update'}
           </span>
-          {renderAuthStatus(device, 'agy', status)}
+          {renderAuthStatus(device, engine, status)}
           {disabledNote}
         </>
       )
@@ -510,7 +556,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
                 type="button"
                 className="btn sm"
                 disabled={pending[key] === true}
-                onClick={() => void handleUpdateSystemEngine(device)}
+                onClick={() => void handleUpdateSystemEngine(device, engine)}
               >
                 {pending[key] === true
                   ? AGENT_UI.engines.updatingSystem
@@ -518,7 +564,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
               </button>
             </div>
           ) : null}
-          {renderAuthStatus(device, 'agy', status)}
+          {renderAuthStatus(device, engine, status)}
           {disabledNote}
         </>
       )
@@ -531,9 +577,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
             {AGENT_UI.engines.statusSystemFailed}
           </span>
           {status.activeVersion !== undefined ? (
-            <span className="sub mono">
-              {AGENT_UI.engines.statusCurrent(status.activeVersion)}
-            </span>
+            <span className="sub mono">{AGENT_UI.engines.statusCurrent(status.activeVersion)}</span>
           ) : null}
           {status.error !== undefined ? <span className="sub">{status.error}</span> : null}
           {ctx.canWrite && device.status === 'online' ? (
@@ -542,11 +586,9 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
                 type="button"
                 className="btn sm"
                 disabled={pending[key] === true}
-                onClick={() => void handleUpdateSystemEngine(device)}
+                onClick={() => void handleUpdateSystemEngine(device, engine)}
               >
-                {pending[key] === true
-                  ? AGENT_UI.engines.updatingSystem
-                  : AGENT_UI.engines.retry}
+                {pending[key] === true ? AGENT_UI.engines.updatingSystem : AGENT_UI.engines.retry}
               </button>
               {status.error !== undefined ? (
                 <button
@@ -554,9 +596,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
                   className="btn sm ghost"
                   onClick={() => setExpanded(current => ({ ...current, [key]: !current[key] }))}
                 >
-                  {expanded[key] === true
-                    ? AGENT_UI.common.collapse
-                    : AGENT_UI.engines.viewReason}
+                  {expanded[key] === true ? AGENT_UI.common.collapse : AGENT_UI.engines.viewReason}
                 </button>
               ) : null}
             </div>
@@ -564,7 +604,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
           {expanded[key] === true && status.error !== undefined ? (
             <div className="log">{status.error}</div>
           ) : null}
-          {renderAuthStatus(device, 'agy', status)}
+          {renderAuthStatus(device, engine, status)}
           {disabledNote}
         </>
       )
@@ -573,427 +613,288 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
       <>
         <span className="pill na">{AGENT_UI.engines.statusSystemMissing}</span>
         <span className="sub">{AGENT_UI.engines.statusSystemMissingHint}</span>
-        {renderAuthStatus(device, 'agy', status)}
+        {renderAuthStatus(device, engine, status)}
         {disabledNote}
       </>
     )
   }
 
+  const selectedPlugin =
+    selectedId === OVERVIEW_ID
+      ? undefined
+      : WEB_AGENT_PLUGINS.find(item => item.descriptor.id === selectedId)
+
+  const readyCountFor = (engine: EngineName): number =>
+    ctx.devices.filter(device => {
+      const live = ctx.liveEngines[device.deviceId] ?? device.engines
+      return live !== undefined && protocolEngineStatusOf(live, engine)?.status === 'ready'
+    }).length
+
   return (
     <>
-      <h2>
-        <Icon name="up" />
-        {AGENT_UI.engines.title}
-      </h2>
-      <p className="lead">{AGENT_UI.engines.lead}</p>
-
-      {isGlobalScope(ctx.scope) ? (
-        <EngineVersionsCard
-          config={ctx.config}
-          devices={ctx.devices}
-          liveEngines={ctx.liveEngines}
-          canWrite={ctx.canWrite}
-          updates={updates}
-          checkingUpdates={checkingUpdates}
-          checkError={checkError}
-          targetInputs={targetInputs}
-          applyingEngine={applyingEngine}
-          updatingAllAgy={updatingAllAgy}
-          lockedVersion={lockedVersion}
-          onCheckUpdates={() => void handleCheckUpdates()}
-          onTargetInputChange={(engine, value) =>
-            setTargetInputs(prev => ({ ...prev, [engine]: value }))
-          }
-          onApplyVersion={engine => void handleApplyVersion(engine)}
-          onUpdateAllAgy={() => void handleUpdateAllAgy()}
-        />
-      ) : null}
-
-      <div className="sect">
-        {AGENT_UI.enginesV2.authTitle}
-        <span className="grow" />
-        {ctx.canWrite && providers.length > 0 ? (
+      <aside className="ilist" aria-label="Agent 插件列表">
+        <div className="lh">
+          <b>Agent 插件</b>
+          <span className="muted small">{WEB_AGENT_PLUGINS.length}</span>
+          <span className="grow" />
           <button
             type="button"
             className="btn sm"
-            disabled={syncingModels}
-            onClick={() => void handleSyncProviderModels()}
+            disabled={checkingUpdates}
+            onClick={() => void handleCheckUpdates()}
           >
             <Icon name="refresh" />
-            {syncingModels
-              ? AGENT_UI.enginesV2.syncingAllModels
-              : AGENT_UI.enginesV2.syncAllModelsButton}
+            {checkingUpdates ? '检查中…' : '检查更新'}
           </button>
-        ) : null}
-      </div>
-      <p className="lead">{AGENT_UI.enginesV2.authLead}</p>
-
-      <div className="auth-grid">
-        {ENGINES.map(engine => {
-          const auth = engineAuthInScope(ctx.config, ctx.scope, engine)
-          const globalAuth = engineAuthInScope(ctx.config, 'global', engine)
-          const selectedProvider =
-            providers.find(item => item.id === auth.providerId) ?? providers[0]
-          const globalProvider =
-            providers.find(item => item.id === globalAuth.providerId) ?? providers[0]
-          const isGlobal = isGlobalScope(ctx.scope)
-          const selectValue = isGlobal ? (auth.defaultModel ?? '') : (auth.ownDefaultModel ?? '')
-          const emptyOptionLabel =
-            !isGlobal && auth.mode === globalAuth.mode && globalAuth.defaultModel !== undefined
-              ? AGENT_UI.enginesV2.defaultModelInheritGlobal(globalAuth.defaultModel)
-              : AGENT_UI.enginesV2.defaultModelPlaceholder
-          const modelChoice = defaultModelOptionsFor({
-            mode: auth.mode,
-            engine,
-            provider: selectedProvider,
-            currentModel: selectValue === '' ? undefined : selectValue,
-          })
-          const globalSummary =
-            globalAuth.mode === 'subscription'
-              ? AGENT_UI.enginesV2.modeSubscription
-              : (globalProvider?.name.trim() || globalAuth.providerId || 'Provider')
-
-          return (
-            <div className="grp auth-card" key={engine}>
-              <div className="gi">
-                <Icon name={engine} />
-                <div className="l">
-                  {ENGINE_LABEL[engine]}
-                  <small>
-                    {isGlobalScope(ctx.scope)
-                      ? auth.mode === 'subscription'
-                        ? AGENT_UI.enginesV2.modeSubscription
-                        : `${AGENT_UI.enginesV2.modeProvider} · ${globalSummary}`
-                      : `${ctx.host} · ${AGENT_UI.enginesV2.authTitle}`}
-                  </small>
-                </div>
-                {isGlobalScope(ctx.scope) ? (
-                  <div className="auth-controls">
-                    <SegControl
-                      value={auth.enabled ? 'on' : 'off'}
-                      options={[
-                        ['on', AGENT_UI.engines.systemOn],
-                        ['off', AGENT_UI.engines.systemOff],
-                      ]}
-                      disabled={!ctx.canWrite}
-                      label={`${ENGINE_LABEL[engine]} 启用状态`}
-                      onChange={choice =>
-                        ctx.patch(draft =>
-                          withEngineAuthInScope(draft, ctx.scope, engine, {
-                            enabled: choice === 'on',
-                          }),
-                        )
-                      }
-                    />
-                    <SegControl
-                      value={auth.mode}
-                      options={[
-                        ['provider', AGENT_UI.enginesV2.modeProvider],
-                        ['subscription', AGENT_UI.enginesV2.modeSubscription],
-                      ]}
-                      disabled={!ctx.canWrite || !auth.enabled}
-                      label={`${ENGINE_LABEL[engine]} 鉴权方式`}
-                      onChange={mode =>
-                        ctx.patch(draft =>
-                          withEngineAuthInScope(draft, ctx.scope, engine, { mode }),
-                        )
-                      }
-                    />
-                  </div>
-                ) : (
-                  <SegControl
-                    value={auth.overrideMode}
-                    options={[
-                      ['inherit', AGENT_UI.enginesV2.deviceInherit(globalSummary)],
-                      ['custom', AGENT_UI.enginesV2.deviceCustom],
-                      ['off', AGENT_UI.enginesV2.deviceOff],
-                    ]}
-                    disabled={!ctx.canWrite}
-                    label={`${ENGINE_LABEL[engine]} 在 ${ctx.host} 上`}
-                    onChange={overrideMode =>
-                      ctx.patch(draft =>
-                        withEngineAuthDeviceMode(draft, ctx.scope, engine, overrideMode),
-                      )
-                    }
-                  />
-                )}
-              </div>
-
-              {auth.overrideMode !== 'off' &&
-              auth.enabled &&
-              (isGlobalScope(ctx.scope) || auth.overrideMode === 'custom') ? (
-                <div className="gi auth-fields-gi">
-                  {!isGlobalScope(ctx.scope) ? (
-                    <div className="auth-subrow">
-                      <span className="muted small">{AGENT_UI.enginesV2.authTitle}</span>
-                      <SegControl
-                        value={auth.mode}
-                        options={[
-                          ['provider', AGENT_UI.enginesV2.modeProvider],
-                          ['subscription', AGENT_UI.enginesV2.modeSubscription],
-                        ]}
-                        disabled={!ctx.canWrite}
-                        label={`${ENGINE_LABEL[engine]} 设备鉴权方式`}
-                        onChange={mode =>
-                          ctx.patch(draft =>
-                            withEngineAuthInScope(draft, ctx.scope, engine, { mode }),
-                          )
-                        }
-                      />
-                    </div>
-                  ) : null}
-
-                  <div className="auth-fields">
-                    {auth.mode === 'provider' ? (
-                      <label className="auth-field">
-                        <span className="muted small">{AGENT_UI.enginesV2.providerSelect}</span>
-                        <select
-                          className="sel"
-                          aria-label={`${ENGINE_LABEL[engine]} ${AGENT_UI.enginesV2.providerSelect}`}
-                          value={selectedProvider?.id ?? ''}
-                          disabled={!ctx.canWrite || providers.length === 0}
-                          onChange={event =>
-                            ctx.patch(draft =>
-                              withEngineAuthInScope(draft, ctx.scope, engine, {
-                                providerId: event.target.value,
-                              }),
-                            )
-                          }
-                        >
-                          {providers.map(p => (
-                            <option key={p.id} value={p.id}>
-                              {p.name.trim() === '' ? p.id : p.name}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    ) : null}
-
-                    <label className="auth-field">
-                      <span className="muted small">{AGENT_UI.enginesV2.defaultModelSelect}</span>
-                      <select
-                        className="sel mono"
-                        aria-label={`${ENGINE_LABEL[engine]} ${AGENT_UI.enginesV2.defaultModelSelect}`}
-                        value={selectValue}
-                        disabled={!ctx.canWrite}
-                        onChange={event => {
-                          const v = event.target.value
-                          ctx.patch(draft =>
-                            withEngineAuthInScope(draft, ctx.scope, engine, {
-                              defaultModel: v === '' ? undefined : v,
-                            }),
-                          )
-                        }}
-                      >
-                        <option value="">{emptyOptionLabel}</option>
-                        {modelChoice.currentOutsideList && selectValue !== '' ? (
-                          <option value={selectValue}>
-                            {modelChoice.hasCatalog
-                              ? AGENT_UI.enginesV2.defaultModelOutsideCatalog(selectValue)
-                              : selectValue}
-                          </option>
-                        ) : null}
-                        {modelChoice.options.map(opt => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                      {auth.mode === 'provider' && !modelChoice.hasCatalog ? (
-                        <span className="auth-field-hint muted small">
-                          {AGENT_UI.enginesV2.defaultModelEmptyCatalogHint}
-                          {ctx.canWrite && selectedProvider !== undefined ? (
-                            <>
-                              {' · '}
-                              <button
-                                type="button"
-                                className="lnk"
-                                disabled={syncingModels}
-                                onClick={() => void handleSyncProviderModels(selectedProvider)}
-                              >
-                                {AGENT_UI.enginesV2.syncModelsNow}
-                              </button>
-                            </>
-                          ) : null}
-                          {ctx.onGoProviders !== undefined ? (
-                            <>
-                              {' · '}
-                              <button
-                                type="button"
-                                className="lnk"
-                                onClick={() => ctx.onGoProviders?.()}
-                              >
-                                {AGENT_UI.enginesV2.goConfigProviderModels}
-                              </button>
-                            </>
-                          ) : null}
-                        </span>
-                      ) : null}
-                    </label>
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          )
-        })}
-      </div>
-
-      {isGlobalScope(ctx.scope) ? <OpencodePluginsCard ctx={ctx} providers={providers} /> : null}
-      {isGlobalScope(ctx.scope) ? (
-        <div className="grp">
-          <div className="gi">
-            <div className="l">
-              {AGENT_UI.engines.autoInstall}
-              <small>{AGENT_UI.engines.autoInstallHint}</small>
-            </div>
-            <SegControl
-              value={autoOn ? 'on' : 'off'}
-              options={[
-                ['on', AGENT_UI.engines.autoOn],
-                ['off', AGENT_UI.engines.autoOff],
-              ]}
-              disabled={!ctx.canWrite || ctx.devices.length === 0}
-              label={AGENT_UI.engines.autoInstall}
-              onChange={value => void toggleAuto(value === 'on')}
-            />
-          </div>
-          <div className="gi">
-            <Icon name="agy" />
-            <div className="l">
-              <span className="auth-title-row">
-                {AGENT_UI.engines.systemTitle}
-                <span className="ovtag only">{AGENT_UI.enginesV2.modeSystemSub}</span>
-              </span>
-              <small>{AGENT_UI.engines.systemHint}</small>
-            </div>
-            <SegControl
-              value={globalSystemEnabled ? 'on' : 'off'}
-              options={[
-                ['on', AGENT_UI.engines.systemOn],
-                ['off', AGENT_UI.engines.systemOff],
-              ]}
-              disabled={!ctx.canWrite}
-              label={AGENT_UI.engines.systemTitle}
-              onChange={value =>
-                ctx.patch(draft => withSystemEngineEnabled(draft, 'agy', value === 'on'))
-              }
-            />
-          </div>
         </div>
-      ) : (
-        <div className="grp">
-          <div className="gi">
-            <div className="l">
-              {AGENT_UI.engines.devicePolicy(ctx.host)}
-              <small>{AGENT_UI.engines.devicePolicyHint}</small>
+        <div className="lb">
+          <button
+            type="button"
+            className={`it${selectedId === OVERVIEW_ID ? ' cur' : ''}`}
+            aria-current={selectedId === OVERVIEW_ID}
+            onClick={() => setSelectedId(OVERVIEW_ID)}
+          >
+            <div className="t">
+              <Icon name="layers" />
+              <span className="n">全部 Agent 与自动热更新</span>
             </div>
-            <SegControl
-              value={policies[ctx.scope] ?? 'auto'}
-              options={[
-                ['auto', AGENT_UI.engines.install],
-                ['manual', AGENT_UI.engines.manual],
-                ['off', AGENT_UI.engines.dontInstall],
-              ]}
-              disabled={!ctx.canWrite}
-              label={AGENT_UI.engines.devicePolicy(ctx.host)}
-              onChange={value => void setPolicy(ctx.scope, value)}
-            />
-          </div>
-          <div className="gi">
-            <Icon name="agy" />
-            <div className="l">
-              <span className="auth-title-row">
-                {AGENT_UI.engines.systemDevice(ctx.host)}
-                <span className="ovtag only">{AGENT_UI.enginesV2.modeSystemSub}</span>
-              </span>
-              <small>{AGENT_UI.engines.systemDeviceHint}</small>
+            <div className="d">
+              {autoUpdate.globalEnabled ? '自动热更新已开启' : '版本总览与设备矩阵'}
             </div>
-            <SegControl<SystemEngineDeviceChoice>
-              value={systemEngineDeviceChoice(ctx.config, 'agy', ctx.scope)}
-              options={[
-                ['inherit', AGENT_UI.engines.systemInherit(globalSystemEnabled)],
-                ['on', AGENT_UI.engines.systemOn],
-                ['off', AGENT_UI.engines.systemOff],
-              ]}
-              disabled={!ctx.canWrite}
-              label={AGENT_UI.engines.systemDevice(ctx.host)}
-              onChange={value =>
-                ctx.patch(draft => withSystemEngineDevice(draft, 'agy', ctx.scope, value))
-              }
-            />
-          </div>
-        </div>
-      )}
+          </button>
 
-      <div className="sect">
-        {AGENT_UI.engines.installStatus}
-        <span className="grow" />
-      </div>
-      <table className="vt">
-        <thead>
-          <tr>
-            <th>{AGENT_UI.engines.tableDevice}</th>
-            {ENGINES.map(engine => (
-              <th key={engine}>
-                <Icon name={engine} /> {ENGINE_LABEL[engine]}
-                <small>{ctx.config.engineVersions?.[engine]?.version ?? lockedVersion(engine)}</small>
-              </th>
-            ))}
-            <th>
-              <Icon name="agy" /> {ENGINE_LABEL.agy}
-              <small>{AGENT_UI.engines.systemColumn}</small>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {devices.map(device => {
-            const hasEngines =
-              device.engines !== undefined || ctx.liveEngines[device.deviceId] !== undefined
+          <div className="plugin-list-group">
+            <span>已注册插件</span>
+            <span>{WEB_AGENT_PLUGINS.length}</span>
+          </div>
+
+          {WEB_AGENT_PLUGINS.map(plugin => {
+            const id = plugin.descriptor.id
+            const managed = isManagedEngine(id)
+            const enabled = managed
+              ? engineAuthInScope(ctx.config, ctx.scope, id).enabled
+              : systemEngineEnabledIn(ctx.config, id as SystemEngine, ctx.scope)
+            const ver = managed
+              ? (ctx.config.engineVersions?.[id]?.version ?? lockedVersion(id))
+              : undefined
+            const latest = managed
+              ? updates?.engines.find(item => item.engine === id)?.latestVersion
+              : undefined
+            const hasUpdate = latest !== undefined && ver !== undefined && latest !== ver
+            const readyCount = readyCountFor(id)
+            const subCount = managed ? subagentsForPlugin(ctx.config, ctx.scope, id).length : 0
+            const autoEnabled = autoUpdate.effectiveFor(id)
+            const descParts = [
+              ver !== undefined ? `v${ver}` : '系统自管',
+              managed ? `${subCount} Subagents` : '原生自管',
+              `${readyCount}/${ctx.devices.length} 就绪`,
+            ]
             return (
-              <tr key={device.deviceId}>
-                <td className="dev">
-                  <div>
-                    <span
-                      className={`dot${device.status === 'online' ? '' : ' off'}`}
-                      style={{ display: 'inline-block', marginRight: 6 }}
-                    />
-                    {device.hostname}
-                  </div>
-                  <small>
-                    {device.os}
-                    {device.status === 'online'
-                      ? ''
-                      : ` · ${relativeTime(device.lastSeenAt)}在线`}
-                  </small>
-                  {device.status === 'online' && hasEngines ? (
-                    <button
-                      type="button"
-                      className="btn sm ghost probe-btn"
-                      disabled={probingDevice[device.deviceId] === true}
-                      onClick={() => void handleProbeAuth(device)}
-                    >
-                      <Icon name="refresh" />
-                      {probingDevice[device.deviceId] === true
-                        ? AGENT_UI.enginesV2.probingAuth
-                        : AGENT_UI.enginesV2.probeAuth}
-                    </button>
+              <button
+                key={id}
+                type="button"
+                className={`it${selectedId === id ? ' cur' : ''}${enabled ? '' : ' off'}`}
+                aria-current={selectedId === id}
+                onClick={() => setSelectedId(id)}
+              >
+                <div className="t">
+                  <Icon name={plugin.icon} />
+                  <span className="n">{plugin.descriptor.label}</span>
+                  {hasUpdate ? (
+                    <span className="ovtag sys">可热更</span>
+                  ) : autoEnabled ? (
+                    <span className="ovtag">自动</span>
                   ) : null}
-                </td>
-                {ENGINES.map(engine => (
-                  <td key={engine}>{cell(device, engine)}</td>
-                ))}
-                <td>{systemCell(device)}</td>
-              </tr>
+                </div>
+                <div className="d">{descParts.join(' · ')}</div>
+              </button>
             )
           })}
-        </tbody>
-      </table>
-      <p className="muted small" style={{ marginTop: 10 }}>
-        {AGENT_UI.engines.legend}
-        {AGENT_UI.engines.systemLegend}
-        {AGENT_UI.enginesV2.agyAuthHint}
-        {loadFailed ? ' 安装策略暂时读不到，显示默认值。' : ''}
-      </p>
+        </div>
+      </aside>
+
+      <div className="ed-body">
+        <div className="ed-in wide">
+          {selectedPlugin === undefined ? (
+            <>
+              <h2>
+                <Icon name="agent" />
+                全部 Agent 与版本自动热更新
+              </h2>
+              <p className="lead">
+                每个 Agent 以独立插件接入；点击左侧具体插件配置鉴权、默认模型、专属扩展与独立 Subagents。
+              </p>
+
+              {isGlobalScope(ctx.scope) ? (
+                <>
+                  <AgentAutoUpdateCard
+                    ctx={ctx}
+                    status={autoUpdateStatus}
+                    running={runningAutoUpdate}
+                    onRunNow={engine => void handleRunAutoUpdate(engine)}
+                  />
+                  <EngineVersionsCard
+                    config={ctx.config}
+                    devices={ctx.devices}
+                    liveEngines={ctx.liveEngines}
+                    canWrite={ctx.canWrite}
+                    updates={updates}
+                    checkingUpdates={checkingUpdates}
+                    checkError={checkError}
+                    targetInputs={targetInputs}
+                    applyingEngine={applyingEngine}
+                    updatingAllAgy={updatingAllAgy}
+                    lockedVersion={lockedVersion}
+                    onCheckUpdates={() => void handleCheckUpdates()}
+                    onTargetInputChange={(engine, value) =>
+                      setTargetInputs(prev => ({ ...prev, [engine]: value }))
+                    }
+                    onApplyVersion={engine => void handleApplyVersion(engine)}
+                    onUpdateAllAgy={() => void handleUpdateAllSystem('agy')}
+                  />
+                  <div className="grp">
+                    <div className="gi">
+                      <div className="l">
+                        {AGENT_UI.engines.autoInstall}
+                        <small>{AGENT_UI.engines.autoInstallHint}</small>
+                      </div>
+                      <SegControl
+                        value={autoOn ? 'on' : 'off'}
+                        options={[
+                          ['on', AGENT_UI.engines.autoOn],
+                          ['off', AGENT_UI.engines.autoOff],
+                        ]}
+                        disabled={!ctx.canWrite || ctx.devices.length === 0}
+                        label={AGENT_UI.engines.autoInstall}
+                        onChange={value => void toggleAuto(value === 'on')}
+                      />
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="grp">
+                  <div className="gi">
+                    <div className="l">
+                      {AGENT_UI.engines.devicePolicy(ctx.host)}
+                      <small>{AGENT_UI.engines.devicePolicyHint}</small>
+                    </div>
+                    <SegControl
+                      value={policies[ctx.scope] ?? 'auto'}
+                      options={[
+                        ['auto', AGENT_UI.engines.install],
+                        ['manual', AGENT_UI.engines.manual],
+                        ['off', AGENT_UI.engines.dontInstall],
+                      ]}
+                      disabled={!ctx.canWrite}
+                      label={AGENT_UI.engines.devicePolicy(ctx.host)}
+                      onChange={value => void setPolicy(ctx.scope, value)}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="sect">
+                {AGENT_UI.engines.installStatus}
+                <span className="grow" />
+              </div>
+              <table className="vt">
+                <thead>
+                  <tr>
+                    <th>{AGENT_UI.engines.tableDevice}</th>
+                    {ENGINES.map(engine => (
+                      <th key={engine}>
+                        <Icon name={engine} /> {ENGINE_LABEL[engine]}
+                        <small>
+                          {ctx.config.engineVersions?.[engine]?.version ?? lockedVersion(engine)}
+                        </small>
+                      </th>
+                    ))}
+                    <th>
+                      <Icon name="agy" /> {ENGINE_LABEL.agy}
+                      <small>{AGENT_UI.engines.systemColumn}</small>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {devices.map(device => {
+                    const hasEngines =
+                      device.engines !== undefined || ctx.liveEngines[device.deviceId] !== undefined
+                    return (
+                      <tr key={device.deviceId}>
+                        <td className="dev">
+                          <div>
+                            <span
+                              className={`dot${device.status === 'online' ? '' : ' off'}`}
+                              style={{ display: 'inline-block', marginRight: 6 }}
+                            />
+                            {device.hostname}
+                          </div>
+                          <small>
+                            {device.os}
+                            {device.status === 'online'
+                              ? ''
+                              : ` · ${relativeTime(device.lastSeenAt)}在线`}
+                          </small>
+                          {device.status === 'online' && hasEngines ? (
+                            <button
+                              type="button"
+                              className="btn sm ghost probe-btn"
+                              disabled={probingDevice[device.deviceId] === true}
+                              onClick={() => void handleProbeAuth(device)}
+                            >
+                              <Icon name="refresh" />
+                              {probingDevice[device.deviceId] === true
+                                ? AGENT_UI.enginesV2.probingAuth
+                                : AGENT_UI.enginesV2.probeAuth}
+                            </button>
+                          ) : null}
+                        </td>
+                        {ENGINES.map(engine => (
+                          <td key={engine}>{cell(device, engine)}</td>
+                        ))}
+                        <td>{systemCell(device, 'agy')}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+              <p className="muted small" style={{ marginTop: 10 }}>
+                {AGENT_UI.engines.legend}
+                {AGENT_UI.engines.systemLegend}
+                {AGENT_UI.enginesV2.agyAuthHint}
+                {loadFailed ? ' 安装策略暂时读不到，显示默认值。' : ''}
+              </p>
+            </>
+          ) : (
+            <AgentPluginDetailView
+              ctx={ctx}
+              plugin={selectedPlugin}
+              providers={providers}
+              devices={devices}
+              updates={updates}
+              checkingUpdates={checkingUpdates}
+              targetInputs={targetInputs}
+              applyingEngine={applyingEngine}
+              updatingAllAgy={updatingAllAgy}
+              syncingModels={syncingModels}
+              probingDevice={probingDevice}
+              runningAutoUpdate={runningAutoUpdate}
+              lockedVersion={lockedVersion}
+              renderManagedCell={cell}
+              renderSystemCell={systemCell}
+              onCheckUpdates={() => void handleCheckUpdates()}
+              onTargetInputChange={(engine, value) =>
+                setTargetInputs(prev => ({ ...prev, [engine]: value }))
+              }
+              onApplyVersion={engine => void handleApplyVersion(engine)}
+              onUpdateAllSystem={engine => void handleUpdateAllSystem(engine)}
+              onSyncProviderModels={provider => void handleSyncProviderModels(provider)}
+              onProbeAuth={device => void handleProbeAuth(device)}
+              onRunAutoUpdate={engine => void handleRunAutoUpdate(engine)}
+            />
+          )}
+        </div>
+      </div>
     </>
   )
 }

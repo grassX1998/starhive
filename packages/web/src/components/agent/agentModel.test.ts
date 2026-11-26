@@ -39,6 +39,17 @@ import {
   withUpsertedProvider,
   withoutOverrideField,
 } from './agentModel'
+import {
+  builtinSkillStateInScope,
+  composeEffectiveInstructionsPreview,
+  subagentsForPlugin,
+  withBuiltinSkillDeviceMode,
+  withBuiltinSkillToggle,
+  withEngineAutoUpdateGlobal,
+  withEngineAutoUpdatePluginChoice,
+  withNewPluginSubagent,
+  withoutPluginSubagent,
+} from './agentModelV4'
 
 const NOW = '2026-11-21T10:00:00.000Z'
 
@@ -393,6 +404,59 @@ describe('Agent 配置纯数据', () => {
     ])
     expect(provider.models?.codex).toEqual(provider.models?.claude)
     expect(provider.models?.opencode).toEqual(provider.models?.claude)
+  })
+
+  it('v4 辅助函数：自动热更新、内置 Skill 启停与脏键追踪、按插件 Subagents 与生效预览', () => {
+    const base = sampleConfig()
+    const autoOn = withEngineAutoUpdateGlobal(base, { enabled: true, checkIntervalMin: 720 })
+    expect(changedKeys(base, autoOn)).toContain('engineAutoUpdate')
+    const agyOff = withEngineAutoUpdatePluginChoice(autoOn, 'agy', 'off')
+    expect(agyOff.engineAutoUpdate?.byEngine?.agy?.enabled).toBe(false)
+
+    const skillOff = withBuiltinSkillToggle(base, 'global', 'starhive-plan', {
+      engine: 'agy',
+      engineEnabled: false,
+    })
+    expect(changedKeys(base, skillOff)).toContain('builtinSkills')
+    expect(builtinSkillStateInScope(skillOff, 'global', 'starhive-plan').engines.agy).toBe(false)
+
+    const devOff = withBuiltinSkillDeviceMode(base, 'd-1', 'starhive-plan', 'off')
+    expect(builtinSkillStateInScope(devOff, 'd-1', 'starhive-plan').enabled).toBe(false)
+
+    const globalOff = withBuiltinSkillToggle(base, 'global', 'starhive-plan', { enabled: false })
+    expect(builtinSkillStateInScope(globalOff, 'global', 'starhive-plan').enabled).toBe(false)
+
+    const agyPreview = composeEffectiveInstructionsPreview(
+      withInstructionEngineAppend(skillOff, 'agy', 'AGY_ONLY_RULE'),
+      'global',
+      'agy',
+    )
+    expect(agyPreview.text).toContain('全局说明')
+    expect(agyPreview.text).toContain('AGY_ONLY_RULE')
+    expect(agyPreview.text).not.toContain('starhive-plan')
+    expect(agyPreview.text).toContain('starhive-cross-task')
+    expect(agyPreview.activeBuiltinCount).toBe(2)
+
+    const { config: withCodexSub, id: codexId } = withNewPluginSubagent(
+      base,
+      'global',
+      'codex',
+      'codex-helper',
+    )
+    expect(codexId).toBe('codex-helper')
+    expect(subagentsForPlugin(withCodexSub, 'global', 'codex').map(item => item.id)).toContain(
+      'codex-helper',
+    )
+    expect(subagentsForPlugin(withCodexSub, 'global', 'claude').map(item => item.id)).not.toContain(
+      'codex-helper',
+    )
+    const afterDetach = withoutPluginSubagent(withCodexSub, 'codex', 'fixer')
+    expect(subagentsForPlugin(afterDetach, 'global', 'codex').map(item => item.id)).not.toContain(
+      'fixer',
+    )
+    expect(subagentsForPlugin(afterDetach, 'global', 'claude').map(item => item.id)).toContain(
+      'fixer',
+    )
   })
 })
 
