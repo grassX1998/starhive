@@ -91,6 +91,8 @@ export async function loadChildItems(
       streamEvents.push(...result.events)
     }
     for (const msg of result.messages) {
+      const hasAttachments = msg.attachments !== undefined && msg.attachments.length > 0
+      if (msg.text.trim() === '' && !hasAttachments) continue
       const idx = fallbackItems.length
       fallbackItems.push(
         msg.role === 'user'
