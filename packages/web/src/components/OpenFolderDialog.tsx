@@ -10,6 +10,7 @@ import {
   folderEntryUnavailableText,
 } from '../copy'
 import { Icon } from '../icons'
+import { DeviceIcon } from './DeviceIcon'
 import { Modal } from './Modal'
 
 export interface OpenFolderDialogProps {
@@ -247,7 +248,12 @@ export function OpenFolderDialog(props: OpenFolderDialogProps): ReactNode {
                 title={disabled ? (item.status !== 'online' ? FOLDER_UI.noDevice : FOLDER_UI.outdated) : undefined}
                 onClick={() => changeDevice(item.deviceId)}
               >
-                <span className={`dot${disabled ? ' off' : ''}`} />
+                <DeviceIcon
+                  device={item}
+                  status={disabled ? 'offline' : 'online'}
+                  surface="card"
+                  size="sm"
+                />
                 {item.hostname}
               </button>
             )

@@ -16,6 +16,7 @@ import {
   type ConnectionPhase,
 } from '../copy'
 import { Icon } from '../icons'
+import { DeviceIcon } from './DeviceIcon'
 import { Modal } from './Modal'
 import { ReleaseChangelogBody } from './settings/ReleaseChangelogBody'
 import { humanError } from './shell/appHelpers'
@@ -223,10 +224,7 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
   return (
     <Modal label={`${device.hostname} 的设备信息`} onClose={props.onClose}>
       <div className="dh">
-        <span
-          className={`dot ${connection !== 'open' ? 'idle' : device.status === 'online' ? '' : 'off'}`}
-          aria-hidden="true"
-        />
+        <DeviceIcon device={device} connection={connection} surface="card" />
         <h2>{device.hostname}</h2>
         <button type="button" className="ib" onClick={props.onClose} aria-label="关闭">
           <Icon name="x" />
