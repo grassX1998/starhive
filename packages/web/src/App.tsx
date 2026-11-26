@@ -21,6 +21,7 @@ import { seedWorkspaceState } from './components/shell/appHelpers'
 import { AppMainContent } from './components/shell/AppMainContent'
 import { AppModals } from './components/shell/AppModals'
 import { readProjectOpen, Sidebar } from './components/Sidebar'
+import { resolveSubtasksForParent } from './components/sidebar/subtaskGraph'
 import {
   readSidebarTaskOpen,
   readSidebarTaskScope,
@@ -916,6 +917,20 @@ export function App(props: AppProps): ReactNode {
                 other.worktree.path === taskArchiveTarget.chat.worktree?.path,
             ).length
           }
+          subtaskRollup={resolveSubtasksForParent({
+            parentNodeId: taskArchiveTarget.deviceId,
+            parentChat: taskArchiveTarget.chat,
+            allProjectChats: projectChatsByKey,
+            devices: ws.devices,
+          })}
+          onOpenSubtask={(subProjectKey, subChatId) => {
+            dismissTaskDraft(subProjectKey)
+            activateProject(subProjectKey)
+            patchProject(subProjectKey, {
+              activeChatId: subChatId,
+              layout: { chatCollapsed: false },
+            })
+          }}
           onCancel={() => setTaskArchiveTarget(null)}
           onArchived={result => {
             const { key, deviceId, chat } = taskArchiveTarget

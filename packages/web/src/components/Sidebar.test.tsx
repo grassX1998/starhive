@@ -564,6 +564,85 @@ describe('Sidebar：设备 → 项目', () => {
     const sep = screen.getByRole('separator', { name: '调整任务区与设备区高度比例' })
     fireEvent.doubleClick(sep)
     expect(window.localStorage.getItem('starhive.v2.sidebarTaskHeight')).toBeNull()
+
+    // 上半区展开时，下半区项目下的顶层 Task 默认折叠去重（不重复刷屏）；普通主目录会话保持展开。
+    expect(within(deviceTree).getByText('普通主目录会话')).toBeInTheDocument()
+    const dedupToggle = within(deviceTree).getByRole('button', { name: /Tasks · Worktree \(2\)/ })
+    expect(dedupToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(within(deviceTree).queryByText('进行中任务')).toBeNull()
+    fireEvent.click(dedupToggle)
+    expect(dedupToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(within(deviceTree).getByText('进行中任务')).toBeInTheDocument()
+
+    // 折叠上半区任务队列后，下半区自动恢复完整直接展开。
+    fireEvent.click(within(queue).getByRole('button', { name: '折叠任务队列' }))
+    expect(within(deviceTree).queryByRole('button', { name: /Tasks · Worktree \(2\)/ })).toBeNull()
+    expect(within(deviceTree).getByText('进行中任务')).toBeInTheDocument()
+  })
+
+  it('未读完成任务在「已完成」组显示未读圆点与置顶排序，点击进入后立即清除未读标记', () => {
+    window.localStorage.clear()
+    window.localStorage.setItem('starhive.chat.readSeq.t-unread', '2')
+    window.localStorage.setItem('starhive.chat.readSeq.t-read', '10')
+
+    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'glu-server', caps: ['fs', 'git', 'chat'] })
+    const k1 = projectKey('d-1', '/home/a/starhive')
+    const onActivateProjectChat = vi.fn()
+
+    const tUnread = {
+      chatId: 't-unread',
+      engine: 'claude' as const,
+      cwd: '/wt/t-unread',
+      mode: 'default',
+      title: '后台刚完成的任务',
+      kind: 'task' as const,
+      worktree: { path: '/wt/t-unread', branch: 'task/unread', baseBranch: 'main', managed: true },
+      turnState: 'idle' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-25T00:00:00Z',
+      updatedAt: '2026-11-25T01:00:00Z',
+      lastSeq: 8,
+    }
+    const tRead = {
+      chatId: 't-read',
+      engine: 'claude' as const,
+      cwd: '/wt/t-read',
+      mode: 'default',
+      title: '已读任务',
+      kind: 'task' as const,
+      worktree: { path: '/wt/t-read', branch: 'task/read', baseBranch: 'main', managed: true },
+      turnState: 'idle' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-25T00:00:00Z',
+      updatedAt: '2026-11-25T03:00:00Z',
+      lastSeq: 10,
+    }
+
+    render(
+      <Sidebar
+        {...makeProps(d1, {
+          groups: [
+            makeGroups(d1, {
+              groups: [{ key: k1, path: '/home/a/starhive', project: makeProject('d-1', '/home/a/starhive'), sessions: [] }],
+            }),
+          ],
+          projectChats: { [k1]: [tRead, tUnread] },
+          onActivateProjectChat,
+        })}
+      />,
+    )
+
+    const queue = screen.getByRole('region', { name: '任务优先队列' })
+    expect(within(queue).getByText('1 新完成')).toBeInTheDocument()
+    const items = within(queue).getAllByRole('listitem')
+    expect(items[0]).toHaveTextContent('后台刚完成的任务')
+    expect(within(items[0]!).getByLabelText('未读完成')).toBeInTheDocument()
+
+    // 点击后立刻标记已读并消除未读点。
+    fireEvent.click(items[0]!)
+    expect(onActivateProjectChat).toHaveBeenCalledWith(k1, 't-unread')
+    expect(within(queue).queryByLabelText('未读完成')).toBeNull()
+    expect(within(queue).queryByText('1 新完成')).toBeNull()
   })
 
   it('设备行按设备类型与连接状态展示线性设备图标及角标', () => {

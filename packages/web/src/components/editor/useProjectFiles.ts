@@ -24,9 +24,12 @@ import {
   isUnder,
   operationError,
   readOnlyDoc,
+  subtaskDoc,
+  subtaskDocId,
   type LeftPaneView,
   type OpenChildSessionOptions,
   type OpenFileOptions,
+  type OpenSubtaskOptions,
   type ProjectFilesApi,
   type UseProjectFilesOptions,
 } from './projectFilesHelpers'
@@ -156,6 +159,24 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
         : [...current, nextDoc]
     })
     setActiveDocId(id)
+  }, [])
+
+  const openSubtask = useCallback((opts: OpenSubtaskOptions): void => {
+    const id = subtaskDocId(opts.targetNodeId, opts.targetChatId)
+    const nextDoc = subtaskDoc(opts)
+    setDocs(current => {
+      const exists = current.some(item => item.id === id)
+      return exists
+        ? current.map(item => (item.id === id ? nextDoc : item))
+        : [...current, nextDoc]
+    })
+    setActiveDocId(id)
+  }, [])
+
+  const setSubtaskDocTab = useCallback((id: string, viewTab: 'process' | 'diff'): void => {
+    setDocs(current =>
+      current.map(doc => (doc.id === id && doc.kind === 'subtask' ? { ...doc, viewTab } : doc)),
+    )
   }, [])
 
   const openFile = useCallback(
@@ -446,6 +467,8 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       setActiveDocId,
       openFile,
       openChildSession,
+      openSubtask,
+      setSubtaskDocTab,
       closeDoc,
       updateDocContent,
       revertDoc,
@@ -499,9 +522,11 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       onGitStatus,
       openChildSession,
       openFile,
+      openSubtask,
       restoreScene,
       revertDoc,
       savingCount,
+      setSubtaskDocTab,
       toggleDiffMode,
       toggleFileViewMode,
       toggleDir,

@@ -137,7 +137,10 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
           : { onDraftDismiss: () => props.onDraftDismiss?.(key) })}
         {...(props.onArchiveChat === undefined
           ? {}
-          : { onArchiveChat: (chat: ChatSummary) => props.onArchiveChat?.(key, chat) })}
+          : {
+              onArchiveChat: (chat: ChatSummary) => props.onArchiveChat?.(key, chat),
+              onArchiveProjectChat: props.onArchiveChat,
+            })}
         {...(props.onChatListChanged === undefined
           ? {}
           : { onChatListChanged: props.onChatListChanged })}

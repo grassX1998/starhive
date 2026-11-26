@@ -1,10 +1,14 @@
 import type { ChatSummary, DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
 import {
+  useEffect,
   useMemo,
+  useState,
   type Dispatch,
   type MouseEvent as ReactMouseEvent,
   type MutableRefObject,
 } from 'react'
+
+import { subscribeChatSeenSeq } from '../components/chat/chatCache'
 
 import type { MenuState } from '../components/ContextMenu'
 import type { ProjectWorkspaceHandle } from '../components/project/ProjectWorkspace'
@@ -163,12 +167,22 @@ export function useAppWorkspaceDerived({
     return chosen.flatMap(group => group.groups.map(item => item.key))
   }, [groupsCache, state.expanded])
 
+  const [seenVersion, setSeenVersion] = useState(0)
+  useEffect(() => subscribeChatSeenSeq(() => setSeenVersion(version => version + 1)), [])
+
+  const activeChatKey = useMemo(() => {
+    if (ws.active?.type !== 'project') return null
+    const chatId = ws.workspaces[ws.active.key]?.activeChatId ?? null
+    return chatId === null ? null : `${ws.active.key}\u0000${chatId}`
+  }, [ws.active, ws.workspaces])
+
   const sessionEntries = useMemo(() => {
     if (taskQueueOpen) {
       const queue = selectSidebarTaskQueue({
         groups: groupsCache,
         ...(projectChatsByKey === undefined ? {} : { projectChats: projectChatsByKey }),
         scope: taskQueueScope,
+        activeChatKey,
       })
       const onlineTasks = queue.items.filter(item => !item.offline)
       if (onlineTasks.length > 0) {
@@ -197,7 +211,16 @@ export function useAppWorkspaceDerived({
       }
     }
     return entries
-  }, [groupsCache, projectChatsByKey, projectOpen, state.expanded, taskQueueOpen, taskQueueScope])
+  }, [
+    activeChatKey,
+    groupsCache,
+    projectChatsByKey,
+    projectOpen,
+    seenVersion,
+    state.expanded,
+    taskQueueOpen,
+    taskQueueScope,
+  ])
 
   const sessionOrder = useMemo(() => sessionEntries.map(entry => entry.hotkeyId), [sessionEntries])
 
