@@ -275,7 +275,7 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
         await ipc.stop()
       }
     } finally {
-      await rm(tmpBase, { recursive: true, force: true })
+      await rm(tmpBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }
   })
 })
