@@ -44,7 +44,6 @@ import {
   managedEngineNameSchema,
   projectEngineStatusMapWithoutAuth,
   projectEngineStatusMapWithoutSystemEngines,
-  systemEngineNameSchema,
 } from './engines.js'
 
 /** GET /api/gateway：gateway 当前运行版本与可用更新（管理员）。 */
@@ -630,7 +629,7 @@ export const engineEnsureResponseSchema = z
 export type EngineEnsureResponse = z.infer<typeof engineEnsureResponseSchema>
 
 /**
- * POST /api/devices/:id/engines/:engine/update：触发系统引擎自更新（当前为 agy update）。
+ * POST /api/devices/:id/engines/:engine/update：触发系统引擎自更新（四引擎统一支持）。
  * 响应只表示已受理；同一设备在途请求合并，结果以 engines.status 为准。
  */
 export const engineSystemUpdateRequestSchema = z.object({}).strict()
@@ -639,7 +638,7 @@ export type EngineSystemUpdateRequest = z.infer<typeof engineSystemUpdateRequest
 
 export const engineSystemUpdateResponseSchema = z
   .object({
-    engine: systemEngineNameSchema,
+    engine: engineNameSchema,
     accepted: z.literal(true),
   })
   .strict()
@@ -649,7 +648,7 @@ export type EngineSystemUpdateResponse = z.infer<typeof engineSystemUpdateRespon
 /** POST /api/agent-config/engines/system-update：向全部在线已安装设备派发系统引擎自更新。 */
 export const agentConfigSystemEngineUpdateRequestSchema = z
   .object({
-    engine: systemEngineNameSchema,
+    engine: engineNameSchema,
   })
   .strict()
 
@@ -672,7 +671,7 @@ export type AgentConfigSystemEngineUpdateItem = z.infer<
 
 export const agentConfigSystemEngineUpdateResponseSchema = z
   .object({
-    engine: systemEngineNameSchema,
+    engine: engineNameSchema,
     dispatched: z.array(nonEmptyStringSchema),
     results: z.array(agentConfigSystemEngineUpdateItemSchema),
   })

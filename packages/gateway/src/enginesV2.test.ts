@@ -331,12 +331,24 @@ describe('engines.v2：一键系统引擎更新（agy update）', () => {
 
     const { test, cookie, deviceId, broker } = await setup(V2)
     try {
-      const badEngine = await api(test.gateway, `/api/devices/${deviceId}/engines/claude/update`, {
+      const badEngine = await api(test.gateway, `/api/devices/${deviceId}/engines/unknown/update`, {
         method: 'POST',
         cookie,
         body: {},
       })
       expect(badEngine.status).toBe(404)
+
+      const claudeTask = api(test.gateway, `/api/devices/${deviceId}/engines/claude/update`, {
+        method: 'POST',
+        cookie,
+        body: {},
+      })
+      const claudeReq = await broker.nextRequest('engines.updateSystem')
+      expect(claudeReq.body).toEqual({ engine: 'claude' })
+      broker.sendResponse(claudeReq.id, {})
+      const claudeRes = await claudeTask
+      expect(claudeRes.status).toBe(200)
+      expect(await claudeRes.json()).toEqual({ engine: 'claude', accepted: true })
 
       const task = api(test.gateway, `/api/devices/${deviceId}/engines/agy/update`, {
         method: 'POST',

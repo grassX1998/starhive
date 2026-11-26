@@ -1,21 +1,22 @@
 import { spawn } from 'node:child_process'
 
-import { getSystemAgentPlugin, type EngineStatus, type SystemEngine } from '@starhive/protocol'
+import { ENGINE_NAMES, getAgentPlugin, type EngineName, type EngineStatus } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
 import { EngineError } from './installer.js'
 
 /**
- * 系统引擎探测（A1/A2）：agy 由设备自己安装并自我更新，broker 只探测、不安装。
+ * 统一系统引擎探测与自更新（四引擎统一为本机系统 CLI）：
+ * claude / codex / opencode / agy 均由设备自行安装并通过各自原生命令自更新，broker 只探测、不下载 npm 锁表。
  *
- * - 路径：登录 shell（同 `tools.ts` 的 `commandExists`）执行 `command -v agy`；
+ * - 路径：登录 shell（同 `tools.ts` 的 `commandExists`）执行 `command -v <binary>`；
  *   版本：`<binPath> --version` 首个 `x.y.z`。找到即 `{status:'ready', activeVersion}`，
  *   否则 `{status:'missing'}`；探测出错（超时、版本不可解析）在 `error` 写面向人的原因。
  * - 代理：broker 以 systemd 运行时没有用户的代理变量。用交互登录 shell（`$SHELL -lic`，
  *   无 TTY、stdin /dev/null、5 s 超时），在前后哨兵行之间 `env -0`，只抽取
  *   `http_proxy/https_proxy/all_proxy/no_proxy`（大小写两种）；进程级缓存，失败视为无代理。
- * - 启动时探测，之后每 10 分钟与每次 `resolveRuntime('agy')` 各重探一次；
- *   同时只有一个探测在途，变化经 `onStatus` 交给安装器 `setSystemStatus`（再经 engines.status 上报）。
+ * - 启动时探测全部 4 个引擎，之后每 10 分钟与每次 `resolveRuntime(engine)` 各重探一次；
+ *   同时对同一引擎只有一个探测在途，变化经 `onStatus` 交给 `EngineManager.setSystemStatus`（再经 engines.status 上报）。
  */
 
 export interface SystemExecResult {
@@ -43,13 +44,13 @@ export interface SystemProbeResult {
 
 export interface SystemEngineProbe {
   /** 重新探测（合并在途探测）；变化时回调 `onStatus`。 */
-  probe(engine: SystemEngine): Promise<SystemProbeResult>
+  probe(engine: EngineName): Promise<SystemProbeResult>
   /** 最近一次探测结果（未探测前为 missing）。 */
-  current(engine: SystemEngine): SystemProbeResult
+  current(engine: EngineName): SystemProbeResult
   /** A2 代理变量（进程级缓存；失败为空对象）。 */
   proxyEnv(): Promise<Record<string, string>>
   /** 触发系统引擎自更新（异步后台执行，合并在途更新；结果经 `onStatus` 推送）。 */
-  update(engine: SystemEngine): Promise<'accepted'>
+  update(engine: EngineName): Promise<'accepted'>
   /** 测试辅助：等待后台更新任务结束。 */
   waitForUpdate(): Promise<void>
   /** 启动探测并开始周期重探。 */
@@ -67,9 +68,9 @@ export interface SystemEngineProbeOptions {
   updateTimeoutMs?: number
   /** 周期重探间隔，默认 10 分钟。 */
   intervalMs?: number
-  onStatus?: (engine: SystemEngine, status: EngineStatus) => void
+  onStatus?: (engine: EngineName, status: EngineStatus, binPath?: string) => void
   /** 自更新完成且就绪时通知调用方（如重探登录态）。 */
-  onUpdated?: (engine: SystemEngine) => void
+  onUpdated?: (engine: EngineName) => void
   logger?: Logger
 }
 
@@ -92,12 +93,12 @@ export const PROXY_ENV_NAMES: readonly string[] = [
   'NO_PROXY',
 ]
 
-function binaryNameFor(engine: SystemEngine): string {
-  return getSystemAgentPlugin(engine).lifecycle.binary
+function binaryNameFor(engine: EngineName): string {
+  return getAgentPlugin(engine).lifecycle.binary
 }
 
-function updateArgsFor(engine: SystemEngine): readonly string[] {
-  return getSystemAgentPlugin(engine).lifecycle.updateArgs
+function updateArgsFor(engine: EngineName): readonly string[] {
+  return getAgentPlugin(engine).lifecycle.updateArgs
 }
 const VERSION_PATTERN = /\b(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/
 
@@ -217,12 +218,13 @@ function sanitizeUpdateError(raw: string): string {
   return cleaned.length > 500 ? `${cleaned.slice(0, 499)}…` : cleaned
 }
 
-function formatUpdateError(engine: SystemEngine, res: SystemExecResult): string {
+function formatUpdateError(engine: EngineName, res: SystemExecResult): string {
   const detail = [res.error, res.stderr, res.stdout]
     .map(part => (part === undefined ? '' : sanitizeUpdateError(part)))
     .find(part => part.length > 0)
   if (detail !== undefined) return detail
-  return `${binaryNameFor(engine)} update 失败（退出码 ${res.code ?? '未知'}）`
+  const cmd = getAgentPlugin(engine).lifecycle.updateCommandDisplay
+  return `${cmd} 失败（退出码 ${res.code ?? '未知'}）`
 }
 
 export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}): SystemEngineProbe {
@@ -233,22 +235,22 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
   const intervalMs = options.intervalMs ?? SYSTEM_PROBE_INTERVAL_MS
   const logger = options.logger ?? silentLogger
 
-  const results = new Map<SystemEngine, SystemProbeResult>()
-  const inflight = new Map<SystemEngine, Promise<SystemProbeResult>>()
-  const updating = new Map<SystemEngine, Promise<void>>()
+  const results = new Map<EngineName, SystemProbeResult>()
+  const inflight = new Map<EngineName, Promise<SystemProbeResult>>()
+  const updating = new Map<EngineName, Promise<void>>()
   let proxyCache: Promise<Record<string, string>> | null = null
   let timer: NodeJS.Timeout | null = null
 
-  function publishResult(engine: SystemEngine, result: SystemProbeResult): void {
+  function publishResult(engine: EngineName, result: SystemProbeResult): void {
     const previous = results.get(engine)
     results.set(engine, result)
     if (previous === undefined || JSON.stringify(previous) !== JSON.stringify(result)) {
       logger.info(`system engine ${engine}: ${JSON.stringify(result.status)}`)
-      options.onStatus?.(engine, { ...result.status })
+      options.onStatus?.(engine, { ...result.status }, result.binPath)
     }
   }
 
-  async function resolveBinary(engine: SystemEngine): Promise<SystemProbeResult> {
+  async function resolveBinary(engine: EngineName): Promise<SystemProbeResult> {
     const name = binaryNameFor(engine)
     const shell = loginShell(env)
     const located = await exec(shell, ['-lc', sentinelScript(`command -v ${name}`)], { env, timeoutMs })
@@ -271,12 +273,12 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
     return { status: { status: 'ready', activeVersion: version }, binPath }
   }
 
-  function current(engine: SystemEngine): SystemProbeResult {
+  function current(engine: EngineName): SystemProbeResult {
     const result = results.get(engine)
     return result === undefined ? { status: { status: 'missing' } } : { ...result, status: { ...result.status } }
   }
 
-  function probe(engine: SystemEngine): Promise<SystemProbeResult> {
+  function probe(engine: EngineName): Promise<SystemProbeResult> {
     if (updating.has(engine)) return Promise.resolve(current(engine))
     const running = inflight.get(engine)
     if (running !== undefined) return running
@@ -295,7 +297,7 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
   }
 
   async function performUpdate(
-    engine: SystemEngine,
+    engine: EngineName,
     binPath: string,
     prevVersion: string | undefined,
   ): Promise<void> {
@@ -331,7 +333,7 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
         status: {
           status: 'failed',
           ...(prevVersion !== undefined ? { activeVersion: prevVersion } : {}),
-          error: reason || `${binaryNameFor(engine)} update failed`,
+          error: reason || `${getAgentPlugin(engine).lifecycle.updateCommandDisplay} failed`,
         },
         binPath,
       })
@@ -339,7 +341,7 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
     }
   }
 
-  async function update(engine: SystemEngine): Promise<'accepted'> {
+  async function update(engine: EngineName): Promise<'accepted'> {
     if (updating.has(engine)) return 'accepted'
     let known = results.get(engine)
     if (known?.binPath === undefined) {
@@ -393,7 +395,9 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
   }
 
   function probeAll(): void {
-    void probe('agy')
+    for (const engine of ENGINE_NAMES) {
+      void probe(engine)
+    }
   }
 
   return {

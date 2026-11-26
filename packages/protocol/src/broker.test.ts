@@ -190,7 +190,7 @@ const brokerReqCases: ReqCase[] = [
     op: 'engines.updateSystem',
     body: { engine: 'agy' },
     response: {},
-    invalid: { engine: 'claude' },
+    invalid: { engine: 'unknown-engine' },
   },
   {
     op: 'agentConfig.scan',

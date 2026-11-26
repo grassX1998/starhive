@@ -5,14 +5,16 @@ import type {
   ChatApprovalDecision,
   ChatAttachment,
   ChatCatalogCommand,
+  ChatCatalogMcp,
   ChatCatalogSkill,
   ChatMode,
   ChatQuestion,
+  ChatSendDelivery,
   ChatTodoItem,
   ChatToolStatus,
 } from '@starhive/protocol'
 
-import type { AdapterCatalog, AdapterEvent, AdapterQuestionAnswer } from '../../contracts.js'
+import type { AdapterCatalog, AdapterEvent, AdapterQuestionAnswer, SendPayload } from '../../contracts.js'
 
 export const CODEX_APP_SERVER_ARGS = ['app-server', '--listen', 'stdio://']
 export const CLIENT_INFO = { name: 'starhive', version: '0.1.0' } as const
@@ -24,8 +26,92 @@ export const SECRET_MIN_LENGTH = 8
 export const STDERR_TAIL_CHARS = 4_096
 export const SUMMARY_LIMIT = 200
 
-export const CODEX_FEATURES = ['commands', 'skills', 'compact', 'question', 'todo', 'usage'] as const
+export const CODEX_FEATURES = [
+  'commands',
+  'skills',
+  'compact',
+  'question',
+  'todo',
+  'usage',
+  'interrupt',
+  'setModel',
+  'reasoningEnd',
+  'steer',
+  'queue',
+  'queueCancel',
+  'mcpStatus',
+  'mcpControl',
+  'shell',
+  'export',
+] as const
+export const CODEX_QUEUE_PREVIEW_LIMIT = 500
 export const USER_INPUT_REQUEST = 'item/tool/requestUserInput'
+
+export interface CodexQueuedItem {
+  clientMessageId: string
+  version: number
+  preview: string
+  delivery: ChatSendDelivery
+  payload: SendPayload
+  state: 'queued' | 'sending'
+}
+
+export function codexQueuePreview(text: string): string {
+  const singleLine = text.replace(/\s+/g, ' ').trim()
+  return singleLine.length > CODEX_QUEUE_PREVIEW_LIMIT
+    ? singleLine.slice(0, CODEX_QUEUE_PREVIEW_LIMIT)
+    : singleLine
+}
+
+/** 解析 Codex `mcpServerStatus/list` 响应为协议 `ChatCatalogMcp[]`。 */
+export function parseCodexMcpServerStatusList(result: unknown): ChatCatalogMcp[] {
+  if (!isRecord(result)) return []
+  const rawList = Array.isArray(result.data)
+    ? result.data
+    : Array.isArray(result.servers)
+      ? result.servers
+      : []
+  const servers: ChatCatalogMcp[] = []
+  const seen = new Set<string>()
+  for (const item of rawList) {
+    if (!isRecord(item)) continue
+    const name = typeof item.name === 'string' ? item.name.trim().slice(0, 128) : ''
+    if (name.length === 0 || seen.has(name)) continue
+    seen.add(name)
+    const rawStatus =
+      typeof item.status === 'string'
+        ? item.status.toLowerCase()
+        : typeof item.authStatus === 'string'
+          ? item.authStatus.toLowerCase()
+          : ''
+    const state: ChatCatalogMcp['state'] =
+      rawStatus.includes('fail') || rawStatus.includes('error') || rawStatus.includes('unauth')
+        ? 'failed'
+        : rawStatus.includes('disabl')
+          ? 'disabled'
+          : (rawStatus.includes('connect') && !rawStatus.includes('connected')) ||
+              rawStatus.includes('pend')
+            ? 'pending'
+            : 'connected'
+    const toolsCount = Array.isArray(item.tools)
+      ? item.tools.length
+      : isRecord(item.tools)
+        ? Object.keys(item.tools).length
+        : undefined
+    const errorText =
+      typeof item.error === 'string' && item.error.trim().length > 0
+        ? item.error.trim().slice(0, 500)
+        : undefined
+    servers.push({
+      name,
+      state,
+      ...(toolsCount !== undefined ? { tools: toolsCount } : {}),
+      ...(errorText !== undefined ? { error: errorText } : {}),
+    })
+    if (servers.length >= 256) break
+  }
+  return servers
+}
 
 export interface CodexPendingQuestion {
   id: string | number
@@ -144,6 +230,7 @@ export function buildCodexCatalog(
   skills: readonly CodexSkillEntry[],
   model?: string,
   mode?: ChatMode,
+  mcpServers?: readonly ChatCatalogMcp[],
 ): AdapterCatalog {
   const catalogSkills: ChatCatalogSkill[] = skills.map(skill => ({
     name: skill.name,
@@ -170,6 +257,9 @@ export function buildCodexCatalog(
     features: [...CODEX_FEATURES],
     commands,
     skills: catalogSkills.slice(0, 256),
+    ...(mcpServers !== undefined && mcpServers.length > 0
+      ? { mcp: mcpServers.slice(0, 256).map(item => ({ ...item })) }
+      : {}),
     ...(model !== undefined || mode !== undefined
       ? {
           current: {

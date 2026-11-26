@@ -6,6 +6,7 @@ import {
   type EffectiveAgentConfig,
   type EngineAuthStatus,
   type McpServer,
+  type Subagent,
 } from '@starhive/protocol'
 
 import { safeName, uniqueSafeNames } from '../agentConfig/naming.js'
@@ -13,9 +14,18 @@ import { createAgyAdapter } from '../chat/adapters/agy.js'
 import { collectMcpSecretEnv, pathExists, readJsonObject } from './shared/helpers.js'
 import {
   engineInstructionsFromBlobs,
+  joinInstructions,
+  renderDirectorySkills,
+  textOf,
   withSystemSkillInstructions,
 } from './shared/instructionsAndSkills.js'
-import type { BrokerAgentPlugin, SecretValueLookup } from './types.js'
+import type {
+  BrokerAgentPlugin,
+  RenderContext,
+  RenderedEngine,
+  RenderedFile,
+  SecretValueLookup,
+} from './types.js'
 
 /** ACP `mcpServers` 条目（与 chat/contracts 的 `AcpMcpServer` 同形）。 */
 export type AcpMcpServerEntry =
@@ -55,6 +65,40 @@ export function buildAcpMcpServers(
   return result
 }
 
+function agyAgentMarkdown(agent: Subagent, prompt: string): string {
+  const lines = ['---', `name: ${agent.name}`, `description: ${agent.description}`]
+  if (agent.model !== undefined) lines.push(`model: ${agent.model}`)
+  if (agent.tools !== 'all') lines.push(`tools: ${agent.tools.join(', ')}`)
+  lines.push('---', '', prompt, '')
+  return lines.join('\n')
+}
+
+function buildAgySubagentInstructions(
+  config: EffectiveAgentConfig,
+  blobs: ReadonlyMap<string, Buffer>,
+  configDir?: string,
+): string {
+  const enabledAgents = config.agents.filter(agent => agent.engines.agy?.enabled === true)
+  if (enabledAgents.length === 0) return ''
+  const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
+  const lines: string[] = [
+    '## Starhive 自定义 Subagents',
+    '以下子代理角色已在 Starhive Agent 配置中为当前会话启用。委派对应任务时，请先通过 `define_subagent` 按下列角色说明与工具限制定义，再通过 `invoke_subagent` 调用：',
+  ]
+  enabledAgents.forEach((agent, index) => {
+    const safe = agentNames[index] ?? safeName(agent.name)
+    const toolsText = agent.tools === 'all' ? '全部工具' : `仅允许工具：${agent.tools.join(', ')}`
+    const prompt = textOf(agent.prompt, blobs).trim()
+    const fileRef =
+      configDir !== undefined && configDir.length > 0 ? `（规范文件：\`${configDir}/agents/${safe}.md\`）` : ''
+    lines.push(`- **${agent.name}**${fileRef}：${agent.description}（${toolsText}）`)
+    if (prompt.length > 0 && prompt.length <= 1500) {
+      lines.push(`  - 系统提示：${prompt.replace(/\r?\n/g, ' ')}`)
+    }
+  })
+  return lines.join('\n')
+}
+
 function buildAgyEnv(
   config: EffectiveAgentConfig,
   secrets: SecretValueLookup,
@@ -66,13 +110,60 @@ function buildAgyEnv(
 
 /**
  * Antigravity 的统一指令合成：
- * 同样走统一 AGENTS.md 管线（通用正文 + 设备追加 + `byEngine.agy.append` + 已启用内置 Skills 内联引导）。
+ * 统一 AGENTS.md 管线（通用正文 + 设备追加 + `byEngine.agy.append` + 内置 Skills 引导 + 自定义 Subagents 注册表）。
  */
 function renderAgyInstructions(
   config: EffectiveAgentConfig,
   blobs: ReadonlyMap<string, Buffer>,
+  configDir?: string,
 ): string {
-  return withSystemSkillInstructions(engineInstructionsFromBlobs(config, 'agy', blobs), 'agy', config)
+  const withSkills = withSystemSkillInstructions(
+    engineInstructionsFromBlobs(config, 'agy', blobs),
+    'agy',
+    config,
+  )
+  const subagentsBlock = buildAgySubagentInstructions(config, blobs, configDir)
+  return joinInstructions([withSkills, subagentsBlock])
+}
+
+/**
+ * 渲染 Antigravity 隔离配置目录（`<rev>/agy/`）：
+ * - `.agents/skills/<name>/SKILL.md`（用户自定义 Skills + 附件 + 已启用内置 Skills，通过 `--add-dir` 原生发现）
+ * - `agents/<name>.md`（已启用的自定义 Subagents 规范文档）
+ * - `AGENTS.md`（完整合成指令参考副本；运行期仍优先走 ACP `systemPrompt.append` 注入避免规则预算截断）
+ */
+function renderAgyConfig(context: RenderContext): RenderedEngine {
+  const { config, blobs, secrets, configDir } = context
+  const base = buildAgyEnv(config, secrets)
+  const files: RenderedFile[] = []
+
+  renderDirectorySkills(files, config, 'agy', blobs, '.agents/skills')
+
+  const enabledAgents = config.agents.filter(agent => agent.engines.agy?.enabled === true)
+  const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
+  enabledAgents.forEach((agent, index) => {
+    const name = agentNames[index] ?? safeName(agent.name)
+    files.push({
+      path: `agents/${name}.md`,
+      data: Buffer.from(agyAgentMarkdown(agent, textOf(agent.prompt, blobs)), 'utf8'),
+      executable: false,
+    })
+  })
+
+  const instructions = renderAgyInstructions(config, blobs, configDir)
+  if (instructions.length > 0) {
+    files.push({
+      path: 'AGENTS.md',
+      data: Buffer.from(`${instructions}\n`, 'utf8'),
+      executable: false,
+    })
+  }
+
+  return {
+    engine: 'agy',
+    files,
+    env: { ...base.env },
+  }
 }
 
 async function probeAgyAuth(home: string): Promise<EngineAuthStatus> {
@@ -106,6 +197,7 @@ async function probeAgyAuth(home: string): Promise<EngineAuthStatus> {
 export const agyBrokerPlugin: BrokerAgentPlugin<'agy'> = {
   descriptor: AGY_AGENT_PLUGIN,
   buildEnv: buildAgyEnv,
+  renderConfig: renderAgyConfig,
   renderRuntimeInstructions: renderAgyInstructions,
   probeLocalAuth: home => probeAgyAuth(home),
   createChatAdapter: () => createAgyAdapter(),

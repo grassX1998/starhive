@@ -69,7 +69,7 @@ export interface AgentConfigApi {
   ensureDeviceEngine(deviceId: string, engine: EngineName): Promise<EngineEnsureResponse>
   updateDeviceSystemEngine(
     deviceId: string,
-    engine: SystemEngine,
+    engine: EngineName,
   ): Promise<EngineSystemUpdateResponse>
   updateSystemEngineAll(
     body: AgentConfigSystemEngineUpdateRequest,

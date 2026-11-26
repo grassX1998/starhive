@@ -440,7 +440,7 @@ describe('system engine runtime (agy, A5)', () => {
     const runtime = await manager.resolve('agy')
     if ('unavailable' in runtime) throw new Error(runtime.unavailable.message)
     expect(runtime.configRev).toBe(2)
-    expect(runtime.configDir).toBe('')
+    expect(runtime.configDir).toBe(manager.configDirFor(2, 'agy'))
     expect(runtime.model).toBeUndefined()
     expect(runtime.mcpServers).toEqual([
       {

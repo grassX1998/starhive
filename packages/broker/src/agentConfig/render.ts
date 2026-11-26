@@ -1,12 +1,12 @@
-import type { ChatEngine, EffectiveAgentConfig, ManagedEngine } from '@starhive/protocol'
+import type { ChatEngine, EffectiveAgentConfig, EngineName } from '@starhive/protocol'
 
 import {
+  BROKER_AGENT_PLUGINS,
   agyBrokerPlugin,
   buildAcpMcpServers,
   claudeBrokerPlugin,
   codexBrokerPlugin,
   getBrokerAgentPlugin,
-  listManagedBrokerPlugins,
   opencodeBrokerPlugin,
   providerEnvKey,
   resolveEngineProvider,
@@ -66,7 +66,11 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
   return opencodeBrokerPlugin.renderConfig!(context)
 }
 
-export function renderEngine(context: RenderContext, engine: ManagedEngine): RenderedEngine {
+export function renderAgy(context: RenderContext): RenderedEngine {
+  return agyBrokerPlugin.renderConfig!(context)
+}
+
+export function renderEngine(context: RenderContext, engine: EngineName): RenderedEngine {
   const plugin = getBrokerAgentPlugin(engine)
   if (plugin.renderConfig === undefined) {
     throw new Error(`agent plugin ${engine} does not implement renderConfig`)
@@ -75,5 +79,7 @@ export function renderEngine(context: RenderContext, engine: ManagedEngine): Ren
 }
 
 export function renderAllEngines(context: RenderContext): RenderedEngine[] {
-  return listManagedBrokerPlugins().map(plugin => plugin.renderConfig!(context))
+  return BROKER_AGENT_PLUGINS.filter(plugin => plugin.renderConfig !== undefined).map(plugin =>
+    plugin.renderConfig!(context),
+  )
 }

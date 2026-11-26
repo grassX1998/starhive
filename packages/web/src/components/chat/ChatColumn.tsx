@@ -475,17 +475,10 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             <div className="cbreak warn" role="status">
               <Icon name="warn" />
               <span className="grow">
-                {active.engine === 'agy'
-                  ? CHAT_UI.systemEngineMissing
-                  : activeState === 'installing'
-                    ? CHAT_UI.engineInstallingHint
-                    : CHAT_UI.engineFailedHint}
+                {activeState === 'installing'
+                  ? CHAT_UI.engineInstallingHint
+                  : CHAT_UI.systemEngineMissing}
               </span>
-              {active.engine === 'agy' ? null : (
-                <button type="button" className="btn sm" onClick={props.onOpenEngineSettings}>
-                  {CHAT_UI.openEngineSettings}
-                </button>
-              )}
             </div>
           )}
           <ChatSession

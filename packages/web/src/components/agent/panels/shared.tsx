@@ -4,12 +4,12 @@ import type {
   DeviceOverride,
   DeviceSummary,
   ChatEngine,
+  EngineName,
   EngineStatusMap,
   EngineUseMap,
-  ManagedEngine,
   McpServer,
 } from '@starhive/protocol'
-import { engineCompat } from '@starhive/protocol'
+import { ENGINE_NAMES, engineCompat } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import { AGENT_UI } from '../../../copy'
@@ -23,14 +23,13 @@ import {
   type CompatView,
   type ItemListRow,
 } from '../AgentConfigFields'
+import { isEngineEnabledInMap } from '../fields/compat'
 import {
-  ENGINES,
   isGlobalScope,
   listFor,
   mergedItem,
   nextItemId,
   overrideFor,
-  systemEngineEnabledIn,
   withEngineToggle,
   withItemField,
   withNewItem,
@@ -92,10 +91,10 @@ export function compatFor(
   kind: 'skill' | 'mcp' | 'agent',
   item: AgentItem,
   override: DeviceOverride | undefined,
-): Record<ManagedEngine, CompatView> {
+): Record<EngineName, CompatView> {
   const merged = mergedItem(item, override)
-  const result = {} as Record<ManagedEngine, CompatView>
-  for (const engine of ENGINES) {
+  const result = {} as Record<EngineName, CompatView>
+  for (const engine of ENGINE_NAMES) {
     result[engine] = engineCompat(kind, merged, engine)
   }
   return result
@@ -147,7 +146,7 @@ function itemTags(
     )
   }
   if (compat !== undefined) {
-    for (const engine of ENGINES) {
+    for (const engine of ENGINE_NAMES) {
       const level = compat[engine].level
       if (level === 'full') continue
       tags.push(
@@ -211,27 +210,6 @@ function titleWithOnly(
   )
 }
 
-/**
- * 系统引擎 agy 不在按引擎开关里（A3）：它的 MCP 集合由托管引擎的开关派生，Skills / Subagents
- * 本期不下发。这里只给只读提示，且只在本范围启用了 Antigravity 时出现。
- */
-function systemEngineCompatNote(
-  ctx: AgentPanelContext,
-  kind: 'skill' | 'mcp' | 'agent',
-  item: AgentItem,
-  override: DeviceOverride | undefined,
-): ReactNode {
-  if (!systemEngineEnabledIn(ctx.config, 'agy', ctx.scope)) return null
-  const compat = engineCompat(kind, mergedItem(item, override), 'agy')
-  if (compat.level === 'full') return null
-  const reasons = compat.reasons.map(code => AGENT_UI.compat.reasons[code] ?? code).join('；')
-  return (
-    <p className="muted small sysnote" role="note">
-      <Icon name="agy" /> {reasons}
-    </p>
-  )
-}
-
 export function engineSection(
   ctx: AgentPanelContext,
   kind: 'skill' | 'mcp' | 'agent',
@@ -254,14 +232,14 @@ export function engineSection(
       </div>
       <EngineRow
         itemKey={key}
+        kind={kind}
         engines={engines}
         compat={compat}
         disabled={!editable || itemMode(ctx, item, key) === 'off'}
-        onToggle={engine =>
-          ctx.patch(draft =>
-            withEngineToggle(draft, ctx.scope, key, engine, engines[engine].enabled !== true),
-          )
-        }
+        onToggle={engine => {
+          const currentlyEnabled = isEngineEnabledInMap(engines, engine, kind)
+          ctx.patch(draft => withEngineToggle(draft, ctx.scope, key, engine, !currentlyEnabled))
+        }}
       />
       <CompatCard
         kind={kind}
@@ -278,7 +256,6 @@ export function engineSection(
           }
         }}
       />
-      {systemEngineCompatNote(ctx, kind, item, override)}
     </>
   )
 }

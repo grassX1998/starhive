@@ -11,10 +11,13 @@ export const OPENCODE_AGENT_PLUGIN: ManagedAgentPluginDescriptor<'opencode'> = {
   id: 'opencode',
   label: 'OpenCode',
   shortLabel: 'OpenCode',
-  description: 'OpenCode 托管引擎，支持多协议模型、轻量模型、oh-my-opencode-slim 角色编排与上下文压缩扩展。',
+  description: 'OpenCode 系统 CLI 引擎，支持多协议模型、轻量模型、oh-my-opencode-slim 角色编排与上下文压缩扩展。',
   icon: 'opencode',
   lifecycle: {
-    kind: 'managed-npm',
+    kind: 'system-cli',
+    binary: 'opencode',
+    updateArgs: ['upgrade'],
+    updateCommandDisplay: 'opencode upgrade',
     npmPackages: {
       'linux-x64': {
         pkg: '@opencode%2Fcli-linux-x64',

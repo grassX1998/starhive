@@ -1,10 +1,15 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
 import type {
   ChatApprovalDecision,
   ChatCatalogCommand,
+  ChatCatalogMcp,
   ChatCatalogModel,
+  ChatCatalogSkill,
+  ChatChildHistoryResponse,
   ChatEngine,
   ChatMode,
   ChatQueueItem,
@@ -23,7 +28,8 @@ import {
   type SendPayload,
   type SetModelRequest,
 } from '../contracts.js'
-import { buildPlanEnv } from '../host/planWatcher.js'
+import { buildPlanEnv, resolveAgyBrainDir } from '../host/planWatcher.js'
+import { paginateChildHistoryEntries } from './shared/childHistory.js'
 import { terminateChildProcess } from './shared/process.js'
 import { applyExtraPathDirs, collectSecretValues, redactSecrets } from './shared/redactor.js'
 import {
@@ -37,35 +43,40 @@ import {
   SIGTERM_GRACE_MS,
   STDERR_TAIL_CHARS,
   SUMMARY_LIMIT,
+  buildAgyMcpCatalog,
   buildAgyQuestions,
   buildAgySendText,
-  classifyError,
+  buildAgyToolState,
   classifyWarning,
   composeAgyInstructions,
   contentText,
   currentModelFromOptions,
   diffOf,
   escapeLeadingSlash,
+  extractAgySubagentRef,
   formatAgyQuestionAnswer,
   isAgyMode,
   isAgyNativeMode,
   isRecord,
   modeOf,
   nonNegativeInt,
+  parseAgyPermissionRequest,
   parseAgyPlanEntries,
+  parseAgySessionModels,
+  parseAgyTranscriptEntries,
   parseAvailableCommands,
   positiveInt,
   queuePreview,
   readImageBlocks,
+  resolveAgyTurnOutcome,
   safeJson,
-  stringField,
+  scanAgyDirectorySkills,
   supportsSystemPromptAppend,
   toolOutput,
   toolPresentation,
   toolStatus,
   truncate,
   usageFromResult,
-  withCwd,
   type ActiveTurn,
   type AgyPendingQuestion,
   type AgyQueuedItem,
@@ -100,6 +111,8 @@ class AgyEngineAdapter implements EngineAdapter {
   private engineMode: ChatMode = 'default'
   private models: ChatCatalogModel[] = []
   private commands: ChatCatalogCommand[] = []
+  private skills: ChatCatalogSkill[] = []
+  private mcpServers: ChatCatalogMcp[] = []
   private currentModel: string | undefined
   private active: ActiveTurn | null = null
   private reasoningCounter = 0
@@ -125,10 +138,16 @@ class AgyEngineAdapter implements EngineAdapter {
 
     this.mode = options.mode
     this.secretValues = collectSecretValues(options.runtime.env)
+    this.mcpServers = buildAgyMcpCatalog(options.runtime.mcpServers)
+    this.skills = await scanAgyDirectorySkills(options.runtime.configDir)
 
     const agyEnv: NodeJS.ProcessEnv = { ...process.env, ...options.runtime.env, ...buildPlanEnv(options.chatId, options.planDir) }
     applyExtraPathDirs(agyEnv, options.runtime.extraPathDirs)
-    const child = spawn(options.runtime.binPath, AGY_ARGS, { cwd: options.cwd, env: agyEnv, stdio: 'pipe' })
+    const args =
+      options.runtime.configDir.length > 0
+        ? [...AGY_ARGS, '--add-dir', options.runtime.configDir]
+        : [...AGY_ARGS]
+    const child = spawn(options.runtime.binPath, args, { cwd: options.cwd, env: agyEnv, stdio: 'pipe' })
     this.child = child
     this.rpc.attach(child)
     child.stdout.on('data', (chunk: Buffer) => this.rpc.onStdout(chunk))
@@ -398,6 +417,40 @@ class AgyEngineAdapter implements EngineAdapter {
     return this.catalogSnapshot()
   }
 
+  async compact(): Promise<void> {
+    await this.send({ text: '', command: { name: 'compact' } })
+  }
+
+  async mcp(req: {
+    op: 'status' | 'toggle' | 'reconnect'
+    name?: string
+    enabled?: boolean
+  }): Promise<ChatCatalogMcp[]> {
+    if (req.op !== 'status') {
+      throw new Error(`agy adapter does not support mcp op ${req.op}`)
+    }
+    return this.mcpServers.map(item => ({ ...item }))
+  }
+
+  async childHistory(req: {
+    childRef: string
+    cursor?: string
+  }): Promise<ChatChildHistoryResponse> {
+    const brainDir = resolveAgyBrainDir(req.childRef)
+    if (brainDir === undefined) {
+      return { messages: [] }
+    }
+    const transcriptPath = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl')
+    let raw: string
+    try {
+      raw = await readFile(transcriptPath, 'utf8')
+    } catch {
+      return { messages: [] }
+    }
+    const entries = parseAgyTranscriptEntries(raw)
+    return paginateChildHistoryEntries(entries, req.cursor)
+  }
+
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
@@ -428,12 +481,19 @@ class AgyEngineAdapter implements EngineAdapter {
     const mcpServers = options.runtime.mcpServers ?? []
     const instructions = composeAgyInstructions(options.runtime.instructions, options.planDir, options.runtime.env)
     const appendSupported = supportsSystemPromptAppend(init)
+    const additionalDirs =
+      options.runtime.configDir.length > 0 ? { additionalDirectories: [options.runtime.configDir] } : {}
 
     let result: unknown
     let sessionId: string | undefined
     if (options.resumeId !== undefined) {
       try {
-        result = await this.request('session/resume', { sessionId: options.resumeId, cwd: options.cwd, mcpServers })
+        result = await this.request('session/resume', {
+          sessionId: options.resumeId,
+          cwd: options.cwd,
+          mcpServers,
+          ...additionalDirs,
+        })
         sessionId = options.resumeId
       } catch (error) {
         this.queue.push({
@@ -445,7 +505,7 @@ class AgyEngineAdapter implements EngineAdapter {
       }
     }
     if (sessionId === undefined) {
-      const params: Record<string, unknown> = { cwd: options.cwd, mcpServers }
+      const params: Record<string, unknown> = { cwd: options.cwd, mcpServers, ...additionalDirs }
       if (instructions.length > 0 && appendSupported) {
         params._meta = { antigravity: { systemPrompt: { append: instructions } } }
       }
@@ -495,25 +555,9 @@ class AgyEngineAdapter implements EngineAdapter {
   }
 
   private applySessionState(result: unknown): void {
-    const record = isRecord(result) ? result : {}
-    const models = isRecord(record.models) ? record.models : {}
-    const available = Array.isArray(models.availableModels) ? models.availableModels.filter(isRecord) : []
-    const seen = new Set<string>()
-    this.models = []
-    for (const entry of available) {
-      const id = typeof entry.modelId === 'string' ? entry.modelId.slice(0, 200) : ''
-      if (id.length === 0 || seen.has(id)) continue
-      seen.add(id)
-      this.models.push({
-        id,
-        ...(typeof entry.name === 'string' && entry.name.length > 0 ? { label: entry.name.slice(0, 200) } : {}),
-      })
-      if (this.models.length >= 256) break
-    }
-    if (typeof models.currentModelId === 'string' && models.currentModelId.length > 0) {
-      this.currentModel = models.currentModelId.slice(0, 200)
-      if (!seen.has(this.currentModel) && this.models.length < 256) this.models.push({ id: this.currentModel })
-    }
+    const parsed = parseAgySessionModels(result)
+    this.models = parsed.models
+    if (parsed.currentModel !== undefined) this.currentModel = parsed.currentModel
   }
 
   private catalogSnapshot(): AdapterCatalog {
@@ -521,6 +565,8 @@ class AgyEngineAdapter implements EngineAdapter {
       features: [...AGY_FEATURES],
       ...(this.commands.length > 0 ? { commands: this.commands.map(command => ({ ...command })) } : {}),
       models: this.models.map(model => ({ ...model })),
+      ...(this.skills.length > 0 ? { skills: this.skills.map(skill => ({ ...skill })) } : {}),
+      ...(this.mcpServers.length > 0 ? { mcp: this.mcpServers.map(item => ({ ...item })) } : {}),
       ...(this.currentModel !== undefined ? { current: { model: this.currentModel, mode: this.mode } } : {}),
     }
   }
@@ -730,21 +776,8 @@ class AgyEngineAdapter implements EngineAdapter {
     if (id.length === 0) return
     const previous = this.tools.get(id)
     if (previous === undefined) this.flushReasoning()
-    const rawInput = isRecord(update.rawInput)
-      ? update.rawInput
-      : isRecord(update.args)
-        ? update.args
-        : (previous?.rawInput ?? {})
-    const locations = Array.isArray(update.locations) ? update.locations.filter(isRecord) : []
-    const location = locations.find(item => typeof item.path === 'string')
-    const state: ToolState = {
-      name: typeof update.name === 'string' && update.name.length > 0 ? update.name : (previous?.name ?? 'tool'),
-      kind: typeof update.kind === 'string' && update.kind.length > 0 ? update.kind : (previous?.kind ?? 'other'),
-      title: typeof update.title === 'string' && update.title.length > 0 ? update.title : (previous?.title ?? ''),
-      rawInput,
-      path: typeof location?.path === 'string' ? location.path : (previous?.path ?? stringField(rawInput.Path)),
-      reported: previous?.reported,
-    }
+    const state = buildAgyToolState(update, previous)
+    const rawInput = state.rawInput
     this.tools.set(id, state)
 
     // Antigravity 的 update_steps 可能以工具调用形式出现（不一定同步发 ACP sessionUpdate: 'plan'）：
@@ -791,6 +824,8 @@ class AgyEngineAdapter implements EngineAdapter {
     const counts = diffs.map(item => diffOf(item))
     const presentation = toolPresentation(state, update.rawOutput, counts[0])
     const output = status === 'succeeded' || status === 'failed' ? toolOutput(update.rawOutput, content) : undefined
+    const childRef =
+      presentation.kind === 'task' ? extractAgySubagentRef(update.rawOutput, output) : undefined
 
     this.queue.push({
       type: 'tool_call',
@@ -801,6 +836,7 @@ class AgyEngineAdapter implements EngineAdapter {
       ...(Object.keys(rawInput).length > 0 ? { input: this.redact(safeJson(rawInput)) } : {}),
       ...(output !== undefined && output.length > 0 ? { output: this.redact(output) } : {}),
       ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
+      ...(childRef !== undefined ? { childRef } : {}),
       ...(presentation.detail !== undefined ? { detail: this.redactDetail(presentation.detail) } : {}),
     })
     if (status === 'succeeded') {
@@ -832,33 +868,16 @@ class AgyEngineAdapter implements EngineAdapter {
     const text = turn.text
     if (text.length > 0) this.queue.push({ type: 'assistant_message', text })
 
-    let state: 'completed' | 'interrupted' | 'failed'
-    if (error !== undefined) {
-      if (this.interruptingForSend) {
-        state = 'interrupted'
-      } else {
-        this.queue.push({ type: 'error', kind: classifyError(error.message), message: this.redact(error.message) })
-        state = 'failed'
-      }
-    } else if (stopReason === 'cancelled') {
-      state = 'interrupted'
-    } else if (stopReason === 'refusal') {
-      this.queue.push({ type: 'error', kind: 'engine', message: 'agy 拒绝了本轮请求' })
-      state = 'failed'
-    } else if (usage === undefined && text.trimStart().startsWith('⚠')) {
-      // A2：未登录 / 配额耗尽不报 JSON-RPC 错误，只有 ⚠ 文本 + 无 usage 的 end_turn。
-      const warning = this.redact(text.trim()).slice(0, 2000)
-      const kind = classifyWarning(warning)
-      if (kind === 'quota') {
-        this.queue.push({ type: 'error', kind: 'engine', message: warning })
-        this.queue.push({ type: 'notice', level: 'warn', code: 'agy_quota', message: warning })
-      } else {
-        this.queue.push({ type: 'error', kind: kind === 'auth' ? 'auth' : 'engine', message: warning })
-      }
-      state = 'failed'
-    } else {
-      state = 'completed'
-    }
+    const outcome = resolveAgyTurnOutcome({
+      text,
+      stopReason,
+      hasUsage: usage !== undefined,
+      error,
+      interruptingForSend: this.interruptingForSend,
+      redact: value => this.redact(value),
+    })
+    for (const event of outcome.events) this.queue.push(event)
+    const state = outcome.state
     this.queue.push({
       type: 'turn_finished',
       turnId: turn.turnId,
@@ -898,60 +917,33 @@ class AgyEngineAdapter implements EngineAdapter {
       this.writeLine({ jsonrpc: '2.0', id, error: { code: -32601, message: `unsupported request: ${method}` } })
       return
     }
-    const options = Array.isArray(params.options) ? params.options.filter(isRecord) : []
-    const optionOf = (kind: string): string | undefined => {
-      const option = options.find(item => item.kind === kind && typeof item.optionId === 'string')
-      return option?.optionId as string | undefined
-    }
-    const allowOptionId = optionOf('allow_once')
-    const rejectOptionId = optionOf('reject_once')
+    const key = `${typeof id}:${String(id)}`
+    const parsed = parseAgyPermissionRequest(
+      key,
+      params,
+      toolCallId => this.tools.get(toolCallId)?.path,
+      text => this.redact(text),
+    )
     // bypassPermissions（适配层模式）：直接选 allow_once，不向用户弹审批；
     // 等价 CLI `--dangerously-skip-permissions`。无 allow_once 时退回正常审批流。
-    if (this.mode === 'bypassPermissions' && allowOptionId !== undefined) {
-      this.writeLine({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'selected', optionId: allowOptionId } } })
+    if (this.mode === 'bypassPermissions' && parsed.allowOptionId !== undefined) {
+      this.writeLine({
+        jsonrpc: '2.0',
+        id,
+        result: { outcome: { outcome: 'selected', optionId: parsed.allowOptionId } },
+      })
       return
     }
-    const key = `${typeof id}:${String(id)}`
-    if (allowOptionId === undefined && rejectOptionId === undefined) {
+    if (parsed.approval === null) {
       this.writeLine({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'cancelled' } } })
       return
     }
-    this.pendingPermissions.set(key, { id, allowOptionId, rejectOptionId })
-
-    const toolCall = isRecord(params.toolCall) ? params.toolCall : {}
-    const rawInput = isRecord(toolCall.rawInput) ? toolCall.rawInput : isRecord(toolCall.args) ? toolCall.args : {}
-    const toolKind = typeof toolCall.kind === 'string' ? toolCall.kind : 'other'
-    const name = typeof toolCall.name === 'string' && toolCall.name.length > 0 ? toolCall.name : 'tool'
-    const title = typeof toolCall.title === 'string' ? toolCall.title : ''
-    const locations = Array.isArray(toolCall.locations) ? toolCall.locations.filter(isRecord) : []
-    const path =
-      (locations.map(item => item.path).find((value): value is string => typeof value === 'string')) ??
-      stringField(rawInput.Path) ??
-      this.tools.get(String(toolCall.toolCallId))?.path
-    const command = toolKind === 'execute' ? stringField(rawInput.CommandLine) : undefined
-    const choices: ChatApprovalDecision[] = []
-    if (allowOptionId !== undefined) choices.push('once')
-    if (rejectOptionId !== undefined) choices.push('reject')
-
-    const kind = toolKind === 'execute' ? 'command' : toolKind === 'edit' || toolKind === 'delete' || toolKind === 'move' ? 'file' : 'tool'
-    const summary =
-      command !== undefined
-        ? `运行命令 ${command}`
-        : kind === 'file' && path !== undefined
-          ? `修改文件 ${path}`
-          : title.length > 0
-            ? title
-            : `调用工具 ${name}`
-    this.queue.push({
-      type: 'approval',
-      nativeRef: key,
-      kind,
-      tool: truncate(name, 128),
-      summary: this.redact(truncate(summary, SUMMARY_LIMIT)),
-      ...(kind === 'command' ? withCwd(rawInput) : path !== undefined ? { target: path } : {}),
-      ...(command !== undefined ? { command: this.redact(command) } : {}),
-      choices,
+    this.pendingPermissions.set(key, {
+      id,
+      allowOptionId: parsed.allowOptionId,
+      rejectOptionId: parsed.rejectOptionId,
     })
+    this.queue.push(parsed.approval)
   }
 
   /** 用户在输入框直接发新消息时，自动撤销尚未回答的 ask_question 卡片。 */

@@ -485,22 +485,22 @@ describe('AgentConfigView', () => {
     expect(onToast).toHaveBeenCalledWith('配置已在别处修改，已重新载入，请核对后再保存。')
   })
 
-  it('引擎表显示已就绪 / 需安装 / 失败，并可立即安装', async () => {
+  it('引擎表统一显示系统安装版本 / 未安装 / 失败，并可一键触发原生自更新', async () => {
     const api = makeFakeApi(makeConfig())
     renderView(api)
     await waitForView()
 
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
-    expect((await screen.findAllByText('已就绪')).length).toBeGreaterThan(0)
-    expect(screen.getAllByText('需安装').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('失败').length).toBeGreaterThan(0)
+    expect((await screen.findAllByText(/系统安装 · v/)).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('未安装').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('更新失败').length).toBeGreaterThan(0)
     expect(screen.getByText('网络超时，已中止')).toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: '立即安装' }).length).toBeGreaterThan(0)
-    fireEvent.click(screen.getAllByRole('button', { name: '立即安装' })[0]!)
-    await waitFor(() => expect(api.ensureDeviceEngine).toHaveBeenCalled())
+    const updateClaudeBtn = screen.getByRole('button', { name: '更新 alpha 上的 Claude' })
+    fireEvent.click(updateClaudeBtn)
+    await waitFor(() => expect(api.updateDeviceSystemEngine).toHaveBeenCalledWith('d-1', 'claude'))
   })
 
-  it('统一版本管理与引擎表展示 Antigravity 版本，支持一键触发 agy update（未安装设备不显示）', async () => {
+  it('统一版本管理与引擎表展示全部四引擎与 Antigravity 版本，支持一键触发原生自更新（未安装设备不显示）', async () => {
     const api = makeFakeApi(makeConfig())
     const devices = makeDevices()
     devices[0] = {
@@ -534,16 +534,17 @@ describe('AgentConfigView', () => {
     await waitForView()
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
 
-    // 统一版本管理显示 Antigravity 汇总版本与一键更新全部在线设备按钮
+    // 统一版本管理显示四引擎原生自更新命令与 Antigravity 汇总版本
     expect(await screen.findByText('v1.5.14 · 1/2 在线已装')).toBeInTheDocument()
     expect(screen.getByText('本机自更新 · agy update')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '更新全部在线设备' }))
+    expect(screen.getByText('本机自更新 · claude update')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '全部更新 Antigravity' }))
     await waitFor(() => expect(api.updateSystemEngineAll).toHaveBeenCalledWith({ engine: 'agy' }))
     expect(onToast).toHaveBeenCalledWith('已通知 1 台在线设备执行 agy update')
 
     // 安装状态表中：已安装在线设备有「更新」按钮；未安装设备保持无按钮
     const table = await screen.findByRole('table')
-    expect(within(table).getByRole('columnheader', { name: /Antigravity/ })).toHaveTextContent('系统安装')
+    expect(within(table).getByRole('columnheader', { name: /Antigravity/ })).toHaveTextContent('agy update')
     const rows = within(table).getAllByRole('row')
     const alpha = rows.find(row => row.textContent?.includes('alpha'))!
     const gamma = rows.find(row => row.textContent?.includes('gamma'))!
@@ -554,12 +555,12 @@ describe('AgentConfigView', () => {
     expect(gammaAgy).toHaveTextContent('在设备上安装 agy 并登录后可用')
     expect(within(gammaAgy).queryByRole('button')).toBeNull()
 
-    fireEvent.click(within(alphaAgy).getByRole('button', { name: '更新' }))
+    fireEvent.click(within(alphaAgy).getByRole('button', { name: '更新 alpha 上的 Antigravity' }))
     await waitFor(() => expect(api.updateDeviceSystemEngine).toHaveBeenCalledWith('d-1', 'agy'))
     expect(onToast).toHaveBeenCalledWith('已通知 alpha 执行 agy update')
   })
 
-  it('Antigravity 插件全局开关与设备覆盖随保存写入 systemEngines，且不显示 Subagents 标签', async () => {
+  it('Antigravity 插件全局开关与设备覆盖随保存写入 systemEngines，且支持 Subagents 标签页', async () => {
     const api = makeFakeApi(makeConfig())
     renderView(api)
     await waitForView()
@@ -567,8 +568,8 @@ describe('AgentConfigView', () => {
     const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
     fireEvent.click(within(pluginList).getByRole('button', { name: /Antigravity/ }))
 
-    // Antigravity 原生自管 Subagents，不渲染 Subagents 标签页
-    expect(screen.queryByRole('tab', { name: /Subagents/ })).toBeNull()
+    // Antigravity 已拉齐为一等公民插件，支持独立 Subagents 标签页
+    expect(screen.getByRole('tab', { name: /Subagents/ })).toBeInTheDocument()
 
     const global = await screen.findByRole('group', { name: 'Antigravity 启用状态' })
     expect(within(global).getByRole('button', { name: '启用' })).toHaveAttribute('aria-pressed', 'true')
@@ -608,26 +609,28 @@ describe('AgentConfigView', () => {
     expect(api.lastPut?.systemEngines).toEqual(stored)
   })
 
-  it('MCP 条目是 SSE 时只读提示 Antigravity 不可用；停用 Antigravity 后不再提示', async () => {
+  it('MCP 条目中 Antigravity 具备独立引擎开关；SSE 时在兼容卡提示不可用并禁用开关', async () => {
     const api = makeFakeApi(makeConfig())
     renderView(api)
     await waitForView()
     fireEvent.click(screen.getByRole('button', { name: /^MCP 服务/ }))
     fireEvent.click(await screen.findByRole('button', { name: /^wolai/ }))
-    const note = screen.getByRole('note')
-    expect(note).toHaveTextContent('Antigravity 不支持旧式 SSE 连接')
-    expect(within(note).queryByRole('button')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: /^fs/ }))
-    expect(screen.queryByRole('note')).toBeNull()
+    const engineGroup = screen.getByRole('group', { name: '在这些引擎中使用' })
+    const agySseBtn = within(engineGroup).getByRole('button', { name: /Antigravity/ })
+    expect(agySseBtn).toBeDisabled()
+    expect(screen.getByText(/Antigravity 不支持旧式 SSE 连接/)).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
-    const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
-    fireEvent.click(within(pluginList).getByRole('button', { name: /Antigravity/ }))
-    const global = await screen.findByRole('group', { name: 'Antigravity 启用状态' })
-    fireEvent.click(within(global).getByRole('button', { name: '停用' }))
-    fireEvent.click(screen.getByRole('button', { name: /^MCP 服务/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^wolai/ }))
-    expect(screen.queryByRole('note')).toBeNull()
+    // 切到 stdio MCP（fs），Antigravity 开关可点击独立切换
+    fireEvent.click(screen.getByRole('button', { name: /^fs/ }))
+    const agyStdioBtn = within(screen.getByRole('group', { name: '在这些引擎中使用' })).getByRole(
+      'button',
+      { name: /Antigravity/ },
+    )
+    expect(agyStdioBtn).not.toBeDisabled()
+    fireEvent.click(agyStdioBtn)
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(1))
+    expect(api.lastPut?.mcp.find(item => item.id === 'fs')?.engines.agy).toEqual({ enabled: false })
   })
 
   it('只读时隐藏保存条与新建入口', async () => {
@@ -667,7 +670,7 @@ describe('AgentConfigView', () => {
     await waitFor(() => expect(api.testAgentConfigModel).toHaveBeenCalledWith({ providerId: 'magpie' }))
   })
 
-  it('v2 引擎鉴权切换、npm 检查升级与设备官方订阅探测/终端登录', async () => {
+  it('v2 引擎鉴权切换、全引擎统一系统自更新与设备官方订阅探测/终端登录', async () => {
     const onOpenLoginTerminal = vi.fn(async () => undefined)
     const api = makeFakeApi(makeConfig())
     renderView(api, { onOpenLoginTerminal })
@@ -675,16 +678,10 @@ describe('AgentConfigView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
 
-    // 1. 总览中 npm 检查与目标版本应用
-    fireEvent.click(await screen.findByRole('button', { name: '检查 npm 最新版本' }))
-    expect(await screen.findByText('npm 最新 2.1.400')).toBeInTheDocument()
-    const applyBtns = screen.getAllByRole('button', { name: '设为目标版本并同步' })
-    fireEvent.click(applyBtns[0]!)
+    // 1. 总览中全部四个引擎均支持一键系统自更新
+    fireEvent.click(await screen.findByRole('button', { name: '全部更新 Claude' }))
     await waitFor(() =>
-      expect(api.updateEngineVersions).toHaveBeenCalledWith({
-        targets: { claude: '2.1.400' },
-        applyOnline: true,
-      }),
+      expect(api.updateSystemEngineAll).toHaveBeenCalledWith({ engine: 'claude' }),
     )
 
     // 2. 切到 Codex 插件详情切换官方订阅登录并保存

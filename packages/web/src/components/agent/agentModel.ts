@@ -367,12 +367,12 @@ export function withSystemEngineDevice(
   }
 }
 
-/** 设为某个引擎启用/停用；设备范围自定义时写设备字段补丁。 */
+/** 设为某个引擎启用/停用；设备范围自定义时写设备字段补丁（支持全部四引擎，含 agy）。 */
 export function withEngineToggle(
   config: AgentConfig,
   scope: Scope,
   key: string,
-  engine: ManagedEngine,
+  engine: EngineName,
   enabled: boolean,
   confirmed?: boolean,
 ): AgentConfig {
@@ -397,7 +397,7 @@ export function withEngineToggle(
   const engines: EngineUseMap = {
     ...target.engines,
     [engine]: {
-      ...target.engines[engine],
+      ...(target.engines[engine] ?? {}),
       enabled,
       ...(confirmed === undefined ? {} : { confirmed }),
     },

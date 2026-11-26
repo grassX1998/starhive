@@ -181,9 +181,12 @@ describe('引擎安装状态与策略', () => {
     expect(enginesStatusBodySchema.safeParse({ engines: {} }).success).toBe(false)
   })
 
-  it('engines.updateSystem 只接受系统引擎', () => {
+  it('engines.updateSystem 接受全部四个统一系统引擎并拒绝未知引擎', () => {
     expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'agy' }).success).toBe(true)
-    expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'claude' }).success).toBe(false)
+    expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'claude' }).success).toBe(true)
+    expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'codex' }).success).toBe(true)
+    expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'opencode' }).success).toBe(true)
+    expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'unknown' }).success).toBe(false)
     expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'agy', extra: true }).success).toBe(
       false,
     )

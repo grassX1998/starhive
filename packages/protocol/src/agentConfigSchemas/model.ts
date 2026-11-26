@@ -88,6 +88,7 @@ const engineUseMapObjectSchema = z
     claude: engineUseSchema,
     codex: engineUseSchema,
     opencode: engineUseSchema,
+    agy: engineUseSchema.optional(),
   })
   .strict()
 
@@ -95,7 +96,7 @@ export const engineUseMapSchema = engineUseMapObjectSchema
 
 export type EngineUseMap = z.infer<typeof engineUseMapSchema>
 
-/** 设备覆盖里的 engines 允许按引擎 partial patch（例如只写 codex.enabled=false）。 */
+/** 设备覆盖里的 engines 允许按引擎 partial patch（例如只写 codex.enabled=false 或 agy.enabled=true）。 */
 export const engineUsePatchSchema = engineUseSchema.partial()
 
 export const engineUseMapPatchSchema = z
@@ -103,6 +104,7 @@ export const engineUseMapPatchSchema = z
     claude: engineUsePatchSchema.optional(),
     codex: engineUsePatchSchema.optional(),
     opencode: engineUsePatchSchema.optional(),
+    agy: engineUsePatchSchema.optional(),
   })
   .strict()
 
