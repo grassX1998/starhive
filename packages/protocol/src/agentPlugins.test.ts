@@ -93,11 +93,15 @@ describe('agentPlugins registry', () => {
       const plugin = getAgentPlugin(id)
       expect(plugin.id).toBe(id)
       expect(plugin.label.length).toBeGreaterThan(0)
+      expect(plugin.lifecycle.kind).toBe('system-cli')
+      expect(plugin.lifecycle.binary.length).toBeGreaterThan(0)
+      expect(plugin.lifecycle.updateArgs.length).toBeGreaterThan(0)
       expect(plugin.capabilities.instructions.supportsPerAgentAppend).toBe(true)
     }
 
     expect(getAgentPlugin('opencode').capabilities.extensions).toContain('opencode-plugins')
-    expect(getAgentPlugin('agy').capabilities.subagents.supported).toBe(false)
+    expect(getAgentPlugin('agy').capabilities.skills.supportsUserSkills).toBe(true)
+    expect(getAgentPlugin('agy').capabilities.subagents.supported).toBe(true)
     expect(getAgentPlugin('claude').capabilities.subagents.supportsToolRestriction).toBe(true)
     expect(getAgentPlugin('codex').capabilities.subagents.supportsToolRestriction).toBe(false)
   })
@@ -114,6 +118,12 @@ describe('agentPlugins registry', () => {
     ).toBe('confirm')
     expect(
       pluginCompat('skill', {}, 'agy').level,
+    ).toBe('full')
+    expect(
+      pluginCompat('agent', { tools: ['read'] }, 'agy').level,
+    ).toBe('full')
+    expect(
+      pluginCompat('mcp', { transport: { type: 'sse' } }, 'agy').level,
     ).toBe('off')
   })
 })

@@ -41,7 +41,7 @@ describe('engine policy and status', () => {
     }
   })
 
-  it('auto-installs only engines whose activeVersion differs from the lock', async () => {
+  it('does not auto-dispatch npm engines.ensure on hello (all engines are system-managed CLI)', async () => {
     const test = await startGateway()
     try {
       const cookie = await loginCookie(test.gateway)
@@ -59,13 +59,6 @@ describe('engine policy and status', () => {
             },
           },
         })
-        const ensure = await broker.nextRequest('engines.ensure')
-        expect(ensure.body).toEqual({
-          engine: 'codex',
-          version: ENGINE_LOCK.codex[LINUX].version,
-        })
-        broker.sendResponse(ensure.id, {})
-        // opencode 正在安装、claude 已就绪，不应再有第二个 ensure。
         await expect(broker.nextRequest('engines.ensure', 150)).rejects.toThrow(/timed out/)
 
         await waitDeviceStatus(test.gateway, cookie, credentials.deviceId, 'online')

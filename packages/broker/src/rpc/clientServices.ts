@@ -251,7 +251,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           : createSystemEngineProbe({
               env: toolsEnv,
               logger,
-              onStatus: (engine, status) => engines.setSystemStatus(engine, status),
+              onStatus: (engine, status, binPath) => engines.setSystemStatus(engine, status, binPath),
               onUpdated: () => triggerAuthProbe?.(),
             })
   const agentConfig =

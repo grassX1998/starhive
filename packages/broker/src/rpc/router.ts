@@ -7,6 +7,7 @@ import {
   hasSubtasksV1,
   hasTasksV1,
   isChatV3OnlyOp,
+  isSystemEngine,
   isTasksV1DiffBaseBody,
   projectChatEventWithoutLazy,
   projectChatFrameToV2,
@@ -407,12 +408,18 @@ export async function dispatchBrokerRequest(
     }
     case 'engines.ensure': {
       ctx.requireFeature('engines.v1')
+      if (ctx.systemEngines !== null) {
+        await ctx.systemEngines.update(frame.body.engine)
+        return {}
+      }
       await ctx.requireEngines().ensure(frame.body.engine, frame.body.version, frame.body.lockEntry)
       return {}
     }
     case 'engines.updateSystem': {
       ctx.requireFeature('engines.v1')
-      ctx.requireFeature('engines.v2')
+      if (isSystemEngine(frame.body.engine)) {
+        ctx.requireFeature('engines.v2')
+      }
       if (ctx.systemEngines === null) {
         throw new BrokerRequestError(
           'UNSUPPORTED_BY_DEVICE',

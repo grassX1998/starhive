@@ -1,7 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { StringDecoder } from 'node:string_decoder'
+import { randomUUID } from 'node:crypto'
 
-import type { ChatApprovalDecision, ChatEngine, ChatMode } from '@starhive/protocol'
+import type {
+  ChatApprovalDecision,
+  ChatCatalogMcp,
+  ChatEngine,
+  ChatMode,
+  ChatQueueItem,
+} from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
 import {
@@ -11,7 +17,9 @@ import {
   type AdapterQuestionAnswer,
   type EngineAdapter,
   type EngineStartOptions,
+  type QueueEditRequest,
   type SendPayload,
+  type SetModelRequest,
 } from '../contracts.js'
 import {
   CLIENT_INFO,
@@ -29,25 +37,29 @@ import {
   buildCodexQuestions,
   buildUserInput,
   classifyError,
+  codexQueuePreview,
+  diffCodexTokenBucket,
   extractErrorMessage,
   extractTurnError,
   formatCodexQuestionResponse,
   isRecord,
   modeSettings,
+  parseCodexMcpServerStatusList,
   parseCodexPlanUpdate,
   parseCodexReviewTarget,
   parseCodexSkillsList,
   parseCodexTokenUsage,
-  diffCodexTokenBucket,
-  readCodexRolloutTokenUsage,
   referencesModelCatalog,
   zeroCodexTokenBucket,
   type CodexPendingQuestion,
+  type CodexQueuedItem,
   type CodexSkillEntry,
   type CodexTokenBucket,
   type CodexTokenUsageParsed,
 } from './codex/helpers.js'
 import { mapCodexItem } from './codex/items.js'
+import { CodexRpcTransport } from './codex/rpc.js'
+import { CodexSubagentUsageTracker } from './codex/subagents.js'
 import { buildPlanEnv } from '../host/planWatcher.js'
 import { ensureCodexModelCatalog } from './codexCatalog.js'
 import { terminateChildProcess } from './shared/process.js'
@@ -66,12 +78,6 @@ import { applyExtraPathDirs, collectSecretValues, redactSecrets } from './shared
  * - 密钥只经 env 注入，绝不进 argv、日志或事件文本。
  */
 
-interface PendingRequest {
-  resolve(value: unknown): void
-  reject(error: Error): void
-  timer: NodeJS.Timeout
-}
-
 interface PendingApproval {
   id: string | number
   method: string
@@ -81,15 +87,24 @@ class CodexEngineAdapter implements EngineAdapter {
   readonly engine: ChatEngine = 'codex'
 
   private readonly queue = new AsyncQueue<AdapterEvent>()
-  private readonly pendingRequests = new Map<string, PendingRequest>()
+  private readonly rpc = new CodexRpcTransport({
+    onServerRequest: (id, method, params) => this.handleServerRequest(id, method, params),
+    onNotification: (method, params) => this.handleNotification(method, params),
+    redact: text => this.redact(text),
+  })
+  private readonly subagents = new CodexSubagentUsageTracker({
+    getMainThreadId: () => this.threadId,
+    getFallbackModel: () => this.model,
+    isActive: () => !this.closed && !this.exitEmitted,
+    requestThreadRead: childThreadId =>
+      this.request('thread/read', { threadId: childThreadId, includeTurns: false }, 5_000),
+    emitEvent: event => this.queue.push(event),
+  })
   private readonly pendingApprovals = new Map<string, PendingApproval>()
   private readonly pendingQuestions = new Map<string, CodexPendingQuestion>()
-  private readonly stdoutDecoder = new StringDecoder('utf8')
   private child: ChildProcessWithoutNullStreams | null = null
-  private stdoutBuffer = ''
   private stderrTail = ''
   private secretValues: string[] = []
-  private nextRequestId = 0
   private threadId: string | undefined
   private cwd = ''
   private mode: ChatMode = 'full-access'
@@ -99,6 +114,12 @@ class CodexEngineAdapter implements EngineAdapter {
   private readonly skillMap = new Map<string, CodexSkillEntry>()
   private skillsLoaded = false
   private skillsRefreshPromise: Promise<void> | null = null
+  private mcpServers: ChatCatalogMcp[] = []
+  private reasoningCounter = 0
+  private activeReasoning: { blockId: string; startedAt: number } | null = null
+  private readonly pendingQueue: CodexQueuedItem[] = []
+  private interruptingForSend = false
+  private autoDrainPaused = false
   /**
    * 已收到 turn/completed 的轮次。turn/start 的响应可能晚于该轮的通知（含 turn/completed）到达，
    * 用它防止 send() 或迟到通知把已结束的轮次重新标记为进行中。
@@ -111,16 +132,6 @@ class CodexEngineAdapter implements EngineAdapter {
   private lastError: string | undefined
   private committedTotalUsage: CodexTokenBucket | null = null
   private pendingTurnUsage: CodexTokenUsageParsed | null = null
-  /** 已发现的子代理线程（collabAgentToolCall.receiverThreadIds / thread/started）。 */
-  private readonly knownChildThreads = new Set<string>()
-  /** 子代理线程使用的模型名。 */
-  private readonly childModels = new Map<string, string>()
-  /** 子代理线程已上报的累计 token 桶（实时通知与 rollout 对账共用，杜绝重复统计）。 */
-  private readonly childCommittedUsage = new Map<string, CodexTokenBucket>()
-  /** 子代理线程未带 total 的单次 last 桶（兜底在子线程 turn/completed 时上报）。 */
-  private readonly childPendingLastUsage = new Map<string, CodexTokenBucket>()
-  /** 正在执行 thread/read 对账的子线程，防重入并发。 */
-  private readonly childUsageReconciling = new Set<string>()
   private closing = false
   private closed = false
   private exitEmitted = false
@@ -132,14 +143,10 @@ class CodexEngineAdapter implements EngineAdapter {
     if (options.signal.aborted) throw new Error('codex adapter aborted before start')
 
     this.mode = options.mode
-    this.model = options.runtime.model
+    this.model = options.model ?? options.runtime.model
     this.committedTotalUsage = options.resumeId === undefined ? zeroCodexTokenBucket() : null
     this.pendingTurnUsage = null
-    this.knownChildThreads.clear()
-    this.childModels.clear()
-    this.childCommittedUsage.clear()
-    this.childPendingLastUsage.clear()
-    this.childUsageReconciling.clear()
+    this.subagents.reset()
     this.secretValues = collectSecretValues(options.runtime.env, [], {
       minLength: SECRET_MIN_LENGTH,
       skipProxyEnv: false,
@@ -177,7 +184,8 @@ class CodexEngineAdapter implements EngineAdapter {
       stdio: 'pipe',
     })
     this.child = child
-    child.stdout.on('data', (chunk: Buffer) => this.onStdout(chunk))
+    this.rpc.attach(child.stdin)
+    child.stdout.on('data', (chunk: Buffer) => this.rpc.onStdout(chunk))
     child.stderr.on('data', (chunk: Buffer) => this.onStderr(chunk))
     child.on('error', (error: Error) => this.onProcessError(error))
     child.on('close', (code: number | null) => this.onProcessClose(code))
@@ -198,15 +206,85 @@ class CodexEngineAdapter implements EngineAdapter {
   async send(payload: SendPayload): Promise<void> {
     if (this.closed) throw new Error('codex adapter is closed')
     if (this.threadId === undefined) throw new Error('codex adapter is not started')
-    if (payload.shell !== undefined) {
-      throw new Error('codex adapter does not support shell input')
+
+    if (this.activeTurnId !== undefined) {
+      if (payload.delivery === undefined) {
+        throw new Error('codex adapter already has an active turn')
+      }
+      if (payload.delivery === 'steer' && payload.shell === undefined && payload.command === undefined) {
+        const input = buildUserInput(payload.text, payload.attachments ?? [], this.skillMap)
+        await this.request('turn/steer', {
+          threadId: this.threadId,
+          expectedTurnId: this.activeTurnId,
+          input,
+        })
+        if (payload.clientMessageId !== undefined) {
+          this.queue.push({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
+        }
+        return
+      }
+      const previewSource =
+        payload.shell !== undefined
+          ? `!${payload.shell.command}`
+          : payload.command !== undefined
+            ? `/${payload.command.name}${payload.command.args !== undefined && payload.command.args.length > 0 ? ` ${payload.command.args}` : ''}`
+            : payload.text
+      const item: CodexQueuedItem = {
+        clientMessageId: payload.clientMessageId ?? randomUUID(),
+        version: 1,
+        preview: codexQueuePreview(previewSource),
+        delivery: payload.delivery,
+        payload: { ...payload },
+        state: 'queued',
+      }
+      if (payload.delivery === 'interrupt') {
+        const insertAt = this.pendingQueue.findIndex(entry => entry.delivery !== 'interrupt')
+        if (insertAt < 0) this.pendingQueue.push(item)
+        else this.pendingQueue.splice(insertAt, 0, item)
+        this.autoDrainPaused = false
+        this.interruptingForSend = true
+        this.emitQueue()
+        await this.request('turn/interrupt', {
+          threadId: this.threadId,
+          turnId: this.activeTurnId,
+        }).catch(() => undefined)
+        return
+      }
+      this.pendingQueue.push(item)
+      this.autoDrainPaused = false
+      this.emitQueue()
+      return
     }
+
+    this.autoDrainPaused = false
+    await this.dispatchImmediateSend(payload)
+  }
+
+  private async dispatchImmediateSend(payload: SendPayload): Promise<void> {
+    if (this.closed) throw new Error('codex adapter is closed')
+    if (this.threadId === undefined) throw new Error('codex adapter is not started')
     if (this.activeTurnId !== undefined) throw new Error('codex adapter already has an active turn')
 
     const attachments = payload.attachments ?? []
     this.finalAssistantText = ''
     this.deltaText = ''
     this.lastError = undefined
+
+    if (payload.shell !== undefined) {
+      const result = await this.request('thread/shellCommand', {
+        threadId: this.threadId,
+        command: payload.shell.command,
+      })
+      if (payload.delivery !== undefined && payload.clientMessageId !== undefined) {
+        this.queue.push({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
+      }
+      const turn = isRecord(result) && isRecord(result.turn) ? result.turn : null
+      if (turn !== null && typeof turn.id === 'string' && turn.id.length > 0) {
+        if (!this.finishedTurnIds.has(turn.id)) this.activeTurnId = turn.id
+        this.markTurnStarted(turn.id)
+      }
+      return
+    }
 
     if (payload.command !== undefined) {
       const cmdName = payload.command.name.trim().replace(/^\/+/, '')
@@ -221,6 +299,9 @@ class CodexEngineAdapter implements EngineAdapter {
           target: parseCodexReviewTarget(cmdArgs),
           delivery: 'inline',
         })
+        if (payload.delivery !== undefined && payload.clientMessageId !== undefined) {
+          this.queue.push({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
+        }
         const turn = isRecord(result) && isRecord(result.turn) ? result.turn : null
         if (turn !== null && typeof turn.id === 'string' && turn.id.length > 0) {
           if (!this.finishedTurnIds.has(turn.id)) this.activeTurnId = turn.id
@@ -237,21 +318,25 @@ class CodexEngineAdapter implements EngineAdapter {
               attachments,
               this.skillMap,
             )
-      await this.startTurnWithInput(input)
+      await this.startTurnWithInput(input, payload)
       return
     }
 
-    await this.startTurnWithInput(buildUserInput(payload.text, attachments, this.skillMap))
+    await this.startTurnWithInput(buildUserInput(payload.text, attachments, this.skillMap), payload)
   }
 
-  private async startTurnWithInput(input: unknown[]): Promise<void> {
+  private async startTurnWithInput(input: unknown[], payload?: SendPayload): Promise<void> {
     const settings = modeSettings(this.mode)
     const result = await this.request('turn/start', {
       threadId: this.threadId,
       input,
       approvalPolicy: settings.approvalPolicy,
       sandboxPolicy: settings.sandboxPolicy,
+      ...(this.model !== undefined ? { model: this.model } : {}),
     })
+    if (payload?.delivery !== undefined && payload.clientMessageId !== undefined) {
+      this.queue.push({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
+    }
     const turn = isRecord(result) && isRecord(result.turn) ? result.turn : null
     if (turn === null || typeof turn.id !== 'string' || turn.id.length === 0) {
       throw new Error('codex turn/start response missing turn id')
@@ -265,13 +350,162 @@ class CodexEngineAdapter implements EngineAdapter {
     if (!this.skillsLoaded && this.skillsRefreshPromise !== null) {
       await this.skillsRefreshPromise.catch(() => undefined)
     }
-    return buildCodexCatalog(this.skillsList, this.model, this.mode)
+    return buildCodexCatalog(this.skillsList, this.model, this.mode, this.mcpServers)
   }
 
   async compact(): Promise<void> {
     if (this.closed) throw new Error('codex adapter is closed')
     if (this.threadId === undefined) throw new Error('codex adapter is not started')
     await this.request('thread/compact/start', { threadId: this.threadId })
+  }
+
+  async setModel(req: SetModelRequest): Promise<void> {
+    if (this.closed) throw new Error('codex adapter is closed')
+    if (this.threadId === undefined) throw new Error('codex adapter is not started')
+    const targetModel = req.model.trim()
+    if (targetModel.length === 0) throw new Error('codex model is empty')
+    try {
+      await this.request(
+        'thread/settings/update',
+        {
+          threadId: this.threadId,
+          model: targetModel,
+          ...(req.effort !== undefined ? { reasoningEffort: req.effort } : {}),
+        },
+        2_000,
+      )
+    } catch {
+      // 某些旧版 app-server 不支持 thread/settings/update 时，保留在本地并于下一轮 turn/start 覆盖生效。
+    }
+    this.model = targetModel
+    this.queue.push({
+      type: 'model_changed',
+      model: targetModel,
+      ...(req.effort !== undefined ? { effort: req.effort } : {}),
+      ...(req.variant !== undefined ? { variant: req.variant } : {}),
+    })
+    this.queue.push({
+      type: 'catalog',
+      catalog: buildCodexCatalog(this.skillsList, this.model, this.mode, this.mcpServers),
+    })
+  }
+
+  async queueEdit(req: QueueEditRequest): Promise<void> {
+    if (this.closed) throw new Error('codex adapter is closed')
+    const index = this.pendingQueue.findIndex(item => item.clientMessageId === req.clientMessageId)
+    if (index < 0) {
+      throw new Error(`codex adapter has no queued message ${req.clientMessageId}`)
+    }
+    const item = this.pendingQueue[index]!
+    if (item.state !== 'queued') {
+      throw new Error(`codex queued message ${req.clientMessageId} is already sending`)
+    }
+    if (req.op === 'cancel') {
+      this.pendingQueue.splice(index, 1)
+      if (!this.pendingQueue.some(entry => entry.delivery === 'interrupt')) {
+        this.interruptingForSend = false
+      }
+      this.emitQueue()
+      return
+    }
+    if (req.op === 'replace') {
+      const nextText = req.text ?? ''
+      item.payload = { ...item.payload, text: nextText }
+      item.preview = codexQueuePreview(nextText)
+      item.version += 1
+      this.emitQueue()
+      return
+    }
+    if (req.op === 'steer' && this.activeTurnId !== undefined && this.threadId !== undefined) {
+      const input = buildUserInput(
+        item.payload.text,
+        item.payload.attachments ?? [],
+        this.skillMap,
+      )
+      await this.request('turn/steer', {
+        threadId: this.threadId,
+        expectedTurnId: this.activeTurnId,
+        input,
+      })
+      this.pendingQueue.splice(index, 1)
+      this.emitQueue()
+      this.queue.push({
+        type: 'user_message_delivered',
+        clientMessageId: item.clientMessageId,
+      })
+      return
+    }
+    throw new Error(`codex adapter does not support queueEdit ${req.op}`)
+  }
+
+  async mcp(req: {
+    op: 'status' | 'toggle' | 'reconnect'
+    name?: string
+    enabled?: boolean
+  }): Promise<ChatCatalogMcp[]> {
+    if (this.closed) throw new Error('codex adapter is closed')
+    if (req.op === 'toggle') {
+      throw new Error('codex adapter does not support mcp toggle')
+    }
+    if (req.op === 'reconnect') {
+      await this.request('config/mcpServer/reload', {})
+    }
+    const result = await this.request('mcpServerStatus/list', {}, SKILLS_TIMEOUT_MS)
+    this.mcpServers = parseCodexMcpServerStatusList(result)
+    this.queue.push({
+      type: 'catalog',
+      catalog: buildCodexCatalog(this.skillsList, this.model, this.mode, this.mcpServers),
+    })
+    return this.mcpServers.map(item => ({ ...item }))
+  }
+
+  private emitQueue(): void {
+    const items: ChatQueueItem[] = this.pendingQueue.map(item => ({
+      clientMessageId: item.clientMessageId,
+      preview: item.preview,
+      delivery: item.delivery,
+      state: item.state,
+      version: item.version,
+      actions: item.state === 'queued' ? ['cancel', 'replace', 'steer'] : [],
+    }))
+    this.queue.push({ type: 'queue', items })
+  }
+
+  private async drainNextQueued(): Promise<void> {
+    if (this.closed || this.exitEmitted || this.activeTurnId !== undefined) return
+    const next = this.pendingQueue[0]
+    if (next === undefined) return
+    next.state = 'sending'
+    this.emitQueue()
+    try {
+      await this.dispatchImmediateSend(next.payload)
+    } catch (error) {
+      const idx = this.pendingQueue.indexOf(next)
+      if (idx >= 0) this.pendingQueue.splice(idx, 1)
+      this.emitQueue()
+      if (!this.closed && !this.exitEmitted) {
+        this.queue.push({
+          type: 'error',
+          kind: 'engine',
+          message: this.redact(`排队消息发送失败：${(error as Error).message}`),
+        })
+      }
+      return
+    }
+    const idx = this.pendingQueue.indexOf(next)
+    if (idx >= 0) this.pendingQueue.splice(idx, 1)
+    this.emitQueue()
+  }
+
+  private flushReasoning(): void {
+    const active = this.activeReasoning
+    if (active === null) return
+    this.activeReasoning = null
+    this.queue.push({
+      type: 'reasoning_end',
+      blockId: active.blockId,
+      durationMs: Math.max(0, Date.now() - active.startedAt),
+    })
   }
 
   /** 每个轮次只发一次 turn_started，且保证早于该轮的任何其他事件。 */
@@ -282,6 +516,8 @@ class CodexEngineAdapter implements EngineAdapter {
   }
 
   async interrupt(): Promise<void> {
+    this.interruptingForSend = false
+    if (this.pendingQueue.length > 0) this.autoDrainPaused = true
     if (this.threadId === undefined) return
     const turnId = this.activeTurnId
     if (turnId === undefined) return
@@ -368,24 +604,14 @@ class CodexEngineAdapter implements EngineAdapter {
       this.queue.push({ type: 'engine_session', resumeId: thread.id })
       this.queue.push({
         type: 'catalog',
-        catalog: buildCodexCatalog(this.skillsList, this.model, this.mode),
+        catalog: buildCodexCatalog(this.skillsList, this.model, this.mode, this.mcpServers),
       })
       void this.refreshSkills()
+      void this.refreshMcpStatus()
     } catch (error) {
       // 启动失败时回收子进程，避免 host 放弃 adapter 后遗留孤儿。
       await this.close().catch(() => undefined)
       throw error
-    }
-  }
-
-  private onStdout(chunk: Buffer): void {
-    this.stdoutBuffer += this.stdoutDecoder.write(chunk)
-    for (;;) {
-      const index = this.stdoutBuffer.indexOf('\n')
-      if (index < 0) break
-      const line = this.stdoutBuffer.slice(0, index)
-      this.stdoutBuffer = this.stdoutBuffer.slice(index + 1)
-      this.handleLine(line)
     }
   }
 
@@ -396,53 +622,13 @@ class CodexEngineAdapter implements EngineAdapter {
   private onProcessError(error: Error): void {
     this.spawnError = error
     const message = this.redact(`codex 引擎进程错误：${error.message}`)
-    this.rejectAllRequests(new Error(message))
+    this.rpc.rejectAll(new Error(message))
     if (!this.exitEmitted) this.queue.push({ type: 'error', kind: 'engine', message })
   }
 
   private onProcessClose(code: number | null): void {
-    const rest = `${this.stdoutBuffer}${this.stdoutDecoder.end()}`
-    this.stdoutBuffer = ''
-    if (rest.trim().length > 0) this.handleLine(rest)
+    this.rpc.flushStdout()
     this.emitExit(code)
-  }
-
-  private handleLine(line: string): void {
-    const trimmed = line.trim()
-    if (trimmed.length === 0) return
-    let message: unknown
-    try {
-      message = JSON.parse(trimmed)
-    } catch {
-      // 非 JSON 行（引擎调试输出）丢弃；不把原始内容写入事件，避免泄露密钥。
-      return
-    }
-    if (!isRecord(message)) return
-    if (typeof message.method === 'string') {
-      if (message.id !== undefined && message.id !== null) {
-        this.handleServerRequest(message.id as string | number, message.method, message.params)
-      } else {
-        this.handleNotification(message.method, message.params)
-      }
-      return
-    }
-    if (message.id !== undefined) this.handleResponse(message)
-  }
-
-  private handleResponse(message: Record<string, unknown>): void {
-    const key = String(message.id)
-    const pending = this.pendingRequests.get(key)
-    if (pending === undefined) return
-    this.pendingRequests.delete(key)
-    clearTimeout(pending.timer)
-    const error = message.error
-    if (isRecord(error)) {
-      const code = typeof error.code === 'number' ? error.code : 'error'
-      const text = typeof error.message === 'string' ? error.message : 'unknown error'
-      pending.reject(new Error(this.redact(`codex JSON-RPC ${code}: ${text}`)))
-      return
-    }
-    pending.resolve(message.result)
   }
 
   private refreshSkills(): Promise<void> {
@@ -463,7 +649,7 @@ class CodexEngineAdapter implements EngineAdapter {
         if (JSON.stringify(next) !== prevJson) {
           this.queue.push({
             type: 'catalog',
-            catalog: buildCodexCatalog(this.skillsList, this.model, this.mode),
+            catalog: buildCodexCatalog(this.skillsList, this.model, this.mode, this.mcpServers),
           })
         }
       })
@@ -477,39 +663,35 @@ class CodexEngineAdapter implements EngineAdapter {
     return promise
   }
 
+  private async refreshMcpStatus(): Promise<void> {
+    try {
+      const result = await this.request('mcpServerStatus/list', {}, SKILLS_TIMEOUT_MS)
+      if (this.closed || this.exitEmitted) return
+      const next = parseCodexMcpServerStatusList(result)
+      if (JSON.stringify(next) === JSON.stringify(this.mcpServers)) return
+      this.mcpServers = next
+      this.queue.push({
+        type: 'catalog',
+        catalog: buildCodexCatalog(this.skillsList, this.model, this.mode, this.mcpServers),
+      })
+    } catch {
+      // 某些旧版 app-server 或无 MCP 配置时静默降级。
+    }
+  }
+
   private request(method: string, params: unknown, timeoutMs = REQUEST_TIMEOUT_MS): Promise<unknown> {
     if (this.child === null || this.closed || this.exitEmitted) {
       return Promise.reject(new Error(`codex engine is not running (${method})`))
     }
-    const id = ++this.nextRequestId
-    const key = String(id)
-    return new Promise<unknown>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pendingRequests.delete(key)
-        reject(new Error(this.redact(`codex ${method} 超时`)))
-      }, timeoutMs)
-      this.pendingRequests.set(key, { resolve, reject, timer })
-      if (!this.writeLine({ id, method, params })) {
-        clearTimeout(timer)
-        this.pendingRequests.delete(key)
-        reject(new Error(`codex ${method} 写入失败`))
-      }
-    })
+    return this.rpc.request(method, params, timeoutMs)
   }
 
   private notify(method: string, params: unknown): void {
-    this.writeLine({ method, params })
+    this.rpc.notify(method, params)
   }
 
   private writeLine(message: unknown): boolean {
-    const stdin = this.child?.stdin
-    if (stdin === undefined || stdin === null || stdin.destroyed || !stdin.writable) return false
-    try {
-      stdin.write(`${JSON.stringify(message)}\n`)
-      return true
-    } catch {
-      return false
-    }
+    return this.rpc.writeLine(message)
   }
 
   private waitForClose(timeoutMs: number): Promise<boolean> {
@@ -533,9 +715,16 @@ class CodexEngineAdapter implements EngineAdapter {
   private emitExit(code: number | null): void {
     if (this.exitEmitted) return
     this.exitEmitted = true
-    this.rejectAllRequests(new Error('codex engine exited'))
+    this.rpc.detach()
+    this.rpc.rejectAll(new Error('codex engine exited'))
     this.pendingApprovals.clear()
     this.pendingQuestions.clear()
+    this.interruptingForSend = false
+    this.flushReasoning()
+    if (this.pendingQueue.length > 0) {
+      this.pendingQueue.length = 0
+      this.emitQueue()
+    }
     if (!this.closing && (code === null || code !== 0)) {
       const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
       const suffix = detail.length > 0 ? `：${detail.slice(-2000)}` : ''
@@ -548,14 +737,6 @@ class CodexEngineAdapter implements EngineAdapter {
     }
     this.queue.push({ type: 'exited', code })
     this.queue.close()
-  }
-
-  private rejectAllRequests(error: Error): void {
-    for (const [key, pending] of this.pendingRequests) {
-      this.pendingRequests.delete(key)
-      clearTimeout(pending.timer)
-      pending.reject(error)
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -577,7 +758,7 @@ class CodexEngineAdapter implements EngineAdapter {
       notifThreadId !== undefined && this.threadId !== undefined && notifThreadId !== this.threadId
 
     if (isChildThread) {
-      this.handleChildThreadNotification(notifThreadId, method, record)
+      this.subagents.handleNotification(notifThreadId, method, record)
       return
     }
 
@@ -593,6 +774,7 @@ class CodexEngineAdapter implements EngineAdapter {
     }
     switch (method) {
       case 'item/agentMessage/delta':
+        this.flushReasoning()
         if (typeof record.delta === 'string' && record.delta.length > 0) {
           this.deltaText += record.delta
           this.queue.push({ type: 'text_delta', text: record.delta })
@@ -601,13 +783,25 @@ class CodexEngineAdapter implements EngineAdapter {
       case 'item/reasoning/summaryTextDelta':
       case 'item/reasoning/textDelta':
         if (typeof record.delta === 'string' && record.delta.length > 0) {
-          this.queue.push({ type: 'reasoning_delta', text: record.delta })
+          if (this.activeReasoning === null) {
+            this.activeReasoning = {
+              blockId: `think-${++this.reasoningCounter}`,
+              startedAt: Date.now(),
+            }
+          }
+          this.queue.push({
+            type: 'reasoning_delta',
+            text: record.delta,
+            blockId: this.activeReasoning.blockId,
+          })
         }
         return
       case 'item/started':
       case 'item/completed': {
         const completed = method === 'item/completed'
-        this.trackCollabSubagentItem(record, completed)
+        const itemType = isRecord(record.item) && typeof record.item.type === 'string' ? record.item.type : ''
+        if (itemType !== 'reasoning') this.flushReasoning()
+        this.subagents.trackCollabItem(record, completed)
         const mapped = mapCodexItem(record, completed)
         if (mapped.finalAssistantText !== undefined) {
           this.finalAssistantText = mapped.finalAssistantText
@@ -651,158 +845,8 @@ class CodexEngineAdapter implements EngineAdapter {
     }
   }
 
-  private noteChildThread(childThreadId: string, model?: string): void {
-    if (childThreadId.length === 0 || childThreadId === this.threadId) return
-    if (!this.knownChildThreads.has(childThreadId) && this.knownChildThreads.size < 256) {
-      this.knownChildThreads.add(childThreadId)
-    }
-    if (model !== undefined && model.trim().length > 0) {
-      this.childModels.set(childThreadId, model.trim().slice(0, 200))
-    }
-  }
-
-  private handleChildThreadNotification(
-    childThreadId: string,
-    method: string,
-    record: Record<string, unknown>,
-  ): void {
-    if (method === 'thread/started') {
-      const thread = isRecord(record.thread) ? record.thread : null
-      const model =
-        thread !== null && typeof thread.model === 'string' && thread.model.length > 0
-          ? thread.model
-          : undefined
-      this.noteChildThread(childThreadId, model)
-      return
-    }
-    if (method === 'thread/tokenUsage/updated') {
-      this.noteChildThread(childThreadId)
-      const parsed = parseCodexTokenUsage(record)
-      if (parsed === null) return
-      if (parsed.total !== undefined) {
-        this.childPendingLastUsage.delete(childThreadId)
-        this.commitChildTotalUsage(childThreadId, parsed.total)
-      } else if (parsed.last !== undefined && parsed.last.totalTokens > 0) {
-        this.childPendingLastUsage.set(childThreadId, parsed.last)
-      }
-      return
-    }
-    if (method === 'turn/completed') {
-      this.noteChildThread(childThreadId)
-      const pendingLast = this.childPendingLastUsage.get(childThreadId)
-      if (pendingLast !== undefined) {
-        this.childPendingLastUsage.delete(childThreadId)
-        this.emitChildUsageDelta(childThreadId, pendingLast)
-        return
-      }
-      if (!this.childCommittedUsage.has(childThreadId)) {
-        void this.reconcileChildThreadUsage(childThreadId)
-      }
-    }
-  }
-
-  private trackCollabSubagentItem(params: Record<string, unknown>, completed: boolean): void {
-    const item = isRecord(params.item) ? params.item : null
-    if (item === null || item.type !== 'collabAgentToolCall') return
-    const itemModel =
-      typeof item.model === 'string' && item.model.trim().length > 0 ? item.model.trim() : undefined
-    const receivers = Array.isArray(item.receiverThreadIds)
-      ? item.receiverThreadIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
-      : []
-    const states = isRecord(item.agentsStates) ? item.agentsStates : {}
-    for (const childId of receivers) {
-      this.noteChildThread(childId, itemModel)
-    }
-    for (const childId of Object.keys(states)) {
-      if (childId.length > 0) this.noteChildThread(childId)
-    }
-    if (!completed) return
-    const tool = typeof item.tool === 'string' ? item.tool : ''
-    const toReconcile = new Set<string>()
-    for (const [childId, rawState] of Object.entries(states)) {
-      const status = isRecord(rawState) && typeof rawState.status === 'string' ? rawState.status : ''
-      if (
-        status === 'completed' ||
-        status === 'errored' ||
-        status === 'interrupted' ||
-        status === 'shutdown'
-      ) {
-        toReconcile.add(childId)
-      }
-    }
-    if (tool === 'wait' || tool === 'closeAgent') {
-      for (const childId of receivers) toReconcile.add(childId)
-    }
-    for (const childId of toReconcile) {
-      void this.reconcileChildThreadUsage(childId)
-    }
-  }
-
-  private commitChildTotalUsage(childThreadId: string, total: CodexTokenBucket): void {
-    const previous = this.childCommittedUsage.get(childThreadId)
-    const delta =
-      previous === undefined
-        ? total
-        : total.totalTokens >= previous.totalTokens
-          ? diffCodexTokenBucket(total, previous)
-          : total
-    this.childCommittedUsage.set(childThreadId, total)
-    this.emitChildUsageDelta(childThreadId, delta)
-  }
-
-  private emitChildUsageDelta(childThreadId: string, delta: CodexTokenBucket): void {
-    if (delta.totalTokens <= 0) return
-    const model = this.childModels.get(childThreadId) ?? this.model
-    // 子代理用量不带 context，避免覆盖主线程上下文环。
-    this.queue.push({
-      type: 'usage',
-      turn: delta,
-      ...(model !== undefined ? { model } : {}),
-    })
-  }
-
-  private async reconcileChildThreadUsage(childThreadId: string): Promise<void> {
-    if (
-      this.closed ||
-      this.exitEmitted ||
-      childThreadId.length === 0 ||
-      childThreadId === this.threadId ||
-      this.childUsageReconciling.has(childThreadId)
-    ) {
-      return
-    }
-    this.childUsageReconciling.add(childThreadId)
-    try {
-      const result = await this.request(
-        'thread/read',
-        { threadId: childThreadId, includeTurns: false },
-        5_000,
-      )
-      if (this.closed || this.exitEmitted) return
-      const thread = isRecord(result) && isRecord(result.thread) ? result.thread : null
-      if (thread === null) return
-      if (typeof thread.model === 'string' && thread.model.trim().length > 0) {
-        this.childModels.set(childThreadId, thread.model.trim().slice(0, 200))
-      }
-      const rolloutPath = typeof thread.path === 'string' ? thread.path : ''
-      if (rolloutPath.length === 0) return
-      const total = await readCodexRolloutTokenUsage(rolloutPath)
-      if (total === null || this.closed || this.exitEmitted) return
-      this.commitChildTotalUsage(childThreadId, total)
-    } catch {
-      // 子线程可能无持久化 rollout 或不支持 thread/read：静默降级，不中断主流程。
-    } finally {
-      this.childUsageReconciling.delete(childThreadId)
-    }
-  }
-
-  private reconcileAllChildThreadsUsage(): void {
-    for (const childId of this.knownChildThreads) {
-      void this.reconcileChildThreadUsage(childId)
-    }
-  }
-
   private onTurnCompleted(params: Record<string, unknown>): void {
+    this.flushReasoning()
     const turn = isRecord(params.turn) ? params.turn : {}
     const turnId =
       typeof turn.id === 'string' && turn.id.length > 0 ? turn.id : (this.activeTurnId ?? '')
@@ -847,8 +891,8 @@ class CodexEngineAdapter implements EngineAdapter {
       this.pendingTurnUsage = null
     }
 
-    if (this.knownChildThreads.size > 0) {
-      this.reconcileAllChildThreadsUsage()
+    if (this.subagents.hasKnownChildren()) {
+      this.subagents.reconcileAll()
     }
 
     const finalText = this.finalAssistantText.length > 0 ? this.finalAssistantText : this.deltaText
@@ -867,6 +911,27 @@ class CodexEngineAdapter implements EngineAdapter {
     this.finalAssistantText = ''
     this.deltaText = ''
     this.lastError = undefined
+
+    if (this.closed || this.exitEmitted || this.pendingQueue.length === 0) {
+      this.interruptingForSend = false
+      return
+    }
+    if (state === 'completed' && !this.autoDrainPaused) {
+      this.interruptingForSend = false
+      void this.drainNextQueued()
+      return
+    }
+    if (state === 'interrupted' && this.interruptingForSend) {
+      this.interruptingForSend = false
+      if (this.pendingQueue[0]?.delivery === 'interrupt') {
+        void this.drainNextQueued()
+      }
+      return
+    }
+    if (state === 'failed') {
+      this.interruptingForSend = false
+      this.autoDrainPaused = true
+    }
   }
 
   private onServerRequestResolved(params: Record<string, unknown>): void {

@@ -287,25 +287,25 @@ export function composeEffectiveInstructionsPreview(
   }
 }
 
-/** 筛选某个托管插件下可见且针对该插件启用的 Subagents。 */
+/** 筛选某个插件下可见且针对该插件启用的 Subagents（全部四个引擎统一支持）。 */
 export function subagentsForPlugin(
   config: AgentConfig,
   scope: 'global' | string,
-  engine: ManagedEngine,
+  engine: EngineName,
 ): Subagent[] {
   return config.agents.filter(item => {
     if (item.onlyDevice !== undefined && scope !== 'global' && item.onlyDevice !== scope) {
       return false
     }
-    return item.engines[engine].enabled
+    return item.engines[engine]?.enabled === true
   })
 }
 
-/** 为指定托管插件新建一个专属 Subagent（仅默认勾选当前插件，不影响其他插件）。 */
+/** 为指定插件新建一个专属 Subagent（仅默认勾选当前插件，不影响其他插件）。 */
 export function withNewPluginSubagent(
   config: AgentConfig,
   scope: 'global' | string,
-  engine: ManagedEngine,
+  engine: EngineName,
   baseId = `${engine}-agent`,
 ): { config: AgentConfig; id: string } {
   const taken = new Set(config.agents.map(item => item.id))
@@ -315,9 +315,12 @@ export function withNewPluginSubagent(
     id = `${baseId}-${n}`
     n += 1
   }
-  const engines = Object.fromEntries(
-    MANAGED_ENGINES.map(key => [key, { enabled: key === engine }]),
-  ) as Subagent['engines']
+  const engines: Subagent['engines'] = {
+    claude: { enabled: engine === 'claude' },
+    codex: { enabled: engine === 'codex' },
+    opencode: { enabled: engine === 'opencode' },
+    ...(engine === 'agy' ? { agy: { enabled: true } } : {}),
+  }
   const item: Subagent = {
     id,
     name: id,
@@ -340,13 +343,13 @@ export function withNewPluginSubagent(
  */
 export function withoutPluginSubagent(
   config: AgentConfig,
-  engine: ManagedEngine,
+  engine: EngineName,
   agentId: string,
 ): AgentConfig {
   const target = config.agents.find(item => item.id === agentId)
   if (target === undefined) return config
-  const usedByOthers = MANAGED_ENGINES.some(
-    other => other !== engine && target.engines[other].enabled,
+  const usedByOthers = ENGINE_NAMES.some(
+    other => other !== engine && target.engines[other]?.enabled === true,
   )
   if (usedByOthers) {
     return {
@@ -357,7 +360,7 @@ export function withoutPluginSubagent(
               ...item,
               engines: {
                 ...item.engines,
-                [engine]: { ...item.engines[engine], enabled: false },
+                [engine]: { ...(item.engines[engine] ?? {}), enabled: false },
               },
             }
           : item,

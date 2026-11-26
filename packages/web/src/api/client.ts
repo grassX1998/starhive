@@ -499,7 +499,7 @@ export class ApiClient {
 
   updateDeviceSystemEngine(
     deviceId: string,
-    engine: SystemEngine,
+    engine: EngineName,
   ): Promise<EngineSystemUpdateResponse> {
     return this.request(
       'POST',

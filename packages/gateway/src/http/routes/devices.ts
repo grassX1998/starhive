@@ -10,6 +10,7 @@ import {
   deviceEnginesResponseSchema,
   deviceListQuerySchema,
   deviceListResponseSchema,
+  ENGINE_NAMES,
   engineEnsureRequestSchema,
   engineEnsureResponseSchema,
   enginePolicyUpdateRequestSchema,
@@ -24,7 +25,6 @@ import {
   hasEnginesV2,
   hasMeshV1,
   isManagedEngine,
-  isSystemEngine,
   killExecResponseSchema,
   killSessionResponseSchema,
   listSessionsResponseSchema,
@@ -44,6 +44,7 @@ import {
   projectSessionsWithoutSystemEngines,
   removeDeviceResponseSchema,
   type DeviceSummary,
+  type EngineName,
 } from '@starhive/protocol'
 
 import type { Auth } from '../../auth.js'
@@ -280,11 +281,11 @@ export async function handleDeviceRoutes(
     if (deps.store.getDevice(deviceId) === undefined) {
       throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
     }
-    if (!isSystemEngine(engine)) {
+    if (!(ENGINE_NAMES as readonly string[]).includes(engine)) {
       throw new HttpError(404, 'NOT_FOUND', `unknown system engine ${engine}`)
     }
     parsePayload(engineSystemUpdateRequestSchema, (await readJsonBody(req)) ?? {})
-    const payload = await deps.engines.updateSystem(deviceId, engine)
+    const payload = await deps.engines.updateSystem(deviceId, engine as EngineName)
     assertDto(engineSystemUpdateResponseSchema, payload)
     sendJson(res, 200, payload)
     return true

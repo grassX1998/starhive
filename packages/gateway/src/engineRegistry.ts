@@ -83,7 +83,15 @@ export function createEngineRegistry(options: EngineRegistryOptions = {}): Engin
         const lockedVersion = ENGINE_LOCK[engine]['linux-x64'].version
         const configuredVersion = currentTargets?.[engine]?.version ?? lockedVersion
         try {
-          const pkg = plugin.lifecycle.npmPackages['linux-x64'].pkg
+          const pkg = plugin.lifecycle.npmPackages?.['linux-x64']?.pkg
+          if (pkg === undefined) {
+            return {
+              engine,
+              lockedVersion,
+              configuredVersion,
+              error: 'engine does not use npm package registry',
+            }
+          }
           const doc = await fetchRegistryDoc(pkg)
           const latest = doc['dist-tags']?.latest
           if (typeof latest !== 'string' || latest.trim().length === 0) {
@@ -125,6 +133,9 @@ export function createEngineRegistry(options: EngineRegistryOptions = {}): Engin
     const entries = {} as Record<EnginePlatform, EngineLockEntry>
     const docCache = new Map<string, NpmRegistryDoc>()
     const npmPackages = getManagedAgentPlugin(engine).lifecycle.npmPackages
+    if (npmPackages === undefined) {
+      throw new Error(`${engine} does not use npm package registry`)
+    }
 
     for (const platform of ENGINE_PLATFORMS) {
       const spec = npmPackages[platform]

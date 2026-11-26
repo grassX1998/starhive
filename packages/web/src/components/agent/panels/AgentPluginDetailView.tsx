@@ -1,11 +1,7 @@
 import {
   isManagedEngine,
-  type ChatEngine,
   type DeviceSummary,
   type EngineName,
-  type EngineStatus,
-  type EngineVersionsCheckResponse,
-  type ManagedEngine,
   type ProviderConfig,
   type SystemEngine,
 } from '@starhive/protocol'
@@ -41,21 +37,12 @@ export interface AgentPluginDetailViewProps {
   plugin: WebAgentPlugin
   providers: readonly ProviderConfig[]
   devices: readonly DeviceSummary[]
-  updates: EngineVersionsCheckResponse | undefined
-  checkingUpdates: boolean
-  targetInputs: Partial<Record<ManagedEngine, string>>
-  applyingEngine: ManagedEngine | undefined
-  updatingAllAgy: boolean
+  updatingAll: Partial<Record<EngineName, boolean>>
   syncingModels: boolean
   probingDevice: Record<string, boolean>
   runningAutoUpdate: boolean
-  lockedVersion: (engine: ManagedEngine) => string
-  renderManagedCell: (device: DeviceSummary, engine: ManagedEngine) => ReactNode
-  renderSystemCell: (device: DeviceSummary, engine: SystemEngine) => ReactNode
-  onCheckUpdates: () => void
-  onTargetInputChange: (engine: ManagedEngine, value: string) => void
-  onApplyVersion: (engine: ManagedEngine) => void
-  onUpdateAllSystem: (engine: SystemEngine) => void
+  renderSystemCell: (device: DeviceSummary, engine: EngineName) => ReactNode
+  onUpdateAllSystem: (engine: EngineName) => void
   onSyncProviderModels: (provider?: ProviderConfig) => void
   onProbeAuth: (device: DeviceSummary) => void
   onRunAutoUpdate: (engine: EngineName) => void
@@ -79,9 +66,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
   const autoChoice = autoUpdate.choiceFor(engine)
   const autoEffective = autoUpdate.effectiveFor(engine)
 
-  const subagentCount = managed
-    ? subagentsForPlugin(ctx.config, ctx.scope, engine).length
-    : 0
+  const subagentCount = subagentsForPlugin(ctx.config, ctx.scope, engine).length
 
   const isGlobal = isGlobalScope(ctx.scope)
   const managedAuth = managed ? engineAuthInScope(ctx.config, ctx.scope, engine) : undefined
@@ -173,15 +158,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
   }
 
   const renderConfigTab = (): ReactNode => {
-    const targetVer = managed
-      ? (ctx.config.engineVersions?.[engine]?.version ?? props.lockedVersion(engine))
-      : undefined
-    const checkedItem = managed
-      ? props.updates?.engines.find(item => item.engine === engine)
-      : undefined
-    const latest = checkedItem?.latestVersion
-    const inputVal = managed ? (props.targetInputs[engine] ?? latest ?? targetVer ?? '') : ''
-    const hasUpdate = latest !== undefined && targetVer !== undefined && latest !== targetVer
+    const updatingEngine = props.updatingAll[engine] === true
 
     const selectedProvider =
       managedAuth !== undefined
@@ -219,19 +196,6 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
             <div className="sect">
               版本与自动热更新
               <span className="grow" />
-              {managed ? (
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={props.checkingUpdates}
-                  onClick={props.onCheckUpdates}
-                >
-                  <Icon name="refresh" />
-                  {props.checkingUpdates
-                    ? AGENT_UI.enginesV2.checkingUpdates
-                    : AGENT_UI.enginesV2.checkUpdates}
-                </button>
-              ) : null}
             </div>
             <div className="grp">
               <div className="gi">
@@ -240,8 +204,8 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
                   <small>
                     当前生效：
                     {autoEffective
-                      ? '已开启（发现新版自动热更新并下发到在线与新上线设备，不中断进行中对话）'
-                      : '已关闭（仅手动触发版本同步）'}
+                      ? '已开启（按周期触发在线已安装设备的原生自更新，不中断进行中对话）'
+                      : '已关闭（仅手动触发设备自更新）'}
                   </small>
                 </div>
                 <SegControl<PluginAutoUpdateChoice>
@@ -259,85 +223,39 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
                 />
               </div>
 
-              {managed && targetVer !== undefined ? (
-                <div className="gi version-row">
-                  <div className="l">
-                    目标锁定版本
-                    <small>Hub 解析三平台 npm sha512 校验条目并平滑下发至全部在线设备</small>
-                  </div>
-                  <div className="ver-meta">
-                    <span className="pill na">{AGENT_UI.enginesV2.currentLock(targetVer)}</span>
-                    {checkedItem?.error !== undefined ? (
-                      <span className="pill fail">{checkedItem.error}</span>
-                    ) : latest !== undefined ? (
-                      <span className={`pill ${hasUpdate ? 'run' : 'ok'}`}>
-                        {hasUpdate
-                          ? AGENT_UI.enginesV2.latestNpm(latest)
-                          : AGENT_UI.enginesV2.upToDate}
-                      </span>
+              <div className="gi">
+                <div className="l">
+                  系统本机自更新（
+                  <span className="mono">{descriptor.lifecycle.updateCommandDisplay}</span>）
+                  <small>{AGENT_UI.engines.systemHint}</small>
+                </div>
+                {ctx.canWrite ? (
+                  <div className="chips">
+                    <button
+                      type="button"
+                      className="btn sm pri"
+                      disabled={updatingEngine}
+                      onClick={() => props.onUpdateAllSystem(engine)}
+                    >
+                      <Icon name="up" />
+                      {updatingEngine
+                        ? AGENT_UI.enginesV2.agyUpdatingAll
+                        : AGENT_UI.enginesV2.agyUpdateAll}
+                    </button>
+                    {ctx.api.runEngineAutoUpdate !== undefined ? (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={props.runningAutoUpdate}
+                        onClick={() => props.onRunAutoUpdate(engine)}
+                      >
+                        <Icon name="refresh" />
+                        立即热更检查
+                      </button>
                     ) : null}
                   </div>
-                  {ctx.canWrite ? (
-                    <div className="ver-apply">
-                      <input
-                        className="inp mono ver-inp"
-                        aria-label={`${descriptor.label} 目标版本`}
-                        value={inputVal}
-                        onChange={event => props.onTargetInputChange(engine, event.target.value)}
-                      />
-                      <button
-                        type="button"
-                        className={`btn sm${hasUpdate ? ' pri' : ''}`}
-                        disabled={props.applyingEngine === engine || inputVal.trim() === ''}
-                        onClick={() => props.onApplyVersion(engine)}
-                      >
-                        {props.applyingEngine === engine
-                          ? AGENT_UI.enginesV2.applyingVersion
-                          : AGENT_UI.enginesV2.applyVersion}
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              ) : (
-                <div className="gi">
-                  <div className="l">
-                    系统本机自更新（
-                    <span className="mono">
-                      {descriptor.lifecycle.kind === 'system-cli'
-                        ? descriptor.lifecycle.updateCommandDisplay
-                        : ''}
-                    </span>
-                    ）
-                    <small>{AGENT_UI.engines.systemHint}</small>
-                  </div>
-                  {ctx.canWrite ? (
-                    <div className="chips">
-                      <button
-                        type="button"
-                        className="btn sm pri"
-                        disabled={props.updatingAllAgy}
-                        onClick={() => props.onUpdateAllSystem(engine as SystemEngine)}
-                      >
-                        <Icon name="up" />
-                        {props.updatingAllAgy
-                          ? AGENT_UI.enginesV2.agyUpdatingAll
-                          : AGENT_UI.enginesV2.agyUpdateAll}
-                      </button>
-                      {ctx.api.runEngineAutoUpdate !== undefined ? (
-                        <button
-                          type="button"
-                          className="btn sm"
-                          disabled={props.runningAutoUpdate}
-                          onClick={() => props.onRunAutoUpdate(engine)}
-                        >
-                          <Icon name="refresh" />
-                          立即热更检查
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-              )}
+                ) : null}
+              </div>
             </div>
           </>
         ) : null}
@@ -566,11 +484,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
                     </button>
                   ) : null}
                 </td>
-                <td>
-                  {managed
-                    ? props.renderManagedCell(device, engine)
-                    : props.renderSystemCell(device, engine as SystemEngine)}
-                </td>
+                <td>{props.renderSystemCell(device, engine)}</td>
               </tr>
             )
           })}
@@ -585,9 +499,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
         <h2>
           <Icon name={plugin.icon} />
           {descriptor.label}
-          <span className="pill na">
-            {descriptor.lifecycle.kind === 'managed-npm' ? '托管引擎 · npm' : '系统自管 · CLI'}
-          </span>
+          <span className="pill na">系统自管 · CLI</span>
         </h2>
         <span className="grow" />
         {headerToggle()}
@@ -647,5 +559,3 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
     </>
   )
 }
-
-export type _EnsureUnusedTypes = ChatEngine | EngineStatus
