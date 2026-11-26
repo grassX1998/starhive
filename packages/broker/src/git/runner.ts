@@ -206,7 +206,10 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
           if (error !== null) {
             const err = error as NodeJS.ErrnoException & { killed?: boolean }
             if (err.code === 'ENOENT') {
-              reject(new GitError('SERVICE_UNAVAILABLE', '找不到 git 可执行文件'))
+              void lstat(root).then(
+                () => reject(new GitError('SERVICE_UNAVAILABLE', '找不到 git 可执行文件')),
+                () => reject(new GitError('NOT_FOUND', `工作区目录不存在：${root}`)),
+              )
               return
             }
             if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
@@ -304,7 +307,10 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
           if (error !== null) {
             const err = error as NodeJS.ErrnoException & { killed?: boolean }
             if (err.code === 'ENOENT') {
-              reject(new GitError('SERVICE_UNAVAILABLE', '找不到 git 可执行文件'))
+              void lstat(root).then(
+                () => reject(new GitError('SERVICE_UNAVAILABLE', '找不到 git 可执行文件')),
+                () => reject(new GitError('NOT_FOUND', `工作区目录不存在：${root}`)),
+              )
               return
             }
             if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
@@ -871,7 +877,10 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     const workdirExists = await lstat(root)
       .then(() => true)
       .catch(() => false)
-    const dirtyFiles = workdirExists ? (await status({ root })).changes.length : 0
+    if (!workdirExists) {
+      throw new GitError('NOT_FOUND', `工作区目录不存在：${root}`)
+    }
+    const dirtyFiles = (await status({ root })).changes.length
     return runBranchMergeCheck({
       execGitWithStatus,
       root,

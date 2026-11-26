@@ -228,6 +228,7 @@ export function scheduleReplay(
   frames: readonly ChatReplayEvent[],
   replayTo: number,
   emit: (chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string) => void,
+  isManagerStopping?: () => boolean,
 ): void {
   runtime.replayDepth += 1
   let index = 0
@@ -242,7 +243,8 @@ export function scheduleReplay(
         const frame = frames[index]!
         emit(runtime.chatId, frame.seq, frame.event, subscriptionId)
       }
-      if (index < frames.length && !runtime.stopping) {
+      // 仅在 ChatManager 整体停机时中止分批回放；单个已关闭对话仍需完整回放历史事件。
+      if (index < frames.length && !(isManagerStopping?.() ?? false)) {
         setImmediate(sendBatch)
         return
       }

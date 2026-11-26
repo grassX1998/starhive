@@ -1,5 +1,5 @@
 import type { ChatSummary } from '@starhive/protocol'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import {
   ConnectionError,
@@ -22,6 +22,8 @@ export interface TaskArchiveDialogProps {
 }
 
 type BlockedInfo = Extract<TaskArchiveResult, { archived: false }>['blocked']
+
+const ARCHIVE_SUBMIT_TIMEOUT_MS = 30_000
 
 const TRANSPORT_ERROR_CODES = new Set<string>([
   'UNAUTHORIZED',
@@ -73,6 +75,14 @@ export function TaskArchiveDialog({
   const [confirmedForce, setConfirmedForce] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     setBlocked(null)
@@ -98,12 +108,29 @@ export function TaskArchiveDialog({
     }
     let cancelled = false
     setChecking(true)
-    void connection
-      .gitMergeCheck(deviceId, worktreePath, worktreeBranch, worktreeBaseBranch)
+    const runCheck = async (): Promise<GitMergeCheckResult> => {
+      try {
+        return await connection.gitMergeCheck(deviceId, worktreePath, worktreeBranch, worktreeBaseBranch)
+      } catch (err) {
+        if (chat.projectPath !== undefined && chat.projectPath !== worktreePath) {
+          const fallback = await connection.gitMergeCheck(
+            deviceId,
+            chat.projectPath,
+            worktreeBranch,
+            worktreeBaseBranch,
+          )
+          // Worktree 目录缺失时不得把主仓脏文件算作该 Worktree 改动
+          return { ...fallback, dirtyFiles: 0 }
+        }
+        throw err
+      }
+    }
+    void runCheck()
       .then(result => {
         if (cancelled) return
         setMergeCheck(result)
-        if (!result.isAncestor || result.dirtyFiles > 0) {
+        const branchGone = result.headSha === null
+        if (!branchGone && (!result.isAncestor || result.dirtyFiles > 0)) {
           setBlocked({
             reason: 'not_merged',
             branch: worktreeBranch,
@@ -129,6 +156,7 @@ export function TaskArchiveDialog({
       cancelled = true
     }
   }, [
+    chat.projectPath,
     chat.remoteStatus,
     cleaned,
     connection,
@@ -143,17 +171,47 @@ export function TaskArchiveDialog({
     if (connection === null || submitting) return
     setSubmitting(true)
     setError(null)
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      const result = await connection.archiveTask(deviceId, chat.chatId, force)
+      const result = await Promise.race([
+        connection.archiveTask(deviceId, chat.chatId, force),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new ConnectionError('TIMEOUT', '归档请求超时'))
+          }, ARCHIVE_SUBMIT_TIMEOUT_MS)
+        }),
+      ])
+      if (!mountedRef.current) return
       if (!result.archived) {
         setBlocked(result.blocked)
         return
       }
       onArchived(result)
     } catch (err) {
+      if (!mountedRef.current) return
       setError(formatArchiveError(err))
+      if (
+        !force &&
+        err instanceof ConnectionError &&
+        err.code === 'CONFLICT' &&
+        worktreeBranch !== undefined &&
+        worktreeBaseBranch !== undefined
+      ) {
+        setBlocked({
+          reason: 'not_merged',
+          branch: worktreeBranch,
+          baseBranch: worktreeBaseBranch,
+          dirtyFiles: mergeCheck?.dirtyFiles ?? 0,
+          unpushedCommits: mergeCheck?.unpushedCommits ?? 0,
+          ...(chat.remoteStatus?.pr !== undefined
+            ? { prState: chat.remoteStatus.pr.state, prUrl: chat.remoteStatus.pr.url }
+            : {}),
+          ...(chat.remoteStatus !== undefined ? { ciState: chat.remoteStatus.ci.state } : {}),
+        })
+      }
     } finally {
-      setSubmitting(false)
+      if (timer !== undefined) clearTimeout(timer)
+      if (mountedRef.current) setSubmitting(false)
     }
   }
 

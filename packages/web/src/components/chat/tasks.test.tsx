@@ -628,6 +628,66 @@ describe('TaskArchiveDialog', () => {
     expect(await screen.findByText(/该分支已并入基线且工作区干净/)).toBeInTheDocument()
     expect(screen.queryByText('3 个未推送提交')).not.toBeInTheDocument()
   })
+
+  it('Worktree 目录缺失时回退主项目路径校验合并态，且归档遇 CONFLICT 时可切换为强制废弃', async () => {
+    const gitMergeCheck = vi
+      .fn()
+      .mockRejectedValueOnce(new ConnectionError('NOT_FOUND', '工作区目录不存在'))
+      .mockResolvedValueOnce({
+        isAncestor: true,
+        hasCommits: false,
+        dirtyFiles: 4, // 主仓脏文件不应阻塞已删除的 worktree
+        unpushedCommits: 0,
+        headSha: 'abc1234',
+      })
+    const archiveTask = vi
+      .fn()
+      .mockRejectedValueOnce(new ConnectionError('CONFLICT', '分支 feat/task-1 尚未合并'))
+      .mockResolvedValueOnce({
+        archived: true as const,
+        reason: 'abandoned' as const,
+        cleanup: {
+          worktreeRemoved: true,
+          branchDeleted: true,
+          terminalsKilled: 0,
+          sharedByOthers: false,
+        },
+      })
+    const connection = { gitMergeCheck, archiveTask } as unknown as UiConnection
+    const onArchived = vi.fn()
+
+    render(
+      <TaskArchiveDialog
+        connection={connection}
+        deviceId="d-1"
+        chat={makeTaskChat()}
+        terminalCount={0}
+        sharedForkCount={0}
+        onCancel={vi.fn()}
+        onArchived={onArchived}
+      />,
+    )
+
+    expect(await screen.findByText(/该分支暂无新增改动且工作区干净/)).toBeInTheDocument()
+    expect(gitMergeCheck).toHaveBeenNthCalledWith(
+      2,
+      'd-1',
+      '/home/alpha/starhive',
+      'feat/worktree',
+      'main',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '归档并回收工作区' }))
+    expect(await screen.findByText('分支 feat/task-1 尚未合并')).toBeInTheDocument()
+    // 切换为阻塞态后，用户可勾选风险确认并执行强制归档，不会被锁死
+    const forceBtn = screen.getByRole('button', { name: '强制废弃并销毁工作区' })
+    expect(forceBtn).toBeDisabled()
+    fireEvent.click(screen.getByRole('checkbox'))
+    expect(forceBtn).toBeEnabled()
+    fireEvent.click(forceBtn)
+    await waitFor(() => expect(archiveTask).toHaveBeenCalledWith('d-1', 't-1', true))
+    expect(onArchived).toHaveBeenCalled()
+  })
 })
 
 describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {

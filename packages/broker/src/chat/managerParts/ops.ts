@@ -594,7 +594,7 @@ export function createChatOpDispatcher(
       lazyEventsAllowed() && rawFrames.length > 0
         ? await compactLoggedEventsForLazy(root, meta.chatId, rawFrames)
         : rawFrames
-    scheduleReplay(runtime, subscriptionId, frames, result.replayTo, ctx.emit)
+    scheduleReplay(runtime, subscriptionId, frames, result.replayTo, ctx.emit, ctx.isStopping)
     return {
       subscriptionId,
       summary: result.summary,
@@ -634,6 +634,8 @@ export function createChatOpDispatcher(
     return { data: chunk.data.toString('base64'), eof: chunk.eof }
   }
 
+  const CLOSE_HOST_TIMEOUT_MS = 4_000
+
   async function closeChatInternal(chatId: string): Promise<void> {
     const meta = await ctx.requireMeta(chatId)
     if (meta.closedAt !== undefined) {
@@ -642,30 +644,34 @@ export function createChatOpDispatcher(
     }
     const runtime = ctx.runtimeFor(chatId)
     runtime.stopping = true
-    if (runtime.connected) {
-      try {
-        await ctx.requestHost(runtime, 'close', { chatId })
-      } catch (error) {
-        logger.warn(`chat.close host call failed: ${(error as Error).message}`)
+    try {
+      if (runtime.connected) {
+        try {
+          await ctx.requestHost(runtime, 'close', { chatId }, CLOSE_HOST_TIMEOUT_MS)
+        } catch (error) {
+          logger.warn(`chat.close host call failed: ${(error as Error).message}`)
+        }
+      } else {
+        const { state } = await loadChatState(root, meta)
+        const plan = planRecoveryExpirations({
+          startSeq: state.lastSeq,
+          pending: state.pending,
+          pendingNativeConfirms: meta.pendingNativeConfirms,
+          note: '对话已关闭',
+        })
+        if (plan.entries.length > 0) {
+          await appendChatEvents(root, chatId, plan.entries)
+          for (const entry of plan.entries) ctx.emit(chatId, entry.seq, entry.event)
+        }
+        meta.pendingNativeConfirms = plan.pendingNativeConfirms
       }
-    } else {
-      const { state } = await loadChatState(root, meta)
-      const plan = planRecoveryExpirations({
-        startSeq: state.lastSeq,
-        pending: state.pending,
-        pendingNativeConfirms: meta.pendingNativeConfirms,
-        note: '对话已关闭',
+      await launcher.stop(chatId).catch(error => {
+        logger.warn(`failed to stop agent-host: ${(error as Error).message}`)
       })
-      if (plan.entries.length > 0) {
-        await appendChatEvents(root, chatId, plan.entries)
-        for (const entry of plan.entries) ctx.emit(chatId, entry.seq, entry.event)
-      }
-      meta.pendingNativeConfirms = plan.pendingNativeConfirms
+      await ctx.closeServer(runtime, true)
+    } finally {
+      runtime.stopping = false
     }
-    await launcher.stop(chatId).catch(error => {
-      logger.warn(`failed to stop agent-host: ${(error as Error).message}`)
-    })
-    await ctx.closeServer(runtime, true)
     const latest = await readChatMeta(root, chatId)
     if (latest !== null && latest.closedAt === undefined) {
       latest.closedAt = now().toISOString()

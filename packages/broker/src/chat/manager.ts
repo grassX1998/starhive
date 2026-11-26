@@ -1,5 +1,5 @@
 import { stat } from 'node:fs/promises'
-import { createServer, connect, type Server, type Socket } from 'node:net'
+import { createServer, type Server, type Socket } from 'node:net'
 
 import {
   HOST_PROTO,
@@ -46,7 +46,14 @@ import type {
 } from './managerParts/types.js'
 import { countRunningTasks, isExplicitBgToolEvent, isSubagentToolEvent } from './storage/state-reducer.js'
 import { KeyedLock } from './shared/keyed-lock.js'
-import { chatSocketPath, ensureSocketDir, removeSocketFile } from './socket-path.js'
+import {
+  chatSocketPath,
+  closeUnixServer,
+  ensureSocketDir,
+  listenUnixServer,
+  probeLiveListener,
+  removeSocketFile,
+} from './socket-path.js'
 import {
   decodeHostLines,
   encodeHostLine,
@@ -69,9 +76,11 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   const lazyEventsAllowed = options.lazyEventsAllowed ?? (() => true)
   const tasksAllowed = options.tasksAllowed ?? (() => true)
   const setupScriptTimeoutMs = options.setupScriptTimeoutMs ?? 120_000
+  const archiveRemoteCheckTimeoutMs = options.archiveRemoteCheckTimeoutMs ?? 3_000
   const env = options.env ?? process.env
   const brokerVersion = options.brokerVersion
   const runtimes = new Map<string, ChatRuntime>()
+  const serverSockets = new WeakMap<Server, Set<Socket>>()
   /** V9：同 cwd 的兄弟对话做文件类破坏性操作（rewindFiles / fork+files / revert）时按 cwd 互斥。 */
   const cwdLock = new KeyedLock()
   let stopping = false
@@ -171,39 +180,9 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     const server = runtime.server
     runtime.server = null
     if (server !== null) {
-      await new Promise<void>(resolve => {
-        server.close(() => resolve())
-      })
+      await closeUnixServer(server, serverSockets.get(server))
     }
     if (removeFile) removeSocketFile(socketPath)
-  }
-
-  function listen(server: Server, path: string): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-      const onError = (error: Error): void => {
-        server.off('listening', onListening)
-        reject(error)
-      }
-      const onListening = (): void => {
-        server.off('error', onError)
-        resolve()
-      }
-      server.once('error', onError)
-      server.once('listening', onListening)
-      server.listen(path)
-    })
-  }
-
-  function probeLiveListener(path: string): Promise<boolean> {
-    return new Promise<boolean>(resolve => {
-      const socket = connect(path)
-      const finish = (alive: boolean): void => {
-        socket.destroy()
-        resolve(alive)
-      }
-      socket.once('connect', () => finish(true))
-      socket.once('error', () => finish(false))
-    })
   }
 
   async function ensureServer(runtime: ChatRuntime): Promise<void> {
@@ -213,11 +192,15 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       const socketPath = chatSocketPath(root, runtime.chatId)
       ensureSocketDir(socketPath)
       const attempt = async (): Promise<void> => {
+        const sockets = new Set<Socket>()
         const server = createServer(socket => {
+          sockets.add(socket)
+          socket.once('close', () => sockets.delete(socket))
           onHostConnection(runtime, socket)
         })
+        serverSockets.set(server, sockets)
         try {
-          await listen(server, socketPath)
+          await listenUnixServer(server, socketPath)
           runtime.server = server
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
@@ -227,7 +210,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
             throw new ChatOpError('SERVICE_UNAVAILABLE', '对话 socket 已被其他 broker 占用')
           }
           removeSocketFile(socketPath)
-          await listen(server, socketPath)
+          await listenUnixServer(server, socketPath)
           runtime.server = server
         }
       }
@@ -815,17 +798,19 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     runtime: ChatRuntime,
     op: ChatHostOp,
     body: unknown,
+    timeoutMs?: number,
   ): Promise<unknown> {
     if (!runtime.connected || runtime.socket === null) {
       throw new ChatOpError('SERVICE_UNAVAILABLE', '对话服务未连接')
     }
     const id = `b${++runtime.opCounter}`
+    const effectiveTimeoutMs = Math.max(50, Math.min(opTimeoutMs, timeoutMs ?? opTimeoutMs))
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (runtime.pendingOps.delete(id)) {
           reject(new ChatOpError('TIMEOUT', `chat host op ${op} timed out`))
         }
-      }, opTimeoutMs)
+      }, effectiveTimeoutMs)
       runtime.pendingOps.set(id, { resolve, reject, timer })
       if (!sendHostMessage(runtime, { t: 'op', id, op, body })) {
         runtime.pendingOps.delete(id)
@@ -845,6 +830,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     ...(options.tmux !== undefined ? { tmux: options.tmux } : {}),
     env,
     setupScriptTimeoutMs,
+    archiveRemoteCheckTimeoutMs,
+    isStopping: () => stopping,
     systemEnginesAllowed,
     lazyEventsAllowed,
     tasksAllowed,
