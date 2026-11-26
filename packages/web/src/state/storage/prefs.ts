@@ -71,16 +71,16 @@ const AGENT_SECTIONS = [
   'instructions',
   'skills',
   'mcp',
-  'agents',
   'usage',
 ] as const
 
 export type PersistedAgentSection = (typeof AGENT_SECTIONS)[number]
 
-/** Agent 配置视图的当前分区；刷新后恢复，兼容旧值 'model'，坏值回落到 Provider。 */
+/** Agent 配置视图的当前分区；刷新后恢复，兼容旧值 'model'→'providers'、'agents'→'engines'。 */
 export function readAgentConfigSection(): PersistedAgentSection {
   const value = storage('local')?.getItem(AGENT_SECTION_KEY)
   if (value === 'model') return 'providers'
+  if (value === 'agents') return 'engines'
   return (AGENT_SECTIONS as readonly string[]).includes(value ?? '')
     ? (value as PersistedAgentSection)
     : 'providers'

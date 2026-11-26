@@ -1,12 +1,12 @@
-import type { ManagedEngine } from '@starhive/protocol'
+import { AGENT_PLUGINS, type EngineName } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
 import { AGENT_UI } from '../../../copy'
 import { Icon } from '../../../icons'
 import { FieldRow, MarkdownField, OverrideBar, SegControl } from '../AgentConfigFields'
 import {
+  composeEffectiveInstructionsPreview,
   ENGINE_LABEL,
-  ENGINES,
   isGlobalScope,
   textValue,
   withInstructionEngineAppend,
@@ -18,13 +18,18 @@ import { overrideOf, type AgentPanelContext } from './shared'
 export function InstructionsPanel(ctx: AgentPanelContext): ReactNode {
   const override = overrideOf(ctx, 'instructions')
   const mode = override?.mode ?? 'global'
-  const [tab, setTab] = useState<'common' | ManagedEngine>('common')
+  const [tab, setTab] = useState<'common' | EngineName>('common')
+  const [previewEngine, setPreviewEngine] = useState<EngineName>('claude')
   const [showGlobal, setShowGlobal] = useState(false)
+  const [showPreview, setShowPreview] = useState(true)
   const editable = ctx.canWrite && (isGlobalScope(ctx.scope) || mode === 'custom')
   const operation =
     !isGlobalScope(ctx.scope) && mode === 'custom' && override?.fields?.operation === 'replace'
       ? 'replace'
       : 'append'
+
+  const previewPlugin = AGENT_PLUGINS.find(p => p.id === previewEngine) ?? AGENT_PLUGINS[0]!
+  const preview = composeEffectiveInstructionsPreview(ctx.config, ctx.scope, previewPlugin.id)
 
   if (mode === 'off') {
     return (
@@ -55,7 +60,9 @@ export function InstructionsPanel(ctx: AgentPanelContext): ReactNode {
         <Icon name="book" />
         {AGENT_UI.instructions.title}
       </h2>
-      <p className="lead">{AGENT_UI.instructions.lead}</p>
+      <p className="lead">
+        单一事实源全局指令。各已注册 Agent 插件（含 Antigravity）按自身契约自动渲染并投递，并自动合成已启用的内置 Skills 引导。
+      </p>
       {isGlobalScope(ctx.scope) ? null : (
         <OverrideBar
           title={AGENT_UI.instructions.title}
@@ -124,20 +131,23 @@ export function InstructionsPanel(ctx: AgentPanelContext): ReactNode {
               aria-pressed={tab === 'common'}
               onClick={() => setTab('common')}
             >
-              {AGENT_UI.instructions.commonTab}
+              统一正文（AGENTS.md）
             </button>
-            {ENGINES.map(engine => {
-              const append = ctx.config.instructions.byEngine?.[engine]?.append
+            {AGENT_PLUGINS.map(plugin => {
+              const append = ctx.config.instructions.byEngine?.[plugin.id]?.append
               return (
                 <button
-                  key={engine}
+                  key={plugin.id}
                   type="button"
-                  className={`etab${tab === engine ? ' on' : ''}`}
-                  aria-pressed={tab === engine}
-                  onClick={() => setTab(engine)}
+                  className={`etab${tab === plugin.id ? ' on' : ''}`}
+                  aria-pressed={tab === plugin.id}
+                  onClick={() => {
+                    setTab(plugin.id)
+                    setPreviewEngine(plugin.id)
+                  }}
                 >
-                  <Icon name={engine} />
-                  {AGENT_UI.instructions.engineAppend(ENGINE_LABEL[engine])}
+                  <Icon name={plugin.id} />
+                  {AGENT_UI.instructions.engineAppend(plugin.label)}
                   {textValue(append ?? '') !== '' ? <span className="d" title="有内容" /> : null}
                 </button>
               )
@@ -146,7 +156,10 @@ export function InstructionsPanel(ctx: AgentPanelContext): ReactNode {
           <p className="muted small" style={{ margin: '8px 0' }}>
             {tab === 'common'
               ? AGENT_UI.instructions.commonHint
-              : AGENT_UI.instructions.engineHint(ENGINE_LABEL[tab])}
+              : `仅追加到 ${ENGINE_LABEL[tab]} 的统一指令末尾（投递目标：${
+                  AGENT_PLUGINS.find(p => p.id === tab)?.capabilities.instructions.targetDisplay ??
+                  ''
+                }）。`}
           </p>
           <MarkdownField
             key={tab}
@@ -176,6 +189,40 @@ export function InstructionsPanel(ctx: AgentPanelContext): ReactNode {
           />
         </div>
       )}
+
+      <div className="sect">
+        各插件实际生效预览
+        <span className="grow" />
+        <select
+          className="sel"
+          style={{ width: 220, height: 27 }}
+          aria-label="选择预览插件"
+          value={previewPlugin.id}
+          onChange={event => setPreviewEngine(event.target.value as EngineName)}
+        >
+          {AGENT_PLUGINS.map(plugin => (
+            <option key={plugin.id} value={plugin.id}>
+              {plugin.label} ({plugin.capabilities.instructions.targetDisplay})
+            </option>
+          ))}
+        </select>
+        <button type="button" className="lnk" onClick={() => setShowPreview(v => !v)}>
+          {showPreview ? AGENT_UI.common.collapse : AGENT_UI.common.expand}
+        </button>
+      </div>
+      {showPreview ? (
+        <>
+          <div className="cap-strip" style={{ marginTop: 4, marginBottom: 8 }}>
+            <span className="pill sys">
+              投递目标：{previewPlugin.capabilities.instructions.targetDisplay}
+            </span>
+            <span className="pill na">
+              已注入内置 Skills 引导：{preview.activeBuiltinCount} 项
+            </span>
+          </div>
+          <pre className="preview-box">{preview.text || '（当前生效内容为空）'}</pre>
+        </>
+      ) : null}
     </>
   )
 }
