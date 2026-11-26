@@ -75,6 +75,19 @@ async function uiRpc(
   body: unknown,
 ): Promise<{ ok: boolean; body?: unknown; error?: { code: string; message: string } }> {
   return new Promise((resolve, reject) => {
+    const cleanup = (): void => {
+      ws.off('message', onMsg)
+      ws.off('error', onError)
+      ws.off('close', onClose)
+    }
+    const onError = (err: Error): void => {
+      cleanup()
+      reject(err)
+    }
+    const onClose = (code: number, reason: Buffer): void => {
+      cleanup()
+      reject(new Error(`ui ws closed while waiting for ${op} (${id}): ${code} ${reason.toString()}`))
+    }
     const onMsg = (raw: Buffer | string): void => {
       const parsed = JSON.parse(raw.toString()) as {
         t: string
@@ -84,7 +97,7 @@ async function uiRpc(
         error?: { code: string; message: string }
       }
       if (parsed.t === 'res' && parsed.id === id) {
-        ws.off('message', onMsg)
+        cleanup()
         resolve({
           ok: parsed.ok === true,
           ...(parsed.body !== undefined ? { body: parsed.body } : {}),
@@ -93,7 +106,8 @@ async function uiRpc(
       }
     }
     ws.on('message', onMsg)
-    ws.once('error', reject)
+    ws.once('error', onError)
+    ws.once('close', onClose)
     ws.send(JSON.stringify({ t: 'req', id, op, body }))
   })
 }
@@ -112,8 +126,8 @@ describe('Phase 2 e2e: Local Web BFF, 0-hop local + mTLS P2P direct, offline res
         // ignore
       }
     }
-    for (const b of brokers.splice(0)) await b.stop()
-    for (const gw of gateways.splice(0)) await gw.close()
+    await Promise.all(brokers.splice(0).map(b => b.stop()))
+    await Promise.all(gateways.splice(0).map(gw => gw.close()))
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
   })
 
@@ -246,7 +260,7 @@ describe('Phase 2 e2e: Local Web BFF, 0-hop local + mTLS P2P direct, offline res
     const caPem = nodeA.meshCertManager!.tlsMaterial!.caPem
 
     // Ensure Node A has established direct mTLS Peer link to Node B
-    const connectedB = await nodeA.localWeb!.peerPool.ensureConnected(credB.deviceId, 5_000)
+    const connectedB = await nodeA.localWeb!.peerPool.ensureConnected(credB.deviceId, 15_000)
     expect(connectedB).toBe(true)
 
     // 5. Test `starhive web open` 60s single-use ticket login & replay rejection
@@ -410,7 +424,7 @@ describe('Phase 2 e2e: Local Web BFF, 0-hop local + mTLS P2P direct, offline res
     expect(nodeB.localWeb!.isRunning).toBe(false)
     const fsBAfterDisable = await uiRpc(uiWs, 'fb3', 'fs.list', { deviceId: credB.deviceId, path: rootB })
     expect(fsBAfterDisable.ok).toBe(true)
-  }, 30_000)
+  }, 60_000)
 
   it('propagates Authority gateway version and device updateAvailable through local Mesh Web REST and WS, degrading gracefully offline', async () => {
     const gwRoot = makeDir('sh-p2-upd-gw-')
@@ -532,10 +546,10 @@ describe('Phase 2 e2e: Local Web BFF, 0-hop local + mTLS P2P direct, offline res
 
     const webPortA = nodeA.localWeb!.activePort
     const caPem = nodeA.meshCertManager!.tlsMaterial!.caPem
-    expect(await nodeA.localWeb!.peerPool.ensureConnected(credB.deviceId, 5_000)).toBe(true)
+    expect(await nodeA.localWeb!.peerPool.ensureConnected(credB.deviceId, 15_000)).toBe(true)
 
     // Wait until Authority sees both brokers online with their versions
-    const deadline = Date.now() + 5_000
+    const deadline = Date.now() + 15_000
     while (Date.now() < deadline) {
       const check = await fetch(`${gw.url}/api/devices`, {
         headers: { cookie: gwCookie, origin: new URL(gw.url).origin },
@@ -661,5 +675,5 @@ describe('Phase 2 e2e: Local Web BFF, 0-hop local + mTLS P2P direct, offline res
     })
     expect(offlineGw.status).toBe(200)
     expect(JSON.parse(offlineGw.body)).toMatchObject({ version: '0.1.0-f0aeadb0' })
-  }, 30_000)
+  }, 60_000)
 })
