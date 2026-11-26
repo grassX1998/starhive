@@ -11,10 +11,13 @@ export const CLAUDE_AGENT_PLUGIN: ManagedAgentPluginDescriptor<'claude'> = {
   id: 'claude',
   label: 'Claude',
   shortLabel: 'Claude',
-  description: 'Anthropic Claude Code 托管引擎，支持原生 Plan 模式、工具受限 Subagents、Skills 与 MCP。',
+  description: 'Anthropic Claude Code 系统 CLI 引擎，支持原生 Plan 模式、工具受限 Subagents、Skills 与 MCP。',
   icon: 'claude',
   lifecycle: {
-    kind: 'managed-npm',
+    kind: 'system-cli',
+    binary: 'claude',
+    updateArgs: ['update'],
+    updateCommandDisplay: 'claude update',
     npmPackages: {
       'linux-x64': {
         pkg: '@anthropic-ai%2Fclaude-code-linux-x64',

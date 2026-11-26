@@ -68,6 +68,7 @@ export function appendSystemSkills(
   files: RenderedFile[],
   existingNames: readonly string[],
   systemSkills: readonly SystemSkillDefinition[] = SYSTEM_SKILLS,
+  skillsRoot = 'skills',
 ): number {
   const taken = new Set(existingNames.map(name => name.toLowerCase()))
   let added = 0
@@ -76,7 +77,7 @@ export function appendSystemSkills(
     if (taken.has(name.toLowerCase())) continue
     taken.add(name.toLowerCase())
     files.push({
-      path: `skills/${name}/SKILL.md`,
+      path: `${skillsRoot}/${name}/SKILL.md`,
       data: Buffer.from(skillMarkdown(sys, sys.body), 'utf8'),
       executable: false,
     })
@@ -111,27 +112,28 @@ export function withSystemSkillInstructions(
 export function renderDirectorySkills(
   files: RenderedFile[],
   config: EffectiveAgentConfig,
-  engine: 'claude' | 'codex' | 'opencode',
+  engine: ChatEngine,
   blobs: ReadonlyMap<string, Buffer>,
+  skillsRoot = 'skills',
 ): { userCount: number; systemCount: number } {
-  const enabledSkills = config.skills.filter(skill => skill.engines[engine].enabled)
+  const enabledSkills = config.skills.filter(skill => skill.engines[engine]?.enabled === true)
   const skillNames = uniqueSafeNames(enabledSkills.map(skill => skill.name))
   enabledSkills.forEach((skill, index) => {
     const name = skillNames[index] ?? safeName(skill.name)
     files.push({
-      path: `skills/${name}/SKILL.md`,
+      path: `${skillsRoot}/${name}/SKILL.md`,
       data: Buffer.from(skillMarkdown(skill, textOf(skill.body, blobs)), 'utf8'),
       executable: false,
     })
     for (const file of skillFiles(skill, blobs)) {
       files.push({
-        path: `skills/${name}/${file.path}`,
+        path: `${skillsRoot}/${name}/${file.path}`,
         data: file.data,
         executable: file.executable,
       })
     }
   })
   const activeSystem = enabledSystemSkillsFor(config, engine)
-  const systemCount = appendSystemSkills(files, skillNames, activeSystem)
+  const systemCount = appendSystemSkills(files, skillNames, activeSystem, skillsRoot)
   return { userCount: enabledSkills.length, systemCount }
 }

@@ -367,16 +367,16 @@ describe('Agent 配置 systemEngines（A3）', () => {
     expect(isSystemEngineEnabled(unset, 'agy')).toBe(true)
   })
 
-  it('agy 开关不进入按引擎 map（engines / 条目 engines / deviceOverrides）', () => {
+  it('agy 支持按条目独立开关且兼容旧配置缺省 agy 键', () => {
     expect(
-      agentConfigSchema.safeParse(makeConfig({ engines: { ...allEngines, agy: { enabled: true } } as never }))
+      agentConfigSchema.safeParse(makeConfig({ engines: { ...allEngines, agy: { enabled: true } } }))
         .success,
-    ).toBe(false)
+    ).toBe(true)
     const effective = resolveAgentConfig(makeConfig(), 'dev-2')
     for (const item of effective.mcp) expect(Object.keys(item.engines)).toEqual(['claude', 'codex', 'opencode'])
   })
 
-  it('engineCompat：agy 不支持 SSE MCP；Skills / Subagents 本期不下发', () => {
+  it('engineCompat：agy 不支持 SSE MCP；支持 Skills 与 Subagents', () => {
     expect(engineCompat('mcp', mcpSse, 'agy')).toEqual({
       level: 'off',
       reasons: [ENGINE_COMPAT_REASONS.agyMcpSse],
@@ -389,20 +389,39 @@ describe('Agent 配置 systemEngines（A3）', () => {
         { id: 's', name: 's', description: '', body: '', files: [], engines: allEngines },
         'agy',
       ),
-    ).toEqual({ level: 'off', reasons: ['agy.unsupported'] })
+    ).toEqual({ level: 'full', reasons: [] })
     expect(
       engineCompat(
         'agent',
         { id: 'a', name: 'a', description: '', prompt: '', tools: 'all', engines: allEngines },
         'agy',
-      ).reasons,
-    ).toEqual(['agy.unsupported'])
+      ),
+    ).toEqual({ level: 'full', reasons: [] })
   })
 
-  it('agy 的 MCP 集合派生：对任一托管引擎启用且非 SSE', () => {
+  it('agy 的 MCP 集合：显式独立开关优先，缺省时兼容派生规则', () => {
     const effective = resolveAgentConfig(makeConfig(), 'dev-1')
     // fs 在 dev-1 上 codex 被覆盖关闭，但 claude/opencode 仍启用；legacy 是 SSE；off 全关。
     expect(resolveAgyMcpServers(effective).map(item => item.id)).toEqual(['fs'])
+
+    const explicitConfig = makeConfig({
+      mcp: [
+        { ...mcpStdio, engines: { ...allEngines, agy: { enabled: false } } },
+        {
+          id: 'agy-only',
+          name: 'Agy Only',
+          transport: { type: 'http', url: 'https://example.invalid/mcp' },
+          engines: {
+            claude: { enabled: false },
+            codex: { enabled: false },
+            opencode: { enabled: false },
+            agy: { enabled: true },
+          },
+        },
+      ],
+    })
+    const explicitEffective = resolveAgentConfig(explicitConfig, 'dev-2')
+    expect(resolveAgyMcpServers(explicitEffective).map(item => item.id)).toEqual(['agy-only'])
   })
 
   it('PUT 保留磁盘 systemEngines 并删掉已不存在的设备键', () => {

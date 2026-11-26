@@ -5,6 +5,7 @@ import { request as httpsRequest } from 'node:https'
 import { dirname, join, resolve as resolvePath } from 'node:path'
 
 import {
+  ENGINE_NAMES,
   MANAGED_ENGINES,
   MAX_AGENT_BLOB_CHUNK_BYTES,
   buildImportScanResponse,
@@ -22,9 +23,9 @@ import {
   type AgentConfigScanBlobGetBody,
   type ChatEngine,
   type EffectiveAgentConfig,
+  type EngineName,
   type ErrorCode,
   type ImportScan,
-  type ManagedEngine,
   type SystemEngine,
 } from '@starhive/protocol'
 
@@ -99,7 +100,7 @@ export interface AgentConfigManager extends AgentRuntimeProvider {
   currentRev(): number | null
   currentConfig(): EffectiveAgentConfig | null
   /** 当前 rev 下某引擎的隔离配置目录（尚未下发配置时按 rev 构造）。 */
-  configDirFor(rev: number, engine: ManagedEngine): string
+  configDirFor(rev: number, engine: EngineName): string
   /** 运行中对话引用某配置 rev；GC 不会删除被引用的 rev。 */
   retainRev(rev: number): void
   releaseRev(rev: number): void
@@ -193,7 +194,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     return join(stateDir, String(rev))
   }
 
-  function engineDir(rev: number, engine: ManagedEngine): string {
+  function engineDir(rev: number, engine: EngineName): string {
     return join(revDir(rev), engine)
   }
 
@@ -324,22 +325,24 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
           },
         },
       ]
-      // 只为托管引擎渲染隔离目录；系统引擎 agy 无渲染目录（A5）。
-      for (const engine of MANAGED_ENGINES) {
+      // 为全部四个引擎渲染隔离配置目录（含 agy 的 .agents/skills 与 agents/*.md）。
+      for (const engine of ENGINE_NAMES) {
         const result = renderEngine(
           {
             config,
             blobs,
             secrets: secretValue,
             configDir: engineDir(rev, engine),
-            builtinMcpServers: builtinTaskMcp,
+            ...(isSystemEngine(engine) ? {} : { builtinMcpServers: builtinTaskMcp }),
           },
           engine,
         )
         const targetDir = join(tmpDir, engine)
         await writeRenderedFiles(targetDir, result)
-        const resolved = resolveEngineProvider(config, engine)
-        await getBrokerAgentPlugin(engine).syncSubscriptionSymlinks?.(resolved.mode, targetDir, home)
+        if (!isSystemEngine(engine)) {
+          const resolved = resolveEngineProvider(config, engine)
+          await getBrokerAgentPlugin(engine).syncSubscriptionSymlinks?.(resolved.mode, targetDir, home)
+        }
       }
       const systemInstructions = renderSystemInstructions(config, blobs)
       if (systemInstructions.length > 0) {
@@ -484,11 +487,18 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     const env = config === null ? {} : buildEngineEnv(config, engine, secretValue).env
     const mcpServers = config === null ? [] : buildAcpMcpServers(resolveAgyMcpServers(config), secretValue)
     const instructions = config === null ? '' : await readSystemInstructions(rev, config)
+    const candidateConfigDir = rev > 0 ? engineDir(rev, engine) : ''
+    const hasConfigDir =
+      candidateConfigDir.length > 0 &&
+      (await stat(candidateConfigDir).then(
+        stats => stats.isDirectory(),
+        () => false,
+      ))
     return {
       engine,
       version: probe.status.activeVersion ?? 'unknown',
       binPath: probe.binPath,
-      configDir: '',
+      configDir: hasConfigDir ? candidateConfigDir : '',
       configRev: rev,
       env: { ...proxy, ...env },
       authMode: 'subscription',
@@ -503,26 +513,53 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }> {
     await load()
     if (isSystemEngine(engine)) return resolveSystemRuntime(engine, pin)
-    const status = options.engines.statusOf(engine)
     const label = getAgentPlugin(engine).label
-    if (status.status === 'missing') {
-      return { unavailable: { reason: 'not-installed', message: `${label} 未安装` } }
-    }
-    if (status.status === 'installing') {
-      return {
-        unavailable: {
-          reason: 'installing',
-          message: `${label} 正在安装${status.progress !== undefined ? `（${Math.round(status.progress * 100)}%）` : ''}`,
-        },
+    let installed: { version: string; binPath: string } | null = null
+    if (options.system !== undefined) {
+      const probe = await options.system.probe(engine)
+      if (probe.status.status === 'installing') {
+        return {
+          unavailable: {
+            reason: 'installing',
+            message: `${label} 正在更新${probe.status.progress !== undefined ? `（${Math.round(probe.status.progress * 100)}%）` : ''}`,
+          },
+        }
       }
-    }
-    const installed = options.engines.installed(engine)
-    if (installed === null) {
-      return {
-        unavailable: {
-          reason: status.status === 'failed' ? 'install-failed' : 'not-installed',
-          message: status.error ?? `${label} 不可用`,
-        },
+      if (probe.status.status === 'ready' && probe.binPath !== undefined) {
+        installed = { version: probe.status.activeVersion ?? 'unknown', binPath: probe.binPath }
+      } else {
+        installed = options.engines.installed(engine)
+        if (installed === null) {
+          const binary = getAgentPlugin(engine).lifecycle.binary
+          return {
+            unavailable: {
+              reason: probe.status.status === 'failed' ? 'install-failed' : 'not-installed',
+              message: probe.status.error ?? `${label} 未安装：请在设备上安装 ${binary}`,
+            },
+          }
+        }
+      }
+    } else {
+      const status = options.engines.statusOf(engine)
+      if (status.status === 'missing') {
+        return { unavailable: { reason: 'not-installed', message: `${label} 未安装` } }
+      }
+      if (status.status === 'installing') {
+        return {
+          unavailable: {
+            reason: 'installing',
+            message: `${label} 正在安装${status.progress !== undefined ? `（${Math.round(status.progress * 100)}%）` : ''}`,
+          },
+        }
+      }
+      installed = options.engines.installed(engine)
+      if (installed === null) {
+        return {
+          unavailable: {
+            reason: status.status === 'failed' ? 'install-failed' : 'not-installed',
+            message: status.error ?? `${label} 不可用`,
+          },
+        }
       }
     }
     let resolvedRev: number | null = currentRev

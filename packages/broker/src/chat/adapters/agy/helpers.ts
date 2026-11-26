@@ -1,11 +1,16 @@
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
 import {
   MAX_CHAT_TEXT_CHARS,
   MAX_PATH_CHARS,
+  type ChatApprovalDecision,
   type ChatAttachment,
   type ChatCatalogCommand,
+  type ChatCatalogMcp,
   type ChatCatalogModel,
+  type ChatCatalogSkill,
+  type ChatMention,
   type ChatMode,
   type ChatQuestion,
   type ChatSendDelivery,
@@ -15,7 +20,11 @@ import {
   type ChatUsageState,
 } from '@starhive/protocol'
 
-import type { SendPayload } from '../../contracts.js'
+import type { AcpMcpServer, AdapterEvent, SendPayload } from '../../contracts.js'
+import {
+  sanitizeChildHistoryMessage,
+  type ChildHistoryEntry,
+} from '../shared/childHistory.js'
 import { buildUnifiedDiff } from '../shared/diff.js'
 
 export const AGY_ARGS = ['acp']
@@ -39,8 +48,26 @@ export const AGY_NATIVE_MODES = ['default', 'accept-edits', 'plan'] as const
  * 等价 CLI `--dangerously-skip-permissions`）。
  */
 export const AGY_MODES = [...AGY_NATIVE_MODES, 'bypassPermissions'] as const
-/** A6：公布的能力（含 ACP slash commands、问题卡、适配层队列与中断立即发送、思考结束时长与计划清单）。 */
-export const AGY_FEATURES = ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel', 'commands', 'question', 'todo'] as const
+/** A6+：公布的能力（完整覆盖 ACP 命令、Skills、Mentions、问题卡、队列与中断、思考时长、计划清单、压缩、MCP 状态、子代理历史与导出）。 */
+export const AGY_FEATURES = [
+  'usage',
+  'toolOutput',
+  'reasoningEnd',
+  'interrupt',
+  'setModel',
+  'queue',
+  'queueCancel',
+  'commands',
+  'question',
+  'todo',
+  'skills',
+  'mentions',
+  'compact',
+  'mcpStatus',
+  'subagents',
+  'childHistory',
+  'export',
+] as const
 export const QUEUE_PREVIEW_LIMIT = 500
 /** 首个非空白字符 `/` 前插入的零宽空格：agy 不再把它当作命令展开（实测）。 */
 export const AGY_SLASH_ESCAPE = '\u200b'
@@ -127,16 +154,165 @@ export function escapeLeadingSlash(text: string): string {
   return text.replace(/^(\s*)\//, `$1${AGY_SLASH_ESCAPE}/`)
 }
 
+/** 格式化 @提及（文件路径与可选行范围）为清晰上下文引用。 */
+export function formatAgyMentions(mentions: readonly ChatMention[] | undefined): string {
+  if (mentions === undefined || mentions.length === 0) return ''
+  const lines = mentions.map(item => {
+    const range =
+      item.startLine !== undefined
+        ? `:${item.startLine}${item.endLine !== undefined ? `-${item.endLine}` : ''}`
+        : ''
+    return `- @${item.path}${range}`
+  })
+  return `引用的文件上下文：\n${lines.join('\n')}`
+}
+
 /** 组装发给 ACP `session/prompt` 的正文：显式命令保留前导 `/`，普通 prompt 转义前导 `/`。 */
 export function buildAgySendText(payload: SendPayload): string {
   const nonImageAttachments = (payload.attachments ?? []).filter(item => item.kind !== 'image')
+  const mentionBlock = formatAgyMentions(payload.mentions)
   if (payload.command !== undefined) {
     const rawName = payload.command.name.replace(/^\/+/, '')
     const args = payload.command.args?.trim()
     const commandLine = `/${rawName}${args !== undefined && args.length > 0 ? ` ${args}` : ''}`
-    return formatPrompt(commandLine, nonImageAttachments)
+    const withAttachments = formatPrompt(commandLine, nonImageAttachments)
+    return mentionBlock.length > 0 ? `${withAttachments}\n\n${mentionBlock}` : withAttachments
   }
-  return escapeLeadingSlash(formatPrompt(payload.text, nonImageAttachments))
+  const withAttachments = formatPrompt(payload.text, nonImageAttachments)
+  const combined =
+    mentionBlock.length > 0
+      ? withAttachments.length > 0
+        ? `${withAttachments}\n\n${mentionBlock}`
+        : mentionBlock
+      : withAttachments
+  return escapeLeadingSlash(combined)
+}
+
+/** 从隔离配置目录 `<configDir>/.agents/skills/<name>/SKILL.md` 扫描已下发的 Skills。 */
+export async function scanAgyDirectorySkills(configDir: string): Promise<ChatCatalogSkill[]> {
+  if (configDir.length === 0) return []
+  const skillsDir = join(configDir, '.agents', 'skills')
+  let entries
+  try {
+    entries = await readdir(skillsDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const skills: ChatCatalogSkill[] = []
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    try {
+      const content = await readFile(join(skillsDir, entry.name, 'SKILL.md'), 'utf8')
+      const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content)
+      let name = entry.name
+      let description: string | undefined
+      if (fm?.[1] !== undefined) {
+        const nameMatch = /^name:\s*(.+)$/m.exec(fm[1])
+        if (nameMatch?.[1] !== undefined && nameMatch[1].trim().length > 0) {
+          name = nameMatch[1].trim().replace(/^['"]|['"]$/g, '')
+        }
+        const descMatch = /^description:\s*(.+)$/m.exec(fm[1])
+        if (descMatch?.[1] !== undefined && descMatch[1].trim().length > 0) {
+          description = descMatch[1].trim().replace(/^['"]|['"]$/g, '')
+        }
+      }
+      skills.push({
+        name: name.slice(0, 128),
+        ...(description !== undefined ? { description: description.slice(0, 2000) } : {}),
+        source: 'global',
+      })
+      if (skills.length >= 256) break
+    } catch {
+      // 跳过无 SKILL.md 的目录
+    }
+  }
+  return skills
+}
+
+/** 将会话注入的 ACP MCP 配置转为 catalog.mcp 状态列表。 */
+export function buildAgyMcpCatalog(servers: readonly AcpMcpServer[] | undefined): ChatCatalogMcp[] {
+  if (servers === undefined || servers.length === 0) return []
+  return servers.slice(0, 256).map(server => ({
+    name: server.name.slice(0, 128),
+    state: 'connected' as const,
+  }))
+}
+
+/** 从 invoke_subagent 的工具输出中提取子会话 conversationId（用作 childRef）。 */
+export function extractAgySubagentRef(rawOutput: unknown, outputText: string | undefined): string | undefined {
+  if (isRecord(rawOutput)) {
+    const direct =
+      stringField(rawOutput.conversationId) ??
+      stringField(rawOutput.conversation_id) ??
+      stringField(rawOutput.sessionId)
+    if (direct !== undefined && /^[A-Za-z0-9_-]{8,128}$/.test(direct)) return direct
+  }
+  if (outputText !== undefined && outputText.length > 0) {
+    const match =
+      /(?:conversationId|conversation_id|conversation:\/\/)\s*[:="']?\s*([0-9a-f-]{16,64}|[A-Za-z0-9_-]{12,64})/i.exec(
+        outputText,
+      )
+    if (match?.[1] !== undefined) return match[1]
+  }
+  return undefined
+}
+
+/** 解析 Antigravity 子会话 transcript.jsonl 为结构化 ChildHistoryEntry[]。 */
+export function parseAgyTranscriptEntries(raw: string): ChildHistoryEntry[] {
+  const entries: ChildHistoryEntry[] = []
+  const fallbackIso = new Date().toISOString()
+  let index = 0
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed.length === 0) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      continue
+    }
+    if (!isRecord(parsed)) continue
+    const roleRaw =
+      typeof parsed.role === 'string'
+        ? parsed.role.toLowerCase()
+        : typeof parsed.type === 'string'
+          ? parsed.type.toLowerCase()
+          : ''
+    const role: 'user' | 'assistant' | null =
+      roleRaw === 'user' || roleRaw === 'human'
+        ? 'user'
+        : roleRaw === 'assistant' || roleRaw === 'model' || roleRaw === 'agent'
+          ? 'assistant'
+          : null
+    if (role === null) continue
+    let text = ''
+    if (typeof parsed.text === 'string') {
+      text = parsed.text
+    } else if (typeof parsed.content === 'string') {
+      text = parsed.content
+    } else if (Array.isArray(parsed.content)) {
+      text = parsed.content
+        .map(part => (isRecord(part) && typeof part.text === 'string' ? part.text : ''))
+        .filter(part => part.length > 0)
+        .join('\n')
+    }
+    const clean = text.trim()
+    if (clean.length === 0) continue
+    const at =
+      typeof parsed.timestamp === 'string' || typeof parsed.timestamp === 'number'
+        ? parsed.timestamp
+        : typeof parsed.at === 'string' || typeof parsed.at === 'number'
+          ? parsed.at
+          : undefined
+    const id = typeof parsed.id === 'string' ? parsed.id : `agy-child-${index}`
+    const msg = sanitizeChildHistoryMessage({ id, role, text: clean, at }, index, fallbackIso)
+    index += 1
+    entries.push({
+      message: msg,
+      events: [{ type: 'message', message: msg }],
+    })
+  }
+  return entries
 }
 
 /** 解析 ACP `available_commands_update.availableCommands`。 */
@@ -546,4 +722,183 @@ export function safeJson(value: unknown): string {
   } catch {
     return ''
   }
+}
+
+export interface ParsedAgyPermission {
+  allowOptionId: string | undefined
+  rejectOptionId: string | undefined
+  approval: Extract<AdapterEvent, { type: 'approval' }> | null
+}
+
+/** 解析 ACP `session/request_permission` 参数为审批选项与归一化 approval 事件。 */
+export function parseAgyPermissionRequest(
+  key: string,
+  params: Record<string, unknown>,
+  fallbackToolPath: (toolCallId: string) => string | undefined,
+  redact: (text: string) => string,
+): ParsedAgyPermission {
+  const options = Array.isArray(params.options) ? params.options.filter(isRecord) : []
+  const optionOf = (kind: string): string | undefined => {
+    const option = options.find(item => item.kind === kind && typeof item.optionId === 'string')
+    return option?.optionId as string | undefined
+  }
+  const allowOptionId = optionOf('allow_once')
+  const rejectOptionId = optionOf('reject_once')
+  if (allowOptionId === undefined && rejectOptionId === undefined) {
+    return { allowOptionId, rejectOptionId, approval: null }
+  }
+
+  const toolCall = isRecord(params.toolCall) ? params.toolCall : {}
+  const rawInput = isRecord(toolCall.rawInput)
+    ? toolCall.rawInput
+    : isRecord(toolCall.args)
+      ? toolCall.args
+      : {}
+  const toolKind = typeof toolCall.kind === 'string' ? toolCall.kind : 'other'
+  const name = typeof toolCall.name === 'string' && toolCall.name.length > 0 ? toolCall.name : 'tool'
+  const title = typeof toolCall.title === 'string' ? toolCall.title : ''
+  const locations = Array.isArray(toolCall.locations) ? toolCall.locations.filter(isRecord) : []
+  const path =
+    locations.map(item => item.path).find((value): value is string => typeof value === 'string') ??
+    stringField(rawInput.Path) ??
+    fallbackToolPath(String(toolCall.toolCallId))
+  const command = toolKind === 'execute' ? stringField(rawInput.CommandLine) : undefined
+  const choices: ChatApprovalDecision[] = []
+  if (allowOptionId !== undefined) choices.push('once')
+  if (rejectOptionId !== undefined) choices.push('reject')
+
+  const kind =
+    toolKind === 'execute'
+      ? 'command'
+      : toolKind === 'edit' || toolKind === 'delete' || toolKind === 'move'
+        ? 'file'
+        : 'tool'
+  const summary =
+    command !== undefined
+      ? `运行命令 ${command}`
+      : kind === 'file' && path !== undefined
+        ? `修改文件 ${path}`
+        : title.length > 0
+          ? title
+          : `调用工具 ${name}`
+
+  return {
+    allowOptionId,
+    rejectOptionId,
+    approval: {
+      type: 'approval',
+      nativeRef: key,
+      kind,
+      tool: truncate(name, 128),
+      summary: redact(truncate(summary, SUMMARY_LIMIT)),
+      ...(kind === 'command' ? withCwd(rawInput) : path !== undefined ? { target: path } : {}),
+      ...(command !== undefined ? { command: redact(command) } : {}),
+      choices,
+    },
+  }
+}
+
+/** 根据 ACP `tool_call` / `tool_call_update` 刷新当前工具状态。 */
+export function buildAgyToolState(
+  update: Record<string, unknown>,
+  previous: ToolState | undefined,
+): ToolState {
+  const rawInput = isRecord(update.rawInput)
+    ? update.rawInput
+    : isRecord(update.args)
+      ? update.args
+      : (previous?.rawInput ?? {})
+  const locations = Array.isArray(update.locations) ? update.locations.filter(isRecord) : []
+  const location = locations.find(item => typeof item.path === 'string')
+  return {
+    name:
+      typeof update.name === 'string' && update.name.length > 0
+        ? update.name
+        : (previous?.name ?? 'tool'),
+    kind:
+      typeof update.kind === 'string' && update.kind.length > 0
+        ? update.kind
+        : (previous?.kind ?? 'other'),
+    title:
+      typeof update.title === 'string' && update.title.length > 0
+        ? update.title
+        : (previous?.title ?? ''),
+    rawInput,
+    path:
+      typeof location?.path === 'string'
+        ? location.path
+        : (previous?.path ?? stringField(rawInput.Path)),
+    reported: previous?.reported,
+  }
+}
+
+/** 从 ACP `session/new` / `session/resume` 响应中提取模型列表与当前模型。 */
+export function parseAgySessionModels(result: unknown): {
+  models: ChatCatalogModel[]
+  currentModel: string | undefined
+} {
+  const record = isRecord(result) ? result : {}
+  const rawModels = isRecord(record.models) ? record.models : {}
+  const available = Array.isArray(rawModels.availableModels)
+    ? rawModels.availableModels.filter(isRecord)
+    : []
+  const seen = new Set<string>()
+  const models: ChatCatalogModel[] = []
+  for (const entry of available) {
+    const id = typeof entry.modelId === 'string' ? entry.modelId.slice(0, 200) : ''
+    if (id.length === 0 || seen.has(id)) continue
+    seen.add(id)
+    models.push({
+      id,
+      ...(typeof entry.name === 'string' && entry.name.length > 0
+        ? { label: entry.name.slice(0, 200) }
+        : {}),
+    })
+    if (models.length >= 256) break
+  }
+  let currentModel: string | undefined
+  if (typeof rawModels.currentModelId === 'string' && rawModels.currentModelId.length > 0) {
+    currentModel = rawModels.currentModelId.slice(0, 200)
+    if (!seen.has(currentModel) && models.length < 256) models.push({ id: currentModel })
+  }
+  return { models, currentModel }
+}
+
+/** 根据 ACP turn 返回结果与错误判定轮次结束状态与需补发的错误/提示事件。 */
+export function resolveAgyTurnOutcome(input: {
+  text: string
+  stopReason: string | undefined
+  hasUsage: boolean
+  error: Error | undefined
+  interruptingForSend: boolean
+  redact: (text: string) => string
+}): { state: 'completed' | 'interrupted' | 'failed'; events: AdapterEvent[] } {
+  const events: AdapterEvent[] = []
+  if (input.error !== undefined) {
+    if (input.interruptingForSend) return { state: 'interrupted', events }
+    events.push({
+      type: 'error',
+      kind: classifyError(input.error.message),
+      message: input.redact(input.error.message),
+    })
+    return { state: 'failed', events }
+  }
+  if (input.stopReason === 'cancelled') return { state: 'interrupted', events }
+  if (input.stopReason === 'refusal') {
+    events.push({ type: 'error', kind: 'engine', message: 'agy 拒绝了本轮请求' })
+    return { state: 'failed', events }
+  }
+  if (!input.hasUsage && input.text.trimStart().startsWith('⚠')) {
+    // A2：未登录 / 配额耗尽不报 JSON-RPC 错误，只有 ⚠ 文本 + 无 usage 的 end_turn。
+    const warning = input.redact(input.text.trim()).slice(0, 2000)
+    const kind = classifyWarning(warning)
+    if (kind === 'quota') {
+      events.push({ type: 'error', kind: 'engine', message: warning })
+      events.push({ type: 'notice', level: 'warn', code: 'agy_quota', message: warning })
+    } else {
+      events.push({ type: 'error', kind: kind === 'auth' ? 'auth' : 'engine', message: warning })
+    }
+    return { state: 'failed', events }
+  }
+  return { state: 'completed', events }
 }

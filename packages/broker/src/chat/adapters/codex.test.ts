@@ -92,6 +92,29 @@ rl.on('line', function (line) {
     send({ id: message.id, result: {} })
     return
   }
+  if (message.method === 'thread/settings/update') {
+    send({ id: message.id, result: {} })
+    return
+  }
+  if (message.method === 'mcpServerStatus/list') {
+    send({ id: message.id, result: { data: [] } })
+    return
+  }
+  if (message.method === 'config/mcpServer/reload') {
+    send({ id: message.id, result: {} })
+    return
+  }
+  if (message.method === 'turn/steer') {
+    send({ id: message.id, result: {} })
+    return
+  }
+  if (message.method === 'thread/shellCommand') {
+    const turnId = 'turn-shell-' + (++turnCounter)
+    send({ id: message.id, result: { turn: { id: turnId, status: 'inProgress', items: [] } } })
+    send({ method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress', items: [] } } })
+    send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', items: [] } } })
+    return
+  }
   if (message.method === 'review/start') {
     const turnId = 'turn-' + (++turnCounter)
     send({ id: message.id, result: { turn: { id: turnId, status: 'inProgress', items: [] } } })
@@ -769,7 +792,24 @@ describe('codex 引擎适配器', () => {
     const adapter = await startAdapter(context, 'full-access')
     const cursor = eventCursor(adapter)
     const catalog = await adapter.catalog!()
-    expect(catalog.features).toEqual(['commands', 'skills', 'compact', 'question', 'todo', 'usage'])
+    expect(catalog.features).toEqual([
+      'commands',
+      'skills',
+      'compact',
+      'question',
+      'todo',
+      'usage',
+      'interrupt',
+      'setModel',
+      'reasoningEnd',
+      'steer',
+      'queue',
+      'queueCancel',
+      'mcpStatus',
+      'mcpControl',
+      'shell',
+      'export',
+    ])
     expect(catalog.skills).toEqual([
       { name: 'refactor', description: '结构化重构代码', source: 'device' },
     ])
@@ -1030,5 +1070,28 @@ describe('codex 引擎适配器', () => {
         ev.type === 'usage' && ev.model === 'gpt-5-mini',
     )
     expect(t2Child).toHaveLength(0)
+  })
+
+  it('支持 setModel 动态切模型与 reasoningEnd 思考结束事件', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access')
+    const cursor = eventCursor(adapter)
+
+    await adapter.setModel!({ model: 'gpt-5.4', effort: 'high' })
+    const catalog = await adapter.catalog!()
+    expect(catalog.current?.model).toBe('gpt-5.4')
+
+    await adapter.send({ text: 'stream' })
+    const events = await cursor.until('turn_finished')
+    const modelChanged = events.find(ev => ev.type === 'model_changed')
+    expect(modelChanged).toMatchObject({ type: 'model_changed', model: 'gpt-5.4', effort: 'high' })
+    const reasoningEnd = events.find(ev => ev.type === 'reasoning_end')
+    expect(reasoningEnd).toBeDefined()
+
+    // 显式 shell 与 MCP 状态
+    await adapter.send({ text: '', shell: { command: 'echo ok' } })
+    await cursor.until('turn_finished')
+    expect(await adapter.mcp!({ op: 'status' })).toEqual([])
+    expect(await adapter.mcp!({ op: 'reconnect' })).toEqual([])
   })
 })

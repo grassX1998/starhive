@@ -237,9 +237,6 @@ describe('UI feature projection', () => {
           engines: ENGINES,
         })
         await expect(legacyUi.nextEvent('engines.status', 150)).rejects.toThrow(/timed out/)
-        // auto 策略会对缺失的 codex 下发 ensure；应答避免请求悬挂。
-        const ensure = await broker.nextRequest('engines.ensure')
-        broker.sendResponse(ensure.id, {})
 
         // agentConfig.changed：PUT 配置后只有新连接接收。
         const put = await api(test.gateway, '/api/agent-config', {

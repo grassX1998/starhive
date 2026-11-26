@@ -66,18 +66,17 @@ export interface NpmPackageSpec {
   bin: string
 }
 
-export type AgentPluginLifecycle =
-  | {
-      kind: 'managed-npm'
-      npmPackages: Record<EnginePlatform, NpmPackageSpec>
-      defaultLock: Record<EnginePlatform, EngineLockEntry>
-    }
-  | {
-      kind: 'system-cli'
-      binary: string
-      updateArgs: readonly string[]
-      updateCommandDisplay: string
-    }
+export interface AgentPluginSystemCliLifecycle {
+  kind: 'system-cli'
+  binary: string
+  updateArgs: readonly string[]
+  updateCommandDisplay: string
+  /** 可选保留的历史 npm 包信息（供兼容旧锁表查询）。 */
+  npmPackages?: Record<EnginePlatform, NpmPackageSpec>
+  defaultLock?: Record<EnginePlatform, EngineLockEntry>
+}
+
+export type AgentPluginLifecycle = AgentPluginSystemCliLifecycle
 
 export interface AgentSubscriptionModelPreset {
   value: string
@@ -116,7 +115,7 @@ export interface AgentPluginMcpCapability {
   targetDisplay: string
 }
 
-export type AgentSubagentSchemaKind = 'claude-md' | 'codex-toml' | 'opencode-orchestrated'
+export type AgentSubagentSchemaKind = 'claude-md' | 'codex-toml' | 'opencode-orchestrated' | 'agy-md'
 
 export interface AgentPluginSubagentsCapability {
   supported: boolean
@@ -166,11 +165,7 @@ export interface AgentPluginDescriptor<TId extends EngineName = EngineName> {
 }
 
 export type ManagedAgentPluginDescriptor<TId extends ManagedEngine = ManagedEngine> =
-  AgentPluginDescriptor<TId> & {
-    readonly lifecycle: Extract<AgentPluginLifecycle, { kind: 'managed-npm' }>
-  }
+  AgentPluginDescriptor<TId>
 
 export type SystemAgentPluginDescriptor<TId extends SystemEngine = SystemEngine> =
-  AgentPluginDescriptor<TId> & {
-    readonly lifecycle: Extract<AgentPluginLifecycle, { kind: 'system-cli' }>
-  }
+  AgentPluginDescriptor<TId>

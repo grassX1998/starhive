@@ -373,7 +373,26 @@ describe('agy 引擎适配器', () => {
     expect(events[0]).toEqual({ type: 'engine_session', resumeId: 'ses-1' })
     const catalog = findEvent(events, 'catalog')?.catalog
     expect(catalog).toEqual({
-      features: ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel', 'commands', 'question', 'todo'],
+      features: [
+        'usage',
+        'toolOutput',
+        'reasoningEnd',
+        'interrupt',
+        'setModel',
+        'queue',
+        'queueCancel',
+        'commands',
+        'question',
+        'todo',
+        'skills',
+        'mentions',
+        'compact',
+        'mcpStatus',
+        'subagents',
+        'childHistory',
+        'export',
+      ],
+      mcp: [{ name: 'files', state: 'connected' }],
       models: [
         { id: 'm-high', label: 'M (High)' },
         { id: 'm-low', label: 'M (Low)' },
@@ -927,5 +946,65 @@ describe('agy 引擎适配器', () => {
     await adapter.close()
     expect(await cursor.until('exited')).toEqual([{ type: 'exited', code: 0 }])
     await expect(cursor.next()).rejects.toThrow(/ended/)
+  })
+
+  it('扩展能力：隔离目录 Skills 扫描、mentions 格式化、mcp status、compact 与 childHistory 分页', async () => {
+    const context = await newFakeContext()
+    const cfgDir = join(context.dir, 'agy-cfg')
+    await mkdir(join(cfgDir, '.agents', 'skills', 'deploy-guide'), { recursive: true })
+    await writeFile(
+      join(cfgDir, '.agents', 'skills', 'deploy-guide', 'SKILL.md'),
+      '---\nname: deploy-guide\ndescription: 部署指南\n---\n\n# Deploy\n',
+      'utf8',
+    )
+    const brainRoot = join(context.dir, 'brain')
+    await mkdir(join(brainRoot, 'subconv-1234', '.system_generated', 'logs'), { recursive: true })
+    await writeFile(
+      join(brainRoot, 'subconv-1234', '.system_generated', 'logs', 'transcript.jsonl'),
+      [
+        JSON.stringify({ id: 'u1', role: 'user', text: '分析模块结构', timestamp: '2026-11-26T00:00:00.000Z' }),
+        JSON.stringify({ id: 'a1', role: 'assistant', text: '已完成分析', timestamp: '2026-11-26T00:00:02.000Z' }),
+      ].join('\n'),
+      'utf8',
+    )
+
+    const prevBrain = process.env.STARHIVE_AGY_BRAIN_ROOT
+    process.env.STARHIVE_AGY_BRAIN_ROOT = brainRoot
+    try {
+      const adapter = await startAdapter(context, {
+        runtime: { configDir: cfgDir },
+      })
+      const cursor = eventCursor(adapter)
+      await cursor.until('catalog')
+      const catalog = await adapter.catalog!()
+      expect(catalog.skills).toEqual([
+        { name: 'deploy-guide', description: '部署指南', source: 'global' },
+      ])
+      expect(await adapter.mcp!({ op: 'status' })).toEqual([{ name: 'files', state: 'connected' }])
+
+      const child = await adapter.childHistory!({ childRef: 'subconv-1234' })
+      expect(child.messages.map(m => ({ role: m.role, text: m.text }))).toEqual([
+        { role: 'user', text: '分析模块结构' },
+        { role: 'assistant', text: '已完成分析' },
+      ])
+
+      await adapter.send({
+        text: '请检查',
+        mentions: [{ path: 'src/app.ts', startLine: 10, endLine: 20 }],
+      })
+      await cursor.until('turn_finished')
+      await adapter.compact!()
+      await cursor.until('turn_finished')
+
+      const messages = await readMessages(context)
+      const sessionNew = paramsOf(messages, 'session/new')[0] as Record<string, unknown>
+      expect(sessionNew.additionalDirectories).toEqual([cfgDir])
+      const prompts = paramsOf(messages, 'session/prompt') as Array<{ prompt: Array<{ text?: string }> }>
+      expect(prompts[0]?.prompt[0]?.text).toContain('@src/app.ts:10-20')
+      expect(prompts[1]?.prompt[0]?.text).toBe('/compact')
+    } finally {
+      if (prevBrain === undefined) delete process.env.STARHIVE_AGY_BRAIN_ROOT
+      else process.env.STARHIVE_AGY_BRAIN_ROOT = prevBrain
+    }
   })
 })

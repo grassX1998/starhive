@@ -1,36 +1,28 @@
 import {
+  ENGINE_NAMES,
   engineStatusOf as protocolEngineStatusOf,
+  getAgentPlugin,
   type AgentConfig,
   type DeviceSummary,
+  type EngineName,
   type EngineStatusMap,
-  type EngineVersionsCheckResponse,
-  type ManagedEngine,
 } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import { AGENT_UI } from '../../../copy'
 import { Icon } from '../../../icons'
-import { ENGINE_LABEL, ENGINES } from '../agentModel'
+import { ENGINE_LABEL } from '../agentModel'
 
 export interface EngineVersionsCardProps {
   config: AgentConfig
   devices: readonly DeviceSummary[]
   liveEngines: Record<string, EngineStatusMap>
   canWrite: boolean
-  updates: EngineVersionsCheckResponse | undefined
-  checkingUpdates: boolean
-  checkError: string
-  targetInputs: Partial<Record<ManagedEngine, string>>
-  applyingEngine: ManagedEngine | undefined
-  updatingAllAgy: boolean
-  lockedVersion: (engine: ManagedEngine) => string
-  onCheckUpdates: () => void
-  onTargetInputChange: (engine: ManagedEngine, value: string) => void
-  onApplyVersion: (engine: ManagedEngine) => void
-  onUpdateAllAgy: () => void
+  updatingAll: Partial<Record<EngineName, boolean>>
+  onUpdateAllSystem: (engine: EngineName) => void
 }
 
-interface AgySummary {
+interface SystemEngineSummary {
   onlineCount: number
   onlineInstalledCount: number
   updatingCount: number
@@ -39,10 +31,11 @@ interface AgySummary {
   offlineVersions: string[]
 }
 
-function summarizeAgy(
+function summarizeEngine(
+  engine: EngineName,
   devices: readonly DeviceSummary[],
   liveEngines: Record<string, EngineStatusMap>,
-): AgySummary {
+): SystemEngineSummary {
   let onlineCount = 0
   let onlineInstalledCount = 0
   let updatingCount = 0
@@ -52,7 +45,7 @@ function summarizeAgy(
 
   for (const device of devices) {
     const live = liveEngines[device.deviceId] ?? device.engines
-    const status = live === undefined ? undefined : protocolEngineStatusOf(live, 'agy')
+    const status = live === undefined ? undefined : protocolEngineStatusOf(live, engine)
     const installed = status !== undefined && status.status !== 'missing'
     if (device.status === 'online') {
       onlineCount += 1
@@ -86,49 +79,47 @@ function summarizeAgy(
 }
 
 export function EngineVersionsCard(props: EngineVersionsCardProps): ReactNode {
-  const agy = summarizeAgy(props.devices, props.liveEngines)
-
-  const agyStatusBadge = (): ReactNode => {
-    if (agy.updatingCount > 0) {
+  const renderStatusBadge = (summary: SystemEngineSummary): ReactNode => {
+    if (summary.updatingCount > 0) {
       return (
         <span className="pill run">
           <span className="spin" />
-          {AGENT_UI.enginesV2.agyUpdatingCount(agy.updatingCount)}
+          {AGENT_UI.enginesV2.agyUpdatingCount(summary.updatingCount)}
         </span>
       )
     }
-    if (agy.onlineVersions.length === 1) {
+    if (summary.onlineVersions.length === 1) {
       return (
         <span className="pill ok">
           {AGENT_UI.enginesV2.agyVersionSummary(
-            agy.onlineVersions[0]!,
-            agy.onlineInstalledCount,
-            agy.onlineCount,
+            summary.onlineVersions[0]!,
+            summary.onlineInstalledCount,
+            summary.onlineCount,
           )}
         </span>
       )
     }
-    if (agy.onlineVersions.length > 1) {
+    if (summary.onlineVersions.length > 1) {
       return (
         <span className="pill need">
-          {AGENT_UI.enginesV2.agyMultiVersion(agy.onlineVersions)}
+          {AGENT_UI.enginesV2.agyMultiVersion(summary.onlineVersions)}
         </span>
       )
     }
-    if (agy.onlineCount === 0 && agy.offlineVersions.length === 1) {
+    if (summary.onlineCount === 0 && summary.offlineVersions.length === 1) {
       return (
         <span className="pill ok">
           {AGENT_UI.enginesV2.agyOfflineVersionSummary(
-            agy.offlineVersions[0]!,
-            agy.offlineInstalledCount,
+            summary.offlineVersions[0]!,
+            summary.offlineInstalledCount,
           )}
         </span>
       )
     }
-    if (agy.onlineCount === 0 && agy.offlineVersions.length > 1) {
+    if (summary.onlineCount === 0 && summary.offlineVersions.length > 1) {
       return (
         <span className="pill need">
-          {AGENT_UI.enginesV2.agyMultiVersion(agy.offlineVersions)}
+          {AGENT_UI.enginesV2.agyMultiVersion(summary.offlineVersions)}
         </span>
       )
     }
@@ -140,32 +131,15 @@ export function EngineVersionsCard(props: EngineVersionsCardProps): ReactNode {
       <div className="gi version-hd-row">
         <div className="l">
           {AGENT_UI.enginesV2.versionTitle}
-          <small>{AGENT_UI.engines.lockHint}</small>
+          <small>
+            全部 Agent 统一由设备本机安装与探测，可通过各自原生 CLI 命令一键远程触发自更新（不中断进行中对话）。
+          </small>
         </div>
-        <button
-          type="button"
-          className="btn sm"
-          disabled={props.checkingUpdates}
-          onClick={props.onCheckUpdates}
-        >
-          <Icon name="refresh" />
-          {props.checkingUpdates
-            ? AGENT_UI.enginesV2.checkingUpdates
-            : AGENT_UI.enginesV2.checkUpdates}
-        </button>
       </div>
-      {props.checkError !== '' ? (
-        <div className="gi">
-          <div className="ferr">{props.checkError}</div>
-        </div>
-      ) : null}
-      {ENGINES.map(engine => {
-        const targetVer =
-          props.config.engineVersions?.[engine]?.version ?? props.lockedVersion(engine)
-        const checkedItem = props.updates?.engines.find(item => item.engine === engine)
-        const latest = checkedItem?.latestVersion
-        const inputVal = props.targetInputs[engine] ?? latest ?? targetVer
-        const hasUpdate = latest !== undefined && latest !== targetVer
+      {ENGINE_NAMES.map(engine => {
+        const summary = summarizeEngine(engine, props.devices, props.liveEngines)
+        const lifecycle = getAgentPlugin(engine).lifecycle
+        const busy = props.updatingAll[engine] === true || summary.updatingCount > 0
         return (
           <div className="gi version-row" key={engine}>
             <div className="ver-engine">
@@ -173,69 +147,28 @@ export function EngineVersionsCard(props: EngineVersionsCardProps): ReactNode {
               <span>{ENGINE_LABEL[engine]}</span>
             </div>
             <div className="ver-meta">
-              <span className="pill na">{AGENT_UI.enginesV2.currentLock(targetVer)}</span>
-              {checkedItem?.error !== undefined ? (
-                <span className="pill fail">{checkedItem.error}</span>
-              ) : latest !== undefined ? (
-                <span className={`pill ${hasUpdate ? 'run' : 'ok'}`}>
-                  {hasUpdate
-                    ? AGENT_UI.enginesV2.latestNpm(latest)
-                    : AGENT_UI.enginesV2.upToDate}
-                </span>
-              ) : null}
+              {renderStatusBadge(summary)}
+              <span className="pill na">
+                {`${AGENT_UI.enginesV2.agySelfUpdateBadge} · ${lifecycle.updateCommandDisplay}`}
+              </span>
             </div>
             {props.canWrite ? (
               <div className="ver-apply">
-                <input
-                  className="inp mono ver-inp"
-                  aria-label={`${ENGINE_LABEL[engine]} 目标版本`}
-                  value={inputVal}
-                  onChange={event => props.onTargetInputChange(engine, event.target.value)}
-                />
                 <button
                   type="button"
-                  className={`btn sm${hasUpdate ? ' pri' : ''}`}
-                  disabled={props.applyingEngine === engine || inputVal.trim() === ''}
-                  onClick={() => props.onApplyVersion(engine)}
+                  className="btn sm"
+                  aria-label={`全部更新 ${ENGINE_LABEL[engine]}`}
+                  disabled={busy || summary.onlineInstalledCount === 0}
+                  onClick={() => props.onUpdateAllSystem(engine)}
                 >
-                  {props.applyingEngine === engine
-                    ? AGENT_UI.enginesV2.applyingVersion
-                    : AGENT_UI.enginesV2.applyVersion}
+                  <Icon name="up" />
+                  {busy ? AGENT_UI.enginesV2.agyUpdatingAll : AGENT_UI.enginesV2.agyUpdateAll}
                 </button>
               </div>
             ) : null}
           </div>
         )
       })}
-      <div className="gi version-row">
-        <div className="ver-engine">
-          <Icon name="agy" />
-          <span>{ENGINE_LABEL.agy}</span>
-        </div>
-        <div className="ver-meta">
-          {agyStatusBadge()}
-          <span className="pill na">{`${AGENT_UI.enginesV2.agySelfUpdateBadge} · agy update`}</span>
-        </div>
-        {props.canWrite ? (
-          <div className="ver-apply">
-            <button
-              type="button"
-              className="btn sm"
-              disabled={
-                props.updatingAllAgy ||
-                agy.updatingCount > 0 ||
-                agy.onlineInstalledCount === 0
-              }
-              onClick={props.onUpdateAllAgy}
-            >
-              <Icon name="up" />
-              {props.updatingAllAgy || agy.updatingCount > 0
-                ? AGENT_UI.enginesV2.agyUpdatingAll
-                : AGENT_UI.enginesV2.agyUpdateAll}
-            </button>
-          </div>
-        ) : null}
-      </div>
     </div>
   )
 }

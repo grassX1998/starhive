@@ -1,6 +1,7 @@
 import {
   ENGINE_LOCK,
   engineStatusOf,
+  isSystemEngine,
   MANAGED_ENGINES,
   normalizePlatform,
   projectEngineStatusMapWithoutSystemEngines,
@@ -12,12 +13,12 @@ import {
   type EngineEnsureResponse,
   type EngineInstallPolicy,
   type EngineLockEntry,
+  type EngineName,
   type EnginePlatform,
   type EngineStatusMap,
   type EngineSystemUpdateResponse,
   type EngineVersionTargetMap,
   type ManagedEngine,
-  type SystemEngine,
 } from '@starhive/protocol'
 
 import type { BrokerHub } from './brokerHub.js'
@@ -153,15 +154,23 @@ export class EngineService {
     return dispatched
   }
 
-  /** 向单个在线设备触发系统引擎自更新（如 agy update）；在途请求合并。 */
-  updateSystem(deviceId: string, engine: SystemEngine): Promise<EngineSystemUpdateResponse> {
+  /** 向单个在线设备触发引擎原生自更新（claude / codex / opencode / agy 统一支持）；在途请求合并。 */
+  updateSystem(deviceId: string, engine: EngineName): Promise<EngineSystemUpdateResponse> {
     if (this.deps.store.getDevice(deviceId) === undefined) {
       return Promise.reject(protocolError('NOT_FOUND', `unknown device ${deviceId}`))
     }
     if (!this.deps.brokerHub.isOnline(deviceId)) {
       return Promise.reject(protocolError('BROKER_DISCONNECTED', `device ${deviceId} is offline`))
     }
-    if (!this.deps.brokerHub.hasEnginesV2(deviceId)) {
+    if (!this.deps.brokerHub.hasFeature(deviceId, 'engines.v1')) {
+      return Promise.reject(
+        protocolError(
+          'UNSUPPORTED_BY_DEVICE',
+          `device ${deviceId} did not negotiate engines.v1`,
+        ),
+      )
+    }
+    if (isSystemEngine(engine) && !this.deps.brokerHub.hasEnginesV2(deviceId)) {
       return Promise.reject(
         protocolError(
           'UNSUPPORTED_BY_DEVICE',
@@ -183,9 +192,9 @@ export class EngineService {
     return request
   }
 
-  /** 向全部在线且已安装系统引擎的设备派发自更新。 */
+  /** 向全部在线且已安装指定引擎的设备派发原生自更新。 */
   async updateSystemAllOnline(
-    engine: SystemEngine,
+    engine: EngineName,
   ): Promise<AgentConfigSystemEngineUpdateResponse> {
     const dispatched: string[] = []
     const tasks: Array<Promise<AgentConfigSystemEngineUpdateItem>> = []
@@ -202,7 +211,18 @@ export class EngineService {
         )
         continue
       }
-      if (!this.deps.brokerHub.hasEnginesV2(row.id)) {
+      if (!this.deps.brokerHub.hasFeature(row.id, 'engines.v1')) {
+        tasks.push(
+          Promise.resolve({
+            deviceId: row.id,
+            hostname: row.hostname,
+            status: 'skipped',
+            reason: '设备端版本较旧，不支持远程更新',
+          }),
+        )
+        continue
+      }
+      if (isSystemEngine(engine) && !this.deps.brokerHub.hasEnginesV2(row.id)) {
         tasks.push(
           Promise.resolve({
             deviceId: row.id,
@@ -276,9 +296,9 @@ export class EngineService {
     return { engines }
   }
 
-  /** 设备上线（hello 完成）。 */
-  onHello(deviceId: string): void {
-    this.autoEnsure(deviceId)
+  /** 设备上线（hello 完成）：四引擎已统一为本机系统 CLI，上线不再自动下发 npm 锁表安装。 */
+  onHello(_deviceId: string): void {
+    // 系统引擎由设备本机安装与探测，按需通过 engines.updateSystem 或 EngineAutoUpdater 升级。
   }
 
   /** hello/heartbeat/engines.status 更新了持久化状态。 */

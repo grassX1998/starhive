@@ -22,7 +22,7 @@ export interface RenderedFile {
 export type SecretValueLookup = (secretId: string) => string | undefined
 
 export interface RenderedEngine {
-  engine: ManagedEngine
+  engine: EngineName
   files: RenderedFile[]
   env: Record<string, string>
   model?: string

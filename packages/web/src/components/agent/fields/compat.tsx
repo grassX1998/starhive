@@ -1,28 +1,43 @@
-import type { EngineUseMap, ManagedEngine } from '@starhive/protocol'
+import { ENGINE_NAMES, MANAGED_ENGINES, type EngineName, type EngineUseMap } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import { AGENT_UI } from '../../../copy'
 import { Icon } from '../../../icons'
-import { ENGINE_LABEL, ENGINES } from '../agentModel'
+import { ENGINE_LABEL } from '../agentModel'
 
 export interface CompatView {
   level: 'full' | 'partial' | 'off' | 'confirm'
   reasons: string[]
 }
 
+/** 判断某条配置在指定引擎下当前展示的启用态（agy 缺省时：MCP 兼容派生，其余为 false）。 */
+export function isEngineEnabledInMap(
+  engines: EngineUseMap,
+  engine: EngineName,
+  kind?: 'skill' | 'mcp' | 'agent',
+): boolean {
+  const entry = engines[engine]
+  if (entry !== undefined) return entry.enabled
+  if (engine === 'agy' && kind === 'mcp') {
+    return MANAGED_ENGINES.some(managed => engines[managed].enabled)
+  }
+  return false
+}
+
 export function EngineRow(props: {
   itemKey: string
+  kind?: 'skill' | 'mcp' | 'agent'
   engines: EngineUseMap
-  compat: Record<ManagedEngine, CompatView>
+  compat: Record<EngineName, CompatView>
   disabled: boolean
-  onToggle: (engine: ManagedEngine) => void
+  onToggle: (engine: EngineName) => void
 }): ReactNode {
   return (
     <div className="engs" role="group" aria-label="在这些引擎中使用">
-      {ENGINES.map(engine => {
+      {ENGINE_NAMES.map(engine => {
         const compat = props.compat[engine]
-        const enabled = props.engines[engine].enabled
-        const confirmed = props.engines[engine].confirmed === true
+        const enabled = isEngineEnabledInMap(props.engines, engine, props.kind)
+        const confirmed = props.engines[engine]?.confirmed === true
         const level =
           compat.level === 'off'
             ? 'off'
@@ -51,7 +66,9 @@ export function EngineRow(props: {
               : ''
         const reason =
           compat.reasons.length > 0
-            ? compat.reasons.map(reasonCode => AGENT_UI.compat.reasons[reasonCode] ?? reasonCode).join('；')
+            ? compat.reasons
+                .map(reasonCode => AGENT_UI.compat.reasons[reasonCode] ?? reasonCode)
+                .join('；')
             : AGENT_UI.compat.engineHint(ENGINE_LABEL[engine])
         return (
           <button
@@ -75,12 +92,12 @@ export function EngineRow(props: {
 
 export function CompatCard(props: {
   kind: 'skill' | 'mcp' | 'agent'
-  compat: Record<ManagedEngine, CompatView>
+  compat: Record<EngineName, CompatView>
   engines: EngineUseMap
   editable: boolean
   onChoose: (choice: 'instr' | 'off' | 'reset') => void
 }): ReactNode {
-  const bad = ENGINES.filter(engine => props.compat[engine].level !== 'full')
+  const bad = ENGINE_NAMES.filter(engine => props.compat[engine].level !== 'full')
   if (bad.length === 0) return null
   const allOff = bad.every(engine => props.compat[engine].level === 'off')
   const ask = props.kind === 'agent' && props.compat.codex.level === 'confirm'

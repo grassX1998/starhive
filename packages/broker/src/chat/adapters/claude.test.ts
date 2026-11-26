@@ -1486,6 +1486,7 @@ describe('claude adapter', () => {
       'compact',
       'mcpControl',
       'childHistory',
+      'export',
       'queueCancel',
     ])
     const commands = catalog?.commands ?? []

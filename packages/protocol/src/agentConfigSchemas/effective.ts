@@ -105,11 +105,12 @@ function mergeEngineModelMap(
 
 function mergeEngineUseMap(base: EngineUseMap, patch: unknown): EngineUseMap {
   if (patch === undefined || patch === null || typeof patch !== 'object') return base
-  const merged = { ...base } as Record<string, EngineUse>
-  for (const engine of MANAGED_ENGINES) {
+  const merged = { ...base } as Record<string, EngineUse | undefined>
+  for (const engine of ENGINE_NAMES) {
     const value = (patch as Record<string, unknown>)[engine]
     if (value === undefined || value === null || typeof value !== 'object') continue
-    merged[engine] = { ...merged[engine], ...(value as EngineUse) }
+    const prev = merged[engine] ?? { enabled: false }
+    merged[engine] = { ...prev, ...(value as Partial<EngineUse>) }
   }
   return merged as EngineUseMap
 }
@@ -195,12 +196,13 @@ function resolveEffectiveItems<T extends Skill | McpServer | Subagent>(
   kind: AgentConfigItemKind,
   resolved: readonly ResolvedItem<T>[],
   globalEngines: EngineUseMap,
+  agyGlobalEnabled: boolean,
 ): T[] {
   const items: T[] = []
   for (const entry of resolved) {
     const merged =
       entry.fields === undefined ? entry.item : mergeItemFields(kind, entry.item, entry.fields)
-    const engines = { ...merged.engines } as Record<string, EngineUse>
+    const engines = { ...merged.engines } as Record<string, EngineUse | undefined>
     let anyEnabled = false
     for (const engine of MANAGED_ENGINES) {
       const compat = engineCompat(kind, merged, engine)
@@ -214,6 +216,21 @@ function resolveEffectiveItems<T extends Skill | McpServer | Subagent>(
         enabled,
         ...(merged.engines[engine].confirmed !== undefined
           ? { confirmed: merged.engines[engine].confirmed }
+          : {}),
+      }
+    }
+    if (merged.engines.agy !== undefined) {
+      const agyCompat = engineCompat(kind, merged, 'agy')
+      const agyEnabled =
+        agyGlobalEnabled &&
+        merged.engines.agy.enabled &&
+        agyCompat.level !== 'off' &&
+        !(agyCompat.level === 'confirm' && merged.engines.agy.confirmed !== true)
+      if (agyEnabled) anyEnabled = true
+      engines.agy = {
+        enabled: agyEnabled,
+        ...(merged.engines.agy.confirmed !== undefined
+          ? { confirmed: merged.engines.agy.confirmed }
           : {}),
       }
     }
@@ -295,6 +312,7 @@ export function resolveAgentConfig(config: AgentConfig, deviceId: string): Effec
   const mcp = resolveItemList('mcp', config.mcp, deviceId, overrides)
   const agents = resolveItemList('agent', config.agents, deviceId, overrides)
   const systemEngines = resolveEffectiveSystemEngines(config, deviceId)
+  const agyGlobalEnabled = resolveSystemEngineEnabled(config, 'agy', deviceId)
   const { engines: resolvedEngines, engineAuth } = resolveEngineAuthForDevice(config, overrides)
   const builtinSkills = resolveBuiltinSkillsForDevice(config, overrides)
 
@@ -305,9 +323,9 @@ export function resolveAgentConfig(config: AgentConfig, deviceId: string): Effec
     model,
     instructions,
     engines: resolvedEngines,
-    skills: resolveEffectiveItems('skill', skills, resolvedEngines),
-    mcp: resolveEffectiveItems('mcp', mcp, resolvedEngines),
-    agents: resolveEffectiveItems('agent', agents, resolvedEngines),
+    skills: resolveEffectiveItems('skill', skills, resolvedEngines, agyGlobalEnabled),
+    mcp: resolveEffectiveItems('mcp', mcp, resolvedEngines, agyGlobalEnabled),
+    agents: resolveEffectiveItems('agent', agents, resolvedEngines, agyGlobalEnabled),
     ...(systemEngines === undefined ? {} : { systemEngines }),
     ...(config.providers === undefined ? {} : { providers: config.providers }),
     ...(engineAuth === undefined ? {} : { engineAuth }),
@@ -469,15 +487,16 @@ export function isSystemEngineEnabled(
 }
 
 /**
- * agy 的 MCP 集合（A3，派生而非单独存储）：有效配置里对任一托管引擎启用的条目，
- * 且 `engineCompat(mcp, agy)` 不为 off（SSE → `agy.mcp.sse-unsupported`）。保持输入顺序。
+ * agy 的 MCP 集合：
+ * - 若条目显式配置了 `item.engines.agy`，严格遵循该独立开关；
+ * - 历史配置缺省 `item.engines.agy` 时，兼容回落到派生规则（任一其他引擎启用且非 SSE）。
  */
 export function resolveAgyMcpServers(config: Pick<EffectiveAgentConfig, 'mcp'>): McpServer[] {
-  return config.mcp.filter(
-    item =>
-      MANAGED_ENGINES.some(engine => item.engines[engine].enabled) &&
-      engineCompat('mcp', item, 'agy').level !== 'off',
-  )
+  return config.mcp.filter(item => {
+    if (engineCompat('mcp', item, 'agy').level === 'off') return false
+    if (item.engines.agy !== undefined) return item.engines.agy.enabled
+    return MANAGED_ENGINES.some(engine => item.engines[engine].enabled)
+  })
 }
 
 /**

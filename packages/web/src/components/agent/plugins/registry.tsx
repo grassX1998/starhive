@@ -7,6 +7,7 @@ import {
 } from '@starhive/protocol'
 
 import { OpencodePluginsCard } from '../panels/OpencodePluginsCard'
+import { AgySubagentsSection } from './subagents/AgySubagentsSection'
 import { ClaudeSubagentsSection } from './subagents/ClaudeSubagentsSection'
 import { CodexSubagentsSection } from './subagents/CodexSubagentsSection'
 import { OpencodeSubagentsSection } from './subagents/OpencodeSubagentsSection'
@@ -36,6 +37,7 @@ export const OPENCODE_WEB_PLUGIN: WebAgentPlugin<'opencode'> = {
 export const AGY_WEB_PLUGIN: WebAgentPlugin<'agy'> = {
   descriptor: AGY_AGENT_PLUGIN,
   icon: 'agy',
+  SubagentsSection: AgySubagentsSection,
 }
 
 /**
