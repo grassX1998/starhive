@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import {
+  ChatSummaryChangeTracker,
   MAX_WS_BUFFERED_BYTES,
   decodeTerminalFrame,
   downgradeChatEventImages,
@@ -58,6 +59,7 @@ import type { PeerRouter, WebLogger } from './types.js'
 const WS_OPEN = 1
 const MAX_CHANNEL_ID = 0xffffffff
 const DEFAULT_PING_INTERVAL_MS = 25_000
+const CHATS_CHANGED_DEBOUNCE_MS = 80
 
 interface UiConn {
   ws: WebSocket
@@ -156,6 +158,8 @@ export class MeshUiHub {
   private readonly watches = new Map<string, { deviceId: string; watchId: string; path: string; owners: Set<UiConn> }>()
   private readonly chatSubscriptions = new Map<string, Set<UiConn>>()
   private readonly subscriptionOwners = new Map<string, UiConn>()
+  private readonly chatSummaryTracker = new ChatSummaryChangeTracker()
+  private readonly chatsChangedTimers = new Map<string, NodeJS.Timeout>()
   private nextChannel = 0
   private pingTimer: NodeJS.Timeout | null = null
   private closing = false
@@ -234,9 +238,28 @@ export class MeshUiHub {
   }
 
   chatsChanged(deviceId: string): void {
+    this.clearChatsChangedTimer(deviceId)
     for (const conn of this.connections) {
       if (!conn.features.has('chat.v2') || !this.subscribes(conn, deviceId)) continue
       this.sendEvent(conn, 'chats.changed', { deviceId })
+    }
+  }
+
+  private scheduleChatsChanged(deviceId: string): void {
+    if (this.closing || this.chatsChangedTimers.has(deviceId)) return
+    const timer = setTimeout(() => {
+      this.chatsChangedTimers.delete(deviceId)
+      if (!this.closing) this.chatsChanged(deviceId)
+    }, CHATS_CHANGED_DEBOUNCE_MS)
+    timer.unref()
+    this.chatsChangedTimers.set(deviceId, timer)
+  }
+
+  private clearChatsChangedTimer(deviceId: string): void {
+    const timer = this.chatsChangedTimers.get(deviceId)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.chatsChangedTimers.delete(deviceId)
     }
   }
 
@@ -319,6 +342,9 @@ export class MeshUiHub {
         event: projectChatEvent(conn, body),
       })
     }
+    if (this.chatSummaryTracker.observe(key, body.event)) {
+      this.scheduleChatsChanged(deviceId)
+    }
   }
 
   taskSetupProgress(deviceId: string, body: BrokerEvtBody<'task.setupProgress'>): void {
@@ -365,6 +391,8 @@ export class MeshUiHub {
   }
 
   peerDisconnected(deviceId: string, gen: number): void {
+    this.clearChatsChangedTimer(deviceId)
+    this.chatSummaryTracker.clearPrefix(`${deviceId}\u0000`)
     for (const ch of [...this.channels.values()]) {
       if (ch.deviceId === deviceId && ch.gen === gen) {
         this.closeChannel(ch, 'broker_offline', true, false)
@@ -394,6 +422,9 @@ export class MeshUiHub {
 
   close(): void {
     this.closing = true
+    for (const timer of this.chatsChangedTimers.values()) clearTimeout(timer)
+    this.chatsChangedTimers.clear()
+    this.chatSummaryTracker.clear()
     if (this.pingTimer !== null) {
       clearInterval(this.pingTimer)
       this.pingTimer = null
@@ -606,7 +637,18 @@ export class MeshUiHub {
         chats: projected.chats.map(c => projectChatSummary(conn, c)),
       }
     }
-    if (frame.op === 'chat.create' || frame.op === 'chat.close' || frame.op === 'chat.rename' || frame.op === 'chat.archive' || frame.op === 'task.create' || frame.op === 'task.archive') {
+    if (
+      frame.op === 'chat.create' ||
+      frame.op === 'chat.close' ||
+      frame.op === 'chat.setMode' ||
+      frame.op === 'chat.rename' ||
+      frame.op === 'chat.archive' ||
+      frame.op === 'chat.fork' ||
+      frame.op === 'task.create' ||
+      frame.op === 'scm.prCreate' ||
+      frame.op === 'task.deliveryUpdate' ||
+      (frame.op === 'task.archive' && (result as { archived?: boolean }).archived === true)
+    ) {
       this.chatsChanged(deviceId)
     }
     return result

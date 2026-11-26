@@ -230,6 +230,10 @@ export class LocalWebService implements WebConfigController {
     this.server?.reloadTls(material)
   }
 
+  notifyLocalChatsChanged(): void {
+    this.uiHub.chatsChanged(this.options.selfDeviceId)
+  }
+
   /** 启动时按持久化配置决定是否开启本地 Web。 */
   async startIfEnabled(): Promise<void> {
     if (this.config.enabled) {

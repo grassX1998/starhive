@@ -1,6 +1,7 @@
 import type { WebSocket } from 'ws'
 
 import {
+  ChatSummaryChangeTracker,
   hasEnginesV2,
   hasMeshV1,
   hasScmV1,
@@ -38,6 +39,7 @@ import { UiSubscriptionManager } from './ui/subscriptions.js'
 import { UiTerminalManager } from './ui/terminals.js'
 import {
   capabilityForOp,
+  chatKey,
   execTruncationKey,
   rawDataToBytes,
   WS_OPEN,
@@ -48,6 +50,7 @@ import {
 export type { UiHubDeps } from './ui/types.js'
 
 const DEFAULT_UI_PING_INTERVAL_MS = 25_000
+const CHATS_CHANGED_DEBOUNCE_MS = 80
 
 /**
  * 浏览器实时通道。
@@ -60,6 +63,8 @@ export class UiHub {
   private readonly connections = new Set<UiConnection>()
   private readonly terminals: UiTerminalManager
   private readonly subscriptions: UiSubscriptionManager
+  private readonly chatSummaryTracker = new ChatSummaryChangeTracker()
+  private readonly chatsChangedTimers = new Map<string, NodeJS.Timeout>()
   private pingTimer: NodeJS.Timeout | null = null
   private closing = false
 
@@ -160,10 +165,29 @@ export class UiHub {
   }
 
   chatsChanged(deviceId: string): void {
+    this.clearChatsChangedTimer(deviceId)
     for (const conn of this.connections) {
       if (!conn.features.has('chat.v2')) continue
       if (!this.subscribes(conn, deviceId)) continue
       this.sendEvent(conn, 'chats.changed', { deviceId })
+    }
+  }
+
+  private scheduleChatsChanged(deviceId: string): void {
+    if (this.closing || this.chatsChangedTimers.has(deviceId)) return
+    const timer = setTimeout(() => {
+      this.chatsChangedTimers.delete(deviceId)
+      if (!this.closing) this.chatsChanged(deviceId)
+    }, CHATS_CHANGED_DEBOUNCE_MS)
+    timer.unref()
+    this.chatsChangedTimers.set(deviceId, timer)
+  }
+
+  private clearChatsChangedTimer(deviceId: string): void {
+    const timer = this.chatsChangedTimers.get(deviceId)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.chatsChangedTimers.delete(deviceId)
     }
   }
 
@@ -272,6 +296,12 @@ export class UiHub {
 
   chatEvent(deviceId: string, body: BrokerEvtBody<'chat.event'>): void {
     this.subscriptions.chatEvent(deviceId, body)
+    if (
+      body.subscriptionId === undefined &&
+      this.chatSummaryTracker.observe(chatKey(deviceId, body.chatId), body.event)
+    ) {
+      this.scheduleChatsChanged(deviceId)
+    }
   }
 
   taskSetupProgress(deviceId: string, body: BrokerEvtBody<'task.setupProgress'>): void {
@@ -299,6 +329,8 @@ export class UiHub {
   }
 
   brokerDisconnected(deviceId: string, gen: number): void {
+    this.clearChatsChangedTimer(deviceId)
+    this.chatSummaryTracker.clearPrefix(`${deviceId}\u0000`)
     this.terminals.dropBrokerChannels(deviceId, gen)
     this.subscriptions.dropDeviceChatSubscriptions(deviceId)
     if (this.deps.brokerHub.currentGen(deviceId) === undefined) {
@@ -308,6 +340,9 @@ export class UiHub {
 
   close(): void {
     this.closing = true
+    for (const timer of this.chatsChangedTimers.values()) clearTimeout(timer)
+    this.chatsChangedTimers.clear()
+    this.chatSummaryTracker.clear()
     if (this.pingTimer !== null) {
       clearInterval(this.pingTimer)
       this.pingTimer = null

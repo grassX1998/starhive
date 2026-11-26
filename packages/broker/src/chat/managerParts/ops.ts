@@ -596,7 +596,9 @@ export function createChatOpDispatcher(
       lazyEventsAllowed() && rawFrames.length > 0
         ? await compactLoggedEventsForLazy(root, meta.chatId, rawFrames)
         : rawFrames
-    scheduleReplay(runtime, subscriptionId, frames, result.replayTo, ctx.emit)
+    scheduleReplay(runtime, subscriptionId, frames, result.replayTo, ctx.emit, (seq, event) =>
+      ctx.handleLiveEvent(runtime, seq, event),
+    )
     return {
       subscriptionId,
       summary: result.summary,
