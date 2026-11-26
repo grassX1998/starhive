@@ -58,7 +58,7 @@ export function TaskDraftView({
   const [gitRepoOk, setGitRepoOk] = useState(gitCapable)
   const [gitHint, setGitHint] = useState<string | null>(gitCapable ? null : TASK_UI.nonGitHint)
   const [baseRef, setBaseRef] = useState('main')
-  const [fetchRemote, setFetchRemote] = useState(false)
+  const [fetchRemote, setFetchRemote] = useState(true)
   const [branchName, setBranchName] = useState('')
   const [setupCommand, setSetupCommand] = useState('')
   const [prompt, setPrompt] = useState('')
@@ -112,7 +112,7 @@ export function TaskDraftView({
         setGitRepoOk(true)
         setGitHint(null)
         const preferred =
-          (result.current !== '' ? result.current : undefined) ??
+          (result.current !== null && result.current !== '' ? result.current : undefined) ??
           list.find(item => item.name === 'main' || item.name === 'master')?.name ??
           list[0]?.name
         if (preferred !== undefined) setBaseRef(preferred)
@@ -150,8 +150,9 @@ export function TaskDraftView({
   const trimmedPrompt = prompt.trim()
   const imageAttachments = images.attachments
   const hasInput = trimmedPrompt !== '' || imageAttachments.length > 0
-  const canSubmit = ready && hasInput && !images.uploading && activeOpId === null && !busy
   const runningSetup = activeOpId !== null && (progress === null || progress.phase === 'running')
+  const formLocked = runningSetup || busy || progress?.phase === 'done'
+  const canSubmit = ready && hasInput && !images.uploading && !formLocked
 
   const launchSession = async (): Promise<void> => {
     if (connection === null || !ready || !hasInput || images.uploading || busy) return
@@ -228,7 +229,7 @@ export function TaskDraftView({
         engine,
         baseRef: baseRef.trim() || 'HEAD',
         ...(customBranch !== '' ? { branch: customBranch } : {}),
-        ...(fetchRemote ? { fetchRemote: true } : {}),
+        fetchRemote,
         ...(customSetup !== '' ? { setupCommand: customSetup } : {}),
         initialInput: {
           clientMessageId,
@@ -269,8 +270,12 @@ export function TaskDraftView({
                 opId,
                 phase: cancelling ? 'cancelled' : 'failed',
                 stages: [
-                  { id: 'fetch', status: 'skipped' },
-                  { id: 'checkout', status: 'failed', detail: message },
+                  fetchRemote
+                    ? { id: 'fetch', status: 'failed', detail: message }
+                    : { id: 'fetch', status: 'skipped' },
+                  fetchRemote
+                    ? { id: 'checkout', status: 'pending' }
+                    : { id: 'checkout', status: 'failed', detail: message },
                   { id: 'files', status: 'pending' },
                   { id: 'setup-script', status: 'skipped' },
                   { id: 'agent', status: 'pending' },
@@ -296,7 +301,7 @@ export function TaskDraftView({
   }
 
   const handlePaste = (event: ClipboardEvent<HTMLElement>): void => {
-    if (!ready || activeOpId !== null || busy) return
+    if (!ready || formLocked) return
     const files = imagesFromClipboard(event.clipboardData)
     if (files.length === 0) return
     event.preventDefault()
@@ -336,7 +341,7 @@ export function TaskDraftView({
             role="radio"
             aria-checked={mode === 'task'}
             className={`task-mode-btn${mode === 'task' ? ' on' : ''}`}
-            disabled={!gitRepoOk || activeOpId !== null}
+            disabled={!gitRepoOk || formLocked}
             onClick={() => setMode('task')}
           >
             <Icon name="worktree" />
@@ -350,7 +355,7 @@ export function TaskDraftView({
             role="radio"
             aria-checked={mode === 'session'}
             className={`task-mode-btn${mode === 'session' ? ' on' : ''}`}
-            disabled={activeOpId !== null}
+            disabled={formLocked}
             onClick={() => setMode('session')}
           >
             <Icon name={engine} />
@@ -374,7 +379,7 @@ export function TaskDraftView({
             <div id="draft-engine" className="task-engine-chips">
               {engines.map(item => {
                 const st = engineState(device, item)
-                const disabled = st !== 'ready' || activeOpId !== null
+                const disabled = st !== 'ready' || formLocked
                 return (
                   <button
                     key={item}
@@ -401,7 +406,7 @@ export function TaskDraftView({
                     <select
                       className="input"
                       value={baseRef}
-                      disabled={activeOpId !== null}
+                      disabled={formLocked}
                       onChange={event => setBaseRef(event.target.value)}
                     >
                       {branches.map(item => (
@@ -414,7 +419,7 @@ export function TaskDraftView({
                     <input
                       className="input"
                       value={baseRef}
-                      disabled={activeOpId !== null || branchesLoading}
+                      disabled={formLocked || branchesLoading}
                       placeholder={branchesLoading ? TASK_UI.loadingBranches : 'main'}
                       onChange={event => setBaseRef(event.target.value)}
                     />
@@ -424,7 +429,7 @@ export function TaskDraftView({
                   <input
                     type="checkbox"
                     checked={fetchRemote}
-                    disabled={activeOpId !== null}
+                    disabled={formLocked}
                     onChange={event => setFetchRemote(event.target.checked)}
                   />
                   <span>{TASK_UI.fetchRemoteLabel}</span>
@@ -437,7 +442,7 @@ export function TaskDraftView({
                   <input
                     className="input"
                     value={branchName}
-                    disabled={activeOpId !== null}
+                    disabled={formLocked}
                     placeholder={TASK_UI.branchNamePlaceholder}
                     onChange={event => setBranchName(event.target.value)}
                   />
@@ -450,7 +455,7 @@ export function TaskDraftView({
                   <input
                     className="input mono"
                     value={setupCommand}
-                    disabled={activeOpId !== null}
+                    disabled={formLocked}
                     placeholder={TASK_UI.setupCommandPlaceholder}
                     onChange={event => setSetupCommand(event.target.value)}
                   />
@@ -492,7 +497,7 @@ export function TaskDraftView({
         <ComposerAttachments
           images={images.images}
           attachments={[]}
-          disabled={activeOpId !== null || busy}
+          disabled={formLocked}
           onRemoveImage={images.remove}
           onRemoveAttachment={() => undefined}
         />
@@ -500,7 +505,7 @@ export function TaskDraftView({
           className="input task-draft-input"
           data-chat-focus
           rows={3}
-          disabled={!ready || activeOpId !== null || busy}
+          disabled={!ready || formLocked}
           placeholder={TASK_UI.draftPromptPlaceholder}
           value={prompt}
           onChange={event => setPrompt(event.target.value)}
