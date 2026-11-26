@@ -11,6 +11,11 @@ import type { ProjectWorkspaceHandle } from '../components/project/ProjectWorksp
 import type { TerminalRuntime } from '../components/project/terminalTab'
 import { projectMarks, type ProjectMark } from '../components/ProjectStatusDot'
 import { buildDeviceMenu, buildProjectMenu, buildShellMenu } from '../components/shell/appMenus'
+import {
+  hotkeyIdForChat,
+  selectSidebarTaskQueue,
+  type TaskQueueScope,
+} from '../components/sidebar/taskQueue'
 import { PROJECT_UI, sessionDisplayNames } from '../copy'
 import type { Action, AppState, PrefsPane } from '../state/appState'
 import { parseProjectKey } from '../state/projects'
@@ -30,6 +35,8 @@ export interface UseAppWorkspaceDerivedParams {
   groupsCache: DeviceGroups[]
   projectChatsByKey?: Record<string, ChatSummary[]>
   projectOpen?: Record<string, boolean>
+  taskQueueOpen?: boolean
+  taskQueueScope?: TaskQueueScope
   terminalRuntime: Record<string, TerminalRuntime>
   menu: MenuState | null
   setMenu: (menu: MenuState | null) => void
@@ -63,6 +70,8 @@ export function useAppWorkspaceDerived({
   groupsCache,
   projectChatsByKey,
   projectOpen,
+  taskQueueOpen = true,
+  taskQueueScope = 'tasks',
   terminalRuntime,
   menu,
   setMenu,
@@ -155,6 +164,21 @@ export function useAppWorkspaceDerived({
   }, [groupsCache, state.expanded])
 
   const sessionEntries = useMemo(() => {
+    if (taskQueueOpen) {
+      const queue = selectSidebarTaskQueue({
+        groups: groupsCache,
+        ...(projectChatsByKey === undefined ? {} : { projectChats: projectChatsByKey }),
+        scope: taskQueueScope,
+      })
+      const onlineTasks = queue.items.filter(item => !item.offline)
+      if (onlineTasks.length > 0) {
+        return onlineTasks.map(item => ({
+          hotkeyId: item.hotkeyId,
+          projectKey: item.projectKey,
+          chatId: item.chat.chatId,
+        }))
+      }
+    }
     const groups = groupsCache.filter(
       group => group.device.status === 'online' && state.expanded[group.device.deviceId] === true,
     )
@@ -165,7 +189,7 @@ export function useAppWorkspaceDerived({
         const chats = projectChatsByKey?.[item.key] ?? []
         for (const chat of chats) {
           entries.push({
-            hotkeyId: `chat:${item.key}\u0000${chat.chatId}`,
+            hotkeyId: hotkeyIdForChat(item.key, chat.chatId),
             projectKey: item.key,
             chatId: chat.chatId,
           })
@@ -173,7 +197,7 @@ export function useAppWorkspaceDerived({
       }
     }
     return entries
-  }, [groupsCache, projectChatsByKey, projectOpen, state.expanded])
+  }, [groupsCache, projectChatsByKey, projectOpen, state.expanded, taskQueueOpen, taskQueueScope])
 
   const sessionOrder = useMemo(() => sessionEntries.map(entry => entry.hotkeyId), [sessionEntries])
 

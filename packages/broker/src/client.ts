@@ -21,6 +21,7 @@ import type { WebSocket } from 'ws'
 import type { AgentConfigManager } from './agentConfig/index.js'
 import type { AgentRuntimeProvider } from './chat/contracts.js'
 import type { ChatManager } from './chat/manager.js'
+import type { SubtaskIpcServer } from './chat/subtaskIpc.js'
 import type { EngineManager } from './engines/index.js'
 import type { SystemEngineProbe } from './engines/system.js'
 import type { Credentials } from './enroll.js'
@@ -33,8 +34,10 @@ import { LocalControlServer } from './mesh/controlSocket.js'
 import { LocalProjectsStore } from './mesh/localProjects.js'
 import { LocalUsageStore } from './mesh/localUsage.js'
 import { LocalWebService } from './mesh/localWeb.js'
+import { MtlsPeerPool } from './mesh/peerPool.js'
 import { DeviceRuntime, type WebConfigController } from './mesh/peerSession.js'
 import { PeerServer } from './mesh/peerServer.js'
+import { createNoopPeerPoolCallbacks } from './mesh/subtaskTransport.js'
 import { createBrokerServices, type EngineAuthProbeController } from './rpc/clientServices.js'
 import { detectTailnet } from './tailnet.js'
 import type { UsageReporter } from './usage/reporter.js'
@@ -121,6 +124,7 @@ export class BrokerClient {
   private readonly authProbe: EngineAuthProbeController | null
   private readonly usage: UsageReporter | null
   private readonly chat: ChatManager | null
+  private readonly subtaskIpc: SubtaskIpcServer | null
   private readonly scm: ScmManager | null
   private readonly taskMonitor: TaskMonitor | null
   private readonly deliveryAutopilot: DeliveryAutopilot | null
@@ -135,6 +139,7 @@ export class BrokerClient {
   private readonly runtime: DeviceRuntime
   private readonly certManager: MeshCertManager | null
   private localWebService: LocalWebService | null = null
+  private subtaskPeerPool: MtlsPeerPool | null = null
   private peerServer: PeerServer | null = null
   private controlServer: LocalControlServer | null = null
   private webController: WebConfigController | null = null
@@ -217,7 +222,10 @@ export class BrokerClient {
       os: this.os,
       arch: this.arch,
       home: this.home,
+      hostname: this.hostname,
       root: this.root,
+      localProjects: this.localProjects,
+      getMeshPeerPool: () => this.localWebService?.peerPool ?? this.subtaskPeerPool,
       tmuxManaged: this.tmuxManaged,
       ca: this.ca,
       toolsEnv: this.toolsEnv,
@@ -256,6 +264,7 @@ export class BrokerClient {
     this.usage = services.usage
     this.agentConfig = services.agentConfig
     this.chat = services.chat
+    this.subtaskIpc = services.subtaskIpc
     this.scm = services.scm
     this.taskMonitor = services.taskMonitor
     this.deliveryAutopilot = services.deliveryAutopilot
@@ -316,6 +325,7 @@ export class BrokerClient {
                 this.peerServer?.kickDevice(revoked.deviceId)
               }
               this.localWebService?.onDirectoryUpdated(doc)
+              this.subtaskPeerPool?.syncDirectory(doc)
             },
           })
 
@@ -344,6 +354,21 @@ export class BrokerClient {
       })
       this.webController = this.localWebService
       this.runtime.setWebController(this.localWebService)
+    } else if (this.root !== null && this.certManager !== null && this.meshOptions?.peerEnabled === true) {
+      // 无本地 Web 的节点同样保留按需出站 mTLS 连接池，供跨项目 Subtask 1 跳 P2P 编排使用。
+      this.subtaskPeerPool = new MtlsPeerPool({
+        selfDeviceId: this.deviceId,
+        getTls: () => this.certManager?.tlsMaterial ?? null,
+        isRevoked: id => this.certManager?.isRevoked(id) ?? false,
+        callbacks: createNoopPeerPoolCallbacks(),
+        ...(this.meshOptions.resolvePeerEndpoint !== undefined
+          ? { resolveEndpoint: this.meshOptions.resolvePeerEndpoint }
+          : {}),
+        logger: this.logger,
+      })
+      if (this.certManager.currentDirectory !== null) {
+        this.subtaskPeerPool.syncDirectory(this.certManager.currentDirectory)
+      }
     }
 
     this.tmuxProbe = new TmuxProbe({
@@ -487,6 +512,7 @@ export class BrokerClient {
         'chat.childEvents.v1',
         'chat.images.v1',
         'tasks.v1',
+        'subtasks.v1',
       )
     }
     if (this.scm !== null) features.push('scm.v1')
@@ -518,6 +544,9 @@ export class BrokerClient {
     this.systemEngines?.start()
     this.authProbe?.start()
     this.taskMonitor?.start()
+    void this.subtaskIpc?.start().catch(error => {
+      this.logger.warn(`subtask IPC start failed: ${(error as Error).message}`)
+    })
     void this.chat?.start().catch(error => {
       this.logger.warn(`chat manager start failed: ${(error as Error).message}`)
     })
@@ -685,6 +714,8 @@ export class BrokerClient {
     this.transport.rejectPending('BROKER_DISCONNECTED', 'broker stopped')
     this.certManager?.close()
     await this.localWebService?.close().catch(() => undefined)
+    this.subtaskPeerPool?.close()
+    this.subtaskPeerPool = null
     await this.peerServer?.close().catch(() => undefined)
     this.peerServer = null
     await this.controlServer?.close().catch(() => undefined)
@@ -692,6 +723,9 @@ export class BrokerClient {
     await this.runtime.closeAllSessions().catch(() => undefined)
     await this.localUsage?.flush().catch(() => undefined)
     // 只断开 broker↔host 的 socket/回放；tmux 里的 agent-host 不随 broker 重启退出。
+    await this.subtaskIpc?.stop().catch(error => {
+      this.logger.warn(`subtask IPC stop failed: ${(error as Error).message}`)
+    })
     await this.chat?.stop().catch(error => {
       this.logger.warn(`chat manager stop failed: ${(error as Error).message}`)
     })

@@ -10,6 +10,8 @@ import type {
   ChatSnapshotEventV3,
   ChatStreamEvent,
   ChatWorktree,
+  LinkedSubtaskRef,
+  ParentTaskLink,
 } from '@starhive/protocol'
 
 import { chatStateDir } from '../socket-path.js'
@@ -62,6 +64,10 @@ export interface ChatMeta {
   worktree?: ChatWorktree
   /** tasks.v1：Task 归档原因。 */
   archiveReason?: ChatArchiveReason
+  /** subtasks.v1：若为跨项目只读托管 Subtask，记录来源父任务与防环祖先链。 */
+  parentTask?: ParentTaskLink
+  /** subtasks.v1：当前父 Task 派发的跨项目 Subtask 出边列表（去中心化存储）。 */
+  subtasks?: LinkedSubtaskRef[]
   resumeId?: string
   configRev: number
   engineVersion?: string

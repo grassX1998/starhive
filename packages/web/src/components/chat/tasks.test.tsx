@@ -1,5 +1,5 @@
 import type { ChatSummary, Project } from '@starhive/protocol'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ConnectionError, type ConnectionEvent, type UiConnection } from '../../conn/UiConnection'
@@ -807,9 +807,12 @@ describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {
       />,
     )
 
-    expect(screen.getByText('Tasks · Worktree')).toBeInTheDocument()
-    expect(screen.getByText('Sessions · 主目录')).toBeInTheDocument()
-    expect(screen.getByText('feat/worktree')).toBeInTheDocument()
+    const deviceTree = screen.getByRole('tree', { name: '设备' })
+    const taskQueue = screen.getByRole('region', { name: '任务优先队列' })
+    expect(within(deviceTree).getByText('Tasks · Worktree')).toBeInTheDocument()
+    expect(within(deviceTree).getByText('Sessions · 主目录')).toBeInTheDocument()
+    expect(within(deviceTree).getByText('feat/worktree')).toBeInTheDocument()
+    expect(within(taskQueue).getByText('feat/worktree')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '在 starhive 中新建对话' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '新建 Task（独立 Worktree）' }))

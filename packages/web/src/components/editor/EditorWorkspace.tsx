@@ -16,11 +16,13 @@ import { Icon } from '../../icons'
 import { isMac } from '../../hooks/useHotkeys'
 import type { EditorTab } from '../../state/appState'
 import { DEFAULT_WORKSPACE_LAYOUT, WORKSPACE_LIMITS } from '../../state/workspaceState'
-import { deviceHasCap, type ChatAttachment, type DeviceSummary } from '@starhive/protocol'
+import { deviceHasCap, type ChatAttachment, type ChatSummary, type DeviceSummary } from '@starhive/protocol'
 import { loadChatImagePreview } from '../chat/chatImages'
 import { sessionStatusOf } from '../chat/SessionStatusIcon'
 import { Splitter } from '../project/Splitter'
+import { resolveSubtasksForParent } from '../sidebar/subtaskGraph'
 import { AgentInspectorPanel, type AgentRuntimeSnapshot } from './AgentInspectorPanel'
+import { TaskInspectorPanel } from './TaskInspectorPanel'
 import { EditorArea, isFileDirty, type EditorAreaHandle } from './EditorArea'
 import { MAX_PREVIEW_IMAGE_BYTES } from './filePreviewUtils'
 import { FileTree } from './FileTree'
@@ -43,6 +45,8 @@ export interface EditorWorkspaceHandle {
   openDiff: (path: string, ref: 'HEAD' | 'INDEX' | 'MERGE_BASE', baseRef?: string) => void
   /** 在右侧展示区打开只读子会话查看视图（不复用左侧主对话列）。 */
   openChildSession: (options: OpenChildSessionOptions) => void
+  /** 展开并切到右侧第 4 个「Task 状态」面板。 */
+  openTaskPanel: () => void
   /** 当前文件/选区的引用，含未保存内容。 */
   getAttachment: () => ChatAttachment | null
   /** 已加载目录里的文件路径，供对话输入区 @ 提及。 */
@@ -64,6 +68,13 @@ export interface EditorWorkspaceProps {
   onToggleTree?: () => void
   /** 当前活跃对话的实时 Agent 运行态（驱动 Activity Bar 角标与 Agent 状态面板）。 */
   agentRuntime?: AgentRuntimeSnapshot | null
+  /** 当前活跃对话摘要（驱动右侧第 4 个「Task 状态」面板）。 */
+  activeChat?: ChatSummary | null
+  allDevices?: readonly DeviceSummary[]
+  allProjectChats?: Record<string, ChatSummary[]>
+  onOpenProjectChat?: (projectKey: string, chatId: string) => void
+  onSyncSubtaskSummary?: (text: string) => void
+  onRequestArchiveChat?: (chat: ChatSummary) => void
   /** Task Worktree 基线分支；传入后 SCM 面板解锁「分支总改动 vs base」。 */
   baseBranch?: string
   chatId?: string
@@ -111,6 +122,11 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
         },
         openChildSession: options => {
           files.openChildSession(options)
+        },
+        openTaskPanel: () => {
+          files.setView('task')
+          if (props.onShowTree !== undefined) props.onShowTree()
+          else setLocalCollapsed(false)
         },
         getAttachment: () => areaRef.current?.getAttachment() ?? null,
         listFiles: () => files.knownFilePaths(),
@@ -218,7 +234,20 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
             runningBgTasks: props.agentRuntime.runningBgTasks,
           })
 
-    const clickActivity = (target: 'files' | 'scm' | 'agent'): void => {
+    const taskRollup = useMemo(
+      () =>
+        props.activeChat?.kind === 'task'
+          ? resolveSubtasksForParent({
+              parentNodeId: tab.deviceId,
+              parentChat: props.activeChat,
+              ...(props.allProjectChats === undefined ? {} : { allProjectChats: props.allProjectChats }),
+              ...(props.allDevices === undefined ? {} : { devices: props.allDevices }),
+            })
+          : null,
+      [props.activeChat, props.allDevices, props.allProjectChats, tab.deviceId],
+    )
+
+    const clickActivity = (target: 'files' | 'scm' | 'agent' | 'task'): void => {
       if (files.view === target && !treeCollapsed) {
         if (props.onToggleTree !== undefined) props.onToggleTree()
         else setLocalCollapsed(true)
@@ -257,7 +286,9 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
         ? EDITOR_PANE_UI.files
         : files.view === 'scm'
           ? EDITOR_PANE_UI.changes(files.gitCount)
-          : 'AGENT 状态'
+          : files.view === 'task'
+            ? 'TASK 状态'
+            : 'AGENT 状态'
 
     return (
       <div
@@ -307,6 +338,24 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
               <Icon name="agent" />
               {agentStatus !== 'done' ? (
                 <span className={`ed-act-dot ${agentStatus}`} aria-hidden="true" />
+              ) : null}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!treeCollapsed && files.view === 'task'}
+              className={`ed-actbtn${!treeCollapsed && files.view === 'task' ? ' on' : ''}`}
+              title="Task 状态与跨项目追踪"
+              aria-label="Task 状态"
+              onClick={() => clickActivity('task')}
+            >
+              <Icon name="worktree" />
+              {taskRollup !== null && taskRollup.attention > 0 ? (
+                <span className="ed-act-dot waiting" aria-hidden="true" />
+              ) : taskRollup !== null && taskRollup.running > 0 ? (
+                <span className="ed-act-dot running" aria-hidden="true" />
+              ) : taskRollup !== null && taskRollup.total > 0 ? (
+                <span className="ed-act-badge">{taskRollup.total}</span>
               ) : null}
             </button>
           </nav>
@@ -374,6 +423,25 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                       ? {}
                       : { onOpenChildSession: props.onOpenChildSession })}
                     {...(props.onFocusTool === undefined ? {} : { onFocusTool: props.onFocusTool })}
+                  />
+                </div>
+                <div className={`ed-side-pane${files.view === 'task' ? '' : ' hidden'}`}>
+                  <TaskInspectorPanel
+                    deviceId={tab.deviceId}
+                    activeChat={props.activeChat ?? null}
+                    {...(props.allDevices === undefined ? {} : { allDevices: props.allDevices })}
+                    {...(props.allProjectChats === undefined
+                      ? {}
+                      : { allProjectChats: props.allProjectChats })}
+                    {...(props.onOpenProjectChat === undefined
+                      ? {}
+                      : { onOpenProjectChat: props.onOpenProjectChat })}
+                    {...(props.onSyncSubtaskSummary === undefined
+                      ? {}
+                      : { onSyncSubtaskSummary: props.onSyncSubtaskSummary })}
+                    {...(props.onRequestArchiveChat === undefined
+                      ? {}
+                      : { onRequestArchive: props.onRequestArchiveChat })}
                   />
                 </div>
               </aside>

@@ -1,0 +1,403 @@
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { chmod, unlink } from 'node:fs/promises'
+import { createServer, type Server, type Socket } from 'node:net'
+import { join } from 'node:path'
+
+import {
+  MAX_SUBTASK_DEPTH,
+  MAX_SUBTASKS_PER_TASK,
+  type ClusterProject,
+  type LinkedSubtaskRef,
+  type SubtaskCreateBody,
+  type SubtaskCreateResponse,
+  type SubtaskDetailResponse,
+  type SubtaskDispatchResponse,
+  type SubtaskNodeOp,
+} from '@starhive/protocol'
+
+import { silentLogger, type Logger } from '../log.js'
+import { ChatOpError } from './errors.js'
+import { listChatMetas, readChatMeta } from './log.js'
+import { ensureSocketDir } from './socket-path.js'
+
+/**
+ * 分布式解耦边界：Broker 跨项目 Subtask 编排只依赖这两个无状态原语。
+ * - 同机目标由本地 ChatManager 直接处理，不走网络；
+ * - 跨机目标可无缝接入分布式节点 Mesh RPC 或无状态中继，零中心关系库。
+ */
+export interface ClusterTransport {
+  readonly selfNodeId: string
+  listClusterProjects(): Promise<ClusterProject[]>
+  callNode(targetNodeId: string, op: SubtaskNodeOp, body: unknown): Promise<unknown>
+}
+
+export interface SubtaskIpcLocalAdapter {
+  dispatch(op: string, body: unknown): Promise<unknown>
+  attachSubtaskLink(parentChatId: string, link: LinkedSubtaskRef): Promise<unknown>
+}
+
+export interface SubtaskIpcRequest {
+  id: string
+  token: string
+  tool:
+    | 'list_projects'
+    | 'create_subtask'
+    | 'list_subtasks'
+    | 'get_subtask_detail'
+    | 'send_to_subtask'
+  args?: Record<string, unknown>
+}
+
+export interface SubtaskIpcResponse {
+  id: string
+  ok: boolean
+  result?: unknown
+  error?: string
+}
+
+export interface SubtaskIpcServer {
+  readonly socketPath: string
+  start(): Promise<void>
+  stop(): Promise<void>
+  issueToken(chatId: string): string
+  revokeToken(chatId: string): void
+}
+
+export function subtaskIpcSocketPath(root: string): string {
+  return join(root, 'state', 'subtask-ipc.sock')
+}
+
+function tokenEquals(left: string, right: string): boolean {
+  const a = Buffer.from(left, 'utf8')
+  const b = Buffer.from(right, 'utf8')
+  if (a.byteLength !== b.byteLength) return false
+  return timingSafeEqual(a, b)
+}
+
+function asNonEmptyString(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new ChatOpError('BAD_REQUEST', `缺少必填参数 ${field}`)
+  }
+  return value.trim()
+}
+
+function asOptionalString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+export function createSubtaskIpcServer(options: {
+  root: string
+  local: SubtaskIpcLocalAdapter
+  transport: ClusterTransport
+  logger?: Logger
+  socketPath?: string
+}): SubtaskIpcServer {
+  const logger = options.logger ?? silentLogger
+  const socketPath = options.socketPath ?? subtaskIpcSocketPath(options.root)
+  const tokenByChat = new Map<string, string>()
+  let server: Server | null = null
+
+  function resolveChatIdForToken(token: string): string | null {
+    for (const [chatId, expected] of tokenByChat.entries()) {
+      if (tokenEquals(token, expected)) return chatId
+    }
+    return null
+  }
+
+  function issueToken(chatId: string): string {
+    const existing = tokenByChat.get(chatId)
+    if (existing !== undefined) return existing
+    const next = randomBytes(24).toString('hex')
+    tokenByChat.set(chatId, next)
+    return next
+  }
+
+  function revokeToken(chatId: string): void {
+    tokenByChat.delete(chatId)
+  }
+
+  async function callTargetNode<T>(
+    targetNodeId: string,
+    op: SubtaskNodeOp,
+    body: unknown,
+  ): Promise<T> {
+    if (targetNodeId === options.transport.selfNodeId) {
+      return (await options.local.dispatch(op, body)) as T
+    }
+    return (await options.transport.callNode(targetNodeId, op, body)) as T
+  }
+
+  async function handleTool(parentChatId: string, req: SubtaskIpcRequest): Promise<unknown> {
+    const args = req.args ?? {}
+
+    if (req.tool === 'list_projects') {
+      const projects = await options.transport.listClusterProjects()
+      if (projects.length > 0) return { projects }
+      // 无外部目录时兜底从本机已有对话推导本地项目列表。
+      const metas = await listChatMetas(options.root)
+      const seen = new Set<string>()
+      const fallback: ClusterProject[] = []
+      for (const meta of metas) {
+        const path = meta.projectPath ?? meta.cwd
+        if (seen.has(path)) continue
+        seen.add(path)
+        fallback.push({
+          nodeId: options.transport.selfNodeId,
+          hostname: 'local',
+          online: true,
+          path,
+          name: path === '/' ? '/' : (path.split('/').pop() ?? path),
+        })
+      }
+      return { projects: fallback }
+    }
+
+    const parentMeta = await readChatMeta(options.root, parentChatId)
+    if (parentMeta === null) {
+      throw new ChatOpError('NOT_FOUND', '当前父对话元数据不存在')
+    }
+
+    if (req.tool === 'create_subtask') {
+      if (parentMeta.parentTask !== undefined) {
+        throw new ChatOpError(
+          'BAD_REQUEST',
+          `当前任务已是跨项目 Subtask（depth=${parentMeta.parentTask.depth}），禁止递归派发下级 Subtask`,
+        )
+      }
+      if ((parentMeta.subtasks?.length ?? 0) >= MAX_SUBTASKS_PER_TASK) {
+        throw new ChatOpError('BAD_REQUEST', `单个父任务最多关联 ${MAX_SUBTASKS_PER_TASK} 个 Subtask`)
+      }
+
+      const targetNodeId = asOptionalString(args.nodeId) ?? options.transport.selfNodeId
+      const projectPath = asNonEmptyString(args.projectPath, 'projectPath')
+      const title = asNonEmptyString(args.title, 'title').slice(0, 200)
+      const goal = (asOptionalString(args.goal) ?? title).slice(0, 2000)
+      const prompt = asNonEmptyString(args.prompt, 'prompt')
+      const baseRef = asOptionalString(args.baseRef)
+      const branch = asOptionalString(args.branch)
+      const relation = args.relation === 'blocks' ? 'blocks' : 'subtask'
+      const engine = asOptionalString(args.engine) ?? parentMeta.engine
+      const idempotencyKey =
+        asOptionalString(args.idempotencyKey) ?? `${parentChatId}:${targetNodeId}:${projectPath}:${title}`
+      const linkId = `sub_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+      const parentProjectPath = parentMeta.projectPath ?? parentMeta.cwd
+
+      const createBody: SubtaskCreateBody = {
+        linkId,
+        idempotencyKey,
+        projectPath,
+        engine: engine as SubtaskCreateBody['engine'],
+        ...(baseRef !== undefined ? { baseRef } : {}),
+        ...(branch !== undefined ? { branch } : {}),
+        title,
+        goal,
+        prompt,
+        relation,
+        parent: {
+          nodeId: options.transport.selfNodeId,
+          chatId: parentChatId,
+          projectPath: parentProjectPath,
+        },
+        ancestors: [],
+        depth: Math.min(1, MAX_SUBTASK_DEPTH),
+        ...(parentMeta.title !== undefined ? { parentTitle: parentMeta.title } : {}),
+      }
+
+      const created = await callTargetNode<SubtaskCreateResponse>(
+        targetNodeId,
+        'subtask.create',
+        createBody,
+      )
+      const nowIso = new Date().toISOString()
+      const link: LinkedSubtaskRef = {
+        linkId: created.linkId,
+        target: {
+          nodeId: targetNodeId,
+          chatId: created.chatId,
+          projectPath,
+        },
+        relation,
+        goal,
+        idempotencyKey,
+        createdAt: nowIso,
+        snapshot: {
+          title: created.title ?? title,
+          branch: created.worktree.branch,
+          baseBranch: created.worktree.baseBranch,
+          updatedAt: nowIso,
+        },
+      }
+      await options.local.attachSubtaskLink(parentChatId, link)
+      return {
+        linkId: link.linkId,
+        nodeId: targetNodeId,
+        chatId: created.chatId,
+        projectPath,
+        branch: created.worktree.branch,
+        baseBranch: created.worktree.baseBranch,
+        reused: created.reused,
+      }
+    }
+
+    const subtasks = parentMeta.subtasks ?? []
+
+    if (req.tool === 'list_subtasks') {
+      const results = await Promise.all(
+        subtasks.map(async link => {
+          try {
+            const detail = await callTargetNode<SubtaskDetailResponse>(
+              link.target.nodeId,
+              'subtask.detail',
+              { chatId: link.target.chatId },
+            )
+            return {
+              linkId: link.linkId,
+              nodeId: link.target.nodeId,
+              chatId: link.target.chatId,
+              projectPath: link.target.projectPath,
+              relation: link.relation,
+              goal: link.goal,
+              online: true,
+              title: detail.summary.title ?? link.snapshot?.title,
+              turnState: detail.summary.turnState,
+              pendingApprovals: detail.summary.pendingApprovals,
+              archived: detail.summary.archived === true,
+              branch: detail.summary.worktree?.branch ?? link.snapshot?.branch,
+              pr: detail.summary.remoteStatus?.pr,
+              ciState: detail.summary.remoteStatus?.ci.state,
+              merged:
+                detail.summary.remoteStatus?.mergedIntoBase === true ||
+                detail.summary.remoteStatus?.pr?.state === 'merged',
+              updatedAt: detail.updatedAt,
+            }
+          } catch {
+            return {
+              linkId: link.linkId,
+              nodeId: link.target.nodeId,
+              chatId: link.target.chatId,
+              projectPath: link.target.projectPath,
+              relation: link.relation,
+              goal: link.goal,
+              online: false,
+              title: link.snapshot?.title,
+              branch: link.snapshot?.branch,
+              archived: link.snapshot?.archived === true,
+              merged: link.snapshot?.merged === true,
+              updatedAt: link.snapshot?.updatedAt ?? link.createdAt,
+            }
+          }
+        }),
+      )
+      return { subtasks: results }
+    }
+
+    const targetLinkId = asOptionalString(args.linkId)
+    const targetChatId = asOptionalString(args.chatId)
+    const matched = subtasks.find(
+      item =>
+        (targetLinkId !== undefined && item.linkId === targetLinkId) ||
+        (targetChatId !== undefined && item.target.chatId === targetChatId),
+    )
+    if (matched === undefined) {
+      throw new ChatOpError('NOT_FOUND', '未找到归属于当前父任务的指定 Subtask')
+    }
+
+    if (req.tool === 'get_subtask_detail') {
+      return callTargetNode<SubtaskDetailResponse>(matched.target.nodeId, 'subtask.detail', {
+        chatId: matched.target.chatId,
+      })
+    }
+
+    if (req.tool === 'send_to_subtask') {
+      const instruction = asNonEmptyString(args.instruction, 'instruction')
+      return callTargetNode<SubtaskDispatchResponse>(matched.target.nodeId, 'subtask.dispatch', {
+        chatId: matched.target.chatId,
+        parentNodeId: options.transport.selfNodeId,
+        parentChatId,
+        instruction,
+      })
+    }
+
+    throw new ChatOpError('BAD_REQUEST', `unsupported subtask tool: ${String(req.tool)}`)
+  }
+
+  function handleConnection(socket: Socket): void {
+    let buffer = ''
+    socket.on('data', chunk => {
+      buffer += chunk.toString('utf8')
+      let newlineIdx = buffer.indexOf('\n')
+      while (newlineIdx >= 0) {
+        const line = buffer.slice(0, newlineIdx).trim()
+        buffer = buffer.slice(newlineIdx + 1)
+        newlineIdx = buffer.indexOf('\n')
+        if (line.length === 0) continue
+        void processLine(socket, line)
+      }
+    })
+  }
+
+  async function processLine(socket: Socket, line: string): Promise<void> {
+    let parsed: SubtaskIpcRequest
+    try {
+      parsed = JSON.parse(line) as SubtaskIpcRequest
+    } catch {
+      return
+    }
+    const id = typeof parsed.id === 'string' ? parsed.id : 'unknown'
+    const send = (res: SubtaskIpcResponse): void => {
+      if (!socket.destroyed) socket.write(`${JSON.stringify(res)}\n`)
+    }
+    if (typeof parsed.token !== 'string' || parsed.token.length === 0) {
+      send({ id, ok: false, error: 'missing session token' })
+      return
+    }
+    const chatId = resolveChatIdForToken(parsed.token)
+    if (chatId === null) {
+      send({ id, ok: false, error: 'invalid or expired session token' })
+      return
+    }
+    try {
+      const result = await handleTool(chatId, parsed)
+      send({ id, ok: true, result })
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      send({ id, ok: false, error: msg })
+    }
+  }
+
+  async function start(): Promise<void> {
+    if (server !== null) return
+    await ensureSocketDir(options.root)
+    await unlink(socketPath).catch(() => undefined)
+    await new Promise<void>((resolve, reject) => {
+      const srv = createServer(handleConnection)
+      srv.on('error', reject)
+      srv.listen(socketPath, () => {
+        server = srv
+        resolve()
+      })
+    })
+    await chmod(socketPath, 0o600).catch(() => undefined)
+    logger.info(`subtask IPC listening on ${socketPath}`)
+  }
+
+  async function stop(): Promise<void> {
+    tokenByChat.clear()
+    const srv = server
+    server = null
+    if (srv !== null) {
+      await new Promise<void>(resolve => srv.close(() => resolve()))
+    }
+    await unlink(socketPath).catch(() => undefined)
+  }
+
+  return {
+    socketPath,
+    start,
+    stop,
+    issueToken,
+    revokeToken,
+  }
+}
