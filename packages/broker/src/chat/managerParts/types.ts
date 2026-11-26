@@ -53,6 +53,8 @@ export interface ChatManagerOptions {
   hostOpTimeoutMs?: number
   /** Task setup-script 命令超时；默认 120s。 */
   setupScriptTimeoutMs?: number
+  /** task.archive 远端合并态检查超时；默认 3s，超时降级避免卡死归档。 */
+  archiveRemoteCheckTimeoutMs?: number
   /** 环境变量（供 setup-script 登录 shell 使用）。 */
   env?: NodeJS.ProcessEnv
   now?: () => Date
@@ -179,6 +181,8 @@ export interface ChatManagerOpsContext {
   tmux?: TmuxManager
   env: NodeJS.ProcessEnv
   setupScriptTimeoutMs: number
+  archiveRemoteCheckTimeoutMs: number
+  isStopping: () => boolean
   systemEnginesAllowed: () => boolean
   lazyEventsAllowed: () => boolean
   tasksAllowed: () => boolean
@@ -204,7 +208,12 @@ export interface ChatManagerOpsContext {
   recoverAfterHostDeath: (runtime: ChatRuntime) => Promise<void>
   ensureHost: (chatId: string) => Promise<ChatMeta>
   recycleIfStale: (runtime: ChatRuntime) => Promise<void>
-  requestHost: (runtime: ChatRuntime, op: ChatHostOp, body: unknown) => Promise<unknown>
+  requestHost: (
+    runtime: ChatRuntime,
+    op: ChatHostOp,
+    body: unknown,
+    timeoutMs?: number,
+  ) => Promise<unknown>
   emit: (chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string) => void
   handleLiveEvent: (runtime: ChatRuntime, seq: number, event: ChatStreamEvent) => void
 }

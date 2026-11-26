@@ -489,4 +489,18 @@ describe('GitManager worktree lifecycle & guards', () => {
     await gitMgr.branchDelete({ root: repo, branch: 'feat/git-234', force: true })
     expect((await gitMgr.worktreeList({ root: repo })).worktrees).toHaveLength(1)
   })
+
+  it('mergeCheck reports NOT_FOUND instead of missing git binary when worktree directory was removed', async () => {
+    const repo = await createRepo()
+    const wtRoot = await newDir('starhive-wt-missing-')
+    const gitMgr = createGitManager({ home: repo, worktreesDir: wtRoot, logger: silentLogger })
+
+    await expect(
+      gitMgr.mergeCheck({
+        root: join(wtRoot, 'does-not-exist'),
+        branch: 'task/gone',
+        baseRef: 'main',
+      }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  })
 })

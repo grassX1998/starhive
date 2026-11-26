@@ -1,4 +1,5 @@
 import { chmodSync, lstatSync, mkdirSync, rmSync, statSync } from 'node:fs'
+import { connect, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
@@ -82,4 +83,55 @@ export function socketFileUid(socketPath: string): number | null {
   } catch {
     return null
   }
+}
+
+export function listenUnixServer(server: Server, path: string): Promise<void> {
+  return new Promise<void>((resolvePromise, reject) => {
+    const onError = (error: Error): void => {
+      server.off('listening', onListening)
+      reject(error)
+    }
+    const onListening = (): void => {
+      server.off('error', onError)
+      resolvePromise()
+    }
+    server.once('error', onError)
+    server.once('listening', onListening)
+    server.listen(path)
+  })
+}
+
+export function probeLiveListener(path: string): Promise<boolean> {
+  return new Promise<boolean>(resolvePromise => {
+    const socket = connect(path)
+    const finish = (alive: boolean): void => {
+      socket.destroy()
+      resolvePromise(alive)
+    }
+    socket.once('connect', () => finish(true))
+    socket.once('error', () => finish(false))
+  })
+}
+
+export function closeUnixServer(
+  server: Server,
+  sockets?: Set<Socket>,
+  timeoutMs = 1_000,
+): Promise<void> {
+  if (sockets !== undefined) {
+    for (const sock of sockets) sock.destroy()
+    sockets.clear()
+  }
+  return new Promise<void>(resolvePromise => {
+    let done = false
+    const finish = (): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolvePromise()
+    }
+    const timer = setTimeout(finish, timeoutMs)
+    timer.unref?.()
+    server.close(() => finish())
+  })
 }

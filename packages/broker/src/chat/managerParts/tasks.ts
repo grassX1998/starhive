@@ -531,8 +531,20 @@ export function createTaskOpHandlers(
 
       let remoteMerged = false
       let remoteInfo: Awaited<ReturnType<NonNullable<typeof ctx.checkRemoteMerged>>> = null
-      if (ctx.checkRemoteMerged !== undefined) {
-        remoteInfo = await ctx.checkRemoteMerged(activeLatest).catch(() => null)
+      if (parsed.data.force !== true && ctx.checkRemoteMerged !== undefined) {
+        const timeoutMs = Math.max(50, ctx.archiveRemoteCheckTimeoutMs)
+        let timer: NodeJS.Timeout | undefined
+        try {
+          remoteInfo = await Promise.race([
+            ctx.checkRemoteMerged(activeLatest).catch(() => null),
+            new Promise<null>(resolveTimeout => {
+              timer = setTimeout(() => resolveTimeout(null), timeoutMs)
+              timer.unref?.()
+            }),
+          ])
+        } finally {
+          if (timer !== undefined) clearTimeout(timer)
+        }
         remoteMerged = remoteInfo?.merged === true
       }
 
@@ -542,7 +554,12 @@ export function createTaskOpHandlers(
           branch: activeWt.branch,
           baseRef: activeWt.baseBranch,
         })
-        const merged = remoteMerged || (localCheck.isAncestor && localCheck.dirtyFiles === 0)
+        // Worktree 目录已不存在时，不得把主仓未提交改动误算成该 Worktree 的脏文件
+        const dirtyFiles = wtExists ? localCheck.dirtyFiles : 0
+        const merged =
+          remoteMerged ||
+          (!wtExists && localCheck.headSha === null) ||
+          (localCheck.isAncestor && dirtyFiles === 0)
         if (!merged) {
           return {
             archived: false,
@@ -550,7 +567,7 @@ export function createTaskOpHandlers(
               reason: 'not_merged',
               branch: activeWt.branch,
               baseBranch: activeWt.baseBranch,
-              dirtyFiles: localCheck.dirtyFiles,
+              dirtyFiles,
               unpushedCommits: localCheck.unpushedCommits,
               ...(remoteInfo?.prState !== undefined ? { prState: remoteInfo.prState } : {}),
               ...(remoteInfo?.prUrl !== undefined ? { prUrl: remoteInfo.prUrl } : {}),
@@ -603,10 +620,12 @@ export function createTaskOpHandlers(
 
         if (activeWt.branch !== activeWt.baseBranch) {
           try {
+            // 归档门禁已按本地基线与远端跟踪基线完成合并校验（或已显式 force/remoteMerged）；
+            // 主仓本地 HEAD 可能落后于 origin/<base>，若用 -d 会误报未合并并导致半归档残留，此处统一 -D 清理。
             await git.branchDelete({
               root: projectRoot,
               branch: activeWt.branch,
-              force: forceCleanup,
+              force: true,
             })
             branchDeleted = true
           } catch (error) {
