@@ -21,7 +21,7 @@ const SUBAGENT_TOOL_NAMES = new Set([
   'delegate_task',
 ])
 
-const NON_SUBAGENT_TOOL_NAMES = new Set([
+export const NON_SUBAGENT_TOOL_NAMES = new Set([
   'manage_task',
   'manage_subagents',
   'define_subagent',
@@ -37,6 +37,22 @@ const NON_SUBAGENT_TOOL_NAMES = new Set([
   'task_create',
   'taskupdate',
   'task_update',
+  'taskstatus',
+  'task_status',
+  'taskcancel',
+  'task_cancel',
+  'taskrevive',
+  'task_revive',
+  'taskreply',
+  'task_reply',
+  'taskmessage',
+  'task_message',
+  'taskreport',
+  'task_report',
+  'wait_for_user',
+  'wait_for_background_tasks',
+  'background_output',
+  'background_cancel',
 ])
 
 export type ChatToolCallEvent = Extract<ChatStreamEvent, { type: 'tool_call' }>

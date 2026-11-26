@@ -173,6 +173,7 @@ export interface ChatSnapshotBuildInput {
   model?: ChatModelSnapshot
   revert?: ChatRevertSnapshot
   questions?: readonly ChatQuestionRequestEvent[]
+  runningTools?: readonly Extract<ChatStreamEvent, { type: 'tool_call' }>[]
   subscriptionId?: string
 }
 
@@ -305,6 +306,28 @@ export function buildChatSnapshotEvent(
   if (input.revert !== undefined) {
     if (partFits(input.revert)) snapshot.revert = input.revert
     else frameTruncated = true
+  }
+  if (input.runningTools !== undefined && input.runningTools.length > 0) {
+    const compactTool = (
+      tool: Extract<ChatStreamEvent, { type: 'tool_call' }>,
+      stripPayloads: boolean,
+    ): Extract<ChatStreamEvent, { type: 'tool_call' }> => {
+      if (!stripPayloads) return tool
+      const { input: _in, output: _out, ...rest } = tool
+      return rest
+    }
+    const baseList = input.runningTools.slice(0, 64)
+    let kept = baseList
+    if (!partFits(kept)) {
+      kept = baseList.map(tool => compactTool(tool, true))
+    }
+    while (kept.length > 0 && !partFits(kept)) {
+      kept = kept.slice(0, -1)
+    }
+    if (kept.length > 0) {
+      snapshot.runningTools = kept
+    }
+    if (kept.length < input.runningTools.length) frameTruncated = true
   }
 
   const messages = input.messages.slice(-200)

@@ -20,7 +20,7 @@ import { ReasoningBlock, ReasoningGroup } from './ReasoningBlock'
 import type { BlobLoader } from './ToolBlobOutput'
 import { ToolCard } from './ToolCard'
 import { ToolGroup } from './ToolGroup'
-import { protocolToolKind, toolDetailLines } from './toolKind'
+import { protocolToolKind, summarizeSubagentChildren, toolDetailLines } from './toolKind'
 import { MessageTime, UserMessage } from './UserMessage'
 import { isEmptyAssistantItem, isGroupableTool, scanWorkBlockRun } from './workBlock'
 
@@ -316,6 +316,7 @@ export function MessageList({
     const item = displayTool(source)
     const children = childrenByParent.get(item.toolId) ?? []
     const nested = children.length === 0 ? undefined : renderNestedTools(children)
+    const childStats = children.length === 0 ? undefined : summarizeSubagentChildren(children)
     return (
       <ToolCard
         item={item}
@@ -327,6 +328,7 @@ export function MessageList({
           : {})}
         {...(v3 && item.durationMs !== undefined ? { durationMs: item.durationMs } : {})}
         {...(nested === undefined ? {} : { children: nested })}
+        {...(childStats === undefined ? {} : { childStats })}
         {...(loadBlob === undefined ? {} : { loadBlob })}
         {...(showChildHistory && onOpenChildSession !== undefined
           ? { onOpenChildSession }

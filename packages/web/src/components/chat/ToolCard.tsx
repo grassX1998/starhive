@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
@@ -6,12 +6,14 @@ import type { ChatToolItem } from '../../state/chatStore'
 import { FilePathText } from './FilePathText'
 import { ToolBlobOutput, ToolBlobSection, type BlobLoader } from './ToolBlobOutput'
 import {
+  effectiveToolDurationMs,
   inferToolKind,
   parseExitCode,
   splitToolSummaryPath,
   subagentDisplayTitle,
   toolCommand,
   toolTarget,
+  type SubagentActivityStats,
   type ToolCardKind,
 } from './toolKind'
 
@@ -58,6 +60,8 @@ export interface ToolCardProps {
   durationMs?: number
   /** chat.v3：子代理 / 嵌套工具调用（缩进在父卡内部，可折叠）。 */
   children?: ReactNode
+  /** chat.v3：嵌套子工具的步数与当前活动摘要（用于子代理卡片底部栏展示）。 */
+  childStats?: SubagentActivityStats
   /** chat.v3：完整输出 blob 的加载器。 */
   loadBlob?: BlobLoader
   /** 只有协商 chat.v3 后才显示 v3 专属输出。 */
@@ -106,24 +110,49 @@ export function ToolCard({
   detail,
   durationMs,
   children,
+  childStats,
   loadBlob,
   v3 = false,
   onOpenChildSession,
 }: ToolCardProps): ReactNode {
   const [open, setOpen] = useState(false)
   const resolvedKind = kind ?? inferToolKind(item.name, item.summary)
-  const displayTitle =
-    resolvedKind === 'agent' || item.childRef !== undefined
-      ? subagentDisplayTitle(item).fullTitle
-      : item.summary
+  const isSubagent = resolvedKind === 'agent' || item.childRef !== undefined
+  const isActive = item.status === 'running' || item.status === 'started'
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (!isSubagent || !isActive || item.startedAt === undefined) return
+    const timer = setInterval(() => setNowMs(Date.now()), 1_000)
+    return () => clearInterval(timer)
+  }, [isSubagent, isActive, item.startedAt])
+
+  const displayTitle = isSubagent ? subagentDisplayTitle(item).fullTitle : item.summary
   const titleFileParts =
     resolvedKind === 'read' || resolvedKind === 'write'
       ? splitToolSummaryPath(displayTitle)
       : null
   const tone = toolStatusTone(item.status)
-  const duration = durationText(durationMs)
+  const effectiveDurationMs =
+    isSubagent && isActive ? effectiveToolDurationMs(item, nowMs) : durationMs
+  const duration = durationText(effectiveDurationMs)
   const details = detail === undefined ? inferredDetails(item, resolvedKind) : detail
   const command = resolvedKind === 'shell' ? toolCommand(item) : undefined
+
+  const childFooterText = (() => {
+    const steps = childStats?.stepCount ?? 0
+    const activity = childStats?.activeToolSummary ?? childStats?.lastToolSummary
+    if (isActive) {
+      if (activity !== undefined) {
+        return steps > 0 ? `进行中 · ${steps} 步 · ${activity}` : `进行中 · ${activity}`
+      }
+      return steps > 0 ? `子会话运行中 · 已执行 ${steps} 步` : '子会话正在后台运行'
+    }
+    if (item.status === 'failed') {
+      return steps > 0 ? `子会话执行失败 · ${steps} 步` : '子会话执行失败'
+    }
+    return steps > 0 ? `子会话已完成 · 共 ${steps} 步` : '子会话已完成'
+  })()
 
   const hasInputRef = v3 && item.inputRef !== undefined
   const hasOutputRef = v3 && item.outputRef !== undefined
@@ -170,9 +199,18 @@ export function ToolCard({
         {hasDetail ? <Icon name="chev" className={open ? 'chev open' : 'chev'} /> : null}
       </button>
       {v3 && item.childRef !== undefined && onOpenChildSession !== undefined ? (
-        <div className="cchild">
-          <Icon name="agent" />
-          <span className="grow">{displayTitle}</span>
+        <div className={`cchild${isActive ? ' active' : ''}`}>
+          {isActive ? (
+            <span className="sst subrun" aria-hidden="true">
+              <span className="ring" />
+              <span className="core" />
+            </span>
+          ) : (
+            <Icon name="agent" />
+          )}
+          <span className="grow cchild-status" title={childFooterText}>
+            {childFooterText}
+          </span>
           <button
             type="button"
             className="btn sm"

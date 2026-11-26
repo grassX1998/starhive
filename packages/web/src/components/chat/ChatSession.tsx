@@ -30,6 +30,7 @@ import {
 import type { AgentRuntimeSnapshot } from '../editor/AgentInspectorPanel'
 import { extractAgentPlan } from '../editor/agentPlan'
 import { isExplicitBackgroundTool, isSubagentTool } from './BackgroundTasksBar'
+import { summarizeSubagentChildren, type SubagentActivityStats } from './toolKind'
 import type { CatalogSheetKind, ChangesDiffData } from './CatalogSheet'
 import { ChatView, type ChatCatalogStatus } from './ChatView'
 import { EFFORT_LABEL, GROUPED_EFFORT_LABEL, groupModelCatalog } from './composerUtils'
@@ -531,11 +532,17 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
   const runtimeSnapshot = useMemo<AgentRuntimeSnapshot>(() => {
     const subagents: ChatToolItem[] = []
     const bgTasks: ChatToolItem[] = []
+    const childrenByParent = new Map<string, ChatToolItem[]>()
     let runningSubagents = 0
     let runningBgTasks = 0
     for (const item of state.items) {
       if (item.kind !== 'tool') continue
-      if (item.parentId !== undefined) continue
+      if (item.parentId !== undefined) {
+        const list = childrenByParent.get(item.parentId)
+        if (list === undefined) childrenByParent.set(item.parentId, [item])
+        else list.push(item)
+        continue
+      }
       const lowerName = item.name.toLowerCase()
       if (
         lowerName === 'ask_question' ||
@@ -552,6 +559,10 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
         bgTasks.push(item)
         if (isRunning) runningBgTasks += 1
       }
+    }
+    const subagentStats: Record<string, SubagentActivityStats> = {}
+    for (const [parentId, children] of childrenByParent) {
+      subagentStats[parentId] = summarizeSubagentChildren(children)
     }
     const models = catalog?.models ?? []
     const { byModelId } = groupModelCatalog(models)
@@ -600,6 +611,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       ...(latestPlan === undefined ? {} : { latestPlan }),
       ...(planArtifacts.length === 0 ? {} : { planArtifacts }),
       subagents,
+      ...(Object.keys(subagentStats).length === 0 ? {} : { subagentStats }),
       bgTasks,
       runningSubagents: effectiveRunningSubagents,
       runningBgTasks: effectiveRunningBgTasks,
@@ -691,6 +703,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       hasMoreHistory={state.historyBeforeSeq !== undefined}
       loadingOlderHistory={loadingOlderHistory}
       onLoadOlderHistory={loadOlderHistory}
+      expectedRunningSubagents={runtimeSnapshot.runningSubagents}
       {...(props.subtaskReadOnly === undefined ? {} : { subtaskReadOnly: props.subtaskReadOnly })}
     />
   )

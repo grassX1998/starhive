@@ -129,11 +129,10 @@ class OpencodeEngineAdapter implements EngineAdapter {
   private catalogDirty = false
 
   constructor() {
-    this.abortListener = () => {
-      void this.close()
-    }
-    const emit = (event: AdapterEvent): void => {
-      this.queue.push(event)
+    this.abortListener = () => void this.close()
+    const emit = (event: AdapterEvent): void => this.queue.push(event)
+    const setCurrentAgent = (agent: string): void => {
+      this.currentAgent = agent
     }
     this.shellPoller = new OpencodeShellPoller({
       http: this.http,
@@ -163,9 +162,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
       getPendingAgent: () => this.pendingAgent,
       getRuntimeModel: () => this.runtime?.model,
       noteCurrentModel: (model, shouldEmit) => this.noteCurrentModel(model, shouldEmit),
-      setCurrentAgent: agent => {
-        this.currentAgent = agent
-      },
+      setCurrentAgent,
       scheduleCatalogRefresh: () => this.scheduleCatalogRefresh(),
       emit,
     })
@@ -180,14 +177,13 @@ class OpencodeEngineAdapter implements EngineAdapter {
       getCurrentModel: () => this.currentModel,
       getCurrentAgent: () => this.currentAgent,
       getPendingAgent: () => this.pendingAgent,
-      setCurrentAgent: agent => {
-        this.currentAgent = agent
-      },
+      setCurrentAgent,
       noteCurrentModel: (model, shouldEmit) => this.noteCurrentModel(model, shouldEmit),
       noteSessionTitle: title => this.noteSessionTitle(title),
       modelLimitFor: model => lookupOpencodeModelLimit(this.modelLimits, model),
       scheduleCatalogRefresh: () => this.scheduleCatalogRefresh(),
       loadModelLimits: () => this.loadModelLimits(),
+      onBackgroundSubagentsChanged: () => this.sse.syncBackgroundChildReconcileTimer(),
       emit,
     })
     this.sse = new OpencodeSseController({
@@ -202,6 +198,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
       onEvent: raw => this.eventRouter.handleEvent(raw),
       noteSessionTitle: title => this.noteSessionTitle(title),
       getActiveBackgroundChildIds: () => this.eventRouter.activeBackgroundSubagentChildIds(),
+      discoverRunningChildren: raw => this.eventRouter.discoverRunningChildren(raw),
       reconcileBackgroundChild: (childSessionId, state, lastText) =>
         this.eventRouter.reconcileBackgroundChild(childSessionId, state, lastText),
       emit,
@@ -862,6 +859,10 @@ class OpencodeEngineAdapter implements EngineAdapter {
       this.legacyPlaceholderTitle = true
       this.triggerTitleGeneration()
     }
+    const sessionsRaw = await this.http.getJson('/api/session').catch(() => undefined)
+    if (sessionsRaw !== undefined) {
+      this.eventRouter.discoverRunningChildren(sessionsRaw)
+    }
   }
 
   private scheduleCatalogRefresh(): void {
@@ -875,10 +876,9 @@ class OpencodeEngineAdapter implements EngineAdapter {
   }
 
   private clearCatalogTimer(): void {
-    if (this.catalogTimer !== null) {
-      clearTimeout(this.catalogTimer)
-      this.catalogTimer = null
-    }
+    if (this.catalogTimer === null) return
+    clearTimeout(this.catalogTimer)
+    this.catalogTimer = null
   }
 
   private async refreshCatalogAndEmit(): Promise<void> {

@@ -297,6 +297,8 @@ export class ClaudeSubagentTracker {
     extra: { summary?: string; output?: string; durationMs?: number } = {},
   ): void {
     const described = describeTool(record.name, record.input)
+    const durationMs =
+      extra.durationMs ?? (status === 'running' ? elapsedMs(record.startedAt) : undefined)
     this.deps.emit({
       type: 'tool_call',
       id: record.toolUseId,
@@ -309,7 +311,7 @@ export class ClaudeSubagentTracker {
       ...(described.detail !== undefined ? { detail: described.detail } : {}),
       ...(record.parentId !== undefined ? { parentId: record.parentId } : {}),
       ...(record.childRef !== undefined ? { childRef: record.childRef } : {}),
-      ...(extra.durationMs !== undefined ? { durationMs: extra.durationMs } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
     })
   }
 

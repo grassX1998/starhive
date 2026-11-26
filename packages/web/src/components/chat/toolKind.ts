@@ -1,4 +1,4 @@
-import type { ChatToolDetail } from '@starhive/protocol'
+import { NON_SUBAGENT_TOOL_NAMES, type ChatToolDetail } from '@starhive/protocol'
 
 import { CHAT_UI } from '../../copy'
 import type { ChatToolItem } from '../../state/chatStore'
@@ -24,23 +24,7 @@ const EXACT_AGENT_NAMES = new Set([
   'delegate',
   'delegate_task',
 ])
-const NON_SUBAGENT_NAMES = new Set([
-  'manage_task',
-  'manage_subagents',
-  'define_subagent',
-  'taskoutput',
-  'task_output',
-  'taskstop',
-  'task_stop',
-  'tasklist',
-  'task_list',
-  'taskget',
-  'task_get',
-  'taskcreate',
-  'task_create',
-  'taskupdate',
-  'task_update',
-])
+const NON_SUBAGENT_NAMES = NON_SUBAGENT_TOOL_NAMES
 const WEB_NAMES = ['web', 'webfetch', 'fetch', 'browse', 'http']
 const WRITE_NAMES = ['write', 'edit', 'multiedit', 'apply_patch', 'patch', 'notebookedit', 'create']
 
@@ -252,6 +236,91 @@ export function subagentDisplayTitle(
   }
   const fullTitle = description.length > 0 ? `${subagentType}：${description}` : subagentType
   return { subagentType, description: description.length > 0 ? description : subagentType, fullTitle }
+}
+
+/** 紧凑耗时格式化（如 `12s` / `1m24s` / `1h05m`），供子代理状态条与右侧面板共用。 */
+export function formatCompactDurationMs(durationMs?: number): string {
+  if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return ''
+  const totalSec = Math.max(0, Math.round(durationMs / 1000))
+  if (totalSec < 60) return `${totalSec}s`
+  const totalMin = Math.floor(totalSec / 60)
+  if (totalMin < 60) return `${totalMin}m${totalSec % 60}s`
+  const hours = Math.floor(totalMin / 60)
+  const mins = totalMin % 60
+  return `${hours}h${String(mins).padStart(2, '0')}m`
+}
+
+/** 计算工具项当前有效耗时（运行中按 startedAt 实时累加，终态取协议 durationMs）。 */
+export function effectiveToolDurationMs(
+  item: Pick<ChatToolItem, 'status' | 'durationMs' | 'startedAt'>,
+  nowMs: number,
+): number | undefined {
+  const active = item.status === 'running' || item.status === 'started'
+  if (active) {
+    if (item.startedAt !== undefined) return Math.max(0, nowMs - item.startedAt)
+    return item.durationMs
+  }
+  return item.durationMs
+}
+
+export interface SubagentActivityStats {
+  stepCount: number
+  activeToolSummary?: string
+  lastToolSummary?: string
+}
+
+/** 从嵌套子工具调用中汇总子代理执行步数与当前/最近动作。 */
+export function summarizeSubagentChildren(children: readonly ChatToolItem[]): SubagentActivityStats {
+  let activeToolSummary: string | undefined
+  let lastToolSummary: string | undefined
+  for (const child of children) {
+    const summary = child.summary.trim()
+    if (summary.length > 0) {
+      lastToolSummary = summary
+      if (child.status === 'running' || child.status === 'started') {
+        activeToolSummary = summary
+      }
+    }
+  }
+  return {
+    stepCount: children.length,
+    ...(activeToolSummary !== undefined ? { activeToolSummary } : {}),
+    ...(lastToolSummary !== undefined ? { lastToolSummary } : {}),
+  }
+}
+
+export interface GroupedSubagentEntry {
+  item: ChatToolItem
+  runs: number
+  toolIds: string[]
+}
+
+/** 按 childRef 合并同一子会话的多次派发/唤醒记录（保留活跃态或最新一次，统计执行轮次与全部 toolId）。 */
+export function groupSubagentsByChildRef(
+  items: readonly ChatToolItem[],
+): GroupedSubagentEntry[] {
+  const result: GroupedSubagentEntry[] = []
+  const byChildRef = new Map<string, number>()
+  for (const item of items) {
+    if (item.childRef === undefined) {
+      result.push({ item, runs: 1, toolIds: [item.toolId] })
+      continue
+    }
+    const existingIdx = byChildRef.get(item.childRef)
+    if (existingIdx === undefined) {
+      byChildRef.set(item.childRef, result.length)
+      result.push({ item, runs: 1, toolIds: [item.toolId] })
+      continue
+    }
+    const existing = result[existingIdx]!
+    const existingActive = existing.item.status === 'running' || existing.item.status === 'started'
+    const nextActive = item.status === 'running' || item.status === 'started'
+    const chosen = nextActive || !existingActive ? item : existing.item
+    existing.item = chosen
+    existing.runs += 1
+    if (!existing.toolIds.includes(item.toolId)) existing.toolIds.push(item.toolId)
+  }
+  return result
 }
 
 /** 从工具输出或摘要里解析退出码；没有时返回 undefined（界面不显示耗时/退出码）。 */

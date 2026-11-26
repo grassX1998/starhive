@@ -151,11 +151,39 @@ export function applySnapshotEvent(
     nextItemId += 1
   }
 
-  // v3 快照携带 todo/usage/model/queue/questions/revert/plan；v2 快照没有这些字段，按全量状态清空。
+  // v3 快照携带 todo/usage/model/queue/questions/revert/plan/runningTools；v2 快照没有这些字段，按全量状态清空。
   const v3 = event as typeof event &
     Partial<
-      Pick<ChatSnapshotEventV3, 'todo' | 'usage' | 'model' | 'questions' | 'queue' | 'revert' | 'plan'>
+      Pick<
+        ChatSnapshotEventV3,
+        'todo' | 'usage' | 'model' | 'questions' | 'queue' | 'revert' | 'plan' | 'runningTools'
+      >
     >
+  const nowMs = Date.now()
+  for (const tool of v3.runningTools ?? []) {
+    if (tool.status !== 'started' && tool.status !== 'running') continue
+    const startedAt =
+      tool.durationMs !== undefined ? Math.max(0, nowMs - tool.durationMs) : nowMs
+    items.push({
+      kind: 'tool',
+      id: `tool-${nextItemId}`,
+      toolId: tool.id,
+      name: tool.name,
+      status: tool.status,
+      summary: tool.summary,
+      ...(tool.input === undefined ? {} : { input: tool.input }),
+      ...(tool.inputRef === undefined ? {} : { inputRef: tool.inputRef }),
+      ...(tool.output === undefined ? {} : { output: tool.output }),
+      ...(tool.kind === undefined ? {} : { toolKind: tool.kind }),
+      ...(tool.parentId === undefined ? {} : { parentId: tool.parentId }),
+      ...(tool.childRef === undefined ? {} : { childRef: tool.childRef }),
+      ...(tool.detail === undefined ? {} : { detail: tool.detail }),
+      ...(tool.durationMs === undefined ? {} : { durationMs: tool.durationMs }),
+      ...(tool.outputRef === undefined ? {} : { outputRef: tool.outputRef }),
+      startedAt,
+    })
+    nextItemId += 1
+  }
   // 已回答记录是本地摘要，快照不携带；重连时保留在消息流里。
   for (const item of state.items) {
     if (item.kind !== 'answered') continue

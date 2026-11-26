@@ -172,6 +172,8 @@ export interface ChatViewProps {
   hasMoreHistory?: boolean
   loadingOlderHistory?: boolean
   onLoadOlderHistory?: () => Promise<void> | void
+  /** 摘要估算的运行中子 Agent 数（供尾页同步期间兜底提示）。 */
+  expectedRunningSubagents?: number
 }
 
 export function chatErrorText(kind: ChatErrorKind): string {
@@ -694,6 +696,10 @@ export function ChatView(props: ChatViewProps): ReactNode {
         reconnected={props.reconnected === true}
         features={features}
         bgTasks={bgTasks}
+        allItems={state.items}
+        expectedRunningSubagents={
+          inChildView ? 0 : (props.expectedRunningSubagents ?? state.summary?.runningSubagents ?? 0)
+        }
         {...(state.todo === undefined ? {} : { todo: state.todo })}
         {...(question === undefined ? {} : { question })}
         {...(proposal === undefined ? {} : { proposal })}

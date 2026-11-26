@@ -503,7 +503,7 @@ export const chatSnapshotEventSchema = z
   })
   .strict()
 
-/** chat.v3 快照：pending 接受 edit/plan，并带 todo/usage/queue/model/revert/questions。 */
+/** chat.v3 快照：pending 接受 edit/plan，并带 todo/usage/queue/model/revert/questions/runningTools。 */
 export const chatSnapshotEventV3Schema = chatSnapshotEventSchema
   .extend({
     pending: z.array(chatApprovalRequestEventAnySchema).max(MAX_PENDING_APPROVALS),
@@ -514,6 +514,8 @@ export const chatSnapshotEventV3Schema = chatSnapshotEventSchema
     model: chatModelSnapshotSchema.optional(),
     revert: chatRevertSnapshotSchema.optional(),
     questions: z.array(chatQuestionRequestEventSchema).max(MAX_PENDING_APPROVALS).optional(),
+    /** 当前仍在运行的工具（子代理 / 后台任务等），用于长对话尾页回放或重连后立即恢复状态。 */
+    runningTools: z.array(chatToolCallEventSchema).max(64).optional(),
   })
   .strict()
 
@@ -608,6 +610,9 @@ export const chatEventSchemaV3 = z
       validateApprovalRequestShape(event, ctx)
     }
     if (event.type === 'question_req') validateInteractionEventSize(event, ctx)
+    if (event.type === 'snapshot' && event.runningTools !== undefined) {
+      for (const tool of event.runningTools) validateToolCallDetail(tool, ctx)
+    }
   })
 
 /**
@@ -707,6 +712,7 @@ function projectSnapshotToV2(event: ChatSnapshotEventV3): ChatStreamEvent {
     model: _model,
     revert: _revert,
     questions: _questions,
+    runningTools: _runningTools,
     pending,
     messages,
     ...rest
@@ -828,6 +834,20 @@ export function projectChatEventWithoutLazy(seq: number, event: ChatStreamEvent)
       if (event.inputRef === undefined) return event
       const { inputRef: _inputRef, ...rest } = event
       return rest
+    }
+    case 'snapshot': {
+      const v3 = event as ChatSnapshotEventV3
+      if (v3.runningTools === undefined || !v3.runningTools.some(tool => tool.inputRef !== undefined)) {
+        return event
+      }
+      return {
+        ...v3,
+        runningTools: v3.runningTools.map(tool => {
+          if (tool.inputRef === undefined) return tool
+          const { inputRef: _inputRef, ...rest } = tool
+          return rest
+        }),
+      }
     }
     default:
       return event
