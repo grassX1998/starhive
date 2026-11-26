@@ -395,7 +395,11 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
       }
     }
     if (attempt.version === undefined) {
-      const reason = attempt.result.error ?? `退出码 ${attempt.result.code ?? '未知'}`
+      const reason =
+        attempt.result.error ??
+        (attempt.result.code === 0
+          ? `无法从输出解析版本（${attempt.result.stdout.trim().slice(0, 80) || '空输出'}）`
+          : `退出码 ${attempt.result.code ?? '未知'}`)
       return { status: { status: 'missing', error: `${name} --version 失败：${reason}`.slice(0, 4000) } }
     }
     return { status: { status: 'ready', activeVersion: attempt.version }, binPath }
