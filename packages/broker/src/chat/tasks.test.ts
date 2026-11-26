@@ -18,7 +18,7 @@ import { createTmuxManager } from '../tmux.js'
 import { startAgentHost, type AgentHostHandle } from './agent-host.js'
 import type { AgentRuntimeProvider, EngineAdapterFactory } from './contracts.js'
 import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
-import { readChatMeta, writeChatMeta } from './log.js'
+import { appendChatEvents, readChatMeta, writeChatMeta } from './log.js'
 import { createChatManager, type ChatManager } from './manager.js'
 import { StubEngineAdapter } from './stub-adapter.js'
 
@@ -102,12 +102,12 @@ afterEach(async () => {
   for (const cleanup of tmuxCleanup.splice(0)) {
     await cleanup().catch(() => undefined)
   }
-  for (const manager of managers.splice(0)) {
-    await manager.stop().catch(() => undefined)
-  }
   for (const host of hosts.splice(0)) {
     host.hardStop()
     await host.done.catch(() => undefined)
+  }
+  for (const manager of managers.splice(0)) {
+    await manager.stop().catch(() => undefined)
   }
   for (const dir of dirs.splice(0)) {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
@@ -671,5 +671,211 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       },
       extraPathDirs: ['/tmp/starhive-task-bin'],
     })
+  })
+
+  it('task.archive succeeds when branch is based on origin/main ahead of stale local main', async () => {
+    const brokerRoot = await newDir('starhive-task-origin-ahead-')
+    const bareRemote = await newDir('starhive-task-remote-')
+    await git(bareRemote, ['init', '--bare', '-b', 'main'])
+    const repo = await createRepo()
+    await git(repo, ['remote', 'add', 'origin', bareRemote])
+    await git(repo, ['push', '-u', 'origin', 'main'])
+
+    // Advance origin/main from another clone while local repo's main stays behind
+    const otherClone = await newDir('starhive-task-other-')
+    await git(otherClone, ['clone', '-q', bareRemote, '.'])
+    await git(otherClone, ['config', 'user.email', 'test@example.com'])
+    await git(otherClone, ['config', 'user.name', 'Test'])
+    await writeFile(join(otherClone, 'upstream.txt'), 'newer commit\n')
+    await git(otherClone, ['add', '--', 'upstream.txt'])
+    await git(otherClone, ['commit', '-q', '-m', 'upstream advance'])
+    await git(otherClone, ['push', '-q', 'origin', 'main'])
+
+    const wtRoot = join(brokerRoot, 'worktrees')
+    const gitMgr = createGitManager({ home: brokerRoot, worktreesDir: wtRoot, logger: silentLogger })
+    const manager = createChatManager({
+      root: brokerRoot,
+      home: brokerRoot,
+      git: gitMgr,
+      runtimeProvider: runtimeProvider(),
+      launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
+      tasksAllowed: () => true,
+      sink: { sendEvent: () => true },
+      logger: silentLogger,
+    })
+    managers.push(manager)
+    await manager.start()
+
+    // Task creates worktree from origin/main (ahead of stale local main)
+    const created = (await manager.dispatch('task.create', {
+      opId: 'origin-ahead-1',
+      projectPath: repo,
+      engine: 'claude',
+      baseRef: 'main',
+      fetchRemote: true,
+      branch: 'task/origin-ahead',
+      clientProto: 3,
+    })) as TaskCreateResponse
+
+    // Archiving without force must NOT fail on `git branch -d` against stale local HEAD
+    const archived = (await manager.dispatch('task.archive', {
+      chatId: created.chatId,
+      force: false,
+      clientProto: 3,
+    })) as TaskArchiveResponse
+
+    expect(archived).toEqual({
+      archived: true,
+      reason: 'merged',
+      cleanup: {
+        worktreeRemoved: true,
+        branchDeleted: true,
+        terminalsKilled: 0,
+        sharedByOthers: false,
+      },
+    })
+    await expect(lstat(created.worktree.path)).rejects.toMatchObject({ code: 'ENOENT' })
+    const remainingBranches = (await gitMgr.branches({ root: repo })).branches.map(b => b.name)
+    expect(remainingBranches).not.toContain('task/origin-ahead')
+    const finalMeta = await readChatMeta(brokerRoot, created.chatId)
+    expect(finalMeta?.archived).toBe(true)
+    expect(finalMeta?.worktree?.cleanedAt).toBeDefined()
+  })
+
+  it('task.archive recovers missing worktree even if main repo is dirty, skips remote check on force, and bounds slow remote check', async () => {
+    const brokerRoot = await newDir('starhive-task-recover-')
+    const repo = await createRepo()
+    const wtRoot = join(brokerRoot, 'worktrees')
+    const gitMgr = createGitManager({ home: brokerRoot, worktreesDir: wtRoot, logger: silentLogger })
+
+    let remoteChecks = 0
+    const manager = createChatManager({
+      root: brokerRoot,
+      home: brokerRoot,
+      git: gitMgr,
+      runtimeProvider: runtimeProvider(),
+      launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
+      tasksAllowed: () => true,
+      archiveRemoteCheckTimeoutMs: 80,
+      checkRemoteMerged: async () => {
+        remoteChecks += 1
+        // Simulate hung GitHub/GitLab API call
+        await new Promise(resolve => setTimeout(resolve, 10_000))
+        return null
+      },
+      sink: { sendEvent: () => true },
+      logger: silentLogger,
+    })
+    managers.push(manager)
+    await manager.start()
+
+    // Case 1: force archive skips checkRemoteMerged entirely and completes immediately
+    const forced = (await manager.dispatch('task.create', {
+      opId: 'force-skip-1',
+      projectPath: repo,
+      engine: 'claude',
+      baseRef: 'main',
+      branch: 'task/force-skip',
+      clientProto: 3,
+    })) as TaskCreateResponse
+    const t0 = Date.now()
+    const forcedRes = (await manager.dispatch('task.archive', {
+      chatId: forced.chatId,
+      force: true,
+      clientProto: 3,
+    })) as TaskArchiveResponse
+    expect(forcedRes.archived).toBe(true)
+    expect(remoteChecks).toBe(0)
+    expect(Date.now() - t0).toBeLessThan(3_000)
+
+    // Case 2: worktree already removed on disk + main repo dirty + hung checkRemoteMerged
+    const partial = (await manager.dispatch('task.create', {
+      opId: 'partial-recover-1',
+      projectPath: repo,
+      engine: 'claude',
+      baseRef: 'main',
+      branch: 'task/partial-recover',
+      clientProto: 3,
+    })) as TaskCreateResponse
+    await gitMgr.worktreeRemove({ root: repo, path: partial.worktree.path, force: true })
+    await writeFile(join(repo, 'main-dirty.txt'), 'uncommitted in main repo\n')
+
+    const t1 = Date.now()
+    const recovered = (await manager.dispatch('task.archive', {
+      chatId: partial.chatId,
+      force: false,
+      clientProto: 3,
+    })) as TaskArchiveResponse
+    expect(recovered).toEqual({
+      archived: true,
+      reason: 'merged',
+      cleanup: {
+        worktreeRemoved: true,
+        branchDeleted: true,
+        terminalsKilled: 0,
+        sharedByOthers: false,
+      },
+    })
+    expect(remoteChecks).toBe(1)
+    expect(Date.now() - t1).toBeLessThan(3_000)
+  })
+
+  it('closed chat with more than 32 events replays completely to replayTo after closeChatInternal', async () => {
+    const brokerRoot = await newDir('starhive-task-replay-closed-')
+    const repo = await createRepo()
+    const wtRoot = join(brokerRoot, 'worktrees')
+    const gitMgr = createGitManager({ home: brokerRoot, worktreesDir: wtRoot, logger: silentLogger })
+
+    const replayedSeqs: number[] = []
+    const manager = createChatManager({
+      root: brokerRoot,
+      home: brokerRoot,
+      git: gitMgr,
+      runtimeProvider: runtimeProvider(),
+      launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
+      tasksAllowed: () => true,
+      sink: {
+        sendEvent: body => {
+          if (body.subscriptionId === 'sub-after-close') {
+            replayedSeqs.push(body.seq)
+          }
+          return true
+        },
+      },
+      logger: silentLogger,
+    })
+    managers.push(manager)
+    await manager.start()
+
+    const created = (await manager.dispatch('task.create', {
+      opId: 'replay-closed-1',
+      projectPath: repo,
+      engine: 'claude',
+      baseRef: 'main',
+      branch: 'task/replay-closed',
+      clientProto: 3,
+    })) as TaskCreateResponse
+
+    // Close the chat (sets runtime.stopping during close)
+    await manager.dispatch('chat.close', { chatId: created.chatId })
+
+    // Append 70 events (> REPLAY_BATCH_SIZE = 32) to simulate a closed session with multi-batch history
+    const entries = Array.from({ length: 70 }, (_, idx) => ({
+      seq: idx + 1,
+      event: { type: 'text_delta' as const, text: `chunk-${idx + 1}` },
+    }))
+    await appendChatEvents(brokerRoot, created.chatId, entries)
+
+    const sub = (await manager.dispatch('chat.subscribe', {
+      chatId: created.chatId,
+      fromSeq: 0,
+      subscriptionId: 'sub-after-close',
+      clientProto: 3,
+    })) as { subscriptionId: string; replayTo: number }
+    expect(sub.replayTo).toBe(70)
+
+    await vi.waitFor(() => expect(replayedSeqs).toHaveLength(70))
+    expect(replayedSeqs[0]).toBe(1)
+    expect(replayedSeqs.at(-1)).toBe(70)
   })
 })
