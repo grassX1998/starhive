@@ -2,12 +2,13 @@ import {
   isManagedEngine,
   type DeviceSummary,
   type EngineName,
+  type EngineStatus,
   type ProviderConfig,
   type SystemEngine,
 } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
-import { AGENT_UI, relativeTime } from '../../../copy'
+import { AGENT_UI } from '../../../copy'
 import { Icon } from '../../../icons'
 import { SegControl } from '../AgentConfigFields'
 import {
@@ -28,6 +29,7 @@ import {
   type SystemEngineDeviceChoice,
 } from '../agentModel'
 import type { WebAgentPlugin } from '../plugins/types'
+import { RuntimeStatusTable, summarizePluginFleet } from './RuntimeStatusTable'
 import type { AgentPanelContext } from './shared'
 
 export type PluginDetailSubtab = 'config' | 'subagents' | 'devices'
@@ -37,11 +39,15 @@ export interface AgentPluginDetailViewProps {
   plugin: WebAgentPlugin
   providers: readonly ProviderConfig[]
   devices: readonly DeviceSummary[]
+  probedEngines: Record<string, Partial<Record<EngineName, EngineStatus>>>
+  pending: Record<string, boolean>
+  openLogs: Record<string, boolean>
   updatingAll: Partial<Record<EngineName, boolean>>
   syncingModels: boolean
   probingDevice: Record<string, boolean>
   runningAutoUpdate: boolean
-  renderSystemCell: (device: DeviceSummary, engine: EngineName) => ReactNode
+  onToggleLog: (rowKey: string) => void
+  onUpdateDeviceEngine: (device: DeviceSummary, engine: EngineName) => void
   onUpdateAllSystem: (engine: EngineName) => void
   onSyncProviderModels: (provider?: ProviderConfig) => void
   onProbeAuth: (device: DeviceSummary) => void
@@ -227,7 +233,12 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
                 <div className="l">
                   系统本机自更新（
                   <span className="mono">{descriptor.lifecycle.updateCommandDisplay}</span>）
-                  <small>{AGENT_UI.engines.systemHint}</small>
+                  <small>
+                    {AGENT_UI.engines.systemHint(
+                      descriptor.label,
+                      descriptor.lifecycle.updateCommandDisplay,
+                    )}
+                  </small>
                 </div>
                 {ctx.canWrite ? (
                   <div className="chips">
@@ -435,63 +446,56 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
     )
   }
 
-  const renderDevicesTab = (): ReactNode => (
-    <>
-      <div className="sect">
-        {descriptor.label} 在各设备的安装与登录态
-        <span className="grow" />
-      </div>
-      <table className="vt">
-        <thead>
-          <tr>
-            <th>{AGENT_UI.engines.tableDevice}</th>
-            <th>
-              <Icon name={plugin.icon} /> {descriptor.label}
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {devices.map(device => {
-            const hasEngines =
-              device.engines !== undefined || ctx.liveEngines[device.deviceId] !== undefined
-            return (
-              <tr key={device.deviceId}>
-                <td className="dev">
-                  <div>
-                    <span
-                      className={`dot${device.status === 'online' ? '' : ' off'}`}
-                      style={{ display: 'inline-block', marginRight: 6 }}
-                    />
-                    {device.hostname}
-                  </div>
-                  <small>
-                    {device.os}
-                    {device.status === 'online'
-                      ? ''
-                      : ` · ${relativeTime(device.lastSeenAt)}在线`}
-                  </small>
-                  {device.status === 'online' && hasEngines ? (
-                    <button
-                      type="button"
-                      className="btn sm ghost probe-btn"
-                      disabled={props.probingDevice[device.deviceId] === true}
-                      onClick={() => props.onProbeAuth(device)}
-                    >
-                      <Icon name="refresh" />
-                      {props.probingDevice[device.deviceId] === true
-                        ? AGENT_UI.enginesV2.probingAuth
-                        : AGENT_UI.enginesV2.probeAuth}
-                    </button>
-                  ) : null}
-                </td>
-                <td>{props.renderSystemCell(device, engine)}</td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
-    </>
-  )
+  const renderDevicesTab = (): ReactNode => {
+    const fleet = summarizePluginFleet(engine, devices, ctx.liveEngines)
+    const busy = props.updatingAll[engine] === true || fleet.updatingCount > 0
+    return (
+      <>
+        <div className="rt-toolbar" style={{ marginTop: 14 }}>
+          <span className="rt-toolbar-title">
+            {`${descriptor.label} 在各设备的安装与登录态`}
+          </span>
+          <span className="grow" />
+          {ctx.canWrite && isGlobal ? (
+            <button
+              type="button"
+              className="btn sm"
+              aria-label={`全部更新 ${descriptor.label}`}
+              disabled={busy || fleet.onlineInstalledCount === 0}
+              onClick={() => props.onUpdateAllSystem(engine)}
+            >
+              <Icon name="up" />
+              {busy ? AGENT_UI.enginesV2.agyUpdatingAll : AGENT_UI.enginesV2.agyUpdateAll}
+            </button>
+          ) : null}
+        </div>
+        {devices.length === 0 ? (
+          <div className="rt-empty">{AGENT_UI.engines.noDevices}</div>
+        ) : (
+          <div className={`rt-card open${fleet.failedCount > 0 ? ' has-err' : ''}`}>
+            <RuntimeStatusTable
+              ctx={ctx}
+              perspective="plugin"
+              rows={devices.map(device => ({ device, plugin }))}
+              probedEngines={props.probedEngines}
+              pending={props.pending}
+              probingDevice={props.probingDevice}
+              openLogs={props.openLogs}
+              showProbePerRow
+              onToggleLog={props.onToggleLog}
+              onUpdateDeviceEngine={props.onUpdateDeviceEngine}
+              onProbeAuth={props.onProbeAuth}
+            />
+          </div>
+        )}
+        {descriptor.auth.loginCommand === undefined ? (
+          <p className="muted small" style={{ marginTop: 10 }}>
+            {AGENT_UI.enginesV2.agyAuthHint}
+          </p>
+        ) : null}
+      </>
+    )
+  }
 
   return (
     <>

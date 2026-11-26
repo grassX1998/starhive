@@ -200,7 +200,7 @@ export const AGENT_UI = {
     agySelfUpdateBadge: '本机自更新',
     agyUpdateAll: '更新全部在线设备',
     agyUpdatingAll: '正在更新…',
-    agyNoOnlineInstalled: '没有已安装 Antigravity 的在线设备',
+    noOnlineInstalled: (label: string): string => `没有已安装 ${label} 的在线设备`,
     agyVersionSummary: (version: string, ready: number, online: number): string =>
       `v${version.replace(/^v/i, '')} · ${ready}/${online} 在线已装`,
     agyOfflineVersionSummary: (version: string, count: number): string =>
@@ -209,8 +209,8 @@ export const AGENT_UI = {
       `多版本 (${versions.map(v => `v${v.replace(/^v/i, '')}`).join(' / ')})`,
     agyUpdatingCount: (count: number): string => `正在更新 ${count} 台设备`,
     agyNotDetected: '在线设备未检测到',
-    agyUpdateAllDone: (count: number): string =>
-      `已通知 ${count} 台在线设备执行 agy update`,
+    updateAllDone: (count: number, cmd: string): string =>
+      `已通知 ${count} 台在线设备执行 ${cmd}`,
     agyUpdateAllPartial: (ok: number, failed: number): string =>
       `已通知 ${ok} 台设备更新，${failed} 台触发失败`,
   },
@@ -492,9 +492,23 @@ export const AGENT_UI = {
       `${host} 不再安装 ${engine}（已装的保留，不再更新）`,
     installAgainToast: (host: string, engine: string): string =>
       `${host} 将按锁定版本安装 ${engine}`,
-    installStatus: '安装状态',
+    installStatus: '安装与运行状态',
     fails: (count: number): string => `${count} 项失败`,
     tableDevice: '设备',
+    tablePlugin: 'Agent 插件',
+    tableInstall: '安装与版本',
+    tableAuth: '登录态',
+    tableOps: '操作',
+    openPluginConfig: '配置 →',
+    expandMissing: '展开明细',
+    collapseMissing: '收起未安装项',
+    searchPlaceholder: '筛选插件或设备…',
+    noDevices: '暂无已接入设备。',
+    noMatches: '当前筛选条件下没有匹配的插件或设备。',
+    authFollowProvider: '跟随 Provider',
+    clientLoginHint: '需客户端登录',
+    copyError: '复制错误',
+    errorCopied: (host: string, label: string): string => `已复制 ${host} · ${label} 的错误日志`,
     statusReady: '已就绪',
     statusInstalling: (progress: number): string => `安装中 ${Math.round(progress * 100)}%`,
     statusMissing: '需安装',
@@ -513,9 +527,10 @@ export const AGENT_UI = {
     legend:
       '已就绪 = 版本一致可用 · 安装中 = 正在下载或安装 · 需安装 = 缺失或版本不一致 · 失败 = 可查看原因后重试，原有版本不受影响。',
     sections: '安装状态',
-    /** 系统引擎（Antigravity）：设备本机安装与登录，支持一键触发 agy update 自更新。 */
+    /** 系统 CLI 引擎通用提示（由各插件 descriptor 驱动）。 */
     systemTitle: 'Antigravity（系统安装）',
-    systemHint: '使用设备本机安装并登录的 agy，可在此一键触发 agy update 自更新。停用后不能新建 Antigravity 对话。',
+    systemHint: (label: string, cmd: string): string =>
+      `使用设备本机安装的 ${label} CLI，可在此一键触发 ${cmd} 自更新。停用后不能新建 ${label} 对话。`,
     systemOn: '启用',
     systemOff: '停用',
     systemDevice: (host: string): string => `Antigravity（系统安装）在 ${host} 上`,
@@ -525,12 +540,12 @@ export const AGENT_UI = {
     statusSystem: (version: string | undefined): string =>
       version === undefined ? '系统安装' : `系统安装 · v${version.replace(/^v/i, '')}`,
     statusSystemMissing: '未安装',
-    statusSystemMissingHint: '在设备上安装 agy 并登录后可用',
+    statusSystemMissingHint: (binary: string): string => `在设备上安装 ${binary} CLI 后自动探测`,
     statusSystemFailed: '更新失败',
     statusSystemUpdating: '更新中',
     updateSystem: '更新',
     updatingSystem: '更新中…',
-    updateSystemToast: (host: string): string => `已通知 ${host} 执行 agy update`,
+    updateSystemToast: (host: string, cmd: string): string => `已通知 ${host} 执行 ${cmd}`,
     opencodePluginsTitle: 'OpenCode 插件与轻量模型',
     opencodePluginsLead: '统一管理 OpenCode 的 small_model、oh-my-opencode-slim 编排插件与 opencode-dcp 上下文压缩插件。',
     opencodeSmallModel: '轻量模型（small_model）',
@@ -554,9 +569,8 @@ export const AGENT_UI = {
     opencodeDcpMinLimit: '最小触发上下文',
     opencodeDcpMaxLimit: '最大触发上下文',
     opencodeDcpSubAgents: '允许压缩子代理上下文',
-    updateSystemFailed: '触发 agy update 失败',
+    updateSystemFailed: (cmd: string): string => `触发 ${cmd} 失败`,
     statusSystemDisabled: '已在 Agent 配置中停用',
-    systemLegend: 'Antigravity 支持从版本管理或表格触发 agy update 自更新。',
   },
 
   wizard: {

@@ -485,22 +485,41 @@ describe('AgentConfigView', () => {
     expect(onToast).toHaveBeenCalledWith('配置已在别处修改，已重新载入，请核对后再保存。')
   })
 
-  it('引擎表统一显示系统安装版本 / 未安装 / 失败，并可一键触发原生自更新', async () => {
+  it('插件化运行态总览支持按插件/按设备双视角、错误日志抽屉与按设备触发原生自更新', async () => {
     const api = makeFakeApi(makeConfig())
-    renderView(api)
+    const { onToast } = renderView(api)
     await waitForView()
 
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
-    expect((await screen.findAllByText(/系统安装 · v/)).length).toBeGreaterThan(0)
-    expect(screen.getAllByText('未安装').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('更新失败').length).toBeGreaterThan(0)
+
+    // 默认「按插件」视角：含失败设备的 OpenCode 自动展开，展示失败摘要并可打开全宽日志抽屉
+    expect(await screen.findByText('更新失败')).toBeInTheDocument()
     expect(screen.getByText('网络超时，已中止')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '查看原因' }))
+    expect(screen.getByRole('button', { name: '复制错误' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '收起' }))
+
+    // 展开 Claude 插件卡片，在固定 4 列明细表中点击单设备更新，toast 使用插件原生命令而非硬编码 agy
+    fireEvent.click(screen.getByRole('button', { name: /Claude.*claude update/ }))
+    expect(await screen.findByText(/系统安装 · v/)).toBeInTheDocument()
     const updateClaudeBtn = screen.getByRole('button', { name: '更新 alpha 上的 Claude' })
     fireEvent.click(updateClaudeBtn)
     await waitFor(() => expect(api.updateDeviceSystemEngine).toHaveBeenCalledWith('d-1', 'claude'))
+    expect(onToast).toHaveBeenCalledWith('已通知 alpha 执行 claude update')
+
+    // 切换到「按设备」视角，可查看各设备下的插件明细与未安装折叠区
+    const groupSwitch = screen.getByRole('group', { name: '运行状态分组视角' })
+    fireEvent.click(within(groupSwitch).getByRole('button', { name: /按设备/ }))
+    expect(await screen.findByRole('button', { name: /alpha.*linux/i })).toBeInTheDocument()
+    expect(screen.getAllByText(/未安装 \(\d+\)：/).length).toBeGreaterThan(0)
+
+    // 筛选「仅看异常」仅保留失败项
+    const filterGroup = screen.getByRole('group', { name: '状态筛选' })
+    fireEvent.click(within(filterGroup).getByRole('button', { name: /仅看异常/ }))
+    expect(screen.getByText('网络超时，已中止')).toBeInTheDocument()
   })
 
-  it('统一版本管理与引擎表展示全部四引擎与 Antigravity 版本，支持一键触发原生自更新（未安装设备不显示）', async () => {
+  it('按插件卡片展示汇总版本与原生命令，支持全部更新、展开未安装明细且按插件动态提示 CLI', async () => {
     const api = makeFakeApi(makeConfig())
     const devices = makeDevices()
     devices[0] = {
@@ -534,28 +553,32 @@ describe('AgentConfigView', () => {
     await waitForView()
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
 
-    // 统一版本管理显示四引擎原生自更新命令与 Antigravity 汇总版本
+    // 插件卡片头部汇总版本与各插件原生自更新命令
     expect(await screen.findByText('v1.5.14 · 1/2 在线已装')).toBeInTheDocument()
-    expect(screen.getByText('本机自更新 · agy update')).toBeInTheDocument()
-    expect(screen.getByText('本机自更新 · claude update')).toBeInTheDocument()
+    expect(screen.getByText('agy update')).toBeInTheDocument()
+    expect(screen.getByText('claude update')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '全部更新 Antigravity' }))
     await waitFor(() => expect(api.updateSystemEngineAll).toHaveBeenCalledWith({ engine: 'agy' }))
     expect(onToast).toHaveBeenCalledWith('已通知 1 台在线设备执行 agy update')
 
-    // 安装状态表中：已安装在线设备有「更新」按钮；未安装设备保持无按钮
-    const table = await screen.findByRole('table')
-    expect(within(table).getByRole('columnheader', { name: /Antigravity/ })).toHaveTextContent('agy update')
-    const rows = within(table).getAllByRole('row')
-    const alpha = rows.find(row => row.textContent?.includes('alpha'))!
-    const gamma = rows.find(row => row.textContent?.includes('gamma'))!
-    const alphaAgy = within(alpha).getAllByRole('cell').at(-1)!
-    const gammaAgy = within(gamma).getAllByRole('cell').at(-1)!
-    expect(alphaAgy).toHaveTextContent('系统安装 · v1.5.14')
-    expect(gammaAgy).toHaveTextContent('未安装')
-    expect(gammaAgy).toHaveTextContent('在设备上安装 agy 并登录后可用')
-    expect(within(gammaAgy).queryByRole('button')).toBeNull()
+    // 展开 Antigravity 插件卡片：已安装在线设备有「更新」按钮；未安装设备折叠于尾栏，点击「展开明细」后按 agy 动态提示且无更新按钮
+    fireEvent.click(screen.getByRole('button', { name: /Antigravity.*agy update/ }))
+    const agyCard = screen
+      .getByRole('button', { name: /Antigravity.*agy update/ })
+      .closest('.rt-card') as HTMLElement
+    expect(within(agyCard).getByText('系统安装 · v1.5.14')).toBeInTheDocument()
+    expect(within(agyCard).getByText(/未安装 \(1 台\)：/)).toBeInTheDocument()
 
-    fireEvent.click(within(alphaAgy).getByRole('button', { name: '更新 alpha 上的 Antigravity' }))
+    fireEvent.click(within(agyCard).getByRole('button', { name: '展开明细' }))
+    const rows = within(agyCard).getAllByRole('row')
+    const gammaRow = rows.find(row => row.textContent?.includes('gamma'))!
+    expect(gammaRow).toHaveTextContent('未安装')
+    expect(gammaRow).toHaveTextContent('在设备上安装 agy CLI 后自动探测')
+    expect(within(gammaRow).queryByRole('button', { name: /更新/ })).toBeNull()
+
+    fireEvent.click(
+      within(agyCard).getByRole('button', { name: '更新 alpha 上的 Antigravity' }),
+    )
     await waitFor(() => expect(api.updateDeviceSystemEngine).toHaveBeenCalledWith('d-1', 'agy'))
     expect(onToast).toHaveBeenCalledWith('已通知 alpha 执行 agy update')
   })
