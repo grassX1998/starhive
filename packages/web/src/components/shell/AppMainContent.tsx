@@ -76,6 +76,7 @@ export interface AppMainContentProps {
   draftRequests?: Record<string, { seq: number } | undefined>
   onDraftDismiss?: (key: string) => void
   onArchiveChat?: (key: string, chat: ChatSummary) => void
+  onOpenProjectChat?: (key: string, chatId: string) => void
   onChatListChanged?: (deviceId: string) => void
   onReportChatTasks?: (
     deviceId: string,
@@ -121,6 +122,13 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         {...(props.projectChatsByKey?.[key] === undefined
           ? {}
           : { projectChats: props.projectChatsByKey[key] })}
+        allDevices={ws.devices}
+        {...(props.projectChatsByKey === undefined
+          ? {}
+          : { allProjectChats: props.projectChatsByKey })}
+        {...(props.onOpenProjectChat === undefined
+          ? {}
+          : { onOpenProjectChat: props.onOpenProjectChat })}
         {...(props.draftRequests?.[key] === undefined
           ? {}
           : { draftRequest: props.draftRequests[key] })}

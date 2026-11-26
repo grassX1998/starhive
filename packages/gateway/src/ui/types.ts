@@ -4,11 +4,13 @@ import {
   downgradeChatEventImages,
   hasChatLazyV1,
   hasScmV1,
+  hasSubtasksV1,
   hasTasksV1,
   projectChatEventWithoutLazy,
   projectChatFrameToV2,
   projectChatSummaryToV2,
   projectChatSummaryWithoutScm,
+  projectChatSummaryWithoutSubtasks,
   projectChatSummaryWithoutTasks,
   type ChatStreamEvent,
   type ChatSummary,
@@ -122,7 +124,7 @@ export function capabilityForOp(op: string): DeviceCap | undefined {
   return undefined
 }
 
-/** 按连接协商特性投影 ChatSummary（剥离未协商的 v3 / tasks.v1 / scm.v1 字段）。 */
+/** 按连接协商特性投影 ChatSummary（剥离未协商的 v3 / tasks.v1 / scm.v1 / subtasks.v1 字段）。 */
 export function projectChatSummaryForConn(
   conn: { features: ReadonlySet<string> },
   summary: ChatSummary,
@@ -130,5 +132,6 @@ export function projectChatSummaryForConn(
   if (!conn.features.has('chat.v3')) return projectChatSummaryToV2(summary)
   let next = hasTasksV1(conn.features) ? summary : projectChatSummaryWithoutTasks(summary)
   if (!hasScmV1(conn.features)) next = projectChatSummaryWithoutScm(next)
+  if (!hasSubtasksV1(conn.features)) next = projectChatSummaryWithoutSubtasks(next)
   return next
 }

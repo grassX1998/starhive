@@ -7,6 +7,7 @@ import {
   isChatSendV3Body,
   isChatV3OnlyOp,
   isScmV1OnlyOp,
+  isSubtasksV1OnlyOp,
   isTasksV1DiffBaseBody,
   isTasksV1OnlyOp,
   projectEngineStatusMapWithoutAuth,
@@ -70,6 +71,15 @@ export interface BrokerHubDeps {
     gen: number,
     body: BrokerReqBody<'agentConfig.blobGet'>,
   ) => Promise<BrokerResBody<'agentConfig.blobGet'>>
+  /** broker 查询集群项目列表（无状态读取，供单 Hub 下 ClusterTransport 使用）。 */
+  onClusterProjects?: (
+    deviceId: string,
+  ) => Promise<BrokerResBody<'cluster.projects'>> | BrokerResBody<'cluster.projects'>
+  /** broker 向另一节点无状态转发 Subtask RPC（不落中心关系库）。 */
+  onClusterNodeCall?: (
+    deviceId: string,
+    body: BrokerReqBody<'cluster.nodeCall'>,
+  ) => Promise<BrokerResBody<'cluster.nodeCall'>>
   /** 服务端判定的 broker 可用更新：当前运行版本 + 设备平台 → 仓库中最近上传的兼容版本。 */
   getUpdateAvailable: (
     currentVersion: string,
@@ -128,6 +138,7 @@ export function execKey(deviceId: string, execId: string): string {
  * chat.v3 专属 op 与 v3 形状的 chat.send / chat.approve 必须协商 chat.v3。
  */
 export function featureForBrokerOp(op: string, body?: unknown): BrokerFeature | undefined {
+  if (isSubtasksV1OnlyOp(op)) return 'subtasks.v1'
   if (isScmV1OnlyOp(op)) return 'scm.v1'
   if (isTasksV1OnlyOp(op)) return 'tasks.v1'
   if (op === 'git.diffBase' && body !== undefined && isTasksV1DiffBaseBody(body)) return 'tasks.v1'

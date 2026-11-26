@@ -294,30 +294,39 @@ describe('Sidebar：设备 → 项目', () => {
     })
 
     render(<Sidebar {...props} />)
-    expect(screen.getByText('正在工作的会话')).toBeInTheDocument()
-    expect(screen.getByText('子代理运行中会话')).toBeInTheDocument()
-    expect(screen.getByText('待人工确认会话')).toBeInTheDocument()
-    expect(screen.getByText('已完成会话')).toBeInTheDocument()
-    expect(screen.getByLabelText('主 Agent 正在工作')).toBeInTheDocument()
-    expect(screen.getByLabelText('2 个子 Agent · 1 个后台任务运行中')).toBeInTheDocument()
-    expect(screen.getByLabelText('等待确认或回答问题')).toBeInTheDocument()
-    expect(screen.getByLabelText('已完成')).toBeInTheDocument()
+    const deviceTree = screen.getByRole('tree', { name: '设备' })
+    const taskQueue = screen.getByRole('region', { name: '任务优先队列' })
+
+    // 待人工确认的普通会话会自动浮入上半区「待处理」队列，并由上半区承载快捷键。
+    expect(within(taskQueue).getByText('待人工确认会话')).toBeInTheDocument()
+    expect(within(taskQueue).getByText('1 待处理')).toBeInTheDocument()
+
+    // 下半区设备项目树仍完整展示全部会话四态，不展示终端模式会话。
+    expect(within(deviceTree).getByText('正在工作的会话')).toBeInTheDocument()
+    expect(within(deviceTree).getByText('子代理运行中会话')).toBeInTheDocument()
+    expect(within(deviceTree).getByText('待人工确认会话')).toBeInTheDocument()
+    expect(within(deviceTree).getByText('已完成会话')).toBeInTheDocument()
+    expect(within(deviceTree).getByLabelText('主 Agent 正在工作')).toBeInTheDocument()
+    expect(within(deviceTree).getByLabelText('2 个子 Agent · 1 个后台任务运行中')).toBeInTheDocument()
+    expect(within(deviceTree).getByLabelText('等待确认或回答问题')).toBeInTheDocument()
+    expect(within(deviceTree).getByLabelText('已完成')).toBeInTheDocument()
     expect(screen.queryByText('claude-term-1')).toBeNull()
 
-    // 快捷键标在 Session 行上，按顺序 1..4。
-    const runRow = screen.getByText('正在工作的会话').closest('.row') as HTMLElement
-    const subRow = screen.getByText('子代理运行中会话').closest('.row') as HTMLElement
+    // 折叠上半区任务队列后，快捷键回到下半区 Session 行按顺序 1..4 展示。
+    fireEvent.click(screen.getByRole('button', { name: '折叠任务队列' }))
+    const runRow = within(deviceTree).getByText('正在工作的会话').closest('.row') as HTMLElement
+    const subRow = within(deviceTree).getByText('子代理运行中会话').closest('.row') as HTMLElement
     expect(runRow.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)1$/)
     expect(subRow.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)2$/)
 
     // 点击某个图形会话直接切到对应项目+会话。
-    fireEvent.click(screen.getByText('待人工确认会话'))
+    fireEvent.click(within(deviceTree).getByText('待人工确认会话'))
     expect(onActivateProjectChat).toHaveBeenCalledWith(key, 'c-wait')
 
     // 点击折叠按钮隐藏该项目下的会话，并在项目行聚合显示最高优先级状态点。
     fireEvent.click(screen.getByRole('button', { name: '折叠 starhive 会话' }))
-    expect(screen.queryByText('正在工作的会话')).toBeNull()
-    expect(screen.getByLabelText('有对话等待你的确认')).toBeInTheDocument()
+    expect(within(deviceTree).queryByText('正在工作的会话')).toBeNull()
+    expect(within(deviceTree).getByLabelText('有对话等待你的确认')).toBeInTheDocument()
   })
 
   it('打开其他项目不自动折叠已展开项目，且支持项目加号新建与会话行归档', () => {
@@ -431,6 +440,130 @@ describe('Sidebar：设备 → 项目', () => {
     expect(onDeviceUpdate).toHaveBeenCalledTimes(2)
     expect(onDeviceUpdate).toHaveBeenCalledWith('d-1', '0.2.0')
     expect(onDeviceUpdate).toHaveBeenCalledWith('d-2', '0.2.0')
+  })
+
+  it('上下分区：上半区按优先级排跨设备 Task，支持范围切换、快捷键独占与分隔条双击复位', () => {
+    window.localStorage.removeItem('starhive.v2.sidebarTaskOpen')
+    window.localStorage.removeItem('starhive.v2.sidebarTaskScope')
+    window.localStorage.removeItem('starhive.v2.sidebarTaskHeight')
+
+    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'hub-node', caps: ['fs', 'git', 'chat'] })
+    const d2 = makeDevice({ deviceId: 'd-2', hostname: 'dev-box', caps: ['fs', 'git', 'chat'] })
+    const k1 = projectKey('d-1', '/home/a/starhive')
+    const k2 = projectKey('d-2', '/home/b/demo-app')
+    const onActivateProjectChat = vi.fn()
+    const onArchiveProjectChat = vi.fn()
+
+    const tRun = {
+      chatId: 't-run',
+      engine: 'agy' as const,
+      cwd: '/wt/t-run',
+      mode: 'default',
+      title: '进行中任务',
+      kind: 'task' as const,
+      worktree: { path: '/wt/t-run', branch: 'task/run', baseBranch: 'main', managed: true },
+      turnState: 'running' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-25T00:00:00Z',
+      updatedAt: '2026-11-25T03:00:00Z',
+      lastSeq: 5,
+    }
+    const tDone = {
+      chatId: 't-done',
+      engine: 'agy' as const,
+      cwd: '/wt/t-done',
+      mode: 'default',
+      title: '已完成任务',
+      kind: 'task' as const,
+      worktree: { path: '/wt/t-done', branch: 'task/done', baseBranch: 'main', managed: true },
+      turnState: 'idle' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-25T00:00:00Z',
+      updatedAt: '2026-11-25T02:00:00Z',
+      lastSeq: 4,
+    }
+    const tWait = {
+      chatId: 't-wait',
+      engine: 'claude' as const,
+      cwd: '/wt/t-wait',
+      mode: 'default',
+      title: '提问待处理任务',
+      kind: 'task' as const,
+      worktree: { path: '/wt/t-wait', branch: 'task/wait', baseBranch: 'main', managed: true },
+      turnState: 'idle' as const,
+      pendingApprovals: 1,
+      createdAt: '2026-11-25T00:00:00Z',
+      updatedAt: '2026-11-25T01:00:00Z',
+      lastSeq: 3,
+    }
+    const sNormal = {
+      chatId: 's-1',
+      engine: 'codex' as const,
+      cwd: '/home/b/demo-app',
+      mode: 'auto',
+      title: '普通主目录会话',
+      kind: 'session' as const,
+      turnState: 'idle' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-25T00:00:00Z',
+      updatedAt: '2026-11-25T04:00:00Z',
+      lastSeq: 2,
+    }
+
+    const props = makeProps(d1, {
+      devices: [d1, d2],
+      expanded: { 'd-1': true, 'd-2': true },
+      groups: [
+        makeGroups(d1, {
+          groups: [{ key: k1, path: '/home/a/starhive', project: makeProject('d-1', '/home/a/starhive'), sessions: [] }],
+        }),
+        makeGroups(d2, {
+          groups: [{ key: k2, path: '/home/b/demo-app', project: makeProject('d-2', '/home/b/demo-app'), sessions: [] }],
+        }),
+      ],
+      projectChats: {
+        [k1]: [tRun, tDone],
+        [k2]: [tWait, sNormal],
+      },
+      sessionOrder: [
+        `chat:${k2}\u0000t-wait`,
+        `chat:${k1}\u0000t-done`,
+        `chat:${k1}\u0000t-run`,
+      ],
+      projectOpen: { [k1]: true, [k2]: true },
+      onActivateProjectChat,
+      onArchiveProjectChat,
+    })
+
+    render(<Sidebar {...props} />)
+    const queue = screen.getByRole('region', { name: '任务优先队列' })
+    const items = within(queue).getAllByRole('listitem')
+    expect(items).toHaveLength(3)
+    expect(items[0]).toHaveTextContent('提问待处理任务')
+    expect(items[1]).toHaveTextContent('已完成任务')
+    expect(items[2]).toHaveTextContent('进行中任务')
+
+    // 快捷键 ⌥1..3 标在上半区，下半区不重复展示。
+    expect(items[0]?.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)1$/)
+    expect(items[1]?.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)2$/)
+    const deviceTree = screen.getByRole('tree', { name: '设备' })
+    expect(deviceTree.querySelector('kbd.alt-num')).toBeNull()
+
+    // 点击上半区条目直接激活对应项目+Task；归档按钮不冒泡。
+    fireEvent.click(items[0]!)
+    expect(onActivateProjectChat).toHaveBeenCalledWith(k2, 't-wait')
+    fireEvent.click(within(queue).getByRole('button', { name: '归档任务 提问待处理任务' }))
+    expect(onArchiveProjectChat).toHaveBeenCalledWith(k2, tWait)
+
+    // 切换到「含会话」后普通主目录会话也纳入优先队列。
+    expect(within(queue).queryByText('普通主目录会话')).toBeNull()
+    fireEvent.click(within(queue).getByRole('button', { name: '含会话' }))
+    expect(within(queue).getByText('普通主目录会话')).toBeInTheDocument()
+
+    // 分隔条存在且双击复位高度。
+    const sep = screen.getByRole('separator', { name: '调整任务区与设备区高度比例' })
+    fireEvent.doubleClick(sep)
+    expect(window.localStorage.getItem('starhive.v2.sidebarTaskHeight')).toBeNull()
   })
 
   it('设备行按设备类型与连接状态展示线性设备图标及角标', () => {

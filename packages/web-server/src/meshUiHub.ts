@@ -11,6 +11,7 @@ import {
   hasEnginesV2,
   hasMeshV1,
   hasScmV1,
+  hasSubtasksV1,
   hasTasksV1,
   isChatV3OnlyOp,
   isScmV1OnlyOp,
@@ -24,6 +25,7 @@ import {
   projectChatListResponseWithoutSystemEngines,
   projectChatSummaryToV2,
   projectChatSummaryWithoutScm,
+  projectChatSummaryWithoutSubtasks,
   projectChatSummaryWithoutTasks,
   projectDeviceSummaryWithoutEngineAuth,
   projectDeviceSummaryWithoutMesh,
@@ -124,6 +126,7 @@ function projectChatSummary(conn: UiConn, summary: ChatSummary): ChatSummary {
   if (!conn.features.has('chat.v3')) return projectChatSummaryToV2(summary)
   let next = hasTasksV1(conn.features) ? summary : projectChatSummaryWithoutTasks(summary)
   if (!hasScmV1(conn.features)) next = projectChatSummaryWithoutScm(next)
+  if (!hasSubtasksV1(conn.features)) next = projectChatSummaryWithoutSubtasks(next)
   return next
 }
 

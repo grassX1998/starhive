@@ -48,6 +48,7 @@ export const BROKER_FEATURES = [
   'usage.v1',
   'tasks.v1',
   'scm.v1',
+  'subtasks.v1',
   'mesh.v1',
 ] as const
 
@@ -81,6 +82,12 @@ export function hasTasksV1(features: Iterable<string>): boolean {
 export function hasScmV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('scm.v1')
+}
+
+/** 是否协商 subtasks.v1（去中心化跨项目只读 Subtask 编排与追踪，依赖 tasks.v1 与 chat.v3）。 */
+export function hasSubtasksV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return hasTasksV1(set) && set.has('subtasks.v1')
 }
 
 /** 是否协商 agentConfig.v3（多 Provider、接入模式区分、动态版本、订阅登录态）。 */
