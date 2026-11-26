@@ -1,33 +1,33 @@
 name: CI
 
 on:
-  push: {}
+  push:
+    branches:
+      - master
   pull_request: {}
+  workflow_dispatch: {}
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-and-typecheck:
-    name: Build & Typecheck
-    runs-on: ubuntu-latest
+  ci:
+    name: Build, Lint, Typecheck & Tests
+    runs-on: [self-hosted, linux, x64, starhive]
     timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22.22.0
-          cache: pnpm
+      - name: Check toolchain
+        run: |
+          node -v
+          pnpm -v
+          tmux -V
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --prefer-offline
 
       - name: Build packages
         run: pnpm build
@@ -35,57 +35,15 @@ jobs:
       - name: Typecheck packages
         run: pnpm typecheck
 
-  lint:
-    name: Lint
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22.22.0
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build protocol
-        run: pnpm --filter @starhive/protocol build
-
       - name: Run ESLint
         run: pnpm lint
 
-  test:
-    name: Unit & Integration Tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install tmux
-        run: command -v tmux >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y tmux)
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22.22.0
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build packages
-        run: pnpm build
-
       - name: Run Vitest suite
-        run: pnpm test
+        env:
+          HTTP_PROXY: ''
+          HTTPS_PROXY: ''
+          http_proxy: ''
+          https_proxy: ''
+          ALL_PROXY: ''
+          all_proxy: ''
+        run: pnpm exec vitest run --maxWorkers=8
