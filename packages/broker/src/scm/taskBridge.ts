@@ -1,4 +1,3 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import { join } from 'node:path'
@@ -7,6 +6,7 @@ import type { TaskMergeMethod } from '@starhive/protocol'
 
 import { readChatMeta } from '../chat/log.js'
 import type { GitManager } from '../git/runner.js'
+import { createPersistedChatTokenStore } from '../ipcTokenStore.js'
 import { silentLogger, type Logger } from '../log.js'
 import type { DeliveryAutopilot } from './deliveryAutopilot.js'
 import { ScmError } from './errors.js'
@@ -226,27 +226,18 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
   const logger = deps.logger ?? silentLogger
   const stateDir = join(deps.brokerRoot, 'state')
   const socketPath = join(stateDir, 'task-bridge.sock')
+  const tokenStorePath = join(stateDir, 'task-bridge-tokens.json')
   const binDir = join(stateDir, 'bin')
   const cliPath = join(binDir, 'starhive-task')
   const nodePath = deps.nodePath ?? process.execPath
 
-  const chatToToken = new Map<string, string>()
-  const tokenToChat = new Map<string, string>()
+  const tokenStore = createPersistedChatTokenStore(tokenStorePath, logger)
   let server: http.Server | null = null
-  let started = false
+  let startPromise: Promise<void> | null = null
 
   function resolveChatIdByAuth(header: string | undefined): string | null {
     if (header === undefined || !header.startsWith('Bearer ')) return null
-    const raw = header.slice('Bearer '.length).trim()
-    if (raw.length === 0) return null
-    const rawBuf = Buffer.from(raw, 'utf8')
-    for (const [token, chatId] of tokenToChat.entries()) {
-      const tokBuf = Buffer.from(token, 'utf8')
-      if (tokBuf.length === rawBuf.length && timingSafeEqual(tokBuf, rawBuf)) {
-        return chatId
-      }
-    }
-    return null
+    return tokenStore.resolve(header.slice('Bearer '.length))
   }
 
   async function handleAction(
@@ -402,102 +393,100 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
   }
 
   async function start(): Promise<void> {
-    if (started) return
-    started = true
-    await mkdir(stateDir, { recursive: true, mode: 0o700 })
-    await ensureCliScript()
-    await rm(socketPath, { force: true }).catch(() => undefined)
+    if (server !== null) return
+    if (startPromise !== null) return startPromise
+    startPromise = (async () => {
+      tokenStore.reload()
+      await mkdir(stateDir, { recursive: true, mode: 0o700 })
+      await ensureCliScript()
+      await rm(socketPath, { force: true }).catch(() => undefined)
 
-    const srv = http.createServer((req, res) => {
-      if (req.method !== 'POST' || req.url !== '/rpc') {
-        res.writeHead(404, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ ok: false, error: 'not found' }))
-        return
-      }
-      const chatId = resolveChatIdByAuth(req.headers.authorization)
-      if (chatId === null) {
-        res.writeHead(401, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ ok: false, error: 'unauthorized' }))
-        return
-      }
-      const chunks: Buffer[] = []
-      let total = 0
-      req.on('data', (chunk: Buffer) => {
-        total += chunk.length
-        if (total > MAX_BODY_BYTES) {
-          req.destroy()
+      const srv = http.createServer((req, res) => {
+        if (req.method !== 'POST' || req.url !== '/rpc') {
+          res.writeHead(404, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ ok: false, error: 'not found' }))
           return
         }
-        chunks.push(chunk)
-      })
-      req.on('end', () => {
-        void (async () => {
-          try {
-            const raw = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-              action?: unknown
-              payload?: unknown
-            }
-            const action = typeof raw.action === 'string' ? raw.action : ''
-            const payload =
-              typeof raw.payload === 'object' && raw.payload !== null
-                ? (raw.payload as Record<string, unknown>)
-                : {}
-            const data = await handleAction(chatId, action, payload)
-            res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ ok: true, data }))
-          } catch (error) {
-            const status = error instanceof ScmError && error.code === 'UNAUTHORIZED' ? 403 : 400
-            const msg = error instanceof Error ? error.message : String(error)
-            res.writeHead(status, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ ok: false, error: msg }))
+        const chatId = resolveChatIdByAuth(req.headers.authorization)
+        if (chatId === null) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ ok: false, error: 'unauthorized' }))
+          return
+        }
+        const chunks: Buffer[] = []
+        let total = 0
+        req.on('data', (chunk: Buffer) => {
+          total += chunk.length
+          if (total > MAX_BODY_BYTES) {
+            req.destroy()
+            return
           }
-        })()
+          chunks.push(chunk)
+        })
+        req.on('end', () => {
+          void (async () => {
+            try {
+              const raw = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+                action?: unknown
+                payload?: unknown
+              }
+              const action = typeof raw.action === 'string' ? raw.action : ''
+              const payload =
+                typeof raw.payload === 'object' && raw.payload !== null
+                  ? (raw.payload as Record<string, unknown>)
+                  : {}
+              const data = await handleAction(chatId, action, payload)
+              res.writeHead(200, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ ok: true, data }))
+            } catch (error) {
+              const status = error instanceof ScmError && error.code === 'UNAUTHORIZED' ? 403 : 400
+              const msg = error instanceof Error ? error.message : String(error)
+              res.writeHead(status, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ ok: false, error: msg }))
+            }
+          })()
+        })
       })
-    })
 
-    await new Promise<void>((resolvePromise, rejectPromise) => {
-      srv.once('error', rejectPromise)
-      srv.listen(socketPath, () => {
-        srv.off('error', rejectPromise)
-        resolvePromise()
+      await new Promise<void>((resolvePromise, rejectPromise) => {
+        srv.once('error', rejectPromise)
+        srv.listen(socketPath, () => {
+          srv.off('error', rejectPromise)
+          resolvePromise()
+        })
       })
-    })
-    await chmod(socketPath, 0o600).catch(() => undefined)
-    server = srv
+      await chmod(socketPath, 0o600).catch(() => undefined)
+      server = srv
+    })()
+    try {
+      await startPromise
+    } finally {
+      startPromise = null
+    }
   }
 
   async function stop(): Promise<void> {
-    if (!started) return
-    started = false
+    if (startPromise !== null) {
+      await startPromise.catch(() => undefined)
+    }
     const srv = server
     server = null
     if (srv !== null) {
       await new Promise<void>(resolvePromise => srv.close(() => resolvePromise()))
     }
     await rm(socketPath, { force: true }).catch(() => undefined)
-    chatToToken.clear()
-    tokenToChat.clear()
+    tokenStore.clearMemory()
     logger.debug('task bridge server stopped')
   }
 
   async function issueForChat(chatId: string): Promise<TaskBridgeContext> {
-    if (!started) await start()
-    const existing = chatToToken.get(chatId)
-    if (existing !== undefined) {
-      return { socketPath, binDir, token: existing }
-    }
-    const token = randomBytes(24).toString('hex')
-    chatToToken.set(chatId, token)
-    tokenToChat.set(token, chatId)
+    await start()
+    const token = tokenStore.issue(chatId)
     return { socketPath, binDir, token }
   }
 
   function revokeForChat(chatId: string): void {
-    const token = chatToToken.get(chatId)
-    if (token !== undefined) {
-      chatToToken.delete(chatId)
-      tokenToChat.delete(token)
-    }
+    tokenStore.revoke(chatId)
   }
 
   return {

@@ -278,4 +278,95 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
       await rm(tmpBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }
   })
+
+  it('SubtaskIpc 令牌持久化：Broker 重启后保活 MCP 进程持旧令牌仍可调用，吊销后再重启保持拒绝', async () => {
+    const tmpBase = await mkdtemp(join(tmpdir(), 'sh-subtask-persist-'))
+    const root = join(tmpBase, 'b')
+    const projectA = join(tmpBase, 'repo-a')
+    await mkdir(root, { recursive: true })
+    await mkdir(projectA, { recursive: true })
+
+    const makeIpc = () =>
+      createSubtaskIpcServer({
+        root,
+        local: {
+          dispatch: vi.fn(async () => ({})),
+          attachSubtaskLink: vi.fn(async () => ({})),
+        },
+        transport: {
+          selfNodeId: 'node-a',
+          listClusterProjects: async () => [
+            { nodeId: 'node-a', hostname: 'glu-server', online: true, path: projectA, name: 'repo-a' },
+          ],
+          callNode: vi.fn(),
+        },
+      })
+
+    const callListProjects = async (socketPath: string, token: string) => {
+      const stdin = new PassThrough()
+      const outputs: string[] = []
+      const done = runTaskMcpServer(
+        { STARHIVE_TASK_IPC: socketPath, STARHIVE_TASK_TOKEN: token },
+        {
+          stdin,
+          stdout: {
+            write(chunk: string) {
+              outputs.push(chunk)
+              return true
+            },
+          },
+        },
+      )
+      stdin.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'list_projects', arguments: {} },
+        })}\n`,
+      )
+      stdin.end()
+      await done
+      return JSON.parse(outputs[0]!) as {
+        result?: { isError?: boolean; content?: Array<{ text: string }> }
+      }
+    }
+
+    try {
+      const ipc1 = makeIpc()
+      await ipc1.start()
+      const token = ipc1.issueToken('chat-surviving')
+      const socketPath = ipc1.socketPath
+      await ipc1.stop()
+
+      // 模拟 Broker 重启后重建 SubtaskIpcServer，旧 token 仍有效
+      const ipc2 = makeIpc()
+      try {
+        await ipc2.start()
+        const res = await callListProjects(socketPath, token)
+        expect(res.result?.isError).not.toBe(true)
+        const payload = JSON.parse(res.result?.content?.[0]?.text ?? '{}') as {
+          projects?: Array<{ name: string }>
+        }
+        expect(payload.projects?.[0]?.name).toBe('repo-a')
+
+        // 吊销后重启不再接受旧令牌
+        ipc2.revokeToken('chat-surviving')
+      } finally {
+        await ipc2.stop()
+      }
+
+      const ipc3 = makeIpc()
+      try {
+        await ipc3.start()
+        const revokedRes = await callListProjects(socketPath, token)
+        expect(revokedRes.result?.isError).toBe(true)
+        expect(revokedRes.result?.content?.[0]?.text).toContain('invalid or expired session token')
+      } finally {
+        await ipc3.stop()
+      }
+    } finally {
+      await rm(tmpBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    }
+  })
 })

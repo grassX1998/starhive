@@ -1,7 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import { AgentInspectorPanel, type AgentRuntimeSnapshot } from './AgentInspectorPanel'
+import {
+  AgentInspectorPanel,
+  hasExplicitStepNumber,
+  type AgentRuntimeSnapshot,
+} from './AgentInspectorPanel'
 
 function makeSnapshot(overrides: Partial<AgentRuntimeSnapshot> = {}): AgentRuntimeSnapshot {
   return {
@@ -128,5 +132,76 @@ describe('AgentInspectorPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '定位' }))
     expect(onFocusTool).toHaveBeenCalledWith('call_plan_1')
+  })
+
+  it('计划步骤自带显式序数时关闭有序列表默认编号，避免出现两列序数', () => {
+    const { container, rerender } = render(
+      <AgentInspectorPanel
+        snapshot={makeSnapshot({
+          planState: {
+            planDir: '/state/chats/chat-1/plan',
+            docs: [
+              {
+                path: '/home/u/.gemini/brain/conv-1/implementation_plan.md',
+                name: 'implementation_plan.md',
+                title: 'Zero-Hub Workspace 架构与同步算法设计',
+                source: 'native',
+                updatedAt: '2026-11-26T06:00:00.000Z',
+                steps: [
+                  '1. 核心设计原则与系统边界',
+                  '2. 密码学与身份信任模型',
+                  '3. 状态分层与精确数据结构',
+                ],
+              },
+            ],
+          },
+        })}
+      />,
+    )
+
+    const numberedList = container.querySelector('ol.ai-plan-steps')
+    expect(numberedList).toHaveClass('plain')
+
+    rerender(
+      <AgentInspectorPanel
+        snapshot={makeSnapshot({
+          planState: {
+            planDir: '/state/chats/chat-1/plan',
+            docs: [
+              {
+                path: '/home/u/.gemini/brain/conv-1/implementation_plan.md',
+                name: 'implementation_plan.md',
+                title: '无编号大纲',
+                source: 'native',
+                updatedAt: '2026-11-26T06:00:00.000Z',
+                steps: ['背景与目标', '核心实现', '2026 路线图'],
+              },
+            ],
+          },
+        })}
+      />,
+    )
+
+    const unnumberedList = container.querySelector('ol.ai-plan-steps')
+    expect(unnumberedList).not.toHaveClass('plain')
+  })
+
+  it('hasExplicitStepNumber 正确识别常见中英文与多级章节编号且不误判普通数字标题', () => {
+    expect(hasExplicitStepNumber('1. 核心设计原则与系统边界')).toBe(true)
+    expect(hasExplicitStepNumber('1.1 协议与消息格式')).toBe(true)
+    expect(hasExplicitStepNumber('2、密码学与身份信任模型')).toBe(true)
+    expect(hasExplicitStepNumber('（1）初始化环境')).toBe(true)
+    expect(hasExplicitStepNumber('一、背景与目标')).toBe(true)
+    expect(hasExplicitStepNumber('第 1 步：定义接口')).toBe(true)
+    expect(hasExplicitStepNumber('阶段一：基础改造')).toBe(true)
+    expect(hasExplicitStepNumber('Step 1: 编写设计文档')).toBe(true)
+    expect(hasExplicitStepNumber('Phase 2：接入前端')).toBe(true)
+    expect(hasExplicitStepNumber('II. 系统架构')).toBe(true)
+
+    expect(hasExplicitStepNumber('核心设计原则与系统边界')).toBe(false)
+    expect(hasExplicitStepNumber('2026 路线图')).toBe(false)
+    expect(hasExplicitStepNumber('100% 单元测试覆盖')).toBe(false)
+    expect(hasExplicitStepNumber('Stage a rollout')).toBe(false)
+    expect(hasExplicitStepNumber('i.e. 说明')).toBe(false)
   })
 })

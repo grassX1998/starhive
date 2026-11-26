@@ -527,9 +527,10 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           ...(deliveryAutopilot !== null
             ? { onChatInterrupt: chatId => deliveryAutopilot.onUserInterrupt(chatId) }
             : {}),
-          ...(taskBridge !== null
-            ? { onChatClosed: chatId => taskBridge.revokeForChat(chatId) }
-            : {}),
+          onChatClosed: chatId => {
+            taskBridge?.revokeForChat(chatId)
+            subtaskIpcRef?.revokeToken(chatId)
+          },
           ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
             ? { brokerVersion: version }
             : {}),
