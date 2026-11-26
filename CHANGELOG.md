@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-11-26
+
+### 问题修复
+- 禁用 Release 构建阶段 pnpm side-effects 缓存并在 `ubuntu-22.04` 上强制现场编译且校验 `node-pty` 原生模块，彻底消除跨镜像缓存污染导致的 `GLIBC_2.42` 不兼容问题。
+
 ## [0.2.1] - 2026-11-26
 
 ### 问题修复
