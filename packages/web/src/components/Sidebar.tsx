@@ -36,7 +36,13 @@ import { parseProjectKey } from '../state/projects'
 import { projectHintKey } from '../state/persistence'
 import { Button, IconButton } from '../ui'
 import { EnginePickerButton } from './chat/ChatColumnViews'
-import { pickerEngines } from './chat/chatCache'
+import {
+  pickerEngines,
+  readChatSeenSeqRecord,
+  seedChatSeenBaseline,
+  subscribeChatSeenSeq,
+  writeChatSeenSeq,
+} from './chat/chatCache'
 import { DeviceIcon } from './DeviceIcon'
 import { SidebarDeviceMarker, latestUpdateFor } from './sidebar/SidebarDeviceMarker'
 import { SidebarProjectItem } from './sidebar/SidebarProjectItem'
@@ -175,10 +181,37 @@ export function Sidebar(props: SidebarProps): ReactNode {
   const [localTaskOpen, setLocalTaskOpen] = useState<boolean>(() => readSidebarTaskOpen())
   const [localTaskScope, setLocalTaskScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
   const [taskHeight, setTaskHeight] = useState<number | null>(() => readSidebarTaskHeight())
+  const [seenVersion, setSeenVersion] = useState(0)
   const taskOpen = props.taskQueueOpen ?? localTaskOpen
   const taskScope = props.taskQueueScope ?? localTaskScope
   const sideBodyRef = useRef<HTMLDivElement | null>(null)
   const [createMenu, setCreateMenu] = useState<ProjectCreateMenu | null>(null)
+
+  useEffect(() => subscribeChatSeenSeq(() => setSeenVersion(version => version + 1)), [])
+
+  const activeChatKey = useMemo(() => {
+    if (props.active?.type !== 'project') return null
+    const chatId = props.workspaces?.[props.active.key]?.activeChatId ?? null
+    return chatId === null ? null : `${props.active.key}\u0000${chatId}`
+  }, [props.active, props.workspaces])
+
+  useEffect(() => {
+    if (props.projectChats === undefined) return
+    for (const [pKey, chats] of Object.entries(props.projectChats)) {
+      for (const chat of chats) {
+        if (chat.archived === true) continue
+        const key = `${pKey}\u0000${chat.chatId}`
+        if (key === activeChatKey) {
+          if (chat.lastSeq > 0) writeChatSeenSeq(chat.chatId, chat.lastSeq)
+          continue
+        }
+        if (readChatSeenSeqRecord(chat.chatId) === null) {
+          // 首次发现该对话时写入当前 seq 基线：历史空闲任务不误报未读，运行中任务后续产出新 seq 转空闲时自动点亮未读。
+          seedChatSeenBaseline(chat.chatId, chat.lastSeq)
+        }
+      }
+    }
+  }, [activeChatKey, props.projectChats])
 
   const setTaskOpen = (next: boolean): void => {
     writeSidebarTaskOpen(next)
@@ -198,8 +231,9 @@ export function Sidebar(props: SidebarProps): ReactNode {
         groups: props.groups,
         ...(props.projectChats === undefined ? {} : { projectChats: props.projectChats }),
         scope: taskScope,
+        activeChatKey,
       }),
-    [props.groups, props.projectChats, taskScope],
+    [activeChatKey, props.groups, props.projectChats, seenVersion, taskScope],
   )
   const showTaskQueue = taskQueue.totalCount > 0 || taskQueue.hasAnyTask
   const upperHotkeysActive = showTaskQueue && taskOpen && taskQueue.items.some(item => !item.offline)
@@ -480,6 +514,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
                           createMenuOpen={createMenu?.key === item.key}
                           altPrefix={ALT}
                           sessionOrder={upperHotkeysActive ? undefined : props.sessionOrder}
+                          dedupTopTasks={showTaskQueue && taskOpen}
                           onSetExpanded={open => setProjectExpanded(item.key, open)}
                           onActivateProject={() => props.onActivateProject(item.key)}
                           {...(props.onActivateProjectChat === undefined
@@ -487,6 +522,8 @@ export function Sidebar(props: SidebarProps): ReactNode {
                             : {
                                 onActivateProjectChat: (chatId: string) =>
                                   props.onActivateProjectChat?.(item.key, chatId),
+                                onJumpToParentTask: (parentProjectKey: string, parentChatId: string) =>
+                                  props.onActivateProjectChat?.(parentProjectKey, parentChatId),
                               })}
                           {...(props.onArchiveProjectChat === undefined
                             ? {}

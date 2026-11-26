@@ -171,4 +171,80 @@ describe('selectSidebarTaskQueue', () => {
     expect(allScope.items.map(item => item.chat.chatId)).toEqual(['s-wait', 's-idle', 't-1'])
     expect(allScope.items[0]?.promotedSession).toBe(false)
   })
+
+  it('已完成分组按「已合并+未读 > 已合并 > 未读完成 > 已读完成」排序，且当前激活对话永不标未读', () => {
+    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'hub-node', status: 'online' })
+    const k1 = projectKey('d-1', '/home/a/starhive')
+    const groups: DeviceGroups[] = [
+      {
+        device: d1,
+        groups: [{ key: k1, path: '/home/a/starhive', project: makeProject('d-1', '/home/a/starhive'), sessions: [] }],
+        loose: [],
+        suggestions: [],
+      },
+    ]
+    const seenMap: Record<string, number> = {
+      't-read-new': 10,
+      't-unread-old': 2,
+      't-active-unread': 2,
+      't-merged-read': 10,
+      't-merged-unread': 1,
+    }
+    const result = selectSidebarTaskQueue({
+      groups,
+      scope: 'tasks',
+      activeChatKey: `${k1}\u0000t-active-unread`,
+      readSeenSeq: chatId => seenMap[chatId] ?? null,
+      projectChats: {
+        [k1]: [
+          makeChat({ chatId: 't-read-new', lastSeq: 10, updatedAt: '2026-11-25T05:00:00Z' }),
+          makeChat({ chatId: 't-unread-old', lastSeq: 8, updatedAt: '2026-11-25T01:00:00Z' }),
+          makeChat({ chatId: 't-active-unread', lastSeq: 9, updatedAt: '2026-11-25T04:00:00Z' }),
+          makeChat({
+            chatId: 't-merged-read',
+            lastSeq: 10,
+            updatedAt: '2026-11-25T03:00:00Z',
+            remoteStatus: {
+              provider: 'github',
+              host: 'github.com',
+              ownerRepo: 'org/starhive',
+              branch: 'task/merged-read',
+              baseBranch: 'main',
+              mergedIntoBase: true,
+              ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+              syncedAt: '2026-11-25T03:00:00Z',
+            },
+          }),
+          makeChat({
+            chatId: 't-merged-unread',
+            lastSeq: 6,
+            updatedAt: '2026-11-25T02:00:00Z',
+            remoteStatus: {
+              provider: 'github',
+              host: 'github.com',
+              ownerRepo: 'org/starhive',
+              branch: 'task/merged-unread',
+              baseBranch: 'main',
+              mergedIntoBase: true,
+              ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+              syncedAt: '2026-11-25T02:00:00Z',
+            },
+          }),
+        ],
+      },
+    })
+
+    expect(result.items.map(item => item.chat.chatId)).toEqual([
+      't-merged-unread',
+      't-merged-read',
+      't-unread-old',
+      't-read-new',
+      't-active-unread',
+    ])
+    expect(result.items.filter(item => item.unread).map(item => item.chat.chatId)).toEqual([
+      't-merged-unread',
+      't-unread-old',
+    ])
+    expect(result.unreadCount).toBe(2)
+  })
 })

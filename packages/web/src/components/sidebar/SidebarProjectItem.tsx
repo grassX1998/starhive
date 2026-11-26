@@ -4,7 +4,7 @@ import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 're
 import { CHAT_UI, KIND_LABEL, TASK_CI_UI, TASK_UI, basename } from '../../copy'
 import { Icon } from '../../icons'
 import type { FloatingRectAnchor } from '../../layout'
-import type { ProjectSessionGroup } from '../../state/projects'
+import { projectKey, type ProjectSessionGroup } from '../../state/projects'
 import { SessionStatusIcon } from '../chat/SessionStatusIcon'
 import { ProjectStatusDot, projectMarksTitle, type ProjectMark } from '../ProjectStatusDot'
 
@@ -22,10 +22,13 @@ export interface SidebarProjectItemProps {
   createMenuOpen: boolean
   altPrefix: string
   sessionOrder: readonly string[] | undefined
+  /** 上半区任务队列展开时，下半区默认折叠已在上半区展示的顶层 Task 以消除视觉重复。 */
+  dedupTopTasks?: boolean
   onSetExpanded: (open: boolean) => void
   onActivateProject: () => void
   onActivateProjectChat?: (chatId: string) => void
   onArchiveProjectChat?: (chat: ChatSummary) => void
+  onJumpToParentTask?: (parentProjectKey: string, parentChatId: string) => void
   onProjectMenu: (event: ReactMouseEvent) => void
   onOpenCreateMenu?: (projectName: string, anchor: FloatingRectAnchor, anchorEl: HTMLButtonElement) => void
 }
@@ -43,10 +46,12 @@ export function SidebarProjectItem({
   createMenuOpen,
   altPrefix,
   sessionOrder,
+  dedupTopTasks = false,
   onSetExpanded,
   onActivateProject,
   onActivateProjectChat,
   onArchiveProjectChat,
+  onJumpToParentTask,
   onProjectMenu,
   onOpenCreateMenu,
 }: SidebarProjectItemProps): ReactNode {
@@ -56,6 +61,7 @@ export function SidebarProjectItem({
   const hasSessions = totalSessions > 0
   const expandedProject = hasSessions && expanded
   const [subtasksOpen, setSubtasksOpen] = useState(false)
+  const [dedupTasksOpen, setDedupTasksOpen] = useState(false)
 
   const toggleProjectExpand = (): void => {
     if (!hasSessions) return
@@ -145,6 +151,14 @@ export function SidebarProjectItem({
               const chatSelected = selected && activeChatId === chat.chatId
               const sesIndex = sessionOrder?.indexOf(`chat:${item.key}\u0000${chat.chatId}`) ?? -1
               const isTask = chat.kind === 'task'
+              const isSubtask = isSubtaskSummary(chat)
+              const parentLink = isSubtask ? chat.parentTask : undefined
+              const parentProjectName =
+                parentLink !== undefined ? basename(parentLink.parent.projectPath) : undefined
+              const parentProjectKey =
+                parentLink !== undefined
+                  ? projectKey(parentLink.parent.nodeId, parentLink.parent.projectPath)
+                  : undefined
               const isRecyclableTask =
                 isTask &&
                 chat.worktree !== undefined &&
@@ -179,6 +193,14 @@ export function SidebarProjectItem({
                     <span className="prj-chat-body">
                       <span className="lbl">{chatLabel}</span>
                       <span className="prj-task-meta">
+                        {parentProjectName !== undefined ? (
+                          <span
+                            className="prj-parent-pill"
+                            title={`由 ${parentProjectName} 派发`}
+                          >
+                            ↑ {parentProjectName}
+                          </span>
+                        ) : null}
                         <Icon name="branch" />
                         <code>{chat.worktree.branch}</code>
                         {chat.remoteStatus?.mergedIntoBase === true ||
@@ -211,6 +233,22 @@ export function SidebarProjectItem({
                   ) : (
                     <span className="lbl">{chatLabel}</span>
                   )}
+                  {parentLink !== undefined &&
+                  parentProjectKey !== undefined &&
+                  onJumpToParentTask !== undefined ? (
+                    <button
+                      type="button"
+                      className="ib ses-jump"
+                      title={`跳转到父 Task（${parentProjectName ?? parentLink.parent.projectPath}）`}
+                      aria-label={`跳转到父 Task ${parentLink.parentTitle ?? parentProjectName ?? ''}`.trim()}
+                      onClick={event => {
+                        event.stopPropagation()
+                        onJumpToParentTask(parentProjectKey, parentLink.parent.chatId)
+                      }}
+                    >
+                      <Icon name="up" />
+                    </button>
+                  ) : null}
                   {!offline && onArchiveProjectChat !== undefined ? (
                     <button
                       type="button"
@@ -249,7 +287,7 @@ export function SidebarProjectItem({
                     onClick={() => setSubtasksOpen(open => !open)}
                   >
                     <Icon name="chev" className={`chev${subtasksOpen ? ' open' : ''}`} />
-                    <span>Subtasks · 跨项目托管 ({subtaskChats.length})</span>
+                    <span className="prj-sublabel">Subtasks · 跨项目托管 ({subtaskChats.length})</span>
                   </button>
                   {subtasksOpen ? subtaskChats.map(renderChatRow) : null}
                 </>
@@ -258,16 +296,37 @@ export function SidebarProjectItem({
             if (taskChats.length === 0 && subtaskChats.length === 0) {
               return chats.map(renderChatRow)
             }
+            const tasksVisible = !dedupTopTasks || dedupTasksOpen
             return (
               <>
                 {taskChats.length > 0 ? (
-                  <>
-                    <div className="prj-subhead">
-                      <Icon name="worktree" />
-                      <span>{TASK_UI.tasksSection}</span>
-                    </div>
-                    {taskChats.map(renderChatRow)}
-                  </>
+                  dedupTopTasks ? (
+                    <>
+                      <button
+                        type="button"
+                        className="prj-subhead prj-subtoggle"
+                        aria-expanded={dedupTasksOpen}
+                        title="这些 Task 已在上方任务队列展示，点击可在此临时展开"
+                        onClick={() => setDedupTasksOpen(open => !open)}
+                      >
+                        <Icon name="chev" className={`chev${dedupTasksOpen ? ' open' : ''}`} />
+                        <Icon name="worktree" />
+                        <span className="prj-sublabel">
+                          {TASK_UI.tasksSection} ({taskChats.length})
+                        </span>
+                        <span className="prj-subhead-hint">已置顶</span>
+                      </button>
+                      {tasksVisible ? taskChats.map(renderChatRow) : null}
+                    </>
+                  ) : (
+                    <>
+                      <div className="prj-subhead">
+                        <Icon name="worktree" />
+                        <span>{TASK_UI.tasksSection}</span>
+                      </div>
+                      {taskChats.map(renderChatRow)}
+                    </>
+                  )
                 ) : null}
                 {sessionChats.length > 0 ? (
                   <>

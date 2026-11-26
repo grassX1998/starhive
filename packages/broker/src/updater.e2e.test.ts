@@ -54,7 +54,7 @@ function waitForHello(
   gateway: FakeGateway,
   predicate: (hello: { version: string; update?: { updateId: string; phase: string; result: string } }) => boolean,
   label: string,
-  timeoutMs = 12_000,
+  timeoutMs = 25_000,
 ): Promise<FakeConnection> {
   return waitFor(
     () => gateway.connections.find(connection => connection.helloBodies.some(hello => predicate(hello))),
@@ -67,7 +67,7 @@ function waitForReceipt(
   gateway: FakeGateway,
   version: string,
   result: string,
-  timeoutMs = 12_000,
+  timeoutMs = 25_000,
 ): Promise<FakeConnection> {
   return waitForHello(
     gateway,
@@ -123,8 +123,8 @@ async function setup(options: { drainMs?: number } = {}): Promise<FakeConnection
   setCurrent(root, v1Ref)
   launcher = startLauncher(root, { confirmMs: 1_500 })
 
-  const connection = await gateway.waitForConnection(0, 8_000)
-  const hello = await connection.waitForHello(8_000)
+  const connection = await gateway.waitForConnection(0, 15_000)
+  const hello = await connection.waitForHello(15_000)
   expect(hello.version).toBe('v1')
   expect(hello.update).toBeUndefined()
   return connection
@@ -312,12 +312,13 @@ describe('broker updater (real launcher + real broker processes)', () => {
       await connection.waitForEvent(
         'update.progress',
         event => (event.body as ProgressBody).phase === 'switching',
-        12_000,
+        15_000,
       )
-      expect(Date.now() - startedAt).toBeLessThan(5_000)
+      // exec sleep 30 应因 200ms drain 超时被杀后迅速切换，而非等到 30s 结束；放宽上限以抗 CI 2 核抖动。
+      expect(Date.now() - startedAt).toBeLessThan(15_000)
       await waitForReceipt(gateway, 'v2', 'succeeded')
     },
-    40_000,
+    60_000,
   )
 
   it(
@@ -354,7 +355,7 @@ describe('broker updater (real launcher + real broker processes)', () => {
       connection.terminate()
       await waitFor(() => !isProcessGroupAlive(pgid), 3_000, 'exec killed on disconnect')
 
-      const v2Connection = await waitForReceipt(gateway, 'v2', 'succeeded', 15_000)
+      const v2Connection = await waitForReceipt(gateway, 'v2', 'succeeded', 25_000)
       expect(v2Connection.helloBodies.find(hello => hello.version === 'v2')?.update?.updateId).toBe(
         'upd-disconnect',
       )

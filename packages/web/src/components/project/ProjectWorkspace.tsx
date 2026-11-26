@@ -86,6 +86,7 @@ export interface ProjectWorkspaceProps {
   draftRequest?: { seq: number } | null
   onDraftDismiss?: () => void
   onArchiveChat?: (chat: ChatSummary) => void
+  onArchiveProjectChat?: (projectKey: string, chat: ChatSummary) => void
   onChatListChanged?: (deviceId: string) => void
   onPatch: (patch: WorkspacePatch) => void
   onDirtyChange: (key: string, dirty: boolean) => void
@@ -531,6 +532,9 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                     {...(props.onArchiveChat === undefined
                       ? {}
                       : { onRequestArchiveChat: props.onArchiveChat })}
+                    {...(props.onArchiveProjectChat === undefined
+                      ? {}
+                      : { onRequestArchiveProjectChat: props.onArchiveProjectChat })}
                     {...(rootBaseBranch === undefined ? {} : { baseBranch: rootBaseBranch })}
                     {...(isRootActive && activeChat !== undefined
                       ? {

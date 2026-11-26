@@ -4,6 +4,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import { CHAT_UI, KIND_LABEL, TASK_CI_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ActiveSelection, WorkspaceState } from '../../state/workspaceState'
+import { writeChatSeenSeq } from '../chat/chatCache'
 import { SessionStatusIcon } from '../chat/SessionStatusIcon'
 import type { TaskQueueItem, TaskQueueResult, TaskQueueScope } from './taskQueue'
 
@@ -66,6 +67,7 @@ export function SidebarTaskQueue({
 
     const activate = (): void => {
       if (item.offline) return
+      if (chat.lastSeq > 0) writeChatSeenSeq(chat.chatId, chat.lastSeq)
       if (onActivateProjectChat !== undefined) onActivateProjectChat(item.projectKey, chat.chatId)
       else onActivateProject(item.projectKey)
     }
@@ -78,7 +80,7 @@ export function SidebarTaskQueue({
         aria-current={selected ? 'true' : undefined}
         className={`row tq-item${item.offline ? ' dis' : ''}${selected ? ' sel' : ''}${
           item.bucket === 'attention' ? ' urgent' : ''
-        }`}
+        }${item.unread ? ' unread' : ''}`}
         title={itemTooltip(item)}
         onClick={activate}
         onKeyDown={event => {
@@ -87,7 +89,12 @@ export function SidebarTaskQueue({
       >
         <Icon name={chat.engine} className="eng" />
         <span className="tq-body">
-          <span className="lbl">{chatLabel}</span>
+          <span className="tq-title-row">
+            <span className="lbl">{chatLabel}</span>
+            {item.unread ? (
+              <span className="tq-unread-dot" aria-label="未读完成" title="后台已完成，点击查看" />
+            ) : null}
+          </span>
           <span className="tq-meta">
             <span className="tq-prj" title={item.projectPath}>
               {projectLabel}
@@ -171,6 +178,10 @@ export function SidebarTaskQueue({
           {queue.attentionCount > 0 ? (
             <span className="tq-badge warn" title={`${queue.attentionCount} 个任务等待处理`}>
               {queue.attentionCount} 待处理
+            </span>
+          ) : queue.unreadCount > 0 ? (
+            <span className="tq-badge unread" title={`${queue.unreadCount} 个任务后台已完成`}>
+              {queue.unreadCount} 新完成
             </span>
           ) : (
             <span className="tq-cnt">{queue.totalCount}</span>

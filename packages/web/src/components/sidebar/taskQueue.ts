@@ -2,6 +2,7 @@ import { isSubtaskSummary, type ChatSummary, type DeviceSummary } from '@starhiv
 
 import { basename } from '../../copy'
 import type { DeviceGroups } from '../../state/workspaceState'
+import { readChatSeenSeqRecord } from '../chat/chatCache'
 import { resolveSubtasksForParent, type ParentSubtaskRollup } from './subtaskGraph'
 
 export type TaskQueueScope = 'tasks' | 'all'
@@ -20,6 +21,8 @@ export interface TaskQueueItem {
   bucket: TaskQueueBucket
   attentionKind?: TaskAttentionKind
   merged: boolean
+  /** 后台已完成且包含高于本地已读游标的新输出（点开即消除）。 */
+  unread: boolean
   /** 普通主目录会话因待处理提问/审批而临时浮入「待处理」分区。 */
   promotedSession: boolean
   /** 若当前父 Task 存在跨项目 Subtask，聚合其运行与待处理计数。 */
@@ -36,6 +39,7 @@ export interface TaskQueueResult {
   items: TaskQueueItem[]
   sections: TaskQueueSection[]
   attentionCount: number
+  unreadCount: number
   totalCount: number
   hasAnyTask: boolean
   hasAnySession: boolean
@@ -124,30 +128,38 @@ function isMergedTask(chat: ChatSummary): boolean {
 function classifyChat(
   chat: ChatSummary,
   offline: boolean,
+  unreadCandidate: boolean,
   rollup?: ParentSubtaskRollup,
-): { bucket: TaskQueueBucket; subRank: number; attentionKind?: TaskAttentionKind; merged: boolean } {
+): {
+  bucket: TaskQueueBucket
+  subRank: number
+  attentionKind?: TaskAttentionKind
+  merged: boolean
+  unread: boolean
+} {
   const merged = isMergedTask(chat)
   if (offline) {
-    return { bucket: 'offline', subRank: 0, merged }
+    return { bucket: 'offline', subRank: 0, merged, unread: false }
   }
   if (chat.pendingApprovals > 0) {
-    return { bucket: 'attention', subRank: 0, attentionKind: 'waiting', merged }
+    return { bucket: 'attention', subRank: 0, attentionKind: 'waiting', merged, unread: false }
   }
   if (rollup !== undefined && rollup.attention > 0) {
-    return { bucket: 'attention', subRank: 1, attentionKind: 'subtask_attention', merged }
+    return { bucket: 'attention', subRank: 1, attentionKind: 'subtask_attention', merged, unread: false }
   }
   const activeRun =
     chat.turnState === 'running' ||
     (chat.runningSubagents ?? 0) > 0 ||
     (chat.runningBgTasks ?? 0) > 0
   if (!activeRun && chat.remoteStatus?.ci.state === 'failed') {
-    return { bucket: 'attention', subRank: 2, attentionKind: 'ci_failed', merged }
+    return { bucket: 'attention', subRank: 2, attentionKind: 'ci_failed', merged, unread: false }
   }
   if (activeRun) {
     return {
       bucket: 'running',
       subRank: chat.turnState === 'running' ? 0 : 1,
       merged,
+      unread: false,
     }
   }
   if (rollup !== undefined && rollup.running > 0) {
@@ -155,18 +167,21 @@ function classifyChat(
       bucket: 'running',
       subRank: 2,
       merged,
+      unread: false,
     }
   }
+  const unread = unreadCandidate
   return {
     bucket: 'finished',
-    subRank: merged ? 0 : 1,
+    subRank: merged && unread ? 0 : merged ? 1 : unread ? 2 : 3,
     merged,
+    unread,
   }
 }
 
 /**
  * 汇总跨设备、跨项目的任务优先队列：
- * - 优先级：待处理（提问/审批 > CI 失败） > 已完成（可回收优先） > 进行中 > 离线；
+ * - 优先级：待处理（提问/审批 > 子任务待处理 > CI 失败） > 已完成（可回收 > 未读完成 > 已读） > 进行中 > 离线；
  * - 同优先级内按 `updatedAt` 倒序；
  * - 默认仅包含 Task，但普通主目录 Session 一旦出现待处理提问/审批会自动临时浮入「待处理」。
  */
@@ -174,13 +189,24 @@ export function selectSidebarTaskQueue(options: {
   groups: readonly DeviceGroups[]
   projectChats?: Record<string, ChatSummary[]>
   scope: TaskQueueScope
+  /** 当前正在查看的对话标识（`${projectKey}\u0000${chatId}`），永远视为已读。 */
+  activeChatKey?: string | null
+  /** 可选自定义已读游标读取器（默认读取本地 localStorage 持久化记录）。 */
+  readSeenSeq?: (chatId: string) => number | null
 }): TaskQueueResult {
-  const { groups, projectChats, scope } = options
+  const {
+    groups,
+    projectChats,
+    scope,
+    activeChatKey = null,
+    readSeenSeq = readChatSeenSeqRecord,
+  } = options
   if (projectChats === undefined) {
     return {
       items: [],
       sections: [],
       attentionCount: 0,
+      unreadCount: 0,
       totalCount: 0,
       hasAnyTask: false,
       hasAnySession: false,
@@ -225,7 +251,15 @@ export function selectSidebarTaskQueue(options: {
               devices: allDevices,
             })
           : undefined
-        const classified = classifyChat(chat, offline, rollup)
+        const chatKey = `${projectItem.key}\u0000${chat.chatId}`
+        const seenSeq = readSeenSeq(chat.chatId)
+        const unreadCandidate =
+          !offline &&
+          chatKey !== activeChatKey &&
+          chat.lastSeq > 0 &&
+          seenSeq !== null &&
+          chat.lastSeq > seenSeq
+        const classified = classifyChat(chat, offline, unreadCandidate, rollup)
         ranked.push({
           subRank: classified.subRank,
           item: {
@@ -242,6 +276,7 @@ export function selectSidebarTaskQueue(options: {
               ? { attentionKind: classified.attentionKind }
               : {}),
             merged: classified.merged,
+            unread: classified.unread,
             promotedSession: scope === 'tasks' && urgentSession,
             ...(rollup !== undefined && rollup.total > 0 ? { subtaskRollup: rollup } : {}),
           },
@@ -274,10 +309,12 @@ export function selectSidebarTaskQueue(options: {
   }
 
   const attentionCount = items.filter(item => item.bucket === 'attention').length
+  const unreadCount = items.filter(item => item.unread).length
   return {
     items,
     sections,
     attentionCount,
+    unreadCount,
     totalCount: items.length,
     hasAnyTask,
     hasAnySession,
