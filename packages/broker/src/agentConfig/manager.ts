@@ -309,10 +309,33 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
 
       const blobs = await fetchBlobs(collectBlobRefs(config), options.requestBlob)
       await mkdir(tmpDir, { recursive: true, mode: 0o700 })
+      // 系统内置跨项目 Subtask 控制面 MCP（凭证仅在运行期经环境变量注入，不写盘）。
+      const builtinTaskMcp = [
+        {
+          id: 'builtin-starhive-tasks',
+          name: 'starhive-tasks',
+          transport: {
+            type: 'stdio' as const,
+            command: process.execPath,
+            args: [join(root, 'current', 'main.mjs'), 'task-mcp'],
+          },
+          engines: {
+            claude: { enabled: true },
+            codex: { enabled: true },
+            opencode: { enabled: true },
+          },
+        },
+      ]
       // 只为托管引擎渲染隔离目录；系统引擎 agy 无渲染目录（A5）。
       for (const engine of MANAGED_ENGINES) {
         const result = renderEngine(
-          { config, blobs, secrets: secretValue, configDir: engineDir(rev, engine) },
+          {
+            config,
+            blobs,
+            secrets: secretValue,
+            configDir: engineDir(rev, engine),
+            builtinMcpServers: builtinTaskMcp,
+          },
           engine,
         )
         const targetDir = join(tmpDir, engine)

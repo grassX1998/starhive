@@ -84,6 +84,11 @@ export interface ChatSessionProps {
   onPrefill?: (text: string) => void
   onSelectChat?: (chatId: string, restoredInput?: string) => void
   onAgentRuntime?: (snapshot: AgentRuntimeSnapshot | null) => void
+  subtaskReadOnly?: {
+    parentProjectName: string
+    goal: string
+    onOpenParent?: () => void
+  }
 }
 
 export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(function ChatSession(
@@ -686,6 +691,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       hasMoreHistory={state.historyBeforeSeq !== undefined}
       loadingOlderHistory={loadingOlderHistory}
       onLoadOlderHistory={loadOlderHistory}
+      {...(props.subtaskReadOnly === undefined ? {} : { subtaskReadOnly: props.subtaskReadOnly })}
     />
   )
 })

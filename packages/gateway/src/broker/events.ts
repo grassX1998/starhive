@@ -48,6 +48,8 @@ type BrokerHubCallbackFields = Pick<
   | 'onAgentConfigApplied'
   | 'onUsageReport'
   | 'onAgentConfigBlobGet'
+  | 'onClusterProjects'
+  | 'onClusterNodeCall'
   | 'onUpdateProgress'
   | 'onUpdateFailed'
   | 'getUpdateAvailable'
@@ -62,6 +64,8 @@ export class BrokerEventBus {
   private readonly listeners = new Map<BrokerEventKey, Set<BrokerEventListener<never>>>()
   private usageReportHandler?: BrokerHubDeps['onUsageReport']
   private blobGetHandler?: BrokerHubDeps['onAgentConfigBlobGet']
+  private clusterProjectsHandler?: BrokerHubDeps['onClusterProjects']
+  private clusterNodeCallHandler?: BrokerHubDeps['onClusterNodeCall']
   private updateAvailableProvider?: BrokerHubDeps['getUpdateAvailable']
   private maintenanceProvider?: BrokerHubDeps['isMaintenance']
 
@@ -91,6 +95,14 @@ export class BrokerEventBus {
 
   setBlobGetHandler(handler: NonNullable<BrokerHubDeps['onAgentConfigBlobGet']>): void {
     this.blobGetHandler = handler
+  }
+
+  setClusterProjectsHandler(handler: NonNullable<BrokerHubDeps['onClusterProjects']>): void {
+    this.clusterProjectsHandler = handler
+  }
+
+  setClusterNodeCallHandler(handler: NonNullable<BrokerHubDeps['onClusterNodeCall']>): void {
+    this.clusterNodeCallHandler = handler
   }
 
   setUpdateAvailableProvider(provider: BrokerHubDeps['getUpdateAvailable']): void {
@@ -138,6 +150,21 @@ export class BrokerEventBus {
           throw new Error('agent config service is not ready')
         }
         return this.blobGetHandler(deviceId, gen, body)
+      },
+      onClusterProjects: async (deviceId: string): Promise<BrokerResBody<'cluster.projects'>> => {
+        if (this.clusterProjectsHandler === undefined) {
+          throw new Error('cluster projects handler is not ready')
+        }
+        return this.clusterProjectsHandler(deviceId)
+      },
+      onClusterNodeCall: async (
+        deviceId: string,
+        body: BrokerReqBody<'cluster.nodeCall'>,
+      ): Promise<BrokerResBody<'cluster.nodeCall'>> => {
+        if (this.clusterNodeCallHandler === undefined) {
+          throw new Error('cluster node call handler is not ready')
+        }
+        return this.clusterNodeCallHandler(deviceId, body)
       },
       onUpdateProgress: (deviceId, body) => this.emit('updateProgress', deviceId, body),
       onUpdateFailed: (deviceId, body) => this.emit('updateFailed', deviceId, body),

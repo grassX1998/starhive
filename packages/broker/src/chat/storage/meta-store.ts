@@ -1,7 +1,15 @@
 import { mkdir, readFile, readdir, rm, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { CHAT_ENGINES, chatWorktreeSchema, isSystemEngine, type ChatEngine } from '@starhive/protocol'
+import {
+  CHAT_ENGINES,
+  chatWorktreeSchema,
+  isSystemEngine,
+  linkedSubtaskRefSchema,
+  parentTaskLinkSchema,
+  type ChatEngine,
+  type LinkedSubtaskRef,
+} from '@starhive/protocol'
 
 import { KeyedLock } from '../shared/keyed-lock.js'
 import {
@@ -110,6 +118,18 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   }
   if (record.archiveReason === 'merged' || record.archiveReason === 'abandoned') {
     meta.archiveReason = record.archiveReason
+  }
+  if (record.parentTask !== undefined) {
+    const parsedParent = parentTaskLinkSchema.safeParse(record.parentTask)
+    if (parsedParent.success) meta.parentTask = parsedParent.data
+  }
+  if (Array.isArray(record.subtasks)) {
+    const parsedSubtasks: LinkedSubtaskRef[] = []
+    for (const item of record.subtasks) {
+      const parsedItem = linkedSubtaskRefSchema.safeParse(item)
+      if (parsedItem.success) parsedSubtasks.push(parsedItem.data)
+    }
+    if (parsedSubtasks.length > 0) meta.subtasks = parsedSubtasks
   }
   if (typeof record.resumeId === 'string') meta.resumeId = record.resumeId
   if (typeof record.engineVersion === 'string') meta.engineVersion = record.engineVersion

@@ -69,12 +69,24 @@ import {
   replayFrames,
   scheduleReplay,
 } from './replay.js'
+import { createSubtaskOpHandlers, type SubtaskOpHandlers } from './subtasks.js'
 import { createTaskOpHandlers } from './tasks.js'
 import type { ChatManagerOpsContext, ChatRuntime } from './types.js'
 
+const SUBTASK_READ_ONLY_MESSAGE =
+  '该跨项目 Subtask 为严格只读托管任务，请回到父 Task 对话中下发调整指令'
+
+function assertNotReadOnlySubtask(meta: ChatMeta): void {
+  if (meta.parentTask !== undefined) {
+    throw new ChatOpError('SUBTASK_READ_ONLY', SUBTASK_READ_ONLY_MESSAGE)
+  }
+}
+
 export function createChatOpDispatcher(
   ctx: ChatManagerOpsContext,
+  subtaskHandlersInput?: SubtaskOpHandlers,
 ): (op: string, body: unknown) => Promise<unknown> {
+  const subtaskHandlers = subtaskHandlersInput ?? createSubtaskOpHandlers(ctx)
   const {
     root,
     logger,
@@ -223,6 +235,8 @@ export function createChatOpDispatcher(
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
     }
     const chatId = body.chatId
+    const existingMeta = await ctx.requireMeta(chatId)
+    assertNotReadOnlySubtask(existingMeta)
     const meta = await ctx.ensureHost(chatId)
     const runtime = ctx.runtimeFor(chatId)
     const forward: Record<string, unknown> = { chatId: meta.chatId }
@@ -358,6 +372,7 @@ export function createChatOpDispatcher(
     const parsed = chatForkBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.fork body')
     const meta = await ctx.requireMeta(parsed.data.chatId)
+    assertNotReadOnlySubtask(meta)
     const cached = meta.opRecords?.[parsed.data.opId]
     if (cached !== undefined) return cached as ChatForkResponse
 
@@ -389,6 +404,7 @@ export function createChatOpDispatcher(
     const parsed = chatRewindFilesBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.rewindFiles body')
     const meta = await ctx.requireMeta(parsed.data.chatId)
+    assertNotReadOnlySubtask(meta)
     const cached = meta.opRecords?.[parsed.data.opId]
     if (cached !== undefined) return cached as ChatRewindFilesResponse
 
@@ -409,6 +425,7 @@ export function createChatOpDispatcher(
     const parsed = chatRevertBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.revert body')
     const meta = await ctx.requireMeta(parsed.data.chatId)
+    assertNotReadOnlySubtask(meta)
     const cached = meta.opRecords?.[parsed.data.opId]
     if (cached !== undefined) return cached as ChatRevertState
 
@@ -748,6 +765,12 @@ export function createChatOpDispatcher(
         return taskHandlers.handleTaskCancelSetup(body)
       case 'task.archive':
         return taskHandlers.handleTaskArchive(body)
+      case 'subtask.create':
+        return subtaskHandlers.handleSubtaskCreate(body)
+      case 'subtask.dispatch':
+        return subtaskHandlers.handleSubtaskDispatch(body)
+      case 'subtask.detail':
+        return subtaskHandlers.handleSubtaskDetail(body)
       default:
         throw new ChatOpError('BAD_REQUEST', `unsupported chat op: ${op}`)
     }

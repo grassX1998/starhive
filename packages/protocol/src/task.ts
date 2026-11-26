@@ -213,7 +213,9 @@ export function projectChatSummaryWithoutTasks(summary: ChatSummary): ChatSummar
     summary.projectPath === undefined &&
     summary.worktree === undefined &&
     summary.archiveReason === undefined &&
-    summary.remoteStatus === undefined
+    summary.remoteStatus === undefined &&
+    summary.parentTask === undefined &&
+    summary.subtasks === undefined
   ) {
     return summary
   }
@@ -223,6 +225,8 @@ export function projectChatSummaryWithoutTasks(summary: ChatSummary): ChatSummar
     worktree: _worktree,
     archiveReason: _archiveReason,
     remoteStatus: _remoteStatus,
+    parentTask: _parentTask,
+    subtasks: _subtasks,
     ...rest
   } = summary
   return rest

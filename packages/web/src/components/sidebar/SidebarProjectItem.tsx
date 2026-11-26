@@ -1,5 +1,5 @@
-import type { ChatSummary, DeviceSummary } from '@starhive/protocol'
-import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
+import { isSubtaskSummary, type ChatSummary, type DeviceSummary } from '@starhive/protocol'
+import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 
 import { CHAT_UI, KIND_LABEL, TASK_CI_UI, TASK_UI, basename } from '../../copy'
 import { Icon } from '../../icons'
@@ -55,6 +55,7 @@ export function SidebarProjectItem({
   const totalSessions = chats.length
   const hasSessions = totalSessions > 0
   const expandedProject = hasSessions && expanded
+  const [subtasksOpen, setSubtasksOpen] = useState(false)
 
   const toggleProjectExpand = (): void => {
     if (!hasSessions) return
@@ -136,7 +137,8 @@ export function SidebarProjectItem({
       {expandedProject ? (
         <div className="prj-sessions" role="group" aria-label={`${name} 会话`}>
           {(() => {
-            const taskChats = chats.filter(chat => chat.kind === 'task')
+            const taskChats = chats.filter(chat => chat.kind === 'task' && !isSubtaskSummary(chat))
+            const subtaskChats = chats.filter(chat => isSubtaskSummary(chat))
             const sessionChats = chats.filter(chat => chat.kind !== 'task')
             const renderChatRow = (chat: ChatSummary): ReactNode => {
               const chatLabel = chat.title ?? KIND_LABEL[chat.engine]
@@ -237,22 +239,43 @@ export function SidebarProjectItem({
                 </div>
               )
             }
-            if (taskChats.length === 0) {
+            const renderSubtasksGroup = (): ReactNode =>
+              subtaskChats.length === 0 ? null : (
+                <>
+                  <button
+                    type="button"
+                    className="prj-subhead prj-subtoggle"
+                    aria-expanded={subtasksOpen}
+                    onClick={() => setSubtasksOpen(open => !open)}
+                  >
+                    <Icon name="chev" className={`chev${subtasksOpen ? ' open' : ''}`} />
+                    <span>Subtasks · 跨项目托管 ({subtaskChats.length})</span>
+                  </button>
+                  {subtasksOpen ? subtaskChats.map(renderChatRow) : null}
+                </>
+              )
+
+            if (taskChats.length === 0 && subtaskChats.length === 0) {
               return chats.map(renderChatRow)
             }
             return (
               <>
-                <div className="prj-subhead">
-                  <Icon name="worktree" />
-                  <span>{TASK_UI.tasksSection}</span>
-                </div>
-                {taskChats.map(renderChatRow)}
+                {taskChats.length > 0 ? (
+                  <>
+                    <div className="prj-subhead">
+                      <Icon name="worktree" />
+                      <span>{TASK_UI.tasksSection}</span>
+                    </div>
+                    {taskChats.map(renderChatRow)}
+                  </>
+                ) : null}
                 {sessionChats.length > 0 ? (
                   <>
                     <div className="prj-subhead">{TASK_UI.sessionsSection}</div>
                     {sessionChats.map(renderChatRow)}
                   </>
                 ) : null}
+                {renderSubtasksGroup()}
               </>
             )
           })()}
