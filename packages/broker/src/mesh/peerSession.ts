@@ -33,6 +33,7 @@ import {
   dispatchBrokerRequest,
   projectChatEventBodyToV2,
 } from '../rpc/router.js'
+import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
 import { createTerminalManager, type TerminalManager } from '../terminal.js'
@@ -72,6 +73,7 @@ export interface DeviceRuntimeDeps {
   chat: ChatManager | null
   scm: ScmManager | null
   taskMonitor: TaskMonitor | null
+  deliveryAutopilot?: DeliveryAutopilot | null
   engines: EngineManager | null
   systemEngines: SystemEngineProbe | null
   agentConfig: AgentConfigManager | null
@@ -210,6 +212,9 @@ export class PeerSession {
       chat: this.runtime.deps.chat,
       scm: this.runtime.deps.scm,
       taskMonitor: this.runtime.deps.taskMonitor,
+      ...(this.runtime.deps.deliveryAutopilot !== undefined
+        ? { deliveryAutopilot: this.runtime.deps.deliveryAutopilot }
+        : {}),
       systemEngines: this.runtime.deps.systemEngines,
       hasFeature: feature => this.hasFeature(feature),
       requireFeature: feature => {

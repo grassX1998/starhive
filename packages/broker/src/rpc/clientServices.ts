@@ -328,6 +328,13 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           canReport: () => params.hasFeature('usage.v1'),
           sendBatch: records => params.request('usage.report', { records }),
         })
+  const publishTaskRemoteStatus = (body: BrokerEvtBody<'task.remoteStatus'>): boolean => {
+    const hubSent = hasScmV1(params.getNegotiated())
+      ? params.sendEvent('task.remoteStatus', body)
+      : false
+    const peerSent = params.onFanoutTaskRemoteStatus?.(body) ?? false
+    return hubSent || peerSent
+  }
   const scm: ScmManager | null =
     root === null
       ? null
@@ -338,8 +345,9 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             const probed = await systemEngines?.proxyEnv().catch(() => ({}))
             return { ...toolsEnv, ...probed }
           },
-          onRemoteStatusUpdated: chatId => {
+          onRemoteStatusUpdated: (chatId, remoteStatus) => {
             chatRef?.invalidateChatSummary?.(chatId)
+            publishTaskRemoteStatus({ chatId, status: remoteStatus })
           },
         })
   scmRef = scm
@@ -367,10 +375,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
                     chatRef?.invalidateChatSummary?.(chatId)
                   },
                 },
-          sendTaskRemoteStatus: body =>
-            hasScmV1(params.getNegotiated())
-              ? params.sendEvent('task.remoteStatus', body)
-              : false,
+          sendTaskRemoteStatus: publishTaskRemoteStatus,
           logger,
         })
   const taskMonitor: TaskMonitor | null =
@@ -380,13 +385,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           brokerRoot: root,
           scm,
           getGit: () => git,
-          sendTaskRemoteStatus: body => {
-            const hubSent = hasScmV1(params.getNegotiated())
-              ? params.sendEvent('task.remoteStatus', body)
-              : false
-            const peerSent = params.onFanoutTaskRemoteStatus?.(body) ?? false
-            return hubSent || peerSent
-          },
+          sendTaskRemoteStatus: publishTaskRemoteStatus,
           onStatusPolled:
             deliveryAutopilot !== null
               ? (chatId, status) => deliveryAutopilot.onRemoteStatus(chatId, status)

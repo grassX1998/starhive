@@ -282,6 +282,7 @@ export class BrokerClient {
       chat: this.chat,
       scm: this.scm,
       taskMonitor: this.taskMonitor,
+      deliveryAutopilot: this.deliveryAutopilot,
       engines: this.engines,
       systemEngines: this.systemEngines,
       agentConfig: this.agentConfig,
