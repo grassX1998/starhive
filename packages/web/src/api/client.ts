@@ -27,6 +27,8 @@ import {
   execResponseSchema,
   formatFeatureHeader,
   deviceEnginesProbeAuthResponseSchema,
+  engineAutoUpdateRunResponseSchema,
+  engineAutoUpdateStatusResponseSchema,
   engineVersionsCheckResponseSchema,
   engineVersionsPutResponseSchema,
   gatewayInfoResponseSchema,
@@ -74,6 +76,9 @@ import {
   type DeviceEnginesProbeAuthResponse,
   type DeviceEnginesResponse,
   type DeviceSummary,
+  type EngineAutoUpdateRunRequest,
+  type EngineAutoUpdateRunResponse,
+  type EngineAutoUpdateStatusResponse,
   type EngineEnsureResponse,
   type EngineInstallPolicy,
   type EngineName,
@@ -528,6 +533,25 @@ export class ApiClient {
       'PUT',
       '/api/agent-config/engines/versions',
       engineVersionsPutResponseSchema,
+      body,
+    )
+  }
+
+  getEngineAutoUpdateStatus(): Promise<EngineAutoUpdateStatusResponse> {
+    return this.request(
+      'GET',
+      '/api/agent-config/engines/auto-update',
+      engineAutoUpdateStatusResponseSchema,
+    )
+  }
+
+  runEngineAutoUpdate(
+    body: EngineAutoUpdateRunRequest = {},
+  ): Promise<EngineAutoUpdateRunResponse> {
+    return this.request(
+      'POST',
+      '/api/agent-config/engines/auto-update/run',
+      engineAutoUpdateRunResponseSchema,
       body,
     )
   }

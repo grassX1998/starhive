@@ -293,6 +293,23 @@ broker（每台设备）──WS──▶ gateway
 - **Broker 侧远端凭据与 SCM 能力**：GitHub 与自托管 GitLab Personal Access Token 仅保存在各设备 Broker 的 `<root>/state/scm-secrets.json`（文件权限 `0600`），Gateway 与 Web 绝不落盘或回显明文令牌，并全链路脱敏（`redactSecrets`）及在 `/ws/ui` 透传层统一遮蔽；`git.fetch` / `git.push` 通过临时一次性 `GIT_ASKPASS` 脚本注入认证并遵循账号代理策略（`auto` / `direct` / `proxy`），显式拒绝向 `main`/`master` 等保护分支强推；支持 `scm.account.*`（含多在线设备同步配置）、`scm.project.*` 与 `scm.prCreate`。
 - **分支 CI 自动监控与修复闭环**：Broker 侧 `TaskMonitor` 对开启 `ciMonitorEnabled` 的活跃 Task 实施自适应轮询（存在进行中 Check 或刚刚触发 Push/CreatePR 时 `20s`，有打开 PR/MR 时 `60s`，其余无 PR 场景 `5min`，并发上限 `3`，支持 HTTP ETag `If-None-Match` 304 缓存复用与 403/429 `rateLimitedUntil` 限流退避），状态变化经 `task.remoteStatus` 推送至前端，并在 `TaskContextBar`、`TaskChecksPopover` 与 `ScmView` 实时联动；点击「让 Agent 修复 CI」可通过 `task.failedCheckLog` 拉取脱敏并截取尾部的失败日志上下文，一键回填到当前 Task 对话输入区。
 
+### 6.4 Agent 插件化管理、内置 Skill/统一 AGENTS.md 声明式投递与自动热更新（2026-11-26 批准，`agentConfig.v4` 定稿）
+
+审批记录：2026-11-26 用户批准 Agent 管理插件化、内置 Skill / 统一 `AGENTS.md` 声明式投递、Subagents 归属各 Agent 插件独立设计以及 Agent 版本自动热更新下发方案与交互原型（`docs/design/agent-plugins/prototype.html`）；全栈实现与 Playwright 真机截图验收完成后，设计目录已按 page-design-flow 删除，定稿协议细节见 `packages/protocol/README.md` §`agentConfig.v4`。
+
+- **三层统一插件注册表**：
+  - `@starhive/protocol`（`agentPlugins/`）：以 `AgentPluginDescriptor` 声明每个已注册 Agent 插件（`claude` / `codex` / `opencode` / `agy`）的运行形态（`managed` / `system`）、包安装信息、统一指令投递契约（`file` vs `runtime-append`）、内置 Skill 适配提示（`builtinSkillAdapter`）、Skills/MCP/Subagents 能力矩阵与兼容性判定。新增 Agent 只需按统一契约注册插件并实现对应适配器。
+  - `@starhive/broker`（`agentPlugins/`）：`BrokerAgentPlugin` 封装各自配置目录渲染（`renderConfigFiles`）、运行时统一指令合成（`composeRuntimeInstructions`）、订阅登录探测与对话适配器工厂，解耦原有硬编码 `render.ts` 与 `manager.ts`。
+  - `@starhive/web`（`components/agent/plugins/`）：`WebAgentPlugin` 挂载每个插件的专属扩展区与独立 Subagents 面板。
+- **内置 Skills 与统一 `AGENTS.md` 声明式投递**：
+  - 统一 `AGENTS.md` 作为单一事实源支持所有已注册插件（含 Antigravity `byEngine.agy.append`）的专属追加正文与按插件实时生效预览。
+  - 系统内置 Skills（`starhive-plan`、`starhive-cross-task`、`starhive-task-delivery`）保留托管只读正文，支持全局、设备与按插件启停（`builtinSkills` 与 `deviceOverrides[deviceId]['builtinSkill:<id>']`），并通过 `renderSystemSkillBrief(skill, plugin)` 按各插件契约生成指令引导。
+- **Agents 主从工作台与独立 Subagents**：
+  - 左栏分组收拢为「接入与插件」（`Provider`、`Agents`）、「统一规范与能力」（`统一 AGENTS.md`、`Skills`、`MCP 服务`）、「用量统计」（`用量与费用`）。
+  - `Subagents` 从共享左栏移入每个 Agent 插件详情内独立设计：Claude（Markdown + 工具白名单）、Codex（纯 TOML，不暴露工具权限限制）、OpenCode（原生与 `oh-my-opencode-slim` 角色编排融合）、Antigravity（原生自管，不展示 Subagents 标签页）。
+- **Agent 版本自动热更新并下发**：
+  - `EngineAutoUpdater` 在 Gateway 侧按 `engineAutoUpdate`（全局默认开关、检查周期与按插件覆盖策略）定时检查 npm 最新版或触发系统引擎 `agy update`，仅执行 SemVer 升级并自动跳过已知失败版本防循环；解析三平台 sha512 锁定表后通过现有 `engines.ensure` / `engines.updateSystem` 通道平滑下发至在线及新上线设备，进行中的对话不受影响。
+
 ## 7. 部署：TLS、ZeroTier 开放、设备安装与 systemd（第二期）
 
 用户裁定（2026-11-15）：加 TLS 并对 ZeroTier 内网开放；在 glu-research 上安装新 broker 接入；gateway 与 broker 用 systemd user unit 托管；旧资产已全部删除。

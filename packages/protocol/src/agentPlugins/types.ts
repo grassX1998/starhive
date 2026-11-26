@@ -1,0 +1,176 @@
+import type { EngineLockEntry, EngineName, EnginePlatform, ManagedEngine, SystemEngine } from '../engines.js'
+
+/** 模型通信协议（供 Provider 同步与插件匹配共用）。 */
+export const AGENT_MODEL_PROTOCOLS = [
+  'anthropic-messages',
+  'openai-responses',
+  'openai-chat',
+] as const
+
+export type AgentModelProtocol = (typeof AGENT_MODEL_PROTOCOLS)[number]
+
+/** Agent 接入鉴权方式。 */
+export const AGENT_AUTH_MODES = ['provider', 'subscription'] as const
+
+export type AgentAuthMode = (typeof AGENT_AUTH_MODES)[number]
+
+/** 共享条目兼容校验类别。 */
+export const AGENT_CONFIG_ITEM_KINDS = ['skill', 'mcp', 'agent'] as const
+
+export type AgentConfigItemKind = (typeof AGENT_CONFIG_ITEM_KINDS)[number]
+
+export const ENGINE_COMPAT_LEVELS = ['full', 'partial', 'off', 'confirm'] as const
+
+export type EngineCompatLevel = (typeof ENGINE_COMPAT_LEVELS)[number]
+
+/** 兼容原因码；界面文案由 web 的 copy.ts 映射。 */
+export const ENGINE_COMPAT_REASONS = {
+  /** Codex 子代理无法限制工具：限制失效可能做出超出预期的修改，需用户确认。 */
+  codexAgentTools: 'codex.agent.tool-restriction',
+  /** Claude 的 MCP 忽略单独的工作目录。 */
+  claudeMcpCwd: 'claude.mcp.cwd-ignored',
+  /** Codex 不支持旧式 SSE 远程 MCP。 */
+  codexMcpSse: 'codex.mcp.sse-unsupported',
+  /** OpenCode 不支持旧式 SSE 远程 MCP。 */
+  opencodeMcpSse: 'opencode.mcp.sse-unsupported',
+  /** agy（ACP）不支持旧式 SSE 远程 MCP。 */
+  agyMcpSse: 'agy.mcp.sse-unsupported',
+  /** agy 本期不下发 Skills / Subagents（仅展示）。 */
+  agyUnsupported: 'agy.unsupported',
+} as const
+
+export type EngineCompatReason = (typeof ENGINE_COMPAT_REASONS)[keyof typeof ENGINE_COMPAT_REASONS]
+
+export interface EngineCompatResult {
+  level: EngineCompatLevel
+  reasons: string[]
+}
+
+/** 兼容判定所需的最小结构视图，避免插件描述层与配置 schema 产生循环依赖。 */
+export interface AgentCompatItemView {
+  id?: string
+  name?: string
+  transport?: {
+    type: 'stdio' | 'http' | 'sse'
+    cwd?: string | undefined
+  }
+  tools?: 'all' | readonly string[]
+}
+
+export interface NpmPackageSpec {
+  /** URL 编码后的 npm 包名（例如 `@anthropic-ai%2Fclaude-code-linux-x64`）。 */
+  pkg: string
+  /** 某些包按版本后缀分平台（例如 Codex 的 `-linux-x64`）。 */
+  versionSuffix: string
+  /** tarball 解包后的相对可执行文件路径。 */
+  bin: string
+}
+
+export type AgentPluginLifecycle =
+  | {
+      kind: 'managed-npm'
+      npmPackages: Record<EnginePlatform, NpmPackageSpec>
+      defaultLock: Record<EnginePlatform, EngineLockEntry>
+    }
+  | {
+      kind: 'system-cli'
+      binary: string
+      updateArgs: readonly string[]
+      updateCommandDisplay: string
+    }
+
+export interface AgentSubscriptionModelPreset {
+  value: string
+  label: string
+}
+
+export interface AgentPluginAuthCapability {
+  modes: readonly AgentAuthMode[]
+  defaultMode: AgentAuthMode
+  loginCommand?: string
+  subscriptionModelPresets?: readonly AgentSubscriptionModelPreset[]
+}
+
+export interface AgentPluginInstructionsCapability {
+  /** file：写入隔离配置目录文件；runtime-append：经协议/启动参数动态追加。 */
+  delivery: 'file' | 'runtime-append'
+  /** 投递目标文件名或协议位置（用于 UI 展示与预览）。 */
+  targetDisplay: string
+  targetFiles: readonly string[]
+  supportsPerAgentAppend: boolean
+}
+
+export interface AgentPluginSkillsCapability {
+  /** directory：落盘 skills/<name>/SKILL.md + 指令引导；prompt-inline：内联注入统一指令流。 */
+  delivery: 'directory' | 'prompt-inline'
+  targetDisplay: string
+  supportsUserSkills: boolean
+  supportsBuiltinSkills: boolean
+}
+
+export interface AgentPluginMcpCapability {
+  delivery: 'file' | 'acp-runtime'
+  supportedTransports: readonly ('stdio' | 'http' | 'sse')[]
+  supportsCwd: boolean
+  supportsTimeout: boolean
+  targetDisplay: string
+}
+
+export type AgentSubagentSchemaKind = 'claude-md' | 'codex-toml' | 'opencode-orchestrated'
+
+export interface AgentPluginSubagentsCapability {
+  supported: boolean
+  schemaKind?: AgentSubagentSchemaKind
+  supportsToolRestriction: boolean
+  targetDisplay: string
+}
+
+/**
+ * 内置 Skill 适配参数：各 Agent 插件声明自身原生环境差异，
+ * 内置 Skill 据此动态合成该插件的精简指令引导，不再在 systemSkills.ts 中硬编码具体引擎字段。
+ */
+export interface BuiltinSkillAdapterHints {
+  /** 原生计划目录说明（如 Antigravity 的 `brain/<conversation-id>/`）。 */
+  nativePlanHint?: string
+  /** 原生提问工具名（如 Antigravity 的 `ask_question`；未填则用通用「原生问题卡」）。 */
+  questionToolName?: string
+  /** 是否在指令引导中强调内置 skill 名称（目录投递通常有独立 SKILL.md 可查阅）。 */
+  referenceSkillFile: boolean
+}
+
+export interface AgentPluginCapabilities {
+  instructions: AgentPluginInstructionsCapability
+  skills: AgentPluginSkillsCapability
+  mcp: AgentPluginMcpCapability
+  subagents: AgentPluginSubagentsCapability
+  /** 该插件注册的专属配置扩展标识（如 `['opencode-plugins']`）。 */
+  extensions: readonly string[]
+}
+
+/**
+ * Agent 插件声明式元数据契约（protocol 层纯数据 + 纯函数，零 IO）。
+ * 新增 Agent 时只需新增一个满足本契约的插件描述并在 registry 注册。
+ */
+export interface AgentPluginDescriptor<TId extends EngineName = EngineName> {
+  readonly id: TId
+  readonly label: string
+  readonly shortLabel: string
+  readonly description: string
+  readonly icon: TId
+  readonly lifecycle: AgentPluginLifecycle
+  readonly auth: AgentPluginAuthCapability
+  readonly protocols: readonly AgentModelProtocol[]
+  readonly capabilities: AgentPluginCapabilities
+  readonly builtinSkillAdapter: BuiltinSkillAdapterHints
+  compat(kind: AgentConfigItemKind, item: AgentCompatItemView): EngineCompatResult
+}
+
+export type ManagedAgentPluginDescriptor<TId extends ManagedEngine = ManagedEngine> =
+  AgentPluginDescriptor<TId> & {
+    readonly lifecycle: Extract<AgentPluginLifecycle, { kind: 'managed-npm' }>
+  }
+
+export type SystemAgentPluginDescriptor<TId extends SystemEngine = SystemEngine> =
+  AgentPluginDescriptor<TId> & {
+    readonly lifecycle: Extract<AgentPluginLifecycle, { kind: 'system-cli' }>
+  }

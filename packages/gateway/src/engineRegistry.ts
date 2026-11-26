@@ -1,7 +1,8 @@
 import {
   ENGINE_LOCK,
+  MANAGED_AGENT_PLUGINS,
   engineLockEntrySchema,
-  MANAGED_ENGINES,
+  getManagedAgentPlugin,
   type EngineLockEntry,
   type EnginePlatform,
   type EngineVersionCheckItem,
@@ -15,63 +16,6 @@ const ENGINE_PLATFORMS: readonly EnginePlatform[] = ['linux-x64', 'darwin-arm64'
 
 const DEFAULT_REGISTRY_BASE = 'https://registry.npmjs.org'
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000
-
-const PLATFORM_TARBALL_BIN: Record<
-  ManagedEngine,
-  Record<EnginePlatform, { pkg: string; versionSuffix: string; bin: string }>
-> = {
-  claude: {
-    'linux-x64': {
-      pkg: '@anthropic-ai%2Fclaude-code-linux-x64',
-      versionSuffix: '',
-      bin: 'package/claude',
-    },
-    'darwin-arm64': {
-      pkg: '@anthropic-ai%2Fclaude-code-darwin-arm64',
-      versionSuffix: '',
-      bin: 'package/claude',
-    },
-    'darwin-x64': {
-      pkg: '@anthropic-ai%2Fclaude-code-darwin-x64',
-      versionSuffix: '',
-      bin: 'package/claude',
-    },
-  },
-  opencode: {
-    'linux-x64': {
-      pkg: '@opencode%2Fcli-linux-x64',
-      versionSuffix: '',
-      bin: 'package/bin/opencode',
-    },
-    'darwin-arm64': {
-      pkg: '@opencode%2Fcli-darwin-arm64',
-      versionSuffix: '',
-      bin: 'package/bin/opencode',
-    },
-    'darwin-x64': {
-      pkg: '@opencode%2Fcli-darwin-x64',
-      versionSuffix: '',
-      bin: 'package/bin/opencode',
-    },
-  },
-  codex: {
-    'linux-x64': {
-      pkg: '@openai%2Fcodex',
-      versionSuffix: '-linux-x64',
-      bin: 'package/vendor/x86_64-unknown-linux-musl/bin/codex',
-    },
-    'darwin-arm64': {
-      pkg: '@openai%2Fcodex',
-      versionSuffix: '-darwin-arm64',
-      bin: 'package/vendor/aarch64-apple-darwin/bin/codex',
-    },
-    'darwin-x64': {
-      pkg: '@openai%2Fcodex',
-      versionSuffix: '-darwin-x64',
-      bin: 'package/vendor/x86_64-apple-darwin/bin/codex',
-    },
-  },
-}
 
 interface NpmRegistryDoc {
   'dist-tags'?: Record<string, string>
@@ -134,11 +78,12 @@ export function createEngineRegistry(options: EngineRegistryOptions = {}): Engin
     currentTargets?: EngineVersionTargetMap,
   ): Promise<EngineVersionsCheckResponse> {
     const engines: EngineVersionCheckItem[] = await Promise.all(
-      MANAGED_ENGINES.map(async engine => {
+      MANAGED_AGENT_PLUGINS.map(async plugin => {
+        const engine = plugin.id
         const lockedVersion = ENGINE_LOCK[engine]['linux-x64'].version
         const configuredVersion = currentTargets?.[engine]?.version ?? lockedVersion
         try {
-          const pkg = PLATFORM_TARBALL_BIN[engine]['linux-x64'].pkg
+          const pkg = plugin.lifecycle.npmPackages['linux-x64'].pkg
           const doc = await fetchRegistryDoc(pkg)
           const latest = doc['dist-tags']?.latest
           if (typeof latest !== 'string' || latest.trim().length === 0) {
@@ -179,9 +124,10 @@ export function createEngineRegistry(options: EngineRegistryOptions = {}): Engin
     const trimmed = version.trim()
     const entries = {} as Record<EnginePlatform, EngineLockEntry>
     const docCache = new Map<string, NpmRegistryDoc>()
+    const npmPackages = getManagedAgentPlugin(engine).lifecycle.npmPackages
 
     for (const platform of ENGINE_PLATFORMS) {
-      const spec = PLATFORM_TARBALL_BIN[engine][platform]
+      const spec = npmPackages[platform]
       let doc = docCache.get(spec.pkg)
       if (doc === undefined) {
         doc = await fetchRegistryDoc(spec.pkg)

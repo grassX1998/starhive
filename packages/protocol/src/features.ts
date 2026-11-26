@@ -42,6 +42,7 @@ export const BROKER_FEATURES = [
   'agentConfig.v1',
   'agentConfig.v2',
   'agentConfig.v3',
+  'agentConfig.v4',
   'engines.v1',
   'engines.v2',
   'chat.images.v1',
@@ -94,6 +95,12 @@ export function hasSubtasksV1(features: Iterable<string>): boolean {
 export function hasAgentConfigV3(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('agentConfig.v3')
+}
+
+/** 是否协商 agentConfig.v4（插件化 Agent 管理：全插件指令追加、内置 Skills 启停、版本自动热更新）。 */
+export function hasAgentConfigV4(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('agentConfig.v4')
 }
 
 /** 是否协商 usage.v1（Token 与费用账本上报）。 */

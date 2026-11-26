@@ -1,11 +1,12 @@
 import { z } from 'zod'
 import { nonEmptyStringSchema, timestampSchema } from '../common.js'
 import { MAX_AGENT_INLINE_CONTENT_BYTES, MAX_EFFECTIVE_INSTRUCTIONS } from '../constants.js'
-import { MANAGED_ENGINES, type ManagedEngine } from '../engines.js'
+import { ENGINE_NAMES, MANAGED_ENGINES, type EngineName, type ManagedEngine } from '../engines.js'
 import {
   agentConfigSchema,
   agentTextSchema,
   agentTextSize,
+  effectiveBuiltinSkillsSchema,
   effectiveSystemEnginesSchema,
   engineAuthConfigSchema,
   engineAuthMapSchema,
@@ -22,7 +23,10 @@ import {
   type AgentConfig,
   type AgentConfigItemKind,
   type AgentText,
+  type BuiltinSkillSetting,
   type DeviceOverride,
+  type EffectiveBuiltinSkill,
+  type EffectiveBuiltinSkills,
   type EffectiveSystemEngines,
   type EngineAuthConfig,
   type EngineAuthMap,
@@ -68,6 +72,8 @@ const effectiveAgentConfigObjectSchema = z
     providers: z.array(providerConfigSchema).max(32).optional(),
     engineAuth: engineAuthMapSchema.optional(),
     opencode: opencodePluginConfigSchema.optional(),
+    /** agentConfig.v4：内置 Skills 在本设备的启停解析结果（缺省 = 全部启用）。 */
+    builtinSkills: effectiveBuiltinSkillsSchema.optional(),
   })
   .strict()
 
@@ -290,6 +296,7 @@ export function resolveAgentConfig(config: AgentConfig, deviceId: string): Effec
   const agents = resolveItemList('agent', config.agents, deviceId, overrides)
   const systemEngines = resolveEffectiveSystemEngines(config, deviceId)
   const { engines: resolvedEngines, engineAuth } = resolveEngineAuthForDevice(config, overrides)
+  const builtinSkills = resolveBuiltinSkillsForDevice(config, overrides)
 
   return {
     rev: config.rev,
@@ -305,7 +312,67 @@ export function resolveAgentConfig(config: AgentConfig, deviceId: string): Effec
     ...(config.providers === undefined ? {} : { providers: config.providers }),
     ...(engineAuth === undefined ? {} : { engineAuth }),
     ...(config.opencode === undefined ? {} : { opencode: config.opencode }),
+    ...(builtinSkills === undefined ? {} : { builtinSkills }),
   }
+}
+
+function resolveBuiltinSkillsForDevice(
+  config: AgentConfig,
+  overrides: Record<string, DeviceOverride>,
+): EffectiveBuiltinSkills | undefined {
+  const skillIds = new Set<string>(Object.keys(config.builtinSkills ?? {}))
+  for (const key of Object.keys(overrides)) {
+    if (key.startsWith('builtinSkill:')) {
+      skillIds.add(key.slice('builtinSkill:'.length))
+    }
+  }
+  if (skillIds.size === 0) return undefined
+
+  const result: EffectiveBuiltinSkills = {}
+  for (const skillId of [...skillIds].sort()) {
+    const base = config.builtinSkills?.[skillId]
+    const override = overrides[`builtinSkill:${skillId}`]
+    if (override?.mode === 'off') {
+      result[skillId] = { enabled: false, engines: {} }
+      continue
+    }
+    const fields =
+      override?.mode === 'custom'
+        ? (override.fields as BuiltinSkillSetting | undefined)
+        : undefined
+    const enabled = fields?.enabled ?? base?.enabled ?? true
+    const engines: EffectiveBuiltinSkill['engines'] = {}
+    for (const engine of ENGINE_NAMES) {
+      const value = fields?.engines?.[engine]?.enabled ?? base?.engines?.[engine]?.enabled
+      if (value !== undefined) engines[engine] = value
+    }
+    if (!enabled || Object.keys(engines).length > 0) {
+      result[skillId] = { enabled, engines }
+    }
+  }
+  return Object.keys(result).length > 0 ? result : undefined
+}
+
+/** 有效配置下某内置 Skill 对指定 Agent 插件是否启用（缺省 = 启用）。 */
+export function isBuiltinSkillEnabledInEffective(
+  config: Pick<EffectiveAgentConfig, 'builtinSkills'>,
+  skillId: string,
+  engine: EngineName,
+): boolean {
+  const setting = config.builtinSkills?.[skillId]
+  if (setting === undefined) return true
+  if (!setting.enabled) return false
+  return setting.engines[engine] ?? true
+}
+
+/** 某 Agent 插件是否启用了版本自动热更新（按插件覆盖 → 全局默认 → false）。 */
+export function isEngineAutoUpdateEnabled(
+  config: Pick<AgentConfig, 'engineAutoUpdate'>,
+  engine: EngineName,
+): boolean {
+  const autoUpdate = config.engineAutoUpdate
+  if (autoUpdate === undefined) return false
+  return autoUpdate.byEngine?.[engine]?.enabled ?? autoUpdate.enabled
 }
 
 function resolveEngineAuthForDevice(
@@ -600,10 +667,104 @@ export function preserveAgentConfigV3OnLegacyPut(
 }
 
 
+/** 未协商 agentConfig.v4 的 Web GET：剥离 builtinSkills、engineAutoUpdate、instructions.byEngine.agy 与 builtinSkill:* 设备覆盖。 */
+export function projectAgentConfigWithoutV4(config: AgentConfig): AgentConfig {
+  const hasAgyAppend = config.instructions.byEngine?.agy !== undefined
+  const hasV4Top = config.builtinSkills !== undefined || config.engineAutoUpdate !== undefined
+  const hasBuiltinOverride = Object.values(config.deviceOverrides).some(map =>
+    Object.keys(map).some(key => key.startsWith('builtinSkill:')),
+  )
+  if (!hasAgyAppend && !hasV4Top && !hasBuiltinOverride) return config
+
+  const {
+    builtinSkills: _builtinSkills,
+    engineAutoUpdate: _engineAutoUpdate,
+    ...rest
+  } = config
+
+  let instructions = rest.instructions
+  if (hasAgyAppend && instructions.byEngine !== undefined) {
+    const { agy: _agy, ...otherEngines } = instructions.byEngine
+    instructions =
+      Object.keys(otherEngines).length > 0
+        ? { ...instructions, byEngine: otherEngines }
+        : { text: instructions.text }
+  }
+
+  let deviceOverrides = rest.deviceOverrides
+  if (hasBuiltinOverride) {
+    const nextOverrides: AgentConfig['deviceOverrides'] = {}
+    for (const [deviceId, overrides] of Object.entries(rest.deviceOverrides)) {
+      const filtered = Object.fromEntries(
+        Object.entries(overrides).filter(([key]) => !key.startsWith('builtinSkill:')),
+      )
+      if (Object.keys(filtered).length > 0) nextOverrides[deviceId] = filtered
+    }
+    deviceOverrides = nextOverrides
+  }
+
+  return { ...rest, instructions, deviceOverrides }
+}
+
+/** 未协商 agentConfig.v4 的 broker：剥离 effective.builtinSkills 与 instructions.byEngine.agy。 */
+export function projectEffectiveAgentConfigWithoutV4(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  const hasAgyAppend = config.instructions.byEngine?.agy !== undefined
+  const hasBuiltinSkills = config.builtinSkills !== undefined
+  if (!hasAgyAppend && !hasBuiltinSkills) return config
+  const { builtinSkills: _builtinSkills, ...rest } = config
+  let instructions = rest.instructions
+  if (hasAgyAppend && instructions.byEngine !== undefined) {
+    const { agy: _agy, ...otherEngines } = instructions.byEngine
+    const { byEngine: _oldByEngine, ...instRest } = instructions
+    instructions =
+      Object.keys(otherEngines).length > 0
+        ? { ...instRest, byEngine: otherEngines }
+        : instRest
+  }
+  return { ...rest, instructions }
+}
+
+/** 未协商 agentConfig.v4 的 Web PUT：从磁盘保留 builtinSkills、engineAutoUpdate、byEngine.agy 与 builtinSkill:* 覆盖。 */
+export function preserveAgentConfigV4OnLegacyPut(
+  incoming: AgentConfig,
+  stored: AgentConfig,
+): AgentConfig {
+  let next: AgentConfig = { ...incoming }
+  if (stored.builtinSkills !== undefined) next = { ...next, builtinSkills: stored.builtinSkills }
+  if (stored.engineAutoUpdate !== undefined) {
+    next = { ...next, engineAutoUpdate: stored.engineAutoUpdate }
+  }
+  if (stored.instructions.byEngine?.agy !== undefined) {
+    next = {
+      ...next,
+      instructions: {
+        ...next.instructions,
+        byEngine: {
+          ...(next.instructions.byEngine ?? {}),
+          agy: stored.instructions.byEngine.agy,
+        },
+      },
+    }
+  }
+  const mergedOverrides: AgentConfig['deviceOverrides'] = { ...next.deviceOverrides }
+  for (const [deviceId, storedMap] of Object.entries(stored.deviceOverrides)) {
+    const preserved = Object.entries(storedMap).filter(([key]) => key.startsWith('builtinSkill:'))
+    if (preserved.length === 0) continue
+    mergedOverrides[deviceId] = {
+      ...(mergedOverrides[deviceId] ?? {}),
+      ...Object.fromEntries(preserved),
+    }
+  }
+  return { ...next, deviceOverrides: mergedOverrides }
+}
+
+
 function effectiveInstructionBytes(
   config: AgentConfig,
   effective: EffectiveAgentConfig,
-  engine: ManagedEngine,
+  engine: EngineName,
 ): number {
   const parts: AgentText[] = [effective.instructions.text]
   if (effective.instructions.deviceAppend !== undefined) {
@@ -657,8 +818,7 @@ export function validateAgentConfig(value: unknown): AgentConfigValidationResult
       }
       continue
     }
-    // agy 只用全局正文（A3），合并长度不超过任何托管引擎，只需检查托管引擎。
-    for (const engine of MANAGED_ENGINES) {
+    for (const engine of ENGINE_NAMES) {
       const bytes = effectiveInstructionBytes(config, effective, engine)
       if (bytes > MAX_EFFECTIVE_INSTRUCTIONS) {
         errors.push({

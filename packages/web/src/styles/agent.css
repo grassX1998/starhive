@@ -251,7 +251,10 @@
 .acv .fl .hint {
   font-size: 11.5px;
   color: var(--muted);
-  margin-top: 4px;
+  margin: 4px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
 }
 .acv .fl.ov > .lab::before {
   content: '';
@@ -614,6 +617,7 @@
 }
 .acv .etabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 2px;
   border-bottom: 1px solid var(--line);
   margin-top: 8px;
@@ -629,6 +633,7 @@
   background: none;
   color: var(--muted);
   font-size: 12.5px;
+  white-space: nowrap;
 }
 .acv .etab.on {
   color: var(--text);
@@ -675,7 +680,7 @@
 }
 .acv .tools {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
   gap: 6px;
   margin-top: 8px;
 }
@@ -690,6 +695,7 @@
   background: var(--card);
   font-size: 12.5px;
   text-align: left;
+  white-space: nowrap;
 }
 .acv .tool.on {
   border-color: var(--pri);
@@ -776,6 +782,7 @@
   background: var(--sub);
   font-weight: 600;
   font-size: 12px;
+  white-space: nowrap;
 }
 .acv .vt thead th small {
   display: block;
@@ -1427,13 +1434,125 @@
   font-size: 11.5px;
 }
 
+/* 插件化 Agent 管理与统一预览样式 */
+.acv .plugin-list-group {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--faint);
+  padding: 10px 9px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.acv .plugin-head-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.acv .cap-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.acv .pill.sys {
+  background: color-mix(in srgb, var(--anno) 12%, transparent);
+  color: var(--anno);
+  border-color: var(--annobd);
+}
+.acv .plugin-subtabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+  margin-top: 16px;
+}
+.acv .plugin-subtab {
+  border: 0;
+  background: transparent;
+  padding: 8px 14px;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 500;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.acv .plugin-subtab:hover {
+  color: var(--text);
+}
+.acv .plugin-subtab.on {
+  color: var(--text);
+  font-weight: 600;
+  border-bottom-color: var(--pri);
+}
+.acv .plugin-subagents {
+  margin-top: 10px;
+}
+.acv .plugin-subagent-empty {
+  margin-top: 14px;
+  padding: 20px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 9px;
+  text-align: center;
+  background: var(--sub);
+}
+.acv .plugin-subagent-split {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  gap: 14px;
+  margin-top: 12px;
+  align-items: start;
+}
+.acv .plugin-subagent-list {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 6px;
+  background: var(--sub);
+}
+.acv .plugin-subagent-lh {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px 8px;
+}
+.acv .plugin-subagent-card {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 12px 16px 16px;
+  background: var(--card);
+  min-width: 0;
+}
+.acv .etab .tag-mini {
+  font-size: 10.5px;
+  font-family: var(--mono);
+  color: var(--faint);
+}
+.acv .preview-box {
+  margin: 0;
+  background: var(--sub);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 14px;
+  font: 12px/1.6 var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+  max-height: 300px;
+  overflow: auto;
+}
+
 @media (max-width: 960px) {
   .acv .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .acv .usage-dist,
   .acv .auth-fields,
-  .acv .prov-model-grid {
+  .acv .prov-model-grid,
+  .acv .plugin-subagent-split {
     grid-template-columns: minmax(0, 1fr);
   }
   .acv .pricing-grid {

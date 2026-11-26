@@ -18,6 +18,9 @@ import type {
   AgentConfigSystemEngineUpdateResponse,
   DeviceEnginesProbeAuthResponse,
   DeviceEnginesResponse,
+  EngineAutoUpdateRunRequest,
+  EngineAutoUpdateRunResponse,
+  EngineAutoUpdateStatusResponse,
   EngineEnsureResponse,
   EngineInstallPolicy,
   EngineName,
@@ -73,6 +76,8 @@ export interface AgentConfigApi {
   ): Promise<AgentConfigSystemEngineUpdateResponse>
   checkEngineUpdates(): Promise<EngineVersionsCheckResponse>
   updateEngineVersions(body: EngineVersionsPutRequest): Promise<EngineVersionsPutResponse>
+  getEngineAutoUpdateStatus?(): Promise<EngineAutoUpdateStatusResponse>
+  runEngineAutoUpdate?(body?: EngineAutoUpdateRunRequest): Promise<EngineAutoUpdateRunResponse>
   probeDeviceEngineAuth(deviceId: string): Promise<DeviceEnginesProbeAuthResponse>
   getUsage(query?: UsageQuery): Promise<UsageQueryResponse>
 }

@@ -1,0 +1,167 @@
+import { lstat, mkdir, readFile, readlink, stat, symlink, unlink } from 'node:fs/promises'
+import { dirname } from 'node:path'
+
+import {
+  effectiveEngineAuthOf,
+  effectiveProvidersOf,
+  type EffectiveAgentConfig,
+  type ManagedEngine,
+  type McpServer,
+} from '@starhive/protocol'
+
+import { sha256Hex } from '../../agentConfig/naming.js'
+import type { ResolvedEngineProvider, SecretValueLookup } from '../types.js'
+
+const UNCONFIGURED_FALLBACK_MODEL = {
+  name: '未配置',
+  baseUrl: 'https://unused.invalid',
+  keySecret: { secretId: 'unused' },
+  defaultModels: {},
+} as const
+
+/** 为多 Provider（除 legacy magpie 保持旧名外）生成环境变量名。 */
+export function providerEnvKey(providerId: string, engine: 'codex' | 'opencode'): string {
+  if (providerId === 'magpie') return engine === 'codex' ? 'MAGPIE_API_KEY' : 'MAGPIE_KEY'
+  const safe = providerId
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+  return `STARHIVE_PROVIDER_KEY_${safe.length > 0 ? safe : 'CUSTOM'}`
+}
+
+/** 解析单个托管引擎生效的鉴权通道（Provider / 官方订阅）与默认模型。 */
+export function resolveEngineProvider(
+  config: EffectiveAgentConfig,
+  engine: ManagedEngine,
+): ResolvedEngineProvider {
+  const resolveInput = {
+    model: config.model ?? UNCONFIGURED_FALLBACK_MODEL,
+    ...(config.providers !== undefined ? { providers: config.providers } : {}),
+    ...(config.engineAuth !== undefined ? { engineAuth: config.engineAuth } : {}),
+  }
+  const providers = effectiveProvidersOf(resolveInput)
+  const auth = effectiveEngineAuthOf(resolveInput)[engine]
+  if (auth.mode === 'subscription') {
+    return {
+      mode: 'subscription',
+      ...(auth.defaultModel !== undefined ? { defaultModel: auth.defaultModel } : {}),
+    }
+  }
+  const provider =
+    (auth.providerId !== undefined
+      ? providers.find(item => item.id === auth.providerId)
+      : undefined) ?? providers[0]
+  return {
+    mode: 'provider',
+    ...(provider !== undefined ? { providerId: provider.id, provider } : {}),
+    ...(auth.defaultModel !== undefined ? { defaultModel: auth.defaultModel } : {}),
+  }
+}
+
+/** secretId → 稳定的环境变量名（只暴露名字，不暴露值）。 */
+export function secretEnvName(secretId: string): string {
+  const digest = sha256Hex(secretId).slice(0, 16).toUpperCase()
+  return `STARHIVE_SECRET_${digest}`
+}
+
+export function mergeBuiltinMcpServers(
+  userServers: readonly McpServer[],
+  builtins: readonly McpServer[] | undefined,
+): McpServer[] {
+  if (builtins === undefined || builtins.length === 0) return [...userServers]
+  const taken = new Set(userServers.map(server => server.name.toLowerCase()))
+  const merged = [...userServers]
+  for (const server of builtins) {
+    if (taken.has(server.name.toLowerCase())) continue
+    taken.add(server.name.toLowerCase())
+    merged.push(server)
+  }
+  return merged
+}
+
+export function collectMcpSecretEnv(
+  servers: readonly McpServer[],
+  secrets: SecretValueLookup,
+  env: Record<string, string>,
+): void {
+  for (const server of servers) {
+    const values =
+      server.transport.type === 'stdio' ? server.transport.env : server.transport.headers
+    if (values === undefined) continue
+    for (const value of Object.values(values)) {
+      if (!('secret' in value)) continue
+      const name = secretEnvName(value.secret.secretId)
+      const secret = secrets(value.secret.secretId)
+      if (secret !== undefined) env[name] = secret
+    }
+  }
+}
+
+export async function ensureHostSymlink(hostFile: string, linkPath: string): Promise<void> {
+  const isFile = await stat(hostFile).then(
+    stats => stats.isFile(),
+    () => false,
+  )
+  if (!isFile) return
+  try {
+    const existing = await lstat(linkPath)
+    if (existing.isSymbolicLink()) {
+      const currentTarget = await readlink(linkPath)
+      if (currentTarget === hostFile) return
+      await unlink(linkPath)
+    } else {
+      return
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  await mkdir(dirname(linkPath), { recursive: true, mode: 0o700 })
+  await symlink(hostFile, linkPath)
+}
+
+export async function removeSymlinkIfPresent(linkPath: string): Promise<void> {
+  try {
+    const existing = await lstat(linkPath)
+    if (existing.isSymbolicLink()) await unlink(linkPath)
+  } catch {
+    // ignore missing path
+  }
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export async function readJsonObject(path: string): Promise<Record<string, unknown> | null> {
+  try {
+    const raw = await readFile(path, 'utf8')
+    const parsed: unknown = JSON.parse(raw)
+    return isRecord(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+export async function pathExists(path: string): Promise<boolean> {
+  try {
+    await stat(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function extractJwtEmail(idToken: unknown): string | undefined {
+  if (typeof idToken !== 'string') return undefined
+  const parts = idToken.split('.')
+  if (parts.length < 2 || parts[1] === undefined) return undefined
+  try {
+    const jsonText = Buffer.from(parts[1], 'base64url').toString('utf8')
+    const payload: unknown = JSON.parse(jsonText)
+    if (!isRecord(payload)) return undefined
+    const email = payload.email
+    return typeof email === 'string' && email.trim().length > 0 ? email.trim().slice(0, 120) : undefined
+  } catch {
+    return undefined
+  }
+}

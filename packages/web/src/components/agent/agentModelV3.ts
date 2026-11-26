@@ -1,6 +1,7 @@
 import {
   effectiveEngineAuthOf,
   effectiveProvidersOf,
+  getManagedAgentPlugin,
   MANAGED_ENGINES,
   MODEL_PROTOCOLS,
   type AgentConfig,
@@ -21,30 +22,11 @@ export interface DefaultModelOption {
   label: string
 }
 
-/** 官方订阅登录模式（subscription）下各托管引擎预设的可选默认模型列表。 */
+/** 官方订阅登录模式（subscription）下各托管引擎预设的可选默认模型列表（派生自插件注册表）。 */
 export const SUBSCRIPTION_MODEL_PRESETS: Record<ManagedEngine, readonly DefaultModelOption[]> = {
-  claude: [
-    { value: 'sonnet', label: 'Claude Sonnet（自动最新 · sonnet）' },
-    { value: 'opus', label: 'Claude Opus（自动最新 · opus）' },
-    { value: 'haiku', label: 'Claude Haiku（自动最新 · haiku）' },
-    { value: 'claude-opus-4-6', label: 'Claude Opus 4.6 (claude-opus-4-6)' },
-    { value: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (claude-sonnet-4-6)' },
-    { value: 'claude-haiku-4-5', label: 'Claude Haiku 4.5 (claude-haiku-4-5)' },
-  ],
-  codex: [
-    { value: 'gpt-5.4', label: 'GPT-5.4 (gpt-5.4)' },
-    { value: 'gpt-5.3-codex', label: 'GPT-5.3 Codex (gpt-5.3-codex)' },
-    { value: 'gpt-5.2-codex', label: 'GPT-5.2 Codex (gpt-5.2-codex)' },
-    { value: 'gpt-5-codex', label: 'GPT-5 Codex (gpt-5-codex)' },
-    { value: 'gpt-5', label: 'GPT-5 (gpt-5)' },
-    { value: 'gpt-5-mini', label: 'GPT-5 mini (gpt-5-mini)' },
-  ],
-  opencode: [
-    { value: 'anthropic/claude-opus-4-6', label: 'Anthropic · Claude Opus 4.6' },
-    { value: 'anthropic/claude-sonnet-4-6', label: 'Anthropic · Claude Sonnet 4.6' },
-    { value: 'openai/gpt-5.4', label: 'OpenAI · GPT-5.4' },
-    { value: 'openai/gpt-5-codex', label: 'OpenAI · GPT-5 Codex' },
-  ],
+  claude: getManagedAgentPlugin('claude').auth.subscriptionModelPresets ?? [],
+  codex: getManagedAgentPlugin('codex').auth.subscriptionModelPresets ?? [],
+  opencode: getManagedAgentPlugin('opencode').auth.subscriptionModelPresets ?? [],
 }
 
 /** 按鉴权通道与当前配置计算「默认模型」下拉候选项，以及当前已选值是否在列表外。 */

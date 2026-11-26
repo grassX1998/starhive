@@ -20,6 +20,9 @@ import {
   agentConfigSyncProviderModelsResponseSchema,
   agentConfigSystemEngineUpdateRequestSchema,
   agentConfigSystemEngineUpdateResponseSchema,
+  engineAutoUpdateRunRequestSchema,
+  engineAutoUpdateRunResponseSchema,
+  engineAutoUpdateStatusResponseSchema,
   engineVersionsCheckResponseSchema,
   engineVersionsPutRequestSchema,
   engineVersionsPutResponseSchema,
@@ -27,15 +30,18 @@ import {
   MAX_AGENT_SKILL_FILE_BASE64_CHARS,
   parseFeatureHeader,
   preserveAgentConfigV3OnLegacyPut,
+  preserveAgentConfigV4OnLegacyPut,
   preserveSystemEnginesOnLegacyPut,
   projectAgentConfigWithoutModels,
   projectAgentConfigWithoutSystemEngines,
   projectAgentConfigWithoutV3,
+  projectAgentConfigWithoutV4,
   pruneSystemEngineDevices,
 } from '@starhive/protocol'
 
 import type { AgentConfigService } from '../../agentConfigService.js'
 import type { Auth } from '../../auth.js'
+import type { EngineAutoUpdater } from '../../engineAutoUpdater.js'
 import type { EngineService } from '../../engineService.js'
 import type { Store } from '../../store.js'
 import {
@@ -47,6 +53,7 @@ import {
   readJsonBody,
   requireAdmin,
   restHasAgentConfigV3,
+  restHasAgentConfigV4,
   restHasEnginesV2,
   sendJson,
 } from '../helpers.js'
@@ -62,6 +69,7 @@ export interface AgentConfigRouteDeps {
   store: Store
   agentConfig: AgentConfigService
   engines: EngineService
+  engineAutoUpdater?: EngineAutoUpdater
 }
 
 /**
@@ -82,11 +90,13 @@ export async function handleAgentConfigRoutes(
     )
     const supportsSystemEngines = restHasEnginesV2(req)
     const supportsAgentConfigV3 = restHasAgentConfigV3(req)
+    const supportsAgentConfigV4 = restHasAgentConfigV4(req)
     if (method === 'GET') {
       const full = deps.agentConfig.getResponse()
       let config = supportsModelCatalog ? full.config : projectAgentConfigWithoutModels(full.config)
       if (!supportsSystemEngines) config = projectAgentConfigWithoutSystemEngines(config)
       if (!supportsAgentConfigV3) config = projectAgentConfigWithoutV3(config)
+      if (!supportsAgentConfigV4) config = projectAgentConfigWithoutV4(config)
       const payload = config === full.config ? full : { ...full, config }
       assertDto(agentConfigGetResponseSchema, payload)
       sendJson(res, 200, payload)
@@ -117,6 +127,9 @@ export async function handleAgentConfigRoutes(
     }
     if (!supportsAgentConfigV3) {
       body.config = preserveAgentConfigV3OnLegacyPut(body.config, deps.agentConfig.getConfig())
+    }
+    if (!supportsAgentConfigV4) {
+      body.config = preserveAgentConfigV4OnLegacyPut(body.config, deps.agentConfig.getConfig())
     }
     const result = deps.agentConfig.put(body)
     if (!result.ok) {
@@ -239,6 +252,29 @@ export async function handleAgentConfigRoutes(
     const body = parsePayload(agentConfigSystemEngineUpdateRequestSchema, raw ?? { engine: 'agy' })
     const payload = await deps.engines.updateSystemAllOnline(body.engine)
     assertDto(agentConfigSystemEngineUpdateResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  if (pathname === '/api/agent-config/engines/auto-update') {
+    ensureMethod(method, ['GET'])
+    requireAdmin(req, deps.auth)
+    const payload = deps.engineAutoUpdater?.getStatus() ?? { running: false, items: [] }
+    assertDto(engineAutoUpdateStatusResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  if (pathname === '/api/agent-config/engines/auto-update/run') {
+    ensureMethod(method, ['POST'])
+    requireAdmin(req, deps.auth)
+    const raw = await readJsonBody(req)
+    const body = parsePayload(engineAutoUpdateRunRequestSchema, raw ?? {})
+    const payload =
+      deps.engineAutoUpdater !== undefined
+        ? await deps.engineAutoUpdater.runNow(body.engine)
+        : { checkedAt: new Date().toISOString(), items: [] }
+    assertDto(engineAutoUpdateRunResponseSchema, payload)
     sendJson(res, 200, payload)
     return true
   }

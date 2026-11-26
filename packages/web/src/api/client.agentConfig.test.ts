@@ -65,6 +65,7 @@ describe('Agent 配置 REST 客户端', () => {
     expect(headers[FEATURE_HEADER]).toContain('agentConfig.v1')
     expect(headers[FEATURE_HEADER]).toContain('agentConfig.v2')
     expect(headers[FEATURE_HEADER]).toContain('agentConfig.v3')
+    expect(headers[FEATURE_HEADER]).toContain('agentConfig.v4')
     expect(headers[FEATURE_HEADER]).toContain('engines.v1')
     expect(headers[FEATURE_HEADER]).toContain('engines.v2')
     expect(headers[FEATURE_HEADER]).toContain('usage.v1')
@@ -202,6 +203,42 @@ describe('Agent 配置 REST 客户端', () => {
           },
         }
       }
+      if (url === '/api/agent-config/engines/auto-update' && (init?.method ?? 'GET') === 'GET') {
+        return {
+          status: 200,
+          body: {
+            running: false,
+            lastCheckedAt: '2026-11-26T10:00:00.000Z',
+            items: [
+              {
+                engine: 'claude',
+                effectiveEnabled: true,
+                status: 'up-to-date',
+                fromVersion: '2.1.330',
+                toVersion: '2.1.330',
+              },
+            ],
+          },
+        }
+      }
+      if (url === '/api/agent-config/engines/auto-update/run' && init?.method === 'POST') {
+        return {
+          status: 200,
+          body: {
+            checkedAt: '2026-11-26T10:05:00.000Z',
+            items: [
+              {
+                engine: 'claude',
+                effectiveEnabled: true,
+                status: 'updated',
+                fromVersion: '2.1.330',
+                toVersion: '2.1.400',
+                dispatchedDevices: 1,
+              },
+            ],
+          },
+        }
+      }
       if (url.startsWith('/api/usage')) {
         return {
           status: 200,
@@ -240,6 +277,11 @@ describe('Agent 配置 REST 客户端', () => {
     expect(sysOne).toEqual({ engine: 'agy', accepted: true })
     const sysAll = await client.updateSystemEngineAll({ engine: 'agy' })
     expect(sysAll.dispatched).toEqual(['d-1'])
+    const autoStatus = await client.getEngineAutoUpdateStatus()
+    expect(autoStatus.running).toBe(false)
+    expect(autoStatus.items[0]?.engine).toBe('claude')
+    const autoRun = await client.runEngineAutoUpdate({ engine: 'claude' })
+    expect(autoRun.items[0]?.status).toBe('updated')
     const usage = await client.getUsage({ range: '7d', deviceId: 'd-1', engine: 'claude', authMode: 'provider' })
     expect(usage.totals.providerCostUsd).toBe(1.25)
     expect(fake.calls.some(call => call.url === '/api/usage?range=7d&deviceId=d-1&engine=claude&authMode=provider')).toBe(true)

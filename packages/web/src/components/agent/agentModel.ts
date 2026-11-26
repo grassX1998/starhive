@@ -1,4 +1,6 @@
 import {
+  AGENT_PLUGIN_BY_ID,
+  ENGINE_NAMES,
   MANAGED_ENGINES,
   resolveSystemEngineEnabled,
 } from '@starhive/protocol'
@@ -9,6 +11,7 @@ import type {
   AgentText,
   ChatEngine,
   DeviceOverride,
+  EngineName,
   EngineStatusMap,
   EngineUseMap,
   ManagedEngine,
@@ -19,6 +22,8 @@ import type {
   SystemEngine,
 } from '@starhive/protocol'
 import { engineAuthInScope, providersOf, type DeviceOverrideMode } from './agentModelV3'
+
+export * from './agentModelV4'
 
 export {
   defaultModelOptionsFor,
@@ -51,11 +56,13 @@ export {
  */
 export const ENGINES: readonly ManagedEngine[] = MANAGED_ENGINES
 
+export const ALL_ENGINES: readonly EngineName[] = ENGINE_NAMES
+
 export const ENGINE_LABEL: Record<ChatEngine, string> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  opencode: 'OpenCode',
-  agy: 'Antigravity',
+  claude: AGENT_PLUGIN_BY_ID.claude.label,
+  codex: AGENT_PLUGIN_BY_ID.codex.label,
+  opencode: AGENT_PLUGIN_BY_ID.opencode.label,
+  agy: AGENT_PLUGIN_BY_ID.agy.label,
 }
 
 /** 默认模型别名（与三个引擎文档里的通用叫法一致）。 */
@@ -80,7 +87,6 @@ export type AgentSection =
   | 'instructions'
   | 'skills'
   | 'mcp'
-  | 'agents'
   | 'usage'
 
 export const AGENT_SECTIONS: readonly AgentSection[] = [
@@ -89,7 +95,6 @@ export const AGENT_SECTIONS: readonly AgentSection[] = [
   'instructions',
   'skills',
   'mcp',
-  'agents',
   'usage',
 ]
 
@@ -433,7 +438,7 @@ export function withInstructions(
 
 export function withInstructionEngineAppend(
   config: AgentConfig,
-  engine: ManagedEngine,
+  engine: EngineName,
   text: string,
 ): AgentConfig {
   const byEngine = { ...(config.instructions.byEngine ?? {}) }
@@ -580,9 +585,11 @@ export function changedKeys(saved: AgentConfig, draft: AgentConfig): string[] {
   if (!equal(saved.engineAuth, draft.engineAuth)) keys.add('engineAuth')
   if (!equal(saved.engines, draft.engines)) keys.add('engines')
   if (!equal(saved.engineVersions, draft.engineVersions)) keys.add('engineVersions')
+  if (!equal(saved.engineAutoUpdate, draft.engineAutoUpdate)) keys.add('engineAutoUpdate')
   if (!equal(saved.opencode, draft.opencode)) keys.add('opencode')
   if (!equal(saved.instructions, draft.instructions)) keys.add('instructions')
   if (!equal(saved.systemEngines, draft.systemEngines)) keys.add('systemEngines')
+  if (!equal(saved.builtinSkills, draft.builtinSkills)) keys.add('builtinSkills')
   for (const kind of ['skill', 'mcp', 'agent'] as const) {
     const before = listFor(saved, kind)
     const after = listFor(draft, kind)
@@ -612,7 +619,9 @@ export function isEmptyConfig(config: AgentConfig): boolean {
     (config.providers === undefined || config.providers.length === 0) &&
     config.engineAuth === undefined &&
     config.engineVersions === undefined &&
+    config.engineAutoUpdate === undefined &&
     config.opencode === undefined &&
+    config.builtinSkills === undefined &&
     config.skills.length === 0 &&
     config.mcp.length === 0 &&
     config.agents.length === 0 &&

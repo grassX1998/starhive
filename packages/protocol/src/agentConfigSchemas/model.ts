@@ -1,4 +1,14 @@
 import { z } from 'zod'
+import {
+  AGENT_CONFIG_ITEM_KINDS,
+  ENGINE_COMPAT_LEVELS,
+  ENGINE_COMPAT_REASONS,
+  pluginCompat,
+  type AgentConfigItemKind,
+  type EngineCompatLevel,
+  type EngineCompatReason,
+  type EngineCompatResult,
+} from '../agentPlugins/index.js'
 import { type ChatEngine } from '../chat.js'
 import { filePathSchema, nonEmptyStringSchema, safeRelativePathSchema, sha256HexSchema, timestampSchema } from '../common.js'
 import { MAX_AGENT_INLINE_CONTENT_BYTES, MAX_AGENT_SKILL_FILE_BYTES, MAX_CHAT_TEXT_CHARS } from '../constants.js'
@@ -248,6 +258,8 @@ export const instructionsObjectSchema = z
         claude: engineAppendSchema.optional(),
         codex: engineAppendSchema.optional(),
         opencode: engineAppendSchema.optional(),
+        /** agentConfig.v4：系统引擎（如 agy）同样支持按插件追加统一指令。 */
+        agy: engineAppendSchema.optional(),
       })
       .strict()
       .optional(),
@@ -381,10 +393,86 @@ export const deviceOverrideSchema = z
 
 export type DeviceOverride = z.infer<typeof deviceOverrideSchema>
 
-/** itemKey：model、instructions 或 `<skill|mcp|agent|engineAuth>:<id>`。 */
+/** agentConfig.v4：内置 Skill 按插件开关与启停配置（缺省 = 全部启用）。 */
+export const builtinSkillEngineSettingSchema = z.object({ enabled: z.boolean() }).strict()
+
+export const builtinSkillEnginesMapSchema = z
+  .object({
+    claude: builtinSkillEngineSettingSchema.optional(),
+    codex: builtinSkillEngineSettingSchema.optional(),
+    opencode: builtinSkillEngineSettingSchema.optional(),
+    agy: builtinSkillEngineSettingSchema.optional(),
+  })
+  .strict()
+
+export const builtinSkillSettingSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    engines: builtinSkillEnginesMapSchema.optional(),
+  })
+  .strict()
+
+export type BuiltinSkillSetting = z.infer<typeof builtinSkillSettingSchema>
+
+export const builtinSkillsConfigSchema = z.record(
+  nonEmptyStringSchema.max(128),
+  builtinSkillSettingSchema,
+)
+
+export type BuiltinSkillsConfig = z.infer<typeof builtinSkillsConfigSchema>
+
+export const effectiveBuiltinSkillSchema = z
+  .object({
+    enabled: z.boolean(),
+    engines: z
+      .object({
+        claude: z.boolean().optional(),
+        codex: z.boolean().optional(),
+        opencode: z.boolean().optional(),
+        agy: z.boolean().optional(),
+      })
+      .strict(),
+  })
+  .strict()
+
+export type EffectiveBuiltinSkill = z.infer<typeof effectiveBuiltinSkillSchema>
+
+export const effectiveBuiltinSkillsSchema = z.record(
+  nonEmptyStringSchema.max(128),
+  effectiveBuiltinSkillSchema,
+)
+
+export type EffectiveBuiltinSkills = z.infer<typeof effectiveBuiltinSkillsSchema>
+
+/** agentConfig.v4：Agent 版本自动热更新与下发策略（缺省关闭）。 */
+export const engineAutoUpdateEngineSchema = z.object({ enabled: z.boolean() }).strict()
+
+export const engineAutoUpdateConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    /** 自动检查周期（分钟），默认 360（6 小时）。 */
+    checkIntervalMin: z.number().int().min(15).max(10080).optional(),
+    byEngine: z
+      .object({
+        claude: engineAutoUpdateEngineSchema.optional(),
+        codex: engineAutoUpdateEngineSchema.optional(),
+        opencode: engineAutoUpdateEngineSchema.optional(),
+        agy: engineAutoUpdateEngineSchema.optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+
+export type EngineAutoUpdateConfig = z.infer<typeof engineAutoUpdateConfigSchema>
+
+/** itemKey：model、instructions 或 `<skill|mcp|agent|engineAuth|builtinSkill>:<id>`。 */
 export const agentConfigItemKeySchema = z
   .string()
-  .regex(/^(model|instructions|(?:skill|mcp|agent|engineAuth):[^:\s]+)$/, 'invalid agent config item key')
+  .regex(
+    /^(model|instructions|(?:skill|mcp|agent|engineAuth|builtinSkill):[^:\s]+)$/,
+    'invalid agent config item key',
+  )
 
 const engineAuthOverrideFieldsSchema = engineAuthConfigSchema
   .partial()
@@ -433,6 +521,9 @@ export function overrideFieldsSchemaFor(
   if (kind === 'agent') return agentOverrideFieldsSchema as z.ZodType<Record<string, unknown>>
   if (kind === 'engineAuth') {
     return engineAuthOverrideFieldsSchema as z.ZodType<Record<string, unknown>>
+  }
+  if (kind === 'builtinSkill') {
+    return builtinSkillSettingSchema as z.ZodType<Record<string, unknown>>
   }
   return undefined
 }
@@ -553,6 +644,9 @@ const agentConfigObjectSchema = z
     engineAuth: engineAuthMapSchema.optional(),
     engineVersions: engineVersionTargetMapSchema.optional(),
     opencode: opencodePluginConfigSchema.optional(),
+    /** agentConfig.v4：内置 Skills 启停与按插件开关、Agent 版本自动热更新策略。 */
+    builtinSkills: builtinSkillsConfigSchema.optional(),
+    engineAutoUpdate: engineAutoUpdateConfigSchema.optional(),
   })
   .strict()
 
@@ -688,38 +782,17 @@ export function syncLegacyModelFromProviders(config: AgentConfig): AgentConfig {
 }
 
 // ---------------------------------------------------------------------------
-// 兼容规则（web 提示与 broker 转换共用同一套纯函数）
+// 兼容规则（委托给各 Agent 插件描述；web 提示与 broker 转换共用同一套纯函数）
 // ---------------------------------------------------------------------------
 
-export const AGENT_CONFIG_ITEM_KINDS = ['skill', 'mcp', 'agent'] as const
-
-export type AgentConfigItemKind = (typeof AGENT_CONFIG_ITEM_KINDS)[number]
-
-export const ENGINE_COMPAT_LEVELS = ['full', 'partial', 'off', 'confirm'] as const
-
-export type EngineCompatLevel = (typeof ENGINE_COMPAT_LEVELS)[number]
-
-/** 兼容原因码；界面文案由 web 的 copy.ts 映射。 */
-export const ENGINE_COMPAT_REASONS = {
-  /** Codex 子代理无法限制工具：限制失效可能做出超出预期的修改，需用户确认。 */
-  codexAgentTools: 'codex.agent.tool-restriction',
-  /** Claude 的 MCP 忽略单独的工作目录。 */
-  claudeMcpCwd: 'claude.mcp.cwd-ignored',
-  /** Codex 不支持旧式 SSE 远程 MCP。 */
-  codexMcpSse: 'codex.mcp.sse-unsupported',
-  /** OpenCode 不支持旧式 SSE 远程 MCP。 */
-  opencodeMcpSse: 'opencode.mcp.sse-unsupported',
-  /** agy（ACP）不支持旧式 SSE 远程 MCP。 */
-  agyMcpSse: 'agy.mcp.sse-unsupported',
-  /** agy 本期不下发 Skills / Subagents（仅展示）。 */
-  agyUnsupported: 'agy.unsupported',
-} as const
-
-export type EngineCompatReason = (typeof ENGINE_COMPAT_REASONS)[keyof typeof ENGINE_COMPAT_REASONS]
-
-export interface EngineCompatResult {
-  level: EngineCompatLevel
-  reasons: string[]
+export {
+  AGENT_CONFIG_ITEM_KINDS,
+  ENGINE_COMPAT_LEVELS,
+  ENGINE_COMPAT_REASONS,
+  type AgentConfigItemKind,
+  type EngineCompatLevel,
+  type EngineCompatReason,
+  type EngineCompatResult,
 }
 
 export function engineCompat(
@@ -727,32 +800,6 @@ export function engineCompat(
   item: Skill | McpServer | Subagent,
   engine: ChatEngine,
 ): EngineCompatResult {
-  if (engine === 'agy') {
-    // A3：Skills / Subagents 本期不下发；MCP 只拒绝 SSE。
-    if (kind !== 'mcp') return { level: 'off', reasons: [ENGINE_COMPAT_REASONS.agyUnsupported] }
-    if ((item as McpServer).transport.type === 'sse') {
-      return { level: 'off', reasons: [ENGINE_COMPAT_REASONS.agyMcpSse] }
-    }
-    return { level: 'full', reasons: [] }
-  }
-  if (kind === 'agent' && engine === 'codex') {
-    const agent = item as Subagent
-    if (agent.tools !== 'all') {
-      return { level: 'confirm', reasons: [ENGINE_COMPAT_REASONS.codexAgentTools] }
-    }
-  }
-  if (kind === 'mcp') {
-    const mcp = item as McpServer
-    if (engine === 'claude' && mcp.transport.type === 'stdio' && mcp.transport.cwd !== undefined) {
-      return { level: 'partial', reasons: [ENGINE_COMPAT_REASONS.claudeMcpCwd] }
-    }
-    if (engine === 'codex' && mcp.transport.type === 'sse') {
-      return { level: 'off', reasons: [ENGINE_COMPAT_REASONS.codexMcpSse] }
-    }
-    if (engine === 'opencode' && mcp.transport.type === 'sse') {
-      return { level: 'off', reasons: [ENGINE_COMPAT_REASONS.opencodeMcpSse] }
-    }
-  }
-  return { level: 'full', reasons: [] }
+  return pluginCompat(kind, item, engine)
 }
 

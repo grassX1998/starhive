@@ -11,6 +11,7 @@ import {
   projectChatSummaryToV2,
   projectChatSummaryWithoutSubtasks,
   projectChatSummaryWithoutTasks,
+  renderSystemSkillBrief,
   validateSubtaskAncestry,
   type ChatSummary,
 } from './index.js'
@@ -132,7 +133,7 @@ describe('subtasks.v1 protocol', () => {
   it('registers starhive-cross-task in SYSTEM_SKILLS', () => {
     const skill = SYSTEM_SKILLS.find(item => item.id === STARHIVE_CROSS_TASK_SKILL_ID)
     expect(skill).toBeDefined()
-    expect(skill?.instructionBrief).toContain('starhive-cross-task')
-    expect(skill?.agyInstructionBrief).toContain('starhive-tasks')
+    expect(renderSystemSkillBrief(skill!, 'claude')).toContain('starhive-cross-task')
+    expect(renderSystemSkillBrief(skill!, 'agy')).toContain('starhive-tasks')
   })
 })

@@ -39,6 +39,7 @@ import {
 } from './agentConfig.js'
 import {
   engineInstallPolicySchema,
+  engineNameSchema,
   engineStatusMapSchema,
   managedEngineNameSchema,
   projectEngineStatusMapWithoutAuth,
@@ -754,6 +755,50 @@ export const engineVersionsPutResponseSchema = z
   .strict()
 
 export type EngineVersionsPutResponse = z.infer<typeof engineVersionsPutResponseSchema>
+
+/** GET /api/agent-config/engines/auto-update & POST /run：Agent 版本自动热更新状态与手动触发。 */
+export const engineAutoUpdateItemSchema = z
+  .object({
+    engine: engineNameSchema,
+    effectiveEnabled: z.boolean(),
+    status: z.enum(['idle', 'updated', 'up-to-date', 'skipped', 'failed']),
+    fromVersion: z.string().min(1).max(64).optional(),
+    toVersion: z.string().min(1).max(64).optional(),
+    dispatchedDevices: z.number().int().nonnegative().optional(),
+    reason: z.string().min(1).max(500).optional(),
+    updatedAt: timestampSchema.optional(),
+  })
+  .strict()
+
+export type EngineAutoUpdateItem = z.infer<typeof engineAutoUpdateItemSchema>
+
+export const engineAutoUpdateStatusResponseSchema = z
+  .object({
+    running: z.boolean(),
+    lastCheckedAt: timestampSchema.optional(),
+    nextCheckAt: timestampSchema.optional(),
+    items: z.array(engineAutoUpdateItemSchema),
+  })
+  .strict()
+
+export type EngineAutoUpdateStatusResponse = z.infer<typeof engineAutoUpdateStatusResponseSchema>
+
+export const engineAutoUpdateRunRequestSchema = z
+  .object({
+    engine: engineNameSchema.optional(),
+  })
+  .strict()
+
+export type EngineAutoUpdateRunRequest = z.infer<typeof engineAutoUpdateRunRequestSchema>
+
+export const engineAutoUpdateRunResponseSchema = z
+  .object({
+    checkedAt: timestampSchema,
+    items: z.array(engineAutoUpdateItemSchema),
+  })
+  .strict()
+
+export type EngineAutoUpdateRunResponse = z.infer<typeof engineAutoUpdateRunResponseSchema>
 
 /** POST /api/agent-config/providers/sync-models：从 Provider 的 /v1/models 同步模型目录。 */
 export const agentConfigSyncProviderModelsRequestSchema = z

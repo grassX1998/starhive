@@ -324,6 +324,32 @@ function makeFakeApi(
         opencode: { status: 'missing' as const },
       },
     })),
+    getEngineAutoUpdateStatus: vi.fn(async () => ({
+      running: false,
+      items: [
+        { engine: 'claude' as const, effectiveEnabled: false, status: 'idle' as const },
+        { engine: 'codex' as const, effectiveEnabled: false, status: 'idle' as const },
+        { engine: 'opencode' as const, effectiveEnabled: false, status: 'idle' as const },
+        { engine: 'agy' as const, effectiveEnabled: false, status: 'idle' as const },
+      ],
+    })),
+    runEngineAutoUpdate: vi.fn(async () => ({
+      checkedAt: NOW,
+      items: [
+        {
+          engine: 'claude' as const,
+          effectiveEnabled: true,
+          status: 'updated' as const,
+          fromVersion: '2.1.330',
+          toVersion: '2.1.400',
+          dispatchedDevices: 1,
+          updatedAt: NOW,
+        },
+        { engine: 'codex' as const, effectiveEnabled: false, status: 'skipped' as const, updatedAt: NOW },
+        { engine: 'opencode' as const, effectiveEnabled: false, status: 'skipped' as const, updatedAt: NOW },
+        { engine: 'agy' as const, effectiveEnabled: false, status: 'skipped' as const, updatedAt: NOW },
+      ],
+    })),
     getUsage: vi.fn(async () => options.usageReport ?? DEFAULT_USAGE),
   }
   return fake
@@ -389,17 +415,13 @@ describe('AgentConfigView', () => {
     expect(api.lastPut?.deviceOverrides['d-1']?.['skill:commit-zh']?.mode).toBe('custom')
   })
 
-  it('兼容卡：Codex 工具限制待确认、Claude MCP 工作目录部分生效、SSE 不可用', async () => {
+  it('兼容卡：Claude MCP 工作目录部分生效、SSE 不可用；Subagents 已按插件独立设计', async () => {
     const api = makeFakeApi(makeConfig())
     renderView(api)
     await waitForView()
 
-    fireEvent.click(screen.getByRole('button', { name: /^Subagents/ }))
-    expect(await screen.findByText('按引擎的兼容情况')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Codex.*待确认/ })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '在 Codex 中仅用指令' }))
-    expect(await screen.findByRole('button', { name: /Codex.*部分生效/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '重新选择' })).toBeInTheDocument()
+    // 左侧导航不再出现独立 Subagents，统一收归在 Agents 下
+    expect(screen.queryByRole('button', { name: /^Subagents/ })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: /^MCP 服务/ }))
     fireEvent.click(await screen.findByRole('button', { name: /^fs/ }))
@@ -468,7 +490,7 @@ describe('AgentConfigView', () => {
     renderView(api)
     await waitForView()
 
-    fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
     expect((await screen.findAllByText('已就绪')).length).toBeGreaterThan(0)
     expect(screen.getAllByText('需安装').length).toBeGreaterThan(0)
     expect(screen.getAllByText('失败').length).toBeGreaterThan(0)
@@ -510,7 +532,7 @@ describe('AgentConfigView', () => {
       />,
     )
     await waitForView()
-    fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
 
     // 统一版本管理显示 Antigravity 汇总版本与一键更新全部在线设备按钮
     expect(await screen.findByText('v1.5.14 · 1/2 在线已装')).toBeInTheDocument()
@@ -537,13 +559,18 @@ describe('AgentConfigView', () => {
     expect(onToast).toHaveBeenCalledWith('已通知 alpha 执行 agy update')
   })
 
-  it('Antigravity（系统安装）全局开关与设备覆盖随保存写入 systemEngines', async () => {
+  it('Antigravity 插件全局开关与设备覆盖随保存写入 systemEngines，且不显示 Subagents 标签', async () => {
     const api = makeFakeApi(makeConfig())
     renderView(api)
     await waitForView()
-    fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+    const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
+    fireEvent.click(within(pluginList).getByRole('button', { name: /Antigravity/ }))
 
-    const global = await screen.findByRole('group', { name: 'Antigravity（系统安装）' })
+    // Antigravity 原生自管 Subagents，不渲染 Subagents 标签页
+    expect(screen.queryByRole('tab', { name: /Subagents/ })).toBeNull()
+
+    const global = await screen.findByRole('group', { name: 'Antigravity 启用状态' })
     expect(within(global).getByRole('button', { name: '启用' })).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(within(global).getByRole('button', { name: '停用' }))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
@@ -552,7 +579,7 @@ describe('AgentConfigView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '范围' }))
     fireEvent.click(screen.getByRole('menuitemradio', { name: /alpha/ }))
-    const device = await screen.findByRole('group', { name: 'Antigravity（系统安装）在 alpha 上' })
+    const device = await screen.findByRole('group', { name: 'Antigravity 在 alpha 上' })
     expect(within(device).getByRole('button', { name: '跟随全局（停用）' })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -593,8 +620,10 @@ describe('AgentConfigView', () => {
     fireEvent.click(screen.getByRole('button', { name: /^fs/ }))
     expect(screen.queryByRole('note')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
-    const global = await screen.findByRole('group', { name: 'Antigravity（系统安装）' })
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+    const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
+    fireEvent.click(within(pluginList).getByRole('button', { name: /Antigravity/ }))
+    const global = await screen.findByRole('group', { name: 'Antigravity 启用状态' })
     fireEvent.click(within(global).getByRole('button', { name: '停用' }))
     fireEvent.click(screen.getByRole('button', { name: /^MCP 服务/ }))
     fireEvent.click(await screen.findByRole('button', { name: /^wolai/ }))
@@ -644,9 +673,9 @@ describe('AgentConfigView', () => {
     renderView(api, { onOpenLoginTerminal })
     await waitForView()
 
-    fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
 
-    // 1. npm 检查与目标版本应用
+    // 1. 总览中 npm 检查与目标版本应用
     fireEvent.click(await screen.findByRole('button', { name: '检查 npm 最新版本' }))
     expect(await screen.findByText('npm 最新 2.1.400')).toBeInTheDocument()
     const applyBtns = screen.getAllByRole('button', { name: '设为目标版本并同步' })
@@ -658,18 +687,20 @@ describe('AgentConfigView', () => {
       }),
     )
 
-    // 2. 切换 Codex 到官方订阅登录并保存
-    const codexMode = screen.getByRole('group', { name: 'Codex 鉴权方式' })
+    // 2. 切到 Codex 插件详情切换官方订阅登录并保存
+    const pluginList = screen.getByRole('complementary', { name: 'Agent 插件列表' })
+    fireEvent.click(within(pluginList).getByRole('button', { name: /Codex/ }))
+    const codexMode = await screen.findByRole('group', { name: 'Codex 鉴权方式' })
     fireEvent.click(within(codexMode).getByRole('button', { name: '官方订阅登录' }))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
     expect(api.lastPut?.engineAuth?.codex?.mode).toBe('subscription')
 
-    // 3. 探测登录态并点开未登录引擎的「终端登录」
-    fireEvent.click(screen.getByRole('button', { name: '刷新登录态' }))
+    // 3. 切到「设备状态」探测登录态并点开未登录引擎的「终端登录」
+    fireEvent.click(screen.getByRole('tab', { name: '设备状态' }))
+    fireEvent.click(await screen.findByRole('button', { name: '刷新登录态' }))
     await waitFor(() => expect(api.probeDeviceEngineAuth).toHaveBeenCalledWith('d-1'))
-    expect(await screen.findByText(/alice@example\.com/)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '终端登录' }))
+    fireEvent.click(await screen.findByRole('button', { name: '终端登录' }))
     await waitFor(() =>
       expect(onOpenLoginTerminal).toHaveBeenCalledWith('d-1', 'codex', 'codex login'),
     )
@@ -694,9 +725,11 @@ describe('AgentConfigView', () => {
     renderView(api)
     await waitForView()
 
-    fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+    const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
 
-    // Claude 的默认模型应为 <select>（combobox）且包含 Provider 目录项
+    // 选 Claude 插件：默认模型应为 <select>（combobox）且包含 Provider 目录项
+    fireEvent.click(within(pluginList).getByRole('button', { name: /Claude/ }))
     const claudeSelect = (await screen.findByRole('combobox', {
       name: 'Claude 默认模型',
     })) as HTMLSelectElement
@@ -707,18 +740,20 @@ describe('AgentConfigView', () => {
     expect(claudeOptionLabels).toContain('主力模型 (group/main)')
     expect(claudeOptionLabels).toContain('Claude Sonnet 4.6 (claude-sonnet-4-6)')
 
-    // 选择目录中另一个模型，再切回「未指定（跟随后端默认）」清空，确保不会弹回 legacy defaultModels
     fireEvent.change(claudeSelect, { target: { value: 'claude-sonnet-4-6' } })
     expect(claudeSelect.value).toBe('claude-sonnet-4-6')
     fireEvent.change(claudeSelect, { target: { value: '' } })
     expect(claudeSelect.value).toBe('')
 
-    // Codex 无目录但保留原值 group/main，并显示「去 Provider 添加」跳转入口
-    const codexSelect = screen.getByRole('combobox', { name: 'Codex 默认模型' }) as HTMLSelectElement
+    // 切 Codex 插件：无目录但保留原值 group/main，并显示「去 Provider 添加」跳转入口
+    fireEvent.click(within(pluginList).getByRole('button', { name: /Codex/ }))
+    const codexSelect = (await screen.findByRole('combobox', {
+      name: 'Codex 默认模型',
+    })) as HTMLSelectElement
     expect(codexSelect.value).toBe('group/main')
-    expect(screen.getAllByText(/当前 Provider 暂未配置该引擎的模型目录/).length).toBeGreaterThan(0)
+    expect(screen.getByText(/当前 Provider 暂未配置该引擎的模型目录/)).toBeInTheDocument()
 
-    // 切换 Codex 为官方订阅登录，下拉列表切换为 Codex 官方订阅预设，原 group/main 被清理
+    // 切换 Codex 为官方订阅登录，下拉列表切换为 Codex 官方订阅预设
     const codexMode = screen.getByRole('group', { name: 'Codex 鉴权方式' })
     fireEvent.click(within(codexMode).getByRole('button', { name: '官方订阅登录' }))
     expect(codexSelect.value).toBe('')
@@ -728,14 +763,14 @@ describe('AgentConfigView', () => {
     fireEvent.change(codexSelect, { target: { value: 'gpt-5.4' } })
     expect(codexSelect.value).toBe('gpt-5.4')
 
-    // 保存校验
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
     expect(api.lastPut?.engineAuth?.claude).toEqual({ mode: 'provider', providerId: 'magpie' })
     expect(api.lastPut?.engineAuth?.codex).toEqual({ mode: 'subscription', defaultModel: 'gpt-5.4' })
 
-    // 点击「去 Provider 添加」可跳回 Provider 页
-    fireEvent.click(screen.getAllByRole('button', { name: '去 Provider 添加' })[0]!)
+    // 切到 OpenCode 空目录插件并点「去 Provider 添加」跳回 Provider 页
+    fireEvent.click(within(pluginList).getByRole('button', { name: /OpenCode/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '去 Provider 添加' }))
     expect(await screen.findByLabelText('Base URL')).toBeInTheDocument()
   })
 
@@ -900,7 +935,9 @@ describe('AgentConfigView', () => {
     renderView(api)
     await waitForView()
 
-    fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+    const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
+    fireEvent.click(within(pluginList).getByRole('button', { name: /Codex/ }))
     fireEvent.click(await screen.findByRole('button', { name: '同步 Provider 模型' }))
     await waitFor(() => expect(api.syncAgentConfigProviderModels).toHaveBeenCalledWith({ persist: true }))
 
@@ -917,7 +954,7 @@ describe('AgentConfigView', () => {
     expect(api.lastPut?.engineAuth?.codex?.defaultModel).toBe('zhipu/glm-5.4')
   })
 
-  it('Subagents 面板的模型下拉框从 Provider 目录加载，并保留列表外的当前模型值', async () => {
+  it('各插件独立 Subagents 面板：OpenCode 加载目录模型，Codex 仅展示 TOML 字段，Claude 展示工具限制', async () => {
     const api = makeFakeApi(
       makeConfig({
         providers: [
@@ -942,7 +979,7 @@ describe('AgentConfigView', () => {
             prompt: 'read only',
             model: 'group/explorer',
             modelByEngine: { opencode: 'custom/special-model' },
-            tools: 'all',
+            tools: ['read'],
             engines: {
               claude: { enabled: true },
               codex: { enabled: true },
@@ -955,17 +992,69 @@ describe('AgentConfigView', () => {
     renderView(api)
     await waitForView()
 
-    fireEvent.click(screen.getByRole('button', { name: /^Subagents/ }))
-    const sharedSelect = (await screen.findByRole('combobox', {
-      name: '模型',
-    })) as HTMLSelectElement
-    expect(sharedSelect.value).toBe('group/explorer')
-    expect(Array.from(sharedSelect.options).map(o => o.value)).toContain('group/fixer')
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+    const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
 
-    const ocSelect = screen.getByRole('combobox', {
-      name: 'OpenCode 模型',
-    }) as HTMLSelectElement
+    // OpenCode Subagents
+    fireEvent.click(within(pluginList).getByRole('button', { name: /OpenCode/ }))
+    fireEvent.click(await screen.findByRole('tab', { name: /Subagents/ }))
+    const ocSelect = (await screen.findByRole('combobox', {
+      name: 'OpenCode Subagent 模型',
+    })) as HTMLSelectElement
     expect(ocSelect.value).toBe('custom/special-model')
+    expect(Array.from(ocSelect.options).map(o => o.value)).toContain('group/fixer')
+
+    // Codex Subagents（不出现工具权限限制）
+    fireEvent.click(within(pluginList).getByRole('button', { name: /Codex/ }))
+    fireEvent.click(await screen.findByRole('tab', { name: /Subagents/ }))
+    expect(await screen.findByText(/Codex 专属 Subagents/)).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: '工具与权限' })).toBeNull()
+
+    // Claude Subagents（包含工具权限限制）
+    fireEvent.click(within(pluginList).getByRole('button', { name: /Claude/ }))
+    fireEvent.click(await screen.findByRole('tab', { name: /Subagents/ }))
+    expect(await screen.findByRole('group', { name: '工具与权限' })).toBeInTheDocument()
+  })
+
+  it('v4 新能力：内置 Skills 支持全局/按插件启停，统一 AGENTS.md 支持 Antigravity 追加与实时预览，版本支持自动热更新下发', async () => {
+    const api = makeFakeApi(makeConfig())
+    renderView(api)
+    await waitForView()
+
+    // 1. Agents 总览开启全局自动热更新并触发立即热更新
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+    const autoGroup = await screen.findByRole('group', { name: '全局默认自动热更新' })
+    fireEvent.click(within(autoGroup).getByRole('button', { name: '开启' }))
+    fireEvent.click(screen.getByRole('button', { name: '立即检查并热更新' }))
+    await waitFor(() => expect(api.runEngineAutoUpdate).toHaveBeenCalledWith({}))
+
+    // 2. Skills 面板内置 starhive-plan 支持按插件停用（如停用 Antigravity）
+    fireEvent.click(screen.getByRole('button', { name: /^Skills/ }))
+    const builtinBtn = await screen.findByRole('button', { name: /starhive-plan/ })
+    expect(within(builtinBtn).getByText('系统内置')).toBeInTheDocument()
+    fireEvent.click(builtinBtn)
+    expect(await screen.findByText('各 Agent 插件投递与启停')).toBeInTheDocument()
+    const agySkillToggle = screen.getByRole('group', {
+      name: 'starhive-plan 在 Antigravity 的开关',
+    })
+    fireEvent.click(within(agySkillToggle).getByRole('button', { name: '停用' }))
+
+    // 3. 统一 AGENTS.md 支持 Antigravity 追加，且预览实时反映内置 Skill 停用结果
+    fireEvent.click(screen.getByRole('button', { name: /^统一 AGENTS\.md/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Antigravity 追加/ }))
+    const editor = await screen.findByLabelText('markdown')
+    fireEvent.change(editor, { target: { value: 'Agy 专属指令内容' } })
+    const previewText = document.querySelector('.preview-box')?.textContent ?? ''
+    expect(previewText).toContain('Agy 专属指令内容')
+    expect(previewText).not.toContain('starhive-plan')
+    expect(previewText).toContain('starhive-cross-task')
+
+    // 4. 保存后核对 v4 配置字段完整落盘
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(1))
+    expect(api.lastPut?.engineAutoUpdate?.enabled).toBe(true)
+    expect(api.lastPut?.builtinSkills?.['starhive-plan']?.engines?.agy?.enabled).toBe(false)
+    expect(api.lastPut?.instructions.byEngine?.agy?.append).toBe('Agy 专属指令内容')
   })
 
   it('Skills 面板置顶展示只读系统内置 starhive-plan，不显示删除且支持预览正文', async () => {

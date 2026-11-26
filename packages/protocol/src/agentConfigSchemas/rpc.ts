@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { chatErrorKindSchema } from '../chat.js'
 import { chunkedDataResponseSchema, filePathSchema, nonEmptyStringSchema, sha256HexSchema } from '../common.js'
 import { MAX_AGENT_BLOB_CHUNK_BYTES, MAX_CHAT_TEXT_CHARS, MAX_TEXT_FRAME_BYTES } from '../constants.js'
-import { engineModelMapSchema, MANAGED_ENGINES } from '../engines.js'
+import { ENGINE_NAMES, engineModelMapSchema } from '../engines.js'
 import { type ProtocolError } from '../errors.js'
 import { encodedFrameBytes, encodedJsonBytes, type FrameId } from '../frames.js'
 import {
@@ -362,7 +362,7 @@ function effectiveTextSlots(config: EffectiveAgentConfig): InlineTextSlot[] {
       },
     })
   }
-  for (const engine of MANAGED_ENGINES) {
+  for (const engine of ENGINE_NAMES) {
     const append = config.instructions.byEngine?.[engine]
     if (append === undefined || typeof append.append !== 'string') continue
     slots.push({
@@ -413,7 +413,7 @@ function scanTextSlots(scan: ImportScan): InlineTextSlot[] {
     })
   }
   if (scan.instructions !== undefined) {
-    for (const engine of MANAGED_ENGINES) {
+    for (const engine of ENGINE_NAMES) {
       const append = scan.instructions.byEngine?.[engine]
       if (append === undefined || typeof append.append !== 'string') continue
       slots.push({
