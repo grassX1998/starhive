@@ -5,6 +5,7 @@ import {
   formatCommitsAsChangelog,
   normalizeVersion,
   prependChangelogSection,
+  selectPreviousTag,
 } from './generate-changelog.mjs'
 
 describe('generate-changelog', () => {
@@ -67,5 +68,11 @@ describe('generate-changelog', () => {
     expect(updated.indexOf('## [0.2.0] - 2026-11-26')).toBeLessThan(
       updated.indexOf('## [0.1.0] - 2026-11-25'),
     )
+  })
+
+  it('selects highest previous SemVer tag excluding current version', () => {
+    expect(selectPreviousTag(['v0.2.3', 'v0.10.0', 'v0.9.9', 'v0.10.1'], 'v0.10.1')).toBe('v0.10.0')
+    expect(selectPreviousTag(['v0.2.3-rc.1', 'v0.2.3', 'v0.2.2'], 'v0.2.4')).toBe('v0.2.3')
+    expect(selectPreviousTag(['v0.2.3'], '0.2.3')).toBeUndefined()
   })
 })
