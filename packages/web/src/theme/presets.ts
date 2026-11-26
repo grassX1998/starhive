@@ -60,6 +60,7 @@ export const STARHIVE_LIGHT: StarhiveTheme = {
     semantic: {
       run: '#2563eb',
       subrun: '#7c3aed',
+      automerge: '#0f766e',
       ok: '#1f7a47',
       okBg: '#eef7f1',
       okBd: '#a9d8bd',
@@ -218,6 +219,7 @@ export const STARHIVE_DARK: StarhiveTheme = {
     semantic: {
       run: '#60a5fa',
       subrun: '#a78bfa',
+      automerge: '#2dd4bf',
       ok: '#4fbb7e',
       okBg: '#1d2e24',
       okBd: '#2f5a40',
@@ -369,6 +371,7 @@ export const GITHUB_LIGHT: StarhiveTheme = {
     semantic: {
       run: '#0969da',
       subrun: '#8250df',
+      automerge: '#0e7490',
       ok: '#1a7f37',
       okBg: '#dafbe1',
       okBd: '#82cf97',
@@ -527,6 +530,7 @@ export const CATPPUCCIN_MOCHA: StarhiveTheme = {
     semantic: {
       run: '#89b4fa',
       subrun: '#cba6f7',
+      automerge: '#94e2d5',
       ok: '#a6e3a1',
       okBg: '#1e3328',
       okBd: '#3b6446',

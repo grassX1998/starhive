@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react'
 
 import { PROJECT_UI } from '../copy'
+import { Icon } from '../icons'
 
-export type ProjectMarkTone = 'pending' | 'disconnected' | 'dirty' | 'running' | 'subrunning'
+export type ProjectMarkTone = 'pending' | 'disconnected' | 'dirty' | 'running' | 'subrunning' | 'automerge'
 
 export interface ProjectMarksInput {
   /** 有对话等待确认（Phase C 接通后使用）。 */
@@ -15,6 +16,8 @@ export interface ProjectMarksInput {
   running?: boolean
   /** 子 Agent 或后台任务运行中。 */
   subrunning?: boolean
+  /** 有 Task 正在托管自动合并并等待 CI。 */
+  automerge?: boolean
 }
 
 export interface ProjectMark {
@@ -22,7 +25,14 @@ export interface ProjectMark {
   title: string
 }
 
-const TONE_ORDER: readonly ProjectMarkTone[] = ['pending', 'disconnected', 'dirty', 'running', 'subrunning']
+const TONE_ORDER: readonly ProjectMarkTone[] = [
+  'pending',
+  'disconnected',
+  'dirty',
+  'running',
+  'subrunning',
+  'automerge',
+]
 
 const TONE_TITLE: Record<ProjectMarkTone, string> = {
   pending: PROJECT_UI.statusPending,
@@ -30,6 +40,7 @@ const TONE_TITLE: Record<ProjectMarkTone, string> = {
   dirty: PROJECT_UI.statusDirty,
   running: PROJECT_UI.statusRunning,
   subrunning: '有子 Agent 或后台任务运行中',
+  automerge: '有 Task 托管自动合并并等待 CI',
 }
 
 /** 按 §8.3 的优先级返回全部命中的状态；显示只用第一个，title 合并其余。 */
@@ -52,6 +63,12 @@ function markDot(mark: ProjectMark): ReactNode {
       return <span className="spin muted" title={mark.title} aria-label={mark.title} />
     case 'subrunning':
       return <span className="spin subrun" title={mark.title} aria-label={mark.title} />
+    case 'automerge':
+      return (
+        <span className="prj-amc" title={mark.title} aria-label={mark.title}>
+          <Icon name="autoMergeCi" />
+        </span>
+      )
   }
 }
 

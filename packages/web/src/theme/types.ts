@@ -63,6 +63,7 @@ export interface StarhiveThemePalette {
   semantic: {
     run: string
     subrun: string
+    automerge: string
     ok: string
     okBg: string
     okBd: string

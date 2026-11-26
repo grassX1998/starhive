@@ -1212,11 +1212,20 @@
   color: var(--muted);
   cursor: pointer;
 }
+.task-delivery-pill svg.i {
+  width: 14px;
+  height: 14px;
+}
 .task-delivery-pill.watching,
 .task-delivery-pill.merging {
   border-color: color-mix(in srgb, var(--pri) 45%, var(--line));
   background: color-mix(in srgb, var(--pri) 12%, transparent);
   color: var(--pri);
+}
+.task-delivery-pill.waiting-ci {
+  border-color: color-mix(in srgb, var(--automerge) 48%, var(--line));
+  background: color-mix(in srgb, var(--automerge) 13%, transparent);
+  color: var(--automerge);
 }
 .task-delivery-pill.fixing_ci,
 .task-delivery-pill.resolving_conflict {

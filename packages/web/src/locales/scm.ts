@@ -148,6 +148,7 @@ export const TASK_CI_UI = {
   prConflictBadge: '存在冲突',
   deliveryWatching: '托管中',
   deliveryWatchingAutoMerge: '托管 · 自动合并',
+  deliveryWaitingCiTitle: '已开启自动合并，等待 CI 通过后自动合并',
   deliveryFixingCi: (done: number, max: number) => `自动修 CI ${done}/${max}`,
   deliveryResolvingConflict: (done: number, max: number) => `自动解冲突 ${done}/${max}`,
   deliveryMerging: '自动合并中…',
