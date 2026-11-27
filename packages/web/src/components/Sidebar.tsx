@@ -131,6 +131,8 @@ export interface SidebarProps {
   /** 各设备下未归档的图形对话列表与已加载完成设备集合（用于准确判定已归档跨项目 Subtask）。 */
   deviceChats?: Record<string, ChatSummary[]>
   loadedChatDevices?: ReadonlySet<string>
+  /** 按设备索引的已启用 Agent 引擎集合；省略时按全部启用展示。 */
+  enabledEnginesByDevice?: Record<string, ReadonlySet<ChatEngine>>
   /** 各项目工作区状态，用于高亮当前激活的对话。 */
   workspaces?: Record<string, WorkspaceState>
   /** ⌥1–9 对应的项目键（已由 sessionOrder 取代，保留以兼容旧测试）。 */
@@ -765,27 +767,34 @@ export function Sidebar(props: SidebarProps): ReactNode {
               </button>
             ) : null}
             {deviceCapAvailable(createMenu.device, 'chat') ? (
-              pickerEngines(createMenu.device).map(engine => (
-                <EnginePickerButton
-                  key={engine}
-                  engine={engine}
-                  device={createMenu.device}
-                  ready={
-                    props.canWrite &&
-                    props.connection === 'open' &&
-                    createMenu.device.status === 'online'
-                  }
-                  creating={null}
-                  inMenu
-                  disabledByCap={false}
-                  onCreate={selectedEngine => {
-                    const targetKey = createMenu.key
-                    setCreateMenu(null)
-                    setProjectExpanded(targetKey, true)
-                    props.onCreateProjectChat?.(targetKey, selectedEngine)
-                  }}
-                />
-              ))
+              (() => {
+                const enabledEngines = props.enabledEnginesByDevice?.[createMenu.device.deviceId]
+                const availableEngines = pickerEngines(createMenu.device, enabledEngines)
+                if (availableEngines.length === 0) {
+                  return <div className="mg muted">该设备未启用任何 Agent</div>
+                }
+                return availableEngines.map(engine => (
+                  <EnginePickerButton
+                    key={engine}
+                    engine={engine}
+                    device={createMenu.device}
+                    ready={
+                      props.canWrite &&
+                      props.connection === 'open' &&
+                      createMenu.device.status === 'online'
+                    }
+                    creating={null}
+                    inMenu
+                    disabledByCap={false}
+                    onCreate={selectedEngine => {
+                      const targetKey = createMenu.key
+                      setCreateMenu(null)
+                      setProjectExpanded(targetKey, true)
+                      props.onCreateProjectChat?.(targetKey, selectedEngine)
+                    }}
+                  />
+                ))
+              })()
             ) : (
               <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
             )}

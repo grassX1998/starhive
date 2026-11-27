@@ -113,7 +113,7 @@ export function ChatOldDeviceEmpty(props: {
   return (
     <div className="cempty">
       <div className="oldcard">
-        <Icon name="claude" />
+        <Icon name="agy" />
         <b>{CHAT_UI.oldDeviceTitle}</b>
         <p>{CHAT_UI.oldDeviceBody}</p>
         <button
@@ -137,17 +137,23 @@ export function ChatEmptyPicker(props: {
   ready: boolean
   loaded: boolean
   creating: ChatEngine | null
+  enabledEngines?: ReadonlySet<ChatEngine>
   onCreateChat: (engine: ChatEngine) => void
   onStartTaskDraft?: () => void
   onOpenEngineSettings: () => void
 }): ReactNode {
-  const notReady = MANAGED_CHAT_ENGINES.filter(engine => engineState(props.device, engine) !== 'ready')
+  const engines = pickerEngines(props.device, props.enabledEngines)
+  const notReady = MANAGED_CHAT_ENGINES.filter(
+    engine =>
+      (props.enabledEngines === undefined || props.enabledEngines.has(engine)) &&
+      engineState(props.device, engine) !== 'ready',
+  )
   const gitCapable = deviceCapAvailable(props.device, 'git')
   return (
     <div className="cempty">
-      <Icon name="claude" />
+      <Icon name={engines[0] ?? 'agy'} />
       <b>{CHAT_COLUMN_UI.emptyTitle}</b>
-      {props.onStartTaskDraft !== undefined && gitCapable ? (
+      {props.onStartTaskDraft !== undefined && gitCapable && engines.length > 0 ? (
         <button
           type="button"
           className="btn sm pri"
@@ -158,26 +164,30 @@ export function ChatEmptyPicker(props: {
           {TASK_UI.newTaskEmptyBtn}
         </button>
       ) : null}
-      <div className="ecards">
-        {pickerEngines(props.device).map(engine => (
-          <EnginePickerButton
-            key={engine}
-            engine={engine}
-            device={props.device}
-            ready={props.ready}
-            creating={props.creating}
-            inMenu={false}
-            disabledByCap={false}
-            onCreate={props.onCreateChat}
-          />
-        ))}
-      </div>
+      {engines.length === 0 ? (
+        <p>当前设备未启用任何 Agent，请在 Agent 配置中为该设备启用。</p>
+      ) : (
+        <div className="ecards">
+          {engines.map(engine => (
+            <EnginePickerButton
+              key={engine}
+              engine={engine}
+              device={props.device}
+              ready={props.ready}
+              creating={props.creating}
+              inMenu={false}
+              disabledByCap={false}
+              onCreate={props.onCreateChat}
+            />
+          ))}
+        </div>
+      )}
       <p>{CHAT_COLUMN_UI.emptyHint(props.projectPath)}</p>
-      {notReady.length === 0 ? null : (
+      {engines.length === 0 || notReady.length > 0 ? (
         <button type="button" className="btn sm" onClick={props.onOpenEngineSettings}>
           {CHAT_UI.openEngineSettings}
         </button>
-      )}
+      ) : null}
       {props.loaded ? null : <p>{CHAT_UI.engineInstallingHint}</p>}
     </div>
   )

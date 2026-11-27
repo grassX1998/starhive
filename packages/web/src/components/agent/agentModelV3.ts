@@ -381,6 +381,7 @@ export function withEngineAuthDeviceMode(
         mode: base.mode,
         ...(base.providerId !== undefined ? { providerId: base.providerId } : {}),
         ...(base.defaultModel !== undefined ? { defaultModel: base.defaultModel } : {}),
+        ...(!config.engines[engine].enabled ? { enabled: true } : {}),
       },
     }
   }

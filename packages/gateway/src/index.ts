@@ -368,7 +368,10 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       logger,
       ...(options.autoStartReleaseSync === false ? { autoStart: false } : {}),
     })
-    onAgentConfigChanged = () => engineAutoUpdater.onConfigChanged()
+    onAgentConfigChanged = () => {
+      engineAutoUpdater.onConfigChanged()
+      engineService.autoEnsureAllOnline()
+    }
     brokerEvents.on('brokerHello', deviceId => engineService.onHello(deviceId))
     brokerEvents.on('enginesUpdated', (deviceId, gen) => engineService.onEnginesUpdated(deviceId, gen))
 

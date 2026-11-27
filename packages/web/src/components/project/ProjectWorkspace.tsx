@@ -1,5 +1,6 @@
 import type {
   ChatAttachment,
+  ChatEngine,
   ChatSummary,
   DeviceSummary,
   Project,
@@ -65,6 +66,7 @@ export interface ProjectWorkspaceProps {
   path: string
   name: string
   device: DeviceSummary | undefined
+  enabledEngines?: ReadonlySet<ChatEngine>
   scene: WorkspaceState
   sessions: readonly SessionInfo[]
   /** 整台设备的全部未过滤终端，用于按 activeChat.worktree.path 严格隔离底部 ShellPanel。 */
@@ -384,6 +386,7 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
             deviceId={props.deviceId}
             projectPath={props.path}
             device={device}
+            {...(props.enabledEngines === undefined ? {} : { enabledEngines: props.enabledEngines })}
             projects={props.projects}
             width={chatWidth}
             collapsed={chatCollapsed}

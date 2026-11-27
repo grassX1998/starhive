@@ -36,7 +36,7 @@ const TOOLS = [
         branch: { type: 'string', description: '可选：目标分支名' },
         engine: {
           type: 'string',
-          enum: ['claude', 'codex', 'opencode', 'agy'],
+          enum: ['agy', 'claude', 'codex', 'opencode'],
           description: '可选：执行引擎（默认继承父任务引擎）',
         },
         relation: {

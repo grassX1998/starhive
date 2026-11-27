@@ -49,7 +49,7 @@ const expectedBins: Record<string, Record<EnginePlatform, string>> = {
 
 describe('ENGINE_LOCK（随签名 broker 制品发布）', () => {
   it('覆盖全部四个引擎 × 三个平台（claude / codex / opencode / agy）', () => {
-    expect(ENGINE_NAMES).toEqual(['claude', 'codex', 'opencode', 'agy'])
+    expect(ENGINE_NAMES).toEqual(['agy', 'claude', 'codex', 'opencode'])
     expect(MANAGED_ENGINES).toEqual(['claude', 'codex', 'opencode'])
     expect(SYSTEM_ENGINES).toEqual(['agy'])
     expect(ENGINE_PLATFORMS).toEqual(['linux-x64', 'darwin-arm64', 'darwin-x64'])

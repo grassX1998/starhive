@@ -1226,4 +1226,64 @@ describe('AgentConfigView', () => {
     expect(screen.getByLabelText('名称')).toBeDisabled()
     expect(screen.queryByRole('button', { name: /删除/ })).not.toBeInTheDocument()
   })
+
+  it('Antigravity 排在第一位，且可在按设备运行状态表格中一键开关每台机器启用的 Agent', async () => {
+    const api = makeFakeApi(makeConfig())
+    const devices = [
+      makeDevice({
+        deviceId: 'd-1',
+        hostname: 'alpha',
+        status: 'online',
+        engines: {
+          claude: { status: 'ready', activeVersion: '2.1.330' },
+          codex: { status: 'ready', activeVersion: '0.172.0' },
+          opencode: { status: 'ready', activeVersion: '2.4.2' },
+          agy: { status: 'ready', activeVersion: '1.5.18' },
+        },
+      }),
+    ]
+    render(
+      <AgentConfigView
+        api={api}
+        devices={devices}
+        connection={null}
+        connectionPhase="open"
+        canWrite
+        onToast={() => undefined}
+        onDirtyChange={() => undefined}
+      />,
+    )
+    await waitForView()
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+
+    // 插件列表顺序：Antigravity 排在第一，Claude 仍保留
+    const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
+    const pluginNames = Array.from(pluginList.querySelectorAll('.it .n'))
+      .map(el => el.textContent?.trim())
+      .filter(name => name !== '全部 Agent 与运行状态')
+    expect(pluginNames).toEqual(['Antigravity', 'Claude', 'Codex', 'OpenCode'])
+
+    // 切到「按设备」并展开 alpha，单独停用 Claude 与 Antigravity
+    const groupSwitch = screen.getByRole('group', { name: '运行状态分组视角' })
+    fireEvent.click(within(groupSwitch).getByRole('button', { name: /按设备/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /alpha.*linux/i }))
+
+    const claudeSwitch = screen.getByRole('switch', { name: '在 alpha 上启用 Claude' })
+    const agySwitch = screen.getByRole('switch', { name: '在 alpha 上启用 Antigravity' })
+    expect(claudeSwitch).toHaveAttribute('aria-checked', 'true')
+    expect(agySwitch).toHaveAttribute('aria-checked', 'true')
+
+    fireEvent.click(claudeSwitch)
+    fireEvent.click(agySwitch)
+    expect(claudeSwitch).toHaveAttribute('aria-checked', 'false')
+    expect(agySwitch).toHaveAttribute('aria-checked', 'false')
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(1))
+    expect(api.lastPut?.deviceOverrides['d-1']?.['engineAuth:claude']).toEqual({ mode: 'off' })
+    expect(api.lastPut?.systemEngines?.agy).toEqual({
+      enabled: true,
+      devices: { 'd-1': { enabled: false } },
+    })
+  })
 })

@@ -507,6 +507,7 @@ export const AGENT_UI = {
     fails: (count: number): string => `${count} 项失败`,
     tableDevice: '设备',
     tablePlugin: 'Agent 插件',
+    tableEnabled: '本机启用',
     tableInstall: '安装与版本',
     tableAuth: '登录态',
     tableOps: '操作',

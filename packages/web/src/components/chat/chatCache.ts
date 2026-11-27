@@ -62,12 +62,17 @@ export function writeCachedChatState(connection: UiConnection | null, state: Cha
 }
 
 /**
- * 新建对话可列出的引擎：系统引擎 agy 只在设备上报了 `engines.agy` 时出现（A4）。
+ * 新建对话可列出的引擎：Antigravity（agy）排第一位，只在设备上报了 `engines.agy` 时出现（A4）；
+ * 若传入设备启用的引擎集合，则过滤掉该设备上已停用的引擎。
  */
-export function pickerEngines(device: DeviceSummary | undefined): readonly ChatEngine[] {
-  return device?.engines?.agy === undefined
-    ? MANAGED_CHAT_ENGINES
-    : [...MANAGED_CHAT_ENGINES, 'agy']
+export function pickerEngines(
+  device: DeviceSummary | undefined,
+  enabledEngines?: ReadonlySet<ChatEngine>,
+): readonly ChatEngine[] {
+  const base: readonly ChatEngine[] =
+    device?.engines?.agy === undefined ? MANAGED_CHAT_ENGINES : ['agy', ...MANAGED_CHAT_ENGINES]
+  if (enabledEngines === undefined) return base
+  return base.filter(engine => enabledEngines.has(engine))
 }
 
 /** 拉取子会话历史（跟随 nextCursor 分页）并映射为与主对话一致的消息项。 */
@@ -221,13 +226,13 @@ export function engineStateHint(state: EngineState, engine: ChatEngine): string 
 export function readLastEngine(): ChatEngine {
   try {
     const value = window.localStorage.getItem(LAST_ENGINE_KEY)
-    if (value === 'claude' || value === 'codex' || value === 'opencode' || value === 'agy') {
+    if (value === 'agy' || value === 'claude' || value === 'codex' || value === 'opencode') {
       return value
     }
   } catch {
     // 隐私模式下 localStorage 可能不可用。
   }
-  return 'claude'
+  return 'agy'
 }
 
 export function writeLastEngine(engine: ChatEngine): void {
