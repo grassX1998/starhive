@@ -1,8 +1,6 @@
-import { join } from 'node:path'
 import { arch as osArch, homedir as osHomedir, hostname as osHostname, platform as osPlatform } from 'node:os'
 
 import {
-  DEFAULT_PEER_PORT,
   PROTOCOL_VERSION,
   hasMeshV1,
   projectEnginesForNegotiated,
@@ -30,17 +28,24 @@ import type { FsManager } from './fs.js'
 import type { GitManager } from './git/runner.js'
 import { silentLogger, type Logger } from './log.js'
 import { MeshCertManager } from './mesh/certManager.js'
-import { LocalControlServer } from './mesh/controlSocket.js'
+import {
+  bootstrapBrokerPeerServer,
+  createBrokerMeshEndpoints,
+  createBrokerTailnetPolicy,
+  dispatchBrokerControlAction,
+  resolveBrokerWorkspaceRuntime,
+} from './mesh/clientMeshHelpers.js'
+import { LocalControlServer, type ControlAction } from './mesh/controlSocket.js'
 import { LocalProjectsStore } from './mesh/localProjects.js'
 import { LocalUsageStore } from './mesh/localUsage.js'
-import { LocalWebService } from './mesh/localWeb.js'
-import { MtlsPeerPool } from './mesh/peerPool.js'
+import type { LocalWebService } from './mesh/localWeb.js'
+import type { MtlsPeerPool } from './mesh/peerPool.js'
 import { DeviceRuntime, type WebConfigController } from './mesh/peerSession.js'
-import { PeerServer } from './mesh/peerServer.js'
-import { createNoopPeerPoolCallbacks } from './mesh/subtaskTransport.js'
+import type { PeerServer } from './mesh/peerServer.js'
 import { createBrokerServices, type EngineAuthProbeController } from './rpc/clientServices.js'
-import { detectTailnet } from './tailnet.js'
+import type { BrokerTailnetPolicyService } from './tailnet/index.js'
 import type { UsageReporter } from './usage/reporter.js'
+import type { WorkspaceRuntime } from './workspace/runtime.js'
 import {
   DEFAULT_CHAT_SUPPORTED,
   DEFAULT_TIMEOUTS,
@@ -138,6 +143,9 @@ export class BrokerClient {
   private readonly localProjects: LocalProjectsStore | null
   private readonly localUsage: LocalUsageStore | null
   private readonly runtime: DeviceRuntime
+  private readonly zeroHub: boolean
+  private readonly workspace: WorkspaceRuntime | null
+  private readonly tailnetPolicy: BrokerTailnetPolicyService | null
   private readonly certManager: MeshCertManager | null
   private localWebService: LocalWebService | null = null
   private subtaskPeerPool: MtlsPeerPool | null = null
@@ -181,9 +189,25 @@ export class BrokerClient {
     this.random = options.random ?? Math.random
     this.chatSupported = options.chatSupported ?? DEFAULT_CHAT_SUPPORTED
     this.meshOptions = options.mesh
+    this.zeroHub = options.mesh?.zeroHub === true || options.gatewayUrl.trim() === ''
     this.localProjects = this.root !== null ? new LocalProjectsStore(this.root) : null
     this.localUsage = this.root !== null ? new LocalUsageStore(this.root) : null
     let runtimeRef: DeviceRuntime | null = null
+
+    this.workspace = resolveBrokerWorkspaceRuntime({
+      root: this.root,
+      meshOptions: options.mesh,
+      logger: this.logger,
+      onDirectoryChanged: doc => {
+        this.localWebService?.onDirectoryUpdated(doc)
+        this.subtaskPeerPool?.syncDirectory(doc)
+      },
+      onDeviceRevoked: deviceId => {
+        this.peerServer?.kickDevice(deviceId)
+        this.localWebService?.peerPool.disconnectPeer(deviceId)
+        this.subtaskPeerPool?.disconnectPeer(deviceId)
+      },
+    })
 
     this.transport = new BrokerWsTransport({
       credentials: this.credentials,
@@ -303,7 +327,7 @@ export class BrokerClient {
     })
 
     this.certManager =
-      this.root === null
+      this.root === null || this.zeroHub
         ? null
         : new MeshCertManager({
             root: this.root,
@@ -333,46 +357,45 @@ export class BrokerClient {
             },
           })
 
-    if (this.root !== null && this.certManager !== null && this.meshOptions?.webSupported === true) {
-      const initialWebConfig = {
-        ...(this.meshOptions.webEnabled !== undefined ? { enabled: this.meshOptions.webEnabled } : {}),
-        ...(this.meshOptions.webBind !== undefined ? { bind: this.meshOptions.webBind } : {}),
-        ...(this.meshOptions.webPort !== undefined ? { port: this.meshOptions.webPort } : {}),
-      }
-      this.localWebService = new LocalWebService({
-        root: this.root,
-        selfDeviceId: this.deviceId,
-        version: this.version,
-        webDir: this.meshOptions.webDir ?? join(this.root, 'current', 'web'),
-        authorityUrl: this.gatewayUrl,
-        gatewayCa: this.ca,
-        runtime: this.runtime,
-        certManager: this.certManager,
-        getSelfSummary: () => this.buildLocalSummary(),
-        getTailnetIp: () => this.lastTailnet?.ip,
-        ...(this.meshOptions.resolvePeerEndpoint !== undefined
-          ? { resolvePeerEndpoint: this.meshOptions.resolvePeerEndpoint }
-          : {}),
-        ...(Object.keys(initialWebConfig).length > 0 ? { initialConfig: initialWebConfig } : {}),
-        logger: this.logger,
-      })
+    this.tailnetPolicy = createBrokerTailnetPolicy({
+      root: this.root,
+      home: this.home,
+      deviceId: this.deviceId,
+      hostname: this.hostname,
+      meshOptions: this.meshOptions,
+      workspace: this.workspace,
+      listDevices: () => {
+        const local = this.buildLocalSummary()
+        const peers =
+          this.localWebService?.peerPool.listSummaries() ??
+          this.subtaskPeerPool?.listSummaries() ??
+          []
+        return [local, ...peers]
+      },
+      logger: this.logger,
+    })
+    this.runtime.setTailnetPolicy(this.tailnetPolicy)
+
+    const endpoints = createBrokerMeshEndpoints({
+      root: this.root,
+      deviceId: this.deviceId,
+      version: this.version,
+      gatewayUrl: this.gatewayUrl,
+      zeroHub: this.zeroHub,
+      ca: this.ca,
+      runtime: this.runtime,
+      certManager: this.certManager,
+      workspace: this.workspace,
+      meshOptions: this.meshOptions,
+      getSelfSummary: () => this.buildLocalSummary(),
+      getTailnetIp: () => this.lastTailnet?.ip,
+      logger: this.logger,
+    })
+    this.localWebService = endpoints.localWebService
+    this.subtaskPeerPool = endpoints.subtaskPeerPool
+    if (this.localWebService !== null) {
       this.webController = this.localWebService
       this.runtime.setWebController(this.localWebService)
-    } else if (this.root !== null && this.certManager !== null && this.meshOptions?.peerEnabled === true) {
-      // 无本地 Web 的节点同样保留按需出站 mTLS 连接池，供跨项目 Subtask 1 跳 P2P 编排使用。
-      this.subtaskPeerPool = new MtlsPeerPool({
-        selfDeviceId: this.deviceId,
-        getTls: () => this.certManager?.tlsMaterial ?? null,
-        isRevoked: id => this.certManager?.isRevoked(id) ?? false,
-        callbacks: createNoopPeerPoolCallbacks(),
-        ...(this.meshOptions.resolvePeerEndpoint !== undefined
-          ? { resolveEndpoint: this.meshOptions.resolvePeerEndpoint }
-          : {}),
-        logger: this.logger,
-      })
-      if (this.certManager.currentDirectory !== null) {
-        this.subtaskPeerPool.syncDirectory(this.certManager.currentDirectory)
-      }
     }
 
     this.tmuxProbe = new TmuxProbe({
@@ -455,6 +478,21 @@ export class BrokerClient {
     return this.localWebService
   }
 
+  /** workspace.v1：Zero-Hub Workspace 运行时。 */
+  get workspaceRuntime(): WorkspaceRuntime | null {
+    return this.workspace
+  }
+
+  /** tailnet-admin：本机挂载的 Tailnet 策略能力服务。 */
+  get tailnetPolicyService(): BrokerTailnetPolicyService | null {
+    return this.tailnetPolicy
+  }
+
+  /** 当前活跃的出站 Peer 连接池（LocalWeb 或独立 Subtask/Sync 池）。 */
+  get activePeerPool(): MtlsPeerPool | null {
+    return this.localWebService?.peerPool ?? this.subtaskPeerPool
+  }
+
   /** mesh.v1：绑定本地 Web 控制器（由 Phase 2 LocalWebService 注入）。 */
   setWebController(controller: WebConfigController | null): void {
     this.webController = controller
@@ -465,6 +503,7 @@ export class BrokerClient {
   buildLocalSummary(): DeviceSummary {
     const caps: DeviceCap[] = ['fs', 'git']
     if (this.chatSupported && this.chat !== null) caps.push('chat')
+    if (this.tailnetPolicy !== null) caps.push('tailnet-admin')
     const web = this.webController?.getConfig().config
     return {
       deviceId: this.deviceId,
@@ -522,6 +561,7 @@ export class BrokerClient {
     if (this.scm !== null) features.push('scm.v1')
     if (this.usage !== null) features.push('usage.v1')
     if (this.root !== null) features.push('mesh.v1')
+    if (this.workspace !== null) features.push('workspace.v1')
     return features
   }
 
@@ -543,7 +583,11 @@ export class BrokerClient {
     if (this.stopping) throw new Error('broker client is stopped')
     if (this.started) return
     this.started = true
-    this.logger.info(`connecting to gateway as ${this.deviceId}`)
+    if (this.zeroHub) {
+      this.logger.info(`starting broker in Zero-Hub mode as ${this.deviceId}`)
+    } else {
+      this.logger.info(`connecting to gateway as ${this.deviceId}`)
+    }
     // 启动时扫描本地已托管安装的四引擎版本（变化经 engines.status 上报）。
     void this.engines?.scan().catch(error => {
       this.logger.warn(`engine scan failed: ${(error as Error).message}`)
@@ -570,12 +614,14 @@ export class BrokerClient {
         this.logger.warn(`control socket listen failed: ${(error as Error).message}`)
       })
     }
-    if (this.meshOptions?.peerEnabled === true) {
+    if (this.meshOptions?.peerEnabled === true || this.zeroHub) {
       void this.startPeerServer().catch(error => {
         this.logger.warn(`peer server startup failed: ${(error as Error).message}`)
       })
     }
-    this.transport.connect()
+    if (!this.zeroHub) {
+      this.transport.connect()
+    }
   }
 
   /** 启动/确保 mTLS Peer Server 监听（支持外部 await 就绪）。 */
@@ -585,80 +631,41 @@ export class BrokerClient {
       await this.peerStartPromise
       return this.peerPort
     }
-    if (this.certManager === null) return 0
-    this.peerStartPromise = (async () => {
-      // 启动 PeerServer 前先探测本机 Tailnet IP，避免只绑定 127.0.0.1 导致远端 Peer 无法直连。
-      if (this.lastTailnet === null) {
-        try {
-          this.lastTailnet =
-            this.tailnetDetector !== undefined
-              ? await this.tailnetDetector()
-              : await detectTailnet({
-                  env: this.toolsEnv,
-                  timeoutMs: this.timeouts.tailnetTimeoutMs,
-                })
-        } catch (error) {
-          this.logger.warn(`mesh tailnet detection failed: ${(error as Error).message}`)
-        }
-      }
-      const requestedPort = this.meshOptions?.peerPort ?? DEFAULT_PEER_PORT
-      const web = this.webController?.getConfig().config
-      const material = await this.certManager!.ensureCert({
-        ...(this.lastTailnet !== null
-          ? { tailnetIp: this.lastTailnet.ip, tailnetName: this.lastTailnet.name }
-          : {}),
-        peerPort: requestedPort,
-        ...(web !== undefined
-          ? {
-              webEnabled: web.enabled,
-              webBind: web.bind,
-              ...(web.port > 0 ? { webPort: web.port } : {}),
-            }
-          : {}),
-      })
-      if (material === null || this.stopping) return
-      const directoryTailnetIp = this.certManager!.currentDirectory?.devices.find(
-        d => d.deviceId === this.deviceId,
-      )?.tailnetIp
-      const tailnetBindIp = this.lastTailnet?.ip ?? directoryTailnetIp
-      const hosts = this.meshOptions?.peerHosts
-        ? [...this.meshOptions.peerHosts]
-        : ['127.0.0.1', ...(tailnetBindIp !== undefined && tailnetBindIp !== '127.0.0.1' ? [tailnetBindIp] : [])]
-      const server = new PeerServer({
-        runtime: this.runtime,
-        tls: material,
-        isRevoked: id => this.certManager?.isRevoked(id) ?? false,
-        getSummary: () => this.buildLocalSummary(),
-        supportedFeatures: () => this.requestedFeatures(),
-        logger: this.logger,
-      })
-      const listenRes = await server.listen(hosts, requestedPort)
-      this.peerServer = server
-      this.certManager!.startBackgroundTasks()
-      // 立即同步一次最新签名目录，避免重启后长时间使用磁盘旧缓存。
-      void this.certManager!.syncDirectory().catch(error => {
-        this.logger.debug(`initial directory sync skipped: ${String(error)}`)
-      })
-      // 首次升级迁移：若本机尚未有 state/projects.json，一次性从 Hub 同步归属本设备的项目。
-      if (this.localProjects !== null && !this.localProjects.existedOnDisk) {
-        void this.certManager!.fetchHubProjects()
-          .then(items => {
-            if (items.length > 0) this.localProjects?.mergeFromRemote(items)
-            this.localProjects?.markMigrated()
-          })
-          .catch(error => {
-            this.logger.debug(`initial project migration skipped: ${String(error)}`)
-          })
-      }
-      if (this.localWebService !== null) {
-        await this.localWebService.startIfEnabled().catch(error => {
-          this.logger.warn(`local web autostart failed: ${(error as Error).message}`)
-        })
-      }
-      this.logger.info(
-        `peer server listening on ${listenRes.bound.join(', ')}:${listenRes.port} (mTLS)`,
-      )
-    })().finally(() => {
+    if (this.certManager === null && this.workspace === null) return 0
+    this.peerStartPromise = bootstrapBrokerPeerServer({
+      deviceId: this.deviceId,
+      hostname: this.hostname,
+      os: this.os,
+      arch: this.arch,
+      version: this.version,
+      home: this.home,
+      toolsEnv: this.toolsEnv,
+      tailnetTimeoutMs: this.timeouts.tailnetTimeoutMs,
+      zeroHub: this.zeroHub,
+      isStopping: () => this.stopping,
+      meshOptions: this.meshOptions,
+      ...(this.tailnetDetector !== undefined ? { tailnetDetector: this.tailnetDetector } : {}),
+      getLastTailnet: () => this.lastTailnet,
+      setLastTailnet: info => {
+        this.lastTailnet = info
+      },
+      runtime: this.runtime,
+      workspace: this.workspace,
+      certManager: this.certManager,
+      webController: this.webController,
+      localWebService: this.localWebService,
+      localProjects: this.localProjects,
+      getActivePeerPool: () => this.activePeerPool,
+      buildLocalSummary: () => this.buildLocalSummary(),
+      requestedFeatures: () => this.requestedFeatures(),
+      onPeerServerCreated: server => {
+        this.peerServer = server
+      },
+      onZeroHubReady: () => {
+        this.onReady?.({ connGen: 1, configRev: this.configRev })
+      },
+      logger: this.logger,
+    }).finally(() => {
       this.peerStartPromise = null
     })
     await this.peerStartPromise
@@ -666,39 +673,22 @@ export class BrokerClient {
   }
 
   private async handleControlAction(
-    action: 'peer.status' | 'web.status' | 'web.enable' | 'web.disable' | 'web.open',
+    action: ControlAction,
     params: Record<string, unknown>,
   ): Promise<unknown> {
-    if (action === 'peer.status') {
-      return {
-        deviceId: this.deviceId,
-        peerPort: this.peerPort,
-        activePeers: this.peerServer?.activeConnectionCount ?? 0,
-        directoryEpoch: this.certManager?.currentDirectory?.epoch ?? 0,
-        hasCert: this.certManager?.tlsMaterial !== null,
-      }
-    }
-    if (this.webController === null) {
-      return { enabled: false, supported: false }
-    }
-    if (action === 'web.status') return this.webController.getConfig()
-    if (action === 'web.enable') {
-      return this.webController.setConfig({
-        enabled: true,
-        ...(params.bind === 'loopback' || params.bind === 'tailnet' ? { bind: params.bind } : {}),
-        ...(typeof params.port === 'number' ? { port: params.port } : {}),
-      })
-    }
-    if (action === 'web.disable') {
-      return this.webController.setConfig({ enabled: false })
-    }
-    if (action === 'web.open') {
-      if (this.localWebService === null) {
-        throw new Error('local web service is not enabled on this node')
-      }
-      return this.localWebService.issueOpenUrl()
-    }
-    throw new Error(`unsupported control action: ${action}`)
+    return dispatchBrokerControlAction(action, params, {
+      deviceId: this.deviceId,
+      zeroHub: this.zeroHub,
+      peerPort: this.peerPort,
+      activePeers: this.peerServer?.activeConnectionCount ?? 0,
+      directoryEpoch:
+        this.workspace?.store.configEpoch ?? this.certManager?.currentDirectory?.epoch ?? 0,
+      hasCert: (this.workspace?.tlsMaterial ?? this.certManager?.tlsMaterial) !== null,
+      hasTailnetAdmin: this.tailnetPolicy !== null,
+      workspace: this.workspace,
+      webController: this.webController,
+      localWebService: this.localWebService,
+    })
   }
 
   async stop(): Promise<void> {
@@ -722,6 +712,7 @@ export class BrokerClient {
     this.exec.killAll('broker_offline')
     this.terminal.closeAll('broker_offline')
     this.transport.rejectPending('BROKER_DISCONNECTED', 'broker stopped')
+    this.workspace?.close()
     this.certManager?.close()
     await this.localWebService?.close().catch(() => undefined)
     this.subtaskPeerPool?.close()

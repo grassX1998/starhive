@@ -156,6 +156,10 @@ export const tailnetPolicyStateResponseSchema = z.object({
   enabled: z.boolean(),
   controlMode: tailnetControlModeSchema,
   controlModeReason: z.string().optional(),
+  /** 当前承载组网协调能力的节点标识（中性展示，用于取代「Hub」概念）。 */
+  providerNodeId: z.string().optional(),
+  providerHostname: z.string().optional(),
+  providerKind: z.enum(['headscale', 'gateway']).optional(),
   relayConverged: z.boolean(),
   driftDetected: z.boolean(),
   livePolicySha256: z.string().optional(),

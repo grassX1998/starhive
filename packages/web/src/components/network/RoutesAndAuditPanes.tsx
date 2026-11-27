@@ -491,7 +491,7 @@ export function HistoryPane(props: {
     <div className="npv-scroll">
       <h2 style={{ margin: '0 0 4px', fontSize: 16 }}>发布历史与一键回滚</h2>
       <p className="small muted" style={{ margin: '0 0 14px' }}>
-        每次发布均在 Hub SQLite 持久化完整策略快照与变更摘要，可随时一键回滚到任意历史版本。
+        每次发布均持久化完整策略快照与变更摘要（Zero-Hub 模式下同步至工作区 CRDT 状态），可随时一键回滚到任意历史版本。
       </p>
       <div className="npv-card">
         {history.length === 0 ? (

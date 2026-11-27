@@ -218,4 +218,53 @@ describe('NetworkPolicyView', () => {
     fireEvent.click(screen.getByRole('button', { name: '执行测试' }))
     expect(await screen.findByText('✕ 拒绝访问 (DENY)')).toBeTruthy()
   })
+
+  it('merges hub-tagged nodes into peer devices without a Hub group and enforces untrusted read-only role', async () => {
+    const state = makeState({
+      providerHostname: 'hub-node',
+      providerKind: 'headscale',
+      nodes: [
+        {
+          nodeId: '3',
+          deviceId: 'dev-hub-node',
+          hostname: 'hub-node',
+          givenName: 'hub-node',
+          hostAlias: 'hub-node',
+          ipAddresses: ['100.64.0.3'],
+          primaryIp: '100.64.0.3',
+          dnsName: 'hub-node.hive.internal',
+          online: true,
+          kind: 'hub',
+          sysTags: ['tag:starhive-hub'],
+          customTags: [],
+          availableRoutes: [],
+          exitNodeAdvertised: false,
+          exitNodeApproved: false,
+        },
+        ...makeState().nodes,
+      ],
+    })
+    const api = {
+      getTailnetPolicy: vi.fn().mockResolvedValue(state),
+      validateTailnetPolicy: vi.fn(),
+      publishTailnetPolicy: vi.fn(),
+      rollbackTailnetPolicy: vi.fn(),
+      simulateTailnetPolicy: vi.fn(),
+    }
+
+    render(
+      <NetworkPolicyView
+        api={api}
+        canWrite
+        workspaceRole="untrusted"
+        onToast={() => undefined}
+      />,
+    )
+
+    expect(await screen.findByText('工作区设备')).toBeTruthy()
+    expect(screen.queryByText('控制面 Hub')).toBeNull()
+    expect(screen.getByText('hub-node')).toBeTruthy()
+    expect(screen.getByText(/当前节点非管理角色（untrusted，只读）/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '+ 暴露新接口' }).hasAttribute('disabled')).toBe(true)
+  })
 })

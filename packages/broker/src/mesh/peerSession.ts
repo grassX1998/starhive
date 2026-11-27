@@ -36,6 +36,7 @@ import {
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
+import type { BrokerTailnetPolicyService } from '../tailnet/index.js'
 import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import type { TmuxManager } from '../tmux.js'
 import type { Updater } from '../updater.js'
@@ -82,6 +83,7 @@ export interface DeviceRuntimeDeps {
   projects: LocalProjectsStore | null
   localUsage: LocalUsageStore | null
   webController?: WebConfigController | null
+  tailnetPolicy?: BrokerTailnetPolicyService | null
 }
 
 /**
@@ -183,14 +185,19 @@ export class PeerSession {
       throw new BrokerRequestError('BROKER_DISCONNECTED', 'peer session is closed')
     }
 
-    // mesh.v1 专属 RPC：本地项目、本地用量查询、本地 Web 开关。
+    // mesh.v1 专属 RPC：本地项目、本地用量查询、本地 Web 开关、Tailnet 能力化策略管理。
     if (
       frame.op === 'projects.list' ||
       frame.op === 'projects.add' ||
       frame.op === 'projects.remove' ||
       frame.op === 'usage.query' ||
       frame.op === 'node.webConfig.get' ||
-      frame.op === 'node.webConfig.set'
+      frame.op === 'node.webConfig.set' ||
+      frame.op === 'tailnet.policy.get' ||
+      frame.op === 'tailnet.policy.validate' ||
+      frame.op === 'tailnet.policy.publish' ||
+      frame.op === 'tailnet.policy.rollback' ||
+      frame.op === 'tailnet.policy.simulate'
     ) {
       if (!hasMeshV1(this.negotiated)) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires mesh.v1`)
@@ -314,6 +321,41 @@ export class PeerSession {
         }
         return ctrl.setConfig(frame.body)
       }
+      case 'tailnet.policy.get': {
+        const svc = this.runtime.deps.tailnetPolicy
+        if (svc === null || svc === undefined) {
+          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'tailnet-admin capability unavailable on this node')
+        }
+        return svc.getState()
+      }
+      case 'tailnet.policy.validate': {
+        const svc = this.runtime.deps.tailnetPolicy
+        if (svc === null || svc === undefined) {
+          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'tailnet-admin capability unavailable on this node')
+        }
+        return svc.validate(frame.body.model)
+      }
+      case 'tailnet.policy.publish': {
+        const svc = this.runtime.deps.tailnetPolicy
+        if (svc === null || svc === undefined) {
+          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'tailnet-admin capability unavailable on this node')
+        }
+        return svc.publish(frame.body, this.peerDeviceId)
+      }
+      case 'tailnet.policy.rollback': {
+        const svc = this.runtime.deps.tailnetPolicy
+        if (svc === null || svc === undefined) {
+          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'tailnet-admin capability unavailable on this node')
+        }
+        return svc.rollback(frame.body, this.peerDeviceId)
+      }
+      case 'tailnet.policy.simulate': {
+        const svc = this.runtime.deps.tailnetPolicy
+        if (svc === null || svc === undefined) {
+          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'tailnet-admin capability unavailable on this node')
+        }
+        return svc.simulate(frame.body)
+      }
       default:
         throw new BrokerRequestError('BAD_REQUEST', `unsupported mesh op: ${frame.op}`)
     }
@@ -348,6 +390,10 @@ export class DeviceRuntime {
 
   setWebController(controller: WebConfigController | null): void {
     this.deps.webController = controller
+  }
+
+  setTailnetPolicy(service: BrokerTailnetPolicyService | null): void {
+    this.deps.tailnetPolicy = service
   }
 
   createSession(options: PeerSessionOptions): PeerSession {

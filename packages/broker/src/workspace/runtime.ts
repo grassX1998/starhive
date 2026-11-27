@@ -1,0 +1,545 @@
+import { randomBytes, type X509Certificate } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+import {
+  type PeerDirectoryDocument,
+  type PeerDirectoryEntry,
+  type PeerPresenceData,
+  type SignedJoinRequest,
+  type SyncDigests,
+  type WorkspaceDelta,
+  type WorkspaceRole,
+  type WorkspaceSnapshot,
+  type WorkspaceSyncMessage,
+} from '@starhive/protocol'
+
+import { silentLogger, type Logger } from '../log.js'
+import type { DeviceTlsMaterial } from '../mesh/certManager.js'
+import {
+  generateDeviceIdentity,
+  type DeviceIdentity,
+} from './crypto.js'
+import {
+  WorkspaceStore,
+  WorkspaceStoreError,
+  type ApproveDeviceInput,
+  type EffectiveRole,
+} from './store.js'
+import { WorkspaceSyncEngine, type SyncTransport } from './syncEngine.js'
+import { ensureWorkspaceSelfSignedTls, verifyWorkspacePeerCert } from './tls.js'
+
+const DEFAULT_ANTI_ENTROPY_MS = 30_000
+
+function atomicWriteFile(filePath: string, content: string, mode = 0o600): void {
+  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
+  const tmp = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
+  writeFileSync(tmp, content, { mode })
+  chmodSync(tmp, mode)
+  renameSync(tmp, filePath)
+}
+
+export function workspaceStateDir(root: string): string {
+  return join(root, 'state', 'workspace')
+}
+
+export function workspaceIdentityPath(root: string): string {
+  return join(workspaceStateDir(root), 'identity.json')
+}
+
+export function workspaceRootKeyPath(root: string): string {
+  return join(workspaceStateDir(root), 'root.key')
+}
+
+export function workspaceSnapshotPath(root: string): string {
+  return join(workspaceStateDir(root), 'snapshot.json')
+}
+
+/** 读取或创建本机永久 Ed25519 + X25519 身份（持久化于 `<root>/state/workspace/identity.json` 0600）。 */
+export function ensureLocalDeviceIdentity(root: string, preferredDeviceId?: string): DeviceIdentity {
+  const filePath = workspaceIdentityPath(root)
+  if (existsSync(filePath)) {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as DeviceIdentity
+    if (
+      typeof parsed?.deviceId === 'string' &&
+      typeof parsed?.sign?.pubKey === 'string' &&
+      typeof parsed?.sign?.privKey === 'string' &&
+      typeof parsed?.box?.pubKey === 'string' &&
+      typeof parsed?.box?.privKey === 'string'
+    ) {
+      return parsed
+    }
+  }
+  const identity = generateDeviceIdentity(preferredDeviceId)
+  atomicWriteFile(filePath, `${JSON.stringify(identity, null, 2)}\n`, 0o600)
+  return identity
+}
+
+export function readLocalDeviceIdentity(root: string): DeviceIdentity | null {
+  const filePath = workspaceIdentityPath(root)
+  if (!existsSync(filePath)) return null
+  try {
+    return JSON.parse(readFileSync(filePath, 'utf8')) as DeviceIdentity
+  } catch {
+    return null
+  }
+}
+
+export function writeWorkspaceRootKey(root: string, rootPrivKeyB64: string): void {
+  atomicWriteFile(workspaceRootKeyPath(root), `${rootPrivKeyB64.trim()}\n`, 0o600)
+}
+
+export function readWorkspaceRootKey(root: string): string | undefined {
+  const filePath = workspaceRootKeyPath(root)
+  if (!existsSync(filePath)) return undefined
+  const text = readFileSync(filePath, 'utf8').trim()
+  return text.length > 0 ? text : undefined
+}
+
+export interface WorkspaceStatusSummary {
+  workspaceId: string
+  deviceId: string
+  role: EffectiveRole
+  canWrite: boolean
+  configEpoch: number
+  memberCount: number
+  revokedCount: number
+  pendingJoinCount: number
+  digests: SyncDigests
+}
+
+export interface WorkspaceRuntimeOptions {
+  root: string
+  store: WorkspaceStore
+  transport?: SyncTransport
+  logger?: Logger
+  antiEntropyMs?: number
+  onDirectoryChanged?: (doc: PeerDirectoryDocument) => void
+  onDeviceRevoked?: (deviceId: string) => void
+  onStateChanged?: (delta: WorkspaceDelta, sourcePeerId: string | null) => void
+}
+
+class DelegatingSyncTransport implements SyncTransport {
+  private inner: SyncTransport | null = null
+
+  attach(transport: SyncTransport): void {
+    this.inner = transport
+  }
+
+  listOnlinePeers(): string[] {
+    return this.inner?.listOnlinePeers() ?? []
+  }
+
+  send(peerId: string, message: WorkspaceSyncMessage): void | Promise<void> {
+    return this.inner?.send(peerId, message)
+  }
+
+  disconnectPeer(peerId: string, reason: string): void {
+    this.inner?.disconnectPeer(peerId, reason)
+  }
+}
+
+/**
+ * Broker 侧 Zero-Hub Workspace 运行时托管器：
+ * - 统一管理本机 `DeviceIdentity`、`WorkspaceStore`、`WorkspaceSyncEngine` 与无 CA 自签名 Ed25519 mTLS 证书；
+ * - 将 NS1+NS4 投影为标准 `PeerDirectoryDocument`，无缝驱动 `MtlsPeerPool` 与 `LocalWebAuth`；
+ * - 强制执行双级信任角色（仅 `root`/`trusted` 管理角色可修改权威配置与网络策略）。
+ */
+export class WorkspaceRuntime {
+  readonly root: string
+  readonly stateDir: string
+  readonly store: WorkspaceStore
+  readonly syncEngine: WorkspaceSyncEngine
+  private readonly logger: Logger
+  private readonly transportProxy: DelegatingSyncTransport
+  private readonly antiEntropyMs: number
+  private readonly onDirectoryChanged?: (doc: PeerDirectoryDocument) => void
+  private readonly onDeviceRevoked?: (deviceId: string) => void
+  private readonly onStateChanged?: (delta: WorkspaceDelta, sourcePeerId: string | null) => void
+  private tls: DeviceTlsMaterial | null = null
+  private antiEntropyTimer: NodeJS.Timeout | null = null
+  private directoryEpochSeq = 0
+  private closed = false
+
+  constructor(options: WorkspaceRuntimeOptions) {
+    this.root = options.root
+    this.stateDir = workspaceStateDir(options.root)
+    this.store = options.store
+    this.logger = options.logger ?? silentLogger
+    this.antiEntropyMs = options.antiEntropyMs ?? DEFAULT_ANTI_ENTROPY_MS
+    this.onDirectoryChanged = options.onDirectoryChanged
+    this.onDeviceRevoked = options.onDeviceRevoked
+    this.onStateChanged = options.onStateChanged
+    this.transportProxy = new DelegatingSyncTransport()
+    if (options.transport !== undefined) {
+      this.transportProxy.attach(options.transport)
+    }
+
+    this.syncEngine = new WorkspaceSyncEngine({
+      store: this.store,
+      transport: this.transportProxy,
+      callbacks: {
+        onStateChanged: (delta, sourcePeerId) => {
+          this.onStateChanged?.(delta, sourcePeerId)
+          if (delta.ns1 !== undefined || delta.ns4 !== undefined) {
+            this.onDirectoryChanged?.(this.toPeerDirectoryDocument())
+          }
+        },
+        onDeviceRevoked: deviceId => {
+          this.logger.warn(`workspace revoked device: ${deviceId}`)
+          this.onDeviceRevoked?.(deviceId)
+          this.onDirectoryChanged?.(this.toPeerDirectoryDocument())
+        },
+        onSnapshotReset: fromPeerId => {
+          this.logger.info(`workspace snapshot reset applied from peer ${fromPeerId}`)
+          this.onDirectoryChanged?.(this.toPeerDirectoryDocument())
+        },
+      },
+    })
+  }
+
+  /** 判断该 root 下是否已存在初始化完成的 Zero-Hub Workspace。 */
+  static exists(root: string): boolean {
+    return existsSync(workspaceIdentityPath(root)) && existsSync(workspaceSnapshotPath(root))
+  }
+
+  /** 初始化全新 Zero-Hub Workspace（本机成为 Root Trusted），持久化身份、Root 密钥与快照。 */
+  static initRoot(input: {
+    root: string
+    label: string
+    webPassphrase: string
+    deviceId?: string
+    logger?: Logger
+    now?: () => number
+  }): { runtime: WorkspaceRuntime; recoveryPhrase: string } {
+    const stateDir = workspaceStateDir(input.root)
+    const identity = ensureLocalDeviceIdentity(input.root, input.deviceId)
+    const { store, recoveryPhrase, rootKey } = WorkspaceStore.initRoot({
+      identity,
+      label: input.label,
+      webPassphrase: input.webPassphrase,
+      stateDir,
+      ...(input.now !== undefined ? { now: input.now } : {}),
+    })
+    writeWorkspaceRootKey(input.root, rootKey.privKey)
+    const runtime = new WorkspaceRuntime({
+      root: input.root,
+      store,
+      ...(input.logger !== undefined ? { logger: input.logger } : {}),
+    })
+    return { runtime, recoveryPhrase }
+  }
+
+  /** 用已有快照导入/加入 Workspace（例如新设备审批通过后写入初始快照）。 */
+  static importSnapshot(input: {
+    root: string
+    identity: DeviceIdentity
+    snapshot: WorkspaceSnapshot
+    rootPrivKey?: string
+    logger?: Logger
+    now?: () => number
+  }): WorkspaceRuntime {
+    const stateDir = workspaceStateDir(input.root)
+    atomicWriteFile(workspaceIdentityPath(input.root), `${JSON.stringify(input.identity, null, 2)}\n`, 0o600)
+    if (input.rootPrivKey !== undefined) {
+      writeWorkspaceRootKey(input.root, input.rootPrivKey)
+    }
+    const store = new WorkspaceStore({
+      identity: input.identity,
+      snapshot: input.snapshot,
+      ...(input.rootPrivKey !== undefined ? { rootPrivKey: input.rootPrivKey } : {}),
+      stateDir,
+      ...(input.now !== undefined ? { now: input.now } : {}),
+    })
+    return new WorkspaceRuntime({
+      root: input.root,
+      store,
+      ...(input.logger !== undefined ? { logger: input.logger } : {}),
+    })
+  }
+
+  /** 从磁盘加载已有 Zero-Hub Workspace。 */
+  static load(options: {
+    root: string
+    transport?: SyncTransport
+    logger?: Logger
+    antiEntropyMs?: number
+    onDirectoryChanged?: (doc: PeerDirectoryDocument) => void
+    onDeviceRevoked?: (deviceId: string) => void
+    onStateChanged?: (delta: WorkspaceDelta, sourcePeerId: string | null) => void
+  }): WorkspaceRuntime | null {
+    if (!WorkspaceRuntime.exists(options.root)) return null
+    const identity = readLocalDeviceIdentity(options.root)
+    if (identity === null) return null
+    const rootPrivKey = readWorkspaceRootKey(options.root)
+    const store = WorkspaceStore.loadFromDir({
+      identity,
+      stateDir: workspaceStateDir(options.root),
+      ...(rootPrivKey !== undefined ? { rootPrivKey } : {}),
+    })
+    return new WorkspaceRuntime({
+      root: options.root,
+      store,
+      ...(options.transport !== undefined ? { transport: options.transport } : {}),
+      ...(options.logger !== undefined ? { logger: options.logger } : {}),
+      ...(options.antiEntropyMs !== undefined ? { antiEntropyMs: options.antiEntropyMs } : {}),
+      ...(options.onDirectoryChanged !== undefined ? { onDirectoryChanged: options.onDirectoryChanged } : {}),
+      ...(options.onDeviceRevoked !== undefined ? { onDeviceRevoked: options.onDeviceRevoked } : {}),
+      ...(options.onStateChanged !== undefined ? { onStateChanged: options.onStateChanged } : {}),
+    })
+  }
+
+  /** 绑定底层 `:8445` mTLS 传输层（PeerServer + MtlsPeerPool 联合传输）。 */
+  attachTransport(transport: SyncTransport): void {
+    this.transportProxy.attach(transport)
+  }
+
+  get workspaceId(): string {
+    return this.store.workspaceId
+  }
+
+  get deviceId(): string {
+    return this.store.identity.deviceId
+  }
+
+  get identity(): DeviceIdentity {
+    return this.store.identity
+  }
+
+  get role(): EffectiveRole {
+    return this.store.getRole(this.deviceId)
+  }
+
+  get isTrusted(): boolean {
+    return this.isTrustedRole(this.deviceId)
+  }
+
+  get isRoot(): boolean {
+    return this.role === 'root'
+  }
+
+  get tlsMaterial(): DeviceTlsMaterial | null {
+    return this.tls
+  }
+
+  /** 核验指定设备是否为具备权威写权限的管理角色（root / trusted）。 */
+  isTrustedRole(deviceId: string): boolean {
+    return this.store.isTrusted(deviceId)
+  }
+
+  getRoleOf(deviceId: string): EffectiveRole {
+    return this.store.getRole(deviceId)
+  }
+
+  isMember(deviceId: string): boolean {
+    return this.store.isMember(deviceId)
+  }
+
+  isRevoked(deviceId: string): boolean {
+    return this.store.isRevoked(deviceId)
+  }
+
+  /** 确保本机持有绑定到 `identity.sign` 的无 CA 自签名 Ed25519 TLS 证书。 */
+  ensureTlsMaterial(tailnetIp?: string, extraIps?: readonly string[]): DeviceTlsMaterial {
+    this.tls = ensureWorkspaceSelfSignedTls({
+      stateDir: this.stateDir,
+      identity: this.store.identity,
+      ...(tailnetIp !== undefined ? { tailnetIp } : {}),
+      ...(extraIps !== undefined ? { extraIps } : {}),
+    })
+    return this.tls
+  }
+
+  /** 零信任校验入站/出站对端证书（匹配 NS1 成员 Ed25519 公钥且未吊销）。 */
+  verifyPeerCert(
+    cert: string | X509Certificate,
+    expectedDeviceId?: string,
+  ): { deviceId: string; role: WorkspaceRole } | undefined {
+    const res = verifyWorkspacePeerCert(cert, this.store, expectedDeviceId)
+    return res.ok ? { deviceId: res.deviceId, role: res.role } : undefined
+  }
+
+  /** 启动周期性反熵对账定时器。 */
+  startBackgroundSync(): void {
+    if (this.closed || this.antiEntropyMs <= 0 || this.antiEntropyTimer !== null) return
+    this.antiEntropyTimer = setInterval(() => {
+      void this.syncEngine.runAntiEntropyRound(2).catch(error => {
+        this.logger.debug(`workspace anti-entropy round skipped: ${String(error)}`)
+      })
+    }, this.antiEntropyMs)
+    this.antiEntropyTimer.unref()
+  }
+
+  close(): void {
+    this.closed = true
+    if (this.antiEntropyTimer !== null) {
+      clearInterval(this.antiEntropyTimer)
+      this.antiEntropyTimer = null
+    }
+  }
+
+  /** 对端建连后立即发起 `sync.hello` 摘要握手。 */
+  async onPeerConnected(peerId: string): Promise<void> {
+    await this.syncEngine.onPeerConnected(peerId)
+  }
+
+  /** 处理来自对端的 `workspace.sync` 帧。 */
+  async handleSyncMessage(fromPeerId: string, message: WorkspaceSyncMessage): Promise<void> {
+    await this.syncEngine.handleMessage(fromPeerId, message)
+  }
+
+  /** 更新本机 NS4 Presence 并 Eager Push 给全网在线 Peer。 */
+  async updateSelfPresence(
+    info: Omit<PeerPresenceData, 'workspaceId' | 'deviceId' | 'hlc'>,
+  ): Promise<void> {
+    if (!this.store.isMember(this.deviceId)) return
+    const { delta } = this.store.updateSelfPresence(info)
+    this.onDirectoryChanged?.(this.toPeerDirectoryDocument())
+    await this.syncEngine.broadcastLocalDelta(delta)
+  }
+
+  /** 将 NS1 成员表 + NS4 Presence + NS1 webAuth 投影为标准 `PeerDirectoryDocument`。 */
+  toPeerDirectoryDocument(): PeerDirectoryDocument {
+    const snap = this.store.getSnapshot()
+    const nowMs = Date.now()
+    const devices: PeerDirectoryEntry[] = []
+
+    for (const member of Object.values(snap.ns1.members)) {
+      const deviceId = member.data.deviceId
+      if (this.store.isRevoked(deviceId)) continue
+      const presence = snap.ns4[deviceId]?.data
+      devices.push({
+        deviceId,
+        hostname: presence?.hostname ?? member.data.label,
+        os: presence?.os ?? 'linux',
+        arch: presence?.arch ?? 'x64',
+        version: presence?.version ?? '0.0.0',
+        ...(presence?.home !== undefined ? { home: presence.home } : {}),
+        ...(presence?.tailnetIp !== undefined
+          ? { tailnetIp: presence.tailnetIp }
+          : presence?.lanIps?.[0] !== undefined
+            ? { tailnetIp: presence.lanIps[0] }
+            : {}),
+        ...(presence?.tailnetName !== undefined ? { tailnetName: presence.tailnetName } : {}),
+        peerPort: presence?.peerPort ?? 0,
+        webEnabled: presence?.webEnabled ?? false,
+        ...(presence?.webBind !== undefined ? { webBind: presence.webBind } : {}),
+        ...(presence?.webPort !== undefined ? { webPort: presence.webPort } : {}),
+        features: presence?.features ?? ['mesh.v1', 'workspace.v1'],
+        caps: presence?.caps ?? ['fs', 'git'],
+        lastSeenAt:
+          presence !== undefined && presence.hlc.pt > 0
+            ? new Date(presence.hlc.pt).toISOString()
+            : member.data.approvedAt,
+      })
+    }
+
+    const revoked = Object.values(snap.ns1.revoked).map(r => ({
+      deviceId: r.data.deviceId,
+      revokedAt: r.data.revokedAt,
+      ...(r.data.reason !== undefined ? { reason: r.data.reason } : {}),
+    }))
+
+    this.directoryEpochSeq += 1
+    return {
+      version: 1,
+      epoch: Math.max(snap.ns1.checkpoint.data.epoch, this.directoryEpochSeq),
+      generatedAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      adminAuth: snap.ns1.webAuth.data.verifier,
+      devices,
+      revoked,
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 权威管理操作（受双级信任角色约束，自动 Eager Push）
+  // -------------------------------------------------------------------------
+
+  async putConfig(key: string, value: unknown): Promise<void> {
+    const { delta } = this.store.putConfig(key, value)
+    this.onStateChanged?.(delta, null)
+    await this.syncEngine.broadcastLocalDelta(delta)
+  }
+
+  getConfig<T = unknown>(key: string): T | undefined {
+    return this.store.getConfigValue<T>(key)
+  }
+
+  issueInviteCode(ttlMs?: number): {
+    workspaceId: string
+    inviteCode: string
+    inviteHash: string
+    expiresAt: string
+  } {
+    const issued = this.store.issueInviteCode(ttlMs)
+    return { workspaceId: this.workspaceId, ...issued }
+  }
+
+  async acceptJoinRequest(request: SignedJoinRequest): Promise<void> {
+    const { delta } = this.store.acceptJoinRequest(request)
+    await this.syncEngine.broadcastLocalDelta(delta)
+  }
+
+  async approveDevice(input: ApproveDeviceInput): Promise<{ snapshot: WorkspaceSnapshot }> {
+    const { delta } = this.store.approveDevice(input)
+    this.onDirectoryChanged?.(this.toPeerDirectoryDocument())
+    await this.syncEngine.broadcastLocalDelta(delta)
+    return { snapshot: this.store.getSnapshot() }
+  }
+
+  async rejectJoinRequest(requestId: string, reason?: string): Promise<void> {
+    const { delta } = this.store.rejectJoinRequest(requestId, reason)
+    await this.syncEngine.broadcastLocalDelta(delta)
+  }
+
+  async revokeDevice(deviceId: string, reason?: string): Promise<void> {
+    const { delta } = this.store.revokeDevice({
+      deviceId,
+      ...(reason !== undefined ? { reason } : {}),
+    })
+    this.onDeviceRevoked?.(deviceId)
+    this.onDirectoryChanged?.(this.toPeerDirectoryDocument())
+    await this.syncEngine.broadcastLocalDelta(delta)
+  }
+
+  listMembers(): Array<{
+    deviceId: string
+    label: string
+    role: WorkspaceRole
+    revoked: boolean
+    approvedAt: string
+    approvedBy: string
+  }> {
+    const snap = this.store.getSnapshot()
+    return Object.values(snap.ns1.members).map(m => ({
+      deviceId: m.data.deviceId,
+      label: m.data.label,
+      role: m.data.role,
+      revoked: this.store.isRevoked(m.data.deviceId),
+      approvedAt: m.data.approvedAt,
+      approvedBy: m.data.approvedBy,
+    }))
+  }
+
+  listPendingJoinRequests(): SignedJoinRequest[] {
+    return Object.values(this.store.getSnapshot().ns3.requests)
+  }
+
+  status(): WorkspaceStatusSummary {
+    const snap = this.store.getSnapshot()
+    return {
+      workspaceId: this.workspaceId,
+      deviceId: this.deviceId,
+      role: this.role,
+      canWrite: this.isTrusted,
+      configEpoch: this.store.configEpoch,
+      memberCount: Object.keys(snap.ns1.members).length,
+      revokedCount: Object.keys(snap.ns1.revoked).length,
+      pendingJoinCount: Object.keys(snap.ns3.requests).length,
+      digests: this.store.getDigests(),
+    }
+  }
+}
+
+export { WorkspaceStoreError }

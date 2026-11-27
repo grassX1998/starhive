@@ -1,4 +1,6 @@
-import { Agent as HttpsAgent, request as httpsRequest } from 'node:https'
+import type { X509Certificate } from 'node:crypto'
+import { Agent as HttpsAgent, request as httpsRequest, type AgentOptions } from 'node:https'
+import type { TLSSocket } from 'node:tls'
 
 import {
   BROKER_FEATURES,
@@ -20,6 +22,7 @@ import {
   type PeerDirectoryDocument,
   type PeerDirectoryEntry,
   type TermClosedReason,
+  type WorkspaceSyncMessage,
 } from '@starhive/protocol'
 import { WebSocket, type RawData } from 'ws'
 
@@ -41,6 +44,10 @@ export interface PeerPoolCallbacks {
   onProjectsChanged(deviceId: string, body: BrokerEvtBody<'projects.changed'>): void
   onTerminalData(deviceId: string, channel: number, payload: Uint8Array, gen: number): void
   onTermClosed(deviceId: string, channel: number, reason: TermClosedReason, gen: number): void
+  /** Zero-Hub 模式：出站建连成功回调（立即触发 sync.hello）。 */
+  onPeerConnected?(deviceId: string): void
+  /** Zero-Hub 模式：收到对端 `workspace.sync` 同步帧。 */
+  onWorkspaceSync?(deviceId: string, message: WorkspaceSyncMessage): void
 }
 
 export interface MtlsPeerPoolOptions {
@@ -48,12 +55,60 @@ export interface MtlsPeerPoolOptions {
   getTls: () => DeviceTlsMaterial | null
   isRevoked: (deviceId: string) => boolean
   callbacks: PeerPoolCallbacks
+  /** Zero-Hub 模式：核验远端服务端证书是否匹配 NS1 目标设备公钥（无中心 CA）。 */
+  verifyServerCert?: (expectedDeviceId: string, cert: X509Certificate) => boolean
   /** 测试可覆盖目标设备连接地址（例如本地测试都走 127.0.0.1）。 */
   resolveEndpoint?: (entry: PeerDirectoryEntry) => { host: string; port: number } | null
   requestTimeoutMs?: number
   reconnectMinMs?: number
   reconnectMaxMs?: number
   logger?: Logger
+}
+
+/**
+ * 预检对端 TLS 证书的自定义 HttpsAgent：
+ * 在 TLS `secureConnect` 阶段、任何 HTTP 请求或 WS 升级发出前即核验远端证书
+ * （支持 Zero-Hub NS1 Ed25519 公钥直验与传统私有 CA SPIFFE 证书双模认证）。
+ */
+class VerifyingPeerHttpsAgent extends HttpsAgent {
+  private readonly expectedDeviceId: string
+  private readonly verifyServerCert: (expectedDeviceId: string, cert: X509Certificate) => boolean
+
+  constructor(
+    options: AgentOptions,
+    expectedDeviceId: string,
+    verifyServerCert: (expectedDeviceId: string, cert: X509Certificate) => boolean,
+  ) {
+    super(options)
+    this.expectedDeviceId = expectedDeviceId
+    this.verifyServerCert = verifyServerCert
+  }
+
+  override createConnection(
+    options: Parameters<HttpsAgent['createConnection']>[0],
+    callback?: Parameters<HttpsAgent['createConnection']>[1],
+  ): ReturnType<HttpsAgent['createConnection']> {
+    const socket = super.createConnection(options, callback) as TLSSocket
+    socket.once('secureConnect', () => {
+      const peerCert =
+        typeof socket.getPeerX509Certificate === 'function'
+          ? socket.getPeerX509Certificate()
+          : undefined
+      if (peerCert === undefined) {
+        socket.destroy(new Error(`missing peer certificate for ${this.expectedDeviceId}`))
+        return
+      }
+      const workspaceOk = this.verifyServerCert(this.expectedDeviceId, peerCert)
+      const legacyCaOk =
+        socket.authorized && extractDeviceIdFromCert(peerCert) === this.expectedDeviceId
+      if (!workspaceOk && !legacyCaOk) {
+        socket.destroy(
+          new Error(`peer certificate rejected for ${this.expectedDeviceId}`),
+        )
+      }
+    })
+    return socket
+  }
 }
 
 interface PeerLink {
@@ -114,6 +169,7 @@ export class MtlsPeerPool {
   private readonly getTls: () => DeviceTlsMaterial | null
   private readonly isRevoked: (deviceId: string) => boolean
   private readonly callbacks: PeerPoolCallbacks
+  private readonly verifyServerCert?: (expectedDeviceId: string, cert: X509Certificate) => boolean
   private readonly resolveEndpoint: (entry: PeerDirectoryEntry) => { host: string; port: number } | null
   private readonly requestTimeoutMs: number
   private readonly reconnectMinMs: number
@@ -130,6 +186,7 @@ export class MtlsPeerPool {
     this.getTls = options.getTls
     this.isRevoked = options.isRevoked
     this.callbacks = options.callbacks
+    this.verifyServerCert = options.verifyServerCert
     this.resolveEndpoint = options.resolveEndpoint ?? defaultResolveEndpoint
     this.requestTimeoutMs = options.requestTimeoutMs ?? 10_000
     this.reconnectMinMs = options.reconnectMinMs ?? 500
@@ -277,6 +334,38 @@ export class MtlsPeerPool {
     }
   }
 
+  /** 返回当前所有已建立直连的远端设备 deviceId 列表。 */
+  listConnectedPeers(): string[] {
+    const ids: string[] = []
+    for (const link of this.links.values()) {
+      if (link.connected) ids.push(link.deviceId)
+    }
+    return ids
+  }
+
+  /** 通过出站直连发送一条 Zero-Hub `workspace.sync` 帧。 */
+  sendWorkspaceSync(deviceId: string, message: WorkspaceSyncMessage): boolean {
+    const link = this.links.get(deviceId)
+    if (link === undefined || !link.connected || link.ws === null || link.ws.readyState !== WebSocket.OPEN) {
+      return false
+    }
+    try {
+      link.ws.send(JSON.stringify({ t: 'evt', op: 'workspace.sync', body: message }))
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** 主动断开并移除指定设备连接（例如收到 NS1 吊销通知）。 */
+  disconnectPeer(deviceId: string): void {
+    const link = this.links.get(deviceId)
+    if (link !== undefined) {
+      this.teardownLink(link)
+      this.links.delete(deviceId)
+    }
+  }
+
   close(): void {
     this.closed = true
     this.active = false
@@ -318,13 +407,21 @@ export class MtlsPeerPool {
     this.connectLink(link)
   }
 
-  private connectLink(link: PeerLink): void {
-    if (this.closed || link.closing || this.isRevoked(link.deviceId)) return
-    const tls = this.getTls()
-    if (tls === null) return
-
-    const url = `wss://${link.host.includes(':') ? `[${link.host}]` : link.host}:${link.port}/ws/peer`
-    const agent = new HttpsAgent({
+  private createPeerAgent(deviceId: string, tls: DeviceTlsMaterial): HttpsAgent {
+    if (this.verifyServerCert !== undefined) {
+      return new VerifyingPeerHttpsAgent(
+        {
+          ...(tls.caPem !== tls.certPem ? { ca: tls.caPem } : {}),
+          cert: tls.certPem,
+          key: tls.keyPem,
+          rejectUnauthorized: false,
+          keepAlive: false,
+        },
+        deviceId,
+        this.verifyServerCert,
+      )
+    }
+    return new HttpsAgent({
       ca: tls.caPem,
       cert: tls.certPem,
       key: tls.keyPem,
@@ -335,12 +432,21 @@ export class MtlsPeerPool {
           ? `-----BEGIN CERTIFICATE-----\n${cert.raw.toString('base64').match(/.{1,64}/g)?.join('\n') ?? ''}\n-----END CERTIFICATE-----\n`
           : ''
         const actualId = extractDeviceIdFromCert(pem)
-        if (actualId !== link.deviceId) {
-          return new Error(`peer certificate SPIFFE mismatch: expected ${link.deviceId}, got ${actualId ?? 'none'}`)
+        if (actualId !== deviceId) {
+          return new Error(`peer certificate SPIFFE mismatch: expected ${deviceId}, got ${actualId ?? 'none'}`)
         }
         return undefined
       },
     })
+  }
+
+  private connectLink(link: PeerLink): void {
+    if (this.closed || link.closing || this.isRevoked(link.deviceId)) return
+    const tls = this.getTls()
+    if (tls === null) return
+
+    const url = `wss://${link.host.includes(':') ? `[${link.host}]` : link.host}:${link.port}/ws/peer`
+    const agent = this.createPeerAgent(link.deviceId, tls)
     const ws = new WebSocket(url, {
       agent,
       headers: {
@@ -364,6 +470,7 @@ export class MtlsPeerPool {
       link.reconnectDelay = this.reconnectMinMs
       link.summary = { ...link.summary, status: 'online', linkMode: 'direct' }
       this.callbacks.onDeviceChanged(link.summary)
+      this.callbacks.onPeerConnected?.(link.deviceId)
       void this.refreshPeerInfo(link, tls)
     })
 
@@ -408,6 +515,7 @@ export class MtlsPeerPool {
 
   private async refreshPeerInfo(link: PeerLink, tls: DeviceTlsMaterial): Promise<void> {
     try {
+      const agent = this.createPeerAgent(link.deviceId, tls)
       const info = await new Promise<{ device?: DeviceSummary }>((resolve, reject) => {
         const req = httpsRequest(
           {
@@ -415,18 +523,7 @@ export class MtlsPeerPool {
             port: link.port,
             path: '/peer/info',
             method: 'GET',
-            ca: tls.caPem,
-            cert: tls.certPem,
-            key: tls.keyPem,
-            rejectUnauthorized: true,
-            checkServerIdentity: (_host, cert) => {
-              const pem = cert.raw
-                ? `-----BEGIN CERTIFICATE-----\n${cert.raw.toString('base64').match(/.{1,64}/g)?.join('\n') ?? ''}\n-----END CERTIFICATE-----\n`
-                : ''
-              return extractDeviceIdFromCert(pem) === link.deviceId
-                ? undefined
-                : new Error('peer certificate SPIFFE mismatch')
-            },
+            agent,
             timeout: 5_000,
           },
           res => {
@@ -515,6 +612,9 @@ export class MtlsPeerPool {
         return
       case 'projects.changed':
         this.callbacks.onProjectsChanged(link.deviceId, frame.body)
+        return
+      case 'workspace.sync':
+        this.callbacks.onWorkspaceSync?.(link.deviceId, frame.body)
         return
       default:
         return

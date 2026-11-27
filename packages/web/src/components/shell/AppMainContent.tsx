@@ -237,7 +237,10 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
             <Suspense fallback={null}>
               <NetworkPolicyView
                 api={props.api}
-                canWrite={props.canWrite}
+                canWrite={props.canWrite && (state.gatewayInfo?.workspace?.canWrite ?? true)}
+                {...(state.gatewayInfo?.workspace?.role !== undefined
+                  ? { workspaceRole: state.gatewayInfo.workspace.role }
+                  : {})}
                 {...(props.networkPolicyDeviceId !== undefined
                   ? { initialDeviceId: props.networkPolicyDeviceId }
                   : {})}

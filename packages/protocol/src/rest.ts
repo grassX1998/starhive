@@ -19,6 +19,7 @@ import {
   webBindModeSchema,
 } from './common.js'
 import { signedPeerDirectorySchema } from './mesh.js'
+import { workspaceIdSchema, workspaceRoleSchema } from './workspace.js'
 import {
   MAX_AGENT_SKILL_FILE_BASE64_CHARS,
   MAX_AGENT_SKILL_FILE_BYTES,
@@ -75,6 +76,16 @@ export const gatewayInfoResponseSchema = z
             })
             .strict(),
         ),
+      })
+      .strict()
+      .optional(),
+    /** Zero-Hub Workspace 运行时身份与管理权限（用于前端区分管理角色与普通工作节点）。 */
+    workspace: z
+      .object({
+        workspaceId: workspaceIdSchema,
+        deviceId: nonEmptyStringSchema,
+        role: workspaceRoleSchema,
+        canWrite: z.boolean(),
       })
       .strict()
       .optional(),

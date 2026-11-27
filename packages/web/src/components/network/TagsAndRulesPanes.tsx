@@ -217,7 +217,7 @@ export function TagsPane(props: {
           <tbody>
             <tr>
               <td className="mono">tag:starhive-hub</td>
-              <td className="muted">中心控制面与网关（8443/8445）</td>
+              <td className="muted">组网协调节点（兼容标签，与工作区设备对等）</td>
               <td>{sysTagCounts.get('tag:starhive-hub') ?? 0}</td>
             </tr>
             <tr>
@@ -292,7 +292,7 @@ export function RulesPane(props: {
     <div className="npv-scroll">
       <h2 style={{ margin: '0 0 4px', fontSize: 16 }}>全局访问规则与系统基线</h2>
       <p className="small muted" style={{ margin: '0 0 14px' }}>
-        维护跨角色组或设备间的统一放行规则；下方系统基线由控制面自动注入且受防自锁校验保护。
+        维护跨角色组或设备间的统一放行规则；下方系统基线由策略编译器自动注入且受防自锁校验保护。
       </p>
 
       {!readOnly ? (

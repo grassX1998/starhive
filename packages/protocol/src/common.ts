@@ -247,8 +247,8 @@ export const updateAvailableSchema = z.object({ version: nonEmptyStringSchema })
 
 export type UpdateAvailable = z.infer<typeof updateAvailableSchema>
 
-/** 设备能力协商（hello.caps）。旧 broker 不上报，视为不支持任何新能力。 */
-export const DEVICE_CAPS = ['fs', 'git', 'chat'] as const
+/** 设备能力协商（hello.caps / PeerSummary.caps）。旧 broker 不上报，视为不支持任何新能力。 */
+export const DEVICE_CAPS = ['fs', 'git', 'chat', 'tailnet-admin'] as const
 
 export const deviceCapSchema = z.enum(DEVICE_CAPS)
 

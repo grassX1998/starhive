@@ -1,0 +1,119 @@
+import { emptyObjectSchema } from './common.js'
+import {
+  directorySyncBodySchema,
+  nodeWebConfigResponseSchema,
+  nodeWebConfigSetBodySchema,
+  peerUsageQueryBodySchema,
+  peerUsageQueryResponseSchema,
+  projectAddResponseSchema,
+  projectPathBodySchema,
+  projectsChangedBodySchema,
+  projectsListResponseSchema,
+} from './mesh.js'
+import {
+  tailnetPolicyPublishRequestSchema,
+  tailnetPolicyPublishResponseSchema,
+  tailnetPolicyRollbackRequestSchema,
+  tailnetPolicySimulateRequestSchema,
+  tailnetPolicySimulateResponseSchema,
+  tailnetPolicyStateResponseSchema,
+  tailnetPolicyValidateRequestSchema,
+  tailnetPolicyValidateResponseSchema,
+} from './tailnetPolicy.js'
+import { usageReportBodySchema, usageReportResponseSchema } from './usage.js'
+import { workspaceSyncMessageSchema } from './workspaceSync.js'
+
+/** mesh.v1 / workspace.v1 / tailnet-admin P2P 与用量上报 op 定义（拆出以保持 broker.ts 精简）。 */
+export const brokerMeshOps = {
+  'usage.report': {
+    kind: 'req',
+    direction: 'broker->gateway',
+    body: usageReportBodySchema,
+    response: usageReportResponseSchema,
+  },
+  'projects.list': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: emptyObjectSchema,
+    response: projectsListResponseSchema,
+  },
+  'projects.add': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: projectPathBodySchema,
+    response: projectAddResponseSchema,
+  },
+  'projects.remove': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: projectPathBodySchema,
+    response: ackBodyLike(),
+  },
+  'projects.changed': {
+    kind: 'evt',
+    direction: 'broker->gateway',
+    body: projectsChangedBodySchema,
+  },
+  'node.webConfig.get': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: emptyObjectSchema,
+    response: nodeWebConfigResponseSchema,
+  },
+  'node.webConfig.set': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: nodeWebConfigSetBodySchema,
+    response: nodeWebConfigResponseSchema,
+  },
+  'usage.query': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: peerUsageQueryBodySchema,
+    response: peerUsageQueryResponseSchema,
+  },
+  'directory.sync': {
+    kind: 'evt',
+    direction: 'gateway->broker',
+    body: directorySyncBodySchema,
+  },
+  'workspace.sync': {
+    kind: 'evt',
+    direction: 'broker->gateway',
+    body: workspaceSyncMessageSchema,
+  },
+  'tailnet.policy.get': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: emptyObjectSchema,
+    response: tailnetPolicyStateResponseSchema,
+  },
+  'tailnet.policy.validate': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: tailnetPolicyValidateRequestSchema,
+    response: tailnetPolicyValidateResponseSchema,
+  },
+  'tailnet.policy.publish': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: tailnetPolicyPublishRequestSchema,
+    response: tailnetPolicyPublishResponseSchema,
+  },
+  'tailnet.policy.rollback': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: tailnetPolicyRollbackRequestSchema,
+    response: tailnetPolicyPublishResponseSchema,
+  },
+  'tailnet.policy.simulate': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: tailnetPolicySimulateRequestSchema,
+    response: tailnetPolicySimulateResponseSchema,
+  },
+} as const
+
+function ackBodyLike() {
+  return emptyObjectSchema
+}
