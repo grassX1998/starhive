@@ -958,6 +958,9 @@ svg.i.ft-icon {
 .ai-state.done {
   color: var(--ok);
 }
+.ai-state.ready {
+  color: var(--muted);
+}
 .ai-banner {
   display: flex;
   align-items: center;

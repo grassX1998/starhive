@@ -52,7 +52,7 @@ export const SIDEBAR_TASK_SUBTASKS_EXPANDED_KEY = 'starhive.v2.sidebarTaskSubtas
 
 export const TASK_QUEUE_BUCKET_LABELS: Record<TaskQueueBucket, string> = {
   attention: '待处理',
-  finished: '已完成',
+  finished: '待查看 / 就绪',
   running: '进行中',
   offline: '离线',
 }

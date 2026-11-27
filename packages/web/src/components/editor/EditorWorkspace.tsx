@@ -227,7 +227,7 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
     const treeCollapsed = props.treeCollapsed ?? localCollapsed
     const agentStatus =
       props.agentRuntime == null
-        ? 'done'
+        ? 'ready'
         : sessionStatusOf({
             turnState: props.agentRuntime.turnState,
             pendingApprovals:
@@ -350,7 +350,7 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
               onClick={() => clickActivity('agent')}
             >
               <Icon name="agent" />
-              {agentStatus !== 'done' ? (
+              {agentStatus !== 'done' && agentStatus !== 'ready' ? (
                 <span className={`ed-act-dot ${agentStatus}`} aria-hidden="true" />
               ) : null}
             </button>

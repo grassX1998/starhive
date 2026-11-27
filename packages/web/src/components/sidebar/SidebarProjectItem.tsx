@@ -5,6 +5,7 @@ import { CHAT_UI, KIND_LABEL, TASK_CI_UI, TASK_UI, basename } from '../../copy'
 import { Icon } from '../../icons'
 import type { FloatingRectAnchor } from '../../layout'
 import { projectKey, type ProjectSessionGroup } from '../../state/projects'
+import { readChatSeenSeqRecord, writeChatSeenSeq } from '../chat/chatCache'
 import { SessionStatusIcon } from '../chat/SessionStatusIcon'
 import { ProjectStatusDot, projectMarksTitle, type ProjectMark } from '../ProjectStatusDot'
 
@@ -165,10 +166,23 @@ export function SidebarProjectItem({
                 chat.worktree.cleanedAt === undefined &&
                 (chat.remoteStatus?.mergedIntoBase === true ||
                   chat.remoteStatus?.pr?.state === 'merged')
+              const seenSeq = readChatSeenSeqRecord(chat.chatId)
+              const chatUnread =
+                !offline &&
+                !chatSelected &&
+                chat.lastSeq > 0 &&
+                seenSeq !== null &&
+                chat.lastSeq > seenSeq
+              const activateChat = (): void => {
+                if (offline) return
+                if (chat.lastSeq > 0) writeChatSeenSeq(chat.chatId, chat.lastSeq)
+                if (onActivateProjectChat !== undefined) onActivateProjectChat(chat.chatId)
+                else onActivateProject()
+              }
               return (
                 <div
                   key={chat.chatId}
-                  className={`row prj-ses${isTask ? ' is-task' : ''}${offline ? ' dis' : ''}${chatSelected ? ' sel' : ''}`}
+                  className={`row prj-ses${isTask ? ' is-task' : ''}${offline ? ' dis' : ''}${chatSelected ? ' sel' : ''}${chatUnread ? ' unread' : ''}`}
                   role="treeitem"
                   aria-selected={chatSelected}
                   tabIndex={0}
@@ -177,15 +191,10 @@ export function SidebarProjectItem({
                       ? `${KIND_LABEL[chat.engine]} · ${chatLabel} (${chat.worktree.branch})`
                       : `${KIND_LABEL[chat.engine]} · ${chatLabel}`
                   }
-                  onClick={() => {
-                    if (offline) return
-                    if (onActivateProjectChat !== undefined) onActivateProjectChat(chat.chatId)
-                    else onActivateProject()
-                  }}
+                  onClick={activateChat}
                   onKeyDown={event => {
-                    if (event.key !== 'Enter' || offline) return
-                    if (onActivateProjectChat !== undefined) onActivateProjectChat(chat.chatId)
-                    else onActivateProject()
+                    if (event.key !== 'Enter') return
+                    activateChat()
                   }}
                 >
                   <Icon name={chat.engine} className="eng" />
@@ -267,7 +276,7 @@ export function SidebarProjectItem({
                       <Icon name={isRecyclableTask ? 'recycle' : 'archive'} />
                     </button>
                   ) : null}
-                  <SessionStatusIcon chat={chat} />
+                  <SessionStatusIcon chat={chat} unread={chatUnread} />
                   {sesIndex >= 0 && sesIndex < 9 ? (
                     <kbd className="alt-num">
                       {altPrefix}

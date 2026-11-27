@@ -36,7 +36,7 @@ function subtaskStatusLabel(item: ResolvedSubtask): string {
     case 'running':
       return '执行中'
     case 'finished':
-      return item.merged ? '已合并 · 可回收' : '已完成'
+      return item.merged ? '已合并 · 可回收' : '已就绪'
     case 'offline':
       return '节点离线'
   }
@@ -214,7 +214,7 @@ export function TaskInspectorPanel({
                   ? `${rollup.attention} 待处理 / ${rollup.total}`
                   : rollup.running > 0
                     ? `${rollup.running} 运行中 / ${rollup.total}`
-                    : `${rollup.finished}/${rollup.total} 已完成`}
+                    : `${rollup.finished}/${rollup.total} 已就绪`}
             </span>
           </div>
           {rollup.items.length === 0 ? (
