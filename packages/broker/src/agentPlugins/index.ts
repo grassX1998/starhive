@@ -11,17 +11,17 @@ import type { BrokerAgentPlugin } from './types.js'
  * 后续适配新 Agent 只需新增一个满足 BrokerAgentPlugin 的模块并在此注册。
  */
 export const BROKER_AGENT_PLUGINS: readonly BrokerAgentPlugin[] = [
+  agyBrokerPlugin,
   claudeBrokerPlugin,
   codexBrokerPlugin,
   opencodeBrokerPlugin,
-  agyBrokerPlugin,
 ]
 
 export const BROKER_AGENT_PLUGIN_BY_ID: Readonly<Record<EngineName, BrokerAgentPlugin>> = {
+  agy: agyBrokerPlugin,
   claude: claudeBrokerPlugin,
   codex: codexBrokerPlugin,
   opencode: opencodeBrokerPlugin,
-  agy: agyBrokerPlugin,
 }
 
 export function getBrokerAgentPlugin<T extends EngineName>(engine: T): BrokerAgentPlugin<T> {

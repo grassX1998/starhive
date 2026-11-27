@@ -57,6 +57,7 @@ export interface AppMainContentProps {
   projectChatsByKey?: Record<string, ChatSummary[]>
   chatsByDevice?: Record<string, ChatSummary[]>
   loadedChatDevices?: ReadonlySet<string>
+  enabledEnginesByDevice?: Record<string, ReadonlySet<ChatEngine>>
   terminalRuntime: Record<string, TerminalRuntime>
   mountedKeys: readonly string[]
   agentConfigDirtyRef: MutableRefObject<boolean>
@@ -124,6 +125,9 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         path={path}
         name={name}
         device={device}
+        {...(props.enabledEnginesByDevice?.[ref.deviceId] === undefined
+          ? {}
+          : { enabledEngines: props.enabledEnginesByDevice[ref.deviceId] })}
         scene={scene}
         sessions={sessions}
         deviceSessions={props.sessionsMap[ref.deviceId] ?? []}

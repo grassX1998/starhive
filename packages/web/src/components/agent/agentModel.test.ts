@@ -6,7 +6,9 @@ import {
   changedKeys,
   defaultModelOptionsFor,
   defaultProviderSecretId,
+  deviceEngineEnabled,
   emptyAgentConfig,
+  enabledEnginesForDevice,
   engineAuthInScope,
   fieldValue,
   isFieldOverridden,
@@ -23,6 +25,7 @@ import {
   textValue,
   visibleItems,
   withDefaultModel,
+  withDeviceEngineEnabled,
   withEngineAuthDeviceMode,
   withEngineAuthInScope,
   withEngineToggle,
@@ -457,6 +460,65 @@ describe('Agent 配置纯数据', () => {
     expect(subagentsForPlugin(afterDetach, 'global', 'claude').map(item => item.id)).toContain(
       'fixer',
     )
+  })
+
+  it('deviceEngineEnabled / withDeviceEngineEnabled / enabledEnginesForDevice 支持每台机器独立启停任意 Agent', () => {
+    const base = sampleConfig()
+    expect([...(enabledEnginesForDevice(base, 'd-1') ?? [])]).toEqual([
+      'agy',
+      'claude',
+      'codex',
+      'opencode',
+    ])
+    expect(enabledEnginesForDevice(null, 'd-1')).toBeUndefined()
+
+    // 1. 全局启用时，在 d-1 停用 claude 与 agy；d-2 不受影响
+    let next = withDeviceEngineEnabled(base, 'd-1', 'claude', false)
+    next = withDeviceEngineEnabled(next, 'd-1', 'agy', false)
+    expect(deviceEngineEnabled(next, 'd-1', 'claude')).toBe(false)
+    expect(deviceEngineEnabled(next, 'd-1', 'agy')).toBe(false)
+    expect(deviceEngineEnabled(next, 'd-2', 'claude')).toBe(true)
+    expect(deviceEngineEnabled(next, 'd-2', 'agy')).toBe(true)
+    expect([...(enabledEnginesForDevice(next, 'd-1') ?? [])]).toEqual(['codex', 'opencode'])
+
+    // 重新开启回到与全局一致时自动清理冗余覆盖
+    const restored = withDeviceEngineEnabled(
+      withDeviceEngineEnabled(next, 'd-1', 'claude', true),
+      'd-1',
+      'agy',
+      true,
+    )
+    expect(restored.deviceOverrides['d-1']).toBeUndefined()
+    expect(restored.systemEngines?.agy?.devices).toBeUndefined()
+
+    // 2. 已有 custom 字段时仅更新 fields.enabled，不丢失 mode/providerId
+    const custom = withEngineAuthInScope(base, 'd-1', 'codex', { mode: 'subscription' })
+    const customDisabled = withDeviceEngineEnabled(custom, 'd-1', 'codex', false)
+    expect(deviceEngineEnabled(customDisabled, 'd-1', 'codex')).toBe(false)
+    expect(engineAuthInScope(customDisabled, 'd-1', 'codex').mode).toBe('subscription')
+    const customReEnabled = withDeviceEngineEnabled(customDisabled, 'd-1', 'codex', true)
+    expect(deviceEngineEnabled(customReEnabled, 'd-1', 'codex')).toBe(true)
+    expect(engineAuthInScope(customReEnabled, 'd-1', 'codex').mode).toBe('subscription')
+
+    // 3. 全局停用时，支持在单机单独启用
+    const globalOff: AgentConfig = {
+      ...base,
+      engines: {
+        ...base.engines,
+        claude: { enabled: false },
+      },
+      systemEngines: { agy: { enabled: false } },
+    }
+    const devOn = withDeviceEngineEnabled(
+      withDeviceEngineEnabled(globalOff, 'd-1', 'claude', true),
+      'd-1',
+      'agy',
+      true,
+    )
+    expect(deviceEngineEnabled(devOn, 'd-1', 'claude')).toBe(true)
+    expect(deviceEngineEnabled(devOn, 'd-1', 'agy')).toBe(true)
+    expect(deviceEngineEnabled(devOn, 'd-2', 'claude')).toBe(false)
+    expect(deviceEngineEnabled(devOn, 'd-2', 'agy')).toBe(false)
   })
 })
 

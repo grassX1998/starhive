@@ -1,6 +1,7 @@
 import {
   AGENT_PLUGIN_BY_ID,
   ENGINE_NAMES,
+  isManagedEngine,
   MANAGED_ENGINES,
   resolveSystemEngineEnabled,
 } from '@starhive/protocol'
@@ -59,10 +60,10 @@ export const ENGINES: readonly ManagedEngine[] = MANAGED_ENGINES
 export const ALL_ENGINES: readonly EngineName[] = ENGINE_NAMES
 
 export const ENGINE_LABEL: Record<ChatEngine, string> = {
+  agy: AGENT_PLUGIN_BY_ID.agy.label,
   claude: AGENT_PLUGIN_BY_ID.claude.label,
   codex: AGENT_PLUGIN_BY_ID.codex.label,
   opencode: AGENT_PLUGIN_BY_ID.opencode.label,
-  agy: AGENT_PLUGIN_BY_ID.agy.label,
 }
 
 /** 默认模型别名（与三个引擎文档里的通用叫法一致）。 */
@@ -365,6 +366,85 @@ export function withSystemEngineDevice(
       [engine]: { ...rest, ...(Object.keys(devices).length === 0 ? {} : { devices }) },
     },
   }
+}
+
+/** 判断指定范围（全局或某台设备）上某 Agent 引擎是否启用（统一覆盖托管引擎与系统引擎）。 */
+export function deviceEngineEnabled(
+  config: AgentConfig,
+  scope: Scope,
+  engine: EngineName,
+): boolean {
+  if (isManagedEngine(engine)) {
+    return engineAuthInScope(config, scope, engine).enabled
+  }
+  return systemEngineEnabledIn(config, engine as SystemEngine, scope)
+}
+
+/** 计算指定设备上已启用的引擎集合；配置尚未加载时返回 undefined（表示不限制）。 */
+export function enabledEnginesForDevice(
+  config: AgentConfig | null | undefined,
+  deviceId: string,
+): ReadonlySet<EngineName> | undefined {
+  if (config === null || config === undefined) return undefined
+  const enabled = new Set<EngineName>()
+  for (const engine of ENGINE_NAMES) {
+    if (deviceEngineEnabled(config, deviceId, engine)) enabled.add(engine)
+  }
+  return enabled
+}
+
+/**
+ * 切换某台设备对指定 Agent 引擎的启用/停用状态（统一处理托管引擎与系统引擎）：
+ * - 与全局设置一致且无其他设备自定义字段时自动清理冗余覆盖，回到跟随全局；
+ * - 托管引擎若存在其他自定义字段（mode / providerId / defaultModel），保留这些字段仅更新 `fields.enabled`；
+ * - 同时支持「全局启用 + 单机停用」与「全局停用 + 单机启用」。
+ */
+export function withDeviceEngineEnabled(
+  config: AgentConfig,
+  deviceId: string,
+  engine: EngineName,
+  enabled: boolean,
+): AgentConfig {
+  if (!isManagedEngine(engine)) {
+    const sysEngine = engine as SystemEngine
+    const globalEnabled = systemEngineGlobalEnabled(config, sysEngine)
+    return withSystemEngineDevice(
+      config,
+      sysEngine,
+      deviceId,
+      enabled === globalEnabled ? 'inherit' : enabled ? 'on' : 'off',
+    )
+  }
+
+  const globalEnabled = config.engines[engine].enabled
+  const key = `engineAuth:${engine}`
+  const deviceMap = { ...(config.deviceOverrides[deviceId] ?? {}) }
+  const prev = deviceMap[key]
+
+  if (prev?.mode === 'custom') {
+    const nextFields: Record<string, unknown> = { ...(prev.fields ?? {}) }
+    if (enabled === globalEnabled) {
+      delete nextFields.enabled
+    } else {
+      nextFields.enabled = enabled
+    }
+    if (Object.keys(nextFields).length === 0) {
+      delete deviceMap[key]
+    } else {
+      deviceMap[key] = { mode: 'custom', fields: nextFields }
+    }
+  } else if (enabled === globalEnabled) {
+    delete deviceMap[key]
+  } else if (!enabled) {
+    deviceMap[key] = { mode: 'off' }
+  } else {
+    deviceMap[key] = { mode: 'custom', fields: { enabled: true } }
+  }
+
+  const nextOverrides = { ...config.deviceOverrides }
+  if (Object.keys(deviceMap).length === 0) delete nextOverrides[deviceId]
+  else nextOverrides[deviceId] = deviceMap
+  return { ...config, deviceOverrides: nextOverrides }
 }
 
 /** 设为某个引擎启用/停用；设备范围自定义时写设备字段补丁（支持全部四引擎，含 agy）。 */

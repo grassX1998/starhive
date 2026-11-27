@@ -22,6 +22,8 @@ export interface TaskDraftViewProps {
   deviceId: string
   projectPath: string
   device: DeviceSummary | undefined
+  enabledEngines?: ReadonlySet<ChatEngine>
+  onOpenEngineSettings?: () => void
   onDismiss: () => void
   onCreated: (chatId: string, engine: ChatEngine) => void
   onNotice: (message: string) => void
@@ -90,15 +92,17 @@ export function TaskDraftView({
   deviceId,
   projectPath,
   device,
+  enabledEngines,
+  onOpenEngineSettings,
   onDismiss,
   onCreated,
   onNotice,
 }: TaskDraftViewProps): ReactNode {
-  const engines = useMemo(() => pickerEngines(device), [device])
+  const engines = useMemo(() => pickerEngines(device, enabledEngines), [device, enabledEngines])
   const defaultEngine = useMemo<ChatEngine>(() => {
     const saved = readLastEngine()
     if (engines.includes(saved) && engineState(device, saved) === 'ready') return saved
-    return engines.find(item => engineState(device, item) === 'ready') ?? engines[0] ?? 'claude'
+    return engines.find(item => engineState(device, item) === 'ready') ?? engines[0] ?? 'agy'
   }, [device, engines])
 
   const gitCapable = deviceCapAvailable(device, 'git')
@@ -195,6 +199,7 @@ export function TaskDraftView({
     connection !== null &&
     connectionOpen &&
     device?.status === 'online' &&
+    engines.includes(engine) &&
     selectedEngineState === 'ready'
   const trimmedPrompt = prompt.trim()
   const imageAttachments = images.attachments
@@ -437,25 +442,37 @@ export function TaskDraftView({
         <div className="task-draft-fields">
           <div className="task-draft-field">
             <label htmlFor="draft-engine">Agent 引擎</label>
-            <div id="draft-engine" className="task-engine-chips">
-              {engines.map(item => {
-                const st = engineState(device, item)
-                const disabled = st !== 'ready' || formLocked
-                return (
-                  <button
-                    key={item}
-                    type="button"
-                    className={`chip${engine === item ? ' on' : ''}`}
-                    disabled={disabled}
-                    title={st === 'ready' ? KIND_LABEL[item] : engineStateHint(st, item)}
-                    onClick={() => setEngine(item)}
-                  >
-                    <Icon name={item} />
-                    {KIND_LABEL[item]}
+            {engines.length === 0 ? (
+              <div className="cnotice warn" role="status">
+                <Icon name="warn" />
+                <span className="grow">当前设备已停用全部 Agent，请先在 Agent 配置中启用。</span>
+                {onOpenEngineSettings !== undefined ? (
+                  <button type="button" className="btn sm" onClick={onOpenEngineSettings}>
+                    {CHAT_UI.openEngineSettings}
                   </button>
-                )
-              })}
-            </div>
+                ) : null}
+              </div>
+            ) : (
+              <div id="draft-engine" className="task-engine-chips">
+                {engines.map(item => {
+                  const st = engineState(device, item)
+                  const disabled = st !== 'ready' || formLocked
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      className={`chip${engine === item ? ' on' : ''}`}
+                      disabled={disabled}
+                      title={st === 'ready' ? KIND_LABEL[item] : engineStateHint(st, item)}
+                      onClick={() => setEngine(item)}
+                    >
+                      <Icon name={item} />
+                      {KIND_LABEL[item]}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
 
           {mode === 'task' ? (

@@ -13,7 +13,7 @@ import { DEVICE_PLATFORMS, type DevicePlatform } from './platform.js'
  * 引擎集合（唯一来源）。agy 是系统引擎（A1）：二进制与凭据都由设备自管，
  * 只在协商了 `engines.v2` 的连接上出现。
  */
-export const ENGINE_NAMES = ['claude', 'codex', 'opencode', 'agy'] as const
+export const ENGINE_NAMES = ['agy', 'claude', 'codex', 'opencode'] as const
 
 export const engineNameSchema = z.enum(ENGINE_NAMES)
 
@@ -222,6 +222,35 @@ export type EngineLock = EngineLockEntry
  * `engines.ensure{engine, version, lockEntry?}`，broker 严格校验白名单与 sha512 后原子安装。
  */
 export const ENGINE_LOCK = {
+  agy: {
+    'linux-x64': {
+      version: '1.5.18',
+      tarballUrl:
+        'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.18-6386224290725888/linux-x64/cli_linux_x64.tar.gz',
+      integrity:
+        'sha512-7zeeyGlxkRL2lujHz933dmGHEuWPw45T34CAHWUoq7Rnd4LHyHePnAnJEj+kTCwyZ10ijAbyqPeo9CFOdfW7Jg==',
+      bin: 'antigravity',
+      unpackedSize: 320000000,
+    },
+    'darwin-arm64': {
+      version: '1.5.18',
+      tarballUrl:
+        'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.18-6386224290725888/darwin-arm/cli_mac_arm64.tar.gz',
+      integrity:
+        'sha512-0Q4ST1602pTrtsSUzS57OHRPn2bo6HFF0sutHL08QWD9iKec1CIN/OfJ2g3erWUjRrzIOZFFdfZEdDiujR1dzA==',
+      bin: 'antigravity',
+      unpackedSize: 320000000,
+    },
+    'darwin-x64': {
+      version: '1.5.18',
+      tarballUrl:
+        'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.18-6386224290725888/darwin-x64/cli_mac_x64.tar.gz',
+      integrity:
+        'sha512-xqs5tBUR7glRIjtsF44FcegxBYAHAQQdmrxSAWHvA4FyRCXsbpJz+8YJQRlByJhu2ar9cRsaP4aFfHBe/jrCoA==',
+      bin: 'antigravity',
+      unpackedSize: 320000000,
+    },
+  },
   claude: {
     'linux-x64': {
       version: '2.1.332',
@@ -302,35 +331,6 @@ export const ENGINE_LOCK = {
         'sha512-YaklyUG54X/Y9kouEvlnCzck5xKSb64LWKUMMDt0SZYXGC+St8cHiuBQGV5ovrgmGDmQk0Ao/gjREaT5wxzhsA==',
       bin: 'package/bin/opencode',
       unpackedSize: 242912717,
-    },
-  },
-  agy: {
-    'linux-x64': {
-      version: '1.5.18',
-      tarballUrl:
-        'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.18-6386224290725888/linux-x64/cli_linux_x64.tar.gz',
-      integrity:
-        'sha512-7zeeyGlxkRL2lujHz933dmGHEuWPw45T34CAHWUoq7Rnd4LHyHePnAnJEj+kTCwyZ10ijAbyqPeo9CFOdfW7Jg==',
-      bin: 'antigravity',
-      unpackedSize: 320000000,
-    },
-    'darwin-arm64': {
-      version: '1.5.18',
-      tarballUrl:
-        'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.18-6386224290725888/darwin-arm/cli_mac_arm64.tar.gz',
-      integrity:
-        'sha512-0Q4ST1602pTrtsSUzS57OHRPn2bo6HFF0sutHL08QWD9iKec1CIN/OfJ2g3erWUjRrzIOZFFdfZEdDiujR1dzA==',
-      bin: 'antigravity',
-      unpackedSize: 320000000,
-    },
-    'darwin-x64': {
-      version: '1.5.18',
-      tarballUrl:
-        'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.18-6386224290725888/darwin-x64/cli_mac_x64.tar.gz',
-      integrity:
-        'sha512-xqs5tBUR7glRIjtsF44FcegxBYAHAQQdmrxSAWHvA4FyRCXsbpJz+8YJQRlByJhu2ar9cRsaP4aFfHBe/jrCoA==',
-      bin: 'antigravity',
-      unpackedSize: 320000000,
     },
   },
 } as const satisfies Record<EngineName, Record<EnginePlatform, EngineLockEntry>>

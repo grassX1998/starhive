@@ -35,6 +35,7 @@ import { useAppConnection } from './hooks/useAppConnection'
 import { useAppWorkspaceDerived } from './hooks/useAppWorkspaceDerived'
 import { useDeviceChats } from './hooks/useDeviceChats'
 import { useDeviceOperations } from './hooks/useDeviceOperations'
+import { useEnabledEngines } from './hooks/useEnabledEngines'
 import { useWorkspaceBootstrap } from './hooks/useV1Migration'
 import { initialAppState, reducer, type PrefsPane } from './state/appState'
 import {
@@ -253,6 +254,8 @@ export function App(props: AppProps): ReactNode {
   useEffect(() => {
     writeAckedUpdates(state.ackedUpdates)
   }, [state.ackedUpdates])
+
+  const enabledEnginesByDevice = useEnabledEngines(api, state.auth, connection, ws.devices)
 
   useWorkspaceBootstrap({
     auth: state.auth,
@@ -744,6 +747,7 @@ export function App(props: AppProps): ReactNode {
           projectChats={projectChatsByKey}
           deviceChats={chatsByDevice}
           loadedChatDevices={loadedChatDevices}
+          {...(enabledEnginesByDevice === undefined ? {} : { enabledEnginesByDevice })}
           workspaces={ws.workspaces}
           projectOrder={projectOrder}
           sessionOrder={sessionOrder}
@@ -800,6 +804,7 @@ export function App(props: AppProps): ReactNode {
           projectChatsByKey={projectChatsByKey}
           chatsByDevice={chatsByDevice}
           loadedChatDevices={loadedChatDevices}
+          {...(enabledEnginesByDevice === undefined ? {} : { enabledEnginesByDevice })}
           terminalRuntime={terminalRuntime}
           mountedKeys={mountedKeys}
           agentConfigDirtyRef={agentConfigDirtyRef}

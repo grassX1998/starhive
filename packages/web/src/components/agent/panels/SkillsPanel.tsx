@@ -44,7 +44,7 @@ import {
 const SYSTEM_SKILL_PREFIX = 'system:'
 
 export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
-  const [briefEngine, setBriefEngine] = useState<EngineName>('claude')
+  const [briefEngine, setBriefEngine] = useState<EngineName>(AGENT_PLUGINS[0]!.id)
 
   const builtinRows: ItemListRow[] = SYSTEM_SKILLS.map(skill => {
     const state = builtinSkillStateInScope(ctx.config, ctx.scope, skill.id)

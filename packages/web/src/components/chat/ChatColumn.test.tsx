@@ -828,4 +828,47 @@ describe('ChatColumn：对话列', () => {
     // 遇到 CHAT_BUSY 后主动重新订阅同步真实 turnState。
     expect(connection.subscribeChat).toHaveBeenCalledTimes(2)
   })
+
+  it('空态引擎选择器将 Antigravity 放在第一位，且按设备 enabledEngines 过滤已停用的 Agent', async () => {
+    const device = makeDevice({
+      caps: ['chat'],
+      engines: {
+        claude: { status: 'ready', activeVersion: '2.1.330' },
+        codex: { status: 'ready', activeVersion: '0.172.0' },
+        opencode: { status: 'ready', activeVersion: '2.4.2' },
+        agy: { status: 'ready', activeVersion: '1.5.18' },
+      },
+    })
+    const { rerender } = render(<ChatColumn {...makeProps({ device })} />)
+    const cards = Array.from(document.querySelectorAll('.ecards .ecard')).map(el =>
+      el.textContent?.trim(),
+    )
+    expect(cards).toEqual(['Antigravity', 'Claude', 'Codex', 'OpenCode'])
+
+    // 当该设备仅启用 agy 和 codex 时，不显示已停用的 claude 与 opencode
+    rerender(
+      <ChatColumn
+        {...makeProps({
+          device,
+          enabledEngines: new Set(['agy', 'codex']),
+        })}
+      />,
+    )
+    const filteredCards = Array.from(document.querySelectorAll('.ecards .ecard')).map(el =>
+      el.textContent?.trim(),
+    )
+    expect(filteredCards).toEqual(['Antigravity', 'Codex'])
+
+    // 当该设备停用全部引擎时显示提示与前往配置入口
+    rerender(
+      <ChatColumn
+        {...makeProps({
+          device,
+          enabledEngines: new Set(),
+        })}
+      />,
+    )
+    expect(screen.getByText(/当前设备未启用任何 Agent/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: CHAT_UI.openEngineSettings })).toBeInTheDocument()
+  })
 })
