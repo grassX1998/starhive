@@ -63,10 +63,62 @@ export function renderHeadscaleConfig(options) {
     '  level: info',
     '  format: text',
     'policy:',
-    '  mode: file',
-    `  path: ${yamlScalar(options.aclPath)}`,
+    `  mode: ${options.policyMode ?? 'file'}`,
+    ...(options.aclPath !== undefined ? [`  path: ${yamlScalar(options.aclPath)}`] : []),
     '',
   ].join('\n')
+}
+
+/**
+ * 原地切换 headscale config.yaml 的 policy.mode（file <-> database），保留其他全部配置不变。
+ */
+export function switchHeadscaleConfigPolicyMode(configText, targetMode) {
+  if (targetMode !== 'database' && targetMode !== 'file') {
+    throw new Error(`unsupported headscale policy mode: ${String(targetMode)}`)
+  }
+  const lines = String(configText).split('\n')
+  let inPolicy = false
+  let replaced = false
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (/^policy:\s*$/.test(line)) {
+      inPolicy = true
+      continue
+    }
+    if (inPolicy && /^\S/.test(line)) {
+      inPolicy = false
+    }
+    if (inPolicy && /^\s+mode:\s*/.test(line)) {
+      lines[i] = `  mode: ${targetMode}`
+      replaced = true
+      break
+    }
+  }
+  if (!replaced) {
+    lines.push('policy:', `  mode: ${targetMode}`, '')
+  }
+  return lines.join('\n')
+}
+
+/**
+ * 收敛旧 ACL 中的宽泛 `tag:starhive-relay -> *:*` 为 `proto: "icmp"` 最小可见性规则。
+ */
+export function convergeRelayAcl(aclText, relayTag = TAGS.relay) {
+  const parsed = validateAcl(aclText)
+  let changed = false
+  for (const rule of parsed.acls) {
+    if (
+      Array.isArray(rule.src) &&
+      rule.src.includes(relayTag) &&
+      rule.proto === undefined &&
+      Array.isArray(rule.dst) &&
+      rule.dst.some(d => typeof d === 'string' && d.endsWith(':*'))
+    ) {
+      rule.proto = 'icmp'
+      changed = true
+    }
+  }
+  return { text: `${JSON.stringify(parsed, null, 2)}\n`, changed }
 }
 
 /**
@@ -102,9 +154,11 @@ export function renderAcl(options = {}) {
         src: [TAGS.admin],
         dst: ['*:*'],
       },
-      // derper --verify-clients 用 WhoIsNodeKey 查全部节点：中继需要对所有节点可见。
+      // derper --verify-clients 用 WhoIsNodeKey 查全部节点：中继需要对所有节点可见，
+      // 但限定 proto: icmp 以收敛横向风险（禁止中继访问任意内网 TCP/UDP 业务端口）。
       {
         action: 'accept',
+        proto: 'icmp',
         src: [relayTag],
         dst: [TAGS.device, TAGS.hub, TAGS.admin, TAGS.relay].map(tag => `${tag}:*`),
       },

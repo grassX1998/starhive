@@ -109,6 +109,8 @@ export function App(props: AppProps): ReactNode {
   const workspaceHandles = useRef(new Map<string, ProjectWorkspaceHandle>())
   const connGenRef = useRef(0)
   const agentConfigDirtyRef = useRef(false)
+  const networkPolicyDirtyRef = useRef(false)
+  const [networkPolicyDeviceId, setNetworkPolicyDeviceId] = useState<string | undefined>(undefined)
   const rawGroupsCache = useMemo(() => selectAllGroups(ws), [ws])
 
   const showToast = useCallback(
@@ -142,16 +144,20 @@ export function App(props: AppProps): ReactNode {
   )
 
   const confirmLeaveAgentConfig = useCallback((): boolean => {
-    if (wsRef.current.active?.type !== 'agent-config') return true
-    if (!agentConfigDirtyRef.current) return true
-    if (typeof window.confirm !== 'function') return true
-    return window.confirm(AGENT_UI.common.leavingDirty)
+    const activeType = wsRef.current.active?.type
+    const msg =
+      activeType === 'agent-config' && agentConfigDirtyRef.current
+        ? AGENT_UI.common.leavingDirty
+        : activeType === 'network-policy' && networkPolicyDirtyRef.current
+          ? '网络策略有尚未发布的草稿变更，离开将丢失草稿，确定离开吗？'
+          : null
+    return msg === null || typeof window.confirm !== 'function' || window.confirm(msg)
   }, [])
 
   const applyActive = useCallback((selection: ActiveSelection): boolean => {
     if (selection === null) return false
-    if (selection.type === 'agent-config') {
-      wsDispatch({ type: 'activate-agent-config' })
+    if (selection.type === 'agent-config' || selection.type === 'network-policy') {
+      wsDispatch({ type: selection.type === 'agent-config' ? 'activate-agent-config' : 'activate-network-policy' })
       return true
     }
     if (selection.type === 'project') {
@@ -163,19 +169,23 @@ export function App(props: AppProps): ReactNode {
       return true
     }
     if (!wsRef.current.devices.some(device => device.deviceId === selection.deviceId)) return false
-    wsDispatch({
-      type: 'activate-loose',
-      deviceId: selection.deviceId,
-      session: selection.session,
-    })
+    wsDispatch({ type: 'activate-loose', deviceId: selection.deviceId, session: selection.session })
     return true
   }, [])
 
   const openAgentConfig = useCallback((section?: AgentSection): void => {
+    if (wsRef.current.active?.type !== 'agent-config' && !confirmLeaveAgentConfig()) return
     if (typeof section === 'string') writeAgentConfigSection(section)
     wsDispatch({ type: 'activate-agent-config' })
     writeActive({ type: 'agent-config' })
-  }, [])
+  }, [confirmLeaveAgentConfig])
+
+  const openNetworkPolicy = useCallback((deviceId?: string): void => {
+    if (wsRef.current.active?.type !== 'network-policy' && !confirmLeaveAgentConfig()) return
+    setNetworkPolicyDeviceId(deviceId)
+    wsDispatch({ type: 'activate-network-policy' })
+    writeActive({ type: 'network-policy' })
+  }, [confirmLeaveAgentConfig])
 
   const activateProject = useCallback(
     (key: string): void => {
@@ -209,7 +219,7 @@ export function App(props: AppProps): ReactNode {
 
   useEffect(() => {
     const timer = setInterval(() => setClock(now()), 30_000)
-    return () => clearInterval(timer)
+  return () => clearInterval(timer)
   }, [now])
 
   const {
@@ -619,6 +629,7 @@ export function App(props: AppProps): ReactNode {
   const [taskQueueScope, setTaskQueueScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
   const {
     showAgentConfig,
+    showNetworkPolicy,
     activePath,
     activeDeviceId,
     looseSession,
@@ -681,7 +692,7 @@ export function App(props: AppProps): ReactNode {
   )
 
   if (state.auth === 'checking') {
-    return (
+  return (
       <div className="login">
         <div className="card" role="status">
           <span className="spin" aria-hidden="true" /> 正在连接 starhive…
@@ -691,7 +702,7 @@ export function App(props: AppProps): ReactNode {
   }
 
   if (state.auth === 'login') {
-    return (
+  return (
       <>
         <Login expired={state.loginExpired} busy={loginBusy} error={loginError} onSubmit={login} />
         <ToastList toasts={state.toasts} onDismiss={id => dispatch({ type: 'dismiss-toast', id })} />
@@ -706,6 +717,12 @@ export function App(props: AppProps): ReactNode {
       return
     }
     dispatch({ type: 'modal', modal: { type: 'add-device' } })
+  }
+
+  const openProjectChat = (key: string, chatId: string): void => {
+    dismissTaskDraft(key)
+    activateProject(key)
+    patchProject(key, { activeChatId: chatId, layout: { chatCollapsed: false } })
   }
 
   return (
@@ -743,14 +760,7 @@ export function App(props: AppProps): ReactNode {
           }))}
           onToggleDevice={toggleDevice}
           onActivateProject={activateProject}
-          onActivateProjectChat={(key, chatId) => {
-            dismissTaskDraft(key)
-            activateProject(key)
-            patchProject(key, {
-              activeChatId: chatId,
-              layout: { chatCollapsed: false },
-            })
-          }}
+          onActivateProjectChat={openProjectChat}
           onCreateProjectChat={handleCreateProjectChat}
           onStartTaskDraft={handleStartTaskDraft}
           onArchiveProjectChat={handleArchiveProjectChat}
@@ -768,6 +778,7 @@ export function App(props: AppProps): ReactNode {
           onAddDevice={openAddDevice}
           onSettings={() => openSettings('general')}
           onAgentConfig={() => openAgentConfig()}
+          onNetworkPolicy={() => openNetworkPolicy()}
           onPalette={openPalette}
           onUnsupported={message => showToast(message)}
         />
@@ -780,6 +791,8 @@ export function App(props: AppProps): ReactNode {
           connectionPhase={connectionPhase}
           canWrite={canWrite}
           showAgentConfig={showAgentConfig}
+          showNetworkPolicy={showNetworkPolicy}
+          {...(networkPolicyDeviceId !== undefined ? { networkPolicyDeviceId } : {})}
           looseSession={looseSession}
           looseDevice={looseDevice}
           sessionLabels={sessionLabels}
@@ -790,6 +803,7 @@ export function App(props: AppProps): ReactNode {
           terminalRuntime={terminalRuntime}
           mountedKeys={mountedKeys}
           agentConfigDirtyRef={agentConfigDirtyRef}
+          networkPolicyDirtyRef={networkPolicyDirtyRef}
           cwdForDevice={cwdForDevice}
           onRegisterWorkspaceHandle={registerWorkspaceHandle}
           onPatchProject={patchProject}
@@ -817,14 +831,7 @@ export function App(props: AppProps): ReactNode {
           draftRequests={taskDraftRequests}
           onDraftDismiss={dismissTaskDraft}
           onArchiveChat={handleArchiveProjectChat}
-          onOpenProjectChat={(key, chatId) => {
-            dismissTaskDraft(key)
-            activateProject(key)
-            patchProject(key, {
-              activeChatId: chatId,
-              layout: { chatCollapsed: false },
-            })
-          }}
+          onOpenProjectChat={openProjectChat}
           onChatListChanged={refreshDeviceChats}
           onReportChatTasks={reportChatTasks}
           onCloseExecPanel={() => dispatch({ type: 'panel', open: false })}
@@ -913,6 +920,7 @@ export function App(props: AppProps): ReactNode {
         onUploadArtifact={ops.uploadArtifact}
         onLogout={logout}
         onOpenAgentConfig={() => openAgentConfig()}
+        onOpenNetworkPolicy={deviceId => openNetworkPolicy(deviceId)}
         onEndSession={ops.endSession}
         onToast={showToast}
       />
@@ -960,14 +968,7 @@ export function App(props: AppProps): ReactNode {
             loadedDeviceIds: loadedChatDevices,
             devices: ws.devices,
           })}
-          onOpenSubtask={(subProjectKey, subChatId) => {
-            dismissTaskDraft(subProjectKey)
-            activateProject(subProjectKey)
-            patchProject(subProjectKey, {
-              activeChatId: subChatId,
-              layout: { chatCollapsed: false },
-            })
-          }}
+          onOpenSubtask={openProjectChat}
           onSubtasksArchived={syncArchivedChats}
           onCancel={() => setTaskArchiveTarget(null)}
           onArchived={(result, meta) => {

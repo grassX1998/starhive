@@ -47,6 +47,7 @@ export interface SettingsWindowProps {
   onArtifactsSynced?: () => void
   onLogout: () => void
   onOpenAgentConfig: () => void
+  onOpenNetworkPolicy?: () => void
   onToast?: (message: string) => void
 }
 
@@ -276,6 +277,13 @@ export function SettingsWindow(props: SettingsWindowProps): ReactNode {
           <span className="lbl">Agent 配置</span>
           <span className="meta">↗</span>
         </button>
+        {props.onOpenNetworkPolicy !== undefined ? (
+          <button type="button" className="row" onClick={props.onOpenNetworkPolicy}>
+            <Icon name="shield" />
+            <span className="lbl">网络策略</span>
+            <span className="meta">↗</span>
+          </button>
+        ) : null}
       </nav>
       <div className="pc">
         <IconButton

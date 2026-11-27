@@ -109,6 +109,14 @@ export class NetService {
     return this.joinScriptReady
   }
 
+  getHeadscaleClient(): HeadscaleClient {
+    return this.headscale
+  }
+
+  getTailnetConfig(): TailnetConfig {
+    return this.config
+  }
+
   private entry(name: string | undefined): TailnetEntry {
     if (name !== undefined) {
       const found = this.config.entries.find(candidate => candidate.name === name)

@@ -77,13 +77,44 @@ async function startHeadscale(): Promise<{
               {
                 id: '99',
                 name: 'device-one',
+                givenName: 'device-one',
                 ipAddresses: ['100.64.0.5'],
                 online: true,
+                tags: ['tag:starhive-device', 'tag:role-gpu'],
+                availableRoutes: ['192.168.50.0/24'],
+                approvedRoutes: [],
                 preAuthKey: { id: '42', key: 'tskey-auth-abc123' },
               },
             ],
           }),
         )
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/node/99/tags') {
+        res.end('{}')
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/node/99/approve_routes') {
+        res.end('{}')
+        return
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/policy') {
+        res.end(JSON.stringify({ policy: '{"acls":[]}', updatedAt: '2026-11-27T05:00:00Z' }))
+        return
+      }
+      if (req.method === 'PUT' && url.pathname === '/api/v1/policy') {
+        const p = (body as { policy?: string } | undefined)?.policy ?? '{}'
+        res.end(JSON.stringify({ policy: p, updatedAt: '2026-11-27T05:05:00Z' }))
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/policy/check') {
+        const p = (body as { policy?: string } | undefined)?.policy ?? ''
+        if (p.includes('tag:unknown')) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ code: 3, message: 'parsing policy: src=tag not found: "tag:unknown"' }))
+          return
+        }
+        res.end('{}')
         return
       }
       if (req.method === 'DELETE' && url.pathname === '/api/v1/node/99') {
@@ -161,5 +192,45 @@ describe('headscale REST client', () => {
     await expect(client.listNodes()).rejects.toThrow(/HTTP 401/)
     expect(logs.join('\n')).not.toContain('super-secret-api-key')
     expect(recorded.some(entry => entry.path.startsWith('/api/v1/user'))).toBe(false)
+  })
+
+  it('supports policy get/set/check and node tags/routes updates', async () => {
+    const { apiUrl, apiKeyFile, recorded } = await startHeadscale()
+    const client = new HeadscaleClient({ apiUrl, apiKeyFile, user: 'starhive' })
+
+    const nodes = await client.listNodes()
+    expect(nodes[0]).toMatchObject({
+      id: '99',
+      givenName: 'device-one',
+      tags: ['tag:starhive-device', 'tag:role-gpu'],
+      availableRoutes: ['192.168.50.0/24'],
+      approvedRoutes: [],
+    })
+
+    const policy = await client.getPolicy()
+    expect(policy).toEqual({ policy: '{"acls":[]}', updatedAt: '2026-11-27T05:00:00Z' })
+
+    expect(await client.checkPolicy('{"acls":[]}')).toEqual({ ok: true })
+    expect(await client.checkPolicy('{"acls":[{"src":["tag:unknown"]}]}')).toEqual({
+      ok: false,
+      message: 'parsing policy: src=tag not found: "tag:unknown"',
+    })
+
+    const saved = await client.setPolicy('{"acls":[]}')
+    expect(saved.updatedAt).toBe('2026-11-27T05:05:00Z')
+
+    await client.setNodeTags('99', ['tag:starhive-device', 'tag:role-dev'])
+    expect(recorded.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/node/99/tags',
+      body: { tags: ['tag:starhive-device', 'tag:role-dev'] },
+    })
+
+    await client.approveNodeRoutes('99', ['192.168.50.0/24'])
+    expect(recorded.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/node/99/approve_routes',
+      body: { routes: ['192.168.50.0/24'] },
+    })
   })
 })

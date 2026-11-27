@@ -2,6 +2,7 @@ import type {
   ConfigResponse,
   DeviceSummary,
   GitHubReleasesResponse,
+  TailnetPolicyStateResponse,
   UpdateRecord,
 } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
@@ -40,6 +41,7 @@ export interface DeviceInfoDialogProps {
   onRunCommand: () => void
   onRemove: () => void
   onToggleWeb?: (enabled: boolean) => Promise<void>
+  onOpenNetworkPolicy?: (deviceId: string) => void
 }
 
 function percent(used: number, total: number): number {
@@ -75,18 +77,29 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
   const { device, connection, config, updates, ackedUpdates, now } = props
   const [togglingWeb, setTogglingWeb] = useState(false)
   const [githubState, setGithubState] = useState<GitHubReleasesResponse | undefined>(undefined)
+  const [tailnetPolicy, setTailnetPolicy] = useState<TailnetPolicyStateResponse | undefined>(undefined)
   const [autoBusy, setAutoBusy] = useState(false)
 
   useEffect(() => {
     const api = props.api
     if (api === undefined) return
     let cancelled = false
-    void api
-      .getGitHubReleases()
-      .then(result => {
-        if (!cancelled) setGithubState(result)
-      })
-      .catch(() => undefined)
+    if (typeof api.getGitHubReleases === 'function') {
+      void api
+        .getGitHubReleases()
+        .then(result => {
+          if (!cancelled) setGithubState(result)
+        })
+        .catch(() => undefined)
+    }
+    if (typeof api.getTailnetPolicy === 'function') {
+      void api
+        .getTailnetPolicy()
+        .then(result => {
+          if (!cancelled) setTailnetPolicy(result)
+        })
+        .catch(() => undefined)
+    }
     return () => {
       cancelled = true
     }
@@ -278,6 +291,50 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
             </div>
           </div>
         ) : null}
+
+        {tailnetPolicy !== undefined && tailnetPolicy.enabled ? (() => {
+          const matchedNode =
+            tailnetPolicy.nodes.find(n => n.deviceId === device.deviceId) ??
+            (device.tailnet?.ip !== undefined
+              ? tailnetPolicy.nodes.find(n => n.primaryIp === device.tailnet?.ip)
+              : undefined)
+          const nodePolicy =
+            matchedNode !== undefined ? tailnetPolicy.model.nodePolicies[matchedNode.nodeId] : undefined
+          const activeExposures = (nodePolicy?.exposures ?? []).filter(e => e.enabled)
+          const pendingRoutes = (matchedNode?.availableRoutes ?? []).filter(
+            r => !r.danger && !(nodePolicy?.routes[r.cidr]?.approved ?? r.approved),
+          )
+          return (
+            <div className="grp" style={{ marginTop: 12 }}>
+              <div className="gi">
+                <div className="l">
+                  域内网络与暴露接口
+                  <small>
+                    {matchedNode === undefined
+                      ? '仅入域设备互访 · 默认最小权限'
+                      : `已放行 ${activeExposures.length} 个业务接口${
+                          activeExposures.length > 0
+                            ? `（${activeExposures.map(e => `:${e.ports}`).join(', ')}）`
+                            : ''
+                        }${pendingRoutes.length > 0 ? ` · ${pendingRoutes.length} 条待审批路由` : ''}`}
+                  </small>
+                </div>
+                {props.onOpenNetworkPolicy !== undefined ? (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => {
+                      props.onClose()
+                      props.onOpenNetworkPolicy?.(device.deviceId)
+                    }}
+                  >
+                    管理策略 ↗
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          )
+        })() : null}
 
         <details>
           <summary>详情</summary>

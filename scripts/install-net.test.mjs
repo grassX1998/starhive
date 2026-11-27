@@ -9,6 +9,7 @@ import { ConfigManager, DEFAULT_CONFIG_PARAMS } from '../packages/gateway/src/co
 
 import {
   assertTailnetConfig,
+  convergeRelayAcl,
   findFreePort,
   hubPaths,
   isIpv4,
@@ -18,11 +19,13 @@ import {
   netPaths,
   parseDerpConfig,
   parseInitArgs,
+  parsePolicyMigrateArgs,
   parseRelayArgs,
   renderAcl,
   renderDerpConfig,
   renderHeadscaleConfig,
   renderSshdDropin,
+  switchHeadscaleConfigPolicyMode,
   systemdEscapeInstance,
   unitDerper,
   unitHeadscale,
@@ -197,14 +200,43 @@ describe('ACL', () => {
     expect(acl.acls).toContainEqual({ action: 'accept', src: ['tag:starhive-admin'], dst: ['*:*'] })
   })
 
-  it('lets relays see every node so derper --verify-clients can resolve WhoIsNodeKey', () => {
+  it('lets relays see every node with minimal proto=icmp so derper --verify-clients works without exposing TCP/UDP', () => {
     const relayRule = acl.acls.find(rule => rule.src.includes('tag:starhive-relay'))
+    expect(relayRule.proto).toBe('icmp')
     expect(relayRule.dst).toEqual([
       'tag:starhive-device:*',
       'tag:starhive-hub:*',
       'tag:starhive-admin:*',
       'tag:starhive-relay:*',
     ])
+  })
+
+  it('converges legacy wide relay rules and switches headscale config policy mode', () => {
+    const legacy = JSON.parse(renderAcl({ user: 'starhive' }))
+    delete legacy.acls.find(rule => rule.src.includes('tag:starhive-relay')).proto
+    const converged = convergeRelayAcl(JSON.stringify(legacy))
+    expect(converged.changed).toBe(true)
+    const parsed = JSON.parse(converged.text)
+    expect(parsed.acls.find(rule => rule.src.includes('tag:starhive-relay')).proto).toBe('icmp')
+
+    const cfg = renderHeadscaleConfig({
+      controlUrl: 'https://control.hive.internal:8444',
+      httpPort: 18080,
+      grpcPort: 18081,
+      metricsPort: 18082,
+      noiseKey: '/n/noise.key',
+      dbPath: '/n/db.sqlite',
+      derpPath: '/n/derp.yaml',
+      aclPath: '/n/acl.json',
+      socketPath: '/n/headscale.sock',
+    })
+    const dbCfg = switchHeadscaleConfigPolicyMode(cfg, 'database')
+    expect(dbCfg).toContain('  mode: database')
+    expect(dbCfg).not.toContain('  mode: file')
+    expect(parsePolicyMigrateArgs(['--dry-run', '--no-systemd'])).toMatchObject({
+      dryRun: true,
+      noSystemd: true,
+    })
   })
 
   it('lets the hub machine reach the relay egress proxy port only', () => {

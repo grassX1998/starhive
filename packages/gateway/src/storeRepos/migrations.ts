@@ -49,6 +49,22 @@ function ensureMeshSchema(db: DatabaseSync): void {
   `)
 }
 
+function ensureTailnetPolicySchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tailnet_policy_revisions (
+      revision INTEGER PRIMARY KEY,
+      model_json TEXT NOT NULL,
+      compiled_json TEXT NOT NULL,
+      compiled_sha256 TEXT NOT NULL,
+      message TEXT NOT NULL,
+      changes_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_tailnet_policy_created_at
+      ON tailnet_policy_revisions (created_at);
+  `)
+}
+
 /**
  * 只进不退的迁移。新增变更时追加新版本，禁止修改已发布版本的 SQL。
  * schema_version 记录当前已应用的最高版本。
@@ -207,6 +223,11 @@ export const MIGRATIONS: readonly Migration[] = [
     // mesh.v1：幂等补齐设备直连端点、本地 Web 配置、mTLS 证书记录与吊销列表。
     version: 13,
     apply: ensureMeshSchema,
+  },
+  {
+    // tailnet.policy.v1：域内 Tailnet 网络策略模型、编译快照与发布历史。
+    version: 14,
+    apply: ensureTailnetPolicySchema,
   },
 ] as const
 

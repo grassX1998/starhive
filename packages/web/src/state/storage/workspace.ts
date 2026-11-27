@@ -194,6 +194,7 @@ function parseActive(value: unknown): ActiveSelection {
     return { type: 'project', key: value.key }
   }
   if (value.type === 'agent-config') return { type: 'agent-config' }
+  if (value.type === 'network-policy') return { type: 'network-policy' }
   if (
     value.type === 'loose' &&
     typeof value.deviceId === 'string' &&

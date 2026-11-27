@@ -165,6 +165,7 @@ export interface SidebarProps {
   onClearNew: (deviceId: string) => void
   onAddDevice: () => void
   onAgentConfig: () => void
+  onNetworkPolicy?: () => void
   onSettings: () => void
   onPalette: () => void
   onUnsupported: (message: string) => void
@@ -704,6 +705,17 @@ export function Sidebar(props: SidebarProps): ReactNode {
         >
           <Icon name="agent" />
         </IconButton>
+        {props.onNetworkPolicy !== undefined ? (
+          <IconButton
+            label="网络策略"
+            active={props.active?.type === 'network-policy'}
+            style={{ width: 30, height: 30 }}
+            aria-current={props.active?.type === 'network-policy' ? 'page' : undefined}
+            onClick={props.onNetworkPolicy}
+          >
+            <Icon name="shield" />
+          </IconButton>
+        ) : null}
         <IconButton
           label="设置"
           title={`设置（${MOD},）`}

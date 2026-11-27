@@ -61,6 +61,7 @@ import { handleAgentConfigRoutes } from './http/routes/agentConfig.js'
 import { handleDeviceRoutes } from './http/routes/devices.js'
 import { handleMeshRoutes } from './http/routes/mesh.js'
 import { handleReleasesAndConfigRoutes } from './http/routes/releases.js'
+import { handleTailnetRoutes } from './http/routes/tailnet.js'
 import { handleUsageRoutes } from './http/routes/usage.js'
 import { serveStatic } from './http/static.js'
 import {
@@ -81,6 +82,7 @@ import type { AutoUpdateOrchestrator } from './releases/autoUpdater.js'
 import type { GitHubReleaseSyncService } from './releases/githubSync.js'
 import type { NetService } from './net.js'
 import type { Store } from './store.js'
+import type { TailnetPolicyService } from './tailnetPolicy.js'
 import type { TlsInfo, TlsMaterial } from './tls.js'
 import type { UiHub } from './uiHub.js'
 import type { UsageService } from './usageService.js'
@@ -116,6 +118,8 @@ export interface HttpServerDeps {
   getTailnet: () => TailnetConfig | undefined
   /** 配置 tailnet 时的接入编排。 */
   net?: NetService
+  /** 域内 Tailnet 网络策略与接口管理服务。 */
+  tailnetPolicy?: TailnetPolicyService
   /** 当前 trust.json 中的发布公钥（安装脚本内嵌）。 */
   releasePublicKeys: () => string[]
   /** 安装脚本使用的 tmux socket。 */
@@ -566,6 +570,7 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
     if (await handleMeshRoutes(req, res, url, method, deps)) return
     if (await handleDeviceRoutes(req, res, url, method, deps)) return
     if (await handleAgentConfigRoutes(req, res, pathname, method, deps)) return
+    if (await handleTailnetRoutes(req, res, pathname, method, deps)) return
     if (deps.usage !== undefined && handleUsageRoutes(req, res, url, method, { auth: deps.auth, usage: deps.usage })) return
     if (await handleReleasesAndConfigRoutes(req, res, url, method, deps)) return
 

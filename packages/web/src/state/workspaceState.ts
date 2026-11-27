@@ -425,6 +425,8 @@ export type ActiveSelection =
   | { type: 'loose'; deviceId: string; session: string }
   /** 独立的「Agent 配置」视图；刷新后恢复。 */
   | { type: 'agent-config' }
+  /** 独立的「网络策略」视图；刷新后恢复。 */
+  | { type: 'network-policy' }
   | null
 
 export interface DeviceSessionSnapshot {
@@ -491,6 +493,7 @@ export type WorkspaceV2Action =
   | { type: 'activate-project'; key: string }
   | { type: 'activate-loose'; deviceId: string; session: string }
   | { type: 'activate-agent-config' }
+  | { type: 'activate-network-policy' }
   | { type: 'activate-none' }
   | { type: 'workspace-patch'; key: string; patch: WorkspacePatch }
   | { type: 'workspace-dirty'; key: string; dirty: boolean }
@@ -829,6 +832,8 @@ export function workspaceV2Reducer(
       }
     case 'activate-agent-config':
       return { ...state, active: { type: 'agent-config' } }
+    case 'activate-network-policy':
+      return { ...state, active: { type: 'network-policy' } }
     case 'activate-none':
       return { ...state, active: null }
     case 'workspace-patch': {

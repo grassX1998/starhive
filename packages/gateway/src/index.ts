@@ -22,6 +22,7 @@ import { GitHubReleaseSyncService } from './releases/githubSync.js'
 import type { ReleaseHttpFetcher } from './releases/httpClient.js'
 import { createHttpServer } from './server.js'
 import { Store } from './store.js'
+import { TailnetPolicyService } from './tailnetPolicy.js'
 import { DEFAULT_CA_DIR, TlsManager, type RenewalResult, type TlsMaterial } from './tls.js'
 import { consoleLogger, nowIso, type Clock, type Logger } from './types.js'
 import { UiHub } from './uiHub.js'
@@ -458,6 +459,15 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       authority.onMeshStateChanged()
     })
 
+    const tailnetPolicy = new TailnetPolicyService({
+      store,
+      brokerHub,
+      getTailnetConfig: () => configManager.getTailnet(),
+      getHeadscaleClient: () => net?.getHeadscaleClient(),
+      clock,
+      logger,
+    })
+
     const httpServer = createHttpServer({
       webDir: resolve(options.webDir ?? join(root, 'current', 'web')),
       store,
@@ -468,6 +478,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       releases: releasesHub,
       githubSync,
       autoUpdater,
+      tailnetPolicy,
       agentConfig: agentConfigService,
       engines: engineService,
       engineAutoUpdater,
