@@ -59,14 +59,21 @@ export class FsGitClient {
   }
 
   /**
-   * 按 512 KiB 分块拉取原始字节。maxBytes 给出时读到超过上限即抛 BAD_REQUEST，
-   * 避免把意外的大文件整个拉进内存（如对话图片缩略图）。
+   * 按 512 KiB 分块拉取原始字节切片列表，避免下载大文件时再次合并拷贝。
+   * maxBytes 给出时，首块 totalSize 或累计字节超过上限即抛 BAD_REQUEST。
    */
-  async readFileBytes(deviceId: string, path: string, maxBytes?: number): Promise<Uint8Array> {
-    const parts: Uint8Array[] = []
+  async readFileChunks(
+    deviceId: string,
+    path: string,
+    maxBytes?: number,
+  ): Promise<Uint8Array<ArrayBuffer>[]> {
+    const parts: Uint8Array<ArrayBuffer>[] = []
     let offset = 0
     for (;;) {
       const chunk = await this.host.request('fs.read', { deviceId, path, offset })
+      if (maxBytes !== undefined && chunk.totalSize > maxBytes) {
+        throw new ConnectionError('BAD_REQUEST', 'file is too large to read')
+      }
       const bytes = base64ToBytes(chunk.data)
       parts.push(bytes)
       offset += bytes.byteLength
@@ -76,6 +83,15 @@ export class FsGitClient {
       if (chunk.eof) break
       if (bytes.byteLength === 0) break
     }
+    return parts
+  }
+
+  /**
+   * 按 512 KiB 分块拉取原始字节。maxBytes 给出时读到超过上限即抛 BAD_REQUEST，
+   * 避免把意外的大文件整个拉进内存（如对话图片缩略图）。
+   */
+  async readFileBytes(deviceId: string, path: string, maxBytes?: number): Promise<Uint8Array<ArrayBuffer>> {
+    const parts = await this.readFileChunks(deviceId, path, maxBytes)
     return concatBytes(parts)
   }
 

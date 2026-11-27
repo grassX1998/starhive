@@ -1,7 +1,13 @@
-import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { useCallback, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 
 import { ConnectionError, type UiConnection } from '../../conn/UiConnection'
-import { APP_UI, EDITOR_OFFLINE_SAVE_TEXT, EDITOR_PANE_UI } from '../../copy'
+import {
+  APP_UI,
+  EDITOR_OFFLINE_SAVE_TEXT,
+  EDITOR_PANE_UI,
+  FILE_TREE_UI,
+  formatMegabytes,
+} from '../../copy'
 import {
   isFileDirty,
   joinRemotePath,
@@ -12,6 +18,11 @@ import {
   type FileDoc,
   type OpenDoc,
 } from './editorTypes'
+import {
+  DirectoryDownloadUnsupportedError,
+  FileTooLargeToDownloadError,
+  downloadRemoteFile,
+} from './fileDownload'
 import { fileId, isUnder, operationError } from './projectFilesHelpers'
 
 export interface UseProjectFileOpsOptions {
@@ -421,6 +432,38 @@ export function useProjectFileOps(options: UseProjectFileOpsOptions) {
     ],
   )
 
+  const downloadingRef = useRef(new Set<string>())
+  const [downloadingPaths, setDownloadingPaths] = useState<ReadonlySet<string>>(() => new Set())
+
+  const downloadFile = useCallback(
+    async (path: string): Promise<void> => {
+      if (!hasFs) return
+      if (connection === null || !connectionOpen) {
+        onToast(FILE_TREE_UI.downloadOffline)
+        return
+      }
+      if (downloadingRef.current.has(path)) return
+      downloadingRef.current.add(path)
+      setDownloadingPaths(new Set(downloadingRef.current))
+      try {
+        const filename = await downloadRemoteFile(connection, deviceId, path)
+        onToast(FILE_TREE_UI.downloadStarted(filename))
+      } catch (error) {
+        if (error instanceof DirectoryDownloadUnsupportedError) {
+          onToast(FILE_TREE_UI.downloadDirUnsupported)
+        } else if (error instanceof FileTooLargeToDownloadError) {
+          onToast(FILE_TREE_UI.downloadTooLarge(formatMegabytes(error.limitBytes)))
+        } else {
+          onToast(operationError(error))
+        }
+      } finally {
+        downloadingRef.current.delete(path)
+        setDownloadingPaths(new Set(downloadingRef.current))
+      }
+    },
+    [connection, connectionOpen, deviceId, hasFs, onToast],
+  )
+
   const saveAll = useCallback(async (): Promise<boolean> => {
     for (const doc of docsRef.current) {
       if (!isFileDirty(doc)) continue
@@ -442,5 +485,7 @@ export function useProjectFileOps(options: UseProjectFileOpsOptions) {
     createDir,
     rename,
     remove,
+    downloadFile,
+    downloadingPaths,
   }
 }

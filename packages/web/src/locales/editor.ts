@@ -54,6 +54,10 @@ export const EDITOR_UI = {
   htmlRefreshHint: '重新加载 HTML 预览',
   htmlFullscreen: '全屏',
   htmlExitFullscreen: '退出全屏',
+  download: '下载',
+  downloadFile: '下载文件',
+  downloadHint: '将此文件下载到本地',
+  downloading: '下载中…',
 } as const
 
 export const FILE_TREE_UI = {
@@ -64,6 +68,12 @@ export const FILE_TREE_UI = {
   newFile: '新建文件',
   newDir: '新建文件夹',
   refresh: '刷新文件列表',
+  download: '下载',
+  downloading: '正在下载…',
+  downloadStarted: (name: string): string => `已开始下载 ${name}`,
+  downloadTooLarge: (limit: string): string => `文件过大，超过浏览器下载上限（${limit}）`,
+  downloadDirUnsupported: '暂不支持下载文件夹',
+  downloadOffline: '设备离线，恢复后可下载',
   rename: '重命名',
   remove: '删除',
   removeConfirm: (name: string): string => `删除「${name}」？`,
