@@ -28,6 +28,8 @@ export interface FileTreeProps {
   onCreateDir: (path: string) => Promise<void>
   onRename: (from: string, to: string) => Promise<void>
   onDelete: (path: string) => Promise<void>
+  onDownload?: (path: string) => Promise<void> | void
+  downloadingPaths?: ReadonlySet<string>
   onError: (message: string) => void
 }
 
@@ -161,10 +163,11 @@ export function FileTree(props: FileTreeProps): ReactNode {
         )
       }
       const gitMark = !isDir ? gitChangeMark(props.gitKinds[path]) : undefined
+      const isDownloading = props.downloadingPaths?.has(path) === true
       return (
         <div key={path} className="ft-item">
           <div
-            className={`ft-row${isDir ? ' dir' : ''}${gitMark === undefined ? '' : ` git-${gitMark.tone}`}`}
+            className={`ft-row${isDir ? ' dir' : ''}${isDownloading ? ' downloading' : ''}${gitMark === undefined ? '' : ` git-${gitMark.tone}`}`}
             style={{ paddingLeft: 10 + depth * 14 }}
             role="treeitem"
             aria-expanded={isDir ? open : undefined}
@@ -190,6 +193,24 @@ export function FileTree(props: FileTreeProps): ReactNode {
             <Icon name={isDir ? 'folder' : 'file'} className="ft-icon" />
             <span className="ft-name">{entry.name}</span>
             <span className="ft-acts">
+              {!isDir && props.onDownload !== undefined ? (
+                <button
+                  type="button"
+                  className="ib"
+                  disabled={isDownloading}
+                  title={isDownloading ? FILE_TREE_UI.downloading : FILE_TREE_UI.download}
+                  aria-label={`${isDownloading ? FILE_TREE_UI.downloading : FILE_TREE_UI.download} ${entry.name}`}
+                  onClick={event => {
+                    event.stopPropagation()
+                    void props.onDownload?.(path)
+                  }}
+                >
+                  <Icon
+                    name={isDownloading ? 'refresh' : 'download'}
+                    {...(isDownloading ? { className: 'spin' } : {})}
+                  />
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="ib"
