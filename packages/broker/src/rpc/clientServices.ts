@@ -28,8 +28,10 @@ import {
   type SubtaskIpcServer,
 } from '../chat/subtaskIpc.js'
 import {
+  createEngineLoginManager,
   createEngineManager,
   probeAllLocalEngineAuth,
+  type EngineLoginManager,
   type EngineManager,
 } from '../engines/index.js'
 import { createSystemEngineProbe, type SystemEngineProbe } from '../engines/system.js'
@@ -78,6 +80,7 @@ export interface BrokerServices {
   updater: Updater | null
   engines: EngineManager | null
   systemEngines: SystemEngineProbe | null
+  engineLogin: EngineLoginManager
   authProbe: EngineAuthProbeController | null
   usage: UsageReporter | null
   agentConfig: AgentConfigManager | null
@@ -290,6 +293,14 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
       })
     }
     params.onFanoutEnginesStatus?.(map)
+  })
+
+  const engineLogin = createEngineLoginManager({
+    home,
+    toolsEnv,
+    engines,
+    systemEngines,
+    logger,
   })
 
   let authProbeTimer: ReturnType<typeof setInterval> | null = null
@@ -601,6 +612,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     updater,
     engines,
     systemEngines,
+    engineLogin,
     authProbe,
     usage,
     agentConfig,

@@ -1985,5 +1985,115 @@
     width: 150px;
   }
 }
+
+/* 引擎网页登录弹窗 */
+.login-dlg {
+  width: 520px;
+}
+.login-dlg .login-methods {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.login-dlg .login-box {
+  border: 1px solid var(--line);
+  background: var(--sub);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+.login-dlg .login-box.ok {
+  border-color: var(--okbd, var(--line));
+  background: var(--okbg, var(--sub));
+}
+.login-dlg .login-box.err {
+  border-color: var(--errbd);
+  background: var(--errbg);
+  color: var(--err);
+}
+.login-dlg .login-box-hd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 13.5px;
+}
+.login-dlg .login-box-desc {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+.login-dlg .login-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.login-dlg .login-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.login-dlg .login-code-card,
+.login-dlg .login-url-card {
+  border: 1px solid var(--line);
+  background: var(--sub);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.login-dlg .login-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.login-dlg .login-code {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text);
+  user-select: all;
+}
+.login-dlg .login-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.login-dlg .login-popup-note {
+  margin: 0;
+}
+.login-dlg .login-url-preview {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: all;
+}
+.login-dlg .login-submit-form .field {
+  margin-top: 0;
+}
+.login-dlg .login-submit-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.login-dlg .login-submit-row .inp {
+  flex: 1;
+  min-width: 0;
+}
+.login-dlg .login-wait-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+  padding: 4px 2px;
+}
 }
 

@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
@@ -166,6 +167,15 @@ function renderAgyConfig(context: RenderContext): RenderedEngine {
   }
 }
 
+async function hasNonEmptyFile(path: string): Promise<boolean> {
+  try {
+    const info = await stat(path)
+    return info.isFile() && info.size > 0
+  } catch {
+    return false
+  }
+}
+
 async function probeAgyAuth(home: string): Promise<EngineAuthStatus> {
   const oauth = await readJsonObject(join(home, '.gemini', 'oauth_creds.json'))
   const accounts = await readJsonObject(join(home, '.gemini', 'google_accounts.json'))
@@ -180,14 +190,33 @@ async function probeAgyAuth(home: string): Promise<EngineAuthStatus> {
       source: 'host-oauth',
     }
   }
-  const hasAgyState =
-    active !== undefined ||
-    (await pathExists(join(home, '.gemini', 'antigravity-cli'))) ||
-    (await pathExists(join(home, '.config', 'antigravity')))
-  if (hasAgyState) {
+  const hasOauthTokenFile =
+    (await hasNonEmptyFile(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))) ||
+    (await hasNonEmptyFile(join(home, '.config', 'antigravity', 'antigravity-oauth-token')))
+  if (hasOauthTokenFile) {
     return {
       loggedIn: true,
-      account: active ?? '本机登录',
+      account: active ?? 'Google 订阅',
+      source: 'host-oauth',
+    }
+  }
+  if (active !== undefined) {
+    return {
+      loggedIn: true,
+      account: active,
+      source: 'host-oauth',
+    }
+  }
+  // macOS 上 Antigravity 可能把 token 存在系统钥匙串；仅在存在真实使用留痕文件时判定本机已登录，
+  // 避免未登录首次启动 agy 创建空目录 ~/.gemini/antigravity-cli 就误判为已登录。
+  if (
+    process.platform === 'darwin' &&
+    ((await pathExists(join(home, '.gemini', 'antigravity-cli', 'history.jsonl'))) ||
+      (await pathExists(join(home, '.config', 'antigravity'))))
+  ) {
+    return {
+      loggedIn: true,
+      account: '本机登录',
       source: 'host-oauth',
     }
   }

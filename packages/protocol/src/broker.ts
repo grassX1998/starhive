@@ -132,6 +132,13 @@ import {
 } from './agentConfig.js'
 import {
   enginesEnsureBodySchema,
+  enginesLoginCancelBodySchema,
+  enginesLoginPollBodySchema,
+  enginesLoginPollResponseSchema,
+  enginesLoginStartBodySchema,
+  enginesLoginStartResponseSchema,
+  enginesLoginSubmitBodySchema,
+  enginesLoginSubmitResponseSchema,
   enginesStatusBodySchema,
   enginesUpdateSystemBodySchema,
 } from './engines.js'
@@ -834,6 +841,30 @@ export const brokerOps = {
     direction: 'gateway->broker',
     body: emptyObjectSchema,
     response: enginesStatusBodySchema,
+  },
+  'engines.loginStart': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: enginesLoginStartBodySchema,
+    response: enginesLoginStartResponseSchema,
+  },
+  'engines.loginPoll': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: enginesLoginPollBodySchema,
+    response: enginesLoginPollResponseSchema,
+  },
+  'engines.loginSubmit': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: enginesLoginSubmitBodySchema,
+    response: enginesLoginSubmitResponseSchema,
+  },
+  'engines.loginCancel': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: enginesLoginCancelBodySchema,
+    response: ackBodySchema,
   },
   'usage.report': {
     kind: 'req',

@@ -324,6 +324,52 @@ function makeFakeApi(
         opencode: { status: 'missing' as const },
       },
     })),
+    startDeviceEngineLogin: vi.fn(async (_deviceId: string, engine, body) => ({
+      session: {
+        sessionId: `login-${engine}-${body?.method ?? 'default'}`,
+        engine,
+        method: body?.method ?? (engine === 'codex' ? 'device' : 'google'),
+        status: 'awaiting_browser' as const,
+        authUrl:
+          engine === 'codex'
+            ? body?.method === 'browser'
+              ? 'https://auth.openai.com/oauth/authorize?state=1'
+              : 'https://auth.openai.com/codex/device'
+            : 'https://accounts.google.com/o/oauth2/auth?state=1',
+        ...(engine === 'codex' && body?.method !== 'browser' ? { userCode: '55RE-U8ULF' } : {}),
+        needsInput: engine !== 'codex' || body?.method === 'browser',
+        inputHint: '粘贴授权码或回调链接',
+        message: '请在网页完成授权',
+        startedAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+      },
+    })),
+    pollDeviceEngineLogin: vi.fn(async (_deviceId: string, sessionId: string) => ({
+      session: {
+        sessionId,
+        engine: 'codex' as const,
+        method: 'device' as const,
+        status: 'awaiting_browser' as const,
+        authUrl: 'https://auth.openai.com/codex/device',
+        userCode: '55RE-U8ULF',
+        needsInput: false,
+        startedAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+      },
+    })),
+    submitDeviceEngineLogin: vi.fn(async (_deviceId: string, sessionId: string) => ({
+      session: {
+        sessionId,
+        engine: 'codex' as const,
+        method: 'browser' as const,
+        status: 'succeeded' as const,
+        needsInput: true,
+        auth: { loggedIn: true, account: 'bob@openai.example', source: 'host-auth-json' },
+        startedAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+      },
+    })),
+    cancelDeviceEngineLogin: vi.fn(async () => ({ ok: true as const })),
     getEngineAutoUpdateStatus: vi.fn(async () => ({
       running: false,
       items: [
@@ -760,37 +806,59 @@ describe('AgentConfigView', () => {
     await waitFor(() => expect(api.testAgentConfigModel).toHaveBeenCalledWith({ providerId: 'magpie' }))
   })
 
-  it('v2 引擎鉴权切换、全引擎统一系统自更新与设备官方订阅探测/终端登录', async () => {
+  it('v2 引擎鉴权切换、全引擎统一系统自更新与设备官方订阅探测/网页登录（含 Codex）', async () => {
     const onOpenLoginTerminal = vi.fn(async () => undefined)
-    const api = makeFakeApi(makeConfig())
-    renderView(api, { onOpenLoginTerminal })
-    await waitForView()
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue({} as Window)
+    try {
+      const api = makeFakeApi(makeConfig())
+      renderView(api, { onOpenLoginTerminal })
+      await waitForView()
 
-    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+      fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
 
-    // 1. 总览中全部四个引擎均支持一键同步全部在线设备
-    fireEvent.click(await screen.findByRole('button', { name: '全部同步 Claude' }))
-    await waitFor(() =>
-      expect(api.updateSystemEngineAll).toHaveBeenCalledWith({ engine: 'claude' }),
-    )
+      // 1. 总览中全部四个引擎均支持一键同步全部在线设备
+      fireEvent.click(await screen.findByRole('button', { name: '全部同步 Claude' }))
+      await waitFor(() =>
+        expect(api.updateSystemEngineAll).toHaveBeenCalledWith({ engine: 'claude' }),
+      )
 
-    // 2. 切到 Codex 插件详情切换官方订阅登录并保存
-    const pluginList = screen.getByRole('complementary', { name: 'Agent 插件列表' })
-    fireEvent.click(within(pluginList).getByRole('button', { name: /Codex/ }))
-    const codexMode = await screen.findByRole('group', { name: 'Codex 鉴权方式' })
-    fireEvent.click(within(codexMode).getByRole('button', { name: '官方订阅登录' }))
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(api.calls.put).toBe(1))
-    expect(api.lastPut?.engineAuth?.codex?.mode).toBe('subscription')
+      // 2. 切到 Codex 插件详情切换官方订阅登录并保存
+      const pluginList = screen.getByRole('complementary', { name: 'Agent 插件列表' })
+      fireEvent.click(within(pluginList).getByRole('button', { name: /Codex/ }))
+      const codexMode = await screen.findByRole('group', { name: 'Codex 鉴权方式' })
+      fireEvent.click(within(codexMode).getByRole('button', { name: '官方订阅登录' }))
+      fireEvent.click(screen.getByRole('button', { name: '保存' }))
+      await waitFor(() => expect(api.calls.put).toBe(1))
+      expect(api.lastPut?.engineAuth?.codex?.mode).toBe('subscription')
 
-    // 3. 切到「设备状态」探测登录态并点开未登录引擎的「终端登录」
-    fireEvent.click(screen.getByRole('tab', { name: '设备状态' }))
-    fireEvent.click(await screen.findByRole('button', { name: '刷新登录态' }))
-    await waitFor(() => expect(api.probeDeviceEngineAuth).toHaveBeenCalledWith('d-1'))
-    fireEvent.click(await screen.findByRole('button', { name: '终端登录' }))
-    await waitFor(() =>
-      expect(onOpenLoginTerminal).toHaveBeenCalledWith('d-1', 'codex', 'codex login'),
-    )
+      // 3. 切到「设备状态」探测登录态并点开未登录 Codex 的「网页登录」弹窗
+      fireEvent.click(screen.getByRole('tab', { name: '设备状态' }))
+      fireEvent.click(await screen.findByRole('button', { name: '刷新登录态' }))
+      await waitFor(() => expect(api.probeDeviceEngineAuth).toHaveBeenCalledWith('d-1'))
+      fireEvent.click(await screen.findByRole('button', { name: '网页登录' }))
+
+      const dialog = await screen.findByRole('dialog', { name: 'Codex 网页登录' })
+      await waitFor(() =>
+        expect(api.startDeviceEngineLogin).toHaveBeenCalledWith('d-1', 'codex', { method: 'device' }),
+      )
+      expect(within(dialog).getByText('55RE-U8ULF')).toBeInTheDocument()
+
+      // 点击「复制验证码并打开登录网页」直接弹出官方授权页
+      fireEvent.click(within(dialog).getByRole('button', { name: '复制验证码并打开登录网页' }))
+      expect(openSpy).toHaveBeenCalledWith(
+        'https://auth.openai.com/codex/device',
+        '_blank',
+        'noopener,noreferrer',
+      )
+
+      // 仍保留「改用终端登录」兜底入口
+      fireEvent.click(within(dialog).getByRole('button', { name: '改用终端登录' }))
+      await waitFor(() =>
+        expect(onOpenLoginTerminal).toHaveBeenCalledWith('d-1', 'codex', 'codex login'),
+      )
+    } finally {
+      openSpy.mockRestore()
+    }
   })
 
   it('v2 引擎默认模型走下拉选择：展示 Provider 目录、空目录提示跳转、切换官方订阅预设并可清空', async () => {

@@ -371,3 +371,121 @@ export const enginesUpdateSystemBodySchema = z
   .strict()
 
 export type EnginesUpdateSystemBody = z.infer<typeof enginesUpdateSystemBodySchema>
+
+/** 网页登录流程支持的登录方式。 */
+export const ENGINE_LOGIN_METHODS = [
+  'device',
+  'browser',
+  'claudeai',
+  'console',
+  'opencode',
+  'openai',
+  'google',
+] as const
+
+export const engineLoginMethodSchema = z.enum(ENGINE_LOGIN_METHODS)
+
+export type EngineLoginMethod = z.infer<typeof engineLoginMethodSchema>
+
+/** 托管网页登录会话状态。 */
+export const ENGINE_LOGIN_SESSION_STATUSES = [
+  'starting',
+  'awaiting_browser',
+  'submitting',
+  'succeeded',
+  'failed',
+  'cancelled',
+] as const
+
+export const engineLoginSessionStatusSchema = z.enum(ENGINE_LOGIN_SESSION_STATUSES)
+
+export type EngineLoginSessionStatus = z.infer<typeof engineLoginSessionStatusSchema>
+
+/**
+ * Broker 托管的引擎网页登录会话快照（绝不包含任何 token / secret 原文）。
+ */
+export const engineLoginSessionSnapshotSchema = z
+  .object({
+    sessionId: z.string().min(1).max(128),
+    engine: engineNameSchema,
+    method: engineLoginMethodSchema.optional(),
+    status: engineLoginSessionStatusSchema,
+    /** 解析出的 OAuth / 设备码授权网页链接。 */
+    authUrl: z.string().min(1).max(4096).optional(),
+    /** 设备码流程的一次性验证码（如 Codex / OpenCode）。 */
+    userCode: z.string().min(1).max(64).optional(),
+    /** 是否需要用户在浏览器授权后将授权码或回调链接回填给 Broker。 */
+    needsInput: z.boolean(),
+    /** 回填输入框占位/提示文案。 */
+    inputHint: z.string().min(1).max(500).optional(),
+    /** 面向用户的状态说明。 */
+    message: z.string().min(1).max(500).optional(),
+    /** 失败原因（仅 failed 时）。 */
+    error: z.string().min(1).max(1000).optional(),
+    /** 登录成功后探测到的本机鉴权状态。 */
+    auth: engineAuthStatusSchema.optional(),
+    startedAt: z.number().int().nonnegative(),
+    updatedAt: z.number().int().nonnegative(),
+  })
+  .strict()
+
+export type EngineLoginSessionSnapshot = z.infer<typeof engineLoginSessionSnapshotSchema>
+
+export const enginesLoginStartBodySchema = z
+  .object({
+    engine: engineNameSchema,
+    method: engineLoginMethodSchema.optional(),
+  })
+  .strict()
+
+export type EnginesLoginStartBody = z.infer<typeof enginesLoginStartBodySchema>
+
+export const enginesLoginStartResponseSchema = z
+  .object({
+    session: engineLoginSessionSnapshotSchema,
+  })
+  .strict()
+
+export type EnginesLoginStartResponse = z.infer<typeof enginesLoginStartResponseSchema>
+
+export const enginesLoginPollBodySchema = z
+  .object({
+    sessionId: z.string().min(1).max(128),
+  })
+  .strict()
+
+export type EnginesLoginPollBody = z.infer<typeof enginesLoginPollBodySchema>
+
+export const enginesLoginPollResponseSchema = z
+  .object({
+    session: engineLoginSessionSnapshotSchema,
+    engines: engineStatusMapSchema.optional(),
+  })
+  .strict()
+
+export type EnginesLoginPollResponse = z.infer<typeof enginesLoginPollResponseSchema>
+
+export const enginesLoginSubmitBodySchema = z
+  .object({
+    sessionId: z.string().min(1).max(128),
+    input: z.string().min(1).max(4096),
+  })
+  .strict()
+
+export type EnginesLoginSubmitBody = z.infer<typeof enginesLoginSubmitBodySchema>
+
+export const enginesLoginSubmitResponseSchema = z
+  .object({
+    session: engineLoginSessionSnapshotSchema,
+  })
+  .strict()
+
+export type EnginesLoginSubmitResponse = z.infer<typeof enginesLoginSubmitResponseSchema>
+
+export const enginesLoginCancelBodySchema = z
+  .object({
+    sessionId: z.string().min(1).max(128),
+  })
+  .strict()
+
+export type EnginesLoginCancelBody = z.infer<typeof enginesLoginCancelBodySchema>

@@ -26,6 +26,10 @@ import {
   deviceListResponseSchema,
   execResponseSchema,
   formatFeatureHeader,
+  deviceEngineLoginCancelResponseSchema,
+  deviceEngineLoginPollResponseSchema,
+  deviceEngineLoginStartResponseSchema,
+  deviceEngineLoginSubmitResponseSchema,
   deviceEnginesProbeAuthResponseSchema,
   engineAutoUpdateRunResponseSchema,
   engineAutoUpdateStatusResponseSchema,
@@ -73,6 +77,12 @@ import {
   type ConfigResponse,
   type CreateJoinTokenRequest,
   type CreateJoinTokenResponse,
+  type DeviceEngineLoginCancelResponse,
+  type DeviceEngineLoginPollResponse,
+  type DeviceEngineLoginStartRequest,
+  type DeviceEngineLoginStartResponse,
+  type DeviceEngineLoginSubmitRequest,
+  type DeviceEngineLoginSubmitResponse,
   type DeviceEnginesProbeAuthResponse,
   type DeviceEnginesResponse,
   type DeviceSummary,
@@ -561,6 +571,55 @@ export class ApiClient {
       'POST',
       `/api/devices/${encodeURIComponent(deviceId)}/engines/probe-auth`,
       deviceEnginesProbeAuthResponseSchema,
+      {},
+    )
+  }
+
+  startDeviceEngineLogin(
+    deviceId: string,
+    engine: EngineName,
+    body: DeviceEngineLoginStartRequest = {},
+  ): Promise<DeviceEngineLoginStartResponse> {
+    return this.request(
+      'POST',
+      `/api/devices/${encodeURIComponent(deviceId)}/engines/${encodeURIComponent(engine)}/login/start`,
+      deviceEngineLoginStartResponseSchema,
+      body,
+    )
+  }
+
+  pollDeviceEngineLogin(
+    deviceId: string,
+    sessionId: string,
+  ): Promise<DeviceEngineLoginPollResponse> {
+    return this.request(
+      'GET',
+      `/api/devices/${encodeURIComponent(deviceId)}/engines/login/${encodeURIComponent(sessionId)}`,
+      deviceEngineLoginPollResponseSchema,
+    )
+  }
+
+  submitDeviceEngineLogin(
+    deviceId: string,
+    sessionId: string,
+    body: DeviceEngineLoginSubmitRequest,
+  ): Promise<DeviceEngineLoginSubmitResponse> {
+    return this.request(
+      'POST',
+      `/api/devices/${encodeURIComponent(deviceId)}/engines/login/${encodeURIComponent(sessionId)}/submit`,
+      deviceEngineLoginSubmitResponseSchema,
+      body,
+    )
+  }
+
+  cancelDeviceEngineLogin(
+    deviceId: string,
+    sessionId: string,
+  ): Promise<DeviceEngineLoginCancelResponse> {
+    return this.request(
+      'POST',
+      `/api/devices/${encodeURIComponent(deviceId)}/engines/login/${encodeURIComponent(sessionId)}/cancel`,
+      deviceEngineLoginCancelResponseSchema,
       {},
     )
   }

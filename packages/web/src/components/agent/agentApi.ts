@@ -16,6 +16,12 @@ import type {
   AgentConfigSyncProviderModelsResponse,
   AgentConfigSystemEngineUpdateRequest,
   AgentConfigSystemEngineUpdateResponse,
+  DeviceEngineLoginCancelResponse,
+  DeviceEngineLoginPollResponse,
+  DeviceEngineLoginStartRequest,
+  DeviceEngineLoginStartResponse,
+  DeviceEngineLoginSubmitRequest,
+  DeviceEngineLoginSubmitResponse,
   DeviceEnginesProbeAuthResponse,
   DeviceEnginesResponse,
   EngineAutoUpdateRunRequest,
@@ -79,5 +85,23 @@ export interface AgentConfigApi {
   getEngineAutoUpdateStatus?(): Promise<EngineAutoUpdateStatusResponse>
   runEngineAutoUpdate?(body?: EngineAutoUpdateRunRequest): Promise<EngineAutoUpdateRunResponse>
   probeDeviceEngineAuth(deviceId: string): Promise<DeviceEnginesProbeAuthResponse>
+  startDeviceEngineLogin?(
+    deviceId: string,
+    engine: EngineName,
+    body?: DeviceEngineLoginStartRequest,
+  ): Promise<DeviceEngineLoginStartResponse>
+  pollDeviceEngineLogin?(
+    deviceId: string,
+    sessionId: string,
+  ): Promise<DeviceEngineLoginPollResponse>
+  submitDeviceEngineLogin?(
+    deviceId: string,
+    sessionId: string,
+    body: DeviceEngineLoginSubmitRequest,
+  ): Promise<DeviceEngineLoginSubmitResponse>
+  cancelDeviceEngineLogin?(
+    deviceId: string,
+    sessionId: string,
+  ): Promise<DeviceEngineLoginCancelResponse>
   getUsage(query?: UsageQuery): Promise<UsageQueryResponse>
 }

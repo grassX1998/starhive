@@ -136,4 +136,24 @@ describe('probeLocalEngineAuth', () => {
     })
     expect(JSON.stringify(status)).not.toContain('SECRET-GOOGLE-OAUTH')
   })
+
+  it('Antigravity 未登录目录不误判，存在非空 antigravity-oauth-token 才判已登录', async () => {
+    const home = await tempHome()
+    await mkdir(join(home, '.gemini', 'antigravity-cli'), { recursive: true })
+    await writeFile(join(home, '.gemini', 'antigravity-cli', 'installation_id'), 'install-1')
+
+    expect(await probeLocalEngineAuth(home, 'agy')).toEqual({ loggedIn: false })
+
+    await writeFile(
+      join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      'opaque-oauth-token-bytes',
+    )
+    const logged = await probeLocalEngineAuth(home, 'agy')
+    expect(logged).toEqual({
+      loggedIn: true,
+      account: 'Google 订阅',
+      source: 'host-oauth',
+    })
+    expect(JSON.stringify(logged)).not.toContain('opaque-oauth-token-bytes')
+  })
 })

@@ -22,7 +22,7 @@ import type { AgentConfigManager } from './agentConfig/index.js'
 import type { AgentRuntimeProvider } from './chat/contracts.js'
 import type { ChatManager } from './chat/manager.js'
 import type { SubtaskIpcServer } from './chat/subtaskIpc.js'
-import type { EngineManager } from './engines/index.js'
+import type { EngineLoginManager, EngineManager } from './engines/index.js'
 import type { SystemEngineProbe } from './engines/system.js'
 import type { Credentials } from './enroll.js'
 import type { ExecManager } from './exec.js'
@@ -121,6 +121,7 @@ export class BrokerClient {
   private readonly engines: EngineManager | null
   private readonly agentConfig: AgentConfigManager | null
   private readonly systemEngines: SystemEngineProbe | null
+  private readonly engineLogin: EngineLoginManager
   private readonly authProbe: EngineAuthProbeController | null
   private readonly usage: UsageReporter | null
   private readonly chat: ChatManager | null
@@ -260,6 +261,7 @@ export class BrokerClient {
     this.updater = services.updater
     this.engines = services.engines
     this.systemEngines = services.systemEngines
+    this.engineLogin = services.engineLogin
     this.authProbe = services.authProbe
     this.usage = services.usage
     this.agentConfig = services.agentConfig
@@ -285,6 +287,7 @@ export class BrokerClient {
       deliveryAutopilot: this.deliveryAutopilot,
       engines: this.engines,
       systemEngines: this.systemEngines,
+      engineLogin: this.engineLogin,
       agentConfig: this.agentConfig,
       updater: this.updater,
       projects: this.localProjects,
@@ -707,6 +710,7 @@ export class BrokerClient {
   private async doStop(): Promise<void> {
     this.stopping = true
     this.systemEngines?.stop()
+    this.engineLogin.stopAll()
     this.authProbe?.stop()
     this.taskMonitor?.stop()
     await this.taskBridge?.stop().catch(error => {
@@ -946,6 +950,7 @@ export class BrokerClient {
       taskMonitor: this.taskMonitor,
       deliveryAutopilot: this.deliveryAutopilot,
       systemEngines: this.systemEngines,
+      engineLogin: this.engineLogin,
       hasFeature: feature => this.hasFeature(feature),
       requireFeature: feature => this.requireFeature(feature),
       requireEngines: () => this.requireEngines(),
