@@ -8,8 +8,8 @@ import { writeChatSeenSeq } from '../chat/chatCache'
 import { SessionStatusIcon } from '../chat/SessionStatusIcon'
 import type { ResolvedSubtask } from './subtaskGraph'
 import {
-  readSidebarTaskSubtasksCollapsed,
-  writeSidebarTaskSubtasksCollapsed,
+  readSidebarTaskSubtasksExpanded,
+  writeSidebarTaskSubtasksExpanded,
   type TaskQueueItem,
   type TaskQueueResult,
   type TaskQueueScope,
@@ -79,16 +79,16 @@ export function SidebarTaskQueue({
   onActivateProjectChat,
   onArchiveProjectChat,
 }: SidebarTaskQueueProps): ReactNode {
-  const [collapsedSubtasks, setCollapsedSubtasks] = useState<Record<string, boolean>>(() =>
-    readSidebarTaskSubtasksCollapsed(),
+  const [expandedSubtasks, setExpandedSubtasks] = useState<Record<string, boolean>>(() =>
+    readSidebarTaskSubtasksExpanded(),
   )
 
   const toggleSubtasks = (parentKey: string): void => {
-    setCollapsedSubtasks(current => {
+    setExpandedSubtasks(current => {
       const next = { ...current }
       if (next[parentKey] === true) delete next[parentKey]
       else next[parentKey] = true
-      writeSidebarTaskSubtasksCollapsed(next)
+      writeSidebarTaskSubtasksExpanded(next)
       return next
     })
   }
@@ -224,17 +224,17 @@ export function SidebarTaskQueue({
     const pr = chat.remoteStatus?.pr
     const visibleSubtasks = (item.subtaskRollup?.items ?? []).filter(sub => !sub.archived)
     const hasSubtasks = visibleSubtasks.length > 0
-    const subtasksExpanded = hasSubtasks && collapsedSubtasks[parentKey] !== true
+    const subtasksExpanded = hasSubtasks && expandedSubtasks[parentKey] === true
     const activeSubAttention = visibleSubtasks.filter(
       sub => sub.status === 'waiting' || sub.status === 'ci_failed',
     ).length
     const activeSubRunning = visibleSubtasks.filter(sub => sub.status === 'running').length
-    const subtaskToggleLabel =
-      activeSubAttention > 0
-        ? '子任务待处理'
-        : activeSubRunning > 0
-          ? `${activeSubRunning}/${visibleSubtasks.length} 子任务运行`
-          : `${visibleSubtasks.length} 子任务`
+    const hasSelectedSubtask = visibleSubtasks.some(
+      sub =>
+        active?.type === 'project' &&
+        active.key === sub.targetProjectKey &&
+        (workspaces?.[sub.targetProjectKey]?.activeChatId ?? null) === sub.targetChatId,
+    )
 
     const activate = (): void => {
       if (item.offline) return
@@ -298,29 +298,6 @@ export function SidebarTaskQueue({
                   ) : null}
                 </>
               )}
-              {hasSubtasks ? (
-                <button
-                  type="button"
-                  className={`tq-pill tq-sub-toggle ${activeSubAttention > 0 ? 'wait' : 'session'}${
-                    subtasksExpanded ? ' open' : ''
-                  }`}
-                  aria-expanded={subtasksExpanded}
-                  aria-label={`${subtasksExpanded ? '折叠' : '展开'} ${chatLabel} 的 ${visibleSubtasks.length} 个跨项目子任务`}
-                  title={subtasksExpanded ? '折叠跨项目子任务' : '展开跨项目子任务'}
-                  onClick={event => {
-                    event.stopPropagation()
-                    toggleSubtasks(parentKey)
-                  }}
-                  onKeyDown={event => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.stopPropagation()
-                    }
-                  }}
-                >
-                  <Icon name="chev" className={`chev${subtasksExpanded ? ' open' : ''}`} />
-                  <span>{subtaskToggleLabel}</span>
-                </button>
-              ) : null}
             </span>
           </span>
           {!item.offline && onArchiveProjectChat !== undefined ? (
@@ -345,9 +322,34 @@ export function SidebarTaskQueue({
             </kbd>
           ) : null}
         </div>
-        {hasSubtasks && subtasksExpanded ? (
-          <div className="tq-sublist" role="list" aria-label={`${chatLabel} 的跨项目子任务`}>
-            {visibleSubtasks.map(subtask => renderSubtask(subtask, item))}
+        {hasSubtasks ? (
+          <div className={`tq-sub-group${subtasksExpanded ? ' open' : ''}`}>
+            <button
+              type="button"
+              className={`tq-sub-toggle${activeSubAttention > 0 ? ' wait' : ''}${
+                activeSubRunning > 0 ? ' running' : ''
+              }${!subtasksExpanded && hasSelectedSubtask ? ' has-sel' : ''}${
+                subtasksExpanded ? ' open' : ''
+              }`}
+              aria-expanded={subtasksExpanded}
+              aria-label={`${subtasksExpanded ? '折叠' : '展开'} ${chatLabel} 的 ${visibleSubtasks.length} 个跨项目子任务`}
+              title={subtasksExpanded ? '折叠跨项目子任务' : '展开跨项目子任务'}
+              onClick={() => toggleSubtasks(parentKey)}
+            >
+              <Icon name="chev" className={`chev${subtasksExpanded ? ' open' : ''}`} />
+              <span className="tq-sub-toggle-lbl">{visibleSubtasks.length} 子任务</span>
+              {activeSubAttention > 0 ? (
+                <span className="tq-pill wait">{activeSubAttention} 待处理</span>
+              ) : null}
+              {activeSubRunning > 0 ? (
+                <span className="tq-pill running">{activeSubRunning} 运行中</span>
+              ) : null}
+            </button>
+            {subtasksExpanded ? (
+              <div className="tq-sublist" role="list" aria-label={`${chatLabel} 的跨项目子任务`}>
+                {visibleSubtasks.map(subtask => renderSubtask(subtask, item))}
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>

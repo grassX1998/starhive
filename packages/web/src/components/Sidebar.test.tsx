@@ -859,7 +859,22 @@ describe('Sidebar：设备 → 项目', () => {
     const { unmount } = render(<Sidebar {...props} />)
     const queue = screen.getByRole('region', { name: '任务优先队列' })
 
-    // 默认展开跨项目子任务层级列表，已归档子任务不展示
+    // 默认折叠跨项目子任务列表，并在父任务下方独立折叠条展示数量、运行态与当前选中提示
+    expect(within(queue).queryByRole('list', { name: '借券平台权限访问异常排查 的跨项目子任务' })).toBeNull()
+    const expandBtn = within(queue).getByRole('button', {
+      name: '展开 借券平台权限访问异常排查 的 3 个跨项目子任务',
+    })
+    expect(expandBtn).toHaveAttribute('aria-expanded', 'false')
+    expect(expandBtn).toHaveClass('has-sel')
+    expect(expandBtn.closest('[role="listitem"]')).toBeNull()
+    expect(within(expandBtn).getByText('3 子任务')).toBeInTheDocument()
+    expect(within(expandBtn).getByText('1 运行中')).toBeInTheDocument()
+
+    // 点击独立折叠条展开子任务列表，不触发父任务激活，并持久化到 localStorage
+    fireEvent.click(expandBtn)
+    expect(onActivateProjectChat).not.toHaveBeenCalled()
+    expect(window.localStorage.getItem('starhive.v2.sidebarTaskSubtasksExpanded')).toContain('t-parent')
+
     const subList = within(queue).getByRole('list', { name: '借券平台权限访问异常排查 的跨项目子任务' })
     const subItems = within(subList).getAllByRole('listitem')
     expect(subItems).toHaveLength(3)
@@ -893,29 +908,20 @@ describe('Sidebar：设备 → 项目', () => {
     expect(onArchiveProjectChat).toHaveBeenCalledWith(kChild1, sub1)
     expect(onActivateProjectChat).not.toHaveBeenCalled()
 
-    // 点击父任务上的折叠按钮收起子任务列表，不触发父任务激活，并持久化到 localStorage
-    const toggleBtn = within(queue).getByRole('button', {
-      name: '折叠 借券平台权限访问异常排查 的 3 个跨项目子任务',
-    })
-    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
-    fireEvent.click(toggleBtn)
-    expect(onActivateProjectChat).not.toHaveBeenCalled()
-    expect(within(queue).queryByRole('list', { name: '借券平台权限访问异常排查 的跨项目子任务' })).toBeNull()
-    expect(window.localStorage.getItem('starhive.v2.sidebarTaskSubtasksCollapsed')).toContain('t-parent')
-
-    // 重新挂载仍保持折叠态，再次点击恢复展开并清理持久化键
+    // 重新挂载仍保持展开态，再次点击折叠条收起并清理持久化键
     unmount()
     render(<Sidebar {...props} />)
     const queue2 = screen.getByRole('region', { name: '任务优先队列' })
-    expect(within(queue2).queryByRole('list', { name: '借券平台权限访问异常排查 的跨项目子任务' })).toBeNull()
-    const expandBtn = within(queue2).getByRole('button', {
-      name: '展开 借券平台权限访问异常排查 的 3 个跨项目子任务',
-    })
-    expect(expandBtn).toHaveAttribute('aria-expanded', 'false')
-    fireEvent.click(expandBtn)
     expect(
       within(queue2).getByRole('list', { name: '借券平台权限访问异常排查 的跨项目子任务' }),
     ).toBeInTheDocument()
-    expect(window.localStorage.getItem('starhive.v2.sidebarTaskSubtasksCollapsed')).toBeNull()
+    const collapseBtn = within(queue2).getByRole('button', {
+      name: '折叠 借券平台权限访问异常排查 的 3 个跨项目子任务',
+    })
+    expect(collapseBtn).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(collapseBtn)
+    expect(onActivateProjectChat).not.toHaveBeenCalled()
+    expect(within(queue2).queryByRole('list', { name: '借券平台权限访问异常排查 的跨项目子任务' })).toBeNull()
+    expect(window.localStorage.getItem('starhive.v2.sidebarTaskSubtasksExpanded')).toBeNull()
   })
 })
