@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { EDITOR_UI } from '../../copy'
@@ -6,6 +14,11 @@ import { Icon } from '../../icons'
 import { Button } from '../../ui'
 import { remoteDirname } from './editorTypes'
 import { hasLocalHtmlAssets, inlineHtmlLocalAssets } from './htmlPreviewAssets'
+import {
+  createHtmlPrintToken,
+  injectHtmlPrintBridge,
+  triggerHtmlIframePrint,
+} from './previewPdfExport'
 
 /**
  * 隔离沙箱属性：
@@ -17,6 +30,11 @@ import { hasLocalHtmlAssets, inlineHtmlLocalAssets } from './htmlPreviewAssets'
 export const HTML_PREVIEW_SANDBOX =
   'allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox'
 
+export interface HtmlPreviewHandle {
+  /** 通过隔离 `postMessage` 桥在沙箱内触发原生打印/另存为 PDF。 */
+  exportPdf: () => Promise<boolean>
+}
+
 export interface HtmlPreviewProps {
   html: string
   path: string
@@ -26,8 +44,11 @@ export interface HtmlPreviewProps {
   deviceId?: string
   refreshSeq: number
   fullscreen: boolean
+  exportingPdf?: boolean
   onRefresh: () => void
   onToggleFullscreen: () => void
+  onExportPdf?: () => void
+  onAssetsLoadingChange?: (loading: boolean) => void
 }
 
 /**
@@ -35,20 +56,29 @@ export interface HtmlPreviewProps {
  *
  * - 纯单文件 HTML（内联样式/脚本）首帧直接交给 `<iframe srcDoc>` 渲染，无额外 RPC；
  * - 若文档引用了本地相对路径 CSS / JS / 图片，且当前连接可用，则按需从远程设备读取并内联；
- * - 全屏切换仅调整容器定位，不重建 iframe，保留交互原型当前状态。
+ * - 全屏切换仅调整容器定位，不重建 iframe，保留交互原型当前状态；
+ * - 导出 PDF 在不放开 `allow-same-origin` 的前提下，由当前实例绑定令牌的 `postMessage` 桥在沙箱内打印。
  */
-export function HtmlPreview({
-  html,
-  path,
-  name,
-  connection,
-  connectionOpen = false,
-  deviceId,
-  refreshSeq,
-  fullscreen,
-  onRefresh,
-  onToggleFullscreen,
-}: HtmlPreviewProps): ReactNode {
+export const HtmlPreview = forwardRef<HtmlPreviewHandle, HtmlPreviewProps>(function HtmlPreview(
+  {
+    html,
+    path,
+    name,
+    connection,
+    connectionOpen = false,
+    deviceId,
+    refreshSeq,
+    fullscreen,
+    exportingPdf = false,
+    onRefresh,
+    onToggleFullscreen,
+    onExportPdf,
+    onAssetsLoadingChange,
+  },
+  ref,
+): ReactNode {
+  const iframeRef = useRef<HTMLIFrameElement>(null)
+  const printToken = useMemo(() => createHtmlPrintToken(), [path, refreshSeq])
   const baseDir = useMemo(() => remoteDirname(path), [path])
   const canLoadLocalAssets =
     connection !== null &&
@@ -75,15 +105,28 @@ export function HtmlPreview({
     void inlineHtmlLocalAssets(html, baseDir, {
       readText: async targetPath => (await connection.readFile(deviceId, targetPath)).content,
       readBytes: (targetPath, maxBytes) => connection.readFileBytes(deviceId, targetPath, maxBytes),
-    }).then(inlined => {
-      if (alive) {
-        setResolvedDoc({ source: html, path, refreshSeq, html: inlined })
-      }
     })
+      .catch(() => html)
+      .then(inlined => {
+        if (alive) {
+          setResolvedDoc({ source: html, path, refreshSeq, html: inlined })
+        }
+      })
     return () => {
       alive = false
     }
   }, [baseDir, connection, deviceId, html, needsAssetInlining, path, refreshSeq])
+
+  const hasResolvedAssets =
+    resolvedDoc !== null &&
+    resolvedDoc.source === html &&
+    resolvedDoc.path === path &&
+    resolvedDoc.refreshSeq === refreshSeq
+  const assetsLoading = needsAssetInlining && !hasResolvedAssets
+
+  useEffect(() => {
+    onAssetsLoadingChange?.(assetsLoading)
+  }, [assetsLoading, onAssetsLoadingChange])
 
   useEffect(() => {
     if (!fullscreen) return
@@ -97,14 +140,23 @@ export function HtmlPreview({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [fullscreen, onToggleFullscreen])
 
-  const srcDoc =
-    needsAssetInlining &&
-    resolvedDoc !== null &&
-    resolvedDoc.source === html &&
-    resolvedDoc.path === path &&
-    resolvedDoc.refreshSeq === refreshSeq
-      ? resolvedDoc.html
-      : html
+  useImperativeHandle(
+    ref,
+    () => ({
+      exportPdf: async () => {
+        const frame = iframeRef.current
+        if (frame === null) return false
+        return triggerHtmlIframePrint(frame, printToken, name)
+      },
+    }),
+    [name, printToken],
+  )
+
+  const baseSrcDoc = needsAssetInlining && hasResolvedAssets ? resolvedDoc.html : html
+  const srcDoc = useMemo(
+    () => injectHtmlPrintBridge(baseSrcDoc, printToken),
+    [baseSrcDoc, printToken],
+  )
 
   return (
     <div
@@ -118,6 +170,18 @@ export function HtmlPreview({
             {name}
           </span>
           <span className="grow" />
+          {onExportPdf !== undefined ? (
+            <Button
+              size="sm"
+              loading={exportingPdf}
+              disabled={exportingPdf || assetsLoading}
+              title={EDITOR_UI.exportPdfHint}
+              onClick={onExportPdf}
+            >
+              {exportingPdf ? null : <Icon name="printer" />}
+              {exportingPdf ? EDITOR_UI.exportingPdf : EDITOR_UI.exportPdf}
+            </Button>
+          ) : null}
           <Button size="sm" title={EDITOR_UI.htmlRefreshHint} onClick={onRefresh}>
             <Icon name="refresh" />
             {EDITOR_UI.refresh}
@@ -129,6 +193,7 @@ export function HtmlPreview({
         </div>
       ) : null}
       <iframe
+        ref={iframeRef}
         key={`${path}:${refreshSeq}`}
         className="ed-html-frame"
         title={name}
@@ -138,4 +203,4 @@ export function HtmlPreview({
       />
     </div>
   )
-}
+})
