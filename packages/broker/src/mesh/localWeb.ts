@@ -91,6 +91,51 @@ function tlsPublicInfoOf(material: DeviceTlsMaterial): {
   }
 }
 
+function extractCertSanIps(certPem: string): string[] {
+  try {
+    const san = new X509Certificate(certPem).subjectAltName ?? ''
+    const ips: string[] = []
+    for (const part of san.split(',')) {
+      const trimmed = part.trim()
+      if (trimmed.startsWith('IP Address:')) {
+        const ip = trimmed.slice('IP Address:'.length).trim()
+        if (ip !== '' && ip !== '0:0:0:0:0:0:0:1' && ip !== '::1') ips.push(ip)
+      }
+    }
+    return ips
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 若 `<root>/state/tls/{device.key,device.crt,ca.crt}` 存在且未过期（例如受系统钥匙串信任的私有 CA 签发证书），
+ * 本地 Web 服务优先复用该证书，使浏览器在 Zero-Hub 切换后依然零告警直接访问。
+ */
+function loadTrustedWebTlsFromDisk(root: string): DeviceTlsMaterial | null {
+  const tlsDir = join(root, 'state', 'tls')
+  const keyPath = join(tlsDir, 'device.key')
+  const certPath = join(tlsDir, 'device.crt')
+  const caPath = join(tlsDir, 'ca.crt')
+  if (!existsSync(keyPath) || !existsSync(certPath) || !existsSync(caPath)) return null
+  try {
+    const keyPem = readFileSync(keyPath, 'utf8')
+    const certPem = readFileSync(certPath, 'utf8')
+    const caPem = readFileSync(caPath, 'utf8')
+    const cert = new X509Certificate(certPem)
+    const validToMs = Date.parse(cert.validTo)
+    if (!Number.isFinite(validToMs) || validToMs <= Date.now() + 60_000) return null
+    return {
+      keyPem,
+      certPem,
+      caPem,
+      expiresAt: new Date(validToMs).toISOString(),
+    }
+  } catch {
+    return null
+  }
+}
+
 /**
  * 节点可开关本地 Web 服务管理器：
  * - 持久化 `<root>/state/node-config.json`；
@@ -360,16 +405,28 @@ export class LocalWebService implements WebConfigController {
     await this.router.close()
   }
 
+  private resolveWebTls(): DeviceTlsMaterial | null {
+    return (
+      loadTrustedWebTlsFromDisk(this.options.root) ??
+      this.options.certManager?.tlsMaterial ??
+      this.options.workspace?.tlsMaterial ??
+      null
+    )
+  }
+
   private async startServer(): Promise<void> {
     if (this.closing || this.server !== null) return
-    const tls = this.options.workspace?.tlsMaterial ?? this.options.certManager?.tlsMaterial ?? null
+    const tls = this.resolveWebTls()
     if (tls === null) {
       throw new Error('cannot start local web service before device TLS certificate is ready')
     }
     const hosts = ['127.0.0.1']
     if (this.config.bind === 'tailnet') {
       const tip = this.options.getTailnetIp?.()
-      if (tip !== undefined && tip !== '127.0.0.1') hosts.push(tip)
+      if (tip !== undefined && tip !== '127.0.0.1' && !hosts.includes(tip)) hosts.push(tip)
+      for (const sanIp of extractCertSanIps(tls.certPem)) {
+        if (!hosts.includes(sanIp)) hosts.push(sanIp)
+      }
     }
 
     const ws = this.options.workspace ?? null
@@ -383,7 +440,7 @@ export class LocalWebService implements WebConfigController {
       ...(this.bridge !== null ? { authorityBridge: this.bridge } : {}),
       tls,
       getTlsInfo: () => {
-        const mat = this.options.workspace?.tlsMaterial ?? this.options.certManager?.tlsMaterial ?? null
+        const mat = this.resolveWebTls()
         return mat === null ? undefined : tlsPublicInfoOf(mat)
       },
       ...(ws !== null
