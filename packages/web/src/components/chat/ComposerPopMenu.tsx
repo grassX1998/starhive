@@ -304,26 +304,6 @@ export function ComposerPopMenu({
         {CHAT_UI.sendMenuTitle}
       </div>,
     )
-    if (canQueue) {
-      items.push(
-        <button
-          key="queue"
-          type="button"
-          role="menuitem"
-          className="mi"
-          onClick={() => {
-            onClosePop()
-            onDeliver('queue')
-          }}
-        >
-          <Icon name="clock" />
-          <span className="grow">
-            {CHAT_UI.sendQueue}
-            <small>{CHAT_UI.sendQueueDesc}</small>
-          </span>
-        </button>,
-      )
-    }
     if (canSteer) {
       items.push(
         <button
@@ -340,6 +320,26 @@ export function ComposerPopMenu({
           <span className="grow">
             {CHAT_UI.sendSteer}
             <small>{CHAT_UI.sendSteerDesc}</small>
+          </span>
+        </button>,
+      )
+    }
+    if (canQueue) {
+      items.push(
+        <button
+          key="queue"
+          type="button"
+          role="menuitem"
+          className="mi"
+          onClick={() => {
+            onClosePop()
+            onDeliver('queue')
+          }}
+        >
+          <Icon name="clock" />
+          <span className="grow">
+            {CHAT_UI.sendQueue}
+            <small>{CHAT_UI.sendQueueDesc}</small>
           </span>
         </button>,
       )

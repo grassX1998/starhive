@@ -135,6 +135,23 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const canSteer = features.has('steer')
   const canInterrupt = features.has('interrupt')
   const canSendWhileBusy = canQueue || canSteer || canInterrupt
+  const defaultRunningDelivery: ChatSendDelivery | undefined = canSteer
+    ? 'steer'
+    : canQueue
+      ? 'queue'
+      : undefined
+  const secondaryRunningDelivery: ChatSendDelivery | undefined = canSteer
+    ? canQueue
+      ? 'queue'
+      : canInterrupt
+        ? 'interrupt'
+        : undefined
+    : canInterrupt
+      ? 'interrupt'
+      : undefined
+  const primaryRunningDelivery: ChatSendDelivery | undefined =
+    defaultRunningDelivery ?? (canInterrupt ? 'interrupt' : undefined)
+  const runningDeliveryCount = Number(canSteer) + Number(canQueue) + Number(canInterrupt)
   const shellEnabled = features.has('shell')
   const {
     modelGroups,
@@ -385,10 +402,10 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
       event.preventDefault()
       if (props.busy && !shell) {
         if (event.metaKey || event.ctrlKey) {
-          const delivery = canSteer ? 'steer' : canInterrupt ? 'interrupt' : canQueue ? 'queue' : undefined
+          const delivery = secondaryRunningDelivery ?? defaultRunningDelivery
           if (delivery !== undefined) deliver(delivery)
-        } else if (canQueue) {
-          deliver('queue')
+        } else if (defaultRunningDelivery !== undefined) {
+          deliver(defaultRunningDelivery)
         }
         return
       }
@@ -403,9 +420,44 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         ? CHAT_UI.shellPlaceholder
         : !props.connectionOpen || !props.deviceOnline
           ? CHAT_UI.offlineBar
-          : props.busy && canQueue
-            ? '继续输入，会排队到这一轮结束后发送…'
-            : CHAT_UI.placeholder(KIND_LABEL[props.engine])
+          : props.busy && canSteer
+            ? CHAT_UI.composerPlaceholderSteer
+            : props.busy && canQueue
+              ? CHAT_UI.composerPlaceholderQueue
+              : CHAT_UI.placeholder(KIND_LABEL[props.engine])
+
+  const primaryRunningButton =
+    primaryRunningDelivery === undefined ? null : (
+      <button
+        type="button"
+        className="btn sm pri"
+        title={
+          primaryRunningDelivery === 'steer'
+            ? CHAT_UI.sendSteerDesc
+            : primaryRunningDelivery === 'queue'
+              ? CHAT_UI.sendQueueDesc
+              : CHAT_UI.sendNowDesc
+        }
+        aria-label={
+          primaryRunningDelivery === 'steer'
+            ? CHAT_UI.sendSteer
+            : primaryRunningDelivery === 'queue'
+              ? CHAT_UI.sendQueue
+              : CHAT_UI.sendNow
+        }
+        disabled={!canSend}
+        onClick={() => deliver(primaryRunningDelivery)}
+      >
+        <Icon name={primaryRunningDelivery === 'queue' ? 'clock' : 'send'} />
+        <span className="lbl">
+          {primaryRunningDelivery === 'steer'
+            ? CHAT_UI.sendSteer
+            : primaryRunningDelivery === 'queue'
+              ? CHAT_UI.sendQueue
+              : CHAT_UI.sendNow}
+        </span>
+      </button>
+    )
 
   return (
     <div className="ccomposer" ref={composerRef}>
@@ -470,10 +522,14 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         ) : props.busy ? (
           <span>
             {[
-              canQueue ? CHAT_UI.composerHintRunning : '',
-              canSteer
-                ? CHAT_UI.composerHintSteer(MOD)
-                : canInterrupt
+              defaultRunningDelivery === 'steer'
+                ? CHAT_UI.composerHintRunningSteer
+                : defaultRunningDelivery === 'queue'
+                  ? CHAT_UI.composerHintRunning
+                  : '',
+              secondaryRunningDelivery === 'queue'
+                ? CHAT_UI.composerHintQueue(MOD)
+                : secondaryRunningDelivery === 'interrupt'
                   ? CHAT_UI.composerHintNow(MOD)
                   : '',
             ]
@@ -580,45 +636,27 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
                 <Icon name="stop" />
                 <span className="lbl">{CHAT_UI.stop}</span>
               </button>
-              {canQueue ? (
-                <span className="split">
-                  <button
-                    type="button"
-                    className="btn sm pri"
-                    title={CHAT_UI.sendQueueDesc}
-                    aria-label={CHAT_UI.sendQueue}
-                    disabled={!canSend}
-                    onClick={() => deliver('queue')}
-                  >
-                    <Icon name="clock" />
-                    <span className="lbl">{CHAT_UI.sendQueue}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn sm pri"
-                    title={CHAT_UI.sendMenuTitle}
-                    aria-label={CHAT_UI.sendMenuTitle}
-                    disabled={offline}
-                    onClick={() => {
-                      setPop(pop === 'send' ? null : 'send')
-                      setPopIndex(0)
-                    }}
-                  >
-                    <Icon name="chev" className="chev dn" />
-                  </button>
-                </span>
-              ) : canSteer || canInterrupt ? (
-                <button
-                  type="button"
-                  className="btn sm pri"
-                  title={canSteer ? CHAT_UI.sendSteerDesc : CHAT_UI.sendNowDesc}
-                  aria-label={canSteer ? CHAT_UI.sendSteer : CHAT_UI.sendNow}
-                  disabled={!canSend}
-                  onClick={() => deliver(canSteer ? 'steer' : 'interrupt')}
-                >
-                  <Icon name="send" />
-                  <span className="lbl">{canSteer ? CHAT_UI.sendSteer : CHAT_UI.sendNow}</span>
-                </button>
+              {primaryRunningButton !== null ? (
+                runningDeliveryCount > 1 ? (
+                  <span className="split">
+                    {primaryRunningButton}
+                    <button
+                      type="button"
+                      className="btn sm pri"
+                      title={CHAT_UI.sendMenuTitle}
+                      aria-label={CHAT_UI.sendMenuTitle}
+                      disabled={offline}
+                      onClick={() => {
+                        setPop(pop === 'send' ? null : 'send')
+                        setPopIndex(0)
+                      }}
+                    >
+                      <Icon name="chev" className="chev dn" />
+                    </button>
+                  </span>
+                ) : (
+                  primaryRunningButton
+                )
               ) : null}
             </>
           ) : (
