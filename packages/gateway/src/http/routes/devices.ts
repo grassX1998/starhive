@@ -6,6 +6,12 @@ import {
   createSessionRequestSchema,
   createSessionResponseSchema,
   deleteProjectResponseSchema,
+  deviceEngineLoginCancelResponseSchema,
+  deviceEngineLoginPollResponseSchema,
+  deviceEngineLoginStartRequestSchema,
+  deviceEngineLoginStartResponseSchema,
+  deviceEngineLoginSubmitRequestSchema,
+  deviceEngineLoginSubmitResponseSchema,
   deviceEnginesProbeAuthResponseSchema,
   deviceEnginesResponseSchema,
   deviceListQuerySchema,
@@ -304,6 +310,75 @@ export async function handleDeviceRoutes(
     }
     const payload = { engines }
     assertDto(deviceEnginesProbeAuthResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  const engineLoginStartMatch = /^\/api\/devices\/([^/]+)\/engines\/([^/]+)\/login\/start$/.exec(pathname)
+  if (engineLoginStartMatch !== null) {
+    ensureMethod(method, ['POST'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(engineLoginStartMatch[1] as string)
+    const engine = decodeParam(engineLoginStartMatch[2] as string)
+    if (deps.store.getDevice(deviceId) === undefined) {
+      throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    if (!(ENGINE_NAMES as readonly string[]).includes(engine)) {
+      throw new HttpError(404, 'NOT_FOUND', `unknown engine ${engine}`)
+    }
+    const body = parsePayload(deviceEngineLoginStartRequestSchema, (await readJsonBody(req)) ?? {})
+    const payload = await deps.engines.startLogin(deviceId, engine as EngineName, body.method)
+    assertDto(deviceEngineLoginStartResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  const engineLoginSubmitMatch = /^\/api\/devices\/([^/]+)\/engines\/login\/([^/]+)\/submit$/.exec(pathname)
+  if (engineLoginSubmitMatch !== null) {
+    ensureMethod(method, ['POST'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(engineLoginSubmitMatch[1] as string)
+    const sessionId = decodeParam(engineLoginSubmitMatch[2] as string)
+    const body = parsePayload(deviceEngineLoginSubmitRequestSchema, (await readJsonBody(req)) ?? {})
+    const payload = await deps.engines.submitLogin(deviceId, sessionId, body.input)
+    assertDto(deviceEngineLoginSubmitResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  const engineLoginCancelMatch = /^\/api\/devices\/([^/]+)\/engines\/login\/([^/]+)\/cancel$/.exec(pathname)
+  if (engineLoginCancelMatch !== null) {
+    ensureMethod(method, ['POST'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(engineLoginCancelMatch[1] as string)
+    const sessionId = decodeParam(engineLoginCancelMatch[2] as string)
+    const payload = await deps.engines.cancelLogin(deviceId, sessionId)
+    assertDto(deviceEngineLoginCancelResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  const engineLoginPollMatch = /^\/api\/devices\/([^/]+)\/engines\/login\/([^/]+)$/.exec(pathname)
+  if (engineLoginPollMatch !== null) {
+    ensureMethod(method, ['GET'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(engineLoginPollMatch[1] as string)
+    const sessionId = decodeParam(engineLoginPollMatch[2] as string)
+    const polled = await deps.engines.pollLogin(deviceId, sessionId)
+    let engines = polled.engines
+    if (engines !== undefined) {
+      if (!restHasEnginesV2(req)) {
+        engines = projectEngineStatusMapWithoutSystemEngines(engines)
+      }
+      if (!restHasAgentConfigV3(req)) {
+        engines = projectEngineStatusMapWithoutAuth(engines)
+      }
+    }
+    const payload = {
+      session: polled.session,
+      ...(engines !== undefined ? { engines } : {}),
+    }
+    assertDto(deviceEngineLoginPollResponseSchema, payload)
     sendJson(res, 200, payload)
     return true
   }

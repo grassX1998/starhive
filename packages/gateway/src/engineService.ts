@@ -8,11 +8,16 @@ import {
   protocolError,
   type AgentConfigSystemEngineUpdateItem,
   type AgentConfigSystemEngineUpdateResponse,
+  type DeviceEngineLoginCancelResponse,
+  type DeviceEngineLoginPollResponse,
+  type DeviceEngineLoginStartResponse,
+  type DeviceEngineLoginSubmitResponse,
   type DeviceEnginesProbeAuthResponse,
   type DeviceEnginesResponse,
   type EngineEnsureResponse,
   type EngineInstallPolicy,
   type EngineLockEntry,
+  type EngineLoginMethod,
   type EngineName,
   type EnginePlatform,
   type EngineStatusMap,
@@ -331,6 +336,83 @@ export class EngineService {
     this.deps.store.setDeviceEngines(deviceId, engines)
     this.deps.uiHub()?.enginesStatus(deviceId, engines)
     return { engines }
+  }
+
+  /** 启动目标设备指定引擎的托管网页登录。 */
+  async startLogin(
+    deviceId: string,
+    engine: EngineName,
+    method?: EngineLoginMethod,
+  ): Promise<DeviceEngineLoginStartResponse> {
+    if (this.deps.store.getDevice(deviceId) === undefined) {
+      throw protocolError('NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    if (!this.deps.brokerHub.isOnline(deviceId)) {
+      throw protocolError('BROKER_DISCONNECTED', `device ${deviceId} is offline`)
+    }
+    if (!this.deps.brokerHub.hasFeature(deviceId, 'engines.v1')) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} did not negotiate engines.v1`,
+      )
+    }
+    if (isSystemEngine(engine) && !this.deps.brokerHub.hasEnginesV2(deviceId)) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} did not negotiate engines.v2`,
+      )
+    }
+    return this.deps.brokerHub.request(deviceId, 'engines.loginStart', {
+      engine,
+      ...(method !== undefined ? { method } : {}),
+    })
+  }
+
+  /** 轮询托管网页登录状态；成功返回 engines 时顺带持久化与广播。 */
+  async pollLogin(deviceId: string, sessionId: string): Promise<DeviceEngineLoginPollResponse> {
+    if (this.deps.store.getDevice(deviceId) === undefined) {
+      throw protocolError('NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    if (!this.deps.brokerHub.isOnline(deviceId)) {
+      throw protocolError('BROKER_DISCONNECTED', `device ${deviceId} is offline`)
+    }
+    const response = await this.deps.brokerHub.request(deviceId, 'engines.loginPoll', { sessionId })
+    if (response.engines !== undefined) {
+      const engines = this.deps.brokerHub.hasEnginesV2(deviceId)
+        ? response.engines
+        : projectEngineStatusMapWithoutSystemEngines(response.engines)
+      this.deps.store.setDeviceEngines(deviceId, engines)
+      this.deps.uiHub()?.enginesStatus(deviceId, engines)
+      return { session: response.session, engines }
+    }
+    return response
+  }
+
+  /** 向托管网页登录会话提交浏览器授权码或回调链接。 */
+  async submitLogin(
+    deviceId: string,
+    sessionId: string,
+    input: string,
+  ): Promise<DeviceEngineLoginSubmitResponse> {
+    if (this.deps.store.getDevice(deviceId) === undefined) {
+      throw protocolError('NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    if (!this.deps.brokerHub.isOnline(deviceId)) {
+      throw protocolError('BROKER_DISCONNECTED', `device ${deviceId} is offline`)
+    }
+    return this.deps.brokerHub.request(deviceId, 'engines.loginSubmit', { sessionId, input })
+  }
+
+  /** 取消托管网页登录会话。 */
+  async cancelLogin(deviceId: string, sessionId: string): Promise<DeviceEngineLoginCancelResponse> {
+    if (this.deps.store.getDevice(deviceId) === undefined) {
+      throw protocolError('NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    if (!this.deps.brokerHub.isOnline(deviceId)) {
+      throw protocolError('BROKER_DISCONNECTED', `device ${deviceId} is offline`)
+    }
+    await this.deps.brokerHub.request(deviceId, 'engines.loginCancel', { sessionId })
+    return { ok: true }
   }
 
   /** 设备上线（hello 完成）：按设备策略自动下发缺失或版本未对齐的已启用引擎。 */

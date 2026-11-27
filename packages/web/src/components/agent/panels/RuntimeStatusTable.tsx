@@ -213,6 +213,7 @@ export interface RuntimeStatusTableProps {
   onToggleLog: (rowKey: string) => void
   onUpdateDeviceEngine: (device: DeviceSummary, engine: EngineName) => void
   onProbeAuth: (device: DeviceSummary) => void
+  onWebLogin?: (device: DeviceSummary, plugin: WebAgentPlugin) => void
   onSelectPlugin?: (engine: EngineName) => void
 }
 
@@ -272,7 +273,7 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
           const showLoginAction =
             hasEngines &&
             isOnline &&
-            ctx.onOpenLoginTerminal !== undefined &&
+            (props.onWebLogin !== undefined || ctx.onOpenLoginTerminal !== undefined) &&
             loginCmd !== undefined &&
             (auth?.loggedIn === false || (auth === undefined && modeOnDevice === 'subscription')) &&
             (status.status !== 'missing' || modeOnDevice === 'subscription')
@@ -508,15 +509,20 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
                       <button
                         type="button"
                         className="btn sm ghost"
-                        title={`在 ${device.hostname} 终端运行 ${loginCmd}`}
-                        onClick={() =>
-                          void ctx.onOpenLoginTerminal?.(
-                            device.deviceId,
-                            engine as ChatEngine,
-                            loginCmd,
-                          )
-                        }
+                        title={`通过网页登录 ${device.hostname} 上的 ${plugin.descriptor.label}`}
+                        onClick={() => {
+                          if (props.onWebLogin !== undefined) {
+                            props.onWebLogin(device, plugin)
+                          } else {
+                            void ctx.onOpenLoginTerminal?.(
+                              device.deviceId,
+                              engine as ChatEngine,
+                              loginCmd,
+                            )
+                          }
+                        }}
                       >
+                        <Icon name="globe" />
                         {AGENT_UI.enginesV2.loginAction}
                       </button>
                     ) : null}

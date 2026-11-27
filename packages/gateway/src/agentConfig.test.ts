@@ -800,6 +800,131 @@ describe('agentConfig.v3 多 Provider / 订阅鉴权 / probeAuth 兼容与隔离
     }
   })
 
+  it('POST/GET /api/devices/:id/engines/*/login/* 完整转发托管网页登录并同步登录态', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const creds = await enrollDevice(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, creds, [
+        'engines.v1',
+        'engines.v2',
+        'agentConfig.v3',
+      ])
+      try {
+        await brokerHello(broker)
+        await waitDeviceStatus(test.gateway, cookie, creds.deviceId, 'online')
+
+        const now = Date.now()
+        const startTask = api(
+          test.gateway,
+          `/api/devices/${creds.deviceId}/engines/codex/login/start`,
+          {
+            method: 'POST',
+            cookie,
+            headers: { [FEATURE_HEADER]: 'engines.v1,engines.v2,agentConfig.v3' },
+            body: { method: 'device' },
+          },
+        )
+        const startReq = await broker.nextRequest('engines.loginStart')
+        expect(startReq.body).toEqual({ engine: 'codex', method: 'device' })
+        broker.sendResponse(startReq.id, {
+          session: {
+            sessionId: 'sess-codex-1',
+            engine: 'codex',
+            method: 'device',
+            status: 'awaiting_browser',
+            authUrl: 'https://auth.openai.com/codex/device',
+            userCode: '55RE-U8ULF',
+            needsInput: false,
+            startedAt: now,
+            updatedAt: now,
+          },
+        })
+        const startRes = await startTask
+        expect(startRes.status).toBe(200)
+        const startJson = (await startRes.json()) as any
+        expect(startJson.session.userCode).toBe('55RE-U8ULF')
+
+        const submitTask = api(
+          test.gateway,
+          `/api/devices/${creds.deviceId}/engines/login/sess-codex-1/submit`,
+          {
+            method: 'POST',
+            cookie,
+            headers: { [FEATURE_HEADER]: 'engines.v1,engines.v2,agentConfig.v3' },
+            body: { input: 'code-123' },
+          },
+        )
+        const submitReq = await broker.nextRequest('engines.loginSubmit')
+        expect(submitReq.body).toEqual({ sessionId: 'sess-codex-1', input: 'code-123' })
+        broker.sendResponse(submitReq.id, {
+          session: {
+            sessionId: 'sess-codex-1',
+            engine: 'codex',
+            method: 'device',
+            status: 'submitting',
+            needsInput: false,
+            startedAt: now,
+            updatedAt: now + 10,
+          },
+        })
+        expect((await submitTask).status).toBe(200)
+
+        const pollTask = api(
+          test.gateway,
+          `/api/devices/${creds.deviceId}/engines/login/sess-codex-1`,
+          {
+            method: 'GET',
+            cookie,
+            headers: { [FEATURE_HEADER]: 'engines.v1,engines.v2,agentConfig.v3' },
+          },
+        )
+        const pollReq = await broker.nextRequest('engines.loginPoll')
+        expect(pollReq.body).toEqual({ sessionId: 'sess-codex-1' })
+        broker.sendResponse(pollReq.id, {
+          session: {
+            sessionId: 'sess-codex-1',
+            engine: 'codex',
+            method: 'device',
+            status: 'succeeded',
+            needsInput: false,
+            auth: { loggedIn: true, account: 'bob@openai.example', source: 'host-auth-json' },
+            startedAt: now,
+            updatedAt: now + 20,
+          },
+          engines: {
+            claude: { status: 'ready', activeVersion: '2.1.330', auth: { loggedIn: false } },
+            codex: {
+              status: 'ready',
+              activeVersion: '0.172.0',
+              auth: { loggedIn: true, account: 'bob@openai.example', source: 'host-auth-json' },
+            },
+            opencode: { status: 'ready', activeVersion: '2.4.2', auth: { loggedIn: false } },
+            agy: { status: 'ready', activeVersion: '1.5.18', auth: { loggedIn: false } },
+          },
+        })
+        const pollRes = await pollTask
+        expect(pollRes.status).toBe(200)
+        const pollJson = (await pollRes.json()) as any
+        expect(pollJson.session.status).toBe('succeeded')
+        expect(pollJson.engines.codex.auth?.account).toBe('bob@openai.example')
+
+        // 校验 gateway 已持久化最新登录态
+        const devicesJson = (await (
+          await api(test.gateway, '/api/devices', {
+            cookie,
+            headers: { [FEATURE_HEADER]: 'engines.v1,engines.v2,agentConfig.v3' },
+          })
+        ).json()) as any
+        expect(devicesJson.devices[0].engines.codex.auth?.account).toBe('bob@openai.example')
+      } finally {
+        broker.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+
   it('POST /api/agent-config/providers/sync-models 同步 /v1/models 落盘、幂等、草稿与脱敏', async () => {
     let failUpstream = false
     const upstream = createServer((req, res) => {

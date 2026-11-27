@@ -27,6 +27,7 @@ import {
   withProviderModelsSynced,
 } from '../agentModel'
 import { WEB_AGENT_PLUGINS } from '../plugins/registry'
+import { EngineWebLoginModal } from '../EngineWebLoginModal'
 import { AgentAutoUpdateCard } from './AgentAutoUpdateCard'
 import { AgentPluginDetailView } from './AgentPluginDetailView'
 import { AgentRuntimeOverview } from './AgentRuntimeStatus'
@@ -60,6 +61,10 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     EngineAutoUpdateStatusResponse | undefined
   >(undefined)
   const [runningAutoUpdate, setRunningAutoUpdate] = useState(false)
+  const [loginTarget, setLoginTarget] = useState<{
+    device: DeviceSummary
+    engine: EngineName
+  } | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -512,6 +517,9 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
                   void handleUpdateDevicePolicy(device, policy)
                 }
                 onProbeAuth={device => void handleProbeAuth(device)}
+                onWebLogin={(device, plugin) =>
+                  setLoginTarget({ device, engine: plugin.descriptor.id })
+                }
                 onSelectPlugin={engine => setSelectedId(engine)}
               />
             </>
@@ -546,11 +554,34 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
               }
               onSyncProviderModels={provider => void handleSyncProviderModels(provider)}
               onProbeAuth={device => void handleProbeAuth(device)}
+              onWebLogin={(device, plugin) =>
+                setLoginTarget({ device, engine: plugin.descriptor.id })
+              }
               onRunAutoUpdate={engine => void handleRunAutoUpdate(engine)}
             />
           )}
         </div>
       </div>
+
+      {loginTarget !== null ? (
+        <EngineWebLoginModal
+          api={ctx.api}
+          device={loginTarget.device}
+          engine={loginTarget.engine}
+          onClose={() => setLoginTarget(null)}
+          onToast={ctx.onToast}
+          onSucceeded={engines => {
+            if (engines !== undefined) {
+              setProbedEngines(prev => ({ ...prev, [loginTarget.device.deviceId]: engines }))
+            } else {
+              void handleProbeAuth(loginTarget.device)
+            }
+          }}
+          {...(ctx.onOpenLoginTerminal !== undefined
+            ? { onFallbackTerminal: ctx.onOpenLoginTerminal }
+            : {})}
+        />
+      ) : null}
     </>
   )
 }

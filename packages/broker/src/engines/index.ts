@@ -21,6 +21,23 @@ export type {
   SystemExecResult,
   SystemProbeResult,
 } from './system.js'
+export {
+  EngineLoginError,
+  createEngineLoginManager,
+  extractDeviceCode,
+  extractHttpsUrls,
+  extractLocalCallbackPort,
+  parseMatchingLoopbackCallback,
+  stripAnsi,
+} from './login.js'
+export type {
+  EngineLoginManager,
+  EngineLoginManagerOptions,
+  EngineLoginPollResult,
+  LoginPtyProcess,
+  LoginPtySpawner,
+  LoopbackForwarder,
+} from './login.js'
 export type {
   EngineManager,
   EngineManagerOptions,

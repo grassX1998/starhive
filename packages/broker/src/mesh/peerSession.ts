@@ -21,7 +21,7 @@ import {
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { ChatManager } from '../chat/manager.js'
-import type { EngineManager } from '../engines/index.js'
+import type { EngineLoginManager, EngineManager } from '../engines/index.js'
 import type { SystemEngineProbe } from '../engines/system.js'
 import { createExecManager, type ExecManager } from '../exec.js'
 import { createFsManager, type FsManager } from '../fs.js'
@@ -76,6 +76,7 @@ export interface DeviceRuntimeDeps {
   deliveryAutopilot?: DeliveryAutopilot | null
   engines: EngineManager | null
   systemEngines: SystemEngineProbe | null
+  engineLogin?: EngineLoginManager | null
   agentConfig: AgentConfigManager | null
   updater: Updater | null
   projects: LocalProjectsStore | null
@@ -216,6 +217,9 @@ export class PeerSession {
         ? { deliveryAutopilot: this.runtime.deps.deliveryAutopilot }
         : {}),
       systemEngines: this.runtime.deps.systemEngines,
+      ...(this.runtime.deps.engineLogin !== undefined
+        ? { engineLogin: this.runtime.deps.engineLogin }
+        : {}),
       hasFeature: feature => this.hasFeature(feature),
       requireFeature: feature => {
         if (!this.hasFeature(feature)) {

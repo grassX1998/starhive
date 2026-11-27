@@ -40,6 +40,7 @@ export interface AgentRuntimeOverviewProps {
   onUpdateDeviceEngine: (device: DeviceSummary, engine: EngineName) => void
   onUpdateDevicePolicy?: (device: DeviceSummary, policy: EngineInstallPolicy) => void
   onProbeAuth: (device: DeviceSummary) => void
+  onWebLogin?: (device: DeviceSummary, plugin: WebAgentPlugin) => void
   onSelectPlugin: (engine: EngineName) => void
 }
 
@@ -265,6 +266,7 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                 onToggleLog={props.onToggleLog}
                 onUpdateDeviceEngine={props.onUpdateDeviceEngine}
                 onProbeAuth={props.onProbeAuth}
+                {...(props.onWebLogin !== undefined ? { onWebLogin: props.onWebLogin } : {})}
                 onSelectPlugin={props.onSelectPlugin}
               />
             ) : null}
@@ -465,6 +467,7 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                 onToggleLog={props.onToggleLog}
                 onUpdateDeviceEngine={props.onUpdateDeviceEngine}
                 onProbeAuth={props.onProbeAuth}
+                {...(props.onWebLogin !== undefined ? { onWebLogin: props.onWebLogin } : {})}
                 onSelectPlugin={props.onSelectPlugin}
               />
             ) : null}

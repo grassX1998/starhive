@@ -18,7 +18,15 @@ import {
   createSessionRequestSchema,
   createSessionResponseSchema,
   deleteProjectResponseSchema,
+  deviceEngineLoginCancelResponseSchema,
+  deviceEngineLoginPollResponseSchema,
+  deviceEngineLoginStartRequestSchema,
+  deviceEngineLoginStartResponseSchema,
+  deviceEngineLoginSubmitRequestSchema,
+  deviceEngineLoginSubmitResponseSchema,
+  deviceEnginesProbeAuthResponseSchema,
   deviceListResponseSchema,
+  ENGINE_NAMES,
   execRequestSchema,
   execResponseSchema,
   gatewayInfoResponseSchema,
@@ -39,12 +47,15 @@ import {
   projectDeviceSummaryWithoutEngineAuth,
   projectDeviceSummaryWithoutMesh,
   projectDeviceSummaryWithoutSystemEngines,
+  projectEngineStatusMapWithoutAuth,
+  projectEngineStatusMapWithoutSystemEngines,
   projectLegacyDeviceSummary,
   projectListResponseSchema,
   projectRequestSchema,
   projectSessionsWithoutSystemEngines,
   usageQueryResponseSchema,
   type DeviceSummary,
+  type EngineName,
   type ErrorCode,
 } from '@starhive/protocol'
 import { WebSocketServer } from 'ws'
@@ -498,6 +509,97 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         return
       }
       throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+    }
+
+    const engineProbeAuthMatch = /^\/api\/devices\/([^/]+)\/engines\/probe-auth$/.exec(pathname)
+    if (engineProbeAuthMatch !== null) {
+      if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      const deviceId = decodeURIComponent(engineProbeAuthMatch[1] as string)
+      const probed = await deps.router.request(deviceId, 'engines.probeAuth', {})
+      const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
+      let engines = hasEnginesV2(restFeatures)
+        ? probed.engines
+        : projectEngineStatusMapWithoutSystemEngines(probed.engines)
+      if (!hasAgentConfigV3(restFeatures)) {
+        engines = projectEngineStatusMapWithoutAuth(engines)
+      }
+      sendJson(req, res, 200, deviceEnginesProbeAuthResponseSchema.parse({ engines }))
+      return
+    }
+
+    const engineLoginStartMatch = /^\/api\/devices\/([^/]+)\/engines\/([^/]+)\/login\/start$/.exec(
+      pathname,
+    )
+    if (engineLoginStartMatch !== null) {
+      if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      const deviceId = decodeURIComponent(engineLoginStartMatch[1] as string)
+      const engine = decodeURIComponent(engineLoginStartMatch[2] as string)
+      if (!(ENGINE_NAMES as readonly string[]).includes(engine)) {
+        throw new WebHttpError(404, 'NOT_FOUND', `unknown engine ${engine}`)
+      }
+      const body = parsePayload(deviceEngineLoginStartRequestSchema, (await readJsonBody(req)) ?? {})
+      const resBody = await deps.router.request(deviceId, 'engines.loginStart', {
+        engine: engine as EngineName,
+        ...(body.method !== undefined ? { method: body.method } : {}),
+      })
+      sendJson(req, res, 200, deviceEngineLoginStartResponseSchema.parse(resBody))
+      return
+    }
+
+    const engineLoginSubmitMatch = /^\/api\/devices\/([^/]+)\/engines\/login\/([^/]+)\/submit$/.exec(
+      pathname,
+    )
+    if (engineLoginSubmitMatch !== null) {
+      if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      const deviceId = decodeURIComponent(engineLoginSubmitMatch[1] as string)
+      const sessionId = decodeURIComponent(engineLoginSubmitMatch[2] as string)
+      const body = parsePayload(deviceEngineLoginSubmitRequestSchema, (await readJsonBody(req)) ?? {})
+      const resBody = await deps.router.request(deviceId, 'engines.loginSubmit', {
+        sessionId,
+        input: body.input,
+      })
+      sendJson(req, res, 200, deviceEngineLoginSubmitResponseSchema.parse(resBody))
+      return
+    }
+
+    const engineLoginCancelMatch = /^\/api\/devices\/([^/]+)\/engines\/login\/([^/]+)\/cancel$/.exec(
+      pathname,
+    )
+    if (engineLoginCancelMatch !== null) {
+      if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      const deviceId = decodeURIComponent(engineLoginCancelMatch[1] as string)
+      const sessionId = decodeURIComponent(engineLoginCancelMatch[2] as string)
+      await deps.router.request(deviceId, 'engines.loginCancel', { sessionId })
+      sendJson(req, res, 200, deviceEngineLoginCancelResponseSchema.parse({ ok: true }))
+      return
+    }
+
+    const engineLoginPollMatch = /^\/api\/devices\/([^/]+)\/engines\/login\/([^/]+)$/.exec(pathname)
+    if (engineLoginPollMatch !== null) {
+      if (method !== 'GET') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      const deviceId = decodeURIComponent(engineLoginPollMatch[1] as string)
+      const sessionId = decodeURIComponent(engineLoginPollMatch[2] as string)
+      const polled = await deps.router.request(deviceId, 'engines.loginPoll', { sessionId })
+      const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
+      let engines = polled.engines
+      if (engines !== undefined) {
+        if (!hasEnginesV2(restFeatures)) {
+          engines = projectEngineStatusMapWithoutSystemEngines(engines)
+        }
+        if (!hasAgentConfigV3(restFeatures)) {
+          engines = projectEngineStatusMapWithoutAuth(engines)
+        }
+      }
+      sendJson(
+        req,
+        res,
+        200,
+        deviceEngineLoginPollResponseSchema.parse({
+          session: polled.session,
+          ...(engines !== undefined ? { engines } : {}),
+        }),
+      )
+      return
     }
 
     if (pathname === '/api/usage') {
