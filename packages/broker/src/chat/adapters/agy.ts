@@ -1,7 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
 
 import type {
   ChatApprovalDecision,
@@ -12,7 +9,6 @@ import type {
   ChatChildHistoryResponse,
   ChatEngine,
   ChatMode,
-  ChatQueueItem,
   ChatToolDetail,
 } from '@starhive/protocol'
 
@@ -28,8 +24,7 @@ import {
   type SendPayload,
   type SetModelRequest,
 } from '../contracts.js'
-import { buildPlanEnv, resolveAgyBrainDir } from '../host/planWatcher.js'
-import { paginateChildHistoryEntries } from './shared/childHistory.js'
+import { buildPlanEnv } from '../host/planWatcher.js'
 import { terminateChildProcess } from './shared/process.js'
 import { applyExtraPathDirs, collectSecretValues, redactSecrets } from './shared/redactor.js'
 import {
@@ -42,18 +37,14 @@ import {
   PROTOCOL_VERSION,
   SIGTERM_GRACE_MS,
   STDERR_TAIL_CHARS,
-  SUMMARY_LIMIT,
   buildAgyMcpCatalog,
-  buildAgyQuestions,
+  buildAgyPromptBlocks,
   buildAgySendText,
-  buildAgyToolState,
   classifyWarning,
   composeAgyInstructions,
   contentText,
   currentModelFromOptions,
-  diffOf,
   escapeLeadingSlash,
-  extractAgySubagentRef,
   formatAgyQuestionAnswer,
   isAgyMode,
   isAgyNativeMode,
@@ -63,27 +54,20 @@ import {
   parseAgyPermissionRequest,
   parseAgyPlanEntries,
   parseAgySessionModels,
-  parseAgyTranscriptEntries,
   parseAvailableCommands,
   positiveInt,
-  queuePreview,
-  readImageBlocks,
+  readAgyChildHistory,
   resolveAgyTurnOutcome,
-  safeJson,
   scanAgyDirectorySkills,
   supportsSystemPromptAppend,
-  toolOutput,
-  toolPresentation,
-  toolStatus,
-  truncate,
   usageFromResult,
   type ActiveTurn,
   type AgyPendingQuestion,
-  type AgyQueuedItem,
   type PendingPermission,
-  type ToolState,
 } from './agy/helpers.js'
+import { AgyPendingQueue } from './agy/queue.js'
 import { AgyRpcTransport } from './agy/rpc.js'
+import { AgyToolTracker } from './agy/tools.js'
 
 export { AGY_SLASH_ESCAPE, classifyWarning, escapeLeadingSlash }
 
@@ -99,7 +83,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private readonly pendingPermissions = new Map<string, PendingPermission>()
   private readonly pendingQuestions = new Map<string, AgyPendingQuestion>()
   private readonly emittedQuestionIds = new Set<string>()
-  private readonly tools = new Map<string, ToolState>()
+  private readonly tools = new AgyToolTracker()
   private child: ChildProcessWithoutNullStreams | null = null
   private stderrTail = ''
   private secretValues: string[] = []
@@ -118,8 +102,8 @@ class AgyEngineAdapter implements EngineAdapter {
   private reasoningCounter = 0
   private activeReasoning: { blockId: string; startedAt: number } | null = null
   private lastTodoSig = ''
-  /** 适配层待发送队列（ACP session/prompt 一次仅一轮；轮末按序出队，支持 cancel/replace/interrupt）。 */
-  private readonly pendingQueue: AgyQueuedItem[] = []
+  /** 适配层待发送队列（轮末按序出队，支持 cancel/replace/steer/interrupt）。 */
+  private readonly pendingQueue = new AgyPendingQueue()
   /** 正在为「立即发送」取消当前轮：当前轮以 cancelled 结束后立刻派发队首 interrupt 项。 */
   private interruptingForSend = false
   /** 用户主动停止后暂停自动出队，避免排队的旧消息继续自动发送。 */
@@ -182,7 +166,7 @@ class AgyEngineAdapter implements EngineAdapter {
       // catalog 未公布 shell，host 不会转发；兜底拒绝。
       throw new Error('agy adapter does not accept shell input')
     }
-    if (payload.delivery === 'steer' || payload.delivery === 'next') {
+    if (payload.delivery === 'next') {
       throw new Error(`agy adapter does not support delivery ${payload.delivery}`)
     }
 
@@ -200,32 +184,18 @@ class AgyEngineAdapter implements EngineAdapter {
       if (payload.delivery === undefined) {
         throw new Error('agy adapter already has an active turn')
       }
-      const previewSource =
-        payload.command !== undefined
-          ? `/${payload.command.name}${payload.command.args !== undefined && payload.command.args.length > 0 ? ` ${payload.command.args}` : ''}`
-          : payload.text
-      const item: AgyQueuedItem = {
-        clientMessageId: payload.clientMessageId ?? randomUUID(),
-        version: 1,
-        preview: queuePreview(previewSource),
-        delivery: payload.delivery,
-        payload: { ...payload },
-        state: 'queued',
+      if (payload.delivery === 'steer') {
+        await this.steerActiveTurn(payload)
+        return
       }
+      this.pendingQueue.enqueue(payload)
+      this.autoDrainPaused = false
       if (payload.delivery === 'interrupt') {
-        // 立即发送：插在普通排队项之前（紧随已有 interrupt 项），恢复自动出队并取消当前轮。
-        const insertAt = this.pendingQueue.findIndex(entry => entry.delivery !== 'interrupt')
-        if (insertAt < 0) this.pendingQueue.push(item)
-        else this.pendingQueue.splice(insertAt, 0, item)
-        this.autoDrainPaused = false
         this.interruptingForSend = true
         this.emitQueue()
         this.cancelActiveTurn()
         return
       }
-      // 排队：追加到队尾；若之前处于暂停状态，新排队表示用户希望继续执行。
-      this.pendingQueue.push(item)
-      this.autoDrainPaused = false
       this.emitQueue()
       return
     }
@@ -256,34 +226,48 @@ class AgyEngineAdapter implements EngineAdapter {
 
   async interrupt(): Promise<void> {
     this.interruptingForSend = false
-    if (this.pendingQueue.length > 0) this.autoDrainPaused = true
+    if (!this.pendingQueue.isEmpty()) this.autoDrainPaused = true
     if (this.sessionId === undefined || this.active === null) return
     this.cancelActiveTurn()
   }
 
   async queueEdit(req: QueueEditRequest): Promise<void> {
     if (this.closed) throw new Error('agy adapter is closed')
-    const index = this.pendingQueue.findIndex(item => item.clientMessageId === req.clientMessageId)
-    if (index < 0) {
-      throw new Error(`agy adapter has no queued message ${req.clientMessageId}`)
-    }
-    const item = this.pendingQueue[index]!
-    if (item.state !== 'queued') {
-      throw new Error(`agy queued message ${req.clientMessageId} is already sending`)
-    }
     if (req.op === 'cancel') {
-      this.pendingQueue.splice(index, 1)
-      if (!this.pendingQueue.some(entry => entry.delivery === 'interrupt')) {
-        this.interruptingForSend = false
-      }
+      this.pendingQueue.cancel(req.clientMessageId)
+      if (!this.pendingQueue.hasInterrupt()) this.interruptingForSend = false
       this.emitQueue()
       return
     }
     if (req.op === 'replace') {
-      const nextText = req.text ?? ''
-      item.payload = { ...item.payload, text: nextText }
-      item.preview = queuePreview(nextText)
-      item.version += 1
+      this.pendingQueue.replace(req.clientMessageId, req.text ?? '')
+      this.emitQueue()
+      return
+    }
+    if (req.op === 'steer') {
+      const { item } = this.pendingQueue.requireQueued(req.clientMessageId)
+      this.pendingQueue.markSending(item)
+      this.emitQueue()
+      const steerPayload: SendPayload = {
+        ...item.payload,
+        clientMessageId: item.clientMessageId,
+        delivery: 'steer',
+      }
+      try {
+        if (this.active !== null) {
+          await this.steerActiveTurn(steerPayload)
+        } else {
+          this.autoDrainPaused = false
+          await this.startTurn(steerPayload)
+        }
+      } catch (error) {
+        if (!this.closed && !this.exitEmitted && this.pendingQueue.restoreQueued(item)) {
+          this.emitQueue()
+        }
+        throw error
+      }
+      this.pendingQueue.remove(item)
+      if (!this.pendingQueue.hasInterrupt()) this.interruptingForSend = false
       this.emitQueue()
       return
     }
@@ -303,16 +287,13 @@ class AgyEngineAdapter implements EngineAdapter {
     if (this.sessionId === undefined) throw new Error('agy adapter is not started')
     if (this.active !== null) throw new Error('agy adapter already has an active turn')
 
-    const attachments = payload.attachments ?? []
-    const prompt: unknown[] = []
-    const text = buildAgySendText(payload)
-    if (text.length > 0) prompt.push({ type: 'text', text })
-    prompt.push(...(await readImageBlocks(attachments)))
-    if (prompt.length === 0) throw new Error('agy prompt is empty')
+    const prompt = await buildAgyPromptBlocks(payload)
     if (this.closed) throw new Error('agy adapter is closed')
+    if (this.active !== null) throw new Error('agy adapter already has an active turn')
 
     const turnId = `turn-${++this.turnCounter}`
-    const turn: ActiveTurn = { turnId, text: '' }
+    const promptGen = 1
+    const turn: ActiveTurn = { turnId, text: '', promptGen }
     this.active = turn
     let finished: Promise<unknown>
     try {
@@ -327,34 +308,94 @@ class AgyEngineAdapter implements EngineAdapter {
     }
     this.queue.push({ type: 'turn_started', turnId })
     finished.then(
-      result => this.finishTurn(turn, result, undefined),
-      (error: Error) => this.finishTurn(turn, undefined, error),
+      result => this.finishTurn(turn, promptGen, result, undefined),
+      (error: Error) => this.finishTurn(turn, promptGen, undefined, error),
     )
   }
 
+  /**
+   * 原生插话（steer）：向正在运行的会话直接发送并发 `session/prompt`。
+   * 实测 `agy acp` 会立即将旧请求以 `end_turn` 返回并把当前轮所有权移交给新请求，
+   * 进行中的工具不会被取消，完成后模型直接吸收新指令。
+   */
+  private async steerActiveTurn(payload: SendPayload): Promise<void> {
+    if (this.closed) throw new Error('agy adapter is closed')
+    if (this.sessionId === undefined) throw new Error('agy adapter is not started')
+
+    const prompt = await buildAgyPromptBlocks(payload)
+    if (this.closed) throw new Error('agy adapter is closed')
+    if (this.active === null) {
+      // 异步读取附件期间上一轮刚好自然结束：退化为直接开启新轮次。
+      this.autoDrainPaused = false
+      await this.startTurn(payload)
+      return
+    }
+
+    const turn = this.active
+    const prevGen = turn.promptGen
+    const nextGen = prevGen + 1
+    // 先递增世代再写入 stdin：防止引擎在 requestDelivered 尚未 resolve 前抢先回旧请求 end_turn 误触发收尾。
+    const steerWindow: NonNullable<ActiveTurn['steerWindow']> = { prevGen }
+    turn.promptGen = nextGen
+    turn.steerWindow = steerWindow
+
+    let finished: Promise<unknown>
+    try {
+      ;({ result: finished } = await this.requestDelivered('session/prompt', { sessionId: this.sessionId, prompt }))
+    } catch (error) {
+      if (this.active === turn && turn.promptGen === nextGen) {
+        const deferred = turn.steerWindow === steerWindow ? steerWindow.outcome : undefined
+        turn.promptGen = prevGen
+        if (turn.steerWindow === steerWindow) delete turn.steerWindow
+        if (deferred !== undefined) {
+          this.finishTurn(turn, prevGen, deferred.result, deferred.error)
+        }
+      }
+      throw error
+    }
+
+    if (turn.steerWindow === steerWindow) {
+      delete turn.steerWindow
+      if (steerWindow.outcome !== undefined) this.emitResultUsage(steerWindow.outcome.result)
+    }
+    this.autoDrainPaused = false
+    this.interruptingForSend = false
+    this.flushReasoning()
+    if (turn.text.length > 0) {
+      this.queue.push({ type: 'assistant_message', text: turn.text })
+      turn.text = ''
+    }
+    if (payload.clientMessageId !== undefined) {
+      this.queue.push({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
+    }
+    finished.then(
+      result => this.finishTurn(turn, nextGen, result, undefined),
+      (error: Error) => this.finishTurn(turn, nextGen, undefined, error),
+    )
+  }
+
+  private emitResultUsage(result: unknown): void {
+    if (this.exitEmitted || !isRecord(result) || !isRecord(result.usage)) return
+    const usage = usageFromResult(result.usage)
+    if (usage !== undefined) {
+      this.queue.push({ type: 'usage', ...usage, ...(this.currentModel !== undefined ? { model: this.currentModel } : {}) })
+    }
+  }
+
   private emitQueue(): void {
-    const items: ChatQueueItem[] = this.pendingQueue.map(item => ({
-      clientMessageId: item.clientMessageId,
-      preview: item.preview,
-      delivery: item.delivery,
-      state: item.state,
-      version: item.version,
-      actions: item.state === 'queued' ? ['cancel', 'replace'] : [],
-    }))
-    this.queue.push({ type: 'queue', items })
+    this.queue.push({ type: 'queue', items: this.pendingQueue.toProtocolItems() })
   }
 
   private async drainNextQueued(): Promise<void> {
     if (this.closed || this.exitEmitted || this.active !== null) return
-    const next = this.pendingQueue[0]
+    const next = this.pendingQueue.peek()
     if (next === undefined) return
-    next.state = 'sending'
+    this.pendingQueue.markSending(next)
     this.emitQueue()
     try {
       await this.startTurn(next.payload)
     } catch (error) {
-      const idx = this.pendingQueue.indexOf(next)
-      if (idx >= 0) this.pendingQueue.splice(idx, 1)
+      this.pendingQueue.remove(next)
       this.emitQueue()
       if (!this.closed && !this.exitEmitted) {
         this.queue.push({
@@ -365,8 +406,7 @@ class AgyEngineAdapter implements EngineAdapter {
       }
       return
     }
-    const idx = this.pendingQueue.indexOf(next)
-    if (idx >= 0) this.pendingQueue.splice(idx, 1)
+    this.pendingQueue.remove(next)
     this.emitQueue()
   }
 
@@ -436,19 +476,7 @@ class AgyEngineAdapter implements EngineAdapter {
     childRef: string
     cursor?: string
   }): Promise<ChatChildHistoryResponse> {
-    const brainDir = resolveAgyBrainDir(req.childRef)
-    if (brainDir === undefined) {
-      return { messages: [] }
-    }
-    const transcriptPath = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl')
-    let raw: string
-    try {
-      raw = await readFile(transcriptPath, 'utf8')
-    } catch {
-      return { messages: [] }
-    }
-    const entries = parseAgyTranscriptEntries(raw)
-    return paginateChildHistoryEntries(entries, req.cursor)
+    return readAgyChildHistory(req)
   }
 
   async close(): Promise<void> {
@@ -638,23 +666,12 @@ class AgyEngineAdapter implements EngineAdapter {
     this.emittedQuestionIds.clear()
     this.interruptingForSend = false
     this.flushReasoning()
-    for (const [id, state] of this.tools) {
-      if (state.reported !== 'running') continue
-      const presentation = toolPresentation(state, undefined, undefined)
-      this.queue.push({
-        type: 'tool_call',
-        id,
-        name: truncate(state.name, 128),
-        status: 'failed',
-        summary: this.redact(truncate(presentation.summary, SUMMARY_LIMIT)),
-        output: '引擎已退出，任务未完成',
-        ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
-        ...(presentation.detail !== undefined ? { detail: this.redactDetail(presentation.detail) } : {}),
-      })
-    }
-    this.tools.clear()
-    if (this.pendingQueue.length > 0) {
-      this.pendingQueue.length = 0
+    this.tools.failAllRunning(
+      text => this.redact(text),
+      detail => this.redactDetail(detail),
+      event => this.queue.push(event),
+    )
+    if (this.pendingQueue.clear()) {
       this.emitQueue()
     }
     if (!this.closing && (code === null || code !== 0)) {
@@ -772,26 +789,14 @@ class AgyEngineAdapter implements EngineAdapter {
   }
 
   private onToolCall(update: Record<string, unknown>): void {
-    const id = typeof update.toolCallId === 'string' ? update.toolCallId : ''
-    if (id.length === 0) return
-    const previous = this.tools.get(id)
-    if (previous === undefined) this.flushReasoning()
-    const state = buildAgyToolState(update, previous)
-    const rawInput = state.rawInput
-    this.tools.set(id, state)
-
-    // Antigravity 的 update_steps 可能以工具调用形式出现（不一定同步发 ACP sessionUpdate: 'plan'）：
-    // 直接映射为标准 todo 列表，确保右侧 PLAN 面板实时展示当前执行步骤。
-    if (state.name.toLowerCase() === 'update_steps' && Array.isArray(rawInput.steps)) {
-      const items = parseAgyPlanEntries(rawInput.steps)
-      if (items.length > 0) this.emitTodo(items)
-    }
-
-    // Antigravity 的 ask_question 以 tool_call(in_progress/pending) 推送并在 turn 结束后等待用户回复：
-    // 直接转为标准问题卡，并避免把 ask_question 留在 running 状态被后台任务条误判。
-    if (state.name.toLowerCase() === 'ask_question') {
-      const questions = buildAgyQuestions(rawInput)
-      if (questions !== null && !this.emittedQuestionIds.has(id)) {
+    this.tools.handleUpdate(update, {
+      sessionId: this.sessionId,
+      redact: text => this.redact(text),
+      redactDetail: detail => this.redactDetail(detail),
+      onFirstSeen: () => this.flushReasoning(),
+      onTodo: items => this.emitTodo(items),
+      onQuestion: (id, questions) => {
+        if (this.emittedQuestionIds.has(id)) return
         this.emittedQuestionIds.add(id)
         this.pendingQuestions.set(id, { toolCallId: id, questions })
         this.queue.push({
@@ -800,59 +805,26 @@ class AgyEngineAdapter implements EngineAdapter {
           ownerRef: this.sessionId ?? 'agy-session',
           questions,
         })
-      }
-      if (state.reported !== 'succeeded') {
-        state.reported = 'succeeded'
-        this.queue.push({
-          type: 'tool_call',
-          id,
-          name: truncate(state.name, 128),
-          status: 'succeeded',
-          summary: '等待用户回答问题',
-          kind: 'question',
-        })
-      }
-      this.tools.delete(id)
-      return
-    }
-
-    const status = toolStatus(update.status)
-    if (status === state.reported) return
-    state.reported = status
-    const content = Array.isArray(update.content) ? update.content.filter(isRecord) : []
-    const diffs = content.filter(item => item.type === 'diff' && typeof item.path === 'string')
-    const counts = diffs.map(item => diffOf(item))
-    const presentation = toolPresentation(state, update.rawOutput, counts[0])
-    const output = status === 'succeeded' || status === 'failed' ? toolOutput(update.rawOutput, content) : undefined
-    const childRef =
-      presentation.kind === 'task' ? extractAgySubagentRef(update.rawOutput, output) : undefined
-
-    this.queue.push({
-      type: 'tool_call',
-      id,
-      name: truncate(state.name, 128),
-      status,
-      summary: this.redact(truncate(presentation.summary, SUMMARY_LIMIT)),
-      ...(Object.keys(rawInput).length > 0 ? { input: this.redact(safeJson(rawInput)) } : {}),
-      ...(output !== undefined && output.length > 0 ? { output: this.redact(output) } : {}),
-      ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
-      ...(childRef !== undefined ? { childRef } : {}),
-      ...(presentation.detail !== undefined ? { detail: this.redactDetail(presentation.detail) } : {}),
+      },
+      emit: event => this.queue.push(event),
     })
-    if (status === 'succeeded') {
-      for (const diff of counts) {
-        this.queue.push({ type: 'file_diff', path: diff.path, added: diff.added, removed: diff.removed, patch: diff.patch })
-      }
-    }
-    if (status === 'succeeded' || status === 'failed') this.tools.delete(id)
   }
 
   // -------------------------------------------------------------------------
   // 轮次结束
   // -------------------------------------------------------------------------
 
-  private finishTurn(turn: ActiveTurn, result: unknown, error: Error | undefined): void {
+  private finishTurn(turn: ActiveTurn, promptGen: number, result: unknown, error: Error | undefined): void {
     if (this.active !== turn) return
+    if (promptGen !== turn.promptGen) {
+      // 已被更新的 steer 请求接管：写入窗口内先暂存供失败回退，否则仅补发中间 usage，不结束当前轮。
+      if (turn.steerWindow?.prevGen === promptGen) {
+        turn.steerWindow.outcome = { result, error }
+        return
+      }
+      this.emitResultUsage(result)
+      return
+    }
     this.active = null
     this.flushReasoning()
     this.cancelPermissions()
@@ -885,7 +857,7 @@ class AgyEngineAdapter implements EngineAdapter {
       ...(state === 'interrupted' ? { reason: 'user_interrupt' as const } : {}),
     })
 
-    if (this.closed || this.exitEmitted || this.pendingQueue.length === 0) {
+    if (this.closed || this.exitEmitted || this.pendingQueue.isEmpty()) {
       this.interruptingForSend = false
       return
     }
@@ -896,7 +868,7 @@ class AgyEngineAdapter implements EngineAdapter {
     }
     if (state === 'interrupted' && this.interruptingForSend) {
       this.interruptingForSend = false
-      if (this.pendingQueue[0]?.delivery === 'interrupt') {
+      if (this.pendingQueue.peek()?.delivery === 'interrupt') {
         void this.drainNextQueued()
       }
       return
@@ -921,7 +893,7 @@ class AgyEngineAdapter implements EngineAdapter {
     const parsed = parseAgyPermissionRequest(
       key,
       params,
-      toolCallId => this.tools.get(toolCallId)?.path,
+      toolCallId => this.tools.pathOf(toolCallId),
       text => this.redact(text),
     )
     // bypassPermissions（适配层模式）：直接选 allow_once，不向用户弹审批；
