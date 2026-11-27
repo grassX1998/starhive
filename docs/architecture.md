@@ -428,3 +428,18 @@ broker（每台设备）──WS──▶ gateway
     - `current/main.mjs web open`（签发 `https://127.0.0.1:8443/#login_ticket=<60s单次票据>`）
   - 远程 API / Web UI：`GET / PUT /api/devices/:id/web-config`（经 `node.webConfig.get|set` RPC），设备信息弹窗可直接切换。
 - **制品内嵌**：`scripts/build-release.mjs` 打包 `broker` 时自动内嵌 `packages/web/dist` 至 `web/` 目录，滚动升级 broker 即可具备本地 Web 能力。
+
+### 8.3 域内 Tailnet 网络策略与设备接口管理（2026-11-27 批准定稿）
+
+审批记录：2026-11-27 用户批准域内 Tailnet 网络策略管理工作台交互原型（原 `docs/design/tailnet-policy/prototype.html`），确认边界为「零公网暴露、仅管理入域设备、默认最小权限、同步收敛中继权限」；全栈实现与 Playwright 真机截图验收完成后，设计目录已按 `page-design-flow` 清理，定稿语义如下：
+
+- **Headscale 控制面与权限收敛**：
+  - `scripts/install-net.mjs policy migrate-db` 支持将现有 Headscale 从 `policy.mode: file` 幂等迁移至 `policy.mode: database`（自动备份原 `acl.json`、切换 `config.yaml`、重启 headscale 并经 `checkPolicy` + `setPolicy` 导入数据库）。
+  - `renderAcl` 与 `TailnetPolicyService` 统一将 `tag:starhive-relay` 收敛为 `proto: "icmp"` 最小可见性规则（满足 `derper --verify-clients` 节点识别，阻止中继访问任意内网 TCP/UDP 业务端口）。
+- **单一事实源、防自锁基线与四道安全门禁**：
+  - Gateway SQLite（Migration v14 `tailnet_policy_revisions`）保存结构化意图模型（`@starhive/protocol` `TailnetPolicyModel`）、编译产物快照、SHA-256 指纹与审计摘要；分布式本地 Web 通过 `MtlsAuthorityBridge` 代理 `/api/tailnet/*`，Hub 保持唯一写入口。
+  - 编译期强制注入只读系统保护基线（4 个系统身份标签锁定、`device -> hub:8443`、`device -> device/hub:8445`、`admin -> *:*`、`hub -> device:*`、`hub -> relay:10808`、`relay` ICMP 最小可见性），静态硬拦截与 `100.64.0.0/10` / `127.0.0.0/8` / `10.156.217.0/24` 等冲突的危险子网路由，并按活跃节点自动生成防自锁 `tests` 断言经 Headscale `POST /api/v1/policy/check` 预检后才执行 `PUT /api/v1/policy`、同步节点 `tags`（保留系统标签）与 `approved_routes`。
+  - 支持外部策略漂移检测（SHA-256 对比）、任意历史版本一键回滚及实时连通性仿真查询。
+- **Web 工作台与就地入口**：
+  - 主侧栏底部与设置页提供「网络策略」入口（独立懒加载 `NetworkPolicyView`），包含「设备与接口」「角色标签」「访问规则与基线」「子网与出口节点」「连通性测试」「编译预览与高级（Raw Append）」「发布历史」7 个子分区与底部草稿聚合发布流；兼容 Headscale `file` 只读模式降级横幅与迁移命令复制。
+  - `DeviceInfoDialog` 展示该设备的域内接口暴露与待审批路由摘要，并支持一键直达对应设备的策略详情。

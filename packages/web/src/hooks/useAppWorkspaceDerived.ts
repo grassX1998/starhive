@@ -105,6 +105,7 @@ export function useAppWorkspaceDerived({
 }: UseAppWorkspaceDerivedParams) {
   const activeSelection = ws.active
   const showAgentConfig = activeSelection?.type === 'agent-config'
+  const showNetworkPolicy = activeSelection?.type === 'network-policy'
   const activeProjectRef =
     activeSelection?.type === 'project' ? parseProjectKey(activeSelection.key) : undefined
   const activeProject =
@@ -397,6 +398,7 @@ export function useAppWorkspaceDerived({
 
   return {
     showAgentConfig,
+    showNetworkPolicy,
     activePath,
     activeDeviceId,
     looseSession,

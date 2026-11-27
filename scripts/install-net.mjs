@@ -17,6 +17,7 @@ import {
   netPaths,
   parseInitArgs,
   parseMacosArgs,
+  parsePolicyMigrateArgs,
   parseRelayArgs,
   probePort,
   systemdEscapeInstance,
@@ -26,6 +27,7 @@ import {
 import { packPayload, verifyTailscalePackage } from './net/exec.mjs'
 import { runInit } from './net/init.mjs'
 import { runMacos } from './net/macos.mjs'
+import { runPolicyMigrateDb } from './net/policy.mjs'
 import { runRelayAdd } from './net/relay.mjs'
 
 export {
@@ -53,6 +55,7 @@ export {
 export {
   assertHttpsOrigin,
   assertTailnetConfig,
+  convergeRelayAcl,
   mergeDerpRegions,
   mergeHubConfig,
   normalizeRegion,
@@ -65,6 +68,7 @@ export {
   renderTunnelEnv,
   sha256File,
   spkiPin,
+  switchHeadscaleConfigPolicyMode,
   unitDerper,
   unitHeadscale,
   unitNetFront,
@@ -81,6 +85,7 @@ export {
   netPaths,
   parseInitArgs,
   parseMacosArgs,
+  parsePolicyMigrateArgs,
   parseRelayArgs,
   probePort,
   systemdEscapeInstance,
@@ -89,6 +94,7 @@ export {
   verifyTailscalePackage,
   runInit,
   runMacos,
+  runPolicyMigrateDb,
   runRelayAdd,
 }
 
@@ -119,6 +125,19 @@ export async function main(argv = process.argv.slice(2)) {
         return 0
       }
       return await runRelayAdd(options)
+    }
+    if (command === 'policy') {
+      const [action, ...policyArgs] = rest
+      if (action !== 'migrate-db') {
+        process.stderr.write('usage: node scripts/install-net.mjs policy migrate-db [options]\n')
+        return 2
+      }
+      const options = parsePolicyMigrateArgs(policyArgs)
+      if (options === undefined) {
+        process.stdout.write(USAGE)
+        return 0
+      }
+      return await runPolicyMigrateDb(options)
     }
     if (command === 'macos') {
       const options = parseMacosArgs(rest)

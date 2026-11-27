@@ -25,6 +25,10 @@ import type {
   UpdateQuery,
   UpdateRow,
 } from './storeRepos/types.js'
+import {
+  TailnetPolicyRepo,
+  type TailnetPolicyRevisionRow,
+} from './storeRepos/tailnetPolicyRepo.js'
 import { UpdatesRepo } from './storeRepos/updatesRepo.js'
 import { UsageRepo, type UsageLedgerFilter, type UsageLedgerRow } from './storeRepos/usageRepo.js'
 
@@ -42,6 +46,7 @@ export type {
   UpdateQuery,
   UpdateRow,
 } from './storeRepos/types.js'
+export type { TailnetPolicyRevisionRow } from './storeRepos/tailnetPolicyRepo.js'
 export type { UsageLedgerFilter, UsageLedgerRow } from './storeRepos/usageRepo.js'
 
 /** node:sqlite 状态库。所有方法同步；gateway 单进程内无需额外锁。 */
@@ -51,6 +56,7 @@ export class Store {
   private readonly authAndNetRepo: AuthAndNetRepo
   private readonly updatesRepo: UpdatesRepo
   private readonly usageRepo: UsageRepo
+  private readonly tailnetPolicyRepo: TailnetPolicyRepo
 
   constructor(dbPath: string) {
     this.db = new DatabaseSync(dbPath)
@@ -58,6 +64,7 @@ export class Store {
     this.authAndNetRepo = new AuthAndNetRepo(this.db, this.devicesRepo)
     this.updatesRepo = new UpdatesRepo(this.db)
     this.usageRepo = new UsageRepo(this.db)
+    this.tailnetPolicyRepo = new TailnetPolicyRepo(this.db)
   }
 
   migrate(): void {
@@ -265,6 +272,29 @@ export class Store {
     authMode?: UsageAuthMode
   }): UsageLedgerRow[] {
     return this.usageRepo.query(args)
+  }
+
+  getLatestTailnetPolicyRevision(): TailnetPolicyRevisionRow | undefined {
+    return this.tailnetPolicyRepo.getLatestRevision()
+  }
+
+  getTailnetPolicyRevision(revision: number): TailnetPolicyRevisionRow | undefined {
+    return this.tailnetPolicyRepo.getRevision(revision)
+  }
+
+  listTailnetPolicyRevisions(limit = 50): TailnetPolicyRevisionRow[] {
+    return this.tailnetPolicyRepo.listRevisions(limit)
+  }
+
+  insertTailnetPolicyRevision(input: {
+    modelJson: string
+    compiledJson: string
+    compiledSha256: string
+    message: string
+    changesJson: string
+    createdAt: string
+  }): TailnetPolicyRevisionRow {
+    return this.tailnetPolicyRepo.insertRevision(input)
   }
 
   /**
