@@ -1,6 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import type {
+  AgentConfigGetResponse,
+  AgentConfigPutRequest,
+  AgentConfigSecretDeleteResponse,
+  AgentConfigSecretPutResponse,
+  AgentConfigSkillFileUploadRequest,
+  AgentConfigSkillFileUploadResponse,
+  AutoUpdatePolicyState,
   BrokerFeature,
   BrokerReqBody,
   BrokerReqOp,
@@ -8,13 +15,24 @@ import type {
   DeviceCap,
   DeviceSummary,
   GatewayInfoResponse,
+  GitHubReleasesResponse,
+  GitHubSyncRequest,
+  GitHubSyncResponse,
   PeerLinkMode,
   Project,
+  ReleaseSourceConfig,
+  ReleaseSourceUpdateRequest,
   TailnetPolicyPublishResponse,
   UpdateAvailable,
   UpdateRecord,
   UsageQueryResponse,
+  WorkspaceApproveJoinRequest,
+  WorkspaceApproveJoinResponse,
+  WorkspaceInviteResponse,
+  WorkspaceRejectJoinResponse,
+  WorkspaceRevokeMemberResponse,
   WorkspaceRole,
+  WorkspaceStatusResponse,
 } from '@starhive/protocol'
 
 export interface WorkspaceRuntimeInfo {
@@ -122,4 +140,39 @@ export interface WebTlsPublicInfo {
   caFingerprint: string
   serverPin: string
   caUrl: string
+}
+
+/**
+ * Zero-Hub 工作区本地权威控制器（注入给 `createMeshWebServer`，消除对中心 Hub 的代理依赖）：
+ * - Workspace 成员、角色、入域邀请码、待审批队列与吊销；
+ * - AgentConfig 与加密 Secrets（经 Workspace NS2 + WorkspaceBlobStore 同步）；
+ * - 直连 GitHub Releases 检查与经 P2P RPC 触发节点自更新。
+ */
+export interface ZeroHubWebController {
+  getWorkspaceStatus(): WorkspaceStatusResponse
+  createWorkspaceInvite(ttlMs?: number): WorkspaceInviteResponse
+  approveWorkspaceJoin(
+    requestId: string,
+    body: WorkspaceApproveJoinRequest,
+  ): Promise<WorkspaceApproveJoinResponse>
+  rejectWorkspaceJoin(requestId: string, reason?: string): Promise<WorkspaceRejectJoinResponse>
+  revokeWorkspaceMember(deviceId: string, reason?: string): Promise<WorkspaceRevokeMemberResponse>
+
+  getAgentConfig?(): AgentConfigGetResponse
+  putAgentConfig?(
+    body: AgentConfigPutRequest,
+  ): Promise<{ ok: true; rev: number; updatedAt: string } | { ok: false; conflict: true; rev: number }>
+  putAgentConfigSecret?(secretId: string, value: string): Promise<AgentConfigSecretPutResponse>
+  deleteAgentConfigSecret?(secretId: string): Promise<AgentConfigSecretDeleteResponse>
+  uploadAgentConfigSkillFile?(
+    skillId: string,
+    body: AgentConfigSkillFileUploadRequest,
+  ): AgentConfigSkillFileUploadResponse
+
+  getGitHubReleases?(): GitHubReleasesResponse
+  updateReleaseSource?(patch: ReleaseSourceUpdateRequest): Promise<ReleaseSourceConfig>
+  syncGitHubReleases?(req?: GitHubSyncRequest): Promise<GitHubSyncResponse>
+  setAutoUpdate?(target: string, enabled: boolean): Promise<AutoUpdatePolicyState>
+  listUpdates?(query?: { target?: string; status?: string; limit?: number }): UpdateRecord[]
+  createDirectUpdate?(target: string, version: string): Promise<{ update: UpdateRecord }>
 }

@@ -76,7 +76,7 @@ export interface ExecRun {
   signal?: string | null
 }
 
-export type PrefsPane = 'general' | 'updates' | 'scm' | 'keys' | 'account'
+export type PrefsPane = 'general' | 'workspace' | 'updates' | 'scm' | 'keys' | 'account'
 
 export type ModalState =
   | { type: 'new-session'; deviceId?: string; error?: string; busyKind?: SessionKind }

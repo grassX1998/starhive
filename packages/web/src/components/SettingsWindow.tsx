@@ -18,6 +18,7 @@ import { Modal } from './Modal'
 import { SettingsAccountPane } from './settings/SettingsAccountPane'
 import { SettingsScmPane } from './settings/SettingsScmPane'
 import { SettingsUpdatesPane, type UploadFiles } from './settings/SettingsUpdatesPane'
+import { SettingsWorkspacePane } from './settings/SettingsWorkspacePane'
 import { SettingsThemeSection } from './SettingsThemeSection'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
@@ -236,10 +237,33 @@ function KeysPane(): ReactNode {
 }
 
 export function SettingsWindow(props: SettingsWindowProps): ReactNode {
+  const hasWorkspace = props.gatewayInfo?.workspace !== undefined
+  const workspaceCanWrite = props.canWrite && (props.gatewayInfo?.workspace?.canWrite ?? true)
+  const navItems: Array<{ pane: PrefsPane; label: string; icon: IconName }> = hasWorkspace
+    ? [
+        { pane: 'general', label: '通用', icon: 'gear' },
+        { pane: 'workspace', label: '工作区与角色', icon: 'shield' },
+        { pane: 'updates', label: '版本与更新', icon: 'up' },
+        { pane: 'scm', label: '远端仓库', icon: 'shield' },
+        { pane: 'keys', label: '快捷键', icon: 'kbd' },
+        { pane: 'account', label: '账户', icon: 'key' },
+      ]
+    : NAV
+
   let body: ReactNode
   if (props.pane === 'general') body = <GeneralPane {...props} />
-  else if (props.pane === 'updates') body = <SettingsUpdatesPane {...props} />
-  else if (props.pane === 'scm') {
+  else if (props.pane === 'workspace') {
+    body = (
+      <SettingsWorkspacePane
+        {...(props.api !== undefined ? { api: props.api } : {})}
+        canWrite={workspaceCanWrite}
+        now={props.now}
+        {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
+      />
+    )
+  } else if (props.pane === 'updates') {
+    body = <SettingsUpdatesPane {...props} canWrite={workspaceCanWrite} />
+  } else if (props.pane === 'scm') {
     body = (
       <SettingsScmPane
         devices={props.devices}
@@ -255,7 +279,7 @@ export function SettingsWindow(props: SettingsWindowProps): ReactNode {
     <Modal label="设置" className="prefs" onClose={props.onClose}>
       <nav className="pnav" aria-label="设置分栏">
         <h2>设置</h2>
-        {NAV.map(item => (
+        {navItems.map(item => (
           <button
             key={item.pane}
             type="button"

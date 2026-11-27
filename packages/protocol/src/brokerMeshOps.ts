@@ -21,6 +21,7 @@ import {
   tailnetPolicyValidateResponseSchema,
 } from './tailnetPolicy.js'
 import { usageReportBodySchema, usageReportResponseSchema } from './usage.js'
+import { brokerDirectUpdateBodySchema } from './workspaceRest.js'
 import { workspaceSyncMessageSchema } from './workspaceSync.js'
 
 /** mesh.v1 / workspace.v1 / tailnet-admin P2P 与用量上报 op 定义（拆出以保持 broker.ts 精简）。 */
@@ -111,6 +112,12 @@ export const brokerMeshOps = {
     direction: 'gateway->broker',
     body: tailnetPolicySimulateRequestSchema,
     response: tailnetPolicySimulateResponseSchema,
+  },
+  'broker.directUpdate': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: brokerDirectUpdateBodySchema,
+    response: emptyObjectSchema,
   },
 } as const
 

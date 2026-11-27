@@ -105,6 +105,8 @@ export interface CreateBrokerServicesParams {
   root: string | null
   localProjects?: LocalProjectsStore | null
   getMeshPeerPool?: () => MeshSubtaskPeerPool | null
+  /** Zero-Hub：优先从本机 WorkspaceBlobStore 读取内容寻址 blob，脱离 Hub blobGet。 */
+  getWorkspaceBlob?: (sha256: string) => Buffer | undefined
   tmuxManaged: boolean
   ca: string | null
   toolsEnv: NodeJS.ProcessEnv
@@ -213,7 +215,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   })
   const platform = normalizePlatform(os, arch)
   const updater =
-    root === null || gatewayUrl === ''
+    root === null
       ? null
       : createUpdater({
           root,
@@ -282,8 +284,18 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             }
             return revs
           },
-          requestBlob: (sha256, offset, length) =>
-            params.request('agentConfig.blobGet', { sha256, offset, length }),
+          requestBlob: async (sha256, offset, length) => {
+            const localBuf = params.getWorkspaceBlob?.(sha256)
+            if (localBuf !== undefined) {
+              const slice = localBuf.subarray(offset, offset + length)
+              return {
+                data: slice.toString('base64'),
+                eof: offset + slice.length >= localBuf.length,
+                totalSize: localBuf.length,
+              }
+            }
+            return params.request('agentConfig.blobGet', { sha256, offset, length })
+          },
           logger,
         })
   engines?.onChange(map => {
