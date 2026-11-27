@@ -39,6 +39,8 @@ import {
 } from './agentConfig.js'
 import {
   engineInstallPolicySchema,
+  engineLoginMethodSchema,
+  engineLoginSessionSnapshotSchema,
   engineNameSchema,
   engineStatusMapSchema,
   managedEngineNameSchema,
@@ -689,6 +691,59 @@ export const deviceEnginesProbeAuthResponseSchema = z
   .strict()
 
 export type DeviceEnginesProbeAuthResponse = z.infer<typeof deviceEnginesProbeAuthResponseSchema>
+
+/** POST /api/devices/:id/engines/:engine/login/start：启动目标设备指定引擎的托管网页登录。 */
+export const deviceEngineLoginStartRequestSchema = z
+  .object({
+    method: engineLoginMethodSchema.optional(),
+  })
+  .strict()
+
+export type DeviceEngineLoginStartRequest = z.infer<typeof deviceEngineLoginStartRequestSchema>
+
+export const deviceEngineLoginStartResponseSchema = z
+  .object({
+    session: engineLoginSessionSnapshotSchema,
+  })
+  .strict()
+
+export type DeviceEngineLoginStartResponse = z.infer<typeof deviceEngineLoginStartResponseSchema>
+
+/** GET /api/devices/:id/engines/login/:sessionId：轮询托管网页登录状态。 */
+export const deviceEngineLoginPollResponseSchema = z
+  .object({
+    session: engineLoginSessionSnapshotSchema,
+    engines: engineStatusMapSchema.optional(),
+  })
+  .strict()
+
+export type DeviceEngineLoginPollResponse = z.infer<typeof deviceEngineLoginPollResponseSchema>
+
+/** POST /api/devices/:id/engines/login/:sessionId/submit：提交浏览器授权码或回调链接。 */
+export const deviceEngineLoginSubmitRequestSchema = z
+  .object({
+    input: z.string().min(1).max(4096),
+  })
+  .strict()
+
+export type DeviceEngineLoginSubmitRequest = z.infer<typeof deviceEngineLoginSubmitRequestSchema>
+
+export const deviceEngineLoginSubmitResponseSchema = z
+  .object({
+    session: engineLoginSessionSnapshotSchema,
+  })
+  .strict()
+
+export type DeviceEngineLoginSubmitResponse = z.infer<typeof deviceEngineLoginSubmitResponseSchema>
+
+/** POST /api/devices/:id/engines/login/:sessionId/cancel：取消托管网页登录会话。 */
+export const deviceEngineLoginCancelResponseSchema = z
+  .object({
+    ok: z.literal(true),
+  })
+  .strict()
+
+export type DeviceEngineLoginCancelResponse = z.infer<typeof deviceEngineLoginCancelResponseSchema>
 
 /** 未协商 agentConfig.v3 的 Web GET：去掉每个引擎上的 auth 登录态字段。 */
 export function projectDeviceEnginesResponseWithoutAuth(

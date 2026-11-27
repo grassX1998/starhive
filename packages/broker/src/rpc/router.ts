@@ -37,6 +37,7 @@ import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { ChatManager } from '../chat/manager.js'
 import {
   probeAllLocalEngineAuth,
+  type EngineLoginManager,
   type EngineManager,
   type SystemEngineProbe,
 } from '../engines/index.js'
@@ -107,6 +108,7 @@ export interface BrokerDispatchContext {
   taskMonitor?: TaskMonitor | null
   deliveryAutopilot?: DeliveryAutopilot | null
   systemEngines: SystemEngineProbe | null
+  engineLogin?: EngineLoginManager | null
   hasFeature(feature: BrokerFeature): boolean
   requireFeature(feature: BrokerFeature): void
   requireEngines(): EngineManager
@@ -436,6 +438,58 @@ export async function dispatchBrokerRequest(
       return {
         engines: projectEnginesForNegotiated(ctx.negotiated, engines.status()),
       }
+    }
+    case 'engines.loginStart': {
+      ctx.requireFeature('engines.v1')
+      if (isSystemEngine(frame.body.engine)) {
+        ctx.requireFeature('engines.v2')
+      }
+      if (ctx.engineLogin === null || ctx.engineLogin === undefined) {
+        throw new BrokerRequestError(
+          'UNSUPPORTED_BY_DEVICE',
+          'engine web login is not enabled on this broker',
+        )
+      }
+      const session = await ctx.engineLogin.start(frame.body.engine, frame.body.method)
+      return { session }
+    }
+    case 'engines.loginPoll': {
+      ctx.requireFeature('engines.v1')
+      if (ctx.engineLogin === null || ctx.engineLogin === undefined) {
+        throw new BrokerRequestError(
+          'UNSUPPORTED_BY_DEVICE',
+          'engine web login is not enabled on this broker',
+        )
+      }
+      const polled = await ctx.engineLogin.poll(frame.body.sessionId)
+      return {
+        session: polled.session,
+        ...(polled.engines !== undefined
+          ? { engines: projectEnginesForNegotiated(ctx.negotiated, polled.engines) }
+          : {}),
+      }
+    }
+    case 'engines.loginSubmit': {
+      ctx.requireFeature('engines.v1')
+      if (ctx.engineLogin === null || ctx.engineLogin === undefined) {
+        throw new BrokerRequestError(
+          'UNSUPPORTED_BY_DEVICE',
+          'engine web login is not enabled on this broker',
+        )
+      }
+      const session = await ctx.engineLogin.submit(frame.body.sessionId, frame.body.input)
+      return { session }
+    }
+    case 'engines.loginCancel': {
+      ctx.requireFeature('engines.v1')
+      if (ctx.engineLogin === null || ctx.engineLogin === undefined) {
+        throw new BrokerRequestError(
+          'UNSUPPORTED_BY_DEVICE',
+          'engine web login is not enabled on this broker',
+        )
+      }
+      await ctx.engineLogin.cancel(frame.body.sessionId)
+      return {}
     }
     case 'agentConfig.apply': {
       ctx.requireFeature('agentConfig.v1')

@@ -61,6 +61,7 @@ export interface AgentPluginDetailViewProps {
   onApplyEngineVersion: (engine: EngineName, version: string | null) => void
   onSyncProviderModels: (provider?: ProviderConfig) => void
   onProbeAuth: (device: DeviceSummary) => void
+  onWebLogin?: (device: DeviceSummary, plugin: WebAgentPlugin) => void
   onRunAutoUpdate: (engine: EngineName) => void
 }
 
@@ -586,6 +587,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
               onToggleLog={props.onToggleLog}
               onUpdateDeviceEngine={props.onUpdateDeviceEngine}
               onProbeAuth={props.onProbeAuth}
+              {...(props.onWebLogin !== undefined ? { onWebLogin: props.onWebLogin } : {})}
             />
           </div>
         )}
