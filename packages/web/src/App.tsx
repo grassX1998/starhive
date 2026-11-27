@@ -425,8 +425,15 @@ export function App(props: AppProps): ReactNode {
     [],
   )
 
-  const { chatsByDevice, projectChatsByKey, refreshDeviceChats, upsertChat, removeChat, reportChatTasks } =
-    useDeviceChats({
+  const {
+    chatsByDevice,
+    projectChatsByKey,
+    loadedChatDevices,
+    refreshDeviceChats,
+    upsertChat,
+    removeChat,
+    reportChatTasks,
+  } = useDeviceChats({
       connection,
       connectionOpen: state.connection === 'open',
       devices: ws.devices,
@@ -524,6 +531,28 @@ export function App(props: AppProps): ReactNode {
     [activateProject, connectionRef, now, patchProject, refreshDeviceChats, showToast, upsertChat, wsRef],
   )
 
+  const syncArchivedChats = useCallback(
+    (entries: ReadonlyArray<{ nodeId: string; projectKey: string; chatId: string }>): void => {
+      const affectedDevices = new Set<string>()
+      for (const entry of entries) {
+        removeChat(entry.nodeId, entry.chatId)
+        affectedDevices.add(entry.nodeId)
+        if (wsRef.current.workspaces[entry.projectKey]?.activeChatId === entry.chatId) {
+          const remaining = (projectChatsByKey[entry.projectKey] ?? []).filter(
+            item => item.chatId !== entry.chatId && item.archived !== true,
+          )
+          patchProject(entry.projectKey, { activeChatId: remaining[0]?.chatId ?? null })
+        }
+      }
+      for (const targetDeviceId of affectedDevices) {
+        refreshDeviceChats(targetDeviceId)
+        const device = wsRef.current.devices.find(item => item.deviceId === targetDeviceId)
+        if (device !== undefined) void refreshSessions(device, true)
+      }
+    },
+    [patchProject, projectChatsByKey, refreshDeviceChats, refreshSessions, removeChat, wsRef],
+  )
+
   const performArchiveChat = useCallback(
     async (key: string, deviceId: string, chat: ChatSummary): Promise<void> => {
       const conn = connectionRef.current
@@ -608,6 +637,8 @@ export function App(props: AppProps): ReactNode {
     ws,
     groupsCache,
     projectChatsByKey,
+    chatsByDevice,
+    loadedChatDevices,
     projectOpen,
     taskQueueOpen,
     taskQueueScope,
@@ -694,6 +725,8 @@ export function App(props: AppProps): ReactNode {
           active={ws.active}
           projectMarks={projectMarksByKey}
           projectChats={projectChatsByKey}
+          deviceChats={chatsByDevice}
+          loadedChatDevices={loadedChatDevices}
           workspaces={ws.workspaces}
           projectOrder={projectOrder}
           sessionOrder={sessionOrder}
@@ -752,6 +785,8 @@ export function App(props: AppProps): ReactNode {
           sessionLabels={sessionLabels}
           sessionsMap={sessionsMap}
           projectChatsByKey={projectChatsByKey}
+          chatsByDevice={chatsByDevice}
+          loadedChatDevices={loadedChatDevices}
           terminalRuntime={terminalRuntime}
           mountedKeys={mountedKeys}
           agentConfigDirtyRef={agentConfigDirtyRef}
@@ -921,6 +956,8 @@ export function App(props: AppProps): ReactNode {
             parentNodeId: taskArchiveTarget.deviceId,
             parentChat: taskArchiveTarget.chat,
             allProjectChats: projectChatsByKey,
+            allDeviceChats: chatsByDevice,
+            loadedDeviceIds: loadedChatDevices,
             devices: ws.devices,
           })}
           onOpenSubtask={(subProjectKey, subChatId) => {
@@ -931,26 +968,19 @@ export function App(props: AppProps): ReactNode {
               layout: { chatCollapsed: false },
             })
           }}
+          onSubtasksArchived={syncArchivedChats}
           onCancel={() => setTaskArchiveTarget(null)}
-          onArchived={result => {
+          onArchived={(result, meta) => {
             const { key, deviceId, chat } = taskArchiveTarget
+            const archivedSubtasks = meta?.archivedSubtasks ?? []
             showToast(
               TASK_UI.archiveSuccessToast(
                 chat.worktree?.branch ?? chat.title ?? KIND_LABEL[chat.engine],
                 result.cleanup.sharedByOthers,
+                archivedSubtasks.length,
               ),
             )
-            removeChat(deviceId, chat.chatId)
-            const currentActive = wsRef.current.workspaces[key]?.activeChatId
-            if (currentActive === chat.chatId) {
-              const remaining = (projectChatsByKey[key] ?? []).filter(
-                item => item.chatId !== chat.chatId && item.archived !== true,
-              )
-              patchProject(key, { activeChatId: remaining[0]?.chatId ?? null })
-            }
-            refreshDeviceChats(deviceId)
-            const device = wsRef.current.devices.find(item => item.deviceId === deviceId)
-            if (device !== undefined) void refreshSessions(device, true)
+            syncArchivedChats([{ nodeId: deviceId, projectKey: key, chatId: chat.chatId }, ...archivedSubtasks])
             setTaskArchiveTarget(null)
           }}
         />

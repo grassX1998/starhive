@@ -1410,13 +1410,30 @@
 }
 .task-arch-sublist li {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
   padding: 6px 8px;
   border-radius: 6px;
   border: 1px solid var(--line);
   background: var(--sub);
   font-size: 12px;
+}
+.task-arch-sublist li.done {
+  opacity: 0.72;
+}
+.task-arch-sublist li.err {
+  border-color: color-mix(in srgb, var(--err) 45%, var(--line));
+}
+.task-arch-subrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.task-arch-suberr {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--err);
 }
 .task-arch-subinfo {
   flex: 1;

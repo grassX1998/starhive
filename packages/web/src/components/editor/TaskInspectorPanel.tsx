@@ -15,6 +15,8 @@ export interface TaskInspectorPanelProps {
   activeChat: ChatSummary | null
   allDevices?: readonly DeviceSummary[]
   allProjectChats?: Record<string, ChatSummary[]>
+  allDeviceChats?: Record<string, ChatSummary[]>
+  loadedChatDevices?: ReadonlySet<string>
   /** 在右侧编辑器内以只读标签页打开 Subtask（不切离当前父 Task）。 */
   onInspectSubtask?: (item: ResolvedSubtask, tab: 'process' | 'diff') => void
   onOpenProjectChat?: (projectKey: string, chatId: string) => void
@@ -25,6 +27,7 @@ export interface TaskInspectorPanelProps {
 }
 
 function subtaskStatusLabel(item: ResolvedSubtask): string {
+  if (item.archived) return '已归档'
   switch (item.status) {
     case 'waiting':
       return '待确认 / 审批'
@@ -59,6 +62,8 @@ export function TaskInspectorPanel({
   activeChat,
   allDevices,
   allProjectChats,
+  allDeviceChats,
+  loadedChatDevices,
   onInspectSubtask,
   onOpenProjectChat,
   onSyncSubtaskSummary,
@@ -81,6 +86,7 @@ export function TaskInspectorPanel({
     ? resolveParentForSubtask({
         subtask: activeChat,
         ...(allProjectChats === undefined ? {} : { allProjectChats }),
+        ...(allDeviceChats === undefined ? {} : { allDeviceChats }),
         ...(allDevices === undefined ? {} : { devices: allDevices }),
       })
     : null
@@ -88,6 +94,8 @@ export function TaskInspectorPanel({
     parentNodeId: deviceId,
     parentChat: activeChat,
     ...(allProjectChats === undefined ? {} : { allProjectChats }),
+    ...(allDeviceChats === undefined ? {} : { allDeviceChats }),
+    ...(loadedChatDevices === undefined ? {} : { loadedDeviceIds: loadedChatDevices }),
     ...(allDevices === undefined ? {} : { devices: allDevices }),
   })
 
@@ -224,6 +232,8 @@ export function TaskInspectorPanel({
                 >
                   {item.liveSummary !== undefined ? (
                     <SessionStatusIcon chat={item.liveSummary} />
+                  ) : item.archived ? (
+                    <Icon name="archive" className="muted" />
                   ) : (
                     <Icon name="alert" className="muted" />
                   )}

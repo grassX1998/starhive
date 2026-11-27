@@ -85,9 +85,13 @@ export function resolveSubtasksForParent(options: {
   parentNodeId: string
   parentChat: ChatSummary
   allProjectChats?: Record<string, ChatSummary[]>
+  /** 可选：按设备索引的全部未归档对话，用于覆盖未固定项目中的子任务并辅助判定是否已归档。 */
+  allDeviceChats?: Record<string, ChatSummary[]>
+  /** 可选：已完整拉取未归档对话列表的在线设备 ID 集合；在线且已加载但列表缺失的子任务视为已归档。 */
+  loadedDeviceIds?: ReadonlySet<string>
   devices?: readonly DeviceSummary[]
 }): ParentSubtaskRollup {
-  const { parentNodeId, parentChat, allProjectChats, devices } = options
+  const { parentNodeId, parentChat, allProjectChats, allDeviceChats, loadedDeviceIds, devices } = options
   const deviceById = new Map((devices ?? []).map(device => [device.deviceId, device]))
   const chatByCoord = new Map<string, { projectKey: string; chat: ChatSummary }>()
 
@@ -97,6 +101,18 @@ export function resolveSubtasksForParent(options: {
       if (parsed === undefined) continue
       for (const chat of list) {
         chatByCoord.set(`${parsed.deviceId}\u0000${chat.chatId}`, { projectKey: pKey, chat })
+      }
+    }
+  }
+  if (allDeviceChats !== undefined) {
+    for (const [deviceId, list] of Object.entries(allDeviceChats)) {
+      for (const chat of list) {
+        const coord = `${deviceId}\u0000${chat.chatId}`
+        if (chatByCoord.has(coord)) continue
+        chatByCoord.set(coord, {
+          projectKey: projectKey(deviceId, chat.projectPath ?? chat.cwd),
+          chat,
+        })
       }
     }
   }
@@ -111,12 +127,18 @@ export function resolveSubtasksForParent(options: {
     const liveSummary = live?.chat
     const targetProjectKey =
       live?.projectKey ?? projectKey(edge.target.nodeId, edge.target.projectPath)
+    const inferredArchived =
+      online && liveSummary === undefined && loadedDeviceIds?.has(edge.target.nodeId) === true
+    const archived =
+      liveSummary?.archived === true || edge.snapshot?.archived === true || inferredArchived
     const merged =
       liveSummary !== undefined
         ? liveSummary.remoteStatus?.mergedIntoBase === true ||
           liveSummary.remoteStatus?.pr?.state === 'merged'
         : edge.snapshot?.merged === true
-    const status = classifySubtask(liveSummary, online)
+    const status: ResolvedSubtaskStatus = archived
+      ? 'finished'
+      : classifySubtask(liveSummary, online)
     const branch = liveSummary?.worktree?.branch ?? edge.snapshot?.branch
     const baseBranch = liveSummary?.worktree?.baseBranch ?? edge.snapshot?.baseBranch
     const pr = liveSummary?.remoteStatus?.pr
@@ -139,7 +161,7 @@ export function resolveSubtasksForParent(options: {
       updatedAt: liveSummary?.updatedAt ?? edge.snapshot?.updatedAt ?? edge.createdAt,
       status,
       merged,
-      archived: liveSummary?.archived === true || edge.snapshot?.archived === true,
+      archived,
       pendingApprovals: liveSummary?.pendingApprovals ?? 0,
       ...(pr !== undefined ? { pr } : {}),
       ...(ci !== undefined ? { ci } : {}),
@@ -152,35 +174,44 @@ export function resolveSubtasksForParent(options: {
   }
 
   // 反熵补全：扫描所有在线节点的入边，即使父侧曾单边落盘失败也能自动还原关联。
+  const ingestIncoming = (targetNodeId: string, targetProjectPath: string, chat: ChatSummary): void => {
+    if (!isSubtaskSummary(chat) || chat.parentTask === undefined) return
+    if (
+      chat.parentTask.parent.nodeId !== parentNodeId ||
+      chat.parentTask.parent.chatId !== parentChat.chatId
+    ) {
+      return
+    }
+    const coord = `${targetNodeId}\u0000${chat.chatId}`
+    if (byCoord.has(coord)) return
+    const edge: LinkedSubtaskRef = {
+      linkId: chat.parentTask.linkId,
+      target: {
+        nodeId: targetNodeId,
+        chatId: chat.chatId,
+        projectPath: chat.projectPath ?? targetProjectPath,
+      },
+      relation: chat.parentTask.relation,
+      goal: chat.parentTask.goal,
+      idempotencyKey: chat.parentTask.idempotencyKey,
+      createdAt: chat.parentTask.createdAt,
+    }
+    byCoord.set(coord, buildFromEdge(edge))
+  }
+
   if (allProjectChats !== undefined) {
     for (const [pKey, list] of Object.entries(allProjectChats)) {
       const parsed = parseProjectKey(pKey)
       if (parsed === undefined) continue
-      const targetNodeId = parsed.deviceId
-      const targetProjectPath = parsed.path
       for (const chat of list) {
-        if (!isSubtaskSummary(chat) || chat.parentTask === undefined) continue
-        if (
-          chat.parentTask.parent.nodeId !== parentNodeId ||
-          chat.parentTask.parent.chatId !== parentChat.chatId
-        ) {
-          continue
-        }
-        const coord = `${targetNodeId}\u0000${chat.chatId}`
-        if (byCoord.has(coord)) continue
-        const edge: LinkedSubtaskRef = {
-          linkId: chat.parentTask.linkId,
-          target: {
-            nodeId: targetNodeId,
-            chatId: chat.chatId,
-            projectPath: chat.projectPath ?? targetProjectPath,
-          },
-          relation: chat.parentTask.relation,
-          goal: chat.parentTask.goal,
-          idempotencyKey: chat.parentTask.idempotencyKey,
-          createdAt: chat.parentTask.createdAt,
-        }
-        byCoord.set(coord, buildFromEdge(edge))
+        ingestIncoming(parsed.deviceId, parsed.path, chat)
+      }
+    }
+  }
+  if (allDeviceChats !== undefined) {
+    for (const [targetNodeId, list] of Object.entries(allDeviceChats)) {
+      for (const chat of list) {
+        ingestIncoming(targetNodeId, chat.projectPath ?? chat.cwd, chat)
       }
     }
   }
@@ -218,15 +249,16 @@ export function resolveSubtasksForParent(options: {
 export function resolveParentForSubtask(options: {
   subtask: ChatSummary
   allProjectChats?: Record<string, ChatSummary[]>
+  allDeviceChats?: Record<string, ChatSummary[]>
   devices?: readonly DeviceSummary[]
 }): ResolvedParentTask | null {
   const link = options.subtask.parentTask
   if (link === undefined) return null
   const parentProjectKey = projectKey(link.parent.nodeId, link.parent.projectPath)
   const device = options.devices?.find(item => item.deviceId === link.parent.nodeId)
-  const liveSummary = options.allProjectChats?.[parentProjectKey]?.find(
-    chat => chat.chatId === link.parent.chatId,
-  )
+  const liveSummary =
+    options.allProjectChats?.[parentProjectKey]?.find(chat => chat.chatId === link.parent.chatId) ??
+    options.allDeviceChats?.[link.parent.nodeId]?.find(chat => chat.chatId === link.parent.chatId)
   return {
     link,
     parentProjectKey,

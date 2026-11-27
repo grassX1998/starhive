@@ -660,6 +660,46 @@ export function createTaskOpHandlers(
       }
       await writeChatMeta(root, afterClose)
       listSummaryCache.delete(latest.chatId)
+
+      // 同节点父 Task 同步回写子任务出边快照，避免父任务仍把已归档子任务视为未归档。
+      const parentRef = afterClose.parentTask?.parent
+      if (parentRef !== undefined && parentRef.nodeId === (ctx.selfNodeId ?? 'local')) {
+        try {
+          const parentMeta = await readChatMeta(root, parentRef.chatId)
+          if (parentMeta?.subtasks !== undefined && parentMeta.subtasks.length > 0) {
+            let changed = false
+            const nextSubtasks = parentMeta.subtasks.map(edge => {
+              const matches =
+                edge.linkId === afterClose.parentTask?.linkId ||
+                (edge.target.nodeId === parentRef.nodeId && edge.target.chatId === afterClose.chatId)
+              if (!matches) return edge
+              changed = true
+              return {
+                ...edge,
+                snapshot: {
+                  ...edge.snapshot,
+                  archived: true,
+                  ...(reason === 'merged' ? { merged: true } : {}),
+                  updatedAt: stamp,
+                },
+              }
+            })
+            if (changed) {
+              await writeChatMeta(root, {
+                ...parentMeta,
+                subtasks: nextSubtasks,
+                updatedAt: stamp,
+              })
+              listSummaryCache.delete(parentMeta.chatId)
+            }
+          }
+        } catch (error) {
+          logger.warn(
+            `failed to sync archived subtask snapshot to parent ${parentRef.chatId}: ${(error as Error).message}`,
+          )
+        }
+      }
+
       notifyChatsChanged()
 
       return {
