@@ -62,6 +62,7 @@ export interface AppModalsProps {
   cwdForDevice: (deviceId: string) => string
   homeForDevice: (deviceId: string) => string
   listDirectory: (deviceId: string, path: string) => Promise<FsEntry[]>
+  makeDirectory: (deviceId: string, path: string, recursive?: boolean) => Promise<void>
   dispatch: Dispatch<Action>
   wsDispatch: Dispatch<WorkspaceV2Action>
   onCreateSession: (
@@ -129,6 +130,7 @@ export function AppModals(props: AppModalsProps): ReactNode {
           cwdForDevice={props.cwdForDevice}
           homeForDevice={props.homeForDevice}
           listDirectory={props.listDirectory}
+          makeDirectory={props.makeDirectory}
           error={modal.error}
           onClose={close}
           onOpen={(deviceId, path) => {

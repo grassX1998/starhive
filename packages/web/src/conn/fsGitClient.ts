@@ -144,8 +144,8 @@ export class FsGitClient {
     }
   }
 
-  async makeDirectory(deviceId: string, path: string): Promise<void> {
-    await this.host.request('fs.mkdir', { deviceId, path, recursive: true })
+  async makeDirectory(deviceId: string, path: string, recursive = true): Promise<void> {
+    await this.host.request('fs.mkdir', { deviceId, path, recursive })
   }
 
   async renamePath(deviceId: string, from: string, to: string): Promise<void> {

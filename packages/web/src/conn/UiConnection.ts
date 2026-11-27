@@ -324,8 +324,8 @@ export class UiConnection {
     return this.fsGit.writeFileBytes(deviceId, path, bytes, baseSha256)
   }
 
-  makeDirectory(deviceId: string, path: string): Promise<void> {
-    return this.fsGit.makeDirectory(deviceId, path)
+  makeDirectory(deviceId: string, path: string, recursive = true): Promise<void> {
+    return this.fsGit.makeDirectory(deviceId, path, recursive)
   }
 
   renamePath(deviceId: string, from: string, to: string): Promise<void> {
