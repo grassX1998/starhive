@@ -36,6 +36,7 @@ function makeProps(overrides: Partial<OpenFolderDialogProps> = {}): OpenFolderDi
     cwdForDevice: deviceId => (deviceId === 'd-2' ? '/srv/b' : WORK),
     homeForDevice: () => HOME,
     listDirectory: vi.fn(async (_deviceId: string, path: string) => TREE[path] ?? []),
+    makeDirectory: vi.fn(async () => undefined),
     onClose: vi.fn(),
     onOpen: vi.fn(),
     ...overrides,
@@ -190,5 +191,105 @@ describe('OpenFolderDialog：逐级目录选择', () => {
 
     fireEvent.change(pathInput(), { target: { value: '/' } })
     expect(screen.getByRole('button', { name: FOLDER_UI.submitRoot })).toBeInTheDocument()
+  })
+
+  it('新建单级文件夹后自动进入并更新主按钮，支持多级相对路径', async () => {
+    const props = makeProps()
+    render(<OpenFolderDialog {...props} />)
+    await screen.findByRole('button', { name: 'src' })
+
+    fireEvent.click(screen.getByRole('button', { name: FOLDER_UI.newFolder }))
+    const input = screen.getByLabelText(FOLDER_UI.newFolderAria)
+    expect(input).toHaveFocus()
+
+    fireEvent.change(input, { target: { value: 'demo' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(props.makeDirectory).toHaveBeenCalledWith('d-1', `${WORK}/demo`, false))
+    await waitFor(() => expect(props.listDirectory).toHaveBeenLastCalledWith('d-1', `${WORK}/demo`))
+    expect(pathInput()).toHaveValue(`${WORK}/demo`)
+    expect(screen.getByRole('button', { name: FOLDER_UI.submitNamed('demo') })).toBeInTheDocument()
+    expect(screen.queryByLabelText(FOLDER_UI.newFolderAria)).not.toBeInTheDocument()
+
+    // 在新目录内再创建多级相对路径
+    await screen.findByText(FOLDER_UI.empty)
+    fireEvent.click(screen.getByRole('button', { name: FOLDER_UI.newFolder }))
+    const nestedInput = screen.getByLabelText(FOLDER_UI.newFolderAria)
+    fireEvent.change(nestedInput, { target: { value: 'a/b' } })
+    fireEvent.click(screen.getByRole('button', { name: FOLDER_UI.create }))
+
+    await waitFor(() =>
+      expect(props.makeDirectory).toHaveBeenLastCalledWith('d-1', `${WORK}/demo/a/b`, true),
+    )
+    await waitFor(() => expect(pathInput()).toHaveValue(`${WORK}/demo/a/b`))
+  })
+
+  it('在新建文件夹输入框按 Escape 只收起新建栏，不关闭弹窗', async () => {
+    const props = makeProps()
+    render(<OpenFolderDialog {...props} />)
+    await screen.findByRole('button', { name: 'src' })
+
+    fireEvent.click(screen.getByRole('button', { name: FOLDER_UI.newFolder }))
+    const input = screen.getByLabelText(FOLDER_UI.newFolderAria)
+    fireEvent.keyDown(input, { key: 'Escape' })
+
+    expect(screen.queryByLabelText(FOLDER_UI.newFolderAria)).not.toBeInTheDocument()
+    expect(props.onClose).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('非法名称、同名冲突与权限不足在新建栏内联提示并保留输入', async () => {
+    const props = makeProps({
+      makeDirectory: vi.fn(async (_deviceId: string, path: string) => {
+        if (path.endsWith('/src')) throw new ConnectionError('CONFLICT', '路径已存在')
+        if (path.endsWith('/locked')) throw new ConnectionError('BAD_REQUEST', '权限不足：/locked')
+      }),
+    })
+    render(<OpenFolderDialog {...props} />)
+    await screen.findByRole('button', { name: 'src' })
+
+    fireEvent.click(screen.getByRole('button', { name: FOLDER_UI.newFolder }))
+    const input = screen.getByLabelText(FOLDER_UI.newFolderAria) as HTMLInputElement
+
+    fireEvent.change(input, { target: { value: '../escape' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await screen.findByText(FOLDER_UI.invalidFolderName)).toBeInTheDocument()
+    expect(props.makeDirectory).not.toHaveBeenCalled()
+
+    fireEvent.change(input, { target: { value: 'src' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await screen.findByText(FOLDER_UI.folderExists)).toBeInTheDocument()
+    expect(input).toHaveValue('src')
+
+    fireEvent.change(input, { target: { value: 'locked' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await screen.findByText(FOLDER_UI.createNoPermission)).toBeInTheDocument()
+    expect(input).toHaveValue('locked')
+  })
+
+  it('手动输入不存在路径时可直接点击「创建此文件夹」并进入', async () => {
+    const created = new Set<string>()
+    const props = makeProps({
+      listDirectory: vi.fn(async (_deviceId: string, path: string) => {
+        if (path === '/new/project' && !created.has(path)) {
+          throw new ConnectionError('NOT_FOUND', '路径不存在')
+        }
+        return TREE[path] ?? []
+      }),
+      makeDirectory: vi.fn(async (_deviceId: string, path: string) => {
+        created.add(path)
+      }),
+    })
+    render(<OpenFolderDialog {...props} />)
+    await screen.findByRole('button', { name: 'src' })
+
+    fireEvent.change(pathInput(), { target: { value: '/new/project' } })
+    expect(await screen.findByText(FOLDER_UI.notFound)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: FOLDER_UI.newFolder })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: FOLDER_UI.createThisFolder }))
+    await waitFor(() => expect(props.makeDirectory).toHaveBeenCalledWith('d-1', '/new/project', true))
+    expect(await screen.findByText(FOLDER_UI.empty)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: FOLDER_UI.submitNamed('project') })).toBeInTheDocument()
   })
 })

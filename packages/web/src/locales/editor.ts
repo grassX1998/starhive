@@ -148,6 +148,16 @@ export const FOLDER_UI = {
   notFound: '找不到这个文件夹',
   noPermission: '没有权限读取这个文件夹',
   readFailed: '读取失败',
+  newFolder: '新建文件夹',
+  newFolderPlaceholder: '输入文件夹名称',
+  newFolderAria: '新文件夹名称',
+  create: '创建',
+  creating: '创建中…',
+  createThisFolder: '创建此文件夹',
+  invalidFolderName: '文件夹名称无效，不能包含 .、.. 或多余斜杠',
+  folderExists: '这个文件夹已存在',
+  createNoPermission: '没有权限在此新建文件夹',
+  createFailed: '新建文件夹失败',
 } as const
 
 export const DOCK_UI = {

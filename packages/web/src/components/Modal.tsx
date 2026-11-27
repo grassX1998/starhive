@@ -32,6 +32,7 @@ export function Modal({ label, className, onClose, children }: ModalProps): Reac
     }
     const handleKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
+        if (event.defaultPrevented) return
         event.preventDefault()
         onCloseRef.current()
         return
