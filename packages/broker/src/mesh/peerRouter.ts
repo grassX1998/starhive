@@ -59,7 +59,11 @@ export interface MeshPeerRouterOptions {
   getSelfSummary: () => DeviceSummary
   pool: MtlsPeerPool
   callbacks: PeerPoolCallbacks
-  getUpdateAvailable?: (deviceId: string, currentVersion: string) => UpdateAvailable | undefined
+  getUpdateAvailable?: (
+    deviceId: string,
+    currentVersion: string,
+    summary?: DeviceSummary,
+  ) => UpdateAvailable | undefined
 }
 
 /**
@@ -76,6 +80,7 @@ export class MeshPeerRouter implements PeerRouter {
   private readonly getUpdateAvailable?: (
     deviceId: string,
     currentVersion: string,
+    summary?: DeviceSummary,
   ) => UpdateAvailable | undefined
   private readonly localSession: PeerSession
   private readonly localGen = 1
@@ -146,7 +151,7 @@ export class MeshPeerRouter implements PeerRouter {
   }
 
   enrichSummary(summary: DeviceSummary): DeviceSummary {
-    const updateAvailable = this.getUpdateAvailable?.(summary.deviceId, summary.version)
+    const updateAvailable = this.getUpdateAvailable?.(summary.deviceId, summary.version, summary)
     if (updateAvailable === undefined) {
       if (summary.updateAvailable === undefined) return summary
       const { updateAvailable: _ignored, ...rest } = summary

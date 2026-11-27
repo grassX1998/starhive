@@ -37,6 +37,7 @@ import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
 import type { BrokerTailnetPolicyService } from '../tailnet/index.js'
+import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import type { TmuxManager } from '../tmux.js'
 import type { Updater } from '../updater.js'
@@ -84,6 +85,7 @@ export interface DeviceRuntimeDeps {
   localUsage: LocalUsageStore | null
   webController?: WebConfigController | null
   tailnetPolicy?: BrokerTailnetPolicyService | null
+  workspace?: WorkspaceRuntime | null
 }
 
 /**
@@ -197,7 +199,8 @@ export class PeerSession {
       frame.op === 'tailnet.policy.validate' ||
       frame.op === 'tailnet.policy.publish' ||
       frame.op === 'tailnet.policy.rollback' ||
-      frame.op === 'tailnet.policy.simulate'
+      frame.op === 'tailnet.policy.simulate' ||
+      frame.op === 'broker.directUpdate'
     ) {
       if (!hasMeshV1(this.negotiated)) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires mesh.v1`)
@@ -355,6 +358,20 @@ export class PeerSession {
           throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'tailnet-admin capability unavailable on this node')
         }
         return svc.simulate(frame.body)
+      }
+      case 'broker.directUpdate': {
+        const ws = this.runtime.deps.workspace
+        if (ws !== null && ws !== undefined && !ws.isTrustedRole(this.peerDeviceId)) {
+          throw new BrokerRequestError(
+            'UNAUTHORIZED',
+            `设备 ${this.peerDeviceId} 非管理角色，无权触发节点直连更新`,
+          )
+        }
+        if (this.runtime.deps.updater === null) {
+          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'broker updater is unavailable')
+        }
+        this.runtime.deps.updater.startDirect(frame.body)
+        return {}
       }
       default:
         throw new BrokerRequestError('BAD_REQUEST', `unsupported mesh op: ${frame.op}`)

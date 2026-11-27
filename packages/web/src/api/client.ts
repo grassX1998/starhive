@@ -54,6 +54,17 @@ import {
   updateListResponseSchema,
   updateResponseSchema,
   usageQueryResponseSchema,
+  workspaceApproveJoinResponseSchema,
+  workspaceInviteResponseSchema,
+  workspaceRejectJoinResponseSchema,
+  workspaceRevokeMemberResponseSchema,
+  workspaceStatusResponseSchema,
+  type WorkspaceApproveJoinRequest,
+  type WorkspaceApproveJoinResponse,
+  type WorkspaceInviteResponse,
+  type WorkspaceRejectJoinResponse,
+  type WorkspaceRevokeMemberResponse,
+  type WorkspaceStatusResponse,
   type ArtifactInfo,
   type ArtifactUploadRequest,
   type AutoUpdateSetResponse,
@@ -698,6 +709,56 @@ export class ApiClient {
       '/api/tailnet/policy/simulate',
       tailnetPolicySimulateResponseSchema,
       body,
+    )
+  }
+
+  // -------------------------------------------------------------------------
+  // Zero-Hub Workspace 成员、角色与入域审批
+  // -------------------------------------------------------------------------
+
+  getWorkspaceStatus(): Promise<WorkspaceStatusResponse> {
+    return this.request('GET', '/api/workspace/status', workspaceStatusResponseSchema)
+  }
+
+  createWorkspaceInvite(ttlMs?: number): Promise<WorkspaceInviteResponse> {
+    return this.request(
+      'POST',
+      '/api/workspace/invites',
+      workspaceInviteResponseSchema,
+      ttlMs !== undefined ? { ttlMs } : {},
+    )
+  }
+
+  approveWorkspaceJoin(
+    requestId: string,
+    body: WorkspaceApproveJoinRequest,
+  ): Promise<WorkspaceApproveJoinResponse> {
+    return this.request(
+      'POST',
+      `/api/workspace/join-requests/${encodeURIComponent(requestId)}/approve`,
+      workspaceApproveJoinResponseSchema,
+      body,
+    )
+  }
+
+  rejectWorkspaceJoin(requestId: string, reason?: string): Promise<WorkspaceRejectJoinResponse> {
+    return this.request(
+      'POST',
+      `/api/workspace/join-requests/${encodeURIComponent(requestId)}/reject`,
+      workspaceRejectJoinResponseSchema,
+      reason !== undefined ? { reason } : {},
+    )
+  }
+
+  revokeWorkspaceMember(
+    deviceId: string,
+    reason?: string,
+  ): Promise<WorkspaceRevokeMemberResponse> {
+    return this.request(
+      'POST',
+      `/api/workspace/members/${encodeURIComponent(deviceId)}/revoke`,
+      workspaceRevokeMemberResponseSchema,
+      reason !== undefined ? { reason } : {},
     )
   }
 }

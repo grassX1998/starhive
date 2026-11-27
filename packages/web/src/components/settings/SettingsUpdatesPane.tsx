@@ -149,6 +149,7 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
     }
   }, [props.api, syncFormFromSource])
 
+  const isZeroHub = props.gatewayInfo?.workspace !== undefined
   const gatewayVersion = props.gatewayInfo?.version
   const gatewayAvailable = props.gatewayInfo?.updateAvailable?.version
   const gatewayAutoUpdate = githubState?.autoUpdate.gateway ?? false
@@ -439,47 +440,61 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
         </div>
       ) : null}
 
-      <div className="grp">
-        <div className="gi">
-          <Icon name="server" />
-          <div className="l">
-            starhive 服务{gatewayVersion === undefined ? '' : ` · ${gatewayVersion}`}
-            <small>
-              {gatewayVersion === undefined
-                ? '运行版本暂时无法读取，不影响已上传版本的查看与更新。'
-                : props.gatewayUpdating
-                  ? '正在更新…'
-                  : gatewayAvailable !== undefined
-                    ? `有可用更新 ${gatewayAvailable}。更新时页面会断开几十秒后自动恢复，终端会话不受影响。`
-                    : '已是最新版本'}
-            </small>
+      {isZeroHub && props.gatewayInfo?.workspace?.canWrite === false ? (
+        <div className="grp" role="status">
+          <div className="gi">
+            <Icon name="shield" />
+            <div className="l">
+              当前为普通工作节点（只读）
+              <small>可查看版本更新与日志，但仅 Root / Trusted 管理节点可修改发布源或触发更新。</small>
+            </div>
           </div>
-          {githubState !== undefined ? (
-            <label className="auto-toggle">
-              <input
-                type="checkbox"
-                aria-label="starhive 服务自动更新"
-                checked={gatewayAutoUpdate}
-                disabled={!props.canWrite || busyAutoTargets.gateway === true}
-                onChange={e =>
-                  handleToggleAutoUpdate('gateway', 'starhive 服务', e.target.checked)
-                }
-              />
-              自动更新
-            </label>
-          ) : null}
-          {gatewayAvailable !== undefined ? (
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={!props.canWrite || props.gatewayUpdating}
-              onClick={() => props.onGatewayUpdate(gatewayAvailable)}
-            >
-              更新
-            </Button>
-          ) : null}
         </div>
-      </div>
+      ) : null}
+
+      {isZeroHub ? null : (
+        <div className="grp">
+          <div className="gi">
+            <Icon name="server" />
+            <div className="l">
+              starhive 服务{gatewayVersion === undefined ? '' : ` · ${gatewayVersion}`}
+              <small>
+                {gatewayVersion === undefined
+                  ? '运行版本暂时无法读取，不影响已上传版本的查看与更新。'
+                  : props.gatewayUpdating
+                    ? '正在更新…'
+                    : gatewayAvailable !== undefined
+                      ? `有可用更新 ${gatewayAvailable}。更新时页面会断开几十秒后自动恢复，终端会话不受影响。`
+                      : '已是最新版本'}
+              </small>
+            </div>
+            {githubState !== undefined ? (
+              <label className="auto-toggle">
+                <input
+                  type="checkbox"
+                  aria-label="starhive 服务自动更新"
+                  checked={gatewayAutoUpdate}
+                  disabled={!props.canWrite || busyAutoTargets.gateway === true}
+                  onChange={e =>
+                    handleToggleAutoUpdate('gateway', 'starhive 服务', e.target.checked)
+                  }
+                />
+                自动更新
+              </label>
+            ) : null}
+            {gatewayAvailable !== undefined ? (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={!props.canWrite || props.gatewayUpdating}
+                onClick={() => props.onGatewayUpdate(gatewayAvailable)}
+              >
+                更新
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      )}
 
       <div className="grp">
         {props.devices.map(device => {
@@ -604,78 +619,85 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
         </>
       ) : null}
 
-      <div style={{ display: 'flex', alignItems: 'center', marginTop: 20 }}>
-        <b style={{ flex: 1 }}>已上传的版本</b>
-      </div>
-      <div className="grp">
-        {props.artifacts.length === 0 ? (
-          <div className="gi">
-            <div className="l">
-              还没有上传过版本
-              <small>选择设备端或服务端的制品包与签名文件上传，或从 GitHub Release 同步。</small>
-            </div>
+      {isZeroHub ? null : (
+        <>
+          <div style={{ display: 'flex', alignItems: 'center', marginTop: 20 }}>
+            <b style={{ flex: 1 }}>已上传的版本</b>
           </div>
-        ) : (
-          props.artifacts.map(item => (
-            <div className="gi" key={`${item.kind}-${item.version}-${item.platform}`}>
-              <div className="l">
-                {artifactLabel(item)}
-                <small>
-                  {relativeTime(item.uploadedAt, props.now)}上传 · 平台 {item.platform} · 签名有效
-                </small>
+          <div className="grp">
+            {props.artifacts.length === 0 ? (
+              <div className="gi">
+                <div className="l">
+                  还没有上传过版本
+                  <small>选择设备端或服务端的制品包与签名文件上传，或从 GitHub Release 同步。</small>
+                </div>
+              </div>
+            ) : (
+              props.artifacts.map(item => (
+                <div className="gi" key={`${item.kind}-${item.version}-${item.platform}`}>
+                  <div className="l">
+                    {artifactLabel(item)}
+                    <small>
+                      {relativeTime(item.uploadedAt, props.now)}上传 · 平台 {item.platform} · 签名有效
+                    </small>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <div
+            className={`upload-drop${dragging ? ' over' : ''}`}
+            role="group"
+            aria-label="上传新版本"
+            onDragOver={event => {
+              event.preventDefault()
+              setDragging(true)
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={onDrop}
+          >
+            <input
+              ref={inputRef}
+              type="file"
+              multiple
+              accept={UPLOAD_ACCEPT}
+              aria-label="选择制品文件"
+              style={{ display: 'none' }}
+              onChange={event => {
+                if (event.target.files !== null) addFiles(event.target.files)
+                event.target.value = ''
+              }}
+            />
+            <Icon name="upload" />
+            <div className="l">
+              <b>{summary}</b>
+              <small>{hint}</small>
+            </div>
+            <Button size="sm" onClick={() => inputRef.current?.click()}>
+              选择文件…
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={uploading}
+              disabled={!complete || !props.canWrite}
+              onClick={upload}
+            >
+              {uploading ? null : <Icon name="upload" />}
+              上传
+            </Button>
+          </div>
+          {uploadMessage === '' ? null : (
+            <div className="gi">
+              <div
+                className={`l${uploadError ? ' mark-err' : ''}`}
+                role={uploadError ? 'alert' : 'status'}
+              >
+                {uploadMessage}
               </div>
             </div>
-          ))
-        )}
-      </div>
-      <div
-        className={`upload-drop${dragging ? ' over' : ''}`}
-        role="group"
-        aria-label="上传新版本"
-        onDragOver={event => {
-          event.preventDefault()
-          setDragging(true)
-        }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={onDrop}
-      >
-        <input
-          ref={inputRef}
-          type="file"
-          multiple
-          accept={UPLOAD_ACCEPT}
-          aria-label="选择制品文件"
-          style={{ display: 'none' }}
-          onChange={event => {
-            if (event.target.files !== null) addFiles(event.target.files)
-            event.target.value = ''
-          }}
-        />
-        <Icon name="upload" />
-        <div className="l">
-          <b>{summary}</b>
-          <small>{hint}</small>
-        </div>
-        <Button size="sm" onClick={() => inputRef.current?.click()}>
-          选择文件…
-        </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          loading={uploading}
-          disabled={!complete || !props.canWrite}
-          onClick={upload}
-        >
-          {uploading ? null : <Icon name="upload" />}
-          上传
-        </Button>
-      </div>
-      {uploadMessage === '' ? null : (
-        <div className="gi">
-          <div className={`l${uploadError ? ' mark-err' : ''}`} role={uploadError ? 'alert' : 'status'}>
-            {uploadMessage}
-          </div>
-        </div>
+          )}
+        </>
       )}
       <p className="muted small" style={{ marginTop: 14 }}>
         引擎版本与自动热更新在「Agent 配置 › Agents」里统一管理；这里只管 starhive 服务与设备端。

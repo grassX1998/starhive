@@ -153,9 +153,9 @@ export class WorkspaceRuntime {
   private readonly logger: Logger
   private readonly transportProxy: DelegatingSyncTransport
   private readonly antiEntropyMs: number
-  private readonly onDirectoryChanged?: (doc: PeerDirectoryDocument) => void
-  private readonly onDeviceRevoked?: (deviceId: string) => void
-  private readonly onStateChanged?: (delta: WorkspaceDelta, sourcePeerId: string | null) => void
+  private readonly directoryListeners: Array<(doc: PeerDirectoryDocument) => void> = []
+  private readonly revokedListeners: Array<(deviceId: string) => void> = []
+  private readonly stateListeners: Array<(delta: WorkspaceDelta, sourcePeerId: string | null) => void> = []
   private tls: DeviceTlsMaterial | null = null
   private antiEntropyTimer: NodeJS.Timeout | null = null
   private directoryEpochSeq = 0
@@ -167,9 +167,15 @@ export class WorkspaceRuntime {
     this.store = options.store
     this.logger = options.logger ?? silentLogger
     this.antiEntropyMs = options.antiEntropyMs ?? DEFAULT_ANTI_ENTROPY_MS
-    this.onDirectoryChanged = options.onDirectoryChanged
-    this.onDeviceRevoked = options.onDeviceRevoked
-    this.onStateChanged = options.onStateChanged
+    if (options.onDirectoryChanged !== undefined) {
+      this.directoryListeners.push(options.onDirectoryChanged)
+    }
+    if (options.onDeviceRevoked !== undefined) {
+      this.revokedListeners.push(options.onDeviceRevoked)
+    }
+    if (options.onStateChanged !== undefined) {
+      this.stateListeners.push(options.onStateChanged)
+    }
     this.transportProxy = new DelegatingSyncTransport()
     if (options.transport !== undefined) {
       this.transportProxy.attach(options.transport)
@@ -180,22 +186,54 @@ export class WorkspaceRuntime {
       transport: this.transportProxy,
       callbacks: {
         onStateChanged: (delta, sourcePeerId) => {
-          this.onStateChanged?.(delta, sourcePeerId)
+          this.emitStateChanged(delta, sourcePeerId)
           if (delta.ns1 !== undefined || delta.ns4 !== undefined) {
-            this.onDirectoryChanged?.(this.toPeerDirectoryDocument())
+            this.emitDirectoryChanged()
           }
         },
         onDeviceRevoked: deviceId => {
           this.logger.warn(`workspace revoked device: ${deviceId}`)
-          this.onDeviceRevoked?.(deviceId)
-          this.onDirectoryChanged?.(this.toPeerDirectoryDocument())
+          this.emitDeviceRevoked(deviceId)
+          this.emitDirectoryChanged()
         },
         onSnapshotReset: fromPeerId => {
           this.logger.info(`workspace snapshot reset applied from peer ${fromPeerId}`)
-          this.onDirectoryChanged?.(this.toPeerDirectoryDocument())
+          this.emitStateChanged({ ns2: Object.values(this.store.getSnapshot().ns2) }, fromPeerId)
+          this.emitDirectoryChanged()
         },
       },
     })
+  }
+
+  /** 动态挂载运行时回调（确保外部注入的 WorkspaceRuntime 实例也能响应目录、吊销与 NS2 变更）。 */
+  addListeners(listeners: {
+    onDirectoryChanged?: (doc: PeerDirectoryDocument) => void
+    onDeviceRevoked?: (deviceId: string) => void
+    onStateChanged?: (delta: WorkspaceDelta, sourcePeerId: string | null) => void
+  }): void {
+    if (listeners.onDirectoryChanged !== undefined) {
+      this.directoryListeners.push(listeners.onDirectoryChanged)
+    }
+    if (listeners.onDeviceRevoked !== undefined) {
+      this.revokedListeners.push(listeners.onDeviceRevoked)
+    }
+    if (listeners.onStateChanged !== undefined) {
+      this.stateListeners.push(listeners.onStateChanged)
+    }
+  }
+
+  private emitDirectoryChanged(): void {
+    if (this.directoryListeners.length === 0) return
+    const doc = this.toPeerDirectoryDocument()
+    for (const fn of this.directoryListeners) fn(doc)
+  }
+
+  private emitDeviceRevoked(deviceId: string): void {
+    for (const fn of this.revokedListeners) fn(deviceId)
+  }
+
+  private emitStateChanged(delta: WorkspaceDelta, sourcePeerId: string | null): void {
+    for (const fn of this.stateListeners) fn(delta, sourcePeerId)
   }
 
   /** 判断该 root 下是否已存在初始化完成的 Zero-Hub Workspace。 */
@@ -394,7 +432,7 @@ export class WorkspaceRuntime {
   ): Promise<void> {
     if (!this.store.isMember(this.deviceId)) return
     const { delta } = this.store.updateSelfPresence(info)
-    this.onDirectoryChanged?.(this.toPeerDirectoryDocument())
+    this.emitDirectoryChanged()
     await this.syncEngine.broadcastLocalDelta(delta)
   }
 
@@ -458,7 +496,7 @@ export class WorkspaceRuntime {
 
   async putConfig(key: string, value: unknown): Promise<void> {
     const { delta } = this.store.putConfig(key, value)
-    this.onStateChanged?.(delta, null)
+    this.emitStateChanged(delta, null)
     await this.syncEngine.broadcastLocalDelta(delta)
   }
 
@@ -483,7 +521,7 @@ export class WorkspaceRuntime {
 
   async approveDevice(input: ApproveDeviceInput): Promise<{ snapshot: WorkspaceSnapshot }> {
     const { delta } = this.store.approveDevice(input)
-    this.onDirectoryChanged?.(this.toPeerDirectoryDocument())
+    this.emitDirectoryChanged()
     await this.syncEngine.broadcastLocalDelta(delta)
     return { snapshot: this.store.getSnapshot() }
   }
@@ -498,8 +536,8 @@ export class WorkspaceRuntime {
       deviceId,
       ...(reason !== undefined ? { reason } : {}),
     })
-    this.onDeviceRevoked?.(deviceId)
-    this.onDirectoryChanged?.(this.toPeerDirectoryDocument())
+    this.emitDeviceRevoked(deviceId)
+    this.emitDirectoryChanged()
     await this.syncEngine.broadcastLocalDelta(delta)
   }
 
@@ -523,7 +561,7 @@ export class WorkspaceRuntime {
   }
 
   listPendingJoinRequests(): SignedJoinRequest[] {
-    return Object.values(this.store.getSnapshot().ns3.requests)
+    return this.store.listPendingJoinRequests()
   }
 
   status(): WorkspaceStatusSummary {

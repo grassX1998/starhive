@@ -169,6 +169,8 @@ export interface BrokerClientOptions {
     autoDetectTailnetProvider?: boolean
     /** 测试注入：Broker 侧 Headscale REST 请求 fetch。 */
     tailnetFetchImpl?: typeof fetch
+    /** 测试注入：Zero-Hub 直连 GitHub Releases 请求 fetch。 */
+    releaseFetchImpl?: typeof fetch
   }
   random?: () => number
 }
