@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { ensureChatDir, readChatMeta, writeChatMeta } from './log.js'
 import { createSubtaskOpHandlers } from './managerParts/subtasks.js'
+import { createTaskOpHandlers } from './managerParts/tasks.js'
 import type { ChatManagerOpsContext } from './managerParts/types.js'
 import { createSubtaskIpcServer } from './subtaskIpc.js'
 import { runTaskMcpServer } from './taskMcpServer.js'
@@ -271,6 +272,32 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
         const childRes = JSON.parse(childOut[0]!) as { result?: { isError?: boolean; content?: Array<{ text: string }> } }
         expect(childRes.result?.isError).toBe(true)
         expect(childRes.result?.content?.[0]?.text).toContain('禁止递归')
+
+        // 同节点 Subtask 归档后，应同步回写父 Task 的 subtasks 出边快照 archived=true
+        const taskHandlers = createTaskOpHandlers(
+          {
+            ...fakeCtx,
+            git: {
+              ...fakeCtx.git,
+              mergeCheck: vi.fn(async () => ({
+                isAncestor: true,
+                hasCommits: true,
+                dirtyFiles: 0,
+                unpushedCommits: 0,
+                headSha: 'abc123',
+              })),
+            },
+          } as unknown as ChatManagerOpsContext,
+          vi.fn(async () => undefined),
+        )
+        const archiveRes = await taskHandlers.handleTaskArchive({
+          chatId: childChatId,
+          clientProto: 3,
+        })
+        expect(archiveRes.archived).toBe(true)
+        const parentAfterChildArchive = await readChatMeta(root, parentChatId)
+        expect(parentAfterChildArchive?.subtasks?.[0]?.snapshot?.archived).toBe(true)
+        expect(parentAfterChildArchive?.subtasks?.[0]?.snapshot?.merged).toBe(true)
       } finally {
         await ipc.stop()
       }

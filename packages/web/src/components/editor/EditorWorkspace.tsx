@@ -72,6 +72,8 @@ export interface EditorWorkspaceProps {
   activeChat?: ChatSummary | null
   allDevices?: readonly DeviceSummary[]
   allProjectChats?: Record<string, ChatSummary[]>
+  allDeviceChats?: Record<string, ChatSummary[]>
+  loadedChatDevices?: ReadonlySet<string>
   onOpenProjectChat?: (projectKey: string, chatId: string) => void
   onSyncSubtaskSummary?: (text: string) => void
   onRequestArchiveChat?: (chat: ChatSummary) => void
@@ -242,10 +244,21 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
               parentNodeId: tab.deviceId,
               parentChat: props.activeChat,
               ...(props.allProjectChats === undefined ? {} : { allProjectChats: props.allProjectChats }),
+              ...(props.allDeviceChats === undefined ? {} : { allDeviceChats: props.allDeviceChats }),
+              ...(props.loadedChatDevices === undefined
+                ? {}
+                : { loadedDeviceIds: props.loadedChatDevices }),
               ...(props.allDevices === undefined ? {} : { devices: props.allDevices }),
             })
           : null,
-      [props.activeChat, props.allDevices, props.allProjectChats, tab.deviceId],
+      [
+        props.activeChat,
+        props.allDeviceChats,
+        props.allDevices,
+        props.allProjectChats,
+        props.loadedChatDevices,
+        tab.deviceId,
+      ],
     )
 
     const clickActivity = (target: 'files' | 'scm' | 'agent' | 'task'): void => {
@@ -434,6 +447,12 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                     {...(props.allProjectChats === undefined
                       ? {}
                       : { allProjectChats: props.allProjectChats })}
+                    {...(props.allDeviceChats === undefined
+                      ? {}
+                      : { allDeviceChats: props.allDeviceChats })}
+                    {...(props.loadedChatDevices === undefined
+                      ? {}
+                      : { loadedChatDevices: props.loadedChatDevices })}
                     onInspectSubtask={(item, viewTab) => {
                       files.openSubtask({
                         targetNodeId: item.targetNodeId,

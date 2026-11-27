@@ -221,6 +221,8 @@ function classifyChat(
 export function selectSidebarTaskQueue(options: {
   groups: readonly DeviceGroups[]
   projectChats?: Record<string, ChatSummary[]>
+  deviceChats?: Record<string, ChatSummary[]>
+  loadedChatDevices?: ReadonlySet<string>
   scope: TaskQueueScope
   /** 当前正在查看的对话标识（`${projectKey}\u0000${chatId}`），永远视为已读。 */
   activeChatKey?: string | null
@@ -230,6 +232,8 @@ export function selectSidebarTaskQueue(options: {
   const {
     groups,
     projectChats,
+    deviceChats,
+    loadedChatDevices,
     scope,
     activeChatKey = null,
     readSeenSeq = readChatSeenSeqRecord,
@@ -281,6 +285,8 @@ export function selectSidebarTaskQueue(options: {
               parentNodeId: group.device.deviceId,
               parentChat: chat,
               allProjectChats: projectChats,
+              ...(deviceChats === undefined ? {} : { allDeviceChats: deviceChats }),
+              ...(loadedChatDevices === undefined ? {} : { loadedDeviceIds: loadedChatDevices }),
               devices: allDevices,
             })
           : undefined
