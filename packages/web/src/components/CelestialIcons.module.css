@@ -1,0 +1,292 @@
+@layer primitives {
+  .brand {
+    --celestial-speed: 1;
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    border-radius: 9px;
+    background: var(--pri);
+    color: var(--on-pri);
+    overflow: hidden;
+  }
+
+  .brand:hover {
+    --celestial-speed: 0.36;
+  }
+
+  .brandSm {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+  }
+
+  .brandMd {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+  }
+
+  .brandLg {
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+  }
+
+  .brandLuminous {
+    background: transparent;
+  }
+
+  .brandSvg {
+    width: 82%;
+    height: 82%;
+    display: block;
+    fill: none;
+  }
+
+  .brandLuminous .brandSvg {
+    width: 100%;
+    height: 100%;
+  }
+
+  .glyph {
+    --celestial-speed: 1;
+    fill: none;
+    overflow: visible;
+  }
+
+  /* 悬停侧栏行、卡片或按钮时，图标动效丝滑加速 */
+  :global(.row:hover) .glyph,
+  :global(.shead:hover) .brand,
+  :global(button:hover) .glyph {
+    --celestial-speed: 0.36;
+  }
+
+  .offline {
+    color: var(--faint);
+    opacity: 0.6;
+  }
+
+  .offline.luminous {
+    filter: grayscale(1);
+    opacity: 0.52;
+  }
+
+  .offline * {
+    animation-play-state: paused !important;
+  }
+
+  .idle {
+    --celestial-speed: 2.2;
+    opacity: 0.72;
+  }
+
+  /* ===== 方案 A（精密星盘 Orbital Linework）动效 ===== */
+  .orbitalArcFlow {
+    animation: celestial-a-flow calc(4.2s * var(--celestial-speed)) linear infinite;
+  }
+
+  .orbitalPulse {
+    animation: celestial-pulse-soft calc(3.2s * var(--celestial-speed)) ease-in-out infinite;
+  }
+
+  .orbitalTwinkleA {
+    animation: celestial-twinkle calc(2.6s * var(--celestial-speed)) ease-in-out infinite;
+  }
+
+  .orbitalTwinkleB {
+    animation: celestial-twinkle calc(2.6s * var(--celestial-speed)) ease-in-out infinite 1.3s;
+  }
+
+  .orbitalOrbit {
+    animation: celestial-spin calc(8.5s * var(--celestial-speed)) linear infinite;
+  }
+
+  .orbitalSat {
+    animation: celestial-sat-orbit calc(5.8s * var(--celestial-speed)) linear infinite;
+  }
+
+  .orbitalCometBob {
+    animation: celestial-comet-bob calc(2.6s * var(--celestial-speed)) ease-in-out infinite;
+  }
+
+  .orbitalTailPrimary {
+    stroke-dasharray: 9 6;
+    animation: celestial-tail-flow calc(1.5s * var(--celestial-speed)) linear infinite;
+  }
+
+  .orbitalTailSub {
+    stroke-dasharray: 6 7;
+    animation: celestial-tail-flow calc(1.9s * var(--celestial-speed)) linear infinite;
+  }
+
+  /* ===== 方案 B（星曜微光 Luminous Duotone）动效 ===== */
+  .luminousSpinSlow {
+    animation: celestial-spin calc(16s * var(--celestial-speed)) linear infinite;
+  }
+
+  .luminousSpinRays {
+    animation: celestial-spin calc(20s * var(--celestial-speed)) linear infinite;
+  }
+
+  .luminousCorona {
+    animation: celestial-corona calc(2.8s * var(--celestial-speed)) ease-in-out infinite;
+  }
+
+  .luminousTwinkleA {
+    animation: celestial-twinkle-scale calc(2.4s * var(--celestial-speed)) ease-in-out infinite;
+  }
+
+  .luminousTwinkleB {
+    animation: celestial-twinkle-scale calc(3.1s * var(--celestial-speed)) ease-in-out infinite 0.9s;
+  }
+
+  .luminousRingGlint {
+    stroke-dasharray: 10 38;
+    animation: celestial-glint calc(3.8s * var(--celestial-speed)) linear infinite;
+  }
+
+  .luminousCometFloat {
+    animation: celestial-comet-bob calc(2.2s * var(--celestial-speed)) ease-in-out infinite;
+  }
+
+  .luminousSparkA {
+    animation: celestial-spark calc(1.6s * var(--celestial-speed)) ease-out infinite;
+  }
+
+  .luminousSparkB {
+    animation: celestial-spark calc(1.6s * var(--celestial-speed)) ease-out infinite 0.8s;
+  }
+
+  @keyframes celestial-spin {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @keyframes celestial-a-flow {
+    from {
+      stroke-dashoffset: 60;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  @keyframes celestial-pulse-soft {
+    0%,
+    100% {
+      transform: scale(0.95);
+      opacity: 0.9;
+    }
+    50% {
+      transform: scale(1.1);
+      opacity: 1;
+    }
+  }
+
+  @keyframes celestial-twinkle {
+    0%,
+    100% {
+      opacity: 0.35;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes celestial-twinkle-scale {
+    0%,
+    100% {
+      opacity: 0.35;
+      transform: scale(0.8);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.2);
+    }
+  }
+
+  @keyframes celestial-sat-orbit {
+    0% {
+      transform: translate(-11px, 4.5px) scale(0.85);
+      opacity: 0.45;
+    }
+    25% {
+      transform: translate(0px, 6.2px) scale(1.1);
+      opacity: 1;
+    }
+    50% {
+      transform: translate(11px, -4.5px) scale(0.9);
+      opacity: 0.55;
+    }
+    75% {
+      transform: translate(0px, -6.2px) scale(0.75);
+      opacity: 0.25;
+    }
+    100% {
+      transform: translate(-11px, 4.5px) scale(0.85);
+      opacity: 0.45;
+    }
+  }
+
+  @keyframes celestial-comet-bob {
+    0%,
+    100% {
+      transform: translate(0px, 0px);
+    }
+    50% {
+      transform: translate(0.75px, -0.75px);
+    }
+  }
+
+  @keyframes celestial-tail-flow {
+    from {
+      stroke-dashoffset: 15;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  @keyframes celestial-corona {
+    0%,
+    100% {
+      transform: scale(0.94);
+      opacity: 0.42;
+    }
+    50% {
+      transform: scale(1.12);
+      opacity: 0.72;
+    }
+  }
+
+  @keyframes celestial-glint {
+    from {
+      stroke-dashoffset: 48;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  @keyframes celestial-spark {
+    0% {
+      transform: translate(2px, -2px) scale(1);
+      opacity: 0.95;
+    }
+    100% {
+      transform: translate(-8px, 8px) scale(0.2);
+      opacity: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .brand *,
+    .glyph * {
+      animation: none !important;
+    }
+  }
+}

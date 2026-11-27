@@ -66,5 +66,19 @@ describe('SettingsThemeSection 外观与主题插件界面', () => {
     // 删除自定义主题后自动回落默认深色
     fireEvent.click(screen.getByRole('button', { name: APPEARANCE_UI.deleteTheme('午夜青岚') }))
     expect(document.documentElement.dataset.theme).toBe('starhive-dark')
+
+    // 默认图标主题为「精密星盘」，可切换为「星曜微光」并同步更新页面 Favicon 与持久化
+    expect(document.documentElement.dataset.iconTheme).toBe('orbital')
+    const luminousBtn = screen.getByRole('button', {
+      name: new RegExp(APPEARANCE_UI.iconThemeLuminous),
+    })
+    fireEvent.click(luminousBtn)
+    expect(document.documentElement.dataset.iconTheme).toBe('luminous')
+    expect(luminousBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(localStorage.getItem('starhive.iconTheme')).toBe('luminous')
+    const favicon = document.getElementById('starhive-favicon') as HTMLLinkElement | null
+    expect(favicon?.href).toContain('data:image/svg+xml')
+    expect(decodeURIComponent(favicon?.href ?? '')).toContain('#2b2152')
+    expectNoForbiddenWords()
   })
 })

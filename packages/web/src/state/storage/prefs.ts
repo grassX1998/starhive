@@ -1,8 +1,12 @@
+import type { IconThemeId } from '../../theme'
 import { storage } from './raw'
+
+export type { IconThemeId }
 
 const CWD_PREFIX = 'starhive.cwd.'
 const ACK_KEY = 'starhive.updateAck'
 const SCHEME_KEY = 'starhive.appearance'
+const ICON_THEME_KEY = 'starhive.iconTheme'
 const AGENT_SECTION_KEY = 'starhive.agentConfigSection'
 
 /** 用户选择的外观偏好；`system` 跟随操作系统。 */
@@ -12,6 +16,8 @@ export type SchemePref = 'light' | 'dark' | 'system'
 export type ResolvedScheme = 'light' | 'dark'
 
 export const SCHEME_PREFS: readonly SchemePref[] = ['light', 'dark', 'system']
+export const ICON_THEMES: readonly IconThemeId[] = ['orbital', 'luminous']
+export const DEFAULT_ICON_THEME: IconThemeId = 'orbital'
 
 export function readCwd(deviceId: string): string | undefined {
   const value = storage('local')?.getItem(`${CWD_PREFIX}${deviceId}`)
@@ -63,6 +69,20 @@ export function writeSchemePref(pref: SchemePref): void {
 export function resolveScheme(pref: SchemePref, prefersDark: boolean): ResolvedScheme {
   if (pref === 'system') return prefersDark ? 'dark' : 'light'
   return pref
+}
+
+/** 图标主题默认精密星盘；坏数据或存储不可用时回落默认值。 */
+export function readIconTheme(): IconThemeId {
+  const value = storage('local')?.getItem(ICON_THEME_KEY)
+  return value === 'orbital' || value === 'luminous' ? value : DEFAULT_ICON_THEME
+}
+
+export function writeIconTheme(theme: IconThemeId): void {
+  try {
+    storage('local')?.setItem(ICON_THEME_KEY, theme)
+  } catch {
+    // 存储不可用时只丢失偏好，不影响主流程。
+  }
 }
 
 const AGENT_SECTIONS = [

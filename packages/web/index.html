@@ -4,14 +4,23 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>starhive</title>
+    <link
+      id="starhive-favicon"
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%228%22%20fill%3D%22%2326262c%22%2F%3E%3Cg%20transform%3D%22translate(16%2C16)%22%20color%3D%22%23ffffff%22%3E%3Cg%20transform%3D%22rotate(-28)%22%3E%3Cellipse%20cx%3D%220%22%20cy%3D%220%22%20rx%3D%2211.6%22%20ry%3D%224.7%22%20fill%3D%22none%22%20stroke%3D%22currentColor%22%20stroke-width%3D%221.6%22%20opacity%3D%220.9%22%2F%3E%3C%2Fg%3E%3Cpath%20d%3D%22M%200%20-6.2%20Q%201%20-1%206.2%200%20Q%201%201%200%206.2%20Q%20-1%201%20-6.2%200%20Q%20-1%20-1%200%20-6.2%20Z%22%20fill%3D%22currentColor%22%2F%3E%3Ccircle%20cx%3D%228.4%22%20cy%3D%22-8.4%22%20r%3D%221.35%22%20fill%3D%22currentColor%22%2F%3E%3Ccircle%20cx%3D%22-8.8%22%20cy%3D%228.2%22%20r%3D%221.15%22%20fill%3D%22currentColor%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E"
+    />
     <script>
-      // 首帧前落定配色，避免先闪一下错误外观；main.tsx 随后接管系统外观监听。
+      // 首帧前落定配色与图标主题，避免先闪一下错误外观；main.tsx 随后接管系统外观监听。
       try {
         var pref = localStorage.getItem('starhive.appearance')
         var dark = pref === 'dark' || (pref === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
         document.documentElement.dataset.scheme = dark ? 'dark' : 'light'
+        var iconPref = localStorage.getItem('starhive.iconTheme')
+        document.documentElement.dataset.iconTheme = iconPref === 'luminous' ? 'luminous' : 'orbital'
       } catch (error) {
         document.documentElement.dataset.scheme = 'light'
+        document.documentElement.dataset.iconTheme = 'orbital'
       }
     </script>
   </head>

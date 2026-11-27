@@ -17,24 +17,31 @@ import {
   type ThemeSelection,
   type ThemeValidationResult,
 } from '../theme'
+import { applyFaviconToDocument } from '../theme/favicon'
 import {
+  DEFAULT_ICON_THEME,
+  readIconTheme,
   readSchemePref,
   resolveScheme,
+  writeIconTheme,
   writeSchemePref,
+  type IconThemeId,
   type ResolvedScheme,
   type SchemePref,
 } from './persistence'
 
 /**
- * 外观（配色 + 主题插件）状态的单一来源：
- * - 启动时尽早把 `data-scheme`、`data-theme` 与 CSS 变量写到 `<html>`，避免首帧闪烁；
+ * 外观（配色 + 主题插件 + 图标主题）状态的单一来源：
+ * - 启动时尽早把 `data-scheme`、`data-theme`、`data-icon-theme` 与 CSS 变量写到 `<html>`，避免首帧闪烁；
  * - 「跟随系统」时监听 `prefers-color-scheme`；
  * - 维护浅色 / 深色各自的当前主题 ID，支持内置扩展与 JSON 导入/导出；
+ * - 同步维护图标主题（精密星盘 / 星曜微光）与动态页面 Favicon；
  * - React 组件通过 `subscribeScheme` 订阅变化（见 hooks/useScheme.ts）。
  */
 const listeners = new Set<() => void>()
 
 let pref: SchemePref = 'light'
+let iconTheme: IconThemeId = DEFAULT_ICON_THEME
 let systemPrefersDark = false
 let mediaQuery: MediaQueryList | undefined
 let initialized = false
@@ -51,7 +58,12 @@ function getEffectiveTheme(): StarhiveTheme {
 }
 
 function apply(): void {
-  applyThemeToDocument(getEffectiveTheme())
+  const effectiveTheme = getEffectiveTheme()
+  applyThemeToDocument(effectiveTheme)
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.iconTheme = iconTheme
+  }
+  applyFaviconToDocument(iconTheme, effectiveTheme.meta.appearance)
 }
 
 function emit(): void {
@@ -79,6 +91,7 @@ export function initAppearance(): void {
   initialized = true
   ensureRegistryBound()
   pref = readSchemePref()
+  iconTheme = readIconTheme()
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
     systemPrefersDark = mediaQuery.matches
@@ -91,6 +104,19 @@ export function initAppearance(): void {
 
 export function getSchemePref(): SchemePref {
   return pref
+}
+
+export function getIconTheme(): IconThemeId {
+  return iconTheme
+}
+
+export function setIconTheme(next: IconThemeId): void {
+  ensureRegistryBound()
+  if (iconTheme === next) return
+  iconTheme = next
+  writeIconTheme(next)
+  apply()
+  emit()
 }
 
 export function getResolvedScheme(): ResolvedScheme {
@@ -154,11 +180,13 @@ export function resetAppearanceForTests(): void {
   registryUnsubscribe = undefined
   initialized = false
   pref = 'light'
+  iconTheme = DEFAULT_ICON_THEME
   systemPrefersDark = false
   listeners.clear()
   resetThemeRegistryForTests()
   clearAppliedThemeFromDocument()
   if (typeof document !== 'undefined') {
     delete document.documentElement.dataset.scheme
+    delete document.documentElement.dataset.iconTheme
   }
 }

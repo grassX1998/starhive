@@ -2,7 +2,7 @@ import type { DeviceSummary } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import type { ConnectionPhase } from '../copy'
-import { Icon } from '../icons'
+import { StarDeviceGlyph } from './CelestialIcons'
 import styles from './DeviceIcon.module.css'
 
 export type DeviceIconKind = 'laptop' | 'server' | 'monitor'
@@ -58,7 +58,7 @@ export interface DeviceIconProps {
   className?: string
 }
 
-/** 线性设备形态图标 + 右下角语义状态角标（在线 / 离线 / 重连中）。 */
+/** 动态天体恒星系设备图标 + 右下角语义状态角标（在线 / 离线 / 重连中）。 */
 export function DeviceIcon({
   device,
   connection = 'open',
@@ -100,7 +100,7 @@ export function DeviceIcon({
       aria-label={label}
       aria-hidden={label === undefined ? true : undefined}
     >
-      <Icon name={kind} />
+      <StarDeviceGlyph status={status} />
       <span className={badgeClass} aria-hidden="true" />
     </span>
   )

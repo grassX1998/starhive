@@ -1,5 +1,7 @@
 import type { ReactElement, SVGProps } from 'react'
 
+import { CometTaskGlyph, PlanetProjectGlyph } from './components/CelestialIcons'
+
 /** 统一 16px 线性图标（原型自绘 SVG，1.5 描边）。 */
 const PATHS = {
   chev: <path d="M6 4l4 4-4 4" />,
@@ -308,6 +310,12 @@ export function Icon({
   className,
   ...props
 }: { name: IconName; className?: string } & Omit<SVGProps<SVGSVGElement>, 'name'>): ReactElement {
+  if (name === 'project') {
+    return <PlanetProjectGlyph className={className} {...props} />
+  }
+  if (name === 'worktree') {
+    return <CometTaskGlyph className={className} {...props} />
+  }
   return (
     <svg
       className={`i${className === undefined ? '' : ` ${className}`}`}
