@@ -393,4 +393,87 @@ describe('EditorArea 三种编辑状态', () => {
     expect(container.querySelectorAll('time.cmsg-time').length).toBe(1)
     expect(container.querySelector('.ed-child-live-foot')).not.toBeNull()
   })
+
+  it('可编辑文件与只读二进制/大文件均支持下载，且不受 canWrite=false 限制', () => {
+    const onDownloadFile = vi.fn()
+    const { rerender } = render(
+      <EditorArea
+        {...makeProps({
+          canWrite: false,
+          onDownloadFile,
+        })}
+      />,
+    )
+    const headerDownload = screen.getByRole('button', { name: '下载' })
+    expect(headerDownload).toBeEnabled()
+    fireEvent.click(headerDownload)
+    expect(onDownloadFile).toHaveBeenCalledWith('/r/a.ts')
+
+    const largeDoc = makeDoc({
+      id: 'file:/r/archive.tar.gz',
+      path: '/r/archive.tar.gz',
+      name: 'archive.tar.gz',
+      readOnly: true,
+      readOnlyReason: '文件过大或不是纯文本，暂不支持直接编辑（12.4 MB）',
+    })
+    rerender(
+      <EditorArea
+        {...makeProps({
+          docs: [largeDoc],
+          activeDocId: largeDoc.id,
+          canWrite: false,
+          onDownloadFile,
+        })}
+      />,
+    )
+    const emptyAction = screen.getByRole('button', { name: '下载文件' })
+    expect(emptyAction).toBeEnabled()
+    fireEvent.click(emptyAction)
+    expect(onDownloadFile).toHaveBeenLastCalledWith('/r/archive.tar.gz')
+
+    rerender(
+      <EditorArea
+        {...makeProps({
+          docs: [largeDoc],
+          activeDocId: largeDoc.id,
+          onDownloadFile,
+          downloadingPaths: new Set(['/r/archive.tar.gz']),
+        })}
+      />,
+    )
+    const loadingButtons = screen.getAllByRole('button', { name: '下载中…' })
+    expect(loadingButtons.length).toBe(2)
+    for (const button of loadingButtons) expect(button).toBeDisabled()
+  })
+
+  it('离线或暂态占位文件时禁用下载按钮', () => {
+    const onDownloadFile = vi.fn()
+    const { rerender } = render(
+      <EditorArea
+        {...makeProps({
+          connectionOpen: false,
+          onDownloadFile,
+        })}
+      />,
+    )
+    expect(screen.getByRole('button', { name: '下载' })).toBeDisabled()
+
+    const pendingDoc = makeDoc({
+      readOnly: true,
+      pendingRead: true,
+      readOnlyReason: '暂时无法读取，连接恢复后可重新打开',
+    })
+    rerender(
+      <EditorArea
+        {...makeProps({
+          docs: [pendingDoc],
+          activeDocId: pendingDoc.id,
+          connectionOpen: true,
+          onDownloadFile,
+        })}
+      />,
+    )
+    expect(screen.getByRole('button', { name: '下载' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: '下载文件' })).not.toBeInTheDocument()
+  })
 })

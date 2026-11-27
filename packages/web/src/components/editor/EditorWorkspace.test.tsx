@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import type { ConnectionEvent, UiConnection } from '../../conn/UiConnection'
+import type { ConnectionEvent, FsEntry, UiConnection } from '../../conn/UiConnection'
 import { ConnectionError } from '../../conn/UiConnection'
 import { makeDevice } from '../../test/fixtures'
 import type { EditorTab } from '../../state/appState'
@@ -35,8 +35,8 @@ function makeConnection() {
   let remoteSha = SHA
   const listeners: Array<(event: ConnectionEvent) => void> = []
   const connection = {
-    listDirectory: vi.fn(async () => [
-      { name: 'a.ts', type: 'file' as const, size: 10, mtimeMs: 1 },
+    listDirectory: vi.fn(async (): Promise<FsEntry[]> => [
+      { name: 'a.ts', type: 'file', size: 10, mtimeMs: 1 },
     ]),
     statFile: vi.fn(async () => ({
       type: 'file' as const,
@@ -47,6 +47,8 @@ function makeConnection() {
       sha256: remoteSha,
     })),
     readFile: vi.fn(async () => ({ content: remoteContent, totalSize: remoteContent.length })),
+    readFileChunks: vi.fn(async () => [new TextEncoder().encode(remoteContent)]),
+    readFileBytes: vi.fn(async () => new TextEncoder().encode(remoteContent)),
     writeFile: vi.fn(async () => ({ sha256: SHA, mtimeMs: 2 })),
     watchFile: vi.fn(async () => 'w-1'),
     unwatchFile: vi.fn(async () => undefined),
@@ -447,5 +449,75 @@ describe('EditorWorkspace 编辑闭环', () => {
 
     fireEvent.click(screen.getAllByRole('button', { name: '查看' })[0]!)
     expect(onOpenChildSession).toHaveBeenCalledWith('ses_fixer', 'fixer：实现 ScheduleExecService 网关定义')
+  })
+
+  it('右侧文件树仅对文件展示下载按钮，点击下载不触发打开文件且弹出提示；编辑器路径栏也可下载', async () => {
+    const fake = makeConnection()
+    fake.raw.listDirectory.mockResolvedValue([
+      { name: 'src', type: 'dir' as const, size: 0, mtimeMs: 1 },
+      { name: 'a.ts', type: 'file' as const, size: 11, mtimeMs: 1 },
+    ])
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    const createObjectURL = vi.fn(() => 'blob:test-a-ts')
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectURL,
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => undefined),
+    })
+    const clicked: string[] = []
+    const origCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      const el = origCreateElement(tagName)
+      if (tagName.toLowerCase() === 'a') {
+        const anchor = el as HTMLAnchorElement
+        vi.spyOn(anchor, 'click').mockImplementation(() => {
+          clicked.push(anchor.download)
+        })
+      }
+      return el
+    })
+
+    try {
+      const props = makeProps()
+      render(<EditorWorkspace {...props} connection={fake.connection} />)
+      await screen.findByText('a.ts')
+
+      // 目录不展示下载按钮，文件展示下载按钮。
+      expect(screen.queryByRole('button', { name: '下载 src' })).not.toBeInTheDocument()
+      const treeDownload = screen.getByRole('button', { name: '下载 a.ts' })
+      fireEvent.click(treeDownload)
+
+      await waitFor(() => expect(fake.raw.readFileChunks).toHaveBeenCalledWith('d-1', '/r/a.ts', 100 * 1024 * 1024))
+      expect(clicked).toEqual(['a.ts'])
+      expect(props.onToast).toHaveBeenCalledWith('已开始下载 a.ts')
+      // 点击文件树下载按钮不应同时打开文件编辑器。
+      expect(screen.queryByLabelText('编辑器内容')).not.toBeInTheDocument()
+
+      // 打开文件后，编辑器路径栏也支持一键下载。
+      fireEvent.click(screen.getByText('a.ts'))
+      await screen.findByLabelText('编辑器内容')
+      fireEvent.click(screen.getByRole('button', { name: '下载' }))
+      await waitFor(() => expect(fake.raw.readFileChunks).toHaveBeenCalledTimes(2))
+      expect(clicked).toEqual(['a.ts', 'a.ts'])
+      expect(createObjectURL).toHaveBeenCalledTimes(2)
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        writable: true,
+        value: origCreateObjectURL,
+      })
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        writable: true,
+        value: origRevokeObjectURL,
+      })
+      vi.restoreAllMocks()
+    }
   })
 })

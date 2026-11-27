@@ -290,7 +290,19 @@ export class UiConnection {
     return this.fsGit.readFile(deviceId, path)
   }
 
-  readFileBytes(deviceId: string, path: string, maxBytes?: number): Promise<Uint8Array> {
+  readFileChunks(
+    deviceId: string,
+    path: string,
+    maxBytes?: number,
+  ): Promise<Uint8Array<ArrayBuffer>[]> {
+    return this.fsGit.readFileChunks(deviceId, path, maxBytes)
+  }
+
+  readFileBytes(
+    deviceId: string,
+    path: string,
+    maxBytes?: number,
+  ): Promise<Uint8Array<ArrayBuffer>> {
     return this.fsGit.readFileBytes(deviceId, path, maxBytes)
   }
 

@@ -8,6 +8,7 @@ import {
   EDITOR_OFFLINE_SAVE_TEXT,
   EDITOR_SAVE_CONFLICT_TEXT,
   EDITOR_UI,
+  FILE_TREE_UI,
   formatMegabytes,
 } from '../../copy'
 import { Icon } from '../../icons'
@@ -93,6 +94,8 @@ export interface EditorAreaProps {
   onExternalKeep: (id: string) => void
   onResolveConflictMine: (id: string) => Promise<boolean>
   onResolveConflictTheirs: (id: string) => void
+  onDownloadFile?: (path: string) => Promise<void> | void
+  downloadingPaths?: ReadonlySet<string>
   onReferenceFile: (doc: FileDoc) => void
 }
 
@@ -135,6 +138,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
   const isPreviewableDoc = isMarkdownDoc || isHtmlDoc
   const isHtmlPreviewActive = isHtmlDoc && doc.viewMode === 'preview'
   const isImageDoc = doc?.kind === 'file' && doc.imageUrl !== undefined
+  const isDownloading = doc?.kind === 'file' && props.downloadingPaths?.has(doc.path) === true
 
   useEffect(() => {
     if (!isHtmlPreviewActive) setHtmlFullscreen(false)
@@ -380,30 +384,46 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
               {EDITOR_UI.close}
             </Button>
           </>
-        ) : doc?.kind === 'file' && !doc.readOnly ? (
+        ) : doc?.kind === 'file' ? (
           <>
-            <Button
-              size="sm"
-              variant={isFileDirty(doc) ? 'primary' : 'default'}
-              disabled={!isFileDirty(doc) || !props.connectionOpen || !props.canWrite || saving}
-              title={
-                props.connectionOpen
-                  ? `${EDITOR_UI.save}（${SAVE_KEY}）`
-                  : EDITOR_OFFLINE_SAVE_TEXT
-              }
-              onClick={() => void save()}
-            >
-              <Icon name={saving ? 'refresh' : 'save'} />
-              {EDITOR_UI.save}
-            </Button>
-            <Button
-              size="sm"
-              title={EDITOR_UI.referenceHint}
-              onClick={() => props.onReferenceFile(doc)}
-            >
-              <Icon name="copy" />
-              {EDITOR_UI.reference}
-            </Button>
+            {!doc.readOnly ? (
+              <>
+                <Button
+                  size="sm"
+                  variant={isFileDirty(doc) ? 'primary' : 'default'}
+                  disabled={!isFileDirty(doc) || !props.connectionOpen || !props.canWrite || saving}
+                  title={
+                    props.connectionOpen
+                      ? `${EDITOR_UI.save}（${SAVE_KEY}）`
+                      : EDITOR_OFFLINE_SAVE_TEXT
+                  }
+                  onClick={() => void save()}
+                >
+                  <Icon name={saving ? 'refresh' : 'save'} />
+                  {EDITOR_UI.save}
+                </Button>
+                <Button
+                  size="sm"
+                  title={EDITOR_UI.referenceHint}
+                  onClick={() => props.onReferenceFile(doc)}
+                >
+                  <Icon name="copy" />
+                  {EDITOR_UI.reference}
+                </Button>
+              </>
+            ) : null}
+            {props.onDownloadFile !== undefined ? (
+              <Button
+                size="sm"
+                loading={isDownloading}
+                disabled={!props.connectionOpen || doc.pendingRead === true || isDownloading}
+                title={props.connectionOpen ? EDITOR_UI.downloadHint : FILE_TREE_UI.downloadOffline}
+                onClick={() => void props.onDownloadFile?.(doc.path)}
+              >
+                {isDownloading ? null : <Icon name="download" />}
+                {isDownloading ? EDITOR_UI.downloading : EDITOR_UI.download}
+              </Button>
+            ) : null}
           </>
         ) : null}
       </div>
@@ -553,6 +573,21 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
             icon="file"
             title={doc.name}
             description={doc.readOnlyReason ?? EDITOR_FILE_TOO_LARGE_TEXT}
+            {...(props.onDownloadFile === undefined || doc.pendingRead === true
+              ? {}
+              : {
+                  action: (
+                    <Button
+                      variant="primary"
+                      loading={isDownloading}
+                      disabled={!props.connectionOpen || isDownloading}
+                      onClick={() => void props.onDownloadFile?.(doc.path)}
+                    >
+                      {isDownloading ? null : <Icon name="download" />}
+                      {isDownloading ? EDITOR_UI.downloading : EDITOR_UI.downloadFile}
+                    </Button>
+                  ),
+                })}
           />
         ) : isMarkdownDoc && doc.viewMode === 'preview' ? (
           <div className="ed-md-preview">

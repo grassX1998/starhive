@@ -132,7 +132,8 @@ svg.i.ft-icon {
 }
 .ft-row:hover .ft-acts,
 .ft-row:focus-visible .ft-acts,
-.ft-row .ft-acts:focus-within {
+.ft-row .ft-acts:focus-within,
+.ft-row.downloading .ft-acts {
   display: inline-flex;
 }
 .ft-acts .ib {
@@ -142,6 +143,14 @@ svg.i.ft-icon {
 .ft-acts .ib svg.i {
   width: 12px;
   height: 12px;
+}
+.ft-acts .ib svg.i.spin {
+  animation: ft-spin 0.9s linear infinite;
+}
+@keyframes ft-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .ft-create {
   padding: 2px 8px 4px;

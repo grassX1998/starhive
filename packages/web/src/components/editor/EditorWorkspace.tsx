@@ -397,6 +397,8 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                       onCreateDir={files.createDir}
                       onRename={files.rename}
                       onDelete={files.remove}
+                      onDownload={files.downloadFile}
+                      downloadingPaths={files.downloadingPaths}
                       onError={onToast}
                     />
                   ) : (
@@ -550,6 +552,8 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
             onExternalKeep={files.externalKeep}
             onResolveConflictMine={files.resolveMine}
             onResolveConflictTheirs={files.resolveTheirs}
+            onDownloadFile={files.downloadFile}
+            downloadingPaths={files.downloadingPaths}
             onReferenceFile={() => {
               const attachment = areaRef.current?.getAttachment() ?? null
               if (props.onReferenceFile === undefined) onToast(APP_UI.referenceNoChat)

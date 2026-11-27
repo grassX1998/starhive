@@ -132,6 +132,8 @@ export interface ProjectFilesApi {
   createDir: (path: string) => Promise<void>
   rename: (from: string, to: string) => Promise<void>
   remove: (path: string) => Promise<void>
+  downloadFile: (path: string) => Promise<void>
+  downloadingPaths: ReadonlySet<string>
 
   captureScene: () => ProjectFilesScene
   restoreScene: (scene: ProjectFilesScene | null | undefined) => Promise<SceneRestoreResult>
