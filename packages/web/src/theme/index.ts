@@ -14,6 +14,11 @@ export {
   clearAppliedThemeFromDocument,
 } from './dom'
 export {
+  applyFaviconToDocument,
+  buildFaviconDataUrl,
+  buildFaviconSvg,
+} from './favicon'
+export {
   BUILTIN_THEMES,
   BUILTIN_THEME_IDS,
   CATPPUCCIN_MOCHA,
@@ -39,6 +44,7 @@ export {
   unregisterCustomTheme,
 } from './registry'
 export type {
+  IconThemeId,
   StarhiveMonacoRule,
   StarhiveMonacoTheme,
   StarhiveTheme,

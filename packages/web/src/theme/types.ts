@@ -3,6 +3,9 @@ import type { ITheme } from '@xterm/xterm'
 /** 外观明暗档位。 */
 export type ThemeAppearance = 'light' | 'dark'
 
+/** 天体图标主题：精密星盘（线性天文仪）与星曜微光（双色发光体）。 */
+export type IconThemeId = 'orbital' | 'luminous'
+
 export interface StarhiveThemeMeta {
   id: string
   name: string

@@ -43,6 +43,7 @@ import {
   subscribeChatSeenSeq,
   writeChatSeenSeq,
 } from './chat/chatCache'
+import { StarhiveBrandMark } from './CelestialIcons'
 import { DeviceIcon } from './DeviceIcon'
 import { SidebarDeviceMarker, latestUpdateFor } from './sidebar/SidebarDeviceMarker'
 import { SidebarProjectItem } from './sidebar/SidebarProjectItem'
@@ -328,9 +329,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
   return (
     <aside className="side" aria-label="设备与会话">
       <div className="shead">
-        <div className="mark" aria-hidden="true">
-          s
-        </div>
+        <StarhiveBrandMark size="md" />
         <span className="brand">starhive</span>
       </div>
       <button type="button" className="search" onClick={props.onPalette} aria-label="搜索或运行命令">
