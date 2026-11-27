@@ -13,6 +13,7 @@ export interface ChatAnchorEntry {
   generation: number
   claude?: { userUuid: string; prevUuid?: string }
   opencode?: { messageId: string }
+  codex?: { turnId: string }
 }
 
 export async function appendChatAnchor(
@@ -97,6 +98,16 @@ function parseAnchorLine(line: string): ChatAnchorEntry | null {
       entry.opencode = { messageId: opencode.messageId }
     }
   }
+  if (
+    typeof record.codex === 'object' &&
+    record.codex !== null &&
+    !Array.isArray(record.codex)
+  ) {
+    const codex = record.codex as Record<string, unknown>
+    if (typeof codex.turnId === 'string' && codex.turnId.length > 0) {
+      entry.codex = { turnId: codex.turnId }
+    }
+  }
   return entry
 }
 
@@ -164,6 +175,10 @@ export function computeMessageActions(
     if (opencode === undefined || opencode.messageId.length === 0) return undefined
     if (context.features.has('fork')) actions.push('fork')
     if (context.features.has('revert')) actions.push('revert')
+  } else if (context.engine === 'codex') {
+    const codex = anchor.codex
+    if (codex === undefined || codex.turnId.length === 0) return undefined
+    if (context.features.has('fork')) actions.push('fork')
   }
   return actions.length > 0 ? actions : undefined
 }

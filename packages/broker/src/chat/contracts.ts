@@ -323,6 +323,7 @@ export type AdapterEvent =
       nativeSession?: string
       claude?: { userUuid: string; prevUuid?: string }
       opencode?: { messageId: string }
+      codex?: { turnId: string }
     }
   | {
       /** V2 锚点代际递增（原生压缩、上下文重建、回退定稿）。 */
@@ -494,12 +495,14 @@ export interface EngineAdapter {
    * 可选（第三批）：在指定锚点分叉会话（V9）。
    * - Claude：返回 `{ resumeId, forkFrom: { resumeId, prevUuid } }`，子 chat 首次启动时传入 `--resume --fork-session --resume-session-at`。
    * - OpenCode：调用 `POST /api/session/:id/fork` `{before: messageId}`，返回新 session 的 `resumeId`、`restoredInput` 以及子会话真实消息 `initialMessages`。
+   * - Codex：调用 `thread/fork` `{threadId, beforeTurnId}`，返回新 thread 的 `resumeId`。
    */
   fork?(req: {
     nativeSession: string
     userUuid?: string
     prevUuid?: string
     messageId?: string
+    codex?: { turnId: string }
     familyDir?: string
   }): Promise<{
     resumeId: string
@@ -511,6 +514,7 @@ export interface EngineAdapter {
       at?: string
       claude?: { userUuid: string; prevUuid?: string }
       opencode?: { messageId: string }
+      codex?: { turnId: string }
     }>
   }>
   /** 可选（第三批）：Claude 文件检查点回退（先 dry-run 再执行，V9）。 */

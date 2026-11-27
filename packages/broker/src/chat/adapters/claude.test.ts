@@ -2984,4 +2984,74 @@ describe('claude adapter：子代理', () => {
       await stopFakeSession(session)
     }
   })
+
+  it('监听 system/session_title_changed 发射去重 title，且不再重复请求 generate_session_title', async () => {
+    const session = await startFakeSession()
+    try {
+      await session.adapter.send({ text: '帮我排查网关超时问题', attachments: [] })
+      emitAll(session.fake, [
+        { type: 'system', subtype: 'init', session_id: BG.session, model: 'group/main' },
+        { type: 'system', subtype: 'session_title_changed', session_id: BG.session, title: '排查网关超时问题' },
+        { type: 'system', subtype: 'session_title_changed', session_id: BG.session, title: '排查网关超时问题' },
+        { type: 'result', subtype: 'success', is_error: false, result: '已定位', session_id: BG.session },
+      ])
+      const events = await collectUntil(session.iterator, event => event.type === 'turn_finished')
+      expect(events.filter(event => event.type === 'title')).toEqual([
+        { type: 'title', title: '排查网关超时问题' },
+      ])
+      await new Promise(resolve => setTimeout(resolve, 40))
+      expect(
+        session.fake.frames.some(
+          frame =>
+            frame['type'] === 'control_request' &&
+            (frame['request'] as Record<string, unknown> | undefined)?.['subtype'] ===
+              'generate_session_title',
+        ),
+      ).toBe(false)
+    } finally {
+      await stopFakeSession(session)
+    }
+  })
+
+  it('首轮完成未收到原生标题时，异步调用 generate_session_title 控制请求并发射 title', async () => {
+    const session = await startFakeSession()
+    try {
+      await session.adapter.send({ text: '重构配置渲染管线并补充单测', attachments: [] })
+      emitAll(session.fake, [
+        { type: 'system', subtype: 'init', session_id: BG.session, model: 'group/main' },
+        { type: 'result', subtype: 'success', is_error: false, result: '已完成', session_id: BG.session },
+      ])
+      await collectUntil(session.iterator, event => event.type === 'turn_finished')
+
+      // 找到适配器发出的 generate_session_title 控制请求并回传标题
+      const deadline = Date.now() + 2_000
+      let genReq: Record<string, unknown> | undefined
+      while (Date.now() < deadline && genReq === undefined) {
+        genReq = session.fake.frames.find(
+          frame =>
+            frame['type'] === 'control_request' &&
+            (frame['request'] as Record<string, unknown> | undefined)?.['subtype'] ===
+              'generate_session_title',
+        )
+        if (genReq === undefined) await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      expect(genReq).toBeDefined()
+      expect((genReq?.['request'] as Record<string, unknown>)?.['persist']).toBe(true)
+
+      session.fake.emitFrame({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: genReq?.['request_id'],
+          response: { title: '重构配置渲染管线' },
+        },
+      })
+      const titleEvents = await collectUntil(session.iterator, event => event.type === 'title')
+      expect(titleEvents.filter(event => event.type === 'title')).toEqual([
+        { type: 'title', title: '重构配置渲染管线' },
+      ])
+    } finally {
+      await stopFakeSession(session)
+    }
+  })
 })

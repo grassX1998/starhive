@@ -127,6 +127,19 @@ export class CodexSubagentUsageTracker {
     }
   }
 
+  trackSubagentActivity(params: Record<string, unknown>, completed: boolean): void {
+    const item = isRecord(params.item) ? params.item : null
+    if (item === null || item.type !== 'subAgentActivity') return
+    const childId = typeof item.agentThreadId === 'string' ? item.agentThreadId : ''
+    if (childId.length === 0) return
+    const model =
+      typeof item.model === 'string' && item.model.trim().length > 0 ? item.model.trim() : undefined
+    this.noteChildThread(childId, model)
+    if (completed && (item.kind === 'completed' || item.kind === 'interrupted')) {
+      void this.reconcileChildThreadUsage(childId)
+    }
+  }
+
   reconcileAll(): void {
     for (const childId of this.knownChildThreads) {
       void this.reconcileChildThreadUsage(childId)
