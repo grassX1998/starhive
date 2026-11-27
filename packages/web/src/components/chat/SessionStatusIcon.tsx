@@ -3,12 +3,17 @@ import type { ReactNode } from 'react'
 
 import { Icon } from '../../icons'
 
-export type SessionWorkStatus = 'waiting' | 'running' | 'subrunning' | 'automerge' | 'done'
+export type SessionWorkStatus = 'waiting' | 'running' | 'subrunning' | 'automerge' | 'done' | 'ready'
 
 export type SessionStatusInput = Pick<
   ChatSummary,
   'turnState' | 'pendingApprovals' | 'runningSubagents' | 'runningBgTasks' | 'remoteStatus' | 'worktree'
 >
+
+/** 判定 Task 是否已真正合并入目标主分支。 */
+export function isMergedSession(remoteStatus?: TaskRemoteStatus): boolean {
+  return remoteStatus?.mergedIntoBase === true || remoteStatus?.pr?.state === 'merged'
+}
 
 /**
  * 判定 Task 是否正处于「托管自动合并且等待 CI 完成」状态。
@@ -25,7 +30,7 @@ export function isAutoMergeWaitingCi(remoteStatus?: TaskRemoteStatus): boolean {
 }
 
 /**
- * 统一会话五态（优先级：待人工介入/确认 > 主 Agent 运行中 > 子 Agent/后台运行中 > 托管自动合并等 CI > 已完成）。
+ * 统一会话六态（优先级：待人工介入/确认 > 主 Agent 运行中 > 子 Agent/后台运行中 > 托管自动合并等 CI > 已合并完成 > 本轮就绪/待命）。
  * 供左侧栏 Session 行、折叠项目状态点与 Agent 运行态面板共用。
  */
 export function sessionStatusOf(chat: SessionStatusInput): SessionWorkStatus {
@@ -35,7 +40,8 @@ export function sessionStatusOf(chat: SessionStatusInput): SessionWorkStatus {
   if (chat.worktree?.cleanedAt === undefined && isAutoMergeWaitingCi(chat.remoteStatus)) {
     return 'automerge'
   }
-  return 'done'
+  if (isMergedSession(chat.remoteStatus)) return 'done'
+  return 'ready'
 }
 
 export const SESSION_STATUS_LABEL: Record<SessionWorkStatus, string> = {
@@ -43,7 +49,8 @@ export const SESSION_STATUS_LABEL: Record<SessionWorkStatus, string> = {
   running: '主 Agent 正在工作',
   subrunning: '子 Agent / 后台任务运行中',
   automerge: '托管自动合并 · 等待 CI',
-  done: '已完成',
+  done: '已合并 · 已完成',
+  ready: '空闲 · 等待指令',
 }
 
 export function sessionStatusDetail(chat: SessionStatusInput): string {
@@ -67,7 +74,14 @@ export function sessionStatusDetail(chat: SessionStatusInput): string {
   return parts.length > 0 ? `${parts.join(' · ')}运行中` : SESSION_STATUS_LABEL.subrunning
 }
 
-export function SessionStatusIcon({ chat }: { chat: SessionStatusInput }): ReactNode {
+export function SessionStatusIcon({
+  chat,
+  unread = false,
+}: {
+  chat: SessionStatusInput
+  /** 后台刚完成一轮且尚未点开查看时，静止待命环切换为亮核双环。 */
+  unread?: boolean
+}): ReactNode {
   const status = sessionStatusOf(chat)
   const label = sessionStatusDetail(chat)
   if (status === 'waiting') {
@@ -99,9 +113,24 @@ export function SessionStatusIcon({ chat }: { chat: SessionStatusInput }): React
       </span>
     )
   }
+  if (status === 'done') {
+    return (
+      <span className="sst done" title={label} aria-label={label}>
+        <Icon name="check" />
+      </span>
+    )
+  }
+  if (unread) {
+    const unreadLabel = '有新回复，点击查看'
+    return (
+      <span className="sst ready unread" title={unreadLabel} aria-label={unreadLabel}>
+        <Icon name="standbyUnread" />
+      </span>
+    )
+  }
   return (
-    <span className="sst done" title={label} aria-label={label}>
-      <Icon name="check" />
+    <span className="sst ready" title={label} aria-label={label}>
+      <Icon name="standby" />
     </span>
   )
 }

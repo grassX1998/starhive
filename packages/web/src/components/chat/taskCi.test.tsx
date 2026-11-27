@@ -566,10 +566,34 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
     expect(screen.getByRole('button', { name: '托管 · 自动合并' })).not.toHaveClass('waiting-ci')
     expect(barContainer.querySelector('.task-delivery-pill .amc-arc')).toBeNull()
 
-    // 侧栏与 SessionStatusIcon 展示专属 automerge 状态而非 done 绿勾
-    const { container: iconContainer } = render(<SessionStatusIcon chat={waitingTask} />)
+    // 侧栏与 SessionStatusIcon 展示专属 automerge 状态而非 done/ready
+    const { container: iconContainer, rerender: rerenderIcon } = render(
+      <SessionStatusIcon chat={waitingTask} />,
+    )
     expect(iconContainer.querySelector('.sst.automerge .amc-arc')).not.toBeNull()
     expect(iconContainer.querySelector('.sst.done')).toBeNull()
+    expect(iconContainer.querySelector('.sst.ready')).toBeNull()
     expect(screen.getByLabelText('托管自动合并 · 等待 CI (1/4)')).toBeInTheDocument()
+
+    // 未合并且空闲时展示静止待命环 ready；传入 unread 时展示亮核双环；仅已合并时展示绿色对号 done
+    const idleUnmerged = makeTask({
+      ...waitingCiStatus,
+      ci: { ...waitingCiStatus.ci, state: 'passed', passed: 4, pending: 0 },
+    })
+    expect(sessionStatusOf(idleUnmerged)).toBe('ready')
+    rerenderIcon(<SessionStatusIcon chat={idleUnmerged} />)
+    expect(iconContainer.querySelector('.sst.ready:not(.unread)')).not.toBeNull()
+    expect(iconContainer.querySelector('.sst.done')).toBeNull()
+
+    rerenderIcon(<SessionStatusIcon chat={idleUnmerged} unread />)
+    expect(iconContainer.querySelector('.sst.ready.unread')).not.toBeNull()
+
+    const mergedTask = makeTask({
+      ...waitingCiStatus,
+      mergedIntoBase: true,
+    })
+    expect(sessionStatusOf(mergedTask)).toBe('done')
+    rerenderIcon(<SessionStatusIcon chat={mergedTask} />)
+    expect(iconContainer.querySelector('.sst.done')).not.toBeNull()
   })
 })

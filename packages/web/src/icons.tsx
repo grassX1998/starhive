@@ -127,6 +127,13 @@ const PATHS = {
   ),
   refresh: <path d="M13 8a5 5 0 11-1.5-3.6M13 2.8v2.6h-2.6" />,
   check: <path d="M3.5 8.5l3 3 6-7" />,
+  standby: <circle cx="8" cy="8" r="5.2" />,
+  standbyUnread: (
+    <>
+      <circle cx="8" cy="8" r="5.5" opacity="0.45" />
+      <circle cx="8" cy="8" r="2.7" fill="currentColor" stroke="none" />
+    </>
+  ),
   server: (
     <>
       <rect x="2.5" y="2.5" width="11" height="4.5" rx="1.2" />
