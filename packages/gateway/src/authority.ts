@@ -33,7 +33,7 @@ import {
 
 import type { Auth } from './auth.js'
 import type { BrokerHub } from './brokerHub.js'
-import type { Store } from './store.js'
+import { effectiveDeviceHostname, type Store } from './store.js'
 import { extractDeviceIdFromCert, signDeviceCsr } from './tls.js'
 import { nowIso, type Clock, type Logger } from './types.js'
 
@@ -333,7 +333,7 @@ export class AuthorityService {
       const features = this.brokerHub.negotiatedFeatures(row.id) as BrokerFeature[]
       return {
         deviceId: row.id,
-        hostname: row.hostname,
+        hostname: effectiveDeviceHostname(row),
         os: row.os,
         arch: row.arch,
         version: row.version,

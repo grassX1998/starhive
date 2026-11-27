@@ -65,6 +65,12 @@ function ensureTailnetPolicySchema(db: DatabaseSync): void {
   `)
 }
 
+function ensureDeviceDisplayNameSchema(db: DatabaseSync): void {
+  if (!hasColumn(db, 'devices', 'display_name')) {
+    db.exec('ALTER TABLE devices ADD COLUMN display_name TEXT;')
+  }
+}
+
 /**
  * 只进不退的迁移。新增变更时追加新版本，禁止修改已发布版本的 SQL。
  * schema_version 记录当前已应用的最高版本。
@@ -228,6 +234,11 @@ export const MIGRATIONS: readonly Migration[] = [
     // tailnet.policy.v1：域内 Tailnet 网络策略模型、编译快照与发布历史。
     version: 14,
     apply: ensureTailnetPolicySchema,
+  },
+  {
+    // 设备自定义显示名（独立于 OS 上报的 hostname，重连不覆盖）。
+    version: 15,
+    apply: ensureDeviceDisplayNameSchema,
   },
 ] as const
 

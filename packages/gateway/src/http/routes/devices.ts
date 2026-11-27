@@ -48,6 +48,8 @@ import {
   projectRequestSchema,
   projectSessionsWithoutSystemEngines,
   removeDeviceResponseSchema,
+  renameDeviceRequestSchema,
+  renameDeviceResponseSchema,
   type DeviceSummary,
   type EngineName,
 } from '@starhive/protocol'
@@ -87,6 +89,24 @@ export interface DeviceRouteDeps {
   clock: Clock
 }
 
+function projectDeviceSummaryForRest(req: IncomingMessage, device: DeviceSummary): DeviceSummary {
+  // B2：REST 新字段仅在请求头声明 engines.v1 时返回（旧 Web 不认识 engines）。
+  const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
+  if (!restFeatures.includes('engines.v1')) {
+    return projectLegacyDeviceSummary(device) as unknown as DeviceSummary
+  }
+  let projected = hasEnginesV2(restFeatures)
+    ? device
+    : projectDeviceSummaryWithoutSystemEngines(device)
+  if (!hasAgentConfigV3(restFeatures)) {
+    projected = projectDeviceSummaryWithoutEngineAuth(projected)
+  }
+  if (!hasMeshV1(restFeatures)) {
+    projected = projectDeviceSummaryWithoutMesh(projected)
+  }
+  return projected
+}
+
 /**
  * 处理 `/api/devices*` 与 `/api/projects` 路由；命中返回 `true`。
  */
@@ -117,22 +137,7 @@ export async function handleDeviceRoutes(
     if (parsedQuery.data.status !== undefined) {
       devices = devices.filter(device => device.status === parsedQuery.data.status)
     }
-    // B2：REST 新字段仅在请求头声明 engines.v1 时返回（旧 Web 不认识 engines）。
-    const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
-    if (!restFeatures.includes('engines.v1')) {
-      devices = devices.map(projectLegacyDeviceSummary) as unknown as DeviceSummary[]
-    } else {
-      if (!hasEnginesV2(restFeatures)) {
-        // A4：未声明 engines.v2 的 Web 不认识系统引擎 agy。
-        devices = devices.map(projectDeviceSummaryWithoutSystemEngines)
-      }
-      if (!hasAgentConfigV3(restFeatures)) {
-        devices = devices.map(projectDeviceSummaryWithoutEngineAuth)
-      }
-      if (!hasMeshV1(restFeatures)) {
-        devices = devices.map(projectDeviceSummaryWithoutMesh)
-      }
-    }
+    devices = devices.map(device => projectDeviceSummaryForRest(req, device))
     const payload = { devices }
     assertDto(deviceListResponseSchema, payload)
     sendJson(res, 200, payload)
@@ -179,9 +184,34 @@ export async function handleDeviceRoutes(
 
   const deviceMatch = /^\/api\/devices\/([^/]+)$/.exec(pathname)
   if (deviceMatch !== null) {
-    ensureMethod(method, ['DELETE'])
+    ensureMethod(method, ['PATCH', 'DELETE'])
     requireAdmin(req, deps.auth)
     const deviceId = decodeParam(deviceMatch[1] as string)
+    if (method === 'PATCH') {
+      const existing = deps.store.getDevice(deviceId)
+      if (existing === undefined) {
+        throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+      }
+      const body = parsePayload(renameDeviceRequestSchema, await readJsonBody(req))
+      const trimmed = body.name === null ? '' : body.name.trim()
+      const customName =
+        trimmed.length === 0 || trimmed === existing.hostname ? null : trimmed
+      deps.store.setDeviceDisplayName(deviceId, customName)
+      const summary = deps.brokerHub.getSummary(deviceId)
+      if (summary === undefined) {
+        throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+      }
+      deps.uiHub.deviceStatus(summary)
+      deps.authority?.notifyDirectoryChanged()
+      const payload = {
+        device: projectDeviceSummaryForRest(req, summary),
+        systemHostname: existing.hostname,
+        customName,
+      }
+      assertDto(renameDeviceResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return true
+    }
     if (!deps.store.deleteDevice(deviceId)) {
       throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
     }

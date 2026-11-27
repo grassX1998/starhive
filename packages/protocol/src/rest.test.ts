@@ -44,8 +44,11 @@ import {
   loginResponseSchema,
   logoutResponseSchema,
   MAX_AGENT_SKILL_FILE_BASE64_CHARS,
+  MAX_DEVICE_NAME_CHARS,
   projectListResponseSchema,
   projectRequestSchema,
+  renameDeviceRequestSchema,
+  renameDeviceResponseSchema,
   updateListResponseSchema,
   updatesQuerySchema,
 } from './index.js'
@@ -451,6 +454,53 @@ describe('Agent 配置中心 REST DTO', () => {
     expect(engineEnsureRequestSchema.safeParse({ version: 'x' }).success).toBe(false)
     expect(
       engineEnsureResponseSchema.safeParse({ engine: 'codex', version: '0.162.1' }).success,
+    ).toBe(true)
+  })
+
+  it('PATCH /api/devices/:deviceId 重命名请求与响应校验', () => {
+    expect(renameDeviceRequestSchema.safeParse({ name: '生产主节点' }).success).toBe(true)
+    expect(renameDeviceRequestSchema.safeParse({ name: '' }).success).toBe(true)
+    expect(renameDeviceRequestSchema.safeParse({ name: null }).success).toBe(true)
+    expect(
+      renameDeviceRequestSchema.safeParse({ name: `  ${'a'.repeat(MAX_DEVICE_NAME_CHARS)}  ` })
+        .success,
+    ).toBe(true)
+    expect(
+      renameDeviceRequestSchema.safeParse({ name: 'a'.repeat(MAX_DEVICE_NAME_CHARS + 1) }).success,
+    ).toBe(false)
+    expect(renameDeviceRequestSchema.safeParse({ name: 'line1\nline2' }).success).toBe(false)
+    expect(renameDeviceRequestSchema.safeParse({ name: 'bad\0name' }).success).toBe(false)
+    expect(renameDeviceRequestSchema.safeParse({ name: 'ok', extra: true }).success).toBe(false)
+
+    expect(
+      renameDeviceResponseSchema.safeParse({
+        device: {
+          deviceId: 'dev-1',
+          hostname: '生产主节点',
+          os: 'linux',
+          arch: 'x64',
+          version: '0.1.0',
+          status: 'online',
+          lastSeenAt: createdAt,
+        },
+        systemHostname: 'glu-server',
+        customName: '生产主节点',
+      }).success,
+    ).toBe(true)
+    expect(
+      renameDeviceResponseSchema.safeParse({
+        device: {
+          deviceId: 'dev-1',
+          hostname: 'glu-server',
+          os: 'linux',
+          arch: 'x64',
+          version: '0.1.0',
+          status: 'offline',
+          lastSeenAt: null,
+        },
+        systemHostname: 'glu-server',
+        customName: null,
+      }).success,
     ).toBe(true)
   })
 })

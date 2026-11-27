@@ -32,6 +32,7 @@ import {
 import { UpdatesRepo } from './storeRepos/updatesRepo.js'
 import { UsageRepo, type UsageLedgerFilter, type UsageLedgerRow } from './storeRepos/usageRepo.js'
 
+export { effectiveDeviceHostname } from './storeRepos/types.js'
 export type {
   DeviceCertUpdate,
   DeviceHelloUpdate,
@@ -125,6 +126,10 @@ export class Store {
 
   setDeviceAutoUpdate(id: string, enabled: boolean): boolean {
     return this.devicesRepo.setDeviceAutoUpdate(id, enabled)
+  }
+
+  setDeviceDisplayName(id: string, displayName: string | null): boolean {
+    return this.devicesRepo.setDeviceDisplayName(id, displayName)
   }
 
   getGatewaySetting(key: string): string | undefined {

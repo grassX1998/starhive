@@ -7,7 +7,7 @@ import {
 } from '@starhive/protocol'
 
 import type { BrokerHub } from '../brokerHub.js'
-import type { Store } from '../store.js'
+import { effectiveDeviceHostname, type Store } from '../store.js'
 import type { Logger } from '../types.js'
 import { hostArtifactPlatform, ReleasesError } from './paths.js'
 import { compareArtifactVersions } from './versionCompare.js'
@@ -166,7 +166,7 @@ export class AutoUpdateOrchestrator {
 
       try {
         this.deps.logger.info(
-          `auto-update (${reason}): starting broker ${device.id} (${device.hostname}) -> ${available.version}`,
+          `auto-update (${reason}): starting broker ${device.id} (${effectiveDeviceHostname(device)}) -> ${available.version}`,
         )
         await this.deps.releases.requestUpdate(device.id, available.version)
       } catch (error) {

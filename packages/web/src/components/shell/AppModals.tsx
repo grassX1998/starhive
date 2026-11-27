@@ -26,6 +26,9 @@ const AddDeviceDialog = lazyWithRecovery(() =>
 const DeviceInfoDialog = lazyWithRecovery(() =>
   import('../DeviceInfoDialog').then(module => ({ default: module.DeviceInfoDialog })),
 )
+const RenameDeviceDialog = lazyWithRecovery(() =>
+  import('../RenameDeviceDialog').then(module => ({ default: module.RenameDeviceDialog })),
+)
 const NewSessionDialog = lazyWithRecovery(() =>
   import('../NewSessionDialog').then(module => ({ default: module.NewSessionDialog })),
 )
@@ -71,6 +74,7 @@ export interface AppModalsProps {
   onAddProject: (deviceId: string, path: string) => void
   onPerformRemoveProject: (key: string) => void
   onRemoveDevice: (deviceId: string) => void
+  onRenameDevice?: (deviceId: string, name: string | null) => Promise<unknown>
   onDeviceUpdate: (deviceId: string, version: string) => void
   onGatewayUpdate: (version: string) => void
   onApplyConfig: (params: BrokerConfigParams) => Promise<void>
@@ -235,6 +239,13 @@ export function AppModals(props: AppModalsProps): ReactNode {
               modal: { type: 'remove-device', deviceId: device.deviceId },
             })
           }
+          {...(props.onRenameDevice !== undefined
+            ? {
+                onRename: async name => {
+                  await props.onRenameDevice?.(device.deviceId, name)
+                },
+              }
+            : {})}
           onToggleWeb={async enabled => {
             try {
               const res = await props.api.setNodeWebConfig(device.deviceId, { enabled })
@@ -264,6 +275,22 @@ export function AppModals(props: AppModalsProps): ReactNode {
                 },
               }
             : {})}
+        />,
+      )
+    }
+
+    case 'rename-device': {
+      const device = ws.devices.find(item => item.deviceId === modal.deviceId)
+      if (device === undefined || props.onRenameDevice === undefined) return null
+      return wrapLazy(
+        <RenameDeviceDialog
+          device={device}
+          connection={props.connectionPhase}
+          canWrite={props.canWrite}
+          onClose={close}
+          onRename={async name => {
+            await props.onRenameDevice?.(device.deviceId, name)
+          }}
         />,
       )
     }

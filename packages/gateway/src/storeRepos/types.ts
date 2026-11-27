@@ -15,6 +15,8 @@ import {
 export interface DeviceRow {
   id: string
   hostname: string
+  /** 管理员自定义的设备显示名；为 null 时使用系统上报的 hostname。 */
+  displayName: string | null
   secretHash: string
   createdAt: string
   lastSeenAt: string | null
@@ -230,10 +232,18 @@ export function asWebBindMode(value: unknown): WebBindMode | null {
   return parsed.success ? parsed.data : null
 }
 
+export function effectiveDeviceHostname(
+  row: Pick<DeviceRow, 'hostname' | 'displayName'>,
+): string {
+  const custom = row.displayName?.trim()
+  return custom !== undefined && custom.length > 0 ? custom : row.hostname
+}
+
 export function toDeviceRow(row: Record<string, unknown>): DeviceRow {
   return {
     id: asString(row.id),
     hostname: asString(row.hostname),
+    displayName: asNullableString(row.display_name),
     secretHash: asString(row.secret_hash),
     createdAt: asString(row.created_at),
     lastSeenAt: asNullableString(row.last_seen_at),

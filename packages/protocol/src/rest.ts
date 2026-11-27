@@ -23,6 +23,7 @@ import {
   MAX_AGENT_SKILL_FILE_BASE64_CHARS,
   MAX_AGENT_SKILL_FILE_BYTES,
   MAX_CHAT_TEXT_CHARS,
+  MAX_DEVICE_NAME_CHARS,
   MAX_PATH_CHARS,
 } from './constants.js'
 import { protocolErrorSchema } from './errors.js'
@@ -376,6 +377,37 @@ export type ArtifactListResponse = z.infer<typeof artifactListResponseSchema>
 
 /** DELETE /api/devices/:deviceId：移除设备（吊销凭据并断开连接）。 */
 export const removeDeviceResponseSchema = z.object({ removed: z.literal(true) }).strict()
+
+/**
+ * PATCH /api/devices/:deviceId：重命名设备。
+ * `name` 为 `null` 或空白串时清除自定义名称，恢复为设备系统主机名。
+ */
+export const renameDeviceRequestSchema = z
+  .object({
+    name: z
+      .string()
+      .max(MAX_DEVICE_NAME_CHARS * 2)
+      .refine(value => !/[\r\n\0]/.test(value), {
+        message: 'device name must not contain control characters',
+      })
+      .refine(value => value.trim().length <= MAX_DEVICE_NAME_CHARS, {
+        message: `device name must be at most ${MAX_DEVICE_NAME_CHARS} characters`,
+      })
+      .nullable(),
+  })
+  .strict()
+
+export type RenameDeviceRequest = z.infer<typeof renameDeviceRequestSchema>
+
+export const renameDeviceResponseSchema = z
+  .object({
+    device: deviceSummarySchema,
+    systemHostname: nonEmptyStringSchema,
+    customName: nonEmptyStringSchema.nullable(),
+  })
+  .strict()
+
+export type RenameDeviceResponse = z.infer<typeof renameDeviceResponseSchema>
 
 /** 项目路径：必须是绝对路径（以 `/` 开头），不含 NUL 与 `.`/`..` 段。不展开 `~`，不访问设备文件系统。 */
 export const projectPathSchema = z

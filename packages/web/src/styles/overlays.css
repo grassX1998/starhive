@@ -34,6 +34,22 @@
   font-size: 15px;
   margin: 0;
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dh-rename {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dh-rename .input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
 }
 .db {
   padding: 12px 20px 20px;
