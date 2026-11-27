@@ -25,6 +25,7 @@ const AUTHORITY_PREFIXES = [
   '/api/updates',
   '/api/releases',
   '/api/config',
+  '/api/tailnet',
 ]
 
 const DEVICE_UPDATES_SYNC_TTL_MS = 10_000

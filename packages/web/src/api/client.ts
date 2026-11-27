@@ -46,6 +46,10 @@ import {
   nodeWebConfigResponseSchema,
   releaseSourceUpdateResponseSchema,
   removeDeviceResponseSchema,
+  tailnetPolicyPublishResponseSchema,
+  tailnetPolicySimulateResponseSchema,
+  tailnetPolicyStateResponseSchema,
+  tailnetPolicyValidateResponseSchema,
   updateListResponseSchema,
   updateResponseSchema,
   usageQueryResponseSchema,
@@ -104,6 +108,14 @@ import {
   type SessionInfo,
   type SessionKind,
   type SystemEngine,
+  type TailnetPolicyModel,
+  type TailnetPolicyPublishRequest,
+  type TailnetPolicyPublishResponse,
+  type TailnetPolicyRollbackRequest,
+  type TailnetPolicySimulateRequest,
+  type TailnetPolicySimulateResponse,
+  type TailnetPolicyStateResponse,
+  type TailnetPolicyValidateResponse,
   type UpdateRecord,
   type UsageAuthMode,
   type UsageQueryResponse,
@@ -643,6 +655,38 @@ export class ApiClient {
     if (query.authMode !== undefined) params.set('authMode', query.authMode)
     const search = params.toString()
     return this.request('GET', search ? `/api/usage?${search}` : '/api/usage', usageQueryResponseSchema)
+  }
+
+  getTailnetPolicy(): Promise<TailnetPolicyStateResponse> {
+    return this.request('GET', '/api/tailnet/policy', tailnetPolicyStateResponseSchema)
+  }
+
+  validateTailnetPolicy(model: TailnetPolicyModel): Promise<TailnetPolicyValidateResponse> {
+    return this.request('POST', '/api/tailnet/policy/validate', tailnetPolicyValidateResponseSchema, {
+      model,
+    })
+  }
+
+  publishTailnetPolicy(body: TailnetPolicyPublishRequest): Promise<TailnetPolicyPublishResponse> {
+    return this.request('PUT', '/api/tailnet/policy', tailnetPolicyPublishResponseSchema, body)
+  }
+
+  rollbackTailnetPolicy(body: TailnetPolicyRollbackRequest): Promise<TailnetPolicyPublishResponse> {
+    return this.request(
+      'POST',
+      '/api/tailnet/policy/rollback',
+      tailnetPolicyPublishResponseSchema,
+      body,
+    )
+  }
+
+  simulateTailnetPolicy(body: TailnetPolicySimulateRequest): Promise<TailnetPolicySimulateResponse> {
+    return this.request(
+      'POST',
+      '/api/tailnet/policy/simulate',
+      tailnetPolicySimulateResponseSchema,
+      body,
+    )
   }
 }
 

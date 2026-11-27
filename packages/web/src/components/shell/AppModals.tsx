@@ -78,6 +78,7 @@ export interface AppModalsProps {
   onUploadArtifact: (files: { tgz: File; manifest: File; signature: File }) => Promise<void>
   onLogout: () => void
   onOpenAgentConfig: () => void
+  onOpenNetworkPolicy?: (deviceId?: string) => void
   onEndSession: (deviceId: string, session: string) => void
   onToast?: (message: string) => void
 }
@@ -255,6 +256,14 @@ export function AppModals(props: AppModalsProps): ReactNode {
               props.onToast?.(error instanceof Error ? error.message : '切换本地 Web 失败')
             }
           }}
+          {...(props.onOpenNetworkPolicy !== undefined
+            ? {
+                onOpenNetworkPolicy: deviceId => {
+                  close()
+                  props.onOpenNetworkPolicy?.(deviceId)
+                },
+              }
+            : {})}
         />,
       )
     }
@@ -346,6 +355,14 @@ export function AppModals(props: AppModalsProps): ReactNode {
             close()
             props.onOpenAgentConfig()
           }}
+          {...(props.onOpenNetworkPolicy !== undefined
+            ? {
+                onOpenNetworkPolicy: () => {
+                  close()
+                  props.onOpenNetworkPolicy?.()
+                },
+              }
+            : {})}
           {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
         />,
       )

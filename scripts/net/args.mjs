@@ -26,6 +26,8 @@ import { assertHttpsOrigin } from './templates.mjs'
 export const USAGE = `Usage:
   node scripts/install-net.mjs init [options]
   node scripts/install-net.mjs relay add <alias> [options]
+  node scripts/install-net.mjs policy migrate-db [options]
+  node scripts/install-net.mjs macos [options]
 
 init options:
   --net-root <dir>             网络数据目录（默认 ${DEFAULT_NET_ROOT}）
@@ -383,6 +385,30 @@ export function parseMacosArgs(argv) {
   if (positionals.length > 0) throw new Error(`unexpected argument: ${positionals[0]}`)
   rejectUnknown(flags, ['--net-root', '--hub-root', '--dry-run'])
   const options = baseOptions()
+  applyCommonOptions(options, flags)
+  return options
+}
+
+export function parsePolicyMigrateArgs(argv) {
+  const { flags, positionals } = splitFlags(argv)
+  if (flags.has('--help') || flags.has('-h')) return undefined
+  if (positionals.length > 0) throw new Error(`unexpected argument: ${positionals[0]}`)
+  rejectUnknown(flags, [
+    '--net-root',
+    '--hub-root',
+    '--user',
+    '--keep-legacy-relay',
+    '--force-import',
+    '--no-systemd',
+    '--dry-run',
+  ])
+  const options = {
+    ...baseOptions(),
+    user: flagValue(flags, '--user') ?? DEFAULT_TAILNET_USER,
+    keepLegacyRelay: flags.has('--keep-legacy-relay'),
+    forceImport: flags.has('--force-import'),
+    noSystemd: flags.has('--no-systemd'),
+  }
   applyCommonOptions(options, flags)
   return options
 }

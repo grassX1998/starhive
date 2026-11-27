@@ -17,6 +17,9 @@ import { ProjectWorkspace, type ProjectWorkspaceHandle } from '../project/Projec
 const AgentConfigView = lazyWithRecovery(() =>
   import('../agent/AgentConfigView').then(module => ({ default: module.AgentConfigView })),
 )
+const NetworkPolicyView = lazyWithRecovery(() =>
+  import('../network/NetworkPolicyView').then(module => ({ default: module.NetworkPolicyView })),
+)
 const ExecPanel = lazyWithRecovery(() =>
   import('../ExecPanel').then(module => ({ default: module.ExecPanel })),
 )
@@ -45,6 +48,8 @@ export interface AppMainContentProps {
   connectionPhase: ConnectionPhase
   canWrite: boolean
   showAgentConfig: boolean
+  showNetworkPolicy?: boolean
+  networkPolicyDeviceId?: string
   looseSession: SessionInfo | undefined
   looseDevice: DeviceSummary | undefined
   sessionLabels: Map<string, string>
@@ -55,6 +60,7 @@ export interface AppMainContentProps {
   terminalRuntime: Record<string, TerminalRuntime>
   mountedKeys: readonly string[]
   agentConfigDirtyRef: MutableRefObject<boolean>
+  networkPolicyDirtyRef?: MutableRefObject<boolean>
   cwdForDevice: (deviceId: string) => string
   onRegisterWorkspaceHandle: (key: string, handle: ProjectWorkspaceHandle | null) => void
   onPatchProject: (key: string, patch: WorkspacePatch) => void
@@ -226,8 +232,30 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
             </Suspense>
           </ErrorBoundary>
         ) : null}
+        {props.showNetworkPolicy === true ? (
+          <ErrorBoundary variant="panel" resetKey="network-policy">
+            <Suspense fallback={null}>
+              <NetworkPolicyView
+                api={props.api}
+                canWrite={props.canWrite}
+                {...(props.networkPolicyDeviceId !== undefined
+                  ? { initialDeviceId: props.networkPolicyDeviceId }
+                  : {})}
+                sidebarVisible={state.sidebar}
+                onShowSidebar={props.onShowSidebar}
+                onToast={message => props.onToast(message)}
+                onDirtyChange={dirty => {
+                  if (props.networkPolicyDirtyRef !== undefined) {
+                    props.networkPolicyDirtyRef.current = dirty
+                  }
+                }}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
         {ws.active?.type === 'project' ||
         props.showAgentConfig ||
+        props.showNetworkPolicy === true ||
         (ws.active?.type === 'loose' && props.looseSession !== undefined) ? null : (
           <EmptyState
             devices={ws.devices}
