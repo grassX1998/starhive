@@ -172,6 +172,10 @@ export class HostSessionOps {
       if (anchor.opencode?.messageId === undefined || anchor.opencode.messageId.length === 0) {
         throw new ChatOpError('CONFLICT', '该消息缺少 OpenCode 原生锚点')
       }
+    } else if (meta.engine === 'codex') {
+      if (anchor.codex?.turnId === undefined || anchor.codex.turnId.length === 0) {
+        throw new ChatOpError('CONFLICT', '该消息缺少 Codex 原生锚点')
+      }
     }
 
     let filesResult: ChatForkResponse['files']
@@ -211,6 +215,7 @@ export class HostSessionOps {
       ...(anchor.claude?.userUuid !== undefined ? { userUuid: anchor.claude.userUuid } : {}),
       ...(anchor.claude?.prevUuid !== undefined ? { prevUuid: anchor.claude.prevUuid } : {}),
       ...(anchor.opencode?.messageId !== undefined ? { messageId: anchor.opencode.messageId } : {}),
+      ...(anchor.codex !== undefined ? { codex: anchor.codex } : {}),
       ...(familyDir !== undefined ? { familyDir } : {}),
     })
 
@@ -227,13 +232,14 @@ export class HostSessionOps {
           const seq = idx + 1
           const id = `m${seq}`
           const entry: ChatAnchorEntry | undefined =
-            item.claude !== undefined || item.opencode !== undefined
+            item.claude !== undefined || item.opencode !== undefined || item.codex !== undefined
               ? {
                   id,
                   nativeSession: forkResult.resumeId,
                   generation: 0,
                   ...(item.claude !== undefined ? { claude: item.claude } : {}),
                   ...(item.opencode !== undefined ? { opencode: item.opencode } : {}),
+                  ...(item.codex !== undefined ? { codex: item.codex } : {}),
                 }
               : undefined
           if (entry !== undefined) childAnchors.push(entry)

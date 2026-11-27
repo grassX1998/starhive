@@ -672,6 +672,7 @@ export class HostAdapterEventHandler {
       generation: this.anchorGeneration,
       ...(event.claude !== undefined ? { claude: event.claude } : {}),
       ...(event.opencode !== undefined ? { opencode: event.opencode } : {}),
+      ...(event.codex !== undefined ? { codex: event.codex } : {}),
     }
     this.anchors.set(target.id, entry)
     await appendChatAnchor(this.ctx.root, this.ctx.chatId, entry)

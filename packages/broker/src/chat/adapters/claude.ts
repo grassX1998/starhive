@@ -7,7 +7,6 @@ import type {
   ChatChildHistoryResponse,
   ChatEngine,
   ChatMode,
-  ChatQueueItem,
   ChatRewindFilesResponse,
   ChatSendDelivery,
 } from '@starhive/protocol'
@@ -29,7 +28,6 @@ import { ClaudeApprovalManager } from './claude/approvals.js'
 import { ClaudeCatalogStore } from './claude/catalog.js'
 import { ClaudeControlChannel, loadClaudeMcpServers } from './claude/control.js'
 import {
-  QUEUE_PREVIEW_LIMIT,
   buildArgs,
   buildSendText,
   classifyError,
@@ -37,11 +35,11 @@ import {
   errorMessage,
   isObject,
   nonNegativeInt,
-  previewText,
   readImageBlocks,
   stringArray,
   waitForExit,
 } from './claude/helpers.js'
+import { ClaudeDeliveryQueue } from './claude/queue.js'
 import { ClaudeStreamTracker } from './claude/stream.js'
 import { ClaudeSubagentTracker } from './claude/subagents.js'
 import {
@@ -104,14 +102,14 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private lastMessageUuid: string | undefined
   private preparedUserUuid: string | undefined
   private turnWrittenPlanPath: string | undefined
+  private firstUserPrompt: string | undefined
 
   private stderrText = ''
   private startupResumeError = false
   private redactValues: string[] = []
   private resultsInFlight = 0
 
-  private readonly deliveryRecords = new Map<string, CommandRecord>()
-  private readonly deliveryOrder: string[] = []
+  private readonly deliveryQueue = new ClaudeDeliveryQueue()
 
   private compactionActive = false
   private compactionTrigger: 'auto' | 'manual' = 'auto'
@@ -275,6 +273,15 @@ class ClaudeEngineAdapter implements EngineAdapter {
 
     const text = buildSendText(payload)
     if (text.trim().toLowerCase().startsWith('/compact')) this.manualCompactionPending = true
+    if (
+      this.resumeId === undefined &&
+      this.firstUserPrompt === undefined &&
+      payload.command === undefined &&
+      payload.shell === undefined
+    ) {
+      const trimmedPrompt = payload.text.trim()
+      if (trimmedPrompt.length > 0) this.firstUserPrompt = trimmedPrompt.slice(0, 1_000)
+    }
 
     const attachments = payload.attachments ?? []
     const images = await readImageBlocks(attachments)
@@ -302,24 +309,19 @@ class ClaudeEngineAdapter implements EngineAdapter {
 
     let record: CommandRecord | undefined
     if (queued) {
-      record = {
+      record = this.deliveryQueue.add({
         uuid,
         clientMessageId: payload.clientMessageId ?? uuid,
-        preview: previewText(text),
+        text,
         delivery: payload.delivery as ChatSendDelivery,
-        state: 'queued',
-        finished: false,
-      }
-      this.deliveryRecords.set(uuid, record)
-      this.deliveryOrder.push(uuid)
+      })
       this.emitQueue()
     }
     try {
       this.writeJson(frame)
     } catch (error) {
       if (record !== undefined) {
-        this.deliveryRecords.delete(uuid)
-        this.removeDeliveryOrder(uuid)
+        this.deliveryQueue.remove(uuid)
         this.emitQueue()
       }
       throw error
@@ -398,7 +400,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     if (!this.catalogStore.queueCancelSupported || this.closed || this.child === null) {
       throw new Error('claude adapter does not support queue cancel')
     }
-    const record = this.findDeliveryByClientMessageId(req.clientMessageId)
+    const record = this.deliveryQueue.findByClientMessageId(req.clientMessageId)
     if (record === undefined || record.state !== 'queued') {
       throw new Error(`claude adapter has no queued message ${req.clientMessageId}`)
     }
@@ -567,8 +569,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private finishExit(code: number | null): void {
     this.activeTurn = null
     this.approvals.clear()
-    this.deliveryRecords.clear()
-    this.deliveryOrder.length = 0
+    this.deliveryQueue.clear()
     this.stream.flushThinkingBlocks()
     this.control.resolveAllWaiters()
     this.subagents.failRunning('引擎已退出，子代理未完成', '引擎已退出，后台任务未完成')
@@ -655,6 +656,10 @@ class ClaudeEngineAdapter implements EngineAdapter {
       const commands = frame['commands']
       if (Array.isArray(commands)) this.catalogStore.setRichCommands(commands)
       this.catalogStore.emitCatalog()
+      return
+    }
+    if (subtype === 'session_title_changed') {
+      this.control.noteNativeTitle(frame['title'])
       return
     }
     if (subtype === 'compact_boundary') {
@@ -771,7 +776,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     const uuid = frame['command_uuid']
     const state = frame['state']
     if (typeof uuid !== 'string' || typeof state !== 'string') return
-    const record = this.deliveryRecords.get(uuid)
+    const record = this.deliveryQueue.get(uuid)
     if (record === undefined) return
 
     if (state === 'queued') {
@@ -819,8 +824,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
       if (record.turnId !== undefined && !record.finished) {
         this.finishTurn({ id: record.turnId, commandUuid: uuid }, 'completed')
       }
-      this.deliveryRecords.delete(uuid)
-      this.removeDeliveryOrder(uuid)
+      this.deliveryQueue.remove(uuid)
       this.emitQueue()
       return
     }
@@ -853,10 +857,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     reason?: 'user_interrupt',
   ): void {
     if (this.activeTurn !== null && this.activeTurn.id === turn.id) this.activeTurn = null
-    if (turn.commandUuid !== undefined) {
-      const record = this.deliveryRecords.get(turn.commandUuid)
-      if (record !== undefined) record.finished = true
-    }
+    this.deliveryQueue.markFinished(turn.commandUuid)
     this.clearInterruptTimer()
     this.emit({
       type: 'turn_finished',
@@ -867,33 +868,10 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   private emitQueue(): void {
-    const items: ChatQueueItem[] = []
-    for (const uuid of this.deliveryOrder) {
-      const record = this.deliveryRecords.get(uuid)
-      if (record === undefined) continue
-      items.push({
-        clientMessageId: record.clientMessageId.slice(0, 128),
-        preview: record.preview.slice(0, QUEUE_PREVIEW_LIMIT),
-        delivery: record.delivery,
-        state: record.state,
-        version: 1,
-        actions:
-          record.state === 'queued' && this.catalogStore.queueCancelSupported ? ['cancel'] : [],
-      })
-    }
-    this.emit({ type: 'queue', items: items.slice(-64) })
-  }
-
-  private removeDeliveryOrder(uuid: string): void {
-    const index = this.deliveryOrder.indexOf(uuid)
-    if (index >= 0) this.deliveryOrder.splice(index, 1)
-  }
-
-  private findDeliveryByClientMessageId(clientMessageId: string): CommandRecord | undefined {
-    for (const record of this.deliveryRecords.values()) {
-      if (record.clientMessageId === clientMessageId) return record
-    }
-    return undefined
+    this.emit({
+      type: 'queue',
+      items: this.deliveryQueue.toProtocolItems(this.catalogStore.queueCancelSupported),
+    })
   }
 
   private async handleResult(frame: Record<string, unknown>): Promise<void> {
@@ -933,10 +911,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     for (const usage of usages) this.emit({ type: 'usage', ...usage })
 
     this.activeTurn = null
-    if (turn?.commandUuid !== undefined) {
-      const record = this.deliveryRecords.get(turn.commandUuid)
-      if (record !== undefined) record.finished = true
-    }
+    this.deliveryQueue.markFinished(turn?.commandUuid)
     this.interruptRequested = false
     this.manualCompactionPending = false
     this.clearInterruptTimer()
@@ -947,6 +922,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
       state: interrupted ? 'interrupted' : isError ? 'failed' : 'completed',
       ...(interrupted ? { reason: 'user_interrupt' as const } : {}),
     })
+    if (!interrupted && !isError) {
+      this.control.maybeGenerateFallbackTitle(this.firstUserPrompt)
+    }
   }
 
   private writeJson(frame: unknown): void {
