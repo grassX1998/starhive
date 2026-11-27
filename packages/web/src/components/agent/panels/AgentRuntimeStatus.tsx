@@ -1,6 +1,8 @@
 import {
+  ENGINE_LOCK,
   engineStatusOf as protocolEngineStatusOf,
   type DeviceSummary,
+  type EngineInstallPolicy,
   type EngineName,
   type EngineStatus,
 } from '@starhive/protocol'
@@ -25,6 +27,9 @@ export type RuntimeFilter = 'all' | 'error' | 'installed'
 export interface AgentRuntimeOverviewProps {
   ctx: AgentPanelContext
   devices: readonly DeviceSummary[]
+  targetVersions?: Partial<Record<EngineName, string>>
+  latestVersions?: Partial<Record<EngineName, string>>
+  devicePolicies?: Record<string, EngineInstallPolicy>
   probedEngines: Record<string, Partial<Record<EngineName, EngineStatus>>>
   pending: Record<string, boolean>
   probingDevice: Record<string, boolean>
@@ -33,6 +38,7 @@ export interface AgentRuntimeOverviewProps {
   onToggleLog: (rowKey: string) => void
   onUpdateAllSystem: (engine: EngineName) => void
   onUpdateDeviceEngine: (device: DeviceSummary, engine: EngineName) => void
+  onUpdateDevicePolicy?: (device: DeviceSummary, policy: EngineInstallPolicy) => void
   onProbeAuth: (device: DeviceSummary) => void
   onSelectPlugin: (engine: EngineName) => void
 }
@@ -115,8 +121,9 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
             const status = protocolEngineStatusOf(live, plugin.descriptor.id)
             return (status?.status ?? 'missing') === 'missing' && status?.error === undefined
           })
-    const showMissingRows = showMissingInCard[device.deviceId] === true
+    const showMissingRows = showMissingInCard[device.deviceId] === true || activePlugins.length === 0
     const visiblePlugins = showMissingRows ? matchedPlugins : activePlugins
+    const devicePolicy: EngineInstallPolicy = props.devicePolicies?.[device.deviceId] ?? 'auto'
 
     const previewPlugins =
       live === undefined
@@ -186,6 +193,21 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
           </div>
 
           <div className="rt-actions">
+            {isOnline &&
+            summary.hasEngines &&
+            ctx.canWrite &&
+            props.onUpdateDevicePolicy !== undefined ? (
+              <SegControl<EngineInstallPolicy>
+                value={devicePolicy}
+                options={[
+                  ['auto', AGENT_UI.enginesV2.policyAuto],
+                  ['manual', AGENT_UI.enginesV2.policyManual],
+                  ['off', AGENT_UI.enginesV2.policyOff],
+                ]}
+                label={`${device.hostname} 安装策略`}
+                onChange={policy => props.onUpdateDevicePolicy?.(device, policy)}
+              />
+            ) : null}
             {isOnline && summary.hasEngines ? (
               <button
                 type="button"
@@ -234,6 +256,8 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                 ctx={ctx}
                 perspective="device"
                 rows={visiblePlugins.map(plugin => ({ device, plugin }))}
+                {...(props.targetVersions !== undefined ? { targetVersions: props.targetVersions } : {})}
+                {...(props.devicePolicies !== undefined ? { devicePolicies: props.devicePolicies } : {})}
                 probedEngines={props.probedEngines}
                 pending={props.pending}
                 probingDevice={props.probingDevice}
@@ -250,6 +274,10 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                 <span>{`未安装 (${missingPlugins.length})：`}</span>
                 {missingPlugins.map(plugin => {
                   const id = plugin.descriptor.id
+                  const targetVer =
+                    props.targetVersions?.[id] ??
+                    ctx.config.engineVersions?.[id]?.version ??
+                    ENGINE_LOCK[id]['linux-x64'].version
                   const eff =
                     props.probedEngines[device.deviceId]?.[id] ??
                     (live === undefined ? undefined : protocolEngineStatusOf(live, id))
@@ -258,9 +286,7 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                       key={id}
                       type="button"
                       className="rt-missing-chip"
-                      title={AGENT_UI.engines.statusSystemMissingHint(
-                        plugin.descriptor.lifecycle.binary,
-                      )}
+                      title={AGENT_UI.engines.statusSystemMissingHint(targetVer)}
                       onClick={() => props.onSelectPlugin(id)}
                     >
                       <Icon name={plugin.icon} />
@@ -280,7 +306,7 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                   {AGENT_UI.engines.expandMissing}
                 </button>
               </div>
-            ) : missingPlugins.length > 0 && showMissingRows ? (
+            ) : missingPlugins.length > 0 && showMissingRows && activePlugins.length > 0 ? (
               <div className="rt-missing-footer">
                 <span className="grow" />
                 <button
@@ -301,9 +327,27 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
   const renderPluginCard = (plugin: WebAgentPlugin): ReactNode => {
     const engine = plugin.descriptor.id
     const summary = summarizePluginFleet(engine, devices, ctx.liveEngines)
-    const lifecycle = plugin.descriptor.lifecycle
     const autoEnabled = autoUpdate.effectiveFor(engine)
     const busy = props.updatingAll[engine] === true || summary.updatingCount > 0
+    const targetVersion =
+      props.targetVersions?.[engine] ??
+      ctx.config.engineVersions?.[engine]?.version ??
+      ENGINE_LOCK[engine]['linux-x64'].version
+    const latestVersion = props.latestVersions?.[engine]
+    const hasNewerVersion =
+      latestVersion !== undefined &&
+      latestVersion.replace(/^v/i, '') !== targetVersion.replace(/^v/i, '')
+    const onlineNeedsSyncCount = devices.filter(device => {
+      if (device.status !== 'online') return false
+      const live = ctx.liveEngines[device.deviceId] ?? device.engines
+      if (live === undefined) return false
+      if (props.devicePolicies?.[device.deviceId] === 'off') return false
+      const st = protocolEngineStatusOf(live, engine)
+      return (
+        st?.status !== 'ready' ||
+        st.activeVersion?.replace(/^v/i, '') !== targetVersion.replace(/^v/i, '')
+      )
+    }).length
 
     const pluginMatches =
       query === '' ||
@@ -344,7 +388,7 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
       const status = protocolEngineStatusOf(live, engine)
       return (status?.status ?? 'missing') === 'missing' && status?.error === undefined
     })
-    const showMissingRows = showMissingInCard[engine] === true
+    const showMissingRows = showMissingInCard[engine] === true || activeDevices.length === 0
     const visibleDevices = showMissingRows ? matchedDevices : activeDevices
 
     return (
@@ -364,15 +408,18 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
             </span>
             <Icon name={plugin.icon} />
             <span className="rt-title-text">{plugin.descriptor.label}</span>
-            <span className="rt-sub-tag mono">{lifecycle.updateCommandDisplay}</span>
+            <span className="rt-sub-tag mono">{AGENT_UI.engines.targetVersionTag(targetVersion)}</span>
           </button>
 
           <div className="rt-metrics">
             {renderPluginFleetBadge(summary)}
+            {hasNewerVersion ? (
+              <span className="pill need">{AGENT_UI.enginesV2.latestNpm(latestVersion)}</span>
+            ) : null}
             {summary.failedCount > 0 ? (
               <span className="pill fail">
                 <Icon name="warn" />
-                {`${summary.failedCount} 台更新失败`}
+                {`${summary.failedCount} 台安装失败`}
               </span>
             ) : null}
             {autoEnabled ? <span className="ovtag">自动热更</span> : null}
@@ -383,8 +430,8 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
               <button
                 type="button"
                 className="btn sm"
-                aria-label={`全部更新 ${plugin.descriptor.label}`}
-                disabled={busy || summary.onlineInstalledCount === 0}
+                aria-label={`全部同步 ${plugin.descriptor.label}`}
+                disabled={busy || onlineNeedsSyncCount === 0}
                 onClick={() => props.onUpdateAllSystem(engine)}
               >
                 <Icon name="up" />
@@ -408,6 +455,8 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                 ctx={ctx}
                 perspective="plugin"
                 rows={visibleDevices.map(device => ({ device, plugin }))}
+                {...(props.targetVersions !== undefined ? { targetVersions: props.targetVersions } : {})}
+                {...(props.devicePolicies !== undefined ? { devicePolicies: props.devicePolicies } : {})}
                 probedEngines={props.probedEngines}
                 pending={props.pending}
                 probingDevice={props.probingDevice}
@@ -432,7 +481,7 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                     <span
                       key={device.deviceId}
                       className="rt-missing-chip"
-                      title={AGENT_UI.engines.statusSystemMissingHint(lifecycle.binary)}
+                      title={AGENT_UI.engines.statusSystemMissingHint(targetVersion)}
                     >
                       <span
                         className={`dot${device.status === 'online' ? '' : ' off'}`}
@@ -454,7 +503,7 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                   {AGENT_UI.engines.expandMissing}
                 </button>
               </div>
-            ) : missingDevices.length > 0 && showMissingRows ? (
+            ) : missingDevices.length > 0 && showMissingRows && activeDevices.length > 0 ? (
               <div className="rt-missing-footer">
                 <span className="grow" />
                 <button

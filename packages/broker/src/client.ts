@@ -541,8 +541,10 @@ export class BrokerClient {
     if (this.started) return
     this.started = true
     this.logger.info(`connecting to gateway as ${this.deviceId}`)
-    // A1：启动时探测系统引擎，之后每 10 分钟重探（变化经 engines.status 上报）。
-    this.systemEngines?.start()
+    // 启动时扫描本地已托管安装的四引擎版本（变化经 engines.status 上报）。
+    void this.engines?.scan().catch(error => {
+      this.logger.warn(`engine scan failed: ${(error as Error).message}`)
+    })
     this.authProbe?.start()
     this.taskMonitor?.start()
     void this.taskBridge?.start().catch(error => {

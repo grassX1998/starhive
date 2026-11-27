@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { FEATURE_HEADER } from '@starhive/protocol'
+import { ENGINE_LOCK, FEATURE_HEADER } from '@starhive/protocol'
 
 import { emptyAgentConfig } from './agentConfigStore.js'
 import {
@@ -26,12 +26,15 @@ const CLAUDE_CHAT = 'claude000000'
 
 // 版本与锁表一致：auto 策略不会下发 engines.ensure。
 const MANAGED = {
-  claude: { status: 'ready', activeVersion: '2.1.330' },
-  codex: { status: 'ready', activeVersion: '0.162.1' },
-  opencode: { status: 'ready', activeVersion: '2.2.1' },
+  claude: { status: 'ready', activeVersion: ENGINE_LOCK.claude['linux-x64'].version },
+  codex: { status: 'ready', activeVersion: ENGINE_LOCK.codex['linux-x64'].version },
+  opencode: { status: 'ready', activeVersion: ENGINE_LOCK.opencode['linux-x64'].version },
 } as const
 
-const WITH_AGY = { ...MANAGED, agy: { status: 'ready', activeVersion: '1.5.14' } } as const
+const WITH_AGY = {
+  ...MANAGED,
+  agy: { status: 'ready', activeVersion: ENGINE_LOCK.agy['linux-x64'].version },
+} as const
 
 const V1 = ['chat.v2', 'chat.v3', 'agentConfig.v1', 'agentConfig.v2', 'engines.v1']
 const V2 = [...V1, 'engines.v2']
@@ -111,13 +114,13 @@ describe('engines.v2：引擎状态投影', () => {
       ).json()) as any
       expect(newEngines.engines).toEqual(WITH_AGY)
 
-      // 系统引擎不由 gateway 安装。
-      const ensure = await api(test.gateway, `/api/devices/${deviceId}/engines/agy/ensure`, {
+      // 未知引擎返回 404；agy 已支持统一托管安装（独立用例覆盖）。
+      const unknownEnsure = await api(test.gateway, `/api/devices/${deviceId}/engines/unknown/ensure`, {
         method: 'POST',
         cookie,
         body: {},
       })
-      expect(ensure.status).toBe(404)
+      expect(unknownEnsure.status).toBe(404)
     } finally {
       broker.close()
       oldUi.close()
@@ -368,15 +371,69 @@ describe('engines.v2：一键系统引擎更新（agy update）', () => {
     }
   })
 
-  it('批量 POST /api/agent-config/engines/system-update 只给在线且已安装 agy 的设备派发，未安装设备跳过', async () => {
+  it('单设备 POST /api/devices/:id/engines/agy/ensure 下发 engines.ensure；未协商 engines.v2 回 501', async () => {
+    const legacy = await setup(V1)
+    try {
+      const res = await api(legacy.test.gateway, `/api/devices/${legacy.deviceId}/engines/agy/ensure`, {
+        method: 'POST',
+        cookie: legacy.cookie,
+        body: {},
+      })
+      expect(res.status).toBe(501)
+    } finally {
+      legacy.broker.close()
+      await legacy.test.cleanup()
+    }
+
+    const { test, cookie, deviceId, broker } = await setup(V2)
+    try {
+      const task = api(test.gateway, `/api/devices/${deviceId}/engines/agy/ensure`, {
+        method: 'POST',
+        cookie,
+        body: {},
+      })
+      const req = await broker.nextRequest('engines.ensure')
+      expect(req.body).toEqual({ engine: 'agy', version: ENGINE_LOCK.agy['linux-x64'].version })
+      broker.sendResponse(req.id, {})
+      const res = await task
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({
+        engine: 'agy',
+        version: ENGINE_LOCK.agy['linux-x64'].version,
+      })
+    } finally {
+      broker.close()
+      await test.cleanup()
+    }
+  })
+
+  it('批量 POST /api/agent-config/engines/system-update 向未安装或版本未对齐的在线设备派发 engines.ensure，已是目标版本的跳过', async () => {
     const test = await startGateway()
     const cookie = await loginCookie(test.gateway)
     const readyCreds = await enrollDevice(test.gateway, cookie)
     const missingCreds = await enrollDevice(test.gateway, cookie)
+    // 设为 manual 避免 hello 自动下发干扰批量接口断言
+    await api(test.gateway, `/api/devices/${readyCreds.deviceId}/engines/policy`, {
+      method: 'PUT',
+      cookie,
+      body: { policy: 'manual' },
+    })
+    await api(test.gateway, `/api/devices/${missingCreds.deviceId}/engines/policy`, {
+      method: 'PUT',
+      cookie,
+      body: { policy: 'manual' },
+    })
     const readyBroker = await connectBroker(test.gateway, readyCreds, V2)
     const missingBroker = await connectBroker(test.gateway, missingCreds, V2)
     try {
-      await brokerHello(readyBroker, { protocol: 2, caps: ['fs', 'chat'], engines: WITH_AGY })
+      await brokerHello(readyBroker, {
+        protocol: 2,
+        caps: ['fs', 'chat'],
+        engines: {
+          ...MANAGED,
+          agy: { status: 'ready', activeVersion: ENGINE_LOCK.agy['linux-x64'].version },
+        },
+      })
       await brokerHello(missingBroker, { protocol: 2, caps: ['fs', 'chat'], engines: MANAGED })
       await waitDeviceStatus(test.gateway, cookie, readyCreds.deviceId, 'online')
       await waitDeviceStatus(test.gateway, cookie, missingCreds.deviceId, 'online')
@@ -386,9 +443,9 @@ describe('engines.v2：一键系统引擎更新（agy update）', () => {
         cookie,
         body: { engine: 'agy' },
       })
-      const req = await readyBroker.nextRequest('engines.updateSystem')
-      expect(req.body).toEqual({ engine: 'agy' })
-      readyBroker.sendResponse(req.id, {})
+      const req = await missingBroker.nextRequest('engines.ensure')
+      expect(req.body).toEqual({ engine: 'agy', version: ENGINE_LOCK.agy['linux-x64'].version })
+      missingBroker.sendResponse(req.id, {})
 
       const res = await task
       expect(res.status).toBe(200)
@@ -398,17 +455,14 @@ describe('engines.v2：一键系统引擎更新（agy update）', () => {
         results: Array<{ deviceId: string; status: string; reason?: string }>
       }
       expect(json.engine).toBe('agy')
-      expect(json.dispatched).toEqual([readyCreds.deviceId])
-      expect(json.results.find(item => item.deviceId === readyCreds.deviceId)?.status).toBe(
+      expect(json.dispatched).toEqual([missingCreds.deviceId])
+      expect(json.results.find(item => item.deviceId === missingCreds.deviceId)?.status).toBe(
         'accepted',
       )
-      expect(json.results.find(item => item.deviceId === missingCreds.deviceId)).toMatchObject({
+      expect(json.results.find(item => item.deviceId === readyCreds.deviceId)).toMatchObject({
         status: 'skipped',
-        reason: '未安装 agy',
       })
-      await expect(missingBroker.nextRequest('engines.updateSystem', 150)).rejects.toThrow(
-        /timed out/,
-      )
+      await expect(readyBroker.nextRequest('engines.ensure', 150)).rejects.toThrow(/timed out/)
     } finally {
       readyBroker.close()
       missingBroker.close()

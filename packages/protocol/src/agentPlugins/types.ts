@@ -66,17 +66,38 @@ export interface NpmPackageSpec {
   bin: string
 }
 
-export interface AgentPluginSystemCliLifecycle {
-  kind: 'system-cli'
+export interface ManifestPlatformSpec {
+  /** 相对于 manifest baseUrl 的平台 JSON 路径（如 `/manifests/linux_amd64.json`）。 */
+  path: string
+  /** 归档解包后的相对可执行文件路径。 */
+  bin: string
+  /** 解包体积上限估算（字节），用于严格解包限额。 */
+  estimatedUnpackedSize: number
+}
+
+export interface OfficialManifestSpec {
+  /** 官方版本清单服务基础 URL。 */
+  baseUrl: string
+  /** 平台清单映射。 */
+  platforms: Record<EnginePlatform, ManifestPlatformSpec>
+}
+
+export interface AgentPluginManagedLifecycle {
+  kind: 'managed'
   binary: string
   updateArgs: readonly string[]
   updateCommandDisplay: string
-  /** 可选保留的历史 npm 包信息（供兼容旧锁表查询）。 */
+  /** npm registry 分发规格（claude / codex / opencode）。 */
   npmPackages?: Record<EnginePlatform, NpmPackageSpec>
-  defaultLock?: Record<EnginePlatform, EngineLockEntry>
+  /** 官方 JSON manifest 分发规格（agy）。 */
+  manifest?: OfficialManifestSpec
+  /** 内置三平台默认锁定清单。 */
+  defaultLock: Record<EnginePlatform, EngineLockEntry>
+  /** 是否支持用户输入任意历史版本号（manifest 源仅提供当前官方最新版）。 */
+  supportsArbitraryVersion: boolean
 }
 
-export type AgentPluginLifecycle = AgentPluginSystemCliLifecycle
+export type AgentPluginLifecycle = AgentPluginManagedLifecycle
 
 export interface AgentSubscriptionModelPreset {
   value: string

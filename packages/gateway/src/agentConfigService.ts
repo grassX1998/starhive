@@ -7,6 +7,7 @@ import {
   collectSecretRefs,
   effectiveEngineAuthOf,
   effectiveProvidersOf,
+  ENGINE_NAMES,
   MAX_AGENT_BLOB_CHUNK_BYTES,
   MAX_AGENT_SKILL_FILE_BYTES,
   protocolError,
@@ -38,6 +39,7 @@ import {
   type AgentConfigValue,
   type ChatErrorKind,
   type EffectiveAgentConfig,
+  type EngineName,
   type EngineUseMap,
   type EngineVersionsCheckResponse,
   type EngineVersionsPutRequest,
@@ -86,8 +88,8 @@ export interface AgentConfigServiceDeps {
   fetchProviderModels?: ProviderModelsFetcher
   autoSyncProviderModels?: boolean
   onEngineVersionsUpdated?: (
-    engines: readonly ManagedEngine[],
-  ) => Array<{ deviceId: string; engine: ManagedEngine; version: string }>
+    engines: readonly EngineName[],
+  ) => Array<{ deviceId: string; engine: EngineName; version: string }>
   onConfigChanged?: () => void
 }
 
@@ -287,9 +289,9 @@ export class AgentConfigService {
   ): Promise<EngineVersionsPutResponse> {
     const current = this.deps.store.getConfig()
     const nextVersions: EngineVersionTargetMap = { ...(current.engineVersions ?? {}) }
-    const changedEngines: ManagedEngine[] = []
+    const changedEngines: EngineName[] = []
 
-    for (const engine of MANAGED_ENGINES) {
+    for (const engine of ENGINE_NAMES) {
       const target = request.targets[engine]
       if (target === undefined) continue
       changedEngines.push(engine)

@@ -1,15 +1,19 @@
 import {
+  ENGINE_LOCK,
+  ENGINE_NAMES,
   engineStatusOf as protocolEngineStatusOf,
   getAgentPlugin,
   isManagedEngine,
   type DeviceSummary,
   type EngineAutoUpdateStatusResponse,
+  type EngineInstallPolicy,
   type EngineName,
   type EngineStatus,
+  type EngineVersionCheckItem,
   type ProviderConfig,
   type SystemEngine,
 } from '@starhive/protocol'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { AGENT_UI } from '../../../copy'
 import { Icon } from '../../../icons'
@@ -30,6 +34,12 @@ import type { AgentPanelContext } from './shared'
 
 const OVERVIEW_ID = '__overview__'
 
+const POLICY_LABELS: Record<EngineInstallPolicy, string> = {
+  auto: AGENT_UI.enginesV2.policyAuto,
+  manual: AGENT_UI.enginesV2.policyManual,
+  off: AGENT_UI.enginesV2.policyOff,
+}
+
 export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
   const [selectedId, setSelectedId] = useState<string>(OVERVIEW_ID)
   const [pending, setPending] = useState<Record<string, boolean>>({})
@@ -37,9 +47,15 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
   const [probedEngines, setProbedEngines] = useState<
     Record<string, Partial<Record<EngineName, EngineStatus>>>
   >({})
+  const [devicePolicies, setDevicePolicies] = useState<Record<string, EngineInstallPolicy>>({})
   const [openLogs, setOpenLogs] = useState<Record<string, boolean>>({})
   const [updatingAll, setUpdatingAll] = useState<Partial<Record<EngineName, boolean>>>({})
   const [syncingModels, setSyncingModels] = useState(false)
+  const [checkingUpdates, setCheckingUpdates] = useState(false)
+  const [versionChecks, setVersionChecks] = useState<
+    Partial<Record<EngineName, EngineVersionCheckItem>>
+  >({})
+  const [applyingVersion, setApplyingVersion] = useState(false)
   const [autoUpdateStatus, setAutoUpdateStatus] = useState<
     EngineAutoUpdateStatusResponse | undefined
   >(undefined)
@@ -59,11 +75,117 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     }
   }, [ctx.api, ctx.config.rev])
 
+  const devices = useMemo(
+    () =>
+      isGlobalScope(ctx.scope)
+        ? ctx.devices
+        : ctx.devices.filter(device => device.deviceId === ctx.scope),
+    [ctx.devices, ctx.scope],
+  )
+
+  const deviceIdsKey = devices.map(device => device.deviceId).join(',')
+  useEffect(() => {
+    let cancelled = false
+    if (devices.length === 0) return
+    void Promise.all(
+      devices.map(async device => {
+        try {
+          const res = await ctx.api.getDeviceEngines(device.deviceId)
+          return [device.deviceId, res.policy] as const
+        } catch {
+          return null
+        }
+      }),
+    ).then(entries => {
+      if (cancelled) return
+      const next: Record<string, EngineInstallPolicy> = {}
+      for (const entry of entries) {
+        if (entry !== null) next[entry[0]] = entry[1]
+      }
+      if (Object.keys(next).length > 0) {
+        setDevicePolicies(prev => ({ ...prev, ...next }))
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [ctx.api, deviceIdsKey])
+
+  const targetVersions = useMemo(() => {
+    const map = {} as Record<EngineName, string>
+    for (const engine of ENGINE_NAMES) {
+      map[engine] =
+        ctx.config.engineVersions?.[engine]?.version ?? ENGINE_LOCK[engine]['linux-x64'].version
+    }
+    return map
+  }, [ctx.config.engineVersions])
+
+  const latestVersions = useMemo(() => {
+    const map: Partial<Record<EngineName, string>> = {}
+    for (const engine of ENGINE_NAMES) {
+      const latest = versionChecks[engine]?.latestVersion
+      if (latest !== undefined) map[engine] = latest
+    }
+    return map
+  }, [versionChecks])
+
   const providers = providersOf(ctx.config)
   const autoUpdate = engineAutoUpdateSummary(ctx.config)
-  const devices = isGlobalScope(ctx.scope)
-    ? ctx.devices
-    : ctx.devices.filter(device => device.deviceId === ctx.scope)
+
+  const handleCheckEngineUpdates = async (): Promise<void> => {
+    if (checkingUpdates) return
+    setCheckingUpdates(true)
+    try {
+      const res = await ctx.api.checkEngineUpdates()
+      const next: Partial<Record<EngineName, EngineVersionCheckItem>> = {}
+      for (const item of res.engines) next[item.engine] = item
+      setVersionChecks(next)
+      const upgradable = res.engines.filter(
+        item =>
+          item.latestVersion !== undefined &&
+          item.latestVersion.replace(/^v/i, '') !== item.configuredVersion.replace(/^v/i, ''),
+      )
+      if (upgradable.length > 0) {
+        ctx.onToast(`检查完成，发现 ${upgradable.length} 个引擎有可用新版本`)
+      } else {
+        ctx.onToast('检查完成，当前所有引擎均已是最新官方版本')
+      }
+    } catch {
+      ctx.onToast(AGENT_UI.enginesV2.checkError)
+    } finally {
+      setCheckingUpdates(false)
+    }
+  }
+
+  const handleApplyEngineVersion = async (
+    engine: EngineName,
+    version: string | null,
+  ): Promise<void> => {
+    if (applyingVersion) return
+    const plugin = getAgentPlugin(engine)
+    setApplyingVersion(true)
+    try {
+      const res = await ctx.api.updateEngineVersions({
+        targets: { [engine]: version },
+        applyOnline: true,
+      })
+      if (!ctx.dirty) await ctx.onReloadConfig()
+      const finalVersion =
+        res.engineVersions?.[engine]?.version ?? ENGINE_LOCK[engine]['linux-x64'].version
+      ctx.onToast(
+        version === null
+          ? AGENT_UI.enginesV2.resetDone(plugin.label, finalVersion)
+          : AGENT_UI.enginesV2.applyDone(plugin.label, finalVersion),
+      )
+    } catch (error) {
+      const message = error instanceof Error && error.message !== '' ? error.message : undefined
+      ctx.onToast(
+        message !== undefined ? `${AGENT_UI.enginesV2.applyFailed}：${message}` : AGENT_UI.enginesV2.applyFailed,
+      )
+    } finally {
+      setApplyingVersion(false)
+    }
+  }
 
   const handleRunAutoUpdate = async (engine?: EngineName): Promise<void> => {
     if (runningAutoUpdate || ctx.api.runEngineAutoUpdate === undefined) return
@@ -96,7 +218,6 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
   const handleUpdateAllSystem = async (engine: EngineName): Promise<void> => {
     if (updatingAll[engine] === true) return
     const plugin = getAgentPlugin(engine)
-    const updateCmd = plugin.lifecycle.updateCommandDisplay
     setUpdatingAll(prev => ({ ...prev, [engine]: true }))
     try {
       const res = await ctx.api.updateSystemEngineAll({ engine })
@@ -106,30 +227,51 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
       } else if (failed > 0) {
         ctx.onToast(AGENT_UI.enginesV2.agyUpdateAllPartial(res.dispatched.length, failed))
       } else {
-        ctx.onToast(AGENT_UI.enginesV2.updateAllDone(res.dispatched.length, updateCmd))
+        ctx.onToast(AGENT_UI.enginesV2.updateAllDone(res.dispatched.length, plugin.label))
       }
     } catch {
-      ctx.onToast(AGENT_UI.engines.updateSystemFailed(updateCmd))
+      ctx.onToast(`批量下发 ${plugin.label} 安装/同步失败`)
     } finally {
       setUpdatingAll(prev => ({ ...prev, [engine]: false }))
     }
   }
 
-  const handleUpdateSystemEngine = async (
+  const handleEnsureDeviceEngine = async (
     device: DeviceSummary,
     engine: EngineName,
   ): Promise<void> => {
     const key = `${device.deviceId}:${engine}`
     if (pending[key] === true) return
-    const updateCmd = getAgentPlugin(engine).lifecycle.updateCommandDisplay
+    const plugin = getAgentPlugin(engine)
     setPending(current => ({ ...current, [key]: true }))
     try {
-      await ctx.api.updateDeviceSystemEngine(device.deviceId, engine)
-      ctx.onToast(AGENT_UI.engines.updateSystemToast(device.hostname, updateCmd))
+      const res = await ctx.api.ensureDeviceEngine(device.deviceId, engine)
+      ctx.onToast(AGENT_UI.engines.updateSystemToast(device.hostname, plugin.label, res.version))
     } catch {
-      ctx.onToast(AGENT_UI.engines.updateSystemFailed(updateCmd))
+      ctx.onToast(AGENT_UI.engines.installFailedToast(device.hostname, plugin.label))
     } finally {
       setPending(current => ({ ...current, [key]: false }))
+    }
+  }
+
+  const handleUpdateDevicePolicy = async (
+    device: DeviceSummary,
+    policy: EngineInstallPolicy,
+  ): Promise<void> => {
+    const prev = devicePolicies[device.deviceId]
+    setDevicePolicies(current => ({ ...current, [device.deviceId]: policy }))
+    try {
+      const res = await ctx.api.updateDeviceEnginePolicy(device.deviceId, policy)
+      setDevicePolicies(current => ({ ...current, [device.deviceId]: res.policy }))
+      ctx.onToast(AGENT_UI.enginesV2.policyUpdated(device.hostname, POLICY_LABELS[res.policy]))
+    } catch {
+      setDevicePolicies(current => {
+        const next = { ...current }
+        if (prev === undefined) delete next[device.deviceId]
+        else next[device.deviceId] = prev
+        return next
+      })
+      ctx.onToast(AGENT_UI.enginesV2.policyUpdateFailed)
     }
   }
 
@@ -253,15 +395,15 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
           <b>Agent 插件</b>
           <span className="muted small">{WEB_AGENT_PLUGINS.length}</span>
           <span className="grow" />
-          {ctx.api.runEngineAutoUpdate !== undefined ? (
+          {ctx.canWrite ? (
             <button
               type="button"
               className="btn sm"
-              disabled={runningAutoUpdate}
-              onClick={() => void handleRunAutoUpdate()}
+              disabled={checkingUpdates}
+              onClick={() => void handleCheckEngineUpdates()}
             >
               <Icon name="refresh" />
-              {runningAutoUpdate ? '检查中…' : '立即热更'}
+              {checkingUpdates ? '检查中…' : '查新版'}
             </button>
           ) : null}
         </div>
@@ -300,7 +442,11 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
             const failedCount = failedCountFor(id)
             const subCount = subagentsForPlugin(ctx.config, ctx.scope, id).length
             const autoEnabled = autoUpdate.effectiveFor(id)
-            const descParts = [`${readyCount}/${devices.length} 就绪`, `${subCount} Subagents`]
+            const descParts = [
+              `v${targetVersions[id].replace(/^v/i, '')}`,
+              `${readyCount}/${devices.length} 就绪`,
+              `${subCount} Subagents`,
+            ]
             return (
               <button
                 key={id}
@@ -334,7 +480,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
                 全部 Agent 插件与运行状态
               </h2>
               <p className="lead">
-                {`当前已通过统一插件接口接入 ${WEB_AGENT_PLUGINS.length} 个 Agent（系统 CLI 自管）；可按插件或按设备查看安装版本、登录态与更新诊断，点击插件进入专属配置。`}
+                {`当前已通过统一插件接口接入 ${WEB_AGENT_PLUGINS.length} 个 Agent（Broker 统一托管版本与安装）；可按插件或按设备一键安装、对齐版本、配置自动热更新并查看登录态。`}
               </p>
 
               {isGlobalScope(ctx.scope) ? (
@@ -349,6 +495,9 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
               <AgentRuntimeOverview
                 ctx={ctx}
                 devices={devices}
+                targetVersions={targetVersions}
+                latestVersions={latestVersions}
+                devicePolicies={devicePolicies}
                 probedEngines={probedEngines}
                 pending={pending}
                 probingDevice={probingDevice}
@@ -357,7 +506,10 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
                 onToggleLog={handleToggleLog}
                 onUpdateAllSystem={engine => void handleUpdateAllSystem(engine)}
                 onUpdateDeviceEngine={(device, engine) =>
-                  void handleUpdateSystemEngine(device, engine)
+                  void handleEnsureDeviceEngine(device, engine)
+                }
+                onUpdateDevicePolicy={(device, policy) =>
+                  void handleUpdateDevicePolicy(device, policy)
                 }
                 onProbeAuth={device => void handleProbeAuth(device)}
                 onSelectPlugin={engine => setSelectedId(engine)}
@@ -369,6 +521,13 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
               plugin={selectedPlugin}
               providers={providers}
               devices={devices}
+              targetVersion={targetVersions[selectedPlugin.descriptor.id]}
+              {...(versionChecks[selectedPlugin.descriptor.id] !== undefined
+                ? { versionCheckItem: versionChecks[selectedPlugin.descriptor.id] }
+                : {})}
+              checkingUpdates={checkingUpdates}
+              applyingVersion={applyingVersion}
+              devicePolicies={devicePolicies}
               probedEngines={probedEngines}
               pending={pending}
               openLogs={openLogs}
@@ -378,9 +537,13 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
               runningAutoUpdate={runningAutoUpdate}
               onToggleLog={handleToggleLog}
               onUpdateDeviceEngine={(device, engine) =>
-                void handleUpdateSystemEngine(device, engine)
+                void handleEnsureDeviceEngine(device, engine)
               }
               onUpdateAllSystem={engine => void handleUpdateAllSystem(engine)}
+              onCheckEngineUpdates={() => void handleCheckEngineUpdates()}
+              onApplyEngineVersion={(engine, version) =>
+                void handleApplyEngineVersion(engine, version)
+              }
               onSyncProviderModels={provider => void handleSyncProviderModels(provider)}
               onProbeAuth={device => void handleProbeAuth(device)}
               onRunAutoUpdate={engine => void handleRunAutoUpdate(engine)}

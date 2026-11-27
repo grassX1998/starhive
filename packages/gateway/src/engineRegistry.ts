@@ -1,21 +1,25 @@
 import {
+  AGENT_PLUGINS,
   ENGINE_LOCK,
-  MANAGED_AGENT_PLUGINS,
   engineLockEntrySchema,
-  getManagedAgentPlugin,
+  getAgentPlugin,
+  isAllowedEngineTarballUrl,
   type EngineLockEntry,
+  type EngineName,
   type EnginePlatform,
   type EngineVersionCheckItem,
   type EngineVersionsCheckResponse,
   type EngineVersionTarget,
   type EngineVersionTargetMap,
-  type ManagedEngine,
 } from '@starhive/protocol'
+
+import { fetchReleaseHttp } from './releases/httpClient.js'
 
 const ENGINE_PLATFORMS: readonly EnginePlatform[] = ['linux-x64', 'darwin-arm64', 'darwin-x64']
 
 const DEFAULT_REGISTRY_BASE = 'https://registry.npmjs.org'
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000
+const SHA512_HEX_RE = /^[0-9a-f]{128}$/i
 
 interface NpmRegistryDoc {
   'dist-tags'?: Record<string, string>
@@ -31,82 +35,150 @@ interface NpmRegistryDoc {
   >
 }
 
+interface OfficialManifestDoc {
+  version?: string
+  url?: string
+  sha512?: string
+}
+
 export interface EngineRegistryOptions {
   fetchImpl?: typeof fetch
   registryBaseUrl?: string
   timeoutMs?: number
   clock?: () => number
+  /** 可选出口代理读取器（默认复用 Hub Release 发布源配置的 proxyUrl，否则回退进程 env 代理）。 */
+  getProxyUrl?: () => string | undefined
 }
 
 export interface EngineRegistryService {
   checkLatestVersions(currentTargets?: EngineVersionTargetMap): Promise<EngineVersionsCheckResponse>
-  resolveEngineVersionTarget(engine: ManagedEngine, version: string): Promise<EngineVersionTarget>
+  resolveEngineVersionTarget(engine: EngineName, version: string): Promise<EngineVersionTarget>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function normalizeVersionString(raw: string): string {
+  return raw.trim().replace(/^v(?=\d)/i, '')
+}
+
+/** 将 128 位十六进制 sha512 摘要转换为标准 SRI `sha512-<base64>`。 */
+export function hexSha512ToSri(hex: string): string {
+  const trimmed = hex.trim()
+  if (!SHA512_HEX_RE.test(trimmed)) {
+    throw new Error('manifest sha512 must be a 128-char hex digest')
+  }
+  return `sha512-${Buffer.from(trimmed, 'hex').toString('base64')}`
+}
+
 export function createEngineRegistry(options: EngineRegistryOptions = {}): EngineRegistryService {
-  const fetchFn = options.fetchImpl ?? fetch
   const baseUrl = (options.registryBaseUrl ?? DEFAULT_REGISTRY_BASE).replace(/\/+$/, '')
   const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS
   const clock = options.clock ?? Date.now
 
-  async function fetchRegistryDoc(encodedPkg: string): Promise<NpmRegistryDoc> {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
-    try {
-      const response = await fetchFn(`${baseUrl}/${encodedPkg}`, {
-        headers: { accept: 'application/json' },
-        signal: controller.signal,
-      })
-      if (!response.ok) {
-        throw new Error(`npm registry HTTP ${response.status}`)
+  async function fetchJsonDoc(url: string, sourceName: string): Promise<Record<string, unknown>> {
+    if (options.fetchImpl !== undefined) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), timeoutMs)
+      try {
+        const response = await options.fetchImpl(url, {
+          headers: { accept: 'application/json' },
+          signal: controller.signal,
+        })
+        if (!response.ok) {
+          throw new Error(`${sourceName} HTTP ${response.status}`)
+        }
+        const parsed: unknown = await response.json()
+        if (!isRecord(parsed)) {
+          throw new Error(`${sourceName} returned invalid JSON object`)
+        }
+        return parsed
+      } finally {
+        clearTimeout(timer)
       }
-      const parsed: unknown = await response.json()
-      if (!isRecord(parsed)) {
-        throw new Error('npm registry returned invalid JSON object')
-      }
-      return parsed as NpmRegistryDoc
-    } finally {
-      clearTimeout(timer)
     }
+
+    const proxyUrl = options.getProxyUrl?.()
+    const response = await fetchReleaseHttp({
+      url,
+      headers: { accept: 'application/json' },
+      timeoutMs,
+      maxBytes: 32 * 1024 * 1024,
+      ...(proxyUrl !== undefined && proxyUrl.trim() !== '' ? { proxyUrl: proxyUrl.trim() } : {}),
+    })
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`${sourceName} HTTP ${response.status}`)
+    }
+    const parsed: unknown = JSON.parse(response.body.toString('utf8'))
+    if (!isRecord(parsed)) {
+      throw new Error(`${sourceName} returned invalid JSON object`)
+    }
+    return parsed
+  }
+
+  async function fetchRegistryDoc(encodedPkg: string): Promise<NpmRegistryDoc> {
+    return (await fetchJsonDoc(`${baseUrl}/${encodedPkg}`, 'npm registry')) as NpmRegistryDoc
+  }
+
+  async function fetchManifestDoc(manifestUrl: string): Promise<OfficialManifestDoc> {
+    return (await fetchJsonDoc(manifestUrl, 'official manifest')) as OfficialManifestDoc
   }
 
   async function checkLatestVersions(
     currentTargets?: EngineVersionTargetMap,
   ): Promise<EngineVersionsCheckResponse> {
     const engines: EngineVersionCheckItem[] = await Promise.all(
-      MANAGED_AGENT_PLUGINS.map(async plugin => {
+      AGENT_PLUGINS.map(async plugin => {
         const engine = plugin.id
         const lockedVersion = ENGINE_LOCK[engine]['linux-x64'].version
         const configuredVersion = currentTargets?.[engine]?.version ?? lockedVersion
         try {
-          const pkg = plugin.lifecycle.npmPackages?.['linux-x64']?.pkg
-          if (pkg === undefined) {
+          if (plugin.lifecycle.npmPackages !== undefined) {
+            const pkg = plugin.lifecycle.npmPackages['linux-x64'].pkg
+            const doc = await fetchRegistryDoc(pkg)
+            const latest = doc['dist-tags']?.latest
+            if (typeof latest !== 'string' || latest.trim().length === 0) {
+              return {
+                engine,
+                lockedVersion,
+                configuredVersion,
+                error: 'npm registry dist-tags.latest missing',
+              }
+            }
             return {
               engine,
               lockedVersion,
               configuredVersion,
-              error: 'engine does not use npm package registry',
+              latestVersion: normalizeVersionString(latest),
             }
           }
-          const doc = await fetchRegistryDoc(pkg)
-          const latest = doc['dist-tags']?.latest
-          if (typeof latest !== 'string' || latest.trim().length === 0) {
+
+          if (plugin.lifecycle.manifest !== undefined) {
+            const manifestBase = plugin.lifecycle.manifest.baseUrl.replace(/\/+$/, '')
+            const linuxPath = plugin.lifecycle.manifest.platforms['linux-x64'].path
+            const doc = await fetchManifestDoc(`${manifestBase}${linuxPath}`)
+            if (typeof doc.version !== 'string' || doc.version.trim().length === 0) {
+              return {
+                engine,
+                lockedVersion,
+                configuredVersion,
+                error: 'official manifest version missing',
+              }
+            }
             return {
               engine,
               lockedVersion,
               configuredVersion,
-              error: 'npm registry dist-tags.latest missing',
+              latestVersion: normalizeVersionString(doc.version),
             }
           }
+
           return {
             engine,
             lockedVersion,
             configuredVersion,
-            latestVersion: latest.trim(),
+            error: `engine ${engine} has no configured release source`,
           }
         } catch (error) {
           return {
@@ -125,17 +197,16 @@ export function createEngineRegistry(options: EngineRegistryOptions = {}): Engin
     }
   }
 
-  async function resolveEngineVersionTarget(
-    engine: ManagedEngine,
-    version: string,
+  async function resolveNpmEngineVersionTarget(
+    engine: EngineName,
+    trimmed: string,
   ): Promise<EngineVersionTarget> {
-    const trimmed = version.trim()
-    const entries = {} as Record<EnginePlatform, EngineLockEntry>
-    const docCache = new Map<string, NpmRegistryDoc>()
-    const npmPackages = getManagedAgentPlugin(engine).lifecycle.npmPackages
+    const npmPackages = getAgentPlugin(engine).lifecycle.npmPackages
     if (npmPackages === undefined) {
       throw new Error(`${engine} does not use npm package registry`)
     }
+    const entries = {} as Record<EnginePlatform, EngineLockEntry>
+    const docCache = new Map<string, NpmRegistryDoc>()
 
     for (const platform of ENGINE_PLATFORMS) {
       const spec = npmPackages[platform]
@@ -148,28 +219,120 @@ export function createEngineRegistry(options: EngineRegistryOptions = {}): Engin
       const versionMeta = doc.versions?.[versionKey]
       const dist = versionMeta?.dist
       if (dist === undefined) {
-        throw new Error(`${engine} ${trimmed} is missing npm dist for ${platform} (${versionKey})`)
+        throw new Error(`${engine} version ${trimmed} not found for ${platform}`)
       }
-      const candidate = {
+      const candidate: EngineLockEntry = {
         version: trimmed,
-        tarballUrl: dist.tarball,
-        integrity: dist.integrity,
+        tarballUrl: dist.tarball ?? '',
+        integrity: dist.integrity ?? '',
         bin: spec.bin,
-        unpackedSize: dist.unpackedSize,
+        unpackedSize:
+          typeof dist.unpackedSize === 'number' && dist.unpackedSize > 0
+            ? Math.round(dist.unpackedSize)
+            : 100 * 1024 * 1024,
       }
       const parsed = engineLockEntrySchema.safeParse(candidate)
-      if (!parsed.success) {
+      if (!parsed.success || !isAllowedEngineTarballUrl(engine, parsed.data.tarballUrl)) {
         throw new Error(
-          `invalid npm lock metadata for ${engine} ${trimmed} (${platform}): ${parsed.error.message}`,
+          `${engine} version ${trimmed} has invalid npm dist metadata for ${platform}`,
         )
       }
       entries[platform] = parsed.data
     }
 
-    return {
-      version: trimmed,
-      entries,
+    return { version: trimmed, entries }
+  }
+
+  async function resolveManifestEngineVersionTarget(
+    engine: EngineName,
+    trimmed: string,
+  ): Promise<EngineVersionTarget> {
+    const plugin = getAgentPlugin(engine)
+    const manifest = plugin.lifecycle.manifest
+    if (manifest === undefined) {
+      throw new Error(`${engine} does not have an official manifest source`)
     }
+    const manifestBase = manifest.baseUrl.replace(/\/+$/, '')
+    const docs = await Promise.all(
+      ENGINE_PLATFORMS.map(async platform => {
+        const spec = manifest.platforms[platform]
+        const doc = await fetchManifestDoc(`${manifestBase}${spec.path}`)
+        return { platform, spec, doc }
+      }),
+    )
+
+    const resolvedVersions = docs
+      .map(item => (typeof item.doc.version === 'string' ? normalizeVersionString(item.doc.version) : ''))
+      .filter(v => v.length > 0)
+    const latestManifestVersion = resolvedVersions[0]
+    if (latestManifestVersion === undefined) {
+      throw new Error(`${plugin.label} official manifest did not return a valid version`)
+    }
+
+    if (trimmed !== latestManifestVersion) {
+      // 若恰好匹配内置锁定版本，允许直接回落使用内置三平台锁表。
+      if (trimmed === ENGINE_LOCK[engine]['linux-x64'].version) {
+        return {
+          version: trimmed,
+          entries: {
+            'linux-x64': ENGINE_LOCK[engine]['linux-x64'],
+            'darwin-arm64': ENGINE_LOCK[engine]['darwin-arm64'],
+            'darwin-x64': ENGINE_LOCK[engine]['darwin-x64'],
+          },
+        }
+      }
+      throw new Error(
+        `${plugin.label} 官方源仅提供当前最新稳定版 ${latestManifestVersion}，无法解析指定版本 ${trimmed}`,
+      )
+    }
+
+    const entries = {} as Record<EnginePlatform, EngineLockEntry>
+    for (const { platform, spec, doc } of docs) {
+      const docVersion =
+        typeof doc.version === 'string' ? normalizeVersionString(doc.version) : ''
+      if (docVersion !== trimmed) {
+        throw new Error(
+          `${plugin.label} manifest version mismatch for ${platform}: expected ${trimmed}, got ${docVersion || 'empty'}`,
+        )
+      }
+      const integrity =
+        typeof doc.sha512 === 'string'
+          ? doc.sha512.startsWith('sha512-')
+            ? doc.sha512
+            : hexSha512ToSri(doc.sha512)
+          : ''
+      const candidate: EngineLockEntry = {
+        version: trimmed,
+        tarballUrl: typeof doc.url === 'string' ? doc.url.trim() : '',
+        integrity,
+        bin: spec.bin,
+        unpackedSize: spec.estimatedUnpackedSize,
+      }
+      const parsed = engineLockEntrySchema.safeParse(candidate)
+      if (!parsed.success || !isAllowedEngineTarballUrl(engine, parsed.data.tarballUrl)) {
+        throw new Error(
+          `${plugin.label} version ${trimmed} has invalid manifest metadata for ${platform}`,
+        )
+      }
+      entries[platform] = parsed.data
+    }
+
+    return { version: trimmed, entries }
+  }
+
+  async function resolveEngineVersionTarget(
+    engine: EngineName,
+    version: string,
+  ): Promise<EngineVersionTarget> {
+    const trimmed = normalizeVersionString(version)
+    const plugin = getAgentPlugin(engine)
+    if (plugin.lifecycle.npmPackages !== undefined) {
+      return resolveNpmEngineVersionTarget(engine, trimmed)
+    }
+    if (plugin.lifecycle.manifest !== undefined) {
+      return resolveManifestEngineVersionTarget(engine, trimmed)
+    }
+    throw new Error(`${engine} has no configured release source`)
   }
 
   return {

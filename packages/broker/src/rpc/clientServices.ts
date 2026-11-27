@@ -153,6 +153,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   const tmux = createTmuxManager({
     socket: options.tmuxSocket,
     ...(options.commands !== undefined ? { commands: options.commands } : {}),
+    ...(root !== null ? { managedBinDir: join(root, 'engines', 'bin') } : {}),
     ...(tmuxManaged
       ? {
           managed: true,
@@ -239,21 +240,27 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           logger,
         })
 
-  const engines = options.engines ?? (root === null ? null : createEngineManager({ root, logger }))
   let triggerAuthProbe: (() => void) | undefined
   const systemEngines =
-    engines === null
+    options.systemEngines !== undefined
+      ? options.systemEngines
+      : options.toolsDetector !== undefined
+        ? null
+        : createSystemEngineProbe({
+            env: toolsEnv,
+            logger,
+            onUpdated: () => triggerAuthProbe?.(),
+          })
+  const engines =
+    options.engines ??
+    (root === null
       ? null
-      : options.systemEngines !== undefined
-        ? options.systemEngines
-        : options.toolsDetector !== undefined
-          ? null
-          : createSystemEngineProbe({
-              env: toolsEnv,
-              logger,
-              onStatus: (engine, status, binPath) => engines.setSystemStatus(engine, status, binPath),
-              onUpdated: () => triggerAuthProbe?.(),
-            })
+      : createEngineManager({
+          root,
+          ...(platform !== undefined ? { platform } : {}),
+          ...(systemEngines !== null ? { getProxyEnv: () => systemEngines.proxyEnv() } : {}),
+          logger,
+        }))
   const agentConfig =
     root === null || engines === null
       ? null

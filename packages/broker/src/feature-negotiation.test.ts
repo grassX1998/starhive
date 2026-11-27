@@ -50,6 +50,7 @@ function stubEngines(): StubEngines {
         return 'accepted'
       },
       installed: () => null,
+      managedBinDir: () => '',
       scan: async () => undefined,
       retain: () => undefined,
       release: () => undefined,

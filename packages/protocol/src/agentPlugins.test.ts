@@ -93,9 +93,9 @@ describe('agentPlugins registry', () => {
       const plugin = getAgentPlugin(id)
       expect(plugin.id).toBe(id)
       expect(plugin.label.length).toBeGreaterThan(0)
-      expect(plugin.lifecycle.kind).toBe('system-cli')
+      expect(plugin.lifecycle.kind).toBe('managed')
       expect(plugin.lifecycle.binary.length).toBeGreaterThan(0)
-      expect(plugin.lifecycle.updateArgs.length).toBeGreaterThan(0)
+      expect(plugin.lifecycle.defaultLock['linux-x64'].version.length).toBeGreaterThan(0)
       expect(plugin.capabilities.instructions.supportsPerAgentAppend).toBe(true)
     }
 

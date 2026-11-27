@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import type { AgentConfig, EngineName } from '@starhive/protocol'
+import { ENGINE_LOCK, type AgentConfig, type EngineName } from '@starhive/protocol'
 
 import { EngineAutoUpdater } from './engineAutoUpdater.js'
 
 function makeConfig(overrides?: Partial<AgentConfig>): AgentConfig {
   return {
     rev: 1,
-    updatedAt: '2026-11-26T00:00:00.000Z',
+    updatedAt: '2026-11-27T00:00:00.000Z',
     model: {
       name: 'magpie',
       baseUrl: 'https://example.invalid',
@@ -34,8 +34,8 @@ const silentLogger = {
   error: () => {},
 }
 
-describe('EngineAutoUpdater（统一系统引擎自动热更新）', () => {
-  it('全部四个引擎统一走 updateSystemAllOnline，并遵循按插件覆盖开关', async () => {
+describe('EngineAutoUpdater（四引擎统一托管版本自动热更新）', () => {
+  it('四引擎均检查最新版本，严格 SemVer 仅向上升级，并遵循按插件覆盖开关', async () => {
     const config = makeConfig({
       engineAutoUpdate: {
         enabled: true,
@@ -46,28 +46,70 @@ describe('EngineAutoUpdater（统一系统引擎自动热更新）', () => {
       },
     })
 
-    const updateSystemAllOnline = vi.fn(async (engine: EngineName) => ({
-      engine,
-      dispatched: engine === 'opencode' ? [] : ['dev-1'],
-      results:
-        engine === 'opencode'
-          ? [{ deviceId: 'dev-1', hostname: 'h1', status: 'skipped' as const, reason: '未安装 opencode' }]
-          : [{ deviceId: 'dev-1', hostname: 'h1', status: 'accepted' as const }],
+    const checkEngineUpdates = vi.fn(async () => ({
+      checkedAt: '2026-11-27T01:00:00.000Z',
+      engines: [
+        {
+          engine: 'claude' as const,
+          lockedVersion: ENGINE_LOCK.claude['linux-x64'].version,
+          configuredVersion: '2.1.332',
+          latestVersion: '2.1.340',
+        },
+        {
+          engine: 'codex' as const,
+          lockedVersion: ENGINE_LOCK.codex['linux-x64'].version,
+          configuredVersion: '0.172.0',
+          latestVersion: '0.180.0',
+        },
+        {
+          engine: 'opencode' as const,
+          lockedVersion: ENGINE_LOCK.opencode['linux-x64'].version,
+          configuredVersion: '2.4.2',
+          // 低于当前版本：绝不自动降级
+          latestVersion: '2.4.1',
+        },
+        {
+          engine: 'agy' as const,
+          lockedVersion: ENGINE_LOCK.agy['linux-x64'].version,
+          configuredVersion: '1.5.18',
+          latestVersion: '1.6.0',
+        },
+      ],
     }))
+
+    const updateEngineVersions = vi.fn(async req => {
+      const [engine, version] = Object.entries(req.targets)[0] as [EngineName, string]
+      return {
+        rev: 2,
+        updatedAt: '2026-11-27T01:00:01.000Z',
+        dispatched: [{ deviceId: 'dev-1', engine, version }],
+      }
+    })
 
     const updater = new EngineAutoUpdater({
       getConfig: () => config,
-      updateSystemAllOnline,
-      clock: () => Date.parse('2026-11-26T01:00:00.000Z'),
+      checkEngineUpdates,
+      updateEngineVersions,
+      clock: () => Date.parse('2026-11-27T01:00:00.000Z'),
       logger: silentLogger,
       autoStart: false,
     })
 
     const res = await updater.runNow()
-    expect(updateSystemAllOnline).toHaveBeenCalledWith('claude')
-    expect(updateSystemAllOnline).toHaveBeenCalledWith('opencode')
-    expect(updateSystemAllOnline).toHaveBeenCalledWith('agy')
-    expect(updateSystemAllOnline).not.toHaveBeenCalledWith('codex')
+    expect(updateEngineVersions).toHaveBeenCalledWith({
+      targets: { claude: '2.1.340' },
+      applyOnline: true,
+    })
+    expect(updateEngineVersions).toHaveBeenCalledWith({
+      targets: { agy: '1.6.0' },
+      applyOnline: true,
+    })
+    expect(updateEngineVersions).not.toHaveBeenCalledWith(
+      expect.objectContaining({ targets: { codex: expect.anything() } }),
+    )
+    expect(updateEngineVersions).not.toHaveBeenCalledWith(
+      expect.objectContaining({ targets: { opencode: expect.anything() } }),
+    )
 
     const byId = Object.fromEntries(res.items.map(item => [item.engine, item]))
     expect(byId.claude?.status).toBe('updated')
@@ -77,35 +119,48 @@ describe('EngineAutoUpdater（统一系统引擎自动热更新）', () => {
     updater.close()
   })
 
-  it('记录失败状态并支持管理员通过 runNow 手动重试单个引擎', async () => {
+  it('记录失败版本并支持管理员通过 runNow 手动重试单个引擎', async () => {
     const config = makeConfig({
       engineAutoUpdate: { enabled: true },
     })
 
     let shouldFail = true
-    const updateSystemAllOnline = vi.fn(async (engine: EngineName) => {
+    const checkEngineUpdates = vi.fn(async () => ({
+      checkedAt: '2026-11-27T01:00:00.000Z',
+      engines: [
+        {
+          engine: 'agy' as const,
+          lockedVersion: '1.5.18',
+          configuredVersion: '1.5.18',
+          latestVersion: '1.6.0',
+        },
+      ],
+    }))
+    const updateEngineVersions = vi.fn(async req => {
       if (shouldFail) throw new Error('network timeout')
+      const [engine, version] = Object.entries(req.targets)[0] as [EngineName, string]
       return {
-        engine,
-        dispatched: ['dev-1'],
-        results: [{ deviceId: 'dev-1', hostname: 'h1', status: 'accepted' as const }],
+        rev: 2,
+        updatedAt: '2026-11-27T01:00:01.000Z',
+        dispatched: [{ deviceId: 'dev-1', engine, version }],
       }
     })
 
     const updater = new EngineAutoUpdater({
       getConfig: () => config,
-      updateSystemAllOnline,
-      clock: () => Date.parse('2026-11-26T01:00:00.000Z'),
+      checkEngineUpdates,
+      updateEngineVersions,
+      clock: () => Date.parse('2026-11-27T01:00:00.000Z'),
       logger: silentLogger,
       autoStart: false,
     })
 
-    const first = await updater.runNow('claude')
-    expect(first.items.find(i => i.engine === 'claude')?.status).toBe('failed')
+    const first = await updater.runNow('agy')
+    expect(first.items.find(i => i.engine === 'agy')?.status).toBe('failed')
 
     shouldFail = false
-    const second = await updater.runNow('claude')
-    expect(second.items.find(i => i.engine === 'claude')?.status).toBe('updated')
+    const second = await updater.runNow('agy')
+    expect(second.items.find(i => i.engine === 'agy')?.status).toBe('updated')
     updater.close()
   })
 })

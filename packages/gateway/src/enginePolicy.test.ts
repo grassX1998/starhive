@@ -41,12 +41,12 @@ describe('engine policy and status', () => {
     }
   })
 
-  it('does not auto-dispatch npm engines.ensure on hello (all engines are system-managed CLI)', async () => {
+  it('auto-dispatches engines.ensure on hello for missing or mismatched engines (including agy on engines.v2)', async () => {
     const test = await startGateway()
     try {
       const cookie = await loginCookie(test.gateway)
       const credentials = await enrollDevice(test.gateway, cookie)
-      const broker = await connectBroker(test.gateway, credentials, ['engines.v1'])
+      const broker = await connectBroker(test.gateway, credentials, ['engines.v1', 'engines.v2'])
       try {
         await brokerHello(broker, {
           protocol: 2,
@@ -57,8 +57,20 @@ describe('engine policy and status', () => {
               status: 'installing',
               targetVersion: ENGINE_LOCK.opencode[LINUX].version,
             },
+            agy: { status: 'missing' },
           },
         })
+        const first = await broker.nextRequest('engines.ensure')
+        const second = await broker.nextRequest('engines.ensure')
+        broker.sendResponse(first.id, {})
+        broker.sendResponse(second.id, {})
+        const dispatched = [first.body, second.body].sort((a, b) =>
+          String(a.engine).localeCompare(String(b.engine)),
+        )
+        expect(dispatched).toEqual([
+          { engine: 'agy', version: ENGINE_LOCK.agy[LINUX].version },
+          { engine: 'codex', version: ENGINE_LOCK.codex[LINUX].version },
+        ])
         await expect(broker.nextRequest('engines.ensure', 150)).rejects.toThrow(/timed out/)
 
         await waitDeviceStatus(test.gateway, cookie, credentials.deviceId, 'online')
