@@ -6,9 +6,12 @@ import {
   type DeviceSummary,
   type PeerDirectoryDocument,
   type TailnetInfo,
+  type WorkspaceDelta,
 } from '@starhive/protocol'
 
+import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { Logger } from '../log.js'
+import { BrokerDirectReleaseService } from '../releases/directReleaseService.js'
 import type { BrokerClientOptions } from '../rpc/clientTypes.js'
 import { detectTailnet } from '../tailnet.js'
 import {
@@ -16,6 +19,10 @@ import {
   BrokerTailnetPolicyService,
   loadTailnetProviderConfig,
 } from '../tailnet/index.js'
+import {
+  WORKSPACE_AGENT_CONFIG_KEY,
+  WorkspaceAgentConfigService,
+} from '../workspace/agentConfigService.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
 import type { MeshCertManager } from './certManager.js'
 import type { ControlAction } from './controlSocket.js'
@@ -33,9 +40,16 @@ export function resolveBrokerWorkspaceRuntime(input: {
   logger: Logger
   onDirectoryChanged: (doc: PeerDirectoryDocument) => void
   onDeviceRevoked: (deviceId: string) => void
+  onStateChanged?: (delta: WorkspaceDelta, sourcePeerId: string | null) => void
 }): WorkspaceRuntime | null {
   if (input.meshOptions?.workspace !== undefined) {
-    return input.meshOptions.workspace
+    const ws = input.meshOptions.workspace
+    ws?.addListeners({
+      onDirectoryChanged: input.onDirectoryChanged,
+      onDeviceRevoked: input.onDeviceRevoked,
+      ...(input.onStateChanged !== undefined ? { onStateChanged: input.onStateChanged } : {}),
+    })
+    return ws
   }
   if (input.root === null || !WorkspaceRuntime.exists(input.root)) return null
   return WorkspaceRuntime.load({
@@ -46,7 +60,56 @@ export function resolveBrokerWorkspaceRuntime(input: {
       : {}),
     onDirectoryChanged: input.onDirectoryChanged,
     onDeviceRevoked: input.onDeviceRevoked,
+    ...(input.onStateChanged !== undefined ? { onStateChanged: input.onStateChanged } : {}),
   })
+}
+
+/** 按配置创建 Zero-Hub AgentConfig 同步服务与直连 GitHub Releases 自更新服务。 */
+export function createBrokerZeroHubServices(input: {
+  root: string | null
+  zeroHub: boolean
+  workspace: WorkspaceRuntime | null
+  agentConfig: AgentConfigManager | null
+  meshOptions: BrokerClientOptions['mesh']
+  logger: Logger
+}): {
+  workspaceAgentConfig: WorkspaceAgentConfigService | null
+  directReleases: BrokerDirectReleaseService | null
+} {
+  const workspaceAgentConfig =
+    input.workspace !== null
+      ? new WorkspaceAgentConfigService({
+          workspace: input.workspace,
+          agentConfigManager: input.agentConfig,
+          logger: input.logger,
+        })
+      : null
+  const directReleases =
+    input.root !== null && (input.workspace !== null || input.zeroHub)
+      ? new BrokerDirectReleaseService({
+          root: input.root,
+          workspace: input.workspace,
+          ...(input.meshOptions?.releaseFetchImpl !== undefined
+            ? { fetchImpl: input.meshOptions.releaseFetchImpl }
+            : {}),
+          logger: input.logger,
+        })
+      : null
+  if (workspaceAgentConfig !== null && input.workspace !== null) {
+    input.workspace.addListeners({
+      onStateChanged: delta => {
+        const touched = delta.ns2?.some(
+          e => e.data.key === WORKSPACE_AGENT_CONFIG_KEY || e.data.key.startsWith('secret:'),
+        )
+        if (touched === true) {
+          void workspaceAgentConfig.applyLocal().catch(error => {
+            input.logger.warn(`workspace agentConfig auto-apply failed: ${String(error)}`)
+          })
+        }
+      },
+    })
+  }
+  return { workspaceAgentConfig, directReleases }
 }
 
 /** 按配置或自动探测初始化 Broker 侧 `tailnet-admin` 能力服务。 */
@@ -99,6 +162,8 @@ export function createBrokerMeshEndpoints(input: {
   runtime: DeviceRuntime
   certManager: MeshCertManager | null
   workspace: WorkspaceRuntime | null
+  workspaceAgentConfig: WorkspaceAgentConfigService | null
+  directReleases: BrokerDirectReleaseService | null
   meshOptions: BrokerClientOptions['mesh']
   getSelfSummary: () => DeviceSummary
   getTailnetIp: () => string | undefined
@@ -126,6 +191,8 @@ export function createBrokerMeshEndpoints(input: {
       runtime: input.runtime,
       certManager: input.certManager,
       workspace: input.workspace,
+      workspaceAgentConfig: input.workspaceAgentConfig,
+      directReleases: input.directReleases,
       getSelfSummary: input.getSelfSummary,
       getTailnetIp: input.getTailnetIp,
       ...(input.meshOptions.resolvePeerEndpoint !== undefined
@@ -301,6 +368,7 @@ export async function bootstrapBrokerPeerServer(ctx: {
   setLastTailnet: (info: TailnetInfo | null) => void
   runtime: DeviceRuntime
   workspace: WorkspaceRuntime | null
+  workspaceAgentConfig: WorkspaceAgentConfigService | null
   certManager: MeshCertManager | null
   webController: WebConfigController | null
   localWebService: LocalWebService | null
@@ -409,6 +477,11 @@ export async function bootstrapBrokerPeerServer(ctx: {
     ctx.getActivePeerPool()?.syncDirectory(ctx.workspace.toPeerDirectoryDocument())
     ctx.getActivePeerPool()?.setActive(true)
     ctx.workspace.startBackgroundSync()
+    if (ctx.workspaceAgentConfig !== null) {
+      void ctx.workspaceAgentConfig.applyLocal().catch(error => {
+        ctx.logger.warn(`workspace initial agentConfig apply failed: ${String(error)}`)
+      })
+    }
   }
 
   if (ctx.certManager !== null) {

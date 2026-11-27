@@ -32,6 +32,7 @@ import {
   bootstrapBrokerPeerServer,
   createBrokerMeshEndpoints,
   createBrokerTailnetPolicy,
+  createBrokerZeroHubServices,
   dispatchBrokerControlAction,
   resolveBrokerWorkspaceRuntime,
 } from './mesh/clientMeshHelpers.js'
@@ -43,8 +44,10 @@ import type { MtlsPeerPool } from './mesh/peerPool.js'
 import { DeviceRuntime, type WebConfigController } from './mesh/peerSession.js'
 import type { PeerServer } from './mesh/peerServer.js'
 import { createBrokerServices, type EngineAuthProbeController } from './rpc/clientServices.js'
+import type { BrokerDirectReleaseService } from './releases/directReleaseService.js'
 import type { BrokerTailnetPolicyService } from './tailnet/index.js'
 import type { UsageReporter } from './usage/reporter.js'
+import type { WorkspaceAgentConfigService } from './workspace/agentConfigService.js'
 import type { WorkspaceRuntime } from './workspace/runtime.js'
 import {
   DEFAULT_CHAT_SUPPORTED,
@@ -145,6 +148,8 @@ export class BrokerClient {
   private readonly runtime: DeviceRuntime
   private readonly zeroHub: boolean
   private readonly workspace: WorkspaceRuntime | null
+  private readonly workspaceAgentConfig: WorkspaceAgentConfigService | null
+  private readonly directReleases: BrokerDirectReleaseService | null
   private readonly tailnetPolicy: BrokerTailnetPolicyService | null
   private readonly certManager: MeshCertManager | null
   private localWebService: LocalWebService | null = null
@@ -251,6 +256,7 @@ export class BrokerClient {
       root: this.root,
       localProjects: this.localProjects,
       getMeshPeerPool: () => this.localWebService?.peerPool ?? this.subtaskPeerPool,
+      getWorkspaceBlob: sha => this.workspace?.store.blobs.get(sha),
       tmuxManaged: this.tmuxManaged,
       ca: this.ca,
       toolsEnv: this.toolsEnv,
@@ -316,8 +322,19 @@ export class BrokerClient {
       updater: this.updater,
       projects: this.localProjects,
       localUsage: this.localUsage,
+      workspace: this.workspace,
       webController: this.webController,
     })
+    const zh = createBrokerZeroHubServices({
+      root: this.root,
+      zeroHub: this.zeroHub,
+      workspace: this.workspace,
+      agentConfig: this.agentConfig,
+      meshOptions: this.meshOptions,
+      logger: this.logger,
+    })
+    this.workspaceAgentConfig = zh.workspaceAgentConfig
+    this.directReleases = zh.directReleases
     runtimeRef = this.runtime
     this.localProjects?.onChange(projects => {
       this.runtime.fanoutProjectsChanged(projects)
@@ -386,6 +403,8 @@ export class BrokerClient {
       runtime: this.runtime,
       certManager: this.certManager,
       workspace: this.workspace,
+      workspaceAgentConfig: this.workspaceAgentConfig,
+      directReleases: this.directReleases,
       meshOptions: this.meshOptions,
       getSelfSummary: () => this.buildLocalSummary(),
       getTailnetIp: () => this.lastTailnet?.ip,
@@ -651,6 +670,7 @@ export class BrokerClient {
       },
       runtime: this.runtime,
       workspace: this.workspace,
+      workspaceAgentConfig: this.workspaceAgentConfig,
       certManager: this.certManager,
       webController: this.webController,
       localWebService: this.localWebService,

@@ -25,13 +25,16 @@ import {
 } from '@starhive/web-server'
 
 import { silentLogger, type Logger } from '../log.js'
+import type { BrokerDirectReleaseService } from '../releases/directReleaseService.js'
 import { WORKSPACE_TAILNET_POLICY_KEY, type WorkspaceTailnetPolicyRecord } from '../tailnet/index.js'
+import type { WorkspaceAgentConfigService } from '../workspace/agentConfigService.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { MtlsAuthorityBridge } from './authorityBridge.js'
 import type { DeviceTlsMaterial, MeshCertManager } from './certManager.js'
 import { MtlsPeerPool } from './peerPool.js'
 import { MeshPeerRouter } from './peerRouter.js'
 import type { DeviceRuntime, WebConfigController } from './peerSession.js'
+import { createZeroHubWebController } from './zeroHubWebController.js'
 
 const NODE_CONFIG_VERSION = 1
 
@@ -53,6 +56,10 @@ export interface LocalWebServiceOptions {
   certManager?: MeshCertManager | null
   /** 可选：Zero-Hub Workspace 运行时。 */
   workspace?: WorkspaceRuntime | null
+  /** 可选：Zero-Hub AgentConfig NS2 同步服务。 */
+  workspaceAgentConfig?: WorkspaceAgentConfigService | null
+  /** 可选：Zero-Hub 直连 GitHub Releases 检查与自更新服务。 */
+  directReleases?: BrokerDirectReleaseService | null
   getSelfSummary: () => DeviceSummary
   getTailnetIp?: () => string | undefined
   resolvePeerEndpoint?: (entry: PeerDirectoryEntry) => { host: string; port: number } | null
@@ -221,13 +228,28 @@ export class LocalWebService implements WebConfigController {
             getUpdateAvailable: (deviceId: string, currentVersion: string) =>
               this.bridge!.getDeviceUpdateAvailable(deviceId, currentVersion),
           }
-        : {}),
+        : options.directReleases != null
+          ? {
+              getUpdateAvailable: (_deviceId: string, currentVersion: string, summary?: DeviceSummary) =>
+                summary !== undefined
+                  ? options.directReleases!.getUpdateAvailable(
+                      summary.os,
+                      summary.arch,
+                      currentVersion,
+                    )
+                  : undefined,
+            }
+          : {}),
     })
     routerRef = this.router
 
     this.uiHub = new MeshUiHub({
       router: this.router,
-      listUpdates: ids => this.bridge?.listUpdates(ids) ?? [],
+      listUpdates: ids => {
+        if (this.bridge !== null) return this.bridge.listUpdates(ids)
+        const list = options.directReleases?.listUpdates() ?? []
+        return ids === undefined ? list : list.filter(u => ids.includes(u.updateId))
+      },
       logger: this.logger,
     })
     uiHubRef = this.uiHub
@@ -376,6 +398,13 @@ export class LocalWebService implements WebConfigController {
                 canWrite: ws.isTrusted,
               }
             },
+            zeroHubControl: createZeroHubWebController({
+              workspace: ws,
+              agentConfig: this.options.workspaceAgentConfig ?? null,
+              directReleases: this.options.directReleases ?? null,
+              router: this.router,
+              uiHub: this.uiHub,
+            }),
             onTailnetPolicyPublished: async res => {
               if (!ws.isTrusted) return
               try {

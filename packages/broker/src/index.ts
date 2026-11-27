@@ -411,3 +411,4 @@ export type {
 } from './agentConfig/index.js'
 export * from './workspace/index.js'
 export * from './tailnet/index.js'
+export * from './releases/index.js'

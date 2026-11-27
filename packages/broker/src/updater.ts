@@ -16,6 +16,7 @@ import {
   artifactManifestSchema,
   DEFAULT_ARTIFACT_PLATFORM,
   normalizePlatform,
+  type BrokerDirectUpdateBody,
   type BrokerEvtBody,
   type UpdatePhase,
 } from '@starhive/protocol'
@@ -112,6 +113,8 @@ export type StartUpdateResult = 'started' | 'duplicate'
 
 export interface Updater {
   start(input: StartUpdateInput): StartUpdateResult
+  /** Zero-Hub 直连更新：直接从给定 URL 下载签名三件套，经相同 Ed25519/SHA-256 验签与热切换流程升级。 */
+  startDirect(input: BrokerDirectUpdateBody): StartUpdateResult
   isUpdating(): boolean
   activeUpdateId(): string | null
 }
@@ -123,6 +126,7 @@ interface UpdateState {
   to: string
   phase: UpdatePhase
   finished: boolean
+  direct?: BrokerDirectUpdateBody
 }
 
 /** 版本号进入目录名与 URL，只允许安全字符，杜绝 `..`/路径分隔符。 */
@@ -225,10 +229,18 @@ export function createUpdater(options: UpdaterOptions): Updater {
     }
   }
 
-  async function downloadOne(url: string, dest: string): Promise<void> {
-    if (fetchImpl !== undefined) {
-      const response = await fetchImpl(url, {
-        headers: { authorization: authHeader },
+  async function downloadOne(
+    url: string,
+    dest: string,
+    opts?: { skipGatewayAuth?: boolean },
+  ): Promise<void> {
+    const headers: Record<string, string> =
+      opts?.skipGatewayAuth === true ? { 'user-agent': 'starhive-broker' } : { authorization: authHeader }
+    if (fetchImpl !== undefined || opts?.skipGatewayAuth === true) {
+      const fn = fetchImpl ?? fetch
+      const response = await fn(url, {
+        headers,
+        redirect: 'follow',
         signal: AbortSignal.timeout(timeouts.downloadMs),
       })
       if (!response.ok) {
@@ -246,7 +258,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
       return
     }
     await downloadToFile(url, dest, {
-      headers: { authorization: authHeader },
+      headers,
       ...(options.ca !== undefined ? { ca: options.ca } : {}),
       timeoutMs: timeouts.downloadMs,
       maxBytes: MAX_DOWNLOAD_BYTES,
@@ -263,6 +275,25 @@ export function createUpdater(options: UpdaterOptions): Updater {
     const manifestPath = join(dir, 'artifact.manifest.json')
     const tgzPath = join(dir, 'artifact.tgz')
     const sigPath = join(dir, 'artifact.manifest.sig')
+
+    if (state.direct !== undefined) {
+      try {
+        await Promise.all([
+          downloadOne(state.direct.manifestUrl, manifestPath, { skipGatewayAuth: true }),
+          downloadOne(state.direct.tgzUrl, tgzPath, { skipGatewayAuth: true }),
+          downloadOne(state.direct.sigUrl, sigPath, { skipGatewayAuth: true }),
+        ])
+      } catch (error) {
+        throw new UpdateStepError('downloading', `direct download failed: ${describeError(error)}`)
+      }
+      const manifestBytes = await readFile(manifestPath)
+      const sig = (await readFile(sigPath, 'utf8')).trim()
+      return { tgzPath, manifestBytes, sig }
+    }
+
+    if (options.gatewayUrl.trim() === '') {
+      throw new UpdateStepError('downloading', 'gatewayUrl is not configured; use direct release update')
+    }
 
     // 先取 manifest 定版本，再按 version + platform 取 tgz/sig，避免中途有新制品上传时三件对不上。
     const initial = brokerArtifactUrls(options.gatewayUrl, state.version, localPlatform)
@@ -439,7 +470,10 @@ export function createUpdater(options: UpdaterOptions): Updater {
     }
   }
 
-  function start(input: StartUpdateInput): StartUpdateResult {
+  function startWithState(
+    input: StartUpdateInput,
+    direct?: BrokerDirectUpdateBody,
+  ): StartUpdateResult {
     if (current !== null) {
       if (!current.finished && current.updateId === input.updateId) return 'duplicate'
       throw new UpdateInProgressError(current.updateId)
@@ -461,6 +495,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
       to,
       phase: 'prepared',
       finished: false,
+      ...(direct !== undefined ? { direct } : {}),
     }
 
     try {
@@ -480,7 +515,8 @@ export function createUpdater(options: UpdaterOptions): Updater {
   }
 
   return {
-    start,
+    start: input => startWithState(input),
+    startDirect: input => startWithState({ updateId: input.updateId, version: input.version }, input),
     isUpdating: () => current !== null && !current.finished,
     activeUpdateId: () => (current !== null && !current.finished ? current.updateId : null),
   }

@@ -218,7 +218,7 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                 devices={ws.devices}
                 connection={props.connection}
                 connectionPhase={props.connectionPhase}
-                canWrite={props.canWrite}
+                canWrite={props.canWrite && (state.gatewayInfo?.workspace?.canWrite ?? true)}
                 sidebarVisible={state.sidebar}
                 onShowSidebar={props.onShowSidebar}
                 onToast={props.onToast}

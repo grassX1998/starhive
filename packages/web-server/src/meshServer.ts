@@ -86,7 +86,9 @@ import type {
   WebTlsMaterial,
   WebTlsPublicInfo,
   WorkspaceRuntimeInfo,
+  ZeroHubWebController,
 } from './types.js'
+import { handleZeroHubRoute } from './workspaceRoutes.js'
 
 export interface MeshWebServerDeps {
   webDir: string
@@ -100,6 +102,8 @@ export interface MeshWebServerDeps {
   getTlsInfo?: () => WebTlsPublicInfo | undefined
   /** Zero-Hub Workspace 当前节点角色与写权限（非管理角色禁止写网络策略）。 */
   getWorkspaceInfo?: () => WorkspaceRuntimeInfo | undefined
+  /** Zero-Hub 工作区本地权威控制器（Workspace 成员/角色、AgentConfig、直连 GitHub Release 更新）。 */
+  zeroHubControl?: ZeroHubWebController
   /** 管理节点经 P2P 发布网络策略成功后同步回写 Workspace NS2。 */
   onTailnetPolicyPublished?: OnTailnetPolicyPublished
   logger: WebLogger
@@ -669,7 +673,10 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
           sendJson(req, res, 200, tailnetPolicyValidateResponseSchema.parse(validated))
           return
         }
-        if (pathname === '/api/tailnet/policy/publish' && method === 'POST') {
+        if (
+          (pathname === '/api/tailnet/policy/publish' && method === 'POST') ||
+          (pathname === '/api/tailnet/policy' && method === 'PUT')
+        ) {
           if (wsInfo !== undefined && !wsInfo.canWrite) {
             throw new WebHttpError(
               403,
@@ -707,6 +714,22 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         }
         throw new WebHttpError(405, 'BAD_REQUEST', `method ${method} not allowed`)
       }
+    }
+
+    if (deps.zeroHubControl !== undefined) {
+      const handled = await handleZeroHubRoute({
+        req,
+        res,
+        url,
+        pathname,
+        method,
+        controller: deps.zeroHubControl,
+        workspaceInfo: deps.getWorkspaceInfo?.(),
+        hasAuthorityBridge: deps.authorityBridge !== undefined,
+        readJsonBody,
+        sendJson,
+      })
+      if (handled) return
     }
 
     // 全局控制面管理路由：经 AuthorityBridge 转发给 Authority（控制面离线时返回 503 优雅降级）。

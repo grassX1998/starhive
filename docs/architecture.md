@@ -454,3 +454,16 @@ broker（每台设备）──WS──▶ gateway
   - `@starhive/web-server` 收到 `/api/tailnet/policy*` 时优先经 `PeerRouter` 直调本机或在线 `tailnet-admin` 节点（仅集群无该能力节点时回退旧 `AuthorityBridge`）。
   - **严格双级信任权限门控**：`GET /api/gateway` 暴露当前节点的 `workspace.role` / `canWrite`；仅 `root` / `trusted` 管理角色节点允许执行策略发布与回滚（在 Web UI、Web BFF 与 `tailnet-admin` 执行器三层同时强制拦截 `untrusted` 写请求），发布成功后将策略模型写入 Workspace NS2 `tailnet.policy` 供全网对等同步。
   - Web「网络策略」取消「控制面 Hub」独立设备分组，所有工作区设备平等展示，弱化底层组网协调节点的中心化感知。
+
+### 8.5 剩余控制面能力迁离 Hub（Phase 2B，2026-11-27）
+
+- **Zero-Hub `AgentConfig` 与加密密钥对等同步**：
+  - 新增 `WorkspaceAgentConfigService`（`packages/broker/src/workspace/agentConfigService.ts`），将 `AgentConfig` 写入 Workspace NS2 `agent.config`，大文本与 Skill 附件直接复用内容寻址 `WorkspaceBlobStore`（`AgentConfigManager.requestBlob` 优先直读本机 `WorkspaceBlobStore`，脱离中心 Hub `agentConfig.blobGet`），密钥统一以 `secret:<id>` 单向 X25519 + AES-256-GCM 密封信封同步。
+  - 任意节点通过 `:8445` 收到 NS2 变更或完成启动后，自动在本地解封密钥并调用 `AgentConfigManager.apply` 原子渲染隔离配置目录，完全脱离 Hub 推送。
+  - 所有写接口（`PUT /api/agent-config`、`PUT/DELETE /api/agent-config/secrets/:id`、`POST /api/agent-config/skills/:id/files`）严格门控管理角色（仅 `root` / `trusted` 可写，`untrusted` 返回 `403` 且前端 `AgentConfigView` 自动切换只读）。
+- **去中心化工作区成员、角色与配对审批（REST + Web UI）**：
+  - `@starhive/protocol`（`workspaceRest.ts`）与 `@starhive/web-server`（`workspaceRoutes.ts`）提供 `/api/workspace/status`、`/api/workspace/invites`、`/api/workspace/join-requests/:id/approve|reject`、`/api/workspace/members/:deviceId/revoke` 及 Zero-Hub 模式 `DELETE /api/devices/:id`（映射为成员吊销与前向密钥轮换）。
+  - Web 设置页新增「工作区与角色」面板（`SettingsWorkspacePane`），支持展示当前节点角色与权威纪元、生成一次性入域邀请码、核对 6 位 SAS 验证码审批工作节点或 Trusted 管理员（授予/吊销管理角色仅限 Root）、吊销成员，并在 `untrusted` 节点自动呈现只读门禁。
+- **节点直连 GitHub Releases 检查与 Ed25519 验签自更新**：
+  - 新增 `BrokerDirectReleaseService`（`packages/broker/src/releases/directReleaseService.ts`），发布源配置存于 NS2 `release.source`（访问令牌走 NS2 加密 `secret:release.github_token`），直接对接 GitHub Releases API 拉取签名三件套元信息并计算节点 `updateAvailable`。
+  - 扩展 `broker.directUpdate` P2P RPC 与 `Updater.startDirect`，管理节点经 `POST /api/updates` 触发目标设备直连下载、Ed25519 验签、SHA-256 校验、严格解压与 `exit(75)` 交由 launcher 原子切换重启，目标侧 `PeerSession` 强制校验发起方为 `root` / `trusted` 管理角色。
