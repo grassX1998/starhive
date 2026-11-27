@@ -10,6 +10,7 @@ import {
   type ChatCatalogMcp,
   type ChatCatalogModel,
   type ChatCatalogSkill,
+  type ChatChildHistoryResponse,
   type ChatMention,
   type ChatMode,
   type ChatQuestion,
@@ -21,7 +22,9 @@ import {
 } from '@starhive/protocol'
 
 import type { AcpMcpServer, AdapterEvent, SendPayload } from '../../contracts.js'
+import { resolveAgyBrainDir } from '../../host/planWatcher.js'
 import {
+  paginateChildHistoryEntries,
   sanitizeChildHistoryMessage,
   type ChildHistoryEntry,
 } from '../shared/childHistory.js'
@@ -48,13 +51,14 @@ export const AGY_NATIVE_MODES = ['default', 'accept-edits', 'plan'] as const
  * 等价 CLI `--dangerously-skip-permissions`）。
  */
 export const AGY_MODES = [...AGY_NATIVE_MODES, 'bypassPermissions'] as const
-/** A6+：公布的能力（完整覆盖 ACP 命令、Skills、Mentions、问题卡、队列与中断、思考时长、计划清单、压缩、MCP 状态、子代理历史与导出）。 */
+/** A6+：公布的能力（完整覆盖 ACP 命令、Skills、Mentions、问题卡、队列/插话与中断、思考时长、计划清单、压缩、MCP 状态、子代理历史与导出）。 */
 export const AGY_FEATURES = [
   'usage',
   'toolOutput',
   'reasoningEnd',
   'interrupt',
   'setModel',
+  'steer',
   'queue',
   'queueCancel',
   'commands',
@@ -105,6 +109,13 @@ export interface ToolState {
 export interface ActiveTurn {
   turnId: string
   text: string
+  /** 当前负责本轮收尾的最新 session/prompt 世代号；每次 steer 接管递增。 */
+  promptGen: number
+  /** steer 写入窗口内，旧世代若抢先结算则暂存结果，写入失败回退时补发收尾。 */
+  steerWindow?: {
+    prevGen: number
+    outcome?: { result: unknown; error: Error | undefined }
+  }
 }
 
 export interface DiffSummary {
@@ -901,4 +912,32 @@ export function resolveAgyTurnOutcome(input: {
     return { state: 'failed', events }
   }
   return { state: 'completed', events }
+}
+
+/** 构造 ACP `session/prompt` 载荷块（文本 + 图片附件），空载荷抛错。 */
+export async function buildAgyPromptBlocks(payload: SendPayload): Promise<unknown[]> {
+  const attachments = payload.attachments ?? []
+  const prompt: unknown[] = []
+  const text = buildAgySendText(payload)
+  if (text.length > 0) prompt.push({ type: 'text', text })
+  prompt.push(...(await readImageBlocks(attachments)))
+  if (prompt.length === 0) throw new Error('agy prompt is empty')
+  return prompt
+}
+
+/** 读取并分页返回 Antigravity 子会话历史。 */
+export async function readAgyChildHistory(req: {
+  childRef: string
+  cursor?: string
+}): Promise<ChatChildHistoryResponse> {
+  const brainDir = resolveAgyBrainDir(req.childRef)
+  if (brainDir === undefined) return { messages: [] }
+  const transcriptPath = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl')
+  let raw: string
+  try {
+    raw = await readFile(transcriptPath, 'utf8')
+  } catch {
+    return { messages: [] }
+  }
+  return paginateChildHistoryEntries(parseAgyTranscriptEntries(raw), req.cursor)
 }
