@@ -10,10 +10,23 @@ import type {
   GatewayInfoResponse,
   PeerLinkMode,
   Project,
+  TailnetPolicyPublishResponse,
   UpdateAvailable,
   UpdateRecord,
   UsageQueryResponse,
+  WorkspaceRole,
 } from '@starhive/protocol'
+
+export interface WorkspaceRuntimeInfo {
+  workspaceId: string
+  deviceId: string
+  role: WorkspaceRole
+  canWrite: boolean
+}
+
+export type OnTailnetPolicyPublished = (
+  result: TailnetPolicyPublishResponse,
+) => Promise<void> | void
 
 export interface WebLogger {
   info(message: string): void

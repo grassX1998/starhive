@@ -4,6 +4,7 @@ import type {
   TailnetPolicyModel,
   TailnetPolicyStateResponse,
   TailnetPolicyValidateResponse,
+  WorkspaceRole,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
@@ -34,6 +35,8 @@ export interface NetworkPolicyViewProps {
     | 'simulateTailnetPolicy'
   >
   canWrite: boolean
+  /** 当前入口节点的 Workspace 信任角色（非 root/trusted 节点无权修改策略）。 */
+  workspaceRole?: WorkspaceRole
   initialDeviceId?: string
   sidebarVisible?: boolean
   onShowSidebar?: () => void
@@ -99,9 +102,11 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
     return summarizeDraftChanges(state.model, draft, state.nodes)
   }, [state, draft])
 
+  const roleReadOnly = props.workspaceRole === 'untrusted'
   const dirty = changes.length > 0
   const readOnly =
     !props.canWrite ||
+    roleReadOnly ||
     state === null ||
     state.controlMode !== 'database'
 
@@ -190,7 +195,14 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
     }
     if (state.controlMode === 'database') {
       return (
-        <span className="npv-badge ok">
+        <span
+          className="npv-badge ok"
+          title={
+            state.providerHostname !== undefined
+              ? `由具备组网能力的节点 ${state.providerHostname} 经 P2P 执行`
+              : undefined
+          }
+        >
           <span className="bdot" />
           Headscale · 数据库模式
         </span>
@@ -207,7 +219,7 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
     return (
       <span className="npv-badge err">
         <span className="bdot" />
-        控制面不可用
+        组网后端不可用
       </span>
     )
   }
@@ -265,12 +277,24 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
         </button>
       </header>
 
+      {roleReadOnly ? (
+        <div className="npv-banner" role="status">
+          <Icon name="shield" />
+          <div>
+            <b>当前节点非管理角色（untrusted，只读）</b>：可查看设备、暴露接口与连通性仿真；仅{' '}
+            <b>Root / Trusted</b> 管理角色节点有权限修改或发布域内网络策略。
+          </div>
+        </div>
+      ) : null}
+
       {state !== null && state.controlMode === 'file' ? (
         <div className="npv-banner" role="status">
           <Icon name="warn" />
           <div>
-            <b>当前控制面为 policy.mode: file（只读）</b>：可查看设备、暴露接口与连通性仿真。请在 Hub
-            宿主机运行 <code className="mono">{MIGRATE_CMD}</code> 完成平滑迁移后即可在线发布。
+            <b>当前组网后端为 policy.mode: file（只读）</b>：可查看设备、暴露接口与连通性仿真。请在运行
+            Headscale 的节点
+            {state.providerHostname !== undefined ? `（${state.providerHostname}）` : ''}
+            执行 <code className="mono">{MIGRATE_CMD}</code> 完成平滑迁移后即可在线发布。
           </div>
           <span className="spacer" />
           <button
@@ -290,7 +314,7 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
         <div className="npv-banner err" role="alert">
           <Icon name="warn" />
           <div>
-            <b>Tailnet 控制面暂不可用</b>：{state.controlModeReason ?? '请检查 Headscale 服务状态'}
+            <b>Tailnet 组网后端暂不可用</b>：{state.controlModeReason ?? '请检查 Headscale 服务状态'}
           </div>
         </div>
       ) : null}

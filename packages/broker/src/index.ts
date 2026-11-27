@@ -17,6 +17,7 @@ import { gatewayCaPath, isSecureGatewayUrl, loadGatewayCa } from './tls.js'
 import type { PendingUpdateReceipt } from './update-receipt.js'
 import type { UpdaterTimeouts } from './updater.js'
 import { getBrokerVersion } from './version.js'
+import { WorkspaceRuntime } from './workspace/runtime.js'
 
 export interface CreateBrokerOptions {
   /** broker 根目录（state/credentials.json 所在）；与 credentials 二选一。 */
@@ -111,16 +112,42 @@ export function createBroker(options: CreateBrokerOptions): Broker {
 
     async start(): Promise<void> {
       if (client !== null) return
-      const credentials = options.credentials ?? (await readCredentials(options.root as string))
-      const gatewayUrl = options.gatewayUrl ?? credentials.gatewayUrl
-      const ca =
-        options.ca ??
-        (await loadGatewayCa({
-          ...(options.root !== undefined ? { root: options.root } : {}),
-          ...(options.caPath !== undefined ? { caPath: options.caPath } : {}),
-        }))
       const logger = options.logger ?? createConsoleLogger()
-      if (ca === null && isSecureGatewayUrl(gatewayUrl)) {
+      let credentials: Credentials
+      let zeroHub = options.mesh?.zeroHub === true
+      if (options.credentials !== undefined) {
+        credentials = options.credentials
+      } else if (options.root !== undefined) {
+        try {
+          credentials = await readCredentials(options.root)
+        } catch (error) {
+          if (WorkspaceRuntime.exists(options.root) || options.mesh?.workspace != null) {
+            const ws = options.mesh?.workspace ?? WorkspaceRuntime.load({ root: options.root, logger })
+            if (ws === null) throw error
+            credentials = {
+              deviceId: ws.deviceId,
+              deviceSecret: '',
+              gatewayUrl: '',
+            }
+            zeroHub = true
+          } else {
+            throw error
+          }
+        }
+      } else {
+        throw new Error('createBroker requires root or credentials')
+      }
+      const gatewayUrl = zeroHub ? '' : (options.gatewayUrl ?? credentials.gatewayUrl)
+      if (gatewayUrl === '') zeroHub = true
+      const ca =
+        zeroHub
+          ? null
+          : (options.ca ??
+            (await loadGatewayCa({
+              ...(options.root !== undefined ? { root: options.root } : {}),
+              ...(options.caPath !== undefined ? { caPath: options.caPath } : {}),
+            })))
+      if (!zeroHub && ca === null && isSecureGatewayUrl(gatewayUrl)) {
         // 私有 CA 部署下 wss 必须有钉扎 CA：显式 caPath 缺失视为配置错误。
         if (options.caPath !== undefined) {
           throw new Error(`gateway CA not found: ${options.caPath}`)
@@ -134,6 +161,13 @@ export function createBroker(options: CreateBrokerOptions): Broker {
           'gateway-ca.pem not found; TLS will use the system CA store (verification stays enabled)',
         )
       }
+      const meshOptions =
+        options.mesh !== undefined || zeroHub
+          ? {
+              ...options.mesh,
+              ...(zeroHub ? { zeroHub: true, peerEnabled: options.mesh?.peerEnabled ?? true } : {}),
+            }
+          : undefined
       const clientOptions: BrokerClientOptions = {
         credentials,
         gatewayUrl,
@@ -176,7 +210,7 @@ export function createBroker(options: CreateBrokerOptions): Broker {
         ...(options.chat !== undefined ? { chat: options.chat } : {}),
         ...(options.chatSupported !== undefined ? { chatSupported: options.chatSupported } : {}),
         ...(options.engines !== undefined ? { engines: options.engines } : {}),
-        ...(options.mesh !== undefined ? { mesh: options.mesh } : {}),
+        ...(meshOptions !== undefined ? { mesh: meshOptions } : {}),
         ...(options.random !== undefined ? { random: options.random } : {}),
       }
       client = new BrokerClient(clientOptions)
@@ -376,3 +410,4 @@ export type {
   SecretValueLookup,
 } from './agentConfig/index.js'
 export * from './workspace/index.js'
+export * from './tailnet/index.js'

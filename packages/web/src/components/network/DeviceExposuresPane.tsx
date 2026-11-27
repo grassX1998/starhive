@@ -46,10 +46,12 @@ export function DeviceExposuresPane(props: DeviceExposuresPaneProps): ReactNode 
   const groups = useMemo(
     () =>
       [
-        { title: '控制面 Hub', items: filtered.filter(n => n.kind === 'hub') },
-        { title: '托管设备（Broker）', items: filtered.filter(n => n.kind === 'device') },
+        {
+          title: '工作区设备',
+          items: filtered.filter(n => n.kind === 'device' || n.kind === 'hub'),
+        },
         { title: '只入网管理终端', items: filtered.filter(n => n.kind === 'admin') },
-        { title: 'DERP 中继节点', items: filtered.filter(n => n.kind === 'relay') },
+        { title: '网络基础设施（DERP 中继）', items: filtered.filter(n => n.kind === 'relay') },
         { title: '其他入域节点', items: filtered.filter(n => n.kind === 'other') },
       ].filter(g => g.items.length > 0),
     [filtered],
@@ -192,7 +194,9 @@ export function DeviceExposuresPane(props: DeviceExposuresPaneProps): ReactNode 
                       <span>
                         {nodeTags.length > 0
                           ? nodeTags.map(t => t.replace(/^tag:(role-)?/, '')).join(', ')
-                          : (node.sysTags[0] ?? '未标记').replace(/^tag:starhive-/, '')}
+                          : node.kind === 'hub'
+                            ? '对等设备 · 组网协调'
+                            : (node.sysTags[0] ?? '未标记').replace(/^tag:starhive-/, '')}
                       </span>
                     </div>
                   </button>
@@ -333,11 +337,11 @@ export function DeviceExposuresPane(props: DeviceExposuresPaneProps): ReactNode 
               <div className="muted">此设备尚未向域内暴露自定义业务接口</div>
               <div className="small muted" style={{ marginTop: 4, opacity: 0.8 }}>
                 目前仅按系统基线放行{' '}
-                {current.kind === 'hub'
-                  ? '8443 (Hub) 与 8445 (Mesh)'
-                  : current.kind === 'device'
-                    ? '8445 (Mesh mTLS) 与 Hub 管理通道'
-                    : '中继基础控制与出口代理'}
+                {current.kind === 'hub' || current.kind === 'device'
+                  ? '8445 (Mesh mTLS 对等直连)'
+                  : current.kind === 'relay'
+                    ? '中继最小 ICMP 可见性与出口代理'
+                    : '基础管理基线通道'}
               </div>
             </div>
           ) : (

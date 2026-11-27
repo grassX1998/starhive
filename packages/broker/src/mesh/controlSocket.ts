@@ -10,6 +10,11 @@ export type ControlAction =
   | 'web.enable'
   | 'web.disable'
   | 'web.open'
+  | 'workspace.status'
+  | 'workspace.invite'
+  | 'workspace.members'
+  | 'workspace.approve'
+  | 'workspace.revoke'
 
 export interface ControlRequest {
   id: string

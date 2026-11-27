@@ -213,7 +213,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   })
   const platform = normalizePlatform(os, arch)
   const updater =
-    root === null
+    root === null || gatewayUrl === ''
       ? null
       : createUpdater({
           root,
