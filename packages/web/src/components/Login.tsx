@@ -1,5 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 
+import { StarhiveBrandMark } from './CelestialIcons'
+
 interface LoginProps {
   expired: boolean
   busy: boolean
@@ -18,9 +20,7 @@ export function Login({ expired, busy, error, onSubmit }: LoginProps): ReactNode
   return (
     <div className="login">
       <form className="card" onSubmit={submit} aria-label="登录 starhive">
-        <div className="mark" aria-hidden="true">
-          s
-        </div>
+        <StarhiveBrandMark size="lg" />
         <h1>登录 starhive</h1>
         <p>{expired ? '登录已过期，请重新输入访问令牌。' : '输入访问令牌以继续。'}</p>
         <input

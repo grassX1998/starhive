@@ -1,19 +1,49 @@
 import { useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 
 import { APPEARANCE_UI } from '../copy'
-import { useActiveTheme, useSchemePref, useThemeList, useThemeSelection } from '../hooks/useScheme'
+import {
+  useActiveTheme,
+  useIconTheme,
+  useSchemePref,
+  useThemeList,
+  useThemeSelection,
+} from '../hooks/useScheme'
 import { Icon } from '../icons'
 import {
   exportCurrentThemeJson,
   importThemeJson,
   removeCustomTheme,
+  setIconTheme,
   setSchemePref,
   setThemeForScheme,
 } from '../state/appearance'
-import type { SchemePref } from '../state/persistence'
+import type { IconThemeId, SchemePref } from '../state/persistence'
 import type { StarhiveTheme, ThemeAppearance } from '../theme'
 import { Button, Chip, IconButton, SegmentedControl } from '../ui'
+import {
+  CometTaskGlyph,
+  PlanetProjectGlyph,
+  StarDeviceGlyph,
+  StarhiveBrandMark,
+} from './CelestialIcons'
 import styles from './SettingsThemeSection.module.css'
+
+const ICON_THEME_OPTIONS: ReadonlyArray<{
+  id: IconThemeId
+  name: string
+  desc: string
+}> = [
+  {
+    id: 'orbital',
+    name: APPEARANCE_UI.iconThemeOrbital,
+    desc: APPEARANCE_UI.iconThemeOrbitalDesc,
+  },
+  {
+    id: 'luminous',
+    name: APPEARANCE_UI.iconThemeLuminous,
+    desc: APPEARANCE_UI.iconThemeLuminousDesc,
+  },
+]
 
 const SCHEME_OPTIONS: Array<{ value: SchemePref; label: string }> = [
   { value: 'light', label: APPEARANCE_UI.light },
@@ -101,9 +131,10 @@ function downloadJsonFile(filename: string, content: string): void {
   }
 }
 
-/** 设置「通用 → 外观与主题插件」分区：明暗档位、浅/深主题选择与 JSON 导入导出。 */
+/** 设置「通用 → 外观与主题插件」分区：明暗档位、浅/深主题选择、图标主题与 JSON 导入导出。 */
 export function SettingsThemeSection(): ReactNode {
   const schemePref = useSchemePref()
+  const iconTheme = useIconTheme()
   const activeTheme = useActiveTheme()
   const selection = useThemeSelection()
   const themes = useThemeList()
@@ -196,6 +227,45 @@ export function SettingsThemeSection(): ReactNode {
           }}
           onDelete={id => removeCustomTheme(id)}
         />
+      </div>
+
+      <div className={`gi ${styles.iconThemeRow}`}>
+        <div className="l">
+          {APPEARANCE_UI.iconTheme}
+          <small>{APPEARANCE_UI.iconThemeHint}</small>
+        </div>
+        <div
+          className={styles.iconThemeGrid}
+          role="group"
+          aria-label={APPEARANCE_UI.iconThemesLabel}
+        >
+          {ICON_THEME_OPTIONS.map(option => {
+            const active = iconTheme === option.id
+            return (
+              <button
+                key={option.id}
+                type="button"
+                className={`${styles.iconThemeCard}${active ? ` ${styles.iconThemeCardOn}` : ''}`}
+                aria-pressed={active}
+                onClick={() => setIconTheme(option.id)}
+              >
+                <span className={styles.iconThemePreview} aria-hidden="true">
+                  <StarhiveBrandMark size="sm" theme={option.id} />
+                  <StarDeviceGlyph theme={option.id} />
+                  <PlanetProjectGlyph theme={option.id} />
+                  <CometTaskGlyph
+                    theme={option.id}
+                    className={option.id === 'orbital' ? styles.orbitalCometPreview : undefined}
+                  />
+                </span>
+                <span className={styles.iconThemeMeta}>
+                  <span className={styles.iconThemeName}>{option.name}</span>
+                  <span className={styles.iconThemeDesc}>{option.desc}</span>
+                </span>
+              </button>
+            )
+          })}
+        </div>
       </div>
 
       <div className={`gi ${styles.pluginRow}`}>
