@@ -19,6 +19,7 @@ export interface OpenFolderDialogProps {
   cwdForDevice: (deviceId: string) => string
   homeForDevice: (deviceId: string) => string
   listDirectory: (deviceId: string, path: string) => Promise<FsEntry[]>
+  makeDirectory: (deviceId: string, path: string, recursive?: boolean) => Promise<void>
   error?: string
   onClose: () => void
   onOpen: (deviceId: string, path: string) => void
@@ -109,7 +110,39 @@ function browseErrorText(error: unknown): string {
   return FOLDER_UI.readFailed
 }
 
-/** 「打开文件夹」：设备选择 + 路径输入 + 逐级目录浏览。 */
+function createErrorText(error: unknown): string {
+  if (error instanceof ConnectionError) {
+    if (error.code === 'CONFLICT') return FOLDER_UI.folderExists
+    if (/权限|EACCES|EPERM/.test(error.message)) return FOLDER_UI.createNoPermission
+    if (error.code === 'BAD_REQUEST' && error.message !== '') return error.message
+  }
+  return FOLDER_UI.createFailed
+}
+
+type ParsedFolderName =
+  | { kind: 'empty' }
+  | { kind: 'invalid' }
+  | { kind: 'valid'; relativePath: string; recursive: boolean }
+
+/** 解析相对文件夹名：允许单级名或 `a/b` 相对多级路径，禁止空段、`.`、`..` 及绝对路径。 */
+function parseNewFolderName(raw: string): ParsedFolderName {
+  const trimmed = raw.trim()
+  if (trimmed === '') return { kind: 'empty' }
+  if (trimmed.startsWith('/') || trimmed.endsWith('/') || trimmed.includes('\0')) {
+    return { kind: 'invalid' }
+  }
+  const segments = trimmed.split('/')
+  if (segments.some(segment => segment === '' || segment === '.' || segment === '..')) {
+    return { kind: 'invalid' }
+  }
+  return {
+    kind: 'valid',
+    relativePath: segments.join('/'),
+    recursive: segments.length > 1,
+  }
+}
+
+/** 「打开文件夹」：设备选择 + 路径输入 + 逐级目录浏览 + 新建文件夹。 */
 export function OpenFolderDialog(props: OpenFolderDialogProps): ReactNode {
   const initial = defaultDevice(props.devices, props.initialDeviceId)
   const initialPath = (id: string): string => props.cwdForDevice(id) || props.homeForDevice(id)
@@ -120,16 +153,35 @@ export function OpenFolderDialog(props: OpenFolderDialogProps): ReactNode {
   const [loading, setLoading] = useState(false)
   const [browseError, setBrowseError] = useState<string | undefined>(undefined)
   const [showHidden, setShowHidden] = useState(false)
+  const [creatingOpen, setCreatingOpen] = useState(false)
+  const [newFolderName, setNewFolderName] = useState('')
+  const [creatingBusy, setCreatingBusy] = useState(false)
+  const [createError, setCreateError] = useState<string | undefined>(undefined)
   const requestSeq = useRef(0)
+  const createSeq = useRef(0)
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const mounted = useRef(true)
   const crumbRef = useRef<HTMLDivElement>(null)
+  const newFolderInputRef = useRef<HTMLInputElement>(null)
+  const newFolderBtnRef = useRef<HTMLButtonElement>(null)
 
   const device = props.devices.find(item => item.deviceId === deviceId)
   const unavailable = device === undefined ? FOLDER_UI.noDevice : folderEntryUnavailableText(device, 'open')
   const home = deviceId === undefined ? '' : props.homeForDevice(deviceId)
   const openPath = expandHomePath(path, home)
   const canOpen = unavailable === undefined && deviceId !== undefined && openPath !== ''
+  const canCreateInCurrent =
+    unavailable === undefined &&
+    deviceId !== undefined &&
+    listingPath !== '' &&
+    !loading &&
+    browseError === undefined
+  const canCreateMissing =
+    unavailable === undefined &&
+    deviceId !== undefined &&
+    browseError === FOLDER_UI.notFound &&
+    listingPath.startsWith('/') &&
+    listingPath !== '/'
 
   const clearDebounce = (): void => {
     if (debounceTimer.current !== undefined) {
@@ -137,6 +189,17 @@ export function OpenFolderDialog(props: OpenFolderDialogProps): ReactNode {
       debounceTimer.current = undefined
     }
   }
+
+  const resetCreate = useCallback((restoreFocus = false): void => {
+    createSeq.current += 1
+    setCreatingOpen(false)
+    setNewFolderName('')
+    setCreatingBusy(false)
+    setCreateError(undefined)
+    if (restoreFocus) {
+      queueMicrotask(() => newFolderBtnRef.current?.focus())
+    }
+  }, [])
 
   const load = useCallback(
     (targetDevice: string, targetPath: string): void => {
@@ -178,8 +241,28 @@ export function OpenFolderDialog(props: OpenFolderDialogProps): ReactNode {
     if (node !== null) node.scrollLeft = node.scrollWidth
   }, [listingPath])
 
+  // 打开新建栏后自动聚焦，并截获原生 Escape 避免关闭外层弹窗。
+  useEffect(() => {
+    if (!creatingOpen) return
+    const input = newFolderInputRef.current
+    if (input === null) return
+    input.focus()
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        resetCreate(true)
+      }
+    }
+    input.addEventListener('keydown', handleKeyDown)
+    return () => {
+      input.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [creatingOpen, resetCreate])
+
   const enter = (targetDevice: string, targetPath: string): void => {
     clearDebounce()
+    resetCreate()
     setPath(targetPath)
     load(targetDevice, targetPath)
   }
@@ -187,6 +270,7 @@ export function OpenFolderDialog(props: OpenFolderDialogProps): ReactNode {
   const changeDevice = (nextDevice: string): void => {
     if (nextDevice === deviceId) return
     clearDebounce()
+    resetCreate()
     setDeviceId(nextDevice)
     setShowHidden(false)
     setEntries(null)
@@ -197,6 +281,7 @@ export function OpenFolderDialog(props: OpenFolderDialogProps): ReactNode {
   const onPathChange = (value: string): void => {
     setPath(value)
     clearDebounce()
+    resetCreate()
     if (deviceId === undefined) return
     const targetDevice = deviceId
     debounceTimer.current = setTimeout(() => {
@@ -205,6 +290,60 @@ export function OpenFolderDialog(props: OpenFolderDialogProps): ReactNode {
       if (!expanded.startsWith('/')) return
       load(targetDevice, expanded)
     }, 300)
+  }
+
+  const openCreateBar = (): void => {
+    if (!canCreateInCurrent || creatingBusy) return
+    setCreatingOpen(true)
+    setNewFolderName('')
+    setCreateError(undefined)
+  }
+
+  const submitCreate = async (): Promise<void> => {
+    if (creatingBusy || deviceId === undefined || listingPath === '') return
+    const parsed = parseNewFolderName(newFolderName)
+    if (parsed.kind === 'empty') {
+      newFolderInputRef.current?.focus()
+      return
+    }
+    if (parsed.kind === 'invalid') {
+      setCreateError(FOLDER_UI.invalidFolderName)
+      newFolderInputRef.current?.focus()
+      return
+    }
+    const targetDevice = deviceId
+    const targetPath = joinPath(listingPath, parsed.relativePath)
+    const seq = ++createSeq.current
+    setCreatingBusy(true)
+    setCreateError(undefined)
+    try {
+      await props.makeDirectory(targetDevice, targetPath, parsed.recursive)
+      if (!mounted.current || seq !== createSeq.current) return
+      enter(targetDevice, targetPath)
+    } catch (error) {
+      if (!mounted.current || seq !== createSeq.current) return
+      setCreatingBusy(false)
+      setCreateError(createErrorText(error))
+      newFolderInputRef.current?.focus()
+    }
+  }
+
+  const createMissingCurrent = async (): Promise<void> => {
+    if (creatingBusy || !canCreateMissing || deviceId === undefined) return
+    const targetDevice = deviceId
+    const targetPath = listingPath
+    const seq = ++createSeq.current
+    setCreatingBusy(true)
+    setCreateError(undefined)
+    try {
+      await props.makeDirectory(targetDevice, targetPath, true)
+      if (!mounted.current || seq !== createSeq.current) return
+      enter(targetDevice, targetPath)
+    } catch (error) {
+      if (!mounted.current || seq !== createSeq.current) return
+      setCreatingBusy(false)
+      setCreateError(createErrorText(error))
+    }
   }
 
   const visibleEntries = (entries ?? []).filter(
@@ -316,6 +455,55 @@ export function OpenFolderDialog(props: OpenFolderDialogProps): ReactNode {
                 {FOLDER_UI.showHidden}
               </button>
             </div>
+            {creatingOpen ? (
+              <div className="fnew-bar">
+                <div className="fnew-row">
+                  <Icon name="folderPlus" className="ft-icon" />
+                  <input
+                    ref={newFolderInputRef}
+                    className="fnew-input"
+                    value={newFolderName}
+                    aria-label={FOLDER_UI.newFolderAria}
+                    placeholder={FOLDER_UI.newFolderPlaceholder}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={creatingBusy}
+                    onChange={event => {
+                      setNewFolderName(event.target.value)
+                      if (createError !== undefined) setCreateError(undefined)
+                    }}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        void submitCreate()
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn sm pri"
+                    disabled={creatingBusy || newFolderName.trim() === ''}
+                    onClick={() => void submitCreate()}
+                  >
+                    {creatingBusy ? FOLDER_UI.creating : FOLDER_UI.create}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={creatingBusy}
+                    onClick={() => resetCreate(true)}
+                  >
+                    {FOLDER_UI.cancel}
+                  </button>
+                </div>
+                {createError === undefined ? null : (
+                  <div className="fnew-err" role="alert">
+                    {createError}
+                  </div>
+                )}
+              </div>
+            ) : null}
             <div className="fbrowse-list">
               {loading ? (
                 <div className="fbrowse-status" role="status">
@@ -351,9 +539,27 @@ export function OpenFolderDialog(props: OpenFolderDialogProps): ReactNode {
                   ) : null}
                 </>
               ) : (
-                <div className="fbrowse-status err" role="status">
-                  {browseError}
-                </div>
+                <>
+                  <div className="fbrowse-status err" role="status">
+                    <span>{browseError}</span>
+                    {canCreateMissing ? (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={creatingBusy}
+                        onClick={() => void createMissingCurrent()}
+                      >
+                        <Icon name="folderPlus" />
+                        {creatingBusy ? FOLDER_UI.creating : FOLDER_UI.createThisFolder}
+                      </button>
+                    ) : null}
+                  </div>
+                  {!creatingOpen && createError !== undefined ? (
+                    <div className="fbrowse-status err" role="alert">
+                      {createError}
+                    </div>
+                  ) : null}
+                </>
               )}
             </div>
           </div>
@@ -369,6 +575,16 @@ export function OpenFolderDialog(props: OpenFolderDialogProps): ReactNode {
         </p>
       </div>
       <div className="df">
+        <button
+          ref={newFolderBtnRef}
+          type="button"
+          className="btn fnew-trigger"
+          disabled={!canCreateInCurrent || creatingBusy}
+          onClick={openCreateBar}
+        >
+          <Icon name="folderPlus" />
+          {FOLDER_UI.newFolder}
+        </button>
         <button type="button" className="btn" onClick={props.onClose}>
           {FOLDER_UI.cancel}
         </button>
