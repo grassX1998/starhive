@@ -225,6 +225,7 @@ export const engineVersionTargetMapSchema = z
     claude: engineVersionTargetSchema.optional(),
     codex: engineVersionTargetSchema.optional(),
     opencode: engineVersionTargetSchema.optional(),
+    agy: engineVersionTargetSchema.optional(),
   })
   .strict()
 

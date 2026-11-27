@@ -24,7 +24,6 @@ import {
   hasAgentConfigV3,
   hasEnginesV2,
   hasMeshV1,
-  isManagedEngine,
   killExecResponseSchema,
   killSessionResponseSchema,
   listSessionsResponseSchema,
@@ -261,12 +260,12 @@ export async function handleDeviceRoutes(
     if (deps.store.getDevice(deviceId) === undefined) {
       throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
     }
-    // 只有托管引擎可安装；系统引擎（agy）由设备自管（A1）。
-    if (!isManagedEngine(engine)) {
+    // 全部四引擎统一由 Broker 托管安装。
+    if (!(ENGINE_NAMES as readonly string[]).includes(engine)) {
       throw new HttpError(404, 'NOT_FOUND', `unknown engine ${engine}`)
     }
     parsePayload(engineEnsureRequestSchema, (await readJsonBody(req)) ?? {})
-    const payload = await deps.engines.ensure(deviceId, engine)
+    const payload = await deps.engines.ensure(deviceId, engine as EngineName)
     assertDto(engineEnsureResponseSchema, payload)
     sendJson(res, 200, payload)
     return true

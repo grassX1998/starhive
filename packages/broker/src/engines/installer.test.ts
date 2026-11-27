@@ -1,13 +1,18 @@
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { createServer, type Server } from 'node:http'
+import { chmod, mkdir, mkdtemp, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
+import type { EngineLockEntry } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { silentLogger } from '../log.js'
 import { EngineError, createEngineManager, isExecutable } from './installer.js'
 
 const temps: string[] = []
+const servers: Server[] = []
 
 async function tempDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'starhive-engine-'))
@@ -15,75 +20,238 @@ async function tempDir(): Promise<string> {
   return dir
 }
 
+async function makeTarball(
+  files: Record<string, { content: string; mode?: number }>,
+): Promise<{ tgz: Buffer; integrity: string; unpackedSize: number }> {
+  const staging = await tempDir()
+  let unpackedSize = 0
+  for (const [rel, spec] of Object.entries(files)) {
+    const full = join(staging, rel)
+    await mkdir(dirname(full), { recursive: true })
+    await writeFile(full, spec.content, { mode: spec.mode ?? 0o644 })
+    if (spec.mode !== undefined) await chmod(full, spec.mode)
+    unpackedSize += Buffer.byteLength(spec.content)
+  }
+  const archivePath = join(await tempDir(), 'pkg.tgz')
+  execFileSync('tar', ['-czf', archivePath, '-C', staging, ...Object.keys(files).map(p => p.split('/')[0]!)])
+  const tgz = await readFile(archivePath)
+  const integrity = `sha512-${createHash('sha512').update(tgz).digest('base64')}`
+  return { tgz, integrity, unpackedSize: Math.max(unpackedSize, 1024) }
+}
+
+async function serveTarballs(
+  routes: Record<string, Buffer>,
+): Promise<{ baseUrl: string; hits: Record<string, number> }> {
+  const hits: Record<string, number> = {}
+  const server = createServer((req, res) => {
+    const key = req.url ?? '/'
+    hits[key] = (hits[key] ?? 0) + 1
+    const body = routes[key]
+    if (body === undefined) {
+      res.writeHead(404)
+      res.end('not found')
+      return
+    }
+    res.writeHead(200, {
+      'content-type': 'application/gzip',
+      'content-length': String(body.byteLength),
+    })
+    res.end(body)
+  })
+  servers.push(server)
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+  const addr = server.address()
+  if (addr === null || typeof addr === 'string') throw new Error('unexpected server address')
+  return { baseUrl: `http://127.0.0.1:${addr.port}`, hits }
+}
+
 afterEach(async () => {
+  await Promise.all(
+    servers.splice(0).map(
+      server =>
+        new Promise<void>(resolve => {
+          server.close(() => resolve())
+        }),
+    ),
+  )
   await Promise.all(temps.splice(0).map(dir => rm(dir, { recursive: true, force: true })))
 })
 
-describe('createEngineManager（统一系统引擎状态管理）', () => {
-  it('默认全部四个引擎为 missing，setSystemStatus 与 setAuthStatuses 合并上报并触发 onChange', async () => {
+describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
+  it('流式下载、校验 sha512、严格解包并维护托管 bin 符号链接（含 claude 与 agy）', async () => {
     const root = await tempDir()
-    const manager = createEngineManager({ root, logger: silentLogger })
-    const snapshots: Array<ReturnType<typeof manager.status>> = []
-    const unsubscribe = manager.onChange(map => snapshots.push(map))
+    const claudePkg = await makeTarball({
+      'package/claude': { content: '#!/bin/sh\necho claude 2.1.332\n', mode: 0o755 },
+    })
+    const agyPkg = await makeTarball({
+      antigravity: { content: '#!/bin/sh\necho agy 1.5.18\n', mode: 0o755 },
+    })
+    const { baseUrl, hits } = await serveTarballs({
+      '/claude-2.1.332.tgz': claudePkg.tgz,
+      '/agy-1.5.18.tgz': agyPkg.tgz,
+    })
 
-    expect(manager.status()).toEqual({
-      claude: { status: 'missing' },
-      codex: { status: 'missing' },
-      opencode: { status: 'missing' },
-      agy: { status: 'missing' },
-    })
-    expect(manager.installed('claude')).toBeNull()
+    const lock = {
+      claude: {
+        'linux-x64': {
+          version: '2.1.332',
+          tarballUrl: `${baseUrl}/claude-2.1.332.tgz`,
+          integrity: claudePkg.integrity,
+          bin: 'package/claude',
+          unpackedSize: claudePkg.unpackedSize,
+        },
+      },
+      agy: {
+        'linux-x64': {
+          version: '1.5.18',
+          tarballUrl: `${baseUrl}/agy-1.5.18.tgz`,
+          integrity: agyPkg.integrity,
+          bin: 'antigravity',
+          unpackedSize: agyPkg.unpackedSize,
+        },
+      },
+    }
 
-    manager.setSystemStatus(
-      'claude',
-      { status: 'ready', activeVersion: '2.1.330' },
-      '/usr/local/bin/claude',
-    )
-    expect(manager.installed('claude')).toEqual({
-      version: '2.1.330',
-      binPath: '/usr/local/bin/claude',
+    const manager = createEngineManager({
+      root,
+      platform: 'linux-x64',
+      lock,
+      allowTestUrls: true,
+      logger: silentLogger,
     })
-    expect(manager.statusOf('claude')).toEqual({
-      status: 'ready',
-      activeVersion: '2.1.330',
+
+    expect(manager.status().claude).toEqual({ status: 'missing' })
+    expect(manager.status().agy).toEqual({ status: 'missing' })
+
+    // 并发同目标 ensure 自动合并，只下载一次
+    await Promise.all([
+      manager.ensure('claude', '2.1.332'),
+      manager.ensure('claude', '2.1.332'),
+      manager.ensure('agy', '1.5.18'),
+    ])
+    await manager.waitForIdle()
+
+    expect(hits['/claude-2.1.332.tgz']).toBe(1)
+    expect(hits['/agy-1.5.18.tgz']).toBe(1)
+    expect(manager.statusOf('claude')).toEqual({ status: 'ready', activeVersion: '2.1.332' })
+    expect(manager.statusOf('agy')).toEqual({ status: 'ready', activeVersion: '1.5.18' })
+
+    const claudeInstalled = manager.installed('claude')
+    const agyInstalled = manager.installed('agy')
+    expect(claudeInstalled?.version).toBe('2.1.332')
+    expect(agyInstalled?.version).toBe('1.5.18')
+    expect(await readlink(join(manager.managedBinDir(), 'claude'))).toBe(claudeInstalled?.binPath)
+    expect(await readlink(join(manager.managedBinDir(), 'agy'))).toBe(agyInstalled?.binPath)
+
+    // 重启后通过 scan() 恢复已安装版本，不再重复下载
+    const reloaded = createEngineManager({
+      root,
+      platform: 'linux-x64',
+      lock,
+      allowTestUrls: true,
+      logger: silentLogger,
     })
+    await reloaded.scan()
+    expect(reloaded.statusOf('claude')).toEqual({ status: 'ready', activeVersion: '2.1.332' })
+    expect(reloaded.statusOf('agy')).toEqual({ status: 'ready', activeVersion: '1.5.18' })
+    await reloaded.ensure('agy', '1.5.18')
+    await reloaded.waitForIdle()
+    expect(hits['/agy-1.5.18.tgz']).toBe(1)
+  })
+
+  it('热更新安装动态 lockEntry 时通过 retain 保护旧版本，失败时保留旧 activeVersion', async () => {
+    const root = await tempDir()
+    const v1 = await makeTarball({
+      'package/bin/opencode': { content: '#!/bin/sh\necho 2.4.2\n', mode: 0o755 },
+    })
+    const v2 = await makeTarball({
+      'package/bin/opencode': { content: '#!/bin/sh\necho 2.5.0\n', mode: 0o755 },
+    })
+    const { baseUrl } = await serveTarballs({
+      '/opencode-2.4.2.tgz': v1.tgz,
+      '/opencode-2.5.0.tgz': v2.tgz,
+    })
+
+    const lock = {
+      opencode: {
+        'linux-x64': {
+          version: '2.4.2',
+          tarballUrl: `${baseUrl}/opencode-2.4.2.tgz`,
+          integrity: v1.integrity,
+          bin: 'package/bin/opencode',
+          unpackedSize: v1.unpackedSize,
+        },
+      },
+    }
+
+    const manager = createEngineManager({
+      root,
+      platform: 'linux-x64',
+      lock,
+      allowTestUrls: true,
+      logger: silentLogger,
+    })
+
+    await manager.ensure('opencode', '2.4.2')
+    await manager.waitForIdle()
+    manager.retain('opencode', '2.4.2')
+
+    // 坏摘要升级失败：保留旧 activeVersion
+    const badEntry: EngineLockEntry = {
+      version: '2.5.0',
+      tarballUrl: `${baseUrl}/opencode-2.5.0.tgz`,
+      integrity: `sha512-${Buffer.alloc(64, 1).toString('base64')}`,
+      bin: 'package/bin/opencode',
+      unpackedSize: v2.unpackedSize,
+    }
+    await manager.ensure('opencode', '2.5.0', badEntry)
+    await manager.waitForIdle()
+    expect(manager.statusOf('opencode')).toMatchObject({
+      status: 'failed',
+      activeVersion: '2.4.2',
+      targetVersion: '2.5.0',
+    })
+    expect(manager.installed('opencode')?.version).toBe('2.4.2')
+
+    // 正确摘要升级成功，且旧版本受 retain 保护暂不被 gc 删除
+    const goodEntry: EngineLockEntry = {
+      ...badEntry,
+      integrity: v2.integrity,
+    }
+    await manager.ensure('opencode', '2.5.0', goodEntry)
+    await manager.waitForIdle()
+    expect(manager.statusOf('opencode')).toEqual({ status: 'ready', activeVersion: '2.5.0' })
+    expect(manager.installed('opencode')?.version).toBe('2.5.0')
+    expect((await stat(join(root, 'engines', 'opencode', '2.4.2'))).isDirectory()).toBe(true)
+
+    // 释放 retain 并重跑 gc 后，非锁定旧版本可被清理（2.4.2 在 lock 中保留，验证 2.5.0 仍存在）
+    manager.release('opencode', '2.4.2')
+    await manager.gc()
+    expect((await stat(join(root, 'engines', 'opencode', '2.5.0'))).isDirectory()).toBe(true)
+  })
+
+  it('严格校验非测试模式下的 URL 白名单、版本号与 bin 路径，并合并登录态', async () => {
+    const root = await tempDir()
+    const manager = createEngineManager({ root, platform: 'linux-x64', logger: silentLogger })
+
+    await expect(manager.ensure('claude', '9.9.9')).rejects.toThrow(EngineError)
+    await expect(
+      manager.ensure('agy', '1.5.18', {
+        version: '1.5.18',
+        tarballUrl: 'https://registry.npmjs.org/@evil/agy/-/agy-1.5.18.tgz',
+        integrity: `sha512-${Buffer.alloc(64, 2).toString('base64')}`,
+        bin: 'antigravity',
+        unpackedSize: 1024,
+      }),
+    ).rejects.toThrow(EngineError)
 
     manager.setAuthStatuses({
-      claude: { loggedIn: true, account: 'dev@example.com', source: 'host-credentials' },
       agy: { loggedIn: true, account: 'Google 订阅', source: 'host-oauth' },
-    })
-    expect(manager.statusOf('claude')).toEqual({
-      status: 'ready',
-      activeVersion: '2.1.330',
-      auth: { loggedIn: true, account: 'dev@example.com', source: 'host-credentials' },
     })
     expect(manager.statusOf('agy')).toEqual({
       status: 'missing',
       auth: { loggedIn: true, account: 'Google 订阅', source: 'host-oauth' },
     })
-    expect(snapshots).toHaveLength(2)
-
-    // 重复写入相同状态不触发多余通知
-    manager.setSystemStatus(
-      'claude',
-      { status: 'ready', activeVersion: '2.1.330' },
-      '/usr/local/bin/claude',
-    )
-    expect(snapshots).toHaveLength(2)
-
-    // 标记为 missing 时清除已解析 binPath
-    manager.setSystemStatus('claude', { status: 'missing' })
-    expect(manager.installed('claude')).toBeNull()
-    expect(snapshots).toHaveLength(3)
-
-    unsubscribe()
-  })
-
-  it('旧 ensure 调用明确提示改用系统引擎原生自更新', async () => {
-    const root = await tempDir()
-    const manager = createEngineManager({ root, logger: silentLogger })
-    await expect(manager.ensure('claude', '2.1.330')).rejects.toThrow(EngineError)
-    await expect(manager.ensure('opencode', '2.2.1')).rejects.toThrow('opencode upgrade')
   })
 
   it('isExecutable 正确检测可执行文件位', async () => {

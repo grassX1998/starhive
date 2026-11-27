@@ -7,6 +7,7 @@ import {
   ENGINE_NAMES,
   ENGINE_PLATFORMS,
   engineStatusOf,
+  isAllowedEngineTarballUrl,
   isManagedEngine,
   isSystemEngine,
   MANAGED_ENGINES,
@@ -39,16 +40,21 @@ const expectedBins: Record<string, Record<EnginePlatform, string>> = {
     'darwin-arm64': 'package/bin/opencode',
     'darwin-x64': 'package/bin/opencode',
   },
+  agy: {
+    'linux-x64': 'antigravity',
+    'darwin-arm64': 'antigravity',
+    'darwin-x64': 'antigravity',
+  },
 }
 
 describe('ENGINE_LOCK（随签名 broker 制品发布）', () => {
-  it('覆盖三个托管引擎 × 三个平台；系统引擎不进锁表', () => {
+  it('覆盖全部四个引擎 × 三个平台（claude / codex / opencode / agy）', () => {
     expect(ENGINE_NAMES).toEqual(['claude', 'codex', 'opencode', 'agy'])
     expect(MANAGED_ENGINES).toEqual(['claude', 'codex', 'opencode'])
     expect(SYSTEM_ENGINES).toEqual(['agy'])
     expect(ENGINE_PLATFORMS).toEqual(['linux-x64', 'darwin-arm64', 'darwin-x64'])
-    expect(Object.keys(ENGINE_LOCK)).toEqual([...MANAGED_ENGINES])
-    for (const engine of MANAGED_ENGINES) {
+    expect(Object.keys(ENGINE_LOCK)).toEqual([...ENGINE_NAMES])
+    for (const engine of ENGINE_NAMES) {
       expect(Object.keys(ENGINE_LOCK[engine])).toEqual([...ENGINE_PLATFORMS])
     }
   })
@@ -62,7 +68,7 @@ describe('ENGINE_LOCK（随签名 broker 制品发布）', () => {
     expect(managedEngineNameSchema.safeParse('opencode').success).toBe(true)
   })
 
-  it.each(MANAGED_ENGINES.flatMap(engine => ENGINE_PLATFORMS.map(platform => [engine, platform] as const)))(
+  it.each(ENGINE_NAMES.flatMap(engine => ENGINE_PLATFORMS.map(platform => [engine, platform] as const)))(
     '%s@%s 字段齐全且可被 schema 校验',
     (engine, platform) => {
       const entry = ENGINE_LOCK[engine][platform]
@@ -71,9 +77,15 @@ describe('ENGINE_LOCK（随签名 broker 制品发布）', () => {
       expect(entry.version).toMatch(/^\d+\.\d+\.\d+$/)
       expect(entry.unpackedSize).toBeGreaterThan(0)
       expect(entry.integrity).toMatch(/^sha512-[A-Za-z0-9+/]+={0,2}$/)
-      expect(entry.tarballUrl.startsWith('https://registry.npmjs.org/')).toBe(true)
+      expect(isAllowedEngineTarballUrl(engine, entry.tarballUrl)).toBe(true)
     },
   )
+
+  it('按引擎隔离官方 tarball 白名单', () => {
+    expect(isAllowedEngineTarballUrl('claude', ENGINE_LOCK.agy['linux-x64'].tarballUrl)).toBe(false)
+    expect(isAllowedEngineTarballUrl('agy', ENGINE_LOCK.claude['linux-x64'].tarballUrl)).toBe(false)
+    expect(isAllowedEngineTarballUrl('agy', ENGINE_LOCK.agy['linux-x64'].tarballUrl)).toBe(true)
+  })
 
   it('拒绝非 registry URL、错误 integrity、绝对/含 .. 的 bin', () => {
     const entry = ENGINE_LOCK.claude['linux-x64']
@@ -153,20 +165,28 @@ describe('引擎安装状态与策略', () => {
     expect(projectEngineStatusMapWithoutSystemEngines(managed)).toBe(managed)
   })
 
-  it('engines.ensure 只带 {engine, version}', () => {
-    expect(enginesEnsureBodySchema.safeParse({ engine: 'codex', version: '0.162.1' }).success).toBe(
+  it('engines.ensure 支持全部四个托管引擎，并拒绝未知字段或未知引擎', () => {
+    expect(enginesEnsureBodySchema.safeParse({ engine: 'codex', version: '0.172.0' }).success).toBe(
+      true,
+    )
+    expect(enginesEnsureBodySchema.safeParse({ engine: 'agy', version: '1.5.18' }).success).toBe(
       true,
     )
     expect(
       enginesEnsureBodySchema.safeParse({
+        engine: 'agy',
+        version: '1.5.18',
+        lockEntry: ENGINE_LOCK.agy['linux-x64'],
+      }).success,
+    ).toBe(true)
+    expect(
+      enginesEnsureBodySchema.safeParse({
         engine: 'codex',
-        version: '0.162.1',
+        version: '0.172.0',
         lock: ENGINE_LOCK.codex['linux-x64'],
       }).success,
     ).toBe(false)
     expect(enginesEnsureBodySchema.safeParse({ engine: 'gemini', version: '1' }).success).toBe(false)
-    // 系统引擎不由 broker 安装。
-    expect(enginesEnsureBodySchema.safeParse({ engine: 'agy', version: '1.5.14' }).success).toBe(false)
   })
 
   it('engines.status 事件 body', () => {

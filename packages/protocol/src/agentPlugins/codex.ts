@@ -11,10 +11,10 @@ export const CODEX_AGENT_PLUGIN: ManagedAgentPluginDescriptor<'codex'> = {
   id: 'codex',
   label: 'Codex',
   shortLabel: 'Codex',
-  description: 'OpenAI Codex CLI 系统 CLI 引擎，使用 config.toml / AGENTS.md 与原生 TOML Subagents。',
+  description: 'OpenAI Codex CLI 引擎（Broker 统一托管版本与安装），使用 config.toml / AGENTS.md 与原生 TOML Subagents。',
   icon: 'codex',
   lifecycle: {
-    kind: 'system-cli',
+    kind: 'managed',
     binary: 'codex',
     updateArgs: ['update'],
     updateCommandDisplay: 'codex update',
@@ -36,6 +36,7 @@ export const CODEX_AGENT_PLUGIN: ManagedAgentPluginDescriptor<'codex'> = {
       },
     },
     defaultLock: ENGINE_LOCK.codex,
+    supportsArbitraryVersion: true,
   },
   auth: {
     modes: ['provider', 'subscription'],

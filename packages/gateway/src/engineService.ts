@@ -1,8 +1,8 @@
 import {
   ENGINE_LOCK,
+  ENGINE_NAMES,
   engineStatusOf,
   isSystemEngine,
-  MANAGED_ENGINES,
   normalizePlatform,
   projectEngineStatusMapWithoutSystemEngines,
   protocolError,
@@ -18,7 +18,6 @@ import {
   type EngineStatusMap,
   type EngineSystemUpdateResponse,
   type EngineVersionTargetMap,
-  type ManagedEngine,
 } from '@starhive/protocol'
 
 import type { BrokerHub } from './brokerHub.js'
@@ -32,6 +31,8 @@ export interface EngineServiceDeps {
   uiHub: () => UiHub | undefined
   logger: Logger
   getEngineVersions?: () => EngineVersionTargetMap | undefined
+  /** 判断某引擎在该设备上是否启用；仅在上线自动下发（autoEnsure）时跳过明确停用的引擎。 */
+  isEngineEnabled?: (deviceId: string, engine: EngineName) => boolean
 }
 
 function missingEngines(): EngineStatusMap {
@@ -39,15 +40,16 @@ function missingEngines(): EngineStatusMap {
     claude: { status: 'missing' },
     codex: { status: 'missing' },
     opencode: { status: 'missing' },
+    agy: { status: 'missing' },
   }
 }
 
 /**
- * 引擎安装策略与状态（M4；只管托管引擎，系统引擎 agy 只透传状态）：
- * - hello/heartbeat/engines.status 的状态由 BrokerHub 持久化到 devices.engines。
- * - 策略 auto|manual|off 按设备持久化（devices.engine_policy），默认 auto。
- * - auto 且设备上线时，对 activeVersion ≠ ENGINE_LOCK 版本且不在安装中的引擎下发
- *   `engines.ensure{engine, version}`；同一目标在途请求合并。
+ * 统一四引擎安装策略与版本下发服务（claude / codex / opencode / agy）：
+ * - hello / heartbeat / engines.status 的状态由 BrokerHub 持久化到 devices.engines。
+ * - 策略 auto | manual | off 按设备持久化（devices.engine_policy），默认 auto。
+ * - auto 且设备上线时，对 activeVersion ≠ 目标版本（含 missing）且未停用、不在安装中的引擎
+ *   自动下发 `engines.ensure{engine, version, lockEntry?}`；同一目标在途请求合并。
  * - ensure 的 ACK / REST 响应只表示「已受理」，可用性以 engines.status 的 ready 为准。
  */
 export class EngineService {
@@ -73,7 +75,7 @@ export class EngineService {
   }
 
   private targetLockFor(
-    engine: ManagedEngine,
+    engine: EngineName,
     platform: EnginePlatform,
   ): { lock: EngineLockEntry; custom: boolean } {
     const customEntry = this.deps.getEngineVersions?.()?.[engine]?.entries[platform]
@@ -81,8 +83,8 @@ export class EngineService {
     return { lock: ENGINE_LOCK[engine][platform], custom: false }
   }
 
-  /** 手动安装/重试：ACK 只表示已受理；同一目标在途请求合并。 */
-  ensure(deviceId: string, engine: ManagedEngine): Promise<EngineEnsureResponse> {
+  /** 手动安装 / 同步 / 重试：ACK 只表示已受理；同一目标在途请求合并。 */
+  ensure(deviceId: string, engine: EngineName): Promise<EngineEnsureResponse> {
     const row = this.deps.store.getDevice(deviceId)
     if (row === undefined) {
       return Promise.reject(protocolError('NOT_FOUND', `unknown device ${deviceId}`))
@@ -93,6 +95,11 @@ export class EngineService {
     if (!this.deps.brokerHub.hasFeature(deviceId, 'engines.v1')) {
       return Promise.reject(
         protocolError('UNSUPPORTED_BY_DEVICE', `device ${deviceId} did not negotiate engines.v1`),
+      )
+    }
+    if (isSystemEngine(engine) && !this.deps.brokerHub.hasEnginesV2(deviceId)) {
+      return Promise.reject(
+        protocolError('UNSUPPORTED_BY_DEVICE', `device ${deviceId} did not negotiate engines.v2`),
       )
     }
     const platform = normalizePlatform(row.os, row.arch)
@@ -126,11 +133,11 @@ export class EngineService {
     return request
   }
 
-  /** 向全部在线且支持的目标设备派发目标版本升级。 */
+  /** 向全部在线且支持的目标设备派发目标版本安装/同步（跳过策略为 off 的设备）。 */
   ensureAllOnline(
-    enginesFilter: readonly ManagedEngine[] = MANAGED_ENGINES,
-  ): Array<{ deviceId: string; engine: ManagedEngine; version: string }> {
-    const dispatched: Array<{ deviceId: string; engine: ManagedEngine; version: string }> = []
+    enginesFilter: readonly EngineName[] = ENGINE_NAMES,
+  ): Array<{ deviceId: string; engine: EngineName; version: string }> {
+    const dispatched: Array<{ deviceId: string; engine: EngineName; version: string }> = []
     for (const row of this.deps.store.listDevices()) {
       if (!this.deps.brokerHub.isOnline(row.id)) continue
       if (!this.deps.brokerHub.hasFeature(row.id, 'engines.v1')) continue
@@ -139,10 +146,11 @@ export class EngineService {
       if (platform === undefined) continue
       const engines = row.engines ?? missingEngines()
       for (const engine of enginesFilter) {
+        if (isSystemEngine(engine) && !this.deps.brokerHub.hasEnginesV2(row.id)) continue
         const { lock, custom } = this.targetLockFor(engine, platform)
         if (custom && !this.deps.brokerHub.hasFeature(row.id, 'agentConfig.v3')) continue
-        const status = engines[engine]
-        if (status.activeVersion === lock.version || status.targetVersion === lock.version) continue
+        const status = engineStatusOf(engines, engine)
+        if (status?.activeVersion === lock.version || status?.targetVersion === lock.version) continue
         dispatched.push({ deviceId: row.id, engine, version: lock.version })
         void this.ensure(row.id, engine).catch(error => {
           this.deps.logger.warn(
@@ -154,7 +162,10 @@ export class EngineService {
     return dispatched
   }
 
-  /** 向单个在线设备触发引擎原生自更新（claude / codex / opencode / agy 统一支持）；在途请求合并。 */
+  /**
+   * 兼容保留：向单个在线设备触发引擎更新；
+   * 在统一托管架构下优先走 `ensure`，保留 `engines.updateSystem` 兼容旧版请求。
+   */
   updateSystem(deviceId: string, engine: EngineName): Promise<EngineSystemUpdateResponse> {
     if (this.deps.store.getDevice(deviceId) === undefined) {
       return Promise.reject(protocolError('NOT_FOUND', `unknown device ${deviceId}`))
@@ -192,7 +203,9 @@ export class EngineService {
     return request
   }
 
-  /** 向全部在线且已安装指定引擎的设备派发原生自更新。 */
+  /**
+   * 同步全部在线设备的指定引擎至目标版本（含未安装设备自动补齐安装，跳过策略为 off 的设备）。
+   */
   async updateSystemAllOnline(
     engine: EngineName,
   ): Promise<AgentConfigSystemEngineUpdateResponse> {
@@ -217,7 +230,7 @@ export class EngineService {
             deviceId: row.id,
             hostname: row.hostname,
             status: 'skipped',
-            reason: '设备端版本较旧，不支持远程更新',
+            reason: '设备端版本较旧，不支持托管安装',
           }),
         )
         continue
@@ -228,25 +241,49 @@ export class EngineService {
             deviceId: row.id,
             hostname: row.hostname,
             status: 'skipped',
-            reason: '设备端版本较旧，不支持远程更新',
+            reason: '设备端版本较旧，不支持此引擎托管安装',
           }),
         )
         continue
       }
-      const status = engineStatusOf(row.engines ?? missingEngines(), engine)
-      if (status === undefined || status.status === 'missing') {
+      if (this.deps.store.getEnginePolicy(row.id) === 'off') {
         tasks.push(
           Promise.resolve({
             deviceId: row.id,
             hostname: row.hostname,
             status: 'skipped',
-            reason: `未安装 ${engine}`,
+            reason: '设备已关闭自动/批量下发',
+          }),
+        )
+        continue
+      }
+      const platform = normalizePlatform(row.os, row.arch)
+      if (platform === undefined) {
+        tasks.push(
+          Promise.resolve({
+            deviceId: row.id,
+            hostname: row.hostname,
+            status: 'skipped',
+            reason: `不支持的设备平台 ${row.os}/${row.arch}`,
+          }),
+        )
+        continue
+      }
+      const { lock } = this.targetLockFor(engine, platform)
+      const status = engineStatusOf(row.engines ?? missingEngines(), engine)
+      if (status?.status === 'ready' && status.activeVersion === lock.version) {
+        tasks.push(
+          Promise.resolve({
+            deviceId: row.id,
+            hostname: row.hostname,
+            status: 'skipped',
+            reason: `已是目标版本 v${lock.version}`,
           }),
         )
         continue
       }
       tasks.push(
-        this.updateSystem(row.id, engine)
+        this.ensure(row.id, engine)
           .then((): AgentConfigSystemEngineUpdateItem => {
             dispatched.push(row.id)
             return {
@@ -258,7 +295,7 @@ export class EngineService {
           .catch((error: unknown): AgentConfigSystemEngineUpdateItem => {
             const msg = asProtocolError(error).message
             const reason = msg.length > 500 ? `${msg.slice(0, 499)}…` : msg
-            this.deps.logger.warn(`engines.updateSystem(${engine}) for ${row.id} failed: ${reason}`)
+            this.deps.logger.warn(`engines.ensure(${engine}) for ${row.id} failed: ${reason}`)
             return {
               deviceId: row.id,
               hostname: row.hostname,
@@ -296,9 +333,9 @@ export class EngineService {
     return { engines }
   }
 
-  /** 设备上线（hello 完成）：四引擎已统一为本机系统 CLI，上线不再自动下发 npm 锁表安装。 */
-  onHello(_deviceId: string): void {
-    // 系统引擎由设备本机安装与探测，按需通过 engines.updateSystem 或 EngineAutoUpdater 升级。
+  /** 设备上线（hello 完成）：按设备策略自动下发缺失或版本未对齐的已启用引擎。 */
+  onHello(deviceId: string): void {
+    this.autoEnsure(deviceId)
   }
 
   /** hello/heartbeat/engines.status 更新了持久化状态。 */
@@ -325,15 +362,15 @@ export class EngineService {
     if (platform === undefined) return
 
     const engines = row.engines ?? missingEngines()
-    // 系统引擎（agy）由设备自管，不进锁表、不自动安装（A1）。
-    for (const engine of MANAGED_ENGINES) {
+    for (const engine of ENGINE_NAMES) {
+      if (isSystemEngine(engine) && !this.deps.brokerHub.hasEnginesV2(deviceId)) continue
+      if (this.deps.isEngineEnabled?.(deviceId, engine) === false) continue
       const { lock, custom } = this.targetLockFor(engine, platform)
       if (custom && !this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v3')) continue
-      const status = engines[engine]
-      if (status.status === 'installing' || status.status === 'failed') continue
-      if (status.activeVersion === lock.version) continue
-      // 已计划安装到锁定版本（或在途合并）时不重复下发。
-      if (status.targetVersion === lock.version) continue
+      const status = engineStatusOf(engines, engine)
+      if (status?.status === 'installing' || status?.status === 'failed') continue
+      if (status?.activeVersion === lock.version) continue
+      if (status?.targetVersion === lock.version) continue
       void this.ensure(deviceId, engine).catch(error => {
         this.deps.logger.warn(
           `engines.ensure(${engine}) for ${deviceId} failed: ${asProtocolError(error).message}`,

@@ -1,6 +1,8 @@
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
+import { isSystemEngine, isSystemEngineEnabled, resolveAgentConfig } from '@starhive/protocol'
+
 import type { BrokerConfig, BrokerConfigParams } from './config.js'
 import { ConfigManager, DEFAULT_CONFIG_PARAMS } from './config.js'
 import { AgentConfigStore } from './agentConfigStore.js'
@@ -10,6 +12,7 @@ import { AuthorityService } from './authority.js'
 import { BrokerEventBus } from './broker/events.js'
 import { BrokerHub } from './brokerHub.js'
 import { EngineAutoUpdater } from './engineAutoUpdater.js'
+import { createEngineRegistry } from './engineRegistry.js'
 import { EngineService } from './engineService.js'
 import { normalizePublicUrl } from './install-script.js'
 import { NetService } from './net.js'
@@ -266,11 +269,16 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
     brokerEvents.on('brokerDisconnected', (deviceId, gen) => uiHub.brokerDisconnected(deviceId, gen))
 
     let ensureAllOnline: (
-      engines?: readonly ('claude' | 'codex' | 'opencode')[],
-    ) => Array<{ deviceId: string; engine: 'claude' | 'codex' | 'opencode'; version: string }> = () => []
+      engines?: readonly ('claude' | 'codex' | 'opencode' | 'agy')[],
+    ) => Array<{ deviceId: string; engine: 'claude' | 'codex' | 'opencode' | 'agy'; version: string }> = () => []
     let onAgentConfigChanged: () => void = () => {}
+    let getReleaseProxyUrl: () => string | undefined = () => undefined
 
     const agentConfigStore = new AgentConfigStore(root, logger)
+    const engineRegistry = createEngineRegistry({
+      clock,
+      getProxyUrl: () => getReleaseProxyUrl(),
+    })
     const agentConfigService = new AgentConfigService({
       store: agentConfigStore,
       deviceStore: store,
@@ -279,6 +287,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       clock,
       logger,
       requestTimeoutMs: timeouts.requestTimeoutMs,
+      engineRegistry,
       ...(options.autoSyncProviderModels !== undefined
         ? { autoSyncProviderModels: options.autoSyncProviderModels }
         : {}),
@@ -341,6 +350,12 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       uiHub: () => uiHub,
       logger,
       getEngineVersions: () => agentConfigStore.getConfig().engineVersions,
+      isEngineEnabled: (deviceId, engine) => {
+        if (!agentConfigStore.hasConfig()) return true
+        const effective = resolveAgentConfig(agentConfigStore.getConfig(), deviceId)
+        if (isSystemEngine(engine)) return isSystemEngineEnabled(effective, engine)
+        return effective.engines[engine].enabled
+      },
     })
     ensureAllOnline = engines => engineService.ensureAllOnline(engines)
     const engineAutoUpdater = new EngineAutoUpdater({
@@ -403,6 +418,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
         ? { initialDelayMs: options.releaseSyncInitialDelayMs }
         : {}),
     })
+    getReleaseProxyUrl = () => githubSync.getSourceConfig().proxyUrl
     listUpdates = ids => {
       if (ids === undefined || ids.length === 0) return releasesHub.listUpdates({ limit: 50 })
       return ids

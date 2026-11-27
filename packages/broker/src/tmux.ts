@@ -99,6 +99,8 @@ export interface TmuxManagerOptions {
   onServerUnavailable?: () => void
   /** 新建会话后确认其存活的等待时间，默认 350ms。 */
   createSettleMs?: number
+  /** Broker 托管引擎可执行文件符号链接目录（`<root>/engines/bin`），前置注入会话 PATH。 */
+  managedBinDir?: string
 }
 
 export interface CreateSessionInput {
@@ -230,6 +232,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
   const generateName = options.generateName ?? defaultSessionName
   const managed = options.managed === true
   const createSettleMs = Math.max(0, Math.floor(options.createSettleMs ?? 350))
+  const managedBinDir = options.managedBinDir
 
   function notifyUnavailable(): void {
     try {
@@ -304,7 +307,11 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
             ? (commands.agy ?? env.STARHIVE_BROKER_AGY_CMD ?? 'agy')
             : (commands.claude ?? env.STARHIVE_BROKER_CLAUDE_CMD ?? 'claude')
     const command = splitCommand(override).map(shellQuote).join(' ')
-    return { argv: [loginShell(), '-lc', `exec ${command}`], label: override }
+    const pathPrefix =
+      managedBinDir !== undefined && managedBinDir.length > 0
+        ? `export PATH=${shellQuote(managedBinDir)}:"$PATH"; `
+        : ''
+    return { argv: [loginShell(), '-lc', `${pathPrefix}exec ${command}`], label: override }
   }
 
   function parseSessionLine(line: string): SessionInfo | 'internal' | null {
@@ -427,6 +434,10 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
       // 新建会话与 @starhive_kind/@starhive_cwd 用同一次 tmux 调用（`\;` 分隔）完成，
       // 避免会话提前退出导致后续 set-option 单独失败。参数以 argv 传递，不经 shell 拼接。
       // set-option 的 -t 不接受 `=` 前缀（tmux 3.4 实测），刚创建的会话名精确匹配。
+      const envArgs =
+        managedBinDir !== undefined && managedBinDir.length > 0
+          ? ['-e', `PATH=${managedBinDir}${env.PATH !== undefined && env.PATH.length > 0 ? `:${env.PATH}` : ''}`]
+          : []
       await run([
         'new-session',
         '-d',
@@ -434,6 +445,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
         name,
         '-c',
         input.cwd,
+        ...envArgs,
         ...launch.argv,
         ';',
         'set-option',

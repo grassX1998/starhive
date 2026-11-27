@@ -493,21 +493,21 @@ describe('AgentConfigView', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
 
     // 默认「按插件」视角：含失败设备的 OpenCode 自动展开，展示失败摘要并可打开全宽日志抽屉
-    expect(await screen.findByText('更新失败')).toBeInTheDocument()
+    expect(await screen.findByText('安装失败')).toBeInTheDocument()
     expect(screen.getByText('网络超时，已中止')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '查看原因' }))
     expect(screen.getByRole('button', { name: '复制错误' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '收起' }))
 
-    // 展开 Claude 插件卡片，在固定 4 列明细表中点击单设备更新，toast 使用插件原生命令而非硬编码 agy
-    fireEvent.click(screen.getByRole('button', { name: /Claude.*claude update/ }))
-    expect(await screen.findByText(/系统安装 · v/)).toBeInTheDocument()
-    const updateClaudeBtn = screen.getByRole('button', { name: '更新 alpha 上的 Claude' })
-    fireEvent.click(updateClaudeBtn)
-    await waitFor(() => expect(api.updateDeviceSystemEngine).toHaveBeenCalledWith('d-1', 'claude'))
-    expect(onToast).toHaveBeenCalledWith('已通知 alpha 执行 claude update')
+    // 展开 Claude 插件卡片：设备版本低于目标版本时显示「同步」按钮，点击调用 ensureDeviceEngine
+    fireEvent.click(screen.getByRole('button', { name: /Claude.*目标 v/ }))
+    expect(await screen.findByText(/已安装 · v/)).toBeInTheDocument()
+    const syncClaudeBtn = screen.getByRole('button', { name: '同步 alpha 上的 Claude' })
+    fireEvent.click(syncClaudeBtn)
+    await waitFor(() => expect(api.ensureDeviceEngine).toHaveBeenCalledWith('d-1', 'claude'))
+    expect(onToast).toHaveBeenCalledWith(expect.stringContaining('已向 alpha 下发 Claude'))
 
-    // 切换到「按设备」视角，可查看各设备下的插件明细与未安装折叠区
+    // 切换到「按设备」视角，可查看各设备下的插件明细与安装策略
     const groupSwitch = screen.getByRole('group', { name: '运行状态分组视角' })
     fireEvent.click(within(groupSwitch).getByRole('button', { name: /按设备/ }))
     expect(await screen.findByRole('button', { name: /alpha.*linux/i })).toBeInTheDocument()
@@ -519,7 +519,7 @@ describe('AgentConfigView', () => {
     expect(screen.getByText('网络超时，已中止')).toBeInTheDocument()
   })
 
-  it('按插件卡片展示汇总版本与原生命令，支持全部更新、展开未安装明细且按插件动态提示 CLI', async () => {
+  it('按插件卡片展示目标版本，支持全部同步、未安装设备一键安装及单设备版本同步', async () => {
     const api = makeFakeApi(makeConfig())
     const devices = makeDevices()
     devices[0] = {
@@ -553,48 +553,45 @@ describe('AgentConfigView', () => {
     await waitForView()
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
 
-    // 插件卡片头部汇总版本与各插件原生自更新命令
+    // 插件卡片头部汇总版本与目标锁版本
     expect(await screen.findByText('v1.5.14 · 1/2 在线已装')).toBeInTheDocument()
-    expect(screen.getByText('agy update')).toBeInTheDocument()
-    expect(screen.getByText('claude update')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '全部更新 Antigravity' }))
+    fireEvent.click(screen.getByRole('button', { name: '全部同步 Antigravity' }))
     await waitFor(() => expect(api.updateSystemEngineAll).toHaveBeenCalledWith({ engine: 'agy' }))
-    expect(onToast).toHaveBeenCalledWith('已通知 1 台在线设备执行 agy update')
+    expect(onToast).toHaveBeenCalledWith('已向 1 台在线设备下发 Antigravity 安装/同步')
 
-    // 展开 Antigravity 插件卡片：已安装在线设备有「更新」按钮；未安装设备折叠于尾栏，点击「展开明细」后按 agy 动态提示且无更新按钮
-    fireEvent.click(screen.getByRole('button', { name: /Antigravity.*agy update/ }))
+    // 展开 Antigravity 插件卡片：已安装旧版设备显示「同步」，未安装设备展开后可直接点击「安装」
+    fireEvent.click(screen.getByRole('button', { name: /Antigravity.*目标 v/ }))
     const agyCard = screen
-      .getByRole('button', { name: /Antigravity.*agy update/ })
+      .getByRole('button', { name: /Antigravity.*目标 v/ })
       .closest('.rt-card') as HTMLElement
-    expect(within(agyCard).getByText('系统安装 · v1.5.14')).toBeInTheDocument()
+    expect(within(agyCard).getByText('已安装 · v1.5.14')).toBeInTheDocument()
     expect(within(agyCard).getByText(/未安装 \(1 台\)：/)).toBeInTheDocument()
 
     fireEvent.click(within(agyCard).getByRole('button', { name: '展开明细' }))
     const rows = within(agyCard).getAllByRole('row')
     const gammaRow = rows.find(row => row.textContent?.includes('gamma'))!
     expect(gammaRow).toHaveTextContent('未安装')
-    expect(gammaRow).toHaveTextContent('在设备上安装 agy CLI 后自动探测')
-    expect(within(gammaRow).queryByRole('button', { name: /更新/ })).toBeNull()
+    const installAgyBtn = within(gammaRow).getByRole('button', { name: '安装 gamma 上的 Antigravity' })
+    fireEvent.click(installAgyBtn)
+    await waitFor(() => expect(api.ensureDeviceEngine).toHaveBeenCalledWith('d-3', 'agy'))
 
     fireEvent.click(
-      within(agyCard).getByRole('button', { name: '更新 alpha 上的 Antigravity' }),
+      within(agyCard).getByRole('button', { name: '同步 alpha 上的 Antigravity' }),
     )
-    await waitFor(() => expect(api.updateDeviceSystemEngine).toHaveBeenCalledWith('d-1', 'agy'))
-    expect(onToast).toHaveBeenCalledWith('已通知 alpha 执行 agy update')
+    await waitFor(() => expect(api.ensureDeviceEngine).toHaveBeenCalledWith('d-1', 'agy'))
 
-    // 触发非 Antigravity 引擎更新时提示各自 CLI 命令
-    fireEvent.click(screen.getByRole('button', { name: /Claude.*claude update/ }))
+    // 触发非 Antigravity 引擎同步同样走 ensureDeviceEngine
+    fireEvent.click(screen.getByRole('button', { name: /Claude.*目标 v/ }))
     const claudeCard = screen
-      .getByRole('button', { name: /Claude.*claude update/ })
+      .getByRole('button', { name: /Claude.*目标 v/ })
       .closest('.rt-card') as HTMLElement
     fireEvent.click(
-      within(claudeCard).getByRole('button', { name: '更新 alpha 上的 Claude' }),
+      within(claudeCard).getByRole('button', { name: '同步 alpha 上的 Claude' }),
     )
-    await waitFor(() => expect(api.updateDeviceSystemEngine).toHaveBeenCalledWith('d-1', 'claude'))
-    expect(onToast).toHaveBeenCalledWith('已通知 alpha 执行 claude update')
+    await waitFor(() => expect(api.ensureDeviceEngine).toHaveBeenCalledWith('d-1', 'claude'))
   })
 
-  it('未安装引擎按各自二进制名称提示，探测出错时可展开查看原因', async () => {
+  it('未安装引擎展示一键安装入口，安装/状态错误可展开查看原因', async () => {
     const api = makeFakeApi(makeConfig())
     const devices = makeDevices().map(device =>
       device.deviceId === 'd-1'
@@ -605,7 +602,7 @@ describe('AgentConfigView', () => {
               codex: { status: 'ready' as const, activeVersion: '0.162.1' },
               opencode: {
                 status: 'missing' as const,
-                error: 'opencode --version 失败：退出码 0',
+                error: 'download failed with HTTP 503',
               },
               agy: { status: 'missing' as const },
             },
@@ -626,17 +623,18 @@ describe('AgentConfigView', () => {
     await waitForView()
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
 
-    // OpenCode 存在探测错误，自动展开并在全宽错误抽屉展示探测错误日志
+    // OpenCode 存在错误，自动展开并在全宽错误抽屉展示错误日志，同时可直接点击「安装」
     const opencodeCard = (
-      await screen.findByRole('button', { name: /OpenCode.*opencode upgrade/ })
+      await screen.findByRole('button', { name: /OpenCode.*目标 v/ })
     ).closest('.rt-card') as HTMLElement
-    expect(within(opencodeCard).getByText('在设备上安装 opencode CLI 后自动探测')).toBeInTheDocument()
-    expect(opencodeCard).not.toHaveTextContent('安装 agy')
+    expect(
+      within(opencodeCard).getByRole('button', { name: '安装 alpha 上的 OpenCode' }),
+    ).toBeInTheDocument()
     fireEvent.click(within(opencodeCard).getByRole('button', { name: '查看原因' }))
     expect(within(opencodeCard).getByRole('button', { name: '复制错误' })).toBeInTheDocument()
-    expect(within(opencodeCard).getAllByText('opencode --version 失败：退出码 0').length).toBeGreaterThan(0)
+    expect(within(opencodeCard).getAllByText('download failed with HTTP 503').length).toBeGreaterThan(0)
 
-    // 切换到「按设备」并展开未安装项，验证 Claude / Antigravity 各自使用对应二进制名称提示
+    // 切换到「按设备」并展开未安装项，验证 Claude / Antigravity 均提供「安装」按钮
     const groupSwitch = screen.getByRole('group', { name: '运行状态分组视角' })
     fireEvent.click(within(groupSwitch).getByRole('button', { name: /按设备/ }))
     fireEvent.click(await screen.findByRole('button', { name: /alpha.*linux/i }))
@@ -644,8 +642,12 @@ describe('AgentConfigView', () => {
       .getByRole('button', { name: /alpha.*linux/i })
       .closest('.rt-card') as HTMLElement
     fireEvent.click(within(alphaCard).getByRole('button', { name: '展开明细' }))
-    expect(within(alphaCard).getByText('在设备上安装 claude CLI 后自动探测')).toBeInTheDocument()
-    expect(within(alphaCard).getByText('在设备上安装 agy CLI 后自动探测')).toBeInTheDocument()
+    expect(
+      within(alphaCard).getByRole('button', { name: '安装 alpha 上的 Claude' }),
+    ).toBeInTheDocument()
+    expect(
+      within(alphaCard).getByRole('button', { name: '安装 alpha 上的 Antigravity' }),
+    ).toBeInTheDocument()
   })
 
   it('Antigravity 插件全局开关与设备覆盖随保存写入 systemEngines，且支持 Subagents 标签页', async () => {
@@ -766,8 +768,8 @@ describe('AgentConfigView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
 
-    // 1. 总览中全部四个引擎均支持一键系统自更新
-    fireEvent.click(await screen.findByRole('button', { name: '全部更新 Claude' }))
+    // 1. 总览中全部四个引擎均支持一键同步全部在线设备
+    fireEvent.click(await screen.findByRole('button', { name: '全部同步 Claude' }))
     await waitFor(() =>
       expect(api.updateSystemEngineAll).toHaveBeenCalledWith({ engine: 'claude' }),
     )
