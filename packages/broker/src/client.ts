@@ -269,7 +269,8 @@ export class BrokerClient {
       },
       scheduleTmuxProbe: () => this.tmuxProbe.schedule(),
       hasFeature: feature => this.hasFeature(feature),
-      getNegotiated: () => this.transport.negotiatedFeatures,
+      getNegotiated: () =>
+        this.zeroHub ? this.requestedFeatures() : this.transport.negotiatedFeatures,
       getWsBufferedAmount: () => this.transport.bufferedAmount,
       sendBinary: frame => this.transport.sendBinary(frame),
       sendEvent: (op, body) => this.transport.sendEvent(op, body),
@@ -451,9 +452,9 @@ export class BrokerClient {
     return this.agentConfig
   }
 
-  /** 当前连接协商到的特性（未连接为空）。 */
+  /** 当前连接或 Zero-Hub / Peer 会话协商到的特性。 */
   get negotiatedFeatures(): readonly BrokerFeature[] {
-    return [...this.transport.negotiatedFeatures]
+    return this.zeroHub ? this.requestedFeatures() : [...this.transport.negotiatedFeatures]
   }
 
   get state(): BrokerClientState {
@@ -552,6 +553,7 @@ export class BrokerClient {
   }
 
   private hasFeature(feature: BrokerFeature): boolean {
+    if (this.zeroHub) return this.requestedFeatures().includes(feature)
     return this.transport.hasFeature(feature)
   }
 
@@ -951,7 +953,7 @@ export class BrokerClient {
       home: this.home,
       toolsEnv: this.toolsEnv,
       logger: this.logger,
-      negotiated: this.transport.negotiatedFeatures,
+      negotiated: this.zeroHub ? this.requestedFeatures() : this.transport.negotiatedFeatures,
       chatCapable: this.chatCapable,
       exec: this.exec,
       tmux: this.tmux,

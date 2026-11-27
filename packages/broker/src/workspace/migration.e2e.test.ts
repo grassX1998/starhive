@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync } from 'node:crypto'
+import { createHash, generateKeyPairSync, X509Certificate } from 'node:crypto'
 import {
   existsSync,
   mkdtempSync,
@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { createEmptyTailnetPolicyModel } from '@starhive/protocol'
+import { DEFAULT_PEER_PORT, createEmptyTailnetPolicyModel } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { BrokerClient } from '../client.js'
@@ -20,8 +20,10 @@ import { main as cliMain } from '../main.js'
 import { WORKSPACE_TAILNET_POLICY_KEY, type WorkspaceTailnetPolicyRecord } from '../tailnet/index.js'
 import { uniqueTmuxSocket } from '../test-helpers.js'
 import { readTrustKeys } from '../trust.js'
-import { inspectHubState, migrateHubToZeroHub } from './migration.js'
+import { generateDeviceIdentity } from './crypto.js'
+import { inspectHubState, migrateHubToZeroHub, type WorkspaceMemberBundle } from './migration.js'
 import { WorkspaceRuntime } from './runtime.js'
+import { ensureWorkspaceSelfSignedTls } from './tls.js'
 
 const cleanups: Array<() => Promise<void> | void> = []
 
@@ -52,6 +54,7 @@ async function httpsJson(input: {
   path: string
   cookie?: string
   body?: unknown
+  ca?: string
 }): Promise<{ status: number; body: Record<string, unknown>; setCookie?: string }> {
   return new Promise((resolve, reject) => {
     const payload = input.body !== undefined ? JSON.stringify(input.body) : undefined
@@ -61,7 +64,7 @@ async function httpsJson(input: {
         port: input.port,
         path: input.path,
         method: input.method,
-        rejectUnauthorized: false,
+        ...(input.ca !== undefined ? { ca: input.ca, rejectUnauthorized: true } : { rejectUnauthorized: false }),
         headers: {
           host: `127.0.0.1:${input.port}`,
           origin: `https://127.0.0.1:${input.port}`,
@@ -97,11 +100,25 @@ function createFixtureLegacyHub(hubRoot: string, netDir: string): {
   secretValue: string
   blobSha: string
   trustPubPem: string
+  hubCertPem: string
 } {
   const stateDir = join(hubRoot, 'state')
   const blobDir = join(stateDir, 'agent-blobs')
   mkdirSync(blobDir, { recursive: true })
   mkdirSync(netDir, { recursive: true })
+
+  // 模拟旧 Hub 持有的受信任 TLS 证书（带多 SAN IP，包含不可绑定的过渡期保留 IP 以验证优雅降级）
+  const hubTlsTmp = makeTempDir('starhive-p3-hub-tls-')
+  const hubTlsMat = ensureWorkspaceSelfSignedTls({
+    stateDir: hubTlsTmp,
+    identity: generateDeviceIdentity('legacy-hub-tls'),
+    extraIps: ['198.51.100.10'],
+  })
+  const hubTlsDir = join(stateDir, 'tls')
+  mkdirSync(hubTlsDir, { recursive: true })
+  writeFileSync(join(hubTlsDir, 'server.key'), hubTlsMat.keyPem, { mode: 0o600 })
+  writeFileSync(join(hubTlsDir, 'server.crt'), hubTlsMat.certPem, { mode: 0o644 })
+  writeFileSync(join(hubTlsDir, 'ca.crt'), hubTlsMat.caPem, { mode: 0o644 })
 
   const adminToken = 'legacy-hub-admin-passphrase-2026'
   writeFileSync(join(stateDir, 'admin-token'), `${adminToken}\n`, { mode: 0o600 })
@@ -249,7 +266,7 @@ function createFixtureLegacyHub(hubRoot: string, netDir: string): {
   ).run(JSON.stringify(model))
   db.close()
 
-  return { adminToken, secretValue, blobSha, trustPubPem }
+  return { adminToken, secretValue, blobSha, trustPubPem, hubCertPem: hubTlsMat.certPem }
 }
 
 describe('Phase 3 Hub -> Zero-Hub migration E2E', () => {
@@ -338,6 +355,29 @@ describe('Phase 3 Hub -> Zero-Hub migration E2E', () => {
     expect(providerCfg.apiKeyFile).toBe(join(netDir, 'headscale-api-key'))
     expect(providerCfg.apiUrl).toBe('http://127.0.0.1:18080')
 
+    // 3b. 验证旧 Hub 受信任 TLS 证书已同步复制到 Broker state/tls，且初始 NS4 路由已在冷启动前预签名就绪
+    expect(readFileSync(join(rootBrokerDir, 'state', 'tls', 'device.crt'), 'utf8')).toBe(
+      fixture.hubCertPem,
+    )
+    expect(readFileSync(join(rootBrokerDir, 'state', 'tls', 'ca.crt'), 'utf8')).toBe(
+      fixture.hubCertPem,
+    )
+    const seededRuntime = WorkspaceRuntime.load({ root: rootBrokerDir })!
+    const seededDir = seededRuntime.toPeerDirectoryDocument()
+    const seededById = new Map(seededDir.devices.map(d => [d.deviceId, d]))
+    expect(seededById.get('dev-root')).toMatchObject({
+      tailnetIp: '100.64.0.3',
+      peerPort: DEFAULT_PEER_PORT,
+    })
+    expect(seededById.get('dev-trusted')).toMatchObject({
+      tailnetIp: '100.64.0.5',
+      peerPort: DEFAULT_PEER_PORT,
+    })
+    expect(seededById.get('dev-worker')).toMatchObject({
+      tailnetIp: '100.64.0.4',
+      peerPort: DEFAULT_PEER_PORT,
+    })
+
     // 4. 重复执行不带 force 会被安全拦截
     await expect(
       migrateHubToZeroHub({ hubRoot, brokerRoot: rootBrokerDir, netDir, bundlesDir }),
@@ -346,6 +386,12 @@ describe('Phase 3 Hub -> Zero-Hub migration E2E', () => {
     // 5. 使用真实 Broker CLI `workspace apply-bundle` 在 worker 节点导入迁移包
     const workerEntry = summary.members.find(m => m.deviceId === 'dev-worker')
     expect(workerEntry?.bundlePath).toBeDefined()
+    const workerBundle = JSON.parse(
+      readFileSync(workerEntry!.bundlePath!, 'utf8'),
+    ) as WorkspaceMemberBundle
+    expect(workerBundle.snapshot.ns4['dev-root']?.data.tailnetIp).toBe('100.64.0.3')
+    expect(workerBundle.snapshot.ns4['dev-worker']?.data.tailnetIp).toBe('100.64.0.4')
+    expect(workerBundle.snapshot.ns4['dev-worker']?.data.peerPort).toBe(DEFAULT_PEER_PORT)
     let applyOut = ''
     const applyCode = await cliMain(
       [
@@ -406,6 +452,7 @@ describe('Phase 3 Hub -> Zero-Hub migration E2E', () => {
       root: workerBrokerDir,
       hostname: 'gpu-node',
       version: '0.22.0',
+      chatSupported: true,
       toolsDetector: async () => ({ codex: false, claude: false }),
       tailnetDetector: async () => ({ ip: '127.0.0.1', name: 'gpu-node' }),
       mesh: {
@@ -435,6 +482,7 @@ describe('Phase 3 Hub -> Zero-Hub migration E2E', () => {
       root: rootBrokerDir,
       hostname: 'hub-node',
       version: '0.22.0',
+      chatSupported: true,
       toolsDetector: async () => ({ codex: false, claude: false }),
       tailnetDetector: async () => ({ ip: '127.0.0.1', name: 'hub-node' }),
       mesh: {
@@ -444,7 +492,7 @@ describe('Phase 3 Hub -> Zero-Hub migration E2E', () => {
         peerHosts: ['127.0.0.1'],
         webSupported: true,
         webEnabled: true,
-        webBind: 'loopback',
+        webBind: 'tailnet',
         webPort: 0,
         webDir,
         tailnetProvider: null,
@@ -458,6 +506,24 @@ describe('Phase 3 Hub -> Zero-Hub migration E2E', () => {
     rootBroker.start()
     portMap.set('dev-root', await rootBroker.startPeerServer())
 
+    // 7.0 Zero-Hub 模式下无需 Hub WebSocket 握手也应完整启用本地全部特性（回归：chat.v3 / tasks.v1 / engines.v2 等）
+    for (const broker of [rootBroker, workerBroker]) {
+      expect(broker.chatCapable).toBe(true)
+      expect(broker.negotiatedFeatures).toEqual(
+        expect.arrayContaining([
+          'chat.v2',
+          'chat.v3',
+          'tasks.v1',
+          'subtasks.v1',
+          'engines.v2',
+          'agentConfig.v3',
+          'scm.v1',
+          'mesh.v1',
+          'workspace.v1',
+        ]),
+      )
+    }
+
     expect(await rootBroker.activePeerPool!.ensureConnected('dev-worker', 5_000)).toBe(true)
     await waitFor(
       () =>
@@ -466,14 +532,29 @@ describe('Phase 3 Hub -> Zero-Hub migration E2E', () => {
         workerBroker.agentConfigManager?.currentRev() === 5,
     )
 
-    // 7a. 旧 Hub admin-token 可无缝登录两台节点的本地 Web！
+    // 7a. 旧 Hub admin-token 可无缝登录两台节点的本地 Web；Root 严格使用迁移过来的受信任 TLS 证书（rejectUnauthorized=true 校验通过）
     const rootLogin = await httpsJson({
       port: rootBroker.localWeb!.activePort,
       method: 'POST',
       path: '/api/login',
       body: { token: fixture.adminToken },
+      ca: fixture.hubCertPem,
     })
     expect(rootLogin.status).toBe(200)
+    const rootInfo = await httpsJson({
+      port: rootBroker.localWeb!.activePort,
+      method: 'GET',
+      path: '/api/gateway',
+      cookie: rootLogin.setCookie!,
+      ca: fixture.hubCertPem,
+    })
+    expect(rootInfo.status).toBe(200)
+    const expectedCaFp = createHash('sha256')
+      .update(new X509Certificate(fixture.hubCertPem).raw)
+      .digest('hex')
+    expect((rootInfo.body.tls as { caFingerprint?: string } | undefined)?.caFingerprint).toBe(
+      expectedCaFp,
+    )
     const workerLogin = await httpsJson({
       port: workerBroker.localWeb!.activePort,
       method: 'POST',
