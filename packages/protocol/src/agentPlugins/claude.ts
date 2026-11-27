@@ -11,10 +11,10 @@ export const CLAUDE_AGENT_PLUGIN: ManagedAgentPluginDescriptor<'claude'> = {
   id: 'claude',
   label: 'Claude',
   shortLabel: 'Claude',
-  description: 'Anthropic Claude Code 系统 CLI 引擎，支持原生 Plan 模式、工具受限 Subagents、Skills 与 MCP。',
+  description: 'Anthropic Claude Code 引擎（Broker 统一托管版本与安装），支持原生 Plan 模式、工具受限 Subagents、Skills 与 MCP。',
   icon: 'claude',
   lifecycle: {
-    kind: 'system-cli',
+    kind: 'managed',
     binary: 'claude',
     updateArgs: ['update'],
     updateCommandDisplay: 'claude update',
@@ -36,6 +36,7 @@ export const CLAUDE_AGENT_PLUGIN: ManagedAgentPluginDescriptor<'claude'> = {
       },
     },
     defaultLock: ENGINE_LOCK.claude,
+    supportsArbitraryVersion: true,
   },
   auth: {
     modes: ['provider', 'subscription'],

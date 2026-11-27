@@ -408,9 +408,8 @@ export async function dispatchBrokerRequest(
     }
     case 'engines.ensure': {
       ctx.requireFeature('engines.v1')
-      if (ctx.systemEngines !== null) {
-        await ctx.systemEngines.update(frame.body.engine)
-        return {}
+      if (isSystemEngine(frame.body.engine)) {
+        ctx.requireFeature('engines.v2')
       }
       await ctx.requireEngines().ensure(frame.body.engine, frame.body.version, frame.body.lockEntry)
       return {}

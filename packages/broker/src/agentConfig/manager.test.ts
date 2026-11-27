@@ -69,7 +69,7 @@ function makeConfig(rev: number, overrides: Partial<EffectiveAgentConfig> = {}):
 }
 
 function readyEngines(
-  status: { status: 'ready' | 'missing' | 'installing' | 'failed'; activeVersion?: string } = {
+  status: { status: 'ready' | 'missing' | 'installing' | 'failed'; activeVersion?: string; error?: string } = {
     status: 'ready',
     activeVersion: '2.1.330',
   },
@@ -80,6 +80,24 @@ function readyEngines(
       status.activeVersion === undefined
         ? null
         : { version: status.activeVersion, binPath: '/usr/bin/true' },
+  }
+}
+
+function fakeEngines(
+  overrides: Partial<
+    Record<
+      'claude' | 'codex' | 'opencode' | 'agy',
+      { status: 'ready' | 'missing' | 'installing' | 'failed'; activeVersion?: string; error?: string }
+    >
+  >,
+): Pick<EngineManager, 'statusOf' | 'installed'> {
+  return {
+    statusOf: engine => overrides[engine] ?? { status: 'missing' },
+    installed: engine => {
+      const entry = overrides[engine]
+      if (entry === undefined || entry.activeVersion === undefined) return null
+      return { version: entry.activeVersion, binPath: `/fake/${engine}/${entry.activeVersion}` }
+    },
   }
 }
 
@@ -395,41 +413,52 @@ function agyConfig(rev: number, overrides: Partial<EffectiveAgentConfig> = {}): 
 }
 
 describe('system engine runtime (agy, A5)', () => {
-  it('系统探测非 ready → not-installed；未注入探测器同样不可用', async () => {
+  it('Broker 未托管安装 agy → not-installed；错误状态透传失败原因', async () => {
     const root = await tempDir()
     const { manager } = makeManager({
       root,
-      system: fakeSystem({ status: { status: 'missing', error: 'agy 未找到' } }),
+      engines: fakeEngines({ agy: { status: 'missing', error: 'agy 未找到' } }),
+      system: fakeSystem(),
     })
     const result = await manager.resolve('agy')
     expect(result).toEqual({ unavailable: { reason: 'not-installed', message: 'agy 未找到' } })
 
-    const { manager: bare } = makeManager({ root })
+    const { manager: bare } = makeManager({
+      root,
+      engines: fakeEngines({ agy: { status: 'missing' } }),
+    })
     const bareResult = await bare.resolve('agy')
     expect('unavailable' in bareResult && bareResult.unavailable.reason).toBe('not-installed')
   })
 
-  it('无配置：configRev=0，MCP 与指令为空，只带代理变量；不检查模型服务', async () => {
+  it('无配置：configRev=0，MCP 与指令为空，带代理变量；从 Broker 托管目录解析 agy，不检查模型服务', async () => {
     const root = await tempDir()
     const system = fakeSystem()
-    const { manager } = makeManager({ root, system })
+    const { manager } = makeManager({
+      root,
+      engines: fakeEngines({ agy: { status: 'ready', activeVersion: '1.5.18' } }),
+      system,
+    })
     const runtime = await manager.resolve('agy')
     expect(runtime).toEqual({
       engine: 'agy',
-      version: '1.5.14',
-      binPath: '/home/u/.local/bin/agy',
+      version: '1.5.18',
+      binPath: '/fake/agy/1.5.18',
       configDir: '',
       configRev: 0,
       env: { https_proxy: 'http://proxy:1' },
       authMode: 'subscription',
       mcpServers: [],
     })
-    expect(system.probes).toBe(1)
   })
 
   it('派生 MCP 转 ACP 形状（SSE、全停用排除）、密钥按值注入、只用全局指令；无模型服务也可用', async () => {
     const root = await tempDir()
-    const { manager } = makeManager({ root, system: fakeSystem() })
+    const { manager } = makeManager({
+      root,
+      engines: fakeEngines({ agy: { status: 'ready', activeVersion: '1.5.18' } }),
+      system: fakeSystem(),
+    })
     const config = agyConfig(2, { model: null })
     const applied = await manager.apply({
       deliveryId: 'd1',
@@ -469,7 +498,11 @@ describe('system engine runtime (agy, A5)', () => {
 
   it('systemEngines.agy.enabled=false → no-config（已被 Agent 配置停用）', async () => {
     const root = await tempDir()
-    const { manager } = makeManager({ root, system: fakeSystem() })
+    const { manager } = makeManager({
+      root,
+      engines: fakeEngines({ agy: { status: 'ready', activeVersion: '1.5.18' } }),
+      system: fakeSystem(),
+    })
     await manager.apply({
       deliveryId: 'd1',
       config: agyConfig(1, { systemEngines: { agy: { enabled: false } } }),
@@ -482,7 +515,11 @@ describe('system engine runtime (agy, A5)', () => {
 
   it('已绑定 rev 的对话取该 rev 的 MCP 与指令，不取最新；旧 rev 被保留不 GC', async () => {
     const root = await tempDir()
-    const { manager } = makeManager({ root, system: fakeSystem() })
+    const { manager } = makeManager({
+      root,
+      engines: fakeEngines({ agy: { status: 'ready', activeVersion: '1.5.18' } }),
+      system: fakeSystem(),
+    })
     const secrets = { 'wolai-token': 'W', 'remote-token': 'R' }
     await manager.apply({ deliveryId: 'd1', config: agyConfig(1), secrets })
     const first = await manager.resolve('agy', { configRev: 1 })

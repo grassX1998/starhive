@@ -1,8 +1,11 @@
 import {
+  ENGINE_LOCK,
   isManagedEngine,
   type DeviceSummary,
+  type EngineInstallPolicy,
   type EngineName,
   type EngineStatus,
+  type EngineVersionCheckItem,
   type ProviderConfig,
   type SystemEngine,
 } from '@starhive/protocol'
@@ -39,6 +42,11 @@ export interface AgentPluginDetailViewProps {
   plugin: WebAgentPlugin
   providers: readonly ProviderConfig[]
   devices: readonly DeviceSummary[]
+  targetVersion: string
+  versionCheckItem?: EngineVersionCheckItem
+  checkingUpdates: boolean
+  applyingVersion: boolean
+  devicePolicies?: Record<string, EngineInstallPolicy>
   probedEngines: Record<string, Partial<Record<EngineName, EngineStatus>>>
   pending: Record<string, boolean>
   openLogs: Record<string, boolean>
@@ -49,6 +57,8 @@ export interface AgentPluginDetailViewProps {
   onToggleLog: (rowKey: string) => void
   onUpdateDeviceEngine: (device: DeviceSummary, engine: EngineName) => void
   onUpdateAllSystem: (engine: EngineName) => void
+  onCheckEngineUpdates: () => void
+  onApplyEngineVersion: (engine: EngineName, version: string | null) => void
   onSyncProviderModels: (provider?: ProviderConfig) => void
   onProbeAuth: (device: DeviceSummary) => void
   onRunAutoUpdate: (engine: EngineName) => void
@@ -64,9 +74,20 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
   const hasSubagents = SubagentsSection !== undefined
 
   const [subtab, setSubtab] = useState<PluginDetailSubtab>('config')
+  const [versionInput, setVersionInput] = useState(props.targetVersion)
+  useEffect(() => {
+    setVersionInput(props.targetVersion)
+  }, [engine, props.targetVersion])
   useEffect(() => {
     if (!hasSubagents && subtab === 'subagents') setSubtab('config')
   }, [hasSubagents, subtab])
+
+  const builtinLockedVersion = ENGINE_LOCK[engine]['linux-x64'].version
+  const hasCustomTarget = ctx.config.engineVersions?.[engine] !== undefined
+  const latestVersion = props.versionCheckItem?.latestVersion
+  const hasNewerVersion =
+    latestVersion !== undefined &&
+    latestVersion.replace(/^v/i, '') !== props.targetVersion.replace(/^v/i, '')
 
   const autoUpdate = engineAutoUpdateSummary(ctx.config)
   const autoChoice = autoUpdate.choiceFor(engine)
@@ -202,16 +223,100 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
             <div className="sect">
               版本与自动热更新
               <span className="grow" />
+              {ctx.canWrite ? (
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={props.checkingUpdates}
+                  onClick={props.onCheckEngineUpdates}
+                >
+                  <Icon name="refresh" />
+                  {props.checkingUpdates
+                    ? AGENT_UI.enginesV2.checkingUpdates
+                    : AGENT_UI.enginesV2.checkUpdates}
+                </button>
+              ) : null}
             </div>
             <div className="grp">
+              <div className="gi">
+                <div className="l">
+                  Broker 托管目标版本（
+                  <span className="mono">{`v${props.targetVersion.replace(/^v/i, '')}`}</span>）
+                  <small>
+                    {`${AGENT_UI.enginesV2.builtinLock(builtinLockedVersion)}${
+                      latestVersion !== undefined
+                        ? ` · ${AGENT_UI.enginesV2.latestNpm(latestVersion)}${hasNewerVersion ? `（${AGENT_UI.enginesV2.updateAvailable}）` : `（${AGENT_UI.enginesV2.upToDate}）`}`
+                        : props.versionCheckItem?.error !== undefined
+                          ? ` · 检查失败：${props.versionCheckItem.error}`
+                          : ''
+                    }`}
+                  </small>
+                </div>
+                {ctx.canWrite ? (
+                  <div className="chips">
+                    {hasNewerVersion && latestVersion !== undefined ? (
+                      <button
+                        type="button"
+                        className="btn sm pri"
+                        disabled={props.applyingVersion}
+                        onClick={() => props.onApplyEngineVersion(engine, latestVersion)}
+                      >
+                        <Icon name="up" />
+                        {props.applyingVersion
+                          ? AGENT_UI.enginesV2.applyingVersion
+                          : AGENT_UI.enginesV2.upgradeToLatest(latestVersion)}
+                      </button>
+                    ) : null}
+                    {descriptor.lifecycle.supportsArbitraryVersion ? (
+                      <>
+                        <input
+                          type="text"
+                          className="inp"
+                          style={{ width: 120 }}
+                          aria-label={`${descriptor.label} 目标版本号`}
+                          value={versionInput}
+                          disabled={props.applyingVersion}
+                          onChange={event => setVersionInput(event.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={
+                            props.applyingVersion ||
+                            versionInput.trim() === '' ||
+                            versionInput.trim().replace(/^v/i, '') ===
+                              props.targetVersion.replace(/^v/i, '')
+                          }
+                          onClick={() => props.onApplyEngineVersion(engine, versionInput.trim())}
+                        >
+                          {props.applyingVersion
+                            ? AGENT_UI.enginesV2.applyingVersion
+                            : AGENT_UI.enginesV2.applyVersion}
+                        </button>
+                      </>
+                    ) : null}
+                    {hasCustomTarget ? (
+                      <button
+                        type="button"
+                        className="btn sm ghost"
+                        disabled={props.applyingVersion}
+                        onClick={() => props.onApplyEngineVersion(engine, null)}
+                      >
+                        {AGENT_UI.enginesV2.resetToBuiltin}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+
               <div className="gi">
                 <div className="l">
                   自动热更新策略
                   <small>
                     当前生效：
                     {autoEffective
-                      ? '已开启（按周期触发在线已安装设备的原生自更新，不中断进行中对话）'
-                      : '已关闭（仅手动触发设备自更新）'}
+                      ? '已开启（定时检查官方最新版、解析三平台 sha512 锁表并自动热下发至在线设备，不中断进行中对话）'
+                      : '已关闭（仅手动切换目标版本或下发安装）'}
                   </small>
                 </div>
                 <SegControl<PluginAutoUpdateChoice>
@@ -231,14 +336,8 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
 
               <div className="gi">
                 <div className="l">
-                  系统本机自更新（
-                  <span className="mono">{descriptor.lifecycle.updateCommandDisplay}</span>）
-                  <small>
-                    {AGENT_UI.engines.systemHint(
-                      descriptor.label,
-                      descriptor.lifecycle.updateCommandDisplay,
-                    )}
-                  </small>
+                  批量下发与同步
+                  <small>{AGENT_UI.engines.systemHint(descriptor.label, props.targetVersion)}</small>
                 </div>
                 {ctx.canWrite ? (
                   <div className="chips">
@@ -477,6 +576,8 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
               ctx={ctx}
               perspective="plugin"
               rows={devices.map(device => ({ device, plugin }))}
+              targetVersions={{ [engine]: props.targetVersion }}
+              {...(props.devicePolicies !== undefined ? { devicePolicies: props.devicePolicies } : {})}
               probedEngines={props.probedEngines}
               pending={props.pending}
               probingDevice={props.probingDevice}
@@ -503,7 +604,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
         <h2>
           <Icon name={plugin.icon} />
           {descriptor.label}
-          <span className="pill na">系统自管 · CLI</span>
+          <span className="pill ok">{`Broker 托管 · v${props.targetVersion.replace(/^v/i, '')}`}</span>
         </h2>
         <span className="grow" />
         {headerToggle()}

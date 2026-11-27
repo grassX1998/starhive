@@ -155,22 +155,28 @@ export const AGENT_UI = {
 
   enginesV2: {
     versionTitle: '统一版本管理',
-    checkUpdates: '检查 npm 最新版本',
-    checkingUpdates: '正在检查 npm…',
-    checkError: '检查 npm 版本失败',
+    checkUpdates: '检查最新版本',
+    checkingUpdates: '正在检查最新版本…',
+    checkError: '检查最新版本失败',
     applyVersion: '设为目标版本并同步',
-    applyingVersion: '正在解析三平台锁并同步…',
-    applyDone: (engine: string, version: string): string => `${engine} 目标版本已更新为 ${version}，在线设备已开始同步`,
+    applyingVersion: '正在解析三平台锁表并同步…',
+    applyDone: (engine: string, version: string): string =>
+      `${engine} 目标版本已更新为 v${version.replace(/^v/i, '')}，在线设备已开始同步`,
+    resetDone: (engine: string, version: string): string =>
+      `${engine} 已恢复内置锁定版本 v${version.replace(/^v/i, '')}，在线设备已开始同步`,
     applyFailed: '更新目标版本失败',
-    currentLock: (version: string): string => `当前锁版本 ${version}`,
-    latestNpm: (version: string): string => `npm 最新 ${version}`,
+    currentLock: (version: string): string => `当前目标版本 v${version.replace(/^v/i, '')}`,
+    builtinLock: (version: string): string => `内置锁 v${version.replace(/^v/i, '')}`,
+    latestNpm: (version: string): string => `官方最新 v${version.replace(/^v/i, '')}`,
     upToDate: '已是最新',
     updateAvailable: '有新版本',
+    resetToBuiltin: '恢复内置锁版本',
+    upgradeToLatest: (version: string): string => `升级到 v${version.replace(/^v/i, '')} 并同步`,
     authTitle: '鉴权通道与默认模型',
-    authLead: '为每个引擎选择走共享 Provider（同 Key 统一计费）或设备本机官方订阅登录；Antigravity 始终由系统托管官方订阅。',
+    authLead: '为每个引擎选择走共享 Provider（同 Key 统一计费）或设备本机官方订阅登录；Antigravity 固定走官方订阅。',
     modeProvider: '走 Provider',
     modeSubscription: '官方订阅登录',
-    modeSystemSub: '系统固定：官方订阅',
+    modeSystemSub: '固定：官方订阅',
     providerSelect: '选用 Provider',
     defaultModelSelect: '默认模型',
     defaultModelPlaceholder: '未指定（跟随后端默认）',
@@ -194,25 +200,30 @@ export const AGENT_UI = {
     authUnknown: '待探测',
     loginAction: '终端登录',
     loginToast: (host: string, cmd: string): string => `已在 ${host} 打开终端，可运行：${cmd}`,
-    agyAuthHint: '请在设备上打开 Antigravity 完成官方账号登录后点「刷新登录态」',
-    systemLabel: '系统引擎 · 官方订阅托管',
+    agyAuthHint: '请在设备上打开终端运行 agy 完成官方账号登录后点「刷新登录态」',
+    systemLabel: 'Broker 托管 · 官方订阅',
     deviceDisabled: '已停用',
-    agySelfUpdateBadge: '本机自更新',
-    agyUpdateAll: '更新全部在线设备',
-    agyUpdatingAll: '正在更新…',
-    noOnlineInstalled: (label = 'Antigravity'): string => `没有已安装 ${label} 的在线设备`,
+    agySelfUpdateBadge: 'Broker 托管',
+    agyUpdateAll: '同步全部在线设备',
+    agyUpdatingAll: '正在下发…',
+    noOnlineInstalled: (label = 'Agent'): string => `所有在线设备的 ${label} 均已是目标版本`,
     agyVersionSummary: (version: string, ready: number, online: number): string =>
       `v${version.replace(/^v/i, '')} · ${ready}/${online} 在线已装`,
     agyOfflineVersionSummary: (version: string, count: number): string =>
       `v${version.replace(/^v/i, '')} · ${count} 台已装`,
     agyMultiVersion: (versions: readonly string[]): string =>
       `多版本 (${versions.map(v => `v${v.replace(/^v/i, '')}`).join(' / ')})`,
-    agyUpdatingCount: (count: number): string => `正在更新 ${count} 台设备`,
-    agyNotDetected: '在线设备未检测到',
-    updateAllDone: (count: number, cmd = 'agy update'): string =>
-      `已通知 ${count} 台在线设备执行 ${cmd}`,
+    agyUpdatingCount: (count: number): string => `正在安装/更新 ${count} 台设备`,
+    agyNotDetected: '在线设备尚未安装',
+    updateAllDone: (count: number, label = 'Agent'): string =>
+      `已向 ${count} 台在线设备下发 ${label} 安装/同步`,
     agyUpdateAllPartial: (ok: number, failed: number): string =>
-      `已通知 ${ok} 台设备更新，${failed} 台触发失败`,
+      `已向 ${ok} 台设备下发安装/同步，${failed} 台触发失败`,
+    policyAuto: '自动下发',
+    policyManual: '仅手动',
+    policyOff: '不自动安装',
+    policyUpdated: (host: string, label: string): string => `${host} 的安装策略已切换为「${label}」`,
+    policyUpdateFailed: '更新设备安装策略失败',
   },
 
   override: {
@@ -527,25 +538,36 @@ export const AGENT_UI = {
     legend:
       '已就绪 = 版本一致可用 · 安装中 = 正在下载或安装 · 需安装 = 缺失或版本不一致 · 失败 = 可查看原因后重试，原有版本不受影响。',
     sections: '安装状态',
-    /** 系统 CLI 引擎通用提示（由各插件 descriptor 驱动）。 */
-    systemTitle: 'Antigravity（系统安装）',
-    systemHint: (label = 'Antigravity', cmd = 'agy update'): string =>
-      `使用设备本机安装的 ${label} CLI，可在此一键触发 ${cmd} 自更新。停用后不能新建 ${label} 对话。`,
+    /** 托管引擎安装与版本展示文案。 */
+    systemTitle: 'Antigravity（Broker 托管）',
+    systemHint: (label = 'Antigravity', version?: string): string =>
+      version === undefined
+        ? `${label} 由 Broker 统一托管安装到隔离目录，支持按目标版本批量下发与自动热更新。`
+        : `${label} 由 Broker 统一托管安装到隔离目录（当前目标 v${version.replace(/^v/i, '')}），支持一键下发与自动热更新。`,
     systemOn: '启用',
     systemOff: '停用',
-    systemDevice: (host: string): string => `Antigravity（系统安装）在 ${host} 上`,
+    systemDevice: (host: string): string => `Antigravity 在 ${host} 上`,
     systemDeviceHint: '可以只在这台设备上启用或停用',
     systemInherit: (enabled: boolean): string => `跟随全局（${enabled ? '启用' : '停用'}）`,
-    systemColumn: '系统安装',
+    systemColumn: 'Broker 托管',
     statusSystem: (version: string | undefined): string =>
-      version === undefined ? '系统安装' : `系统安装 · v${version.replace(/^v/i, '')}`,
+      version === undefined ? '已安装' : `已安装 · v${version.replace(/^v/i, '')}`,
     statusSystemMissing: '未安装',
-    statusSystemMissingHint: (binary = 'agy'): string => `在设备上安装 ${binary} CLI 后自动探测`,
-    statusSystemFailed: '更新失败',
-    statusSystemUpdating: '更新中',
-    updateSystem: '更新',
-    updatingSystem: '更新中…',
-    updateSystemToast: (host: string, cmd = 'agy update'): string => `已通知 ${host} 执行 ${cmd}`,
+    statusSystemMissingHint: (version?: string): string =>
+      version === undefined
+        ? '尚未下发安装，可点击右侧「安装」由 Broker 一键部署'
+        : `尚未下发安装，可点击「安装」由 Broker 部署 v${version.replace(/^v/i, '')}`,
+    statusSystemFailed: '安装失败',
+    statusSystemUpdating: '安装中',
+    targetVersionTag: (version: string): string => `目标 v${version.replace(/^v/i, '')}`,
+    syncToVersion: (version: string): string => `同步 v${version.replace(/^v/i, '')}`,
+    installFailedToast: (host: string, label: string): string => `向 ${host} 下发安装 ${label} 失败`,
+    updateSystem: '同步',
+    updatingSystem: '下发中…',
+    updateSystemToast: (host: string, label = 'Agent', version?: string): string =>
+      version === undefined
+        ? `已向 ${host} 下发安装 ${label}`
+        : `已向 ${host} 下发 ${label} v${version.replace(/^v/i, '')}`,
     opencodePluginsTitle: 'OpenCode 插件与轻量模型',
     opencodePluginsLead: '统一管理 OpenCode 的 small_model、oh-my-opencode-slim 编排插件与 opencode-dcp 上下文压缩插件。',
     opencodeSmallModel: '轻量模型（small_model）',

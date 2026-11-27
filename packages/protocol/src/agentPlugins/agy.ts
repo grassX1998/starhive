@@ -1,3 +1,4 @@
+import { ENGINE_LOCK } from '../engines.js'
 import {
   ENGINE_COMPAT_REASONS,
   type AgentCompatItemView,
@@ -10,17 +11,40 @@ export const AGY_AGENT_PLUGIN: SystemAgentPluginDescriptor<'agy'> = {
   id: 'agy',
   label: 'Antigravity',
   shortLabel: 'Antigravity',
-  description: 'Google Antigravity 系统 CLI 引擎，支持 ACP 协议、自定义 Skills/Subagents 与 MCP。',
+  description: 'Google Antigravity 引擎（Broker 统一托管版本与安装），支持 ACP 协议、自定义 Skills/Subagents 与 MCP。',
   icon: 'agy',
   lifecycle: {
-    kind: 'system-cli',
+    kind: 'managed',
     binary: 'agy',
     updateArgs: ['update'],
     updateCommandDisplay: 'agy update',
+    manifest: {
+      baseUrl: 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app',
+      platforms: {
+        'linux-x64': {
+          path: '/manifests/linux_amd64.json',
+          bin: 'antigravity',
+          estimatedUnpackedSize: 320_000_000,
+        },
+        'darwin-arm64': {
+          path: '/manifests/darwin_arm64.json',
+          bin: 'antigravity',
+          estimatedUnpackedSize: 320_000_000,
+        },
+        'darwin-x64': {
+          path: '/manifests/darwin_amd64.json',
+          bin: 'antigravity',
+          estimatedUnpackedSize: 320_000_000,
+        },
+      },
+    },
+    defaultLock: ENGINE_LOCK.agy,
+    supportsArbitraryVersion: false,
   },
   auth: {
     modes: ['subscription'],
     defaultMode: 'subscription',
+    loginCommand: 'agy',
   },
   protocols: [],
   capabilities: {

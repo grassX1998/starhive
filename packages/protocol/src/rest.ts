@@ -621,7 +621,7 @@ export type EngineEnsureRequest = z.infer<typeof engineEnsureRequestSchema>
 
 export const engineEnsureResponseSchema = z
   .object({
-    engine: managedEngineNameSchema,
+    engine: engineNameSchema,
     version: z.string().min(1).max(64),
   })
   .strict()
@@ -698,10 +698,10 @@ export function projectDeviceEnginesResponseWithoutAuth(
   return engines === response.engines ? response : { ...response, engines }
 }
 
-/** GET /api/agent-config/engines/check-updates：检查 npm 最新版与当前配置目标版本。 */
+/** GET /api/agent-config/engines/check-updates：检查四引擎官方最新版与当前配置目标版本。 */
 export const engineVersionCheckItemSchema = z
   .object({
-    engine: managedEngineNameSchema,
+    engine: engineNameSchema,
     lockedVersion: z.string().min(1).max(64),
     configuredVersion: z.string().min(1).max(64),
     latestVersion: z.string().min(1).max(64).optional(),
@@ -720,7 +720,7 @@ export const engineVersionsCheckResponseSchema = z
 
 export type EngineVersionsCheckResponse = z.infer<typeof engineVersionsCheckResponseSchema>
 
-/** PUT /api/agent-config/engines/versions：锁定目标版本并可选下发在线设备升级。 */
+/** PUT /api/agent-config/engines/versions：锁定目标版本并可选下发在线设备安装/升级。 */
 export const engineVersionsPutRequestSchema = z
   .object({
     targets: z
@@ -728,6 +728,7 @@ export const engineVersionsPutRequestSchema = z
         claude: z.string().min(1).max(64).nullable().optional(),
         codex: z.string().min(1).max(64).nullable().optional(),
         opencode: z.string().min(1).max(64).nullable().optional(),
+        agy: z.string().min(1).max(64).nullable().optional(),
       })
       .strict(),
     applyOnline: z.boolean().optional(),
@@ -745,7 +746,7 @@ export const engineVersionsPutResponseSchema = z
       z
         .object({
           deviceId: nonEmptyStringSchema,
-          engine: managedEngineNameSchema,
+          engine: engineNameSchema,
           version: z.string().min(1).max(64),
         })
         .strict(),

@@ -76,7 +76,7 @@ export interface AgentConfigManagerOptions {
   root: string
   home?: string
   /** 引擎安装状态（同一安装器实例）。 */
-  engines: Pick<EngineManager, 'statusOf' | 'installed'>
+  engines: Pick<EngineManager, 'statusOf' | 'installed'> & Partial<Pick<EngineManager, 'retain'>>
   /** broker → gateway 的 `agentConfig.blobGet` 实现（由 client 注入）。 */
   requestBlob: BlobGetter
   /** 系统引擎（agy）探测：路径/版本与代理变量（A1/A2）；缺省时系统引擎一律 not-installed。 */
@@ -428,7 +428,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   }
 
   /**
-   * 系统引擎运行时（A5）：系统探测（非 ready → not-installed）→ 配置可选（无配置 configRev=0，
+   * 订阅专属引擎运行时（如 agy）：从 Broker 托管安装目录解析二进制 → 配置可选（无配置 configRev=0，
    * MCP 与指令为空）→ `systemEngines.agy.enabled`（false → no-config「已被 Agent 配置停用」）
    * → 不检查模型服务与密钥。MCP 与指令优先取对话绑定的 rev（`pin.configRev`）；若旧 rev 目录已丢失，
    * 告警并平滑回落到当前配置（无当前配置则回落为空配置），避免旧会话无法恢复。
@@ -439,17 +439,21 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }> {
     const plugin = getAgentPlugin(engine)
     const label = plugin.label
-    const binary = plugin.lifecycle.binary
-    const system = options.system
-    if (system === undefined) {
-      return { unavailable: { reason: 'not-installed', message: `${label} 未安装` } }
-    }
-    const probe = await system.probe(engine)
-    if (probe.status.status !== 'ready' || probe.binPath === undefined) {
+    const status = options.engines.statusOf(engine)
+    const installed = options.engines.installed(engine)
+    if (installed === null) {
+      if (status.status === 'installing') {
+        return {
+          unavailable: {
+            reason: 'installing',
+            message: `${label} 正在安装${status.progress !== undefined ? `（${Math.round(status.progress * 100)}%）` : ''}`,
+          },
+        }
+      }
       return {
         unavailable: {
-          reason: 'not-installed',
-          message: probe.status.error ?? `${label} 未安装：在设备上安装 ${binary} 并登录`,
+          reason: status.status === 'failed' ? 'install-failed' : 'not-installed',
+          message: status.error ?? `${label} 未安装：请在 Agent 配置中一键安装或开启自动下发`,
         },
       }
     }
@@ -485,7 +489,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       pinnedInProcess.add(rev)
       retainRev(rev)
     }
-    const proxy = await system.proxyEnv()
+    options.engines.retain?.(engine, installed.version)
+    const proxy = options.system !== undefined ? await options.system.proxyEnv() : {}
     const env = config === null ? {} : buildEngineEnv(config, engine, secretValue).env
     const mcpServers = config === null ? [] : buildAcpMcpServers(resolveAgyMcpServers(config), secretValue)
     const instructions = config === null ? '' : await readSystemInstructions(rev, config)
@@ -498,8 +503,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       ))
     return {
       engine,
-      version: probe.status.activeVersion ?? 'unknown',
-      binPath: probe.binPath,
+      version: installed.version,
+      binPath: installed.binPath,
       configDir: hasConfigDir ? candidateConfigDir : '',
       configRev: rev,
       env: { ...proxy, ...env },
@@ -516,36 +521,9 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     await load()
     if (isSystemEngine(engine)) return resolveSystemRuntime(engine, pin)
     const label = getAgentPlugin(engine).label
-    let installed: { version: string; binPath: string } | null = null
-    if (options.system !== undefined) {
-      const probe = await options.system.probe(engine)
-      if (probe.status.status === 'installing') {
-        return {
-          unavailable: {
-            reason: 'installing',
-            message: `${label} 正在更新${probe.status.progress !== undefined ? `（${Math.round(probe.status.progress * 100)}%）` : ''}`,
-          },
-        }
-      }
-      if (probe.status.status === 'ready' && probe.binPath !== undefined) {
-        installed = { version: probe.status.activeVersion ?? 'unknown', binPath: probe.binPath }
-      } else {
-        installed = options.engines.installed(engine)
-        if (installed === null) {
-          const binary = getAgentPlugin(engine).lifecycle.binary
-          return {
-            unavailable: {
-              reason: probe.status.status === 'failed' ? 'install-failed' : 'not-installed',
-              message: probe.status.error ?? `${label} 未安装：请在设备上安装 ${binary}`,
-            },
-          }
-        }
-      }
-    } else {
-      const status = options.engines.statusOf(engine)
-      if (status.status === 'missing') {
-        return { unavailable: { reason: 'not-installed', message: `${label} 未安装` } }
-      }
+    const status = options.engines.statusOf(engine)
+    const installed = options.engines.installed(engine)
+    if (installed === null) {
       if (status.status === 'installing') {
         return {
           unavailable: {
@@ -554,14 +532,11 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
           },
         }
       }
-      installed = options.engines.installed(engine)
-      if (installed === null) {
-        return {
-          unavailable: {
-            reason: status.status === 'failed' ? 'install-failed' : 'not-installed',
-            message: status.error ?? `${label} 不可用`,
-          },
-        }
+      return {
+        unavailable: {
+          reason: status.status === 'failed' ? 'install-failed' : 'not-installed',
+          message: status.error ?? `${label} 未安装：请在 Agent 配置中一键安装或开启自动下发`,
+        },
       }
     }
     let resolvedRev: number | null = currentRev
@@ -604,6 +579,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       pinnedInProcess.add(resolvedRev)
       retainRev(resolvedRev)
     }
+    options.engines.retain?.(engine, installed.version)
     const targetDir = engineDir(resolvedRev, engine)
     const plugin = getBrokerAgentPlugin(engine)
     await plugin.syncSubscriptionSymlinks?.(resolvedProvider.mode, targetDir, home)

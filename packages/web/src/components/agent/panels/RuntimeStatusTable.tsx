@@ -1,8 +1,10 @@
 import {
+  ENGINE_LOCK,
   engineStatusOf as protocolEngineStatusOf,
   isManagedEngine,
   type ChatEngine,
   type DeviceSummary,
+  type EngineInstallPolicy,
   type EngineName,
   type EngineStatus,
   type EngineStatusMap,
@@ -201,6 +203,8 @@ export interface RuntimeStatusTableProps {
   ctx: AgentPanelContext
   perspective: 'plugin' | 'device'
   rows: ReadonlyArray<{ device: DeviceSummary; plugin: WebAgentPlugin }>
+  targetVersions?: Partial<Record<EngineName, string>>
+  devicePolicies?: Record<string, EngineInstallPolicy>
   probedEngines: Record<string, Partial<Record<EngineName, EngineStatus>>>
   pending: Record<string, boolean>
   probingDevice: Record<string, boolean>
@@ -250,13 +254,21 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
           const modeOnDevice = managed
             ? engineAuthInScope(ctx.config, device.deviceId, engine).mode
             : 'subscription'
-          const updateCmd = plugin.descriptor.lifecycle.updateCommandDisplay
+          const targetVersion =
+            props.targetVersions?.[engine] ??
+            ctx.config.engineVersions?.[engine]?.version ??
+            ENGINE_LOCK[engine]['linux-x64'].version
+          const devicePolicy = props.devicePolicies?.[device.deviceId]
           const loginCmd = plugin.descriptor.auth.loginCommand
           const pendingKey = `${device.deviceId}:${engine}`
           const rowKey = `${perspective}:${device.deviceId}:${engine}`
           const logOpen = props.openLogs[rowKey] === true
           const isUpdating = props.pending[pendingKey] === true
           const isOnline = device.status === 'online'
+          const versionAligned =
+            status.status === 'ready' &&
+            status.activeVersion !== undefined &&
+            status.activeVersion.replace(/^v/i, '') === targetVersion.replace(/^v/i, '')
           const showLoginAction =
             hasEngines &&
             isOnline &&
@@ -301,7 +313,9 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
                             <span>{plugin.descriptor.label}</span>
                           </span>
                         )}
-                        <span className="rt-entity-meta mono">{updateCmd}</span>
+                        <span className="rt-entity-meta mono">
+                          {AGENT_UI.engines.targetVersionTag(targetVersion)}
+                        </span>
                       </div>
                     </div>
                   )}
@@ -318,7 +332,9 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
                       <div className="rt-install-top">
                         <span className="pill run">
                           <span className="spin" />
-                          {AGENT_UI.engines.statusSystemUpdating}
+                          {status.progress !== undefined
+                            ? AGENT_UI.engines.statusInstalling(status.progress)
+                            : AGENT_UI.engines.statusSystemUpdating}
                         </span>
                         {status.activeVersion !== undefined ? (
                           <span className="rt-sub mono">
@@ -326,7 +342,9 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
                           </span>
                         ) : null}
                       </div>
-                      <span className="rt-sub mono">{updateCmd}</span>
+                      <span className="rt-sub mono">
+                        {`${AGENT_UI.engines.targetVersionTag(status.targetVersion ?? targetVersion)} · ${AGENT_UI.engines.installingHint}`}
+                      </span>
                       {!enabled ? (
                         <span className="rt-sub">{AGENT_UI.engines.statusSystemDisabled}</span>
                       ) : null}
@@ -334,10 +352,15 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
                   ) : status.status === 'ready' ? (
                     <div className="rt-install">
                       <div className="rt-install-top">
-                        <span className="pill ok">
-                          <Icon name="check" />
+                        <span className={`pill ${versionAligned ? 'ok' : 'need'}`}>
+                          <Icon name={versionAligned ? 'check' : 'up'} />
                           {AGENT_UI.engines.statusSystem(status.activeVersion)}
                         </span>
+                        {!versionAligned ? (
+                          <span className="rt-sub mono">
+                            {AGENT_UI.engines.targetVersionTag(targetVersion)}
+                          </span>
+                        ) : null}
                       </div>
                       {!enabled ? (
                         <span className="rt-sub">{AGENT_UI.engines.statusSystemDisabled}</span>
@@ -371,9 +394,11 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
                         <span className="pill na">{AGENT_UI.engines.statusSystemMissing}</span>
                       </div>
                       <span className="rt-sub">
-                        {AGENT_UI.engines.statusSystemMissingHint(
-                          plugin.descriptor.lifecycle.binary,
-                        )}
+                        {!isOnline
+                          ? AGENT_UI.engines.offlineInstall
+                          : devicePolicy === 'off'
+                            ? AGENT_UI.engines.notInstallHint
+                            : AGENT_UI.engines.statusSystemMissingHint(targetVersion)}
                       </span>
                       {status.error !== undefined ? (
                         <span className="rt-err-gist" title={status.error}>
@@ -425,17 +450,33 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
 
                 <td className="col-ops">
                   <div className="rt-ops">
-                    {hasEngines && ctx.canWrite && isOnline && status.status === 'ready' ? (
+                    {hasEngines && ctx.canWrite && isOnline && status.status === 'missing' ? (
                       <button
                         type="button"
-                        className="btn sm"
-                        aria-label={`更新 ${device.hostname} 上的 ${plugin.descriptor.label}`}
+                        className="btn sm pri"
+                        aria-label={`安装 ${device.hostname} 上的 ${plugin.descriptor.label}`}
+                        disabled={isUpdating}
+                        onClick={() => props.onUpdateDeviceEngine(device, engine)}
+                      >
+                        {isUpdating ? AGENT_UI.engines.updatingSystem : AGENT_UI.engines.install}
+                      </button>
+                    ) : null}
+
+                    {hasEngines &&
+                    ctx.canWrite &&
+                    isOnline &&
+                    status.status === 'ready' &&
+                    !versionAligned ? (
+                      <button
+                        type="button"
+                        className="btn sm pri"
+                        aria-label={`同步 ${device.hostname} 上的 ${plugin.descriptor.label}`}
                         disabled={isUpdating}
                         onClick={() => props.onUpdateDeviceEngine(device, engine)}
                       >
                         {isUpdating
                           ? AGENT_UI.engines.updatingSystem
-                          : AGENT_UI.engines.updateSystem}
+                          : AGENT_UI.engines.syncToVersion(targetVersion)}
                       </button>
                     ) : null}
 
@@ -443,7 +484,7 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
                       <button
                         type="button"
                         className="btn sm"
-                        aria-label={`重试更新 ${device.hostname} 上的 ${plugin.descriptor.label}`}
+                        aria-label={`重试安装 ${device.hostname} 上的 ${plugin.descriptor.label}`}
                         disabled={isUpdating}
                         onClick={() => props.onUpdateDeviceEngine(device, engine)}
                       >
@@ -503,6 +544,7 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
 
                     {!hasEngines ||
                     (status.status === 'missing' &&
+                      !(ctx.canWrite && isOnline) &&
                       status.error === undefined &&
                       !showLoginAction &&
                       !(props.showProbePerRow === true && isOnline)) ? (
@@ -524,7 +566,9 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
                         <b>
                           {device.hostname} · {plugin.descriptor.label}
                         </b>
-                        <span className="mono">({updateCmd})</span>
+                        <span className="mono">
+                          ({AGENT_UI.engines.targetVersionTag(status.targetVersion ?? targetVersion)})
+                        </span>
                         <span className="grow" />
                         <button
                           type="button"

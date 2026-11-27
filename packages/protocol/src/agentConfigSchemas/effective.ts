@@ -523,11 +523,19 @@ export function projectEffectiveAgentConfigWithoutModels(
   return { ...config, model: projectModelServiceWithoutModels(config.model) }
 }
 
-/** 未协商 engines.v2 的 Web GET：配置里去掉顶层 systemEngines（A3）。 */
+/** 未协商 engines.v2 的 Web GET：配置里去掉顶层 systemEngines 与 engineVersions.agy（A3）。 */
 export function projectAgentConfigWithoutSystemEngines(config: AgentConfig): AgentConfig {
-  if (config.systemEngines === undefined) return config
+  const hasSystem = config.systemEngines !== undefined
+  const hasAgyVersion = config.engineVersions?.agy !== undefined
+  if (!hasSystem && !hasAgyVersion) return config
   const { systemEngines: _systemEngines, ...rest } = config
-  return rest
+  if (!hasAgyVersion || rest.engineVersions === undefined) return rest
+  const { agy: _agy, ...otherVersions } = rest.engineVersions
+  if (Object.keys(otherVersions).length === 0) {
+    const { engineVersions: _ev, ...withoutEv } = rest
+    return withoutEv
+  }
+  return { ...rest, engineVersions: otherVersions }
 }
 
 /** 未协商 engines.v2 的 broker：apply 的有效配置去掉 systemEngines（A3/A4）。 */
@@ -567,15 +575,27 @@ export function pruneSystemEngineDevices(
   return result
 }
 
-/** 未协商 engines.v2 的 Web PUT（A3）：保留磁盘上的 systemEngines 并清理已不存在设备键。 */
+/** 未协商 engines.v2 的 Web PUT（A3）：保留磁盘上的 systemEngines 与 engineVersions.agy 并清理已不存在设备键。 */
 export function preserveSystemEnginesOnLegacyPut(
   incoming: AgentConfig,
-  stored: Pick<AgentConfig, 'systemEngines'>,
+  stored: Pick<AgentConfig, 'systemEngines' | 'engineVersions'>,
   knownDeviceIds: Iterable<string>,
 ): AgentConfig {
   const { systemEngines: _dropped, ...rest } = incoming
-  if (stored.systemEngines === undefined) return rest
-  return { ...rest, systemEngines: pruneSystemEngineDevices(stored.systemEngines, knownDeviceIds) }
+  let next: AgentConfig = rest
+  if (stored.systemEngines !== undefined) {
+    next = { ...next, systemEngines: pruneSystemEngineDevices(stored.systemEngines, knownDeviceIds) }
+  }
+  if (stored.engineVersions?.agy !== undefined) {
+    next = {
+      ...next,
+      engineVersions: {
+        ...(next.engineVersions ?? {}),
+        agy: stored.engineVersions.agy,
+      },
+    }
+  }
+  return next
 }
 
 function projectModelCatalogWithoutPricing(

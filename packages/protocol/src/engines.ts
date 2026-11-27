@@ -160,7 +160,24 @@ export const integritySchema = z
     message: 'sha512 integrity must decode to 64 bytes',
   })
 
-/** 锁定清单条目。bin 为包内相对路径（npm tarball 解包后的路径）。 */
+/** 各引擎允许的官方 tarball 下载 URL 前缀（安全白名单）。 */
+export const ENGINE_TARBALL_URL_PREFIXES = {
+  claude: 'https://registry.npmjs.org/',
+  codex: 'https://registry.npmjs.org/',
+  opencode: 'https://registry.npmjs.org/',
+  agy: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/',
+} as const satisfies Record<EngineName, string>
+
+export const ALLOWED_ENGINE_TARBALL_PREFIXES: readonly string[] = [
+  'https://registry.npmjs.org/',
+  'https://storage.googleapis.com/antigravity-public/antigravity-cli/',
+]
+
+export function isAllowedEngineTarballUrl(engine: EngineName, url: string): boolean {
+  return url.startsWith(ENGINE_TARBALL_URL_PREFIXES[engine])
+}
+
+/** 锁定清单条目。bin 为归档解包后的相对可执行文件路径。 */
 export interface EngineLockEntry {
   version: string
   tarballUrl: string
@@ -175,9 +192,13 @@ export const engineLockEntrySchema = z
     tarballUrl: z
       .string()
       .url()
-      .refine(value => value.startsWith('https://registry.npmjs.org/'), {
-        message: 'tarballUrl must be on https://registry.npmjs.org/',
-      }),
+      .refine(
+        value => ALLOWED_ENGINE_TARBALL_PREFIXES.some(prefix => value.startsWith(prefix)),
+        {
+          message:
+            'tarballUrl must be on https://registry.npmjs.org/ or https://storage.googleapis.com/antigravity-public/antigravity-cli/',
+        },
+      ),
     integrity: integritySchema,
     bin: z
       .string()
@@ -196,94 +217,123 @@ export const engineLockEntrySchema = z
 export type EngineLock = EngineLockEntry
 
 /**
- * 引擎锁定清单：三个托管引擎 × 三个平台（系统引擎不进锁表）。数值来自 `npm view <pkg>@<ver> dist --json`
- * 现场核对（2026-11-21）。本常量编进已签名的 broker 制品；gateway 只下发
- * `engines.ensure{engine, version}`，broker 只接受与自己锁表一致的版本。
+ * 引擎锁定清单：四个引擎 × 三个平台（claude / codex / opencode 来自 npm registry，agy 来自官方 manifest）。
+ * 数值现场核对（2026-11-27）。本常量编进已签名的 broker 制品；gateway 下发
+ * `engines.ensure{engine, version, lockEntry?}`，broker 严格校验白名单与 sha512 后原子安装。
  */
 export const ENGINE_LOCK = {
   claude: {
     'linux-x64': {
-      version: '2.1.330',
+      version: '2.1.332',
       tarballUrl:
-        'https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.330.tgz',
-      integrity: 'sha512-9Gn+V7DtJ8M1nztP9CeDVl9g3RtrepI7rOFTyPRRnZe8D6zebIHKmC7OvBauucuAP0X0k85SDN/LPVZyjsGezQ==',
+        'https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.332.tgz',
+      integrity: 'sha512-f4JWhzwYutJIHScC7/dYOPX6s28tt7ZADhsOi8zwOHq5fFPEuUeChh2NMfinSg0GrUckYxaeebC4h0DqiKzLcw==',
       bin: 'package/claude',
-      unpackedSize: 381121626,
+      unpackedSize: 402326322,
     },
     'darwin-arm64': {
-      version: '2.1.330',
+      version: '2.1.332',
       tarballUrl:
-        'https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-arm64/-/claude-code-darwin-arm64-2.1.330.tgz',
+        'https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-arm64/-/claude-code-darwin-arm64-2.1.332.tgz',
       integrity:
-        'sha512-rgzAjrRJJsIdZXGF9CCFFbURxKuJNobRr+krV3dNmqNJWIws74rLD0CABe4+nXlx/9WwRECTrveprWB96mubqw==',
+        'sha512-L/F5mypyB7SK59cesiAqGv1bVNd+8xTn0LF5kV6EGL6UMhofVJMFlokhDRoxNzANNC5i/5JdzfJyDOKUbZObiA==',
       bin: 'package/claude',
-      unpackedSize: 363856385,
+      unpackedSize: 383795857,
     },
     'darwin-x64': {
-      version: '2.1.330',
+      version: '2.1.332',
       tarballUrl:
-        'https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-x64/-/claude-code-darwin-x64-2.1.330.tgz',
+        'https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-x64/-/claude-code-darwin-x64-2.1.332.tgz',
       integrity:
-        'sha512-XenTNj2zXaFrnLmf47n25vChfFhlfeyaAR/vW5SFsEnLGwd2U1vDUY97+5etHBZu3xWBnlK8HhBVxzRi9YTUDw==',
+        'sha512-i0GV2ejBOeHMXs+XPCd1IaJj1GV3VdZl8hiQD6hLMR/N7f4Nt8q4Edj1GYJCKXPLJa/zsE9Uv6r9rZ/ldVFQPQ==',
       bin: 'package/claude',
-      unpackedSize: 378708153,
+      unpackedSize: 397278633,
     },
   },
   codex: {
     'linux-x64': {
-      version: '0.162.1',
-      tarballUrl: 'https://registry.npmjs.org/@openai/codex/-/codex-0.162.1-linux-x64.tgz',
+      version: '0.172.0',
+      tarballUrl: 'https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-linux-x64.tgz',
       integrity:
-        'sha512-cjK2mdHIfEepZ1lQ1MX3aTQC+8ncIsvnacl/6vI2dIIcfP8/MrhTQ2+qRlkXFNDzJSj1d36quIszP+3/4CUJWQ==',
+        'sha512-YJq6Wz3PFXV5LZ0OQc3/o+gpM3pLmQ/8n8uM2zF/m0O/8zED+uSPT8Ln1KGRrqR8Q6eon9YdWlhueAunVTZ+eg==',
       bin: 'package/vendor/x86_64-unknown-linux-musl/bin/codex',
-      unpackedSize: 452474258,
+      unpackedSize: 449349826,
     },
     'darwin-arm64': {
-      version: '0.162.1',
+      version: '0.172.0',
       tarballUrl:
-        'https://registry.npmjs.org/@openai/codex/-/codex-0.162.1-darwin-arm64.tgz',
+        'https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-darwin-arm64.tgz',
       integrity:
-        'sha512-YVXpg57itBuQxjofay3KDF5UbnZF4Y1ZmNFzUCz0ZQiQN+DndxOjN5V87rnXvPaC4qCPO2El74DzewoBP8JyPQ==',
+        'sha512-B239wE7pGeOmjylfqLymDIwuL4QgQR7pQZc5phHpZ3t8UVkno9AS3dNPEprm7AzZHw3kf2I6Uf+uOFfjGegELQ==',
       bin: 'package/vendor/aarch64-apple-darwin/bin/codex',
-      unpackedSize: 338137646,
+      unpackedSize: 400544462,
     },
     'darwin-x64': {
-      version: '0.162.1',
-      tarballUrl: 'https://registry.npmjs.org/@openai/codex/-/codex-0.162.1-darwin-x64.tgz',
+      version: '0.172.0',
+      tarballUrl: 'https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-darwin-x64.tgz',
       integrity:
-        'sha512-0/WHRhbUnM1wAjfyCO54Q8s4vQRxLVBbqW6XuQf7rZTEMTYPKRIQU9aPeRgjG653ZCSjtBrslWQ+G9urY9CksQ==',
+        'sha512-hrL9NQwH9E0WqK8Yofqe6fipE1XDSXx/C2fwSOagXdTRcjYXOrfQ9fSCKaKZXr/xm43ATdsRSjGGAn8IJhGmhA==',
       bin: 'package/vendor/x86_64-apple-darwin/bin/codex',
-      unpackedSize: 362231414,
+      unpackedSize: 427390886,
     },
   },
   opencode: {
     'linux-x64': {
-      version: '2.2.1',
-      tarballUrl: 'https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.2.1.tgz',
+      version: '2.4.2',
+      tarballUrl: 'https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.4.2.tgz',
       integrity:
-        'sha512-ZqNT3vfRDp+/o7plz7X5+Vb5abnxnuflRQwQ2t2sXIaoAd8Lja24D+7z8ruZRN9XfZabUfvBYuDLx4xBuuanfg==',
+        'sha512-ixF2h06p99LEAreP0DRTqX2IgBLkKNbnRNNrBk0a40k48SVx3l0YxcJOHdoujiXWm97K4LjWXQ7fCS0nHw2lXA==',
       bin: 'package/bin/opencode',
-      unpackedSize: 246876571,
+      unpackedSize: 275282331,
     },
     'darwin-arm64': {
-      version: '2.2.1',
+      version: '2.4.2',
       tarballUrl:
-        'https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.2.1.tgz',
+        'https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.4.2.tgz',
       integrity:
-        'sha512-6MtEHlOHGnl/LDKD0flzN296ZTKwlT+0wiKkxYi/mLi+Tg/1iFq8KH6t08lTq6gF7hlFR9u14U5J7iE6zULJjw==',
+        'sha512-vQr0GEmoWTqtd1u0JTmakB9Gy4E1gXGssEPTNc4rJAcXpWhcjnXaDqJ8VgD8cuC/qLz9BTC8aiGhEALMJ32GcA==',
       bin: 'package/bin/opencode',
-      unpackedSize: 220875569,
+      unpackedSize: 240164369,
     },
     'darwin-x64': {
-      version: '2.2.1',
-      tarballUrl: 'https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.2.1.tgz',
+      version: '2.4.2',
+      tarballUrl: 'https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.4.2.tgz',
       integrity:
-        'sha512-SP7uJ5RLDgATZEOiO618dZvjFZRHDZM5B6GqW+xOVokQMbDUbFq/2lw52ZqQchjI9LRCAmDCArSpIx6a3jhPPQ==',
+        'sha512-YaklyUG54X/Y9kouEvlnCzck5xKSb64LWKUMMDt0SZYXGC+St8cHiuBQGV5ovrgmGDmQk0Ao/gjREaT5wxzhsA==',
       bin: 'package/bin/opencode',
-      unpackedSize: 234739277,
+      unpackedSize: 242912717,
     },
   },
-} as const satisfies Record<ManagedEngine, Record<EnginePlatform, EngineLockEntry>>
+  agy: {
+    'linux-x64': {
+      version: '1.5.18',
+      tarballUrl:
+        'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.18-6386224290725888/linux-x64/cli_linux_x64.tar.gz',
+      integrity:
+        'sha512-7zeeyGlxkRL2lujHz933dmGHEuWPw45T34CAHWUoq7Rnd4LHyHePnAnJEj+kTCwyZ10ijAbyqPeo9CFOdfW7Jg==',
+      bin: 'antigravity',
+      unpackedSize: 320000000,
+    },
+    'darwin-arm64': {
+      version: '1.5.18',
+      tarballUrl:
+        'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.18-6386224290725888/darwin-arm/cli_mac_arm64.tar.gz',
+      integrity:
+        'sha512-0Q4ST1602pTrtsSUzS57OHRPn2bo6HFF0sutHL08QWD9iKec1CIN/OfJ2g3erWUjRrzIOZFFdfZEdDiujR1dzA==',
+      bin: 'antigravity',
+      unpackedSize: 320000000,
+    },
+    'darwin-x64': {
+      version: '1.5.18',
+      tarballUrl:
+        'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.18-6386224290725888/darwin-x64/cli_mac_x64.tar.gz',
+      integrity:
+        'sha512-xqs5tBUR7glRIjtsF44FcegxBYAHAQQdmrxSAWHvA4FyRCXsbpJz+8YJQRlByJhu2ar9cRsaP4aFfHBe/jrCoA==',
+      bin: 'antigravity',
+      unpackedSize: 320000000,
+    },
+  },
+} as const satisfies Record<EngineName, Record<EnginePlatform, EngineLockEntry>>
 
 /**
  * `engines.ensure`：gateway → broker。
@@ -291,11 +341,11 @@ export const ENGINE_LOCK = {
  * - ACK 与 REST ensure 响应只表示「已受理」，不代表安装完成或可用；同一目标的在途请求应合并。
  * - 只有 broker 随后上报的 `engines.status` 中该引擎为 `ready` 才代表可用。
  * - 幂等：只在缺失或版本不一致时安装到 `<root>/engines/<engine>/<version>/`，原子发布；
- *   失败时保留旧版本。broker 只接受与自己锁表一致的版本，其余返回 BAD_REQUEST。
+ *   失败时保留旧版本。broker 校验锁表或自定义 lockEntry 的官方白名单与 sha512 摘要。
  */
 export const enginesEnsureBodySchema = z
   .object({
-    engine: managedEngineNameSchema,
+    engine: engineNameSchema,
     version: z.string().min(1).max(64),
     /** agentConfig.v3：Hub 在线解析的三平台校验条目，供动态版本升级使用。 */
     lockEntry: engineLockEntrySchema.optional(),

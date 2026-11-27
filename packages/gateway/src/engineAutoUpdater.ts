@@ -1,5 +1,6 @@
 import {
   AGENT_PLUGINS,
+  ENGINE_LOCK,
   isEngineAutoUpdateEnabled,
   type AgentConfig,
   type AgentConfigSystemEngineUpdateResponse,
@@ -12,6 +13,7 @@ import {
   type EngineVersionsPutResponse,
 } from '@starhive/protocol'
 
+import { compareArtifactVersions } from './releases/versionCompare.js'
 import { asProtocolError, type Clock, type Logger } from './types.js'
 
 const DEFAULT_CHECK_INTERVAL_MIN = 360
@@ -20,11 +22,10 @@ const DEFAULT_INITIAL_DELAY_MS = 60_000
 
 export interface EngineAutoUpdaterDeps {
   getConfig: () => AgentConfig
-  /** 兼容保留（旧测试可选注入）。 */
-  checkEngineUpdates?: () => Promise<EngineVersionsCheckResponse>
-  /** 兼容保留（旧测试可选注入）。 */
-  updateEngineVersions?: (req: EngineVersionsPutRequest) => Promise<EngineVersionsPutResponse>
-  updateSystemAllOnline: (engine: EngineName) => Promise<AgentConfigSystemEngineUpdateResponse>
+  checkEngineUpdates: () => Promise<EngineVersionsCheckResponse>
+  updateEngineVersions: (req: EngineVersionsPutRequest) => Promise<EngineVersionsPutResponse>
+  /** 兼容保留（不再用于原生系统自更新）。 */
+  updateSystemAllOnline?: (engine: EngineName) => Promise<AgentConfigSystemEngineUpdateResponse>
   clock: Clock
   logger: Logger
   /** 测试可关闭自动定时器。 */
@@ -33,15 +34,17 @@ export interface EngineAutoUpdaterDeps {
 }
 
 /**
- * 统一系统引擎自动热更新编排器：
- * - 四引擎（claude / codex / opencode / agy）均统一走设备端原生自更新（`engines.updateSystem`）；
+ * 统一四引擎自动热更新编排器（claude / codex / opencode / agy）：
  * - 按 `config.engineAutoUpdate` 的全局默认开关与按插件独立覆盖开关决定是否自动升级；
- * - 按周期冷却防抖向在线且已安装对应引擎的设备派发自更新，不中断进行中的对话。
+ * - 查各引擎官方源最新稳定版（npm registry / Antigravity manifest）→ 严格 SemVer 仅向上升级（绝不自动降级）→
+ *   解析三平台 sha512 锁表并写入 `config.engineVersions` → 自动下发 `engines.ensure` 到在线设备
+ *   （新对话平滑生效，进行中对话受 retain 保护不中断）；
+ * - 防失败循环：同一 `(engine, version)` 升级失败后自动记录跳过，直到出现更高版本或管理员手动触发。
  */
 export class EngineAutoUpdater {
   private readonly deps: EngineAutoUpdaterDeps
   private readonly items = new Map<EngineName, EngineAutoUpdateItem>()
-  private readonly lastSystemUpdateAt = new Map<EngineName, number>()
+  private readonly failedVersions = new Map<EngineName, string>()
   private running = false
   private closing = false
   private lastCheckedAt: string | undefined
@@ -140,7 +143,7 @@ export class EngineAutoUpdater {
     }
   }
 
-  /** 手动立即执行一轮系统自更新检查与派发（可限定单个引擎）。 */
+  /** 手动立即执行一轮版本检查与热更新下发（可限定单个引擎）。 */
   async runNow(engineFilter?: EngineName): Promise<EngineAutoUpdateRunResponse> {
     return this.runOnce({ manual: true, ...(engineFilter !== undefined ? { engineFilter } : {}) })
   }
@@ -178,53 +181,121 @@ export class EngineAutoUpdater {
         }
       }
 
-      const cooldownMs = this.intervalMs()
-      for (const plugin of targets) {
-        const engine = plugin.id
-        const enabled = isEngineAutoUpdateEnabled(config, engine)
-        const lastRun = this.lastSystemUpdateAt.get(engine)
-        if (!options.manual && lastRun !== undefined && nowMs - lastRun < cooldownMs) {
-          this.items.set(engine, {
-            engine,
-            effectiveEnabled: enabled,
-            status: 'skipped',
-            reason: '本周期内已触发过系统引擎自更新',
-            updatedAt: checkedAt,
-          })
-          continue
-        }
+      if (targets.length > 0) {
+        let checkRes: EngineVersionsCheckResponse | undefined
         try {
-          const res = await this.deps.updateSystemAllOnline(engine)
-          this.lastSystemUpdateAt.set(engine, nowMs)
-          const failedCount = res.results.filter(item => item.status === 'failed').length
-          this.deps.logger.info(
-            `system engine auto-update: ${engine} (dispatched=${res.dispatched.length}, failed=${failedCount})`,
-          )
-          this.items.set(engine, {
-            engine,
-            effectiveEnabled: enabled,
-            status:
-              res.dispatched.length > 0
-                ? 'updated'
-                : failedCount > 0
-                  ? 'failed'
-                  : 'up-to-date',
-            dispatchedDevices: res.dispatched.length,
-            ...(failedCount > 0
-              ? { reason: `${failedCount} 台设备触发自更新失败` }
-              : res.dispatched.length === 0
-                ? { reason: '暂无可更新的在线已安装设备' }
-                : {}),
-            updatedAt: checkedAt,
-          })
+          checkRes = await this.deps.checkEngineUpdates()
         } catch (error) {
-          this.items.set(engine, {
-            engine,
-            effectiveEnabled: enabled,
-            status: 'failed',
-            reason: asProtocolError(error).message.slice(0, 500),
-            updatedAt: checkedAt,
-          })
+          const reason = asProtocolError(error).message.slice(0, 500)
+          for (const plugin of targets) {
+            this.items.set(plugin.id, {
+              engine: plugin.id,
+              effectiveEnabled: isEngineAutoUpdateEnabled(config, plugin.id),
+              status: 'failed',
+              reason: `检查最新版本失败：${reason}`,
+              updatedAt: checkedAt,
+            })
+          }
+        }
+
+        if (checkRes !== undefined) {
+          const checkByEngine = new Map(checkRes.engines.map(item => [item.engine, item]))
+          for (const plugin of targets) {
+            const engine = plugin.id
+            const enabled = isEngineAutoUpdateEnabled(config, engine)
+            const checkItem = checkByEngine.get(engine)
+            const configured =
+              checkItem?.configuredVersion ??
+              config.engineVersions?.[engine]?.version ??
+              ENGINE_LOCK[engine]['linux-x64'].version
+
+            if (checkItem?.error !== undefined) {
+              this.items.set(engine, {
+                engine,
+                effectiveEnabled: enabled,
+                status: 'failed',
+                fromVersion: configured,
+                reason: checkItem.error.slice(0, 500),
+                updatedAt: checkedAt,
+              })
+              continue
+            }
+
+            const latest = checkItem?.latestVersion
+            if (latest === undefined || latest === configured) {
+              this.items.set(engine, {
+                engine,
+                effectiveEnabled: enabled,
+                status: 'up-to-date',
+                fromVersion: configured,
+                toVersion: configured,
+                updatedAt: checkedAt,
+              })
+              continue
+            }
+
+            const cmp = compareArtifactVersions(latest, configured)
+            if (cmp !== null && cmp <= 0) {
+              this.items.set(engine, {
+                engine,
+                effectiveEnabled: enabled,
+                status: 'up-to-date',
+                fromVersion: configured,
+                toVersion: configured,
+                reason: `当前版本 ${configured} 已不低于最新版本 ${latest}`,
+                updatedAt: checkedAt,
+              })
+              continue
+            }
+
+            if (!options.manual && this.failedVersions.get(engine) === latest) {
+              this.items.set(engine, {
+                engine,
+                effectiveEnabled: enabled,
+                status: 'skipped',
+                fromVersion: configured,
+                toVersion: latest,
+                reason: `版本 ${latest} 上次热更新失败，已自动跳过防循环`,
+                updatedAt: checkedAt,
+              })
+              continue
+            }
+
+            try {
+              const applied = await this.deps.updateEngineVersions({
+                targets: { [engine]: latest },
+                applyOnline: true,
+              })
+              this.failedVersions.delete(engine)
+              this.deps.logger.info(
+                `engine auto hot-update: ${engine} ${configured} -> ${latest} (dispatched=${applied.dispatched.length})`,
+              )
+              this.items.set(engine, {
+                engine,
+                effectiveEnabled: enabled,
+                status: 'updated',
+                fromVersion: configured,
+                toVersion: latest,
+                dispatchedDevices: applied.dispatched.length,
+                updatedAt: checkedAt,
+              })
+            } catch (error) {
+              const reason = asProtocolError(error).message.slice(0, 500)
+              this.failedVersions.set(engine, latest)
+              this.deps.logger.warn(
+                `engine auto hot-update failed for ${engine} -> ${latest}: ${reason}`,
+              )
+              this.items.set(engine, {
+                engine,
+                effectiveEnabled: enabled,
+                status: 'failed',
+                fromVersion: configured,
+                toVersion: latest,
+                reason,
+                updatedAt: checkedAt,
+              })
+            }
+          }
         }
       }
 
