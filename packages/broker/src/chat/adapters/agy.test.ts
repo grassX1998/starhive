@@ -121,7 +121,23 @@ rl.on('line', function (line) {
   }
   if (message.method === 'session/prompt') {
     const text = (params.prompt || []).filter(function (b) { return b.type === 'text' }).map(function (b) { return b.text }).join('\n')
+    // 模拟真实 agy acp 1.5.18：运行中收到并发 session/prompt 时立即结束旧请求，把活跃轮所有权转交给新请求。
+    if (held !== null) {
+      const prevHeld = held
+      held = null
+      endTurn(prevHeld)
+    } else if (waitingPermission !== null) {
+      const prevWaiting = waitingPermission
+      waitingPermission = message.id
+      endTurn(prevWaiting)
+      return
+    }
     update({ sessionUpdate: 'usage_update', used: 0, size: 1000 })
+    if (text.indexOf('steer-done') >= 0) {
+      chunk('agent_message_chunk', 'steered-ok')
+      endTurn(message.id)
+      return
+    }
     if (text.indexOf('crash') >= 0) {
       process.stderr.write('crash ' + secret + '\n')
       process.exit(3)
@@ -379,6 +395,7 @@ describe('agy 引擎适配器', () => {
         'reasoningEnd',
         'interrupt',
         'setModel',
+        'steer',
         'queue',
         'queueCancel',
         'commands',
@@ -684,7 +701,7 @@ describe('agy 引擎适配器', () => {
         delivery: 'queue',
         state: 'queued',
         version: 1,
-        actions: ['cancel', 'replace'],
+        actions: ['cancel', 'replace', 'steer'],
       },
     ])
 
@@ -763,6 +780,123 @@ describe('agy 引擎适配器', () => {
     await new Promise(resolve => setTimeout(resolve, 40))
     const prompts = paramsOf(await readMessages(context), 'session/prompt')
     expect(prompts).toHaveLength(1)
+  })
+
+  it('运行中原地插话（delivery=steer）：吸收旧请求早退、先刷出前半段回复再送达用户消息、不抢发排队项', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'hold' })
+    await cursor.until('text_delta')
+
+    // 预排一条普通队列项：steer 时旧请求会提前 end_turn，但不能误触发队列出队。
+    await adapter.send({ text: 'after-steer', delivery: 'queue', clientMessageId: 'q-after' })
+    await cursor.until('queue')
+
+    await adapter.send({ text: 'steer-done', delivery: 'steer', clientMessageId: 's-1' })
+    const turn1 = await cursor.until('turn_finished')
+
+    expect(filterEvents(turn1, 'turn_started')).toHaveLength(0)
+    const assistantIndex = turn1.findIndex(
+      item => item.type === 'assistant_message' && item.text === 'partial',
+    )
+    const deliveredIndex = turn1.findIndex(
+      item => item.type === 'user_message_delivered' && item.clientMessageId === 's-1',
+    )
+    const steeredAssistantIndex = turn1.findIndex(
+      item => item.type === 'assistant_message' && item.text === 'steered-ok',
+    )
+    expect(assistantIndex).toBeGreaterThanOrEqual(0)
+    expect(deliveredIndex).toBeGreaterThan(assistantIndex)
+    expect(steeredAssistantIndex).toBeGreaterThan(deliveredIndex)
+    expect(turn1.at(-1)).toMatchObject({ turnId: 'turn-1', state: 'completed' })
+
+    // 整轮结束后，排队项 q-after 才作为 turn-2 自动出队执行。
+    const turn2 = await cursor.until('turn_finished')
+    expect(turn2.at(-1)).toMatchObject({ turnId: 'turn-2', state: 'completed' })
+
+    const prompts = paramsOf(await readMessages(context), 'session/prompt')
+    expect(prompts.map(p => (p.prompt as Array<{ text: string }>)[0]?.text)).toEqual([
+      'hold',
+      'steer-done',
+      'after-steer',
+    ])
+  })
+
+  it('挂起审批期间连续 steer：保留审批不取消，仅最终接管请求结束本轮', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'permission' })
+    const approval = findEvent(await cursor.until('approval'), 'approval')!
+
+    await adapter.send({ text: 'first-steer', delivery: 'steer', clientMessageId: 's-1' })
+    await adapter.send({ text: 'second-steer', delivery: 'steer', clientMessageId: 's-2' })
+
+    // 两次 steer 接管均不取消挂起审批；批准后由最终接管请求收尾 turn-1。
+    await adapter.answer(approval.nativeRef, 'once')
+    const events = await cursor.until('turn_finished')
+    expect(findEvent(events, 'approval_cancelled')).toBeUndefined()
+    expect(filterEvents(events, 'user_message_delivered').map(item => item.clientMessageId)).toEqual([
+      's-1',
+      's-2',
+    ])
+    expect(events.at(-1)).toMatchObject({ turnId: 'turn-1', state: 'completed' })
+  })
+
+  it('queueEdit(op=steer) 将排队项转为插话，先发 user_message_delivered 再移除队列项', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'hold' })
+    await cursor.until('text_delta')
+
+    await adapter.send({ text: 'steer-done', delivery: 'queue', clientMessageId: 'q-promote' })
+    await cursor.until('queue')
+
+    await adapter.queueEdit!({ clientMessageId: 'q-promote', version: 1, op: 'steer' })
+    const events = await cursor.until('turn_finished')
+    const deliveredIdx = events.findIndex(
+      item => item.type === 'user_message_delivered' && item.clientMessageId === 'q-promote',
+    )
+    const emptiedIdx = events.findIndex(item => item.type === 'queue' && item.items.length === 0)
+    expect(deliveredIdx).toBeGreaterThanOrEqual(0)
+    expect(emptiedIdx).toBeGreaterThan(deliveredIdx)
+    expect(events.at(-1)).toMatchObject({ turnId: 'turn-1', state: 'completed' })
+  })
+
+  it('steer 接管后调用 interrupt 可正常中断最新请求；空闲时 steer 开启新轮次；next 仍被拒绝', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'hold' })
+    await cursor.until('text_delta')
+
+    // 用第二个 hold 接管，再执行 interrupt 验证最新世代能被 session/cancel 正常中断。
+    await adapter.send({ text: 'hold again', delivery: 'steer', clientMessageId: 's-hold' })
+    await cursor.until('user_message_delivered')
+    await adapter.interrupt()
+    const interrupted = await cursor.until('turn_finished')
+    expect(interrupted.at(-1)).toMatchObject({
+      turnId: 'turn-1',
+      state: 'interrupted',
+      reason: 'user_interrupt',
+    })
+
+    // 空闲时带 delivery=steer 退化为正常开启新轮次。
+    await adapter.send({ text: 'idle-steer', delivery: 'steer', clientMessageId: 's-idle' })
+    const idleTurn = await cursor.until('turn_finished')
+    expect(idleTurn.at(-1)).toMatchObject({ turnId: 'turn-2', state: 'completed' })
+
+    await expect(adapter.send({ text: 'x', delivery: 'next' })).rejects.toThrow(/does not support delivery next/)
   })
 
   it('setMode → session/set_mode（auto 不公布）；setModel → session/set_model 并推 catalog', async () => {
