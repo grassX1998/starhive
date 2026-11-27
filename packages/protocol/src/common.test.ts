@@ -38,8 +38,8 @@ describe('协议版本与常量', () => {
 })
 
 describe('能力协商 caps', () => {
-  it('DEVICE_CAPS 为 fs/git/chat', () => {
-    expect(DEVICE_CAPS).toEqual(['fs', 'git', 'chat'])
+  it('DEVICE_CAPS 为 fs/git/chat/tailnet-admin', () => {
+    expect(DEVICE_CAPS).toEqual(['fs', 'git', 'chat', 'tailnet-admin'])
   })
 
   it('接受全部能力与省略 caps 的 hello', () => {

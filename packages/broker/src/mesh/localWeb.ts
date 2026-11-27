@@ -25,6 +25,8 @@ import {
 } from '@starhive/web-server'
 
 import { silentLogger, type Logger } from '../log.js'
+import { WORKSPACE_TAILNET_POLICY_KEY, type WorkspaceTailnetPolicyRecord } from '../tailnet/index.js'
+import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { MtlsAuthorityBridge } from './authorityBridge.js'
 import type { DeviceTlsMaterial, MeshCertManager } from './certManager.js'
 import { MtlsPeerPool } from './peerPool.js'
@@ -43,10 +45,14 @@ export interface LocalWebServiceOptions {
   selfDeviceId: string
   version: string
   webDir: string
-  authorityUrl: string
+  /** 可选：过渡期 Authority 地址；Zero-Hub 模式下省略。 */
+  authorityUrl?: string
   gatewayCa?: string | null
   runtime: DeviceRuntime
-  certManager: MeshCertManager
+  /** 可选：传统 CA 证书与目录管理器；Zero-Hub 模式下可为 null。 */
+  certManager?: MeshCertManager | null
+  /** 可选：Zero-Hub Workspace 运行时。 */
+  workspace?: WorkspaceRuntime | null
   getSelfSummary: () => DeviceSummary
   getTailnetIp?: () => string | undefined
   resolvePeerEndpoint?: (entry: PeerDirectoryEntry) => { host: string; port: number } | null
@@ -89,7 +95,7 @@ export class LocalWebService implements WebConfigController {
   private readonly options: LocalWebServiceOptions
   private readonly logger: Logger
   private readonly startedAt: string
-  private readonly bridge: MtlsAuthorityBridge
+  private readonly bridge: MtlsAuthorityBridge | null
   private readonly auth: LocalWebAuth
   private readonly pool: MtlsPeerPool
   private readonly router: MeshPeerRouter
@@ -110,22 +116,29 @@ export class LocalWebService implements WebConfigController {
     let authRef: LocalWebAuth | null = null
     let uiHubRef: MeshUiHub | null = null
     let routerRef: MeshPeerRouter | null = null
-    this.bridge = new MtlsAuthorityBridge({
-      authorityUrl: options.authorityUrl,
-      getCaPem: () => options.certManager.tlsMaterial?.caPem ?? options.gatewayCa ?? null,
-      getAuthorityCookie: localCookie => authRef?.getAuthorityCookie(localCookie),
-      onDeviceUpdatesChanged: () => {
-        if (routerRef === null || uiHubRef === null) return
-        for (const summary of routerRef.listSummaries()) {
-          uiHubRef.deviceStatus(summary)
-        }
-      },
-      onUpdateStatus: update => uiHubRef?.updateStatus(update),
-    })
+    this.bridge =
+      options.authorityUrl !== undefined && options.authorityUrl.trim() !== ''
+        ? new MtlsAuthorityBridge({
+            authorityUrl: options.authorityUrl,
+            getCaPem: () => options.certManager?.tlsMaterial?.caPem ?? options.gatewayCa ?? null,
+            getAuthorityCookie: localCookie => authRef?.getAuthorityCookie(localCookie),
+            onDeviceUpdatesChanged: () => {
+              if (routerRef === null || uiHubRef === null) return
+              for (const summary of routerRef.listSummaries()) {
+                uiHubRef.deviceStatus(summary)
+              }
+            },
+            onUpdateStatus: update => uiHubRef?.updateStatus(update),
+          })
+        : null
 
     this.auth = new LocalWebAuth({
-      getVerifier: () => options.certManager.currentDirectory?.adminAuth,
-      exchangeAuthoritySession: token => this.bridge.exchangeAdminSession(token),
+      getVerifier: () =>
+        options.workspace?.store.getSnapshot().ns1.webAuth.data.verifier ??
+        options.certManager?.currentDirectory?.adminAuth,
+      ...(this.bridge !== null
+        ? { exchangeAuthoritySession: (token: string) => this.bridge!.exchangeAdminSession(token) }
+        : {}),
     })
     authRef = this.auth
 
@@ -164,12 +177,32 @@ export class LocalWebService implements WebConfigController {
         reason: Parameters<MeshUiHub['termClosed']>[2],
         gen: number,
       ) => uiHubRef?.termClosed(deviceId, channel, reason, gen),
+      ...(options.workspace !== null && options.workspace !== undefined
+        ? {
+            onPeerConnected: (deviceId: string) => {
+              void options.workspace!.onPeerConnected(deviceId).catch(() => undefined)
+            },
+            onWorkspaceSync: (
+              deviceId: string,
+              message: Parameters<WorkspaceRuntime['handleSyncMessage']>[1],
+            ) => {
+              void options.workspace!.handleSyncMessage(deviceId, message).catch(() => undefined)
+            },
+          }
+        : {}),
     }
 
     this.pool = new MtlsPeerPool({
       selfDeviceId: options.selfDeviceId,
-      getTls: () => options.certManager.tlsMaterial,
-      isRevoked: id => options.certManager.isRevoked(id),
+      getTls: () => options.workspace?.tlsMaterial ?? options.certManager?.tlsMaterial ?? null,
+      isRevoked: id =>
+        (options.workspace?.isRevoked(id) ?? false) || (options.certManager?.isRevoked(id) ?? false),
+      ...(options.workspace !== null && options.workspace !== undefined
+        ? {
+            verifyServerCert: (expectedDeviceId, cert) =>
+              options.workspace!.verifyPeerCert(cert, expectedDeviceId) !== undefined,
+          }
+        : {}),
       callbacks,
       ...(options.resolvePeerEndpoint !== undefined
         ? { resolveEndpoint: options.resolvePeerEndpoint }
@@ -183,20 +216,28 @@ export class LocalWebService implements WebConfigController {
       getSelfSummary: options.getSelfSummary,
       pool: this.pool,
       callbacks,
-      getUpdateAvailable: (deviceId, currentVersion) =>
-        this.bridge.getDeviceUpdateAvailable(deviceId, currentVersion),
+      ...(this.bridge !== null
+        ? {
+            getUpdateAvailable: (deviceId: string, currentVersion: string) =>
+              this.bridge!.getDeviceUpdateAvailable(deviceId, currentVersion),
+          }
+        : {}),
     })
     routerRef = this.router
 
     this.uiHub = new MeshUiHub({
       router: this.router,
-      listUpdates: ids => this.bridge.listUpdates(ids),
+      listUpdates: ids => this.bridge?.listUpdates(ids) ?? [],
       logger: this.logger,
     })
     uiHubRef = this.uiHub
 
-    if (options.certManager.currentDirectory !== null) {
-      this.pool.syncDirectory(options.certManager.currentDirectory)
+    const initialDir =
+      options.workspace !== null && options.workspace !== undefined
+        ? options.workspace.toPeerDirectoryDocument()
+        : (options.certManager?.currentDirectory ?? null)
+    if (initialDir !== null) {
+      this.pool.syncDirectory(initialDir)
     }
   }
 
@@ -290,7 +331,7 @@ export class LocalWebService implements WebConfigController {
 
   async close(): Promise<void> {
     this.closing = true
-    this.bridge.close()
+    this.bridge?.close()
     await this.stopServer()
     this.uiHub.close()
     this.pool.close()
@@ -299,7 +340,7 @@ export class LocalWebService implements WebConfigController {
 
   private async startServer(): Promise<void> {
     if (this.closing || this.server !== null) return
-    const tls = this.options.certManager.tlsMaterial
+    const tls = this.options.workspace?.tlsMaterial ?? this.options.certManager?.tlsMaterial ?? null
     if (tls === null) {
       throw new Error('cannot start local web service before device TLS certificate is ready')
     }
@@ -309,6 +350,7 @@ export class LocalWebService implements WebConfigController {
       if (tip !== undefined && tip !== '127.0.0.1') hosts.push(tip)
     }
 
+    const ws = this.options.workspace ?? null
     const server = createMeshWebServer({
       webDir: this.options.webDir,
       version: this.options.version,
@@ -316,12 +358,42 @@ export class LocalWebService implements WebConfigController {
       auth: this.auth,
       router: this.router,
       uiHub: this.uiHub,
-      authorityBridge: this.bridge,
+      ...(this.bridge !== null ? { authorityBridge: this.bridge } : {}),
       tls,
       getTlsInfo: () => {
-        const mat = this.options.certManager.tlsMaterial
+        const mat = this.options.workspace?.tlsMaterial ?? this.options.certManager?.tlsMaterial ?? null
         return mat === null ? undefined : tlsPublicInfoOf(mat)
       },
+      ...(ws !== null
+        ? {
+            getWorkspaceInfo: () => {
+              const role = ws.role
+              if (role !== 'root' && role !== 'trusted' && role !== 'untrusted') return undefined
+              return {
+                workspaceId: ws.workspaceId,
+                deviceId: ws.deviceId,
+                role,
+                canWrite: ws.isTrusted,
+              }
+            },
+            onTailnetPolicyPublished: async res => {
+              if (!ws.isTrusted) return
+              try {
+                await ws.putConfig(WORKSPACE_TAILNET_POLICY_KEY, {
+                  model: res.state.model,
+                  revision: res.revision,
+                  updatedAt: res.updatedAt,
+                  message: res.changes[0] ?? `网络策略 v${res.revision}`,
+                  ...(res.state.livePolicySha256 !== undefined
+                    ? { compiledSha256: res.state.livePolicySha256 }
+                    : {}),
+                } satisfies WorkspaceTailnetPolicyRecord)
+              } catch (error) {
+                this.logger.warn(`failed to persist tailnet policy into workspace NS2: ${String(error)}`)
+              }
+            },
+          }
+        : {}),
       logger: this.logger,
     })
     const listenRes = await server.listen(hosts, this.config.port)

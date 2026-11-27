@@ -53,6 +53,14 @@ import {
   projectListResponseSchema,
   projectRequestSchema,
   projectSessionsWithoutSystemEngines,
+  tailnetPolicyPublishRequestSchema,
+  tailnetPolicyPublishResponseSchema,
+  tailnetPolicyRollbackRequestSchema,
+  tailnetPolicySimulateRequestSchema,
+  tailnetPolicySimulateResponseSchema,
+  tailnetPolicyStateResponseSchema,
+  tailnetPolicyValidateRequestSchema,
+  tailnetPolicyValidateResponseSchema,
   usageQueryResponseSchema,
   type DeviceSummary,
   type EngineName,
@@ -71,11 +79,13 @@ import type { MeshUiHub } from './meshUiHub.js'
 import { WebHttpError, serveStaticAsset } from './static.js'
 import type {
   AuthorityBridge,
+  OnTailnetPolicyPublished,
   PeerRouter,
   WebAuthProvider,
   WebLogger,
   WebTlsMaterial,
   WebTlsPublicInfo,
+  WorkspaceRuntimeInfo,
 } from './types.js'
 
 export interface MeshWebServerDeps {
@@ -88,6 +98,10 @@ export interface MeshWebServerDeps {
   authorityBridge?: AuthorityBridge
   tls?: WebTlsMaterial
   getTlsInfo?: () => WebTlsPublicInfo | undefined
+  /** Zero-Hub Workspace 当前节点角色与写权限（非管理角色禁止写网络策略）。 */
+  getWorkspaceInfo?: () => WorkspaceRuntimeInfo | undefined
+  /** 管理节点经 P2P 发布网络策略成功后同步回写 Workspace NS2。 */
+  onTailnetPolicyPublished?: OnTailnetPolicyPublished
   logger: WebLogger
 }
 
@@ -236,6 +250,23 @@ function requireSessionCookie(req: IncomingMessage, auth: WebAuthProvider): stri
   return cookie
 }
 
+/** 查找集群中具备 `tailnet-admin` 能力的在线节点（优先本机 0 跳，其次任一在线 mTLS Peer）。 */
+function findTailnetAdminPeer(router: PeerRouter): string | undefined {
+  if (router.selfDeviceId !== undefined && router.hasCap(router.selfDeviceId, 'tailnet-admin')) {
+    return router.selfDeviceId
+  }
+  for (const summary of router.listSummaries()) {
+    if (
+      summary.status === 'online' &&
+      (router.hasCap(summary.deviceId, 'tailnet-admin') ||
+        summary.caps?.includes('tailnet-admin') === true)
+    ) {
+      return summary.deviceId
+    }
+  }
+  return undefined
+}
+
 /**
  * 分布式节点本地 Web BFF 服务（可独立热启停）：
  * - 托管 Web SPA 静态产物；
@@ -375,18 +406,21 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
     if (pathname === '/api/gateway') {
       if (method !== 'GET') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
       const tlsInfo = deps.getTlsInfo?.()
+      const workspaceInfo = deps.getWorkspaceInfo?.()
       const authorityInfo = await deps.authorityBridge?.getGatewayInfo?.(sessionCookie)
       const payload = gatewayInfoResponseSchema.parse(
         authorityInfo !== undefined
           ? {
               ...authorityInfo,
               ...(tlsInfo !== undefined ? { tls: tlsInfo } : {}),
+              ...(workspaceInfo !== undefined ? { workspace: workspaceInfo } : {}),
             }
           : {
               version: deps.version,
               protocol: PROTOCOL_VERSION,
               startedAt: deps.startedAt,
               ...(tlsInfo !== undefined ? { tls: tlsInfo } : {}),
+              ...(workspaceInfo !== undefined ? { workspace: workspaceInfo } : {}),
             },
       )
       sendJson(req, res, 200, payload)
@@ -617,6 +651,61 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         const usage = await deps.router.queryUsage(url.searchParams)
         sendJson(req, res, 200, usageQueryResponseSchema.parse(usage))
         return
+      }
+    }
+
+    if (pathname.startsWith('/api/tailnet/policy')) {
+      const providerId = findTailnetAdminPeer(deps.router)
+      if (providerId !== undefined) {
+        const wsInfo = deps.getWorkspaceInfo?.()
+        if (pathname === '/api/tailnet/policy' && method === 'GET') {
+          const state = await deps.router.request(providerId, 'tailnet.policy.get', {})
+          sendJson(req, res, 200, tailnetPolicyStateResponseSchema.parse(state))
+          return
+        }
+        if (pathname === '/api/tailnet/policy/validate' && method === 'POST') {
+          const body = parsePayload(tailnetPolicyValidateRequestSchema, await readJsonBody(req))
+          const validated = await deps.router.request(providerId, 'tailnet.policy.validate', body)
+          sendJson(req, res, 200, tailnetPolicyValidateResponseSchema.parse(validated))
+          return
+        }
+        if (pathname === '/api/tailnet/policy/publish' && method === 'POST') {
+          if (wsInfo !== undefined && !wsInfo.canWrite) {
+            throw new WebHttpError(
+              403,
+              'UNAUTHORIZED',
+              '当前节点为非管理角色（untrusted），无权修改域内网络策略；请在 Root / Trusted 管理节点执行',
+            )
+          }
+          const body = parsePayload(tailnetPolicyPublishRequestSchema, await readJsonBody(req))
+          const published = await deps.router.request(providerId, 'tailnet.policy.publish', body)
+          const parsed = tailnetPolicyPublishResponseSchema.parse(published)
+          await deps.onTailnetPolicyPublished?.(parsed)
+          sendJson(req, res, 200, parsed)
+          return
+        }
+        if (pathname === '/api/tailnet/policy/rollback' && method === 'POST') {
+          if (wsInfo !== undefined && !wsInfo.canWrite) {
+            throw new WebHttpError(
+              403,
+              'UNAUTHORIZED',
+              '当前节点为非管理角色（untrusted），无权回滚域内网络策略；请在 Root / Trusted 管理节点执行',
+            )
+          }
+          const body = parsePayload(tailnetPolicyRollbackRequestSchema, await readJsonBody(req))
+          const rolled = await deps.router.request(providerId, 'tailnet.policy.rollback', body)
+          const parsed = tailnetPolicyPublishResponseSchema.parse(rolled)
+          await deps.onTailnetPolicyPublished?.(parsed)
+          sendJson(req, res, 200, parsed)
+          return
+        }
+        if (pathname === '/api/tailnet/policy/simulate' && method === 'POST') {
+          const body = parsePayload(tailnetPolicySimulateRequestSchema, await readJsonBody(req))
+          const sim = await deps.router.request(providerId, 'tailnet.policy.simulate', body)
+          sendJson(req, res, 200, tailnetPolicySimulateResponseSchema.parse(sim))
+          return
+        }
+        throw new WebHttpError(405, 'BAD_REQUEST', `method ${method} not allowed`)
       }
     }
 

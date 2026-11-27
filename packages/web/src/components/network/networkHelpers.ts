@@ -70,9 +70,9 @@ export function formatSourceLabel(
   model: TailnetPolicyModel,
   nodes: readonly TailnetNodeView[],
 ): string {
-  if (token === 'tag:starhive-device') return '全部托管设备'
+  if (token === 'tag:starhive-device') return '全部工作区设备'
   if (token === 'tag:starhive-admin') return '管理员终端'
-  if (token === 'tag:starhive-hub') return 'Hub 控制面'
+  if (token === 'tag:starhive-hub') return '组网协调节点'
   if (token === 'tag:starhive-relay') return 'DERP 中继'
   const custom = model.customTags.find(t => t.name === token)
   if (custom !== undefined) return `标签: ${custom.label}`

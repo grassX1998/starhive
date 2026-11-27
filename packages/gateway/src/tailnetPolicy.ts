@@ -186,7 +186,7 @@ export class TailnetPolicyService {
       return {
         enabled: false,
         controlMode: 'unavailable',
-        controlModeReason: 'Hub 尚未配置 Tailnet 控制面（state/config.json 缺少 tailnet 段）',
+        controlModeReason: '尚未配置 Tailnet 组网后端（state/config.json 缺少 tailnet 段）',
         relayConverged: false,
         driftDetected: false,
         revision: stored.revision,

@@ -443,3 +443,14 @@ broker（每台设备）──WS──▶ gateway
 - **Web 工作台与就地入口**：
   - 主侧栏底部与设置页提供「网络策略」入口（独立懒加载 `NetworkPolicyView`），包含「设备与接口」「角色标签」「访问规则与基线」「子网与出口节点」「连通性测试」「编译预览与高级（Raw Append）」「发布历史」7 个子分区与底部草稿聚合发布流；兼容 Headscale `file` 只读模式降级横幅与迁移命令复制。
   - `DeviceInfoDialog` 展示该设备的域内接口暴露与待审批路由摘要，并支持一键直达对应设备的策略详情。
+
+### 8.4 Zero-Hub 运行时接入与 `tailnet-admin` 能力化去 Hub（Phase 2A，2026-11-27）
+
+- **无中心 CA 的 mTLS 与 Zero-Hub 独立运行**：
+  - `packages/broker/src/workspace/runtime.ts` 与 `tls.ts` 将 `WorkspaceStore` / `WorkspaceSyncEngine` 正式接入 Broker 运行时；节点用永久 Ed25519 `identity.sign` 私钥签发自签名 X.509 证书，`PeerServer` 与 `MtlsPeerPool` 支持 Zero-Hub NS1 公钥直验与传统私有 CA 证书双模认证，并在现有 `:8445 /ws/peer` 上双向复用 `workspace.sync` 帧完成实时 Eager Push、周期性 Anti-Entropy 与吊销即时断连。
+  - `createBroker` 与 `starhive-broker run --zero-hub` 支持在无 `credentials.json` / `gatewayUrl` 环境下纯 Zero-Hub 独立启动，`LocalWebService` 由 NS1 `webAuth` 与 NS1+NS4 目录直接驱动；新增 `starhive-broker workspace init|status|invite|members|revoke` CLI 与 `control.sock` 热控制命令。
+- **Tailnet（Headscale）能力化下沉与管理角色强校验**：
+  - 声明式策略编译器与连通性仿真抽离至 `@starhive/protocol`（`tailnetPolicyCompiler.ts`）供 `broker` 与过渡期 `gateway` 共用；任意可访问 Headscale 的普通 Broker 挂载 `BrokerTailnetPolicyService` 并宣告 `tailnet-admin` 能力，提供 `tailnet.policy.*` P2P RPC。
+  - `@starhive/web-server` 收到 `/api/tailnet/policy*` 时优先经 `PeerRouter` 直调本机或在线 `tailnet-admin` 节点（仅集群无该能力节点时回退旧 `AuthorityBridge`）。
+  - **严格双级信任权限门控**：`GET /api/gateway` 暴露当前节点的 `workspace.role` / `canWrite`；仅 `root` / `trusted` 管理角色节点允许执行策略发布与回滚（在 Web UI、Web BFF 与 `tailnet-admin` 执行器三层同时强制拦截 `untrusted` 写请求），发布成功后将策略模型写入 Workspace NS2 `tailnet.policy` 供全网对等同步。
+  - Web「网络策略」取消「控制面 Hub」独立设备分组，所有工作区设备平等展示，弱化底层组网协调节点的中心化感知。

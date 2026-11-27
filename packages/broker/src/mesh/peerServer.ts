@@ -1,3 +1,4 @@
+import type { X509Certificate } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import type { Duplex } from 'node:stream'
@@ -20,6 +21,7 @@ import {
   type DeviceSummary,
   type FrameId,
   type ProtocolError,
+  type WorkspaceSyncMessage,
 } from '@starhive/protocol'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 
@@ -35,6 +37,12 @@ export interface PeerServerOptions {
   isRevoked: (deviceId: string) => boolean
   getSummary: () => DeviceSummary
   supportedFeatures?: () => readonly BrokerFeature[]
+  /** Zero-Hub 模式：基于 Workspace NS1 公钥核验自签名对端证书，返回已认证 deviceId。 */
+  verifyPeerCert?: (cert: X509Certificate) => string | undefined
+  /** Zero-Hub 模式：新 Peer 建连后回调（用于立即触发 sync.hello 握手）。 */
+  onPeerConnected?: (peerDeviceId: string) => void
+  /** Zero-Hub 模式：收到对端 `workspace.sync` 帧时回调。 */
+  onWorkspaceSync?: (peerDeviceId: string, message: WorkspaceSyncMessage) => void
   logger?: Logger
 }
 
@@ -66,26 +74,38 @@ function headerValue(req: IncomingMessage, name: string): string | undefined {
   return Array.isArray(raw) ? raw.join(',') : raw
 }
 
-function peerDeviceIdFromSocket(req: IncomingMessage): string | undefined {
+function peerDeviceIdFromSocket(
+  req: IncomingMessage,
+  verifyPeerCert?: (cert: X509Certificate) => string | undefined,
+): string | undefined {
   const tlsSocket = req.socket as TLSSocket
   if (typeof tlsSocket.getPeerX509Certificate !== 'function') return undefined
   const peerCert = tlsSocket.getPeerX509Certificate()
   if (peerCert === undefined) return undefined
+  if (verifyPeerCert !== undefined) {
+    const verifiedId = verifyPeerCert(peerCert)
+    if (verifiedId !== undefined) return verifiedId
+    // 双模兼容：非 Workspace 证书仅在通过传统 CA 链校验时放行。
+    if (!tlsSocket.authorized) return undefined
+  }
   return extractDeviceIdFromCert(peerCert)
 }
 
 /**
  * 设备侧 mTLS Peer 直连服务端（默认监听 `:8445`）：
- * - 强制双向 TLS（`requestCert: true, rejectUnauthorized: true`），只信任私有 CA 签发的设备证书；
- * - 提取并校验客户端证书中的 `URI:spiffe://starhive/device/<deviceId>`，实时核对吊销清单；
+ * - 强制双向 TLS（`requestCert: true`），支持 Zero-Hub NS1 公钥直验与传统私有 CA 证书双模认证；
+ * - 提取并校验客户端证书身份，实时核对吊销清单；
  * - `GET /peer/info` 返回本机实时摘要与能力；
- * - `WS /ws/peer` 为每个来访 Peer 创建独立隔离的 `PeerSession`。
+ * - `WS /ws/peer` 为每个来访 Peer 创建独立隔离的 `PeerSession` 并复用 `workspace.sync` 同步帧。
  */
 export class PeerServer {
   private readonly runtime: DeviceRuntime
   private readonly isRevoked: (deviceId: string) => boolean
   private readonly getSummary: () => DeviceSummary
   private readonly supportedFeatures: () => readonly BrokerFeature[]
+  private readonly verifyPeerCert?: (cert: X509Certificate) => string | undefined
+  private readonly onPeerConnected?: (peerDeviceId: string) => void
+  private readonly onWorkspaceSync?: (peerDeviceId: string, message: WorkspaceSyncMessage) => void
   private readonly logger: Logger
   private tls: DeviceTlsMaterial
   private readonly wss: WebSocketServer
@@ -99,6 +119,9 @@ export class PeerServer {
     this.isRevoked = options.isRevoked
     this.getSummary = options.getSummary
     this.supportedFeatures = options.supportedFeatures ?? (() => BROKER_FEATURES)
+    this.verifyPeerCert = options.verifyPeerCert
+    this.onPeerConnected = options.onPeerConnected
+    this.onWorkspaceSync = options.onWorkspaceSync
     this.logger = options.logger ?? silentLogger
 
     this.wss = new WebSocketServer({
@@ -177,6 +200,29 @@ export class PeerServer {
     }
   }
 
+  /** 返回当前所有入站活跃 Peer deviceId 列表（去重）。 */
+  listConnectedPeers(): string[] {
+    const ids = new Set<string>()
+    for (const conn of this.activeConns) {
+      if (conn.ws.readyState === WebSocket.OPEN) ids.add(conn.peerDeviceId)
+    }
+    return [...ids]
+  }
+
+  /** 通过入站 Peer 连接发送一条 Zero-Hub `workspace.sync` 帧。 */
+  sendWorkspaceSync(peerDeviceId: string, message: WorkspaceSyncMessage): boolean {
+    for (const conn of this.activeConns) {
+      if (conn.peerDeviceId !== peerDeviceId || conn.ws.readyState !== WebSocket.OPEN) continue
+      try {
+        conn.ws.send(JSON.stringify({ t: 'evt', op: 'workspace.sync', body: message }))
+        return true
+      } catch {
+        // 尝试下一条同设备连接。
+      }
+    }
+    return false
+  }
+
   /** 收到吊销列表更新时，立即踢除来自被吊销设备的全部入站连接。 */
   kickDevice(deviceId: string): number {
     let kicked = 0
@@ -224,9 +270,9 @@ export class PeerServer {
         {
           key: this.tls.keyPem,
           cert: this.tls.certPem,
-          ca: this.tls.caPem,
+          ...(this.verifyPeerCert === undefined ? { ca: this.tls.caPem } : this.tls.caPem !== this.tls.certPem ? { ca: this.tls.caPem } : {}),
           requestCert: true,
-          rejectUnauthorized: true,
+          rejectUnauthorized: this.verifyPeerCert === undefined,
           minVersion: 'TLSv1.2',
           honorCipherOrder: true,
         },
@@ -263,7 +309,7 @@ export class PeerServer {
   }
 
   private handleHttp(req: IncomingMessage, res: ServerResponse): void {
-    const peerDeviceId = peerDeviceIdFromSocket(req)
+    const peerDeviceId = peerDeviceIdFromSocket(req, this.verifyPeerCert)
     if (peerDeviceId === undefined || this.isRevoked(peerDeviceId)) {
       res.statusCode = 403
       res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -294,7 +340,7 @@ export class PeerServer {
       rejectUpgrade(socket, 404, 'Not Found')
       return
     }
-    const peerDeviceId = peerDeviceIdFromSocket(req)
+    const peerDeviceId = peerDeviceIdFromSocket(req, this.verifyPeerCert)
     if (peerDeviceId === undefined || this.isRevoked(peerDeviceId)) {
       this.logger.warn(`rejected /ws/peer upgrade from ${peerDeviceId ?? 'unknown cert'}`)
       rejectUpgrade(socket, 403, 'Forbidden')
@@ -340,6 +386,7 @@ export class PeerServer {
     const conn: ActivePeerConn = { ws, peerDeviceId, session }
     this.activeConns.add(conn)
     this.logger.info(`peer connected: ${peerDeviceId} (session=${session.sessionId})`)
+    this.onPeerConnected?.(peerDeviceId)
 
     const sendResponse = (
       id: FrameId,
@@ -370,6 +417,10 @@ export class PeerServer {
         return
       }
       const frame = parsed.frame
+      if (frame.t === 'evt' && frame.op === 'workspace.sync') {
+        this.onWorkspaceSync?.(peerDeviceId, frame.body)
+        return
+      }
       if (frame.t !== 'req') return
       void session
         .dispatch(frame)

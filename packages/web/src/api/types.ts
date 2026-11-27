@@ -1,4 +1,4 @@
-import type { ConfigUpdateRequest } from '@starhive/protocol'
+import type { ConfigUpdateRequest, WorkspaceRole } from '@starhive/protocol'
 
 /** protocol 只导出 schema；这里给出 Web 侧常用的推导类型别名。 */
 export type BrokerConfigParams = ConfigUpdateRequest['params']
@@ -19,6 +19,13 @@ export interface GatewayTailnetInfo {
   entries: GatewayTailnetEntry[]
 }
 
+export interface GatewayWorkspaceInfo {
+  workspaceId: string
+  deviceId: string
+  role: WorkspaceRole
+  canWrite: boolean
+}
+
 export interface GatewayInfoResponse {
   version: string
   protocol: number
@@ -26,4 +33,5 @@ export interface GatewayInfoResponse {
   updateAvailable?: { version: string }
   tls?: GatewayTlsInfo
   tailnet?: GatewayTailnetInfo
+  workspace?: GatewayWorkspaceInfo
 }

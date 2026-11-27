@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { homedir, hostname as osHostname } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -14,11 +14,21 @@ import { createConsoleLogger, type Logger } from './log.js'
 import { sendControlCommand } from './mesh/controlSocket.js'
 import { addTrustKeyFile } from './trust.js'
 import { loadPendingUpdateReceipt, markUpdateReceiptReported } from './update-receipt.js'
+import { WorkspaceRuntime } from './workspace/runtime.js'
 
 export const DEFAULT_ROOT = join(homedir(), '.local/share/starhive-broker2')
 
 export interface CliCommand {
-  name: 'enroll' | 'run' | 'trust' | 'set-gateway' | 'agent-host' | 'task-mcp' | 'web' | 'help'
+  name:
+    | 'enroll'
+    | 'run'
+    | 'trust'
+    | 'set-gateway'
+    | 'agent-host'
+    | 'task-mcp'
+    | 'web'
+    | 'workspace'
+    | 'help'
   root: string
   gatewayUrl?: string
   token?: string
@@ -30,6 +40,13 @@ export interface CliCommand {
   webPort?: number
   peerPort?: number
   webDir?: string
+  /** Zero-Hub 模式标志（run --zero-hub）。 */
+  zeroHub?: boolean
+  /** workspace 子命令动作：init | status | invite | members | revoke。 */
+  workspaceAction?: 'init' | 'status' | 'invite' | 'members' | 'revoke'
+  workspaceLabel?: string
+  workspacePassphrase?: string
+  workspaceTargetDeviceId?: string
   /** 从 stdin 读取 join token（优先于 --token，避免出现在进程参数里）。 */
   tokenStdin?: boolean
   /** 钉扎 gateway CA 的 PEM 文件路径。 */
@@ -62,8 +79,10 @@ const VALUE_OPTIONS = new Set([
   'port',
   'peer-port',
   'web-dir',
+  'label',
+  'passphrase',
 ])
-const FLAG_OPTIONS = new Set(['token-stdin', 'tmux-managed'])
+const FLAG_OPTIONS = new Set(['token-stdin', 'tmux-managed', 'zero-hub'])
 
 function parsePositiveInt(name: string, raw: string): number {
   if (!/^\d+$/.test(raw)) throw new Error(`${name} must be a positive integer`)
@@ -124,6 +143,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
     name !== 'agent-host' &&
     name !== 'task-mcp' &&
     name !== 'web' &&
+    name !== 'workspace' &&
     name !== 'help'
   ) {
     throw new Error(`unknown command: ${name}`)
@@ -133,6 +153,8 @@ export function parseCliArgs(argv: string[]): CliCommand {
   let gatewayUrl: string | undefined = values.get('gateway')
   let chatId: string | undefined
   let webAction: 'enable' | 'disable' | 'status' | 'open' | undefined
+  let workspaceAction: 'init' | 'status' | 'invite' | 'members' | 'revoke' | undefined
+  let workspaceTargetDeviceId: string | undefined
   if (name === 'trust') {
     if (positionals[1] !== 'add') throw new Error('usage: trust add <pubkey.pem> [--root <dir>]')
     trustKeyFile = positionals[2]
@@ -159,6 +181,29 @@ export function parseCliArgs(argv: string[]): CliCommand {
     }
     webAction = action
     if (positionals.length > 2) throw new Error(`unexpected argument: ${positionals[2] ?? ''}`)
+  } else if (name === 'workspace') {
+    const action = positionals[1]
+    if (
+      action !== 'init' &&
+      action !== 'status' &&
+      action !== 'invite' &&
+      action !== 'members' &&
+      action !== 'revoke'
+    ) {
+      throw new Error(
+        'usage: workspace init|status|invite|members|revoke [<deviceId>] [--label <name>] [--passphrase <pwd>] [--root <dir>]',
+      )
+    }
+    workspaceAction = action
+    if (action === 'revoke') {
+      workspaceTargetDeviceId = positionals[2]
+      if (workspaceTargetDeviceId === undefined || workspaceTargetDeviceId.length === 0) {
+        throw new Error('usage: workspace revoke <deviceId> [--root <dir>]')
+      }
+      if (positionals.length > 3) throw new Error(`unexpected argument: ${positionals[3] ?? ''}`)
+    } else if (positionals.length > 2) {
+      throw new Error(`unexpected argument: ${positionals[2] ?? ''}`)
+    }
   } else if (positionals.length > 1) {
     throw new Error(`unexpected argument: ${positionals[1] ?? ''}`)
   }
@@ -183,6 +228,11 @@ export function parseCliArgs(argv: string[]): CliCommand {
     ...(webPort !== undefined ? { webPort } : {}),
     ...(peerPort !== undefined ? { peerPort } : {}),
     ...(values.get('web-dir') !== undefined ? { webDir: values.get('web-dir') } : {}),
+    ...(flags.has('zero-hub') ? { zeroHub: true } : {}),
+    ...(workspaceAction !== undefined ? { workspaceAction } : {}),
+    ...(values.get('label') !== undefined ? { workspaceLabel: values.get('label') } : {}),
+    ...(values.get('passphrase') !== undefined ? { workspacePassphrase: values.get('passphrase') } : {}),
+    ...(workspaceTargetDeviceId !== undefined ? { workspaceTargetDeviceId } : {}),
     ...(gatewayUrl !== undefined ? { gatewayUrl } : {}),
     ...(values.get('token') !== undefined ? { token: values.get('token') } : {}),
     ...(flags.has('token-stdin') ? { tokenStdin: true } : {}),
@@ -319,6 +369,77 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
     }
   }
 
+  if (command.name === 'workspace') {
+    const action = command.workspaceAction ?? 'status'
+    try {
+      if (action === 'init') {
+        if (WorkspaceRuntime.exists(command.root)) {
+          throw new Error(`workspace already initialized at ${command.root}`)
+        }
+        const passphrase = command.workspacePassphrase ?? ''
+        if (passphrase.length < 8) {
+          throw new Error('workspace init requires --passphrase (at least 8 characters)')
+        }
+        const { runtime, recoveryPhrase } = WorkspaceRuntime.initRoot({
+          root: command.root,
+          label: command.workspaceLabel ?? osHostname(),
+          webPassphrase: passphrase,
+          logger,
+        })
+        runtime.ensureTlsMaterial()
+        stdout.write(
+          `${JSON.stringify(
+            {
+              ...runtime.status(),
+              recoveryPhrase,
+            },
+            null,
+            2,
+          )}\n`,
+        )
+        return 0
+      }
+      if (action === 'status') {
+        try {
+          const res = await sendControlCommand(command.root, 'workspace.status')
+          stdout.write(`${JSON.stringify(res, null, 2)}\n`)
+          return 0
+        } catch {
+          const ws = WorkspaceRuntime.load({ root: command.root, logger })
+          if (ws === null) throw new Error('workspace is not initialized on this node')
+          stdout.write(`${JSON.stringify(ws.status(), null, 2)}\n`)
+          return 0
+        }
+      }
+      if (action === 'members') {
+        try {
+          const res = await sendControlCommand(command.root, 'workspace.members')
+          stdout.write(`${JSON.stringify(res, null, 2)}\n`)
+          return 0
+        } catch {
+          const ws = WorkspaceRuntime.load({ root: command.root, logger })
+          if (ws === null) throw new Error('workspace is not initialized on this node')
+          stdout.write(`${JSON.stringify({ members: ws.listMembers() }, null, 2)}\n`)
+          return 0
+        }
+      }
+      if (action === 'invite') {
+        const res = await sendControlCommand(command.root, 'workspace.invite')
+        stdout.write(`${JSON.stringify(res, null, 2)}\n`)
+        return 0
+      }
+      if (action === 'revoke') {
+        const target = command.workspaceTargetDeviceId ?? ''
+        const res = await sendControlCommand(command.root, 'workspace.revoke', { deviceId: target })
+        stdout.write(`${JSON.stringify(res, null, 2)}\n`)
+        return 0
+      }
+    } catch (error) {
+      logger.error(`workspace ${action} failed: ${(error as Error).message}`)
+      return 1
+    }
+  }
+
   if (command.name === 'set-gateway') {
     if (command.gatewayUrl === undefined) {
       logger.error('set-gateway requires a URL')
@@ -408,6 +529,8 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
       peerEnabled: true,
       webSupported: true,
       controlSocket: true,
+      autoDetectTailnetProvider: true,
+      ...(command.zeroHub === true ? { zeroHub: true } : {}),
       ...(command.peerPort !== undefined ? { peerPort: command.peerPort } : {}),
       ...(command.webDir !== undefined ? { webDir: command.webDir } : {}),
     },

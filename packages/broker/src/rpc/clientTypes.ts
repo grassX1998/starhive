@@ -157,6 +157,18 @@ export interface BrokerClientOptions {
     directoryPollMs?: number
     certCheckMs?: number
     fetchImpl?: typeof fetch
+    /** Zero-Hub 模式：跳过出站连接旧 Hub，纯以 WorkspaceStore + :8445 mTLS 独立运行。 */
+    zeroHub?: boolean
+    /** Zero-Hub Workspace 运行时注入（缺省时自动探测 `<root>/state/workspace`）。 */
+    workspace?: import('../workspace/runtime.js').WorkspaceRuntime | null
+    /** Zero-Hub 反熵周期（ms，默认 30_000；测试可传短值）。 */
+    workspaceAntiEntropyMs?: number
+    /** Tailnet 组网后端显式配置（传 null 禁用）。 */
+    tailnetProvider?: import('../tailnet/headscaleClient.js').TailnetProviderConfig | null
+    /** 是否自动探测本机 `~/.local/share/starhive-net`（生产 CLI 默认 true，嵌入式测试默认 false）。 */
+    autoDetectTailnetProvider?: boolean
+    /** 测试注入：Broker 侧 Headscale REST 请求 fetch。 */
+    tailnetFetchImpl?: typeof fetch
   }
   random?: () => number
 }

@@ -143,18 +143,7 @@ import {
   enginesUpdateSystemBodySchema,
 } from './engines.js'
 import { emptyObjectSchema } from './common.js'
-import {
-  directorySyncBodySchema,
-  nodeWebConfigResponseSchema,
-  nodeWebConfigSetBodySchema,
-  peerUsageQueryBodySchema,
-  peerUsageQueryResponseSchema,
-  projectAddResponseSchema,
-  projectPathBodySchema,
-  projectsChangedBodySchema,
-  projectsListResponseSchema,
-} from './mesh.js'
-import { usageReportBodySchema, usageReportResponseSchema } from './usage.js'
+import { brokerMeshOps } from './brokerMeshOps.js'
 import {
   chatAnswerBodySchema,
   chatApproveAnyBodySchema,
@@ -866,58 +855,7 @@ export const brokerOps = {
     body: enginesLoginCancelBodySchema,
     response: ackBodySchema,
   },
-  'usage.report': {
-    kind: 'req',
-    direction: 'broker->gateway',
-    body: usageReportBodySchema,
-    response: usageReportResponseSchema,
-  },
-  'projects.list': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: emptyObjectSchema,
-    response: projectsListResponseSchema,
-  },
-  'projects.add': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: projectPathBodySchema,
-    response: projectAddResponseSchema,
-  },
-  'projects.remove': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: projectPathBodySchema,
-    response: ackBodySchema,
-  },
-  'projects.changed': {
-    kind: 'evt',
-    direction: 'broker->gateway',
-    body: projectsChangedBodySchema,
-  },
-  'node.webConfig.get': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: emptyObjectSchema,
-    response: nodeWebConfigResponseSchema,
-  },
-  'node.webConfig.set': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: nodeWebConfigSetBodySchema,
-    response: nodeWebConfigResponseSchema,
-  },
-  'usage.query': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: peerUsageQueryBodySchema,
-    response: peerUsageQueryResponseSchema,
-  },
-  'directory.sync': {
-    kind: 'evt',
-    direction: 'gateway->broker',
-    body: directorySyncBodySchema,
-  },
+  ...brokerMeshOps,
 } as const satisfies Record<string, BrokerOpDef>
 
 export type BrokerOp = keyof typeof brokerOps
