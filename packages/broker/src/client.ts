@@ -505,9 +505,12 @@ export class BrokerClient {
     if (this.chatSupported && this.chat !== null) caps.push('chat')
     if (this.tailnetPolicy !== null) caps.push('tailnet-admin')
     const web = this.webController?.getConfig().config
+    const directoryHostname = this.certManager?.currentDirectory?.devices.find(
+      entry => entry.deviceId === this.deviceId,
+    )?.hostname
     return {
       deviceId: this.deviceId,
-      hostname: this.hostname,
+      hostname: directoryHostname ?? this.hostname,
       os: this.os,
       arch: this.arch,
       version: this.version,

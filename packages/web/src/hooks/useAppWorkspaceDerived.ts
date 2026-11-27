@@ -330,6 +330,7 @@ export function useAppWorkspaceDerived({
           dispatch({ type: 'panel', open: true })
         },
         onDeviceInfo: () => dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } }),
+        onRenameDevice: () => dispatch({ type: 'modal', modal: { type: 'rename-device', deviceId } }),
         onDeviceUpdate: version => onDeviceUpdate(deviceId, version),
         onCopyId: () => copyText(deviceId, '已复制设备 ID'),
       }),

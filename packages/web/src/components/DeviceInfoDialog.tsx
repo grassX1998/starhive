@@ -1,11 +1,12 @@
-import type {
-  ConfigResponse,
-  DeviceSummary,
-  GitHubReleasesResponse,
-  TailnetPolicyStateResponse,
-  UpdateRecord,
+import {
+  MAX_DEVICE_NAME_CHARS,
+  type ConfigResponse,
+  type DeviceSummary,
+  type GitHubReleasesResponse,
+  type TailnetPolicyStateResponse,
+  type UpdateRecord,
 } from '@starhive/protocol'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 
 import type { ApiClient } from '../api/client'
 import {
@@ -40,6 +41,7 @@ export interface DeviceInfoDialogProps {
   onNewSession: () => void
   onRunCommand: () => void
   onRemove: () => void
+  onRename?: (name: string | null) => Promise<void>
   onToggleWeb?: (enabled: boolean) => Promise<void>
   onOpenNetworkPolicy?: (deviceId: string) => void
 }
@@ -79,6 +81,51 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
   const [githubState, setGithubState] = useState<GitHubReleasesResponse | undefined>(undefined)
   const [tailnetPolicy, setTailnetPolicy] = useState<TailnetPolicyStateResponse | undefined>(undefined)
   const [autoBusy, setAutoBusy] = useState(false)
+  const [editingName, setEditingName] = useState(false)
+  const [nameDraft, setNameDraft] = useState(device.hostname)
+  const [renaming, setRenaming] = useState(false)
+  const renameInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    setEditingName(false)
+    setNameDraft(device.hostname)
+  }, [device.deviceId])
+
+  useEffect(() => {
+    if (!editingName) setNameDraft(device.hostname)
+  }, [device.hostname, editingName])
+
+  useEffect(() => {
+    if (!editingName) return
+    const input = renameInputRef.current
+    if (input === null) return
+    input.focus()
+    input.select()
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setEditingName(false)
+      setNameDraft(device.hostname)
+    }
+    input.addEventListener('keydown', onKeyDown)
+    return () => input.removeEventListener('keydown', onKeyDown)
+  }, [device.hostname, editingName])
+
+  const submitInlineRename = async (event: FormEvent): Promise<void> => {
+    event.preventDefault()
+    if (props.onRename === undefined || props.canWrite === false || renaming) return
+    const trimmed = nameDraft.trim()
+    setRenaming(true)
+    try {
+      await props.onRename(trimmed.length === 0 ? null : trimmed)
+      setEditingName(false)
+    } catch {
+      // 错误提示由上层统一 toast，保持编辑态以便修改。
+    } finally {
+      setRenaming(false)
+    }
+  }
 
   useEffect(() => {
     const api = props.api
@@ -238,7 +285,58 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
     <Modal label={`${device.hostname} 的设备信息`} onClose={props.onClose}>
       <div className="dh">
         <DeviceIcon device={device} connection={connection} surface="card" />
-        <h2>{device.hostname}</h2>
+        {editingName ? (
+          <form className="dh-rename" onSubmit={event => void submitInlineRename(event)}>
+            <input
+              ref={renameInputRef}
+              type="text"
+              className="input"
+              aria-label="设备名称"
+              placeholder="留空恢复默认主机名"
+              maxLength={MAX_DEVICE_NAME_CHARS}
+              value={nameDraft}
+              disabled={renaming}
+              onChange={event => setNameDraft(event.target.value)}
+            />
+            <button
+              type="submit"
+              className="btn pri sm"
+              disabled={props.canWrite === false || renaming}
+            >
+              保存
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={renaming}
+              onClick={() => {
+                setEditingName(false)
+                setNameDraft(device.hostname)
+              }}
+            >
+              取消
+            </button>
+          </form>
+        ) : (
+          <>
+            <h2>{device.hostname}</h2>
+            {props.onRename !== undefined ? (
+              <button
+                type="button"
+                className="ib"
+                disabled={props.canWrite === false}
+                aria-label="重命名设备"
+                title="重命名设备"
+                onClick={() => {
+                  setNameDraft(device.hostname)
+                  setEditingName(true)
+                }}
+              >
+                <Icon name="pencil" />
+              </button>
+            ) : null}
+          </>
+        )}
         <button type="button" className="ib" onClick={props.onClose} aria-label="关闭">
           <Icon name="x" />
         </button>

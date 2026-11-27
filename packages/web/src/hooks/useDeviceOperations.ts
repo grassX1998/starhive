@@ -1,4 +1,4 @@
-import type { SessionInfo, SessionKind, UpdateRecord } from '@starhive/protocol'
+import type { RenameDeviceResponse, SessionInfo, SessionKind, UpdateRecord } from '@starhive/protocol'
 import { useCallback, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 
 import { fileToBase64, fileToText, isApiError, type ApiClient } from '../api/client'
@@ -78,6 +78,26 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
         .catch((error: unknown) => showToast(humanError(error)))
     },
     [api, applyDeviceRemoved, showToast, wsRef],
+  )
+
+  const renameDevice = useCallback(
+    async (deviceId: string, name: string | null): Promise<RenameDeviceResponse> => {
+      try {
+        const result = await api.renameDevice(deviceId, name)
+        dispatch({ type: 'device', device: result.device })
+        wsDispatch({ type: 'device-upsert', device: result.device })
+        showToast(
+          result.customName === null
+            ? `已恢复默认设备名「${result.device.hostname}」`
+            : `设备已重命名为「${result.device.hostname}」`,
+        )
+        return result
+      } catch (error) {
+        showToast(humanError(error))
+        throw error
+      }
+    },
+    [api, dispatch, showToast, wsDispatch],
   )
 
   const createProjectShell = useCallback(
@@ -542,6 +562,7 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
 
   return {
     removeDevice,
+    renameDevice,
     createProjectShell,
     createLooseSession,
     newSession,

@@ -882,6 +882,9 @@ export function App(props: AppProps): ReactNode {
               onDeviceInfo={deviceId =>
                 dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })
               }
+              onRenameDevice={deviceId =>
+                dispatch({ type: 'modal', modal: { type: 'rename-device', deviceId } })
+              }
             />
           </Suspense>
         </ErrorBoundary>
@@ -913,6 +916,7 @@ export function App(props: AppProps): ReactNode {
         onAddProject={ops.addProject}
         onPerformRemoveProject={ops.performRemoveProject}
         onRemoveDevice={ops.removeDevice}
+        onRenameDevice={ops.renameDevice}
         onDeviceUpdate={ops.deviceUpdate}
         onGatewayUpdate={ops.gatewayUpdate}
         onApplyConfig={ops.applyConfig}

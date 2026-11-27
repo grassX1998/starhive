@@ -15,6 +15,7 @@ export interface DeviceMenuParams {
   onOpenFolder: () => void
   onRunCommand: () => void
   onDeviceInfo: () => void
+  onRenameDevice?: () => void
   onDeviceUpdate: (version: string) => void
   onCopyId: () => void
 }
@@ -45,6 +46,16 @@ export function buildDeviceMenu(params: DeviceMenuParams): MenuState {
       icon: 'info',
       onSelect: params.onDeviceInfo,
     },
+    ...(params.onRenameDevice === undefined
+      ? []
+      : [
+          {
+            label: '重命名…',
+            icon: 'pencil' as const,
+            disabled: !params.canWrite,
+            onSelect: params.onRenameDevice,
+          },
+        ]),
   ]
   if (params.availableVersion !== undefined) {
     const version = params.availableVersion

@@ -26,7 +26,7 @@ import {
 } from '@starhive/protocol'
 
 import type { BrokerHub } from './brokerHub.js'
-import type { Store } from './store.js'
+import { effectiveDeviceHostname, type Store } from './store.js'
 import type { UiHub } from './uiHub.js'
 import { asProtocolError, type Logger } from './types.js'
 
@@ -218,11 +218,12 @@ export class EngineService {
     const tasks: Array<Promise<AgentConfigSystemEngineUpdateItem>> = []
 
     for (const row of this.deps.store.listDevices()) {
+      const displayName = effectiveDeviceHostname(row)
       if (!this.deps.brokerHub.isOnline(row.id)) {
         tasks.push(
           Promise.resolve({
             deviceId: row.id,
-            hostname: row.hostname,
+            hostname: displayName,
             status: 'skipped',
             reason: '设备离线',
           }),
@@ -233,7 +234,7 @@ export class EngineService {
         tasks.push(
           Promise.resolve({
             deviceId: row.id,
-            hostname: row.hostname,
+            hostname: displayName,
             status: 'skipped',
             reason: '设备端版本较旧，不支持托管安装',
           }),
@@ -244,7 +245,7 @@ export class EngineService {
         tasks.push(
           Promise.resolve({
             deviceId: row.id,
-            hostname: row.hostname,
+            hostname: displayName,
             status: 'skipped',
             reason: '设备端版本较旧，不支持此引擎托管安装',
           }),
@@ -255,7 +256,7 @@ export class EngineService {
         tasks.push(
           Promise.resolve({
             deviceId: row.id,
-            hostname: row.hostname,
+            hostname: displayName,
             status: 'skipped',
             reason: '设备已关闭自动/批量下发',
           }),
@@ -267,7 +268,7 @@ export class EngineService {
         tasks.push(
           Promise.resolve({
             deviceId: row.id,
-            hostname: row.hostname,
+            hostname: displayName,
             status: 'skipped',
             reason: `不支持的设备平台 ${row.os}/${row.arch}`,
           }),
@@ -280,7 +281,7 @@ export class EngineService {
         tasks.push(
           Promise.resolve({
             deviceId: row.id,
-            hostname: row.hostname,
+            hostname: displayName,
             status: 'skipped',
             reason: `已是目标版本 v${lock.version}`,
           }),
@@ -293,7 +294,7 @@ export class EngineService {
             dispatched.push(row.id)
             return {
               deviceId: row.id,
-              hostname: row.hostname,
+              hostname: displayName,
               status: 'accepted',
             }
           })
@@ -303,7 +304,7 @@ export class EngineService {
             this.deps.logger.warn(`engines.ensure(${engine}) for ${row.id} failed: ${reason}`)
             return {
               deviceId: row.id,
-              hostname: row.hostname,
+              hostname: displayName,
               status: 'failed',
               reason,
             }
