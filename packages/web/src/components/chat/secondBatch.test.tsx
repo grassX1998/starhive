@@ -309,7 +309,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     )
   })
 
-  it('运行中 Enter 排队；排队条按 item.actions 显示动作并调用 queueEdit', async () => {
+  it('运行中支持 steer 时默认 Enter 插话、修饰键 Enter 排队；排队条按 item.actions 显示动作并调用 queueEdit', async () => {
     const onSendV3 = vi.fn(async () => true)
     const onQueueEdit = vi.fn(async () => true)
     render(
@@ -346,12 +346,99 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     expect(onQueueEdit).toHaveBeenCalledWith('c1', 3, 'cancel')
 
     const input = screen.getByRole('textbox')
-    fireEvent.change(input, { target: { value: '下一轮再问' } })
+    expect(input).toHaveAttribute('placeholder', CHAT_UI.composerPlaceholderSteer)
+    expect(screen.getByText(new RegExp(CHAT_UI.composerHintRunningSteer))).toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: '顺便看下日志' } })
     fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() =>
+      expect(onSendV3).toHaveBeenCalledWith(
+        { kind: 'prompt', text: '顺便看下日志' },
+        expect.objectContaining({ delivery: 'steer', displayText: '顺便看下日志' }),
+      ),
+    )
+
+    onSendV3.mockClear()
+    fireEvent.change(input, { target: { value: '下一轮再问' } })
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
     await waitFor(() =>
       expect(onSendV3).toHaveBeenCalledWith(
         { kind: 'prompt', text: '下一轮再问' },
         expect.objectContaining({ delivery: 'queue', displayText: '下一轮再问' }),
+      ),
+    )
+  })
+
+  it('运行中支持 steer + queue + interrupt 时主按钮默认插话，菜单首项为插话并可切排队', async () => {
+    const onSendV3 = vi.fn(async () => true)
+    render(
+      <ChatComposer
+        {...composerProps({
+          engine: 'codex',
+          busy: true,
+          features: features('queue', 'steer', 'interrupt'),
+          onSendV3,
+        })}
+      />,
+    )
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '直接插话这条' } })
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.sendSteer }))
+    await waitFor(() =>
+      expect(onSendV3).toHaveBeenCalledWith(
+        { kind: 'prompt', text: '直接插话这条' },
+        expect.objectContaining({ delivery: 'steer' }),
+      ),
+    )
+
+    onSendV3.mockClear()
+    fireEvent.change(input, { target: { value: '手动改排队' } })
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.sendMenuTitle }))
+    const menuItems = screen.getAllByRole('menuitem')
+    expect(menuItems[0]).toHaveTextContent(CHAT_UI.sendSteer)
+    expect(menuItems[1]).toHaveTextContent(CHAT_UI.sendQueue)
+    expect(menuItems[2]).toHaveTextContent(CHAT_UI.sendNow)
+    fireEvent.click(menuItems[1]!)
+    await waitFor(() =>
+      expect(onSendV3).toHaveBeenCalledWith(
+        { kind: 'prompt', text: '手动改排队' },
+        expect.objectContaining({ delivery: 'queue' }),
+      ),
+    )
+  })
+
+  it('不支持 steer 时（如 Claude）运行中自动回退为默认 Enter 排队、修饰键 Enter 立即发送', async () => {
+    const onSendV3 = vi.fn(async () => true)
+    render(
+      <ChatComposer
+        {...composerProps({
+          engine: 'claude',
+          busy: true,
+          features: features('queue', 'interrupt'),
+          onSendV3,
+        })}
+      />,
+    )
+    const input = screen.getByRole('textbox')
+    expect(input).toHaveAttribute('placeholder', CHAT_UI.composerPlaceholderQueue)
+    expect(screen.getByText(new RegExp(CHAT_UI.composerHintRunning))).toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: '先排队' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() =>
+      expect(onSendV3).toHaveBeenCalledWith(
+        { kind: 'prompt', text: '先排队' },
+        expect.objectContaining({ delivery: 'queue' }),
+      ),
+    )
+
+    onSendV3.mockClear()
+    fireEvent.change(input, { target: { value: '打断重来' } })
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    await waitFor(() =>
+      expect(onSendV3).toHaveBeenCalledWith(
+        { kind: 'prompt', text: '打断重来' },
+        expect.objectContaining({ delivery: 'interrupt' }),
       ),
     )
   })
