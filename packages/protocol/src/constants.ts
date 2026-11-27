@@ -37,6 +37,9 @@ export const MAX_FS_WATCHES_PER_DEVICE = 64
 /** 路径字符串上限（按字符计）。 */
 export const MAX_PATH_CHARS = 4096
 
+/** 自定义设备显示名称最大字符数（去首尾空白后）。 */
+export const MAX_DEVICE_NAME_CHARS = 64
+
 /** 单次 git 批量操作（stage/unstage/discard）的路径数上限。 */
 export const MAX_GIT_PATHS = 1024
 

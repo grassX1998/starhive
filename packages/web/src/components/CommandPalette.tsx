@@ -51,6 +51,7 @@ export interface CommandPaletteProps {
   onToggleSidebar: () => void
   onLogout: () => void
   onDeviceInfo: (deviceId: string) => void
+  onRenameDevice?: (deviceId: string) => void
 }
 
 export function CommandPalette(props: CommandPaletteProps): ReactNode {
@@ -168,6 +169,16 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
         meta: device.status === 'online' ? '在线' : '离线',
         run: () => props.onDeviceInfo(device.deviceId),
       })
+      if (props.onRenameDevice !== undefined) {
+        result.push({
+          group: '设备',
+          icon: 'pencil',
+          title: `${device.hostname} · 重命名设备`,
+          meta: device.status === 'online' ? '在线' : '离线',
+          disabled: props.connection !== 'open',
+          run: () => props.onRenameDevice?.(device.deviceId),
+        })
+      }
     }
     const needle = query.trim().toLowerCase()
     return needle === ''

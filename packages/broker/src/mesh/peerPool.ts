@@ -214,6 +214,10 @@ export class MtlsPeerPool {
       if (this.isRevoked(entry.deviceId)) continue
       nextIds.add(entry.deviceId)
       this.directoryEntries.set(entry.deviceId, entry)
+      const existing = this.links.get(entry.deviceId)
+      if (existing !== undefined && existing.summary.hostname !== entry.hostname) {
+        existing.summary = { ...existing.summary, hostname: entry.hostname }
+      }
       if (this.active) this.ensureLink(entry)
     }
     for (const id of [...this.directoryEntries.keys()]) {
@@ -548,7 +552,13 @@ export class MtlsPeerPool {
       })
       if (!link.connected || info.device === undefined) return
       link.caps = new Set(info.device.caps ?? [])
-      link.summary = { ...info.device, status: 'online', linkMode: 'direct' }
+      const dirHostname = this.directoryEntries.get(link.deviceId)?.hostname
+      link.summary = {
+        ...info.device,
+        ...(dirHostname !== undefined ? { hostname: dirHostname } : {}),
+        status: 'online',
+        linkMode: 'direct',
+      }
       this.callbacks.onDeviceChanged(link.summary)
     } catch (error) {
       this.logger.debug(`peer /peer/info refresh failed for ${link.deviceId}: ${String(error)}`)

@@ -35,7 +35,7 @@ const MAX_CACHED_UPDATES = 100
 
 function isAuthorityRoute(method: string, pathname: string): boolean {
   if (AUTHORITY_PREFIXES.some(p => pathname === p || pathname.startsWith(`${p}/`))) return true
-  if (method === 'DELETE' && /^\/api\/devices\/[^/]+$/.test(pathname)) return true
+  if ((method === 'DELETE' || method === 'PATCH') && /^\/api\/devices\/[^/]+$/.test(pathname)) return true
   return false
 }
 

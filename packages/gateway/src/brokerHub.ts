@@ -28,6 +28,7 @@ import {
   type BrokerHubDeps,
   type ExecEntry,
 } from './broker/protocol.js'
+import { effectiveDeviceHostname } from './store.js'
 import { asProtocolError } from './types.js'
 
 export type { BrokerHubDeps } from './broker/protocol.js'
@@ -357,7 +358,7 @@ export class BrokerHub {
     const online = conn !== undefined && conn.helloDone && !conn.closed
     const summary: DeviceSummary = {
       deviceId: row.id,
-      hostname: row.hostname,
+      hostname: effectiveDeviceHostname(row),
       os: row.os,
       arch: row.arch,
       version: row.version,

@@ -164,6 +164,13 @@ export class DevicesAndProjectsRepo {
     return Number(result.changes) > 0
   }
 
+  setDeviceDisplayName(id: string, displayName: string | null): boolean {
+    const result = this.db
+      .prepare('UPDATE devices SET display_name = ? WHERE id = ?')
+      .run(displayName, id)
+    return Number(result.changes) > 0
+  }
+
   getGatewaySetting(key: string): string | undefined {
     const row = this.db.prepare('SELECT value FROM gateway_settings WHERE key = ?').get(key)
     return typeof row?.value === 'string' ? row.value : undefined

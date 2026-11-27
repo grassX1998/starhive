@@ -87,6 +87,7 @@ export type ModalState =
   | { type: 'prefs'; pane: PrefsPane }
   | { type: 'project-scm'; key: string }
   | { type: 'end-session'; deviceId: string; session: string }
+  | { type: 'rename-device'; deviceId: string }
   | { type: 'remove-device'; deviceId: string }
   | { type: 'remove-project'; key: string; dirty: boolean }
   | null

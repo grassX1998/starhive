@@ -46,6 +46,7 @@ import {
   nodeWebConfigResponseSchema,
   releaseSourceUpdateResponseSchema,
   removeDeviceResponseSchema,
+  renameDeviceResponseSchema,
   tailnetPolicyPublishResponseSchema,
   tailnetPolicySimulateResponseSchema,
   tailnetPolicyStateResponseSchema,
@@ -61,6 +62,7 @@ import {
   type GitHubSyncResponse,
   type ReleaseSourceUpdateRequest,
   type ReleaseSourceUpdateResponse,
+  type RenameDeviceResponse,
   type AgentConfigGetResponse,
   type AgentConfigImportApplyRequest,
   type AgentConfigImportApplyResponse,
@@ -270,6 +272,16 @@ export class ApiClient {
       'DELETE',
       `/api/devices/${encodeURIComponent(deviceId)}`,
       removeDeviceResponseSchema,
+    )
+  }
+
+  /** 重命名设备：传入 null 或空串恢复为系统默认主机名。 */
+  renameDevice(deviceId: string, name: string | null): Promise<RenameDeviceResponse> {
+    return this.request(
+      'PATCH',
+      `/api/devices/${encodeURIComponent(deviceId)}`,
+      renameDeviceResponseSchema,
+      { name },
     )
   }
 
