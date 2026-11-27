@@ -125,6 +125,19 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
         .catch(() => null)
       if (check !== null && check.exitCode === 0) return candidate
     }
+    if (primary !== undefined) {
+      for (const candidate of ['main', 'master']) {
+        const check = await deps
+          .execGitWithStatus(root, [
+            'rev-parse',
+            '--verify',
+            '--quiet',
+            `refs/remotes/${primary}/${candidate}`,
+          ])
+          .catch(() => null)
+        if (check !== null && check.exitCode === 0) return candidate
+      }
+    }
     const current = await deps
       .execGitWithStatus(root, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
       .catch(() => null)
