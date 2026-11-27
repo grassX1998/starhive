@@ -33,6 +33,8 @@ export function useDeviceChats(options: {
 }): {
   chatsByDevice: Record<string, ChatSummary[]>
   projectChatsByKey: Record<string, ChatSummary[]>
+  /** 已拉取完整未归档对话列表的在线设备集合（用于区分「子任务已归档」与「设备离线/未加载」）。 */
+  loadedChatDevices: ReadonlySet<string>
   refreshDeviceChats: (deviceId: string) => void
   upsertChat: (deviceId: string, summary: ChatSummary) => void
   removeChat: (deviceId: string, chatId: string) => void
@@ -45,6 +47,7 @@ export function useDeviceChats(options: {
 } {
   const { connection, connectionOpen, devices, projects } = options
   const [chatsByDevice, setChatsByDevice] = useState<Record<string, ChatSummary[]>>({})
+  const [loadedChatDevices, setLoadedChatDevices] = useState<ReadonlySet<string>>(() => new Set())
   const gensRef = useRef<Record<string, number>>({})
   const timersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   const devicesRef = useRef(devices)
@@ -85,7 +88,17 @@ export function useDeviceChats(options: {
           if (cursor === undefined) break
         }
         if (gensRef.current[deviceId] !== gen) return
+        const complete = cursor === undefined
         const activeOnly = sortChats(all.filter(chat => chat.archived !== true))
+        setLoadedChatDevices(current => {
+          const has = current.has(deviceId)
+          if (complete && has) return current
+          if (!complete && !has) return current
+          const next = new Set(current)
+          if (complete) next.add(deviceId)
+          else next.delete(deviceId)
+          return next
+        })
         setChatsByDevice(current => {
           const prevList = current[deviceId]
           if (prevList === undefined || prevList.length === 0) {
@@ -140,7 +153,10 @@ export function useDeviceChats(options: {
   )
 
   useEffect(() => {
-    if (!connectionOpen || connection === null) return
+    if (!connectionOpen || connection === null) {
+      setLoadedChatDevices(current => (current.size === 0 ? current : new Set()))
+      return
+    }
     const ids = onlineChatDeviceKey === '' ? [] : onlineChatDeviceKey.split('\0')
     for (const id of ids) void fetchDeviceChats(id)
   }, [connection, connectionOpen, fetchDeviceChats, onlineChatDeviceKey])
@@ -157,13 +173,26 @@ export function useDeviceChats(options: {
           prevDeviceStatusRef.current.get(event.device.deviceId) ??
           devicesRef.current.find(device => device.deviceId === event.device.deviceId)?.status
         prevDeviceStatusRef.current.set(event.device.deviceId, event.device.status)
-        if (prev !== 'online' && event.device.status === 'online') {
+        if (event.device.status !== 'online') {
+          setLoadedChatDevices(current => {
+            if (!current.has(event.device.deviceId)) return current
+            const next = new Set(current)
+            next.delete(event.device.deviceId)
+            return next
+          })
+        } else if (prev !== 'online') {
           scheduleFetch(event.device.deviceId)
         }
         return
       }
       if (event.type === 'device-removed') {
         prevDeviceStatusRef.current.delete(event.deviceId)
+        setLoadedChatDevices(current => {
+          if (!current.has(event.deviceId)) return current
+          const next = new Set(current)
+          next.delete(event.deviceId)
+          return next
+        })
         return
       }
       if (event.type === 'chat-subscribed') {
@@ -310,5 +339,13 @@ export function useDeviceChats(options: {
     [],
   )
 
-  return { chatsByDevice, projectChatsByKey, refreshDeviceChats, upsertChat, removeChat, reportChatTasks }
+  return {
+    chatsByDevice,
+    projectChatsByKey,
+    loadedChatDevices,
+    refreshDeviceChats,
+    upsertChat,
+    removeChat,
+    reportChatTasks,
+  }
 }

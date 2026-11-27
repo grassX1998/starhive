@@ -302,7 +302,31 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
     })
   })
 
-  it('TaskArchiveDialog：归档含未合并/运行中 Subtask 的父 Task 时列出明细并要求确认勾选', async () => {
+  it('TaskArchiveDialog：归档含未合并/运行中 Subtask 的父 Task 时默认勾选一并归档，确认后先归档子任务再归档父任务；取消勾选则仅归档父任务', async () => {
+    const archiveTask = vi.fn(async (_dev: string, chatId: string, force?: boolean) => {
+      if (chatId === 't-child-1' && force !== true) {
+        return {
+          archived: false as const,
+          blocked: {
+            reason: 'not_merged' as const,
+            branch: 'task/sdk',
+            baseBranch: 'main',
+            dirtyFiles: 1,
+            unpushedCommits: 0,
+          },
+        }
+      }
+      return {
+        archived: true as const,
+        reason: force ? ('abandoned' as const) : ('merged' as const),
+        cleanup: {
+          worktreeRemoved: true,
+          branchDeleted: true,
+          terminalsKilled: 0,
+          sharedByOthers: false,
+        },
+      }
+    })
     const fakeConn = {
       gitMergeCheck: vi.fn().mockResolvedValue({
         isAncestor: true,
@@ -311,7 +335,7 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
         headSha: 'abc123',
         hasCommits: true,
       }),
-      archiveTask: vi.fn().mockResolvedValue({ archived: true, cleanup: { sharedByOthers: false } }),
+      archiveTask,
     } as unknown as UiConnection
 
     const rollup = resolveSubtasksForParent({
@@ -322,6 +346,143 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
     })
     const onOpenSubtask = vi.fn()
     const onCancel = vi.fn()
+    const onArchived = vi.fn()
+    const onSubtasksArchived = vi.fn()
+
+    const { unmount } = render(
+      <TaskArchiveDialog
+        connection={fakeConn}
+        deviceId="dev-a"
+        chat={parentTask}
+        terminalCount={0}
+        sharedForkCount={0}
+        subtaskRollup={rollup}
+        onOpenSubtask={onOpenSubtask}
+        onSubtasksArchived={onSubtasksArchived}
+        onCancel={onCancel}
+        onArchived={onArchived}
+      />,
+    )
+
+    const warnRegion = await screen.findByRole('region', { name: '未归档关联 Subtask 提醒' })
+    expect(within(warnRegion).getByText('待审批')).toBeInTheDocument()
+
+    const cascadeCheckbox = within(warnRegion).getByRole('checkbox', {
+      name: /同时归档并回收以上 1 个关联 Subtask/,
+    })
+    expect(cascadeCheckbox).toBeChecked()
+
+    // 未勾选子任务风险确认前，归档提交按钮保持禁用。
+    const submitBtn = screen.getByRole('button', { name: /归档并回收工作区/ })
+    expect(submitBtn).toBeDisabled()
+
+    const riskCheckbox = within(warnRegion).getByRole('checkbox', {
+      name: /我确认放弃未合并改动，强制归档并清理以上运行中或未合并的子任务/,
+    })
+    fireEvent.click(riskCheckbox)
+    expect(submitBtn).toBeEnabled()
+
+    // 点击子任务「查看」关闭弹窗并跳转。
+    fireEvent.click(within(warnRegion).getByRole('button', { name: '查看' }))
+    expect(onCancel).toHaveBeenCalled()
+    expect(onOpenSubtask).toHaveBeenCalledWith(keyB, 't-child-1')
+
+    // 点击提交：先尝试普通归档子任务遇 blocked 后自动强制归档子任务，再归档父任务。
+    fireEvent.click(submitBtn)
+    await waitFor(() => expect(onArchived).toHaveBeenCalledTimes(1))
+    expect(archiveTask).toHaveBeenNthCalledWith(1, 'dev-b', 't-child-1', false)
+    expect(archiveTask).toHaveBeenNthCalledWith(2, 'dev-b', 't-child-1', true)
+    expect(archiveTask).toHaveBeenNthCalledWith(3, 'dev-a', 't-parent', false)
+    expect(onSubtasksArchived).toHaveBeenCalledWith([
+      { nodeId: 'dev-b', projectKey: keyB, chatId: 't-child-1' },
+    ])
+    expect(onArchived).toHaveBeenCalledWith(
+      expect.objectContaining({ archived: true }),
+      { archivedSubtasks: [{ nodeId: 'dev-b', projectKey: keyB, chatId: 't-child-1' }] },
+    )
+    unmount()
+
+    // 取消勾选「同时归档」后，仅归档父 Task，不触发子任务 archiveTask。
+    archiveTask.mockClear()
+    onArchived.mockClear()
+    render(
+      <TaskArchiveDialog
+        connection={fakeConn}
+        deviceId="dev-a"
+        chat={parentTask}
+        terminalCount={0}
+        sharedForkCount={0}
+        subtaskRollup={rollup}
+        onCancel={vi.fn()}
+        onArchived={onArchived}
+      />,
+    )
+    const warnRegion2 = await screen.findByRole('region', { name: '未归档关联 Subtask 提醒' })
+    fireEvent.click(
+      within(warnRegion2).getByRole('checkbox', { name: /同时归档并回收以上 1 个关联 Subtask/ }),
+    )
+    expect(within(warnRegion2).getByText(/本次仅归档父 Task/)).toBeInTheDocument()
+    fireEvent.click(
+      within(warnRegion2).getByRole('checkbox', {
+        name: /已知晓存在运行中或未合并的子任务，仍继续归档父 Task/,
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: /归档并回收工作区/ }))
+    await waitFor(() => expect(onArchived).toHaveBeenCalledTimes(1))
+    expect(archiveTask).toHaveBeenCalledTimes(1)
+    expect(archiveTask).toHaveBeenCalledWith('dev-a', 't-parent', false)
+  })
+
+  it('TaskArchiveDialog：关联 Subtask 均已合并时默认一键连同父 Task 归档；子任务失败时阻断父 Task 归档并支持重试', async () => {
+    const mergedChild: ChatSummary = {
+      ...childSubtask,
+      pendingApprovals: 0,
+      remoteStatus: {
+        provider: 'github',
+        host: 'github.com',
+        ownerRepo: 'org/sdk',
+        branch: 'task/sdk',
+        baseBranch: 'main',
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        mergedIntoBase: true,
+        syncedAt: '2026-11-25T01:05:00.000Z',
+      },
+    }
+    const rollup = resolveSubtasksForParent({
+      parentNodeId: 'dev-a',
+      parentChat: parentTask,
+      allProjectChats: { [keyA]: [parentTask], [keyB]: [mergedChild] },
+      devices: [devA, devB],
+    })
+
+    let childAttempts = 0
+    const archiveTask = vi.fn(async (_dev: string, chatId: string) => {
+      if (chatId === 't-child-1' && childAttempts === 0) {
+        childAttempts += 1
+        throw new Error('network hiccup')
+      }
+      return {
+        archived: true as const,
+        reason: 'merged' as const,
+        cleanup: {
+          worktreeRemoved: true,
+          branchDeleted: true,
+          terminalsKilled: 0,
+          sharedByOthers: false,
+        },
+      }
+    })
+    const fakeConn = {
+      gitMergeCheck: vi.fn().mockResolvedValue({
+        isAncestor: true,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+        headSha: 'abc123',
+        hasCommits: true,
+      }),
+      archiveTask,
+    } as unknown as UiConnection
+    const onArchived = vi.fn()
 
     render(
       <TaskArchiveDialog
@@ -331,26 +492,58 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
         terminalCount={0}
         sharedForkCount={0}
         subtaskRollup={rollup}
-        onOpenSubtask={onOpenSubtask}
-        onCancel={onCancel}
-        onArchived={vi.fn()}
+        onCancel={vi.fn()}
+        onArchived={onArchived}
       />,
     )
 
-    const warnRegion = await screen.findByRole('region', { name: '未归档关联 Subtask 提醒' })
-    expect(within(warnRegion).getByText(/不会自动清理/)).toBeInTheDocument()
-    expect(within(warnRegion).getByText('待审批')).toBeInTheDocument()
-
-    // 未勾选子任务风险确认前，归档提交按钮保持禁用。
-    const submitBtn = screen.getByRole('button', { name: /归档/ })
-    expect(submitBtn).toBeDisabled()
-
-    fireEvent.click(screen.getByRole('checkbox'))
+    const region = await screen.findByRole('region', { name: '未归档关联 Subtask 提醒' })
+    expect(within(region).getByText(/将随父 Task 一并归档/)).toBeInTheDocument()
+    const submitBtn = screen.getByRole('button', { name: '归档并回收工作区' })
+    // 全部已合并时无需额外风险确认，直接可点击
     expect(submitBtn).toBeEnabled()
 
-    // 点击子任务「查看」关闭弹窗并跳转。
-    fireEvent.click(screen.getByRole('button', { name: '查看' }))
-    expect(onCancel).toHaveBeenCalled()
-    expect(onOpenSubtask).toHaveBeenCalledWith(keyB, 't-child-1')
+    // 首次提交子任务失败 -> 父任务不应被归档
+    fireEvent.click(submitBtn)
+    expect(await screen.findByText(/有 1 个关联子任务归档失败，父 Task 暂未归档/)).toBeInTheDocument()
+    expect(archiveTask).toHaveBeenCalledTimes(1)
+    expect(archiveTask).toHaveBeenCalledWith('dev-b', 't-child-1', false)
+    expect(onArchived).not.toHaveBeenCalled()
+
+    // 重试后子任务与父任务均成功归档
+    fireEvent.click(submitBtn)
+    await waitFor(() => expect(onArchived).toHaveBeenCalledTimes(1))
+    expect(archiveTask).toHaveBeenNthCalledWith(2, 'dev-b', 't-child-1', false)
+    expect(archiveTask).toHaveBeenNthCalledWith(3, 'dev-a', 't-parent', false)
+  })
+
+  it('已手动归档的 Subtask 在在线设备完成列表加载后不再误报为「离线 / 未归档」', () => {
+    const rollup = resolveSubtasksForParent({
+      parentNodeId: 'dev-a',
+      parentChat: parentTask,
+      allProjectChats: { [keyA]: [parentTask] },
+      allDeviceChats: { 'dev-a': [parentTask], 'dev-b': [] },
+      loadedDeviceIds: new Set(['dev-a', 'dev-b']),
+      devices: [devA, devB],
+    })
+
+    expect(rollup.items).toHaveLength(1)
+    expect(rollup.items[0]?.archived).toBe(true)
+    expect(rollup.items[0]?.status).toBe('finished')
+    expect(rollup.offline).toBe(0)
+
+    // TaskInspectorPanel 显示「已归档」而非「节点离线」
+    render(
+      <TaskInspectorPanel
+        deviceId="dev-a"
+        activeChat={parentTask}
+        allDevices={[devA, devB]}
+        allProjectChats={{ [keyA]: [parentTask] }}
+        allDeviceChats={{ 'dev-a': [parentTask], 'dev-b': [] }}
+        loadedChatDevices={new Set(['dev-a', 'dev-b'])}
+      />,
+    )
+    expect(screen.getByText(/已归档/)).toBeInTheDocument()
+    expect(screen.queryByText(/节点离线/)).not.toBeInTheDocument()
   })
 })

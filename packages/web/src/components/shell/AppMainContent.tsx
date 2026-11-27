@@ -50,6 +50,8 @@ export interface AppMainContentProps {
   sessionLabels: Map<string, string>
   sessionsMap: Record<string, SessionInfo[]>
   projectChatsByKey?: Record<string, ChatSummary[]>
+  chatsByDevice?: Record<string, ChatSummary[]>
+  loadedChatDevices?: ReadonlySet<string>
   terminalRuntime: Record<string, TerminalRuntime>
   mountedKeys: readonly string[]
   agentConfigDirtyRef: MutableRefObject<boolean>
@@ -126,6 +128,10 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         {...(props.projectChatsByKey === undefined
           ? {}
           : { allProjectChats: props.projectChatsByKey })}
+        {...(props.chatsByDevice === undefined ? {} : { allDeviceChats: props.chatsByDevice })}
+        {...(props.loadedChatDevices === undefined
+          ? {}
+          : { loadedChatDevices: props.loadedChatDevices })}
         {...(props.onOpenProjectChat === undefined
           ? {}
           : { onOpenProjectChat: props.onOpenProjectChat })}

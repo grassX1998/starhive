@@ -39,6 +39,8 @@ export interface UseAppWorkspaceDerivedParams {
   ws: WorkspaceV2State
   groupsCache: DeviceGroups[]
   projectChatsByKey?: Record<string, ChatSummary[]>
+  chatsByDevice?: Record<string, ChatSummary[]>
+  loadedChatDevices?: ReadonlySet<string>
   projectOpen?: Record<string, boolean>
   taskQueueOpen?: boolean
   taskQueueScope?: TaskQueueScope
@@ -74,6 +76,8 @@ export function useAppWorkspaceDerived({
   ws,
   groupsCache,
   projectChatsByKey,
+  chatsByDevice,
+  loadedChatDevices,
   projectOpen,
   taskQueueOpen = true,
   taskQueueScope = 'tasks',
@@ -195,6 +199,8 @@ export function useAppWorkspaceDerived({
       const queue = selectSidebarTaskQueue({
         groups: groupsCache,
         ...(projectChatsByKey === undefined ? {} : { projectChats: projectChatsByKey }),
+        ...(chatsByDevice === undefined ? {} : { deviceChats: chatsByDevice }),
+        ...(loadedChatDevices === undefined ? {} : { loadedChatDevices }),
         scope: taskQueueScope,
         activeChatKey,
       })
@@ -227,7 +233,9 @@ export function useAppWorkspaceDerived({
     return entries
   }, [
     activeChatKey,
+    chatsByDevice,
     groupsCache,
+    loadedChatDevices,
     projectChatsByKey,
     projectOpen,
     seenVersion,

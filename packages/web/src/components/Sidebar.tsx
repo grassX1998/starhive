@@ -127,6 +127,9 @@ export interface SidebarProps {
   projectMarks: Record<string, ProjectMark[]>
   /** 各项目下未归档的图形对话列表（按项目键索引）。 */
   projectChats?: Record<string, ChatSummary[]>
+  /** 各设备下未归档的图形对话列表与已加载完成设备集合（用于准确判定已归档跨项目 Subtask）。 */
+  deviceChats?: Record<string, ChatSummary[]>
+  loadedChatDevices?: ReadonlySet<string>
   /** 各项目工作区状态，用于高亮当前激活的对话。 */
   workspaces?: Record<string, WorkspaceState>
   /** ⌥1–9 对应的项目键（已由 sessionOrder 取代，保留以兼容旧测试）。 */
@@ -230,10 +233,22 @@ export function Sidebar(props: SidebarProps): ReactNode {
       selectSidebarTaskQueue({
         groups: props.groups,
         ...(props.projectChats === undefined ? {} : { projectChats: props.projectChats }),
+        ...(props.deviceChats === undefined ? {} : { deviceChats: props.deviceChats }),
+        ...(props.loadedChatDevices === undefined
+          ? {}
+          : { loadedChatDevices: props.loadedChatDevices }),
         scope: taskScope,
         activeChatKey,
       }),
-    [activeChatKey, props.groups, props.projectChats, seenVersion, taskScope],
+    [
+      activeChatKey,
+      props.deviceChats,
+      props.groups,
+      props.loadedChatDevices,
+      props.projectChats,
+      seenVersion,
+      taskScope,
+    ],
   )
   const showTaskQueue = taskQueue.totalCount > 0 || taskQueue.hasAnyTask
   const upperHotkeysActive = showTaskQueue && taskOpen && taskQueue.items.some(item => !item.offline)

@@ -83,6 +83,8 @@ export interface ChatColumnProps {
   knownChats?: readonly ChatSummary[]
   allDevices?: readonly DeviceSummary[]
   allProjectChats?: Record<string, ChatSummary[]>
+  allDeviceChats?: Record<string, ChatSummary[]>
+  loadedChatDevices?: ReadonlySet<string>
   onOpenProjectChat?: (projectKey: string, chatId: string) => void
   onOpenTaskPanel?: () => void
   onPatch: (patch: WorkspacePatch) => void
@@ -425,6 +427,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         ? resolveParentForSubtask({
             subtask: active,
             ...(props.allProjectChats === undefined ? {} : { allProjectChats: props.allProjectChats }),
+            ...(props.allDeviceChats === undefined ? {} : { allDeviceChats: props.allDeviceChats }),
             ...(props.allDevices === undefined ? {} : { devices: props.allDevices }),
           })
         : null
@@ -434,6 +437,10 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               parentNodeId: props.deviceId,
               parentChat: active,
               ...(props.allProjectChats === undefined ? {} : { allProjectChats: props.allProjectChats }),
+              ...(props.allDeviceChats === undefined ? {} : { allDeviceChats: props.allDeviceChats }),
+              ...(props.loadedChatDevices === undefined
+                ? {}
+                : { loadedDeviceIds: props.loadedChatDevices }),
               ...(props.allDevices === undefined ? {} : { devices: props.allDevices }),
             })
           : undefined

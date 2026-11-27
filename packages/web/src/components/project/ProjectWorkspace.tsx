@@ -74,6 +74,8 @@ export interface ProjectWorkspaceProps {
   /** 全部设备与跨项目对话缓存，供右侧「Task 状态」面板去中心化本地 Join。 */
   allDevices?: readonly DeviceSummary[]
   allProjectChats?: Record<string, ChatSummary[]>
+  allDeviceChats?: Record<string, ChatSummary[]>
+  loadedChatDevices?: ReadonlySet<string>
   onOpenProjectChat?: (key: string, chatId: string) => void
   projects: readonly Project[]
   labels: Map<string, string>
@@ -392,6 +394,10 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
             {...(props.projectChats === undefined ? {} : { knownChats: props.projectChats })}
             {...(props.allDevices === undefined ? {} : { allDevices: props.allDevices })}
             {...(props.allProjectChats === undefined ? {} : { allProjectChats: props.allProjectChats })}
+            {...(props.allDeviceChats === undefined ? {} : { allDeviceChats: props.allDeviceChats })}
+            {...(props.loadedChatDevices === undefined
+              ? {}
+              : { loadedChatDevices: props.loadedChatDevices })}
             {...(props.onOpenProjectChat === undefined
               ? {}
               : { onOpenProjectChat: props.onOpenProjectChat })}
@@ -522,6 +528,12 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                     {...(props.allProjectChats === undefined
                       ? {}
                       : { allProjectChats: props.allProjectChats })}
+                    {...(props.allDeviceChats === undefined
+                      ? {}
+                      : { allDeviceChats: props.allDeviceChats })}
+                    {...(props.loadedChatDevices === undefined
+                      ? {}
+                      : { loadedChatDevices: props.loadedChatDevices })}
                     {...(props.onOpenProjectChat === undefined
                       ? {}
                       : { onOpenProjectChat: props.onOpenProjectChat })}

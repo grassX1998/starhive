@@ -596,10 +596,12 @@ export const TASK_UI = {
   archiveSubmitMerged: '归档并回收工作区',
   archiveSubmitCleaned: '确认归档',
   archiveSubmitForce: '强制废弃并销毁工作区',
-  archiveSuccessToast: (branch: string, shared: boolean): string =>
-    shared
-      ? `已归档 ${branch}（保留共用 Worktree）`
-      : `已归档并回收 ${branch} 的 Worktree`,
+  archiveSuccessToast: (branch: string, shared: boolean, archivedSubtasks = 0): string => {
+    const suffix = archivedSubtasks > 0 ? `（含 ${archivedSubtasks} 个子任务）` : ''
+    return shared
+      ? `已归档 ${branch}（保留共用 Worktree）${suffix}`
+      : `已归档并回收 ${branch} 的 Worktree${suffix}`
+  },
   scmScopeWorkspace: '工作区改动',
   scmScopeBranch: (baseBranch: string): string => `分支总改动 vs ${baseBranch}`,
   scmBranchAheadCommits: (count: number): string => `领先基线 ${count} 个提交`,
