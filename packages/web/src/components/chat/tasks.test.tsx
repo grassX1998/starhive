@@ -126,6 +126,122 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-new', 'claude'))
   })
 
+  it('主目录位于特性分支时默认基线分支优先选主分支而非当前检出分支', async () => {
+    const connection = {
+      subscribe: () => () => undefined,
+      gitBranches: vi.fn(async () => ({
+        current: 'feat/sp-lending-researcher-scope',
+        branches: [
+          { name: 'feat/sp-lending-researcher-scope', current: true },
+          { name: 'master', current: false },
+          { name: 'main', current: false },
+        ],
+      })),
+    } as unknown as UiConnection
+
+    render(
+      <TaskDraftView
+        connection={connection}
+        connectionOpen
+        deviceId="d-1"
+        projectPath="/home/alpha/starhive"
+        device={makeDevice({
+          deviceId: 'd-1',
+          caps: ['fs', 'git', 'chat'],
+          tools: { claude: true, codex: false },
+        })}
+        onDismiss={vi.fn()}
+        onCreated={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    )
+
+    const baseSelect = await screen.findByRole('combobox')
+    expect(baseSelect).toHaveValue('main')
+  })
+
+  it('优先使用项目 SCM 默认主分支，本地无该分支时自动补入下拉选项', async () => {
+    const connection = {
+      subscribe: () => () => undefined,
+      gitBranches: vi.fn(async () => ({
+        current: 'feat/sp-lending-researcher-scope',
+        branches: [
+          { name: 'feat/sp-lending-researcher-scope', current: true },
+          { name: 'origin/develop', current: false, remote: true },
+        ],
+      })),
+      scm: {
+        projectGet: vi.fn(async () => ({
+          detected: { remotes: [], defaultBranch: 'develop' },
+          config: { remoteName: 'origin', defaultBranch: 'develop', ciMonitorEnabled: true },
+        })),
+      },
+    } as unknown as UiConnection
+
+    render(
+      <TaskDraftView
+        connection={connection}
+        connectionOpen
+        deviceId="d-1"
+        projectPath="/home/alpha/starhive"
+        device={makeDevice({
+          deviceId: 'd-1',
+          caps: ['fs', 'git', 'chat'],
+          tools: { claude: true, codex: false },
+        })}
+        onDismiss={vi.fn()}
+        onCreated={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    )
+
+    const baseSelect = await screen.findByRole('combobox')
+    expect(baseSelect).toHaveValue('develop')
+    expect(within(baseSelect).getByRole('option', { name: 'develop' })).toBeInTheDocument()
+    expect(
+      within(baseSelect).getByRole('option', { name: 'feat/sp-lending-researcher-scope' }),
+    ).toBeInTheDocument()
+  })
+
+  it('SCM 接口不可用且本地无主分支时，从远端主分支推断并补入下拉选项', async () => {
+    const connection = {
+      subscribe: () => () => undefined,
+      gitBranches: vi.fn(async () => ({
+        current: 'feat/sp-lending-researcher-scope',
+        branches: [
+          { name: 'feat/sp-lending-researcher-scope', current: true },
+          { name: 'origin/master', current: false, remote: true },
+        ],
+      })),
+      scm: {
+        projectGet: vi.fn(async () => {
+          throw new ConnectionError('UNSUPPORTED_BY_DEVICE', 'scm.v1 unsupported')
+        }),
+      },
+    } as unknown as UiConnection
+
+    render(
+      <TaskDraftView
+        connection={connection}
+        connectionOpen
+        deviceId="d-1"
+        projectPath="/home/alpha/starhive"
+        device={makeDevice({
+          deviceId: 'd-1',
+          caps: ['fs', 'git', 'chat'],
+          tools: { claude: true, codex: false },
+        })}
+        onDismiss={vi.fn()}
+        onCreated={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    )
+
+    const baseSelect = await screen.findByRole('combobox')
+    expect(baseSelect).toHaveValue('master')
+    expect(within(baseSelect).getByRole('option', { name: 'master' })).toBeInTheDocument()
+  })
+
   it('远端拉取失败后解除表单锁定，允许取消勾选从远端最新拉起并重试', async () => {
     const createTask = vi
       .fn()
