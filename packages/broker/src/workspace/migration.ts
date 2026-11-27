@@ -14,12 +14,16 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 import {
+  DEFAULT_PEER_PORT,
+  WORKSPACE_DOMAIN_SEP,
   adminAuthVerifierSchema,
   agentConfigSchema,
   tailnetPolicyModelSchema,
   workspaceSnapshotSchema,
   type AdminAuthVerifier,
   type AgentConfig,
+  type PeerPresenceData,
+  type SignedPeerPresence,
   type TailnetPolicyModel,
   type WebBindMode,
   type WorkspaceSnapshot,
@@ -37,7 +41,7 @@ import {
 } from '../tailnet/index.js'
 import { addTrustKey, readTrustKeys } from '../trust.js'
 import { WORKSPACE_AGENT_CONFIG_KEY } from './agentConfigService.js'
-import { generateDeviceIdentity, type DeviceIdentity } from './crypto.js'
+import { generateDeviceIdentity, signCanonical, type DeviceIdentity } from './crypto.js'
 import { WorkspaceRuntime, workspaceStateDir } from './runtime.js'
 
 const MEMBER_BUNDLE_VERSION = 1
@@ -60,8 +64,10 @@ export interface LegacyHubDeviceInfo {
   hostname: string
   os: string
   arch: string
+  version?: string
   tailnetIp?: string
   tailnetName?: string
+  peerPort?: number
   autoUpdate: boolean
 }
 
@@ -218,9 +224,11 @@ function readHubDatabase(dbPath: string): {
         'hostname',
         'os',
         'arch',
+        cols.has('version') ? 'version' : 'NULL AS version',
         cols.has('display_name') ? 'display_name' : 'NULL AS display_name',
         cols.has('tailnet_ip') ? 'tailnet_ip' : 'NULL AS tailnet_ip',
         cols.has('tailnet_name') ? 'tailnet_name' : 'NULL AS tailnet_name',
+        cols.has('peer_port') ? 'peer_port' : 'NULL AS peer_port',
         cols.has('auto_update') ? 'auto_update' : '0 AS auto_update',
       ]
       const rows = db
@@ -234,18 +242,25 @@ function readHubDatabase(dbPath: string): {
           typeof row.display_name === 'string' && row.display_name.trim() !== ''
             ? row.display_name.trim()
             : hostname
+        const peerPortRaw = Number(row.peer_port)
+        const peerPort =
+          Number.isInteger(peerPortRaw) && peerPortRaw > 0 && peerPortRaw <= 65_535
+            ? peerPortRaw
+            : undefined
         activeDevices.push({
           deviceId,
           label: displayName,
           hostname,
           os: typeof row.os === 'string' && row.os !== '' ? row.os : 'linux',
           arch: typeof row.arch === 'string' && row.arch !== '' ? row.arch : 'x64',
+          ...(typeof row.version === 'string' && row.version !== '' ? { version: row.version } : {}),
           ...(typeof row.tailnet_ip === 'string' && row.tailnet_ip !== ''
             ? { tailnetIp: row.tailnet_ip }
             : {}),
           ...(typeof row.tailnet_name === 'string' && row.tailnet_name !== ''
             ? { tailnetName: row.tailnet_name }
             : {}),
+          ...(peerPort !== undefined ? { peerPort } : {}),
           autoUpdate: Number(row.auto_update ?? 0) === 1,
         })
       }
@@ -622,8 +637,26 @@ export async function migrateHubToZeroHub(options: MigrateHubOptions): Promise<M
     )
   }
 
+  // 6b. 若旧 Hub 持有受客户端信任的私有 CA 服务端证书（state/tls/{server.key,server.crt,ca.crt}），
+  // 同步复制到本机 Broker state/tls/{device.key,device.crt,ca.crt}，使本地 Web 在 Zero-Hub 下保持浏览器零证书告警且兼容所有原监听 IP。
+  const hubTlsDir = join(options.hubRoot, 'state', 'tls')
+  const hubServerKey = join(hubTlsDir, 'server.key')
+  const hubServerCrt = join(hubTlsDir, 'server.crt')
+  const hubCaCrt = join(hubTlsDir, 'ca.crt')
+  if (existsSync(hubServerKey) && existsSync(hubServerCrt) && existsSync(hubCaCrt)) {
+    const brokerTlsDir = join(options.brokerRoot, 'state', 'tls')
+    mkdirSync(brokerTlsDir, { recursive: true, mode: 0o700 })
+    copyFileSync(hubServerKey, join(brokerTlsDir, 'device.key'))
+    chmodSync(join(brokerTlsDir, 'device.key'), 0o600)
+    copyFileSync(hubServerCrt, join(brokerTlsDir, 'device.crt'))
+    chmodSync(join(brokerTlsDir, 'device.crt'), 0o644)
+    copyFileSync(hubCaCrt, join(brokerTlsDir, 'ca.crt'))
+    chmodSync(join(brokerTlsDir, 'ca.crt'), 0o644)
+  }
+
   // 7. 为集群其他老设备预签发身份（保留原 deviceId）、自动 Re-wrap Secrets 并落盘成员迁移包
   const pendingBundles: Array<{
+    device: LegacyHubDeviceInfo
     deviceId: string
     label: string
     role: 'trusted' | 'untrusted'
@@ -641,6 +674,7 @@ export async function migrateHubToZeroHub(options: MigrateHubOptions): Promise<M
       label: dev.label,
     })
     pendingBundles.push({
+      device: dev,
       deviceId: dev.deviceId,
       label: dev.label,
       role,
@@ -649,13 +683,64 @@ export async function migrateHubToZeroHub(options: MigrateHubOptions): Promise<M
     })
   }
 
-  // 所有成员批准完成后再取最终一致快照，确保每个迁移包均包含完整成员表与已封装密钥！
+  // 7b. 将旧 Hub 数据库已知的各节点 tailnet_ip / peer_port 预签名为初始 NS4 Presence，
+  // 确保切换 Zero-Hub 首次冷启动时 Root 与所有成员节点即可直接互拨 :8445 建立 mTLS 互联。
+  const nowMs = Math.floor((options.now ?? Date.now)())
+  if (rootDeviceRecord?.tailnetIp !== undefined) {
+    runtime.store.updateSelfPresence({
+      tailnetIp: rootDeviceRecord.tailnetIp,
+      ...(rootDeviceRecord.tailnetName !== undefined
+        ? { tailnetName: rootDeviceRecord.tailnetName }
+        : {}),
+      peerPort: rootDeviceRecord.peerPort ?? DEFAULT_PEER_PORT,
+      hostname: rootDeviceRecord.hostname,
+      os: rootDeviceRecord.os,
+      arch: rootDeviceRecord.arch,
+      version: rootDeviceRecord.version ?? '0.0.0',
+      webEnabled: false,
+      features: ['mesh.v1', 'workspace.v1'],
+      caps: ['fs', 'git'],
+    })
+  }
+  const seededPresences: SignedPeerPresence[] = []
+  for (const item of pendingBundles) {
+    if (item.device.tailnetIp === undefined) continue
+    const presenceData: PeerPresenceData = {
+      workspaceId: runtime.workspaceId,
+      deviceId: item.deviceId,
+      tailnetIp: item.device.tailnetIp,
+      ...(item.device.tailnetName !== undefined ? { tailnetName: item.device.tailnetName } : {}),
+      peerPort: item.device.peerPort ?? DEFAULT_PEER_PORT,
+      hostname: item.device.hostname,
+      os: item.device.os,
+      arch: item.device.arch,
+      version: item.device.version ?? '0.0.0',
+      webEnabled: false,
+      features: ['mesh.v1', 'workspace.v1'],
+      caps: ['fs', 'git'],
+      hlc: { pt: nowMs, lc: 0, nodeId: item.deviceId },
+    }
+    seededPresences.push({
+      data: presenceData,
+      signerDeviceId: item.deviceId,
+      signature: signCanonical(
+        WORKSPACE_DOMAIN_SEP.presence,
+        presenceData,
+        item.identity.sign.privKey,
+      ),
+    })
+  }
+  if (seededPresences.length > 0) {
+    runtime.store.mergeDelta({ ns4: seededPresences })
+  }
+
+  // 所有成员批准与初始路由写入完成后再取最终一致快照，确保每个迁移包均包含完整成员表、NS4 初始路由与已封装密钥！
   const finalSnapshot = runtime.store.getSnapshot()
   const blobsBase64: Record<string, string> = {}
   for (const [sha, buf] of data.blobs.entries()) {
     blobsBase64[sha] = buf.toString('base64')
   }
-  const createdAt = new Date(Math.floor((options.now ?? Date.now)())).toISOString()
+  const createdAt = new Date(nowMs).toISOString()
 
   const members: MigratedMemberEntry[] = [
     { deviceId: rootDeviceId, label: rootLabel, role: 'root' },
