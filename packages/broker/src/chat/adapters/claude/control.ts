@@ -48,8 +48,35 @@ export class ClaudeControlChannel {
   private readonly controlRequests = new Map<string, string>()
   private readonly controlWaiters = new Map<string, ControlWaiter>()
   private mcpStatusRequested = false
+  private lastEmittedTitle: string | undefined
+  private titleGenerationAttempted = false
 
   constructor(private readonly deps: ClaudeControlChannelDeps) {}
+
+  noteNativeTitle(raw: unknown): void {
+    if (typeof raw !== 'string') return
+    const title = raw.trim().slice(0, 200)
+    if (title.length === 0 || title === this.lastEmittedTitle) return
+    this.lastEmittedTitle = title
+    this.deps.emit({ type: 'title', title })
+  }
+
+  maybeGenerateFallbackTitle(firstUserPrompt: string | undefined): void {
+    if (
+      this.lastEmittedTitle !== undefined ||
+      this.titleGenerationAttempted ||
+      firstUserPrompt === undefined ||
+      firstUserPrompt.trim().length === 0
+    ) {
+      return
+    }
+    this.titleGenerationAttempted = true
+    void this.generateSessionTitle(firstUserPrompt).then(title => {
+      if (title !== undefined && !this.deps.isStopped() && this.lastEmittedTitle === undefined) {
+        this.noteNativeTitle(title)
+      }
+    }).catch(() => undefined)
+  }
 
   registerRequest(kind: string, requestId: string): void {
     this.controlRequests.set(requestId, kind)
@@ -166,6 +193,29 @@ export class ClaudeControlChannel {
       usedTokens,
       ...(limitTokens !== undefined ? { limitTokens } : {}),
     }
+  }
+
+  async generateSessionTitle(description: string): Promise<string | undefined> {
+    if (this.deps.isStopped() || !this.deps.isRunning()) return undefined
+    const trimmed = description.trim().slice(0, 1_000)
+    if (trimmed.length === 0) return undefined
+    let requestId: string
+    try {
+      requestId = this.writeRequest({
+        subtype: 'generate_session_title',
+        description: trimmed,
+        persist: true,
+      })
+    } catch {
+      return undefined
+    }
+    this.controlRequests.set(requestId, 'generate_session_title')
+    const payload = await this.awaitResponse(requestId, CONTROL_REQUEST_TIMEOUT_MS)
+    if (payload === undefined) return undefined
+    const rawTitle = payload['title']
+    if (typeof rawTitle !== 'string') return undefined
+    const title = rawTitle.trim().slice(0, 200)
+    return title.length > 0 ? title : undefined
   }
 
   async setModel(modelName: string): Promise<void> {

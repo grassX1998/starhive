@@ -122,13 +122,65 @@ rl.on('line', function (line) {
     return
   }
   if (message.method === 'thread/start' || message.method === 'thread/resume') {
+    if (message.method === 'thread/start' && message.params && message.params.ephemeral === true) {
+      const tempId = 'thr-ephemeral-' + (++turnCounter)
+      send({ method: 'thread/started', params: { thread: { id: tempId, ephemeral: true } } })
+      send({ id: message.id, result: { thread: { id: tempId, ephemeral: true } } })
+      return
+    }
     const id = message.method === 'thread/resume' ? message.params.threadId : threadId
     threadId = id
-    send({ id: message.id, result: { thread: { id }, approvalPolicy: message.params.approvalPolicy, approvalsReviewer: 'user', cwd: message.params.cwd, model: message.params.model || 'group/main', modelProvider: 'magpie', sandbox: message.params.sandbox } })
+    const resumedName = message.method === 'thread/resume' && id === 'thr-named' ? '已命名的历史线程' : null
+    send({ id: message.id, result: { thread: { id, ...(resumedName ? { name: resumedName } : {}) }, approvalPolicy: message.params.approvalPolicy, approvalsReviewer: 'user', cwd: message.params.cwd, model: message.params.model || 'group/main', modelProvider: 'magpie', sandbox: message.params.sandbox } })
+    return
+  }
+  if (message.method === 'thread/name/set') {
+    send({ id: message.id, result: {} })
+    return
+  }
+  if (message.method === 'thread/fork') {
+    send({
+      id: message.id,
+      result: {
+        thread: { id: 'thr-forked-' + (message.params.beforeTurnId || '0') },
+      },
+    })
     return
   }
   if (message.method === 'thread/read') {
     const reqThreadId = message.params && message.params.threadId
+    if (reqThreadId === 'thr-child-history') {
+      send({
+        id: message.id,
+        result: {
+          thread: {
+            id: reqThreadId,
+            model: 'gpt-5-mini',
+            turns: [
+              {
+                id: 'ct-1',
+                createdAt: '2026-11-27T05:00:00.000Z',
+                items: [
+                  { type: 'userMessage', id: 'cu-1', content: [{ type: 'text', text: '分析协议差异' }] },
+                  {
+                    type: 'commandExecution',
+                    id: 'cc-1',
+                    command: 'rg thread/name',
+                    cwd: '/tmp/work',
+                    status: 'completed',
+                    aggregatedOutput: 'matched\n',
+                    exitCode: 0,
+                    durationMs: 42,
+                  },
+                  { type: 'agentMessage', id: 'ca-1', text: '已找到 thread/name/updated 协议定义。' },
+                ],
+              },
+            ],
+          },
+        },
+      })
+      return
+    }
     if (reqThreadId === 'thr-child-rollout') {
       const path = require('node:path')
       const rolloutPath = path.join(process.cwd(), 'child-rollout.jsonl')
@@ -136,6 +188,8 @@ rl.on('line', function (line) {
         rolloutPath,
         [
           JSON.stringify({ type: 'session_meta', payload: { id: reqThreadId } }),
+          JSON.stringify({ type: 'event_msg', timestamp: '2026-11-27T05:00:00.000Z', payload: { type: 'user_message', message: 'rollout 用户消息' } }),
+          JSON.stringify({ type: 'event_msg', timestamp: '2026-11-27T05:00:01.000Z', payload: { type: 'agent_message', message: 'rollout 助手回复' } }),
           JSON.stringify({
             type: 'event_msg',
             payload: {
@@ -161,7 +215,15 @@ rl.on('line', function (line) {
     return
   }
   if (message.method === 'turn/start') {
+    const reqThreadId = (message.params && message.params.threadId) || threadId
     const turnId = 'turn-' + (++turnCounter)
+    if (reqThreadId !== threadId && reqThreadId.indexOf('thr-ephemeral-') === 0) {
+      send({ id: message.id, result: { turn: { id: turnId, status: 'inProgress', items: [] } } })
+      send({ method: 'item/agentMessage/delta', params: { threadId: reqThreadId, turnId, itemId: 'title-msg', delta: '「修复 Codex 自动标题」' } })
+      send({ method: 'item/completed', params: { threadId: reqThreadId, turnId, item: { type: 'agentMessage', id: 'title-msg', text: '「修复 Codex 自动标题」' } } })
+      send({ method: 'turn/completed', params: { threadId: reqThreadId, turn: { id: turnId, status: 'completed', items: [] } } })
+      return
+    }
     const earlyText = (message.params.input || []).map(function (item) { return item.text || '' }).join('\n')
     if (earlyText.indexOf('early-complete') >= 0) {
       // 模拟本轮通知（含 turn/completed）早于 turn/start 响应到达。
@@ -377,6 +439,27 @@ rl.on('line', function (line) {
       waitingTurn = turnId
       return
     }
+    if (text.indexOf('native-title') >= 0) {
+      send({ method: 'thread/name/updated', params: { threadId, threadName: '原生推送的会话标题' } })
+      send({ method: 'thread/name/updated', params: { threadId, threadName: '原生推送的会话标题' } })
+      complete(turnId)
+      return
+    }
+    if (text.indexOf('rich-stream') >= 0) {
+      send({ method: 'item/started', params: { threadId, turnId, item: { type: 'commandExecution', id: 'cmd-rich', command: 'pnpm test', commandActions: [], cwd: '/tmp/work', status: 'inProgress' } } })
+      send({ method: 'item/commandExecution/outputDelta', params: { threadId, turnId, itemId: 'cmd-rich', delta: 'line1 ' + secret + '\n' } })
+      send({ method: 'item/commandExecution/outputDelta', params: { threadId, turnId, itemId: 'cmd-rich', delta: 'line2\n' } })
+      send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'commandExecution', id: 'cmd-rich', command: 'pnpm test', commandActions: [], cwd: '/tmp/work', status: 'completed', aggregatedOutput: 'done\n', exitCode: 0, durationMs: 123 } } })
+      send({ method: 'item/started', params: { threadId, turnId, item: { type: 'webSearch', id: 'ws-1', query: 'starhive protocol', action: { type: 'openPage', url: 'https://example.com/docs' } } } })
+      send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'webSearch', id: 'ws-1', query: 'starhive protocol', action: { type: 'openPage', url: 'https://example.com/docs' }, results: [{ title: 'Docs' }] } } })
+      send({ method: 'item/started', params: { threadId, turnId, item: { type: 'contextCompaction', id: 'cmp-1' } } })
+      send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'contextCompaction', id: 'cmp-1' } } })
+      send({ method: 'thread/compacted', params: { threadId, turnId } })
+      send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'plan', id: 'plan-1', text: '# Codex 方案\n\n## 第一步\n完成改造' } } })
+      send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', id: 'msg-rich', text: '全部完成' } } })
+      complete(turnId)
+      return
+    }
     if (text.indexOf('stream') >= 0) {
       streamTurn(turnId)
       return
@@ -449,8 +532,9 @@ async function startAdapter(
   context: FakeContext,
   mode: ChatMode,
   resumeId?: string,
+  options?: Parameters<typeof createCodexAdapter>[0],
 ): Promise<EngineAdapter> {
-  const adapter = createCodexAdapter()
+  const adapter = createCodexAdapter(options)
   adapters.push(adapter)
   await adapter.start({
     chatId: CHAT_ID,
@@ -796,9 +880,15 @@ describe('codex 引擎适配器', () => {
       'commands',
       'skills',
       'compact',
+      'compaction',
       'question',
       'todo',
       'usage',
+      'toolOutput',
+      'mentions',
+      'subagents',
+      'childHistory',
+      'fork',
       'interrupt',
       'setModel',
       'reasoningEnd',
@@ -1093,5 +1183,178 @@ describe('codex 引擎适配器', () => {
     await cursor.until('turn_finished')
     expect(await adapter.mcp!({ op: 'status' })).toEqual([])
     expect(await adapter.mcp!({ op: 'reconnect' })).toEqual([])
+  })
+
+  it('原生 thread/name/updated 与 thread/resume 的 thread.name 自动推送去重 title', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access', undefined, {
+      titleFallbackDelayMs: 50,
+    })
+    const cursor = eventCursor(adapter)
+
+    await adapter.send({ text: 'native-title 检查调度' })
+    const events = await cursor.until('turn_finished')
+    const titles = events.filter(ev => ev.type === 'title')
+    expect(titles).toEqual([{ type: 'title', title: '原生推送的会话标题' }])
+
+    // 恢复已命名线程时直接同步 thread.name
+    const resumed = await startAdapter(context, 'full-access', 'thr-named')
+    const rCursor = eventCursor(resumed)
+    const resumedEvents = await rCursor.until('catalog')
+    expect(resumedEvents.some(ev => ev.type === 'title' && ev.title === '已命名的历史线程')).toBe(true)
+  })
+
+  it('未收到原生标题时通过隔离 ephemeral 线程自动生成标题并回写 thread/name/set，且不污染主事件流', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access', undefined, {
+      titleFallbackDelayMs: 20,
+      titleGenerateTimeoutMs: 3_000,
+    })
+    const cursor = eventCursor(adapter)
+
+    await adapter.send({ text: '帮我检查一下现在接入 schedule 还差什么？' })
+    const turnEvents = await cursor.until('turn_finished')
+    expect(turnEvents.some(ev => ev.type === 'title')).toBe(false)
+
+    // 等待异步隔离线程生成标题并发射 title 事件
+    const titleEvents = await cursor.until('title')
+    expect(titleEvents.filter(ev => ev.type === 'title')).toEqual([
+      { type: 'title', title: '修复 Codex 自动标题' },
+    ])
+    // 内部 ephemeral 线程的 delta/assistant_message 不得泄漏到主事件流
+    expect(titleEvents.some(ev => ev.type === 'text_delta' || ev.type === 'assistant_message')).toBe(false)
+
+    // 验证向 Codex 发起 ephemeral 线程并回写了 thread/name/set
+    await new Promise(resolve => setTimeout(resolve, 40))
+    const messages = await readMessages(context)
+    expect(
+      messages.some(
+        msg =>
+          msg.method === 'thread/start' &&
+          (msg.params as Record<string, unknown> | undefined)?.ephemeral === true,
+      ),
+    ).toBe(true)
+    expect(
+      messages.some(
+        msg =>
+          msg.method === 'thread/name/set' &&
+          (msg.params as Record<string, unknown> | undefined)?.threadId === 'thr-1' &&
+          (msg.params as Record<string, unknown> | undefined)?.name === '修复 Codex 自动标题',
+      ),
+    ).toBe(true)
+  })
+
+  it('支持结构化工具卡片、实时 tool_output 游标脱敏、compaction 去重、webSearch 与 plan 镜像', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access', undefined, {
+      titleFallbackDelayMs: 60_000,
+    })
+    const cursor = eventCursor(adapter)
+
+    await adapter.send({ text: 'rich-stream' })
+    const events = await cursor.until('turn_finished')
+
+    const outputs = events.filter(
+      (ev): ev is Extract<AdapterEvent, { type: 'tool_output' }> => ev.type === 'tool_output',
+    )
+    expect(outputs).toHaveLength(2)
+    expect(outputs[0]?.id).toBe('cmd-rich')
+    expect(outputs[0]?.cursor).toBe(0)
+    expect(outputs[0]?.text).not.toContain(SECRET)
+    expect(outputs[0]?.text).toContain('[REDACTED]')
+    expect(outputs[1]?.cursor).toBe(Buffer.byteLength(outputs[0]!.text, 'utf8'))
+    expect(outputs[1]?.text).toBe('line2\n')
+
+    const cmdDone = events.find(
+      (ev): ev is Extract<AdapterEvent, { type: 'tool_call' }> =>
+        ev.type === 'tool_call' && ev.id === 'cmd-rich' && ev.status === 'succeeded',
+    )
+    expect(cmdDone).toMatchObject({
+      kind: 'shell',
+      durationMs: 123,
+      detail: { command: 'pnpm test', cwd: '/tmp/work', exitCode: 0 },
+    })
+
+    const wsDone = events.find(
+      (ev): ev is Extract<AdapterEvent, { type: 'tool_call' }> =>
+        ev.type === 'tool_call' && ev.id === 'ws-1' && ev.status === 'succeeded',
+    )
+    expect(wsDone).toMatchObject({
+      name: 'web_search',
+      kind: 'web',
+      detail: { url: 'https://example.com/docs' },
+    })
+
+    const compactions = events.filter(
+      (ev): ev is Extract<AdapterEvent, { type: 'compaction' }> => ev.type === 'compaction',
+    )
+    expect(compactions).toEqual([
+      { type: 'compaction', phase: 'started', trigger: 'auto' },
+      { type: 'compaction', phase: 'completed', trigger: 'auto' },
+    ])
+
+    const planTool = events.find(
+      (ev): ev is Extract<AdapterEvent, { type: 'tool_call' }> =>
+        ev.type === 'tool_call' && ev.name === 'update_plan',
+    )
+    expect(planTool?.status).toBe('succeeded')
+    expect(planTool?.input).toContain('# Codex 方案')
+  })
+
+  it('支持 mentions 原生输入、setModel effort 透传、childHistory 分页读取与 fork 分叉', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access', undefined, {
+      titleFallbackDelayMs: 60_000,
+    })
+    const cursor = eventCursor(adapter)
+
+    await adapter.setModel!({ model: 'gpt-5.4', effort: 'high' })
+    await adapter.send({
+      text: '检查这两处代码',
+      clientMessageId: 'cm-codex-1',
+      mentions: [
+        { path: 'packages/broker/src/chat/adapters/codex.ts' },
+        { path: 'packages/broker/src/chat/adapters/codex/items.ts', startLine: 10, endLine: 40 },
+      ],
+    })
+    const events = await cursor.until('turn_finished')
+
+    const anchor = events.find(
+      (ev): ev is Extract<AdapterEvent, { type: 'message_anchor' }> => ev.type === 'message_anchor',
+    )
+    expect(anchor).toMatchObject({
+      role: 'user',
+      clientMessageId: 'cm-codex-1',
+      nativeSession: 'thr-1',
+      codex: { turnId: 'turn-1' },
+    })
+
+    const messages = await readMessages(context)
+    const turnStart = messages.find(msg => msg.method === 'turn/start')
+    const params = turnStart?.params as Record<string, unknown>
+    expect(params.effort).toBe('high')
+    const input = params.input as Array<Record<string, unknown>>
+    expect(input.some(item => item.type === 'mention' && item.name === 'codex.ts')).toBe(true)
+    expect(input.some(item => item.type === 'mention' && item.name === 'items.ts')).toBe(true)
+    const textItem = input.find(item => item.type === 'text')
+    expect(String(textItem?.text ?? '')).toContain('@packages/broker/src/chat/adapters/codex/items.ts:10-40')
+
+    // childHistory：优先读取 thread/read turns，缺失时兜底 rollout JSONL
+    const childFromTurns = await adapter.childHistory!({ childRef: 'thr-child-history' })
+    expect(childFromTurns.messages.map(m => `${m.role}:${m.text}`)).toEqual([
+      'user:分析协议差异',
+      'assistant:已找到 thread/name/updated 协议定义。',
+    ])
+    expect(childFromTurns.events?.some(ev => ev.type === 'tool_call' && ev.kind === 'shell')).toBe(true)
+
+    const childFromRollout = await adapter.childHistory!({ childRef: 'thr-child-rollout' })
+    expect(childFromRollout.messages.map(m => `${m.role}:${m.text}`)).toEqual([
+      'user:rollout 用户消息',
+      'assistant:rollout 助手回复',
+    ])
+
+    // fork：调用 thread/fork 并透传 beforeTurnId
+    const forked = await adapter.fork!({ nativeSession: 'thr-1', codex: { turnId: 'turn-1' } })
+    expect(forked).toEqual({ resumeId: 'thr-forked-turn-1' })
   })
 })

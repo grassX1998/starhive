@@ -973,4 +973,77 @@ describe('chat.v3 第三批：队列替换、重命名、归档、MCP、导出�
     await new Promise(resolve => setTimeout(resolve, 60))
     expect((await readChatMeta(root, chatId))?.title).toBe('修复 OpenCode 标题同步')
   })
+
+  it('Codex 上报 codex.turnId 锚点后消息具备 fork 动作，chat.fork 透传 codex 锚点并创建分支子会话', async () => {
+    const root = await newRoot()
+    const frames: Frame[] = []
+    const adapters: StubEngineAdapter[] = []
+    let receivedForkReq: unknown
+    const launcher = new RealLauncher(engine => {
+      const adapter = new StubEngineAdapter(engine)
+      adapter.catalog = async () => ({
+        features: ['fork', 'usage', 'todo'],
+      })
+      adapter.fork = async req => {
+        receivedForkReq = req
+        return { resumeId: 'thr-codex-fork-child' }
+      }
+      adapters.push(adapter)
+      return adapter
+    })
+    const manager = makeManager(root, launcher, frames)
+    await manager.start()
+    const chatId = await createChat(manager, root, 'codex')
+    await manager.dispatch('chat.catalog', { chatId, clientProto: 3 })
+    adapters[0]!.emit({ type: 'engine_session', resumeId: 'thr-codex-main' })
+    adapters[0]!.emit({ type: 'catalog', catalog: { features: ['fork', 'usage', 'todo'] } })
+
+    await manager.dispatch('chat.send', {
+      chatId,
+      clientMessageId: 'cm-codex-turn1',
+      input: { kind: 'prompt', text: '第一轮消息' },
+      clientProto: 3,
+    })
+    adapters[0]!.emit({
+      type: 'message_anchor',
+      role: 'user',
+      clientMessageId: 'cm-codex-turn1',
+      nativeSession: 'thr-codex-main',
+      codex: { turnId: 'turn-101' },
+    })
+    await finishStubTurn(manager, frames, chatId, 0)
+
+    const anchoredMsg = await waitFor(() => {
+      const candidates = frames
+        .filter(
+          frame =>
+            frame.chatId === chatId &&
+            frame.event.type === 'message' &&
+            frame.event.message.clientMessageId === 'cm-codex-turn1',
+        )
+        .map(frame => (frame.event as Extract<ChatStreamEvent, { type: 'message' }>).message)
+      return candidates.find(item => item.actions?.includes('fork'))
+    }, 5_000, 'codex fork action on message')
+
+    expect(anchoredMsg.actions).toEqual(['fork'])
+    const storedAnchors = await readChatAnchors(root, chatId)
+    expect(storedAnchors.anchors.get(anchoredMsg.id!)?.codex).toEqual({ turnId: 'turn-101' })
+
+    const forkRes = (await manager.dispatch('chat.fork', {
+      chatId,
+      messageId: anchoredMsg.id!,
+      opId: 'op-codex-fork-1',
+      clientProto: 3,
+    })) as ChatForkResponse
+
+    expect(receivedForkReq).toMatchObject({
+      nativeSession: 'thr-codex-main',
+      codex: { turnId: 'turn-101' },
+    })
+    expect(forkRes.child?.chatId).toBeDefined()
+    expect(forkRes.restoredInput).toBe('第一轮消息')
+    const childMeta = await readChatMeta(root, forkRes.child!.chatId)
+    expect(childMeta?.engine).toBe('codex')
+    expect(childMeta?.resumeId).toBe('thr-codex-fork-child')
+  })
 })

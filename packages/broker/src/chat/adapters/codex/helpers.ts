@@ -1,5 +1,5 @@
 import { readFile, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 import type {
   ChatApprovalDecision,
@@ -7,6 +7,7 @@ import type {
   ChatCatalogCommand,
   ChatCatalogMcp,
   ChatCatalogSkill,
+  ChatMention,
   ChatMode,
   ChatQuestion,
   ChatSendDelivery,
@@ -30,9 +31,15 @@ export const CODEX_FEATURES = [
   'commands',
   'skills',
   'compact',
+  'compaction',
   'question',
   'todo',
   'usage',
+  'toolOutput',
+  'mentions',
+  'subagents',
+  'childHistory',
+  'fork',
   'interrupt',
   'setModel',
   'reasoningEnd',
@@ -351,6 +358,7 @@ export function formatCodexQuestionResponse(
 /**
  * app-server v2 UserInput：
  * - 图片走 `localImage{path}`（host 与引擎同机，由 codex 自行读取）；
+ * - `@` 文件提及走原生 `mention{name, path}`，带行号范围时附加行号说明；
  * - 显式 `/<skill>` 命令或正文中手写的 `$skill` 转为原生 `skill{name, path}` 项；
  * - 文本与其余附件拼成一个 text 项；纯图片/技能消息按需省略空 text。
  */
@@ -359,10 +367,32 @@ export function buildUserInput(
   attachments: readonly ChatAttachment[],
   skillsMap?: ReadonlyMap<string, CodexSkillEntry>,
   explicitSkill?: CodexSkillEntry,
+  mentions?: readonly ChatMention[],
 ): unknown[] {
   const input: unknown[] = attachments
     .filter(attachment => attachment.kind === 'image')
     .map(attachment => ({ type: 'localImage', path: attachment.path }))
+
+  const rangedMentions: string[] = []
+  if (mentions !== undefined && mentions.length > 0) {
+    const seenPaths = new Set<string>()
+    for (const mention of mentions) {
+      const path = mention.path.trim()
+      if (path.length === 0) continue
+      if (!seenPaths.has(path)) {
+        seenPaths.add(path)
+        const name = basename(path) || path
+        input.push({ type: 'mention', name, path })
+      }
+      if (mention.startLine !== undefined) {
+        const range =
+          mention.endLine !== undefined
+            ? `${mention.startLine}-${mention.endLine}`
+            : String(mention.startLine)
+        rangedMentions.push(`- @${path}:${range}`)
+      }
+    }
+  }
 
   const matchedSkills: CodexSkillEntry[] = []
   const seenSkills = new Set<string>()
@@ -387,8 +417,12 @@ export function buildUserInput(
 
   const baseText =
     explicitSkill !== undefined && text.trim().length === 0 ? `$${explicitSkill.name}` : text
+  const withRangedMentions =
+    rangedMentions.length > 0
+      ? `${baseText}${baseText.length > 0 ? '\n\n' : ''}引用的代码行范围：\n${rangedMentions.join('\n')}`
+      : baseText
   const composed = formatUserInput(
-    baseText,
+    withRangedMentions,
     attachments.filter(attachment => attachment.kind !== 'image'),
   )
   if (composed.length > 0 || input.length === 0) input.push({ type: 'text', text: composed })
@@ -740,6 +774,41 @@ export async function readCodexRolloutTokenUsage(
     return null
   } catch {
     return null
+  }
+}
+
+/** 计算单轮结算时的 usage 事件（与已提交累计桶做增量差值）。 */
+export function buildCodexTurnUsageEvent(
+  parsed: CodexTokenUsageParsed,
+  committedTotal: CodexTokenBucket | null,
+  model: string | undefined,
+): { event?: Extract<AdapterEvent, { type: 'usage' }>; nextCommitted: CodexTokenBucket | null } {
+  const turn =
+    committedTotal !== null &&
+    parsed.total !== undefined &&
+    parsed.total.totalTokens >= committedTotal.totalTokens
+      ? diffCodexTokenBucket(parsed.total, committedTotal)
+      : (parsed.last ?? parsed.total)
+  const usedTokens = (parsed.last ?? parsed.total)?.totalTokens
+  const context =
+    usedTokens !== undefined || parsed.limitTokens !== undefined
+      ? {
+          usedTokens: usedTokens ?? 0,
+          ...(parsed.limitTokens !== undefined ? { limitTokens: parsed.limitTokens } : {}),
+        }
+      : undefined
+  const event: Extract<AdapterEvent, { type: 'usage' }> | undefined =
+    turn !== undefined && turn.totalTokens > 0
+      ? {
+          type: 'usage',
+          turn,
+          ...(context !== undefined ? { context } : {}),
+          ...(model !== undefined ? { model } : {}),
+        }
+      : undefined
+  return {
+    ...(event !== undefined ? { event } : {}),
+    nextCommitted: parsed.total ?? committedTotal,
   }
 }
 
