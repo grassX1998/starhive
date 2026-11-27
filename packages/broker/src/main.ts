@@ -14,6 +14,7 @@ import { createConsoleLogger, type Logger } from './log.js'
 import { sendControlCommand } from './mesh/controlSocket.js'
 import { addTrustKeyFile } from './trust.js'
 import { loadPendingUpdateReceipt, markUpdateReceiptReported } from './update-receipt.js'
+import { applyMemberBundle, exportMemberBundleFromRoot } from './workspace/migration.js'
 import { WorkspaceRuntime } from './workspace/runtime.js'
 
 export const DEFAULT_ROOT = join(homedir(), '.local/share/starhive-broker2')
@@ -42,11 +43,22 @@ export interface CliCommand {
   webDir?: string
   /** Zero-Hub 模式标志（run --zero-hub）。 */
   zeroHub?: boolean
-  /** workspace 子命令动作：init | status | invite | members | revoke。 */
-  workspaceAction?: 'init' | 'status' | 'invite' | 'members' | 'revoke'
+  /** workspace 子命令动作：init | status | invite | members | revoke | apply-bundle | export-member。 */
+  workspaceAction?:
+    | 'init'
+    | 'status'
+    | 'invite'
+    | 'members'
+    | 'revoke'
+    | 'apply-bundle'
+    | 'export-member'
   workspaceLabel?: string
   workspacePassphrase?: string
   workspaceTargetDeviceId?: string
+  workspaceBundleFile?: string
+  workspaceRole?: 'trusted' | 'untrusted'
+  workspaceForce?: boolean
+  workspaceEnableWeb?: boolean
   /** 从 stdin 读取 join token（优先于 --token，避免出现在进程参数里）。 */
   tokenStdin?: boolean
   /** 钉扎 gateway CA 的 PEM 文件路径。 */
@@ -81,8 +93,10 @@ const VALUE_OPTIONS = new Set([
   'web-dir',
   'label',
   'passphrase',
+  'out',
+  'role',
 ])
-const FLAG_OPTIONS = new Set(['token-stdin', 'tmux-managed', 'zero-hub'])
+const FLAG_OPTIONS = new Set(['token-stdin', 'tmux-managed', 'zero-hub', 'force', 'enable-web'])
 
 function parsePositiveInt(name: string, raw: string): number {
   if (!/^\d+$/.test(raw)) throw new Error(`${name} must be a positive integer`)
@@ -153,8 +167,18 @@ export function parseCliArgs(argv: string[]): CliCommand {
   let gatewayUrl: string | undefined = values.get('gateway')
   let chatId: string | undefined
   let webAction: 'enable' | 'disable' | 'status' | 'open' | undefined
-  let workspaceAction: 'init' | 'status' | 'invite' | 'members' | 'revoke' | undefined
+  let workspaceAction:
+    | 'init'
+    | 'status'
+    | 'invite'
+    | 'members'
+    | 'revoke'
+    | 'apply-bundle'
+    | 'export-member'
+    | undefined
   let workspaceTargetDeviceId: string | undefined
+  let workspaceBundleFile: string | undefined
+  let workspaceRole: 'trusted' | 'untrusted' | undefined
   if (name === 'trust') {
     if (positionals[1] !== 'add') throw new Error('usage: trust add <pubkey.pem> [--root <dir>]')
     trustKeyFile = positionals[2]
@@ -188,10 +212,12 @@ export function parseCliArgs(argv: string[]): CliCommand {
       action !== 'status' &&
       action !== 'invite' &&
       action !== 'members' &&
-      action !== 'revoke'
+      action !== 'revoke' &&
+      action !== 'apply-bundle' &&
+      action !== 'export-member'
     ) {
       throw new Error(
-        'usage: workspace init|status|invite|members|revoke [<deviceId>] [--label <name>] [--passphrase <pwd>] [--root <dir>]',
+        'usage: workspace init|status|invite|members|revoke|apply-bundle|export-member [...] [--root <dir>]',
       )
     }
     workspaceAction = action
@@ -200,6 +226,30 @@ export function parseCliArgs(argv: string[]): CliCommand {
       if (workspaceTargetDeviceId === undefined || workspaceTargetDeviceId.length === 0) {
         throw new Error('usage: workspace revoke <deviceId> [--root <dir>]')
       }
+      if (positionals.length > 3) throw new Error(`unexpected argument: ${positionals[3] ?? ''}`)
+    } else if (action === 'apply-bundle') {
+      workspaceBundleFile = positionals[2]
+      if (workspaceBundleFile === undefined || workspaceBundleFile.length === 0) {
+        throw new Error('usage: workspace apply-bundle <bundle.json> [--root <dir>] [--force] [--enable-web]')
+      }
+      if (positionals.length > 3) throw new Error(`unexpected argument: ${positionals[3] ?? ''}`)
+    } else if (action === 'export-member') {
+      workspaceTargetDeviceId = positionals[2]
+      workspaceBundleFile = values.get('out')
+      if (
+        workspaceTargetDeviceId === undefined ||
+        workspaceTargetDeviceId.length === 0 ||
+        workspaceBundleFile === undefined
+      ) {
+        throw new Error(
+          'usage: workspace export-member <deviceId> --out <bundle.json> [--role trusted|untrusted] [--label <name>] [--root <dir>]',
+        )
+      }
+      const roleRaw = values.get('role')
+      if (roleRaw !== undefined && roleRaw !== 'trusted' && roleRaw !== 'untrusted') {
+        throw new Error('--role must be trusted or untrusted')
+      }
+      workspaceRole = roleRaw ?? 'untrusted'
       if (positionals.length > 3) throw new Error(`unexpected argument: ${positionals[3] ?? ''}`)
     } else if (positionals.length > 2) {
       throw new Error(`unexpected argument: ${positionals[2] ?? ''}`)
@@ -233,6 +283,10 @@ export function parseCliArgs(argv: string[]): CliCommand {
     ...(values.get('label') !== undefined ? { workspaceLabel: values.get('label') } : {}),
     ...(values.get('passphrase') !== undefined ? { workspacePassphrase: values.get('passphrase') } : {}),
     ...(workspaceTargetDeviceId !== undefined ? { workspaceTargetDeviceId } : {}),
+    ...(workspaceBundleFile !== undefined ? { workspaceBundleFile } : {}),
+    ...(workspaceRole !== undefined ? { workspaceRole } : {}),
+    ...(flags.has('force') ? { workspaceForce: true } : {}),
+    ...(flags.has('enable-web') ? { workspaceEnableWeb: true } : {}),
     ...(gatewayUrl !== undefined ? { gatewayUrl } : {}),
     ...(values.get('token') !== undefined ? { token: values.get('token') } : {}),
     ...(flags.has('token-stdin') ? { tokenStdin: true } : {}),
@@ -431,6 +485,30 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
       if (action === 'revoke') {
         const target = command.workspaceTargetDeviceId ?? ''
         const res = await sendControlCommand(command.root, 'workspace.revoke', { deviceId: target })
+        stdout.write(`${JSON.stringify(res, null, 2)}\n`)
+        return 0
+      }
+      if (action === 'apply-bundle') {
+        const res = await applyMemberBundle({
+          brokerRoot: command.root,
+          bundlePath: command.workspaceBundleFile ?? '',
+          ...(command.workspaceForce === true ? { force: true } : {}),
+          ...(command.workspaceEnableWeb === true ? { enableWeb: true } : {}),
+          ...(command.webBind !== undefined ? { webBind: command.webBind } : {}),
+          ...(command.webPort !== undefined ? { webPort: command.webPort } : {}),
+        })
+        stdout.write(`${JSON.stringify(res, null, 2)}\n`)
+        return 0
+      }
+      if (action === 'export-member') {
+        const target = command.workspaceTargetDeviceId ?? ''
+        const res = await exportMemberBundleFromRoot({
+          brokerRoot: command.root,
+          deviceId: target,
+          label: command.workspaceLabel ?? target,
+          role: command.workspaceRole ?? 'untrusted',
+          outPath: command.workspaceBundleFile ?? '',
+        })
         stdout.write(`${JSON.stringify(res, null, 2)}\n`)
         return 0
       }
