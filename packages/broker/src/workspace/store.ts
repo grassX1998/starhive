@@ -15,6 +15,7 @@ import {
   WORKSPACE_DOMAIN_SEP,
   compareHlc,
   workspaceSnapshotSchema,
+  type AdminAuthVerifier,
   type BlobRef,
   type Hlc,
   type Ns1Delta,
@@ -111,7 +112,8 @@ export interface ApproveDeviceInput {
 export interface InitRootWorkspaceInput {
   identity: DeviceIdentity
   label: string
-  webPassphrase: string
+  webPassphrase?: string
+  webAuthVerifier?: AdminAuthVerifier
   stateDir?: string
   now?: () => number
   maxClockDriftMs?: number
@@ -184,7 +186,8 @@ export class WorkspaceStore {
     const { snapshot, recoveryPhrase, rootKey } = buildInitialRootSnapshot({
       identity: input.identity,
       label: input.label,
-      webPassphrase: input.webPassphrase,
+      ...(input.webPassphrase !== undefined ? { webPassphrase: input.webPassphrase } : {}),
+      ...(input.webAuthVerifier !== undefined ? { webAuthVerifier: input.webAuthVerifier } : {}),
       now: nowFn,
     })
     const store = new WorkspaceStore({

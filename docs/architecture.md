@@ -467,3 +467,19 @@ broker（每台设备）──WS──▶ gateway
 - **节点直连 GitHub Releases 检查与 Ed25519 验签自更新**：
   - 新增 `BrokerDirectReleaseService`（`packages/broker/src/releases/directReleaseService.ts`），发布源配置存于 NS2 `release.source`（访问令牌走 NS2 加密 `secret:release.github_token`），直接对接 GitHub Releases API 拉取签名三件套元信息并计算节点 `updateAvailable`。
   - 扩展 `broker.directUpdate` P2P RPC 与 `Updater.startDirect`，管理节点经 `POST /api/updates` 触发目标设备直连下载、Ed25519 验签、SHA-256 校验、严格解压与 `exit(75)` 交由 launcher 原子切换重启，目标侧 `PeerSession` 强制校验发起方为 `root` / `trusted` 管理角色。
+
+### 8.6 旧集群平滑迁移至 Zero-Hub 与 Hub 退役（Phase 3，2026-11-27）
+
+- **无损状态迁移引擎（`packages/broker/src/workspace/migration.ts`）**：
+  - `migrateHubToZeroHub` 只读解析旧 Hub `state/`（`gateway.db`、`admin-token` / `admin-auth-verifier.json`、`agent-config.json`、`agent-secrets.json`、`agent-blobs/`、`release-source.json`、`trust.json`、`headscale-api-key`），完整保留原有 `deviceId` 与 Web 登录口令：
+    - 将 `AgentConfig`、加密 Secrets、Blobs、最新 `tailnet_policy_revisions`、`release-source`（含加密 Token）与设备 `auto_update` 开关一次性写入 Root Workspace NS2 与 `WorkspaceBlobStore`；
+    - 将 `headscale-api-key` 从 `~/.local/share/starhive-hub/state/` 解耦迁至 `~/.local/share/starhive-net/headscale-api-key` 并写入 `state/tailnet-provider.json`，彻底切断 `tailnet-admin` 对旧 Hub 目录的依赖；
+    - 为集群其余未吊销设备按指定角色（`trusted` / `untrusted`）预签发永久身份、自动 Re-wrap 加密 Secrets 并输出 `0600` 自包含成员迁移包（`member-bundle-<deviceId>.json`）；24 词恢复短语独立落盘至 `state/workspace/recovery-phrase.txt`（`0600`，不打印明文）。
+  - Broker CLI 新增 `workspace apply-bundle <bundle.json> [--force] [--enable-web]` 与 `workspace export-member <deviceId> --out <file> [--role trusted|untrusted]`，支持 Linux / macOS / Windows 节点跨平台一键入域。
+- **生产滚动切换、退役与一键回滚（`scripts/migrate-to-zero-hub.mjs`）**：
+  - 所有子命令均支持 `--dry-run` 预演，且严格不触碰 `starhive-tmux.service`（会话 0 中断）：
+    1. `migrate`：构建 Root Workspace 与各成员迁移包（保持双模过渡，不中断现有服务）；
+    2. `apply-bundle`（或远端 `current/main.mjs workspace apply-bundle`）：向其他设备导入迁移包；
+    3. `switch-broker`：备份原 `starhive-broker.service` 与 `credentials.json` 至 `state/legacy-hub-backup/`，为 `ExecStart` 幂等注入 `--zero-hub` 并仅重启 `starhive-broker.service`；
+    4. `retire-hub`：校验四道安全门禁（Workspace 快照就绪、Broker 已切换 `--zero-hub` 且 `active`、Headscale 密钥已独立迁出）后停用并禁用 `starhive-hub.service`（保留 `starhive-headscale`、`starhive-net-front`、`starhive-net-tunnel@*` 与 `starhive-tmux`），并保留旧 `state/` 供随时回滚；
+    5. `rollback-hub`：应急恢复原 `starhive-broker.service` 与 `credentials.json` 并重新启用 `starhive-hub.service`。

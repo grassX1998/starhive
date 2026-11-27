@@ -886,17 +886,12 @@ export function App(props: AppProps): ReactNode {
               onAgentConfig={() => openAgentConfig()}
               onToggleSidebar={() => dispatch({ type: 'sidebar', visible: !state.sidebar })}
               onLogout={logout}
-              onDeviceInfo={deviceId =>
-                dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })
-              }
-              onRenameDevice={deviceId =>
-                dispatch({ type: 'modal', modal: { type: 'rename-device', deviceId } })
-              }
+              onDeviceInfo={deviceId => dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })}
+              onRenameDevice={deviceId => dispatch({ type: 'modal', modal: { type: 'rename-device', deviceId } })}
             />
           </Suspense>
         </ErrorBoundary>
       ) : null}
-
       <AppModals
         modal={state.modal}
         api={api}
@@ -936,15 +931,12 @@ export function App(props: AppProps): ReactNode {
         onEndSession={ops.endSession}
         onToast={showToast}
       />
-
       {archiveConfirm === null ? null : (
         <ChatArchiveConfirmModal
           label={archiveConfirm.label}
           archiving={archivingChat}
           onCancel={() => setArchiveConfirm(null)}
-          onConfirm={() => {
-            void confirmArchiveChat()
-          }}
+          onConfirm={() => void confirmArchiveChat()}
         />
       )}
 
