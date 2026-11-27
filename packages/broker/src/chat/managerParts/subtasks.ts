@@ -74,9 +74,16 @@ export function createSubtaskOpHandlers(ctx: ChatManagerOpsContext): SubtaskOpHa
     if (explicit !== undefined && explicit.trim().length > 0) return explicit.trim()
     if (ctx.git === undefined) return 'main'
     try {
+      if (typeof ctx.git.remoteInfo === 'function') {
+        const info = await ctx.git.remoteInfo({ root: projectPath }).catch(() => null)
+        const detected = info?.defaultBranch?.trim()
+        if (detected !== undefined && detected.length > 0) return detected
+      }
       const branches = await ctx.git.branches({ root: projectPath })
+      const local = branches.branches.filter(b => b.remote !== true)
       const preferred =
-        branches.branches.find(b => b.name === 'main' || b.name === 'master') ??
+        local.find(b => b.name === 'main') ??
+        local.find(b => b.name === 'master') ??
         branches.branches.find(b => b.current) ??
         branches.branches[0]
       if (preferred !== undefined) return preferred.name

@@ -456,6 +456,15 @@ describe('broker scm.v1 模块', () => {
     expect(info.remotes[0]?.name).toBe('origin')
     expect(info.defaultBranch).toBe('main')
 
+    // 即使主目录切到特性分支且删除本地 main 与 origin/HEAD，仍应探测到 origin/main
+    await gitCmd(mainDir, ['checkout', '-b', 'feat/only-local'])
+    await gitCmd(mainDir, ['branch', '-D', 'main'])
+    await gitCmd(mainDir, ['remote', 'set-head', 'origin', '-d'])
+    const infoFromFeature = await git.remoteInfo({ root: mainDir })
+    expect(infoFromFeature.defaultBranch).toBe('main')
+    await gitCmd(mainDir, ['checkout', '-b', 'main', 'origin/main'])
+    await gitCmd(mainDir, ['branch', '-D', 'feat/only-local'])
+
     const wt = await git.worktreeCreate({
       root: mainDir,
       baseRef: 'main',
