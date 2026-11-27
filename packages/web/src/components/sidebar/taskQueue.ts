@@ -48,6 +48,7 @@ export interface TaskQueueResult {
 export const SIDEBAR_TASK_OPEN_KEY = 'starhive.v2.sidebarTaskOpen'
 export const SIDEBAR_TASK_SCOPE_KEY = 'starhive.v2.sidebarTaskScope'
 export const SIDEBAR_TASK_HEIGHT_KEY = 'starhive.v2.sidebarTaskHeight'
+export const SIDEBAR_TASK_SUBTASKS_COLLAPSED_KEY = 'starhive.v2.sidebarTaskSubtasksCollapsed'
 
 export const TASK_QUEUE_BUCKET_LABELS: Record<TaskQueueBucket, string> = {
   attention: '待处理',
@@ -116,6 +117,38 @@ export function writeSidebarTaskHeight(height: number | null): void {
   try {
     if (height === null) localStorage.removeItem(SIDEBAR_TASK_HEIGHT_KEY)
     else localStorage.setItem(SIDEBAR_TASK_HEIGHT_KEY, String(Math.round(height)))
+  } catch {
+    // 隐私模式或存储受限时静默忽略
+  }
+}
+
+export function readSidebarTaskSubtasksCollapsed(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_TASK_SUBTASKS_COLLAPSED_KEY)
+    if (raw === null || raw === '') return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null) return {}
+    const result: Record<string, boolean> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value === true) result[key] = true
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
+export function writeSidebarTaskSubtasksCollapsed(map: Record<string, boolean>): void {
+  try {
+    const compacted: Record<string, true> = {}
+    for (const [key, value] of Object.entries(map)) {
+      if (value) compacted[key] = true
+    }
+    if (Object.keys(compacted).length === 0) {
+      localStorage.removeItem(SIDEBAR_TASK_SUBTASKS_COLLAPSED_KEY)
+    } else {
+      localStorage.setItem(SIDEBAR_TASK_SUBTASKS_COLLAPSED_KEY, JSON.stringify(compacted))
+    }
   } catch {
     // 隐私模式或存储受限时静默忽略
   }

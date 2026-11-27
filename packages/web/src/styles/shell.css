@@ -1183,6 +1183,69 @@ button.row {
   background: var(--hover);
   color: var(--muted);
 }
+.tq-item-wrap {
+  display: flex;
+  flex-direction: column;
+}
+.tq-sub-toggle {
+  border: 0;
+  gap: 2px;
+  padding: 0 5px 0 3px;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.tq-sub-toggle.wait {
+  border: 1px solid var(--warnbd);
+}
+.tq-sub-toggle:hover {
+  color: var(--text);
+  background: var(--line);
+}
+.tq-sub-toggle.wait:hover {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warnbg) 75%, var(--warnbd));
+}
+.tq-sub-toggle .chev {
+  width: 10px;
+  height: 10px;
+  flex: none;
+}
+.tq-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 1px 0 3px 12px;
+  padding-left: 9px;
+  border-left: 1px solid var(--line);
+}
+.row.tq-item.tq-subitem {
+  position: relative;
+  min-height: 32px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+.row.tq-item.tq-subitem::before {
+  content: '';
+  position: absolute;
+  left: -9px;
+  top: 13px;
+  width: 7px;
+  height: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+.row.tq-item.tq-subitem .eng {
+  width: 12px;
+  height: 12px;
+  margin-top: 3px;
+}
+.row.tq-item.tq-subitem .sst.offline {
+  color: var(--faint);
+}
+.row.tq-item.tq-subitem .sst.offline svg.i {
+  width: 12px;
+  height: 12px;
+}
 .tq-split {
   height: 7px;
   flex: none;

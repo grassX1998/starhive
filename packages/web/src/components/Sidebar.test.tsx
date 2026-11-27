@@ -683,4 +683,239 @@ describe('Sidebar：设备 → 项目', () => {
     rerender(<Sidebar {...props} connection="reconnecting" />)
     expect(macRow.querySelector('[data-device-icon="laptop"][data-device-status="idle"]')).not.toBeNull()
   })
+
+  it('任务优先队列支持跨项目 Subtask 分层展示、折叠/展开持久化、点击跳转与归档', () => {
+    window.localStorage.clear()
+
+    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'hub-node', caps: ['fs', 'git', 'chat'] })
+    const d2 = makeDevice({ deviceId: 'd-2', hostname: 'dev-box', caps: ['fs', 'git', 'chat'] })
+    const d3 = makeDevice({
+      deviceId: 'd-3',
+      hostname: 'offline-node',
+      status: 'offline',
+      caps: ['fs', 'git', 'chat'],
+    })
+    const kParent = projectKey('d-1', '/work/demo-app')
+    const kChild1 = projectKey('d-1', '/work/tankgateway')
+    const kChild2 = projectKey('d-2', '/work/sdk')
+    const onActivateProjectChat = vi.fn()
+    const onArchiveProjectChat = vi.fn()
+
+    const parentTask = {
+      chatId: 't-parent',
+      engine: 'agy' as const,
+      cwd: '/wt/t-parent',
+      mode: 'default',
+      title: '借券平台权限访问异常排查',
+      kind: 'task' as const,
+      worktree: { path: '/wt/t-parent', branch: 'task/e251cd9c', baseBranch: 'main', managed: true },
+      turnState: 'idle' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-27T01:00:00Z',
+      updatedAt: '2026-11-27T01:30:00Z',
+      lastSeq: 5,
+      subtasks: [
+        {
+          linkId: 'lnk-1',
+          target: { nodeId: 'd-1', chatId: 't-sub-1', projectPath: '/work/tankgateway' },
+          relation: 'subtask' as const,
+          goal: '配置 spservice EnsureTokenSha256',
+          idempotencyKey: 'k-1',
+          createdAt: '2026-11-27T01:05:00Z',
+        },
+        {
+          linkId: 'lnk-2',
+          target: { nodeId: 'd-2', chatId: 't-sub-2', projectPath: '/work/sdk' },
+          relation: 'subtask' as const,
+          goal: '更新 SDK 鉴权头',
+          idempotencyKey: 'k-2',
+          createdAt: '2026-11-27T01:10:00Z',
+        },
+        {
+          linkId: 'lnk-off',
+          target: { nodeId: 'd-3', chatId: 't-sub-off', projectPath: '/work/legacy' },
+          relation: 'subtask' as const,
+          goal: '离线节点旧子任务',
+          idempotencyKey: 'k-off',
+          createdAt: '2026-11-27T01:02:00Z',
+          snapshot: {
+            title: '离线节点子任务',
+            branch: 'task/offline-sub',
+            baseBranch: 'main',
+            updatedAt: '2026-11-27T01:03:00Z',
+          },
+        },
+        {
+          linkId: 'lnk-arch',
+          target: { nodeId: 'd-1', chatId: 't-sub-arch', projectPath: '/work/tankgateway' },
+          relation: 'subtask' as const,
+          goal: '已归档子任务',
+          idempotencyKey: 'k-arch',
+          createdAt: '2026-11-27T01:01:00Z',
+          snapshot: {
+            title: '已归档子任务',
+            archived: true,
+            updatedAt: '2026-11-27T01:01:00Z',
+          },
+        },
+      ],
+    }
+
+    const sub1 = {
+      chatId: 't-sub-1',
+      engine: 'agy' as const,
+      cwd: '/wt/t-sub-1',
+      mode: 'default',
+      title: '配置 spservice test/prod EnsureTokenSha256',
+      kind: 'task' as const,
+      worktree: { path: '/wt/t-sub-1', branch: 'task/d01a91c2', baseBranch: 'main', managed: true },
+      turnState: 'idle' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-27T01:05:00Z',
+      updatedAt: '2026-11-27T01:25:00Z',
+      lastSeq: 4,
+      parentTask: {
+        linkId: 'lnk-1',
+        parent: { nodeId: 'd-1', chatId: 't-parent', projectPath: '/work/demo-app' },
+        parentTitle: '借券平台权限访问异常排查',
+        relation: 'subtask' as const,
+        goal: '配置 spservice EnsureTokenSha256',
+        idempotencyKey: 'k-1',
+        depth: 1,
+        ancestors: [],
+        createdAt: '2026-11-27T01:05:00Z',
+      },
+    }
+
+    const sub2 = {
+      chatId: 't-sub-2',
+      engine: 'claude' as const,
+      cwd: '/wt/t-sub-2',
+      mode: 'default',
+      title: '更新 SDK 鉴权头',
+      kind: 'task' as const,
+      worktree: { path: '/wt/t-sub-2', branch: 'task/sdk-auth', baseBranch: 'main', managed: true },
+      turnState: 'running' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-27T01:10:00Z',
+      updatedAt: '2026-11-27T01:28:00Z',
+      lastSeq: 6,
+      parentTask: {
+        linkId: 'lnk-2',
+        parent: { nodeId: 'd-1', chatId: 't-parent', projectPath: '/work/demo-app' },
+        parentTitle: '借券平台权限访问异常排查',
+        relation: 'subtask' as const,
+        goal: '更新 SDK 鉴权头',
+        idempotencyKey: 'k-2',
+        depth: 1,
+        ancestors: [],
+        createdAt: '2026-11-27T01:10:00Z',
+      },
+    }
+
+    const props = makeProps(d1, {
+      devices: [d1, d2, d3],
+      groups: [
+        makeGroups(d1, {
+          groups: [
+            { key: kParent, path: '/work/demo-app', project: makeProject('d-1', '/work/demo-app'), sessions: [] },
+            { key: kChild1, path: '/work/tankgateway', project: makeProject('d-1', '/work/tankgateway'), sessions: [] },
+          ],
+        }),
+        makeGroups(d2, {
+          groups: [{ key: kChild2, path: '/work/sdk', project: makeProject('d-2', '/work/sdk'), sessions: [] }],
+        }),
+        makeGroups(d3),
+      ],
+      projectChats: {
+        [kParent]: [parentTask],
+        [kChild1]: [sub1],
+        [kChild2]: [sub2],
+      },
+      active: { type: 'project', key: kChild1 },
+      workspaces: {
+        [kChild1]: {
+          openFiles: [],
+          activeFile: null,
+          treeView: 'files',
+          layout: {
+            chatCollapsed: false,
+            treeCollapsed: false,
+            shellCollapsed: true,
+            chatWidth: 380,
+            treeWidth: 220,
+            shellHeight: 200,
+          },
+          hiddenShells: [],
+          activeChatId: 't-sub-1',
+          activeShell: null,
+          dirty: false,
+        },
+      },
+      onActivateProjectChat,
+      onArchiveProjectChat,
+    })
+
+    const { unmount } = render(<Sidebar {...props} />)
+    const queue = screen.getByRole('region', { name: '任务优先队列' })
+
+    // 默认展开跨项目子任务层级列表，已归档子任务不展示
+    const subList = within(queue).getByRole('list', { name: '借券平台权限访问异常排查 的跨项目子任务' })
+    const subItems = within(subList).getAllByRole('listitem')
+    expect(subItems).toHaveLength(3)
+    expect(within(subList).getByText('配置 spservice test/prod EnsureTokenSha256')).toBeInTheDocument()
+    expect(within(subList).getByText('更新 SDK 鉴权头')).toBeInTheDocument()
+    expect(within(subList).getByText('sdk@dev-box')).toBeInTheDocument()
+    expect(within(subList).getByText('离线节点子任务')).toBeInTheDocument()
+    expect(within(subList).queryByText('已归档子任务')).toBeNull()
+
+    // 当前选中的子任务高亮 aria-current
+    const activeSubRow = within(subList)
+      .getByText('配置 spservice test/prod EnsureTokenSha256')
+      .closest('[role="listitem"]') as HTMLElement
+    expect(activeSubRow).toHaveAttribute('aria-current', 'true')
+    expect(activeSubRow).toHaveClass('sel')
+
+    // 点击在线子任务直接跳转，点击离线子任务不触发跳转
+    fireEvent.click(within(subList).getByText('更新 SDK 鉴权头'))
+    expect(onActivateProjectChat).toHaveBeenCalledWith(kChild2, 't-sub-2')
+    onActivateProjectChat.mockClear()
+
+    fireEvent.click(within(subList).getByText('离线节点子任务'))
+    expect(onActivateProjectChat).not.toHaveBeenCalled()
+
+    // 点击子任务归档按钮触发归档且不冒泡激活
+    fireEvent.click(
+      within(subList).getByRole('button', {
+        name: '归档子任务 配置 spservice test/prod EnsureTokenSha256',
+      }),
+    )
+    expect(onArchiveProjectChat).toHaveBeenCalledWith(kChild1, sub1)
+    expect(onActivateProjectChat).not.toHaveBeenCalled()
+
+    // 点击父任务上的折叠按钮收起子任务列表，不触发父任务激活，并持久化到 localStorage
+    const toggleBtn = within(queue).getByRole('button', {
+      name: '折叠 借券平台权限访问异常排查 的 3 个跨项目子任务',
+    })
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(toggleBtn)
+    expect(onActivateProjectChat).not.toHaveBeenCalled()
+    expect(within(queue).queryByRole('list', { name: '借券平台权限访问异常排查 的跨项目子任务' })).toBeNull()
+    expect(window.localStorage.getItem('starhive.v2.sidebarTaskSubtasksCollapsed')).toContain('t-parent')
+
+    // 重新挂载仍保持折叠态，再次点击恢复展开并清理持久化键
+    unmount()
+    render(<Sidebar {...props} />)
+    const queue2 = screen.getByRole('region', { name: '任务优先队列' })
+    expect(within(queue2).queryByRole('list', { name: '借券平台权限访问异常排查 的跨项目子任务' })).toBeNull()
+    const expandBtn = within(queue2).getByRole('button', {
+      name: '展开 借券平台权限访问异常排查 的 3 个跨项目子任务',
+    })
+    expect(expandBtn).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(expandBtn)
+    expect(
+      within(queue2).getByRole('list', { name: '借券平台权限访问异常排查 的跨项目子任务' }),
+    ).toBeInTheDocument()
+    expect(window.localStorage.getItem('starhive.v2.sidebarTaskSubtasksCollapsed')).toBeNull()
+  })
 })
