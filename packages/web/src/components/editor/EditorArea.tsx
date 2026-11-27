@@ -30,7 +30,8 @@ import {
   type SubtaskDoc,
 } from './editorTypes'
 import { isHtmlPath, isMarkdownPath } from './filePreviewUtils'
-import { HtmlPreview } from './HtmlPreview'
+import { HtmlPreview, type HtmlPreviewHandle } from './HtmlPreview'
+import { exportMarkdownPreviewToPdf } from './previewPdfExport'
 import { isUnder } from './projectFilesHelpers'
 import { lazyWithRecovery } from '../../lazy'
 import type { MonacoSelection } from './MonacoPane'
@@ -96,6 +97,7 @@ export interface EditorAreaProps {
   onResolveConflictTheirs: (id: string) => void
   onDownloadFile?: (path: string) => Promise<void> | void
   downloadingPaths?: ReadonlySet<string>
+  onToast?: (message: string) => void
   onReferenceFile: (doc: FileDoc) => void
 }
 
@@ -126,6 +128,10 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
   const [childRefreshSeq, setChildRefreshSeq] = useState(0)
   const [htmlRefreshSeq, setHtmlRefreshSeq] = useState(0)
   const [htmlFullscreen, setHtmlFullscreen] = useState(false)
+  const [htmlAssetsLoading, setHtmlAssetsLoading] = useState(false)
+  const [exportingPdf, setExportingPdf] = useState(false)
+  const mdPreviewRef = useRef<HTMLDivElement>(null)
+  const htmlPreviewRef = useRef<HtmlPreviewHandle>(null)
   const selectionRef = useRef<{ docId: string; selection: MonacoSelection } | null>(null)
   const doc = props.docs.find(item => item.id === props.activeDocId)
   const dirty = props.docs.some(isFileDirty)
@@ -136,12 +142,17 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
   const isMarkdownDoc = doc?.kind === 'file' && !doc.readOnly && isMarkdownPath(doc.path)
   const isHtmlDoc = doc?.kind === 'file' && !doc.readOnly && isHtmlPath(doc.path)
   const isPreviewableDoc = isMarkdownDoc || isHtmlDoc
+  const isMarkdownPreviewActive = isMarkdownDoc && doc.viewMode === 'preview'
   const isHtmlPreviewActive = isHtmlDoc && doc.viewMode === 'preview'
+  const isPreviewActive = isMarkdownPreviewActive || isHtmlPreviewActive
   const isImageDoc = doc?.kind === 'file' && doc.imageUrl !== undefined
   const isDownloading = doc?.kind === 'file' && props.downloadingPaths?.has(doc.path) === true
 
   useEffect(() => {
-    if (!isHtmlPreviewActive) setHtmlFullscreen(false)
+    if (!isHtmlPreviewActive) {
+      setHtmlFullscreen(false)
+      setHtmlAssetsLoading(false)
+    }
   }, [doc?.id, isHtmlPreviewActive])
   const childRunning =
     isChildSessionDoc &&
@@ -223,6 +234,26 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
     setSaving(true)
     await props.onSaveDoc(doc.id)
     setSaving(false)
+  }
+
+  const exportPdf = async (): Promise<void> => {
+    if (doc === undefined || doc.kind !== 'file' || exportingPdf) return
+    if (!isPreviewActive) return
+    setExportingPdf(true)
+    try {
+      let ok = false
+      if (isMarkdownPreviewActive) {
+        const container = mdPreviewRef.current
+        ok = container !== null ? await exportMarkdownPreviewToPdf(container, doc.name) : false
+      } else if (isHtmlPreviewActive) {
+        ok = (await htmlPreviewRef.current?.exportPdf()) ?? false
+      }
+      if (!ok) {
+        props.onToast?.(EDITOR_UI.exportPdfFailed)
+      }
+    } finally {
+      setExportingPdf(false)
+    }
   }
 
   return (
@@ -315,23 +346,25 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
               onChange={() => props.onToggleDiffMode(doc.id)}
             />
           </>
-        ) : isPreviewableDoc && props.onToggleViewMode !== undefined ? (
+        ) : isPreviewableDoc ? (
           <>
-            <SegmentedControl
-              variant="segmented"
-              size="sm"
-              label={EDITOR_UI.viewMode}
-              value={doc.viewMode === 'preview' ? 'preview' : 'source'}
-              options={[
-                { value: 'preview', label: EDITOR_UI.preview },
-                { value: 'source', label: EDITOR_UI.source },
-              ]}
-              onChange={next => {
-                if ((doc.viewMode === 'preview' ? 'preview' : 'source') !== next) {
-                  props.onToggleViewMode?.(doc.id)
-                }
-              }}
-            />
+            {props.onToggleViewMode !== undefined ? (
+              <SegmentedControl
+                variant="segmented"
+                size="sm"
+                label={EDITOR_UI.viewMode}
+                value={doc.viewMode === 'preview' ? 'preview' : 'source'}
+                options={[
+                  { value: 'preview', label: EDITOR_UI.preview },
+                  { value: 'source', label: EDITOR_UI.source },
+                ]}
+                onChange={next => {
+                  if ((doc.viewMode === 'preview' ? 'preview' : 'source') !== next) {
+                    props.onToggleViewMode?.(doc.id)
+                  }
+                }}
+              />
+            ) : null}
             {isHtmlPreviewActive ? (
               <>
                 <Button
@@ -352,6 +385,18 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
                   {htmlFullscreen ? EDITOR_UI.htmlExitFullscreen : EDITOR_UI.htmlFullscreen}
                 </Button>
               </>
+            ) : null}
+            {isPreviewActive ? (
+              <Button
+                size="sm"
+                loading={exportingPdf}
+                disabled={exportingPdf || (isHtmlPreviewActive && htmlAssetsLoading)}
+                title={EDITOR_UI.exportPdfHint}
+                onClick={() => void exportPdf()}
+              >
+                {exportingPdf ? null : <Icon name="printer" />}
+                {exportingPdf ? EDITOR_UI.exportingPdf : EDITOR_UI.exportPdf}
+              </Button>
             ) : null}
           </>
         ) : isImageDoc ? (
@@ -589,8 +634,8 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
                   ),
                 })}
           />
-        ) : isMarkdownDoc && doc.viewMode === 'preview' ? (
-          <div className="ed-md-preview">
+        ) : isMarkdownPreviewActive ? (
+          <div ref={mdPreviewRef} className="ed-md-preview">
             <MarkdownView
               text={doc.content}
               baseDir={remoteDirname(doc.path)}
@@ -600,6 +645,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
           </div>
         ) : isHtmlPreviewActive ? (
           <HtmlPreview
+            ref={htmlPreviewRef}
             html={doc.content}
             path={doc.path}
             name={doc.name}
@@ -608,8 +654,11 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
             {...(props.deviceId === undefined ? {} : { deviceId: props.deviceId })}
             refreshSeq={htmlRefreshSeq}
             fullscreen={htmlFullscreen}
+            exportingPdf={exportingPdf}
             onRefresh={() => setHtmlRefreshSeq(seq => seq + 1)}
             onToggleFullscreen={() => setHtmlFullscreen(value => !value)}
+            onExportPdf={() => void exportPdf()}
+            onAssetsLoadingChange={setHtmlAssetsLoading}
           />
         ) : (
           <Suspense

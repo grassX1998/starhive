@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { UiConnection } from '../../conn/UiConnection'
@@ -8,6 +8,7 @@ import { UserMessage } from '../chat/UserMessage'
 import { EditorArea } from './EditorArea'
 import { HTML_PREVIEW_SANDBOX } from './HtmlPreview'
 import { hasLocalHtmlAssets, inlineHtmlLocalAssets } from './htmlPreviewAssets'
+import { HTML_PRINT_ACK_TYPE, HTML_PRINT_DONE_TYPE, HTML_PRINT_REQUEST_TYPE } from './previewPdfExport'
 import { editableDoc, imageDoc } from './projectFilesHelpers'
 import {
   imageMimeForPath,
@@ -253,15 +254,18 @@ describe('EditorArea 工作区外 Markdown 与图片预览', () => {
     const frame = container.querySelector('iframe.ed-html-frame')
     expect(frame).not.toBeNull()
     expect(frame).toHaveAttribute('title', 'prototype.html')
-    expect(frame).toHaveAttribute('srcdoc', html)
+    expect(frame?.getAttribute('srcdoc')).toContain('<h1>交互原型 Demo</h1>')
+    expect(frame?.getAttribute('srcdoc')).toContain('data-starhive-print-bridge')
     expect(frame).toHaveAttribute('sandbox', HTML_PREVIEW_SANDBOX)
     expect(frame?.getAttribute('sandbox')).toContain('allow-scripts')
     expect(frame?.getAttribute('sandbox')).not.toContain('allow-same-origin')
     expect(frame?.getAttribute('sandbox')).not.toContain('allow-top-navigation')
 
-    // 点击全屏保持 iframe 实例不重建，并可用 Escape 退出全屏。
+    // 点击全屏保持 iframe 实例不重建，且全屏栏同样提供导出 PDF 按钮，并可用 Escape 退出全屏。
     fireEvent.click(screen.getByRole('button', { name: EDITOR_UI.htmlFullscreen }))
-    expect(screen.getByRole('dialog', { name: `prototype.html · ${EDITOR_UI.preview}` })).toBeInTheDocument()
+    const dialog = screen.getByRole('dialog', { name: `prototype.html · ${EDITOR_UI.preview}` })
+    expect(dialog).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: EDITOR_UI.exportPdf })).toBeInTheDocument()
     expect(container.querySelector('iframe.ed-html-frame')).toBe(frame)
 
     fireEvent.keyDown(window, { key: 'Escape' })
@@ -300,6 +304,172 @@ describe('EditorArea 工作区外 Markdown 与图片预览', () => {
       const frame = container.querySelector('iframe.ed-html-frame')
       expect(frame?.getAttribute('srcdoc')).toContain('<style>body { background: #111; }</style>')
     })
+  })
+
+  it('Markdown 预览支持导出 PDF，源码模式不显示导出 PDF 按钮', async () => {
+    const doc = editableDoc('/repo/docs/guide.md', '# 使用指南\n\n- 条目一', 'sha-md-pdf', {
+      viewMode: 'preview',
+    })
+    const printFrames: HTMLIFrameElement[] = []
+    const printSpy = vi.fn()
+    const origCreateElement = document.createElement.bind(document)
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      const el = origCreateElement(tagName)
+      if (tagName.toLowerCase() === 'iframe') printFrames.push(el as HTMLIFrameElement)
+      return el
+    })
+    const origAppendChild = document.body.appendChild.bind(document.body)
+    const appendSpy = vi.spyOn(document.body, 'appendChild').mockImplementation(<T extends Node>(node: T): T => {
+      const appended = origAppendChild(node)
+      const frame = printFrames[0]
+      if (frame !== undefined && (node as Node) === frame && frame.contentWindow !== null) {
+        Object.defineProperty(frame.contentWindow, 'print', {
+          configurable: true,
+          writable: true,
+          value: printSpy,
+        })
+      }
+      return appended
+    })
+
+    try {
+      const { rerender } = render(
+        <EditorArea {...baseProps} docs={[doc]} activeDocId={doc.id} />,
+      )
+      const exportBtn = screen.getByRole('button', { name: EDITOR_UI.exportPdf })
+      expect(exportBtn).toBeEnabled()
+      fireEvent.click(exportBtn)
+
+      await waitFor(() => expect(printSpy).toHaveBeenCalledTimes(1))
+      const printFrame = printFrames[0]
+      expect(printFrame?.contentDocument?.body.innerHTML).toContain('使用指南')
+      printFrame?.contentWindow?.dispatchEvent(new Event('afterprint'))
+
+      // 切换回源码模式后不再显示导出 PDF 按钮。
+      const sourceDoc = editableDoc('/repo/docs/guide.md', '# 使用指南', 'sha-md-pdf', {
+        viewMode: 'edit',
+      })
+      rerender(<EditorArea {...baseProps} docs={[sourceDoc]} activeDocId={sourceDoc.id} />)
+      expect(screen.queryByRole('button', { name: EDITOR_UI.exportPdf })).toBeNull()
+    } finally {
+      createSpy.mockRestore()
+      appendSpy.mockRestore()
+      document.querySelectorAll('iframe[data-starhive-print-frame]').forEach(node => node.remove())
+    }
+  })
+
+  it('HTML 预览通过沙箱 postMessage 触发导出 PDF，并在本地资源内联期间禁用按钮', async () => {
+    let resolveCss: ((value: { content: string; totalSize: number }) => void) | null = null
+    const cssPromise = new Promise<{ content: string; totalSize: number }>(resolve => {
+      resolveCss = resolve
+    })
+    const connection = {
+      readFile: vi.fn(() => cssPromise),
+      readFileBytes: vi.fn(async () => new Uint8Array()),
+    } as unknown as UiConnection
+    const html = '<!DOCTYPE html><html><head><link rel="stylesheet" href="./report.css"></head><body><h1>报表</h1></body></html>'
+    const doc = editableDoc('/repo/report.html', html, 'sha-html-pdf', {
+      viewMode: 'preview',
+    })
+    const onToast = vi.fn()
+
+    const { container, rerender } = render(
+      <EditorArea
+        {...baseProps}
+        docs={[doc]}
+        activeDocId={doc.id}
+        connection={connection}
+        deviceId="dev-1"
+        onToast={onToast}
+      />,
+    )
+
+    // 本地样式尚在加载时，导出按钮置灰等待内联完成。
+    const exportBtn = screen.getByRole('button', { name: EDITOR_UI.exportPdf })
+    expect(exportBtn).toBeDisabled()
+
+    resolveCss!({ content: 'h1 { color: #2563eb; }', totalSize: 22 })
+    await waitFor(() => expect(exportBtn).toBeEnabled())
+
+    const frame = container.querySelector<HTMLIFrameElement>('iframe.ed-html-frame')!
+    const received: unknown[] = []
+    const fakeWin = {
+      postMessage: vi.fn((payload: { type?: string; token?: string; title?: string }) => {
+        received.push(payload)
+        if (payload.type === HTML_PRINT_REQUEST_TYPE && typeof payload.token === 'string') {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              source: fakeWin as unknown as Window,
+              data: { type: HTML_PRINT_ACK_TYPE, token: payload.token },
+            }),
+          )
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              source: fakeWin as unknown as Window,
+              data: { type: HTML_PRINT_DONE_TYPE, token: payload.token },
+            }),
+          )
+        }
+      }),
+    }
+    Object.defineProperty(frame, 'contentWindow', {
+      configurable: true,
+      get: () => fakeWin,
+    })
+
+    fireEvent.click(exportBtn)
+    await waitFor(() => expect(received).toHaveLength(1))
+    expect(received[0]).toMatchObject({
+      type: HTML_PRINT_REQUEST_TYPE,
+      title: 'report',
+    })
+    expect(onToast).not.toHaveBeenCalled()
+
+    // 切到源码模式时不展示导出 PDF 按钮。
+    const sourceDoc = editableDoc('/repo/report.html', html, 'sha-html-pdf', {
+      viewMode: 'edit',
+    })
+    rerender(<EditorArea {...baseProps} docs={[sourceDoc]} activeDocId={sourceDoc.id} />)
+    expect(screen.queryByRole('button', { name: EDITOR_UI.exportPdf })).toBeNull()
+  })
+
+  it('导出 PDF 失败时通过 onToast 提示用户', async () => {
+    const doc = editableDoc('/repo/docs/fail.md', '# 失败测试', 'sha-md-fail', {
+      viewMode: 'preview',
+    })
+    const onToast = vi.fn()
+    const printFrames: HTMLIFrameElement[] = []
+    const origCreateElement = document.createElement.bind(document)
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      const el = origCreateElement(tagName)
+      if (tagName.toLowerCase() === 'iframe') printFrames.push(el as HTMLIFrameElement)
+      return el
+    })
+    const origAppendChild = document.body.appendChild.bind(document.body)
+    const appendSpy = vi.spyOn(document.body, 'appendChild').mockImplementation(<T extends Node>(node: T): T => {
+      const appended = origAppendChild(node)
+      const frame = printFrames[0]
+      if (frame !== undefined && (node as Node) === frame && frame.contentWindow !== null) {
+        Object.defineProperty(frame.contentWindow, 'print', {
+          configurable: true,
+          writable: true,
+          value: () => {
+            throw new Error('print blocked')
+          },
+        })
+      }
+      return appended
+    })
+
+    try {
+      render(<EditorArea {...baseProps} docs={[doc]} activeDocId={doc.id} onToast={onToast} />)
+      fireEvent.click(screen.getByRole('button', { name: EDITOR_UI.exportPdf }))
+      await waitFor(() => expect(onToast).toHaveBeenCalledWith(EDITOR_UI.exportPdfFailed))
+    } finally {
+      createSpy.mockRestore()
+      appendSpy.mockRestore()
+      document.querySelectorAll('iframe[data-starhive-print-frame]').forEach(node => node.remove())
+    }
   })
 
   it('图片文件直接渲染图片预览并支持切换原始尺寸', () => {
