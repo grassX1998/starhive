@@ -309,7 +309,7 @@ describe('Sidebar：设备 → 项目', () => {
     expect(within(deviceTree).getByLabelText('主 Agent 正在工作')).toBeInTheDocument()
     expect(within(deviceTree).getByLabelText('2 个子 Agent · 1 个后台任务运行中')).toBeInTheDocument()
     expect(within(deviceTree).getByLabelText('等待确认或回答问题')).toBeInTheDocument()
-    expect(within(deviceTree).getByLabelText('已完成')).toBeInTheDocument()
+    expect(within(deviceTree).getByLabelText('空闲 · 等待指令')).toBeInTheDocument()
     expect(screen.queryByText('claude-term-1')).toBeNull()
 
     // 折叠上半区任务队列后，快捷键回到下半区 Session 行按顺序 1..4 展示。
@@ -580,10 +580,11 @@ describe('Sidebar：设备 → 项目', () => {
     expect(within(deviceTree).getByText('进行中任务')).toBeInTheDocument()
   })
 
-  it('未读完成任务在「已完成」组显示未读圆点与置顶排序，点击进入后立即清除未读标记', () => {
+  it('未读任务在「待查看 / 就绪」组显示亮核待命环并置顶，点击进入后清除未读；仅已合并任务展示绿色对号', () => {
     window.localStorage.clear()
     window.localStorage.setItem('starhive.chat.readSeq.t-unread', '2')
     window.localStorage.setItem('starhive.chat.readSeq.t-read', '10')
+    window.localStorage.setItem('starhive.chat.readSeq.t-merged', '12')
 
     const d1 = makeDevice({ deviceId: 'd-1', hostname: 'hub-node', caps: ['fs', 'git', 'chat'] })
     const k1 = projectKey('d-1', '/home/a/starhive')
@@ -594,7 +595,7 @@ describe('Sidebar：设备 → 项目', () => {
       engine: 'claude' as const,
       cwd: '/wt/t-unread',
       mode: 'default',
-      title: '后台刚完成的任务',
+      title: '后台刚回复的任务',
       kind: 'task' as const,
       worktree: { path: '/wt/t-unread', branch: 'task/unread', baseBranch: 'main', managed: true },
       turnState: 'idle' as const,
@@ -608,7 +609,7 @@ describe('Sidebar：设备 → 项目', () => {
       engine: 'claude' as const,
       cwd: '/wt/t-read',
       mode: 'default',
-      title: '已读任务',
+      title: '已读待命任务',
       kind: 'task' as const,
       worktree: { path: '/wt/t-read', branch: 'task/read', baseBranch: 'main', managed: true },
       turnState: 'idle' as const,
@@ -616,6 +617,30 @@ describe('Sidebar：设备 → 项目', () => {
       createdAt: '2026-11-25T00:00:00Z',
       updatedAt: '2026-11-25T03:00:00Z',
       lastSeq: 10,
+    }
+    const tMerged = {
+      chatId: 't-merged',
+      engine: 'claude' as const,
+      cwd: '/wt/t-merged',
+      mode: 'default',
+      title: '已合并可回收任务',
+      kind: 'task' as const,
+      worktree: { path: '/wt/t-merged', branch: 'task/merged', baseBranch: 'main', managed: true },
+      remoteStatus: {
+        provider: 'github' as const,
+        branch: 'task/merged',
+        baseBranch: 'main',
+        ahead: 0,
+        behind: 0,
+        mergedIntoBase: true,
+        ci: { state: 'passed' as const, total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        updatedAt: '2026-11-25T02:00:00Z',
+      },
+      turnState: 'idle' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-25T00:00:00Z',
+      updatedAt: '2026-11-25T02:00:00Z',
+      lastSeq: 12,
     }
 
     render(
@@ -626,23 +651,100 @@ describe('Sidebar：设备 → 项目', () => {
               groups: [{ key: k1, path: '/home/a/starhive', project: makeProject('d-1', '/home/a/starhive'), sessions: [] }],
             }),
           ],
-          projectChats: { [k1]: [tRead, tUnread] },
+          projectChats: { [k1]: [tRead, tUnread, tMerged] },
           onActivateProjectChat,
         })}
       />,
     )
 
     const queue = screen.getByRole('region', { name: '任务优先队列' })
-    expect(within(queue).getByText('1 新完成')).toBeInTheDocument()
+    expect(within(queue).getByText('1 新回复')).toBeInTheDocument()
+    expect(within(queue).getByText('待查看 / 就绪')).toBeInTheDocument()
     const items = within(queue).getAllByRole('listitem')
-    expect(items[0]).toHaveTextContent('后台刚完成的任务')
-    expect(within(items[0]!).getByLabelText('未读完成')).toBeInTheDocument()
+    // 排序：已合并可回收 > 未读回复 > 已读待命
+    expect(items[0]).toHaveTextContent('已合并可回收任务')
+    expect(items[0]!.querySelector('.sst.done')).not.toBeNull()
+    expect(within(items[0]!).getByLabelText('已合并 · 已完成')).toBeInTheDocument()
 
-    // 点击后立刻标记已读并消除未读点。
-    fireEvent.click(items[0]!)
+    expect(items[1]).toHaveTextContent('后台刚回复的任务')
+    expect(items[1]!.querySelector('.sst.ready.unread')).not.toBeNull()
+    expect(items[1]!.querySelector('.tq-unread-dot')).toBeNull()
+    expect(within(items[1]!).getByLabelText('有新回复，点击查看')).toBeInTheDocument()
+
+    expect(items[2]).toHaveTextContent('已读待命任务')
+    expect(items[2]!.querySelector('.sst.ready:not(.unread)')).not.toBeNull()
+    expect(within(items[2]!).getByLabelText('空闲 · 等待指令')).toBeInTheDocument()
+
+    // 点击后立刻标记已读并从亮核双环切回静止空心待命环。
+    fireEvent.click(items[1]!)
     expect(onActivateProjectChat).toHaveBeenCalledWith(k1, 't-unread')
-    expect(within(queue).queryByLabelText('未读完成')).toBeNull()
-    expect(within(queue).queryByText('1 新完成')).toBeNull()
+    expect(within(queue).queryByLabelText('有新回复，点击查看')).toBeNull()
+    expect(within(queue).queryByText('1 新回复')).toBeNull()
+  })
+
+  it('项目树中的普通 Session 后台产出新回复时同样展示亮核待命环，点击后切回静止空心环', () => {
+    window.localStorage.clear()
+    window.localStorage.setItem('starhive.chat.readSeq.s-unread', '2')
+    window.localStorage.setItem('starhive.chat.readSeq.s-idle', '5')
+
+    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'hub-node', caps: ['fs', 'git', 'chat'] })
+    const k1 = projectKey('d-1', '/home/a/starhive')
+    const onActivateProjectChat = vi.fn()
+
+    const sUnread = {
+      chatId: 's-unread',
+      engine: 'codex' as const,
+      cwd: '/home/a/starhive',
+      mode: 'auto',
+      title: '调研刚结束的普通会话',
+      turnState: 'idle' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-25T00:00:00Z',
+      updatedAt: '2026-11-25T02:00:00Z',
+      lastSeq: 6,
+    }
+    const sIdle = {
+      chatId: 's-idle',
+      engine: 'codex' as const,
+      cwd: '/home/a/starhive',
+      mode: 'auto',
+      title: '已读普通会话',
+      turnState: 'idle' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-25T00:00:00Z',
+      updatedAt: '2026-11-25T01:00:00Z',
+      lastSeq: 5,
+    }
+
+    render(
+      <Sidebar
+        {...makeProps(d1, {
+          groups: [
+            makeGroups(d1, {
+              groups: [{ key: k1, path: '/home/a/starhive', project: makeProject('d-1', '/home/a/starhive'), sessions: [] }],
+            }),
+          ],
+          projectChats: { [k1]: [sUnread, sIdle] },
+          onActivateProjectChat,
+        })}
+      />,
+    )
+
+    const deviceTree = screen.getByRole('tree', { name: '设备' })
+    fireEvent.click(within(deviceTree).getByRole('button', { name: '展开 starhive 会话' }))
+    const unreadRow = within(deviceTree).getByText('调研刚结束的普通会话').closest('.row') as HTMLElement
+    const idleRow = within(deviceTree).getByText('已读普通会话').closest('.row') as HTMLElement
+
+    expect(unreadRow).toHaveClass('unread')
+    expect(unreadRow.querySelector('.sst.ready.unread')).not.toBeNull()
+    expect(unreadRow.querySelector('.sst.done')).toBeNull()
+    expect(idleRow.querySelector('.sst.ready:not(.unread)')).not.toBeNull()
+    expect(idleRow.querySelector('.sst.done')).toBeNull()
+
+    fireEvent.click(unreadRow)
+    expect(onActivateProjectChat).toHaveBeenCalledWith(k1, 's-unread')
+    expect(unreadRow.querySelector('.sst.ready.unread')).toBeNull()
+    expect(unreadRow.querySelector('.sst.ready')).not.toBeNull()
   })
 
   it('设备行按设备类型与连接状态展示线性设备图标及角标', () => {

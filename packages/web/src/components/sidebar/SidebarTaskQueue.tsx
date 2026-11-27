@@ -4,8 +4,8 @@ import { useState, type CSSProperties, type ReactNode } from 'react'
 import { CHAT_UI, KIND_LABEL, TASK_CI_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ActiveSelection, WorkspaceState } from '../../state/workspaceState'
-import { writeChatSeenSeq } from '../chat/chatCache'
-import { SessionStatusIcon } from '../chat/SessionStatusIcon'
+import { readChatSeenSeqRecord, writeChatSeenSeq } from '../chat/chatCache'
+import { SessionStatusIcon, sessionStatusOf } from '../chat/SessionStatusIcon'
 import type { ResolvedSubtask } from './subtaskGraph'
 import {
   readSidebarTaskSubtasksExpanded,
@@ -49,7 +49,7 @@ function subtaskStatusText(subtask: ResolvedSubtask): string {
     case 'running':
       return '执行中'
     case 'finished':
-      return subtask.merged ? '已合并 · 可回收' : '已完成'
+      return subtask.merged ? '已合并 · 可回收' : '已就绪'
     case 'offline':
       return '节点离线'
   }
@@ -116,6 +116,16 @@ export function SidebarTaskQueue({
       subtask.merged &&
       subtask.liveSummary?.worktree !== undefined &&
       subtask.liveSummary.worktree.cleanedAt === undefined
+
+    const subSeenSeq =
+      subtask.liveSummary !== undefined ? readChatSeenSeqRecord(subtask.targetChatId) : null
+    const subUnread =
+      subtask.online &&
+      !subSelected &&
+      subtask.liveSummary !== undefined &&
+      subtask.liveSummary.lastSeq > 0 &&
+      subSeenSeq !== null &&
+      subtask.liveSummary.lastSeq > subSeenSeq
 
     const activateSubtask = (): void => {
       if (!canActivate) return
@@ -198,7 +208,7 @@ export function SidebarTaskQueue({
           </button>
         ) : null}
         {subtask.online && subtask.liveSummary !== undefined ? (
-          <SessionStatusIcon chat={subtask.liveSummary} />
+          <SessionStatusIcon chat={subtask.liveSummary} unread={subUnread} />
         ) : (
           <span className="sst offline" title="节点离线" aria-label="节点离线">
             <Icon name="alert" />
@@ -262,7 +272,7 @@ export function SidebarTaskQueue({
           <span className="tq-body">
             <span className="tq-title-row">
               <span className="lbl">{chatLabel}</span>
-              {item.unread ? (
+              {item.unread && sessionStatusOf(chat) !== 'ready' ? (
                 <span className="tq-unread-dot" aria-label="未读完成" title="后台已完成，点击查看" />
               ) : null}
             </span>
@@ -314,7 +324,7 @@ export function SidebarTaskQueue({
               <Icon name="archive" />
             </button>
           ) : null}
-          <SessionStatusIcon chat={chat} />
+          <SessionStatusIcon chat={chat} unread={item.unread} />
           {hotkeyIdx >= 0 && hotkeyIdx < 9 ? (
             <kbd className="alt-num">
               {altPrefix}
@@ -377,8 +387,8 @@ export function SidebarTaskQueue({
               {queue.attentionCount} 待处理
             </span>
           ) : queue.unreadCount > 0 ? (
-            <span className="tq-badge unread" title={`${queue.unreadCount} 个任务后台已完成`}>
-              {queue.unreadCount} 新完成
+            <span className="tq-badge unread" title={`${queue.unreadCount} 个任务有新回复`}>
+              {queue.unreadCount} 新回复
             </span>
           ) : (
             <span className="tq-cnt">{queue.totalCount}</span>

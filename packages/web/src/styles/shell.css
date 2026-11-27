@@ -341,7 +341,13 @@ button.row {
   color: var(--text);
   opacity: 1;
 }
-/* 会话三态状态图标：正在工作 / 待人工介入 / 已完成。 */
+.row.prj-ses.unread:not(.sel) {
+  color: var(--text);
+}
+.row.prj-ses.unread:not(.sel) .lbl {
+  font-weight: 560;
+}
+/* 会话六态状态图标：正在工作 / 子任务运行 / 托管自动合并 / 待人工介入 / 已合并完成 / 本轮就绪待命。 */
 .sst {
   display: inline-flex;
   align-items: center;
@@ -422,6 +428,22 @@ button.row {
   width: 13px;
   height: 13px;
   stroke-width: 2;
+}
+.sst.ready {
+  color: var(--faint);
+}
+.sst.ready svg.i {
+  width: 13px;
+  height: 13px;
+  stroke-width: 1.6;
+}
+.sst.ready.unread {
+  color: var(--ok);
+}
+.sst.ready.unread svg.i {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.5;
 }
 .mark-warn {
   color: var(--warn);
