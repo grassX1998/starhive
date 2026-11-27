@@ -554,6 +554,7 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
             onResolveConflictTheirs={files.resolveTheirs}
             onDownloadFile={files.downloadFile}
             downloadingPaths={files.downloadingPaths}
+            onToast={onToast}
             onReferenceFile={() => {
               const attachment = areaRef.current?.getAttachment() ?? null
               if (props.onReferenceFile === undefined) onToast(APP_UI.referenceNoChat)
