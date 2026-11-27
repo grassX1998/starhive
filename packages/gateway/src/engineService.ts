@@ -152,6 +152,7 @@ export class EngineService {
       const engines = row.engines ?? missingEngines()
       for (const engine of enginesFilter) {
         if (isSystemEngine(engine) && !this.deps.brokerHub.hasEnginesV2(row.id)) continue
+        if (this.deps.isEngineEnabled?.(row.id, engine) === false) continue
         const { lock, custom } = this.targetLockFor(engine, platform)
         if (custom && !this.deps.brokerHub.hasFeature(row.id, 'agentConfig.v3')) continue
         const status = engineStatusOf(engines, engine)
@@ -259,6 +260,17 @@ export class EngineService {
             hostname: displayName,
             status: 'skipped',
             reason: '设备已关闭自动/批量下发',
+          }),
+        )
+        continue
+      }
+      if (this.deps.isEngineEnabled?.(row.id, engine) === false) {
+        tasks.push(
+          Promise.resolve({
+            deviceId: row.id,
+            hostname: row.hostname,
+            status: 'skipped',
+            reason: '该设备已停用此 Agent',
           }),
         )
         continue
@@ -419,6 +431,15 @@ export class EngineService {
   /** 设备上线（hello 完成）：按设备策略自动下发缺失或版本未对齐的已启用引擎。 */
   onHello(deviceId: string): void {
     this.autoEnsure(deviceId)
+  }
+
+  /** 配置保存后调用：为策略为 auto 的在线设备补齐新启用的缺失引擎。 */
+  autoEnsureAllOnline(): void {
+    for (const row of this.deps.store.listDevices()) {
+      if (this.deps.brokerHub.isOnline(row.id)) {
+        this.autoEnsure(row.id)
+      }
+    }
   }
 
   /** hello/heartbeat/engines.status 更新了持久化状态。 */

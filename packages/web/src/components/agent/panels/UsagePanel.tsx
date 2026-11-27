@@ -1,9 +1,10 @@
-import type {
-  EngineName,
-  UsageAuthMode,
-  UsagePricingSource,
-  UsageQueryResponse,
-  UsageRange,
+import {
+  ENGINE_NAMES,
+  type EngineName,
+  type UsageAuthMode,
+  type UsagePricingSource,
+  type UsageQueryResponse,
+  type UsageRange,
 } from '@starhive/protocol'
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react'
 
@@ -13,7 +14,7 @@ import { ENGINE_LABEL } from '../agentModel'
 import type { AgentPanelContext } from './shared'
 
 const RANGES: readonly UsageRange[] = ['today', '7d', '30d', 'all']
-const ENGINE_FILTERS: readonly EngineName[] = ['claude', 'codex', 'opencode', 'agy']
+const ENGINE_FILTERS: readonly EngineName[] = ENGINE_NAMES
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`

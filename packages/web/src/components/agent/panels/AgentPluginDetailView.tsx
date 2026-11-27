@@ -16,6 +16,7 @@ import { Icon } from '../../../icons'
 import { SegControl } from '../AgentConfigFields'
 import {
   defaultModelOptionsFor,
+  deviceEngineEnabled,
   engineAuthInScope,
   engineAutoUpdateSummary,
   isGlobalScope,
@@ -549,6 +550,11 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
   const renderDevicesTab = (): ReactNode => {
     const fleet = summarizePluginFleet(engine, devices, ctx.liveEngines)
     const busy = props.updatingAll[engine] === true || fleet.updatingCount > 0
+    const enabledOnlineCount = devices.filter(
+      device =>
+        device.status === 'online' &&
+        deviceEngineEnabled(ctx.config, device.deviceId, engine),
+    ).length
     return (
       <>
         <div className="rt-toolbar" style={{ marginTop: 14 }}>
@@ -561,7 +567,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
               type="button"
               className="btn sm"
               aria-label={`全部更新 ${descriptor.label}`}
-              disabled={busy || fleet.onlineInstalledCount === 0}
+              disabled={busy || enabledOnlineCount === 0}
               onClick={() => props.onUpdateAllSystem(engine)}
             >
               <Icon name="up" />

@@ -469,4 +469,75 @@ describe('engines.v2：一键系统引擎更新（agy update）', () => {
       await test.cleanup()
     }
   })
+
+  it('批量同步跳过配置中明确停用该 Agent 的设备', async () => {
+    const test = await startGateway()
+    const cookie = await loginCookie(test.gateway)
+    const enabledCreds = await enrollDevice(test.gateway, cookie)
+    const disabledCreds = await enrollDevice(test.gateway, cookie)
+    await api(test.gateway, `/api/devices/${enabledCreds.deviceId}/engines/policy`, {
+      method: 'PUT',
+      cookie,
+      body: { policy: 'manual' },
+    })
+    await api(test.gateway, `/api/devices/${disabledCreds.deviceId}/engines/policy`, {
+      method: 'PUT',
+      cookie,
+      body: { policy: 'manual' },
+    })
+
+    const cfg = emptyAgentConfig()
+    cfg.deviceOverrides[disabledCreds.deviceId] = {
+      'engineAuth:claude': { mode: 'off' },
+    }
+    const putRes = await api(test.gateway, '/api/agent-config', {
+      method: 'PUT',
+      cookie,
+      headers: { [FEATURE_HEADER]: V2.concat('agentConfig.v3').join(',') },
+      body: { rev: cfg.rev, config: cfg },
+    })
+    expect(putRes.status).toBe(200)
+
+    const enabledBroker = await connectBroker(test.gateway, enabledCreds, V2)
+    const disabledBroker = await connectBroker(test.gateway, disabledCreds, V2)
+    try {
+      const missingClaude = {
+        ...MANAGED,
+        claude: { status: 'missing' as const },
+      }
+      await brokerHello(enabledBroker, { protocol: 2, caps: ['fs', 'chat'], engines: missingClaude })
+      await brokerHello(disabledBroker, { protocol: 2, caps: ['fs', 'chat'], engines: missingClaude })
+      await waitDeviceStatus(test.gateway, cookie, enabledCreds.deviceId, 'online')
+      await waitDeviceStatus(test.gateway, cookie, disabledCreds.deviceId, 'online')
+
+      const task = api(test.gateway, '/api/agent-config/engines/system-update', {
+        method: 'POST',
+        cookie,
+        body: { engine: 'claude' },
+      })
+      const req = await enabledBroker.nextRequest('engines.ensure')
+      expect(req.body).toEqual({
+        engine: 'claude',
+        version: ENGINE_LOCK.claude['linux-x64'].version,
+      })
+      enabledBroker.sendResponse(req.id, {})
+
+      const res = await task
+      expect(res.status).toBe(200)
+      const json = (await res.json()) as {
+        dispatched: string[]
+        results: Array<{ deviceId: string; status: string; reason?: string }>
+      }
+      expect(json.dispatched).toEqual([enabledCreds.deviceId])
+      expect(json.results.find(item => item.deviceId === disabledCreds.deviceId)).toMatchObject({
+        status: 'skipped',
+        reason: '该设备已停用此 Agent',
+      })
+      await expect(disabledBroker.nextRequest('engines.ensure', 150)).rejects.toThrow(/timed out/)
+    } finally {
+      enabledBroker.close()
+      disabledBroker.close()
+      await test.cleanup()
+    }
+  })
 })

@@ -19,7 +19,7 @@ export function InstructionsPanel(ctx: AgentPanelContext): ReactNode {
   const override = overrideOf(ctx, 'instructions')
   const mode = override?.mode ?? 'global'
   const [tab, setTab] = useState<'common' | EngineName>('common')
-  const [previewEngine, setPreviewEngine] = useState<EngineName>('claude')
+  const [previewEngine, setPreviewEngine] = useState<EngineName>(AGENT_PLUGINS[0]!.id)
   const [showGlobal, setShowGlobal] = useState(false)
   const [showPreview, setShowPreview] = useState(true)
   const editable = ctx.canWrite && (isGlobalScope(ctx.scope) || mode === 'custom')

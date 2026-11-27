@@ -11,7 +11,11 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { AGENT_UI, relativeTime } from '../../../copy'
 import { Icon } from '../../../icons'
 import { SegControl } from '../AgentConfigFields'
-import { engineAutoUpdateSummary, isGlobalScope } from '../agentModel'
+import {
+  deviceEngineEnabled,
+  engineAutoUpdateSummary,
+  isGlobalScope,
+} from '../agentModel'
 import { WEB_AGENT_PLUGINS, type WebAgentPlugin } from '../plugins/registry'
 import {
   renderPluginFleetBadge,
@@ -126,6 +130,10 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
     const visiblePlugins = showMissingRows ? matchedPlugins : activePlugins
     const devicePolicy: EngineInstallPolicy = props.devicePolicies?.[device.deviceId] ?? 'auto'
 
+    const disabledCount = WEB_AGENT_PLUGINS.filter(
+      plugin => !deviceEngineEnabled(ctx.config, device.deviceId, plugin.descriptor.id),
+    ).length
+
     const previewPlugins =
       live === undefined
         ? []
@@ -186,6 +194,9 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                 {summary.missingCount > 0 ? (
                   <span className="pill na">{`${summary.missingCount} 未安装`}</span>
                 ) : null}
+                {disabledCount > 0 ? (
+                  <span className="pill na">{`${disabledCount} 已停用`}</span>
+                ) : null}
               </>
             )}
             {!isOnline ? (
@@ -228,18 +239,28 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
         {!isOpen && previewPlugins.length > 0 ? (
           <div className="rt-preview-strip">
             {previewPlugins.map(plugin => {
-              const st = protocolEngineStatusOf(live!, plugin.descriptor.id)
-              const cls = st?.status === 'failed' ? ' fail' : st?.status === 'ready' ? ' ok' : ''
+              const id = plugin.descriptor.id
+              const enabled = deviceEngineEnabled(ctx.config, device.deviceId, id)
+              const st = protocolEngineStatusOf(live!, id)
+              const cls = !enabled
+                ? ' off'
+                : st?.status === 'failed'
+                  ? ' fail'
+                  : st?.status === 'ready'
+                    ? ' ok'
+                    : ''
               return (
                 <button
-                  key={plugin.descriptor.id}
+                  key={id}
                   type="button"
                   className={`rt-mini-chip${cls}`}
-                  onClick={() => props.onSelectPlugin(plugin.descriptor.id)}
+                  onClick={() => props.onSelectPlugin(id)}
                 >
                   <Icon name={plugin.icon} />
                   <span>{plugin.descriptor.label}</span>
-                  {st?.status === 'failed' ? (
+                  {!enabled ? (
+                    <span>· 已停用</span>
+                  ) : st?.status === 'failed' ? (
                     <span>· 失败</span>
                   ) : st?.activeVersion !== undefined ? (
                     <span className="mono">{`v${st.activeVersion.replace(/^v/i, '')}`}</span>
@@ -283,6 +304,7 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                   const eff =
                     props.probedEngines[device.deviceId]?.[id] ??
                     (live === undefined ? undefined : protocolEngineStatusOf(live, id))
+                  const enabled = deviceEngineEnabled(ctx.config, device.deviceId, id)
                   return (
                     <button
                       key={id}
@@ -293,6 +315,7 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                     >
                       <Icon name={plugin.icon} />
                       <span>{plugin.descriptor.label}</span>
+                      {!enabled ? <span>· 已停用</span> : null}
                       {eff?.auth?.loggedIn === true ? (
                         <span className="rt-chip-ok">· 已登录</span>
                       ) : null}
@@ -344,12 +367,16 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
       const live = ctx.liveEngines[device.deviceId] ?? device.engines
       if (live === undefined) return false
       if (props.devicePolicies?.[device.deviceId] === 'off') return false
+      if (!deviceEngineEnabled(ctx.config, device.deviceId, engine)) return false
       const st = protocolEngineStatusOf(live, engine)
       return (
         st?.status !== 'ready' ||
         st.activeVersion?.replace(/^v/i, '') !== targetVersion.replace(/^v/i, '')
       )
     }).length
+    const disabledDeviceCount = devices.filter(
+      device => !deviceEngineEnabled(ctx.config, device.deviceId, engine),
+    ).length
 
     const pluginMatches =
       query === '' ||
@@ -424,6 +451,9 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                 {`${summary.failedCount} 台安装失败`}
               </span>
             ) : null}
+            {disabledDeviceCount > 0 ? (
+              <span className="pill na">{`${disabledDeviceCount} 台停用`}</span>
+            ) : null}
             {autoEnabled ? <span className="ovtag">自动热更</span> : null}
           </div>
 
@@ -480,6 +510,7 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                   const eff =
                     props.probedEngines[device.deviceId]?.[engine] ??
                     (live === undefined ? undefined : protocolEngineStatusOf(live, engine))
+                  const enabled = deviceEngineEnabled(ctx.config, device.deviceId, engine)
                   return (
                     <span
                       key={device.deviceId}
@@ -491,6 +522,7 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                         style={{ width: 6, height: 6 }}
                       />
                       <span>{device.hostname}</span>
+                      {!enabled ? <span>· 已停用</span> : null}
                       {eff?.auth?.loggedIn === true ? (
                         <span className="rt-chip-ok">· 已登录</span>
                       ) : null}

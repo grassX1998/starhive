@@ -8,13 +8,16 @@ import {
   type EngineName,
   type EngineStatus,
   type EngineStatusMap,
-  type SystemEngine,
 } from '@starhive/protocol'
 import { Fragment, type ReactNode } from 'react'
 
 import { AGENT_UI, relativeTime } from '../../../copy'
 import { Icon } from '../../../icons'
-import { engineAuthInScope, systemEngineEnabledIn } from '../agentModel'
+import {
+  deviceEngineEnabled,
+  engineAuthInScope,
+  withDeviceEngineEnabled,
+} from '../agentModel'
 import type { WebAgentPlugin } from '../plugins/registry'
 import type { AgentPanelContext } from './shared'
 
@@ -232,6 +235,7 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
           <th className="col-name">
             {perspective === 'plugin' ? AGENT_UI.engines.tableDevice : AGENT_UI.engines.tablePlugin}
           </th>
+          <th className="col-enable">{AGENT_UI.engines.tableEnabled}</th>
           <th className="col-install">{AGENT_UI.engines.tableInstall}</th>
           <th className="col-auth">{AGENT_UI.engines.tableAuth}</th>
           <th className="col-ops">{AGENT_UI.engines.tableOps}</th>
@@ -249,9 +253,7 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
           const effective = props.probedEngines[device.deviceId]?.[engine] ?? status
           const auth = effective.auth
           const managed = isManagedEngine(engine)
-          const enabled = managed
-            ? engineAuthInScope(ctx.config, device.deviceId, engine).enabled
-            : systemEngineEnabledIn(ctx.config, engine as SystemEngine, device.deviceId)
+          const enabled = deviceEngineEnabled(ctx.config, device.deviceId, engine)
           const modeOnDevice = managed
             ? engineAuthInScope(ctx.config, device.deviceId, engine).mode
             : 'subscription'
@@ -280,7 +282,7 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
 
           return (
             <Fragment key={rowKey}>
-              <tr>
+              <tr className={enabled ? undefined : 'rt-row-off'}>
                 <td className="col-name">
                   {perspective === 'plugin' ? (
                     <div className="rt-entity">
@@ -320,6 +322,34 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
                       </div>
                     </div>
                   )}
+                </td>
+
+                <td className="col-enable">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={enabled}
+                    aria-label={`在 ${device.hostname} 上启用 ${plugin.descriptor.label}`}
+                    className={`rt-switch${enabled ? ' on' : ''}`}
+                    disabled={!ctx.canWrite}
+                    title={
+                      enabled
+                        ? `点击在 ${device.hostname} 上停用 ${plugin.descriptor.label}（停用后不在新建对话/自动安装中出现）`
+                        : `点击在 ${device.hostname} 上启用 ${plugin.descriptor.label}`
+                    }
+                    onClick={() =>
+                      ctx.patch(draft =>
+                        withDeviceEngineEnabled(draft, device.deviceId, engine, !enabled),
+                      )
+                    }
+                  >
+                    <span className="rt-switch-track" aria-hidden="true">
+                      <span className="rt-switch-thumb" />
+                    </span>
+                    <span className="rt-switch-label">
+                      {enabled ? AGENT_UI.engines.systemOn : AGENT_UI.enginesV2.deviceDisabled}
+                    </span>
+                  </button>
                 </td>
 
                 <td className="col-install">
@@ -565,7 +595,7 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
               logOpen &&
               status.error !== undefined ? (
                 <tr className="rt-err-drawer-row">
-                  <td colSpan={4}>
+                  <td colSpan={5}>
                     <div className="rt-err-drawer">
                       <div className="rt-err-drawer-hd">
                         <Icon name="warn" />

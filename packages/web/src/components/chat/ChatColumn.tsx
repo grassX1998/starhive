@@ -71,6 +71,8 @@ export interface ChatColumnProps {
   deviceId: string
   projectPath: string
   device: DeviceSummary | undefined
+  /** 该设备上已启用的 Agent 引擎集合；省略时不限制。 */
+  enabledEngines?: ReadonlySet<ChatEngine>
   /** 全部项目列表，用于按 cwd 的最长前缀归属过滤对话。 */
   projects: readonly Project[]
   width: number
@@ -405,6 +407,8 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           deviceId={props.deviceId}
           projectPath={props.projectPath}
           device={props.device}
+          {...(props.enabledEngines === undefined ? {} : { enabledEngines: props.enabledEngines })}
+          onOpenEngineSettings={props.onOpenEngineSettings}
           onDismiss={() => {
             setDraftOpen(false)
             props.onDraftDismiss?.()
@@ -556,7 +560,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     } else if (!ready) {
       body = (
         <div className="cempty">
-          <Icon name="claude" />
+          <Icon name="agy" />
           <b>{CHAT_UI.offlineBar}</b>
           <p>{CHAT_COLUMN_UI.unavailableBody}</p>
         </div>
@@ -569,6 +573,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           ready={ready}
           loaded={loaded}
           creating={creating}
+          {...(props.enabledEngines === undefined ? {} : { enabledEngines: props.enabledEngines })}
           onCreateChat={createChat}
           {...(deviceCapAvailable(props.device, 'git')
             ? { onStartTaskDraft: () => setDraftOpen(true) }

@@ -17,10 +17,10 @@ import type {
  * 后续适配新 Agent 时，在 `agentPlugins/` 新增插件描述并注册到此数组即可。
  */
 export const AGENT_PLUGINS: readonly AgentPluginDescriptor[] = [
+  AGY_AGENT_PLUGIN,
   CLAUDE_AGENT_PLUGIN,
   CODEX_AGENT_PLUGIN,
   OPENCODE_AGENT_PLUGIN,
-  AGY_AGENT_PLUGIN,
 ]
 
 export const MANAGED_AGENT_PLUGINS: readonly ManagedAgentPluginDescriptor[] = [
@@ -32,10 +32,10 @@ export const MANAGED_AGENT_PLUGINS: readonly ManagedAgentPluginDescriptor[] = [
 export const SYSTEM_AGENT_PLUGINS: readonly SystemAgentPluginDescriptor[] = [AGY_AGENT_PLUGIN]
 
 export const AGENT_PLUGIN_BY_ID: Readonly<Record<EngineName, AgentPluginDescriptor>> = {
+  agy: AGY_AGENT_PLUGIN,
   claude: CLAUDE_AGENT_PLUGIN,
   codex: CODEX_AGENT_PLUGIN,
   opencode: OPENCODE_AGENT_PLUGIN,
-  agy: AGY_AGENT_PLUGIN,
 }
 
 export const MANAGED_AGENT_PLUGIN_BY_ID: Readonly<
