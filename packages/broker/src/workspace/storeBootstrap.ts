@@ -4,6 +4,7 @@ import {
   DEFAULT_JOIN_REQUEST_TTL_MS,
   WORKSPACE_DOMAIN_SEP,
   ZERO_HLC,
+  type AdminAuthVerifier,
   type Ns1State,
   type SignedJoinRequest,
   type WorkspaceSnapshot,
@@ -25,7 +26,8 @@ import { HlcClock } from './hlc.js'
 export function buildInitialRootSnapshot(input: {
   identity: DeviceIdentity
   label: string
-  webPassphrase: string
+  webPassphrase?: string
+  webAuthVerifier?: AdminAuthVerifier
   now: () => number
 }): { snapshot: WorkspaceSnapshot; recoveryPhrase: string; rootKey: KeyPairB64 } {
   const nowMs = Math.floor(input.now())
@@ -33,6 +35,12 @@ export function buildInitialRootSnapshot(input: {
   const { phrase, rootKey } = generateRecoveryKey()
   const workspaceId = deriveWorkspaceId(rootKey.pubKey)
   const clock = new HlcClock({ nodeId: input.identity.deviceId, now: input.now })
+  const verifier =
+    input.webAuthVerifier ??
+    (input.webPassphrase !== undefined ? createWebAuthVerifier(input.webPassphrase, 1) : undefined)
+  if (verifier === undefined) {
+    throw new Error('initRoot requires either webPassphrase or webAuthVerifier')
+  }
 
   const checkpointData = {
     workspaceId,
@@ -48,7 +56,7 @@ export function buildInitialRootSnapshot(input: {
   }
   const webAuthData = {
     workspaceId,
-    verifier: createWebAuthVerifier(input.webPassphrase, 1),
+    verifier,
     epoch: 1,
     hlc: clock.tick(),
   }

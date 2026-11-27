@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { dirname, join } from 'node:path'
 
 import {
+  type AdminAuthVerifier,
   type PeerDirectoryDocument,
   type PeerDirectoryEntry,
   type PeerPresenceData,
@@ -245,7 +246,8 @@ export class WorkspaceRuntime {
   static initRoot(input: {
     root: string
     label: string
-    webPassphrase: string
+    webPassphrase?: string
+    webAuthVerifier?: AdminAuthVerifier
     deviceId?: string
     logger?: Logger
     now?: () => number
@@ -255,7 +257,8 @@ export class WorkspaceRuntime {
     const { store, recoveryPhrase, rootKey } = WorkspaceStore.initRoot({
       identity,
       label: input.label,
-      webPassphrase: input.webPassphrase,
+      ...(input.webPassphrase !== undefined ? { webPassphrase: input.webPassphrase } : {}),
+      ...(input.webAuthVerifier !== undefined ? { webAuthVerifier: input.webAuthVerifier } : {}),
       stateDir,
       ...(input.now !== undefined ? { now: input.now } : {}),
     })
