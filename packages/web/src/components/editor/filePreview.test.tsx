@@ -1,6 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+vi.mock('./MonacoPane', () => ({
+  default: () => <div data-testid="mock-monaco-pane" />,
+}))
+
 import type { UiConnection } from '../../conn/UiConnection'
 import { EDITOR_UI } from '../../copy'
 import { MarkdownView } from '../chat/MarkdownView'
