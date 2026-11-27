@@ -1179,6 +1179,11 @@ button.row {
   color: var(--warn);
   border: 1px solid var(--warnbd);
 }
+.tq-pill.running {
+  background: color-mix(in srgb, var(--run) 12%, transparent);
+  color: var(--run);
+  border: 1px solid color-mix(in srgb, var(--run) 30%, transparent);
+}
 .tq-pill.session {
   background: var(--hover);
   color: var(--muted);
@@ -1187,36 +1192,74 @@ button.row {
   display: flex;
   flex-direction: column;
 }
+.tq-sub-group {
+  display: flex;
+  flex-direction: column;
+  margin: 1px 0 3px 12px;
+  padding-left: 9px;
+  border-left: 1px solid var(--line);
+}
 .tq-sub-toggle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  height: 22px;
+  padding: 0 6px 0 4px;
   border: 0;
-  gap: 2px;
-  padding: 0 5px 0 3px;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  text-align: left;
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
 }
-.tq-sub-toggle.wait {
-  border: 1px solid var(--warnbd);
+.tq-sub-toggle::before {
+  content: '';
+  position: absolute;
+  left: -9px;
+  top: 11px;
+  width: 7px;
+  height: 1px;
+  background: var(--line);
+  pointer-events: none;
 }
 .tq-sub-toggle:hover {
   color: var(--text);
-  background: var(--line);
+  background: var(--hover);
+}
+.tq-sub-toggle.has-sel {
+  color: var(--text);
+  background: color-mix(in srgb, var(--sel) 65%, transparent);
+}
+.tq-sub-toggle.wait {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warnbg) 45%, transparent);
 }
 .tq-sub-toggle.wait:hover {
   color: var(--warn);
-  background: color-mix(in srgb, var(--warnbg) 75%, var(--warnbd));
+  background: color-mix(in srgb, var(--warnbg) 78%, var(--hover));
 }
 .tq-sub-toggle .chev {
-  width: 10px;
-  height: 10px;
+  width: 11px;
+  height: 11px;
   flex: none;
+}
+.tq-sub-toggle-lbl {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tq-sublist {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  margin: 1px 0 3px 12px;
-  padding-left: 9px;
-  border-left: 1px solid var(--line);
+  margin-top: 1px;
 }
 .row.tq-item.tq-subitem {
   position: relative;
