@@ -156,6 +156,9 @@ export const CHAT_UI = {
   bgTaskOther: '后台任务',
   bgTaskView: '查看',
   bgTaskLocate: '定位',
+  bgTaskStop: '停止',
+  bgTaskStopping: '停止中…',
+  bgTaskStopFailed: '停止后台任务失败，请稍后再试',
   bgTaskSteps: (count: number): string => `${count} 步`,
   bgTaskSyncingSubagents: (count: number): string => `${count} 个子 Agent 正在后台运行，等待同步详情…`,
   /** chat.v3：上下文环与详情。 */
@@ -471,8 +474,13 @@ export const CHAT_UI = {
   historyUnarchive: '取消归档',
   historyArchiveNeedClose: '请先结束这个对话，再归档',
   historyArchiveConfirmTitle: '结束会话并归档',
-  historyArchiveConfirmBody: (label: string): string =>
-    `对话「${label}」尚未结束。归档前需要先结束会话（会停止正在进行的回复，历史记录会保留），确定要结束并归档吗？`,
+  historyArchiveConfirmBody: (label: string, runningSubagents = 0, runningBgTasks = 0): string => {
+    const extras: string[] = []
+    if (runningSubagents > 0) extras.push(`${runningSubagents} 个运行中子 Agent`)
+    if (runningBgTasks > 0) extras.push(`${runningBgTasks} 个后台任务`)
+    const extraText = extras.length > 0 ? `以及 ${extras.join('、')}` : ''
+    return `对话「${label}」尚未结束。归档前需要先结束会话（会自动停止并回收正在进行的回复${extraText}，历史记录会保留），确定要结束并归档吗？`
+  },
   historyArchiveConfirmAction: '结束并归档',
   historyArchiveConfirmCancel: '取消',
   historyArchiveFailed: '归档操作没有完成，请稍后再试',
@@ -587,6 +595,12 @@ export const TASK_UI = {
   archiveMergedSummary: '该分支已并入基线且工作区干净，可以安全回收物理工作区：',
   archiveNoChangesSummary: '该分支暂无新增改动且工作区干净，可以直接安全回收物理工作区：',
   archiveCheckStopHost: '停止当前 Task 的 Agent Host 运行时',
+  archiveCheckStopBgTasks: (subagents: number, bgTasks: number): string => {
+    const parts: string[] = []
+    if (subagents > 0) parts.push(`${subagents} 个运行中子 Agent`)
+    if (bgTasks > 0) parts.push(`${bgTasks} 个后台任务`)
+    return `自动停止并回收 ${parts.join('、')}`
+  },
   archiveCheckKillTerminals: (count: number): string =>
     count > 0 ? `关闭该 Worktree 下的 ${count} 个专属终端（tmux）` : '该 Worktree 下无活动专属终端',
   archiveCheckRemoveWorktree: (path: string): string => `移除 Worktree 目录：${path}`,

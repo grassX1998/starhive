@@ -44,6 +44,7 @@ export const OPENCODE_CATALOG_FEATURES: ChatCatalogFeature[] = [
   'export',
   'mcpControl',
   'childHistory',
+  'stopTask',
 ]
 export const CATALOG_SIGNAL_EVENTS = new Set([
   'agent.updated',

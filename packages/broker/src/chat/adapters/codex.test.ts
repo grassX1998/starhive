@@ -899,6 +899,7 @@ describe('codex 引擎适配器', () => {
       'mcpControl',
       'shell',
       'export',
+      'stopTask',
     ])
     expect(catalog.skills).toEqual([
       { name: 'refactor', description: '结构化重构代码', source: 'device' },

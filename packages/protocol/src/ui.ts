@@ -47,6 +47,8 @@ import {
   uiChatSendBodySchema,
   uiChatSetModeBodySchema,
   uiChatSetModelBodySchema,
+  uiChatStopTaskBodySchema,
+  uiChatStopTaskResponseSchema,
   uiChatSubscribeBodySchema,
   uiChatSubscribeResponseSchema,
   uiChatUnsubscribeBodySchema,
@@ -643,6 +645,12 @@ export const uiOps = {
     direction: 'browser->gateway',
     body: uiChatHistoryBodySchema,
     response: uiChatHistoryResponseSchema,
+  },
+  'chat.stopTask': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatStopTaskBodySchema,
+    response: uiChatStopTaskResponseSchema,
   },
   'chat.event': {
     kind: 'evt',

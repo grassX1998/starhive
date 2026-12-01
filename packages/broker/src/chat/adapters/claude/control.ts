@@ -246,6 +246,22 @@ export class ClaudeControlChannel {
     }
   }
 
+  async stopTask(taskId: string, timeoutMs = CONTROL_REQUEST_TIMEOUT_MS): Promise<boolean> {
+    if (!this.deps.isRunning()) return false
+    let requestId: string
+    try {
+      requestId = this.writeRequest({
+        subtype: 'stop_task',
+        task_id: taskId,
+      })
+    } catch {
+      return false
+    }
+    this.controlRequests.set(requestId, 'stop_task')
+    const payload = await this.awaitResponse(requestId, timeoutMs)
+    return payload !== undefined
+  }
+
   async rewindFiles(userUuid: string): Promise<ChatRewindFilesResponse> {
     if (!this.deps.isRunning()) throw new Error('claude adapter is not started')
     const dryId = this.writeRequest({

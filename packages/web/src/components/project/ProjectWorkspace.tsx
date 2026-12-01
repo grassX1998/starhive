@@ -581,6 +581,9 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                       chatRef.current?.focusTool(toolId)
                       if (narrow) setMobile('chat')
                     }}
+                    onStopTask={(toolId, childRef) => {
+                      chatRef.current?.stopTask(toolId, childRef)
+                    }}
                     initialScene={
                       scopeScene.openFiles.length === 0 &&
                       scopeScene.activeFile === null &&

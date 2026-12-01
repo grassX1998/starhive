@@ -324,6 +324,7 @@ async function handleForwardedOp(
     frame.op === 'chat.rename' ||
     frame.op === 'chat.archive' ||
     frame.op === 'chat.fork' ||
+    frame.op === 'chat.stopTask' ||
     frame.op === 'task.create' ||
     frame.op === 'scm.prCreate' ||
     frame.op === 'task.deliveryUpdate' ||

@@ -169,6 +169,7 @@ export function createMeshClusterTransport(options: MeshClusterTransportOptions)
             targetNodeId,
             op,
             body as BrokerReqBody<typeof op>,
+            ...(op === 'subtask.archive' ? [65_000] : []),
           )
         }
       }

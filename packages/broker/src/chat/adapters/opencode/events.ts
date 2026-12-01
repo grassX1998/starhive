@@ -164,6 +164,84 @@ export class OpencodeEventRouter {
     return this.subagents.activeBackgroundChildIds()
   }
 
+  findActiveSubagentChild(toolId: string, childRef?: string): string | undefined {
+    return this.subagents.findActiveChildSession(toolId, childRef)
+  }
+
+  activeDescendantSubagentChildIds(rootChildId: string): string[] {
+    return this.subagents.activeDescendantChildIds(rootChildId)
+  }
+
+  finishSubagentChild(
+    childSessionId: string,
+    outcome: 'succeeded' | 'failed' | 'interrupted',
+    error?: string,
+  ): void {
+    this.subagents.finishChildSession(childSessionId, outcome, error)
+  }
+
+  async stopBackgroundTask(req: { toolId: string; childRef?: string }): Promise<boolean> {
+    const childSessionId = this.subagents.findActiveChildSession(req.toolId, req.childRef)
+    if (childSessionId !== undefined) {
+      const targetIds = this.subagents.activeDescendantChildIds(childSessionId)
+      const results = await Promise.all(
+        targetIds.map(async id => {
+          try {
+            const res = await this.ctx.http.request(
+              'POST',
+              `/api/session/${encodeURIComponent(id)}/interrupt`,
+              {},
+            )
+            return res.status >= 200 && res.status < 300
+          } catch {
+            return false
+          }
+        }),
+      )
+      if (!results.some(Boolean)) return false
+      for (const id of targetIds) this.subagents.finishChildSession(id, 'interrupted', '子代理已停止')
+      return true
+    }
+    const rootSessionId = this.ctx.getSessionId()
+    if (this.ctx.shellPoller.hasActiveShell(req.toolId) && rootSessionId !== null) {
+      try {
+        const res = await this.ctx.http.request(
+          'POST',
+          `/api/session/${encodeURIComponent(rootSessionId)}/interrupt`,
+          {},
+        )
+        if (res.status < 200 || res.status >= 300) return false
+      } catch {
+        return false
+      }
+      this.ctx.shellPoller.markShellStopped(req.toolId)
+      return true
+    }
+    return false
+  }
+
+  async interruptActiveBackgroundSubagents(timeoutMs = 800): Promise<void> {
+    const activeChildren = this.subagents.activeBackgroundChildIds()
+    if (activeChildren.length === 0) return
+    const targets = new Set<string>()
+    for (const id of activeChildren) {
+      for (const desc of this.subagents.activeDescendantChildIds(id)) targets.add(desc)
+    }
+    await Promise.race([
+      Promise.all(
+        [...targets].map(id =>
+          this.ctx.http
+            .request('POST', `/api/session/${encodeURIComponent(id)}/interrupt`, {})
+            .catch(() => undefined),
+        ),
+      ),
+      new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, timeoutMs)
+        timer.unref?.()
+      }),
+    ])
+  }
+
   /** SSE 重连对账：根据 `/api/session/:childId` 快照收尾断线期间已结束的后台子代理。 */
   reconcileBackgroundChild(
     childSessionId: string,

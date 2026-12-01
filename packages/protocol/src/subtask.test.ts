@@ -136,4 +136,26 @@ describe('subtasks.v1 protocol', () => {
     expect(renderSystemSkillBrief(skill!, 'claude')).toContain('starhive-cross-task')
     expect(renderSystemSkillBrief(skill!, 'agy')).toContain('starhive-tasks')
   })
+
+  it('registers subtask.archive in brokerOps and SUBTASK_NODE_OPS', async () => {
+    const { brokerOps, SUBTASK_NODE_OPS, subtaskArchiveBodySchema, taskArchiveBodySchema } =
+      await import('./index.js')
+    expect(SUBTASK_NODE_OPS).toContain('subtask.archive')
+    expect(brokerOps['subtask.archive'].direction).toBe('gateway->broker')
+    expect(
+      subtaskArchiveBodySchema.safeParse({
+        chatId: 'child0000001',
+        parentNodeId: 'dev-a',
+        parentChatId: 'parent000001',
+        force: true,
+      }).success,
+    ).toBe(true)
+    expect(
+      taskArchiveBodySchema.safeParse({
+        chatId: 'parent000001',
+        archiveSubtasks: false,
+        forceSubtasks: true,
+      }).success,
+    ).toBe(true)
+  })
 })
