@@ -105,6 +105,8 @@ export interface ChatViewProps {
   /** chat.v3 发送：input 联合 + delivery + mentions。 */
   onSendV3?: (input: ChatSendV3Input, options: ComposerSendOptions) => Promise<boolean>
   onInterrupt: () => void
+  onStopTask?: (toolId: string, childRef?: string) => void
+  stoppingToolIds?: ReadonlySet<string>
   onDecide: (requestId: string, decision: ChatApprovalDecision) => void
   /** chat.v3：回答问题 / 取消问题。 */
   onAnswer?: (requestId: string, answers: Record<string, string[]>) => void
@@ -720,6 +722,16 @@ export function ChatView(props: ChatViewProps): ReactNode {
         {...(props.onOpenChildSession === undefined
           ? {}
           : { onOpenChildSession: props.onOpenChildSession })}
+        canStopTask={
+          v3 &&
+          features.has('stopTask') &&
+          props.subtaskReadOnly === undefined &&
+          props.onStopTask !== undefined
+        }
+        {...(props.stoppingToolIds === undefined
+          ? {}
+          : { stoppingToolIds: props.stoppingToolIds })}
+        {...(props.onStopTask === undefined ? {} : { onStopTask: props.onStopTask })}
         onFocusTool={focusTool}
         {...(props.onAnswer === undefined ? {} : { onAnswer: props.onAnswer })}
         {...(props.onCancelQuestion === undefined

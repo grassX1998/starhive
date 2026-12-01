@@ -43,6 +43,8 @@ import {
   chatSeqSchema,
   chatSetModeBodySchema,
   chatSetModelBodySchema,
+  chatStopTaskBodySchema,
+  chatStopTaskResponseSchema,
   chatSubscribeBodySchema,
   chatSubscribeResponseSchema,
   chatSummarySchema,
@@ -549,6 +551,8 @@ export const uiChatChildHistoryBodySchema = withDeviceIdChat(chatChildHistoryBod
 export const uiChatChildHistoryResponseSchema = chatChildHistoryResponseSchema
 export const uiChatHistoryBodySchema = withDeviceIdChat(chatHistoryBodySchema)
 export const uiChatHistoryResponseSchema = chatHistoryResponseSchema
+export const uiChatStopTaskBodySchema = withDeviceIdChat(chatStopTaskBodySchema)
+export const uiChatStopTaskResponseSchema = chatStopTaskResponseSchema
 
 /**
  * gateway→browser 的对话事件：追加 deviceId。subscriptionId 已由共享

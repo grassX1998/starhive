@@ -8,6 +8,7 @@ import {
   defaultChatModeFor,
   isChatModeFor,
   isSystemEngine,
+  subtaskArchiveBodySchema,
   subtaskCreateBodySchema,
   subtaskDetailBodySchema,
   subtaskDispatchBodySchema,
@@ -18,6 +19,7 @@ import {
   type SubtaskCreateResponse,
   type SubtaskDetailResponse,
   type SubtaskDispatchResponse,
+  type TaskArchiveResponse,
 } from '@starhive/protocol'
 
 import { readTaskRemoteStatus } from '../../scm/remoteStatusStore.js'
@@ -64,6 +66,10 @@ export interface SubtaskOpHandlers {
   handleSubtaskCreate(body: unknown): Promise<SubtaskCreateResponse>
   handleSubtaskDispatch(body: unknown): Promise<SubtaskDispatchResponse>
   handleSubtaskDetail(body: unknown): Promise<SubtaskDetailResponse>
+  handleSubtaskArchive(
+    body: unknown,
+    archiveTask: (body: unknown) => Promise<TaskArchiveResponse>,
+  ): Promise<TaskArchiveResponse>
   attachSubtaskLink(parentChatId: string, link: LinkedSubtaskRef): Promise<ChatMeta>
 }
 
@@ -370,10 +376,51 @@ export function createSubtaskOpHandlers(ctx: ChatManagerOpsContext): SubtaskOpHa
     return updated
   }
 
+  async function handleSubtaskArchive(
+    body: unknown,
+    archiveTask: (body: unknown) => Promise<TaskArchiveResponse>,
+  ): Promise<TaskArchiveResponse> {
+    const parsed = subtaskArchiveBodySchema.safeParse(body)
+    if (!parsed.success) {
+      throw new ChatOpError('BAD_REQUEST', `invalid subtask.archive body: ${parsed.error.message}`)
+    }
+    const input = parsed.data
+    const meta = await ctx.requireMeta(input.chatId)
+    if (meta.parentTask === undefined) {
+      throw new ChatOpError('BAD_REQUEST', '目标对话不是托管 Subtask')
+    }
+    if (
+      meta.parentTask.parent.nodeId !== input.parentNodeId ||
+      meta.parentTask.parent.chatId !== input.parentChatId
+    ) {
+      throw new ChatOpError('UNAUTHORIZED', '仅允许来源父 Task 自动归档回收该 Subtask')
+    }
+    if (meta.archived === true) {
+      const cleaned = meta.worktree?.cleanedAt !== undefined
+      return {
+        archived: true,
+        reason: meta.archiveReason ?? 'merged',
+        cleanup: {
+          worktreeRemoved: cleaned,
+          branchDeleted: cleaned,
+          terminalsKilled: 0,
+          sharedByOthers: false,
+        },
+      }
+    }
+    return archiveTask({
+      chatId: input.chatId,
+      ...(input.force === true ? { force: true } : {}),
+      archiveSubtasks: false,
+      clientProto: 3,
+    })
+  }
+
   return {
     handleSubtaskCreate,
     handleSubtaskDispatch,
     handleSubtaskDetail,
+    handleSubtaskArchive,
     attachSubtaskLink,
   }
 }

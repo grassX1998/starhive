@@ -132,9 +132,22 @@
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.cbgtasks .cbgtask-act {
+.cbgtasks .cbgtask-acts {
   flex: none;
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.cbgtasks .cbgtask-act {
+  flex: none;
+}
+.cbgtasks .cbgtask-stop {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 35%, var(--line));
+}
+.cbgtasks .cbgtask-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--err) 12%, transparent);
 }
 
 .ccompact {

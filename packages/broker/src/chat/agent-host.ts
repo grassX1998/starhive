@@ -4,6 +4,7 @@ import { connect, type Socket } from 'node:net'
 import {
   HOST_PROTO,
   chatIdSchema,
+  isSubagentToolCall,
   type ChatAttachment,
   type ChatBlobRef,
   type ChatEngine,
@@ -665,6 +666,9 @@ class AgentHostRuntime {
         case 'childHistory':
           this.respond(id, await this.sessionOps.opChildHistory(body))
           return
+        case 'stopTask':
+          this.respond(id, await this.sendAndControl.opStopTask(body))
+          return
         case 'close':
           await this.opClose()
           this.respond(id, {})
@@ -747,6 +751,22 @@ class AgentHostRuntime {
         status: 'expired',
         by: 'host',
         summary: '对话已关闭',
+      })
+    }
+    for (const tool of [...(this.state?.runningTools.values() ?? [])]) {
+      await this.record({
+        type: 'tool_call',
+        id: tool.id,
+        name: tool.name,
+        status: 'failed',
+        summary: tool.summary,
+        output: isSubagentToolCall(tool)
+          ? '对话已关闭，子代理已停止'
+          : '对话已关闭，后台任务已停止',
+        ...(tool.kind !== undefined ? { kind: tool.kind } : {}),
+        ...(tool.detail !== undefined ? { detail: tool.detail } : {}),
+        ...(tool.parentId !== undefined ? { parentId: tool.parentId } : {}),
+        ...(tool.childRef !== undefined ? { childRef: tool.childRef } : {}),
       })
     }
     if (turnWasRunning) {

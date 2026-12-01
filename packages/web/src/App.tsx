@@ -608,7 +608,7 @@ export function App(props: AppProps): ReactNode {
         return
       }
       const label = chat.title ?? KIND_LABEL[chat.engine]
-      if (chat.closedAt === undefined && (chat.turnState === 'running' || chat.pendingApprovals > 0)) {
+      if (chat.closedAt === undefined && (chat.turnState === 'running' || chat.pendingApprovals > 0 || (chat.runningSubagents ?? 0) > 0 || (chat.runningBgTasks ?? 0) > 0)) {
         setArchiveConfirm({ key, deviceId: ref.deviceId, chat, label })
         return
       }
@@ -934,6 +934,8 @@ export function App(props: AppProps): ReactNode {
       {archiveConfirm === null ? null : (
         <ChatArchiveConfirmModal
           label={archiveConfirm.label}
+          runningSubagents={archiveConfirm.chat.runningSubagents ?? 0}
+          runningBgTasks={archiveConfirm.chat.runningBgTasks ?? 0}
           archiving={archivingChat}
           onCancel={() => setArchiveConfirm(null)}
           onConfirm={() => void confirmArchiveChat()}

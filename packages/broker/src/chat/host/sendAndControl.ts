@@ -4,11 +4,15 @@ import {
   chatSendV3BodySchema,
   chatSetModeBodySchema,
   chatSetModelBodySchema,
+  chatStopTaskBodySchema,
   isChatCommandDenied,
   isChatModeFor,
+  isExplicitBgToolCall,
+  isSubagentToolCall,
   type ChatMessage,
   type ChatSendDelivery,
   type ChatSendV3Body,
+  type ChatStopTaskResponse,
   type ChatStreamEvent,
 } from '@starhive/protocol'
 
@@ -446,5 +450,51 @@ export class HostSendAndControlOps {
     } else if (request.op === 'cancel') {
       this.ctx.events.deletePendingQueuedMessage(request.clientMessageId)
     }
+  }
+
+  /** chat.v3：手动停止单个运行中的后台任务或子代理。 */
+  async opStopTask(body: unknown): Promise<ChatStopTaskResponse> {
+    const meta = this.ctx.getMeta()
+    if (meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
+    if (meta.closedAt !== undefined) return { stopped: false }
+    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.stopTask body')
+    if (body.clientProto !== 3) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
+    }
+    const parsed = chatStopTaskBodySchema.safeParse({ chatId: meta.chatId, ...body })
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.stopTask body')
+    const adapter = this.ctx.getAdapter()
+    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (adapter.stopTask === undefined) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持单独停止后台任务')
+    }
+    const stopped = await adapter.stopTask({
+      toolId: parsed.data.toolId,
+      ...(parsed.data.childRef !== undefined ? { childRef: parsed.data.childRef } : {}),
+    })
+    if (stopped) return { stopped: true }
+
+    // 引擎侧已无该活跃任务但事件流里仍卡在 running/started（如丢失结束通知）：由 host 兜底收尾解卡。
+    const state = this.ctx.getState()
+    const stale = state?.runningTools.get(parsed.data.toolId)
+    if (
+      stale !== undefined &&
+      (state?.turnState !== 'running' || isSubagentToolCall(stale) || isExplicitBgToolCall(stale))
+    ) {
+      await this.ctx.record({
+        type: 'tool_call',
+        id: stale.id,
+        name: stale.name,
+        status: 'failed',
+        summary: stale.summary,
+        output: isSubagentToolCall(stale) ? '子代理已停止' : '后台任务已停止',
+        ...(stale.kind !== undefined ? { kind: stale.kind } : {}),
+        ...(stale.detail !== undefined ? { detail: stale.detail } : {}),
+        ...(stale.parentId !== undefined ? { parentId: stale.parentId } : {}),
+        ...(stale.childRef !== undefined ? { childRef: stale.childRef } : {}),
+      })
+      return { stopped: true }
+    }
+    return { stopped: false }
   }
 }

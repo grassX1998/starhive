@@ -459,6 +459,25 @@ export const chatHistoryResponseSchema = z
 export type ChatHistoryBody = z.infer<typeof chatHistoryBodySchema>
 export type ChatHistoryResponse = z.infer<typeof chatHistoryResponseSchema>
 
+/** chat.v3：手动停止运行中的后台任务或子代理（按 toolId / 可选 childRef 定位）。 */
+export const chatStopTaskBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    toolId: nonEmptyStringSchema.max(256),
+    childRef: nonEmptyStringSchema.max(256).optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const chatStopTaskResponseSchema = z
+  .object({
+    stopped: z.boolean(),
+  })
+  .strict()
+
+export type ChatStopTaskBody = z.infer<typeof chatStopTaskBodySchema>
+export type ChatStopTaskResponse = z.infer<typeof chatStopTaskResponseSchema>
+
 /**
  * broker→gateway 的 chat.event；gateway 转发给 Web 时在 ui.ts 里追加 deviceId
  * 与可选 subscriptionId。

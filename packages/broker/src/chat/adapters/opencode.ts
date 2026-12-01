@@ -26,6 +26,7 @@ import type {
   SetModelRequest,
 } from '../contracts.js'
 import { buildPlanEnv } from '../host/planWatcher.js'
+import { killChildOrGroup } from './shared/process.js'
 import { collectSecretValues } from './shared/redactor.js'
 import { OpencodeEventRouter } from './opencode/events.js'
 import {
@@ -599,8 +600,13 @@ class OpencodeEngineAdapter implements EngineAdapter {
     return this.sessionOps.catalog()
   }
 
+  async stopTask(req: { toolId: string; childRef?: string }): Promise<boolean> {
+    return !this.closing && !this.childExited && this.eventRouter.stopBackgroundTask(req)
+  }
+
   async close(): Promise<void> {
     if (this.closing) return
+    if (!this.childExited) await this.eventRouter.interruptActiveBackgroundSubagents()
     this.closing = true
     this.signal?.removeEventListener('abort', this.abortListener)
     this.activeTurn = null
@@ -612,10 +618,9 @@ class OpencodeEngineAdapter implements EngineAdapter {
     this.clearCatalogTimer()
     this.sse.destroyEventStream()
     if (this.child !== null && !this.childExited) {
-      this.child.kill('SIGTERM')
-      const exitedGracefully = await this.waitForExit(TERMINATE_GRACE_MS)
-      if (!exitedGracefully) {
-        this.child.kill('SIGKILL')
+      killChildOrGroup(this.child, 'SIGTERM')
+      if (!(await this.waitForExit(TERMINATE_GRACE_MS))) {
+        killChildOrGroup(this.child, 'SIGKILL')
         await this.waitForExit(1_000)
       }
     }
@@ -650,11 +655,9 @@ class OpencodeEngineAdapter implements EngineAdapter {
       planEnv: buildPlanEnv(options.chatId, options.planDir),
     })
 
-    const child = spawn(
-      runtime.binPath,
-      ['serve', '--hostname', '127.0.0.1', '--port', String(this.http.port)],
-      { cwd: options.cwd, env, stdio: ['ignore', 'pipe', 'pipe'] },
-    )
+    const child = spawn(runtime.binPath, ['serve', '--hostname', '127.0.0.1', '--port', String(this.http.port)], {
+      cwd: options.cwd, env, stdio: ['ignore', 'pipe', 'pipe'], ...(process.platform !== 'win32' ? { detached: true } : {}),
+    })
     this.child = child
     child.stdout?.on('data', () => undefined)
     child.stderr?.on('data', data => {
@@ -974,10 +977,9 @@ class OpencodeEngineAdapter implements EngineAdapter {
 
   private async terminateChild(): Promise<void> {
     if (this.child !== null && !this.childExited) {
-      this.child.kill('SIGTERM')
-      const exited = await this.waitForExit(TERMINATE_GRACE_MS)
-      if (!exited) {
-        this.child.kill('SIGKILL')
+      killChildOrGroup(this.child, 'SIGTERM')
+      if (!(await this.waitForExit(TERMINATE_GRACE_MS))) {
+        killChildOrGroup(this.child, 'SIGKILL')
         await this.waitForExit(1_000)
       }
     }

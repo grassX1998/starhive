@@ -55,6 +55,7 @@ import {
   type SpawnLike,
 } from './claude/types.js'
 import { buildPlanEnv } from '../host/planWatcher.js'
+import { killChildOrGroup } from './shared/process.js'
 import { applyExtraPathDirs, collectSecretValues, redactSecrets } from './shared/redactor.js'
 
 export type { ClaudeAdapterOptions }
@@ -69,6 +70,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private readonly queue = new AsyncQueue<AdapterEvent>()
   private readonly baseEnv: NodeJS.ProcessEnv
   private readonly spawnImpl: SpawnLike
+  private readonly usesDetachedGroup: boolean
   private readonly catalogStore: ClaudeCatalogStore
   private readonly subagents: ClaudeSubagentTracker
   private readonly stream: ClaudeStreamTracker
@@ -120,10 +122,14 @@ class ClaudeEngineAdapter implements EngineAdapter {
   constructor(options: ClaudeAdapterOptions) {
     this.baseEnv = options.env ?? process.env
     const contextUsageTimeoutMs = options.contextUsageTimeoutMs ?? CONTEXT_USAGE_TIMEOUT_MS
+    this.usesDetachedGroup = options.spawn === undefined && process.platform !== 'win32'
     this.spawnImpl =
       options.spawn ??
       ((command, args, spawnOptions) =>
-        spawn(command, [...args], spawnOptions) as ChildProcessWithoutNullStreams)
+        spawn(command, [...args], {
+          ...spawnOptions,
+          ...(this.usesDetachedGroup ? { detached: true } : {}),
+        }) as ChildProcessWithoutNullStreams)
 
     this.catalogStore = new ClaudeCatalogStore(event => this.emit(event))
     this.control = new ClaudeControlChannel({
@@ -444,40 +450,56 @@ class ClaudeEngineAdapter implements EngineAdapter {
     return this.control.childHistory(req)
   }
 
+  async stopTask(req: { toolId: string; childRef?: string }): Promise<boolean> {
+    if (this.closed || this.child === null) return false
+    const record = this.subagents.findStopTarget(req.toolId, req.childRef)
+    if (record === undefined || record.agentId === undefined) return false
+    const stopped = await this.control.stopTask(record.agentId)
+    if (stopped) {
+      this.subagents.markStopRequested(record)
+      return true
+    }
+    return false
+  }
+
   async close(): Promise<void> {
     if (this.closed && this.child === null) return
     this.closing = true
-    this.closed = true
-    this.clearInterruptTimer()
-    this.control.resolveAllWaiters()
-    if (this.abortSignal !== undefined) {
-      this.abortSignal.removeEventListener('abort', this.onAbort)
-      this.abortSignal = undefined
-    }
     const child = this.child
-    if (child !== null) {
-      if (
-        this.subagents.hasRunningBackground() &&
-        child.exitCode === null &&
-        child.signalCode === null &&
-        !child.stdin.destroyed &&
-        child.stdin.writable
-      ) {
+    if (
+      child !== null &&
+      this.subagents.hasRunningBackground() &&
+      child.exitCode === null &&
+      child.signalCode === null &&
+      !child.stdin.destroyed &&
+      child.stdin.writable
+    ) {
+      await Promise.all(
+        this.subagents
+          .runningBackgroundTaskIds()
+          .map(id => this.control.stopTask(id, CLOSE_INTERRUPT_TIMEOUT_MS).catch(() => false)),
+      )
+      if (this.subagents.hasRunningBackground() && !child.stdin.destroyed && child.stdin.writable) {
         try {
-          const requestId = this.control.writeRequest({ subtype: 'interrupt' })
-          this.control.registerRequest('interrupt', requestId)
-          await this.control.awaitResponse(requestId, CLOSE_INTERRUPT_TIMEOUT_MS)
+          const reqId = this.control.writeRequest({ subtype: 'interrupt' })
+          this.control.registerRequest('interrupt', reqId)
+          await this.control.awaitResponse(reqId, CLOSE_INTERRUPT_TIMEOUT_MS)
         } catch {
           // stdin 已不可写：照常关闭。
         }
       }
+    }
+    this.closed = true
+    this.clearInterruptTimer()
+    this.control.resolveAllWaiters()
+    this.abortSignal?.removeEventListener('abort', this.onAbort)
+    this.abortSignal = undefined
+    if (child !== null) {
       if (!child.stdin.destroyed) child.stdin.end()
       if (child.exitCode === null && child.signalCode === null) {
-        const exited = await waitForExit(child, CLOSE_TIMEOUT_MS)
-        if (!exited) {
+        if (!(await waitForExit(child, CLOSE_TIMEOUT_MS))) {
           this.killQuietly('SIGTERM')
-          const terminated = await waitForExit(child, CLOSE_TIMEOUT_MS)
-          if (!terminated) this.killQuietly('SIGKILL')
+          if (!(await waitForExit(child, CLOSE_TIMEOUT_MS))) this.killQuietly('SIGKILL')
         }
       }
       this.child = null
@@ -964,11 +986,8 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   private killQuietly(signal: NodeJS.Signals): void {
-    try {
-      this.child?.kill(signal)
-    } catch {
-      // 进程已退出。
-    }
+    if (this.child === null) return
+    killChildOrGroup(this.child, signal, this.usesDetachedGroup)
   }
 
   private readonly onAbort = (): void => {

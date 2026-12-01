@@ -246,4 +246,47 @@ describe('BackgroundTasksBar 与运行中后台任务提取', () => {
     })
     expect(activeBackgroundTasks([run1, run2], 'idle', true).map(t => t.toolId)).toEqual(['sub-2'])
   })
+
+  it('支持手动停止后台任务与子代理，并在停止中状态禁用按钮', () => {
+    const onStopTask = vi.fn()
+    const tasks = [
+      tool({
+        id: 't-agent',
+        toolId: 'toolu_agent',
+        name: 'Agent',
+        toolKind: 'task',
+        childRef: 's1:a1',
+        summary: '子代理 审查代码',
+      }),
+      tool({
+        id: 't-bash',
+        toolId: 'toolu_bash',
+        name: 'Bash',
+        toolKind: 'shell',
+        summary: '运行命令 pnpm test',
+        input: '{"command":"pnpm test","run_in_background":true}',
+      }),
+    ]
+    const { rerender } = render(
+      <BackgroundTasksBar tasks={tasks} v3 canStopTask onStopTask={onStopTask} />,
+    )
+
+    const stopButtons = screen.getAllByRole('button', { name: CHAT_UI.bgTaskStop })
+    expect(stopButtons).toHaveLength(2)
+    fireEvent.click(stopButtons[0]!)
+    expect(onStopTask).toHaveBeenCalledWith('toolu_agent', 's1:a1')
+    fireEvent.click(stopButtons[1]!)
+    expect(onStopTask).toHaveBeenCalledWith('toolu_bash', undefined)
+
+    rerender(
+      <BackgroundTasksBar
+        tasks={tasks}
+        v3
+        canStopTask
+        stoppingToolIds={new Set(['toolu_bash'])}
+        onStopTask={onStopTask}
+      />,
+    )
+    expect(screen.getByRole('button', { name: CHAT_UI.bgTaskStopping })).toBeDisabled()
+  })
 })
