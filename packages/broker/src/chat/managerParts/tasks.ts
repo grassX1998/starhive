@@ -178,6 +178,7 @@ export interface TaskOpHandlers {
   handleTaskCreate(body: unknown): Promise<TaskCreateResponse>
   handleTaskCancelSetup(body: unknown): Promise<{ cancelled: boolean }>
   handleTaskArchive(body: unknown): Promise<TaskArchiveResponse>
+  archiveTaskInternal(input: { chatId: string; force?: boolean }): Promise<TaskArchiveResponse>
 }
 
 export function createTaskOpHandlers(
@@ -470,18 +471,11 @@ export function createTaskOpHandlers(
     return { cancelled: true }
   }
 
-  async function handleTaskArchive(body: unknown): Promise<TaskArchiveResponse> {
-    if (!ctx.tasksAllowed()) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.archive 需要协商 tasks.v1')
-    }
-    if (!isRecord(body) || body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.archive 需要协商 chat.v3')
-    }
-    const parsed = taskArchiveBodySchema.safeParse(body)
-    if (!parsed.success) {
-      throw new ChatOpError('BAD_REQUEST', 'invalid task.archive body')
-    }
-    const meta = await ctx.requireMeta(parsed.data.chatId)
+  async function archiveTaskInternal(input: {
+    chatId: string
+    force?: boolean
+  }): Promise<TaskArchiveResponse> {
+    const meta = await ctx.requireMeta(input.chatId)
     if (meta.kind !== 'task' || meta.worktree === undefined) {
       throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
     }
@@ -492,7 +486,7 @@ export function createTaskOpHandlers(
     const worktreePath = meta.worktree.path
 
     return ctx.withCwdLock(worktreePath, async (): Promise<TaskArchiveResponse> => {
-      const latest = await ctx.requireMeta(parsed.data.chatId)
+      const latest = await ctx.requireMeta(input.chatId)
       const wt = latest.worktree
       if (latest.kind !== 'task' || wt === undefined) {
         throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
@@ -535,7 +529,7 @@ export function createTaskOpHandlers(
 
       let remoteMerged = false
       let remoteInfo: Awaited<ReturnType<NonNullable<typeof ctx.checkRemoteMerged>>> = null
-      if (parsed.data.force !== true && ctx.checkRemoteMerged !== undefined) {
+      if (input.force !== true && ctx.checkRemoteMerged !== undefined) {
         const timeoutMs = Math.max(50, ctx.archiveRemoteCheckTimeoutMs)
         let timer: NodeJS.Timeout | undefined
         try {
@@ -552,7 +546,7 @@ export function createTaskOpHandlers(
         remoteMerged = remoteInfo?.merged === true
       }
 
-      if (parsed.data.force !== true) {
+      if (input.force !== true) {
         const localCheck = await git.mergeCheck({
           root: checkRoot,
           branch: activeWt.branch,
@@ -614,7 +608,7 @@ export function createTaskOpHandlers(
           }
         }
 
-        const forceCleanup = parsed.data.force === true || remoteMerged
+        const forceCleanup = input.force === true || remoteMerged
         await git.worktreeRemove({
           root: projectRoot,
           path: activeWt.path,
@@ -646,7 +640,7 @@ export function createTaskOpHandlers(
       }
 
       const stamp = now().toISOString()
-      const reason = parsed.data.force === true ? 'abandoned' : 'merged'
+      const reason = input.force === true ? 'abandoned' : 'merged'
       const afterClose = (await readChatMeta(root, latest.chatId)) ?? latest
       afterClose.archived = true
       afterClose.archiveReason = reason
@@ -715,10 +709,28 @@ export function createTaskOpHandlers(
     })
   }
 
+  async function handleTaskArchive(body: unknown): Promise<TaskArchiveResponse> {
+    if (!ctx.tasksAllowed()) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.archive 需要协商 tasks.v1')
+    }
+    if (!isRecord(body) || body.clientProto !== 3) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.archive 需要协商 chat.v3')
+    }
+    const parsed = taskArchiveBodySchema.safeParse(body)
+    if (!parsed.success) {
+      throw new ChatOpError('BAD_REQUEST', 'invalid task.archive body')
+    }
+    return archiveTaskInternal({
+      chatId: parsed.data.chatId,
+      ...(parsed.data.force !== undefined ? { force: parsed.data.force } : {}),
+    })
+  }
+
   return {
     handleTaskCreate,
     handleTaskCancelSetup,
     handleTaskArchive,
+    archiveTaskInternal,
   }
 }
 

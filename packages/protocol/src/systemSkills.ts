@@ -103,8 +103,10 @@ export const STARHIVE_CROSS_TASK_SKILL: SystemSkillDefinition = {
 3. **持续追踪进度**：
    - 调用 \`list_subtasks\` 查看全部下属 Subtask 的运行态（\`running / waiting / idle\`）、分支、PR 与 CI 状态。
    - 调用 \`get_subtask_detail\` 按需拉取指定 Subtask 的最新结论、Plan 进度与改动文件清单，避免无关细节淹没上下文。
-4. **纠偏与联调收口**：
-   - 若接口契约变更或用户提出修改意见，调用 \`send_to_subtask\` 向对应 Subtask 下达精确修正指令。
+4. **纠偏、停止与归档收口**：
+   - 若接口契约变更或用户提出修改意见，调用 \`send_to_subtask\` 向对应 Subtask 下达精确修正指令；即使 Subtask 处于 \`running\` 运行态也可直接投递（默认 \`delivery: "queue"\` 排队等本轮结束执行；可传 \`delivery: "steer"\` 原地插话，不支持 \`steer\` 的引擎自动回退 \`queue\`；或传 \`delivery: "interrupt"\` 立即打断当前轮并执行新指令）。
+   - 若子任务走偏或需先暂停，调用 \`stop_subtask\` 立即中断正在运行的 Subtask。
+   - 若子任务已合并可回收，或不再需要/需废弃重来，调用 \`archive_subtask\` 归档并清理其 Worktree 与分支（默认 \`force: false\` 会校验合并门禁且拒绝归档运行中子任务；需立即停止并放弃未合并改动时传 \`force: true\`）。
    - 在父 Task 宣布完成前，核对全部 Subtask 的验证结果、PR 与 CI 状态并在最终回复中汇总。
 
 ## 3. 作为 Subtask 执行时的硬性约束
@@ -118,12 +120,12 @@ export const STARHIVE_CROSS_TASK_SKILL: SystemSkillDefinition = {
     if (refSkill) {
       return (
         '## Starhive 跨项目 Subtask 规范（内置 skill：`starhive-cross-task`）\n' +
-        '当任务需要修改当前仓库以外的其他 Starhive 托管项目时，不要直接越界改其他目录，按内置 skill `starhive-cross-task` 调用 `starhive-tasks` MCP（`list_projects` / `create_subtask` / `list_subtasks` / `get_subtask_detail` / `send_to_subtask`）在目标项目创建并追踪只读 Subtask；若当前环境存在 `$STARHIVE_SUBTASK_PARENT`，禁止再创建 Subtask，遇歧义直接输出给父任务裁决。'
+        '当任务需要修改当前仓库以外的其他 Starhive 托管项目时，不要直接越界改其他目录，按内置 skill `starhive-cross-task` 调用 `starhive-tasks` MCP（`list_projects` / `create_subtask` / `list_subtasks` / `get_subtask_detail` / `send_to_subtask` / `stop_subtask` / `archive_subtask`）在目标项目创建、纠偏、停止与归档只读 Subtask；若当前环境存在 `$STARHIVE_SUBTASK_PARENT`，禁止再创建 Subtask，遇歧义直接输出给父任务裁决。'
       )
     }
     return (
       '## Starhive 跨项目 Subtask 规范（内置 `starhive-cross-task`）\n' +
-      '当改动涉及其他 Starhive 托管项目时，勿直接越界修改目标仓库，请使用内置 `starhive-tasks` MCP 的 `list_projects`、`create_subtask`、`list_subtasks`、`get_subtask_detail`、`send_to_subtask` 在目标项目创建严格只读 Subtask 并追踪进度；若处于 Subtask 上下文（存在 `$STARHIVE_SUBTASK_PARENT`），禁止再创建下级 Subtask，遇需求歧义直接写入结论交由父任务裁决。'
+      '当改动涉及其他 Starhive 托管项目时，勿直接越界修改目标仓库，请使用内置 `starhive-tasks` MCP 的 `list_projects`、`create_subtask`、`list_subtasks`、`get_subtask_detail`、`send_to_subtask`、`stop_subtask`、`archive_subtask` 在目标项目创建、跟踪、运行中纠偏、停止与归档严格只读 Subtask；若处于 Subtask 上下文（存在 `$STARHIVE_SUBTASK_PARENT`），禁止再创建下级 Subtask，遇需求歧义直接写入结论交由父任务裁决。'
     )
   },
 }

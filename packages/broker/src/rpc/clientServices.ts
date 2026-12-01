@@ -609,6 +609,10 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
               }
               return chat.attachSubtaskLink(parentChatId, link)
             },
+            updateSubtaskLinkSnapshot: (parentChatId, linkId, patch) => {
+              if (chat.updateSubtaskLinkSnapshot === undefined) return Promise.resolve()
+              return chat.updateSubtaskLinkSnapshot(parentChatId, linkId, patch)
+            },
           },
           transport: clusterTransport,
           logger,

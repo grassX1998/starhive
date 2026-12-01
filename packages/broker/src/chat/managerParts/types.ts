@@ -119,6 +119,12 @@ export interface ChatManager {
   invalidateChatSummary?(chatId: string): void
   /** subtasks.v1：把跨项目 Subtask 出边安全写入父 Task 的 meta.json。 */
   attachSubtaskLink?(parentChatId: string, link: LinkedSubtaskRef): Promise<ChatMeta>
+  /** subtasks.v1：更新父 Task 中指定 Subtask 出边的本地轻量快照（如跨节点归档后回写 archived/merged）。 */
+  updateSubtaskLinkSnapshot?(
+    parentChatId: string,
+    linkId: string,
+    patch: Partial<NonNullable<LinkedSubtaskRef['snapshot']>>,
+  ): Promise<void>
 }
 
 export interface PendingHostOp {

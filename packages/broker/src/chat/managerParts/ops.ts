@@ -82,11 +82,15 @@ function assertNotReadOnlySubtask(meta: ChatMeta): void {
   }
 }
 
+export interface ChatOpDispatcherResult {
+  dispatch: (op: string, body: unknown) => Promise<unknown>
+  subtaskHandlers: SubtaskOpHandlers
+}
+
 export function createChatOpDispatcher(
   ctx: ChatManagerOpsContext,
   subtaskHandlersInput?: SubtaskOpHandlers,
-): (op: string, body: unknown) => Promise<unknown> {
-  const subtaskHandlers = subtaskHandlersInput ?? createSubtaskOpHandlers(ctx)
+): ChatOpDispatcherResult {
   const {
     root,
     logger,
@@ -718,8 +722,13 @@ export function createChatOpDispatcher(
   }
 
   const taskHandlers = createTaskOpHandlers(ctx, closeChatInternal)
+  const subtaskHandlers =
+    subtaskHandlersInput ??
+    createSubtaskOpHandlers(ctx, {
+      archiveTask: taskHandlers.archiveTaskInternal,
+    })
 
-  return async function dispatch(op: string, body: unknown): Promise<unknown> {
+  async function dispatch(op: string, body: unknown): Promise<unknown> {
     switch (op) {
       case 'chat.create':
         return handleCreate(body)
@@ -783,8 +792,14 @@ export function createChatOpDispatcher(
         return subtaskHandlers.handleSubtaskDispatch(body)
       case 'subtask.detail':
         return subtaskHandlers.handleSubtaskDetail(body)
+      case 'subtask.interrupt':
+        return subtaskHandlers.handleSubtaskInterrupt(body)
+      case 'subtask.archive':
+        return subtaskHandlers.handleSubtaskArchive(body)
       default:
         throw new ChatOpError('BAD_REQUEST', `unsupported chat op: ${op}`)
     }
   }
+
+  return { dispatch, subtaskHandlers }
 }
