@@ -1,7 +1,8 @@
 import { MAX_EDITABLE_FILE_BYTES } from '@starhive/protocol'
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 
-import { ConnectionError, type UiConnection } from '../../conn/UiConnection'
+import { ConnectionError } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { EDITOR_FILE_TOO_LARGE_TEXT, formatMegabytes } from '../../copy'
 import { loadChatImagePreview } from '../chat/chatImages'
 import type { FileDoc, OpenDoc } from './editorTypes'
@@ -9,7 +10,7 @@ import {
   MAX_PREVIEW_IMAGE_BYTES,
   imageMimeForPath,
   isPreviewableDocPath,
-} from './filePreviewUtils'
+} from '../../lib/filePreviewUtils'
 import {
   editableDoc,
   fileId,

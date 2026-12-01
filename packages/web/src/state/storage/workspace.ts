@@ -257,3 +257,29 @@ export function readMigrationMarker(): boolean {
 export function writeMigrationMarker(): void {
   writeRaw('session', MIGRATION_MARKER_KEY, '1')
 }
+
+export const PROJECT_OPEN_KEY = 'starhive.v2.projectOpen'
+
+export function readProjectOpen(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(PROJECT_OPEN_KEY)
+    if (raw === null) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null) return {}
+    const result: Record<string, boolean> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === 'boolean') result[key] = value
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
+export function writeProjectOpen(value: Record<string, boolean>): void {
+  try {
+    localStorage.setItem(PROJECT_OPEN_KEY, JSON.stringify(value))
+  } catch {
+    // 隐私模式或存储受限时静默忽略
+  }
+}

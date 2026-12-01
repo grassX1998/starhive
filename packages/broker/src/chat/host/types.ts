@@ -2,7 +2,7 @@ import type { ChatQuestionRequestEvent } from '@starhive/protocol'
 
 import type { Logger } from '../../log.js'
 import type { EngineAdapterFactory } from '../contracts.js'
-import type { ChatApprovalRequestEvent } from '../log.js'
+import type { ChatApprovalRequestEvent } from '../storage/paths.js'
 import {
   HOST_CAP_BLOB,
   HOST_CAP_CATALOG,
@@ -89,18 +89,6 @@ export const CHAT_TYPED_OP_COMMANDS = new Set([
 
 /** 终端专属命令（不属于对话命令，不进入 catalog）。 */
 export const CHAT_TERMINAL_ONLY_COMMANDS = new Set(['terminal-setup', 'vim', 'emacs', 'keybindings'])
-
-/** 普通非 edit tool_call.input 超过该字节数时改存 blob，事件里只带 inputRef。 */
-export const CHAT_TOOL_INPUT_INLINE_BYTES = 1024
-
-/** plan 类工具入参内联上限（前端 `extractAgentPlan` 需直接解析正文/文件路径）。 */
-export const CHAT_TOOL_PLAN_INLINE_BYTES = 64 * 1024
-
-/** 带 ArtifactMetadata 标记的文档工具入参内联上限（前端按需抽取产物摘要与反馈状态）。 */
-export const CHAT_TOOL_ARTIFACT_META_INLINE_BYTES = 4 * 1024
-
-/** tool_call.output 超过该字节数时改存 blob，事件里仅带 outputRef，不再带内联预览。 */
-export const CHAT_TOOL_OUTPUT_INLINE_BYTES = 2 * 1024
 
 /** 单个思考块在内存中缓冲的最大字节数（超限截断尾段，防止极端输出撑爆内存）。 */
 export const CHAT_REASONING_BUFFER_MAX_BYTES = 2 * 1024 * 1024

@@ -15,7 +15,7 @@ import {
   deviceEngineEnabled,
   engineAutoUpdateSummary,
   isGlobalScope,
-} from '../agentModel'
+} from '../../../state/agent'
 import { WEB_AGENT_PLUGINS, type WebAgentPlugin } from '../plugins/registry'
 import {
   renderPluginFleetBadge,

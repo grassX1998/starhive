@@ -10,7 +10,7 @@ import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'reac
 
 import { AGENT_UI } from '../../../copy'
 import { Icon } from '../../../icons'
-import { ENGINE_LABEL } from '../agentModel'
+import { ENGINE_LABEL } from '../../../state/agent'
 import type { AgentPanelContext } from './shared'
 
 const RANGES: readonly UsageRange[] = ['today', '7d', '30d', 'all']

@@ -5,7 +5,7 @@ import {
   type UiResBody,
 } from '@starhive/protocol'
 
-import { terminalKey } from '../state/terminalKey'
+import { terminalKey } from './terminalKey'
 import {
   asError,
   isResumable,

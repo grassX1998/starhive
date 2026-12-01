@@ -19,7 +19,7 @@ import {
   type SecretValueLookup,
 } from '../agentPlugins/index.js'
 
-export { safeName, uniqueSafeNames } from './naming.js'
+export { safeName, uniqueSafeNames } from '../shared/naming.js'
 export {
   buildAcpMcpServers,
   providerEnvKey,

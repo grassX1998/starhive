@@ -2,6 +2,9 @@ import {
   MAX_APPROVAL_REQUEST_BYTES,
   MAX_CHAT_TEXT_CHARS,
   MAX_PATH_CHARS,
+  type ChatQuestionRequestEvent,
+  type ChatStreamEvent,
+  type ChatToolCallEvent,
 } from '@starhive/protocol'
 
 import type { AdapterEvent } from './contracts.js'
@@ -137,15 +140,37 @@ export function approvalResponseDecided(
   return event
 }
 
+export function buildFailedToolEvent(
+  tool: ChatToolCallEvent,
+  output: string,
+): ChatStreamEvent {
+  return {
+    type: 'tool_call',
+    id: tool.id,
+    name: tool.name,
+    status: 'failed',
+    summary: tool.summary,
+    output,
+    ...(tool.kind !== undefined ? { kind: tool.kind } : {}),
+    ...(tool.detail !== undefined ? { detail: tool.detail } : {}),
+    ...(tool.parentId !== undefined ? { parentId: tool.parentId } : {}),
+    ...(tool.childRef !== undefined ? { childRef: tool.childRef } : {}),
+  }
+}
+
 /**
- * host 启动时的恢复计划：把上个实例遗留的待审批与「已决定但原生未确认」的请求
- * 全部记为 expired（不是拒绝），从 seq+1 开始编号。
+ * host 启动恢复 / 异常死亡 / 离线关闭的统一收尾计划：
+ * 把遗留的待审批、「已决定但原生未确认」的请求、待回答问题卡与运行中工具卡统一生成终态事件，
+ * 从 seq+1 开始编号，确保四处恢复/关闭语义完全一致。
  */
 export function planRecoveryExpirations(params: {
   startSeq: number
   pending: ReadonlyMap<string, ChatApprovalRequestEvent>
   pendingNativeConfirms: readonly string[]
   note: string
+  questions?: ReadonlyMap<string, ChatQuestionRequestEvent>
+  runningTools?: ReadonlyMap<string, ChatToolCallEvent>
+  toolOutput?: (tool: ChatToolCallEvent) => string
 }): { entries: LoggedChatEvent[]; pendingNativeConfirms: string[] } {
   const entries: LoggedChatEvent[] = []
   let seq = params.startSeq
@@ -162,6 +187,33 @@ export function planRecoveryExpirations(params: {
     seen.add(requestId)
     seq += 1
     entries.push({ seq, event: approvalResponseExpired(requestId, params.note) })
+  }
+  if (params.questions !== undefined) {
+    for (const requestId of params.questions.keys()) {
+      seq += 1
+      entries.push({
+        seq,
+        event: {
+          type: 'question_res',
+          requestId,
+          status: 'expired',
+          by: 'host',
+          summary: params.note.slice(0, MAX_CHAT_TEXT_CHARS),
+        },
+      })
+    }
+  }
+  if (params.runningTools !== undefined) {
+    for (const tool of params.runningTools.values()) {
+      seq += 1
+      entries.push({
+        seq,
+        event: buildFailedToolEvent(
+          tool,
+          params.toolOutput !== undefined ? params.toolOutput(tool) : params.note,
+        ),
+      })
+    }
   }
   return { entries, pendingNativeConfirms: [] }
 }

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { HeadscaleClient } from '../../packages/gateway/src/headscale.ts'
+import { HeadscaleClient } from './headscale-client.mjs'
 import {
   DEFAULT_CONTROL_PORT,
   DEFAULT_TAILNET_USER,
@@ -127,15 +127,18 @@ function setupLocalTunnel(options, paths) {
 async function waitTunnelHealth(options) {
   const port = DEFAULT_CONTROL_PORT
   await waitFor(
-    `control front through ${options.publicIp}:${port}`,
-    () => curlHealth(`https://${options.controlHost}:${port}/health`, [
-      '--resolve',
-      `${options.controlHost}:${port}:${options.publicIp}`,
-      '--cacert',
-      join(hubPaths(options.hubRoot).bootstrapDir, 'ca.crt'),
-    ]),
-    90_000,
-    2_000,
+    () =>
+      curlHealth(`https://${options.controlHost}:${port}/health`, [
+        '--resolve',
+        `${options.controlHost}:${port}:${options.publicIp}`,
+        '--cacert',
+        join(hubPaths(options.hubRoot).bootstrapDir, 'ca.crt'),
+      ]),
+    {
+      label: `control front through ${options.publicIp}:${port}`,
+      timeoutMs: 90_000,
+      intervalMs: 2_000,
+    },
   )
   log(`Step 2: control front reachable at ${options.publicIp}:${port}`)
 }
@@ -321,11 +324,14 @@ async function updateDerpAndHub(options, paths, hub) {
   } else {
     atomicWrite(paths.derp, derpContent, 0o600)
     run('systemctl', ['--user', 'restart', 'starhive-headscale.service'])
-    await waitFor('headscale /health', async () => {
-      const config = readFileSync(paths.config, 'utf8')
-      const match = /listen_addr: 127\.0\.0\.1:(\d+)/.exec(config)
-      return match !== null && curlHealth(`http://127.0.0.1:${match[1]}/health`)
-    })
+    await waitFor(
+      async () => {
+        const config = readFileSync(paths.config, 'utf8')
+        const match = /listen_addr: 127\.0\.0\.1:(\d+)/.exec(config)
+        return match !== null && curlHealth(`http://127.0.0.1:${match[1]}/health`)
+      },
+      { label: 'headscale /health' },
+    )
     log('Step 5: derp.yaml updated; headscale restarted')
   }
 

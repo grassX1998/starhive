@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 
-import type { ScmPrCreateResponse, UiConnection } from '../../conn/UiConnection'
+import type { ScmPrCreateResponse } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { PR_DIALOG_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { Button } from '../../ui'

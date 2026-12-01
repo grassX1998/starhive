@@ -1,7 +1,7 @@
 import { Suspense, type ReactNode } from 'react'
 
 import { lazyWithRecovery } from '../../lazy'
-import type { AgentSection } from './agentModel'
+import type { AgentSection } from '../../state/agent'
 import { EnginesPanel } from './panels/EnginesPanel'
 import { InstructionsPanel } from './panels/InstructionsPanel'
 import { McpPanel } from './panels/McpPanel'

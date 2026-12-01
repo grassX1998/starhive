@@ -1,6 +1,4 @@
 import type { X509Certificate } from 'node:crypto'
-import { Agent as HttpsAgent, request as httpsRequest, type AgentOptions } from 'node:https'
-import type { TLSSocket } from 'node:tls'
 
 import {
   BROKER_FEATURES,
@@ -28,8 +26,9 @@ import { WebSocket, type RawData } from 'ws'
 
 import { silentLogger, type Logger } from '../log.js'
 import { pendingKey, rawToBuffer, type PendingRequest } from '../rpc/clientTypes.js'
-import { BrokerRequestError } from '../rpc/router.js'
-import { extractDeviceIdFromCert, type DeviceTlsMaterial } from './certManager.js'
+import { BrokerRequestError } from '../shared/errors.js'
+import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
+import { createPeerHttpsAgent, fetchPeerInfo } from './peerPoolTransport.js'
 
 export interface PeerPoolCallbacks {
   onDeviceChanged(summary: DeviceSummary): void
@@ -65,52 +64,6 @@ export interface MtlsPeerPoolOptions {
   reconnectMinMs?: number
   reconnectMaxMs?: number
   logger?: Logger
-}
-
-/**
- * 预检对端 TLS 证书的自定义 HttpsAgent：
- * 在 TLS `secureConnect` 阶段、任何 HTTP 请求或 WS 升级发出前即核验远端证书
- * （支持 Zero-Hub NS1 Ed25519 公钥直验与传统私有 CA SPIFFE 证书双模认证）。
- */
-class VerifyingPeerHttpsAgent extends HttpsAgent {
-  private readonly expectedDeviceId: string
-  private readonly verifyServerCert: (expectedDeviceId: string, cert: X509Certificate) => boolean
-
-  constructor(
-    options: AgentOptions,
-    expectedDeviceId: string,
-    verifyServerCert: (expectedDeviceId: string, cert: X509Certificate) => boolean,
-  ) {
-    super(options)
-    this.expectedDeviceId = expectedDeviceId
-    this.verifyServerCert = verifyServerCert
-  }
-
-  override createConnection(
-    options: Parameters<HttpsAgent['createConnection']>[0],
-    callback?: Parameters<HttpsAgent['createConnection']>[1],
-  ): ReturnType<HttpsAgent['createConnection']> {
-    const socket = super.createConnection(options, callback) as TLSSocket
-    socket.once('secureConnect', () => {
-      const peerCert =
-        typeof socket.getPeerX509Certificate === 'function'
-          ? socket.getPeerX509Certificate()
-          : undefined
-      if (peerCert === undefined) {
-        socket.destroy(new Error(`missing peer certificate for ${this.expectedDeviceId}`))
-        return
-      }
-      const workspaceOk = this.verifyServerCert(this.expectedDeviceId, peerCert)
-      const legacyCaOk =
-        socket.authorized && extractDeviceIdFromCert(peerCert) === this.expectedDeviceId
-      if (!workspaceOk && !legacyCaOk) {
-        socket.destroy(
-          new Error(`peer certificate rejected for ${this.expectedDeviceId}`),
-        )
-      }
-    })
-    return socket
-  }
 }
 
 interface PeerLink {
@@ -413,46 +366,13 @@ export class MtlsPeerPool {
     this.connectLink(link)
   }
 
-  private createPeerAgent(deviceId: string, tls: DeviceTlsMaterial): HttpsAgent {
-    if (this.verifyServerCert !== undefined) {
-      return new VerifyingPeerHttpsAgent(
-        {
-          ...(tls.caPem !== tls.certPem ? { ca: tls.caPem } : {}),
-          cert: tls.certPem,
-          key: tls.keyPem,
-          rejectUnauthorized: false,
-          keepAlive: false,
-        },
-        deviceId,
-        this.verifyServerCert,
-      )
-    }
-    return new HttpsAgent({
-      ca: tls.caPem,
-      cert: tls.certPem,
-      key: tls.keyPem,
-      rejectUnauthorized: true,
-      // 强制核验远端证书的 SPIFFE URI 等于目标 deviceId，杜绝合法证书跨设备冒充！
-      checkServerIdentity: (_host, cert) => {
-        const pem = cert.raw
-          ? `-----BEGIN CERTIFICATE-----\n${cert.raw.toString('base64').match(/.{1,64}/g)?.join('\n') ?? ''}\n-----END CERTIFICATE-----\n`
-          : ''
-        const actualId = extractDeviceIdFromCert(pem)
-        if (actualId !== deviceId) {
-          return new Error(`peer certificate SPIFFE mismatch: expected ${deviceId}, got ${actualId ?? 'none'}`)
-        }
-        return undefined
-      },
-    })
-  }
-
   private connectLink(link: PeerLink): void {
     if (this.closed || link.closing || this.isRevoked(link.deviceId)) return
     const tls = this.getTls()
     if (tls === null) return
 
     const url = `wss://${link.host.includes(':') ? `[${link.host}]` : link.host}:${link.port}/ws/peer`
-    const agent = this.createPeerAgent(link.deviceId, tls)
+    const agent = createPeerHttpsAgent(link.deviceId, tls, this.verifyServerCert)
     const ws = new WebSocket(url, {
       agent,
       headers: {
@@ -521,37 +441,8 @@ export class MtlsPeerPool {
 
   private async refreshPeerInfo(link: PeerLink, tls: DeviceTlsMaterial): Promise<void> {
     try {
-      const agent = this.createPeerAgent(link.deviceId, tls)
-      const info = await new Promise<{ device?: DeviceSummary }>((resolve, reject) => {
-        const req = httpsRequest(
-          {
-            hostname: link.host,
-            port: link.port,
-            path: '/peer/info',
-            method: 'GET',
-            agent,
-            timeout: 5_000,
-          },
-          res => {
-            const chunks: Buffer[] = []
-            res.on('data', (c: Buffer) => chunks.push(c))
-            res.on('end', () => {
-              if ((res.statusCode ?? 500) !== 200) {
-                reject(new Error(`HTTP ${res.statusCode}`))
-                return
-              }
-              try {
-                resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as { device?: DeviceSummary })
-              } catch (e) {
-                reject(e)
-              }
-            })
-          },
-        )
-        req.on('error', reject)
-        req.on('timeout', () => req.destroy(new Error('timeout')))
-        req.end()
-      })
+      const agent = createPeerHttpsAgent(link.deviceId, tls, this.verifyServerCert)
+      const info = await fetchPeerInfo(link.host, link.port, agent)
       if (!link.connected || info.device === undefined) return
       link.caps = new Set(info.device.caps ?? [])
       const dirHostname = this.directoryEntries.get(link.deviceId)?.hostname

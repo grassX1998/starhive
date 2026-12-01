@@ -125,8 +125,10 @@ jobs:
         run: |
           pnpm build
           pnpm typecheck
+          pnpm check:privacy
+          pnpm check:cycles
           pnpm lint
-          npx vitest run packages/protocol/src/releases.test.ts scripts/resolve-next-version.test.mjs scripts/generate-changelog.test.mjs scripts/build-release.test.mjs packages/gateway/src/releases/githubSync.test.ts packages/web/src/App.updates.test.tsx
+          npx vitest run packages/protocol/src/releases.test.ts scripts/resolve-next-version.test.mjs scripts/generate-changelog.test.mjs scripts/build-release.test.mjs packages/web-server packages/broker/src/releases/directReleaseService.test.ts packages/web/src/App.updates.test.tsx
 
   release:
     name: Build Signed Artifacts & Publish GitHub Release

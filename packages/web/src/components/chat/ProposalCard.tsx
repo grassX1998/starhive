@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react'
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { BlobLoader } from './ToolBlobOutput'
-import { editableUnifiedDiffText, parseUnifiedDiff } from './unifiedDiff'
+import { editableUnifiedDiffText, parseUnifiedDiff } from '../../lib/unifiedDiff'
 
 type ApprovalRequest = Extract<ChatStreamEvent, { type: 'approval_req' }>
 

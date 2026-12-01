@@ -2,7 +2,8 @@ import type { ChatBlobRef, ChatStreamEvent, ChatSummary, DeviceSummary } from '@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import type { ConnectionEvent, UiConnection } from '../../conn/UiConnection'
+import type { ConnectionEvent } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
 import { useDeviceChats } from '../../hooks/useDeviceChats'
 import { chatReducer, createChatState } from '../../state/chatStore'

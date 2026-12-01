@@ -9,7 +9,7 @@ import {
   type Subagent,
 } from '@starhive/protocol'
 
-import { safeName, uniqueSafeNames } from '../agentConfig/naming.js'
+import { safeName, uniqueSafeNames } from '../shared/naming.js'
 import { createCodexAdapter } from '../chat/adapters/codex.js'
 import {
   collectMcpSecretEnv,

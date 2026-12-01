@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import { ConnectionError, type FsEntry } from '../conn/UiConnection'
+import { ConnectionError, type FsEntry } from '../conn/types'
 import { FOLDER_UI } from '../copy'
 import { makeDevice } from '../test/fixtures'
 import { OpenFolderDialog, type OpenFolderDialogProps } from './OpenFolderDialog'

@@ -1,54 +1,18 @@
-import type {
-  ChatEngine,
-  ChatPlanSource,
-  ChatPlanState,
-  ChatTodoState,
-  ChatTurnState,
-  ChatUsageState,
-} from '@starhive/protocol'
+import type { ChatPlanSource } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
 import { CHAT_MODE_LABELS, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
-import type { ChatApprovalState, ChatToolItem } from '../../state/chatStore'
+import type { AgentPlanArtifact, AgentRuntimeSnapshot } from '../../state/chat/types'
 import { SessionStatusIcon, sessionStatusDetail, sessionStatusOf } from '../chat/SessionStatusIcon'
 import {
   effectiveToolDurationMs,
   formatCompactDurationMs,
   groupSubagentsByChildRef,
   subagentDisplayTitle,
-  type SubagentActivityStats,
 } from '../chat/toolKind'
-import type { AgentPlanArtifact, AgentPlanSummary } from './agentPlan'
 
-export interface AgentRuntimeSnapshot {
-  deviceId: string
-  chatId: string
-  engine: ChatEngine
-  title: string
-  turnState: ChatTurnState
-  mode: string
-  modelLabel?: string
-  effortLabel?: string
-  usage?: ChatUsageState
-  contextLimit?: number
-  pendingApprovals: readonly ChatApprovalState[]
-  pendingQuestionsCount: number
-  todo?: ChatTodoState
-  planState?: ChatPlanState
-  latestPlan?: AgentPlanSummary
-  planArtifacts?: readonly AgentPlanArtifact[]
-  subagents: readonly ChatToolItem[]
-  /** 按父 toolId 汇总的子代理嵌套工具步数与当前动作。 */
-  subagentStats?: Readonly<Record<string, SubagentActivityStats>>
-  bgTasks: readonly ChatToolItem[]
-  runningSubagents: number
-  runningBgTasks: number
-  /** 当前会话是否支持手动停止运行中的后台任务 / 子 Agent。 */
-  canStopTask?: boolean
-  /** 正在停止中的 toolId 集合。 */
-  stoppingToolIds?: readonly string[]
-}
+export type { AgentRuntimeSnapshot }
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`

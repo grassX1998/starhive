@@ -6,7 +6,7 @@ import { Icon } from '../../icons'
 import type { ActiveSelection, WorkspaceState } from '../../state/workspaceState'
 import { readChatSeenSeqRecord, writeChatSeenSeq } from '../chat/chatCache'
 import { SessionStatusIcon, sessionStatusOf } from '../chat/SessionStatusIcon'
-import type { ResolvedSubtask } from './subtaskGraph'
+import type { ResolvedSubtask } from '../../state/subtaskGraph'
 import {
   readSidebarTaskSubtasksExpanded,
   writeSidebarTaskSubtasksExpanded,

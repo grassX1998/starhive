@@ -41,7 +41,7 @@ import {
   withProviderModelsSynced,
   withUpsertedProvider,
   withoutOverrideField,
-} from './agentModel'
+} from '../../state/agent'
 import {
   builtinSkillStateInScope,
   composeEffectiveInstructionsPreview,
@@ -52,7 +52,7 @@ import {
   withEngineAutoUpdatePluginChoice,
   withNewPluginSubagent,
   withoutPluginSubagent,
-} from './agentModelV4'
+} from '../../state/agent'
 
 const NOW = '2026-11-21T10:00:00.000Z'
 

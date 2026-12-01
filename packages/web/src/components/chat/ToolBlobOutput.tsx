@@ -3,15 +3,9 @@ import type { ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
-import { AUTO_LOAD_MAX_BYTES, useLazyBlob } from './useLazyBlob'
+import { AUTO_LOAD_MAX_BYTES, useLazyBlob, type BlobLoader } from './useLazyBlob'
 
-export type BlobLoader = ((
-  blobRef: ChatBlobRef,
-  onProgress: (received: number, total: number) => void,
-  signal: AbortSignal,
-) => Promise<string>) & {
-  peek?: (blobRef: ChatBlobRef) => string | undefined
-}
+export type { BlobLoader } from './useLazyBlob'
 
 function progressPercent(received: number, total: number): number {
   return total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0

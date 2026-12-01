@@ -1,17 +1,19 @@
 import type { RenameDeviceResponse, SessionInfo, SessionKind, UpdateRecord } from '@starhive/protocol'
 import { useCallback, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 
-import { fileToBase64, fileToText, isApiError, type ApiClient } from '../api/client'
+import { isApiError, type ApiClient } from '../api/client'
 import type { BrokerConfigParams } from '../api/types'
 import type { TerminalRuntime } from '../components/project/terminalTab'
-import { humanError } from '../components/shell/appHelpers'
-import { ConnectionError, type UiConnection } from '../conn/UiConnection'
+import { ConnectionError } from '../conn/types'
+import type { UiConnection } from '../conn/UiConnection'
 import {
   APP_UI,
   PROJECT_UI,
   sessionKindAvailable,
   sessionKindMissingText,
 } from '../copy'
+import { humanError } from '../lib/errors'
+import { fileToBase64, fileToText } from '../lib/fileEncoding'
 import type { Action, AppState, ExecRun } from '../state/appState'
 import { readWorkspace, writeActive, writeCwd } from '../state/persistence'
 import { normalizeProjectPath, parseProjectKey, projectForCwd } from '../state/projects'
@@ -473,8 +475,7 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
         showToast(PROJECT_UI.projectUnsupported)
         return
       }
-      const conn = connectionRef.current
-      void conn
+      void api
         .addProject(deviceId, normalized.path)
         .then(project => {
           wsDispatch({
@@ -501,7 +502,7 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
           )
         })
     },
-    [canWrite, connectionRef, showToast, wsDispatch, wsRef],
+    [api, canWrite, connectionRef, showToast, wsDispatch, wsRef],
   )
 
   const performRemoveProject = useCallback(
@@ -513,7 +514,7 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
         showToast(APP_UI.reconnectWait)
         return
       }
-      void conn
+      void api
         .removeProject(ref.deviceId, ref.path)
         .then(() => {
           wsDispatch({
@@ -531,7 +532,7 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
           )
         })
     },
-    [connectionRef, showToast, wsDispatch, wsRef],
+    [api, connectionRef, showToast, wsDispatch, wsRef],
   )
 
   const openSessionAnywhere = useCallback(

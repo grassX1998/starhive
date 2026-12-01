@@ -1,0 +1,390 @@
+import { createHash, randomBytes } from 'node:crypto'
+import { lstat, mkdir, rm } from 'node:fs/promises'
+import { basename, dirname, resolve } from 'node:path'
+
+import type { BrokerReqBody, BrokerResBody } from '@starhive/protocol'
+
+import { classifyFailure, GitError, isMissingRemoteRef } from './env.js'
+import { withGitAuth, type ResolvedGitAuth } from './gitAuth.js'
+import { parseWorktrees } from './parser.js'
+import {
+  copyWorktreeIncludes,
+  isPathWithin,
+  isSignalAborted,
+  isValidGitRefName,
+  sanitizeWorktreeSlug,
+} from './worktree.js'
+
+export interface WorktreeCreateHooks {
+  onStage?: (
+    stage: 'fetch' | 'checkout' | 'files',
+    status: 'running' | 'done' | 'skipped' | 'warning',
+    detail?: string,
+  ) => void
+  signal?: AbortSignal
+}
+
+export interface GitExecOptions {
+  write?: boolean
+  timeoutMs?: number
+  maxOutputBytes?: number
+  envOverrides?: Record<string, string | undefined>
+  redactSecretsList?: readonly string[]
+}
+
+export interface WorktreeOpsDeps {
+  env: NodeJS.ProcessEnv
+  worktreesDir: string
+  writeTimeoutMs: number
+  fetchTimeoutMs: number
+  resolveRoot: (input: string) => string
+  resolveRepoTopLevel: (root: string) => Promise<string>
+  serialize: <T>(root: string, task: () => Promise<T>) => Promise<T>
+  execGit: (
+    root: string,
+    args: string[],
+    exec?: GitExecOptions,
+  ) => Promise<{ stdout: Buffer; stderr: string }>
+  execGitWithStatus: (
+    root: string,
+    args: string[],
+    exec?: GitExecOptions,
+  ) => Promise<{ stdout: Buffer; stderr: string; exitCode: number | null }>
+  runRead: (root: string, args: string[], maxOutputBytes?: number) => Promise<string>
+  runWrite: (root: string, args: string[]) => Promise<void>
+  resolveGitAuth?: (repoRoot: string, remoteName?: string) => Promise<ResolvedGitAuth | null>
+}
+
+export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
+  let worktreeListZSupported = true
+
+  async function resolveCommitSha(root: string, ref: string): Promise<string> {
+    for (const candidate of [ref, `refs/heads/${ref}`, `refs/remotes/origin/${ref}`]) {
+      const check = await deps.execGitWithStatus(root, [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `${candidate}^{commit}`,
+      ])
+      if (check.exitCode === 0) {
+        const sha = check.stdout.toString('utf8').trim()
+        if (sha.length > 0) return sha
+      }
+    }
+    throw new GitError('NOT_FOUND', `git 中找不到该引用：${ref}`)
+  }
+
+  async function branchExists(root: string, branch: string): Promise<boolean> {
+    const check = await deps.execGitWithStatus(root, [
+      'show-ref',
+      '--verify',
+      '--quiet',
+      `refs/heads/${branch}`,
+    ])
+    return check.exitCode === 0
+  }
+
+  async function worktreeList(
+    input: BrokerReqBody<'git.worktreeList'>,
+  ): Promise<BrokerResBody<'git.worktreeList'>> {
+    const root = deps.resolveRoot(input.root)
+    if (worktreeListZSupported) {
+      const check = await deps.execGitWithStatus(root, ['worktree', 'list', '--porcelain', '-z'])
+      if (check.exitCode === 0) {
+        return { worktrees: parseWorktrees(check.stdout.toString('utf8')) }
+      }
+      // Git < 2.36（如 Ubuntu 22.04 默认 Git 2.34.1）不支持 `worktree list -z`，回退到 `--porcelain`
+      if (/unknown switch|unknown option|usage:\s*git worktree/i.test(check.stderr)) {
+        worktreeListZSupported = false
+      } else {
+        throw classifyFailure(check.stderr, check.exitCode)
+      }
+    }
+    const output = await deps.runRead(root, ['worktree', 'list', '--porcelain'])
+    return { worktrees: parseWorktrees(output) }
+  }
+
+  async function worktreeCreate(
+    input: BrokerReqBody<'git.worktreeCreate'>,
+    hooks?: WorktreeCreateHooks,
+  ): Promise<BrokerResBody<'git.worktreeCreate'>> {
+    if (!isValidGitRefName(input.baseRef)) {
+      throw new GitError('BAD_REQUEST', `非法基准分支名：${input.baseRef}`)
+    }
+    const branch = input.branch ?? `task/${randomBytes(4).toString('hex')}`
+    if (!isValidGitRefName(branch)) {
+      throw new GitError('BAD_REQUEST', `非法目标分支名：${branch}`)
+    }
+
+    const root = deps.resolveRoot(input.root)
+    const repoRoot = await deps.resolveRepoTopLevel(root)
+
+    if (isSignalAborted(hooks?.signal)) {
+      throw new GitError('BAD_REQUEST', '已取消创建 Worktree')
+    }
+
+    let startSha: string | null = null
+    if (input.fetchRemote === true) {
+      hooks?.onStage?.('fetch', 'running', input.baseRef)
+      const remotesRaw = (await deps.runRead(repoRoot, ['remote'])).trim()
+      const remotes = remotesRaw
+        .split('\n')
+        .map(line => line.trim())
+        .filter(Boolean)
+      if (remotes.length === 0) {
+        hooks?.onStage?.('fetch', 'warning', '未配置远端，改用本地引用')
+      } else {
+        let remoteName = remotes.includes('origin') ? 'origin' : remotes[0]!
+        let remoteBranch = input.baseRef
+        const slashIdx = input.baseRef.indexOf('/')
+        if (slashIdx > 0) {
+          const prefix = input.baseRef.slice(0, slashIdx)
+          if (remotes.includes(prefix)) {
+            remoteName = prefix
+            remoteBranch = input.baseRef.slice(slashIdx + 1)
+          }
+        }
+        const fetchAuth = (await deps.resolveGitAuth?.(repoRoot, remoteName)) ?? null
+        let fellBackToLocal = false
+        try {
+          await withGitAuth(fetchAuth, deps.env, async gitAuth => {
+            await deps.execGit(
+              repoRoot,
+              [...gitAuth.extraArgs, 'fetch', '--no-tags', remoteName, remoteBranch],
+              {
+                write: true,
+                timeoutMs: deps.fetchTimeoutMs,
+                envOverrides: gitAuth.envOverrides,
+                redactSecretsList: gitAuth.secrets,
+              },
+            )
+          })
+        } catch (fetchError) {
+          if (isMissingRemoteRef(fetchError)) {
+            const localCandidate =
+              input.baseRef === 'HEAD'
+                ? 'HEAD^{commit}'
+                : input.baseRef.startsWith('refs/heads/')
+                  ? `${input.baseRef}^{commit}`
+                  : `refs/heads/${input.baseRef}^{commit}`
+            const localCheck = await deps.execGitWithStatus(repoRoot, [
+              'rev-parse',
+              '--verify',
+              '--quiet',
+              localCandidate,
+            ])
+            const localSha = localCheck.stdout.toString('utf8').trim()
+            if (localCheck.exitCode === 0 && localSha.length > 0) {
+              startSha = localSha
+              fellBackToLocal = true
+              hooks?.onStage?.(
+                'fetch',
+                'warning',
+                `远端无 ${remoteName}/${remoteBranch}，已改用本地分支`,
+              )
+            } else {
+              throw fetchError
+            }
+          } else {
+            throw fetchError
+          }
+        }
+        if (!fellBackToLocal) {
+          const fetchHeadCheck = await deps.execGitWithStatus(repoRoot, [
+            'rev-parse',
+            '--verify',
+            '--quiet',
+            'FETCH_HEAD^{commit}',
+          ])
+          if (
+            fetchHeadCheck.exitCode === 0 &&
+            fetchHeadCheck.stdout.toString('utf8').trim().length > 0
+          ) {
+            startSha = fetchHeadCheck.stdout.toString('utf8').trim()
+          } else {
+            const remoteRef = `refs/remotes/${remoteName}/${remoteBranch}^{commit}`
+            const check = await deps.execGitWithStatus(repoRoot, [
+              'rev-parse',
+              '--verify',
+              '--quiet',
+              remoteRef,
+            ])
+            if (check.exitCode === 0 && check.stdout.toString('utf8').trim().length > 0) {
+              startSha = check.stdout.toString('utf8').trim()
+            }
+          }
+          hooks?.onStage?.('fetch', 'done', `${remoteName}/${remoteBranch}`)
+        }
+      }
+    } else {
+      hooks?.onStage?.('fetch', 'skipped')
+    }
+
+    if (startSha === null) {
+      startSha = await resolveCommitSha(repoRoot, input.baseRef)
+    }
+
+    if (isSignalAborted(hooks?.signal)) {
+      throw new GitError('BAD_REQUEST', '已取消创建 Worktree')
+    }
+
+    hooks?.onStage?.('checkout', 'running', branch)
+    if (await branchExists(repoRoot, branch)) {
+      throw new GitError('CONFLICT', `分支已存在：${branch}`)
+    }
+
+    const repoSlug = sanitizeWorktreeSlug(basename(repoRoot))
+    const branchSlug = sanitizeWorktreeSlug(branch)
+    const uniqHash = createHash('sha256')
+      .update(`${repoRoot}\0${branch}\0${randomBytes(8).toString('hex')}`)
+      .digest('hex')
+      .slice(0, 12)
+    const targetPath = resolve(deps.worktreesDir, repoSlug, `${branchSlug}-${uniqHash}`)
+
+    let createdWorktree = false
+    let createdBranch = false
+
+    const rollbackWorktree = async (): Promise<void> => {
+      if (createdWorktree) {
+        await deps.runWrite(repoRoot, ['worktree', 'unlock', '--', targetPath]).catch(() => undefined)
+        await deps
+          .runWrite(repoRoot, [
+            '-c',
+            'status.showUntrackedFiles=normal',
+            'worktree',
+            'remove',
+            '--force',
+            '--',
+            targetPath,
+          ])
+          .catch(() => undefined)
+        await rm(targetPath, { recursive: true, force: true }).catch(() => undefined)
+        await deps.runWrite(repoRoot, ['worktree', 'prune']).catch(() => undefined)
+      }
+      if (createdBranch) {
+        await deps.runWrite(repoRoot, ['branch', '-D', '--', branch]).catch(() => undefined)
+      }
+    }
+
+    try {
+      await deps.serialize(repoRoot, async () => {
+        if (await branchExists(repoRoot, branch)) {
+          throw new GitError('CONFLICT', `分支已存在：${branch}`)
+        }
+        await mkdir(dirname(targetPath), { recursive: true })
+        await deps.execGit(
+          repoRoot,
+          [
+            'worktree',
+            'add',
+            '--lock',
+            '--reason',
+            'starhive-create',
+            '--no-track',
+            '-b',
+            branch,
+            '--',
+            targetPath,
+            startSha,
+          ],
+          { write: true },
+        )
+        createdWorktree = true
+        createdBranch = true
+        await deps
+          .execGit(
+            repoRoot,
+            ['config', '--local', `branch.${branch}.starhiveBaseSha`, startSha],
+            { write: true },
+          )
+          .catch(() => undefined)
+        await deps
+          .execGit(repoRoot, ['worktree', 'unlock', '--', targetPath], { write: true })
+          .catch(() => undefined)
+      })
+      if (isSignalAborted(hooks?.signal)) {
+        throw new GitError('BAD_REQUEST', '已取消创建 Worktree')
+      }
+      hooks?.onStage?.('checkout', 'done', branch)
+
+      hooks?.onStage?.('files', 'running')
+      const copiedFiles = await copyWorktreeIncludes(
+        repoRoot,
+        targetPath,
+        input.copyPatterns ?? [],
+        hooks?.signal,
+      )
+      if (isSignalAborted(hooks?.signal)) {
+        throw new GitError('BAD_REQUEST', '已取消创建 Worktree')
+      }
+      hooks?.onStage?.(
+        'files',
+        copiedFiles.length > 0 ? 'done' : 'skipped',
+        copiedFiles.length > 0 ? `已复制 ${copiedFiles.length} 个文件` : undefined,
+      )
+
+      return { path: targetPath, branch, baseBranch: input.baseRef, copiedFiles }
+    } catch (error) {
+      await rollbackWorktree()
+      if (isSignalAborted(hooks?.signal)) {
+        throw new GitError('BAD_REQUEST', '已取消创建 Worktree')
+      }
+      if (error instanceof GitError) throw error
+      throw new GitError('BAD_REQUEST', error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  async function worktreeRemove(input: BrokerReqBody<'git.worktreeRemove'>): Promise<void> {
+    const root = deps.resolveRoot(input.root)
+    const repoRoot = await deps.resolveRepoTopLevel(root)
+    const targetPath = deps.resolveRoot(input.path)
+
+    const { worktrees } = await worktreeList({ root: repoRoot })
+    const matched = worktrees.find(wt => resolve(wt.path) === targetPath)
+    if (matched?.isMain === true || resolve(repoRoot) === targetPath) {
+      throw new GitError('BAD_REQUEST', '不能移除主工作区目录')
+    }
+    if (matched === undefined && !isPathWithin(targetPath, deps.worktreesDir)) {
+      throw new GitError('BAD_REQUEST', `路径不是受管理的 worktree：${targetPath}`)
+    }
+
+    await deps.serialize(repoRoot, async () => {
+      const exists = await lstat(targetPath)
+        .then(() => true)
+        .catch(() => false)
+      if (matched?.locked === true) {
+        await deps
+          .execGit(repoRoot, ['worktree', 'unlock', '--', targetPath], { write: true })
+          .catch(() => undefined)
+      }
+      if (exists) {
+        try {
+          await deps.execGit(
+            repoRoot,
+            [
+              '-c',
+              'status.showUntrackedFiles=normal',
+              'worktree',
+              'remove',
+              ...(input.force === true ? ['--force', '--force'] : []),
+              '--',
+              targetPath,
+            ],
+            { write: true, timeoutMs: Math.max(deps.writeTimeoutMs, 60_000) },
+          )
+        } catch (error) {
+          if (
+            error instanceof GitError &&
+            /contains modified or untracked/i.test(error.rawStderr ?? error.message)
+          ) {
+            throw new GitError('CONFLICT', 'Worktree 中存在未提交或未跟踪改动')
+          }
+          throw error
+        }
+      }
+      await deps.execGit(repoRoot, ['worktree', 'prune'], { write: true })
+    })
+  }
+
+  return { worktreeList, worktreeCreate, worktreeRemove }
+}

@@ -4,12 +4,15 @@ import {
   buildBrokerHelloBody,
   type BrokerFeature,
   type BrokerReqBody,
+  type DeviceCap,
+  type DeviceSummary,
   type DeviceTools,
+  type NodeWebConfig,
   type TailnetInfo,
   type WebBindMode,
 } from '@starhive/protocol'
 
-import type { EngineManager } from '../engines/index.js'
+import { probeAllLocalEngineAuth, type EngineManager } from '../engines/index.js'
 import type { Logger } from '../log.js'
 import { collectMetrics } from '../metrics.js'
 import { detectTailnet } from '../tailnet.js'
@@ -89,6 +92,118 @@ export async function collectBrokerHelloBody(
     ...(opts.webBind !== undefined ? { webBind: opts.webBind } : {}),
     ...(opts.webPort !== undefined ? { webPort: opts.webPort } : {}),
   })
+}
+
+export function buildBrokerRequestedFeatures(flags: {
+  hasAgentConfig: boolean
+  hasEngines: boolean
+  hasChat: boolean
+  hasScm: boolean
+  hasUsage: boolean
+  hasRoot: boolean
+  hasWorkspace: boolean
+}): BrokerFeature[] {
+  const features: BrokerFeature[] = []
+  if (flags.hasAgentConfig) features.push('agentConfig.v1', 'agentConfig.v2', 'agentConfig.v3')
+  if (flags.hasEngines) features.push('engines.v1', 'engines.v2')
+  if (flags.hasChat) {
+    features.push(
+      'chat.v2',
+      'chat.v3',
+      'chat.lazy.v1',
+      'chat.childEvents.v1',
+      'chat.images.v1',
+      'tasks.v1',
+      'subtasks.v1',
+    )
+  }
+  if (flags.hasScm) features.push('scm.v1')
+  if (flags.hasUsage) features.push('usage.v1')
+  if (flags.hasRoot) features.push('mesh.v1')
+  if (flags.hasWorkspace) features.push('workspace.v1')
+  return features
+}
+
+export function buildBrokerLocalSummary(input: {
+  deviceId: string
+  hostname: string
+  os: string
+  arch: string
+  version: string
+  home: string
+  hasChat: boolean
+  hasTailnetPolicy: boolean
+  tailnet: TailnetInfo | null
+  engines: EngineManager | null
+  peerPort: number
+  web?: NodeWebConfig
+}): DeviceSummary {
+  const caps: DeviceCap[] = ['fs', 'git']
+  if (input.hasChat) caps.push('chat')
+  if (input.hasTailnetPolicy) caps.push('tailnet-admin')
+  const { web } = input
+  return {
+    deviceId: input.deviceId,
+    hostname: input.hostname,
+    os: input.os,
+    arch: input.arch,
+    version: input.version,
+    protocol: PROTOCOL_VERSION,
+    status: 'online',
+    lastSeenAt: new Date().toISOString(),
+    home: input.home,
+    caps,
+    ...(input.tailnet !== null ? { tailnet: input.tailnet } : {}),
+    ...(input.engines !== null ? { engines: input.engines.status() } : {}),
+    ...(input.peerPort > 0 ? { peerPort: input.peerPort } : {}),
+    ...(web !== undefined
+      ? {
+          webEnabled: web.enabled,
+          webBind: web.bind,
+          ...(web.port > 0 ? { webPort: web.port } : {}),
+        }
+      : {}),
+  }
+}
+
+export interface EngineAuthProbeController {
+  start(): void
+  stop(): void
+  probeNow(): Promise<void>
+}
+
+/** 创建定时 + 按需探测四引擎本地登录态的控制器。 */
+export function createEngineAuthProbeController(
+  engines: EngineManager | null,
+  home: string,
+  toolsEnv: NodeJS.ProcessEnv,
+  logger: Logger,
+): EngineAuthProbeController | null {
+  if (engines === null) return null
+  let timer: ReturnType<typeof setInterval> | null = null
+  return {
+    async probeNow(): Promise<void> {
+      const auth = await probeAllLocalEngineAuth(home, toolsEnv)
+      engines.setAuthStatuses(auth)
+    },
+    start(): void {
+      if (timer !== null) return
+      void this.probeNow().catch(error => {
+        logger.warn(`engine auth probe failed: ${String(error)}`)
+      })
+      timer = setInterval(() => {
+        void this.probeNow().catch(error => {
+          logger.warn(`engine auth probe failed: ${String(error)}`)
+        })
+      }, 60_000)
+      timer.unref?.()
+    },
+    stop(): void {
+      if (timer === null) return
+      clearInterval(timer)
+      timer = null
+    },
+  }
 }
 
 export interface HeartbeatControllerDeps {

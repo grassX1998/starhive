@@ -1,0 +1,389 @@
+import { lstat } from 'node:fs/promises'
+import { resolve } from 'node:path'
+
+import type { TaskArchiveResponse } from '@starhive/protocol'
+
+import { isPathWithin } from '../../git/worktree.js'
+import { TmuxSessionNotFoundError } from '../../tmux.js'
+import { ChatOpError } from '../errors.js'
+import { listChatMetas, readChatMeta, writeChatMeta, type ChatMeta } from '../log.js'
+import type { ChatManagerOpsContext } from './types.js'
+
+export interface TaskArchiveInternalInput {
+  chatId: string
+  force?: boolean
+  archiveSubtasks?: boolean
+  forceSubtasks?: boolean
+}
+
+export interface TaskArchiveDeps {
+  ctx: ChatManagerOpsContext
+  closeChatInternal: (chatId: string) => Promise<void>
+  archiveSubtaskLocal?: (body: unknown) => Promise<TaskArchiveResponse>
+}
+
+async function archiveLinkedSubtasks(
+  deps: TaskArchiveDeps,
+  activeLatest: ChatMeta,
+  allMetas: readonly ChatMeta[],
+  allowForceSubtasks: boolean,
+): Promise<Map<string, 'merged' | 'abandoned'>> {
+  const { ctx, archiveSubtaskLocal } = deps
+  const archivedSubtaskReasons = new Map<string, 'merged' | 'abandoned'>()
+  const selfNodeId = ctx.selfNodeId ?? 'local'
+  const targets = new Map<string, { nodeId: string; chatId: string }>()
+  for (const edge of activeLatest.subtasks ?? []) {
+    if (edge.snapshot?.archived === true) continue
+    targets.set(`${edge.target.nodeId}\u0000${edge.target.chatId}`, {
+      nodeId: edge.target.nodeId,
+      chatId: edge.target.chatId,
+    })
+  }
+  // 反熵兜底：同时扫描本节点上归属该父 Task 但未归档的子任务入边。
+  for (const other of allMetas) {
+    if (other.chatId === activeLatest.chatId || other.archived === true) continue
+    if (
+      other.parentTask?.parent.nodeId === selfNodeId &&
+      other.parentTask?.parent.chatId === activeLatest.chatId
+    ) {
+      const key = `${selfNodeId}\u0000${other.chatId}`
+      if (!targets.has(key)) {
+        targets.set(key, { nodeId: selfNodeId, chatId: other.chatId })
+      }
+    }
+  }
+  if (targets.size === 0) return archivedSubtaskReasons
+
+  await Promise.all(
+    [...targets.entries()].map(async ([coord, target]) => {
+      const invoke = async (forceSub: boolean): Promise<TaskArchiveResponse | null> => {
+        const subBody = {
+          chatId: target.chatId,
+          parentNodeId: selfNodeId,
+          parentChatId: activeLatest.chatId,
+          ...(forceSub ? { force: true } : {}),
+        }
+        if (target.nodeId === selfNodeId) {
+          if (archiveSubtaskLocal === undefined) return null
+          return archiveSubtaskLocal(subBody)
+        }
+        if (ctx.callClusterNode === undefined) return null
+        return (await ctx.callClusterNode(
+          target.nodeId,
+          'subtask.archive',
+          subBody,
+        )) as TaskArchiveResponse
+      }
+      try {
+        let subRes: TaskArchiveResponse | null = null
+        try {
+          subRes = await invoke(false)
+        } catch (firstError) {
+          const isBusy =
+            (firstError instanceof ChatOpError && firstError.code === 'CHAT_BUSY') ||
+            (typeof firstError === 'object' &&
+              firstError !== null &&
+              (firstError as { code?: string }).code === 'CHAT_BUSY')
+          if (isBusy && allowForceSubtasks) {
+            subRes = await invoke(true)
+          } else {
+            throw firstError
+          }
+        }
+        if (subRes !== null && !subRes.archived && allowForceSubtasks) {
+          subRes = await invoke(true)
+        }
+        if (subRes?.archived === true) {
+          archivedSubtaskReasons.set(coord, subRes.reason)
+        }
+      } catch (error) {
+        const isNotFound =
+          (error instanceof ChatOpError && error.code === 'NOT_FOUND') ||
+          (typeof error === 'object' &&
+            error !== null &&
+            (error as { code?: string }).code === 'NOT_FOUND')
+        if (isNotFound) {
+          archivedSubtaskReasons.set(coord, 'abandoned')
+        } else {
+          ctx.logger.warn(
+            `failed to auto-archive subtask ${target.nodeId}:${target.chatId} for parent ${activeLatest.chatId}: ${(error as Error).message}`,
+          )
+        }
+      }
+    }),
+  )
+  return archivedSubtaskReasons
+}
+
+async function syncArchivedSubtaskToParent(
+  ctx: ChatManagerOpsContext,
+  afterClose: ChatMeta,
+  reason: 'merged' | 'abandoned',
+  stamp: string,
+): Promise<void> {
+  const parentRef = afterClose.parentTask?.parent
+  if (parentRef === undefined || parentRef.nodeId !== (ctx.selfNodeId ?? 'local')) return
+  try {
+    const parentMeta = await readChatMeta(ctx.root, parentRef.chatId)
+    if (parentMeta?.subtasks === undefined || parentMeta.subtasks.length === 0) return
+    let changed = false
+    const nextSubtasks = parentMeta.subtasks.map(edge => {
+      const matches =
+        edge.linkId === afterClose.parentTask?.linkId ||
+        (edge.target.nodeId === parentRef.nodeId && edge.target.chatId === afterClose.chatId)
+      if (!matches) return edge
+      changed = true
+      return {
+        ...edge,
+        snapshot: {
+          ...edge.snapshot,
+          archived: true,
+          ...(reason === 'merged' ? { merged: true } : {}),
+          updatedAt: stamp,
+        },
+      }
+    })
+    if (changed) {
+      await writeChatMeta(ctx.root, {
+        ...parentMeta,
+        subtasks: nextSubtasks,
+        updatedAt: stamp,
+      })
+      ctx.listSummaryCache.delete(parentMeta.chatId)
+    }
+  } catch (error) {
+    ctx.logger.warn(
+      `failed to sync archived subtask snapshot to parent ${parentRef.chatId}: ${(error as Error).message}`,
+    )
+  }
+}
+
+/** Task 归档核心执行体：合并门禁校验、关闭会话、级联归档 Subtask、回收终端/Worktree/分支与元数据落盘。 */
+export async function archiveTaskInternal(
+  deps: TaskArchiveDeps,
+  input: TaskArchiveInternalInput,
+): Promise<TaskArchiveResponse> {
+  const { ctx, closeChatInternal } = deps
+  const { root, logger, now, notifyChatsChanged, listSummaryCache } = ctx
+  const meta = await ctx.requireMeta(input.chatId)
+  if (meta.kind !== 'task' || meta.worktree === undefined) {
+    throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
+  }
+  if (ctx.git === undefined) {
+    throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
+  }
+  const git = ctx.git
+  const worktreePath = meta.worktree.path
+
+  return ctx.withCwdLock(worktreePath, async (): Promise<TaskArchiveResponse> => {
+    const latest = await ctx.requireMeta(input.chatId)
+    const wt = latest.worktree
+    if (latest.kind !== 'task' || wt === undefined) {
+      throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
+    }
+    if (latest.archived === true) {
+      const cleaned = wt.cleanedAt !== undefined
+      return {
+        archived: true,
+        reason: latest.archiveReason ?? 'merged',
+        cleanup: {
+          worktreeRemoved: cleaned,
+          branchDeleted: cleaned,
+          terminalsKilled: 0,
+          sharedByOthers: false,
+        },
+      }
+    }
+
+    const projectRoot = latest.projectPath ?? resolve(wt.path)
+    const wtExists = await lstat(wt.path)
+      .then(() => true)
+      .catch(() => false)
+    const checkRoot = wtExists ? wt.path : projectRoot
+
+    let activeLatest = latest
+    let activeWt = wt
+    if (wtExists) {
+      if (git.syncBranch !== undefined) {
+        await git.syncBranch(wt.path).catch(() => null)
+      } else {
+        await git.status({ root: wt.path }).catch(() => null)
+      }
+      const refreshed = await readChatMeta(root, latest.chatId)
+      if (refreshed?.worktree !== undefined) {
+        activeLatest = refreshed
+        activeWt = refreshed.worktree
+      }
+    }
+
+    let remoteMerged = false
+    let remoteInfo: Awaited<ReturnType<NonNullable<typeof ctx.checkRemoteMerged>>> = null
+    if (input.force !== true && ctx.checkRemoteMerged !== undefined) {
+      const timeoutMs = Math.max(50, ctx.archiveRemoteCheckTimeoutMs)
+      let timer: NodeJS.Timeout | undefined
+      try {
+        remoteInfo = await Promise.race([
+          ctx.checkRemoteMerged(activeLatest).catch(() => null),
+          new Promise<null>(resolveTimeout => {
+            timer = setTimeout(() => resolveTimeout(null), timeoutMs)
+            timer.unref?.()
+          }),
+        ])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+      remoteMerged = remoteInfo?.merged === true
+    }
+
+    if (input.force !== true) {
+      const localCheck = await git.mergeCheck({
+        root: checkRoot,
+        branch: activeWt.branch,
+        baseRef: activeWt.baseBranch,
+      })
+      const dirtyFiles = wtExists ? localCheck.dirtyFiles : 0
+      const merged =
+        remoteMerged ||
+        (!wtExists && localCheck.headSha === null) ||
+        (localCheck.isAncestor && dirtyFiles === 0)
+      if (!merged) {
+        return {
+          archived: false,
+          blocked: {
+            reason: 'not_merged',
+            branch: activeWt.branch,
+            baseBranch: activeWt.baseBranch,
+            dirtyFiles,
+            unpushedCommits: localCheck.unpushedCommits,
+            ...(remoteInfo?.prState !== undefined ? { prState: remoteInfo.prState } : {}),
+            ...(remoteInfo?.prUrl !== undefined ? { prUrl: remoteInfo.prUrl } : {}),
+            ...(remoteInfo?.ciState !== undefined ? { ciState: remoteInfo.ciState } : {}),
+          },
+        }
+      }
+    }
+
+    const allMetas = await listChatMetas(root)
+    const normalizedWtPath = resolve(activeWt.path)
+    const sharedByOthers = allMetas.some(
+      other =>
+        other.chatId !== activeLatest.chatId &&
+        other.archived !== true &&
+        other.worktree !== undefined &&
+        other.worktree.cleanedAt === undefined &&
+        resolve(other.worktree.path) === normalizedWtPath,
+    )
+
+    await closeChatInternal(activeLatest.chatId)
+
+    const archivedSubtaskReasons =
+      input.archiveSubtasks !== false
+        ? await archiveLinkedSubtasks(
+            deps,
+            activeLatest,
+            allMetas,
+            input.force === true || input.forceSubtasks === true,
+          )
+        : new Map<string, 'merged' | 'abandoned'>()
+
+    let terminalsKilled = 0
+    let worktreeRemoved = false
+    let branchDeleted = false
+
+    if (!sharedByOthers && activeWt.managed && activeWt.cleanedAt === undefined) {
+      if (ctx.tmux !== undefined) {
+        const sessions = await ctx.tmux.list().catch(() => [])
+        for (const session of sessions) {
+          if (!isPathWithin(session.cwd, normalizedWtPath)) continue
+          try {
+            await ctx.tmux.kill(session.name)
+            terminalsKilled += 1
+          } catch (error) {
+            if (!(error instanceof TmuxSessionNotFoundError)) {
+              logger.warn(`failed to kill worktree terminal ${session.name}: ${(error as Error).message}`)
+            }
+          }
+        }
+      }
+
+      const forceCleanup = input.force === true || remoteMerged
+      await git.worktreeRemove({
+        root: projectRoot,
+        path: activeWt.path,
+        force: forceCleanup,
+      })
+      worktreeRemoved = true
+
+      if (activeWt.branch !== activeWt.baseBranch) {
+        try {
+          await git.branchDelete({
+            root: projectRoot,
+            branch: activeWt.branch,
+            force: true,
+          })
+          branchDeleted = true
+        } catch (error) {
+          if (
+            error instanceof ChatOpError ||
+            (typeof error === 'object' && error !== null && (error as { code?: string }).code === 'NOT_FOUND')
+          ) {
+            branchDeleted = false
+          } else {
+            throw error
+          }
+        }
+      }
+    }
+
+    const stamp = now().toISOString()
+    const reason = input.force === true ? 'abandoned' : 'merged'
+    const afterClose = (await readChatMeta(root, latest.chatId)) ?? latest
+    afterClose.archived = true
+    afterClose.archiveReason = reason
+    if (afterClose.closedAt === undefined) afterClose.closedAt = stamp
+    afterClose.updatedAt = stamp
+    if (!sharedByOthers && wt.managed && afterClose.worktree !== undefined) {
+      afterClose.worktree = {
+        ...afterClose.worktree,
+        cleanedAt: afterClose.worktree.cleanedAt ?? stamp,
+      }
+    }
+    if (
+      archivedSubtaskReasons.size > 0 &&
+      afterClose.subtasks !== undefined &&
+      afterClose.subtasks.length > 0
+    ) {
+      afterClose.subtasks = afterClose.subtasks.map(edge => {
+        const subReason = archivedSubtaskReasons.get(
+          `${edge.target.nodeId}\u0000${edge.target.chatId}`,
+        )
+        if (subReason === undefined) return edge
+        return {
+          ...edge,
+          snapshot: {
+            ...edge.snapshot,
+            archived: true,
+            ...(subReason === 'merged' ? { merged: true } : {}),
+            updatedAt: stamp,
+          },
+        }
+      })
+    }
+    await writeChatMeta(root, afterClose)
+    listSummaryCache.delete(latest.chatId)
+
+    await syncArchivedSubtaskToParent(ctx, afterClose, reason, stamp)
+    notifyChatsChanged()
+
+    return {
+      archived: true,
+      reason,
+      cleanup: {
+        worktreeRemoved,
+        branchDeleted,
+        terminalsKilled,
+        sharedByOthers,
+      },
+    }
+  })
+}

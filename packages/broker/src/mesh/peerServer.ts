@@ -28,7 +28,7 @@ import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import { silentLogger, type Logger } from '../log.js'
 import { rawToBuffer } from '../rpc/clientTypes.js'
 import { toProtocolError } from '../rpc/router.js'
-import { extractDeviceIdFromCert, type DeviceTlsMaterial } from './certManager.js'
+import { extractDeviceIdFromCert, type DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import type { DeviceRuntime, PeerSession } from './peerSession.js'
 
 export interface PeerServerOptions {

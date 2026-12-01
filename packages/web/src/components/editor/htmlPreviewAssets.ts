@@ -1,4 +1,4 @@
-import { imageMimeForPath, resolveLocalAssetPath } from './filePreviewUtils'
+import { imageMimeForPath, resolveLocalAssetPath } from '../../lib/filePreviewUtils'
 
 /** 单份 HTML 预览最多内联的本地资源数。 */
 export const MAX_HTML_LOCAL_ASSETS = 24

@@ -22,7 +22,7 @@ import {
   parseFileLinkHref,
   resolveLocalAssetPath,
   resolveLocalImagePath,
-} from './filePreviewUtils'
+} from '../../lib/filePreviewUtils'
 
 describe('filePreviewUtils', () => {
   it('解析 file:// 链接、行号锚点与相对链接，放行 http 外链', () => {

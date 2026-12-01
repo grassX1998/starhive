@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isApiError } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
 import { AGENT_UI } from '../../copy'
-import { changedKeys } from './agentModel'
+import { changedKeys } from '../../state/agent'
 import type { AgentConfigApi } from './agentApi'
 
 export type AgentConfigStatus = 'loading' | 'ready' | 'error'

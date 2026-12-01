@@ -4,7 +4,7 @@ import { Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AGENT_UI, relativeTime } from '../../../copy'
 import { Icon } from '../../../icons'
 import { lazyWithRecovery } from '../../../lazy'
-import { MODEL_ALIASES } from '../agentModel'
+import { MODEL_ALIASES } from '../../../state/agent'
 
 const MonacoPane = lazyWithRecovery(() => import('../../editor/MonacoPane'))
 

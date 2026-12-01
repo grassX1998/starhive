@@ -213,28 +213,6 @@ importers:
         specifier: ^8.18.2
         version: 8.18.2
 
-  packages/gateway:
-    dependencies:
-      '@starhive/launcher':
-        specifier: workspace:*
-        version: link:../launcher
-      '@starhive/protocol':
-        specifier: workspace:*
-        version: link:../protocol
-      '@starhive/release':
-        specifier: workspace:*
-        version: link:../release
-      ws:
-        specifier: ^8.23.0
-        version: 8.23.0
-    devDependencies:
-      '@starhive/broker':
-        specifier: workspace:*
-        version: link:../broker
-      '@types/ws':
-        specifier: ^8.18.2
-        version: 8.18.2
-
   packages/launcher: {}
 
   packages/protocol:

@@ -18,7 +18,8 @@ import {
   type ReactNode,
 } from 'react'
 
-import type { ConnectionEvent, UiConnection } from '../../conn/UiConnection'
+import type { ConnectionEvent } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_COLUMN_UI, CHAT_UI, KIND_LABEL, TASK_UI, deviceCapAvailable } from '../../copy'
 import { Icon } from '../../icons'
 import { chatOwnerProject } from '../../state/projects'
@@ -32,10 +33,10 @@ import {
 import {
   resolveParentForSubtask,
   resolveSubtasksForParent,
-} from '../sidebar/subtaskGraph'
-import type { AgentRuntimeSnapshot } from '../editor/AgentInspectorPanel'
+} from '../../state/subtaskGraph'
+import type { AgentRuntimeSnapshot } from '../../state/chat/types'
+import { ChatColumnHeader } from './ChatColumnHeader'
 import { ChatSession, type ChatSessionHandle } from './ChatSession'
-import { SessionStatusIcon } from './SessionStatusIcon'
 import { TaskContextBar } from './TaskContextBar'
 import { TaskDraftView } from './TaskDraftView'
 import {
@@ -597,8 +598,6 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         : current === undefined
           ? CHAT_COLUMN_UI.title
           : titles[current.chatId] ?? current.title ?? KIND_LABEL[current.engine]
-    const showHeader = !props.sidebarVisible
-
     return (
       <aside
         className="chat-col"
@@ -606,51 +605,14 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         aria-label={CHAT_COLUMN_UI.label}
         data-focus-region="chat"
       >
-        {showHeader ? (
-          <div className="chead">
-            {props.sidebarVisible ? null : (
-              <button
-                type="button"
-                className="ib"
-                title="显示侧栏"
-                aria-label="显示侧栏"
-                onClick={props.onShowSidebar}
-              >
-                <Icon name="side" />
-              </button>
-            )}
-            <div className="csw" data-chat-focus>
-              <Icon name={current?.engine ?? lastEngine} />
-              {current === undefined ? (
-                <b>{CHAT_COLUMN_UI.title}</b>
-              ) : (
-                <>
-                  <span className="t strong">{currentTitle}</span>
-                  <SessionStatusIcon chat={current} />
-                </>
-              )}
-            </div>
-            <button
-              type="button"
-              className="ib"
-              title={CHAT_UI.collapse}
-              aria-label={CHAT_UI.collapse}
-              onClick={() => props.onPatch({ layout: { chatCollapsed: true } })}
-            >
-              <Icon name="collapse" />
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            className="ib chat-float-collapse"
-            title={CHAT_UI.collapse}
-            aria-label={CHAT_UI.collapse}
-            onClick={() => props.onPatch({ layout: { chatCollapsed: true } })}
-          >
-            <Icon name="collapse" />
-          </button>
-        )}
+        <ChatColumnHeader
+          sidebarVisible={props.sidebarVisible}
+          current={current}
+          currentTitle={currentTitle}
+          lastEngine={lastEngine}
+          onShowSidebar={props.onShowSidebar}
+          onCollapse={() => props.onPatch({ layout: { chatCollapsed: true } })}
+        />
         {body}
       </aside>
     )

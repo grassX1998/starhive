@@ -1,0 +1,384 @@
+import type {
+  ChatCatalogCommand,
+  ChatCatalogModel,
+  ChatMode,
+  ChatToolDetail,
+} from '@starhive/protocol'
+
+import type {
+  AdapterCatalog,
+  AdapterEvent,
+  EngineStartOptions,
+  QueueEditRequest,
+  SendPayload,
+} from '../../contracts.js'
+import { isRecord, nonNegativeInt, positiveInt } from '../shared/parse.js'
+import type { AdapterPendingQueue } from '../shared/pendingQueue.js'
+import {
+  CLIENT_INFO,
+  PROTOCOL_VERSION,
+  composeAgyInstructions,
+  isAgyNativeMode,
+  modeOf,
+  supportsSystemPromptAppend,
+  type ActiveTurn,
+} from './helpers.js'
+import type { AgyInteractionStore } from './interactions.js'
+import {
+  contentText,
+  currentModelFromOptions,
+  parseAgyPlanEntries,
+  parseAgySessionModels,
+  parseAvailableCommands,
+  resolveAgyTurnOutcome,
+  usageFromResult,
+} from './protocol.js'
+import type { AgyToolTracker } from './tools.js'
+
+export interface AgySessionOpsHost {
+  readonly tools: AgyToolTracker
+  readonly interactions: AgyInteractionStore
+  readonly pendingQueue: AdapterPendingQueue
+
+  getSessionId(): string | undefined
+  setSessionId(sessionId: string): void
+  getMode(): ChatMode
+  setModeValue(mode: ChatMode): void
+  getEngineMode(): ChatMode
+  setEngineMode(mode: ChatMode): void
+  getModels(): ChatCatalogModel[]
+  setModels(models: ChatCatalogModel[]): void
+  getCurrentModel(): string | undefined
+  setCurrentModelValue(model: string): void
+  updateCurrentModel(model: string, publish?: boolean): void
+  getCommands(): ChatCatalogCommand[]
+  setCommands(commands: ChatCatalogCommand[]): void
+  isReady(): boolean
+  setReady(ready: boolean): void
+  isClosed(): boolean
+  isExitEmitted(): boolean
+  getActiveTurn(): ActiveTurn | null
+  setActiveTurn(turn: ActiveTurn | null): void
+  getAutoDrainPaused(): boolean
+  setAutoDrainPaused(paused: boolean): void
+  getInterruptingForSend(): boolean
+  setInterruptingForSend(value: boolean): void
+
+  request(method: string, params: unknown): Promise<unknown>
+  startTurn(payload: SendPayload): Promise<void>
+  steerActiveTurn(payload: SendPayload): Promise<void>
+  drainNextQueued(): Promise<void>
+  emitResultUsage(result: unknown): void
+  catalogSnapshot(): AdapterCatalog
+  pushReasoningDelta(text: string): void
+  flushReasoning(): void
+  emitTodo(items: ReturnType<typeof parseAgyPlanEntries>): void
+  emitQueue(): void
+  emitEvent(event: AdapterEvent): void
+  redact(text: string): string
+  redactDetail(detail: ChatToolDetail): ChatToolDetail
+}
+
+/** 完成 agy ACP 协议握手、会话新建/恢复以及模式/模型还原。 */
+export async function initializeAgySession(
+  host: AgySessionOpsHost,
+  options: EngineStartOptions,
+): Promise<void> {
+  const init = await host.request('initialize', {
+    protocolVersion: PROTOCOL_VERSION,
+    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    clientInfo: CLIENT_INFO,
+  })
+  const mcpServers = options.runtime.mcpServers ?? []
+  const instructions = composeAgyInstructions(
+    options.runtime.instructions,
+    options.planDir,
+    options.runtime.env,
+  )
+  const appendSupported = supportsSystemPromptAppend(init)
+  const additionalDirs =
+    options.runtime.configDir.length > 0 ? { additionalDirectories: [options.runtime.configDir] } : {}
+
+  let result: unknown
+  let sessionId: string | undefined
+  if (options.resumeId !== undefined) {
+    try {
+      result = await host.request('session/resume', {
+        sessionId: options.resumeId,
+        cwd: options.cwd,
+        mcpServers,
+        ...additionalDirs,
+      })
+      sessionId = options.resumeId
+    } catch (error) {
+      host.emitEvent({
+        type: 'notice',
+        level: 'warn',
+        code: 'agy_resume_failed',
+        message: host
+          .redact(`无法恢复 Antigravity 会话，已新建会话：${(error as Error).message}`)
+          .slice(0, 2000),
+      })
+    }
+  }
+  if (sessionId === undefined) {
+    const params: Record<string, unknown> = { cwd: options.cwd, mcpServers, ...additionalDirs }
+    if (instructions.length > 0 && appendSupported) {
+      params._meta = { antigravity: { systemPrompt: { append: instructions } } }
+    }
+    result = await host.request('session/new', params)
+    const record = isRecord(result) ? result : {}
+    if (typeof record.sessionId !== 'string' || record.sessionId.length === 0) {
+      throw new Error('agy session/new response missing sessionId')
+    }
+    sessionId = record.sessionId
+  }
+  host.setSessionId(sessionId)
+  const parsedModels = parseAgySessionModels(result)
+  host.setModels(parsedModels.models)
+  if (parsedModels.currentModel !== undefined) host.setCurrentModelValue(parsedModels.currentModel)
+  host.emitEvent({ type: 'engine_session', resumeId: sessionId })
+
+  const engineMode = modeOf(result) ?? 'default'
+  host.setEngineMode(engineMode)
+  const mode = host.getMode()
+  if (isAgyNativeMode(mode) && mode !== engineMode) {
+    await host.request('session/set_mode', { sessionId, modeId: mode }).then(
+      () => {
+        host.setEngineMode(mode)
+      },
+      (error: Error) => {
+        host.emitEvent({
+          type: 'notice',
+          level: 'warn',
+          code: 'agy_mode_restore_failed',
+          message: host.redact(`恢复模式 ${mode} 失败：${error.message}`).slice(0, 2000),
+        })
+      },
+    )
+  }
+  const model = options.model
+  if (model !== undefined && model !== host.getCurrentModel()) {
+    try {
+      await host.request('session/set_model', { sessionId, modelId: model })
+      host.updateCurrentModel(model, false)
+    } catch (error) {
+      host.emitEvent({
+        type: 'notice',
+        level: 'warn',
+        code: 'agy_model_restore_failed',
+        message: host.redact(`恢复模型 ${model} 失败：${(error as Error).message}`).slice(0, 2000),
+      })
+    }
+  }
+  host.setReady(true)
+  host.emitEvent({ type: 'catalog', catalog: host.catalogSnapshot() })
+}
+
+/** 处理 agy 排队消息编辑（cancel / replace / steer）。 */
+export async function editAgyQueue(
+  host: AgySessionOpsHost,
+  req: QueueEditRequest,
+): Promise<void> {
+  if (host.isClosed()) throw new Error('agy adapter is closed')
+  if (req.op === 'cancel') {
+    host.pendingQueue.cancel(req.clientMessageId)
+    if (!host.pendingQueue.hasInterrupt()) host.setInterruptingForSend(false)
+    host.emitQueue()
+    return
+  }
+  if (req.op === 'replace') {
+    host.pendingQueue.replace(req.clientMessageId, req.text ?? '')
+    host.emitQueue()
+    return
+  }
+  if (req.op === 'steer') {
+    const { item } = host.pendingQueue.requireQueued(req.clientMessageId)
+    host.pendingQueue.markSending(item)
+    host.emitQueue()
+    const steerPayload: SendPayload = {
+      ...item.payload,
+      clientMessageId: item.clientMessageId,
+      delivery: 'steer',
+    }
+    try {
+      if (host.getActiveTurn() !== null) {
+        await host.steerActiveTurn(steerPayload)
+      } else {
+        host.setAutoDrainPaused(false)
+        await host.startTurn(steerPayload)
+      }
+    } catch (error) {
+      if (!host.isClosed() && !host.isExitEmitted() && host.pendingQueue.restoreQueued(item)) {
+        host.emitQueue()
+      }
+      throw error
+    }
+    host.pendingQueue.remove(item)
+    if (!host.pendingQueue.hasInterrupt()) host.setInterruptingForSend(false)
+    host.emitQueue()
+    return
+  }
+  throw new Error(`agy adapter does not support queueEdit ${req.op}`)
+}
+
+/** 处理 agy ACP `session/update` 通知，将增量文本、思考、工具、用量与目录更新映射为 AdapterEvent。 */
+export function handleAgyNotification(
+  host: AgySessionOpsHost,
+  method: string,
+  params: unknown,
+): void {
+  if (method !== 'session/update' || !isRecord(params)) return
+  const sessionId = host.getSessionId()
+  if (sessionId !== undefined && params.sessionId !== sessionId) return
+  const update = isRecord(params.update) ? params.update : null
+  if (update === null) return
+
+  switch (update.sessionUpdate) {
+    case 'agent_message_chunk': {
+      host.flushReasoning()
+      const text = contentText(update.content)
+      if (text.length === 0) return
+      const active = host.getActiveTurn()
+      if (active !== null) active.text += text
+      host.emitEvent({ type: 'text_delta', text })
+      return
+    }
+    case 'agent_thought_chunk': {
+      const text = contentText(update.content)
+      if (text.length > 0) host.pushReasoningDelta(text)
+      return
+    }
+    case 'tool_call':
+    case 'tool_call_update':
+      host.tools.handleUpdate(update, {
+        sessionId,
+        redact: text => host.redact(text),
+        redactDetail: detail => host.redactDetail(detail),
+        onFirstSeen: () => host.flushReasoning(),
+        onTodo: items => host.emitTodo(items),
+        onQuestion: (id, questions) => host.interactions.registerQuestion(id, questions),
+        emit: event => host.emitEvent(event),
+      })
+      return
+    case 'usage_update': {
+      const used = nonNegativeInt(update.used)
+      if (used === undefined) return
+      const size = positiveInt(update.size)
+      const currentModel = host.getCurrentModel()
+      host.emitEvent({
+        type: 'usage',
+        context: { usedTokens: used, ...(size !== undefined ? { limitTokens: size } : {}) },
+        ...(currentModel !== undefined ? { model: currentModel } : {}),
+      })
+      return
+    }
+    case 'session_info_update': {
+      const title = typeof update.title === 'string' ? update.title.trim().slice(0, 200) : ''
+      if (title.length > 0) host.emitEvent({ type: 'title', title })
+      return
+    }
+    case 'current_mode_update': {
+      const modeId = update.currentModeId
+      if (typeof modeId !== 'string' || !isAgyNativeMode(modeId) || modeId === host.getEngineMode()) {
+        return
+      }
+      host.setEngineMode(modeId)
+      if (host.getMode() !== modeId && isAgyNativeMode(host.getMode())) {
+        host.setModeValue(modeId)
+        if (host.isReady()) host.emitEvent({ type: 'catalog', catalog: host.catalogSnapshot() })
+      }
+      return
+    }
+    case 'config_option_update': {
+      const model = currentModelFromOptions(update.configOptions, host.getModels())
+      if (model !== undefined) host.updateCurrentModel(model)
+      return
+    }
+    case 'available_commands_update': {
+      const next = parseAvailableCommands(update.availableCommands)
+      if (JSON.stringify(next) === JSON.stringify(host.getCommands())) return
+      host.setCommands(next)
+      if (host.isReady()) host.emitEvent({ type: 'catalog', catalog: host.catalogSnapshot() })
+      return
+    }
+    case 'plan':
+      if (Array.isArray(update.entries)) host.emitTodo(parseAgyPlanEntries(update.entries))
+      return
+    default:
+      return
+  }
+}
+
+/** 结算 agy 本轮响应：处理 steer 窗口竞态、用量上报、最终文本与排队消息推进。 */
+export function finishAgyTurn(
+  host: AgySessionOpsHost,
+  turn: ActiveTurn,
+  promptGen: number,
+  result: unknown,
+  error: Error | undefined,
+): void {
+  if (host.getActiveTurn() !== turn) return
+  if (promptGen !== turn.promptGen) {
+    if (turn.steerWindow?.prevGen === promptGen) {
+      turn.steerWindow.outcome = { result, error }
+      return
+    }
+    host.emitResultUsage(result)
+    return
+  }
+  host.setActiveTurn(null)
+  host.flushReasoning()
+  host.interactions.cancelPermissions()
+  if (host.isExitEmitted()) return
+
+  const record = isRecord(result) ? result : {}
+  const stopReason = typeof record.stopReason === 'string' ? record.stopReason : undefined
+  const usage = isRecord(record.usage) ? usageFromResult(record.usage) : undefined
+  if (usage !== undefined) {
+    const currentModel = host.getCurrentModel()
+    host.emitEvent({
+      type: 'usage',
+      ...usage,
+      ...(currentModel !== undefined ? { model: currentModel } : {}),
+    })
+  }
+  const text = turn.text
+  if (text.length > 0) host.emitEvent({ type: 'assistant_message', text })
+
+  const outcome = resolveAgyTurnOutcome({
+    text,
+    stopReason,
+    hasUsage: usage !== undefined,
+    error,
+    interruptingForSend: host.getInterruptingForSend(),
+    redact: value => host.redact(value),
+  })
+  for (const event of outcome.events) host.emitEvent(event)
+  const state = outcome.state
+  host.emitEvent({
+    type: 'turn_finished',
+    turnId: turn.turnId,
+    state,
+    ...(state === 'interrupted' ? { reason: 'user_interrupt' as const } : {}),
+  })
+
+  if (host.isClosed() || host.isExitEmitted() || host.pendingQueue.isEmpty()) {
+    host.setInterruptingForSend(false)
+    return
+  }
+  if (state === 'completed' && !host.getAutoDrainPaused()) {
+    host.setInterruptingForSend(false)
+    void host.drainNextQueued()
+    return
+  }
+  if (state === 'interrupted' && host.getInterruptingForSend()) {
+    host.setInterruptingForSend(false)
+    if (host.pendingQueue.peek()?.delivery === 'interrupt') void host.drainNextQueued()
+    return
+  }
+  if (state === 'failed') {
+    host.setInterruptingForSend(false)
+    host.setAutoDrainPaused(true)
+  }
+}

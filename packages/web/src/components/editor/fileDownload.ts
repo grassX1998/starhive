@@ -1,4 +1,5 @@
-import { ConnectionError, type UiConnection } from '../../conn/UiConnection'
+import { ConnectionError } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { remoteBasename } from './editorTypes'
 
 /** 浏览器通过分块读取 + Blob 触发下载的单文件大小上限（100 MiB），防止 OOM。 */

@@ -47,7 +47,7 @@ function failure(code: ReleaseErrorCode, message: string): {
   return { ok: false, error: { code, message } }
 }
 
-function assertEd25519Public(state: KeyObject, label: string): void {
+function assertEd25519Key(state: KeyObject, label: string): void {
   if (state.asymmetricKeyType !== 'ed25519') {
     throw new ReleaseError('BAD_KEY', `${label} is not an ed25519 key`)
   }
@@ -65,7 +65,7 @@ function publicKeyObjectFromPem(publicKeyPem: string): KeyObject {
   } catch {
     throw new ReleaseError('BAD_KEY', 'trusted public key is not a valid PEM key')
   }
-  assertEd25519Public(publicKey, 'trusted public key')
+  assertEd25519Key(publicKey, 'trusted public key')
   return publicKey
 }
 
@@ -81,7 +81,7 @@ function publicKeyPemFromPrivate(privateKeyPem: string): string {
   } catch {
     throw new ReleaseError('BAD_KEY', 'signing key is not a valid PEM private key')
   }
-  assertEd25519Public(privateKey, 'signing key')
+  assertEd25519Key(privateKey, 'signing key')
   try {
     return createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString()
   } catch {
@@ -150,7 +150,7 @@ export function signManifest(manifestJsonBytes: Uint8Array, privateKeyPem: strin
   } catch {
     throw new ReleaseError('BAD_KEY', 'signing key is not a valid PEM private key')
   }
-  assertEd25519Public(privateKey, 'signing key')
+  assertEd25519Key(privateKey, 'signing key')
   return sign(null, Buffer.from(manifestJsonBytes), privateKey).toString('base64')
 }
 

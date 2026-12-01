@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import type { ChatCatalogFeature, ChatSummary } from '@starhive/protocol'
 
-import type { GitDiffBranchResult, UiConnection } from '../../conn/UiConnection'
+import type { GitDiffBranchResult } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
 import { ScrollPane } from '../../layout'
 import { foldChatStreamEvents, type ChatItem } from '../../state/chatStore'
@@ -10,7 +11,7 @@ import { Button, EmptyState, Notice, Spinner } from '../../ui'
 import { createSessionBlobLoader } from '../chat/chatBlobCache'
 import { CHILD_LIVE_REFRESH_MS, describeChildHistoryError } from '../chat/chatCache'
 import { MessageList } from '../chat/MessageList'
-import { parseUnifiedDiff } from '../chat/unifiedDiff'
+import { parseUnifiedDiff } from '../../lib/unifiedDiff'
 import { joinRemotePath, type SubtaskDoc } from './editorTypes'
 
 /** Subtask 只读下钻查看器启用的展示能力集，与主对话 MessageList 对齐。 */

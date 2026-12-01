@@ -3,11 +3,11 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, wr
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import {
-  collectDarwinPackages,
-  writeJoinScript,
-} from '../../packages/gateway/src/join-script.ts'
-import { renderJoinScript, sha256File } from './templates.mjs'
+import { sha256File, shellQuote as shq, waitFor } from '../lib/common.mjs'
+import { collectDarwinPackages, writeJoinScript } from './join-script.mjs'
+import { renderJoinScript } from './templates.mjs'
+
+export { shq, waitFor }
 
 export function log(message) {
   process.stdout.write(`[install-net] ${message}\n`)
@@ -57,15 +57,6 @@ export function curlHealth(url, extraArgs = []) {
   return runQuiet('curl', ['-fsSk', '--noproxy', '*', ...extraArgs, url]) !== undefined
 }
 
-export async function waitFor(description, check, timeoutMs = 60_000, intervalMs = 1_000) {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    if (await check()) return
-    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${description}`)
-    await new Promise(resolveWait => setTimeout(resolveWait, intervalMs))
-  }
-}
-
 /* ------------------------------------------------------------------ */
 /* init                                                                 */
 /* ------------------------------------------------------------------ */
@@ -95,10 +86,6 @@ export function sshArgs(options, extra = []) {
 }
 
 /** 远端脚本经 `sh -c` 进入 argv（不含密钥）；密钥与二进制只经 stdin 的 tar 流送入。 */
-export function shq(value) {
-  return `'${String(value).replace(/'/g, `'\\''`)}'`
-}
-
 export function runSsh(options, script, stdin) {
   return execFileSync('ssh', [...sshArgs(options), `sh -c ${shq(script)}`], {
     input: stdin ?? '',

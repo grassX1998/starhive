@@ -2,7 +2,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 
 import type { ErrorCode } from '@starhive/protocol'
 
-import { redactSecrets } from '../scm/redact.js'
+import { redactSecrets } from '../shared/redact.js'
 
 /** git.* 操作失败：`code` 直接作为 res 帧 error.code。 */
 export class GitError extends Error {

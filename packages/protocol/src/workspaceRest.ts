@@ -1,7 +1,6 @@
 import { z } from 'zod'
 
 import { nonEmptyStringSchema, timestampSchema } from './common.js'
-import { httpUrlSchema } from './releases.js'
 import { workspaceIdSchema, workspaceRoleSchema } from './workspace.js'
 
 /** Workspace 成员展示项（GET /api/workspace/status）。 */
@@ -124,17 +123,3 @@ export const workspaceRevokeMemberResponseSchema = z
   .strict()
 
 export type WorkspaceRevokeMemberResponse = z.infer<typeof workspaceRevokeMemberResponseSchema>
-
-/** Zero-Hub 节点直连 GitHub Release 三件套热更新 RPC 请求体。 */
-export const brokerDirectUpdateBodySchema = z
-  .object({
-    updateId: nonEmptyStringSchema,
-    version: nonEmptyStringSchema,
-    tgzUrl: httpUrlSchema,
-    manifestUrl: httpUrlSchema,
-    sigUrl: httpUrlSchema,
-    proxyUrl: httpUrlSchema.optional(),
-  })
-  .strict()
-
-export type BrokerDirectUpdateBody = z.infer<typeof brokerDirectUpdateBodySchema>

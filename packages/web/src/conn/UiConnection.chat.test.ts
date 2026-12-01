@@ -2,7 +2,9 @@ import type { ChatEvent, ChatSummary, DeviceSummary } from '@starhive/protocol'
 import { FEATURE_QUERY, hasEnginesV2, parseFeatureHeader } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
-import { bytesToBase64, UI_FEATURES, UiConnection, type ConnectionEvent, type SocketLike } from './UiConnection'
+import { bytesToBase64 } from './helpers'
+import type { ConnectionEvent, SocketLike } from './types'
+import { UI_FEATURES, UiConnection } from './UiConnection'
 
 const DEVICE: DeviceSummary = {
   deviceId: 'd-1',

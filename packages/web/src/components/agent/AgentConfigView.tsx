@@ -37,7 +37,7 @@ import {
   visibleItems,
   type AgentSection,
   type Scope,
-} from './agentModel'
+} from '../../state/agent'
 import { useAgentConfig } from './useAgentConfig'
 
 export interface AgentConfigViewProps {

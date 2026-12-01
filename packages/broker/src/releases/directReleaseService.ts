@@ -1,36 +1,38 @@
-import { randomBytes, randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
-import {
-  DEFAULT_GITHUB_API_BASE_URL,
-  DEFAULT_GITHUB_RELEASE_REPO,
-  DEFAULT_RELEASE_POLL_INTERVAL_MS,
-  normalizePlatform,
-  type ArtifactKind,
-  type AutoUpdatePolicyState,
-  type BrokerDirectUpdateBody,
-  type BrokerEvtBody,
-  type GitHubReleaseAssetSummary,
-  type GitHubReleaseItem,
-  type GitHubReleasesResponse,
-  type GitHubSyncRequest,
-  type GitHubSyncResponse,
-  type ReleaseSourceConfig,
-  type ReleaseSourceUpdateRequest,
-  type UpdateAvailable,
-  type UpdatePhase,
-  type UpdateRecord,
+import type {
+  AutoUpdatePolicyState,
+  BrokerDirectUpdateBody,
+  BrokerEvtBody,
+  GitHubReleaseAssetSummary,
+  GitHubReleaseItem,
+  GitHubReleasesResponse,
+  GitHubSyncRequest,
+  GitHubSyncResponse,
+  ReleaseSourceConfig,
+  ReleaseSourceUpdateRequest,
+  UpdateAvailable,
+  UpdatePhase,
+  UpdateRecord,
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
-import { BrokerRequestError } from '../rpc/router.js'
+import { atomicWriteJsonSync } from '../shared/atomicFs.js'
+import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import {
-  fetchBrokerReleaseHttp,
-  redactProxyPassword,
-  redactSecretText,
-} from './httpClient.js'
+  defaultReleaseSource,
+  fetchGitHubReleasesRaw,
+  findBrokerDirectUpdateAsset,
+  findLatestBrokerUpdate,
+  hasIncompleteAssetApiUrls,
+  parseGitHubReleasesList,
+  type CachedReleasesFile,
+  type StoredReleaseSource,
+} from './githubApi.js'
+import { redactProxyPassword, redactSecretText } from './httpClient.js'
 
 export const WORKSPACE_RELEASE_SOURCE_KEY = 'release.source'
 export const WORKSPACE_RELEASE_TOKEN_SECRET = 'release.github_token'
@@ -38,169 +40,6 @@ export const WORKSPACE_AUTO_UPDATE_KEY = 'release.auto_update'
 
 const SOURCE_FILE = 'release-source.json'
 const CACHE_FILE = 'github-releases.json'
-const ASSET_PATTERN =
-  /^starhive-(gateway|broker|runtime|launcher)-(.+)-(linux-x64|darwin-arm64|darwin-x64|any)\.(tgz|manifest\.json|manifest\.sig)$/
-
-interface StoredReleaseSource {
-  enabled: boolean
-  repo: string
-  apiBaseUrl: string
-  pollIntervalMs: number
-  includePrerelease: boolean
-  proxyUrl?: string
-  token?: string
-}
-
-interface CachedAssetTriplet {
-  kind: ArtifactKind
-  platform: string
-  version: string
-  sizeBytes: number
-  tgzUrl: string
-  tgzApiUrl?: string
-  manifestUrl: string
-  manifestApiUrl?: string
-  sigUrl: string
-  sigApiUrl?: string
-}
-
-interface CachedGitHubRelease {
-  tagName: string
-  version: string
-  name: string
-  body: string
-  htmlUrl: string
-  publishedAt: string
-  prerelease: boolean
-  assets: CachedAssetTriplet[]
-}
-
-interface CachedReleasesFile {
-  etag?: string
-  lastSyncedAt?: string
-  lastError?: string
-  releases: CachedGitHubRelease[]
-}
-
-interface RawGitHubAsset {
-  name?: unknown
-  size?: unknown
-  url?: unknown
-  browser_download_url?: unknown
-}
-
-interface RawGitHubRelease {
-  tag_name?: unknown
-  name?: unknown
-  body?: unknown
-  html_url?: unknown
-  published_at?: unknown
-  created_at?: unknown
-  draft?: unknown
-  prerelease?: unknown
-  assets?: unknown
-}
-
-function atomicWriteJson(filePath: string, data: unknown): void {
-  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
-  const tmp = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
-  chmodSync(tmp, 0o600)
-  renameSync(tmp, filePath)
-}
-
-function defaultSource(): StoredReleaseSource {
-  return {
-    enabled: true,
-    repo: DEFAULT_GITHUB_RELEASE_REPO,
-    apiBaseUrl: DEFAULT_GITHUB_API_BASE_URL,
-    pollIntervalMs: DEFAULT_RELEASE_POLL_INTERVAL_MS,
-    includePrerelease: false,
-  }
-}
-
-function parseSemverCore(ver: string): [number, number, number] | null {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(ver.trim())
-  if (m === null) return null
-  return [Number(m[1]), Number(m[2]), Number(m[3])]
-}
-
-function isNewerVersion(candidate: string, current: string): boolean {
-  if (candidate === current) return false
-  const a = parseSemverCore(candidate)
-  const b = parseSemverCore(current)
-  if (a === null || b === null) return candidate > current
-  for (let i = 0; i < 3; i += 1) {
-    if (a[i]! !== b[i]!) return a[i]! > b[i]!
-  }
-  return false
-}
-
-function parseReleaseAssets(rawAssets: unknown): CachedAssetTriplet[] {
-  if (!Array.isArray(rawAssets)) return []
-  const byKey = new Map<
-    string,
-    {
-      kind: ArtifactKind
-      platform: string
-      version: string
-      sizeBytes: number
-      tgzUrl?: string
-      tgzApiUrl?: string
-      manifestUrl?: string
-      manifestApiUrl?: string
-      sigUrl?: string
-      sigApiUrl?: string
-    }
-  >()
-  for (const raw of rawAssets) {
-    const item = raw as RawGitHubAsset
-    if (typeof item?.name !== 'string') continue
-    const browserUrl =
-      typeof item.browser_download_url === 'string' ? item.browser_download_url.trim() : ''
-    const apiUrl = typeof item.url === 'string' && item.url.trim() !== '' ? item.url.trim() : browserUrl
-    if (browserUrl === '' && apiUrl === '') continue
-    const effectiveDownloadUrl = browserUrl !== '' ? browserUrl : apiUrl
-    const match = ASSET_PATTERN.exec(item.name)
-    if (match === null) continue
-    const kind = match[1] as ArtifactKind
-    const version = match[2] as string
-    const platform = match[3] as string
-    const ext = match[4] as string
-    const key = `${kind}:${platform}:${version}`
-    const slot = byKey.get(key) ?? { kind, platform, version, sizeBytes: 0 }
-    if (ext === 'tgz') {
-      slot.tgzUrl = effectiveDownloadUrl
-      slot.tgzApiUrl = apiUrl
-      slot.sizeBytes = typeof item.size === 'number' && Number.isFinite(item.size) ? item.size : 0
-    } else if (ext === 'manifest.json') {
-      slot.manifestUrl = effectiveDownloadUrl
-      slot.manifestApiUrl = apiUrl
-    } else if (ext === 'manifest.sig') {
-      slot.sigUrl = effectiveDownloadUrl
-      slot.sigApiUrl = apiUrl
-    }
-    byKey.set(key, slot)
-  }
-  const out: CachedAssetTriplet[] = []
-  for (const slot of byKey.values()) {
-    if (slot.tgzUrl !== undefined && slot.manifestUrl !== undefined && slot.sigUrl !== undefined) {
-      out.push({
-        kind: slot.kind,
-        platform: slot.platform,
-        version: slot.version,
-        sizeBytes: slot.sizeBytes,
-        tgzUrl: slot.tgzUrl,
-        ...(slot.tgzApiUrl !== undefined ? { tgzApiUrl: slot.tgzApiUrl } : {}),
-        manifestUrl: slot.manifestUrl,
-        ...(slot.manifestApiUrl !== undefined ? { manifestApiUrl: slot.manifestApiUrl } : {}),
-        sigUrl: slot.sigUrl,
-        ...(slot.sigApiUrl !== undefined ? { sigApiUrl: slot.sigApiUrl } : {}),
-      })
-    }
-  }
-  return out
-}
 
 export interface BrokerDirectReleaseServiceOptions {
   root: string
@@ -249,12 +88,12 @@ export class BrokerDirectReleaseService {
   }
 
   private loadLocalSource(): StoredReleaseSource {
-    if (!existsSync(this.sourcePath)) return defaultSource()
+    if (!existsSync(this.sourcePath)) return defaultReleaseSource()
     try {
       const parsed = JSON.parse(readFileSync(this.sourcePath, 'utf8')) as Partial<StoredReleaseSource>
-      return { ...defaultSource(), ...parsed }
+      return { ...defaultReleaseSource(), ...parsed }
     } catch {
-      return defaultSource()
+      return defaultReleaseSource()
     }
   }
 
@@ -274,10 +113,12 @@ export class BrokerDirectReleaseService {
   }
 
   private getEffectiveSource(): StoredReleaseSource {
-    const fromNs2 = this.workspace?.getConfig<Partial<StoredReleaseSource>>(WORKSPACE_RELEASE_SOURCE_KEY)
+    const fromNs2 = this.workspace?.getConfig<Partial<StoredReleaseSource>>(
+      WORKSPACE_RELEASE_SOURCE_KEY,
+    )
     const tokenFromNs2 = this.workspace?.store.readSecret(WORKSPACE_RELEASE_TOKEN_SECRET)
     const merged: StoredReleaseSource = {
-      ...defaultSource(),
+      ...defaultReleaseSource(),
       ...this.localSource,
       ...(fromNs2 ?? {}),
     }
@@ -309,7 +150,9 @@ export class BrokerDirectReleaseService {
   }
 
   private getAutoUpdateState(): AutoUpdatePolicyState {
-    const fromNs2 = this.workspace?.getConfig<Partial<AutoUpdatePolicyState>>(WORKSPACE_AUTO_UPDATE_KEY)
+    const fromNs2 = this.workspace?.getConfig<Partial<AutoUpdatePolicyState>>(
+      WORKSPACE_AUTO_UPDATE_KEY,
+    )
     return {
       gateway: false,
       devices: fromNs2?.devices !== undefined ? { ...fromNs2.devices } : {},
@@ -387,17 +230,22 @@ export class BrokerDirectReleaseService {
             : {}),
     }
     this.localSource = next
-    atomicWriteJson(this.sourcePath, next)
+    atomicWriteJsonSync(this.sourcePath, next, 0o600)
 
     if (this.workspace !== null && this.workspace.isTrusted) {
       const { token: _secret, ...publicFields } = next
       await this.workspace.putConfig(WORKSPACE_RELEASE_SOURCE_KEY, publicFields)
       if (patch.token !== undefined) {
         if (patch.token === '') {
-          const { delta } = this.workspace.store.deleteConfig(`secret:${WORKSPACE_RELEASE_TOKEN_SECRET}`)
+          const { delta } = this.workspace.store.deleteConfig(
+            `secret:${WORKSPACE_RELEASE_TOKEN_SECRET}`,
+          )
           await this.workspace.syncEngine.broadcastLocalDelta(delta)
         } else {
-          const { delta } = this.workspace.store.putSecret(WORKSPACE_RELEASE_TOKEN_SECRET, patch.token)
+          const { delta } = this.workspace.store.putSecret(
+            WORKSPACE_RELEASE_TOKEN_SECRET,
+            patch.token,
+          )
           await this.workspace.syncEngine.broadcastLocalDelta(delta)
         }
       }
@@ -405,110 +253,43 @@ export class BrokerDirectReleaseService {
     return this.toPublicSource(next)
   }
 
-  private hasIncompleteApiUrls(): boolean {
-    return this.cache.releases.some(rel =>
-      rel.assets.some(
-        asset =>
-          asset.tgzApiUrl === undefined ||
-          asset.manifestApiUrl === undefined ||
-          asset.sigApiUrl === undefined,
-      ),
-    )
-  }
-
   async sync(_req?: GitHubSyncRequest): Promise<GitHubSyncResponse> {
     const src = this.getEffectiveSource()
     this.syncing = true
     try {
-      const base = src.apiBaseUrl.replace(/\/+$/, '')
-      const url = `${base}/repos/${src.repo}/releases?per_page=15`
-      const headers: Record<string, string> = {
-        accept: 'application/vnd.github+json',
-        'user-agent': 'starhive-broker-direct',
-      }
-      if (src.token !== undefined && src.token.trim() !== '') {
-        headers.authorization = `Bearer ${src.token.trim()}`
-      }
       // 若旧缓存缺少 GitHub Asset API URL，则跳过 If-None-Match 强制刷新一次补齐。
-      if (this.cache.etag !== undefined && !this.hasIncompleteApiUrls()) {
-        headers['if-none-match'] = this.cache.etag
-      }
-      let status: number
-      let etag: string | undefined
-      let rawList: unknown
-      if (this.fetchImpl !== undefined) {
-        const res = await this.fetchImpl(url, { headers, signal: AbortSignal.timeout(15_000) })
-        status = res.status
-        etag = res.headers.get('etag') ?? undefined
-        if (status >= 200 && status < 300) {
-          rawList = (await res.json()) as unknown
-        }
-      } else {
-        const res = await fetchBrokerReleaseHttp({
-          url,
-          headers,
-          timeoutMs: 15_000,
-          maxBytes: 16 * 1024 * 1024,
-          ...(src.proxyUrl !== undefined && src.proxyUrl !== '' ? { proxyUrl: src.proxyUrl } : {}),
-        })
-        status = res.status
-        etag = res.headers.etag
-        if (status >= 200 && status < 300) {
-          rawList = JSON.parse(res.body.toString('utf8')) as unknown
-        }
-      }
+      const ifNoneMatch =
+        this.cache.etag !== undefined && !hasIncompleteAssetApiUrls(this.cache.releases)
+          ? this.cache.etag
+          : undefined
+      const { status, etag, rawList } = await fetchGitHubReleasesRaw({
+        source: src,
+        ...(ifNoneMatch !== undefined ? { etag: ifNoneMatch } : {}),
+        ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
+      })
       const syncedAt = this.now().toISOString()
 
       if (status === 304) {
         this.cache.lastSyncedAt = syncedAt
         delete this.cache.lastError
-        atomicWriteJson(this.cachePath, this.cache)
-        return {
-          importedCount: 0,
-          notModified: true,
-          state: this.getState(),
-        }
+        atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
+        return { importedCount: 0, notModified: true, state: this.getState() }
       }
       if (status < 200 || status >= 300) {
         const msg = `GitHub Releases API returned HTTP ${status}`
         this.cache.lastSyncedAt = syncedAt
         this.cache.lastError = msg
-        atomicWriteJson(this.cachePath, this.cache)
+        atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
         return { importedCount: 0, notModified: false, state: this.getState() }
       }
 
-      const items = Array.isArray(rawList) ? rawList : []
-      const parsed: CachedGitHubRelease[] = []
-      for (const raw of items) {
-        const item = raw as RawGitHubRelease
-        if (item?.draft === true) continue
-        if (item?.prerelease === true && !src.includePrerelease) continue
-        if (typeof item?.tag_name !== 'string' || typeof item.html_url !== 'string') continue
-        const version = item.tag_name.trim().replace(/^v/i, '')
-        const publishedAt =
-          typeof item.published_at === 'string'
-            ? item.published_at
-            : typeof item.created_at === 'string'
-              ? item.created_at
-              : syncedAt
-        parsed.push({
-          tagName: item.tag_name,
-          version,
-          name: typeof item.name === 'string' && item.name.trim() !== '' ? item.name : item.tag_name,
-          body: typeof item.body === 'string' ? item.body : '',
-          htmlUrl: item.html_url,
-          publishedAt,
-          prerelease: item.prerelease === true,
-          assets: parseReleaseAssets(item.assets),
-        })
-      }
-
+      const parsed = parseGitHubReleasesList(rawList, src.includePrerelease, syncedAt)
       this.cache = {
         ...(etag !== undefined ? { etag } : {}),
         lastSyncedAt: syncedAt,
         releases: parsed,
       }
-      atomicWriteJson(this.cachePath, this.cache)
+      atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
       return {
         importedCount: parsed.reduce((sum, r) => sum + r.assets.length, 0),
         notModified: false,
@@ -520,7 +301,7 @@ export class BrokerDirectReleaseService {
       this.logger.warn(`direct github release sync failed: ${msg}`)
       this.cache.lastSyncedAt = this.now().toISOString()
       this.cache.lastError = msg
-      atomicWriteJson(this.cachePath, this.cache)
+      atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
       return { importedCount: 0, notModified: false, state: this.getState() }
     } finally {
       this.syncing = false
@@ -529,19 +310,7 @@ export class BrokerDirectReleaseService {
 
   /** 按设备 os/arch 与当前版本判定是否存在可直连更新的更高版本。 */
   getUpdateAvailable(os: string, arch: string, currentVersion: string): UpdateAvailable | undefined {
-    const platform = normalizePlatform(os, arch)
-    if (platform === undefined) return undefined
-    let best: string | undefined
-    for (const rel of this.cache.releases) {
-      const asset = rel.assets.find(a => a.kind === 'broker' && a.platform === platform)
-      if (asset === undefined) continue
-      if (isNewerVersion(asset.version, currentVersion)) {
-        if (best === undefined || isNewerVersion(asset.version, best)) {
-          best = asset.version
-        }
-      }
-    }
-    return best !== undefined ? { version: best } : undefined
+    return findLatestBrokerUpdate(this.cache.releases, os, arch, currentVersion)
   }
 
   /** 解析指定目标版本与平台的签名三件套直连 URL（私有仓库配置 Token 时优先使用 GitHub Asset API URL）。 */
@@ -550,25 +319,13 @@ export class BrokerDirectReleaseService {
     os: string,
     arch: string,
   ): Omit<BrokerDirectUpdateBody, 'updateId'> | undefined {
-    const platform = normalizePlatform(os, arch)
-    if (platform === undefined) return undefined
-    const src = this.getEffectiveSource()
-    const useApiUrl = src.token !== undefined && src.token.trim() !== ''
-    for (const rel of this.cache.releases) {
-      const asset = rel.assets.find(
-        a => a.kind === 'broker' && a.platform === platform && (a.version === version || rel.version === version),
-      )
-      if (asset !== undefined) {
-        return {
-          version: asset.version,
-          tgzUrl: useApiUrl ? (asset.tgzApiUrl ?? asset.tgzUrl) : asset.tgzUrl,
-          manifestUrl: useApiUrl ? (asset.manifestApiUrl ?? asset.manifestUrl) : asset.manifestUrl,
-          sigUrl: useApiUrl ? (asset.sigApiUrl ?? asset.sigUrl) : asset.sigUrl,
-          ...(src.proxyUrl !== undefined && src.proxyUrl !== '' ? { proxyUrl: src.proxyUrl } : {}),
-        }
-      }
-    }
-    return undefined
+    return findBrokerDirectUpdateAsset(
+      this.cache.releases,
+      this.getEffectiveSource(),
+      version,
+      os,
+      arch,
+    )
   }
 
   recordUpdate(input: {
@@ -636,10 +393,7 @@ export class BrokerDirectReleaseService {
     const nowDate = this.now()
     this.updateMeta.set(body.updateId, { phase: body.phase, updatedAtMs: nowDate.getTime() })
     const detail = body.detail !== undefined && body.detail !== '' ? body.detail : body.phase
-    const next: UpdateRecord = {
-      ...existing,
-      detail,
-    }
+    const next: UpdateRecord = { ...existing, detail }
     this.updates.set(body.updateId, next)
     return next
   }

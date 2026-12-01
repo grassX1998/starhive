@@ -2,8 +2,8 @@ import type { UpdateRecord } from '@starhive/protocol'
 import type { MeshUiHub, PeerRouter, ZeroHubWebController } from '@starhive/web-server'
 
 import type { BrokerDirectReleaseService } from '../releases/directReleaseService.js'
-import { BrokerRequestError } from '../rpc/router.js'
-import type { WorkspaceAgentConfigService } from '../workspace/agentConfigService.js'
+import { BrokerRequestError } from '../shared/errors.js'
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 
 export interface CreateZeroHubWebControllerParams {

@@ -1,28 +1,13 @@
 import { z } from 'zod'
 
-import { nonEmptyStringSchema, timestampSchema } from './common.js'
-import { artifactKindSchema } from './rest.js'
+import { artifactKindSchema } from './artifacts.js'
+import { httpUrlSchema, nonEmptyStringSchema, timestampSchema } from './common.js'
 
 /** GitHub 仓库标识：`owner/repo`。 */
 export const githubRepoSchema = z
   .string()
   .trim()
   .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, 'repo must be in owner/name format')
-
-/** 允许的 HTTP/HTTPS URL（用于 GitHub API 基址或代理地址）。 */
-export const httpUrlSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(2048)
-  .refine(value => {
-    try {
-      const parsed = new URL(value)
-      return parsed.protocol === 'http:' || parsed.protocol === 'https:'
-    } catch {
-      return false
-    }
-  }, 'must be a valid http(s) URL')
 
 export const DEFAULT_GITHUB_RELEASE_REPO = 'grassX1998/starhive'
 export const DEFAULT_GITHUB_API_BASE_URL = 'https://api.github.com'

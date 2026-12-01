@@ -5,6 +5,7 @@
   "type": "module",
   "description": "starhive 制品工具：ustar 打包/严格解包、manifest ed25519 签名与校验（只用 node 内建模块）",
   "license": "MIT",
+  "files": ["lib"],
   "exports": {
     ".": {
       "source": "./src/index.ts",
@@ -13,7 +14,7 @@
     }
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --clean --out-dir lib",
+    "build": "tsup src/index.ts --format esm --dts --clean --out-dir lib",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --root ../.. packages/release"
   },

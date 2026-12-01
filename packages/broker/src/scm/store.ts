@@ -11,7 +11,7 @@ import type {
 } from '@starhive/protocol'
 
 import { ScmError } from './errors.js'
-import { defaultApiBaseUrl, normalizeScmHost } from './remoteUrl.js'
+import { defaultApiBaseUrl, normalizeScmHost } from '../git/remoteUrl.js'
 
 interface StoredAccount {
   accountId: string

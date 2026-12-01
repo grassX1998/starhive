@@ -2,161 +2,46 @@ import type {
   ScmAccountSummary,
   ScmAccountTestResponse,
   TaskCiCheck,
-  TaskCiState,
-  TaskCiSummary,
   TaskMergeMethod,
   TaskPrInfo,
   TaskPrMergeState,
   TaskRemoteStatus,
 } from '@starhive/protocol'
 
+import { redactSecrets } from '../shared/redact.js'
 import { ScmError } from './errors.js'
+import {
+  encodeOwnerRepo,
+  fetchGitHubFailedCheckLog,
+  parseGitHubCheckRuns,
+  pollGitHubActionsFallbackChecks,
+} from './githubChecks.js'
 import { scmHttpRequest, type ScmHttpClient, type ScmHttpResponse } from './httpClient.js'
 import {
   computeRateLimitUntil,
   fallbackPollChecks,
-  formatTailLogExcerpt,
   normalizeIsoUtcTimestamp,
-  type FailedCheckLogResult,
   type ScmPollResult,
 } from './monitorUtils.js'
-import { redactSecrets } from './redact.js'
+import {
+  extractScmApiError,
+  mapScmHttpError,
+  safeUrl,
+  summarizeChecks,
+  trimBaseUrl,
+  type AutoMergeAttemptResult,
+  type MergePrResult,
+  type ScmCreatePrInput,
+  type ScmFetchStatusInput,
+  type ScmPollStatusInput,
+  type ScmProviderAdapter,
+} from './providerShared.js'
 
-export interface GitHubCreatePrInput {
-  account: ScmAccountSummary
-  token: string
-  ownerRepo: string
-  head: string
-  base: string
-  title: string
-  body?: string
-  draft?: boolean
-  proxyEnv?: Readonly<Record<string, string | undefined>>
-}
-
-export interface GitHubFetchStatusInput {
-  account: ScmAccountSummary
-  token: string
-  ownerRepo: string
-  branch: string
-  baseBranch: string
-  headSha?: string
-  now?: Date
-  proxyEnv?: Readonly<Record<string, string | undefined>>
-}
-
-export interface GitHubPollStatusInput extends GitHubFetchStatusInput {
-  etag?: string
-  previousChecks?: readonly TaskCiCheck[]
-  previousPr?: TaskPrInfo
-}
-
-export interface AutoMergeAttemptResult {
-  ok: boolean
-  mode?: 'native'
-  fallbackAllowed?: boolean
-  reason?: string
-}
-
-export interface MergePrResult {
-  merged: boolean
-  sha?: string
-  message?: string
-}
-
-export interface GitHubAdapter {
-  testAccount(input: {
-    account: ScmAccountSummary
-    token: string
-    proxyEnv?: Readonly<Record<string, string | undefined>>
-  }): Promise<ScmAccountTestResponse>
-  createPr(input: GitHubCreatePrInput): Promise<{ pr: TaskPrInfo; headSha?: string; nodeId?: string }>
-  fetchBranchRemoteStatus(input: GitHubFetchStatusInput): Promise<TaskRemoteStatus>
-  pollBranchRemoteStatus(input: GitHubPollStatusInput): Promise<ScmPollResult>
-  enableAutoMerge(input: {
-    account: ScmAccountSummary
-    token: string
-    ownerRepo: string
-    prNumber: number
-    nodeId?: string
-    mergeMethod: TaskMergeMethod
-    proxyEnv?: Readonly<Record<string, string | undefined>>
-  }): Promise<AutoMergeAttemptResult>
-  disableAutoMerge(input: {
-    account: ScmAccountSummary
-    token: string
-    ownerRepo: string
-    prNumber: number
-    nodeId?: string
-    proxyEnv?: Readonly<Record<string, string | undefined>>
-  }): Promise<{ ok: boolean; reason?: string }>
-  mergePr(input: {
-    account: ScmAccountSummary
-    token: string
-    ownerRepo: string
-    prNumber: number
-    headSha?: string
-    mergeMethod: TaskMergeMethod
-    proxyEnv?: Readonly<Record<string, string | undefined>>
-  }): Promise<MergePrResult>
-  fetchFailedCheckLog(input: {
-    account: ScmAccountSummary
-    token: string
-    ownerRepo: string
-    checkId: string
-    proxyEnv?: Readonly<Record<string, string | undefined>>
-  }): Promise<FailedCheckLogResult>
-}
-
-function encodeOwnerRepo(ownerRepo: string): string {
-  return ownerRepo
-    .split('/')
-    .map(segment => encodeURIComponent(segment))
-    .join('/')
-}
-
-function trimBaseUrl(url: string): string {
-  return url.replace(/\/+$/, '')
-}
-
-function safeUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 2048) return undefined
-  try {
-    const parsed = new URL(value)
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return value
-    return undefined
-  } catch {
-    return undefined
-  }
-}
-
-function extractApiError(res: ScmHttpResponse, token: string): string {
-  const json = typeof res.json === 'object' && res.json !== null ? (res.json as Record<string, unknown>) : null
-  const msg =
-    typeof json?.message === 'string' && json.message.length > 0
-      ? json.message
-      : res.text.trim().length > 0
-        ? res.text.trim()
-        : `HTTP ${res.status}`
-  return redactSecrets(msg, [token]).slice(0, 500)
-}
-
-function mapGitHubError(res: ScmHttpResponse, token: string, fallback: string): ScmError {
-  const detail = extractApiError(res, token)
-  if (res.status === 401 || res.status === 403) {
-    return new ScmError('UNAUTHORIZED', `GitHub 鉴权或权限不足：${detail || fallback}`)
-  }
-  if (res.status === 404) {
-    return new ScmError('NOT_FOUND', `GitHub 仓库或资源不存在：${detail || fallback}`)
-  }
-  if (res.status === 409 || res.status === 422) {
-    return new ScmError('CONFLICT', `GitHub 请求冲突或校验失败：${detail || fallback}`)
-  }
-  if (res.status === 429 || res.status >= 500) {
-    return new ScmError('SERVICE_UNAVAILABLE', `GitHub 服务暂时不可用：${detail || fallback}`)
-  }
-  return new ScmError('BAD_REQUEST', `${fallback}：${detail}`)
-}
+export type { AutoMergeAttemptResult, MergePrResult } from './providerShared.js'
+export type GitHubCreatePrInput = ScmCreatePrInput
+export type GitHubFetchStatusInput = ScmFetchStatusInput
+export type GitHubPollStatusInput = ScmPollStatusInput
+export type GitHubAdapter = ScmProviderAdapter
 
 function githubHeaders(token: string): Record<string, string> {
   return {
@@ -213,7 +98,8 @@ function mapGitHubPr(
   const state = mergedAt !== undefined ? 'merged' : raw.state === 'open' ? 'open' : 'closed'
   const head =
     typeof raw.head === 'object' && raw.head !== null ? (raw.head as Record<string, unknown>) : null
-  const headSha = typeof head?.sha === 'string' && head.sha.length > 0 ? head.sha.slice(0, 64) : undefined
+  const headSha =
+    typeof head?.sha === 'string' && head.sha.length > 0 ? head.sha.slice(0, 64) : undefined
   const nodeId = typeof raw.node_id === 'string' && raw.node_id.length > 0 ? raw.node_id : undefined
   const updatedAt = normalizeIsoUtcTimestamp(raw.updated_at)
   const mergeable = typeof raw.mergeable === 'boolean' ? raw.mergeable : undefined
@@ -221,7 +107,10 @@ function mapGitHubPr(
   const hasConflicts =
     mergeState === 'dirty'
       ? true
-      : mergeable === true || mergeState === 'clean' || mergeState === 'behind' || mergeState === 'unstable'
+      : mergeable === true ||
+          mergeState === 'clean' ||
+          mergeState === 'behind' ||
+          mergeState === 'unstable'
         ? false
         : undefined
   const autoMergeObj =
@@ -253,76 +142,6 @@ function mapGitHubPr(
   }
 }
 
-function mapCheckConclusion(raw: unknown): TaskCiCheck['conclusion'] {
-  switch (raw) {
-    case 'success':
-    case 'failure':
-    case 'cancelled':
-    case 'skipped':
-    case 'neutral':
-    case 'timed_out':
-      return raw
-    case 'action_required':
-    case 'startup_failure':
-      return 'failure'
-    case 'stale':
-      return 'cancelled'
-    default:
-      return undefined
-  }
-}
-
-function mapCheckStatus(raw: unknown): TaskCiCheck['status'] {
-  if (raw === 'in_progress') return 'in_progress'
-  if (raw === 'completed') return 'completed'
-  return 'queued'
-}
-
-function summarizeChecks(checks: TaskCiCheck[], url?: string): TaskCiSummary {
-  let passed = 0
-  let failed = 0
-  let pending = 0
-  let cancelled = 0
-  let running = 0
-  for (const check of checks) {
-    if (check.status !== 'completed') {
-      pending += 1
-      if (check.status === 'in_progress') running += 1
-    } else if (check.conclusion === 'failure' || check.conclusion === 'timed_out') {
-      failed += 1
-    } else if (check.conclusion === 'cancelled') {
-      cancelled += 1
-    } else {
-      passed += 1
-    }
-  }
-  let state: TaskCiState = 'none'
-  if (checks.length > 0) {
-    if (failed > 0) state = 'failed'
-    else if (running > 0) state = 'running'
-    else if (pending > 0) state = 'pending'
-    else if (cancelled > 0) state = 'cancelled'
-    else state = 'passed'
-  }
-  return {
-    state,
-    total: checks.length,
-    passed,
-    failed,
-    pending,
-    ...(url !== undefined ? { url } : {}),
-    checks: checks.slice(0, 100),
-  }
-}
-
-function computeDurationSec(startedAt: unknown, completedAt: unknown): number | undefined {
-  if (typeof startedAt !== 'string' || typeof completedAt !== 'string') return undefined
-  const s = Date.parse(startedAt)
-  const e = Date.parse(completedAt)
-  if (!Number.isFinite(s) || !Number.isFinite(e) || e < s) return undefined
-  return Math.round((e - s) / 1000)
-}
-
 export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest): GitHubAdapter {
   async function request(
     account: ScmAccountSummary,
@@ -347,7 +166,10 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         ...(proxyEnv !== undefined ? { proxyEnv } : {}),
       })
     } catch (error) {
-      throw new ScmError('SERVICE_UNAVAILABLE', redactSecrets((error as Error).message, [token]).slice(0, 500))
+      throw new ScmError(
+        'SERVICE_UNAVAILABLE',
+        redactSecrets((error as Error).message, [token]).slice(0, 500),
+      )
     }
   }
 
@@ -361,8 +183,15 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
       const res = await request(input.account, input.token, 'GET', '/user', input.proxyEnv)
       const latencyMs = Math.max(0, Date.now() - start)
       const data =
-        typeof res.json === 'object' && res.json !== null ? (res.json as Record<string, unknown>) : null
-      if (res.status >= 200 && res.status < 300 && typeof data?.login === 'string' && data.login.length > 0) {
+        typeof res.json === 'object' && res.json !== null
+          ? (res.json as Record<string, unknown>)
+          : null
+      if (
+        res.status >= 200 &&
+        res.status < 300 &&
+        typeof data?.login === 'string' &&
+        data.login.length > 0
+      ) {
         const scopesRaw = res.headers['x-oauth-scopes']
         const scopes =
           scopesRaw !== undefined
@@ -379,11 +208,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
           latencyMs,
         }
       }
-      return {
-        ok: false,
-        latencyMs,
-        error: extractApiError(res, input.token),
-      }
+      return { ok: false, latencyMs, error: extractScmApiError(res, input.token) }
     } catch (error) {
       return {
         ok: false,
@@ -411,15 +236,9 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
       },
     )
     if (res.status < 200 || res.status >= 300 || typeof res.json !== 'object' || res.json === null) {
-      throw mapGitHubError(res, input.token, '创建 GitHub Pull Request 失败')
+      throw mapScmHttpError('GitHub', '仓库', res, input.token, '创建 GitHub Pull Request 失败')
     }
     return mapGitHubPr(res.json as Record<string, unknown>)
-  }
-
-  function resolveGraphqlPath(apiBaseUrl: string): string {
-    const trimmed = trimBaseUrl(apiBaseUrl)
-    if (trimmed.endsWith('/api/v3')) return '/graphql'
-    return '/graphql'
   }
 
   async function graphqlRequest(
@@ -432,7 +251,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     const base = trimBaseUrl(account.apiBaseUrl)
     const url = base.endsWith('/api/v3')
       ? `${base.slice(0, -'/api/v3'.length)}/api/graphql`
-      : `${base}${resolveGraphqlPath(base)}`
+      : `${base}/graphql`
     try {
       return await httpClient({
         method: 'POST',
@@ -499,14 +318,18 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
       input.proxyEnv,
     )
     if (res.status >= 200 && res.status < 300 && typeof res.json === 'object' && res.json !== null) {
-      const json = res.json as Record<string, unknown>
-      const errors = Array.isArray(json.errors) ? json.errors : []
-      if (errors.length === 0) {
-        return { ok: true, mode: 'native' }
-      }
+      const errors = Array.isArray((res.json as Record<string, unknown>).errors)
+        ? ((res.json as Record<string, unknown>).errors as unknown[])
+        : []
+      if (errors.length === 0) return { ok: true, mode: 'native' }
       const firstMsg =
-        typeof errors[0] === 'object' && errors[0] !== null && typeof (errors[0] as Record<string, unknown>).message === 'string'
-          ? redactSecrets((errors[0] as Record<string, unknown>).message as string, [input.token]).slice(0, 300)
+        typeof errors[0] === 'object' &&
+        errors[0] !== null &&
+        typeof (errors[0] as Record<string, unknown>).message === 'string'
+          ? redactSecrets((errors[0] as Record<string, unknown>).message as string, [input.token]).slice(
+              0,
+              300,
+            )
           : 'GitHub GraphQL 拒绝启用 Auto-merge'
       const fallbackAllowed =
         /not allowed|not enabled|clean status|protected branch|cannot be enabled|already|branch protection/i.test(
@@ -514,11 +337,10 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         )
       return { ok: false, fallbackAllowed, reason: firstMsg }
     }
-    const detail = extractApiError(res, input.token)
     return {
       ok: false,
       fallbackAllowed: res.status === 403 || res.status === 404 || res.status === 422,
-      reason: detail,
+      reason: extractScmApiError(res, input.token),
     }
   }
 
@@ -531,9 +353,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     proxyEnv?: Readonly<Record<string, string | undefined>>
   }): Promise<{ ok: boolean; reason?: string }> {
     const nodeId = await resolvePrNodeId(input)
-    if (nodeId === undefined) {
-      return { ok: false, reason: '未获取到 PR node_id' }
-    }
+    if (nodeId === undefined) return { ok: false, reason: '未获取到 PR node_id' }
     const res = await graphqlRequest(
       input.account,
       input.token,
@@ -551,12 +371,17 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         : []
       if (errors.length === 0) return { ok: true }
       const msg =
-        typeof errors[0] === 'object' && errors[0] !== null && typeof (errors[0] as Record<string, unknown>).message === 'string'
-          ? redactSecrets((errors[0] as Record<string, unknown>).message as string, [input.token]).slice(0, 300)
+        typeof errors[0] === 'object' &&
+        errors[0] !== null &&
+        typeof (errors[0] as Record<string, unknown>).message === 'string'
+          ? redactSecrets((errors[0] as Record<string, unknown>).message as string, [input.token]).slice(
+              0,
+              300,
+            )
           : '关闭 Auto-merge 失败'
       return { ok: false, reason: msg }
     }
-    return { ok: false, reason: extractApiError(res, input.token) }
+    return { ok: false, reason: extractScmApiError(res, input.token) }
   }
 
   async function mergePr(input: {
@@ -587,7 +412,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         ...(typeof json.message === 'string' ? { message: json.message.slice(0, 300) } : {}),
       }
     }
-    throw mapGitHubError(res, input.token, '合并 GitHub Pull Request 失败')
+    throw mapScmHttpError('GitHub', '仓库', res, input.token, '合并 GitHub Pull Request 失败')
   }
 
   async function pollBranchRemoteStatus(input: GitHubPollStatusInput): Promise<ScmPollResult> {
@@ -624,7 +449,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
           mergedIntoBase: pr?.state === 'merged',
           syncedAt: nowDate.toISOString(),
           rateLimitedUntil: pullsRateLimit,
-          error: extractApiError(pullsRes, input.token),
+          error: extractScmApiError(pullsRes, input.token),
         },
         ...(nextEtag !== undefined ? { etag: nextEtag } : {}),
         rateLimitedUntil: pullsRateLimit,
@@ -688,7 +513,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         const runsRateLimit = computeRateLimitUntil(runsRes.headers, runsRes.status, nowMs)
         if (runsRateLimit !== undefined) {
           rateLimitedUntil = runsRateLimit
-          checkError = extractApiError(runsRes, input.token)
+          checkError = extractScmApiError(runsRes, input.token)
           checks = fallbackPollChecks(input.previousChecks)
         } else if (runsRes.status === 304) {
           notModified = true
@@ -701,36 +526,11 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
           runsRes.json !== null
         ) {
           nextEtag = runsRes.headers.etag
-          const list = (runsRes.json as Record<string, unknown>).check_runs
-          if (Array.isArray(list)) {
-            for (const rawItem of list) {
-              if (typeof rawItem !== 'object' || rawItem === null) continue
-              const item = rawItem as Record<string, unknown>
-              const id = String(item.id ?? item.name ?? checks.length)
-              const name =
-                typeof item.name === 'string' && item.name.length > 0
-                  ? item.name.slice(0, 256)
-                  : 'check'
-              const status = mapCheckStatus(item.status)
-              const conclusion =
-                status === 'completed' ? mapCheckConclusion(item.conclusion) : undefined
-              const url = safeUrl(item.html_url) ?? safeUrl(item.details_url)
-              const durationSec = computeDurationSec(item.started_at, item.completed_at)
-              checks.push({
-                id: id.slice(0, 128),
-                name,
-                status,
-                ...(conclusion !== undefined ? { conclusion } : {}),
-                ...(url !== undefined ? { url } : {}),
-                ...(durationSec !== undefined ? { durationSec } : {}),
-              })
-              if (checks.length >= 100) break
-            }
-          }
+          checks = parseGitHubCheckRuns((runsRes.json as Record<string, unknown>).check_runs)
         } else if (runsRes.status === 403 || runsRes.status === 404) {
-          // Fine-grained PAT 仅授予 Actions: Read-only 而未开 Checks: Read-only 时降级走 Actions API
           nextEtag = undefined
-          const actionsResult = await pollActionsFallbackChecks(
+          const actionsResult = await pollGitHubActionsFallbackChecks(
+            request,
             input.account,
             input.token,
             repoPath,
@@ -769,213 +569,9 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     }
   }
 
-  async function pollActionsFallbackChecks(
-    account: ScmAccountSummary,
-    token: string,
-    repoPath: string,
-    headSha: string,
-    proxyEnv?: Readonly<Record<string, string | undefined>>,
-  ): Promise<{ checks: TaskCiCheck[]; ciUrl?: string }> {
-    const runsRes = await request(
-      account,
-      token,
-      'GET',
-      `/repos/${repoPath}/actions/runs?head_sha=${encodeURIComponent(headSha)}&per_page=10`,
-      proxyEnv,
-    ).catch(() => null)
-    if (
-      runsRes === null ||
-      runsRes.status < 200 ||
-      runsRes.status >= 300 ||
-      typeof runsRes.json !== 'object' ||
-      runsRes.json === null
-    ) {
-      return { checks: [] }
-    }
-    const rawRuns = (runsRes.json as Record<string, unknown>).workflow_runs
-    if (!Array.isArray(rawRuns) || rawRuns.length === 0) {
-      return { checks: [] }
-    }
-
-    const selectedRuns: Array<Record<string, unknown>> = []
-    const seenWorkflows = new Set<string>()
-    for (const rawItem of rawRuns) {
-      if (typeof rawItem !== 'object' || rawItem === null) continue
-      const item = rawItem as Record<string, unknown>
-      const wfKey =
-        item.workflow_id !== undefined ? String(item.workflow_id) : `run:${String(item.id ?? selectedRuns.length)}`
-      if (seenWorkflows.has(wfKey)) continue
-      seenWorkflows.add(wfKey)
-      selectedRuns.push(item)
-      if (selectedRuns.length >= 5) break
-    }
-
-    const ciUrl = safeUrl(selectedRuns[0]?.html_url)
-    const checks: TaskCiCheck[] = []
-    for (const wfRun of selectedRuns) {
-      const runId = wfRun.id
-      if (typeof runId !== 'number' && typeof runId !== 'string') continue
-      const jobsRes = await request(
-        account,
-        token,
-        'GET',
-        `/repos/${repoPath}/actions/runs/${encodeURIComponent(String(runId))}/jobs?per_page=100`,
-        proxyEnv,
-      ).catch(() => null)
-      const jobsList =
-        jobsRes !== null &&
-        jobsRes.status >= 200 &&
-        jobsRes.status < 300 &&
-        typeof jobsRes.json === 'object' &&
-        jobsRes.json !== null
-          ? (jobsRes.json as Record<string, unknown>).jobs
-          : null
-      if (Array.isArray(jobsList) && jobsList.length > 0) {
-        for (const rawJob of jobsList) {
-          if (typeof rawJob !== 'object' || rawJob === null) continue
-          const job = rawJob as Record<string, unknown>
-          const status = mapCheckStatus(job.status)
-          const conclusion = status === 'completed' ? mapCheckConclusion(job.conclusion) : undefined
-          const url = safeUrl(job.html_url)
-          const durationSec = computeDurationSec(job.started_at, job.completed_at)
-          checks.push({
-            id: String(job.id ?? job.name ?? checks.length).slice(0, 128),
-            name:
-              typeof job.name === 'string' && job.name.length > 0
-                ? job.name.slice(0, 256)
-                : 'job',
-            status,
-            ...(conclusion !== undefined ? { conclusion } : {}),
-            ...(url !== undefined ? { url } : {}),
-            ...(durationSec !== undefined ? { durationSec } : {}),
-          })
-          if (checks.length >= 100) break
-        }
-      } else {
-        const status = mapCheckStatus(wfRun.status)
-        const conclusion = status === 'completed' ? mapCheckConclusion(wfRun.conclusion) : undefined
-        const url = safeUrl(wfRun.html_url)
-        checks.push({
-          id: String(runId).slice(0, 128),
-          name:
-            typeof wfRun.name === 'string' && wfRun.name.length > 0
-              ? wfRun.name.slice(0, 256)
-              : 'workflow',
-          status,
-          ...(conclusion !== undefined ? { conclusion } : {}),
-          ...(url !== undefined ? { url } : {}),
-        })
-      }
-      if (checks.length >= 100) break
-    }
-    return { checks, ...(ciUrl !== undefined ? { ciUrl } : {}) }
-  }
-
   async function fetchBranchRemoteStatus(input: GitHubFetchStatusInput): Promise<TaskRemoteStatus> {
     const result = await pollBranchRemoteStatus(input)
     return result.status
-  }
-
-  async function fetchFailedCheckLog(input: {
-    account: ScmAccountSummary
-    token: string
-    ownerRepo: string
-    checkId: string
-    proxyEnv?: Readonly<Record<string, string | undefined>>
-  }): Promise<FailedCheckLogResult> {
-    const repoPath = encodeOwnerRepo(input.ownerRepo)
-    const encodedCheck = encodeURIComponent(input.checkId)
-    const runRes = await request(
-      input.account,
-      input.token,
-      'GET',
-      `/repos/${repoPath}/check-runs/${encodedCheck}`,
-      input.proxyEnv,
-    ).catch(() => null)
-    let name = `Check #${input.checkId}`
-    let url: string | undefined
-    let outputText = ''
-    let metadataResolved = false
-    if (
-      runRes !== null &&
-      runRes.status >= 200 &&
-      runRes.status < 300 &&
-      typeof runRes.json === 'object' &&
-      runRes.json !== null
-    ) {
-      metadataResolved = true
-      const json = runRes.json as Record<string, unknown>
-      if (typeof json.name === 'string' && json.name.length > 0) name = json.name.slice(0, 256)
-      url = safeUrl(json.html_url) ?? safeUrl(json.details_url)
-      if (typeof json.output === 'object' && json.output !== null) {
-        const out = json.output as Record<string, unknown>
-        const parts = [out.title, out.summary, out.text].filter(
-          (item): item is string => typeof item === 'string' && item.trim().length > 0,
-        )
-        outputText = parts.join('\n\n')
-      }
-    } else {
-      const jobRes = await request(
-        input.account,
-        input.token,
-        'GET',
-        `/repos/${repoPath}/actions/jobs/${encodedCheck}`,
-        input.proxyEnv,
-      ).catch(() => null)
-      if (
-        jobRes !== null &&
-        jobRes.status >= 200 &&
-        jobRes.status < 300 &&
-        typeof jobRes.json === 'object' &&
-        jobRes.json !== null
-      ) {
-        metadataResolved = true
-        const jobJson = jobRes.json as Record<string, unknown>
-        if (typeof jobJson.name === 'string' && jobJson.name.length > 0) {
-          name = jobJson.name.slice(0, 256)
-        }
-        url = safeUrl(jobJson.html_url)
-      }
-    }
-
-    const logRes = await request(
-      input.account,
-      input.token,
-      'GET',
-      `/repos/${repoPath}/actions/jobs/${encodedCheck}/logs`,
-      input.proxyEnv,
-      undefined,
-      { Accept: '*/*' },
-    ).catch(() => null)
-    if (logRes !== null && logRes.status >= 200 && logRes.status < 300 && logRes.text.trim().length > 0) {
-      const formatted = formatTailLogExcerpt(logRes.text, [input.token])
-      return {
-        name,
-        excerpt: formatted.excerpt,
-        truncated: formatted.truncated,
-        ...(url !== undefined ? { url } : {}),
-      }
-    }
-
-    if (outputText.trim().length > 0) {
-      const formatted = formatTailLogExcerpt(outputText, [input.token])
-      return {
-        name,
-        excerpt: formatted.excerpt,
-        truncated: formatted.truncated,
-        ...(url !== undefined ? { url } : {}),
-      }
-    }
-
-    if (!metadataResolved && runRes !== null && runRes.status >= 400) {
-      throw mapGitHubError(runRes, input.token, '读取 GitHub 检查日志失败')
-    }
-    return {
-      name,
-      excerpt: '该检查暂未提供可下载的文本日志，请打开链接查看详情。',
-      truncated: false,
-      ...(url !== undefined ? { url } : {}),
-    }
   }
 
   return {
@@ -986,6 +582,6 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     enableAutoMerge,
     disableAutoMerge,
     mergePr,
-    fetchFailedCheckLog,
+    fetchFailedCheckLog: input => fetchGitHubFailedCheckLog(request, input),
   }
 }

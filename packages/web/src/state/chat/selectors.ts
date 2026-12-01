@@ -1,4 +1,3 @@
-import { CHAT_UI } from '../../copy'
 import type { ChatApprovalState, ChatQuestionState, ChatState } from './types'
 
 /** 待确认请求（按收到顺序）；审批条只展示这些。 */
@@ -39,8 +38,11 @@ export function recentlyExpiredPlan(state: ChatState): ChatApprovalState | undef
   return entry !== undefined && entry.request.kind === 'plan' ? entry : undefined
 }
 
-/** 对话标题：优先摘要标题，其次首条用户消息，最后回退到「新对话」。 */
-export function chatTitle(state: Pick<ChatState, 'items' | 'summary'>): string {
+/** 对话标题：优先摘要标题，其次首条用户消息，最后回退到 fallback（默认「新对话」）。 */
+export function chatTitle(
+  state: Pick<ChatState, 'items' | 'summary'>,
+  fallback = '新对话',
+): string {
   const titled = state.summary?.title
   if (titled !== undefined && titled !== '') return titled
   const firstUser = state.items.find(item => item.kind === 'user')
@@ -48,5 +50,5 @@ export function chatTitle(state: Pick<ChatState, 'items' | 'summary'>): string {
     const line = firstUser.text.split('\n')[0]?.trim() ?? ''
     if (line !== '') return line.length > 32 ? `${line.slice(0, 32)}…` : line
   }
-  return CHAT_UI.untitled
+  return fallback
 }

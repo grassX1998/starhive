@@ -1,0 +1,147 @@
+import { validateChatEngineMode } from '../../chat.js'
+import { emptyObjectSchema, nonEmptyStringSchema } from '../../common.js'
+import {
+  scmAccountDeleteBodySchema,
+  scmAccountListBodySchema,
+  scmAccountListResponseSchema,
+  scmAccountPutBodySchema,
+  scmAccountPutResponseSchema,
+  scmAccountTestBodySchema,
+  scmAccountTestResponseSchema,
+  scmPrCreateBodySchema,
+  scmPrCreateResponseSchema,
+  scmProjectGetBodySchema,
+  scmProjectGetResponseSchema,
+  scmProjectPutBodySchema,
+  scmProjectPutResponseSchema,
+  taskDeliveryUpdateBodySchema,
+  taskDeliveryUpdateResponseSchema,
+  taskFailedCheckLogBodySchema,
+  taskFailedCheckLogResponseSchema,
+  taskRefreshRemoteBodySchema,
+  taskRefreshRemoteResponseSchema,
+  taskRemoteStatusEventSchema,
+} from '../../scm.js'
+import {
+  taskArchiveBodySchema,
+  taskArchiveResponseSchema,
+  taskCancelSetupBodySchema,
+  taskCancelSetupResponseSchema,
+  taskCreateBodyObjectSchema,
+  taskCreateResponseSchema,
+  taskSetupProgressBodySchema,
+} from '../../task.js'
+import { withDeviceId, withDeviceIdChat } from './helpers.js'
+
+export const uiScmAccountListBodySchema = withDeviceId(scmAccountListBodySchema)
+export const uiScmAccountPutBodySchema = withDeviceId(scmAccountPutBodySchema)
+export const uiScmAccountDeleteBodySchema = withDeviceId(scmAccountDeleteBodySchema)
+export const uiScmAccountTestBodySchema = withDeviceId(scmAccountTestBodySchema)
+export const uiScmProjectGetBodySchema = withDeviceId(scmProjectGetBodySchema)
+export const uiScmProjectPutBodySchema = withDeviceId(scmProjectPutBodySchema)
+export const uiScmPrCreateBodySchema = withDeviceIdChat(scmPrCreateBodySchema)
+
+export const uiTaskCreateBodySchema = taskCreateBodyObjectSchema
+  .extend({ deviceId: nonEmptyStringSchema })
+  .omit({ clientProto: true })
+  .superRefine(validateChatEngineMode)
+
+export const uiTaskCancelSetupBodySchema = withDeviceId(taskCancelSetupBodySchema)
+export const uiTaskArchiveBodySchema = withDeviceIdChat(taskArchiveBodySchema)
+export const uiTaskSetupProgressBodySchema = withDeviceId(taskSetupProgressBodySchema)
+export const uiTaskRefreshRemoteBodySchema = withDeviceId(taskRefreshRemoteBodySchema)
+export const uiTaskFailedCheckLogBodySchema = withDeviceId(taskFailedCheckLogBodySchema)
+export const uiTaskDeliveryUpdateBodySchema = withDeviceId(taskDeliveryUpdateBodySchema)
+export const uiTaskRemoteStatusBodySchema = withDeviceId(taskRemoteStatusEventSchema)
+
+/** /ws/ui SCM 与并行 Task op 定义。 */
+export const uiTasksScmOps = {
+  'scm.accountList': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiScmAccountListBodySchema,
+    response: scmAccountListResponseSchema,
+  },
+  'scm.accountPut': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiScmAccountPutBodySchema,
+    response: scmAccountPutResponseSchema,
+  },
+  'scm.accountDelete': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiScmAccountDeleteBodySchema,
+    response: emptyObjectSchema,
+  },
+  'scm.accountTest': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiScmAccountTestBodySchema,
+    response: scmAccountTestResponseSchema,
+  },
+  'scm.projectGet': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiScmProjectGetBodySchema,
+    response: scmProjectGetResponseSchema,
+  },
+  'scm.projectPut': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiScmProjectPutBodySchema,
+    response: scmProjectPutResponseSchema,
+  },
+  'scm.prCreate': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiScmPrCreateBodySchema,
+    response: scmPrCreateResponseSchema,
+  },
+  'task.create': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskCreateBodySchema,
+    response: taskCreateResponseSchema,
+  },
+  'task.cancelSetup': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskCancelSetupBodySchema,
+    response: taskCancelSetupResponseSchema,
+  },
+  'task.archive': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskArchiveBodySchema,
+    response: taskArchiveResponseSchema,
+  },
+  'task.setupProgress': {
+    kind: 'evt',
+    direction: 'gateway->browser',
+    body: uiTaskSetupProgressBodySchema,
+  },
+  'task.refreshRemote': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskRefreshRemoteBodySchema,
+    response: taskRefreshRemoteResponseSchema,
+  },
+  'task.failedCheckLog': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskFailedCheckLogBodySchema,
+    response: taskFailedCheckLogResponseSchema,
+  },
+  'task.deliveryUpdate': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskDeliveryUpdateBodySchema,
+    response: taskDeliveryUpdateResponseSchema,
+  },
+  'task.remoteStatus': {
+    kind: 'evt',
+    direction: 'gateway->browser',
+    body: uiTaskRemoteStatusBodySchema,
+  },
+} as const

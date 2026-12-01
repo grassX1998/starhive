@@ -12,12 +12,8 @@ import {
 import { ApiClient, isApiError } from '../api/client'
 import type { TerminalRuntime } from '../components/project/terminalTab'
 import { findSessionByKey } from '../components/shell/appHelpers'
-import {
-  UiConnection,
-  defaultSocketFactory,
-  type ConnectionEvent,
-  type SocketFactory,
-} from '../conn/UiConnection'
+import type { ConnectionEvent, SocketFactory } from '../conn/types'
+import { UiConnection, defaultSocketFactory } from '../conn/UiConnection'
 import {
   networkErrorText,
   terminalClosedText,
@@ -31,7 +27,6 @@ export interface UseAppConnectionParams {
   api: ApiClient
   auth: AppState['auth']
   createSocket?: SocketFactory
-  fetch?: (input: string, init?: RequestInit) => Promise<Response>
   reconnectBaseMs?: number
   now: () => number
   stateRef: MutableRefObject<AppState>
@@ -72,7 +67,6 @@ export function useAppConnection(params: UseAppConnectionParams) {
     api,
     auth,
     createSocket,
-    fetch,
     reconnectBaseMs,
     now,
     stateRef,
@@ -98,7 +92,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
       const conn = connectionRef.current
       if (conn === null || !conn.isOpen) return
       wsDispatch({ type: 'projects-load-start', connectionGen: gen })
-      void conn
+      void api
         .listProjects()
         .then(result => {
           if (connGenRef.current !== gen) return
@@ -119,7 +113,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
           wsDispatch({ type: 'projects-load-failed', connectionGen: gen })
         })
     },
-    [connGenRef, connectionRef, wsDispatch, wsRef],
+    [api, connGenRef, connectionRef, wsDispatch, wsRef],
   )
 
   const refreshSessions = useCallback(
@@ -471,7 +465,6 @@ export function useAppConnection(params: UseAppConnectionParams) {
     const conn = new UiConnection({
       url: `${scheme}://${window.location.host}/ws/ui`,
       createSocket: createSocket ?? defaultSocketFactory,
-      ...(fetch === undefined ? {} : { fetchImpl: fetch }),
       reconnectBaseMs: reconnectBaseMs ?? 500,
     })
     const unsubscribe = conn.subscribe(event => connectionEventHandler.current(event))
@@ -484,7 +477,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
       connectionRef.current = null
       setConnection(null)
     }
-  }, [auth, connectionRef, createSocket, fetch, reconnectBaseMs])
+  }, [auth, connectionRef, createSocket, reconnectBaseMs])
 
   return {
     connection,

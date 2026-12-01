@@ -8,7 +8,7 @@ import {
   resolveParentForSubtask,
   resolveSubtasksForParent,
   type ResolvedSubtask,
-} from '../sidebar/subtaskGraph'
+} from '../../state/subtaskGraph'
 
 export interface TaskInspectorPanelProps {
   deviceId: string

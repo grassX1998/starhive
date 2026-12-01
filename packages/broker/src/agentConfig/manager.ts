@@ -1,17 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { request as httpRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
 import { dirname, join, resolve as resolvePath } from 'node:path'
 
 import {
   ENGINE_NAMES,
-  MANAGED_ENGINES,
   MAX_AGENT_BLOB_CHUNK_BYTES,
   buildImportScanResponse,
   collectSecretRefs,
-  effectiveEngineAuthOf,
-  effectiveProvidersOf,
   getAgentPlugin,
   isSystemEngine,
   isSystemEngineEnabled,
@@ -30,7 +25,6 @@ import {
 } from '@starhive/protocol'
 
 import { getBrokerAgentPlugin } from '../agentPlugins/index.js'
-
 import type {
   AgentRuntimeProvider,
   EngineRuntime,
@@ -41,6 +35,7 @@ import type { EngineManager } from '../engines/installer.js'
 import type { SystemEngineProbe } from '../engines/system.js'
 import { silentLogger, type Logger } from '../log.js'
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
+import { describeError, redact, runModelConnectivityTest, sanitizeMessage } from './modelTest.js'
 import {
   buildAcpMcpServers,
   buildEngineEnv,
@@ -54,7 +49,7 @@ import { scanLocalConfigs } from './scan.js'
 /**
  * Agent 配置应用与运行时解析（Phase C W2）。
  *
- * - `agentConfig.apply`：按 blob 引用拉齐正文/附件 → 渲染三引擎原生隔离目录 →
+ * - `agentConfig.apply`：按 blob 引用拉齐正文/附件 → 渲染四引擎原生隔离目录 →
  *   原子切换 `current` 指针；失败保留旧配置。
  * - secrets 只在内存持有，不落盘、不写日志、不进渲染文件（文件里只有变量名）。
  * - `resolve(engine)` 给 host 提供 binPath / 隔离配置目录 / 运行环境；缺引擎、缺配置、
@@ -121,26 +116,6 @@ const SYSTEM_INSTRUCTIONS_FILE = 'agy-instructions.md'
 const REV_PATTERN = /^\d+$/
 const DEFAULT_SCAN_TTL_MS = 10 * 60 * 1000
 const DEFAULT_MODEL_TEST_TIMEOUT_MS = 10_000
-const ERROR_MAX_CHARS = 4000
-
-function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-function sanitizeMessage(message: string): string {
-  const collapsed = message.replace(/[\r\n]+/g, ' ').trim()
-  return collapsed.length > ERROR_MAX_CHARS ? `${collapsed.slice(0, ERROR_MAX_CHARS - 1)}…` : collapsed
-}
-
-/** 把内存里的密钥值从错误文本中彻底抹掉（防万一）。 */
-function redact(message: string, secrets: Iterable<string>): string {
-  let result = message
-  for (const secret of secrets) {
-    if (secret.length === 0) continue
-    result = result.split(secret).join('[redacted]')
-  }
-  return result
-}
 
 function safeSegmentPath(root: string, relative: string): string {
   if (relative === '' || relative.startsWith('/') || relative.includes('\\') || relative.includes('\0')) {
@@ -299,7 +274,6 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
 
       const fingerprint = fingerprintOf(config)
       if (currentRev === rev && currentConfig !== null && currentFingerprint === fingerprint) {
-        // 只轮换密钥：渲染内容不变，直接换内存密钥。
         secrets = incoming
         secretsSynced = true
         currentConfig = config
@@ -308,7 +282,6 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
 
       const blobs = await fetchBlobs(collectBlobRefs(config), options.requestBlob)
       await mkdir(tmpDir, { recursive: true, mode: 0o700 })
-      // 系统内置跨项目 Subtask 控制面 MCP（凭证仅在运行期经环境变量注入，不写盘）。
       const builtinTaskMcp = [
         {
           id: 'builtin-starhive-tasks',
@@ -325,7 +298,6 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
           },
         },
       ]
-      // 为全部四个引擎渲染隔离配置目录（含 agy 的 .agents/skills 与 agents/*.md）。
       for (const engine of ENGINE_NAMES) {
         const result = renderEngine(
           {
@@ -402,7 +374,6 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     })
   }
 
-  /** 读取已保留 rev 的有效配置（绑定旧 rev 的对话用；不存在返回 null）。 */
   async function readRevConfig(rev: number): Promise<EffectiveAgentConfig | null> {
     try {
       const meta = JSON.parse(await readFile(join(revDir(rev), META_FILE), 'utf8')) as {
@@ -414,7 +385,6 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     }
   }
 
-  /** 全局指令正文；旧 rev 未写入文件时只能取内联正文（blob 正文已不可得）。 */
   async function readSystemInstructions(rev: number, config: EffectiveAgentConfig): Promise<string> {
     try {
       return await readFile(join(revDir(rev), SYSTEM_INSTRUCTIONS_FILE), 'utf8')
@@ -427,72 +397,91 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     }
   }
 
-  /**
-   * 订阅专属引擎运行时（如 agy）：从 Broker 托管安装目录解析二进制 → 配置可选（无配置 configRev=0，
-   * MCP 与指令为空）→ `systemEngines.agy.enabled`（false → no-config「已被 Agent 配置停用」）
-   * → 不检查模型服务与密钥。MCP 与指令优先取对话绑定的 rev（`pin.configRev`）；若旧 rev 目录已丢失，
-   * 告警并平滑回落到当前配置（无当前配置则回落为空配置），避免旧会话无法恢复。
-   */
-  async function resolveSystemRuntime(
-    engine: SystemEngine,
-    pin?: EngineRuntimePin,
-  ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }> {
-    const plugin = getAgentPlugin(engine)
-    const label = plugin.label
+  /** 解析引擎已安装二进制；未就绪时统一返回 unavailable 原因。 */
+  function resolveInstalledEngine(
+    engine: EngineName,
+  ): { version: string; binPath: string } | { unavailable: EngineRuntimeUnavailable } {
+    const label = getAgentPlugin(engine).label
     const status = options.engines.statusOf(engine)
     const installed = options.engines.installed(engine)
-    if (installed === null) {
-      if (status.status === 'installing') {
-        return {
-          unavailable: {
-            reason: 'installing',
-            message: `${label} 正在安装${status.progress !== undefined ? `（${Math.round(status.progress * 100)}%）` : ''}`,
-          },
-        }
-      }
+    if (installed !== null) return installed
+    if (status.status === 'installing') {
       return {
         unavailable: {
-          reason: status.status === 'failed' ? 'install-failed' : 'not-installed',
-          message: status.error ?? `${label} 未安装：请在 Agent 配置中一键安装或开启自动下发`,
+          reason: 'installing',
+          message: `${label} 正在安装${status.progress !== undefined ? `（${Math.round(status.progress * 100)}%）` : ''}`,
         },
       }
     }
-
-    let rev = 0
-    let config: EffectiveAgentConfig | null = null
-    const pinned = pin?.configRev
-    if (pinned !== undefined && pinned > 0 && pinned !== currentRev) {
-      config = await readRevConfig(pinned)
-      if (config !== null) {
-        rev = pinned
-      } else if (currentRev !== null && currentConfig !== null) {
-        logger.warn(
-          `pinned agent config rev ${pinned} missing for ${engine}; falling back to current rev ${currentRev}`,
-        )
-        rev = currentRev
-        config = currentConfig
-      } else {
-        logger.warn(
-          `pinned agent config rev ${pinned} missing for ${engine}; falling back to empty config`,
-        )
-      }
-    } else if (currentRev !== null && currentConfig !== null) {
-      rev = currentRev
-      config = currentConfig
+    return {
+      unavailable: {
+        reason: status.status === 'failed' ? 'install-failed' : 'not-installed',
+        message: status.error ?? `${label} 未安装：请在 Agent 配置中一键安装或开启自动下发`,
+      },
     }
-    if (config !== null && !isSystemEngineEnabled(config, engine)) {
-      return { unavailable: { reason: 'no-config', message: `${label} 已被 Agent 配置停用` } }
-    }
+  }
 
-    // 本次解析的 rev 会被对话绑定（bindRuntimeMeta），之后的解析都钉在它上面：保留其目录。
+  /** 绑定解析到的 rev 与引擎版本，防止运行中对话被 GC 清理。 */
+  function pinRevAndEngine(rev: number, engine: EngineName, version: string): void {
     if (rev > 0 && !pinnedInProcess.has(rev)) {
       pinnedInProcess.add(rev)
       retainRev(rev)
     }
-    options.engines.retain?.(engine, installed.version)
+    options.engines.retain?.(engine, version)
+  }
+
+  /** 解析对话绑定的配置 rev（支持回落至当前配置或空配置）。 */
+  async function resolvePinnedConfig(
+    engine: EngineName,
+    pin: EngineRuntimePin | undefined,
+    requireEngineDir: boolean,
+  ): Promise<{ rev: number | null; config: EffectiveAgentConfig | null }> {
+    const pinned = pin?.configRev
+    if (pinned !== undefined && pinned > 0 && pinned !== currentRev) {
+      const pinnedConfig = await readRevConfig(pinned)
+      const dirOk =
+        !requireEngineDir ||
+        (pinnedConfig !== null &&
+          (await stat(engineDir(pinned, engine)).then(
+            stats => stats.isDirectory(),
+            () => false,
+          )))
+      if (pinnedConfig !== null && dirOk) {
+        return { rev: pinned, config: pinnedConfig }
+      }
+      if (currentRev !== null && currentConfig !== null) {
+        logger.warn(
+          `pinned agent config rev ${pinned} missing for ${engine}; falling back to current rev ${currentRev}`,
+        )
+        return { rev: currentRev, config: currentConfig }
+      }
+      if (!requireEngineDir) {
+        logger.warn(
+          `pinned agent config rev ${pinned} missing for ${engine}; falling back to empty config`,
+        )
+      }
+      return { rev: null, config: null }
+    }
+    return { rev: currentRev, config: currentConfig }
+  }
+
+  async function resolveSystemRuntime(
+    engine: SystemEngine,
+    installed: { version: string; binPath: string },
+    pin?: EngineRuntimePin,
+  ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }> {
+    const label = getAgentPlugin(engine).label
+    const resolved = await resolvePinnedConfig(engine, pin, false)
+    const rev = resolved.rev ?? 0
+    const config = resolved.config
+    if (config !== null && !isSystemEngineEnabled(config, engine)) {
+      return { unavailable: { reason: 'no-config', message: `${label} 已被 Agent 配置停用` } }
+    }
+    pinRevAndEngine(rev, engine, installed.version)
     const proxy = options.system !== undefined ? await options.system.proxyEnv() : {}
     const env = config === null ? {} : buildEngineEnv(config, engine, secretValue).env
-    const mcpServers = config === null ? [] : buildAcpMcpServers(resolveAgyMcpServers(config), secretValue)
+    const mcpServers =
+      config === null ? [] : buildAcpMcpServers(resolveAgyMcpServers(config), secretValue)
     const instructions = config === null ? '' : await readSystemInstructions(rev, config)
     const candidateConfigDir = rev > 0 ? engineDir(rev, engine) : ''
     const hasConfigDir =
@@ -519,46 +508,12 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     pin?: EngineRuntimePin,
   ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }> {
     await load()
-    if (isSystemEngine(engine)) return resolveSystemRuntime(engine, pin)
+    const installed = resolveInstalledEngine(engine)
+    if ('unavailable' in installed) return installed
+    if (isSystemEngine(engine)) return resolveSystemRuntime(engine, installed, pin)
+
     const label = getAgentPlugin(engine).label
-    const status = options.engines.statusOf(engine)
-    const installed = options.engines.installed(engine)
-    if (installed === null) {
-      if (status.status === 'installing') {
-        return {
-          unavailable: {
-            reason: 'installing',
-            message: `${label} 正在安装${status.progress !== undefined ? `（${Math.round(status.progress * 100)}%）` : ''}`,
-          },
-        }
-      }
-      return {
-        unavailable: {
-          reason: status.status === 'failed' ? 'install-failed' : 'not-installed',
-          message: status.error ?? `${label} 未安装：请在 Agent 配置中一键安装或开启自动下发`,
-        },
-      }
-    }
-    let resolvedRev: number | null = currentRev
-    let config: EffectiveAgentConfig | null = currentConfig
-    const pinned = pin?.configRev
-    if (pinned !== undefined && pinned > 0 && pinned !== currentRev) {
-      const pinnedConfig = await readRevConfig(pinned)
-      const pinnedDirExists =
-        pinnedConfig !== null &&
-        (await stat(engineDir(pinned, engine)).then(
-          stats => stats.isDirectory(),
-          () => false,
-        ))
-      if (pinnedConfig !== null && pinnedDirExists) {
-        resolvedRev = pinned
-        config = pinnedConfig
-      } else if (currentRev !== null && currentConfig !== null) {
-        logger.warn(
-          `pinned agent config rev ${pinned} missing for ${engine}; falling back to current rev ${currentRev}`,
-        )
-      }
-    }
+    const { rev: resolvedRev, config } = await resolvePinnedConfig(engine, pin, true)
     if (resolvedRev === null || config === null) {
       return { unavailable: { reason: 'no-config', message: '尚未下发 Agent 配置' } }
     }
@@ -570,16 +525,11 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       if (resolvedProvider.provider === undefined) {
         return { unavailable: { reason: 'no-config', message: '未配置模型服务' } }
       }
-      const key = secrets.get(resolvedProvider.provider.keySecret.secretId)
-      if (key === undefined) {
+      if (secrets.get(resolvedProvider.provider.keySecret.secretId) === undefined) {
         return { unavailable: { reason: 'missing-secret', message: '缺少模型服务密钥' } }
       }
     }
-    if (resolvedRev > 0 && !pinnedInProcess.has(resolvedRev)) {
-      pinnedInProcess.add(resolvedRev)
-      retainRev(resolvedRev)
-    }
-    options.engines.retain?.(engine, installed.version)
+    pinRevAndEngine(resolvedRev, engine, installed.version)
     const targetDir = engineDir(resolvedRev, engine)
     const plugin = getBrokerAgentPlugin(engine)
     await plugin.syncSubscriptionSymlinks?.(resolvedProvider.mode, targetDir, home)
@@ -588,8 +538,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       resolvedProvider.mode === 'provider'
         ? (resolvedProvider.provider?.models?.[engine] ?? config.model?.models?.[engine])
         : undefined
-    const extraRuntime =
-      plugin.resolveExtraRuntime?.({ root, config, resolvedProvider }) ?? {}
+    const extraRuntime = plugin.resolveExtraRuntime?.({ root, config, resolvedProvider }) ?? {}
     return {
       engine,
       version: installed.version,
@@ -654,93 +603,14 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
 
   async function modelTest(providerId?: string): Promise<AgentConfigModelTestResponse> {
     await load()
-    const config = currentConfig
-    if (config === null) {
-      return { ok: false, kind: 'internal', message: '未配置模型服务' }
-    }
-    const resolveInput = {
-      model: config.model ?? {
-        name: '未配置',
-        baseUrl: 'https://unused.invalid',
-        keySecret: { secretId: 'unused' },
-        defaultModels: {},
-      },
-      ...(config.providers !== undefined ? { providers: config.providers } : {}),
-      ...(config.engineAuth !== undefined ? { engineAuth: config.engineAuth } : {}),
-    }
-    const providers = effectiveProvidersOf(resolveInput)
-    const targetProvider =
-      providerId !== undefined
-        ? providers.find(item => item.id === providerId)
-        : providers[0]
-    if (targetProvider === undefined) {
-      return {
-        ok: false,
-        kind: 'internal',
-        message: providerId !== undefined ? `Provider ${providerId} 未配置` : '未配置模型服务',
-      }
-    }
-    const key = secrets.get(targetProvider.keySecret.secretId)
-    if (key === undefined) {
-      return { ok: false, kind: 'auth', message: '缺少模型服务密钥' }
-    }
-    const authMap = effectiveEngineAuthOf(resolveInput)
-    const authDefault = MANAGED_ENGINES.map(engine => authMap[engine]).find(
-      item =>
-        item.mode === 'provider' &&
-        item.providerId === targetProvider.id &&
-        item.defaultModel !== undefined,
-    )?.defaultModel
-    const catalogDefault =
-      targetProvider.models?.claude?.[0]?.id ??
-      targetProvider.models?.codex?.[0]?.id ??
-      targetProvider.models?.opencode?.[0]?.id
-    const model =
-      authDefault ??
-      catalogDefault ??
-      config.model?.defaultModels.claude ??
-      config.model?.defaultModels.codex ??
-      config.model?.defaultModels.opencode
-    if (model === undefined) {
-      return { ok: false, kind: 'internal', message: '未配置默认模型' }
-    }
-    const url = `${targetProvider.baseUrl.replace(/\/+$/, '')}/v1/messages`
-    const body = JSON.stringify({
-      model,
-      max_tokens: 1,
-      messages: [{ role: 'user', content: 'ping' }],
+    return runModelConnectivityTest({
+      config: currentConfig,
+      secrets,
+      ...(providerId !== undefined ? { providerId } : {}),
+      now,
+      timeoutMs: modelTestTimeoutMs,
+      ...(options.modelTestFetch !== undefined ? { fetchImpl: options.modelTestFetch } : {}),
     })
-    const headers = {
-      'content-type': 'application/json',
-      'x-api-key': key,
-      'anthropic-version': '2023-06-01',
-    }
-    const started = now()
-    try {
-      const response =
-        options.modelTestFetch !== undefined
-          ? await postWithFetch(options.modelTestFetch, url, headers, body, modelTestTimeoutMs)
-          : await postJson(url, headers, body, modelTestTimeoutMs)
-      const latencyMs = Math.max(0, now() - started)
-      if (response.status >= 200 && response.status < 300) {
-        return { ok: true, latencyMs }
-      }
-      const kind = response.status === 401 || response.status === 403 ? 'auth' : 'engine'
-      return {
-        ok: false,
-        kind,
-        message: redact(sanitizeMessage(`HTTP ${response.status}: ${response.body.slice(0, 400)}`), [key]),
-        latencyMs,
-      }
-    } catch (error) {
-      const latencyMs = Math.max(0, now() - started)
-      return {
-        ok: false,
-        kind: 'network',
-        message: redact(sanitizeMessage(describeError(error)), [key]),
-        latencyMs,
-      }
-    }
   }
 
   function retainRev(rev: number): void {
@@ -771,78 +641,6 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     releaseRev,
     waitForIdle,
   }
-}
-
-async function postWithFetch(
-  fetchImpl: typeof fetch,
-  url: string,
-  headers: Record<string, string>,
-  body: string,
-  timeoutMs: number,
-): Promise<{ status: number; body: string }> {
-  const response = await fetchImpl(url, {
-    method: 'POST',
-    headers,
-    body,
-    signal: AbortSignal.timeout(timeoutMs),
-  })
-  return { status: response.status, body: await response.text() }
-}
-
-/** 直连（不经代理）的 JSON POST；模型连通测试用。 */
-function postJson(
-  url: string,
-  headers: Record<string, string>,
-  body: string,
-  timeoutMs: number,
-): Promise<{ status: number; body: string }> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    let parsed: URL
-    try {
-      parsed = new URL(url)
-    } catch {
-      rejectPromise(new Error(`invalid model service URL: ${url}`))
-      return
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      rejectPromise(new Error(`unsupported model service protocol: ${parsed.protocol}`))
-      return
-    }
-    const requestFn = parsed.protocol === 'https:' ? httpsRequest : httpRequest
-    let settled = false
-    const fail = (error: Error): void => {
-      if (settled) return
-      settled = true
-      rejectPromise(error)
-    }
-    const request = requestFn(
-      parsed,
-      {
-        method: 'POST',
-        headers: { ...headers, 'content-length': Buffer.byteLength(body) },
-      },
-      response => {
-        const chunks: Buffer[] = []
-        response.on('data', (chunk: Buffer) => chunks.push(chunk))
-        response.on('end', () => {
-          if (settled) return
-          settled = true
-          resolvePromise({
-            status: response.statusCode ?? 0,
-            body: Buffer.concat(chunks).toString('utf8'),
-          })
-        })
-        response.on('error', error => fail(error))
-      },
-    )
-    request.on('error', error => fail(error))
-    if (timeoutMs > 0) {
-      request.setTimeout(timeoutMs, () => {
-        request.destroy(new Error(`model test timed out after ${timeoutMs}ms`))
-      })
-    }
-    request.end(body)
-  })
 }
 
 /** 供测试：计算明文 sha256（扫描 blob 断言用）。 */

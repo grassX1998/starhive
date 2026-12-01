@@ -6,10 +6,11 @@ import {
 } from '@starhive/protocol'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
-import type { GitMergeCheckResult, UiConnection } from '../../conn/UiConnection'
+import type { GitMergeCheckResult } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { basename, TASK_CI_UI, TASK_UI } from '../../copy'
 import { Icon } from '../../icons'
-import type { ParentSubtaskRollup } from '../sidebar/subtaskGraph'
+import type { ParentSubtaskRollup } from '../../state/subtaskGraph'
 import { isAutoMergeWaitingCi } from './SessionStatusIcon'
 import { TaskChecksPopover } from './TaskChecksPopover'
 

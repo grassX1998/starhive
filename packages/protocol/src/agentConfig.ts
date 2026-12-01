@@ -1,9 +1,6 @@
 export {
-  AGENT_CONFIG_ITEM_KINDS,
   DEVICE_OVERRIDE_MODES,
   ENGINE_AUTH_MODES,
-  ENGINE_COMPAT_LEVELS,
-  ENGINE_COMPAT_REASONS,
   MODEL_PROTOCOLS,
   OPENCODE_PERMISSION_MODES,
   agentConfigItemKeySchema,
@@ -20,15 +17,12 @@ export {
   deviceOverrideSchema,
   effectiveBuiltinSkillSchema,
   effectiveBuiltinSkillsSchema,
-  effectiveEngineAuthOf,
-  effectiveProvidersOf,
   effectiveSystemEnginesSchema,
   engineAuthConfigSchema,
   engineAuthMapSchema,
   engineAuthModeSchema,
   engineAutoUpdateConfigSchema,
   engineAutoUpdateEngineSchema,
-  engineCompat,
   engineUseMapPatchSchema,
   engineUseMapSchema,
   engineUsePatchSchema,
@@ -55,13 +49,11 @@ export {
   skillFileSchema,
   skillSchema,
   subagentSchema,
-  syncLegacyModelFromProviders,
   systemEngineDeviceSettingSchema,
   systemEngineSettingSchema,
   systemEnginesConfigSchema,
   utf8ByteLength,
   type AgentConfig,
-  type AgentConfigItemKind,
   type AgentConfigValue,
   type AgentText,
   type AgentTextBlob,
@@ -75,9 +67,6 @@ export {
   type EngineAuthMap,
   type EngineAuthMode,
   type EngineAutoUpdateConfig,
-  type EngineCompatLevel,
-  type EngineCompatReason,
-  type EngineCompatResult,
   type EngineUse,
   type EngineUseMap,
   type EngineUseMapPatch,
@@ -104,6 +93,8 @@ export {
   type SystemEngineSetting,
   type SystemEnginesConfig,
 } from './agentConfigSchemas/model.js'
+export * from './agentConfigSchemas/derive.js'
 export * from './agentConfigSchemas/effective.js'
+export * from './agentConfigSchemas/project.js'
 export * from './agentConfigSchemas/rpc.js'
 export * from './systemSkills.js'

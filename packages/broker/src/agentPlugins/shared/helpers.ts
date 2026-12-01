@@ -9,7 +9,7 @@ import {
   type McpServer,
 } from '@starhive/protocol'
 
-import { sha256Hex } from '../../agentConfig/naming.js'
+import { sha256Hex } from '../../shared/naming.js'
 import type { ResolvedEngineProvider, SecretValueLookup } from '../types.js'
 
 const UNCONFIGURED_FALLBACK_MODEL = {

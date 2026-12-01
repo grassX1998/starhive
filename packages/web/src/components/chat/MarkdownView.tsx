@@ -17,7 +17,7 @@ import {
   imageMimeForPath,
   parseFileLinkHref,
   resolveLocalImagePath,
-} from '../editor/filePreviewUtils'
+} from '../../lib/filePreviewUtils'
 import { CodeBlock } from './CodeBlock'
 
 /** 放行 `file://` 交由组件拦截到右侧编辑器，同时保留 react-markdown 对 `javascript:` 等危险协议的过滤。 */

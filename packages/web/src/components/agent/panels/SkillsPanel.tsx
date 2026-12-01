@@ -7,7 +7,7 @@ import {
 } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
-import { fileToBase64 } from '../../../api/client'
+import { fileToBase64 } from '../../../lib/fileEncoding'
 import { AGENT_UI } from '../../../copy'
 import { Icon } from '../../../icons'
 import {
@@ -30,7 +30,7 @@ import {
   withBuiltinSkillDeviceMode,
   withBuiltinSkillToggle,
   withoutOverrideField,
-} from '../agentModel'
+} from '../../../state/agent'
 import {
   deleteButton,
   engineSection,

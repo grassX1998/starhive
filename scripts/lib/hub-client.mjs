@@ -2,16 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { request as httpsRequest } from 'node:https'
 import { join } from 'node:path'
 
-/** 轮询探针直到返回非 undefined，超时抛出带标签错误。 */
-export async function waitFor(probe, timeoutMs, label, intervalMs = 100) {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    const value = await probe()
-    if (value !== undefined) return value
-    if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs}ms waiting for ${label}`)
-    await new Promise(resolveWait => setTimeout(resolveWait, intervalMs))
-  }
-}
+export { waitFor } from './common.mjs'
 
 /** 从 Set-Cookie 列表或单值中提取 `starhive_session=...` 对。 */
 export function parseSessionCookie(setCookieHeader) {

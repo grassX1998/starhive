@@ -7,7 +7,7 @@ import {
   sanitizeChildHistoryMessage,
   type ChildHistoryEntry,
 } from '../shared/childHistory.js'
-import { isRecord } from './helpers.js'
+import { isRecord } from '../shared/parse.js'
 import { mapCodexItem } from './items.js'
 
 const CHILD_HISTORY_CACHE_TTL_MS = 10_000

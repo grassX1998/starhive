@@ -1,33 +1,24 @@
 import { execFileSync } from 'node:child_process'
-import { createPrivateKey, randomBytes, X509Certificate } from 'node:crypto'
+import { createPrivateKey, X509Certificate } from 'node:crypto'
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 
 import type { WorkspaceRole } from '@starhive/protocol'
 
-import { extractDeviceIdFromCert, type DeviceTlsMaterial } from '../mesh/certManager.js'
+import { atomicWriteFileSync } from '../shared/atomicFs.js'
+import { extractDeviceIdFromCert, type DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import type { DeviceIdentity } from './crypto.js'
 import type { WorkspaceStore } from './store.js'
 
 const CERT_VALID_DAYS = 365
 const CERT_RENEW_WITHIN_DAYS = 30
-
-function atomicWrite(filePath: string, data: string, mode: number): void {
-  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
-  const tmp = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-  writeFileSync(tmp, data, { mode })
-  chmodSync(tmp, mode)
-  renameSync(tmp, filePath)
-}
 
 /** 将 PKCS#8 DER base64 私钥转换为标准 PEM 字符串。 */
 export function pkcs8B64ToPem(privKeyB64: string): string {
@@ -159,8 +150,8 @@ export function ensureWorkspaceSelfSignedTls(options: {
     )
 
     const certPem = readFileSync(tmpCert, 'utf8')
-    atomicWrite(keyPath, keyPem, 0o600)
-    atomicWrite(certPath, certPem, 0o600)
+    atomicWriteFileSync(keyPath, keyPem, 0o600)
+    atomicWriteFileSync(certPath, certPem, 0o600)
     const parsed = new X509Certificate(certPem)
     return {
       keyPem,

@@ -5,8 +5,6 @@ import { join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ConfigManager, DEFAULT_CONFIG_PARAMS } from '../packages/gateway/src/config.ts'
-
 import {
   assertTailnetConfig,
   convergeRelayAcl,
@@ -392,25 +390,17 @@ describe('hub config.json tailnet merge', () => {
     )
   })
 
-  it('produces a config.json that the gateway ConfigManager loads as tailnet', () => {
-    const root = mkdtempSync(join(tmpdir(), 'install-net-cfg-'))
-    try {
-      mkdirSync(join(root, 'state'), { recursive: true })
-      const merged = mergeHubConfig({ rev: 1, params: {}, publicUrl: 'https://192.0.2.13:8443' }, SAMPLE_TAILNET)
-      writeFileSync(join(root, 'state', 'config.json'), `${JSON.stringify(merged, null, 2)}\n`)
-      const manager = new ConfigManager(root, { ...DEFAULT_CONFIG_PARAMS }, silentLogger)
-      manager.load()
-      expect(manager.getTailnet()).toMatchObject({
-        controlUrl: 'https://control.hive.internal:8444',
-        controlHost: 'control.hive.internal',
-        hubTailnetUrl: 'https://100.64.0.5:8443',
-        entries: [{ name: 'magpie', publicIp: '203.0.113.10', label: 'magpie' }],
-        deviceTag: 'tag:starhive-device',
-      })
-      expect(manager.getPublicUrl()).toBe('https://192.0.2.13:8443')
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
+  it('merges tailnet config cleanly and preserves existing publicUrl', () => {
+    const merged = mergeHubConfig({ rev: 1, params: {}, publicUrl: 'https://192.0.2.13:8443' }, SAMPLE_TAILNET)
+    expect(validateTailnetConfig(merged.tailnet)).toEqual([])
+    expect(merged.tailnet).toMatchObject({
+      controlUrl: 'https://control.hive.internal:8444',
+      controlHost: 'control.hive.internal',
+      hubTailnetUrl: 'https://100.64.0.5:8443',
+      entries: [{ name: 'magpie', publicIp: '203.0.113.10', label: 'magpie' }],
+      deviceTag: 'tag:starhive-device',
+    })
+    expect(merged.publicUrl).toBe('https://192.0.2.13:8443')
   })
 })
 

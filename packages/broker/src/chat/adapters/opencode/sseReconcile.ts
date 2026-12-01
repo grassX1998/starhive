@@ -5,11 +5,11 @@ import { MAX_CHAT_TEXT_CHARS } from '@starhive/protocol'
 import type { AdapterEvent } from '../../contracts.js'
 import {
   delay,
-  extractSessionMessages,
   isRecord,
   normalizeOpencodeSessionTitle,
   stringField,
 } from './helpers.js'
+import { extractSessionMessages } from './messages.js'
 import type { OpencodeHttpClient } from './httpClient.js'
 import type { OpencodeInteractionManager } from './interactions.js'
 import { API_PREFIX, BACKGROUND_CHILD_RECONCILE_MS, type ActiveTurn } from './types.js'

@@ -1,33 +1,16 @@
-import { arch as osArch, homedir as osHomedir, hostname as osHostname, platform as osPlatform } from 'node:os'
-
-import {
-  PROTOCOL_VERSION,
-  hasMeshV1,
-  projectEnginesForNegotiated,
-  protocolError,
-  type BrokerFeature,
-  type BrokerRequestFrame,
-  type BrokerResBody,
-  type DeviceCap,
-  type DeviceSummary,
-  type DeviceTools,
-  type ProtocolError,
-  type TailnetInfo,
+import type {
+  BrokerFeature,
+  BrokerRequestFrame,
+  DeviceSummary,
+  TailnetInfo,
 } from '@starhive/protocol'
 import type { WebSocket } from 'ws'
 
 import type { AgentConfigManager } from './agentConfig/index.js'
+import type { WorkspaceAgentConfigService } from './agentConfig/workspaceSync.js'
 import type { AgentRuntimeProvider } from './chat/contracts.js'
 import type { ChatManager } from './chat/manager.js'
-import type { SubtaskIpcServer } from './chat/subtaskIpc.js'
-import type { EngineLoginManager, EngineManager } from './engines/index.js'
-import type { SystemEngineProbe } from './engines/system.js'
-import type { Credentials } from './enroll.js'
-import type { ExecManager } from './exec.js'
-import type { FsManager } from './fs.js'
-import type { GitManager } from './git/runner.js'
-import { silentLogger, type Logger } from './log.js'
-import { MeshCertManager } from './mesh/certManager.js'
+import type { EngineManager } from './engines/index.js'
 import {
   bootstrapBrokerPeerServer,
   createBrokerMeshEndpoints,
@@ -41,40 +24,35 @@ import { LocalProjectsStore } from './mesh/localProjects.js'
 import { LocalUsageStore } from './mesh/localUsage.js'
 import type { LocalWebService } from './mesh/localWeb.js'
 import type { MtlsPeerPool } from './mesh/peerPool.js'
-import { DeviceRuntime, type WebConfigController } from './mesh/peerSession.js'
 import type { PeerServer } from './mesh/peerServer.js'
-import { createBrokerServices, type EngineAuthProbeController } from './rpc/clientServices.js'
+import type { DeviceRuntime, WebConfigController } from './mesh/peerSession.js'
 import type { BrokerDirectReleaseService } from './releases/directReleaseService.js'
-import type { BrokerTailnetPolicyService } from './tailnet/index.js'
-import type { UsageReporter } from './usage/reporter.js'
-import type { WorkspaceAgentConfigService } from './workspace/agentConfigService.js'
-import type { WorkspaceRuntime } from './workspace/runtime.js'
 import {
-  DEFAULT_CHAT_SUPPORTED,
-  DEFAULT_TIMEOUTS,
-  resolveSessionCwd,
+  createDeviceRuntimeFromServices,
+  dispatchClientRequest,
+  runBrokerHelloHandshake,
+  startBrokerBackgroundServices,
+  stopBrokerRuntime,
+} from './rpc/clientLifecycle.js'
+import { createBrokerServices, type BrokerServices } from './rpc/clientServices.js'
+import {
+  normalizeBrokerClientConfig,
   type BrokerClientOptions,
   type BrokerClientState,
-  type ClientTimeouts,
   type ConfigParams,
-  type ReadyInfo,
+  type NormalizedBrokerClientConfig,
 } from './rpc/clientTypes.js'
-import { HeartbeatController, collectBrokerHelloBody } from './rpc/helloAndHeartbeat.js'
 import {
-  BrokerRequestError,
-  dispatchBrokerRequest,
-  toProtocolError,
-} from './rpc/router.js'
+  HeartbeatController,
+  buildBrokerLocalSummary,
+  buildBrokerRequestedFeatures,
+} from './rpc/helloAndHeartbeat.js'
+import { BrokerRequestError, toProtocolError } from './rpc/router.js'
 import { TmuxProbe } from './rpc/tmuxProbe.js'
 import { BrokerWsTransport } from './rpc/wsTransport.js'
-import type { DeliveryAutopilot } from './scm/deliveryAutopilot.js'
-import type { ScmManager } from './scm/manager.js'
-import type { TaskBridgeServer } from './scm/taskBridge.js'
-import type { TaskMonitor } from './scm/taskMonitor.js'
-import type { TerminalManager } from './terminal.js'
-import type { TmuxManager } from './tmux.js'
+import type { BrokerTailnetPolicyService } from './tailnet/index.js'
 import type { PendingUpdateReceipt } from './update-receipt.js'
-import type { Updater } from './updater.js'
+import type { WorkspaceRuntime } from './workspace/runtime.js'
 
 export {
   DEFAULT_CHAT_SUPPORTED,
@@ -99,59 +77,18 @@ export { expandHomeCwd } from './shared/paths.js'
 export class BrokerClient {
   readonly deviceId: string
 
-  private readonly credentials: Credentials
-  private readonly gatewayUrl: string
-  private readonly timeouts: ClientTimeouts
-  private readonly version: string
-  private readonly hostname: string
-  private readonly os: string
-  private readonly arch: string
-  private readonly home: string
-  private readonly logger: Logger
-  private readonly root: string | null
-  private readonly updater: Updater | null
-  private readonly tmuxManaged: boolean
-  private readonly ca: string | null
-  private readonly toolsEnv: NodeJS.ProcessEnv
-  private readonly toolsDetector?: () => Promise<DeviceTools>
-  private readonly tailnetDetector?: () => Promise<TailnetInfo | null>
-  private readonly onUpdateReceiptReported?: (txnId: string) => void
-  private readonly onReady?: (info: ReadyInfo) => void
-  private readonly onHandshakeRejected?: (error: ProtocolError) => void
-  private readonly onChatsChanged?: () => void
-  private readonly random: () => number
-
-  private readonly exec: ExecManager
-  private readonly tmux: TmuxManager
-  private readonly terminal: TerminalManager
-  private readonly fs: FsManager
-  private readonly git: GitManager
-  private readonly engines: EngineManager | null
-  private readonly agentConfig: AgentConfigManager | null
-  private readonly systemEngines: SystemEngineProbe | null
-  private readonly engineLogin: EngineLoginManager
-  private readonly authProbe: EngineAuthProbeController | null
-  private readonly usage: UsageReporter | null
-  private readonly chat: ChatManager | null
-  private readonly subtaskIpc: SubtaskIpcServer | null
-  private readonly scm: ScmManager | null
-  private readonly taskMonitor: TaskMonitor | null
-  private readonly deliveryAutopilot: DeliveryAutopilot | null
-  private readonly taskBridge: TaskBridgeServer | null
-  private readonly chatSupported: boolean
+  private readonly cfg: NormalizedBrokerClientConfig
+  private readonly services: BrokerServices
   private readonly tmuxProbe: TmuxProbe
   private readonly heartbeat: HeartbeatController
   private readonly transport: BrokerWsTransport
-  private readonly meshOptions: BrokerClientOptions['mesh']
   private readonly localProjects: LocalProjectsStore | null
   private readonly localUsage: LocalUsageStore | null
   private readonly runtime: DeviceRuntime
-  private readonly zeroHub: boolean
   private readonly workspace: WorkspaceRuntime | null
   private readonly workspaceAgentConfig: WorkspaceAgentConfigService | null
   private readonly directReleases: BrokerDirectReleaseService | null
   private readonly tailnetPolicy: BrokerTailnetPolicyService | null
-  private readonly certManager: MeshCertManager | null
   private localWebService: LocalWebService | null = null
   private subtaskPeerPool: MtlsPeerPool | null = null
   private peerServer: PeerServer | null = null
@@ -170,39 +107,18 @@ export class BrokerClient {
   private connGen = 0
 
   constructor(options: BrokerClientOptions) {
-    this.credentials = options.credentials
-    this.deviceId = options.credentials.deviceId
-    this.gatewayUrl = options.gatewayUrl
-    this.timeouts = { ...DEFAULT_TIMEOUTS, ...options.timeouts }
-    this.version = options.version
-    this.hostname = options.hostname ?? osHostname()
-    this.os = options.os ?? osPlatform()
-    this.arch = options.arch ?? osArch()
-    this.home = options.home ?? osHomedir()
-    this.logger = options.logger ?? silentLogger
-    this.root = options.root ?? null
-    this.tmuxManaged = options.tmuxManaged === true
-    this.ca = options.ca ?? null
-    this.toolsEnv = options.toolsEnv ?? process.env
-    this.toolsDetector = options.toolsDetector
-    this.tailnetDetector = options.tailnetDetector
-    this.onReady = options.onReady
-    this.onHandshakeRejected = options.onHandshakeRejected
-    this.onUpdateReceiptReported = options.onUpdateReceiptReported
-    this.onChatsChanged = options.onChatsChanged
+    const cfg = normalizeBrokerClientConfig(options)
+    this.cfg = cfg
+    this.deviceId = cfg.credentials.deviceId
     this.pendingUpdateReceipt = options.pendingUpdateReceipt ?? null
-    this.random = options.random ?? Math.random
-    this.chatSupported = options.chatSupported ?? DEFAULT_CHAT_SUPPORTED
-    this.meshOptions = options.mesh
-    this.zeroHub = options.mesh?.zeroHub === true || options.gatewayUrl.trim() === ''
-    this.localProjects = this.root !== null ? new LocalProjectsStore(this.root) : null
-    this.localUsage = this.root !== null ? new LocalUsageStore(this.root) : null
+    this.localProjects = cfg.root !== null ? new LocalProjectsStore(cfg.root) : null
+    this.localUsage = cfg.root !== null ? new LocalUsageStore(cfg.root) : null
     let runtimeRef: DeviceRuntime | null = null
 
     this.workspace = resolveBrokerWorkspaceRuntime({
-      root: this.root,
+      root: cfg.root,
       meshOptions: options.mesh,
-      logger: this.logger,
+      logger: cfg.logger,
       onDirectoryChanged: doc => {
         this.localWebService?.onDirectoryUpdated(doc)
         this.subtaskPeerPool?.syncDirectory(doc)
@@ -215,15 +131,15 @@ export class BrokerClient {
     })
 
     this.transport = new BrokerWsTransport({
-      credentials: this.credentials,
-      gatewayUrl: this.gatewayUrl,
-      ca: this.ca,
-      logger: this.logger,
-      random: this.random,
-      reconnectMinMs: this.timeouts.reconnectMinMs,
-      reconnectMaxMs: this.timeouts.reconnectMaxMs,
-      handshakeFatalBackoffMs: this.timeouts.handshakeFatalBackoffMs,
-      requestTimeoutMs: this.timeouts.requestTimeoutMs,
+      credentials: cfg.credentials,
+      gatewayUrl: cfg.gatewayUrl,
+      ca: cfg.ca,
+      logger: cfg.logger,
+      random: cfg.random,
+      reconnectMinMs: cfg.timeouts.reconnectMinMs,
+      reconnectMaxMs: cfg.timeouts.reconnectMaxMs,
+      handshakeFatalBackoffMs: cfg.timeouts.handshakeFatalBackoffMs,
+      requestTimeoutMs: cfg.timeouts.requestTimeoutMs,
       isStopping: () => this.stopping,
       requestedFeatures: () => this.requestedFeatures(),
       onOpen: ws => this.sendHello(ws),
@@ -231,46 +147,42 @@ export class BrokerClient {
       onRequest: frame => {
         void this.handleRequest(frame)
       },
-      onEvent: frame => {
-        if (frame.op === 'directory.sync') {
-          this.certManager?.applySignedDirectory(frame.body.directory)
-        }
-      },
+      onEvent: () => undefined,
       onBinaryTerminal: (channelId, payload) => {
-        if (!this.terminal.write(channelId, payload)) {
-          this.logger.debug(`terminal input for unknown channel: ${channelId}`)
+        if (!this.services.terminal.write(channelId, payload)) {
+          cfg.logger.debug(`terminal input for unknown channel: ${channelId}`)
         }
       },
     })
 
-    const services = createBrokerServices({
+    this.services = createBrokerServices({
       options,
-      credentials: this.credentials,
-      gatewayUrl: this.gatewayUrl,
-      timeouts: this.timeouts,
-      version: this.version,
-      os: this.os,
-      arch: this.arch,
-      home: this.home,
-      hostname: this.hostname,
-      root: this.root,
+      credentials: cfg.credentials,
+      gatewayUrl: cfg.gatewayUrl,
+      timeouts: cfg.timeouts,
+      version: cfg.version,
+      os: cfg.os,
+      arch: cfg.arch,
+      home: cfg.home,
+      hostname: cfg.hostname,
+      root: cfg.root,
       localProjects: this.localProjects,
       getMeshPeerPool: () => this.localWebService?.peerPool ?? this.subtaskPeerPool,
       getWorkspaceBlob: sha => this.workspace?.store.blobs.get(sha),
-      tmuxManaged: this.tmuxManaged,
-      ca: this.ca,
-      toolsEnv: this.toolsEnv,
-      maxWsBufferedBytes: this.timeouts.maxWsBufferedBytes,
-      logger: this.logger,
-      random: this.random,
+      tmuxManaged: cfg.tmuxManaged,
+      ca: cfg.ca,
+      toolsEnv: cfg.toolsEnv,
+      maxWsBufferedBytes: cfg.timeouts.maxWsBufferedBytes,
+      logger: cfg.logger,
+      random: cfg.random,
       onChatsChanged: () => {
-        this.onChatsChanged?.()
+        cfg.onChatsChanged?.()
         this.localWebService?.notifyLocalChatsChanged()
       },
       scheduleTmuxProbe: () => this.tmuxProbe.schedule(),
       hasFeature: feature => this.hasFeature(feature),
       getNegotiated: () =>
-        this.zeroHub ? this.requestedFeatures() : this.transport.negotiatedFeatures,
+        cfg.zeroHub ? this.requestedFeatures() : this.transport.negotiatedFeatures,
       getWsBufferedAmount: () => this.transport.bufferedAmount,
       sendBinary: frame => this.transport.sendBinary(frame),
       sendEvent: (op, body) => this.transport.sendEvent(op, body),
@@ -287,59 +199,33 @@ export class BrokerClient {
       killAllSessionExecs: reason => runtimeRef?.killAllSessionExecs(reason),
       closeAllSessionTerminals: (reason, opts) => runtimeRef?.closeAllSessionTerminals(reason, opts),
     })
-    this.tmux = services.tmux
-    this.exec = services.exec
-    this.terminal = services.terminal
-    this.fs = services.fs
-    this.git = services.git
-    this.updater = services.updater
-    this.engines = services.engines
-    this.systemEngines = services.systemEngines
-    this.engineLogin = services.engineLogin
-    this.authProbe = services.authProbe
-    this.usage = services.usage
-    this.agentConfig = services.agentConfig
-    this.chat = services.chat
-    this.subtaskIpc = services.subtaskIpc
-    this.scm = services.scm
-    this.taskMonitor = services.taskMonitor
-    this.deliveryAutopilot = services.deliveryAutopilot
-    this.taskBridge = services.taskBridge
 
-    this.runtime = new DeviceRuntime({
+    this.runtime = createDeviceRuntimeFromServices({
       deviceId: this.deviceId,
-      home: this.home,
-      toolsEnv: this.toolsEnv,
-      timeouts: this.timeouts,
-      logger: this.logger,
-      chatSupported: this.chatSupported,
-      tmux: this.tmux,
-      git: this.git,
-      chat: this.chat,
-      scm: this.scm,
-      taskMonitor: this.taskMonitor,
-      deliveryAutopilot: this.deliveryAutopilot,
-      engines: this.engines,
-      systemEngines: this.systemEngines,
-      engineLogin: this.engineLogin,
-      agentConfig: this.agentConfig,
-      updater: this.updater,
+      home: cfg.home,
+      toolsEnv: cfg.toolsEnv,
+      timeouts: cfg.timeouts,
+      logger: cfg.logger,
+      chatSupported: cfg.chatSupported,
+      services: this.services,
       projects: this.localProjects,
       localUsage: this.localUsage,
       workspace: this.workspace,
       webController: this.webController,
     })
+    runtimeRef = this.runtime
+
     const zh = createBrokerZeroHubServices({
-      root: this.root,
-      zeroHub: this.zeroHub,
+      root: cfg.root,
+      zeroHub: cfg.zeroHub,
       workspace: this.workspace,
-      agentConfig: this.agentConfig,
-      meshOptions: this.meshOptions,
-      logger: this.logger,
+      agentConfig: this.services.agentConfig,
+      meshOptions: cfg.meshOptions,
+      logger: cfg.logger,
     })
     this.workspaceAgentConfig = zh.workspaceAgentConfig
     this.directReleases = zh.directReleases
-    runtimeRef = this.runtime
+
     this.localProjects?.onChange(projects => {
       this.runtime.fanoutProjectsChanged(projects)
       if (this.hasFeature('mesh.v1')) {
@@ -347,72 +233,37 @@ export class BrokerClient {
       }
     })
 
-    this.certManager =
-      this.root === null || this.zeroHub
-        ? null
-        : new MeshCertManager({
-            root: this.root,
-            credentials: this.credentials,
-            gatewayUrl: this.gatewayUrl,
-            ca: this.ca,
-            logger: this.logger,
-            ...(this.meshOptions?.directoryPollMs !== undefined
-              ? { directoryPollMs: this.meshOptions.directoryPollMs }
-              : {}),
-            ...(this.meshOptions?.certCheckMs !== undefined
-              ? { certCheckMs: this.meshOptions.certCheckMs }
-              : {}),
-            ...(this.meshOptions?.fetchImpl !== undefined
-              ? { fetchImpl: this.meshOptions.fetchImpl }
-              : {}),
-            onCertReloaded: material => {
-              this.peerServer?.reloadTls(material)
-              this.localWebService?.reloadTls(material)
-            },
-            onDirectoryUpdated: doc => {
-              for (const revoked of doc.revoked) {
-                this.peerServer?.kickDevice(revoked.deviceId)
-              }
-              this.localWebService?.onDirectoryUpdated(doc)
-              this.subtaskPeerPool?.syncDirectory(doc)
-            },
-          })
-
     this.tailnetPolicy = createBrokerTailnetPolicy({
-      root: this.root,
-      home: this.home,
+      root: cfg.root,
+      home: cfg.home,
       deviceId: this.deviceId,
-      hostname: this.hostname,
-      meshOptions: this.meshOptions,
+      hostname: cfg.hostname,
+      meshOptions: cfg.meshOptions,
       workspace: this.workspace,
       listDevices: () => {
-        const local = this.buildLocalSummary()
         const peers =
           this.localWebService?.peerPool.listSummaries() ??
           this.subtaskPeerPool?.listSummaries() ??
           []
-        return [local, ...peers]
+        return [this.buildLocalSummary(), ...peers]
       },
-      logger: this.logger,
+      logger: cfg.logger,
     })
     this.runtime.setTailnetPolicy(this.tailnetPolicy)
 
     const endpoints = createBrokerMeshEndpoints({
-      root: this.root,
+      root: cfg.root,
       deviceId: this.deviceId,
-      version: this.version,
-      gatewayUrl: this.gatewayUrl,
-      zeroHub: this.zeroHub,
-      ca: this.ca,
+      version: cfg.version,
+      zeroHub: cfg.zeroHub,
       runtime: this.runtime,
-      certManager: this.certManager,
       workspace: this.workspace,
       workspaceAgentConfig: this.workspaceAgentConfig,
       directReleases: this.directReleases,
-      meshOptions: this.meshOptions,
+      meshOptions: cfg.meshOptions,
       getSelfSummary: () => this.buildLocalSummary(),
       getTailnetIp: () => this.lastTailnet?.ip,
-      logger: this.logger,
+      logger: cfg.logger,
     })
     this.localWebService = endpoints.localWebService
     this.subtaskPeerPool = endpoints.subtaskPeerPool
@@ -422,42 +273,42 @@ export class BrokerClient {
     }
 
     this.tmuxProbe = new TmuxProbe({
-      tmux: this.tmux,
-      logger: this.logger,
-      managed: this.tmuxManaged,
-      minDelayMs: this.timeouts.tmuxProbeMinMs,
-      maxDelayMs: this.timeouts.tmuxProbeMaxMs,
+      tmux: this.services.tmux,
+      logger: cfg.logger,
+      managed: cfg.tmuxManaged,
+      minDelayMs: cfg.timeouts.tmuxProbeMinMs,
+      maxDelayMs: cfg.timeouts.tmuxProbeMaxMs,
       isStopping: () => this.stopping,
     })
     this.heartbeat = new HeartbeatController({
-      intervalMs: this.timeouts.heartbeatIntervalMs,
+      intervalMs: cfg.timeouts.heartbeatIntervalMs,
       isOpen: () => this.transport.connected,
       isStopping: () => this.stopping,
       getNegotiated: () => this.transport.negotiatedFeatures,
-      engines: this.engines,
-      logger: this.logger,
+      engines: this.services.engines,
+      logger: cfg.logger,
       sendHeartbeat: body => this.transport.request('heartbeat', body),
     })
   }
 
   /** 给 agent-host 车道取引擎运行时（引擎未安装/无配置/缺密钥时返回 unavailable）。 */
   get runtimeProvider(): AgentRuntimeProvider | null {
-    return this.agentConfig
+    return this.services.agentConfig
   }
 
   /** 引擎安装器（host 车道用 retain/release 登记运行中的引擎版本）。 */
   get engineManager(): EngineManager | null {
-    return this.engines
+    return this.services.engines
   }
 
   /** Agent 配置管理器（host 车道用 retainRev/releaseRev 登记运行中的配置 rev）。 */
   get agentConfigManager(): AgentConfigManager | null {
-    return this.agentConfig
+    return this.services.agentConfig
   }
 
   /** 当前连接或 Zero-Hub / Peer 会话协商到的特性。 */
   get negotiatedFeatures(): readonly BrokerFeature[] {
-    return this.zeroHub ? this.requestedFeatures() : [...this.transport.negotiatedFeatures]
+    return this.cfg.zeroHub ? this.requestedFeatures() : [...this.transport.negotiatedFeatures]
   }
 
   get state(): BrokerClientState {
@@ -466,29 +317,24 @@ export class BrokerClient {
       connGen: this.connGen,
       configRev: this.configRev,
       configParams: { ...this.configParams },
-      activeExecs: this.exec.activeCount(),
-      activeTerminals: this.terminal.activeChannels(),
+      activeExecs: this.services.exec.activeCount(),
+      activeTerminals: this.services.terminal.activeChannels(),
     }
   }
 
   /** 只有协商了 chat.v2 且 broker 带 root 时才声明/处理 chat 能力。 */
   get chatCapable(): boolean {
-    return this.chat !== null && this.hasFeature('chat.v2')
+    return this.services.chat !== null && this.hasFeature('chat.v2')
   }
 
   /** 仅供测试/嵌入式：直接驱动 chat op。 */
   get chatManager(): ChatManager | null {
-    return this.chat
+    return this.services.chat
   }
 
   /** mesh.v1：设备级单例运行时（供本地 Web BFF 零拷贝直连及测试使用）。 */
   get deviceRuntime(): DeviceRuntime {
     return this.runtime
-  }
-
-  /** mesh.v1：证书与签名目录管理器。 */
-  get meshCertManager(): MeshCertManager | null {
-    return this.certManager
   }
 
   /** mesh.v1：当前 PeerServer 实际监听端口（未开启为 0）。 */
@@ -524,39 +370,25 @@ export class BrokerClient {
 
   /** mesh.v1：构造本机实时 DeviceSummary（供 PeerServer / LocalWeb 使用）。 */
   buildLocalSummary(): DeviceSummary {
-    const caps: DeviceCap[] = ['fs', 'git']
-    if (this.chatSupported && this.chat !== null) caps.push('chat')
-    if (this.tailnetPolicy !== null) caps.push('tailnet-admin')
     const web = this.webController?.getConfig().config
-    const directoryHostname = this.certManager?.currentDirectory?.devices.find(
-      entry => entry.deviceId === this.deviceId,
-    )?.hostname
-    return {
+    return buildBrokerLocalSummary({
       deviceId: this.deviceId,
-      hostname: directoryHostname ?? this.hostname,
-      os: this.os,
-      arch: this.arch,
-      version: this.version,
-      protocol: PROTOCOL_VERSION,
-      status: 'online',
-      lastSeenAt: new Date().toISOString(),
-      home: this.home,
-      caps,
-      ...(this.lastTailnet !== null ? { tailnet: this.lastTailnet } : {}),
-      ...(this.engines !== null ? { engines: this.engines.status() } : {}),
-      ...(this.peerPort > 0 ? { peerPort: this.peerPort } : {}),
-      ...(web !== undefined
-        ? {
-            webEnabled: web.enabled,
-            webBind: web.bind,
-            ...(web.port > 0 ? { webPort: web.port } : {}),
-          }
-        : {}),
-    }
+      hostname: this.cfg.hostname,
+      os: this.cfg.os,
+      arch: this.cfg.arch,
+      version: this.cfg.version,
+      home: this.cfg.home,
+      hasChat: this.cfg.chatSupported && this.services.chat !== null,
+      hasTailnetPolicy: this.tailnetPolicy !== null,
+      tailnet: this.lastTailnet,
+      engines: this.services.engines,
+      peerPort: this.peerPort,
+      ...(web !== undefined ? { web } : {}),
+    })
   }
 
   private hasFeature(feature: BrokerFeature): boolean {
-    if (this.zeroHub) return this.requestedFeatures().includes(feature)
+    if (this.cfg.zeroHub) return this.requestedFeatures().includes(feature)
     return this.transport.hasFeature(feature)
   }
 
@@ -571,84 +403,43 @@ export class BrokerClient {
 
   /** 升级握手请求的候选特性。chat.v2 只在本 broker 具备 chat 能力时请求。 */
   private requestedFeatures(): BrokerFeature[] {
-    const features: BrokerFeature[] = []
-    if (this.agentConfig !== null) features.push('agentConfig.v1', 'agentConfig.v2', 'agentConfig.v3')
-    if (this.engines !== null) features.push('engines.v1', 'engines.v2')
-    if (this.chatSupported && this.chat !== null) {
-      features.push(
-        'chat.v2',
-        'chat.v3',
-        'chat.lazy.v1',
-        'chat.childEvents.v1',
-        'chat.images.v1',
-        'tasks.v1',
-        'subtasks.v1',
-      )
-    }
-    if (this.scm !== null) features.push('scm.v1')
-    if (this.usage !== null) features.push('usage.v1')
-    if (this.root !== null) features.push('mesh.v1')
-    if (this.workspace !== null) features.push('workspace.v1')
-    return features
-  }
-
-  private requireEngines(): EngineManager {
-    if (this.engines === null) {
-      throw new BrokerRequestError('INTERNAL', 'engine management requires a broker root directory')
-    }
-    return this.engines
-  }
-
-  private requireAgentConfig(): AgentConfigManager {
-    if (this.agentConfig === null) {
-      throw new BrokerRequestError('INTERNAL', 'agent config requires a broker root directory')
-    }
-    return this.agentConfig
+    return buildBrokerRequestedFeatures({
+      hasAgentConfig: this.services.agentConfig !== null,
+      hasEngines: this.services.engines !== null,
+      hasChat: this.cfg.chatSupported && this.services.chat !== null,
+      hasScm: this.services.scm !== null,
+      hasUsage: this.services.usage !== null,
+      hasRoot: this.cfg.root !== null,
+      hasWorkspace: this.workspace !== null,
+    })
   }
 
   start(): void {
     if (this.stopping) throw new Error('broker client is stopped')
     if (this.started) return
     this.started = true
-    if (this.zeroHub) {
-      this.logger.info(`starting broker in Zero-Hub mode as ${this.deviceId}`)
-    } else {
-      this.logger.info(`connecting to gateway as ${this.deviceId}`)
-    }
-    // 启动时扫描本地已托管安装的四引擎版本（变化经 engines.status 上报）。
-    void this.engines?.scan().catch(error => {
-      this.logger.warn(`engine scan failed: ${(error as Error).message}`)
-    })
-    this.authProbe?.start()
-    this.taskMonitor?.start()
-    void this.taskBridge?.start().catch(error => {
-      this.logger.warn(`task bridge start failed: ${(error as Error).message}`)
-    })
-    void this.subtaskIpc?.start().catch(error => {
-      this.logger.warn(`subtask IPC start failed: ${(error as Error).message}`)
-    })
-    void this.chat?.start().catch(error => {
-      this.logger.warn(`chat manager start failed: ${(error as Error).message}`)
-    })
-    if (this.tmuxManaged) void this.tmuxProbe.probe()
-    if (this.root !== null && this.meshOptions?.controlSocket === true) {
+    this.cfg.logger.info(
+      this.cfg.zeroHub
+        ? `starting broker in Zero-Hub mode as ${this.deviceId}`
+        : `connecting to gateway as ${this.deviceId}`,
+    )
+    startBrokerBackgroundServices(this.services, this.cfg.tmuxManaged, this.tmuxProbe, this.cfg.logger)
+    if (this.cfg.root !== null && this.cfg.meshOptions?.controlSocket === true) {
       this.controlServer = new LocalControlServer({
-        root: this.root,
-        logger: this.logger,
+        root: this.cfg.root,
+        logger: this.cfg.logger,
         handler: (action, params) => this.handleControlAction(action, params),
       })
       void this.controlServer.listen().catch(error => {
-        this.logger.warn(`control socket listen failed: ${(error as Error).message}`)
+        this.cfg.logger.warn(`control socket listen failed: ${(error as Error).message}`)
       })
     }
-    if (this.meshOptions?.peerEnabled === true || this.zeroHub) {
+    if (this.cfg.meshOptions?.peerEnabled === true || this.cfg.zeroHub) {
       void this.startPeerServer().catch(error => {
-        this.logger.warn(`peer server startup failed: ${(error as Error).message}`)
+        this.cfg.logger.warn(`peer server startup failed: ${(error as Error).message}`)
       })
     }
-    if (!this.zeroHub) {
-      this.transport.connect()
-    }
+    if (!this.cfg.zeroHub) this.transport.connect()
   }
 
   /** 启动/确保 mTLS Peer Server 监听（支持外部 await 就绪）。 */
@@ -658,20 +449,20 @@ export class BrokerClient {
       await this.peerStartPromise
       return this.peerPort
     }
-    if (this.certManager === null && this.workspace === null) return 0
+    if (this.workspace === null) return 0
     this.peerStartPromise = bootstrapBrokerPeerServer({
       deviceId: this.deviceId,
-      hostname: this.hostname,
-      os: this.os,
-      arch: this.arch,
-      version: this.version,
-      home: this.home,
-      toolsEnv: this.toolsEnv,
-      tailnetTimeoutMs: this.timeouts.tailnetTimeoutMs,
-      zeroHub: this.zeroHub,
+      hostname: this.cfg.hostname,
+      os: this.cfg.os,
+      arch: this.cfg.arch,
+      version: this.cfg.version,
+      home: this.cfg.home,
+      toolsEnv: this.cfg.toolsEnv,
+      tailnetTimeoutMs: this.cfg.timeouts.tailnetTimeoutMs,
+      zeroHub: this.cfg.zeroHub,
       isStopping: () => this.stopping,
-      meshOptions: this.meshOptions,
-      ...(this.tailnetDetector !== undefined ? { tailnetDetector: this.tailnetDetector } : {}),
+      meshOptions: this.cfg.meshOptions,
+      ...(this.cfg.tailnetDetector !== undefined ? { tailnetDetector: this.cfg.tailnetDetector } : {}),
       getLastTailnet: () => this.lastTailnet,
       setLastTailnet: info => {
         this.lastTailnet = info
@@ -679,10 +470,8 @@ export class BrokerClient {
       runtime: this.runtime,
       workspace: this.workspace,
       workspaceAgentConfig: this.workspaceAgentConfig,
-      certManager: this.certManager,
       webController: this.webController,
       localWebService: this.localWebService,
-      localProjects: this.localProjects,
       getActivePeerPool: () => this.activePeerPool,
       buildLocalSummary: () => this.buildLocalSummary(),
       requestedFeatures: () => this.requestedFeatures(),
@@ -690,9 +479,9 @@ export class BrokerClient {
         this.peerServer = server
       },
       onZeroHubReady: () => {
-        this.onReady?.({ connGen: 1, configRev: this.configRev })
+        this.cfg.onReady?.({ connGen: 1, configRev: this.configRev })
       },
-      logger: this.logger,
+      logger: this.cfg.logger,
     }).finally(() => {
       this.peerStartPromise = null
     })
@@ -700,18 +489,17 @@ export class BrokerClient {
     return this.peerPort
   }
 
-  private async handleControlAction(
+  private handleControlAction(
     action: ControlAction,
     params: Record<string, unknown>,
   ): Promise<unknown> {
     return dispatchBrokerControlAction(action, params, {
       deviceId: this.deviceId,
-      zeroHub: this.zeroHub,
+      zeroHub: this.cfg.zeroHub,
       peerPort: this.peerPort,
       activePeers: this.peerServer?.activeConnectionCount ?? 0,
-      directoryEpoch:
-        this.workspace?.store.configEpoch ?? this.certManager?.currentDirectory?.epoch ?? 0,
-      hasCert: (this.workspace?.tlsMaterial ?? this.certManager?.tlsMaterial) !== null,
+      directoryEpoch: this.workspace?.store.configEpoch ?? 0,
+      hasCert: this.workspace?.tlsMaterial !== null && this.workspace?.tlsMaterial !== undefined,
       hasTailnetAdmin: this.tailnetPolicy !== null,
       workspace: this.workspace,
       webController: this.webController,
@@ -727,170 +515,83 @@ export class BrokerClient {
 
   private async doStop(): Promise<void> {
     this.stopping = true
-    this.systemEngines?.stop()
-    this.engineLogin.stopAll()
-    this.authProbe?.stop()
-    this.taskMonitor?.stop()
-    await this.taskBridge?.stop().catch(error => {
-      this.logger.warn(`task bridge stop failed: ${(error as Error).message}`)
-    })
-    this.transport.clearReconnectTimer()
-    this.heartbeat.clear()
-    this.tmuxProbe.clear()
-    this.exec.killAll('broker_offline')
-    this.terminal.closeAll('broker_offline')
-    this.transport.rejectPending('BROKER_DISCONNECTED', 'broker stopped')
-    this.workspace?.close()
-    this.certManager?.close()
-    await this.localWebService?.close().catch(() => undefined)
-    this.subtaskPeerPool?.close()
+    const subtaskPeerPool = this.subtaskPeerPool
+    const peerServer = this.peerServer
+    const controlServer = this.controlServer
     this.subtaskPeerPool = null
-    await this.peerServer?.close().catch(() => undefined)
     this.peerServer = null
-    await this.controlServer?.close().catch(() => undefined)
     this.controlServer = null
-    await this.runtime.closeAllSessions().catch(() => undefined)
-    await this.localUsage?.flush().catch(() => undefined)
-    // 只断开 broker↔host 的 socket/回放；tmux 里的 agent-host 不随 broker 重启退出。
-    await this.subtaskIpc?.stop().catch(error => {
-      this.logger.warn(`subtask IPC stop failed: ${(error as Error).message}`)
+    await stopBrokerRuntime({
+      services: this.services,
+      transport: this.transport,
+      heartbeat: this.heartbeat,
+      tmuxProbe: this.tmuxProbe,
+      workspace: this.workspace,
+      localWebService: this.localWebService,
+      subtaskPeerPool,
+      peerServer,
+      controlServer,
+      runtime: this.runtime,
+      localUsage: this.localUsage,
+      execKillGraceMs: this.cfg.timeouts.execKillGraceMs,
+      logger: this.cfg.logger,
     })
-    await this.chat?.stop().catch(error => {
-      this.logger.warn(`chat manager stop failed: ${(error as Error).message}`)
-    })
-    await this.usage?.stop().catch(error => {
-      this.logger.warn(`usage reporter stop failed: ${(error as Error).message}`)
-    })
-    await this.fs.reset()
-
-    // 等 exec 进程组真正退出（SIGTERM → 宽限 → SIGKILL），避免宿主提前退出留下子进程。
-    const execDeadline = Date.now() + this.timeouts.execKillGraceMs + 500
-    while (this.exec.activeCount() > 0 && Date.now() < execDeadline) {
-      await new Promise<void>(resolve => setTimeout(resolve, 20))
-    }
-
-    await this.transport.closeGracefully()
   }
 
   private sendHello(ws: WebSocket): void {
-    // 启动与每次重连都要按当时的安装状态重新检测工具。
-    void collectBrokerHelloBody({
-      negotiated: this.transport.negotiatedFeatures,
-      version: this.version,
-      hostname: this.hostname,
-      os: this.os,
-      arch: this.arch,
-      home: this.home,
-      toolsEnv: this.toolsEnv,
-      toolsTimeoutMs: this.timeouts.toolsTimeoutMs,
-      tailnetTimeoutMs: this.timeouts.tailnetTimeoutMs,
-      ...(this.toolsDetector !== undefined ? { toolsDetector: this.toolsDetector } : {}),
-      ...(this.tailnetDetector !== undefined ? { tailnetDetector: this.tailnetDetector } : {}),
-      engines: this.engines,
+    runBrokerHelloHandshake({
+      ws,
+      transport: this.transport,
+      heartbeat: this.heartbeat,
+      services: this.services,
+      version: this.cfg.version,
+      hostname: this.cfg.hostname,
+      os: this.cfg.os,
+      arch: this.cfg.arch,
+      home: this.cfg.home,
+      toolsEnv: this.cfg.toolsEnv,
+      timeouts: this.cfg.timeouts,
+      ...(this.cfg.toolsDetector !== undefined ? { toolsDetector: this.cfg.toolsDetector } : {}),
+      ...(this.cfg.tailnetDetector !== undefined ? { tailnetDetector: this.cfg.tailnetDetector } : {}),
       pendingUpdateReceipt: this.pendingUpdateReceipt,
-      ...(this.peerPort > 0 ? { peerPort: this.peerPort } : {}),
-      ...(this.webController !== null
-        ? {
-            webEnabled: this.webController.getConfig().config.enabled,
-            webBind: this.webController.getConfig().config.bind,
-            webPort: this.webController.getConfig().config.port,
-          }
+      clearPendingUpdateReceipt: () => {
+        const reported = this.pendingUpdateReceipt
+        this.pendingUpdateReceipt = null
+        return reported
+      },
+      peerPort: this.peerPort,
+      webController: this.webController,
+      onTailnetDetected: tailnet => {
+        this.lastTailnet = tailnet
+        if (this.peerServer !== null && this.cfg.meshOptions?.peerHosts === undefined) {
+          void this.peerServer.ensureHost(tailnet.ip)
+        }
+      },
+      onHelloState: (connGen, configRev, params) => {
+        this.connGen = connGen
+        this.configRev = configRev
+        this.configParams = params
+        this.applyConfig()
+      },
+      hasFeature: feature => this.hasFeature(feature),
+      ...(this.cfg.onUpdateReceiptReported !== undefined
+        ? { onUpdateReceiptReported: this.cfg.onUpdateReceiptReported }
         : {}),
-      logger: this.logger,
+      ...(this.cfg.onReady !== undefined ? { onReady: this.cfg.onReady } : {}),
+      ...(this.cfg.onHandshakeRejected !== undefined
+        ? { onHandshakeRejected: this.cfg.onHandshakeRejected }
+        : {}),
+      sendEvent: (op, body) => this.transport.sendEvent(op, body),
+      logger: this.cfg.logger,
     })
-      .then(body => {
-        if (body.tailnet !== undefined && body.tailnet !== null) {
-          this.lastTailnet = body.tailnet
-          if (this.peerServer !== null && this.meshOptions?.peerHosts === undefined) {
-            void this.peerServer.ensureHost(body.tailnet.ip)
-          }
-        }
-        if (!this.transport.isCurrentSocket(ws) || !this.transport.connected) return
-        void this.transport
-          .request('hello', body)
-          .then(response => {
-            if (!this.transport.isCurrentSocket(ws) || !this.transport.connected) return
-            this.onHelloAccepted(response)
-          })
-          .catch((error: unknown) => {
-            if (!this.transport.isCurrentSocket(ws)) return
-            this.onHelloRejected(error)
-          })
-      })
-      .catch((error: unknown) => {
-        this.logger.warn(`failed to build hello: ${(error as Error).message}`)
-      })
-  }
-
-  private onHelloAccepted(response: BrokerResBody<'hello'>): void {
-    this.connGen = response.connGen
-    this.configRev = response.config.rev
-    this.configParams = { ...response.config.params }
-    this.applyConfig()
-    this.transport.resetReconnectDelay()
-
-    // gateway 接受 hello 即确认收到 update 回执；本地记下 txnId，重连/重启不再重复。
-    const reported = this.pendingUpdateReceipt
-    this.pendingUpdateReceipt = null
-    if (reported !== null) {
-      try {
-        this.onUpdateReceiptReported?.(reported.txnId)
-      } catch (error) {
-        this.logger.warn(`onUpdateReceiptReported threw: ${(error as Error).message}`)
-      }
-      this.logger.info(`update receipt reported: ${reported.txnId}`)
-    }
-
-    this.logger.info(
-      `hello accepted: connGen=${this.connGen} configRev=${this.configRev} version=${this.version}`,
-    )
-    this.heartbeat.reschedule()
-    this.onReady?.({ connGen: this.connGen, configRev: this.configRev })
-    this.transport.sendEvent('config.applied', { rev: this.configRev })
-    if (this.engines !== null && this.hasFeature('engines.v1')) {
-      this.transport.sendEvent('engines.status', {
-        engines: projectEnginesForNegotiated(this.transport.negotiatedFeatures, this.engines.status()),
-      })
-    }
-    if (this.usage !== null && this.hasFeature('usage.v1')) {
-      void this.usage
-        .backfillOnce()
-        .then(() => this.usage?.flush())
-        .catch(error => {
-          this.logger.warn(`usage backfill/flush failed: ${(error as Error).message}`)
-        })
-    }
-  }
-
-  private onHelloRejected(error: unknown): void {
-    const code = error instanceof BrokerRequestError ? error.code : null
-    if (code === 'PROTOCOL_UNSUPPORTED' || code === 'UNAUTHORIZED') {
-      // 第二阶段 launcher 依据此路径判定新版本不可用并回滚；这里只做长退避 + 记录。
-      this.transport.markFatalHandshake(code)
-      const message = error instanceof Error ? error.message : String(error)
-      this.logger.error(`hello rejected: ${code}: ${message}`)
-      if (this.onHandshakeRejected !== undefined) {
-        try {
-          this.onHandshakeRejected(protocolError(code, message))
-        } catch (callbackError) {
-          this.logger.warn(`onHandshakeRejected threw: ${(callbackError as Error).message}`)
-        }
-      }
-    } else {
-      this.logger.warn(`hello failed: ${(error as Error).message}`)
-    }
-
-    this.transport.closeSocket(1008, 'hello rejected')
   }
 
   private onConnectionClosed(): void {
     this.heartbeat.clear()
-    // 断线时立即清理，优先级最高：exec 按进程组杀，pty 全部关闭，tmux session 保留。
-    this.exec.killAll('broker_offline')
-    this.terminal.closeAll('broker_offline')
-    // watch 属于连接生命周期；未提交的上传临时文件也一并清掉（重连后 uploadId 失效）。
-    void this.fs.reset().catch(error => {
-      this.logger.warn(`fs reset failed: ${(error as Error).message}`)
+    this.services.exec.killAll('broker_offline')
+    this.services.terminal.closeAll('broker_offline')
+    void this.services.fs.reset().catch(error => {
+      this.cfg.logger.warn(`fs reset failed: ${(error as Error).message}`)
     })
   }
 
@@ -899,82 +600,25 @@ export class BrokerClient {
       const body = await this.dispatch(frame)
       this.transport.sendResponse(frame.id, { ok: true, body })
     } catch (error) {
-      this.logger.warn(`op ${frame.op} failed: ${(error as Error).message}`)
+      this.cfg.logger.warn(`op ${frame.op} failed: ${(error as Error).message}`)
       this.transport.sendResponse(frame.id, { ok: false, error: toProtocolError(error) })
     }
   }
 
-  private async dispatch(frame: BrokerRequestFrame): Promise<unknown> {
-    if (
-      frame.op === 'projects.list' ||
-      frame.op === 'projects.add' ||
-      frame.op === 'projects.remove' ||
-      frame.op === 'usage.query' ||
-      frame.op === 'node.webConfig.get' ||
-      frame.op === 'node.webConfig.set'
-    ) {
-      if (!hasMeshV1(this.transport.negotiatedFeatures)) {
-        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires mesh.v1`)
-      }
-      switch (frame.op) {
-        case 'projects.list':
-          return { projects: this.localProjects?.list() ?? [] }
-        case 'projects.add': {
-          if (this.localProjects === null) {
-            throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local projects store unavailable')
-          }
-          return { project: this.localProjects.add(frame.body.path).project }
-        }
-        case 'projects.remove': {
-          if (this.localProjects === null) {
-            throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local projects store unavailable')
-          }
-          this.localProjects.remove(frame.body.path)
-          return {}
-        }
-        case 'usage.query':
-          return {
-            records:
-              this.localUsage === null ? [] : await this.localUsage.query(frame.body.sinceMs),
-          }
-        case 'node.webConfig.get': {
-          if (this.webController === null) {
-            throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local web controller unavailable')
-          }
-          return this.webController.getConfig()
-        }
-        case 'node.webConfig.set': {
-          if (this.webController === null) {
-            throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local web controller unavailable')
-          }
-          return this.webController.setConfig(frame.body)
-        }
-      }
-    }
-
-    return dispatchBrokerRequest(frame, {
-      home: this.home,
-      toolsEnv: this.toolsEnv,
-      logger: this.logger,
-      negotiated: this.zeroHub ? this.requestedFeatures() : this.transport.negotiatedFeatures,
+  private dispatch(frame: BrokerRequestFrame): Promise<unknown> {
+    return dispatchClientRequest(frame, {
+      home: this.cfg.home,
+      toolsEnv: this.cfg.toolsEnv,
+      logger: this.cfg.logger,
+      services: this.services,
+      negotiated: this.cfg.zeroHub ? this.requestedFeatures() : this.transport.negotiatedFeatures,
+      transportNegotiated: this.transport.negotiatedFeatures,
       chatCapable: this.chatCapable,
-      exec: this.exec,
-      tmux: this.tmux,
-      terminal: this.terminal,
-      fs: this.fs,
-      git: this.git,
-      updater: this.updater,
-      chat: this.chat,
-      scm: this.scm,
-      taskMonitor: this.taskMonitor,
-      deliveryAutopilot: this.deliveryAutopilot,
-      systemEngines: this.systemEngines,
-      engineLogin: this.engineLogin,
+      localProjects: this.localProjects,
+      localUsage: this.localUsage,
+      webController: this.webController,
       hasFeature: feature => this.hasFeature(feature),
       requireFeature: feature => this.requireFeature(feature),
-      requireEngines: () => this.requireEngines(),
-      requireAgentConfig: () => this.requireAgentConfig(),
-      resolveCwd: cwd => resolveSessionCwd(cwd, this.home),
       applyConfigUpdate: (rev, params) => {
         this.configRev = rev
         this.configParams = { ...this.configParams, ...params }
@@ -992,7 +636,7 @@ export class BrokerClient {
       this.heartbeat.setIntervalMs(params.heartbeatIntervalMs)
     }
     if (params.maxWsBufferedBytes !== undefined) {
-      this.terminal.setMaxBufferedBytes(params.maxWsBufferedBytes)
+      this.services.terminal.setMaxBufferedBytes(params.maxWsBufferedBytes)
     }
   }
 }

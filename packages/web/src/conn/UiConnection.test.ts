@@ -1,15 +1,11 @@
+import { base64ToBytes, bytesToBase64 } from './helpers'
+import type { ConnectionEvent, SocketLike } from './types'
 import { FS_CHUNK_BYTES, encodeTerminalFrame, uiOps } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
 import { terminalKey } from '../state/terminalKey'
 import {
-  UiConnection,
-  base64ToBytes,
-  bytesToBase64,
-  defaultSocketFactory,
-  type ConnectionEvent,
-  type SocketLike,
-} from './UiConnection'
+  UiConnection, defaultSocketFactory } from './UiConnection'
 
 class TestSocket implements SocketLike {
   static instances: TestSocket[] = []
@@ -544,21 +540,10 @@ describe('fs watch 引用计数', () => {
 
 const PROJECT = { deviceId: 'd-1', path: '/srv/app', addedAt: '2026-11-20T00:00:00.000Z' }
 
-function jsonResponse(status: number, body: unknown): Response {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    json: async () => body,
-  } as Response
-}
-
-async function connectWithFetch(
-  fetchImpl: (input: string, init?: RequestInit) => Promise<Response>,
-): Promise<{ connection: UiConnection; socket: TestSocket }> {
+async function connectTestUi(): Promise<{ connection: UiConnection; socket: TestSocket }> {
   const connection = new UiConnection({
     url: 'ws://test/ws/ui',
     createSocket: url => new TestSocket(url),
-    fetchImpl,
     reconnectBaseMs: 1,
     reconnectMaxMs: 2,
   })
@@ -572,80 +557,9 @@ async function connectWithFetch(
   return { connection, socket }
 }
 
-describe('UiConnection 项目接口', () => {
-  it('listProjects 走 GET /api/projects 并返回 supported', async () => {
-    const calls: Array<{ url: string; init?: RequestInit }> = []
-    const connection = new UiConnection({
-      url: 'ws://test/ws/ui',
-      createSocket: url => new TestSocket(url),
-      fetchImpl: async (url, init) => {
-        calls.push({ url, init })
-        return jsonResponse(200, { projects: [PROJECT] })
-      },
-    })
-
-    await expect(connection.listProjects()).resolves.toEqual({
-      supported: true,
-      projects: [PROJECT],
-    })
-    expect(calls[0]).toMatchObject({
-      url: '/api/projects',
-      init: { method: 'GET', credentials: 'include' },
-    })
-    connection.dispose()
-  })
-
-  it('旧 hub 的 404 映射为 supported:false，而不是空列表', async () => {
-    const connection = new UiConnection({
-      url: 'ws://test/ws/ui',
-      createSocket: url => new TestSocket(url),
-      fetchImpl: async () => jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'nope' } }),
-    })
-
-    await expect(connection.listProjects()).resolves.toEqual({ supported: false })
-    connection.dispose()
-  })
-
-  it('addProject / removeProject 使用 POST/DELETE 与项目请求体', async () => {
-    const calls: Array<{ url: string; init?: RequestInit }> = []
-    const connection = new UiConnection({
-      url: 'ws://test/ws/ui',
-      createSocket: url => new TestSocket(url),
-      fetchImpl: async (url, init) => {
-        calls.push({ url, init })
-        if (init?.method === 'DELETE') return jsonResponse(200, { ok: true })
-        return jsonResponse(200, { project: PROJECT })
-      },
-    })
-
-    await expect(connection.addProject('d-1', '/srv/app')).resolves.toEqual(PROJECT)
-    await connection.removeProject('d-1', '/srv/app')
-
-    expect(calls).toHaveLength(2)
-    expect(calls[0]).toMatchObject({ url: '/api/projects', init: { method: 'POST' } })
-    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({
-      deviceId: 'd-1',
-      path: '/srv/app',
-    })
-    expect(calls[1]).toMatchObject({ url: '/api/projects', init: { method: 'DELETE' } })
-    connection.dispose()
-  })
-
-  it('addProject 的 404（设备不存在）按错误抛出，不当作不支持', async () => {
-    const connection = new UiConnection({
-      url: 'ws://test/ws/ui',
-      createSocket: url => new TestSocket(url),
-      fetchImpl: async () => jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'unknown' } }),
-    })
-
-    await expect(connection.addProject('d-1', '/srv/app')).rejects.toMatchObject({
-      code: 'NOT_FOUND',
-    })
-    connection.dispose()
-  })
-
+describe('UiConnection 项目推送', () => {
   it('projects 推送走全量列表事件与 subscribeProjects', async () => {
-    const { connection, socket } = await connectWithFetch(async () => jsonResponse(200, {}))
+    const { connection, socket } = await connectTestUi()
     const received: unknown[] = []
     const events: ConnectionEvent[] = []
     const off = connection.subscribeProjects(projects => received.push(projects))

@@ -26,6 +26,7 @@ import { readChatDraft, writeChatDraft } from '../../state/persistence'
 import type { CatalogSheetKind } from './CatalogSheet'
 import { imagesFromClipboard, type PendingChatImage } from './chatImages'
 import { ComposerAttachments } from './ComposerAttachments'
+import { ComposerBar } from './ComposerBar'
 import { ComposerPopMenu } from './ComposerPopMenu'
 import { ComposerQueueBar } from './ComposerQueueBar'
 import {
@@ -39,7 +40,6 @@ import {
   type ComposerPop,
   type ComposerSendOptions,
 } from './composerUtils'
-import { ContextRing } from './ContextRing'
 import { useComposerModel } from './useComposerModel'
 
 export { buildInput, newClientMessageId, type ComposerModeOption, type ComposerSendOptions }
@@ -545,135 +545,40 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
           </>
         )}
       </div>
-      <div className="cbar">
-        <button
-          type="button"
-          className="ib"
-          title={CHAT_UI.attachHint}
-          aria-label={CHAT_UI.attachCurrent}
-          disabled={offline}
-          onClick={props.onAttach}
-        >
-          <Icon name="copy" />
-        </button>
-        <button
-          type="button"
-          className={`cpill cmode-btn${pop === 'mode' ? ' on' : ''}`}
-          title={modeHint}
-          aria-label={CHAT_UI.modeLabel}
-          aria-haspopup="menu"
-          aria-expanded={pop === 'mode'}
-          disabled={modeDisabled}
-          onClick={() => {
-            setPop(pop === 'mode' ? null : 'mode')
-            setPopIndex(0)
-          }}
-        >
-          <span>{activeModeLabel}</span>
-          <Icon name="chev" className="chev" />
-        </button>
-        {features.has('setModel') && modelTitle !== undefined ? (
-          <>
-            <button
-              type="button"
-              className="cpill"
-              title={CHAT_UI.modelMenuTitle}
-              aria-label={CHAT_UI.modelMenuTitle}
-              disabled={offline}
-              onClick={() => {
-                setPop(pop === 'model' ? null : 'model')
-                setPopIndex(0)
-              }}
-            >
-              <span>
-                {modelTitle}
-                {props.engine === 'claude' && modelSupportsThinking && activeThinking === true
-                  ? ` · ${CHAT_UI.modelCapThinking}`
-                  : ''}
-              </span>
-              <Icon name="chev" className="chev" />
-            </button>
-            {effortOptions.length > 0 && activeEffortLabel !== undefined ? (
-              <button
-                type="button"
-                className="cpill ceffort-btn"
-                title={effortIsVariant ? '切换 Variant' : '切换思考力度（Effort）'}
-                aria-label={effortIsVariant ? 'Variant' : '思考力度'}
-                disabled={offline}
-                onClick={() => {
-                  setPop(pop === 'effort' ? null : 'effort')
-                  setPopIndex(0)
-                }}
-              >
-                <span>{activeEffortLabel}</span>
-                <Icon name="chev" className="chev" />
-              </button>
-            ) : null}
-          </>
-        ) : props.modelLabel === undefined || props.modelLabel === '' ? null : (
-          <span className="cmodel" title={props.modelLabel}>
-            {props.modelLabel}
-          </span>
-        )}
-        <div className="cbar-acts">
-          <ContextRing
-            usage={props.usage}
-            contextLimit={props.contextLimit}
-            canCompact={features.has('compact')}
-            {...(props.compacting === undefined ? {} : { compacting: props.compacting })}
-            {...(props.onCompact === undefined ? {} : { onCompact: props.onCompact })}
-          />
-          {props.busy ? (
-            <>
-              <button
-                type="button"
-                className="btn sm danger"
-                title={CHAT_UI.stopTitle}
-                aria-label={CHAT_UI.stop}
-                disabled={offline}
-                onClick={props.onInterrupt}
-              >
-                <Icon name="stop" />
-                <span className="lbl">{CHAT_UI.stop}</span>
-              </button>
-              {primaryRunningButton !== null ? (
-                runningDeliveryCount > 1 ? (
-                  <span className="split">
-                    {primaryRunningButton}
-                    <button
-                      type="button"
-                      className="btn sm pri"
-                      title={CHAT_UI.sendMenuTitle}
-                      aria-label={CHAT_UI.sendMenuTitle}
-                      disabled={offline}
-                      onClick={() => {
-                        setPop(pop === 'send' ? null : 'send')
-                        setPopIndex(0)
-                      }}
-                    >
-                      <Icon name="chev" className="chev dn" />
-                    </button>
-                  </span>
-                ) : (
-                  primaryRunningButton
-                )
-              ) : null}
-            </>
-          ) : (
-            <button
-              type="button"
-              className="btn sm pri"
-              title={uploading ? CHAT_UI.imageWaitUpload : undefined}
-              aria-label={shell ? '运行' : CHAT_UI.send}
-              disabled={!canSend}
-              onClick={() => deliver()}
-            >
-              <Icon name={shell ? 'run' : 'send'} />
-              <span className="lbl">{shell ? '运行' : CHAT_UI.send}</span>
-            </button>
-          )}
-        </div>
-      </div>
+      <ComposerBar
+        engine={props.engine}
+        busy={props.busy}
+        offline={offline}
+        shell={shell}
+        canSend={canSend}
+        uploading={uploading}
+        modeDisabled={modeDisabled}
+        modeHint={modeHint}
+        activeModeLabel={activeModeLabel}
+        pop={pop}
+        onTogglePop={target => {
+          setPop(pop === target ? null : target)
+          setPopIndex(0)
+        }}
+        onAttach={props.onAttach}
+        canSetModel={features.has('setModel')}
+        {...(modelTitle === undefined ? {} : { modelTitle })}
+        {...(props.modelLabel === undefined ? {} : { modelLabel: props.modelLabel })}
+        modelSupportsThinking={modelSupportsThinking}
+        {...(activeThinking === undefined ? {} : { activeThinking })}
+        hasEffortOptions={effortOptions.length > 0}
+        {...(activeEffortLabel === undefined ? {} : { activeEffortLabel })}
+        effortIsVariant={effortIsVariant}
+        {...(props.usage === undefined ? {} : { usage: props.usage })}
+        {...(props.contextLimit === undefined ? {} : { contextLimit: props.contextLimit })}
+        canCompact={features.has('compact')}
+        {...(props.compacting === undefined ? {} : { compacting: props.compacting })}
+        {...(props.onCompact === undefined ? {} : { onCompact: props.onCompact })}
+        onInterrupt={props.onInterrupt}
+        onDeliver={() => deliver()}
+        primaryRunningButton={primaryRunningButton}
+        runningDeliveryCount={runningDeliveryCount}
+      />
     </div>
   )
 }

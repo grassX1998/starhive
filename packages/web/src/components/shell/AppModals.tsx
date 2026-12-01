@@ -9,7 +9,8 @@ import { Suspense, useState, type Dispatch, type MutableRefObject, type ReactNod
 
 import type { ApiClient } from '../../api/client'
 import type { BrokerConfigParams, GatewayInfoResponse } from '../../api/types'
-import type { FsEntry, UiConnection } from '../../conn/UiConnection'
+import type { FsEntry } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { APP_UI, PROJECT_UI, basename, sessionDisplayName, type ConnectionPhase } from '../../copy'
 import { lazyWithRecovery } from '../../lazy'
 import type { Action, ModalState } from '../../state/appState'

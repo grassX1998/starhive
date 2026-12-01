@@ -1,52 +1,44 @@
 # starhive 架构设计
 
-本文件是架构事实源。当前架构采用轻量级 gateway（hub + Web）与 broker（设备代理）双进程形态，并演进支持分布式 Mesh 与 Zero-Hub 对等同步。
+本文件是架构事实源。自 Zero-Hub 架构重构完成后，starhive 采用**纯 Zero-Hub 分布式 Mesh 架构**（§8.7）：所有设备均运行对等的 `broker` 进程（`:8445` mTLS PeerServer 直连 + 按需启停的内嵌本地 `@starhive/web-server` Web BFF），中心化 `packages/gateway` 已彻底退役。§1–§7 保留核心协议、热更新、终端/AI 会话与 Tailnet 组网设计基线，§8 记录 Mesh 与 Zero-Hub 终态演进。
 
 设计裁定：
-- gateway 即 hub：同一进程提供 Web UI/API 与 broker 接入，无独立 control。
-- MVP：注册+心跳、远程 exec、tmux 终端、AI Agent 会话。
+- Zero-Hub 对等节点：每台设备运行 `broker`，按需开启本地 Web UI/API（`@starhive/web-server`），无中心单点 hub。
+- 核心能力：对等入域与成员同步、远程 exec、tmux 终端、文件/Git 工作区、AI Agent 多引擎会话、网络策略管理与签名自更新。
 - 热更新 = 保状态快速重启（允许 1–2s 闪断，tmux 不受影响，自动重连，失败自动回滚），Web 一键触发。
-- Node 22 + TypeScript，pnpm monorepo，零闭源框架依赖。
-- 本地开发默认运行在 loopback 明文 HTTP/WS；生产部署启用私有 CA TLS 与 Tailnet 接入。
+- Node 22 + TypeScript，pnpm monorepo（严格 6 包无环 DAG），零闭源框架依赖。
+- 本地开发默认运行在 loopback 纯 Zero-Hub 模式（`pnpm dev`）；生产部署启用 Zero-Hub mTLS 与 Tailnet 接入。
 
-## 1. 拓扑
+## 1. 拓扑（Zero-Hub 6 包架构）
 
 ```
-browser ──HTTP/WS──▶ gateway（node:http + ws + node:sqlite）
-                       ├─ /            Web 静态资源（来自 current 版本目录，换版本即生效）
-                       ├─ /api/*       登录 / 入域令牌 / 设备 / exec / 会话 / 版本与升级
-                       ├─ /ws/ui       浏览器实时通道
-                       └─ /ws/broker   设备接入（broker 主动出站连接）
-broker（每台设备）──WS──▶ gateway
+browser ──HTTP/WS──▶ 任意节点的本地 Web BFF（@starhive/web-server，内嵌于 broker）
+                       ├─ /            Web 静态资源（来自 current/web/，换版本即生效）
+                       ├─ /api/*       登录 / 工作区成员与角色 / 设备 / 项目 / 网络策略 / 升级
+                       ├─ /ws/ui       浏览器实时通道（UiHub）
+                       └─ PeerRouter   本机零拷贝 LocalPeerSession + 远端 :8445 mTLS PeerPool
+broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备）
+  ├─ Workspace（NS1 成员与权限 / NS2 共享配置与加密 Secrets / NS4 节点自声明）
   ├─ 心跳 + metrics（5s）
   ├─ exec（spawn `bash -lc`，进程组，流式输出）
-  ├─ sessions（私有 tmux socket `-L starhive2`：shell / codex / claude；旧 broker 占用的是 `-L starhive`，新旧不共用）
+  ├─ sessions（私有 tmux socket `-L starhive2`：shell / codex / claude / opencode / agy）
+  ├─ chat（统一多引擎对话主机与 4 大引擎适配器）
   └─ terminal（node-pty 跑 `tmux attach`，二进制帧）
 ```
 
-### 包结构（全部新建）
-- `packages/protocol`：zod schema、帧编解码、协议版本常量（当前 `PROTOCOL_VERSION = 2`，特性协商见 `packages/protocol/README.md`）。纯函数，不碰 IO。
-- `packages/launcher`：gateway 和 broker 共用的常驻小进程，见 §3。尽量少改，**不随业务版本更新**。
-- `packages/gateway`：
-  - `server.ts`、`store.ts`（node:sqlite + 只进不退的迁移）、`auth.ts`
-  - `brokerHub.ts`、`uiHub.ts`
-  - `releases.ts`：制品仓库，以及 gateway 自身和 broker 的升级编排
-  - `main.ts`：由 launcher 拉起的入口
-- `packages/broker`：
-  - `client.ts`、`enroll.ts`、`metrics.ts`、`exec.ts`、`tmux.ts`、`terminal.ts`
-  - `updater.ts`：下载、校验、drain、切换
-  - `main.ts`
-- `packages/web`：Vite + React + @xterm/xterm SPA。
-  - 登录页。
-  - 设备列表：在线状态、metrics、版本、入域命令。
-  - 设备详情：exec 面板、会话管理、多标签终端。
-  - 版本页：上传制品，一键升级 gateway 或选中设备，查看升级记录。
+### 包结构（严格 6 包 DAG）
+- `packages/protocol`：纯函数包，按 `schemas/` → `compat/` → `domain/` 分层（zod schema、帧编解码、特性协商、Tailnet 策略编译器与用量计费），提供 subpath exports，不碰 IO。
+- `packages/launcher`：零依赖常驻启动器（事务切换与坏版本自动回滚），见 §3。尽量少改，**不随业务版本更新**。
+- `packages/release`：制品打包、Ed25519 签名、SHA-256 校验与防路径穿越解压。仅依赖 `@starhive/protocol`。
+- `packages/web-server`：可复用本地 Mesh Web BFF（模块化 `http/`、`auth/`、`ui/`、`routes/`），仅依赖 `@starhive/protocol`。
+- `packages/broker`：设备代理主进程，按 `shared/` → `git/`、`engines/`、`workspace/` → `agentConfig/`、`scm/`、`releases/`、`tailnet/`（含 `net-front`）、`chat/` → `mesh/`、`rpc/` → `bootstrap/`、`main.ts` 严格分层。
+- `packages/web`：Vite + React + @xterm/xterm SPA，按 `theme/` → `ui/` → `layout/` → `lib/`、`conn/`、`api/` → `state/` → `components/`、`hooks/` → `App.tsx` 分层。
 
-### 包边界（eslint 强制）
-- `protocol` 是纯函数包，不 import 其他 `@starhive/*`。
-- `launcher` 与业务无关，不 import gateway/broker/web。
-- gateway ↔ broker 只有消息边，没有编译边。e2e 测试例外，可以同时启动两者。
-- web 只经 HTTP/WS 与 gateway 通信。gateway 托管的是 web 的构建产物，不 import 其源码。
+### 包边界与质量门禁（eslint + check-cycles 强制）
+- `protocol` 与 `launcher` 不 import 任何其他 `@starhive/*`。
+- `release`、`web-server`、`web` 仅允许依赖 `@starhive/protocol`。
+- `broker` 禁止 import `@starhive/web`（仅在构建期打包其静态产物 `web/`）。
+- 全仓禁止循环依赖（`pnpm check:cycles`），所有生产源码文件强制不超过 650 行（`eslint.config.mjs` `max-lines`）。
 
 ## 2. 协议、生命周期与鉴权
 
@@ -480,3 +472,16 @@ broker（每台设备）──WS──▶ gateway
     3. `switch-broker`：备份原 `starhive-broker.service` 与 `credentials.json` 至 `state/legacy-hub-backup/`，为 `ExecStart` 幂等注入 `--zero-hub` 并仅重启 `starhive-broker.service`；
     4. `retire-hub`：校验四道安全门禁（Workspace 快照就绪、Broker 已切换 `--zero-hub` 且 `active`、Headscale 密钥已独立迁出）后停用并禁用 `starhive-hub.service`（保留 `starhive-headscale`、`starhive-net-front`、`starhive-net-tunnel@*` 与 `starhive-tmux`），并保留旧 `state/` 供随时回滚；
     5. `rollback-hub`：应急恢复原 `starhive-broker.service` 与 `credentials.json` 并重新启用 `starhive-hub.service`。
+
+### 8.7 终态收敛：彻底退役 `packages/gateway` 与全仓分层治理（2026-12-01）
+
+- **单轨 Zero-Hub 架构落地**：
+  - 彻底删除过渡期中心包 `packages/gateway/`、旧 Hub 安装/迁移脚本（`scripts/install-hub.mjs`、`scripts/migrate-to-zero-hub.mjs`）及 `broker` / `web-server` 中的旧 Hub 双轨桥接代码（`MtlsAuthorityBridge`、`MeshCertManager`、`workspace/migration.ts`）。
+  - `controlFront.ts`（`net-front` 控制面入口）迁入 `packages/broker/src/tailnet/` 并通过 `broker` CLI `net-front` 子命令运行；`scripts/net/*` 独立为纯 ESM 模块，不再引用已退役的 `gateway` 源码。
+  - `scripts/dev-local.mjs` 切换为纯 Zero-Hub 本地启动（单 `broker` + 内嵌 `@starhive/web-server` + Vite 代理）。
+- **`@starhive/web-server` 模块化与协议补齐**：
+  - 拆分为 `http/`（LRU 静态资源缓存、压缩、`MultiHostListener` 退避重试）、`auth/`（`scrypt-v1` + 签名 Cookie）、`ui/`（完整 6 项特性门控、channel 防碰撞与断连清理的 `UiHub`）、`routes/`（设备、Tailnet、Workspace 控制器），并补齐单元测试。
+- **全仓分层治理与静态守卫**：
+  - 全仓 6 包及 `scripts/` 消除全部循环依赖并接入零依赖门禁 `pnpm check:cycles`（`scripts/check-cycles.mjs`）；
+  - `eslint.config.mjs` 强化跨包与包内单向分层规则，并将所有生产源码文件上限收紧至 **650 行**；
+  - `broker/src/chat/adapters/` 激活 `shared/` 公共原语（`pendingQueue`、`jsonRpcTransport`、`parse`/`errors`/`process`/`prompt`），对称拆分 4 大引擎适配器，并补齐 Antigravity / Codex 子代理异步生命周期跟踪、`<childConvId>:` 工具调用隔离与真实 `transcript.jsonl` 解析。

@@ -30,3 +30,9 @@ export type {
 } from './render.js'
 export { parseFrontmatter, parseToml, scanLocalConfigs } from './scan.js'
 export type { ScanOptions, ScanResult } from './scan.js'
+export {
+  WORKSPACE_AGENT_CONFIG_KEY,
+  WorkspaceAgentConfigService,
+  emptyWorkspaceAgentConfig,
+} from './workspaceSync.js'
+export type { WorkspaceAgentConfigServiceOptions } from './workspaceSync.js'

@@ -1,4 +1,4 @@
-import type { GitChange, GitStatusResult } from '../../conn/UiConnection'
+import type { GitChange, GitStatusResult } from '../../conn/types'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 

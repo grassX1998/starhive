@@ -1,13 +1,9 @@
-import { rm } from 'node:fs/promises'
-
 import {
   MAX_CHAT_TEXT_CHARS,
   chatChildHistoryBodySchema,
   chatCompactBodySchema,
   chatDiffBodySchema,
   chatExportBodySchema,
-  chatForkBodySchema,
-  chatIdSchema,
   chatMcpBodySchema,
   chatRenameBodySchema,
   chatRevertBodySchema,
@@ -23,23 +19,11 @@ import {
 
 import type { EngineAdapter } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
-import {
-  appendChatAnchors,
-  appendChatEvents,
-  chatPaths,
-  computeMessageActions,
-  ensureChatDir,
-  inheritChatBlobs,
-  opencodeFamilyDir,
-  writeChatMeta,
-  type ChatAnchorEntry,
-  type ChatMeta,
-  type LoggedChatEvent,
-  type ReconstructedChat,
-} from '../log.js'
+import type { ChatAnchorEntry, ChatMeta, ReconstructedChat } from '../log.js'
 import { isRecord } from '../wire.js'
 import type { HostAdapterEventHandler } from './adapterEvents.js'
-import { collectChatLogDiff, nowIso, renderFallbackExport } from './helpers.js'
+import { executeHostForkOp } from './forkOp.js'
+import { collectChatLogDiff, renderFallbackExport } from './helpers.js'
 
 export interface HostSessionOpsContext {
   root: string
@@ -62,11 +46,6 @@ export interface HostSessionOpsContext {
 export class HostSessionOps {
   constructor(private readonly ctx: HostSessionOpsContext) {}
 
-  /**
-   * V9 破坏性操作公共排他段前置：
-   * 1. 确认对话处于空闲（非 running）；
-   * 2. 确认无活跃待发送排队项（queued / sending）。
-   */
   private requireDestructiveIdle(): void {
     const state = this.ctx.getState()
     const meta = this.ctx.getMeta()
@@ -86,7 +65,6 @@ export class HostSessionOps {
     }
   }
 
-  /** V2/V9：重新校验消息及其原生锚点仍属于当前 nativeSession 与当前 generation。 */
   private requireValidUserAnchor(messageId: string): {
     message: ChatMessage
     index: number
@@ -115,232 +93,20 @@ export class HostSessionOps {
     return { message, index, anchor }
   }
 
-  /** V9 `chat.fork`：分叉对话（可选先在原会话回退文件）。支持 opId 幂等与 blob 硬链接继承。 */
-  async opFork(body: unknown): Promise<ChatForkResponse> {
-    const meta = this.ctx.getMeta()
-    const state = this.ctx.getState()
-    if (meta === null || state === null) {
-      throw new ChatOpError('INTERNAL', 'chat state missing')
-    }
-    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.fork body')
-    if (body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
-    }
-    const childChatId = typeof body.childChatId === 'string' ? body.childChatId : ''
-    if (!chatIdSchema.safeParse(childChatId).success) {
-      throw new ChatOpError('INTERNAL', 'missing childChatId for chat.fork')
-    }
-    const { childChatId: _c, ...restBody } = body
-    const parsed = chatForkBodySchema.safeParse({ chatId: meta.chatId, ...restBody })
-    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.fork body')
-
-    const existingRecord = meta.opRecords?.[parsed.data.opId]
-    if (existingRecord !== undefined) {
-      return existingRecord as ChatForkResponse
-    }
-
-    await this.ctx.events.ensureAdapterCatalog()
-    const features = this.ctx.events.currentFeatures()
-    const adapter = this.ctx.getAdapter()
-    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
-    if (!features.has('fork') || adapter.fork === undefined) {
-      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持分叉对话')
-    }
-    if (
-      parsed.data.files === true &&
-      (!features.has('rewindFiles') || adapter.rewindFiles === undefined)
-    ) {
-      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持回退文件')
-    }
-
-    this.requireDestructiveIdle()
-    const {
-      message: targetMessage,
-      index: msgIndex,
-      anchor,
-    } = this.requireValidUserAnchor(parsed.data.messageId)
-
-    if (meta.engine === 'claude') {
-      if (anchor.claude?.userUuid === undefined) {
-        throw new ChatOpError('CONFLICT', '该消息缺少 Claude 原生锚点')
-      }
-      // V2：首条输入没有 prevUuid，绝不省略参数从最新位置分叉。
-      if (anchor.claude.prevUuid === undefined || anchor.claude.prevUuid.length === 0) {
-        throw new ChatOpError('BAD_REQUEST', '首条消息之前没有可分叉的历史锚点')
-      }
-    } else if (meta.engine === 'opencode') {
-      if (anchor.opencode?.messageId === undefined || anchor.opencode.messageId.length === 0) {
-        throw new ChatOpError('CONFLICT', '该消息缺少 OpenCode 原生锚点')
-      }
-    } else if (meta.engine === 'codex') {
-      if (anchor.codex?.turnId === undefined || anchor.codex.turnId.length === 0) {
-        throw new ChatOpError('CONFLICT', '该消息缺少 Codex 原生锚点')
-      }
-    }
-
-    let filesResult: ChatForkResponse['files']
-    let rewindError: string | undefined
-    if (parsed.data.files === true) {
-      if (
-        meta.engine !== 'claude' ||
-        anchor.claude === undefined ||
-        adapter.rewindFiles === undefined
-      ) {
-        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持分叉并回退文件')
-      }
-      const rewind = await adapter.rewindFiles({ userUuid: anchor.claude.userUuid })
-      filesResult = {
-        status: rewind.status,
-        ...(rewind.failed !== undefined && rewind.failed.length > 0
-          ? { failed: rewind.failed }
-          : {}),
-      }
-      if (rewind.error !== undefined) rewindError = rewind.error
-      if (rewind.status === 'failed') {
-        const failedResponse: ChatForkResponse = {
-          files: filesResult,
-          ...(rewindError !== undefined ? { error: rewindError } : { error: '文件回退失败' }),
-        }
-        meta.opRecords = { ...(meta.opRecords ?? {}), [parsed.data.opId]: failedResponse }
-        await this.ctx.persistMetaInBarrier()
-        return failedResponse
-      }
-    }
-
-    const familyRoot = meta.familyRoot ?? meta.chatId
-    const familyDir =
-      meta.engine === 'opencode' ? opencodeFamilyDir(this.ctx.root, familyRoot) : undefined
-    const forkResult = await adapter.fork({
-      nativeSession: meta.resumeId!,
-      ...(anchor.claude?.userUuid !== undefined ? { userUuid: anchor.claude.userUuid } : {}),
-      ...(anchor.claude?.prevUuid !== undefined ? { prevUuid: anchor.claude.prevUuid } : {}),
-      ...(anchor.opencode?.messageId !== undefined ? { messageId: anchor.opencode.messageId } : {}),
-      ...(anchor.codex !== undefined ? { codex: anchor.codex } : {}),
-      ...(familyDir !== undefined ? { familyDir } : {}),
-    })
-
-    const stamp = nowIso()
-    try {
-      await ensureChatDir(this.ctx.root, childChatId)
-      await inheritChatBlobs(this.ctx.root, meta.chatId, childChatId)
-
-      const childEvents: LoggedChatEvent[] = []
-      const childAnchors: ChatAnchorEntry[] = []
-
-      if (forkResult.initialMessages !== undefined) {
-        for (const [idx, item] of forkResult.initialMessages.entries()) {
-          const seq = idx + 1
-          const id = `m${seq}`
-          const entry: ChatAnchorEntry | undefined =
-            item.claude !== undefined || item.opencode !== undefined || item.codex !== undefined
-              ? {
-                  id,
-                  nativeSession: forkResult.resumeId,
-                  generation: 0,
-                  ...(item.claude !== undefined ? { claude: item.claude } : {}),
-                  ...(item.opencode !== undefined ? { opencode: item.opencode } : {}),
-                  ...(item.codex !== undefined ? { codex: item.codex } : {}),
-                }
-              : undefined
-          if (entry !== undefined) childAnchors.push(entry)
-          const msg: ChatMessage = {
-            role: item.role,
-            text: item.text.slice(0, MAX_CHAT_TEXT_CHARS),
-            at: item.at ?? stamp,
-            id,
-          }
-          const actions = computeMessageActions(msg, entry, {
-            engine: meta.engine,
-            nativeSession: forkResult.resumeId,
-            generation: 0,
-            features,
-          })
-          if (actions !== undefined) msg.actions = actions
-          childEvents.push({ seq, event: { type: 'message', message: msg } })
-        }
-      } else {
-        const inheritedMessages = state.messages.slice(0, msgIndex)
-        for (const [idx, original] of inheritedMessages.entries()) {
-          const seq = idx + 1
-          const id = `m${seq}`
-          const origAnchor =
-            original.id !== undefined ? this.ctx.events.getAnchor(original.id) : undefined
-          const entry: ChatAnchorEntry | undefined =
-            origAnchor !== undefined
-              ? {
-                  ...origAnchor,
-                  id,
-                  nativeSession: forkResult.resumeId,
-                  generation: 0,
-                }
-              : undefined
-          if (entry !== undefined) childAnchors.push(entry)
-          const msg: ChatMessage = {
-            role: original.role,
-            text: original.text,
-            at: original.at,
-            id,
-            ...(original.attachments !== undefined ? { attachments: original.attachments } : {}),
-          }
-          const actions = computeMessageActions(msg, entry, {
-            engine: meta.engine,
-            nativeSession: forkResult.resumeId,
-            generation: 0,
-            features,
-          })
-          if (actions !== undefined) msg.actions = actions
-          childEvents.push({ seq, event: { type: 'message', message: msg } })
-        }
-      }
-
-      if (childEvents.length > 0) {
-        await appendChatEvents(this.ctx.root, childChatId, childEvents)
-      }
-      if (childAnchors.length > 0) {
-        await appendChatAnchors(this.ctx.root, childChatId, childAnchors)
-      }
-
-      const baseTitle = meta.title ?? targetMessage.text.split('\n')[0]?.trim().slice(0, 32)
-      const childMeta: ChatMeta = {
-        chatId: childChatId,
-        engine: meta.engine,
-        cwd: meta.cwd,
-        mode: meta.mode,
-        ...(meta.kind !== undefined ? { kind: meta.kind } : {}),
-        ...(meta.projectPath !== undefined ? { projectPath: meta.projectPath } : {}),
-        ...(meta.worktree !== undefined ? { worktree: { ...meta.worktree } } : {}),
-        ...(baseTitle !== undefined && baseTitle.length > 0
-          ? { title: `${baseTitle} (分支)`.slice(0, 200) }
-          : {}),
-        createdAt: stamp,
-        updatedAt: stamp,
-        resumeId: forkResult.resumeId,
-        configRev: meta.configRev,
-        ...(meta.engineVersion !== undefined ? { engineVersion: meta.engineVersion } : {}),
-        baseSeq: 0,
-        hostInstances: [],
-        pendingNativeConfirms: [],
-        ...(meta.engine === 'opencode' ? { familyRoot } : {}),
-        ...(forkResult.forkFrom !== undefined ? { forkFrom: forkResult.forkFrom } : {}),
-      }
-      await writeChatMeta(this.ctx.root, childMeta)
-    } catch (error) {
-      // V3：创建失败时清理孤儿目录。
-      await rm(chatPaths(this.ctx.root, childChatId).dir, { recursive: true, force: true }).catch(
-        () => undefined,
-      )
-      throw error
-    }
-
-    const response: ChatForkResponse = {
-      child: { chatId: childChatId },
-      ...(filesResult !== undefined ? { files: filesResult } : {}),
-      restoredInput: forkResult.restoredInput ?? targetMessage.text,
-      ...(rewindError !== undefined ? { error: rewindError } : {}),
-    }
-    meta.opRecords = { ...(meta.opRecords ?? {}), [parsed.data.opId]: response }
-    await this.ctx.persistMetaInBarrier()
-    return response
+  opFork(body: unknown): Promise<ChatForkResponse> {
+    return executeHostForkOp(
+      {
+        root: this.ctx.root,
+        events: this.ctx.events,
+        getMeta: this.ctx.getMeta,
+        getState: this.ctx.getState,
+        getAdapter: this.ctx.getAdapter,
+        persistMetaInBarrier: this.ctx.persistMetaInBarrier,
+        requireDestructiveIdle: () => this.requireDestructiveIdle(),
+        requireValidUserAnchor: messageId => this.requireValidUserAnchor(messageId),
+      },
+      body,
+    )
   }
 
   /** V9 `chat.rewindFiles`：Claude 文件检查点回退（支持 opId 幂等）。 */
@@ -358,9 +124,7 @@ export class HostSessionOps {
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.rewindFiles body')
 
     const existingRecord = meta.opRecords?.[parsed.data.opId]
-    if (existingRecord !== undefined) {
-      return existingRecord as ChatRewindFilesResponse
-    }
+    if (existingRecord !== undefined) return existingRecord as ChatRewindFilesResponse
 
     await this.ctx.events.ensureAdapterCatalog()
     const features = this.ctx.events.currentFeatures()
@@ -397,9 +161,7 @@ export class HostSessionOps {
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.revert body')
 
     const existingRecord = meta.opRecords?.[parsed.data.opId]
-    if (existingRecord !== undefined) {
-      return existingRecord as ChatRevertState
-    }
+    if (existingRecord !== undefined) return existingRecord as ChatRevertState
 
     await this.ctx.events.ensureAdapterCatalog()
     const features = this.ctx.events.currentFeatures()
@@ -455,10 +217,7 @@ export class HostSessionOps {
     if (parsed.data.op === 'commit') {
       await this.ctx.events.bumpAnchorGeneration()
     }
-    await this.ctx.record({
-      type: 'revert_state',
-      ...nextRevert,
-    })
+    await this.ctx.record({ type: 'revert_state', ...nextRevert })
     meta.opRecords = { ...(meta.opRecords ?? {}), [parsed.data.opId]: nextRevert }
     await this.ctx.persistMetaInBarrier()
     return nextRevert

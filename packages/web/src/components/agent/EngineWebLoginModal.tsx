@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 
 import { Icon } from '../../icons'
 import { Modal } from '../Modal'
-import { humanError } from '../shell/appHelpers'
+import { humanError } from '../../lib/errors'
 import type { AgentConfigApi } from './agentApi'
 
 export interface EngineWebLoginModalProps {

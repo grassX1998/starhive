@@ -1,15 +1,9 @@
-import { randomBytes } from 'node:crypto'
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { peerProjectItemSchema, type PeerProjectItem } from '@starhive/protocol'
+
+import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 
 const PROJECTS_FILE_VERSION = 1
 
@@ -124,14 +118,10 @@ export class LocalProjectsStore {
   }
 
   private persist(): void {
-    mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 })
     const payload: StoredProjectsFile = {
       version: PROJECTS_FILE_VERSION,
       projects: this.list(),
     }
-    const tmp = `${this.filePath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 })
-    chmodSync(tmp, 0o600)
-    renameSync(tmp, this.filePath)
+    atomicWriteJsonSync(this.filePath, payload, 0o600)
   }
 }

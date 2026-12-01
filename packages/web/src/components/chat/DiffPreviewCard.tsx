@@ -4,7 +4,7 @@ import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatDiffItem } from '../../state/chatStore'
 import type { BlobLoader } from './ToolBlobOutput'
-import { parseUnifiedDiff } from './unifiedDiff'
+import { parseUnifiedDiff } from '../../lib/unifiedDiff'
 import { AUTO_LOAD_MAX_BYTES, useLazyBlob } from './useLazyBlob'
 
 const PREVIEW_LINES = 12

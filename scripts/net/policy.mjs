@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, readFileSync } from 'node:fs'
 
-import { HeadscaleClient } from '../../packages/gateway/src/headscale.ts'
+import { HeadscaleClient } from './headscale-client.mjs'
 import { DEFAULT_TAILNET_USER } from './constants.mjs'
 import { hubPaths, netPaths } from './args.mjs'
 import { atomicWrite, curlHealth, log, run, waitFor } from './exec.mjs'
@@ -80,7 +80,9 @@ export async function runPolicyMigrateDb(options) {
     if (!options.noSystemd) {
       run('systemctl', ['--user', 'restart', 'starhive-headscale.service'])
       if (httpPort !== undefined) {
-        await waitFor('headscale /health', () => curlHealth(`http://127.0.0.1:${httpPort}/health`))
+        await waitFor(() => curlHealth(`http://127.0.0.1:${httpPort}/health`), {
+          label: 'headscale /health',
+        })
       }
       log('Step 4: headscale restarted in database mode')
     }

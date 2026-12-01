@@ -2,20 +2,16 @@ import { randomUUID } from 'node:crypto'
 
 import {
   ChatSummaryChangeTracker,
-  downgradeChatEventImages,
-  hasChatLazyV1,
   hasEnginesV2,
   hasMeshV1,
   hasScmV1,
   hasTasksV1,
-  projectChatEventWithoutLazy,
   projectEnginesForNegotiated,
   type BrokerEvtBody,
   type BrokerEvtOp,
   type BrokerFeature,
   type BrokerRequestFrame,
   type EngineStatusMap,
-  type NodeWebConfig,
   type PeerProjectItem,
 } from '@starhive/protocol'
 
@@ -29,10 +25,12 @@ import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import { resolveSessionCwd, type ClientTimeouts } from '../rpc/clientTypes.js'
 import {
-  BrokerRequestError,
-  dispatchBrokerRequest,
-  projectChatEventBodyToV2,
-} from '../rpc/router.js'
+  dispatchMeshRequest,
+  isMeshRpcOp,
+  type WebConfigController,
+} from '../rpc/meshHandlers.js'
+import { projectChatEventForFeatures } from '../rpc/projectChatEvent.js'
+import { BrokerRequestError, dispatchBrokerRequest } from '../rpc/router.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
@@ -40,14 +38,11 @@ import type { BrokerTailnetPolicyService } from '../tailnet/index.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import type { TmuxManager } from '../tmux.js'
-import { UpdateInProgressError, UpdateInvalidError, type Updater } from '../updater.js'
+import type { Updater } from '../updater.js'
 import type { LocalProjectsStore } from './localProjects.js'
 import type { LocalUsageStore } from './localUsage.js'
 
-export interface WebConfigController {
-  getConfig(): { config: NodeWebConfig; urls: string[] }
-  setConfig(patch: Partial<NodeWebConfig>): Promise<{ config: NodeWebConfig; urls: string[] }>
-}
+export type { WebConfigController }
 
 export interface PeerSessionSink {
   sendEvent<Op extends BrokerEvtOp>(op: Op, body: BrokerEvtBody<Op>): boolean
@@ -188,24 +183,17 @@ export class PeerSession {
     }
 
     // mesh.v1 专属 RPC：本地项目、本地用量查询、本地 Web 开关、Tailnet 能力化策略管理。
-    if (
-      frame.op === 'projects.list' ||
-      frame.op === 'projects.add' ||
-      frame.op === 'projects.remove' ||
-      frame.op === 'usage.query' ||
-      frame.op === 'node.webConfig.get' ||
-      frame.op === 'node.webConfig.set' ||
-      frame.op === 'tailnet.policy.get' ||
-      frame.op === 'tailnet.policy.validate' ||
-      frame.op === 'tailnet.policy.publish' ||
-      frame.op === 'tailnet.policy.rollback' ||
-      frame.op === 'tailnet.policy.simulate' ||
-      frame.op === 'broker.directUpdate'
-    ) {
-      if (!hasMeshV1(this.negotiated)) {
-        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires mesh.v1`)
-      }
-      return this.dispatchMeshOp(frame)
+    if (isMeshRpcOp(frame.op, true)) {
+      return dispatchMeshRequest(frame, {
+        negotiated: this.negotiated,
+        projects: this.runtime.deps.projects,
+        localUsage: this.runtime.deps.localUsage,
+        webController: this.runtime.deps.webController ?? null,
+        peerDeviceId: this.peerDeviceId,
+        tailnetPolicy: this.runtime.deps.tailnetPolicy ?? null,
+        workspace: this.runtime.deps.workspace ?? null,
+        updater: this.runtime.deps.updater,
+      })
     }
 
     const result = await dispatchBrokerRequest(frame, {
@@ -283,111 +271,6 @@ export class PeerSession {
     return result
   }
 
-  private async dispatchMeshOp(frame: BrokerRequestFrame): Promise<unknown> {
-    switch (frame.op) {
-      case 'projects.list': {
-        const projects = this.runtime.deps.projects?.list() ?? []
-        return { projects }
-      }
-      case 'projects.add': {
-        if (this.runtime.deps.projects === null) {
-          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local projects store unavailable')
-        }
-        const { project } = this.runtime.deps.projects.add(frame.body.path)
-        return { project }
-      }
-      case 'projects.remove': {
-        if (this.runtime.deps.projects === null) {
-          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local projects store unavailable')
-        }
-        this.runtime.deps.projects.remove(frame.body.path)
-        return {}
-      }
-      case 'usage.query': {
-        const records =
-          this.runtime.deps.localUsage === null
-            ? []
-            : await this.runtime.deps.localUsage.query(frame.body.sinceMs)
-        return { records }
-      }
-      case 'node.webConfig.get': {
-        const ctrl = this.runtime.deps.webController
-        if (ctrl === null || ctrl === undefined) {
-          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local web controller unavailable')
-        }
-        return ctrl.getConfig()
-      }
-      case 'node.webConfig.set': {
-        const ctrl = this.runtime.deps.webController
-        if (ctrl === null || ctrl === undefined) {
-          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local web controller unavailable')
-        }
-        return ctrl.setConfig(frame.body)
-      }
-      case 'tailnet.policy.get': {
-        const svc = this.runtime.deps.tailnetPolicy
-        if (svc === null || svc === undefined) {
-          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'tailnet-admin capability unavailable on this node')
-        }
-        return svc.getState()
-      }
-      case 'tailnet.policy.validate': {
-        const svc = this.runtime.deps.tailnetPolicy
-        if (svc === null || svc === undefined) {
-          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'tailnet-admin capability unavailable on this node')
-        }
-        return svc.validate(frame.body.model)
-      }
-      case 'tailnet.policy.publish': {
-        const svc = this.runtime.deps.tailnetPolicy
-        if (svc === null || svc === undefined) {
-          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'tailnet-admin capability unavailable on this node')
-        }
-        return svc.publish(frame.body, this.peerDeviceId)
-      }
-      case 'tailnet.policy.rollback': {
-        const svc = this.runtime.deps.tailnetPolicy
-        if (svc === null || svc === undefined) {
-          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'tailnet-admin capability unavailable on this node')
-        }
-        return svc.rollback(frame.body, this.peerDeviceId)
-      }
-      case 'tailnet.policy.simulate': {
-        const svc = this.runtime.deps.tailnetPolicy
-        if (svc === null || svc === undefined) {
-          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'tailnet-admin capability unavailable on this node')
-        }
-        return svc.simulate(frame.body)
-      }
-      case 'broker.directUpdate': {
-        const ws = this.runtime.deps.workspace
-        if (ws !== null && ws !== undefined && !ws.isTrustedRole(this.peerDeviceId)) {
-          throw new BrokerRequestError(
-            'UNAUTHORIZED',
-            `设备 ${this.peerDeviceId} 非管理角色，无权触发节点直连更新`,
-          )
-        }
-        if (this.runtime.deps.updater === null) {
-          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'broker updater is unavailable')
-        }
-        try {
-          this.runtime.deps.updater.startDirect(frame.body)
-        } catch (error) {
-          if (error instanceof UpdateInProgressError) {
-            throw new BrokerRequestError('CONFLICT', error.message)
-          }
-          if (error instanceof UpdateInvalidError) {
-            throw new BrokerRequestError('BAD_REQUEST', error.message)
-          }
-          throw error
-        }
-        return {}
-      }
-      default:
-        throw new BrokerRequestError('BAD_REQUEST', `unsupported mesh op: ${frame.op}`)
-    }
-  }
-
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
@@ -456,16 +339,9 @@ export class DeviceRuntime {
       } else if (!summaryChanged && !session.ownsChat(body.chatId)) {
         continue
       }
-      let projected = session.hasFeature('chat.v3') ? body : projectChatEventBodyToV2(body)
-      if (session.hasFeature('chat.v3') && !hasChatLazyV1(session.negotiated)) {
-        projected = {
-          ...projected,
-          event: projectChatEventWithoutLazy(projected.seq, projected.event),
-        }
-      }
-      const finalBody = session.hasFeature('chat.images.v1')
-        ? projected
-        : { ...projected, event: downgradeChatEventImages(projected.event) }
+      const finalBody = projectChatEventForFeatures(body, session.negotiated, f =>
+        session.hasFeature(f),
+      )
       if (session.sendEvent('chat.event', finalBody)) delivered = true
     }
     return delivered

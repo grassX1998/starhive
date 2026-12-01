@@ -1,6 +1,7 @@
 import type { ChatEngine, DeviceSummary } from '@starhive/protocol'
 
-import { ConnectionError, type FsEntry, type GitChange, type UiConnection } from '../../conn/UiConnection'
+import { ConnectionError, type FsEntry, type GitChange } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { APP_UI, DEVICE_NEEDS_UPDATE_TEXT, apiErrorText } from '../../copy'
 import {
   remoteBasename,

@@ -3,8 +3,8 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { HeadscaleClient } from '../../packages/gateway/src/headscale.ts'
-import { collectDarwinPackages, writeJoinScript } from '../../packages/gateway/src/join-script.ts'
+import { HeadscaleClient } from './headscale-client.mjs'
+import { collectDarwinPackages, writeJoinScript } from './join-script.mjs'
 import {
   DEFAULT_CONTROL_PORT,
   DEFAULT_HUB_TUNNEL_PORT,
@@ -299,7 +299,9 @@ export async function runInit(options) {
     run('systemctl', ['--user', 'daemon-reload'])
     run('systemctl', ['--user', 'enable', 'starhive-headscale.service'])
     run('systemctl', ['--user', 'restart', 'starhive-headscale.service'])
-    await waitFor('headscale /health', () => curlHealth(`http://127.0.0.1:${httpPort}/health`))
+    await waitFor(() => curlHealth(`http://127.0.0.1:${httpPort}/health`), {
+      label: 'headscale /health',
+    })
     log('Step 3: headscale is healthy')
   }
 
@@ -322,7 +324,9 @@ export async function runInit(options) {
     atomicWrite(paths.acl, aclContent, 0o600)
     if (!options.noSystemd) {
       run('systemctl', ['--user', 'restart', 'starhive-headscale.service'])
-      await waitFor('headscale /health', () => curlHealth(`http://127.0.0.1:${httpPort}/health`))
+      await waitFor(() => curlHealth(`http://127.0.0.1:${httpPort}/health`), {
+      label: 'headscale /health',
+    })
     }
   }
 
@@ -379,11 +383,13 @@ export async function runInit(options) {
   if (!options.dryRun && !options.noSystemd) {
     run('systemctl', ['--user', 'daemon-reload'])
     run('systemctl', ['--user', 'enable', '--now', 'starhive-net-front.service'])
-    await waitFor('net-front /health', () =>
-      curlHealth(`https://${options.controlHost}:${frontPort}/health`, [
-        '--resolve',
-        `${options.controlHost}:${frontPort}:127.0.0.1`,
-      ]),
+    await waitFor(
+      () =>
+        curlHealth(`https://${options.controlHost}:${frontPort}/health`, [
+          '--resolve',
+          `${options.controlHost}:${frontPort}:127.0.0.1`,
+        ]),
+      { label: 'net-front /health' },
     )
     log('Step 7: net-front is healthy')
   }

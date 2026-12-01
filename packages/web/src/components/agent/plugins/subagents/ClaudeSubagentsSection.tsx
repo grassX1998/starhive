@@ -26,7 +26,7 @@ import {
   withOverrideMode,
   withoutOverrideField,
   withoutPluginSubagent,
-} from '../../agentModel'
+} from '../../../../state/agent'
 import { itemEditable, overrideOf, setItemField } from '../../panels/shared'
 import type { WebAgentPluginRenderProps } from '../types'
 

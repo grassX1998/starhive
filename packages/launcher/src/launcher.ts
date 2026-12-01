@@ -54,6 +54,7 @@ interface ChildState {
   entry: string
   ready: boolean
   exited: boolean
+  suppressed: boolean
   exitCode: number | null
   signal: NodeJS.Signals | null
 }
@@ -67,7 +68,6 @@ export class Launcher {
   private restartTimer: NodeJS.Timeout | undefined
   private stableTimer: NodeJS.Timeout | undefined
   private shuttingDown = false
-  private suppressExit = false
   private crashCount = 0
 
   constructor(options: LauncherOptions) {
@@ -154,16 +154,7 @@ export class Launcher {
     })
     if (this.shuttingDown) return
 
-    let txn: UpdateTxn | null
-    try {
-      txn = readTxn(this.root)
-    } catch (error) {
-      if (error instanceof TxnCorruptError) {
-        this.quarantineTxn()
-        this.halt(`txn_corrupt: ${error.message}`, null)
-      }
-      throw error
-    }
+    const txn = this.readTxnOrHalt('start')
 
     if (txn !== null) {
       this.log('resume_txn', { txnId: txn.txnId, phase: txn.phase, gen: txn.gen })
@@ -333,6 +324,7 @@ export class Launcher {
       entry,
       ready: false,
       exited: false,
+      suppressed: false,
       exitCode: null,
       signal: null,
     }
@@ -414,7 +406,7 @@ export class Launcher {
     this.clearStableTimer()
     if (this.child === state) this.child = null
     if (state.pid > 0) clearChildPid(this.root, state.pid)
-    const suppressed = this.suppressExit
+    const suppressed = state.suppressed
     this.log('child_exited', { pid: state.pid, gen: state.gen, code, signal, suppressed })
     if (suppressed) return
     if (this.shuttingDown) return
@@ -428,7 +420,7 @@ export class Launcher {
       return
     }
     if (code === 75) {
-      await this.handleExit75(state)
+      this.handleExit75(state)
       return
     }
     if (mode === 'post_rollback' && !state.ready) {
@@ -441,7 +433,7 @@ export class Launcher {
   }
 
   /** A child exited 75: it wrote phase=switched. Relaunch current and confirm. */
-  private async handleExit75(state: ChildState): Promise<void> {
+  private handleExit75(state: ChildState): void {
     this.log('exit75', { pid: state.pid, gen: state.gen })
     const txn = this.readTxnOrHalt('exit75')
     if (txn === null) this.halt('exit75_without_txn', null)
@@ -475,20 +467,16 @@ export class Launcher {
   /** SIGTERM then SIGKILL the child's process group; suppress exit handling. */
   private async stopChild(state: ChildState): Promise<void> {
     if (state.exited) return
-    this.suppressExit = true
-    try {
-      this.log('child_stop', { pid: state.pid, gen: state.gen })
-      killGroup(state.pid, 'SIGTERM')
-      const deadline = Date.now() + this.options.termGraceMs
-      while (!state.exited && Date.now() < deadline) await sleep(20)
-      if (!state.exited) {
-        this.log('child_sigkill', { pid: state.pid, gen: state.gen })
-        killGroup(state.pid, 'SIGKILL')
-        const hardDeadline = Date.now() + 1_000
-        while (!state.exited && Date.now() < hardDeadline) await sleep(20)
-      }
-    } finally {
-      this.suppressExit = false
+    state.suppressed = true
+    this.log('child_stop', { pid: state.pid, gen: state.gen })
+    killGroup(state.pid, 'SIGTERM')
+    const deadline = Date.now() + this.options.termGraceMs
+    while (!state.exited && Date.now() < deadline) await sleep(20)
+    if (!state.exited) {
+      this.log('child_sigkill', { pid: state.pid, gen: state.gen })
+      killGroup(state.pid, 'SIGKILL')
+      const hardDeadline = Date.now() + 1_000
+      while (!state.exited && Date.now() < hardDeadline) await sleep(20)
     }
   }
 
@@ -571,7 +559,7 @@ export class Launcher {
     this.warn(`HALTED: ${reason}`)
     const state = this.child
     if (state !== null && !state.exited) {
-      this.suppressExit = true
+      state.suppressed = true
       killGroup(state.pid, 'SIGKILL')
     }
     process.exit(this.haltExitCode())

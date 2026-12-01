@@ -17,7 +17,7 @@ import {
   deviceEngineEnabled,
   engineAuthInScope,
   withDeviceEngineEnabled,
-} from '../agentModel'
+} from '../../../state/agent'
 import type { WebAgentPlugin } from '../plugins/registry'
 import type { AgentPanelContext } from './shared'
 

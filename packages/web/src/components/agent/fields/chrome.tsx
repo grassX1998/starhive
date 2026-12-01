@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 
 import { AGENT_UI } from '../../../copy'
 import { Icon, type IconName } from '../../../icons'
-import type { EffectiveMode } from '../agentModel'
+import type { EffectiveMode } from '../../../state/agent'
 import { SegControl } from './primitives'
 
 export function OverrideBar(props: {

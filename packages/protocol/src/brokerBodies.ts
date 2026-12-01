@@ -11,6 +11,7 @@ import {
   execStreamSchema,
   metricsSchema,
   nonEmptyStringSchema,
+  portSchema,
   projectDeviceToolsWithoutSystemEngines,
   sessionInfoSchema,
   tailnetInfoSchema,
@@ -65,7 +66,7 @@ export const helloBodySchema = z
     peerPort: z.number().int().min(0).max(65535).optional(),
     webEnabled: z.boolean().optional(),
     webBind: webBindModeSchema.optional(),
-    webPort: z.number().int().min(1).max(65535).optional(),
+    webPort: portSchema.optional(),
   })
   .strict()
 
@@ -212,7 +213,7 @@ export const execExitBodySchema = z
   })
   .strict()
 
-export const sessionListBodySchema = z.object({}).strict()
+export const sessionListBodySchema = emptyObjectSchema
 
 export const sessionListResponseSchema = z.object({ sessions: z.array(sessionInfoSchema) }).strict()
 

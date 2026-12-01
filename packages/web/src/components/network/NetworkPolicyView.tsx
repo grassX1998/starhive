@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 
 import type { ApiClient } from '../../api/client'
 import { Icon } from '../../icons'
-import { humanError } from '../shell/appHelpers'
+import { humanError } from '../../lib/errors'
 import { DeviceExposuresPane } from './DeviceExposuresPane'
 import {
   summarizeDraftChanges,

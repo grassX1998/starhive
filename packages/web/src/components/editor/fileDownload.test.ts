@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ConnectionError } from '../../conn/UiConnection'
+import { ConnectionError } from '../../conn/types'
 import {
   DirectoryDownloadUnsupportedError,
   FileTooLargeToDownloadError,

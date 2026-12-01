@@ -10,7 +10,7 @@ import {
   type Subagent,
 } from '@starhive/protocol'
 
-import { safeName, uniqueSafeNames } from '../agentConfig/naming.js'
+import { safeName, uniqueSafeNames } from '../shared/naming.js'
 import { createAgyAdapter } from '../chat/adapters/agy.js'
 import { collectMcpSecretEnv, pathExists, readJsonObject } from './shared/helpers.js'
 import {

@@ -5,7 +5,7 @@ import type { ApiClient } from '../../api/client'
 import { relativeTime } from '../../copy'
 import { Icon } from '../../icons'
 import { Button, StatusDot } from '../../ui'
-import { humanError } from '../shell/appHelpers'
+import { humanError } from '../../lib/errors'
 
 export interface SettingsWorkspacePaneProps {
   api?: ApiClient
