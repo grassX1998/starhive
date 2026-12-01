@@ -195,8 +195,16 @@ export class LocalWebService implements WebConfigController {
     authRef = this.auth
 
     const callbacks = {
-      onDeviceChanged: (summary: DeviceSummary) =>
-        uiHubRef?.deviceStatus(routerRef?.enrichSummary(summary) ?? summary),
+      onDeviceChanged: (summary: DeviceSummary) => {
+        if (summary.status === 'online' && options.directReleases != null) {
+          const settled = options.directReleases.reconcileDeviceVersion(
+            summary.deviceId,
+            summary.version,
+          )
+          for (const rec of settled) uiHubRef?.updateStatus(rec)
+        }
+        uiHubRef?.deviceStatus(routerRef?.enrichSummary(summary) ?? summary)
+      },
       onPeerDisconnected: (deviceId: string, gen: number) => uiHubRef?.peerDisconnected(deviceId, gen),
       onExecOutput: (deviceId: string, body: Parameters<MeshUiHub['execOutput']>[1]) =>
         uiHubRef?.execOutput(deviceId, body),
@@ -220,6 +228,20 @@ export class LocalWebService implements WebConfigController {
       ) => {
         routerRef?.updateCachedPeerProjects(deviceId, body.projects)
         void routerRef?.listProjects().then(all => uiHubRef?.projectsChanged(all)).catch(() => undefined)
+      },
+      onUpdateProgress: (
+        deviceId: string,
+        body: import('@starhive/protocol').BrokerEvtBody<'update.progress'>,
+      ) => {
+        const updated = options.directReleases?.handleUpdateProgress(deviceId, body)
+        if (updated !== undefined) uiHubRef?.updateStatus(updated)
+      },
+      onUpdateFailed: (
+        deviceId: string,
+        body: import('@starhive/protocol').BrokerEvtBody<'update.failed'>,
+      ) => {
+        const failed = options.directReleases?.handleUpdateFailed(deviceId, body)
+        if (failed !== undefined) uiHubRef?.updateStatus(failed)
       },
       onTerminalData: (deviceId: string, channel: number, payload: Uint8Array, gen: number) =>
         uiHubRef?.terminalData(deviceId, channel, payload, gen),

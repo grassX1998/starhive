@@ -10,6 +10,7 @@ import {
   type ArtifactKind,
   type AutoUpdatePolicyState,
   type BrokerDirectUpdateBody,
+  type BrokerEvtBody,
   type GitHubReleaseAssetSummary,
   type GitHubReleaseItem,
   type GitHubReleasesResponse,
@@ -18,12 +19,18 @@ import {
   type ReleaseSourceConfig,
   type ReleaseSourceUpdateRequest,
   type UpdateAvailable,
+  type UpdatePhase,
   type UpdateRecord,
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../rpc/router.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
+import {
+  fetchBrokerReleaseHttp,
+  redactProxyPassword,
+  redactSecretText,
+} from './httpClient.js'
 
 export const WORKSPACE_RELEASE_SOURCE_KEY = 'release.source'
 export const WORKSPACE_RELEASE_TOKEN_SECRET = 'release.github_token'
@@ -50,8 +57,11 @@ interface CachedAssetTriplet {
   version: string
   sizeBytes: number
   tgzUrl: string
+  tgzApiUrl?: string
   manifestUrl: string
+  manifestApiUrl?: string
   sigUrl: string
+  sigApiUrl?: string
 }
 
 interface CachedGitHubRelease {
@@ -75,6 +85,7 @@ interface CachedReleasesFile {
 interface RawGitHubAsset {
   name?: unknown
   size?: unknown
+  url?: unknown
   browser_download_url?: unknown
 }
 
@@ -135,13 +146,21 @@ function parseReleaseAssets(rawAssets: unknown): CachedAssetTriplet[] {
       version: string
       sizeBytes: number
       tgzUrl?: string
+      tgzApiUrl?: string
       manifestUrl?: string
+      manifestApiUrl?: string
       sigUrl?: string
+      sigApiUrl?: string
     }
   >()
   for (const raw of rawAssets) {
     const item = raw as RawGitHubAsset
-    if (typeof item?.name !== 'string' || typeof item.browser_download_url !== 'string') continue
+    if (typeof item?.name !== 'string') continue
+    const browserUrl =
+      typeof item.browser_download_url === 'string' ? item.browser_download_url.trim() : ''
+    const apiUrl = typeof item.url === 'string' && item.url.trim() !== '' ? item.url.trim() : browserUrl
+    if (browserUrl === '' && apiUrl === '') continue
+    const effectiveDownloadUrl = browserUrl !== '' ? browserUrl : apiUrl
     const match = ASSET_PATTERN.exec(item.name)
     if (match === null) continue
     const kind = match[1] as ArtifactKind
@@ -151,12 +170,15 @@ function parseReleaseAssets(rawAssets: unknown): CachedAssetTriplet[] {
     const key = `${kind}:${platform}:${version}`
     const slot = byKey.get(key) ?? { kind, platform, version, sizeBytes: 0 }
     if (ext === 'tgz') {
-      slot.tgzUrl = item.browser_download_url
+      slot.tgzUrl = effectiveDownloadUrl
+      slot.tgzApiUrl = apiUrl
       slot.sizeBytes = typeof item.size === 'number' && Number.isFinite(item.size) ? item.size : 0
     } else if (ext === 'manifest.json') {
-      slot.manifestUrl = item.browser_download_url
+      slot.manifestUrl = effectiveDownloadUrl
+      slot.manifestApiUrl = apiUrl
     } else if (ext === 'manifest.sig') {
-      slot.sigUrl = item.browser_download_url
+      slot.sigUrl = effectiveDownloadUrl
+      slot.sigApiUrl = apiUrl
     }
     byKey.set(key, slot)
   }
@@ -169,8 +191,11 @@ function parseReleaseAssets(rawAssets: unknown): CachedAssetTriplet[] {
         version: slot.version,
         sizeBytes: slot.sizeBytes,
         tgzUrl: slot.tgzUrl,
+        ...(slot.tgzApiUrl !== undefined ? { tgzApiUrl: slot.tgzApiUrl } : {}),
         manifestUrl: slot.manifestUrl,
+        ...(slot.manifestApiUrl !== undefined ? { manifestApiUrl: slot.manifestApiUrl } : {}),
         sigUrl: slot.sigUrl,
+        ...(slot.sigApiUrl !== undefined ? { sigApiUrl: slot.sigApiUrl } : {}),
       })
     }
   }
@@ -195,23 +220,32 @@ export class BrokerDirectReleaseService {
   private readonly sourcePath: string
   private readonly cachePath: string
   private readonly workspace: WorkspaceRuntime | null
-  private readonly fetchImpl: typeof fetch
+  private readonly fetchImpl?: typeof fetch
   private readonly logger: Logger
   private readonly now: () => Date
   private localSource: StoredReleaseSource
   private cache: CachedReleasesFile
   private readonly updates = new Map<string, UpdateRecord>()
+  private readonly updateMeta = new Map<string, { phase: UpdatePhase; updatedAtMs: number }>()
   private syncing = false
 
   constructor(options: BrokerDirectReleaseServiceOptions) {
     this.sourcePath = join(options.root, 'state', SOURCE_FILE)
     this.cachePath = join(options.root, 'state', CACHE_FILE)
     this.workspace = options.workspace ?? null
-    this.fetchImpl = options.fetchImpl ?? fetch
+    if (options.fetchImpl !== undefined) {
+      this.fetchImpl = options.fetchImpl
+    }
     this.logger = options.logger ?? silentLogger
     this.now = options.now ?? (() => new Date())
     this.localSource = this.loadLocalSource()
     this.cache = this.loadCache()
+  }
+
+  /** 返回当前节点生效的 GitHub 访问令牌（供本机直连下载私有仓库 Release 资产使用）。 */
+  getDirectToken(): string | undefined {
+    const token = this.getEffectiveSource().token?.trim()
+    return token !== undefined && token !== '' ? token : undefined
   }
 
   private loadLocalSource(): StoredReleaseSource {
@@ -371,6 +405,17 @@ export class BrokerDirectReleaseService {
     return this.toPublicSource(next)
   }
 
+  private hasIncompleteApiUrls(): boolean {
+    return this.cache.releases.some(rel =>
+      rel.assets.some(
+        asset =>
+          asset.tgzApiUrl === undefined ||
+          asset.manifestApiUrl === undefined ||
+          asset.sigApiUrl === undefined,
+      ),
+    )
+  }
+
   async sync(_req?: GitHubSyncRequest): Promise<GitHubSyncResponse> {
     const src = this.getEffectiveSource()
     this.syncing = true
@@ -384,13 +429,37 @@ export class BrokerDirectReleaseService {
       if (src.token !== undefined && src.token.trim() !== '') {
         headers.authorization = `Bearer ${src.token.trim()}`
       }
-      if (this.cache.etag !== undefined) {
+      // 若旧缓存缺少 GitHub Asset API URL，则跳过 If-None-Match 强制刷新一次补齐。
+      if (this.cache.etag !== undefined && !this.hasIncompleteApiUrls()) {
         headers['if-none-match'] = this.cache.etag
       }
-      const res = await this.fetchImpl(url, { headers, signal: AbortSignal.timeout(15_000) })
+      let status: number
+      let etag: string | undefined
+      let rawList: unknown
+      if (this.fetchImpl !== undefined) {
+        const res = await this.fetchImpl(url, { headers, signal: AbortSignal.timeout(15_000) })
+        status = res.status
+        etag = res.headers.get('etag') ?? undefined
+        if (status >= 200 && status < 300) {
+          rawList = (await res.json()) as unknown
+        }
+      } else {
+        const res = await fetchBrokerReleaseHttp({
+          url,
+          headers,
+          timeoutMs: 15_000,
+          maxBytes: 16 * 1024 * 1024,
+          ...(src.proxyUrl !== undefined && src.proxyUrl !== '' ? { proxyUrl: src.proxyUrl } : {}),
+        })
+        status = res.status
+        etag = res.headers.etag
+        if (status >= 200 && status < 300) {
+          rawList = JSON.parse(res.body.toString('utf8')) as unknown
+        }
+      }
       const syncedAt = this.now().toISOString()
 
-      if (res.status === 304) {
+      if (status === 304) {
         this.cache.lastSyncedAt = syncedAt
         delete this.cache.lastError
         atomicWriteJson(this.cachePath, this.cache)
@@ -400,15 +469,14 @@ export class BrokerDirectReleaseService {
           state: this.getState(),
         }
       }
-      if (!res.ok) {
-        const msg = `GitHub Releases API returned HTTP ${res.status}`
+      if (status < 200 || status >= 300) {
+        const msg = `GitHub Releases API returned HTTP ${status}`
         this.cache.lastSyncedAt = syncedAt
         this.cache.lastError = msg
         atomicWriteJson(this.cachePath, this.cache)
         return { importedCount: 0, notModified: false, state: this.getState() }
       }
 
-      const rawList = (await res.json()) as unknown
       const items = Array.isArray(rawList) ? rawList : []
       const parsed: CachedGitHubRelease[] = []
       for (const raw of items) {
@@ -435,7 +503,6 @@ export class BrokerDirectReleaseService {
         })
       }
 
-      const etag = res.headers.get('etag') ?? undefined
       this.cache = {
         ...(etag !== undefined ? { etag } : {}),
         lastSyncedAt: syncedAt,
@@ -448,7 +515,8 @@ export class BrokerDirectReleaseService {
         state: this.getState(),
       }
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
+      const rawMsg = error instanceof Error ? error.message : String(error)
+      const msg = redactSecretText(rawMsg, [src.token, redactProxyPassword(src.proxyUrl)])
       this.logger.warn(`direct github release sync failed: ${msg}`)
       this.cache.lastSyncedAt = this.now().toISOString()
       this.cache.lastError = msg
@@ -476,7 +544,7 @@ export class BrokerDirectReleaseService {
     return best !== undefined ? { version: best } : undefined
   }
 
-  /** 解析指定目标版本与平台的签名三件套直连 URL。 */
+  /** 解析指定目标版本与平台的签名三件套直连 URL（私有仓库配置 Token 时优先使用 GitHub Asset API URL）。 */
   resolveBrokerDirectUpdate(
     version: string,
     os: string,
@@ -485,6 +553,7 @@ export class BrokerDirectReleaseService {
     const platform = normalizePlatform(os, arch)
     if (platform === undefined) return undefined
     const src = this.getEffectiveSource()
+    const useApiUrl = src.token !== undefined && src.token.trim() !== ''
     for (const rel of this.cache.releases) {
       const asset = rel.assets.find(
         a => a.kind === 'broker' && a.platform === platform && (a.version === version || rel.version === version),
@@ -492,9 +561,9 @@ export class BrokerDirectReleaseService {
       if (asset !== undefined) {
         return {
           version: asset.version,
-          tgzUrl: asset.tgzUrl,
-          manifestUrl: asset.manifestUrl,
-          sigUrl: asset.sigUrl,
+          tgzUrl: useApiUrl ? (asset.tgzApiUrl ?? asset.tgzUrl) : asset.tgzUrl,
+          manifestUrl: useApiUrl ? (asset.manifestApiUrl ?? asset.manifestUrl) : asset.manifestUrl,
+          sigUrl: useApiUrl ? (asset.sigApiUrl ?? asset.sigUrl) : asset.sigUrl,
           ...(src.proxyUrl !== undefined && src.proxyUrl !== '' ? { proxyUrl: src.proxyUrl } : {}),
         }
       }
@@ -509,16 +578,21 @@ export class BrokerDirectReleaseService {
     status?: UpdateRecord['status']
     detail?: string
   }): UpdateRecord {
+    const nowDate = this.now()
+    const status = input.status ?? 'running'
     const record: UpdateRecord = {
       updateId: randomUUID(),
       target: input.target,
       from: input.from,
       to: input.to,
-      status: input.status ?? 'running',
-      createdAt: this.now().toISOString(),
+      status,
+      createdAt: nowDate.toISOString(),
       ...(input.detail !== undefined ? { detail: input.detail } : {}),
     }
     this.updates.set(record.updateId, record)
+    if (status === 'running') {
+      this.updateMeta.set(record.updateId, { phase: 'prepared', updatedAtMs: nowDate.getTime() })
+    }
     return record
   }
 
@@ -529,19 +603,112 @@ export class BrokerDirectReleaseService {
   ): UpdateRecord | undefined {
     const existing = this.updates.get(updateId)
     if (existing === undefined) return undefined
+    const nowDate = this.now()
+    const terminal = status === 'succeeded' || status === 'failed' || status === 'rolled_back'
     const next: UpdateRecord = {
       ...existing,
       status,
       ...(detail !== undefined ? { detail } : {}),
-      ...(status === 'succeeded' || status === 'failed' || status === 'rolled_back'
-        ? { finishedAt: this.now().toISOString() }
-        : {}),
+      ...(terminal ? { finishedAt: nowDate.toISOString() } : {}),
     }
     this.updates.set(updateId, next)
+    if (terminal) {
+      this.updateMeta.delete(updateId)
+    } else {
+      const prev = this.updateMeta.get(updateId)
+      this.updateMeta.set(updateId, {
+        phase: prev?.phase ?? 'prepared',
+        updatedAtMs: nowDate.getTime(),
+      })
+    }
     return next
   }
 
+  /** 处理目标节点回传的 `update.progress` 事件。 */
+  handleUpdateProgress(
+    deviceId: string,
+    body: BrokerEvtBody<'update.progress'>,
+  ): UpdateRecord | undefined {
+    const existing = this.updates.get(body.updateId)
+    if (existing === undefined || existing.target !== deviceId || existing.status !== 'running') {
+      return undefined
+    }
+    const nowDate = this.now()
+    this.updateMeta.set(body.updateId, { phase: body.phase, updatedAtMs: nowDate.getTime() })
+    const detail = body.detail !== undefined && body.detail !== '' ? body.detail : body.phase
+    const next: UpdateRecord = {
+      ...existing,
+      detail,
+    }
+    this.updates.set(body.updateId, next)
+    return next
+  }
+
+  /** 处理目标节点回传的 `update.failed` 事件，立即结束 `running` 状态防止前端卡死。 */
+  handleUpdateFailed(
+    deviceId: string,
+    body: BrokerEvtBody<'update.failed'>,
+  ): UpdateRecord | undefined {
+    const existing = this.updates.get(body.updateId)
+    if (existing === undefined || existing.target !== deviceId || existing.status !== 'running') {
+      return undefined
+    }
+    return this.updateRecordStatus(body.updateId, 'failed', body.detail)
+  }
+
+  /**
+   * 当设备重连或刷新 `/peer/info` 上报当前版本时，自动结算进行中的更新记录：
+   * - 上报版本等于目标版本 → `succeeded`；
+   * - 已进入 `switching` 阶段但重启后仍为旧版本 → `rolled_back`。
+   */
+  reconcileDeviceVersion(deviceId: string, reportedVersion: string): UpdateRecord[] {
+    const settled: UpdateRecord[] = []
+    for (const [updateId, record] of this.updates) {
+      if (record.target !== deviceId || record.status !== 'running') continue
+      if (reportedVersion === record.to) {
+        const done = this.updateRecordStatus(updateId, 'succeeded')
+        if (done !== undefined) settled.push(done)
+        continue
+      }
+      const meta = this.updateMeta.get(updateId)
+      if (
+        meta?.phase === 'switching' &&
+        reportedVersion === record.from &&
+        record.from !== record.to
+      ) {
+        const rolled = this.updateRecordStatus(
+          updateId,
+          'rolled_back',
+          `节点重启后仍运行 ${reportedVersion}，已自动回滚`,
+        )
+        if (rolled !== undefined) settled.push(rolled)
+      }
+    }
+    return settled
+  }
+
+  /** 回收超过阈值且无任何进展回传的僵尸 `running` 记录，避免前端永久卡在「正在更新...」。 */
+  reapStaleUpdates(maxAgeMs = 10 * 60_000): UpdateRecord[] {
+    const nowMs = this.now().getTime()
+    const expired: UpdateRecord[] = []
+    for (const [updateId, record] of this.updates) {
+      if (record.status !== 'running') continue
+      const meta = this.updateMeta.get(updateId)
+      const lastActivityMs = meta?.updatedAtMs ?? Date.parse(record.createdAt)
+      if (Number.isFinite(lastActivityMs) && nowMs - lastActivityMs > maxAgeMs) {
+        const failed = this.updateRecordStatus(
+          updateId,
+          'failed',
+          '更新超时：未收到目标节点完成或失败回传，请检查节点状态后重试',
+        )
+        if (failed !== undefined) expired.push(failed)
+      }
+    }
+    return expired
+  }
+
   listUpdates(query?: { target?: string; status?: string; limit?: number }): UpdateRecord[] {
+    this.reapStaleUpdates()
     let all = [...this.updates.values()].reverse()
     if (query?.target !== undefined) all = all.filter(u => u.target === query.target)
     if (query?.status !== undefined) all = all.filter(u => u.status === query.status)

@@ -40,7 +40,7 @@ import type { BrokerTailnetPolicyService } from '../tailnet/index.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import type { TmuxManager } from '../tmux.js'
-import type { Updater } from '../updater.js'
+import { UpdateInProgressError, UpdateInvalidError, type Updater } from '../updater.js'
 import type { LocalProjectsStore } from './localProjects.js'
 import type { LocalUsageStore } from './localUsage.js'
 
@@ -370,7 +370,17 @@ export class PeerSession {
         if (this.runtime.deps.updater === null) {
           throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'broker updater is unavailable')
         }
-        this.runtime.deps.updater.startDirect(frame.body)
+        try {
+          this.runtime.deps.updater.startDirect(frame.body)
+        } catch (error) {
+          if (error instanceof UpdateInProgressError) {
+            throw new BrokerRequestError('CONFLICT', error.message)
+          }
+          if (error instanceof UpdateInvalidError) {
+            throw new BrokerRequestError('BAD_REQUEST', error.message)
+          }
+          throw error
+        }
         return {}
       }
       default:
@@ -493,6 +503,24 @@ export class DeviceRuntime {
       if (session.isClosed || !hasMeshV1(session.negotiated)) continue
       session.sendEvent('projects.changed', { projects })
     }
+  }
+
+  fanoutUpdateProgress(body: BrokerEvtBody<'update.progress'>): boolean {
+    let delivered = false
+    for (const session of this.sessions) {
+      if (session.isClosed || !hasMeshV1(session.negotiated)) continue
+      if (session.sendEvent('update.progress', body)) delivered = true
+    }
+    return delivered
+  }
+
+  fanoutUpdateFailed(body: BrokerEvtBody<'update.failed'>): boolean {
+    let delivered = false
+    for (const session of this.sessions) {
+      if (session.isClosed || !hasMeshV1(session.negotiated)) continue
+      if (session.sendEvent('update.failed', body)) delivered = true
+    }
+    return delivered
   }
 
   /** 是否存在任意协商了某特性的活跃会话（供 ChatManager 等设备级能力门控）。 */

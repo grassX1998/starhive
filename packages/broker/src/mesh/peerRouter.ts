@@ -430,6 +430,15 @@ export class MeshPeerRouter implements PeerRouter {
       case 'projects.changed':
         this.callbacks.onProjectsChanged(this.selfDeviceId, body as BrokerEvtBody<'projects.changed'>)
         return
+      case 'update.progress':
+        this.callbacks.onUpdateProgress?.(
+          this.selfDeviceId,
+          body as BrokerEvtBody<'update.progress'>,
+        )
+        return
+      case 'update.failed':
+        this.callbacks.onUpdateFailed?.(this.selfDeviceId, body as BrokerEvtBody<'update.failed'>)
+        return
       default:
         return
     }
