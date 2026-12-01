@@ -26,6 +26,12 @@ import type { Credentials } from './enroll.js'
 import type { ExecManager } from './exec.js'
 import { downloadToFile } from './http.js'
 import { silentLogger, type Logger } from './log.js'
+import {
+  fetchBrokerReleaseHttp,
+  redactProxyPassword,
+  redactSecretText,
+  stripAuthHeaders,
+} from './releases/httpClient.js'
 import type { TerminalManager } from './terminal.js'
 import { readTrustKeys } from './trust.js'
 import { brokerArtifactUrls } from './url.js'
@@ -97,6 +103,8 @@ export interface UpdaterOptions {
   ca?: string
   /** 本机平台；由 client 按 hello 的 os/arch 传出。缺省由 process.os/arch 推出。 */
   platform?: string
+  /** Zero-Hub 直连下载私有仓库 Release 资产时读取当前节点的 GitHub 访问令牌。 */
+  getDirectReleaseToken?: () => string | undefined
   timeouts?: Partial<UpdaterTimeouts>
   logger?: Logger
   fetchImpl?: typeof fetch
@@ -232,13 +240,91 @@ export function createUpdater(options: UpdaterOptions): Updater {
   async function downloadOne(
     url: string,
     dest: string,
-    opts?: { skipGatewayAuth?: boolean },
+    opts?: { direct?: { proxyUrl?: string } },
   ): Promise<void> {
-    const headers: Record<string, string> =
-      opts?.skipGatewayAuth === true ? { 'user-agent': 'starhive-broker' } : { authorization: authHeader }
-    if (fetchImpl !== undefined || opts?.skipGatewayAuth === true) {
-      const fn = fetchImpl ?? fetch
-      const response = await fn(url, {
+    if (opts?.direct !== undefined) {
+      const token = options.getDirectReleaseToken?.()?.trim()
+      const headers: Record<string, string> = {
+        'user-agent': 'starhive-broker',
+        accept: 'application/octet-stream',
+      }
+      if (token !== undefined && token !== '') {
+        headers.authorization = `Bearer ${token}`
+      }
+      const proxyUrl = opts.direct.proxyUrl
+      const redact = (msg: string): string =>
+        redactSecretText(msg, [token, redactProxyPassword(proxyUrl)])
+      try {
+        if (fetchImpl !== undefined) {
+          let currentUrl = url
+          let currentHeaders = { ...headers }
+          let response: Response | undefined
+          for (let redirects = 0; redirects <= 5; redirects += 1) {
+            const res = await fetchImpl(currentUrl, {
+              headers: currentHeaders,
+              redirect: 'manual',
+              signal: AbortSignal.timeout(timeouts.downloadMs),
+            })
+            const loc = res.headers.get('location')
+            if (
+              loc !== null &&
+              (res.status === 301 ||
+                res.status === 302 ||
+                res.status === 303 ||
+                res.status === 307 ||
+                res.status === 308)
+            ) {
+              if (redirects >= 5) {
+                throw new Error(`too many redirects while fetching ${url}`)
+              }
+              const prevOrigin = new URL(currentUrl).origin
+              const nextUrl = new URL(loc, currentUrl).toString()
+              if (new URL(nextUrl).origin !== prevOrigin) {
+                currentHeaders = stripAuthHeaders(currentHeaders)
+              }
+              currentUrl = nextUrl
+              continue
+            }
+            response = res
+            break
+          }
+          if (response === undefined) {
+            throw new Error(`redirect loop while fetching ${url}`)
+          }
+          if (!response.ok) {
+            throw new Error(`GET ${url} returned HTTP ${response.status}`)
+          }
+          const declared = Number.parseInt(response.headers.get('content-length') ?? '', 10)
+          if (Number.isSafeInteger(declared) && declared > MAX_DOWNLOAD_BYTES) {
+            throw new Error(`artifact too large: ${declared} bytes`)
+          }
+          const body = Buffer.from(await response.arrayBuffer())
+          if (body.byteLength > MAX_DOWNLOAD_BYTES) {
+            throw new Error(`artifact too large: ${body.byteLength} bytes`)
+          }
+          await writeFile(dest, body, { mode: 0o600 })
+          return
+        }
+        const res = await fetchBrokerReleaseHttp({
+          url,
+          headers,
+          timeoutMs: timeouts.downloadMs,
+          maxBytes: MAX_DOWNLOAD_BYTES,
+          ...(proxyUrl !== undefined && proxyUrl !== '' ? { proxyUrl } : {}),
+        })
+        if (res.status < 200 || res.status >= 300) {
+          throw new Error(`GET ${url} returned HTTP ${res.status}`)
+        }
+        await writeFile(dest, res.body, { mode: 0o600 })
+        return
+      } catch (error) {
+        throw new Error(redact(describeError(error)))
+      }
+    }
+
+    const headers: Record<string, string> = { authorization: authHeader }
+    if (fetchImpl !== undefined) {
+      const response = await fetchImpl(url, {
         headers,
         redirect: 'follow',
         signal: AbortSignal.timeout(timeouts.downloadMs),
@@ -277,11 +363,16 @@ export function createUpdater(options: UpdaterOptions): Updater {
     const sigPath = join(dir, 'artifact.manifest.sig')
 
     if (state.direct !== undefined) {
+      const directOpts = {
+        direct: {
+          ...(state.direct.proxyUrl !== undefined ? { proxyUrl: state.direct.proxyUrl } : {}),
+        },
+      }
       try {
         await Promise.all([
-          downloadOne(state.direct.manifestUrl, manifestPath, { skipGatewayAuth: true }),
-          downloadOne(state.direct.tgzUrl, tgzPath, { skipGatewayAuth: true }),
-          downloadOne(state.direct.sigUrl, sigPath, { skipGatewayAuth: true }),
+          downloadOne(state.direct.manifestUrl, manifestPath, directOpts),
+          downloadOne(state.direct.tgzUrl, tgzPath, directOpts),
+          downloadOne(state.direct.sigUrl, sigPath, directOpts),
         ])
       } catch (error) {
         throw new UpdateStepError('downloading', `direct download failed: ${describeError(error)}`)

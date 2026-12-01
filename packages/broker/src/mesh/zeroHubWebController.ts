@@ -142,6 +142,9 @@ export function createZeroHubWebController(
                 `未找到适用于 ${summary.os}/${summary.arch} 的版本 ${version} 签名制品，请先点击「检查更新」`,
               )
             }
+            for (const expired of directReleases.reapStaleUpdates()) {
+              uiHub.updateStatus(expired)
+            }
             const record = directReleases.recordUpdate({
               target,
               from: summary.version,

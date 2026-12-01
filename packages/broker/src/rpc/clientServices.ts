@@ -126,6 +126,9 @@ export interface CreateBrokerServicesParams {
   onFanoutTaskSetupProgress?: (body: BrokerEvtBody<'task.setupProgress'>) => boolean
   onFanoutTaskRemoteStatus?: (body: BrokerEvtBody<'task.remoteStatus'>) => boolean
   onFanoutEnginesStatus?: (engines: import('@starhive/protocol').EngineStatusMap) => void
+  onFanoutUpdateProgress?: (body: BrokerEvtBody<'update.progress'>) => boolean
+  onFanoutUpdateFailed?: (body: BrokerEvtBody<'update.failed'>) => boolean
+  getDirectReleaseToken?: () => string | undefined
   onLocalUsageRecord?: (record: import('@starhive/protocol').UsageLedgerRecord) => void
   /** mesh.v1：多会话聚合 exec/terminal 视图，供 Updater drain 协同使用。 */
   totalActiveExecs?: () => number
@@ -223,9 +226,18 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           credentials,
           ...(platform !== undefined ? { platform } : {}),
           ...(ca !== null ? { ca } : {}),
+          ...(params.getDirectReleaseToken !== undefined
+            ? { getDirectReleaseToken: params.getDirectReleaseToken }
+            : {}),
           send: {
-            progress: body => params.sendEvent('update.progress', body),
-            failed: body => params.sendEvent('update.failed', body),
+            progress: body => {
+              params.sendEvent('update.progress', body)
+              params.onFanoutUpdateProgress?.(body)
+            },
+            failed: body => {
+              params.sendEvent('update.failed', body)
+              params.onFanoutUpdateFailed?.(body)
+            },
           },
           exec: {
             activeCount: () => exec.activeCount() + (params.totalActiveExecs?.() ?? 0),

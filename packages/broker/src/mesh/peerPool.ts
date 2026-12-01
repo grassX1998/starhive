@@ -42,6 +42,8 @@ export interface PeerPoolCallbacks {
   onTaskRemoteStatus(deviceId: string, body: BrokerEvtBody<'task.remoteStatus'>): void
   onEnginesStatus(deviceId: string, body: BrokerEvtBody<'engines.status'>): void
   onProjectsChanged(deviceId: string, body: BrokerEvtBody<'projects.changed'>): void
+  onUpdateProgress?(deviceId: string, body: BrokerEvtBody<'update.progress'>): void
+  onUpdateFailed?(deviceId: string, body: BrokerEvtBody<'update.failed'>): void
   onTerminalData(deviceId: string, channel: number, payload: Uint8Array, gen: number): void
   onTermClosed(deviceId: string, channel: number, reason: TermClosedReason, gen: number): void
   /** Zero-Hub 模式：出站建连成功回调（立即触发 sync.hello）。 */
@@ -622,6 +624,12 @@ export class MtlsPeerPool {
         return
       case 'projects.changed':
         this.callbacks.onProjectsChanged(link.deviceId, frame.body)
+        return
+      case 'update.progress':
+        this.callbacks.onUpdateProgress?.(link.deviceId, frame.body)
+        return
+      case 'update.failed':
+        this.callbacks.onUpdateFailed?.(link.deviceId, frame.body)
         return
       case 'workspace.sync':
         this.callbacks.onWorkspaceSync?.(link.deviceId, frame.body)
