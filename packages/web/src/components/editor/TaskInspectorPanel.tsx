@@ -22,6 +22,8 @@ export interface TaskInspectorPanelProps {
   onOpenProjectChat?: (projectKey: string, chatId: string) => void
   onSyncSubtaskSummary?: (text: string) => void
   onRequestArchive?: (chat: ChatSummary) => void
+  /** 直接停止运行中的某个关联 Subtask。 */
+  onInterruptSubtask?: (item: ResolvedSubtask) => void
   /** 直接归档/回收某个关联 Subtask（走统一 TaskArchiveDialog）。 */
   onRequestArchiveSubtask?: (projectKey: string, chat: ChatSummary) => void
 }
@@ -68,6 +70,7 @@ export function TaskInspectorPanel({
   onOpenProjectChat,
   onSyncSubtaskSummary,
   onRequestArchive,
+  onInterruptSubtask,
   onRequestArchiveSubtask,
 }: TaskInspectorPanelProps): ReactNode {
   if (activeChat === null || activeChat.kind !== 'task') {
@@ -281,6 +284,18 @@ export function TaskInspectorPanel({
                           onClick={() => onSyncSubtaskSummary(buildSyncPrompt(item))}
                         >
                           同步到父对话
+                        </button>
+                      ) : null}
+                      {onInterruptSubtask !== undefined &&
+                      item.online &&
+                      !item.archived &&
+                      item.status === 'running' ? (
+                        <button
+                          type="button"
+                          className="ai-act"
+                          onClick={() => onInterruptSubtask(item)}
+                        >
+                          停止
                         </button>
                       ) : null}
                       {onRequestArchiveSubtask !== undefined &&

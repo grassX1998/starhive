@@ -54,7 +54,12 @@ const TOOLS = [
     description: '查看当前父 Task 下属全部跨项目 Subtask 的实时运行状态、分支、PR、CI 与合并状态。',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        includeArchived: {
+          type: 'boolean',
+          description: '可选：是否包含已归档的 Subtask（默认 true；传 false 仅看未归档子任务）',
+        },
+      },
       additionalProperties: false,
     },
   },
@@ -72,7 +77,8 @@ const TOOLS = [
   },
   {
     name: 'send_to_subtask',
-    description: '向归属于当前父任务的严格只读 Subtask 转发纠偏或补充指令。',
+    description:
+      '向归属于当前父任务的严格只读 Subtask 转发纠偏或补充指令。支持在子任务运行中（running）直接投递，不再因生成中而拒绝。',
     inputSchema: {
       type: 'object',
       required: ['instruction'],
@@ -80,11 +86,53 @@ const TOOLS = [
         linkId: { type: 'string', description: 'Subtask 关联 ID（linkId 与 chatId 至少填一个）' },
         chatId: { type: 'string', description: 'Subtask 对话 ID' },
         instruction: { type: 'string', description: '转发给 Subtask 的具体调整或补充说明' },
+        delivery: {
+          type: 'string',
+          enum: ['queue', 'steer', 'interrupt'],
+          description:
+            '可选：子任务运行中时的投递方式。queue=排队等当前轮完成后执行（默认，全引擎支持）；steer=当前轮中原地插话纠偏（不支持 steer 的引擎自动回退为 queue）；interrupt=立即打断当前轮并执行新指令。空闲时直接发送。',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'stop_subtask',
+    description: '停止/中断归属于当前父任务且正在运行的跨项目 Subtask（若已空闲或已归档则幂等返回）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        linkId: { type: 'string', description: 'Subtask 关联 ID（linkId 与 chatId 至少填一个）' },
+        chatId: { type: 'string', description: 'Subtask 对话 ID' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'archive_subtask',
+    description:
+      '归档并回收归属于当前父任务的跨项目 Subtask（关闭会话、清理关联终端与隔离 Worktree/分支）。默认 force=false 会校验合并门禁且拒绝归档运行中的子任务；传 force=true 可直接停止运行中的子任务并强制放弃未合并改动完成归档。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        linkId: { type: 'string', description: 'Subtask 关联 ID（linkId 与 chatId 至少填一个）' },
+        chatId: { type: 'string', description: 'Subtask 对话 ID' },
+        force: {
+          type: 'boolean',
+          description:
+            '可选：默认 false（走安全合并门禁）；传 true 将停止运行中的子任务并强制删除未合并 Worktree 与分支（不可恢复）。',
+        },
       },
       additionalProperties: false,
     },
   },
 ] as const
+
+const TOOL_NAMES: ReadonlySet<SubtaskIpcRequest['tool']> = new Set(TOOLS.map(tool => tool.name))
+
+function isSubtaskIpcTool(name: string): name is SubtaskIpcRequest['tool'] {
+  return TOOL_NAMES.has(name as SubtaskIpcRequest['tool'])
+}
 
 export function callSubtaskIpc(
   socketPath: string,
@@ -211,13 +259,7 @@ export async function runTaskMcpServer(
         typeof req.params?.arguments === 'object' && req.params.arguments !== null
           ? (req.params.arguments as Record<string, unknown>)
           : {}
-      if (
-        name !== 'list_projects' &&
-        name !== 'create_subtask' &&
-        name !== 'list_subtasks' &&
-        name !== 'get_subtask_detail' &&
-        name !== 'send_to_subtask'
-      ) {
+      if (!isSubtaskIpcTool(name)) {
         writeResponse({
           id: req.id,
           result: {

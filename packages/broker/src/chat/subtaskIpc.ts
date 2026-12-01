@@ -6,12 +6,16 @@ import { join } from 'node:path'
 import {
   MAX_SUBTASK_DEPTH,
   MAX_SUBTASKS_PER_TASK,
+  subtaskDispatchDeliverySchema,
   type ClusterProject,
   type LinkedSubtaskRef,
+  type SubtaskArchiveResponse,
   type SubtaskCreateBody,
   type SubtaskCreateResponse,
   type SubtaskDetailResponse,
+  type SubtaskDispatchDelivery,
   type SubtaskDispatchResponse,
+  type SubtaskInterruptResponse,
   type SubtaskNodeOp,
 } from '@starhive/protocol'
 
@@ -35,6 +39,11 @@ export interface ClusterTransport {
 export interface SubtaskIpcLocalAdapter {
   dispatch(op: string, body: unknown): Promise<unknown>
   attachSubtaskLink(parentChatId: string, link: LinkedSubtaskRef): Promise<unknown>
+  updateSubtaskLinkSnapshot?(
+    parentChatId: string,
+    linkId: string,
+    patch: Partial<NonNullable<LinkedSubtaskRef['snapshot']>>,
+  ): Promise<unknown>
 }
 
 export interface SubtaskIpcRequest {
@@ -46,6 +55,8 @@ export interface SubtaskIpcRequest {
     | 'list_subtasks'
     | 'get_subtask_detail'
     | 'send_to_subtask'
+    | 'stop_subtask'
+    | 'archive_subtask'
   args?: Record<string, unknown>
 }
 
@@ -233,6 +244,7 @@ export function createSubtaskIpcServer(options: {
     const subtasks = parentMeta.subtasks ?? []
 
     if (req.tool === 'list_subtasks') {
+      const includeArchived = args.includeArchived !== false
       const results = await Promise.all(
         subtasks.map(async link => {
           try {
@@ -253,6 +265,9 @@ export function createSubtaskIpcServer(options: {
               turnState: detail.summary.turnState,
               pendingApprovals: detail.summary.pendingApprovals,
               archived: detail.summary.archived === true,
+              ...(detail.summary.archiveReason !== undefined
+                ? { archiveReason: detail.summary.archiveReason }
+                : {}),
               branch: detail.summary.worktree?.branch ?? link.snapshot?.branch,
               pr: detail.summary.remoteStatus?.pr,
               ciState: detail.summary.remoteStatus?.ci.state,
@@ -279,15 +294,20 @@ export function createSubtaskIpcServer(options: {
           }
         }),
       )
-      return { subtasks: results }
+      return {
+        subtasks: includeArchived ? results : results.filter(item => item.archived !== true),
+      }
     }
 
     const targetLinkId = asOptionalString(args.linkId)
     const targetChatId = asOptionalString(args.chatId)
+    if (targetLinkId === undefined && targetChatId === undefined) {
+      throw new ChatOpError('BAD_REQUEST', '缺少必填参数 linkId 或 chatId')
+    }
     const matched = subtasks.find(
       item =>
-        (targetLinkId !== undefined && item.linkId === targetLinkId) ||
-        (targetChatId !== undefined && item.target.chatId === targetChatId),
+        (targetLinkId === undefined || item.linkId === targetLinkId) &&
+        (targetChatId === undefined || item.target.chatId === targetChatId),
     )
     if (matched === undefined) {
       throw new ChatOpError('NOT_FOUND', '未找到归属于当前父任务的指定 Subtask')
@@ -301,12 +321,76 @@ export function createSubtaskIpcServer(options: {
 
     if (req.tool === 'send_to_subtask') {
       const instruction = asNonEmptyString(args.instruction, 'instruction')
+      const rawDelivery = asOptionalString(args.delivery)
+      let delivery: SubtaskDispatchDelivery | undefined
+      if (rawDelivery !== undefined) {
+        const parsedDelivery = subtaskDispatchDeliverySchema.safeParse(rawDelivery)
+        if (!parsedDelivery.success) {
+          throw new ChatOpError(
+            'BAD_REQUEST',
+            `无效的 delivery 参数：${rawDelivery}（可选 queue / steer / interrupt）`,
+          )
+        }
+        delivery = parsedDelivery.data
+      }
       return callTargetNode<SubtaskDispatchResponse>(matched.target.nodeId, 'subtask.dispatch', {
         chatId: matched.target.chatId,
         parentNodeId: options.transport.selfNodeId,
         parentChatId,
         instruction,
+        ...(delivery !== undefined ? { delivery } : {}),
       })
+    }
+
+    if (req.tool === 'stop_subtask') {
+      const res = await callTargetNode<SubtaskInterruptResponse>(
+        matched.target.nodeId,
+        'subtask.interrupt',
+        {
+          chatId: matched.target.chatId,
+          parentNodeId: options.transport.selfNodeId,
+          parentChatId,
+        },
+      )
+      return {
+        linkId: matched.linkId,
+        nodeId: matched.target.nodeId,
+        chatId: matched.target.chatId,
+        ...res,
+      }
+    }
+
+    if (req.tool === 'archive_subtask') {
+      const force = args.force === true
+      const res = await callTargetNode<SubtaskArchiveResponse>(
+        matched.target.nodeId,
+        'subtask.archive',
+        {
+          chatId: matched.target.chatId,
+          parentNodeId: options.transport.selfNodeId,
+          parentChatId,
+          ...(force ? { force: true } : {}),
+        },
+      )
+      if (res.archived) {
+        await options.local
+          .updateSubtaskLinkSnapshot?.(parentChatId, matched.linkId, {
+            archived: true,
+            ...(res.reason === 'merged' ? { merged: true } : {}),
+            updatedAt: new Date().toISOString(),
+          })
+          .catch(error => {
+            logger.warn(
+              `failed to update parent subtask snapshot for ${matched.linkId}: ${(error as Error).message}`,
+            )
+          })
+      }
+      return {
+        linkId: matched.linkId,
+        nodeId: matched.target.nodeId,
+        chatId: matched.target.chatId,
+        ...res,
+      }
     }
 
     throw new ChatOpError('BAD_REQUEST', `unsupported subtask tool: ${String(req.tool)}`)
