@@ -12,6 +12,12 @@ import {
   projectChatSummaryWithoutSubtasks,
   projectChatSummaryWithoutTasks,
   renderSystemSkillBrief,
+  subtaskArchiveBodySchema,
+  subtaskArchiveResponseSchema,
+  subtaskDispatchBodySchema,
+  subtaskDispatchResponseSchema,
+  subtaskInterruptBodySchema,
+  subtaskInterruptResponseSchema,
   validateSubtaskAncestry,
   type ChatSummary,
 } from './index.js'
@@ -56,8 +62,72 @@ describe('subtasks.v1 protocol', () => {
     expect(hasSubtasksV1(['tasks.v1', 'subtasks.v1'])).toBe(false)
     expect(hasSubtasksV1(['chat.v3', 'tasks.v1', 'subtasks.v1'])).toBe(true)
     expect(isSubtasksV1OnlyOp('subtask.create')).toBe(true)
+    expect(isSubtasksV1OnlyOp('subtask.interrupt')).toBe(true)
+    expect(isSubtasksV1OnlyOp('subtask.archive')).toBe(true)
     expect(isSubtasksV1OnlyOp('cluster.projects')).toBe(true)
     expect(isSubtasksV1OnlyOp('task.create')).toBe(false)
+  })
+
+  it('validates subtask dispatch delivery, interrupt, and archive schemas', () => {
+    expect(
+      subtaskDispatchBodySchema.safeParse({
+        chatId: 'child0000001',
+        parentNodeId: 'dev-a',
+        parentChatId: 'parent000001',
+        instruction: '请改用 camelCase',
+        delivery: 'steer',
+      }).success,
+    ).toBe(true)
+    expect(
+      subtaskDispatchBodySchema.safeParse({
+        chatId: 'child0000001',
+        parentNodeId: 'dev-a',
+        parentChatId: 'parent000001',
+        instruction: 'invalid delivery',
+        delivery: 'next',
+      }).success,
+    ).toBe(false)
+    expect(
+      subtaskDispatchResponseSchema.safeParse({
+        dispatched: true,
+        delivery: 'queue',
+        queued: true,
+      }).success,
+    ).toBe(true)
+    expect(
+      subtaskInterruptBodySchema.safeParse({
+        chatId: 'child0000001',
+        parentNodeId: 'dev-a',
+        parentChatId: 'parent000001',
+      }).success,
+    ).toBe(true)
+    expect(
+      subtaskInterruptResponseSchema.safeParse({
+        interrupted: true,
+        wasRunning: true,
+        turnState: 'interrupted',
+      }).success,
+    ).toBe(true)
+    expect(
+      subtaskArchiveBodySchema.safeParse({
+        chatId: 'child0000001',
+        parentNodeId: 'dev-a',
+        parentChatId: 'parent000001',
+        force: true,
+      }).success,
+    ).toBe(true)
+    expect(
+      subtaskArchiveResponseSchema.safeParse({
+        archived: true,
+        reason: 'abandoned',
+        cleanup: {
+          worktreeRemoved: true,
+          branchDeleted: true,
+          terminalsKilled: 0,
+          sharedByOthers: false,
+        },
+      }).success,
+    ).toBe(true)
   })
 
   it('validates ChatSummary with parentTask/subtasks and projects them cleanly for older peers', () => {
@@ -135,6 +205,8 @@ describe('subtasks.v1 protocol', () => {
     expect(skill).toBeDefined()
     expect(renderSystemSkillBrief(skill!, 'claude')).toContain('starhive-cross-task')
     expect(renderSystemSkillBrief(skill!, 'agy')).toContain('starhive-tasks')
+    expect(renderSystemSkillBrief(skill!, 'agy')).toContain('stop_subtask')
+    expect(renderSystemSkillBrief(skill!, 'agy')).toContain('archive_subtask')
   })
 
   it('registers subtask.archive in brokerOps and SUBTASK_NODE_OPS', async () => {

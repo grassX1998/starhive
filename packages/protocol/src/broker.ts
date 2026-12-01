@@ -85,12 +85,15 @@ import {
   clusterNodeCallResponseSchema,
   clusterProjectsResponseSchema,
   subtaskArchiveBodySchema,
+  subtaskArchiveResponseSchema,
   subtaskCreateBodySchema,
   subtaskCreateResponseSchema,
   subtaskDetailBodySchema,
   subtaskDetailResponseSchema,
   subtaskDispatchBodySchema,
   subtaskDispatchResponseSchema,
+  subtaskInterruptBodySchema,
+  subtaskInterruptResponseSchema,
 } from './subtask.js'
 import {
   gitFetchBodySchema,
@@ -586,11 +589,17 @@ export const brokerOps = {
     body: subtaskDetailBodySchema,
     response: subtaskDetailResponseSchema,
   },
+  'subtask.interrupt': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: subtaskInterruptBodySchema,
+    response: subtaskInterruptResponseSchema,
+  },
   'subtask.archive': {
     kind: 'req',
     direction: 'gateway->broker',
     body: subtaskArchiveBodySchema,
-    response: taskArchiveResponseSchema,
+    response: subtaskArchiveResponseSchema,
   },
   'cluster.projects': {
     kind: 'req',

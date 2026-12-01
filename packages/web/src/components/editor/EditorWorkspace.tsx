@@ -483,6 +483,15 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                     {...(props.onRequestArchiveChat === undefined
                       ? {}
                       : { onRequestArchive: props.onRequestArchiveChat })}
+                    {...(connection !== null && connectionOpen
+                      ? {
+                          onInterruptSubtask: item => {
+                            void connection
+                              .interruptChat(item.targetNodeId, item.targetChatId)
+                              .catch(() => undefined)
+                          },
+                        }
+                      : {})}
                     {...(props.onRequestArchiveProjectChat === undefined
                       ? {}
                       : { onRequestArchiveSubtask: props.onRequestArchiveProjectChat })}

@@ -407,6 +407,21 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
             严格只读托管 · 如需调整方向请直接在左侧父 Task 对话下达指令
           </span>
         </div>
+        {running &&
+        online &&
+        connection !== null &&
+        connectionOpen &&
+        typeof connection.interruptChat === 'function' ? (
+          <Button
+            size="sm"
+            onClick={() => {
+              void connection.interruptChat(doc.targetNodeId, doc.targetChatId).catch(() => undefined)
+            }}
+          >
+            <Icon name="stop" />
+            停止
+          </Button>
+        ) : null}
         {liveSummary !== undefined &&
         liveSummary.worktree !== undefined &&
         liveSummary.worktree.cleanedAt === undefined &&

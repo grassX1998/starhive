@@ -342,6 +342,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       if (
         body.op === 'subtask.create' ||
         body.op === 'subtask.dispatch' ||
+        body.op === 'subtask.interrupt' ||
         body.op === 'subtask.archive'
       ) {
         uiHub.chatsChanged(body.targetNodeId)

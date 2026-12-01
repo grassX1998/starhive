@@ -31,7 +31,7 @@ import {
 } from './log.js'
 import { createChatOpDispatcher } from './managerParts/ops.js'
 import { createChatRuntime, createChatsChangedNotifier } from './managerParts/replay.js'
-import { createSubtaskOpHandlers, enrichRuntimeWithSubtaskIpc } from './managerParts/subtasks.js'
+import { enrichRuntimeWithSubtaskIpc } from './managerParts/subtasks.js'
 import { applyTaskRuntimePatch, checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
 import type {
   CachedListSummary,
@@ -820,8 +820,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     emit,
     handleLiveEvent,
   }
-  const subtaskHandlers = createSubtaskOpHandlers(opsCtx)
-  const dispatch = createChatOpDispatcher(opsCtx, subtaskHandlers)
+  const { dispatch, subtaskHandlers } = createChatOpDispatcher(opsCtx)
 
   // -------------------------------------------------------------------------
   // 启停
@@ -942,7 +941,17 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     notifyChatsChanged()
   }
 
-  return { start, stop, dispatch, onAgentConfigApplied, hasRunningChatInCheckout, syncWorktreeBranch, invalidateChatSummary, attachSubtaskLink: subtaskHandlers.attachSubtaskLink }
+  return {
+    start,
+    stop,
+    dispatch,
+    onAgentConfigApplied,
+    hasRunningChatInCheckout,
+    syncWorktreeBranch,
+    invalidateChatSummary,
+    attachSubtaskLink: subtaskHandlers.attachSubtaskLink,
+    updateSubtaskLinkSnapshot: subtaskHandlers.updateSubtaskLinkSnapshot,
+  }
 }
 
 export { agentHostSessionName }
