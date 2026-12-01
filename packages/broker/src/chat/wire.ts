@@ -40,6 +40,7 @@ export type ChatHostOp =
   | 'export'
   | 'diff'
   | 'childHistory'
+  | 'stopTask'
   | 'close'
   | 'snapshot'
   | 'state'
@@ -56,6 +57,7 @@ export const HOST_CAP_BLOB = 'blob'
 export const HOST_CAP_V3_EVENTS = 'v3events'
 export const HOST_CAP_INTERACTIONS2 = 'interactions2'
 export const HOST_CAP_SESSION_OPS3 = 'sessionOps3'
+export const HOST_CAP_STOP_TASK = 'stopTask'
 
 export interface ChatSendInput {
   text: string

@@ -129,6 +129,9 @@ export function TaskArchiveDialog({
   const remoteMerged =
     chat.remoteStatus?.mergedIntoBase === true || chat.remoteStatus?.pr?.state === 'merged'
   const label = chat.title ?? worktreeBranch ?? KIND_LABEL[chat.engine]
+  const runningSubagents = chat.runningSubagents ?? 0
+  const runningBgTasks = chat.runningBgTasks ?? 0
+  const hasRunningBackground = runningSubagents > 0 || runningBgTasks > 0
 
   const [checking, setChecking] = useState(!cleaned && isWorktreeTask)
   const [checkError, setCheckError] = useState<string | null>(null)
@@ -448,8 +451,11 @@ export function TaskArchiveDialog({
         return
       }
 
+      const skipCascade = !archiveSubtasks && remainingSubtasks.length > 0
       const result = await withTimeout(
-        connection.archiveTask(deviceId, chat.chatId, force),
+        skipCascade
+          ? connection.archiveTask(deviceId, chat.chatId, force, { archiveSubtasks: false })
+          : connection.archiveTask(deviceId, chat.chatId, force),
         ARCHIVE_SUBMIT_TIMEOUT_MS,
         '归档请求超时',
       )
@@ -557,6 +563,9 @@ export function TaskArchiveDialog({
                 </li>
               ) : null}
               {blocked.ciState !== undefined ? <li>CI 状态：{blocked.ciState}</li> : null}
+              {hasRunningBackground ? (
+                <li>{TASK_UI.archiveCheckStopBgTasks(runningSubagents, runningBgTasks)}</li>
+              ) : null}
               {sharedForkCount > 0 ? (
                 <li>{TASK_UI.archiveCheckSharedForks(sharedForkCount)}</li>
               ) : null}
@@ -608,6 +617,9 @@ export function TaskArchiveDialog({
             )}
             <ul className="task-arch-list">
               <li>{TASK_UI.archiveCheckStopHost}</li>
+              {hasRunningBackground ? (
+                <li>{TASK_UI.archiveCheckStopBgTasks(runningSubagents, runningBgTasks)}</li>
+              ) : null}
               {sharedForkCount > 0 ? (
                 <li>{TASK_UI.archiveCheckSharedForks(sharedForkCount)}</li>
               ) : (

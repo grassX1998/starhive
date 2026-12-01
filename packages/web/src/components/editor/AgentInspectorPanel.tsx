@@ -44,6 +44,10 @@ export interface AgentRuntimeSnapshot {
   bgTasks: readonly ChatToolItem[]
   runningSubagents: number
   runningBgTasks: number
+  /** 当前会话是否支持手动停止运行中的后台任务 / 子 Agent。 */
+  canStopTask?: boolean
+  /** 正在停止中的 toolId 集合。 */
+  stoppingToolIds?: readonly string[]
 }
 
 function formatTokens(n: number): string {
@@ -72,6 +76,7 @@ export interface AgentInspectorPanelProps {
   snapshot: AgentRuntimeSnapshot | null
   onOpenChildSession?: (childRef: string, title: string) => void
   onFocusTool?: (toolId: string) => void
+  onStopTask?: (toolId: string, childRef?: string) => void
   onOpenFile?: (path: string) => void
 }
 
@@ -83,6 +88,7 @@ export function AgentInspectorPanel({
   snapshot,
   onOpenChildSession,
   onFocusTool,
+  onStopTask,
   onOpenFile,
 }: AgentInspectorPanelProps): ReactNode {
   const [showAllSubagents, setShowAllSubagents] = useState(false)
@@ -268,6 +274,9 @@ export function AgentInspectorPanel({
   const orderedSubagents = [...runningSub, ...visibleFinishedSub]
   const missingRunningSub = Math.max(0, snapshot.runningSubagents - runningSub.length)
   const totalRunningSub = runningSub.length + missingRunningSub
+
+  const canStopTask = snapshot.canStopTask === true && onStopTask !== undefined
+  const stoppingSet = new Set(snapshot.stoppingToolIds ?? [])
 
   const runningBg = snapshot.bgTasks.filter(
     item => item.status === 'running' || item.status === 'started',
@@ -541,19 +550,31 @@ export function AgentInspectorPanel({
                       </div>
                     ) : null}
                   </div>
-                  {sub.childRef !== undefined && onOpenChildSession !== undefined ? (
-                    <button
-                      type="button"
-                      className="ai-act sub"
-                      onClick={() => onOpenChildSession(sub.childRef!, display.fullTitle)}
-                    >
-                      查看
-                    </button>
-                  ) : onFocusTool !== undefined ? (
-                    <button type="button" className="ai-act" onClick={() => onFocusTool(sub.toolId)}>
-                      定位
-                    </button>
-                  ) : null}
+                  <div className="ai-acts">
+                    {sub.childRef !== undefined && onOpenChildSession !== undefined ? (
+                      <button
+                        type="button"
+                        className="ai-act sub"
+                        onClick={() => onOpenChildSession(sub.childRef!, display.fullTitle)}
+                      >
+                        查看
+                      </button>
+                    ) : onFocusTool !== undefined ? (
+                      <button type="button" className="ai-act" onClick={() => onFocusTool(sub.toolId)}>
+                        定位
+                      </button>
+                    ) : null}
+                    {active && canStopTask ? (
+                      <button
+                        type="button"
+                        className="ai-act stop"
+                        disabled={stoppingSet.has(sub.toolId)}
+                        onClick={() => onStopTask(sub.toolId, sub.childRef)}
+                      >
+                        {stoppingSet.has(sub.toolId) ? '停止中…' : '停止'}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               )
             })}
@@ -616,11 +637,23 @@ export function AgentInspectorPanel({
                       {dur === '' ? '' : ` · ${dur}`}
                     </div>
                   </div>
-                  {onFocusTool !== undefined ? (
-                    <button type="button" className="ai-act" onClick={() => onFocusTool(task.toolId)}>
-                      定位
-                    </button>
-                  ) : null}
+                  <div className="ai-acts">
+                    {onFocusTool !== undefined ? (
+                      <button type="button" className="ai-act" onClick={() => onFocusTool(task.toolId)}>
+                        定位
+                      </button>
+                    ) : null}
+                    {active && canStopTask ? (
+                      <button
+                        type="button"
+                        className="ai-act stop"
+                        disabled={stoppingSet.has(task.toolId)}
+                        onClick={() => onStopTask(task.toolId, task.childRef)}
+                      >
+                        {stoppingSet.has(task.toolId) ? '停止中…' : '停止'}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               )
             })}

@@ -221,6 +221,38 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
     expect(onOpenProjectChat).toHaveBeenCalledWith(keyB, 't-child-1')
   })
 
+  it('父 Task 视角：运行中的子任务提供停止快捷按钮，空闲子任务不展示停止按钮', () => {
+    const onInterruptSubtask = vi.fn()
+    const runningChild: ChatSummary = {
+      ...childSubtask,
+      turnState: 'running',
+      pendingApprovals: 0,
+    }
+    const { rerender } = render(
+      <TaskInspectorPanel
+        deviceId="dev-a"
+        activeChat={parentTask}
+        allDevices={[devA, devB]}
+        allProjectChats={{ [keyA]: [parentTask], [keyB]: [runningChild] }}
+        onInterruptSubtask={onInterruptSubtask}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '停止' }))
+    expect(onInterruptSubtask).toHaveBeenCalledWith(expect.objectContaining({ targetChatId: 't-child-1' }))
+
+    rerender(
+      <TaskInspectorPanel
+        deviceId="dev-a"
+        activeChat={parentTask}
+        allDevices={[devA, devB]}
+        allProjectChats={{ [keyA]: [parentTask], [keyB]: [{ ...childSubtask, turnState: 'idle', pendingApprovals: 0 }] }}
+        onInterruptSubtask={onInterruptSubtask}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: '停止' })).toBeNull()
+  })
+
   it('SubtaskViewer：右侧编辑器内只读展示对话过程与变更 Diff，不切离父 Task 且无输入框', async () => {
     const fakeConn = {
       chatHistory: vi.fn().mockResolvedValue({
@@ -431,7 +463,7 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
     fireEvent.click(screen.getByRole('button', { name: /归档并回收工作区/ }))
     await waitFor(() => expect(onArchived).toHaveBeenCalledTimes(1))
     expect(archiveTask).toHaveBeenCalledTimes(1)
-    expect(archiveTask).toHaveBeenCalledWith('dev-a', 't-parent', false)
+    expect(archiveTask).toHaveBeenCalledWith('dev-a', 't-parent', false, { archiveSubtasks: false })
   })
 
   it('TaskArchiveDialog：关联 Subtask 均已合并时默认一键连同父 Task 归档；子任务失败时阻断父 Task 归档并支持重试', async () => {

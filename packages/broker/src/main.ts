@@ -377,10 +377,22 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
     // agent-host 由 broker 在 tmux 内拉起；运行时（含密钥）只经私有 socket 下发，
     // 这里绝不读取凭据、也不访问 gateway。
     const host = startAgentHost({ chatId: command.chatId, root: command.root, logger })
-    void host.done.catch(error => {
-      logger.error(`agent-host exited: ${(error as Error).message}`)
-      process.exitCode = 1
-    })
+    const onSignal = (): void => {
+      host.hardStop()
+    }
+    process.once('SIGTERM', onSignal)
+    process.once('SIGINT', onSignal)
+    process.once('SIGHUP', onSignal)
+    void host.done
+      .catch(error => {
+        logger.error(`agent-host exited: ${(error as Error).message}`)
+        process.exitCode = 1
+      })
+      .finally(() => {
+        process.off('SIGTERM', onSignal)
+        process.off('SIGINT', onSignal)
+        process.off('SIGHUP', onSignal)
+      })
     return 0
   }
 

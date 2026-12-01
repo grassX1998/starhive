@@ -19,6 +19,7 @@ import type { ProjectWorkspaceHandle } from './components/project/ProjectWorkspa
 import type { TerminalRuntime } from './components/project/terminalTab'
 import {
   countSharedWorktreeForks,
+  countWorktreeTerminals,
   formatArchiveToast,
   hasUnarchivedSubtasksForChat,
   seedWorkspaceState,
@@ -57,7 +58,6 @@ import {
 } from './state/persistence'
 import {
   collectWorktreePaths,
-  filterSessionsForRoot,
   parseProjectKey,
   stripWorktreeSessionsFromGroups,
 } from './state/projects'
@@ -623,7 +623,7 @@ export function App(props: AppProps): ReactNode {
         return
       }
       const label = chat.title ?? KIND_LABEL[chat.engine]
-      if (chat.closedAt === undefined && (chat.turnState === 'running' || chat.pendingApprovals > 0)) {
+      if (chat.closedAt === undefined && (chat.turnState === 'running' || chat.pendingApprovals > 0 || (chat.runningSubagents ?? 0) > 0 || (chat.runningBgTasks ?? 0) > 0)) {
         setArchiveConfirm({ key, deviceId: ref.deviceId, chat, label })
         return
       }
@@ -949,6 +949,8 @@ export function App(props: AppProps): ReactNode {
       {archiveConfirm === null ? null : (
         <ChatArchiveConfirmModal
           label={archiveConfirm.label}
+          runningSubagents={archiveConfirm.chat.runningSubagents ?? 0}
+          runningBgTasks={archiveConfirm.chat.runningBgTasks ?? 0}
           archiving={archivingChat}
           onCancel={() => setArchiveConfirm(null)}
           onConfirm={() => void confirmArchiveChat()}
@@ -960,15 +962,11 @@ export function App(props: AppProps): ReactNode {
           connection={connection}
           deviceId={taskArchiveTarget.deviceId}
           chat={taskArchiveTarget.chat}
-          terminalCount={
-            taskArchiveTarget.chat.worktree === undefined
-              ? 0
-              : filterSessionsForRoot(
-                  sessionsMap[taskArchiveTarget.deviceId] ?? [],
-                  taskArchiveTarget.chat.worktree.path,
-                  homeForDevice(taskArchiveTarget.deviceId),
-                ).length
-          }
+          terminalCount={countWorktreeTerminals(
+            sessionsMap[taskArchiveTarget.deviceId] ?? [],
+            taskArchiveTarget.chat,
+            homeForDevice(taskArchiveTarget.deviceId),
+          )}
           sharedForkCount={countSharedWorktreeForks(
             chatsByDevice[taskArchiveTarget.deviceId] ?? [],
             taskArchiveTarget.chat,

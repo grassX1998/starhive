@@ -6,6 +6,7 @@ import type {
   ChatStreamEvent,
   ChatTurnState,
   LinkedSubtaskRef,
+  SubtaskNodeOp,
   TaskRemoteStatus,
   UsageLedgerRecord,
 } from '@starhive/protocol'
@@ -82,6 +83,8 @@ export interface ChatManagerOptions {
   onUsage?: (record: UsageLedgerRecord) => void
   /** subtasks.v1：当前节点的稳定标识（兼容 deviceId / 分布式 nodeId）。 */
   selfNodeId?: string
+  /** subtasks.v1：向远端节点发起跨节点 subtask.* RPC（用于父 Task 归档时自动级联回收远端 Subtask）。 */
+  callClusterNode?: (targetNodeId: string, op: SubtaskNodeOp, body: unknown) => Promise<unknown>
   /** subtasks.v1：为指定对话签发受限本机 IPC 环境变量与内置 MCP 入口。 */
   subtaskRuntimeFor?: (
     chatId: string,
@@ -119,6 +122,12 @@ export interface ChatManager {
   invalidateChatSummary?(chatId: string): void
   /** subtasks.v1：把跨项目 Subtask 出边安全写入父 Task 的 meta.json。 */
   attachSubtaskLink?(parentChatId: string, link: LinkedSubtaskRef): Promise<ChatMeta>
+  /** subtasks.v1：更新父 Task 中指定 Subtask 出边的本地轻量快照（如跨节点归档后回写 archived/merged）。 */
+  updateSubtaskLinkSnapshot?(
+    parentChatId: string,
+    linkId: string,
+    patch: Partial<NonNullable<LinkedSubtaskRef['snapshot']>>,
+  ): Promise<void>
 }
 
 export interface PendingHostOp {
@@ -187,6 +196,7 @@ export interface ChatManagerOpsContext {
   lazyEventsAllowed: () => boolean
   tasksAllowed: () => boolean
   selfNodeId?: string
+  callClusterNode?: (targetNodeId: string, op: SubtaskNodeOp, body: unknown) => Promise<unknown>
   checkRemoteMerged?: (meta: ChatMeta) => Promise<RemoteMergeStatus | null>
   getProjectTaskDefaults?: (
     projectPath: string,

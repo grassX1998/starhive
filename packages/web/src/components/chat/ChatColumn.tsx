@@ -63,6 +63,8 @@ export interface ChatColumnHandle {
   openChildSession: (childRef: string, title: string) => void
   /** 从右侧 Agent 状态面板定位并展开对应工具卡片。 */
   focusTool: (toolId: string) => void
+  /** 从右侧 Agent 状态面板手动停止运行中的后台任务或子代理。 */
+  stopTask: (toolId: string, childRef?: string) => void
   /** 从右侧 Task 状态面板把 Subtask 摘要回填到父 Task 输入框。 */
   prefillInput: (text: string) => void
 }
@@ -323,6 +325,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         focusTool: toolId => {
           props.onPatch({ layout: { chatCollapsed: false } })
           sessionRef.current?.focusTool(toolId)
+        },
+        stopTask: (toolId, childRef) => {
+          sessionRef.current?.stopTask(toolId, childRef)
         },
         prefillInput: text => {
           props.onPatch({ layout: { chatCollapsed: false } })

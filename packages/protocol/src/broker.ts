@@ -84,12 +84,16 @@ import {
   clusterNodeCallBodySchema,
   clusterNodeCallResponseSchema,
   clusterProjectsResponseSchema,
+  subtaskArchiveBodySchema,
+  subtaskArchiveResponseSchema,
   subtaskCreateBodySchema,
   subtaskCreateResponseSchema,
   subtaskDetailBodySchema,
   subtaskDetailResponseSchema,
   subtaskDispatchBodySchema,
   subtaskDispatchResponseSchema,
+  subtaskInterruptBodySchema,
+  subtaskInterruptResponseSchema,
 } from './subtask.js'
 import {
   gitFetchBodySchema,
@@ -181,6 +185,8 @@ import {
   chatSendAnyBodySchema,
   chatSetModeBodySchema,
   chatSetModelBodySchema,
+  chatStopTaskBodySchema,
+  chatStopTaskResponseSchema,
   chatSubscribeBodySchema,
   chatSubscribeResponseSchema,
   chatUnsubscribeBodySchema,
@@ -583,6 +589,18 @@ export const brokerOps = {
     body: subtaskDetailBodySchema,
     response: subtaskDetailResponseSchema,
   },
+  'subtask.interrupt': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: subtaskInterruptBodySchema,
+    response: subtaskInterruptResponseSchema,
+  },
+  'subtask.archive': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: subtaskArchiveBodySchema,
+    response: subtaskArchiveResponseSchema,
+  },
   'cluster.projects': {
     kind: 'req',
     direction: 'broker->gateway',
@@ -767,6 +785,12 @@ export const brokerOps = {
     direction: 'gateway->broker',
     body: chatHistoryBodySchema,
     response: chatHistoryResponseSchema,
+  },
+  'chat.stopTask': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatStopTaskBodySchema,
+    response: chatStopTaskResponseSchema,
   },
   'chat.event': {
     kind: 'evt',

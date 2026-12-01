@@ -46,8 +46,11 @@ export interface ChatInteractionDockProps {
   submittingProposal?: string | null
   submittingPlan?: string | null
   loadBlob?: BlobLoader
+  canStopTask?: boolean
+  stoppingToolIds?: ReadonlySet<string>
   onOpenChildSession?: (childRef: string, summary: string) => void
   onFocusTool: (toolId: string) => void
+  onStopTask?: (toolId: string, childRef?: string) => void
   onAnswer?: (requestId: string, answers: Record<string, string[]>) => void
   onCancelQuestion?: (requestId: string) => void
   onDecideProposal?: (requestId: string, decision: ProposalDecision) => void
@@ -81,8 +84,11 @@ export function ChatInteractionDock({
   submittingProposal,
   submittingPlan,
   loadBlob,
+  canStopTask = false,
+  stoppingToolIds,
   onOpenChildSession,
   onFocusTool,
+  onStopTask,
   onAnswer,
   onCancelQuestion,
   onDecideProposal,
@@ -100,8 +106,11 @@ export function ChatInteractionDock({
           {...(allItems === undefined ? {} : { allItems })}
           expectedRunningSubagents={expectedRunningSubagents}
           v3={v3}
+          canStopTask={canStopTask && !offline && synced}
+          {...(stoppingToolIds === undefined ? {} : { stoppingToolIds })}
           {...(onOpenChildSession === undefined ? {} : { onOpenChildSession })}
           onFocusTool={onFocusTool}
+          {...(onStopTask === undefined ? {} : { onStopTask })}
         />
       ) : null}
       {features.has('todo') && todo !== undefined ? <TodoBar todo={todo} /> : null}

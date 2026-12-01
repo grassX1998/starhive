@@ -8,16 +8,21 @@ import {
   defaultChatModeFor,
   isChatModeFor,
   isSystemEngine,
+  subtaskArchiveBodySchema,
   subtaskCreateBodySchema,
   subtaskDetailBodySchema,
   subtaskDispatchBodySchema,
+  subtaskInterruptBodySchema,
   validateSubtaskAncestry,
   type ChatEngine,
   type ChatMode,
   type LinkedSubtaskRef,
+  type SubtaskArchiveResponse,
   type SubtaskCreateResponse,
   type SubtaskDetailResponse,
+  type SubtaskDispatchDelivery,
   type SubtaskDispatchResponse,
+  type SubtaskInterruptResponse,
 } from '@starhive/protocol'
 
 import { readTaskRemoteStatus } from '../../scm/remoteStatusStore.js'
@@ -64,11 +69,45 @@ export interface SubtaskOpHandlers {
   handleSubtaskCreate(body: unknown): Promise<SubtaskCreateResponse>
   handleSubtaskDispatch(body: unknown): Promise<SubtaskDispatchResponse>
   handleSubtaskDetail(body: unknown): Promise<SubtaskDetailResponse>
+  handleSubtaskInterrupt(body: unknown): Promise<SubtaskInterruptResponse>
+  handleSubtaskArchive(
+    body: unknown,
+    archiveTaskOverride?: (body: unknown) => Promise<SubtaskArchiveResponse>,
+  ): Promise<SubtaskArchiveResponse>
   attachSubtaskLink(parentChatId: string, link: LinkedSubtaskRef): Promise<ChatMeta>
+  updateSubtaskLinkSnapshot(
+    parentChatId: string,
+    linkId: string,
+    patch: Partial<NonNullable<LinkedSubtaskRef['snapshot']>>,
+  ): Promise<void>
 }
 
-export function createSubtaskOpHandlers(ctx: ChatManagerOpsContext): SubtaskOpHandlers {
+export interface SubtaskOpDeps {
+  archiveTask?: (input: {
+    chatId: string
+    force?: boolean
+    archiveSubtasks?: boolean
+    forceSubtasks?: boolean
+  }) => Promise<SubtaskArchiveResponse>
+}
+
+export function createSubtaskOpHandlers(
+  ctx: ChatManagerOpsContext,
+  deps: SubtaskOpDeps = {},
+): SubtaskOpHandlers {
   const { root, now, notifyChatsChanged, listSummaryCache } = ctx
+
+  function assertSubtaskOwner(meta: ChatMeta, parentNodeId: string, parentChatId: string): void {
+    if (meta.parentTask === undefined) {
+      throw new ChatOpError('BAD_REQUEST', '目标对话不是托管 Subtask')
+    }
+    if (
+      meta.parentTask.parent.nodeId !== parentNodeId ||
+      meta.parentTask.parent.chatId !== parentChatId
+    ) {
+      throw new ChatOpError('UNAUTHORIZED', '仅允许来源父 Task 管理该 Subtask')
+    }
+  }
 
   async function resolveDefaultBaseRef(projectPath: string, explicit?: string): Promise<string> {
     if (explicit !== undefined && explicit.trim().length > 0) return explicit.trim()
@@ -261,28 +300,163 @@ export function createSubtaskOpHandlers(ctx: ChatManagerOpsContext): SubtaskOpHa
       throw new ChatOpError('BAD_REQUEST', `invalid subtask.dispatch body: ${parsed.error.message}`)
     }
     const input = parsed.data
+    const existingMeta = await ctx.requireMeta(input.chatId)
+    assertSubtaskOwner(existingMeta, input.parentNodeId, input.parentChatId)
+    if (existingMeta.archived === true) {
+      throw new ChatOpError('BAD_REQUEST', '该 Subtask 已归档，无法继续发送指令')
+    }
+    if (existingMeta.closedAt !== undefined) {
+      throw new ChatOpError('BAD_REQUEST', '该 Subtask 对话已关闭，无法继续发送指令')
+    }
     const meta = await ctx.ensureHost(input.chatId)
-    if (meta.parentTask === undefined) {
-      throw new ChatOpError('BAD_REQUEST', '目标对话不是托管 Subtask')
-    }
-    if (
-      meta.parentTask.parent.nodeId !== input.parentNodeId ||
-      meta.parentTask.parent.chatId !== input.parentChatId
-    ) {
-      throw new ChatOpError('UNAUTHORIZED', '仅允许来源父 Task 向该 Subtask 下发指令')
-    }
+    const { state } = await loadChatState(root, meta)
+    let runningDuringSend = state.turnState === 'running'
+    let effectiveDelivery: SubtaskDispatchDelivery | undefined =
+      input.delivery !== undefined ? input.delivery : runningDuringSend ? 'queue' : undefined
+
     const runtime = ctx.runtimeFor(meta.chatId)
-    await ctx.requestHost(runtime, 'send', {
-      chatId: meta.chatId,
-      clientMessageId: `subtask-cmd-${randomUUID()}`,
-      input: {
-        kind: 'prompt',
-        text: input.instruction,
-      },
-      clientProto: 3,
-    })
+    const sendToHost = async (delivery?: SubtaskDispatchDelivery): Promise<void> => {
+      await ctx.requestHost(runtime, 'send', {
+        chatId: meta.chatId,
+        clientMessageId: `subtask-cmd-${randomUUID()}`,
+        input: {
+          kind: 'prompt',
+          text: input.instruction,
+        },
+        ...(delivery !== undefined ? { delivery } : {}),
+        clientProto: 3,
+      })
+    }
+
+    try {
+      await sendToHost(effectiveDelivery)
+    } catch (error) {
+      if (
+        effectiveDelivery === undefined &&
+        error instanceof ChatOpError &&
+        error.code === 'CHAT_BUSY'
+      ) {
+        // 状态读取与发送之间恰好进入 running 时自动降级为 queue，避免误报「对话正在生成中」。
+        runningDuringSend = true
+        effectiveDelivery = 'queue'
+        await sendToHost(effectiveDelivery)
+      } else if (
+        effectiveDelivery === 'steer' &&
+        error instanceof ChatOpError &&
+        error.code === 'UNSUPPORTED_BY_DEVICE'
+      ) {
+        // 不支持 steer 的引擎（如 Claude）自动回退为 queue，并在返回体明确告知实际投递策略。
+        effectiveDelivery = 'queue'
+        await sendToHost(effectiveDelivery)
+      } else {
+        throw error
+      }
+    }
+
+    listSummaryCache.delete(meta.chatId)
     notifyChatsChanged()
-    return { dispatched: true }
+    if (effectiveDelivery === undefined) {
+      return { dispatched: true }
+    }
+    return {
+      dispatched: true,
+      delivery: effectiveDelivery,
+      queued: runningDuringSend && effectiveDelivery === 'queue',
+    }
+  }
+
+  async function handleSubtaskInterrupt(body: unknown): Promise<SubtaskInterruptResponse> {
+    const parsed = subtaskInterruptBodySchema.safeParse(body)
+    if (!parsed.success) {
+      throw new ChatOpError('BAD_REQUEST', `invalid subtask.interrupt body: ${parsed.error.message}`)
+    }
+    const input = parsed.data
+    const meta = await ctx.requireMeta(input.chatId)
+    assertSubtaskOwner(meta, input.parentNodeId, input.parentChatId)
+    if (meta.archived === true || meta.closedAt !== undefined) {
+      return {
+        interrupted: false,
+        wasRunning: false,
+        turnState: 'idle',
+      }
+    }
+
+    const { state } = await loadChatState(root, meta)
+    const wasRunning = state.turnState === 'running'
+    let runtime = ctx.runtimes.get(meta.chatId)
+    if (runtime?.connected !== true && wasRunning) {
+      const alive = await ctx.launcher.isAlive(meta.chatId).catch(() => false)
+      if (alive) {
+        await ctx.ensureHost(meta.chatId)
+        runtime = ctx.runtimes.get(meta.chatId)
+      }
+    }
+    if (runtime?.connected === true) {
+      await ctx.requestHost(runtime, 'interrupt', { chatId: meta.chatId })
+    }
+    await ctx.onChatInterrupt?.(meta.chatId)
+    listSummaryCache.delete(meta.chatId)
+    notifyChatsChanged()
+
+    const { state: afterState } = await loadChatState(root, meta)
+    return {
+      interrupted: wasRunning,
+      wasRunning,
+      turnState: afterState.turnState,
+    }
+  }
+
+  async function handleSubtaskArchive(
+    body: unknown,
+    archiveTaskOverride?: (body: unknown) => Promise<SubtaskArchiveResponse>,
+  ): Promise<SubtaskArchiveResponse> {
+    const parsed = subtaskArchiveBodySchema.safeParse(body)
+    if (!parsed.success) {
+      throw new ChatOpError('BAD_REQUEST', `invalid subtask.archive body: ${parsed.error.message}`)
+    }
+    const input = parsed.data
+    const meta = await ctx.requireMeta(input.chatId)
+    assertSubtaskOwner(meta, input.parentNodeId, input.parentChatId)
+    if (meta.archived === true) {
+      const cleaned = meta.worktree?.cleanedAt !== undefined
+      return {
+        archived: true,
+        reason: meta.archiveReason ?? 'merged',
+        cleanup: {
+          worktreeRemoved: cleaned,
+          branchDeleted: cleaned,
+          terminalsKilled: 0,
+          sharedByOthers: false,
+        },
+      }
+    }
+    if (input.force !== true) {
+      const { state } = await loadChatState(root, meta)
+      if (state.turnState === 'running') {
+        throw new ChatOpError(
+          'CHAT_BUSY',
+          '子任务仍在运行中，请先调用 stop_subtask 停止，或传 force=true 强制停止并归档',
+        )
+      }
+    } else {
+      await ctx.onChatInterrupt?.(meta.chatId)
+    }
+    if (archiveTaskOverride !== undefined) {
+      return archiveTaskOverride({
+        chatId: input.chatId,
+        ...(input.force === true ? { force: true } : {}),
+        archiveSubtasks: false,
+        clientProto: 3,
+      })
+    }
+    if (deps.archiveTask === undefined) {
+      throw new ChatOpError('INTERNAL', 'subtask archive handler is not configured')
+    }
+    return deps.archiveTask({
+      chatId: input.chatId,
+      ...(input.force !== undefined ? { force: input.force } : {}),
+      archiveSubtasks: false,
+    })
   }
 
   async function handleSubtaskDetail(body: unknown): Promise<SubtaskDetailResponse> {
@@ -300,11 +474,15 @@ export function createSubtaskOpHandlers(ctx: ChatManagerOpsContext): SubtaskOpHa
     if (remoteStatus !== null) summary.remoteStatus = remoteStatus
 
     let lastAssistantText: string | undefined
-    for (let i = state.messages.length - 1; i >= 0; i -= 1) {
-      const msg = state.messages[i]
-      if (msg?.role === 'assistant' && msg.text.trim().length > 0) {
-        lastAssistantText = msg.text.slice(-MAX_LAST_ASSISTANT_CHARS)
-        break
+    if (state.turnState === 'running' && state.draftText.trim().length > 0) {
+      lastAssistantText = state.draftText.slice(-MAX_LAST_ASSISTANT_CHARS)
+    } else {
+      for (let i = state.messages.length - 1; i >= 0; i -= 1) {
+        const msg = state.messages[i]
+        if (msg?.role === 'assistant' && msg.text.trim().length > 0) {
+          lastAssistantText = msg.text.slice(-MAX_LAST_ASSISTANT_CHARS)
+          break
+        }
       }
     }
 
@@ -370,10 +548,44 @@ export function createSubtaskOpHandlers(ctx: ChatManagerOpsContext): SubtaskOpHa
     return updated
   }
 
+  async function updateSubtaskLinkSnapshot(
+    parentChatId: string,
+    linkId: string,
+    patch: Partial<NonNullable<LinkedSubtaskRef['snapshot']>>,
+  ): Promise<void> {
+    const parent = await readChatMeta(root, parentChatId)
+    if (parent?.subtasks === undefined || parent.subtasks.length === 0) return
+    let changed = false
+    const stamp = now().toISOString()
+    const nextSubtasks = parent.subtasks.map(item => {
+      if (item.linkId !== linkId) return item
+      changed = true
+      return {
+        ...item,
+        snapshot: {
+          ...item.snapshot,
+          ...patch,
+          updatedAt: patch.updatedAt ?? stamp,
+        },
+      }
+    })
+    if (!changed) return
+    await writeChatMeta(root, {
+      ...parent,
+      subtasks: nextSubtasks,
+      updatedAt: stamp,
+    })
+    listSummaryCache.delete(parentChatId)
+    notifyChatsChanged()
+  }
+
   return {
     handleSubtaskCreate,
     handleSubtaskDispatch,
     handleSubtaskDetail,
+    handleSubtaskInterrupt,
+    handleSubtaskArchive,
     attachSubtaskLink,
+    updateSubtaskLinkSnapshot,
   }
 }

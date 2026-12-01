@@ -270,4 +270,66 @@ describe('AgentInspectorPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '展开其余 1 条' }))
     expect(screen.getByText('explorer：历史任务 1')).toBeInTheDocument()
   })
+
+  it('canStopTask 开启时仅为运行中的子 Agent 和后台任务显示停止按钮并回调 onStopTask', () => {
+    const onStopTask = vi.fn()
+    render(
+      <AgentInspectorPanel
+        onStopTask={onStopTask}
+        snapshot={makeSnapshot({
+          canStopTask: true,
+          subagents: [
+            {
+              kind: 'tool',
+              id: 'sub-run',
+              toolId: 'tool-sub-run',
+              name: 'Agent',
+              toolKind: 'task',
+              status: 'running',
+              summary: '子代理 运行中任务',
+              childRef: 's1:a1',
+            },
+            {
+              kind: 'tool',
+              id: 'sub-done',
+              toolId: 'tool-sub-done',
+              name: 'Agent',
+              toolKind: 'task',
+              status: 'succeeded',
+              summary: '子代理 已完成任务',
+            },
+          ],
+          bgTasks: [
+            {
+              kind: 'tool',
+              id: 'bg-run',
+              toolId: 'tool-bg-run',
+              name: 'Bash',
+              toolKind: 'shell',
+              status: 'running',
+              summary: '运行命令 sleep 60',
+            },
+            {
+              kind: 'tool',
+              id: 'bg-done',
+              toolId: 'tool-bg-done',
+              name: 'Bash',
+              toolKind: 'shell',
+              status: 'succeeded',
+              summary: '运行命令 echo ok',
+            },
+          ],
+          runningSubagents: 1,
+          runningBgTasks: 1,
+        })}
+      />,
+    )
+
+    const stopButtons = screen.getAllByRole('button', { name: '停止' })
+    expect(stopButtons).toHaveLength(2)
+    fireEvent.click(stopButtons[0]!)
+    expect(onStopTask).toHaveBeenCalledWith('tool-sub-run', 's1:a1')
+    fireEvent.click(stopButtons[1]!)
+    expect(onStopTask).toHaveBeenCalledWith('tool-bg-run', undefined)
+  })
 })

@@ -5,6 +5,7 @@ import { ConnectionError } from '../../conn/UiConnection'
 import { KIND_LABEL, TASK_UI, apiErrorText, networkErrorText } from '../../copy'
 import { resolveSubtasksForParent } from '../sidebar/subtaskGraph'
 import { readWorkspaces } from '../../state/persistence'
+import { filterSessionsForRoot } from '../../state/projects'
 import { terminalKey } from '../../state/terminalKey'
 import {
   createWorkspaceState,
@@ -61,6 +62,15 @@ export function hasUnarchivedSubtasksForChat(options: {
     loadedDeviceIds: options.loadedDeviceIds,
     devices: options.devices,
   }).items.some(item => !item.archived)
+}
+
+export function countWorktreeTerminals(
+  sessions: readonly SessionInfo[],
+  chat: ChatSummary,
+  home: string | undefined,
+): number {
+  if (chat.worktree === undefined) return 0
+  return filterSessionsForRoot(sessions, chat.worktree.path, home).length
 }
 
 export function countSharedWorktreeForks(

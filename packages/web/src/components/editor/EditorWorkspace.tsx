@@ -92,6 +92,7 @@ export interface EditorWorkspaceProps {
   onOpenProjectSettings?: () => void
   onOpenChildSession?: (childRef: string, title: string) => void
   onFocusTool?: (toolId: string) => void
+  onStopTask?: (toolId: string, childRef?: string) => void
   /** 首次挂载时恢复的打开文件现场。 */
   initialScene?: ProjectFilesScene | null
   /** 打开的文件/当前文件/左栏视图变化时回调，用于持久化现场。 */
@@ -447,6 +448,7 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                       ? {}
                       : { onOpenChildSession: props.onOpenChildSession })}
                     {...(props.onFocusTool === undefined ? {} : { onFocusTool: props.onFocusTool })}
+                    {...(props.onStopTask === undefined ? {} : { onStopTask: props.onStopTask })}
                   />
                 </div>
                 <div className={`ed-side-pane${files.view === 'task' ? '' : ' hidden'}`}>
@@ -489,6 +491,15 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                     {...(props.onRequestArchiveChat === undefined
                       ? {}
                       : { onRequestArchive: props.onRequestArchiveChat })}
+                    {...(connection !== null && connectionOpen
+                      ? {
+                          onInterruptSubtask: item => {
+                            void connection
+                              .interruptChat(item.targetNodeId, item.targetChatId)
+                              .catch(() => undefined)
+                          },
+                        }
+                      : {})}
                     {...(props.onRequestArchiveProjectChat === undefined
                       ? {}
                       : { onRequestArchiveSubtask: props.onRequestArchiveProjectChat })}
