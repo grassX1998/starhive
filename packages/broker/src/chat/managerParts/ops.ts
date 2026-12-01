@@ -16,8 +16,10 @@ import {
   chatRenameBodySchema,
   chatRevertBodySchema,
   chatRewindFilesBodySchema,
+  chatStopTaskBodySchema,
   defaultChatModeFor,
   isChatModeFor,
+  isSubagentToolCall,
   isSystemEngine,
   type ChatBlobGetResponse,
   type ChatBlobRef,
@@ -31,6 +33,7 @@ import {
   type ChatMode,
   type ChatRevertState,
   type ChatRewindFilesResponse,
+  type ChatStopTaskResponse,
   type ChatSummary,
 } from '@starhive/protocol'
 
@@ -57,6 +60,7 @@ import {
 import {
   HOST_CAP_INTERACTIONS2,
   HOST_CAP_SESSION_OPS3,
+  HOST_CAP_STOP_TASK,
   isRecord,
   type ChatSetModeInput,
 } from '../wire.js'
@@ -267,6 +271,36 @@ export function createChatOpDispatcher(
     }
     await ctx.onChatInterrupt?.(body.chatId)
     return {}
+  }
+
+  async function handleStopTask(body: unknown): Promise<ChatStopTaskResponse> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.stopTask body')
+    }
+    requireV3Client(body)
+    const parsed = chatStopTaskBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.stopTask body')
+    const meta = await ctx.requireMeta(parsed.data.chatId)
+    assertNotReadOnlySubtask(meta)
+    if (meta.closedAt !== undefined) return { stopped: false }
+    const runtime = ctx.runtimeFor(meta.chatId)
+    if (!runtime.connected) {
+      const alive = await launcher.isAlive(meta.chatId).catch(() => false)
+      if (!alive) return { stopped: false }
+      await ctx.ensureHost(meta.chatId)
+    }
+    if (!runtime.hostCaps.includes(HOST_CAP_STOP_TASK)) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '对话服务版本过旧，不支持手动停止后台任务')
+    }
+    const result = (await ctx.requestHost(runtime, 'stopTask', {
+      ...parsed.data,
+      clientProto: 3,
+    })) as ChatStopTaskResponse
+    if (result.stopped) {
+      listSummaryCache.delete(meta.chatId)
+      notifyChatsChanged()
+    }
+    return result
   }
 
   async function handleApprove(body: unknown): Promise<Record<string, never>> {
@@ -684,9 +718,34 @@ export function createChatOpDispatcher(
           pendingNativeConfirms: meta.pendingNativeConfirms,
           note: '对话已关闭',
         })
-        if (plan.entries.length > 0) {
-          await appendChatEvents(root, chatId, plan.entries)
-          for (const entry of plan.entries) ctx.emit(chatId, entry.seq, entry.event)
+        const closingEntries = [...plan.entries]
+        let nextSeq =
+          closingEntries.length > 0
+            ? closingEntries[closingEntries.length - 1]!.seq
+            : state.lastSeq
+        for (const tool of state.runningTools.values()) {
+          nextSeq += 1
+          closingEntries.push({
+            seq: nextSeq,
+            event: {
+              type: 'tool_call',
+              id: tool.id,
+              name: tool.name,
+              status: 'failed',
+              summary: tool.summary,
+              output: isSubagentToolCall(tool)
+                ? '对话已关闭，子代理已停止'
+                : '对话已关闭，后台任务已停止',
+              ...(tool.kind !== undefined ? { kind: tool.kind } : {}),
+              ...(tool.detail !== undefined ? { detail: tool.detail } : {}),
+              ...(tool.parentId !== undefined ? { parentId: tool.parentId } : {}),
+              ...(tool.childRef !== undefined ? { childRef: tool.childRef } : {}),
+            },
+          })
+        }
+        if (closingEntries.length > 0) {
+          await appendChatEvents(root, chatId, closingEntries)
+          for (const entry of closingEntries) ctx.emit(chatId, entry.seq, entry.event)
         }
         meta.pendingNativeConfirms = plan.pendingNativeConfirms
       }
@@ -717,7 +776,11 @@ export function createChatOpDispatcher(
     return {}
   }
 
-  const taskHandlers = createTaskOpHandlers(ctx, closeChatInternal)
+  const taskHandlers = createTaskOpHandlers(ctx, closeChatInternal, subBody =>
+    subtaskHandlers.handleSubtaskArchive(subBody, archiveBody =>
+      taskHandlers.handleTaskArchive(archiveBody),
+    ),
+  )
 
   return async function dispatch(op: string, body: unknown): Promise<unknown> {
     switch (op) {
@@ -729,6 +792,8 @@ export function createChatOpDispatcher(
         return handleSend(body)
       case 'chat.interrupt':
         return handleInterrupt(body)
+      case 'chat.stopTask':
+        return handleStopTask(body)
       case 'chat.approve':
         return handleApprove(body)
       case 'chat.answer':
@@ -783,6 +848,10 @@ export function createChatOpDispatcher(
         return subtaskHandlers.handleSubtaskDispatch(body)
       case 'subtask.detail':
         return subtaskHandlers.handleSubtaskDetail(body)
+      case 'subtask.archive':
+        return subtaskHandlers.handleSubtaskArchive(body, archiveBody =>
+          taskHandlers.handleTaskArchive(archiveBody),
+        )
       default:
         throw new ChatOpError('BAD_REQUEST', `unsupported chat op: ${op}`)
     }

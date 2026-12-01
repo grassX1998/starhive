@@ -63,6 +63,7 @@ export const CLAUDE_CATALOG_FEATURES: ChatCatalogFeature[] = [
   'mcpControl',
   'childHistory',
   'export',
+  'stopTask',
 ]
 
 export type SpawnLike = (

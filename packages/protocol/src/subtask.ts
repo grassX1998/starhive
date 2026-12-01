@@ -182,6 +182,18 @@ export const subtaskDetailResponseSchema = z
 
 export type SubtaskDetailResponse = z.infer<typeof subtaskDetailResponseSchema>
 
+/** subtask.archive：来源父 Task 归档时自动级联停止并回收托管 Subtask（幂等 + 父子鉴权）。 */
+export const subtaskArchiveBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    parentNodeId: opaqueIdSchema,
+    parentChatId: chatIdSchema,
+    force: z.boolean().optional(),
+  })
+  .strict()
+
+export type SubtaskArchiveBody = z.infer<typeof subtaskArchiveBodySchema>
+
 /** 节点间无状态转发请求（供当前单 Hub 模式作 ClusterTransport 适配，不落中心 DB）。 */
 export const clusterProjectsResponseSchema = z
   .object({
@@ -191,7 +203,12 @@ export const clusterProjectsResponseSchema = z
 
 export type ClusterProjectsResponse = z.infer<typeof clusterProjectsResponseSchema>
 
-export const SUBTASK_NODE_OPS = ['subtask.create', 'subtask.dispatch', 'subtask.detail'] as const
+export const SUBTASK_NODE_OPS = [
+  'subtask.create',
+  'subtask.dispatch',
+  'subtask.detail',
+  'subtask.archive',
+] as const
 
 export const subtaskNodeOpSchema = z.enum(SUBTASK_NODE_OPS)
 

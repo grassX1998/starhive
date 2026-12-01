@@ -79,6 +79,7 @@ export const CHAT_V3_ONLY_OPS = [
   'chat.diff',
   'chat.childHistory',
   'chat.history',
+  'chat.stopTask',
 ] as const
 
 const CHAT_V3_ONLY_OP_SET: ReadonlySet<string> = new Set(CHAT_V3_ONLY_OPS)

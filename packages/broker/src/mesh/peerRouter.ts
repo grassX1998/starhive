@@ -38,6 +38,7 @@ function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_REQUEST_T
     case 'task.create':
       return Math.max(base, 180_000)
     case 'task.archive':
+    case 'subtask.archive':
     case 'git.worktreeRemove':
     case 'git.worktreeCreate':
     case 'git.fetch':

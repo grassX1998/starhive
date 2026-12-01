@@ -1241,6 +1241,12 @@ svg.i.ft-icon {
   background: color-mix(in srgb, var(--run) 14%, transparent);
   color: var(--run);
 }
+.ai-acts {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .ai-act {
   flex: none;
   border: 0;
@@ -1256,7 +1262,15 @@ svg.i.ft-icon {
   background: color-mix(in srgb, var(--subrun) 14%, transparent);
   color: var(--subrun);
 }
-.ai-act:hover {
+.ai-act.stop {
+  background: color-mix(in srgb, var(--err) 14%, transparent);
+  color: var(--err);
+}
+.ai-act:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.ai-act:hover:not(:disabled) {
   filter: brightness(1.15);
 }
 

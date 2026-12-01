@@ -131,7 +131,12 @@ class AgyEngineAdapter implements EngineAdapter {
       options.runtime.configDir.length > 0
         ? [...AGY_ARGS, '--add-dir', options.runtime.configDir]
         : [...AGY_ARGS]
-    const child = spawn(options.runtime.binPath, args, { cwd: options.cwd, env: agyEnv, stdio: 'pipe' })
+    const child = spawn(options.runtime.binPath, args, {
+      cwd: options.cwd,
+      env: agyEnv,
+      stdio: 'pipe',
+      ...(process.platform !== 'win32' ? { detached: true } : {}),
+    })
     this.child = child
     this.rpc.attach(child)
     child.stdout.on('data', (chunk: Buffer) => this.rpc.onStdout(chunk))

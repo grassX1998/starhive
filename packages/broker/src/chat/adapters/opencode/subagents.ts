@@ -117,6 +117,50 @@ export class OpencodeSubagentTracker {
     return ids
   }
 
+  /** 按 toolId 或 childRef 定位仍在后台运行的子会话 ID。 */
+  findActiveChildSession(toolId: string, childRef?: string): string | undefined {
+    const direct = this.backgroundSubagents.get(toolId)
+    if (direct !== undefined && !direct.done) return direct.childSessionId
+    if (childRef !== undefined) {
+      const mappedToolId = this.bgSubagentByChild.get(childRef)
+      if (mappedToolId !== undefined) {
+        const record = this.backgroundSubagents.get(mappedToolId)
+        if (record !== undefined && !record.done) return childRef
+      }
+      if (this.childParents.has(childRef) || this.isDescendantOfRoot(childRef)) {
+        const state = this.childSessionStates.get(childRef)
+        if (state === undefined || state.state === 'running') return childRef
+      }
+    }
+    const bound = this.childRefFor(toolId)
+    if (bound !== undefined) {
+      const state = this.childSessionStates.get(bound)
+      if (state === undefined || state.state === 'running') return bound
+    }
+    return undefined
+  }
+
+  /** 返回目标子会话及其所有活跃后代子会话（含自身，去重）。 */
+  activeDescendantChildIds(rootChildId: string): string[] {
+    const result: string[] = [rootChildId]
+    const seen = new Set<string>([rootChildId])
+    const queue = [rootChildId]
+    while (queue.length > 0) {
+      const parentId = queue.shift()!
+      for (const [childId, meta] of this.childSessionMeta) {
+        if (meta.parentID !== parentId || seen.has(childId)) continue
+        const state = this.childSessionStates.get(childId)
+        const isActive =
+          this.bgSubagentByChild.has(childId) || state === undefined || state.state === 'running'
+        if (!isActive) continue
+        seen.add(childId)
+        result.push(childId)
+        queue.push(childId)
+      }
+    }
+    return result
+  }
+
   /** 启动/恢复或 SSE 重连后扫描 `/api/session` 列表，收养当前仍在运行的子会话并收尾已结束项。 */
   discoverRunningChildren(raw: unknown): void {
     const rootSessionId = this.ctx.getSessionId()

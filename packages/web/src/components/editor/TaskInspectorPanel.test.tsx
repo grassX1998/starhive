@@ -430,7 +430,7 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
     fireEvent.click(screen.getByRole('button', { name: /归档并回收工作区/ }))
     await waitFor(() => expect(onArchived).toHaveBeenCalledTimes(1))
     expect(archiveTask).toHaveBeenCalledTimes(1)
-    expect(archiveTask).toHaveBeenCalledWith('dev-a', 't-parent', false)
+    expect(archiveTask).toHaveBeenCalledWith('dev-a', 't-parent', false, { archiveSubtasks: false })
   })
 
   it('TaskArchiveDialog：关联 Subtask 均已合并时默认一键连同父 Task 归档；子任务失败时阻断父 Task 归档并支持重试', async () => {

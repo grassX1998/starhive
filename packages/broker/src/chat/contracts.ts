@@ -543,6 +543,8 @@ export interface EngineAdapter {
     childRef: string
     cursor?: string
   }): Promise<ChatChildHistoryResponse>
+  /** 可选：手动停止单个运行中的后台任务或子代理。返回是否成功命中并触发停止。 */
+  stopTask?(req: { toolId: string; childRef?: string }): Promise<boolean>
   close(): Promise<void>
 }
 

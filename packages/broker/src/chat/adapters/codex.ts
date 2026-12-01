@@ -218,6 +218,7 @@ class CodexEngineAdapter implements EngineAdapter {
       cwd: options.cwd,
       env: childEnv,
       stdio: 'pipe',
+      ...(process.platform !== 'win32' ? { detached: true } : {}),
     })
     this.child = child
     this.rpc.attach(child.stdin)
@@ -593,19 +594,24 @@ class CodexEngineAdapter implements EngineAdapter {
     return this.interactions.answerQuestion(nativeRef, response)
   }
 
+  async stopTask(req: { toolId: string; childRef?: string }): Promise<boolean> {
+    if (this.closed || this.exitEmitted) return false
+    const send = (threadId: string, turnId: string, ms: number): Promise<unknown> => this.request('turn/interrupt', { threadId, turnId }, ms)
+    return this.subagents.interruptTargets(this.subagents.findActiveStopTargets(req.toolId, req.childRef), send, 5_000)
+  }
+
   async close(): Promise<void> {
     if (this.closed) return
+    if (!this.exitEmitted) {
+      await this.subagents.interruptTargets(this.subagents.activeChildTurns(), (threadId, turnId, ms) => this.request('turn/interrupt', { threadId, turnId }, ms), 800)
+    }
     this.closed = true
     this.closing = true
     this.abortCleanup?.()
     this.abortCleanup = null
     const child = this.child
     if (child !== null && !this.exitEmitted) {
-      await terminateChildProcess(child, {
-        waitForExit: ms => this.waitForClose(ms),
-        graceMs: CLOSE_GRACE_MS,
-        sigtermMs: SIGTERM_GRACE_MS,
-      })
+      await terminateChildProcess(child, { waitForExit: ms => this.waitForClose(ms), graceMs: CLOSE_GRACE_MS, sigtermMs: SIGTERM_GRACE_MS })
     }
     this.emitExit(child?.exitCode ?? null)
   }

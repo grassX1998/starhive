@@ -1679,6 +1679,7 @@ describe('createOpenCodeAdapter', () => {
       'export',
       'mcpControl',
       'childHistory',
+      'stopTask',
     ])
 
     const catalogFn = harness.adapter.catalog

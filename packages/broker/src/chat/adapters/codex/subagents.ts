@@ -24,6 +24,10 @@ export class CodexSubagentUsageTracker {
   private readonly childCommittedUsage = new Map<string, CodexTokenBucket>()
   private readonly childPendingLastUsage = new Map<string, CodexTokenBucket>()
   private readonly childUsageReconciling = new Set<string>()
+  /** 子线程当前正在执行的 turnId，用于手动停止子代理或会话关闭时中断子线程。 */
+  private readonly childActiveTurns = new Map<string, string>()
+  /** collab 工具卡 toolId → 关联的子线程列表。 */
+  private readonly toolChildThreads = new Map<string, string[]>()
 
   constructor(private readonly host: CodexSubagentUsageHost) {}
 
@@ -33,6 +37,43 @@ export class CodexSubagentUsageTracker {
     this.childCommittedUsage.clear()
     this.childPendingLastUsage.clear()
     this.childUsageReconciling.clear()
+    this.childActiveTurns.clear()
+    this.toolChildThreads.clear()
+  }
+
+  activeChildTurns(): Array<{ threadId: string; turnId: string }> {
+    return [...this.childActiveTurns.entries()].map(([threadId, turnId]) => ({ threadId, turnId }))
+  }
+
+  async interruptTargets(
+    targets: ReadonlyArray<{ threadId: string; turnId: string }>,
+    sendInterrupt: (threadId: string, turnId: string, timeoutMs: number) => Promise<unknown>,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    if (targets.length === 0) return false
+    const results = await Promise.all(
+      targets.map(({ threadId, turnId }) =>
+        sendInterrupt(threadId, turnId, timeoutMs)
+          .then(() => true)
+          .catch(() => false),
+      ),
+    )
+    return results.some(Boolean)
+  }
+
+  findActiveStopTargets(
+    toolId: string,
+    childRef?: string,
+  ): Array<{ threadId: string; turnId: string }> {
+    const candidateIds = new Set<string>()
+    if (childRef !== undefined && childRef.length > 0) candidateIds.add(childRef)
+    for (const id of this.toolChildThreads.get(toolId) ?? []) candidateIds.add(id)
+    const targets: Array<{ threadId: string; turnId: string }> = []
+    for (const threadId of candidateIds) {
+      const turnId = this.childActiveTurns.get(threadId)
+      if (turnId !== undefined) targets.push({ threadId, turnId })
+    }
+    return targets
   }
 
   hasKnownChildren(): boolean {
@@ -54,6 +95,16 @@ export class CodexSubagentUsageTracker {
     method: string,
     record: Record<string, unknown>,
   ): void {
+    const turnId =
+      typeof record.turnId === 'string' && record.turnId.length > 0
+        ? record.turnId
+        : isRecord(record.turn) && typeof record.turn.id === 'string' && record.turn.id.length > 0
+          ? record.turn.id
+          : undefined
+    if (turnId !== undefined && method !== 'turn/completed') {
+      this.noteChildThread(childThreadId)
+      this.childActiveTurns.set(childThreadId, turnId)
+    }
     if (method === 'thread/started') {
       const thread = isRecord(record.thread) ? record.thread : null
       const model =
@@ -77,6 +128,7 @@ export class CodexSubagentUsageTracker {
     }
     if (method === 'turn/completed') {
       this.noteChildThread(childThreadId)
+      this.childActiveTurns.delete(childThreadId)
       const pendingLast = this.childPendingLastUsage.get(childThreadId)
       if (pendingLast !== undefined) {
         this.childPendingLastUsage.delete(childThreadId)
@@ -98,6 +150,10 @@ export class CodexSubagentUsageTracker {
       ? item.receiverThreadIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
       : []
     const states = isRecord(item.agentsStates) ? item.agentsStates : {}
+    const toolId = typeof item.id === 'string' ? item.id : ''
+    if (toolId.length > 0 && receivers.length > 0) {
+      this.toolChildThreads.set(toolId, receivers)
+    }
     for (const childId of receivers) {
       this.noteChildThread(childId, itemModel)
     }

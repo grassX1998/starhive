@@ -50,6 +50,7 @@ export const CODEX_FEATURES = [
   'mcpControl',
   'shell',
   'export',
+  'stopTask',
 ] as const
 export const CODEX_QUEUE_PREVIEW_LIMIT = 500
 export const USER_INPUT_REQUEST = 'item/tool/requestUserInput'
