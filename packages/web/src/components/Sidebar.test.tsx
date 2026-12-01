@@ -1026,4 +1026,96 @@ describe('Sidebar：设备 → 项目', () => {
     expect(within(queue2).queryByRole('list', { name: '借券平台权限访问异常排查 的跨项目子任务' })).toBeNull()
     expect(window.localStorage.getItem('starhive.v2.sidebarTaskSubtasksExpanded')).toBeNull()
   })
+
+  it('主目录普通会话在任务队列中同样展示跨项目 Subtask 折叠条并支持展开点击', () => {
+    window.localStorage.clear()
+
+    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'dev-workstation', caps: ['fs', 'git', 'chat'] })
+    const kSkills = projectKey('d-1', '/work/skills')
+    const kTank = projectKey('d-1', '/work/tankgateway')
+    const onActivateProjectChat = vi.fn()
+
+    const parentSession = {
+      chatId: 's-parent',
+      engine: 'agy' as const,
+      cwd: '/work/skills',
+      mode: 'default',
+      title: 'Create Sentry Skill',
+      kind: 'session' as const,
+      turnState: 'running' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-27T01:00:00Z',
+      updatedAt: '2026-11-27T01:30:00Z',
+      lastSeq: 5,
+      subtasks: [
+        {
+          linkId: 'sub_922322062d21',
+          target: { nodeId: 'd-1', chatId: 't-sub-tank', projectPath: '/work/tankgateway' },
+          relation: 'subtask' as const,
+          goal: '实现 webhook 接口',
+          idempotencyKey: 'k-tank',
+          createdAt: '2026-11-27T01:05:00Z',
+        },
+      ],
+    }
+
+    const subTank = {
+      chatId: 't-sub-tank',
+      engine: 'agy' as const,
+      cwd: '/wt/t-sub-tank',
+      mode: 'default',
+      title: '实现 webhook 接口',
+      kind: 'task' as const,
+      worktree: { path: '/wt/t-sub-tank', branch: 'task/7049f4e4', baseBranch: 'main', managed: true },
+      turnState: 'running' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-27T01:05:00Z',
+      updatedAt: '2026-11-27T01:25:00Z',
+      lastSeq: 4,
+      parentTask: {
+        linkId: 'sub_922322062d21',
+        parent: { nodeId: 'd-1', chatId: 's-parent', projectPath: '/work/skills' },
+        parentTitle: 'Create Sentry Skill',
+        relation: 'subtask' as const,
+        goal: '实现 webhook 接口',
+        idempotencyKey: 'k-tank',
+        depth: 1,
+        ancestors: [],
+        createdAt: '2026-11-27T01:05:00Z',
+      },
+    }
+
+    const props = makeProps(d1, {
+      devices: [d1],
+      groups: [
+        makeGroups(d1, {
+          groups: [
+            { key: kSkills, path: '/work/skills', project: makeProject('d-1', '/work/skills'), sessions: [] },
+            { key: kTank, path: '/work/tankgateway', project: makeProject('d-1', '/work/tankgateway'), sessions: [] },
+          ],
+        }),
+      ],
+      projectChats: {
+        [kSkills]: [parentSession],
+        [kTank]: [subTank],
+      },
+      taskQueueScope: 'all',
+      onActivateProjectChat,
+    })
+
+    render(<Sidebar {...props} />)
+    const queue = screen.getByRole('region', { name: '任务优先队列' })
+    expect(within(queue).getByText('主目录')).toBeInTheDocument()
+
+    const expandBtn = within(queue).getByRole('button', {
+      name: '展开 Create Sentry Skill 的 1 个跨项目子任务',
+    })
+    expect(within(expandBtn).getByText('1 子任务')).toBeInTheDocument()
+    expect(within(expandBtn).getByText('1 运行中')).toBeInTheDocument()
+
+    fireEvent.click(expandBtn)
+    const subList = within(queue).getByRole('list', { name: 'Create Sentry Skill 的跨项目子任务' })
+    fireEvent.click(within(subList).getByText('实现 webhook 接口'))
+    expect(onActivateProjectChat).toHaveBeenCalledWith(kTank, 't-sub-tank')
+  })
 })

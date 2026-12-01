@@ -189,7 +189,32 @@ export function TaskContextBar({
     void check(false)
   }, [check, chat.lastSeq])
 
-  if (worktree === undefined) return null
+  if (worktree === undefined) {
+    if (subtaskRollup === undefined || subtaskRollup.total === 0) return null
+    return (
+      <div className="task-ctx-wrap">
+        <div className="task-ctx-bar" role="region" aria-label="跨项目 Subtask 上下文">
+          <div className="task-ctx-meta">
+            <span className="task-ctx-badge">主目录</span>
+            <button
+              type="button"
+              className={`task-link-pill${subtaskRollup.attention > 0 ? ' warn' : ''}`}
+              title="查看跨项目 Subtask 追踪面板"
+              onClick={() => onOpenTaskPanel?.()}
+            >
+              <span>
+                {subtaskRollup.attention > 0
+                  ? `子任务待处理 (${subtaskRollup.attention}/${subtaskRollup.total})`
+                  : subtaskRollup.running > 0
+                    ? `子任务 ${subtaskRollup.running}/${subtaskRollup.total} 运行中`
+                    : `${subtaskRollup.total} 个子任务`}
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   const cleaned = worktree.cleanedAt !== undefined
   const remoteMerged =

@@ -1,9 +1,11 @@
-import type { SessionInfo } from '@starhive/protocol'
+import { isSubtaskSummary, type ChatSummary, type DeviceSummary, type SessionInfo } from '@starhive/protocol'
 
 import { isApiError } from '../../api/client'
 import { ConnectionError } from '../../conn/UiConnection'
-import { apiErrorText, networkErrorText } from '../../copy'
+import { KIND_LABEL, TASK_UI, apiErrorText, networkErrorText } from '../../copy'
+import { resolveSubtasksForParent } from '../sidebar/subtaskGraph'
 import { readWorkspaces } from '../../state/persistence'
+import { filterSessionsForRoot } from '../../state/projects'
 import { terminalKey } from '../../state/terminalKey'
 import {
   createWorkspaceState,
@@ -41,4 +43,62 @@ export function findSessionByKey(
     }
   }
   return undefined
+}
+
+export function hasUnarchivedSubtasksForChat(options: {
+  deviceId: string
+  chat: ChatSummary
+  allProjectChats: Record<string, ChatSummary[]>
+  allDeviceChats: Record<string, ChatSummary[]>
+  loadedDeviceIds: ReadonlySet<string>
+  devices: readonly DeviceSummary[]
+}): boolean {
+  if (isSubtaskSummary(options.chat)) return false
+  return resolveSubtasksForParent({
+    parentNodeId: options.deviceId,
+    parentChat: options.chat,
+    allProjectChats: options.allProjectChats,
+    allDeviceChats: options.allDeviceChats,
+    loadedDeviceIds: options.loadedDeviceIds,
+    devices: options.devices,
+  }).items.some(item => !item.archived)
+}
+
+export function countWorktreeTerminals(
+  sessions: readonly SessionInfo[],
+  chat: ChatSummary,
+  home: string | undefined,
+): number {
+  if (chat.worktree === undefined) return 0
+  return filterSessionsForRoot(sessions, chat.worktree.path, home).length
+}
+
+export function countSharedWorktreeForks(
+  chats: readonly ChatSummary[],
+  target: ChatSummary,
+): number {
+  const worktreePath = target.worktree?.path
+  if (worktreePath === undefined) return 0
+  return chats.filter(
+    other =>
+      other.chatId !== target.chatId &&
+      other.archived !== true &&
+      other.worktree !== undefined &&
+      other.worktree.cleanedAt === undefined &&
+      other.worktree.path === worktreePath,
+  ).length
+}
+
+export function formatArchiveToast(
+  chat: ChatSummary,
+  sharedByOthers: boolean,
+  archivedSubtaskCount: number,
+): string {
+  if (chat.kind === 'task' && chat.worktree !== undefined) {
+    return TASK_UI.archiveSuccessToast(chat.worktree.branch, sharedByOthers, archivedSubtaskCount)
+  }
+  const name = chat.title ?? KIND_LABEL[chat.engine]
+  return archivedSubtaskCount > 0
+    ? `已归档会话「${name}」，并同时归档 ${archivedSubtaskCount} 个关联 Subtask`
+    : `已归档会话「${name}」`
 }

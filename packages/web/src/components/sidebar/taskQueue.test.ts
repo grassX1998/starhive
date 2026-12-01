@@ -247,4 +247,85 @@ describe('selectSidebarTaskQueue', () => {
     ])
     expect(result.unreadCount).toBe(2)
   })
+
+  it('主目录普通会话派发跨项目 Subtask 后，仅 Task 与含会话模式均聚合 subtaskRollup 并参与状态提升', () => {
+    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'dev-win', status: 'online' })
+    const kSkills = projectKey('d-1', '/work/skills')
+    const kTank = projectKey('d-1', '/work/tankgateway')
+    const groups: DeviceGroups[] = [
+      {
+        device: d1,
+        groups: [
+          { key: kSkills, path: '/work/skills', project: makeProject('d-1', '/work/skills'), sessions: [] },
+          { key: kTank, path: '/work/tankgateway', project: makeProject('d-1', '/work/tankgateway'), sessions: [] },
+        ],
+        loose: [],
+        suggestions: [],
+      },
+    ]
+
+    const mainSession: ChatSummary = {
+      chatId: 's-skills',
+      engine: 'agy',
+      cwd: '/work/skills',
+      mode: 'default',
+      title: 'Create Sentry Skill',
+      kind: 'session',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      createdAt: '2026-11-27T01:00:00Z',
+      updatedAt: '2026-11-27T01:10:00Z',
+      lastSeq: 5,
+    }
+    const childSubtask: ChatSummary = {
+      chatId: 't-sub-tank',
+      engine: 'agy',
+      cwd: '/wt/tankgateway/t-sub-tank',
+      mode: 'default',
+      title: '新增 Webhook 接口',
+      kind: 'task',
+      projectPath: '/work/tankgateway',
+      worktree: {
+        path: '/wt/tankgateway/t-sub-tank',
+        branch: 'task/7049f4e4',
+        baseBranch: 'main',
+        managed: true,
+      },
+      turnState: 'running',
+      pendingApprovals: 0,
+      parentTask: {
+        linkId: 'sub_922322062d21',
+        parent: { nodeId: 'd-1', chatId: 's-skills', projectPath: '/work/skills' },
+        ancestors: [],
+        depth: 1,
+        relation: 'subtask',
+        goal: '实现 webhook 接口',
+        idempotencyKey: 'idem-tank',
+        parentTitle: 'Create Sentry Skill',
+        createdAt: '2026-11-27T01:05:00Z',
+      },
+      createdAt: '2026-11-27T01:05:00Z',
+      updatedAt: '2026-11-27T01:12:00Z',
+      lastSeq: 3,
+    }
+
+    const projectChats = {
+      [kSkills]: [mainSession],
+      [kTank]: [childSubtask],
+    }
+
+    // 即使在「仅 Task」模式，且父会话暂未落盘 subtasks 出边（仅靠入边反熵），也应纳入队列并聚合子任务
+    const tasksOnly = selectSidebarTaskQueue({ groups, projectChats, scope: 'tasks' })
+    expect(tasksOnly.items).toHaveLength(1)
+    expect(tasksOnly.items[0]?.chat.chatId).toBe('s-skills')
+    expect(tasksOnly.items[0]?.bucket).toBe('running')
+    expect(tasksOnly.items[0]?.promotedSession).toBe(false)
+    expect(tasksOnly.items[0]?.subtaskRollup?.total).toBe(1)
+    expect(tasksOnly.items[0]?.subtaskRollup?.running).toBe(1)
+
+    // 「含会话」模式同样聚合 subtaskRollup
+    const allScope = selectSidebarTaskQueue({ groups, projectChats, scope: 'all' })
+    expect(allScope.items).toHaveLength(1)
+    expect(allScope.items[0]?.subtaskRollup?.total).toBe(1)
+  })
 })

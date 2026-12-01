@@ -17,7 +17,13 @@ import type { EditorGuard } from './components/editor/EditorWorkspace'
 import { Login } from './components/Login'
 import type { ProjectWorkspaceHandle } from './components/project/ProjectWorkspace'
 import type { TerminalRuntime } from './components/project/terminalTab'
-import { seedWorkspaceState } from './components/shell/appHelpers'
+import {
+  countSharedWorktreeForks,
+  countWorktreeTerminals,
+  formatArchiveToast,
+  hasUnarchivedSubtasksForChat,
+  seedWorkspaceState,
+} from './components/shell/appHelpers'
 import { AppMainContent } from './components/shell/AppMainContent'
 import { AppModals } from './components/shell/AppModals'
 import { readProjectOpen, Sidebar } from './components/Sidebar'
@@ -30,7 +36,7 @@ import {
 import { StatusBar } from './components/StatusBar'
 import { ToastList } from './components/Toasts'
 import { ConnectionError, type SocketFactory, type UiConnection } from './conn/UiConnection'
-import { AGENT_UI, APP_UI, CHAT_UI, KIND_LABEL, TASK_UI, type ConnectionPhase } from './copy'
+import { AGENT_UI, APP_UI, CHAT_UI, KIND_LABEL, type ConnectionPhase } from './copy'
 import { useAppConnection } from './hooks/useAppConnection'
 import { useAppWorkspaceDerived } from './hooks/useAppWorkspaceDerived'
 import { useDeviceChats } from './hooks/useDeviceChats'
@@ -52,7 +58,6 @@ import {
 } from './state/persistence'
 import {
   collectWorktreePaths,
-  filterSessionsForRoot,
   parseProjectKey,
   stripWorktreeSessionsFromGroups,
 } from './state/projects'
@@ -603,7 +608,17 @@ export function App(props: AppProps): ReactNode {
     (key: string, chat: ChatSummary): void => {
       const ref = parseProjectKey(key)
       if (ref === undefined) return
-      if (chat.kind === 'task' && chat.worktree !== undefined) {
+      const needsCascadeDialog =
+        (chat.kind === 'task' && chat.worktree !== undefined) ||
+        hasUnarchivedSubtasksForChat({
+          deviceId: ref.deviceId,
+          chat,
+          allProjectChats: projectChatsByKey,
+          allDeviceChats: chatsByDevice,
+          loadedDeviceIds: loadedChatDevices,
+          devices: wsRef.current.devices,
+        })
+      if (needsCascadeDialog) {
         setTaskArchiveTarget({ key, deviceId: ref.deviceId, chat })
         return
       }
@@ -614,7 +629,7 @@ export function App(props: AppProps): ReactNode {
       }
       void performArchiveChat(key, ref.deviceId, chat)
     },
-    [performArchiveChat],
+    [chatsByDevice, loadedChatDevices, performArchiveChat, projectChatsByKey, wsRef],
   )
 
   const confirmArchiveChat = useCallback(async (): Promise<void> => {
@@ -947,25 +962,15 @@ export function App(props: AppProps): ReactNode {
           connection={connection}
           deviceId={taskArchiveTarget.deviceId}
           chat={taskArchiveTarget.chat}
-          terminalCount={
-            taskArchiveTarget.chat.worktree === undefined
-              ? 0
-              : filterSessionsForRoot(
-                  sessionsMap[taskArchiveTarget.deviceId] ?? [],
-                  taskArchiveTarget.chat.worktree.path,
-                  homeForDevice(taskArchiveTarget.deviceId),
-                ).length
-          }
-          sharedForkCount={
-            (chatsByDevice[taskArchiveTarget.deviceId] ?? []).filter(
-              other =>
-                other.chatId !== taskArchiveTarget.chat.chatId &&
-                other.archived !== true &&
-                other.worktree !== undefined &&
-                other.worktree.cleanedAt === undefined &&
-                other.worktree.path === taskArchiveTarget.chat.worktree?.path,
-            ).length
-          }
+          terminalCount={countWorktreeTerminals(
+            sessionsMap[taskArchiveTarget.deviceId] ?? [],
+            taskArchiveTarget.chat,
+            homeForDevice(taskArchiveTarget.deviceId),
+          )}
+          sharedForkCount={countSharedWorktreeForks(
+            chatsByDevice[taskArchiveTarget.deviceId] ?? [],
+            taskArchiveTarget.chat,
+          )}
           subtaskRollup={resolveSubtasksForParent({
             parentNodeId: taskArchiveTarget.deviceId,
             parentChat: taskArchiveTarget.chat,
@@ -980,13 +985,7 @@ export function App(props: AppProps): ReactNode {
           onArchived={(result, meta) => {
             const { key, deviceId, chat } = taskArchiveTarget
             const archivedSubtasks = meta?.archivedSubtasks ?? []
-            showToast(
-              TASK_UI.archiveSuccessToast(
-                chat.worktree?.branch ?? chat.title ?? KIND_LABEL[chat.engine],
-                result.cleanup.sharedByOthers,
-                archivedSubtasks.length,
-              ),
-            )
+            showToast(formatArchiveToast(chat, result.cleanup.sharedByOthers, archivedSubtasks.length))
             syncArchivedChats([{ nodeId: deviceId, projectKey: key, chatId: chat.chatId }, ...archivedSubtasks])
             setTaskArchiveTarget(null)
           }}

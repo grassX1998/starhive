@@ -121,6 +121,7 @@ export function TaskArchiveDialog({
   onArchived,
 }: TaskArchiveDialogProps): ReactNode {
   const worktree = chat.worktree
+  const isWorktreeTask = chat.kind === 'task' && worktree !== undefined
   const worktreePath = worktree?.path
   const worktreeBranch = worktree?.branch
   const worktreeBaseBranch = worktree?.baseBranch
@@ -132,7 +133,7 @@ export function TaskArchiveDialog({
   const runningBgTasks = chat.runningBgTasks ?? 0
   const hasRunningBackground = runningSubagents > 0 || runningBgTasks > 0
 
-  const [checking, setChecking] = useState(!cleaned && worktree !== undefined)
+  const [checking, setChecking] = useState(!cleaned && isWorktreeTask)
   const [checkError, setCheckError] = useState<string | null>(null)
   const [checkNonce, setCheckNonce] = useState(0)
   const [mergeCheck, setMergeCheck] = useState<GitMergeCheckResult | null>(null)
@@ -419,6 +420,37 @@ export function TaskArchiveDialog({
         }
       }
 
+      if (!isWorktreeTask) {
+        if (chat.closedAt === undefined) {
+          await withTimeout(
+            connection.closeChat(deviceId, chat.chatId),
+            ARCHIVE_SUBMIT_TIMEOUT_MS,
+            '关闭会话请求超时',
+          )
+        }
+        await withTimeout(
+          connection.chatArchive(deviceId, chat.chatId, true),
+          ARCHIVE_SUBMIT_TIMEOUT_MS,
+          '归档请求超时',
+        )
+        if (!mountedRef.current) return
+        const allArchived = [...archivedSubtaskRefs, ...newlyArchivedRefs]
+        onArchived(
+          {
+            archived: true,
+            reason: 'merged',
+            cleanup: {
+              worktreeRemoved: false,
+              branchDeleted: false,
+              terminalsKilled: 0,
+              sharedByOthers: false,
+            },
+          },
+          { archivedSubtasks: allArchived },
+        )
+        return
+      }
+
       const skipCascade = !archiveSubtasks && remainingSubtasks.length > 0
       const result = await withTimeout(
         skipCascade
@@ -463,11 +495,13 @@ export function TaskArchiveDialog({
   }
 
   const isBlocked = blocked !== null
-  const title = cleaned
-    ? TASK_UI.archiveModalTitleCleaned
-    : isBlocked
-      ? TASK_UI.archiveModalTitleBlocked
-      : TASK_UI.archiveModalTitleMerged
+  const title = !isWorktreeTask
+    ? '归档主目录会话'
+    : cleaned
+      ? TASK_UI.archiveModalTitleCleaned
+      : isBlocked
+        ? TASK_UI.archiveModalTitleBlocked
+        : TASK_UI.archiveModalTitleMerged
 
   return (
     <Modal
@@ -490,7 +524,14 @@ export function TaskArchiveDialog({
       </div>
 
       <div className="db">
-        {checking ? (
+        {!isWorktreeTask ? (
+          <div className="note info" role="status">
+            <Icon name="check" />
+            <div>
+              <strong>{label}</strong> · 归档当前主目录会话，不会修改或清理项目主目录代码。
+            </div>
+          </div>
+        ) : checking ? (
           <div className="note info" role="status">
             <span className="spin" aria-hidden="true" />
             <span>{TASK_UI.archiveChecking}</span>
@@ -754,7 +795,11 @@ export function TaskArchiveDialog({
             onClick={() => void submitArchive(false)}
           >
             {submitting ? <span className="spin" aria-hidden="true" /> : null}
-            {cleaned ? TASK_UI.archiveSubmitCleaned : TASK_UI.archiveSubmitMerged}
+            {!isWorktreeTask
+              ? '归档会话'
+              : cleaned
+                ? TASK_UI.archiveSubmitCleaned
+                : TASK_UI.archiveSubmitMerged}
           </button>
         )}
       </div>
