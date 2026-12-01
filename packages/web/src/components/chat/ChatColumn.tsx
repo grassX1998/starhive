@@ -435,19 +435,18 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             ...(props.allDevices === undefined ? {} : { devices: props.allDevices }),
           })
         : null
-      const subtaskRollup =
-        active.kind === 'task' && !activeIsSubtask
-          ? resolveSubtasksForParent({
-              parentNodeId: props.deviceId,
-              parentChat: active,
-              ...(props.allProjectChats === undefined ? {} : { allProjectChats: props.allProjectChats }),
-              ...(props.allDeviceChats === undefined ? {} : { allDeviceChats: props.allDeviceChats }),
-              ...(props.loadedChatDevices === undefined
-                ? {}
-                : { loadedDeviceIds: props.loadedChatDevices }),
-              ...(props.allDevices === undefined ? {} : { devices: props.allDevices }),
-            })
-          : undefined
+      const subtaskRollup = !activeIsSubtask
+        ? resolveSubtasksForParent({
+            parentNodeId: props.deviceId,
+            parentChat: active,
+            ...(props.allProjectChats === undefined ? {} : { allProjectChats: props.allProjectChats }),
+            ...(props.allDeviceChats === undefined ? {} : { allDeviceChats: props.allDeviceChats }),
+            ...(props.loadedChatDevices === undefined
+              ? {}
+              : { loadedDeviceIds: props.loadedChatDevices }),
+            ...(props.allDevices === undefined ? {} : { devices: props.allDevices }),
+          })
+        : undefined
       const openParent =
         parentResolved !== null && props.onOpenProjectChat !== undefined
           ? () =>
@@ -456,9 +455,12 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 parentResolved.link.parent.chatId,
               )
           : undefined
+      const showTaskContextBar =
+        (active.kind === 'task' && active.worktree !== undefined) ||
+        (subtaskRollup !== undefined && subtaskRollup.total > 0)
       body = (
         <>
-          {active.kind === 'task' && active.worktree !== undefined ? (
+          {showTaskContextBar ? (
             <TaskContextBar
               connection={props.connection}
               connectionOpen={props.connectionOpen}

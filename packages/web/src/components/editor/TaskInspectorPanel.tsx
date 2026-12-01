@@ -70,35 +70,40 @@ export function TaskInspectorPanel({
   onRequestArchive,
   onRequestArchiveSubtask,
 }: TaskInspectorPanelProps): ReactNode {
-  if (activeChat === null || activeChat.kind !== 'task') {
+  const isSubtask = activeChat !== null && isSubtaskSummary(activeChat)
+  const parentResolved =
+    activeChat !== null && isSubtask
+      ? resolveParentForSubtask({
+          subtask: activeChat,
+          ...(allProjectChats === undefined ? {} : { allProjectChats }),
+          ...(allDeviceChats === undefined ? {} : { allDeviceChats }),
+          ...(allDevices === undefined ? {} : { devices: allDevices }),
+        })
+      : null
+  const rollup =
+    activeChat !== null && !isSubtask
+      ? resolveSubtasksForParent({
+          parentNodeId: deviceId,
+          parentChat: activeChat,
+          ...(allProjectChats === undefined ? {} : { allProjectChats }),
+          ...(allDeviceChats === undefined ? {} : { allDeviceChats }),
+          ...(loadedChatDevices === undefined ? {} : { loadedDeviceIds: loadedChatDevices }),
+          ...(allDevices === undefined ? {} : { devices: allDevices }),
+        })
+      : { total: 0, attention: 0, running: 0, finished: 0, merged: 0, offline: 0, items: [] }
+
+  if (activeChat === null || (activeChat.kind !== 'task' && rollup.total === 0)) {
     return (
       <div className="agent-insp empty" aria-label="Task 状态">
         <Icon name="worktree" />
         <p className="muted small">
-          打开一个 Task（独立 Worktree）后，这里会集中显示交付状态与跨项目关联 Subtask 追踪。
+          打开一个 Task（独立 Worktree）或派发了跨项目 Subtask 的会话后，这里会集中显示交付状态与跨项目关联 Subtask 追踪。
         </p>
       </div>
     )
   }
 
-  const isSubtask = isSubtaskSummary(activeChat)
-  const parentResolved = isSubtask
-    ? resolveParentForSubtask({
-        subtask: activeChat,
-        ...(allProjectChats === undefined ? {} : { allProjectChats }),
-        ...(allDeviceChats === undefined ? {} : { allDeviceChats }),
-        ...(allDevices === undefined ? {} : { devices: allDevices }),
-      })
-    : null
-  const rollup = resolveSubtasksForParent({
-    parentNodeId: deviceId,
-    parentChat: activeChat,
-    ...(allProjectChats === undefined ? {} : { allProjectChats }),
-    ...(allDeviceChats === undefined ? {} : { allDeviceChats }),
-    ...(loadedChatDevices === undefined ? {} : { loadedDeviceIds: loadedChatDevices }),
-    ...(allDevices === undefined ? {} : { devices: allDevices }),
-  })
-
+  const isWorktreeTask = activeChat.kind === 'task'
   const wt = activeChat.worktree
   const pr = activeChat.remoteStatus?.pr
   const ci = activeChat.remoteStatus?.ci
@@ -148,11 +153,11 @@ export function TaskInspectorPanel({
 
       <div className="ai-card">
         <div className="ai-card-h">
-          <span>当前 TASK 交付态</span>
+          <span>{isWorktreeTask ? '当前 TASK 交付态' : '当前主目录会话'}</span>
           <span className="ai-state done">{KIND_LABEL[activeChat.engine]}</span>
         </div>
         <div className="ai-kv">
-          <span>任务</span>
+          <span>{isWorktreeTask ? '任务' : '会话'}</span>
           <b title={activeChat.title ?? activeChat.chatId}>
             {activeChat.title ?? KIND_LABEL[activeChat.engine]}
           </b>

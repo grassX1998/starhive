@@ -16,7 +16,13 @@ import { Icon } from '../../icons'
 import { isMac } from '../../hooks/useHotkeys'
 import type { EditorTab } from '../../state/appState'
 import { DEFAULT_WORKSPACE_LAYOUT, WORKSPACE_LIMITS } from '../../state/workspaceState'
-import { deviceHasCap, type ChatAttachment, type ChatSummary, type DeviceSummary } from '@starhive/protocol'
+import {
+  deviceHasCap,
+  isSubtaskSummary,
+  type ChatAttachment,
+  type ChatSummary,
+  type DeviceSummary,
+} from '@starhive/protocol'
 import { loadChatImagePreview } from '../chat/chatImages'
 import { sessionStatusOf } from '../chat/SessionStatusIcon'
 import { Splitter } from '../project/Splitter'
@@ -239,7 +245,9 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
 
     const taskRollup = useMemo(
       () =>
-        props.activeChat?.kind === 'task'
+        props.activeChat !== null &&
+        props.activeChat !== undefined &&
+        !isSubtaskSummary(props.activeChat)
           ? resolveSubtasksForParent({
               parentNodeId: tab.deviceId,
               parentChat: props.activeChat,

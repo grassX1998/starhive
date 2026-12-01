@@ -6,6 +6,7 @@ import type { UiConnection } from '../../conn/UiConnection'
 import { projectKey } from '../../state/projects'
 import { makeDevice } from '../../test/fixtures'
 import { TaskArchiveDialog } from '../chat/TaskArchiveDialog'
+import { TaskContextBar } from '../chat/TaskContextBar'
 import { SidebarProjectItem } from '../sidebar/SidebarProjectItem'
 import { resolveSubtasksForParent } from '../sidebar/subtaskGraph'
 import { selectSidebarTaskQueue } from '../sidebar/taskQueue'
@@ -545,5 +546,128 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
     )
     expect(screen.getByText(/已归档/)).toBeInTheDocument()
     expect(screen.queryByText(/节点离线/)).not.toBeInTheDocument()
+  })
+
+  it('主目录普通会话派发跨项目 Subtask 后：TaskInspectorPanel、TaskContextBar 与级联归档均正常工作', async () => {
+    const mainSession: ChatSummary = {
+      chatId: 's-main',
+      engine: 'agy',
+      cwd: '/work/starhive',
+      mode: 'default',
+      title: 'Create Sentry Skill',
+      kind: 'session',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      subtasks: [
+        {
+          linkId: 'sub_main_1',
+          target: { nodeId: 'dev-b', chatId: 't-sub-main-1', projectPath: '/work/sdk' },
+          relation: 'subtask',
+          goal: '同步 SDK 字段',
+          idempotencyKey: 'idem-main-1',
+          createdAt: '2026-11-25T00:00:00.000Z',
+          snapshot: { title: '更新 SDK', branch: 'task/sdk' },
+        },
+      ],
+      createdAt: '2026-11-25T00:00:00.000Z',
+      updatedAt: '2026-11-25T01:00:00.000Z',
+      lastSeq: 5,
+    }
+    const mergedSub: ChatSummary = {
+      ...childSubtask,
+      chatId: 't-sub-main-1',
+      pendingApprovals: 0,
+      parentTask: {
+        ...childSubtask.parentTask!,
+        linkId: 'sub_main_1',
+        parent: { nodeId: 'dev-a', chatId: 's-main', projectPath: '/work/starhive' },
+        parentTitle: 'Create Sentry Skill',
+      },
+      remoteStatus: {
+        provider: 'github',
+        host: 'github.com',
+        ownerRepo: 'org/sdk',
+        branch: 'task/sdk',
+        baseBranch: 'main',
+        mergedIntoBase: true,
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        syncedAt: '2026-11-25T01:10:00.000Z',
+      },
+    }
+    const chatsMap = {
+      [keyA]: [mainSession],
+      [keyB]: [mergedSub],
+    }
+    const rollup = resolveSubtasksForParent({
+      parentNodeId: 'dev-a',
+      parentChat: mainSession,
+      allProjectChats: chatsMap,
+      devices: [devA, devB],
+    })
+
+    // 1. TaskContextBar 为主目录会话展示跨项目子任务入口
+    const onOpenTaskPanel = vi.fn()
+    const { unmount: unmountBar } = render(
+      <TaskContextBar
+        connection={null}
+        connectionOpen={true}
+        deviceOnline={true}
+        deviceId="dev-a"
+        chat={mainSession}
+        subtaskRollup={rollup}
+        onOpenTaskPanel={onOpenTaskPanel}
+        onRequestArchive={vi.fn()}
+      />,
+    )
+    expect(screen.getByText('主目录')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '1 个子任务' }))
+    expect(onOpenTaskPanel).toHaveBeenCalledTimes(1)
+    unmountBar()
+
+    // 2. TaskInspectorPanel 不再显示空态，而是展示主目录会话 + 跨项目 SUBTASKS
+    const { unmount: unmountPanel } = render(
+      <TaskInspectorPanel
+        deviceId="dev-a"
+        activeChat={mainSession}
+        allDevices={[devA, devB]}
+        allProjectChats={chatsMap}
+      />,
+    )
+    expect(screen.getByText('当前主目录会话')).toBeInTheDocument()
+    expect(screen.getByText('跨项目 SUBTASKS')).toBeInTheDocument()
+    expect(screen.getByText('更新 SDK')).toBeInTheDocument()
+    unmountPanel()
+
+    // 3. TaskArchiveDialog 对主目录会话先归档 Subtask，再走 closeChat + chatArchive（而非 task.archive）
+    const archiveTask = vi.fn().mockResolvedValue({
+      archived: true,
+      reason: 'merged',
+      cleanup: { worktreeRemoved: true, branchDeleted: true, terminalsKilled: 0, sharedByOthers: false },
+    })
+    const closeChat = vi.fn().mockResolvedValue(undefined)
+    const chatArchive = vi.fn().mockResolvedValue(undefined)
+    const fakeConn = { archiveTask, closeChat, chatArchive } as unknown as UiConnection
+    const onArchived = vi.fn()
+
+    render(
+      <TaskArchiveDialog
+        connection={fakeConn}
+        deviceId="dev-a"
+        chat={mainSession}
+        terminalCount={0}
+        sharedForkCount={0}
+        subtaskRollup={rollup}
+        onCancel={vi.fn()}
+        onArchived={onArchived}
+      />,
+    )
+
+    expect(screen.getByText('归档主目录会话')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '归档会话' }))
+    await waitFor(() => expect(onArchived).toHaveBeenCalledTimes(1))
+    expect(archiveTask).toHaveBeenCalledTimes(1)
+    expect(archiveTask).toHaveBeenCalledWith('dev-b', 't-sub-main-1', false)
+    expect(closeChat).toHaveBeenCalledWith('dev-a', 's-main')
+    expect(chatArchive).toHaveBeenCalledWith('dev-a', 's-main', true)
   })
 })

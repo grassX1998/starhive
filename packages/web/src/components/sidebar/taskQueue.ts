@@ -1,6 +1,7 @@
 import { isSubtaskSummary, type ChatSummary, type DeviceSummary } from '@starhive/protocol'
 
 import { basename } from '../../copy'
+import { parseProjectKey } from '../../state/projects'
 import type { DeviceGroups } from '../../state/workspaceState'
 import { readChatSeenSeqRecord } from '../chat/chatCache'
 import { resolveSubtasksForParent, type ParentSubtaskRollup } from './subtaskGraph'
@@ -262,6 +263,30 @@ export function selectSidebarTaskQueue(options: {
   let hasAnySession = false
   const ranked: Array<{ item: TaskQueueItem; subRank: number }> = []
 
+  // 预索引所有入边父坐标，避免对毫无子任务关联的普通会话做多余全量扫描。
+  const incomingParentCoords = new Set<string>()
+  for (const [pKey, list] of Object.entries(projectChats)) {
+    if (parseProjectKey(pKey) === undefined) continue
+    for (const candidate of list) {
+      if (isSubtaskSummary(candidate) && candidate.parentTask !== undefined) {
+        incomingParentCoords.add(
+          `${candidate.parentTask.parent.nodeId}\u0000${candidate.parentTask.parent.chatId}`,
+        )
+      }
+    }
+  }
+  if (deviceChats !== undefined) {
+    for (const list of Object.values(deviceChats)) {
+      for (const candidate of list) {
+        if (isSubtaskSummary(candidate) && candidate.parentTask !== undefined) {
+          incomingParentCoords.add(
+            `${candidate.parentTask.parent.nodeId}\u0000${candidate.parentTask.parent.chatId}`,
+          )
+        }
+      }
+    }
+  }
+
   const allDevices = groups.map(group => group.device)
   for (const group of groups) {
     const offline = group.device.status !== 'online'
@@ -271,16 +296,16 @@ export function selectSidebarTaskQueue(options: {
       const duplicateProject = (projectNameCounts.get(projectName) ?? 0) > 1
       for (const chat of chats) {
         if (chat.archived === true) continue
-        // 严格只读跨项目 Subtask 收敛在父 Task 下追踪，不作为顶层队列独立刷屏。
+        // 严格只读跨项目 Subtask 收敛在父对话下追踪，不作为顶层队列独立刷屏。
         if (isSubtaskSummary(chat)) continue
         const isTask = chat.kind === 'task'
         if (isTask) hasAnyTask = true
         else hasAnySession = true
 
-        const urgentSession = !isTask && !offline && chat.pendingApprovals > 0
-        if (scope === 'tasks' && !isTask && !urgentSession) continue
-
-        const rollup = isTask
+        const hasPotentialSubtasks =
+          (chat.subtasks !== undefined && chat.subtasks.length > 0) ||
+          incomingParentCoords.has(`${group.device.deviceId}\u0000${chat.chatId}`)
+        const rollup = hasPotentialSubtasks
           ? resolveSubtasksForParent({
               parentNodeId: group.device.deviceId,
               parentChat: chat,
@@ -290,6 +315,12 @@ export function selectSidebarTaskQueue(options: {
               devices: allDevices,
             })
           : undefined
+        const hasVisibleSubtasks =
+          rollup !== undefined && rollup.items.some(subtask => !subtask.archived)
+
+        const urgentSession = !isTask && !offline && chat.pendingApprovals > 0
+        if (scope === 'tasks' && !isTask && !urgentSession && !hasVisibleSubtasks) continue
+
         const chatKey = `${projectItem.key}\u0000${chat.chatId}`
         const seenSeq = readSeenSeq(chat.chatId)
         const unreadCandidate =
