@@ -60,7 +60,7 @@ function ensureTunnelKey(options) {
 }
 
 const REMOTE_TUNNEL_SETUP = `set -eu
-sudo -n true || { echo "需要中继上的受限运维权限" >&2; exit 1; }
+sudo -n true || { echo "需要中继上的免密 sudo" >&2; exit 1; }
 if ! id -u "$STARHIVE_TUNNEL_USER" >/dev/null 2>&1; then
   sudo useradd --system --create-home --home-dir /var/lib/starhive-tunnel --shell /usr/sbin/nologin "$STARHIVE_TUNNEL_USER"
 else
@@ -179,7 +179,7 @@ WantedBy=multi-user.target
 
 /** 中继侧入网脚本：payload tar 含 tailscale.tgz、starhive-net.crt、authkey、tailscaled.service。 */
 const REMOTE_TAILSCALE_INSTALL = `set -eu
-sudo -n true || { echo "需要中继上的受限运维权限" >&2; exit 1; }
+sudo -n true || { echo "需要中继上的免密 sudo" >&2; exit 1; }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 (umask 077; tar -xzf - -C "$TMP")
@@ -260,7 +260,7 @@ function installDerper(options, paths) {
     'starhive-derper.service': Buffer.from(unitDerper(options)),
   })
   const script = `set -eu
-sudo -n true || { echo "需要中继上的受限运维权限" >&2; exit 1; }
+sudo -n true || { echo "需要中继上的免密 sudo" >&2; exit 1; }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 (umask 077; tar -xzf - -C "$TMP")

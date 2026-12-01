@@ -1,16 +1,13 @@
-# starhive 架构（v0.1，2026-11-15 重做）
+# starhive 架构设计
 
-本文件是架构事实源。旧 DSH/cordis 形态（control + 主对话等域）已于 2026-11-15 整体删除，
-最后一个旧版 commit 为 `legacy-v0`（回滚：`git checkout legacy-v0 && pnpm install &&
-systemctl --user enable --now starhive-control starhive-gateway`；旧运行数据保留在
-`~/.local/share/starhive*`，仓库内未跟踪资产备份在 `<backup-dir>`）。
+本文件是架构事实源。当前架构采用轻量级 gateway（hub + Web）与 broker（设备代理）双进程形态，并演进支持分布式 Mesh 与 Zero-Hub 对等同步。
 
 设计裁定：
 - gateway 即 hub：同一进程提供 Web UI/API 与 broker 接入，无独立 control。
-- MVP：注册+心跳、远程 exec、tmux 终端、codex/claude 会话。
+- MVP：注册+心跳、远程 exec、tmux 终端、AI Agent 会话。
 - 热更新 = 保状态快速重启（允许 1–2s 闪断，tmux 不受影响，自动重连，失败自动回滚），Web 一键触发。
-- Node 22 + TypeScript，pnpm monorepo，零 `<legacy-framework>` 依赖。
-- 本期只在本机跑通（loopback 明文 ws）；TLS/ZT 暴露与远端设备（glu）接入在下一期。
+- Node 22 + TypeScript，pnpm monorepo，零闭源框架依赖。
+- 本地开发默认运行在 loopback 明文 HTTP/WS；生产部署启用私有 CA TLS 与 Tailnet 接入。
 
 ## 1. 拓扑
 
@@ -310,26 +307,26 @@ broker（每台设备）──WS──▶ gateway
 - **Agent 版本自动热更新并下发**：
   - `EngineAutoUpdater` 在 Gateway 侧按 `engineAutoUpdate`（全局默认开关、检查周期与按插件覆盖策略）定时检查 npm 最新版或触发系统引擎 `agy update`，仅执行 SemVer 升级并自动跳过已知失败版本防循环；解析三平台 sha512 锁定表后通过现有 `engines.ensure` / `engines.updateSystem` 通道平滑下发至在线及新上线设备，进行中的对话不受影响。
 
-## 7. 部署：TLS、ZeroTier 开放、设备安装与 systemd（第二期）
+## 7. 部署：TLS、内网开放、设备安装与 systemd（第二期）
 
-用户裁定（2026-11-15）：加 TLS 并对 ZeroTier 内网开放；在 gpu-node 上安装新 broker 接入；gateway 与 broker 用 systemd user unit 托管；旧资产已全部删除。
+设计约定：启用私有 CA TLS 并对内网/Tailnet 开放；gateway 与 broker 通过 systemd user unit 托管（macOS 使用 LaunchDaemon）。
 
 ### 7.1 拓扑与端口
-- gateway（hub）跑在 hub-node，监听 `https://192.0.2.13:8443`（HTTPS + WSS，同一端口）。ZT 内网其他机器用浏览器访问这个地址。
+- gateway（hub）运行在中心宿主机（`hub-node`），监听 `https://192.0.2.10:8443`（HTTPS + WSS，同一端口）。内网/Tailnet 其他机器用浏览器访问这个地址。
 - 本机开发环境 `pnpm dev` 保持 `127.0.0.1:18080` 明文，与生产互不影响。
-- 设备：gpu-node 必装；hub-node 自身也装一个 broker 作为设备，这样 hub 所在机器也能开会话。
+- 设备：各工作节点安装 broker；hub 宿主机自身也可安装一个 broker 作为设备，便于在同一台机器上直接开启会话。
 
 ### 7.2 证书：gateway 自管私有 CA
-- `starhive-gateway tls init --san 192.0.2.13 [--san …]` 调用系统 `openssl` 生成私有 CA 和服务器证书，放在 `<hub>/state/tls/`：
+- `starhive-gateway tls init --san 192.0.2.10 [--san …]` 调用系统 `openssl` 生成私有 CA 和服务器证书，放在 `<hub>/state/tls/`：
   - CA：私钥 0600，有效期 10 年。
-  - 服务器证书：SAN 包含 192.0.2.13、127.0.0.1、localhost 和配置的名字，有效期 397 天，**续签复用同一把服务器私钥**（公钥固定，便于钉扎）。
+  - 服务器证书：SAN 包含 `192.0.2.10`、`127.0.0.1`、`localhost` 和配置的名字，有效期 397 天，**续签复用同一把服务器私钥**（公钥固定，便于钉扎）。
   - 启动时检查，剩余不足 30 天自动续签；SIGHUP 时热加载证书。
 - 监听规则不变：非 loopback 必须有 TLS。启用 TLS 时 cookie 加 `Secure`。
 - 浏览器信任：`GET /ca.crt` 公开下载 CA，设置页给出 CA 指纹和安装说明。装一次 CA 之后不再有警告；不装也能用，只是浏览器会提示风险。
 
 ### 7.3 设备首次接入（钉扎引导，无需预先信任 CA）
 - Web「添加设备」给出一行命令：
-  `curl -fsSk --pinnedpubkey 'sha256//<服务器公钥哈希>' https://192.0.2.13:8443/install.sh | sh -s -- --token <一次性令牌>`
+  `curl -fsSk --pinnedpubkey 'sha256//<服务器公钥哈希>' https://192.0.2.10:8443/install.sh | sh -s -- --token <一次性令牌>`
   - `--pinnedpubkey` 钉住服务器公钥，所以下载到的 install.sh 是可信的，不怕中间人。
 - install.sh 由 gateway 动态生成，内嵌 CA 证书 PEM、release 签名公钥，以及固定的 gateway 地址。之后所有请求都用 `--cacert` 做正常校验，按以下步骤执行：
   1. 检查平台（仅 linux-x64）、curl、openssl、tmux。
@@ -349,8 +346,8 @@ broker（每台设备）──WS──▶ gateway
 
 ### 7.5 systemd user unit
 - **hub**：`starhive-hub.service`
-  - `ExecStart=/usr/bin/node %h/.local/share/starhive-hub/launcher.mjs --root %h/.local/share/starhive-hub -- --host 192.0.2.13 --port 8443`
-  - `Restart=always`、`RestartSec=5`（开机时 ZT 地址可能还没就绪，靠重试等它出现）。
+  - `ExecStart=/usr/bin/node %h/.local/share/starhive-hub/launcher.mjs --root %h/.local/share/starhive-hub -- --host 192.0.2.10 --port 8443`
+  - `Restart=always`、`RestartSec=5`（开机时虚拟网卡地址可能还没就绪，靠重试等它出现）。
   - launcher halted 时用专用退出码 **78**，配 `RestartPreventExitStatus=78`，避免无意义的重启循环。
   - `KillMode=mixed`、`TimeoutStopSec=30`、`UMask=0077`、`NoNewPrivileges=true`。
 - **设备侧 tmux**：`starhive-tmux.service`
@@ -366,7 +363,7 @@ broker（每台设备）──WS──▶ gateway
 
 ### 7.6 工具可用性
 - broker 的 hello 携带 `tools: {codex: bool, claude: bool}`（`command -v` 检测，PATH 取登录 shell 的）。
-- Web 新会话里不可用的类型置灰，提示「这台设备上没有安装 Claude」。gpu-node 目前两者都没有。
+- Web 新会话里不可用的类型置灰，提示「这台设备上没有安装 Claude」。
 
 ### 7.7 生产安装
 - `scripts/install-hub.mjs`：在 hub 机器上构建并签名制品，安装 launcher、gateway release、tls init、trust，上传 broker 与 runtime 制品，写入 hub unit 并 `enable --now`。整个过程幂等。
@@ -384,8 +381,8 @@ broker（每台设备）──WS──▶ gateway
   - runtime、launcher、release 都先下载到 staging，校验通过后再原子切换；runtime 额外保留上一版 `runtime/node.prev`。
   - Web 设备信息里新增「移除设备」（二次确认）。对应接口 `DELETE /api/devices/:id`，会吊销凭据并断开连接，用于清理半途失败留下的孤儿设备。
 - **令牌暴露**：
-  - 安装命令改为 `curl -fsSk --noproxy '*' --pinnedpubkey 'sha256//…' https://192.0.2.13:8443/i/<token> | sh`。gateway 按令牌生成脚本，sh 不带参数，令牌只出现在 URL 里。
-  - 设备可能设置了 `https_proxy` 而未覆盖 ZT 网段：安装命令与脚本内所有 curl 调用都加 `--noproxy '*'`，直连 gateway（钉扎与 CA 校验针对直连）。
+  - 安装命令改为 `curl -fsSk --noproxy '*' --pinnedpubkey 'sha256//…' https://192.0.2.10:8443/i/<token> | sh`。gateway 按令牌生成脚本，sh 不带参数，令牌只出现在 URL 里。
+  - 设备可能设置了 `https_proxy` 而未覆盖内网网段：安装命令与脚本内所有 curl 调用都加 `--noproxy '*'`，直连 gateway（钉扎与 CA 校验针对直连）。
   - 脚本通过 stdin 把令牌传给 `enroll --token-stdin`，不出现在进程参数中。
   - 令牌一次性使用、1 小时过期、enroll 后即作废。
   - 插值内容只允许白名单字符（令牌 `[A-Za-z0-9_-]`，地址取配置值并校验），常量一律放在单引号 heredoc 里，并补注入测试。
@@ -401,7 +398,7 @@ broker（每台设备）──WS──▶ gateway
 
 ## 8. 分布式 Mesh 架构（`mesh.v1`）
 
-2026-11-25 起引入 `mesh.v1` 分布式能力：保留轻量级 Domain Authority（运行于 `hub-node` 现有 `gateway` 进程内）负责身份签发与成员目录，数据面由设备间直连承载，每个入域节点均可按需热启停本地 Web 服务。
+2026-11-25 起引入 `mesh.v1` 分布式能力：保留轻量级 Domain Authority（运行于现有 `gateway` 进程内）负责身份签发与成员目录，数据面由设备间直连承载，每个入域节点均可按需热启停本地 Web 服务。
 
 ### 8.1 控制面与数据面职责划分
 

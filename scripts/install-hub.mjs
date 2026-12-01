@@ -3,8 +3,8 @@
  * hub 机器一键安装/升级（architecture.md §7.7）。
  *
  *   node scripts/install-hub.mjs --root ~/.local/share/starhive-hub \
- *     --host 192.0.2.13 --port 8443 \
- *     --public-url https://192.0.2.13:8443 [options]
+ *     --host 192.0.2.10 --port 8443 \
+ *     --public-url https://192.0.2.10:8443 [options]
  *
  * 流程：构建并签名全部制品 → 安装 launcher + gateway release + current
  *      → trust add → tls init（已有则跳过）→ 写 starhive-hub.service

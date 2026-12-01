@@ -169,7 +169,7 @@ function createFixtureLegacyHub(hubRoot: string, netDir: string): {
   }
   writeFileSync(join(stateDir, 'agent-config.json'), JSON.stringify(agentConfig, null, 2))
 
-  const secretValue = 'sk-ant-migrated-hub-secret-999'
+  const secretValue = 'sk-ant-test-migrated-hub-secret-999'
   writeFileSync(
     join(stateDir, 'agent-secrets.json'),
     JSON.stringify({

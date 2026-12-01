@@ -58,7 +58,7 @@ describe('parseInitArgs', () => {
     const options = parseInitArgs([])
     expect(options.controlHost).toBe('control.hive.internal')
     expect(options.frontListen).toBe('127.0.0.1:18443')
-    expect(options.initialRelayName).toBe('magpie')
+    expect(options.initialRelayName).toBe('relay-1')
     expect(options.initialRelayDerpPort).toBe(10443)
     expect(options.initialRelayStunPort).toBe(3478)
     expect(options.httpPort).toBeUndefined()
@@ -358,7 +358,7 @@ describe('systemd and sshd renderers', () => {
 
   it('escapes systemd instance names the way systemd-escape does', () => {
     expect(systemdEscapeInstance('magpie')).toBe('magpie')
-    expect(systemdEscapeInstance('relay-sg-1')).toBe('relay-sg\\x2dsg')
+    expect(systemdEscapeInstance('relay-sg')).toBe('relay\\x2dsg')
     expect(systemdEscapeInstance('a.b_c:d')).toBe('a.b_c:d')
     expect(systemdEscapeInstance('a/b')).toBe('a-b')
   })

@@ -40,7 +40,6 @@ const RESERVED_IPV4_CIDRS: ReadonlyArray<{ cidr: string; reason: string }> = [
   { cidr: '100.64.0.0/10', reason: '与 Starhive Tailnet 地址段 (100.64.0.0/10) 冲突' },
   { cidr: '127.0.0.0/8', reason: '与本机回环地址段 (127.0.0.0/8) 冲突' },
   { cidr: '169.254.0.0/16', reason: '与链路本地地址段 (169.254.0.0/16) 冲突' },
-  { cidr: '169.254.0.0/16', reason: '与现有 ZeroTier 管理网段 (169.254.0.0/16) 冲突，批准可能导致管理通道失联' },
 ]
 
 export const SYSTEM_BASELINE_RULES: readonly TailnetBaselineRule[] = [

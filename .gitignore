@@ -5,3 +5,9 @@ node_modules/
 dist/
 packages/*/lib/
 packages/*/dist/
+.env
+.env.local
+.env.*.local
+.privacy-denylist.local
+*.pem
+*.key

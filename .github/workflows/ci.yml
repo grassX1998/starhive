@@ -13,12 +13,24 @@ concurrency:
 
 jobs:
   ci:
-    name: Build, Lint, Typecheck & Tests
-    runs-on: [self-hosted, linux, x64, starhive]
-    timeout-minutes: 15
+    name: Build, Privacy, Lint, Typecheck & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y tmux
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.0
+          cache: pnpm
 
       - name: Check toolchain
         run: |
@@ -26,8 +38,11 @@ jobs:
           pnpm -v
           tmux -V
 
+      - name: Privacy & secrets check
+        run: pnpm check:privacy
+
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --prefer-offline
+        run: pnpm install --frozen-lockfile
 
       - name: Build packages
         run: pnpm build
@@ -39,6 +54,4 @@ jobs:
         run: pnpm lint
 
       - name: Run Vitest suite
-        run: |
-          unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
-          pnpm exec vitest run --maxWorkers=8
+        run: pnpm exec vitest run

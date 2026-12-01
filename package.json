@@ -15,7 +15,8 @@
     "build:release": "node scripts/build-release.mjs",
     "typecheck": "pnpm -r --filter './packages/*' run typecheck",
     "test": "vitest run",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "check:privacy": "node scripts/check-privacy.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

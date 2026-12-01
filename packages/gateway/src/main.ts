@@ -22,7 +22,7 @@ Options:
   --host <addr>      监听地址，可重复（默认 127.0.0.1；非 loopback 且无 TLS 时拒绝启动）
   --port <port>      监听端口（默认 $STARHIVE_PORT 或 18080）
   --web-dir <dir>    Web 静态资源目录（默认 <root>/current/web）
-  --public-url <url> 对外地址（如 https://192.0.2.13:8443；安装命令与 caUrl）
+  --public-url <url> 对外地址（如 https://192.0.2.10:8443；安装命令与 caUrl）
   --help             显示帮助
 `
 

@@ -39,7 +39,7 @@ describe('probeLocalEngineAuth', () => {
   it('Claude 读取 .credentials.json + .claude.json email，绝不回传 token 原文', async () => {
     const home = await tempHome()
     await mkdir(join(home, '.claude'), { recursive: true })
-    const secretToken = 'sk-ant-oat01-SUPER-SECRET-CLAUDE-TOKEN'
+    const secretToken = 'sk-ant-test-super-secret-claude-token'
     await writeFile(
       join(home, '.claude', '.credentials.json'),
       JSON.stringify({ claudeAiOauth: { accessToken: secretToken, refreshToken: 'rt-secret' } }),

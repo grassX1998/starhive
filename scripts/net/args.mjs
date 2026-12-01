@@ -42,7 +42,7 @@ init options:
   --user <name>                headscale 用户名（默认 ${DEFAULT_TAILNET_USER}）
   --hub-tailnet-url <url>      hub 的 tailnet 地址（默认读本机 tailscale status）
   --hub-pin <sha256//...>      hub 证书钉扎（默认读 <hub-root>/state/tls/server.crt）
-  --initial-relay-name <name>  首个 DERP region 名（默认 magpie）
+  --initial-relay-name <name>  首个 DERP region 名（默认 relay-1）
   --initial-relay-ip <ip>      首个 DERP region 公网 IP（默认 127.0.0.1 占位）
   --initial-relay-derp-port    DERP 端口（默认 ${DEFAULT_DERP_PORT}）
   --initial-relay-stun-port    STUN 端口（默认 ${DEFAULT_STUN_PORT}）
@@ -205,7 +205,7 @@ export function parseInitArgs(argv) {
     user: DEFAULT_TAILNET_USER,
     hubTailnetUrl: undefined,
     hubPin: undefined,
-    initialRelayName: 'magpie',
+    initialRelayName: 'relay-1',
     initialRelayIp: '127.0.0.1',
     initialRelayDerpPort: DEFAULT_DERP_PORT,
     initialRelayStunPort: DEFAULT_STUN_PORT,

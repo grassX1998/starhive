@@ -84,7 +84,7 @@ function makeState(
         customTags: ['tag:role-gpu'],
         availableRoutes: [
           { cidr: '192.168.50.0/24', approved: false, danger: false },
-          { cidr: '169.254.0.0/16', approved: false, danger: true, dangerReason: 'ZeroTier 冲突' },
+          { cidr: '169.254.0.0/16', approved: false, danger: true, dangerReason: '链路本地地址段冲突' },
         ],
         exitNodeAdvertised: false,
         exitNodeApproved: false,

@@ -372,7 +372,7 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
                 <input
                   type="text"
                   value={proxyInput}
-                  placeholder="留空则跟随系统代理，如 http://100.64.0.2:10808"
+                  placeholder="留空则跟随系统代理，如 http://127.0.0.1:7890"
                   aria-label="HTTP 代理"
                   onChange={e => setProxyInput(e.target.value)}
                 />
