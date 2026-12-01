@@ -1,5 +1,3 @@
-import type { IncomingMessage, ServerResponse } from 'node:http'
-
 import type {
   AgentConfigGetResponse,
   AgentConfigPutRequest,
@@ -14,7 +12,6 @@ import type {
   BrokerResBody,
   DeviceCap,
   DeviceSummary,
-  GatewayInfoResponse,
   GitHubReleasesResponse,
   GitHubSyncRequest,
   GitHubSyncResponse,
@@ -23,7 +20,6 @@ import type {
   ReleaseSourceConfig,
   ReleaseSourceUpdateRequest,
   TailnetPolicyPublishResponse,
-  UpdateAvailable,
   UpdateRecord,
   UsageQueryResponse,
   WorkspaceApproveJoinRequest,
@@ -102,32 +98,6 @@ export interface PeerRouter {
 
   /** 分布式用量聚合查询。 */
   queryUsage?(params: URLSearchParams): Promise<UsageQueryResponse>
-}
-
-/**
- * 控制面代理接口：本地 Web 节点收到全局管理写操作时转发给 Authority；
- * Authority 离线时返回优雅降级错误（503），不影响本地及 P2P 直连开发工作。
- */
-export interface AuthorityBridge {
-  /** 是否配置了远端 Authority 地址。 */
-  readonly available: boolean
-  /** 转发受支持的全局管理路由（/api/agent-config*、/api/join-tokens、DELETE /api/devices/:id、/api/artifacts*、/api/updates*、/api/config*）。 */
-  proxyRequest(
-    req: IncomingMessage,
-    res: ServerResponse,
-    url: URL,
-    sessionCookie: string,
-  ): Promise<boolean>
-  /** 查询全局升级记录（供 /ws/ui resume 回填，离线返回空数组）。 */
-  listUpdates(ids?: readonly string[]): UpdateRecord[]
-  /** 可选：向 Authority 查询控制面版本与可更新状态（离线/无会话返回 undefined，调用方降级本机信息）。 */
-  getGatewayInfo?(sessionCookie: string): Promise<GatewayInfoResponse | undefined>
-  /** 可选：向 Authority 同步各设备可更新版本缓存（内置短期去重；离线静默忽略）。 */
-  syncDeviceUpdates?(sessionCookie: string, options?: { force?: boolean }): Promise<void>
-  /** 可选：读取已缓存的设备可更新版本（若目标版本等于当前运行版本则自动忽略）。 */
-  getDeviceUpdateAvailable?(deviceId: string, currentVersion: string): UpdateAvailable | undefined
-  /** 可选：向 Authority 查询全量历史用量统计（离线或无控制面会话时返回 undefined，交由本机联邦聚合兜底）。 */
-  getUsage?(search: string, sessionCookie: string): Promise<UsageQueryResponse | undefined>
 }
 
 export interface WebTlsMaterial {

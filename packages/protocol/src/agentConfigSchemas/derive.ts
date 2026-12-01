@@ -1,0 +1,144 @@
+import {
+  AGENT_CONFIG_ITEM_KINDS,
+  ENGINE_COMPAT_LEVELS,
+  ENGINE_COMPAT_REASONS,
+  pluginCompat,
+  type AgentConfigItemKind,
+  type EngineCompatLevel,
+  type EngineCompatReason,
+  type EngineCompatResult,
+} from '../agentPlugins/index.js'
+import type { ChatEngine } from '../chat.js'
+import { MANAGED_ENGINES, type ManagedEngine } from '../engines.js'
+import type {
+  AgentConfig,
+  EngineAuthConfig,
+  McpServer,
+  ProviderConfig,
+  Skill,
+  Subagent,
+} from './model.js'
+
+function deriveProviderId(name: string): string {
+  const normalized = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')
+  return normalized.length > 0 ? normalized.slice(0, 64) : 'magpie'
+}
+
+/**
+ * 读取生效的 Provider 列表（向后兼容旧 `config.model`）：
+ * 优先返回 `config.providers`（非空时）；否则若 `model` 已配置（非占位 `'未配置'`），
+ * 自动把 `model` 派生为第 1 个 Provider；空配置返回 `[]`。
+ */
+export function effectiveProvidersOf(
+  config: Pick<AgentConfig, 'model' | 'providers'>,
+): ProviderConfig[] {
+  if (config.providers !== undefined && config.providers.length > 0) {
+    return config.providers
+  }
+  if (config.model.name === '未配置' && Object.keys(config.model.defaultModels).length === 0) {
+    return []
+  }
+  return [
+    {
+      id: deriveProviderId(config.model.name),
+      name: config.model.name,
+      baseUrl: config.model.baseUrl,
+      keySecret: config.model.keySecret,
+      ...(config.model.models !== undefined ? { models: config.model.models } : {}),
+    },
+  ]
+}
+
+/**
+ * 解析每个托管引擎的接入模式（`provider` | `subscription`）：
+ * 优先使用 `config.engineAuth?.[engine]`；缺失时回退为走第 1 个 Provider + `model.defaultModels[engine]`。
+ */
+export function effectiveEngineAuthOf(
+  config: Pick<AgentConfig, 'model' | 'providers' | 'engineAuth'>,
+): Record<ManagedEngine, EngineAuthConfig> {
+  const providers = effectiveProvidersOf(config)
+  const primaryId = providers[0]?.id
+  const result = {} as Record<ManagedEngine, EngineAuthConfig>
+  for (const engine of MANAGED_ENGINES) {
+    const explicit = config.engineAuth?.[engine]
+    if (explicit !== undefined) {
+      result[engine] = {
+        mode: explicit.mode,
+        ...(explicit.mode === 'provider' && (explicit.providerId ?? primaryId) !== undefined
+          ? { providerId: explicit.providerId ?? primaryId }
+          : {}),
+        ...(explicit.defaultModel !== undefined ? { defaultModel: explicit.defaultModel } : {}),
+      }
+      continue
+    }
+    const defaultModel = config.model.defaultModels[engine]
+    result[engine] = {
+      mode: 'provider',
+      ...(primaryId !== undefined ? { providerId: primaryId } : {}),
+      ...(defaultModel !== undefined ? { defaultModel } : {}),
+    }
+  }
+  return result
+}
+
+/**
+ * 同步回写兼容字段 `config.model`：保持未升级的旧 Broker / 旧 Web 与主 Provider 一致。
+ * `providers` 缺失或为空时原样返回。
+ */
+export function syncLegacyModelFromProviders(config: AgentConfig): AgentConfig {
+  const providers = config.providers
+  if (providers === undefined || providers.length === 0) return config
+  const auth = effectiveEngineAuthOf(config)
+  const preferredProviderId = MANAGED_ENGINES.map(engine => auth[engine]).find(
+    item => item.mode === 'provider' && item.providerId !== undefined,
+  )?.providerId
+  const primary = providers.find(item => item.id === preferredProviderId) ?? providers[0]!
+  const defaultModels: AgentConfig['model']['defaultModels'] = {}
+  for (const engine of MANAGED_ENGINES) {
+    const entry = auth[engine]
+    if (entry.mode === 'provider' && entry.providerId === primary.id) {
+      if (entry.defaultModel !== undefined) defaultModels[engine] = entry.defaultModel
+    } else if (
+      config.engineAuth?.[engine] === undefined &&
+      config.model.defaultModels[engine] !== undefined
+    ) {
+      defaultModels[engine] = config.model.defaultModels[engine]
+    }
+  }
+  return {
+    ...config,
+    model: {
+      name: primary.name,
+      baseUrl: primary.baseUrl,
+      keySecret: primary.keySecret,
+      defaultModels,
+      ...(primary.models !== undefined ? { models: primary.models } : {}),
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 兼容规则（委托给各 Agent 插件描述；web 提示与 broker 转换共用同一套纯函数）
+// ---------------------------------------------------------------------------
+
+export {
+  AGENT_CONFIG_ITEM_KINDS,
+  ENGINE_COMPAT_LEVELS,
+  ENGINE_COMPAT_REASONS,
+  type AgentConfigItemKind,
+  type EngineCompatLevel,
+  type EngineCompatReason,
+  type EngineCompatResult,
+}
+
+export function engineCompat(
+  kind: AgentConfigItemKind,
+  item: Skill | McpServer | Subagent,
+  engine: ChatEngine,
+): EngineCompatResult {
+  return pluginCompat(kind, item, engine)
+}

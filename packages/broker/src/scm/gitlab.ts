@@ -2,15 +2,13 @@ import type {
   ScmAccountSummary,
   ScmAccountTestResponse,
   TaskCiCheck,
-  TaskCiState,
-  TaskCiSummary,
   TaskMergeMethod,
   TaskPrInfo,
   TaskPrMergeState,
   TaskRemoteStatus,
 } from '@starhive/protocol'
-import type { AutoMergeAttemptResult, MergePrResult } from './github.js'
 
+import { redactSecrets } from '../shared/redact.js'
 import { ScmError } from './errors.js'
 import { scmHttpRequest, type ScmHttpClient, type ScmHttpResponse } from './httpClient.js'
 import {
@@ -21,124 +19,24 @@ import {
   type FailedCheckLogResult,
   type ScmPollResult,
 } from './monitorUtils.js'
-import { redactSecrets } from './redact.js'
+import {
+  extractScmApiError,
+  mapScmHttpError,
+  safeUrl,
+  summarizeChecks,
+  trimBaseUrl,
+  type AutoMergeAttemptResult,
+  type MergePrResult,
+  type ScmCreatePrInput,
+  type ScmFetchStatusInput,
+  type ScmPollStatusInput,
+  type ScmProviderAdapter,
+} from './providerShared.js'
 
-export interface GitLabCreateMrInput {
-  account: ScmAccountSummary
-  token: string
-  ownerRepo: string
-  head: string
-  base: string
-  title: string
-  body?: string
-  draft?: boolean
-  proxyEnv?: Readonly<Record<string, string | undefined>>
-}
-
-export interface GitLabFetchStatusInput {
-  account: ScmAccountSummary
-  token: string
-  ownerRepo: string
-  branch: string
-  baseBranch: string
-  headSha?: string
-  now?: Date
-  proxyEnv?: Readonly<Record<string, string | undefined>>
-}
-
-export interface GitLabPollStatusInput extends GitLabFetchStatusInput {
-  etag?: string
-  previousChecks?: readonly TaskCiCheck[]
-  previousPr?: TaskPrInfo
-}
-
-export interface GitLabAdapter {
-  testAccount(input: {
-    account: ScmAccountSummary
-    token: string
-    proxyEnv?: Readonly<Record<string, string | undefined>>
-  }): Promise<ScmAccountTestResponse>
-  createPr(input: GitLabCreateMrInput): Promise<{ pr: TaskPrInfo; headSha?: string }>
-  fetchBranchRemoteStatus(input: GitLabFetchStatusInput): Promise<TaskRemoteStatus>
-  pollBranchRemoteStatus(input: GitLabPollStatusInput): Promise<ScmPollResult>
-  enableAutoMerge(input: {
-    account: ScmAccountSummary
-    token: string
-    ownerRepo: string
-    prNumber: number
-    headSha?: string
-    mergeMethod: TaskMergeMethod
-    proxyEnv?: Readonly<Record<string, string | undefined>>
-  }): Promise<AutoMergeAttemptResult>
-  disableAutoMerge(input: {
-    account: ScmAccountSummary
-    token: string
-    ownerRepo: string
-    prNumber: number
-    proxyEnv?: Readonly<Record<string, string | undefined>>
-  }): Promise<{ ok: boolean; reason?: string }>
-  mergePr(input: {
-    account: ScmAccountSummary
-    token: string
-    ownerRepo: string
-    prNumber: number
-    headSha?: string
-    mergeMethod: TaskMergeMethod
-    proxyEnv?: Readonly<Record<string, string | undefined>>
-  }): Promise<MergePrResult>
-  fetchFailedCheckLog(input: {
-    account: ScmAccountSummary
-    token: string
-    ownerRepo: string
-    checkId: string
-    proxyEnv?: Readonly<Record<string, string | undefined>>
-  }): Promise<FailedCheckLogResult>
-}
-
-function trimBaseUrl(url: string): string {
-  return url.replace(/\/+$/, '')
-}
-
-function safeUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 2048) return undefined
-  try {
-    const parsed = new URL(value)
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return value
-    return undefined
-  } catch {
-    return undefined
-  }
-}
-
-function extractGitLabError(res: ScmHttpResponse, token: string): string {
-  const json = typeof res.json === 'object' && res.json !== null ? (res.json as Record<string, unknown>) : null
-  const raw =
-    typeof json?.message === 'string'
-      ? json.message
-      : Array.isArray(json?.message)
-        ? json.message.map(String).join('; ')
-        : typeof json?.error === 'string'
-          ? json.error
-          : res.text.trim() || `HTTP ${res.status}`
-  return redactSecrets(raw, [token]).slice(0, 500)
-}
-
-function mapGitLabError(res: ScmHttpResponse, token: string, fallback: string): ScmError {
-  const detail = extractGitLabError(res, token)
-  if (res.status === 401 || res.status === 403) {
-    return new ScmError('UNAUTHORIZED', `GitLab 鉴权或权限不足：${detail || fallback}`)
-  }
-  if (res.status === 404) {
-    return new ScmError('NOT_FOUND', `GitLab 项目或资源不存在：${detail || fallback}`)
-  }
-  if (res.status === 409 || res.status === 422) {
-    return new ScmError('CONFLICT', `GitLab 请求冲突或校验失败：${detail || fallback}`)
-  }
-  if (res.status === 429 || res.status >= 500) {
-    return new ScmError('SERVICE_UNAVAILABLE', `GitLab 服务暂时不可用：${detail || fallback}`)
-  }
-  return new ScmError('BAD_REQUEST', `${fallback}：${detail}`)
-}
+export type GitLabCreateMrInput = ScmCreatePrInput
+export type GitLabFetchStatusInput = ScmFetchStatusInput
+export type GitLabPollStatusInput = ScmPollStatusInput
+export type GitLabAdapter = ScmProviderAdapter
 
 function mapGitLabMergeState(raw: Record<string, unknown>): {
   mergeable?: boolean
@@ -147,7 +45,8 @@ function mapGitLabMergeState(raw: Record<string, unknown>): {
 } {
   let mergeable: boolean | undefined
   let mergeState: TaskPrMergeState | undefined
-  const detailed = typeof raw.detailed_merge_status === 'string' ? raw.detailed_merge_status : undefined
+  const detailed =
+    typeof raw.detailed_merge_status === 'string' ? raw.detailed_merge_status : undefined
   const simple = typeof raw.merge_status === 'string' ? raw.merge_status : undefined
   if (detailed !== undefined) {
     mergeable = detailed === 'mergeable'
@@ -174,8 +73,12 @@ function mapGitLabMergeState(raw: Record<string, unknown>): {
   }
 }
 
-function mapGitLabMr(raw: Record<string, unknown>, fallbackHost: string): { pr: TaskPrInfo; headSha?: string } {
-  const number = typeof raw.iid === 'number' && Number.isInteger(raw.iid) && raw.iid > 0 ? raw.iid : 1
+function mapGitLabMr(
+  raw: Record<string, unknown>,
+  fallbackHost: string,
+): { pr: TaskPrInfo; headSha?: string } {
+  const number =
+    typeof raw.iid === 'number' && Number.isInteger(raw.iid) && raw.iid > 0 ? raw.iid : 1
   const url = safeUrl(raw.web_url) ?? `https://${fallbackHost}`
   const mergedAt = normalizeIsoUtcTimestamp(raw.merged_at)
   const updatedAt = normalizeIsoUtcTimestamp(raw.updated_at)
@@ -185,7 +88,8 @@ function mapGitLabMr(raw: Record<string, unknown>, fallbackHost: string): { pr: 
       : raw.state === 'opened'
         ? 'open'
         : 'closed'
-  const headSha = typeof raw.sha === 'string' && raw.sha.length > 0 ? raw.sha.slice(0, 64) : undefined
+  const headSha =
+    typeof raw.sha === 'string' && raw.sha.length > 0 ? raw.sha.slice(0, 64) : undefined
   const mergeInfo = mapGitLabMergeState(raw)
   const autoMergeEnabled =
     raw.auto_merge === true || raw.merge_when_pipeline_succeeds === true
@@ -257,43 +161,6 @@ function mapGitLabJob(raw: Record<string, unknown>, fallbackIdx: number): TaskCi
   }
 }
 
-function summarizeJobs(checks: TaskCiCheck[], url?: string): TaskCiSummary {
-  let passed = 0
-  let failed = 0
-  let pending = 0
-  let cancelled = 0
-  let running = 0
-  for (const check of checks) {
-    if (check.status !== 'completed') {
-      pending += 1
-      if (check.status === 'in_progress') running += 1
-    } else if (check.conclusion === 'failure' || check.conclusion === 'timed_out') {
-      failed += 1
-    } else if (check.conclusion === 'cancelled') {
-      cancelled += 1
-    } else {
-      passed += 1
-    }
-  }
-  let state: TaskCiState = 'none'
-  if (checks.length > 0) {
-    if (failed > 0) state = 'failed'
-    else if (running > 0) state = 'running'
-    else if (pending > 0) state = 'pending'
-    else if (cancelled > 0) state = 'cancelled'
-    else state = 'passed'
-  }
-  return {
-    state,
-    total: checks.length,
-    passed,
-    failed,
-    pending,
-    ...(url !== undefined ? { url } : {}),
-    checks: checks.slice(0, 100),
-  }
-}
-
 export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest): GitLabAdapter {
   async function request(
     account: ScmAccountSummary,
@@ -320,7 +187,10 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         ...(proxyEnv !== undefined ? { proxyEnv } : {}),
       })
     } catch (error) {
-      throw new ScmError('SERVICE_UNAVAILABLE', redactSecrets((error as Error).message, [token]).slice(0, 500))
+      throw new ScmError(
+        'SERVICE_UNAVAILABLE',
+        redactSecrets((error as Error).message, [token]).slice(0, 500),
+      )
     }
   }
 
@@ -334,7 +204,9 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
       const res = await request(input.account, input.token, 'GET', '/user', input.proxyEnv)
       const latencyMs = Math.max(0, Date.now() - start)
       const data =
-        typeof res.json === 'object' && res.json !== null ? (res.json as Record<string, unknown>) : null
+        typeof res.json === 'object' && res.json !== null
+          ? (res.json as Record<string, unknown>)
+          : null
       if (
         res.status >= 200 &&
         res.status < 300 &&
@@ -371,11 +243,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
           latencyMs,
         }
       }
-      return {
-        ok: false,
-        latencyMs,
-        error: extractGitLabError(res, input.token),
-      }
+      return { ok: false, latencyMs, error: extractScmApiError(res, input.token) }
     } catch (error) {
       return {
         ok: false,
@@ -405,7 +273,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
       },
     )
     if (res.status < 200 || res.status >= 300 || typeof res.json !== 'object' || res.json === null) {
-      throw mapGitLabError(res, input.token, '创建 GitLab Merge Request 失败')
+      throw mapScmHttpError('GitLab', '项目', res, input.token, '创建 GitLab Merge Request 失败')
     }
     return mapGitLabMr(res.json as Record<string, unknown>, input.account.host)
   }
@@ -434,14 +302,11 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         ...(input.headSha !== undefined && input.headSha.length > 0 ? { sha: input.headSha } : {}),
       },
     )
-    if (res.status >= 200 && res.status < 300) {
-      return { ok: true, mode: 'native' }
-    }
-    const detail = extractGitLabError(res, input.token)
+    if (res.status >= 200 && res.status < 300) return { ok: true, mode: 'native' }
     return {
       ok: false,
       fallbackAllowed: res.status === 405 || res.status === 406 || res.status === 422,
-      reason: detail,
+      reason: extractScmApiError(res, input.token),
     }
   }
 
@@ -461,7 +326,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
       input.proxyEnv,
     )
     if (res.status >= 200 && res.status < 300) return { ok: true }
-    return { ok: false, reason: extractGitLabError(res, input.token) }
+    return { ok: false, reason: extractScmApiError(res, input.token) }
   }
 
   async function mergePr(input: {
@@ -493,7 +358,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         ...(typeof json.merge_commit_sha === 'string' ? { sha: json.merge_commit_sha } : {}),
       }
     }
-    throw mapGitLabError(res, input.token, '合并 GitLab Merge Request 失败')
+    throw mapScmHttpError('GitLab', '项目', res, input.token, '合并 GitLab Merge Request 失败')
   }
 
   async function pollBranchRemoteStatus(input: GitLabPollStatusInput): Promise<ScmPollResult> {
@@ -523,11 +388,11 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
           baseBranch: input.baseBranch,
           ...(resolvedSha !== undefined ? { headSha: resolvedSha } : {}),
           ...(pr !== undefined ? { pr } : {}),
-          ci: summarizeJobs(fallbackPollChecks(input.previousChecks), pr?.url),
+          ci: summarizeChecks(fallbackPollChecks(input.previousChecks), pr?.url),
           mergedIntoBase: pr?.state === 'merged',
           syncedAt: nowDate.toISOString(),
           rateLimitedUntil: mrRateLimit,
-          error: extractGitLabError(mrRes, input.token),
+          error: extractScmApiError(mrRes, input.token),
         },
         ...(nextEtag !== undefined ? { etag: nextEtag } : {}),
         rateLimitedUntil: mrRateLimit,
@@ -592,7 +457,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         const jobLimit = computeRateLimitUntil(jobsRes.headers, jobsRes.status, nowMs)
         if (jobLimit !== undefined) {
           rateLimitedUntil = jobLimit
-          checkError = extractGitLabError(jobsRes, input.token)
+          checkError = extractScmApiError(jobsRes, input.token)
           checks = fallbackPollChecks(input.previousChecks)
         } else if (jobsRes.status === 304) {
           notModified = true
@@ -617,7 +482,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
       baseBranch: input.baseBranch,
       ...(resolvedSha !== undefined ? { headSha: resolvedSha } : {}),
       ...(pr !== undefined ? { pr } : {}),
-      ci: summarizeJobs(checks, pipelineUrl),
+      ci: summarizeChecks(checks, pipelineUrl),
       mergedIntoBase: pr?.state === 'merged',
       syncedAt: nowDate.toISOString(),
       ...(checkError !== undefined ? { error: checkError } : {}),
@@ -685,7 +550,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
       }
     }
     if (traceRes !== null && traceRes.status >= 400) {
-      throw mapGitLabError(traceRes, input.token, '读取 GitLab Job 日志失败')
+      throw mapScmHttpError('GitLab', '项目', traceRes, input.token, '读取 GitLab Job 日志失败')
     }
     return {
       name,

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import {
   deviceCapsSchema,
   nonEmptyStringSchema,
+  portSchema,
   sha256HexSchema,
   timestampSchema,
   webBindModeSchema,
@@ -361,7 +362,7 @@ export const peerPresenceDataSchema = z
     home: nonEmptyStringSchema.optional(),
     webEnabled: z.boolean(),
     webBind: webBindModeSchema.optional(),
-    webPort: z.number().int().min(1).max(65535).optional(),
+    webPort: portSchema.optional(),
     features: z.array(brokerFeatureEnumSchema),
     caps: deviceCapsSchema,
     hlc: hlcSchema,

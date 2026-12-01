@@ -285,7 +285,7 @@ export class ClaudeStreamTracker {
         ...(childRef !== undefined ? { childRef } : {}),
         ...(durationMs !== undefined ? { durationMs } : {}),
       })
-      if (!failed) {
+      if (!failed && parentId === undefined) {
         const diff = computeFileDiff(name, input)
         if (diff !== undefined) this.deps.emit({ type: 'file_diff', ...diff })
       }

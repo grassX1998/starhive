@@ -2,7 +2,7 @@ import type { AgentConfig, ChatEngine, DeviceSummary } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import type { ApiClient } from '../api/client'
-import { enabledEnginesForDevice } from '../components/agent/agentModel'
+import { enabledEnginesForDevice } from '../state/agent'
 import type { UiConnection } from '../conn/UiConnection'
 import type { AppState } from '../state/appState'
 

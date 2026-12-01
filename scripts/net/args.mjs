@@ -21,6 +21,7 @@ import {
   PIN_PATTERN,
   PORT_PROBE_BASE,
 } from './constants.mjs'
+import { expandHome } from '../lib/common.mjs'
 import { assertHttpsOrigin } from './templates.mjs'
 
 export const USAGE = `Usage:
@@ -79,11 +80,7 @@ relay add options:
 /* 纯函数：参数解析                                                     */
 /* ------------------------------------------------------------------ */
 
-export function expandHome(path) {
-  if (path === '~') return homedir()
-  if (path.startsWith('~/')) return join(homedir(), path.slice(2))
-  return path
-}
+export { expandHome }
 
 function parsePort(value, field) {
   const port = Number(value)

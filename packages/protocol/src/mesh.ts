@@ -2,7 +2,9 @@ import { z } from 'zod'
 
 import {
   deviceCapsSchema,
+  httpUrlSchema,
   nonEmptyStringSchema,
+  portSchema,
   projectSchema,
   timestampSchema,
   webBindModeSchema,
@@ -19,7 +21,7 @@ export const nodeWebConfigSchema = z
   .object({
     enabled: z.boolean(),
     bind: webBindModeSchema,
-    port: z.number().int().min(1).max(65535),
+    port: portSchema,
   })
   .strict()
 
@@ -54,7 +56,7 @@ export const peerDirectoryEntrySchema = z
     peerPort: z.number().int().min(0).max(65535),
     webEnabled: z.boolean(),
     webBind: webBindModeSchema.optional(),
-    webPort: z.number().int().min(1).max(65535).optional(),
+    webPort: portSchema.optional(),
     features: z.array(brokerFeatureEnumSchema),
     caps: deviceCapsSchema,
     lastSeenAt: timestampSchema.nullable(),
@@ -109,7 +111,7 @@ export const certBootstrapRequestSchema = z
     peerPort: z.number().int().min(0).max(65535).optional(),
     webEnabled: z.boolean().optional(),
     webBind: webBindModeSchema.optional(),
-    webPort: z.number().int().min(1).max(65535).optional(),
+    webPort: portSchema.optional(),
   })
   .strict()
 
@@ -124,7 +126,7 @@ export const certRenewRequestSchema = z
     peerPort: z.number().int().min(0).max(65535).optional(),
     webEnabled: z.boolean().optional(),
     webBind: webBindModeSchema.optional(),
-    webPort: z.number().int().min(1).max(65535).optional(),
+    webPort: portSchema.optional(),
   })
   .strict()
 
@@ -203,7 +205,7 @@ export const nodeWebConfigSetBodySchema = z
   .object({
     enabled: z.boolean().optional(),
     bind: webBindModeSchema.optional(),
-    port: z.number().int().min(1).max(65535).optional(),
+    port: portSchema.optional(),
   })
   .strict()
 
@@ -241,6 +243,20 @@ export const directorySyncBodySchema = z
   .strict()
 
 export type DirectorySyncBody = z.infer<typeof directorySyncBodySchema>
+
+/** Zero-Hub 节点直连 GitHub Release 三件套热更新 RPC 请求体。 */
+export const brokerDirectUpdateBodySchema = z
+  .object({
+    updateId: nonEmptyStringSchema,
+    version: nonEmptyStringSchema,
+    tgzUrl: httpUrlSchema,
+    manifestUrl: httpUrlSchema,
+    sigUrl: httpUrlSchema,
+    proxyUrl: httpUrlSchema.optional(),
+  })
+  .strict()
+
+export type BrokerDirectUpdateBody = z.infer<typeof brokerDirectUpdateBodySchema>
 
 /** 辅助：把单设备本地项目列表转为带 deviceId 的 Project 数组。 */
 export function peerProjectsToProjects(

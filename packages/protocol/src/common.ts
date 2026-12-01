@@ -1,7 +1,10 @@
 import { z } from 'zod'
 
+import { base64DecodedBytes, isStandardBase64 } from './base64.js'
 import { MAX_BASE64_CHUNK_CHARS, MAX_PATH_CHARS, MAX_U32 } from './constants.js'
 import { engineStatusMapSchema } from './engines.js'
+
+export { base64DecodedBytes, isStandardBase64 }
 
 /** 非空字符串。 */
 export const nonEmptyStringSchema = z.string().min(1)
@@ -34,6 +37,27 @@ export const opaqueIdSchema = z.string().min(1).max(128)
 /** sha256：64 位小写十六进制（fs.stat.sha256、fs.writeCommit.sha256 与制品 sha256 共用）。 */
 export const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/, 'sha256 must be 64 lowercase hex chars')
 
+/** 允许的 HTTP/HTTPS URL（用于 GitHub API 基址、代理地址、制品直连下载等）。 */
+export const httpUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2048)
+  .refine(value => {
+    try {
+      const parsed = new URL(value)
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+    } catch {
+      return false
+    }
+  }, 'must be a valid http(s) URL')
+
+/** TCP/UDP 端口号（1..65535）。 */
+export const portSchema = z.number().int().min(1).max(65535)
+
+/** 标准 `{ ok: true }` 确认响应体。 */
+export const okResponseSchema = z.object({ ok: z.literal(true) }).strict()
+
 /**
  * 标准 base64（含 padding）且编码后长度不超过分块预算。
  * 用于 fs.read.data / fs.writeChunk.data / git.diffBase.data；允许空串（EOF 处读取）。
@@ -51,22 +75,6 @@ export const chunkedDataResponseSchema = z
     totalSize: z.number().int().nonnegative(),
   })
   .strict()
-
-/** 不用字面量字符集，避免正则转义歧义：A-Z a-z 0-9 + /，末尾最多两个 =。 */
-export function isStandardBase64(value: string): boolean {
-  if (value.length % 4 !== 0) return false
-  let bodyEnd = value.length
-  while (bodyEnd > 0 && value[bodyEnd - 1] === '=') bodyEnd -= 1
-  if (value.length - bodyEnd > 2) return false
-  for (let index = 0; index < bodyEnd; index += 1) {
-    const code = value.charCodeAt(index)
-    const alphanumeric =
-      (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
-    if (!alphanumeric && code !== 43 && code !== 47) return false
-  }
-  return true
-}
-
 
 /** 无字段 body（ack）；strict，任何多余字段都会被拒绝。 */
 export const emptyObjectSchema = z.object({}).strict()
@@ -347,7 +355,7 @@ export const deviceSummarySchema = z
     /** mesh.v1：本地 Web 监听模式。 */
     webBind: webBindModeSchema.optional(),
     /** mesh.v1：本地 Web 端口。 */
-    webPort: z.number().int().min(1).max(65535).optional(),
+    webPort: portSchema.optional(),
     /** mesh.v1：当前入口节点到达该设备的连接方式。 */
     linkMode: peerLinkModeSchema.optional(),
   })

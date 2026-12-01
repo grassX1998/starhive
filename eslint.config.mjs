@@ -1,9 +1,13 @@
 /**
  * ESLint flat config.
  *
- * Package boundaries (docs/architecture.md §包边界): protocol is pure and
- * imports no other @starhive/* package; web talks to gateway over HTTP/WS only;
- * gateway and broker never import each other (message edges only).
+ * Package boundaries (Zero-Hub 6-package DAG):
+ * - protocol: pure schemas / compat / domain, imports no other @starhive/* package.
+ * - launcher: zero external dependencies, imports no other @starhive/* package.
+ * - release: depends only on @starhive/protocol.
+ * - web-server: depends only on @starhive/protocol (reusable local Web BFF).
+ * - broker: depends on protocol, launcher, release, web-server (never web).
+ * - web: browser SPA, depends only on @starhive/protocol (HTTP/WS only).
  */
 import tseslint from 'typescript-eslint'
 
@@ -27,59 +31,75 @@ export default [
       parserOptions: { ecmaVersion: 'latest', sourceType: 'module' },
     },
   },
+  // ---------------------------------------------------------------------------
+  // Cross-package boundaries (strict DAG)
+  // ---------------------------------------------------------------------------
   {
     files: ['packages/protocol/src/**/*.{ts,tsx}'],
     rules: ban(['@starhive/*'], 'protocol is pure and must not import another @starhive/* package.'),
   },
   {
-    files: ['packages/web-server/src/**/*.{ts,tsx}'],
+    files: ['packages/launcher/src/**/*.{ts,tsx}'],
+    rules: ban(['@starhive/*'], 'launcher must stay zero-dependency and business-agnostic.'),
+  },
+  {
+    files: ['packages/release/src/**/*.{ts,tsx}'],
     rules: ban(
-      ['@starhive/gateway', '@starhive/broker', '@starhive/web', '@starhive/launcher', '@starhive/release'],
-      'web-server must stay decoupled from gateway, broker, web, launcher, and release.',
+      ['@starhive/broker', '@starhive/web', '@starhive/web-server', '@starhive/launcher'],
+      'release may only depend on @starhive/protocol.',
     ),
   },
   {
-    files: ['packages/launcher/src/**/*.{ts,tsx}'],
-    rules: ban(['@starhive/gateway', '@starhive/broker', '@starhive/web'], 'launcher must stay business-agnostic.'),
-  },
-  {
-    files: ['packages/gateway/src/**/*.{ts,tsx}'],
-    ignores: ['**/*.e2e.test.ts'],
-    rules: ban(['@starhive/broker', '@starhive/web'], 'gateway↔broker is message-only; web is served as built assets.'),
+    files: ['packages/web-server/src/**/*.{ts,tsx}'],
+    rules: ban(
+      ['@starhive/broker', '@starhive/web', '@starhive/launcher', '@starhive/release'],
+      'web-server must stay decoupled from broker, web, launcher, and release.',
+    ),
   },
   {
     files: ['packages/broker/src/**/*.{ts,tsx}'],
-    rules: ban(['@starhive/gateway', '@starhive/web'], 'broker↔gateway is message-only.'),
+    rules: ban(['@starhive/web'], 'broker must never import the browser SPA package.'),
   },
   {
     files: ['packages/web/src/**/*.{ts,tsx}'],
-    rules: ban(['@starhive/gateway', '@starhive/broker', '@starhive/launcher'], 'web must use HTTP/WS, not server packages.'),
+    rules: ban(
+      ['@starhive/broker', '@starhive/launcher', '@starhive/release', '@starhive/web-server'],
+      'web must communicate over HTTP/WS only, not import server/runtime packages.',
+    ),
   },
-  // Intra-package layering guardrails (prevent upward/reverse dependencies)
+  // ---------------------------------------------------------------------------
+  // packages/launcher internal layering
+  // ---------------------------------------------------------------------------
   {
-    files: ['packages/protocol/src/ui.ts', 'packages/protocol/src/rest.ts'],
-    rules: ban(['./broker', './broker.js'], 'protocol UI/REST schemas must import shared domain schemas from ./common.js, ./fs.js, or ./git.js, not ./broker.js.'),
-  },
-  {
-    files: ['packages/web/src/conn/**/*.{ts,tsx}'],
-    ignores: ['**/*.test.{ts,tsx}'],
-    rules: ban(['../state/appState', '../state/appState.*', '../state/workspaceState', '../state/workspaceState.*'], 'web/conn transport layer must not depend on React state stores; share types via conn/types.ts.'),
-  },
-  {
-    files: ['packages/web/src/components/editor/use*.ts'],
-    rules: ban(['./EditorArea', './EditorArea.*', './FileTree', './FileTree.*'], 'editor hooks must import shared types from ./editorTypes instead of UI components.'),
-  },
-  {
-    files: ['packages/broker/src/agentConfig/scan.ts'],
-    rules: ban(['./render', './render.*'], 'agentConfig scanner must not depend on renderer; share helpers via ./naming.js or ./parsers/.'),
+    files: ['packages/launcher/src/txn.ts'],
+    rules: ban(
+      ['./launcher', './launcher.*', './cli', './cli.*', './staleChild*', './rollbackHook*', './processControl*'],
+      'launcher/txn is a leaf persistence library and must not depend on launcher runtime helpers.',
+    ),
   },
   {
-    files: ['packages/broker/src/chat/storage/**/*.ts'],
-    rules: ban(['../adapters/*', '../agent-host', '../agent-host.*', '../manager', '../manager.*'], 'chat/storage is a persistence layer and must not import adapters or runtime hosts.'),
+    files: [
+      'packages/launcher/src/staleChild.ts',
+      'packages/launcher/src/rollbackHook.ts',
+      'packages/launcher/src/processControl.ts',
+      'packages/launcher/src/cli.ts',
+    ],
+    rules: ban(['./launcher', './launcher.*'], 'launcher helper modules must not import back into ./launcher.'),
+  },
+  // ---------------------------------------------------------------------------
+  // packages/protocol internal layering
+  // ---------------------------------------------------------------------------
+  {
+    files: ['packages/protocol/src/ui.ts', 'packages/protocol/src/uiBodies.ts', 'packages/protocol/src/uiProject.ts', 'packages/protocol/src/rest.ts'],
+    rules: ban(['./broker', './broker.js'], 'protocol UI/REST schemas must import shared schemas from ./common.js, ./artifacts.js, ./fs.js, or ./git.js, not ./broker.js.'),
   },
   {
-    files: ['packages/broker/src/chat/adapters/shared/**/*.ts'],
-    rules: ban(['../claude', '../claude.*', '../codex', '../codex.*', '../opencode', '../opencode.*', '../agy', '../agy.*', '../../agent-host', '../../agent-host.*', '../../manager', '../../manager.*'], 'chat/adapters/shared primitives must stay adapter-agnostic.'),
+    files: ['packages/protocol/src/ui.ts'],
+    rules: ban(['./uiProject', './uiProject.*'], 'protocol/ui.ts must not re-export ./uiProject.js (avoid ui <-> uiProject cycle).'),
+  },
+  {
+    files: ['packages/protocol/src/uiProject.ts'],
+    rules: ban(['./ui', './ui.js'], 'protocol/uiProject.ts must import types from ./uiBodies.js, not ./ui.js.'),
   },
   {
     files: ['packages/protocol/src/chatSchemas/**/*.ts'],
@@ -89,25 +109,134 @@ export default [
     files: ['packages/protocol/src/agentConfigSchemas/**/*.ts'],
     rules: ban(['../agentConfig', '../agentConfig.*'], 'agentConfigSchemas submodules must not import the ../agentConfig barrel.'),
   },
+  // ---------------------------------------------------------------------------
+  // packages/web-server internal layering
+  // ---------------------------------------------------------------------------
   {
-    files: ['packages/gateway/src/storeRepos/**/*.ts'],
-    rules: ban(['../store', '../store.*', '../server', '../server.*', '../uiHub', '../uiHub.*', '../ui/*', '../brokerHub', '../brokerHub.*'], 'gateway/storeRepos persistence layer must not import facades, HTTP servers, or hubs.'),
+    files: ['packages/web-server/src/types.ts'],
+    rules: ban(['./http/*', './auth/*', './ui/*', './routes/*', './server*'], 'web-server/types must stay at L0 with no upward imports.'),
   },
   {
-    files: ['packages/gateway/src/ui/**/*.ts'],
-    rules: ban(['../uiHub', '../uiHub.*', '../server', '../server.*'], 'gateway/ui helpers must not import back into uiHub or server.'),
+    files: ['packages/web-server/src/http/**/*.ts', 'packages/web-server/src/auth/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: ban(['../ui/*', '../routes/*', '../server*'], 'web-server http/auth primitives must not depend on ui, routes, or server.'),
+  },
+  {
+    files: ['packages/web-server/src/ui/**/*.ts', 'packages/web-server/src/routes/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: ban(['../server', '../server.*'], 'web-server ui/routes must not import back into ../server.'),
+  },
+  // ---------------------------------------------------------------------------
+  // packages/broker internal layering (non-chat & chat)
+  // ---------------------------------------------------------------------------
+  {
+    files: ['packages/broker/src/shared/**/*.ts'],
+    rules: ban(
+      [
+        '../client',
+        '../client.*',
+        '../rpc/*',
+        '../mesh/*',
+        '../workspace/*',
+        '../chat/*',
+        '../scm/*',
+        '../git/*',
+        '../engines/*',
+        '../agentConfig/*',
+        '../agentPlugins/*',
+        '../releases/*',
+        '../tailnet/*',
+      ],
+      'broker/shared L0 primitives must stay dependency-free of upper domain and transport layers.',
+    ),
+  },
+  {
+    files: ['packages/broker/src/git/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: ban(
+      ['../scm/*', '../rpc/*', '../mesh/*', '../client', '../client.*', '../chat/*'],
+      'broker/git L1 layer must not depend on scm, rpc, mesh, client, or chat.',
+    ),
+  },
+  {
+    files: ['packages/broker/src/agentPlugins/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: ban(['../agentConfig/*'], 'broker/agentPlugins must not depend on agentConfig; share helpers via ../shared/.'),
+  },
+  {
+    files: ['packages/broker/src/engines/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: ban(['../scm/*', '../rpc/*', '../mesh/*', '../client', '../client.*'], 'broker/engines must not depend on scm, rpc, mesh, or client.'),
+  },
+  {
+    files: ['packages/broker/src/agentConfig/scan.ts'],
+    rules: ban(['./render', './render.*'], 'agentConfig scanner must not depend on renderer; share helpers via ../shared/naming.js or ./parsers/.'),
+  },
+  {
+    files: ['packages/broker/src/rpc/**/*.ts'],
+    rules: ban(['../client', '../client.*'], 'broker/rpc submodules must not import back into ../client.'),
+  },
+  {
+    files: ['packages/broker/src/mesh/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: ban(['../client', '../client.*'], 'broker/mesh modules must not import back into ../client.'),
+  },
+  {
+    files: ['packages/broker/src/workspace/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: ban(
+      ['../agentConfig/*', '../rpc/*', '../mesh/*'],
+      'broker/workspace core layer must stay decoupled from agentConfig, rpc, and mesh transport.',
+    ),
+  },
+  {
+    files: ['packages/broker/src/chat/shared/**/*.ts'],
+    rules: ban(
+      ['../storage/*', '../adapters/*', '../host/*', '../managerParts/*', '../agent-host*', '../manager*', '../log*'],
+      'chat/shared primitives must not depend on storage, adapters, host, or manager.',
+    ),
+  },
+  {
+    files: ['packages/broker/src/chat/storage/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: ban(
+      ['../adapters/*', '../adapters/**', '../host/*', '../host/**', '../managerParts/*', '../managerParts/**', '../agent-host*', '../manager*', '../log*'],
+      'chat/storage persistence layer must not import adapters, host, manager, or log barrel.',
+    ),
+  },
+  {
+    files: ['packages/broker/src/chat/adapters/shared/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: ban(
+      ['../claude', '../claude.*', '../claude/**', '../codex', '../codex.*', '../codex/**', '../opencode', '../opencode.*', '../opencode/**', '../agy', '../agy.*', '../agy/**', '../../host/*', '../../managerParts/*', '../../storage/*', '../../agent-host*', '../../manager*'],
+      'chat/adapters/shared primitives must stay adapter- and host-agnostic.',
+    ),
+  },
+  {
+    files: ['packages/broker/src/chat/adapters/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: ban(
+      ['../host/*', '../../host/*', '../agent-host*', '../../agent-host*', '../manager*', '../../manager*', '../managerParts/*', '../../managerParts/*', '../storage/*', '../../storage/*'],
+      'chat/adapters must not import upward into host, manager, or storage.',
+    ),
   },
   {
     files: ['packages/broker/src/chat/managerParts/**/*.ts'],
-    rules: ban(['../manager', '../manager.*'], 'chat/managerParts must not import back into ../manager.'),
+    ignores: ['**/*.test.ts'],
+    rules: ban(['../manager', '../manager.*', '../host/*', '../agent-host*'], 'chat/managerParts must not import manager or agent-host/host.'),
   },
   {
     files: ['packages/broker/src/chat/host/**/*.ts'],
-    rules: ban(['../agent-host', '../agent-host.*'], 'chat/host controllers must not import back into ../agent-host.'),
+    ignores: ['**/*.test.ts'],
+    rules: ban(['../agent-host', '../agent-host.*', '../manager', '../manager.*', '../managerParts/*'], 'chat/host controllers must not import back into agent-host or manager.'),
   },
   {
     files: ['packages/broker/src/chat/adapters/claude/**/*.ts'],
     rules: ban(['../claude', '../claude.*'], 'claude adapter submodules must not import back into ../claude.'),
+  },
+  {
+    files: ['packages/broker/src/chat/adapters/codex/**/*.ts'],
+    rules: ban(['../codex', '../codex.*'], 'codex adapter submodules must not import back into ../codex.'),
   },
   {
     files: ['packages/broker/src/chat/adapters/opencode/**/*.ts'],
@@ -117,30 +246,64 @@ export default [
     files: ['packages/broker/src/chat/adapters/agy/**/*.ts'],
     rules: ban(['../agy', '../agy.*'], 'agy adapter submodules must not import back into ../agy.'),
   },
-  // Phase 3 intra-package layering guardrails
+  // ---------------------------------------------------------------------------
+  // packages/web internal layering (L0 theme -> L1 ui -> L2 layout -> L3 app)
+  // ---------------------------------------------------------------------------
   {
-    files: ['packages/gateway/src/releases/**/*.ts'],
-    rules: ban(['../releases', '../releases.*'], 'gateway/releases submodules must not import back into ../releases.'),
+    files: ['packages/web/src/theme/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: ban(
+      ['../ui/*', '../components/*', '../layout/*', '../hooks/*', '../state/*', '../conn/*', '../api/*', '../App', '../App.*'],
+      'web/theme L0 foundation must not depend on ui, components, layout, hooks, state, api, transport, or App.',
+    ),
   },
   {
-    files: ['packages/gateway/src/broker/**/*.ts'],
-    rules: ban(['../brokerHub', '../brokerHub.*'], 'gateway/broker submodules must not import back into ../brokerHub.'),
+    files: ['packages/web/src/ui/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: ban(
+      ['../layout/*', '../components/*', '../hooks/*', '../state/*', '../conn/*', '../api/*', '../App', '../App.*'],
+      'web/ui L1 atomic primitives must stay decoupled from layout, components, hooks, stores, api, transport, and App.',
+    ),
   },
   {
-    files: ['packages/gateway/src/provisioning/**/*.ts'],
-    rules: ban(['../install-script', '../install-script.*', '../join-script', '../join-script.*'], 'gateway/provisioning helpers must not import back into install-script or join-script.'),
+    files: ['packages/web/src/layout/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: ban(
+      ['../components/*', '../state/*', '../conn/*', '../api/*', '../App', '../App.*'],
+      'web/layout L2 container primitives must stay decoupled from feature components, stores, api, transport, and App.',
+    ),
   },
   {
-    files: ['packages/broker/src/chat/adapters/codex/**/*.ts'],
-    rules: ban(['../codex', '../codex.*'], 'codex adapter submodules must not import back into ../codex.'),
+    files: ['packages/web/src/conn/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: ban(
+      ['../state/*', '../components/*', '../hooks/*', '../api/*', '../App', '../App.*'],
+      'web/conn transport layer must not depend on state stores, api, hooks, or components.',
+    ),
   },
   {
-    files: ['packages/broker/src/rpc/**/*.ts'],
-    rules: ban(['../client', '../client.*'], 'broker/rpc submodules must not import back into ../client.'),
+    files: ['packages/web/src/api/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: ban(
+      ['../state/*', '../components/*', '../hooks/*', '../conn/*', '../App', '../App.*'],
+      'web/api HTTP client layer must not depend on state, hooks, conn, or components.',
+    ),
   },
   {
-    files: ['packages/launcher/src/staleChild.ts', 'packages/launcher/src/rollbackHook.ts', 'packages/launcher/src/processControl.ts', 'packages/launcher/src/cli.ts'],
-    rules: ban(['./launcher', './launcher.*'], 'launcher helper modules must not import back into ./launcher.'),
+    files: ['packages/web/src/state/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: ban(
+      ['../copy', '../copy.*', '../../copy', '../../copy.*', '../components/*', '../../components/*', '../hooks/*', '../../hooks/*', '../App', '../App.*'],
+      'web/state layer must stay decoupled from copy tables, hooks, and React components.',
+    ),
+  },
+  {
+    files: ['packages/web/src/components/editor/use*.ts'],
+    rules: ban(['./EditorArea', './EditorArea.*', './FileTree', './FileTree.*'], 'editor hooks must import shared types from ./editorTypes instead of UI components.'),
+  },
+  {
+    files: ['packages/web/src/components/chat/use*.ts'],
+    rules: ban(['./ToolBlobOutput', './ToolBlobOutput.*', './ChatSession', './ChatSession.*'], 'chat hooks must not import upward into TSX components.'),
   },
   {
     files: [
@@ -151,77 +314,41 @@ export default [
     rules: ban(['./useProjectFiles', './useProjectFiles.*'], 'editor project-file submodules must not import back into ./useProjectFiles.'),
   },
   {
-    files: ['packages/web/src/components/chat/useChatSessionActions.ts'],
-    rules: ban(['./ChatSession', './ChatSession.*'], 'useChatSessionActions must not import back into ./ChatSession.'),
-  },
-  // Phase 4 intra-package layering & file-size guardrails
-  {
-    files: ['packages/broker/src/shared/**/*.ts'],
-    rules: ban(['../client', '../client.*', '../rpc/*', '../chat/*'], 'broker/shared primitives must stay dependency-free of transport and chat layers.'),
-  },
-  {
     files: [
-      'packages/web/src/state/chatStore.ts',
-      'packages/web/src/state/chat/snapshot.ts',
-      'packages/web/src/state/chat/types.ts',
-      'packages/web/src/state/chat/coalesce.ts',
+      'packages/web/src/components/agent/**/*.{ts,tsx}',
+      'packages/web/src/components/chat/**/*.{ts,tsx}',
+      'packages/web/src/components/editor/**/*.{ts,tsx}',
+      'packages/web/src/components/network/**/*.{ts,tsx}',
+      'packages/web/src/components/settings/**/*.{ts,tsx}',
+      'packages/web/src/components/sidebar/**/*.{ts,tsx}',
+      'packages/web/src/components/project/**/*.{ts,tsx}',
     ],
-    rules: ban(['../copy', '../copy.*', '../../copy', '../../copy.*', '../components/*', '../../components/*'], 'chat state reducer must stay decoupled from UI copy tables and React components.'),
-  },
-  {
-    files: ['packages/web/src/theme/**/*.{ts,tsx}'],
     ignores: ['**/*.test.{ts,tsx}'],
     rules: ban(
-      [
-        '../ui/*',
-        '../components/*',
-        '../layout/*',
-        '../hooks/*',
-        '../state/*',
-        '../conn/*',
-        '../App',
-        '../App.*',
-      ],
-      'web/theme L0 foundation must not depend on ui, components, layout, hooks, state, transport, or App.',
+      ['../shell/*', '../../shell/*'],
+      'web feature components must not import upward into components/shell; share pure helpers via state/ or lib/.',
     ),
   },
   {
-    files: ['packages/web/src/ui/**/*.{ts,tsx}'],
+    files: ['packages/web/src/hooks/**/*.{ts,tsx}'],
     ignores: ['**/*.test.{ts,tsx}'],
-    rules: ban(
-      [
-        '../layout/*',
-        '../components/*',
-        '../hooks/*',
-        '../state/*',
-        '../conn/*',
-        '../App',
-        '../App.*',
-      ],
-      'web/ui L1 atomic primitives must stay decoupled from layout, components, hooks, stores, transport, and App.',
-    ),
-  },
-  {
-    files: ['packages/web/src/layout/**/*.{ts,tsx}'],
-    ignores: ['**/*.test.{ts,tsx}'],
-    rules: ban(
-      ['../components/*', '../state/*', '../conn/*', '../App', '../App.*'],
-      'web/layout L2 container primitives must stay decoupled from feature components, stores, transport, and App.',
-    ),
-  },
-  {
-    files: ['packages/web/src/hooks/useAppWorkspaceDerived.ts'],
     rules: ban(['../App', '../App.*'], 'app hooks must not import back into ../App.'),
   },
+  // ---------------------------------------------------------------------------
+  // scripts/ guardrails
+  // ---------------------------------------------------------------------------
   {
     files: ['scripts/lib/**/*.mjs'],
-    rules: ban(['../build-release*', '../dev-local*', '../install-hub*', '../install-net*'], 'scripts/lib shared helpers must not import back into CLI entry scripts.'),
+    rules: ban(
+      ['../build-release*', '../dev-local*', '../install-net*', '../check-privacy*', '../check-cycles*', '../resolve-next-version*', '../generate-changelog*'],
+      'scripts/lib shared helpers must not import back into CLI entry scripts.',
+    ),
   },
   {
     files: ['packages/*/src/**/*.{ts,tsx}', 'scripts/**/*.{js,mjs}'],
     ignores: ['**/*.test.*', '**/*.spec.*', '**/__fixtures__/**', '**/test/**', '**/contract/**'],
     rules: {
-      'max-lines': ['error', { max: 1000, skipBlankLines: false, skipComments: false }],
+      'max-lines': ['error', { max: 650, skipBlankLines: false, skipComments: false }],
     },
   },
 ]

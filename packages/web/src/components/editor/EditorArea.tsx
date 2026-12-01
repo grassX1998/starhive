@@ -3,10 +3,7 @@ import { forwardRef, Suspense, useEffect, useImperativeHandle, useRef, useState,
 import type { ChatAttachment, ChatSummary, DeviceSummary } from '@starhive/protocol'
 
 import {
-  EDITOR_EXTERNAL_CHANGED_TEXT,
-  EDITOR_FILE_TOO_LARGE_TEXT,
   EDITOR_OFFLINE_SAVE_TEXT,
-  EDITOR_SAVE_CONFLICT_TEXT,
   EDITOR_UI,
   FILE_TREE_UI,
   formatMegabytes,
@@ -15,10 +12,10 @@ import { Icon } from '../../icons'
 import type { UiConnection } from '../../conn/UiConnection'
 import { isMac } from '../../hooks/useHotkeys'
 import { CanvasHost } from '../../layout'
-import { Button, EmptyState, Notice, SegmentedControl, Spinner } from '../../ui'
+import { Button, EmptyState, SegmentedControl, Spinner } from '../../ui'
 import { MarkdownView } from '../chat/MarkdownView'
-import { Modal } from '../Modal'
-import type { AgentRuntimeSnapshot } from './AgentInspectorPanel'
+import type { AgentRuntimeSnapshot } from '../../state/chat/types'
+import { EditorCloseDirtyModal, EditorDocNoticeBar, EditorReadOnlyNotice } from './EditorNotices'
 import {
   isFileDirty,
   remoteDirname,
@@ -29,7 +26,7 @@ import {
   type OpenDoc,
   type SubtaskDoc,
 } from './editorTypes'
-import { isHtmlPath, isMarkdownPath } from './filePreviewUtils'
+import { isHtmlPath, isMarkdownPath } from '../../lib/filePreviewUtils'
 import { HtmlPreview, type HtmlPreviewHandle } from './HtmlPreview'
 import { exportMarkdownPreviewToPdf } from './previewPdfExport'
 import { isUnder } from './projectFilesHelpers'
@@ -473,81 +470,18 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
         ) : null}
       </div>
 
-      {doc?.kind === 'file' && doc.conflict !== undefined ? (
-        <Notice
-          variant="banner"
-          tone="err"
-          icon="alert"
-          role="alert"
-          className="ed-notice"
-          actions={
-            <>
-              <Button size="sm" onClick={() => props.onExternalViewDiff(doc.id)}>
-                {EDITOR_UI.conflictView}
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => void props.onResolveConflictMine(doc.id)}
-              >
-                {EDITOR_UI.conflictMine}
-              </Button>
-              <Button size="sm" onClick={() => props.onResolveConflictTheirs(doc.id)}>
-                {EDITOR_UI.conflictTheirs}
-              </Button>
-            </>
-          }
-        >
-          {EDITOR_SAVE_CONFLICT_TEXT}
-        </Notice>
-      ) : doc?.kind === 'file' && doc.externalChanged ? (
-        <Notice
-          variant="banner"
-          tone="warn"
-          icon="warn"
-          role="status"
-          className="ed-notice"
-          actions={
-            <>
-              <Button size="sm" onClick={() => props.onExternalViewDiff(doc.id)}>
-                {EDITOR_UI.conflictView}
-              </Button>
-              <Button size="sm" onClick={() => props.onExternalReload(doc.id)}>
-                {EDITOR_UI.externalReload}
-              </Button>
-              <Button size="sm" onClick={() => props.onExternalKeep(doc.id)}>
-                {EDITOR_UI.externalKeep}
-              </Button>
-            </>
-          }
-        >
-          {EDITOR_EXTERNAL_CHANGED_TEXT}
-        </Notice>
-      ) : doc?.kind === 'file' && isFileDirty(doc) ? (
-        <Notice
-          variant="banner"
-          tone="neutral"
-          role="status"
-          className="ed-notice"
-          actions={
-            <>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={!props.connectionOpen || !props.canWrite}
-                onClick={() => void save()}
-              >
-                {EDITOR_UI.save}
-              </Button>
-              <Button size="sm" onClick={() => props.onRevertDoc(doc.id)}>
-                {EDITOR_UI.revert}
-              </Button>
-            </>
-          }
-        >
-          {EDITOR_UI.unsaved}
-        </Notice>
-      ) : null}
+      <EditorDocNoticeBar
+        doc={doc}
+        connectionOpen={props.connectionOpen}
+        canWrite={props.canWrite}
+        onSave={() => void save()}
+        onRevertDoc={props.onRevertDoc}
+        onExternalViewDiff={props.onExternalViewDiff}
+        onResolveConflictMine={id => void props.onResolveConflictMine(id)}
+        onResolveConflictTheirs={props.onResolveConflictTheirs}
+        onExternalReload={props.onExternalReload}
+        onExternalKeep={props.onExternalKeep}
+      />
 
       <CanvasHost className="ed-canvas">
         {doc === undefined ? (
@@ -613,26 +547,13 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
             />
           </div>
         ) : doc.kind === 'file' && doc.readOnly ? (
-          <EmptyState
-            role="note"
-            icon="file"
-            title={doc.name}
-            description={doc.readOnlyReason ?? EDITOR_FILE_TOO_LARGE_TEXT}
-            {...(props.onDownloadFile === undefined || doc.pendingRead === true
+          <EditorReadOnlyNotice
+            doc={doc}
+            connectionOpen={props.connectionOpen}
+            isDownloading={isDownloading}
+            {...(props.onDownloadFile === undefined
               ? {}
-              : {
-                  action: (
-                    <Button
-                      variant="primary"
-                      loading={isDownloading}
-                      disabled={!props.connectionOpen || isDownloading}
-                      onClick={() => void props.onDownloadFile?.(doc.path)}
-                    >
-                      {isDownloading ? null : <Icon name="download" />}
-                      {isDownloading ? EDITOR_UI.downloading : EDITOR_UI.downloadFile}
-                    </Button>
-                  ),
-                })}
+              : { onDownloadFile: path => void props.onDownloadFile?.(path) })}
           />
         ) : isMarkdownPreviewActive ? (
           <div ref={mdPreviewRef} className="ed-md-preview">
@@ -702,34 +623,16 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
         )}
       </CanvasHost>
 
-      {confirmClose === null ? null : (
-        <Modal label={EDITOR_UI.closeDirtyLabel} onClose={() => setConfirmClose(null)}>
-          <div className="dh">
-            <h2>{EDITOR_UI.closeDirtyTitle(confirmClose.name)}</h2>
-          </div>
-          <div className="db">
-            <p style={{ margin: 0 }}>{EDITOR_UI.closeDirtyBody}</p>
-          </div>
-          <div className="df">
-            <Button onClick={() => setConfirmClose(null)}>{EDITOR_UI.cancel}</Button>
-            <Button
-              onClick={() => {
-                props.onCloseDoc(confirmClose.id)
-                setConfirmClose(null)
-              }}
-            >
-              {EDITOR_UI.noSave}
-            </Button>
-            <Button
-              variant="primary"
-              loading={saving}
-              onClick={() => void saveAndClose()}
-            >
-              {EDITOR_UI.saveAndClose}
-            </Button>
-          </div>
-        </Modal>
-      )}
+      <EditorCloseDirtyModal
+        confirmClose={confirmClose}
+        saving={saving}
+        onCancel={() => setConfirmClose(null)}
+        onDiscardAndClose={id => {
+          props.onCloseDoc(id)
+          setConfirmClose(null)
+        }}
+        onSaveAndClose={() => void saveAndClose()}
+      />
     </section>
   )
 })

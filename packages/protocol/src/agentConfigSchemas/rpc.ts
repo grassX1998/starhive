@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { chatErrorKindSchema } from '../chat.js'
-import { chunkedDataResponseSchema, filePathSchema, nonEmptyStringSchema, sha256HexSchema } from '../common.js'
+import { chunkedDataResponseSchema, emptyObjectSchema, filePathSchema, nonEmptyStringSchema, sha256HexSchema } from '../common.js'
 import { MAX_AGENT_BLOB_CHUNK_BYTES, MAX_CHAT_TEXT_CHARS, MAX_TEXT_FRAME_BYTES } from '../constants.js'
 import { ENGINE_NAMES, engineModelMapSchema } from '../engines.js'
 import { type ProtocolError } from '../errors.js'
@@ -227,7 +227,7 @@ export const agentConfigModelTestResponseSchema = z
 
 export type AgentConfigModelTestResponse = z.infer<typeof agentConfigModelTestResponseSchema>
 
-export const agentConfigScanBodySchema = z.object({}).strict()
+export const agentConfigScanBodySchema = emptyObjectSchema
 
 /**
  * 有效配置引用的全部 secretId（model.keySecret、providers[*].keySecret 与 MCP env/header 的 secret 值）。

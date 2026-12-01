@@ -1,9 +1,17 @@
 import http from 'node:http'
 import https from 'node:https'
 import { connect as tlsConnect } from 'node:tls'
-import type { Duplex } from 'node:stream'
 
 import type { ScmProxyMode } from '@starhive/protocol'
+
+import {
+  connectViaHttpProxy,
+  isNoProxyMatch,
+  normalizeHttpHeaders,
+  readEnvValue,
+} from '../shared/httpProxy.js'
+
+export { isNoProxyMatch }
 
 export interface ScmHttpRequest {
   method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
@@ -24,35 +32,6 @@ export interface ScmHttpResponse {
 
 export type ScmHttpClient = (req: ScmHttpRequest) => Promise<ScmHttpResponse>
 
-function readEnv(
-  env: Readonly<Record<string, string | undefined>> | undefined,
-  ...names: string[]
-): string | undefined {
-  if (env === undefined) return undefined
-  for (const name of names) {
-    const val = env[name]?.trim()
-    if (val !== undefined && val.length > 0) return val
-  }
-  return undefined
-}
-
-export function isNoProxyMatch(hostname: string, noProxyRaw: string | undefined): boolean {
-  if (noProxyRaw === undefined || noProxyRaw.trim() === '') return false
-  const host = hostname.toLowerCase()
-  for (const rawEntry of noProxyRaw.split(',')) {
-    const entry = rawEntry.trim().toLowerCase()
-    if (entry.length === 0) continue
-    if (entry === '*') return true
-    const entryHost = (entry.split(':')[0] ?? entry).replace(/^\*\./, '.')
-    if (entryHost.startsWith('.')) {
-      if (host === entryHost.slice(1) || host.endsWith(entryHost)) return true
-    } else if (host === entryHost || host.endsWith(`.${entryHost}`)) {
-      return true
-    }
-  }
-  return false
-}
-
 export function resolveProxyUrl(
   targetUrl: string,
   proxyMode: ScmProxyMode,
@@ -61,66 +40,24 @@ export function resolveProxyUrl(
   if (proxyMode === 'direct') return undefined
   const parsed = new URL(targetUrl)
   if (proxyMode === 'auto') {
-    const noProxy = readEnv(proxyEnv, 'no_proxy', 'NO_PROXY')
+    const noProxy = readEnvValue(proxyEnv, 'no_proxy', 'NO_PROXY')
     if (isNoProxyMatch(parsed.hostname, noProxy)) return undefined
   }
   if (parsed.protocol === 'https:') {
-    return readEnv(proxyEnv, 'https_proxy', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY', 'http_proxy', 'HTTP_PROXY')
+    return readEnvValue(
+      proxyEnv,
+      'https_proxy',
+      'HTTPS_PROXY',
+      'all_proxy',
+      'ALL_PROXY',
+      'http_proxy',
+      'HTTP_PROXY',
+    )
   }
-  return readEnv(proxyEnv, 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY')
+  return readEnvValue(proxyEnv, 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY')
 }
 
-function normalizeHeaders(raw: http.IncomingHttpHeaders): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(raw)) {
-    if (typeof v === 'string') out[k.toLowerCase()] = v
-    else if (Array.isArray(v)) out[k.toLowerCase()] = v.join(', ')
-  }
-  return out
-}
-
-function connectViaHttpProxy(
-  proxyUrl: string,
-  targetHost: string,
-  targetPort: number,
-  timeoutMs: number,
-): Promise<Duplex> {
-  const proxy = new URL(proxyUrl)
-  const mod = proxy.protocol === 'https:' ? https : http
-  const port = proxy.port !== '' ? Number(proxy.port) : proxy.protocol === 'https:' ? 443 : 80
-  return new Promise((resolvePromise, rejectPromise) => {
-    const headers: Record<string, string> = {
-      Host: `${targetHost}:${targetPort}`,
-    }
-    if (proxy.username !== '' || proxy.password !== '') {
-      const auth = Buffer.from(
-        `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`,
-      ).toString('base64')
-      headers['Proxy-Authorization'] = `Basic ${auth}`
-    }
-    const req = mod.request({
-      hostname: proxy.hostname,
-      port,
-      method: 'CONNECT',
-      path: `${targetHost}:${targetPort}`,
-      headers,
-      timeout: timeoutMs,
-    })
-    req.on('timeout', () => {
-      req.destroy(new Error(`proxy CONNECT timeout after ${timeoutMs}ms`))
-    })
-    req.on('error', rejectPromise)
-    req.on('connect', (res, socket) => {
-      if (res.statusCode !== undefined && res.statusCode >= 200 && res.statusCode < 300) {
-        resolvePromise(socket)
-        return
-      }
-      socket.destroy()
-      rejectPromise(new Error(`proxy CONNECT failed with status ${res.statusCode ?? 'unknown'}`))
-    })
-    req.end()
-  })
-}
+const normalizeHeaders = normalizeHttpHeaders
 
 async function performSingleHttpRequest(req: ScmHttpRequest): Promise<ScmHttpResponse> {
   const parsed = new URL(req.url)

@@ -10,7 +10,7 @@ import { SegControl } from '../AgentConfigFields'
 import {
   engineAutoUpdateSummary,
   withEngineAutoUpdateGlobal,
-} from '../agentModel'
+} from '../../../state/agent'
 import type { AgentPanelContext } from './shared'
 
 export interface AgentAutoUpdateCardProps {

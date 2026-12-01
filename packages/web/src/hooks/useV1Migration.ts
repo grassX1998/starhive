@@ -1,6 +1,7 @@
 import type { DeviceSummary } from '@starhive/protocol'
 import { useEffect, useRef, type Dispatch, type MutableRefObject } from 'react'
 
+import type { ApiClient } from '../api/client'
 import type { UiConnection } from '../conn/UiConnection'
 import type { AuthState } from '../state/appState'
 import { planMigration, runMigration } from '../state/migrateV1'
@@ -23,6 +24,7 @@ import {
 } from '../state/workspaceState'
 
 export interface UseWorkspaceBootstrapParams {
+  api: ApiClient
   auth: AuthState
   devices: DeviceSummary[]
   ws: WorkspaceV2State
@@ -39,6 +41,7 @@ export interface UseWorkspaceBootstrapParams {
  */
 export function useWorkspaceBootstrap(params: UseWorkspaceBootstrapParams): void {
   const {
+    api,
     auth,
     devices,
     ws,
@@ -118,8 +121,8 @@ export function useWorkspaceBootstrap(params: UseWorkspaceBootstrapParams): void
     void runMigration(
       plan,
       {
-        listProjects: () => conn.listProjects(),
-        addProject: (deviceId, path) => conn.addProject(deviceId, path),
+        listProjects: () => api.listProjects(),
+        addProject: (deviceId, path) => api.addProject(deviceId, path),
       },
       {
         readWorkspace,
@@ -144,6 +147,7 @@ export function useWorkspaceBootstrap(params: UseWorkspaceBootstrapParams): void
       })
       .catch(() => undefined)
   }, [
+    api,
     auth,
     devices,
     ws.projectsSync,

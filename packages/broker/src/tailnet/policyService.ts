@@ -1,6 +1,6 @@
-import { createHash, randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import {
   buildNodeViews,
@@ -30,7 +30,8 @@ import {
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
-import { BrokerRequestError } from '../rpc/router.js'
+import { atomicWriteJsonSync } from '../shared/atomicFs.js'
+import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { BrokerHeadscaleClient, BrokerHeadscaleError } from './headscaleClient.js'
 
@@ -63,14 +64,6 @@ export interface WorkspaceTailnetPolicyRecord {
 
 function sha256Hex(text: string): string {
   return createHash('sha256').update(text).digest('hex')
-}
-
-function atomicWriteJson(filePath: string, data: unknown): void {
-  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
-  const tmp = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
-  chmodSync(tmp, 0o600)
-  renameSync(tmp, filePath)
 }
 
 export interface BrokerTailnetPolicyServiceOptions {
@@ -131,7 +124,7 @@ export class BrokerTailnetPolicyService {
   private saveHistory(): void {
     const trimmed = this.history.slice(-MAX_HISTORY_REVISIONS)
     this.history = trimmed
-    atomicWriteJson(this.historyPath, { version: 1, revisions: trimmed } satisfies StoredPolicyHistoryFile)
+    atomicWriteJsonSync(this.historyPath, { version: 1, revisions: trimmed } satisfies StoredPolicyHistoryFile)
   }
 
   /** 强制校验管理角色权限（仅 Root / Trusted 节点允许写操作）。 */

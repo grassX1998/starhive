@@ -11,16 +11,10 @@ import {
   gitErrorText,
 } from '../../copy'
 import { Icon } from '../../icons'
-import type {
-  GitBranch,
-  GitChange,
-  GitDiffBranchResult,
-  GitStatusResult,
-  TaskPrInfo,
-  TaskRemoteStatus,
-  UiConnection,
-} from '../../conn/UiConnection'
+import type { GitBranch, GitChange, GitDiffBranchResult, GitStatusResult, TaskPrInfo, TaskRemoteStatus } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { CreatePrDialog } from './CreatePrDialog'
+import { ScmBranchDiffView, ScmRemoteBar } from './ScmBranchDiffView'
 
 export interface ScmViewProps {
   connection: UiConnection | null
@@ -505,134 +499,32 @@ export function ScmView(props: ScmViewProps): ReactNode {
         ) : null}
       </div>
       {showRemoteBar ? (
-        <div className="scm-remote-bar" aria-label="远端仓库操作">
-          {hasScmClient ? (
-            <>
-              <button
-                type="button"
-                className="btn sm"
-                disabled={!mayWrite || remoteBusy !== null}
-                onClick={() => void handleFetch()}
-              >
-                <Icon name="refresh" />
-                <span>
-                  {remoteBusy === 'fetch' ? SCM_REMOTE_BAR_UI.fetchingBtn : SCM_REMOTE_BAR_UI.fetchBtn}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="btn sm"
-                disabled={!mayWrite || remoteBusy !== null}
-                onClick={() => void handlePush()}
-              >
-                <Icon name="upload" />
-                <span>
-                  {remoteBusy === 'push' ? SCM_REMOTE_BAR_UI.pushingBtn : SCM_REMOTE_BAR_UI.pushBtn}
-                </span>
-              </button>
-            </>
-          ) : null}
-          {effectivePr !== undefined ? (
-            <a
-              className="btn sm scm-pr-pill"
-              href={effectivePr.url}
-              target="_blank"
-              rel="noreferrer"
-              title={effectivePr.title}
-            >
-              <Icon name="pr" />
-              <span>{SCM_REMOTE_BAR_UI.openPrLabel(effectivePr.number)}</span>
-              <Icon name="external" />
-            </a>
-          ) : props.chatId !== undefined && hasScmClient ? (
-            <button
-              type="button"
-              className="btn sm"
-              disabled={!mayWrite || remoteBusy !== null}
-              onClick={() => setPrDialogOpen(true)}
-            >
-              <Icon name="pr" />
-              <span>{SCM_REMOTE_BAR_UI.createPrBtn}</span>
-            </button>
-          ) : null}
-          {props.onOpenProjectSettings === undefined ? null : (
-            <button
-              type="button"
-              className="ib"
-              title={SCM_REMOTE_BAR_UI.projectSettingsTitle}
-              aria-label={SCM_REMOTE_BAR_UI.projectSettingsTitle}
-              onClick={props.onOpenProjectSettings}
-            >
-              <Icon name="gear" />
-            </button>
-          )}
-        </div>
+        <ScmRemoteBar
+          hasScmClient={hasScmClient}
+          mayWrite={mayWrite}
+          remoteBusy={remoteBusy}
+          effectivePr={effectivePr}
+          chatId={props.chatId}
+          onFetch={() => void handleFetch()}
+          onPush={() => void handlePush()}
+          onOpenCreatePr={() => setPrDialogOpen(true)}
+          {...(props.onOpenProjectSettings === undefined
+            ? {}
+            : { onOpenProjectSettings: props.onOpenProjectSettings })}
+        />
       ) : null}
 
       {scopeMode === 'branch' && props.baseBranch !== undefined ? (
-        <div className="scm-branch-view">
-          {error === null ? null : (
-            <div className="note err" role="alert">
-              <Icon name="alert" />
-              <div>{error}</div>
-            </div>
-          )}
-          <div className="scm-branch-sum">
-            <span className="grow">
-              {branchDiffLoading
-                ? '正在计算分支总差异…'
-                : branchDiff === null
-                  ? TASK_UI.scmBranchClean
-                  : branchDiff.aheadCommits.length > 0
-                    ? TASK_UI.scmBranchAheadCommits(branchDiff.aheadCommits.length)
-                    : TASK_UI.scmBranchClean}
-            </span>
-          </div>
-          <div className="scm-group">
-            {branchDiff === null || branchDiff.files.length === 0 ? (
-              branchDiffLoading ? null : (
-                <p className="muted small scm-empty">{TASK_UI.scmBranchClean}</p>
-              )
-            ) : (
-              branchDiff.files.map(file => {
-                const fileActive =
-                  props.activeDiff?.ref === 'MERGE_BASE' &&
-                  props.activeDiff.path === file.path &&
-                  (props.activeDiff.baseRef === undefined ||
-                    props.activeDiff.baseRef === props.baseBranch)
-                const letter =
-                  file.status === 'added'
-                    ? 'A'
-                    : file.status === 'deleted'
-                      ? 'D'
-                      : file.status === 'renamed'
-                        ? 'R'
-                        : 'M'
-                return (
-                  <div key={file.path} className={`scm-row${fileActive ? ' on' : ''}`}>
-                    <button
-                      type="button"
-                      className="scm-open"
-                      title={file.path}
-                      onClick={() => props.onOpenDiff(file.path, 'MERGE_BASE', props.baseBranch)}
-                    >
-                      <span className="scm-file grow">{file.path}</span>
-                      <span className="scm-branch-stats">
-                        {file.additions > 0 ? (
-                          <span className="scm-stat-add">+{file.additions}</span>
-                        ) : null}
-                        {file.deletions > 0 ? (
-                          <span className="scm-stat-del">-{file.deletions}</span>
-                        ) : null}
-                      </span>
-                      <span className={`git-mark ${file.status}`}>{letter}</span>
-                    </button>
-                  </div>
-                )
-              })
-            )}
-          </div>
-        </div>
+        <ScmBranchDiffView
+          baseBranch={props.baseBranch}
+          branchDiff={branchDiff}
+          branchDiffLoading={branchDiffLoading}
+          error={error}
+          {...(props.activeDiff === null || props.activeDiff === undefined
+            ? {}
+            : { activeDiff: props.activeDiff })}
+          onOpenDiff={props.onOpenDiff}
+        />
       ) : (
         <>
           <div className="scm-commit">

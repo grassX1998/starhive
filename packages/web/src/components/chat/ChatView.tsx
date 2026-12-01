@@ -12,7 +12,7 @@ import {
   type ChatModelState,
   type ChatSendV3Input,
 } from '@starhive/protocol'
-import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Suspense, useCallback, useState, type ReactNode } from 'react'
 
 import { CHAT_UI, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
@@ -39,10 +39,14 @@ const CatalogSheet = lazyWithRecovery(() =>
 import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
 import { ChatInteractionDock } from './ChatInteractionDock'
 import type { PendingChatImage } from './chatImages'
-import { MessageList, computeVisualBlockStarts } from './MessageList'
+import { ChatViewBanners, chatErrorText, type ChatCatalogStatus } from './ChatViewBanners'
+import { MessageList } from './MessageList'
 import type { PlanDecision } from './PlanCard'
 import type { ProposalDecision } from './ProposalCard'
 import type { BlobLoader } from './ToolBlobOutput'
+import { useChatScrollWindow } from './useChatScrollWindow'
+
+export { chatErrorText, type ChatCatalogStatus }
 
 const KNOWN_CATALOG_FEATURES = new Set<string>(CHAT_CATALOG_FEATURES)
 
@@ -57,16 +61,6 @@ function catalogFeatureSet(
     ),
   )
 }
-
-/** chat.v3 协商结果：只有 ready 时才显示 v3 专属 UI。 */
-export type ChatCatalogStatus =
-  | 'loading'
-  | 'ready'
-  /** catalog 明确不可用（旧 host）：显示「需重新打开」限制态。 */
-  | 'host-unsupported'
-  /** 设备 / broker 未协商 chat.v3：整套 v3 UI 隐藏。 */
-  | 'device-unsupported'
-  | 'error'
 
 export interface ChatViewProps {
   state: ChatState
@@ -178,28 +172,6 @@ export interface ChatViewProps {
   expectedRunningSubagents?: number
 }
 
-export function chatErrorText(kind: ChatErrorKind): string {
-  switch (kind) {
-    case 'auth':
-      return CHAT_UI.errorAuth
-    case 'network':
-      return CHAT_UI.errorNetwork
-    case 'engine':
-      return CHAT_UI.errorEngine
-    case 'unsupported':
-      return CHAT_UI.errorUnsupported
-    case 'internal':
-      return CHAT_UI.errorInternal
-  }
-}
-
-/** 服务端已按尾部轮次分页；本地窗口保持宽松（仅在单页极大时按批展开），向上滚到顶时自动拉取服务端更早历史页。 */
-const INITIAL_VISIBLE_BLOCKS = 40
-const LOAD_OLDER_BLOCKS = 20
-const AUTO_FILL_STEP_BLOCKS = 4
-const STICKY_BOTTOM_THRESHOLD_PX = 48
-const LOAD_OLDER_TOP_THRESHOLD_PX = 140
-
 /** 单个对话的完整视图：断线条 / 错误条 / 消息流 / 审批条 / 输入区。 */
 export function ChatView(props: ChatViewProps): ReactNode {
   const { state } = props
@@ -212,219 +184,51 @@ export function ChatView(props: ChatViewProps): ReactNode {
     props.onSetSheet?.(next)
   }
   const inChildView = props.childView !== null && props.childView !== undefined
-  const listRef = useRef<HTMLDivElement>(null)
-  const olderSentinelRef = useRef<HTMLDivElement>(null)
-  const pinnedRef = useRef(true)
-  const prependAnchorRef = useRef<{
-    scrollHeight: number
-    scrollTop: number
-    firstItemId: string | undefined
-    async: boolean
-  } | null>(null)
-  const loadingOlderRef = useRef(false)
   const viewKey = inChildView ? `child:${props.childView!.childRef}` : `chat:${state.deviceId}:${state.chatId}`
-  const prevViewKeyRef = useRef(viewKey)
-  const [visibleBlocks, setVisibleBlocks] = useState(INITIAL_VISIBLE_BLOCKS)
-  const [showJumpBottom, setShowJumpBottom] = useState(false)
-
-  // 切换对话或进出子会话时重置窗口与置底状态。
-  useEffect(() => {
-    if (prevViewKeyRef.current === viewKey) return
-    prevViewKeyRef.current = viewKey
-    setVisibleBlocks(INITIAL_VISIBLE_BLOCKS)
-    pinnedRef.current = true
-    prependAnchorRef.current = null
-    loadingOlderRef.current = false
-    setShowJumpBottom(false)
-  }, [viewKey])
-
   const displayItems = inChildView ? props.childView!.items : state.items
-  const itemCount = displayItems.length
-  const blockStarts = computeVisualBlockStarts(
+  const hasRemoteOlder = !inChildView && props.hasMoreHistory === true && props.onLoadOlderHistory !== undefined
+
+  const {
+    listRef,
+    olderSentinelRef,
+    visibleItems,
+    startIndex,
+    hiddenCount,
+    canLoadOlder,
+    showJumpBottom,
+    focusTarget,
+    loadOlder,
+    handleScroll,
+    jumpToBottom,
+    pinToBottom,
+    focusTool,
+  } = useChatScrollWindow({
+    viewKey,
     displayItems,
     v3,
-    features.has('subagents'),
-    features.has('toolOutput'),
-  )
-  const totalBlocks = blockStarts.length
-  const visibleStartBlock = Math.max(0, totalBlocks - visibleBlocks)
-  const startIndex = blockStarts[visibleStartBlock] ?? 0
-  const hiddenCount = visibleStartBlock
-  const visibleItems = startIndex === 0 ? displayItems : displayItems.slice(startIndex)
-  const hasRemoteOlder = !inChildView && props.hasMoreHistory === true && props.onLoadOlderHistory !== undefined
-  const canLoadOlder = hiddenCount > 0 || hasRemoteOlder
-  const firstVisibleId = visibleItems[0]?.id
-  const lastText = displayItems[itemCount - 1]
-  const signature = `${viewKey}:${itemCount}:${firstVisibleId ?? ''}:${lastText?.kind ?? ''}:${lastText !== undefined && 'text' in lastText ? lastText.text.length : 0}:${props.synced ? 1 : 0}`
-
-  const loadOlder = useCallback((): void => {
-    if (hiddenCount > 0) {
-      if (loadingOlderRef.current) return
-      const node = listRef.current
-      if (node !== null) {
-        prependAnchorRef.current = {
-          scrollHeight: node.scrollHeight,
-          scrollTop: node.scrollTop,
-          firstItemId: firstVisibleId,
-          async: false,
-        }
-      }
-      loadingOlderRef.current = true
-      setVisibleBlocks(count => count + LOAD_OLDER_BLOCKS)
-      return
-    }
-    if (!hasRemoteOlder || props.loadingOlderHistory === true || loadingOlderRef.current) return
-    const node = listRef.current
-    if (node !== null) {
-      prependAnchorRef.current = {
-        scrollHeight: node.scrollHeight,
-        scrollTop: node.scrollTop,
-        firstItemId: firstVisibleId,
-        async: true,
-      }
-    }
-    loadingOlderRef.current = true
-    setVisibleBlocks(count => Math.max(count, totalBlocks) + 120)
-    void Promise.resolve(props.onLoadOlderHistory?.()).finally(() => {
-      loadingOlderRef.current = false
-    })
-  }, [hiddenCount, hasRemoteOlder, props.loadingOlderHistory, props.onLoadOlderHistory, firstVisibleId, totalBlocks])
-
-  useLayoutEffect(() => {
-    const node = listRef.current
-    if (node === null) return
-    const anchor = prependAnchorRef.current
-    if (anchor !== null) {
-      if (anchor.async && firstVisibleId === anchor.firstItemId && props.loadingOlderHistory === true) {
-        return
-      }
-      prependAnchorRef.current = null
-      loadingOlderRef.current = false
-      const delta = node.scrollHeight - anchor.scrollHeight
-      if (delta > 0) node.scrollTop = anchor.scrollTop + delta
-      return
-    }
-    loadingOlderRef.current = false
-    if (pinnedRef.current) {
-      node.scrollTop = node.scrollHeight
-      if (hiddenCount > 0 && node.clientHeight > 0 && node.scrollHeight <= node.clientHeight + 16) {
-        setVisibleBlocks(count => count + AUTO_FILL_STEP_BLOCKS)
-      }
-    }
-  }, [signature, visibleBlocks, hiddenCount, firstVisibleId, props.loadingOlderHistory])
-
-  // 顶部的加载哨兵进入视口（且用户已离开底部）时自动渐进加载更早历史。
-  useEffect(() => {
-    const root = listRef.current
-    const sentinel = olderSentinelRef.current
-    if (root === null || sentinel === null || !canLoadOlder || typeof IntersectionObserver === 'undefined') {
-      return
-    }
-    const observer = new IntersectionObserver(
-      entries => {
-        if (entries.some(entry => entry.isIntersecting) && !pinnedRef.current) {
-          loadOlder()
-        }
-      },
-      { root, rootMargin: `${LOAD_OLDER_TOP_THRESHOLD_PX}px 0px 0px 0px` },
-    )
-    observer.observe(sentinel)
-    return () => observer.disconnect()
-  }, [canLoadOlder, loadOlder])
-
-  const handleScroll = useCallback((): void => {
-    const node = listRef.current
-    if (node === null) return
-    const distance = node.scrollHeight - node.scrollTop - node.clientHeight
-    const nearBottom = distance <= STICKY_BOTTOM_THRESHOLD_PX
-    pinnedRef.current = nearBottom
-    setShowJumpBottom(!nearBottom && node.scrollHeight > node.clientHeight + 120)
-    if (
-      !nearBottom &&
-      node.scrollHeight > node.clientHeight + 40 &&
-      node.scrollTop <= LOAD_OLDER_TOP_THRESHOLD_PX &&
-      canLoadOlder &&
-      !loadingOlderRef.current &&
-      props.loadingOlderHistory !== true
-    ) {
-      loadOlder()
-    }
-  }, [canLoadOlder, loadOlder, props.loadingOlderHistory])
-
-  const jumpToBottom = useCallback((): void => {
-    const node = listRef.current
-    pinnedRef.current = true
-    setShowJumpBottom(false)
-    if (node !== null) node.scrollTop = node.scrollHeight
-  }, [])
-
-  const [focusTarget, setFocusTarget] = useState<{ toolId: string; seq: number } | undefined>(undefined)
-  const externalFocusTool = props.externalFocusTool
-
-  const focusTool = useCallback(
-    (toolId: string): void => {
-      setFocusTarget(previous => ({ toolId, seq: (previous?.seq ?? 0) + 1 }))
-      const targetIndex = displayItems.findIndex(
-        item => item.kind === 'tool' && item.toolId === toolId,
-      )
-      if (targetIndex >= 0 && targetIndex < startIndex) {
-        let blockIdx = 0
-        for (let i = 0; i < blockStarts.length; i += 1) {
-          if (blockStarts[i]! <= targetIndex) blockIdx = i
-          else break
-        }
-        pinnedRef.current = false
-        setVisibleBlocks(Math.max(visibleBlocks, totalBlocks - blockIdx))
-      }
-      const scrollToNode = (): void => {
-        const root = listRef.current
-        if (root === null) return
-        const escaped =
-          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-            ? CSS.escape(toolId)
-            : toolId.replace(/["\\]/g, '\\$&')
-        const el = root.querySelector(`[data-tool-id="${escaped}"]`)
-        if (el !== null && typeof el.scrollIntoView === 'function') {
-          pinnedRef.current = false
-          el.scrollIntoView({ block: 'center', behavior: 'smooth' })
-        }
-      }
-      if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => requestAnimationFrame(scrollToNode))
-      } else {
-        scrollToNode()
-      }
-    },
-    [displayItems, startIndex, blockStarts, visibleBlocks, totalBlocks],
-  )
-
-  const focusToolRef = useRef(focusTool)
-  focusToolRef.current = focusTool
-  const handledExternalFocusSeqRef = useRef<number | null>(null)
-
-  useEffect(() => {
-    if (externalFocusTool === undefined) return
-    if (handledExternalFocusSeqRef.current === externalFocusTool.seq) return
-    handledExternalFocusSeqRef.current = externalFocusTool.seq
-    focusToolRef.current(externalFocusTool.toolId)
-  }, [externalFocusTool])
+    hasSubagents: features.has('subagents'),
+    hasToolOutput: features.has('toolOutput'),
+    synced: props.synced,
+    hasRemoteOlder,
+    loadingOlderHistory: props.loadingOlderHistory === true,
+    ...(props.onLoadOlderHistory === undefined ? {} : { onLoadOlderHistory: props.onLoadOlderHistory }),
+    ...(props.externalFocusTool === undefined ? {} : { externalFocusTool: props.externalFocusTool }),
+  })
 
   const handleSend = useCallback(
     (text: string): void => {
-      pinnedRef.current = true
-      setShowJumpBottom(false)
+      pinToBottom()
       props.onSend(text)
     },
-    [props.onSend],
+    [pinToBottom, props.onSend],
   )
 
   const handleSendV3 = useCallback(
     (input: ChatSendV3Input, options: ComposerSendOptions): Promise<boolean> => {
-      pinnedRef.current = true
-      setShowJumpBottom(false)
+      pinToBottom()
       return props.onSendV3 ? props.onSendV3(input, options) : Promise.resolve(false)
     },
-    [props.onSendV3],
+    [pinToBottom, props.onSendV3],
   )
 
   const offline = !props.connectionOpen || !props.deviceOnline
@@ -497,70 +301,23 @@ export function ChatView(props: ChatViewProps): ReactNode {
 
   return (
     <div className="chat-view">
-      {!props.connectionOpen ? (
-        <div className="cbreak" role="status">
-          <span className="spin" aria-hidden="true" />
-          {CHAT_UI.reconnectBar}
-        </div>
-      ) : !props.deviceOnline ? (
-        <div className="cbreak" role="status">
-          <Icon name="warn" />
-          {CHAT_UI.offlineBar}
-        </div>
-      ) : reconcile ? (
-        <div className="cbreak" role="status">
-          <span className="spin" aria-hidden="true" />
-          {CHAT_UI.syncingBar}
-        </div>
-      ) : null}
-      {props.catalogStatus === 'host-unsupported' ? (
-        <div className="cbreak warn" role="status">
-          <Icon name="refresh" />
-          <span className="grow">{CHAT_UI.catalogReopen}</span>
-        </div>
-      ) : null}
-      {inChildView ? (
-        <div className="cbreak info" role="status">
-          <Icon name="agent" />
-          <span className="grow">{CHAT_UI.childBanner(props.childView!.title)}</span>
-          <button
-            type="button"
-            className="btn sm"
-            onClick={() => props.onCloseChildSession?.()}
-          >
-            {CHAT_UI.childBack}
-          </button>
-        </div>
-      ) : state.revert?.staged === true ? (
-        <div className="cbreak warn" role="status">
-          <Icon name="undo" />
-          <span className="grow">
-            {CHAT_UI.revertBanner(state.revert.files?.length ?? 0)}
-          </span>
-          {props.onRevertClear !== undefined ? (
-            <button
-              type="button"
-              className="btn sm"
-              disabled={offline}
-              onClick={props.onRevertClear}
-            >
-              <Icon name="redo" />
-              {CHAT_UI.revertRestore}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-      {state.error === undefined ? null : (
-        <div className="cerror" role="alert" title={state.error.message}>
-          <Icon name="alert" />
-          <span className="grow">
-            {chatErrorText(state.error.kind)}
-            {state.error.kind === 'engine' || state.error.kind === 'internal' ? (
-              <small className="cerror-detail">{state.error.message}</small>
-            ) : null}
-          </span>
-        </div>
-      )}
+      <ChatViewBanners
+        connectionOpen={props.connectionOpen}
+        deviceOnline={props.deviceOnline}
+        reconcile={reconcile}
+        offline={offline}
+        {...(props.catalogStatus === undefined ? {} : { catalogStatus: props.catalogStatus })}
+        inChildView={inChildView}
+        {...(props.childView === null || props.childView === undefined
+          ? {}
+          : { childTitle: props.childView.title })}
+        {...(state.revert === undefined ? {} : { revert: state.revert })}
+        {...(state.error === undefined ? {} : { error: state.error })}
+        {...(props.onCloseChildSession === undefined
+          ? {}
+          : { onCloseChildSession: props.onCloseChildSession })}
+        {...(props.onRevertClear === undefined ? {} : { onRevertClear: props.onRevertClear })}
+      />
       <div className="cscroll-wrap">
         <div className="cscroll" ref={listRef} onScroll={handleScroll}>
           {inChildView && props.childView!.loading ? (

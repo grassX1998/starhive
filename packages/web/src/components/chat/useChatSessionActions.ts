@@ -8,7 +8,8 @@ import type {
 } from '@starhive/protocol'
 import { useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 
-import { ConnectionError, type UiConnection } from '../../conn/UiConnection'
+import { ConnectionError } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
 import type { ChatAction, ChatState, ChatUserItem } from '../../state/chatStore'
 import { newClientMessageId, type ComposerSendOptions } from './ChatComposer'

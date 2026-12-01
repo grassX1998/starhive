@@ -1,5 +1,6 @@
 export * from './chatSchemas/primitives.js'
 export * from './chatSchemas/events.js'
+export * from './chatSchemas/project.js'
 export * from './chatSchemas/rpcCore.js'
 export * from './chatSchemas/rpcV3.js'
 export * from './chatSchemas/frameBudget.js'

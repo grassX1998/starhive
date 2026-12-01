@@ -8,7 +8,6 @@ import type {
   ChatEngine,
   ChatMode,
   ChatRewindFilesResponse,
-  ChatSendDelivery,
 } from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
@@ -27,19 +26,18 @@ import type {
 import { ClaudeApprovalManager } from './claude/approvals.js'
 import { ClaudeCatalogStore } from './claude/catalog.js'
 import { ClaudeControlChannel, loadClaudeMcpServers } from './claude/control.js'
+import { buildArgs } from './claude/helpers.js'
 import {
-  buildArgs,
-  buildSendText,
-  classifyError,
-  composeUserText,
-  errorMessage,
-  isObject,
-  nonNegativeInt,
-  readImageBlocks,
-  stringArray,
-  waitForExit,
-} from './claude/helpers.js'
+  attachClaudeChild,
+  type ClaudeLifecycleHost,
+  type ClaudeSpawnContext,
+} from './claude/lifecycle.js'
 import { ClaudeDeliveryQueue } from './claude/queue.js'
+import {
+  buildClaudeSpawnEnv,
+  sendClaudeMessage,
+  type ClaudeSessionOpsHost,
+} from './claude/sessionOps.js'
 import { ClaudeStreamTracker } from './claude/stream.js'
 import { ClaudeSubagentTracker } from './claude/subagents.js'
 import {
@@ -51,12 +49,10 @@ import {
   STDERR_LIMIT,
   type ActiveTurn,
   type ClaudeAdapterOptions,
-  type CommandRecord,
   type SpawnLike,
 } from './claude/types.js'
-import { buildPlanEnv } from '../host/planWatcher.js'
-import { killChildOrGroup } from './shared/process.js'
-import { applyExtraPathDirs, collectSecretValues, redactSecrets } from './shared/redactor.js'
+import { appendTail, killChildOrGroup, waitForExit } from './shared/process.js'
+import { collectSecretValues, redactSecrets } from './shared/redactor.js'
 
 export type { ClaudeAdapterOptions }
 
@@ -76,6 +72,8 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private readonly stream: ClaudeStreamTracker
   private readonly approvals: ClaudeApprovalManager
   private readonly control: ClaudeControlChannel
+  private readonly deliveryQueue = new ClaudeDeliveryQueue()
+  private readonly sessionHost: ClaudeSessionOpsHost
 
   private child: ChildProcessWithoutNullStreams | null = null
   private mode: ChatMode = 'default'
@@ -90,33 +88,23 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private exitedSent = false
   private receivedInit = false
   private resumeFallbackUsed = false
-  private spawnContext: {
-    options: EngineStartOptions
-    env: NodeJS.ProcessEnv
-    mcpServers: Record<string, unknown> | undefined
-  } | null = null
+  private spawnContext: ClaudeSpawnContext | null = null
 
   private turnCounter = 0
   private activeTurn: ActiveTurn | null = null
   private interruptRequested = false
   private interruptTimer: NodeJS.Timeout | null = null
-
   private lastMessageUuid: string | undefined
   private preparedUserUuid: string | undefined
   private turnWrittenPlanPath: string | undefined
   private firstUserPrompt: string | undefined
-
   private stderrText = ''
   private startupResumeError = false
   private redactValues: string[] = []
   private resultsInFlight = 0
-
-  private readonly deliveryQueue = new ClaudeDeliveryQueue()
-
   private compactionActive = false
   private compactionTrigger: 'auto' | 'manual' = 'auto'
   private manualCompactionPending = false
-
   private resultChain: Promise<void> = Promise.resolve()
 
   constructor(options: ClaudeAdapterOptions) {
@@ -176,6 +164,55 @@ class ClaudeEngineAdapter implements EngineAdapter {
       writeControlResponse: (id, response) => this.control.writeResponse(id, response),
       writeControlResponseAwait: (id, response) => this.control.writeResponseAwait(id, response),
     })
+    this.sessionHost = {
+      isClosed: () => this.closed,
+      hasChild: () => this.child !== null,
+      getSessionId: () => this.sessionId,
+      getResumeId: () => this.resumeId,
+      getActiveTurn: () => this.activeTurn,
+      setActiveTurn: turn => {
+        this.activeTurn = turn
+      },
+      nextTurnId: () => `turn-${++this.turnCounter}`,
+      getLastMessageUuid: () => this.lastMessageUuid,
+      setLastMessageUuid: uuid => {
+        this.lastMessageUuid = uuid
+      },
+      consumePreparedUserUuid: () => {
+        const value = this.preparedUserUuid
+        this.preparedUserUuid = undefined
+        return value
+      },
+      getFirstUserPrompt: () => this.firstUserPrompt,
+      setFirstUserPrompt: prompt => {
+        this.firstUserPrompt = prompt
+      },
+      setManualCompactionPending: value => {
+        this.manualCompactionPending = value
+      },
+      resetTurnWrittenPlanPath: () => {
+        this.turnWrittenPlanPath = undefined
+      },
+      isInterruptRequested: () => this.interruptRequested,
+      setInterruptRequested: value => {
+        this.interruptRequested = value
+      },
+      clearInterruptTimer: () => this.clearInterruptTimer(),
+      hasReceivedInit: () => this.receivedInit,
+      hasUsedResumeFallback: () => this.resumeFallbackUsed,
+      hasForkFrom: () => this.spawnContext?.options.forkFrom !== undefined,
+      markStartupResumeError: () => {
+        this.startupResumeError = true
+      },
+      writeJson: frame => this.writeJson(frame),
+      emit: event => this.emit(event),
+      emitQueue: () => this.emitQueue(),
+      finishTurn: (turn, state, reason) => this.finishTurn(turn, state, reason),
+      redact: text => this.redact(text),
+      deliveryQueue: this.deliveryQueue,
+      control: this.control,
+      stream: this.stream,
+    }
   }
 
   async start(options: EngineStartOptions): Promise<void> {
@@ -194,20 +231,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     }
 
     const mcpServers = await loadClaudeMcpServers(options.runtime)
-    const env: NodeJS.ProcessEnv = { ...this.baseEnv }
-    for (const key of Object.keys(env)) {
-      if (key === 'CLAUDECODE' || key.startsWith('CLAUDE_CODE_') || key.startsWith('CLAUDE_AGENT_SDK')) delete env[key]
-    }
-    env.CLAUDE_CONFIG_DIR = options.runtime.configDir
-    env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING = '1'
-    Object.assign(env, options.runtime.env, buildPlanEnv(options.chatId, options.planDir))
-    applyExtraPathDirs(env, options.runtime.extraPathDirs)
-    if (options.runtime.authMode === 'subscription') {
-      delete env.ANTHROPIC_BASE_URL
-      delete env.ANTHROPIC_AUTH_TOKEN
-      delete env.ANTHROPIC_API_KEY
-    }
-
+    const env = buildClaudeSpawnEnv(this.baseEnv, options)
     this.spawnContext = { options, env, mcpServers }
     this.receivedInit = false
     this.resumeFallbackUsed = false
@@ -229,7 +253,6 @@ class ClaudeEngineAdapter implements EngineAdapter {
     })
     this.child = child
     this.attachChild(child)
-
     this.control.registerRequest(
       'initialize',
       this.control.writeRequest({
@@ -262,102 +285,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   async send(payload: SendPayload): Promise<void> {
-    if (this.closed) throw new Error('claude adapter is closed')
-    if (this.child === null) throw new Error('claude adapter is not started')
-    if (payload.shell !== undefined) {
-      throw new Error('claude adapter does not support shell input')
-    }
-    if (payload.delivery === 'steer' || payload.delivery === 'next') {
-      throw new Error(`claude adapter does not support delivery ${payload.delivery}`)
-    }
-
-    const running = this.activeTurn !== null
-    if (running && payload.delivery === undefined) {
-      throw new Error('claude adapter already has an active turn')
-    }
-    const queued = running && payload.delivery !== undefined
-
-    const text = buildSendText(payload)
-    if (text.trim().toLowerCase().startsWith('/compact')) this.manualCompactionPending = true
-    if (
-      this.resumeId === undefined &&
-      this.firstUserPrompt === undefined &&
-      payload.command === undefined &&
-      payload.shell === undefined
-    ) {
-      const trimmedPrompt = payload.text.trim()
-      if (trimmedPrompt.length > 0) this.firstUserPrompt = trimmedPrompt.slice(0, 1_000)
-    }
-
-    const attachments = payload.attachments ?? []
-    const images = await readImageBlocks(attachments)
-    if (this.closed) throw new Error('claude adapter is closed')
-    if (!queued && this.activeTurn !== null) {
-      throw new Error('claude adapter already has an active turn')
-    }
-
-    const wasPrepared = this.preparedUserUuid !== undefined
-    const uuid = this.preparedUserUuid ?? payload.clientMessageId ?? randomUUID()
-    this.preparedUserUuid = undefined
-    const composed = composeUserText(text, attachments)
-    const content: unknown[] = [...images]
-    if (composed.length > 0) content.push({ type: 'text', text: composed })
-    const priority =
-      payload.delivery === 'queue' ? 'later' : payload.delivery === 'interrupt' ? 'now' : undefined
-    const frame = {
-      type: 'user',
-      ...(priority !== undefined ? { priority } : {}),
-      uuid,
-      message: { role: 'user', content },
-      parent_tool_use_id: null,
-      session_id: this.sessionId ?? '',
-    }
-
-    let record: CommandRecord | undefined
-    if (queued) {
-      record = this.deliveryQueue.add({
-        uuid,
-        clientMessageId: payload.clientMessageId ?? uuid,
-        text,
-        delivery: payload.delivery as ChatSendDelivery,
-      })
-      this.emitQueue()
-    }
-    try {
-      this.writeJson(frame)
-    } catch (error) {
-      if (record !== undefined) {
-        this.deliveryQueue.remove(uuid)
-        this.emitQueue()
-      }
-      throw error
-    }
-    if (!queued) {
-      if (payload.delivery !== undefined && payload.clientMessageId !== undefined) {
-        this.emit({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
-      }
-      if (!wasPrepared) {
-        const prevUuid = this.lastMessageUuid
-        this.lastMessageUuid = uuid
-        this.emit({
-          type: 'message_anchor',
-          role: 'user',
-          ...(payload.clientMessageId !== undefined
-            ? { clientMessageId: payload.clientMessageId }
-            : {}),
-          nativeSession: this.sessionId ?? this.resumeId ?? '',
-          claude: {
-            userUuid: uuid,
-            ...(prevUuid !== undefined ? { prevUuid } : {}),
-          },
-        })
-      }
-      const turnId = `turn-${++this.turnCounter}`
-      this.activeTurn = { id: turnId, commandUuid: uuid }
-      this.turnWrittenPlanPath = undefined
-      this.interruptRequested = false
-      this.emit({ type: 'turn_started', turnId })
-    }
+    return sendClaudeMessage(this.sessionHost, payload)
   }
 
   async interrupt(): Promise<void> {
@@ -508,84 +436,8 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.queue.close()
   }
 
-  // -------------------------------------------------------------------------
-  // 子进程与协议帧
-  // -------------------------------------------------------------------------
-
   private attachChild(child: ChildProcessWithoutNullStreams): void {
-    let buffer = ''
-    child.stdout.setEncoding('utf8')
-    child.stdout.on('data', (chunk: string) => {
-      buffer += chunk
-      let index = buffer.indexOf('\n')
-      while (index >= 0) {
-        const line = buffer.slice(0, index).trim()
-        buffer = buffer.slice(index + 1)
-        if (line.length > 0) this.handleLine(line)
-        index = buffer.indexOf('\n')
-      }
-    })
-
-    child.stderr.setEncoding('utf8')
-    child.stderr.on('data', (chunk: string) => {
-      this.stderrText += chunk
-      if (this.stderrText.length > STDERR_LIMIT) {
-        this.stderrText = this.stderrText.slice(-STDERR_LIMIT)
-      }
-    })
-
-    child.once('error', error => {
-      if (this.child !== child) return
-      this.clearInterruptTimer()
-      this.emit({ type: 'error', kind: 'engine', message: this.redact(error.message) })
-      this.finishExit(null)
-    })
-
-    child.once('close', (code, signal) => {
-      if (this.child !== child) return
-      this.clearInterruptTimer()
-      const interrupted = this.interruptRequested
-      this.interruptRequested = false
-      const detail = this.stderrText.trim()
-      // 若带 --resume 启动但磁盘上并无对应会话（如首轮仅执行本地 /resume 命令），自动降级为新会话重拉一次。
-      if (
-        !this.closing &&
-        !interrupted &&
-        !this.exitedSent &&
-        code !== 0 &&
-        !this.receivedInit &&
-        !this.resumeFallbackUsed &&
-        this.resumeId !== undefined &&
-        this.spawnContext !== null &&
-        this.spawnContext.options.forkFrom === undefined &&
-        (this.startupResumeError || /No conversation found with session ID/i.test(detail))
-      ) {
-        this.resumeFallbackUsed = true
-        this.startupResumeError = false
-        this.resumeId = undefined
-        this.sessionId = undefined
-        this.stderrText = ''
-        this.control.resolveAllWaiters()
-        const { options: prevOptions, env, mcpServers } = this.spawnContext
-        const freshOptions: EngineStartOptions = { ...prevOptions }
-        delete freshOptions.resumeId
-        this.spawnContext = { options: freshOptions, env, mcpServers }
-        this.stream.resetUsageBaseline(false)
-        this.emit({ type: 'anchor_generation', reason: 'rebuild' })
-        this.spawnChild(freshOptions, env, mcpServers)
-        return
-      }
-      if (!this.closing && !interrupted && !this.exitedSent && code !== 0) {
-        const fallback =
-          code !== null ? `引擎异常退出（代码 ${code}）` : `引擎异常退出（信号 ${signal ?? 'unknown'}）`
-        this.emit({
-          type: 'error',
-          kind: 'engine',
-          message: this.redact(detail.length > 0 ? detail : fallback),
-        })
-      }
-      this.finishExit(code)
-    })
+    attachClaudeChild(this.lifecycleHost(), child)
   }
 
   private finishExit(code: number | null): void {
@@ -602,120 +454,78 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.queue.close()
   }
 
-  private handleLine(line: string): void {
-    let frame: unknown
-    try {
-      frame = JSON.parse(line)
-    } catch {
-      return
-    }
-    if (!isObject(frame)) return
-    this.noteSession(frame['session_id'])
-
-    const type = frame['type']
-    if (type === 'system') {
-      this.handleSystemFrame(frame)
-      return
-    }
-    if (type === 'sdk_status') {
-      this.handleStatusFrame(frame['status'], frame['metadata'])
-      return
-    }
-    if (type === 'compact_progress') {
-      this.handleCompactProgress(frame['event'])
-      return
-    }
-    if (type === 'command_lifecycle') {
-      this.handleCommandLifecycle(frame)
-      return
-    }
-    if (type === 'stream_event') {
-      this.stream.handleStreamEvent(frame['event'])
-      return
-    }
-    if (type === 'assistant') {
-      this.stream.handleAssistant(frame)
-      return
-    }
-    if (type === 'user') {
-      this.stream.handleToolResults(frame)
-      return
-    }
-    if (type === 'result') {
-      this.resultsInFlight += 1
-      this.resultChain = this.resultChain
-        .then(() => this.handleResult(frame))
-        .catch(error => {
-          this.emit({ type: 'error', kind: 'internal', message: this.redact(errorMessage(error)) })
-        })
-        .finally(() => {
+  private lifecycleHost(): ClaudeLifecycleHost {
+    return {
+      catalogStore: this.catalogStore,
+      subagents: this.subagents,
+      stream: this.stream,
+      approvals: this.approvals,
+      control: this.control,
+      sessionHost: this.sessionHost,
+      isClosing: () => this.closing,
+      isExitedSent: () => this.exitedSent,
+      getReceivedInit: () => this.receivedInit,
+      setReceivedInit: value => {
+        this.receivedInit = value
+      },
+      getResumeFallbackUsed: () => this.resumeFallbackUsed,
+      setResumeFallbackUsed: value => {
+        this.resumeFallbackUsed = value
+      },
+      getStartupResumeError: () => this.startupResumeError,
+      setStartupResumeError: value => {
+        this.startupResumeError = value
+      },
+      getResumeId: () => this.resumeId,
+      setResumeId: value => {
+        this.resumeId = value
+      },
+      setSessionId: value => {
+        this.sessionId = value
+      },
+      getStderrText: () => this.stderrText,
+      appendStderrText: (chunk, limit) => {
+        this.stderrText = appendTail(this.stderrText, chunk, limit)
+      },
+      resetStderrText: () => {
+        this.stderrText = ''
+      },
+      isCurrentChild: child => this.child === child,
+      getSpawnContext: () => this.spawnContext,
+      setSpawnContext: ctx => {
+        this.spawnContext = ctx
+      },
+      takeInterruptRequested: () => {
+        const value = this.interruptRequested
+        this.interruptRequested = false
+        return value
+      },
+      clearInterruptTimer: () => this.clearInterruptTimer(),
+      spawnChild: (options, env, mcpServers) => this.spawnChild(options, env, mcpServers),
+      finishExit: code => this.finishExit(code),
+      noteSession: value => this.noteSession(value),
+      maybeStartEngineTurn: () => this.maybeStartEngineTurn(),
+      enqueueResultFrame: run => {
+        this.resultsInFlight += 1
+        this.resultChain = this.resultChain.then(run).finally(() => {
           this.resultsInFlight -= 1
         })
-      return
+      },
+      getCompactionActive: () => this.compactionActive,
+      setCompactionActive: value => {
+        this.compactionActive = value
+      },
+      getCompactionTrigger: () => this.compactionTrigger,
+      setCompactionTrigger: value => {
+        this.compactionTrigger = value
+      },
+      getManualCompactionPending: () => this.manualCompactionPending,
+      setManualCompactionPending: value => {
+        this.manualCompactionPending = value
+      },
+      emit: event => this.emit(event),
+      redact: text => this.redact(text),
     }
-    if (type === 'control_request') {
-      this.approvals.handleControlRequest(frame)
-      return
-    }
-    if (type === 'control_response') {
-      this.control.handleResponse(frame['response'])
-      return
-    }
-    if (type === 'control_cancel_request') {
-      const requestId = frame['request_id']
-      if (typeof requestId === 'string') this.approvals.cancel(requestId)
-    }
-  }
-
-  private handleSystemFrame(frame: Record<string, unknown>): void {
-    const subtype = frame['subtype']
-    if (subtype === 'init') {
-      this.noteSession(frame['session_id'])
-      this.handleSystemInit(frame)
-      return
-    }
-    if (subtype === 'commands_changed') {
-      const commands = frame['commands']
-      if (Array.isArray(commands)) this.catalogStore.setRichCommands(commands)
-      this.catalogStore.emitCatalog()
-      return
-    }
-    if (subtype === 'session_title_changed') {
-      this.control.noteNativeTitle(frame['title'])
-      return
-    }
-    if (subtype === 'compact_boundary') {
-      this.handleCompactBoundary(frame)
-      return
-    }
-    if (subtype === 'status') {
-      this.handleStatusFrame(frame['status'], frame['metadata'])
-      if (frame['status'] === 'requesting' && stringArray(frame['user_message_uuids']).length === 0) {
-        this.maybeStartEngineTurn()
-      }
-      return
-    }
-    if (subtype === 'task_started') {
-      this.subagents.handleTaskStarted(frame)
-      return
-    }
-    if (subtype === 'task_progress') {
-      this.subagents.handleTaskProgress(frame)
-      return
-    }
-    if (subtype === 'task_updated') {
-      this.subagents.handleTaskUpdated(frame)
-      return
-    }
-    if (subtype === 'task_notification') {
-      this.subagents.handleTaskNotification(frame)
-      return
-    }
-    if (subtype === 'background_tasks_changed') {
-      this.subagents.handleBackgroundTasksChanged(frame['tasks'])
-      return
-    }
-    this.noteSession(frame['session_id'])
   }
 
   private maybeStartEngineTurn(): void {
@@ -736,141 +546,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   private noteSession(value: unknown): void {
-    if (typeof value !== 'string' || value.length === 0) return
-    if (value === this.sessionId) return
+    if (typeof value !== 'string' || value.length === 0 || value === this.sessionId) return
     this.sessionId = value
     this.emit({ type: 'engine_session', resumeId: value })
-  }
-
-  private handleSystemInit(frame: Record<string, unknown>): void {
-    this.receivedInit = true
-    this.catalogStore.setTerminalCommands(frame['terminal_slash_commands'])
-    const slashCommands = stringArray(frame['slash_commands'])
-    if (slashCommands.length > 0) this.catalogStore.mergeCommandNames(slashCommands)
-    this.catalogStore.applyModel(frame['model'])
-    const capabilities = stringArray(frame['capabilities'])
-    this.catalogStore.queueCancelSupported = capabilities.includes('interrupt_cancel_queued_v1')
-    const skills = stringArray(frame['skills'])
-    if (skills.length > 0) this.catalogStore.setSkillNames(skills)
-    this.catalogStore.mergeAgentNames(stringArray(frame['agents']))
-    this.catalogStore.emitCatalog()
-  }
-
-  private handleStatusFrame(status: unknown, metadata: unknown): void {
-    if (status === 'compacting') {
-      this.startCompaction()
-      return
-    }
-    if (status === null && isObject(metadata) && metadata['compactResult'] === 'failed') {
-      this.compactionActive = false
-      this.emit({ type: 'compaction', phase: 'failed', trigger: this.compactionTrigger })
-    }
-  }
-
-  private handleCompactProgress(event: unknown): void {
-    if (!isObject(event)) return
-    if (event['type'] === 'compact_start') this.startCompaction()
-  }
-
-  private startCompaction(): void {
-    if (this.compactionActive) return
-    this.compactionActive = true
-    this.compactionTrigger = this.manualCompactionPending ? 'manual' : 'auto'
-    this.manualCompactionPending = false
-    this.emit({ type: 'compaction', phase: 'started', trigger: this.compactionTrigger })
-  }
-
-  private handleCompactBoundary(frame: Record<string, unknown>): void {
-    const metadata = isObject(frame['compact_metadata']) ? frame['compact_metadata'] : {}
-    const trigger = metadata['trigger'] === 'manual' ? 'manual' : 'auto'
-    const preTokens = nonNegativeInt(metadata['pre_tokens'])
-    this.compactionActive = false
-    this.compactionTrigger = trigger
-    this.emit({
-      type: 'compaction',
-      phase: 'completed',
-      trigger,
-      ...(preTokens !== undefined ? { preTokens } : {}),
-    })
-  }
-
-  private handleCommandLifecycle(frame: Record<string, unknown>): void {
-    const uuid = frame['command_uuid']
-    const state = frame['state']
-    if (typeof uuid !== 'string' || typeof state !== 'string') return
-    const record = this.deliveryQueue.get(uuid)
-    if (record === undefined) return
-
-    if (state === 'queued') {
-      if (record.state !== 'queued') {
-        record.state = 'queued'
-        this.emitQueue()
-      }
-      return
-    }
-    if (state === 'started') {
-      if (record.turnId === undefined) {
-        if (this.activeTurn !== null) {
-          this.finishTurn(this.activeTurn, 'interrupted', 'user_interrupt')
-        }
-        this.emit({ type: 'user_message_delivered', clientMessageId: record.clientMessageId })
-        if (record.state !== 'delivered') {
-          record.state = 'delivered'
-          this.emitQueue()
-        }
-        const prevUuid = this.lastMessageUuid
-        this.lastMessageUuid = uuid
-        this.emit({
-          type: 'message_anchor',
-          role: 'user',
-          clientMessageId: record.clientMessageId,
-          nativeSession: this.sessionId ?? this.resumeId ?? '',
-          claude: {
-            userUuid: uuid,
-            ...(prevUuid !== undefined ? { prevUuid } : {}),
-          },
-        })
-        const turnId = `turn-${++this.turnCounter}`
-        record.turnId = turnId
-        this.activeTurn = { id: turnId, commandUuid: uuid }
-        this.turnWrittenPlanPath = undefined
-        this.interruptRequested = false
-        this.emit({ type: 'turn_started', turnId })
-      } else if (record.state !== 'delivered') {
-        record.state = 'delivered'
-        this.emitQueue()
-      }
-      return
-    }
-    if (state === 'completed') {
-      if (record.turnId !== undefined && !record.finished) {
-        this.finishTurn({ id: record.turnId, commandUuid: uuid }, 'completed')
-      }
-      this.deliveryQueue.remove(uuid)
-      this.emitQueue()
-      return
-    }
-    if (state === 'cancelled') {
-      if (record.turnId !== undefined && !record.finished) {
-        this.finishTurn({ id: record.turnId, commandUuid: uuid }, 'interrupted', 'user_interrupt')
-      }
-      record.finished = true
-      if (record.state !== 'cancelled') {
-        record.state = 'cancelled'
-        this.emitQueue()
-      }
-      return
-    }
-    if (state === 'discarded' || state === 'refused') {
-      if (record.turnId !== undefined && !record.finished) {
-        this.finishTurn({ id: record.turnId, commandUuid: uuid }, 'failed')
-      }
-      record.finished = true
-      if (record.state !== 'failed') {
-        record.state = 'failed'
-        this.emitQueue()
-      }
-    }
   }
 
   private finishTurn(
@@ -894,59 +572,6 @@ class ClaudeEngineAdapter implements EngineAdapter {
       type: 'queue',
       items: this.deliveryQueue.toProtocolItems(this.catalogStore.queueCancelSupported),
     })
-  }
-
-  private async handleResult(frame: Record<string, unknown>): Promise<void> {
-    const isError = frame['is_error'] === true
-    const rawText = typeof frame['result'] === 'string' ? frame['result'] : undefined
-    const errors = stringArray(frame['errors'])
-    const errorText = rawText ?? errors.join('\n')
-    const interruptedBeforeResult = this.interruptRequested
-    if (
-      isError &&
-      !interruptedBeforeResult &&
-      !this.receivedInit &&
-      !this.resumeFallbackUsed &&
-      this.resumeId !== undefined &&
-      this.spawnContext?.options.forkFrom === undefined &&
-      /No conversation found with session ID/i.test(errorText)
-    ) {
-      this.startupResumeError = true
-      return
-    }
-    if (isError && !interruptedBeforeResult) {
-      this.emit({
-        type: 'error',
-        kind: classifyError(errorText),
-        message: this.redact(errorText.length > 0 ? errorText : '引擎执行失败'),
-      })
-    }
-    if (rawText !== undefined && rawText.length > 0) {
-      this.emit({ type: 'assistant_message', text: rawText })
-    }
-    this.stream.flushThinkingBlocks()
-
-    const turn = this.activeTurn
-    const interrupted = this.interruptRequested
-    const context = await this.control.fetchContextUsage()
-    const usages = this.stream.buildUsageEvents(frame, context)
-    for (const usage of usages) this.emit({ type: 'usage', ...usage })
-
-    this.activeTurn = null
-    this.deliveryQueue.markFinished(turn?.commandUuid)
-    this.interruptRequested = false
-    this.manualCompactionPending = false
-    this.clearInterruptTimer()
-    if (turn === null) return
-    this.emit({
-      type: 'turn_finished',
-      turnId: turn.id,
-      state: interrupted ? 'interrupted' : isError ? 'failed' : 'completed',
-      ...(interrupted ? { reason: 'user_interrupt' as const } : {}),
-    })
-    if (!interrupted && !isError) {
-      this.control.maybeGenerateFallbackTitle(this.firstUserPrompt)
-    }
   }
 
   private writeJson(frame: unknown): void {

@@ -1,6 +1,6 @@
-import { randomBytes, type X509Certificate } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import type { X509Certificate } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import {
   type AdminAuthVerifier,
@@ -16,7 +16,8 @@ import {
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
-import type { DeviceTlsMaterial } from '../mesh/certManager.js'
+import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
+import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import {
   generateDeviceIdentity,
   type DeviceIdentity,
@@ -31,14 +32,6 @@ import { WorkspaceSyncEngine, type SyncTransport } from './syncEngine.js'
 import { ensureWorkspaceSelfSignedTls, verifyWorkspacePeerCert } from './tls.js'
 
 const DEFAULT_ANTI_ENTROPY_MS = 30_000
-
-function atomicWriteFile(filePath: string, content: string, mode = 0o600): void {
-  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
-  const tmp = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-  writeFileSync(tmp, content, { mode })
-  chmodSync(tmp, mode)
-  renameSync(tmp, filePath)
-}
 
 export function workspaceStateDir(root: string): string {
   return join(root, 'state', 'workspace')
@@ -72,7 +65,7 @@ export function ensureLocalDeviceIdentity(root: string, preferredDeviceId?: stri
     }
   }
   const identity = generateDeviceIdentity(preferredDeviceId)
-  atomicWriteFile(filePath, `${JSON.stringify(identity, null, 2)}\n`, 0o600)
+  atomicWriteJsonSync(filePath, identity, 0o600)
   return identity
 }
 
@@ -87,7 +80,7 @@ export function readLocalDeviceIdentity(root: string): DeviceIdentity | null {
 }
 
 export function writeWorkspaceRootKey(root: string, rootPrivKeyB64: string): void {
-  atomicWriteFile(workspaceRootKeyPath(root), `${rootPrivKeyB64.trim()}\n`, 0o600)
+  atomicWriteFileSync(workspaceRootKeyPath(root), `${rootPrivKeyB64.trim()}\n`, 0o600)
 }
 
 export function readWorkspaceRootKey(root: string): string | undefined {
@@ -281,7 +274,7 @@ export class WorkspaceRuntime {
     now?: () => number
   }): WorkspaceRuntime {
     const stateDir = workspaceStateDir(input.root)
-    atomicWriteFile(workspaceIdentityPath(input.root), `${JSON.stringify(input.identity, null, 2)}\n`, 0o600)
+    atomicWriteJsonSync(workspaceIdentityPath(input.root), input.identity, 0o600)
     if (input.rootPrivKey !== undefined) {
       writeWorkspaceRootKey(input.root, input.rootPrivKey)
     }

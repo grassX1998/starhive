@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { useRef, useState } from 'react'
 
-import type { FsEntry } from '../../conn/UiConnection'
+import type { FsEntry } from '../../conn/types'
 import { FILE_TREE_UI, gitChangeMark } from '../../copy'
 import { Icon } from '../../icons'
 import { joinRemotePath, remoteBasename, remoteDirname } from './editorTypes'

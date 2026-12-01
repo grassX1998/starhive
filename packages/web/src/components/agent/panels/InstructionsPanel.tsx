@@ -12,7 +12,7 @@ import {
   withInstructionEngineAppend,
   withInstructions,
   withOverrideMode,
-} from '../agentModel'
+} from '../../../state/agent'
 import { overrideOf, type AgentPanelContext } from './shared'
 
 export function InstructionsPanel(ctx: AgentPanelContext): ReactNode {

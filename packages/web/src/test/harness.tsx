@@ -12,7 +12,9 @@ import { expect, vi } from 'vitest'
 
 import { App } from '../App'
 import type { ApiClient } from '../api/client'
-import type { SocketLike } from '../conn/UiConnection'
+import { ProjectsApi } from '../api/projects'
+import { ApiTransport } from '../api/transport'
+import type { SocketLike } from '../conn/types'
 import { NOW, iso, makeArtifact, makeConfig, makeDevice, makeSession, makeUpdate } from './fixtures'
 
 /** 测试用项目列表 REST 服务：GET/POST/DELETE /api/projects。 */
@@ -295,6 +297,24 @@ export function createFakeApi(options: FakeApiOptions = {}) {
       expiresAt: iso(3600_000),
       ...(options.installCommand === undefined ? {} : { installCommand: options.installCommand }),
     })),
+    listProjects: vi.fn(() =>
+      new ProjectsApi(
+        new ApiTransport({ fetchImpl: (input, init) => projectServer.fetchImpl(input, init) })
+          .request,
+      ).listProjects(),
+    ),
+    addProject: vi.fn((deviceId: string, path: string) =>
+      new ProjectsApi(
+        new ApiTransport({ fetchImpl: (input, init) => projectServer.fetchImpl(input, init) })
+          .request,
+      ).addProject(deviceId, path),
+    ),
+    removeProject: vi.fn((deviceId: string, path: string) =>
+      new ProjectsApi(
+        new ApiTransport({ fetchImpl: (input, init) => projectServer.fetchImpl(input, init) })
+          .request,
+      ).removeProject(deviceId, path),
+    ),
     setUnauthorizedHandler: vi.fn(),
   }
   return { ...api, projectServer }
@@ -312,7 +332,6 @@ export function renderApp(api: FakeApi, now = NOW): RenderAppResult {
   render(
     <App
       api={api as unknown as ApiClient}
-      fetch={api.projectServer.fetchImpl}
       createSocket={url => {
         const socket = new FakeSocket(url)
         sockets.push(socket)

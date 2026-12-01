@@ -1,0 +1,310 @@
+import { MANAGED_ENGINES } from '../engines.js'
+import type { EffectiveAgentConfig } from './effective.js'
+import type {
+  AgentConfig,
+  ModelCatalog,
+  ModelService,
+  SystemEngineSetting,
+  SystemEnginesConfig,
+} from './model.js'
+
+type SystemEngineKey = keyof SystemEnginesConfig
+
+/**
+ * 投影掉模型目录（agentConfig.v2 未协商的对端）。
+ * 默认模型 `defaultModels` 不受影响；返回新对象，不修改输入。
+ */
+export function projectModelServiceWithoutModels(model: ModelService): ModelService {
+  if (model.models === undefined) return model
+  const { models: _models, ...rest } = model
+  return rest
+}
+
+/** 未协商 agentConfig.v2 的 Web GET：配置里去掉 models。 */
+export function projectAgentConfigWithoutModels(config: AgentConfig): AgentConfig {
+  if (config.model.models === undefined) return config
+  return { ...config, model: projectModelServiceWithoutModels(config.model) }
+}
+
+/** 未协商 agentConfig.v2 的 broker：下发的有效配置去掉 models。 */
+export function projectEffectiveAgentConfigWithoutModels(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  if (config.model === null || config.model.models === undefined) return config
+  return { ...config, model: projectModelServiceWithoutModels(config.model) }
+}
+
+/** 未协商 engines.v2 的 Web GET：配置里去掉顶层 systemEngines 与 engineVersions.agy（A3）。 */
+export function projectAgentConfigWithoutSystemEngines(config: AgentConfig): AgentConfig {
+  const hasSystem = config.systemEngines !== undefined
+  const hasAgyVersion = config.engineVersions?.agy !== undefined
+  if (!hasSystem && !hasAgyVersion) return config
+  const { systemEngines: _systemEngines, ...rest } = config
+  if (!hasAgyVersion || rest.engineVersions === undefined) return rest
+  const { agy: _agy, ...otherVersions } = rest.engineVersions
+  if (Object.keys(otherVersions).length === 0) {
+    const { engineVersions: _ev, ...withoutEv } = rest
+    return withoutEv
+  }
+  return { ...rest, engineVersions: otherVersions }
+}
+
+/** 未协商 engines.v2 的 broker：apply 的有效配置去掉 systemEngines（A3/A4）。 */
+export function projectEffectiveAgentConfigWithoutSystemEngines(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  if (config.systemEngines === undefined) return config
+  const { systemEngines: _systemEngines, ...rest } = config
+  return rest
+}
+
+/**
+ * 删掉 systemEngines 里已不存在的设备键（A3）。`knownDeviceIds` 为 gateway 当前设备集合；
+ * devices 变空时去掉该字段。返回新对象，不修改输入。
+ */
+export function pruneSystemEngineDevices(
+  systemEngines: SystemEnginesConfig,
+  knownDeviceIds: Iterable<string>,
+): SystemEnginesConfig {
+  const known = new Set(knownDeviceIds)
+  const result: SystemEnginesConfig = {}
+  for (const [engine, setting] of Object.entries(systemEngines) as [
+    SystemEngineKey,
+    SystemEngineSetting | undefined,
+  ][]) {
+    if (setting === undefined) continue
+    if (setting.devices === undefined) {
+      result[engine] = { ...setting }
+      continue
+    }
+    const devices = Object.fromEntries(
+      Object.entries(setting.devices).filter(([deviceId]) => known.has(deviceId)),
+    )
+    const { devices: _devices, ...rest } = setting
+    result[engine] = Object.keys(devices).length > 0 ? { ...rest, devices } : rest
+  }
+  return result
+}
+
+/** 未协商 engines.v2 的 Web PUT（A3）：保留磁盘上的 systemEngines 与 engineVersions.agy 并清理已不存在设备键。 */
+export function preserveSystemEnginesOnLegacyPut(
+  incoming: AgentConfig,
+  stored: Pick<AgentConfig, 'systemEngines' | 'engineVersions'>,
+  knownDeviceIds: Iterable<string>,
+): AgentConfig {
+  const { systemEngines: _dropped, ...rest } = incoming
+  let next: AgentConfig = rest
+  if (stored.systemEngines !== undefined) {
+    next = { ...next, systemEngines: pruneSystemEngineDevices(stored.systemEngines, knownDeviceIds) }
+  }
+  if (stored.engineVersions?.agy !== undefined) {
+    next = {
+      ...next,
+      engineVersions: {
+        ...(next.engineVersions ?? {}),
+        agy: stored.engineVersions.agy,
+      },
+    }
+  }
+  return next
+}
+
+function projectModelCatalogWithoutPricing(
+  catalog: ModelCatalog | undefined,
+): ModelCatalog | undefined {
+  if (catalog === undefined) return undefined
+  let changed = false
+  const next: ModelCatalog = {}
+  for (const engine of MANAGED_ENGINES) {
+    const list = catalog[engine]
+    if (list === undefined) continue
+    next[engine] = list.map(entry => {
+      if (entry.pricing === undefined && entry.protocols === undefined) return entry
+      changed = true
+      const { pricing: _pricing, protocols: _protocols, ...rest } = entry
+      return rest
+    })
+  }
+  return changed ? next : catalog
+}
+
+function projectModelServiceWithoutPricing(model: ModelService): ModelService {
+  const models = projectModelCatalogWithoutPricing(model.models)
+  if (models === model.models) return model
+  return models === undefined ? model : { ...model, models }
+}
+
+/** 未协商 agentConfig.v3 的 Web GET：剥离 providers / engineAuth / engineVersions / opencode 与模型 pricing。 */
+export function projectAgentConfigWithoutV3(config: AgentConfig): AgentConfig {
+  const model = projectModelServiceWithoutPricing(config.model)
+  const hasV3Top =
+    config.providers !== undefined ||
+    config.engineAuth !== undefined ||
+    config.engineVersions !== undefined ||
+    config.opencode !== undefined
+  const hasEngineAuthOverride = Object.values(config.deviceOverrides).some(map =>
+    Object.keys(map).some(key => key.startsWith('engineAuth:')),
+  )
+  if (!hasV3Top && !hasEngineAuthOverride && model === config.model) return config
+  const {
+    providers: _providers,
+    engineAuth: _engineAuth,
+    engineVersions: _engineVersions,
+    opencode: _opencode,
+    ...rest
+  } = config
+  const deviceOverrides: AgentConfig['deviceOverrides'] = {}
+  for (const [deviceId, overrides] of Object.entries(rest.deviceOverrides)) {
+    const filtered = Object.fromEntries(
+      Object.entries(overrides).filter(([key]) => !key.startsWith('engineAuth:')),
+    )
+    if (Object.keys(filtered).length > 0) deviceOverrides[deviceId] = filtered
+  }
+  return { ...rest, model, deviceOverrides }
+}
+
+/** 未协商 agentConfig.v3 的 broker：剥离 providers / engineAuth / opencode 与模型 pricing。 */
+export function projectEffectiveAgentConfigWithoutV3(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  const model = config.model === null ? null : projectModelServiceWithoutPricing(config.model)
+  const hasV3Top =
+    config.providers !== undefined ||
+    config.engineAuth !== undefined ||
+    config.opencode !== undefined
+  if (!hasV3Top && model === config.model) return config
+  const { providers: _providers, engineAuth: _engineAuth, opencode: _opencode, ...rest } = config
+  return { ...rest, model }
+}
+
+/** 未协商 agentConfig.v3 的 Web PUT：从磁盘保留 providers / engineAuth / engineVersions / opencode 及 pricing。 */
+export function preserveAgentConfigV3OnLegacyPut(
+  incoming: AgentConfig,
+  stored: AgentConfig,
+): AgentConfig {
+  let next: AgentConfig = { ...incoming }
+  if (stored.providers !== undefined) next = { ...next, providers: stored.providers }
+  if (stored.engineAuth !== undefined) next = { ...next, engineAuth: stored.engineAuth }
+  if (stored.engineVersions !== undefined) next = { ...next, engineVersions: stored.engineVersions }
+  if (stored.opencode !== undefined) next = { ...next, opencode: stored.opencode }
+  // 保留磁盘模型目录上的 pricing。
+  if (next.model.models !== undefined && stored.model.models !== undefined) {
+    const updatedCatalog: ModelCatalog = { ...next.model.models }
+    for (const engine of MANAGED_ENGINES) {
+      const list = updatedCatalog[engine]
+      const storedList = stored.model.models[engine]
+      if (list === undefined || storedList === undefined) continue
+      const metaById = new Map(
+        storedList
+          .filter(item => item.pricing !== undefined || item.protocols !== undefined)
+          .map(item => [item.id, item]),
+      )
+      updatedCatalog[engine] = list.map(entry => {
+        const prev = metaById.get(entry.id)
+        if (prev === undefined) return entry
+        const pricing = entry.pricing ?? prev.pricing
+        const protocols = entry.protocols ?? prev.protocols
+        return {
+          ...entry,
+          ...(pricing === undefined ? {} : { pricing }),
+          ...(protocols === undefined ? {} : { protocols }),
+        }
+      })
+    }
+    next = { ...next, model: { ...next.model, models: updatedCatalog } }
+  }
+  return next
+}
+
+/** 未协商 agentConfig.v4 的 Web GET：剥离 builtinSkills、engineAutoUpdate、instructions.byEngine.agy 与 builtinSkill:* 设备覆盖。 */
+export function projectAgentConfigWithoutV4(config: AgentConfig): AgentConfig {
+  const hasAgyAppend = config.instructions.byEngine?.agy !== undefined
+  const hasV4Top = config.builtinSkills !== undefined || config.engineAutoUpdate !== undefined
+  const hasBuiltinOverride = Object.values(config.deviceOverrides).some(map =>
+    Object.keys(map).some(key => key.startsWith('builtinSkill:')),
+  )
+  if (!hasAgyAppend && !hasV4Top && !hasBuiltinOverride) return config
+
+  const {
+    builtinSkills: _builtinSkills,
+    engineAutoUpdate: _engineAutoUpdate,
+    ...rest
+  } = config
+
+  let instructions = rest.instructions
+  if (hasAgyAppend && instructions.byEngine !== undefined) {
+    const { agy: _agy, ...otherEngines } = instructions.byEngine
+    instructions =
+      Object.keys(otherEngines).length > 0
+        ? { ...instructions, byEngine: otherEngines }
+        : { text: instructions.text }
+  }
+
+  let deviceOverrides = rest.deviceOverrides
+  if (hasBuiltinOverride) {
+    const nextOverrides: AgentConfig['deviceOverrides'] = {}
+    for (const [deviceId, overrides] of Object.entries(rest.deviceOverrides)) {
+      const filtered = Object.fromEntries(
+        Object.entries(overrides).filter(([key]) => !key.startsWith('builtinSkill:')),
+      )
+      if (Object.keys(filtered).length > 0) nextOverrides[deviceId] = filtered
+    }
+    deviceOverrides = nextOverrides
+  }
+
+  return { ...rest, instructions, deviceOverrides }
+}
+
+/** 未协商 agentConfig.v4 的 broker：剥离 effective.builtinSkills 与 instructions.byEngine.agy。 */
+export function projectEffectiveAgentConfigWithoutV4(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  const hasAgyAppend = config.instructions.byEngine?.agy !== undefined
+  const hasBuiltinSkills = config.builtinSkills !== undefined
+  if (!hasAgyAppend && !hasBuiltinSkills) return config
+  const { builtinSkills: _builtinSkills, ...rest } = config
+  let instructions = rest.instructions
+  if (hasAgyAppend && instructions.byEngine !== undefined) {
+    const { agy: _agy, ...otherEngines } = instructions.byEngine
+    const { byEngine: _oldByEngine, ...instRest } = instructions
+    instructions =
+      Object.keys(otherEngines).length > 0
+        ? { ...instRest, byEngine: otherEngines }
+        : instRest
+  }
+  return { ...rest, instructions }
+}
+
+/** 未协商 agentConfig.v4 的 Web PUT：从磁盘保留 builtinSkills、engineAutoUpdate、byEngine.agy 与 builtinSkill:* 覆盖。 */
+export function preserveAgentConfigV4OnLegacyPut(
+  incoming: AgentConfig,
+  stored: AgentConfig,
+): AgentConfig {
+  let next: AgentConfig = { ...incoming }
+  if (stored.builtinSkills !== undefined) next = { ...next, builtinSkills: stored.builtinSkills }
+  if (stored.engineAutoUpdate !== undefined) {
+    next = { ...next, engineAutoUpdate: stored.engineAutoUpdate }
+  }
+  if (stored.instructions.byEngine?.agy !== undefined) {
+    next = {
+      ...next,
+      instructions: {
+        ...next.instructions,
+        byEngine: {
+          ...(next.instructions.byEngine ?? {}),
+          agy: stored.instructions.byEngine.agy,
+        },
+      },
+    }
+  }
+  const mergedOverrides: AgentConfig['deviceOverrides'] = { ...next.deviceOverrides }
+  for (const [deviceId, storedMap] of Object.entries(stored.deviceOverrides)) {
+    const preserved = Object.entries(storedMap).filter(([key]) => key.startsWith('builtinSkill:'))
+    if (preserved.length === 0) continue
+    mergedOverrides[deviceId] = {
+      ...(mergedOverrides[deviceId] ?? {}),
+      ...Object.fromEntries(preserved),
+    }
+  }
+  return { ...next, deviceOverrides: mergedOverrides }
+}

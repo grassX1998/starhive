@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 
 import { AGENT_UI } from '../../../copy'
 import { Icon } from '../../../icons'
-import { ENGINE_LABEL } from '../agentModel'
+import { ENGINE_LABEL } from '../../../state/agent'
 
 export interface CompatView {
   level: 'full' | 'partial' | 'off' | 'confirm'

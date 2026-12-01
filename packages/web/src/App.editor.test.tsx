@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import { bytesToBase64 } from './conn/UiConnection'
+import { bytesToBase64 } from './conn/helpers'
 import { makeDevice } from './test/fixtures'
 import { createFakeApi, renderApp, subscribe, waitForMain } from './test/harness'
 

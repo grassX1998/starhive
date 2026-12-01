@@ -2,14 +2,20 @@ import { createHash } from 'node:crypto'
 
 import type { ChatBlobRef, ChatStreamEvent } from '@starhive/protocol'
 
-import {
-  CHAT_TOOL_ARTIFACT_META_INLINE_BYTES,
-  CHAT_TOOL_INPUT_INLINE_BYTES,
-  CHAT_TOOL_OUTPUT_INLINE_BYTES,
-  CHAT_TOOL_PLAN_INLINE_BYTES,
-} from '../host/types.js'
 import { putChatBlob } from './blob-store.js'
 import type { LoggedChatEvent } from './paths.js'
+
+/** 普通非 edit tool_call.input 超过该字节数时改存 blob，事件里只带 inputRef。 */
+export const CHAT_TOOL_INPUT_INLINE_BYTES = 1024
+
+/** plan 类工具入参内联上限（前端 `extractAgentPlan` 需直接解析正文/文件路径）。 */
+export const CHAT_TOOL_PLAN_INLINE_BYTES = 64 * 1024
+
+/** 带 ArtifactMetadata 标记的文档工具入参内联上限（前端按需抽取产物摘要与反馈状态）。 */
+export const CHAT_TOOL_ARTIFACT_META_INLINE_BYTES = 4 * 1024
+
+/** tool_call.output 超过该字节数时改存 blob，事件里仅带 outputRef，不再带内联预览。 */
+export const CHAT_TOOL_OUTPUT_INLINE_BYTES = 2 * 1024
 
 const PLAN_TOOL_NAMES = new Set(['exit_plan_mode', 'exitplanmode', 'update_plan', 'update_steps'])
 const EDIT_TOOL_NAMES = new Set([

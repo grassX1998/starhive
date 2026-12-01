@@ -1,21 +1,22 @@
 import type { ChatQuestion, ChatTodoItem, ChatToolDetail } from '@starhive/protocol'
 
 import type { AdapterEvent } from '../../contracts.js'
+import { isRecord, safeJson, stringField, truncate } from '../shared/parse.js'
 import {
   SUMMARY_LIMIT,
+  extractAgySubagentRef,
+  type ToolState,
+} from './helpers.js'
+import {
   buildAgyQuestions,
   buildAgyToolState,
   diffOf,
-  extractAgySubagentRef,
-  isRecord,
   parseAgyPlanEntries,
-  safeJson,
   toolOutput,
   toolPresentation,
   toolStatus,
-  truncate,
-  type ToolState,
-} from './helpers.js'
+} from './protocol.js'
+import { AgySubagentTracker, parseAgyChildToolCallId } from './subagents.js'
 
 export interface AgyToolUpdateCallbacks {
   sessionId: string | undefined
@@ -27,60 +28,163 @@ export interface AgyToolUpdateCallbacks {
   emit: (event: AdapterEvent) => void
 }
 
-/** 跟踪 Antigravity ACP `tool_call` / `tool_call_update` 状态与输出映射。 */
+/** 跟踪 Antigravity ACP `tool_call` / `tool_call_update` 状态、子代理隔离与输出映射。 */
 export class AgyToolTracker {
   private readonly tools = new Map<string, ToolState>()
+  private readonly subagents: AgySubagentTracker
+
+  constructor(subagentPollMs?: number) {
+    this.subagents = new AgySubagentTracker(subagentPollMs)
+  }
 
   pathOf(toolCallId: string): string | undefined {
     return this.tools.get(toolCallId)?.path
   }
 
+  pollSubagentsOnce(): Promise<void> {
+    return this.subagents.pollOnce()
+  }
+
+  dispose(): void {
+    this.subagents.dispose()
+  }
+
   handleUpdate(update: Record<string, unknown>, cb: AgyToolUpdateCallbacks): void {
-    const id = typeof update.toolCallId === 'string' ? update.toolCallId : ''
-    if (id.length === 0) return
+    const rawId = typeof update.toolCallId === 'string' ? update.toolCallId : ''
+    if (rawId.length === 0) return
+    const id = rawId.slice(0, 128)
     const previous = this.tools.get(id)
-    if (previous === undefined) cb.onFirstSeen()
+    const childPrefix =
+      previous?.childConvId !== undefined
+        ? { childConvId: previous.childConvId }
+        : parseAgyChildToolCallId(rawId, cb.sessionId)
+    const parentId =
+      previous?.parentId ??
+      (childPrefix !== undefined
+        ? this.subagents.resolveParentToolId(childPrefix.childConvId, cb)
+        : undefined)
+
+    // 仅主会话工具首次出现时冲刷主思考块，避免子代理工具把主思考块切碎。
+    if (previous === undefined && parentId === undefined) cb.onFirstSeen()
+
     const state = buildAgyToolState(update, previous)
+    if (parentId !== undefined) state.parentId = parentId
+    if (childPrefix !== undefined) state.childConvId = childPrefix.childConvId
     const rawInput = state.rawInput
     this.tools.set(id, state)
 
-    // Antigravity 的 update_steps 可能以工具调用形式出现（不一定同步发 ACP sessionUpdate: 'plan'）：
-    // 直接映射为标准 todo 列表，确保右侧 PLAN 面板实时展示当前执行步骤。
-    if (state.name.toLowerCase() === 'update_steps' && Array.isArray(rawInput.steps)) {
-      const items = parseAgyPlanEntries(rawInput.steps)
-      if (items.length > 0) cb.onTodo(items)
-    }
-
-    // Antigravity 的 ask_question 以 tool_call(in_progress/pending) 推送并在 turn 结束后等待用户回复：
-    // 直接转为标准问题卡，并避免把 ask_question 留在 running 状态被后台任务条误判。
-    if (state.name.toLowerCase() === 'ask_question') {
-      const questions = buildAgyQuestions(rawInput)
-      if (questions !== null) cb.onQuestion(id, questions)
-      if (state.reported !== 'succeeded') {
-        state.reported = 'succeeded'
-        cb.emit({
-          type: 'tool_call',
-          id,
-          name: truncate(state.name, 128),
-          status: 'succeeded',
-          summary: '等待用户回答问题',
-          kind: 'question',
-        })
+    // 仅主会话的 update_steps / ask_question 驱动父侧栏 PLAN 与问题卡。
+    if (parentId === undefined) {
+      if (state.name.toLowerCase() === 'update_steps' && Array.isArray(rawInput.steps)) {
+        const items = parseAgyPlanEntries(rawInput.steps)
+        if (items.length > 0) cb.onTodo(items)
       }
-      this.tools.delete(id)
-      return
+      if (state.name.toLowerCase() === 'ask_question') {
+        const questions = buildAgyQuestions(rawInput)
+        if (questions !== null) cb.onQuestion(id, questions)
+        if (state.reported !== 'succeeded') {
+          state.reported = 'succeeded'
+          cb.emit({
+            type: 'tool_call',
+            id,
+            name: truncate(state.name, 128),
+            status: 'succeeded',
+            summary: '等待用户回答问题',
+            kind: 'question',
+          })
+        }
+        this.tools.delete(id)
+        return
+      }
+      if (state.name.toLowerCase() === 'send_message') {
+        const recipient = stringField(rawInput.Recipient) ?? stringField(rawInput.recipient)
+        if (recipient !== undefined) this.subagents.noteMessageToChild(recipient, cb)
+      }
     }
 
     const status = toolStatus(update.status)
+    if (childPrefix !== undefined) {
+      this.subagents.noteChildToolStatus(childPrefix.childConvId, id, status)
+    }
     if (status === state.reported) return
     state.reported = status
+
     const content = Array.isArray(update.content) ? update.content.filter(isRecord) : []
     const diffs = content.filter(item => item.type === 'diff' && typeof item.path === 'string')
     const counts = diffs.map(item => diffOf(item))
     const presentation = toolPresentation(state, update.rawOutput, counts[0])
     const output = status === 'succeeded' || status === 'failed' ? toolOutput(update.rawOutput, content) : undefined
-    const childRef =
+    const inputText = Object.keys(rawInput).length > 0 ? cb.redact(safeJson(rawInput)) : undefined
+    const extractedChildRef =
       presentation.kind === 'task' ? extractAgySubagentRef(update.rawOutput, output) : undefined
+
+    // 主会话的 invoke_subagent 是异步后台启动：ACP 返回 completed 仅代表启动成功，实际生命周期交由 AgySubagentTracker 跟踪。
+    const isTopLevelSubagent =
+      parentId === undefined &&
+      (state.name === 'invoke_subagent' || presentation.kind === 'task')
+    if (isTopLevelSubagent) {
+      const role =
+        stringField(rawInput.Role) ??
+        stringField(rawInput.description) ??
+        (state.title.length > 0 ? state.title : '子代理任务')
+      const typeName = stringField(rawInput.TypeName) ?? stringField(rawInput.subagent_type)
+      if (status === 'running') {
+        const tracked = this.subagents.registerSpawn(
+          {
+            toolId: id,
+            name: state.name,
+            role,
+            ...(typeName !== undefined ? { typeName } : {}),
+            summary: presentation.summary,
+            ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
+            ...(inputText !== undefined ? { input: inputText } : {}),
+            ...(extractedChildRef !== undefined ? { childRef: extractedChildRef } : {}),
+            startedAt: state.startedAt,
+          },
+          cb,
+        )
+        const childRef = tracked.childRef ?? extractedChildRef
+        cb.emit({
+          type: 'tool_call',
+          id,
+          name: truncate(state.name, 128),
+          status: 'running',
+          summary: cb.redact(truncate(presentation.summary, SUMMARY_LIMIT)),
+          ...(inputText !== undefined ? { input: inputText } : {}),
+          kind: 'task',
+          ...(childRef !== undefined ? { childRef } : {}),
+          ...(presentation.detail !== undefined ? { detail: cb.redactDetail(presentation.detail) } : {}),
+        })
+        return
+      }
+      if (status === 'succeeded') {
+        this.subagents.registerSpawn(
+          {
+            toolId: id,
+            name: state.name,
+            role,
+            ...(typeName !== undefined ? { typeName } : {}),
+            summary: presentation.summary,
+            ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
+            ...(inputText !== undefined ? { input: inputText } : {}),
+            ...(extractedChildRef !== undefined ? { childRef: extractedChildRef } : {}),
+            startedAt: state.startedAt,
+          },
+          cb,
+        )
+        if (this.subagents.handleLaunchCompleted(id, extractedChildRef, cb)) {
+          this.tools.delete(id)
+          return
+        }
+      } else {
+        this.subagents.handleLaunchFailed(id)
+      }
+    }
+
+    const durationMs =
+      status === 'succeeded' || status === 'failed'
+        ? Math.max(0, Date.now() - state.startedAt)
+        : undefined
 
     cb.emit({
       type: 'tool_call',
@@ -88,13 +192,16 @@ export class AgyToolTracker {
       name: truncate(state.name, 128),
       status,
       summary: cb.redact(truncate(presentation.summary, SUMMARY_LIMIT)),
-      ...(Object.keys(rawInput).length > 0 ? { input: cb.redact(safeJson(rawInput)) } : {}),
+      ...(inputText !== undefined ? { input: inputText } : {}),
       ...(output !== undefined && output.length > 0 ? { output: cb.redact(output) } : {}),
       ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
-      ...(childRef !== undefined ? { childRef } : {}),
+      ...(parentId !== undefined ? { parentId } : {}),
+      ...(extractedChildRef !== undefined ? { childRef: extractedChildRef } : {}),
       ...(presentation.detail !== undefined ? { detail: cb.redactDetail(presentation.detail) } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
     })
-    if (status === 'succeeded') {
+    // 仅主会话工具产出顶层 file_diff，避免子代理文件改动泄漏到主对话流底部。
+    if (status === 'succeeded' && parentId === undefined) {
       for (const diff of counts) {
         cb.emit({ type: 'file_diff', path: diff.path, added: diff.added, removed: diff.removed, patch: diff.patch })
       }
@@ -107,8 +214,10 @@ export class AgyToolTracker {
     redactDetail: (detail: ChatToolDetail) => ChatToolDetail,
     emit: (event: AdapterEvent) => void,
   ): void {
+    const failedIds = new Set<string>()
     for (const [id, state] of this.tools) {
       if (state.reported !== 'running') continue
+      failedIds.add(id)
       const presentation = toolPresentation(state, undefined, undefined)
       emit({
         type: 'tool_call',
@@ -118,9 +227,15 @@ export class AgyToolTracker {
         summary: redact(truncate(presentation.summary, SUMMARY_LIMIT)),
         output: '引擎已退出，任务未完成',
         ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
+        ...(state.parentId !== undefined ? { parentId: state.parentId } : {}),
         ...(presentation.detail !== undefined ? { detail: redactDetail(presentation.detail) } : {}),
+        durationMs: Math.max(0, Date.now() - state.startedAt),
       })
     }
     this.tools.clear()
+    this.subagents.failAllRunning(redact, redactDetail, event => {
+      if (event.type === 'tool_call' && failedIds.has(event.id)) return
+      emit(event)
+    })
   }
 }

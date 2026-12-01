@@ -1,0 +1,621 @@
+import { createServer, type Server, type Socket } from 'node:net'
+
+import {
+  ChatSummaryChangeTracker,
+  HOST_PROTO,
+  chatStreamEventSchema,
+  hostHelloSchema,
+  type ChatStreamEvent,
+  type ChatTurnState,
+  type ErrorCode,
+} from '@starhive/protocol'
+
+import type { Logger } from '../../log.js'
+import { ChatOpError } from '../errors.js'
+import {
+  listChatMetas,
+  loadChatState,
+  readChatLog,
+  readChatMeta,
+  unsupportedEventGap,
+  type ChatMeta,
+} from '../log.js'
+import {
+  chatSocketPath,
+  closeUnixServer,
+  ensureSocketDir,
+  listenUnixServer,
+  probeLiveListener,
+  removeSocketFile,
+} from '../socket-path.js'
+import {
+  decodeHostLines,
+  encodeHostLine,
+  isRecord,
+  type BrokerToHostMessage,
+  type ChatHostOp,
+} from '../wire.js'
+import {
+  populateHostRuntime,
+  recoverAfterHostDeathInternal,
+  recycleStaleHost,
+  reportHostUsageEvent,
+  sendHostRuntime,
+  type HostRuntimeDeliveryDeps,
+} from './hostRuntimeDelivery.js'
+import { createChatRuntime } from './replay.js'
+import type {
+  CachedListSummary,
+  ChatManagerOptions,
+  ChatRuntime,
+} from './types.js'
+
+const CHAT_EVENT_RING_LIMIT = 10_000
+
+export interface HostPoolDeps {
+  options: ChatManagerOptions
+  logger: Logger
+  now: () => Date
+  connectTimeoutMs: number
+  opTimeoutMs: number
+  runtimes: Map<string, ChatRuntime>
+  listSummaryCache: Map<string, CachedListSummary>
+  knownTurnStates: Map<string, ChatTurnState>
+  isStopping: () => boolean
+  setStopping: (value: boolean) => void
+  requireMeta: (chatId: string) => Promise<ChatMeta>
+  notifyChatsChanged: () => void
+  clearChatsChanged: () => void
+}
+
+export interface ChatHostPool {
+  runtimeFor(chatId: string): ChatRuntime
+  closeServer(runtime: ChatRuntime, removeFile: boolean): Promise<void>
+  ensureServer(runtime: ChatRuntime): Promise<void>
+  waitForConnection(runtime: ChatRuntime): Promise<void>
+  waitForAttach(runtime: ChatRuntime, meta: ChatMeta): Promise<void>
+  recoverAfterHostDeath(runtime: ChatRuntime): Promise<void>
+  ensureHost(chatId: string): Promise<ChatMeta>
+  recycleIfStale(runtime: ChatRuntime): Promise<void>
+  requestHost(
+    runtime: ChatRuntime,
+    op: ChatHostOp,
+    body: unknown,
+    timeoutMs?: number,
+  ): Promise<unknown>
+  emit(chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string): void
+  handleLiveEvent(runtime: ChatRuntime, seq: number, event: ChatStreamEvent): void
+  start(): Promise<void>
+  stop(): Promise<void>
+  onAgentConfigApplied(): void
+}
+
+/** 管理所有对话的 Unix socket 服务端、agent-host 连接池、事件路由与陈旧 host 回收。 */
+export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
+  const {
+    options,
+    logger,
+    now,
+    connectTimeoutMs,
+    opTimeoutMs,
+    runtimes,
+    listSummaryCache,
+    knownTurnStates,
+    isStopping,
+    setStopping,
+    requireMeta,
+    notifyChatsChanged,
+    clearChatsChanged,
+  } = deps
+  const root = options.root
+  const brokerVersion = options.brokerVersion
+  const serverSockets = new WeakMap<Server, Set<Socket>>()
+  const summaryTracker = new ChatSummaryChangeTracker()
+  let startScanPromise: Promise<void> | null = null
+
+  function emit(chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string): void {
+    options.sink.sendEvent({
+      chatId,
+      seq,
+      event,
+      ...(subscriptionId !== undefined ? { subscriptionId } : {}),
+    })
+  }
+
+  function sendHostMessage(runtime: ChatRuntime, message: BrokerToHostMessage): boolean {
+    const socket = runtime.socket
+    if (socket === null || !socket.writable) return false
+    try {
+      socket.write(encodeHostLine(message))
+      return true
+    } catch (error) {
+      logger.warn(`failed to send host message: ${(error as Error).message}`)
+      return false
+    }
+  }
+
+  const deliveryDeps: HostRuntimeDeliveryDeps = {
+    options,
+    logger,
+    now,
+    sendHostMessage,
+    emit,
+  }
+
+  function runtimeFor(chatId: string): ChatRuntime {
+    let runtime = runtimes.get(chatId)
+    if (runtime === undefined) {
+      runtime = createChatRuntime(chatId)
+      runtimes.set(chatId, runtime)
+    }
+    return runtime
+  }
+
+  async function closeServer(runtime: ChatRuntime, removeFile: boolean): Promise<void> {
+    const socketPath = chatSocketPath(root, runtime.chatId)
+    runtime.socket?.destroy()
+    runtime.socket = null
+    runtime.connected = false
+    const server = runtime.server
+    runtime.server = null
+    if (server !== null) {
+      await closeUnixServer(server, serverSockets.get(server))
+    }
+    if (removeFile) removeSocketFile(socketPath)
+  }
+
+  async function ensureServer(runtime: ChatRuntime): Promise<void> {
+    if (runtime.server !== null) return
+    if (runtime.serverPromise !== null) return runtime.serverPromise
+    runtime.serverPromise = (async () => {
+      const socketPath = chatSocketPath(root, runtime.chatId)
+      ensureSocketDir(socketPath)
+      const sockets = new Set<Socket>()
+      const server = createServer(socket => {
+        sockets.add(socket)
+        socket.once('close', () => sockets.delete(socket))
+        onHostConnection(runtime, socket)
+      })
+      serverSockets.set(server, sockets)
+      try {
+        await listenUnixServer(server, socketPath)
+        runtime.server = server
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
+        if (await probeLiveListener(socketPath)) {
+          runtime.unoperable = true
+          throw new ChatOpError('SERVICE_UNAVAILABLE', '对话 socket 已被其他 broker 占用')
+        }
+        removeSocketFile(socketPath)
+        await listenUnixServer(server, socketPath)
+        runtime.server = server
+      }
+    })()
+    try {
+      await runtime.serverPromise
+    } finally {
+      runtime.serverPromise = null
+    }
+  }
+
+  function rejectConnectWaiters(runtime: ChatRuntime, error: Error): void {
+    for (const waiter of runtime.connectWaiters.splice(0)) {
+      clearTimeout(waiter.timer)
+      waiter.reject(error)
+    }
+  }
+
+  function resolveConnectWaiters(runtime: ChatRuntime): void {
+    for (const waiter of runtime.connectWaiters.splice(0)) {
+      clearTimeout(waiter.timer)
+      waiter.resolve()
+    }
+  }
+
+  function waitForConnection(runtime: ChatRuntime): Promise<void> {
+    if (runtime.connected) return Promise.resolve()
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        runtime.connectWaiters = runtime.connectWaiters.filter(item => item.timer !== timer)
+        reject(new ChatOpError('SERVICE_UNAVAILABLE', '对话服务未能连接 broker'))
+      }, connectTimeoutMs)
+      runtime.connectWaiters.push({ resolve, reject, timer })
+    })
+  }
+
+  function onHostConnection(runtime: ChatRuntime, socket: Socket): void {
+    socket.setNoDelay(true)
+    let buffer: Buffer = Buffer.alloc(0)
+    let handshaken = false
+
+    socket.on('data', (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk])
+      const decoded = decodeHostLines(buffer, value => {
+        if (!handshaken) {
+          handshaken = handleHello(runtime, socket, value)
+          return
+        }
+        handleHostMessage(runtime, socket, value)
+      })
+      buffer = decoded.rest
+      if (decoded.error !== undefined) {
+        logger.warn(`chat host ipc error (${runtime.chatId}): ${decoded.error}`)
+        socket.destroy()
+      }
+    })
+    socket.on('error', error => {
+      logger.debug(`chat host socket error (${runtime.chatId}): ${error.message}`)
+    })
+    socket.on('close', () => {
+      onHostClose(runtime, socket)
+    })
+  }
+
+  function handleHello(runtime: ChatRuntime, socket: Socket, value: unknown): boolean {
+    if (!isRecord(value) || value.t !== 'hello') {
+      logger.warn(`chat host ${runtime.chatId} sent no hello; closing`)
+      socket.destroy()
+      return false
+    }
+    const parsed = hostHelloSchema.safeParse({
+      hostProto: value.hostProto,
+      chatId: value.chatId,
+      engine: value.engine,
+      lastSeq: value.lastSeq,
+    })
+    if (!parsed.success) {
+      logger.warn(`chat host ${runtime.chatId} hello is invalid`)
+      socket.destroy()
+      return false
+    }
+    if (parsed.data.chatId !== runtime.chatId) {
+      logger.warn(`chat host hello chatId mismatch: ${parsed.data.chatId}`)
+      socket.destroy()
+      return false
+    }
+    if (parsed.data.hostProto !== HOST_PROTO) {
+      runtime.unoperable = true
+      logger.warn(
+        `chat host ${runtime.chatId} hostProto ${parsed.data.hostProto} is incompatible (expected ${HOST_PROTO})`,
+      )
+      socket.destroy()
+      return false
+    }
+    if (runtime.connected && runtime.socket !== null && runtime.socket !== socket) {
+      logger.warn(`chat host ${runtime.chatId} already connected; rejecting extra host`)
+      socket.destroy()
+      return false
+    }
+
+    runtime.hostCaps = Array.isArray(value.caps)
+      ? value.caps.filter((item): item is string => typeof item === 'string')
+      : []
+    runtime.hostVersion =
+      typeof value.hostVersion === 'string' && value.hostVersion.length > 0
+        ? value.hostVersion
+        : undefined
+    runtime.socket = socket
+    runtime.connected = true
+    runtime.unoperable = false
+    void (async () => {
+      let lastSeq = 0
+      try {
+        const meta = await readChatMeta(root, runtime.chatId)
+        lastSeq =
+          meta === null
+            ? (await readChatLog(root, runtime.chatId)).lastSeq
+            : (await loadChatState(root, meta)).state.lastSeq
+      } catch {
+        lastSeq = 0
+      }
+      sendHostMessage(runtime, { t: 'welcome', hostProto: HOST_PROTO, lastSeq })
+    })()
+    void sendHostRuntime(deliveryDeps, runtime).catch(error => {
+      logger.warn(`failed to send runtime: ${(error as Error).message}`)
+    })
+    resolveConnectWaiters(runtime)
+    listSummaryCache.delete(runtime.chatId)
+    notifyChatsChanged()
+    if (
+      brokerVersion !== undefined &&
+      runtime.hostVersion !== brokerVersion &&
+      !runtime.recycleAttempted
+    ) {
+      setTimeout(() => {
+        void recycleIfStale(runtime)
+      }, 300)
+    }
+    return true
+  }
+
+  function handleHostMessage(runtime: ChatRuntime, socket: Socket, value: unknown): void {
+    if (runtime.socket !== socket) return
+    if (!isRecord(value) || typeof value.t !== 'string') return
+    if (value.t === 'event') {
+      const seq = value.seq
+      if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= 0) {
+        logger.warn(`chat host ${runtime.chatId} sent event without a valid seq; ignored`)
+        return
+      }
+      const parsed = chatStreamEventSchema.safeParse(value.event)
+      if (!parsed.success) {
+        logger.warn(`chat host ${runtime.chatId} sent unsupported event; projected as gap`)
+        onHostEvent(runtime, seq, unsupportedEventGap(seq))
+        return
+      }
+      onHostEvent(runtime, seq, parsed.data)
+      return
+    }
+    if (value.t === 'meta_changed') {
+      listSummaryCache.delete(runtime.chatId)
+      notifyChatsChanged()
+      return
+    }
+    if (value.t === 'res') {
+      const id = typeof value.id === 'string' ? value.id : ''
+      const pending = runtime.pendingOps.get(id)
+      if (pending === undefined) return
+      runtime.pendingOps.delete(id)
+      clearTimeout(pending.timer)
+      if (value.ok === true) {
+        pending.resolve(value.body)
+      } else {
+        const error = isRecord(value.error) ? value.error : {}
+        const code = typeof error.code === 'string' ? error.code : 'INTERNAL'
+        const message = typeof error.message === 'string' ? error.message : 'chat host error'
+        pending.reject(new ChatOpError(code as ErrorCode, message))
+      }
+    }
+  }
+
+  function onHostEvent(runtime: ChatRuntime, seq: number, event: ChatStreamEvent): void {
+    if (runtime.replayDepth > 0) {
+      runtime.liveBuffer.push({ seq, event })
+      if (runtime.liveBuffer.length > CHAT_EVENT_RING_LIMIT) runtime.liveBuffer.shift()
+      return
+    }
+    handleLiveEvent(runtime, seq, event)
+  }
+
+  function handleLiveEvent(runtime: ChatRuntime, seq: number, event: ChatStreamEvent): void {
+    emit(runtime.chatId, seq, event)
+    if (event.type === 'usage' && event.turn !== undefined && options.onUsage !== undefined) {
+      void reportHostUsageEvent(deliveryDeps, runtime.chatId, seq, event, runtime.runtime).catch(
+        error => {
+          logger.warn(`failed to report usage for ${runtime.chatId}: ${(error as Error).message}`)
+        },
+      )
+    }
+    if (event.type === 'turn_state') knownTurnStates.set(runtime.chatId, event.state)
+    if (summaryTracker.observe(runtime.chatId, event)) {
+      listSummaryCache.delete(runtime.chatId)
+      notifyChatsChanged()
+    }
+    if (
+      event.type === 'turn_state' &&
+      (event.state === 'idle' || event.state === 'interrupted') &&
+      brokerVersion !== undefined &&
+      runtime.hostVersion !== brokerVersion &&
+      !runtime.recycleAttempted
+    ) {
+      setTimeout(() => {
+        void recycleIfStale(runtime)
+      }, 300)
+    }
+  }
+
+  function onHostClose(runtime: ChatRuntime, socket: Socket): void {
+    if (runtime.socket !== socket) return
+    runtime.socket = null
+    runtime.connected = false
+    summaryTracker.clearKey(runtime.chatId)
+    knownTurnStates.delete(runtime.chatId)
+    listSummaryCache.delete(runtime.chatId)
+    for (const [id, pending] of runtime.pendingOps) {
+      runtime.pendingOps.delete(id)
+      clearTimeout(pending.timer)
+      pending.reject(new ChatOpError('SERVICE_UNAVAILABLE', '对话服务连接中断'))
+    }
+    rejectConnectWaiters(runtime, new ChatOpError('SERVICE_UNAVAILABLE', '对话服务连接中断'))
+    if (isStopping() || runtime.stopping) return
+    notifyChatsChanged()
+    void recoverAfterHostDeath(runtime).catch(error => {
+      logger.warn(`chat recovery failed (${runtime.chatId}): ${(error as Error).message}`)
+    })
+  }
+
+  function recoverAfterHostDeath(runtime: ChatRuntime): Promise<void> {
+    return recoverAfterHostDeathInternal(deliveryDeps, runtime)
+  }
+
+  async function ensureHost(chatId: string): Promise<ChatMeta> {
+    const meta = await requireMeta(chatId)
+    if (meta.closedAt !== undefined) throw new ChatOpError('BAD_REQUEST', '对话已关闭')
+    const runtime = runtimeFor(chatId)
+    if (runtime.connected) {
+      if (runtime.runtimeSending !== null) {
+        await runtime.runtimeSending
+      } else if (runtime.runtime === null || 'unavailable' in runtime.runtime) {
+        await sendHostRuntime(deliveryDeps, runtime)
+      }
+      return meta
+    }
+    if (runtime.starting !== null) {
+      await runtime.starting
+      return meta
+    }
+    runtime.starting = (async () => {
+      await ensureServer(runtime)
+      if (runtime.unoperable) {
+        throw new ChatOpError('SERVICE_UNAVAILABLE', '对话服务不可操作')
+      }
+      await populateHostRuntime(deliveryDeps, meta, runtime)
+      const alive = await options.launcher.isAlive(chatId).catch(() => false)
+      if (!alive) {
+        await options.launcher.ensure({ chatId, root, cwd: meta.cwd })
+      }
+      await waitForConnection(runtime)
+    })()
+    try {
+      await runtime.starting
+    } finally {
+      runtime.starting = null
+    }
+    return meta
+  }
+
+  function recycleIfStale(runtime: ChatRuntime): Promise<void> {
+    return recycleStaleHost(
+      {
+        options,
+        logger,
+        brokerVersion,
+        isStopping,
+        requestHost,
+        ensureHost,
+        notifyChatsChanged,
+      },
+      runtime,
+    )
+  }
+
+  async function requestHost(
+    runtime: ChatRuntime,
+    op: ChatHostOp,
+    body: unknown,
+    timeoutMs?: number,
+  ): Promise<unknown> {
+    if (!runtime.connected || runtime.socket === null) {
+      throw new ChatOpError('SERVICE_UNAVAILABLE', '对话服务未连接')
+    }
+    const id = `b${++runtime.opCounter}`
+    const effectiveTimeoutMs = Math.max(50, Math.min(opTimeoutMs, timeoutMs ?? opTimeoutMs))
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (runtime.pendingOps.delete(id)) {
+          reject(new ChatOpError('TIMEOUT', `chat host op ${op} timed out`))
+        }
+      }, effectiveTimeoutMs)
+      runtime.pendingOps.set(id, { resolve, reject, timer })
+      if (!sendHostMessage(runtime, { t: 'op', id, op, body })) {
+        runtime.pendingOps.delete(id)
+        clearTimeout(timer)
+        reject(new ChatOpError('SERVICE_UNAVAILABLE', '对话服务未连接'))
+      }
+    })
+  }
+
+  async function attachExisting(chatId: string): Promise<void> {
+    const runtime = runtimeFor(chatId)
+    runtime.stopping = false
+    try {
+      await ensureServer(runtime)
+      const alive = await options.launcher.isAlive(chatId).catch(() => false)
+      if (!alive) return
+      await waitForConnection(runtime)
+      logger.info(`reconnected agent-host for ${chatId}`)
+    } catch (error) {
+      if (!isStopping()) {
+        logger.warn(`failed to attach agent-host ${chatId}: ${(error as Error).message}`)
+      }
+    }
+  }
+
+  function startAttachExisting(runtime: ChatRuntime): Promise<void> {
+    if (runtime.attaching !== null) return runtime.attaching
+    const run = attachExisting(runtime.chatId).finally(() => {
+      if (runtime.attaching === run) runtime.attaching = null
+    })
+    runtime.attaching = run
+    return run
+  }
+
+  async function waitForAttach(runtime: ChatRuntime, meta: ChatMeta): Promise<void> {
+    if (isStopping() || runtime.stopping || runtime.connected || meta.closedAt !== undefined) return
+    if (startScanPromise !== null) await startScanPromise.catch(() => undefined)
+    if (runtime.connected) return
+    const pending = runtime.attaching ?? runtime.starting
+    if (pending === null) return
+    const timeoutMs = Math.min(connectTimeoutMs, 3_000)
+    let timer: NodeJS.Timeout | undefined
+    try {
+      await Promise.race([
+        pending.catch(() => undefined),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, timeoutMs)
+        }),
+      ])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
+  async function start(): Promise<void> {
+    setStopping(false)
+    const scan = (async () => {
+      const metas = await listChatMetas(root)
+      for (const meta of metas) {
+        if (meta.closedAt !== undefined) continue
+        void startAttachExisting(runtimeFor(meta.chatId))
+      }
+    })()
+    startScanPromise = scan
+    try {
+      await scan
+    } finally {
+      if (startScanPromise === scan) startScanPromise = null
+    }
+  }
+
+  async function stop(): Promise<void> {
+    setStopping(true)
+    clearChatsChanged()
+    for (const runtime of runtimes.values()) {
+      runtime.stopping = true
+      rejectConnectWaiters(runtime, new ChatOpError('SERVICE_UNAVAILABLE', 'broker 正在停止'))
+      for (const [id, pending] of runtime.pendingOps) {
+        runtime.pendingOps.delete(id)
+        clearTimeout(pending.timer)
+        pending.reject(new ChatOpError('SERVICE_UNAVAILABLE', 'broker 正在停止'))
+      }
+      await closeServer(runtime, true).catch(() => undefined)
+    }
+  }
+
+  function onAgentConfigApplied(): void {
+    if (isStopping()) return
+    for (const runtime of runtimes.values()) {
+      if (!runtime.connected || runtime.stopping) continue
+      if (runtime.runtime === null || 'unavailable' in runtime.runtime) {
+        runtime.runtime = null
+        void sendHostRuntime(deliveryDeps, runtime).catch(error => {
+          logger.warn(`failed to refresh runtime after config apply: ${(error as Error).message}`)
+        })
+      }
+      if (
+        brokerVersion !== undefined &&
+        runtime.hostVersion !== brokerVersion &&
+        !runtime.recycleAttempted
+      ) {
+        void recycleIfStale(runtime)
+      }
+    }
+  }
+
+  return {
+    runtimeFor,
+    closeServer,
+    ensureServer,
+    waitForConnection,
+    waitForAttach,
+    recoverAfterHostDeath,
+    ensureHost,
+    recycleIfStale,
+    requestHost,
+    emit,
+    handleLiveEvent,
+    start,
+    stop,
+    onAgentConfigApplied,
+  }
+}

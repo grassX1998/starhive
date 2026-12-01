@@ -8,7 +8,7 @@ import {
   workspaceStorageKey,
 } from './state/persistence'
 import { projectKey } from './state/projects'
-import { bytesToBase64 } from './conn/UiConnection'
+import { bytesToBase64 } from './conn/helpers'
 import { makeDevice, makeSession } from './test/fixtures'
 import { createFakeApi, renderApp, subscribe, waitForMain } from './test/harness'
 

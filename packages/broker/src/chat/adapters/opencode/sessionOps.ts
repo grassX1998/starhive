@@ -13,8 +13,6 @@ import type { AdapterCatalog, AdapterEvent } from '../../contracts.js'
 import {
   dataArrayOf,
   diffFiles,
-  fetchChildHistoryEntriesAsc,
-  fetchSessionMessagesAsc,
   isGitWorktree,
   isRecord,
   mcpStateOf,
@@ -23,6 +21,7 @@ import {
   stringField,
   type OpencodeModelRef,
 } from './helpers.js'
+import { fetchChildHistoryEntriesAsc, fetchSessionMessagesAsc } from './messages.js'
 import {
   paginateChildHistoryEntries,
   type ChildHistoryEntry,

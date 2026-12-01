@@ -1,23 +1,18 @@
-import { createHash, randomUUID, type Hash } from 'node:crypto'
-import { createReadStream, watch, type FSWatcher, type Stats } from 'node:fs'
+import type { Stats } from 'node:fs'
 import {
-  chmod,
   lstat,
   mkdir,
   open,
   readdir,
-  realpath,
   rename,
   rm,
   rmdir,
   stat,
-  unlink,
   type FileHandle,
 } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 
 import {
-  FS_CHANGE_KINDS,
   FS_CHUNK_BYTES,
   FS_ENTRY_TYPES,
   MAX_EDITABLE_FILE_BYTES,
@@ -25,24 +20,23 @@ import {
   type BrokerEvtBody,
   type BrokerReqBody,
   type BrokerResBody,
-  type ErrorCode,
 } from '@starhive/protocol'
 
+import {
+  FsError,
+  createFsUploadController,
+  createFsWatchController,
+  hashFile,
+  isMissing,
+  mapFsError,
+  truncMtime,
+} from './fsWatcherAndUploads.js'
 import { silentLogger, type Logger } from './log.js'
+import { expandHome } from './shared/paths.js'
+
+export { FsError }
 
 type FsEntryType = (typeof FS_ENTRY_TYPES)[number]
-type FsChangeKind = (typeof FS_CHANGE_KINDS)[number]
-
-/** fs.* 操作失败：`code` 直接作为 res 帧 error.code。 */
-export class FsError extends Error {
-  readonly code: ErrorCode
-
-  constructor(code: ErrorCode, message: string) {
-    super(message)
-    this.name = 'FsError'
-    this.code = code
-  }
-}
 
 export interface FsManagerOptions {
   /** 相对路径与 `~` 的展开目标（设备用户 home）。 */
@@ -87,91 +81,11 @@ const DEFAULT_UPLOAD_TTL_MS = 5 * 60_000
 const DEFAULT_MAX_UPLOADS = 16
 const DEFAULT_BINARY_PROBE_BYTES = 8 * 1024
 
-interface UploadRecord {
-  id: string
-  path: string
-  baseSha256: string | null
-  size: number
-  written: number
-  tempPath: string
-  handle: FileHandle
-  handleClosed: boolean
-  hash: Hash
-  timer: NodeJS.Timeout | null
-}
-
-interface WatchRecord {
-  id: string
-  targetPath: string
-  isDirectory: boolean
-  /** 文件监听时只接受该文件名的目录事件；目录监听为 null。 */
-  fileName: string | null
-  watcher: FSWatcher
-  timer: NodeJS.Timeout | null
-  /** path → 最近一次原生事件类型；同一防抖窗口内按路径合并。 */
-  pending: Map<string, 'change' | 'rename'>
-  /** 上次推送时已存在（且已被报告）的路径集合。 */
-  known: Set<string>
-}
-
-function truncMtime(value: number): number {
-  return Math.max(0, Math.trunc(value))
-}
-
 function entryType(stats: Stats): FsEntryType | null {
   if (stats.isSymbolicLink()) return 'symlink'
   if (stats.isDirectory()) return 'dir'
   if (stats.isFile()) return 'file'
   return null
-}
-
-function errorCodeOf(error: unknown): string | undefined {
-  return (error as NodeJS.ErrnoException).code
-}
-
-function isMissing(error: unknown): boolean {
-  const code = errorCodeOf(error)
-  return code === 'ENOENT' || code === 'ENOTDIR'
-}
-
-/** Node 错误 → 明确的协议错误；INTERNAL 只保留原始 message。 */
-function mapFsError(error: unknown, target?: string): FsError {
-  if (error instanceof FsError) return error
-  const err = error as NodeJS.ErrnoException
-  const suffix = target === undefined ? '' : `：${target}`
-  switch (err.code) {
-    case 'ENOENT':
-      return new FsError('NOT_FOUND', `路径不存在${suffix}`)
-    case 'ENOTDIR':
-      return new FsError('BAD_REQUEST', `不是目录${suffix}`)
-    case 'EISDIR':
-      return new FsError('BAD_REQUEST', `目标是目录${suffix}`)
-    case 'EEXIST':
-      return new FsError('CONFLICT', `路径已存在${suffix}`)
-    case 'ENOTEMPTY':
-      return new FsError('CONFLICT', `目录非空${suffix}`)
-    case 'EACCES':
-    case 'EPERM':
-      return new FsError('BAD_REQUEST', `权限不足${suffix}`)
-    case 'ENOSPC':
-      return new FsError('SERVICE_UNAVAILABLE', '磁盘空间不足')
-    case 'ENAMETOOLONG':
-      return new FsError('BAD_REQUEST', '路径过长')
-    case 'ELOOP':
-      return new FsError('BAD_REQUEST', `符号链接循环${suffix}`)
-    default:
-      return new FsError('INTERNAL', err.message !== undefined ? err.message : String(error))
-  }
-}
-
-function hashFile(path: string): Promise<string> {
-  return new Promise((resolvePromise, reject) => {
-    const hash = createHash('sha256')
-    const stream = createReadStream(path)
-    stream.on('data', chunk => hash.update(chunk))
-    stream.on('error', reject)
-    stream.on('end', () => resolvePromise(hash.digest('hex')))
-  })
 }
 
 async function containsNul(path: string, size: number, probeBytes: number): Promise<boolean> {
@@ -202,20 +116,6 @@ async function readFully(handle: FileHandle, buffer: Buffer, position: number): 
   return offset
 }
 
-async function writeFully(handle: FileHandle, buffer: Buffer, position: number): Promise<void> {
-  let offset = 0
-  while (offset < buffer.length) {
-    const { bytesWritten } = await handle.write(
-      buffer,
-      offset,
-      buffer.length - offset,
-      position + offset,
-    )
-    if (bytesWritten <= 0) throw new FsError('INTERNAL', '写入临时文件失败')
-    offset += bytesWritten
-  }
-}
-
 function compareEntries(a: BrokerResBody<'fs.list'>['entries'][number], b: typeof a): number {
   const aDir = a.type === 'dir' ? 0 : 1
   const bDir = b.type === 'dir' ? 0 : 1
@@ -235,7 +135,6 @@ function compareEntries(a: BrokerResBody<'fs.list'>['entries'][number], b: typeo
  */
 export function createFsManager(options: FsManagerOptions): FsManager {
   const home = options.home
-  const send = options.send
   const logger = options.logger ?? silentLogger
   const watchDebounceMs = Math.max(0, Math.trunc(options.watchDebounceMs ?? DEFAULT_WATCH_DEBOUNCE_MS))
   const uploadTtlMs = Math.max(1, Math.trunc(options.uploadTtlMs ?? DEFAULT_UPLOAD_TTL_MS))
@@ -243,211 +142,19 @@ export function createFsManager(options: FsManagerOptions): FsManager {
   const maxWatches = Math.max(1, Math.trunc(options.maxWatches ?? MAX_FS_WATCHES_PER_DEVICE))
   const binaryProbeBytes = Math.max(1, Math.trunc(options.binaryProbeBytes ?? DEFAULT_BINARY_PROBE_BYTES))
 
-  const uploads = new Map<string, UploadRecord>()
-  const watches = new Map<string, WatchRecord>()
-
   function resolvePath(input: string): string {
-    if (input === '~') return home
-    if (input.startsWith('~/')) return resolve(home, input.slice(2))
-    return isAbsolute(input) ? input : resolve(home, input)
+    const expanded = expandHome(input, home)
+    return isAbsolute(expanded) ? expanded : resolve(home, expanded)
   }
 
-  // -------------------------------------------------------------------------
-  // 上传（fs.writeBegin/writeChunk/writeCommit/writeAbort）
-  // -------------------------------------------------------------------------
-
-  function clearUploadTimer(record: UploadRecord): void {
-    if (record.timer !== null) {
-      clearTimeout(record.timer)
-      record.timer = null
-    }
-  }
-
-  async function discardUpload(record: UploadRecord): Promise<void> {
-    uploads.delete(record.id)
-    clearUploadTimer(record)
-    if (!record.handleClosed) {
-      record.handleClosed = true
-      try {
-        await record.handle.close()
-      } catch (error) {
-        logger.debug(`fs upload close failed: ${(error as Error).message}`)
-      }
-    }
-    try {
-      await unlink(record.tempPath)
-    } catch (error) {
-      if (!isMissing(error)) logger.warn(`fs upload temp cleanup failed: ${(error as Error).message}`)
-    }
-  }
-
-  function touchUpload(record: UploadRecord): void {
-    clearUploadTimer(record)
-    record.timer = setTimeout(() => {
-      record.timer = null
-      void discardUpload(record).catch(error => {
-        logger.warn(`fs upload ttl cleanup failed: ${(error as Error).message}`)
-      })
-    }, uploadTtlMs)
-    record.timer.unref?.()
-  }
-
-  async function resolveWriteTarget(
-    target: string,
-  ): Promise<{ path: string; stats: Stats | null }> {
-    let first: Stats
-    try {
-      first = await lstat(target)
-    } catch (error) {
-      if (isMissing(error)) return { path: target, stats: null }
-      throw mapFsError(error, target)
-    }
-    if (!first.isSymbolicLink()) return { path: target, stats: first }
-    try {
-      const real = await realpath(target)
-      return { path: real, stats: await stat(real) }
-    } catch (error) {
-      if (isMissing(error)) return { path: target, stats: first }
-      throw mapFsError(error, target)
-    }
-  }
-
-  async function writeBegin(
-    input: BrokerReqBody<'fs.writeBegin'>,
-  ): Promise<BrokerResBody<'fs.writeBegin'>> {
-    if (uploads.size >= maxUploads) {
-      throw new FsError('SERVICE_UNAVAILABLE', '同时进行的保存过多，请稍后重试')
-    }
-    const requested = resolvePath(input.path)
-    const target = await resolveWriteTarget(requested)
-    if (target.stats !== null && target.stats.isDirectory()) {
-      throw new FsError('BAD_REQUEST', `目标是目录：${requested}`)
-    }
-
-    const uploadId = `u-${randomUUID()}`
-    const tempPath = join(dirname(target.path), `.starhive-upload-${uploadId}.tmp`)
-    let handle: FileHandle
-    try {
-      handle = await open(tempPath, 'wx', 0o600)
-    } catch (error) {
-      throw mapFsError(error, dirname(target.path))
-    }
-
-    const record: UploadRecord = {
-      id: uploadId,
-      path: target.path,
-      baseSha256: input.baseSha256,
-      size: input.size,
-      written: 0,
-      tempPath,
-      handle,
-      handleClosed: false,
-      hash: createHash('sha256'),
-      timer: null,
-    }
-    uploads.set(uploadId, record)
-    touchUpload(record)
-    return { uploadId }
-  }
-
-  async function writeChunk(input: BrokerReqBody<'fs.writeChunk'>): Promise<void> {
-    const record = uploads.get(input.uploadId)
-    if (record === undefined) throw new FsError('NOT_FOUND', `上传已失效：${input.uploadId}`)
-    if (input.offset !== record.written) {
-      throw new FsError('BAD_REQUEST', '分块顺序错误（offset 必须等于已写入字节数）')
-    }
-    const data = Buffer.from(input.data, 'base64')
-    if (record.written + data.byteLength > record.size) {
-      throw new FsError('BAD_REQUEST', '写入超过声明的大小')
-    }
-    try {
-      await writeFully(record.handle, data, record.written)
-    } catch (error) {
-      await discardUpload(record)
-      throw mapFsError(error, record.tempPath)
-    }
-    record.written += data.byteLength
-    record.hash.update(data)
-    touchUpload(record)
-  }
-
-  async function writeCommit(
-    input: BrokerReqBody<'fs.writeCommit'>,
-  ): Promise<BrokerResBody<'fs.writeCommit'>> {
-    const record = uploads.get(input.uploadId)
-    if (record === undefined) throw new FsError('NOT_FOUND', `上传已失效：${input.uploadId}`)
-    if (record.written !== record.size) {
-      throw new FsError('BAD_REQUEST', `上传不完整：${record.written}/${record.size} 字节`)
-    }
-
-    let existing: Stats | null
-    try {
-      existing = await stat(record.path)
-    } catch (error) {
-      if (isMissing(error)) existing = null
-      else {
-        await discardUpload(record)
-        throw mapFsError(error, record.path)
-      }
-    }
-
-    if (record.baseSha256 === null) {
-      if (existing !== null) {
-        await discardUpload(record)
-        throw new FsError('CONFLICT', '目标文件已存在，请刷新后重试')
-      }
-    } else {
-      if (existing === null || !existing.isFile() || existing.size > MAX_EDITABLE_FILE_BYTES) {
-        await discardUpload(record)
-        throw new FsError('CONFLICT', '目标文件已被修改，请刷新后重试')
-      }
-      let currentSha: string
-      try {
-        currentSha = await hashFile(record.path)
-      } catch (error) {
-        await discardUpload(record)
-        throw mapFsError(error, record.path)
-      }
-      if (currentSha !== record.baseSha256) {
-        await discardUpload(record)
-        throw new FsError('CONFLICT', '目标文件已被修改，请刷新后重试')
-      }
-    }
-
-    const mode = existing !== null ? existing.mode & 0o7777 : 0o666 & ~process.umask()
-    const sha256 = record.hash.digest('hex')
-    try {
-      await chmod(record.tempPath, mode)
-      await record.handle.sync()
-      await record.handle.close()
-      record.handleClosed = true
-      await rename(record.tempPath, record.path)
-    } catch (error) {
-      await discardUpload(record)
-      throw mapFsError(error, record.path)
-    }
-
-    uploads.delete(record.id)
-    clearUploadTimer(record)
-
-    let stats: Stats
-    try {
-      stats = await stat(record.path)
-    } catch (error) {
-      throw mapFsError(error, record.path)
-    }
-    return { sha256, mtimeMs: truncMtime(stats.mtimeMs) }
-  }
-
-  async function writeAbort(input: BrokerReqBody<'fs.writeAbort'>): Promise<void> {
-    const record = uploads.get(input.uploadId)
-    if (record === undefined) throw new FsError('NOT_FOUND', `上传已失效：${input.uploadId}`)
-    await discardUpload(record)
-  }
-
-  // -------------------------------------------------------------------------
-  // 读取/元信息/目录操作
-  // -------------------------------------------------------------------------
+  const uploadCtrl = createFsUploadController({ resolvePath, uploadTtlMs, maxUploads, logger })
+  const watchCtrl = createFsWatchController({
+    resolvePath,
+    send: options.send,
+    watchDebounceMs,
+    maxWatches,
+    logger,
+  })
 
   async function list(input: BrokerReqBody<'fs.list'>): Promise<BrokerResBody<'fs.list'>> {
     const target = resolvePath(input.path)
@@ -465,7 +172,6 @@ export function createFsManager(options: FsManagerOptions): FsManager {
       try {
         stats = await lstat(full)
       } catch (error) {
-        // 列目录期间被删除的条目直接跳过。
         if (isMissing(error)) continue
         throw mapFsError(error, full)
       }
@@ -591,168 +297,26 @@ export function createFsManager(options: FsManagerOptions): FsManager {
     }
   }
 
-  // -------------------------------------------------------------------------
-  // watch
-  // -------------------------------------------------------------------------
-
-  function closeWatch(record: WatchRecord): void {
-    if (record.timer !== null) {
-      clearTimeout(record.timer)
-      record.timer = null
-    }
-    record.pending.clear()
-    watches.delete(record.id)
-    try {
-      record.watcher.close()
-    } catch (error) {
-      logger.debug(`fs watch close failed: ${(error as Error).message}`)
-    }
-  }
-
-  function queueChange(record: WatchRecord, eventType: string, filename: string | null): void {
-    if (!watches.has(record.id)) return
-    let pathKey: string
-    if (record.isDirectory) {
-      if (filename === null) return
-      pathKey = join(record.targetPath, filename)
-    } else {
-      // 文件监听挂在父目录上（见 watchPath）；只要目标文件名的事件。
-      if (filename !== null && filename !== record.fileName) return
-      pathKey = record.targetPath
-    }
-    const normalized: 'change' | 'rename' = eventType === 'rename' ? 'rename' : 'change'
-    const previous = record.pending.get(pathKey)
-    if (previous !== 'rename') record.pending.set(pathKey, normalized)
-
-    if (record.timer !== null) clearTimeout(record.timer)
-    record.timer = setTimeout(() => {
-      record.timer = null
-      void flushWatch(record).catch(error => {
-        logger.warn(`fs watch flush failed: ${(error as Error).message}`)
-      })
-    }, watchDebounceMs)
-    record.timer.unref?.()
-  }
-
-  async function flushWatch(record: WatchRecord): Promise<void> {
-    if (!watches.has(record.id)) return
-    const pending = [...record.pending.entries()]
-    record.pending.clear()
-
-    for (const [pathKey, eventType] of pending) {
-      if (!watches.has(record.id)) return
-      let exists = true
-      try {
-        await lstat(pathKey)
-      } catch (error) {
-        if (isMissing(error)) exists = false
-        else throw mapFsError(error, pathKey)
-      }
-
-      let kind: FsChangeKind
-      if (!exists) {
-        record.known.delete(pathKey)
-        kind = 'deleted'
-      } else if (!record.known.has(pathKey)) {
-        record.known.add(pathKey)
-        kind = 'created'
-      } else {
-        kind = eventType === 'rename' ? 'renamed' : 'modified'
-      }
-      send({ watchId: record.id, path: pathKey, kind })
-    }
-  }
-
-  async function watchPath(input: BrokerReqBody<'fs.watch'>): Promise<BrokerResBody<'fs.watch'>> {
-    if (watches.size >= maxWatches) {
-      throw new FsError('BAD_REQUEST', `监听数量已达上限（${maxWatches}）`)
-    }
-    const target = resolvePath(input.path)
-    let stats: Stats
-    try {
-      stats = await lstat(target)
-    } catch (error) {
-      throw mapFsError(error, target)
-    }
-
-    const isDirectory = stats.isDirectory()
-    // 文件监听挂在父目录上：写入采用临时文件 + rename，直接 watch 文件会随 inode
-    // 被替换而失联，之后再被外部修改就收不到事件。父目录监听按文件名过滤即可。
-    const watchTarget = isDirectory ? target : dirname(target)
-    let watcher: FSWatcher
-    try {
-      watcher = watch(watchTarget, { persistent: false })
-    } catch (error) {
-      throw mapFsError(error, target)
-    }
-
-    const record: WatchRecord = {
-      id: `w-${randomUUID()}`,
-      targetPath: target,
-      isDirectory,
-      fileName: isDirectory ? null : basename(target),
-      watcher,
-      timer: null,
-      pending: new Map(),
-      known: new Set(),
-    }
-    if (isDirectory) {
-      try {
-        for (const name of await readdir(target)) record.known.add(join(target, name))
-      } catch (error) {
-        watcher.close()
-        throw mapFsError(error, target)
-      }
-    } else {
-      record.known.add(target)
-    }
-
-    watcher.on('change', (eventType, filename) => {
-      queueChange(record, eventType, filename === null ? null : filename.toString())
-    })
-    watcher.on('error', error => {
-      logger.warn(`fs watch error (${target}): ${error.message}`)
-      closeWatch(record)
-    })
-
-    watches.set(record.id, record)
-    return { watchId: record.id }
-  }
-
-  function unwatch(watchId: string): boolean {
-    const record = watches.get(watchId)
-    if (record === undefined) return false
-    closeWatch(record)
-    return true
-  }
-
   async function reset(): Promise<void> {
-    for (const record of [...watches.values()]) closeWatch(record)
-    watches.clear()
-    await Promise.all(
-      [...uploads.values()].map(record =>
-        discardUpload(record).catch(error => {
-          logger.warn(`fs upload reset cleanup failed: ${(error as Error).message}`)
-        }),
-      ),
-    )
+    watchCtrl.reset()
+    await uploadCtrl.reset()
   }
 
   return {
     list,
     stat: statPath,
     read: readFileChunk,
-    writeBegin,
-    writeChunk,
-    writeCommit,
-    writeAbort,
+    writeBegin: uploadCtrl.writeBegin,
+    writeChunk: uploadCtrl.writeChunk,
+    writeCommit: uploadCtrl.writeCommit,
+    writeAbort: uploadCtrl.writeAbort,
     mkdir: makeDir,
     rename: renamePath,
     delete: deletePath,
-    watch: watchPath,
-    unwatch,
+    watch: watchCtrl.watch,
+    unwatch: watchCtrl.unwatch,
     reset,
-    activeWatches: () => watches.size,
-    activeUploads: () => uploads.size,
+    activeWatches: watchCtrl.activeCount,
+    activeUploads: uploadCtrl.activeCount,
   }
 }

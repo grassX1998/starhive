@@ -1,7 +1,7 @@
 import type { TaskSetupStage, TaskSetupStageId } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
-import type { TaskSetupProgress } from '../../conn/UiConnection'
+import type { TaskSetupProgress } from '../../conn/types'
 import { TASK_UI } from '../../copy'
 import { Icon } from '../../icons'
 

@@ -20,10 +20,21 @@
  *      - fix / perf / refactor / revert / 非 Conventional 提交：升 patch；
  *      - 仅 docs / chore / ci / test / build / style：默认跳过（`--force` 时升 patch）。
  */
-import { execFileSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { gitText } from './lib/git-version.mjs'
+import {
+  compareStableSemver,
+  findLatestStableTag,
+  formatVersionTag,
+  isMergeCommitSubject,
+  parseConventionalSubject,
+  parseStableSemver,
+} from './lib/semver.mjs'
+
+export { compareStableSemver, findLatestStableTag, formatVersionTag, parseStableSemver }
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -39,50 +50,12 @@ const USAGE = `Usage: node scripts/resolve-next-version.mjs [options]
 `
 
 const EXPLICIT_TAG_RE = /^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z._+-]+)?$/
-const STABLE_SEMVER_RE = /^v?([0-9]+)\.([0-9]+)\.([0-9]+)$/
-const CONVENTIONAL_SUBJECT_RE = /^([a-z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/i
 const BREAKING_BODY_RE = /(?:^|\r?\n)BREAKING[ -]CHANGE:\s*\S/i
 const SKIP_RELEASE_RE = /\[(skip|no)\s+release\]/i
 
 const PATCH_TYPES = new Set(['fix', 'perf', 'refactor', 'revert'])
 const NON_RELEASABLE_TYPES = new Set(['docs', 'style', 'test', 'build', 'ci', 'chore'])
 const BUMP_RANK = { none: 0, patch: 1, minor: 2, major: 3 }
-
-export function parseStableSemver(raw) {
-  const match = STABLE_SEMVER_RE.exec(String(raw ?? '').trim())
-  if (match === null) return undefined
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-  }
-}
-
-export function compareStableSemver(a, b) {
-  if (a.major !== b.major) return a.major - b.major
-  if (a.minor !== b.minor) return a.minor - b.minor
-  return a.patch - b.patch
-}
-
-export function formatVersionTag(semver) {
-  return `v${semver.major}.${semver.minor}.${semver.patch}`
-}
-
-export function findLatestStableTag(tags) {
-  let bestTag
-  let bestSemver
-  for (const raw of tags) {
-    const tag = String(raw ?? '').trim()
-    if (!tag.startsWith('v')) continue
-    const parsed = parseStableSemver(tag)
-    if (parsed === undefined) continue
-    if (bestSemver === undefined || compareStableSemver(parsed, bestSemver) > 0) {
-      bestTag = tag
-      bestSemver = parsed
-    }
-  }
-  return bestTag
-}
 
 export function hasSkipReleaseMarker(text) {
   return SKIP_RELEASE_RE.test(String(text ?? ''))
@@ -91,21 +64,20 @@ export function hasSkipReleaseMarker(text) {
 export function classifyCommitBump(subject, body, currentMajor) {
   const trimmedSubject = String(subject ?? '').trim()
   const trimmedBody = String(body ?? '')
-  if (trimmedSubject === '' || /^Merge\s/i.test(trimmedSubject)) {
+  if (trimmedSubject === '' || isMergeCommitSubject(trimmedSubject)) {
     return 'none'
   }
-  const match = CONVENTIONAL_SUBJECT_RE.exec(trimmedSubject)
-  const isBreaking = match?.[3] === '!' || BREAKING_BODY_RE.test(trimmedBody)
+  const parsed = parseConventionalSubject(trimmedSubject)
+  const isBreaking = parsed?.breaking === true || BREAKING_BODY_RE.test(trimmedBody)
   if (isBreaking) {
     return currentMajor >= 1 ? 'major' : 'minor'
   }
-  if (match === null) {
+  if (parsed === undefined) {
     return 'patch'
   }
-  const type = (match[1] ?? '').toLowerCase()
-  if (type === 'feat') return 'minor'
-  if (PATCH_TYPES.has(type)) return 'patch'
-  if (NON_RELEASABLE_TYPES.has(type)) return 'none'
+  if (parsed.type === 'feat') return 'minor'
+  if (PATCH_TYPES.has(parsed.type)) return 'patch'
+  if (NON_RELEASABLE_TYPES.has(parsed.type)) return 'none'
   return 'patch'
 }
 
@@ -234,13 +206,9 @@ export function resolveAutoReleasePlan({
   }
 }
 
-function runGit(cwd, args) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
-}
-
 function readGitLines(cwd, args) {
   try {
-    const raw = runGit(cwd, args)
+    const raw = gitText(cwd, args)
     if (raw === '') return []
     return raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
   } catch {
@@ -252,7 +220,7 @@ export function readGitCommitsWithBody(cwd, fromRef, toRef = 'HEAD') {
   const range = fromRef ? `${fromRef}..${toRef}` : toRef
   let raw
   try {
-    raw = runGit(cwd, ['log', range, '--no-merges', '--pretty=format:%H%x1f%s%x1f%b%x1e'])
+    raw = gitText(cwd, ['log', range, '--no-merges', '--pretty=format:%H%x1f%s%x1f%b%x1e'])
   } catch {
     return []
   }
@@ -271,7 +239,7 @@ export function readGitCommitsWithBody(cwd, fromRef, toRef = 'HEAD') {
 export function readHeadCommit(cwd, toRef = 'HEAD') {
   let raw
   try {
-    raw = runGit(cwd, ['log', '-1', '--pretty=format:%H%x1f%s%x1f%b', toRef])
+    raw = gitText(cwd, ['log', '-1', '--pretty=format:%H%x1f%s%x1f%b', toRef])
   } catch {
     return undefined
   }

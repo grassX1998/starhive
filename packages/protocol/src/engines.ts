@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { base64DecodedBytes } from './base64.js'
 import { DEVICE_PLATFORMS, type DevicePlatform } from './platform.js'
 
 /**
@@ -145,12 +146,6 @@ export const engineInstallPolicySchema = z.enum(ENGINE_INSTALL_POLICIES)
 export type EngineInstallPolicy = z.infer<typeof engineInstallPolicySchema>
 
 export const DEFAULT_ENGINE_INSTALL_POLICY: EngineInstallPolicy = 'auto'
-
-/** base64 解码后的原始字节数（调用前需通过 base64 正则校验）。 */
-function base64DecodedBytes(value: string): number {
-  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
-  return (value.length / 4) * 3 - padding
-}
 
 /** sha512 SRI：`sha512-` + base64 摘要，解码后必须正好 64 字节。 */
 export const integritySchema = z

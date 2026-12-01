@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 
 import { AGENT_UI } from '../../../copy'
 import { SegControl } from '../AgentConfigFields'
-import { defaultModelOptionsFor, engineAuthInScope, isBlob } from '../agentModel'
+import { defaultModelOptionsFor, engineAuthInScope, isBlob } from '../../../state/agent'
 import type { AgentPanelContext } from './shared'
 
 export interface OpencodePluginsCardProps {

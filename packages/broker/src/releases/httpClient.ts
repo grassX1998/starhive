@@ -1,7 +1,14 @@
 import http from 'node:http'
 import https from 'node:https'
-import type { Duplex } from 'node:stream'
 import { connect as tlsConnect } from 'node:tls'
+
+import {
+  ProxyTransportError,
+  connectViaHttpProxy,
+  isNoProxyMatch,
+  normalizeHttpHeaders,
+  readEnvValue,
+} from '../shared/httpProxy.js'
 
 export interface BrokerReleaseHttpRequest {
   url: string
@@ -28,13 +35,6 @@ const MAX_REDIRECTS = 5
 const DEFAULT_TIMEOUT_MS = 30_000
 const DEFAULT_MAX_BYTES = 512 * 1024 * 1024
 
-class ProxyTransportError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'ProxyTransportError'
-  }
-}
-
 export function redactSecretText(message: string, secrets: readonly (string | undefined)[]): string {
   let out = message
   for (const secret of secrets) {
@@ -55,35 +55,6 @@ export function redactProxyPassword(proxyUrl: string | undefined): string | unde
   }
 }
 
-function readEnv(
-  env: Readonly<Record<string, string | undefined>> | undefined,
-  ...names: string[]
-): string | undefined {
-  if (env === undefined) return undefined
-  for (const name of names) {
-    const val = env[name]?.trim()
-    if (val !== undefined && val.length > 0) return val
-  }
-  return undefined
-}
-
-function isNoProxyMatch(hostname: string, noProxyRaw: string | undefined): boolean {
-  if (noProxyRaw === undefined || noProxyRaw.trim() === '') return false
-  const host = hostname.toLowerCase()
-  for (const rawEntry of noProxyRaw.split(',')) {
-    const entry = rawEntry.trim().toLowerCase()
-    if (entry.length === 0) continue
-    if (entry === '*') return true
-    const entryHost = (entry.split(':')[0] ?? entry).replace(/^\*\./, '.')
-    if (entryHost.startsWith('.')) {
-      if (host === entryHost.slice(1) || host.endsWith(entryHost)) return true
-    } else if (host === entryHost || host.endsWith(`.${entryHost}`)) {
-      return true
-    }
-  }
-  return false
-}
-
 export function resolveBrokerReleaseProxy(
   targetUrl: string,
   explicitProxyUrl: string | undefined,
@@ -98,12 +69,12 @@ export function resolveBrokerReleaseProxy(
     }
     return candidate
   }
-  const noProxy = readEnv(proxyEnv, 'no_proxy', 'NO_PROXY')
+  const noProxy = readEnvValue(proxyEnv, 'no_proxy', 'NO_PROXY')
   if (isNoProxyMatch(parsed.hostname, noProxy)) return undefined
   const envUrl =
     parsed.protocol === 'https:'
-      ? readEnv(proxyEnv, 'https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY')
-      : readEnv(proxyEnv, 'http_proxy', 'HTTP_PROXY')
+      ? readEnvValue(proxyEnv, 'https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY')
+      : readEnvValue(proxyEnv, 'http_proxy', 'HTTP_PROXY')
   if (envUrl === undefined) return undefined
   try {
     const parsedProxy = new URL(envUrl)
@@ -114,65 +85,7 @@ export function resolveBrokerReleaseProxy(
   return undefined
 }
 
-function normalizeHeaders(raw: http.IncomingHttpHeaders): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(raw)) {
-    if (typeof v === 'string') out[k.toLowerCase()] = v
-    else if (Array.isArray(v)) out[k.toLowerCase()] = v.join(', ')
-  }
-  return out
-}
-
-function connectViaHttpProxy(
-  proxyUrl: string,
-  targetHost: string,
-  targetPort: number,
-  timeoutMs: number,
-): Promise<Duplex> {
-  const proxy = new URL(proxyUrl)
-  const mod = proxy.protocol === 'https:' ? https : http
-  const port = proxy.port !== '' ? Number(proxy.port) : proxy.protocol === 'https:' ? 443 : 80
-  return new Promise((resolvePromise, rejectPromise) => {
-    const headers: Record<string, string> = {
-      Host: `${targetHost}:${targetPort}`,
-    }
-    if (proxy.username !== '' || proxy.password !== '') {
-      const auth = Buffer.from(
-        `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`,
-      ).toString('base64')
-      headers['Proxy-Authorization'] = `Basic ${auth}`
-    }
-    const req = mod.request({
-      hostname: proxy.hostname,
-      port,
-      method: 'CONNECT',
-      path: `${targetHost}:${targetPort}`,
-      headers,
-      timeout: timeoutMs,
-    })
-    req.on('timeout', () => {
-      req.destroy(new ProxyTransportError(`proxy CONNECT timeout after ${timeoutMs}ms`))
-    })
-    req.on('error', err => {
-      rejectPromise(
-        err instanceof ProxyTransportError
-          ? err
-          : new ProxyTransportError(`proxy CONNECT error: ${err.message}`),
-      )
-    })
-    req.on('connect', (res, socket) => {
-      if (res.statusCode !== undefined && res.statusCode >= 200 && res.statusCode < 300) {
-        resolvePromise(socket)
-        return
-      }
-      socket.destroy()
-      rejectPromise(
-        new ProxyTransportError(`proxy CONNECT failed with status ${res.statusCode ?? 'unknown'}`),
-      )
-    })
-    req.end()
-  })
-}
+const normalizeHeaders = normalizeHttpHeaders
 
 function collectResponse(
   res: http.IncomingMessage,

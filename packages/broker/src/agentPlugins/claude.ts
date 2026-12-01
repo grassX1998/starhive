@@ -10,7 +10,7 @@ import {
   type Subagent,
 } from '@starhive/protocol'
 
-import { safeName, uniqueSafeNames } from '../agentConfig/naming.js'
+import { safeName, uniqueSafeNames } from '../shared/naming.js'
 import { createClaudeAdapter } from '../chat/adapters/claude.js'
 import {
   collectMcpSecretEnv,

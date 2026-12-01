@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import type { ConnectionEvent, FsEntry, UiConnection } from '../../conn/UiConnection'
-import { ConnectionError } from '../../conn/UiConnection'
+import type { ConnectionEvent, FsEntry } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
+import { ConnectionError } from '../../conn/types'
 import { makeDevice } from '../../test/fixtures'
 import type { EditorTab } from '../../state/appState'
 import { EditorWorkspace, type EditorGuard } from './EditorWorkspace'

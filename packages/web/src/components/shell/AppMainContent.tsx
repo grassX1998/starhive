@@ -8,7 +8,7 @@ import {
 
 import type { ApiClient } from '../../api/client'
 import { lazyWithRecovery } from '../../lazy'
-import type { AgentSection } from '../agent/agentModel'
+import type { AgentSection } from '../../state/agent'
 import type { EditorGuard } from '../editor/EditorWorkspace'
 import { EmptyState } from '../EmptyState'
 import { ErrorBoundary } from '../ErrorBoundary'

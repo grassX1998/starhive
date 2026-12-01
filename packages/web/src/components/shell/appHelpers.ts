@@ -1,9 +1,8 @@
 import { isSubtaskSummary, type ChatSummary, type DeviceSummary, type SessionInfo } from '@starhive/protocol'
 
-import { isApiError } from '../../api/client'
-import { ConnectionError } from '../../conn/UiConnection'
-import { KIND_LABEL, TASK_UI, apiErrorText, networkErrorText } from '../../copy'
-import { resolveSubtasksForParent } from '../sidebar/subtaskGraph'
+import { KIND_LABEL, TASK_UI } from '../../copy'
+import { humanError } from '../../lib/errors'
+import { resolveSubtasksForParent } from '../../state/subtaskGraph'
 import { readWorkspaces } from '../../state/persistence'
 import { filterSessionsForRoot } from '../../state/projects'
 import { terminalKey } from '../../state/terminalKey'
@@ -14,11 +13,7 @@ import {
   type WorkspaceV2State,
 } from '../../state/workspaceState'
 
-export function humanError(error: unknown): string {
-  if (error instanceof ConnectionError) return apiErrorText(0, error.code)
-  if (isApiError(error)) return apiErrorText(error.status, error.code)
-  return networkErrorText()
-}
+export { humanError }
 
 export function seedWorkspaceState(): WorkspaceV2State {
   try {

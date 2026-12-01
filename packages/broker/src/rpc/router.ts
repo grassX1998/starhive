@@ -48,20 +48,12 @@ import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
-import { isBrokerDomainError } from '../shared/errors.js'
+import { BrokerRequestError, isBrokerDomainError } from '../shared/errors.js'
 import type { TerminalManager } from '../terminal.js'
 import { isInternalSessionName, type TmuxManager } from '../tmux.js'
 import type { Updater } from '../updater.js'
 
-export class BrokerRequestError extends Error {
-  readonly code: ErrorCode
-
-  constructor(code: ErrorCode, message: string) {
-    super(message)
-    this.name = 'BrokerRequestError'
-    this.code = code
-  }
-}
+export { BrokerRequestError }
 
 export function toProtocolError(error: unknown): ProtocolError {
   if (isBrokerDomainError(error)) return protocolError(error.code, error.message)

@@ -40,7 +40,7 @@ import {
   type AgentItem,
   type EffectiveMode,
   type Scope,
-} from '../agentModel'
+} from '../../../state/agent'
 
 export interface AgentPanelContext {
   api: AgentConfigApi

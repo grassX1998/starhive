@@ -8,7 +8,7 @@ import { connect as tlsConnect } from 'node:tls'
 
 import { isAllowedEngineTarballUrl, type EngineLockEntry, type EngineName } from '@starhive/protocol'
 
-import { isNoProxyMatch } from '../scm/httpClient.js'
+import { isNoProxyMatch } from '../shared/httpProxy.js'
 
 const MAX_REDIRECTS = 5
 const MIN_DOWNLOAD_LIMIT = 64 * 1024 * 1024

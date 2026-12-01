@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { ChatItem } from '../../state/chatStore'
-import { extractAgentPlan } from './agentPlan'
+import { extractAgentPlan } from '../../state/chat/agentPlan'
 
 describe('extractAgentPlan', () => {
   it('抽取 exit_plan_mode 计划标题与主要步骤', () => {

@@ -1,11 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 
-import type {
-  GitRemoteInfoResponse,
-  ProjectScmConfig,
-  ScmAccountSummary,
-  UiConnection,
-} from '../../conn/UiConnection'
+import type { GitRemoteInfoResponse, ProjectScmConfig, ScmAccountSummary } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { PROJECT_SCM_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { Button } from '../../ui'

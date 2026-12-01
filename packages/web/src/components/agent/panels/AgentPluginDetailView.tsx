@@ -31,9 +31,9 @@ import {
   withSystemEngineEnabled,
   type PluginAutoUpdateChoice,
   type SystemEngineDeviceChoice,
-} from '../agentModel'
+} from '../../../state/agent'
 import type { WebAgentPlugin } from '../plugins/types'
-import { RuntimeStatusTable, summarizePluginFleet } from './RuntimeStatusTable'
+import { PluginDevicesTab } from './PluginDevicesTab'
 import type { AgentPanelContext } from './shared'
 
 export type PluginDetailSubtab = 'config' | 'subagents' | 'devices'
@@ -547,65 +547,6 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
     )
   }
 
-  const renderDevicesTab = (): ReactNode => {
-    const fleet = summarizePluginFleet(engine, devices, ctx.liveEngines)
-    const busy = props.updatingAll[engine] === true || fleet.updatingCount > 0
-    const enabledOnlineCount = devices.filter(
-      device =>
-        device.status === 'online' &&
-        deviceEngineEnabled(ctx.config, device.deviceId, engine),
-    ).length
-    return (
-      <>
-        <div className="rt-toolbar" style={{ marginTop: 14 }}>
-          <span className="rt-toolbar-title">
-            {`${descriptor.label} 在各设备的安装与登录态`}
-          </span>
-          <span className="grow" />
-          {ctx.canWrite && isGlobal ? (
-            <button
-              type="button"
-              className="btn sm"
-              aria-label={`全部更新 ${descriptor.label}`}
-              disabled={busy || enabledOnlineCount === 0}
-              onClick={() => props.onUpdateAllSystem(engine)}
-            >
-              <Icon name="up" />
-              {busy ? AGENT_UI.enginesV2.agyUpdatingAll : AGENT_UI.enginesV2.agyUpdateAll}
-            </button>
-          ) : null}
-        </div>
-        {devices.length === 0 ? (
-          <div className="rt-empty">{AGENT_UI.engines.noDevices}</div>
-        ) : (
-          <div className={`rt-card open${fleet.failedCount > 0 ? ' has-err' : ''}`}>
-            <RuntimeStatusTable
-              ctx={ctx}
-              perspective="plugin"
-              rows={devices.map(device => ({ device, plugin }))}
-              targetVersions={{ [engine]: props.targetVersion }}
-              {...(props.devicePolicies !== undefined ? { devicePolicies: props.devicePolicies } : {})}
-              probedEngines={props.probedEngines}
-              pending={props.pending}
-              probingDevice={props.probingDevice}
-              openLogs={props.openLogs}
-              showProbePerRow
-              onToggleLog={props.onToggleLog}
-              onUpdateDeviceEngine={props.onUpdateDeviceEngine}
-              onProbeAuth={props.onProbeAuth}
-              {...(props.onWebLogin !== undefined ? { onWebLogin: props.onWebLogin } : {})}
-            />
-          </div>
-        )}
-        {descriptor.auth.loginCommand === undefined ? (
-          <p className="muted small" style={{ marginTop: 10 }}>
-            {AGENT_UI.enginesV2.agyAuthHint}
-          </p>
-        ) : null}
-      </>
-    )
-  }
-
   return (
     <>
       <div className="plugin-head-row">
@@ -668,7 +609,26 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
       {subtab === 'subagents' && SubagentsSection !== undefined ? (
         <SubagentsSection key={`sub:${engine}`} ctx={ctx} providers={providers} />
       ) : null}
-      {subtab === 'devices' ? renderDevicesTab() : null}
+      {subtab === 'devices' ? (
+        <PluginDevicesTab
+          ctx={ctx}
+          plugin={plugin}
+          devices={devices}
+          targetVersion={props.targetVersion}
+          isGlobal={isGlobal}
+          {...(props.devicePolicies !== undefined ? { devicePolicies: props.devicePolicies } : {})}
+          probedEngines={props.probedEngines}
+          pending={props.pending}
+          probingDevice={props.probingDevice}
+          openLogs={props.openLogs}
+          updatingAll={props.updatingAll}
+          onToggleLog={props.onToggleLog}
+          onUpdateDeviceEngine={props.onUpdateDeviceEngine}
+          onUpdateAllSystem={props.onUpdateAllSystem}
+          onProbeAuth={props.onProbeAuth}
+          {...(props.onWebLogin !== undefined ? { onWebLogin: props.onWebLogin } : {})}
+        />
+      ) : null}
     </>
   )
 }

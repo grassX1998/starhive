@@ -1,51 +1,31 @@
-import type {
-  ChatAttachment,
-  ChatCatalogResponse,
-  ChatEngine,
-  ChatStreamEvent,
-  ChatSummary,
-} from '@starhive/protocol'
+import type { ChatAttachment, ChatEngine, ChatSummary } from '@starhive/protocol'
 import {
   forwardRef,
   useCallback,
   useEffect,
   useImperativeHandle,
   useMemo,
-  useReducer,
   useRef,
   useState,
   type ReactNode,
 } from 'react'
 
-import { ConnectionError, type UiConnection } from '../../conn/UiConnection'
+import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI, KIND_LABEL } from '../../copy'
-import {
-  chatReducer,
-  chatTitle,
-  createChatState,
-  type ChatItem,
-  type ChatToolItem,
-  type ChatUserItem,
-} from '../../state/chatStore'
-import type { AgentRuntimeSnapshot } from '../editor/AgentInspectorPanel'
-import { extractAgentPlan } from '../editor/agentPlan'
+import { extractAgentPlan } from '../../state/chat/agentPlan'
+import type { AgentRuntimeSnapshot, SubagentActivityStats } from '../../state/chat/types'
+import { chatTitle, type ChatItem, type ChatToolItem, type ChatUserItem } from '../../state/chatStore'
 import { isExplicitBackgroundTool, isSubagentTool } from './BackgroundTasksBar'
-import { summarizeSubagentChildren, type SubagentActivityStats } from './toolKind'
 import type { CatalogSheetKind, ChangesDiffData } from './CatalogSheet'
-import { ChatView, type ChatCatalogStatus } from './ChatView'
-import { EFFORT_LABEL, GROUPED_EFFORT_LABEL, groupModelCatalog } from './composerUtils'
-import {
-  CHILD_LIVE_REFRESH_MS,
-  describeChildHistoryError,
-  loadChildItems,
-  readCachedChatState,
-  writeCachedChatState,
-  writeChatSeenSeq,
-} from './chatCache'
-import { loadChatImagePreview, useChatImages } from './chatImages'
 import { createSessionBlobLoader } from './chatBlobCache'
+import { CHILD_LIVE_REFRESH_MS, describeChildHistoryError, loadChildItems } from './chatCache'
+import { loadChatImagePreview, useChatImages } from './chatImages'
+import { ChatView } from './ChatView'
+import { EFFORT_LABEL, GROUPED_EFFORT_LABEL, groupModelCatalog } from './composerUtils'
+import { summarizeSubagentChildren } from './toolKind'
 import type { BlobLoader } from './ToolBlobOutput'
 import { useChatSessionActions } from './useChatSessionActions'
+import { useChatSubscription } from './useChatSubscription'
 
 export interface ChatSessionHandle {
   openChildSession: (childRef: string, title: string) => void
@@ -97,20 +77,28 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
   props,
   ref,
 ): ReactNode {
-  const [state, dispatch] = useReducer(
-    chatReducer,
-    undefined,
-    () =>
-      readCachedChatState(props.connection, props.deviceId, props.chatId, props.engine) ??
-      createChatState({
-        deviceId: props.deviceId,
-        chatId: props.chatId,
-        engine: props.engine,
-        summary: props.summary,
-      }),
-  )
-  const [loadingOlderHistory, setLoadingOlderHistory] = useState(false)
-  const loadingOlderHistoryRef = useRef(false)
+  const {
+    state,
+    dispatch,
+    lastSeq,
+    synced,
+    reconnected,
+    catalog,
+    setCatalog,
+    catalogStatus,
+    loadCatalog,
+    loadingOlderHistory,
+    loadOlderHistory,
+  } = useChatSubscription({
+    connection: props.connection,
+    deviceId: props.deviceId,
+    chatId: props.chatId,
+    engine: props.engine,
+    summary: props.summary,
+    connectionOpen: props.connectionOpen,
+    deviceOnline: props.deviceOnline,
+    onNotice: props.onNotice,
+  })
   const [changesScope, setChangesScope] = useState<'turn' | 'chat'>('chat')
   const [changesDiff, setChangesDiff] = useState<ChangesDiffData>({
     patch: '',
@@ -125,10 +113,6 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     loading: boolean
     error?: string
   } | null>(null)
-  const [synced, setSynced] = useState(false)
-  const [catalog, setCatalog] = useState<ChatCatalogResponse | null>(null)
-  const [catalogStatus, setCatalogStatus] = useState<ChatCatalogStatus>('loading')
-  const catalogGen = useRef(0)
   const images = useChatImages({
     connection: props.connection,
     deviceId: props.deviceId,
@@ -136,163 +120,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     home: props.deviceHome,
     onNotice: props.onNotice,
   })
-  const wasDisconnected = useRef(false)
-  const lastSeq = useRef(state.lastSeq)
-  lastSeq.current = state.lastSeq
   const titleRef = useRef<string>('')
-  const replayingRef = useRef(false)
-  const replayBufferRef = useRef<Array<{ seq: number; event: ChatStreamEvent }>>([])
-  const replayCatalogChangedRef = useRef(false)
-
-  useEffect(() => {
-    writeCachedChatState(props.connection, state)
-  }, [props.connection, state])
-
-  useEffect(() => {
-    if (state.lastSeq > 0) {
-      writeChatSeenSeq(props.chatId, state.lastSeq)
-    }
-  }, [props.chatId, state.lastSeq])
-
-  useEffect(() => {
-    if (props.connectionOpen && props.deviceOnline) return
-    wasDisconnected.current = true
-    setSynced(false)
-  }, [props.connectionOpen, props.deviceOnline])
-
-  const loadCatalog = useCallback((): void => {
-    const connection = props.connection
-    if (connection === null || !props.connectionOpen || !props.deviceOnline) {
-      setCatalogStatus('loading')
-      return
-    }
-    if (typeof connection.catalogChat !== 'function') {
-      setCatalogStatus('device-unsupported')
-      return
-    }
-    const gen = ++catalogGen.current
-    void connection.catalogChat(props.deviceId, props.chatId).then(
-      response => {
-        if (catalogGen.current !== gen) return
-        setCatalog(response)
-        setCatalogStatus('ready')
-      },
-      (error: unknown) => {
-        if (catalogGen.current !== gen) return
-        if (!(error instanceof ConnectionError)) {
-          setCatalogStatus('error')
-          return
-        }
-        if (error.code === 'UNSUPPORTED_BY_DEVICE' || error.code === 'BAD_REQUEST') {
-          setCatalogStatus('device-unsupported')
-          return
-        }
-        if (error.code === 'PROTOCOL_UNSUPPORTED') {
-          setCatalogStatus('host-unsupported')
-          return
-        }
-        setCatalogStatus('error')
-      },
-    )
-  }, [
-    props.connection,
-    props.connectionOpen,
-    props.deviceOnline,
-    props.deviceId,
-    props.chatId,
-  ])
-
-  useEffect(() => {
-    loadCatalog()
-  }, [loadCatalog])
-
-  useEffect(() => {
-    const connection = props.connection
-    if (connection === null) return
-    const flushReplay = (): void => {
-      replayingRef.current = false
-      const buffered = replayBufferRef.current
-      if (buffered.length > 0) {
-        replayBufferRef.current = []
-        dispatch({ type: 'batch-events', events: buffered })
-      }
-      if (replayCatalogChangedRef.current) {
-        replayCatalogChangedRef.current = false
-        loadCatalog()
-      }
-    }
-    const unsub = connection.subscribe(event => {
-      if (
-        event.type === 'chat-event' &&
-        event.deviceId === props.deviceId &&
-        event.chatId === props.chatId
-      ) {
-        if (replayingRef.current) {
-          replayBufferRef.current.push({ seq: event.seq, event: event.event })
-          if (event.event.type === 'catalog_changed') replayCatalogChangedRef.current = true
-          return
-        }
-        dispatch({ type: 'event', seq: event.seq, event: event.event })
-        if (event.event.type === 'catalog_changed') loadCatalog()
-        return
-      }
-      if (
-        event.type === 'chat-subscribed' &&
-        event.deviceId === props.deviceId &&
-        event.chatId === props.chatId
-      ) {
-        dispatch({ type: 'summary', summary: event.summary })
-        const needsReplay = event.replayTo > lastSeq.current
-        replayingRef.current = needsReplay
-        replayBufferRef.current = []
-        replayCatalogChangedRef.current = false
-        setSynced(false)
-        return
-      }
-      if (
-        event.type === 'chat-live' &&
-        event.deviceId === props.deviceId &&
-        event.chatId === props.chatId
-      ) {
-        flushReplay()
-        setSynced(true)
-        return
-      }
-      if (
-        event.type === 'chat-subscribe-failed' &&
-        event.deviceId === props.deviceId &&
-        event.chatId === props.chatId
-      ) {
-        flushReplay()
-        props.onNotice(CHAT_UI.listFailed)
-      }
-    })
-    return () => {
-      replayingRef.current = false
-      replayBufferRef.current = []
-      replayCatalogChangedRef.current = false
-      unsub()
-    }
-  }, [props.connection, props.deviceId, props.chatId, props.onNotice, loadCatalog])
-
-  useEffect(() => {
-    if (props.connection === null || !props.connectionOpen || !props.deviceOnline) return
-    const connection = props.connection
-    setSynced(false)
-    void connection
-      .subscribeChat(props.deviceId, props.chatId, lastSeq.current)
-      .catch(() => props.onNotice(CHAT_UI.listFailed))
-    return () => {
-      void connection.unsubscribeChat(props.deviceId, props.chatId).catch(() => undefined)
-    }
-  }, [
-    props.connection,
-    props.connectionOpen,
-    props.deviceOnline,
-    props.deviceId,
-    props.chatId,
-    props.onNotice,
-  ])
 
   const title =
     props.summary.title !== undefined && props.summary.title !== ''
@@ -452,52 +280,6 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       if (timer !== undefined) clearTimeout(timer)
     }
   }, [childRef, childParentRunning, props.connection, props.deviceId, props.chatId])
-
-  const loadOlderHistory = useCallback(async (): Promise<void> => {
-    const beforeSeq = state.historyBeforeSeq
-    const connection = props.connection
-    if (
-      beforeSeq === undefined ||
-      connection === null ||
-      !props.connectionOpen ||
-      !props.deviceOnline ||
-      loadingOlderHistoryRef.current ||
-      typeof connection.chatHistory !== 'function'
-    ) {
-      return
-    }
-    loadingOlderHistoryRef.current = true
-    setLoadingOlderHistory(true)
-    try {
-      const page = await connection.chatHistory(props.deviceId, props.chatId, { beforeSeq })
-      dispatch({
-        type: 'prepend-history',
-        events: page.events,
-        hasMore: page.hasMore,
-        ...(page.nextBeforeSeq === undefined ? {} : { nextBeforeSeq: page.nextBeforeSeq }),
-      })
-    } catch (error) {
-      if (
-        error instanceof ConnectionError &&
-        (error.code === 'UNSUPPORTED_BY_DEVICE' || error.code === 'PROTOCOL_UNSUPPORTED')
-      ) {
-        dispatch({ type: 'prepend-history', events: [], hasMore: false })
-      } else {
-        props.onNotice(CHAT_UI.historyLoadFailed)
-      }
-    } finally {
-      loadingOlderHistoryRef.current = false
-      setLoadingOlderHistory(false)
-    }
-  }, [
-    state.historyBeforeSeq,
-    props.connection,
-    props.connectionOpen,
-    props.deviceOnline,
-    props.deviceId,
-    props.chatId,
-    props.onNotice,
-  ])
 
   const loadBlob: BlobLoader = useMemo(
     () => createSessionBlobLoader(props.connection, props.deviceId, props.chatId),
@@ -694,7 +476,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       connectionOpen={props.connectionOpen}
       deviceOnline={props.deviceOnline}
       synced={synced}
-      reconnected={wasDisconnected.current}
+      reconnected={reconnected}
       v3={v3Ready}
       catalog={catalog}
       catalogStatus={catalogStatus}

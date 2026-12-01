@@ -10,7 +10,7 @@ import { AGENT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { Modal } from '../Modal'
 import type { AgentConfigApi } from './agentApi'
-import { textValue } from './agentModel'
+import { textValue } from '../../state/agent'
 
 export interface ImportWizardProps {
   api: AgentConfigApi

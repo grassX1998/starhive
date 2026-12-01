@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 
-import { ConnectionError, type UiConnection } from '../../conn/UiConnection'
+import { ConnectionError } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import {
   APP_UI,
   EDITOR_OFFLINE_SAVE_TEXT,

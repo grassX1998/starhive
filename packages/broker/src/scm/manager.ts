@@ -25,11 +25,11 @@ import {
   type MergePrResult,
 } from './github.js'
 import { createGitLabAdapter, type GitLabAdapter } from './gitlab.js'
-import type { ResolvedGitAuth } from './gitAuth.js'
+import type { ResolvedGitAuth } from '../git/gitAuth.js'
 import { ScmError } from './errors.js'
 import type { ScmHttpClient } from './httpClient.js'
 import type { FailedCheckLogResult, ScmPollResult } from './monitorUtils.js'
-import { inferProviderFromHost } from './remoteUrl.js'
+import { inferProviderFromHost } from '../git/remoteUrl.js'
 import { writeTaskRemoteStatus } from './remoteStatusStore.js'
 import { createScmStore, type ScmAccountWithSecret, type ScmStore } from './store.js'
 

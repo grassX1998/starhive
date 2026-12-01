@@ -82,9 +82,11 @@ export function parseJson(text: string): unknown {
   }
 }
 
+const textEncoder = new TextEncoder()
+
 /** JSON 文本的 UTF-8 字节数（协议文本帧预算统一按它计算）。 */
 export function encodedJsonBytes(value: unknown): number {
-  return new TextEncoder().encode(JSON.stringify(value)).length
+  return textEncoder.encode(JSON.stringify(value)).length
 }
 
 /**

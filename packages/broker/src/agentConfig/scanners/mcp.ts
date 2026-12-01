@@ -1,6 +1,6 @@
 import type { ImportKeyValue, ImportMcpServer } from '@starhive/protocol'
 
-import { safeName } from '../naming.js'
+import { safeName } from '../../shared/naming.js'
 
 export const SECRET_KEY_PATTERN = /(TOKEN|KEY|SECRET|AUTH|PASSWORD|PASSWD|CREDENTIAL|BEARER)/i
 const AUTHORIZATION_HEADER = /^authorization$/i

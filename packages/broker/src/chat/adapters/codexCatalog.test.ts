@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { buildCatalogFromTemplate, ensureCodexModelCatalog, pickCatalogTemplate } from './codexCatalog.js'
+import { buildCatalogFromTemplate, ensureCodexModelCatalog, pickCatalogTemplate } from './codex/catalog.js'
 
 const dirs: string[] = []
 

@@ -1,7 +1,5 @@
-import { createHash, X509Certificate } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-
-import { buildJoinScript } from '../../packages/gateway/src/join-script.ts'
+import { sha256File, spkiPin } from '../lib/common.mjs'
+import { buildJoinScript } from './join-script.mjs'
 import {
   DEFAULT_HUB_TUNNEL_PORT,
   DEFAULT_PEER_PORT,
@@ -532,15 +530,7 @@ export function upsertTailnetEntry(entries, entry) {
   return next
 }
 
-export function spkiPin(certPem) {
-  const cert = new X509Certificate(certPem)
-  const spki = cert.publicKey.export({ type: 'spki', format: 'der' })
-  return `sha256//${createHash('sha256').update(spki).digest('base64')}`
-}
-
-export function sha256File(filePath) {
-  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
-}
+export { sha256File, spkiPin }
 
 export function renderJoinScript(input) {
   return buildJoinScript(input)

@@ -1,18 +1,23 @@
 import { z } from 'zod'
+
 import {
-  AGENT_CONFIG_ITEM_KINDS,
-  ENGINE_COMPAT_LEVELS,
-  ENGINE_COMPAT_REASONS,
-  pluginCompat,
-  type AgentConfigItemKind,
-  type EngineCompatLevel,
-  type EngineCompatReason,
-  type EngineCompatResult,
-} from '../agentPlugins/index.js'
-import { type ChatEngine } from '../chat.js'
-import { filePathSchema, nonEmptyStringSchema, safeRelativePathSchema, sha256HexSchema, timestampSchema } from '../common.js'
-import { MAX_AGENT_INLINE_CONTENT_BYTES, MAX_AGENT_SKILL_FILE_BYTES, MAX_CHAT_TEXT_CHARS } from '../constants.js'
-import { engineLockEntrySchema, engineModelMapSchema, MANAGED_ENGINES, type ManagedEngine } from '../engines.js'
+  filePathSchema,
+  nonEmptyStringSchema,
+  safeRelativePathSchema,
+  sha256HexSchema,
+  timestampSchema,
+} from '../common.js'
+import { MAX_AGENT_SKILL_FILE_BYTES } from '../constants.js'
+import { engineLockEntrySchema, engineModelMapSchema } from '../engines.js'
+import {
+  agentConfigValueSchema,
+  agentTextSchema,
+  engineUseMapPatchSchema,
+  engineUseMapSchema,
+  secretRefSchema,
+} from './common.js'
+
+export * from './common.js'
 
 /**
  * Agent 配置中心协议（Phase C W1.1）。
@@ -20,95 +25,6 @@ import { engineLockEntrySchema, engineModelMapSchema, MANAGED_ENGINES, type Mana
  * 配置里永不出现明文：密钥一律用 SecretRef，真实值只走 `PUT /api/agent-config/secrets/:id`
  * 与 broker 的 `agentConfig.apply{secrets}`，broker 只在内存持有、不落盘、不写日志。
  */
-
-const textEncoder = new TextEncoder()
-
-/** 字符串的 UTF-8 字节数。 */
-export function utf8ByteLength(value: string): number {
-  return textEncoder.encode(value).length
-}
-
-/** 密钥引用；明文由 gateway 的独立密钥存储保管。 */
-export const secretRefSchema = z
-  .object({
-    secretId: nonEmptyStringSchema.max(128),
-  })
-  .strict()
-
-export type SecretRef = z.infer<typeof secretRefSchema>
-
-/** 键值表里的单个值：普通字面量或密钥引用。 */
-export const agentConfigValueSchema = z.union([
-  z.object({ literal: z.string().max(MAX_CHAT_TEXT_CHARS) }).strict(),
-  z.object({ secret: secretRefSchema }).strict(),
-])
-
-export type AgentConfigValue = z.infer<typeof agentConfigValueSchema>
-
-/**
- * 大内容（Skill 正文、子代理 prompt、全局指令）：
- * ≤ 64 KiB（UTF-8）可内联字符串；超过则写 `{blob: sha256, size}`，内容存
- * `state/agent-blobs/<sha256>`，由 broker 经 `agentConfig.blobGet` 拉取并校验摘要。
- */
-export const agentTextBlobSchema = z
-  .object({
-    blob: sha256HexSchema,
-    size: z.number().int().nonnegative(),
-  })
-  .strict()
-
-export type AgentTextBlob = z.infer<typeof agentTextBlobSchema>
-
-export const inlineAgentTextSchema = z.string().refine(
-  value => utf8ByteLength(value) <= MAX_AGENT_INLINE_CONTENT_BYTES,
-  { message: `inline content must not exceed ${MAX_AGENT_INLINE_CONTENT_BYTES} bytes` },
-)
-
-export const agentTextSchema = z.union([inlineAgentTextSchema, agentTextBlobSchema])
-
-export type AgentText = z.infer<typeof agentTextSchema>
-
-/** 内联字符串的字节数，或 blob 声明的大小。 */
-export function agentTextSize(value: AgentText): number {
-  return typeof value === 'string' ? utf8ByteLength(value) : value.size
-}
-
-/** 单个引擎是否使用某条目；confirmed 记录用户对「放宽限制类降级」的显式确认。 */
-export const engineUseSchema = z
-  .object({
-    enabled: z.boolean(),
-    confirmed: z.boolean().optional(),
-  })
-  .strict()
-
-export type EngineUse = z.infer<typeof engineUseSchema>
-
-const engineUseMapObjectSchema = z
-  .object({
-    claude: engineUseSchema,
-    codex: engineUseSchema,
-    opencode: engineUseSchema,
-    agy: engineUseSchema.optional(),
-  })
-  .strict()
-
-export const engineUseMapSchema = engineUseMapObjectSchema
-
-export type EngineUseMap = z.infer<typeof engineUseMapSchema>
-
-/** 设备覆盖里的 engines 允许按引擎 partial patch（例如只写 codex.enabled=false 或 agy.enabled=true）。 */
-export const engineUsePatchSchema = engineUseSchema.partial()
-
-export const engineUseMapPatchSchema = z
-  .object({
-    claude: engineUsePatchSchema.optional(),
-    codex: engineUsePatchSchema.optional(),
-    opencode: engineUsePatchSchema.optional(),
-    agy: engineUsePatchSchema.optional(),
-  })
-  .strict()
-
-export type EngineUseMapPatch = z.infer<typeof engineUseMapPatchSchema>
 
 /**
  * chat.v3 / agentConfig.v2：单个可选的模型目录条目（V7）；
@@ -681,128 +597,4 @@ function validateOverrideFields(
 export const agentConfigSchema = agentConfigObjectSchema.superRefine(validateOverrideFields)
 
 export type AgentConfig = z.infer<typeof agentConfigSchema>
-
-function deriveProviderId(name: string): string {
-  const normalized = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')
-  return normalized.length > 0 ? normalized.slice(0, 64) : 'magpie'
-}
-
-/**
- * 读取生效的 Provider 列表（向后兼容旧 `config.model`）：
- * 优先返回 `config.providers`（非空时）；否则若 `model` 已配置（非占位 `'未配置'`），
- * 自动把 `model` 派生为第 1 个 Provider；空配置返回 `[]`。
- */
-export function effectiveProvidersOf(
-  config: Pick<AgentConfig, 'model' | 'providers'>,
-): ProviderConfig[] {
-  if (config.providers !== undefined && config.providers.length > 0) {
-    return config.providers
-  }
-  if (config.model.name === '未配置' && Object.keys(config.model.defaultModels).length === 0) {
-    return []
-  }
-  return [
-    {
-      id: deriveProviderId(config.model.name),
-      name: config.model.name,
-      baseUrl: config.model.baseUrl,
-      keySecret: config.model.keySecret,
-      ...(config.model.models !== undefined ? { models: config.model.models } : {}),
-    },
-  ]
-}
-
-/**
- * 解析每个托管引擎的接入模式（`provider` | `subscription`）：
- * 优先使用 `config.engineAuth?.[engine]`；缺失时回退为走第 1 个 Provider + `model.defaultModels[engine]`。
- */
-export function effectiveEngineAuthOf(
-  config: Pick<AgentConfig, 'model' | 'providers' | 'engineAuth'>,
-): Record<ManagedEngine, EngineAuthConfig> {
-  const providers = effectiveProvidersOf(config)
-  const primaryId = providers[0]?.id
-  const result = {} as Record<ManagedEngine, EngineAuthConfig>
-  for (const engine of MANAGED_ENGINES) {
-    const explicit = config.engineAuth?.[engine]
-    if (explicit !== undefined) {
-      result[engine] = {
-        mode: explicit.mode,
-        ...(explicit.mode === 'provider' && (explicit.providerId ?? primaryId) !== undefined
-          ? { providerId: explicit.providerId ?? primaryId }
-          : {}),
-        ...(explicit.defaultModel !== undefined ? { defaultModel: explicit.defaultModel } : {}),
-      }
-      continue
-    }
-    const defaultModel = config.model.defaultModels[engine]
-    result[engine] = {
-      mode: 'provider',
-      ...(primaryId !== undefined ? { providerId: primaryId } : {}),
-      ...(defaultModel !== undefined ? { defaultModel } : {}),
-    }
-  }
-  return result
-}
-
-/**
- * 同步回写兼容字段 `config.model`：保持未升级的旧 Broker / 旧 Web 与主 Provider 一致。
- * `providers` 缺失或为空时原样返回。
- */
-export function syncLegacyModelFromProviders(config: AgentConfig): AgentConfig {
-  const providers = config.providers
-  if (providers === undefined || providers.length === 0) return config
-  const auth = effectiveEngineAuthOf(config)
-  const preferredProviderId = MANAGED_ENGINES.map(engine => auth[engine]).find(
-    item => item.mode === 'provider' && item.providerId !== undefined,
-  )?.providerId
-  const primary = providers.find(item => item.id === preferredProviderId) ?? providers[0]!
-  const defaultModels: AgentConfig['model']['defaultModels'] = {}
-  for (const engine of MANAGED_ENGINES) {
-    const entry = auth[engine]
-    if (entry.mode === 'provider' && entry.providerId === primary.id) {
-      if (entry.defaultModel !== undefined) defaultModels[engine] = entry.defaultModel
-    } else if (
-      config.engineAuth?.[engine] === undefined &&
-      config.model.defaultModels[engine] !== undefined
-    ) {
-      defaultModels[engine] = config.model.defaultModels[engine]
-    }
-  }
-  return {
-    ...config,
-    model: {
-      name: primary.name,
-      baseUrl: primary.baseUrl,
-      keySecret: primary.keySecret,
-      defaultModels,
-      ...(primary.models !== undefined ? { models: primary.models } : {}),
-    },
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 兼容规则（委托给各 Agent 插件描述；web 提示与 broker 转换共用同一套纯函数）
-// ---------------------------------------------------------------------------
-
-export {
-  AGENT_CONFIG_ITEM_KINDS,
-  ENGINE_COMPAT_LEVELS,
-  ENGINE_COMPAT_REASONS,
-  type AgentConfigItemKind,
-  type EngineCompatLevel,
-  type EngineCompatReason,
-  type EngineCompatResult,
-}
-
-export function engineCompat(
-  kind: AgentConfigItemKind,
-  item: Skill | McpServer | Subagent,
-  engine: ChatEngine,
-): EngineCompatResult {
-  return pluginCompat(kind, item, engine)
-}
 

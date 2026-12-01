@@ -12,7 +12,7 @@ import {
   recordToRows,
   rowsToRecord,
   withoutOverrideField,
-} from '../agentModel'
+} from '../../../state/agent'
 import {
   deleteButton,
   engineSection,

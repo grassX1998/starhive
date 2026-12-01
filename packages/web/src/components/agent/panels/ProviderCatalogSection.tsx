@@ -10,7 +10,7 @@ import { useState, type ReactNode } from 'react'
 
 import { AGENT_UI } from '../../../copy'
 import { Icon } from '../../../icons'
-import { ENGINE_LABEL, ENGINES } from '../agentModel'
+import { ENGINE_LABEL, ENGINES } from '../../../state/agent'
 
 const EMPTY_ENTRY: ModelEntry = { id: '' }
 

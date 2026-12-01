@@ -1,5 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
-import { lstat, rm } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import {
@@ -15,183 +14,45 @@ import {
   type ChatMode,
   type TaskArchiveResponse,
   type TaskCreateResponse,
-  type TaskSetupStage,
-  type TaskSetupStageId,
-  type TaskSetupStageStatus,
 } from '@starhive/protocol'
 
 import { isPathWithin } from '../../git/worktree.js'
-import { TmuxSessionNotFoundError } from '../../tmux.js'
+import type { Logger } from '../../log.js'
+import type { EngineRuntime, EngineRuntimeUnavailable } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
 import {
   ensureChatDir,
   ensureOpencodeFamilyDir,
   listChatMetas,
-  readChatMeta,
+  loadChatState,
   removeChatFiles,
   writeChatMeta,
   type ChatMeta,
 } from '../log.js'
 import { isRecord } from '../wire.js'
-import type { EngineRuntime, EngineRuntimeUnavailable } from '../contracts.js'
-import type { Logger } from '../../log.js'
+import type { TaskArchiveInternalInput } from './taskArchive.js'
+import {
+  killChildGroup,
+  makeInitialStages,
+  runSetupScript,
+  updateStageList,
+  type InFlightCreate,
+} from './taskSetupRunner.js'
 import type { ChatManagerOpsContext, ChatManagerOptions } from './types.js'
-import { loadChatState } from '../log.js'
+
+export type { TaskArchiveInternalInput }
 
 const MAX_COMPLETED_OPS = 200
-const MAX_SCRIPT_TAIL_LINES = 4
-
-interface InFlightCreate {
-  promise: Promise<TaskCreateResponse>
-  controller: AbortController
-  cancelRequested: boolean
-  child: ChildProcess | null
-}
-
-function makeInitialStages(hasSetupCommand: boolean): TaskSetupStage[] {
-  return [
-    { id: 'fetch', status: 'pending' },
-    { id: 'checkout', status: 'pending' },
-    { id: 'files', status: 'pending' },
-    { id: 'setup-script', status: hasSetupCommand ? 'pending' : 'skipped' },
-    { id: 'agent', status: 'pending' },
-  ]
-}
-
-function updateStageList(
-  stages: TaskSetupStage[],
-  id: TaskSetupStageId,
-  status: TaskSetupStageStatus,
-  extra: { detail?: string; tail?: string[] } = {},
-): TaskSetupStage[] {
-  return stages.map(stage => {
-    if (stage.id !== id) return stage
-    return {
-      id,
-      status,
-      ...(extra.detail !== undefined ? { detail: extra.detail } : {}),
-      ...(extra.tail !== undefined && extra.tail.length > 0 ? { tail: extra.tail } : {}),
-    }
-  })
-}
-
-function appendTailLines(current: string[], chunk: string): string[] {
-  const next = [...current]
-  for (const rawLine of chunk.split(/\r?\n/)) {
-    const line = rawLine.trimEnd().slice(0, 1000)
-    if (line.trim().length === 0) continue
-    next.push(line)
-  }
-  if (next.length <= MAX_SCRIPT_TAIL_LINES) return next
-  return next.slice(-MAX_SCRIPT_TAIL_LINES)
-}
-
-function killChildGroup(child: ChildProcess | null): void {
-  if (child === null || child.pid === undefined) return
-  try {
-    process.kill(-child.pid, 'SIGKILL')
-  } catch {
-    try {
-      child.kill('SIGKILL')
-    } catch {
-      // ignore
-    }
-  }
-}
-
-async function runSetupScript(options: {
-  command: string
-  cwd: string
-  env: NodeJS.ProcessEnv
-  timeoutMs: number
-  signal: AbortSignal
-  onChild: (child: ChildProcess | null) => void
-  onTail: (tail: string[]) => void
-}): Promise<{ ok: boolean; code: number | null; timedOut: boolean; aborted: boolean; tail: string[] }> {
-  const shell = options.env.SHELL !== undefined && options.env.SHELL.length > 0 ? options.env.SHELL : '/bin/sh'
-  return new Promise(resolvePromise => {
-    let tail: string[] = []
-    let timedOut = false
-    let aborted = false
-    let settled = false
-
-    const child = spawn(shell, ['-lc', options.command], {
-      cwd: options.cwd,
-      env: options.env,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    options.onChild(child)
-
-    const finish = (code: number | null): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      options.signal.removeEventListener('abort', onAbort)
-      options.onChild(null)
-      resolvePromise({
-        ok: code === 0 && !timedOut && !aborted,
-        code,
-        timedOut,
-        aborted,
-        tail,
-      })
-    }
-
-    const onAbort = (): void => {
-      aborted = true
-      killChildGroup(child)
-    }
-    if (options.signal.aborted) {
-      onAbort()
-    } else {
-      options.signal.addEventListener('abort', onAbort, { once: true })
-    }
-
-    const timer = setTimeout(() => {
-      timedOut = true
-      killChildGroup(child)
-    }, Math.max(100, options.timeoutMs))
-    timer.unref?.()
-
-    const handleChunk = (buf: Buffer): void => {
-      const updated = appendTailLines(tail, buf.toString('utf8'))
-      if (updated !== tail) {
-        tail = updated
-        options.onTail(tail)
-      }
-    }
-
-    child.stdout?.on('data', handleChunk)
-    child.stderr?.on('data', handleChunk)
-    child.on('error', error => {
-      tail = appendTailLines(tail, error.message)
-      finish(1)
-    })
-    child.on('close', code => {
-      finish(code)
-    })
-  })
-}
-
-export interface TaskArchiveInternalInput {
-  chatId: string
-  force?: boolean
-  archiveSubtasks?: boolean
-  forceSubtasks?: boolean
-}
 
 export interface TaskOpHandlers {
   handleTaskCreate(body: unknown): Promise<TaskCreateResponse>
   handleTaskCancelSetup(body: unknown): Promise<{ cancelled: boolean }>
   handleTaskArchive(body: unknown): Promise<TaskArchiveResponse>
-  archiveTaskInternal(input: TaskArchiveInternalInput): Promise<TaskArchiveResponse>
 }
 
 export function createTaskOpHandlers(
   ctx: ChatManagerOpsContext,
-  closeChatInternal: (chatId: string) => Promise<void>,
-  archiveSubtaskLocal?: (body: unknown) => Promise<TaskArchiveResponse>,
+  archiveTask: (input: TaskArchiveInternalInput) => Promise<TaskArchiveResponse>,
 ): TaskOpHandlers {
   const { root, logger, now, notifyChatsChanged, listSummaryCache } = ctx
   const completedCreates = new Map<string, TaskCreateResponse>()
@@ -397,10 +258,12 @@ export function createTaskOpHandlers(
             input: {
               kind: 'prompt',
               text: input.initialInput.text,
-              ...(input.initialInput.attachments !== undefined && input.initialInput.attachments.length > 0
+              ...(input.initialInput.attachments !== undefined &&
+              input.initialInput.attachments.length > 0
                 ? { attachments: input.initialInput.attachments }
                 : {}),
-              ...(input.initialInput.mentions !== undefined && input.initialInput.mentions.length > 0
+              ...(input.initialInput.mentions !== undefined &&
+              input.initialInput.mentions.length > 0
                 ? { mentions: input.initialInput.mentions }
                 : {}),
             },
@@ -479,352 +342,6 @@ export function createTaskOpHandlers(
     return { cancelled: true }
   }
 
-  async function archiveTaskInternal(
-    input: TaskArchiveInternalInput,
-  ): Promise<TaskArchiveResponse> {
-    const meta = await ctx.requireMeta(input.chatId)
-    if (meta.kind !== 'task' || meta.worktree === undefined) {
-      throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
-    }
-    if (ctx.git === undefined) {
-      throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
-    }
-    const git = ctx.git
-    const worktreePath = meta.worktree.path
-
-    return ctx.withCwdLock(worktreePath, async (): Promise<TaskArchiveResponse> => {
-      const latest = await ctx.requireMeta(input.chatId)
-      const wt = latest.worktree
-      if (latest.kind !== 'task' || wt === undefined) {
-        throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
-      }
-      if (latest.archived === true) {
-        const cleaned = wt.cleanedAt !== undefined
-        return {
-          archived: true,
-          reason: latest.archiveReason ?? 'merged',
-          cleanup: {
-            worktreeRemoved: cleaned,
-            branchDeleted: cleaned,
-            terminalsKilled: 0,
-            sharedByOthers: false,
-          },
-        }
-      }
-
-      const projectRoot = latest.projectPath ?? resolve(wt.path)
-      const wtExists = await lstat(wt.path)
-        .then(() => true)
-        .catch(() => false)
-      const checkRoot = wtExists ? wt.path : projectRoot
-
-      // 若 worktree 内外部切换过分支，先轻量同步最新 worktree.branch，避免沿用旧分支检查远端与合并状态
-      let activeLatest = latest
-      let activeWt = wt
-      if (wtExists) {
-        if (git.syncBranch !== undefined) {
-          await git.syncBranch(wt.path).catch(() => null)
-        } else {
-          await git.status({ root: wt.path }).catch(() => null)
-        }
-        const refreshed = await readChatMeta(root, latest.chatId)
-        if (refreshed?.worktree !== undefined) {
-          activeLatest = refreshed
-          activeWt = refreshed.worktree
-        }
-      }
-
-      let remoteMerged = false
-      let remoteInfo: Awaited<ReturnType<NonNullable<typeof ctx.checkRemoteMerged>>> = null
-      if (input.force !== true && ctx.checkRemoteMerged !== undefined) {
-        const timeoutMs = Math.max(50, ctx.archiveRemoteCheckTimeoutMs)
-        let timer: NodeJS.Timeout | undefined
-        try {
-          remoteInfo = await Promise.race([
-            ctx.checkRemoteMerged(activeLatest).catch(() => null),
-            new Promise<null>(resolveTimeout => {
-              timer = setTimeout(() => resolveTimeout(null), timeoutMs)
-              timer.unref?.()
-            }),
-          ])
-        } finally {
-          if (timer !== undefined) clearTimeout(timer)
-        }
-        remoteMerged = remoteInfo?.merged === true
-      }
-
-      if (input.force !== true) {
-        const localCheck = await git.mergeCheck({
-          root: checkRoot,
-          branch: activeWt.branch,
-          baseRef: activeWt.baseBranch,
-        })
-        // Worktree 目录已不存在时，不得把主仓未提交改动误算成该 Worktree 的脏文件
-        const dirtyFiles = wtExists ? localCheck.dirtyFiles : 0
-        const merged =
-          remoteMerged ||
-          (!wtExists && localCheck.headSha === null) ||
-          (localCheck.isAncestor && dirtyFiles === 0)
-        if (!merged) {
-          return {
-            archived: false,
-            blocked: {
-              reason: 'not_merged',
-              branch: activeWt.branch,
-              baseBranch: activeWt.baseBranch,
-              dirtyFiles,
-              unpushedCommits: localCheck.unpushedCommits,
-              ...(remoteInfo?.prState !== undefined ? { prState: remoteInfo.prState } : {}),
-              ...(remoteInfo?.prUrl !== undefined ? { prUrl: remoteInfo.prUrl } : {}),
-              ...(remoteInfo?.ciState !== undefined ? { ciState: remoteInfo.ciState } : {}),
-            },
-          }
-        }
-      }
-
-      const allMetas = await listChatMetas(root)
-      const normalizedWtPath = resolve(activeWt.path)
-      const sharedByOthers = allMetas.some(
-        other =>
-          other.chatId !== activeLatest.chatId &&
-          other.archived !== true &&
-          other.worktree !== undefined &&
-          other.worktree.cleanedAt === undefined &&
-          resolve(other.worktree.path) === normalizedWtPath,
-      )
-
-      await closeChatInternal(activeLatest.chatId)
-
-      // 自动级联回收关联 Subtask（同节点本地直调 + 跨节点经 ClusterTransport 调 subtask.archive，幂等）。
-      const archivedSubtaskReasons = new Map<string, 'merged' | 'abandoned'>()
-      if (input.archiveSubtasks !== false) {
-        const selfNodeId = ctx.selfNodeId ?? 'local'
-        const targets = new Map<string, { nodeId: string; chatId: string }>()
-        for (const edge of activeLatest.subtasks ?? []) {
-          if (edge.snapshot?.archived === true) continue
-          targets.set(`${edge.target.nodeId}\u0000${edge.target.chatId}`, {
-            nodeId: edge.target.nodeId,
-            chatId: edge.target.chatId,
-          })
-        }
-        // 反熵兜底：同时扫描本节点上归属该父 Task 但未归档的子任务入边。
-        for (const other of allMetas) {
-          if (other.chatId === activeLatest.chatId || other.archived === true) continue
-          if (
-            other.parentTask?.parent.nodeId === selfNodeId &&
-            other.parentTask?.parent.chatId === activeLatest.chatId
-          ) {
-            const key = `${selfNodeId}\u0000${other.chatId}`
-            if (!targets.has(key)) {
-              targets.set(key, { nodeId: selfNodeId, chatId: other.chatId })
-            }
-          }
-        }
-        const allowForceSubtasks = input.force === true || input.forceSubtasks === true
-        if (targets.size > 0) {
-          await Promise.all(
-            [...targets.entries()].map(async ([coord, target]) => {
-              const invoke = async (forceSub: boolean): Promise<TaskArchiveResponse | null> => {
-                const subBody = {
-                  chatId: target.chatId,
-                  parentNodeId: selfNodeId,
-                  parentChatId: activeLatest.chatId,
-                  ...(forceSub ? { force: true } : {}),
-                }
-                if (target.nodeId === selfNodeId) {
-                  if (archiveSubtaskLocal === undefined) return null
-                  return archiveSubtaskLocal(subBody)
-                }
-                if (ctx.callClusterNode === undefined) return null
-                return (await ctx.callClusterNode(
-                  target.nodeId,
-                  'subtask.archive',
-                  subBody,
-                )) as TaskArchiveResponse
-              }
-              try {
-                let subRes: TaskArchiveResponse | null = null
-                try {
-                  subRes = await invoke(false)
-                } catch (firstError) {
-                  const isBusy =
-                    (firstError instanceof ChatOpError && firstError.code === 'CHAT_BUSY') ||
-                    (typeof firstError === 'object' &&
-                      firstError !== null &&
-                      (firstError as { code?: string }).code === 'CHAT_BUSY')
-                  if (isBusy && allowForceSubtasks) {
-                    subRes = await invoke(true)
-                  } else {
-                    throw firstError
-                  }
-                }
-                if (subRes !== null && !subRes.archived && allowForceSubtasks) {
-                  subRes = await invoke(true)
-                }
-                if (subRes?.archived === true) {
-                  archivedSubtaskReasons.set(coord, subRes.reason)
-                }
-              } catch (error) {
-                const isNotFound =
-                  (error instanceof ChatOpError && error.code === 'NOT_FOUND') ||
-                  (typeof error === 'object' &&
-                    error !== null &&
-                    (error as { code?: string }).code === 'NOT_FOUND')
-                if (isNotFound) {
-                  archivedSubtaskReasons.set(coord, 'abandoned')
-                } else {
-                  logger.warn(
-                    `failed to auto-archive subtask ${target.nodeId}:${target.chatId} for parent ${activeLatest.chatId}: ${(error as Error).message}`,
-                  )
-                }
-              }
-            }),
-          )
-        }
-      }
-
-      let terminalsKilled = 0
-      let worktreeRemoved = false
-      let branchDeleted = false
-
-      if (!sharedByOthers && activeWt.managed && activeWt.cleanedAt === undefined) {
-        if (ctx.tmux !== undefined) {
-          const sessions = await ctx.tmux.list().catch(() => [])
-          for (const session of sessions) {
-            if (!isPathWithin(session.cwd, normalizedWtPath)) continue
-            try {
-              await ctx.tmux.kill(session.name)
-              terminalsKilled += 1
-            } catch (error) {
-              if (!(error instanceof TmuxSessionNotFoundError)) {
-                logger.warn(`failed to kill worktree terminal ${session.name}: ${(error as Error).message}`)
-              }
-            }
-          }
-        }
-
-        const forceCleanup = input.force === true || remoteMerged
-        await git.worktreeRemove({
-          root: projectRoot,
-          path: activeWt.path,
-          force: forceCleanup,
-        })
-        worktreeRemoved = true
-
-        if (activeWt.branch !== activeWt.baseBranch) {
-          try {
-            // 归档门禁已按本地基线与远端跟踪基线完成合并校验（或已显式 force/remoteMerged）；
-            // 主仓本地 HEAD 可能落后于 origin/<base>，若用 -d 会误报未合并并导致半归档残留，此处统一 -D 清理。
-            await git.branchDelete({
-              root: projectRoot,
-              branch: activeWt.branch,
-              force: true,
-            })
-            branchDeleted = true
-          } catch (error) {
-            if (
-              error instanceof ChatOpError ||
-              (typeof error === 'object' && error !== null && (error as { code?: string }).code === 'NOT_FOUND')
-            ) {
-              branchDeleted = false
-            } else {
-              throw error
-            }
-          }
-        }
-      }
-
-      const stamp = now().toISOString()
-      const reason = input.force === true ? 'abandoned' : 'merged'
-      const afterClose = (await readChatMeta(root, latest.chatId)) ?? latest
-      afterClose.archived = true
-      afterClose.archiveReason = reason
-      if (afterClose.closedAt === undefined) afterClose.closedAt = stamp
-      afterClose.updatedAt = stamp
-      if (!sharedByOthers && wt.managed && afterClose.worktree !== undefined) {
-        afterClose.worktree = {
-          ...afterClose.worktree,
-          cleanedAt: afterClose.worktree.cleanedAt ?? stamp,
-        }
-      }
-      if (
-        archivedSubtaskReasons.size > 0 &&
-        afterClose.subtasks !== undefined &&
-        afterClose.subtasks.length > 0
-      ) {
-        afterClose.subtasks = afterClose.subtasks.map(edge => {
-          const subReason = archivedSubtaskReasons.get(
-            `${edge.target.nodeId}\u0000${edge.target.chatId}`,
-          )
-          if (subReason === undefined) return edge
-          return {
-            ...edge,
-            snapshot: {
-              ...edge.snapshot,
-              archived: true,
-              ...(subReason === 'merged' ? { merged: true } : {}),
-              updatedAt: stamp,
-            },
-          }
-        })
-      }
-      await writeChatMeta(root, afterClose)
-      listSummaryCache.delete(latest.chatId)
-
-      // 同节点父 Task 同步回写子任务出边快照，避免父任务仍把已归档子任务视为未归档。
-      const parentRef = afterClose.parentTask?.parent
-      if (parentRef !== undefined && parentRef.nodeId === (ctx.selfNodeId ?? 'local')) {
-        try {
-          const parentMeta = await readChatMeta(root, parentRef.chatId)
-          if (parentMeta?.subtasks !== undefined && parentMeta.subtasks.length > 0) {
-            let changed = false
-            const nextSubtasks = parentMeta.subtasks.map(edge => {
-              const matches =
-                edge.linkId === afterClose.parentTask?.linkId ||
-                (edge.target.nodeId === parentRef.nodeId && edge.target.chatId === afterClose.chatId)
-              if (!matches) return edge
-              changed = true
-              return {
-                ...edge,
-                snapshot: {
-                  ...edge.snapshot,
-                  archived: true,
-                  ...(reason === 'merged' ? { merged: true } : {}),
-                  updatedAt: stamp,
-                },
-              }
-            })
-            if (changed) {
-              await writeChatMeta(root, {
-                ...parentMeta,
-                subtasks: nextSubtasks,
-                updatedAt: stamp,
-              })
-              listSummaryCache.delete(parentMeta.chatId)
-            }
-          }
-        } catch (error) {
-          logger.warn(
-            `failed to sync archived subtask snapshot to parent ${parentRef.chatId}: ${(error as Error).message}`,
-          )
-        }
-      }
-
-      notifyChatsChanged()
-
-      return {
-        archived: true,
-        reason,
-        cleanup: {
-          worktreeRemoved,
-          branchDeleted,
-          terminalsKilled,
-          sharedByOthers,
-        },
-      }
-    })
-  }
-
   async function handleTaskArchive(body: unknown): Promise<TaskArchiveResponse> {
     if (!ctx.tasksAllowed()) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.archive 需要协商 tasks.v1')
@@ -836,7 +353,7 @@ export function createTaskOpHandlers(
     if (!parsed.success) {
       throw new ChatOpError('BAD_REQUEST', 'invalid task.archive body')
     }
-    return archiveTaskInternal({
+    return archiveTask({
       chatId: parsed.data.chatId,
       ...(parsed.data.force !== undefined ? { force: parsed.data.force } : {}),
       ...(parsed.data.archiveSubtasks !== undefined
@@ -852,7 +369,6 @@ export function createTaskOpHandlers(
     handleTaskCreate,
     handleTaskCancelSetup,
     handleTaskArchive,
-    archiveTaskInternal,
   }
 }
 

@@ -2,7 +2,7 @@ import type { ChatSummary, DeviceSummary } from '@starhive/protocol'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import { ConnectionError, type ConnectionEvent } from '../../conn/UiConnection'
+import { ConnectionError, type ConnectionEvent } from '../../conn/types'
 import { CHAT_UI } from '../../copy'
 import { makeDevice, iso } from '../../test/fixtures'
 import { DEFAULT_WORKSPACE_LAYOUT } from '../../state/workspaceState'

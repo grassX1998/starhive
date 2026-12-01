@@ -1,14 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, readlinkSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 
-export function expandHome(filePath) {
-  if (filePath === '~') return homedir()
-  if (filePath.startsWith('~/')) return join(homedir(), filePath.slice(2))
-  return filePath
-}
+export { expandHome } from './common.mjs'
 
 export function gitText(repoRoot, args) {
   return execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8' }).trim()

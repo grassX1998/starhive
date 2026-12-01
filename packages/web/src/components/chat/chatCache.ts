@@ -7,7 +7,8 @@ import {
   type DeviceSummary,
 } from '@starhive/protocol'
 
-import { ConnectionError, type UiConnection } from '../../conn/UiConnection'
+import { ConnectionError } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI, sessionKindAvailable } from '../../copy'
 import { foldChatStreamEvents, type ChatItem, type ChatState } from '../../state/chatStore'
 

@@ -1,4 +1,5 @@
 import { statSync } from 'node:fs'
+import { arch as osArch, homedir as osHomedir, hostname as osHostname, platform as osPlatform } from 'node:os'
 
 import {
   MAX_WS_BUFFERED_BYTES,
@@ -16,7 +17,7 @@ import type { AgentHostLauncher } from '../chat/launcher.js'
 import type { EngineManager } from '../engines/index.js'
 import type { SystemEngineProbe } from '../engines/system.js'
 import type { Credentials } from '../enroll.js'
-import type { Logger } from '../log.js'
+import { silentLogger, type Logger } from '../log.js'
 import { expandHomeCwd } from '../shared/paths.js'
 import type { TmuxCommands } from '../tmux.js'
 import type { PendingUpdateReceipt } from '../update-receipt.js'
@@ -210,6 +211,67 @@ export function rawToBuffer(data: RawData): Buffer {
   if (Array.isArray(data)) return Buffer.concat(data)
   if (data instanceof ArrayBuffer) return Buffer.from(data)
   return Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+}
+
+/** 规范化后的 BrokerClient 不可变配置。 */
+export interface NormalizedBrokerClientConfig {
+  credentials: Credentials
+  gatewayUrl: string
+  timeouts: ClientTimeouts
+  version: string
+  hostname: string
+  os: string
+  arch: string
+  home: string
+  logger: Logger
+  root: string | null
+  tmuxManaged: boolean
+  ca: string | null
+  toolsEnv: NodeJS.ProcessEnv
+  toolsDetector?: () => Promise<DeviceTools>
+  tailnetDetector?: () => Promise<TailnetInfo | null>
+  onUpdateReceiptReported?: (txnId: string) => void
+  onReady?: (info: ReadyInfo) => void
+  onHandshakeRejected?: (error: ProtocolError) => void
+  onChatsChanged?: () => void
+  random: () => number
+  chatSupported: boolean
+  meshOptions: BrokerClientOptions['mesh']
+  zeroHub: boolean
+}
+
+export function normalizeBrokerClientConfig(
+  options: BrokerClientOptions,
+): NormalizedBrokerClientConfig {
+  return {
+    credentials: options.credentials,
+    gatewayUrl: options.gatewayUrl,
+    timeouts: { ...DEFAULT_TIMEOUTS, ...options.timeouts },
+    version: options.version,
+    hostname: options.hostname ?? osHostname(),
+    os: options.os ?? osPlatform(),
+    arch: options.arch ?? osArch(),
+    home: options.home ?? osHomedir(),
+    logger: options.logger ?? silentLogger,
+    root: options.root ?? null,
+    tmuxManaged: options.tmuxManaged === true,
+    ca: options.ca ?? null,
+    toolsEnv: options.toolsEnv ?? process.env,
+    ...(options.toolsDetector !== undefined ? { toolsDetector: options.toolsDetector } : {}),
+    ...(options.tailnetDetector !== undefined ? { tailnetDetector: options.tailnetDetector } : {}),
+    ...(options.onReady !== undefined ? { onReady: options.onReady } : {}),
+    ...(options.onHandshakeRejected !== undefined
+      ? { onHandshakeRejected: options.onHandshakeRejected }
+      : {}),
+    ...(options.onUpdateReceiptReported !== undefined
+      ? { onUpdateReceiptReported: options.onUpdateReceiptReported }
+      : {}),
+    ...(options.onChatsChanged !== undefined ? { onChatsChanged: options.onChatsChanged } : {}),
+    random: options.random ?? Math.random,
+    chatSupported: options.chatSupported ?? DEFAULT_CHAT_SUPPORTED,
+    meshOptions: options.mesh,
+    zeroHub: options.mesh?.zeroHub === true || options.gatewayUrl.trim() === '',
+  }
 }
 
 /** session.create 的工作目录：展开 `~` 并校验目录存在，错误信息面向人。 */

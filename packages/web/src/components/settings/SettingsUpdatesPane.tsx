@@ -1,7 +1,6 @@
 import type {
   ArtifactInfo,
   DeviceSummary,
-  GitHubReleaseItem,
   GitHubReleasesResponse,
   ReleaseSourceUpdateRequest,
   UpdateRecord,
@@ -20,8 +19,8 @@ import type { GatewayInfoResponse } from '../../api/types'
 import { relativeTime, updateHeadline } from '../../copy'
 import { Icon } from '../../icons'
 import { Button, StatusDot } from '../../ui'
-import { humanError } from '../shell/appHelpers'
-import { ReleaseChangelogBody } from './ReleaseChangelogBody'
+import { humanError } from '../../lib/errors'
+import { ReleaseChangelogList } from './ReleaseChangelogList'
 
 export interface UploadFiles {
   tgz: File
@@ -70,14 +69,6 @@ function artifactSummary(files: Partial<UploadFiles>): string | undefined {
   const kind = match[1]?.toLowerCase() === 'gateway' ? 'starhive 服务' : '设备端'
   const version = match[2]
   return version === undefined ? kind : `${kind} ${version}`
-}
-
-function releaseAssetsSummary(release: GitHubReleaseItem): string {
-  if (release.assets.length === 0) return '无签名制品'
-  const downloaded = release.assets.filter(item => item.downloaded).length
-  if (downloaded === release.assets.length) return `已就绪（${downloaded} 个制品）`
-  if (downloaded > 0) return `已拉取 ${downloaded}/${release.assets.length} 个制品`
-  return `${release.assets.length} 个可拉取制品`
 }
 
 export interface SettingsUpdatesPaneProps {
@@ -554,69 +545,18 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
       </div>
 
       {githubState !== undefined ? (
-        <>
-          <div style={{ display: 'flex', alignItems: 'center', marginTop: 20 }}>
-            <b style={{ flex: 1 }}>更新日志（GitHub Releases）</b>
-          </div>
-          <div className="grp">
-            {githubState.releases.length === 0 ? (
-              <div className="gi">
-                <div className="l">
-                  暂无同步到的发布记录
-                  <small>点击上方「检查更新」拉取 GitHub Releases 与更新日志。</small>
-                </div>
-              </div>
-            ) : (
-              githubState.releases.map((release, index) => {
-                const expanded = expandedTags[release.tagName] ?? index === 0
-                const hasUndownloaded = release.assets.some(item => !item.downloaded)
-                return (
-                  <div className="rel-changelog" key={release.tagName}>
-                    <div className="rel-changelog-head">
-                      <b>{release.name || release.tagName}</b>
-                      {release.prerelease ? <span className="rel-badge">预发布</span> : null}
-                      <span className="muted small">
-                        {relativeTime(release.publishedAt, props.now)}发布 ·{' '}
-                        {releaseAssetsSummary(release)}
-                      </span>
-                      <a
-                        href={release.htmlUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="small"
-                        style={{ marginLeft: 'auto' }}
-                      >
-                        GitHub ↗
-                      </a>
-                      {hasUndownloaded ? (
-                        <Button
-                          size="sm"
-                          loading={downloadingVersion === release.version}
-                          disabled={!props.canWrite || syncing}
-                          onClick={() => handleSync(release.version)}
-                        >
-                          拉取制品
-                        </Button>
-                      ) : null}
-                      <Button
-                        size="sm"
-                        onClick={() =>
-                          setExpandedTags(prev => ({
-                            ...prev,
-                            [release.tagName]: !expanded,
-                          }))
-                        }
-                      >
-                        {expanded ? '收起日志' : '查看日志'}
-                      </Button>
-                    </div>
-                    {expanded ? <ReleaseChangelogBody body={release.body} /> : null}
-                  </div>
-                )
-              })
-            )}
-          </div>
-        </>
+        <ReleaseChangelogList
+          releases={githubState.releases}
+          now={props.now}
+          canWrite={props.canWrite}
+          syncing={syncing}
+          downloadingVersion={downloadingVersion}
+          expandedTags={expandedTags}
+          onToggleTag={(tagName, nextExpanded) =>
+            setExpandedTags(prev => ({ ...prev, [tagName]: nextExpanded }))
+          }
+          onSyncVersion={handleSync}
+        />
       ) : null}
 
       {isZeroHub ? null : (
