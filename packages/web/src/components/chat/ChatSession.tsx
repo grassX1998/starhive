@@ -50,6 +50,7 @@ import { useChatSessionActions } from './useChatSessionActions'
 export interface ChatSessionHandle {
   openChildSession: (childRef: string, title: string) => void
   focusTool: (toolId: string) => void
+  stopTask: (toolId: string, childRef?: string) => void
 }
 
 export interface ChatSessionProps {
@@ -515,7 +516,35 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
   const [externalFocusTool, setExternalFocusTool] = useState<{ toolId: string; seq: number } | undefined>(
     undefined,
   )
+  const [stoppingToolIds, setStoppingToolIds] = useState<ReadonlySet<string>>(() => new Set())
   const v3Ready = catalogStatus === 'ready'
+
+  const handleStopTask = useCallback(
+    (toolId: string, childRef?: string): void => {
+      const conn = props.connection
+      if (conn === null || !props.connectionOpen || !props.deviceOnline) return
+      setStoppingToolIds(current => {
+        if (current.has(toolId)) return current
+        const next = new Set(current)
+        next.add(toolId)
+        return next
+      })
+      void conn
+        .stopChatTask(props.deviceId, props.chatId, toolId, childRef)
+        .catch(() => {
+          props.onNotice(CHAT_UI.bgTaskStopFailed)
+        })
+        .finally(() => {
+          setStoppingToolIds(current => {
+            if (!current.has(toolId)) return current
+            const next = new Set(current)
+            next.delete(toolId)
+            return next
+          })
+        })
+    },
+    [props.chatId, props.connection, props.connectionOpen, props.deviceId, props.deviceOnline, props.onNotice],
+  )
 
   useImperativeHandle(
     ref,
@@ -525,8 +554,9 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
         setChildView(null)
         setExternalFocusTool(prev => ({ toolId, seq: (prev?.seq ?? 0) + 1 }))
       },
+      stopTask: (toolId, childRef) => handleStopTask(toolId, childRef),
     }),
-    [handleOpenChildSession],
+    [handleOpenChildSession, handleStopTask],
   )
 
   const runtimeSnapshot = useMemo<AgentRuntimeSnapshot>(() => {
@@ -615,17 +645,29 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       bgTasks,
       runningSubagents: effectiveRunningSubagents,
       runningBgTasks: effectiveRunningBgTasks,
+      canStopTask:
+        v3Ready &&
+        (catalog?.features.includes('stopTask') ?? false) &&
+        props.subtaskReadOnly === undefined &&
+        props.connectionOpen &&
+        props.deviceOnline &&
+        synced,
+      ...(stoppingToolIds.size === 0 ? {} : { stoppingToolIds: [...stoppingToolIds] }),
     }
   }, [
     catalog,
     props.chatId,
+    props.connectionOpen,
     props.deviceId,
+    props.deviceOnline,
     props.engine,
+    props.subtaskReadOnly,
     props.summary.mode,
     props.summary.runningBgTasks,
     props.summary.runningSubagents,
     props.summary.title,
     state,
+    stoppingToolIds,
     synced,
     v3Ready,
   ])
@@ -672,6 +714,8 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       onSend={actions.send}
       {...(v3Ready ? { onSendV3: actions.sendV3 } : {})}
       onInterrupt={actions.interrupt}
+      onStopTask={handleStopTask}
+      stoppingToolIds={stoppingToolIds}
       onDecide={actions.decide}
       onAnswer={actions.answerQuestion}
       onCancelQuestion={actions.cancelQuestion}

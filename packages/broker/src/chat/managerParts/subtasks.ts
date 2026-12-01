@@ -70,7 +70,10 @@ export interface SubtaskOpHandlers {
   handleSubtaskDispatch(body: unknown): Promise<SubtaskDispatchResponse>
   handleSubtaskDetail(body: unknown): Promise<SubtaskDetailResponse>
   handleSubtaskInterrupt(body: unknown): Promise<SubtaskInterruptResponse>
-  handleSubtaskArchive(body: unknown): Promise<SubtaskArchiveResponse>
+  handleSubtaskArchive(
+    body: unknown,
+    archiveTaskOverride?: (body: unknown) => Promise<SubtaskArchiveResponse>,
+  ): Promise<SubtaskArchiveResponse>
   attachSubtaskLink(parentChatId: string, link: LinkedSubtaskRef): Promise<ChatMeta>
   updateSubtaskLinkSnapshot(
     parentChatId: string,
@@ -80,7 +83,12 @@ export interface SubtaskOpHandlers {
 }
 
 export interface SubtaskOpDeps {
-  archiveTask?: (input: { chatId: string; force?: boolean }) => Promise<SubtaskArchiveResponse>
+  archiveTask?: (input: {
+    chatId: string
+    force?: boolean
+    archiveSubtasks?: boolean
+    forceSubtasks?: boolean
+  }) => Promise<SubtaskArchiveResponse>
 }
 
 export function createSubtaskOpHandlers(
@@ -398,7 +406,10 @@ export function createSubtaskOpHandlers(
     }
   }
 
-  async function handleSubtaskArchive(body: unknown): Promise<SubtaskArchiveResponse> {
+  async function handleSubtaskArchive(
+    body: unknown,
+    archiveTaskOverride?: (body: unknown) => Promise<SubtaskArchiveResponse>,
+  ): Promise<SubtaskArchiveResponse> {
     const parsed = subtaskArchiveBodySchema.safeParse(body)
     if (!parsed.success) {
       throw new ChatOpError('BAD_REQUEST', `invalid subtask.archive body: ${parsed.error.message}`)
@@ -406,7 +417,20 @@ export function createSubtaskOpHandlers(
     const input = parsed.data
     const meta = await ctx.requireMeta(input.chatId)
     assertSubtaskOwner(meta, input.parentNodeId, input.parentChatId)
-    if (meta.archived !== true && input.force !== true) {
+    if (meta.archived === true) {
+      const cleaned = meta.worktree?.cleanedAt !== undefined
+      return {
+        archived: true,
+        reason: meta.archiveReason ?? 'merged',
+        cleanup: {
+          worktreeRemoved: cleaned,
+          branchDeleted: cleaned,
+          terminalsKilled: 0,
+          sharedByOthers: false,
+        },
+      }
+    }
+    if (input.force !== true) {
       const { state } = await loadChatState(root, meta)
       if (state.turnState === 'running') {
         throw new ChatOpError(
@@ -414,9 +438,16 @@ export function createSubtaskOpHandlers(
           '子任务仍在运行中，请先调用 stop_subtask 停止，或传 force=true 强制停止并归档',
         )
       }
-    }
-    if (meta.archived !== true && input.force === true) {
+    } else {
       await ctx.onChatInterrupt?.(meta.chatId)
+    }
+    if (archiveTaskOverride !== undefined) {
+      return archiveTaskOverride({
+        chatId: input.chatId,
+        ...(input.force === true ? { force: true } : {}),
+        archiveSubtasks: false,
+        clientProto: 3,
+      })
     }
     if (deps.archiveTask === undefined) {
       throw new ChatOpError('INTERNAL', 'subtask archive handler is not configured')
@@ -424,6 +455,7 @@ export function createSubtaskOpHandlers(
     return deps.archiveTask({
       chatId: input.chatId,
       ...(input.force !== undefined ? { force: input.force } : {}),
+      archiveSubtasks: false,
     })
   }
 

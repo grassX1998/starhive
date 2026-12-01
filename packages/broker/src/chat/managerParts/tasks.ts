@@ -174,16 +174,24 @@ async function runSetupScript(options: {
   })
 }
 
+export interface TaskArchiveInternalInput {
+  chatId: string
+  force?: boolean
+  archiveSubtasks?: boolean
+  forceSubtasks?: boolean
+}
+
 export interface TaskOpHandlers {
   handleTaskCreate(body: unknown): Promise<TaskCreateResponse>
   handleTaskCancelSetup(body: unknown): Promise<{ cancelled: boolean }>
   handleTaskArchive(body: unknown): Promise<TaskArchiveResponse>
-  archiveTaskInternal(input: { chatId: string; force?: boolean }): Promise<TaskArchiveResponse>
+  archiveTaskInternal(input: TaskArchiveInternalInput): Promise<TaskArchiveResponse>
 }
 
 export function createTaskOpHandlers(
   ctx: ChatManagerOpsContext,
   closeChatInternal: (chatId: string) => Promise<void>,
+  archiveSubtaskLocal?: (body: unknown) => Promise<TaskArchiveResponse>,
 ): TaskOpHandlers {
   const { root, logger, now, notifyChatsChanged, listSummaryCache } = ctx
   const completedCreates = new Map<string, TaskCreateResponse>()
@@ -471,10 +479,9 @@ export function createTaskOpHandlers(
     return { cancelled: true }
   }
 
-  async function archiveTaskInternal(input: {
-    chatId: string
-    force?: boolean
-  }): Promise<TaskArchiveResponse> {
+  async function archiveTaskInternal(
+    input: TaskArchiveInternalInput,
+  ): Promise<TaskArchiveResponse> {
     const meta = await ctx.requireMeta(input.chatId)
     if (meta.kind !== 'task' || meta.worktree === undefined) {
       throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
@@ -588,6 +595,94 @@ export function createTaskOpHandlers(
 
       await closeChatInternal(activeLatest.chatId)
 
+      // 自动级联回收关联 Subtask（同节点本地直调 + 跨节点经 ClusterTransport 调 subtask.archive，幂等）。
+      const archivedSubtaskReasons = new Map<string, 'merged' | 'abandoned'>()
+      if (input.archiveSubtasks !== false) {
+        const selfNodeId = ctx.selfNodeId ?? 'local'
+        const targets = new Map<string, { nodeId: string; chatId: string }>()
+        for (const edge of activeLatest.subtasks ?? []) {
+          if (edge.snapshot?.archived === true) continue
+          targets.set(`${edge.target.nodeId}\u0000${edge.target.chatId}`, {
+            nodeId: edge.target.nodeId,
+            chatId: edge.target.chatId,
+          })
+        }
+        // 反熵兜底：同时扫描本节点上归属该父 Task 但未归档的子任务入边。
+        for (const other of allMetas) {
+          if (other.chatId === activeLatest.chatId || other.archived === true) continue
+          if (
+            other.parentTask?.parent.nodeId === selfNodeId &&
+            other.parentTask?.parent.chatId === activeLatest.chatId
+          ) {
+            const key = `${selfNodeId}\u0000${other.chatId}`
+            if (!targets.has(key)) {
+              targets.set(key, { nodeId: selfNodeId, chatId: other.chatId })
+            }
+          }
+        }
+        const allowForceSubtasks = input.force === true || input.forceSubtasks === true
+        if (targets.size > 0) {
+          await Promise.all(
+            [...targets.entries()].map(async ([coord, target]) => {
+              const invoke = async (forceSub: boolean): Promise<TaskArchiveResponse | null> => {
+                const subBody = {
+                  chatId: target.chatId,
+                  parentNodeId: selfNodeId,
+                  parentChatId: activeLatest.chatId,
+                  ...(forceSub ? { force: true } : {}),
+                }
+                if (target.nodeId === selfNodeId) {
+                  if (archiveSubtaskLocal === undefined) return null
+                  return archiveSubtaskLocal(subBody)
+                }
+                if (ctx.callClusterNode === undefined) return null
+                return (await ctx.callClusterNode(
+                  target.nodeId,
+                  'subtask.archive',
+                  subBody,
+                )) as TaskArchiveResponse
+              }
+              try {
+                let subRes: TaskArchiveResponse | null = null
+                try {
+                  subRes = await invoke(false)
+                } catch (firstError) {
+                  const isBusy =
+                    (firstError instanceof ChatOpError && firstError.code === 'CHAT_BUSY') ||
+                    (typeof firstError === 'object' &&
+                      firstError !== null &&
+                      (firstError as { code?: string }).code === 'CHAT_BUSY')
+                  if (isBusy && allowForceSubtasks) {
+                    subRes = await invoke(true)
+                  } else {
+                    throw firstError
+                  }
+                }
+                if (subRes !== null && !subRes.archived && allowForceSubtasks) {
+                  subRes = await invoke(true)
+                }
+                if (subRes?.archived === true) {
+                  archivedSubtaskReasons.set(coord, subRes.reason)
+                }
+              } catch (error) {
+                const isNotFound =
+                  (error instanceof ChatOpError && error.code === 'NOT_FOUND') ||
+                  (typeof error === 'object' &&
+                    error !== null &&
+                    (error as { code?: string }).code === 'NOT_FOUND')
+                if (isNotFound) {
+                  archivedSubtaskReasons.set(coord, 'abandoned')
+                } else {
+                  logger.warn(
+                    `failed to auto-archive subtask ${target.nodeId}:${target.chatId} for parent ${activeLatest.chatId}: ${(error as Error).message}`,
+                  )
+                }
+              }
+            }),
+          )
+        }
+      }
+
       let terminalsKilled = 0
       let worktreeRemoved = false
       let branchDeleted = false
@@ -651,6 +746,27 @@ export function createTaskOpHandlers(
           ...afterClose.worktree,
           cleanedAt: afterClose.worktree.cleanedAt ?? stamp,
         }
+      }
+      if (
+        archivedSubtaskReasons.size > 0 &&
+        afterClose.subtasks !== undefined &&
+        afterClose.subtasks.length > 0
+      ) {
+        afterClose.subtasks = afterClose.subtasks.map(edge => {
+          const subReason = archivedSubtaskReasons.get(
+            `${edge.target.nodeId}\u0000${edge.target.chatId}`,
+          )
+          if (subReason === undefined) return edge
+          return {
+            ...edge,
+            snapshot: {
+              ...edge.snapshot,
+              archived: true,
+              ...(subReason === 'merged' ? { merged: true } : {}),
+              updatedAt: stamp,
+            },
+          }
+        })
       }
       await writeChatMeta(root, afterClose)
       listSummaryCache.delete(latest.chatId)
@@ -723,6 +839,12 @@ export function createTaskOpHandlers(
     return archiveTaskInternal({
       chatId: parsed.data.chatId,
       ...(parsed.data.force !== undefined ? { force: parsed.data.force } : {}),
+      ...(parsed.data.archiveSubtasks !== undefined
+        ? { archiveSubtasks: parsed.data.archiveSubtasks }
+        : {}),
+      ...(parsed.data.forceSubtasks !== undefined
+        ? { forceSubtasks: parsed.data.forceSubtasks }
+        : {}),
     })
   }
 

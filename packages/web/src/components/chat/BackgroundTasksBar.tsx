@@ -100,8 +100,13 @@ export interface BackgroundTasksBarProps {
   /** 摘要上报的运行中子 Agent 总数；当尚未同步到详细工具卡时用于兜底提示。 */
   expectedRunningSubagents?: number
   v3?: boolean
+  /** 当前引擎/会话是否支持手动停止单个后台任务。 */
+  canStopTask?: boolean
+  /** 正在停止中的 toolId 集合（禁用按钮防重复点击）。 */
+  stoppingToolIds?: ReadonlySet<string>
   onOpenChildSession?: (childRef: string, summary: string) => void
   onFocusTool?: (toolId: string) => void
+  onStopTask?: (toolId: string, childRef?: string) => void
 }
 
 /** 停靠在输入框上方的后台任务条：同时展示运行中的子代理与后台命令/任务，实时显示耗时、步数与当前动作。 */
@@ -110,8 +115,11 @@ export function BackgroundTasksBar({
   allItems,
   expectedRunningSubagents = 0,
   v3 = false,
+  canStopTask = false,
+  stoppingToolIds,
   onOpenChildSession,
   onFocusTool,
+  onStopTask,
 }: BackgroundTasksBarProps): ReactNode {
   const [open, setOpen] = useState(true)
   const [nowMs, setNowMs] = useState(() => Date.now())
@@ -223,23 +231,37 @@ export function BackgroundTasksBar({
                       </span>
                     ) : null}
                   </span>
-                  {v3 && task.childRef !== undefined && onOpenChildSession !== undefined ? (
-                    <button
-                      type="button"
-                      className="btn sm cbgtask-act"
-                      onClick={() => onOpenChildSession(task.childRef!, openTitle)}
-                    >
-                      {CHAT_UI.bgTaskView}
-                    </button>
-                  ) : onFocusTool !== undefined ? (
-                    <button
-                      type="button"
-                      className="btn sm cbgtask-act"
-                      onClick={() => onFocusTool(task.toolId)}
-                    >
-                      {CHAT_UI.bgTaskLocate}
-                    </button>
-                  ) : null}
+                  <span className="cbgtask-acts">
+                    {v3 && task.childRef !== undefined && onOpenChildSession !== undefined ? (
+                      <button
+                        type="button"
+                        className="btn sm cbgtask-act"
+                        onClick={() => onOpenChildSession(task.childRef!, openTitle)}
+                      >
+                        {CHAT_UI.bgTaskView}
+                      </button>
+                    ) : onFocusTool !== undefined ? (
+                      <button
+                        type="button"
+                        className="btn sm cbgtask-act"
+                        onClick={() => onFocusTool(task.toolId)}
+                      >
+                        {CHAT_UI.bgTaskLocate}
+                      </button>
+                    ) : null}
+                    {canStopTask && onStopTask !== undefined ? (
+                      <button
+                        type="button"
+                        className="btn sm cbgtask-act cbgtask-stop"
+                        disabled={stoppingToolIds?.has(task.toolId) === true}
+                        onClick={() => onStopTask(task.toolId, task.childRef)}
+                      >
+                        {stoppingToolIds?.has(task.toolId) === true
+                          ? CHAT_UI.bgTaskStopping
+                          : CHAT_UI.bgTaskStop}
+                      </button>
+                    ) : null}
+                  </span>
                 </li>
               )
             })}

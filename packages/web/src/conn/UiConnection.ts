@@ -587,8 +587,12 @@ export class UiConnection {
     return this.chatClient.cancelTaskSetup(deviceId, opId)
   }
 
-  archiveTask(deviceId: string, chatId: string, force?: boolean): Promise<TaskArchiveResult> {
-    return this.chatClient.archiveTask(deviceId, chatId, force)
+  archiveTask(deviceId: string, chatId: string, force?: boolean, options?: { archiveSubtasks?: boolean; forceSubtasks?: boolean }): Promise<TaskArchiveResult> {
+    return this.chatClient.archiveTask(deviceId, chatId, force, options)
+  }
+
+  stopChatTask(deviceId: string, chatId: string, toolId: string, childRef?: string): Promise<UiResBody<'chat.stopTask'>> {
+    return this.chatClient.stopChatTask(deviceId, chatId, toolId, childRef)
   }
 
   chatMcp(

@@ -185,6 +185,8 @@ import {
   chatSendAnyBodySchema,
   chatSetModeBodySchema,
   chatSetModelBodySchema,
+  chatStopTaskBodySchema,
+  chatStopTaskResponseSchema,
   chatSubscribeBodySchema,
   chatSubscribeResponseSchema,
   chatUnsubscribeBodySchema,
@@ -783,6 +785,12 @@ export const brokerOps = {
     direction: 'gateway->broker',
     body: chatHistoryBodySchema,
     response: chatHistoryResponseSchema,
+  },
+  'chat.stopTask': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatStopTaskBodySchema,
+    response: chatStopTaskResponseSchema,
   },
   'chat.event': {
     kind: 'evt',

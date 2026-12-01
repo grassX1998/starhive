@@ -1487,6 +1487,7 @@ describe('claude adapter', () => {
       'mcpControl',
       'childHistory',
       'export',
+      'stopTask',
       'queueCancel',
     ])
     const commands = catalog?.commands ?? []
@@ -3050,6 +3051,85 @@ describe('claude adapter：子代理', () => {
       expect(titleEvents.filter(event => event.type === 'title')).toEqual([
         { type: 'title', title: '重构配置渲染管线' },
       ])
+    } finally {
+      await stopFakeSession(session)
+    }
+  })
+
+  it('stopTask 发送 stop_task 控制请求停止运行中的后台子代理与后台命令，且 close() 自动发送 stop_task 回收', async () => {
+    const session = await startFakeSession()
+    try {
+      const [turnFrames] = splitAtFirstResult(await loadFrames('bg'))
+      await session.adapter.send({ text: 'go', attachments: [] })
+      emitAll(session.fake, turnFrames)
+      await collectUntil(session.iterator, event => event.type === 'turn_finished')
+
+      // 手动调用 stopTask → 发送 subtype: stop_task, task_id: BG.agent
+      const stopPromise = session.adapter.stopTask?.({ toolId: BG.tool })
+      expect(stopPromise).toBeDefined()
+      let stopReq: Record<string, unknown> | undefined
+      const deadline = Date.now() + 2_000
+      while (Date.now() < deadline && stopReq === undefined) {
+        stopReq = session.fake.frames.find(
+          frame =>
+            frame['type'] === 'control_request' &&
+            (frame['request'] as Record<string, unknown> | undefined)?.['subtype'] === 'stop_task',
+        )
+        if (stopReq === undefined) await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      expect(stopReq).toBeDefined()
+      expect((stopReq?.['request'] as Record<string, unknown>)?.['task_id']).toBe(BG.agent)
+      session.fake.emitFrame({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: stopReq?.['request_id'],
+          response: {},
+        },
+      })
+      expect(await stopPromise).toBe(true)
+
+      // 再模拟一个运行中的后台命令，在 close() 时应自动发出 stop_task 回收
+      ;(session.fake.child as { exitCode: number | null }).exitCode = null
+      const bgBashTaskId = 'b1122334455667788'
+      session.fake.emitFrame({
+        type: 'system',
+        subtype: 'task_started',
+        task_id: bgBashTaskId,
+        tool_use_id: 'toolu_bg_bash',
+        task_type: 'local_bash',
+        is_backgrounded: true,
+        description: 'sleep 60',
+        session_id: BG.session,
+      })
+      await collectUntil(
+        session.iterator,
+        event => event.type === 'tool_call' && event.id === 'toolu_bg_bash' && event.status === 'running',
+      )
+      const closePromise = session.adapter.close()
+      let closeStopReq: Record<string, unknown> | undefined
+      const closeDeadline = Date.now() + 2_000
+      while (Date.now() < closeDeadline && closeStopReq === undefined) {
+        closeStopReq = session.fake.frames.find(
+          frame =>
+            frame['type'] === 'control_request' &&
+            (frame['request'] as Record<string, unknown> | undefined)?.['subtype'] === 'stop_task' &&
+            (frame['request'] as Record<string, unknown> | undefined)?.['task_id'] === bgBashTaskId,
+        )
+        if (closeStopReq === undefined) await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      expect(closeStopReq).toBeDefined()
+      session.fake.emitFrame({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: closeStopReq?.['request_id'],
+          response: {},
+        },
+      })
+      ;(session.fake.child as { exitCode: number | null }).exitCode = 0
+      session.fake.child.emit('close', 0, null)
+      await closePromise
     } finally {
       await stopFakeSession(session)
     }

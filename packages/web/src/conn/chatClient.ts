@@ -367,11 +367,30 @@ export class ChatRpcClient {
     deviceId: string,
     chatId: string,
     force?: boolean,
+    options?: { archiveSubtasks?: boolean; forceSubtasks?: boolean },
   ): Promise<TaskArchiveResult> {
     return this.host.request('task.archive', {
       deviceId,
       chatId,
       ...(force === undefined ? {} : { force }),
+      ...(options?.archiveSubtasks === undefined
+        ? {}
+        : { archiveSubtasks: options.archiveSubtasks }),
+      ...(options?.forceSubtasks === undefined ? {} : { forceSubtasks: options.forceSubtasks }),
+    })
+  }
+
+  async stopChatTask(
+    deviceId: string,
+    chatId: string,
+    toolId: string,
+    childRef?: string,
+  ): Promise<UiResBody<'chat.stopTask'>> {
+    return this.host.request('chat.stopTask', {
+      deviceId,
+      chatId,
+      toolId,
+      ...(childRef === undefined ? {} : { childRef }),
     })
   }
 

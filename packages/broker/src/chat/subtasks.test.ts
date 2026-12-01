@@ -786,4 +786,211 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
       await rm(tmpBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }
   })
+
+  it('task.archive 自动级联回收同节点与跨节点关联 Subtask，并支持 archiveSubtasks=false 跳过与父子鉴权', async () => {
+    const tmpBase = await makeTempRoot()
+    const root = join(tmpBase, 'broker')
+    await mkdir(root, { recursive: true, mode: 0o700 })
+    try {
+      const parentChatId = 'parentarch01'
+      const localChildId = 'localchild01'
+      const remoteChildId = 'remotechild1'
+      const projectA = join(root, 'repo-a')
+      const projectB = join(root, 'repo-b')
+      const wtParent = join(root, 'wt-parent')
+      const wtLocalChild = join(root, 'wt-local-child')
+      await mkdir(wtParent, { recursive: true })
+      await mkdir(wtLocalChild, { recursive: true })
+
+      await ensureChatDir(root, parentChatId)
+      await ensureChatDir(root, localChildId)
+      await writeChatMeta(root, {
+        chatId: parentChatId,
+        engine: 'claude',
+        cwd: wtParent,
+        mode: 'default',
+        title: '主任务',
+        kind: 'task',
+        projectPath: projectA,
+        worktree: { path: wtParent, branch: 'task/parent', baseBranch: 'main', managed: true },
+        subtasks: [
+          {
+            linkId: 'lnk-local',
+            idempotencyKey: 'idem-local',
+            target: { nodeId: 'node-a', chatId: localChildId, projectPath: projectB },
+            relation: 'subtask',
+            goal: '本地子任务',
+            createdAt: '2026-11-25T00:00:00.000Z',
+          },
+          {
+            linkId: 'lnk-remote',
+            idempotencyKey: 'idem-remote',
+            target: { nodeId: 'node-b', chatId: remoteChildId, projectPath: '/work/repo-c' },
+            relation: 'subtask',
+            goal: '远端子任务',
+            createdAt: '2026-11-25T00:00:00.000Z',
+          },
+        ],
+        createdAt: '2026-11-25T00:00:00.000Z',
+        updatedAt: '2026-11-25T00:00:00.000Z',
+        configRev: 0,
+        baseSeq: 0,
+        hostInstances: [],
+        pendingNativeConfirms: [],
+      })
+      await writeChatMeta(root, {
+        chatId: localChildId,
+        engine: 'claude',
+        cwd: wtLocalChild,
+        mode: 'default',
+        title: '本地子任务',
+        kind: 'task',
+        projectPath: projectB,
+        worktree: { path: wtLocalChild, branch: 'task/local-child', baseBranch: 'main', managed: true },
+        parentTask: {
+          linkId: 'lnk-local',
+          parent: { nodeId: 'node-a', chatId: parentChatId, projectPath: projectA },
+          ancestors: [],
+          depth: 1,
+          relation: 'subtask',
+          goal: '本地子任务',
+          idempotencyKey: 'idem-local',
+          createdAt: '2026-11-25T00:00:00.000Z',
+        },
+        createdAt: '2026-11-25T00:00:00.000Z',
+        updatedAt: '2026-11-25T00:00:00.000Z',
+        configRev: 0,
+        baseSeq: 0,
+        hostInstances: [],
+        pendingNativeConfirms: [],
+      })
+
+      const closedChats: string[] = []
+      const remoteCalls: Array<{ nodeId: string; op: string; body: unknown }> = []
+      const fakeCtx = {
+        root,
+        selfNodeId: 'node-a',
+        callClusterNode: vi.fn(async (nodeId: string, op: string, body: unknown) => {
+          remoteCalls.push({ nodeId, op, body })
+          const b = body as { force?: boolean }
+          if (op === 'subtask.archive' && b.force !== true) {
+            return {
+              archived: false,
+              blocked: {
+                reason: 'not_merged',
+                branch: 'task/remote-child',
+                baseBranch: 'main',
+                dirtyFiles: 1,
+                unpushedCommits: 0,
+              },
+            }
+          }
+          return {
+            archived: true,
+            reason: 'abandoned',
+            cleanup: { worktreeRemoved: true, branchDeleted: true, terminalsKilled: 0, sharedByOthers: false },
+          }
+        }),
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        now: () => new Date('2026-11-25T03:00:00.000Z'),
+        sink: { sendEvent: () => true },
+        launcher: { ensure: vi.fn(), stop: vi.fn(), isAlive: vi.fn(async () => false) },
+        git: {
+          mergeCheck: vi.fn(async () => ({
+            isAncestor: true,
+            dirtyFiles: 0,
+            unpushedCommits: 0,
+            headSha: 'abc',
+          })),
+          worktreeRemove: vi.fn(async () => undefined),
+          branchDelete: vi.fn(async () => undefined),
+          status: vi.fn(async () => ({ branch: 'task/parent', changes: [] })),
+        },
+        env: {},
+        setupScriptTimeoutMs: 5000,
+        archiveRemoteCheckTimeoutMs: 500,
+        systemEnginesAllowed: () => true,
+        lazyEventsAllowed: () => true,
+        tasksAllowed: () => true,
+        notifyChatsChanged: vi.fn(),
+        runtimes: new Map(),
+        listSummaryCache: new Map(),
+        withCwdLock: async <T>(_cwd: string, fn: () => Promise<T>) => fn(),
+        runtimeFor: (chatId: string) => ({ chatId, connected: false }) as never,
+        resolveChatCwd: async (cwd: string) => cwd,
+        allocateChatId: async () => 'unused',
+        requireMeta: async (chatId: string) => {
+          const meta = await readChatMeta(root, chatId)
+          if (meta === null) throw new Error('not found')
+          return meta
+        },
+        closeServer: vi.fn(async () => undefined),
+        ensureServer: vi.fn(async () => undefined),
+        waitForConnection: vi.fn(async () => undefined),
+        waitForAttach: vi.fn(async () => undefined),
+        recoverAfterHostDeath: vi.fn(async () => undefined),
+        ensureHost: vi.fn(),
+        recycleIfStale: vi.fn(),
+        requestHost: vi.fn(),
+        emit: vi.fn(),
+      } as unknown as ChatManagerOpsContext
+
+      const subtaskHandlers = createSubtaskOpHandlers(fakeCtx)
+      const taskHandlers = createTaskOpHandlers(
+        fakeCtx,
+        async chatId => {
+          closedChats.push(chatId)
+        },
+        subBody =>
+          subtaskHandlers.handleSubtaskArchive(subBody, archiveBody =>
+            taskHandlers.handleTaskArchive(archiveBody),
+          ),
+      )
+
+      // 1. 非来源父 Task 调用 subtask.archive 被拒
+      await expect(
+        subtaskHandlers.handleSubtaskArchive(
+          {
+            chatId: localChildId,
+            parentNodeId: 'node-other',
+            parentChatId: 'other0000001',
+          },
+          archiveBody => taskHandlers.handleTaskArchive(archiveBody),
+        ),
+      ).rejects.toThrow(/仅允许来源父 Task/)
+
+      // 2. 归档父 Task（force: true）自动级联回收本地与远端 Subtask，并回写父 Task subtasks 快照
+      const res = await taskHandlers.handleTaskArchive({
+        chatId: parentChatId,
+        force: true,
+        clientProto: 3,
+      })
+      expect(res.archived).toBe(true)
+      expect(closedChats).toContain(parentChatId)
+      expect(closedChats).toContain(localChildId)
+
+      const childAfter = await readChatMeta(root, localChildId)
+      expect(childAfter?.archived).toBe(true)
+      expect(childAfter?.worktree?.cleanedAt).toBeDefined()
+
+      // 远端 Subtask 先安全尝试(force未设)，遇 blocked 后因父级 force 自动重试 force:true
+      expect(remoteCalls).toHaveLength(2)
+      expect(remoteCalls[0]).toMatchObject({
+        nodeId: 'node-b',
+        op: 'subtask.archive',
+        body: { chatId: remoteChildId, parentNodeId: 'node-a', parentChatId },
+      })
+      expect(remoteCalls[1]).toMatchObject({
+        nodeId: 'node-b',
+        op: 'subtask.archive',
+        body: { chatId: remoteChildId, parentNodeId: 'node-a', parentChatId, force: true },
+      })
+
+      const parentAfter = await readChatMeta(root, parentChatId)
+      expect(parentAfter?.archived).toBe(true)
+      expect(parentAfter?.subtasks?.every(edge => edge.snapshot?.archived === true)).toBe(true)
+    } finally {
+      await rm(tmpBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    }
+  })
 })

@@ -292,6 +292,7 @@ export const CHAT_CATALOG_FEATURES = [
   'export',
   'mcpControl',
   'childHistory',
+  'stopTask',
 ] as const
 
 export type ChatCatalogFeature = (typeof CHAT_CATALOG_FEATURES)[number]

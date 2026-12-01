@@ -427,6 +427,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           logger,
         })
   let subtaskIpcRef: SubtaskIpcServer | null = null
+  let clusterTransportRef: ClusterTransport | null = null
   const mcpNodePath = options.chat?.nodePath ?? process.execPath
   const mcpEntryPath =
     options.chat?.agentHostEntry ?? (root !== null ? join(root, 'current', 'main.mjs') : '')
@@ -449,6 +450,12 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           root,
           home,
           selfNodeId: credentials.deviceId,
+          callClusterNode: (targetNodeId, op, body) => {
+            if (clusterTransportRef === null) {
+              return Promise.reject(new Error('cluster transport is not initialized'))
+            }
+            return clusterTransportRef.callNode(targetNodeId, op, body)
+          },
           subtaskRuntimeFor: (chatId, meta) => {
             if (subtaskIpcRef === null) return null
             const token = subtaskIpcRef.issueToken(chatId)
@@ -595,6 +602,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     },
     logger,
   })
+  clusterTransportRef = clusterTransport
 
   const subtaskIpc: SubtaskIpcServer | null =
     root === null || chat === null

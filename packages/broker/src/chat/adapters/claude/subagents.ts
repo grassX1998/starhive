@@ -52,6 +52,66 @@ export class ClaudeSubagentTracker {
     return false
   }
 
+  /** 返回当前所有未完成后台任务/子代理对应的 Claude task_id 列表。 */
+  runningBackgroundTaskIds(): string[] {
+    const ids = new Set<string>()
+    for (const record of this.subagents.values()) {
+      if (!record.done && record.background && record.agentId !== undefined) {
+        ids.add(record.agentId)
+      }
+    }
+    return [...ids]
+  }
+
+  /** 按 toolId 或 childRef 查找可停止的活跃后台任务/子代理记录。 */
+  findStopTarget(toolId: string, childRef?: string): SubagentRecord | undefined {
+    const direct = this.subagents.get(toolId)
+    if (direct !== undefined && !direct.done && direct.agentId !== undefined) {
+      return direct
+    }
+    if (childRef !== undefined) {
+      for (const record of this.subagents.values()) {
+        if (!record.done && record.childRef === childRef && record.agentId !== undefined) {
+          return record
+        }
+      }
+      const match = CLAUDE_CHILD_REF_RE.exec(childRef)
+      const agentId = match?.[2]
+      if (agentId !== undefined) {
+        const mappedToolId = this.subagentByAgentId.get(agentId)
+        const record = mappedToolId !== undefined ? this.subagents.get(mappedToolId) : undefined
+        if (record !== undefined && !record.done && record.agentId !== undefined) {
+          return record
+        }
+      }
+    }
+    if (toolId.startsWith('bg-')) {
+      const mappedToolId = this.subagentByAgentId.get(toolId.slice(3))
+      const record = mappedToolId !== undefined ? this.subagents.get(mappedToolId) : undefined
+      if (record !== undefined && !record.done && record.agentId !== undefined) {
+        return record
+      }
+    }
+    return undefined
+  }
+
+  /** stop_task 成功下发后标记 killed，并挂兜底收尾定时器防止丢失 task_notification 时卡片卡死。 */
+  markStopRequested(record: SubagentRecord): void {
+    if (record.done) return
+    record.lastStatus = 'killed'
+    if (record.reconcileTimer !== undefined) return
+    record.reconcileTimer = setTimeout(() => {
+      record.reconcileTimer = undefined
+      if (record.done || this.deps.isStopped()) return
+      const stoppedText = record.isAgent ? '子代理已停止' : '后台任务已停止'
+      this.finishSubagent(record, 'failed', {
+        output: stoppedText,
+        durationMs: elapsedMs(record.startedAt),
+      })
+    }, SUBAGENT_RECONCILE_DELAY_MS)
+    record.reconcileTimer.unref?.()
+  }
+
   handleTaskStarted(frame: Record<string, unknown>): void {
     if (frame['ambient'] === true) return
     const taskType = stringField(frame, 'task_type') ?? 'unknown'

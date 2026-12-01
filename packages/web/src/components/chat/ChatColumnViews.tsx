@@ -195,6 +195,8 @@ export function ChatEmptyPicker(props: {
 
 export function ChatArchiveConfirmModal(props: {
   label: string
+  runningSubagents?: number
+  runningBgTasks?: number
   archiving: boolean
   onCancel: () => void
   onConfirm: () => void
@@ -219,7 +221,13 @@ export function ChatArchiveConfirmModal(props: {
         </button>
       </div>
       <div className="db">
-        <p style={{ margin: 0 }}>{CHAT_UI.historyArchiveConfirmBody(props.label)}</p>
+        <p style={{ margin: 0 }}>
+          {CHAT_UI.historyArchiveConfirmBody(
+            props.label,
+            props.runningSubagents ?? 0,
+            props.runningBgTasks ?? 0,
+          )}
+        </p>
       </div>
       <div className="df">
         <button type="button" className="btn" disabled={props.archiving} onClick={props.onCancel}>

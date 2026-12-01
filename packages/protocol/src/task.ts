@@ -134,6 +134,10 @@ export const taskArchiveBodySchema = z
   .object({
     chatId: chatIdSchema,
     force: z.boolean().optional(),
+    /** 是否在归档父 Task 时自动级联回收未归档关联 Subtask（缺省 true）。 */
+    archiveSubtasks: z.boolean().optional(),
+    /** 当关联 Subtask 存在未合并改动或仍在运行时，是否允许强制停止并回收。 */
+    forceSubtasks: z.boolean().optional(),
     clientProto: chatClientProtoSchema.optional(),
   })
   .strict()

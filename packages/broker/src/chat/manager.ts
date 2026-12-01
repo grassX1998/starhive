@@ -796,6 +796,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     lazyEventsAllowed,
     tasksAllowed,
     ...(options.selfNodeId !== undefined ? { selfNodeId: options.selfNodeId } : {}),
+    ...(options.callClusterNode !== undefined ? { callClusterNode: options.callClusterNode } : {}),
     ...(options.checkRemoteMerged !== undefined ? { checkRemoteMerged: options.checkRemoteMerged } : {}),
     ...(options.getProjectTaskDefaults !== undefined ? { getProjectTaskDefaults: options.getProjectTaskDefaults } : {}),
     ...(options.onChatInterrupt !== undefined ? { onChatInterrupt: options.onChatInterrupt } : {}),
