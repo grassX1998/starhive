@@ -10,6 +10,7 @@ import builderConfig from '../apps/desktop/electron-builder.config.mjs'
 import { assembleReleaseBundle } from './assemble-release-bundle.mjs'
 import {
   SUPPORTED_DESKTOP_TARGETS,
+  buildElectronBuilderEnv,
   isAllowedDesktopReleaseFile,
   parseDesktopBuildArgs,
   resolveElectronBuilderArgs,
@@ -85,6 +86,32 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
     expect(resolveElectronBuilderArgs('win-x64', '0.27.0')).toContain(
       '--config.extraMetadata.version=0.27.0',
     )
+
+    // Empty secret env vars (e.g. CSC_LINK="" from GitHub Actions) must be stripped so electron-builder never resolves "" to cwd
+    const unsignedEnv = buildElectronBuilderEnv(
+      {
+        PATH: '/usr/bin',
+        CSC_LINK: '',
+        CSC_KEY_PASSWORD: '   ',
+        APPLE_ID: 'ci@example.com',
+        APPLE_TEAM_ID: 'TEAM123',
+      },
+      true,
+    )
+    expect(unsignedEnv.CSC_IDENTITY_AUTO_DISCOVERY).toBe('false')
+    expect('CSC_LINK' in unsignedEnv).toBe(false)
+    expect('CSC_KEY_PASSWORD' in unsignedEnv).toBe(false)
+    expect('APPLE_ID' in unsignedEnv).toBe(false)
+    expect('APPLE_TEAM_ID' in unsignedEnv).toBe(false)
+    expect(unsignedEnv.PATH).toBe('/usr/bin')
+
+    const signedEnv = buildElectronBuilderEnv(
+      { CSC_LINK: 'base64cert', CSC_KEY_PASSWORD: '', APPLE_ID: '  ' },
+      false,
+    )
+    expect(signedEnv.CSC_LINK).toBe('base64cert')
+    expect('CSC_KEY_PASSWORD' in signedEnv).toBe(false)
+    expect('APPLE_ID' in signedEnv).toBe(false)
   })
 
   it('assembleReleaseBundle merges POSIX+Windows release-index.json, verifies 4-platform completeness, and rejects filename collisions', async () => {

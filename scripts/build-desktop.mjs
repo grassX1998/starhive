@@ -92,6 +92,37 @@ export function parseDesktopBuildArgs(argv) {
   return opts
 }
 
+export const DESKTOP_SIGNING_ENV_KEYS = [
+  'CSC_LINK',
+  'CSC_KEY_PASSWORD',
+  'WIN_CSC_LINK',
+  'WIN_CSC_KEY_PASSWORD',
+  'APPLE_ID',
+  'APPLE_APP_SPECIFIC_PASSWORD',
+  'APPLE_TEAM_ID',
+  'APPLE_API_KEY',
+  'APPLE_API_KEY_ID',
+  'APPLE_API_ISSUER',
+]
+
+/**
+ * 构造传给 electron-builder 的环境变量：
+ * - 删除空字符串/纯空白签名变量（避免 GitHub Actions 未配置 Secret 时 `CSC_LINK=""` 被解析成项目目录并报 `not a file`）；
+ * - `--unsigned` 时强制清空所有签名/公证环境变量并禁用自动证书发现。
+ */
+export function buildElectronBuilderEnv(baseEnv, unsigned = false) {
+  const env = { ...baseEnv }
+  for (const key of DESKTOP_SIGNING_ENV_KEYS) {
+    if (unsigned || typeof env[key] !== 'string' || env[key].trim().length === 0) {
+      delete env[key]
+    }
+  }
+  if (unsigned) {
+    env.CSC_IDENTITY_AUTO_DISCOVERY = 'false'
+  }
+  return env
+}
+
 export function resolveElectronBuilderArgs(target, version) {
   const base = [
     'exec',
@@ -134,10 +165,7 @@ export async function runDesktopBuild(options) {
 
   await rm(builderOutDir, { recursive: true, force: true })
   const builderArgs = resolveElectronBuilderArgs(options.target, version)
-  const env = {
-    ...process.env,
-    ...(options.unsigned ? { CSC_IDENTITY_AUTO_DISCOVERY: 'false' } : {}),
-  }
+  const env = buildElectronBuilderEnv(process.env, options.unsigned)
 
   runPnpm(builderArgs, {
     cwd: desktopDir,

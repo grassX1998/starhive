@@ -275,6 +275,7 @@ jobs:
           pnpm --filter @starhive/broker build
           ARGS=(scripts/build-desktop.mjs --target mac --version "$RELEASE_VERSION" --out dist/desktop-mac)
           if [ -z "$CSC_LINK" ]; then
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
             ARGS+=(--unsigned)
           fi
           node "${ARGS[@]}"
