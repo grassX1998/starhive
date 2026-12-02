@@ -20,6 +20,7 @@ import { relativeTime, updateHeadline } from '../../copy'
 import { Icon } from '../../icons'
 import { Button, StatusDot } from '../../ui'
 import { humanError } from '../../lib/errors'
+import { DesktopClientUpdateCard } from './DesktopClientUpdateCard'
 import { ReleaseChangelogList } from './ReleaseChangelogList'
 
 export interface UploadFiles {
@@ -297,7 +298,7 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
   return (
     <>
       <h3>版本与更新</h3>
-
+      <DesktopClientUpdateCard {...(props.onToast !== undefined ? { onToast: props.onToast } : {})} />
       {githubState !== undefined ? (
         <div className="grp">
           <div className="gi">

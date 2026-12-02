@@ -32,6 +32,7 @@ import { useAppConnection } from './hooks/useAppConnection'
 import { useAppHotkeysAndMenus } from './hooks/useAppHotkeysAndMenus'
 import { useAppShellActions } from './hooks/useAppShellActions'
 import { useDeviceChats } from './hooks/useDeviceChats'
+import { useDesktopClientUpdate } from './hooks/useDesktopClientUpdate'
 import { useDeviceOperations } from './hooks/useDeviceOperations'
 import { useEnabledEngines } from './hooks/useEnabledEngines'
 import { useProjectChatActions } from './hooks/useProjectChatActions'
@@ -106,6 +107,7 @@ export function App(props: AppProps): ReactNode {
     },
     [],
   )
+  const desktopClientUpdate = useDesktopClientUpdate(showToast)
 
   const clearMenu = useCallback(() => setMenu(null), [])
 
@@ -533,6 +535,12 @@ export function App(props: AppProps): ReactNode {
           deviceId={activeDeviceId}
           projectPath={ws.active?.type === 'project' ? activePath : looseSession?.cwd}
           devices={ws.devices}
+          {...(desktopClientUpdate.isDesktop
+            ? {
+                desktopUpdate: desktopClientUpdate.updateState,
+                onInstallDesktopUpdate: () => void desktopClientUpdate.installUpdate(),
+              }
+            : {})}
           onOpenUpdates={() => openSettings('updates')}
         />
       </div>

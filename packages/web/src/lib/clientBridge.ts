@@ -41,6 +41,7 @@ interface RawDesktopBridge {
   }>
   attachLocalBroker(brokerRoot?: string): Promise<{ ok: boolean; error?: string }>
   restartHost(): Promise<{ ok: boolean; error?: string }>
+  getUpdateState?(): Promise<DesktopUpdateState>
   checkForUpdates(): Promise<DesktopUpdateState>
   installUpdate(): Promise<void>
   onUpdateState?(listener: (state: DesktopUpdateState) => void): () => void
@@ -88,8 +89,11 @@ export interface ClientBridge {
   openTailscaleApp(): Promise<void>
   probeLocalBroker(): Promise<{ available: boolean; brokerRoot?: string; deviceId?: string }>
   attachLocalBroker(brokerRoot?: string): Promise<{ ok: boolean; error?: string }>
+  getAppVersion(): Promise<string | undefined>
+  getUpdateState(): Promise<DesktopUpdateState>
   checkForUpdates(): Promise<DesktopUpdateState>
   installUpdate(): Promise<void>
+  onUpdateState(listener: (state: DesktopUpdateState) => void): () => void
   syncStatusBarTheme(theme: 'light' | 'dark'): void
   haptic(kind: 'light' | 'medium' | 'success' | 'warning'): void
   onBackButton(listener: () => boolean): () => void
@@ -208,6 +212,37 @@ export function getClientBridge(): ClientBridge {
       return desktop.attachLocalBroker(brokerRoot)
     },
 
+    async getAppVersion(): Promise<string | undefined> {
+      if (desktop !== undefined) {
+        try {
+          const info = await desktop.getBackendInfo()
+          return info.version || undefined
+        } catch {
+          return undefined
+        }
+      }
+      if (android !== undefined) {
+        try {
+          const info = await android.getBackendInfo()
+          return info.version || undefined
+        } catch {
+          return undefined
+        }
+      }
+      return undefined
+    },
+
+    async getUpdateState(): Promise<DesktopUpdateState> {
+      if (desktop?.getUpdateState !== undefined) {
+        try {
+          return await desktop.getUpdateState()
+        } catch {
+          return { status: 'idle' }
+        }
+      }
+      return { status: 'idle' }
+    },
+
     async checkForUpdates(): Promise<DesktopUpdateState> {
       if (desktop !== undefined) return desktop.checkForUpdates()
       if (android !== undefined) return android.checkForUpdates()
@@ -217,6 +252,11 @@ export function getClientBridge(): ClientBridge {
     async installUpdate(): Promise<void> {
       if (desktop !== undefined) await desktop.installUpdate()
       else if (android !== undefined) await android.installUpdate()
+    },
+
+    onUpdateState(listener: (state: DesktopUpdateState) => void): () => void {
+      if (desktop?.onUpdateState !== undefined) return desktop.onUpdateState(listener)
+      return () => undefined
     },
 
     syncStatusBarTheme(theme: 'light' | 'dark'): void {
