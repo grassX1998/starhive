@@ -23,8 +23,6 @@ export interface SidebarProjectItemProps {
   createMenuOpen: boolean
   altPrefix: string
   sessionOrder: readonly string[] | undefined
-  /** 上半区任务队列展开时，下半区默认折叠已在上半区展示的顶层 Task 以消除视觉重复。 */
-  dedupTopTasks?: boolean
   onSetExpanded: (open: boolean) => void
   onActivateProject: () => void
   onActivateProjectChat?: (chatId: string) => void
@@ -47,7 +45,6 @@ export function SidebarProjectItem({
   createMenuOpen,
   altPrefix,
   sessionOrder,
-  dedupTopTasks = false,
   onSetExpanded,
   onActivateProject,
   onActivateProjectChat,
@@ -62,7 +59,6 @@ export function SidebarProjectItem({
   const hasSessions = totalSessions > 0
   const expandedProject = hasSessions && expanded
   const [subtasksOpen, setSubtasksOpen] = useState(false)
-  const [dedupTasksOpen, setDedupTasksOpen] = useState(false)
 
   const toggleProjectExpand = (): void => {
     if (!hasSessions) return
@@ -305,37 +301,16 @@ export function SidebarProjectItem({
             if (taskChats.length === 0 && subtaskChats.length === 0) {
               return chats.map(renderChatRow)
             }
-            const tasksVisible = !dedupTopTasks || dedupTasksOpen
             return (
               <>
                 {taskChats.length > 0 ? (
-                  dedupTopTasks ? (
-                    <>
-                      <button
-                        type="button"
-                        className="prj-subhead prj-subtoggle"
-                        aria-expanded={dedupTasksOpen}
-                        title="这些 Task 已在上方任务队列展示，点击可在此临时展开"
-                        onClick={() => setDedupTasksOpen(open => !open)}
-                      >
-                        <Icon name="chev" className={`chev${dedupTasksOpen ? ' open' : ''}`} />
-                        <Icon name="worktree" />
-                        <span className="prj-sublabel">
-                          {TASK_UI.tasksSection} ({taskChats.length})
-                        </span>
-                        <span className="prj-subhead-hint">已置顶</span>
-                      </button>
-                      {tasksVisible ? taskChats.map(renderChatRow) : null}
-                    </>
-                  ) : (
-                    <>
-                      <div className="prj-subhead">
-                        <Icon name="worktree" />
-                        <span>{TASK_UI.tasksSection}</span>
-                      </div>
-                      {taskChats.map(renderChatRow)}
-                    </>
-                  )
+                  <>
+                    <div className="prj-subhead">
+                      <Icon name="worktree" />
+                      <span>{TASK_UI.tasksSection}</span>
+                    </div>
+                    {taskChats.map(renderChatRow)}
+                  </>
                 ) : null}
                 {sessionChats.length > 0 ? (
                   <>

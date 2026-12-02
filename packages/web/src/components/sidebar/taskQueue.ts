@@ -6,6 +6,7 @@ import type { DeviceGroups } from '../../state/workspaceState'
 import { readChatSeenSeqRecord } from '../chat/chatCache'
 import { resolveSubtasksForParent, type ParentSubtaskRollup } from '../../state/subtaskGraph'
 
+export type SidebarTab = 'devices' | 'tasks'
 export type TaskQueueScope = 'tasks' | 'all'
 export type TaskQueueBucket = 'attention' | 'finished' | 'running' | 'offline'
 export type TaskAttentionKind = 'waiting' | 'subtask_attention' | 'ci_failed'
@@ -46,9 +47,8 @@ export interface TaskQueueResult {
   hasAnySession: boolean
 }
 
-export const SIDEBAR_TASK_OPEN_KEY = 'starhive.v2.sidebarTaskOpen'
+export const SIDEBAR_TAB_KEY = 'starhive.v2.sidebarTab'
 export const SIDEBAR_TASK_SCOPE_KEY = 'starhive.v2.sidebarTaskScope'
-export const SIDEBAR_TASK_HEIGHT_KEY = 'starhive.v2.sidebarTaskHeight'
 export const SIDEBAR_TASK_SUBTASKS_EXPANDED_KEY = 'starhive.v2.sidebarTaskSubtasksExpanded'
 
 export const TASK_QUEUE_BUCKET_LABELS: Record<TaskQueueBucket, string> = {
@@ -69,19 +69,17 @@ export function hotkeyIdForChat(projectKey: string, chatId: string): string {
   return `chat:${projectKey}\u0000${chatId}`
 }
 
-export function readSidebarTaskOpen(): boolean {
+export function readSidebarTab(): SidebarTab {
   try {
-    const raw = localStorage.getItem(SIDEBAR_TASK_OPEN_KEY)
-    if (raw === '0' || raw === 'false') return false
-    return true
+    return localStorage.getItem(SIDEBAR_TAB_KEY) === 'tasks' ? 'tasks' : 'devices'
   } catch {
-    return true
+    return 'devices'
   }
 }
 
-export function writeSidebarTaskOpen(open: boolean): void {
+export function writeSidebarTab(tab: SidebarTab): void {
   try {
-    localStorage.setItem(SIDEBAR_TASK_OPEN_KEY, open ? '1' : '0')
+    localStorage.setItem(SIDEBAR_TAB_KEY, tab)
   } catch {
     // 隐私模式或存储受限时静默忽略
   }
@@ -98,26 +96,6 @@ export function readSidebarTaskScope(): TaskQueueScope {
 export function writeSidebarTaskScope(scope: TaskQueueScope): void {
   try {
     localStorage.setItem(SIDEBAR_TASK_SCOPE_KEY, scope)
-  } catch {
-    // 隐私模式或存储受限时静默忽略
-  }
-}
-
-export function readSidebarTaskHeight(): number | null {
-  try {
-    const raw = localStorage.getItem(SIDEBAR_TASK_HEIGHT_KEY)
-    if (raw === null || raw === '') return null
-    const parsed = Number(raw)
-    return Number.isFinite(parsed) && parsed >= 88 ? Math.round(parsed) : null
-  } catch {
-    return null
-  }
-}
-
-export function writeSidebarTaskHeight(height: number | null): void {
-  try {
-    if (height === null) localStorage.removeItem(SIDEBAR_TASK_HEIGHT_KEY)
-    else localStorage.setItem(SIDEBAR_TASK_HEIGHT_KEY, String(Math.round(height)))
   } catch {
     // 隐私模式或存储受限时静默忽略
   }
