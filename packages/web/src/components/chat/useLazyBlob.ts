@@ -1,7 +1,13 @@
 import type { ChatBlobRef } from '@starhive/protocol'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import type { BlobLoader } from './ToolBlobOutput'
+export type BlobLoader = ((
+  blobRef: ChatBlobRef,
+  onProgress: (received: number, total: number) => void,
+  signal: AbortSignal,
+) => Promise<string>) & {
+  peek?: (blobRef: ChatBlobRef) => string | undefined
+}
 
 export const AUTO_LOAD_MAX_BYTES = 256 * 1024
 

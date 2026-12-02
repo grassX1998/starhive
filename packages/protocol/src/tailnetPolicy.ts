@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+import { portSchema } from './common.js'
+
 /** 系统保留身份标签（只读锁定，不可移除或覆盖）。 */
 export const TAILNET_SYSTEM_TAGS = [
   'tag:starhive-hub',
@@ -225,7 +227,7 @@ export const tailnetPolicySimulateRequestSchema = z.object({
   model: tailnetPolicyModelSchema.optional(),
   srcNodeId: z.string().trim().min(1),
   dstNodeId: z.string().trim().min(1),
-  port: z.number().int().min(1).max(65535),
+  port: portSchema,
   proto: z.enum(['tcp', 'udp']).default('tcp'),
 })
 export type TailnetPolicySimulateRequest = z.infer<typeof tailnetPolicySimulateRequestSchema>

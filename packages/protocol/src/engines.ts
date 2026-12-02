@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { base64DecodedBytes } from './base64.js'
 import { DEVICE_PLATFORMS, type DevicePlatform } from './platform.js'
 
 /**
@@ -52,12 +53,20 @@ export const engineModelMapSchema = z
 
 export type EngineModelMap = z.infer<typeof engineModelMapSchema>
 
-/** 引擎安装制品覆盖的平台；复用 platform.ts 的唯一设备平台定义。 */
-export const ENGINE_PLATFORMS = DEVICE_PLATFORMS
+/** 托管引擎安装锁表覆盖的平台（`DevicePlatform` 子集；Windows 节点当前走系统引擎探测）。 */
+export const ENGINE_PLATFORMS = [
+  'linux-x64',
+  'darwin-arm64',
+  'darwin-x64',
+] as const satisfies readonly DevicePlatform[]
 
 export const enginePlatformSchema = z.enum(ENGINE_PLATFORMS)
 
-export type EnginePlatform = DevicePlatform
+export type EnginePlatform = (typeof ENGINE_PLATFORMS)[number]
+
+export function isEnginePlatform(value: string | undefined): value is EnginePlatform {
+  return value !== undefined && (ENGINE_PLATFORMS as readonly string[]).includes(value)
+}
 
 export const ENGINE_STATUSES = ['ready', 'installing', 'missing', 'failed'] as const
 
@@ -145,12 +154,6 @@ export const engineInstallPolicySchema = z.enum(ENGINE_INSTALL_POLICIES)
 export type EngineInstallPolicy = z.infer<typeof engineInstallPolicySchema>
 
 export const DEFAULT_ENGINE_INSTALL_POLICY: EngineInstallPolicy = 'auto'
-
-/** base64 解码后的原始字节数（调用前需通过 base64 正则校验）。 */
-function base64DecodedBytes(value: string): number {
-  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
-  return (value.length / 4) * 3 - padding
-}
 
 /** sha512 SRI：`sha512-` + base64 摘要，解码后必须正好 64 字节。 */
 export const integritySchema = z

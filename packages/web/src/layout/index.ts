@@ -10,6 +10,7 @@ export {
   type ScrollPaneProps,
   type ScrollStickyBottomOptions,
 } from './ScrollPane'
+export { Splitter, type SplitterOrientation, type SplitterProps } from './Splitter'
 export {
   computeFloatingPosition,
   type ComputeFloatingPositionInput,

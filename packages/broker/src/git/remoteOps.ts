@@ -2,8 +2,8 @@ import { basename, dirname, isAbsolute, resolve } from 'node:path'
 
 import type { BrokerReqBody, BrokerResBody, GitRemoteEntry } from '@starhive/protocol'
 
-import { withGitAuth, type ResolvedGitAuth } from '../scm/gitAuth.js'
-import { parseGitRemoteUrl } from '../scm/remoteUrl.js'
+import { withGitAuth, type ResolvedGitAuth } from './gitAuth.js'
+import { parseGitRemoteUrl } from './remoteUrl.js'
 import { isValidGitRefName } from './worktree.js'
 
 export interface GitRemoteExecOptions {

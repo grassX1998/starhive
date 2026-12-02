@@ -10,6 +10,16 @@ export interface BrokerDomainError extends Error {
   readonly code: ErrorCode
 }
 
+export class BrokerRequestError extends Error implements BrokerDomainError {
+  readonly code: ErrorCode
+
+  constructor(code: ErrorCode, message: string) {
+    super(message)
+    this.name = 'BrokerRequestError'
+    this.code = code
+  }
+}
+
 export function isBrokerDomainError(error: unknown): error is BrokerDomainError {
   if (!(error instanceof Error)) return false
   const code = (error as { code?: unknown }).code

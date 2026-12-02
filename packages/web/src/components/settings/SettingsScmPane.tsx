@@ -1,13 +1,8 @@
 import type { DeviceSummary } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 
-import type {
-  ScmAccountSummary,
-  ScmAccountTestResponse,
-  ScmProvider,
-  ScmProxyMode,
-  UiConnection,
-} from '../../conn/UiConnection'
+import type { ScmAccountSummary, ScmAccountTestResponse, ScmProvider, ScmProxyMode } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { SCM_SETTINGS_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { Button } from '../../ui'

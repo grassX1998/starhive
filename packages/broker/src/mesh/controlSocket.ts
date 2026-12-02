@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs'
 import { connect, createServer, type Server, type Socket } from 'node:net'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 import { silentLogger, type Logger } from '../log.js'
 
@@ -10,6 +11,7 @@ export type ControlAction =
   | 'web.enable'
   | 'web.disable'
   | 'web.open'
+  | 'web.desktopAttach'
   | 'workspace.status'
   | 'workspace.invite'
   | 'workspace.members'
@@ -34,8 +36,21 @@ export type ControlHandler = (
   params: Record<string, unknown>,
 ) => Promise<unknown> | unknown
 
-export function controlSocketPath(root: string): string {
-  return join(root, 'state', 'control.sock')
+/** 解析本机控制通道地址：POSIX 为 `<root>/state/control.sock`，Windows 为 Named Pipe（与桌面壳一致）。 */
+export function controlSocketPath(
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const normalizedRoot = resolve(root)
+  if (platform === 'win32') {
+    const hash = createHash('sha256').update(normalizedRoot.toLowerCase()).digest('hex').slice(0, 12)
+    return `\\\\.\\pipe\\starhive-control-${hash}`
+  }
+  return join(normalizedRoot, 'state', 'control.sock')
+}
+
+function isNamedPipeEndpoint(endpoint: string): boolean {
+  return endpoint.startsWith('\\\\.\\pipe\\')
 }
 
 /**
@@ -59,26 +74,32 @@ export class LocalControlServer {
   }
 
   async listen(): Promise<void> {
-    mkdirSync(dirname(this.socketPath), { recursive: true, mode: 0o700 })
-    if (existsSync(this.socketPath)) {
-      try {
-        unlinkSync(this.socketPath)
-      } catch {
-        // 清理上次进程残留的套接字文件。
+    const isPipe = isNamedPipeEndpoint(this.socketPath)
+    if (!isPipe) {
+      mkdirSync(dirname(this.socketPath), { recursive: true, mode: 0o700 })
+      if (existsSync(this.socketPath)) {
+        try {
+          unlinkSync(this.socketPath)
+        } catch {
+          // 清理上次进程残留的套接字文件。
+        }
       }
     }
-    await new Promise<void>((resolve, reject) => {
+    await new Promise<void>((resolveListen, reject) => {
       const server = createServer(socket => this.handleConnection(socket))
       server.once('error', reject)
-      server.listen(this.socketPath, () => {
+      const listenOpts = isPipe ? { path: this.socketPath, exclusive: true } : this.socketPath
+      server.listen(listenOpts, () => {
         server.off('error', reject)
-        try {
-          chmodSync(this.socketPath, 0o600)
-        } catch {
-          // 某些文件系统可能不支持 socket chmod；父目录已是 0700。
+        if (!isPipe) {
+          try {
+            chmodSync(this.socketPath, 0o600)
+          } catch {
+            // 某些文件系统可能不支持 socket chmod；父目录已是 0700。
+          }
         }
         this.server = server
-        resolve()
+        resolveListen()
       })
     })
   }
@@ -87,11 +108,11 @@ export class LocalControlServer {
     const server = this.server
     this.server = null
     if (server !== null) {
-      await new Promise<void>(resolve => {
-        server.close(() => resolve())
+      await new Promise<void>(resolveClose => {
+        server.close(() => resolveClose())
       })
     }
-    if (existsSync(this.socketPath)) {
+    if (!isNamedPipeEndpoint(this.socketPath) && existsSync(this.socketPath)) {
       try {
         unlinkSync(this.socketPath)
       } catch {

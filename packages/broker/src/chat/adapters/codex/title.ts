@@ -1,5 +1,5 @@
 import type { AdapterEvent } from '../../contracts.js'
-import { isRecord } from './helpers.js'
+import { isRecord } from '../shared/parse.js'
 
 const TITLE_FALLBACK_DELAY_MS = 1_200
 const TITLE_GENERATE_TIMEOUT_MS = 12_000

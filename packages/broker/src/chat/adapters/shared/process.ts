@@ -1,10 +1,32 @@
-import type { ChildProcess, ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 
 /** 截断式 stderr 尾部环形缓冲，保留最近 `maxChars` 字符供退出诊断使用。 */
 export function appendTail(current: string, chunk: string, maxChars: number): string {
   if (chunk.length === 0) return current
   const combined = current + chunk
   return combined.length <= maxChars ? combined : combined.slice(-maxChars)
+}
+
+/** 等待子进程退出（支持 `close` 或 `exit` 事件），超时返回 `false`。 */
+export function waitForExit(
+  child: Pick<ChildProcess, 'exitCode' | 'signalCode' | 'once' | 'off'>,
+  timeoutMs: number,
+  event: 'close' | 'exit' = 'close',
+): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true)
+  return new Promise<boolean>(resolve => {
+    let settled = false
+    const finish = (exited: boolean): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      child.off(event, onDone)
+      resolve(exited)
+    }
+    const onDone = (): void => finish(true)
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    child.once(event, onDone)
+  })
 }
 
 /**
@@ -38,32 +60,36 @@ export function killChildOrGroup(
 }
 
 /**
- * 优雅终止子进程：关闭 stdin → 等待 graceMs → SIGTERM（含进程组） → 等待 sigtermMs → SIGKILL（含进程组）。
- * 所有 stdio 类 Chat Adapter（claude / codex / agy）共用此关闭序列。
+ * 优雅终止子进程：关闭 stdin（可选）→ 等待 graceMs → SIGTERM（含进程组）→ 等待 sigtermMs → SIGKILL（含进程组）。
+ * 所有 Chat Adapter（claude / codex / agy / opencode）共用此关闭序列。
  */
 export async function terminateChildProcess(
-  child: ChildProcessWithoutNullStreams,
+  child: ChildProcess,
   options: {
-    waitForExit: (timeoutMs: number) => Promise<boolean>
+    waitForExit?: (timeoutMs: number) => Promise<boolean>
+    event?: 'close' | 'exit'
     graceMs?: number
     sigtermMs?: number
     endStdin?: boolean
     killGroup?: boolean
-  },
+  } = {},
 ): Promise<void> {
   const graceMs = options.graceMs ?? 2_000
   const sigtermMs = options.sigtermMs ?? 1_000
   const killGroup = options.killGroup ?? process.platform !== 'win32'
-  if (options.endStdin !== false) {
+  const wait =
+    options.waitForExit ??
+    ((timeoutMs: number) => waitForExit(child, timeoutMs, options.event ?? 'close'))
+  if (options.endStdin !== false && child.stdin !== null) {
     try {
       child.stdin.end()
     } catch {
       // stdin 已关闭或管道断开时直接进入信号阶段。
     }
-    if (await options.waitForExit(graceMs)) return
+    if (await wait(graceMs)) return
   }
   if (!killChildOrGroup(child, 'SIGTERM', killGroup)) return
-  if (await options.waitForExit(sigtermMs)) return
+  if (await wait(sigtermMs)) return
   if (!killChildOrGroup(child, 'SIGKILL', killGroup)) return
-  await options.waitForExit(sigtermMs)
+  await wait(sigtermMs)
 }

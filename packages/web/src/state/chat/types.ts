@@ -232,3 +232,63 @@ export type ChatAction =
     }
   | { type: 'local-notice'; tone: 'warn' | 'info' | 'error'; text: string }
   | { type: 'clear-error' }
+
+export interface AgentPlanStepItem {
+  id?: string
+  text: string
+  status: 'pending' | 'in_progress' | 'completed'
+}
+
+export interface AgentPlanSummary {
+  toolId: string
+  title: string
+  steps: string[]
+  /** 有后续工具活动或运行中时，基于计划目标与工具调用自动追踪出的每步状态。 */
+  stepItems?: AgentPlanStepItem[]
+  status: ChatToolItem['status']
+  filePath?: string
+}
+
+export interface AgentPlanArtifact {
+  path: string
+  name: string
+  summary?: string
+  /** 当产物标记 RequestFeedback 且之后没有更新的用户回复时为 true。 */
+  awaitingFeedback: boolean
+  toolId: string
+}
+
+export interface SubagentActivityStats {
+  stepCount: number
+  activeToolSummary?: string
+  lastToolSummary?: string
+}
+
+export interface AgentRuntimeSnapshot {
+  deviceId: string
+  chatId: string
+  engine: ChatEngine
+  title: string
+  turnState: ChatTurnState
+  mode: string
+  modelLabel?: string
+  effortLabel?: string
+  usage?: ChatUsageState
+  contextLimit?: number
+  pendingApprovals: readonly ChatApprovalState[]
+  pendingQuestionsCount: number
+  todo?: ChatTodoState
+  planState?: ChatPlanState
+  latestPlan?: AgentPlanSummary
+  planArtifacts?: readonly AgentPlanArtifact[]
+  subagents: readonly ChatToolItem[]
+  /** 按父 toolId 汇总的子代理嵌套工具步数与当前动作。 */
+  subagentStats?: Readonly<Record<string, SubagentActivityStats>>
+  bgTasks: readonly ChatToolItem[]
+  runningSubagents: number
+  runningBgTasks: number
+  /** 当前会话是否支持手动停止运行中的后台任务 / 子 Agent。 */
+  canStopTask?: boolean
+  /** 正在停止中的 toolId 集合。 */
+  stoppingToolIds?: readonly string[]
+}

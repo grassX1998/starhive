@@ -64,7 +64,7 @@
   overflow: hidden;
 }
 .app.noside {
-  grid-template-columns: 0 1fr;
+  grid-template-columns: 1fr;
 }
 .app.noside .side {
   display: none;
@@ -1342,6 +1342,36 @@ button.row {
 .dev-pane > .tree {
   flex: 1;
   min-height: 0;
+}
+
+/* macOS Electron 桌面壳（titleBarStyle: hiddenInset）顶部红绿灯安全区与窗口拖动区 */
+html[data-desktop-platform='darwin'] .shead {
+  padding-top: 38px;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+html[data-desktop-platform='darwin'] .shead button,
+html[data-desktop-platform='darwin'] .shead a,
+html[data-desktop-platform='darwin'] .shead input {
+  -webkit-app-region: no-drag;
+}
+html[data-desktop-platform='darwin'] .app.noside .main {
+  position: relative;
+  padding-top: 36px;
+}
+html[data-desktop-platform='darwin'] .app.noside .main::before,
+html[data-desktop-platform='darwin'] .login::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 36px;
+  -webkit-app-region: drag;
+}
+html[data-desktop-platform='darwin'] .login {
+  position: relative;
+  padding-top: 36px;
 }
 }
 

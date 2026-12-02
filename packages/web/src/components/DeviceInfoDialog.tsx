@@ -21,7 +21,7 @@ import { Icon } from '../icons'
 import { DeviceIcon } from './DeviceIcon'
 import { Modal } from './Modal'
 import { ReleaseChangelogBody } from './settings/ReleaseChangelogBody'
-import { humanError } from './shell/appHelpers'
+import { humanError } from '../lib/errors'
 
 export interface DeviceInfoDialogProps {
   device: DeviceSummary

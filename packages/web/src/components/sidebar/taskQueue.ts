@@ -4,7 +4,7 @@ import { basename } from '../../copy'
 import { parseProjectKey } from '../../state/projects'
 import type { DeviceGroups } from '../../state/workspaceState'
 import { readChatSeenSeqRecord } from '../chat/chatCache'
-import { resolveSubtasksForParent, type ParentSubtaskRollup } from './subtaskGraph'
+import { resolveSubtasksForParent, type ParentSubtaskRollup } from '../../state/subtaskGraph'
 
 export type TaskQueueScope = 'tasks' | 'all'
 export type TaskQueueBucket = 'attention' | 'finished' | 'running' | 'offline'

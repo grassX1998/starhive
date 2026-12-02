@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Forbid all cleartext traffic across the entire app by default -->
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- Permit cleartext HTTP/WS strictly to the in-process loopback proxy only -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

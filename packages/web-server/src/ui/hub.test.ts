@@ -1,0 +1,152 @@
+import { EventEmitter } from 'node:events'
+
+import type { DeviceSummary } from '@starhive/protocol'
+import { describe, expect, it, vi } from 'vitest'
+import type { WebSocket } from 'ws'
+
+import type { PeerRouter, WebLogger } from '../types.js'
+import { MeshUiHub } from './hub.js'
+
+class FakeWebSocket extends EventEmitter {
+  readyState = 1
+  bufferedAmount = 0
+  sent: unknown[] = []
+  closed = false
+
+  send(data: string | Buffer | Uint8Array): void {
+    if (typeof data === 'string') {
+      this.sent.push(JSON.parse(data))
+    } else {
+      this.sent.push(data)
+    }
+  }
+
+  ping(): void {}
+
+  close(): void {
+    this.closed = true
+    this.readyState = 3
+    this.emit('close')
+  }
+
+  terminate(): void {
+    this.close()
+  }
+}
+
+const silentLogger: WebLogger = {
+  info() {},
+  warn() {},
+  error() {},
+}
+
+function makeRouter(overrides: Partial<PeerRouter> = {}): PeerRouter {
+  const summary: DeviceSummary = {
+    deviceId: 'dev-1',
+    hostname: 'dev-1',
+    status: 'online',
+    os: 'linux',
+    arch: 'x64',
+    version: '0.24.0',
+    lastSeenAt: null,
+    caps: ['fs', 'git', 'chat'],
+    tools: { codex: true, claude: true, opencode: true, agy: true },
+  }
+  return {
+    selfDeviceId: 'dev-1',
+    isOnline: () => true,
+    hasCap: () => true,
+    hasFeature: () => false,
+    hasEnginesV2: () => false,
+    currentGen: () => 1,
+    getSummary: () => summary,
+    listSummaries: () => [summary],
+    getLinkMode: () => 'local',
+    request: vi.fn(async () => ({}) as never),
+    startExec: vi.fn(async () => undefined),
+    hasActiveExec: () => false,
+    sendTerminalFrame: () => true,
+    listProjects: async () => [],
+    addProject: async (deviceId, path) => ({ deviceId, path, addedAt: new Date().toISOString() }),
+    deleteProject: async () => undefined,
+    ...overrides,
+  }
+}
+
+describe('MeshUiHub protocol feature gates & events', () => {
+  it('enforces broker feature gates for tasks.v1, scm.v1, engines.v2, and chat.images.v1', async () => {
+    const router = makeRouter({
+      hasFeature: (_id, feature) => feature === 'chat.v3',
+      hasEnginesV2: () => false,
+    })
+    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, [
+      'chat.v2',
+      'chat.v3',
+      'tasks.v1',
+      'scm.v1',
+      'engines.v1',
+      'engines.v2',
+      'chat.images.v1',
+    ])
+
+    // 1. chat.create with system engine (agy) rejected when broker lacks engines.v2
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'r1',
+        op: 'chat.create',
+        body: { deviceId: 'dev-1', cwd: '/tmp', engine: 'agy' },
+      }),
+      false,
+    )
+    // 2. chat.send with image attachment rejected when broker lacks chat.images.v1
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'r2',
+        op: 'chat.send',
+        body: {
+          deviceId: 'dev-1',
+          chatId: 'chat12345678',
+          text: 'hi',
+          attachments: [{ kind: 'image', path: '/tmp/a.png', mimeType: 'image/png' }],
+        },
+      }),
+      false,
+    )
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    const r1 = ws.sent.find(m => (m as { id?: string }).id === 'r1') as {
+      ok: boolean
+      error?: { code: string }
+    }
+    const r2 = ws.sent.find(m => (m as { id?: string }).id === 'r2') as {
+      ok: boolean
+      error?: { code: string }
+    }
+    expect(r1?.ok).toBe(false)
+    expect(r1?.error?.code).toBe('UNSUPPORTED_BY_DEVICE')
+    expect(r2?.ok).toBe(false)
+    expect(r2?.error?.code).toBe('UNSUPPORTED_BY_DEVICE')
+    expect(router.request).not.toHaveBeenCalled()
+    hub.close()
+  })
+
+  it('broadcasts agentConfig.changed only to clients negotiating agentConfig.v1', () => {
+    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
+    const wsNew = new FakeWebSocket()
+    const wsOld = new FakeWebSocket()
+    hub.attach(wsNew as unknown as WebSocket, ['agentConfig.v1'])
+    hub.attach(wsOld as unknown as WebSocket, [])
+
+    hub.agentConfigChanged(7)
+
+    expect(wsNew.sent).toEqual([{ t: 'evt', op: 'agentConfig.changed', body: { rev: 7 } }])
+    expect(wsOld.sent).toEqual([])
+    hub.close()
+  })
+})

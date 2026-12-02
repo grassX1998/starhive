@@ -1,9 +1,11 @@
-import { randomBytes, type X509Certificate } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import type { X509Certificate } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import {
+  buildDeviceLoginSigningPayload,
   type AdminAuthVerifier,
+  type DeviceKind,
   type PeerDirectoryDocument,
   type PeerDirectoryEntry,
   type PeerPresenceData,
@@ -16,9 +18,11 @@ import {
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
-import type { DeviceTlsMaterial } from '../mesh/certManager.js'
+import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
+import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import {
   generateDeviceIdentity,
+  verifyUtf8Ed25519,
   type DeviceIdentity,
 } from './crypto.js'
 import {
@@ -31,14 +35,6 @@ import { WorkspaceSyncEngine, type SyncTransport } from './syncEngine.js'
 import { ensureWorkspaceSelfSignedTls, verifyWorkspacePeerCert } from './tls.js'
 
 const DEFAULT_ANTI_ENTROPY_MS = 30_000
-
-function atomicWriteFile(filePath: string, content: string, mode = 0o600): void {
-  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
-  const tmp = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-  writeFileSync(tmp, content, { mode })
-  chmodSync(tmp, mode)
-  renameSync(tmp, filePath)
-}
 
 export function workspaceStateDir(root: string): string {
   return join(root, 'state', 'workspace')
@@ -72,7 +68,7 @@ export function ensureLocalDeviceIdentity(root: string, preferredDeviceId?: stri
     }
   }
   const identity = generateDeviceIdentity(preferredDeviceId)
-  atomicWriteFile(filePath, `${JSON.stringify(identity, null, 2)}\n`, 0o600)
+  atomicWriteJsonSync(filePath, identity, 0o600)
   return identity
 }
 
@@ -87,7 +83,7 @@ export function readLocalDeviceIdentity(root: string): DeviceIdentity | null {
 }
 
 export function writeWorkspaceRootKey(root: string, rootPrivKeyB64: string): void {
-  atomicWriteFile(workspaceRootKeyPath(root), `${rootPrivKeyB64.trim()}\n`, 0o600)
+  atomicWriteFileSync(workspaceRootKeyPath(root), `${rootPrivKeyB64.trim()}\n`, 0o600)
 }
 
 export function readWorkspaceRootKey(root: string): string | undefined {
@@ -271,17 +267,20 @@ export class WorkspaceRuntime {
     return { runtime, recoveryPhrase }
   }
 
-  /** 用已有快照导入/加入 Workspace（例如新设备审批通过后写入初始快照）。 */
+  /** 用已有快照导入/加入 Workspace（桌面安全存储模式可设 persistIdentity=false 禁止明文落盘私钥）。 */
   static importSnapshot(input: {
     root: string
     identity: DeviceIdentity
     snapshot: WorkspaceSnapshot
     rootPrivKey?: string
+    persistIdentity?: boolean
     logger?: Logger
     now?: () => number
   }): WorkspaceRuntime {
     const stateDir = workspaceStateDir(input.root)
-    atomicWriteFile(workspaceIdentityPath(input.root), `${JSON.stringify(input.identity, null, 2)}\n`, 0o600)
+    if (input.persistIdentity !== false) {
+      atomicWriteJsonSync(workspaceIdentityPath(input.root), input.identity, 0o600)
+    }
     if (input.rootPrivKey !== undefined) {
       writeWorkspaceRootKey(input.root, input.rootPrivKey)
     }
@@ -299,9 +298,10 @@ export class WorkspaceRuntime {
     })
   }
 
-  /** 从磁盘加载已有 Zero-Hub Workspace。 */
+  /** 从磁盘加载已有 Zero-Hub Workspace（支持由外部钥匙串解密后内存注入 identity）。 */
   static load(options: {
     root: string
+    identity?: DeviceIdentity
     transport?: SyncTransport
     logger?: Logger
     antiEntropyMs?: number
@@ -309,8 +309,8 @@ export class WorkspaceRuntime {
     onDeviceRevoked?: (deviceId: string) => void
     onStateChanged?: (delta: WorkspaceDelta, sourcePeerId: string | null) => void
   }): WorkspaceRuntime | null {
-    if (!WorkspaceRuntime.exists(options.root)) return null
-    const identity = readLocalDeviceIdentity(options.root)
+    if (!existsSync(workspaceSnapshotPath(options.root))) return null
+    const identity = options.identity ?? readLocalDeviceIdentity(options.root)
     if (identity === null) return null
     const rootPrivKey = readWorkspaceRootKey(options.root)
     const store = WorkspaceStore.loadFromDir({
@@ -381,12 +381,17 @@ export class WorkspaceRuntime {
   }
 
   /** 确保本机持有绑定到 `identity.sign` 的无 CA 自签名 Ed25519 TLS 证书。 */
-  ensureTlsMaterial(tailnetIp?: string, extraIps?: readonly string[]): DeviceTlsMaterial {
+  ensureTlsMaterial(
+    tailnetIp?: string,
+    extraIps?: readonly string[],
+    options?: { persistKey?: boolean },
+  ): DeviceTlsMaterial {
     this.tls = ensureWorkspaceSelfSignedTls({
       stateDir: this.stateDir,
       identity: this.store.identity,
       ...(tailnetIp !== undefined ? { tailnetIp } : {}),
       ...(extraIps !== undefined ? { extraIps } : {}),
+      ...(options?.persistKey !== undefined ? { persistKey: options.persistKey } : {}),
     })
     return this.tls
   }
@@ -448,6 +453,8 @@ export class WorkspaceRuntime {
     for (const member of Object.values(snap.ns1.members)) {
       const deviceId = member.data.deviceId
       if (this.store.isRevoked(deviceId)) continue
+      // 纯桌面/移动客户端不作为被拨号的计算节点出现在 PeerDirectory 列表。
+      if (member.data.deviceKind === 'client') continue
       const presence = snap.ns4[deviceId]?.data
       devices.push({
         deviceId,
@@ -539,15 +546,46 @@ export class WorkspaceRuntime {
       deviceId,
       ...(reason !== undefined ? { reason } : {}),
     })
+    this.transportProxy.disconnectPeer(deviceId, reason ?? 'revoked')
     this.emitDeviceRevoked(deviceId)
     this.emitDirectoryChanged()
     await this.syncEngine.broadcastLocalDelta(delta)
+  }
+
+  /** 查询 NS1 中未吊销成员的有效角色与标签（供 Web 设备挑战登录实时校验）。 */
+  getActiveMemberInfo(deviceId: string): { role: WorkspaceRole; label: string } | undefined {
+    const snap = this.store.getSnapshot()
+    const member = snap.ns1.members[deviceId]
+    if (member === undefined || this.store.isRevoked(deviceId)) return undefined
+    const role = this.store.getRole(deviceId)
+    if (role !== 'root' && role !== 'trusted' && role !== 'untrusted') return undefined
+    return { role, label: member.data.label }
+  }
+
+  /** 核验已入域设备对 Web 登录挑战载荷的 Ed25519 签名。 */
+  verifyDeviceLoginSignature(input: {
+    workspaceId: string
+    deviceId: string
+    nonce: string
+    signature: string
+  }): boolean {
+    if (input.workspaceId !== this.workspaceId) return false
+    const snap = this.store.getSnapshot()
+    const member = snap.ns1.members[input.deviceId]
+    if (member === undefined || this.store.isRevoked(input.deviceId)) return false
+    try {
+      const payload = buildDeviceLoginSigningPayload(input)
+      return verifyUtf8Ed25519(payload, input.signature, member.data.signPubKey)
+    } catch {
+      return false
+    }
   }
 
   listMembers(): Array<{
     deviceId: string
     label: string
     role: WorkspaceRole
+    deviceKind?: DeviceKind
     revoked: boolean
     approvedAt: string
     approvedBy: string
@@ -557,6 +595,7 @@ export class WorkspaceRuntime {
       deviceId: m.data.deviceId,
       label: m.data.label,
       role: m.data.role,
+      ...(m.data.deviceKind !== undefined ? { deviceKind: m.data.deviceKind } : {}),
       revoked: this.store.isRevoked(m.data.deviceId),
       approvedAt: m.data.approvedAt,
       approvedBy: m.data.approvedBy,

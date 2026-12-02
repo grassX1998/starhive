@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { connect, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -5,12 +6,22 @@ import { dirname, join, resolve } from 'node:path'
 
 import { CHAT_SOCKET_FILE_CHARS } from '@starhive/protocol'
 
+export function isNamedPipePath(endpoint: string): boolean {
+  return endpoint.startsWith('\\\\.\\pipe\\')
+}
+
+export function windowsNamedPipePath(prefix: string, root: string, suffix = ''): string {
+  const hash = createHash('sha256').update(resolve(root).toLowerCase()).digest('hex').slice(0, 12)
+  const tail = suffix.length > 0 ? `-${suffix}` : ''
+  return `\\\\.\\pipe\\${prefix}-${hash}${tail}`
+}
+
 /**
- * broker ⇄ agent-host 私有 unix socket 路径。
+ * broker ⇄ agent-host 私有 ipc 路径（POSIX Unix Socket / Windows Named Pipe）。
  *
- * 首选 `<root>/state/c/<chatId>.sock`；当路径字节数超过 96（macOS unix socket
+ * POSIX 首选 `<root>/state/c/<chatId>.sock`；当路径字节数超过 96（macOS unix socket
  * 上限 104 字节，给临时前缀留余量）时回退到 `os.tmpdir()/sh-<uid>/<chatId>.sock`。
- * chatId 固定 12 字符，因此两种路径的文件名都是 `<id>.sock`。
+ * Windows 直接映射为 `\\.\pipe\starhive-chat-<rootHash>-<chatId>`。
  */
 export const MAX_SOCKET_PATH_BYTES = 96
 
@@ -18,9 +29,16 @@ export function currentUid(): number {
   return typeof process.getuid === 'function' ? process.getuid() : 0
 }
 
-export function chatSocketPath(root: string, chatId: string): string {
+export function chatSocketPath(
+  root: string,
+  chatId: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
   if (chatId.length !== CHAT_SOCKET_FILE_CHARS - '.sock'.length) {
     throw new Error(`invalid chatId length for socket path: ${chatId}`)
+  }
+  if (platform === 'win32') {
+    return windowsNamedPipePath('starhive-chat', root, chatId)
   }
   const preferred = join(resolve(root), 'state', 'c', `${chatId}.sock`)
   if (Buffer.byteLength(preferred, 'utf8') <= MAX_SOCKET_PATH_BYTES) return preferred
@@ -59,11 +77,13 @@ function ensureOwnedDir(dir: string, uid: number): void {
  * 回退目录（tmpdir）同样校验属主，避免共享 /tmp 下的目录被他人预建。
  */
 export function ensureSocketDir(socketPath: string, uid = currentUid()): void {
+  if (isNamedPipePath(socketPath)) return
   ensureOwnedDir(dirname(socketPath), uid)
 }
 
 /** broker 停止/对话关闭时清理自己的 socket 文件；存活 listener 由调用方先行关闭。 */
 export function removeSocketFile(socketPath: string): void {
+  if (isNamedPipePath(socketPath)) return
   try {
     rmSync(socketPath, { force: true })
   } catch {
@@ -97,7 +117,11 @@ export function listenUnixServer(server: Server, path: string): Promise<void> {
     }
     server.once('error', onError)
     server.once('listening', onListening)
-    server.listen(path)
+    if (isNamedPipePath(path)) {
+      server.listen({ path, exclusive: true })
+    } else {
+      server.listen(path)
+    }
   })
 }
 

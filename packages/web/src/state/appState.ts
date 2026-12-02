@@ -10,8 +10,18 @@ import type {
 
 import type { GatewayInfoResponse } from '../api/types'
 import type { ConnectionState, TabStatus } from '../conn/types'
-import { execExitStatus } from '../copy'
 import { terminalKey } from './terminalKey'
+
+export function execExitStatus(
+  reason: ExecExitReason,
+  code: number | null,
+): 'ok' | 'fail' | 'killed' | 'timeout' | 'lost' | 'error' {
+  if (reason === 'exited') return code === 0 || code === null ? 'ok' : 'fail'
+  if (reason === 'killed') return 'killed'
+  if (reason === 'timeout') return 'timeout'
+  if (reason === 'broker_offline') return 'lost'
+  return 'error'
+}
 
 export type { ConnectionState, TabStatus }
 export type AuthState = 'checking' | 'login' | 'authed'

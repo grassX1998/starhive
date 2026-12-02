@@ -1,5 +1,3 @@
-import type { IncomingMessage, ServerResponse } from 'node:http'
-
 import type {
   AgentConfigGetResponse,
   AgentConfigPutRequest,
@@ -8,14 +6,20 @@ import type {
   AgentConfigSkillFileUploadRequest,
   AgentConfigSkillFileUploadResponse,
   AgentConfigSkillSourceSyncResponse,
+  AuthPrincipal,
   AutoUpdatePolicyState,
   BrokerFeature,
   BrokerReqBody,
   BrokerReqOp,
   BrokerResBody,
+  ClientMode,
+  DesktopAttachLocalRequest,
+  DesktopPairImportBundleRequest,
+  DesktopPairStartRequest,
+  DesktopStatusResponse,
   DeviceCap,
+  DeviceLoginChallengeResponse,
   DeviceSummary,
-  GatewayInfoResponse,
   GitHubReleasesResponse,
   GitHubSyncRequest,
   GitHubSyncResponse,
@@ -24,7 +28,6 @@ import type {
   ReleaseSourceConfig,
   ReleaseSourceUpdateRequest,
   TailnetPolicyPublishResponse,
-  UpdateAvailable,
   UpdateRecord,
   UsageQueryResponse,
   WorkspaceApproveJoinRequest,
@@ -59,14 +62,45 @@ export interface WebSessionResult {
   expiresAt: string
 }
 
-/** 浏览器登录与会话校验接口（支持 Authority 本地 Auth 与分布式节点 scrypt-v1 + 一次性 Ticket Auth）。 */
+/** 已入域设备 Ed25519 挑战-响应校验适配器（由 Broker 注入，保持 web-server 与 workspace 零耦合）。 */
+export interface DeviceChallengeVerifier {
+  getWorkspaceId(): string | undefined
+  getActiveMember(deviceId: string): { role: WorkspaceRole; label: string } | undefined
+  verifySignature(input: {
+    workspaceId: string
+    deviceId: string
+    nonce: string
+    signature: string
+  }): boolean
+}
+
+/** 浏览器与客户端登录会话校验接口（支持口令、一次性票据、桌面 IPC 密钥与设备挑战签名）。 */
 export interface WebAuthProvider {
   readonly sessionTtlMs: number
   login(token: string): Promise<WebSessionResult | undefined> | WebSessionResult | undefined
   loginWithTicket?(ticket: string): WebSessionResult | undefined
+  verifyDesktopSecret?(secret: string): AuthPrincipal | undefined
+  verifySessionPrincipal?(cookieValue: string): AuthPrincipal | undefined
+  issueDeviceLoginChallenge?(deviceId: string): DeviceLoginChallengeResponse | undefined
+  verifyDeviceLoginChallenge?(input: {
+    challengeId: string
+    deviceId: string
+    signature: string
+  }): WebSessionResult | undefined
   verifySession(cookieValue: string): boolean
   logout(cookieValue: string): void
 }
+
+/** 桌面/移动宿主本地配对向导控制器（仅通过 `desktop-ipc` 会话暴露）。 */
+export interface DesktopPairingController {
+  getStatus(): DesktopStatusResponse
+  startPairing(req: DesktopPairStartRequest): Promise<DesktopStatusResponse>
+  cancelPairing(): Promise<DesktopStatusResponse>
+  importBundle(req: DesktopPairImportBundleRequest): Promise<DesktopStatusResponse>
+  attachLocalBroker?(req: DesktopAttachLocalRequest): Promise<DesktopStatusResponse>
+}
+
+export type ClientModeProvider = () => ClientMode | undefined
 
 /**
  * 统一设备通信路由器抽象（取代原 UiHub 对单点 BrokerHub 的硬依赖）：
@@ -103,32 +137,6 @@ export interface PeerRouter {
 
   /** 分布式用量聚合查询。 */
   queryUsage?(params: URLSearchParams): Promise<UsageQueryResponse>
-}
-
-/**
- * 控制面代理接口：本地 Web 节点收到全局管理写操作时转发给 Authority；
- * Authority 离线时返回优雅降级错误（503），不影响本地及 P2P 直连开发工作。
- */
-export interface AuthorityBridge {
-  /** 是否配置了远端 Authority 地址。 */
-  readonly available: boolean
-  /** 转发受支持的全局管理路由（/api/agent-config*、/api/join-tokens、DELETE /api/devices/:id、/api/artifacts*、/api/updates*、/api/config*）。 */
-  proxyRequest(
-    req: IncomingMessage,
-    res: ServerResponse,
-    url: URL,
-    sessionCookie: string,
-  ): Promise<boolean>
-  /** 查询全局升级记录（供 /ws/ui resume 回填，离线返回空数组）。 */
-  listUpdates(ids?: readonly string[]): UpdateRecord[]
-  /** 可选：向 Authority 查询控制面版本与可更新状态（离线/无会话返回 undefined，调用方降级本机信息）。 */
-  getGatewayInfo?(sessionCookie: string): Promise<GatewayInfoResponse | undefined>
-  /** 可选：向 Authority 同步各设备可更新版本缓存（内置短期去重；离线静默忽略）。 */
-  syncDeviceUpdates?(sessionCookie: string, options?: { force?: boolean }): Promise<void>
-  /** 可选：读取已缓存的设备可更新版本（若目标版本等于当前运行版本则自动忽略）。 */
-  getDeviceUpdateAvailable?(deviceId: string, currentVersion: string): UpdateAvailable | undefined
-  /** 可选：向 Authority 查询全量历史用量统计（离线或无控制面会话时返回 undefined，交由本机联邦聚合兜底）。 */
-  getUsage?(search: string, sessionCookie: string): Promise<UsageQueryResponse | undefined>
 }
 
 export interface WebTlsMaterial {

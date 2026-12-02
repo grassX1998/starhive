@@ -6,7 +6,7 @@ import {
   projectEngineStatusMapWithoutSystemEngines,
   type EngineStatusMap,
 } from './engines.js'
-import type { ResumeResponse } from './ui.js'
+import type { ResumeResponse } from './uiBodies.js'
 
 export type LegacyDeviceSummary = Omit<DeviceSummary, 'engines'>
 

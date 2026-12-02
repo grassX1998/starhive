@@ -1,0 +1,500 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+import type { ChatSummary, DeviceSummary, Project, WorkspaceStatusResponse } from '@starhive/protocol'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type { ApiClient } from '../api/client'
+import type { UiConnection } from '../conn/UiConnection'
+import { ClientOnboarding } from '../components/onboarding/ClientOnboarding'
+import { SettingsWorkspacePane } from '../components/settings/SettingsWorkspacePane'
+import { initDesktopPlatformAttr } from '../lib/clientBridge'
+import { buildQrSvgData, encodeQrMatrix } from '../lib/qrSvg'
+import { computeSimpleUnifiedDiff } from './MobileDiffSheet'
+import { MobileShell } from './MobileShell'
+import { applyTerminalModifiers, MobileTerminalKeybar } from './MobileTerminalKeybar'
+import { MobileTerminalPage } from './MobileTerminalPage'
+
+afterEach(() => {
+  cleanup()
+  delete window.__STARHIVE_ANDROID__
+  delete window.__STARHIVE_DESKTOP__
+  delete document.documentElement.dataset.desktopPlatform
+})
+
+/** 独立验证 ISO/IEC 18004 矩阵结构：两份 Format Info 一致、V7+ 第 6 行/列对齐图案完整、解掩码还原 Byte 模式载荷。 */
+function verifyAndDecodeQrMatrix(
+  matrix: { size: number; modules: boolean[][] },
+  alignmentCoords: readonly number[],
+  blockLayout: readonly [number, number][],
+): string {
+  const { size, modules } = matrix
+  const version = (size - 17) / 4
+
+  // 1. Verify both copies of 15-bit Format Info match identically (ECC-L Mask 0 = 0x77c4)
+  let fmt1 = 0
+  for (let i = 0; i <= 5; i += 1) if (modules[i]![8]) fmt1 |= 1 << i
+  if (modules[7]![8]) fmt1 |= 1 << 6
+  if (modules[8]![8]) fmt1 |= 1 << 7
+  if (modules[8]![7]) fmt1 |= 1 << 8
+  for (let i = 9; i < 15; i += 1) if (modules[8]![14 - i]) fmt1 |= 1 << i
+
+  let fmt2 = 0
+  for (let i = 0; i < 8; i += 1) if (modules[8]![size - 1 - i]) fmt2 |= 1 << i
+  for (let i = 8; i < 15; i += 1) if (modules[size - 15 + i]![8]) fmt2 |= 1 << i
+
+  expect(fmt1).toBe(0x77c4)
+  expect(fmt2).toBe(0x77c4)
+
+  // 2. Build function mask independently and verify alignment patterns on row 6 / col 6 exist
+  const isFunc = Array.from({ length: size }, () => Array<boolean>(size).fill(false))
+  const markFunc = (r: number, c: number): void => {
+    if (r >= 0 && r < size && c >= 0 && c < size) isFunc[r]![c] = true
+  }
+  for (let dr = -1; dr <= 7; dr += 1) {
+    for (let dc = -1; dc <= 7; dc += 1) {
+      markFunc(dr, dc)
+      markFunc(dr, size - 7 + dc)
+      markFunc(size - 7 + dr, dc)
+    }
+  }
+  for (let i = 8; i < size - 8; i += 1) {
+    markFunc(6, i)
+    markFunc(i, 6)
+  }
+  const last = alignmentCoords.length - 1
+  for (let ri = 0; ri < alignmentCoords.length; ri += 1) {
+    for (let ci = 0; ci < alignmentCoords.length; ci += 1) {
+      if ((ri === 0 && ci === 0) || (ri === 0 && ci === last) || (ri === last && ci === 0)) continue
+      const r = alignmentCoords[ri]!
+      const c = alignmentCoords[ci]!
+      // Center of alignment pattern MUST be dark, ring at dist=1 MUST be light
+      expect(modules[r]![c]).toBe(true)
+      expect(modules[r - 1]![c]).toBe(false)
+      expect(modules[r + 2]![c + 2]).toBe(true)
+      for (let dr = -2; dr <= 2; dr += 1) {
+        for (let dc = -2; dc <= 2; dc += 1) markFunc(r + dr, c + dc)
+      }
+    }
+  }
+  for (let i = 0; i <= 8; i += 1) {
+    markFunc(8, i)
+    markFunc(i, 8)
+  }
+  for (let i = size - 8; i < size; i += 1) {
+    markFunc(8, i)
+    markFunc(i, 8)
+  }
+  if (version >= 7) {
+    for (let i = 0; i < 18; i += 1) {
+      const r = Math.floor(i / 3)
+      const c = size - 11 + (i % 3)
+      markFunc(r, c)
+      markFunc(c, r)
+    }
+  }
+
+  // 3. Unmask (mask 0: (r + c) % 2 === 0) and read zig-zag codewords
+  const bits: number[] = []
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5
+    const upward = ((right + 1) & 2) === 0
+    for (let step = 0; step < size; step += 1) {
+      const r = upward ? size - 1 - step : step
+      for (let j = 0; j < 2; j += 1) {
+        const c = right - j
+        if (isFunc[r]![c]) continue
+        let dark = modules[r]![c]!
+        if ((r + c) % 2 === 0) dark = !dark
+        bits.push(dark ? 1 : 0)
+      }
+    }
+  }
+  const codewords: number[] = []
+  for (let i = 0; i + 8 <= bits.length; i += 8) {
+    let byte = 0
+    for (let b = 0; b < 8; b += 1) byte = (byte << 1) | bits[i + b]!
+    codewords.push(byte)
+  }
+
+  // 4. De-interleave data blocks and decode Byte-mode stream
+  const blocks: number[][] = []
+  for (const [count, len] of blockLayout) {
+    for (let k = 0; k < count; k += 1) blocks.push(new Array<number>(len).fill(0))
+  }
+  const maxDataLen = Math.max(...blocks.map(b => b.length))
+  let pos = 0
+  for (let col = 0; col < maxDataLen; col += 1) {
+    for (const blk of blocks) {
+      if (col < blk.length) blk[col] = codewords[pos++]!
+    }
+  }
+  const dataBytes = blocks.flat()
+  const dataBits: number[] = []
+  for (const byte of dataBytes) {
+    for (let i = 7; i >= 0; i -= 1) dataBits.push((byte >>> i) & 1)
+  }
+  const readBits = (offset: number, count: number): number => {
+    let val = 0
+    for (let i = 0; i < count; i += 1) val = (val << 1) | dataBits[offset + i]!
+    return val
+  }
+  expect(readBits(0, 4)).toBe(0b0100) // Byte mode
+  const lenBits = version <= 9 ? 8 : 16
+  const byteLen = readBits(4, lenBits)
+  const decoded = new Uint8Array(byteLen)
+  for (let i = 0; i < byteLen; i += 1) {
+    decoded[i] = readBits(4 + lenBits + i * 8, 8)
+  }
+  return new TextDecoder().decode(decoded)
+}
+
+describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', () => {
+  it('encodes V1 short text and V12 long starhive-pair-v1 token into ISO-valid QR matrices that decode back identically', () => {
+    // V1 short payload
+    const shortText = 'starhive-v1'
+    const shortMatrix = encodeQrMatrix(shortText)
+    expect(shortMatrix.size).toBe(21)
+    expect(verifyAndDecodeQrMatrix(shortMatrix, [], [[1, 19]])).toBe(shortText)
+
+    // V12 long pairing token (~340 bytes -> exercises alignment on row 6 / col 6 + version info + 4-block interleaving)
+    const sampleToken = `starhive-pair-v1:${'AbCdEf0123456789-_'.repeat(18)}`
+    const matrix = encodeQrMatrix(sampleToken)
+    expect(matrix.size).toBe(65) // Version 12: 12*4 + 17 = 65
+    expect(
+      verifyAndDecodeQrMatrix(
+        matrix,
+        [6, 32, 58],
+        [
+          [2, 92],
+          [2, 93],
+        ],
+      ),
+    ).toBe(sampleToken)
+
+    const svg = buildQrSvgData(sampleToken)
+    expect(svg.viewBoxSize).toBe(matrix.size + 8)
+    expect(svg.path).toContain('M')
+  })
+
+  it('ClientOnboarding submits pairing token, renders big 6-digit SAS code, and supports cancel', async () => {
+    const startDesktopPairing = vi.fn().mockResolvedValue({
+      mode: 'unpaired',
+      localBrokerAvailable: false,
+      pairing: {
+        phase: 'pending',
+        requestId: 'req-1',
+        sasCode: '482910',
+        workspaceId: 'ws_demo',
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      },
+    })
+    const cancelDesktopPairing = vi.fn().mockResolvedValue({
+      mode: 'unpaired',
+      localBrokerAvailable: false,
+      pairing: { phase: 'idle' },
+    })
+    const api = {
+      getDesktopStatus: vi.fn().mockResolvedValue({
+        mode: 'unpaired',
+        localBrokerAvailable: false,
+        pairing: { phase: 'idle' },
+      }),
+      startDesktopPairing,
+      cancelDesktopPairing,
+    } as unknown as ApiClient
+
+    render(<ClientOnboarding api={api} onPaired={vi.fn()} />)
+    const textarea = await screen.findByLabelText('配对令牌')
+    fireEvent.change(textarea, { target: { value: 'starhive-pair-v1:eyJ2IjoxfQ' } })
+    fireEvent.click(screen.getByRole('button', { name: '提交入域配对申请' }))
+
+    const sasEl = await screen.findByTestId('sas-code-display')
+    expect(sasEl.textContent).toBe('482 910')
+    expect(startDesktopPairing).toHaveBeenCalledWith({
+      pairingToken: 'starhive-pair-v1:eyJ2IjoxfQ',
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '取消配对' }))
+    await waitFor(() => expect(cancelDesktopPairing).toHaveBeenCalled())
+  })
+
+  it('SettingsWorkspacePane displays QR code modal (closable via Escape) and client deviceKind badge', async () => {
+    const status: WorkspaceStatusResponse = {
+      workspaceId: 'ws_prod',
+      deviceId: 'dev-root',
+      role: 'root',
+      canWrite: true,
+      isRoot: true,
+      configEpoch: 3,
+      memberCount: 2,
+      revokedCount: 0,
+      pendingJoinCount: 0,
+      pendingRequests: [],
+      members: [
+        {
+          deviceId: 'dev-root',
+          label: 'Linux Hub',
+          role: 'root',
+          deviceKind: 'node',
+          revoked: false,
+          approvedAt: '2026-12-01T00:00:00.000Z',
+          approvedBy: 'dev-root',
+        },
+        {
+          deviceId: 'dev-android-1',
+          label: 'Pixel 9',
+          role: 'untrusted',
+          deviceKind: 'client',
+          revoked: false,
+          approvedAt: '2026-12-02T00:00:00.000Z',
+          approvedBy: 'dev-root',
+        },
+      ],
+    }
+    const api = {
+      getWorkspaceStatus: vi.fn().mockResolvedValue(status),
+      createWorkspaceInvite: vi.fn().mockResolvedValue({
+        inviteCode: 'inv-1234',
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        pairingToken: 'starhive-pair-v1:eyJ2IjoxLCJ3b3Jrc3BhY2VJZCI6IndzX3Byb2QifQ',
+      }),
+    } as unknown as ApiClient
+
+    render(<SettingsWorkspacePane api={api} canWrite={true} now={Date.now()} />)
+
+    const clientBadge = await screen.findByTestId('member-kind-dev-android-1')
+    expect(clientBadge.textContent).toBe('桌面/移动客户端')
+    expect(screen.getByTestId('member-kind-dev-root').textContent).toBe('计算节点')
+
+    fireEvent.click(screen.getByRole('button', { name: '生成入域邀请码' }))
+    const qrBtn = await screen.findByRole('button', { name: '展示扫码二维码' })
+    fireEvent.click(qrBtn)
+    expect(screen.getByTestId('pairing-qr-svg')).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('pairing-qr-svg')).toBeNull()
+  })
+
+  it('MobileShell honors Android back-button priority (BottomSheet before route/tab), LCS Diff aligns insertions, and MobileTerminalPage cleans up via removeTerminal', async () => {
+    let registeredBack: (() => boolean) | null = null
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({ version: '0.26.0', wsBaseUrl: null, mode: 'paired' }),
+      scanQrCode: async () => null,
+      probeTailnet: async () => ({ checked: true, reachable: true }),
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+      onBackButton: listener => {
+        registeredBack = listener
+        return () => {
+          registeredBack = null
+        }
+      },
+    }
+
+    const devices: DeviceSummary[] = [
+      {
+        deviceId: 'dev-linux',
+        hostname: 'gpu-box',
+        os: 'linux',
+        arch: 'x64',
+        version: '0.26.0',
+        status: 'online',
+        lastSeenAt: '2026-12-02T00:00:00.000Z',
+      },
+      {
+        deviceId: 'dev-win',
+        hostname: 'win-hub',
+        os: 'win32',
+        arch: 'x64',
+        version: '0.26.0',
+        status: 'online',
+        lastSeenAt: '2026-12-02T00:00:00.000Z',
+      },
+    ]
+    const projects: Project[] = [
+      { deviceId: 'dev-linux', path: '/srv/starhive', addedAt: '2026-12-01T00:00:00.000Z' },
+    ]
+    const chatsByDevice: Record<string, ChatSummary[]> = {
+      'dev-linux': [
+        {
+          chatId: 'c-done',
+          engine: 'claude',
+          cwd: '/srv/starhive',
+          mode: 'default',
+          turnState: 'idle',
+          pendingApprovals: 0,
+          lastSeq: 1,
+          title: '已完成任务',
+          createdAt: '2026-12-02T01:00:00.000Z',
+          updatedAt: '2026-12-02T02:00:00.000Z',
+        },
+        {
+          chatId: 'c-urgent',
+          engine: 'codex',
+          cwd: '/srv/starhive',
+          mode: 'default',
+          turnState: 'running',
+          title: '待审批部署任务',
+          pendingApprovals: 2,
+          lastSeq: 2,
+          createdAt: '2026-12-02T00:30:00.000Z',
+          updatedAt: '2026-12-02T01:30:00.000Z',
+        },
+      ],
+    }
+
+    render(
+      <MobileShell
+        api={{ getWorkspaceStatus: vi.fn().mockRejectedValue(new Error('skip')) } as unknown as ApiClient}
+        connection={null}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={devices}
+        projects={projects}
+        chatsByDevice={chatsByDevice}
+        sessionsByDevice={{}}
+        canWrite={true}
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('mobile-inbox-view')).toBeTruthy()
+    const cards = screen.getAllByRole('button').filter(b => b.className.includes('m-card'))
+    expect(cards[0]?.textContent).toContain('待审批部署任务')
+
+    // Open FAB Bottom Sheet -> pressing Android back button MUST close sheet first!
+    fireEvent.click(screen.getByTestId('mobile-fab-new'))
+    expect(screen.getByRole('dialog', { name: '新建任务 / 对话' })).toBeTruthy()
+    expect(registeredBack).not.toBeNull()
+    expect(registeredBack!()).toBe(true)
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '新建任务 / 对话' })).toBeNull()
+    })
+
+    // Switch to Projects tab -> Android back returns to Inbox tab
+    fireEvent.click(screen.getByRole('button', { name: '项目' }))
+    expect(screen.getByTestId('mobile-projects-view')).toBeTruthy()
+    expect(registeredBack!()).toBe(true)
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-inbox-view')).toBeTruthy()
+    })
+
+    // LCS Unified Diff handles top-line insertion without misaligning untouched tail lines
+    const diff = computeSimpleUnifiedDiff('line1\nline2\nline3\nline4', 'inserted\nline1\nline2\nline3\nline4')
+    expect(diff).toContain('+inserted')
+    expect(diff).toContain(' line1')
+    expect(diff).not.toContain('-line1')
+    expect(diff).not.toContain('-line2')
+
+    // MobileTerminalPage calls removeTerminal(termKey, true) on unmount
+    const removeTerminal = vi.fn()
+    const fakeConn = {
+      addTerminal: vi.fn(),
+      attachTerminal: vi.fn(),
+      subscribeTerminalData: vi.fn().mockReturnValue(() => undefined),
+      removeTerminal,
+      writeTerminal: vi.fn(),
+      resizeTerminal: vi.fn(),
+      reopenTerminal: vi.fn(),
+    } as unknown as UiConnection
+    const termView = render(
+      <MobileTerminalPage
+        connection={fakeConn}
+        deviceId="dev-linux"
+        deviceHostname="gpu-box"
+        sessions={[{ name: 'sh-1', kind: 'shell', cwd: '/srv', createdAt: '2026-12-02T00:00:00.000Z', pid: null, attachedClients: 0 }]}
+        onBack={vi.fn()}
+        onCreateShell={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+    termView.unmount()
+    expect(removeTerminal).toHaveBeenCalledWith('dev-linux\u0000sh-1', true)
+
+    // Keybar modifier synthesis
+    expect(applyTerminalModifiers('c', { ctrl: true, alt: false })).toBe('\x03')
+    expect(applyTerminalModifiers('x', { ctrl: false, alt: true })).toBe('\x1bx')
+    const onSend = vi.fn()
+    render(
+      <MobileTerminalKeybar
+        ctrlLocked={true}
+        altLocked={false}
+        onToggleCtrl={vi.fn()}
+        onToggleAlt={vi.fn()}
+        onSendSequence={onSend}
+        onPaste={vi.fn()}
+        onHideKeyboard={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Escape' }))
+    expect(onSend).toHaveBeenCalledWith('\x1b')
+  })
+
+  it('packages/web/src/mobile/ has zero imports of monaco-editor', () => {
+    const mobileDir = resolve(process.cwd(), 'packages/web/src/mobile')
+    for (const name of readdirSync(mobileDir)) {
+      if (!name.endsWith('.ts') && !name.endsWith('.tsx')) continue
+      if (name.endsWith('.test.tsx') || name.endsWith('.test.ts')) continue
+      const content = readFileSync(resolve(mobileDir, name), 'utf8')
+      expect(content).not.toMatch(/from\s+['"][^'"]*(?:monaco|EditorWorkspace)[^'"]*['"]/)
+      expect(content).not.toMatch(/import\s*\(\s*['"][^'"]*(?:monaco|EditorWorkspace)[^'"]*['"]/)
+    }
+  })
+
+  it('ClientOnboarding surfaces real local broker attach errors and initDesktopPlatformAttr tags macOS desktop', async () => {
+    const attachLocalBroker = vi.fn().mockResolvedValue({
+      ok: false,
+      error: 'listen EADDRINUSE: address already in use 127.0.0.1:8443',
+    })
+    window.__STARHIVE_DESKTOP__ = {
+      platform: 'darwin',
+      arch: 'arm64',
+      getBackendInfo: async () => ({
+        platform: 'darwin',
+        arch: 'arm64',
+        version: '0.25.0',
+        isPackaged: true,
+        wsBaseUrl: null,
+        mode: 'unpaired',
+        localBrokerAvailable: true,
+      }),
+      openExternal: async () => true,
+      probeLocalBroker: async () => ({
+        available: true,
+        brokerRoot: '/Users/demo/.local/share/starhive-broker2',
+        deviceId: 'dev_local_mac',
+      }),
+      attachLocalBroker,
+      restartHost: async () => ({ ok: true }),
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+    }
+
+    initDesktopPlatformAttr()
+    expect(document.documentElement.dataset.desktopPlatform).toBe('darwin')
+
+    const api = {
+      getDesktopStatus: vi.fn().mockResolvedValue({
+        mode: 'unpaired',
+        localBrokerAvailable: true,
+        pairing: { phase: 'idle' },
+      }),
+    } as unknown as ApiClient
+
+    render(<ClientOnboarding api={api} onPaired={vi.fn()} />)
+    const attachBtn = await screen.findByRole('button', { name: '挂载本机节点' })
+    fireEvent.click(attachBtn)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('端口已被占用')
+    expect(alert.textContent).toContain('EADDRINUSE')
+    expect(alert.textContent).not.toContain('无法连接 starhive 服务')
+  })
+})

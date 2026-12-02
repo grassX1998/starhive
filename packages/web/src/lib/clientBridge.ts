@@ -1,0 +1,294 @@
+/**
+ * 统一宿主桥接层：屏蔽 Electron 桌面壳（`window.__STARHIVE_DESKTOP__`）、
+ * Android Capacitor 原生层（`window.__STARHIVE_ANDROID__`）与普通浏览器的运行差异。
+ */
+
+export type ClientHostKind = 'desktop' | 'android' | 'browser'
+
+export interface DesktopUpdateState {
+  status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'error'
+  version?: string
+  progress?: number
+  error?: string
+}
+
+export interface TailnetProbeInfo {
+  checked: boolean
+  reachable: boolean
+  tailnetIp?: string
+  activeNodeLabel?: string
+  latencyMs?: number
+  hint?: string
+}
+
+interface RawDesktopBridge {
+  platform: string
+  arch: string
+  getBackendInfo(): Promise<{
+    platform: string
+    arch: string
+    version: string
+    isPackaged: boolean
+    wsBaseUrl: string | null
+    mode: 'unpaired' | 'paired' | 'attached'
+    localBrokerAvailable: boolean
+  }>
+  openExternal(url: string): Promise<boolean>
+  probeLocalBroker(): Promise<{
+    available: boolean
+    brokerRoot: string
+    deviceId?: string
+  }>
+  attachLocalBroker(brokerRoot?: string): Promise<{ ok: boolean; error?: string }>
+  restartHost(): Promise<{ ok: boolean; error?: string }>
+  getUpdateState?(): Promise<DesktopUpdateState>
+  checkForUpdates(): Promise<DesktopUpdateState>
+  installUpdate(): Promise<void>
+  onUpdateState?(listener: (state: DesktopUpdateState) => void): () => void
+  onHostRevoked?(listener: (reason: string) => void): () => void
+}
+
+interface RawAndroidBridge {
+  platform: 'android'
+  getBackendInfo(): Promise<{
+    version: string
+    wsBaseUrl: string | null
+    mode: 'unpaired' | 'paired'
+    activeNodeLabel?: string
+  }>
+  scanQrCode(): Promise<{ text: string } | null>
+  probeTailnet(): Promise<TailnetProbeInfo>
+  openTailscaleApp?(): Promise<boolean>
+  openExternal(url: string): Promise<boolean>
+  syncStatusBarTheme?(theme: 'light' | 'dark'): Promise<void>
+  haptic?(kind: 'light' | 'medium' | 'success' | 'warning'): Promise<void>
+  checkForUpdates(): Promise<DesktopUpdateState>
+  installUpdate(): Promise<void>
+  onBackButton?(listener: () => boolean): () => void
+  onAppResume?(listener: () => void): () => void
+  onHostRevoked?(listener: (reason: string) => void): () => void
+  exitApp?(): void
+}
+
+declare global {
+  interface Window {
+    __STARHIVE_DESKTOP__?: RawDesktopBridge
+    __STARHIVE_ANDROID__?: RawAndroidBridge
+  }
+}
+
+export interface ClientBridge {
+  readonly kind: ClientHostKind
+  readonly supportsQrScan: boolean
+  readonly supportsLocalBrokerAttach: boolean
+  readonly supportsNativeUpdates: boolean
+  resolveWsUrl(): Promise<string>
+  openExternal(url: string): Promise<void>
+  scanQrCode(): Promise<string | null>
+  probeTailnet(): Promise<TailnetProbeInfo>
+  openTailscaleApp(): Promise<void>
+  probeLocalBroker(): Promise<{ available: boolean; brokerRoot?: string; deviceId?: string }>
+  attachLocalBroker(brokerRoot?: string): Promise<{ ok: boolean; error?: string }>
+  getAppVersion(): Promise<string | undefined>
+  getUpdateState(): Promise<DesktopUpdateState>
+  checkForUpdates(): Promise<DesktopUpdateState>
+  installUpdate(): Promise<void>
+  onUpdateState(listener: (state: DesktopUpdateState) => void): () => void
+  syncStatusBarTheme(theme: 'light' | 'dark'): void
+  haptic(kind: 'light' | 'medium' | 'success' | 'warning'): void
+  onBackButton(listener: () => boolean): () => void
+  onAppResume(listener: () => void): () => void
+  onHostRevoked(listener: (reason: string) => void): () => void
+  exitApp(): void
+}
+
+function defaultWsUrlFromLocation(): string {
+  const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
+  return `${scheme}://${window.location.host}/ws/ui`
+}
+
+export function detectHostKind(): ClientHostKind {
+  if (typeof window === 'undefined') return 'browser'
+  if (window.__STARHIVE_DESKTOP__ !== undefined) return 'desktop'
+  if (window.__STARHIVE_ANDROID__ !== undefined) return 'android'
+  return 'browser'
+}
+
+/**
+ * 首帧前将桌面壳宿主的平台标识同步到 `<html data-desktop-platform="...">`，
+ * 以便 CSS 为 macOS `hiddenInset` 窗口红绿灯预留安全区与拖动条。
+ */
+export function initDesktopPlatformAttr(): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  const platform = window.__STARHIVE_DESKTOP__?.platform
+  if (typeof platform === 'string' && platform.length > 0) {
+    document.documentElement.dataset.desktopPlatform = platform
+  } else {
+    delete document.documentElement.dataset.desktopPlatform
+  }
+}
+
+export function getClientBridge(): ClientBridge {
+  const kind = detectHostKind()
+  const desktop = typeof window !== 'undefined' ? window.__STARHIVE_DESKTOP__ : undefined
+  const android = typeof window !== 'undefined' ? window.__STARHIVE_ANDROID__ : undefined
+
+  return {
+    kind,
+    supportsQrScan: kind === 'android' && typeof android?.scanQrCode === 'function',
+    supportsLocalBrokerAttach: kind === 'desktop' && typeof desktop?.attachLocalBroker === 'function',
+    supportsNativeUpdates:
+      (kind === 'desktop' && typeof desktop?.checkForUpdates === 'function') ||
+      (kind === 'android' && typeof android?.checkForUpdates === 'function'),
+
+    async resolveWsUrl(): Promise<string> {
+      if (desktop !== undefined) {
+        try {
+          const info = await desktop.getBackendInfo()
+          if (info.wsBaseUrl) return `${info.wsBaseUrl.replace(/\/$/, '')}/ws/ui`
+        } catch {
+          // 回落默认地址
+        }
+      }
+      if (android !== undefined) {
+        try {
+          const info = await android.getBackendInfo()
+          if (info.wsBaseUrl) return `${info.wsBaseUrl.replace(/\/$/, '')}/ws/ui`
+        } catch {
+          // 回落默认地址
+        }
+      }
+      return defaultWsUrlFromLocation()
+    },
+
+    async openExternal(url: string): Promise<void> {
+      if (desktop !== undefined) {
+        await desktop.openExternal(url)
+        return
+      }
+      if (android !== undefined) {
+        await android.openExternal(url)
+        return
+      }
+      window.open(url, '_blank', 'noopener,noreferrer')
+    },
+
+    async scanQrCode(): Promise<string | null> {
+      if (android === undefined || typeof android.scanQrCode !== 'function') return null
+      const res = await android.scanQrCode()
+      return res?.text?.trim() || null
+    },
+
+    async probeTailnet(): Promise<TailnetProbeInfo> {
+      if (android !== undefined && typeof android.probeTailnet === 'function') {
+        return android.probeTailnet()
+      }
+      return {
+        checked: false,
+        reachable: true,
+        hint: '请确认当前设备已通过 Tailscale 加入 Starhive 私有网络，提交令牌时会自动验证节点可达性',
+      }
+    },
+
+    async openTailscaleApp(): Promise<void> {
+      if (android?.openTailscaleApp) {
+        await android.openTailscaleApp()
+        return
+      }
+      await this.openExternal('https://tailscale.com/download')
+    },
+
+    async probeLocalBroker(): Promise<{ available: boolean; brokerRoot?: string; deviceId?: string }> {
+      if (desktop === undefined) return { available: false }
+      try {
+        return await desktop.probeLocalBroker()
+      } catch {
+        return { available: false }
+      }
+    },
+
+    async attachLocalBroker(brokerRoot?: string): Promise<{ ok: boolean; error?: string }> {
+      if (desktop === undefined) return { ok: false, error: '当前环境不支持挂载本机 Broker' }
+      return desktop.attachLocalBroker(brokerRoot)
+    },
+
+    async getAppVersion(): Promise<string | undefined> {
+      if (desktop !== undefined) {
+        try {
+          const info = await desktop.getBackendInfo()
+          return info.version || undefined
+        } catch {
+          return undefined
+        }
+      }
+      if (android !== undefined) {
+        try {
+          const info = await android.getBackendInfo()
+          return info.version || undefined
+        } catch {
+          return undefined
+        }
+      }
+      return undefined
+    },
+
+    async getUpdateState(): Promise<DesktopUpdateState> {
+      if (desktop?.getUpdateState !== undefined) {
+        try {
+          return await desktop.getUpdateState()
+        } catch {
+          return { status: 'idle' }
+        }
+      }
+      return { status: 'idle' }
+    },
+
+    async checkForUpdates(): Promise<DesktopUpdateState> {
+      if (desktop !== undefined) return desktop.checkForUpdates()
+      if (android !== undefined) return android.checkForUpdates()
+      return { status: 'idle' }
+    },
+
+    async installUpdate(): Promise<void> {
+      if (desktop !== undefined) await desktop.installUpdate()
+      else if (android !== undefined) await android.installUpdate()
+    },
+
+    onUpdateState(listener: (state: DesktopUpdateState) => void): () => void {
+      if (desktop?.onUpdateState !== undefined) return desktop.onUpdateState(listener)
+      return () => undefined
+    },
+
+    syncStatusBarTheme(theme: 'light' | 'dark'): void {
+      void android?.syncStatusBarTheme?.(theme)
+    },
+
+    haptic(kindVal: 'light' | 'medium' | 'success' | 'warning'): void {
+      void android?.haptic?.(kindVal)
+    },
+
+    onBackButton(listener: () => boolean): () => void {
+      if (android?.onBackButton) return android.onBackButton(listener)
+      return () => undefined
+    },
+
+    onAppResume(listener: () => void): () => void {
+      if (android?.onAppResume) return android.onAppResume(listener)
+      const onVis = (): void => {
+        if (document.visibilityState === 'visible') listener()
+      }
+      document.addEventListener('visibilitychange', onVis)
+      return () => document.removeEventListener('visibilitychange', onVis)
+    },
+
+    onHostRevoked(listener: (reason: string) => void): () => void {
+      if (desktop?.onHostRevoked) return desktop.onHostRevoked(listener)
+      if (android?.onHostRevoked) return android.onHostRevoked(listener)
+      return () => undefined
+    },
+
+    exitApp(): void {
+      android?.exitApp?.()
+    },
+  }
+}

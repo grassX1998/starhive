@@ -240,7 +240,7 @@ async function ensureDirectoryChain(
       await mkdir(current, { mode: 0o755 })
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-        throw unsafe(`cannot create directory ${current}: ${(error as Error).message}`)
+        throw ioError(`cannot create directory ${current}: ${(error as Error).message}`)
       }
       let existing
       try {
@@ -274,7 +274,7 @@ async function writeFile(
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
       throw unsafe(`duplicate entry path: ${canonical}`)
     }
-    throw unsafe(`cannot create file ${canonical}: ${(error as Error).message}`)
+    throw ioError(`cannot create file ${canonical}: ${(error as Error).message}`)
   }
   try {
     await handle.writeFile(data)

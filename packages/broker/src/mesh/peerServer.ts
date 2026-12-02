@@ -21,15 +21,30 @@ import {
   type DeviceSummary,
   type FrameId,
   type ProtocolError,
+  type WorkspacePairStatusResponse,
+  type WorkspacePairSubmitResponse,
   type WorkspaceSyncMessage,
 } from '@starhive/protocol'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 
 import { silentLogger, type Logger } from '../log.js'
-import { rawToBuffer } from '../rpc/clientTypes.js'
 import { toProtocolError } from '../rpc/router.js'
-import { extractDeviceIdFromCert, type DeviceTlsMaterial } from './certManager.js'
+import { extractDeviceIdFromCert, type DeviceTlsMaterial } from '../shared/tlsMaterial.js'
+import { rawToBuffer } from '../shared/wsFrame.js'
+import { PairingHttpError } from '../workspace/pairing.js'
 import type { DeviceRuntime, PeerSession } from './peerSession.js'
+
+/** `:8445` PeerServer 侧受限配对处理器（仅豁免 `/peer/pair/*` 的客户端证书检查）。 */
+export interface PeerPairingHandler {
+  /** 可选前置 IP 限流检查（在读取未认证请求体前执行，防止大流量 body DoS）。 */
+  precheckSubmit?(remoteIp: string): void
+  submit(rawBody: unknown, remoteIp: string): Promise<WorkspacePairSubmitResponse>
+  getStatus(
+    requestId: string,
+    pollToken: string | undefined,
+    remoteIp: string,
+  ): Promise<WorkspacePairStatusResponse>
+}
 
 export interface PeerServerOptions {
   runtime: DeviceRuntime
@@ -43,6 +58,8 @@ export interface PeerServerOptions {
   onPeerConnected?: (peerDeviceId: string) => void
   /** Zero-Hub 模式：收到对端 `workspace.sync` 帧时回调。 */
   onWorkspaceSync?: (peerDeviceId: string, message: WorkspaceSyncMessage) => void
+  /** Zero-Hub 模式：受限未认证配对入域处理器（/peer/pair/*）。 */
+  pairingHandler?: PeerPairingHandler
   logger?: Logger
 }
 
@@ -74,9 +91,73 @@ function headerValue(req: IncomingMessage, name: string): string | undefined {
   return Array.isArray(raw) ? raw.join(',') : raw
 }
 
+function safeParsePathname(rawUrl: string | undefined): string | undefined {
+  try {
+    return new URL(rawUrl ?? '/', 'https://localhost').pathname
+  } catch {
+    return undefined
+  }
+}
+
+function readBoundedJson(req: IncomingMessage, maxBytes: number): Promise<unknown> {
+  const declared = Number(req.headers['content-length'])
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    req.resume()
+    return Promise.reject(new PairingHttpError(413, 'BAD_REQUEST', 'pairing request body too large'))
+  }
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    let settled = false
+    const finish = (fn: () => void): void => {
+      if (settled) return
+      settled = true
+      fn()
+    }
+    req.on('data', (chunk: Buffer) => {
+      if (settled) return
+      size += chunk.byteLength
+      if (size > maxBytes) {
+        chunks.length = 0
+        req.destroy()
+        finish(() =>
+          reject(new PairingHttpError(413, 'BAD_REQUEST', 'pairing request body too large')),
+        )
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8').trim()
+      if (text.length === 0) {
+        finish(() => resolve({}))
+        return
+      }
+      try {
+        const parsed = JSON.parse(text) as unknown
+        finish(() => resolve(parsed))
+      } catch {
+        finish(() => reject(new PairingHttpError(400, 'BAD_REQUEST', 'invalid JSON body')))
+      }
+    })
+    req.on('aborted', () => {
+      finish(() => reject(new PairingHttpError(400, 'BAD_REQUEST', 'request aborted')))
+    })
+    req.on('close', () => {
+      if (!req.complete) {
+        finish(() => reject(new PairingHttpError(400, 'BAD_REQUEST', 'request closed early')))
+      }
+    })
+    req.on('error', err =>
+      finish(() => reject(new PairingHttpError(400, 'BAD_REQUEST', err.message))),
+    )
+  })
+}
+
 function peerDeviceIdFromSocket(
   req: IncomingMessage,
-  verifyPeerCert?: (cert: X509Certificate) => string | undefined,
+  verifyPeerCert: ((cert: X509Certificate) => string | undefined) | undefined,
+  allowLegacyCa: boolean,
 ): string | undefined {
   const tlsSocket = req.socket as TLSSocket
   if (typeof tlsSocket.getPeerX509Certificate !== 'function') return undefined
@@ -85,8 +166,8 @@ function peerDeviceIdFromSocket(
   if (verifyPeerCert !== undefined) {
     const verifiedId = verifyPeerCert(peerCert)
     if (verifiedId !== undefined) return verifiedId
-    // 双模兼容：非 Workspace 证书仅在通过传统 CA 链校验时放行。
-    if (!tlsSocket.authorized) return undefined
+    // 仅在显式配置了独立私有 CA 时允许双模兜底；纯 Zero-Hub 严禁信任系统默认根 CA。
+    if (!allowLegacyCa || !tlsSocket.authorized) return undefined
   }
   return extractDeviceIdFromCert(peerCert)
 }
@@ -106,6 +187,7 @@ export class PeerServer {
   private readonly verifyPeerCert?: (cert: X509Certificate) => string | undefined
   private readonly onPeerConnected?: (peerDeviceId: string) => void
   private readonly onWorkspaceSync?: (peerDeviceId: string, message: WorkspaceSyncMessage) => void
+  private readonly pairingHandler?: PeerPairingHandler
   private readonly logger: Logger
   private tls: DeviceTlsMaterial
   private readonly wss: WebSocketServer
@@ -122,6 +204,7 @@ export class PeerServer {
     this.verifyPeerCert = options.verifyPeerCert
     this.onPeerConnected = options.onPeerConnected
     this.onWorkspaceSync = options.onWorkspaceSync
+    this.pairingHandler = options.pairingHandler
     this.logger = options.logger ?? silentLogger
 
     this.wss = new WebSocketServer({
@@ -230,8 +313,16 @@ export class PeerServer {
       if (conn.peerDeviceId !== deviceId) continue
       kicked += 1
       try {
+        // 先发送 4002 吊销关闭帧通知对端立即停止重连并切回未配对态，50ms 后兜底强断 TCP。
         conn.ws.close(4002, 'device_revoked')
-        conn.ws.terminate()
+        const timer = setTimeout(() => {
+          try {
+            if (conn.ws.readyState !== WebSocket.CLOSED) conn.ws.terminate()
+          } catch {
+            // ignore
+          }
+        }, 50)
+        timer.unref()
       } catch {
         // 忽略关闭异常。
       }
@@ -309,14 +400,24 @@ export class PeerServer {
   }
 
   private handleHttp(req: IncomingMessage, res: ServerResponse): void {
-    const peerDeviceId = peerDeviceIdFromSocket(req, this.verifyPeerCert)
+    const pathname = safeParsePathname(req.url)
+    if (pathname === undefined) {
+      res.statusCode = 400
+      res.end('bad request')
+      return
+    }
+    if (this.pairingHandler !== undefined && pathname.startsWith('/peer/pair/')) {
+      void this.handlePairingHttp(req, res, pathname)
+      return
+    }
+    const allowLegacyCa = this.tls.caPem !== this.tls.certPem
+    const peerDeviceId = peerDeviceIdFromSocket(req, this.verifyPeerCert, allowLegacyCa)
     if (peerDeviceId === undefined || this.isRevoked(peerDeviceId)) {
       res.statusCode = 403
       res.setHeader('content-type', 'application/json; charset=utf-8')
       res.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'peer certificate rejected' } }))
       return
     }
-    const pathname = new URL(req.url ?? '/', 'https://localhost').pathname
     if (req.method === 'GET' && pathname === '/peer/info') {
       const body = JSON.stringify({
         protocol: PROTOCOL_VERSION,
@@ -334,13 +435,81 @@ export class PeerServer {
     res.end('not found')
   }
 
+  private async handlePairingHttp(
+    req: IncomingMessage,
+    res: ServerResponse,
+    pathname: string,
+  ): Promise<void> {
+    const send = (status: number, payload: unknown): void => {
+      if (res.headersSent) return
+      const body = Buffer.from(JSON.stringify(payload), 'utf8')
+      res.statusCode = status
+      res.setHeader('content-type', 'application/json; charset=utf-8')
+      res.setHeader('cache-control', 'no-store')
+      res.setHeader('x-content-type-options', 'nosniff')
+      res.setHeader('content-length', body.byteLength)
+      res.end(body)
+    }
+
+    const remoteIp = req.socket?.remoteAddress ?? 'unknown'
+    try {
+      if (pathname === '/peer/pair/request') {
+        if (req.method !== 'POST') {
+          send(405, { error: { code: 'BAD_REQUEST', message: 'method not allowed' } })
+          return
+        }
+        this.pairingHandler!.precheckSubmit?.(remoteIp)
+        const rawBody = await readBoundedJson(req, 64 * 1024)
+        const result = await this.pairingHandler!.submit(rawBody, remoteIp)
+        send(200, result)
+        return
+      }
+
+      const statusMatch = /^\/peer\/pair\/status\/([^/]+)$/.exec(pathname)
+      if (statusMatch !== null) {
+        if (req.method !== 'GET') {
+          send(405, { error: { code: 'BAD_REQUEST', message: 'method not allowed' } })
+          return
+        }
+        let requestId: string
+        try {
+          requestId = decodeURIComponent(statusMatch[1] as string)
+        } catch {
+          send(400, { error: { code: 'BAD_REQUEST', message: 'invalid requestId encoding' } })
+          return
+        }
+        const authHeader = headerValue(req, 'authorization') ?? ''
+        const bearerMatch = /^Bearer\s+([A-Za-z0-9._-]{1,512})$/i.exec(authHeader.trim())
+        const pollToken = bearerMatch?.[1]
+        const result = await this.pairingHandler!.getStatus(requestId, pollToken, remoteIp)
+        send(200, result)
+        return
+      }
+
+      send(404, { error: { code: 'NOT_FOUND', message: 'unknown pairing route' } })
+    } catch (error) {
+      if (error instanceof PairingHttpError) {
+        send(error.status, { error: { code: error.code, message: error.message } })
+        return
+      }
+      send(500, {
+        error: { code: 'INTERNAL', message: error instanceof Error ? error.message : String(error) },
+      })
+    }
+  }
+
   private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
-    const pathname = new URL(req.url ?? '/', 'https://localhost').pathname
+    const pathname = safeParsePathname(req.url)
+    if (pathname === undefined) {
+      rejectUpgrade(socket, 400, 'Bad Request')
+      return
+    }
     if (pathname !== '/ws/peer') {
       rejectUpgrade(socket, 404, 'Not Found')
       return
     }
-    const peerDeviceId = peerDeviceIdFromSocket(req, this.verifyPeerCert)
+    const allowLegacyCa = this.tls.caPem !== this.tls.certPem
+    const peerDeviceId = peerDeviceIdFromSocket(req, this.verifyPeerCert, allowLegacyCa)
     if (peerDeviceId === undefined || this.isRevoked(peerDeviceId)) {
       this.logger.warn(`rejected /ws/peer upgrade from ${peerDeviceId ?? 'unknown cert'}`)
       rejectUpgrade(socket, 403, 'Forbidden')

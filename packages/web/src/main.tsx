@@ -6,10 +6,12 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { installPreloadErrorRecovery } from './lazy'
+import { initDesktopPlatformAttr } from './lib/clientBridge'
 import { initAppearance } from './state/appearance'
 
-// 首帧前落定配色，避免先闪一下错误外观。
+// 首帧前落定配色与桌面宿主平台标识，避免先闪一下错误外观或 macOS 红绿灯遮挡。
 initAppearance()
+initDesktopPlatformAttr()
 installPreloadErrorRecovery()
 
 const container = document.getElementById('root')

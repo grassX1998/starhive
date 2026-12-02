@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -7,7 +7,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentRuntimeProvider } from './contracts.js'
 import { startAgentHost, type AgentHostHandle } from './agent-host.js'
 import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
-import { chatPaths, readChatMeta, serializeChatMeta, writeChatMeta, type ChatMeta } from './log.js'
+import {
+  appendChatEvents,
+  chatPaths,
+  readChatMeta,
+  serializeChatMeta,
+  writeChatMeta,
+  type ChatMeta,
+} from './log.js'
 import { createStubAdapter } from './stub-adapter.js'
 import { enrollDevice } from '../enroll.js'
 import { FakeGateway, type FakeConnection } from '../fake-gateway.js'
@@ -299,5 +306,138 @@ describe('gateway 未协商 engines.v2', () => {
     await expect(
       second.request('chat.subscribe', { chatId: claudeChat, fromSeq: 0 }),
     ).resolves.toMatchObject({ summary: { engine: 'claude' } })
+  })
+})
+
+describe('已关闭 agy 历史对话子代理回放补齐与 childHistory 只读查询', () => {
+  it('chat.subscribe / chat.history 自动补齐缺失 childRef，且已关闭对话可直接调用 chat.childHistory 读取子会话', async () => {
+    const { root, home, connection } = await setup(V2)
+    const brainRoot = await mkdtemp(join(tmpdir(), 'starhive-agy-brain-'))
+    const prevBrainRoot = process.env.STARHIVE_AGY_BRAIN_ROOT
+    process.env.STARHIVE_AGY_BRAIN_ROOT = brainRoot
+    try {
+      const parentSessionId = '45d4710c-0e6f-4999-a1cd-4916deed88d5'
+      const childSessionId = '5b4557f0-8a71-4deb-814d-a5032c8319cf'
+      await mkdir(join(brainRoot, parentSessionId, '.system_generated', 'subagents'), {
+        recursive: true,
+      })
+      await writeFile(
+        join(brainRoot, parentSessionId, '.system_generated', 'subagents', `${childSessionId}.json`),
+        JSON.stringify({
+          conversationId: childSessionId,
+          subagentDescriptor: { typeName: 'phase-reviewer', role: 'M7 Reviewer' },
+          state: 'SUBAGENT_STATE_ALIVE',
+          spawnStepIndex: 12,
+        }),
+        'utf8',
+      )
+      await mkdir(join(brainRoot, childSessionId, '.system_generated', 'logs'), { recursive: true })
+      await writeFile(
+        join(brainRoot, childSessionId, '.system_generated', 'logs', 'transcript.jsonl'),
+        [
+          JSON.stringify({
+            step_index: 0,
+            type: 'SYSTEM_MESSAGE',
+            status: 'DONE',
+            created_at: '2026-12-02T04:44:17Z',
+            content: '<SYSTEM_MESSAGE>\n[Message] sender=parent content=`执行最终仓库审查`\n</SYSTEM_MESSAGE>',
+          }),
+          JSON.stringify({
+            step_index: 1,
+            type: 'PLANNER_RESPONSE',
+            status: 'DONE',
+            created_at: '2026-12-02T04:53:53Z',
+            content: '最终审查已通过，无阻塞问题。',
+          }),
+        ].join('\n') + '\n',
+        'utf8',
+      )
+
+      const chatId = 'agyclosedsu1'
+      await writeChatMeta(root, {
+        chatId,
+        engine: 'agy',
+        cwd: home,
+        mode: 'bypassPermissions',
+        resumeId: parentSessionId,
+        createdAt: '2026-12-01T09:42:06.941Z',
+        updatedAt: '2026-12-02T05:16:01.618Z',
+        closedAt: '2026-12-02T05:16:01.186Z',
+        configRev: 3,
+        baseSeq: 0,
+        hostInstances: [],
+        pendingNativeConfirms: [],
+      })
+      await appendChatEvents(root, chatId, [
+        {
+          seq: 1,
+          event: {
+            type: 'tool_call',
+            id: 'call_m7',
+            name: 'invoke_subagent',
+            status: 'running',
+            summary: '委派子任务 M7 Reviewer',
+            kind: 'task',
+            detail: { description: 'M7 Reviewer', subagentType: 'phase-reviewer' },
+          },
+        },
+        {
+          seq: 2,
+          event: {
+            type: 'tool_call',
+            id: 'call_m7',
+            name: 'invoke_subagent',
+            status: 'succeeded',
+            summary: '委派子任务 M7 Reviewer',
+            kind: 'task',
+            detail: { description: 'M7 Reviewer', subagentType: 'phase-reviewer' },
+          },
+        },
+      ])
+
+      const history = (await connection.request('chat.history', {
+        chatId,
+        beforeSeq: 3,
+        clientProto: 3,
+      })) as { events: Array<{ seq: number; event: { type: string; childRef?: string } }> }
+      expect(history.events.map(item => item.event.childRef)).toEqual([childSessionId, childSessionId])
+
+      await connection.request('chat.subscribe', {
+        chatId,
+        fromSeq: 0,
+        subscriptionId: 'sub-closed-agy',
+        clientProto: 3,
+      })
+      const replayed = await waitFor(
+        () => {
+          const matched = connection.events.filter(
+            frame =>
+              frame.op === 'chat.event' &&
+              (frame.body as { subscriptionId?: string }).subscriptionId === 'sub-closed-agy',
+          )
+          return matched.length >= 2 ? matched : undefined
+        },
+        5_000,
+        'replayed enriched agy subagent events',
+      )
+      expect(
+        replayed.map(frame => (frame.body as { event?: { childRef?: string } }).event?.childRef),
+      ).toEqual([childSessionId, childSessionId])
+
+      // 已关闭对话无需拉起 host，直接只读读取子会话历史
+      const childHistory = (await connection.request('chat.childHistory', {
+        chatId,
+        childRef: childSessionId,
+        clientProto: 3,
+      })) as { messages: Array<{ role: string; text: string }> }
+      expect(childHistory.messages.map(m => ({ role: m.role, text: m.text }))).toEqual([
+        { role: 'user', text: '执行最终仓库审查' },
+        { role: 'assistant', text: '最终审查已通过，无阻塞问题。' },
+      ])
+    } finally {
+      if (prevBrainRoot === undefined) delete process.env.STARHIVE_AGY_BRAIN_ROOT
+      else process.env.STARHIVE_AGY_BRAIN_ROOT = prevBrainRoot
+      await rm(brainRoot, { recursive: true, force: true })
+    }
   })
 })

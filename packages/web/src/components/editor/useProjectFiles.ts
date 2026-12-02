@@ -1,7 +1,7 @@
 import { deviceHasCap, MAX_EDITABLE_FILE_BYTES } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { ConnectionError, type FsEntry, type GitChange } from '../../conn/UiConnection'
+import { ConnectionError, type FsEntry, type GitChange } from '../../conn/types'
 import {
   APP_UI,
   EDITOR_FILE_TOO_LARGE_TEXT,
@@ -14,7 +14,7 @@ import {
   MAX_PREVIEW_IMAGE_BYTES,
   imageMimeForPath,
   isPreviewableDocPath,
-} from './filePreviewUtils'
+} from '../../lib/filePreviewUtils'
 import {
   childSessionDoc,
   childSessionDocId,

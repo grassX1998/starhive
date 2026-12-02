@@ -25,7 +25,7 @@ import {
   subagentsForPlugin,
   systemEngineEnabledIn,
   withProviderModelsSynced,
-} from '../agentModel'
+} from '../../../state/agent'
 import { WEB_AGENT_PLUGINS } from '../plugins/registry'
 import { EngineWebLoginModal } from '../EngineWebLoginModal'
 import { AgentAutoUpdateCard } from './AgentAutoUpdateCard'

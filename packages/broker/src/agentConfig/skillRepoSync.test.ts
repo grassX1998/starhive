@@ -11,7 +11,7 @@ import type { SkillRepoSource } from '@starhive/protocol'
 import { scanAgyDirectorySkills } from '../chat/adapters/agy/helpers.js'
 import { createAgentConfigManager } from './manager.js'
 import { syncSkillRepoFromGit } from './skillRepoSync.js'
-import { WorkspaceAgentConfigService } from '../workspace/agentConfigService.js'
+import { WorkspaceAgentConfigService } from './workspaceSync.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
 
 const execFileAsync = promisify(execFile)

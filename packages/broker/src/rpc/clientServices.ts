@@ -1,14 +1,13 @@
 import { join } from 'node:path'
 
 import {
-  downgradeChatEventImages,
   hasChatLazyV1,
   hasEnginesV2,
   hasScmV1,
   hasSubtasksV1,
   hasTasksV1,
+  isEnginePlatform,
   normalizePlatform,
-  projectChatEventWithoutLazy,
   projectEnginesForNegotiated,
   type BrokerEvtBody,
   type BrokerEvtOp,
@@ -30,7 +29,6 @@ import {
 import {
   createEngineLoginManager,
   createEngineManager,
-  probeAllLocalEngineAuth,
   type EngineLoginManager,
   type EngineManager,
 } from '../engines/index.js'
@@ -58,18 +56,19 @@ import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import { createTmuxManager, type TmuxManager } from '../tmux.js'
 import { createUpdater, type Updater } from '../updater.js'
 import { createUsageReporter, type UsageReporter } from '../usage/reporter.js'
+import { WindowsConPtySessionManager } from '../win/conptySessionManager.js'
 import {
   unavailableRuntimeProvider,
   type BrokerClientOptions,
   type ClientTimeouts,
 } from './clientTypes.js'
-import { projectChatEventBodyToV2 } from './router.js'
+import {
+  createEngineAuthProbeController,
+  type EngineAuthProbeController,
+} from './helloAndHeartbeat.js'
+import { projectChatEventForFeatures } from './projectChatEvent.js'
 
-export interface EngineAuthProbeController {
-  start(): void
-  stop(): void
-  probeNow(): Promise<void>
-}
+export type { EngineAuthProbeController }
 
 export interface BrokerServices {
   tmux: TmuxManager
@@ -159,26 +158,33 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   } = params
 
   let agentConfigRef: AgentConfigManager | null = null
-  const tmux = createTmuxManager({
-    socket: options.tmuxSocket,
-    ...(options.commands !== undefined ? { commands: options.commands } : {}),
-    ...(root !== null ? { managedBinDir: join(root, 'engines', 'bin') } : {}),
-    resolveAgyConfigDir: () => {
-      if (agentConfigRef === null) return null
-      const rev = agentConfigRef.currentRev()
-      const cfg = agentConfigRef.currentConfig()
-      if (rev === null || rev <= 0 || cfg === null) return null
-      if (cfg.systemEngines?.agy?.enabled === false) return null
-      return agentConfigRef.configDirFor(rev, 'agy')
-    },
-    ...(tmuxManaged
-      ? {
-          managed: true,
-          onServerUnavailable: params.scheduleTmuxProbe,
-        }
-      : {}),
-    logger,
-  })
+  const tmux: TmuxManager =
+    process.platform === 'win32' && root !== null
+      ? new WindowsConPtySessionManager({
+          root,
+          ...(options.commands !== undefined ? { commands: options.commands } : {}),
+          managedBinDir: join(root, 'engines', 'bin'),
+        })
+      : createTmuxManager({
+          socket: options.tmuxSocket,
+          ...(options.commands !== undefined ? { commands: options.commands } : {}),
+          ...(root !== null ? { managedBinDir: join(root, 'engines', 'bin') } : {}),
+          resolveAgyConfigDir: () => {
+            if (agentConfigRef === null) return null
+            const rev = agentConfigRef.currentRev()
+            const cfg = agentConfigRef.currentConfig()
+            if (rev === null || rev <= 0 || cfg === null) return null
+            if (cfg.systemEngines?.agy?.enabled === false) return null
+            return agentConfigRef.configDirFor(rev, 'agy')
+          },
+          ...(tmuxManaged
+            ? {
+                managed: true,
+                onServerUnavailable: params.scheduleTmuxProbe,
+              }
+            : {}),
+          logger,
+        })
   const exec = createExecManager({
     send: {
       output: body => params.sendEvent('exec.output', body),
@@ -283,7 +289,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
       ? null
       : createEngineManager({
           root,
-          ...(platform !== undefined ? { platform } : {}),
+          ...(isEnginePlatform(platform) ? { platform } : {}),
           ...(systemEngines !== null ? { getProxyEnv: () => systemEngines.proxyEnv() } : {}),
           logger,
         }))
@@ -337,33 +343,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     logger,
   })
 
-  let authProbeTimer: ReturnType<typeof setInterval> | null = null
-  const authProbe: EngineAuthProbeController | null =
-    engines === null
-      ? null
-      : {
-          async probeNow(): Promise<void> {
-            const auth = await probeAllLocalEngineAuth(home, toolsEnv)
-            engines.setAuthStatuses(auth)
-          },
-          start(): void {
-            if (authProbeTimer !== null) return
-            void this.probeNow().catch(error => {
-              logger.warn(`engine auth probe failed: ${String(error)}`)
-            })
-            authProbeTimer = setInterval(() => {
-              void this.probeNow().catch(error => {
-                logger.warn(`engine auth probe failed: ${String(error)}`)
-              })
-            }, 60_000)
-            authProbeTimer.unref?.()
-          },
-          stop(): void {
-            if (authProbeTimer === null) return
-            clearInterval(authProbeTimer)
-            authProbeTimer = null
-          },
-        }
+  const authProbe = createEngineAuthProbeController(engines, home, toolsEnv, logger)
   if (authProbe !== null) {
     triggerAuthProbe = () => {
       void authProbe.probeNow().catch(error => {
@@ -518,21 +498,12 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           env: toolsEnv,
           sink: {
             sendEvent: body => {
-              let projected = params.hasFeature('chat.v3')
-                ? body
-                : projectChatEventBodyToV2(body)
-              if (params.hasFeature('chat.v3') && !hasChatLazyV1(params.getNegotiated())) {
-                projected = {
-                  ...projected,
-                  event: projectChatEventWithoutLazy(projected.seq, projected.event),
-                }
-              }
-              const hubSent = params.sendEvent(
-                'chat.event',
-                params.hasFeature('chat.images.v1')
-                  ? projected
-                  : { ...projected, event: downgradeChatEventImages(projected.event) },
+              const finalBody = projectChatEventForFeatures(
+                body,
+                params.getNegotiated(),
+                params.hasFeature,
               )
+              const hubSent = params.sendEvent('chat.event', finalBody)
               const peerSent = params.onFanoutChatEvent?.(body) ?? false
               return hubSent || peerSent
             },

@@ -1,5 +1,6 @@
 import { emptyObjectSchema } from './common.js'
 import {
+  brokerDirectUpdateBodySchema,
   directorySyncBodySchema,
   nodeWebConfigResponseSchema,
   nodeWebConfigSetBodySchema,
@@ -21,7 +22,6 @@ import {
   tailnetPolicyValidateResponseSchema,
 } from './tailnetPolicy.js'
 import { usageReportBodySchema, usageReportResponseSchema } from './usage.js'
-import { brokerDirectUpdateBodySchema } from './workspaceRest.js'
 import { workspaceSyncMessageSchema } from './workspaceSync.js'
 
 /** mesh.v1 / workspace.v1 / tailnet-admin P2P 与用量上报 op 定义（拆出以保持 broker.ts 精简）。 */
@@ -48,7 +48,7 @@ export const brokerMeshOps = {
     kind: 'req',
     direction: 'gateway->broker',
     body: projectPathBodySchema,
-    response: ackBodyLike(),
+    response: emptyObjectSchema,
   },
   'projects.changed': {
     kind: 'evt',
@@ -120,7 +120,3 @@ export const brokerMeshOps = {
     response: emptyObjectSchema,
   },
 } as const
-
-function ackBodyLike() {
-  return emptyObjectSchema
-}

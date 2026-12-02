@@ -1,17 +1,9 @@
-import { randomBytes } from 'node:crypto'
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { BlobRef } from '@starhive/protocol'
 
+import { atomicWriteFileSync } from '../shared/atomicFs.js'
 import { sha256Hex } from './canonical.js'
 
 const SHA256_RE = /^[0-9a-f]{64}$/
@@ -95,9 +87,6 @@ export class WorkspaceBlobStore {
     if (this.dir === null) return
     const target = join(this.dir, sha256)
     if (existsSync(target)) return
-    const tmp = `${target}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-    writeFileSync(tmp, bytes, { mode: 0o600 })
-    chmodSync(tmp, 0o600)
-    renameSync(tmp, target)
+    atomicWriteFileSync(target, bytes, 0o600)
   }
 }

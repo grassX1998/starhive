@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "starhive — gateway（hub + Web）与 broker（设备代理），支持保状态热更新",
+  "description": "starhive — 分布式 Zero-Hub Mesh 设备代理（broker + 内嵌本地 Web BFF），支持保状态热更新",
   "license": "MIT",
   "engines": {
     "node": ">=22.22.0"
@@ -13,10 +13,11 @@
     "dev": "node scripts/dev-local.mjs",
     "build": "pnpm -r --filter './packages/*' run build",
     "build:release": "node scripts/build-release.mjs",
-    "typecheck": "pnpm -r --filter './packages/*' run typecheck",
+    "typecheck": "pnpm -r --filter './packages/*' run typecheck && tsc -p apps/desktop/tsconfig.json --noEmit",
     "test": "vitest run",
     "lint": "eslint .",
-    "check:privacy": "node scripts/check-privacy.mjs"
+    "check:privacy": "node scripts/check-privacy.mjs",
+    "check:cycles": "node scripts/check-cycles.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

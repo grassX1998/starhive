@@ -1,6 +1,6 @@
 import type { TaskCiCheck, TaskRemoteStatus } from '@starhive/protocol'
 
-import { redactSecrets } from './redact.js'
+import { redactSecrets } from '../shared/redact.js'
 
 export interface ScmPollResult {
   status: TaskRemoteStatus

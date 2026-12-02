@@ -6,20 +6,22 @@ import {
   type AdapterEvent,
   type AdapterQuestionAnswer,
 } from '../../contracts.js'
+import { isRecord } from '../shared/parse.js'
 import {
   SKILLS_TIMEOUT_MS,
   USER_INPUT_REQUEST,
+  type CodexPendingQuestion,
+  type CodexSkillEntry,
+} from './helpers.js'
+import {
   approvalResult,
   buildCodexApproval,
   buildCodexCatalog,
   buildCodexQuestions,
   formatCodexQuestionResponse,
-  isRecord,
   parseCodexMcpServerStatusList,
   parseCodexSkillsList,
-  type CodexPendingQuestion,
-  type CodexSkillEntry,
-} from './helpers.js'
+} from './protocol.js'
 
 interface PendingApproval {
   id: string | number

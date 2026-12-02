@@ -2,8 +2,9 @@ import type { DeviceCap } from '@starhive/protocol'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import type { ConnectionEvent, UiConnection } from '../../conn/UiConnection'
-import { ConnectionError } from '../../conn/UiConnection'
+import type { ConnectionEvent } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
+import { ConnectionError } from '../../conn/types'
 import { makeDevice } from '../../test/fixtures'
 import { useProjectFiles, type ProjectFilesScene } from './useProjectFiles'
 

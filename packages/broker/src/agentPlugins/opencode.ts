@@ -8,7 +8,7 @@ import {
   type Subagent,
 } from '@starhive/protocol'
 
-import { safeName, uniqueSafeNames } from '../agentConfig/naming.js'
+import { safeName, uniqueSafeNames } from '../shared/naming.js'
 import { createOpenCodeAdapter } from '../chat/adapters/opencode.js'
 import type { EngineRuntime } from '../chat/contracts.js'
 import {

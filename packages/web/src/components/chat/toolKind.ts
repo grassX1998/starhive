@@ -1,7 +1,9 @@
 import { NON_SUBAGENT_TOOL_NAMES, type ChatToolDetail } from '@starhive/protocol'
 
 import { CHAT_UI } from '../../copy'
-import type { ChatToolItem } from '../../state/chatStore'
+import type { ChatToolItem, SubagentActivityStats } from '../../state/chat/types'
+
+export type { SubagentActivityStats }
 
 /**
  * 工具卡类型：本期协议只有 name / summary / status / input / output，
@@ -261,12 +263,6 @@ export function effectiveToolDurationMs(
     return item.durationMs
   }
   return item.durationMs
-}
-
-export interface SubagentActivityStats {
-  stepCount: number
-  activeToolSummary?: string
-  lastToolSummary?: string
 }
 
 /** 从嵌套子工具调用中汇总子代理执行步数与当前/最近动作。 */

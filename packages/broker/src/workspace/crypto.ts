@@ -110,6 +110,35 @@ export function generateX25519KeyPair(): KeyPairB64 {
   }
 }
 
+/** 使用 Ed25519 PKCS#8 base64 私钥对原始 UTF-8 字符串签名（返回 base64url 签名）。 */
+export function signUtf8Ed25519(message: string, privKeyB64: string): string {
+  const privKey = createPrivateKey({
+    key: Buffer.from(privKeyB64, 'base64'),
+    format: 'der',
+    type: 'pkcs8',
+  })
+  return cryptoSign(null, Buffer.from(message, 'utf8'), privKey).toString('base64url')
+}
+
+/** 使用 Ed25519 SPKI base64 公钥核验原始 UTF-8 字符串签名（兼容 base64url 与标准 base64）。 */
+export function verifyUtf8Ed25519(message: string, signature: string, pubKeyB64: string): boolean {
+  try {
+    const pubKey = createPublicKey({
+      key: Buffer.from(pubKeyB64, 'base64'),
+      format: 'der',
+      type: 'spki',
+    })
+    const sigBuf =
+      signature.includes('-') || signature.includes('_')
+        ? Buffer.from(signature, 'base64url')
+        : Buffer.from(signature, 'base64')
+    if (sigBuf.byteLength !== 64) return false
+    return cryptoVerify(null, Buffer.from(message, 'utf8'), pubKey, sigBuf)
+  } catch {
+    return false
+  }
+}
+
 /** 从 32 字节种子确定性派生 Ed25519 密钥对（用于 WorkspaceRootKey 与 Recovery Key 恢复）。 */
 export function ed25519KeyPairFromSeed(seed: Buffer): KeyPairB64 {
   if (seed.byteLength !== 32) {

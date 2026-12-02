@@ -13,10 +13,10 @@ import {
   type SkillRepoSource,
 } from '@starhive/protocol'
 
+import { withGitAuth, type ResolvedGitAuth } from '../git/gitAuth.js'
 import { silentLogger, type Logger } from '../log.js'
-import { withGitAuth, type ResolvedGitAuth } from '../scm/gitAuth.js'
-import { redactSecrets } from '../scm/redact.js'
-import { safeName, sha256Hex } from './naming.js'
+import { safeName, sha256Hex } from '../shared/naming.js'
+import { redactSecrets } from '../shared/redact.js'
 
 /**
  * Broker 侧 Git Skill 仓库同步与目录扫描（供 Zero-Hub `WorkspaceAgentConfigService` 使用）。

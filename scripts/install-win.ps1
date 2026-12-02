@@ -1,0 +1,323 @@
+﻿<#
+.SYNOPSIS
+  Starhive Windows Hub / Broker 节点原生一键安装与修复脚本（win32-x64，无需 WSL 或管理员权限）。
+
+.DESCRIPTION
+  1. 从 GitHub Releases（或本地 -ArtifactDir）下载/读取 win32-x64 签名三件套（broker / runtime / launcher）；
+  2. 强制核验信任根公钥、Ed25519 manifest.sig 签名、manifest.name / manifest.platform 与 SHA-256 哈希；
+  3. 解压至 %LOCALAPPDATA%\starhive-broker2\releases\<ver>，用免管理员 NTFS Junction 切换 current 并写入无 BOM current-release.txt；
+  4. 调用 `main.mjs trust add` 落盘 `state\trust.json` 闭环自更新信任链；
+  5. 幂等注册当前用户登录自启计划任务（StarhivePtyHost & StarhiveBroker），修复安装仅重载 Broker，不中断运行中的 ConPTY 会话。
+#>
+[CmdletBinding()]
+param(
+  [string]$Repo = "grassX1998/starhive",
+  [string]$Version = "latest",
+  [string]$Root = (Join-Path $env:LOCALAPPDATA "starhive-broker2"),
+  [string]$TrustKeyPath = "",
+  [string]$TrustKeySha256 = "",
+  [string]$RuntimeSha256 = "",
+  [switch]$TrustDownloadedKey,
+  [string]$ArtifactDir = "",
+  [string]$Proxy = "",
+  [switch]$NoStart
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+function Write-Info([string]$Msg) { Write-Host "[starhive-win] $Msg" -ForegroundColor Cyan }
+function Write-Warn([string]$Msg) { Write-Host "[starhive-win] WARN: $Msg" -ForegroundColor Yellow }
+
+function Ensure-Dir([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) {
+    New-Item -ItemType Directory -Path $Path -Force | Out-Null
+  }
+}
+
+function Write-Utf8NoBom([string]$Path, [string]$Content) {
+  $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+  [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
+}
+
+function Invoke-TarExtract([string]$ArchivePath, [string]$DestDir) {
+  Ensure-Dir $DestDir
+  & tar -xzf $ArchivePath -C $DestDir
+  if ($LASTEXITCODE -ne 0) {
+    throw "tar extraction failed for $ArchivePath (exit $LASTEXITCODE)"
+  }
+}
+
+function Invoke-WebDownload([string]$Url, [string]$OutFile) {
+  $params = @{ Uri = $Url; OutFile = $OutFile; UseBasicParsing = $true }
+  if ($Proxy -ne "") { $params["Proxy"] = $Proxy }
+  Invoke-WebRequest @params
+}
+
+function Verify-SignedArtifact(
+  [string]$NodeExe,
+  [string]$TgzPath,
+  [string]$ManifestPath,
+  [string]$SigPath,
+  [string]$PubKeyPath,
+  [string]$ExpectedName,
+  [string]$ExpectedPlatform
+) {
+  $verifyJs = @'
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const [tgzPath, manifestPath, sigPath, pubKeyPath, expectedName, expectedPlatform] = process.argv.slice(1);
+const manifestBytes = fs.readFileSync(manifestPath);
+const sig = Buffer.from(fs.readFileSync(sigPath, "utf8").trim(), "base64");
+const pubKey = fs.readFileSync(pubKeyPath, "utf8");
+if (!crypto.verify(null, manifestBytes, pubKey, sig)) {
+  console.error("Ed25519 signature verification failed for " + manifestPath);
+  process.exit(2);
+}
+const manifest = JSON.parse(manifestBytes.toString("utf8"));
+if (manifest.name !== expectedName) {
+  console.error("Manifest name mismatch: expected " + expectedName + ", got " + manifest.name);
+  process.exit(4);
+}
+if (manifest.platform !== expectedPlatform) {
+  console.error("Manifest platform mismatch: expected " + expectedPlatform + ", got " + manifest.platform);
+  process.exit(5);
+}
+const actualHash = crypto.createHash("sha256").update(fs.readFileSync(tgzPath)).digest("hex");
+if (actualHash !== manifest.sha256) {
+  console.error("SHA-256 mismatch: expected " + manifest.sha256 + ", got " + actualHash);
+  process.exit(3);
+}
+console.log("VERIFIED:" + manifest.name + ":" + manifest.version + ":" + manifest.platform);
+'@
+  & $NodeExe -e $verifyJs $TgzPath $ManifestPath $SigPath $PubKeyPath $ExpectedName $ExpectedPlatform
+  if ($LASTEXITCODE -ne 0) {
+    throw "Artifact signature/manifest verification failed for $TgzPath (exit $LASTEXITCODE)"
+  }
+}
+
+function Switch-NtfsJunction([string]$LinkPath, [string]$TargetDir) {
+  $absTarget = [System.IO.Path]::GetFullPath($TargetDir)
+  $parent = Split-Path -Parent $LinkPath
+  Ensure-Dir $parent
+  $tmpLink = Join-Path $parent (".current.tmp-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+  $backupLink = Join-Path $parent (".current.old-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+
+  New-Item -ItemType Junction -Path $tmpLink -Target $absTarget | Out-Null
+  $movedOld = $false
+  $existingItem = Get-Item -LiteralPath $LinkPath -Force -ErrorAction SilentlyContinue
+  if ($null -ne $existingItem) {
+    Move-Item -LiteralPath $LinkPath -Destination $backupLink -Force
+    $movedOld = $true
+  }
+  try {
+    Move-Item -LiteralPath $tmpLink -Destination $LinkPath -Force
+    if ($movedOld -and $null -ne (Get-Item -LiteralPath $backupLink -Force -ErrorAction SilentlyContinue)) {
+      [System.IO.Directory]::Delete($backupLink, $false)
+    }
+  } catch {
+    if (
+      $movedOld -and
+      $null -ne (Get-Item -LiteralPath $backupLink -Force -ErrorAction SilentlyContinue) -and
+      $null -eq (Get-Item -LiteralPath $LinkPath -Force -ErrorAction SilentlyContinue)
+    ) {
+      Move-Item -LiteralPath $backupLink -Destination $LinkPath -Force
+    }
+    if ($null -ne (Get-Item -LiteralPath $tmpLink -Force -ErrorAction SilentlyContinue)) {
+      [System.IO.Directory]::Delete($tmpLink, $false)
+    }
+    throw
+  }
+}
+
+function Install-RuntimeNode([string]$StageNode, [string]$DestNode) {
+  $newSha = (Get-FileHash -LiteralPath $StageNode -Algorithm SHA256).Hash.ToLowerInvariant()
+  if (Test-Path -LiteralPath $DestNode) {
+    $curSha = (Get-FileHash -LiteralPath $DestNode -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($curSha -eq $newSha) {
+      Write-Info "Runtime node.exe already up to date (skipping replace to keep running processes untouched)."
+      return
+    }
+    # Windows 允许对运行中的 .exe 执行重命名而不触发 ERROR_SHARING_VIOLATION
+    $oldNode = "$DestNode.old." + [guid]::NewGuid().ToString("N").Substring(0, 8)
+    Move-Item -LiteralPath $DestNode -Destination $oldNode -Force
+  }
+  Copy-Item -LiteralPath $StageNode -Destination $DestNode -Force
+  Get-ChildItem -LiteralPath (Split-Path -Parent $DestNode) -Filter "node.exe.old.*" -ErrorAction SilentlyContinue |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+}
+
+Write-Info "Installing Starhive Windows Hub node into $Root"
+$stateDir = Join-Path $Root "state"
+$trustDir = Join-Path $stateDir "trust"
+$releasesDir = Join-Path $Root "releases"
+$runtimeDir = Join-Path $Root "runtime"
+$launcherDir = Join-Path $Root "launcher"
+$tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("starhive-win-install-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+
+Ensure-Dir $stateDir
+Ensure-Dir $trustDir
+Ensure-Dir $releasesDir
+Ensure-Dir $runtimeDir
+Ensure-Dir $launcherDir
+Ensure-Dir $tmpDir
+
+try {
+  if ($TrustKeyPath -ne "" -and (Test-Path -LiteralPath $TrustKeyPath)) {
+    Copy-Item -LiteralPath $TrustKeyPath -Destination (Join-Path $trustDir "release-signing.pub.pem") -Force
+  }
+  $resolvedPubKey = Join-Path $trustDir "release-signing.pub.pem"
+
+  if ($ArtifactDir -eq "") {
+    $apiUrl = if ($Version -eq "latest") {
+      "https://api.github.com/repos/$Repo/releases/latest"
+    } else {
+      "https://api.github.com/repos/$Repo/releases/tags/$Version"
+    }
+    Write-Info "Fetching GitHub Release metadata from $apiUrl"
+    $headers = @{ "User-Agent" = "starhive-install-win"; "Accept" = "application/vnd.github+json" }
+    $reqParams = @{ Uri = $apiUrl; Headers = $headers; UseBasicParsing = $true }
+    if ($Proxy -ne "") { $reqParams["Proxy"] = $Proxy }
+    $release = Invoke-RestMethod @reqParams
+    $assets = $release.assets
+
+    foreach ($asset in $assets) {
+      if (
+        $asset.name -match '^starhive-(broker|runtime)-.+-win32-x64\.(tgz|manifest\.json|manifest\.sig)$' -or
+        $asset.name -match '^starhive-launcher-.+-any\.(tgz|manifest\.json|manifest\.sig)$' -or
+        $asset.name -eq 'release-signing.pub.pem'
+      ) {
+        Write-Info "Downloading $($asset.name)..."
+        Invoke-WebDownload $asset.browser_download_url (Join-Path $tmpDir $asset.name)
+      }
+    }
+    $ArtifactDir = $tmpDir
+  }
+
+  if (-not (Test-Path -LiteralPath $resolvedPubKey)) {
+    $bundledPub = Join-Path $ArtifactDir "release-signing.pub.pem"
+    if (-not (Test-Path -LiteralPath $bundledPub)) {
+      throw "Missing release-signing.pub.pem; pass -TrustKeyPath <path>"
+    }
+    if ($TrustKeySha256 -ne "") {
+      $pubHash = (Get-FileHash -LiteralPath $bundledPub -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($pubHash -ne $TrustKeySha256.Trim().ToLowerInvariant()) {
+        throw "Trust key SHA-256 mismatch: expected $TrustKeySha256, got $pubHash"
+      }
+    } elseif (-not $TrustDownloadedKey) {
+      throw "Refusing to trust unpinned downloaded release-signing.pub.pem without -TrustKeyPath, -TrustKeySha256, or explicit -TrustDownloadedKey"
+    }
+    Copy-Item -LiteralPath $bundledPub -Destination $resolvedPubKey -Force
+  }
+
+  $runtimeTgz = Get-ChildItem -LiteralPath $ArtifactDir -Filter "starhive-runtime-*-win32-x64.tgz" | Select-Object -First 1
+  $brokerTgz = Get-ChildItem -LiteralPath $ArtifactDir -Filter "starhive-broker-*-win32-x64.tgz" | Select-Object -First 1
+  $launcherTgz = Get-ChildItem -LiteralPath $ArtifactDir -Filter "starhive-launcher-*-any.tgz" | Select-Object -First 1
+  if (-not $runtimeTgz -or -not $brokerTgz -or -not $launcherTgz) {
+    throw "Incomplete win32-x64 artifact triplet in $ArtifactDir"
+  }
+
+  # 1. 使用原生 PowerShell Get-FileHash 核验 SHA-256（若提供 -RuntimeSha256 额外钉扎 runtime 哈希）
+  $runtimeActualSha = (Get-FileHash -LiteralPath $runtimeTgz.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($RuntimeSha256 -ne "" -and $runtimeActualSha -ne $RuntimeSha256.Trim().ToLowerInvariant()) {
+    throw "Runtime tarball SHA-256 mismatch against pinned -RuntimeSha256"
+  }
+  foreach ($tgz in @($runtimeTgz, $brokerTgz, $launcherTgz)) {
+    $base = $tgz.FullName.Substring(0, $tgz.FullName.Length - 4)
+    $manifestObj = Get-Content -LiteralPath "$base.manifest.json" -Raw | ConvertFrom-Json
+    $actualSha = (Get-FileHash -LiteralPath $tgz.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualSha -ne $manifestObj.sha256.ToLowerInvariant()) {
+      throw "SHA-256 mismatch for $($tgz.Name): expected $($manifestObj.sha256), got $actualSha"
+    }
+  }
+
+  # 2. 严禁在未验签前执行刚下载的 node.exe：优先复用已信任 node；全新冷启动须传入 -RuntimeSha256 钉扎
+  $existingNode = Join-Path $runtimeDir "node.exe"
+  $systemNodeCmd = Get-Command node -ErrorAction SilentlyContinue
+  $verifierNode = $null
+  if (Test-Path -LiteralPath $existingNode) {
+    $verifierNode = $existingNode
+  } elseif ($null -ne $systemNodeCmd) {
+    $verifierNode = $systemNodeCmd.Source
+  } elseif ($RuntimeSha256 -ne "") {
+    $runtimeStageBootstrap = Join-Path $tmpDir "runtime-stage"
+    Invoke-TarExtract $runtimeTgz.FullName $runtimeStageBootstrap
+    $verifierNode = Join-Path $runtimeStageBootstrap "node.exe"
+    if (-not (Test-Path -LiteralPath $verifierNode)) { throw "runtime tarball missing node.exe" }
+  } else {
+    throw "No trusted local Node.js found for Ed25519 verification. Install Node.js 22+ or pass -RuntimeSha256 <expected-sha256> to pin cold-bootstrap runtime."
+  }
+
+  # 3. 严格执行 Ed25519 签名、manifest.name、manifest.platform 与 SHA-256 全链核验
+  $artifacts = @(
+    @{ Tgz = $runtimeTgz; Name = "@starhive/runtime"; Platform = "win32-x64" },
+    @{ Tgz = $brokerTgz; Name = "@starhive/broker"; Platform = "win32-x64" },
+    @{ Tgz = $launcherTgz; Name = "@starhive/launcher"; Platform = "any" }
+  )
+  foreach ($item in $artifacts) {
+    $base = $item.Tgz.FullName.Substring(0, $item.Tgz.FullName.Length - 4)
+    Verify-SignedArtifact $verifierNode $item.Tgz.FullName "$base.manifest.json" "$base.manifest.sig" $resolvedPubKey $item.Name $item.Platform
+  }
+
+  # 4. 验签全部通过后再解压与安装 runtime / launcher / broker
+  $runtimeStage = Join-Path $tmpDir "runtime-stage"
+  $stageNode = Join-Path $runtimeStage "node.exe"
+  if (-not (Test-Path -LiteralPath $stageNode)) {
+    Invoke-TarExtract $runtimeTgz.FullName $runtimeStage
+    if (-not (Test-Path -LiteralPath $stageNode)) { throw "runtime tarball missing node.exe" }
+  }
+  $nodeExe = Join-Path $runtimeDir "node.exe"
+  Install-RuntimeNode $stageNode $nodeExe
+
+  Invoke-TarExtract $launcherTgz.FullName $launcherDir
+  $launcherEntry = Join-Path $launcherDir "launcher.mjs"
+
+  $brokerManifestPath = $brokerTgz.FullName.Substring(0, $brokerTgz.FullName.Length - 4) + ".manifest.json"
+  $brokerManifest = Get-Content -LiteralPath $brokerManifestPath -Raw | ConvertFrom-Json
+  $verDirName = "$($brokerManifest.version)"
+  $targetReleaseDir = Join-Path $releasesDir $verDirName
+  Invoke-TarExtract $brokerTgz.FullName $targetReleaseDir
+  Copy-Item -LiteralPath $brokerManifestPath -Destination (Join-Path $targetReleaseDir "manifest.json") -Force
+
+  # 5. 将受信发布公钥落盘到 state\trust.json，打通后续 OTA 自更新信任链
+  & $nodeExe (Join-Path $targetReleaseDir "main.mjs") trust add $resolvedPubKey --root $Root
+  if ($LASTEXITCODE -ne 0) {
+    throw "Failed to register release signing public key into state/trust.json (exit $LASTEXITCODE)"
+  }
+
+  Switch-NtfsJunction (Join-Path $Root "current") $targetReleaseDir
+  Write-Utf8NoBom (Join-Path $stateDir "current-release.txt") "releases/$verDirName`n"
+
+  # 6. 幂等注册两个当前用户登录自启计划任务（无需管理员权限，继承用户环境变量与 Agent 登录态）
+  $userId = if ($env:USERDOMAIN) { "$($env:USERDOMAIN)\$($env:USERNAME)" } else { $env:USERNAME }
+  $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
+  $trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+
+  $ptyTaskName = "StarhivePtyHost"
+  $ptyEntry = Join-Path (Join-Path $Root "current") "main.mjs"
+  $ptyAction = New-ScheduledTaskAction -Execute $nodeExe -Argument "`"$ptyEntry`" pty-host --root `"$Root`"" -WorkingDirectory $Root
+  Register-ScheduledTask -TaskName $ptyTaskName -Action $ptyAction -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+
+  $brokerTaskName = "StarhiveBroker"
+  $brokerActionArgs = "`"$launcherEntry`" --root `"$Root`" -- run --zero-hub"
+  $brokerAction = New-ScheduledTaskAction -Execute $nodeExe -Argument $brokerActionArgs -WorkingDirectory $Root
+  Register-ScheduledTask -TaskName $brokerTaskName -Action $brokerAction -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+
+  Write-Info "Registered per-user Scheduled Tasks '$ptyTaskName' & '$brokerTaskName' (current -> releases/$verDirName)"
+  if (-not $NoStart) {
+    if ((Get-ScheduledTask -TaskName $ptyTaskName).State -ne "Running") {
+      Start-ScheduledTask -TaskName $ptyTaskName
+    }
+    if ((Get-ScheduledTask -TaskName $brokerTaskName).State -eq "Running") {
+      Stop-ScheduledTask -TaskName $brokerTaskName
+      Start-Sleep -Seconds 1
+    }
+    Start-ScheduledTask -TaskName $brokerTaskName
+    Write-Info "Started Starhive Windows Hub node (existing pty-host sessions preserved)."
+  }
+} finally {
+  if (Test-Path -LiteralPath $tmpDir) {
+    Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}

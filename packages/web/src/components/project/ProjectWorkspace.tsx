@@ -43,11 +43,16 @@ import {
   type WorkspaceState,
 } from '../../state/workspaceState'
 import { ChatColumn, type ChatColumnHandle } from '../chat/ChatColumn'
-import type { AgentRuntimeSnapshot } from '../editor/AgentInspectorPanel'
+import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import { EditorWorkspace, type EditorGuard, type EditorWorkspaceHandle } from '../editor/EditorWorkspace'
 import { ShellPanel } from './ShellPanel'
-import { Splitter } from './Splitter'
+import { Splitter } from '../../layout/Splitter'
 import type { TerminalRuntime } from './terminalTab'
+import {
+  editorSceneToScopePartial,
+  projectWorkspaceBanner,
+  scopeSceneToEditorScene,
+} from './workspaceSceneHelpers'
 
 export interface ProjectWorkspaceHandle {
   toggleChat: () => void
@@ -330,15 +335,7 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
       })
     }
 
-    const banner =
-      workspace.localReason === 'device-deleted'
-        ? PROJECT_UI.deviceDeletedBanner
-        : workspace.localReason === 'removed'
-          ? PROJECT_UI.removedBanner
-          : device !== undefined && device.status !== 'online'
-            ? PROJECT_UI.deviceOfflineBanner
-            : undefined
-    const bannerTone = workspace.localReason === 'device-deleted' ? 'err' : 'warn'
+    const { banner, tone: bannerTone } = projectWorkspaceBanner(workspace.localReason, device)
 
     const { chatWidth, treeWidth, shellHeight, maxChatWidth } = resolveWorkspaceLayout(
       layout,
@@ -584,35 +581,15 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                     onStopTask={(toolId, childRef) => {
                       chatRef.current?.stopTask(toolId, childRef)
                     }}
-                    initialScene={
-                      scopeScene.openFiles.length === 0 &&
-                      scopeScene.activeFile === null &&
-                      scopeScene.treeView === 'files'
-                        ? null
-                        : {
-                            version: 1,
-                            view:
-                              scopeScene.treeView === 'changes'
-                                ? 'scm'
-                                : scopeScene.treeView === 'agent'
-                                  ? 'agent'
-                                  : 'files',
-                            activePath: scopeScene.activeFile,
-                            openFiles: scopeScene.openFiles.map(file => file.path),
-                          }
-                    }
+                    initialScene={scopeSceneToEditorScene(scopeScene)}
                     onSceneChange={scene =>
                       props.onPatch(
-                        buildWorkspaceScopePatch(latest.current.props.scene, root, props.path, {
-                          openFiles: scene.openFiles.map(filePath => ({ path: filePath })),
-                          activeFile: scene.activePath,
-                          treeView:
-                            scene.view === 'scm'
-                              ? 'changes'
-                              : scene.view === 'agent'
-                                ? 'agent'
-                                : 'files',
-                        }),
+                        buildWorkspaceScopePatch(
+                          latest.current.props.scene,
+                          root,
+                          props.path,
+                          editorSceneToScopePartial(scene),
+                        ),
                       )
                     }
                     onDirtyChange={(_key, dirty) => handleScopeDirty(root, dirty)}

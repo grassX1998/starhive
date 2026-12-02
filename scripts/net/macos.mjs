@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { DARWIN_PLATFORMS, darwinPackageName } from '../../packages/gateway/src/join-script.ts'
+import { DARWIN_PLATFORMS, darwinPackageName } from './join-script.mjs'
 import { GO_SHA256, GO_VERSION, TAILSCALE_VERSION } from './constants.mjs'
 import { sha256File } from './templates.mjs'
 import { hubPaths, netPaths } from './args.mjs'

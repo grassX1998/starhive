@@ -22,7 +22,12 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'packages',
-          include: ['packages/*/src/**/*.test.ts', 'scripts/**/*.test.mjs'],
+          include: [
+            'packages/*/src/**/*.test.ts',
+            'apps/*/src/**/*.test.ts',
+            'apps/*/scripts/**/*.test.mjs',
+            'scripts/**/*.test.mjs',
+          ],
           exclude: ['packages/web/**', '**/node_modules/**'],
         },
       },

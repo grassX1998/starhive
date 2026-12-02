@@ -13,10 +13,19 @@
  *    分组生成中文 Release Notes；
  * 3. 指定 `--update-changelog` 时，若 CHANGELOG.md 尚未包含该版本，会把生成的条目写入 `[Unreleased]` 下方。
  */
-import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { gitText } from './lib/git-version.mjs'
+import {
+  isMergeCommitSubject,
+  normalizeVersion,
+  parseConventionalSubject,
+  selectPreviousTag,
+} from './lib/semver.mjs'
+
+export { normalizeVersion, selectPreviousTag }
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -31,10 +40,6 @@ const USAGE = `Usage: node scripts/generate-changelog.mjs --version <tag-or-ver>
   --date <YYYY-MM-DD>   写入 CHANGELOG.md 时的发布日期（默认当天 UTC）
   --help, -h            显示帮助
 `
-
-export function normalizeVersion(raw) {
-  return String(raw ?? '').trim().replace(/^v/i, '')
-}
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -84,24 +89,21 @@ const COMMIT_GROUPS = [
  */
 export function formatCommitsAsChangelog(commits) {
   const buckets = new Map(COMMIT_GROUPS.map(group => [group.key, []]))
-  const conventional = /^([a-z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/i
 
   for (const commit of commits) {
     const subject = String(commit.subject ?? '').trim()
-    if (subject === '' || /^Merge\s/i.test(subject)) continue
+    if (subject === '' || isMergeCommitSubject(subject)) continue
     const shortHash = String(commit.hash ?? '').trim().slice(0, 8)
     const suffix = shortHash === '' ? '' : ` (${shortHash})`
-    const match = conventional.exec(subject)
-    if (match === null) {
+    const parsed = parseConventionalSubject(subject)
+    if (parsed === undefined) {
       buckets.get('other').push(`- ${subject}${suffix}`)
       continue
     }
-    const type = (match[1] ?? '').toLowerCase()
-    const scope = match[2] ? `**${match[2]}**: ` : ''
-    const breaking = match[3] === '!' ? '[BREAKING] ' : ''
-    const summary = (match[4] ?? '').trim()
-    const group = COMMIT_GROUPS.find(item => item.types.has(type)) ?? COMMIT_GROUPS[3]
-    buckets.get(group.key).push(`- ${breaking}${scope}${summary}${suffix}`)
+    const scope = parsed.scope ? `**${parsed.scope}**: ` : ''
+    const breaking = parsed.breaking ? '[BREAKING] ' : ''
+    const group = COMMIT_GROUPS.find(item => item.types.has(parsed.type)) ?? COMMIT_GROUPS[3]
+    buckets.get(group.key).push(`- ${breaking}${scope}${parsed.summary}${suffix}`)
   }
 
   const sections = []
@@ -116,54 +118,10 @@ export function formatCommitsAsChangelog(commits) {
   return sections.join('\n\n')
 }
 
-function runGit(cwd, args) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
-}
-
-function parseSemverTag(raw) {
-  const match = /^v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-(.+))?$/.exec(String(raw ?? '').trim())
-  if (match === null) return undefined
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    prerelease: match[4] ?? '',
-  }
-}
-
-export function selectPreviousTag(tags, currentTag) {
-  const normalizedCurrent = normalizeVersion(currentTag)
-  const candidates = tags
-    .map(line => String(line ?? '').trim())
-    .filter(tag => tag !== '' && normalizeVersion(tag) !== normalizedCurrent)
-
-  if (candidates.length === 0) return undefined
-
-  candidates.sort((a, b) => {
-    const sa = parseSemverTag(a)
-    const sb = parseSemverTag(b)
-    if (sa && sb) {
-      if (sa.major !== sb.major) return sb.major - sa.major
-      if (sa.minor !== sb.minor) return sb.minor - sa.minor
-      if (sa.patch !== sb.patch) return sb.patch - sa.patch
-      // 同核心三段时稳定版优先于预发布版
-      if ((sa.prerelease === '') !== (sb.prerelease === '')) {
-        return sa.prerelease === '' ? -1 : 1
-      }
-      return sb.prerelease.localeCompare(sa.prerelease)
-    }
-    if (sa) return -1
-    if (sb) return 1
-    return 0
-  })
-
-  return candidates[0]
-}
-
 export function findPreviousTag(cwd, currentTag, toRef = 'HEAD') {
   let raw
   try {
-    raw = runGit(cwd, ['tag', '--list', 'v*', '--sort=-creatordate', '--merged', toRef])
+    raw = gitText(cwd, ['tag', '--list', 'v*', '--sort=-creatordate', '--merged', toRef])
   } catch {
     return undefined
   }
@@ -174,7 +132,7 @@ export function readGitCommits(cwd, fromRef, toRef = 'HEAD') {
   const range = fromRef ? `${fromRef}..${toRef}` : toRef
   let raw
   try {
-    raw = runGit(cwd, ['log', range, '--no-merges', '--pretty=format:%H%x1f%s'])
+    raw = gitText(cwd, ['log', range, '--no-merges', '--pretty=format:%H%x1f%s'])
   } catch {
     return []
   }

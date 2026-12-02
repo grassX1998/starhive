@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { AdapterEvent } from '../../contracts.js'
 import { OpencodeEventRouter } from './events.js'
-import { extractChildHistoryEntries, extractSessionMessages } from './helpers.js'
+import { extractChildHistoryEntries, extractSessionMessages } from './messages.js'
 import type { OpencodeHttpClient } from './httpClient.js'
 import { OpencodeInteractionManager } from './interactions.js'
 import { OpencodeSessionOps } from './sessionOps.js'

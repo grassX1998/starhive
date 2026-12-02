@@ -1,7 +1,8 @@
 import type { ChatSummary, DeviceSummary } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import type { ConnectionEvent, UiConnection } from '../conn/UiConnection'
+import type { ConnectionEvent } from '../conn/types'
+import type { UiConnection } from '../conn/UiConnection'
 import { deviceCapAvailable } from '../copy'
 import { chatOwnerProject, type ProjectRef } from '../state/projects'
 import { keyForProject } from '../state/workspaceState'

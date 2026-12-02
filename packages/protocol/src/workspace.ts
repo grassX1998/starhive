@@ -3,6 +3,7 @@ import { z } from 'zod'
 import {
   deviceCapsSchema,
   nonEmptyStringSchema,
+  portSchema,
   sha256HexSchema,
   timestampSchema,
   webBindModeSchema,
@@ -31,7 +32,29 @@ export const WORKSPACE_DOMAIN_SEP = {
   joinRequest: 'starhive.ws.v1.ns3.joinRequest\n',
   joinReject: 'starhive.ws.v1.ns3.joinReject\n',
   presence: 'starhive.ws.v1.ns4.presence\n',
+  webLogin: 'starhive.ws.v1.webLogin\n',
 } as const
+
+/**
+ * 构造已入域设备免密登录（/api/login/device/verify）的唯一权威待签名载荷。
+ * Broker 验签端与 Android/Desktop 客户端必须严格共用此格式，字段禁止包含换行或 NUL。
+ */
+export function buildDeviceLoginSigningPayload(input: {
+  workspaceId: string
+  deviceId: string
+  nonce: string
+}): string {
+  for (const [label, value] of [
+    ['workspaceId', input.workspaceId],
+    ['deviceId', input.deviceId],
+    ['nonce', input.nonce],
+  ] as const) {
+    if (value.length === 0 || /[\0\r\n]/.test(value)) {
+      throw new Error(`invalid ${label} for device login signing payload`)
+    }
+  }
+  return `${WORKSPACE_DOMAIN_SEP.webLogin}${input.workspaceId}\n${input.deviceId}\n${input.nonce}`
+}
 
 export const hlcSchema = z
   .object({
@@ -63,6 +86,10 @@ export function formatHlc(hlc: Hlc): string {
 
 export const workspaceRoleSchema = z.enum(['root', 'trusted', 'untrusted'])
 export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>
+
+/** 工作区成员设备形态：node=运行 broker 的计算/Hub 节点，client=纯桌面或移动客户端。 */
+export const deviceKindSchema = z.enum(['node', 'client'])
+export type DeviceKind = z.infer<typeof deviceKindSchema>
 
 export const workspaceIdSchema = z.string().regex(/^ws_[a-z2-7]{26}$/)
 
@@ -96,6 +123,7 @@ export const memberRecordSchema = z
     signPubKey: nonEmptyStringSchema,
     boxPubKey: nonEmptyStringSchema,
     role: workspaceRoleSchema,
+    deviceKind: deviceKindSchema.optional(),
     label: nonEmptyStringSchema,
     approvedAt: timestampSchema,
     approvedBy: nonEmptyStringSchema,
@@ -298,6 +326,7 @@ export const joinRequestDataSchema = z
     hostname: nonEmptyStringSchema,
     os: nonEmptyStringSchema,
     arch: nonEmptyStringSchema,
+    deviceKind: deviceKindSchema.optional(),
     sasCode: z.string().regex(/^\d{6}$/),
     inviteHash: sha256HexSchema,
     createdAt: timestampSchema,
@@ -361,7 +390,7 @@ export const peerPresenceDataSchema = z
     home: nonEmptyStringSchema.optional(),
     webEnabled: z.boolean(),
     webBind: webBindModeSchema.optional(),
-    webPort: z.number().int().min(1).max(65535).optional(),
+    webPort: portSchema.optional(),
     features: z.array(brokerFeatureEnumSchema),
     caps: deviceCapsSchema,
     hlc: hlcSchema,

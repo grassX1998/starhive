@@ -11,7 +11,7 @@ import {
   withNewSkillSource,
   withUpdatedSkillSource,
   withoutSkillSource,
-} from '../agentModel'
+} from '../../../state/agent'
 import type { AgentPanelContext } from './shared'
 
 const AUTO_SYNC_OPTIONS: ReadonlyArray<readonly [string, string]> = [

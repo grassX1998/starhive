@@ -85,20 +85,6 @@ export interface SocketLike {
 
 export type SocketFactory = (url: string) => SocketLike
 
-export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
-
-export interface SchemaLike<T> {
-  safeParse: (value: unknown) => { success: true; data: T } | { success: false; error: unknown }
-}
-
-/**
- * `GET /api/projects` 的结果。旧 hub 没有该路由（404）时返回 `supported:false`，
- * 与「hub 支持但项目为空」明确区分。
- */
-export type ProjectListResult =
-  | { supported: true; projects: Project[] }
-  | { supported: false }
-
 export interface TerminalRegistration {
   key: string
   deviceId: string
@@ -181,7 +167,7 @@ export type ConnectionEvent =
   /** 任务型会话 Worktree 创建阶段推送（tasks.v1）。 */
   | ({ type: 'task-setup-progress' } & UiEvtBody<'task.setupProgress'>)
   /** 任务型会话远端 PR/MR 与 CI 状态推送（scm.v1）。 */
-  | ({ type: 'task-remote-status' } & UiEvtBody<'task.remoteStatus'>)
+  | { type: 'task-remote-status'; deviceId: string; chatId: string; status: TaskRemoteStatus }
 
 export class ConnectionError extends Error {
   readonly code: ErrorCode
@@ -193,22 +179,9 @@ export class ConnectionError extends Error {
   }
 }
 
-/** REST 失败；`status` 用于区分路由不存在（404）与其它错误。 */
-export class RestRequestError extends ConnectionError {
-  readonly status: number
-
-  constructor(status: number, code: ErrorCode, message: string) {
-    super(code, message)
-    this.name = 'RestRequestError'
-    this.status = status
-  }
-}
-
 export interface UiConnectionOptions {
   url: string
   createSocket: SocketFactory
-  /** 项目 REST 使用的 fetch；测试注入，生产默认用全局 fetch。 */
-  fetchImpl?: FetchLike
   reconnectBaseMs?: number
   reconnectMaxMs?: number
 }

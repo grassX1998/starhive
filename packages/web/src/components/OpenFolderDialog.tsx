@@ -1,7 +1,7 @@
 import type { DeviceSummary } from '@starhive/protocol'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
-import { ConnectionError, type FsEntry } from '../conn/UiConnection'
+import { ConnectionError, type FsEntry } from '../conn/types'
 import {
   DEVICE_NEEDS_UPDATE_TEXT,
   FOLDER_UI,

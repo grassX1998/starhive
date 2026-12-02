@@ -5,7 +5,9 @@ import {
 } from '@starhive/protocol'
 
 import type { AdapterEvent } from '../../contracts.js'
-import { SUMMARY_LIMIT, countDiff, isRecord, safeJson, toolStatus, truncate } from './helpers.js'
+import { isRecord, safeJson, truncate } from '../shared/parse.js'
+import { SUMMARY_LIMIT } from './helpers.js'
+import { countDiff, toolStatus } from './protocol.js'
 
 export interface MappedCodexItem {
   events: AdapterEvent[]
@@ -290,6 +292,23 @@ function mapDynamicToolItem(
   }
 }
 
+function hasRunningCollabAgent(item: Record<string, unknown>): boolean {
+  const states = isRecord(item.agentsStates) ? item.agentsStates : null
+  if (states === null) return false
+  for (const rawState of Object.values(states)) {
+    const agentStatus =
+      isRecord(rawState) && typeof rawState.status === 'string' ? rawState.status : ''
+    if (
+      agentStatus === 'running' ||
+      agentStatus === 'pendingInit' ||
+      agentStatus === 'in_progress'
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
 function mapCollabToolItem(
   item: Record<string, unknown>,
   completed: boolean,
@@ -315,13 +334,19 @@ function mapCollabToolItem(
     ...(model !== undefined ? { model } : {}),
     ...(receivers.length > 0 ? { receiverThreadIds: receivers } : {}),
   }
-  const durationMs = pickDurationMs(item.durationMs, fallbackDurationMs, completed)
+  const rawStatus = toolStatus(item.status, completed)
+  // spawnAgent 等异步拉起子代理的工具在 item/completed 时子线程可能仍在运行：保持 running 直到子线程结束。
+  const stillRunning = completed && rawStatus === 'succeeded' && hasRunningCollabAgent(item)
+  const status: ChatToolStatus = stillRunning ? 'running' : rawStatus
+  const durationMs = stillRunning
+    ? undefined
+    : pickDurationMs(item.durationMs, fallbackDurationMs, completed)
 
   return {
     type: 'tool_call',
     id: item.id as string,
     name: truncate(`collab/${tool}`, 128),
-    status: toolStatus(item.status, completed),
+    status,
     summary: prompt.length > 0 ? `子代理：${truncate(prompt, SUMMARY_LIMIT)}` : `协调子代理（${tool}）`,
     kind: 'task',
     detail,

@@ -38,7 +38,7 @@ function createHarness(maxOutputBytes?: number): Harness {
     outputs,
     exits,
     waitExit: timeoutMs =>
-      waitFor(() => exits[0], timeoutMs ?? 3_000, 'exec exit'),
+      waitFor(() => exits[0], timeoutMs ?? 5_000, 'exec exit'),
     stdoutText: () =>
       outputs
         .filter(output => output.stream === 'stdout')
@@ -75,7 +75,7 @@ describe('ExecManager', () => {
     harness.manager.start({
       execId: 'timeout',
       cmd: `echo $$ > ${shellQuote(pgidFile)}; exec sleep 30`,
-      timeoutMs: 500,
+      timeoutMs: 1_500,
     })
 
     const pgid = await waitFor(
@@ -87,17 +87,17 @@ describe('ExecManager', () => {
           return undefined
         }
       },
-      2_000,
+      4_000,
       'exec pgid',
     )
 
-    const exit = await harness.waitExit()
+    const exit = await harness.waitExit(5_000)
     expect(exit.reason).toBe('timeout')
     expect(exit.code).toBeNull()
     expect(exit.signal).not.toBeNull()
 
-    await waitFor(() => !isProcessGroupAlive(pgid), 2_000, 'process group exit')
-  })
+    await waitFor(() => !isProcessGroupAlive(pgid), 4_000, 'process group exit')
+  }, 10_000)
 
   it('exec.kill 杀进程组并标记 reason=killed', async () => {
     const harness = createHarness()

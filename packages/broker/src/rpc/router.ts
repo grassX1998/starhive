@@ -35,12 +35,8 @@ import {
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { ChatManager } from '../chat/manager.js'
-import {
-  probeAllLocalEngineAuth,
-  type EngineLoginManager,
-  type EngineManager,
-  type SystemEngineProbe,
-} from '../engines/index.js'
+import { probeAllLocalEngineAuth } from '../engines/auth.js'
+import type { EngineLoginManager, EngineManager, SystemEngineProbe } from '../engines/index.js'
 import type { ExecManager } from '../exec.js'
 import type { FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'
@@ -48,20 +44,12 @@ import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
-import { isBrokerDomainError } from '../shared/errors.js'
+import { BrokerRequestError, isBrokerDomainError } from '../shared/errors.js'
 import type { TerminalManager } from '../terminal.js'
 import { isInternalSessionName, type TmuxManager } from '../tmux.js'
 import type { Updater } from '../updater.js'
 
-export class BrokerRequestError extends Error {
-  readonly code: ErrorCode
-
-  constructor(code: ErrorCode, message: string) {
-    super(message)
-    this.name = 'BrokerRequestError'
-    this.code = code
-  }
-}
+export { BrokerRequestError }
 
 export function toProtocolError(error: unknown): ProtocolError {
   if (isBrokerDomainError(error)) return protocolError(error.code, error.message)

@@ -3,7 +3,7 @@ import { useRef, useState, type ReactNode } from 'react'
 
 import { AGENT_UI, basename } from '../../../copy'
 import { Icon } from '../../../icons'
-import { TOOL_KEYS, type KeyValueRow } from '../agentModel'
+import { TOOL_KEYS, type KeyValueRow } from '../../../state/agent'
 import { SecretField } from './primitives'
 
 function formatFileSize(bytes: number): string {

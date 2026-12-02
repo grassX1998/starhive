@@ -22,13 +22,14 @@ import {
 import {
   WORKSPACE_AGENT_CONFIG_KEY,
   WorkspaceAgentConfigService,
-} from '../workspace/agentConfigService.js'
+} from '../agentConfig/workspaceSync.js'
+import { readTrustKeys } from '../trust.js'
+import { PairSessionRegistry } from '../workspace/pairing.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
-import type { MeshCertManager } from './certManager.js'
 import type { ControlAction } from './controlSocket.js'
-import type { LocalProjectsStore } from './localProjects.js'
 import { LocalWebService } from './localWeb.js'
-import { MtlsPeerPool } from './peerPool.js'
+import type { MtlsPeerPool } from './peerPool.js'
+import { createWorkspacePeerPool } from './peerPoolFactory.js'
 import { PeerServer } from './peerServer.js'
 import type { DeviceRuntime, WebConfigController } from './peerSession.js'
 import { createNoopPeerPoolCallbacks } from './subtaskTransport.js'
@@ -158,11 +159,8 @@ export function createBrokerMeshEndpoints(input: {
   root: string | null
   deviceId: string
   version: string
-  gatewayUrl: string
   zeroHub: boolean
-  ca: string | null
   runtime: DeviceRuntime
-  certManager: MeshCertManager | null
   workspace: WorkspaceRuntime | null
   workspaceAgentConfig: WorkspaceAgentConfigService | null
   directReleases: BrokerDirectReleaseService | null
@@ -174,7 +172,7 @@ export function createBrokerMeshEndpoints(input: {
   localWebService: LocalWebService | null
   subtaskPeerPool: MtlsPeerPool | null
 } {
-  if (input.root === null || (input.certManager === null && input.workspace === null)) {
+  if (input.root === null || input.workspace === null) {
     return { localWebService: null, subtaskPeerPool: null }
   }
   if (input.meshOptions?.webSupported === true) {
@@ -188,10 +186,7 @@ export function createBrokerMeshEndpoints(input: {
       selfDeviceId: input.deviceId,
       version: input.version,
       webDir: input.meshOptions.webDir ?? join(input.root, 'current', 'web'),
-      ...(!input.zeroHub && input.gatewayUrl !== '' ? { authorityUrl: input.gatewayUrl } : {}),
-      gatewayCa: input.ca,
       runtime: input.runtime,
-      certManager: input.certManager,
       workspace: input.workspace,
       workspaceAgentConfig: input.workspaceAgentConfig,
       directReleases: input.directReleases,
@@ -207,43 +202,15 @@ export function createBrokerMeshEndpoints(input: {
   }
 
   if (input.meshOptions?.peerEnabled === true || input.zeroHub) {
-    const baseCallbacks = createNoopPeerPoolCallbacks()
-    const subtaskPeerPool = new MtlsPeerPool({
+    const subtaskPeerPool = createWorkspacePeerPool({
       selfDeviceId: input.deviceId,
-      getTls: () => input.workspace?.tlsMaterial ?? input.certManager?.tlsMaterial ?? null,
-      isRevoked: id =>
-        (input.workspace?.isRevoked(id) ?? false) || (input.certManager?.isRevoked(id) ?? false),
-      ...(input.workspace !== null
-        ? {
-            verifyServerCert: (expectedDeviceId, cert) =>
-              input.workspace!.verifyPeerCert(cert, expectedDeviceId) !== undefined,
-          }
-        : {}),
-      callbacks: {
-        ...baseCallbacks,
-        ...(input.workspace !== null
-          ? {
-              onPeerConnected: peerId => {
-                void input.workspace!.onPeerConnected(peerId).catch(() => undefined)
-              },
-              onWorkspaceSync: (peerId, msg) => {
-                void input.workspace!.handleSyncMessage(peerId, msg).catch(() => undefined)
-              },
-            }
-          : {}),
-      },
+      workspace: input.workspace,
+      callbacks: createNoopPeerPoolCallbacks(),
       ...(input.meshOptions?.resolvePeerEndpoint !== undefined
         ? { resolveEndpoint: input.meshOptions.resolvePeerEndpoint }
         : {}),
       logger: input.logger,
     })
-    const initialDir =
-      input.workspace !== null
-        ? input.workspace.toPeerDirectoryDocument()
-        : (input.certManager?.currentDirectory ?? null)
-    if (initialDir !== null) {
-      subtaskPeerPool.syncDirectory(initialDir)
-    }
     return { localWebService: null, subtaskPeerPool }
   }
 
@@ -349,6 +316,12 @@ export async function dispatchBrokerControlAction(
     }
     return ctx.localWebService.issueOpenUrl()
   }
+  if (action === 'web.desktopAttach') {
+    if (ctx.localWebService === null) {
+      throw new Error('local web service is not available on this node')
+    }
+    return ctx.localWebService.attachDesktopLocal()
+  }
   throw new Error(`unsupported control action: ${action}`)
 }
 
@@ -371,10 +344,8 @@ export async function bootstrapBrokerPeerServer(ctx: {
   runtime: DeviceRuntime
   workspace: WorkspaceRuntime | null
   workspaceAgentConfig: WorkspaceAgentConfigService | null
-  certManager: MeshCertManager | null
   webController: WebConfigController | null
   localWebService: LocalWebService | null
-  localProjects: LocalProjectsStore | null
   getActivePeerPool: () => MtlsPeerPool | null
   buildLocalSummary: () => DeviceSummary
   requestedFeatures: () => BrokerFeature[]
@@ -382,6 +353,7 @@ export async function bootstrapBrokerPeerServer(ctx: {
   onZeroHubReady: () => void
   logger: Logger
 }): Promise<void> {
+  if (ctx.workspace === null) return
   if (ctx.getLastTailnet() === null) {
     try {
       const detected =
@@ -399,109 +371,81 @@ export async function bootstrapBrokerPeerServer(ctx: {
   const lastTailnet = ctx.getLastTailnet()
   const requestedPort = ctx.meshOptions?.peerPort ?? DEFAULT_PEER_PORT
   const web = ctx.webController?.getConfig().config
-  const material =
-    ctx.workspace !== null
-      ? ctx.workspace.ensureTlsMaterial(lastTailnet?.ip)
-      : await ctx.certManager!.ensureCert({
-          ...(lastTailnet !== null
-            ? { tailnetIp: lastTailnet.ip, tailnetName: lastTailnet.name }
-            : {}),
-          peerPort: requestedPort,
-          ...(web !== undefined
-            ? {
-                webEnabled: web.enabled,
-                webBind: web.bind,
-                ...(web.port > 0 ? { webPort: web.port } : {}),
-              }
-            : {}),
-        })
-  if (material === null || ctx.isStopping()) return
+  const material = ctx.workspace.ensureTlsMaterial(lastTailnet?.ip)
+  if (ctx.isStopping()) return
 
-  const directoryTailnetIp = ctx.certManager?.currentDirectory?.devices.find(
-    d => d.deviceId === ctx.deviceId,
-  )?.tailnetIp
-  const tailnetBindIp = lastTailnet?.ip ?? directoryTailnetIp
+  const tailnetBindIp = lastTailnet?.ip
   const hosts = ctx.meshOptions?.peerHosts
     ? [...ctx.meshOptions.peerHosts]
     : ['127.0.0.1', ...(tailnetBindIp !== undefined && tailnetBindIp !== '127.0.0.1' ? [tailnetBindIp] : [])]
 
+  const pairRegistry = new PairSessionRegistry()
   const server = new PeerServer({
     runtime: ctx.runtime,
     tls: material,
-    isRevoked: id =>
-      (ctx.workspace?.isRevoked(id) ?? false) || (ctx.certManager?.isRevoked(id) ?? false),
-    ...(ctx.workspace !== null
-      ? {
-          verifyPeerCert: cert => ctx.workspace!.verifyPeerCert(cert)?.deviceId,
-          onPeerConnected: peerId => {
-            void ctx.workspace!.onPeerConnected(peerId).catch(() => undefined)
-          },
-          onWorkspaceSync: (peerId, msg) => {
-            void ctx.workspace!.handleSyncMessage(peerId, msg).catch(() => undefined)
-          },
-        }
-      : {}),
+    isRevoked: id => ctx.workspace!.isRevoked(id),
+    verifyPeerCert: cert => ctx.workspace!.verifyPeerCert(cert)?.deviceId,
+    onPeerConnected: peerId => {
+      void ctx.workspace!.onPeerConnected(peerId).catch(() => undefined)
+    },
+    onWorkspaceSync: (peerId, msg) => {
+      void ctx.workspace!.handleSyncMessage(peerId, msg).catch(() => undefined)
+    },
+    pairingHandler: {
+      precheckSubmit: remoteIp => pairRegistry.precheckSubmit(remoteIp),
+      submit: (rawBody, remoteIp) =>
+        pairRegistry.submit({ workspace: ctx.workspace!, rawBody, remoteIp }),
+      getStatus: (requestId, pollToken, remoteIp) =>
+        pairRegistry.getStatus({
+          workspace: ctx.workspace!,
+          requestId,
+          pollToken,
+          remoteIp,
+          readTrustKeys: () => readTrustKeys(ctx.workspace!.root),
+        }),
+    },
     getSummary: ctx.buildLocalSummary,
     supportedFeatures: ctx.requestedFeatures,
     logger: ctx.logger,
   })
   const listenRes = await server.listen(hosts, requestedPort)
+  ctx.localWebService?.setPeerPort(listenRes.port)
   ctx.onPeerServerCreated(server)
 
-  if (ctx.workspace !== null) {
-    attachWorkspacePeerTransport({
-      workspace: ctx.workspace,
-      getPeerServer: () => server,
-      getPeerPool: ctx.getActivePeerPool,
+  attachWorkspacePeerTransport({
+    workspace: ctx.workspace,
+    getPeerServer: () => server,
+    getPeerPool: ctx.getActivePeerPool,
+  })
+  const summary = ctx.buildLocalSummary()
+  await ctx.workspace
+    .updateSelfPresence({
+      ...(lastTailnet !== null
+        ? { tailnetIp: lastTailnet.ip, tailnetName: lastTailnet.name }
+        : {}),
+      lanIps: listenRes.bound,
+      peerPort: listenRes.port,
+      hostname: ctx.hostname,
+      os: ctx.os,
+      arch: ctx.arch,
+      version: ctx.version,
+      home: ctx.home,
+      webEnabled: web?.enabled ?? false,
+      ...(web?.bind !== undefined ? { webBind: web.bind } : {}),
+      ...(web !== undefined && web.port > 0 ? { webPort: web.port } : {}),
+      features: ctx.requestedFeatures(),
+      caps: summary.caps ?? ['fs', 'git'],
     })
-    const summary = ctx.buildLocalSummary()
-    await ctx.workspace
-      .updateSelfPresence({
-        ...(lastTailnet !== null
-          ? { tailnetIp: lastTailnet.ip, tailnetName: lastTailnet.name }
-          : {}),
-        lanIps: listenRes.bound,
-        peerPort: listenRes.port,
-        hostname: ctx.hostname,
-        os: ctx.os,
-        arch: ctx.arch,
-        version: ctx.version,
-        home: ctx.home,
-        webEnabled: web?.enabled ?? false,
-        ...(web?.bind !== undefined ? { webBind: web.bind } : {}),
-        ...(web !== undefined && web.port > 0 ? { webPort: web.port } : {}),
-        features: ctx.requestedFeatures(),
-        caps: summary.caps ?? ['fs', 'git'],
-      })
-      .catch(error => {
-        ctx.logger.warn(`workspace initial presence update failed: ${(error as Error).message}`)
-      })
-    ctx.getActivePeerPool()?.syncDirectory(ctx.workspace.toPeerDirectoryDocument())
-    ctx.getActivePeerPool()?.setActive(true)
-    ctx.workspace.startBackgroundSync()
-    if (ctx.workspaceAgentConfig !== null) {
-      void ctx.workspaceAgentConfig.applyLocal().catch(error => {
-        ctx.logger.warn(`workspace initial agentConfig apply failed: ${String(error)}`)
-      })
-    }
-  }
-
-  if (ctx.certManager !== null) {
-    ctx.certManager.startBackgroundTasks()
-    void ctx.certManager.syncDirectory().catch(error => {
-      ctx.logger.debug(`initial directory sync skipped: ${String(error)}`)
+    .catch(error => {
+      ctx.logger.warn(`workspace initial presence update failed: ${(error as Error).message}`)
     })
-    if (ctx.localProjects !== null && !ctx.localProjects.existedOnDisk) {
-      void ctx.certManager
-        .fetchHubProjects()
-        .then(items => {
-          if (items.length > 0) ctx.localProjects?.mergeFromRemote(items)
-          ctx.localProjects?.markMigrated()
-        })
-        .catch(error => {
-          ctx.logger.debug(`initial project migration skipped: ${String(error)}`)
-        })
-    }
+  ctx.getActivePeerPool()?.syncDirectory(ctx.workspace.toPeerDirectoryDocument())
+  ctx.getActivePeerPool()?.setActive(true)
+  ctx.workspace.startBackgroundSync()
+  if (ctx.workspaceAgentConfig !== null) {
+    void ctx.workspaceAgentConfig.applyLocal().catch(error => {
+      ctx.logger.warn(`workspace initial agentConfig apply failed: ${String(error)}`)
+    })
   }
   if (ctx.localWebService !== null) {
     await ctx.localWebService.startIfEnabled().catch(error => {

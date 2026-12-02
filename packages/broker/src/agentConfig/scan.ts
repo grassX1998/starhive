@@ -11,7 +11,7 @@ import {
   type ImportSubagent,
 } from '@starhive/protocol'
 
-import { safeName, sha256Hex, uniqueSafeNames } from './naming.js'
+import { safeName, sha256Hex, uniqueSafeNames } from '../shared/naming.js'
 import { metaString, parseFrontmatter } from './parsers/frontmatter.js'
 import { parseToml } from './parsers/toml.js'
 import {

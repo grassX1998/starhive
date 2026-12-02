@@ -17,7 +17,7 @@ import {
   withoutProvider,
   withProviderModelsSynced,
   withUpsertedProvider,
-} from '../agentModel'
+} from '../../../state/agent'
 import { ItemList, type ItemListRow } from '../fields/chrome'
 import { FieldRow, SecretField } from '../fields/primitives'
 import { ProviderCatalogSection } from './ProviderCatalogSection'

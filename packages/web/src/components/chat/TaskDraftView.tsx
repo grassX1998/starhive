@@ -1,14 +1,8 @@
 import type { ChatEngine, DeviceSummary, TaskSetupStage } from '@starhive/protocol'
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react'
 
-import {
-  ConnectionError,
-  type ConnectionEvent,
-  type GitBranch,
-  type ScmProjectGetResponse,
-  type TaskSetupProgress,
-  type UiConnection,
-} from '../../conn/UiConnection'
+import { ConnectionError, type ConnectionEvent, type GitBranch, type ScmProjectGetResponse, type TaskSetupProgress } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI, KIND_LABEL, TASK_UI, apiErrorText, deviceCapAvailable } from '../../copy'
 import { Icon } from '../../icons'
 import { engineState, engineStateHint, pickerEngines, readLastEngine, writeLastEngine } from './chatCache'

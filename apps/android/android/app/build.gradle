@@ -1,0 +1,93 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+def appVersionName = project.findProperty("STARHIVE_VERSION") ?: System.getenv("STARHIVE_VERSION") ?: "0.1.0"
+def appVersionCode = (project.findProperty("STARHIVE_VERSION_CODE") ?: System.getenv("STARHIVE_VERSION_CODE") ?: "1").toString().toInteger()
+def keystorePath = System.getenv("ANDROID_KEYSTORE_PATH") ?: ""
+def hasReleaseSigning = keystorePath != "" && file(keystorePath).exists()
+
+android {
+    namespace 'dev.starhive.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'dev.starhive.app'
+        minSdk 26
+        targetSdk 35
+        versionCode appVersionCode
+        versionName appVersionName.toString()
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(keystorePath)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
+                keyAlias System.getenv("ANDROID_KEY_ALIAS") ?: ""
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix '.debug'
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    packaging {
+        resources {
+            excludes += [
+                'META-INF/versions/9/OSGI-INF/MANIFEST.MF',
+                'META-INF/LICENSE*',
+                'META-INF/NOTICE*'
+            ]
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core-ktx:1.15.0'
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.activity:activity-ktx:1.9.3'
+    implementation 'androidx.webkit:webkit:1.12.1'
+
+    // OkHttp 4 for SPKI-pinned TLS pairing, device challenge login & WebSocket proxy
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    // BouncyCastle for universal Android API 26-35 Ed25519 & X25519 key generation & signing
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.79'
+    // Native QR scanner for starhive-pair-v1 pairing tokens
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    implementation 'com.google.zxing:core:3.5.3'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}

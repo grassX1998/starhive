@@ -10,7 +10,7 @@ import {
   type SystemSkillDefinition,
 } from '@starhive/protocol'
 
-import { safeName, uniqueSafeNames } from '../../agentConfig/naming.js'
+import { safeName, uniqueSafeNames } from '../../shared/naming.js'
 import type { RenderedFile } from '../types.js'
 
 export function textOf(value: AgentText | undefined, blobs: ReadonlyMap<string, Buffer>): string {

@@ -117,9 +117,12 @@ export function assertIntegrity(buffer, expected, label = 'artifact') {
 
 /** 从 pnpm-lock.yaml 读 node-pty 的 integrity；锁文件与二进制必须来自同一个 tarball。 */
 export function readNodePtyIntegrity(lockText) {
-  const match = lockText.match(
-    /^\s{2}node-pty@1\.1\.0:\s*\n\s+resolution: \{integrity: (sha512-[A-Za-z0-9+/=]+)\}/m,
+  const escapedVersion = NODE_PTY_VERSION.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(
+    `^\\s{2}node-pty@${escapedVersion}:\\s*\\n\\s+resolution: \\{integrity: (sha512-[A-Za-z0-9+/=]+)\\}`,
+    'm',
   )
+  const match = lockText.match(re)
   if (match === null) throw new Error(`pnpm-lock.yaml has no node-pty@${NODE_PTY_VERSION} integrity`)
   return match[1]
 }

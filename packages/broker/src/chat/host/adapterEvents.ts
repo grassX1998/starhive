@@ -1,13 +1,7 @@
-import { createHash } from 'node:crypto'
-
 import {
-  CHAT_CATALOG_FEATURES,
   MAX_CHAT_TEXT_CHARS,
-  isChatCommandDenied,
-  isSystemEngine,
   type ChatAttachment,
   type ChatBlobRef,
-  type ChatCatalogCurrent,
   type ChatCatalogMcp,
   type ChatCatalogModel,
   type ChatCatalogResponse,
@@ -18,26 +12,17 @@ import {
 import type { Logger } from '../../log.js'
 import type { AdapterApprovalEvent } from '../approvals.js'
 import type { AdapterCatalog, AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
-import { ChatOpError } from '../errors.js'
 import {
-  ANCHOR_GENERATION_MARKER_ID,
-  appendChatAnchor,
-  appendChatAnchors,
   chatPaths,
-  computeMessageActions,
-  shouldInlineToolInput,
   type ChatAnchorEntry,
   type ChatMeta,
   type ReconstructedChat,
 } from '../log.js'
+import { HostAnchorStore } from './anchors.js'
+import { HostCatalogState } from './catalog.js'
 import { nowIso } from './helpers.js'
+import { HostPayloadOffloader } from './payloadOffload.js'
 import { extractInlinePlanToolPayload, materializeInlinePlanDoc } from './planWatcher.js'
-import {
-  CHAT_REASONING_BUFFER_MAX_BYTES,
-  CHAT_TERMINAL_ONLY_COMMANDS,
-  CHAT_TOOL_OUTPUT_INLINE_BYTES,
-  CHAT_TYPED_OP_COMMANDS,
-} from './types.js'
 
 export interface HostAdapterEventContext {
   root: string
@@ -74,38 +59,41 @@ export interface PendingQueuedMessage {
   seenInQueue: boolean
 }
 
-interface BufferedReasoningBlock {
-  text: string
-  bytes: number
-  startedAt: number
-}
-
-interface CachedToolInput {
-  hash: string
-  inputRef?: ChatBlobRef
-}
-
-function sha256Text(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex')
-}
-
-/** 处理 adapter 输出事件、原生消息锚点、目录聚合、思考缓冲与载荷 blob 懒加载。 */
+/** 处理 adapter 输出事件，协调目录聚合、原生锚点与大载荷 blob 外置。 */
 export class HostAdapterEventHandler {
-  /** adapter 最近一次声明的 catalog 片段；变化时写 catalog_changed。 */
-  private adapterCatalog: AdapterCatalog | null = null
-  /** V2：本对话已登记的原生锚点（`<chatDir>/anchors.jsonl`）与当前代际。 */
-  private anchors = new Map<string, ChatAnchorEntry>()
-  private anchorGeneration = 0
-  /** 运行中排队/插话/立即发送、尚未在引擎侧生效的用户消息（生效时才写入事件流）。 */
   private readonly pendingQueuedMessages = new Map<string, PendingQueuedMessage>()
-  /** 进行中的思考块内存缓冲：仅开始写 1 条 reasoning_start，结束时整体存 blob。 */
-  private readonly activeReasoning = new Map<string, BufferedReasoningBlock>()
-  private activeUnnamedBlockId: string | null = null
-  private unnamedBlockCounter = 0
-  /** 同一次 tool_call 的输入去重与 inputRef 复用缓存（本轮结束清理）。 */
-  private readonly toolInputCache = new Map<string, CachedToolInput>()
+  private readonly catalogState: HostCatalogState
+  private readonly anchorStore: HostAnchorStore
+  private readonly offloader: HostPayloadOffloader
 
-  constructor(private readonly ctx: HostAdapterEventContext) {}
+  constructor(private readonly ctx: HostAdapterEventContext) {
+    this.catalogState = new HostCatalogState({
+      logger: ctx.logger,
+      getMeta: ctx.getMeta,
+      getState: ctx.getState,
+      getAdapter: ctx.getAdapter,
+      getRuntime: ctx.getRuntime,
+      record: ctx.record,
+      onCatalogUpdated: () => this.anchorStore.refreshAndPublishMessageActions(),
+    })
+    this.anchorStore = new HostAnchorStore({
+      root: ctx.root,
+      chatId: ctx.chatId,
+      getMeta: ctx.getMeta,
+      getState: ctx.getState,
+      hasCatalog: () => this.catalogState.hasCatalog(),
+      currentFeatures: () => this.catalogState.currentFeatures(),
+      ensureAdapterCatalog: () => this.catalogState.ensureAdapterCatalog(),
+      flushPendingQueuedMessage: clientMessageId => this.flushPendingQueuedMessage(clientMessageId),
+      hasPendingQueuedMessage: clientMessageId => this.pendingQueuedMessages.has(clientMessageId),
+      record: ctx.record,
+    })
+    this.offloader = new HostPayloadOffloader({
+      logger: ctx.logger,
+      record: ctx.record,
+      putBlobToChat: ctx.putBlobToChat,
+    })
+  }
 
   registerPendingQueuedMessage(entry: Omit<PendingQueuedMessage, 'seenInQueue'>): void {
     this.pendingQueuedMessages.set(entry.clientMessageId, { ...entry, seenInQueue: false })
@@ -146,28 +134,59 @@ export class HostAdapterEventHandler {
   }
 
   initAnchors(anchors: Map<string, ChatAnchorEntry>, generation: number): void {
-    this.anchors = anchors
-    this.anchorGeneration = generation
+    this.anchorStore.initAnchors(anchors, generation)
   }
 
   getAnchor(id: string): ChatAnchorEntry | undefined {
-    return this.anchors.get(id)
+    return this.anchorStore.getAnchor(id)
   }
 
   setAnchor(id: string, entry: ChatAnchorEntry): void {
-    this.anchors.set(id, entry)
+    this.anchorStore.setAnchor(id, entry)
   }
 
   getGeneration(): number {
-    return this.anchorGeneration
+    return this.anchorStore.getGeneration()
+  }
+
+  bumpAnchorGeneration(): Promise<void> {
+    return this.anchorStore.bumpAnchorGeneration()
+  }
+
+  refreshMessageAction(message: ChatMessage): ChatMessage {
+    return this.anchorStore.refreshMessageAction(message)
+  }
+
+  refreshStateMessageActions(): void {
+    this.anchorStore.refreshStateMessageActions()
+  }
+
+  refreshAndPublishMessageActions(): Promise<void> {
+    return this.anchorStore.refreshAndPublishMessageActions()
   }
 
   getCatalog(): AdapterCatalog | null {
-    return this.adapterCatalog
+    return this.catalogState.getCatalog()
   }
 
   setCatalogMcp(servers: ChatCatalogMcp[]): void {
-    this.adapterCatalog = { ...(this.adapterCatalog ?? {}), mcp: servers }
+    this.catalogState.setCatalogMcp(servers)
+  }
+
+  currentFeatures(): ReadonlySet<string> {
+    return this.catalogState.currentFeatures()
+  }
+
+  ensureAdapterCatalog(): Promise<void> {
+    return this.catalogState.ensureAdapterCatalog()
+  }
+
+  buildCatalog(): Promise<ChatCatalogResponse> {
+    return this.catalogState.buildCatalog()
+  }
+
+  catalogModels(): ChatCatalogModel[] {
+    return this.catalogState.catalogModels()
   }
 
   async handleAdapterEvent(event: AdapterEvent): Promise<void> {
@@ -177,91 +196,37 @@ export class HostAdapterEventHandler {
         if (meta === null) return
         const previousSession = meta.resumeId
         meta.resumeId = event.resumeId
-        if (meta.forkFrom !== undefined) {
-          delete meta.forkFrom
-        }
+        if (meta.forkFrom !== undefined) delete meta.forkFrom
         await this.ctx.persistMetaInBarrier()
-        // 首轮尚未拿到 sessionId 时写入的锚点（或 fork 子会话首启切换出新 sessionId）：回填当前 resumeId。
-        const updates: ChatAnchorEntry[] = []
-        for (const [id, entry] of this.anchors) {
-          if (
-            entry.nativeSession === '' ||
-            (previousSession !== undefined &&
-              previousSession !== event.resumeId &&
-              entry.nativeSession === previousSession &&
-              entry.generation === 0)
-          ) {
-            const updated: ChatAnchorEntry = { ...entry, nativeSession: event.resumeId }
-            this.anchors.set(id, updated)
-            updates.push(updated)
-          }
-        }
-        if (updates.length > 0) {
-          await appendChatAnchors(this.ctx.root, this.ctx.chatId, updates)
-        }
-        await this.refreshAndPublishMessageActions()
+        await this.anchorStore.backfillNativeSession(previousSession, event.resumeId)
         this.ctx.schedulePlanScan?.()
         return
       }
-      case 'message_anchor': {
-        await this.handleMessageAnchor(event)
+      case 'message_anchor':
+        await this.anchorStore.handleMessageAnchor(event)
         return
-      }
-      case 'anchor_generation': {
-        await this.bumpAnchorGeneration()
+      case 'anchor_generation':
+        await this.anchorStore.bumpAnchorGeneration()
         return
-      }
       case 'turn_started':
         await this.ctx.record({ type: 'turn_state', state: 'running', turnId: event.turnId })
         return
       case 'text_delta':
-        await this.flushAllActiveReasoning()
+        await this.offloader.flushAllActiveReasoning()
         await this.ctx.record({
           type: 'text_delta',
           text: event.text.slice(0, MAX_CHAT_TEXT_CHARS),
         })
         return
-      case 'reasoning_delta': {
-        let blockId = event.blockId
-        if (blockId === undefined) {
-          if (this.activeUnnamedBlockId === null) {
-            this.unnamedBlockCounter += 1
-            this.activeUnnamedBlockId = `r-${this.unnamedBlockCounter}`
-          }
-          blockId = this.activeUnnamedBlockId
-        }
-        let buffered = this.activeReasoning.get(blockId)
-        const isFirstChunk = buffered === undefined
-        if (buffered === undefined) {
-          buffered = { text: '', bytes: 0, startedAt: Date.now() }
-          this.activeReasoning.set(blockId, buffered)
-        }
-        if (buffered.bytes < CHAT_REASONING_BUFFER_MAX_BYTES && event.text.length > 0) {
-          const remaining = CHAT_REASONING_BUFFER_MAX_BYTES - buffered.bytes
-          const deltaBytes = Buffer.byteLength(event.text, 'utf8')
-          if (deltaBytes <= remaining) {
-            buffered.text += event.text
-            buffered.bytes += deltaBytes
-          } else {
-            const clipped = Buffer.from(event.text, 'utf8')
-              .subarray(0, remaining)
-              .toString('utf8')
-              .replace(/\uFFFD$/, '')
-            buffered.text += clipped
-            buffered.bytes = CHAT_REASONING_BUFFER_MAX_BYTES
-          }
-        }
-        if (isFirstChunk) {
-          await this.ctx.record({ type: 'reasoning_start', blockId })
-        }
+      case 'reasoning_delta':
+        await this.offloader.onReasoningDelta(event)
         return
-      }
       case 'reasoning_end':
-        await this.flushReasoningBlock(event.blockId, event.durationMs)
+        await this.offloader.flushReasoningBlock(event.blockId, event.durationMs)
         return
       case 'tool_call':
-        await this.flushAllActiveReasoning()
-        await this.ctx.record(await this.buildToolCallEvent(event))
+        await this.offloader.flushAllActiveReasoning()
+        await this.ctx.record(await this.offloader.buildToolCallEvent(event))
         if (event.status === 'running' || event.status === 'succeeded') {
           await this.maybeMirrorInlinePlanTool(event)
         }
@@ -276,7 +241,7 @@ export class HostAdapterEventHandler {
         })
         return
       case 'file_diff':
-        await this.ctx.record(await this.buildFileDiffEvent(event))
+        await this.ctx.record(await this.offloader.buildFileDiffEvent(event))
         return
       case 'approval':
         await this.ctx.handleAdapterApproval(event)
@@ -291,7 +256,7 @@ export class HostAdapterEventHandler {
         await this.ctx.expireQuestionByNativeRef(event.nativeRef, '引擎取消')
         return
       case 'assistant_message':
-        await this.flushAllActiveReasoning()
+        await this.offloader.flushAllActiveReasoning()
         await this.ctx.record(seq => ({
           type: 'message',
           message: {
@@ -321,9 +286,7 @@ export class HostAdapterEventHandler {
           trigger: event.trigger,
           ...(event.preTokens !== undefined ? { preTokens: event.preTokens } : {}),
         })
-        if (event.phase === 'completed') {
-          await this.bumpAnchorGeneration()
-        }
+        if (event.phase === 'completed') await this.anchorStore.bumpAnchorGeneration()
         return
       case 'revert_state':
         await this.ctx.record({
@@ -351,9 +314,7 @@ export class HostAdapterEventHandler {
           }
         }
         for (const [id, pending] of [...this.pendingQueuedMessages]) {
-          if (pending.seenInQueue && !presentIds.has(id)) {
-            this.pendingQueuedMessages.delete(id)
-          }
+          if (pending.seenInQueue && !presentIds.has(id)) this.pendingQueuedMessages.delete(id)
         }
         await this.ctx.record({ type: 'queue', items: event.items })
         return
@@ -388,7 +349,7 @@ export class HostAdapterEventHandler {
         })
         return
       case 'catalog':
-        await this.handleAdapterCatalog(event.catalog)
+        await this.catalogState.handleAdapterCatalog(event.catalog)
         return
       case 'title':
         await this.handleAdapterTitle(event.title)
@@ -397,180 +358,28 @@ export class HostAdapterEventHandler {
         await this.handlePlanFileHint(event.path)
         return
       case 'turn_finished':
-        await this.flushAllActiveReasoning()
-        this.toolInputCache.clear()
+        await this.offloader.flushAllActiveReasoning()
+        this.offloader.clearToolInputCache()
         await this.ctx.record({
           type: 'turn_state',
-          state:
-            event.state === 'completed'
-              ? 'idle'
-              : event.state === 'interrupted'
-                ? 'interrupted'
-                : 'idle',
+          state: event.state === 'interrupted' ? 'interrupted' : 'idle',
           ...(event.reason !== undefined ? { reason: event.reason } : {}),
           turnId: event.turnId,
         })
         this.ctx.schedulePlanScan?.()
-        // 压缩与回放读取同在写屏障里排队，避免回放读到「快照已写、日志未截断」的中间态。
         await this.ctx.runInWriteBarrier(() => this.ctx.maybeCompact())
         return
       case 'error':
         await this.ctx.record({ type: 'error', kind: event.kind, message: event.message })
         return
       case 'exited':
-        await this.flushAllActiveReasoning()
-        this.toolInputCache.clear()
+        await this.offloader.flushAllActiveReasoning()
+        this.offloader.clearToolInputCache()
         this.pendingQueuedMessages.clear()
         await this.ctx.handleEngineExit(event.code)
         return
       default:
         return
-    }
-  }
-
-  private async flushAllActiveReasoning(): Promise<void> {
-    if (this.activeReasoning.size === 0) return
-    const blockIds = [...this.activeReasoning.keys()]
-    this.activeUnnamedBlockId = null
-    for (const blockId of blockIds) {
-      await this.flushReasoningBlock(blockId)
-    }
-  }
-
-  private async flushReasoningBlock(blockId: string, durationMs?: number): Promise<void> {
-    const entry = this.activeReasoning.get(blockId)
-    this.activeReasoning.delete(blockId)
-    if (this.activeUnnamedBlockId === blockId) {
-      this.activeUnnamedBlockId = null
-    }
-    const text = entry?.text ?? ''
-    const elapsed =
-      durationMs !== undefined
-        ? Math.max(0, Math.round(durationMs))
-        : entry !== undefined
-          ? Math.max(0, Date.now() - entry.startedAt)
-          : 0
-    if (text.length === 0) {
-      if (durationMs !== undefined || entry !== undefined) {
-        await this.ctx.record({ type: 'reasoning_end', blockId, durationMs: elapsed })
-      }
-      return
-    }
-    let textRef: ChatBlobRef | undefined
-    try {
-      textRef = await this.ctx.putBlobToChat(
-        Buffer.from(text, 'utf8'),
-        'text/plain; charset=utf-8',
-      )
-    } catch (error) {
-      this.ctx.logger.warn(`failed to store reasoning as blob: ${(error as Error).message}`)
-    }
-    await this.ctx.record({
-      type: 'reasoning_end',
-      blockId,
-      durationMs: elapsed,
-      ...(textRef !== undefined ? { textRef } : {}),
-    })
-  }
-
-  private async buildFileDiffEvent(
-    event: Extract<AdapterEvent, { type: 'file_diff' }>,
-  ): Promise<ChatStreamEvent> {
-    if (event.patch !== undefined && event.patch.length > 0) {
-      try {
-        const patchRef = await this.ctx.putBlobToChat(
-          Buffer.from(event.patch, 'utf8'),
-          'text/x-diff; charset=utf-8',
-        )
-        return {
-          type: 'file_diff',
-          path: event.path,
-          added: event.added,
-          removed: event.removed,
-          patchRef,
-        }
-      } catch (error) {
-        this.ctx.logger.warn(`failed to store file_diff patch as blob: ${(error as Error).message}`)
-      }
-    }
-    return {
-      type: 'file_diff',
-      path: event.path,
-      added: event.added,
-      removed: event.removed,
-      ...(event.patch !== undefined ? { patch: event.patch.slice(0, MAX_CHAT_TEXT_CHARS) } : {}),
-    }
-  }
-
-  /**
-   * 归一化 tool_call：
-   * - edit/大体积入参存为 inputRef，同一 tool_call 后续状态复用哈希/引用；
-   * - >2 KiB 输出存为 outputRef 并省略内联输出；
-   * - 其余 v3 关联字段原样透传（detail 由 protocol schema 校验）。
-   */
-  private async buildToolCallEvent(
-    event: Extract<AdapterEvent, { type: 'tool_call' }>,
-  ): Promise<ChatStreamEvent> {
-    let input: string | undefined
-    let inputRef: ChatBlobRef | undefined
-    if (event.input !== undefined) {
-      const hash = sha256Text(event.input)
-      const cached = this.toolInputCache.get(event.id)
-      if (cached !== undefined && cached.hash === hash) {
-        if (cached.inputRef !== undefined) {
-          inputRef = cached.inputRef
-        }
-        // 已下发相同内联 input 时后续 status 更新省略重复传输，前端保留原 input。
-      } else if (shouldInlineToolInput(event.name, event.kind, event.input)) {
-        input = event.input.slice(0, MAX_CHAT_TEXT_CHARS)
-        this.toolInputCache.set(event.id, { hash })
-      } else {
-        try {
-          inputRef = await this.ctx.putBlobToChat(
-            Buffer.from(event.input, 'utf8'),
-            'application/json; charset=utf-8',
-          )
-          this.toolInputCache.set(event.id, { hash, inputRef })
-        } catch (error) {
-          this.ctx.logger.warn(`failed to store tool input as blob: ${(error as Error).message}`)
-          input = event.input.slice(0, MAX_CHAT_TEXT_CHARS)
-          this.toolInputCache.set(event.id, { hash })
-        }
-      }
-    }
-
-    let output = event.output
-    let outputRef: ChatBlobRef | undefined
-    if (output !== undefined && Buffer.byteLength(output, 'utf8') > CHAT_TOOL_OUTPUT_INLINE_BYTES) {
-      try {
-        outputRef = await this.ctx.putBlobToChat(
-          Buffer.from(output, 'utf8'),
-          'text/plain; charset=utf-8',
-        )
-        output = undefined
-      } catch (error) {
-        this.ctx.logger.warn(`failed to store tool output as blob: ${(error as Error).message}`)
-      }
-    }
-    if (output !== undefined && output.length > MAX_CHAT_TEXT_CHARS) {
-      output = output.slice(0, MAX_CHAT_TEXT_CHARS)
-    }
-
-    return {
-      type: 'tool_call',
-      id: event.id,
-      name: event.name.slice(0, 128),
-      status: event.status,
-      summary: event.summary.slice(0, MAX_CHAT_TEXT_CHARS),
-      ...(input !== undefined ? { input } : {}),
-      ...(inputRef !== undefined ? { inputRef } : {}),
-      ...(output !== undefined ? { output } : {}),
-      ...(event.kind !== undefined ? { kind: event.kind } : {}),
-      ...(event.parentId !== undefined ? { parentId: event.parentId } : {}),
-      ...(event.childRef !== undefined ? { childRef: event.childRef } : {}),
-      ...(event.detail !== undefined ? { detail: event.detail } : {}),
-      ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
-      ...(outputRef !== undefined ? { outputRef } : {}),
     }
   }
 
@@ -605,10 +414,7 @@ export class HostAdapterEventHandler {
     this.ctx.schedulePlanScan?.()
   }
 
-  /**
-   * 引擎通过工具入参内联提交计划（如 Antigravity exit_plan_mode / Claude ExitPlanMode）时，
-   * 若带文件路径则纳入原生跟踪，否则原子镜像落盘到会话 `plan/plan.md`，确保侧栏可直接预览与追踪。
-   */
+  /** 引擎通过工具入参内联提交计划时，落盘或纳入原生跟踪。 */
   private async maybeMirrorInlinePlanTool(
     event: Extract<AdapterEvent, { type: 'tool_call' }>,
   ): Promise<void> {
@@ -626,250 +432,5 @@ export class HostAdapterEventHandler {
     } catch (error) {
       this.ctx.logger.warn(`failed to materialize inline plan doc: ${(error as Error).message}`)
     }
-  }
-
-  /** adapter 推来 catalog：缓存；首次之后变化时写 catalog_changed 提示 Web 重新拉取。 */
-  private async handleAdapterCatalog(catalog: AdapterCatalog): Promise<void> {
-    const previous = this.adapterCatalog
-    this.adapterCatalog = catalog
-    await this.refreshAndPublishMessageActions()
-    if (previous === null) return
-    if (JSON.stringify(previous) === JSON.stringify(catalog)) return
-    await this.ctx.record({ type: 'catalog_changed' })
-  }
-
-  /** V2：登记原生锚点到 `anchors.jsonl` 并重算该条消息的破坏性动作。 */
-  private async handleMessageAnchor(
-    event: Extract<AdapterEvent, { type: 'message_anchor' }>,
-  ): Promise<void> {
-    if (
-      event.role === 'user' &&
-      event.clientMessageId !== undefined &&
-      this.pendingQueuedMessages.has(event.clientMessageId)
-    ) {
-      await this.flushPendingQueuedMessage(event.clientMessageId)
-    }
-    const state = this.ctx.getState()
-    const meta = this.ctx.getMeta()
-    if (state === null || meta === null) return
-    let target: ChatMessage | undefined
-    if (event.clientMessageId !== undefined) {
-      target = state.messages.find(item => item.clientMessageId === event.clientMessageId)
-    }
-    if (target === undefined) {
-      for (let index = state.messages.length - 1; index >= 0; index -= 1) {
-        const candidate = state.messages[index]
-        if (candidate !== undefined && candidate.role === event.role) {
-          target = candidate
-          break
-        }
-      }
-    }
-    if (target?.id === undefined) return
-    const entry: ChatAnchorEntry = {
-      id: target.id,
-      nativeSession: event.nativeSession ?? meta.resumeId ?? '',
-      generation: this.anchorGeneration,
-      ...(event.claude !== undefined ? { claude: event.claude } : {}),
-      ...(event.opencode !== undefined ? { opencode: event.opencode } : {}),
-      ...(event.codex !== undefined ? { codex: event.codex } : {}),
-    }
-    this.anchors.set(target.id, entry)
-    await appendChatAnchor(this.ctx.root, this.ctx.chatId, entry)
-    await this.ensureAdapterCatalog()
-    await this.refreshAndPublishMessageActions()
-  }
-
-  /** V2：压缩完成、上下文重建或回退定稿时递增锚点代际，使旧代际锚点失效。 */
-  async bumpAnchorGeneration(): Promise<void> {
-    this.anchorGeneration += 1
-    await appendChatAnchor(this.ctx.root, this.ctx.chatId, {
-      id: ANCHOR_GENERATION_MARKER_ID,
-      nativeSession: this.ctx.getMeta()?.resumeId ?? '',
-      generation: this.anchorGeneration,
-    })
-    await this.ensureAdapterCatalog()
-    await this.refreshAndPublishMessageActions()
-  }
-
-  currentFeatures(): ReadonlySet<string> {
-    const allowed = CHAT_CATALOG_FEATURES as readonly string[]
-    return new Set((this.adapterCatalog?.features ?? []).filter(item => allowed.includes(item)))
-  }
-
-  refreshMessageAction(message: ChatMessage): ChatMessage {
-    const meta = this.ctx.getMeta()
-    if (meta === null || message.id === undefined) return message
-    // adapterCatalog 尚未到达时无法确定引擎能力，保留消息现有 actions，避免重启时先清空再恢复导致重复落盘。
-    if (this.adapterCatalog === null) return message
-    const anchor = this.anchors.get(message.id)
-    const nativeSession =
-      meta.resumeId ??
-      (anchor?.nativeSession !== undefined && anchor.nativeSession.length > 0
-        ? anchor.nativeSession
-        : undefined)
-    const actions = computeMessageActions(message, anchor, {
-      engine: meta.engine,
-      nativeSession,
-      generation: this.anchorGeneration,
-      features: this.currentFeatures(),
-    })
-    if (actions === undefined) {
-      if (message.actions === undefined) return message
-      const { actions: _removed, ...rest } = message
-      return rest
-    }
-    return { ...message, actions }
-  }
-
-  refreshStateMessageActions(): void {
-    const state = this.ctx.getState()
-    if (state === null) return
-    state.messages = state.messages.map(message => this.refreshMessageAction(message))
-  }
-
-  /** 重算内存消息的破坏性动作，并对 actions 发生变化的消息向在线订阅者发布更新。 */
-  async refreshAndPublishMessageActions(): Promise<void> {
-    if (this.adapterCatalog === null) return
-    const state = this.ctx.getState()
-    if (state === null) return
-    const changed: ChatMessage[] = []
-    state.messages = state.messages.map(message => {
-      const updated = this.refreshMessageAction(message)
-      const prevKey = message.actions?.join(',') ?? ''
-      const nextKey = updated.actions?.join(',') ?? ''
-      if (prevKey !== nextKey) {
-        changed.push(updated)
-      }
-      return updated
-    })
-    for (const message of changed) {
-      await this.ctx.record({ type: 'message', message })
-    }
-  }
-
-  async ensureAdapterCatalog(): Promise<void> {
-    if (this.adapterCatalog !== null) return
-    const adapter = this.ctx.getAdapter()
-    if (adapter?.catalog === undefined) return
-    try {
-      this.adapterCatalog = await adapter.catalog()
-    } catch (error) {
-      this.ctx.logger.warn(`adapter catalog failed: ${(error as Error).message}`)
-    }
-  }
-
-  /**
-   * 合成 `chat.catalog` 响应（V6）：
-   * - configRev 取对话绑定的 meta.configRev；
-   * - models 第一批只列运行时默认模型（default:true），不按 adapter 目录展开；
-   * - commands 过滤 CHAT_COMMAND_DENYLIST 与终端专属命令；
-   * - features 取 adapter 声明与第一批放行集合的交集（无声明即空，Web 只读降级）。
-   */
-  async buildCatalog(): Promise<ChatCatalogResponse> {
-    const meta = this.ctx.getMeta()
-    if (meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
-    const adapter = this.ctx.getAdapter()
-    if (adapter?.catalog !== undefined) {
-      try {
-        this.adapterCatalog = await adapter.catalog()
-      } catch (error) {
-        this.ctx.logger.warn(`adapter catalog failed: ${(error as Error).message}`)
-      }
-    }
-    const catalog = this.adapterCatalog ?? {}
-    const state = this.ctx.getState()
-    const runtime = this.ctx.getRuntime()
-    const model = state?.model?.model ?? runtime?.model
-    const allowed = CHAT_CATALOG_FEATURES as readonly string[]
-    const features = (catalog.features ?? [])
-      .filter(feature => allowed.includes(feature))
-      .slice(0, 64)
-    const commands = (catalog.commands ?? [])
-      .filter(
-        command =>
-          !isChatCommandDenied(command.name) &&
-          !CHAT_TERMINAL_ONLY_COMMANDS.has(command.name.toLowerCase()) &&
-          !CHAT_TYPED_OP_COMMANDS.has(command.name.toLowerCase()),
-      )
-      .slice(0, 256)
-    const current: ChatCatalogCurrent = {
-      model: model ?? catalog.current?.model ?? 'default',
-      ...(state?.model?.variant !== undefined
-        ? { variant: state.model.variant }
-        : catalog.current?.variant !== undefined
-          ? { variant: catalog.current.variant }
-          : {}),
-      ...(state?.model?.effort !== undefined
-        ? { effort: state.model.effort }
-        : catalog.current?.effort !== undefined
-          ? { effort: catalog.current.effort }
-          : {}),
-      ...(state?.model?.thinking !== undefined
-        ? { thinking: state.model.thinking }
-        : catalog.current?.thinking !== undefined
-          ? { thinking: catalog.current.thinking }
-          : {}),
-      ...(catalog.current?.agent !== undefined ? { agent: catalog.current.agent } : {}),
-      mode: state?.mode ?? meta.mode,
-    }
-    return {
-      configRev: meta.configRev,
-      features,
-      commands,
-      models: this.catalogModels(),
-      current,
-      agents: (catalog.agents ?? []).slice(0, 256),
-      skills: (catalog.skills ?? []).slice(0, 256),
-      mcp: (catalog.mcp ?? []).slice(0, 256),
-    }
-  }
-
-  /**
-   * 合成 `chat.catalog.models`（V6/V7）：本对话绑定的运行时目录 + 默认模型。
-   * 目录为空时只列默认模型；默认模型只由 `defaultModels` 推导，仅供展示。
-   */
-  catalogModels(): ChatCatalogModel[] {
-    // 默认模型只由 defaultModels（运行时 `model`）推导，与当前选中的模型无关。
-    const runtime = this.ctx.getRuntime()
-    const meta = this.ctx.getMeta()
-    const defaultModel = runtime?.model
-    const result: ChatCatalogModel[] = []
-    const seen = new Set<string>()
-    const toCatalogModel = (
-      entry: NonNullable<EngineRuntime['models']>[number],
-      isDefault: boolean,
-    ): ChatCatalogModel => ({
-      id: entry.id,
-      ...(entry.label !== undefined ? { label: entry.label } : {}),
-      ...(entry.thinking !== undefined ? { thinking: entry.thinking } : {}),
-      ...(entry.efforts !== undefined ? { efforts: entry.efforts } : {}),
-      ...(entry.variants !== undefined ? { variants: entry.variants } : {}),
-      ...(entry.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
-      ...(isDefault ? { default: true } : {}),
-    })
-    if (defaultModel !== undefined) {
-      const matchedDefault = runtime?.models?.find(entry => entry.id === defaultModel)
-      result.push(
-        matchedDefault !== undefined
-          ? toCatalogModel(matchedDefault, true)
-          : { id: defaultModel, default: true },
-      )
-      seen.add(defaultModel)
-    }
-    for (const entry of runtime?.models ?? []) {
-      if (seen.has(entry.id)) continue
-      seen.add(entry.id)
-      result.push(toCatalogModel(entry, false))
-    }
-    // A6：系统引擎（agy）的模型目录取引擎原生 availableModels（走设备订阅，不经 magpie 目录）。
-    if (meta !== null && isSystemEngine(meta.engine)) {
-      for (const entry of this.adapterCatalog?.models ?? []) {
-        if (seen.has(entry.id)) continue
-        seen.add(entry.id)
-        result.push({ ...entry })
-      }
-    }
-    return result.slice(0, 256)
   }
 }

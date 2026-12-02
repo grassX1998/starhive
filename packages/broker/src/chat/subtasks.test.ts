@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ChatOpError } from './errors.js'
 import { appendChatEvents, ensureChatDir, readChatMeta, writeChatMeta } from './log.js'
 import { createSubtaskOpHandlers } from './managerParts/subtasks.js'
+import { archiveTaskInternal } from './managerParts/taskArchive.js'
 import { createTaskOpHandlers } from './managerParts/tasks.js'
 import type { ChatManagerOpsContext } from './managerParts/types.js'
 import { createSubtaskIpcServer } from './subtaskIpc.js'
@@ -277,21 +278,24 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
         expect(childRes.result?.content?.[0]?.text).toContain('禁止递归')
 
         // 同节点 Subtask 归档后，应同步回写父 Task 的 subtasks 出边快照 archived=true
-        const taskHandlers = createTaskOpHandlers(
-          {
-            ...fakeCtx,
-            git: {
-              ...fakeCtx.git,
-              mergeCheck: vi.fn(async () => ({
-                isAncestor: true,
-                hasCommits: true,
-                dirtyFiles: 0,
-                unpushedCommits: 0,
-                headSha: 'abc123',
-              })),
-            },
-          } as unknown as ChatManagerOpsContext,
-          vi.fn(async () => undefined),
+        const archiveCtx = {
+          ...fakeCtx,
+          git: {
+            ...fakeCtx.git,
+            mergeCheck: vi.fn(async () => ({
+              isAncestor: true,
+              hasCommits: true,
+              dirtyFiles: 0,
+              unpushedCommits: 0,
+              headSha: 'abc123',
+            })),
+          },
+        } as unknown as ChatManagerOpsContext
+        const taskHandlers = createTaskOpHandlers(archiveCtx, input =>
+          archiveTaskInternal(
+            { ctx: archiveCtx, closeChatInternal: vi.fn(async () => undefined) },
+            input,
+          ),
         )
         const archiveRes = await taskHandlers.handleTaskArchive({
           chatId: childChatId,
@@ -434,9 +438,9 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
         emit: vi.fn(),
       } as unknown as ChatManagerOpsContext
 
-      const taskHandlers = createTaskOpHandlers(fakeCtx, closeChatInternal)
       const handlers = createSubtaskOpHandlers(fakeCtx, {
-        archiveTask: taskHandlers.archiveTaskInternal,
+        archiveTask: input =>
+          archiveTaskInternal({ ctx: fakeCtx, closeChatInternal }, input),
       })
 
       const callNodeMock = vi.fn(async (_nodeId: string, op: string, body: unknown) => {
@@ -935,16 +939,21 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
         emit: vi.fn(),
       } as unknown as ChatManagerOpsContext
 
-      const subtaskHandlers = createSubtaskOpHandlers(fakeCtx)
-      const taskHandlers = createTaskOpHandlers(
-        fakeCtx,
-        async chatId => {
-          closedChats.push(chatId)
-        },
-        subBody =>
-          subtaskHandlers.handleSubtaskArchive(subBody, archiveBody =>
-            taskHandlers.handleTaskArchive(archiveBody),
-          ),
+      const closeChatInternal = async (chatId: string) => {
+        closedChats.push(chatId)
+      }
+      const subtaskHandlers = createSubtaskOpHandlers(fakeCtx, {
+        archiveTask: input => archiveTaskInternal({ ctx: fakeCtx, closeChatInternal }, input),
+      })
+      const taskHandlers = createTaskOpHandlers(fakeCtx, input =>
+        archiveTaskInternal(
+          {
+            ctx: fakeCtx,
+            closeChatInternal,
+            archiveSubtaskLocal: subBody => subtaskHandlers.handleSubtaskArchive(subBody),
+          },
+          input,
+        ),
       )
 
       // 1. 非来源父 Task 调用 subtask.archive 被拒

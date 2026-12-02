@@ -1,0 +1,11 @@
+{
+  "name": "@starhive/android",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Starhive Android pure client app (Native Kotlin WebView + Android Keystore + SPKI-pinned loopback proxy)",
+  "scripts": {
+    "sync:web": "node scripts/sync-web.mjs",
+    "test": "vitest run scripts/android.test.mjs"
+  }
+}

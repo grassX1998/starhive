@@ -1,10 +1,9 @@
 import { mkdir } from 'node:fs/promises'
-import { connect, type Socket } from 'node:net'
+import type { Socket } from 'node:net'
 
 import {
   HOST_PROTO,
   chatIdSchema,
-  isSubagentToolCall,
   type ChatAttachment,
   type ChatBlobRef,
   type ChatEngine,
@@ -12,11 +11,9 @@ import {
   type ChatStreamEvent,
   type ChatSummary,
   type ErrorCode,
-  type HostHello,
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
-import { getBrokerVersion } from '../version.js'
 import { createEngineAdapter } from './adapters/index.js'
 import { generateHostInstance, planRecoveryExpirations } from './approvals.js'
 import type {
@@ -29,18 +26,22 @@ import { ChatOpError } from './errors.js'
 import { HostAdapterEventHandler } from './host/adapterEvents.js'
 import { HostInteractionController } from './host/approvalsAndQuestions.js'
 import { nowIso, startErrorKind } from './host/helpers.js'
+import {
+  buildHostHelloMessage,
+  connectHostSocketOnce,
+  dispatchHostOp,
+  executeHostClose,
+} from './host/ipcDispatch.js'
 import { SessionPlanWatcher } from './host/planWatcher.js'
 import { HostSendAndControlOps } from './host/sendAndControl.js'
 import { HostSessionOps } from './host/sessionOps.js'
 import {
-  buildOpSnapshot,
   checkHostLock,
   maybeCompactChatLog,
   removeHostLock,
   writeHostLock,
 } from './host/snapshotAndLog.js'
 import {
-  HOST_CAPS,
   HOST_RECOVERY_NOTE,
   type AgentHostHandle,
   type AgentHostOptions,
@@ -63,7 +64,6 @@ import {
 } from './log.js'
 import { chatSocketPath } from './socket-path.js'
 import {
-  decodeHostLines,
   encodeHostLine,
   isRecord,
   type ChatHostOp,
@@ -74,10 +74,6 @@ export { CHAT_TYPED_OP_COMMANDS, type AgentHostHandle, type AgentHostOptions } f
 
 /**
  * agent-host 进程：每个对话一个，持有唯一的事件写权限。
- *
- * - 先写 `<root>/state/chats/<chatId>/events.jsonl`（fsync）再发布；seq 单调。
- * - 运行时（含密钥）只经私有 socket 的 `runtime` 消息接收。
- * - 审批单写者：requestId=`<hostInstance>-<n>`，第一个有效决定原子消费。
  */
 class AgentHostRuntime {
   private readonly options: AgentHostOptions
@@ -97,7 +93,6 @@ class AgentHostRuntime {
   private adapterStarted = false
   private adapterReady: Promise<void> | null = null
   private runtimeUnavailableReported = false
-  /** broker 下发的运行时（catalog 合成时取默认模型）。 */
   private runtime: EngineRuntime | null = null
   private planWatcher: SessionPlanWatcher | null = null
   private socket: Socket | null = null
@@ -194,7 +189,6 @@ class AgentHostRuntime {
     const meta = await readChatMeta(this.options.root, this.options.chatId)
     if (meta === null) throw new Error(`chat meta not found: ${this.options.chatId}`)
     this.meta = meta
-    // 快照基底 + 尾日志：压缩崩溃窗口里快照可能领先于 meta，也可能尾部仍含 ≤ baseSeq 的旧事件。
     const loaded = await loadChatState(this.options.root, meta)
     this.state = loaded.state
     this.lastSeq = loaded.state.lastSeq
@@ -215,44 +209,19 @@ class AgentHostRuntime {
     )
     await writeHostLock(this.options.root, this.options.chatId, this.instance)
 
-    // 恢复：上个 host 遗留的待审批 → expired（不是拒绝）；已决定但原生未确认 → 「结果未知」。
     const recovery = planRecoveryExpirations({
       startSeq: this.lastSeq,
       pending: this.state.pending,
       pendingNativeConfirms: meta.pendingNativeConfirms,
+      questions: this.state.questions,
+      runningTools: this.state.runningTools,
       note: HOST_RECOVERY_NOTE,
+      toolOutput: () => '服务已重启，任务未完成',
     })
     if (recovery.entries.length > 0) {
       await appendChatEvents(this.options.root, meta.chatId, recovery.entries)
       for (const entry of recovery.entries) this.applyEvent(entry.seq, entry.event)
       this.publishMany(recovery.entries)
-    }
-
-    // 上个 host 遗留的问题卡同样失效：原生请求已随 host 退出，不自动重发。
-    for (const requestId of [...this.state.questions.keys()]) {
-      await this.record({
-        type: 'question_res',
-        requestId,
-        status: 'expired',
-        by: 'host',
-        summary: HOST_RECOVERY_NOTE,
-      })
-    }
-
-    // 上个 host 退出时仍处于 started/running 的工具卡（含后台任务）不会再有后续事件：按失败收尾。
-    for (const tool of [...this.state.runningTools.values()]) {
-      await this.record({
-        type: 'tool_call',
-        id: tool.id,
-        name: tool.name,
-        status: 'failed',
-        summary: tool.summary,
-        output: '服务已重启，任务未完成',
-        ...(tool.kind !== undefined ? { kind: tool.kind } : {}),
-        ...(tool.detail !== undefined ? { detail: tool.detail } : {}),
-        ...(tool.parentId !== undefined ? { parentId: tool.parentId } : {}),
-        ...(tool.childRef !== undefined ? { childRef: tool.childRef } : {}),
-      })
     }
 
     meta.pendingNativeConfirms = recovery.pendingNativeConfirms
@@ -283,10 +252,6 @@ class AgentHostRuntime {
     if (!this.hardStopped) await this.finishGracefully()
   }
 
-  // -------------------------------------------------------------------------
-  // 元数据、写屏障与事件发布
-  // -------------------------------------------------------------------------
-
   private touchMeta(): void {
     if (this.meta === null) return
     this.meta.updatedAt = new Date().toISOString()
@@ -297,19 +262,10 @@ class AgentHostRuntime {
     await writeChatMeta(this.options.root, this.meta)
   }
 
-  /**
-   * 屏障外修改 meta 后的落盘：与日志写入/压缩串行，读到的是最新的 this.meta，
-   * 不会用压缩前的旧快照把 baseSeq 等字段写回去。
-   * （`record` 已在屏障内，直接调用 `persistMeta`，不要走这里。）
-   */
   private persistMetaInBarrier(): Promise<void> {
     return this.runInWriteBarrier(() => this.persistMeta())
   }
 
-  /**
-   * 日志写入、压缩与回放读取共用同一屏障：host 是唯一写者，屏障内的读取
-   * 不会看到压缩「写了快照/推进 meta、还没截断日志」的中间态。
-   */
   private runInWriteBarrier<T>(action: () => Promise<T>): Promise<T> {
     const run = this.writeChain.then(action, action)
     this.writeChain = run.then(
@@ -333,12 +289,6 @@ class AgentHostRuntime {
     }
   }
 
-  /**
-   * 写日志（fsync）→ 应用到内存状态 → 发布。
-   *
-   * 事件可以是工厂函数：host 分配的 seq 要到屏障内才确定，消息 id 以 `m<seq>`
-   * 派生，从而天然对话内唯一、跨压缩/重启稳定（seq 已落在日志与快照里）。
-   */
   private record(event: ChatStreamEvent | ((seq: number) => ChatStreamEvent)): Promise<void> {
     return this.runInWriteBarrier(async () => {
       if (this.state === null || this.meta === null) return
@@ -402,67 +352,19 @@ class AgentHostRuntime {
     if (compacted !== null) this.meta = compacted
   }
 
-  // -------------------------------------------------------------------------
-  // socket 连接（broker 重启后自动重连）
-  // -------------------------------------------------------------------------
-
   private async connectOnce(): Promise<void> {
     if (this.closed || this.hardStopped) return
-    await new Promise<void>(resolve => {
-      const socket = connect(this.socketPath)
-      this.socket = socket
-      socket.setNoDelay(true)
-      let buffer: Buffer = Buffer.alloc(0)
-      let done = false
-      const finish = (): void => {
-        if (done) return
-        done = true
-        if (this.socket === socket) this.socket = null
-        resolve()
-      }
-
-      socket.on('connect', () => {
-        this.sendHello()
-      })
-      socket.on('data', (chunk: Buffer) => {
-        buffer = Buffer.concat([buffer, chunk])
-        const decoded = decodeHostLines(buffer, value => this.onBrokerMessage(value))
-        buffer = decoded.rest
-        if (decoded.error !== undefined) {
-          this.logger.warn(`host ipc error: ${decoded.error}`)
-          socket.destroy()
-        }
-      })
-      socket.on('error', error => {
-        this.logger.debug(`host socket error: ${error.message}`)
-      })
-      socket.on('close', () => {
-        finish()
-      })
-      this.abort.signal.addEventListener(
-        'abort',
-        () => {
-          socket.destroy()
-          finish()
-        },
-        { once: true },
-      )
-    })
-  }
-
-  private sendHello(): void {
-    if (this.meta === null) return
-    const hello: HostHello = {
-      hostProto: HOST_PROTO,
-      chatId: this.meta.chatId,
-      engine: this.meta.engine,
-      lastSeq: this.lastSeq,
-    }
-    this.publish({
-      t: 'hello',
-      ...hello,
-      caps: [...HOST_CAPS],
-      hostVersion: getBrokerVersion(),
+    await connectHostSocketOnce({
+      socketPath: this.socketPath,
+      signal: this.abort.signal,
+      logger: this.logger,
+      setSocket: socket => {
+        this.socket = socket
+      },
+      onConnect: () => {
+        if (this.meta !== null) this.publish(buildHostHelloMessage(this.meta, this.lastSeq))
+      },
+      onMessage: value => this.onBrokerMessage(value),
     })
   }
 
@@ -508,12 +410,7 @@ class AgentHostRuntime {
     this.publish({ t: 'res', id, ok: false, error: { code, message } })
   }
 
-  // -------------------------------------------------------------------------
-  // adapter 生命周期
-  // -------------------------------------------------------------------------
-
   private async reportRuntimeUnavailable(unavailable: EngineRuntimeUnavailable): Promise<void> {
-    // 适配器已启动或正在运行（如 broker 重启重连存活的 host）：不写入虚假不可用错误。
     if (this.adapter !== null || this.adapterStarted) return
     if (this.runtimeUnavailableReported) return
     this.runtimeUnavailableReported = true
@@ -552,7 +449,6 @@ class AgentHostRuntime {
         ...(this.meta.resumeId !== undefined ? { resumeId: this.meta.resumeId } : {}),
         ...(familyDir !== undefined ? { familyDir } : {}),
         ...(this.meta.forkFrom !== undefined ? { forkFrom: this.meta.forkFrom } : {}),
-        // A6：恢复后重设本对话最后选中的模型（日志状态 model_changed）。
         ...(this.state.model?.model !== undefined ? { model: this.state.model.model } : {}),
         signal: this.abort.signal,
         host: this.adapterHostApi(),
@@ -600,187 +496,57 @@ class AgentHostRuntime {
     await adapter?.close().catch(() => undefined)
   }
 
-  // -------------------------------------------------------------------------
-  // broker 操作分发与关闭收尾
-  // -------------------------------------------------------------------------
-
-  private async handleOp(id: string, op: ChatHostOp, body: unknown): Promise<void> {
-    try {
-      // 保证 runtime 消息先于任何 op 生效（adapter.start 完成后再处理 send/setMode）。
-      if (this.adapterReady !== null) await this.adapterReady
-      switch (op) {
-        case 'send':
-          await this.sendAndControl.opSend(body)
-          this.respond(id, {})
-          return
-        case 'interrupt':
-          await this.sendAndControl.opInterrupt()
-          this.respond(id, {})
-          return
-        case 'approve':
-          await this.interactions.opApprove(body)
-          this.respond(id, {})
-          return
-        case 'answer':
-          await this.interactions.opAnswer(body)
-          this.respond(id, {})
-          return
-        case 'setMode':
-          await this.sendAndControl.opSetMode(body)
-          this.respond(id, {})
-          return
-        case 'setModel':
-          await this.sendAndControl.opSetModel(body)
-          this.respond(id, {})
-          return
-        case 'queueEdit':
-          await this.sendAndControl.opQueueEdit(body)
-          this.respond(id, {})
-          return
-        case 'fork':
-          this.respond(id, await this.sessionOps.opFork(body))
-          return
-        case 'rewindFiles':
-          this.respond(id, await this.sessionOps.opRewindFiles(body))
-          return
-        case 'revert':
-          this.respond(id, await this.sessionOps.opRevert(body))
-          return
-        case 'compact':
-          await this.sessionOps.opCompact(body)
-          this.respond(id, {})
-          return
-        case 'rename':
-          await this.sessionOps.opRename(body)
-          this.respond(id, {})
-          return
-        case 'mcp':
-          this.respond(id, await this.sessionOps.opMcp(body))
-          return
-        case 'export':
-          this.respond(id, await this.sessionOps.opExport(body))
-          return
-        case 'diff':
-          this.respond(id, await this.sessionOps.opDiff(body))
-          return
-        case 'childHistory':
-          this.respond(id, await this.sessionOps.opChildHistory(body))
-          return
-        case 'stopTask':
-          this.respond(id, await this.sendAndControl.opStopTask(body))
-          return
-        case 'close':
-          await this.opClose()
-          this.respond(id, {})
-          // 先落 closedAt 并回复，再优雅关闭 socket（不 destroy，确保响应写出）。
-          this.socket?.end()
-          return
-        case 'snapshot': {
-          const result = await buildOpSnapshot(
-            {
-              root: this.options.root,
-              chatId: this.options.chatId,
-              getMeta: () => this.meta,
-              getState: () => this.state,
-              getLastSeq: () => this.lastSeq,
-              runInWriteBarrier: action => this.runInWriteBarrier(action),
-              ensureAdapterCatalog: () => this.events.ensureAdapterCatalog(),
-              refreshStateMessageActions: () => this.events.refreshStateMessageActions(),
-              refreshMessageAction: message => this.events.refreshMessageAction(message),
-            },
-            body,
-          )
-          this.respond(id, result)
-          return
-        }
-        case 'catalog':
-          this.respond(id, await this.events.buildCatalog())
-          return
-        case 'state':
-          this.respond(id, {
-            summary: this.summary(true),
-            runningTools: this.state?.runningTools.size ?? 0,
-          })
-          return
-        default:
-          this.respondError(id, 'BAD_REQUEST', `unknown chat host op: ${String(op)}`)
-      }
-    } catch (error) {
-      if (error instanceof ChatOpError) {
-        this.respondError(id, error.code, error.message)
-      } else {
-        this.logger.warn(`chat host op ${op} failed: ${(error as Error).message}`)
-        this.respondError(id, 'INTERNAL', (error as Error).message)
-      }
-    }
+  private handleOp(id: string, op: ChatHostOp, body: unknown): Promise<void> {
+    return dispatchHostOp(
+      {
+        root: this.options.root,
+        chatId: this.options.chatId,
+        logger: this.logger,
+        interactions: this.interactions,
+        events: this.events,
+        sendAndControl: this.sendAndControl,
+        sessionOps: this.sessionOps,
+        getMeta: () => this.meta,
+        getState: () => this.state,
+        getLastSeq: () => this.lastSeq,
+        getAdapterReady: () => this.adapterReady,
+        runInWriteBarrier: action => this.runInWriteBarrier(action),
+        summary: hostAlive => this.summary(hostAlive),
+        opClose: () => this.opClose(),
+        endSocket: () => this.socket?.end(),
+        respond: (reqId, resBody) => this.respond(reqId, resBody),
+        respondError: (reqId, code, msg) => this.respondError(reqId, code, msg),
+      },
+      id,
+      op,
+      body,
+    )
   }
 
   private async opClose(): Promise<void> {
-    if (this.meta === null || this.closed) return
-    if (this.meta.closedAt !== undefined) {
-      this.closed = true
-      return
-    }
-    // 先停事件消费，再由 host 自己写「中断 + pending expired」，保证在关闭 socket 前发布。
-    this.closed = true
-    this.planWatcher?.close()
-    this.planWatcher = null
-    const turnWasRunning = this.state?.turnState === 'running'
-    const turnId = this.state?.turnId
-    const { approvalIds, questionIds } = this.interactions.takePendingIdsForClose()
-    const adapter = this.adapter
-    this.adapter = null
-    this.adapterStarted = false
-    if (adapter !== null) {
-      if (turnWasRunning) await adapter.interrupt().catch(() => undefined)
-      await adapter.close().catch(() => undefined)
-    }
-    for (const requestId of approvalIds) {
-      await this.record({
-        type: 'approval_res',
-        requestId,
-        status: 'expired',
-        by: 'host',
-        note: '对话已关闭',
-      })
-    }
-    for (const requestId of questionIds) {
-      await this.record({
-        type: 'question_res',
-        requestId,
-        status: 'expired',
-        by: 'host',
-        summary: '对话已关闭',
-      })
-    }
-    for (const tool of [...(this.state?.runningTools.values() ?? [])]) {
-      await this.record({
-        type: 'tool_call',
-        id: tool.id,
-        name: tool.name,
-        status: 'failed',
-        summary: tool.summary,
-        output: isSubagentToolCall(tool)
-          ? '对话已关闭，子代理已停止'
-          : '对话已关闭，后台任务已停止',
-        ...(tool.kind !== undefined ? { kind: tool.kind } : {}),
-        ...(tool.detail !== undefined ? { detail: tool.detail } : {}),
-        ...(tool.parentId !== undefined ? { parentId: tool.parentId } : {}),
-        ...(tool.childRef !== undefined ? { childRef: tool.childRef } : {}),
-      })
-    }
-    if (turnWasRunning) {
-      await this.record({
-        type: 'turn_state',
-        state: 'interrupted',
-        reason: 'user_close',
-        ...(turnId !== undefined ? { turnId } : {}),
-      })
-    }
-    this.meta.closedAt = nowIso()
-    this.meta.updatedAt = this.meta.closedAt
-    await this.persistMetaInBarrier()
-    this.options.onClosed?.()
+    await executeHostClose({
+      getMeta: () => this.meta,
+      getState: () => this.state,
+      isClosed: () => this.closed,
+      setClosed: closed => {
+        this.closed = closed
+      },
+      closePlanWatcher: () => {
+        this.planWatcher?.close()
+        this.planWatcher = null
+      },
+      takeAdapter: () => {
+        const adapter = this.adapter
+        this.adapter = null
+        this.adapterStarted = false
+        return adapter
+      },
+      interactions: this.interactions,
+      record: event => this.record(event),
+      persistMetaInBarrier: () => this.persistMetaInBarrier(),
+      nowIso,
+      onClosed: this.options.onClosed,
+    })
   }
 
   private summary(hostAlive: boolean): ChatSummary {

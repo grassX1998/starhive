@@ -40,3 +40,9 @@ export { parseFrontmatter, parseToml, scanLocalConfigs } from './scan.js'
 export type { ScanOptions, ScanResult } from './scan.js'
 export { syncSkillRepoFromGit } from './skillRepoSync.js'
 export type { GitSkillRepoSyncInput, GitSkillRepoSyncOutput } from './skillRepoSync.js'
+export {
+  WORKSPACE_AGENT_CONFIG_KEY,
+  WorkspaceAgentConfigService,
+  emptyWorkspaceAgentConfig,
+} from './workspaceSync.js'
+export type { WorkspaceAgentConfigServiceOptions } from './workspaceSync.js'

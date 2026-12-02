@@ -1,10 +1,17 @@
-import type { UpdateRecord } from '@starhive/protocol'
+import type { PairingEndpoint, UpdateRecord } from '@starhive/protocol'
 import type { MeshUiHub, PeerRouter, ZeroHubWebController } from '@starhive/web-server'
 
 import type { BrokerDirectReleaseService } from '../releases/directReleaseService.js'
-import { BrokerRequestError } from '../rpc/router.js'
-import type { WorkspaceAgentConfigService } from '../workspace/agentConfigService.js'
+import { BrokerRequestError } from '../shared/errors.js'
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import { encodePairingToken } from '../workspace/pairing.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
+
+export interface PairingAdvertiseInfo {
+  endpoints: PairingEndpoint[]
+  serverPin: string
+  webServerPin?: string
+}
 
 export interface CreateZeroHubWebControllerParams {
   workspace: WorkspaceRuntime
@@ -12,6 +19,7 @@ export interface CreateZeroHubWebControllerParams {
   directReleases: BrokerDirectReleaseService | null
   router: PeerRouter
   uiHub: MeshUiHub
+  getPairingAdvertiseInfo?: () => PairingAdvertiseInfo | undefined
 }
 
 /**
@@ -33,6 +41,7 @@ export function createZeroHubWebController(
         hostname: req.data.hostname,
         os: req.data.os,
         arch: req.data.arch,
+        ...(req.data.deviceKind !== undefined ? { deviceKind: req.data.deviceKind } : {}),
         sasCode: req.data.sasCode,
         signPubKey: req.data.signPubKey,
         boxPubKey: req.data.boxPubKey,
@@ -55,7 +64,24 @@ export function createZeroHubWebController(
     },
 
     createWorkspaceInvite(ttlMs) {
-      return workspace.issueInviteCode(ttlMs)
+      const issued = workspace.issueInviteCode(ttlMs)
+      const adv = params.getPairingAdvertiseInfo?.()
+      if (adv === undefined || adv.endpoints.length === 0) return issued
+      const pairingToken = encodePairingToken({
+        v: 1,
+        workspaceId: issued.workspaceId,
+        endpoints: adv.endpoints,
+        serverPin: adv.serverPin,
+        ...(adv.webServerPin !== undefined ? { webServerPin: adv.webServerPin } : {}),
+        inviteCode: issued.inviteCode,
+        expiresAt: issued.expiresAt,
+      })
+      return {
+        ...issued,
+        pairingToken,
+        serverPin: adv.serverPin,
+        endpoints: adv.endpoints,
+      }
     },
 
     async approveWorkspaceJoin(requestId, body) {
@@ -68,6 +94,7 @@ export function createZeroHubWebController(
         signPubKey: pending.data.signPubKey,
         boxPubKey: pending.data.boxPubKey,
         role: body.role,
+        ...(pending.data.deviceKind !== undefined ? { deviceKind: pending.data.deviceKind } : {}),
         label: body.label ?? pending.data.hostname,
       })
       return {
