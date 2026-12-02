@@ -301,6 +301,70 @@ describe('chat.v3 第三批：消息操作菜单、暂存回退横幅与子会�
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.childBack }))
     expect(onCloseChildSession).toHaveBeenCalledTimes(1)
   })
+
+  it('已关闭对话在 catalog 不可用时仍保留带 childRef 子代理卡片的查看详情入口', () => {
+    const onOpenChildSession = vi.fn()
+    let state = createChatState({
+      deviceId: 'dev-1',
+      chatId: 'chat-closed',
+      engine: 'agy',
+      summary: {
+        chatId: 'chat-closed',
+        engine: 'agy',
+        cwd: '/repo',
+        mode: 'bypassPermissions',
+        turnState: 'idle',
+        pendingApprovals: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-02T00:00:00Z',
+        closedAt: '2026-12-02T00:00:00Z',
+        lastSeq: 1,
+      },
+    })
+    state = chatReducer(state, {
+      type: 'event',
+      seq: 1,
+      event: {
+        type: 'tool_call',
+        id: 'call_m7',
+        name: 'invoke_subagent',
+        status: 'succeeded',
+        summary: '委派子任务 M7 Reviewer',
+        kind: 'task',
+        detail: { description: 'M7 Reviewer', subagentType: 'phase-reviewer' },
+        childRef: '5b4557f0-8a71-4deb-814d-a5032c8319cf',
+      },
+    })
+
+    render(
+      <ChatView
+        state={state}
+        connectionOpen
+        deviceOnline
+        synced
+        v3={false}
+        catalog={null}
+        catalogStatus="device-unsupported"
+        attachments={[]}
+        submittingApproval={null}
+        onAttach={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+        onSend={vi.fn()}
+        onInterrupt={vi.fn()}
+        onDecide={vi.fn()}
+        onOpenChildSession={onOpenChildSession}
+        onCloseChildSession={vi.fn()}
+        onSetMode={vi.fn()}
+        onOpenDiff={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.childEnter }))
+    expect(onOpenChildSession).toHaveBeenCalledWith(
+      '5b4557f0-8a71-4deb-814d-a5032c8319cf',
+      'phase-reviewer：M7 Reviewer',
+    )
+  })
 })
 
 describe('chat.v3 第三批：排队项 replace、主动压缩、MCP 控制与改动导出抽屉', () => {

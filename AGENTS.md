@@ -45,3 +45,4 @@
 - 包（严格 6 包 DAG）：`protocol`（纯 schema / compat / domain）/ `launcher`（零依赖常驻启动器）/ `release`（制品打包与签名）/ `web-server`（可复用本地 Mesh Web BFF）/ `broker`（设备代理、Zero-Hub Workspace、Chat 引擎与 `net-front`）/ `web`（浏览器 SPA）。跨包与包内分层边界、单文件行数上限（650 行）由 `eslint.config.mjs` 强制，0 循环依赖由 `pnpm check:cycles` 强制。
 - 长期状态只放 `<root>/state/`，永远不放进 `releases/<ver>/` 版本目录。
 - 提交前验证：`pnpm check:privacy && pnpm check:cycles && pnpm typecheck && pnpm test && pnpm lint`。
+- **UI 变更强制 Playwright 端到端验证**：凡涉及 UI 的 feature 开发或 bugfix（`packages/web`、`apps/desktop`、`apps/android` 及直接影响页面交互/展示的 `broker`/`web-server` 改动），提交前除单元/集成测试外，必须在隔离的本地 `broker` + `web` 实例上通过 Playwright 在真实浏览器中完成交互路径与视觉/状态校验（含截图核查），严禁仅凭单测通过就判定修复完成。

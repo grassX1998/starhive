@@ -495,6 +495,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
             }
           >
             <ChildSessionViewer
+              key={doc.id}
               connection={props.connection ?? null}
               connectionOpen={props.connectionOpen}
               deviceId={props.deviceId ?? ''}
@@ -522,6 +523,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
             }
           >
             <SubtaskViewer
+              key={doc.id}
               connection={props.connection ?? null}
               connectionOpen={props.connectionOpen}
               doc={doc}

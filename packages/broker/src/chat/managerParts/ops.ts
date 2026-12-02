@@ -18,6 +18,7 @@ import {
   type ChatStopTaskResponse,
 } from '@starhive/protocol'
 
+import { readAgyChildHistory } from '../adapters/agy/childHistory.js'
 import { ChatOpError } from '../errors.js'
 import { withFamilyLock, type ChatMeta } from '../log.js'
 import {
@@ -263,13 +264,38 @@ export function createChatOpDispatcher(
     schema: chatDiffBodySchema,
   })
 
-  const handleChildHistory = forwardHostOp<{ chatId: string }, ChatChildHistoryResponse>({
+  const forwardChildHistory = forwardHostOp<{ chatId: string }, ChatChildHistoryResponse>({
     name: 'chat.childHistory',
     hostOp: 'childHistory',
     requireV3: true,
     hostCap: HOST_CAP_SESSION_OPS3,
     schema: chatChildHistoryBodySchema,
   })
+
+  async function handleChildHistory(body: unknown): Promise<ChatChildHistoryResponse> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.childHistory body')
+    }
+    requireV3Client(body)
+    const parsed = chatChildHistoryBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.childHistory body')
+    const meta = await ctx.requireMeta(parsed.data.chatId)
+    const runtime = ctx.runtimeFor(meta.chatId)
+    // agy 子会话历史直接落盘在 ~/.gemini/antigravity-cli/brain/<childRef>/：
+    // 已关闭对话或未拉起 host 时直接只读读取，避免被「对话已关闭」拒绝或无谓拉起进程。
+    if (meta.engine === 'agy' && (meta.closedAt !== undefined || !runtime.connected)) {
+      const result = await readAgyChildHistory({
+        childRef: parsed.data.childRef,
+        ...(parsed.data.cursor !== undefined ? { cursor: parsed.data.cursor } : {}),
+      })
+      return {
+        messages: result.messages.slice(0, 200),
+        ...(result.events !== undefined ? { events: result.events.slice(0, 500) } : {}),
+        ...(result.nextCursor !== undefined ? { nextCursor: result.nextCursor } : {}),
+      }
+    }
+    return forwardChildHistory(body)
+  }
 
   async function handleInterrupt(body: unknown): Promise<Record<string, never>> {
     if (!isRecord(body) || typeof body.chatId !== 'string') {

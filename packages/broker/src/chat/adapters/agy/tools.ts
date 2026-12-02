@@ -41,6 +41,10 @@ export class AgyToolTracker {
     return this.tools.get(toolCallId)?.path
   }
 
+  seedExistingSubagents(parentSessionId: string | undefined): void {
+    this.subagents.seedExistingSubagents(parentSessionId)
+  }
+
   pollSubagentsOnce(): Promise<void> {
     return this.subagents.pollOnce()
   }
@@ -106,8 +110,6 @@ export class AgyToolTracker {
     if (childPrefix !== undefined) {
       this.subagents.noteChildToolStatus(childPrefix.childConvId, id, status)
     }
-    if (status === state.reported) return
-    state.reported = status
 
     const content = Array.isArray(update.content) ? update.content.filter(isRecord) : []
     const diffs = content.filter(item => item.type === 'diff' && typeof item.path === 'string')
@@ -122,14 +124,23 @@ export class AgyToolTracker {
     const isTopLevelSubagent =
       parentId === undefined &&
       (state.name === 'invoke_subagent' || presentation.kind === 'task')
+    const sameReportedStatus = status === state.reported
+    if (sameReportedStatus && !(isTopLevelSubagent && status === 'running')) return
+    state.reported = status
+
     if (isTopLevelSubagent) {
       const role =
         stringField(rawInput.Role) ??
+        stringField(rawInput.role) ??
         stringField(rawInput.description) ??
         (state.title.length > 0 ? state.title : '子代理任务')
-      const typeName = stringField(rawInput.TypeName) ?? stringField(rawInput.subagent_type)
+      const typeName =
+        stringField(rawInput.TypeName) ??
+        stringField(rawInput.typeName) ??
+        stringField(rawInput.type_name) ??
+        stringField(rawInput.subagent_type)
       if (status === 'running') {
-        const tracked = this.subagents.registerSpawn(
+        const { record: tracked, metadataChanged } = this.subagents.registerSpawn(
           {
             toolId: id,
             name: state.name,
@@ -143,6 +154,7 @@ export class AgyToolTracker {
           },
           cb,
         )
+        if (sameReportedStatus && !metadataChanged) return
         const childRef = tracked.childRef ?? extractedChildRef
         cb.emit({
           type: 'tool_call',
@@ -158,7 +170,7 @@ export class AgyToolTracker {
         return
       }
       if (status === 'succeeded') {
-        this.subagents.registerSpawn(
+        const { metadataChanged } = this.subagents.registerSpawn(
           {
             toolId: id,
             name: state.name,
@@ -172,7 +184,7 @@ export class AgyToolTracker {
           },
           cb,
         )
-        if (this.subagents.handleLaunchCompleted(id, extractedChildRef, cb)) {
+        if (this.subagents.handleLaunchCompleted(id, extractedChildRef, cb, metadataChanged)) {
           this.tools.delete(id)
           return
         }

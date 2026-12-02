@@ -49,6 +49,13 @@ import { useChatScrollWindow } from './useChatScrollWindow'
 export { chatErrorText, type ChatCatalogStatus }
 
 const KNOWN_CATALOG_FEATURES = new Set<string>(CHAT_CATALOG_FEATURES)
+const CLOSED_REPLAY_FEATURES: ReadonlySet<ChatCatalogFeature> = new Set([
+  'subagents',
+  'toolOutput',
+  'childHistory',
+  'reasoningEnd',
+  'compaction',
+])
 
 function catalogFeatureSet(
   catalog: ChatCatalogResponse | null | undefined,
@@ -176,7 +183,10 @@ export interface ChatViewProps {
 export function ChatView(props: ChatViewProps): ReactNode {
   const { state } = props
   const v3 = props.v3 === true
+  const closedChat = state.summary?.closedAt !== undefined
   const features = catalogFeatureSet(props.catalog, v3)
+  const listV3 = v3 || closedChat
+  const listFeatures = v3 ? features : closedChat ? CLOSED_REPLAY_FEATURES : features
   const [internalSheet, setInternalSheet] = useState<CatalogSheetKind | null>(null)
   const sheet = props.sheet !== undefined ? props.sheet : internalSheet
   const setSheet = (next: CatalogSheetKind | null): void => {
@@ -205,9 +215,9 @@ export function ChatView(props: ChatViewProps): ReactNode {
   } = useChatScrollWindow({
     viewKey,
     displayItems,
-    v3,
-    hasSubagents: features.has('subagents'),
-    hasToolOutput: features.has('toolOutput'),
+    v3: listV3,
+    hasSubagents: listFeatures.has('subagents'),
+    hasToolOutput: listFeatures.has('toolOutput'),
     synced: props.synced,
     hasRemoteOlder,
     loadingOlderHistory: props.loadingOlderHistory === true,
@@ -385,10 +395,10 @@ export function ChatView(props: ChatViewProps): ReactNode {
                   ? { onOpenChildSession: props.onOpenChildSession }
                   : {})}
                 loadImage={props.loadImage}
-                {...(v3 && props.loadBlob !== undefined ? { loadBlob: props.loadBlob } : {})}
+                {...(listV3 && props.loadBlob !== undefined ? { loadBlob: props.loadBlob } : {})}
                 {...(focusTarget === undefined ? {} : { focusTarget })}
-                v3={v3}
-                features={features}
+                v3={listV3}
+                features={listFeatures}
               />
             </>
           )}

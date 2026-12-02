@@ -332,4 +332,51 @@ describe('AgentInspectorPanel', () => {
     fireEvent.click(stopButtons[1]!)
     expect(onStopTask).toHaveBeenCalledWith('tool-bg-run', undefined)
   })
+
+  it('点击带有 childRef 的子 Agent 卡片主体直接打开子会话细节，无 childRef 时回退定位', () => {
+    const onOpenChildSession = vi.fn()
+    const onFocusTool = vi.fn()
+    render(
+      <AgentInspectorPanel
+        onOpenChildSession={onOpenChildSession}
+        onFocusTool={onFocusTool}
+        snapshot={makeSnapshot({
+          engine: 'agy',
+          subagents: [
+            {
+              kind: 'tool',
+              id: 'sub-with-ref',
+              toolId: 'call_m7',
+              name: 'invoke_subagent',
+              toolKind: 'task',
+              status: 'succeeded',
+              summary: '委派子任务 M7 Reviewer',
+              detail: { description: 'M7 Reviewer', subagentType: 'phase-reviewer' },
+              childRef: '5b4557f0-8a71-4deb-814d-a5032c8319cf',
+            },
+            {
+              kind: 'tool',
+              id: 'sub-without-ref',
+              toolId: 'call_m1',
+              name: 'invoke_subagent',
+              toolKind: 'task',
+              status: 'succeeded',
+              summary: '委派子任务 M1 Reviewer',
+              detail: { description: 'M1 Reviewer', subagentType: 'phase-reviewer' },
+            },
+          ],
+        })}
+      />,
+    )
+
+    fireEvent.click(screen.getByText('phase-reviewer：M7 Reviewer'))
+    expect(onOpenChildSession).toHaveBeenCalledWith(
+      '5b4557f0-8a71-4deb-814d-a5032c8319cf',
+      'phase-reviewer：M7 Reviewer',
+    )
+    expect(onFocusTool).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByText('phase-reviewer：M1 Reviewer'))
+    expect(onFocusTool).toHaveBeenCalledWith('call_m1')
+  })
 })
