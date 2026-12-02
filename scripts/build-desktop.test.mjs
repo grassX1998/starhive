@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { generateKeyPairSync, verify as cryptoVerify } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -9,11 +10,16 @@ import { afterEach, describe, expect, it } from 'vitest'
 import builderConfig from '../apps/desktop/electron-builder.config.mjs'
 import { assembleReleaseBundle } from './assemble-release-bundle.mjs'
 import {
+  buildDesktopBundleFromDirs,
+  parseDesktopBundleArgs,
+} from './build-desktop-bundle.mjs'
+import {
   SUPPORTED_DESKTOP_TARGETS,
   buildElectronBuilderEnv,
   isAllowedDesktopReleaseFile,
   parseDesktopBuildArgs,
   resolveElectronBuilderArgs,
+  stageDesktopBundleTrust,
 } from './build-desktop.mjs'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
@@ -29,6 +35,7 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
   it('real Node ESM CLI entrypoints (--help) link and execute cleanly with zero export errors', () => {
     for (const script of [
       'scripts/build-desktop.mjs',
+      'scripts/build-desktop-bundle.mjs',
       'scripts/build-android.mjs',
       'scripts/assemble-release-bundle.mjs',
     ]) {
@@ -124,8 +131,9 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
     const winNodeDir = join(inDir, 'release-node-win')
     const macDir = join(inDir, 'release-desktop-mac')
     const winDeskDir = join(inDir, 'release-desktop-win-x64')
+    const bundleDir = join(inDir, 'release-desktop-bundle')
     const androidDir = join(inDir, 'release-android-arm64')
-    for (const d of [posixDir, winNodeDir, macDir, winDeskDir, androidDir]) {
+    for (const d of [posixDir, winNodeDir, macDir, winDeskDir, bundleDir, androidDir]) {
       mkdirSync(d, { recursive: true })
     }
 
@@ -164,6 +172,10 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
     writeFileSync(join(macDir, 'latest-mac.yml'), 'version: 0.27.0\n')
     writeFileSync(join(winDeskDir, 'Starhive-Setup-0.27.0-win-x64.exe'), 'w1')
     writeFileSync(join(winDeskDir, 'latest.yml'), 'version: 0.27.0\n')
+    writeFileSync(join(bundleDir, 'starhive-desktop-bundle-0.27.0-any.tgz'), 'b1')
+    writeFileSync(join(bundleDir, 'latest-desktop-bundle.json'), '{"version":"0.27.0"}\n')
+    writeFileSync(join(bundleDir, 'latest-desktop-bundle.json.sig'), 'sig\n')
+    writeFileSync(join(bundleDir, 'release-signing.pub.pem'), pubPem)
     writeFileSync(join(androidDir, 'Starhive-0.27.0-android-arm64.apk'), 'a1')
     writeFileSync(join(androidDir, 'Starhive-0.27.0-android-arm64.apk.sha256'), 'abc  apk\n')
 
@@ -199,6 +211,7 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
     expect(workflow).toContain('build-desktop-mac:')
     expect(workflow).toContain('install-desktop-mac.sh')
     expect(workflow).toContain('build-desktop-win:')
+    expect(workflow).toContain('build-desktop-bundle:')
     expect(workflow).toContain('build-android:')
     expect(workflow).toContain('publish-release:')
     expect(workflow).toContain('assemble-release-bundle.mjs')
@@ -206,4 +219,48 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
     expect(workflow).not.toContain('onlyBuiltDependencies')
     expect(workflow).not.toContain('merge-multiple: true')
   })
+
+  it('builds Ed25519-signed cross-platform desktop OTA bundle and embeds public key only into bundle-trust.json', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'starhive-ota-build-'))
+    cleanups.push(() => rmSync(tmp, { recursive: true, force: true }))
+    const webDir = join(tmp, 'web')
+    const hostPath = join(tmp, 'desktop-host.mjs')
+    const outDir = join(tmp, 'out')
+    const resDir = join(tmp, 'resources')
+    mkdirSync(webDir, { recursive: true })
+    writeFileSync(join(webDir, 'index.html'), '<html><body>v0.29.0</body></html>')
+    writeFileSync(hostPath, 'export const ok = true\n')
+
+    const kp = generateKeyPairSync('ed25519')
+    const privPem = kp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+
+    expect(parseDesktopBundleArgs(['--version', 'v0.29.0', '--shell-api-version', '2'])).toMatchObject({
+      version: '0.29.0',
+      shellApiVersion: 2,
+      minShellVersion: '0.0.0',
+    })
+
+    const built = await buildDesktopBundleFromDirs({
+      version: '0.29.0',
+      webDir,
+      hostScriptPath: hostPath,
+      outDir,
+      privateKeyPem: privPem,
+    })
+    expect(built.artifactFile).toBe('starhive-desktop-bundle-0.29.0-any.tgz')
+    const manifestBytes = readFileSync(built.manifestPath)
+    const sigBase64 = readFileSync(built.sigPath, 'utf8').trim()
+    const pubPem = readFileSync(built.pubKeyPath, 'utf8')
+    expect(cryptoVerify(null, manifestBytes, pubPem, Buffer.from(sigBase64, 'base64'))).toBe(true)
+
+    const trustRes = await stageDesktopBundleTrust({
+      targetDir: resDir,
+      signingKeyEnv: Buffer.from(privPem, 'utf8').toString('base64'),
+    })
+    expect(trustRes.keyCount).toBe(1)
+    const trustText = readFileSync(trustRes.outPath, 'utf8')
+    expect(trustText).not.toContain('PRIVATE KEY')
+    const trustJson = JSON.parse(trustText)
+    expect(trustJson.trustedPublicKeys).toEqual([pubPem])
+  }, 30_000)
 })

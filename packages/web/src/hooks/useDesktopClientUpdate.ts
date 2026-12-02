@@ -30,6 +30,8 @@ export function useDesktopClientUpdate(
   const installUpdate = useCallback(async (): Promise<void> => {
     if (!isDesktop) return
     await bridge.installUpdate()
+    const nextVer = await bridge.getAppVersion().catch(() => undefined)
+    if (nextVer !== undefined) setAppVersion(nextVer)
   }, [bridge, isDesktop])
 
   const checkForUpdates = useCallback(async (): Promise<DesktopUpdateState> => {
@@ -47,13 +49,19 @@ export function useDesktopClientUpdate(
       if (!active) return
       setUpdateState(next)
       if (next.status === 'downloaded') {
-        const key = next.version ?? 'latest'
+        const key = `${next.mode ?? 'shell'}:${next.version ?? 'latest'}`
         if (notifiedVersionRef.current !== key) {
           notifiedVersionRef.current = key
           const label = next.version ? `v${next.version}` : '新版本'
-          showToastRef.current?.(`桌面客户端 ${label} 已下载就绪`, '立即重启更新', () => {
-            void bridge.installUpdate()
-          })
+          if (next.mode === 'hot') {
+            showToastRef.current?.(`桌面客户端 ${label} 热更新已就绪`, '立即热更新', () => {
+              void bridge.installUpdate()
+            })
+          } else {
+            showToastRef.current?.(`桌面客户端 ${label} 已下载就绪`, '立即重启更新', () => {
+              void bridge.installUpdate()
+            })
+          }
         }
       }
     }

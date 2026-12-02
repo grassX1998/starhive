@@ -43,24 +43,35 @@ export function DesktopClientUpdateCard(props: DesktopClientUpdateCardProps): Re
     }
   }
 
-  let subtitle = '已开启后台自动检查与下载更新'
+  const isHot = updateState.mode === 'hot'
+  let subtitle = '已开启后台自动检查与免重装热更新'
   if (updateState.status === 'checking') {
     subtitle = '正在检查 GitHub Releases 最新版本…'
   } else if (updateState.status === 'available') {
-    subtitle = `发现新版本 v${updateState.version ?? ''}，准备下载…`
+    subtitle = isHot
+      ? `发现新版本 v${updateState.version ?? ''}（免重装热更新），准备下载…`
+      : `发现新版本 v${updateState.version ?? ''}，准备下载…`
   } else if (updateState.status === 'downloading') {
-    subtitle = `正在下载 v${updateState.version ?? ''}（${updateState.progress ?? 0}%）…`
+    subtitle = isHot
+      ? `正在下载热更新包 v${updateState.version ?? ''}（${updateState.progress ?? 0}%）…`
+      : `正在下载 v${updateState.version ?? ''}（${updateState.progress ?? 0}%）…`
   } else if (updateState.status === 'downloaded') {
-    subtitle = `新版本 v${updateState.version ?? ''} 已完成校验并就绪，重启后自动生效`
+    subtitle = isHot
+      ? `热更新包 v${updateState.version ?? ''} 已通过 Ed25519 验签就绪，无需重装客户端`
+      : `新版本 v${updateState.version ?? ''} 已完成校验并就绪，重启后自动生效`
   } else if (updateState.status === 'error') {
     subtitle = `更新检查异常：${updateState.error ?? '请稍后重试'}`
   }
 
   const buttonLabel =
     installing
-      ? '正在安装重启…'
+      ? isHot
+        ? '正在热更新…'
+        : '正在安装重启…'
       : updateState.status === 'downloaded'
-        ? `安装并重启 v${updateState.version ?? ''}`
+        ? isHot
+          ? `立即热更新 v${updateState.version ?? ''}`
+          : `安装并重启 v${updateState.version ?? ''}`
         : updateState.status === 'downloading'
           ? `下载中 ${updateState.progress ?? 0}%`
           : updateState.status === 'checking' || updateState.status === 'available'

@@ -27,6 +27,10 @@ export default {
       from: 'resources/web',
       to: 'web',
     },
+    {
+      from: 'resources/bundle-trust.json',
+      to: 'bundle-trust.json',
+    },
   ],
   asar: true,
   publish: [

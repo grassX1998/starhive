@@ -1,0 +1,590 @@
+import {
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { join } from 'node:path'
+
+import {
+  DESKTOP_SHELL_API_VERSION,
+  computeFileSha256Hex,
+  extractBundleTarGzStrict,
+  parseEd25519PublicKey,
+  sha256HexMatches,
+  verifySignedBundleManifest,
+  type DesktopBundleManifest,
+} from './bundleCrypto.js'
+import {
+  DEFAULT_DESKTOP_RELEASE_OWNER,
+  DEFAULT_DESKTOP_RELEASE_REPO,
+  compareSemver,
+} from './macSelfUpdater.js'
+import type { DesktopUpdateState } from './types.js'
+
+export interface DesktopRuntimePaths {
+  /** 当前生效的业务版本号（热更后为热更包版本，否则等于壳版本）。 */
+  version: string
+  /** 当前 Electron 安装包壳版本号。 */
+  shellVersion: string
+  /** 当前生效的静态 Web SPA 目录。 */
+  webDir: string
+  /** 当前生效的纯 JS `desktop-host.mjs` 绝对路径。 */
+  hostScriptPath: string
+  /** 当前运行时来源：`builtin` 为安装包内置，`bundle` 为热更新槽位。 */
+  source: 'builtin' | 'bundle'
+}
+
+export interface DesktopBundleTrustConfig {
+  shellApiVersion: number
+  trustedPublicKeys: string[]
+}
+
+interface BundleStateFile {
+  schemaVersion: 1
+  activeVersion?: string
+  pendingVersion?: string
+  previousVersion?: string
+  badVersions: string[]
+}
+
+interface BundleMetaFile {
+  version: string
+  sha256: string
+  signerFingerprint: string
+  installedAt: string
+}
+
+export interface DesktopBundleManagerOptions {
+  resourcesDir: string
+  userDataDir: string
+  shellVersion: string
+}
+
+function readTrustFile(filePath: string): { shellApiVersion?: number; keys: string[] } {
+  if (!existsSync(filePath)) return { keys: [] }
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as {
+      shellApiVersion?: unknown
+      trustedPublicKeys?: unknown
+    }
+    const keys: string[] = []
+    if (Array.isArray(parsed.trustedPublicKeys)) {
+      for (const item of parsed.trustedPublicKeys) {
+        if (typeof item === 'string' && parseEd25519PublicKey(item) !== null) {
+          keys.push(item.trim())
+        }
+      }
+    }
+    const shellApiVersion =
+      typeof parsed.shellApiVersion === 'number' &&
+      Number.isInteger(parsed.shellApiVersion) &&
+      parsed.shellApiVersion >= 1
+        ? parsed.shellApiVersion
+        : undefined
+    return { ...(shellApiVersion !== undefined ? { shellApiVersion } : {}), keys }
+  } catch {
+    return { keys: [] }
+  }
+}
+
+/**
+ * 加载桌面热更新受信 Ed25519 公钥：
+ * - 优先从只读打包目录 `resources/bundle-trust.json` 读取内置公钥；
+ * - 可选合并 `userData/bundle-trust.json` 中用户显式追加的受信公钥（仅接受合法 Ed25519 公钥）。
+ */
+export function loadDesktopBundleTrust(
+  resourcesDir: string,
+  userDataDir: string,
+): DesktopBundleTrustConfig {
+  const builtin = readTrustFile(join(resourcesDir, 'bundle-trust.json'))
+  const user = readTrustFile(join(userDataDir, 'bundle-trust.json'))
+  const seen = new Set<string>()
+  const trustedPublicKeys: string[] = []
+  for (const key of [...builtin.keys, ...user.keys]) {
+    if (seen.has(key)) continue
+    seen.add(key)
+    trustedPublicKeys.push(key)
+  }
+  return {
+    shellApiVersion: builtin.shellApiVersion ?? DESKTOP_SHELL_API_VERSION,
+    trustedPublicKeys,
+  }
+}
+
+function atomicWriteJson(filePath: string, data: unknown): void {
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`
+  writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
+  renameSync(tmpPath, filePath)
+}
+
+/**
+ * 桌面客户端热更新槽位管理器：
+ * - 负责 `userData/bundles/` 状态持久化、版本解析、坏版本隔离、启动自愈回滚与旧版清理；
+ * - 仅当热更包版本严格高于内置壳版本、未在坏版本黑名单中且产物完整时才会激活。
+ */
+export class DesktopBundleManager {
+  private readonly bundlesDir: string
+  private readonly versionsDir: string
+  private readonly statePath: string
+  private readonly shellVersion: string
+  private readonly builtinWebDir: string
+  private readonly builtinHostScriptPath: string
+  private state: BundleStateFile
+
+  constructor(options: DesktopBundleManagerOptions) {
+    this.bundlesDir = join(options.userDataDir, 'bundles')
+    this.versionsDir = join(this.bundlesDir, 'versions')
+    this.statePath = join(this.bundlesDir, 'state.json')
+    this.shellVersion = options.shellVersion
+    this.builtinWebDir = join(options.resourcesDir, 'web')
+    this.builtinHostScriptPath = join(options.resourcesDir, 'host', 'desktop-host.mjs')
+    this.state = this.loadState()
+  }
+
+  private loadState(): BundleStateFile {
+    if (!existsSync(this.statePath)) {
+      return { schemaVersion: 1, badVersions: [] }
+    }
+    try {
+      const parsed = JSON.parse(readFileSync(this.statePath, 'utf8')) as Partial<BundleStateFile>
+      return {
+        schemaVersion: 1,
+        ...(typeof parsed.activeVersion === 'string' ? { activeVersion: parsed.activeVersion } : {}),
+        ...(typeof parsed.pendingVersion === 'string'
+          ? { pendingVersion: parsed.pendingVersion }
+          : {}),
+        ...(typeof parsed.previousVersion === 'string'
+          ? { previousVersion: parsed.previousVersion }
+          : {}),
+        badVersions: Array.isArray(parsed.badVersions)
+          ? parsed.badVersions.filter((v): v is string => typeof v === 'string')
+          : [],
+      }
+    } catch {
+      return { schemaVersion: 1, badVersions: [] }
+    }
+  }
+
+  private saveState(): void {
+    mkdirSync(this.bundlesDir, { recursive: true, mode: 0o700 })
+    atomicWriteJson(this.statePath, this.state)
+  }
+
+  getBuiltinRuntime(): DesktopRuntimePaths {
+    return {
+      version: this.shellVersion,
+      shellVersion: this.shellVersion,
+      webDir: this.builtinWebDir,
+      hostScriptPath: this.builtinHostScriptPath,
+      source: 'builtin',
+    }
+  }
+
+  getVersionDir(version: string): string {
+    return join(this.versionsDir, version)
+  }
+
+  private resolveBundleRuntimeIfValid(version: string | undefined): DesktopRuntimePaths | null {
+    if (version === undefined) return null
+    if (this.state.badVersions.includes(version)) return null
+    // 若用户已覆盖安装更新的完整 Electron 壳，则不再沿用更旧的热更包。
+    if (compareSemver(version, this.shellVersion) <= 0) return null
+    const dir = this.getVersionDir(version)
+    const webDir = join(dir, 'web')
+    const hostScriptPath = join(dir, 'host', 'desktop-host.mjs')
+    if (!existsSync(join(webDir, 'index.html')) || !existsSync(hostScriptPath)) {
+      return null
+    }
+    return {
+      version,
+      shellVersion: this.shellVersion,
+      webDir,
+      hostScriptPath,
+      source: 'bundle',
+    }
+  }
+
+  /** 启动时解析运行时：若检测到上次切入的新热更包未完成健康确认（崩溃/异常退出），自动回滚并拉黑。 */
+  resolveStartupRuntime(): DesktopRuntimePaths {
+    if (
+      this.state.pendingVersion !== undefined &&
+      this.state.pendingVersion === this.state.activeVersion
+    ) {
+      return this.rollbackActiveBundle()
+    }
+    return this.getActiveRuntime()
+  }
+
+  getActiveRuntime(): DesktopRuntimePaths {
+    return this.resolveBundleRuntimeIfValid(this.state.activeVersion) ?? this.getBuiltinRuntime()
+  }
+
+  isBadVersion(version: string): boolean {
+    return this.state.badVersions.includes(version)
+  }
+
+  hasVerifiedStagedBundle(version: string, expectedSha256: string): boolean {
+    const dir = this.getVersionDir(version)
+    const metaPath = join(dir, 'bundle-meta.json')
+    if (
+      !existsSync(join(dir, 'web', 'index.html')) ||
+      !existsSync(join(dir, 'host', 'desktop-host.mjs')) ||
+      !existsSync(metaPath)
+    ) {
+      return false
+    }
+    try {
+      const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as Partial<BundleMetaFile>
+      return meta.version === version && typeof meta.sha256 === 'string' && sha256HexMatches(meta.sha256, expectedSha256)
+    } catch {
+      return false
+    }
+  }
+
+  /** 安全解包已验签的 `.tgz` 到 `versions/<version>` 并校验关键入口文件齐全。 */
+  async stageVerifiedBundle(
+    version: string,
+    tgzPath: string,
+    meta: { sha256: string; signerFingerprint: string },
+  ): Promise<string> {
+    mkdirSync(this.versionsDir, { recursive: true, mode: 0o700 })
+    const destDir = this.getVersionDir(version)
+    await extractBundleTarGzStrict(tgzPath, destDir)
+
+    const webIndex = join(destDir, 'web', 'index.html')
+    const hostEntry = join(destDir, 'host', 'desktop-host.mjs')
+    if (!existsSync(webIndex) || !existsSync(hostEntry)) {
+      rmSync(destDir, { recursive: true, force: true })
+      throw new Error('热更新包缺少 web/index.html 或 host/desktop-host.mjs，已中止激活')
+    }
+    const metaDoc: BundleMetaFile = {
+      version,
+      sha256: meta.sha256,
+      signerFingerprint: meta.signerFingerprint,
+      installedAt: new Date().toISOString(),
+    }
+    atomicWriteJson(join(destDir, 'bundle-meta.json'), metaDoc)
+    return destDir
+  }
+
+  /** 将目标版本标记为激活且待健康确认（pendingVersion），返回新的运行时路径。 */
+  beginActivateBundle(version: string): DesktopRuntimePaths {
+    const prev = this.getActiveRuntime()
+    const nextState: BundleStateFile = {
+      schemaVersion: 1,
+      activeVersion: version,
+      pendingVersion: version,
+      ...(prev.source === 'bundle' && prev.version !== version
+        ? { previousVersion: prev.version }
+        : {}),
+      badVersions: this.state.badVersions.filter(v => v !== version),
+    }
+    this.state = nextState
+    const nextRuntime = this.resolveBundleRuntimeIfValid(version)
+    if (nextRuntime === null) {
+      throw new Error(`热更新版本 v${version} 不可激活或已损坏`)
+    }
+    this.saveState()
+    return nextRuntime
+  }
+
+  /** 标记当前激活的热更新包已健康运行，并清理多余旧版本目录。 */
+  confirmActiveBundle(): void {
+    if (this.state.pendingVersion !== undefined) {
+      delete this.state.pendingVersion
+      this.saveState()
+    }
+    this.pruneOldVersions()
+  }
+
+  /** 当前激活热更包启动失败或短时间崩溃时调用：拉黑坏版本并回滚到上一健康版本或内置基线。 */
+  rollbackActiveBundle(): DesktopRuntimePaths {
+    const bad = this.state.activeVersion ?? this.state.pendingVersion
+    if (bad !== undefined && !this.state.badVersions.includes(bad)) {
+      this.state.badVersions.push(bad)
+    }
+    const candidatePrev = this.state.previousVersion
+    delete this.state.pendingVersion
+    delete this.state.previousVersion
+    if (candidatePrev !== undefined && this.resolveBundleRuntimeIfValid(candidatePrev) !== null) {
+      this.state.activeVersion = candidatePrev
+    } else {
+      delete this.state.activeVersion
+    }
+    this.saveState()
+    return this.getActiveRuntime()
+  }
+
+  private pruneOldVersions(): void {
+    if (!existsSync(this.versionsDir)) return
+    const keep = new Set<string>()
+    if (this.state.activeVersion !== undefined) keep.add(this.state.activeVersion)
+    if (this.state.previousVersion !== undefined) keep.add(this.state.previousVersion)
+    for (const entry of readdirSync(this.versionsDir)) {
+      if (keep.has(entry) || entry.startsWith('.staging-')) continue
+      rmSync(join(this.versionsDir, entry), { recursive: true, force: true })
+    }
+  }
+}
+
+export type BundleCheckOutcome =
+  | { kind: 'up-to-date' }
+  | { kind: 'downloaded'; version: string }
+  | { kind: 'requires-shell-update'; version: string; reason: string }
+  | { kind: 'unavailable' }
+  | { kind: 'error'; error: string }
+
+export interface DesktopBundleUpdaterOptions {
+  bundleManager: DesktopBundleManager
+  trustedPublicKeys: readonly string[]
+  shellApiVersion: number
+  userDataDir: string
+  owner?: string
+  repo?: string
+  onStateChange: (state: DesktopUpdateState) => void
+  onApplyHotBundle: (runtime: DesktopRuntimePaths) => Promise<void>
+  fetchImpl?: typeof fetch
+}
+
+export interface DesktopBundleUpdaterController {
+  getState(): DesktopUpdateState
+  hasDownloadedUpdate(): boolean
+  checkAndDownload(): Promise<BundleCheckOutcome>
+  applyDownloadedBundle(): Promise<void>
+}
+
+/**
+ * 桌面客户端纯 JS 热更新控制器：
+ * - 拉取 `latest-desktop-bundle.json` + `.sig` 并严格 Ed25519 验签；
+ * - 若 `shellApiVersion` / `minShellVersion` 超出当前壳能力，返回 `requires-shell-update` 交由上层走整包更新；
+ * - 否则流式下载 `.tgz`、校验 SHA-256 并安全解包，点击应用后原地热切换且失败自动回滚。
+ */
+export function createDesktopBundleUpdater(
+  options: DesktopBundleUpdaterOptions,
+): DesktopBundleUpdaterController {
+  const owner = options.owner ?? DEFAULT_DESKTOP_RELEASE_OWNER
+  const repo = options.repo ?? DEFAULT_DESKTOP_RELEASE_REPO
+  const fetchFn = options.fetchImpl ?? fetch
+  const downloadsDir = join(options.userDataDir, 'bundles', 'downloads')
+
+  let state: DesktopUpdateState = { status: 'idle' }
+  let pendingManifest: DesktopBundleManifest | null = null
+  let inFlightCheck: Promise<BundleCheckOutcome> | null = null
+  let applying = false
+
+  const updateState = (next: DesktopUpdateState): DesktopUpdateState => {
+    state = next
+    options.onStateChange(next)
+    return next
+  }
+
+  const downloadTgzAndVerify = async (manifest: DesktopBundleManifest): Promise<string> => {
+    mkdirSync(downloadsDir, { recursive: true, mode: 0o700 })
+    const tgzPath = join(downloadsDir, manifest.artifactFile)
+    if (existsSync(tgzPath)) {
+      const existingSha = await computeFileSha256Hex(tgzPath).catch(() => '')
+      if (sha256HexMatches(existingSha, manifest.sha256)) {
+        return tgzPath
+      }
+      rmSync(tgzPath, { force: true })
+    }
+
+    const downloadUrl = `https://github.com/${owner}/${repo}/releases/download/v${encodeURIComponent(manifest.version)}/${encodeURIComponent(manifest.artifactFile)}`
+    const activeVer = options.bundleManager.getActiveRuntime().version
+    const res = await fetchFn(downloadUrl, {
+      redirect: 'follow',
+      headers: { 'user-agent': `Starhive-Desktop/${activeVer}` },
+    })
+    if (!res.ok || res.body === null) {
+      throw new Error(`下载热更新包失败（HTTP ${String(res.status)}）`)
+    }
+
+    const totalBytes = Number(res.headers.get('content-length') ?? manifest.sizeBytes)
+    const partPath = `${tgzPath}.part.${process.pid}.${Date.now()}`
+    const writer = createWriteStream(partPath, { mode: 0o600 })
+    const reader = res.body.getReader()
+    let downloadedBytes = 0
+    let lastPercent = -1
+
+    try {
+      for (;;) {
+        const chunk = await reader.read()
+        if (chunk.done) break
+        const buf = Buffer.from(chunk.value)
+        downloadedBytes += buf.byteLength
+        if (!writer.write(buf)) {
+          await new Promise<void>((resolveDrain, rejectDrain) => {
+            writer.once('drain', resolveDrain)
+            writer.once('error', rejectDrain)
+          })
+        }
+        if (totalBytes > 0) {
+          const percent = Math.min(99, Math.round((downloadedBytes / totalBytes) * 100))
+          if (percent !== lastPercent) {
+            lastPercent = percent
+            updateState({
+              status: 'downloading',
+              version: manifest.version,
+              progress: percent,
+              mode: 'hot',
+            })
+          }
+        }
+      }
+      await new Promise<void>((resolveEnd, rejectEnd) => {
+        writer.once('error', rejectEnd)
+        writer.end(() => resolveEnd())
+      })
+    } catch (error) {
+      writer.destroy()
+      rmSync(partPath, { force: true })
+      throw error
+    }
+
+    const actualSha = await computeFileSha256Hex(partPath)
+    if (!sha256HexMatches(actualSha, manifest.sha256)) {
+      rmSync(partPath, { force: true })
+      throw new Error('热更新包 SHA-256 校验失败，已中止安装')
+    }
+    renameSync(partPath, tgzPath)
+    return tgzPath
+  }
+
+  const runCheck = async (): Promise<BundleCheckOutcome> => {
+    if (options.trustedPublicKeys.length === 0) {
+      return { kind: 'unavailable' }
+    }
+    try {
+      updateState({ status: 'checking' })
+      const base = `https://github.com/${owner}/${repo}/releases/latest/download`
+      const headers = {
+        'user-agent': `Starhive-Desktop/${options.bundleManager.getActiveRuntime().version}`,
+      }
+      const [manifestRes, sigRes] = await Promise.all([
+        fetchFn(`${base}/latest-desktop-bundle.json`, { redirect: 'follow', headers }),
+        fetchFn(`${base}/latest-desktop-bundle.json.sig`, { redirect: 'follow', headers }),
+      ])
+      if (manifestRes.status === 404 || sigRes.status === 404) {
+        return { kind: 'unavailable' }
+      }
+      if (!manifestRes.ok || !sigRes.ok) {
+        const msg = `获取热更新清单失败（HTTP ${String(manifestRes.status)}/${String(sigRes.status)}）`
+        updateState({ status: 'error', error: msg })
+        return { kind: 'error', error: msg }
+      }
+
+      const manifestBytes = new Uint8Array(await manifestRes.arrayBuffer())
+      const sigText = (await sigRes.text()).trim()
+      const verified = verifySignedBundleManifest(
+        manifestBytes,
+        sigText,
+        options.trustedPublicKeys,
+      )
+      if (!verified.ok) {
+        updateState({ status: 'error', error: verified.error })
+        return { kind: 'error', error: verified.error }
+      }
+
+      const { manifest, signerFingerprint } = verified
+      const activeRuntime = options.bundleManager.getActiveRuntime()
+
+      if (
+        manifest.shellApiVersion > options.shellApiVersion ||
+        compareSemver(activeRuntime.shellVersion, manifest.minShellVersion) < 0
+      ) {
+        pendingManifest = null
+        return {
+          kind: 'requires-shell-update',
+          version: manifest.version,
+          reason: `需要更新客户端宿主（要求 shellApiVersion=${String(manifest.shellApiVersion)}, minShellVersion=${manifest.minShellVersion}）`,
+        }
+      }
+
+      if (compareSemver(manifest.version, activeRuntime.version) <= 0) {
+        pendingManifest = null
+        updateState({ status: 'idle' })
+        return { kind: 'up-to-date' }
+      }
+
+      if (options.bundleManager.isBadVersion(manifest.version)) {
+        const msg = `热更新版本 v${manifest.version} 此前启动异常已被跳过`
+        updateState({ status: 'error', error: msg })
+        return { kind: 'error', error: msg }
+      }
+
+      updateState({ status: 'available', version: manifest.version, mode: 'hot' })
+      updateState({ status: 'downloading', version: manifest.version, progress: 0, mode: 'hot' })
+
+      if (!options.bundleManager.hasVerifiedStagedBundle(manifest.version, manifest.sha256)) {
+        const tgzPath = await downloadTgzAndVerify(manifest)
+        await options.bundleManager.stageVerifiedBundle(manifest.version, tgzPath, {
+          sha256: manifest.sha256,
+          signerFingerprint,
+        })
+        rmSync(tgzPath, { force: true })
+      }
+
+      pendingManifest = manifest
+      updateState({
+        status: 'downloaded',
+        version: manifest.version,
+        progress: 100,
+        mode: 'hot',
+      })
+      return { kind: 'downloaded', version: manifest.version }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      updateState({ status: 'error', error: msg })
+      return { kind: 'error', error: msg }
+    }
+  }
+
+  return {
+    getState: () => state,
+    hasDownloadedUpdate: () => state.status === 'downloaded' && pendingManifest !== null,
+    async checkAndDownload(): Promise<BundleCheckOutcome> {
+      if (inFlightCheck !== null) return inFlightCheck
+      if (
+        state.status === 'downloaded' &&
+        pendingManifest !== null &&
+        options.bundleManager.hasVerifiedStagedBundle(
+          pendingManifest.version,
+          pendingManifest.sha256,
+        )
+      ) {
+        return { kind: 'downloaded', version: pendingManifest.version }
+      }
+      inFlightCheck = runCheck().finally(() => {
+        inFlightCheck = null
+      })
+      return inFlightCheck
+    },
+    async applyDownloadedBundle(): Promise<void> {
+      if (applying || state.status !== 'downloaded' || pendingManifest === null) return
+      applying = true
+      const target = pendingManifest
+      try {
+        const nextRuntime = options.bundleManager.beginActivateBundle(target.version)
+        await options.onApplyHotBundle(nextRuntime)
+        options.bundleManager.confirmActiveBundle()
+        pendingManifest = null
+        updateState({ status: 'idle' })
+      } catch (error) {
+        const fallback = options.bundleManager.rollbackActiveBundle()
+        pendingManifest = null
+        await options.onApplyHotBundle(fallback).catch(() => undefined)
+        updateState({
+          status: 'error',
+          error: `热更新激活失败，已自动回滚至 v${fallback.version}：${error instanceof Error ? error.message : String(error)}`,
+        })
+      } finally {
+        applying = false
+      }
+    },
+  }
+}

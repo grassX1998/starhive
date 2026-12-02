@@ -21,6 +21,12 @@ import { fileURLToPath } from 'node:url'
 
 import { buildDesktopHostBundle } from '../apps/desktop/scripts/build-host.mjs'
 import { stageDesktopWeb } from '../apps/desktop/scripts/stage-web.mjs'
+import {
+  DESKTOP_SHELL_API_VERSION,
+  decodeSigningKeyPem,
+  derivePublicKeyPemFromPrivate,
+  normalizeEd25519PublicKeyPem,
+} from './build-desktop-bundle.mjs'
 import { runPnpm } from './lib/common.mjs'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
@@ -82,6 +88,8 @@ export function parseDesktopBuildArgs(argv) {
       opts.version = cleaned
     } else if (flag === '--out') {
       opts.out = val
+    } else if (flag === '--signing-pub-key') {
+      opts.signingPubKey = val
     } else {
       throw new Error(`unknown option: ${arg}`)
     }
@@ -140,6 +148,47 @@ export function resolveElectronBuilderArgs(target, version) {
   throw new Error(`unsupported desktop target: ${target}`)
 }
 
+/**
+ * 为桌面客户端生成只读热更新信任清单 `resources/bundle-trust.json`：
+ * - 优先读取 `--signing-pub-key <file>` 指定的 Ed25519 公钥 PEM；
+ * - 其次在内存中从 `STARHIVE_RELEASE_SIGNING_KEY` 仅派生公钥 PEM；
+ * - 严禁将任何私钥内容写入产物，若未提供密钥则写入空列表（客户端自动禁用 OTA 并回退整包更新）。
+ */
+export async function stageDesktopBundleTrust({
+  targetDir = join(desktopDir, 'resources'),
+  signingPubKeyPath,
+  signingKeyEnv = process.env.STARHIVE_RELEASE_SIGNING_KEY,
+  shellApiVersion = DESKTOP_SHELL_API_VERSION,
+} = {}) {
+  const trustedPublicKeys = []
+  if (typeof signingPubKeyPath === 'string' && signingPubKeyPath.trim().length > 0) {
+    const rawPub = await readFile(resolve(repoRoot, signingPubKeyPath), 'utf8')
+    trustedPublicKeys.push(normalizeEd25519PublicKeyPem(rawPub))
+  } else {
+    const privPem = decodeSigningKeyPem(signingKeyEnv)
+    if (privPem !== undefined) {
+      trustedPublicKeys.push(derivePublicKeyPemFromPrivate(privPem))
+    }
+  }
+
+  const payload = `${JSON.stringify(
+    {
+      schemaVersion: 1,
+      shellApiVersion,
+      trustedPublicKeys,
+    },
+    null,
+    2,
+  )}\n`
+  if (payload.includes('PRIVATE KEY')) {
+    throw new Error('Refusing to write private key material into bundle-trust.json')
+  }
+  await mkdir(targetDir, { recursive: true })
+  const outPath = join(targetDir, 'bundle-trust.json')
+  await writeFile(outPath, payload, 'utf8')
+  return { outPath, keyCount: trustedPublicKeys.length, shellApiVersion }
+}
+
 export async function runDesktopBuild(options) {
   const pkgJson = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8'))
   const version = options.version ?? String(pkgJson.version ?? '0.1.0').replace(/^v/i, '')
@@ -157,6 +206,10 @@ export async function runDesktopBuild(options) {
   await buildDesktopHostBundle()
   // 2. 拷贝 @starhive/web 静态产物
   stageDesktopWeb()
+  // 2.5 写入热更新受信 Ed25519 公钥清单（绝不写入私钥）
+  await stageDesktopBundleTrust({
+    signingPubKeyPath: options.signingPubKey,
+  })
   // 3. 编译 Electron main (ESM) 与 preload (CJS)
   runPnpm(['--filter', '@starhive/desktop', 'build:main'], {
     cwd: repoRoot,
