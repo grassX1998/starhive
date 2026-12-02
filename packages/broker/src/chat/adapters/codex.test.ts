@@ -1320,9 +1320,16 @@ describe('codex 引擎适配器', () => {
     })
     const events = await cursor.until('turn_finished')
 
-    const anchor = events.find(
+    // turn/completed 可能与 turn/start 响应同块到达，此时 message_anchor 在 microtask 中紧随 turn_finished 入队。
+    let anchor = events.find(
       (ev): ev is Extract<AdapterEvent, { type: 'message_anchor' }> => ev.type === 'message_anchor',
     )
+    if (anchor === undefined) {
+      const rest = await cursor.until('message_anchor')
+      anchor = rest.find(
+        (ev): ev is Extract<AdapterEvent, { type: 'message_anchor' }> => ev.type === 'message_anchor',
+      )
+    }
     expect(anchor).toMatchObject({
       role: 'user',
       clientMessageId: 'cm-codex-1',
