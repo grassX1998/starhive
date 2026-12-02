@@ -53,7 +53,13 @@ export {
   providerConfigSchema,
   secretRefSchema,
   skillFileSchema,
+  skillRepoAuthSchema,
+  skillRepoRefSchema,
+  skillRepoSourceSchema,
+  skillRepoSyncResultSchema,
+  skillRepoUrlSchema,
   skillSchema,
+  skillSourceRefSchema,
   subagentSchema,
   syncLegacyModelFromProviders,
   systemEngineDeviceSettingSchema,
@@ -100,10 +106,16 @@ export {
   type SecretRef,
   type Skill,
   type SkillFile,
+  type SkillRepoAuth,
+  type SkillRepoSource,
+  type SkillRepoSyncResult,
+  type SkillSourceRef,
   type Subagent,
   type SystemEngineSetting,
   type SystemEnginesConfig,
 } from './agentConfigSchemas/model.js'
 export * from './agentConfigSchemas/effective.js'
 export * from './agentConfigSchemas/rpc.js'
+export * from './agentConfigSchemas/frontmatter.js'
+export * from './agentConfigSchemas/skillSources.js'
 export * from './systemSkills.js'

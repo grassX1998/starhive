@@ -541,6 +541,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
         net?.close()
         githubSync.close()
         engineAutoUpdater.close()
+        agentConfigService.close()
         autoUpdater?.close()
         releasesHub?.close()
         uiHub?.close()

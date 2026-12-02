@@ -43,6 +43,7 @@ export const BROKER_FEATURES = [
   'agentConfig.v2',
   'agentConfig.v3',
   'agentConfig.v4',
+  'agentConfig.v5',
   'engines.v1',
   'engines.v2',
   'chat.images.v1',
@@ -102,6 +103,12 @@ export function hasAgentConfigV3(features: Iterable<string>): boolean {
 export function hasAgentConfigV4(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('agentConfig.v4')
+}
+
+/** 是否协商 agentConfig.v5（声明式 Git Skill 仓库源与托管 Skill 溯源）。 */
+export function hasAgentConfigV5(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('agentConfig.v5')
 }
 
 /** 是否协商 usage.v1（Token 与费用账本上报）。 */

@@ -158,10 +158,19 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     random,
   } = params
 
+  let agentConfigRef: AgentConfigManager | null = null
   const tmux = createTmuxManager({
     socket: options.tmuxSocket,
     ...(options.commands !== undefined ? { commands: options.commands } : {}),
     ...(root !== null ? { managedBinDir: join(root, 'engines', 'bin') } : {}),
+    resolveAgyConfigDir: () => {
+      if (agentConfigRef === null) return null
+      const rev = agentConfigRef.currentRev()
+      const cfg = agentConfigRef.currentConfig()
+      if (rev === null || rev <= 0 || cfg === null) return null
+      if (cfg.systemEngines?.agy?.enabled === false) return null
+      return agentConfigRef.configDirFor(rev, 'agy')
+    },
     ...(tmuxManaged
       ? {
           managed: true,
@@ -310,6 +319,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           },
           logger,
         })
+  agentConfigRef = agentConfig
   engines?.onChange(map => {
     if (params.hasFeature('engines.v1')) {
       params.sendEvent('engines.status', {

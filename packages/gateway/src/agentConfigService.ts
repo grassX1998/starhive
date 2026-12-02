@@ -5,6 +5,7 @@ import { request as httpsRequest } from 'node:https'
 import {
   buildAgentConfigApplyFrame,
   collectSecretRefs,
+  collectSkillSourceSecretRefs,
   effectiveEngineAuthOf,
   effectiveProvidersOf,
   ENGINE_NAMES,
@@ -16,6 +17,7 @@ import {
   projectEffectiveAgentConfigWithoutSystemEngines,
   projectEffectiveAgentConfigWithoutV3,
   projectEffectiveAgentConfigWithoutV4,
+  projectEffectiveAgentConfigWithoutV5,
   resolveAgentConfig,
   syncLegacyModelFromProviders,
   validateAgentConfig,
@@ -25,8 +27,6 @@ import {
   type AgentConfigGetResponse,
   type AgentConfigImportApplyRequest,
   type AgentConfigImportScanResponse,
-  type AgentConfigImportScope,
-  type AgentConfigImportSelection,
   type AgentConfigModelTestResponse,
   type AgentConfigPutRequest,
   type AgentConfigPutResponse,
@@ -34,30 +34,20 @@ import {
   type AgentConfigSecretStatus,
   type AgentConfigSkillFileUploadRequest,
   type AgentConfigSkillFileUploadResponse,
+  type AgentConfigSkillSourceSyncResponse,
   type AgentConfigSyncProviderModelsRequest,
   type AgentConfigSyncProviderModelsResponse,
-  type AgentConfigValue,
   type ChatErrorKind,
   type EffectiveAgentConfig,
   type EngineName,
-  type EngineUseMap,
   type EngineVersionsCheckResponse,
   type EngineVersionsPutRequest,
   type EngineVersionsPutResponse,
   type EngineVersionTargetMap,
-  type ImportKeyValue,
-  type ImportMcpServer,
   type ImportScan,
-  type ImportSkill,
-  type ImportSubagent,
-  type ManagedEngine,
-  type McpServer,
-  type McpTransport,
-  type ModelService,
-  type Skill,
-  type Subagent,
 } from '@starhive/protocol'
 
+import { applyImport } from './agentConfigImport.js'
 import type { BrokerHub } from './brokerHub.js'
 import type { AgentConfigStore, ImportScanRecord } from './agentConfigStore.js'
 import { createEngineRegistry, type EngineRegistryService } from './engineRegistry.js'
@@ -68,6 +58,10 @@ import {
   syncTargetsFromConfig,
   type ProviderModelsFetcher,
 } from './providerModels.js'
+import {
+  GatewaySkillSourceManager,
+  type SkillRepoSyncRunner,
+} from './skillRepoSync.js'
 import type { UiHub } from './uiHub.js'
 import { asProtocolError, type Clock, type Logger } from './types.js'
 
@@ -91,6 +85,8 @@ export interface AgentConfigServiceDeps {
     engines: readonly EngineName[],
   ) => Array<{ deviceId: string; engine: EngineName; version: string }>
   onConfigChanged?: () => void
+  skillRepoSyncRunner?: SkillRepoSyncRunner
+  skillSourceAutoSyncPollMs?: number
 }
 
 interface DeliveryRecord {
@@ -129,11 +125,35 @@ export class AgentConfigService {
   private readonly deliveries = new Map<string, DeliveryRecord>()
   private readonly status = new Map<string, DeviceConfigStatus>()
   private readonly engineRegistry: EngineRegistryService
+  private readonly skillSources: GatewaySkillSourceManager
   private autoSyncInFlight = false
 
   constructor(deps: AgentConfigServiceDeps) {
     this.deps = deps
     this.engineRegistry = deps.engineRegistry ?? createEngineRegistry({ clock: deps.clock })
+    this.skillSources = new GatewaySkillSourceManager({
+      store: deps.store,
+      clock: deps.clock,
+      logger: deps.logger,
+      ...(deps.skillRepoSyncRunner !== undefined ? { runner: deps.skillRepoSyncRunner } : {}),
+      ...(deps.skillSourceAutoSyncPollMs !== undefined
+        ? { autoSyncPollMs: deps.skillSourceAutoSyncPollMs }
+        : {}),
+      onCommitted: rev => {
+        this.deps.uiHub()?.agentConfigChanged(rev)
+        this.deps.onConfigChanged?.()
+        this.scheduleDeliverAll()
+      },
+    })
+    this.skillSources.startScheduler()
+  }
+
+  close(): void {
+    this.skillSources.close()
+  }
+
+  syncSkillSource(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse> {
+    return this.skillSources.sync(sourceId)
   }
 
   getConfig(): AgentConfig {
@@ -144,6 +164,7 @@ export class AgentConfigService {
     const config = this.deps.store.getConfig()
     const ids = new Set<string>(Object.keys(this.deps.store.listSecrets()))
     for (const ref of collectSecretRefs(resolveAgentConfig(config, '__global__'))) ids.add(ref)
+    for (const ref of collectSkillSourceSecretRefs(config)) ids.add(ref)
     for (const deviceId of Object.keys(config.deviceOverrides)) {
       for (const ref of collectSecretRefs(resolveAgentConfig(config, deviceId))) ids.add(ref)
     }
@@ -562,9 +583,13 @@ export class AgentConfigService {
       ? withSystem
       : projectEffectiveAgentConfigWithoutV3(withSystem)
     // agentConfig.v4：未协商的 broker 投影掉 builtinSkills 与 instructions.byEngine.agy。
-    const effective = this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v4')
+    const withV4 = this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v4')
       ? withV3
       : projectEffectiveAgentConfigWithoutV4(withV3)
+    // agentConfig.v5：未协商的 broker 投影掉 skills[*].source。
+    const effective = this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v5')
+      ? withV4
+      : projectEffectiveAgentConfigWithoutV5(withV4)
     const secrets: Record<string, string> = {}
     for (const secretId of collectSecretRefs(effective)) {
       const record = this.deps.store.getSecret(secretId)
@@ -728,7 +753,7 @@ function collectBlobRefs(config: EffectiveAgentConfig): Set<string> {
   }
   addText(config.instructions.text)
   addText(config.instructions.deviceAppend)
-  for (const engine of MANAGED_ENGINES) {
+  for (const engine of ENGINE_NAMES) {
     addText(config.instructions.byEngine?.[engine]?.append)
   }
   for (const skill of config.skills) {
@@ -750,7 +775,7 @@ function collectImportScanBlobs(scan: ImportScan): Set<string> {
   }
   if (scan.instructions !== undefined) {
     addText(scan.instructions.text)
-    for (const engine of MANAGED_ENGINES) {
+    for (const engine of ENGINE_NAMES) {
       addText(scan.instructions.byEngine?.[engine]?.append)
     }
   }
@@ -760,198 +785,6 @@ function collectImportScanBlobs(scan: ImportScan): Set<string> {
   }
   for (const agent of scan.agents) addText(agent.prompt)
   return refs
-}
-
-// ---------------------------------------------------------------------------
-// 导入合并（M6）
-// ---------------------------------------------------------------------------
-
-function allEnginesEnabled(): EngineUseMap {
-  return {
-    claude: { enabled: true },
-    codex: { enabled: true },
-    opencode: { enabled: true },
-  }
-}
-
-function importSecretId(scopeKey: string, path: string): string {
-  const digest = createHash('sha256').update(`${scopeKey}\u0000${path}`).digest('hex')
-  return `imp-${digest.slice(0, 16)}`
-}
-
-function importValue(
-  value: ImportKeyValue['value'],
-  scopeKey: string,
-  path: string,
-): AgentConfigValue {
-  if ('literal' in value) return { literal: value.literal }
-  return { secret: { secretId: importSecretId(scopeKey, path) } }
-}
-
-function importKeyValues(
-  values: ImportKeyValue[] | undefined,
-  scopeKey: string,
-  prefix: string,
-): Record<string, AgentConfigValue> | undefined {
-  if (values === undefined) return undefined
-  const result: Record<string, AgentConfigValue> = {}
-  for (const entry of values) {
-    result[entry.key] = importValue(entry.value, scopeKey, `${prefix}:${entry.key}`)
-  }
-  return result
-}
-
-function importTransport(
-  server: ImportMcpServer,
-  scopeKey: string,
-): McpTransport {
-  const transport = server.transport
-  if (transport.type === 'stdio') {
-    const env = importKeyValues(transport.env, scopeKey, `${server.id}:env`)
-    return {
-      type: 'stdio',
-      command: transport.command,
-      ...(transport.args === undefined ? {} : { args: transport.args }),
-      ...(transport.cwd === undefined ? {} : { cwd: transport.cwd }),
-      ...(env === undefined ? {} : { env }),
-    }
-  }
-  const headers = importKeyValues(transport.headers, scopeKey, `${server.id}:header`)
-  return {
-    type: transport.type,
-    url: transport.url,
-    ...(headers === undefined ? {} : { headers }),
-  }
-}
-
-function toSkill(item: ImportSkill, onlyDevice?: string): Skill {
-  return {
-    id: item.id,
-    name: item.name,
-    description: item.description,
-    body: item.body,
-    files: item.files,
-    engines: allEnginesEnabled(),
-    ...(onlyDevice === undefined ? {} : { onlyDevice }),
-  }
-}
-
-function toMcpServer(item: ImportMcpServer, scopeKey: string, onlyDevice?: string): McpServer {
-  return {
-    id: item.id,
-    name: item.name,
-    transport: importTransport(item, scopeKey),
-    ...(item.startupTimeoutSec === undefined ? {} : { startupTimeoutSec: item.startupTimeoutSec }),
-    ...(item.toolTimeoutSec === undefined ? {} : { toolTimeoutSec: item.toolTimeoutSec }),
-    engines: allEnginesEnabled(),
-    ...(onlyDevice === undefined ? {} : { onlyDevice }),
-  }
-}
-
-function toSubagent(item: ImportSubagent, onlyDevice?: string): Subagent {
-  return {
-    id: item.id,
-    name: item.name,
-    description: item.description,
-    prompt: item.prompt,
-    ...(item.model === undefined ? {} : { model: item.model }),
-    ...(item.modelByEngine === undefined ? {} : { modelByEngine: item.modelByEngine }),
-    tools: item.tools,
-    engines: allEnginesEnabled(),
-    ...(onlyDevice === undefined ? {} : { onlyDevice }),
-  }
-}
-
-function selectionMap(
-  items: readonly { id: string; overwrite?: boolean }[] | undefined,
-): Map<string, boolean> {
-  const map = new Map<string, boolean>()
-  for (const item of items ?? []) map.set(item.id, item.overwrite === true)
-  return map
-}
-
-function upsertById<T extends { id: string }>(
-  existing: readonly T[],
-  incoming: readonly T[],
-  overwrite: Map<string, boolean>,
-): T[] {
-  const result = [...existing]
-  for (const item of incoming) {
-    const index = result.findIndex(candidate => candidate.id === item.id)
-    if (index === -1) {
-      result.push(item)
-      continue
-    }
-    if (overwrite.get(item.id) === true) result[index] = item
-  }
-  return result
-}
-
-function applyImport(
-  config: AgentConfig,
-  scan: ImportScan,
-  selection: AgentConfigImportSelection,
-  scope: AgentConfigImportScope,
-): AgentConfig {
-  const scopeKey = typeof scope === 'string' ? 'global' : scope.deviceId
-  const onlyDevice = typeof scope === 'string' ? undefined : scope.deviceId
-  const next: AgentConfig = structuredClone(config)
-  const overrides =
-    onlyDevice === undefined
-      ? undefined
-      : (next.deviceOverrides[onlyDevice] ??= {})
-
-  if (selection.model === true && scan.model !== undefined) {
-    const fields: Partial<ModelService> = {}
-    if (scan.model.name !== undefined) fields.name = scan.model.name
-    if (scan.model.baseUrl !== undefined) fields.baseUrl = scan.model.baseUrl
-    if (scan.model.defaultModels !== undefined) fields.defaultModels = scan.model.defaultModels
-    if (scan.model.needsSecret) {
-      fields.keySecret = {
-        secretId: onlyDevice === undefined ? 'model' : importSecretId(onlyDevice, 'model'),
-      }
-    }
-    if (overrides === undefined) {
-      next.model = { ...next.model, ...fields }
-    } else {
-      overrides.model = { mode: 'custom', fields: { ...(overrides.model?.fields ?? {}), ...fields } }
-    }
-  }
-
-  if (selection.instructions === true && scan.instructions !== undefined) {
-    if (overrides === undefined) {
-      next.instructions = scan.instructions
-    } else {
-      overrides.instructions = {
-        mode: 'custom',
-        fields: { text: scan.instructions.text, operation: 'replace' },
-      }
-    }
-  }
-
-  if (selection.skills !== undefined) {
-    const overwrite = selectionMap(selection.skills)
-    const incoming = scan.skills
-      .filter(item => overwrite.has(item.id))
-      .map(item => toSkill(item, onlyDevice))
-    next.skills = upsertById(next.skills, incoming, overwrite)
-  }
-  if (selection.mcp !== undefined) {
-    const overwrite = selectionMap(selection.mcp)
-    const incoming = scan.mcp
-      .filter(item => overwrite.has(item.id))
-      .map(item => toMcpServer(item, scopeKey, onlyDevice))
-    next.mcp = upsertById(next.mcp, incoming, overwrite)
-  }
-  if (selection.agents !== undefined) {
-    const overwrite = selectionMap(selection.agents)
-    const incoming = scan.agents
-      .filter(item => overwrite.has(item.id))
-      .map(item => toSubagent(item, onlyDevice))
-    next.agents = upsertById(next.agents, incoming, overwrite)
-  }
-
-  return next
 }
 
 // ---------------------------------------------------------------------------

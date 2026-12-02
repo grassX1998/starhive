@@ -16,6 +16,7 @@ import {
   agentConfigSecretPutResponseSchema,
   agentConfigSkillFileUploadRequestSchema,
   agentConfigSkillFileUploadResponseSchema,
+  agentConfigSkillSourceSyncResponseSchema,
   agentConfigSyncProviderModelsRequestSchema,
   agentConfigSyncProviderModelsResponseSchema,
   agentConfigSystemEngineUpdateRequestSchema,
@@ -31,11 +32,13 @@ import {
   parseFeatureHeader,
   preserveAgentConfigV3OnLegacyPut,
   preserveAgentConfigV4OnLegacyPut,
+  preserveAgentConfigV5OnLegacyPut,
   preserveSystemEnginesOnLegacyPut,
   projectAgentConfigWithoutModels,
   projectAgentConfigWithoutSystemEngines,
   projectAgentConfigWithoutV3,
   projectAgentConfigWithoutV4,
+  projectAgentConfigWithoutV5,
   pruneSystemEngineDevices,
 } from '@starhive/protocol'
 
@@ -54,6 +57,7 @@ import {
   requireAdmin,
   restHasAgentConfigV3,
   restHasAgentConfigV4,
+  restHasAgentConfigV5,
   restHasEnginesV2,
   sendJson,
 } from '../helpers.js'
@@ -91,12 +95,14 @@ export async function handleAgentConfigRoutes(
     const supportsSystemEngines = restHasEnginesV2(req)
     const supportsAgentConfigV3 = restHasAgentConfigV3(req)
     const supportsAgentConfigV4 = restHasAgentConfigV4(req)
+    const supportsAgentConfigV5 = restHasAgentConfigV5(req)
     if (method === 'GET') {
       const full = deps.agentConfig.getResponse()
       let config = supportsModelCatalog ? full.config : projectAgentConfigWithoutModels(full.config)
       if (!supportsSystemEngines) config = projectAgentConfigWithoutSystemEngines(config)
       if (!supportsAgentConfigV3) config = projectAgentConfigWithoutV3(config)
       if (!supportsAgentConfigV4) config = projectAgentConfigWithoutV4(config)
+      if (!supportsAgentConfigV5) config = projectAgentConfigWithoutV5(config)
       const payload = config === full.config ? full : { ...full, config }
       assertDto(agentConfigGetResponseSchema, payload)
       sendJson(res, 200, payload)
@@ -130,6 +136,9 @@ export async function handleAgentConfigRoutes(
     }
     if (!supportsAgentConfigV4) {
       body.config = preserveAgentConfigV4OnLegacyPut(body.config, deps.agentConfig.getConfig())
+    }
+    if (!supportsAgentConfigV5) {
+      body.config = preserveAgentConfigV5OnLegacyPut(body.config, deps.agentConfig.getConfig())
     }
     const result = deps.agentConfig.put(body)
     if (!result.ok) {
@@ -173,6 +182,17 @@ export async function handleAgentConfigRoutes(
     )
     const payload = deps.agentConfig.uploadSkillFile(skillId, body)
     assertDto(agentConfigSkillFileUploadResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  const skillSourceSyncMatch = /^\/api\/agent-config\/skill-sources\/([^/]+)\/sync$/.exec(pathname)
+  if (skillSourceSyncMatch !== null) {
+    ensureMethod(method, ['POST'])
+    requireAdmin(req, deps.auth)
+    const sourceId = decodeParam(skillSourceSyncMatch[1] as string)
+    const payload = await deps.agentConfig.syncSkillSource(sourceId)
+    assertDto(agentConfigSkillSourceSyncResponseSchema, payload)
     sendJson(res, 200, payload)
     return true
   }

@@ -11,9 +11,13 @@ import {
   enabledEnginesForDevice,
   engineAuthInScope,
   fieldValue,
+  inferSkillRelativePath,
   isFieldOverridden,
   isEmptyConfig,
+  isLikelyExecutableSkillFile,
+  isValidSkillRelativePath,
   itemKey,
+  mergedItem,
   nameError,
   nextItemId,
   nextProviderId,
@@ -34,11 +38,14 @@ import {
   withItemField,
   withModelCatalog,
   withNewItem,
+  withNewSkillSource,
   withOnlyDevice,
   withoutProvider,
+  withoutSkillSource,
   withOverrideField,
   withOverrideMode,
   withProviderModelsSynced,
+  withUpdatedSkillSource,
   withUpsertedProvider,
   withoutOverrideField,
 } from './agentModel'
@@ -519,6 +526,45 @@ describe('Agent 配置纯数据', () => {
     expect(deviceEngineEnabled(devOn, 'd-1', 'agy')).toBe(true)
     expect(deviceEngineEnabled(devOn, 'd-2', 'claude')).toBe(false)
     expect(deviceEngineEnabled(devOn, 'd-2', 'agy')).toBe(false)
+  })
+
+  it('withNewItem 默认开启 agy，mergedItem 正确合并单设备 agy 覆盖，且支持 skillSources 与相对路径推断', () => {
+    const base = sampleConfig()
+    const created = withNewItem(base, 'skill', 'global', 'fresh-skill')
+    const fresh = created.skills.find(s => s.id === 'fresh-skill')!
+    expect(fresh.engines.agy?.enabled).toBe(true)
+
+    // 单设备覆盖 agy 开关
+    const overridden = mergedItem(fresh, {
+      mode: 'custom',
+      fields: { engines: { agy: { enabled: false } } },
+    })
+    expect(overridden.engines.agy?.enabled).toBe(false)
+    expect(overridden.engines.claude.enabled).toBe(true)
+
+    // Skill 仓库源增改删与密钥引用
+    const added = withNewSkillSource(base)
+    expect(added.config.skillSources).toHaveLength(1)
+    expect(changedKeys(base, added.config)).toContain('skillSources')
+    const withToken = withUpdatedSkillSource(added.config, added.id, s => ({
+      ...s,
+      url: 'https://git.example.com/team/skills.git',
+      auth: { type: 'token', secret: { secretId: 'skill-source.skills-repo.token' } },
+    }))
+    expect(secretRefsOf(withToken)).toContain('skill-source.skills-repo.token')
+    const removed = withoutSkillSource(withToken, added.id)
+    expect(removed.skillSources).toBeUndefined()
+
+    // 文件夹上传相对路径提取与可执行推断
+    const nestedFile = new File(['print(1)'], 'run.py')
+    Object.defineProperty(nestedFile, 'webkitRelativePath', {
+      value: 'my-skill/scripts/run.py',
+    })
+    expect(inferSkillRelativePath(nestedFile)).toBe('scripts/run.py')
+    expect(isValidSkillRelativePath('scripts/run.py')).toBe(true)
+    expect(isValidSkillRelativePath('../escape.py')).toBe(false)
+    expect(isLikelyExecutableSkillFile('scripts/helper')).toBe(true)
+    expect(isLikelyExecutableSkillFile('references/doc.md')).toBe(false)
   })
 })
 

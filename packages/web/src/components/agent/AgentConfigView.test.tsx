@@ -278,8 +278,26 @@ function makeFakeApi(
     }),
     putAgentConfigSecret: vi.fn(async () => ({ set: true as const, updatedAt: NOW })),
     deleteAgentConfigSecret: vi.fn(async () => ({ set: false as const })),
-    uploadAgentConfigSkillFile: vi.fn(async () => ({
-      file: { path: 'a.sh', size: 3, sha256: 'a'.repeat(64), executable: true },
+    uploadAgentConfigSkillFile: vi.fn(async (_id, body) => ({
+      file: {
+        path: body.relativePath,
+        size: 3,
+        sha256: 'a'.repeat(64),
+        executable: body.executable ?? false,
+      },
+    })),
+    syncAgentConfigSkillSource: vi.fn(async sourceId => ({
+      sourceId,
+      ok: true,
+      rev: config.rev + 1,
+      updatedAt: NOW,
+      changed: true,
+      commit: '1234567890abcdef1234567890abcdef12345678',
+      added: 1,
+      updated: 0,
+      removed: 0,
+      total: 1,
+      skillIds: ['repo-skills-repo-demo'],
     })),
     testAgentConfigModel: vi.fn(async () => ({ ok: true, latencyMs: 400 })),
     syncAgentConfigProviderModels: vi.fn(async () => ({
@@ -1285,5 +1303,69 @@ describe('AgentConfigView', () => {
       enabled: true,
       devices: { 'd-1': { enabled: false } },
     })
+  })
+
+  it('Skills 面板支持管理 Git 仓库源、一键同步，并展示仓库托管 Skill 来源标记与只读提示', async () => {
+    const cfg = makeConfig()
+    cfg.skillSources = [
+      {
+        id: 'ops-repo',
+        name: 'Team Skills',
+        url: 'git@git.example.com:team/skills.git',
+        ref: 'main',
+        subdir: 'skills',
+        auth: { type: 'ssh' },
+        defaultEngines: {
+          claude: { enabled: true },
+          codex: { enabled: true },
+          opencode: { enabled: true },
+          agy: { enabled: true },
+        },
+        lastSync: {
+          commit: 'abcdef1234567890abcdef1234567890abcdef12',
+          syncedAt: NOW,
+          skillIds: ['repo-ops-repo-diag'],
+        },
+      },
+    ]
+    cfg.skills.push({
+      id: 'repo-ops-repo-diag',
+      name: 'cluster-diag',
+      description: 'Cluster diagnostic helper',
+      body: '# Diag\n',
+      files: [],
+      engines: {
+        claude: { enabled: true },
+        codex: { enabled: true },
+        opencode: { enabled: true },
+        agy: { enabled: true },
+      },
+      source: {
+        sourceId: 'ops-repo',
+        relDir: 'cluster-diag',
+        commit: 'abcdef1234567890abcdef1234567890abcdef12',
+      },
+    })
+
+    const api = makeFakeApi(cfg)
+    renderView(api)
+    await waitForView()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Skills/ }))
+
+    // 1. 仓库托管 Skill 显示「仓库托管」标记，正文只读但允许调整引擎开关
+    const managedBtn = await screen.findByRole('button', { name: /cluster-diag/ })
+    expect(within(managedBtn).getByText('仓库托管')).toBeInTheDocument()
+    fireEvent.click(managedBtn)
+    expect(await screen.findByText('由 Git 仓库源「Team Skills」托管')).toBeInTheDocument()
+    expect(screen.getByLabelText('名称')).toBeDisabled()
+
+    // 2. 点击「Git 仓库源」查看源配置并触发「立即同步」
+    const sourcesBtn = screen.getByRole('button', { name: /Git 仓库源/ })
+    fireEvent.click(sourcesBtn)
+    expect(await screen.findByDisplayValue('git@git.example.com:team/skills.git')).toBeInTheDocument()
+    const syncBtn = screen.getByRole('button', { name: /立即同步/ })
+    fireEvent.click(syncBtn)
+    await waitFor(() => expect(api.syncAgentConfigSkillSource).toHaveBeenCalledWith('ops-repo'))
   })
 })

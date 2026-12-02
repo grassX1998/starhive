@@ -322,6 +322,11 @@ const AGENT_CONFIG_KNOWN_KEYS = new Set([
   'engineAuth',
   'engineVersions',
   'opencode',
+  // agentConfig.v4：内置 Skills 开关与版本自动热更新策略。
+  'builtinSkills',
+  'engineAutoUpdate',
+  // agentConfig.v5：声明式 Git Skill 仓库源。
+  'skillSources',
 ])
 
 const MODEL_SERVICE_KNOWN_KEYS = new Set(['name', 'baseUrl', 'keySecret', 'defaultModels', 'models'])

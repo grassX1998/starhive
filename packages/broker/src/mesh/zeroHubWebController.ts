@@ -95,6 +95,7 @@ export function createZeroHubWebController(
           deleteAgentConfigSecret: secretId => agentConfig.deleteSecret(secretId),
           uploadAgentConfigSkillFile: (skillId, body) =>
             agentConfig.uploadSkillFile(skillId, body),
+          syncAgentConfigSkillSource: sourceId => agentConfig.syncSkillSource(sourceId),
         }
       : {}),
 

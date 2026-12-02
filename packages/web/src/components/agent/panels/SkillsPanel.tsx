@@ -22,8 +22,11 @@ import {
   builtinSkillStateInScope,
   fieldValue,
   findItem,
+  inferSkillRelativePath,
   isFieldOverridden,
   isGlobalScope,
+  isLikelyExecutableSkillFile,
+  isValidSkillRelativePath,
   listFor,
   nameError,
   textValue,
@@ -31,6 +34,7 @@ import {
   withBuiltinSkillToggle,
   withoutOverrideField,
 } from '../agentModel'
+import { SkillSourcesSection } from './SkillSourcesSection'
 import {
   deleteButton,
   engineSection,
@@ -42,9 +46,24 @@ import {
 } from './shared'
 
 const SYSTEM_SKILL_PREFIX = 'system:'
+const SKILL_SOURCES_SPECIAL_ID = '__skill_sources__'
 
 export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
   const [briefEngine, setBriefEngine] = useState<EngineName>(AGENT_PLUGINS[0]!.id)
+
+  const skillSourcesCount = ctx.config.skillSources?.length ?? 0
+  const sourcesRow: ItemListRow = {
+    id: SKILL_SOURCES_SPECIAL_ID,
+    name: AGENT_UI.skills.sourcesEntryTitle,
+    description: AGENT_UI.skills.sourcesEntryDesc,
+    tags:
+      skillSourcesCount > 0 ? (
+        <span className="ovtag sys">{skillSourcesCount}</span>
+      ) : (
+        <span className="ovtag">Git</span>
+      ),
+    off: false,
+  }
 
   const builtinRows: ItemListRow[] = SYSTEM_SKILLS.map(skill => {
     const state = builtinSkillStateInScope(ctx.config, ctx.scope, skill.id)
@@ -79,8 +98,11 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
       emptyTitle={AGENT_UI.skills.emptyTitle}
       emptyBody={AGENT_UI.skills.emptyBody}
       description={item => (item as Skill).description}
-      prependRows={builtinRows}
+      prependRows={[sourcesRow, ...builtinRows]}
       renderSpecial={selectedId => {
+        if (selectedId === SKILL_SOURCES_SPECIAL_ID) {
+          return <SkillSourcesSection ctx={ctx} />
+        }
         const skillId = selectedId.startsWith(SYSTEM_SKILL_PREFIX)
           ? selectedId.slice(SYSTEM_SKILL_PREFIX.length)
           : selectedId
@@ -243,6 +265,14 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
         const item = raw as Skill
         const override = overrideOf(ctx, key)
         const editable = itemEditable(ctx, item, key)
+        const repoSource = item.source
+        const repoManaged = repoSource !== undefined
+        const contentEditable = editable && !repoManaged
+        const repoSourceName =
+          repoSource !== undefined
+            ? (ctx.config.skillSources?.find(s => s.id === repoSource.sourceId)?.name ??
+              repoSource.sourceId)
+            : ''
         const name = fieldValue(item, override, 'name')
         const description = fieldValue(item, override, 'description')
         const body = textValue(fieldValue(item, override, 'body'))
@@ -253,9 +283,19 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
           duplicate: AGENT_UI.skills.nameErrorDuplicate,
         })
         const attachmentsEditable =
-          editable && (isGlobalScope(ctx.scope) || item.onlyDevice === ctx.scope)
+          contentEditable && (isGlobalScope(ctx.scope) || item.onlyDevice === ctx.scope)
         return (
           <>
+            {repoManaged ? (
+              <div className="ovbar sys-skill-note" role="note">
+                <div className="l">
+                  {AGENT_UI.skills.repoManagedBannerTitle(repoSourceName)}
+                  <small>
+                    {AGENT_UI.skills.repoManagedBannerBody(repoSource.relDir, repoSource.commit)}
+                  </small>
+                </div>
+              </div>
+            ) : null}
             {engineSection(ctx, 'skill', item)}
             <div className="sect">
               基本信息
@@ -271,7 +311,7 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
                 className={`inp mono${error === '' ? '' : ' bad'}`}
                 aria-label={AGENT_UI.skills.name}
                 value={name}
-                disabled={!editable}
+                disabled={!contentEditable}
                 onChange={event => setItemField(ctx, key, 'name', event.target.value)}
               />
             </FieldRow>
@@ -288,7 +328,7 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
                 aria-label={AGENT_UI.skills.description}
                 placeholder={AGENT_UI.skills.descriptionPlaceholder}
                 value={description}
-                disabled={!editable}
+                disabled={!contentEditable}
                 onChange={event => setItemField(ctx, key, 'description', event.target.value)}
               />
             </FieldRow>
@@ -299,7 +339,7 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
             <MarkdownField
               label={AGENT_UI.skills.body}
               value={body}
-              disabled={!editable}
+              disabled={!contentEditable}
               placeholder={AGENT_UI.skills.bodyPlaceholder}
               onChange={value => setItemField(ctx, key, 'body', value)}
             />
@@ -313,11 +353,15 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
               onAdd={incoming => {
                 void (async () => {
                   for (const file of Array.from(incoming)) {
+                    const relativePath = inferSkillRelativePath(file)
+                    if (!isValidSkillRelativePath(relativePath) || relativePath === 'SKILL.md') {
+                      continue
+                    }
                     const dataBase64 = await fileToBase64(file)
-                    const executable = /\.(sh|py|mjs)$/i.test(file.name)
+                    const executable = isLikelyExecutableSkillFile(relativePath)
                     try {
                       const response = await ctx.api.uploadAgentConfigSkillFile(item.id, {
-                        relativePath: file.name,
+                        relativePath,
                         dataBase64,
                         executable,
                       })
@@ -351,8 +395,27 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
                   )
                 })
               }
+              onRenamePath={(index, nextPath) => {
+                if (!isValidSkillRelativePath(nextPath) || nextPath === 'SKILL.md') {
+                  ctx.onToast(AGENT_UI.skills.invalidPath)
+                  return
+                }
+                ctx.patch(draft => {
+                  const current = findItem(draft, key) as Skill | undefined
+                  if (current === undefined) return
+                  current.files = current.files.map((file, i) =>
+                    i === index
+                      ? {
+                          ...file,
+                          path: nextPath,
+                          executable: file.executable || isLikelyExecutableSkillFile(nextPath),
+                        }
+                      : file,
+                  )
+                })
+              }}
             />
-            {deleteButton(ctx, 'skill', item)}
+            {repoManaged ? null : deleteButton(ctx, 'skill', item)}
           </>
         )
       }}

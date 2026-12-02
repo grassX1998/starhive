@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import {
   agentConfigSchema,
   collectSecretRefs,
+  collectSkillSourceSecretRefs,
   ENGINE_NAMES,
   MAX_AGENT_SKILL_FILE_BYTES,
+  mergeSkillRepoSyncResult,
+  recordSkillRepoSyncError,
   resolveAgentConfig,
   syncLegacyModelFromProviders,
   validateAgentConfig,
@@ -17,9 +22,15 @@ import {
   type AgentConfigSecretStatus,
   type AgentConfigSkillFileUploadRequest,
   type AgentConfigSkillFileUploadResponse,
+  type AgentConfigSkillSourceSyncResponse,
 } from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
+import {
+  syncSkillRepoFromGit,
+  type GitSkillRepoSyncInput,
+  type GitSkillRepoSyncOutput,
+} from '../agentConfig/skillRepoSync.js'
 import { silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../rpc/router.js'
 import type { WorkspaceRuntime } from './runtime.js'
@@ -72,8 +83,25 @@ function collectConfigBlobSha256s(config: AgentConfig): string[] {
     visitText(agent.prompt)
   }
   visitText(config.opencode?.omoSlim?.orchestratorAppend)
-  for (const ov of Object.values(config.deviceOverrides)) {
-    visitText(ov.instructionsAppend)
+  for (const deviceMap of Object.values(config.deviceOverrides)) {
+    for (const override of Object.values(deviceMap)) {
+      if (override.fields === undefined) continue
+      visitText(override.fields.text)
+      visitText(override.fields.body)
+      visitText(override.fields.prompt)
+      if (Array.isArray(override.fields.files)) {
+        for (const file of override.fields.files) {
+          if (
+            file !== null &&
+            typeof file === 'object' &&
+            'sha256' in file &&
+            typeof (file as { sha256?: unknown }).sha256 === 'string'
+          ) {
+            hashes.add((file as { sha256: string }).sha256)
+          }
+        }
+      }
+    }
   }
   return [...hashes]
 }
@@ -81,6 +109,12 @@ function collectConfigBlobSha256s(config: AgentConfig): string[] {
 export interface WorkspaceAgentConfigServiceOptions {
   workspace: WorkspaceRuntime
   agentConfigManager: AgentConfigManager | null
+  /** Git Skill 仓库本地浅克隆缓存目录（默认 `<root>/state/skill-repos`）。 */
+  skillRepoCacheRoot?: string
+  /** 可选注入：自定义 Git Skill 同步执行器（测试用）。 */
+  syncSkillRepo?: (input: GitSkillRepoSyncInput) => Promise<GitSkillRepoSyncOutput>
+  /** 自动同步轮询检查周期（毫秒，默认 60s）。 */
+  autoSyncPollMs?: number
   logger?: Logger
   now?: () => Date
 }
@@ -95,13 +129,22 @@ export interface WorkspaceAgentConfigServiceOptions {
 export class WorkspaceAgentConfigService {
   private readonly workspace: WorkspaceRuntime
   private readonly manager: AgentConfigManager | null
+  private readonly skillRepoCacheRoot: string
+  private readonly syncSkillRepo: (input: GitSkillRepoSyncInput) => Promise<GitSkillRepoSyncOutput>
+  private readonly autoSyncPollMs: number
   private readonly logger: Logger
   private readonly now: () => Date
+  private readonly inFlightSyncs = new Map<string, Promise<AgentConfigSkillSourceSyncResponse>>()
+  private autoSyncTimer: ReturnType<typeof setInterval> | null = null
   private lastAppliedHash = ''
 
   constructor(options: WorkspaceAgentConfigServiceOptions) {
     this.workspace = options.workspace
     this.manager = options.agentConfigManager
+    this.skillRepoCacheRoot =
+      options.skillRepoCacheRoot ?? join(tmpdir(), `starhive-skill-repos-${options.workspace.deviceId}`)
+    this.syncSkillRepo = options.syncSkillRepo ?? syncSkillRepoFromGit
+    this.autoSyncPollMs = Math.max(1000, options.autoSyncPollMs ?? 60_000)
     this.logger = options.logger ?? silentLogger
     this.now = options.now ?? (() => new Date())
   }
@@ -129,6 +172,7 @@ export class WorkspaceAgentConfigService {
       if (key.startsWith('secret:')) ids.add(key.slice('secret:'.length))
     }
     for (const ref of collectSecretRefs(resolveAgentConfig(config, '__global__'))) ids.add(ref)
+    for (const ref of collectSkillSourceSecretRefs(config)) ids.add(ref)
     for (const deviceId of Object.keys(config.deviceOverrides)) {
       for (const ref of collectSecretRefs(resolveAgentConfig(config, deviceId))) ids.add(ref)
     }
@@ -269,5 +313,185 @@ export class WorkspaceAgentConfigService {
 
     await this.manager.apply({ deliveryId: randomUUID(), config: effective, secrets })
     this.lastAppliedHash = digest
+  }
+
+  /** 启动 Skill 仓库源定时轮询（仅 Root/Trusted 节点执行，unref 避免阻断进程退出）。 */
+  startAutoSync(): void {
+    if (this.autoSyncTimer !== null) return
+    this.autoSyncTimer = setInterval(() => {
+      void this.pollDueSkillSources()
+    }, this.autoSyncPollMs)
+    this.autoSyncTimer.unref()
+  }
+
+  stopAutoSync(): void {
+    if (this.autoSyncTimer !== null) {
+      clearInterval(this.autoSyncTimer)
+      this.autoSyncTimer = null
+    }
+  }
+
+  private async pollDueSkillSources(): Promise<void> {
+    if (!this.workspace.isTrusted) return
+    const config = this.getConfig()
+    const nowMs = this.now().getTime()
+    for (const source of config.skillSources ?? []) {
+      if (source.autoSyncIntervalMin === undefined) continue
+      if (this.inFlightSyncs.has(source.id)) continue
+      const lastAt =
+        source.lastSync?.syncedAt !== undefined ? Date.parse(source.lastSync.syncedAt) : 0
+      const intervalMs = source.autoSyncIntervalMin * 60_000
+      if (Number.isFinite(lastAt) && nowMs - lastAt < intervalMs) continue
+      await this.syncSkillSource(source.id).catch(error => {
+        this.logger.warn(`auto sync skill source ${source.id} failed: ${String(error)}`)
+      })
+    }
+  }
+
+  /** 手动或定时同步指定 Git Skill 仓库源，同 sourceId 并发请求共享一次执行。 */
+  syncSkillSource(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse> {
+    this.assertCanWrite()
+    const existing = this.inFlightSyncs.get(sourceId)
+    if (existing !== undefined) return existing
+    const task = this.doSyncSkillSource(sourceId).finally(() => {
+      if (this.inFlightSyncs.get(sourceId) === task) {
+        this.inFlightSyncs.delete(sourceId)
+      }
+    })
+    this.inFlightSyncs.set(sourceId, task)
+    return task
+  }
+
+  private async commitConfigUpdate(nextConfig: AgentConfig): Promise<{ rev: number; updatedAt: string }> {
+    const normalized = syncLegacyModelFromProviders(nextConfig)
+    const validation = validateAgentConfig(normalized)
+    if (!validation.ok) {
+      const msg = validation.errors.map(e => `${e.path}: ${e.message}`).join('；')
+      throw new BrokerRequestError('BAD_REQUEST', msg || 'invalid agent config')
+    }
+    const blobSha256s = collectConfigBlobSha256s(normalized)
+    const blobs: Buffer[] = []
+    for (const sha of blobSha256s) {
+      const buf = this.workspace.store.blobs.get(sha)
+      if (buf === undefined) {
+        throw new BrokerRequestError('BAD_REQUEST', `missing skill/text blob: ${sha}`)
+      }
+      blobs.push(buf)
+    }
+    const { delta } = this.workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, normalized, blobs)
+    await this.workspace.syncEngine.broadcastLocalDelta(delta)
+    await this.applyLocal().catch(error => {
+      this.logger.warn(`workspace agentConfig local apply failed: ${String(error)}`)
+    })
+    return { rev: normalized.rev, updatedAt: normalized.updatedAt }
+  }
+
+  private async doSyncSkillSource(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse> {
+    const initial = this.getConfig()
+    const source = (initial.skillSources ?? []).find(item => item.id === sourceId)
+    if (source === undefined) {
+      throw new BrokerRequestError('NOT_FOUND', `未找到 Skill 仓库源：${sourceId}`)
+    }
+    const token =
+      source.auth?.type === 'token'
+        ? this.workspace.store.readSecret(source.auth.secret.secretId)
+        : undefined
+    const syncedAt = this.now().toISOString()
+
+    try {
+      const fetched = await this.syncSkillRepo({
+        cacheRoot: this.skillRepoCacheRoot,
+        source,
+        ...(token !== undefined ? { token } : {}),
+        logger: this.logger,
+      })
+      for (const [sha256, bytes] of fetched.blobs) {
+        if (!this.workspace.store.blobs.has(sha256)) {
+          this.workspace.store.blobs.putVerified(sha256, bytes)
+        }
+      }
+      // 读取最新配置，避免拉取期间其他字段被修改。
+      const latest = this.getConfig()
+      const merged = mergeSkillRepoSyncResult(latest, sourceId, fetched.skills, {
+        commit: fetched.commit,
+        syncedAt,
+      })
+      if (!merged.ok) {
+        return await this.persistSyncFailure(latest, sourceId, merged.error, syncedAt)
+      }
+      if (!merged.changed) {
+        return {
+          sourceId,
+          ok: true,
+          rev: latest.rev,
+          updatedAt: latest.updatedAt,
+          changed: false,
+          commit: fetched.commit,
+          added: merged.added,
+          updated: merged.updated,
+          removed: merged.removed,
+          total: merged.skillIds.length,
+          skillIds: merged.skillIds,
+        }
+      }
+      const nextRev = latest.rev + 1
+      const committed = await this.commitConfigUpdate({
+        ...merged.nextConfig,
+        rev: nextRev,
+        updatedAt: syncedAt,
+      })
+      return {
+        sourceId,
+        ok: true,
+        rev: committed.rev,
+        updatedAt: committed.updatedAt,
+        changed: true,
+        commit: fetched.commit,
+        added: merged.added,
+        updated: merged.updated,
+        removed: merged.removed,
+        total: merged.skillIds.length,
+        skillIds: merged.skillIds,
+      }
+    } catch (error) {
+      const latest = this.getConfig()
+      const message = error instanceof Error ? error.message : String(error)
+      return await this.persistSyncFailure(latest, sourceId, message, syncedAt)
+    }
+  }
+
+  private async persistSyncFailure(
+    latest: AgentConfig,
+    sourceId: string,
+    errorMessage: string,
+    syncedAt: string,
+  ): Promise<AgentConfigSkillSourceSyncResponse> {
+    const recorded = recordSkillRepoSyncError(latest, sourceId, errorMessage, syncedAt)
+    let rev = latest.rev
+    let updatedAt = latest.updatedAt
+    if (recorded.changed) {
+      const committed = await this.commitConfigUpdate({
+        ...recorded.nextConfig,
+        rev: latest.rev + 1,
+        updatedAt: syncedAt,
+      })
+      rev = committed.rev
+      updatedAt = committed.updatedAt
+    }
+    const source = (recorded.nextConfig.skillSources ?? []).find(item => item.id === sourceId)
+    return {
+      sourceId,
+      ok: false,
+      rev,
+      updatedAt,
+      changed: recorded.changed,
+      ...(source?.lastSync?.commit !== undefined ? { commit: source.lastSync.commit } : {}),
+      added: 0,
+      updated: 0,
+      removed: 0,
+      total: source?.lastSync?.skillIds.length ?? 0,
+      skillIds: source?.lastSync?.skillIds ?? [],
+      error: errorMessage.slice(0, 2000),
+    }
   }
 }

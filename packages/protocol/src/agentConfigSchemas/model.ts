@@ -286,6 +286,69 @@ export const skillFileSchema = z
 
 export type SkillFile = z.infer<typeof skillFileSchema>
 
+/** agentConfig.v5：托管 Skill 仓库源溯源元信息。 */
+export const skillSourceRefSchema = z
+  .object({
+    sourceId: nonEmptyStringSchema.max(128),
+    relDir: safeRelativePathSchema,
+    commit: nonEmptyStringSchema.max(128).optional(),
+  })
+  .strict()
+
+export type SkillSourceRef = z.infer<typeof skillSourceRefSchema>
+
+/** agentConfig.v5：Skill Git 仓库源鉴权方式（SSH 复用本机密钥，或 HTTPS Token 引用 SecretRef）。 */
+export const skillRepoAuthSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('ssh') }).strict(),
+  z
+    .object({
+      type: z.literal('token'),
+      secret: secretRefSchema,
+    })
+    .strict(),
+])
+
+export type SkillRepoAuth = z.infer<typeof skillRepoAuthSchema>
+
+export const skillRepoSyncResultSchema = z
+  .object({
+    commit: nonEmptyStringSchema.max(128).optional(),
+    syncedAt: timestampSchema,
+    skillIds: z.array(nonEmptyStringSchema.max(128)).max(512),
+    error: z.string().max(2000).optional(),
+  })
+  .strict()
+
+export type SkillRepoSyncResult = z.infer<typeof skillRepoSyncResultSchema>
+
+export const skillRepoUrlSchema = nonEmptyStringSchema
+  .max(2048)
+  .refine(value => !/[\r\n\0]/.test(value), { message: 'repository url must not contain control chars' })
+  .refine(value => !value.trim().startsWith('-'), { message: 'repository url must not start with -' })
+
+export const skillRepoRefSchema = nonEmptyStringSchema
+  .max(256)
+  .refine(value => !/[\r\n\0\s]/.test(value), { message: 'git ref must not contain whitespace' })
+  .refine(value => !value.startsWith('-'), { message: 'git ref must not start with -' })
+
+/** agentConfig.v5：声明式 Git Skill 仓库源配置。 */
+export const skillRepoSourceSchema = z
+  .object({
+    id: nonEmptyStringSchema.max(128).regex(/^[a-z0-9][a-z0-9_-]*$/i, 'invalid skill source id'),
+    name: nonEmptyStringSchema.max(128),
+    url: skillRepoUrlSchema,
+    ref: skillRepoRefSchema.optional(),
+    subdir: safeRelativePathSchema.optional(),
+    auth: skillRepoAuthSchema.optional(),
+    defaultEngines: engineUseMapSchema,
+    /** 自动同步间隔（分钟），缺省不开启定时轮询。 */
+    autoSyncIntervalMin: z.number().int().min(5).max(10080).optional(),
+    lastSync: skillRepoSyncResultSchema.optional(),
+  })
+  .strict()
+
+export type SkillRepoSource = z.infer<typeof skillRepoSourceSchema>
+
 const skillObjectSchema = z
   .object({
     id: nonEmptyStringSchema.max(128),
@@ -296,6 +359,8 @@ const skillObjectSchema = z
     engines: engineUseMapSchema,
     /** 只属于某台设备；其他设备解析时剔除。 */
     onlyDevice: nonEmptyStringSchema.max(128).optional(),
+    /** agentConfig.v5：若该 Skill 由 Git 仓库源托管同步，记录其来源。 */
+    source: skillSourceRefSchema.optional(),
   })
   .strict()
 
@@ -486,7 +551,7 @@ const engineAuthOverrideFieldsSchema = engineAuthConfigSchema
 const modelOverrideFieldsSchema = modelServiceObjectSchema.omit({ models: true }).partial().strict()
 
 const skillOverrideFieldsSchema = skillObjectSchema
-  .omit({ id: true, onlyDevice: true, engines: true })
+  .omit({ id: true, onlyDevice: true, engines: true, source: true })
   .partial()
   .strict()
   .extend({ engines: engineUseMapPatchSchema.optional() })
@@ -650,6 +715,8 @@ const agentConfigObjectSchema = z
     /** agentConfig.v4：内置 Skills 启停与按插件开关、Agent 版本自动热更新策略。 */
     builtinSkills: builtinSkillsConfigSchema.optional(),
     engineAutoUpdate: engineAutoUpdateConfigSchema.optional(),
+    /** agentConfig.v5：声明式 Git Skill 仓库源列表。 */
+    skillSources: z.array(skillRepoSourceSchema).max(32).optional(),
   })
   .strict()
 

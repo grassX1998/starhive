@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { dirname, join, resolve as resolvePath } from 'node:path'
@@ -40,6 +40,7 @@ import type {
 import type { EngineManager } from '../engines/installer.js'
 import type { SystemEngineProbe } from '../engines/system.js'
 import { silentLogger, type Logger } from '../log.js'
+import { syncAgyGlobalSkills } from './agyGlobalSkills.js'
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
 import {
   buildAcpMcpServers,
@@ -164,6 +165,9 @@ async function writeRenderedFiles(root: string, rendered: RenderedEngine): Promi
     const target = safeSegmentPath(root, file.path)
     await mkdir(dirname(target), { recursive: true, mode: 0o755 })
     await writeFile(target, file.data, { mode: file.executable ? 0o755 : 0o644 })
+    if (file.executable) {
+      await chmod(target, 0o755)
+    }
   }
 }
 
@@ -363,6 +367,15 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       currentFingerprint = fingerprint
       secrets = incoming
       secretsSynced = true
+      await syncAgyGlobalSkills({
+        stateDir,
+        rev,
+        ...(home !== undefined ? { home } : {}),
+        agyEnabled: isSystemEngineEnabled(config, 'agy'),
+        logger,
+      }).catch(error => {
+        logger.warn(`sync agy global skills failed: ${describeError(error)}`)
+      })
       await gcRevs().catch(error => {
         logger.warn(`agent config gc failed: ${describeError(error)}`)
       })

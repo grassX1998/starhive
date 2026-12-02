@@ -25,6 +25,7 @@ import type {
 import { engineAuthInScope, providersOf, type DeviceOverrideMode } from './agentModelV3'
 
 export * from './agentModelV4'
+export * from './agentModelSkillSources'
 
 export {
   defaultModelOptionsFor,
@@ -201,10 +202,10 @@ export function mergedItem<T extends AgentItem>(item: T, override: DeviceOverrid
       const base = item.engines as Record<string, { enabled: boolean; confirmed?: boolean }>
       const patch = value as Record<string, { enabled?: boolean; confirmed?: boolean }>
       const next: Record<string, { enabled: boolean; confirmed?: boolean }> = { ...base }
-      for (const engine of ENGINES) {
+      for (const engine of ENGINE_NAMES) {
         const p = patch[engine]
         if (p === undefined) continue
-        const current = next[engine] ?? { enabled: true }
+        const current = next[engine] ?? { enabled: engine !== 'agy' }
         next[engine] = {
           enabled: p.enabled ?? current.enabled,
           ...(p.confirmed === undefined
@@ -577,6 +578,7 @@ export function withNewItem(
     claude: { enabled: true },
     codex: { enabled: true },
     opencode: { enabled: true },
+    agy: { enabled: true },
   }
   let item: AgentItem
   if (kind === 'skill') {
@@ -670,6 +672,7 @@ export function changedKeys(saved: AgentConfig, draft: AgentConfig): string[] {
   if (!equal(saved.instructions, draft.instructions)) keys.add('instructions')
   if (!equal(saved.systemEngines, draft.systemEngines)) keys.add('systemEngines')
   if (!equal(saved.builtinSkills, draft.builtinSkills)) keys.add('builtinSkills')
+  if (!equal(saved.skillSources, draft.skillSources)) keys.add('skillSources')
   for (const kind of ['skill', 'mcp', 'agent'] as const) {
     const before = listFor(saved, kind)
     const after = listFor(draft, kind)
@@ -702,6 +705,7 @@ export function isEmptyConfig(config: AgentConfig): boolean {
     config.engineAutoUpdate === undefined &&
     config.opencode === undefined &&
     config.builtinSkills === undefined &&
+    (config.skillSources === undefined || config.skillSources.length === 0) &&
     config.skills.length === 0 &&
     config.mcp.length === 0 &&
     config.agents.length === 0 &&
@@ -789,6 +793,9 @@ export function secretRefsOf(config: AgentConfig): string[] {
     for (const value of Object.values(values)) {
       if ('secret' in value) ids.add(value.secret.secretId)
     }
+  }
+  for (const source of config.skillSources ?? []) {
+    if (source.auth?.type === 'token') ids.add(source.auth.secret.secretId)
   }
   return [...ids].sort()
 }

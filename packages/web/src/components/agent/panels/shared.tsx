@@ -126,6 +126,13 @@ function itemTags(
   const mode = itemMode(ctx, item, key)
   const compat = mode === 'off' ? undefined : compatFor(kind, item, overrideOf(ctx, key))
   const tags: ReactNode[] = []
+  if (kind === 'skill' && 'source' in item && item.source !== undefined) {
+    tags.push(
+      <span className="ovtag sys" key="repo">
+        {AGENT_UI.skills.repoManagedTag}
+      </span>,
+    )
+  }
   if (item.onlyDevice !== undefined) {
     tags.push(
       <span className="ovtag only" key="only">

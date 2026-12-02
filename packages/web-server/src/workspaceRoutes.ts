@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import {
+  MAX_AGENT_SKILL_FILE_BASE64_CHARS,
   agentConfigConflictResponseSchema,
   agentConfigGetResponseSchema,
   agentConfigPutRequestSchema,
@@ -10,6 +11,7 @@ import {
   agentConfigSecretPutResponseSchema,
   agentConfigSkillFileUploadRequestSchema,
   agentConfigSkillFileUploadResponseSchema,
+  agentConfigSkillSourceSyncResponseSchema,
   artifactListResponseSchema,
   autoUpdateSetRequestSchema,
   autoUpdateSetResponseSchema,
@@ -37,6 +39,8 @@ import {
 import { WebHttpError } from './static.js'
 import type { WorkspaceRuntimeInfo, ZeroHubWebController } from './types.js'
 
+const MAX_AGENT_SKILL_FILE_BODY_BYTES = MAX_AGENT_SKILL_FILE_BASE64_CHARS + 256 * 1024
+
 export interface ZeroHubRouteContext {
   req: IncomingMessage
   res: ServerResponse
@@ -46,7 +50,7 @@ export interface ZeroHubRouteContext {
   controller: ZeroHubWebController
   workspaceInfo: WorkspaceRuntimeInfo | undefined
   hasAuthorityBridge: boolean
-  readJsonBody: (req: IncomingMessage) => Promise<unknown>
+  readJsonBody: (req: IncomingMessage, maxBytes?: number) => Promise<unknown>
   sendJson: (req: IncomingMessage, res: ServerResponse, status: number, body: unknown) => void
 }
 
@@ -228,9 +232,22 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
       assertCanWrite(workspaceInfo, '上传 Skill 附件')
       const skillId = decodeURIComponent(skillFileMatch[1] as string)
-      const body = parsePayload(agentConfigSkillFileUploadRequestSchema, await readJsonBody(req))
+      const body = parsePayload(
+        agentConfigSkillFileUploadRequestSchema,
+        await readJsonBody(req, MAX_AGENT_SKILL_FILE_BODY_BYTES),
+      )
       const uploaded = controller.uploadAgentConfigSkillFile(skillId, body)
       sendJson(req, res, 200, agentConfigSkillFileUploadResponseSchema.parse(uploaded))
+      return true
+    }
+
+    const skillSourceSyncMatch = /^\/api\/agent-config\/skill-sources\/([^/]+)\/sync$/.exec(pathname)
+    if (skillSourceSyncMatch !== null && controller.syncAgentConfigSkillSource !== undefined) {
+      if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      assertCanWrite(workspaceInfo, '同步 Skill 仓库源')
+      const sourceId = decodeURIComponent(skillSourceSyncMatch[1] as string)
+      const synced = await controller.syncAgentConfigSkillSource(sourceId)
+      sendJson(req, res, 200, agentConfigSkillSourceSyncResponseSchema.parse(synced))
       return true
     }
 
