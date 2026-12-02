@@ -47,6 +47,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Workflow YAML check
+        run: pnpm check:workflows
+
       - name: Build packages
         run: pnpm build
 
