@@ -295,13 +295,12 @@ describe('Sidebar：设备 → 项目', () => {
 
     render(<Sidebar {...props} />)
     const deviceTree = screen.getByRole('tree', { name: '设备' })
-    const taskQueue = screen.getByRole('region', { name: '任务优先队列' })
 
-    // 待人工确认的普通会话会自动浮入上半区「待处理」队列，并由上半区承载快捷键。
-    expect(within(taskQueue).getByText('待人工确认会话')).toBeInTheDocument()
-    expect(within(taskQueue).getByText('1 待处理')).toBeInTheDocument()
+    // 顶部「任务」Tab 在停留在设备视图时即可看到待处理徽标，点击切换后直接展示任务优先队列。
+    const tasksTab = screen.getByRole('tab', { name: /任务/ })
+    expect(within(tasksTab).getByText('1 待处理')).toBeInTheDocument()
 
-    // 下半区设备项目树仍完整展示全部会话四态，不展示终端模式会话。
+    // 设备项目树完整展示全部会话四态与快捷键，不展示终端模式会话。
     expect(within(deviceTree).getByText('正在工作的会话')).toBeInTheDocument()
     expect(within(deviceTree).getByText('子代理运行中会话')).toBeInTheDocument()
     expect(within(deviceTree).getByText('待人工确认会话')).toBeInTheDocument()
@@ -312,8 +311,6 @@ describe('Sidebar：设备 → 项目', () => {
     expect(within(deviceTree).getByLabelText('空闲 · 等待指令')).toBeInTheDocument()
     expect(screen.queryByText('claude-term-1')).toBeNull()
 
-    // 折叠上半区任务队列后，快捷键回到下半区 Session 行按顺序 1..4 展示。
-    fireEvent.click(screen.getByRole('button', { name: '折叠任务队列' }))
     const runRow = within(deviceTree).getByText('正在工作的会话').closest('.row') as HTMLElement
     const subRow = within(deviceTree).getByText('子代理运行中会话').closest('.row') as HTMLElement
     expect(runRow.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)1$/)
@@ -327,6 +324,12 @@ describe('Sidebar：设备 → 项目', () => {
     fireEvent.click(screen.getByRole('button', { name: '折叠 starhive 会话' }))
     expect(within(deviceTree).queryByText('正在工作的会话')).toBeNull()
     expect(within(deviceTree).getByLabelText('有对话等待你的确认')).toBeInTheDocument()
+
+    // 切换到「任务」Tab，待人工确认的普通会话自动浮入「待处理」分区，且不再显示设备树。
+    fireEvent.click(tasksTab)
+    const taskQueue = screen.getByRole('region', { name: '任务优先队列' })
+    expect(within(taskQueue).getByText('待人工确认会话')).toBeInTheDocument()
+    expect(screen.queryByRole('tree', { name: '设备' })).toBeNull()
   })
 
   it('打开其他项目不自动折叠已展开项目，且支持项目加号新建与会话行归档', () => {
@@ -442,10 +445,9 @@ describe('Sidebar：设备 → 项目', () => {
     expect(onDeviceUpdate).toHaveBeenCalledWith('d-2', '0.2.0')
   })
 
-  it('上下分区：上半区按优先级排跨设备 Task，支持范围切换、快捷键独占与分隔条双击复位', () => {
-    window.localStorage.removeItem('starhive.v2.sidebarTaskOpen')
+  it('顶部 Tab 切换：在设备与任务间互斥切换并持久化，任务 Tab 按优先级排序且支持范围切换与键盘切 Tab', () => {
+    window.localStorage.removeItem('starhive.v2.sidebarTab')
     window.localStorage.removeItem('starhive.v2.sidebarTaskScope')
-    window.localStorage.removeItem('starhive.v2.sidebarTaskHeight')
 
     const d1 = makeDevice({ deviceId: 'd-1', hostname: 'hub-node', caps: ['fs', 'git', 'chat'] })
     const d2 = makeDevice({ deviceId: 'd-2', hostname: 'dev-box', caps: ['fs', 'git', 'chat'] })
@@ -535,7 +537,26 @@ describe('Sidebar：设备 → 项目', () => {
       onArchiveProjectChat,
     })
 
-    render(<Sidebar {...props} />)
+    const { unmount } = render(<Sidebar {...props} />)
+    const devicesTab = screen.getByRole('tab', { name: '设备' })
+    const tasksTab = screen.getByRole('tab', { name: /任务/ })
+    expect(devicesTab).toHaveAttribute('aria-selected', 'true')
+    expect(tasksTab).toHaveAttribute('aria-selected', 'false')
+
+    // 设备 Tab 直接展示项目下的 Tasks · Worktree（无「已置顶」折叠），且不渲染任务队列。
+    const deviceTree = screen.getByRole('tree', { name: '设备' })
+    expect(within(deviceTree).getByText('普通主目录会话')).toBeInTheDocument()
+    expect(within(deviceTree).getByText('进行中任务')).toBeInTheDocument()
+    expect(within(deviceTree).queryByText('已置顶')).toBeNull()
+    expect(screen.queryByRole('region', { name: '任务优先队列' })).toBeNull()
+    expect(screen.queryByRole('separator', { name: '调整任务区与设备区高度比例' })).toBeNull()
+
+    // 切到「任务」Tab 后持久化并仅展示任务优先队列。
+    fireEvent.click(tasksTab)
+    expect(window.localStorage.getItem('starhive.v2.sidebarTab')).toBe('tasks')
+    expect(tasksTab).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('tree', { name: '设备' })).toBeNull()
+
     const queue = screen.getByRole('region', { name: '任务优先队列' })
     const items = within(queue).getAllByRole('listitem')
     expect(items).toHaveLength(3)
@@ -543,13 +564,11 @@ describe('Sidebar：设备 → 项目', () => {
     expect(items[1]).toHaveTextContent('已完成任务')
     expect(items[2]).toHaveTextContent('进行中任务')
 
-    // 快捷键 ⌥1..3 标在上半区，下半区不重复展示。
+    // 快捷键 ⌥1..3 标在任务队列项上。
     expect(items[0]?.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)1$/)
     expect(items[1]?.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)2$/)
-    const deviceTree = screen.getByRole('tree', { name: '设备' })
-    expect(deviceTree.querySelector('kbd.alt-num')).toBeNull()
 
-    // 点击上半区条目直接激活对应项目+Task；归档按钮不冒泡。
+    // 点击条目直接激活对应项目+Task；归档按钮不冒泡。
     fireEvent.click(items[0]!)
     expect(onActivateProjectChat).toHaveBeenCalledWith(k2, 't-wait')
     fireEvent.click(within(queue).getByRole('button', { name: '归档任务 提问待处理任务' }))
@@ -560,24 +579,25 @@ describe('Sidebar：设备 → 项目', () => {
     fireEvent.click(within(queue).getByRole('button', { name: '含会话' }))
     expect(within(queue).getByText('普通主目录会话')).toBeInTheDocument()
 
-    // 分隔条存在且双击复位高度。
-    const sep = screen.getByRole('separator', { name: '调整任务区与设备区高度比例' })
-    fireEvent.doubleClick(sep)
-    expect(window.localStorage.getItem('starhive.v2.sidebarTaskHeight')).toBeNull()
+    // 重新挂载保持上次选中的「任务」Tab，且方向键可切回「设备」Tab。
+    unmount()
+    render(<Sidebar {...props} />)
+    expect(screen.getByRole('tab', { name: /任务/ })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(screen.getByRole('tablist', { name: '侧栏视图' }), { key: 'ArrowLeft' })
+    expect(screen.getByRole('tab', { name: '设备' })).toHaveAttribute('aria-selected', 'true')
+    expect(window.localStorage.getItem('starhive.v2.sidebarTab')).toBe('devices')
+  })
 
-    // 上半区展开时，下半区项目下的顶层 Task 默认折叠去重（不重复刷屏）；普通主目录会话保持展开。
-    expect(within(deviceTree).getByText('普通主目录会话')).toBeInTheDocument()
-    const dedupToggle = within(deviceTree).getByRole('button', { name: /Tasks · Worktree \(2\)/ })
-    expect(dedupToggle).toHaveAttribute('aria-expanded', 'false')
-    expect(within(deviceTree).queryByText('进行中任务')).toBeNull()
-    fireEvent.click(dedupToggle)
-    expect(dedupToggle).toHaveAttribute('aria-expanded', 'true')
-    expect(within(deviceTree).getByText('进行中任务')).toBeInTheDocument()
+  it('任务 Tab 无任务时展示空态并支持一键跳回设备列表', () => {
+    window.localStorage.removeItem('starhive.v2.sidebarTab')
+    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git', 'chat'] })
+    render(<Sidebar {...makeProps(d1)} />)
 
-    // 折叠上半区任务队列后，下半区自动恢复完整直接展开。
-    fireEvent.click(within(queue).getByRole('button', { name: '折叠任务队列' }))
-    expect(within(deviceTree).queryByRole('button', { name: /Tasks · Worktree \(2\)/ })).toBeNull()
-    expect(within(deviceTree).getByText('进行中任务')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: '任务' }))
+    expect(screen.getByText('暂无进行中或待处理任务')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '前往设备列表新建任务' }))
+    expect(screen.getByRole('tab', { name: '设备' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tree', { name: '设备' })).toBeInTheDocument()
   })
 
   it('未读任务在「待查看 / 就绪」组显示亮核待命环并置顶，点击进入后清除未读；仅已合并任务展示绿色对号', () => {
@@ -652,13 +672,15 @@ describe('Sidebar：设备 → 项目', () => {
             }),
           ],
           projectChats: { [k1]: [tRead, tUnread, tMerged] },
+          sidebarTab: 'tasks',
           onActivateProjectChat,
         })}
       />,
     )
 
+    const tasksTab = screen.getByRole('tab', { name: /任务/ })
+    expect(within(tasksTab).getByText('1 新回复')).toBeInTheDocument()
     const queue = screen.getByRole('region', { name: '任务优先队列' })
-    expect(within(queue).getByText('1 新回复')).toBeInTheDocument()
     expect(within(queue).getByText('待查看 / 就绪')).toBeInTheDocument()
     const items = within(queue).getAllByRole('listitem')
     // 排序：已合并可回收 > 未读回复 > 已读待命
@@ -679,7 +701,7 @@ describe('Sidebar：设备 → 项目', () => {
     fireEvent.click(items[1]!)
     expect(onActivateProjectChat).toHaveBeenCalledWith(k1, 't-unread')
     expect(within(queue).queryByLabelText('有新回复，点击查看')).toBeNull()
-    expect(within(queue).queryByText('1 新回复')).toBeNull()
+    expect(within(tasksTab).queryByText('1 新回复')).toBeNull()
   })
 
   it('项目树中的普通 Session 后台产出新回复时同样展示亮核待命环，点击后切回静止空心环', () => {
@@ -954,6 +976,7 @@ describe('Sidebar：设备 → 项目', () => {
           dirty: false,
         },
       },
+      sidebarTab: 'tasks',
       onActivateProjectChat,
       onArchiveProjectChat,
     })
@@ -1099,6 +1122,7 @@ describe('Sidebar：设备 → 项目', () => {
         [kSkills]: [parentSession],
         [kTank]: [subTank],
       },
+      sidebarTab: 'tasks',
       taskQueueScope: 'all',
       onActivateProjectChat,
     })

@@ -19,8 +19,9 @@ import { AppMainContent } from './components/shell/AppMainContent'
 import { AppModals } from './components/shell/AppModals'
 import { Sidebar } from './components/Sidebar'
 import {
-  readSidebarTaskOpen,
+  readSidebarTab,
   readSidebarTaskScope,
+  type SidebarTab,
   type TaskQueueScope,
 } from './components/sidebar/taskQueue'
 import { StatusBar } from './components/StatusBar'
@@ -310,7 +311,7 @@ export function App(props: AppProps): ReactNode {
   })
 
   const [projectOpen, setProjectOpen] = useState<Record<string, boolean>>(() => readProjectOpen())
-  const [taskQueueOpen, setTaskQueueOpen] = useState<boolean>(() => readSidebarTaskOpen())
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>(() => readSidebarTab())
   const [taskQueueScope, setTaskQueueScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
   const {
     showAgentConfig,
@@ -334,7 +335,7 @@ export function App(props: AppProps): ReactNode {
     chatsByDevice,
     loadedChatDevices,
     projectOpen,
-    taskQueueOpen,
+    sidebarTab,
     taskQueueScope,
     terminalRuntime,
   })
@@ -434,8 +435,8 @@ export function App(props: AppProps): ReactNode {
           sessionOrder={sessionOrder}
           projectOpen={projectOpen}
           onProjectOpenChange={setProjectOpen}
-          taskQueueOpen={taskQueueOpen}
-          onTaskQueueOpenChange={setTaskQueueOpen}
+          sidebarTab={sidebarTab}
+          onSidebarTabChange={setSidebarTab}
           taskQueueScope={taskQueueScope}
           onTaskQueueScopeChange={setTaskQueueScope}
           hints={hints}

@@ -7,6 +7,7 @@ import { projectMarks, type ProjectMark } from '../components/ProjectStatusDot'
 import {
   hotkeyIdForChat,
   selectSidebarTaskQueue,
+  type SidebarTab,
   type TaskQueueScope,
 } from '../components/sidebar/taskQueue'
 import { sessionDisplayNames } from '../copy'
@@ -30,7 +31,7 @@ export interface UseWorkspaceViewModelParams {
   chatsByDevice?: Record<string, ChatSummary[]>
   loadedChatDevices?: ReadonlySet<string>
   projectOpen?: Record<string, boolean>
-  taskQueueOpen?: boolean
+  sidebarTab?: SidebarTab
   taskQueueScope?: TaskQueueScope
   terminalRuntime: Record<string, TerminalRuntime>
 }
@@ -50,7 +51,7 @@ export function useWorkspaceViewModel({
   chatsByDevice,
   loadedChatDevices,
   projectOpen,
-  taskQueueOpen = true,
+  sidebarTab = 'devices',
   taskQueueScope = 'tasks',
   terminalRuntime,
 }: UseWorkspaceViewModelParams) {
@@ -147,7 +148,7 @@ export function useWorkspaceViewModel({
   }, [ws.active, ws.workspaces])
 
   const sessionEntries = useMemo<SessionHotkeyEntry[]>(() => {
-    if (taskQueueOpen) {
+    if (sidebarTab === 'tasks') {
       const queue = selectSidebarTaskQueue({
         groups: groupsCache,
         ...(projectChatsByKey === undefined ? {} : { projectChats: projectChatsByKey }),
@@ -156,14 +157,13 @@ export function useWorkspaceViewModel({
         scope: taskQueueScope,
         activeChatKey,
       })
-      const onlineTasks = queue.items.filter(item => !item.offline)
-      if (onlineTasks.length > 0) {
-        return onlineTasks.map(item => ({
+      return queue.items
+        .filter(item => !item.offline)
+        .map(item => ({
           hotkeyId: item.hotkeyId,
           projectKey: item.projectKey,
           chatId: item.chat.chatId,
         }))
-      }
     }
     const groups = groupsCache.filter(
       group => group.device.status === 'online' && state.expanded[group.device.deviceId] === true,
@@ -191,8 +191,8 @@ export function useWorkspaceViewModel({
     projectChatsByKey,
     projectOpen,
     seenVersion,
+    sidebarTab,
     state.expanded,
-    taskQueueOpen,
     taskQueueScope,
   ])
 

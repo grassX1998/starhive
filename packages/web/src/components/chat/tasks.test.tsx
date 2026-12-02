@@ -1119,17 +1119,19 @@ describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {
     )
 
     const deviceTree = screen.getByRole('tree', { name: '设备' })
-    const taskQueue = screen.getByRole('region', { name: '任务优先队列' })
-    const tasksToggle = within(deviceTree).getByRole('button', { name: /Tasks · Worktree \(1\)/ })
-    expect(tasksToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(within(deviceTree).getByText('Tasks · Worktree')).toBeInTheDocument()
     expect(within(deviceTree).getByText('Sessions · 主目录')).toBeInTheDocument()
-    expect(within(taskQueue).getByText('feat/worktree')).toBeInTheDocument()
-    // 点击折叠标题可按需在下半区展开对应 Task
-    fireEvent.click(tasksToggle)
     expect(within(deviceTree).getByText('feat/worktree')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '任务优先队列' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: '在 starhive 中新建对话' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '新建 Task（独立 Worktree）' }))
     expect(onStartTaskDraft).toHaveBeenCalledWith(key)
+
+    // 切到「任务」Tab 直接展示任务优先队列且隐藏设备树
+    fireEvent.click(screen.getByRole('tab', { name: /任务/ }))
+    const taskQueue = screen.getByRole('region', { name: '任务优先队列' })
+    expect(within(taskQueue).getByText('feat/worktree')).toBeInTheDocument()
+    expect(screen.queryByRole('tree', { name: '设备' })).toBeNull()
   })
 })
