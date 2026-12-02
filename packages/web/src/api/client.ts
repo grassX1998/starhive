@@ -22,6 +22,10 @@ import type {
   ConfigResponse,
   CreateJoinTokenRequest,
   CreateJoinTokenResponse,
+  DesktopAttachLocalRequest,
+  DesktopPairImportBundleRequest,
+  DesktopPairStartRequest,
+  DesktopStatusResponse,
   DeviceEngineLoginCancelResponse,
   DeviceEngineLoginPollResponse,
   DeviceEngineLoginStartRequest,
@@ -344,5 +348,20 @@ export class ApiClient {
     reason?: string,
   ): Promise<WorkspaceRevokeMemberResponse> {
     return this.workspace.revokeWorkspaceMember(deviceId, reason)
+  }
+  getDesktopStatus(): Promise<DesktopStatusResponse> {
+    return this.workspace.getDesktopStatus()
+  }
+  startDesktopPairing(body: DesktopPairStartRequest): Promise<DesktopStatusResponse> {
+    return this.workspace.startDesktopPairing(body)
+  }
+  cancelDesktopPairing(): Promise<DesktopStatusResponse> {
+    return this.workspace.cancelDesktopPairing()
+  }
+  importDesktopBundle(body: DesktopPairImportBundleRequest): Promise<DesktopStatusResponse> {
+    return this.workspace.importDesktopBundle(body)
+  }
+  attachDesktopLocalBroker(body?: DesktopAttachLocalRequest): Promise<DesktopStatusResponse> {
+    return this.workspace.attachDesktopLocalBroker(body)
   }
 }

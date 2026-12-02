@@ -12,6 +12,8 @@ describe('platform', () => {
     expect(normalizePlatform('linux', 'x64')).toBe('linux-x64')
     expect(normalizePlatform('darwin', 'arm64')).toBe('darwin-arm64')
     expect(normalizePlatform('darwin', 'x64')).toBe('darwin-x64')
+    expect(normalizePlatform('win32', 'x64')).toBe('win32-x64')
+    expect(normalizePlatform('Windows', 'AMD64')).toBe('win32-x64')
     expect(normalizePlatform('MacOS', 'AARCH64')).toBe('darwin-arm64')
     expect(normalizePlatform('linux', 'amd64')).toBe('linux-x64')
   })

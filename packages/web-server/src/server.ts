@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
 import type { Duplex } from 'node:stream'
@@ -6,6 +7,9 @@ import {
   FEATURE_QUERY,
   MAX_TEXT_FRAME_BYTES,
   PROTOCOL_VERSION,
+  deviceLoginChallengeRequestSchema,
+  deviceLoginChallengeResponseSchema,
+  deviceLoginVerifyRequestSchema,
   gatewayInfoResponseSchema,
   loginRequestSchema,
   loginResponseSchema,
@@ -14,12 +18,14 @@ import {
   parseFeatureHeader,
   parseUsageQueryParams,
   usageQueryResponseSchema,
+  type AuthPrincipal,
   type ErrorCode,
 } from '@starhive/protocol'
 import { WebSocketServer } from 'ws'
 
 import {
   ADMIN_COOKIE_NAME,
+  DESKTOP_COOKIE_NAME,
   buildSessionCookie,
   clearSessionCookie,
   parseCookie,
@@ -36,11 +42,15 @@ import {
   statusForCode,
 } from './http/helpers.js'
 import { MultiHostListener, type MultiHostListenResult } from './http/listen.js'
+import { SlidingWindowRateLimiter, clientIpOf } from './http/rateLimit.js'
 import { serveStaticAsset } from './http/static.js'
+import { handleDesktopRoutes } from './routes/desktop.js'
 import { handleDeviceRoutes } from './routes/devices.js'
 import { handleTailnetRoutes } from './routes/tailnet.js'
 import { handleZeroHubRoute } from './routes/workspace.js'
 import type {
+  ClientModeProvider,
+  DesktopPairingController,
   OnTailnetPolicyPublished,
   PeerRouter,
   WebAuthProvider,
@@ -62,6 +72,8 @@ export interface MeshWebServerDeps {
   tls?: WebTlsMaterial
   getTlsInfo?: () => WebTlsPublicInfo | undefined
   getWorkspaceInfo?: () => WorkspaceRuntimeInfo | undefined
+  getClientMode?: ClientModeProvider
+  desktopPairing?: DesktopPairingController
   zeroHubControl?: ZeroHubWebController
   onTailnetPolicyPublished?: OnTailnetPolicyPublished
   logger: WebLogger
@@ -70,15 +82,83 @@ export interface MeshWebServerDeps {
 export interface MeshWebServer {
   listen(hosts: readonly string[], port: number): Promise<MultiHostListenResult>
   reloadTls(material: WebTlsMaterial): void
+  disconnectDeviceSessions(deviceId: string, reason?: string): number
   close(): Promise<void>
 }
 
-function requireSessionCookie(req: IncomingMessage, auth: WebAuthProvider): string {
-  const cookie = parseCookie(req.headers.cookie, ADMIN_COOKIE_NAME)
-  if (cookie === undefined || !auth.verifySession(cookie)) {
+interface AuthenticatedRequest {
+  principal: AuthPrincipal
+  sessionKey?: string
+  verifyAuth: () => boolean
+}
+
+function hashSessionKey(cookieValue: string): string {
+  return createHash('sha256').update(cookieValue).digest('hex')
+}
+
+function authenticateRequest(
+  req: IncomingMessage,
+  auth: WebAuthProvider,
+): AuthenticatedRequest | undefined {
+  const desktopCookie = parseCookie(req.headers.cookie, DESKTOP_COOKIE_NAME)
+  if (desktopCookie !== undefined && auth.verifyDesktopSecret !== undefined) {
+    const desktopPrincipal = auth.verifyDesktopSecret(desktopCookie)
+    if (desktopPrincipal !== undefined) {
+      return {
+        principal: desktopPrincipal,
+        verifyAuth: () => auth.verifyDesktopSecret?.(desktopCookie) !== undefined,
+      }
+    }
+  }
+  const sessionCookie = parseCookie(req.headers.cookie, ADMIN_COOKIE_NAME)
+  if (sessionCookie === undefined) return undefined
+  if (auth.verifySessionPrincipal !== undefined) {
+    const principal = auth.verifySessionPrincipal(sessionCookie)
+    if (principal === undefined) return undefined
+    return {
+      principal,
+      sessionKey: hashSessionKey(sessionCookie),
+      verifyAuth: () => auth.verifySessionPrincipal?.(sessionCookie) !== undefined,
+    }
+  }
+  if (!auth.verifySession(sessionCookie)) return undefined
+  return {
+    principal: {
+      kind: 'local-admin',
+      id: 'local-admin',
+      role: 'admin',
+      authMethod: 'token',
+    },
+    sessionKey: hashSessionKey(sessionCookie),
+    verifyAuth: () => auth.verifySession(sessionCookie),
+  }
+}
+
+function requireAuthenticatedPrincipal(req: IncomingMessage, auth: WebAuthProvider): AuthPrincipal {
+  const matched = authenticateRequest(req, auth)
+  if (matched === undefined) {
     throw new WebHttpError(401, 'UNAUTHORIZED', 'not authenticated')
   }
-  return cookie
+  return matched.principal
+}
+
+const ROLE_RANK = { untrusted: 0, trusted: 1, root: 2 } as const
+
+function effectiveWorkspaceInfoForPrincipal(
+  workspaceInfo: WorkspaceRuntimeInfo | undefined,
+  principal: AuthPrincipal,
+): WorkspaceRuntimeInfo | undefined {
+  if (workspaceInfo === undefined) return undefined
+  if (principal.role === 'admin') return workspaceInfo
+  // 统一按主体角色与本节点角色取下界（同时覆盖 device 与 desktop 主体），
+  // 防止低权限主体借由高权限节点 Web BFF 越权执行管理写操作。
+  const effectiveRole =
+    ROLE_RANK[principal.role] < ROLE_RANK[workspaceInfo.role] ? principal.role : workspaceInfo.role
+  return {
+    ...workspaceInfo,
+    role: effectiveRole,
+    canWrite: workspaceInfo.canWrite && effectiveRole !== 'untrusted',
+  }
 }
 
 /**
@@ -89,6 +169,7 @@ function requireSessionCookie(req: IncomingMessage, auth: WebAuthProvider): stri
  */
 export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
   const webDir = resolve(deps.webDir)
+  const deviceLoginLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 30 })
   const wssUi = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_TEXT_FRAME_BYTES,
@@ -128,13 +209,19 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
       rejectUpgrade(socket, 403, 'Forbidden')
       return
     }
-    const cookie = parseCookie(req.headers.cookie, ADMIN_COOKIE_NAME)
-    if (cookie === undefined || !deps.auth.verifySession(cookie)) {
+    const authResult = authenticateRequest(req, deps.auth)
+    if (authResult === undefined) {
       rejectUpgrade(socket, 401, 'Unauthorized')
       return
     }
     const features = parseFeatureHeader(url.searchParams.get(FEATURE_QUERY))
-    wssUi.handleUpgrade(req, socket, head, ws => deps.uiHub.attach(ws, features))
+    wssUi.handleUpgrade(req, socket, head, ws =>
+      deps.uiHub.attach(ws, features, {
+        principal: authResult.principal,
+        ...(authResult.sessionKey !== undefined ? { sessionKey: authResult.sessionKey } : {}),
+        verifyAuth: authResult.verifyAuth,
+      }),
+    )
   }
 
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -158,7 +245,15 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
     }
 
     if (pathname.startsWith('/api/')) {
-      if (method !== 'GET' && method !== 'HEAD') requireSameOrigin(req)
+      const isNativeDeviceLogin =
+        pathname === '/api/login/device/challenge' || pathname === '/api/login/device/verify'
+      if (method !== 'GET' && method !== 'HEAD') {
+        // 原生设备挑战-响应登录不依赖 Cookie 且需支持 Android/原生代理无 Origin 调用；
+        // 若请求携带了 Origin 头仍强校验同源。
+        if (!isNativeDeviceLogin || req.headers.origin !== undefined) {
+          requireSameOrigin(req)
+        }
+      }
       await handleApi(req, res, url, pathname, method)
       return
     }
@@ -209,30 +304,87 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
       return
     }
 
+    if (pathname === '/api/login/device/challenge') {
+      if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      if (!deviceLoginLimiter.allow(clientIpOf(req))) {
+        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many device login requests')
+      }
+      const body = parsePayload(deviceLoginChallengeRequestSchema, await readJsonBody(req, 16 * 1024))
+      const challenge = deps.auth.issueDeviceLoginChallenge?.(body.deviceId)
+      if (challenge === undefined) {
+        throw new WebHttpError(401, 'UNAUTHORIZED', 'device challenge unavailable or unauthorized')
+      }
+      sendJson(req, res, 200, deviceLoginChallengeResponseSchema.parse(challenge))
+      return
+    }
+
+    if (pathname === '/api/login/device/verify') {
+      if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      if (!deviceLoginLimiter.allow(clientIpOf(req))) {
+        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many device login requests')
+      }
+      const body = parsePayload(deviceLoginVerifyRequestSchema, await readJsonBody(req, 16 * 1024))
+      const session = deps.auth.verifyDeviceLoginChallenge?.(body)
+      if (session === undefined) {
+        throw new WebHttpError(401, 'UNAUTHORIZED', 'invalid device login signature or challenge')
+      }
+      res.setHeader(
+        'set-cookie',
+        buildSessionCookie(
+          session.cookieValue,
+          Math.floor(deps.auth.sessionTtlMs / 1000),
+          listener.tls !== undefined,
+        ),
+      )
+      sendJson(req, res, 200, loginResponseSchema.parse({ expiresAt: session.expiresAt }))
+      return
+    }
+
     if (pathname === '/api/logout') {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
       const cookie = parseCookie(req.headers.cookie, ADMIN_COOKIE_NAME)
-      if (cookie !== undefined) deps.auth.logout(cookie)
+      if (cookie !== undefined) {
+        deps.auth.logout(cookie)
+        deps.uiHub.disconnectBySessionKey(hashSessionKey(cookie), 'logged_out')
+      }
       res.setHeader('set-cookie', clearSessionCookie())
       sendJson(req, res, 200, logoutResponseSchema.parse({ ok: true }))
       return
     }
 
-    requireSessionCookie(req, deps.auth)
+    const principal = requireAuthenticatedPrincipal(req, deps.auth)
+    const effectiveWorkspaceInfo = effectiveWorkspaceInfoForPrincipal(
+      deps.getWorkspaceInfo?.(),
+      principal,
+    )
 
     if (pathname === '/api/gateway') {
       if (method !== 'GET') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
       const tlsInfo = deps.getTlsInfo?.()
-      const workspaceInfo = deps.getWorkspaceInfo?.()
+      const clientMode = deps.getClientMode?.()
       const payload = gatewayInfoResponseSchema.parse({
         version: deps.version,
         protocol: PROTOCOL_VERSION,
         startedAt: deps.startedAt,
         ...(tlsInfo !== undefined ? { tls: tlsInfo } : {}),
-        ...(workspaceInfo !== undefined ? { workspace: workspaceInfo } : {}),
+        ...(effectiveWorkspaceInfo !== undefined ? { workspace: effectiveWorkspaceInfo } : {}),
+        principal,
+        ...(clientMode !== undefined ? { clientMode } : {}),
       })
       sendJson(req, res, 200, payload)
       return
+    }
+
+    if (deps.desktopPairing !== undefined) {
+      const handled = await handleDesktopRoutes({
+        req,
+        res,
+        pathname,
+        method,
+        principal,
+        controller: deps.desktopPairing,
+      })
+      if (handled) return
     }
 
     if (
@@ -244,6 +396,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         method,
         router: deps.router,
         uiHub: deps.uiHub,
+        ...(effectiveWorkspaceInfo !== undefined ? { workspaceInfo: effectiveWorkspaceInfo } : {}),
       })
     ) {
       return
@@ -267,7 +420,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         pathname,
         method,
         router: deps.router,
-        workspaceInfo: deps.getWorkspaceInfo?.(),
+        workspaceInfo: effectiveWorkspaceInfo,
         onTailnetPolicyPublished: deps.onTailnetPolicyPublished,
       })
     ) {
@@ -284,7 +437,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         controller: deps.zeroHubControl,
         router: deps.router,
         uiHub: deps.uiHub,
-        workspaceInfo: deps.getWorkspaceInfo?.(),
+        workspaceInfo: effectiveWorkspaceInfo,
       })
       if (handled) return
     }
@@ -295,6 +448,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
   return {
     listen: (hosts, port) => listener.listen(hosts, port),
     reloadTls: material => listener.reloadTls(material),
+    disconnectDeviceSessions: (deviceId, reason) => deps.uiHub.disconnectByDeviceId(deviceId, reason),
     async close(): Promise<void> {
       for (const client of [...wssUi.clients]) client.terminate()
       wssUi.close()

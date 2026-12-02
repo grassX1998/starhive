@@ -1,0 +1,538 @@
+package dev.starhive.app
+
+import android.content.Context
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.EOFException
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Loopback-only (`127.0.0.1:0`) HTTP + WebSocket proxy running inside the Android app process.
+ *
+ * Security & Protocol Invariants:
+ * - Binds strictly to `127.0.0.1` on an ephemeral port using a bounded thread pool.
+ * - Exchanges a single-use `bootToken` (`/?__sh_boot=...`) for an `HttpOnly; SameSite=Strict`
+ *   in-memory `starhive_desktop_session` cookie.
+ * - Enforces `Host == 127.0.0.1:<port>` on all requests and `Origin == http://127.0.0.1:<port>`
+ *   on all non-GET/HEAD `/api/*` requests and `/ws/ui` upgrades (defeating cross-port loopback CSRF).
+ * - Serves strict `@starhive/protocol` responses for unpaired cold-start (`/api/devices`, `/api/gateway`,
+ *   `/api/desktop/*`) and proxies paired requests to online nodes over SPKI-pinned TLS (`sha256//...`)
+ *   with transparent Ed25519 `/api/login/device/{challenge,verify}`, upstream `Origin` + `X-Starhive-Features`,
+ *   multi-node failover, and identity-rotating revocation cleanup.
+ */
+class LocalProxyServer(
+    private val context: Context,
+    private val vault: IdentityVault,
+    private val pairingClient: PairingClient,
+    private val onRevokedCallback: (reason: String) -> Unit,
+) {
+    companion object {
+        const val DESKTOP_COOKIE_NAME = "starhive_desktop_session"
+        private const val PROTOCOL_VERSION = 2
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    }
+
+    private val startedAtIso = Instant.now().toString()
+    private val mobileSecret = CryptoUtils.randomTokenHex(32)
+    private val bootToken = AtomicReference<String?>(CryptoUtils.randomTokenHex(24))
+    private val running = AtomicBoolean(false)
+    private val acceptExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val executor: ExecutorService = Executors.newFixedThreadPool(16)
+    private val upstreamCookies = ConcurrentHashMap<String, String>()
+
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+
+    @Volatile
+    private var activeNode: UpstreamNodeEndpoint? = null
+
+    val port: Int
+        get() = serverSocket?.localPort ?: 0
+
+    fun bootstrapUrl(): String {
+        val token = bootToken.get() ?: CryptoUtils.randomTokenHex(24).also { bootToken.set(it) }
+        return "http://127.0.0.1:$port/?__sh_boot=$token"
+    }
+
+    fun activeNodeLabel(): String? = activeNode?.label
+
+    fun activeNodeEndpoint(): UpstreamNodeEndpoint? {
+        activeNode?.let { return it }
+        return vault.listOnlineWebNodes().firstOrNull()
+    }
+
+    fun start(): Int {
+        if (!running.compareAndSet(false, true)) return port
+        val ss = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        serverSocket = ss
+        acceptExecutor.execute {
+            while (running.get() && !ss.isClosed) {
+                try {
+                    val sock = ss.accept()
+                    sock.soTimeout = 30_000
+                    executor.execute { handleConnection(sock) }
+                } catch (_: Exception) {
+                    if (!running.get()) break
+                }
+            }
+        }
+        return ss.localPort
+    }
+
+    fun stop() {
+        running.set(false)
+        upstreamCookies.clear()
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        CryptoUtils.clearClientCache()
+        acceptExecutor.shutdownNow()
+        executor.shutdownNow()
+    }
+
+    /** Wipes workspace + rotates device identity so a revoked client can re-pair cleanly. */
+    fun handleRevocation(reason: String) {
+        pairingClient.cancelPairing()
+        upstreamCookies.clear()
+        activeNode = null
+        vault.wipeAllIdentityAndWorkspace()
+        onRevokedCallback(reason)
+    }
+
+    private fun handleConnection(socket: Socket) {
+        try {
+            val input = BufferedInputStream(socket.getInputStream(), 16 * 1024)
+            val output = socket.getOutputStream()
+
+            val rawHead = LoopbackHttpIo.readHttpHeaders(input) ?: return
+            val lines = rawHead.split("\r\n")
+            val requestLine = lines.firstOrNull()?.split(" ") ?: return
+            if (requestLine.size < 2) return
+            val method = requestLine[0].uppercase()
+            val fullTarget = requestLine[1]
+
+            val headers = LinkedHashMap<String, String>()
+            for (i in 1 until lines.size) {
+                val idx = lines[i].indexOf(':')
+                if (idx > 0) {
+                    val k = lines[i].substring(0, idx).trim().lowercase()
+                    val v = lines[i].substring(idx + 1).trim()
+                    val prev = headers[k]
+                    headers[k] = if (prev == null) v else if (k == "cookie") "$prev; $v" else "$prev, $v"
+                }
+            }
+
+            val expectedHost = "127.0.0.1:$port"
+            val expectedOrigin = "http://$expectedHost"
+            if (headers["host"] != expectedHost) {
+                LoopbackHttpIo.writeApiError(output, 403, "FORBIDDEN", "forbidden host")
+                return
+            }
+
+            val qIdx = fullTarget.indexOf('?')
+            val pathOnly = if (qIdx >= 0) fullTarget.substring(0, qIdx) else fullTarget
+            val query = if (qIdx >= 0) fullTarget.substring(qIdx + 1) else ""
+
+            // One-time bootstrap token exchange -> HttpOnly SameSite=Strict cookie
+            if (method == "GET" && pathOnly == "/" && query.startsWith("__sh_boot=")) {
+                val candidate = URLDecoder.decode(query.removePrefix("__sh_boot="), "UTF-8")
+                val expected = bootToken.get()
+                if (expected != null && CryptoUtils.constantTimeEquals(candidate, expected) &&
+                    bootToken.compareAndSet(expected, null)
+                ) {
+                    val redirect = "HTTP/1.1 302 Found\r\n" +
+                        "Location: /\r\n" +
+                        "Set-Cookie: $DESKTOP_COOKIE_NAME=$mobileSecret; HttpOnly; SameSite=Strict; Path=/\r\n" +
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    output.write(redirect.toByteArray(Charsets.US_ASCII))
+                    output.flush()
+                    return
+                }
+                LoopbackHttpIo.writeApiError(output, 403, "FORBIDDEN", "invalid or expired bootstrap token")
+                return
+            }
+
+            val isAuthenticated = hasValidSessionCookie(headers["cookie"])
+
+            // WebSocket upgrade (/ws/ui)
+            if (method == "GET" && pathOnly == "/ws/ui" &&
+                headers["upgrade"]?.equals("websocket", ignoreCase = true) == true
+            ) {
+                if (!isAuthenticated || headers["origin"] != expectedOrigin) {
+                    LoopbackHttpIo.writeApiError(output, 403, "FORBIDDEN", "unauthorized websocket")
+                    return
+                }
+                val secKey = headers["sec-websocket-key"] ?: run {
+                    LoopbackHttpIo.writeApiError(output, 400, "BAD_REQUEST", "missing websocket key")
+                    return
+                }
+                handleWebSocketUpgrade(socket, input, output, fullTarget, secKey)
+                return
+            }
+
+            // API routes strictly require HttpOnly cookie + same-origin on mutating methods
+            if (pathOnly.startsWith("/api/")) {
+                if (!isAuthenticated) {
+                    LoopbackHttpIo.writeApiError(output, 401, "UNAUTHORIZED", "unauthorized")
+                    return
+                }
+                if (method != "GET" && method != "HEAD" && headers["origin"] != expectedOrigin) {
+                    LoopbackHttpIo.writeApiError(output, 403, "FORBIDDEN", "cross-origin request rejected")
+                    return
+                }
+                val bodyBytes = try {
+                    LoopbackHttpIo.readRequestBody(input, headers)
+                } catch (e: PayloadTooLargeException) {
+                    LoopbackHttpIo.writeApiError(output, 413, "BAD_REQUEST", e.message ?: "payload too large")
+                    return
+                } catch (_: EOFException) {
+                    LoopbackHttpIo.writeApiError(output, 400, "BAD_REQUEST", "incomplete request body")
+                    return
+                }
+                if (pathOnly.startsWith("/api/desktop/")) {
+                    handleLocalDesktopApi(method, pathOnly, bodyBytes, output)
+                } else {
+                    handleUpstreamApiProxy(method, fullTarget, pathOnly, headers, bodyBytes, output)
+                }
+                return
+            }
+
+            serveStaticAsset(pathOnly, output)
+        } catch (_: Exception) {
+            // Connection closed or malformed
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun buildDesktopStatusJson(): JSONObject {
+        val paired = vault.isPaired()
+        return JSONObject()
+            .put("mode", if (paired) "paired" else "unpaired")
+            .put("localBrokerAvailable", false)
+            .put("pairing", pairingClient.currentState().toProtocolJson())
+    }
+
+    private fun handleLocalDesktopApi(
+        method: String,
+        path: String,
+        bodyBytes: ByteArray,
+        output: OutputStream,
+    ) {
+        try {
+            when {
+                method == "GET" && path == "/api/desktop/status" -> {
+                    LoopbackHttpIo.writeJson(output, 200, buildDesktopStatusJson().toString())
+                }
+                method == "POST" && path == "/api/desktop/pair/start" -> {
+                    val req = JSONObject(String(bodyBytes, Charsets.UTF_8))
+                    pairingClient.startPairing(req.getString("pairingToken"), req.optString("label", ""))
+                    LoopbackHttpIo.writeJson(output, 200, buildDesktopStatusJson().toString())
+                }
+                method == "POST" && path == "/api/desktop/pair/cancel" -> {
+                    pairingClient.cancelPairing()
+                    LoopbackHttpIo.writeJson(output, 200, buildDesktopStatusJson().toString())
+                }
+                method == "POST" && path == "/api/desktop/import-bundle" -> {
+                    val req = JSONObject(String(bodyBytes, Charsets.UTF_8))
+                    val (wsId, role) = vault.importMemberBundle(req.getString("bundleJson"))
+                    upstreamCookies.clear()
+                    activeNode = null
+                    pairingClient.markApprovedFromBundle(wsId, role)
+                    LoopbackHttpIo.writeJson(output, 200, buildDesktopStatusJson().toString())
+                }
+                else -> LoopbackHttpIo.writeApiError(output, 404, "NOT_FOUND", "unknown desktop api route")
+            }
+        } catch (e: Exception) {
+            LoopbackHttpIo.writeApiError(output, 400, "BAD_REQUEST", e.message ?: "desktop api error")
+        }
+    }
+
+    private fun handleUpstreamApiProxy(
+        method: String,
+        fullTarget: String,
+        pathOnly: String,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray,
+        output: OutputStream,
+    ) {
+        if (!vault.isPaired()) {
+            if (method == "GET" && pathOnly == "/api/devices") {
+                LoopbackHttpIo.writeJson(output, 200, """{"devices":[]}""")
+                return
+            }
+            if (method == "GET" && pathOnly == "/api/gateway") {
+                val info = JSONObject()
+                    .put("version", BuildConfig.VERSION_NAME)
+                    .put("protocol", PROTOCOL_VERSION)
+                    .put("startedAt", startedAtIso)
+                    .put(
+                        "principal",
+                        JSONObject()
+                            .put("kind", "desktop")
+                            .put("id", vault.getDeviceId())
+                            .put("role", "untrusted")
+                            .put("authMethod", "desktop-ipc"),
+                    )
+                    .put("clientMode", "unpaired")
+                LoopbackHttpIo.writeJson(output, 200, info.toString())
+                return
+            }
+            LoopbackHttpIo.writeApiError(output, 503, "SERVICE_UNAVAILABLE", "client not paired")
+            return
+        }
+
+        val candidates = orderedCandidateNodes()
+        if (candidates.isEmpty()) {
+            LoopbackHttpIo.writeApiError(output, 503, "SERVICE_UNAVAILABLE", "no online workspace node with local web available")
+            return
+        }
+
+        var lastError: String? = null
+        var revokedReason: String? = null
+        for (node in candidates) {
+            try {
+                val result = forwardOnceToNode(node, method, fullTarget, headers, bodyBytes, allowReauth = true)
+                if (result != null) {
+                    activeNode = node
+                    LoopbackHttpIo.writeRawResponse(output, result.first, result.second, result.third)
+                    return
+                }
+            } catch (revoked: DeviceRevokedException) {
+                // Defer wipe until all candidate nodes are tried (avoids false wipe when 1 node lags NS1 sync)
+                revokedReason = revoked.message ?: "device_revoked"
+                if (activeNode?.deviceId == node.deviceId) activeNode = null
+            } catch (e: Exception) {
+                lastError = e.message
+                if (activeNode?.deviceId == node.deviceId) activeNode = null
+            }
+        }
+        if (revokedReason != null) {
+            handleRevocation(revokedReason)
+            LoopbackHttpIo.writeApiError(output, 401, "UNAUTHORIZED", "device revoked")
+            return
+        }
+        LoopbackHttpIo.writeApiError(output, 502, "BAD_GATEWAY", lastError ?: "all workspace nodes unreachable")
+    }
+
+    private fun forwardOnceToNode(
+        node: UpstreamNodeEndpoint,
+        method: String,
+        fullTarget: String,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray,
+        allowReauth: Boolean,
+    ): Triple<Int, String, ByteArray>? {
+        val cookie = ensureUpstreamCookie(node)
+        val client = CryptoUtils.getPinnedOkHttpClient(node.spkiPin, wsMode = false)
+        val baseOrigin = "https://${formatHost(node.host)}:${node.webPort}"
+        val reqBuilder = Request.Builder()
+            .url("$baseOrigin$fullTarget")
+            .header("Cookie", "starhive_session=$cookie")
+        if (method != "GET" && method != "HEAD") {
+            reqBuilder.header("Origin", baseOrigin)
+        }
+        headers["accept"]?.let { reqBuilder.header("Accept", it) }
+        headers["x-starhive-features"]?.let { reqBuilder.header("X-Starhive-Features", it) }
+
+        val contentType = headers["content-type"]?.toMediaTypeOrNull()
+        val reqBody = if (method == "GET" || method == "HEAD") null else bodyBytes.toRequestBody(contentType)
+        reqBuilder.method(method, reqBody)
+
+        client.newCall(reqBuilder.build()).execute().use { res ->
+            if (res.code == 401 && allowReauth) {
+                upstreamCookies.remove(node.deviceId)
+                return forwardOnceToNode(node, method, fullTarget, headers, bodyBytes, allowReauth = false)
+            }
+            if (res.code == 502 || res.code == 503) return null
+            val respBytes = LoopbackHttpIo.readBoundedUpstreamBody(res.body?.byteStream())
+            val respType = res.header("Content-Type") ?: "application/json; charset=utf-8"
+            return Triple(res.code, respType, respBytes)
+        }
+    }
+
+    private fun handleWebSocketUpgrade(
+        socket: Socket,
+        input: BufferedInputStream,
+        output: OutputStream,
+        fullTarget: String,
+        secKey: String,
+    ) {
+        if (!vault.isPaired()) {
+            LoopbackHttpIo.writeApiError(output, 503, "SERVICE_UNAVAILABLE", "client not paired")
+            return
+        }
+        val candidates = orderedCandidateNodes()
+        var revokedReason: String? = null
+        for (node in candidates) {
+            var attempt = 0
+            while (attempt < 2) {
+                attempt += 1
+                try {
+                    val cookie = ensureUpstreamCookie(node)
+                    val client = CryptoUtils.getPinnedOkHttpClient(node.spkiPin, wsMode = true)
+                    val baseOrigin = "https://${formatHost(node.host)}:${node.webPort}"
+                    val wsUrl = "wss://${formatHost(node.host)}:${node.webPort}$fullTarget"
+                    socket.soTimeout = 0
+                    val outcome = LoopbackWsBridge.connectAndBridge(
+                        clientSocket = socket,
+                        clientIn = input,
+                        clientOut = output,
+                        secWebSocketKey = secKey,
+                        upstreamUrl = wsUrl,
+                        upstreamOrigin = baseOrigin,
+                        upstreamCookie = cookie,
+                        upstreamClient = client,
+                        onRevoked = { reason -> handleRevocation(reason) },
+                    )
+                    when (outcome) {
+                        is WsConnectOutcome.Bridged -> {
+                            activeNode = node
+                            return
+                        }
+                        is WsConnectOutcome.Unauthorized401 -> {
+                            upstreamCookies.remove(node.deviceId)
+                            continue
+                        }
+                        is WsConnectOutcome.Failed -> {
+                            if (activeNode?.deviceId == node.deviceId) activeNode = null
+                            break
+                        }
+                    }
+                } catch (revoked: DeviceRevokedException) {
+                    revokedReason = revoked.message ?: "device_revoked"
+                    if (activeNode?.deviceId == node.deviceId) activeNode = null
+                    break
+                } catch (_: Exception) {
+                    if (activeNode?.deviceId == node.deviceId) activeNode = null
+                    break
+                }
+            }
+        }
+        if (revokedReason != null) {
+            handleRevocation(revokedReason)
+            LoopbackHttpIo.writeApiError(output, 401, "UNAUTHORIZED", "device revoked")
+            return
+        }
+        LoopbackHttpIo.writeApiError(output, 502, "BAD_GATEWAY", "unable to connect upstream websocket")
+    }
+
+    private fun ensureUpstreamCookie(node: UpstreamNodeEndpoint): String {
+        upstreamCookies[node.deviceId]?.let { return it }
+        val wsId = vault.getWorkspaceId() ?: throw IllegalStateException("unpaired")
+        val deviceId = vault.getDeviceId()
+        val client = CryptoUtils.getPinnedOkHttpClient(node.spkiPin, wsMode = false)
+        val baseUrl = "https://${formatHost(node.host)}:${node.webPort}"
+
+        val chReq = Request.Builder()
+            .url("$baseUrl/api/login/device/challenge")
+            .header("Origin", baseUrl)
+            .post(JSONObject().put("deviceId", deviceId).toString().toRequestBody(JSON_MEDIA))
+            .build()
+        val (challengeId, nonce) = client.newCall(chReq).execute().use { res ->
+            val body = res.body?.string().orEmpty()
+            if ((res.code == 401 || res.code == 403) && isRevocationResponse(body)) {
+                throw DeviceRevokedException("device_revoked")
+            }
+            if (!res.isSuccessful) throw IllegalStateException("challenge failed (${res.code})")
+            val obj = JSONObject(body)
+            require(obj.getString("workspaceId") == wsId) { "upstream workspaceId mismatch" }
+            obj.getString("challengeId") to obj.getString("nonce")
+        }
+
+        val signature = vault.signWebLoginChallenge(wsId, nonce)
+        val verifyBody = JSONObject()
+            .put("challengeId", challengeId)
+            .put("deviceId", deviceId)
+            .put("signature", signature)
+            .toString()
+        val verifyReq = Request.Builder()
+            .url("$baseUrl/api/login/device/verify")
+            .header("Origin", baseUrl)
+            .post(verifyBody.toRequestBody(JSON_MEDIA))
+            .build()
+        return client.newCall(verifyReq).execute().use { res ->
+            val body = res.body?.string().orEmpty()
+            if ((res.code == 401 || res.code == 403) && isRevocationResponse(body)) {
+                throw DeviceRevokedException("device_revoked")
+            }
+            if (!res.isSuccessful) throw IllegalStateException("device verify failed (${res.code})")
+            val sessionCookie = LoopbackHttpIo.extractCookieValue(res.headers("Set-Cookie"), "starhive_session")
+                ?: throw IllegalStateException("missing starhive_session cookie from node")
+            upstreamCookies[node.deviceId] = sessionCookie
+            sessionCookie
+        }
+    }
+
+    private fun isRevocationResponse(rawBody: String): Boolean {
+        val lower = rawBody.lowercase()
+        return lower.contains("revoked") ||
+            lower.contains("吊销") ||
+            lower.contains("not a member") ||
+            lower.contains("unknown device") ||
+            lower.contains("unauthorized")
+    }
+
+    private fun orderedCandidateNodes(): List<UpstreamNodeEndpoint> {
+        val all = vault.listOnlineWebNodes()
+        val current = activeNode ?: return all
+        return all.sortedByDescending { it.deviceId == current.deviceId }
+    }
+
+    private fun serveStaticAsset(rawPath: String, output: OutputStream) {
+        val clean = rawPath.removePrefix("/").ifEmpty { "index.html" }
+        if (clean.contains("..") || clean.contains('\\') || clean.startsWith("/")) {
+            LoopbackHttpIo.writeApiError(output, 400, "BAD_REQUEST", "invalid path")
+            return
+        }
+        val direct = runCatching {
+            context.assets.open("public/$clean").use { it.readBytes() }
+        }.getOrNull()
+        if (direct != null) {
+            LoopbackHttpIo.writeRawResponse(output, 200, LoopbackHttpIo.guessMime(clean), direct)
+            return
+        }
+        if (clean.substringAfterLast('/').contains('.')) {
+            LoopbackHttpIo.writeApiError(output, 404, "NOT_FOUND", "asset not found")
+            return
+        }
+        val fallback = runCatching {
+            context.assets.open("public/index.html").use { it.readBytes() }
+        }.getOrNull()
+        if (fallback == null) {
+            LoopbackHttpIo.writeApiError(output, 404, "NOT_FOUND", "index.html not found")
+            return
+        }
+        LoopbackHttpIo.writeRawResponse(output, 200, "text/html; charset=utf-8", fallback)
+    }
+
+    private fun hasValidSessionCookie(cookieHeader: String?): Boolean {
+        if (cookieHeader.isNullOrBlank()) return false
+        for (part in cookieHeader.split(';')) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            if (part.substring(0, eq).trim() == DESKTOP_COOKIE_NAME) {
+                return CryptoUtils.constantTimeEquals(part.substring(eq + 1).trim(), mobileSecret)
+            }
+        }
+        return false
+    }
+
+    private fun formatHost(host: String): String =
+        if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+
+    private class DeviceRevokedException(msg: String) : Exception(msg)
+}

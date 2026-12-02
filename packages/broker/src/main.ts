@@ -23,6 +23,7 @@ import { addTrustKeyFile } from './trust.js'
 import { loadPendingUpdateReceipt, markUpdateReceiptReported } from './update-receipt.js'
 import { applyMemberBundle, exportMemberBundleFromRoot } from './workspace/memberBundle.js'
 import { WorkspaceRuntime } from './workspace/runtime.js'
+import { resolvePtyHostEndpoint, WindowsPtyHostServer } from './win/ptyHost.js'
 
 export { DEFAULT_ROOT, parseCliArgs, type CliCommand, type CliIo }
 
@@ -66,6 +67,32 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
       ...(io.stdin !== undefined ? { stdin: io.stdin } : {}),
       ...(io.stdout !== undefined ? { stdout: io.stdout } : {}),
     })
+  }
+
+  if (command.name === 'pty-host') {
+    const pty = await import('node-pty')
+    const endpoint = resolvePtyHostEndpoint(command.root)
+    const server = new WindowsPtyHostServer({
+      endpoint,
+      spawnPty: input =>
+        pty.spawn(input.file, [...input.args], {
+          name: 'xterm-256color',
+          cols: input.cols,
+          rows: input.rows,
+          cwd: input.cwd,
+          env: input.env,
+        }),
+    })
+    await server.listen()
+    logger.info(`starhive-pty-host listening on ${endpoint}`)
+    await new Promise<void>(resolveStop => {
+      const stop = (): void => {
+        void server.close(false).finally(() => resolveStop())
+      }
+      process.once('SIGTERM', stop)
+      process.once('SIGINT', stop)
+    })
+    return 0
   }
 
   if (command.name === 'agent-host') {

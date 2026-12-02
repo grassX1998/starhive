@@ -1,0 +1,317 @@
+import { existsSync, realpathSync, statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
+import { extname, normalize, resolve, sep } from 'node:path'
+
+import { connectPinnedLoopbackTls } from './localBrokerProbe.js'
+import type { DesktopBackendTarget } from './types.js'
+
+export const DESKTOP_APP_SCHEME = 'starhive-app'
+export const DESKTOP_APP_HOST = 'app'
+export const DESKTOP_APP_ORIGIN = `${DESKTOP_APP_SCHEME}://${DESKTOP_APP_HOST}`
+export const DESKTOP_SPLASH_PATH = '/__desktop/splash'
+export const DESKTOP_SESSION_COOKIE = 'starhive_desktop_session'
+
+const MIME_MAP: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.map': 'application/json; charset=utf-8',
+}
+
+/** 严格导航白名单：仅允许停留在 `starhive-app://app`，彻底禁止 `file://` 等本地文件导航。 */
+export function isAllowedNavigationUrl(rawUrl: string): boolean {
+  try {
+    // 非特殊 scheme（starhive-app:）的 URL.origin 按 WHATWG 规范为 'null'，须显式比对 protocol/hostname/port。
+    const parsed = new URL(rawUrl)
+    return (
+      parsed.protocol === `${DESKTOP_APP_SCHEME}:` &&
+      parsed.hostname === DESKTOP_APP_HOST &&
+      parsed.port === '' &&
+      parsed.username === '' &&
+      parsed.password === ''
+    )
+  } catch {
+    return false
+  }
+}
+
+/** 安全解析 `starhive-app://app/...` 静态文件路径，严格防御目录穿越与符号链接越界。 */
+export function resolveSafeStaticPath(webDir: string, pathname: string): string | null {
+  if (!existsSync(webDir)) return null
+  const realRoot = realpathSync(resolve(webDir))
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(pathname)
+  } catch {
+    return null
+  }
+  if (decoded.includes('\0')) return null
+  const stripped = decoded.replace(/^\/+/, '')
+  const candidate = resolve(realRoot, normalize(stripped || 'index.html'))
+  if (candidate !== realRoot && !candidate.startsWith(`${realRoot}${sep}`)) {
+    return null
+  }
+  const verifyWithinRoot = (target: string): string | null => {
+    if (!existsSync(target) || !statSync(target).isFile()) return null
+    const realTarget = realpathSync(target)
+    if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${sep}`)) {
+      return null
+    }
+    return realTarget
+  }
+
+  const direct = verifyWithinRoot(candidate)
+  if (direct !== null) return direct
+  // SPA 路由回退（仅非文件后缀路径回退到 index.html）
+  if (!extname(stripped)) {
+    return verifyWithinRoot(resolve(realRoot, 'index.html'))
+  }
+  return null
+}
+
+/**
+ * 处理 `starhive-app://app/*` 请求：
+ * - `/__desktop/splash` 直接托管内置原生启动与崩溃恢复页（零 `file://` 导航）；
+ * - `/api/*` 代理转发至当前后端（支持内置 HTTP `desktop-host` 及 SPKI 钉扎 HTTPS 本机 broker），
+ *   由主进程内存注入认证 Cookie 并重写同源 `Host`/`Origin`，剥离响应 `set-cookie` 确保零凭据落入 Chromium Cookie Store；
+ * - 其余 `GET`/`HEAD` 路径异步从打包 `webDir` 提供静态 SPA 资源。
+ */
+export async function handleDesktopProtocolRequest(
+  request: Request,
+  options: {
+    webDir: string
+    splashHtmlPath?: string
+    getTarget: () => DesktopBackendTarget | null
+  },
+): Promise<Response> {
+  let url: URL
+  try {
+    url = new URL(request.url)
+  } catch {
+    return new Response('Bad Request', { status: 400 })
+  }
+
+  if (url.protocol !== `${DESKTOP_APP_SCHEME}:` || url.hostname !== DESKTOP_APP_HOST) {
+    return new Response('Forbidden', { status: 403 })
+  }
+
+  const method = request.method.toUpperCase()
+  if (url.pathname === DESKTOP_SPLASH_PATH) {
+    if (method !== 'GET' && method !== 'HEAD') {
+      return new Response('Method Not Allowed', { status: 405 })
+    }
+    if (!options.splashHtmlPath || !existsSync(options.splashHtmlPath)) {
+      return new Response('Not Found', { status: 404 })
+    }
+    const html = await readFile(options.splashHtmlPath)
+    return new Response(method === 'HEAD' ? null : html, {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+    })
+  }
+
+  if (url.pathname.startsWith('/api/')) {
+    const target = options.getTarget()
+    if (target === null) {
+      return new Response(
+        JSON.stringify({ error: { code: 'SERVICE_UNAVAILABLE', message: 'desktop host is starting' } }),
+        { status: 503, headers: { 'content-type': 'application/json; charset=utf-8' } },
+      )
+    }
+    return proxyApiRequestToBackend(request, url, target)
+  }
+
+  if (method !== 'GET' && method !== 'HEAD') {
+    return new Response('Method Not Allowed', { status: 405 })
+  }
+  const filePath = resolveSafeStaticPath(options.webDir, url.pathname)
+  if (filePath === null) {
+    return new Response('Not Found', { status: 404 })
+  }
+  const data = await readFile(filePath)
+  const mime = MIME_MAP[extname(filePath).toLowerCase()] ?? 'application/octet-stream'
+  return new Response(method === 'HEAD' ? null : data, {
+    status: 200,
+    headers: {
+      'content-type': mime,
+      'cache-control': filePath.endsWith('index.html') ? 'no-cache' : 'public, max-age=3600',
+    },
+  })
+}
+
+async function proxyApiRequestToBackend(
+  request: Request,
+  url: URL,
+  target: DesktopBackendTarget,
+): Promise<Response> {
+  const method = request.method.toUpperCase()
+  const bodyBuf =
+    method === 'GET' || method === 'HEAD' ? undefined : Buffer.from(await request.arrayBuffer())
+
+  const forwardHeaders: Record<string, string> = {
+    host: `127.0.0.1:${target.port}`,
+    origin: target.origin,
+    cookie: target.cookieHeader,
+  }
+  for (const key of ['accept', 'content-type', 'x-requested-with']) {
+    const val = request.headers.get(key)
+    if (val !== null) forwardHeaders[key] = val
+  }
+  if (bodyBuf !== undefined) {
+    forwardHeaders['content-length'] = String(bodyBuf.byteLength)
+  }
+
+  let verifiedSocket: Awaited<ReturnType<typeof connectPinnedLoopbackTls>> | undefined
+  if (target.backendProtocol === 'https:') {
+    try {
+      verifiedSocket = await connectPinnedLoopbackTls(target.port, target.serverPin ?? '')
+      forwardHeaders['connection'] = 'close'
+    } catch (error) {
+      return new Response(
+        JSON.stringify({
+          error: { code: 'BAD_GATEWAY', message: error instanceof Error ? error.message : String(error) },
+        }),
+        { status: 502, headers: { 'content-type': 'application/json; charset=utf-8' } },
+      )
+    }
+  }
+
+  return new Promise<Response>(resolveRes => {
+    let settled = false
+    const finish = (response: Response): void => {
+      if (settled) return
+      settled = true
+      if (verifiedSocket !== undefined && !verifiedSocket.destroyed) verifiedSocket.destroy()
+      resolveRes(response)
+    }
+
+    const req = httpRequest(
+      {
+        hostname: '127.0.0.1',
+        port: target.port,
+        method,
+        path: `${url.pathname}${url.search}`,
+        ...(verifiedSocket !== undefined ? { createConnection: () => verifiedSocket } : {}),
+        headers: forwardHeaders,
+        timeout: 30_000,
+      },
+      res => {
+        const chunks: Buffer[] = []
+        res.on('data', (c: Buffer) => chunks.push(c))
+        res.on('end', () => {
+          const status = res.statusCode ?? 502
+          const outHeaders = new Headers()
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (v === undefined) continue
+            const lower = k.toLowerCase()
+            // 严禁把服务端会话 Cookie 写回 Chromium Cookie Store，防止渲染层/磁盘留痕。
+            if (lower === 'set-cookie' || lower === 'transfer-encoding' || lower === 'connection') {
+              continue
+            }
+            outHeaders.set(k, Array.isArray(v) ? v.join(', ') : v)
+          }
+          const nullBody = status === 204 || status === 304 || method === 'HEAD'
+          finish(
+            new Response(nullBody ? null : Buffer.concat(chunks), {
+              status,
+              headers: outHeaders,
+            }),
+          )
+        })
+        res.on('error', err => {
+          finish(
+            new Response(
+              JSON.stringify({ error: { code: 'BAD_GATEWAY', message: err.message } }),
+              { status: 502, headers: { 'content-type': 'application/json; charset=utf-8' } },
+            ),
+          )
+        })
+      },
+    )
+    req.on('timeout', () => req.destroy(new Error('backend proxy request timed out')))
+    req.on('error', err => {
+      finish(
+        new Response(
+          JSON.stringify({ error: { code: 'BAD_GATEWAY', message: err.message } }),
+          { status: 502, headers: { 'content-type': 'application/json; charset=utf-8' } },
+        ),
+      )
+    })
+    if (bodyBuf !== undefined) req.write(bodyBuf)
+    req.end()
+  })
+}
+
+export interface HeaderRewriteDetails {
+  url: string
+  webContentsId?: number
+  requestHeaders: Record<string, string>
+}
+
+function findHeaderIgnoreCase(headers: Record<string, string>, targetLower: string): string | undefined {
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === targetLower) return v
+  }
+  return undefined
+}
+
+/**
+ * 为 Electron `session.webRequest.onBeforeSendHeaders` 构造严格边界的桌面免密头注入器：
+ * - 仅放行 `ws://127.0.0.1:<wsPort>/ws/ui`；
+ * - 强制同时校验 `details.webContentsId === mainWinId` 且原始请求头 `Origin === 'starhive-app://app'`，
+ *   阻断跨源 `<iframe>`、DevTools 或子弹窗骗取凭据；
+ * - 仅注入主进程内存 `wsCookieHeader` 与合法 `Origin`/`Host`。
+ */
+export function rewriteDesktopBackendHeaders(
+  details: HeaderRewriteDetails,
+  options: {
+    getMainWebContentsId: () => number | null
+    getTarget: () => DesktopBackendTarget | null
+  },
+): Record<string, string> {
+  const mainId = options.getMainWebContentsId()
+  const target = options.getTarget()
+  if (mainId === null || target === null || details.webContentsId !== mainId) {
+    return details.requestHeaders
+  }
+  const reqOrigin = findHeaderIgnoreCase(details.requestHeaders, 'origin')
+  if (reqOrigin !== DESKTOP_APP_ORIGIN) {
+    return details.requestHeaders
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(details.url)
+  } catch {
+    return details.requestHeaders
+  }
+  if (
+    parsed.protocol !== 'ws:' ||
+    parsed.hostname !== '127.0.0.1' ||
+    parsed.port !== String(target.wsPort) ||
+    parsed.pathname !== '/ws/ui'
+  ) {
+    return details.requestHeaders
+  }
+
+  const nextHeaders: Record<string, string> = {}
+  for (const [k, v] of Object.entries(details.requestHeaders)) {
+    const lower = k.toLowerCase()
+    if (lower === 'cookie' || lower === 'origin' || lower === 'host') continue
+    nextHeaders[k] = v
+  }
+  nextHeaders['Cookie'] = target.wsCookieHeader
+  nextHeaders['Origin'] = `http://127.0.0.1:${target.wsPort}`
+  nextHeaders['Host'] = `127.0.0.1:${target.wsPort}`
+  return nextHeaders
+}

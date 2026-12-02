@@ -1,0 +1,22 @@
+{
+  "name": "@starhive/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Starhive Electron thin-shell desktop client for macOS and Windows",
+  "main": "dist/main.js",
+  "scripts": {
+    "build:host": "node scripts/build-host.mjs",
+    "stage:web": "node scripts/stage-web.mjs",
+    "build:main": "tsup src/main.ts --format esm --out-dir dist --platform node --target node22 --external electron --external electron-updater --clean && tsup src/preload.ts --format cjs --out-dir dist --platform node --target node22 --external electron",
+    "build": "pnpm run build:host && pnpm run stage:web && pnpm run build:main",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2"
+  },
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12"
+  }
+}

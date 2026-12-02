@@ -41,6 +41,9 @@ jobs:
       - name: Privacy & secrets check
         run: pnpm check:privacy
 
+      - name: Cycle dependency check
+        run: pnpm check:cycles
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 

@@ -395,4 +395,78 @@ describe('Zero-Hub direct release download, proxy & status feedback', () => {
     expect(listed[0]?.status).toBe('failed')
     expect(listed[0]?.detail).toContain('超时')
   })
+
+  it('M7: checkNow handles mixed 4-platform GitHub Release assets (.dmg/.exe/.apk/latest*.yml/win32-x64) with zero interference', async () => {
+    const hostPlatform = normalizePlatform(process.platform, process.arch)!
+    const mixedServer = await startServer((req, res) => {
+      if (req.url?.startsWith('/repos/org/starhive/releases?')) {
+        res.setHeader('content-type', 'application/json')
+        const names = [
+          `starhive-broker-0.27.0-${hostPlatform}.tgz`,
+          `starhive-broker-0.27.0-${hostPlatform}.manifest.json`,
+          `starhive-broker-0.27.0-${hostPlatform}.manifest.sig`,
+          'starhive-broker-0.27.0-win32-x64.tgz',
+          'starhive-broker-0.27.0-win32-x64.manifest.json',
+          'starhive-broker-0.27.0-win32-x64.manifest.sig',
+          'starhive-launcher-0.27.0-any.tgz',
+          'starhive-launcher-0.27.0-any.manifest.json',
+          'starhive-launcher-0.27.0-any.manifest.sig',
+          // Desktop & Android client assets in the same unified GitHub Release
+          'Starhive-0.27.0-mac-arm64.dmg',
+          'Starhive-0.27.0-mac-arm64.zip',
+          'Starhive-0.27.0-mac-x64.dmg',
+          'Starhive-Setup-0.27.0-win-x64.exe',
+          'Starhive-Setup-0.27.0-win-x64.exe.blockmap',
+          'latest.yml',
+          'latest-mac.yml',
+          'Starhive-0.27.0-android-arm64.apk',
+          'Starhive-0.27.0-android-arm64.apk.sha256',
+          'release-signing.pub.pem',
+        ]
+        res.end(
+          JSON.stringify([
+            {
+              tag_name: 'v0.27.0',
+              name: 'v0.27.0',
+              body: 'Unified multi-platform release',
+              html_url: 'https://github.com/org/starhive/releases/tag/v0.27.0',
+              published_at: '2026-12-02T00:00:00Z',
+              draft: false,
+              prerelease: false,
+              assets: names.map((name, idx) => ({
+                name,
+                size: 1024 + idx,
+                url: `${mixedServer.url}/assets/${idx}`,
+                browser_download_url: `${mixedServer.url}/dl/${name}`,
+              })),
+            },
+          ]),
+        )
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+
+    const root = mkdtempSync(join(tmpdir(), 'starhive-direct-mixed-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const svc = new BrokerDirectReleaseService({ root, logger: silentLogger })
+    await svc.updateSource({
+      repo: 'org/starhive',
+      apiBaseUrl: mixedServer.url,
+    })
+
+    const synced = await svc.sync()
+    expect(synced.state.lastError).toBeUndefined()
+    // 3 valid node triplets imported (broker:host, broker:win32-x64, launcher:any); all .dmg/.exe/.apk/latest*.yml ignored
+    expect(synced.importedCount).toBe(3)
+
+    const found = svc.resolveBrokerDirectUpdate('0.27.0', process.platform, process.arch)
+    expect(found).toBeDefined()
+    expect(found?.tgzUrl).toContain(`starhive-broker-0.27.0-${hostPlatform}.tgz`)
+
+    const winFound = svc.resolveBrokerDirectUpdate('0.27.0', 'win32', 'x64')
+    expect(winFound).toBeDefined()
+    expect(winFound?.tgzUrl).toContain('starhive-broker-0.27.0-win32-x64.tgz')
+  })
 })

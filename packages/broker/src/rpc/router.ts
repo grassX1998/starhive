@@ -35,12 +35,8 @@ import {
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { ChatManager } from '../chat/manager.js'
-import {
-  probeAllLocalEngineAuth,
-  type EngineLoginManager,
-  type EngineManager,
-  type SystemEngineProbe,
-} from '../engines/index.js'
+import { probeAllLocalEngineAuth } from '../engines/auth.js'
+import type { EngineLoginManager, EngineManager, SystemEngineProbe } from '../engines/index.js'
 import type { ExecManager } from '../exec.js'
 import type { FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'

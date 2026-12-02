@@ -2,7 +2,7 @@
  * 具体设备平台（引擎制品与设备平台共用这一份定义）。
  * 新增平台时只改这里；`ARTIFACT_PLATFORMS` 在其上追加 `any`。
  */
-export const DEVICE_PLATFORMS = ['linux-x64', 'darwin-arm64', 'darwin-x64'] as const
+export const DEVICE_PLATFORMS = ['linux-x64', 'darwin-arm64', 'darwin-x64', 'win32-x64'] as const
 
 export type DevicePlatform = (typeof DEVICE_PLATFORMS)[number]
 
@@ -24,6 +24,9 @@ const OS_ALIASES: Record<string, string> = {
   darwin: 'darwin',
   macos: 'darwin',
   mac: 'darwin',
+  win32: 'win32',
+  windows: 'win32',
+  win: 'win32',
 }
 
 const ARCH_ALIASES: Record<string, string> = {

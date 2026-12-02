@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { TaskMergeMethod } from '@starhive/protocol'
 
 import { readChatMeta } from '../chat/log.js'
+import { isNamedPipePath, windowsNamedPipePath } from '../chat/socket-path.js'
 import type { GitManager } from '../git/runner.js'
 import { createPersistedChatTokenStore } from '../ipcTokenStore.js'
 import { silentLogger, type Logger } from '../log.js'
@@ -222,10 +223,18 @@ function isValidMergeMethod(value: unknown): value is TaskMergeMethod {
   return value === 'squash' || value === 'merge' || value === 'rebase'
 }
 
+export function taskBridgeSocketPath(
+  brokerRoot: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === 'win32') return windowsNamedPipePath('starhive-task-bridge', brokerRoot)
+  return join(brokerRoot, 'state', 'task-bridge.sock')
+}
+
 export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
   const logger = deps.logger ?? silentLogger
   const stateDir = join(deps.brokerRoot, 'state')
-  const socketPath = join(stateDir, 'task-bridge.sock')
+  const socketPath = taskBridgeSocketPath(deps.brokerRoot)
   const tokenStorePath = join(stateDir, 'task-bridge-tokens.json')
   const binDir = join(stateDir, 'bin')
   const cliPath = join(binDir, 'starhive-task')
@@ -389,17 +398,23 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
   async function ensureCliScript(): Promise<void> {
     await mkdir(binDir, { recursive: true, mode: 0o700 })
     await writeFile(cliPath, renderCliScript(nodePath), { encoding: 'utf8', mode: 0o700 })
-    await chmod(cliPath, 0o700)
+    if (process.platform === 'win32') {
+      const cmdWrapper = `@echo off\r\n"${nodePath}" "%~dp0starhive-task" %*\r\n`
+      await writeFile(join(binDir, 'starhive-task.cmd'), cmdWrapper, { encoding: 'utf8' })
+    } else {
+      await chmod(cliPath, 0o700)
+    }
   }
 
   async function start(): Promise<void> {
     if (server !== null) return
     if (startPromise !== null) return startPromise
     startPromise = (async () => {
+      const isPipe = isNamedPipePath(socketPath)
       tokenStore.reload()
       await mkdir(stateDir, { recursive: true, mode: 0o700 })
       await ensureCliScript()
-      await rm(socketPath, { force: true }).catch(() => undefined)
+      if (!isPipe) await rm(socketPath, { force: true }).catch(() => undefined)
 
       const srv = http.createServer((req, res) => {
         if (req.method !== 'POST' || req.url !== '/rpc') {
@@ -450,12 +465,13 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
 
       await new Promise<void>((resolvePromise, rejectPromise) => {
         srv.once('error', rejectPromise)
-        srv.listen(socketPath, () => {
+        const listenTarget = isPipe ? { path: socketPath, exclusive: true } : socketPath
+        srv.listen(listenTarget, () => {
           srv.off('error', rejectPromise)
           resolvePromise()
         })
       })
-      await chmod(socketPath, 0o600).catch(() => undefined)
+      if (!isPipe) await chmod(socketPath, 0o600).catch(() => undefined)
       server = srv
     })()
     try {
@@ -474,7 +490,9 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
     if (srv !== null) {
       await new Promise<void>(resolvePromise => srv.close(() => resolvePromise()))
     }
-    await rm(socketPath, { force: true }).catch(() => undefined)
+    if (!isNamedPipePath(socketPath)) {
+      await rm(socketPath, { force: true }).catch(() => undefined)
+    }
     tokenStore.clearMemory()
     logger.debug('task bridge server stopped')
   }

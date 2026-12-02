@@ -5,12 +5,19 @@ import type {
   AgentConfigSecretPutResponse,
   AgentConfigSkillFileUploadRequest,
   AgentConfigSkillFileUploadResponse,
+  AuthPrincipal,
   AutoUpdatePolicyState,
   BrokerFeature,
   BrokerReqBody,
   BrokerReqOp,
   BrokerResBody,
+  ClientMode,
+  DesktopAttachLocalRequest,
+  DesktopPairImportBundleRequest,
+  DesktopPairStartRequest,
+  DesktopStatusResponse,
   DeviceCap,
+  DeviceLoginChallengeResponse,
   DeviceSummary,
   GitHubReleasesResponse,
   GitHubSyncRequest,
@@ -54,14 +61,45 @@ export interface WebSessionResult {
   expiresAt: string
 }
 
-/** 浏览器登录与会话校验接口（支持 Authority 本地 Auth 与分布式节点 scrypt-v1 + 一次性 Ticket Auth）。 */
+/** 已入域设备 Ed25519 挑战-响应校验适配器（由 Broker 注入，保持 web-server 与 workspace 零耦合）。 */
+export interface DeviceChallengeVerifier {
+  getWorkspaceId(): string | undefined
+  getActiveMember(deviceId: string): { role: WorkspaceRole; label: string } | undefined
+  verifySignature(input: {
+    workspaceId: string
+    deviceId: string
+    nonce: string
+    signature: string
+  }): boolean
+}
+
+/** 浏览器与客户端登录会话校验接口（支持口令、一次性票据、桌面 IPC 密钥与设备挑战签名）。 */
 export interface WebAuthProvider {
   readonly sessionTtlMs: number
   login(token: string): Promise<WebSessionResult | undefined> | WebSessionResult | undefined
   loginWithTicket?(ticket: string): WebSessionResult | undefined
+  verifyDesktopSecret?(secret: string): AuthPrincipal | undefined
+  verifySessionPrincipal?(cookieValue: string): AuthPrincipal | undefined
+  issueDeviceLoginChallenge?(deviceId: string): DeviceLoginChallengeResponse | undefined
+  verifyDeviceLoginChallenge?(input: {
+    challengeId: string
+    deviceId: string
+    signature: string
+  }): WebSessionResult | undefined
   verifySession(cookieValue: string): boolean
   logout(cookieValue: string): void
 }
+
+/** 桌面/移动宿主本地配对向导控制器（仅通过 `desktop-ipc` 会话暴露）。 */
+export interface DesktopPairingController {
+  getStatus(): DesktopStatusResponse
+  startPairing(req: DesktopPairStartRequest): Promise<DesktopStatusResponse>
+  cancelPairing(): Promise<DesktopStatusResponse>
+  importBundle(req: DesktopPairImportBundleRequest): Promise<DesktopStatusResponse>
+  attachLocalBroker?(req: DesktopAttachLocalRequest): Promise<DesktopStatusResponse>
+}
+
+export type ClientModeProvider = () => ClientMode | undefined
 
 /**
  * 统一设备通信路由器抽象（取代原 UiHub 对单点 BrokerHub 的硬依赖）：

@@ -3,7 +3,20 @@ import { join } from 'node:path'
 
 import type { Logger } from '../log.js'
 
-export const DEFAULT_ROOT = join(homedir(), '.local/share/starhive-broker2')
+export function resolveDefaultRoot(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string {
+  if (platform === 'win32') {
+    const localAppData = env['LOCALAPPDATA']?.trim()
+    const base = localAppData && localAppData.length > 0 ? localAppData : join(home, 'AppData', 'Local')
+    return join(base, 'starhive-broker2')
+  }
+  return join(home, '.local/share/starhive-broker2')
+}
+
+export const DEFAULT_ROOT = resolveDefaultRoot()
 
 export interface CliCommand {
   name:
@@ -12,6 +25,7 @@ export interface CliCommand {
     | 'trust'
     | 'set-gateway'
     | 'agent-host'
+    | 'pty-host'
     | 'task-mcp'
     | 'web'
     | 'workspace'
@@ -146,6 +160,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
     name !== 'trust' &&
     name !== 'set-gateway' &&
     name !== 'agent-host' &&
+    name !== 'pty-host' &&
     name !== 'task-mcp' &&
     name !== 'web' &&
     name !== 'workspace' &&
@@ -310,6 +325,7 @@ export function printUsage(): void {
       '  starhive-broker trust add <pubkey.pem> [--root <dir>]',
       '  starhive-broker set-gateway <url> [--root <dir>]',
       '  starhive-broker agent-host <chatId> --root <dir>   (由 broker 内部拉起)',
+      '  starhive-broker pty-host [--root <dir>]            (Windows ConPTY 独立保活宿主)',
       '',
       'notes:',
       '  https gateway requires --ca; http gateway is for local development only',

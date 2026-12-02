@@ -20,12 +20,14 @@ import {
   terminalFailureText,
   updateHeadline,
 } from '../copy'
+import { getClientBridge } from '../lib/clientBridge'
 import type { Action, AppState } from '../state/appState'
 import type { WorkspaceV2Action, WorkspaceV2State } from '../state/workspaceState'
 
 export interface UseAppConnectionParams {
   api: ApiClient
   auth: AppState['auth']
+  clientMode?: 'unpaired' | 'paired' | 'attached' | undefined
   createSocket?: SocketFactory
   reconnectBaseMs?: number
   now: () => number
@@ -66,6 +68,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
   const {
     api,
     auth,
+    clientMode,
     createSocket,
     reconnectBaseMs,
     now,
@@ -192,13 +195,20 @@ export function useAppConnection(params: UseAppConnectionParams) {
           await api.loginWithTicket(ticket).catch(() => undefined)
         }
       }
-      const result = await api.getDevices()
+      const [result, gwInfo] = await Promise.all([
+        api.getDevices(),
+        api.getGatewayInfo().catch(() => undefined),
+      ])
       if (disposed) return
+      // 先写入 gatewayInfo（含 clientMode）再切换 authed，彻底杜绝未配对客户端闪现工作台。
+      dispatch({ type: 'gateway-info', info: gwInfo })
       dispatch({ type: 'auth', auth: 'authed' })
       dispatch({ type: 'devices', devices: result.devices })
       wsDispatch({ type: 'devices', devices: result.devices })
-      refreshMeta()
-      refreshOnline(result.devices, true)
+      if (gwInfo?.clientMode !== 'unpaired') {
+        refreshMeta()
+        refreshOnline(result.devices, true)
+      }
     }
     void bootstrap().catch((error: unknown) => {
       if (disposed) return
@@ -459,25 +469,74 @@ export function useAppConnection(params: UseAppConnectionParams) {
   const connectionEventHandler = useRef(handleConnectionEvent)
   connectionEventHandler.current = handleConnectionEvent
 
-  useEffect(() => {
-    if (auth !== 'authed') return
-    const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
-    const conn = new UiConnection({
-      url: `${scheme}://${window.location.host}/ws/ui`,
-      createSocket: createSocket ?? defaultSocketFactory,
-      reconnectBaseMs: reconnectBaseMs ?? 500,
+  const refreshGatewayInfo = useCallback((): void => {
+    void Promise.all([
+      api.getGatewayInfo().catch(() => undefined),
+      api.getDevices().catch(() => null),
+    ]).then(([info, devRes]) => {
+      dispatch({ type: 'gateway-info', info })
+      if (info?.clientMode !== 'unpaired' && devRes !== null) {
+        dispatch({ type: 'devices', devices: devRes.devices })
+        wsDispatch({ type: 'devices', devices: devRes.devices })
+        refreshMeta()
+        refreshOnline(devRes.devices, true)
+      }
     })
-    const unsubscribe = conn.subscribe(event => connectionEventHandler.current(event))
-    connectionRef.current = conn
-    setConnection(conn)
-    conn.connect()
+  }, [api, dispatch, refreshMeta, refreshOnline, wsDispatch])
+
+  useEffect(() => {
+    const bridge = getClientBridge()
+    return bridge.onHostRevoked(() => {
+      // 吊销后立刻断开当前 WS 并清空旧工作区缓存，防止重新配对后残留脏设备/项目/终端。
+      connectionRef.current?.dispose()
+      connectionRef.current = null
+      setConnection(null)
+      dispatch({ type: 'devices', devices: [] })
+      wsDispatch({ type: 'devices', devices: [] })
+      wsDispatch({ type: 'projects-push', projects: [] })
+      setTerminalRuntime({})
+      showToast('当前客户端已被工作区吊销，请重新配对')
+      refreshGatewayInfo()
+    })
+  }, [connectionRef, dispatch, refreshGatewayInfo, setTerminalRuntime, showToast, wsDispatch])
+
+  useEffect(() => {
+    // 未配对客户端（unpaired）暂不建立 /ws/ui，待配对切换为 paired/attached 后自动建连并拉取全量状态。
+    if (auth !== 'authed' || clientMode === 'unpaired') return
+    let cancelled = false
+    let activeConn: UiConnection | null = null
+    let unsubscribe: (() => void) | null = null
+
+    const openWithUrl = (wsUrl: string): void => {
+      if (cancelled) return
+      const conn = new UiConnection({
+        url: wsUrl,
+        createSocket: createSocket ?? defaultSocketFactory,
+        reconnectBaseMs: reconnectBaseMs ?? 500,
+      })
+      activeConn = conn
+      unsubscribe = conn.subscribe(event => connectionEventHandler.current(event))
+      connectionRef.current = conn
+      setConnection(conn)
+      conn.connect()
+    }
+
+    const bridge = getClientBridge()
+    if (bridge.kind === 'browser') {
+      const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
+      openWithUrl(`${scheme}://${window.location.host}/ws/ui`)
+    } else {
+      void bridge.resolveWsUrl().then(openWithUrl)
+    }
+
     return () => {
-      unsubscribe()
-      conn.dispose()
+      cancelled = true
+      unsubscribe?.()
+      activeConn?.dispose()
       connectionRef.current = null
       setConnection(null)
     }
-  }, [auth, connectionRef, createSocket, reconnectBaseMs])
+  }, [auth, clientMode, connectionRef, createSocket, reconnectBaseMs])
 
   return {
     connection,
@@ -485,6 +544,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
     loginBusy,
     login,
     logout,
+    refreshGatewayInfo,
     loadProjects,
     refreshSessions,
     applyUpdateSideEffects,

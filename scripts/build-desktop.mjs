@@ -1,0 +1,200 @@
+#!/usr/bin/env node
+/**
+ * 构建 Starhive 桌面客户端安装包（Electron 薄壳：`apps/desktop`）。
+ *
+ * 严格支持矩阵：
+ *   - mac       (macOS arm64 + x64 双架构 DMG + ZIP + 统一 latest-mac.yml，CI 发版推荐)
+ *   - mac-arm64 (macOS Apple Silicon 单架构 DMG + ZIP)
+ *   - mac-x64   (macOS Intel 单架构 DMG + ZIP)
+ *   - win-x64   (Windows NSIS Setup EXE + latest.yml)
+ * Linux 仅运行 Hub / 计算节点，严禁构建 Linux 桌面端安装包。
+ *
+ * 用法：
+ *   node scripts/build-desktop.mjs --target mac|mac-arm64|mac-x64|win-x64 \
+ *     [--version <semver>] [--out dist/desktop] [--unsigned] [--skip-web-build]
+ */
+import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { buildDesktopHostBundle } from '../apps/desktop/scripts/build-host.mjs'
+import { stageDesktopWeb } from '../apps/desktop/scripts/stage-web.mjs'
+import { runPnpm } from './lib/common.mjs'
+
+const scriptDir = dirname(fileURLToPath(import.meta.url))
+const repoRoot = resolve(scriptDir, '..')
+const desktopDir = join(repoRoot, 'apps/desktop')
+
+export const SUPPORTED_DESKTOP_TARGETS = ['mac', 'mac-arm64', 'mac-x64', 'win-x64']
+const SEMVER_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$/
+const ALLOWED_INSTALLER_PATTERN = /\.(?:dmg|zip|exe|blockmap)$/i
+const ALLOWED_METADATA_YML_PATTERN = /^(?:latest|latest-mac)\.yml$/i
+
+export function isAllowedDesktopReleaseFile(fileName) {
+  return ALLOWED_INSTALLER_PATTERN.test(fileName) || ALLOWED_METADATA_YML_PATTERN.test(fileName)
+}
+
+export function parseDesktopBuildArgs(argv) {
+  const opts = {
+    target: undefined,
+    version: undefined,
+    out: 'dist/desktop',
+    unsigned: false,
+    skipWebBuild: false,
+  }
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--help' || arg === '-h') return undefined
+    if (arg === '--unsigned') {
+      opts.unsigned = true
+      continue
+    }
+    if (arg === '--skip-web-build') {
+      opts.skipWebBuild = true
+      continue
+    }
+    const eq = arg.indexOf('=')
+    const flag = eq >= 0 ? arg.slice(0, eq) : arg
+    const val = eq >= 0 ? arg.slice(eq + 1) : argv[++i]
+    if (val === undefined || val.startsWith('--')) {
+      throw new Error(`missing value for ${flag}`)
+    }
+    if (flag === '--target') {
+      const normalized = val.trim().toLowerCase()
+      if (normalized.startsWith('linux')) {
+        throw new Error(
+          `Linux desktop app is unsupported (${val}): Linux hosts run Hub/broker nodes only.`,
+        )
+      }
+      if (!SUPPORTED_DESKTOP_TARGETS.includes(normalized)) {
+        throw new Error(
+          `unsupported --target ${val}; expected one of: ${SUPPORTED_DESKTOP_TARGETS.join(', ')}`,
+        )
+      }
+      opts.target = normalized
+    } else if (flag === '--version') {
+      const cleaned = val.trim().replace(/^v/i, '')
+      if (!SEMVER_PATTERN.test(cleaned)) {
+        throw new Error(`invalid --version value: ${val}`)
+      }
+      opts.version = cleaned
+    } else if (flag === '--out') {
+      opts.out = val
+    } else {
+      throw new Error(`unknown option: ${arg}`)
+    }
+  }
+  if (!opts.target) {
+    throw new Error(`--target is required (${SUPPORTED_DESKTOP_TARGETS.join('|')})`)
+  }
+  return opts
+}
+
+export function resolveElectronBuilderArgs(target, version) {
+  const base = [
+    'exec',
+    'electron-builder',
+    '--config',
+    'electron-builder.config.mjs',
+    `--config.extraMetadata.version=${version}`,
+    '--publish',
+    'never',
+  ]
+  if (target === 'mac') return [...base, '--mac', '--arm64', '--x64']
+  if (target === 'mac-arm64') return [...base, '--mac', '--arm64']
+  if (target === 'mac-x64') return [...base, '--mac', '--x64']
+  if (target === 'win-x64') return [...base, '--win', '--x64']
+  throw new Error(`unsupported desktop target: ${target}`)
+}
+
+export async function runDesktopBuild(options) {
+  const pkgJson = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8'))
+  const version = options.version ?? String(pkgJson.version ?? '0.1.0').replace(/^v/i, '')
+  const outDir = resolve(repoRoot, options.out)
+  const builderOutDir = join(desktopDir, 'out')
+
+  if (!options.skipWebBuild) {
+    runPnpm(['--filter', '@starhive/web', 'build'], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+    })
+  }
+
+  // 1. 打包纯 JS Client-Only DesktopHost（强校验零 .node 原生模块）
+  await buildDesktopHostBundle()
+  // 2. 拷贝 @starhive/web 静态产物
+  stageDesktopWeb()
+  // 3. 编译 Electron main (ESM) 与 preload (CJS)
+  runPnpm(['--filter', '@starhive/desktop', 'build:main'], {
+    cwd: repoRoot,
+    stdio: 'inherit',
+  })
+
+  await rm(builderOutDir, { recursive: true, force: true })
+  const builderArgs = resolveElectronBuilderArgs(options.target, version)
+  const env = {
+    ...process.env,
+    ...(options.unsigned ? { CSC_IDENTITY_AUTO_DISCOVERY: 'false' } : {}),
+  }
+
+  runPnpm(builderArgs, {
+    cwd: desktopDir,
+    stdio: 'inherit',
+    env,
+  })
+
+  if (!existsSync(builderOutDir)) {
+    throw new Error(`electron-builder output directory missing: ${builderOutDir}`)
+  }
+
+  await mkdir(outDir, { recursive: true })
+  const entries = await readdir(builderOutDir)
+  const produced = []
+  for (const name of entries) {
+    if (!isAllowedDesktopReleaseFile(name)) continue
+    const src = join(builderOutDir, name)
+    const st = await stat(src)
+    if (!st.isFile()) continue
+    const dest = join(outDir, name)
+    await copyFile(src, dest)
+    produced.push(dest)
+    if (/\.(dmg|zip|exe)$/i.test(name)) {
+      const sha = createHash('sha256').update(await readFile(dest)).digest('hex')
+      await writeFile(join(outDir, `${name}.sha256`), `${sha}  ${name}\n`, 'utf8')
+    }
+  }
+
+  if (produced.length === 0) {
+    throw new Error(`No desktop installer artifacts found in ${builderOutDir}`)
+  }
+  return { target: options.target, version, outDir, produced }
+}
+
+const isCli =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))
+
+if (isCli) {
+  Promise.resolve()
+    .then(async () => {
+      const parsed = parseDesktopBuildArgs(process.argv.slice(2))
+      if (parsed === undefined) {
+        process.stdout.write(
+          'Usage: node scripts/build-desktop.mjs --target mac|mac-arm64|mac-x64|win-x64 [--version <semver>] [--out dist/desktop] [--unsigned] [--skip-web-build]\n',
+        )
+        return
+      }
+      const res = await runDesktopBuild(parsed)
+      process.stdout.write(
+        `[build-desktop] built ${res.produced.length} artifact(s) for ${res.target} v${res.version} in ${res.outDir}\n`,
+      )
+    })
+    .catch(err => {
+      process.stderr.write(
+        `build-desktop failed: ${err instanceof Error ? err.message : String(err)}\n`,
+      )
+      process.exitCode = 1
+    })
+}

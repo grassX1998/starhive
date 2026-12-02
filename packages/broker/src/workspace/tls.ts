@@ -1,13 +1,6 @@
-import { execFileSync } from 'node:child_process'
-import { createPrivateKey, X509Certificate } from 'node:crypto'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { createPrivateKey, randomBytes, sign as cryptoSign, X509Certificate } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { isIP } from 'node:net'
 import { join } from 'node:path'
 
 import type { WorkspaceRole } from '@starhive/protocol'
@@ -19,6 +12,189 @@ import type { WorkspaceStore } from './store.js'
 
 const CERT_VALID_DAYS = 365
 const CERT_RENEW_WITHIN_DAYS = 30
+
+// ASN.1 DER 编码原语（零外部依赖，跨 Linux / macOS / Windows 生成 Ed25519 自签 X.509 v3 证书）
+function derLen(len: number): Buffer {
+  if (len < 0x80) return Buffer.from([len])
+  const bytes: number[] = []
+  let n = len
+  while (n > 0) {
+    bytes.unshift(n & 0xff)
+    n >>= 8
+  }
+  return Buffer.from([0x80 | bytes.length, ...bytes])
+}
+
+function derTag(tag: number, content: Buffer): Buffer {
+  return Buffer.concat([Buffer.from([tag]), derLen(content.byteLength), content])
+}
+
+function derSeq(items: readonly Buffer[]): Buffer {
+  return derTag(0x30, Buffer.concat(items))
+}
+
+function derSet(items: readonly Buffer[]): Buffer {
+  return derTag(0x31, Buffer.concat(items))
+}
+
+function derInt(value: Buffer | number): Buffer {
+  if (typeof value === 'number') {
+    const bytes: number[] = []
+    let n = value
+    do {
+      bytes.unshift(n & 0xff)
+      n >>= 8
+    } while (n > 0)
+    if ((bytes[0]! & 0x80) !== 0) bytes.unshift(0x00)
+    return derTag(0x02, Buffer.from(bytes))
+  }
+  const buf = (value[0]! & 0x80) !== 0 ? Buffer.concat([Buffer.from([0x00]), value]) : value
+  return derTag(0x02, buf)
+}
+
+function derOid(parts: readonly number[]): Buffer {
+  const out: number[] = [parts[0]! * 40 + parts[1]!]
+  for (let i = 2; i < parts.length; i += 1) {
+    let n = parts[i]!
+    const encoded: number[] = [n & 0x7f]
+    n >>>= 7
+    while (n > 0) {
+      encoded.unshift((n & 0x7f) | 0x80)
+      n >>>= 7
+    }
+    out.push(...encoded)
+  }
+  return derTag(0x06, Buffer.from(out))
+}
+
+function derBitString(bytes: Buffer, unusedBits = 0): Buffer {
+  return derTag(0x03, Buffer.concat([Buffer.from([unusedBits]), bytes]))
+}
+
+function derOctetString(bytes: Buffer): Buffer {
+  return derTag(0x04, bytes)
+}
+
+function derBool(v: boolean): Buffer {
+  return derTag(0x01, Buffer.from([v ? 0xff : 0x00]))
+}
+
+function derUtf8(text: string): Buffer {
+  return derTag(0x0c, Buffer.from(text, 'utf8'))
+}
+
+function derTime(date: Date): Buffer {
+  const pad = (n: number, w = 2): string => String(n).padStart(w, '0')
+  const y = date.getUTCFullYear()
+  const rest =
+    pad(date.getUTCMonth() + 1) +
+    pad(date.getUTCDate()) +
+    pad(date.getUTCHours()) +
+    pad(date.getUTCMinutes()) +
+    pad(date.getUTCSeconds()) +
+    'Z'
+  if (y >= 1950 && y <= 2049) {
+    return derTag(0x17, Buffer.from(`${pad(y % 100)}${rest}`, 'ascii'))
+  }
+  return derTag(0x18, Buffer.from(`${pad(y, 4)}${rest}`, 'ascii'))
+}
+
+function parseIpBytes(ip: string): Buffer | undefined {
+  const kind = isIP(ip)
+  if (kind === 4) {
+    const parts = ip.split('.').map(Number)
+    if (parts.length === 4 && parts.every(p => p >= 0 && p <= 255)) {
+      return Buffer.from(parts)
+    }
+    return undefined
+  }
+  if (kind === 6) {
+    const [leftRaw, rightRaw] = ip.split('::')
+    const left = leftRaw ? leftRaw.split(':').filter(Boolean) : []
+    const right = rightRaw ? rightRaw.split(':').filter(Boolean) : []
+    const missing = 8 - (left.length + right.length)
+    if (missing < 0) return undefined
+    const groups = [...left, ...Array<string>(missing).fill('0'), ...right]
+    if (groups.length !== 8) return undefined
+    const out = Buffer.alloc(16)
+    for (let i = 0; i < 8; i += 1) {
+      out.writeUInt16BE(Number.parseInt(groups[i]!, 16), i * 2)
+    }
+    return out
+  }
+  return undefined
+}
+
+function buildExtension(oid: readonly number[], critical: boolean, value: Buffer): Buffer {
+  return derSeq(
+    critical
+      ? [derOid(oid), derBool(true), derOctetString(value)]
+      : [derOid(oid), derOctetString(value)],
+  )
+}
+
+const OID_ED25519 = [1, 3, 101, 112] as const
+const OID_CN = [2, 5, 4, 3] as const
+const OID_BASIC_CONSTRAINTS = [2, 5, 29, 19] as const
+const OID_KEY_USAGE = [2, 5, 29, 15] as const
+const OID_EXT_KEY_USAGE = [2, 5, 29, 37] as const
+const OID_SAN = [2, 5, 29, 17] as const
+const OID_SERVER_AUTH = [1, 3, 6, 1, 5, 5, 7, 3, 1] as const
+const OID_CLIENT_AUTH = [1, 3, 6, 1, 5, 5, 7, 3, 2] as const
+
+function generateSelfSignedEd25519CertPem(input: {
+  identity: DeviceIdentity
+  ips: readonly string[]
+  validDays?: number
+}): string {
+  const privKey = createPrivateKey({
+    key: Buffer.from(input.identity.sign.privKey, 'base64'),
+    format: 'der',
+    type: 'pkcs8',
+  })
+  const spkiDer = Buffer.from(input.identity.sign.pubKey, 'base64')
+  const ed25519Alg = derSeq([derOid(OID_ED25519)])
+
+  const serial = randomBytes(16)
+  serial[0] = (serial[0]! & 0x7f) | 0x01
+
+  const name = derSeq([derSet([derSeq([derOid(OID_CN), derUtf8(input.identity.deviceId)])])])
+  const now = new Date(Date.now() - 60_000)
+  const until = new Date(Date.now() + (input.validDays ?? CERT_VALID_DAYS) * 86_400_000)
+
+  const sanItems: Buffer[] = [
+    derTag(0x86, Buffer.from(`spiffe://starhive/device/${input.identity.deviceId}`, 'ascii')),
+    derTag(0x82, Buffer.from('localhost', 'ascii')),
+  ]
+  for (const ip of input.ips) {
+    const ipBuf = parseIpBytes(ip)
+    if (ipBuf !== undefined) sanItems.push(derTag(0x87, ipBuf))
+  }
+
+  const extensions = derSeq([
+    buildExtension(OID_BASIC_CONSTRAINTS, true, derSeq([])),
+    buildExtension(OID_KEY_USAGE, true, derBitString(Buffer.from([0x80]), 7)),
+    buildExtension(OID_EXT_KEY_USAGE, false, derSeq([derOid(OID_SERVER_AUTH), derOid(OID_CLIENT_AUTH)])),
+    buildExtension(OID_SAN, false, derSeq(sanItems)),
+  ])
+
+  const tbs = derSeq([
+    derTag(0xa0, derInt(2)),
+    derInt(serial),
+    ed25519Alg,
+    name,
+    derSeq([derTime(now), derTime(until)]),
+    name,
+    spkiDer,
+    derTag(0xa3, extensions),
+  ])
+
+  const sig = cryptoSign(null, tbs, privKey)
+  const certDer = derSeq([tbs, ed25519Alg, derBitString(sig, 0)])
+  const b64 = certDer.toString('base64')
+  const lines = b64.match(/.{1,64}/g) ?? [b64]
+  return `-----BEGIN CERTIFICATE-----\n${lines.join('\n')}\n-----END CERTIFICATE-----\n`
+}
 
 /** 将 PKCS#8 DER base64 私钥转换为标准 PEM 字符串。 */
 export function pkcs8B64ToPem(privKeyB64: string): string {
@@ -51,13 +227,13 @@ function certHasSanIp(certPem: string, ip: string): boolean {
 }
 
 function isIpv4OrIpv6(ip: string): boolean {
-  return /^[0-9a-fA-F:.]+$/.test(ip) && (ip.includes('.') || ip.includes(':'))
+  return isIP(ip) !== 0
 }
 
 /**
- * 为 Zero-Hub 节点用本机永久 Ed25519 `identity.sign` 私钥签发自签名 X.509 证书：
- * - 无需任何中心 CA；
- * - TLS 握手原生证明对端持有 `identity.sign` 私钥；
+ * 为 Zero-Hub 节点或纯客户端用本机永久 Ed25519 `identity.sign` 私钥签发自签名 X.509 证书：
+ * - 纯 Node.js `node:crypto` 生成，零外部 `openssl` 依赖（兼容 Linux / macOS / Windows）；
+ * - 当 `persistKey: false`（如 Electron DesktopHost）时完全在内存签发，严禁将任何私钥明文落盘；
  * - 对端通过比对证书 SPKI 公钥与 Workspace NS1 成员表完成零信任认证。
  */
 export function ensureWorkspaceSelfSignedTls(options: {
@@ -65,7 +241,10 @@ export function ensureWorkspaceSelfSignedTls(options: {
   identity: DeviceIdentity
   tailnetIp?: string
   extraIps?: readonly string[]
+  /** 是否持久化 `device.key`/`device.crt` 到磁盘（默认 true；桌面端须传 false 避免明文私钥落盘）。 */
+  persistKey?: boolean
 }): DeviceTlsMaterial {
+  const persistKey = options.persistKey ?? true
   const tlsDir = join(options.stateDir, 'tls')
   const keyPath = join(tlsDir, 'device.key')
   const certPath = join(tlsDir, 'device.crt')
@@ -78,7 +257,7 @@ export function ensureWorkspaceSelfSignedTls(options: {
   ]
   const uniqueIps = [...new Set(requiredIps)]
 
-  if (existsSync(certPath) && existsSync(keyPath)) {
+  if (persistKey && existsSync(certPath) && existsSync(keyPath)) {
     try {
       const existingCert = readFileSync(certPath, 'utf8')
       const pubMatches = extractPublicKeySpkiB64(existingCert) === options.identity.sign.pubKey
@@ -99,68 +278,23 @@ export function ensureWorkspaceSelfSignedTls(options: {
     }
   }
 
-  mkdirSync(tlsDir, { recursive: true, mode: 0o700 })
-  const tmp = mkdtempSync(join(tlsDir, '.selfcert-'))
-  try {
-    const tmpKey = join(tmp, 'device.key')
-    const tmpCert = join(tmp, 'device.crt')
-    const tmpExt = join(tmp, 'ext.cnf')
-    writeFileSync(tmpKey, keyPem, { mode: 0o600 })
+  const certPem = generateSelfSignedEd25519CertPem({
+    identity: options.identity,
+    ips: uniqueIps,
+  })
+  const parsed = new X509Certificate(certPem)
 
-    const sanEntries = [
-      `URI:spiffe://starhive/device/${options.identity.deviceId}`,
-      'DNS:localhost',
-      ...uniqueIps.map(ip => `IP:${ip}`),
-    ]
-    writeFileSync(
-      tmpExt,
-      [
-        '[req]',
-        'distinguished_name = dn',
-        'x509_extensions = v3_ext',
-        'prompt = no',
-        '[dn]',
-        `CN = ${options.identity.deviceId}`,
-        '[v3_ext]',
-        'basicConstraints = critical,CA:FALSE',
-        'keyUsage = critical,digitalSignature',
-        'extendedKeyUsage = serverAuth,clientAuth',
-        `subjectAltName = ${sanEntries.join(',')}`,
-        '',
-      ].join('\n'),
-      { mode: 0o600 },
-    )
-
-    execFileSync(
-      'openssl',
-      [
-        'req',
-        '-x509',
-        '-new',
-        '-key',
-        tmpKey,
-        '-out',
-        tmpCert,
-        '-days',
-        String(CERT_VALID_DAYS),
-        '-config',
-        tmpExt,
-      ],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
-    )
-
-    const certPem = readFileSync(tmpCert, 'utf8')
+  if (persistKey) {
+    mkdirSync(tlsDir, { recursive: true, mode: 0o700 })
     atomicWriteFileSync(keyPath, keyPem, 0o600)
     atomicWriteFileSync(certPath, certPem, 0o600)
-    const parsed = new X509Certificate(certPem)
-    return {
-      keyPem,
-      certPem,
-      caPem: certPem,
-      expiresAt: new Date(Date.parse(parsed.validTo)).toISOString(),
-    }
-  } finally {
-    rmSync(tmp, { recursive: true, force: true })
+  }
+
+  return {
+    keyPem,
+    certPem,
+    caPem: certPem,
+    expiresAt: new Date(Date.parse(parsed.validTo)).toISOString(),
   }
 }
 

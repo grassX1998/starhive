@@ -334,6 +334,29 @@ export default [
     ignores: ['**/*.test.{ts,tsx}'],
     rules: ban(['../App', '../App.*'], 'app hooks must not import back into ../App.'),
   },
+  {
+    files: ['packages/web/src/mobile/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: ban(
+      ['monaco-editor', 'monaco-editor/*', '../components/editor/*', '../App', '../App.*'],
+      'mobile shell must never load monaco-editor/EditorWorkspace or import back into ../App.',
+    ),
+  },
+  {
+    files: ['packages/*/src/**/*.{ts,tsx}'],
+    rules: ban(
+      ['../../apps/*', '../../../apps/*', '../../../../apps/*', '@starhive/desktop', '@starhive/android'],
+      'core 6 packages must never depend on apps/* wrappers.',
+    ),
+  },
+  {
+    files: ['apps/desktop/src/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.ts'],
+    rules: ban(
+      ['@starhive/broker', '@starhive/web', '@starhive/web-server', '@starhive/launcher', '@starhive/release'],
+      'apps/desktop thin shell must interact with bundled desktop-host via IPC/HTTP only, not import core runtime packages directly.',
+    ),
+  },
   // ---------------------------------------------------------------------------
   // scripts/ guardrails
   // ---------------------------------------------------------------------------
@@ -345,7 +368,7 @@ export default [
     ),
   },
   {
-    files: ['packages/*/src/**/*.{ts,tsx}', 'scripts/**/*.{js,mjs}'],
+    files: ['packages/*/src/**/*.{ts,tsx}', 'apps/*/src/**/*.{ts,tsx}', 'apps/*/scripts/**/*.{js,mjs}', 'scripts/**/*.{js,mjs}'],
     ignores: ['**/*.test.*', '**/*.spec.*', '**/__fixtures__/**', '**/test/**', '**/contract/**'],
     rules: {
       'max-lines': ['error', { max: 650, skipBlankLines: false, skipComments: false }],

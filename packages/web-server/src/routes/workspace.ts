@@ -114,6 +114,25 @@ function mapControllerError(error: unknown): never {
   throw error
 }
 
+function assertCanRevokeTarget(
+  workspaceInfo: WorkspaceRuntimeInfo | undefined,
+  controller: ZeroHubWebController,
+  targetDeviceId: string,
+): void {
+  assertCanWrite(workspaceInfo, '吊销工作区成员')
+  if (workspaceInfo === undefined || workspaceInfo.role === 'root') return
+  const target = controller
+    .getWorkspaceStatus()
+    .members.find(member => member.deviceId === targetDeviceId)
+  if (target === undefined || target.role !== 'untrusted') {
+    throw new WebHttpError(
+      403,
+      'UNAUTHORIZED',
+      '仅 Root 管理节点有权吊销 Root/Trusted 成员；当前角色只能吊销 untrusted 成员',
+    )
+  }
+}
+
 /**
  * 处理 Zero-Hub 工作区本地权威 REST 路由：
  * 包括 `/api/workspace/*`、`/api/agent-config*`、`/api/releases/*`、`/api/updates` 与 `DELETE /api/devices/:id`。
@@ -125,7 +144,17 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
     // 1. Workspace 成员、角色、入域邀请码与待审批队列（/api/workspace/*）
     if (pathname === '/api/workspace/status') {
       if (method !== 'GET') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      sendJson(req, res, 200, workspaceStatusResponseSchema.parse(controller.getWorkspaceStatus()))
+      const raw = controller.getWorkspaceStatus()
+      const projected =
+        workspaceInfo !== undefined
+          ? {
+              ...raw,
+              role: workspaceInfo.role,
+              canWrite: workspaceInfo.canWrite,
+              isRoot: workspaceInfo.role === 'root',
+            }
+          : raw
+      sendJson(req, res, 200, workspaceStatusResponseSchema.parse(projected))
       return true
     }
 
@@ -170,10 +199,11 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
     const revokeMatch = /^\/api\/workspace\/members\/([^/]+)\/revoke$/.exec(pathname)
     if (revokeMatch !== null) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWrite(workspaceInfo, '吊销工作区成员')
       const deviceId = decodeURIComponent(revokeMatch[1] as string)
+      assertCanRevokeTarget(workspaceInfo, controller, deviceId)
       const body = parsePayload(workspaceRevokeMemberRequestSchema, (await readJsonBody(req)) ?? {})
       const revoked = await controller.revokeWorkspaceMember(deviceId, body.reason)
+      uiHub.disconnectByDeviceId(deviceId, 'device_revoked')
       sendJson(req, res, 200, workspaceRevokeMemberResponseSchema.parse(revoked))
       return true
     }
@@ -181,9 +211,10 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
     // 2. Zero-Hub 模式下的设备移除（映射为 Workspace 成员吊销）
     const deleteDeviceMatch = /^\/api\/devices\/([^/]+)$/.exec(pathname)
     if (deleteDeviceMatch !== null && method === 'DELETE') {
-      assertCanWrite(workspaceInfo, '移除工作区设备')
       const deviceId = decodeURIComponent(deleteDeviceMatch[1] as string)
+      assertCanRevokeTarget(workspaceInfo, controller, deviceId)
       await controller.revokeWorkspaceMember(deviceId, 'removed_from_web')
+      uiHub.disconnectByDeviceId(deviceId, 'device_revoked')
       sendJson(req, res, 200, removeDeviceResponseSchema.parse({ removed: true }))
       return true
     }
@@ -304,6 +335,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
 
     if (pathname === '/api/releases/sync' && controller.syncGitHubReleases !== undefined) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      assertCanWrite(workspaceInfo, '同步 GitHub 发布列表')
       const body = parsePayload(githubSyncRequestSchema, (await readJsonBody(req)) ?? {})
       const synced = await controller.syncGitHubReleases(body)
       sendJson(req, res, 200, githubSyncResponseSchema.parse(synced))

@@ -1,0 +1,294 @@
+import type { ChatEngine, ChatSummary, DeviceSummary, Project } from '@starhive/protocol'
+import { useMemo, useState, type ReactNode } from 'react'
+
+import { relativeTime } from '../copy'
+import { Button, StatusDot } from '../ui'
+import { MobileBottomSheet } from './MobileBottomSheet'
+
+function chatDisplayTitle(chat: ChatSummary): string {
+  return chat.title?.trim() || `${chat.engine} 对话`
+}
+
+export interface MobileInboxEntry {
+  device: DeviceSummary
+  chat: ChatSummary
+}
+
+export interface MobileInboxViewProps {
+  devices: readonly DeviceSummary[]
+  projects: readonly Project[]
+  chatsByDevice: Record<string, readonly ChatSummary[]>
+  now: number
+  connectionPhase: string
+  onOpenChat: (deviceId: string, chat: ChatSummary) => void
+  onCreateChat: (deviceId: string, cwd: string, engine: ChatEngine, firstMessage: string) => Promise<void>
+}
+
+type InboxFilter = 'all' | 'pending' | 'running' | 'done'
+
+function isPendingChat(chat: ChatSummary): boolean {
+  return (chat.pendingApprovals ?? 0) > 0
+}
+
+function isRunningChat(chat: ChatSummary): boolean {
+  return chat.turnState === 'running'
+}
+
+/**
+ * Tab 1：任务 / 动态聚合首页（Android 手机端默认首屏）：
+ * - 待审批/待回答卡片自动置顶并高亮 `--warn`；
+ * - 支持横向筛选胶囊（全部 / 待处理 / 运行中 / 已完成）；
+ * - 右下角 56dp FAB 一键弹出「新建任务/对话」Bottom Sheet。
+ */
+export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
+  const [filter, setFilter] = useState<InboxFilter>('all')
+  const [newSheetOpen, setNewSheetOpen] = useState(false)
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('')
+  const [selectedCwd, setSelectedCwd] = useState<string>('')
+  const [selectedEngine, setSelectedEngine] = useState<ChatEngine>('claude')
+  const [firstPrompt, setFirstPrompt] = useState('')
+  const [creating, setCreating] = useState(false)
+
+  const entries = useMemo(() => {
+    const devMap = new Map(props.devices.map(d => [d.deviceId, d]))
+    const list: MobileInboxEntry[] = []
+    for (const [deviceId, chats] of Object.entries(props.chatsByDevice)) {
+      const device = devMap.get(deviceId)
+      if (!device) continue
+      for (const chat of chats) {
+        if (chat.archived) continue
+        list.push({ device, chat })
+      }
+    }
+    return list.sort((a, b) => {
+      const pa = isPendingChat(a.chat) ? 2 : isRunningChat(a.chat) ? 1 : 0
+      const pb = isPendingChat(b.chat) ? 2 : isRunningChat(b.chat) ? 1 : 0
+      if (pa !== pb) return pb - pa
+      return Date.parse(b.chat.updatedAt) - Date.parse(a.chat.updatedAt)
+    })
+  }, [props.chatsByDevice, props.devices])
+
+  const pendingCount = entries.filter(e => isPendingChat(e.chat)).length
+  const runningCount = entries.filter(e => isRunningChat(e.chat)).length
+
+  const filtered = entries.filter(e => {
+    if (filter === 'pending') return isPendingChat(e.chat)
+    if (filter === 'running') return isRunningChat(e.chat)
+    if (filter === 'done') return !isPendingChat(e.chat) && !isRunningChat(e.chat)
+    return true
+  })
+
+  const onlineDevices = props.devices.filter(d => d.status === 'online')
+  const activeDevId = selectedDeviceId || onlineDevices[0]?.deviceId || ''
+  const activeDevice = onlineDevices.find(d => d.deviceId === activeDevId)
+  const deviceProjects = props.projects.filter(p => p.deviceId === activeDevId)
+  const activeCwd = selectedCwd || deviceProjects[0]?.path || activeDevice?.home || '~'
+
+  const handleSubmitNew = async (): Promise<void> => {
+    if (!activeDevId || creating) return
+    setCreating(true)
+    try {
+      await props.onCreateChat(activeDevId, activeCwd, selectedEngine, firstPrompt.trim())
+      setFirstPrompt('')
+      setNewSheetOpen(false)
+    } catch {
+      // 错误已由上层 Toast 提示，保持弹窗开启便于重试。
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }} data-testid="mobile-inbox-view">
+      <header className="m-appbar">
+        <div className="m-appbar-title">
+          <strong>任务与动态</strong>
+          <small>
+            {onlineDevices.length} 台在线节点 · {pendingCount > 0 ? `${pendingCount} 项待处理` : '无阻塞审批'}
+          </small>
+        </div>
+        <StatusDot tone={props.connectionPhase === 'open' ? 'ok' : 'warn'} />
+      </header>
+
+      <div className="m-scroll">
+        <div className="m-chips" role="tablist" aria-label="任务状态筛选">
+          <button
+            type="button"
+            className={`m-chip${filter === 'all' ? ' active' : ''}`}
+            onClick={() => setFilter('all')}
+          >
+            全部 ({entries.length})
+          </button>
+          <button
+            type="button"
+            className={`m-chip${filter === 'pending' ? ' active' : ''}`}
+            onClick={() => setFilter('pending')}
+          >
+            待处理 {pendingCount > 0 ? <span className="m-badge">{pendingCount}</span> : null}
+          </button>
+          <button
+            type="button"
+            className={`m-chip${filter === 'running' ? ' active' : ''}`}
+            onClick={() => setFilter('running')}
+          >
+            运行中 ({runningCount})
+          </button>
+          <button
+            type="button"
+            className={`m-chip${filter === 'done' ? ' active' : ''}`}
+            onClick={() => setFilter('done')}
+          >
+            已完成
+          </button>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div className="muted small" style={{ textAlign: 'center', marginTop: 40 }}>
+            当前筛选下暂无任务，点击右下角「+」快速发起新对话。
+          </div>
+        ) : (
+          filtered.map(({ device, chat }) => {
+            const urgent = isPendingChat(chat)
+            const running = isRunningChat(chat)
+            return (
+              <button
+                key={`${device.deviceId}:${chat.chatId}`}
+                type="button"
+                className={`m-card${urgent ? ' urgent' : ''}`}
+                onClick={() => props.onOpenChat(device.deviceId, chat)}
+              >
+                <div className="m-card-row">
+                  <StatusDot tone={urgent ? 'warn' : running ? 'ok' : 'off'} />
+                  <span className="m-card-title">{chatDisplayTitle(chat)}</span>
+                  <span className="muted" style={{ fontSize: 11 }}>
+                    {relativeTime(chat.updatedAt, props.now)}
+                  </span>
+                </div>
+                <div className="m-card-meta">
+                  <span>{device.hostname}</span>
+                  <span>·</span>
+                  <span>{chat.cwd.split(/[\\/]/).filter(Boolean).pop() || chat.cwd}</span>
+                  <span>·</span>
+                  <span>{chat.engine}</span>
+                </div>
+                {urgent ? (
+                  <div className="m-urgent-banner">
+                    等待审批 ({chat.pendingApprovals}) · 点击立即处理
+                  </div>
+                ) : null}
+              </button>
+            )
+          })
+        )}
+      </div>
+
+      <button
+        type="button"
+        className="m-fab"
+        aria-label="新建任务或对话"
+        data-testid="mobile-fab-new"
+        onClick={() => setNewSheetOpen(true)}
+      >
+        +
+      </button>
+
+      <MobileBottomSheet
+        open={newSheetOpen}
+        title="新建任务 / 对话"
+        onClose={() => setNewSheetOpen(false)}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <label>
+            <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
+              目标计算节点
+            </span>
+            <select
+              aria-label="选择设备"
+              value={activeDevId}
+              onChange={e => {
+                setSelectedDeviceId(e.target.value)
+                setSelectedCwd('')
+              }}
+              style={{ width: '100%', minHeight: 40 }}
+            >
+              {onlineDevices.map(d => (
+                <option key={d.deviceId} value={d.deviceId}>
+                  {d.hostname} ({d.os}/{d.arch})
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label>
+            <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
+              项目路径
+            </span>
+            {deviceProjects.length > 0 ? (
+              <select
+                aria-label="选择项目"
+                value={activeCwd}
+                onChange={e => setSelectedCwd(e.target.value)}
+                style={{ width: '100%', minHeight: 40 }}
+              >
+                {deviceProjects.map(p => (
+                  <option key={p.path} value={p.path}>
+                    {p.path}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                aria-label="工作目录"
+                type="text"
+                value={activeCwd}
+                onChange={e => setSelectedCwd(e.target.value)}
+                style={{ width: '100%', minHeight: 40 }}
+              />
+            )}
+          </label>
+
+          <label>
+            <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
+              Agent 引擎
+            </span>
+            <select
+              aria-label="选择引擎"
+              value={selectedEngine}
+              onChange={e => setSelectedEngine(e.target.value as ChatEngine)}
+              style={{ width: '100%', minHeight: 40 }}
+            >
+              <option value="claude">Claude Code</option>
+              <option value="codex">Codex</option>
+              <option value="opencode">OpenCode</option>
+              <option value="agy">Antigravity (AGY)</option>
+            </select>
+          </label>
+
+          <label>
+            <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
+              首条指令（可选）
+            </span>
+            <textarea
+              aria-label="首条指令"
+              rows={3}
+              value={firstPrompt}
+              onChange={e => setFirstPrompt(e.target.value)}
+              placeholder="描述要执行的任务…"
+              style={{ width: '100%' }}
+            />
+          </label>
+
+          <Button
+            variant="primary"
+            style={{ minHeight: 44 }}
+            loading={creating}
+            disabled={!activeDevId}
+            onClick={() => void handleSubmitNew()}
+          >
+            创建并进入对话
+          </Button>
+        </div>
+      </MobileBottomSheet>
+    </div>
+  )
+}

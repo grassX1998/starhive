@@ -46,6 +46,7 @@ import {
   rawDataToBytes,
   type MeshUiHubOptions,
   type UiConnection,
+  type UiConnectionAuthContext,
 } from './types.js'
 
 export type { MeshUiHubOptions } from './types.js'
@@ -109,7 +110,11 @@ export class MeshUiHub {
     return this.terminals.hasChannel(channel)
   }
 
-  attach(ws: WebSocket, features: readonly string[] = []): void {
+  attach(
+    ws: WebSocket,
+    features: readonly string[] = [],
+    authContext?: UiConnectionAuthContext,
+  ): void {
     const conn: UiConnection = {
       ws,
       closed: false,
@@ -122,6 +127,9 @@ export class MeshUiHub {
       chats: new Set(),
       chatSubscriptionIds: new Map(),
       truncatedExecs: new Set(),
+      ...(authContext?.principal !== undefined ? { principal: authContext.principal } : {}),
+      ...(authContext?.sessionKey !== undefined ? { sessionKey: authContext.sessionKey } : {}),
+      ...(authContext?.verifyAuth !== undefined ? { verifyAuth: authContext.verifyAuth } : {}),
     }
     this.connections.add(conn)
     this.onActivityChange?.(this.connections.size)
@@ -131,6 +139,10 @@ export class MeshUiHub {
     })
     ws.on('message', (data, isBinary) => {
       if (conn.closed) return
+      if (conn.verifyAuth !== undefined && !conn.verifyAuth()) {
+        this.revokeConnection(conn, 'session_revoked')
+        return
+      }
       conn.alive = true
       if (isBinary) this.terminals.handleBinary(conn, rawDataToBytes(data))
       else this.handleText(conn, data.toString())
@@ -139,6 +151,42 @@ export class MeshUiHub {
     ws.on('error', error => {
       this.logger.warn(`mesh ui ws error: ${String(error)}`)
     })
+  }
+
+  /** 按设备 ID 立即踢断已建立的 UI WebSocket 连接（用于 NS1 成员吊销实时生效）。 */
+  disconnectByDeviceId(deviceId: string, reason = 'device_revoked'): number {
+    let closed = 0
+    for (const conn of [...this.connections]) {
+      if (conn.principal?.kind === 'device' && conn.principal.id === deviceId) {
+        this.revokeConnection(conn, reason)
+        closed += 1
+      }
+    }
+    return closed
+  }
+
+  /** 按会话指纹立即踢断已建立的 UI WebSocket 连接（用于 /api/logout 实时失效）。 */
+  disconnectBySessionKey(sessionKey: string, reason = 'logged_out'): number {
+    let closed = 0
+    for (const conn of [...this.connections]) {
+      if (conn.sessionKey === sessionKey) {
+        this.revokeConnection(conn, reason)
+        closed += 1
+      }
+    }
+    return closed
+  }
+
+  /** 扫描并踢断全部已失效会话对应的 UI WebSocket 连接。 */
+  disconnectRevokedSessions(reason = 'session_revoked'): number {
+    let closed = 0
+    for (const conn of [...this.connections]) {
+      if (conn.verifyAuth !== undefined && !conn.verifyAuth()) {
+        this.revokeConnection(conn, reason)
+        closed += 1
+      }
+    }
+    return closed
   }
 
   deviceStatus(device: DeviceSummary): void {
@@ -335,6 +383,10 @@ export class MeshUiHub {
     if (this.closing) return
     for (const conn of [...this.connections]) {
       if (conn.closed || conn.ws.readyState !== WS_OPEN) continue
+      if (conn.verifyAuth !== undefined && !conn.verifyAuth()) {
+        this.revokeConnection(conn, 'session_revoked')
+        continue
+      }
       if (!conn.alive) {
         this.logger.warn('terminating unresponsive ui ws connection')
         try {
@@ -471,6 +523,20 @@ export class MeshUiHub {
 
   private subscribes(conn: UiConnection, deviceId: string): boolean {
     return conn.subscribedAll || conn.devices.has(deviceId)
+  }
+
+  private revokeConnection(conn: UiConnection, reason: string): void {
+    if (conn.closed) return
+    try {
+      conn.ws.close(4001, reason)
+    } catch {
+      try {
+        conn.ws.terminate()
+      } catch {
+        // 连接可能已关闭
+      }
+    }
+    this.dropConnection(conn)
   }
 
   private dropConnection(conn: UiConnection): void {

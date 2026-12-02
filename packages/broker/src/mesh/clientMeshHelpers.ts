@@ -23,6 +23,8 @@ import {
   WORKSPACE_AGENT_CONFIG_KEY,
   WorkspaceAgentConfigService,
 } from '../agentConfig/workspaceSync.js'
+import { readTrustKeys } from '../trust.js'
+import { PairSessionRegistry } from '../workspace/pairing.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
 import type { ControlAction } from './controlSocket.js'
 import { LocalWebService } from './localWeb.js'
@@ -312,6 +314,12 @@ export async function dispatchBrokerControlAction(
     }
     return ctx.localWebService.issueOpenUrl()
   }
+  if (action === 'web.desktopAttach') {
+    if (ctx.localWebService === null) {
+      throw new Error('local web service is not available on this node')
+    }
+    return ctx.localWebService.attachDesktopLocal()
+  }
   throw new Error(`unsupported control action: ${action}`)
 }
 
@@ -369,6 +377,7 @@ export async function bootstrapBrokerPeerServer(ctx: {
     ? [...ctx.meshOptions.peerHosts]
     : ['127.0.0.1', ...(tailnetBindIp !== undefined && tailnetBindIp !== '127.0.0.1' ? [tailnetBindIp] : [])]
 
+  const pairRegistry = new PairSessionRegistry()
   const server = new PeerServer({
     runtime: ctx.runtime,
     tls: material,
@@ -380,11 +389,25 @@ export async function bootstrapBrokerPeerServer(ctx: {
     onWorkspaceSync: (peerId, msg) => {
       void ctx.workspace!.handleSyncMessage(peerId, msg).catch(() => undefined)
     },
+    pairingHandler: {
+      precheckSubmit: remoteIp => pairRegistry.precheckSubmit(remoteIp),
+      submit: (rawBody, remoteIp) =>
+        pairRegistry.submit({ workspace: ctx.workspace!, rawBody, remoteIp }),
+      getStatus: (requestId, pollToken, remoteIp) =>
+        pairRegistry.getStatus({
+          workspace: ctx.workspace!,
+          requestId,
+          pollToken,
+          remoteIp,
+          readTrustKeys: () => readTrustKeys(ctx.workspace!.root),
+        }),
+    },
     getSummary: ctx.buildLocalSummary,
     supportedFeatures: ctx.requestedFeatures,
     logger: ctx.logger,
   })
   const listenRes = await server.listen(hosts, requestedPort)
+  ctx.localWebService?.setPeerPort(listenRes.port)
   ctx.onPeerServerCreated(server)
 
   attachWorkspacePeerTransport({

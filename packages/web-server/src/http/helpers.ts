@@ -20,7 +20,11 @@ export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024
 export const NO_COMPRESS_PATHS = new Set([
   '/api/login',
   '/api/login/ticket',
+  '/api/login/device/challenge',
+  '/api/login/device/verify',
   '/api/workspace/invites',
+  '/api/desktop/pair/start',
+  '/api/desktop/pair/import-bundle',
 ])
 
 export const WS_PER_MESSAGE_DEFLATE = {

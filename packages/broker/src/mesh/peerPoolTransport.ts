@@ -14,15 +14,18 @@ import { extractDeviceIdFromCert, type DeviceTlsMaterial } from '../shared/tlsMa
 export class VerifyingPeerHttpsAgent extends HttpsAgent {
   private readonly expectedDeviceId: string
   private readonly verifyServerCert: (expectedDeviceId: string, cert: X509Certificate) => boolean
+  private readonly allowLegacyCa: boolean
 
   constructor(
     options: AgentOptions,
     expectedDeviceId: string,
     verifyServerCert: (expectedDeviceId: string, cert: X509Certificate) => boolean,
+    allowLegacyCa: boolean,
   ) {
     super(options)
     this.expectedDeviceId = expectedDeviceId
     this.verifyServerCert = verifyServerCert
+    this.allowLegacyCa = allowLegacyCa
   }
 
   override createConnection(
@@ -40,8 +43,11 @@ export class VerifyingPeerHttpsAgent extends HttpsAgent {
         return
       }
       const workspaceOk = this.verifyServerCert(this.expectedDeviceId, peerCert)
+      // 仅在显式配置独立私有 CA 时允许双模兜底；纯 Zero-Hub 严禁信任系统默认根 CA。
       const legacyCaOk =
-        socket.authorized && extractDeviceIdFromCert(peerCert) === this.expectedDeviceId
+        this.allowLegacyCa &&
+        socket.authorized &&
+        extractDeviceIdFromCert(peerCert) === this.expectedDeviceId
       if (!workspaceOk && !legacyCaOk) {
         socket.destroy(new Error(`peer certificate rejected for ${this.expectedDeviceId}`))
       }
@@ -57,9 +63,10 @@ export function createPeerHttpsAgent(
   verifyServerCert?: (expectedDeviceId: string, cert: X509Certificate) => boolean,
 ): HttpsAgent {
   if (verifyServerCert !== undefined) {
+    const hasPrivateCa = tls.caPem !== tls.certPem
     return new VerifyingPeerHttpsAgent(
       {
-        ...(tls.caPem !== tls.certPem ? { ca: tls.caPem } : {}),
+        ...(hasPrivateCa ? { ca: tls.caPem } : {}),
         cert: tls.certPem,
         key: tls.keyPem,
         rejectUnauthorized: false,
@@ -67,6 +74,7 @@ export function createPeerHttpsAgent(
       },
       deviceId,
       verifyServerCert,
+      hasPrivateCa,
     )
   }
   return new HttpsAgent({

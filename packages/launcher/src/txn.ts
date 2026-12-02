@@ -17,6 +17,7 @@ import {
   readFileSync,
   readlinkSync,
   renameSync,
+  rmdirSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -107,14 +108,21 @@ export function currentLink(root: string): string {
   return path.join(path.resolve(root), 'current')
 }
 
+/** `<root>/state/current-release.txt`（Windows 切链双保险回退指针文件）。 */
+export function currentPointerPath(root: string): string {
+  return path.join(stateDir(root), 'current-release.txt')
+}
+
 /** `<root>/releases` */
 export function releasesDir(root: string): string {
   return path.join(path.resolve(root), 'releases')
 }
 
-/** Absolute path of a version reference (`releases/v1-x` or an absolute path). */
+/** Absolute path of a version reference (`releases/v1-x` or an absolute path), normalized without trailing slash. */
 export function releasePath(root: string, ref: string): string {
-  return path.isAbsolute(ref) ? path.normalize(ref) : path.resolve(root, ref)
+  const cleaned = ref.replace(/[\\/]+$/, '')
+  const normalized = cleaned.length > 0 ? cleaned : ref
+  return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(root, normalized)
 }
 
 /**
@@ -129,13 +137,21 @@ export function toLinkTarget(root: string, ref: string): string {
   return rel.split(path.sep).join('/')
 }
 
-/** Raw target of `<root>/current`, or null when the link is absent. */
+/** Raw target of `<root>/current`, falling back to `<root>/state/current-release.txt` on Windows/junction failures. */
 export function getCurrentRef(root: string): string | null {
   try {
-    return readlinkSync(currentLink(root))
+    const raw = readlinkSync(currentLink(root))
+    return raw.replace(/[\\/]+$/, '') || raw
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ENOENT' || code === 'EINVAL') return null
+    if (code !== 'ENOENT' && code !== 'EINVAL') throw error
+  }
+  try {
+    const raw = readFileSync(currentPointerPath(root), 'utf8').trim()
+    return raw.length > 0 ? raw : null
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return null
     throw error
   }
 }
@@ -147,25 +163,52 @@ export function currentReleasePath(root: string): string | null {
 }
 
 /** Whether two version references resolve to the same directory under root. */
-export function sameRelease(root: string, a: string | null, b: string | null): boolean {
+export function sameRelease(
+  root: string,
+  a: string | null,
+  b: string | null,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   if (a === null || b === null) return a === b
-  return releasePath(root, a) === releasePath(root, b)
+  const pa = releasePath(root, a)
+  const pb = releasePath(root, b)
+  return platform === 'win32' ? pa.toLowerCase() === pb.toLowerCase() : pa === pb
 }
 
-/** fsync a directory; tolerate filesystems that reject directory fsync. */
+/** fsync a directory; tolerate filesystems (and Windows, where opening a dir throws EPERM) that reject directory fsync. */
 function fsyncDir(dir: string): void {
+  if (process.platform === 'win32') return
   let fd: number | undefined
   try {
     fd = openSync(dir, 'r')
     fsyncSync(fd)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
-    if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'EBADF' && code !== 'EISDIR') {
+    if (
+      code !== 'EINVAL' &&
+      code !== 'ENOTSUP' &&
+      code !== 'EBADF' &&
+      code !== 'EISDIR' &&
+      code !== 'EPERM' &&
+      code !== 'EACCES'
+    ) {
       throw error
     }
   } finally {
     if (fd !== undefined) closeSync(fd)
   }
+}
+
+function removeLinkEntry(targetPath: string, platform: NodeJS.Platform): void {
+  if (platform === 'win32') {
+    try {
+      rmdirSync(targetPath)
+      return
+    } catch {
+      // fall through to unlinkSync for non-directory links
+    }
+  }
+  unlinkSync(targetPath)
 }
 
 function tempName(target: string): string {
@@ -212,25 +255,84 @@ export function atomicWriteFile(
 }
 
 /**
- * Atomically replace a symlink: create a sibling temp symlink, rename over the
- * target, then fsync the directory.
+ * Atomically replace a symlink (POSIX) or NTFS Junction (Windows, no Administrator required).
+ * On Windows, directory junctions require absolute targets and cannot be overwritten in-place
+ * by renameSync, so we perform a safe swap with backup rollback.
  */
-export function atomicSymlink(target: string, linkPath: string): void {
+export function atomicSymlink(
+  target: string,
+  linkPath: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
   const dir = path.dirname(linkPath)
   mkdirSync(dir, { recursive: true })
   const tmp = tempName(linkPath)
+  const symlinkType = platform === 'win32' ? 'junction' : undefined
+  const linkTarget =
+    platform === 'win32' && !path.isAbsolute(target) ? path.resolve(dir, target) : target
+
   try {
-    symlinkSync(target, tmp)
-    renameSync(tmp, linkPath)
+    if (symlinkType !== undefined) {
+      symlinkSync(linkTarget, tmp, symlinkType)
+    } else {
+      symlinkSync(linkTarget, tmp)
+    }
+    try {
+      renameSync(tmp, linkPath)
+    } catch (renameErr) {
+      if (platform !== 'win32') throw renameErr
+      // Windows NTFS Junction 无法直接 rename 覆盖已有目录联接：先移走旧联接再切入新联接，失败回滚。
+      const backup = tempName(`${linkPath}.old`)
+      let movedOld = false
+      try {
+        renameSync(linkPath, backup)
+        movedOld = true
+      } catch (oldErr) {
+        if ((oldErr as NodeJS.ErrnoException).code !== 'ENOENT') throw oldErr
+      }
+      try {
+        renameSync(tmp, linkPath)
+        if (movedOld) {
+          try {
+            removeLinkEntry(backup, platform)
+          } catch {
+            // best effort
+          }
+        }
+      } catch (swapErr) {
+        if (movedOld) {
+          try {
+            renameSync(backup, linkPath)
+          } catch {
+            // best effort rollback
+          }
+        }
+        throw swapErr
+      }
+    }
     fsyncDir(dir)
   } catch (error) {
     try {
-      unlinkSync(tmp)
+      removeLinkEntry(tmp, platform)
     } catch {
       // best effort
     }
     throw error
   }
+}
+
+/**
+ * Update `<root>/current` symlink/junction AND persist the fallback pointer file
+ * `<root>/state/current-release.txt` so Windows nodes never lose track of `current`.
+ */
+export function setCurrentLink(
+  root: string,
+  ref: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  const relTarget = toLinkTarget(root, ref)
+  atomicSymlink(relTarget, currentLink(root), platform)
+  atomicWriteFile(currentPointerPath(root), `${relTarget}\n`, { mode: 0o644 })
 }
 
 function assertUpdateTxn(value: unknown): asserts value is UpdateTxn {
@@ -364,7 +466,7 @@ export function switchCurrent(options: SwitchCurrentOptions): UpdateTxn {
   const meta = options.meta ?? existing?.meta
   if (meta !== undefined) txn.meta = meta
 
-  atomicSymlink(toLinkTarget(options.root, options.to), currentLink(options.root))
+  setCurrentLink(options.root, options.to)
   return writeTxn(options.root, txn)
 }
 

@@ -1,8 +1,13 @@
 packages:
   - packages/*
+  - apps/*
 
 # esbuild ships a platform binary via postinstall; tsup/vite need it.
 # node-pty compiles/loads a native addon; the broker terminal bridge needs it.
+# electron-builder downloads platform Electron archives on macOS/Windows build runners directly;
+# skip postinstall downloads of Electron binaries during routine Linux/CI installs.
 allowBuilds:
+  electron: false
+  electron-winstaller: false
   esbuild: true
   node-pty: true

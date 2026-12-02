@@ -3,14 +3,11 @@ import { arch as osArch, homedir as osHomedir, hostname as osHostname, platform 
 
 import {
   MAX_WS_BUFFERED_BYTES,
-  type BrokerReqOp,
   type BrokerResBody,
   type DeviceTools,
-  type FrameId,
   type ProtocolError,
   type TailnetInfo,
 } from '@starhive/protocol'
-import type { RawData } from 'ws'
 
 import type { AgentRuntimeProvider } from '../chat/contracts.js'
 import type { AgentHostLauncher } from '../chat/launcher.js'
@@ -18,11 +15,13 @@ import type { EngineManager } from '../engines/index.js'
 import type { SystemEngineProbe } from '../engines/system.js'
 import type { Credentials } from '../enroll.js'
 import { silentLogger, type Logger } from '../log.js'
+import { BrokerRequestError } from '../shared/errors.js'
 import { expandHomeCwd } from '../shared/paths.js'
 import type { TmuxCommands } from '../tmux.js'
 import type { PendingUpdateReceipt } from '../update-receipt.js'
 import type { UpdaterTimeouts } from '../updater.js'
-import { BrokerRequestError } from './router.js'
+
+export { pendingKey, rawToBuffer, type PendingRequest } from '../shared/wsFrame.js'
 
 /** 所有时限与容量阈值，测试可注入短值。 */
 export interface ClientTimeouts {
@@ -187,13 +186,6 @@ export interface BrokerClientState {
 
 export type ConfigParams = BrokerResBody<'hello'>['config']['params']
 
-export interface PendingRequest {
-  op: BrokerReqOp
-  resolve: (body: unknown) => void
-  reject: (error: Error) => void
-  timer: NodeJS.Timeout
-}
-
 /** W2 缺省运行时：真实引擎运行时由 W3/配置车道注入；未注入时 host 报 auth/unsupported。 */
 export const unavailableRuntimeProvider: AgentRuntimeProvider = {
   async resolve() {
@@ -201,16 +193,6 @@ export const unavailableRuntimeProvider: AgentRuntimeProvider = {
       unavailable: { reason: 'not-installed', message: '引擎尚未安装或未配置' },
     }
   },
-}
-
-export function pendingKey(id: FrameId): string {
-  return `${typeof id}:${String(id)}`
-}
-
-export function rawToBuffer(data: RawData): Buffer {
-  if (Array.isArray(data)) return Buffer.concat(data)
-  if (data instanceof ArrayBuffer) return Buffer.from(data)
-  return Buffer.from(data.buffer, data.byteOffset, data.byteLength)
 }
 
 /** 规范化后的 BrokerClient 不可变配置。 */

@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import {
@@ -17,6 +16,7 @@ import { join, relative } from 'node:path'
 
 import { build } from 'tsup'
 
+import { runPnpm } from './common.mjs'
 import { sanitizeSuffix } from './git-version.mjs'
 import {
   NODE_PTY_TARBALL_URL,
@@ -32,6 +32,7 @@ import {
 } from './macho-and-integrity.mjs'
 
 export const GATEWAY_PLATFORM = 'linux-x64'
+export const WINDOWS_PLATFORM = 'win32-x64'
 export const ANY_PLATFORM = 'any'
 
 /**
@@ -49,10 +50,10 @@ export function artifactBaseName(kind, version, platform) {
   return `starhive-${kind}-${version}-${platform}`
 }
 
-/** runtime 版本号带上目标 Node 版本与平台；linux-x64 沿用构建机 Node。 */
+/** runtime 版本号带上目标 Node 版本与平台；linux-x64 与 win32-x64 沿用构建机 Node。 */
 export function runtimeVersion(platform, suffix) {
   const base =
-    platform === GATEWAY_PLATFORM
+    platform === GATEWAY_PLATFORM || platform === WINDOWS_PLATFORM
       ? `node-${process.version}-${platform}`
       : `node-${DARWIN_NODE_VERSION}-${platform}`
   return suffix === undefined ? base : `${base}-${sanitizeSuffix(suffix)}`
@@ -136,6 +137,34 @@ export async function copyNodePtyLinux(repoRoot, payloadDir) {
   return target
 }
 
+export async function copyNodePtyWindows(repoRoot, payloadDir) {
+  const link = join(repoRoot, 'packages/broker/node_modules/node-pty')
+  if (!existsSync(link)) {
+    throw new Error(`node-pty is not installed at ${link}; run pnpm install first`)
+  }
+  const source = await realpath(link)
+  const target = join(payloadDir, 'node_modules/node-pty')
+  await mkdir(target, { recursive: true })
+  const selected = ['package.json', 'lib', 'build/Release', 'prebuilds/win32-x64', 'typings']
+  for (const item of selected) {
+    const from = join(source, item)
+    if (!existsSync(from)) continue
+    await cp(from, join(target, item), { recursive: true, dereference: true })
+  }
+  const winNativeCandidates = [
+    join(target, 'prebuilds/win32-x64/conpty.node'),
+    join(target, 'prebuilds/win32-x64/pty.node'),
+    join(target, 'build/Release/conpty.node'),
+    join(target, 'build/Release/pty.node'),
+  ]
+  if (!winNativeCandidates.some(candidate => existsSync(candidate))) {
+    throw new Error(
+      `node-pty Windows native module missing after copy under ${target} (expected conpty.node or pty.node)`,
+    )
+  }
+  return target
+}
+
 export async function reportBuilt(result, outDir) {
   const name = `${artifactBaseName(result.kind, result.manifest.version, result.platform)}.tgz`
   const size = (await stat(join(outDir, name))).size
@@ -163,11 +192,11 @@ export function createReleaseBuilders({ repoRoot, protocolApi, releaseApi }) {
   function rebuildWeb() {
     if (process.env.VITEST !== undefined || process.env.STARHIVE_SKIP_WEB_BUILD === '1') return false
     if (webRebuiltOnce) return false
-    execFileSync('pnpm', ['--filter', '@starhive/protocol', 'build'], {
+    runPnpm(['--filter', '@starhive/protocol', 'build'], {
       cwd: repoRoot,
       stdio: 'inherit',
     })
-    execFileSync('pnpm', ['--filter', '@starhive/web', 'build'], {
+    runPnpm(['--filter', '@starhive/web', 'build'], {
       cwd: repoRoot,
       stdio: 'inherit',
     })
@@ -223,7 +252,7 @@ export function createReleaseBuilders({ repoRoot, protocolApi, releaseApi }) {
       // runtime 制品记录随包 Node 版本；其余制品声明最低运行时。
       node:
         kind === 'runtime'
-          ? effectivePlatform === GATEWAY_PLATFORM
+          ? effectivePlatform === GATEWAY_PLATFORM || effectivePlatform === WINDOWS_PLATFORM
             ? process.version
             : DARWIN_NODE_VERSION
           : '>=22.22.0',
@@ -265,6 +294,13 @@ export function createReleaseBuilders({ repoRoot, protocolApi, releaseApi }) {
     let nodePty
     if (platform === GATEWAY_PLATFORM) {
       nodePty = await copyNodePtyLinux(repoRoot, payload)
+    } else if (platform === WINDOWS_PLATFORM) {
+      if (process.platform !== 'win32') {
+        throw new Error(
+          'building win32-x64 broker (with native ConPTY node-pty) must run on a Windows runner',
+        )
+      }
+      nodePty = await copyNodePtyWindows(repoRoot, payload)
     } else {
       const arch = machoArchOfPlatform(platform)
       const integrity = readNodePtyIntegrity(
@@ -318,7 +354,11 @@ export function createReleaseBuilders({ repoRoot, protocolApi, releaseApi }) {
     const payload = join(stagingRoot, `runtime-${platform}`)
     await mkdir(payload, { recursive: true })
     let nodeSource
-    if (platform === GATEWAY_PLATFORM) {
+    const runtimeBinName = platform === WINDOWS_PLATFORM ? 'node.exe' : 'node'
+    if (platform === GATEWAY_PLATFORM || platform === WINDOWS_PLATFORM) {
+      if (platform === WINDOWS_PLATFORM && process.platform !== 'win32') {
+        throw new Error('building win32-x64 runtime (node.exe) must run on a Windows runner')
+      }
       nodeSource = await realpath(process.execPath)
     } else {
       const arch = machoArchOfPlatform(platform)
@@ -338,8 +378,10 @@ export function createReleaseBuilders({ repoRoot, protocolApi, releaseApi }) {
       if (!existsSync(nodeSource)) throw new Error(`Node tarball is missing bin/node: ${nodeSource}`)
       assertMachOArch(await readMachOHeader(nodeSource), arch, `Node ${platform} bin/node`)
     }
-    await cp(nodeSource, join(payload, 'node'))
-    await chmod(join(payload, 'node'), 0o755)
+    await cp(nodeSource, join(payload, runtimeBinName))
+    if (platform !== WINDOWS_PLATFORM) {
+      await chmod(join(payload, runtimeBinName), 0o755)
+    }
     await assertNoSymlinks(payload)
     const tgz = await releaseApi.packTarGz({ srcDir: payload })
     const manifest = await finalizeArtifact({
@@ -357,7 +399,7 @@ export function createReleaseBuilders({ repoRoot, protocolApi, releaseApi }) {
   async function buildLauncher({ version, stagingRoot, outDir, privateKeyPem }) {
     const libFile = join(repoRoot, 'packages/launcher/lib/launcher.mjs')
     if (!existsSync(libFile)) {
-      execFileSync('pnpm', ['--filter', '@starhive/launcher', 'build'], {
+      runPnpm(['--filter', '@starhive/launcher', 'build'], {
         cwd: repoRoot,
         stdio: 'inherit',
       })

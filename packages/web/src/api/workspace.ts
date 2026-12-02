@@ -1,4 +1,5 @@
 import {
+  desktopStatusResponseSchema,
   tailnetPolicyPublishResponseSchema,
   tailnetPolicySimulateResponseSchema,
   tailnetPolicyStateResponseSchema,
@@ -8,6 +9,10 @@ import {
   workspaceRejectJoinResponseSchema,
   workspaceRevokeMemberResponseSchema,
   workspaceStatusResponseSchema,
+  type DesktopAttachLocalRequest,
+  type DesktopPairImportBundleRequest,
+  type DesktopPairStartRequest,
+  type DesktopStatusResponse,
   type TailnetPolicyModel,
   type TailnetPolicyPublishRequest,
   type TailnetPolicyPublishResponse,
@@ -106,5 +111,25 @@ export class WorkspaceApi {
       workspaceRevokeMemberResponseSchema,
       reason !== undefined ? { reason } : {},
     )
+  }
+
+  getDesktopStatus(): Promise<DesktopStatusResponse> {
+    return this.request('GET', '/api/desktop/status', desktopStatusResponseSchema)
+  }
+
+  startDesktopPairing(body: DesktopPairStartRequest): Promise<DesktopStatusResponse> {
+    return this.request('POST', '/api/desktop/pair/start', desktopStatusResponseSchema, body)
+  }
+
+  cancelDesktopPairing(): Promise<DesktopStatusResponse> {
+    return this.request('POST', '/api/desktop/pair/cancel', desktopStatusResponseSchema, {})
+  }
+
+  importDesktopBundle(body: DesktopPairImportBundleRequest): Promise<DesktopStatusResponse> {
+    return this.request('POST', '/api/desktop/import-bundle', desktopStatusResponseSchema, body)
+  }
+
+  attachDesktopLocalBroker(body: DesktopAttachLocalRequest = {}): Promise<DesktopStatusResponse> {
+    return this.request('POST', '/api/desktop/attach-local', desktopStatusResponseSchema, body)
   }
 }
