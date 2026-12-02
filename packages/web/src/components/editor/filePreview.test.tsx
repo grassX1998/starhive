@@ -18,6 +18,7 @@ import {
   imageMimeForPath,
   isHtmlPath,
   isMarkdownPath,
+  isMermaidPath,
   isPreviewableDocPath,
   parseFileLinkHref,
   resolveLocalAssetPath,
@@ -51,8 +52,13 @@ describe('filePreviewUtils', () => {
     expect(isHtmlPath('/tmp/prototype.html')).toBe(true)
     expect(isHtmlPath('/tmp/INDEX.HTM')).toBe(true)
     expect(isHtmlPath('/tmp/notes.md')).toBe(false)
+    expect(isMermaidPath('/tmp/arch.mmd')).toBe(true)
+    expect(isMermaidPath('/tmp/flow.MERMAID')).toBe(true)
+    expect(isMermaidPath('/tmp/notes.md')).toBe(false)
     expect(isPreviewableDocPath('/tmp/notes.md')).toBe(true)
     expect(isPreviewableDocPath('/tmp/prototype.html')).toBe(true)
+    expect(isPreviewableDocPath('/tmp/arch.mmd')).toBe(true)
+    expect(isPreviewableDocPath('/tmp/flow.mermaid')).toBe(true)
     expect(isPreviewableDocPath('/tmp/app.ts')).toBe(false)
     expect(imageMimeForPath('/tmp/demo.png')).toBe('image/png')
     expect(imageMimeForPath('/tmp/photo.JPG')).toBe('image/jpeg')

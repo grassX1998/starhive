@@ -279,4 +279,27 @@ body {
   break-inside: avoid;
   page-break-inside: avoid;
 }
+.md .cmermaid {
+  background: #fff;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.md .cmermaid-actions {
+  display: none !important;
+}
+.md .cmermaid-body {
+  background: #fff;
+  max-height: none;
+  overflow: visible;
+}
+.md .cmermaid-canvas {
+  display: flex;
+  justify-content: center;
+  padding: 12px 10px;
+}
+.md .cmermaid-canvas svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
 `

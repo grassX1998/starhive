@@ -141,6 +141,159 @@
   font-size: 12px;
 }
 
+/* Mermaid 图表块：与代码块共享顶栏语言/复制语义，支持缩放、源码切换与大图弹层。 */
+.cmermaid {
+  background: var(--card);
+}
+.cmermaid.standalone {
+  margin: 0;
+}
+.cmermaid-h {
+  gap: 4px;
+}
+.cmermaid-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.cmermaid-actions .ccode-copy svg.i {
+  width: 13px;
+  height: 13px;
+}
+.cmermaid-zoom-pct {
+  min-width: 38px;
+  justify-content: center;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+.cmermaid-body {
+  background: var(--card);
+  overflow: auto;
+  max-height: 560px;
+}
+.cmermaid.standalone .cmermaid-body {
+  max-height: none;
+}
+.cmermaid-canvas {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 16px 14px;
+  min-width: 100%;
+}
+.cmermaid-canvas svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.cmermaid-canvas.scaled {
+  width: max-content;
+  min-width: 100%;
+}
+.cmermaid-canvas.scaled svg {
+  max-width: none;
+}
+.cmermaid-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  background: var(--card);
+}
+.cmermaid-err {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--warnbd);
+  background: var(--warnbg);
+  color: var(--warn-tx);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.cmermaid-err svg.i {
+  width: 14px;
+  height: 14px;
+  color: var(--warn);
+  flex: none;
+}
+.cmermaid-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--scrim);
+  backdrop-filter: blur(2px);
+}
+.cmermaid-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(1280px, 94vw);
+  height: min(860px, 90vh);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--sh);
+  overflow: hidden;
+}
+.cmermaid-modal-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 8px 0 12px;
+  background: var(--ed-subbar, var(--sub));
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11.5px;
+  flex: none;
+}
+.cmermaid-modal-hint {
+  color: var(--muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cmermaid-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.cmermaid-modal-canvas {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--card);
+  cursor: grab;
+  user-select: none;
+}
+.cmermaid-modal-canvas.dragging {
+  cursor: grabbing;
+}
+.cmermaid-modal-stage {
+  transform-origin: center center;
+  will-change: transform;
+  padding: 24px;
+}
+.cmermaid-modal-stage svg {
+  display: block;
+  max-width: calc(min(1280px, 94vw) - 48px);
+  max-height: calc(min(860px, 90vh) - 84px);
+  width: auto;
+  height: auto;
+}
+
 /* 思考块：一行标签；有正文才可展开。 */
 .creason {
   padding: 0;

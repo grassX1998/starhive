@@ -7,6 +7,7 @@
  *   通过仅绑定当前实例随机令牌的 `postMessage` 桥触发沙箱内 `window.print()`，保留实时交互状态与页面原样样式。
  */
 
+import { LIGHT_PRINT_MERMAID_THEME, renderMermaidSvg } from '../chat/mermaidRenderer'
 import { MARKDOWN_PRINT_CSS } from './previewPdfStyles'
 
 export const HTML_PRINT_REQUEST_TYPE = 'starhive:html-preview:print'
@@ -17,7 +18,7 @@ const PRINT_RESOURCE_TIMEOUT_MS = 2_500
 const HTML_PRINT_ACK_TIMEOUT_MS = 1_200
 const CLEANUP_FALLBACK_TIMEOUT_MS = 60_000
 
-const PREVIEW_EXT_RE = /\.(?:md|markdown|mdx|html|htm)$/i
+const PREVIEW_EXT_RE = /\.(?:md|markdown|mdx|mmd|mermaid|html|htm)$/i
 
 /** 从文件名或路径提取适合作为 PDF 默认文件名的文档标题。 */
 export function pdfTitleFromFilename(nameOrPath: string): string {
@@ -104,8 +105,12 @@ export function extractPrintableMarkdownHtml(container: HTMLElement): string {
   const source = container.matches('.md') ? container : (container.querySelector<HTMLElement>('.md') ?? container)
   const clone = source.cloneNode(true) as HTMLElement
 
-  for (const el of Array.from(clone.querySelectorAll('.ccode-copy, script'))) {
+  for (const el of Array.from(clone.querySelectorAll('.ccode-copy, .cmermaid-actions, script'))) {
     el.remove()
+  }
+  for (const canvas of Array.from(clone.querySelectorAll<HTMLElement>('.cmermaid-canvas'))) {
+    canvas.classList.remove('scaled')
+    canvas.style.removeProperty('zoom')
   }
   for (const checkbox of Array.from(clone.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))) {
     if (checkbox.checked) checkbox.setAttribute('checked', '')
@@ -113,6 +118,38 @@ export function extractPrintableMarkdownHtml(container: HTMLElement): string {
   }
 
   return clone.innerHTML
+}
+
+/** 若当前界面为深色模式，将打印克隆中的 Mermaid SVG 临时重渲染为白底矢量图。 */
+async function rerenderMermaidForLightPrint(contentHtml: string): Promise<string> {
+  if (typeof document === 'undefined' || document.documentElement.dataset.scheme !== 'dark') {
+    return contentHtml
+  }
+  if (!contentHtml.includes('data-mermaid-source')) return contentHtml
+  const wrapper = document.createElement('div')
+  wrapper.innerHTML = contentHtml
+  const blocks = Array.from(
+    wrapper.querySelectorAll<HTMLElement>('.cmermaid[data-mermaid-mode="diagram"][data-mermaid-source]'),
+  )
+  if (blocks.length === 0) return contentHtml
+  await Promise.all(
+    blocks.map(async (block, index) => {
+      const source = block.dataset.mermaidSource
+      const canvas = block.querySelector<HTMLElement>('.cmermaid-canvas')
+      if (source === undefined || source.trim() === '' || canvas === null) return
+      try {
+        const svg = await renderMermaidSvg(
+          source,
+          LIGHT_PRINT_MERMAID_THEME,
+          `starhive-mmd-print-${index}`,
+        )
+        canvas.innerHTML = svg
+      } catch {
+        // 重渲染失败时保留现有 SVG，不阻塞导出流程。
+      }
+    }),
+  )
+  return wrapper.innerHTML
 }
 
 /** 构造 Markdown 导出 PDF 用的独立白底矢量打印文档。 */
@@ -196,7 +233,8 @@ export async function exportMarkdownPreviewToPdf(
   if (typeof document === 'undefined' || document.body === null) return false
 
   const title = pdfTitleFromFilename(filename)
-  const contentHtml = extractPrintableMarkdownHtml(container)
+  const rawContentHtml = extractPrintableMarkdownHtml(container)
+  const contentHtml = await rerenderMermaidForLightPrint(rawContentHtml)
   const hasMath = container.querySelector('.katex') !== null
   const extraHeadHtml = hasMath ? collectKatexHeadTags(document) : ''
   const html = buildMarkdownPrintHtml({ title, contentHtml, extraHeadHtml })

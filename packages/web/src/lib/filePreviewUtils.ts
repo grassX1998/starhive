@@ -12,6 +12,7 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
 
 const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx'])
 const HTML_EXTS = new Set(['html', 'htm'])
+const MERMAID_EXTS = new Set(['mmd', 'mermaid'])
 
 /** 编辑器内直接预览远程图片的大小上限（16 MiB）。 */
 export const MAX_PREVIEW_IMAGE_BYTES = 16 * 1024 * 1024
@@ -32,9 +33,13 @@ export function isHtmlPath(path: string): boolean {
   return HTML_EXTS.has(extensionOf(path))
 }
 
-/** 支持在右侧编辑器内切换「预览 / 源码」的文本文档（Markdown、HTML）。 */
+export function isMermaidPath(path: string): boolean {
+  return MERMAID_EXTS.has(extensionOf(path))
+}
+
+/** 支持在右侧编辑器内切换「预览 / 源码」的文本文档（Markdown、HTML、Mermaid）。 */
 export function isPreviewableDocPath(path: string): boolean {
-  return isMarkdownPath(path) || isHtmlPath(path)
+  return isMarkdownPath(path) || isHtmlPath(path) || isMermaidPath(path)
 }
 
 export function imageMimeForPath(path: string): string | undefined {
