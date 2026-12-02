@@ -68,7 +68,7 @@ sealed class DesktopPairingState {
 
 /**
  * Zero-Hub SPKI-pinned pairing client for Android (`deviceKind = "client"`).
- * Strictly adheres to `@starhive/protocol` `/peer/pair/*`:
+ * Strictly adheres to `@starhive/protocol` `/peer/pair/...`:
  * - `POST /peer/pair/request` with `{ inviteCode, request }`
  * - `GET /peer/pair/status/:requestId` with `Authorization: Bearer <pollToken>`
  */

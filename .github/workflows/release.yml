@@ -242,7 +242,7 @@ jobs:
     name: Build macOS Desktop App (arm64 + x64 unified latest-mac.yml)
     needs: [plan, verify]
     if: ${{ needs.plan.outputs.should_release == 'true' }}
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
       - name: Checkout

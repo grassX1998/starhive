@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -237,5 +245,76 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(bridgeKt).toContain('APK SHA-256 verification failed')
     expect(bridgeKt).toContain('canRequestPackageInstalls()')
     expect(bridgeKt).toContain('isNewerSemver(')
+  })
+
+  it('all Android Kotlin sources have balanced nested block comments and release CI avoids retired macos-14', () => {
+    const collectKtFiles = dir => {
+      const files = []
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) files.push(...collectKtFiles(full))
+        else if (entry.isFile() && entry.name.endsWith('.kt')) files.push(full)
+      }
+      return files
+    }
+
+    const ktFiles = collectKtFiles(join(androidDir, 'android/app/src'))
+    expect(ktFiles.length).toBeGreaterThanOrEqual(8)
+
+    for (const file of ktFiles) {
+      const src = readFileSync(file, 'utf8')
+      let depth = 0
+      let i = 0
+      while (i < src.length) {
+        if (depth > 0) {
+          if (src[i] === '/' && src[i + 1] === '*') {
+            depth += 1
+            i += 2
+            continue
+          }
+          if (src[i] === '*' && src[i + 1] === '/') {
+            depth -= 1
+            i += 2
+            continue
+          }
+          i += 1
+          continue
+        }
+        // Line comment
+        if (src[i] === '/' && src[i + 1] === '/') {
+          const nl = src.indexOf('\n', i + 2)
+          i = nl < 0 ? src.length : nl + 1
+          continue
+        }
+        // Block comment start
+        if (src[i] === '/' && src[i + 1] === '*') {
+          depth = 1
+          i += 2
+          continue
+        }
+        // Raw triple-quoted string
+        if (src.startsWith('"""', i)) {
+          const end = src.indexOf('"""', i + 3)
+          i = end < 0 ? src.length : end + 3
+          continue
+        }
+        // Regular string or char literal
+        if (src[i] === '"' || src[i] === "'") {
+          const quote = src[i]
+          i += 1
+          while (i < src.length && src[i] !== quote) {
+            i += src[i] === '\\' ? 2 : 1
+          }
+          i += 1
+          continue
+        }
+        i += 1
+      }
+      expect(depth, `Unclosed Kotlin nested block comment in ${file}`).toBe(0)
+    }
+
+    const releaseYml = readFileSync(join(repoRoot, '.github/workflows/release.yml'), 'utf8')
+    expect(releaseYml).not.toContain('runs-on: macos-14')
+    expect(releaseYml).toContain('runs-on: macos-15')
   })
 })
