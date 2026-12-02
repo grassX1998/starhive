@@ -28,9 +28,9 @@ import java.util.concurrent.atomic.AtomicReference
  * - Exchanges a single-use `bootToken` (`/?__sh_boot=...`) for an `HttpOnly; SameSite=Strict`
  *   in-memory `starhive_desktop_session` cookie.
  * - Enforces `Host == 127.0.0.1:<port>` on all requests and `Origin == http://127.0.0.1:<port>`
- *   on all non-GET/HEAD `/api/*` requests and `/ws/ui` upgrades (defeating cross-port loopback CSRF).
+ *   on all non-GET/HEAD `/api/...` requests and `/ws/ui` upgrades (defeating cross-port loopback CSRF).
  * - Serves strict `@starhive/protocol` responses for unpaired cold-start (`/api/devices`, `/api/gateway`,
- *   `/api/desktop/*`) and proxies paired requests to online nodes over SPKI-pinned TLS (`sha256//...`)
+ *   `/api/desktop/...`) and proxies paired requests to online nodes over SPKI-pinned TLS (`sha256//...`)
  *   with transparent Ed25519 `/api/login/device/{challenge,verify}`, upstream `Origin` + `X-Starhive-Features`,
  *   multi-node failover, and identity-rotating revocation cleanup.
  */
