@@ -26,6 +26,8 @@ describe('previewPdfExport 工具', () => {
     expect(pdfTitleFromFilename('/home/u/demo/prototype.html')).toBe('prototype')
     expect(pdfTitleFromFilename('index.HTM?v=1#top')).toBe('index')
     expect(pdfTitleFromFilename('README.markdown')).toBe('README')
+    expect(pdfTitleFromFilename('/home/u/docs/arch.mmd')).toBe('arch')
+    expect(pdfTitleFromFilename('topology.mermaid')).toBe('topology')
     expect(pdfTitleFromFilename('.md')).toBe('document')
     expect(pdfTitleFromFilename('   ')).toBe('document')
   })
@@ -40,6 +42,10 @@ describe('previewPdfExport 工具', () => {
       '<div class="ccode-h"><span class="ccode-lang">ts</span><button class="ccode-copy">复制</button></div>',
       '<pre><code class="hljs"><span class="hljs-keyword">const</span> x = 1</code></pre>',
       '</div>',
+      '<div class="ccode cmermaid" data-mermaid-source="flowchart TB&#10;A-->B" data-mermaid-mode="diagram">',
+      '<div class="ccode-h cmermaid-h"><span class="ccode-lang">mermaid</span><div class="cmermaid-actions"><button class="ccode-copy">源码</button><button class="ccode-copy">复制</button></div></div>',
+      '<div class="cmermaid-body"><div class="cmermaid-canvas scaled" style="zoom: 1.5"><svg><text>Diagram</text></svg></div></div>',
+      '</div>',
       '<ul><li><input type="checkbox" id="c1">已完成</li><li><input type="checkbox" id="c2">未完成</li></ul>',
       '<span class="katex">x^2</span>',
       '<script>alert(1)</script>',
@@ -52,6 +58,10 @@ describe('previewPdfExport 工具', () => {
     expect(out).toContain('<h1>标题</h1>')
     expect(out).toContain('<span class="hljs-keyword">const</span>')
     expect(out).toContain('<span class="katex">x^2</span>')
+    expect(out).toContain('<svg><text>Diagram</text></svg>')
+    expect(out).not.toContain('cmermaid-actions')
+    expect(out).not.toContain('scaled')
+    expect(out).not.toContain('zoom:')
     expect(out).toContain('id="c1" checked=""')
     expect(out).not.toContain('ccode-copy')
     expect(out).not.toContain('复制')

@@ -14,6 +14,7 @@ import { isMac } from '../../hooks/useHotkeys'
 import { CanvasHost } from '../../layout'
 import { Button, EmptyState, SegmentedControl, Spinner } from '../../ui'
 import { MarkdownView } from '../chat/MarkdownView'
+import { MermaidBlock } from '../chat/MermaidBlock'
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import { EditorCloseDirtyModal, EditorDocNoticeBar, EditorReadOnlyNotice } from './EditorNotices'
 import {
@@ -26,7 +27,7 @@ import {
   type OpenDoc,
   type SubtaskDoc,
 } from './editorTypes'
-import { isHtmlPath, isMarkdownPath } from '../../lib/filePreviewUtils'
+import { isHtmlPath, isMarkdownPath, isMermaidPath } from '../../lib/filePreviewUtils'
 import { HtmlPreview, type HtmlPreviewHandle } from './HtmlPreview'
 import { exportMarkdownPreviewToPdf } from './previewPdfExport'
 import { isUnder } from './projectFilesHelpers'
@@ -138,10 +139,12 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
     doc !== undefined && !isChildSessionDoc && !isSubtaskDoc && !isUnder(doc.path, props.rootPath)
   const isMarkdownDoc = doc?.kind === 'file' && !doc.readOnly && isMarkdownPath(doc.path)
   const isHtmlDoc = doc?.kind === 'file' && !doc.readOnly && isHtmlPath(doc.path)
-  const isPreviewableDoc = isMarkdownDoc || isHtmlDoc
+  const isMermaidDoc = doc?.kind === 'file' && !doc.readOnly && isMermaidPath(doc.path)
+  const isPreviewableDoc = isMarkdownDoc || isHtmlDoc || isMermaidDoc
   const isMarkdownPreviewActive = isMarkdownDoc && doc.viewMode === 'preview'
   const isHtmlPreviewActive = isHtmlDoc && doc.viewMode === 'preview'
-  const isPreviewActive = isMarkdownPreviewActive || isHtmlPreviewActive
+  const isMermaidPreviewActive = isMermaidDoc && doc.viewMode === 'preview'
+  const isPreviewActive = isMarkdownPreviewActive || isHtmlPreviewActive || isMermaidPreviewActive
   const isImageDoc = doc?.kind === 'file' && doc.imageUrl !== undefined
   const isDownloading = doc?.kind === 'file' && props.downloadingPaths?.has(doc.path) === true
 
@@ -239,7 +242,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
     setExportingPdf(true)
     try {
       let ok = false
-      if (isMarkdownPreviewActive) {
+      if (isMarkdownPreviewActive || isMermaidPreviewActive) {
         const container = mdPreviewRef.current
         ok = container !== null ? await exportMarkdownPreviewToPdf(container, doc.name) : false
       } else if (isHtmlPreviewActive) {
@@ -557,14 +560,20 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
               ? {}
               : { onDownloadFile: path => void props.onDownloadFile?.(path) })}
           />
-        ) : isMarkdownPreviewActive ? (
+        ) : isMarkdownPreviewActive || isMermaidPreviewActive ? (
           <div ref={mdPreviewRef} className="ed-md-preview">
-            <MarkdownView
-              text={doc.content}
-              baseDir={remoteDirname(doc.path)}
-              {...(props.loadImage === undefined ? {} : { loadImage: props.loadImage })}
-              {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
-            />
+            {isMermaidPreviewActive ? (
+              <div className="md">
+                <MermaidBlock code={doc.content} standalone />
+              </div>
+            ) : (
+              <MarkdownView
+                text={doc.content}
+                baseDir={remoteDirname(doc.path)}
+                {...(props.loadImage === undefined ? {} : { loadImage: props.loadImage })}
+                {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+              />
+            )}
           </div>
         ) : isHtmlPreviewActive ? (
           <HtmlPreview
