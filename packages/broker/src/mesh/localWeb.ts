@@ -59,6 +59,18 @@ export interface LocalWebServiceOptions {
   logger?: Logger
 }
 
+function isAddrInUseError(error: unknown): boolean {
+  if (
+    error !== null &&
+    typeof error === 'object' &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'EADDRINUSE'
+  ) {
+    return true
+  }
+  return error instanceof Error && error.message.includes('EADDRINUSE')
+}
+
 function defaultWebConfig(overrides?: Partial<NodeWebConfig>): NodeWebConfig {
   return {
     enabled: overrides?.enabled ?? false,
@@ -340,6 +352,7 @@ export class LocalWebService implements WebConfigController {
   async setConfig(
     patch: Partial<NodeWebConfig>,
   ): Promise<{ config: NodeWebConfig; urls: string[] }> {
+    const prevConfig = this.config
     const next: NodeWebConfig = {
       enabled: patch.enabled ?? this.config.enabled,
       bind: patch.bind ?? this.config.bind,
@@ -350,16 +363,23 @@ export class LocalWebService implements WebConfigController {
       (next.bind !== this.config.bind || next.port !== this.config.port)
     this.config = next
 
-    if (!next.enabled) {
-      await this.stopServer()
-    } else if (needRestart) {
-      await this.stopServer()
-      await this.startServer()
-    } else if (this.server === null) {
-      await this.startServer()
+    try {
+      if (!next.enabled) {
+        await this.stopServer()
+      } else if (needRestart) {
+        await this.stopServer()
+        await this.startServer()
+      } else if (this.server === null) {
+        await this.startServer()
+      }
+    } catch (error) {
+      this.config = prevConfig
+      throw error
     }
-    this.persistConfig(this.getConfig().config)
-    this.options.onConfigChanged?.(this.getConfig().config)
+    const effective = this.getConfig().config
+    this.config = effective
+    this.persistConfig(effective)
+    this.options.onConfigChanged?.(effective)
     return this.getConfig()
   }
 
@@ -384,7 +404,16 @@ export class LocalWebService implements WebConfigController {
   /** 为本机桌面壳提供一键挂载：确保 loopback Web 开启并签发一次性登录票据与目标地址。 */
   async attachDesktopLocal(): Promise<{ url: string; ticket: string; expiresAt: string; serverPin?: string }> {
     if (this.server === null) {
-      await this.setConfig({ enabled: true, bind: this.config.bind, port: this.config.port })
+      try {
+        await this.setConfig({ enabled: true, bind: this.config.bind, port: this.config.port })
+      } catch (error) {
+        // 默认/预设端口被本机其他进程占用时，自动回退到随机空闲回环端口，避免桌面端一键挂载卡死。
+        if (!isAddrInUseError(error) || this.config.port === 0) throw error
+        this.logger.warn(
+          `local web port ${String(this.config.port)} is in use during desktopAttach; falling back to ephemeral loopback port`,
+        )
+        await this.setConfig({ enabled: true, bind: 'loopback', port: 0 })
+      }
     }
     const { ticket, expiresAt } = this.auth.issueTicket()
     const base = `https://127.0.0.1:${this.boundPort}`

@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer as createNetServer, type Server as NetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -8,16 +9,20 @@ import { BROKER_FEATURES, type BrokerEvtBody, type BrokerEvtOp } from '@starhive
 
 import { silentLogger } from '../log.js'
 import { DEFAULT_TIMEOUTS } from '../rpc/clientTypes.js'
+import { WorkspaceRuntime } from '../workspace/runtime.js'
 import { LocalControlServer, sendControlCommand } from './controlSocket.js'
 import { LocalProjectsStore, normalizeLocalProjectPath } from './localProjects.js'
 import { LocalUsageStore } from './localUsage.js'
+import { LocalWebService } from './localWeb.js'
 import { DeviceRuntime } from './peerSession.js'
 
 describe('Phase 1 broker local stores & control socket', () => {
   const dirs: string[] = []
   const servers: LocalControlServer[] = []
+  const extraCleanups: Array<() => Promise<void> | void> = []
 
   afterEach(async () => {
+    for (const fn of extraCleanups.splice(0).reverse()) await fn()
     for (const s of servers.splice(0)) await s.close()
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
   })
@@ -181,5 +186,75 @@ describe('Phase 1 broker local stores & control socket', () => {
       'question_res',
     ])
     await session.close()
+  })
+
+  it('attachDesktopLocal falls back to an ephemeral loopback port when configured port hits EADDRINUSE', async () => {
+    const root = makeDir()
+    const webDir = join(root, 'web')
+    mkdirSync(webDir, { recursive: true })
+    writeFileSync(join(webDir, 'index.html'), '<!doctype html><div id="root"></div>')
+
+    const occupiedServer: NetServer = createNetServer()
+    await new Promise<void>(resolve => occupiedServer.listen(0, '127.0.0.1', resolve))
+    extraCleanups.push(() => new Promise<void>(resolve => occupiedServer.close(() => resolve())))
+    const occupiedPort = (occupiedServer.address() as { port: number }).port
+
+    const { runtime: ws } = WorkspaceRuntime.initRoot({
+      root,
+      label: 'mac-dev',
+      webPassphrase: 'test-passphrase-12345',
+      logger: silentLogger,
+    })
+    ws.ensureTlsMaterial('127.0.0.1')
+
+    const runtime = new DeviceRuntime({
+      deviceId: ws.deviceId,
+      home: root,
+      toolsEnv: {},
+      timeouts: DEFAULT_TIMEOUTS,
+      logger: silentLogger,
+      chatSupported: true,
+      tmux: {} as never,
+      git: {} as never,
+      chat: null,
+      scm: null,
+      taskMonitor: null,
+      engines: null,
+      systemEngines: null,
+      agentConfig: null,
+      updater: null,
+      projects: null,
+      localUsage: null,
+    })
+
+    const localWeb = new LocalWebService({
+      root,
+      selfDeviceId: ws.deviceId,
+      version: '0.25.0',
+      webDir,
+      runtime,
+      workspace: ws,
+      getSelfSummary: () => ({
+        deviceId: ws.deviceId,
+        hostname: 'mac-dev',
+        os: 'darwin',
+        arch: 'arm64',
+        version: '0.25.0',
+        status: 'online',
+        lastSeenAt: new Date().toISOString(),
+      }),
+      initialConfig: { enabled: false, bind: 'loopback', port: occupiedPort },
+      logger: silentLogger,
+    })
+    extraCleanups.push(() => localWeb.close())
+
+    const attach = await localWeb.attachDesktopLocal()
+    expect(attach.url).toMatch(/^https:\/\/127\.0\.0\.1:\d+$/)
+    const parsedUrl = new URL(attach.url)
+    expect(Number(parsedUrl.port)).not.toBe(occupiedPort)
+    expect(Number(parsedUrl.port)).toBeGreaterThan(0)
+    expect(attach.ticket.length).toBeGreaterThan(10)
+    expect(attach.serverPin).toMatch(/^sha256\/\//)
+    expect(localWeb.getConfig().config.port).toBe(Number(parsedUrl.port))
   })
 })
