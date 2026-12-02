@@ -128,9 +128,11 @@ jobs:
           pnpm typecheck
           pnpm check:privacy
           pnpm check:cycles
+          pnpm check:workflows
           pnpm lint
           pnpm exec vitest run \
             packages/protocol/src/releases.test.ts \
+            scripts/check-workflows.test.mjs \
             scripts/resolve-next-version.test.mjs \
             scripts/generate-changelog.test.mjs \
             scripts/build-release.test.mjs \
@@ -526,12 +528,12 @@ jobs:
           node scripts/generate-changelog.mjs "${ARGS[@]}"
           cat <<'EOF' >> dist/release-notes.md
 
-### macOS 桌面端一键安装 / 升级（免 Gatekeeper 拦截）
-```bash
-curl -fsSL https://github.com/grassX1998/starhive/releases/latest/download/install-desktop-mac.sh | bash
-```
-若通过浏览器手动下载 `.dmg`，拖入 `/Applications` 后执行一次 `xattr -dr com.apple.quarantine /Applications/Starhive.app` 即可，后续版本支持应用内自动更新。
-EOF
+          ### macOS 桌面端一键安装 / 升级（免 Gatekeeper 拦截）
+          ```bash
+          curl -fsSL https://github.com/grassX1998/starhive/releases/latest/download/install-desktop-mac.sh | bash
+          ```
+          若通过浏览器手动下载 `.dmg`，拖入 `/Applications` 后执行一次 `xattr -dr com.apple.quarantine /Applications/Starhive.app` 即可，后续版本支持应用内自动更新。
+          EOF
 
       - name: Publish GitHub Release
         env:
