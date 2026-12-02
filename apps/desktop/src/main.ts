@@ -23,6 +23,7 @@ import {
   probeLocalBroker,
   type AttachedLocalBrokerHandle,
 } from './localBrokerProbe.js'
+import { DesktopPreferencesStore } from './preferences.js'
 import {
   DESKTOP_APP_ORIGIN,
   DESKTOP_APP_SCHEME,
@@ -32,6 +33,7 @@ import {
   isAllowedNavigationUrl,
   rewriteDesktopBackendHeaders,
 } from './protocolHandler.js'
+import { bootstrapDesktopBackend } from './startup.js'
 import {
   buildApplicationMenuTemplate,
   buildTrayMenuTemplate,
@@ -147,9 +149,16 @@ async function bootstrap(): Promise<void> {
 
   const userDataDir = app.getPath('userData')
   const vault = new DesktopIdentityVault(userDataDir, safeStorage)
+  const prefsStore = new DesktopPreferencesStore(userDataDir)
 
   const updater = createDesktopUpdater({
     isPackaged: app.isPackaged,
+    platform: process.platform,
+    arch: process.arch,
+    currentVersion: app.getVersion(),
+    userDataDir,
+    execPath: process.execPath,
+    exitApp: () => app.exit(0),
     onBeforeInstall: async () => {
       isQuitting = true
       await stopAllBackends()
@@ -259,12 +268,38 @@ async function bootstrap(): Promise<void> {
             mainWin.webContents.send('starhive:hostRevoked', reason)
           }
         },
+        onIdentityPersisted: () => {
+          prefsStore.update({ preferredMode: 'paired' })
+        },
       })
     }
     await hostManager.restart()
     if (mainWin !== null && !mainWin.isDestroyed()) {
       await mainWin.loadURL(`${DESKTOP_APP_ORIGIN}/`)
     }
+  }
+
+  const activateAttachedHandle = async (handle: AttachedLocalBrokerHandle): Promise<void> => {
+    await stopAllBackends()
+    attachedHandle = handle
+    localBrokerAvailable = true
+    if (mainWin !== null && !mainWin.isDestroyed()) {
+      await mainWin.loadURL(`${DESKTOP_APP_ORIGIN}/`)
+    }
+  }
+
+  const startInitialOrReconnectBackend = async (): Promise<void> => {
+    await bootstrapDesktopBackend({
+      prefsStore,
+      probeLocalBroker: opts => probeLocalBroker(opts),
+      attachLocalBroker: opts => attachToLocalBroker(opts),
+      hasPairedIdentity: () => vault.tryLoad().identity !== undefined,
+      startEmbeddedHost: startOrRestartHost,
+      onAttached: activateAttachedHandle,
+      onLocalBrokerProbed: available => {
+        localBrokerAvailable = available
+      },
+    })
   }
 
   const assertMainSender = (event: IpcMainInvokeEvent): void => {
@@ -310,16 +345,19 @@ async function bootstrap(): Promise<void> {
   ipcMain.handle('starhive:attachLocalBroker', async (event, brokerRoot: unknown) => {
     assertMainSender(event)
     try {
-      const nextHandle = await attachToLocalBroker({
-        ...(typeof brokerRoot === 'string' && brokerRoot.trim().length > 0
-          ? { brokerRoot: brokerRoot.trim() }
-          : {}),
+      const normalizedRoot =
+        typeof brokerRoot === 'string' && brokerRoot.trim().length > 0
+          ? brokerRoot.trim()
+          : undefined
+      const nextHandle = await attachToLocalBroker(
+        normalizedRoot !== undefined ? { brokerRoot: normalizedRoot } : undefined,
+      )
+      prefsStore.update({
+        autoAttachLocalBroker: true,
+        preferredMode: 'attached',
+        ...(normalizedRoot !== undefined ? { localBrokerRoot: normalizedRoot } : {}),
       })
-      await stopAllBackends()
-      attachedHandle = nextHandle
-      if (mainWin !== null && !mainWin.isDestroyed()) {
-        await mainWin.loadURL(`${DESKTOP_APP_ORIGIN}/`)
-      }
+      await activateAttachedHandle(nextHandle)
       return { ok: true }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
@@ -330,13 +368,18 @@ async function bootstrap(): Promise<void> {
     assertMainSender(event)
     try {
       loadSplash('loading')
-      await startOrRestartHost()
+      await startInitialOrReconnectBackend()
       return { ok: true }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       loadSplash('crash', msg)
       return { ok: false, error: msg }
     }
+  })
+
+  ipcMain.handle('starhive:getUpdateState', event => {
+    assertMainSender(event)
+    return updater.getState()
   })
 
   ipcMain.handle('starhive:checkForUpdates', async event => {
@@ -353,7 +396,7 @@ async function bootstrap(): Promise<void> {
     onShowWindow: showWindow,
     onRestartHost: () => {
       loadSplash('loading')
-      void startOrRestartHost().catch(err =>
+      void startInitialOrReconnectBackend().catch(err =>
         loadSplash('crash', err instanceof Error ? err.message : String(err)),
       )
     },
@@ -383,6 +426,7 @@ async function bootstrap(): Promise<void> {
 
   app.on('before-quit', (...args: unknown[]) => {
     isQuitting = true
+    updater.stopAutoCheck()
     if (cleanupCompleted) return
     const event = args[0] as { preventDefault(): void } | undefined
     event?.preventDefault()
@@ -401,14 +445,13 @@ async function bootstrap(): Promise<void> {
     }
   })
 
-  const probe = await probeLocalBroker().catch(() => ({ available: false }))
-  localBrokerAvailable = probe.available
-
   try {
-    await startOrRestartHost()
+    await startInitialOrReconnectBackend()
   } catch (error) {
     loadSplash('crash', error instanceof Error ? error.message : String(error))
   }
+
+  updater.startAutoCheck()
 }
 
 void bootstrap()

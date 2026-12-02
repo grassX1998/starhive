@@ -187,6 +187,7 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
 
   it('electron-builder config and release workflow enforce macOS+Windows desktop, least privilege & Linux Hub-only policy', () => {
     expect(builderConfig.mac).toBeDefined()
+    expect(builderConfig.afterPack).toBe('./scripts/after-pack.mjs')
     expect(builderConfig.win).toBeDefined()
     expect('linux' in builderConfig).toBe(false)
     expect(builderConfig.publish[0].owner).toBe('grassX1998')
@@ -196,6 +197,7 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
     expect(workflow).toContain('build-node-linux:')
     expect(workflow).toContain('build-node-win:')
     expect(workflow).toContain('build-desktop-mac:')
+    expect(workflow).toContain('install-desktop-mac.sh')
     expect(workflow).toContain('build-desktop-win:')
     expect(workflow).toContain('build-android:')
     expect(workflow).toContain('publish-release:')

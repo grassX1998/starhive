@@ -74,6 +74,19 @@ export class DesktopIdentityVault {
     return parsed
   }
 
+  /**
+   * 容错读取身份：当未签名 macOS 重装导致 Keychain 拒绝解密旧密文时，
+   * 不抛出致命异常阻断启动，而是返回 `unlockError` 供上层回退到自动挂载本机节点或引导页。
+   */
+  tryLoad(): { identity?: DesktopDeviceIdentity; unlockError?: string } {
+    try {
+      const identity = this.load()
+      return identity !== undefined ? { identity } : {}
+    } catch (error) {
+      return { unlockError: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
   save(identity: DesktopDeviceIdentity): void {
     if (!isValidIdentity(identity)) {
       throw new Error('refusing to persist invalid device identity')

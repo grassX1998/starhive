@@ -32,6 +32,8 @@ export interface DesktopHostManagerOptions {
   onCrash?: (info: { code: number | null; signal: NodeJS.Signals | null; stderrTail: string }) => void
   /** 设备被工作区吊销时回调（主进程已完成钥匙串清理）。 */
   onRevoked?: (reason: string) => void
+  /** 设备通过内置 host 完成配对并落盘钥匙串后回调。 */
+  onIdentityPersisted?: (deviceId: string) => void
   /** 测试可注入自定义 spawn 函数。 */
   spawnImpl?: typeof spawn
   /** 启动超时覆盖（默认 15s，供单测注入短超时）。 */
@@ -96,7 +98,7 @@ export class DesktopHostManager {
     this.stderrTail = ''
 
     const secret = randomBytes(32).toString('base64url')
-    const initialIdentity = this.options.vault.load()
+    const initialIdentity = this.options.vault.tryLoad().identity
     const spawnFn = this.options.spawnImpl ?? spawn
     const startupTimeoutMs = this.options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS
 
@@ -199,6 +201,7 @@ export class DesktopHostManager {
                 deviceId: msg.identity.deviceId,
               }
             }
+            this.options.onIdentityPersisted?.(msg.identity.deviceId)
             sendIpc({ type: 'persist-identity-ack', requestId: msg.requestId, ok: true })
           } catch (error) {
             sendIpc({
