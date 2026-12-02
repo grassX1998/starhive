@@ -50,11 +50,19 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     const assetsPub = join(tmp, 'assets-public')
     mkdirSync(join(src, 'assets'), { recursive: true })
     writeFileSync(join(src, 'index.html'), '<!doctype html><script type="module" src="/assets/index.js"></script>')
+    writeFileSync(join(src, 'index.html.gz'), 'gz-html')
     writeFileSync(join(src, 'assets/index.js'), 'console.log("ok")')
+    writeFileSync(join(src, 'assets/index.js.gz'), 'gz-js')
+    writeFileSync(join(src, 'assets/index.js.br'), 'br-js')
 
     await syncAndroidWebAssets({ srcDir: src, distWebDir: distWeb, assetsPublicDir: assetsPub })
     expect(existsSync(join(distWeb, 'index.html'))).toBe(true)
     expect(existsSync(join(assetsPub, 'assets/index.js'))).toBe(true)
+    // Pre-compressed .gz/.br files must be stripped so Android AAPT2 never fails with Duplicate resources
+    expect(existsSync(join(assetsPub, 'index.html.gz'))).toBe(false)
+    expect(existsSync(join(assetsPub, 'assets/index.js.gz'))).toBe(false)
+    expect(existsSync(join(assetsPub, 'assets/index.js.br'))).toBe(false)
+    expect(existsSync(join(distWeb, 'assets/index.js.gz'))).toBe(false)
 
     writeFileSync(join(src, 'index.html'), '<script src="/assets/monaco-editor.js"></script>')
     await expect(

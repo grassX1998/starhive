@@ -28,10 +28,14 @@ export async function syncAndroidWebAssets(options = {}) {
     throw new Error('Android web entry index.html must not eagerly preload monaco-editor')
   }
 
+  // Android AAPT2 AssetMerger strips `.gz`/`.br` suffixes when detecting duplicate assets
+  // (e.g. `index.html` vs `index.html.gz` -> Duplicate resources), and APK already ZIP-compresses assets.
+  const copyFilter = src => !/\.(?:gz|br)$/i.test(src)
+
   for (const dest of [distWebDir, assetsPublicDir]) {
     await rm(dest, { recursive: true, force: true })
     await mkdir(dest, { recursive: true })
-    await cp(srcDir, dest, { recursive: true, dereference: true })
+    await cp(srcDir, dest, { recursive: true, dereference: true, filter: copyFilter })
   }
 
   return { srcDir, distWebDir, assetsPublicDir }
