@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { chatChildHistoryResponseSchema } from '@starhive/protocol'
+import { chatChildHistoryResponseSchema, type ChatStreamEvent } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AdapterEvent } from '../../contracts.js'
@@ -10,7 +10,7 @@ import { mapCodexItem } from '../codex/items.js'
 import { CodexSubagentUsageTracker } from '../codex/subagents.js'
 import { parseAgyTranscriptEntries, readAgyChildHistory } from './childHistory.js'
 import { extractAgySubagentRef } from './helpers.js'
-import { parseAgyChildToolCallId } from './subagents.js'
+import { enrichAgySubagentEvents, parseAgyChildToolCallId } from './subagents.js'
 import { AgyToolTracker, type AgyToolUpdateCallbacks } from './tools.js'
 
 const PARENT_ID = 'd497f71d-87cf-4d5d-9bb6-a31157d4c297'
@@ -389,6 +389,257 @@ describe('agy 子代理跟踪、工具隔离与子会话历史解析', () => {
     })
   })
 
+  it('恢复会话 seedExistingSubagents 后，新调用同名子代理不会误绑已完成的历史 descriptor', async () => {
+    const brainRoot = await setupBrainRoot()
+    await writeSubagentMeta(brainRoot, CHILD_A, {
+      typeName: 'phase-reviewer',
+      role: 'Code Reviewer',
+      spawnStepIndex: 10,
+    })
+    await writeChildTranscript(brainRoot, CHILD_A, [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-01T08:00:00Z',
+        content: '昨天的审查已完成',
+      },
+    ])
+
+    const tracker = new AgyToolTracker(60_000)
+    trackers.push(tracker)
+    tracker.seedExistingSubagents(PARENT_ID)
+
+    const events: AdapterEvent[] = []
+    const cb = createCallbacks(events)
+
+    // 新一轮发起同名子代理，此时新 descriptor 尚未落盘
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_new_reviewer',
+        name: 'invoke_subagent',
+        kind: 'other',
+        status: 'in_progress',
+        title: 'Code Reviewer',
+        rawInput: { TypeName: 'phase-reviewer', Role: 'Code Reviewer', Prompt: '审查新补丁' },
+      },
+      cb,
+    )
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_new_reviewer',
+        name: 'invoke_subagent',
+        kind: 'other',
+        status: 'completed',
+      },
+      cb,
+    )
+    await tracker.pollSubagentsOnce()
+
+    // 绝不能错绑到历史 CHILD_A，也不能提前标为 succeeded
+    const beforeDisk = events
+      .filter((e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.id === 'call_new_reviewer')
+      .at(-1)
+    expect(beforeDisk).toMatchObject({ status: 'running' })
+    expect(beforeDisk?.childRef).toBeUndefined()
+
+    // 新子代理 CHILD_B 落盘后，巡检应精准绑定 CHILD_B 并等待其完成
+    await writeSubagentMeta(brainRoot, CHILD_B, {
+      typeName: 'phase-reviewer',
+      role: 'Code Reviewer',
+      spawnStepIndex: 42,
+    })
+    await tracker.pollSubagentsOnce()
+    const bound = events
+      .filter((e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.id === 'call_new_reviewer')
+      .at(-1)
+    expect(bound).toMatchObject({ status: 'running', childRef: CHILD_B })
+
+    await writeChildTranscript(brainRoot, CHILD_B, [
+      {
+        step_index: 5,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-02T05:00:00Z',
+        content: '新补丁审查通过',
+      },
+    ])
+    await tracker.pollSubagentsOnce()
+    expect(
+      events
+        .filter((e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.id === 'call_new_reviewer')
+        .at(-1),
+    ).toMatchObject({ status: 'succeeded', childRef: CHILD_B, output: '新补丁审查通过' })
+  })
+
+  it('恢复会话后通过 send_message 唤醒历史子代理，且即使 step_index 非单调也能正确等待新轮次完成', async () => {
+    const brainRoot = await setupBrainRoot()
+    await writeSubagentMeta(brainRoot, CHILD_A, {
+      typeName: 'phase-reviewer',
+      role: 'M7 Reviewer',
+      spawnStepIndex: 20,
+    })
+    await writeChildTranscript(brainRoot, CHILD_A, [
+      {
+        step_index: 46,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-02T04:00:00Z',
+        content: '首轮审查完成',
+      },
+    ])
+
+    const tracker = new AgyToolTracker(60_000)
+    trackers.push(tracker)
+    tracker.seedExistingSubagents(PARENT_ID)
+
+    const events: AdapterEvent[] = []
+    const cb = createCallbacks(events)
+
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_wake_old',
+        name: 'send_message',
+        kind: 'other',
+        status: 'in_progress',
+        rawInput: { Recipient: CHILD_A, Message: '请复核最新修复' },
+      },
+      cb,
+    )
+    await tracker.pollSubagentsOnce()
+    expect(
+      events
+        .filter((e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.childRef === CHILD_A)
+        .at(-1),
+    ).toMatchObject({ status: 'running', childRef: CHILD_A })
+
+    // 模拟真实 agy 中出现 step_index 回跳（45 < 46）后再结束（44 < 46）的情况
+    await writeChildTranscript(brainRoot, CHILD_A, [
+      {
+        step_index: 46,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-02T04:00:00Z',
+        content: '首轮审查完成',
+      },
+      {
+        step_index: 45,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-02T04:05:00Z',
+        tool_calls: [{ name: 'send_message', args: {} }],
+      },
+      {
+        step_index: 44,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-02T04:06:00Z',
+        content: '二轮复核通过',
+      },
+    ])
+    await tracker.pollSubagentsOnce()
+    expect(
+      events
+        .filter((e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.childRef === CHILD_A)
+        .at(-1),
+    ).toMatchObject({ status: 'succeeded', childRef: CHILD_A, output: '二轮复核通过' })
+  })
+
+  it('in_progress 后补 rawInput 刷新子代理详情，enrichAgySubagentEvents 可为旧日志缺失 childRef 自动补齐', async () => {
+    const brainRoot = await setupBrainRoot()
+    await writeSubagentMeta(brainRoot, CHILD_A, {
+      typeName: 'phase-reviewer',
+      role: 'M1 Phase Reviewer',
+      spawnStepIndex: 10,
+    })
+    await writeSubagentMeta(brainRoot, CHILD_B, {
+      typeName: 'phase-reviewer',
+      role: 'M2 Phase Reviewer',
+      spawnStepIndex: 20,
+    })
+
+    const tracker = new AgyToolTracker(60_000)
+    trackers.push(tracker)
+    const events: AdapterEvent[] = []
+    const cb = createCallbacks(events)
+
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_lazy_input',
+        name: 'invoke_subagent',
+        kind: 'other',
+        status: 'in_progress',
+        title: 'invoke_subagent',
+      },
+      cb,
+    )
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_lazy_input',
+        name: 'invoke_subagent',
+        kind: 'other',
+        status: 'in_progress',
+        rawInput: { typeName: 'phase-reviewer', role: 'M1 Phase Reviewer' },
+      },
+      cb,
+    )
+    const latest = events
+      .filter((e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.id === 'call_lazy_input')
+      .at(-1)
+    expect(latest).toMatchObject({
+      status: 'running',
+      childRef: CHILD_A,
+      detail: { description: 'M1 Phase Reviewer', subagentType: 'phase-reviewer' },
+    })
+
+    const legacyReplay: Array<{ seq: number; event: ChatStreamEvent }> = [
+      {
+        seq: 1,
+        event: {
+          type: 'tool_call' as const,
+          id: 'old-1',
+          name: 'invoke_subagent',
+          status: 'running' as const,
+          summary: '委派子任务 M1 Phase Reviewer',
+          kind: 'task',
+          detail: { description: 'M1 Phase Reviewer', subagentType: 'phase-reviewer' },
+        },
+      },
+      {
+        seq: 2,
+        event: {
+          type: 'tool_call' as const,
+          id: 'old-1',
+          name: 'invoke_subagent',
+          status: 'succeeded' as const,
+          summary: '委派子任务 M1 Phase Reviewer',
+          kind: 'task',
+          detail: { description: 'M1 Phase Reviewer', subagentType: 'phase-reviewer' },
+        },
+      },
+      {
+        seq: 3,
+        event: {
+          type: 'tool_call' as const,
+          id: 'old-2',
+          name: 'invoke_subagent',
+          status: 'succeeded' as const,
+          summary: '委派子任务 M2 Phase Reviewer',
+          kind: 'task',
+          detail: { description: 'M2 Phase Reviewer', subagentType: 'phase-reviewer' },
+        },
+      },
+    ]
+    const enriched = enrichAgySubagentEvents(PARENT_ID, legacyReplay)
+    expect(enriched.map(item => (item.event.type === 'tool_call' ? item.event.childRef : undefined))).toEqual([
+      CHILD_A,
+      CHILD_A,
+      CHILD_B,
+    ])
+    // 只读补齐不修改原对象
+    expect(legacyReplay[0]?.event.type === 'tool_call' ? legacyReplay[0].event.childRef : undefined).toBeUndefined()
+  })
+
   it('parseAgyTranscriptEntries / readAgyChildHistory 完整解析真实 Antigravity transcript.jsonl 并通过协议校验', async () => {
     const brainRoot = await setupBrainRoot()
     await writeChildTranscript(brainRoot, CHILD_A, [
@@ -446,6 +697,20 @@ describe('agy 子代理跟踪、工具隔离与子会话历史解析', () => {
       summary: 'run_command: 统计行数',
     })
     expect(toolCall && toolCall.type === 'tool_call' ? toolCall.output : '').toContain('Command exited with code 0')
+
+    // 兼容无反引号的真实 SYSTEM_MESSAGE content=... 拆包
+    const plainSystem = parseAgyTranscriptEntries(
+      JSON.stringify({
+        step_index: 0,
+        type: 'SYSTEM_MESSAGE',
+        status: 'DONE',
+        created_at: '2026-12-02T04:44:17Z',
+        content:
+          'The following is a <SYSTEM_MESSAGE>\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T04:44:17Z sender=parent priority=MESSAGE_PRIORITY_HIGH content=请对 M7 做最终审查\n</SYSTEM_MESSAGE>',
+      }),
+    )
+    expect(plainSystem).toHaveLength(1)
+    expect(plainSystem[0]?.message?.text).toBe('请对 M7 做最终审查')
 
     // 兼容旧测试格式
     const legacy = parseAgyTranscriptEntries(

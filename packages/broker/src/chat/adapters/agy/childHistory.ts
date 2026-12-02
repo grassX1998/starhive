@@ -19,8 +19,14 @@ const TRANSCRIPT_OUTPUT_LIMIT = 4_000
 const SUMMARY_LIMIT = 200
 
 function unwrapSystemMessagePrompt(raw: string): string {
-  const match = /\[Message\][^\n]*?content=`([\s\S]*?)`(?:\s*<\/SYSTEM_MESSAGE>|\s*$)/.exec(raw)
-  if (match?.[1] !== undefined && match[1].trim().length > 0) return match[1].trim()
+  const backtickMatch = /\[Message\][^\n]*?content=`([\s\S]*?)`(?:\s*<\/SYSTEM_MESSAGE>|\s*$)/.exec(raw)
+  if (backtickMatch?.[1] !== undefined && backtickMatch[1].trim().length > 0) {
+    return backtickMatch[1].trim()
+  }
+  const plainMatch = /\[Message\][^\n]*?content=([\s\S]*?)(?:\s*<\/SYSTEM_MESSAGE>|\s*$)/.exec(raw)
+  if (plainMatch?.[1] !== undefined && plainMatch[1].trim().length > 0) {
+    return plainMatch[1].trim()
+  }
   const inner = /<SYSTEM_MESSAGE>([\s\S]*?)<\/SYSTEM_MESSAGE>/.exec(raw)
   if (inner?.[1] !== undefined && inner[1].trim().length > 0) return inner[1].trim()
   return raw.trim()

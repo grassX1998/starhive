@@ -21,6 +21,7 @@ import {
 } from '@starhive/protocol'
 
 import { readTaskRemoteStatus } from '../../scm/remoteStatusStore.js'
+import { enrichAgySubagentEvents } from '../adapters/agy/subagentDisk.js'
 import { planRecoveryExpirations } from '../approvals.js'
 import { ChatOpError } from '../errors.js'
 import {
@@ -265,8 +266,12 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       ...page.unknownSeqs.map(seq => ({ seq, event: unsupportedEventGap(seq) })),
     ]
     events.sort((left, right) => left.seq - right.seq)
+    const enrichedEvents =
+      meta.engine === 'agy' && meta.resumeId !== undefined
+        ? enrichAgySubagentEvents(meta.resumeId, events)
+        : events
     return {
-      events,
+      events: enrichedEvents,
       hasMore: page.hasMore,
       ...(page.hasMore && page.oldestSeq !== undefined ? { nextBeforeSeq: page.oldestSeq } : {}),
     }
@@ -296,7 +301,11 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       meta,
       fromSeq,
     )
-    const rawFrames = replayFrames(fromSeq, result)
+    const rawFramesBase = replayFrames(fromSeq, result)
+    const rawFrames =
+      meta.engine === 'agy' && meta.resumeId !== undefined
+        ? enrichAgySubagentEvents(meta.resumeId, rawFramesBase)
+        : rawFramesBase
     const frames =
       lazyEventsAllowed() && rawFrames.length > 0
         ? await compactLoggedEventsForLazy(root, meta.chatId, rawFrames)

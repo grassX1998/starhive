@@ -202,9 +202,14 @@ export function toolPresentation(
   if (state.name === 'invoke_subagent' || state.kind === 'subagent' || state.kind === 'task') {
     const description =
       stringField(input.Role) ??
+      stringField(input.role) ??
       stringField(input.description) ??
       (title.length > 0 ? title : '子代理任务')
-    const subagentType = stringField(input.TypeName) ?? stringField(input.subagent_type)
+    const subagentType =
+      stringField(input.TypeName) ??
+      stringField(input.typeName) ??
+      stringField(input.type_name) ??
+      stringField(input.subagent_type)
     return {
       summary: `委派子任务 ${description}`,
       kind: 'task',

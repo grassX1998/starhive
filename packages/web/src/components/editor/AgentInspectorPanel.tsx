@@ -484,6 +484,13 @@ export function AgentInspectorPanel({
                 sub.status === 'failed' && sub.output !== undefined && sub.output.trim() !== ''
                   ? sub.output.trim().split('\n')[0]!.slice(0, 120)
                   : undefined
+              const canOpenChild =
+                sub.childRef !== undefined && onOpenChildSession !== undefined
+              const bodyClickHandler = canOpenChild
+                ? () => onOpenChildSession(sub.childRef!, display.fullTitle)
+                : onFocusTool !== undefined
+                  ? () => onFocusTool(sub.toolId)
+                  : undefined
               return (
                 <div key={sub.id} className={`ai-item${active ? ' active' : ''}`}>
                   {active ? (
@@ -497,8 +504,8 @@ export function AgentInspectorPanel({
                     <Icon name="check" className="ok" />
                   )}
                   <div
-                    className={`ai-item-body${onFocusTool !== undefined ? ' clickable' : ''}`}
-                    onClick={onFocusTool !== undefined ? () => onFocusTool(sub.toolId) : undefined}
+                    className={`ai-item-body${bodyClickHandler !== undefined ? ' clickable' : ''}`}
+                    onClick={bodyClickHandler}
                   >
                     <div className="ai-item-title" title={display.fullTitle}>
                       {display.fullTitle}
@@ -515,7 +522,7 @@ export function AgentInspectorPanel({
                     ) : null}
                   </div>
                   <div className="ai-acts">
-                    {sub.childRef !== undefined && onOpenChildSession !== undefined ? (
+                    {canOpenChild ? (
                       <button
                         type="button"
                         className="ai-act sub"

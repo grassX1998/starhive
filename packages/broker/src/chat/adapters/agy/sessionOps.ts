@@ -134,6 +134,7 @@ export async function initializeAgySession(
     sessionId = record.sessionId
   }
   host.setSessionId(sessionId)
+  host.tools.seedExistingSubagents(sessionId)
   const parsedModels = parseAgySessionModels(result)
   host.setModels(parsedModels.models)
   if (parsedModels.currentModel !== undefined) host.setCurrentModelValue(parsedModels.currentModel)
