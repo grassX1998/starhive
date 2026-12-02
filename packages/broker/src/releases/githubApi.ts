@@ -11,7 +11,7 @@ import {
 import { fetchBrokerReleaseHttp } from './httpClient.js'
 
 const ASSET_PATTERN =
-  /^starhive-(gateway|broker|runtime|launcher)-(.+)-(linux-x64|darwin-arm64|darwin-x64|any)\.(tgz|manifest\.json|manifest\.sig)$/
+  /^starhive-(gateway|broker|runtime|launcher)-(.+)-(linux-x64|darwin-arm64|darwin-x64|win32-x64|any)\.(tgz|manifest\.json|manifest\.sig)$/
 
 export interface StoredReleaseSource {
   enabled: boolean

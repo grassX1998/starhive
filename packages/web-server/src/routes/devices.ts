@@ -49,7 +49,7 @@ import {
   readJsonBody,
   sendJson,
 } from '../http/helpers.js'
-import type { PeerRouter } from '../types.js'
+import type { PeerRouter, WorkspaceRuntimeInfo } from '../types.js'
 import type { MeshUiHub } from '../ui/hub.js'
 
 export interface DeviceRouteContext {
@@ -60,6 +60,7 @@ export interface DeviceRouteContext {
   method: string
   router: PeerRouter
   uiHub: MeshUiHub
+  workspaceInfo?: WorkspaceRuntimeInfo
 }
 
 /** 处理 `/api/devices*`、`/api/projects` 与设备级 `sessions`/`exec`/`web-config`/`engines/*` 路由。 */
@@ -190,6 +191,13 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
       return true
     }
     if (method === 'PUT') {
+      if (ctx.workspaceInfo !== undefined && !ctx.workspaceInfo.canWrite) {
+        throw new WebHttpError(
+          403,
+          'UNAUTHORIZED',
+          '当前会话为非管理角色（untrusted），无权修改节点 Web 服务配置',
+        )
+      }
       const body = parsePayload(nodeWebConfigSetBodySchema, await readJsonBody(req))
       const resBody = await router.request(deviceId, 'node.webConfig.set', body)
       sendJson(req, res, 200, nodeWebConfigResponseSchema.parse(resBody))

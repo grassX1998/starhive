@@ -5,6 +5,7 @@ import {
   WORKSPACE_DOMAIN_SEP,
   ZERO_HLC,
   type AdminAuthVerifier,
+  type DeviceKind,
   type Ns1State,
   type SignedJoinRequest,
   type WorkspaceSnapshot,
@@ -137,6 +138,7 @@ export function buildSignedJoinRequest(input: {
   hostname: string
   os: string
   arch: string
+  deviceKind?: DeviceKind
   nowMs?: number
   ttlMs?: number
 }): SignedJoinRequest {
@@ -151,6 +153,7 @@ export function buildSignedJoinRequest(input: {
     hostname: input.hostname,
     os: input.os,
     arch: input.arch,
+    ...(input.deviceKind !== undefined ? { deviceKind: input.deviceKind } : {}),
     sasCode: deriveSasCode(input.workspaceId, input.identity.sign.pubKey),
     inviteHash: sha256Hex(input.inviteCode),
     createdAt: new Date(nowMs).toISOString(),
@@ -216,6 +219,7 @@ export function buildApprovedMemberRecords(input: {
   signPubKey: string
   boxPubKey: string
   role: 'trusted' | 'untrusted'
+  deviceKind?: DeviceKind
   label: string
   tick: () => { pt: number; lc: number; nodeId: string }
 }) {
@@ -244,6 +248,7 @@ export function buildApprovedMemberRecords(input: {
     signPubKey: input.signPubKey,
     boxPubKey: input.boxPubKey,
     role: input.role,
+    ...(input.deviceKind !== undefined ? { deviceKind: input.deviceKind } : {}),
     label: input.label,
     approvedAt: input.nowIso,
     approvedBy: input.signerDeviceId,

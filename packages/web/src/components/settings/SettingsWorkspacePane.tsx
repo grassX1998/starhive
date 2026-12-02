@@ -1,11 +1,12 @@
 import type { WorkspaceInviteResponse, WorkspaceStatusResponse } from '@starhive/protocol'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import type { ApiClient } from '../../api/client'
 import { relativeTime } from '../../copy'
 import { Icon } from '../../icons'
-import { Button, StatusDot } from '../../ui'
 import { humanError } from '../../lib/errors'
+import { buildQrSvgData } from '../../lib/qrSvg'
+import { Button, StatusDot } from '../../ui'
 
 export interface SettingsWorkspacePaneProps {
   api?: ApiClient
@@ -40,12 +41,26 @@ function memberRoleTag(role: 'root' | 'trusted' | 'untrusted'): string {
   }
 }
 
+function memberKindTag(deviceKind?: 'node' | 'client'): string {
+  return deviceKind === 'client' ? '桌面/移动客户端' : '计算节点'
+}
+
 export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactNode {
   const [status, setStatus] = useState<WorkspaceStatusResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [errorText, setErrorText] = useState<string | null>(null)
   const [invite, setInvite] = useState<WorkspaceInviteResponse | null>(null)
+  const [showQrModal, setShowQrModal] = useState(false)
   const [busyKey, setBusyKey] = useState<string | null>(null)
+
+  const qrSvg = useMemo(() => {
+    if (!showQrModal || !invite?.pairingToken) return null
+    try {
+      return buildQrSvgData(invite.pairingToken)
+    } catch {
+      return null
+    }
+  }, [invite?.pairingToken, showQrModal])
 
   const refresh = useCallback(async (): Promise<void> => {
     if (props.api === undefined) {
@@ -67,6 +82,15 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  useEffect(() => {
+    if (!showQrModal) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setShowQrModal(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [showQrModal])
 
   const canManage = props.canWrite && status?.canWrite === true
   const isRoot = props.canWrite && status?.isRoot === true
@@ -90,6 +114,14 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
     void navigator.clipboard
       ?.writeText(invite.inviteCode)
       .then(() => props.onToast?.('已复制邀请码'))
+      .catch(() => props.onToast?.('复制失败，请手动复制'))
+  }
+
+  const handleCopyPairingToken = (): void => {
+    if (!invite?.pairingToken) return
+    void navigator.clipboard
+      ?.writeText(invite.pairingToken)
+      .then(() => props.onToast?.('已复制一体化配对令牌，可在桌面/移动端直接粘贴'))
       .catch(() => props.onToast?.('复制失败，请手动复制'))
   }
 
@@ -203,19 +235,96 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
               </Button>
             </div>
             {invite !== null ? (
-              <div className="gi">
+              <div className="gi" style={{ flexWrap: 'wrap', gap: 8 }}>
                 <div className="l">
                   一次性邀请码：<code>{invite.inviteCode}</code>
                   <small>
                     过期时间：{new Date(invite.expiresAt).toLocaleString()} · 仅用于提交入域申请，仍需管理节点核对 6 位 SAS 验证码后批准
                   </small>
                 </div>
-                <Button size="sm" onClick={handleCopyInvite}>
-                  复制
-                </Button>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <Button size="sm" onClick={handleCopyInvite}>
+                    复制邀请码
+                  </Button>
+                  {invite.pairingToken ? (
+                    <>
+                      <Button size="sm" variant="primary" onClick={handleCopyPairingToken}>
+                        复制配对令牌
+                      </Button>
+                      <Button size="sm" onClick={() => setShowQrModal(true)}>
+                        展示扫码二维码
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
               </div>
             ) : null}
           </div>
+
+          {showQrModal && invite?.pairingToken ? (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="客户端配对二维码"
+              style={{
+                position: 'fixed',
+                inset: 0,
+                background: 'rgba(0,0,0,0.6)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                zIndex: 1000,
+                padding: 16,
+              }}
+              onClick={() => setShowQrModal(false)}
+            >
+              <div
+                className="card"
+                style={{ maxWidth: 360, width: '100%', padding: 20, textAlign: 'center' }}
+                onClick={e => e.stopPropagation()}
+              >
+                <h4 style={{ margin: '0 0 8px' }}>手机 / 桌面端扫码配对</h4>
+                <p className="muted small" style={{ margin: '0 0 12px' }}>
+                  使用 Android 客户端扫描此二维码（有效期至{' '}
+                  {new Date(invite.expiresAt).toLocaleTimeString()}），提交后在下方核对 6 位 SAS 码批准。
+                </p>
+                {qrSvg !== null ? (
+                  <div
+                    style={{
+                      background: '#ffffff',
+                      padding: 12,
+                      borderRadius: 10,
+                      display: 'inline-block',
+                      marginBottom: 12,
+                    }}
+                  >
+                    <svg
+                      data-testid="pairing-qr-svg"
+                      width={220}
+                      height={220}
+                      viewBox={`0 0 ${qrSvg.viewBoxSize} ${qrSvg.viewBoxSize}`}
+                      shapeRendering="crispEdges"
+                      role="img"
+                      aria-label="Starhive 配对二维码"
+                    >
+                      <rect width={qrSvg.viewBoxSize} height={qrSvg.viewBoxSize} fill="#ffffff" />
+                      <path d={qrSvg.path} fill="#000000" />
+                    </svg>
+                  </div>
+                ) : (
+                  <div className="mark-err small">配对令牌超出二维码容量，请直接复制令牌粘贴</div>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'center', gap: 8 }}>
+                  <Button size="sm" onClick={handleCopyPairingToken}>
+                    复制令牌
+                  </Button>
+                  <Button size="sm" variant="primary" onClick={() => setShowQrModal(false)}>
+                    关闭
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : null}
 
           <div style={{ display: 'flex', alignItems: 'center', marginTop: 18 }}>
             <b style={{ flex: 1 }}>待审批入域申请（{status.pendingRequests.length}）</b>
@@ -232,7 +341,8 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
               status.pendingRequests.map(req => (
                 <div className="gi" key={req.requestId}>
                   <div className="l">
-                    {req.hostname}（{req.os}/{req.arch}）· SAS 验证码：<code>{req.sasCode}</code>
+                    {req.hostname}（{req.os}/{req.arch} · {memberKindTag(req.deviceKind)}）· SAS 验证码：
+                    <code>{req.sasCode}</code>
                     <small>
                       设备 ID {req.deviceId} · {relativeTime(req.createdAt, props.now)}提交
                     </small>
@@ -245,7 +355,7 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                       disabled={!canManage || busyKey !== null}
                       onClick={() => void handleApprove(req.requestId, 'untrusted', req.hostname)}
                     >
-                      批准为工作节点
+                      {req.deviceKind === 'client' ? '批准入域' : '批准为工作节点'}
                     </Button>
                     <Button
                       size="sm"
@@ -289,7 +399,18 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                   <StatusDot tone={member.revoked ? 'off' : 'ok'} />
                   <div className="l">
                     {member.label}
-                    {isSelf ? '（本机）' : ''} · {memberRoleTag(member.role)}
+                    {isSelf ? '（本机）' : ''} · {memberRoleTag(member.role)} ·{' '}
+                    <span
+                      data-testid={`member-kind-${member.deviceId}`}
+                      style={{
+                        fontSize: 11,
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        border: '1px solid var(--border, rgba(128,128,128,0.3))',
+                      }}
+                    >
+                      {memberKindTag(member.deviceKind)}
+                    </span>
                     {member.revoked ? ' · 已吊销' : ''}
                     <small>
                       {member.deviceId} · 审批者 {member.approvedBy} ·{' '}

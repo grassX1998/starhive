@@ -13,6 +13,7 @@ import {
   projectChatSummaryWithoutSubtasks,
   projectChatSummaryWithoutTasks,
   protocolError,
+  type AuthPrincipal,
   type ChatStreamEvent,
   type ChatSummary,
   type DeviceCap,
@@ -41,6 +42,12 @@ export interface WatchedFile {
   path: string
 }
 
+export interface UiConnectionAuthContext {
+  principal: AuthPrincipal
+  sessionKey?: string
+  verifyAuth?: () => boolean
+}
+
 export interface UiConnection {
   ws: WebSocket
   closed: boolean
@@ -53,6 +60,9 @@ export interface UiConnection {
   chats: Set<string>
   chatSubscriptionIds: Map<string, Set<string>>
   truncatedExecs: Set<string>
+  principal?: AuthPrincipal
+  sessionKey?: string
+  verifyAuth?: () => boolean
 }
 
 export interface WatchEntry extends WatchedFile {

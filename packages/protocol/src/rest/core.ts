@@ -22,6 +22,32 @@ import { protocolErrorSchema } from '../errors.js'
 import { signedPeerDirectorySchema } from '../mesh.js'
 import { workspaceIdSchema, workspaceRoleSchema } from '../workspace.js'
 
+/** Phase 0 统一认证方式与主体抽象（支持未来平滑扩展 OIDC / Passkey）。 */
+export const authMethodSchema = z.enum([
+  'desktop-ipc',
+  'device-challenge',
+  'token',
+  'ticket',
+  'oidc',
+  'passkey',
+])
+export type AuthMethod = z.infer<typeof authMethodSchema>
+
+export const authPrincipalSchema = z
+  .object({
+    kind: z.enum(['desktop', 'local-admin', 'device', 'user']),
+    id: nonEmptyStringSchema,
+    role: z.union([workspaceRoleSchema, z.literal('admin')]),
+    authMethod: authMethodSchema,
+    displayName: nonEmptyStringSchema.optional(),
+  })
+  .strict()
+
+export type AuthPrincipal = z.infer<typeof authPrincipalSchema>
+
+export const clientModeSchema = z.enum(['paired', 'unpaired', 'attached'])
+export type ClientMode = z.infer<typeof clientModeSchema>
+
 /** GET /api/gateway：gateway 当前运行版本与可用更新（管理员）。 */
 export const gatewayInfoResponseSchema = z
   .object({
@@ -62,10 +88,45 @@ export const gatewayInfoResponseSchema = z
       })
       .strict()
       .optional(),
+    /** 当前会话认证主体（Phase 0 抽象）。 */
+    principal: authPrincipalSchema.optional(),
+    /** 桌面/移动宿主客户端配对状态（普通浏览器访问时省略）。 */
+    clientMode: clientModeSchema.optional(),
   })
   .strict()
 
 export type GatewayInfoResponse = z.infer<typeof gatewayInfoResponseSchema>
+
+/** POST /api/login/device/challenge：已入域客户端发起 Ed25519 挑战-响应免密登录。 */
+export const deviceLoginChallengeRequestSchema = z
+  .object({
+    deviceId: z.string().min(1).max(128),
+  })
+  .strict()
+
+export type DeviceLoginChallengeRequest = z.infer<typeof deviceLoginChallengeRequestSchema>
+
+export const deviceLoginChallengeResponseSchema = z
+  .object({
+    challengeId: z.string().min(1).max(128),
+    nonce: z.string().min(1).max(512),
+    workspaceId: workspaceIdSchema,
+    expiresAt: timestampSchema,
+  })
+  .strict()
+
+export type DeviceLoginChallengeResponse = z.infer<typeof deviceLoginChallengeResponseSchema>
+
+/** POST /api/login/device/verify：提交 Ed25519 签名换取标准会话 Cookie。 */
+export const deviceLoginVerifyRequestSchema = z
+  .object({
+    challengeId: z.string().min(1).max(128),
+    deviceId: z.string().min(1).max(128),
+    signature: z.string().min(1).max(512),
+  })
+  .strict()
+
+export type DeviceLoginVerifyRequest = z.infer<typeof deviceLoginVerifyRequestSchema>
 
 /** POST /api/login */
 export const loginRequestSchema = z

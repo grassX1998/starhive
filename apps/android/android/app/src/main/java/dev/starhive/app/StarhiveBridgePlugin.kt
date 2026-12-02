@@ -1,0 +1,504 @@
+package dev.starhive.app
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.view.HapticFeedbackConstants
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import androidx.core.content.FileProvider
+import androidx.core.view.WindowInsetsControllerCompat
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.Socket
+import java.security.MessageDigest
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/**
+ * Narrow native Android JS bridge exposing `window.__STARHIVE_ANDROID__` with 100% parity
+ * against `RawAndroidBridge` in `packages/web/src/lib/clientBridge.ts`.
+ *
+ * Security invariants:
+ * - Never exposes Ed25519/X25519 private keys or upstream cookies to WebView JS.
+ * - Verifies WebView origin matches `http://127.0.0.1:<port>` on native invocations.
+ * - `openExternal` strictly whitelists `http://` and `https://` schemes.
+ * - In-app APK updater pins `grassX1998/starhive`, enforces SemVer upgrade-only (anti-downgrade),
+ *   whitelists GitHub HTTPS download hosts, streams APK directly to disk while computing SHA-256
+ *   (zero heap OOM), and checks `canRequestPackageInstalls()` before launching FileProvider installer.
+ */
+class StarhiveBridgePlugin(
+    private val activity: Activity,
+    private val webView: WebView,
+    private val vault: IdentityVault,
+    private val proxyServer: LocalProxyServer,
+    private val launchQrScanner: (onResult: (String?) -> Unit) -> Unit,
+) {
+    companion object {
+        private const val GITHUB_RELEASES_API =
+            "https://api.github.com/repos/grassX1998/starhive/releases/latest"
+        private const val TAILSCALE_PACKAGE = "com.tailscale.ipn"
+        private const val PLAY_STORE_TAILSCALE =
+            "https://play.google.com/store/apps/details?id=com.tailscale.ipn"
+        private val SEMVER_STRICT = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)$")
+        private val ALLOWED_GITHUB_HOSTS = setOf(
+            "api.github.com",
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com",
+        )
+        private const val MAX_APK_BYTES = 250L * 1024 * 1024
+    }
+
+    private val ioExecutor = Executors.newFixedThreadPool(4)
+    private val publicHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        // Verify every redirect hop stays on HTTPS + whitelisted GitHub release domains
+        .addNetworkInterceptor { chain ->
+            val req = chain.request()
+            val url = req.url
+            if (url.scheme != "https" || url.host.lowercase() !in ALLOWED_GITHUB_HOSTS) {
+                throw SecurityException("blocked redirect to untrusted host: ${url.host}")
+            }
+            chain.proceed(req)
+        }
+        .build()
+
+    @Volatile
+    private var pendingApkUrl: String? = null
+
+    @Volatile
+    private var pendingShaUrl: String? = null
+
+    @Volatile
+    private var pendingVersion: String? = null
+
+    @Volatile
+    private var currentWebViewUrl: String? = null
+
+    fun onWebViewUrlChanged(url: String?) {
+        currentWebViewUrl = url
+    }
+
+    /** JS bootstrap snippet injected at document start to define `window.__STARHIVE_ANDROID__`. */
+    fun buildInjectedJs(): String = """
+        (function() {
+          if (window.__STARHIVE_ANDROID__) return;
+          const pending = new Map();
+          const backListeners = new Set();
+          const resumeListeners = new Set();
+          const revokedListeners = new Set();
+          let seq = 0;
+
+          window.__starhiveAndroidResolve = function(id, ok, payloadJson) {
+            const entry = pending.get(id);
+            if (!entry) return;
+            pending.delete(id);
+            let parsed = null;
+            try { parsed = payloadJson ? JSON.parse(payloadJson) : null; } catch (_) {}
+            if (ok) entry.resolve(parsed);
+            else entry.reject(new Error((parsed && parsed.error) || 'native bridge error'));
+          };
+
+          window.__starhiveAndroidDispatchBack = function() {
+            const list = Array.from(backListeners);
+            for (let i = list.length - 1; i >= 0; i--) {
+              try {
+                if (list[i]() === true) return true;
+              } catch (_) {}
+            }
+            return false;
+          };
+
+          window.__starhiveAndroidDispatchResume = function() {
+            resumeListeners.forEach(function(fn) { try { fn(); } catch (_) {} });
+          };
+
+          window.__starhiveAndroidDispatchRevoked = function(reason) {
+            revokedListeners.forEach(function(fn) { try { fn(String(reason || 'device_revoked')); } catch (_) {} });
+          };
+
+          function callAsync(method, arg) {
+            return new Promise(function(resolve, reject) {
+              const id = ++seq;
+              pending.set(id, { resolve: resolve, reject: reject });
+              window._StarhiveNative.invokeAsync(id, method, arg !== undefined ? JSON.stringify(arg) : '');
+            });
+          }
+
+          window.__STARHIVE_ANDROID__ = {
+            platform: 'android',
+            getBackendInfo: function() { return callAsync('getBackendInfo'); },
+            scanQrCode: function() { return callAsync('scanQrCode'); },
+            probeTailnet: function() { return callAsync('probeTailnet'); },
+            openTailscaleApp: function() { return callAsync('openTailscaleApp'); },
+            openExternal: function(url) { return callAsync('openExternal', { url: String(url || '') }); },
+            syncStatusBarTheme: function(theme) { return callAsync('syncStatusBarTheme', { theme: theme }); },
+            haptic: function(kind) { return callAsync('haptic', { kind: kind }); },
+            checkForUpdates: function() { return callAsync('checkForUpdates'); },
+            installUpdate: function() { return callAsync('installUpdate'); },
+            onBackButton: function(listener) {
+              backListeners.add(listener);
+              return function() { backListeners.delete(listener); };
+            },
+            onAppResume: function(listener) {
+              resumeListeners.add(listener);
+              return function() { resumeListeners.delete(listener); };
+            },
+            onHostRevoked: function(listener) {
+              revokedListeners.add(listener);
+              return function() { revokedListeners.delete(listener); };
+            },
+            exitApp: function() { window._StarhiveNative.exitApp(); }
+          };
+        })();
+    """.trimIndent()
+
+    private fun isTrustedLoopbackPage(): Boolean {
+        val url = currentWebViewUrl ?: return false
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        return uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port == proxyServer.port
+    }
+
+    @JavascriptInterface
+    fun invokeAsync(callId: Int, method: String, argJson: String) {
+        if (!isTrustedLoopbackPage()) {
+            resolveJs(callId, false, JSONObject().put("error", "untrusted origin").toString())
+            return
+        }
+        when (method) {
+            "getBackendInfo" -> {
+                val res = JSONObject().apply {
+                    put("version", BuildConfig.VERSION_NAME)
+                    put("wsBaseUrl", "ws://127.0.0.1:${proxyServer.port}")
+                    put("mode", if (vault.isPaired()) "paired" else "unpaired")
+                    proxyServer.activeNodeLabel()?.let { put("activeNodeLabel", it) }
+                }
+                resolveJs(callId, true, res.toString())
+            }
+            "scanQrCode" -> {
+                activity.runOnUiThread {
+                    launchQrScanner { scannedText ->
+                        if (scannedText.isNullOrBlank()) {
+                            resolveJs(callId, true, "null")
+                        } else {
+                            resolveJs(callId, true, JSONObject().put("text", scannedText).toString())
+                        }
+                    }
+                }
+            }
+            "probeTailnet" -> ioExecutor.execute {
+                resolveJs(callId, true, runTailnetProbe().toString())
+            }
+            "openTailscaleApp" -> {
+                activity.runOnUiThread {
+                    val launchIntent = activity.packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE)
+                    val ok = if (launchIntent != null) {
+                        activity.startActivity(launchIntent)
+                        true
+                    } else {
+                        runCatching {
+                            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PLAY_STORE_TAILSCALE)))
+                            true
+                        }.getOrDefault(false)
+                    }
+                    resolveJs(callId, true, ok.toString())
+                }
+            }
+            "openExternal" -> {
+                val rawUrl = runCatching { JSONObject(argJson).optString("url") }.getOrDefault("")
+                val parsed = runCatching { Uri.parse(rawUrl) }.getOrNull()
+                val scheme = parsed?.scheme?.lowercase()
+                if (parsed == null || (scheme != "https" && scheme != "http")) {
+                    resolveJs(callId, true, "false")
+                    return
+                }
+                activity.runOnUiThread {
+                    val ok = runCatching {
+                        activity.startActivity(Intent(Intent.ACTION_VIEW, parsed))
+                        true
+                    }.getOrDefault(false)
+                    resolveJs(callId, true, ok.toString())
+                }
+            }
+            "syncStatusBarTheme" -> {
+                val theme = runCatching { JSONObject(argJson).optString("theme", "dark") }.getOrDefault("dark")
+                val isLight = theme == "light"
+                activity.runOnUiThread {
+                    val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
+                    controller.isAppearanceLightStatusBars = isLight
+                    controller.isAppearanceLightNavigationBars = isLight
+                    resolveJs(callId, true, "null")
+                }
+            }
+            "haptic" -> {
+                val kind = runCatching { JSONObject(argJson).optString("kind", "light") }.getOrDefault("light")
+                val code = when (kind) {
+                    "success", "medium" -> HapticFeedbackConstants.CONTEXT_CLICK
+                    "warning" -> HapticFeedbackConstants.LONG_PRESS
+                    else -> HapticFeedbackConstants.KEYBOARD_TAP
+                }
+                activity.runOnUiThread {
+                    webView.performHapticFeedback(code)
+                    resolveJs(callId, true, "null")
+                }
+            }
+            "checkForUpdates" -> ioExecutor.execute {
+                resolveJs(callId, true, checkGithubApkUpdate().toString())
+            }
+            "installUpdate" -> ioExecutor.execute {
+                try {
+                    downloadVerifyAndPromptInstallApk()
+                    resolveJs(callId, true, "null")
+                } catch (e: Exception) {
+                    resolveJs(callId, false, JSONObject().put("error", e.message ?: "APK update failed").toString())
+                }
+            }
+            else -> resolveJs(callId, false, JSONObject().put("error", "unknown method: $method").toString())
+        }
+    }
+
+    @JavascriptInterface
+    fun exitApp() {
+        if (!isTrustedLoopbackPage()) return
+        activity.runOnUiThread { activity.finish() }
+    }
+
+    fun dispatchBackToJs(onUnhandled: () -> Unit) {
+        webView.evaluateJavascript("window.__starhiveAndroidDispatchBack && window.__starhiveAndroidDispatchBack()") { res ->
+            if (res != "true") onUnhandled()
+        }
+    }
+
+    fun dispatchResumeToJs() {
+        webView.evaluateJavascript("window.__starhiveAndroidDispatchResume && window.__starhiveAndroidDispatchResume()", null)
+    }
+
+    fun dispatchRevokedToJs(reason: String) {
+        val escaped = JSONObject.quote(reason)
+        activity.runOnUiThread {
+            webView.evaluateJavascript(
+                "window.__starhiveAndroidDispatchRevoked && window.__starhiveAndroidDispatchRevoked($escaped);",
+                null,
+            )
+        }
+    }
+
+    fun shutdown() {
+        ioExecutor.shutdownNow()
+    }
+
+    private fun resolveJs(callId: Int, ok: Boolean, payloadJson: String) {
+        val escaped = JSONObject.quote(payloadJson)
+        activity.runOnUiThread {
+            webView.evaluateJavascript(
+                "window.__starhiveAndroidResolve && window.__starhiveAndroidResolve($callId, $ok, $escaped);",
+                null,
+            )
+        }
+    }
+
+    /** Detects local Tailnet CGNAT interface (100.64.0.0/10 via bitmask) and probes active node latency. */
+    private fun runTailnetProbe(): JSONObject {
+        val tailnetIp = findLocalTailnetIp()
+        val node = proxyServer.activeNodeEndpoint()
+        var reachable = tailnetIp != null
+        var latencyMs: Long? = null
+
+        if (node != null) {
+            val started = System.nanoTime()
+            reachable = runCatching {
+                Socket().use { s ->
+                    s.connect(InetSocketAddress(node.host, node.webPort), 2_500)
+                }
+                latencyMs = (System.nanoTime() - started) / 1_000_000L
+                true
+            }.getOrDefault(false)
+        }
+
+        return JSONObject().apply {
+            put("checked", true)
+            put("reachable", reachable)
+            tailnetIp?.let { put("tailnetIp", it) }
+            node?.label?.let { put("activeNodeLabel", it) }
+            latencyMs?.let { put("latencyMs", it) }
+            if (!reachable) {
+                put("hint", "请打开 Tailscale 应用并加入同一个 Starhive Tailnet 后重试")
+            }
+        }
+    }
+
+    private fun findLocalTailnetIp(): String? {
+        return runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address) {
+                        val b = addr.address
+                        val b0 = b[0].toInt() and 0xFF
+                        val b1 = b[1].toInt() and 0xFF
+                        if (b0 == 100 && (b1 and 0xC0) == 64) {
+                            return addr.hostAddress
+                        }
+                    }
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun isAllowedGithubAssetUrl(rawUrl: String): Boolean {
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        return uri.scheme?.lowercase() == "https" && host in ALLOWED_GITHUB_HOSTS
+    }
+
+    private fun isNewerSemver(candidate: String, current: String): Boolean {
+        val cMatch = SEMVER_STRICT.matchEntire(candidate.trim().removePrefix("v")) ?: return false
+        val curClean = current.trim().removePrefix("v").substringBefore('-').substringBefore('+')
+        val curMatch = SEMVER_STRICT.matchEntire(curClean) ?: return false
+        for (i in 1..3) {
+            val cv = cMatch.groupValues[i].toInt()
+            val curV = curMatch.groupValues[i].toInt()
+            if (cv != curV) return cv > curV
+        }
+        return false
+    }
+
+    private fun checkGithubApkUpdate(): JSONObject {
+        return try {
+            val req = Request.Builder()
+                .url(GITHUB_RELEASES_API)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "starhive-android/${BuildConfig.VERSION_NAME}")
+                .build()
+            publicHttpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    return JSONObject().put("status", "error").put("error", "GitHub API HTTP ${res.code}")
+                }
+                val release = JSONObject(res.body?.string().orEmpty())
+                val tag = release.optString("tag_name").trim().removePrefix("v")
+                val assets = release.optJSONArray("assets")
+                var apkUrl: String? = null
+                var shaUrl: String? = null
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val a = assets.getJSONObject(i)
+                        val name = a.optString("name")
+                        val dl = a.optString("browser_download_url")
+                        if (name.endsWith("-android-arm64.apk") && isAllowedGithubAssetUrl(dl)) apkUrl = dl
+                        if (name.endsWith("-android-arm64.apk.sha256") && isAllowedGithubAssetUrl(dl)) shaUrl = dl
+                    }
+                }
+                if (SEMVER_STRICT.matches(tag) &&
+                    isNewerSemver(tag, BuildConfig.VERSION_NAME) &&
+                    apkUrl != null &&
+                    shaUrl != null
+                ) {
+                    pendingVersion = tag
+                    pendingApkUrl = apkUrl
+                    pendingShaUrl = shaUrl
+                    JSONObject().put("status", "available").put("version", tag)
+                } else {
+                    JSONObject().put("status", "idle").put("version", BuildConfig.VERSION_NAME)
+                }
+            }
+        } catch (e: Exception) {
+            JSONObject().put("status", "error").put("error", e.message ?: "update check failed")
+        }
+    }
+
+    private fun downloadVerifyAndPromptInstallApk() {
+        val apkUrl = pendingApkUrl ?: throw IllegalStateException("no pending APK update")
+        val shaUrl = pendingShaUrl ?: throw IllegalStateException("missing APK .sha256 checksum asset")
+        val ver = pendingVersion?.takeIf { SEMVER_STRICT.matches(it) }
+            ?: throw IllegalStateException("invalid release version format")
+        require(isAllowedGithubAssetUrl(apkUrl) && isAllowedGithubAssetUrl(shaUrl)) {
+            "untrusted APK download URL"
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !activity.packageManager.canRequestPackageInstalls()
+        ) {
+            activity.runOnUiThread {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${activity.packageName}"),
+                )
+                activity.startActivity(intent)
+            }
+            throw IllegalStateException("请先在系统设置中授予 Starhive 安装未知应用权限，授权后再次点击安装")
+        }
+
+        val expectedSha = publicHttpClient.newCall(Request.Builder().url(shaUrl).build()).execute().use { res ->
+            if (!res.isSuccessful) throw IllegalStateException("failed to fetch APK sha256")
+            res.body?.string().orEmpty().trim().split(Regex("\\s+")).firstOrNull()?.lowercase()
+                ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+                ?: throw IllegalStateException("invalid APK sha256 file format")
+        }
+
+        val updatesDir = File(activity.cacheDir, "updates").apply { mkdirs() }
+        val tmpApk = File(updatesDir, ".Starhive-$ver-android-arm64.apk.tmp")
+        val finalApk = File(updatesDir, "Starhive-$ver-android-arm64.apk")
+
+        // Stream APK directly to disk while hashing (prevents OOM on large APKs)
+        publicHttpClient.newCall(Request.Builder().url(apkUrl).build()).execute().use { res ->
+            if (!res.isSuccessful) throw IllegalStateException("failed to download APK (HTTP ${res.code})")
+            val bodyStream = res.body?.byteStream() ?: throw IllegalStateException("empty APK body")
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(32 * 1024)
+            var total = 0L
+            try {
+                FileOutputStream(tmpApk).use { fos ->
+                    while (true) {
+                        val n = bodyStream.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_APK_BYTES) throw SecurityException("APK exceeds maximum size limit")
+                        digest.update(buf, 0, n)
+                        fos.write(buf, 0, n)
+                    }
+                    fos.fd.sync()
+                }
+            } catch (e: Exception) {
+                tmpApk.delete()
+                throw e
+            }
+            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+            if (!CryptoUtils.constantTimeEquals(actualSha, expectedSha)) {
+                tmpApk.delete()
+                throw SecurityException("APK SHA-256 verification failed")
+            }
+            if (finalApk.exists()) finalApk.delete()
+            if (!tmpApk.renameTo(finalApk)) {
+                tmpApk.delete()
+                throw IllegalStateException("failed to finalize downloaded APK")
+            }
+        }
+
+        val apkUri = FileProvider.getUriForFile(
+            activity,
+            "${activity.packageName}.fileprovider",
+            finalApk,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        activity.runOnUiThread { activity.startActivity(intent) }
+    }
+}

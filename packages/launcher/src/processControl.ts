@@ -36,7 +36,7 @@ export function isPidAlive(pid: number): boolean {
  */
 function procPlatform(): NodeJS.Platform {
   const override = process.env.STARHIVE_LAUNCHER_PROC_PLATFORM
-  if (override === 'darwin' || override === 'linux') return override
+  if (override === 'darwin' || override === 'linux' || override === 'win32') return override
   return process.platform
 }
 
@@ -44,7 +44,27 @@ export function isDarwinProcessModel(): boolean {
   return procPlatform() === 'darwin'
 }
 
+function isWindowsProcessModel(): boolean {
+  return procPlatform() === 'win32'
+}
+
+function runWindowsPowerShell(command: string): string | null {
+  try {
+    const out = execFileSync(
+      'powershell.exe',
+      ['-NoLogo', '-NonInteractive', '-NoProfile', '-Command', command],
+      { encoding: 'utf8', timeout: 2_500, windowsHide: true },
+    ).trim()
+    return out.length > 0 ? out : null
+  } catch {
+    return null
+  }
+}
+
 function readBootId(): string | null {
+  if (isWindowsProcessModel()) {
+    return runWindowsPowerShell('(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString("o")')
+  }
   if (isDarwinProcessModel()) {
     try {
       const out = execFileSync('sysctl', ['-n', 'kern.boottime'], {
@@ -68,6 +88,11 @@ function readBootId(): string | null {
 }
 
 function readPidStart(pid: number): string | null {
+  if (isWindowsProcessModel()) {
+    return runWindowsPowerShell(
+      `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"; if ($p -and $p.CreationDate) { $p.CreationDate.ToString("o") }`,
+    )
+  }
   if (isDarwinProcessModel()) {
     try {
       const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
@@ -112,9 +137,26 @@ export function captureChildIdentity(pid: number): ChildIdentity | null {
   return null
 }
 
-/** Signal the whole process group (children are spawned detached). */
+/** Signal the whole process group (POSIX) or kill the full process tree via taskkill (Windows). */
 export function killGroup(pid: number, signal: NodeJS.Signals): void {
   if (!Number.isInteger(pid) || pid <= 0) return
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        timeout: 3_000,
+        windowsHide: true,
+      })
+      return
+    } catch {
+      try {
+        process.kill(pid)
+      } catch {
+        // already gone
+      }
+      return
+    }
+  }
   try {
     process.kill(-pid, signal)
   } catch (error) {
@@ -130,6 +172,15 @@ export function killGroup(pid: number, signal: NodeJS.Signals): void {
 
 /** Best effort: check the stale pid really belongs to this root's main.mjs. */
 export function isOurChild(pid: number, root: string): boolean {
+  if (isWindowsProcessModel()) {
+    const cmdline = runWindowsPowerShell(
+      `(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}").CommandLine`,
+    )
+    if (cmdline === null) return false
+    const lowerCmd = cmdline.toLowerCase()
+    const lowerRoot = path.resolve(root).toLowerCase()
+    return lowerCmd.includes('main.mjs') && lowerCmd.includes(lowerRoot)
+  }
   try {
     const raw = readFileSync(`/proc/${pid}/cmdline`, 'utf8')
     const rootPrefix = `${path.resolve(root)}${path.sep}`

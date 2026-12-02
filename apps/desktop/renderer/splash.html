@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Starhive</title>
+    <style>
+      :root {
+        color-scheme: dark light;
+        --bg: #0f1115;
+        --card: #181c24;
+        --border: rgba(255, 255, 255, 0.1);
+        --text: #eef1f6;
+        --muted: #98a2b3;
+        --accent: #3b82f6;
+        --danger: #ef4444;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f6f8fa;
+          --card: #ffffff;
+          --border: rgba(15, 23, 42, 0.1);
+          --text: #0f172a;
+          --muted: #475569;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        -webkit-app-region: drag;
+      }
+      .card {
+        width: min(440px, 90vw);
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 28px;
+        text-align: center;
+        -webkit-app-region: no-drag;
+      }
+      .title {
+        font-size: 20px;
+        font-weight: 600;
+        margin: 0 0 8px;
+      }
+      .desc {
+        font-size: 13px;
+        color: var(--muted);
+        margin: 0 0 18px;
+        line-height: 1.5;
+        word-break: break-word;
+      }
+      .spinner {
+        width: 28px;
+        height: 28px;
+        margin: 0 auto 14px;
+        border: 3px solid var(--border);
+        border-top-color: var(--accent);
+        border-radius: 50%;
+        animation: spin 0.8s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        height: 36px;
+        padding: 0 18px;
+        border-radius: 8px;
+        border: none;
+        background: var(--accent);
+        color: #fff;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .btn:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+      .hidden {
+        display: none;
+      }
+      .err {
+        color: var(--danger);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div id="spinner" class="spinner"></div>
+      <h1 id="title" class="title">正在启动 Starhive…</h1>
+      <p id="desc" class="desc">正在初始化本地 Zero-Hub Mesh 代理与安全钥匙串</p>
+      <button id="retryBtn" class="btn hidden" type="button">重启本地 Host</button>
+    </main>
+    <script>
+      const params = new URLSearchParams(window.location.search)
+      const mode = params.get('mode') || 'loading'
+      const message = params.get('message') || ''
+      const spinner = document.getElementById('spinner')
+      const title = document.getElementById('title')
+      const desc = document.getElementById('desc')
+      const retryBtn = document.getElementById('retryBtn')
+
+      if (mode === 'crash') {
+        spinner.classList.add('hidden')
+        title.textContent = 'Starhive 本地 Host 异常中断'
+        title.classList.add('err')
+        desc.textContent = message || '本地代理服务意外退出，点击下方按钮立即恢复。'
+        retryBtn.classList.remove('hidden')
+      }
+
+      retryBtn.addEventListener('click', async () => {
+        retryBtn.disabled = true
+        retryBtn.textContent = '正在重启…'
+        try {
+          const bridge = window.__STARHIVE_DESKTOP__
+          if (!bridge || typeof bridge.restartHost !== 'function') {
+            throw new Error('桌面桥接未就绪，请尝试重新打开 Starhive')
+          }
+          const res = await bridge.restartHost()
+          if (res && res.ok === false) {
+            throw new Error(res.error || '重启本地 Host 失败')
+          }
+        } catch (err) {
+          retryBtn.disabled = false
+          retryBtn.textContent = '重启本地 Host'
+          desc.textContent = err instanceof Error ? err.message : String(err)
+        }
+      })
+    </script>
+  </body>
+</html>

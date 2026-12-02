@@ -8,6 +8,7 @@ import {
   workspaceSnapshotSchema,
   type AdminAuthVerifier,
   type BlobRef,
+  type DeviceKind,
   type Hlc,
   type Ns1Delta,
   type Ns1State,
@@ -107,6 +108,7 @@ export interface ApproveDeviceInput {
   signPubKey: string
   boxPubKey: string
   role: 'trusted' | 'untrusted'
+  deviceKind?: DeviceKind
   label: string
   /** 授权给新设备解密的 secret key 列表（如 ['secret:model']）；缺省授权全部当前未删除 secrets。 */
   grantSecretKeys?: readonly string[]
@@ -146,6 +148,7 @@ export function executeApproveDevice(
     signPubKey: input.signPubKey,
     boxPubKey: input.boxPubKey,
     role: input.role,
+    ...(input.deviceKind !== undefined ? { deviceKind: input.deviceKind } : {}),
     label: input.label,
     tick: ctx.tick,
   })

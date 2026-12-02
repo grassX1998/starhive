@@ -65,7 +65,7 @@ function resolveRelativeTarget(fromRel, spec, fileSet) {
  * 扫描指定根目录中的相对导入强连通分量（循环依赖）。
  * @returns {{ scanned: number, cycles: string[][] }}
  */
-export function findCycles(rootDir, scanDirs = ['packages', 'scripts']) {
+export function findCycles(rootDir, scanDirs = ['packages', 'apps', 'scripts']) {
   const files = walkSources(rootDir, scanDirs)
   const fileSet = new Set(files)
   const adj = new Map()

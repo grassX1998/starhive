@@ -1,0 +1,306 @@
+package dev.starhive.app
+
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.time.Instant
+import java.util.Base64
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+data class PairingEndpoint(val host: String, val port: Int, val webPort: Int?)
+
+data class PairingTokenPayload(
+    val workspaceId: String,
+    val inviteCode: String,
+    val serverPin: String,
+    val webServerPin: String?,
+    val endpoints: List<PairingEndpoint>,
+    val expiresAt: String,
+)
+
+/**
+ * Mirrors `desktopPairingStateSchema` in `packages/protocol/src/workspaceRest.ts`:
+ * - idle
+ * - pending (requestId, sasCode, workspaceId, expiresAt)
+ * - approved (workspaceId, deviceId, role)
+ * - failed (message)
+ */
+sealed class DesktopPairingState {
+    data object Idle : DesktopPairingState()
+    data class Pending(
+        val requestId: String,
+        val sasCode: String,
+        val workspaceId: String,
+        val expiresAt: String,
+    ) : DesktopPairingState()
+
+    data class Approved(
+        val workspaceId: String,
+        val deviceId: String,
+        val role: String,
+    ) : DesktopPairingState()
+
+    data class Failed(val message: String) : DesktopPairingState()
+
+    fun toProtocolJson(): JSONObject = when (this) {
+        is Idle -> JSONObject().put("phase", "idle")
+        is Pending -> JSONObject()
+            .put("phase", "pending")
+            .put("requestId", requestId)
+            .put("sasCode", sasCode)
+            .put("workspaceId", workspaceId)
+            .put("expiresAt", expiresAt)
+        is Approved -> JSONObject()
+            .put("phase", "approved")
+            .put("workspaceId", workspaceId)
+            .put("deviceId", deviceId)
+            .put("role", role)
+        is Failed -> JSONObject()
+            .put("phase", "failed")
+            .put("message", message.ifBlank { "配对失败" })
+    }
+}
+
+/**
+ * Zero-Hub SPKI-pinned pairing client for Android (`deviceKind = "client"`).
+ * Strictly adheres to `@starhive/protocol` `/peer/pair/*`:
+ * - `POST /peer/pair/request` with `{ inviteCode, request }`
+ * - `GET /peer/pair/status/:requestId` with `Authorization: Bearer <pollToken>`
+ */
+class PairingClient(
+    private val vault: IdentityVault,
+    private val onApproved: (workspaceId: String) -> Unit,
+) {
+    companion object {
+        private const val TOKEN_PREFIX = "starhive-pair-v1:"
+        private const val MAX_TOKEN_CHARS = 4096
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    }
+
+    private val scheduler = Executors.newSingleThreadScheduledExecutor()
+    private val pairSeq = AtomicInteger(0)
+
+    @Volatile
+    private var state: DesktopPairingState = DesktopPairingState.Idle
+
+    @Volatile
+    private var pollTask: ScheduledFuture<*>? = null
+
+    fun currentState(): DesktopPairingState = state
+
+    fun decodePairingToken(rawToken: String): PairingTokenPayload {
+        val trimmed = rawToken.trim()
+        require(trimmed.length <= MAX_TOKEN_CHARS) { "配对令牌长度超出上限" }
+        require(trimmed.startsWith(TOKEN_PREFIX)) {
+            "配对令牌格式无效（必须以 starhive-pair-v1: 开头）"
+        }
+        val b64 = trimmed.removePrefix(TOKEN_PREFIX)
+        val jsonText = String(Base64.getUrlDecoder().decode(b64), Charsets.UTF_8)
+        val obj = JSONObject(jsonText)
+        require(obj.optInt("v", 0) == 1) { "不支持的配对令牌版本" }
+        val workspaceId = obj.getString("workspaceId")
+        val inviteCode = obj.getString("inviteCode")
+        val serverPin = obj.getString("serverPin")
+        val webServerPin = obj.optString("webServerPin").takeIf { it.isNotBlank() }
+        val expiresAt = obj.getString("expiresAt")
+
+        require(workspaceId.startsWith("ws_")) { "无效的 workspaceId" }
+        require(CryptoUtils.isValidSpkiPin(serverPin)) { "无效的证书指纹 serverPin（需为 sha256//...）" }
+        if (webServerPin != null) {
+            require(CryptoUtils.isValidSpkiPin(webServerPin)) { "无效的 webServerPin" }
+        }
+        val expiryInstant = runCatching { Instant.parse(expiresAt) }.getOrNull()
+            ?: throw IllegalArgumentException("无效的过期时间 expiresAt")
+        require(expiryInstant.isAfter(Instant.now())) { "配对令牌已过期，请在主节点重新生成" }
+
+        val epArr = obj.getJSONArray("endpoints")
+        val endpoints = ArrayList<PairingEndpoint>()
+        for (i in 0 until epArr.length()) {
+            val ep = epArr.getJSONObject(i)
+            val host = ep.getString("host").trim()
+            val port = ep.getInt("port")
+            val webPort = ep.optInt("webPort", 0).takeIf { it in 1..65535 }
+            if (host.isNotEmpty() && port in 1..65535) {
+                endpoints.add(PairingEndpoint(host, port, webPort))
+            }
+        }
+        require(endpoints.isNotEmpty()) { "配对令牌缺少可用节点地址" }
+        return PairingTokenPayload(workspaceId, inviteCode, serverPin, webServerPin, endpoints, expiresAt)
+    }
+
+    fun startPairing(rawToken: String, label: String): DesktopPairingState {
+        val seq = pairSeq.incrementAndGet()
+        cancelPollOnly()
+
+        val parsed = decodePairingToken(rawToken)
+        val (signedRequest, sasCode) = vault.buildSignedJoinRequest(
+            workspaceId = parsed.workspaceId,
+            inviteCode = parsed.inviteCode,
+            label = label,
+        )
+        // Exact match with `workspacePairSubmitRequestSchema.strict()`: `{ inviteCode, request }`
+        val bodyJson = JSONObject()
+            .put("inviteCode", parsed.inviteCode)
+            .put("request", signedRequest)
+
+        val client = CryptoUtils.getPinnedOkHttpClient(parsed.serverPin)
+        var lastError: Exception? = null
+        for (ep in parsed.endpoints) {
+            try {
+                val url = "https://${formatHost(ep.host)}:${ep.port}/peer/pair/request"
+                val req = Request.Builder()
+                    .url(url)
+                    .post(bodyJson.toString().toRequestBody(JSON_MEDIA))
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    val text = res.body?.string().orEmpty()
+                    if (!res.isSuccessful) {
+                        val errMsg = extractBrokerErrorMessage(text) ?: "配对提交失败 (HTTP ${res.code})"
+                        throw IllegalStateException(errMsg)
+                    }
+                    val resJson = JSONObject(text)
+                    val requestId = resJson.getString("requestId")
+                    val pollToken = resJson.getString("pollToken")
+                    val expiresAt = resJson.optString("expiresAt", parsed.expiresAt)
+                    val nextState = DesktopPairingState.Pending(
+                        requestId = requestId,
+                        sasCode = sasCode,
+                        workspaceId = parsed.workspaceId,
+                        expiresAt = expiresAt,
+                    )
+                    if (pairSeq.get() == seq) {
+                        state = nextState
+                        val webHints = parsed.endpoints.mapNotNull { candidate ->
+                            val wp = candidate.webPort ?: return@mapNotNull null
+                            PairingWebHint(
+                                host = candidate.host,
+                                webPort = wp,
+                                webServerPin = parsed.webServerPin ?: parsed.serverPin,
+                            )
+                        }
+                        schedulePolling(seq, ep, parsed.serverPin, requestId, pollToken, parsed.workspaceId, webHints)
+                    }
+                    return nextState
+                }
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        val errMsg = lastError?.message ?: "无法连接到配对节点，请确认已开启 Tailscale 并处于同一 Tailnet"
+        state = DesktopPairingState.Failed(errMsg)
+        throw IllegalStateException(errMsg, lastError)
+    }
+
+    fun cancelPairing() {
+        pairSeq.incrementAndGet()
+        cancelPollOnly()
+        state = DesktopPairingState.Idle
+    }
+
+    fun markApprovedFromBundle(workspaceId: String, role: String) {
+        pairSeq.incrementAndGet()
+        cancelPollOnly()
+        state = DesktopPairingState.Approved(
+            workspaceId = workspaceId,
+            deviceId = vault.getDeviceId(),
+            role = role,
+        )
+    }
+
+    fun shutdown() {
+        cancelPairing()
+        scheduler.shutdownNow()
+    }
+
+    private fun cancelPollOnly() {
+        pollTask?.cancel(true)
+        pollTask = null
+    }
+
+    private fun schedulePolling(
+        seq: Int,
+        endpoint: PairingEndpoint,
+        serverPin: String,
+        requestId: String,
+        pollToken: String,
+        workspaceId: String,
+        webHints: List<PairingWebHint>,
+    ) {
+        val client = CryptoUtils.getPinnedOkHttpClient(serverPin)
+        val encodedId = URLEncoder.encode(requestId, "UTF-8")
+        val statusUrl = "https://${formatHost(endpoint.host)}:${endpoint.port}/peer/pair/status/$encodedId"
+
+        pollTask = scheduler.scheduleWithFixedDelay({
+            if (pairSeq.get() != seq) {
+                cancelPollOnly()
+                return@scheduleWithFixedDelay
+            }
+            try {
+                // Exact match with `peerServer.ts`: `Authorization: Bearer <pollToken>`
+                val req = Request.Builder()
+                    .url(statusUrl)
+                    .header("Authorization", "Bearer $pollToken")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    val text = res.body?.string().orEmpty()
+                    if (res.code == 401 || res.code == 403 || res.code == 404 || res.code == 410) {
+                        val errMsg = extractBrokerErrorMessage(text) ?: "配对会话已失效 (HTTP ${res.code})"
+                        if (pairSeq.get() == seq) {
+                            state = DesktopPairingState.Failed(errMsg)
+                            cancelPollOnly()
+                        }
+                        return@scheduleWithFixedDelay
+                    }
+                    if (!res.isSuccessful) return@scheduleWithFixedDelay
+                    val json = JSONObject(text)
+                    val status = json.optString("status", "pending")
+                    if (pairSeq.get() != seq) return@scheduleWithFixedDelay
+
+                    when (status) {
+                        "approved" -> {
+                            val snapshot = json.optJSONObject("snapshot")
+                                ?: throw IllegalStateException("approved response missing snapshot")
+                            val role = json.optString("role", "untrusted")
+                            vault.saveSnapshot(snapshot, webHints)
+                            state = DesktopPairingState.Approved(
+                                workspaceId = workspaceId,
+                                deviceId = vault.getDeviceId(),
+                                role = role,
+                            )
+                            cancelPollOnly()
+                            onApproved(workspaceId)
+                        }
+                        "rejected" -> {
+                            val reason = json.optString("reason").takeIf { it.isNotBlank() } ?: "配对请求已被主节点拒绝"
+                            state = DesktopPairingState.Failed(reason)
+                            cancelPollOnly()
+                        }
+                        "expired" -> {
+                            state = DesktopPairingState.Failed("配对请求已过期，请重新生成配对码")
+                            cancelPollOnly()
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Transient network jitter while waiting for approval: retry on next tick
+            }
+        }, 2, 2, TimeUnit.SECONDS)
+    }
+
+    private fun extractBrokerErrorMessage(raw: String): String? {
+        return runCatching {
+            val obj = JSONObject(raw)
+            obj.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+                ?: obj.optString("message").takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    private fun formatHost(host: String): String =
+        if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+}

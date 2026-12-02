@@ -23,7 +23,7 @@ import { createPersistedChatTokenStore } from '../ipcTokenStore.js'
 import { silentLogger, type Logger } from '../log.js'
 import { ChatOpError } from './errors.js'
 import { listChatMetas, readChatMeta } from './log.js'
-import { ensureSocketDir } from './socket-path.js'
+import { ensureSocketDir, isNamedPipePath, windowsNamedPipePath } from './socket-path.js'
 
 /**
  * 分布式解耦边界：Broker 跨项目 Subtask 编排只依赖这两个无状态原语。
@@ -75,7 +75,11 @@ export interface SubtaskIpcServer {
   revokeToken(chatId: string): void
 }
 
-export function subtaskIpcSocketPath(root: string): string {
+export function subtaskIpcSocketPath(
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === 'win32') return windowsNamedPipePath('starhive-subtask', root)
   return join(root, 'state', 'subtask-ipc.sock')
 }
 
@@ -445,17 +449,21 @@ export function createSubtaskIpcServer(options: {
     if (startPromise !== null) return startPromise
     startPromise = (async () => {
       tokenStore.reload()
-      ensureSocketDir(socketPath)
-      await unlink(socketPath).catch(() => undefined)
+      const isPipe = isNamedPipePath(socketPath)
+      if (!isPipe) {
+        ensureSocketDir(socketPath)
+        await unlink(socketPath).catch(() => undefined)
+      }
       await new Promise<void>((resolve, reject) => {
         const srv = createServer(handleConnection)
         srv.on('error', reject)
-        srv.listen(socketPath, () => {
+        const listenTarget = isPipe ? { path: socketPath, exclusive: true } : socketPath
+        srv.listen(listenTarget, () => {
           server = srv
           resolve()
         })
       })
-      await chmod(socketPath, 0o600).catch(() => undefined)
+      if (!isPipe) await chmod(socketPath, 0o600).catch(() => undefined)
       logger.info(`subtask IPC listening on ${socketPath}`)
     })()
     try {
@@ -475,7 +483,9 @@ export function createSubtaskIpcServer(options: {
     if (srv !== null) {
       await new Promise<void>(resolve => srv.close(() => resolve()))
     }
-    await unlink(socketPath).catch(() => undefined)
+    if (!isNamedPipePath(socketPath)) {
+      await unlink(socketPath).catch(() => undefined)
+    }
   }
 
   return {

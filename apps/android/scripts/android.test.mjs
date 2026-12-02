@@ -1,0 +1,241 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import {
+  WORKSPACE_DOMAIN_SEP,
+  buildDeviceLoginSigningPayload,
+  desktopStatusResponseSchema,
+  deviceLoginVerifyRequestSchema,
+  gatewayInfoResponseSchema,
+  spkiPinSchema,
+  workspacePairSubmitRequestSchema,
+} from '@starhive/protocol'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import {
+  computeVersionCode,
+  parseAndroidBuildArgs,
+  resolveAndroidArtifactNames,
+} from '../../../scripts/build-android.mjs'
+import { syncAndroidWebAssets } from './sync-web.mjs'
+
+const scriptDir = dirname(fileURLToPath(import.meta.url))
+const androidDir = resolve(scriptDir, '..')
+const repoRoot = resolve(androidDir, '../..')
+const kotlinDir = join(androidDir, 'android/app/src/main/java/dev/starhive/app')
+
+describe('M6: Android pure client app contracts, protocol schemas & build tooling', () => {
+  const cleanups = []
+
+  afterEach(() => {
+    while (cleanups.length > 0) cleanups.pop()?.()
+  })
+
+  it('syncAndroidWebAssets copies web dist and rejects eager monaco-editor preloads', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'starhive-android-sync-'))
+    cleanups.push(() => rmSync(tmp, { recursive: true, force: true }))
+
+    const src = join(tmp, 'web-dist')
+    const distWeb = join(tmp, 'dist-web')
+    const assetsPub = join(tmp, 'assets-public')
+    mkdirSync(join(src, 'assets'), { recursive: true })
+    writeFileSync(join(src, 'index.html'), '<!doctype html><script type="module" src="/assets/index.js"></script>')
+    writeFileSync(join(src, 'assets/index.js'), 'console.log("ok")')
+
+    await syncAndroidWebAssets({ srcDir: src, distWebDir: distWeb, assetsPublicDir: assetsPub })
+    expect(existsSync(join(distWeb, 'index.html'))).toBe(true)
+    expect(existsSync(join(assetsPub, 'assets/index.js'))).toBe(true)
+
+    writeFileSync(join(src, 'index.html'), '<script src="/assets/monaco-editor.js"></script>')
+    await expect(
+      syncAndroidWebAssets({ srcDir: src, distWebDir: distWeb, assetsPublicDir: assetsPub }),
+    ).rejects.toThrow(/monaco-editor/i)
+  })
+
+  it('build-android.mjs validates args, computes Android versionCode and artifact naming', () => {
+    const parsed = parseAndroidBuildArgs(['--version', 'v1.4.2', '--out', 'dist/apk', '--unsigned'])
+    expect(parsed).toEqual({
+      version: '1.4.2',
+      out: 'dist/apk',
+      unsigned: true,
+      skipWebBuild: false,
+    })
+    expect(() => parseAndroidBuildArgs(['--version', 'not-semver'])).toThrow(/invalid --version/)
+    expect(() => parseAndroidBuildArgs(['--unknown', '1'])).toThrow(/unknown option/)
+    expect(computeVersionCode('1.4.2')).toBe(10402)
+    expect(resolveAndroidArtifactNames('1.4.2')).toEqual({
+      apkName: 'Starhive-1.4.2-android-arm64.apk',
+      sha256Name: 'Starhive-1.4.2-android-arm64.apk.sha256',
+    })
+  })
+
+  it('enforces Android security invariants: backup/transfer disabled, Tailscale query & loopback-only cleartext', () => {
+    const manifest = readFileSync(join(androidDir, 'android/app/src/main/AndroidManifest.xml'), 'utf8')
+    expect(manifest).toContain('android:allowBackup="false"')
+    expect(manifest).toContain('android:dataExtractionRules="@xml/data_extraction_rules"')
+    expect(manifest).toContain('<package android:name="com.tailscale.ipn" />')
+    expect(manifest).toContain('android:networkSecurityConfig="@xml/network_security_config"')
+
+    const extractRules = readFileSync(
+      join(androidDir, 'android/app/src/main/res/xml/data_extraction_rules.xml'),
+      'utf8',
+    )
+    expect(extractRules).toContain('<cloud-backup>')
+    expect(extractRules).toContain('<device-transfer>')
+
+    const netSec = readFileSync(
+      join(androidDir, 'android/app/src/main/res/xml/network_security_config.xml'),
+      'utf8',
+    )
+    expect(netSec).toContain('<base-config cleartextTrafficPermitted="false" />')
+    expect(netSec).toContain('<domain includeSubdomains="false">127.0.0.1</domain>')
+  })
+
+  it('validates exact protocol schemas & byte-level crypto parity against @starhive/protocol', () => {
+    const cryptoKt = readFileSync(join(kotlinDir, 'CryptoUtils.kt'), 'utf8')
+    const vaultKt = readFileSync(join(kotlinDir, 'IdentityVault.kt'), 'utf8')
+    const pairingKt = readFileSync(join(kotlinDir, 'PairingClient.kt'), 'utf8')
+    const proxyKt = readFileSync(join(kotlinDir, 'LocalProxyServer.kt'), 'utf8')
+    const wsKt = readFileSync(join(kotlinDir, 'LoopbackWsBridge.kt'), 'utf8')
+
+    // 1. SPKI pin double-slash format (`sha256//...`) verified with real spkiPinSchema
+    expect(spkiPinSchema.safeParse(`sha256//${'A'.repeat(43)}=`).success).toBe(true)
+    expect(spkiPinSchema.safeParse(`sha256/${'A'.repeat(43)}=`).success).toBe(false)
+    expect(cryptoKt).toContain('Regex("^sha256//[A-Za-z0-9+/]{43}=?$")')
+    expect(cryptoKt).toContain('return "sha256//${Base64.getEncoder().encodeToString(sha256(spkiDer))}"')
+
+    // 2. Pure quoteJsonString (no Android JSONObject.quote call escaping `/`) + exact domain separators
+    expect(cryptoKt).not.toContain('JSONObject.quote(')
+    expect(cryptoKt).toContain('fun quoteJsonString(s: String)')
+    expect(WORKSPACE_DOMAIN_SEP.webLogin).toBe('starhive.ws.v1.webLogin\n')
+    expect(WORKSPACE_DOMAIN_SEP.joinRequest).toBe('starhive.ws.v1.ns3.joinRequest\n')
+    expect(cryptoKt).toContain('const val DOMAIN_SEP_WEB_LOGIN = "starhive.ws.v1.webLogin\\n"')
+    expect(cryptoKt).toContain('const val DOMAIN_SEP_JOIN_REQUEST = "starhive.ws.v1.ns3.joinRequest\\n"')
+
+    const expectedLoginPayload = buildDeviceLoginSigningPayload({
+      workspaceId: 'ws_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+      deviceId: 'dev_1234567890abcdef',
+      nonce: 'nonce-abc',
+    })
+    expect(expectedLoginPayload.startsWith('starhive.ws.v1.webLogin\n')).toBe(true)
+
+    // 3. PairingClient uses exact `{ inviteCode, request }` & `Authorization: Bearer <pollToken>`
+    expect(pairingKt).toContain('.put("inviteCode", parsed.inviteCode)')
+    expect(pairingKt).toContain('.put("request", signedRequest)')
+    expect(pairingKt).toContain('.header("Authorization", "Bearer $pollToken")')
+    const sampleSubmit = workspacePairSubmitRequestSchema.safeParse({
+      inviteCode: 'inv_123',
+      request: {
+        data: {
+          requestId: 'req-1',
+          workspaceId: 'ws_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+          deviceId: 'dev_1234567890abcdef',
+          signPubKey: 'MCowBQYDK2VwAyEAtesttesttesttesttesttesttest=',
+          boxPubKey: 'MCowBQYDK2VuAyEAtesttesttesttesttesttesttest=',
+          hostname: 'Pixel 9',
+          os: 'android',
+          arch: 'arm64',
+          deviceKind: 'client',
+          sasCode: '123456',
+          inviteHash: 'a'.repeat(64),
+          createdAt: '2026-12-02T00:00:00.000Z',
+          expiresAt: '2026-12-03T00:00:00.000Z',
+        },
+        signerDeviceId: 'dev_1234567890abcdef',
+        signature: 'sig',
+      },
+    })
+    expect(sampleSubmit.success).toBe(true)
+
+    // 4. LocalProxyServer cold-start /api/gateway + /api/desktop/* match strict protocol schemas
+    const unpairedGateway = gatewayInfoResponseSchema.safeParse({
+      version: '0.1.0',
+      protocol: 2,
+      startedAt: '2026-12-02T00:00:00.000Z',
+      principal: {
+        kind: 'desktop',
+        id: 'dev_1234567890abcdef',
+        role: 'untrusted',
+        authMethod: 'desktop-ipc',
+      },
+      clientMode: 'unpaired',
+    })
+    expect(unpairedGateway.success).toBe(true)
+    const desktopIdle = desktopStatusResponseSchema.safeParse({
+      mode: 'unpaired',
+      localBrokerAvailable: false,
+      pairing: { phase: 'idle' },
+    })
+    expect(desktopIdle.success).toBe(true)
+    const desktopPending = desktopStatusResponseSchema.safeParse({
+      mode: 'unpaired',
+      localBrokerAvailable: false,
+      pairing: {
+        phase: 'pending',
+        requestId: 'req-1',
+        sasCode: '123456',
+        workspaceId: 'ws_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+        expiresAt: '2026-12-03T00:00:00.000Z',
+      },
+    })
+    expect(desktopPending.success).toBe(true)
+
+    // 5. Device challenge verify uses strict `{ challengeId, deviceId, signature }` (no nonce)
+    expect(
+      deviceLoginVerifyRequestSchema.safeParse({
+        challengeId: 'ch-1',
+        deviceId: 'dev_1234567890abcdef',
+        signature: 'sig',
+      }).success,
+    ).toBe(true)
+    expect(proxyKt).toContain('.put("challengeId", challengeId)')
+    expect(proxyKt).toContain('pathOnly == "/api/devices"')
+    expect(proxyKt).toContain('pathOnly == "/api/gateway"')
+    expect(proxyKt).toContain('headers["origin"] != expectedOrigin')
+    expect(proxyKt).toContain('reqBuilder.header("Origin", baseOrigin)')
+    expect(proxyKt).toContain('X-Starhive-Features')
+    expect(proxyKt).toContain('vault.wipeAllIdentityAndWorkspace()')
+
+    // 6. WebSocket bridge sets upstream Origin, awaits onOpen before 101, and handles continuation frames
+    expect(wsKt).toContain('.header("Origin", upstreamOrigin)')
+    expect(wsKt).toContain('openLatch.await(')
+    expect(wsKt).toContain('0x0 ->')
+    expect(wsKt).toContain('code == 4001 || code == 4002')
+    expect(vaultKt).toContain('AndroidKeyStore')
+    expect(vaultKt).toContain('AtomicFile(')
+  })
+
+  it('StarhiveBridgePlugin exposes 100% method parity with RawAndroidBridge and pins grassX1998/starhive', () => {
+    const bridgeKt = readFileSync(join(kotlinDir, 'StarhiveBridgePlugin.kt'), 'utf8')
+    const clientBridgeTs = readFileSync(
+      join(repoRoot, 'packages/web/src/lib/clientBridge.ts'),
+      'utf8',
+    )
+
+    const requiredMethods = [
+      'getBackendInfo',
+      'scanQrCode',
+      'probeTailnet',
+      'openTailscaleApp',
+      'openExternal',
+      'syncStatusBarTheme',
+      'haptic',
+      'checkForUpdates',
+      'installUpdate',
+      'onBackButton',
+      'onAppResume',
+      'onHostRevoked',
+      'exitApp',
+    ]
+    for (const method of requiredMethods) {
+      expect(clientBridgeTs).toContain(method)
+      expect(bridgeKt).toContain(`${method}:`)
+    }
+    expect(bridgeKt).toContain('https://api.github.com/repos/grassX1998/starhive/releases/latest')
+    expect(bridgeKt).toContain('APK SHA-256 verification failed')
+    expect(bridgeKt).toContain('canRequestPackageInstalls()')
+    expect(bridgeKt).toContain('isNewerSemver(')
+  })
+})

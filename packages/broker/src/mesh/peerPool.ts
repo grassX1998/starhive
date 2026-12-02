@@ -25,9 +25,9 @@ import {
 import { WebSocket, type RawData } from 'ws'
 
 import { silentLogger, type Logger } from '../log.js'
-import { pendingKey, rawToBuffer, type PendingRequest } from '../rpc/clientTypes.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
+import { pendingKey, rawToBuffer, type PendingRequest } from '../shared/wsFrame.js'
 import { createPeerHttpsAgent, fetchPeerInfo } from './peerPoolTransport.js'
 
 export interface PeerPoolCallbacks {
@@ -49,6 +49,8 @@ export interface PeerPoolCallbacks {
   onPeerConnected?(deviceId: string): void
   /** Zero-Hub 模式：收到对端 `workspace.sync` 同步帧。 */
   onWorkspaceSync?(deviceId: string, message: WorkspaceSyncMessage): void
+  /** Zero-Hub 模式：已验证对端明确通知本设备已被吊销（WS close 4002 或握手 403）。 */
+  onSelfRevoked?(byPeerDeviceId: string, reason: string): void
 }
 
 export interface MtlsPeerPoolOptions {
@@ -410,7 +412,18 @@ export class MtlsPeerPool {
       this.logger.debug(`peer link ${link.deviceId} ws error: ${error.message}`)
     })
 
-    ws.on('close', () => {
+    let revokedByPeer = false
+    ws.on('unexpected-response', (_req, res) => {
+      if (link.ws !== ws) return
+      if (res.statusCode === 403) {
+        revokedByPeer = true
+        this.logger.warn(`peer ${link.deviceId} rejected our mTLS handshake with 403 (revoked)`)
+        this.callbacks.onSelfRevoked?.(link.deviceId, 'peer rejected handshake with 403')
+      }
+      ws.terminate()
+    })
+
+    ws.on('close', (code, reasonBuf) => {
       if (link.ws !== ws) return
       link.ws = null
       const wasConnected = link.connected
@@ -427,7 +440,19 @@ export class MtlsPeerPool {
         this.callbacks.onPeerDisconnected(link.deviceId, oldGen)
         this.callbacks.onDeviceChanged(link.summary)
       }
-      if (!this.closed && !link.closing && this.active && !this.isRevoked(link.deviceId)) {
+      if (code === 4002 && !revokedByPeer) {
+        revokedByPeer = true
+        const reason = reasonBuf.toString('utf8') || 'device_revoked'
+        this.logger.warn(`peer ${link.deviceId} closed connection with 4002 (${reason})`)
+        this.callbacks.onSelfRevoked?.(link.deviceId, reason)
+      }
+      if (
+        !revokedByPeer &&
+        !this.closed &&
+        !link.closing &&
+        this.active &&
+        !this.isRevoked(link.deviceId)
+      ) {
         const delay = link.reconnectDelay
         link.reconnectDelay = Math.min(this.reconnectMaxMs, link.reconnectDelay * 2)
         link.reconnectTimer = setTimeout(() => {

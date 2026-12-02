@@ -10,10 +10,10 @@ const CommandPalette = lazyWithRecovery(() =>
   import('./components/CommandPalette').then(module => ({ default: module.CommandPalette })),
 )
 import type { EditorGuard } from './components/editor/EditorWorkspace'
-import { Login } from './components/Login'
 import type { ProjectWorkspaceHandle } from './components/project/ProjectWorkspace'
 import type { TerminalRuntime } from './components/project/terminalTab'
 import { AppArchiveModals } from './components/shell/AppArchiveModals'
+import { renderAppEntryGate } from './components/shell/AppEntryGate'
 import { seedWorkspaceState } from './components/shell/appHelpers'
 import { AppMainContent } from './components/shell/AppMainContent'
 import { AppModals } from './components/shell/AppModals'
@@ -36,6 +36,7 @@ import { useDeviceOperations } from './hooks/useDeviceOperations'
 import { useEnabledEngines } from './hooks/useEnabledEngines'
 import { useProjectChatActions } from './hooks/useProjectChatActions'
 import { useWorkspaceBootstrap } from './hooks/useV1Migration'
+import { useViewportMode } from './hooks/useViewportMode'
 import { useWorkspaceViewModel } from './hooks/useWorkspaceViewModel'
 import { initialAppState, reducer } from './state/appState'
 import {
@@ -60,6 +61,7 @@ export interface AppProps {
 }
 
 export function App(props: AppProps): ReactNode {
+  const viewportMode = useViewportMode()
   const [state, dispatch] = useReducer(reducer, initialAppState, value => ({
     ...value,
     ackedUpdates: readAckedUpdates(),
@@ -165,6 +167,7 @@ export function App(props: AppProps): ReactNode {
     loginBusy,
     login,
     logout,
+    refreshGatewayInfo,
     loadProjects,
     refreshSessions,
     applyUpdateSideEffects,
@@ -172,6 +175,7 @@ export function App(props: AppProps): ReactNode {
   } = useAppConnection({
     api,
     auth: state.auth,
+    clientMode: state.gatewayInfo?.clientMode,
     createSocket: props.createSocket,
     reconnectBaseMs: props.reconnectBaseMs,
     now,
@@ -366,26 +370,35 @@ export function App(props: AppProps): ReactNode {
     [],
   )
 
-  if (state.auth === 'checking') {
-  return (
-      <div className="login">
-        <div className="card" role="status">
-          <span className="spin" aria-hidden="true" /> 正在连接 starhive…
-        </div>
-      </div>
-    )
-  }
-
-  if (state.auth === 'login') {
-  return (
-      <>
-        <Login expired={state.loginExpired} busy={loginBusy} error={loginError} onSubmit={login} />
-        <ToastList toasts={state.toasts} onDismiss={id => dispatch({ type: 'dismiss-toast', id })} />
-      </>
-    )
-  }
-
   const connectionPhase: ConnectionPhase = state.connection
+  const gated = renderAppEntryGate({
+    auth: state.auth,
+    viewportMode,
+    loginExpired: state.loginExpired,
+    loginBusy,
+    loginError,
+    onLogin: login,
+    api,
+    connection,
+    connectionPhase,
+    gatewayInfo: state.gatewayInfo,
+    devices: ws.devices,
+    projects: ws.projects,
+    chatsByDevice,
+    sessionsByDevice: sessionsMap,
+    canWrite,
+    clock,
+    toasts: state.toasts,
+    onDismissToast: id => dispatch({ type: 'dismiss-toast', id }),
+    onRefreshGatewayInfo: refreshGatewayInfo,
+    onCreateShell: (deviceId, cwd) => {
+      void ops.createSession(deviceId, 'shell', cwd, undefined, false)
+    },
+    onRefreshChats: refreshDeviceChats,
+    onToast: showToast,
+    onLogout: logout,
+  })
+  if (gated !== null) return gated
   const openAddDevice = (): void => {
     if (!canWrite) {
       showToast('正在重新连接，稍候…')

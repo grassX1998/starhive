@@ -1,9 +1,31 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 
 import type { BrokerEvtBody, ExecExitReason, ExecStream } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from './log.js'
+import { resolveWindowsDefaultShell } from './sessionBackend.js'
+
+/** 按平台解析 exec 命令行：POSIX 走 `bash -lc`，Windows 原生走 `pwsh`/`powershell`/`cmd`。 */
+export function resolveExecShellCommand(
+  cmd: string,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): { file: string; args: string[]; detached: boolean } {
+  if (platform === 'win32') {
+    const shell = resolveWindowsDefaultShell(env)
+    return {
+      file: shell.exe,
+      args: [...shell.execArgs(cmd)],
+      detached: false,
+    }
+  }
+  return {
+    file: 'bash',
+    args: ['-lc', cmd],
+    detached: true,
+  }
+}
 
 export interface ExecEventSink {
   output(body: BrokerEvtBody<'exec.output'>): void
@@ -171,6 +193,15 @@ export function createExecManager(options: ExecManagerOptions): ExecManager {
 
   function signalProcessGroup(record: ExecRecord, signal: NodeJS.Signals): void {
     if (!isProcessAlive(record.pgid)) return
+    if (process.platform === 'win32') {
+      // Windows 不支持负 PID 进程组信号：SIGTERM 先温柔终止子进程树，SIGKILL 带 /F 强杀。
+      const args =
+        signal === 'SIGKILL'
+          ? ['/PID', String(record.pgid), '/T', '/F']
+          : ['/PID', String(record.pgid), '/T']
+      execFile('taskkill', args, { windowsHide: true, timeout: 3_000 }, () => undefined)
+      return
+    }
     try {
       process.kill(-record.pgid, signal)
     } catch (error) {
@@ -193,11 +224,14 @@ export function createExecManager(options: ExecManagerOptions): ExecManager {
       throw new Error(`exec already running: ${input.execId}`)
     }
 
-    const child = spawn('bash', ['-lc', input.cmd], {
-      detached: true,
+    const mergedEnv = { ...process.env, ...(input.env ?? {}) }
+    const shellCmd = resolveExecShellCommand(input.cmd, process.platform, mergedEnv)
+    const child = spawn(shellCmd.file, shellCmd.args, {
+      detached: shellCmd.detached,
       cwd: input.cwd,
-      env: { ...process.env, ...(input.env ?? {}) },
+      env: mergedEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     })
     const stdout = child.stdout
     const stderr = child.stderr

@@ -1,7 +1,21 @@
+import { execFileSync } from 'node:child_process'
 import { createHash, X509Certificate } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+
+/**
+ * 跨平台执行 pnpm 命令：
+ * - POSIX 直接 `execFileSync('pnpm', args, ...)`；
+ * - Windows（Node 22 CVE-2024-27980 后禁直接 exec `.cmd`）走 `cmd.exe /d /s /c pnpm ...`，无字符串拼接注入风险。
+ */
+export function runPnpm(args, options = {}) {
+  if (process.platform === 'win32') {
+    const comspec = process.env['ComSpec'] || 'cmd.exe'
+    return execFileSync(comspec, ['/d', '/s', '/c', 'pnpm', ...args], options)
+  }
+  return execFileSync('pnpm', args, options)
+}
 
 /** 将前导 `~` 或 `~/` 展开为当前用户主目录。 */
 export function expandHome(filePath) {

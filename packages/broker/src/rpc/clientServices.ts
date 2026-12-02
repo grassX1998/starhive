@@ -6,6 +6,7 @@ import {
   hasScmV1,
   hasSubtasksV1,
   hasTasksV1,
+  isEnginePlatform,
   normalizePlatform,
   projectEnginesForNegotiated,
   type BrokerEvtBody,
@@ -55,6 +56,7 @@ import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import { createTmuxManager, type TmuxManager } from '../tmux.js'
 import { createUpdater, type Updater } from '../updater.js'
 import { createUsageReporter, type UsageReporter } from '../usage/reporter.js'
+import { WindowsConPtySessionManager } from '../win/conptySessionManager.js'
 import {
   unavailableRuntimeProvider,
   type BrokerClientOptions,
@@ -155,18 +157,25 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     random,
   } = params
 
-  const tmux = createTmuxManager({
-    socket: options.tmuxSocket,
-    ...(options.commands !== undefined ? { commands: options.commands } : {}),
-    ...(root !== null ? { managedBinDir: join(root, 'engines', 'bin') } : {}),
-    ...(tmuxManaged
-      ? {
-          managed: true,
-          onServerUnavailable: params.scheduleTmuxProbe,
-        }
-      : {}),
-    logger,
-  })
+  const tmux: TmuxManager =
+    process.platform === 'win32' && root !== null
+      ? new WindowsConPtySessionManager({
+          root,
+          ...(options.commands !== undefined ? { commands: options.commands } : {}),
+          managedBinDir: join(root, 'engines', 'bin'),
+        })
+      : createTmuxManager({
+          socket: options.tmuxSocket,
+          ...(options.commands !== undefined ? { commands: options.commands } : {}),
+          ...(root !== null ? { managedBinDir: join(root, 'engines', 'bin') } : {}),
+          ...(tmuxManaged
+            ? {
+                managed: true,
+                onServerUnavailable: params.scheduleTmuxProbe,
+              }
+            : {}),
+          logger,
+        })
   const exec = createExecManager({
     send: {
       output: body => params.sendEvent('exec.output', body),
@@ -271,7 +280,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
       ? null
       : createEngineManager({
           root,
-          ...(platform !== undefined ? { platform } : {}),
+          ...(isEnginePlatform(platform) ? { platform } : {}),
           ...(systemEngines !== null ? { getProxyEnv: () => systemEngines.proxyEnv() } : {}),
           logger,
         }))

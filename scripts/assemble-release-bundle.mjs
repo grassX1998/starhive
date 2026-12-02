@@ -1,0 +1,213 @@
+#!/usr/bin/env node
+/**
+ * 汇编多平台构建产物为单一 GitHub Release 上传目录，防止同名静默覆盖与缺包发布：
+ * 1. 按子目录递归扫描下载的构建产物；
+ * 2. 合并所有节点构建产出的 `release-index.json`（校验 `releaseVersion` 与 `signerFingerprint` 一致）；
+ * 3. 对字节完全一致的 `release-signing.pub.pem` 去重（若内容不同直接报错）；
+ * 4. 其余任意同名文件碰撞立即报错中止（彻底杜绝 `latest-mac.yml` 等静默覆盖）；
+ * 5. 开启 `--require-full-matrix` 时强校验四端核心资产齐全。
+ */
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+export function parseAssembleArgs(argv) {
+  const opts = {
+    inDir: undefined,
+    outDir: undefined,
+    version: undefined,
+    requireFullMatrix: false,
+  }
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--help' || arg === '-h') return undefined
+    if (arg === '--require-full-matrix') {
+      opts.requireFullMatrix = true
+      continue
+    }
+    const eq = arg.indexOf('=')
+    const flag = eq >= 0 ? arg.slice(0, eq) : arg
+    const val = eq >= 0 ? arg.slice(eq + 1) : argv[++i]
+    if (val === undefined || val.startsWith('--')) {
+      throw new Error(`missing value for ${flag}`)
+    }
+    if (flag === '--in') opts.inDir = val
+    else if (flag === '--out') opts.outDir = val
+    else if (flag === '--version') opts.version = val.trim().replace(/^v/i, '')
+    else throw new Error(`unknown option: ${arg}`)
+  }
+  if (!opts.inDir || !opts.outDir) {
+    throw new Error('--in <dir> and --out <dir> are required')
+  }
+  return opts
+}
+
+async function listFilesRecursive(dir) {
+  const out = []
+  const entries = await readdir(dir, { withFileTypes: true })
+  for (const entry of entries) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      out.push(...(await listFilesRecursive(full)))
+    } else if (entry.isFile()) {
+      out.push({ name: entry.name, full })
+    }
+  }
+  return out
+}
+
+export async function assembleReleaseBundle({
+  inDir,
+  outDir,
+  version,
+  requireFullMatrix = false,
+}) {
+  const srcRoot = resolve(inDir)
+  const destRoot = resolve(outDir)
+  const allFiles = await listFilesRecursive(srcRoot)
+  if (allFiles.length === 0) {
+    throw new Error(`No artifact files found under ${srcRoot}`)
+  }
+
+  await rm(destRoot, { recursive: true, force: true })
+  await mkdir(destRoot, { recursive: true })
+
+  const releaseIndexes = []
+  let pubKeyContent = null
+  const copiedNames = new Map()
+
+  for (const { name, full } of allFiles) {
+    if (name === 'release-index.json') {
+      const parsed = JSON.parse(await readFile(full, 'utf8'))
+      releaseIndexes.push({ full, parsed })
+      continue
+    }
+    if (name === 'release-signing.pub.pem') {
+      const content = await readFile(full, 'utf8')
+      if (pubKeyContent !== null && pubKeyContent.trim() !== content.trim()) {
+        throw new Error(`Conflicting release-signing.pub.pem detected at ${full}`)
+      }
+      pubKeyContent = content
+      continue
+    }
+    if (copiedNames.has(name)) {
+      throw new Error(
+        `Duplicate release asset filename collision: ${name} (${copiedNames.get(name)} vs ${full})`,
+      )
+    }
+    copiedNames.set(name, full)
+    await copyFile(full, join(destRoot, name))
+  }
+
+  if (pubKeyContent !== null) {
+    await writeFile(join(destRoot, 'release-signing.pub.pem'), pubKeyContent, 'utf8')
+    copiedNames.set('release-signing.pub.pem', 'deduped')
+  }
+
+  if (releaseIndexes.length > 0) {
+    const base = releaseIndexes[0].parsed
+    const mergedArtifacts = []
+    const seenKeys = new Set()
+    for (const { full, parsed } of releaseIndexes) {
+      if (parsed.schemaVersion !== 1) {
+        throw new Error(`Unsupported release-index.json schemaVersion in ${full}`)
+      }
+      if (version && parsed.releaseVersion !== version) {
+        throw new Error(
+          `release-index.json version mismatch in ${full}: expected ${version}, got ${parsed.releaseVersion}`,
+        )
+      }
+      if (parsed.releaseVersion !== base.releaseVersion) {
+        throw new Error(
+          `release-index.json releaseVersion mismatch: ${base.releaseVersion} vs ${parsed.releaseVersion}`,
+        )
+      }
+      if (parsed.signerFingerprint !== base.signerFingerprint) {
+        throw new Error(
+          `release-index.json signerFingerprint mismatch: ${base.signerFingerprint} vs ${parsed.signerFingerprint}`,
+        )
+      }
+      for (const art of parsed.artifacts ?? []) {
+        const key = `${art.kind}:${art.platform}:${art.version}`
+        if (seenKeys.has(key)) {
+          throw new Error(`Duplicate artifact entry in release-index.json: ${key}`)
+        }
+        seenKeys.add(key)
+        mergedArtifacts.push(art)
+      }
+    }
+    const merged = {
+      schemaVersion: 1,
+      releaseVersion: base.releaseVersion,
+      generatedAt: new Date().toISOString(),
+      signerFingerprint: base.signerFingerprint,
+      artifacts: mergedArtifacts,
+    }
+    await writeFile(
+      join(destRoot, 'release-index.json'),
+      `${JSON.stringify(merged, null, 2)}\n`,
+      'utf8',
+    )
+    copiedNames.set('release-index.json', 'merged')
+  }
+
+  const names = [...copiedNames.keys()]
+  if (requireFullMatrix) {
+    const ver = version ?? releaseIndexes[0]?.parsed.releaseVersion
+    const checks = [
+      { label: 'linux-x64 broker', match: n => /^starhive-broker-.+-linux-x64\.tgz$/.test(n) },
+      { label: 'darwin-arm64 broker', match: n => /^starhive-broker-.+-darwin-arm64\.tgz$/.test(n) },
+      { label: 'darwin-x64 broker', match: n => /^starhive-broker-.+-darwin-x64\.tgz$/.test(n) },
+      { label: 'win32-x64 broker', match: n => /^starhive-broker-.+-win32-x64\.tgz$/.test(n) },
+      { label: 'launcher', match: n => /^starhive-launcher-.+-any\.tgz$/.test(n) },
+      { label: 'mac arm64 dmg', match: n => /^Starhive-.+-mac-arm64\.dmg$/.test(n) },
+      { label: 'mac x64 dmg', match: n => /^Starhive-.+-mac-x64\.dmg$/.test(n) },
+      { label: 'latest-mac.yml', match: n => n === 'latest-mac.yml' },
+      { label: 'win x64 setup exe', match: n => /^Starhive-Setup-.+-win-x64\.exe$/.test(n) },
+      { label: 'latest.yml', match: n => n === 'latest.yml' },
+      { label: 'android arm64 apk', match: n => /^Starhive-.+-android-arm64\.apk$/.test(n) },
+      { label: 'android arm64 apk sha256', match: n => /^Starhive-.+-android-arm64\.apk\.sha256$/.test(n) },
+      { label: 'release-signing.pub.pem', match: n => n === 'release-signing.pub.pem' },
+      { label: 'release-index.json', match: n => n === 'release-index.json' },
+    ]
+    const missing = checks.filter(c => !names.some(c.match)).map(c => c.label)
+    if (missing.length > 0) {
+      throw new Error(
+        `Incomplete multi-platform release bundle${ver ? ` (v${ver})` : ''}; missing: ${missing.join(', ')}`,
+      )
+    }
+  }
+
+  let totalBytes = 0
+  for (const name of names) {
+    totalBytes += (await stat(join(destRoot, name))).size
+  }
+  return { outDir: destRoot, fileCount: names.length, totalBytes, files: names.sort() }
+}
+
+const isCli =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))
+
+if (isCli) {
+  Promise.resolve()
+    .then(async () => {
+      const opts = parseAssembleArgs(process.argv.slice(2))
+      if (opts === undefined) {
+        process.stdout.write(
+          'Usage: node scripts/assemble-release-bundle.mjs --in <artifactsDir> --out <bundleDir> [--version <semver>] [--require-full-matrix]\n',
+        )
+        return
+      }
+      const res = await assembleReleaseBundle(opts)
+      process.stdout.write(
+        `[assemble-release] assembled ${res.fileCount} files (${res.totalBytes} bytes) into ${res.outDir}\n`,
+      )
+    })
+    .catch(err => {
+      process.stderr.write(
+        `assemble-release failed: ${err instanceof Error ? err.message : String(err)}\n`,
+      )
+      process.exitCode = 1
+    })
+}

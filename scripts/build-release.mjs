@@ -13,14 +13,13 @@
  * launcher 是纯 JS，平台记为 any；gateway 只产出 linux-x64。
  * 另写 dist/release-signing.pub.pem；私钥永不打印。
  */
-import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { expandHome } from './lib/common.mjs'
+import { expandHome, runPnpm } from './lib/common.mjs'
 import { makeVersion as makeRepoVersion, sanitizeSuffix } from './lib/git-version.mjs'
 import {
   assertIntegrity,
@@ -55,7 +54,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 function ensureBuilt(filter, libFile) {
   if (!existsSync(libFile)) {
-    execFileSync('pnpm', ['--filter', filter, 'build'], { cwd: repoRoot, stdio: 'inherit' })
+    runPnpm(['--filter', filter, 'build'], { cwd: repoRoot, stdio: 'inherit' })
   }
 }
 
@@ -79,15 +78,16 @@ const USAGE = `Usage: node scripts/build-release.mjs [options]
   --version <ver>         显式指定发布版本号（如 0.2.0 或 v0.2.0，用于 GitHub Release tag 构建）
   --version-suffix <s>    追加版本后缀（测试造 v1/v2）
   --only <kind>           只构建指定目标，可重复：broker|runtime|launcher
-  --platform <p>          目标平台，可重复：linux-x64|darwin-arm64|darwin-x64
-                          （缺省三个平台都构建；launcher 记为 any）
+  --platform <p>          目标平台，可重复：linux-x64|darwin-arm64|darwin-x64|win32-x64
+                          （缺省按宿主平台构建：POSIX 默认 linux-x64/darwin-*，Windows 默认 win32-x64；launcher 记为 any）
   --cache-dir <dir>       下载缓存目录（默认 ~/.cache/starhive-release，可用 STARHIVE_RELEASE_CACHE 覆盖）
   --help                  显示帮助
 `
 
 const ARTIFACT_KINDS = ['broker', 'runtime', 'launcher']
 /** 可构建的设备平台；launcher 单独记为 any。 */
-const TARGET_PLATFORMS = ['linux-x64', 'darwin-arm64', 'darwin-x64']
+const TARGET_PLATFORMS = ['linux-x64', 'darwin-arm64', 'darwin-x64', 'win32-x64']
+const DEFAULT_POSIX_PLATFORMS = ['linux-x64', 'darwin-arm64', 'darwin-x64']
 const DEFAULT_CACHE_DIR = join(homedir(), '.cache', 'starhive-release')
 const EXPLICIT_VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$/
 
@@ -182,8 +182,10 @@ async function main() {
   }
   const outDir = resolve(repoRoot, parsed.out)
   await mkdir(outDir, { recursive: true })
+  const defaultPlatforms =
+    process.platform === 'win32' ? ['win32-x64'] : DEFAULT_POSIX_PLATFORMS
   const platforms =
-    parsed.platforms.length === 0 ? [...TARGET_PLATFORMS] : [...new Set(parsed.platforms)]
+    parsed.platforms.length === 0 ? [...defaultPlatforms] : [...new Set(parsed.platforms)]
   const cacheDir = resolve(expandHome(parsed.cacheDir))
   const { protocolApi, releaseApi } = await loadWorkspaceApis()
   const { buildBroker, buildRuntime, buildLauncher } = createReleaseBuilders({

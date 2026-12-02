@@ -8,6 +8,7 @@ import {
   ENGINE_NAMES,
   engineLockEntrySchema,
   getAgentPlugin,
+  isEnginePlatform,
   normalizePlatform,
   type EngineAuthStatus,
   type EngineLockEntry,
@@ -98,8 +99,14 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
   const enginesRoot = join(root, 'engines')
   const binRoot = join(enginesRoot, 'bin')
   const lock = normalizeLock(options.lock)
-  const platform =
-    options.platform ?? normalizePlatform(process.platform, process.arch) ?? DEFAULT_ARTIFACT_PLATFORM
+  const detectedPlatform = options.platform ?? normalizePlatform(process.platform, process.arch)
+  const platform: EnginePlatform | undefined =
+    detectedPlatform === undefined
+      ? (isEnginePlatform(DEFAULT_ARTIFACT_PLATFORM) ? DEFAULT_ARTIFACT_PLATFORM : undefined)
+      : isEnginePlatform(detectedPlatform)
+        ? detectedPlatform
+        : undefined
+  const platformLabel = detectedPlatform ?? DEFAULT_ARTIFACT_PLATFORM
   const downloadTimeoutMs = options.downloadTimeoutMs ?? 10 * 60 * 1000
   const maxDownloadFactor = options.maxDownloadFactor ?? 2
   const allowTestUrls = options.allowTestUrls === true
@@ -117,9 +124,9 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
   let scanned = false
 
   function entryFor(engine: EngineName): EngineLockEntry {
-    const entry = lock[engine]?.[platform]
+    const entry = platform !== undefined ? lock[engine]?.[platform] : undefined
     if (entry === undefined) {
-      throw new EngineError('BAD_REQUEST', `${engine} is not available for platform ${platform}`)
+      throw new EngineError('BAD_REQUEST', `${engine} is not available for platform ${platformLabel}`)
     }
     return entry
   }
@@ -269,7 +276,9 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
       meta?.bin ??
       (activeTarget !== undefined && activeTarget !== null && activeTarget.version === version
         ? activeTarget.bin
-        : lock[engine]?.[platform]?.bin)
+        : platform !== undefined
+          ? lock[engine]?.[platform]?.bin
+          : undefined)
     if (relBin === undefined || !isSafeRelativeBin(relBin)) return null
     const binPath = join(versionDir(engine, version), ...relBin.split('/'))
     return (await isExecutableFile(binPath)) ? binPath : null
@@ -302,7 +311,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     const activeTarget = await readActiveTarget(engine)
     const versions = await listInstalledVersions(engine, activeTarget)
     const targetVer = activeTarget?.version
-    const locked = lock[engine]?.[platform]?.version
+    const locked = platform !== undefined ? lock[engine]?.[platform]?.version : undefined
     const active =
       (targetVer !== undefined ? versions.find(v => v.version === targetVer) : undefined) ??
       (locked !== undefined ? versions.find(v => v.version === locked) : undefined) ??
@@ -456,6 +465,9 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     let entry: EngineLockEntry
     let customTarget = false
     if (lockEntry !== undefined) {
+      if (platform === undefined) {
+        throw new EngineError('BAD_REQUEST', `${engine} is not available for platform ${platformLabel}`)
+      }
       entry = validateCustomEngineLockEntry({
         engine,
         version,
@@ -548,7 +560,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
         throw error
       }
       const keep = new Set<string>()
-      const locked = lock[engine]?.[platform]?.version
+      const locked = platform !== undefined ? lock[engine]?.[platform]?.version : undefined
       if (locked !== undefined) keep.add(locked)
       const active = activeBins.get(engine)?.version
       if (active !== undefined) keep.add(active)

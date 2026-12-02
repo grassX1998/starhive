@@ -1,0 +1,320 @@
+import type { ChatSummary } from '@starhive/protocol'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+
+import { useChatSubscription } from '../components/chat/useChatSubscription'
+import type { UiConnection } from '../conn/UiConnection'
+import { getClientBridge } from '../lib/clientBridge'
+import { chatTitle } from '../state/chatStore'
+import { Button } from '../ui'
+import { MobileBottomSheet } from './MobileBottomSheet'
+import { MobileDiffSheet } from './MobileDiffSheet'
+import { MobileInteractionDock } from './MobileInteractionDock'
+
+export interface MobileChatPageProps {
+  connection: UiConnection | null
+  deviceId: string
+  deviceHostname: string
+  projectPath: string
+  summary: ChatSummary
+  connectionOpen: boolean
+  deviceOnline: boolean
+  onBack: () => void
+  onOpenTerminal: () => void
+  onToast: (message: string) => void
+}
+
+/**
+ * Android / 移动端全屏单栏对话详情页：
+ * - 复用 `useChatSubscription` 实时订阅消息流，默认折叠工具组为单行胶囊；
+ * - 未决审批/提问自动吸底停靠在输入栏正上方（`MobileInteractionDock`）；
+ * - 顶部提供 Plan / Diff / 更多 Bottom Sheet 快捷入口；
+ * - 监听 `window.visualViewport` 动态贴合软键盘顶缘。
+ */
+export function MobileChatPage(props: MobileChatPageProps): ReactNode {
+  const bridge = useMemo(() => getClientBridge(), [])
+  const [draft, setDraft] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [sheet, setSheet] = useState<'none' | 'plan' | 'diff' | 'more'>('none')
+  const [keyboardOffset, setKeyboardOffset] = useState(0)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+
+  const { state } = useChatSubscription({
+    connection: props.connection,
+    deviceId: props.deviceId,
+    chatId: props.summary.chatId,
+    connectionOpen: props.connectionOpen,
+    deviceOnline: props.deviceOnline,
+    engine: props.summary.engine,
+    summary: props.summary,
+    onNotice: props.onToast,
+  })
+
+  const planTasks = state.plan?.tasks ?? []
+  const isRunning = state.turnState === 'running'
+
+  useEffect(() => {
+    const vv = window.visualViewport
+    if (!vv) return
+    const sync = (): void => {
+      const gap = Math.max(0, window.innerHeight - vv.height - vv.offsetTop)
+      setKeyboardOffset(gap)
+    }
+    vv.addEventListener('resize', sync)
+    vv.addEventListener('scroll', sync)
+    return () => {
+      vv.removeEventListener('resize', sync)
+      vv.removeEventListener('scroll', sync)
+    }
+  }, [])
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [state.items.length])
+
+  const handleSend = async (): Promise<void> => {
+    const text = draft.trim()
+    if (!text || props.connection === null || busy) return
+    setBusy(true)
+    try {
+      await props.connection.sendChat(props.deviceId, props.summary.chatId, text)
+      setDraft('')
+      bridge.haptic('light')
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleStop = async (): Promise<void> => {
+    if (props.connection === null) return
+    bridge.haptic('warning')
+    try {
+      await props.connection.interruptChat(props.deviceId, props.summary.chatId)
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  const handleApprove = async (
+    requestId: string,
+    decision: 'once' | 'session' | 'reject',
+  ): Promise<void> => {
+    if (props.connection === null) return
+    setBusy(true)
+    try {
+      await props.connection.approveChat(props.deviceId, props.summary.chatId, requestId, decision)
+      bridge.haptic('success')
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleAnswer = async (
+    requestId: string,
+    answer: { answers: Record<string, string[]> } | { cancel: true },
+  ): Promise<void> => {
+    if (props.connection === null) return
+    setBusy(true)
+    try {
+      await props.connection.chatAnswer(props.deviceId, props.summary.chatId, requestId, answer)
+      bridge.haptic('success')
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const title = chatTitle(state) || props.summary.title?.trim() || `${props.summary.engine} 对话`
+
+  return (
+    <div
+      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, paddingBottom: keyboardOffset }}
+      data-testid="mobile-chat-page"
+    >
+      <header className="m-appbar">
+        <button type="button" className="m-icon-btn" aria-label="返回" onClick={props.onBack}>
+          ←
+        </button>
+        <div className="m-appbar-title">
+          <strong>{title}</strong>
+          <small>
+            {props.deviceHostname} ·{' '}
+            {props.projectPath.split(/[\\/]/).filter(Boolean).pop() ?? props.projectPath}
+          </small>
+        </div>
+        <button type="button" className="m-icon-btn" onClick={() => setSheet('plan')}>
+          Plan
+        </button>
+        <button type="button" className="m-icon-btn" onClick={() => setSheet('diff')}>
+          Diff
+        </button>
+        <button type="button" className="m-icon-btn" aria-label="更多操作" onClick={() => setSheet('more')}>
+          ⋯
+        </button>
+      </header>
+
+      <div ref={scrollRef} className="m-scroll">
+        {state.items.length === 0 ? (
+          <div className="muted small" style={{ textAlign: 'center', marginTop: 28 }}>
+            暂无消息，在下方输入指令开始对话。
+          </div>
+        ) : (
+          state.items.map(item => {
+            if (item.kind === 'user') {
+              return (
+                <div key={item.id} style={{ marginBottom: 10, marginLeft: 32, padding: '10px 12px', borderRadius: 12, background: 'var(--accent, #3b82f6)', color: '#fff', fontSize: 14, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                  {item.text}
+                </div>
+              )
+            }
+            if (item.kind === 'assistant') {
+              return (
+                <div key={item.id} style={{ marginBottom: 10, padding: '10px 12px', borderRadius: 12, background: 'var(--bg-2, #151820)', border: '1px solid var(--line, rgba(255,255,255,0.08))', fontSize: 14, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                  {item.text}
+                </div>
+              )
+            }
+            if (item.kind === 'tool') {
+              return (
+                <details key={item.id} style={{ marginBottom: 8, padding: '8px 10px', borderRadius: 10, background: 'rgba(148,163,184,0.08)', fontSize: 12 }}>
+                  <summary style={{ cursor: 'pointer' }}>{item.name} · {item.status}</summary>
+                  {item.summary ? <pre className="m-diff-pre" style={{ marginTop: 6 }}>{item.summary}</pre> : null}
+                </details>
+              )
+            }
+            if (item.kind === 'notice') {
+              return (
+                <div
+                  key={item.id}
+                  role={item.tone === 'error' ? 'alert' : 'status'}
+                  className={item.tone === 'error' ? 'mark-err small' : 'muted small'}
+                  style={{ marginBottom: 8, padding: '8px 10px', borderRadius: 8 }}
+                >
+                  {item.text}
+                </div>
+              )
+            }
+            if (item.kind === 'reasoning') {
+              return (
+                <details
+                  key={item.id}
+                  style={{ marginBottom: 8, padding: '6px 10px', borderRadius: 8, fontSize: 12 }}
+                >
+                  <summary className="muted" style={{ cursor: 'pointer' }}>
+                    思考过程{item.draft ? '（生成中…）' : ''}
+                  </summary>
+                  <div className="muted" style={{ marginTop: 4, whiteSpace: 'pre-wrap' }}>
+                    {item.text}
+                  </div>
+                </details>
+              )
+            }
+            if (item.kind === 'diff') {
+              return (
+                <div
+                  key={item.id}
+                  className="muted small"
+                  style={{ marginBottom: 8, padding: '6px 10px', borderRadius: 8 }}
+                >
+                  变更文件：{item.path}（+{item.added} / -{item.removed}）
+                </div>
+              )
+            }
+            return null
+          })
+        )}
+        {state.error !== undefined ? (
+          <div className="mark-err small" role="alert" style={{ padding: '8px 10px' }}>
+            对话错误：{state.error.message}
+          </div>
+        ) : null}
+      </div>
+
+      <MobileInteractionDock
+        approvals={state.approvals}
+        {...(state.questions !== undefined ? { questions: state.questions } : {})}
+        busy={busy}
+        onApprove={(id, dec) => void handleApprove(id, dec)}
+        onAnswer={(id, ans) => void handleAnswer(id, ans)}
+      />
+
+      <div className="m-composer">
+        <textarea
+          aria-label="输入消息"
+          rows={1}
+          value={draft}
+          onChange={e => setDraft(e.target.value)}
+          placeholder="给 Agent 发送指令…"
+        />
+        {isRunning ? (
+          <Button
+            size="sm"
+            style={{ minHeight: 40, background: 'var(--err, #ef4444)', color: '#fff' }}
+            onClick={() => void handleStop()}
+          >
+            停止
+          </Button>
+        ) : (
+          <Button
+            variant="primary"
+            size="sm"
+            style={{ minHeight: 40 }}
+            disabled={!draft.trim() || busy || !props.connectionOpen}
+            onClick={() => void handleSend()}
+          >
+            发送
+          </Button>
+        )}
+      </div>
+
+      <MobileBottomSheet open={sheet === 'plan'} title="计划进度 (Plan)" onClose={() => setSheet('none')}>
+        {planTasks.length > 0 ? (
+          <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+            {planTasks.map((task, i) => (
+              <li
+                key={i}
+                style={{
+                  padding: '8px 0',
+                  borderBottom: '1px solid var(--line, rgba(255,255,255,0.08))',
+                  fontSize: 13,
+                }}
+              >
+                {task.status === 'completed' ? '✅' : task.status === 'in_progress' ? '🔄' : '⬜'}{' '}
+                {task.text}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="muted small">当前对话尚未生成结构化计划步骤。</div>
+        )}
+      </MobileBottomSheet>
+
+      <MobileDiffSheet
+        open={sheet === 'diff'}
+        deviceId={props.deviceId}
+        projectPath={props.projectPath}
+        connection={props.connection}
+        onClose={() => setSheet('none')}
+      />
+
+      <MobileBottomSheet open={sheet === 'more'} title="对话操作" onClose={() => setSheet('none')}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <Button
+            style={{ minHeight: 44 }}
+            onClick={() => {
+              setSheet('none')
+              props.onOpenTerminal()
+            }}
+          >
+            打开该项目终端
+          </Button>
+        </div>
+      </MobileBottomSheet>
+    </div>
+  )
+}

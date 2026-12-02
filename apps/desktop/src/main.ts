@@ -1,0 +1,411 @@
+import { existsSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import {
+  BrowserWindow,
+  Menu,
+  Tray,
+  app,
+  ipcMain,
+  nativeImage,
+  protocol,
+  safeStorage,
+  session,
+  shell,
+  type IpcMainInvokeEvent,
+} from 'electron'
+
+import { DesktopHostManager } from './hostManager.js'
+import { DesktopIdentityVault } from './identityVault.js'
+import {
+  attachToLocalBroker,
+  probeLocalBroker,
+  type AttachedLocalBrokerHandle,
+} from './localBrokerProbe.js'
+import {
+  DESKTOP_APP_ORIGIN,
+  DESKTOP_APP_SCHEME,
+  DESKTOP_SESSION_COOKIE,
+  DESKTOP_SPLASH_PATH,
+  handleDesktopProtocolRequest,
+  isAllowedNavigationUrl,
+  rewriteDesktopBackendHeaders,
+} from './protocolHandler.js'
+import {
+  buildApplicationMenuTemplate,
+  buildTrayMenuTemplate,
+  isSafeExternalUrl,
+} from './trayAndMenu.js'
+import type { DesktopBackendTarget, DesktopBridgePublicInfo } from './types.js'
+import { createDesktopUpdater } from './updater.js'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const APP_ROOT = resolve(HERE, '..')
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: DESKTOP_APP_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+])
+
+function resolveResourcesDir(): string {
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
+  if (app.isPackaged && typeof resourcesPath === 'string' && existsSync(resourcesPath)) {
+    return resourcesPath
+  }
+  return join(APP_ROOT, 'resources')
+}
+
+async function clearStaleAuthCookies(): Promise<void> {
+  for (const name of ['starhive_session', DESKTOP_SESSION_COOKIE]) {
+    try {
+      const cookies = await session.defaultSession.cookies.get({ name })
+      for (const cookie of cookies) {
+        const domain = (cookie.domain ?? '127.0.0.1').replace(/^\./, '')
+        const scheme = cookie.secure ? 'https' : 'http'
+        const path = cookie.path ?? '/'
+        await session.defaultSession.cookies.remove(`${scheme}://${domain}${path}`, name)
+      }
+    } catch {
+      // 忽略清理异常，不影响启动。
+    }
+  }
+}
+
+async function bootstrap(): Promise<void> {
+  if (!app.requestSingleInstanceLock()) {
+    app.quit()
+    return
+  }
+
+  let mainWin: BrowserWindow | null = null
+  let tray: Tray | null = null
+  let attachedHandle: AttachedLocalBrokerHandle | null = null
+  let localBrokerAvailable = false
+  let hostManager: DesktopHostManager | null = null
+  let isQuitting = false
+  let cleanupCompleted = false
+
+  const resourcesDir = resolveResourcesDir()
+  const webDir = join(resourcesDir, 'web')
+  const hostScriptPath = join(resourcesDir, 'host', 'desktop-host.mjs')
+  const splashPath = join(APP_ROOT, 'renderer', 'splash.html')
+  // Electron sandbox:true 要求 preload 必须为 CommonJS（.cjs）。
+  const preloadPath = join(HERE, 'preload.cjs')
+
+  const getMainWebContentsId = (): number | null =>
+    mainWin !== null && !mainWin.isDestroyed() ? mainWin.webContents.id : null
+
+  // 唯一事实源：模式 A 挂载目标优先，否则直接读取 hostManager 实时状态（崩溃后立即为 null）。
+  const getActiveTarget = (): DesktopBackendTarget | null =>
+    attachedHandle?.target ?? hostManager?.getTarget() ?? null
+
+  const stopAttachedHandle = async (): Promise<void> => {
+    const handle = attachedHandle
+    attachedHandle = null
+    if (handle !== null) {
+      await handle.close().catch(() => undefined)
+    }
+  }
+
+  const stopAllBackends = async (): Promise<void> => {
+    await stopAttachedHandle()
+    await hostManager?.stop().catch(() => undefined)
+  }
+
+  const showWindow = (): void => {
+    if (mainWin === null || mainWin.isDestroyed()) return
+    if (mainWin.isMinimized()) mainWin.restore()
+    mainWin.show()
+    mainWin.focus()
+  }
+
+  const loadSplash = (mode: 'loading' | 'crash', message?: string): void => {
+    if (mainWin === null || mainWin.isDestroyed()) return
+    const params = new URLSearchParams({ mode })
+    if (message !== undefined && message.length > 0) params.set('message', message.slice(0, 300))
+    void mainWin.loadURL(`${DESKTOP_APP_ORIGIN}${DESKTOP_SPLASH_PATH}?${params.toString()}`)
+  }
+
+  app.on('second-instance', () => showWindow())
+
+  await app.whenReady()
+  await clearStaleAuthCookies()
+
+  // 默认拒绝摄像头、麦克风、地理位置等浏览器敏感权限请求。
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => {
+    callback(false)
+  })
+
+  const userDataDir = app.getPath('userData')
+  const vault = new DesktopIdentityVault(userDataDir, safeStorage)
+
+  const updater = createDesktopUpdater({
+    isPackaged: app.isPackaged,
+    onBeforeInstall: async () => {
+      isQuitting = true
+      await stopAllBackends()
+      cleanupCompleted = true
+    },
+    onStateChange: state => {
+      if (mainWin !== null && !mainWin.isDestroyed()) {
+        mainWin.webContents.send('starhive:updateState', state)
+      }
+    },
+  })
+
+  protocol.handle(DESKTOP_APP_SCHEME, req =>
+    handleDesktopProtocolRequest(req, {
+      webDir,
+      splashHtmlPath: splashPath,
+      getTarget: getActiveTarget,
+    }),
+  )
+
+  // 仅对本机回环 WebSocket 通道注入内存凭据；HTTP API 一律走 starhive-app://app/api/* 代理。
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ['ws://127.0.0.1:*/*'] },
+    (details, callback) => {
+      const requestHeaders = rewriteDesktopBackendHeaders(details, {
+        getMainWebContentsId,
+        getTarget: getActiveTarget,
+      })
+      callback({ requestHeaders })
+    },
+  )
+
+  const createMainWindow = (): BrowserWindow => {
+    const win = new BrowserWindow({
+      width: 1280,
+      height: 840,
+      minWidth: 900,
+      minHeight: 620,
+      show: true,
+      title: 'Starhive',
+      ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' } : {}),
+      webPreferences: {
+        preload: preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true,
+        webviewTag: false,
+      },
+    })
+
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (isSafeExternalUrl(url)) {
+        void shell.openExternal(url)
+      }
+      return { action: 'deny' }
+    })
+
+    win.webContents.on('will-attach-webview', (...args: unknown[]) => {
+      const event = args[0] as { preventDefault(): void } | undefined
+      event?.preventDefault()
+    })
+
+    win.webContents.on('will-navigate', (...args: unknown[]) => {
+      const event = args[0] as { preventDefault(): void } | undefined
+      const url = typeof args[1] === 'string' ? args[1] : ''
+      if (isAllowedNavigationUrl(url)) return
+      event?.preventDefault()
+      if (isSafeExternalUrl(url)) {
+        void shell.openExternal(url)
+      }
+    })
+
+    win.on('close', (...args: unknown[]) => {
+      const event = args[0] as { preventDefault(): void } | undefined
+      if (!isQuitting && process.platform === 'darwin') {
+        event?.preventDefault()
+        win.hide()
+      }
+    })
+
+    return win
+  }
+
+  mainWin = createMainWindow()
+  loadSplash('loading')
+
+  const startOrRestartHost = async (): Promise<void> => {
+    await stopAttachedHandle()
+    if (hostManager === null) {
+      hostManager = new DesktopHostManager({
+        execPath: process.execPath,
+        hostScriptPath,
+        dataRoot: userDataDir,
+        webDir,
+        version: app.getVersion(),
+        vault,
+        localBrokerAvailable: () => localBrokerAvailable,
+        onCrash: info => {
+          loadSplash('crash', `本地 Host 异常退出（code=${String(info.code)}）`)
+        },
+        onRevoked: reason => {
+          if (mainWin !== null && !mainWin.isDestroyed()) {
+            mainWin.webContents.send('starhive:hostRevoked', reason)
+          }
+        },
+      })
+    }
+    await hostManager.restart()
+    if (mainWin !== null && !mainWin.isDestroyed()) {
+      await mainWin.loadURL(`${DESKTOP_APP_ORIGIN}/`)
+    }
+  }
+
+  const assertMainSender = (event: IpcMainInvokeEvent): void => {
+    const mainId = getMainWebContentsId()
+    const frameUrl = event.senderFrame?.url ?? ''
+    if (mainId === null || event.sender.id !== mainId || !isAllowedNavigationUrl(frameUrl)) {
+      throw new Error('unauthorized IPC sender')
+    }
+  }
+
+  ipcMain.handle('starhive:getBackendInfo', (event): DesktopBridgePublicInfo => {
+    assertMainSender(event)
+    const target = getActiveTarget()
+    return {
+      platform: process.platform,
+      arch: process.arch,
+      version: app.getVersion(),
+      isPackaged: app.isPackaged,
+      wsBaseUrl: target?.wsOrigin ?? null,
+      mode: target?.mode ?? 'unpaired',
+      localBrokerAvailable,
+    }
+  })
+
+  ipcMain.handle('starhive:openExternal', async (event, rawUrl: unknown) => {
+    assertMainSender(event)
+    if (typeof rawUrl !== 'string' || !isSafeExternalUrl(rawUrl)) return false
+    await shell.openExternal(rawUrl)
+    return true
+  })
+
+  ipcMain.handle('starhive:probeLocalBroker', async event => {
+    assertMainSender(event)
+    const probe = await probeLocalBroker()
+    localBrokerAvailable = probe.available
+    return {
+      available: probe.available,
+      brokerRoot: probe.brokerRoot,
+      ...(probe.deviceId !== undefined ? { deviceId: probe.deviceId } : {}),
+    }
+  })
+
+  ipcMain.handle('starhive:attachLocalBroker', async (event, brokerRoot: unknown) => {
+    assertMainSender(event)
+    try {
+      const nextHandle = await attachToLocalBroker({
+        ...(typeof brokerRoot === 'string' && brokerRoot.trim().length > 0
+          ? { brokerRoot: brokerRoot.trim() }
+          : {}),
+      })
+      await stopAllBackends()
+      attachedHandle = nextHandle
+      if (mainWin !== null && !mainWin.isDestroyed()) {
+        await mainWin.loadURL(`${DESKTOP_APP_ORIGIN}/`)
+      }
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  ipcMain.handle('starhive:restartHost', async event => {
+    assertMainSender(event)
+    try {
+      loadSplash('loading')
+      await startOrRestartHost()
+      return { ok: true }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      loadSplash('crash', msg)
+      return { ok: false, error: msg }
+    }
+  })
+
+  ipcMain.handle('starhive:checkForUpdates', async event => {
+    assertMainSender(event)
+    return updater.checkForUpdates()
+  })
+
+  ipcMain.handle('starhive:installUpdate', async event => {
+    assertMainSender(event)
+    await updater.installAndRestart()
+  })
+
+  const menuCallbacks = {
+    onShowWindow: showWindow,
+    onRestartHost: () => {
+      loadSplash('loading')
+      void startOrRestartHost().catch(err =>
+        loadSplash('crash', err instanceof Error ? err.message : String(err)),
+      )
+    },
+    onCheckUpdates: () => {
+      void updater.checkForUpdates()
+    },
+    onQuit: () => {
+      isQuitting = true
+      app.quit()
+    },
+  }
+
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate(buildApplicationMenuTemplate(process.platform, menuCallbacks)),
+  )
+
+  try {
+    tray = new Tray(nativeImage.createEmpty())
+    tray.setToolTip('Starhive')
+    tray.setContextMenu(Menu.buildFromTemplate(buildTrayMenuTemplate(menuCallbacks)))
+    tray.on('click', showWindow)
+  } catch {
+    // 无托盘支持的桌面环境静默降级。
+  }
+
+  app.on('activate', () => showWindow())
+
+  app.on('before-quit', (...args: unknown[]) => {
+    isQuitting = true
+    if (cleanupCompleted) return
+    const event = args[0] as { preventDefault(): void } | undefined
+    event?.preventDefault()
+    tray?.destroy()
+    tray = null
+    void stopAllBackends().finally(() => {
+      cleanupCompleted = true
+      app.quit()
+    })
+  })
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      isQuitting = true
+      app.quit()
+    }
+  })
+
+  const probe = await probeLocalBroker().catch(() => ({ available: false }))
+  localBrokerAvailable = probe.available
+
+  try {
+    await startOrRestartHost()
+  } catch (error) {
+    loadSplash('crash', error instanceof Error ? error.message : String(error))
+  }
+}
+
+void bootstrap()

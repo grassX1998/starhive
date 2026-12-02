@@ -24,11 +24,12 @@ import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import { WORKSPACE_TAILNET_POLICY_KEY, type WorkspaceTailnetPolicyRecord } from '../tailnet/index.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
+import { computeCertSpkiPin } from '../workspace/pairing.js'
 import type { MtlsPeerPool } from './peerPool.js'
 import { createWorkspacePeerPool } from './peerPoolFactory.js'
 import { MeshPeerRouter } from './peerRouter.js'
 import type { DeviceRuntime, WebConfigController } from './peerSession.js'
-import { createZeroHubWebController } from './zeroHubWebController.js'
+import { createZeroHubWebController, type PairingAdvertiseInfo } from './zeroHubWebController.js'
 
 const NODE_CONFIG_VERSION = 1
 
@@ -51,6 +52,7 @@ export interface LocalWebServiceOptions {
   directReleases?: BrokerDirectReleaseService | null
   getSelfSummary: () => DeviceSummary
   getTailnetIp?: () => string | undefined
+  getPeerPort?: () => number
   resolvePeerEndpoint?: (entry: PeerDirectoryEntry) => { host: string; port: number } | null
   initialConfig?: Partial<NodeWebConfig>
   onConfigChanged?: (config: NodeWebConfig) => void
@@ -144,6 +146,7 @@ export class LocalWebService implements WebConfigController {
   private server: MeshWebServer | null = null
   private boundPort = 0
   private boundHosts: string[] = []
+  private activePeerPort = 0
   private closing = false
 
   constructor(options: LocalWebServiceOptions) {
@@ -156,9 +159,26 @@ export class LocalWebService implements WebConfigController {
     let uiHubRef: MeshUiHub | null = null
     let routerRef: MeshPeerRouter | null = null
 
+    const wsRuntime = options.workspace ?? null
     this.auth = new LocalWebAuth({
-      getVerifier: () => options.workspace?.store.getSnapshot().ns1.webAuth.data.verifier,
+      getVerifier: () => wsRuntime?.store.getSnapshot().ns1.webAuth.data.verifier,
+      ...(wsRuntime !== null
+        ? {
+            deviceChallenge: {
+              getWorkspaceId: () => wsRuntime.workspaceId,
+              getActiveMember: deviceId => wsRuntime.getActiveMemberInfo(deviceId),
+              verifySignature: input => wsRuntime.verifyDeviceLoginSignature(input),
+            },
+          }
+        : {}),
     })
+    if (wsRuntime !== null) {
+      wsRuntime.addListeners({
+        onDeviceRevoked: deviceId => {
+          this.server?.disconnectDeviceSessions(deviceId, 'device_revoked')
+        },
+      })
+    }
 
     const callbacks = {
       onDeviceChanged: (summary: DeviceSummary) => {
@@ -301,6 +321,10 @@ export class LocalWebService implements WebConfigController {
     this.server?.reloadTls(material)
   }
 
+  setPeerPort(port: number): void {
+    if (Number.isInteger(port) && port > 0) this.activePeerPort = port
+  }
+
   notifyLocalChatsChanged(): void {
     this.uiHub.chatsChanged(this.options.selfDeviceId)
   }
@@ -357,6 +381,47 @@ export class LocalWebService implements WebConfigController {
     await this.router.close()
   }
 
+  /** 为本机桌面壳提供一键挂载：确保 loopback Web 开启并签发一次性登录票据与目标地址。 */
+  async attachDesktopLocal(): Promise<{ url: string; ticket: string; expiresAt: string; serverPin?: string }> {
+    if (this.server === null) {
+      await this.setConfig({ enabled: true, bind: this.config.bind, port: this.config.port })
+    }
+    const { ticket, expiresAt } = this.auth.issueTicket()
+    const base = `https://127.0.0.1:${this.boundPort}`
+    const mat = this.resolveWebTls()
+    return {
+      url: base,
+      ticket,
+      expiresAt,
+      ...(mat !== null ? { serverPin: computeCertSpkiPin(mat.certPem) } : {}),
+    }
+  }
+
+  private resolvePairingAdvertiseInfo(): PairingAdvertiseInfo | undefined {
+    const ws = this.options.workspace ?? null
+    if (ws === null) return undefined
+    const peerTls = ws.tlsMaterial
+    if (peerTls === null) return undefined
+    const peerPort =
+      this.activePeerPort > 0 ? this.activePeerPort : (this.options.getPeerPort?.() ?? 8445)
+    if (peerPort <= 0) return undefined
+    const hosts: string[] = []
+    const tip = this.options.getTailnetIp?.()
+    if (tip !== undefined && tip !== '' && tip !== '127.0.0.1') hosts.push(tip)
+    if (!hosts.includes('127.0.0.1')) hosts.push('127.0.0.1')
+    const webPort = this.boundPort > 0 ? this.boundPort : undefined
+    const webMat = this.resolveWebTls()
+    return {
+      endpoints: hosts.map(host => ({
+        host,
+        port: peerPort,
+        ...(webPort !== undefined && this.boundHosts.includes(host) ? { webPort } : {}),
+      })),
+      serverPin: computeCertSpkiPin(peerTls.certPem),
+      ...(webMat !== null ? { webServerPin: computeCertSpkiPin(webMat.certPem) } : {}),
+    }
+  }
+
   private resolveWebTls(): DeviceTlsMaterial | null {
     return loadTrustedWebTlsFromDisk(this.options.root) ?? this.options.workspace?.tlsMaterial ?? null
   }
@@ -407,6 +472,7 @@ export class LocalWebService implements WebConfigController {
               directReleases: this.options.directReleases ?? null,
               router: this.router,
               uiHub: this.uiHub,
+              getPairingAdvertiseInfo: () => this.resolvePairingAdvertiseInfo(),
             }),
             onTailnetPolicyPublished: async res => {
               if (!ws.isTrusted) return

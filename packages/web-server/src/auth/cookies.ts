@@ -1,4 +1,5 @@
 export const ADMIN_COOKIE_NAME = 'starhive_session'
+export const DESKTOP_COOKIE_NAME = 'starhive_desktop_session'
 
 export function parseCookie(header: string | undefined, name: string): string | undefined {
   if (!header) return undefined

@@ -23,14 +23,13 @@ import {
   writeChildPid,
 } from './staleChild'
 import {
-  atomicSymlink,
   currentLink,
   currentReleasePath,
   readTxn,
   releasePath,
   sameRelease,
+  setCurrentLink,
   stateDir,
-  toLinkTarget,
   TxnCorruptError,
   txnPath,
   updateLogPath,
@@ -208,7 +207,7 @@ export class Launcher {
     const current = currentReleasePath(this.root)
     if (!sameRelease(this.root, current, to)) {
       this.log('current_relinked', { from: current, to })
-      atomicSymlink(toLinkTarget(this.root, to), currentLink(this.root))
+      setCurrentLink(this.root, to)
     }
     this.beginConfirm(txn)
   }
@@ -223,7 +222,7 @@ export class Launcher {
         this.halt('expected_release_missing', txn)
       }
       this.log('current_relinked', { from: current, to: expected })
-      atomicSymlink(toLinkTarget(this.root, expected), currentLink(this.root))
+      setCurrentLink(this.root, expected)
     }
     this.runCurrent(txn)
   }
@@ -295,7 +294,8 @@ export class Launcher {
     opts: { gen?: number; txn?: UpdateTxn | null } = {},
   ): ChildState {
     const txn = opts.txn ?? null
-    const entry = path.join(currentLink(this.root), 'main.mjs')
+    const currentDir = currentReleasePath(this.root) ?? currentLink(this.root)
+    const entry = path.join(currentDir, 'main.mjs')
     if (!existsSync(entry)) {
       this.halt('no_current_entry', txn)
     }
@@ -311,6 +311,7 @@ export class Launcher {
         cwd: this.root,
         env,
         detached: true,
+        windowsHide: true,
         stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
       })
     } catch (error) {
@@ -515,7 +516,7 @@ export class Launcher {
     if (!existsSync(releasePath(this.root, from))) {
       this.halt('from_missing_during_rollback', rolling)
     }
-    atomicSymlink(toLinkTarget(this.root, from), currentLink(this.root))
+    setCurrentLink(this.root, from)
     const rolled = writeTxn(this.root, { ...rolling, phase: 'rolled_back' })
     this.log('rolled_back', { txnId: rolled.txnId })
     this.mode = 'post_rollback'
