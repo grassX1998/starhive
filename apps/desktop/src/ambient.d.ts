@@ -44,7 +44,7 @@ declare module 'electron' {
     }
     webRequest: {
       onBeforeSendHeaders(
-        filter: { urls: string[] },
+        filter: { urls: string[]; types?: string[] },
         listener: (
           details: { url: string; webContentsId?: number; requestHeaders: Record<string, string> },
           callback: (response: { cancel?: boolean; requestHeaders?: Record<string, string> }) => void,

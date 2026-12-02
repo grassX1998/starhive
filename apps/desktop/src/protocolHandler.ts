@@ -164,7 +164,7 @@ async function proxyApiRequestToBackend(
     origin: target.origin,
     cookie: target.cookieHeader,
   }
-  for (const key of ['accept', 'content-type', 'x-requested-with']) {
+  for (const key of ['accept', 'content-type', 'x-requested-with', 'x-starhive-features']) {
     const val = request.headers.get(key)
     if (val !== null) forwardHeaders[key] = val
   }
@@ -296,7 +296,7 @@ export function rewriteDesktopBackendHeaders(
     return details.requestHeaders
   }
   if (
-    parsed.protocol !== 'ws:' ||
+    (parsed.protocol !== 'ws:' && parsed.protocol !== 'http:') ||
     parsed.hostname !== '127.0.0.1' ||
     parsed.port !== String(target.wsPort) ||
     parsed.pathname !== '/ws/ui'

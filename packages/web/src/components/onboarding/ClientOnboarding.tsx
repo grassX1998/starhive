@@ -1,10 +1,22 @@
 import type { DesktopStatusResponse } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import type { ApiClient } from '../../api/client'
+import { isApiError, type ApiClient } from '../../api/client'
 import { getClientBridge, type TailnetProbeInfo } from '../../lib/clientBridge'
 import { humanError } from '../../lib/errors'
 import { Button } from '../../ui'
+
+function formatLocalAttachError(raw: string | undefined): string {
+  const msg = raw?.trim() ?? ''
+  if (!msg) return '挂载本机节点失败，请稍后重试。'
+  if (msg.includes('EADDRINUSE')) {
+    return `本机节点 Web 端口已被占用，请更换端口或升级本机节点后重试（${msg}）`
+  }
+  if (msg.includes('unsupported control action')) {
+    return '当前本机节点版本过旧，请先将本机 Starhive 节点升级到最新版后重试。'
+  }
+  return `挂载本机节点失败：${msg}`
+}
 
 export interface ClientOnboardingProps {
   api: ApiClient
@@ -176,7 +188,10 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
     try {
       if (bridge.supportsLocalBrokerAttach) {
         const res = await bridge.attachLocalBroker()
-        if (!res.ok) throw new Error(res.error ?? '挂载本机 Broker 失败')
+        if (!res.ok) {
+          setErrorText(formatLocalAttachError(res.error))
+          return
+        }
         onToast?.('已免密挂载本机 Starhive 节点')
         notifyPairedOnce()
         return
@@ -185,7 +200,11 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
       setStatus(next)
       if (next.mode === 'attached') notifyPairedOnce()
     } catch (error) {
-      setErrorText(humanError(error))
+      if (!isApiError(error) && error instanceof Error && error.message.trim().length > 0) {
+        setErrorText(formatLocalAttachError(error.message))
+      } else {
+        setErrorText(humanError(error))
+      }
     } finally {
       setBusy(false)
     }

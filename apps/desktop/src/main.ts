@@ -171,8 +171,9 @@ async function bootstrap(): Promise<void> {
   )
 
   // 仅对本机回环 WebSocket 通道注入内存凭据；HTTP API 一律走 starhive-app://app/api/* 代理。
+  // 注意：Chromium Match Pattern 不支持 `:*` 端口通配符，省略端口即匹配 127.0.0.1 的全部端口。
   session.defaultSession.webRequest.onBeforeSendHeaders(
-    { urls: ['ws://127.0.0.1:*/*'] },
+    { urls: ['ws://127.0.0.1/*', 'http://127.0.0.1/*'], types: ['webSocket'] },
     (details, callback) => {
       const requestHeaders = rewriteDesktopBackendHeaders(details, {
         getMainWebContentsId,
@@ -190,7 +191,9 @@ async function bootstrap(): Promise<void> {
       minHeight: 620,
       show: true,
       title: 'Starhive',
-      ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' } : {}),
+      ...(process.platform === 'darwin'
+        ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 14, y: 12 } }
+        : {}),
       webPreferences: {
         preload: preloadPath,
         contextIsolation: true,

@@ -110,6 +110,20 @@ export function detectHostKind(): ClientHostKind {
   return 'browser'
 }
 
+/**
+ * 首帧前将桌面壳宿主的平台标识同步到 `<html data-desktop-platform="...">`，
+ * 以便 CSS 为 macOS `hiddenInset` 窗口红绿灯预留安全区与拖动条。
+ */
+export function initDesktopPlatformAttr(): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  const platform = window.__STARHIVE_DESKTOP__?.platform
+  if (typeof platform === 'string' && platform.length > 0) {
+    document.documentElement.dataset.desktopPlatform = platform
+  } else {
+    delete document.documentElement.dataset.desktopPlatform
+  }
+}
+
 export function getClientBridge(): ClientBridge {
   const kind = detectHostKind()
   const desktop = typeof window !== 'undefined' ? window.__STARHIVE_DESKTOP__ : undefined

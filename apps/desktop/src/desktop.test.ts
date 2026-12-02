@@ -138,9 +138,11 @@ describe('M3 apps/desktop unit, security & integration tests', () => {
     // Mock local backend covering 200, 204, HEAD & Set-Cookie stripping
     let seenCookie = ''
     let seenOrigin = ''
+    let seenFeatures = ''
     const srv = createHttpServer((req, res) => {
       seenCookie = String(req.headers.cookie ?? '')
       seenOrigin = String(req.headers.origin ?? '')
+      seenFeatures = String(req.headers['x-starhive-features'] ?? '')
       if (req.url === '/api/empty') {
         res.statusCode = 204
         res.end()
@@ -167,12 +169,15 @@ describe('M3 apps/desktop unit, security & integration tests', () => {
     }
 
     const apiRes = await handleDesktopProtocolRequest(
-      new Request(`${DESKTOP_APP_ORIGIN}/api/info?x=1`),
+      new Request(`${DESKTOP_APP_ORIGIN}/api/info?x=1`, {
+        headers: { 'x-starhive-features': 'chat.v3,task.v1' },
+      }),
       { webDir, getTarget: () => target },
     )
     expect(apiRes.status).toBe(200)
     expect(seenCookie).toBe(`${DESKTOP_SESSION_COOKIE}=${secret}`)
     expect(seenOrigin).toBe(target.origin)
+    expect(seenFeatures).toBe('chat.v3,task.v1')
     expect(apiRes.headers.get('set-cookie')).toBeNull()
 
     const res204 = await handleDesktopProtocolRequest(
@@ -187,18 +192,29 @@ describe('M3 apps/desktop unit, security & integration tests', () => {
     )
     expect(resHead.status).toBe(200)
 
-    // WS header injection: strictly requires mainWinId + Origin===DESKTOP_APP_ORIGIN + ws://127.0.0.1:<wsPort>/ws/ui
-    const allowed = rewriteDesktopBackendHeaders(
-      {
-        url: `ws://127.0.0.1:${addr.port}/ws/ui`,
-        webContentsId: 42,
-        requestHeaders: { Origin: DESKTOP_APP_ORIGIN },
-      },
-      { getMainWebContentsId: () => 42, getTarget: () => target },
-    )
-    expect(allowed['Cookie']).toBe(`${DESKTOP_SESSION_COOKIE}=${secret}`)
-    expect(allowed['Origin']).toBe(`http://127.0.0.1:${addr.port}`)
-    expect(allowed['Host']).toBe(`127.0.0.1:${addr.port}`)
+    // WS header injection: strictly requires mainWinId + Origin===DESKTOP_APP_ORIGIN + 127.0.0.1:<wsPort>/ws/ui
+    for (const wsUrl of [
+      `ws://127.0.0.1:${addr.port}/ws/ui`,
+      `http://127.0.0.1:${addr.port}/ws/ui?features=chat.v3`,
+    ]) {
+      const allowed = rewriteDesktopBackendHeaders(
+        {
+          url: wsUrl,
+          webContentsId: 42,
+          requestHeaders: { Origin: DESKTOP_APP_ORIGIN },
+        },
+        { getMainWebContentsId: () => 42, getTarget: () => target },
+      )
+      expect(allowed['Cookie']).toBe(`${DESKTOP_SESSION_COOKIE}=${secret}`)
+      expect(allowed['Origin']).toBe(`http://127.0.0.1:${addr.port}`)
+      expect(allowed['Host']).toBe(`127.0.0.1:${addr.port}`)
+    }
+
+    // Main process webRequest filter must not use invalid Chromium port wildcard `:*`
+    const mainSrc = readFileSync(new URL('./main.ts', import.meta.url), 'utf8')
+    expect(mainSrc).not.toContain('ws://127.0.0.1:*/*')
+    expect(mainSrc).toContain("urls: ['ws://127.0.0.1/*', 'http://127.0.0.1/*']")
+    expect(mainSrc).toContain('trafficLightPosition:')
 
     // Cross-origin iframe inside same mainWin must NOT receive secret
     const iframeAttack = rewriteDesktopBackendHeaders(

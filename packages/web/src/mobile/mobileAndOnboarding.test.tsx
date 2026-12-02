@@ -9,6 +9,7 @@ import type { ApiClient } from '../api/client'
 import type { UiConnection } from '../conn/UiConnection'
 import { ClientOnboarding } from '../components/onboarding/ClientOnboarding'
 import { SettingsWorkspacePane } from '../components/settings/SettingsWorkspacePane'
+import { initDesktopPlatformAttr } from '../lib/clientBridge'
 import { buildQrSvgData, encodeQrMatrix } from '../lib/qrSvg'
 import { computeSimpleUnifiedDiff } from './MobileDiffSheet'
 import { MobileShell } from './MobileShell'
@@ -19,6 +20,7 @@ afterEach(() => {
   cleanup()
   delete window.__STARHIVE_ANDROID__
   delete window.__STARHIVE_DESKTOP__
+  delete document.documentElement.dataset.desktopPlatform
 })
 
 /** 独立验证 ISO/IEC 18004 矩阵结构：两份 Format Info 一致、V7+ 第 6 行/列对齐图案完整、解掩码还原 Byte 模式载荷。 */
@@ -444,5 +446,55 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
       expect(content).not.toMatch(/from\s+['"][^'"]*(?:monaco|EditorWorkspace)[^'"]*['"]/)
       expect(content).not.toMatch(/import\s*\(\s*['"][^'"]*(?:monaco|EditorWorkspace)[^'"]*['"]/)
     }
+  })
+
+  it('ClientOnboarding surfaces real local broker attach errors and initDesktopPlatformAttr tags macOS desktop', async () => {
+    const attachLocalBroker = vi.fn().mockResolvedValue({
+      ok: false,
+      error: 'listen EADDRINUSE: address already in use 127.0.0.1:8443',
+    })
+    window.__STARHIVE_DESKTOP__ = {
+      platform: 'darwin',
+      arch: 'arm64',
+      getBackendInfo: async () => ({
+        platform: 'darwin',
+        arch: 'arm64',
+        version: '0.25.0',
+        isPackaged: true,
+        wsBaseUrl: null,
+        mode: 'unpaired',
+        localBrokerAvailable: true,
+      }),
+      openExternal: async () => true,
+      probeLocalBroker: async () => ({
+        available: true,
+        brokerRoot: '/Users/demo/.local/share/starhive-broker2',
+        deviceId: 'dev_local_mac',
+      }),
+      attachLocalBroker,
+      restartHost: async () => ({ ok: true }),
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+    }
+
+    initDesktopPlatformAttr()
+    expect(document.documentElement.dataset.desktopPlatform).toBe('darwin')
+
+    const api = {
+      getDesktopStatus: vi.fn().mockResolvedValue({
+        mode: 'unpaired',
+        localBrokerAvailable: true,
+        pairing: { phase: 'idle' },
+      }),
+    } as unknown as ApiClient
+
+    render(<ClientOnboarding api={api} onPaired={vi.fn()} />)
+    const attachBtn = await screen.findByRole('button', { name: '挂载本机节点' })
+    fireEvent.click(attachBtn)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('端口已被占用')
+    expect(alert.textContent).toContain('EADDRINUSE')
+    expect(alert.textContent).not.toContain('无法连接 starhive 服务')
   })
 })
