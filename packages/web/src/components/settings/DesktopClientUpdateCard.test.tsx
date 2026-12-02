@@ -85,4 +85,79 @@ describe('DesktopClientUpdateCard & StatusBar desktop update indicator', () => {
     fireEvent.click(btn)
     expect(onInstall).toHaveBeenCalledTimes(1)
   })
+
+  it('renders hot-update copy without shell restart for OTA bundle updates in card and StatusBar', async () => {
+    let listener: ((state: DesktopUpdateState) => void) | null = null
+    let currentVersion = '0.28.0'
+    const installUpdate = vi.fn().mockImplementation(async () => {
+      currentVersion = '0.29.0'
+    })
+
+    window.__STARHIVE_DESKTOP__ = {
+      platform: 'win32',
+      arch: 'x64',
+      getBackendInfo: async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        version: currentVersion,
+        shellVersion: '0.28.0',
+        bundleSource: currentVersion === '0.29.0' ? 'bundle' : 'builtin',
+        isPackaged: true,
+        wsBaseUrl: 'ws://127.0.0.1:9999',
+        mode: 'paired',
+        localBrokerAvailable: false,
+      }),
+      openExternal: async () => true,
+      probeLocalBroker: async () => ({ available: false, brokerRoot: '' }),
+      attachLocalBroker: async () => ({ ok: false }),
+      restartHost: async () => ({ ok: true }),
+      getUpdateState: async () => ({ status: 'idle' }),
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate,
+      onUpdateState: cb => {
+        listener = cb
+        return () => {
+          listener = null
+        }
+      },
+    }
+
+    render(<DesktopClientUpdateCard />)
+    expect(await screen.findByText(/桌面客户端 · v0\.28\.0/)).toBeTruthy()
+
+    act(() => {
+      listener?.({ status: 'downloading', version: '0.29.0', progress: 65, mode: 'hot' })
+    })
+    expect(screen.getByText(/正在下载热更新包 v0\.29\.0（65%）/)).toBeTruthy()
+
+    act(() => {
+      listener?.({ status: 'downloaded', version: '0.29.0', progress: 100, mode: 'hot' })
+    })
+    expect(screen.getByText(/无需重装客户端/)).toBeTruthy()
+    const hotBtn = screen.getByRole('button', { name: /立即热更新 v0\.29\.0/ })
+    fireEvent.click(hotBtn)
+    expect(installUpdate).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText(/桌面客户端 · v0\.29\.0/)).toBeTruthy()
+
+    cleanup()
+    const onInstall = vi.fn()
+    render(
+      <StatusBar
+        connection="open"
+        gatewayUpdating={false}
+        gatewayVersion="0.28.0"
+        gatewayUpdateAvailable={undefined}
+        deviceId={undefined}
+        projectPath={undefined}
+        devices={[]}
+        desktopUpdate={{ status: 'downloaded', version: '0.29.0', progress: 100, mode: 'hot' }}
+        onInstallDesktopUpdate={onInstall}
+        onOpenUpdates={vi.fn()}
+      />,
+    )
+    const barBtn = screen.getByTestId('desktop-update-restart-btn')
+    expect(barBtn.textContent).toContain('热更新客户端 v0.29.0')
+    fireEvent.click(barBtn)
+    expect(onInstall).toHaveBeenCalledTimes(1)
+  })
 })

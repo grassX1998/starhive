@@ -49,6 +49,9 @@ export interface DesktopHostManagerOptions {
  */
 export class DesktopHostManager {
   private readonly options: DesktopHostManagerOptions
+  private hostScriptPath: string
+  private webDir: string
+  private version: string
   private child: ChildProcess | null = null
   private target: DesktopBackendTarget | null = null
   private stopping = false
@@ -57,6 +60,16 @@ export class DesktopHostManager {
 
   constructor(options: DesktopHostManagerOptions) {
     this.options = options
+    this.hostScriptPath = options.hostScriptPath
+    this.webDir = options.webDir
+    this.version = options.version
+  }
+
+  /** 热更新切换运行时路径（下一次 `start` / `restart` 生效）。 */
+  updateRuntime(next: { hostScriptPath: string; webDir: string; version: string }): void {
+    this.hostScriptPath = next.hostScriptPath
+    this.webDir = next.webDir
+    this.version = next.version
   }
 
   getTarget(): DesktopBackendTarget | null {
@@ -102,7 +115,7 @@ export class DesktopHostManager {
     const spawnFn = this.options.spawnImpl ?? spawn
     const startupTimeoutMs = this.options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS
 
-    const child = spawnFn(this.options.execPath, [this.options.hostScriptPath], {
+    const child = spawnFn(this.options.execPath, [this.hostScriptPath], {
       env: {
         ...process.env,
         ELECTRON_RUN_AS_NODE: '1',
@@ -158,8 +171,8 @@ export class DesktopHostManager {
           sendIpc({
             type: 'desktop-init',
             root: this.options.dataRoot,
-            webDir: this.options.webDir,
-            version: this.options.version,
+            webDir: this.webDir,
+            version: this.version,
             secret,
             ...(initialIdentity !== undefined ? { identity: initialIdentity } : {}),
             localBrokerAvailable: this.options.localBrokerAvailable?.() ?? false,

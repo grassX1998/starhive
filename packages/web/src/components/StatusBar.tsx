@@ -63,7 +63,8 @@ export function StatusBar(props: StatusBarProps): ReactNode {
       {props.desktopUpdate?.status === 'downloading' ? (
         <span className="sb warn" role="status" data-testid="desktop-update-status">
           <span className="spin" aria-hidden="true" />
-          客户端下载中 {props.desktopUpdate.progress ?? 0}%
+          {props.desktopUpdate.mode === 'hot' ? '客户端热更新下载中' : '客户端下载中'}{' '}
+          {props.desktopUpdate.progress ?? 0}%
         </span>
       ) : props.desktopUpdate?.status === 'downloaded' ? (
         <button
@@ -71,10 +72,15 @@ export function StatusBar(props: StatusBarProps): ReactNode {
           className="sb warn"
           data-testid="desktop-update-restart-btn"
           onClick={props.onInstallDesktopUpdate ?? props.onOpenUpdates}
-          title="点击立即重启并安装新版桌面客户端"
+          title={
+            props.desktopUpdate.mode === 'hot'
+              ? '点击立即原地热更新桌面客户端（无需重装）'
+              : '点击立即重启并安装新版桌面客户端'
+          }
         >
           <Icon name="up" />
-          重启更新客户端 v{props.desktopUpdate.version ?? ''}
+          {props.desktopUpdate.mode === 'hot' ? '热更新客户端' : '重启更新客户端'} v
+          {props.desktopUpdate.version ?? ''}
         </button>
       ) : null}
       <button

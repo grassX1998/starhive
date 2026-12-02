@@ -16,6 +16,12 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron'
 
+import {
+  DesktopBundleManager,
+  createDesktopBundleUpdater,
+  loadDesktopBundleTrust,
+  type DesktopRuntimePaths,
+} from './bundleManager.js'
 import { DesktopHostManager } from './hostManager.js'
 import { DesktopIdentityVault } from './identityVault.js'
 import {
@@ -97,8 +103,6 @@ async function bootstrap(): Promise<void> {
   let cleanupCompleted = false
 
   const resourcesDir = resolveResourcesDir()
-  const webDir = join(resourcesDir, 'web')
-  const hostScriptPath = join(resourcesDir, 'host', 'desktop-host.mjs')
   const splashPath = join(APP_ROOT, 'renderer', 'splash.html')
   // Electron sandbox:true 要求 preload 必须为 CommonJS（.cjs）。
   const preloadPath = join(HERE, 'preload.cjs')
@@ -150,6 +154,49 @@ async function bootstrap(): Promise<void> {
   const userDataDir = app.getPath('userData')
   const vault = new DesktopIdentityVault(userDataDir, safeStorage)
   const prefsStore = new DesktopPreferencesStore(userDataDir)
+  const bundleManager = new DesktopBundleManager({
+    resourcesDir,
+    userDataDir,
+    shellVersion: app.getVersion(),
+  })
+  let activeRuntime: DesktopRuntimePaths = bundleManager.resolveStartupRuntime()
+  let lastRuntimeActivatedAt = Date.now()
+  const bundleTrust = loadDesktopBundleTrust(resourcesDir, userDataDir)
+
+  const emitUpdateState = (state: Parameters<Parameters<typeof createDesktopUpdater>[0]['onStateChange']>[0]): void => {
+    if (mainWin !== null && !mainWin.isDestroyed()) {
+      mainWin.webContents.send('starhive:updateState', state)
+    }
+  }
+
+  const applyHotBundle = async (nextRuntime: DesktopRuntimePaths): Promise<void> => {
+    activeRuntime = nextRuntime
+    lastRuntimeActivatedAt = Date.now()
+    if (attachedHandle === null && hostManager !== null) {
+      hostManager.updateRuntime({
+        hostScriptPath: nextRuntime.hostScriptPath,
+        webDir: nextRuntime.webDir,
+        version: nextRuntime.version,
+      })
+      await hostManager.restart()
+    }
+    await session.defaultSession.clearCache().catch(() => undefined)
+    if (mainWin !== null && !mainWin.isDestroyed()) {
+      await mainWin.loadURL(`${DESKTOP_APP_ORIGIN}/`)
+    }
+  }
+
+  const bundleUpdater =
+    bundleTrust.trustedPublicKeys.length > 0
+      ? createDesktopBundleUpdater({
+          bundleManager,
+          trustedPublicKeys: bundleTrust.trustedPublicKeys,
+          shellApiVersion: bundleTrust.shellApiVersion,
+          userDataDir,
+          onStateChange: emitUpdateState,
+          onApplyHotBundle: applyHotBundle,
+        })
+      : undefined
 
   const updater = createDesktopUpdater({
     isPackaged: app.isPackaged,
@@ -159,21 +206,18 @@ async function bootstrap(): Promise<void> {
     userDataDir,
     execPath: process.execPath,
     exitApp: () => app.exit(0),
+    ...(bundleUpdater !== undefined ? { bundleUpdater } : {}),
     onBeforeInstall: async () => {
       isQuitting = true
       await stopAllBackends()
       cleanupCompleted = true
     },
-    onStateChange: state => {
-      if (mainWin !== null && !mainWin.isDestroyed()) {
-        mainWin.webContents.send('starhive:updateState', state)
-      }
-    },
+    onStateChange: emitUpdateState,
   })
 
   protocol.handle(DESKTOP_APP_SCHEME, req =>
     handleDesktopProtocolRequest(req, {
-      webDir,
+      getWebDir: () => activeRuntime.webDir,
       splashHtmlPath: splashPath,
       getTarget: getActiveTarget,
     }),
@@ -254,13 +298,21 @@ async function bootstrap(): Promise<void> {
     if (hostManager === null) {
       hostManager = new DesktopHostManager({
         execPath: process.execPath,
-        hostScriptPath,
+        hostScriptPath: activeRuntime.hostScriptPath,
         dataRoot: userDataDir,
-        webDir,
-        version: app.getVersion(),
+        webDir: activeRuntime.webDir,
+        version: activeRuntime.version,
         vault,
         localBrokerAvailable: () => localBrokerAvailable,
         onCrash: info => {
+          // 热更新包启动后 30 秒内异常崩溃时自动回滚至安全版本并恢复服务
+          if (activeRuntime.source === 'bundle' && Date.now() - lastRuntimeActivatedAt < 30_000) {
+            const fallback = bundleManager.rollbackActiveBundle()
+            void applyHotBundle(fallback).catch(() => {
+              loadSplash('crash', `本地 Host 异常退出（code=${String(info.code)}），已回滚至 v${fallback.version}`)
+            })
+            return
+          }
           loadSplash('crash', `本地 Host 异常退出（code=${String(info.code)}）`)
         },
         onRevoked: reason => {
@@ -271,6 +323,12 @@ async function bootstrap(): Promise<void> {
         onIdentityPersisted: () => {
           prefsStore.update({ preferredMode: 'paired' })
         },
+      })
+    } else {
+      hostManager.updateRuntime({
+        hostScriptPath: activeRuntime.hostScriptPath,
+        webDir: activeRuntime.webDir,
+        version: activeRuntime.version,
       })
     }
     await hostManager.restart()
@@ -316,7 +374,9 @@ async function bootstrap(): Promise<void> {
     return {
       platform: process.platform,
       arch: process.arch,
-      version: app.getVersion(),
+      version: activeRuntime.version,
+      shellVersion: activeRuntime.shellVersion,
+      bundleSource: activeRuntime.source,
       isPackaged: app.isPackaged,
       wsBaseUrl: target?.wsOrigin ?? null,
       mode: target?.mode ?? 'unpaired',
@@ -447,8 +507,24 @@ async function bootstrap(): Promise<void> {
 
   try {
     await startInitialOrReconnectBackend()
+    if (activeRuntime.source === 'bundle') {
+      bundleManager.confirmActiveBundle()
+    }
   } catch (error) {
-    loadSplash('crash', error instanceof Error ? error.message : String(error))
+    if (activeRuntime.source === 'bundle') {
+      activeRuntime = bundleManager.rollbackActiveBundle()
+      lastRuntimeActivatedAt = Date.now()
+      try {
+        await startInitialOrReconnectBackend()
+      } catch (rollbackErr) {
+        loadSplash(
+          'crash',
+          rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
+        )
+      }
+    } else {
+      loadSplash('crash', error instanceof Error ? error.message : String(error))
+    }
   }
 
   updater.startAutoCheck()

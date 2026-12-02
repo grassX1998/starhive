@@ -1,5 +1,6 @@
 import type { AutoUpdater } from 'electron-updater'
 
+import type { DesktopBundleUpdaterController } from './bundleManager.js'
 import {
   createMacSelfUpdater,
   isDeveloperIdSignedMacApp,
@@ -41,6 +42,8 @@ export interface DesktopUpdaterOptions {
   /** 测试可注入签名检查与 macOS 自更新构造器。 */
   isDeveloperIdSigned?: (appBundlePath: string) => Promise<boolean>
   macSelfUpdaterFactory?: typeof createMacSelfUpdater
+  /** 可选纯 JS 业务包热更新引擎（优先尝试热更新，仅在不兼容当前壳时回退整包更新）。 */
+  bundleUpdater?: DesktopBundleUpdaterController
 }
 
 async function defaultLoadAutoUpdater(): Promise<AutoUpdater | null> {
@@ -59,6 +62,7 @@ async function defaultLoadAutoUpdater(): Promise<AutoUpdater | null> {
  */
 export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpdaterController {
   let state: DesktopUpdateState = { status: 'idle' }
+  let activeSource: 'bundle' | 'shell' = 'shell'
   let initialized = false
   let updaterInstance: AutoUpdater | null = null
   let macSelfUpdater: MacSelfUpdaterController | null = null
@@ -69,6 +73,13 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
     state = next
     options.onStateChange(next)
     return next
+  }
+
+  const getCurrentState = (): DesktopUpdateState => {
+    if (activeSource === 'bundle' && options.bundleUpdater !== undefined) {
+      return options.bundleUpdater.getState()
+    }
+    return macSelfUpdater !== null ? macSelfUpdater.getState() : state
   }
 
   const canUseMacSelfUpdater = (): boolean =>
@@ -166,6 +177,24 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
   }
 
   const checkForUpdates = async (): Promise<DesktopUpdateState> => {
+    if (!options.isPackaged) return getCurrentState()
+
+    // 1. 优先尝试跨平台纯 JS 热更新包（免下载 mac/win 安装包、秒级原地切换）
+    if (options.bundleUpdater !== undefined) {
+      activeSource = 'bundle'
+      const outcome = await options.bundleUpdater.checkAndDownload()
+      if (
+        outcome.kind === 'up-to-date' ||
+        outcome.kind === 'downloaded' ||
+        outcome.kind === 'error'
+      ) {
+        return options.bundleUpdater.getState()
+      }
+      // requires-shell-update 或 unavailable：无缝回退到整包壳更新器
+      activeSource = 'shell'
+    }
+
+    // 2. 整包壳更新（Windows NSIS / macOS Developer ID / macOS 无证书自更新）
     const engine = await ensureInit()
     if (engine === 'mac-self' && macSelfUpdater !== null) {
       return macSelfUpdater.checkForUpdates()
@@ -184,10 +213,11 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
   }
 
   const runBackgroundCheck = (): void => {
+    const current = getCurrentState()
     if (
-      state.status === 'checking' ||
-      state.status === 'downloading' ||
-      state.status === 'downloaded'
+      current.status === 'checking' ||
+      current.status === 'downloading' ||
+      current.status === 'downloaded'
     ) {
       return
     }
@@ -206,9 +236,14 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
   }
 
   return {
-    getState: () => (macSelfUpdater !== null ? macSelfUpdater.getState() : state),
+    getState: getCurrentState,
     checkForUpdates,
     async installAndRestart(): Promise<void> {
+      if (options.bundleUpdater?.hasDownloadedUpdate()) {
+        activeSource = 'bundle'
+        await options.bundleUpdater.applyDownloadedBundle()
+        return
+      }
       stopAutoCheck()
       if (macSelfUpdater !== null) {
         await macSelfUpdater.installAndRestart()

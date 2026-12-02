@@ -10,6 +10,8 @@ export interface DesktopUpdateState {
   version?: string
   progress?: number
   error?: string
+  /** 更新方式：`hot` 为免重装纯 JS 热更新，`shell` 为整包客户端安装更新。 */
+  mode?: 'hot' | 'shell'
 }
 
 export interface TailnetProbeInfo {
@@ -28,6 +30,8 @@ interface RawDesktopBridge {
     platform: string
     arch: string
     version: string
+    shellVersion?: string
+    bundleSource?: 'builtin' | 'bundle'
     isPackaged: boolean
     wsBaseUrl: string | null
     mode: 'unpaired' | 'paired' | 'attached'
