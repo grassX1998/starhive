@@ -270,4 +270,30 @@ describe('连接状态机与终端', () => {
     act(() => first.serverClose())
     await waitFor(() => expect(sockets.length).toBe(2))
   })
+
+  it('重连握手失败且会话已 401 失效时，自动探测并切回登录页而不永久卡在「重连中…」', async () => {
+    const api = createFakeApi({ devices: [DEVICE], sessions: { 'd-1': [SESSION] } })
+    let unauthorizedCb: (() => void) | undefined
+    api.setUnauthorizedHandler.mockImplementation((cb: (() => void) | undefined) => {
+      unauthorizedCb = cb
+    })
+
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    const first = await subscribe(sockets, [DEVICE])
+
+    // 模拟 Hub 重启清空内存会话：老 WS 断开，后续 HTTP /api/gateway 返回 401
+    api.getGatewayInfo.mockImplementationOnce(async () => {
+      unauthorizedCb?.()
+      throw new Error('401')
+    })
+
+    act(() => first.serverClose())
+    await waitFor(() => expect(sockets.length).toBe(2))
+
+    // 第二条重连 WS 未能 open（服务端拒绝 401）即关闭，触发会话探测并切回登录页
+    act(() => sockets[1]?.serverClose())
+    await waitFor(() => expect(screen.queryByText('重连中…')).not.toBeInTheDocument())
+    expect(await screen.findByLabelText('访问令牌')).toBeInTheDocument()
+  })
 })

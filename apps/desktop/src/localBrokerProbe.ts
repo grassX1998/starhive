@@ -1,11 +1,12 @@
-import { createHash, randomBytes, timingSafeEqual, X509Certificate } from 'node:crypto'
+import { createHash, randomBytes, X509Certificate } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { createServer as createHttpServer, request as httpRequest, type Server as HttpServer } from 'node:http'
+import { request as httpRequest } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { connect as tlsConnect, type TLSSocket } from 'node:tls'
 
+import { startPinnedWsTunnel, type LocalBrokerUpstream } from './localBrokerTunnel.js'
 import type { DesktopBackendTarget } from './types.js'
 
 const DEFAULT_PROBE_TIMEOUT_MS = 1_500
@@ -270,125 +271,18 @@ async function exchangeLocalBrokerTicket(input: {
   })
 }
 
-function parseCookieValue(cookieHeader: string | undefined, name: string): string | undefined {
-  if (!cookieHeader) return undefined
-  for (const part of cookieHeader.split(';')) {
-    const idx = part.indexOf('=')
-    if (idx === -1) continue
-    if (part.slice(0, idx).trim() === name) return part.slice(idx + 1).trim()
-  }
-  return undefined
-}
-
-function secretMatches(provided: string | undefined, expected: string): boolean {
-  if (provided === undefined || provided.length === 0) return false
-  const a = createHash('sha256').update(provided).digest()
-  const b = createHash('sha256').update(expected).digest()
-  return timingSafeEqual(a, b)
-}
-
-/**
- * 为模式 A（本机常驻 broker 自签 HTTPS/WSS）创建本地回环 WS 隧道：
- * - 对渲染层暴露 `ws://127.0.0.1:<tunnelPort>/ws/ui`（受主进程内存 `wsSecret` 保护）；
- * - 内部以严格 SPKI `serverPin` TLS 升级到本机 broker 并注入内存 `starhive_session` Cookie，
- *   避免 Chromium 拒绝自签名 `wss://` 证书，且绝不泄露任何会话 Cookie 给渲染层。
- */
-async function startPinnedWsTunnel(input: {
-  upstreamPort: number
-  upstreamProtocol: 'http:' | 'https:'
-  upstreamOrigin: string
-  upstreamCookie: string
-  serverPin?: string
-  wsSecret: string
-}): Promise<{ port: number; close: () => Promise<void> }> {
-  const server: HttpServer = createHttpServer((_req, res) => {
-    res.statusCode = 426
-    res.end('Upgrade Required')
-  })
-
-  server.on('upgrade', (req, clientSocket, head) => {
-    const provided = parseCookieValue(req.headers.cookie, WS_TUNNEL_COOKIE_NAME)
-    if (!secretMatches(provided, input.wsSecret) || !(req.url ?? '').startsWith('/ws/ui')) {
-      clientSocket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
-      clientSocket.destroy()
-      return
-    }
-
-    const connectUpstream =
-      input.upstreamProtocol === 'https:'
-        ? connectPinnedLoopbackTls(input.upstreamPort, input.serverPin ?? '')
-        : new Promise<ReturnType<typeof netConnect>>((resSock, rejSock) => {
-            const s = netConnect({ host: '127.0.0.1', port: input.upstreamPort })
-            s.once('connect', () => resSock(s))
-            s.once('error', rejSock)
-          })
-
-    void connectUpstream
-      .then(upstreamSocket => {
-        const lines: string[] = [`GET ${req.url ?? '/ws/ui'} HTTP/1.1`]
-        const skip = new Set(['host', 'origin', 'cookie'])
-        for (const [k, v] of Object.entries(req.headers)) {
-          if (v === undefined || skip.has(k.toLowerCase())) continue
-          lines.push(`${k}: ${Array.isArray(v) ? v.join(', ') : v}`)
-        }
-        lines.push(`Host: 127.0.0.1:${input.upstreamPort}`)
-        lines.push(`Origin: ${input.upstreamOrigin}`)
-        lines.push(`Cookie: ${input.upstreamCookie}`)
-        upstreamSocket.write(`${lines.join('\r\n')}\r\n\r\n`)
-        if (head.byteLength > 0) upstreamSocket.write(head)
-
-        upstreamSocket.pipe(clientSocket)
-        clientSocket.pipe(upstreamSocket)
-        const teardown = (): void => {
-          if (!upstreamSocket.destroyed) upstreamSocket.destroy()
-          if (!clientSocket.destroyed) clientSocket.destroy()
-        }
-        upstreamSocket.once('error', teardown)
-        upstreamSocket.once('close', teardown)
-        clientSocket.once('error', teardown)
-        clientSocket.once('close', teardown)
-      })
-      .catch(() => {
-        clientSocket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
-        clientSocket.destroy()
-      })
-  })
-
-  await new Promise<void>((resolveListen, rejectListen) => {
-    server.once('error', rejectListen)
-    server.listen(0, '127.0.0.1', () => resolveListen())
-  })
-  const addr = server.address() as { port: number }
-  return {
-    port: addr.port,
-    close: () =>
-      new Promise<void>(r => {
-        server.closeAllConnections()
-        server.close(() => r())
-      }),
-  }
-}
-
 export interface AttachedLocalBrokerHandle {
-  target: DesktopBackendTarget
+  readonly target: DesktopBackendTarget
+  /** 本机 broker 重启或会话失效后，通过控制通道单飞重新挂载并刷新目标凭据/端口/指纹。 */
+  refresh?(options?: { staleCookie?: string }): Promise<DesktopBackendTarget>
   close(): Promise<void>
 }
 
-/** 向本机常驻 broker 发起 `web.desktopAttach`，SPKI 钉扎换取内存 Session 并启动本地 WS 隧道。 */
-export async function attachToLocalBroker(input: {
-  brokerRoot?: string
-  platform?: NodeJS.Platform
-  timeoutMs?: number
-} = {}): Promise<AttachedLocalBrokerHandle> {
-  const platform = input.platform ?? process.platform
-  const brokerRoot = input.brokerRoot ?? defaultLocalBrokerRoot(platform)
-  const endpoint = resolveBrokerControlEndpoint(brokerRoot, platform)
-  const res = await sendLocalBrokerControlCommand(
-    endpoint,
-    'web.desktopAttach',
-    undefined,
-    input.timeoutMs ?? 5_000,
-  )
+async function fetchAttachedLocalBrokerUpstream(
+  endpoint: string,
+  timeoutMs: number,
+): Promise<LocalBrokerUpstream> {
+  const res = await sendLocalBrokerControlCommand(endpoint, 'web.desktopAttach', undefined, timeoutMs)
   if (!res.ok) {
     throw new Error(res.error ?? 'local broker rejected web.desktopAttach')
   }
@@ -412,29 +306,81 @@ export async function attachToLocalBroker(input: {
     ...(body.serverPin !== undefined ? { serverPin: body.serverPin } : {}),
     ticket: body.ticket,
   })
-  const wsSecret = randomBytes(32).toString('base64url')
-  const origin = `${backendProtocol}//127.0.0.1:${port}`
-  const tunnel = await startPinnedWsTunnel({
-    upstreamPort: port,
-    upstreamProtocol: backendProtocol,
-    upstreamOrigin: origin,
-    upstreamCookie: sessionCookie,
+  return {
+    port,
+    origin: `${backendProtocol}//127.0.0.1:${port}`,
+    backendProtocol,
+    cookieHeader: sessionCookie,
     ...(body.serverPin !== undefined ? { serverPin: body.serverPin } : {}),
+  }
+}
+
+/** 向本机常驻 broker 发起 `web.desktopAttach`，SPKI 钉扎换取内存 Session 并启动本地 WS 隧道。 */
+export async function attachToLocalBroker(input: {
+  brokerRoot?: string
+  platform?: NodeJS.Platform
+  timeoutMs?: number
+} = {}): Promise<AttachedLocalBrokerHandle> {
+  const platform = input.platform ?? process.platform
+  const brokerRoot = input.brokerRoot ?? defaultLocalBrokerRoot(platform)
+  const endpoint = resolveBrokerControlEndpoint(brokerRoot, platform)
+  const timeoutMs = input.timeoutMs ?? 5_000
+
+  let currentUpstream = await fetchAttachedLocalBrokerUpstream(endpoint, timeoutMs)
+  let closed = false
+  let inFlightRefresh: Promise<LocalBrokerUpstream> | null = null
+
+  const refreshUpstream = (options?: { staleCookie?: string }): Promise<LocalBrokerUpstream> => {
+    if (closed) {
+      return Promise.reject(new Error('attached local broker handle closed'))
+    }
+    if (options?.staleCookie !== undefined && currentUpstream.cookieHeader !== options.staleCookie) {
+      return Promise.resolve(currentUpstream)
+    }
+    if (inFlightRefresh !== null) {
+      return inFlightRefresh
+    }
+    const task = fetchAttachedLocalBrokerUpstream(endpoint, timeoutMs)
+      .then(next => {
+        if (closed) throw new Error('attached local broker handle closed')
+        currentUpstream = next
+        return next
+      })
+      .finally(() => {
+        if (inFlightRefresh === task) inFlightRefresh = null
+      })
+    inFlightRefresh = task
+    return task
+  }
+
+  const wsSecret = randomBytes(32).toString('base64url')
+  const tunnel = await startPinnedWsTunnel({
+    getUpstream: () => currentUpstream,
+    refreshUpstream,
+    connectPinnedTls: connectPinnedLoopbackTls,
     wsSecret,
   })
 
+  const buildTarget = (upstream: LocalBrokerUpstream): DesktopBackendTarget => ({
+    port: upstream.port,
+    origin: upstream.origin,
+    wsOrigin: `ws://127.0.0.1:${tunnel.port}`,
+    wsPort: tunnel.port,
+    mode: 'attached',
+    cookieHeader: upstream.cookieHeader,
+    wsCookieHeader: `${WS_TUNNEL_COOKIE_NAME}=${wsSecret}`,
+    backendProtocol: upstream.backendProtocol,
+    ...(upstream.serverPin !== undefined ? { serverPin: upstream.serverPin } : {}),
+  })
+
   return {
-    target: {
-      port,
-      origin,
-      wsOrigin: `ws://127.0.0.1:${tunnel.port}`,
-      wsPort: tunnel.port,
-      mode: 'attached',
-      cookieHeader: sessionCookie,
-      wsCookieHeader: `${WS_TUNNEL_COOKIE_NAME}=${wsSecret}`,
-      backendProtocol,
-      ...(body.serverPin !== undefined ? { serverPin: body.serverPin } : {}),
+    get target(): DesktopBackendTarget {
+      return buildTarget(currentUpstream)
     },
-    close: tunnel.close,
+    refresh: async options => buildTarget(await refreshUpstream(options)),
+    close: async () => {
+      closed = true
+      await tunnel.close()
+    },
   }
 }

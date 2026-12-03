@@ -220,6 +220,11 @@ async function bootstrap(): Promise<void> {
       getWebDir: () => activeRuntime.webDir,
       splashHtmlPath: splashPath,
       getTarget: getActiveTarget,
+      refreshTarget: async opts => {
+        const handle = attachedHandle
+        if (handle === null || handle.refresh === undefined) return null
+        return handle.refresh(opts)
+      },
     }),
   )
 

@@ -94,6 +94,8 @@ export async function handleDesktopProtocolRequest(
     getWebDir?: () => string
     splashHtmlPath?: string
     getTarget: () => DesktopBackendTarget | null
+    /** 可选：模式 A 挂载本机 broker 发生 401 或端口/证书变化时自动重新挂载刷新目标。 */
+    refreshTarget?: (options?: { staleCookie?: string }) => Promise<DesktopBackendTarget | null>
   },
 ): Promise<Response> {
   let url: URL
@@ -130,7 +132,7 @@ export async function handleDesktopProtocolRequest(
         { status: 503, headers: { 'content-type': 'application/json; charset=utf-8' } },
       )
     }
-    return proxyApiRequestToBackend(request, url, target)
+    return proxyApiRequestToBackend(request, url, target, options.refreshTarget)
   }
 
   if (method !== 'GET' && method !== 'HEAD') {
@@ -152,26 +154,32 @@ export async function handleDesktopProtocolRequest(
   })
 }
 
-async function proxyApiRequestToBackend(
-  request: Request,
-  url: URL,
-  target: DesktopBackendTarget,
-): Promise<Response> {
-  const method = request.method.toUpperCase()
-  const bodyBuf =
-    method === 'GET' || method === 'HEAD' ? undefined : Buffer.from(await request.arrayBuffer())
+type ProxyAttemptResult =
+  | { kind: 'ok'; response: Response }
+  | { kind: 'unauthorized'; response: Response }
+  | { kind: 'connect_error'; response: Response }
 
+function isRetryablePreRequestError(err: unknown, method: string): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code
+  if (code === 'ECONNREFUSED' || code === 'EHOSTUNREACH') return true
+  if ((method === 'GET' || method === 'HEAD') && (code === 'ECONNRESET' || code === 'EPIPE')) {
+    return true
+  }
+  return false
+}
+
+async function sendProxyApiRequestOnce(
+  method: string,
+  url: URL,
+  baseHeaders: Record<string, string>,
+  bodyBuf: Buffer | undefined,
+  target: DesktopBackendTarget,
+): Promise<ProxyAttemptResult> {
   const forwardHeaders: Record<string, string> = {
+    ...baseHeaders,
     host: `127.0.0.1:${target.port}`,
     origin: target.origin,
     cookie: target.cookieHeader,
-  }
-  for (const key of ['accept', 'content-type', 'x-requested-with', 'x-starhive-features']) {
-    const val = request.headers.get(key)
-    if (val !== null) forwardHeaders[key] = val
-  }
-  if (bodyBuf !== undefined) {
-    forwardHeaders['content-length'] = String(bodyBuf.byteLength)
   }
 
   let verifiedSocket: Awaited<ReturnType<typeof connectPinnedLoopbackTls>> | undefined
@@ -180,22 +188,25 @@ async function proxyApiRequestToBackend(
       verifiedSocket = await connectPinnedLoopbackTls(target.port, target.serverPin ?? '')
       forwardHeaders['connection'] = 'close'
     } catch (error) {
-      return new Response(
-        JSON.stringify({
-          error: { code: 'BAD_GATEWAY', message: error instanceof Error ? error.message : String(error) },
-        }),
-        { status: 502, headers: { 'content-type': 'application/json; charset=utf-8' } },
-      )
+      return {
+        kind: 'connect_error',
+        response: new Response(
+          JSON.stringify({
+            error: { code: 'BAD_GATEWAY', message: error instanceof Error ? error.message : String(error) },
+          }),
+          { status: 502, headers: { 'content-type': 'application/json; charset=utf-8' } },
+        ),
+      }
     }
   }
 
-  return new Promise<Response>(resolveRes => {
+  return new Promise<ProxyAttemptResult>(resolveRes => {
     let settled = false
-    const finish = (response: Response): void => {
+    const finish = (result: ProxyAttemptResult): void => {
       if (settled) return
       settled = true
       if (verifiedSocket !== undefined && !verifiedSocket.destroyed) verifiedSocket.destroy()
-      resolveRes(response)
+      resolveRes(result)
     }
 
     const req = httpRequest(
@@ -224,35 +235,83 @@ async function proxyApiRequestToBackend(
             outHeaders.set(k, Array.isArray(v) ? v.join(', ') : v)
           }
           const nullBody = status === 204 || status === 304 || method === 'HEAD'
-          finish(
-            new Response(nullBody ? null : Buffer.concat(chunks), {
-              status,
-              headers: outHeaders,
-            }),
-          )
+          const response = new Response(nullBody ? null : Buffer.concat(chunks), {
+            status,
+            headers: outHeaders,
+          })
+          finish({ kind: status === 401 ? 'unauthorized' : 'ok', response })
         })
         res.on('error', err => {
-          finish(
-            new Response(
+          finish({
+            kind: 'ok',
+            response: new Response(
               JSON.stringify({ error: { code: 'BAD_GATEWAY', message: err.message } }),
               { status: 502, headers: { 'content-type': 'application/json; charset=utf-8' } },
             ),
-          )
+          })
         })
       },
     )
     req.on('timeout', () => req.destroy(new Error('backend proxy request timed out')))
     req.on('error', err => {
-      finish(
-        new Response(
+      finish({
+        kind: isRetryablePreRequestError(err, method) ? 'connect_error' : 'ok',
+        response: new Response(
           JSON.stringify({ error: { code: 'BAD_GATEWAY', message: err.message } }),
           { status: 502, headers: { 'content-type': 'application/json; charset=utf-8' } },
         ),
-      )
+      })
     })
     if (bodyBuf !== undefined) req.write(bodyBuf)
     req.end()
   })
+}
+
+async function proxyApiRequestToBackend(
+  request: Request,
+  url: URL,
+  target: DesktopBackendTarget,
+  refreshTarget?: (options?: { staleCookie?: string }) => Promise<DesktopBackendTarget | null>,
+): Promise<Response> {
+  const method = request.method.toUpperCase()
+  const bodyBuf =
+    method === 'GET' || method === 'HEAD' ? undefined : Buffer.from(await request.arrayBuffer())
+
+  const baseHeaders: Record<string, string> = {}
+  for (const key of ['accept', 'content-type', 'x-requested-with', 'x-starhive-features']) {
+    const val = request.headers.get(key)
+    if (val !== null) baseHeaders[key] = val
+  }
+  if (bodyBuf !== undefined) {
+    baseHeaders['content-length'] = String(bodyBuf.byteLength)
+  }
+
+  const first = await sendProxyApiRequestOnce(method, url, baseHeaders, bodyBuf, target)
+  if (first.kind === 'ok' || refreshTarget === undefined || target.mode !== 'attached') {
+    return first.response
+  }
+
+  let refreshed: DesktopBackendTarget | null = null
+  try {
+    refreshed = await refreshTarget(
+      first.kind === 'unauthorized' ? { staleCookie: target.cookieHeader } : undefined,
+    )
+  } catch {
+    refreshed = null
+  }
+  if (refreshed === null) {
+    // 模式 A 挂载本机 broker 正在重启时绝不透出 401 踢回登录页，返回 503 由前端平滑等待重连。
+    if (first.kind === 'unauthorized') {
+      return new Response(
+        JSON.stringify({ error: { code: 'SERVICE_UNAVAILABLE', message: 'local broker is restarting' } }),
+        { status: 503, headers: { 'content-type': 'application/json; charset=utf-8' } },
+      )
+    }
+    return first.response
+  }
+
+  const second = await sendProxyApiRequestOnce(method, url, baseHeaders, bodyBuf, refreshed)
+  return second.response
 }
 
 export interface HeaderRewriteDetails {

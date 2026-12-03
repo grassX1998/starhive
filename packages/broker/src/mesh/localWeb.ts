@@ -156,6 +156,7 @@ export class LocalWebService implements WebConfigController {
   private readonly uiHub: MeshUiHub
   private config: NodeWebConfig
   private server: MeshWebServer | null = null
+  private startingServer: Promise<void> | null = null
   private boundPort = 0
   private boundHosts: string[] = []
   private activePeerPort = 0
@@ -403,6 +404,9 @@ export class LocalWebService implements WebConfigController {
 
   /** 为本机桌面壳提供一键挂载：确保 loopback Web 开启并签发一次性登录票据与目标地址。 */
   async attachDesktopLocal(): Promise<{ url: string; ticket: string; expiresAt: string; serverPin?: string }> {
+    if (this.startingServer !== null) {
+      await this.startingServer.catch(() => undefined)
+    }
     if (this.server === null) {
       try {
         await this.setConfig({ enabled: true, bind: this.config.bind, port: this.config.port })
@@ -456,6 +460,21 @@ export class LocalWebService implements WebConfigController {
   }
 
   private async startServer(): Promise<void> {
+    if (this.closing || this.server !== null) return
+    if (this.startingServer !== null) {
+      await this.startingServer
+      return
+    }
+    const task = this.startServerUnlocked()
+    this.startingServer = task
+    try {
+      await task
+    } finally {
+      if (this.startingServer === task) this.startingServer = null
+    }
+  }
+
+  private async startServerUnlocked(): Promise<void> {
     if (this.closing || this.server !== null) return
     const tls = this.resolveWebTls()
     if (tls === null) {

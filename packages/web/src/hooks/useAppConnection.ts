@@ -42,6 +42,8 @@ export interface UseAppConnectionParams {
   clearMenu: () => void
 }
 
+const RECONNECT_AUTH_PROBE_MIN_INTERVAL_MS = 4_000
+
 function isTerminalUpdateStatus(status: UpdateRecord['status']): boolean {
   return (
     status === 'succeeded' ||
@@ -89,6 +91,22 @@ export function useAppConnection(params: UseAppConnectionParams) {
   const notifiedRef = useRef(new Set<string>())
   const updatesBootstrappedRef = useRef(false)
   const inFlightSessions = useRef(new Set<string>())
+  const lastAuthProbeAtRef = useRef(0)
+  const authProbeInFlightRef = useRef(false)
+
+  const probeAuthOnReconnectFailed = useCallback((): void => {
+    if (authProbeInFlightRef.current) return
+    const nowMs = Date.now()
+    if (nowMs - lastAuthProbeAtRef.current < RECONNECT_AUTH_PROBE_MIN_INTERVAL_MS) return
+    lastAuthProbeAtRef.current = nowMs
+    authProbeInFlightRef.current = true
+    void api
+      .getGatewayInfo()
+      .catch(() => undefined)
+      .finally(() => {
+        authProbeInFlightRef.current = false
+      })
+  }, [api])
 
   const loadProjects = useCallback(
     (gen: number): void => {
@@ -513,6 +531,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
         url: wsUrl,
         createSocket: createSocket ?? defaultSocketFactory,
         reconnectBaseMs: reconnectBaseMs ?? 500,
+        onReconnectFailed: probeAuthOnReconnectFailed,
       })
       activeConn = conn
       unsubscribe = conn.subscribe(event => connectionEventHandler.current(event))
@@ -536,7 +555,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
       connectionRef.current = null
       setConnection(null)
     }
-  }, [auth, clientMode, connectionRef, createSocket, reconnectBaseMs])
+  }, [auth, clientMode, connectionRef, createSocket, probeAuthOnReconnectFailed, reconnectBaseMs])
 
   return {
     connection,
