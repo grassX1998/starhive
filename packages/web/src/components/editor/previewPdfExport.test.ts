@@ -46,6 +46,10 @@ describe('previewPdfExport 工具', () => {
       '<div class="ccode-h cmermaid-h"><span class="ccode-lang">mermaid</span><div class="cmermaid-actions"><button class="ccode-copy">源码</button><button class="ccode-copy">复制</button></div></div>',
       '<div class="cmermaid-body"><div class="cmermaid-canvas scaled" style="zoom: 1.5"><svg><text>Diagram</text></svg></div></div>',
       '</div>',
+      '<div class="ccode ccarousel" data-carousel-mode="slides">',
+      '<div class="ccode-h ccarousel-h"><span class="ccode-lang">carousel</span><span class="ccarousel-count">1 / 2</span><div class="ccarousel-actions"><button class="ccode-copy">源码</button></div></div>',
+      '<div class="ccarousel-body"><div class="ccarousel-slides"><div class="ccarousel-slide active" data-slide-label="1 / 2"><p>Slide 1</p></div><div class="ccarousel-slide" hidden data-slide-label="2 / 2"><p>Slide 2</p></div></div><div class="ccarousel-foot"><button>下一页</button></div></div>',
+      '</div>',
       '<ul><li><input type="checkbox" id="c1">已完成</li><li><input type="checkbox" id="c2">未完成</li></ul>',
       '<span class="katex">x^2</span>',
       '<script>alert(1)</script>',
@@ -59,6 +63,11 @@ describe('previewPdfExport 工具', () => {
     expect(out).toContain('<span class="hljs-keyword">const</span>')
     expect(out).toContain('<span class="katex">x^2</span>')
     expect(out).toContain('<svg><text>Diagram</text></svg>')
+    expect(out).toContain('Slide 1')
+    expect(out).toContain('Slide 2')
+    expect(out).not.toContain('hidden')
+    expect(out).not.toContain('ccarousel-actions')
+    expect(out).not.toContain('ccarousel-foot')
     expect(out).not.toContain('cmermaid-actions')
     expect(out).not.toContain('scaled')
     expect(out).not.toContain('zoom:')

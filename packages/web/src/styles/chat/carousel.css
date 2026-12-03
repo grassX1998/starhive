@@ -1,0 +1,143 @@
+@layer features {
+/* Markdown carousel 轮播块：与代码块/Mermaid 共享卡片与顶栏语义，支持多页图文/代码切换。 */
+.ccarousel {
+  background: var(--card);
+}
+.ccarousel:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.ccarousel-h {
+  gap: 6px;
+}
+.ccarousel-count {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.3;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.ccarousel-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.ccarousel-actions .ccode-copy svg.i,
+.ccarousel-nav svg.i {
+  width: 13px;
+  height: 13px;
+}
+.ccarousel-body {
+  background: var(--card);
+}
+.ccarousel-slide[hidden] {
+  display: none;
+}
+.ccarousel-slide-content {
+  padding: 14px 16px;
+  max-height: 560px;
+  overflow: auto;
+  background: var(--card);
+}
+.ccarousel-slide-content > .md > .ccode:last-child,
+.ccarousel-slide-content > .md > pre:last-child {
+  margin-bottom: 0;
+}
+.ccarousel-slide.image-only .ccarousel-slide-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--chat-bg);
+  max-height: none;
+  overflow: hidden;
+}
+.ccarousel-slide.image-only .ccarousel-slide-content > .md {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.ccarousel-slide.image-only .ccarousel-slide-content > .md > p {
+  margin: 0;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+.ccarousel-slide.image-only .ccarousel-slide-content .md-img {
+  margin: 0;
+  max-height: min(480px, 60vh);
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+}
+.ccarousel-caption {
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--card);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.ccarousel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 8px;
+  border-top: 1px solid var(--line);
+  background: var(--ed-subbar, var(--sub));
+}
+.ccarousel-nav {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  gap: 3px;
+}
+.ccarousel-nav:disabled {
+  opacity: 0.4;
+  cursor: default;
+  pointer-events: none;
+}
+.ccarousel-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 2px 4px;
+}
+.ccarousel-dot {
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--line-strong);
+  cursor: pointer;
+  transition:
+    width 0.16s ease,
+    background-color 0.16s ease;
+}
+.ccarousel-dot:hover {
+  background: var(--muted);
+}
+.ccarousel-dot.active {
+  width: 18px;
+  background: var(--pri);
+}
+.ccarousel-dot:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+}

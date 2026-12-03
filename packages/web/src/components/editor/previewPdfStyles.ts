@@ -302,4 +302,53 @@ body {
   max-width: 100%;
   height: auto;
 }
+.md .ccarousel {
+  background: #fff;
+}
+.md .ccarousel-actions,
+.md .ccarousel-foot,
+.md .ccarousel-count {
+  display: none !important;
+}
+.md .ccarousel-slide {
+  display: block !important;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.md .ccarousel-slide + .ccarousel-slide {
+  border-top: 1px solid #e2e2e6;
+}
+.md .ccarousel-slide[data-slide-label]::before {
+  content: attr(data-slide-label);
+  display: block;
+  padding: 6px 12px 0;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  color: #6c6c74;
+}
+.md .ccarousel-slide-content {
+  padding: 10px 12px;
+  max-height: none;
+  overflow: visible;
+  background: #fff;
+}
+.md .ccarousel-slide.image-only .ccarousel-slide-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.md .ccarousel-slide.image-only .ccarousel-slide-content .md-img {
+  margin: 0 auto;
+  max-height: 460px;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+}
+.md .ccarousel-caption {
+  padding: 4px 12px 10px;
+  color: #5e5e66;
+  font-size: 11.5px;
+  line-height: 1.45;
+  text-align: center;
+}
 `
