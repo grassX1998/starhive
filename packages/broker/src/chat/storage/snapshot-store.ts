@@ -25,7 +25,7 @@ import {
 } from '@starhive/protocol'
 
 import { readChatLog, type ChatLogReadResult } from './event-log.js'
-import { writeChatMeta } from './meta-store.js'
+import { patchChatMeta, writeChatMeta } from './meta-store.js'
 import {
   CHAT_SNAPSHOT_MAX_MESSAGES,
   chatPaths,
@@ -375,12 +375,12 @@ export async function compactChatLog(
   if (baseSeq <= 0) return meta
   const snapshot = buildChatSnapshot(meta, state, { baseSeq })
   await writeChatSnapshot(root, meta.chatId, snapshot)
-  const nextMeta: ChatMeta = {
-    ...meta,
-    baseSeq,
-    updatedAt: new Date().toISOString(),
+  const updatedAt = new Date().toISOString()
+  const patched = await patchChatMeta(root, meta.chatId, { baseSeq, updatedAt })
+  const nextMeta: ChatMeta = patched ?? { ...meta, baseSeq, updatedAt }
+  if (patched === null) {
+    await writeChatMeta(root, nextMeta)
   }
-  await writeChatMeta(root, nextMeta)
   const paths = await ensureChatDir(root, meta.chatId)
   await truncate(paths.eventsPath, 0)
   return nextMeta

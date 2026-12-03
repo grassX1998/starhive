@@ -33,11 +33,13 @@ import {
   ensureOpencodeFamilyDir,
   listChatMetas,
   loadChatState,
+  patchChatMeta,
   readChatBlobChunk,
   readChatLog,
   readChatLogPage,
   readChatMeta,
   unsupportedEventGap,
+  withChatMetaLock,
   writeChatMeta,
   type ChatMeta,
 } from '../log.js'
@@ -51,7 +53,6 @@ import {
   replayFrames,
   scheduleReplay,
 } from './replay.js'
-import { withChatMetaLock } from './subtasks.js'
 import { archiveLinkedSubtasks, archiveTaskInternal } from './taskArchive.js'
 import type { ChatManagerOpsContext } from './types.js'
 
@@ -204,21 +205,22 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     requireV3Client(body)
     const parsed = chatRenameBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.rename body')
-    const meta = await ctx.requireMeta(parsed.data.chatId)
+    await ctx.requireMeta(parsed.data.chatId)
     const runtime = runtimes.get(parsed.data.chatId)
     if (runtime?.connected === true && runtime.hostCaps.includes(HOST_CAP_SESSION_OPS3)) {
       try {
         await ctx.requestHost(runtime, 'rename', { ...parsed.data, clientProto: 3 })
       } catch {
-        const latest = await ctx.requireMeta(parsed.data.chatId)
-        latest.title = parsed.data.title
-        latest.updatedAt = now().toISOString()
-        await writeChatMeta(root, latest)
+        await patchChatMeta(root, parsed.data.chatId, {
+          title: parsed.data.title,
+          updatedAt: now().toISOString(),
+        })
       }
     } else {
-      meta.title = parsed.data.title
-      meta.updatedAt = now().toISOString()
-      await writeChatMeta(root, meta)
+      await patchChatMeta(root, parsed.data.chatId, {
+        title: parsed.data.title,
+        updatedAt: now().toISOString(),
+      })
     }
     notifyChatsChanged()
     return {}
@@ -281,14 +283,16 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     await withChatMetaLock(root, meta.chatId, async () => {
       const latest = (await readChatMeta(root, meta.chatId)) ?? meta
       const stamp = now().toISOString()
-      latest.archived = parsed.data.archived
-      latest.updatedAt = stamp
+      const patch: Partial<Omit<ChatMeta, 'chatId' | 'engine'>> = {
+        archived: parsed.data.archived,
+        updatedAt: stamp,
+      }
       if (
         archivedSubtaskReasons.size > 0 &&
         latest.subtasks !== undefined &&
         latest.subtasks.length > 0
       ) {
-        latest.subtasks = latest.subtasks.map(edge => {
+        patch.subtasks = latest.subtasks.map(edge => {
           const subReason = archivedSubtaskReasons.get(
             `${edge.target.nodeId}\u0000${edge.target.chatId}`,
           )
@@ -304,7 +308,7 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
           }
         })
       }
-      await writeChatMeta(root, latest)
+      await patchChatMeta(root, meta.chatId, patch)
     })
     listSummaryCache.delete(meta.chatId)
     notifyChatsChanged()
@@ -498,13 +502,17 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     } finally {
       runtime.stopping = false
     }
-    const latest = await readChatMeta(root, chatId)
-    if (latest !== null && latest.closedAt === undefined) {
-      latest.closedAt = now().toISOString()
-      latest.updatedAt = latest.closedAt
-      latest.pendingNativeConfirms = []
-      await writeChatMeta(root, latest)
-    }
+    await withChatMetaLock(root, chatId, async () => {
+      const latest = await readChatMeta(root, chatId)
+      if (latest !== null && latest.closedAt === undefined) {
+        const closedAt = now().toISOString()
+        await patchChatMeta(root, chatId, {
+          closedAt,
+          updatedAt: closedAt,
+          pendingNativeConfirms: [],
+        })
+      }
+    })
     listSummaryCache.delete(chatId)
     ctx.onChatClosed?.(chatId)
     notifyChatsChanged()

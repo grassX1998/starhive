@@ -6,8 +6,13 @@ import type { TaskArchiveResponse } from '@starhive/protocol'
 import { isPathWithin } from '../../git/worktree.js'
 import { TmuxSessionNotFoundError } from '../../tmux.js'
 import { ChatOpError } from '../errors.js'
-import { listChatMetas, readChatMeta, writeChatMeta, type ChatMeta } from '../log.js'
-import { withChatMetaLock } from './subtasks.js'
+import {
+  listChatMetas,
+  patchChatMeta,
+  readChatMeta,
+  withChatMetaLock,
+  type ChatMeta,
+} from '../log.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 const SUBTASK_ARCHIVE_RPC_TIMEOUT_MS = 20_000
@@ -193,8 +198,7 @@ async function syncArchivedSubtaskToParent(
         }
       })
       if (changed) {
-        await writeChatMeta(ctx.root, {
-          ...parentMeta,
+        await patchChatMeta(ctx.root, parentRef.chatId, {
           subtasks: nextSubtasks,
           updatedAt: stamp,
         })
@@ -394,39 +398,43 @@ export async function archiveTaskInternal(
 
     const stamp = now().toISOString()
     const reason = input.force === true ? 'abandoned' : 'merged'
-    const afterClose = (await readChatMeta(root, latest.chatId)) ?? latest
-    afterClose.archived = true
-    afterClose.archiveReason = reason
-    if (afterClose.closedAt === undefined) afterClose.closedAt = stamp
-    afterClose.updatedAt = stamp
-    if (!sharedByOthers && wt.managed && afterClose.worktree !== undefined) {
-      afterClose.worktree = {
-        ...afterClose.worktree,
-        cleanedAt: afterClose.worktree.cleanedAt ?? stamp,
+    const afterClose = await withChatMetaLock(root, latest.chatId, async () => {
+      const current = (await readChatMeta(root, latest.chatId)) ?? latest
+      const patch: Partial<Omit<ChatMeta, 'chatId' | 'engine'>> = {
+        archived: true,
+        archiveReason: reason,
+        updatedAt: stamp,
+        ...(current.closedAt === undefined ? { closedAt: stamp } : {}),
       }
-    }
-    if (
-      archivedSubtaskReasons.size > 0 &&
-      afterClose.subtasks !== undefined &&
-      afterClose.subtasks.length > 0
-    ) {
-      afterClose.subtasks = afterClose.subtasks.map(edge => {
-        const subReason = archivedSubtaskReasons.get(
-          `${edge.target.nodeId}\u0000${edge.target.chatId}`,
-        )
-        if (subReason === undefined) return edge
-        return {
-          ...edge,
-          snapshot: {
-            ...edge.snapshot,
-            archived: true,
-            ...(subReason === 'merged' ? { merged: true } : {}),
-            updatedAt: stamp,
-          },
+      if (!sharedByOthers && wt.managed && current.worktree !== undefined) {
+        patch.worktree = {
+          ...current.worktree,
+          cleanedAt: current.worktree.cleanedAt ?? stamp,
         }
-      })
-    }
-    await writeChatMeta(root, afterClose)
+      }
+      if (
+        archivedSubtaskReasons.size > 0 &&
+        current.subtasks !== undefined &&
+        current.subtasks.length > 0
+      ) {
+        patch.subtasks = current.subtasks.map(edge => {
+          const subReason = archivedSubtaskReasons.get(
+            `${edge.target.nodeId}\u0000${edge.target.chatId}`,
+          )
+          if (subReason === undefined) return edge
+          return {
+            ...edge,
+            snapshot: {
+              ...edge.snapshot,
+              archived: true,
+              ...(subReason === 'merged' ? { merged: true } : {}),
+              updatedAt: stamp,
+            },
+          }
+        })
+      }
+      return (await patchChatMeta(root, current.chatId, patch)) ?? { ...current, ...patch }
+    })
     listSummaryCache.delete(latest.chatId)
 
     await syncArchivedSubtaskToParent(ctx, afterClose, reason, stamp)

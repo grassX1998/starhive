@@ -5,8 +5,9 @@ import { planRecoveryExpirations } from '../approvals.js'
 import {
   appendChatEvents,
   loadChatState,
+  patchChatMeta,
   readChatMeta,
-  writeChatMeta,
+  withChatMetaLock,
   type ChatMeta,
 } from '../log.js'
 import type { BrokerToHostMessage, ChatHostOp } from '../wire.js'
@@ -49,22 +50,31 @@ async function bindRuntimeMeta(
     meta.configRev > 0 && result.configRev > 0 && meta.configRev !== result.configRev
   const needsAuth = meta.authMode === undefined && result.authMode !== undefined
   if (!needsInitialBind && !needsFallbackRebind && !needsAuth) return
+  const patch: Partial<Omit<ChatMeta, 'chatId' | 'engine'>> = {}
+  const unset: (keyof ChatMeta)[] = []
   if (needsInitialBind) {
     meta.configRev = result.configRev
     meta.engineVersion = result.version
+    patch.configRev = result.configRev
+    patch.engineVersion = result.version
   } else if (needsFallbackRebind) {
     meta.configRev = result.configRev
+    patch.configRev = result.configRev
   }
   if (result.authMode !== undefined) {
     meta.authMode = result.authMode
+    patch.authMode = result.authMode
     if (result.authMode === 'provider' && result.providerId !== undefined) {
       meta.providerId = result.providerId
+      patch.providerId = result.providerId
     } else {
       delete meta.providerId
+      unset.push('providerId')
     }
   }
   meta.updatedAt = deps.now().toISOString()
-  await writeChatMeta(deps.options.root, meta)
+  patch.updatedAt = meta.updatedAt
+  await patchChatMeta(deps.options.root, meta.chatId, patch, unset.length > 0 ? { unset } : {})
 }
 
 function isDeferredMissingSecret(
@@ -182,20 +192,35 @@ export async function reportHostUsageEvent(
 async function markHostInstancesEnded(
   deps: HostRuntimeDeliveryDeps,
   meta: ChatMeta,
+  pendingNativeConfirms?: string[],
 ): Promise<void> {
-  const stamp = deps.now().toISOString()
-  let changed = false
-  meta.hostInstances = meta.hostInstances.map(item => {
-    if (item.endedAt === undefined) {
-      changed = true
-      return { ...item, endedAt: stamp }
+  await withChatMetaLock(deps.options.root, meta.chatId, async () => {
+    const latest = (await readChatMeta(deps.options.root, meta.chatId)) ?? meta
+    const stamp = deps.now().toISOString()
+    let changed = false
+    const nextInstances = latest.hostInstances.map(item => {
+      if (item.endedAt === undefined) {
+        changed = true
+        return { ...item, endedAt: stamp }
+      }
+      return item
+    })
+    const patch: Partial<Omit<ChatMeta, 'chatId' | 'engine'>> = {}
+    if (changed) {
+      patch.hostInstances = nextInstances
+      meta.hostInstances = nextInstances
     }
-    return item
+    if (pendingNativeConfirms !== undefined) {
+      patch.pendingNativeConfirms = pendingNativeConfirms
+      meta.pendingNativeConfirms = pendingNativeConfirms
+      changed = true
+    }
+    if (changed) {
+      patch.updatedAt = stamp
+      meta.updatedAt = stamp
+      await patchChatMeta(deps.options.root, meta.chatId, patch)
+    }
   })
-  if (changed) {
-    meta.updatedAt = stamp
-    await writeChatMeta(deps.options.root, meta)
-  }
 }
 
 export async function recoverAfterHostDeathInternal(
@@ -228,8 +253,7 @@ export async function recoverAfterHostDeathInternal(
     await appendChatEvents(root, runtime.chatId, plan.entries)
     for (const entry of plan.entries) deps.emit(runtime.chatId, entry.seq, entry.event)
   }
-  meta.pendingNativeConfirms = plan.pendingNativeConfirms
-  await markHostInstancesEnded(deps, meta)
+  await markHostInstancesEnded(deps, meta, plan.pendingNativeConfirms)
 }
 
 export interface StaleHostRecycleDeps {
