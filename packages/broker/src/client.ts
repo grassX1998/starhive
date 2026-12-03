@@ -224,6 +224,7 @@ export class BrokerClient {
     this.zh = createBrokerZeroHubServices({
       root: cfg.root, deviceId: this.deviceId, zeroHub: cfg.zeroHub, workspace: this.workspace,
       agentConfig: this.services.agentConfig, updater: this.services.updater,
+      onAgentConfigApplied: () => this.services.chat?.onAgentConfigApplied(),
       getSelfSummary: () => this.buildLocalSummary(),
       getPeerTransport: () => this.localWebService?.createAutoUpdateTransport() ?? null,
       meshOptions: cfg.meshOptions, logger: cfg.logger,

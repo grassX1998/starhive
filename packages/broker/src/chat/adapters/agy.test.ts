@@ -78,22 +78,30 @@ rl.on('line', function (line) {
     return
   }
   if (message.method === 'session/new') {
-    if (process.env.FAKE_AGY_AUTH_REQUIRED) {
-      send({ id: message.id, error: { code: -32000, message: 'Authentication required' } })
-      return
+    if (process.env.FAKE_AGY_SESSION_NEW_STDERR) {
+      process.stderr.write(process.env.FAKE_AGY_SESSION_NEW_STDERR.replace('__SECRET__', secret) + '\n')
     }
-    sessionId = 'ses-1'
-    send({ id: message.id, result: { sessionId, models, modes } })
-    if (process.env.FAKE_AGY_COMMANDS) {
-      update({
-        sessionUpdate: 'available_commands_update',
-        availableCommands: [
-          { name: 'plan', description: '先制定计划再执行' },
-          { name: 'goal', description: '持续执行直到目标完成', input: { hint: '<目标>' } },
-          { name: 'compact', description: '压缩上下文' },
-        ],
-      })
+    const delayMs = Number(process.env.FAKE_AGY_SESSION_NEW_DELAY_MS || '0')
+    const finish = () => {
+      if (process.env.FAKE_AGY_AUTH_REQUIRED) {
+        send({ id: message.id, error: { code: -32000, message: 'Authentication required' } })
+        return
+      }
+      sessionId = 'ses-1'
+      send({ id: message.id, result: { sessionId, models, modes } })
+      if (process.env.FAKE_AGY_COMMANDS) {
+        update({
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [
+            { name: 'plan', description: '先制定计划再执行' },
+            { name: 'goal', description: '持续执行直到目标完成', input: { hint: '<目标>' } },
+            { name: 'compact', description: '压缩上下文' },
+          ],
+        })
+      }
     }
+    if (delayMs > 0) setTimeout(finish, delayMs)
+    else finish()
     return
   }
   if (message.method === 'session/resume') {
@@ -325,9 +333,15 @@ function runtimeFor(context: FakeContext, extra: Partial<EngineRuntime> = {}): E
 
 async function startAdapter(
   context: FakeContext,
-  options: { mode?: string; resumeId?: string; model?: string; runtime?: Partial<EngineRuntime> } = {},
+  options: {
+    mode?: string
+    resumeId?: string
+    model?: string
+    runtime?: Partial<EngineRuntime>
+    adapterOptions?: Parameters<typeof createAgyAdapter>[0]
+  } = {},
 ): Promise<EngineAdapter> {
-  const adapter = createAgyAdapter()
+  const adapter = createAgyAdapter(options.adapterOptions)
   adapters.push(adapter)
   await adapter.start({
     chatId: CHAT_ID,
@@ -1179,5 +1193,43 @@ describe('agy 引擎适配器', () => {
     const macHint = formatAgyAuthRequiredError('darwin')
     expect(macHint).toContain('macOS 登录钥匙串')
     expect(macHint).toContain('AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy acp --login')
+  })
+
+  it('session/new 使用独立的宽限超时，慢于普通 RPC 超时仍可完成启动；真正超时时附带脱敏 stderr 诊断', async () => {
+    // 1. session/new 耗时超过普通 requestTimeoutMs，但仍在 sessionInitTimeoutMs 之内 → 正常成功。
+    const slowContext = await newFakeContext()
+    const slowAdapter = await startAdapter(slowContext, {
+      runtime: {
+        env: {
+          STARHIVE_SECRET_TEST: SECRET,
+          FAKE_AGY_LOG: slowContext.logPath,
+          FAKE_AGY_SESSION_NEW_DELAY_MS: '140',
+        },
+      },
+      adapterOptions: { requestTimeoutMs: 60, sessionInitTimeoutMs: 1_000 },
+    })
+    const slowCursor = eventCursor(slowAdapter)
+    const events = await slowCursor.until('catalog')
+    expect(events.some(event => event.type === 'engine_session' && event.resumeId === 'ses-1')).toBe(true)
+
+    // 2. session/new 超过 sessionInitTimeoutMs → 抛出超时错误，附带脱敏后的 stderr 尾部。
+    const timeoutContext = await newFakeContext()
+    const timeoutErr = await startAdapter(timeoutContext, {
+      runtime: {
+        env: {
+          STARHIVE_SECRET_TEST: SECRET,
+          FAKE_AGY_LOG: timeoutContext.logPath,
+          FAKE_AGY_SESSION_NEW_DELAY_MS: '2000',
+          FAKE_AGY_SESSION_NEW_STDERR: 'proxy CONNECT timeout with token=__SECRET__',
+        },
+      },
+      adapterOptions: { requestTimeoutMs: 500, sessionInitTimeoutMs: 120 },
+    }).catch((err: unknown) => err)
+
+    expect(timeoutErr).toBeInstanceOf(Error)
+    const msg = (timeoutErr as Error).message
+    expect(msg).toContain('agy session/new 超时')
+    expect(msg).toContain('proxy CONNECT timeout')
+    expect(msg).not.toContain(SECRET)
   })
 })

@@ -86,6 +86,7 @@ export function createBrokerZeroHubServices(input: {
   zeroHub: boolean
   workspace: WorkspaceRuntime | null
   agentConfig: AgentConfigManager | null
+  onAgentConfigApplied?: () => void
   updater: Updater | null
   getSelfSummary: () => DeviceSummary
   getPeerTransport: () => PeerAutoUpdateTransport | null
@@ -97,6 +98,7 @@ export function createBrokerZeroHubServices(input: {
       ? new WorkspaceAgentConfigService({
           workspace: input.workspace,
           agentConfigManager: input.agentConfig,
+          ...(input.onAgentConfigApplied !== undefined ? { onApplied: input.onAgentConfigApplied } : {}),
           ...(input.root !== null ? { skillRepoCacheRoot: join(input.root, 'state', 'skill-repos') } : {}),
           logger: input.logger,
         })

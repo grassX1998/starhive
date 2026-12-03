@@ -29,6 +29,7 @@ import {
   DESKTOP_SESSION_COOKIE,
   DESKTOP_SPLASH_PATH,
   handleDesktopProtocolRequest,
+  isAllowedDesktopPermission,
   isAllowedNavigationUrl,
   resolveSafeStaticPath,
   rewriteDesktopBackendHeaders,
@@ -111,6 +112,13 @@ describe('M3 apps/desktop unit, security & integration tests', () => {
     expect(isAllowedNavigationUrl(`${DESKTOP_APP_ORIGIN}${DESKTOP_SPLASH_PATH}?mode=crash`)).toBe(true)
     expect(isAllowedNavigationUrl('file:///etc/passwd')).toBe(false)
     expect(isAllowedNavigationUrl('https://example.com')).toBe(false)
+
+    // Permission whitelist allows clipboard only for starhive-app://app and denies sensitive permissions
+    expect(isAllowedDesktopPermission('clipboard-sanitized-write', `${DESKTOP_APP_ORIGIN}/`)).toBe(true)
+    expect(isAllowedDesktopPermission('clipboard-read', DESKTOP_APP_ORIGIN)).toBe(true)
+    expect(isAllowedDesktopPermission('media', `${DESKTOP_APP_ORIGIN}/`)).toBe(false)
+    expect(isAllowedDesktopPermission('geolocation', `${DESKTOP_APP_ORIGIN}/`)).toBe(false)
+    expect(isAllowedDesktopPermission('clipboard-sanitized-write', 'https://evil.example/')).toBe(false)
 
     // Static path & symlink traversal protection
     expect(resolveSafeStaticPath(webDir, '/assets/app.js')).toContain('app.js')

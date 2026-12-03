@@ -1,10 +1,38 @@
+import { mkdir } from 'node:fs/promises'
+
 import { MAX_CHAT_TEXT_CHARS, type ChatMessage, type ChatQuestion } from '@starhive/protocol'
 
+import { classifyAdapterError } from '../adapters/shared/errors.js'
+import type { AdapterHostApi, EngineRuntime, EngineStartOptions } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
-import { readChatLog, type ChatMeta } from '../log.js'
+import {
+  chatPaths,
+  ensureOpencodeFamilyDir,
+  readChatLog,
+  type ChatMeta,
+  type ReconstructedChat,
+} from '../log.js'
 
 export function nowIso(): string {
   return new Date().toISOString()
+}
+
+export function delayWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    if (signal.aborted) {
+      resolve()
+      return
+    }
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer)
+        resolve()
+      },
+      { once: true },
+    )
+  })
 }
 
 /**
@@ -60,10 +88,49 @@ export function summarizeQuestionAnswers(
   return parts.join('; ').slice(0, MAX_CHAT_TEXT_CHARS)
 }
 
-/** 适配器 start 失败可带 `kind`（如 OpencodeStartError）；否则按引擎错误处理。 */
+/** 准备 adapter.start() 所需目录（planDir / opencode familyDir）与启动参数。 */
+export async function prepareAdapterStartOptions(params: {
+  root: string
+  meta: ChatMeta
+  state: ReconstructedChat
+  runtime: EngineRuntime
+  signal: AbortSignal
+  host: AdapterHostApi
+  persistMetaInBarrier: () => Promise<void>
+}): Promise<EngineStartOptions> {
+  const { root, meta, state, runtime, signal, host, persistMetaInBarrier } = params
+  let familyDir: string | undefined
+  if (meta.engine === 'opencode') {
+    const familyRoot = meta.familyRoot ?? meta.chatId
+    if (meta.familyRoot === undefined) {
+      meta.familyRoot = familyRoot
+      await persistMetaInBarrier()
+    }
+    familyDir = await ensureOpencodeFamilyDir(root, familyRoot)
+  }
+  const planDir = chatPaths(root, meta.chatId).planDir
+  await mkdir(planDir, { recursive: true, mode: 0o700 })
+  return {
+    chatId: meta.chatId,
+    cwd: meta.cwd,
+    mode: meta.mode,
+    runtime,
+    planDir,
+    ...(meta.resumeId !== undefined ? { resumeId: meta.resumeId } : {}),
+    ...(familyDir !== undefined ? { familyDir } : {}),
+    ...(meta.forkFrom !== undefined ? { forkFrom: meta.forkFrom } : {}),
+    ...(state.model?.model !== undefined ? { model: state.model.model } : {}),
+    signal,
+    host,
+  }
+}
+
+/** 适配器 start 失败优先采用显式 `kind`（如 AgyStartError / OpencodeStartError），否则按错误文本归类。 */
 export function startErrorKind(error: unknown): 'auth' | 'network' | 'engine' {
   const kind = (error as { kind?: unknown } | null)?.kind
-  return kind === 'auth' || kind === 'network' ? kind : 'engine'
+  if (kind === 'auth' || kind === 'network' || kind === 'engine') return kind
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return classifyAdapterError(message)
 }
 
 export function withoutEmpty<T extends object>(value: T): T {

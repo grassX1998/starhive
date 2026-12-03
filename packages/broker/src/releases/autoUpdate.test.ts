@@ -517,6 +517,114 @@ describe('BrokerAutoUpdateController dual-mode execution & safety guards', () =>
     expect(startDirectSpy2).not.toHaveBeenCalled()
   })
 
+  it('skips self version on restart when previous attempt did not stick without launcher txn, and does not skip on UpdateInProgressError', async () => {
+    const hostPlatform = normalizePlatform(process.platform, process.arch)!
+    const root = mkdtempSync(join(tmpdir(), 'starhive-attempt-guard-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+
+    const server = await startServer((req, res) => {
+      if (req.url?.startsWith('/repos/org/starhive/releases?')) {
+        res.setHeader('content-type', 'application/json')
+        res.end(
+          JSON.stringify([
+            {
+              tag_name: 'v0.33.0',
+              name: 'v0.33.0',
+              body: '',
+              html_url: 'https://github.com/org/starhive/releases/tag/v0.33.0',
+              published_at: '2026-12-03T08:00:00Z',
+              draft: false,
+              prerelease: false,
+              assets: [
+                {
+                  name: `starhive-broker-0.33.0-${hostPlatform}.tgz`,
+                  size: 100,
+                  url: `${server.url}/a.tgz`,
+                  browser_download_url: `${server.url}/a.tgz`,
+                },
+                {
+                  name: `starhive-broker-0.33.0-${hostPlatform}.manifest.json`,
+                  size: 100,
+                  url: `${server.url}/a.json`,
+                  browser_download_url: `${server.url}/a.json`,
+                },
+                {
+                  name: `starhive-broker-0.33.0-${hostPlatform}.manifest.sig`,
+                  size: 100,
+                  url: `${server.url}/a.sig`,
+                  browser_download_url: `${server.url}/a.sig`,
+                },
+              ],
+            },
+          ]),
+        )
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+
+    const svc1 = new BrokerDirectReleaseService({ root, logger: silentLogger })
+    cleanups.push(() => svc1.stop())
+    await svc1.updateSource({ repo: 'org/starhive', apiBaseUrl: server.url, enabled: true })
+    await svc1.sync()
+
+    let busy = true
+    const started: string[] = []
+    const ctrl1 = new BrokerAutoUpdateController({
+      selfDeviceId: 'dev-1',
+      getSelfSummary: () => makeSummary({ deviceId: 'dev-1', version: '0.29.1' }),
+      directReleases: svc1,
+      updater: {
+        start: vi.fn(() => 'started' as const),
+        startDirect: body => {
+          if (busy) throw new UpdateInProgressError('other-update')
+          started.push(body.version)
+          return 'started' as const
+        },
+        isUpdating: () => false,
+        activeUpdateId: () => null,
+      },
+      logger: silentLogger,
+    })
+    cleanups.push(() => ctrl1.close())
+
+    await svc1.setAutoUpdate('dev-1', true)
+    await ctrl1.evaluate('busy')
+    expect(started).toEqual([])
+    expect(svc1.isVersionSkipped('dev-1', '0.33.0')).toBe(false)
+
+    // 冲突解除后可以正常启动并持久化 lastSelfAttempt
+    busy = false
+    await ctrl1.evaluate('retry-after-busy')
+    expect(started).toEqual(['0.33.0'])
+    ctrl1.close()
+
+    // 模拟无 launcher txn 的静默回滚重启（仍停留在 0.29.1）：新实例自动跳过 0.33.0
+    const svc2 = new BrokerDirectReleaseService({ root, logger: silentLogger })
+    cleanups.push(() => svc2.stop())
+    await svc2.setAutoUpdate('dev-1', true)
+    const started2: string[] = []
+    const ctrl2 = new BrokerAutoUpdateController({
+      selfDeviceId: 'dev-1',
+      getSelfSummary: () => makeSummary({ deviceId: 'dev-1', version: '0.29.1' }),
+      directReleases: svc2,
+      updater: {
+        start: vi.fn(() => 'started' as const),
+        startDirect: body => {
+          started2.push(body.version)
+          return 'started' as const
+        },
+        isUpdating: () => false,
+        activeUpdateId: () => null,
+      },
+      logger: silentLogger,
+    })
+    cleanups.push(() => ctrl2.close())
+    await ctrl2.evaluate('after-silent-rollback')
+    expect(started2).toEqual([])
+  })
+
   it('dispatches remote peers before self, ignores CONFLICT race gracefully, and retries after transient disconnect', async () => {
     const hostPlatform = normalizePlatform(process.platform, process.arch)!
     const root = mkdtempSync(join(tmpdir(), 'starhive-peer-orch-'))

@@ -32,7 +32,7 @@ function sameScope(a: HostAgentScope, b: HostAgentScope): boolean {
   )
 }
 
-function scopeKeyOf(deviceId: string, scope: HostAgentScope): string {
+export function scopeKeyOf(deviceId: string, scope: HostAgentScope): string {
   return scope.kind === 'device'
     ? `${deviceId}::device`
     : `${deviceId}::project::${normalizePath(scope.projectPath)}`
@@ -43,6 +43,7 @@ function mergeEntriesBySeq(
   incoming: readonly HostAgentTranscriptEntry[],
 ): HostAgentTranscriptEntry[] {
   if (prev.length === 0) return [...incoming].sort((a, b) => a.seq - b.seq)
+  if (incoming.length === 0) return [...prev]
   const bySeq = new Map<number, HostAgentTranscriptEntry>()
   for (const item of prev) bySeq.set(item.seq, item)
   for (const item of incoming) bySeq.set(item.seq, item)
@@ -70,6 +71,8 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const [board, setBoard] = useState<HostAgentStateBoard | null>(null)
   const [models, setModels] = useState<HostAgentModelOption[]>([])
   const [entries, setEntries] = useState<HostAgentTranscriptEntry[]>([])
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
   const [proposals, setProposals] = useState<HostProposal[]>([])
   const [crons, setCrons] = useState<CronJob[]>([])
   const [recentRuns, setRecentRuns] = useState<CronRunRecord[]>([])
@@ -84,19 +87,28 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const loadSeqRef = useRef(0)
   const busyCountRef = useRef(0)
   const metaLoadedKeyRef = useRef<string | null>(null)
+  const initializedKeyRef = useRef<string | null>(null)
   const activeKeyRef = useRef(scopeKey)
   const hostIdRef = useRef<string | null>(null)
   const scopeRef = useRef(scope)
+  const entriesRef = useRef<readonly HostAgentTranscriptEntry[]>(entries)
+  const loadingOlderRef = useRef(false)
+
   activeKeyRef.current = scopeKey
   hostIdRef.current = summary?.hostId ?? null
   scopeRef.current = scope
+  entriesRef.current = entries
 
   // 切换设备或项目作用域时立刻清空上一作用域现场，防止串台闪烁
   useEffect(() => {
     metaLoadedKeyRef.current = null
+    initializedKeyRef.current = null
+    loadingOlderRef.current = false
     setSummary(null)
     setBoard(null)
     setEntries([])
+    setHasMore(false)
+    setLoadingOlder(false)
     setProposals([])
     setCrons([])
     setRecentRuns([])
@@ -108,17 +120,19 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   }, [scopeKey])
 
   const reloadAll = useCallback(
-    async (opts: { clearStream?: boolean; fetchMeta?: boolean } = {}) => {
+    async (opts: { clearStream?: boolean; fetchMeta?: boolean; full?: boolean } = {}) => {
       if (!enabled || !connection?.hostAgent || !deviceId) return
       const reqSeq = ++loadSeqRef.current
       const reqScope = scopeRef.current
       const reqKey = scopeKeyOf(deviceId, reqScope)
       const needMeta = opts.fetchMeta === true || metaLoadedKeyRef.current !== reqKey
-      setLoading(true)
+      const isInitial = opts.full === true || initializedKeyRef.current !== reqKey
+      const lastSeq = !isInitial ? entriesRef.current[entriesRef.current.length - 1]?.seq : undefined
+      if (isInitial) setLoading(true)
       setErrorMsg(null)
       try {
         const [subRes, getRes, propRes, cronRes] = await Promise.all([
-          connection.hostAgent.subscribe(deviceId, reqScope),
+          connection.hostAgent.subscribe(deviceId, reqScope, lastSeq),
           needMeta ? connection.hostAgent.get(deviceId, reqScope) : Promise.resolve(null),
           connection.hostAgent.listProposals(deviceId, reqScope),
           connection.hostAgent.listCrons(deviceId, reqScope),
@@ -131,6 +145,10 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setModels(getRes.models)
           setMemoryDraft(getRes.memory)
           metaLoadedKeyRef.current = reqKey
+        }
+        initializedKeyRef.current = reqKey
+        if (isInitial) {
+          setHasMore(subRes.hasMore === true)
         }
         setEntries(prev => mergeEntriesBySeq(prev, subRes.entries))
         setProposals(propRes.proposals)
@@ -157,11 +175,44 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     [enabled, connection, deviceId, scopeKey],
   )
 
+  const loadOlderHistory = useCallback(async () => {
+    if (!enabled || !connection?.hostAgent || !deviceId || !hasMore || loadingOlderRef.current) {
+      return
+    }
+    const earliestSeq = entriesRef.current[0]?.seq
+    if (earliestSeq === undefined || earliestSeq <= 1) {
+      setHasMore(false)
+      return
+    }
+    const reqScope = scopeRef.current
+    const reqKey = scopeKeyOf(deviceId, reqScope)
+    loadingOlderRef.current = true
+    setLoadingOlder(true)
+    try {
+      const res = await connection.hostAgent.history(deviceId, reqScope, {
+        beforeSeq: earliestSeq,
+        limit: 30,
+      })
+      if (activeKeyRef.current !== reqKey) return
+      setEntries(prev => mergeEntriesBySeq(prev, res.entries))
+      setHasMore(res.hasMore && res.entries.length > 0)
+    } catch (err) {
+      if (activeKeyRef.current === reqKey) {
+        onToast(`加载历史消息失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    } finally {
+      if (activeKeyRef.current === reqKey) {
+        loadingOlderRef.current = false
+        setLoadingOlder(false)
+      }
+    }
+  }, [enabled, connection, deviceId, hasMore, onToast])
+
   useEffect(() => {
-    void reloadAll({ clearStream: true })
+    void reloadAll({ clearStream: true, full: true })
   }, [reloadAll])
 
-  // 订阅实时事件 + WS 重连自动补拉
+  // 订阅实时事件 + WS 重连增量补拉
   useEffect(() => {
     if (!enabled || !connection?.hostAgent || !deviceId) return
     return connection.subscribe(ev => {
@@ -259,11 +310,15 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   )
 
   return {
+    scopeKey,
     summary,
     setSummary,
     board,
     models,
     entries,
+    hasMore,
+    loadingOlder,
+    loadOlderHistory,
     proposals,
     crons,
     recentRuns,
@@ -279,3 +334,5 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     runAction,
   }
 }
+
+export type HostAgentSessionState = ReturnType<typeof useHostAgentSession>

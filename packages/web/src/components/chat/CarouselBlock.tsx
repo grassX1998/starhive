@@ -9,24 +9,13 @@ import {
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
+import { copyTextToClipboard } from '../../lib/clipboard'
 
 type CopyState = 'idle' | 'copied' | 'failed'
 type ViewMode = 'slides' | 'source'
 
 const SLIDE_SEPARATOR_RE = /^\s*<!--\s*slide\s*-->\s*$/i
 const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText !== undefined) {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    // 忽略剪贴板权限异常，由调用方展示失败态。
-  }
-  return false
-}
 
 /**
  * 按 `<!-- slide -->` 将 carousel 围栏内容拆分为多个 Markdown 幻灯片。
@@ -255,7 +244,7 @@ export function CarouselBlock({
   }
 
   async function onCopy(): Promise<void> {
-    const ok = await copyText(body)
+    const ok = await copyTextToClipboard(body)
     setCopyState(ok ? 'copied' : 'failed')
     if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current)
     copyTimer.current = window.setTimeout(() => setCopyState('idle'), 1500)

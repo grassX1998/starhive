@@ -14,7 +14,14 @@ export interface SkippedAutoUpdateEntry {
   updatedAt: string
 }
 
+interface PersistedSelfAttempt {
+  deviceId: string
+  version: string
+  at: string
+}
+
 interface PersistedAutoUpdateState {
+  lastSelfAttempt?: PersistedSelfAttempt
   skipped: Record<string, SkippedAutoUpdateEntry>
 }
 
@@ -64,7 +71,23 @@ export class AutoUpdateGuardStore {
           }
         }
       }
-      return { skipped }
+      const lastSelfAttempt =
+        parsed.lastSelfAttempt !== undefined &&
+        typeof parsed.lastSelfAttempt.deviceId === 'string' &&
+        parsed.lastSelfAttempt.deviceId !== '' &&
+        typeof parsed.lastSelfAttempt.version === 'string' &&
+        parsed.lastSelfAttempt.version !== '' &&
+        typeof parsed.lastSelfAttempt.at === 'string'
+          ? {
+              deviceId: parsed.lastSelfAttempt.deviceId,
+              version: parsed.lastSelfAttempt.version,
+              at: parsed.lastSelfAttempt.at,
+            }
+          : undefined
+      return {
+        ...(lastSelfAttempt !== undefined ? { lastSelfAttempt } : {}),
+        skipped,
+      }
     } catch {
       return { skipped: {} }
     }
@@ -74,9 +97,49 @@ export class AutoUpdateGuardStore {
     atomicWriteJsonSync(this.filePath, this.state, 0o600)
   }
 
-  /** 启动时读取 launcher 最近一次事务结果：若刚发生回滚或停机，立即将目标版本加入防循环跳过表。 */
+  /** 记录本机即将发起的自更新尝试（用于重启后即使无 launcher txn 也能识别静默回滚）。 */
+  recordSelfAttempt(deviceId: string, version: string): void {
+    const clean = version.trim()
+    if (clean === '') return
+    this.state.lastSelfAttempt = {
+      deviceId,
+      version: clean,
+      at: this.now().toISOString(),
+    }
+    this.persist()
+  }
+
+  /** 清除本机未生效的自更新尝试记录（例如因 UpdateInProgressError 放弃启动时）。 */
+  clearSelfAttempt(deviceId?: string): void {
+    if (this.state.lastSelfAttempt === undefined) return
+    if (deviceId !== undefined && this.state.lastSelfAttempt.deviceId !== deviceId) return
+    delete this.state.lastSelfAttempt
+    this.persist()
+  }
+
+  /** 启动时对账上一次自更新尝试与 launcher 最近一次事务结果，防止崩溃回滚死循环。 */
   reconcileStartupLauncherResult(selfDeviceId: string, currentVersion: string): void {
     this.clearIfReached(selfDeviceId, currentVersion)
+    const attempt = this.state.lastSelfAttempt
+    if (attempt !== undefined && attempt.deviceId === selfDeviceId) {
+      delete this.state.lastSelfAttempt
+      if (attempt.version === currentVersion) {
+        this.clearSkippedVersion(selfDeviceId, attempt.version)
+      } else if (isNewerVersion(attempt.version, currentVersion)) {
+        const existing = this.state.skipped[selfDeviceId]
+        if (
+          existing === undefined ||
+          (existing.version !== attempt.version && !isNewerVersion(existing.version, attempt.version))
+        ) {
+          this.state.skipped[selfDeviceId] = {
+            version: attempt.version,
+            reason: 'did_not_stick',
+            updatedAt: this.now().toISOString(),
+          }
+        }
+      }
+      this.persist()
+    }
     try {
       const txn = readLastResult(this.root)
       if (txn === null) return

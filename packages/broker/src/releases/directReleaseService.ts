@@ -560,6 +560,14 @@ export class BrokerDirectReleaseService {
     this.guard.reconcileStartupLauncherResult(selfDeviceId, currentVersion)
   }
 
+  recordSelfAttempt(deviceId: string, version: string): void {
+    this.guard.recordSelfAttempt(deviceId, version)
+  }
+
+  clearSelfAttempt(deviceId?: string): void {
+    this.guard.clearSelfAttempt(deviceId)
+  }
+
   isVersionSkipped(target: string, candidateVersion: string): boolean {
     return this.guard.isVersionSkipped(target, candidateVersion)
   }

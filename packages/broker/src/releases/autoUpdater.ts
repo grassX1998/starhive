@@ -241,11 +241,13 @@ export class BrokerAutoUpdateController {
       this.logger.info(
         `auto-update (${reason}): starting self update ${this.selfDeviceId} (${self.hostname}) ${self.version} -> ${resolved.version}`,
       )
+      this.directReleases.recordSelfAttempt(this.selfDeviceId, resolved.version)
       this.updater.startDirect({
         updateId: record.updateId,
         ...resolved,
       })
     } catch (error) {
+      this.directReleases.clearSelfAttempt(this.selfDeviceId)
       const code = errorCodeOf(error)
       if (code === 'CONFLICT') {
         this.directReleases.discardUpdate(record.updateId)
