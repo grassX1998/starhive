@@ -8,6 +8,7 @@ import { encodedFrameBytes, encodedJsonBytes, type FrameId } from '../frames.js'
 import {
   agentTextSchema,
   instructionsSchema,
+  modelProtocolSchema,
   skillFileSchema,
   utf8ByteLength,
   type AgentTextBlob,
@@ -208,12 +209,28 @@ export const agentConfigScanBlobGetResponseSchema = chunkedDataResponseSchema
 // broker op：modelTest / scan / apply / applied
 // ---------------------------------------------------------------------------
 
-/** broker op body：由 broker 使用当前配置的模型服务（或指定 providerId）做一次连通测试。 */
+/** broker op body：由 broker 使用当前配置的模型服务（或指定 providerId / protocol）做连通测试。 */
 export const agentConfigModelTestBodySchema = z
   .object({
     providerId: nonEmptyStringSchema.max(64).optional(),
+    protocol: modelProtocolSchema.optional(),
   })
   .strict()
+
+/** 单协议连通测试明细（区分 Anthropic Messages / OpenAI Responses / OpenAI Chat）。 */
+export const agentConfigModelTestCheckSchema = z
+  .object({
+    protocol: modelProtocolSchema,
+    model: nonEmptyStringSchema.max(200),
+    ok: z.boolean(),
+    status: z.number().int().nonnegative().optional(),
+    latencyMs: z.number().int().nonnegative().optional(),
+    kind: chatErrorKindSchema.optional(),
+    message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+  })
+  .strict()
+
+export type AgentConfigModelTestCheck = z.infer<typeof agentConfigModelTestCheckSchema>
 
 /** 脱敏的连通测试结果；不借用通用 exec 通道。 */
 export const agentConfigModelTestResponseSchema = z
@@ -222,6 +239,7 @@ export const agentConfigModelTestResponseSchema = z
     kind: chatErrorKindSchema.optional(),
     message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
     latencyMs: z.number().int().nonnegative().optional(),
+    checks: z.array(agentConfigModelTestCheckSchema).max(8).optional(),
   })
   .strict()
 

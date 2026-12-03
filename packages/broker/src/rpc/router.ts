@@ -523,7 +523,7 @@ export async function dispatchBrokerRequest(
     }
     case 'agentConfig.modelTest': {
       ctx.requireFeature('agentConfig.v1')
-      return ctx.requireAgentConfig().modelTest(frame.body.providerId)
+      return ctx.requireAgentConfig().modelTest(frame.body.providerId, frame.body.protocol)
     }
     default:
       // chat.* 只在协商 chat.v2 后生效；旧 gateway 不会转发这些 op。

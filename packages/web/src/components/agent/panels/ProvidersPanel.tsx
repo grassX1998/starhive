@@ -1,8 +1,10 @@
 import {
   MODEL_PROTOCOLS,
+  type AgentConfigModelTestCheck,
   type ModelEntry,
   type ModelProtocol,
   type ProviderConfig,
+  type ProviderProxyMode,
 } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
@@ -18,6 +20,7 @@ import {
   withProviderModelsSynced,
   withUpsertedProvider,
 } from '../../../state/agent'
+import { SegControl } from '../AgentConfigFields'
 import { ItemList, type ItemListRow } from '../fields/chrome'
 import { FieldRow, SecretField } from '../fields/primitives'
 import { ProviderCatalogSection } from './ProviderCatalogSection'
@@ -26,8 +29,8 @@ import type { AgentPanelContext } from './shared'
 type TestState =
   | { state: 'idle' }
   | { state: 'running'; message: string }
-  | { state: 'ok'; message: string }
-  | { state: 'fail'; message: string }
+  | { state: 'ok'; message: string; checks?: AgentConfigModelTestCheck[] }
+  | { state: 'fail'; message: string; checks?: AgentConfigModelTestCheck[] }
 
 function isValidUrl(url: string): boolean {
   if (url === '') return true
@@ -84,9 +87,11 @@ export function ProvidersPanel(ctx: AgentPanelContext): ReactNode {
   const providers = providersOf(ctx.config)
   const [selectedId, setSelectedId] = useState<string | undefined>(providers[0]?.id)
   const [testById, setTestById] = useState<Record<string, TestState>>({})
+  const [testDeviceId, setTestDeviceId] = useState<string>('')
   const [syncingById, setSyncingById] = useState<Record<string, boolean>>({})
 
   const active = providers.find(item => item.id === selectedId) ?? providers[0]
+  const onlineDevices = ctx.devices.filter(d => d.status === 'online')
 
   const addProvider = (): void => {
     const baseName = providers.length === 0 ? 'magpie' : 'provider'
@@ -133,12 +138,32 @@ export function ProvidersPanel(ctx: AgentPanelContext): ReactNode {
       [provider.id]: { state: 'running', message: AGENT_UI.model.testRunning },
     }))
     try {
-      const result = await ctx.api.testAgentConfigModel({ providerId: provider.id })
+      const selectedDevice = onlineDevices.some(d => d.deviceId === testDeviceId)
+        ? testDeviceId
+        : ''
+      const result = await ctx.api.testAgentConfigModel({
+        providerId: provider.id,
+        ...(selectedDevice !== '' ? { deviceId: selectedDevice } : {}),
+      })
+      const passedCount = result.checks?.filter(item => item.ok).length ?? 0
+      const totalCount = result.checks?.length ?? 0
+      const failSummary =
+        totalCount > 1
+          ? `共 ${totalCount} 项协议，${totalCount - passedCount} 项失败`
+          : (result.message ?? AGENT_UI.errors.loadBody)
       setTestById(prev => ({
         ...prev,
         [provider.id]: result.ok
-          ? { state: 'ok', message: AGENT_UI.model.testOk(result.latencyMs ?? 0) }
-          : { state: 'fail', message: result.message ?? AGENT_UI.errors.loadBody },
+          ? {
+              state: 'ok',
+              message: AGENT_UI.model.testOk(result.latencyMs ?? 0),
+              ...(result.checks !== undefined ? { checks: result.checks } : {}),
+            }
+          : {
+              state: 'fail',
+              message: failSummary,
+              ...(result.checks !== undefined ? { checks: result.checks } : {}),
+            },
       }))
     } catch {
       setTestById(prev => ({
@@ -268,10 +293,32 @@ export function ProvidersPanel(ctx: AgentPanelContext): ReactNode {
 
   const test = testById[active.id] ?? { state: 'idle' }
   const addressBad = active.baseUrl !== '' && !isValidUrl(active.baseUrl)
+  const proxyMode: ProviderProxyMode = active.proxyMode ?? 'auto'
+  const proxyUrlValue = active.proxyUrl ?? ''
+  const proxyUrlBad = proxyMode === 'proxy' && proxyUrlValue !== '' && !isValidUrl(proxyUrlValue)
   const nameBad = active.name.trim() === ''
   const isFirst = providers[0]?.id === active.id
   const enabledProtocols = providerProtocolsOf(active)
   const protoCounts = nativeProtocolCounts(active)
+  const setProxyMode = (mode: ProviderProxyMode): void => {
+    const { proxyMode: _oldMode, proxyUrl: _oldUrl, ...rest } = active
+    if (mode === 'auto') {
+      updateProvider(rest)
+    } else if (mode === 'direct') {
+      updateProvider({ ...rest, proxyMode: 'direct' })
+    } else {
+      updateProvider({
+        ...rest,
+        proxyMode: 'proxy',
+        ...(active.proxyUrl !== undefined ? { proxyUrl: active.proxyUrl } : {}),
+      })
+    }
+  }
+  const setProxyUrl = (raw: string): void => {
+    const trimmed = raw.trim()
+    const { proxyUrl: _oldUrl, ...rest } = active
+    updateProvider(trimmed === '' ? rest : { ...rest, proxyMode: 'proxy', proxyUrl: trimmed })
+  }
   const toggleProtocol = (proto: ModelProtocol): void => {
     const nextSet = new Set(enabledProtocols)
     if (nextSet.has(proto)) {
@@ -363,6 +410,39 @@ export function ProvidersPanel(ctx: AgentPanelContext): ReactNode {
           </FieldRow>
 
           <FieldRow
+            label={AGENT_UI.providers.proxyModeLabel}
+            hint={AGENT_UI.providers.proxyHints[proxyMode]}
+          >
+            <SegControl<ProviderProxyMode>
+              value={proxyMode}
+              options={[
+                ['auto', AGENT_UI.providers.proxyModes.auto],
+                ['direct', AGENT_UI.providers.proxyModes.direct],
+                ['proxy', AGENT_UI.providers.proxyModes.proxy],
+              ]}
+              disabled={!ctx.canWrite}
+              label={AGENT_UI.providers.proxyModeLabel}
+              onChange={setProxyMode}
+            />
+          </FieldRow>
+
+          {proxyMode === 'proxy' ? (
+            <FieldRow
+              label={AGENT_UI.providers.proxyUrlLabel}
+              extra={proxyUrlBad ? <div className="ferr">{AGENT_UI.providers.proxyUrlError}</div> : null}
+            >
+              <input
+                className={`inp mono${proxyUrlBad ? ' bad' : ''}`}
+                aria-label={AGENT_UI.providers.proxyUrlLabel}
+                placeholder={AGENT_UI.providers.proxyUrlPlaceholder}
+                value={proxyUrlValue}
+                disabled={!ctx.canWrite}
+                onChange={event => setProxyUrl(event.target.value)}
+              />
+            </FieldRow>
+          ) : null}
+
+          <FieldRow
             label={AGENT_UI.providers.secretLabel}
             hint={AGENT_UI.providers.secretHint}
           >
@@ -378,6 +458,22 @@ export function ProvidersPanel(ctx: AgentPanelContext): ReactNode {
 
           <FieldRow label={AGENT_UI.providers.testButton} hint={AGENT_UI.providers.testHint}>
             <div className="test">
+              {onlineDevices.length > 1 ? (
+                <select
+                  className="inp sm prov-test-dev"
+                  aria-label={AGENT_UI.providers.testDeviceLabel}
+                  value={onlineDevices.some(d => d.deviceId === testDeviceId) ? testDeviceId : ''}
+                  disabled={test.state === 'running'}
+                  onChange={event => setTestDeviceId(event.target.value)}
+                >
+                  <option value="">{AGENT_UI.providers.testDeviceAuto}</option>
+                  {onlineDevices.map(device => (
+                    <option key={device.deviceId} value={device.deviceId}>
+                      {device.hostname}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
               <button
                 type="button"
                 className="btn sm"
@@ -393,6 +489,31 @@ export function ProvidersPanel(ctx: AgentPanelContext): ReactNode {
                 </span>
               ) : null}
             </div>
+            {(test.state === 'ok' || test.state === 'fail') &&
+            test.checks !== undefined &&
+            test.checks.length > 0 ? (
+              <div className="prov-test-checks" role="list">
+                {test.checks.map(check => (
+                  <div
+                    key={check.protocol}
+                    role="listitem"
+                    className={`prov-test-check ${check.ok ? 'ok' : 'err'}`}
+                  >
+                    <span className="prov-test-badge">{check.ok ? '✓' : '✗'}</span>
+                    <span className="prov-test-proto">
+                      {AGENT_UI.providers.protocolNames[check.protocol]}
+                    </span>
+                    <span className="mono prov-test-model">{check.model}</span>
+                    {check.latencyMs !== undefined ? (
+                      <span className="prov-test-ms">{`${check.latencyMs}ms`}</span>
+                    ) : null}
+                    {!check.ok && check.message !== undefined ? (
+                      <span className="prov-test-err mono">{check.message}</span>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </FieldRow>
 
           <ProviderCatalogSection

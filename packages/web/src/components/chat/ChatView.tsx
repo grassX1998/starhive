@@ -188,6 +188,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
   const listV3 = v3 || closedChat
   const listFeatures = v3 ? features : closedChat ? CLOSED_REPLAY_FEATURES : features
   const [internalSheet, setInternalSheet] = useState<CatalogSheetKind | null>(null)
+  const [dismissedErrorKey, setDismissedErrorKey] = useState<string | null>(null)
   const sheet = props.sheet !== undefined ? props.sheet : internalSheet
   const setSheet = (next: CatalogSheetKind | null): void => {
     setInternalSheet(next)
@@ -308,6 +309,35 @@ export function ChatView(props: ChatViewProps): ReactNode {
       .some(item => item.kind === 'user' && item.id === revertedMessageId)
   const rewindFailed = props.rewindFailedFiles ?? []
   const bgTasks = inChildView ? [] : activeBackgroundTasks(state.items, state.turnState, v3)
+  const errorKey =
+    state.error !== undefined
+      ? `${state.chatId}:${state.error.kind}:${state.error.message}:${state.items.length}`
+      : undefined
+  const visibleError =
+    state.error !== undefined && dismissedErrorKey !== errorKey ? state.error : undefined
+  let lastUserText: string | undefined
+  for (let i = state.items.length - 1; i >= 0; i -= 1) {
+    const item = state.items[i]
+    if (item?.kind === 'user' && item.text.trim().length > 0) {
+      lastUserText = item.text
+      break
+    }
+  }
+  const canRetryLast =
+    !inChildView &&
+    !busy &&
+    !offline &&
+    props.subtaskReadOnly === undefined &&
+    lastUserText !== undefined
+  const handleRetryLast = (): void => {
+    if (lastUserText === undefined) return
+    if (errorKey !== undefined) setDismissedErrorKey(errorKey)
+    if (props.onSendV3 !== undefined) {
+      void handleSendV3({ kind: 'prompt', text: lastUserText }, { displayText: lastUserText })
+    } else {
+      handleSend(lastUserText)
+    }
+  }
 
   return (
     <div className="chat-view">
@@ -322,7 +352,12 @@ export function ChatView(props: ChatViewProps): ReactNode {
           ? {}
           : { childTitle: props.childView.title })}
         {...(state.revert === undefined ? {} : { revert: state.revert })}
-        {...(state.error === undefined ? {} : { error: state.error })}
+        {...(visibleError === undefined ? {} : { error: visibleError })}
+        canRetryLast={canRetryLast}
+        onRetryLast={handleRetryLast}
+        onDismissError={() => {
+          if (errorKey !== undefined) setDismissedErrorKey(errorKey)
+        }}
         {...(props.onCloseChildSession === undefined
           ? {}
           : { onCloseChildSession: props.onCloseChildSession })}

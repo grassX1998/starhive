@@ -12,6 +12,7 @@ import {
   agentConfigApplyFrameBytes,
   agentConfigBlobGetBodySchema,
   agentConfigImportSelectionSchema,
+  agentConfigModelTestResponseSchema,
   agentConfigScanBlobGetBodySchema,
   agentConfigSchema,
   agentConfigValueSchema,
@@ -24,16 +25,20 @@ import {
   encodedFrameBytes,
   engineCompat,
   engineUseSchema,
+  hasAgentConfigV6,
   importScanSchema,
   instructionsSchema,
   mcpServerSchema,
   modelEntrySchema,
   modelServiceSchema,
   preserveAgentConfigV3OnLegacyPut,
+  preserveAgentConfigV6OnLegacyPut,
   projectAgentConfigWithoutModels,
   projectAgentConfigWithoutV3,
+  projectAgentConfigWithoutV6,
   projectEffectiveAgentConfigWithoutModels,
   projectEffectiveAgentConfigWithoutV3,
+  projectEffectiveAgentConfigWithoutV6,
   resolveAgentConfig,
   secretRefSchema,
   skillFileSchema,
@@ -1103,5 +1108,80 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
     if (built.ok) {
       expect(typeof built.frame.body.config.opencode?.omoSlim?.orchestratorAppend).toBe('object')
     }
+  })
+
+  it('agentConfig.v6 Provider 代理配置校验、向后兼容投影/保留与分协议 modelTest 响应', () => {
+    expect(hasAgentConfigV6(['agentConfig.v6'])).toBe(true)
+    expect(hasAgentConfigV6(['agentConfig.v5'])).toBe(false)
+
+    const cfg = makeConfig({
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: model.baseUrl,
+          keySecret: model.keySecret,
+          proxyMode: 'proxy',
+          proxyUrl: 'http://100.64.0.2:10808',
+        },
+        {
+          id: 'direct-gw',
+          name: 'direct-gw',
+          baseUrl: 'https://relay.example.com',
+          keySecret: model.keySecret,
+          proxyMode: 'direct',
+        },
+      ],
+    })
+    expect(agentConfigSchema.safeParse(cfg).success).toBe(true)
+
+    const badProxy = makeConfig({
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: model.baseUrl,
+          keySecret: model.keySecret,
+          proxyMode: 'proxy',
+          proxyUrl: 'ftp://invalid.example',
+        },
+      ],
+    })
+    expect(agentConfigSchema.safeParse(badProxy).success).toBe(false)
+
+    const projectedWeb = projectAgentConfigWithoutV6(cfg)
+    expect(projectedWeb.providers?.[0]?.proxyMode).toBeUndefined()
+    expect(projectedWeb.providers?.[0]?.proxyUrl).toBeUndefined()
+    expect(projectedWeb.providers?.[1]?.proxyMode).toBeUndefined()
+
+    const preserved = preserveAgentConfigV6OnLegacyPut(projectedWeb, cfg)
+    expect(preserved.providers?.[0]?.proxyMode).toBe('proxy')
+    expect(preserved.providers?.[0]?.proxyUrl).toBe('http://100.64.0.2:10808')
+    expect(preserved.providers?.[1]?.proxyMode).toBe('direct')
+
+    const effective = resolveAgentConfig(cfg, 'dev-1')
+    const projectedBroker = projectEffectiveAgentConfigWithoutV6(effective)
+    expect(projectedBroker.providers?.[0]?.proxyMode).toBeUndefined()
+    expect(projectedBroker.providers?.[0]?.proxyUrl).toBeUndefined()
+
+    const parsedTest = agentConfigModelTestResponseSchema.safeParse({
+      ok: false,
+      kind: 'network',
+      message: 'OpenAI Responses (codex/gpt-6.2-sol): HTTP 503',
+      latencyMs: 180,
+      checks: [
+        { protocol: 'anthropic-messages', model: 'group/main', ok: true, status: 200, latencyMs: 95 },
+        {
+          protocol: 'openai-responses',
+          model: 'codex/gpt-6.2-sol',
+          ok: false,
+          status: 503,
+          latencyMs: 180,
+          kind: 'network',
+          message: 'HTTP 503: Service Unavailable',
+        },
+      ],
+    })
+    expect(parsedTest.success).toBe(true)
   })
 })

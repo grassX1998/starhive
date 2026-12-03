@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import {
   filePathSchema,
+  httpUrlSchema,
   nonEmptyStringSchema,
   safeRelativePathSchema,
   sha256HexSchema,
@@ -79,6 +80,13 @@ export const modelCatalogSchema = z
 
 export type ModelCatalog = z.infer<typeof modelCatalogSchema>
 
+/** agentConfig.v6：Provider 网络代理策略（auto=内网/本地自动直连、公网跟随设备代理；direct=强制直连；proxy=强制走代理）。 */
+export const PROVIDER_PROXY_MODES = ['auto', 'direct', 'proxy'] as const
+
+export const providerProxyModeSchema = z.enum(PROVIDER_PROXY_MODES)
+
+export type ProviderProxyMode = z.infer<typeof providerProxyModeSchema>
+
 /** agentConfig.v3：统一 Provider 定义；每个 Provider 共用 1 个 Key。 */
 export const providerConfigSchema = z
   .object({
@@ -90,6 +98,10 @@ export const providerConfigSchema = z
     keySecret: secretRefSchema,
     protocols: z.array(modelProtocolSchema).max(8).optional(),
     models: modelCatalogSchema.optional(),
+    /** agentConfig.v6：Provider 网络代理策略，缺省等同 auto。 */
+    proxyMode: providerProxyModeSchema.optional(),
+    /** agentConfig.v6：proxyMode=proxy 时可选的专用 HTTP(S) 代理地址（留空则使用设备代理）。 */
+    proxyUrl: httpUrlSchema.optional(),
   })
   .strict()
 

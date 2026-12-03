@@ -40,6 +40,9 @@ export interface ChatViewBannersProps {
   childTitle?: string
   revert?: ChatState['revert']
   error?: ChatState['error']
+  canRetryLast?: boolean
+  onRetryLast?: () => void
+  onDismissError?: () => void
   onCloseChildSession?: () => void
   onRevertClear?: () => void
 }
@@ -55,6 +58,9 @@ export function ChatViewBanners({
   childTitle,
   revert,
   error,
+  canRetryLast,
+  onRetryLast,
+  onDismissError,
   onCloseChildSession,
   onRevertClear,
 }: ChatViewBannersProps): ReactNode {
@@ -113,14 +119,46 @@ export function ChatViewBanners({
       ) : null}
       {error === undefined ? null : (
         <div className="cerror" role="alert" title={error.message}>
-          <Icon name="alert" />
-          <span className="grow">
-            {chatErrorText(error.kind)}
-            {(error.kind === 'auth' || error.kind === 'engine' || error.kind === 'internal') &&
-            error.message.trim().length > 0 ? (
-              <small className="cerror-detail">{error.message}</small>
+          <Icon name="alert" className="cerror-icon" />
+          <div className="cerror-body">
+            <span className="cerror-text">
+              {chatErrorText(error.kind)}
+              {(error.kind === 'auth' ||
+                error.kind === 'network' ||
+                error.kind === 'engine' ||
+                error.kind === 'internal') &&
+              error.message.trim().length > 0 ? (
+                <small className="cerror-detail">{error.message}</small>
+              ) : null}
+            </span>
+            {(canRetryLast === true && onRetryLast !== undefined) || onDismissError !== undefined ? (
+              <div className="cerror-actions">
+                {canRetryLast === true && onRetryLast !== undefined ? (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={offline}
+                    onClick={onRetryLast}
+                  >
+                    <Icon name="refresh" />
+                    {CHAT_UI.errorRetry}
+                  </button>
+                ) : null}
+                {onDismissError !== undefined ? (
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    aria-label={CHAT_UI.errorDismiss}
+                    title={CHAT_UI.errorDismiss}
+                    onClick={onDismissError}
+                  >
+                    <Icon name="x" />
+                    {CHAT_UI.errorDismiss}
+                  </button>
+                ) : null}
+              </div>
             ) : null}
-          </span>
+          </div>
         </div>
       )}
     </>

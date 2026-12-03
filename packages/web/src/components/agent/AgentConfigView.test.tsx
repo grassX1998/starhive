@@ -1368,4 +1368,52 @@ describe('AgentConfigView', () => {
     fireEvent.click(syncBtn)
     await waitFor(() => expect(api.syncAgentConfigSkillSource).toHaveBeenCalledWith('ops-repo'))
   })
+
+  it('Provider 代理模式（自动 / 直连 / 走代理 + 自定义代理地址）保存与分协议连通测试明细展示', async () => {
+    const api = makeFakeApi(makeConfig())
+    api.testAgentConfigModel = vi.fn(async () => ({
+      ok: false,
+      kind: 'network' as const,
+      message: 'OpenAI Responses (Codex) (codex/gpt-6.2-sol): HTTP 503',
+      latencyMs: 140,
+      checks: [
+        { protocol: 'anthropic-messages' as const, model: 'group/main', ok: true, status: 200, latencyMs: 65 },
+        {
+          protocol: 'openai-responses' as const,
+          model: 'codex/gpt-6.2-sol',
+          ok: false,
+          status: 503,
+          latencyMs: 140,
+          kind: 'network' as const,
+          message: 'HTTP 503: Service Unavailable',
+        },
+      ],
+    }))
+
+    renderView(api)
+    await waitForView()
+
+    // 切换 Provider 代理模式为「走代理」并填写专用代理地址
+    fireEvent.click(screen.getByRole('button', { name: '走代理' }))
+    const proxyInput = screen.getByLabelText('专用代理地址（可选）')
+    fireEvent.change(proxyInput, { target: { value: 'http://100.64.0.2:10808' } })
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(1))
+    expect(api.lastPut?.providers?.[0]?.proxyMode).toBe('proxy')
+    expect(api.lastPut?.providers?.[0]?.proxyUrl).toBe('http://100.64.0.2:10808')
+
+    // 切回「自动（推荐）」时清理冗余代理字段
+    fireEvent.click(screen.getByRole('button', { name: '自动（推荐）' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(2))
+    expect(api.lastPut?.providers?.[0]?.proxyMode).toBeUndefined()
+    expect(api.lastPut?.providers?.[0]?.proxyUrl).toBeUndefined()
+
+    // 点击测试连通性，展示逐协议明细（Anthropic 成功 + OpenAI Responses 503）
+    fireEvent.click(screen.getByRole('button', { name: '测试连通性' }))
+    expect(await screen.findByText('HTTP 503: Service Unavailable')).toBeInTheDocument()
+    expect(screen.getByText('codex/gpt-6.2-sol')).toBeInTheDocument()
+    expect(screen.getByText('65ms')).toBeInTheDocument()
+  })
 })

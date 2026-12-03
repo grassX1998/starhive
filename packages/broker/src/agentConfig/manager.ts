@@ -23,6 +23,7 @@ import {
   type HostAgentModelOption,
   type HostAgentModelSelection,
   type ImportScan,
+  type ModelProtocol,
   type SystemEngine,
 } from '@starhive/protocol'
 
@@ -90,7 +91,7 @@ export interface AgentConfigManager extends AgentRuntimeProvider {
   apply(body: AgentConfigApplyBody): Promise<AgentConfigAppliedBody>
   scan(): Promise<ImportScan>
   scanBlobGet(body: AgentConfigScanBlobGetBody): Promise<BlobChunk>
-  modelTest(providerId?: string): Promise<AgentConfigModelTestResponse>
+  modelTest(providerId?: string, protocol?: ModelProtocol): Promise<AgentConfigModelTestResponse>
   currentRev(): number | null
   currentConfig(): EffectiveAgentConfig | null
   configDirFor(rev: number, engine: EngineName): string
@@ -523,6 +524,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
         ? (resolvedProvider.provider?.models?.[engine] ?? config.model?.models?.[engine])
         : undefined
     const extraRuntime = plugin.resolveExtraRuntime?.({ root, config, resolvedProvider }) ?? {}
+    const shellProxy = options.system !== undefined ? await options.system.proxyEnv() : undefined
+    const provider = resolvedProvider.mode === 'provider' ? resolvedProvider.provider : undefined
     return {
       engine,
       version: installed.version,
@@ -534,6 +537,10 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       ...(resolvedProvider.mode === 'provider' && resolvedProvider.providerId !== undefined
         ? { providerId: resolvedProvider.providerId }
         : {}),
+      ...(provider !== undefined ? { providerBaseUrl: provider.baseUrl } : {}),
+      ...(provider?.proxyMode !== undefined ? { providerProxyMode: provider.proxyMode } : {}),
+      ...(provider?.proxyUrl !== undefined ? { providerProxyUrl: provider.proxyUrl } : {}),
+      ...(shellProxy !== undefined && Object.keys(shellProxy).length > 0 ? { fallbackProxyEnv: shellProxy } : {}),
       ...extraRuntime,
       ...(base.model !== undefined ? { model: base.model } : {}),
       ...(models !== undefined ? { models } : {}),
@@ -585,12 +592,18 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     }
   }
 
-  async function modelTest(providerId?: string): Promise<AgentConfigModelTestResponse> {
+  async function modelTest(
+    providerId?: string,
+    protocol?: ModelProtocol,
+  ): Promise<AgentConfigModelTestResponse> {
     await load()
+    const shellProxy = options.system !== undefined ? await options.system.proxyEnv() : {}
     return runModelConnectivityTest({
       config: currentConfig,
       secrets,
+      env: { ...shellProxy, ...process.env },
       ...(providerId !== undefined ? { providerId } : {}),
+      ...(protocol !== undefined ? { protocol } : {}),
       now,
       timeoutMs: modelTestTimeoutMs,
       ...(options.modelTestFetch !== undefined ? { fetchImpl: options.modelTestFetch } : {}),

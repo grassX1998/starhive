@@ -44,6 +44,7 @@ export const BROKER_FEATURES = [
   'agentConfig.v3',
   'agentConfig.v4',
   'agentConfig.v5',
+  'agentConfig.v6',
   'engines.v1',
   'engines.v2',
   'chat.images.v1',
@@ -110,6 +111,12 @@ export function hasAgentConfigV4(features: Iterable<string>): boolean {
 export function hasAgentConfigV5(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('agentConfig.v5')
+}
+
+/** 是否协商 agentConfig.v6（Provider 代理模式与专用代理地址配置）。 */
+export function hasAgentConfigV6(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('agentConfig.v6')
 }
 
 /** 是否协商 usage.v1（Token 与费用账本上报）。 */
