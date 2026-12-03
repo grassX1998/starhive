@@ -38,7 +38,7 @@ import { useProjectChatActions } from './hooks/useProjectChatActions'
 import { useWorkspaceBootstrap } from './hooks/useV1Migration'
 import { useViewportMode } from './hooks/useViewportMode'
 import { useWorkspaceViewModel } from './hooks/useWorkspaceViewModel'
-import { initialAppState, reducer } from './state/appState'
+import { initialAppState, reducer, type ToastTone } from './state/appState'
 import {
   readAckedUpdates,
   readProjectHints,
@@ -101,8 +101,8 @@ export function App(props: AppProps): ReactNode {
   const rawGroupsCache = useMemo(() => selectAllGroups(ws), [ws])
 
   const showToast = useCallback(
-    (message: string, actionLabel?: string, action?: () => void) => {
-      dispatch({ type: 'toast', message, actionLabel, action })
+    (message: string, actionLabel?: string, action?: () => void, tone?: ToastTone) => {
+      dispatch({ type: 'toast', message, actionLabel, action, ...(tone !== undefined ? { tone } : {}) })
     },
     [],
   )

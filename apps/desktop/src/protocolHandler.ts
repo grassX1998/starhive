@@ -115,6 +115,48 @@ export function resolveSafeStaticPath(webDir: string, pathname: string): string 
 }
 
 /**
+ * 桌面端 `/api/*` 写请求同源校验：
+ * - 显式拒绝任何非 `starhive-app://app` 的 `Origin`、`Sec-Fetch-Site` 或 `Referer`（防跨源 CSRF 与沙箱 iframe）；
+ * - 在 Electron 自定义协议 `protocol.handle` 下，Chromium 不会为非 HTTP(S) scheme 附带 `Sec-Fetch-Site`，
+ *   且同源 `fetch()` 可能省略 `Origin`，因此在确认无跨源头的前提下，除 `Origin === starhive-app://app` 与
+ *   `Sec-Fetch-Site === same-origin` 外，亦认可指向 `starhive-app://app` 的 `Referer` 或必须经同源/CORS
+ *   预检才能携带的自定义请求头（`x-starhive-features` / `x-requested-with`）。
+ */
+export function isAllowedDesktopApiWriteRequest(request: Request): boolean {
+  const reqOrigin = request.headers.get('origin')
+  if (reqOrigin !== null && reqOrigin !== '' && reqOrigin !== DESKTOP_APP_ORIGIN) {
+    return false
+  }
+  const secFetchSite = request.headers.get('sec-fetch-site')
+  if (secFetchSite !== null && secFetchSite !== '' && secFetchSite !== 'same-origin') {
+    return false
+  }
+  const refererHeader = request.headers.get('referer')
+  const rawReferrer =
+    refererHeader !== null && refererHeader !== ''
+      ? refererHeader
+      : typeof request.referrer === 'string' &&
+          request.referrer !== '' &&
+          request.referrer !== 'about:client' &&
+          request.referrer !== 'no-referrer'
+        ? request.referrer
+        : null
+  if (rawReferrer !== null && !isAllowedNavigationUrl(rawReferrer)) {
+    return false
+  }
+
+  if (reqOrigin === DESKTOP_APP_ORIGIN) return true
+  if (secFetchSite === 'same-origin') return true
+  if (rawReferrer !== null && isAllowedNavigationUrl(rawReferrer)) return true
+  const featuresHeader = request.headers.get('x-starhive-features')
+  const requestedWithHeader = request.headers.get('x-requested-with')
+  return (
+    (featuresHeader !== null && featuresHeader.trim() !== '') ||
+    (requestedWithHeader !== null && requestedWithHeader.trim() !== '')
+  )
+}
+
+/**
  * 处理 `starhive-app://app/*` 请求：
  * - `/__desktop/splash` 直接托管内置原生启动与崩溃恢复页（零 `file://` 导航）；
  * - `/api/*` 代理转发至当前后端（支持内置 HTTP `desktop-host` 及 SPKI 钉扎 HTTPS 本机 broker），
@@ -169,17 +211,13 @@ export async function handleDesktopProtocolRequest(
   }
 
   if (url.pathname.startsWith('/api/')) {
-    if (method !== 'GET' && method !== 'HEAD') {
-      const reqOrigin = request.headers.get('origin')
-      const secFetchSite = request.headers.get('sec-fetch-site')
-      if (reqOrigin !== DESKTOP_APP_ORIGIN && secFetchSite !== 'same-origin') {
-        return new Response(
-          JSON.stringify({
-            error: { code: 'FORBIDDEN', message: 'cross-origin API request rejected' },
-          }),
-          { status: 403, headers: { 'content-type': 'application/json; charset=utf-8' } },
-        )
-      }
+    if (method === 'OPTIONS' || (method !== 'GET' && method !== 'HEAD' && !isAllowedDesktopApiWriteRequest(request))) {
+      return new Response(
+        JSON.stringify({
+          error: { code: 'FORBIDDEN', message: 'cross-origin API request rejected' },
+        }),
+        { status: 403, headers: { 'content-type': 'application/json; charset=utf-8' } },
+      )
     }
     const target = options.getTarget()
     if (target === null) {
