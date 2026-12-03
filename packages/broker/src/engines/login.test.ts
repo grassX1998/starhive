@@ -214,13 +214,15 @@ describe('EngineLoginManager', () => {
   it('Antigravity (agy)：自动选择 Google OAuth、提交授权码并靠凭据探测收尾', async () => {
     const home = await tempHome()
     let fakePty!: FakePty
+    let capturedEnv: Record<string, string> | undefined
     let loggedIn = false
 
     const mgr = createEngineLoginManager({
       home,
       autoKeyDelayMs: 10,
       authPollIntervalMs: 40,
-      spawnPty: () => {
+      spawnPty: (_file, _args, opts) => {
+        capturedEnv = opts.env
         fakePty = new FakePty()
         setTimeout(() => {
           fakePty.emitData('Select login method:\r\n> 1. Google OAuth\r\n2. Use a Google Cloud project\r\n')
@@ -246,6 +248,7 @@ describe('EngineLoginManager', () => {
 
     try {
       const started = await mgr.start('agy')
+      expect(capturedEnv?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
       expect(started.status).toBe('awaiting_browser')
       expect(started.authUrl).toContain('https://accounts.google.com/o/oauth2/auth')
       expect(started.needsInput).toBe(true)

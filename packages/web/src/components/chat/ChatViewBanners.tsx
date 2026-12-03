@@ -116,7 +116,8 @@ export function ChatViewBanners({
           <Icon name="alert" />
           <span className="grow">
             {chatErrorText(error.kind)}
-            {error.kind === 'engine' || error.kind === 'internal' ? (
+            {(error.kind === 'auth' || error.kind === 'engine' || error.kind === 'internal') &&
+            error.message.trim().length > 0 ? (
               <small className="cerror-detail">{error.message}</small>
             ) : null}
           </span>

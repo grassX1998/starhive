@@ -342,7 +342,7 @@ export const CHAT_UI = {
   approvalReconnected: '重连后等待确认',
   approvalWaiting: '等待你的确认',
   approvalSubmitting: '正在提交…',
-  errorAuth: '模型服务凭据无效，请在 Agent 配置里检查',
+  errorAuth: '引擎登录或模型服务凭据无效，请在 Agent 配置里检查',
   errorNetwork: '模型服务暂时连不上，请稍后再试',
   errorEngine: '引擎进程异常，已停止本轮',
   errorUnsupported: '当前引擎暂不支持这个操作',

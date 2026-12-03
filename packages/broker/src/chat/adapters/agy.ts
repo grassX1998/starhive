@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { homedir } from 'node:os'
 
 import type {
   ChatApprovalDecision,
@@ -12,6 +13,7 @@ import type {
   ChatToolDetail,
 } from '@starhive/protocol'
 
+import { AGY_FORCE_FILE_STORAGE_ENV, shouldForceAgyFileStorage } from '../../shared/agyAuth.js'
 import { AsyncQueue } from '../async-queue.js'
 import type {
   AdapterCatalog,
@@ -28,6 +30,7 @@ import {
   AGY_ARGS,
   AGY_FEATURES,
   AGY_SLASH_ESCAPE,
+  AgyStartError,
   CLOSE_GRACE_MS,
   QUEUE_PREVIEW_LIMIT,
   REQUEST_TIMEOUT_MS,
@@ -63,7 +66,7 @@ import { AdapterPendingQueue } from './shared/pendingQueue.js'
 import { appendTail, terminateChildProcess, waitForExit } from './shared/process.js'
 import { applyExtraPathDirs, collectSecretValues, redactSecrets } from './shared/redactor.js'
 
-export { AGY_SLASH_ESCAPE, classifyWarning, escapeLeadingSlash }
+export { AGY_SLASH_ESCAPE, AgyStartError, classifyWarning, escapeLeadingSlash }
 
 export interface AgyAdapterOptions {
   /** 测试注入：子代理状态轮询周期（毫秒，默认 1500ms）。 */
@@ -144,6 +147,9 @@ class AgyEngineAdapter implements EngineAdapter {
       ...process.env,
       ...options.runtime.env,
       ...buildPlanEnv(options.chatId, options.planDir),
+    }
+    if (await shouldForceAgyFileStorage(agyEnv.HOME ?? homedir(), agyEnv)) {
+      agyEnv[AGY_FORCE_FILE_STORAGE_ENV] = '1'
     }
     applyExtraPathDirs(agyEnv, options.runtime.extraPathDirs)
     const args =

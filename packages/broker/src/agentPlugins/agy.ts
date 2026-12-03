@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 
 import {
@@ -10,9 +10,14 @@ import {
   type Subagent,
 } from '@starhive/protocol'
 
+import {
+  AGY_MAC_KEYCHAIN_SERVICES,
+  hasAgyOauthTokenFile,
+  isMacLaunchdEnv,
+} from '../shared/agyAuth.js'
 import { safeName, uniqueSafeNames } from '../shared/naming.js'
 import { createAgyAdapter } from '../chat/adapters/agy.js'
-import { collectMcpSecretEnv, pathExists, readJsonObject } from './shared/helpers.js'
+import { collectMcpSecretEnv, readJsonObject } from './shared/helpers.js'
 import {
   engineInstructionsFromBlobs,
   joinInstructions,
@@ -167,16 +172,35 @@ function renderAgyConfig(context: RenderContext): RenderedEngine {
   }
 }
 
-async function hasNonEmptyFile(path: string): Promise<boolean> {
-  try {
-    const info = await stat(path)
-    return info.isFile() && info.size > 0
-  } catch {
-    return false
-  }
+export interface ProbeAgyAuthDeps {
+  platform?: NodeJS.Platform
+  hasMacKeychain?: () => Promise<boolean>
 }
 
-async function probeAgyAuth(home: string): Promise<EngineAuthStatus> {
+function hasMacKeychainService(service: string): Promise<boolean> {
+  return new Promise(resolve => {
+    execFile(
+      'security',
+      ['find-generic-password', '-s', service],
+      { timeout: 1500 },
+      error => resolve(error === null),
+    )
+  })
+}
+
+async function hasMacAgyKeychain(): Promise<boolean> {
+  if (process.platform !== 'darwin') return false
+  for (const service of AGY_MAC_KEYCHAIN_SERVICES) {
+    if (await hasMacKeychainService(service)) return true
+  }
+  return false
+}
+
+export async function probeAgyAuth(
+  home: string,
+  env?: NodeJS.ProcessEnv,
+  deps: ProbeAgyAuthDeps = {},
+): Promise<EngineAuthStatus> {
   const oauth = await readJsonObject(join(home, '.gemini', 'oauth_creds.json'))
   const accounts = await readJsonObject(join(home, '.gemini', 'google_accounts.json'))
   const active =
@@ -190,10 +214,7 @@ async function probeAgyAuth(home: string): Promise<EngineAuthStatus> {
       source: 'host-oauth',
     }
   }
-  const hasOauthTokenFile =
-    (await hasNonEmptyFile(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))) ||
-    (await hasNonEmptyFile(join(home, '.config', 'antigravity', 'antigravity-oauth-token')))
-  if (hasOauthTokenFile) {
+  if (await hasAgyOauthTokenFile(home)) {
     return {
       loggedIn: true,
       account: active ?? 'Google 订阅',
@@ -207,17 +228,19 @@ async function probeAgyAuth(home: string): Promise<EngineAuthStatus> {
       source: 'host-oauth',
     }
   }
-  // macOS 上 Antigravity 可能把 token 存在系统钥匙串；仅在存在真实使用留痕文件时判定本机已登录，
-  // 避免未登录首次启动 agy 创建空目录 ~/.gemini/antigravity-cli 就误判为已登录。
-  if (
-    process.platform === 'darwin' &&
-    ((await pathExists(join(home, '.gemini', 'antigravity-cli', 'history.jsonl'))) ||
-      (await pathExists(join(home, '.config', 'antigravity'))))
-  ) {
-    return {
-      loggedIn: true,
-      account: '本机登录',
-      source: 'host-oauth',
+  const platform = deps.platform ?? process.platform
+  const effectiveEnv = env ?? process.env
+  // macOS 上 Antigravity 默认将 token 存入登录钥匙串；仅在非 LaunchDaemon 且当前进程会话
+  // 真实可访问钥匙串时判定已登录（LaunchDaemon 位于 system 域无权访问用户登录钥匙串，
+  // 不得仅凭 history.jsonl 误报已登录，需通过文件型凭据登录）。
+  if (platform === 'darwin' && !isMacLaunchdEnv(effectiveEnv, platform)) {
+    const checkKeychain = deps.hasMacKeychain ?? hasMacAgyKeychain
+    if (await checkKeychain()) {
+      return {
+        loggedIn: true,
+        account: '本机钥匙串',
+        source: 'keychain',
+      }
     }
   }
   return { loggedIn: false }
@@ -228,6 +251,6 @@ export const agyBrokerPlugin: BrokerAgentPlugin<'agy'> = {
   buildEnv: buildAgyEnv,
   renderConfig: renderAgyConfig,
   renderRuntimeInstructions: renderAgyInstructions,
-  probeLocalAuth: home => probeAgyAuth(home),
+  probeLocalAuth: (home, env) => probeAgyAuth(home, env),
   createChatAdapter: () => createAgyAdapter(),
 }

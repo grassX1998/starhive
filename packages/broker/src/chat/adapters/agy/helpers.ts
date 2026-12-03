@@ -13,6 +13,7 @@ import {
   type ChatToolStatus,
 } from '@starhive/protocol'
 
+import { AGY_FORCE_FILE_STORAGE_ENV } from '../../../shared/agyAuth.js'
 import type { AcpMcpServer, SendPayload } from '../../contracts.js'
 import { isRecord, stringField } from '../shared/parse.js'
 import { formatPrompt, readImageBlocks } from '../shared/prompt.js'
@@ -261,6 +262,42 @@ export function composeAgyInstructions(
     )
   }
   return parts.join('\n\n')
+}
+
+export class AgyStartError extends Error {
+  readonly kind: 'auth' | 'network' | 'engine'
+
+  constructor(kind: 'auth' | 'network' | 'engine', message: string) {
+    super(message)
+    this.name = 'AgyStartError'
+    this.kind = kind
+  }
+}
+
+/** 判定 agy ACP 启动阶段错误是否为未认证（如 JSON-RPC `-32000: Authentication required`）。 */
+export function isAgyAuthRequiredError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return /(?:JSON-RPC\s+-32000\b.*authentication\s+required|\bauthentication\s+required\b)/i.test(
+    message,
+  )
+}
+
+/** 生成面向用户的 Antigravity 未登录 / macOS 钥匙串不可达修复指引。 */
+export function formatAgyAuthRequiredError(
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === 'darwin') {
+    return (
+      'Antigravity 未登录或后台服务无法访问 macOS 登录钥匙串：' +
+      '请在「设置 → Agent 配置 → Antigravity」中对该设备重新点击「网页登录」，' +
+      `或在设备终端执行 \`${AGY_FORCE_FILE_STORAGE_ENV}=1 agy acp --login\` 写入文件凭据后重试。`
+    )
+  }
+  return (
+    'Antigravity 尚未登录或凭据已失效：' +
+    '请在「设置 → Agent 配置 → Antigravity」中对该设备完成登录，' +
+    '或在设备终端执行 `agy acp --login` 后重试。'
+  )
 }
 
 /** 构造 ACP `session/prompt` 载荷块（文本 + 图片附件），空载荷抛错。 */
