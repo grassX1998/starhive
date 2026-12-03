@@ -73,7 +73,9 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
       .catch((cause: unknown) => {
         if (seq !== reqSeqRef.current) return
         setError(
-          isApiError(cause) ? apiErrorText(cause.status, cause.code) : apiErrorText(0, undefined),
+          isApiError(cause)
+            ? apiErrorText(cause.status, cause.code, cause.serverMessage)
+            : apiErrorText(0, undefined),
         )
       })
       .finally(() => {

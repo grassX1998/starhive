@@ -518,4 +518,47 @@ describe('设备更新', () => {
     expect(await within(dialog).findByText('自动检查拉取的新版本说明', {}, { timeout: 5_000 })).toBeInTheDocument()
     expect(within(dialog).getByText(/刚刚检查 · 每 15 分钟自动检查/)).toBeInTheDocument()
   })
+
+  it('点击检查更新遭遇 403 错误时，弹出带明确原因的错误级 Toast（role=alert，非成功对勾）', async () => {
+    const devA = makeDevice({ deviceId: 'd-1', hostname: 'alpha', version: '0.1.1' })
+    const api = createFakeApi({
+      devices: [devA],
+      githubReleases: {
+        source: {
+          enabled: true,
+          repo: 'grassX1998/starhive',
+          apiBaseUrl: 'https://api.github.com',
+          pollIntervalMs: 900_000,
+          includePrerelease: false,
+          hasToken: false,
+        },
+        syncing: false,
+        lastSyncedAt: '2026-11-24T07:00:00.000Z',
+        releases: [],
+        autoUpdate: { gateway: false, devices: { 'd-1': false } },
+      },
+    })
+    const { ApiError } = await import('./api/client')
+    api.syncGitHubReleases = vi.fn(async () => {
+      throw new ApiError(
+        403,
+        'FORBIDDEN',
+        'cross-origin API request rejected',
+        'cross-origin API request rejected',
+      )
+    })
+
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [devA])
+
+    const dialog = await openUpdatesPane()
+    expect(await within(dialog).findByText(/GitHub 发布源 · grassX1998\/starhive/)).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: '检查更新' }))
+
+    const alertToast = await screen.findByRole('alert')
+    expect(alertToast).toHaveAttribute('data-tone', 'error')
+    expect(alertToast).toHaveTextContent('请求被拒绝：cross-origin API request rejected')
+    expect(alertToast.textContent).not.toContain('✓')
+  })
 })
