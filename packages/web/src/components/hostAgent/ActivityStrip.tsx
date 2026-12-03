@@ -22,6 +22,9 @@ const SOURCE_META: Record<string, { tag: string; tone: ParsedActivity['tone'] }>
   'task.ci_failed': { tag: 'CI 失败', tone: 'err' },
   'task.delivery_paused': { tag: '交付暂停', tone: 'warn' },
   'task.error': { tag: '异常', tone: 'err' },
+  'proposal.created': { tag: '新提案', tone: 'warn' },
+  'cron.failed': { tag: '巡检异常', tone: 'err' },
+  'cron.reported': { tag: '巡检汇报', tone: 'neutral' },
 }
 
 function parseLinesFromSummary(entry: SystemEventEntry): ParsedActivity[] {

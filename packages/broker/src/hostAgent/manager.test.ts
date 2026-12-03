@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -9,6 +9,8 @@ import type { BrokerEvtBody } from '@starhive/protocol'
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import type { ChatManager } from '../chat/manager.js'
 import { HostAgentManager } from './manager.js'
+import { ProposalStore } from './proposalStore.js'
+import { HostTaskBridge } from './taskBridge.js'
 import type { LlmStreamResponse } from './types.js'
 
 const tempDirs: string[] = []
@@ -292,6 +294,149 @@ describe('HostAgentManager integration (Round 3)', () => {
     const hist = await manager.getHistory(scope)
     expect(hist.entries.some(e => e.kind === 'system_event' && e.summary.includes('任务 A 需要你拍板'))).toBe(true)
     expect(hist.entries.some(e => e.kind === 'assistant' && e.origin === 'event')).toBe(true)
+    manager.stop()
+  })
+
+  it('suppresses spurious task.completed while awaiting question and populates full multi-question decisions', async () => {
+    const root = makeRoot()
+    const chatId = 't5giaq458m83'
+    const chatDir = join(root, 'state', 'chats', chatId)
+    mkdirSync(chatDir, { recursive: true })
+    writeFileSync(
+      join(chatDir, 'meta.json'),
+      JSON.stringify({
+        chatId,
+        kind: 'task',
+        engine: 'agy',
+        mode: 'default',
+        cwd: '/workspace/app-a',
+        projectPath: '/workspace/app-a',
+        title: '重新设计交互原型',
+        createdAt: '2026-12-03T08:00:00.000Z',
+        updatedAt: '2026-12-03T08:00:00.000Z',
+      }),
+    )
+    const questionEvent = {
+      type: 'question_req' as const,
+      requestId: '0tlm22rj-1',
+      ownerRef: 'main',
+      questions: [
+        {
+          key: 'pr',
+          question: '是否提交当前改动并创建 PR/MR?',
+          multiSelect: false,
+          allowOther: true,
+          required: true,
+          options: [
+            { label: '提交并建 PR', value: 'yes' },
+            { label: '暂不提交', value: 'no' },
+          ],
+        },
+        {
+          key: 'automerge',
+          question: '是否开启自动合并?',
+          multiSelect: false,
+          allowOther: false,
+          required: true,
+          options: [
+            { label: '开启', value: 'on' },
+            { label: '关闭', value: 'off' },
+          ],
+        },
+      ],
+    }
+    writeFileSync(
+      join(chatDir, 'events.jsonl'),
+      `${JSON.stringify({ seq: 1, at: '2026-12-03T08:00:01.000Z', event: questionEvent })}\n`,
+    )
+
+    const bridge = new HostTaskBridge({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app-a'],
+      proposals: new ProposalStore(root),
+      countEnabledCrons: () => 0,
+    })
+
+    // 1. question_req 正常产出 task.decision_needed，紧随其后的 turn_state: idle 被抑制
+    const qCtrl = await bridge.translateChatEvent({
+      chatId,
+      seq: 1,
+      event: questionEvent,
+    })
+    expect(qCtrl?.source).toBe('task.decision_needed')
+    expect(qCtrl?.summary).toContain('共 2 题')
+
+    const suppressedIdle = await bridge.translateChatEvent({
+      chatId,
+      seq: 2,
+      event: { type: 'turn_state', state: 'idle' },
+    })
+    expect(suppressedIdle).toBeNull()
+
+    // 2. buildStateBoard 完整投影多题结构
+    const board = await bridge.buildStateBoard({ kind: 'project', projectPath: '/workspace/app-a' })
+    expect(board.pendingDecisions).toHaveLength(1)
+    expect(board.pendingDecisions[0]?.multiQuestion).toBe(true)
+    expect(board.pendingDecisions[0]?.questions).toHaveLength(2)
+    expect(board.pendingDecisions[0]?.questions?.[1]?.key).toBe('automerge')
+
+    // 3. question_res 清理挂起状态并写入日志后，后续 turn_state: idle 正常发出 task.completed
+    writeFileSync(
+      join(chatDir, 'events.jsonl'),
+      [
+        JSON.stringify({ seq: 1, at: '2026-12-03T08:00:01.000Z', event: questionEvent }),
+        JSON.stringify({
+          seq: 2,
+          at: '2026-12-03T08:00:03.000Z',
+          event: { type: 'question_res', requestId: '0tlm22rj-1', status: 'answered', by: 'user' },
+        }),
+      ].join('\n') + '\n',
+    )
+    const resCtrl = await bridge.translateChatEvent({
+      chatId,
+      seq: 3,
+      event: { type: 'question_res', requestId: '0tlm22rj-1', status: 'answered', by: 'user' },
+    })
+    expect(resCtrl).toBeNull()
+
+    const doneCtrl = await bridge.translateChatEvent({
+      chatId,
+      seq: 4,
+      event: { type: 'turn_state', state: 'idle' },
+    })
+    expect(doneCtrl?.source).toBe('task.completed')
+    expect(doneCtrl?.summary).toContain('已完成本轮执行')
+  })
+
+  it('does not duplicate [source] prefix on single-event transcript entries', async () => {
+    const root = makeRoot()
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app-a'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: false, reason: 'no route' }),
+      publishEvent: () => true,
+      eventCoalesceWindowMs: 10,
+    })
+
+    const scope = { kind: 'project' as const, projectPath: '/workspace/app-a' }
+    manager.publishControlEvent({
+      scope,
+      source: 'task.completed',
+      summary: '任务「Demo」(c1) 已完成本轮执行',
+      at: '2026-12-03T08:00:00.000Z',
+    })
+
+    await new Promise(resolve => setTimeout(resolve, 60))
+    const hist = await manager.getHistory(scope)
+    const ev = hist.entries.find(e => e.kind === 'system_event')
+    expect(ev?.kind).toBe('system_event')
+    if (ev?.kind === 'system_event') {
+      expect(ev.source).toBe('task.completed')
+      expect(ev.summary).toBe('任务「Demo」(c1) 已完成本轮执行')
+    }
     manager.stop()
   })
 

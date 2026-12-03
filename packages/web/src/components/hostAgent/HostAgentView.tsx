@@ -340,6 +340,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             hasMore={state.hasMore}
             loadingOlder={state.loadingOlder}
             entries={state.entries}
+            isRunning={isRunning}
             streamingText={state.streamingText}
             liveTools={state.liveTools}
             olderSentinelRef={scroll.olderSentinelRef}

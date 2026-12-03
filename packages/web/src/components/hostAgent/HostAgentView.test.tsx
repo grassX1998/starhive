@@ -325,4 +325,90 @@ describe('HostAgentView', () => {
     fireEvent.click(screen.getByRole('button', { name: '查看版本与更新' }))
     expect(onOpenUpdates).toHaveBeenCalledTimes(1)
   })
+
+  it('折叠美化历史重复前缀系统事件，并在运行态尚未吐字时展示思考提示', async () => {
+    const mock = createMockConnection({
+      subscribeImpl: async (_deviceId, scope) => ({
+        hostId: 'project:abc',
+        summary: {
+          hostId: 'project:abc',
+          scope,
+          title: 'starhive · Host Agent',
+          turnState: 'running' as const,
+          modelSelection: {},
+          resolvedProviderId: 'magpie',
+          resolvedModel: 'neon',
+          activeTasksCount: 1,
+          pendingDecisionsCount: 0,
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+          compression: {
+            estimatedTokens: 800,
+            softBudgetTokens: 14000,
+            hardBudgetTokens: 24000,
+            compressedSpans: 0,
+            prunedToolResults: 0,
+            archiveDigestCount: 0,
+            memoryBytes: 0,
+          },
+          lastSeq: 3,
+          updatedAt: '2026-12-03T08:00:00.000Z',
+        },
+        board: {
+          generatedAt: '2026-12-03T08:00:00.000Z',
+          scope,
+          activeTasks: [],
+          pendingDecisions: [],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        },
+        entries: [
+          {
+            seq: 1,
+            at: '2026-12-03T07:59:00.000Z',
+            kind: 'user' as const,
+            text: '你自动清理吧',
+          },
+          {
+            seq: 2,
+            at: '2026-12-03T07:59:10.000Z',
+            kind: 'system_event' as const,
+            source: 'task.completed',
+            summary: '[task.completed] 任务「Agy Session New Timeout」(3hlzak7cqqr1) 已进入 idle（reason=done）',
+          },
+          {
+            seq: 3,
+            at: '2026-12-03T07:59:20.000Z',
+            kind: 'system_event' as const,
+            source: 'proposal.created',
+            summary: '新自动化提案 prop-1：优化缓存策略',
+          },
+        ],
+        hasMore: false,
+      }),
+    })
+
+    render(
+      <HostAgentView
+        variant="column"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={PROJECT_SCOPE}
+        title="starhive"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 1. 连续系统事件折叠为清爽动态条，展开后无重复 [task.completed] 前缀且包含新提案标签
+    const strip = await screen.findByTestId('host-agent-activity-strip')
+    fireEvent.click(strip.querySelector('button')!)
+    expect(strip.textContent).not.toContain('[task.completed]')
+    expect(strip.textContent).toContain('已完成')
+    expect(strip.textContent).toContain('新提案')
+
+    // 2. 运行态且尚未吐字时依然显示「正在思考…」提示
+    expect(screen.getByTestId('host-agent-streaming').textContent).toContain('正在思考…')
+  })
 })

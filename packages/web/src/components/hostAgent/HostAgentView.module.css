@@ -72,6 +72,13 @@
     animation: hostAgentPulse 1.2s ease-in-out infinite;
   }
 
+  .thinkingRow {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 0;
+  }
+
   @keyframes hostAgentPulse {
     0%,
     100% {

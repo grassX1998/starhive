@@ -42,6 +42,7 @@ export interface HostAgentMessageListProps {
   hasMore: boolean
   loadingOlder: boolean
   entries: readonly HostAgentTranscriptEntry[]
+  isRunning: boolean
   streamingText: string
   liveTools: readonly ActiveToolStatus[]
   olderSentinelRef: RefObject<HTMLDivElement>
@@ -106,7 +107,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
         </div>
       ) : null}
 
-      {!props.loading && props.entries.length === 0 && !props.streamingText ? (
+      {!props.loading && props.entries.length === 0 && !props.streamingText && !props.isRunning ? (
         <div className={styles.empty}>
           <div className={styles.emptyTitle}>{props.title}</div>
           <div className={styles.emptyHint}>
@@ -167,7 +168,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
         )
       })}
 
-      {props.streamingText || props.liveTools.length > 0 ? (
+      {props.isRunning || props.streamingText || props.liveTools.length > 0 ? (
         <div className={styles.msgAssistant} data-testid="host-agent-streaming">
           {props.liveTools.length > 0 ? (
             <div className={styles.toolList}>
@@ -185,7 +186,12 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
               {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
             />
           ) : (
-            <span className={styles.muted}>正在处理…</span>
+            <div className={styles.thinkingRow}>
+              <span className={styles.runningDot} aria-hidden="true" />
+              <span className={styles.muted}>
+                {props.liveTools.length > 0 ? '正在处理…' : '正在思考…'}
+              </span>
+            </div>
           )}
         </div>
       ) : null}
