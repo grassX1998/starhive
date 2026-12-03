@@ -236,11 +236,39 @@
 
   .msgEvent {
     align-self: stretch;
-    font-size: 11.5px;
+    font-size: 12px;
+    line-height: 1.5;
     color: var(--muted);
-    padding: 4px 8px;
+    padding: 5px 9px;
     border-left: 2px solid var(--line-strong);
-    white-space: pre-wrap;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .eventLine {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    word-break: break-word;
+  }
+
+  .eventBadge {
+    flex: none;
+    font-size: 10.5px;
+    line-height: 1.3;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--sub);
+    border: 1px solid var(--line);
+    color: var(--muted);
+  }
+
+  .thinkingRow {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 0;
   }
 
   .msgError {
@@ -287,7 +315,7 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    max-height: 36%;
+    max-height: 54%;
     overflow-y: auto;
     flex: none;
   }
@@ -432,6 +460,169 @@
   .btnDanger {
     color: var(--danger, #ef4444);
     border-color: var(--danger, #ef4444);
+  }
+
+  .decisionItem {
+    padding: 8px 10px;
+    border-radius: 7px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+
+  .decisionHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .decisionTitle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .decisionTitle strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .decisionKindTag {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--sub);
+    border: 1px solid var(--line);
+    color: var(--text);
+    flex: none;
+  }
+
+  .decisionChatId {
+    font-family: var(--mono, ui-monospace, monospace);
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .decisionLink {
+    border: 0;
+    background: transparent;
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    color: var(--accent, #3b82f6);
+    cursor: pointer;
+    flex: none;
+  }
+
+  .decisionLink:hover {
+    background: var(--hover);
+  }
+
+  .decisionSummary {
+    color: var(--text);
+    word-break: break-word;
+  }
+
+  .decisionFallback {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .questionList {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .questionBlock {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .questionPrompt {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text);
+    word-break: break-word;
+  }
+
+  .questionHint {
+    font-weight: 400;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  .optionRow {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .optionChip {
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    background: var(--sub);
+    color: var(--text);
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .optionChip:hover:not(:disabled) {
+    border-color: var(--accent, #3b82f6);
+    background: var(--hover);
+  }
+
+  .optionChip:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .optionChipSelected {
+    border-color: var(--accent, #3b82f6);
+    background: color-mix(in srgb, var(--accent, #3b82f6) 14%, var(--bg));
+    color: var(--accent, #3b82f6);
+    font-weight: 600;
+  }
+
+  .questionCustomInput {
+    font-size: 12px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--sub);
+    color: var(--text);
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .questionCustomInput:focus {
+    outline: none;
+    border-color: var(--accent, #3b82f6);
+  }
+
+  .questionFooter {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 2px;
   }
 
   .pre {

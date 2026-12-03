@@ -214,6 +214,18 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                 sidebarVisible={state.sidebar}
                 onShowSidebar={props.onShowSidebar}
                 onOpenUpdates={props.onOpenUpdates}
+                {...(props.onOpenProjectChat === undefined
+                  ? {}
+                  : {
+                      onOpenTask: (chatId, projectPath) =>
+                        props.onOpenProjectChat?.(
+                          keyForProject({
+                            deviceId: activeDeviceTarget.deviceId,
+                            path: projectPath,
+                          }),
+                          chatId,
+                        ),
+                    })}
                 onToast={message => props.onToast(message)}
               />
             </Suspense>

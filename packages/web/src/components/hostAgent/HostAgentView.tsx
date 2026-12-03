@@ -5,6 +5,7 @@ import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
 import { MarkdownView } from '../chat/MarkdownView'
 import { DecisionBar } from './DecisionBar'
+import { formatSystemEventLines } from './formatSystemEvent'
 import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
 import styles from './HostAgentView.module.css'
 import { ProposalPanel } from './ProposalPanel'
@@ -22,6 +23,7 @@ export interface HostAgentViewProps {
   onShowSidebar?: () => void
   onOpenUpdates?: () => void
   onOpenFile?: (path: string, line?: number) => void
+  onOpenTask?: (chatId: string, projectPath: string) => void
   onToast: (message: string) => void
 }
 
@@ -59,9 +61,11 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     setExtrasModal(null)
   }, [props.deviceId, props.scope])
 
+  const isRunning = state.summary?.turnState === 'running'
+
   useEffect(() => {
     bodyEndRef.current?.scrollIntoView?.({ behavior: 'smooth' })
-  }, [state.entries.length, state.streamingText])
+  }, [state.entries.length, state.streamingText, state.liveTools.length, isRunning])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -82,7 +86,6 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   }, [menuOpen])
 
   const conn = props.connection
-  const isRunning = state.summary?.turnState === 'running'
   const actionDisabled = !ready || state.loading || state.busyAction || state.unsupported
   const pendingDecisions = state.board?.pendingDecisions ?? []
   const pendingProposals = state.proposals.filter(item => item.status === 'pending')
@@ -284,7 +287,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               </div>
             ) : null}
 
-            {!state.loading && state.entries.length === 0 && !state.streamingText ? (
+            {!state.loading && state.entries.length === 0 && !state.streamingText && !isRunning ? (
               <div className={styles.empty}>
                 <div className={styles.emptyTitle}>{props.title}</div>
                 <div className={styles.emptyHint}>
@@ -304,9 +307,15 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
                 )
               }
               if (entry.kind === 'system_event') {
+                const eventLines = formatSystemEventLines(entry.source, entry.summary)
                 return (
-                  <div key={entry.seq} className={styles.msgEvent}>
-                    [{entry.source}] {entry.summary}
+                  <div key={entry.seq} className={styles.msgEvent} data-testid="host-agent-system-event">
+                    {eventLines.map((line, idx) => (
+                      <div key={idx} className={styles.eventLine}>
+                        <span className={styles.eventBadge}>{line.badge}</span>
+                        <span>{line.text}</span>
+                      </div>
+                    ))}
                   </div>
                 )
               }
@@ -340,7 +349,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               )
             })}
 
-            {state.streamingText || state.liveTools.length > 0 ? (
+            {isRunning || state.streamingText || state.liveTools.length > 0 ? (
               <div className={styles.msgAssistant} data-testid="host-agent-streaming">
                 {state.liveTools.length > 0 ? (
                   <div className={styles.toolList}>
@@ -358,7 +367,12 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
                     {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
                   />
                 ) : (
-                  <span className={styles.muted}>正在处理…</span>
+                  <div className={styles.thinkingRow}>
+                    <span className={styles.runningDot} aria-hidden="true" />
+                    <span className={styles.muted}>
+                      {state.liveTools.length > 0 ? '正在处理…' : '正在思考…'}
+                    </span>
+                  </div>
                 )}
               </div>
             ) : null}
@@ -373,6 +387,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           <DecisionBar
             decisions={pendingDecisions}
             disabled={actionDisabled}
+            {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
             onAnswerApproval={(chatId, requestId, decision) =>
               state.runAction(async () => {
                 if (!conn) return
@@ -380,12 +395,10 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
                 await state.reloadAll()
               }, '已转发审批决策')
             }
-            onAnswerQuestion={(chatId, requestId, questionKey, answerValue) =>
+            onAnswerQuestion={(chatId, requestId, answers) =>
               state.runAction(async () => {
                 if (!conn) return
-                await conn.chatAnswer(props.deviceId, chatId, requestId, {
-                  answers: { [questionKey]: [answerValue] },
-                })
+                await conn.chatAnswer(props.deviceId, chatId, requestId, { answers })
                 await state.reloadAll()
               }, '已转发回复')
             }

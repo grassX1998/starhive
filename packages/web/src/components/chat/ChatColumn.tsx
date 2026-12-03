@@ -561,6 +561,11 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           sidebarVisible={props.sidebarVisible}
           onOpenUpdates={props.onOpenUpdates}
           {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+          onOpenTask={chatId => {
+            pendingActive.current = chatId
+            props.onPatch({ activeChatId: chatId })
+            void refreshList()
+          }}
           onToast={props.onNotice}
         />
       )

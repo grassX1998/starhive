@@ -68,9 +68,30 @@ async function detectBaseRef(git: GitManager | undefined, projectPath: string): 
 export class HostTaskBridge {
   private readonly now: () => Date
   private readonly lastRemoteSignature = new Map<string, string>()
+  private readonly activeDecisionRequests = new Map<string, Set<string>>()
 
   constructor(private readonly deps: HostTaskBridgeDeps) {
     this.now = deps.now ?? (() => new Date())
+  }
+
+  private markDecisionPending(chatId: string, requestId: string): void {
+    let set = this.activeDecisionRequests.get(chatId)
+    if (set === undefined) {
+      set = new Set<string>()
+      this.activeDecisionRequests.set(chatId, set)
+    }
+    set.add(requestId)
+  }
+
+  private clearDecisionPending(chatId: string, requestId?: string): void {
+    if (requestId === undefined) {
+      this.activeDecisionRequests.delete(chatId)
+      return
+    }
+    const set = this.activeDecisionRequests.get(chatId)
+    if (set === undefined) return
+    set.delete(requestId)
+    if (set.size === 0) this.activeDecisionRequests.delete(chatId)
   }
 
   async buildStateBoard(scope: HostAgentScope): Promise<HostAgentStateBoard> {
@@ -111,7 +132,24 @@ export class HostTaskBridge {
           const firstQ = q.questions[0]
           const summary = firstQ?.question ?? '等待回答提问'
           const options = firstQ?.options.map(o => o.label)
-          const questionOptions = firstQ?.options.map(o => ({ label: o.label, value: o.value }))
+          const questionOptions = firstQ?.options.map(o => ({
+            label: o.label,
+            value: o.value,
+            ...(o.description !== undefined ? { description: o.description.slice(0, 500) } : {}),
+          }))
+          const questions = q.questions.slice(0, 8).map(item => ({
+            key: item.key.slice(0, 128),
+            ...(item.header !== undefined ? { header: item.header.slice(0, 200) } : {}),
+            question: item.question.slice(0, 2000),
+            options: item.options.slice(0, 16).map(o => ({
+              label: o.label.slice(0, 500),
+              value: o.value.slice(0, 500),
+              ...(o.description !== undefined ? { description: o.description.slice(0, 500) } : {}),
+            })),
+            ...(item.multiSelect !== undefined ? { multiSelect: item.multiSelect } : {}),
+            ...(item.allowOther !== undefined ? { allowOther: item.allowOther } : {}),
+            ...(item.required !== undefined ? { required: item.required } : {}),
+          }))
           if (blockedKind === undefined) {
             blockedKind = 'question'
             blockedSummary = summary.slice(0, 500)
@@ -130,6 +168,7 @@ export class HostTaskBridge {
               : {}),
             ...(firstQ?.allowOther !== undefined ? { allowOther: firstQ.allowOther } : {}),
             ...(q.questions.length > 1 ? { multiQuestion: true } : {}),
+            ...(questions.length > 0 ? { questions } : {}),
             createdAt: meta.updatedAt,
           })
         }
@@ -386,6 +425,7 @@ export class HostTaskBridge {
         }
       }
       this.lastRemoteSignature.delete(chatId)
+      this.clearDecisionPending(chatId)
       return { ok: true }
     }
     if (origin === 'event' || !force) {
@@ -397,6 +437,7 @@ export class HostTaskBridge {
     await chat.dispatch('chat.close', { chatId }).catch(() => undefined)
     await chat.dispatch('chat.archive', { chatId, archived: true, clientProto: 3 })
     this.lastRemoteSignature.delete(chatId)
+    this.clearDecisionPending(chatId)
     return { ok: true }
   }
 
@@ -406,7 +447,7 @@ export class HostTaskBridge {
     kind: 'question' | 'approval'
     requestId: string
     decision?: string
-    answers?: Record<string, string>
+    answers?: Record<string, string | string[]>
     note?: string
   }): Promise<{ ok: boolean }> {
     const chat = this.deps.getChat()
@@ -423,6 +464,7 @@ export class HostTaskBridge {
         ...(input.note !== undefined ? { message: input.note } : {}),
         clientProto: 3,
       })
+      this.clearDecisionPending(input.chatId, input.requestId)
       return { ok: true }
     }
     const formattedAnswers: Record<string, string[]> = {}
@@ -439,10 +481,17 @@ export class HostTaskBridge {
       throw new Error('回答问题时 answers 不能为空对象')
     }
     for (const [key, value] of entries) {
-      if (typeof value !== 'string') {
-        throw new Error(`问题答案 "${key}" 必须为字符串`)
+      if (typeof value === 'string') {
+        formattedAnswers[key] = [value]
+      } else if (
+        Array.isArray(value) &&
+        value.length > 0 &&
+        value.every(item => typeof item === 'string')
+      ) {
+        formattedAnswers[key] = value
+      } else {
+        throw new Error(`问题答案 "${key}" 必须为字符串或非空字符串数组`)
       }
-      formattedAnswers[key] = [value]
     }
     await chat.dispatch('chat.answer', {
       chatId: input.chatId,
@@ -450,6 +499,7 @@ export class HostTaskBridge {
       answers: formattedAnswers,
       clientProto: 3,
     })
+    this.clearDecisionPending(input.chatId, input.requestId)
     return { ok: true }
   }
 
@@ -460,6 +510,10 @@ export class HostTaskBridge {
     if (this.deps.isIgnoredChat?.(body.chatId) === true) return null
 
     const ev = body.event
+    if (ev.type === 'question_res' || ev.type === 'approval_res') {
+      this.clearDecisionPending(body.chatId, ev.requestId)
+      return null
+    }
     if (
       ev.type !== 'turn_state' &&
       ev.type !== 'error' &&
@@ -478,20 +532,23 @@ export class HostTaskBridge {
     const at = this.now().toISOString()
 
     if (ev.type === 'question_req') {
+      this.markDecisionPending(body.chatId, ev.requestId)
       const qText = ev.questions[0]?.question ?? '子任务提出了一个问题'
+      const multiSuffix = ev.questions.length > 1 ? `（共 ${ev.questions.length} 题）` : ''
       return {
         scope,
         source: 'task.decision_needed',
-        summary: `任务「${title}」(${meta.chatId}) 需要你决策（question:${ev.requestId}）：${qText.slice(0, 240)}`,
+        summary: `任务「${title}」(${meta.chatId}) 需要你决策${multiSuffix}：${qText.slice(0, 240)}`,
         dedupeKey: `q:${meta.chatId}:${ev.requestId}`,
         at,
       }
     }
     if (ev.type === 'approval_req') {
+      this.markDecisionPending(body.chatId, ev.requestId)
       return {
         scope,
         source: 'task.decision_needed',
-        summary: `任务「${title}」(${meta.chatId}) 等待审批（approval:${ev.requestId}）：${ev.tool} ${ev.summary ?? ''}`.slice(0, 300),
+        summary: `任务「${title}」(${meta.chatId}) 等待审批：${ev.tool} ${ev.summary ?? ''}`.slice(0, 300),
         dedupeKey: `ap:${meta.chatId}:${ev.requestId}`,
         at,
       }
@@ -505,10 +562,23 @@ export class HostTaskBridge {
         at,
       }
     }
+    if (ev.state === 'idle') {
+      if (this.activeDecisionRequests.has(body.chatId)) return null
+      const loaded = await loadChatState(this.deps.brokerRoot, meta).catch(() => null)
+      if (loaded !== null && (loaded.state.questions.size > 0 || loaded.state.pending.size > 0)) {
+        return null
+      }
+    }
+    const stateDesc =
+      ev.state === 'idle'
+        ? ev.reason === undefined
+          ? '已完成本轮执行'
+          : `已进入空闲（${ev.reason}）`
+        : `已中断（${ev.reason ?? 'interrupted'}）`
     return {
       scope,
       source: 'task.completed',
-      summary: `任务「${title}」(${meta.chatId}) 已进入 ${ev.state}（reason=${ev.reason ?? 'done'}）`,
+      summary: `任务「${title}」(${meta.chatId}) ${stateDesc}`,
       dedupeKey: `end:${meta.chatId}:${body.seq}`,
       at,
     }

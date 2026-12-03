@@ -325,4 +325,151 @@ describe('HostAgentView', () => {
     fireEvent.click(screen.getByRole('button', { name: '查看版本与更新' }))
     expect(onOpenUpdates).toHaveBeenCalledTimes(1)
   })
+
+  it('去重渲染系统事件标签、运行态展示思考提示，并支持多题交互决策直接作答与跳转任务', async () => {
+    const mock = createMockConnection({
+      subscribeImpl: async (_deviceId, scope) => ({
+        hostId: 'project:abc',
+        summary: {
+          hostId: 'project:abc',
+          scope,
+          title: 'starhive · Host Agent',
+          turnState: 'running' as const,
+          modelSelection: {},
+          resolvedProviderId: 'magpie',
+          resolvedModel: 'neon',
+          activeTasksCount: 1,
+          pendingDecisionsCount: 1,
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+          compression: {
+            estimatedTokens: 800,
+            softBudgetTokens: 14000,
+            hardBudgetTokens: 24000,
+            compressedSpans: 0,
+            prunedToolResults: 0,
+            archiveDigestCount: 0,
+            memoryBytes: 0,
+          },
+          lastSeq: 3,
+          updatedAt: '2026-12-03T08:00:00.000Z',
+        },
+        board: {
+          generatedAt: '2026-12-03T08:00:00.000Z',
+          scope,
+          activeTasks: [],
+          pendingDecisions: [
+            {
+              chatId: 't5giaq458m83',
+              taskTitle: '重新设计交互原型',
+              projectPath: '/workspace/starhive',
+              kind: 'question',
+              requestId: '0tlm22rj-1',
+              summary: '是否提交当前改动并创建 PR/MR?',
+              multiQuestion: true,
+              questions: [
+                {
+                  key: 'submit_pr',
+                  question: '是否提交当前改动并创建 PR/MR?',
+                  options: [
+                    { label: '提交并创建 PR（推荐）', value: 'commit_pr' },
+                    { label: '仅本地提交', value: 'commit_only' },
+                  ],
+                  required: true,
+                  allowOther: true,
+                },
+                {
+                  key: 'auto_merge',
+                  question: '是否开启自动合并与 CI 自动修复?',
+                  options: [
+                    { label: '开启自动合并（推荐）', value: 'auto_merge' },
+                    { label: '手动合并', value: 'manual' },
+                  ],
+                  required: true,
+                  allowOther: false,
+                },
+              ],
+              createdAt: '2026-12-03T08:00:00.000Z',
+            },
+          ],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        },
+        entries: [
+          {
+            seq: 1,
+            at: '2026-12-03T07:59:00.000Z',
+            kind: 'user' as const,
+            text: '你自动清理吧',
+          },
+          {
+            seq: 2,
+            at: '2026-12-03T07:59:10.000Z',
+            kind: 'system_event' as const,
+            source: 'task.completed',
+            summary: '[task.completed] 任务「Agy Session New Timeout」(3hlzak7cqqr1) 已进入 idle（reason=done）',
+          },
+          {
+            seq: 3,
+            at: '2026-12-03T07:59:20.000Z',
+            kind: 'system_event' as const,
+            source: 'task.decision_needed',
+            summary:
+              '1. [task.decision_needed] 任务「重新设计交互原型」(t5giaq458m83) 需要你决策：是否提交当前改动并创建 PR/MR?\n2. [task.completed] 任务「重新设计交互原型」(t5giaq458m83) 已进入 idle（reason=done）',
+          },
+        ],
+      }),
+    })
+    const onOpenTask = vi.fn()
+
+    render(
+      <HostAgentView
+        variant="column"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={PROJECT_SCOPE}
+        title="starhive"
+        connection={mock.connection}
+        connectionOpen
+        onOpenTask={onOpenTask}
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 1. 系统事件无重复 [task.completed] 前缀且使用中文标签
+    const eventNodes = await screen.findAllByTestId('host-agent-system-event')
+    expect(eventNodes).toHaveLength(2)
+    expect(eventNodes[0]!.textContent).not.toContain('[task.completed]')
+    expect(eventNodes[0]!.textContent).toContain('任务完成')
+    expect(eventNodes[1]!.textContent).not.toContain('[task.decision_needed]')
+    expect(eventNodes[1]!.textContent).toContain('待决策')
+
+    // 2. 运行态且尚未吐字时依然显示「正在思考…」提示
+    expect(screen.getByTestId('host-agent-streaming').textContent).toContain('正在思考…')
+
+    // 3. 多题待拍板决策可直接逐题点选并提交，同时支持跳转至对应任务
+    expect(screen.getByText('1. 是否提交当前改动并创建 PR/MR?')).toBeTruthy()
+    expect(screen.getByText('2. 是否开启自动合并与 CI 自动修复?')).toBeTruthy()
+    const submitBtn = screen.getByRole('button', { name: '提交答复' }) as HTMLButtonElement
+    expect(submitBtn.disabled).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: '提交并创建 PR（推荐）' }))
+    expect(submitBtn.disabled).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: '开启自动合并（推荐）' }))
+    expect(submitBtn.disabled).toBe(false)
+
+    fireEvent.click(submitBtn)
+    await waitFor(() =>
+      expect(mock.connection.chatAnswer).toHaveBeenCalledWith('dev-1', 't5giaq458m83', '0tlm22rj-1', {
+        answers: {
+          submit_pr: ['commit_pr'],
+          auto_merge: ['auto_merge'],
+        },
+      }),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '打开任务 ↗' }))
+    expect(onOpenTask).toHaveBeenCalledWith('t5giaq458m83', '/workspace/starhive')
+  })
 })

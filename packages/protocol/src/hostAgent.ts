@@ -92,8 +92,23 @@ export const hostAgentQuestionOptionSchema = z
   .object({
     label: z.string().max(500),
     value: z.string().max(500),
+    description: z.string().max(500).optional(),
   })
   .strict()
+
+export const hostAgentPendingQuestionSchema = z
+  .object({
+    key: nonEmptyStringSchema.max(128),
+    header: z.string().max(200).optional(),
+    question: z.string().min(1).max(2000),
+    options: z.array(hostAgentQuestionOptionSchema).max(16),
+    multiSelect: z.boolean().optional(),
+    allowOther: z.boolean().optional(),
+    required: z.boolean().optional(),
+  })
+  .strict()
+
+export type HostAgentPendingQuestion = z.infer<typeof hostAgentPendingQuestionSchema>
 
 export const hostAgentPendingDecisionSchema = z
   .object({
@@ -108,6 +123,7 @@ export const hostAgentPendingDecisionSchema = z
     questionOptions: z.array(hostAgentQuestionOptionSchema).max(16).optional(),
     allowOther: z.boolean().optional(),
     multiQuestion: z.boolean().optional(),
+    questions: z.array(hostAgentPendingQuestionSchema).max(8).optional(),
     createdAt: timestampSchema,
   })
   .strict()

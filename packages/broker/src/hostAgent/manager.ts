@@ -501,11 +501,13 @@ export class HostAgentManager {
     if (this.stopped || !this.isManagedScope(batch.scope)) return
     const meta = this.ensureMeta(batch.scope)
     const summaryText = formatEventBatchSummary(batch.events)
+    const entrySummary =
+      batch.events.length === 1 ? batch.events[0]!.summary : summaryText
     const entry = this.store.appendTranscriptEntry(meta, {
       at: this.now().toISOString(),
       kind: 'system_event',
       source: batch.events[0]?.source ?? 'system',
-      summary: summaryText,
+      summary: entrySummary,
     })
     this.emit(meta.hostId, meta.scope, { type: 'entry_appended', entry })
     const board = await this.taskBridge.buildStateBoard(meta.scope)
