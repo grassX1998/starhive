@@ -4,6 +4,7 @@ import {
   Children,
   isValidElement,
   memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -18,6 +19,7 @@ import {
   parseFileLinkHref,
   resolveLocalImagePath,
 } from '../../lib/filePreviewUtils'
+import { CarouselBlock } from './CarouselBlock'
 import { CodeBlock } from './CodeBlock'
 import { MermaidBlock } from './MermaidBlock'
 
@@ -57,22 +59,6 @@ function textOf(node: ReactNode): string {
   if (Array.isArray(node)) return node.map(textOf).join('')
   if (isValidElement<{ children?: ReactNode }>(node)) return textOf(node.props.children)
   return ''
-}
-
-/** 代码围栏：Mermaid 图表交由 MermaidBlock 渲染，其余语言交给 CodeBlock。 */
-function MarkdownPre({ children }: { children?: ReactNode }): ReactNode {
-  const first = Children.toArray(children)[0]
-  if (!isValidElement<{ className?: string; children?: ReactNode }>(first)) {
-    return <pre>{children}</pre>
-  }
-  const match = /language-([\w-]+)/.exec(first.props.className ?? '')
-  const language = match?.[1]
-  const normalized = language?.trim().toLowerCase()
-  const code = textOf(first.props.children)
-  if (normalized === 'mermaid' || normalized === 'mmd') {
-    return <MermaidBlock code={code} />
-  }
-  return <CodeBlock code={code} language={language} />
 }
 
 /** 同步缓存已解析的本地图片 object URL，避免重渲染时退回「加载中」导致页面闪烁跳动。 */
@@ -170,11 +156,13 @@ export const MarkdownView = memo(function MarkdownView({
   baseDir,
   onOpenFile,
   loadImage,
+  disableCarousel = false,
 }: {
   text: string
   baseDir?: string
   onOpenFile?: (path: string, line?: number) => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
+  disableCarousel?: boolean
 }): ReactNode {
   const [math, setMath] = useState<MathModules | null>(null)
   const needsMath = hasMathSyntax(text)
@@ -184,6 +172,16 @@ export const MarkdownView = memo(function MarkdownView({
   loadImageRef.current = loadImage
   const hasOpenFile = onOpenFile !== undefined
   const hasLoadImage = loadImage !== undefined
+
+  const stableOpenFile = useCallback((path: string, line?: number) => {
+    if (line === undefined) onOpenFileRef.current?.(path)
+    else onOpenFileRef.current?.(path, line)
+  }, [])
+  const stableLoadImage = useCallback((path: string, mimeType: string) => {
+    const loader = loadImageRef.current
+    if (loader === undefined) return Promise.reject(new Error('loadImage unavailable'))
+    return loader(path, mimeType)
+  }, [])
 
   useEffect(() => {
     if (!needsMath || math !== null) return
@@ -249,9 +247,38 @@ export const MarkdownView = memo(function MarkdownView({
           <table>{children}</table>
         </div>
       ),
-      pre: MarkdownPre,
+      pre: ({ children }: { children?: ReactNode }) => {
+        const first = Children.toArray(children)[0]
+        if (!isValidElement<{ className?: string; children?: ReactNode }>(first)) {
+          return <pre>{children}</pre>
+        }
+        const match = /language-([\w-]+)/.exec(first.props.className ?? '')
+        const language = match?.[1]
+        const normalized = language?.trim().toLowerCase()
+        const code = textOf(first.props.children)
+        if (normalized === 'mermaid' || normalized === 'mmd') {
+          return <MermaidBlock code={code} />
+        }
+        if (normalized === 'carousel' && !disableCarousel) {
+          return (
+            <CarouselBlock
+              code={code}
+              renderSlide={slide => (
+                <MarkdownView
+                  text={slide}
+                  {...(baseDir === undefined ? {} : { baseDir })}
+                  {...(hasOpenFile ? { onOpenFile: stableOpenFile } : {})}
+                  {...(hasLoadImage ? { loadImage: stableLoadImage } : {})}
+                  disableCarousel
+                />
+              )}
+            />
+          )
+        }
+        return <CodeBlock code={code} language={language} />
+      },
     }),
-    [baseDir, hasOpenFile, hasLoadImage],
+    [baseDir, hasOpenFile, hasLoadImage, disableCarousel, stableOpenFile, stableLoadImage],
   )
 
   return (
