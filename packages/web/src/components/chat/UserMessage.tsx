@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CHAT_UI, formatDateTime, formatMessageRelativeTime } from '../../copy'
 import { Icon } from '../../icons'
 import { FloatingMenu, type FloatingRectAnchor } from '../../layout'
+import { copyTextToClipboard } from '../../lib/clipboard'
 import type { ChatUserItem } from '../../state/chatStore'
 import { Button, IconButton } from '../../ui'
 
@@ -141,9 +142,7 @@ export function UserMessage({
   }
 
   const copyText = (): void => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
-      void navigator.clipboard.writeText(item.text).catch(() => undefined)
-    }
+    void copyTextToClipboard(item.text)
     closeMenu()
   }
 
