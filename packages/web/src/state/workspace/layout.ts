@@ -88,6 +88,7 @@ export interface WorkspacePatch {
 }
 
 export type ActiveSelection =
+  | { type: 'device'; deviceId: string }
   | { type: 'project'; key: string }
   | { type: 'loose'; deviceId: string; session: string }
   /** 独立的「Agent 配置」视图；刷新后恢复。 */
@@ -157,6 +158,7 @@ export type WorkspaceV2Action =
   | { type: 'device-removed'; deviceId: string }
   | { type: 'sessions'; deviceId: string; sessions: SessionInfo[] }
   | { type: 'sessions-stale'; deviceId?: string }
+  | { type: 'activate-device'; deviceId: string }
   | { type: 'activate-project'; key: string }
   | { type: 'activate-loose'; deviceId: string; session: string }
   | { type: 'activate-agent-config' }

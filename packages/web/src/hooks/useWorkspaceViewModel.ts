@@ -208,11 +208,13 @@ export function useWorkspaceViewModel({
   }, [ws.active, ws.workspaces])
 
   const activeDeviceId =
-    ws.active?.type === 'project'
-      ? activeProjectRef?.deviceId
-      : ws.active?.type === 'loose'
-        ? ws.active.deviceId
-        : undefined
+    ws.active?.type === 'device'
+      ? ws.active.deviceId
+      : ws.active?.type === 'project'
+        ? activeProjectRef?.deviceId
+        : ws.active?.type === 'loose'
+          ? ws.active.deviceId
+          : undefined
 
   return {
     showAgentConfig,

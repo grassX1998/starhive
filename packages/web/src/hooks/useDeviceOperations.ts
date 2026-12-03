@@ -192,7 +192,10 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
         return
       }
       let target = deviceId
-      if (target === undefined && wsRef.current.active?.type === 'loose') {
+      if (
+        target === undefined &&
+        (wsRef.current.active?.type === 'loose' || wsRef.current.active?.type === 'device')
+      ) {
         target = wsRef.current.active.deviceId
       }
       if (
@@ -271,7 +274,7 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
         return
       }
       const device =
-        (active?.type === 'loose'
+        (active?.type === 'loose' || active?.type === 'device'
           ? devices.find(item => item.deviceId === active.deviceId)
           : undefined) ?? devices[0]
       if (device === undefined) return

@@ -75,6 +75,7 @@ export interface SidebarProps {
   hints: string[]
   orphans: OrphanWorkspace[]
   onToggleDevice: (deviceId: string) => void
+  onActivateDevice?: (deviceId: string) => void
   onActivateProject: (key: string) => void
   onActivateProjectChat?: (key: string, chatId: string) => void
   onCreateProjectChat?: (key: string, engine: ChatEngine) => void
@@ -387,6 +388,9 @@ export function Sidebar(props: SidebarProps): ReactNode {
                     : { sessionOrder: props.sessionOrder })}
                   canCreateAnySession={canCreateAnySession}
                   onToggleDevice={() => props.onToggleDevice(device.deviceId)}
+                  {...(props.onActivateDevice === undefined
+                    ? {}
+                    : { onActivateDevice: () => props.onActivateDevice?.(device.deviceId) })}
                   onClearNew={() => props.onClearNew(device.deviceId)}
                   onDeviceInfo={() => props.onDeviceInfo(device.deviceId)}
                   onDeviceMenu={event => props.onDeviceMenu(event, device.deviceId)}

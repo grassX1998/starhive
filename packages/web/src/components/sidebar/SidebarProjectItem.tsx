@@ -58,6 +58,7 @@ export function SidebarProjectItem({
   const totalSessions = chats.length
   const hasSessions = totalSessions > 0
   const expandedProject = hasSessions && expanded
+  const projectSelected = selected && activeChatId === null
   const [subtasksOpen, setSubtasksOpen] = useState(false)
 
   const toggleProjectExpand = (): void => {
@@ -68,10 +69,10 @@ export function SidebarProjectItem({
   return (
     <div>
       <div
-        className={`row prj${offline ? ' dis' : ''}${selected ? ' sel' : ''}`}
+        className={`row prj${offline ? ' dis' : ''}${projectSelected ? ' sel' : ''}`}
         role="treeitem"
         aria-expanded={hasSessions ? expandedProject : undefined}
-        aria-selected={selected}
+        aria-selected={projectSelected}
         tabIndex={0}
         title={`${item.path}${marks.length > 0 ? ` · ${projectMarksTitle(marks)}` : ''}`}
         onClick={() => {

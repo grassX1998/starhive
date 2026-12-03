@@ -20,16 +20,13 @@ import {
 
 import type { ConnectionEvent } from '../../conn/types'
 import type { UiConnection } from '../../conn/UiConnection'
-import { CHAT_COLUMN_UI, CHAT_UI, KIND_LABEL, TASK_UI, deviceCapAvailable } from '../../copy'
+import { CHAT_COLUMN_UI, CHAT_UI, KIND_LABEL, TASK_UI, basename, deviceCapAvailable } from '../../copy'
 import { Icon } from '../../icons'
 import { chatOwnerProject } from '../../state/projects'
 import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
+import { HostAgentView } from '../hostAgent/HostAgentView'
 import type { CatalogSheetKind } from './CatalogSheet'
-import {
-  ChatCollapsedRail,
-  ChatEmptyPicker,
-  ChatOldDeviceEmpty,
-} from './ChatColumnViews'
+import { ChatCollapsedRail, ChatOldDeviceEmpty } from './ChatColumnViews'
 import {
   resolveParentForSubtask,
   resolveSubtasksForParent,
@@ -44,7 +41,6 @@ import {
   modesForEngine,
   readLastEngine,
   writeChatSeenSeq,
-  writeLastEngine,
 } from './chatCache'
 
 export { modesForEngine }
@@ -134,10 +130,13 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const [listVersion, setListVersion] = useState(0)
     const [titles, setTitles] = useState<Record<string, string>>({})
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
-    const [creating, setCreating] = useState<ChatEngine | null>(null)
     const [sheet, setSheet] = useState<CatalogSheetKind | null>(null)
     const [prefill, setPrefill] = useState<{ seq: number; text: string } | null>(null)
     const [draftOpen, setDraftOpen] = useState(false)
+    const projectScope = useMemo(
+      () => ({ kind: 'project' as const, projectPath: props.projectPath }),
+      [props.projectPath],
+    )
     const lastDraftSeq = useRef(0)
     const prevActiveChatId = useRef<string | null>(props.activeChatId)
     const prefillSeq = useRef(0)
@@ -286,17 +285,14 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           // 针对当前 activeChatId 发起的刷新尚未落地前，不能因父组件重渲染提前踢回旧会话。
           if (listVersion <= syncActiveRef.current.startedAtVersion) return
         }
-        onPatchRef.current({ activeChatId: activeChats[0]?.chatId ?? null })
+        onPatchRef.current({ activeChatId: null })
         return
       }
       if (props.activeChatId !== null) {
         pendingActive.current = null
         syncActiveRef.current = null
       }
-      if (!draftOpen && props.activeChatId === null && activeChats.length > 0) {
-        onPatchRef.current({ activeChatId: activeChats[0]?.chatId ?? null })
-      }
-    }, [loaded, chats, activeChats, listVersion, props.activeChatId, refreshList, draftOpen])
+    }, [loaded, chats, activeChats, listVersion, props.activeChatId, refreshList])
 
     const addAttachment = useCallback(
       (attachment: ChatAttachment) => {
@@ -347,38 +343,6 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       }
       addAttachment(attachment)
     }, [addAttachment, props.requestAttachment, props.onNotice])
-
-    const createChat = useCallback(
-      (engine: ChatEngine): void => {
-        const connection = props.connection
-        if (connection === null || !ready) return
-        if (engineState(props.device, engine) !== 'ready') {
-          props.onNotice(CHAT_UI.engineNotReady)
-          return
-        }
-        setCreating(engine)
-        void connection
-          .createChat(props.deviceId, engine, props.projectPath)
-          .then(result => {
-            writeLastEngine(engine)
-            pendingActive.current = result.chatId
-            props.onPatch({ activeChatId: result.chatId })
-            void refreshList()
-          })
-          .catch(() => props.onNotice(CHAT_UI.createFailed))
-          .finally(() => setCreating(null))
-      },
-      [
-        props.connection,
-        props.device,
-        props.deviceId,
-        props.onNotice,
-        props.onPatch,
-        props.projectPath,
-        ready,
-        refreshList,
-      ],
-    )
 
     const pending = chats.some(chat => chat.pendingApprovals > 0)
     const lastEngine = readLastEngine()
@@ -565,28 +529,20 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           />
         </>
       )
-    } else if (!ready) {
-      body = (
-        <div className="cempty">
-          <Icon name="agy" />
-          <b>{CHAT_UI.offlineBar}</b>
-          <p>{CHAT_COLUMN_UI.unavailableBody}</p>
-        </div>
-      )
     } else {
       body = (
-        <ChatEmptyPicker
+        <HostAgentView
+          variant="column"
+          deviceId={props.deviceId}
           device={props.device}
-          projectPath={props.projectPath}
-          ready={ready}
-          loaded={loaded}
-          creating={creating}
-          {...(props.enabledEngines === undefined ? {} : { enabledEngines: props.enabledEngines })}
-          onCreateChat={createChat}
-          {...(deviceCapAvailable(props.device, 'git')
-            ? { onStartTaskDraft: () => setDraftOpen(true) }
-            : {})}
-          onOpenEngineSettings={props.onOpenEngineSettings}
+          scope={projectScope}
+          title={basename(props.projectPath)}
+          connection={props.connection}
+          connectionOpen={props.connectionOpen}
+          sidebarVisible={props.sidebarVisible}
+          onOpenUpdates={props.onOpenUpdates}
+          {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+          onToast={props.onNotice}
         />
       )
     }
@@ -596,7 +552,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       draftOpen && ready
         ? TASK_UI.draftBadge
         : current === undefined
-          ? CHAT_COLUMN_UI.title
+          ? `${basename(props.projectPath)} · Host Agent`
           : titles[current.chatId] ?? current.title ?? KIND_LABEL[current.engine]
     return (
       <aside

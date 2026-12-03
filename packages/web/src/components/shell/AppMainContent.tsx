@@ -12,6 +12,7 @@ import type { AgentSection } from '../../state/agent'
 import type { EditorGuard } from '../editor/EditorWorkspace'
 import { EmptyState } from '../EmptyState'
 import { ErrorBoundary } from '../ErrorBoundary'
+import { HostAgentView } from '../hostAgent/HostAgentView'
 import { ProjectWorkspace, type ProjectWorkspaceHandle } from '../project/ProjectWorkspace'
 
 const AgentConfigView = lazyWithRecovery(() =>
@@ -26,6 +27,7 @@ const ExecPanel = lazyWithRecovery(() =>
 const LooseSessionView = lazyWithRecovery(() =>
   import('../project/LooseSessionView').then(module => ({ default: module.LooseSessionView })),
 )
+const DEVICE_HOST_SCOPE = { kind: 'device' as const }
 import type { TerminalRuntime } from '../project/terminalTab'
 import type { UiConnection } from '../../conn/UiConnection'
 import { basename, sessionDisplayName, type ConnectionPhase } from '../../copy'
@@ -189,9 +191,34 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
     )
   }
 
+  const activeDeviceTarget = (() => {
+    if (ws.active?.type !== 'device') return undefined
+    const targetId = ws.active.deviceId
+    return ws.devices.find(item => item.deviceId === targetId)
+  })()
+
   return (
     <main className="main">
       <div className="work">
+        {ws.active?.type === 'device' && activeDeviceTarget !== undefined ? (
+          <ErrorBoundary variant="panel" resetKey={`device-host:${activeDeviceTarget.deviceId}`}>
+            <Suspense fallback={null}>
+              <HostAgentView
+                variant="page"
+                deviceId={activeDeviceTarget.deviceId}
+                device={activeDeviceTarget}
+                scope={DEVICE_HOST_SCOPE}
+                title={activeDeviceTarget.hostname}
+                connection={props.connection}
+                connectionOpen={state.connection === 'open'}
+                sidebarVisible={state.sidebar}
+                onShowSidebar={props.onShowSidebar}
+                onOpenUpdates={props.onOpenUpdates}
+                onToast={message => props.onToast(message)}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
         {ws.active?.type === 'loose' && props.looseSession !== undefined ? (
           <ErrorBoundary variant="panel" resetKey={`loose:${ws.active.deviceId}:${ws.active.session}`}>
             <Suspense fallback={null}>
@@ -261,6 +288,7 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
           </ErrorBoundary>
         ) : null}
         {ws.active?.type === 'project' ||
+        (ws.active?.type === 'device' && activeDeviceTarget !== undefined) ||
         props.showAgentConfig ||
         props.showNetworkPolicy === true ||
         (ws.active?.type === 'loose' && props.looseSession !== undefined) ? null : (

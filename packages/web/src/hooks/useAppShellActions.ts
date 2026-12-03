@@ -88,6 +88,11 @@ export function useAppShellActions({
         })
         return true
       }
+      if (selection.type === 'device') {
+        if (!wsRef.current.devices.some(device => device.deviceId === selection.deviceId)) return false
+        wsDispatch({ type: 'activate-device', deviceId: selection.deviceId })
+        return true
+      }
       if (selection.type === 'project') {
         const known =
           wsRef.current.projects.some(project => keyForProject(project) === selection.key) ||
@@ -123,25 +128,42 @@ export function useAppShellActions({
     [confirmLeaveAgentConfig, setNetworkPolicyDeviceId, wsDispatch, wsRef],
   )
 
+  const activateDevice = useCallback(
+    (deviceId: string): void => {
+      if (!confirmLeaveAgentConfig()) return
+      if (!wsRef.current.devices.some(device => device.deviceId === deviceId)) return
+      wsDispatch({ type: 'activate-device', deviceId })
+      writeActive({ type: 'device', deviceId })
+    },
+    [confirmLeaveAgentConfig, wsDispatch, wsRef],
+  )
+
   const activateProject = useCallback(
-    (key: string): void => {
+    (key: string, options?: { keepActiveChat?: boolean }): void => {
       if (!confirmLeaveAgentConfig()) return
       const known =
         wsRef.current.projects.some(project => keyForProject(project) === key) ||
         wsRef.current.workspaces[key] !== undefined
       if (!known) return
+      let hydratedActiveChatId: string | null | undefined = wsRef.current.workspaces[key]?.activeChatId
       if (wsRef.current.workspaces[key] === undefined) {
         try {
           const scene = readWorkspace(key)
-          if (scene !== undefined) wsDispatch({ type: 'workspace-patch', key, patch: scene })
+          if (scene !== undefined) {
+            hydratedActiveChatId = scene.activeChatId
+            wsDispatch({ type: 'workspace-patch', key, patch: scene })
+          }
         } catch {
           // 读不到现场时按默认布局进入。
         }
       }
       wsDispatch({ type: 'activate-project', key })
       writeActive({ type: 'project', key })
+      if (options?.keepActiveChat !== true && hydratedActiveChatId !== null) {
+        patchProject(key, { activeChatId: null, layout: { chatCollapsed: false } })
+      }
     },
-    [confirmLeaveAgentConfig, wsDispatch, wsRef],
+    [confirmLeaveAgentConfig, patchProject, wsDispatch, wsRef],
   )
 
   const activateLoose = useCallback(
@@ -177,7 +199,7 @@ export function useAppShellActions({
     const open = !stateRef.current.panel
     if (open) {
       const deviceId =
-        wsRef.current.active?.type === 'loose'
+        wsRef.current.active?.type === 'loose' || wsRef.current.active?.type === 'device'
           ? wsRef.current.active.deviceId
           : (wsRef.current.devices.find(device => device.status === 'online')?.deviceId ?? null)
       dispatch({ type: 'exec-device', deviceId })
@@ -302,6 +324,7 @@ export function useAppShellActions({
     applyActive,
     openAgentConfig,
     openNetworkPolicy,
+    activateDevice,
     activateProject,
     activateLoose,
     cwdForDevice,

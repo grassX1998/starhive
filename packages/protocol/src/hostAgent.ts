@@ -16,7 +16,7 @@ import { engineNameSchema } from './engines.js'
 /**
  * Starhive Host Agent 协议定义（hostAgent.v1）。
  *
- * 覆盖 Project / Device 双粒度常驻管家：
+ * 覆盖 Project / Device 双粒度常驻 Host Agent：
  * - 内置极简 Agent Loop 事件流与历史
  * - 三层状态投影 + DCP 压缩指标
  * - Proposal-First 提案审阅闭环

@@ -8,7 +8,7 @@ import type {
 } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
-import styles from './HostAgentDrawer.module.css'
+import styles from './HostAgentView.module.css'
 
 export interface CronPanelProps {
   scope: HostAgentScope
@@ -173,7 +173,7 @@ export function CronPanel(props: CronPanelProps): ReactNode {
 
       {props.jobs.length === 0 ? (
         <div className={styles.card}>
-          <span className={styles.muted}>暂无定时任务。可点击上方新建，或直接对管家说“每天凌晨 3 点巡检架构和 Bug”。</span>
+          <span className={styles.muted}>暂无定时任务。可点击上方新建，或直接对 Host Agent 说“每天凌晨 3 点巡检架构和 Bug”。</span>
         </div>
       ) : (
         props.jobs.map(job => {

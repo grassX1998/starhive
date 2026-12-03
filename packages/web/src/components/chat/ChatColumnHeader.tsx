@@ -19,7 +19,6 @@ export function ChatColumnHeader({
   sidebarVisible,
   current,
   currentTitle,
-  lastEngine,
   onShowSidebar,
   onCollapse,
 }: ChatColumnHeaderProps): ReactNode {
@@ -48,9 +47,9 @@ export function ChatColumnHeader({
         <Icon name="side" />
       </button>
       <div className="csw" data-chat-focus>
-        <Icon name={current?.engine ?? lastEngine} />
+        <Icon name={current?.engine ?? 'agent'} />
         {current === undefined ? (
-          <b>{CHAT_COLUMN_UI.title}</b>
+          <span className="t strong">{currentTitle || CHAT_COLUMN_UI.title}</span>
         ) : (
           <>
             <span className="t strong">{currentTitle}</span>

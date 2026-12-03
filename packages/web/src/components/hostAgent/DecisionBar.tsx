@@ -1,7 +1,7 @@
 import type { HostAgentPendingDecision } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
-import styles from './HostAgentDrawer.module.css'
+import styles from './HostAgentView.module.css'
 
 export interface DecisionBarProps {
   decisions: readonly HostAgentPendingDecision[]
@@ -26,12 +26,11 @@ export function DecisionBar(props: DecisionBarProps): ReactNode {
   if (props.decisions.length === 0) return null
 
   return (
-    <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--line)' }}>
-      <div className={styles.card}>
-        <div className={styles.cardRow}>
-          <strong>待你拍板的子任务决策（{props.decisions.length}）</strong>
-          <span className={styles.muted}>点击直接转发给对应子任务继续推进</span>
-        </div>
+    <div className={styles.card} data-testid="host-agent-decision-bar">
+      <div className={styles.cardRow}>
+        <strong>待拍板决策（{props.decisions.length}）</strong>
+        <span className={styles.muted}>点击直接转发给对应子任务</span>
+      </div>
         {props.decisions.map(item => {
           const busy = props.disabled || busyId === item.requestId
           const options =
@@ -80,7 +79,7 @@ export function DecisionBar(props: DecisionBarProps): ReactNode {
                 </div>
               ) : !canQuickAnswerQuestion ? (
                 <div className={styles.muted}>
-                  该子任务包含多题交互提问，请直接对管家说出决定或切换到对应任务会话作答。
+                  该子任务包含多题交互提问，可直接告诉 Host Agent 你的决定，或切换到对应任务会话作答。
                 </div>
               ) : (
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -150,7 +149,6 @@ export function DecisionBar(props: DecisionBarProps): ReactNode {
             </div>
           )
         })}
-      </div>
     </div>
   )
 }

@@ -1,11 +1,12 @@
 import type { EngineName, HostProposal } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
-import styles from './HostAgentDrawer.module.css'
+import styles from './HostAgentView.module.css'
 
 export interface ProposalPanelProps {
   proposals: readonly HostProposal[]
   disabled: boolean
+  compact?: boolean
   onApprove: (proposalId: string, options: { userNote?: string; engine?: EngineName }) => Promise<void>
   onReject: (proposalId: string, options: { reason?: string; dismissPermanently: boolean }) => Promise<void>
 }
@@ -19,6 +20,7 @@ export function ProposalPanel(props: ProposalPanelProps): ReactNode {
   const [busyId, setBusyId] = useState<string | null>(null)
 
   if (props.proposals.length === 0) {
+    if (props.compact === true) return null
     return (
       <div className={styles.card}>
         <span className={styles.muted}>
@@ -34,26 +36,32 @@ export function ProposalPanel(props: ProposalPanelProps): ReactNode {
         const expanded = expandedId === prop.id
         const busy = props.disabled || busyId === prop.id
         const selectedEngine = engines[prop.id] ?? prop.suggestedEngine ?? 'claude'
+        const isCompact = props.compact === true
         return (
           <div key={prop.id} className={styles.card} data-testid={`proposal-card-${prop.id}`}>
             <div className={styles.cardRow}>
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <strong>{prop.title}</strong>{' '}
                 <span className={styles.badge}>
                   {prop.severity} · {prop.category}
-                </span>{' '}
-                <span className={styles.badge}>{prop.status}</span>
+                </span>
+                {isCompact ? null : (
+                  <>
+                    {' '}
+                    <span className={styles.badge}>{prop.status}</span>
+                  </>
+                )}
               </div>
               <button
                 type="button"
                 className={styles.btn}
                 onClick={() => setExpandedId(expanded ? null : prop.id)}
               >
-                {expanded ? '收起方案' : '查看方案与上下文'}
+                {expanded ? '收起' : isCompact ? '详情' : '查看方案与上下文'}
               </button>
             </div>
             <div className={styles.muted}>{prop.summary}</div>
-            {prop.affectedFiles.length > 0 ? (
+            {(!isCompact || expanded) && prop.affectedFiles.length > 0 ? (
               <div className={styles.muted}>涉及文件：{prop.affectedFiles.join(', ')}</div>
             ) : null}
 
@@ -80,31 +88,35 @@ export function ProposalPanel(props: ProposalPanelProps): ReactNode {
             ) : null}
 
             {prop.status === 'pending' ? (
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}>
-                <select
-                  aria-label="选择执行引擎"
-                  className={styles.select}
-                  value={selectedEngine}
-                  disabled={busy}
-                  onChange={e =>
-                    setEngines(prev => ({ ...prev, [prop.id]: e.target.value as EngineName }))
-                  }
-                >
-                  {ENGINES.map(eng => (
-                    <option key={eng} value={eng}>
-                      引擎: {eng}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  aria-label="补充约束或驳回原因"
-                  className={styles.select}
-                  style={{ flex: 1, maxWidth: 'none' }}
-                  placeholder="可选：补充约束或驳回原因..."
-                  value={notes[prop.id] ?? ''}
-                  disabled={busy}
-                  onChange={e => setNotes(prev => ({ ...prev, [prop.id]: e.target.value }))}
-                />
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 2 }}>
+                {!isCompact || expanded ? (
+                  <>
+                    <select
+                      aria-label="选择执行引擎"
+                      className={styles.select}
+                      value={selectedEngine}
+                      disabled={busy}
+                      onChange={e =>
+                        setEngines(prev => ({ ...prev, [prop.id]: e.target.value as EngineName }))
+                      }
+                    >
+                      {ENGINES.map(eng => (
+                        <option key={eng} value={eng}>
+                          引擎: {eng}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      aria-label="补充约束或驳回原因"
+                      className={styles.select}
+                      style={{ flex: 1, maxWidth: 'none' }}
+                      placeholder="可选：补充约束或驳回原因..."
+                      value={notes[prop.id] ?? ''}
+                      disabled={busy}
+                      onChange={e => setNotes(prev => ({ ...prev, [prop.id]: e.target.value }))}
+                    />
+                  </>
+                ) : null}
                 <button
                   type="button"
                   className={`${styles.btn} ${styles.btnPrimary}`}
@@ -141,7 +153,7 @@ export function ProposalPanel(props: ProposalPanelProps): ReactNode {
                     }
                   }}
                 >
-                  驳回并永久忽略
+                  {isCompact ? '驳回' : '驳回并永久忽略'}
                 </button>
               </div>
             ) : prop.dispatchedTaskChatId ? (

@@ -7,7 +7,6 @@ import { ErrorBoundary } from './components/ErrorBoundary'
 import { lazyWithRecovery } from './lazy'
 
 const CommandPalette = lazyWithRecovery(() => import('./components/CommandPalette').then(m => ({ default: m.CommandPalette })))
-const HostAgentDrawer = lazyWithRecovery(() => import('./components/hostAgent/HostAgentDrawer').then(m => ({ default: m.HostAgentDrawer })))
 import type { EditorGuard } from './components/editor/EditorWorkspace'
 import type { ProjectWorkspaceHandle } from './components/project/ProjectWorkspace'
 import type { TerminalRuntime } from './components/project/terminalTab'
@@ -99,7 +98,6 @@ export function App(props: AppProps): ReactNode {
   const agentConfigDirtyRef = useRef(false)
   const networkPolicyDirtyRef = useRef(false)
   const [networkPolicyDeviceId, setNetworkPolicyDeviceId] = useState<string | undefined>(undefined)
-  const [hostAgentOpen, setHostAgentOpen] = useState(false)
   const rawGroupsCache = useMemo(() => selectAllGroups(ws), [ws])
 
   const showToast = useCallback(
@@ -128,6 +126,7 @@ export function App(props: AppProps): ReactNode {
     applyActive,
     openAgentConfig,
     openNetworkPolicy,
+    activateDevice,
     activateProject,
     activateLoose,
     cwdForDevice,
@@ -445,6 +444,7 @@ export function App(props: AppProps): ReactNode {
             scene: orphan.workspace,
           }))}
           onToggleDevice={toggleDevice}
+          onActivateDevice={activateDevice}
           onActivateProject={activateProject}
           onActivateProjectChat={chatActions.openProjectChat}
           onCreateProjectChat={chatActions.handleCreateProjectChat}
@@ -533,7 +533,6 @@ export function App(props: AppProps): ReactNode {
           gatewayVersion={state.gatewayInfo?.version} gatewayUpdateAvailable={gatewayLatest}
           deviceId={activeDeviceId} devices={ws.devices}
           projectPath={ws.active?.type === 'project' ? activePath : looseSession?.cwd}
-          onOpenHostAgent={() => setHostAgentOpen(true)}
           {...(desktopClientUpdate.isDesktop ? {
             desktopUpdate: desktopClientUpdate.updateState,
             onInstallDesktopUpdate: () => void desktopClientUpdate.installUpdate(),
@@ -541,14 +540,6 @@ export function App(props: AppProps): ReactNode {
           onOpenUpdates={() => openSettings('updates')}
         />
       </div>
-
-      {hostAgentOpen ? (
-        <ErrorBoundary variant="modal" resetKey="host-agent" onClose={() => setHostAgentOpen(false)}>
-          <Suspense fallback={null}>
-            <HostAgentDrawer open={hostAgentOpen} connection={connection} devices={ws.devices} projects={ws.projects} {...(activeDeviceId !== undefined ? { initialDeviceId: activeDeviceId } : {})} {...(ws.active?.type === 'project' && activePath ? { initialProjectPath: activePath } : {})} onClose={() => setHostAgentOpen(false)} onToast={msg => showToast(msg)} />
-          </Suspense>
-        </ErrorBoundary>
-      ) : null}
 
       <ContextMenu menu={menu} onClose={clearMenu} />
 

@@ -109,24 +109,7 @@ describe('ChatColumn：对话列', () => {
     expect(props.onOpenUpdates).toHaveBeenCalled()
   })
 
-  it('新建对话按引擎调用 chat.create，并把 cwd 设为项目路径', async () => {
-    const connection = makeConnection([])
-    const props = makeProps({ connection: connection as unknown as ChatColumnProps['connection'] })
-    render(<ChatColumn {...props} />)
-
-    await screen.findByRole('button', { name: /Claude/ })
-    fireEvent.click(screen.getByRole('button', { name: /Claude/ }))
-    await waitFor(() =>
-      expect(connection.createChat).toHaveBeenCalledWith(
-        'd-1',
-        'claude',
-        '/home/alpha/projects/starhive',
-      ),
-    )
-    await waitFor(() => expect(props.onPatch).toHaveBeenCalledWith({ activeChatId: 'newchat12345' }))
-  })
-
-  it('chat.list 只保留归属于当前项目的对话', async () => {
+  it('未选中具体子对话（activeChatId=null）时直接展示项目 Host Agent，不擅自切到已有会话', async () => {
     const mine = makeSummary()
     const other = makeSummary({
       chatId: 'zzz999yyy888',
@@ -141,8 +124,9 @@ describe('ChatColumn：对话列', () => {
     render(<ChatColumn {...props} />)
 
     await waitFor(() => expect(connection.listChats).toHaveBeenCalled())
-    await waitFor(() => expect(props.onPatch).toHaveBeenCalledWith({ activeChatId: mine.chatId }))
-    expect(props.onPatch).not.toHaveBeenCalledWith({ activeChatId: other.chatId })
+    expect(screen.getByTestId('project-host-agent-view')).toBeInTheDocument()
+    expect(props.onPatch).not.toHaveBeenCalled()
+    expect(connection.subscribeChat).not.toHaveBeenCalled()
   })
 
   it('侧栏可见时不渲染多余顶栏；侧栏隐藏时保留恢复侧栏顶栏', async () => {
@@ -162,26 +146,6 @@ describe('ChatColumn：对话列', () => {
     expect(screen.getByText('修复登录页')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '显示侧栏' }))
     expect(props.onShowSidebar).toHaveBeenCalled()
-  })
-
-  it('引擎未就绪时禁用对应引擎并给出准备中提示', async () => {
-    const device: DeviceSummary = makeDevice({
-      caps: ['chat'],
-      tools: { claude: true, codex: true, opencode: false },
-      engines: {
-        claude: { status: 'ready' },
-        codex: { status: 'installing', progress: 0.3 },
-        opencode: { status: 'failed', error: '网络不可达' },
-      },
-    })
-    const connection = makeConnection([])
-    const props = makeProps({ device, connection: connection as unknown as ChatColumnProps['connection'] })
-    render(<ChatColumn {...props} />)
-
-    const codex = await screen.findByRole('button', { name: /Codex/ })
-    expect(codex).toBeDisabled()
-    expect(await screen.findByText(CHAT_UI.engineInstalling)).toBeInTheDocument()
-    expect(screen.getAllByText(CHAT_UI.engineFailed).length).toBeGreaterThan(0)
   })
 
   it('catalog 不可用时（旧 host）显示「需重新打开」，不显示 v3 目录 UI', async () => {
@@ -419,70 +383,6 @@ describe('ChatColumn：对话列', () => {
     }
   })
 
-  it('设备没有上报 agy 时不列出 Antigravity（未协商 engines.v2 或旧 broker）', async () => {
-    const device = makeDevice({
-      caps: ['chat'],
-      tools: { claude: true, codex: true, opencode: true },
-      engines: {
-        claude: { status: 'ready' },
-        codex: { status: 'ready' },
-        opencode: { status: 'ready' },
-      },
-    })
-    render(<ChatColumn {...makeProps({ device })} />)
-    await screen.findByRole('button', { name: /Claude/ })
-    expect(screen.queryByRole('button', { name: /Antigravity/ })).toBeNull()
-  })
-
-  it('agy 就绪时可新建 Antigravity 对话，并记住上次引擎', async () => {
-    const connection = makeConnection([])
-    const device = makeDevice({
-      caps: ['chat'],
-      tools: { claude: true, codex: true, opencode: true },
-      engines: {
-        claude: { status: 'ready' },
-        codex: { status: 'ready' },
-        opencode: { status: 'ready' },
-        agy: { status: 'ready', activeVersion: '1.5.14' },
-      },
-    })
-    const props = makeProps({ device, connection: connection as unknown as ChatColumnProps['connection'] })
-    render(<ChatColumn {...props} />)
-
-    const card = await screen.findByRole('button', { name: /Antigravity/ })
-    expect(card).toBeEnabled()
-    expect(card).toHaveAttribute('title', 'Google Antigravity，使用设备上的 agy 登录')
-    fireEvent.click(card)
-    await waitFor(() =>
-      expect(connection.createChat).toHaveBeenCalledWith('d-1', 'agy', '/home/alpha/projects/starhive'),
-    )
-    await waitFor(() => expect(window.localStorage.getItem('starhive.chat.lastEngine')).toBe('agy'))
-  })
-
-  it('agy 缺失时禁用并提示去设备上安装登录，不给安装入口', async () => {
-    const connection = makeConnection([])
-    const device = makeDevice({
-      caps: ['chat'],
-      tools: { claude: true, codex: true, opencode: true },
-      engines: {
-        claude: { status: 'ready' },
-        codex: { status: 'ready' },
-        opencode: { status: 'ready' },
-        agy: { status: 'missing' },
-      },
-    })
-    const props = makeProps({ device, connection: connection as unknown as ChatColumnProps['connection'] })
-    render(<ChatColumn {...props} />)
-
-    const card = await screen.findByRole('button', { name: /Antigravity/ })
-    expect(card).toBeDisabled()
-    expect(card).toHaveAttribute('title', CHAT_UI.systemEngineMissing)
-    expect(within(card).getByText('在设备上安装 agy 并登录后可用')).toBeInTheDocument()
-    // 托管引擎都就绪：不出现「引擎版本」入口（那里装不了 agy）。
-    expect(screen.queryByRole('button', { name: CHAT_UI.openEngineSettings })).toBeNull()
-    expect(connection.createChat).not.toHaveBeenCalled()
-  })
-
   it('已打开的 Antigravity 对话在 agy 缺失时提示去设备上处理，不给引擎设置按钮', async () => {
     const mine = makeSummary({ chatId: 'agychat12345', engine: 'agy', mode: 'default', title: 'agy 对话' })
     const connection = makeConnection([mine])
@@ -579,28 +479,6 @@ describe('ChatColumn：对话列', () => {
     expect(props.onPatch).toHaveBeenCalledWith({ layout: { chatCollapsed: false } })
   })
 
-  it('对话空态只展示图形对话引擎，不展示终端模式入口', async () => {
-    const connection = makeConnection([])
-    const device = makeDevice({
-      caps: ['chat'],
-      tools: { claude: true, opencode: true, agy: true, codex: true },
-      engines: {
-        claude: { status: 'ready' },
-        codex: { status: 'ready' },
-        opencode: { status: 'ready' },
-        agy: { status: 'ready', activeVersion: '1.5.14' },
-      },
-    })
-    const props = makeProps({
-      device,
-      connection: connection as unknown as ChatColumnProps['connection'],
-    })
-    render(<ChatColumn {...props} />)
-
-    await screen.findByRole('button', { name: /Claude/ })
-    expect(screen.queryByText(/终端模式/)).toBeNull()
-  })
-
   it('回放期间（chat-subscribed 到 chat-live）的事件批量合并后再一次性提交', async () => {
     const mine = makeSummary({ lastSeq: 2 })
     const connection = makeConnection([mine])
@@ -660,7 +538,7 @@ describe('ChatColumn：对话列', () => {
     expect(screen.getByText('回放回复')).toBeInTheDocument()
   })
 
-  it('activeChatId 指向已归档对话时自动切离并展示新建对话入口', async () => {
+  it('activeChatId 指向已归档对话时自动切离并回到项目 Host Agent', async () => {
     const archived = makeSummary({
       chatId: 'archived1234',
       archived: true,
@@ -680,7 +558,7 @@ describe('ChatColumn：对话列', () => {
 
     await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ activeChatId: null }))
     expect(connection.subscribeChat).not.toHaveBeenCalled()
-    expect(await screen.findByRole('button', { name: /Claude/ })).toBeInTheDocument()
+    expect(screen.getByTestId('project-host-agent-view')).toBeInTheDocument()
   })
 
   it('侧栏新建会话切换 activeChatId 后，刷新返回前的重渲染不会踢回旧会话，且借助 knownChats 立刻订阅新会话', async () => {
@@ -737,7 +615,7 @@ describe('ChatColumn：对话列', () => {
     expect(onPatch).not.toHaveBeenCalled()
   })
 
-  it('刷新完成后目标 activeChatId 仍不存在于服务端列表时才回退到已有会话', async () => {
+  it('刷新完成后目标 activeChatId 仍不存在于服务端列表时才回退到项目 Host Agent', async () => {
     const existing = makeSummary({ chatId: 'oldchat00001', title: '旧会话' })
     let resolveSecondList: ((value: { chats: ChatSummary[] }) => void) | null = null
     let listCalls = 0
@@ -768,7 +646,7 @@ describe('ChatColumn：对话列', () => {
       resolveSecondList?.({ chats: [existing] })
       await Promise.resolve()
     })
-    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ activeChatId: existing.chatId }))
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ activeChatId: null }))
   })
 
   it('sendChatV3 遇到 CHAT_BUSY 时撤回乐观用户气泡、提示忙态并重新订阅同步状态', async () => {
@@ -827,48 +705,5 @@ describe('ChatColumn：对话列', () => {
     expect(textarea).toHaveValue('重试一下这条消息')
     // 遇到 CHAT_BUSY 后主动重新订阅同步真实 turnState。
     expect(connection.subscribeChat).toHaveBeenCalledTimes(2)
-  })
-
-  it('空态引擎选择器将 Antigravity 放在第一位，且按设备 enabledEngines 过滤已停用的 Agent', async () => {
-    const device = makeDevice({
-      caps: ['chat'],
-      engines: {
-        claude: { status: 'ready', activeVersion: '2.1.330' },
-        codex: { status: 'ready', activeVersion: '0.172.0' },
-        opencode: { status: 'ready', activeVersion: '2.4.2' },
-        agy: { status: 'ready', activeVersion: '1.5.18' },
-      },
-    })
-    const { rerender } = render(<ChatColumn {...makeProps({ device })} />)
-    const cards = Array.from(document.querySelectorAll('.ecards .ecard')).map(el =>
-      el.textContent?.trim(),
-    )
-    expect(cards).toEqual(['Antigravity', 'Claude', 'Codex', 'OpenCode'])
-
-    // 当该设备仅启用 agy 和 codex 时，不显示已停用的 claude 与 opencode
-    rerender(
-      <ChatColumn
-        {...makeProps({
-          device,
-          enabledEngines: new Set(['agy', 'codex']),
-        })}
-      />,
-    )
-    const filteredCards = Array.from(document.querySelectorAll('.ecards .ecard')).map(el =>
-      el.textContent?.trim(),
-    )
-    expect(filteredCards).toEqual(['Antigravity', 'Codex'])
-
-    // 当该设备停用全部引擎时显示提示与前往配置入口
-    rerender(
-      <ChatColumn
-        {...makeProps({
-          device,
-          enabledEngines: new Set(),
-        })}
-      />,
-    )
-    expect(screen.getByText(/当前设备未启用任何 Agent/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: CHAT_UI.openEngineSettings })).toBeInTheDocument()
   })
 })
