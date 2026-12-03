@@ -1,5 +1,6 @@
-import { mkdir, readFile, readdir, rm, unlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { mkdir, open, readFile, readdir, rm, stat, unlink } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 
 import {
   CHAT_ENGINES,
@@ -24,8 +25,141 @@ import {
 /** 进程内按目标路径串行化「读-改-写」，避免并发调用互相覆盖。 */
 const metaWriteLock = new KeyedLock()
 
+/** 当前异步调用链已持有的 metaPath 锁集合，支持同链可重入（例如 withChatMetaLock 内调 writeChatMeta）。 */
+const heldMetaLocks = new AsyncLocalStorage<ReadonlySet<string>>()
+
+/** 跨进程 meta 锁文件判定陈旧的阈值与等待超时。 */
+const META_LOCK_STALE_MS = 15_000
+const META_LOCK_TIMEOUT_MS = 10_000
+
 /** 进程内按 OpenCode fork 家族（`<root>::<familyRoot>`）串行化成员增删与目录清理（V10）。 */
 const familyLock = new KeyedLock()
+
+/** Broker 托管的 ChatMeta 字段列表：AgentHost 写盘绝不覆写这些字段，只从磁盘同步最新值。 */
+const BROKER_OWNED_META_FIELDS = [
+  'subtasks',
+  'archived',
+  'archiveReason',
+  'worktree',
+  'parentTask',
+  'kind',
+  'projectPath',
+  'configRev',
+  'engineVersion',
+  'authMode',
+  'providerId',
+] as const
+
+export interface PatchChatMetaOptions {
+  /** 显式从磁盘 meta.json 删除的可选键（如 `providerId`、`forkFrom`）。 */
+  readonly unset?: readonly (keyof ChatMeta)[]
+}
+
+function metaLockPath(metaPath: string): string {
+  return `${metaPath}.lock`
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+async function isStaleMetaLock(lockPath: string): Promise<boolean> {
+  try {
+    const [info, raw] = await Promise.all([stat(lockPath), readFile(lockPath, 'utf8')])
+    try {
+      const parsed = JSON.parse(raw) as { pid?: unknown }
+      if (
+        typeof parsed.pid === 'number' &&
+        Number.isSafeInteger(parsed.pid) &&
+        parsed.pid > 0 &&
+        parsed.pid !== process.pid &&
+        !isPidAlive(parsed.pid)
+      ) {
+        return true
+      }
+    } catch {
+      // 刚创建还未写完内容的锁文件不立刻判陈旧，交由 mtime 兜底。
+    }
+    return Date.now() - info.mtimeMs >= META_LOCK_STALE_MS
+  } catch (error) {
+    // 锁文件已被持有者释放，立刻重试获取。
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    return false
+  }
+}
+
+async function acquireMetaFileLock(lockPath: string): Promise<() => Promise<void>> {
+  const deadline = performance.now() + META_LOCK_TIMEOUT_MS
+  for (;;) {
+    try {
+      const handle = await open(lockPath, 'wx', 0o600)
+      try {
+        await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }), 'utf8')
+      } finally {
+        await handle.close()
+      }
+      return async () => {
+        try {
+          await unlink(lockPath)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') {
+        await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 })
+        continue
+      }
+      if (code !== 'EEXIST') throw error
+      if (await isStaleMetaLock(lockPath)) {
+        await unlink(lockPath).catch(() => undefined)
+        continue
+      }
+      if (performance.now() >= deadline) {
+        throw new Error(`timed out acquiring chat meta lock: ${lockPath}`)
+      }
+      const waitMs = 5 + Math.floor(Math.random() * 15)
+      await new Promise(resolve => setTimeout(resolve, waitMs))
+    }
+  }
+}
+
+async function withMetaPathLock<T>(metaPath: string, action: () => Promise<T>): Promise<T> {
+  const held = heldMetaLocks.getStore()
+  if (held?.has(metaPath) === true) {
+    return action()
+  }
+  return metaWriteLock.run(metaPath, async () => {
+    const release = await acquireMetaFileLock(metaLockPath(metaPath))
+    const nextHeld = new Set(held)
+    nextHeld.add(metaPath)
+    try {
+      return await heldMetaLocks.run(nextHeld, action)
+    } finally {
+      await release()
+    }
+  })
+}
+
+/**
+ * 按 `(root, chatId)` 跨进程串行化 `meta.json` 读-改-写（进程内 KeyedLock + 磁盘原子锁文件），
+ * 且支持同一异步调用链可重入，避免 Broker 与 AgentHost 并发写盘发生 Lost Update。
+ */
+export async function withChatMetaLock<T>(
+  root: string,
+  chatId: string,
+  action: () => Promise<T>,
+): Promise<T> {
+  const paths = await ensureChatDir(root, chatId)
+  return withMetaPathLock(paths.metaPath, action)
+}
 
 /**
  * meta 落盘形状（A4 broker 回滚保护）：系统引擎（agy）**不写** `engine` 键，改写
@@ -42,7 +176,7 @@ export function serializeChatMeta(meta: ChatMeta): Record<string, unknown> {
  * 写 meta。先读磁盘上的原始对象，再把已知字段覆盖上去，从而保留未来版本写入的
  * 未知字段——回滚到本版本后再升级，这些字段不会丢失。
  *
- * 读改写按 metaPath 串行化：并发调用（例如 host 内 engine_session 与 setMode）的
+ * 读改写按 metaPath 跨进程串行化：并发调用（含 Broker 与 AgentHost 跨进程）的
  * 后者一定在前者落盘之后才读盘，不会用旧快照覆盖先写的字段。
  *
  * 引擎键互斥：系统引擎显式删掉磁盘上已有的 `engine`（合并不得把它带回），
@@ -50,7 +184,7 @@ export function serializeChatMeta(meta: ChatMeta): Record<string, unknown> {
  */
 export async function writeChatMeta(root: string, meta: ChatMeta): Promise<void> {
   const paths = await ensureChatDir(root, meta.chatId)
-  await metaWriteLock.run(paths.metaPath, async () => {
+  await withMetaPathLock(paths.metaPath, async () => {
     const existing = await readRawObject(paths.metaPath)
     const serialized = serializeChatMeta(meta)
     const merged: Record<string, unknown> =
@@ -58,6 +192,104 @@ export async function writeChatMeta(root: string, meta: ChatMeta): Promise<void>
     if (isSystemEngine(meta.engine)) delete merged.engine
     else delete merged.engineExt
     await writeJsonAtomic(paths.metaPath, merged)
+  })
+}
+
+/**
+ * 按字段局部更新已存在的 `meta.json`（跨进程加锁读-改-写）。
+ * 仅覆盖 `patch` 中显式提供的已定义键，并删除 `options.unset` 中指定的键，
+ * 绝不回写调用方未改动的其他进程托管字段。
+ */
+export async function patchChatMeta(
+  root: string,
+  chatId: string,
+  patch: Partial<Omit<ChatMeta, 'chatId' | 'engine'>>,
+  options: PatchChatMetaOptions = {},
+): Promise<ChatMeta | null> {
+  const paths = await ensureChatDir(root, chatId)
+  return withMetaPathLock(paths.metaPath, async () => {
+    const existing = await readRawObject(paths.metaPath)
+    if (existing === null) return null
+    const merged: Record<string, unknown> = { ...existing }
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) continue
+      if (
+        key === 'updatedAt' &&
+        typeof value === 'string' &&
+        typeof merged.updatedAt === 'string' &&
+        merged.updatedAt > value
+      ) {
+        continue
+      }
+      merged[key] = value
+    }
+    for (const key of options.unset ?? []) {
+      delete merged[key]
+    }
+    await writeJsonAtomic(paths.metaPath, merged)
+    return normalizeMeta(merged)
+  })
+}
+
+/**
+ * 将磁盘最新的 Broker 托管字段同步到内存 `ChatMeta`（不碰 AgentHost 自身维护的字段）。
+ */
+export function syncBrokerOwnedMeta(target: ChatMeta, latest: ChatMeta): void {
+  const targetRecord = target as unknown as Record<string, unknown>
+  const latestRecord = latest as unknown as Record<string, unknown>
+  for (const field of BROKER_OWNED_META_FIELDS) {
+    const value = latestRecord[field]
+    if (value === undefined) {
+      delete targetRecord[field]
+    } else {
+      targetRecord[field] = value
+    }
+  }
+}
+
+/**
+ * AgentHost 专用持久化入口：仅向磁盘写入 AgentHost 拥有写所有权的字段，
+ * 严禁将启动时缓存的旧 Broker 托管字段（`subtasks`、`archived`、`configRev` 等）覆盖回磁盘；
+ * 返回落盘后的最新规范化 `ChatMeta` 以便调用方同步 Broker 字段。
+ */
+export async function persistHostChatMeta(root: string, hostMeta: ChatMeta): Promise<ChatMeta> {
+  const paths = await ensureChatDir(root, hostMeta.chatId)
+  return withMetaPathLock(paths.metaPath, async () => {
+    const existing = await readRawObject(paths.metaPath)
+    if (existing === null) {
+      const serialized = serializeChatMeta(hostMeta)
+      if (isSystemEngine(hostMeta.engine)) delete serialized.engine
+      else delete serialized.engineExt
+      await writeJsonAtomic(paths.metaPath, serialized)
+      return hostMeta
+    }
+    const merged: Record<string, unknown> = { ...existing }
+    const existingBaseSeq = typeof existing.baseSeq === 'number' ? existing.baseSeq : 0
+    merged.mode = hostMeta.mode
+    merged.baseSeq = Math.max(existingBaseSeq, hostMeta.baseSeq)
+    merged.hostInstances = hostMeta.hostInstances
+    merged.pendingNativeConfirms = hostMeta.pendingNativeConfirms
+    merged.updatedAt =
+      typeof existing.updatedAt === 'string' && existing.updatedAt > hostMeta.updatedAt
+        ? existing.updatedAt
+        : hostMeta.updatedAt
+    if (hostMeta.title !== undefined) merged.title = hostMeta.title
+    if (hostMeta.closedAt !== undefined) merged.closedAt = hostMeta.closedAt
+    if (hostMeta.resumeId !== undefined) merged.resumeId = hostMeta.resumeId
+    if (hostMeta.familyRoot !== undefined) merged.familyRoot = hostMeta.familyRoot
+    if (hostMeta.opRecords !== undefined) merged.opRecords = hostMeta.opRecords
+    if (hostMeta.planFiles !== undefined) merged.planFiles = hostMeta.planFiles
+    if (hostMeta.forkFrom !== undefined) merged.forkFrom = hostMeta.forkFrom
+    else delete merged.forkFrom
+    if (isSystemEngine(hostMeta.engine)) {
+      merged.engineExt = hostMeta.engine
+      delete merged.engine
+    } else {
+      merged.engine = hostMeta.engine
+      delete merged.engineExt
+    }
+    await writeJsonAtomic(paths.metaPath, merged)
+    return normalizeMeta(merged) ?? hostMeta
   })
 }
 
@@ -224,7 +456,13 @@ export async function removeChatFiles(root: string, chatId: string): Promise<voi
   const familyRoot = meta?.familyRoot ?? chatId
   await withFamilyLock(root, familyRoot, async () => {
     const paths = chatPaths(root, chatId)
-    for (const path of [paths.eventsPath, paths.snapshotPath, paths.metaPath, paths.anchorsPath]) {
+    for (const path of [
+      paths.eventsPath,
+      paths.snapshotPath,
+      paths.metaPath,
+      metaLockPath(paths.metaPath),
+      paths.anchorsPath,
+    ]) {
       try {
         await unlink(path)
       } catch (error) {

@@ -55,10 +55,11 @@ import {
   chatPaths,
   ensureOpencodeFamilyDir,
   loadChatState,
+  persistHostChatMeta,
   putChatBlob,
   readChatAnchors,
   readChatMeta,
-  writeChatMeta,
+  syncBrokerOwnedMeta,
   type ChatMeta,
   type LoggedChatEvent,
   type ReconstructedChat,
@@ -228,7 +229,7 @@ class AgentHostRuntime {
     meta.pendingNativeConfirms = recovery.pendingNativeConfirms
     meta.hostInstances.push({ instance: this.instance, startedAt: new Date().toISOString() })
     meta.updatedAt = new Date().toISOString()
-    await writeChatMeta(this.options.root, meta)
+    await this.persistMeta()
 
     const planDir = chatPaths(this.options.root, this.options.chatId).planDir
     this.planWatcher = new SessionPlanWatcher({
@@ -260,7 +261,7 @@ class AgentHostRuntime {
 
   private async persistMeta(): Promise<void> {
     if (this.meta === null) return
-    await writeChatMeta(this.options.root, this.meta)
+    syncBrokerOwnedMeta(this.meta, await persistHostChatMeta(this.options.root, this.meta))
   }
 
   private persistMetaInBarrier(): Promise<void> {
@@ -350,7 +351,11 @@ class AgentHostRuntime {
         ? { compactBytes: this.options.compactBytes }
         : {}),
     })
-    if (compacted !== null) this.meta = compacted
+    if (compacted !== null && this.meta !== null) {
+      this.meta.baseSeq = compacted.baseSeq
+      this.meta.updatedAt = compacted.updatedAt
+      syncBrokerOwnedMeta(this.meta, compacted)
+    }
   }
 
   private async connectOnce(): Promise<void> {

@@ -25,6 +25,7 @@ import {
   ensureOpencodeFamilyDir,
   listChatMetas,
   loadChatState,
+  patchChatMeta,
   removeChatFiles,
   writeChatMeta,
   type ChatMeta,
@@ -409,9 +410,9 @@ export async function syncWorktreeBranchMeta(options: {
     if (meta.worktree.cleanedAt !== undefined) continue
     if (resolve(meta.worktree.path) !== normPath) continue
     if (meta.worktree.branch === options.branch) continue
-    meta.worktree = { ...meta.worktree, branch: options.branch }
-    meta.updatedAt = options.now().toISOString()
-    await writeChatMeta(options.root, meta)
+    const nextWorktree = { ...meta.worktree, branch: options.branch }
+    const updatedAt = options.now().toISOString()
+    await patchChatMeta(options.root, meta.chatId, { worktree: nextWorktree, updatedAt })
     options.listSummaryCache.delete(meta.chatId)
     updated = true
   }

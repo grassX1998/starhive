@@ -26,7 +26,6 @@ import {
 } from '@starhive/protocol'
 
 import { readTaskRemoteStatus } from '../../scm/remoteStatusStore.js'
-import { KeyedLock } from '../../shared/keyedLock.js'
 import type { EngineRuntime } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
 import {
@@ -35,8 +34,10 @@ import {
   ensureOpencodeFamilyDir,
   listChatMetas,
   loadChatState,
+  patchChatMeta,
   readChatMeta,
   removeChatFiles,
+  withChatMetaLock,
   writeChatMeta,
   type ChatMeta,
 } from '../log.js'
@@ -44,16 +45,7 @@ import type { ChatManagerOpsContext, ChatManagerOptions } from './types.js'
 
 const MAX_LAST_ASSISTANT_CHARS = 8_000
 
-const chatMetaLocks = new KeyedLock()
-
-/** 按 `(root, chatId)` 串行化 chat meta 读改写，避免并发更新 `subtasks` 发生 Lost Update。 */
-export function withChatMetaLock<T>(
-  root: string,
-  chatId: string,
-  action: () => Promise<T>,
-): Promise<T> {
-  return chatMetaLocks.run(`${root}\u0000${chatId}`, action)
-}
+export { withChatMetaLock }
 
 /** 为单个对话合并受限 Subtask IPC 环境变量与 AGY 内置 MCP 定义。 */
 export function enrichRuntimeWithSubtaskIpc(
@@ -578,12 +570,16 @@ export function createSubtaskOpHandlers(
         }
         nextSubtasks = [...current, link]
       }
-      const updated: ChatMeta = {
-        ...parent,
-        subtasks: nextSubtasks,
-        updatedAt: now().toISOString(),
-      }
-      await writeChatMeta(root, updated)
+      const updatedAt = now().toISOString()
+      const updated =
+        (await patchChatMeta(root, parentChatId, {
+          subtasks: nextSubtasks,
+          updatedAt,
+        })) ?? {
+          ...parent,
+          subtasks: nextSubtasks,
+          updatedAt,
+        }
       listSummaryCache.delete(parentChatId)
       notifyChatsChanged()
       return updated
@@ -613,8 +609,7 @@ export function createSubtaskOpHandlers(
         }
       })
       if (!changed) return
-      await writeChatMeta(root, {
-        ...parent,
+      await patchChatMeta(root, parentChatId, {
         subtasks: nextSubtasks,
         updatedAt: stamp,
       })
