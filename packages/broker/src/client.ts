@@ -7,7 +7,6 @@ import type {
 import type { WebSocket } from 'ws'
 
 import type { AgentConfigManager } from './agentConfig/index.js'
-import type { WorkspaceAgentConfigService } from './agentConfig/workspaceSync.js'
 import type { AgentRuntimeProvider } from './chat/contracts.js'
 import type { ChatManager } from './chat/manager.js'
 import type { EngineManager } from './engines/index.js'
@@ -18,6 +17,8 @@ import {
   createBrokerZeroHubServices,
   dispatchBrokerControlAction,
   resolveBrokerWorkspaceRuntime,
+  stopBrokerZeroHubServices,
+  type BrokerZeroHubServices,
 } from './mesh/clientMeshHelpers.js'
 import { LocalControlServer, type ControlAction } from './mesh/controlSocket.js'
 import { LocalProjectsStore } from './mesh/localProjects.js'
@@ -26,7 +27,6 @@ import type { LocalWebService } from './mesh/localWeb.js'
 import type { MtlsPeerPool } from './mesh/peerPool.js'
 import type { PeerServer } from './mesh/peerServer.js'
 import type { DeviceRuntime, WebConfigController } from './mesh/peerSession.js'
-import type { BrokerDirectReleaseService, ZeroHubAutoUpdater } from './releases/index.js'
 import {
   createDeviceRuntimeFromServices,
   dispatchClientRequest,
@@ -86,9 +86,7 @@ export class BrokerClient {
   private readonly localUsage: LocalUsageStore | null
   private readonly runtime: DeviceRuntime
   private readonly workspace: WorkspaceRuntime | null
-  private readonly workspaceAgentConfig: WorkspaceAgentConfigService | null
-  private readonly directReleases: BrokerDirectReleaseService | null
-  private readonly autoUpdater: ZeroHubAutoUpdater | null
+  private readonly zh: BrokerZeroHubServices
   private readonly tailnetPolicy: BrokerTailnetPolicyService | null
   private localWebService: LocalWebService | null = null
   private subtaskPeerPool: MtlsPeerPool | null = null
@@ -193,9 +191,15 @@ export class BrokerClient {
       onFanoutTaskRemoteStatus: body => runtimeRef?.fanoutTaskRemoteStatus(body) ?? false,
       onFanoutHostAgentEvent: body => runtimeRef?.fanoutHostAgentEvent(body) ?? false,
       onFanoutEnginesStatus: map => runtimeRef?.fanoutEnginesStatus(map),
-      onFanoutUpdateProgress: body => runtimeRef?.fanoutUpdateProgress(body) ?? false,
-      onFanoutUpdateFailed: body => (this.autoUpdater?.onUpdateFailed(body), runtimeRef?.fanoutUpdateFailed(body) ?? false),
-      getDirectReleaseToken: () => this.directReleases?.getDirectToken(),
+      onFanoutUpdateProgress: body => {
+        if (this.localWebService === null) this.zh.directReleases?.handleUpdateProgress(this.deviceId, body)
+        return runtimeRef?.fanoutUpdateProgress(body) ?? false
+      },
+      onFanoutUpdateFailed: body => {
+        if (this.localWebService === null) this.zh.directReleases?.handleUpdateFailed(this.deviceId, body)
+        return runtimeRef?.fanoutUpdateFailed(body) ?? false
+      },
+      getDirectReleaseToken: () => this.zh.directReleases?.getDirectToken(),
       onLocalUsageRecord: record => this.localUsage?.record(record),
       totalActiveExecs: () => runtimeRef?.totalActiveExecs() ?? 0,
       killAllSessionExecs: reason => runtimeRef?.killAllSessionExecs(reason),
@@ -217,16 +221,14 @@ export class BrokerClient {
     })
     runtimeRef = this.runtime
 
-    const zh = createBrokerZeroHubServices({
-      deviceId: this.deviceId,
-      cfg,
-      workspace: this.workspace,
-      services: this.services,
-      getLocalWeb: () => this.localWebService,
+    this.zh = createBrokerZeroHubServices({
+      root: cfg.root, deviceId: this.deviceId, zeroHub: cfg.zeroHub, workspace: this.workspace,
+      agentConfig: this.services.agentConfig, updater: this.services.updater,
+      onAgentConfigApplied: () => this.services.chat?.onAgentConfigApplied(),
+      getSelfSummary: () => this.buildLocalSummary(),
+      getPeerTransport: () => this.localWebService?.createAutoUpdateTransport() ?? null,
+      meshOptions: cfg.meshOptions, logger: cfg.logger,
     })
-    this.workspaceAgentConfig = zh.workspaceAgentConfig
-    this.directReleases = zh.directReleases
-    this.autoUpdater = zh.autoUpdater
 
     this.localProjects?.onChange(projects => {
       this.runtime.fanoutProjectsChanged(projects)
@@ -260,8 +262,9 @@ export class BrokerClient {
       zeroHub: cfg.zeroHub,
       runtime: this.runtime,
       workspace: this.workspace,
-      workspaceAgentConfig: this.workspaceAgentConfig,
-      directReleases: this.directReleases,
+      workspaceAgentConfig: this.zh.workspaceAgentConfig,
+      directReleases: this.zh.directReleases,
+      onPeerOnlineForAutoUpdate: () => this.zh.autoUpdater?.scheduleEvaluate('peer_online'),
       meshOptions: cfg.meshOptions,
       getSelfSummary: () => this.buildLocalSummary(),
       getTailnetIp: () => this.lastTailnet?.ip,
@@ -426,7 +429,8 @@ export class BrokerClient {
         : `connecting to gateway as ${this.deviceId}`,
     )
     startBrokerBackgroundServices(this.services, this.cfg.tmuxManaged, this.tmuxProbe, this.cfg.logger)
-    this.autoUpdater?.start()
+    if (this.cfg.meshOptions?.releaseAutoCheck === true) this.zh.directReleases?.start()
+    this.zh.autoUpdater?.scheduleEvaluate('startup')
     if (this.cfg.root !== null && this.cfg.meshOptions?.controlSocket === true) {
       this.controlServer = new LocalControlServer({
         root: this.cfg.root,
@@ -472,7 +476,7 @@ export class BrokerClient {
       },
       runtime: this.runtime,
       workspace: this.workspace,
-      workspaceAgentConfig: this.workspaceAgentConfig,
+      workspaceAgentConfig: this.zh.workspaceAgentConfig,
       webController: this.webController,
       localWebService: this.localWebService,
       getActivePeerPool: () => this.activePeerPool,
@@ -518,8 +522,7 @@ export class BrokerClient {
 
   private async doStop(): Promise<void> {
     this.stopping = true
-    this.workspaceAgentConfig?.stopAutoSync()
-    this.autoUpdater?.stop()
+    stopBrokerZeroHubServices(this.zh)
     const subtaskPeerPool = this.subtaskPeerPool
     const peerServer = this.peerServer
     const controlServer = this.controlServer

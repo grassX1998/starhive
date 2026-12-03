@@ -1,327 +1,272 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-
-import type { BrokerEvtBody, UpdateRecord } from '@starhive/protocol'
+import type { BrokerDirectUpdateBody, DeviceSummary, UpdateRecord } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
-import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { UpdateInProgressError, type Updater } from '../updater.js'
+import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import type { BrokerDirectReleaseService } from './directReleaseService.js'
 import { isNewerVersion } from './githubApi.js'
 
-const AUTO_UPDATE_STATE_FILE = 'auto-update-state.json'
-const DEFAULT_INITIAL_DELAY_MS = 30_000
-const DEFAULT_MIN_POLL_INTERVAL_MS = 60_000
-const MAX_SKIPPED_VERSIONS = 32
-
-interface PersistedAutoUpdateState {
-  lastAttempt?: {
-    version: string
-    at: string
-  }
-  skippedVersions: string[]
+/** Trusted 管理节点本地 Web 提供的远端设备编排传输接口。 */
+export interface PeerAutoUpdateTransport {
+  listRemoteOnlineSummaries(): DeviceSummary[]
+  dispatchDirectUpdate(deviceId: string, body: BrokerDirectUpdateBody): Promise<unknown>
+  notifyUpdateStatus(record: UpdateRecord): void
 }
 
-export interface ZeroHubAutoUpdaterOptions {
-  root: string
-  deviceId: string
-  os: string
-  arch: string
-  currentVersion: string
+export interface BrokerAutoUpdateControllerOptions {
+  selfDeviceId: string
+  getSelfSummary: () => DeviceSummary
   directReleases: BrokerDirectReleaseService
-  updater: Pick<Updater, 'startDirect' | 'isUpdating'> | null
-  /** 是否开启定期同步（即使本机未开自动更新，如开启了本地 Web 也希望更新角标保持新鲜）。 */
-  shouldPollWithoutSelfAutoUpdate?: () => boolean
-  onUpdateStatus?: (record: UpdateRecord) => void
-  onReleasesSynced?: () => void
-  initialDelayMs?: number
-  minPollIntervalMs?: number
-  now?: () => Date
+  updater: Updater | null
+  workspace?: WorkspaceRuntime | null
+  getPeerTransport?: () => PeerAutoUpdateTransport | null
   logger?: Logger
 }
 
+function errorCodeOf(error: unknown): string | undefined {
+  if (error instanceof UpdateInProgressError) return error.code
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code
+    return typeof code === 'string' ? code : undefined
+  }
+  return undefined
+}
+
+function errorMessageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 /**
- * Zero-Hub 节点级 GitHub Release 定时轮询与单设备自动更新调度器：
- * - 按 `release.source.pollIntervalMs` 定期调用 `BrokerDirectReleaseService.sync()` 拉取最新签名制品；
- * - 当 `release.source.enabled` 与本机 `release.auto_update.devices[deviceId]` 均为开启时，
- *   自动探测更高 SemVer 版本并触发本机 `updater.startDirect()` 验签热更新；
- * - 防失败/回滚循环：若某版本在热切换后重启回滚，或收到 `update.failed` / 启动异常，
- *   将该版本持久化记入 `skippedVersions`，直到出现更新版本或人工手动更新；
- * - 响应 NS2 策略/发布源变更与手动同步，立即重算调度与自更新。
+ * Zero-Hub 双模自动更新编排器：
+ * 1. **Trusted 管理节点远端编排**：若当前节点是 `root`/`trusted` 且持有在线 Peer 通道，
+ *    优先为已开启自动更新且在线的远端设备派发 `broker.directUpdate`（兼容旧版节点、立即响应开关与进度推送）；
+ * 2. **节点独立自治自更新**：所有节点（含 `untrusted` 及无本地 Web 的无头节点）均会在自身开启自动更新时，
+ *    直接通过本地 `Updater.startDirect` 自主拉取验签三件套并完成热切换；
+ * 3. **安全护栏**：严格禁止降级、对 `CONFLICT` 并发竞态静默退让、持久化记录失败/回滚版本防止重启死循环。
  */
-export class ZeroHubAutoUpdater {
-  private readonly statePath: string
-  private readonly options: ZeroHubAutoUpdaterOptions
+export class BrokerAutoUpdateController {
+  private readonly selfDeviceId: string
+  private readonly getSelfSummary: () => DeviceSummary
+  private readonly directReleases: BrokerDirectReleaseService
+  private readonly updater: Updater | null
+  private readonly workspace: WorkspaceRuntime | null
+  private readonly getPeerTransport: () => PeerAutoUpdateTransport | null
   private readonly logger: Logger
-  private readonly now: () => Date
-  private readonly initialDelayMs: number
-  private readonly minPollIntervalMs: number
-
-  private state: PersistedAutoUpdateState
-  private timer: NodeJS.Timeout | null = null
-  private started = false
-  private stopped = false
-  private running = false
+  private readonly unsubscribers: Array<() => void> = []
+  private closing = false
+  private inflight: Promise<void> | null = null
   private rerunRequested = false
-  private activeUpdateId: string | null = null
-  private activeTargetVersion: string | null = null
+  private pendingReason = ''
 
-  constructor(options: ZeroHubAutoUpdaterOptions) {
-    this.options = options
-    this.statePath = join(options.root, 'state', AUTO_UPDATE_STATE_FILE)
+  constructor(options: BrokerAutoUpdateControllerOptions) {
+    this.selfDeviceId = options.selfDeviceId
+    this.getSelfSummary = options.getSelfSummary
+    this.directReleases = options.directReleases
+    this.updater = options.updater
+    this.workspace = options.workspace ?? null
+    this.getPeerTransport = options.getPeerTransport ?? (() => null)
     this.logger = options.logger ?? silentLogger
-    this.now = options.now ?? (() => new Date())
-    this.initialDelayMs = Math.max(0, options.initialDelayMs ?? DEFAULT_INITIAL_DELAY_MS)
-    this.minPollIntervalMs = Math.max(50, options.minPollIntervalMs ?? DEFAULT_MIN_POLL_INTERVAL_MS)
-    this.state = this.loadState()
-    this.reconcilePreviousAttempt()
+
+    const selfSummary = this.getSelfSummary()
+    this.directReleases.reconcileStartupGuard(this.selfDeviceId, selfSummary.version)
+
+    this.unsubscribers.push(
+      this.directReleases.addSyncListener(() => {
+        this.scheduleEvaluate('release_synced')
+      }),
+    )
+    this.unsubscribers.push(
+      this.directReleases.addAutoUpdateListener(policy => {
+        const anyEnabled = Object.values(policy.devices).some(Boolean)
+        if (!anyEnabled) return
+        const state = this.directReleases.getState()
+        if (state.releases.length === 0 && state.source.enabled) {
+          void this.directReleases.sync().catch(error => {
+            this.logger.warn(`auto-update initial release sync failed: ${errorMessageOf(error)}`)
+          })
+          return
+        }
+        this.scheduleEvaluate('policy_changed')
+      }),
+    )
   }
 
-  start(): void {
-    if (this.started || this.stopped) return
-    this.started = true
-    this.scheduleNext(this.initialDelayMs)
+  /** 调度一次异步评估；若正在评估则合并为下一轮重跑。 */
+  scheduleEvaluate(reason: string): void {
+    if (this.closing) return
+    void this.evaluate(reason).catch(error => {
+      this.logger.warn(`auto-update evaluation (${reason}) failed: ${errorMessageOf(error)}`)
+    })
   }
 
-  stop(): void {
-    this.stopped = true
-    if (this.timer !== null) {
-      clearTimeout(this.timer)
-      this.timer = null
-    }
-  }
-
-  /** 当发布源或自动更新策略变化时调用：重算轮询周期并按需立即同步/评估。 */
-  onPolicyOrSourceChanged(reason: string): void {
-    if (this.stopped) return
-    if (this.started) {
-      this.scheduleNext(this.nextPollIntervalMs())
-    }
-    if (!this.isSelfAutoUpdateEnabled()) return
-    const relState = this.options.directReleases.getState()
-    if (!relState.source.enabled) return
-    const cacheStale = this.isCacheStale(relState.lastSyncedAt, relState.source.pollIntervalMs)
-    if (cacheStale || relState.releases.length === 0) {
-      void this.syncAndEvaluate(reason)
-    } else {
-      void this.evaluateSelf(reason)
-    }
-  }
-
-  /** 当外部触发同步完成时调用：直接用最新缓存评估本机自动更新。 */
-  onSynced(reason = 'sync'): void {
-    if (this.stopped) return
-    void this.evaluateSelf(reason)
-  }
-
-  /** 收到本机 `update.failed` 时标记当前自动更新目标版本跳过，防止失败死循环。 */
-  onUpdateFailed(body: BrokerEvtBody<'update.failed'>): void {
-    if (this.activeUpdateId === null || body.updateId !== this.activeUpdateId) return
-    const failedVersion = this.activeTargetVersion
-    this.activeUpdateId = null
-    this.activeTargetVersion = null
-    if (failedVersion !== null) {
-      this.markVersionSkipped(failedVersion)
-      this.logger.warn(
-        `zero-hub auto-update to ${failedVersion} failed (${body.detail}); skipping until newer release`,
-      )
-    }
-  }
-
-  /** 执行一次「同步 Releases → 评估本机自动更新」（带防重入合并）。 */
-  async syncAndEvaluate(reason: string): Promise<void> {
-    if (this.stopped) return
-    if (this.running) {
+  /** 串行执行自动更新评估（若已有进行中评估则等待合并重跑完成）。 */
+  async evaluate(reason = 'manual'): Promise<void> {
+    if (this.closing) return
+    if (this.inflight !== null) {
       this.rerunRequested = true
+      this.pendingReason = reason
+      await this.inflight
       return
     }
-    this.running = true
-    try {
+    const run = (async () => {
+      let currentReason = reason
       do {
         this.rerunRequested = false
-        await this.syncAndEvaluateOnce(reason)
-      } while (this.rerunRequested && !this.stopped)
-    } finally {
-      this.running = false
-    }
+        await this.evaluateOnce(currentReason)
+        currentReason = this.pendingReason || reason
+      } while (this.rerunRequested && !this.closing)
+    })().finally(() => {
+      if (this.inflight === run) this.inflight = null
+    })
+    this.inflight = run
+    await run
   }
 
-  /** 仅用当前缓存评估并按需触发本机直连验签自更新。 */
-  async evaluateSelf(reason: string): Promise<boolean> {
-    if (this.stopped) return false
-    const updater = this.options.updater
-    if (updater === null) return false
-    if (this.activeUpdateId !== null || updater.isUpdating()) return false
+  private async evaluateOnce(reason: string): Promise<void> {
+    if (this.closing) return
+    const transport = this.getPeerTransport()
+    for (const expired of this.directReleases.reapStaleUpdates()) {
+      transport?.notifyUpdateStatus(expired)
+    }
 
-    const relState = this.options.directReleases.getState()
-    if (!relState.source.enabled) return false
-    if (relState.autoUpdate.devices[this.options.deviceId] !== true) return false
+    const policy = this.directReleases.getAutoUpdateState()
 
-    const available = this.options.directReleases.getUpdateAvailable(
-      this.options.os,
-      this.options.arch,
-      this.options.currentVersion,
-    )
-    if (available === undefined) return false
-    if (!isNewerVersion(available.version, this.options.currentVersion)) return false
-    if (this.state.skippedVersions.includes(available.version)) return false
+    // 1. 若当前为管理节点且连有在线 Peer，先向远端在线设备派发（避免本机先重启导致远端延迟）。
+    const canOrchestratePeers =
+      transport !== null && (this.workspace === null || this.workspace.isTrusted)
+    if (canOrchestratePeers) {
+      const peers = transport.listRemoteOnlineSummaries()
+      for (const peer of peers) {
+        if (this.closing) return
+        if (peer.deviceId === this.selfDeviceId || peer.status !== 'online') continue
+        await this.tryDispatchRemotePeer(peer, policy.devices[peer.deviceId] === true, transport, reason)
+      }
+    }
 
-    const resolved = this.options.directReleases.resolveBrokerDirectUpdate(
+    // 2. 评估本机节点自主热更新（任意节点独立自治，不依赖中心或 Web UI）。
+    if (this.closing) return
+    this.tryUpdateSelf(policy.devices[this.selfDeviceId] === true, transport, reason)
+  }
+
+  private async tryDispatchRemotePeer(
+    peer: DeviceSummary,
+    enabled: boolean,
+    transport: PeerAutoUpdateTransport,
+    reason: string,
+  ): Promise<void> {
+    if (!enabled) return
+    this.directReleases.clearSkippedIfReached(peer.deviceId, peer.version)
+    if (this.directReleases.hasActiveUpdate(peer.deviceId)) return
+
+    const available = this.directReleases.getUpdateAvailable(peer.os, peer.arch, peer.version)
+    if (available === undefined) return
+    if (!isNewerVersion(available.version, peer.version)) return
+    if (this.directReleases.isVersionSkipped(peer.deviceId, available.version)) return
+
+    const resolved = this.directReleases.resolveBrokerDirectUpdate(
       available.version,
-      this.options.os,
-      this.options.arch,
+      peer.os,
+      peer.arch,
     )
-    if (resolved === undefined) return false
+    if (resolved === undefined) return
 
-    const record = this.options.directReleases.recordUpdate({
-      target: this.options.deviceId,
-      from: this.options.currentVersion,
+    const record = this.directReleases.recordUpdate({
+      target: peer.deviceId,
+      from: peer.version,
       to: resolved.version,
     })
-    this.activeUpdateId = record.updateId
-    this.activeTargetVersion = resolved.version
-    this.state = {
-      ...this.state,
-      lastAttempt: {
-        version: resolved.version,
-        at: this.now().toISOString(),
-      },
-    }
-    this.saveState()
-    this.options.onUpdateStatus?.(record)
-
-    this.logger.info(
-      `zero-hub auto-update (${reason}): starting self-update ${this.options.currentVersion} -> ${resolved.version}`,
-    )
+    transport.notifyUpdateStatus(record)
 
     try {
-      updater.startDirect({
+      this.logger.info(
+        `auto-update (${reason}): dispatching broker ${peer.deviceId} (${peer.hostname}) ${peer.version} -> ${resolved.version}`,
+      )
+      await transport.dispatchDirectUpdate(peer.deviceId, {
         updateId: record.updateId,
         ...resolved,
       })
-      return true
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      this.activeUpdateId = null
-      this.activeTargetVersion = null
-      const failed = this.options.directReleases.updateRecordStatus(record.updateId, 'failed', msg)
-      if (failed !== undefined) this.options.onUpdateStatus?.(failed)
-      if (!(error instanceof UpdateInProgressError)) {
-        this.markVersionSkipped(resolved.version)
-      } else {
-        delete this.state.lastAttempt
-        this.saveState()
+      const code = errorCodeOf(error)
+      if (code === 'CONFLICT') {
+        // 对端已自主启动更新：静默丢弃本次重复记录，不标记失败也不加入跳过表。
+        this.directReleases.discardUpdate(record.updateId)
+        this.logger.info(
+          `auto-update (${reason}): peer ${peer.deviceId} already updating; skipping duplicate dispatch`,
+        )
+        return
       }
-      this.logger.warn(`zero-hub auto-update (${reason}) failed to start: ${msg}`)
-      return false
-    }
-  }
-
-  private async syncAndEvaluateOnce(reason: string): Promise<void> {
-    if (this.stopped) return
-    const relState = this.options.directReleases.getState()
-    if (!relState.source.enabled) return
-    const shouldPoll =
-      relState.autoUpdate.devices[this.options.deviceId] === true ||
-      this.options.shouldPollWithoutSelfAutoUpdate?.() === true
-    if (!shouldPoll) return
-
-    await this.options.directReleases.sync()
-    if (this.stopped) return
-    this.options.onReleasesSynced?.()
-    await this.evaluateSelf(reason)
-  }
-
-  private isSelfAutoUpdateEnabled(): boolean {
-    return this.options.directReleases.getState().autoUpdate.devices[this.options.deviceId] === true
-  }
-
-  private isCacheStale(lastSyncedAt: string | undefined, pollIntervalMs: number): boolean {
-    if (lastSyncedAt === undefined) return true
-    const parsed = Date.parse(lastSyncedAt)
-    if (!Number.isFinite(parsed)) return true
-    return this.now().getTime() - parsed >= Math.max(this.minPollIntervalMs, pollIntervalMs)
-  }
-
-  private nextPollIntervalMs(): number {
-    const raw = this.options.directReleases.getState().source.pollIntervalMs
-    return Math.max(this.minPollIntervalMs, Number.isFinite(raw) ? raw : DEFAULT_MIN_POLL_INTERVAL_MS)
-  }
-
-  private scheduleNext(delayMs: number): void {
-    if (this.stopped) return
-    if (this.timer !== null) {
-      clearTimeout(this.timer)
-      this.timer = null
-    }
-    this.timer = setTimeout(() => {
-      this.timer = null
-      void this.syncAndEvaluate('timer').finally(() => {
-        if (!this.stopped) {
-          this.scheduleNext(this.nextPollIntervalMs())
-        }
-      })
-    }, delayMs)
-    this.timer.unref?.()
-  }
-
-  private loadState(): PersistedAutoUpdateState {
-    if (!existsSync(this.statePath)) return { skippedVersions: [] }
-    try {
-      const parsed = JSON.parse(readFileSync(this.statePath, 'utf8')) as Partial<PersistedAutoUpdateState>
-      const skippedVersions = Array.isArray(parsed.skippedVersions)
-        ? parsed.skippedVersions.filter((v): v is string => typeof v === 'string' && v.length > 0)
-        : []
-      const lastAttempt =
-        parsed.lastAttempt !== undefined &&
-        typeof parsed.lastAttempt.version === 'string' &&
-        typeof parsed.lastAttempt.at === 'string'
-          ? { version: parsed.lastAttempt.version, at: parsed.lastAttempt.at }
-          : undefined
-      return {
-        ...(lastAttempt !== undefined ? { lastAttempt } : {}),
-        skippedVersions: skippedVersions.slice(-MAX_SKIPPED_VERSIONS),
+      const msg = errorMessageOf(error)
+      const failed = this.directReleases.updateRecordStatus(record.updateId, 'failed', msg)
+      if (failed !== undefined) transport.notifyUpdateStatus(failed)
+      // 仅对非临时断连错误记录防循环跳过，避免设备短暂离线后永久不再自动更新。
+      if (code !== 'BROKER_DISCONNECTED' && code !== 'TIMEOUT') {
+        this.directReleases.markVersionSkipped(peer.deviceId, resolved.version, `dispatch:${code ?? 'error'}`)
       }
-    } catch {
-      return { skippedVersions: [] }
-    }
-  }
-
-  private saveState(): void {
-    try {
-      atomicWriteJsonSync(this.statePath, this.state, 0o600)
-    } catch (error) {
-      this.logger.warn(`failed to persist auto-update state: ${String(error)}`)
-    }
-  }
-
-  /** 启动时对账上一次自动更新尝试：若已升至目标版本则清零，若回滚仍为旧版则跳过该版本避免重启死循环。 */
-  private reconcilePreviousAttempt(): void {
-    const attempt = this.state.lastAttempt
-    if (attempt === undefined) return
-    if (attempt.version === this.options.currentVersion) {
-      this.state = {
-        skippedVersions: this.state.skippedVersions.filter(v => v !== attempt.version),
-      }
-      this.saveState()
-      return
-    }
-    if (isNewerVersion(attempt.version, this.options.currentVersion)) {
-      this.markVersionSkipped(attempt.version)
       this.logger.warn(
-        `previous zero-hub auto-update attempt to ${attempt.version} did not stick (running ${this.options.currentVersion}); skipping until newer release`,
+        `auto-update (${reason}): failed to dispatch ${peer.deviceId} -> ${resolved.version}: ${msg}`,
       )
-      return
     }
-    delete this.state.lastAttempt
-    this.saveState()
   }
 
-  private markVersionSkipped(version: string): void {
-    const nextSkipped = this.state.skippedVersions.includes(version)
-      ? this.state.skippedVersions
-      : [...this.state.skippedVersions, version].slice(-MAX_SKIPPED_VERSIONS)
-    this.state = { skippedVersions: nextSkipped }
-    this.saveState()
+  private tryUpdateSelf(
+    enabled: boolean,
+    transport: PeerAutoUpdateTransport | null,
+    reason: string,
+  ): void {
+    if (!enabled || this.updater === null) return
+    const self = this.getSelfSummary()
+    this.directReleases.clearSkippedIfReached(this.selfDeviceId, self.version)
+    if (this.updater.isUpdating() || this.directReleases.hasActiveUpdate(this.selfDeviceId)) return
+
+    const available = this.directReleases.getUpdateAvailable(self.os, self.arch, self.version)
+    if (available === undefined) return
+    if (!isNewerVersion(available.version, self.version)) return
+    if (this.directReleases.isVersionSkipped(this.selfDeviceId, available.version)) return
+
+    const resolved = this.directReleases.resolveBrokerDirectUpdate(
+      available.version,
+      self.os,
+      self.arch,
+    )
+    if (resolved === undefined) return
+
+    const record = this.directReleases.recordUpdate({
+      target: this.selfDeviceId,
+      from: self.version,
+      to: resolved.version,
+    })
+    transport?.notifyUpdateStatus(record)
+
+    try {
+      this.logger.info(
+        `auto-update (${reason}): starting self update ${this.selfDeviceId} (${self.hostname}) ${self.version} -> ${resolved.version}`,
+      )
+      this.directReleases.recordSelfAttempt(this.selfDeviceId, resolved.version)
+      this.updater.startDirect({
+        updateId: record.updateId,
+        ...resolved,
+      })
+    } catch (error) {
+      this.directReleases.clearSelfAttempt(this.selfDeviceId)
+      const code = errorCodeOf(error)
+      if (code === 'CONFLICT') {
+        this.directReleases.discardUpdate(record.updateId)
+        return
+      }
+      const msg = errorMessageOf(error)
+      const failed = this.directReleases.updateRecordStatus(record.updateId, 'failed', msg)
+      if (failed !== undefined) transport?.notifyUpdateStatus(failed)
+      this.directReleases.markVersionSkipped(this.selfDeviceId, resolved.version, `self:${code ?? 'error'}`)
+      this.logger.warn(
+        `auto-update (${reason}): self update -> ${resolved.version} failed to start: ${msg}`,
+      )
+    }
+  }
+
+  close(): void {
+    this.closing = true
+    while (this.unsubscribers.length > 0) {
+      this.unsubscribers.pop()?.()
+    }
   }
 }

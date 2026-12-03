@@ -22,6 +22,7 @@ import { Button, StatusDot } from '../../ui'
 import { humanError } from '../../lib/errors'
 import { DesktopClientUpdateCard } from './DesktopClientUpdateCard'
 import { ReleaseChangelogList } from './ReleaseChangelogList'
+import { ReleaseSourceCard } from './ReleaseSourceCard'
 
 export interface UploadFiles {
   tgz: File
@@ -112,6 +113,8 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
   const [clearToken, setClearToken] = useState(false)
   const [enabledInput, setEnabledInput] = useState(true)
   const [prereleaseInput, setPrereleaseInput] = useState(false)
+  const configOpenRef = useRef(configOpen)
+  configOpenRef.current = configOpen
 
   const syncFormFromSource = useCallback((state: GitHubReleasesResponse | undefined): void => {
     if (state === undefined) return
@@ -140,6 +143,29 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
       cancelled = true
     }
   }, [props.api, syncFormFromSource])
+
+  // 打开更新面板期间定时拉取最新检查时间与同步态（后端自动检查完成后界面实时刷新，不覆盖正在编辑的配置表单）。
+  const backendSyncing = githubState?.syncing === true
+  useEffect(() => {
+    const api = props.api
+    if (api === undefined) return
+    let cancelled = false
+    const intervalMs = backendSyncing ? 2_000 : 30_000
+    const timer = window.setInterval(() => {
+      void api
+        .getGitHubReleases()
+        .then(result => {
+          if (cancelled || result === undefined) return
+          setGithubState(result)
+          if (!configOpenRef.current) syncFormFromSource(result)
+        })
+        .catch(() => undefined)
+    }, intervalMs)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [props.api, backendSyncing, syncFormFromSource])
 
   const isZeroHub = props.gatewayInfo?.workspace !== undefined
   const gatewayVersion = props.gatewayInfo?.version
@@ -184,7 +210,7 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
       includePrerelease: prereleaseInput,
       proxyUrl: proxyInput.trim(),
       ...(Number.isFinite(minutes) && minutes >= 1
-        ? { pollIntervalMs: Math.round(minutes) * 60_000 }
+        ? { pollIntervalMs: Math.min(1440, Math.max(1, Math.round(minutes))) * 60_000 }
         : {}),
       ...(clearToken ? { token: '' } : tokenInput.trim() !== '' ? { token: tokenInput.trim() } : {}),
     }
@@ -300,136 +326,37 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
       <h3>版本与更新</h3>
       <DesktopClientUpdateCard {...(props.onToast !== undefined ? { onToast: props.onToast } : {})} />
       {githubState !== undefined ? (
-        <div className="grp">
-          <div className="gi">
-            <Icon name="refresh" />
-            <div className="l">
-              GitHub 发布源 · {githubState.source.repo}
-              <small>
-                {githubState.lastError !== undefined
-                  ? `上次同步异常：${githubState.lastError}`
-                  : githubState.lastSyncedAt !== undefined
-                    ? `${relativeTime(githubState.lastSyncedAt, props.now)}检查${
-                        githubState.source.enabled
-                          ? ` · 每 ${Math.round(githubState.source.pollIntervalMs / 60_000)} 分钟自动检查`
-                          : ' · 已暂停自动检查'
-                      }`
-                    : githubState.source.enabled
-                      ? `每 ${Math.round(githubState.source.pollIntervalMs / 60_000)} 分钟自动检查 · 尚未同步`
-                      : '已暂停自动检查'}
-              </small>
-            </div>
-            <Button
-              size="sm"
-              disabled={!props.canWrite}
-              onClick={() => setConfigOpen(open => !open)}
-            >
-              {configOpen ? '收起' : '配置'}
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              loading={syncing || githubState.syncing}
-              disabled={!props.canWrite}
-              onClick={() => handleSync()}
-            >
-              检查更新
-            </Button>
-          </div>
-          {configOpen ? (
-            <div className="rel-form" role="region" aria-label="GitHub 发布源配置">
-              <label className="rel-form-row">
-                <span>GitHub 仓库</span>
-                <input
-                  type="text"
-                  value={repoInput}
-                  placeholder="owner/repo"
-                  aria-label="GitHub 仓库"
-                  onChange={e => setRepoInput(e.target.value)}
-                />
-              </label>
-              <label className="rel-form-row">
-                <span>检查间隔（分钟）</span>
-                <input
-                  type="number"
-                  min="1"
-                  max="1440"
-                  value={pollMinutesInput}
-                  aria-label="检查间隔（分钟）"
-                  onChange={e => setPollMinutesInput(e.target.value)}
-                />
-              </label>
-              <label className="rel-form-row">
-                <span>HTTP 代理</span>
-                <input
-                  type="text"
-                  value={proxyInput}
-                  placeholder="留空则跟随系统代理，如 http://127.0.0.1:7890"
-                  aria-label="HTTP 代理"
-                  onChange={e => setProxyInput(e.target.value)}
-                />
-              </label>
-              <label className="rel-form-row">
-                <span>访问令牌（可选）</span>
-                <input
-                  type="password"
-                  value={tokenInput}
-                  placeholder={
-                    githubState.source.hasToken
-                      ? '已配置令牌，留空保持不变'
-                      : '私有仓库或防限流时填写 GitHub Token'
-                  }
-                  aria-label="GitHub 访问令牌"
-                  onChange={e => {
-                    setTokenInput(e.target.value)
-                    if (e.target.value !== '') setClearToken(false)
-                  }}
-                />
-              </label>
-              <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'center' }}>
-                <label className="auto-toggle">
-                  <input
-                    type="checkbox"
-                    checked={enabledInput}
-                    onChange={e => setEnabledInput(e.target.checked)}
-                  />
-                  启用定时检查
-                </label>
-                <label className="auto-toggle">
-                  <input
-                    type="checkbox"
-                    checked={prereleaseInput}
-                    onChange={e => setPrereleaseInput(e.target.checked)}
-                  />
-                  包含预发布版
-                </label>
-                {githubState.source.hasToken ? (
-                  <label className="auto-toggle">
-                    <input
-                      type="checkbox"
-                      checked={clearToken}
-                      onChange={e => {
-                        setClearToken(e.target.checked)
-                        if (e.target.checked) setTokenInput('')
-                      }}
-                    />
-                    清除已保存令牌
-                  </label>
-                ) : null}
-                <Button
-                  variant="primary"
-                  size="sm"
-                  loading={savingSource}
-                  disabled={!props.canWrite || repoInput.trim() === ''}
-                  style={{ marginLeft: 'auto' }}
-                  onClick={handleSaveSource}
-                >
-                  保存配置
-                </Button>
-              </div>
-            </div>
-          ) : null}
-        </div>
+        <ReleaseSourceCard
+          githubState={githubState}
+          now={props.now}
+          canWrite={props.canWrite}
+          syncing={syncing}
+          configOpen={configOpen}
+          savingSource={savingSource}
+          repoInput={repoInput}
+          pollMinutesInput={pollMinutesInput}
+          proxyInput={proxyInput}
+          tokenInput={tokenInput}
+          clearToken={clearToken}
+          enabledInput={enabledInput}
+          prereleaseInput={prereleaseInput}
+          onToggleConfig={() => setConfigOpen(open => !open)}
+          onSync={() => handleSync()}
+          onSaveSource={handleSaveSource}
+          onRepoChange={setRepoInput}
+          onPollMinutesChange={setPollMinutesInput}
+          onProxyChange={setProxyInput}
+          onTokenChange={value => {
+            setTokenInput(value)
+            if (value !== '') setClearToken(false)
+          }}
+          onClearTokenChange={checked => {
+            setClearToken(checked)
+            if (checked) setTokenInput('')
+          }}
+          onEnabledChange={setEnabledInput}
+          onPrereleaseChange={setPrereleaseInput}
+        />
       ) : null}
 
       {isZeroHub && props.gatewayInfo?.workspace?.canWrite === false ? (
