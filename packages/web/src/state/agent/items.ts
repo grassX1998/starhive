@@ -170,10 +170,10 @@ export function mergedItem<T extends AgentItem>(item: T, override: DeviceOverrid
       const base = item.engines as Record<string, { enabled: boolean; confirmed?: boolean }>
       const patch = value as Record<string, { enabled?: boolean; confirmed?: boolean }>
       const next: Record<string, { enabled: boolean; confirmed?: boolean }> = { ...base }
-      for (const engine of ENGINES) {
+      for (const engine of ENGINE_NAMES) {
         const p = patch[engine]
         if (p === undefined) continue
-        const current = next[engine] ?? { enabled: true }
+        const current = next[engine] ?? { enabled: engine !== 'agy' }
         next[engine] = {
           enabled: p.enabled ?? current.enabled,
           ...(p.confirmed === undefined
@@ -315,6 +315,7 @@ export function withNewItem(
     claude: { enabled: true },
     codex: { enabled: true },
     opencode: { enabled: true },
+    agy: { enabled: true },
   }
   let item: AgentItem
   if (kind === 'skill') {
@@ -441,6 +442,9 @@ export function secretRefsOf(config: AgentConfig): string[] {
     for (const value of Object.values(values)) {
       if ('secret' in value) ids.add(value.secret.secretId)
     }
+  }
+  for (const source of config.skillSources ?? []) {
+    if (source.auth?.type === 'token') ids.add(source.auth.secret.secretId)
   }
   return [...ids].sort()
 }

@@ -7,6 +7,7 @@ import {
   buildEngineEnv,
   renderClaude,
   renderCodex,
+  renderEngine,
   renderOpencode,
   renderSystemInstructions,
   secretEnvName,
@@ -162,7 +163,7 @@ describe('render Claude config', () => {
     const files = fileMap(rendered.files)
     expect(files.get('CLAUDE.md')).toContain('Blob global instructions.')
     expect(files.get('CLAUDE.md')).toContain('Claude only.')
-    expect(files.get('skills/commit-zh/SKILL.md')).toContain('name: commit-zh')
+    expect(files.get('skills/commit-zh/SKILL.md')).toContain('name: "commit-zh"')
     expect(files.get('skills/commit-zh/scripts/run.sh')).toBe(fileContent)
     expect(files.get('agents/oracle.md')).toContain('name: oracle')
     expect(files.get('agents/oracle.md')).toContain('model: group/claude-review')
@@ -568,20 +569,20 @@ describe('render OpenCode config', () => {
     const baseCtx = { ...context('/root/agent-config/12/claude'), config: emptySkillsConfig }
 
     const claudeFiles = fileMap(renderClaude(baseCtx).files)
-    expect(claudeFiles.get('skills/starhive-plan/SKILL.md')).toContain('name: starhive-plan')
+    expect(claudeFiles.get('skills/starhive-plan/SKILL.md')).toContain('name: "starhive-plan"')
     expect(claudeFiles.get('CLAUDE.md')).toContain('STARHIVE_PLAN_DIR')
 
     const codexFiles = fileMap(
       renderCodex({ ...baseCtx, configDir: '/root/agent-config/12/codex' }).files,
     )
-    expect(codexFiles.get('skills/starhive-plan/SKILL.md')).toContain('name: starhive-plan')
+    expect(codexFiles.get('skills/starhive-plan/SKILL.md')).toContain('name: "starhive-plan"')
     expect(codexFiles.get('instructions.md')).toContain('STARHIVE_PLAN_DIR')
 
     const opencodeDir = '/root/agent-config/12/opencode'
     const opencodeFiles = fileMap(
       renderOpencode({ ...baseCtx, configDir: opencodeDir }).files,
     )
-    expect(opencodeFiles.get('skills/starhive-plan/SKILL.md')).toContain('name: starhive-plan')
+    expect(opencodeFiles.get('skills/starhive-plan/SKILL.md')).toContain('name: "starhive-plan"')
     expect(opencodeFiles.get('AGENTS.md')).toContain('STARHIVE_PLAN_DIR')
     const opencodeJson = JSON.parse(opencodeFiles.get('opencode.json') ?? '{}') as {
       skills?: { paths: string[] }
@@ -591,5 +592,32 @@ describe('render OpenCode config', () => {
     const agyInstructions = renderSystemInstructions(emptySkillsConfig, new Map())
     expect(agyInstructions).toContain('starhive-plan')
     expect(agyInstructions).toContain('brain/<conversation-id>/')
+  })
+
+  it('对含冒号与换行的 Skill description 做安全 YAML 双引号转义，并渲染到 agy/.agents/skills', () => {
+    const specialSkill: EffectiveAgentConfig = {
+      ...config,
+      skills: [
+        {
+          ...skill,
+          description: 'Use when: triage #prod "alerts"\nline2',
+          engines: {
+            claude: { enabled: true },
+            codex: { enabled: false },
+            opencode: { enabled: false },
+            agy: { enabled: true },
+          },
+        },
+      ],
+    }
+    const agyRendered = renderEngine(
+      { ...context('/root/agent-config/13/agy'), config: specialSkill },
+      'agy',
+    )
+    const agyFiles = fileMap(agyRendered.files)
+    const md = agyFiles.get('.agents/skills/commit-zh/SKILL.md')
+    expect(md).toContain('name: "commit-zh"')
+    expect(md).toContain('description: "Use when: triage #prod \\"alerts\\"\\nline2"')
+    expect(agyFiles.get('.agents/skills/commit-zh/scripts/run.sh')).toBe(fileContent)
   })
 })

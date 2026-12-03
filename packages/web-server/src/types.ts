@@ -5,6 +5,7 @@ import type {
   AgentConfigSecretPutResponse,
   AgentConfigSkillFileUploadRequest,
   AgentConfigSkillFileUploadResponse,
+  AgentConfigSkillSourceSyncResponse,
   AuthPrincipal,
   AutoUpdatePolicyState,
   BrokerFeature,
@@ -176,6 +177,7 @@ export interface ZeroHubWebController {
     skillId: string,
     body: AgentConfigSkillFileUploadRequest,
   ): AgentConfigSkillFileUploadResponse
+  syncAgentConfigSkillSource?(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse>
 
   getGitHubReleases?(): GitHubReleasesResponse
   updateReleaseSource?(patch: ReleaseSourceUpdateRequest): Promise<ReleaseSourceConfig>

@@ -7,6 +7,7 @@ import {
   agentConfigSecretDeleteResponseSchema,
   agentConfigSecretPutResponseSchema,
   agentConfigSkillFileUploadResponseSchema,
+  agentConfigSkillSourceSyncResponseSchema,
   agentConfigSyncProviderModelsResponseSchema,
   agentConfigSystemEngineUpdateResponseSchema,
   deviceEngineLoginCancelResponseSchema,
@@ -36,6 +37,7 @@ import {
   type AgentConfigSecretPutResponse,
   type AgentConfigSkillFileUploadRequest,
   type AgentConfigSkillFileUploadResponse,
+  type AgentConfigSkillSourceSyncResponse,
   type AgentConfigSyncProviderModelsRequest,
   type AgentConfigSyncProviderModelsResponse,
   type AgentConfigSystemEngineUpdateRequest,
@@ -107,6 +109,15 @@ export class AgentConfigApi {
       `/api/agent-config/skills/${encodeURIComponent(skillId)}/files`,
       agentConfigSkillFileUploadResponseSchema,
       body,
+    )
+  }
+
+  syncAgentConfigSkillSource(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse> {
+    return this.request(
+      'POST',
+      `/api/agent-config/skill-sources/${encodeURIComponent(sourceId)}/sync`,
+      agentConfigSkillSourceSyncResponseSchema,
+      {},
     )
   }
 

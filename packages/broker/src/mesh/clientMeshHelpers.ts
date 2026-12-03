@@ -82,9 +82,11 @@ export function createBrokerZeroHubServices(input: {
       ? new WorkspaceAgentConfigService({
           workspace: input.workspace,
           agentConfigManager: input.agentConfig,
+          ...(input.root !== null ? { skillRepoCacheRoot: join(input.root, 'state', 'skill-repos') } : {}),
           logger: input.logger,
         })
       : null
+  workspaceAgentConfig?.startAutoSync()
   const directReleases =
     input.root !== null && (input.workspace !== null || input.zeroHub)
       ? new BrokerDirectReleaseService({

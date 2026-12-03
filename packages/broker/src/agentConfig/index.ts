@@ -28,8 +28,18 @@ export type {
   ResolvedEngineProvider,
   SecretValueLookup,
 } from './render.js'
+export {
+  AGY_GLOBAL_SKILLS_JSON,
+  CURRENT_AGY_SKILLS_LINK,
+  STARHIVE_AGY_SKILLS_JSON,
+  builtinSkillExcludePatterns,
+  syncAgyGlobalSkills,
+} from './agyGlobalSkills.js'
+export type { SyncAgyGlobalSkillsOptions } from './agyGlobalSkills.js'
 export { parseFrontmatter, parseToml, scanLocalConfigs } from './scan.js'
 export type { ScanOptions, ScanResult } from './scan.js'
+export { syncSkillRepoFromGit } from './skillRepoSync.js'
+export type { GitSkillRepoSyncInput, GitSkillRepoSyncOutput } from './skillRepoSync.js'
 export {
   WORKSPACE_AGENT_CONFIG_KEY,
   WorkspaceAgentConfigService,

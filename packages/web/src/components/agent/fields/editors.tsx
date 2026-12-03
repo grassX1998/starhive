@@ -177,14 +177,39 @@ export function AttachmentList(props: {
   onAdd: (files: FileList) => void
   onRemove: (index: number) => void
   onToggleExecutable: (index: number) => void
+  onRenamePath?: (index: number, nextPath: string) => void
 }): ReactNode {
   const inputRef = useRef<HTMLInputElement>(null)
+  const folderInputRef = useRef<HTMLInputElement>(null)
   return (
     <div className="files">
       {props.files.map((file, index) => (
         <div className="file" key={`${file.path}-${index}`}>
           <Icon name="file" />
-          <span className="n">{file.path}</span>
+          {props.editable && props.onRenamePath !== undefined ? (
+            <input
+              className="inp mono n"
+              style={{ flex: 1, minWidth: 160, height: 24, padding: '2px 6px' }}
+              aria-label={`附件路径 ${index + 1}`}
+              placeholder={AGENT_UI.skills.pathPlaceholder}
+              defaultValue={file.path}
+              key={`${file.path}-${index}`}
+              onBlur={event => {
+                const trimmed = event.target.value.trim()
+                if (trimmed !== '' && trimmed !== file.path) {
+                  props.onRenamePath?.(index, trimmed)
+                }
+              }}
+              onKeyDown={event => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  ;(event.currentTarget as HTMLInputElement).blur()
+                }
+              }}
+            />
+          ) : (
+            <span className="n">{file.path}</span>
+          )}
           <small>{formatFileSize(file.size)}</small>
           <button
             type="button"
@@ -233,6 +258,20 @@ export function AttachmentList(props: {
             event.target.value = ''
           }}
         />
+        <input
+          ref={folderInputRef}
+          type="file"
+          multiple
+          {...({ webkitdirectory: '' } as Record<string, string>)}
+          aria-label={AGENT_UI.skills.addFolder}
+          style={{ display: 'none' }}
+          onChange={event => {
+            if (event.target.files !== null && event.target.files.length > 0) {
+              props.onAdd(event.target.files)
+            }
+            event.target.value = ''
+          }}
+        />
         <button
           type="button"
           className="btn sm"
@@ -240,6 +279,14 @@ export function AttachmentList(props: {
           onClick={() => inputRef.current?.click()}
         >
           {AGENT_UI.skills.addFile}
+        </button>
+        <button
+          type="button"
+          className="btn sm"
+          disabled={!props.editable}
+          onClick={() => folderInputRef.current?.click()}
+        >
+          {AGENT_UI.skills.addFolder}
         </button>
       </div>
     </div>

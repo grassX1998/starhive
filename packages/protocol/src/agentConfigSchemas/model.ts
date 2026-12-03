@@ -16,8 +16,10 @@ import {
   engineUseMapSchema,
   secretRefSchema,
 } from './common.js'
+import { skillRepoSourceSchema, skillSourceRefSchema } from './skillSourceModel.js'
 
 export * from './common.js'
+export * from './skillSourceModel.js'
 
 /**
  * Agent 配置中心协议（Phase C W1.1）。
@@ -212,6 +214,8 @@ const skillObjectSchema = z
     engines: engineUseMapSchema,
     /** 只属于某台设备；其他设备解析时剔除。 */
     onlyDevice: nonEmptyStringSchema.max(128).optional(),
+    /** agentConfig.v5：若该 Skill 由 Git 仓库源托管同步，记录其来源。 */
+    source: skillSourceRefSchema.optional(),
   })
   .strict()
 
@@ -402,7 +406,7 @@ const engineAuthOverrideFieldsSchema = engineAuthConfigSchema
 const modelOverrideFieldsSchema = modelServiceObjectSchema.omit({ models: true }).partial().strict()
 
 const skillOverrideFieldsSchema = skillObjectSchema
-  .omit({ id: true, onlyDevice: true, engines: true })
+  .omit({ id: true, onlyDevice: true, engines: true, source: true })
   .partial()
   .strict()
   .extend({ engines: engineUseMapPatchSchema.optional() })
@@ -566,6 +570,8 @@ const agentConfigObjectSchema = z
     /** agentConfig.v4：内置 Skills 启停与按插件开关、Agent 版本自动热更新策略。 */
     builtinSkills: builtinSkillsConfigSchema.optional(),
     engineAutoUpdate: engineAutoUpdateConfigSchema.optional(),
+    /** agentConfig.v5：声明式 Git Skill 仓库源列表。 */
+    skillSources: z.array(skillRepoSourceSchema).max(32).optional(),
   })
   .strict()
 
