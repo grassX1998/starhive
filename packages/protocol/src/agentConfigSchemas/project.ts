@@ -4,6 +4,7 @@ import type {
   AgentConfig,
   ModelCatalog,
   ModelService,
+  ProviderConfig,
   SystemEngineSetting,
   SystemEnginesConfig,
 } from './model.js'
@@ -307,4 +308,61 @@ export function preserveAgentConfigV4OnLegacyPut(
     }
   }
   return { ...next, deviceOverrides: mergedOverrides }
+}
+
+function projectProvidersWithoutV6(
+  providers: readonly ProviderConfig[] | undefined,
+): ProviderConfig[] | undefined {
+  if (providers === undefined) return undefined
+  let changed = false
+  const next = providers.map(provider => {
+    if (provider.proxyMode === undefined && provider.proxyUrl === undefined) return provider
+    changed = true
+    const { proxyMode: _proxyMode, proxyUrl: _proxyUrl, ...rest } = provider
+    return rest
+  })
+  return changed ? next : undefined
+}
+
+/** 未协商 agentConfig.v6 的 Web GET：剥离 providers[*].proxyMode 与 proxyUrl。 */
+export function projectAgentConfigWithoutV6(config: AgentConfig): AgentConfig {
+  const providers = projectProvidersWithoutV6(config.providers)
+  return providers === undefined ? config : { ...config, providers }
+}
+
+/** 未协商 agentConfig.v6 的 broker：剥离 effective.providers[*].proxyMode 与 proxyUrl。 */
+export function projectEffectiveAgentConfigWithoutV6(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  const providers = projectProvidersWithoutV6(config.providers)
+  return providers === undefined ? config : { ...config, providers }
+}
+
+/** 未协商 agentConfig.v6 的 Web PUT：从磁盘保留已有同 id Provider 的 proxyMode 与 proxyUrl。 */
+export function preserveAgentConfigV6OnLegacyPut(
+  incoming: AgentConfig,
+  stored: AgentConfig,
+): AgentConfig {
+  if (incoming.providers === undefined || stored.providers === undefined) return incoming
+  const storedById = new Map(
+    stored.providers
+      .filter(item => item.proxyMode !== undefined || item.proxyUrl !== undefined)
+      .map(item => [item.id, item]),
+  )
+  if (storedById.size === 0) return incoming
+  let changed = false
+  const providers = incoming.providers.map(provider => {
+    const prev = storedById.get(provider.id)
+    if (prev === undefined) return provider
+    const proxyMode = provider.proxyMode ?? prev.proxyMode
+    const proxyUrl = provider.proxyUrl ?? prev.proxyUrl
+    if (proxyMode === provider.proxyMode && proxyUrl === provider.proxyUrl) return provider
+    changed = true
+    return {
+      ...provider,
+      ...(proxyMode !== undefined ? { proxyMode } : {}),
+      ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+    }
+  })
+  return changed ? { ...incoming, providers } : incoming
 }

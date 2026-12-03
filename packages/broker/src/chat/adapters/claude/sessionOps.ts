@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { ChatSendDelivery } from '@starhive/protocol'
 
 import type { AdapterEvent, EngineStartOptions, SendPayload } from '../../contracts.js'
+import { applyProviderProxyEnv } from '../../../shared/providerProxy.js'
 import { buildPlanEnv } from '../../shared/planEnv.js'
 import { classifyAdapterError } from '../shared/errors.js'
 import { stringArray } from '../shared/parse.js'
@@ -64,6 +65,7 @@ export function buildClaudeSpawnEnv(
   env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING = '1'
   Object.assign(env, options.runtime.env, buildPlanEnv(options.chatId, options.planDir))
   applyExtraPathDirs(env, options.runtime.extraPathDirs)
+  applyProviderProxyEnv(env, options.runtime)
   if (options.runtime.authMode === 'subscription') {
     delete env.ANTHROPIC_BASE_URL
     delete env.ANTHROPIC_AUTH_TOKEN

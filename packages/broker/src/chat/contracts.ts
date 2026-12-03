@@ -28,6 +28,7 @@ import type {
   ChatTurnReason,
   ChatUsageState,
   ModelEntry,
+  ProviderProxyMode,
 } from '@starhive/protocol'
 
 /**
@@ -80,9 +81,14 @@ export interface EngineRuntime {
   /** agentConfig.v3：本会话启用的鉴权通道与 Provider Id（用于用量归属）。 */
   authMode?: 'provider' | 'subscription'
   providerId?: string
-  /** OpenCode 插件与缓存支持：设备级共享缓存目录、Provider baseUrl（NO_PROXY 白名单）与插件开关标记。 */
-  sharedCacheDir?: string
+  /** Provider 网络配置：Provider baseUrl、代理模式与可选专用代理地址（供三引擎统一处理 NO_PROXY / 代理）。 */
   providerBaseUrl?: string
+  providerProxyMode?: ProviderProxyMode
+  providerProxyUrl?: string
+  /** 从用户登录 shell 探测到的低优先级回退代理变量（不覆盖显式环境变量）。 */
+  fallbackProxyEnv?: Record<string, string>
+  /** OpenCode 插件与缓存支持：设备级共享缓存目录与插件开关标记。 */
+  sharedCacheDir?: string
   hasPlugins?: boolean
   omoSlimEnabled?: boolean
 }

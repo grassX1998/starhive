@@ -8,6 +8,7 @@ import type {
   ChatMode,
 } from '@starhive/protocol'
 
+import { applyProviderProxyEnv } from '../../shared/providerProxy.js'
 import { AsyncQueue } from '../async-queue.js'
 import type {
   AdapterCatalog,
@@ -220,10 +221,14 @@ class CodexEngineAdapter implements EngineAdapter {
     this.childHistoryReader.clear()
     this.itemStartedAt.clear()
     this.toolOutputCursors.clear()
-    this.secretValues = collectSecretValues(options.runtime.env, [], {
-      minLength: SECRET_MIN_LENGTH,
-      skipProxyEnv: false,
-    })
+    this.secretValues = collectSecretValues(
+      options.runtime.env,
+      options.runtime.providerProxyUrl !== undefined ? [options.runtime.providerProxyUrl] : [],
+      {
+        minLength: SECRET_MIN_LENGTH,
+        skipProxyEnv: false,
+      },
+    )
 
     // config.toml 引用了 model_catalog_json 时，用锁定版本自己的内置目录生成匹配条目。
     if (
@@ -245,6 +250,7 @@ class CodexEngineAdapter implements EngineAdapter {
       ...buildPlanEnv(options.chatId, options.planDir),
     }
     applyExtraPathDirs(childEnv, options.runtime.extraPathDirs)
+    applyProviderProxyEnv(childEnv, options.runtime)
     if (options.runtime.authMode === 'subscription') {
       delete childEnv.MAGPIE_API_KEY
       delete childEnv.OPENAI_API_KEY

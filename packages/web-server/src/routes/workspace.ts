@@ -5,6 +5,8 @@ import {
   MAX_AGENT_SKILL_FILE_BASE64_CHARS,
   agentConfigConflictResponseSchema,
   agentConfigGetResponseSchema,
+  agentConfigModelTestRequestSchema,
+  agentConfigModelTestResponseSchema,
   agentConfigPutRequestSchema,
   agentConfigPutResponseSchema,
   agentConfigSecretDeleteResponseSchema,
@@ -23,17 +25,20 @@ import {
   hasAgentConfigV3,
   hasAgentConfigV4,
   hasAgentConfigV5,
+  hasAgentConfigV6,
   hasEnginesV2,
   parseFeatureHeader,
   preserveAgentConfigV3OnLegacyPut,
   preserveAgentConfigV4OnLegacyPut,
   preserveAgentConfigV5OnLegacyPut,
+  preserveAgentConfigV6OnLegacyPut,
   preserveSystemEnginesOnLegacyPut,
   projectAgentConfigWithoutModels,
   projectAgentConfigWithoutSystemEngines,
   projectAgentConfigWithoutV3,
   projectAgentConfigWithoutV4,
   projectAgentConfigWithoutV5,
+  projectAgentConfigWithoutV6,
   pruneSystemEngineDevices,
   releaseSourceUpdateRequestSchema,
   releaseSourceUpdateResponseSchema,
@@ -231,6 +236,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       const supportsAgentConfigV3 = hasAgentConfigV3(restFeatures)
       const supportsAgentConfigV4 = hasAgentConfigV4(restFeatures)
       const supportsAgentConfigV5 = hasAgentConfigV5(restFeatures)
+      const supportsAgentConfigV6 = hasAgentConfigV6(restFeatures)
 
       if (method === 'GET') {
         const full = controller.getAgentConfig()
@@ -239,6 +245,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         if (!supportsAgentConfigV3) config = projectAgentConfigWithoutV3(config)
         if (!supportsAgentConfigV4) config = projectAgentConfigWithoutV4(config)
         if (!supportsAgentConfigV5) config = projectAgentConfigWithoutV5(config)
+        if (!supportsAgentConfigV6) config = projectAgentConfigWithoutV6(config)
         const payload = config === full.config ? full : { ...full, config }
         sendJson(req, res, 200, agentConfigGetResponseSchema.parse(payload))
         return true
@@ -271,6 +278,9 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         if (!supportsAgentConfigV5) {
           body.config = preserveAgentConfigV5OnLegacyPut(body.config, existing)
         }
+        if (!supportsAgentConfigV6) {
+          body.config = preserveAgentConfigV6OnLegacyPut(body.config, existing)
+        }
         const result = await controller.putAgentConfig(body)
         if (!result.ok) {
           sendJson(
@@ -291,6 +301,30 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         return true
       }
       throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+    }
+
+    if (pathname === '/api/agent-config/model-test') {
+      if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      const body = parsePayload(agentConfigModelTestRequestSchema, (await readJsonBody(req)) ?? {})
+      const targetDeviceId =
+        body.deviceId ??
+        router.selfDeviceId ??
+        router.listSummaries().find(device => device.status === 'online')?.deviceId
+      if (targetDeviceId === undefined) {
+        throw new WebHttpError(503, 'BROKER_DISCONNECTED', '没有可用的在线设备执行连通测试')
+      }
+      if (!router.isOnline(targetDeviceId)) {
+        throw new WebHttpError(503, 'BROKER_DISCONNECTED', '目标设备离线，无法执行连通测试')
+      }
+      const rpcBody = {
+        ...(body.providerId !== undefined ? { providerId: body.providerId } : {}),
+        ...(body.protocol !== undefined && router.hasFeature(targetDeviceId, 'agentConfig.v6')
+          ? { protocol: body.protocol }
+          : {}),
+      }
+      const result = await router.request(targetDeviceId, 'agentConfig.modelTest', rpcBody, 30_000)
+      sendJson(req, res, 200, agentConfigModelTestResponseSchema.parse(result))
+      return true
     }
 
     const secretMatch = /^\/api\/agent-config\/secrets\/([^/]+)$/.exec(pathname)

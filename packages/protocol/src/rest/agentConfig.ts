@@ -7,6 +7,7 @@ import {
   agentConfigSchema,
   importScanSchema,
   modelEntrySchema,
+  modelProtocolSchema,
   projectAgentConfigWithoutSystemEngines,
   skillFileSchema,
 } from '../agentConfig.js'
@@ -149,11 +150,12 @@ export type AgentConfigSkillFileUploadResponse = z.infer<
   typeof agentConfigSkillFileUploadResponseSchema
 >
 
-/** POST /api/agent-config/model-test：省略 deviceId 时由 gateway 发起，否则由该设备发起；可指定 providerId。 */
+/** POST /api/agent-config/model-test：省略 deviceId 时由当前节点发起，否则由该设备发起；可指定 providerId 与 protocol。 */
 export const agentConfigModelTestRequestSchema = z
   .object({
     deviceId: nonEmptyStringSchema.optional(),
     providerId: nonEmptyStringSchema.max(64).optional(),
+    protocol: modelProtocolSchema.optional(),
   })
   .strict()
 

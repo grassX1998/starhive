@@ -1029,6 +1029,57 @@
   white-space: nowrap;
   max-width: 100%;
 }
+.acv .prov-test-dev {
+  width: auto;
+  max-width: 220px;
+}
+.acv .prov-test-checks {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.acv .prov-test-check {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  font-size: 12px;
+}
+.acv .prov-test-check.ok {
+  border-color: color-mix(in srgb, var(--ok) 35%, var(--line));
+}
+.acv .prov-test-check.err {
+  border-color: color-mix(in srgb, var(--err) 40%, var(--line));
+  background: var(--errbg);
+}
+.acv .prov-test-badge {
+  font-weight: 700;
+}
+.acv .prov-test-check.ok .prov-test-badge {
+  color: var(--ok);
+}
+.acv .prov-test-check.err .prov-test-badge {
+  color: var(--err);
+}
+.acv .prov-test-proto {
+  font-weight: 500;
+}
+.acv .prov-test-model,
+.acv .prov-test-ms {
+  font-size: 11px;
+  color: var(--muted);
+}
+.acv .prov-test-err {
+  width: 100%;
+  font-size: 11px;
+  color: var(--err);
+  overflow-wrap: anywhere;
+}
 .acv .proto-pill {
   display: inline-flex;
   align-items: center;

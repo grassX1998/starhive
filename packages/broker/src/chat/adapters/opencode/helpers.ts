@@ -4,6 +4,7 @@ import { createServer as createNetServer } from 'node:net'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import { applyProviderProxyEnv } from '../../../shared/providerProxy.js'
 import type { EngineRuntime, SendPayload } from '../../contracts.js'
 import {
   isRecord,
@@ -280,9 +281,11 @@ const PROXY_ENV_KEYS = [
   'HTTP_PROXY',
   'HTTPS_PROXY',
   'ALL_PROXY',
+  'NO_PROXY',
   'http_proxy',
   'https_proxy',
   'all_proxy',
+  'no_proxy',
 ] as const
 
 export function buildOpencodeSpawnEnv(params: {
@@ -296,28 +299,13 @@ export function buildOpencodeSpawnEnv(params: {
 }): NodeJS.ProcessEnv {
   const { runtime, tempDir, storageDir, dataDir, cacheDir, serverPassword, planEnv } = params
   const proxyEnv: Record<string, string> = {}
-  const needsProxy = runtime.authMode === 'subscription' || runtime.hasPlugins === true
-  if (needsProxy) {
-    for (const name of PROXY_ENV_KEYS) {
-      const value = process.env[name]
-      if (value !== undefined && value.length > 0) proxyEnv[name] = value
-    }
+  for (const name of PROXY_ENV_KEYS) {
+    const value = process.env[name]
+    if (value !== undefined && value.length > 0) proxyEnv[name] = value
   }
-  const noProxyEntries = ['127.0.0.1', 'localhost', '::1', '100.64.0.0/10']
-  if (runtime.providerBaseUrl !== undefined) {
-    try {
-      const parsed = new URL(runtime.providerBaseUrl)
-      if (parsed.hostname.length > 0 && !noProxyEntries.includes(parsed.hostname)) {
-        noProxyEntries.push(parsed.hostname)
-      }
-    } catch {
-      // ignore invalid providerBaseUrl
-    }
-  }
-  const noProxyValue = needsProxy ? noProxyEntries.join(',') : '*'
   const basePath = process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin'
   const mergedPath = prependPathDirs(basePath, runtime.extraPathDirs) ?? basePath
-  return {
+  const env: NodeJS.ProcessEnv = {
     PATH: mergedPath,
     ...(process.env.LANG !== undefined ? { LANG: process.env.LANG } : {}),
     ...(process.env.SHELL !== undefined ? { SHELL: process.env.SHELL } : {}),
@@ -341,7 +329,10 @@ export function buildOpencodeSpawnEnv(params: {
     OPENCODE_DISABLE_MODELS_FETCH: '1',
     OPENCODE_DISABLE_AUTOUPDATE: '1',
     OPENCODE_DISABLE_FILEWATCHER: '1',
-    NO_PROXY: noProxyValue,
-    no_proxy: noProxyValue,
   }
+  applyProviderProxyEnv(env, {
+    ...runtime,
+    extraNoProxyEntries: ['127.0.0.1', 'localhost', '::1', '100.64.0.0/10'],
+  })
+  return env
 }
