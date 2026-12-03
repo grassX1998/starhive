@@ -14,10 +14,22 @@ export const CHAT_TOOL_PLAN_INLINE_BYTES = 64 * 1024
 /** 带 ArtifactMetadata 标记的文档工具入参内联上限（前端按需抽取产物摘要与反馈状态）。 */
 export const CHAT_TOOL_ARTIFACT_META_INLINE_BYTES = 4 * 1024
 
+/** Agent 间发送消息类工具入参内联上限（前端独立卡片直接展示接收者与消息正文）。 */
+export const CHAT_TOOL_MESSAGE_INLINE_BYTES = 4 * 1024
+
 /** tool_call.output 超过该字节数时改存 blob，事件里仅带 outputRef，不再带内联预览。 */
 export const CHAT_TOOL_OUTPUT_INLINE_BYTES = 2 * 1024
 
 const PLAN_TOOL_NAMES = new Set(['exit_plan_mode', 'exitplanmode', 'update_plan', 'update_steps'])
+const MESSAGE_TOOL_NAMES = new Set([
+  'sendmessage',
+  'sendtosubtask',
+  'taskmessage',
+  'sendagentmessage',
+  'sendpeermessage',
+  'sendsubagentmessage',
+  'messageagent',
+])
 const EDIT_TOOL_NAMES = new Set([
   'edit',
   'write',
@@ -29,10 +41,25 @@ const EDIT_TOOL_NAMES = new Set([
   'multi_replace_file_content',
 ])
 
+function isMessageToolName(toolName: string): boolean {
+  const trimmed = toolName.trim()
+  if (trimmed === '') return false
+  const compact = (raw: string): string => raw.toLowerCase().replace(/[^a-z0-9]/g, '')
+  if (MESSAGE_TOOL_NAMES.has(compact(trimmed))) return true
+  const sep = Math.max(trimmed.lastIndexOf('__'), trimmed.lastIndexOf(':'), trimmed.lastIndexOf('/'))
+  if (sep >= 0) {
+    const tail = trimmed.slice(trimmed[sep] === '_' ? sep + 2 : sep + 1)
+    if (MESSAGE_TOOL_NAMES.has(compact(tail))) return true
+  }
+  const agyMcp = /^mcp_[^_]+_(.+)$/i.exec(trimmed)
+  return agyMcp?.[1] !== undefined && MESSAGE_TOOL_NAMES.has(compact(agyMcp[1]))
+}
+
 /**
  * 判断 tool_call.input 是否应内联下发；返回 false 时由调用方转为 content-addressed blob（inputRef）。
  *
  * - plan 工具与短小文档 ArtifactMetadata 工具保留内联，保证计划栏零等待即可抽出；
+ * - Agent 发送消息类工具在 4 KiB 内保留内联，保证独立消息卡片直接渲染正文；
  * - 所有 edit/write 工具及超过 1 KiB 的入参一律走 inputRef，避免事件流带入大文件源码/替换文本。
  */
 export function shouldInlineToolInput(
@@ -44,6 +71,9 @@ export function shouldInlineToolInput(
   const bytes = Buffer.byteLength(input, 'utf8')
   if (PLAN_TOOL_NAMES.has(normalized)) {
     return bytes <= CHAT_TOOL_PLAN_INLINE_BYTES
+  }
+  if (toolKind === 'message' || isMessageToolName(toolName)) {
+    return bytes <= CHAT_TOOL_MESSAGE_INLINE_BYTES
   }
   if (
     bytes <= CHAT_TOOL_ARTIFACT_META_INLINE_BYTES &&

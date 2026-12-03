@@ -97,7 +97,18 @@ export function summariseTool(name: string, input: unknown): string {
     return target !== undefined ? truncateText(`唤醒子代理 ${target}`, MAX_SUMMARY_CHARS) : '唤醒子代理'
   }
   if (lower === 'task_reply' || lower === 'taskreply') return '回复子代理确认请求'
-  if (lower === 'task_message' || lower === 'taskmessage') return '向子代理发送消息'
+  if (lower === 'task_message' || lower === 'taskmessage' || lower === 'send_message' || lower.endsWith('_send_to_subtask') || lower === 'send_to_subtask') {
+    const target =
+      extractSubagentSessionFromInput(record) ??
+      stringField(record.recipient) ??
+      stringField(record.to) ??
+      stringField(record.chatId) ??
+      stringField(record.linkId)
+    const preview =
+      stringField(record.message) ?? stringField(record.instruction) ?? stringField(record.prompt)
+    const head = target !== undefined ? `向子代理 ${target} 发送消息` : '向子代理发送消息'
+    return preview !== undefined ? truncateText(`${head}：${preview}`, MAX_SUMMARY_CHARS) : head
+  }
   if (lower === 'task_report' || lower === 'taskreport' || lower === 'background_output') {
     return '获取子代理结果'
   }
@@ -417,6 +428,15 @@ export function toolPresentation(name: string, input: unknown, metadata?: unknow
         ...(subagentType !== undefined ? { subagentType: subagentType.slice(0, 128) } : {}),
       },
     }
+  }
+  if (
+    lower === 'task_message' ||
+    lower === 'taskmessage' ||
+    lower === 'send_message' ||
+    lower === 'send_to_subtask' ||
+    lower.endsWith('_send_to_subtask')
+  ) {
+    return { kind: 'message' }
   }
   if (lower === 'todowrite') return { kind: 'todo' }
   if (lower === 'question') return { kind: 'question' }

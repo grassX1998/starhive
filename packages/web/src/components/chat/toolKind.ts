@@ -2,6 +2,7 @@ import { NON_SUBAGENT_TOOL_NAMES, type ChatToolDetail } from '@starhive/protocol
 
 import { CHAT_UI } from '../../copy'
 import type { ChatToolItem, SubagentActivityStats } from '../../state/chat/types'
+import { isSendMessageToolName } from './sendMessageTool'
 
 export type { SubagentActivityStats }
 
@@ -9,7 +10,15 @@ export type { SubagentActivityStats }
  * 工具卡类型：本期协议只有 name / summary / status / input / output，
  * 这里按工具名推断；协议给出 `kind` 后由 ToolCard 的可选属性直接覆盖。
  */
-export type ToolCardKind = 'shell' | 'read' | 'search' | 'agent' | 'web' | 'write' | 'other'
+export type ToolCardKind =
+  | 'shell'
+  | 'read'
+  | 'search'
+  | 'agent'
+  | 'web'
+  | 'write'
+  | 'message'
+  | 'other'
 
 const SHELL_NAMES = ['bash', 'shell', 'sh', 'zsh', 'command', 'exec', 'terminal', 'run', 'powershell', 'cmd']
 const READ_NAMES = ['read', 'readfile', 'view', 'cat', 'open', 'file_read', 'notebookread']
@@ -57,6 +66,8 @@ export function protocolToolKind(kind: string | undefined): ToolCardKind | undef
     case 'task':
     case 'agent':
       return 'agent'
+    case 'message':
+      return 'message'
     default:
       return undefined
   }
@@ -120,6 +131,7 @@ export function toolDetailLines(
 
 /** 按工具名推断展示类型；summary 只用于兜底识别命令。 */
 export function inferToolKind(name: string, summary = ''): ToolCardKind {
+  if (isSendMessageToolName(name)) return 'message'
   const normalized = normalize(name)
   if (normalized !== '') {
     if (NON_SUBAGENT_NAMES.has(normalized)) return 'other'

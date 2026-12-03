@@ -1,5 +1,6 @@
 import type { ChatDiffItem, ChatItem, ChatToolItem } from '../../state/chatStore'
 import { isExplicitBackgroundTool } from './BackgroundTasksBar'
+import { isSendMessageToolName } from './sendMessageTool'
 import { inferToolKind, protocolToolKind, type ToolCardKind } from './toolKind'
 
 export type ChatReasoningItem = Extract<ChatItem, { kind: 'reasoning' }>
@@ -10,12 +11,13 @@ export function isEmptyAssistantItem(item: ChatItem | undefined): boolean {
 }
 
 export function toolKindOf(item: ChatToolItem, v3: boolean): ToolCardKind {
+  if (isSendMessageToolName(item.name)) return 'message'
   return (v3 ? protocolToolKind(item.toolKind) : undefined) ?? inferToolKind(item.name, item.summary)
 }
 
 /**
  * 判断工具条目是否归入工作区聚合条：
- * - 带子会话入口（childRef）、子代理父/子项、显式后台任务、运行中命令、以及正在实时输出流的工具保持独立卡片露出；
+ * - 带子会话入口（childRef）、子代理父/子项、发送消息工具、显式后台任务、运行中命令、以及正在实时输出流的工具保持独立卡片露出；
  * - 其余命令/读/搜/写改/网页/普通工具全部可聚合。
  */
 export function isGroupableTool(
@@ -33,7 +35,7 @@ export function isGroupableTool(
   }
   if (subagents && item.parentId !== undefined) return false
   const kind = toolKindOf(item, v3)
-  if (kind === 'agent') return false
+  if (kind === 'agent' || kind === 'message') return false
   if (running && kind === 'shell') return false
   return true
 }
@@ -112,6 +114,10 @@ export function scanWorkBlockRun(
     }
 
     if (candidate.kind === 'tool') {
+      if (toolKindOf(candidate, v3) === 'message') {
+        // sendmessage 类工具作为自然时序边界独立渲染，既不归入 ToolGroup 也不被后置打乱上下文顺序。
+        break
+      }
       if (
         isGroupableTool(candidate, v3, subagents, showToolOutput) &&
         !parentHasChild.has(candidate.toolId)

@@ -17,12 +17,13 @@ import { DiffPreviewCard } from './DiffPreviewCard'
 import { formatTokenCount } from './formatTokens'
 import { MarkdownView } from './MarkdownView'
 import { ReasoningBlock, ReasoningGroup } from './ReasoningBlock'
+import { SendMessageCard } from './SendMessageCard'
 import type { BlobLoader } from './ToolBlobOutput'
 import { ToolCard } from './ToolCard'
 import { ToolGroup } from './ToolGroup'
 import { protocolToolKind, summarizeSubagentChildren, toolDetailLines } from './toolKind'
 import { MessageTime, UserMessage } from './UserMessage'
-import { isEmptyAssistantItem, isGroupableTool, scanWorkBlockRun } from './workBlock'
+import { isEmptyAssistantItem, isGroupableTool, scanWorkBlockRun, toolKindOf } from './workBlock'
 
 /** 自适应刷新时钟：1 分钟内消息每秒刷新，1 小时内每 30 秒，更早每 60 秒；无时间戳消息不启动定时器。 */
 function useRelativeClock(items: readonly ChatItem[]): number {
@@ -316,6 +317,22 @@ export function MessageList({
     const item = displayTool(source)
     const children = childrenByParent.get(item.toolId) ?? []
     const nested = children.length === 0 ? undefined : renderNestedTools(children)
+    if (toolKindOf(item, v3) === 'message') {
+      return (
+        <SendMessageCard
+          item={item}
+          {...(v3 && item.durationMs !== undefined ? { durationMs: item.durationMs } : {})}
+          {...(nested === undefined ? {} : { children: nested })}
+          {...(loadBlob === undefined ? {} : { loadBlob })}
+          {...(loadImage === undefined ? {} : { loadImage })}
+          {...(onOpenFile === undefined ? {} : { onOpenFile })}
+          {...(showChildHistory && onOpenChildSession !== undefined
+            ? { onOpenChildSession }
+            : {})}
+          v3={v3}
+        />
+      )
+    }
     const childStats = children.length === 0 ? undefined : summarizeSubagentChildren(children)
     return (
       <ToolCard

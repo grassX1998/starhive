@@ -4,6 +4,8 @@ import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatToolItem } from '../../state/chatStore'
 import { FilePathText } from './FilePathText'
+import { SendMessageCard } from './SendMessageCard'
+import { isSendMessageToolName } from './sendMessageTool'
 import { ToolBlobOutput, ToolBlobSection, type BlobLoader } from './ToolBlobOutput'
 import {
   effectiveToolDurationMs,
@@ -116,8 +118,11 @@ export function ToolCard({
   onOpenChildSession,
 }: ToolCardProps): ReactNode {
   const [open, setOpen] = useState(false)
-  const resolvedKind = kind ?? inferToolKind(item.name, item.summary)
-  const isSubagent = resolvedKind === 'agent' || item.childRef !== undefined
+  const resolvedKind = isSendMessageToolName(item.name)
+    ? 'message'
+    : (kind ?? inferToolKind(item.name, item.summary))
+  const isSubagent =
+    resolvedKind !== 'message' && (resolvedKind === 'agent' || item.childRef !== undefined)
   const isActive = item.status === 'running' || item.status === 'started'
   const [nowMs, setNowMs] = useState(() => Date.now())
 
@@ -126,6 +131,19 @@ export function ToolCard({
     const timer = setInterval(() => setNowMs(Date.now()), 1_000)
     return () => clearInterval(timer)
   }, [isSubagent, isActive, item.startedAt])
+
+  if (resolvedKind === 'message') {
+    return (
+      <SendMessageCard
+        item={item}
+        {...(durationMs === undefined ? {} : { durationMs })}
+        {...(children === undefined ? {} : { children })}
+        {...(loadBlob === undefined ? {} : { loadBlob })}
+        {...(onOpenChildSession === undefined ? {} : { onOpenChildSession })}
+        v3={v3}
+      />
+    )
+  }
 
   const displayTitle = isSubagent ? subagentDisplayTitle(item).fullTitle : item.summary
   const titleFileParts =
