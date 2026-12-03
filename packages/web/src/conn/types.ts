@@ -168,6 +168,8 @@ export type ConnectionEvent =
   | ({ type: 'task-setup-progress' } & UiEvtBody<'task.setupProgress'>)
   /** 任务型会话远端 PR/MR 与 CI 状态推送（scm.v1）。 */
   | { type: 'task-remote-status'; deviceId: string; chatId: string; status: TaskRemoteStatus }
+  /** Host Agent 流式事件与状态板推送（hostAgent.v1）。 */
+  | ({ type: 'host-agent-event' } & UiEvtBody<'hostAgent.event'>)
 
 export class ConnectionError extends Error {
   readonly code: ErrorCode

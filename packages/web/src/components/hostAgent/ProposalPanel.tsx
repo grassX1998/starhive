@@ -1,0 +1,157 @@
+import type { EngineName, HostProposal } from '@starhive/protocol'
+import { useState, type ReactNode } from 'react'
+
+import styles from './HostAgentDrawer.module.css'
+
+export interface ProposalPanelProps {
+  proposals: readonly HostProposal[]
+  disabled: boolean
+  onApprove: (proposalId: string, options: { userNote?: string; engine?: EngineName }) => Promise<void>
+  onReject: (proposalId: string, options: { reason?: string; dismissPermanently: boolean }) => Promise<void>
+}
+
+const ENGINES: readonly EngineName[] = ['claude', 'codex', 'opencode', 'agy']
+
+export function ProposalPanel(props: ProposalPanelProps): ReactNode {
+  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [notes, setNotes] = useState<Record<string, string>>({})
+  const [engines, setEngines] = useState<Record<string, EngineName>>({})
+  const [busyId, setBusyId] = useState<string | null>(null)
+
+  if (props.proposals.length === 0) {
+    return (
+      <div className={styles.card}>
+        <span className={styles.muted}>
+          当前暂无自动化提案。配置定时巡检后，调研产出的修改方案与诊断上下文会先沉淀在这里等你确认。
+        </span>
+      </div>
+    )
+  }
+
+  return (
+    <>
+      {props.proposals.map(prop => {
+        const expanded = expandedId === prop.id
+        const busy = props.disabled || busyId === prop.id
+        const selectedEngine = engines[prop.id] ?? prop.suggestedEngine ?? 'claude'
+        return (
+          <div key={prop.id} className={styles.card} data-testid={`proposal-card-${prop.id}`}>
+            <div className={styles.cardRow}>
+              <div>
+                <strong>{prop.title}</strong>{' '}
+                <span className={styles.badge}>
+                  {prop.severity} · {prop.category}
+                </span>{' '}
+                <span className={styles.badge}>{prop.status}</span>
+              </div>
+              <button
+                type="button"
+                className={styles.btn}
+                onClick={() => setExpandedId(expanded ? null : prop.id)}
+              >
+                {expanded ? '收起方案' : '查看方案与上下文'}
+              </button>
+            </div>
+            <div className={styles.muted}>{prop.summary}</div>
+            {prop.affectedFiles.length > 0 ? (
+              <div className={styles.muted}>涉及文件：{prop.affectedFiles.join(', ')}</div>
+            ) : null}
+
+            {expanded ? (
+              <>
+                <div className={styles.pre}>
+                  <strong>诊断上下文</strong>
+                  {'\n'}
+                  {prop.context}
+                </div>
+                <div className={styles.pre}>
+                  <strong>修改方案</strong>
+                  {'\n'}
+                  {prop.proposedPlan}
+                </div>
+                {prop.verificationPlan ? (
+                  <div className={styles.pre}>
+                    <strong>验证计划</strong>
+                    {'\n'}
+                    {prop.verificationPlan}
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+
+            {prop.status === 'pending' ? (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}>
+                <select
+                  aria-label="选择执行引擎"
+                  className={styles.select}
+                  value={selectedEngine}
+                  disabled={busy}
+                  onChange={e =>
+                    setEngines(prev => ({ ...prev, [prop.id]: e.target.value as EngineName }))
+                  }
+                >
+                  {ENGINES.map(eng => (
+                    <option key={eng} value={eng}>
+                      引擎: {eng}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  aria-label="补充约束或驳回原因"
+                  className={styles.select}
+                  style={{ flex: 1, maxWidth: 'none' }}
+                  placeholder="可选：补充约束或驳回原因..."
+                  value={notes[prop.id] ?? ''}
+                  disabled={busy}
+                  onChange={e => setNotes(prev => ({ ...prev, [prop.id]: e.target.value }))}
+                />
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnPrimary}`}
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusyId(prop.id)
+                    try {
+                      const note = notes[prop.id]?.trim()
+                      await props.onApprove(prop.id, {
+                        engine: selectedEngine,
+                        ...(note ? { userNote: note } : {}),
+                      })
+                    } finally {
+                      setBusyId(null)
+                    }
+                  }}
+                >
+                  确认派发执行
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnDanger}`}
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusyId(prop.id)
+                    try {
+                      const reason = notes[prop.id]?.trim()
+                      await props.onReject(prop.id, {
+                        dismissPermanently: true,
+                        ...(reason ? { reason } : {}),
+                      })
+                    } finally {
+                      setBusyId(null)
+                    }
+                  }}
+                >
+                  驳回并永久忽略
+                </button>
+              </div>
+            ) : prop.dispatchedTaskChatId ? (
+              <div className={styles.muted}>已派发隔离任务：{prop.dispatchedTaskChatId}</div>
+            ) : prop.rejectedReason ? (
+              <div className={styles.muted}>驳回原因：{prop.rejectedReason}</div>
+            ) : null}
+          </div>
+        )
+      })}
+    </>
+  )
+}

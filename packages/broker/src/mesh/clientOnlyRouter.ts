@@ -26,6 +26,8 @@ function timeoutForOp(op: BrokerReqOp, base = DEFAULT_TIMEOUT_MS): number {
   if (base < 5_000) return base
   switch (op) {
     case 'task.create':
+    case 'hostAgent.proposals.approve':
+    case 'hostAgent.cron.runNow':
       return Math.max(base, 180_000)
     case 'task.archive':
     case 'subtask.archive':

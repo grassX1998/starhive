@@ -149,4 +149,22 @@ describe('MeshUiHub protocol feature gates & events', () => {
     expect(wsOld.sent).toEqual([])
     hub.close()
   })
+
+  it('broadcasts hostAgent.event only to clients negotiating hostAgent.v1 + tasks.v1', () => {
+    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
+    const wsNew = new FakeWebSocket()
+    const wsOld = new FakeWebSocket()
+    hub.attach(wsNew as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
+    hub.attach(wsOld as unknown as WebSocket, ['chat.v3', 'tasks.v1'])
+
+    hub.hostAgentEvent('dev-1', {
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      event: { type: 'text_delta', delta: 'hello' },
+    })
+
+    expect(wsNew.sent).toHaveLength(1)
+    expect(wsOld.sent).toHaveLength(0)
+    hub.close()
+  })
 })

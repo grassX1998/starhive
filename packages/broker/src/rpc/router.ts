@@ -3,6 +3,7 @@ import {
   hasChatChildEventsV1,
   hasChatLazyV1,
   hasEnginesV2,
+  hasHostAgentV1,
   hasScmV1,
   hasSubtasksV1,
   hasTasksV1,
@@ -40,6 +41,7 @@ import type { EngineLoginManager, EngineManager, SystemEngineProbe } from '../en
 import type { ExecManager } from '../exec.js'
 import type { FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'
+import type { HostAgentManager } from '../hostAgent/manager.js'
 import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
@@ -92,6 +94,7 @@ export interface BrokerDispatchContext {
   git: GitManager
   updater: Updater | null
   chat: ChatManager | null
+  hostAgent?: HostAgentManager | null
   scm?: ScmManager | null
   taskMonitor?: TaskMonitor | null
   deliveryAutopilot?: DeliveryAutopilot | null
@@ -627,6 +630,12 @@ export async function dispatchBrokerRequest(
           )
         }
         return ctx.chat.dispatch(frame.op, frame.body)
+      }
+      if (frame.op.startsWith('hostAgent.')) {
+        if (ctx.hostAgent === null || ctx.hostAgent === undefined || !hasHostAgentV1(ctx.negotiated)) {
+          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.v1 negotiation`)
+        }
+        return ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
       }
       throw new BrokerRequestError('BAD_REQUEST', `unsupported broker op: ${frame.op}`)
   }

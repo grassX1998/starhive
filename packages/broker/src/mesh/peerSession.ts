@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import {
   ChatSummaryChangeTracker,
   hasEnginesV2,
+  hasHostAgentV1,
   hasMeshV1,
   hasScmV1,
   hasTasksV1,
@@ -22,6 +23,7 @@ import type { SystemEngineProbe } from '../engines/system.js'
 import { createExecManager, type ExecManager } from '../exec.js'
 import { createFsManager, type FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'
+import type { HostAgentManager } from '../hostAgent/manager.js'
 import type { Logger } from '../log.js'
 import { resolveSessionCwd, type ClientTimeouts } from '../rpc/clientTypes.js'
 import {
@@ -68,6 +70,7 @@ export interface DeviceRuntimeDeps {
   tmux: TmuxManager
   git: GitManager
   chat: ChatManager | null
+  hostAgent?: HostAgentManager | null
   scm: ScmManager | null
   taskMonitor: TaskMonitor | null
   deliveryAutopilot?: DeliveryAutopilot | null
@@ -209,6 +212,7 @@ export class PeerSession {
       git: this.runtime.deps.git,
       updater: this.runtime.deps.updater,
       chat: this.runtime.deps.chat,
+      ...(this.runtime.deps.hostAgent !== undefined ? { hostAgent: this.runtime.deps.hostAgent } : {}),
       scm: this.runtime.deps.scm,
       taskMonitor: this.runtime.deps.taskMonitor,
       ...(this.runtime.deps.deliveryAutopilot !== undefined
@@ -361,6 +365,15 @@ export class DeviceRuntime {
     for (const session of this.sessions) {
       if (session.isClosed || !hasScmV1(session.negotiated)) continue
       if (session.sendEvent('task.remoteStatus', body)) delivered = true
+    }
+    return delivered
+  }
+
+  fanoutHostAgentEvent(body: BrokerEvtBody<'hostAgent.event'>): boolean {
+    let delivered = false
+    for (const session of this.sessions) {
+      if (session.isClosed || !hasHostAgentV1(session.negotiated)) continue
+      if (session.sendEvent('hostAgent.event', body)) delivered = true
     }
     return delivered
   }

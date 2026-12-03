@@ -131,6 +131,14 @@ export function dispatchUiEvent(op: UiEvtOp, body: unknown, deps: UiEventDispatc
       })
       break
     }
+    case 'hostAgent.event': {
+      const ev = body as UiEvtBody<'hostAgent.event'>
+      deps.emit({
+        type: 'host-agent-event',
+        ...ev,
+      })
+      break
+    }
     default:
       break
   }

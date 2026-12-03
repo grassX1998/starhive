@@ -1,0 +1,218 @@
+import { describe, expect, it } from 'vitest'
+
+import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { HostLlmError, streamHostLlm } from './llmClient.js'
+
+function sseResponse(chunks: string[], status = 200): Response {
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk))
+      }
+      controller.close()
+    },
+  })
+  return new Response(stream, {
+    status,
+    headers: { 'content-type': 'text/event-stream' },
+  })
+}
+
+describe('streamHostLlm', () => {
+  it('streams Anthropic SSE text, tool_use JSON fragments, prompt cache headers and usage', async () => {
+    const captured: { body?: Record<string, unknown>; headers: Record<string, string> } = {
+      headers: {},
+    }
+
+    const mockFetch: typeof fetch = async (_url, init) => {
+      captured.body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      captured.headers = Object.fromEntries(new Headers(init?.headers).entries())
+      return sseResponse([
+        'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1200,"cache_read_input_tokens":900,"cache_creation_input_tokens":100}}}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"正在查询"}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"任务状态"}}\n\n',
+        'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"list_tasks","input":{}}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"status\\":"}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\\"active\\"}"}}\n\n',
+        'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":45}}\n\n',
+      ])
+    }
+
+    const route: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/main',
+      protocol: 'anthropic-messages',
+      endpointUrl: 'https://magpie.example/v1/messages',
+      apiKey: 'sk-test-anthropic-key',
+    }
+    const deltas: string[] = []
+    const res = await streamHostLlm(
+      route,
+      {
+        systemPrefix: 'SYSTEM_PREFIX',
+        messages: [{ role: 'user', content: '查一下状态' }],
+        tools: [
+          {
+            name: 'list_tasks',
+            description: '列出任务',
+            inputSchema: { type: 'object', properties: { status: { type: 'string' } } },
+          },
+        ],
+        onTextDelta: d => deltas.push(d),
+      },
+      mockFetch,
+    )
+
+    expect(captured.headers['x-api-key']).toBe('sk-test-anthropic-key')
+    expect(captured.body?.system).toEqual([
+      { type: 'text', text: 'SYSTEM_PREFIX', cache_control: { type: 'ephemeral' } },
+    ])
+    expect(deltas).toEqual(['正在查询', '任务状态'])
+    expect(res.text).toBe('正在查询任务状态')
+    expect(res.stopReason).toBe('tool_use')
+    expect(res.toolCalls).toEqual([
+      {
+        callId: 'toolu_1',
+        name: 'list_tasks',
+        input: { status: 'active' },
+        rawInputJson: '{"status":"active"}',
+      },
+    ])
+    expect(res.usage).toEqual({
+      inputTokens: 1200,
+      outputTokens: 45,
+      cacheReadTokens: 900,
+      cacheWriteTokens: 100,
+    })
+  })
+
+  it('streams OpenAI-Chat SSE text, fragmented tool_calls and usage', async () => {
+    const mockFetch: typeof fetch = async () =>
+      sseResponse([
+        'data: {"choices":[{"delta":{"content":"好的，"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"马上看"}}]}\n\n',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"list_","arguments":"{\\"filter\\":"}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"tasks","arguments":"\\"blocked\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+        'data: {"choices":[],"usage":{"prompt_tokens":500,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":300}}}\n\n',
+        'data: [DONE]\n\n',
+      ])
+
+    const route: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/fast',
+      protocol: 'openai-chat',
+      endpointUrl: 'https://magpie.example/v1/chat/completions',
+      apiKey: 'sk-test-openai-key',
+    }
+    const res = await streamHostLlm(
+      route,
+      {
+        systemPrefix: 'SYSTEM',
+        messages: [{ role: 'user', content: '谁卡住了' }],
+        tools: [{ name: 'list_tasks', description: '列出任务', inputSchema: { type: 'object' } }],
+      },
+      mockFetch,
+    )
+
+    expect(res.text).toBe('好的，马上看')
+    expect(res.stopReason).toBe('tool_use')
+    expect(res.toolCalls).toEqual([
+      {
+        callId: 'call_1',
+        name: 'list_tasks',
+        input: { filter: 'blocked' },
+        rawInputJson: '{"filter":"blocked"}',
+      },
+    ])
+    expect(res.usage).toEqual({
+      inputTokens: 500,
+      outputTokens: 20,
+      cacheReadTokens: 300,
+    })
+  })
+
+  it('redacts API key from HTTP error messages', async () => {
+    const secret = 'sk-test-mock-canary-999'
+    const mockFetch: typeof fetch = async () =>
+      new Response(`invalid token ${secret}`, { status: 401 })
+
+    const route: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/main',
+      protocol: 'anthropic-messages',
+      endpointUrl: 'https://magpie.example/v1/messages',
+      apiKey: secret,
+    }
+
+    await expect(
+      streamHostLlm(
+        route,
+        { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+        mockFetch,
+      ),
+    ).rejects.toThrow(HostLlmError)
+
+    try {
+      await streamHostLlm(
+        route,
+        { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+        mockFetch,
+      )
+    } catch (error) {
+      const msg = (error as Error).message
+      expect(msg).not.toContain(secret)
+      expect(msg).toContain('[redacted]')
+    }
+  })
+
+  it('handles Anthropic null input, trailing SSE frame without newline, and OpenAI in-stream error frames', async () => {
+    const anthropicFetch: typeof fetch = async () =>
+      sseResponse([
+        'data: null\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"","name":"list_tasks","input":null}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}\n\n',
+        'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":12}}',
+      ])
+    const routeAnthropic: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/main',
+      protocol: 'anthropic-messages',
+      endpointUrl: 'https://magpie.example/v1/messages',
+      apiKey: 'sk-test-key',
+    }
+    const res = await streamHostLlm(
+      routeAnthropic,
+      { systemPrefix: '', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+      anthropicFetch,
+    )
+    expect(res.toolCalls[0]?.callId).toBe('call_0')
+    expect(res.usage.outputTokens).toBe(12)
+
+    const openaiErrFetch: typeof fetch = async () =>
+      sseResponse(['data: {"error":{"message":"upstream quota exceeded sk-test-key"}}\n\n'])
+    const routeOpenAi: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/fast',
+      protocol: 'openai-chat',
+      endpointUrl: 'https://magpie.example/v1/chat/completions',
+      apiKey: 'sk-test-key',
+    }
+    await expect(
+      streamHostLlm(
+        routeOpenAi,
+        { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+        openaiErrFetch,
+      ),
+    ).rejects.toThrow(/upstream quota exceeded \[redacted\]/)
+  })
+})

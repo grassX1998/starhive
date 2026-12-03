@@ -6,6 +6,7 @@ import { parseChannelFrame, parseChannelResponse } from './opChannel.js'
 import { uiChatOps } from './ops/ui/chat.js'
 import { uiCoreOps } from './ops/ui/core.js'
 import { uiFsGitOps } from './ops/ui/fsGit.js'
+import { uiHostAgentOps } from './ops/ui/hostAgent.js'
 import { uiTasksScmOps } from './ops/ui/tasksScm.js'
 
 export * from './uiBodies.js'
@@ -109,6 +110,7 @@ export const uiOps = {
   ...uiFsGitOps,
   ...uiTasksScmOps,
   ...uiChatOps,
+  ...uiHostAgentOps,
 } as const satisfies Record<string, UiOpDef>
 
 export type UiOp = keyof typeof uiOps

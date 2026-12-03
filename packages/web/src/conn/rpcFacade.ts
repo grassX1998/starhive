@@ -12,6 +12,7 @@ import type {
 
 import { ChatRpcClient } from './chatClient'
 import { FsGitClient } from './fsGitClient'
+import { HostAgentRpcClient } from './hostAgentClient'
 import { ScmRpcClient } from './scmClient'
 import { TerminalChannelManager } from './terminalManager'
 import type {
@@ -36,6 +37,7 @@ export class UiRpcFacade {
   protected readonly fsGit: FsGitClient
   protected readonly chatClient: ChatRpcClient
   readonly scm: ScmRpcClient
+  readonly hostAgent: HostAgentRpcClient
 
   constructor(
     host: ConnChannelHost,
@@ -47,6 +49,7 @@ export class UiRpcFacade {
     this.fsGit = new FsGitClient(host)
     this.chatClient = new ChatRpcClient(host)
     this.scm = new ScmRpcClient(host)
+    this.hostAgent = new HostAgentRpcClient(host)
     this.terminalMgr = new TerminalChannelManager({
       ...host,
       ...terminalDeps,

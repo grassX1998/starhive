@@ -4,6 +4,8 @@ export {
   sha256Of,
 } from './manager.js'
 export type { AgentConfigManager, AgentConfigManagerOptions } from './manager.js'
+export { listHostLlmModels, resolveHostLlmRoute } from './hostLlmRoute.js'
+export type { ResolvedHostLlmRoute, SupportedHostLlmProtocol } from './hostLlmRoute.js'
 export { BlobError, collectBlobRefs, fetchBlob, fetchBlobs, sha256Hex } from './blobs.js'
 export type { BlobChunk, BlobGetter, BlobRef } from './blobs.js'
 export {

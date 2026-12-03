@@ -1,0 +1,253 @@
+import {
+  effectiveEngineAuthOf,
+  effectiveProvidersOf,
+  MANAGED_ENGINES,
+  type EffectiveAgentConfig,
+  type HostAgentModelOption,
+  type HostAgentModelSelection,
+  type ModelEntry,
+  type ModelProtocol,
+  type ProviderConfig,
+} from '@starhive/protocol'
+
+export type SupportedHostLlmProtocol = 'anthropic-messages' | 'openai-chat'
+
+export interface ResolvedHostLlmRoute {
+  providerId: string
+  providerName: string
+  model: string
+  protocol: SupportedHostLlmProtocol
+  endpointUrl: string
+  apiKey: string
+  contextWindow?: number
+}
+
+const UNCONFIGURED_FALLBACK_MODEL = {
+  name: '未配置',
+  baseUrl: 'https://unused.invalid',
+  keySecret: { secretId: 'unused' },
+  defaultModels: {},
+} as const
+
+function toResolveInput(config: EffectiveAgentConfig) {
+  return {
+    model: config.model ?? UNCONFIGURED_FALLBACK_MODEL,
+    ...(config.providers !== undefined ? { providers: config.providers } : {}),
+    ...(config.engineAuth !== undefined ? { engineAuth: config.engineAuth } : {}),
+  }
+}
+
+function collectProviderModelEntries(provider: ProviderConfig): ModelEntry[] {
+  const seen = new Set<string>()
+  const entries: ModelEntry[] = []
+  const catalogs = [
+    provider.models?.opencode,
+    provider.models?.claude,
+    provider.models?.codex,
+  ]
+  for (const list of catalogs) {
+    if (list === undefined) continue
+    for (const item of list) {
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+      entries.push(item)
+    }
+  }
+  return entries
+}
+
+function pickSupportedProtocol(
+  provider: ProviderConfig,
+  modelEntry?: ModelEntry,
+): SupportedHostLlmProtocol | null {
+  const providerProtos: readonly ModelProtocol[] =
+    provider.protocols !== undefined && provider.protocols.length > 0
+      ? provider.protocols
+      : ['anthropic-messages', 'openai-chat']
+  const modelProtos =
+    modelEntry?.protocols !== undefined && modelEntry.protocols.length > 0
+      ? modelEntry.protocols
+      : providerProtos
+  const candidates = modelProtos.filter(proto => providerProtos.includes(proto))
+  const effective = candidates.length > 0 ? candidates : modelProtos
+  if (effective.includes('anthropic-messages')) return 'anthropic-messages'
+  if (effective.includes('openai-chat')) return 'openai-chat'
+  return null
+}
+
+function buildEndpointUrl(provider: ProviderConfig, protocol: SupportedHostLlmProtocol): string {
+  if (protocol === 'anthropic-messages') {
+    const base = (provider.anthropicBaseUrl ?? provider.baseUrl).replace(/\/+$/, '')
+    if (base.endsWith('/v1/messages')) return base
+    if (base.endsWith('/v1')) return `${base}/messages`
+    return `${base}/v1/messages`
+  }
+  const base = (provider.openaiBaseUrl ?? provider.baseUrl).replace(/\/+$/, '')
+  if (base.endsWith('/v1/chat/completions')) return base
+  if (base.endsWith('/v1')) return `${base}/chat/completions`
+  return `${base}/v1/chat/completions`
+}
+
+function defaultModelForProvider(
+  config: EffectiveAgentConfig,
+  provider: ProviderConfig,
+  entries: readonly ModelEntry[],
+): { model: string; entry?: ModelEntry } | null {
+  const authMap = effectiveEngineAuthOf(toResolveInput(config))
+  for (const engine of MANAGED_ENGINES) {
+    const auth = authMap[engine]
+    if (auth.mode === 'provider' && auth.providerId === provider.id && auth.defaultModel) {
+      const matched = entries.find(item => item.id === auth.defaultModel)
+      if (pickSupportedProtocol(provider, matched) !== null) {
+        return { model: auth.defaultModel, ...(matched !== undefined ? { entry: matched } : {}) }
+      }
+    }
+  }
+  const firstSupported = entries.find(item => pickSupportedProtocol(provider, item) !== null)
+  if (firstSupported !== undefined) {
+    return { model: firstSupported.id, entry: firstSupported }
+  }
+  if (provider.id === 'magpie' || config.providers === undefined || config.providers.length === 0) {
+    const legacyDefault =
+      config.model?.defaultModels.opencode ??
+      config.model?.defaultModels.claude ??
+      config.model?.defaultModels.codex
+    if (legacyDefault !== undefined && legacyDefault.trim().length > 0) {
+      return { model: legacyDefault.trim() }
+    }
+  }
+  return null
+}
+
+/** 列出当前配置中所有可用于 Host Agent 路由的 Provider + Model 目录（不含任何密钥）。 */
+export function listHostLlmModels(
+  config: EffectiveAgentConfig | null,
+  secrets: ReadonlyMap<string, string>,
+): HostAgentModelOption[] {
+  if (config === null) return []
+  const providers = effectiveProvidersOf(toResolveInput(config))
+  const ordered = [...providers].sort((a, b) => {
+    if (a.id === 'magpie' && b.id !== 'magpie') return -1
+    if (b.id === 'magpie' && a.id !== 'magpie') return 1
+    return 0
+  })
+  const result: HostAgentModelOption[] = []
+  for (const provider of ordered) {
+    const key = secrets.get(provider.keySecret.secretId)
+    if (key === undefined || key.length === 0) continue
+    const entries = collectProviderModelEntries(provider)
+    if (entries.length > 0) {
+      for (const entry of entries) {
+        const protocol = pickSupportedProtocol(provider, entry)
+        if (protocol === null) continue
+        result.push({
+          providerId: provider.id,
+          providerName: provider.name,
+          model: entry.id,
+          ...(entry.label !== undefined ? { label: entry.label } : {}),
+          protocol,
+          ...(entry.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
+        })
+      }
+      continue
+    }
+    const protocol = pickSupportedProtocol(provider)
+    if (protocol === null) continue
+    const fallback = defaultModelForProvider(config, provider, entries)
+    if (fallback !== null) {
+      result.push({
+        providerId: provider.id,
+        providerName: provider.name,
+        model: fallback.model,
+        protocol,
+      })
+    }
+  }
+  return result
+}
+
+/**
+ * 解析 Host Agent 本次请求使用的 Provider 路由（BaseURL + 协议 + 内存 API Key + 模型）。
+ * 优先尊重显式选择；未指定 providerId 但指定 model 时按目录反查；否则优先 `magpie` Provider。
+ */
+export function resolveHostLlmRoute(
+  config: EffectiveAgentConfig | null,
+  secrets: ReadonlyMap<string, string>,
+  selection?: HostAgentModelSelection,
+): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string } {
+  if (config === null) {
+    return { ok: false, reason: '未下发 Agent 模型配置（请先在设置中配置 Provider 与密钥）' }
+  }
+  const providers = effectiveProvidersOf(toResolveInput(config))
+  if (providers.length === 0) {
+    return { ok: false, reason: '未配置任何可用的模型 Provider' }
+  }
+  const requestedModel = selection?.model?.trim()
+  let provider: ProviderConfig | undefined
+  if (selection?.providerId !== undefined) {
+    provider = providers.find(item => item.id === selection.providerId)
+  } else if (requestedModel !== undefined && requestedModel.length > 0) {
+    provider =
+      providers.find(
+        item =>
+          Boolean(secrets.get(item.keySecret.secretId)) &&
+          collectProviderModelEntries(item).some(entry => entry.id === requestedModel),
+      ) ??
+      providers.find(item => item.id === 'magpie' && Boolean(secrets.get(item.keySecret.secretId))) ??
+      providers.find(item => Boolean(secrets.get(item.keySecret.secretId))) ??
+      providers[0]
+  } else {
+    provider =
+      providers.find(item => item.id === 'magpie' && Boolean(secrets.get(item.keySecret.secretId))) ??
+      providers.find(item => Boolean(secrets.get(item.keySecret.secretId))) ??
+      providers[0]
+  }
+  if (provider === undefined) {
+    return {
+      ok: false,
+      reason: `未找到指定的 Provider：${selection?.providerId ?? 'default'}`,
+    }
+  }
+  const apiKey = secrets.get(provider.keySecret.secretId)
+  if (apiKey === undefined || apiKey.length === 0) {
+    return {
+      ok: false,
+      reason: `Provider "${provider.name}" 缺少有效的 API Key（${provider.keySecret.secretId}）`,
+    }
+  }
+  const entries = collectProviderModelEntries(provider)
+  let model = requestedModel
+  let entry =
+    model !== undefined && model.length > 0 ? entries.find(item => item.id === model) : undefined
+  if (model === undefined || model.length === 0) {
+    const fallback = defaultModelForProvider(config, provider, entries)
+    if (fallback === null) {
+      return {
+        ok: false,
+        reason: `Provider "${provider.name}" 未配置任何可用模型（请同步模型目录或填写默认模型）`,
+      }
+    }
+    model = fallback.model
+    entry = fallback.entry
+  }
+  const protocol = pickSupportedProtocol(provider, entry)
+  if (protocol === null) {
+    return {
+      ok: false,
+      reason: `模型 "${model}" 仅声明了暂不支持的协议（当前内置循环支持 anthropic-messages 与 openai-chat）`,
+    }
+  }
+  const endpointUrl = buildEndpointUrl(provider, protocol)
+  return {
+    ok: true,
+    route: {
+      providerId: provider.id,
+      providerName: provider.name,
+      model,
+      protocol,
+      endpointUrl,
+      apiKey,
+      ...(entry?.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
+    },
+  }
+}

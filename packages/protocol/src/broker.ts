@@ -7,6 +7,7 @@ import { parseChannelFrame, parseChannelResponse } from './opChannel.js'
 import { brokerChatOps } from './ops/broker/chat.js'
 import { brokerCoreOps } from './ops/broker/core.js'
 import { brokerFsGitOps } from './ops/broker/fsGit.js'
+import { brokerHostAgentOps } from './ops/broker/hostAgent.js'
 import { brokerTasksScmOps } from './ops/broker/tasksScm.js'
 
 export * from './brokerBodies.js'
@@ -33,6 +34,7 @@ export const brokerOps = {
   ...brokerFsGitOps,
   ...brokerTasksScmOps,
   ...brokerChatOps,
+  ...brokerHostAgentOps,
   ...brokerMeshOps,
 } as const satisfies Record<string, BrokerOpDef>
 

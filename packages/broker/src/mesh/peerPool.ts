@@ -39,6 +39,7 @@ export interface PeerPoolCallbacks {
   onChatEvent(deviceId: string, body: BrokerEvtBody<'chat.event'>): void
   onTaskSetupProgress(deviceId: string, body: BrokerEvtBody<'task.setupProgress'>): void
   onTaskRemoteStatus(deviceId: string, body: BrokerEvtBody<'task.remoteStatus'>): void
+  onHostAgentEvent?(deviceId: string, body: BrokerEvtBody<'hostAgent.event'>): void
   onEnginesStatus(deviceId: string, body: BrokerEvtBody<'engines.status'>): void
   onProjectsChanged(deviceId: string, body: BrokerEvtBody<'projects.changed'>): void
   onUpdateProgress?(deviceId: string, body: BrokerEvtBody<'update.progress'>): void
@@ -534,6 +535,9 @@ export class MtlsPeerPool {
         return
       case 'task.remoteStatus':
         this.callbacks.onTaskRemoteStatus(link.deviceId, frame.body)
+        return
+      case 'hostAgent.event':
+        this.callbacks.onHostAgentEvent?.(link.deviceId, frame.body)
         return
       case 'engines.status':
         this.callbacks.onEnginesStatus(link.deviceId, frame.body)
