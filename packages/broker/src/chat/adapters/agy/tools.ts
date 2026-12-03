@@ -16,7 +16,11 @@ import {
   toolPresentation,
   toolStatus,
 } from './protocol.js'
-import { AgySubagentTracker, parseAgyChildToolCallId } from './subagents.js'
+import {
+  AgySubagentTracker,
+  parseAgyChildToolCallId,
+  type AgySubagentTrackerOptions,
+} from './subagents.js'
 
 export interface AgyToolUpdateCallbacks {
   sessionId: string | undefined
@@ -33,8 +37,8 @@ export class AgyToolTracker {
   private readonly tools = new Map<string, ToolState>()
   private readonly subagents: AgySubagentTracker
 
-  constructor(subagentPollMs?: number) {
-    this.subagents = new AgySubagentTracker(subagentPollMs)
+  constructor(subagentOptions?: number | AgySubagentTrackerOptions) {
+    this.subagents = new AgySubagentTracker(subagentOptions)
   }
 
   pathOf(toolCallId: string): string | undefined {
@@ -58,6 +62,7 @@ export class AgyToolTracker {
     if (rawId.length === 0) return
     const id = rawId.slice(0, 128)
     const previous = this.tools.get(id)
+    const wasTrackedSubagent = this.subagents.isTracked(id)
     const childPrefix =
       previous?.childConvId !== undefined
         ? { childConvId: previous.childConvId }
@@ -68,8 +73,8 @@ export class AgyToolTracker {
         ? this.subagents.resolveParentToolId(childPrefix.childConvId, cb)
         : undefined)
 
-    // 仅主会话工具首次出现时冲刷主思考块，避免子代理工具把主思考块切碎。
-    if (previous === undefined && parentId === undefined) cb.onFirstSeen()
+    // 仅主会话工具首次出现时冲刷主思考块，避免子代理工具或已接管子代理的重复更新把主思考块切碎。
+    if (previous === undefined && parentId === undefined && !wasTrackedSubagent) cb.onFirstSeen()
 
     const state = buildAgyToolState(update, previous)
     if (parentId !== undefined) state.parentId = parentId
@@ -100,9 +105,12 @@ export class AgyToolTracker {
         this.tools.delete(id)
         return
       }
-      if (state.name.toLowerCase() === 'send_message') {
+      if (previous === undefined && state.name.toLowerCase() === 'send_message') {
         const recipient = stringField(rawInput.Recipient) ?? stringField(rawInput.recipient)
-        if (recipient !== undefined) this.subagents.noteMessageToChild(recipient, cb)
+        if (recipient !== undefined) {
+          state.sentMessageToChild = true
+          this.subagents.noteMessageToChild(recipient, cb)
+        }
       }
     }
 
@@ -170,6 +178,11 @@ export class AgyToolTracker {
         return
       }
       if (status === 'succeeded') {
+        if (this.subagents.isLaunchCompleted(id)) {
+          this.tools.delete(id)
+          return
+        }
+        const isDirectCompleted = previous === undefined && !wasTrackedSubagent
         const { metadataChanged } = this.subagents.registerSpawn(
           {
             toolId: id,
@@ -184,7 +197,14 @@ export class AgyToolTracker {
           },
           cb,
         )
-        if (this.subagents.handleLaunchCompleted(id, extractedChildRef, cb, metadataChanged)) {
+        if (
+          this.subagents.handleLaunchCompleted(
+            id,
+            extractedChildRef,
+            cb,
+            metadataChanged || isDirectCompleted,
+          )
+        ) {
           this.tools.delete(id)
           return
         }

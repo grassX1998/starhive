@@ -18,9 +18,13 @@ import { DesktopIdentityVault } from './identityVault.js'
 import {
   attachToLocalBroker,
   probeLocalBroker,
+  readWindowsControlEndpoint,
+  resolveBrokerControlConnection,
   resolveBrokerControlEndpoint,
+  sendLocalBrokerControlCommand,
 } from './localBrokerProbe.js'
 import {
+  DESKTOP_APP_CSP,
   DESKTOP_APP_ORIGIN,
   DESKTOP_SESSION_COOKIE,
   DESKTOP_SPLASH_PATH,
@@ -115,20 +119,44 @@ describe('M3 apps/desktop unit, security & integration tests', () => {
     expect(resolveSafeStaticPath(webDir, '/%2e%2e/%2e%2e/etc/passwd')).toBeNull()
     expect(resolveSafeStaticPath(webDir, '/leak.txt')).toBeNull()
 
-    // Splash page served over starhive-app://app/__desktop/splash (no file:// needed)
+    // Splash page served over starhive-app://app/__desktop/splash with CSP & security headers
     const splashRes = await handleDesktopProtocolRequest(
       new Request(`${DESKTOP_APP_ORIGIN}${DESKTOP_SPLASH_PATH}?mode=loading`),
       { webDir, splashHtmlPath: splashPath, getTarget: () => null },
     )
     expect(splashRes.status).toBe(200)
+    expect(splashRes.headers.get('content-security-policy')).toBe(DESKTOP_APP_CSP)
+    expect(splashRes.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(splashRes.headers.get('x-frame-options')).toBe('DENY')
     expect(await splashRes.text()).toContain('<body>splash</body>')
 
-    // Wrong host -> 403; backend not ready -> 503
-    const badHost = await handleDesktopProtocolRequest(new Request('starhive-app://evil/api/gateway'), {
-      webDir,
-      getTarget: () => null,
-    })
-    expect(badHost.status).toBe(403)
+    // Static SPA index also carries CSP & security headers
+    const indexRes = await handleDesktopProtocolRequest(
+      new Request(`${DESKTOP_APP_ORIGIN}/`),
+      { webDir, getTarget: () => null },
+    )
+    expect(indexRes.status).toBe(200)
+    expect(indexRes.headers.get('content-security-policy')).toContain("object-src 'none'")
+    expect(indexRes.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(indexRes.headers.get('x-frame-options')).toBe('DENY')
+
+    // Wrong host / port / userinfo -> 403; backend not ready -> 503
+    for (const badUrl of [
+      'starhive-app://evil/api/gateway',
+      'starhive-app://app:8080/api/gateway',
+      'starhive-app://user:pass@app/api/gateway',
+    ]) {
+      const fakeReq = {
+        url: badUrl,
+        method: 'GET',
+        headers: new Headers(),
+      } as unknown as Request
+      const badHost = await handleDesktopProtocolRequest(fakeReq, {
+        webDir,
+        getTarget: () => null,
+      })
+      expect(badHost.status).toBe(403)
+    }
     const unavail = await handleDesktopProtocolRequest(new Request(`${DESKTOP_APP_ORIGIN}/api/gateway`), {
       webDir,
       getTarget: () => null,
@@ -180,11 +208,38 @@ describe('M3 apps/desktop unit, security & integration tests', () => {
     expect(seenFeatures).toBe('chat.v3,task.v1')
     expect(apiRes.headers.get('set-cookie')).toBeNull()
 
-    const res204 = await handleDesktopProtocolRequest(
+    // Non-GET/HEAD /api/* requires Origin === DESKTOP_APP_ORIGIN or Sec-Fetch-Site === 'same-origin'
+    const csrfBlocked = await handleDesktopProtocolRequest(
       new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, { method: 'DELETE' }),
       { webDir, getTarget: () => target },
     )
+    expect(csrfBlocked.status).toBe(403)
+    const crossOriginBlocked = await handleDesktopProtocolRequest(
+      new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, {
+        method: 'POST',
+        headers: { origin: 'https://evil.example' },
+      }),
+      { webDir, getTarget: () => target },
+    )
+    expect(crossOriginBlocked.status).toBe(403)
+
+    const res204 = await handleDesktopProtocolRequest(
+      new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, {
+        method: 'DELETE',
+        headers: { origin: DESKTOP_APP_ORIGIN },
+      }),
+      { webDir, getTarget: () => target },
+    )
     expect(res204.status).toBe(204)
+
+    const resSameOriginFetch = await handleDesktopProtocolRequest(
+      new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, {
+        method: 'DELETE',
+        headers: { 'sec-fetch-site': 'same-origin' },
+      }),
+      { webDir, getTarget: () => target },
+    )
+    expect(resSameOriginFetch.status).toBe(204)
 
     const resHead = await handleDesktopProtocolRequest(
       new Request(`${DESKTOP_APP_ORIGIN}/api/info`, { method: 'HEAD' }),
@@ -210,11 +265,15 @@ describe('M3 apps/desktop unit, security & integration tests', () => {
       expect(allowed['Host']).toBe(`127.0.0.1:${addr.port}`)
     }
 
-    // Main process webRequest filter must not use invalid Chromium port wildcard `:*`
+    // Main process security & lifecycle invariants
     const mainSrc = readFileSync(new URL('./main.ts', import.meta.url), 'utf8')
     expect(mainSrc).not.toContain('ws://127.0.0.1:*/*')
     expect(mainSrc).toContain("urls: ['ws://127.0.0.1/*', 'http://127.0.0.1/*']")
     expect(mainSrc).toContain('trafficLightPosition:')
+    expect(mainSrc).toContain('event.senderFrame !== mainFrame')
+    expect(mainSrc).toContain('net.fetch')
+    expect(mainSrc).toContain('enqueueBackendTransition')
+    expect(mainSrc).not.toMatch(/starhive:attachLocalBroker['"],\s*async\s*\(event,\s*brokerRoot/)
 
     // Cross-origin iframe inside same mainWin must NOT receive secret
     const iframeAttack = rewriteDesktopBackendHeaders(
@@ -344,6 +403,84 @@ describe('M3 apps/desktop unit, security & integration tests', () => {
     expect(gwRes.status).toBe(200)
     expect(seenSessionCookie).toBe('starhive_session=real-session-token-xyz')
     expect(await gwRes.json()).toEqual({ attached: true })
+
+    // Windows control.endpoint.json reader + auth token transmission + fallback
+    const winRoot = mkdtempSync(join(tmpdir(), 'starhive-win-ctrl-'))
+    cleanups.push(() => rmSync(winRoot, { recursive: true, force: true }))
+    expect(readWindowsControlEndpoint(winRoot)).toBeNull()
+    expect(resolveBrokerControlConnection(winRoot, 'win32')).toEqual({
+      endpoint: resolveBrokerControlEndpoint(winRoot, 'win32'),
+    })
+    mkdirSync(join(winRoot, 'state'), { recursive: true })
+    const unixTestSock = join(winRoot, 'state', 'auth-test.sock')
+    writeFileSync(
+      join(winRoot, 'state', 'control.endpoint.json'),
+      JSON.stringify({ endpoint: unixTestSock, token: 'win-secret-token-42' }),
+    )
+    expect(readWindowsControlEndpoint(winRoot)).toEqual({
+      endpoint: unixTestSock,
+      token: 'win-secret-token-42',
+    })
+    expect(resolveBrokerControlConnection(winRoot, 'win32')).toEqual({
+      endpoint: unixTestSock,
+      authToken: 'win-secret-token-42',
+    })
+    const { createServer: createNetServer } = await import('node:net')
+    let receivedPayload: Record<string, unknown> | null = null
+    const mockAuthSrv = createNetServer(sock => {
+      let buf = ''
+      sock.on('data', chunk => {
+        buf += chunk.toString('utf8')
+        if (!buf.includes('\n')) return
+        receivedPayload = JSON.parse(buf.trim()) as Record<string, unknown>
+        sock.end(`${JSON.stringify({ id: receivedPayload['id'], ok: true, body: { ok: true } })}\n`)
+      })
+    })
+    await new Promise<void>(r => mockAuthSrv.listen(unixTestSock, r))
+    cleanups.push(() => new Promise<void>(r => mockAuthSrv.close(() => r())))
+    const authRes = await sendLocalBrokerControlCommand(
+      unixTestSock,
+      'web.status',
+      undefined,
+      1_500,
+      'win-secret-token-42',
+    )
+    expect(authRes.ok).toBe(true)
+    expect(receivedPayload?.['auth']).toBe('win-secret-token-42')
+
+    // Production attachToLocalBroker rejects plaintext http:// and non-loopback hosts by default
+    const insecureRoot = mkdtempSync(join(tmpdir(), 'starhive-insecure-ctrl-'))
+    cleanups.push(() => rmSync(insecureRoot, { recursive: true, force: true }))
+    let attachUrlToReturn = 'http://127.0.0.1:8443'
+    let attachPinToReturn: string | undefined = serverPin
+    const insecureCtrl = new LocalControlServer({
+      root: insecureRoot,
+      handler: async action => {
+        if (action === 'web.desktopAttach') {
+          return {
+            url: attachUrlToReturn,
+            ticket: 'tok',
+            ...(attachPinToReturn !== undefined ? { serverPin: attachPinToReturn } : {}),
+          }
+        }
+        throw new Error(`unexpected ${action}`)
+      },
+    })
+    await insecureCtrl.listen()
+    cleanups.push(() => insecureCtrl.close())
+
+    await expect(attachToLocalBroker({ brokerRoot: insecureRoot, platform: 'linux' })).rejects.toThrow(
+      /requires HTTPS/,
+    )
+    attachUrlToReturn = 'https://192.0.2.1:8443'
+    await expect(attachToLocalBroker({ brokerRoot: insecureRoot, platform: 'linux' })).rejects.toThrow(
+      /loopback 127\.0\.0\.1/,
+    )
+    attachUrlToReturn = `https://127.0.0.1:${httpsPort}`
+    attachPinToReturn = 'invalid-pin'
+    await expect(attachToLocalBroker({ brokerRoot: insecureRoot, platform: 'linux' })).rejects.toThrow(
+      /serverPin/,
+    )
   })
 
   it('builds zero-native desktop-host.mjs + CJS dist/preload.cjs, runs IPC handshake, and handles crash/updater states', async () => {

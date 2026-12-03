@@ -13,6 +13,7 @@
  * launcher 是纯 JS，平台记为 any；gateway 只产出 linux-x64。
  * 另写 dist/release-signing.pub.pem；私钥永不打印。
  */
+import { createHash, createPrivateKey, createPublicKey } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -109,6 +110,25 @@ export function decodeSigningKeyEnv(raw) {
   throw new Error('STARHIVE_RELEASE_SIGNING_KEY must be a PEM private key or base64-encoded PEM')
 }
 
+/** 仅在内存中从 Ed25519 私钥派生公钥 PEM 与 16 位指纹，绝不将环境变量私钥落盘临时目录。 */
+export function deriveSigningKeyInfoFromPem(privateKeyPem) {
+  const privateKey = createPrivateKey(privateKeyPem)
+  if (privateKey.asymmetricKeyType !== 'ed25519') {
+    throw new Error('STARHIVE_RELEASE_SIGNING_KEY must be an Ed25519 private key')
+  }
+  const publicKey = createPublicKey(privateKey)
+  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString()
+  const spkiDer = publicKey.export({ type: 'spki', format: 'der' })
+  const fingerprint = createHash('sha256').update(spkiDer).digest('hex').slice(0, 16)
+  return {
+    privateKeyPem,
+    publicKeyPem,
+    fingerprint,
+    created: false,
+    keyPath: 'STARHIVE_RELEASE_SIGNING_KEY',
+  }
+}
+
 export function parseArgs(argv) {
   const options = {
     out: 'dist',
@@ -196,16 +216,21 @@ async function main() {
 
   const stagingRoot = await mkdtemp(join(tmpdir(), 'starhive-release-'))
   try {
-    let keyPath = resolve(expandHome(parsed.key))
+    const keyPath = resolve(expandHome(parsed.key))
     const envPrivateKeyPem = parsed.keyExplicit
       ? undefined
       : decodeSigningKeyEnv(process.env.STARHIVE_RELEASE_SIGNING_KEY)
+
+    let key
+    let privateKeyPem
     if (envPrivateKeyPem !== undefined) {
-      keyPath = join(stagingRoot, 'env-signing.key')
-      await writeFile(keyPath, envPrivateKeyPem, { mode: 0o600 })
+      key = deriveSigningKeyInfoFromPem(envPrivateKeyPem)
+      privateKeyPem = key.privateKeyPem
+    } else {
+      key = await releaseApi.generateSigningKey(keyPath)
+      privateKeyPem = await readFile(key.keyPath, 'utf8')
     }
 
-    const key = await releaseApi.generateSigningKey(keyPath)
     const publicKeyPath = join(outDir, 'release-signing.pub.pem')
     await writeFile(publicKeyPath, key.publicKeyPem, { mode: 0o644 })
     process.stdout.write(
@@ -217,7 +242,6 @@ async function main() {
         `platforms: ${platforms.join(', ')}\n` +
         `cache: ${cacheDir}\n`,
     )
-    const privateKeyPem = await readFile(key.keyPath, 'utf8')
 
     const kinds = parsed.only.length === 0 ? [...ARTIFACT_KINDS] : [...new Set(parsed.only)]
     const builtArtifacts = []

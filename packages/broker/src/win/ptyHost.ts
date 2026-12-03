@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, statSync, unlinkSync } from 'node:fs'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import { createServer, type Server, type Socket } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -7,12 +7,19 @@ import { StringDecoder } from 'node:string_decoder'
 import type { SessionInfo, SessionKind } from '@starhive/protocol'
 
 import { resolveWindowsDefaultShell } from '../sessionBackend.js'
+import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 
 export const PTY_HOST_RING_BYTES = 256 * 1024
 export const PTY_HOST_MAX_SESSIONS = 128
+export const PTY_HOST_MAX_SUBSCRIBER_BACKLOG_BYTES = 4 * 1024 * 1024
 const MAX_LINE_BUFFER_CHARS = 1024 * 1024
 
-export type PtyHostErrorCode = 'NOT_FOUND' | 'CONFLICT' | 'BAD_REQUEST' | 'INTERNAL'
+export type PtyHostErrorCode =
+  | 'NOT_FOUND'
+  | 'CONFLICT'
+  | 'BAD_REQUEST'
+  | 'UNAUTHORIZED'
+  | 'INTERNAL'
 
 class PtyHostError extends Error {
   constructor(
@@ -45,6 +52,12 @@ export interface PtyHostRequest {
   id: string
   action: 'ping' | 'list' | 'create' | 'kill' | 'has' | 'attach' | 'detach' | 'write' | 'resize'
   params?: Record<string, unknown>
+  auth?: string
+}
+
+export interface PtyHostEndpointDescriptor {
+  endpoint: string
+  token: string
 }
 
 export interface PtyHostResponse {
@@ -65,6 +78,7 @@ interface HostedSession {
   ring: Buffer
   subscribers: Set<Socket>
   internal: boolean
+  exited: boolean
 }
 
 /** 计算 `starhive-pty-host` 通信管道端点（Windows Named Pipe / POSIX 测试 Unix Socket）。 */
@@ -78,6 +92,44 @@ export function resolvePtyHostEndpoint(
     return `\\\\.\\pipe\\starhive-pty-host-${hash}`
   }
   return join(normalized, 'state', 'pty-host.sock')
+}
+
+export function ptyHostEndpointFilePath(root: string): string {
+  return join(resolve(root), 'state', 'pty-host.endpoint.json')
+}
+
+export function isNamedPipeEndpoint(endpoint: string): boolean {
+  return endpoint.startsWith('\\\\.\\pipe\\')
+}
+
+export function createRandomPtyHostPipePath(baseEndpoint: string): string {
+  return `${baseEndpoint}-${randomBytes(8).toString('hex')}`
+}
+
+export function readPtyHostEndpointFile(filePath: string): PtyHostEndpointDescriptor | null {
+  if (!existsSync(filePath)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<PtyHostEndpointDescriptor>
+    if (
+      typeof parsed.endpoint === 'string' &&
+      parsed.endpoint.length > 0 &&
+      typeof parsed.token === 'string' &&
+      parsed.token.length > 0
+    ) {
+      return { endpoint: parsed.endpoint, token: parsed.token }
+    }
+  } catch {
+    // 忽略损坏或尚未落盘的文件。
+  }
+  return null
+}
+
+function verifyPtyAuthToken(provided: unknown, expected: string): boolean {
+  if (typeof provided !== 'string' || provided.length === 0) return false
+  const a = Buffer.from(provided, 'utf8')
+  const b = Buffer.from(expected, 'utf8')
+  if (a.byteLength !== b.byteLength) return false
+  return timingSafeEqual(a, b)
 }
 
 function trimLeadingUtf8Continuation(buf: Buffer): Buffer {
@@ -126,12 +178,22 @@ function sanitizeEnv(base: NodeJS.ProcessEnv, extra: unknown): Record<string, st
   return out
 }
 
-function sendLine(socket: Socket, payload: PtyHostResponse): void {
-  if (socket.destroyed || !socket.writable) return
+function sendLine(
+  socket: Socket,
+  payload: PtyHostResponse,
+  maxBacklogBytes = PTY_HOST_MAX_SUBSCRIBER_BACKLOG_BYTES,
+): boolean {
+  if (socket.destroyed || !socket.writable) return false
+  if (socket.writableLength > maxBacklogBytes) {
+    socket.destroy()
+    return false
+  }
   try {
     socket.write(`${JSON.stringify(payload)}\n`)
+    return true
   } catch {
     // ignore broken pipe
+    return false
   }
 }
 
@@ -139,14 +201,19 @@ function sendLine(socket: Socket, payload: PtyHostResponse): void {
  * Windows 原生 ConPTY 独立保活宿主（`starhive-pty-host`）：
  * - 托管所有 ConPTY 终端进程与 256 KiB UTF-8 安全输出回放环缓冲；
  * - Broker 重启或热更新时独立保活不中断任何运行中的终端与 Agent 会话；
- * - 通过 Windows Named Pipe（`exclusive: true`，测试环境可用 Unix Socket）与 Broker 通信。
+ * - 通过随机 Windows Named Pipe（`exclusive: true`）+ 32 字节随机 token 认证（测试环境可用 Unix Socket）与 Broker 通信。
  */
 export class WindowsPtyHostServer {
-  private readonly endpoint: string
+  private endpoint: string
   private readonly spawnPty: PtySpawner
   private readonly ringLimit: number
   private readonly maxSessions: number
+  private readonly maxSubscriberBacklogBytes: number
   private readonly platform: NodeJS.Platform
+  private readonly endpointFile: string | null
+  private readonly forceTokenAuth: boolean
+  private authToken: string | null = null
+  private wroteEndpointFile = false
   private readonly sessions = new Map<string, HostedSession>()
   private readonly sockets = new Set<Socket>()
   private server: Server | null = null
@@ -154,24 +221,42 @@ export class WindowsPtyHostServer {
   constructor(options: {
     endpoint: string
     spawnPty: PtySpawner
+    root?: string
+    endpointFilePath?: string
+    requireTokenAuth?: boolean
     ringLimitBytes?: number
     maxSessions?: number
+    maxSubscriberBacklogBytes?: number
     platform?: NodeJS.Platform
   }) {
     this.endpoint = options.endpoint
     this.spawnPty = options.spawnPty
     this.ringLimit = Math.max(1024, options.ringLimitBytes ?? PTY_HOST_RING_BYTES)
     this.maxSessions = Math.max(1, options.maxSessions ?? PTY_HOST_MAX_SESSIONS)
+    this.maxSubscriberBacklogBytes = Math.max(
+      1024,
+      options.maxSubscriberBacklogBytes ?? PTY_HOST_MAX_SUBSCRIBER_BACKLOG_BYTES,
+    )
     this.platform = options.platform ?? process.platform
+    this.endpointFile =
+      options.endpointFilePath ??
+      (options.root !== undefined ? ptyHostEndpointFilePath(options.root) : null)
+    this.forceTokenAuth = options.requireTokenAuth === true
   }
 
   get address(): string {
     return this.endpoint
   }
 
+  get token(): string | null {
+    return this.authToken
+  }
+
   async listen(): Promise<void> {
-    const isNamedPipe = this.endpoint.startsWith('\\\\.\\pipe\\')
-    if (!isNamedPipe) {
+    const isNamedPipe = isNamedPipeEndpoint(this.endpoint)
+    if (isNamedPipe) {
+      this.endpoint = createRandomPtyHostPipePath(this.endpoint)
+    } else {
       mkdirSync(dirname(this.endpoint), { recursive: true, mode: 0o700 })
       if (existsSync(this.endpoint)) {
         try {
@@ -181,12 +266,23 @@ export class WindowsPtyHostServer {
         }
       }
     }
+    const useAuth = isNamedPipe || this.forceTokenAuth
+    this.authToken = useAuth ? randomBytes(32).toString('hex') : null
+
     await new Promise<void>((resolveListen, rejectListen) => {
       const server = createServer(socket => this.handleSocket(socket))
       server.once('error', rejectListen)
       const target = isNamedPipe ? { path: this.endpoint, exclusive: true } : this.endpoint
       server.listen(target, () => {
         server.off('error', rejectListen)
+        if (this.authToken !== null && this.endpointFile !== null) {
+          atomicWriteJsonSync(
+            this.endpointFile,
+            { endpoint: this.endpoint, token: this.authToken },
+            0o600,
+          )
+          this.wroteEndpointFile = true
+        }
         this.server = server
         resolveListen()
       })
@@ -219,7 +315,16 @@ export class WindowsPtyHostServer {
     if (srv !== null) {
       await new Promise<void>(r => srv.close(() => r()))
     }
-    if (!this.endpoint.startsWith('\\\\.\\pipe\\') && existsSync(this.endpoint)) {
+    if (this.wroteEndpointFile && this.endpointFile !== null && existsSync(this.endpointFile)) {
+      try {
+        unlinkSync(this.endpointFile)
+      } catch {
+        // ignore
+      }
+    }
+    this.wroteEndpointFile = false
+    this.authToken = null
+    if (!isNamedPipeEndpoint(this.endpoint) && existsSync(this.endpoint)) {
       try {
         unlinkSync(this.endpoint)
       } catch {
@@ -270,9 +375,21 @@ export class WindowsPtyHostServer {
         errorCode: 'BAD_REQUEST',
         error: 'invalid JSON',
       })
+      if (this.authToken !== null) socket.end()
       return
     }
     const id = typeof req.id === 'string' ? req.id : ''
+    if (this.authToken !== null && !verifyPtyAuthToken(req.auth, this.authToken)) {
+      sendLine(socket, {
+        type: 'res',
+        id,
+        ok: false,
+        errorCode: 'UNAUTHORIZED',
+        error: 'UNAUTHORIZED',
+      })
+      socket.end()
+      return
+    }
     const p = req.params ?? {}
     try {
       const body = this.handleAction(socket, req.action, p)
@@ -288,6 +405,17 @@ export class WindowsPtyHostServer {
         error: error instanceof Error ? error.message : String(error),
       })
     }
+  }
+
+  private broadcastExit(entry: HostedSession, name: string, exitCode: number): void {
+    if (entry.exited) return
+    entry.exited = true
+    this.sessions.delete(name)
+    for (const sub of [...entry.subscribers]) {
+      sendLine(sub, { type: 'exit', name, exitCode }, this.maxSubscriberBacklogBytes)
+    }
+    entry.subscribers.clear()
+    entry.info.attachedClients = 0
   }
 
   private handleAction(
@@ -380,6 +508,7 @@ export class WindowsPtyHostServer {
           ring: Buffer.alloc(0),
           subscribers: new Set(),
           internal,
+          exited: false,
         }
         this.sessions.set(name, entry)
 
@@ -387,16 +516,20 @@ export class WindowsPtyHostServer {
           const buf = Buffer.from(data, 'utf8')
           entry.ring = appendRing(entry.ring, buf, this.ringLimit)
           const b64 = buf.toString('base64')
-          for (const sub of entry.subscribers) {
-            sendLine(sub, { type: 'data', name, dataB64: b64 })
+          for (const sub of [...entry.subscribers]) {
+            const ok = sendLine(
+              sub,
+              { type: 'data', name, dataB64: b64 },
+              this.maxSubscriberBacklogBytes,
+            )
+            if (!ok) {
+              entry.subscribers.delete(sub)
+              entry.info.attachedClients = entry.subscribers.size
+            }
           }
         })
         pty.onExit(({ exitCode }) => {
-          this.sessions.delete(name)
-          for (const sub of entry.subscribers) {
-            sendLine(sub, { type: 'exit', name, exitCode })
-          }
-          entry.subscribers.clear()
+          this.broadcastExit(entry, name, exitCode)
         })
         return { session: info }
       }
@@ -404,12 +537,12 @@ export class WindowsPtyHostServer {
         const name = String(params['name'] ?? '')
         const entry = this.sessions.get(name)
         if (!entry) throw new PtyHostError('NOT_FOUND', `session not found: ${name}`)
-        this.sessions.delete(name)
         try {
           entry.pty.kill()
         } catch {
           // ignore
         }
+        this.broadcastExit(entry, name, -1)
         return { ok: true }
       }
       case 'attach': {

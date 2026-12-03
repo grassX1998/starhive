@@ -224,11 +224,16 @@ async function joinRelayTailnet(options, paths, hub) {
   }
   log('Step 3: relay joins tailnet')
   if (!existsSync(packagePath)) throw new Error(`tailscale package not found: ${packagePath}`)
-  if (!existsSync(hub.caCert)) throw new Error(`hub CA not found: ${hub.caCert}`)
+  const caCertPath = existsSync(hub.caCert)
+    ? hub.caCert
+    : existsSync(join(options.caDir, 'ca.crt'))
+      ? join(options.caDir, 'ca.crt')
+      : join(hub.bootstrapDir, 'ca.crt')
+  if (!existsSync(caCertPath)) throw new Error(`CA certificate not found: ${caCertPath}`)
   const authKey = await createRelayPreAuthKey(options, hub)
   const payload = packPayload({
     'tailscale.tgz': readFileSync(packagePath),
-    'starhive-net.crt': readFileSync(hub.caCert),
+    'starhive-net.crt': readFileSync(caCertPath),
     authkey: Buffer.from(authKey),
     'tailscaled.service': Buffer.from(TAILSCALED_UNIT),
   })
@@ -281,14 +286,21 @@ echo "derper started"
 }
 
 function issueDerpCert(options, paths) {
-  const gatewayMain = hubPaths(options.hubRoot).gatewayMain
+  const installed = hubPaths(options.hubRoot).gatewayMain
+  const repoBuilt = join(repoRoot, 'packages', 'broker', 'dist', 'main.mjs')
+  const brokerMain = existsSync(installed) ? installed : existsSync(repoBuilt) ? repoBuilt : installed
   const outDir = paths.derpCertDir
   if (options.dryRun) {
     log(`[dry-run] tls issue --out ${outDir} --name ${options.publicIp} --san ${options.publicIp}`)
     return
   }
+  if (!existsSync(brokerMain)) {
+    throw new Error(
+      `broker entry not found: ${brokerMain}（请先安装/部署 Zero-Hub broker，或指定 --broker-root）`,
+    )
+  }
   run(process.execPath, [
-    gatewayMain,
+    brokerMain,
     'tls',
     'issue',
     '--out',

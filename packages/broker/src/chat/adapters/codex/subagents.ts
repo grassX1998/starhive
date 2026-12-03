@@ -37,6 +37,8 @@ export class CodexSubagentUsageTracker {
   private readonly toolChildThreads = new Map<string, string[]>()
   /** 仍在后台运行的 collab 工具卡（spawnAgent 等），等待子线程结束后推进终态。 */
   private readonly runningCollabCards = new Map<string, TrackedCollabCard>()
+  /** 已提前收到 `turn/completed` 等终态通知的子线程（value 表示是否失败），防早到事件导致卡片永久卡 running。 */
+  private readonly finishedChildThreads = new Map<string, boolean>()
 
   constructor(private readonly host: CodexSubagentUsageHost) {}
 
@@ -49,6 +51,21 @@ export class CodexSubagentUsageTracker {
     this.childActiveTurns.clear()
     this.toolChildThreads.clear()
     this.runningCollabCards.clear()
+    this.finishedChildThreads.clear()
+  }
+
+  /** 引擎退出或会话关闭时统一将尚未结束的 collab 子代理卡片收尾为 failed。 */
+  failRunningCards(output: string): void {
+    for (const [toolId, card] of [...this.runningCollabCards]) {
+      this.runningCollabCards.delete(toolId)
+      this.host.emitEvent({
+        ...card.event,
+        status: 'failed',
+        output,
+        durationMs: Math.max(0, Date.now() - card.startedAt),
+      })
+    }
+    this.childActiveTurns.clear()
   }
 
   activeChildTurns(): Array<{ threadId: string; turnId: string }> {
@@ -113,6 +130,7 @@ export class CodexSubagentUsageTracker {
           : undefined
     if (turnId !== undefined && method !== 'turn/completed') {
       this.noteChildThread(childThreadId)
+      this.finishedChildThreads.delete(childThreadId)
       this.childActiveTurns.set(childThreadId, turnId)
     }
     if (method === 'thread/started') {
@@ -121,6 +139,7 @@ export class CodexSubagentUsageTracker {
         thread !== null && typeof thread.model === 'string' && thread.model.length > 0
           ? thread.model
           : undefined
+      this.finishedChildThreads.delete(childThreadId)
       this.noteChildThread(childThreadId, model)
       return
     }
@@ -200,30 +219,48 @@ export class CodexSubagentUsageTracker {
     }
   }
 
-  /** 记录仍在运行中的 collab 工具卡，待其关联子线程完成后再推进终态。 */
+  /**
+   * 记录仍在运行中的 collab 工具卡，待其关联子线程完成后再推进终态。
+   * 若关联子线程均已提前收到 `turn/completed`，直接返回终态事件避免永久卡 `running`。
+   */
   trackRunningCollabCard(
     event: Extract<AdapterEvent, { type: 'tool_call' }>,
     params: Record<string, unknown>,
     startedAt: number,
-  ): void {
+  ): Extract<AdapterEvent, { type: 'tool_call' }> {
     const item = isRecord(params.item) ? params.item : null
-    if (item === null || item.type !== 'collabAgentToolCall') return
+    if (item === null || item.type !== 'collabAgentToolCall') return event
     const states = isRecord(item.agentsStates) ? item.agentsStates : {}
     const pendingReceivers = new Set<string>()
+    let matchedRunning = 0
+    let earlyFailed = false
     for (const [childId, rawState] of Object.entries(states)) {
       const status =
         isRecord(rawState) && typeof rawState.status === 'string' ? rawState.status : ''
       if (status === 'running' || status === 'pendingInit' || status === 'in_progress') {
-        pendingReceivers.add(childId)
+        matchedRunning += 1
+        if (this.finishedChildThreads.has(childId)) {
+          if (this.finishedChildThreads.get(childId) === true) earlyFailed = true
+        } else {
+          pendingReceivers.add(childId)
+        }
       }
     }
-    if (pendingReceivers.size === 0) return
+    if (matchedRunning === 0) return event
+    if (pendingReceivers.size === 0) {
+      return {
+        ...event,
+        status: earlyFailed ? 'failed' : 'succeeded',
+        durationMs: Math.max(0, Date.now() - startedAt),
+      }
+    }
     this.runningCollabCards.set(event.id, {
       event,
       pendingReceivers,
-      failed: false,
+      failed: earlyFailed,
       startedAt,
     })
+    return event
   }
 
   trackSubagentActivity(params: Record<string, unknown>, completed: boolean): void {
@@ -241,6 +278,9 @@ export class CodexSubagentUsageTracker {
   }
 
   private markChildFinished(childId: string, failed: boolean): void {
+    if (childId.length > 0 && (this.finishedChildThreads.has(childId) || this.finishedChildThreads.size < 512)) {
+      this.finishedChildThreads.set(childId, failed)
+    }
     for (const [toolId, card] of this.runningCollabCards) {
       if (!card.pendingReceivers.delete(childId)) continue
       if (failed) card.failed = true

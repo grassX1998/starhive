@@ -226,12 +226,11 @@ export function createReleaseBuilders({ repoRoot, protocolApi, releaseApi }) {
 
   async function readManifestPayload(kind, version, platform) {
     const names = {
-      gateway: '@starhive/gateway',
       broker: '@starhive/broker',
       runtime: '@starhive/runtime',
       launcher: '@starhive/launcher',
     }
-    // launcher 是纯 JS，标记 any；gateway 只构建 linux-x64；其余按目标平台。
+    // launcher 是纯 JS，标记 any；其余按目标平台。
     const effectivePlatform = kind === 'launcher' ? ANY_PLATFORM : platform
     if (effectivePlatform === undefined) throw new Error(`${kind} artifact requires a platform`)
     // linux-x64 broker 的 node-pty 来自构建机 build/Release，runtime 直接用构建机 Node，

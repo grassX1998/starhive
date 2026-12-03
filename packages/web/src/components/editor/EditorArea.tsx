@@ -564,7 +564,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
           <div ref={mdPreviewRef} className="ed-md-preview">
             {isMermaidPreviewActive ? (
               <div className="md">
-                <MermaidBlock code={doc.content} standalone />
+                <MermaidBlock key={doc.id} code={doc.content} standalone />
               </div>
             ) : (
               <MarkdownView

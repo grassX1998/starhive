@@ -147,7 +147,7 @@ export class OpencodeEventRouter {
       return true
     }
     const rootSessionId = this.ctx.getSessionId()
-    if (this.ctx.shellPoller.hasActiveShell(req.toolId) && rootSessionId !== null) {
+    if (this.ctx.shellPoller.hasExplicitShell(req.toolId) && rootSessionId !== null) {
       try {
         const res = await this.ctx.http.request(
           'POST',
@@ -158,10 +158,19 @@ export class OpencodeEventRouter {
       } catch {
         return false
       }
-      this.ctx.shellPoller.markShellStopped(req.toolId)
-      return true
+      return this.ctx.shellPoller.markShellStopped(req.toolId)
     }
+    // 普通模型 bash 工具不中断整个主会话：仅停止轮询，交由 host 兜底判定解卡。
+    this.ctx.shellPoller.stopShellPoll(req.toolId)
     return false
+  }
+
+  failActiveBackgroundSubagents(reason: string): void {
+    for (const id of this.subagents.activeBackgroundChildIds()) {
+      for (const desc of this.subagents.activeDescendantChildIds(id)) {
+        this.subagents.finishChildSession(desc, 'interrupted', reason)
+      }
+    }
   }
 
   async interruptActiveBackgroundSubagents(timeoutMs = 800): Promise<void> {

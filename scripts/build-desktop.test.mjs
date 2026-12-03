@@ -94,10 +94,11 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
       '--config.extraMetadata.version=0.27.0',
     )
 
-    // Empty secret env vars (e.g. CSC_LINK="" from GitHub Actions) must be stripped so electron-builder never resolves "" to cwd
+    // Empty secret env vars (e.g. CSC_LINK="" from GitHub Actions) and STARHIVE_RELEASE_SIGNING_KEY must be stripped
     const unsignedEnv = buildElectronBuilderEnv(
       {
         PATH: '/usr/bin',
+        STARHIVE_RELEASE_SIGNING_KEY: 'secret-ed25519-key',
         CSC_LINK: '',
         CSC_KEY_PASSWORD: '   ',
         APPLE_ID: 'ci@example.com',
@@ -106,6 +107,7 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
       true,
     )
     expect(unsignedEnv.CSC_IDENTITY_AUTO_DISCOVERY).toBe('false')
+    expect('STARHIVE_RELEASE_SIGNING_KEY' in unsignedEnv).toBe(false)
     expect('CSC_LINK' in unsignedEnv).toBe(false)
     expect('CSC_KEY_PASSWORD' in unsignedEnv).toBe(false)
     expect('APPLE_ID' in unsignedEnv).toBe(false)
@@ -113,15 +115,21 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
     expect(unsignedEnv.PATH).toBe('/usr/bin')
 
     const signedEnv = buildElectronBuilderEnv(
-      { CSC_LINK: 'base64cert', CSC_KEY_PASSWORD: '', APPLE_ID: '  ' },
+      {
+        STARHIVE_RELEASE_SIGNING_KEY: 'secret-ed25519-key',
+        CSC_LINK: 'base64cert',
+        CSC_KEY_PASSWORD: '',
+        APPLE_ID: '  ',
+      },
       false,
     )
+    expect('STARHIVE_RELEASE_SIGNING_KEY' in signedEnv).toBe(false)
     expect(signedEnv.CSC_LINK).toBe('base64cert')
     expect('CSC_KEY_PASSWORD' in signedEnv).toBe(false)
     expect('APPLE_ID' in signedEnv).toBe(false)
   })
 
-  it('assembleReleaseBundle merges POSIX+Windows release-index.json, verifies 4-platform completeness, and rejects filename collisions', async () => {
+  it('assembleReleaseBundle merges POSIX+Windows release-index.json, verifies full 4-platform matrix & index cross-references, and rejects collisions', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'starhive-assemble-'))
     cleanups.push(() => rmSync(tmp, { recursive: true, force: true }))
     const inDir = join(tmp, 'artifacts')
@@ -137,19 +145,49 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
       mkdirSync(d, { recursive: true })
     }
 
+    const writeTriplet = (dir, kind, version, platform) => {
+      const base = `starhive-${kind}-${version}-${platform}`
+      writeFileSync(join(dir, `${base}.tgz`), `${kind}-${platform}`)
+      writeFileSync(
+        join(dir, `${base}.manifest.json`),
+        JSON.stringify({ name: `@starhive/${kind}`, version, platform, sha256: 'a'.repeat(64) }),
+      )
+      writeFileSync(join(dir, `${base}.manifest.sig`), 'sig\n')
+      return {
+        kind,
+        version,
+        platform,
+        filename: `${base}.tgz`,
+        manifestFilename: `${base}.manifest.json`,
+        signatureFilename: `${base}.manifest.sig`,
+      }
+    }
+
     const pubPem = '-----BEGIN PUBLIC KEY-----\nTESTKEY\n-----END PUBLIC KEY-----\n'
     writeFileSync(join(posixDir, 'release-signing.pub.pem'), pubPem)
     writeFileSync(join(winNodeDir, 'release-signing.pub.pem'), pubPem)
+
+    const posixArtifacts = [
+      writeTriplet(posixDir, 'broker', '0.27.0', 'linux-x64'),
+      writeTriplet(posixDir, 'broker', '0.27.0', 'darwin-arm64'),
+      writeTriplet(posixDir, 'broker', '0.27.0', 'darwin-x64'),
+      writeTriplet(posixDir, 'runtime', 'node-v22.22.0-linux-x64', 'linux-x64'),
+      writeTriplet(posixDir, 'runtime', 'node-v22.22.0-darwin-arm64', 'darwin-arm64'),
+      writeTriplet(posixDir, 'runtime', 'node-v22.22.0-darwin-x64', 'darwin-x64'),
+      writeTriplet(posixDir, 'launcher', '0.27.0', 'any'),
+    ]
+    const winArtifacts = [
+      writeTriplet(winNodeDir, 'broker', '0.27.0', 'win32-x64'),
+      writeTriplet(winNodeDir, 'runtime', 'node-v22.22.0-win32-x64', 'win32-x64'),
+    ]
+
     writeFileSync(
       join(posixDir, 'release-index.json'),
       JSON.stringify({
         schemaVersion: 1,
         releaseVersion: '0.27.0',
         signerFingerprint: 'fp-1',
-        artifacts: [
-          { kind: 'broker', platform: 'linux-x64', version: '0.27.0' },
-          { kind: 'launcher', platform: 'any', version: '0.27.0' },
-        ],
+        artifacts: posixArtifacts,
       }),
     )
     writeFileSync(
@@ -158,18 +196,14 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
         schemaVersion: 1,
         releaseVersion: '0.27.0',
         signerFingerprint: 'fp-1',
-        artifacts: [{ kind: 'broker', platform: 'win32-x64', version: '0.27.0' }],
+        artifacts: winArtifacts,
       }),
     )
 
-    writeFileSync(join(posixDir, 'starhive-broker-0.27.0-linux-x64.tgz'), 'lx')
-    writeFileSync(join(posixDir, 'starhive-broker-0.27.0-darwin-arm64.tgz'), 'da')
-    writeFileSync(join(posixDir, 'starhive-broker-0.27.0-darwin-x64.tgz'), 'dx')
-    writeFileSync(join(posixDir, 'starhive-launcher-0.27.0-any.tgz'), 'la')
-    writeFileSync(join(winNodeDir, 'starhive-broker-0.27.0-win32-x64.tgz'), 'wx')
     writeFileSync(join(macDir, 'Starhive-0.27.0-mac-arm64.dmg'), 'm1')
     writeFileSync(join(macDir, 'Starhive-0.27.0-mac-x64.dmg'), 'm2')
     writeFileSync(join(macDir, 'latest-mac.yml'), 'version: 0.27.0\n')
+    writeFileSync(join(macDir, 'install-desktop-mac.sh'), '#!/usr/bin/env bash\n')
     writeFileSync(join(winDeskDir, 'Starhive-Setup-0.27.0-win-x64.exe'), 'w1')
     writeFileSync(join(winDeskDir, 'latest.yml'), 'version: 0.27.0\n')
     writeFileSync(join(bundleDir, 'starhive-desktop-bundle-0.27.0-any.tgz'), 'b1')
@@ -187,8 +221,26 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
     })
     expect(res.files).toContain('release-index.json')
     expect(res.files).toContain('release-signing.pub.pem')
+    expect(res.files).toContain('install-desktop-mac.sh')
     const mergedIndex = JSON.parse(readFileSync(join(outDir, 'release-index.json'), 'utf8'))
-    expect(mergedIndex.artifacts).toHaveLength(3)
+    expect(mergedIndex.artifacts).toHaveLength(9)
+
+    // Missing install-desktop-mac.sh must fail full-matrix check
+    rmSync(join(macDir, 'install-desktop-mac.sh'))
+    await expect(
+      assembleReleaseBundle({ inDir, outDir, version: '0.27.0', requireFullMatrix: true }),
+    ).rejects.toThrow(/install-desktop-mac\.sh/)
+    writeFileSync(join(macDir, 'install-desktop-mac.sh'), '#!/usr/bin/env bash\n')
+
+    // Missing file referenced by release-index.json must fail cross-check
+    rmSync(join(winNodeDir, 'starhive-runtime-node-v22.22.0-win32-x64-win32-x64.manifest.sig'))
+    await expect(
+      assembleReleaseBundle({ inDir, outDir, version: '0.27.0', requireFullMatrix: true }),
+    ).rejects.toThrow(/references missing file/)
+    writeFileSync(
+      join(winNodeDir, 'starhive-runtime-node-v22.22.0-win32-x64-win32-x64.manifest.sig'),
+      'sig\n',
+    )
 
     // Filename collision (e.g. duplicate latest-mac.yml) must throw immediately
     writeFileSync(join(winDeskDir, 'latest-mac.yml'), 'collision')
@@ -197,7 +249,7 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
     ).rejects.toThrow(/Duplicate release asset filename collision: latest-mac\.yml/)
   })
 
-  it('electron-builder config and release workflow enforce macOS+Windows desktop, least privilege & Linux Hub-only policy', () => {
+  it('electron-builder config and release/ci workflows enforce macOS+Windows desktop, least privilege & secret isolation policy', () => {
     expect(builderConfig.mac).toBeDefined()
     expect(builderConfig.afterPack).toBe('./scripts/after-pack.mjs')
     expect(builderConfig.win).toBeDefined()
@@ -205,7 +257,13 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
     expect(builderConfig.publish[0].owner).toBe('grassX1998')
     expect(builderConfig.publish[0].repo).toBe('starhive')
 
+    const ciWorkflow = readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8')
+    expect(ciWorkflow).toMatch(/permissions:\s*\n\s*contents:\s*read/)
+
     const workflow = readFileSync(join(repoRoot, '.github/workflows/release.yml'), 'utf8')
+    expect(workflow).toContain('group: release-publish')
+    expect(workflow).toContain('--prerelease=false')
+    expect(workflow).toContain('--signing-pub-key')
     expect(workflow).toContain('build-node-linux:')
     expect(workflow).toContain('build-node-win:')
     expect(workflow).toContain('build-desktop-mac:')

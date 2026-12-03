@@ -49,19 +49,29 @@ import {
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 
+function resolveBrokerMain(options) {
+  const installed = hubPaths(options.hubRoot).gatewayMain
+  if (existsSync(installed)) return installed
+  const repoBuilt = join(repoRoot, 'packages', 'broker', 'dist', 'main.mjs')
+  if (existsSync(repoBuilt)) return repoBuilt
+  return installed
+}
+
 function issueControlCert(options, paths) {
+  const brokerMain = resolveBrokerMain(options)
   if (options.dryRun) {
     log(
-      `[dry-run] node ${hubPaths(options.hubRoot).gatewayMain} tls issue --out ${paths.frontDir} --name control --san ${options.controlHost} --ca-dir ${options.caDir}`,
+      `[dry-run] node ${brokerMain} tls issue --out ${paths.frontDir} --name control --san ${options.controlHost} --ca-dir ${options.caDir}`,
     )
     return
   }
-  const gatewayMain = hubPaths(options.hubRoot).gatewayMain
-  if (!existsSync(gatewayMain)) {
-    throw new Error(`gateway entry not found: ${gatewayMain}（先运行 install-hub.mjs）`)
+  if (!existsSync(brokerMain)) {
+    throw new Error(
+      `broker entry not found: ${brokerMain}（请先安装/部署 Zero-Hub broker，或指定 --broker-root）`,
+    )
   }
   run(process.execPath, [
-    gatewayMain,
+    brokerMain,
     'tls',
     'issue',
     '--out',
@@ -191,19 +201,30 @@ function ensureApiKey(options, hub, paths) {
   log(`headscale API key written: ${hub.apiKeyFile}`)
 }
 
-function resolveHubPin(options, hub) {
+function resolveHubPin(options, hub, paths) {
   if (options.hubPin !== undefined) {
     if (!PIN_PATTERN.test(options.hubPin)) throw new Error('--hub-pin must look like sha256//<base64>')
     return options.hubPin
   }
   if (options.dryRun) {
-    log('[dry-run] hub pin <- <hub-root>/state/tls/server.crt')
+    log('[dry-run] hub pin <- broker TLS cert (<broker-root>/state/tls/device.crt) or control cert')
     return 'sha256//DRYRUNPIN='
   }
-  if (!existsSync(hub.serverCert)) {
-    throw new Error(`hub certificate not found: ${hub.serverCert}（先运行 install-hub.mjs）`)
+  for (const candidate of [hub.deviceCert, hub.serverCert, paths?.frontCert]) {
+    if (candidate !== undefined && existsSync(candidate)) {
+      return spkiPin(readFileSync(candidate, 'utf8'))
+    }
   }
-  return spkiPin(readFileSync(hub.serverCert, 'utf8'))
+  throw new Error(
+    `node TLS certificate not found（checked ${hub.deviceCert}, ${hub.serverCert}）；请先初始化 Zero-Hub broker 或显式传入 --hub-pin`,
+  )
+}
+
+function resolveCaCertPath(options, hub) {
+  const issuedCa = join(options.caDir, 'ca.crt')
+  if (existsSync(hub.caCert)) return hub.caCert
+  if (existsSync(issuedCa)) return issuedCa
+  throw new Error(`CA certificate not found: ${hub.caCert} / ${issuedCa}`)
 }
 
 function detectHubTailnetUrl() {
@@ -334,14 +355,16 @@ export async function runInit(options) {
   log('Step 6: bootstrap (tailscale package, CA, join.sh)')
   const tailscalePackage = ensureTailscalePackage(options, hub)
   const bootstrapCa = join(hub.bootstrapDir, 'ca.crt')
+  let caCertPath = hub.caCert
   if (!options.dryRun) {
-    if (!existsSync(hub.caCert)) throw new Error(`hub CA not found: ${hub.caCert}`)
-    copyFileSync(hub.caCert, bootstrapCa)
+    caCertPath = resolveCaCertPath(options, hub)
+    mkdirSync(hub.bootstrapDir, { recursive: true, mode: 0o700 })
+    copyFileSync(caCertPath, bootstrapCa)
   }
   const frontPin = options.dryRun
     ? 'sha256//DRYRUNFRONTPIN='
     : spkiPin(readFileSync(paths.frontCert, 'utf8'))
-  const hubPin = resolveHubPin(options, hub)
+  const hubPin = resolveHubPin(options, hub, paths)
   const hubTailnetUrl = resolveHubTailnetUrl(options)
   const tailscaleSha256 = options.dryRun ? '0'.repeat(64) : sha256File(tailscalePackage)
   const joinScript = renderJoinScript({
@@ -353,7 +376,7 @@ export async function runInit(options) {
     darwinPackages: options.dryRun ? [] : collectDarwinPackages(hub.bootstrapDir, controlUrl),
     caPem: options.dryRun
       ? '-----BEGIN CERTIFICATE-----\nDRY RUN\n-----END CERTIFICATE-----'
-      : readFileSync(hub.caCert, 'utf8'),
+      : readFileSync(caCertPath, 'utf8'),
     hubTailnetUrl,
     hubPin,
   })

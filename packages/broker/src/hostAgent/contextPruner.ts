@@ -6,6 +6,7 @@ import type {
 import {
   DEFAULT_HARD_BUDGET_TOKENS,
   DEFAULT_SOFT_BUDGET_TOKENS,
+  safeSliceChars,
   type CompressionSpan,
 } from './store.js'
 import type { LlmMessage } from './types.js'
@@ -39,6 +40,8 @@ export interface PruneContextInput {
   maxHistorySeq?: number
   /** 可选：排除已写入 transcript 的当前轮消息 seq，避免与 liveTailMessage 重复发送。 */
   excludeSeq?: number
+  /** 可选：排除当前轮及尚未执行的并发排队消息 seq 集合（保留已完成回复）。 */
+  excludeSeqs?: ReadonlySet<number>
   softBudgetTokens?: number
   hardBudgetTokens?: number
   archiveDigestCount: number
@@ -77,11 +80,42 @@ function estimateLlmMessageTokens(msg: LlmMessage): number {
   return estimateTokens(msg.text) + toolTokens
 }
 
+function safeSliceTailChars(text: string, maxChars: number): string {
+  if (maxChars <= 0) return ''
+  if (text.length <= maxChars) return text
+  const start = text.length - maxChars
+  const first = text.charCodeAt(start)
+  if (first >= 0xdc00 && first <= 0xdfff) {
+    return text.slice(start + 1)
+  }
+  return text.slice(start)
+}
+
 function clampSingleText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text
-  const head = Math.floor(maxChars * 0.65)
-  const tail = Math.max(0, maxChars - head - 40)
-  return `${text.slice(0, head)}\n…[中间省略 ${text.length - head - tail} 字符]…\n${text.slice(text.length - tail)}`
+  const headLen = Math.floor(maxChars * 0.65)
+  const tailLen = Math.max(0, maxChars - headLen - 40)
+  const headPart = safeSliceChars(text, headLen)
+  const tailPart = safeSliceTailChars(text, tailLen)
+  const omitted = Math.max(0, text.length - headPart.length - tailPart.length)
+  return `${headPart}\n…[中间省略 ${omitted} 字符]…\n${tailPart}`
+}
+
+/** 按 Token 预算循环校准截断，确保全中文等高密度文本也严格满足 estimateTokens <= maxTokens。 */
+function clampTextToTokenBudget(text: string, maxTokens: number): string {
+  if (estimateTokens(text) <= maxTokens) return text
+  let charBudget = Math.max(64, Math.floor((maxTokens - 8) / 0.75))
+  let candidate = clampSingleText(text, charBudget)
+  for (let i = 0; i < 8 && estimateTokens(candidate) > maxTokens && charBudget > 32; i += 1) {
+    const currentTokens = estimateTokens(candidate)
+    const ratio = maxTokens / Math.max(1, currentTokens)
+    charBudget = Math.max(32, Math.floor(charBudget * ratio * 0.9))
+    candidate = clampSingleText(text, charBudget)
+  }
+  while (estimateTokens(candidate) > maxTokens && candidate.length > 32) {
+    candidate = safeSliceChars(candidate, Math.floor(candidate.length * 0.85))
+  }
+  return candidate
 }
 
 /**
@@ -338,6 +372,7 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   const filteredTranscript = input.transcript.filter(item => {
     if (input.maxHistorySeq !== undefined && item.seq > input.maxHistorySeq) return false
     if (input.excludeSeq !== undefined && item.seq === input.excludeSeq) return false
+    if (input.excludeSeqs !== undefined && input.excludeSeqs.has(item.seq)) return false
     return true
   })
 
@@ -432,12 +467,23 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     activeCutoffTurn,
   )
 
+  let fallbackSoftRange: { startSeq: number; endSeq: number } | undefined
+  if (suggestedCompressRange === undefined && totalTurns > 2) {
+    const oldCutoff = totalTurns - 2
+    const oldUncompressed = activeChunks.filter(
+      c => !c.isCompressed && (turnIndexBySeq.get(c.endSeq) ?? totalTurns) <= oldCutoff,
+    )
+    if (oldUncompressed.length > 0) {
+      fallbackSoftRange = {
+        startSeq: oldUncompressed[0]!.startSeq,
+        endSeq: oldUncompressed[oldUncompressed.length - 1]!.endSeq,
+      }
+    }
+  }
+
   const systemTokens = estimateTokens(input.systemPrefix)
   const maxTailTokens = Math.max(512, hardBudget - systemTokens - HARD_DROP_NOTICE_TOKENS_RESERVE)
-  const boundedTailText =
-    estimateTokens(input.liveTailMessage) > maxTailTokens
-      ? clampSingleText(input.liveTailMessage, Math.floor(maxTailTokens * 2.2))
-      : input.liveTailMessage
+  const boundedTailText = clampTextToTokenBudget(input.liveTailMessage, maxTailTokens)
   const tailMessage: LlmMessage = { role: 'user', content: boundedTailText }
   const tailTokens = estimateLlmMessageTokens(tailMessage)
 
@@ -488,8 +534,10 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
 
   const estimatedTokens =
     systemTokens + finalMessages.reduce((sum, m) => sum + estimateLlmMessageTokens(m), 0)
+  const effectiveSuggestedRange =
+    suggestedCompressRange ?? (estimatedTokens >= softBudget ? fallbackSoftRange : undefined)
   const shouldAutoCompress =
-    estimatedTokens >= softBudget || suggestedCompressRange !== undefined
+    estimatedTokens >= softBudget || effectiveSuggestedRange !== undefined
 
   return {
     messages: finalMessages,
@@ -504,7 +552,7 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       ...(input.lastCompressedAt !== undefined ? { lastCompressedAt: input.lastCompressedAt } : {}),
     },
     shouldAutoCompress,
-    ...(suggestedCompressRange !== undefined ? { suggestedCompressRange } : {}),
+    ...(effectiveSuggestedRange !== undefined ? { suggestedCompressRange: effectiveSuggestedRange } : {}),
   }
 }
 

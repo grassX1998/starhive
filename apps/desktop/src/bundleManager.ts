@@ -1,5 +1,4 @@
 import {
-  createWriteStream,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -7,24 +6,34 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
+  type WriteStream,
 } from 'node:fs'
 import { join } from 'node:path'
 
 import {
-  DESKTOP_SHELL_API_VERSION,
   computeFileSha256Hex,
   extractBundleTarGzStrict,
-  parseEd25519PublicKey,
+  loadDesktopBundleTrust,
   sha256HexMatches,
   verifySignedBundleManifest,
   type DesktopBundleManifest,
+  type DesktopBundleTrustConfig,
 } from './bundleCrypto.js'
+export { loadDesktopBundleTrust, type DesktopBundleTrustConfig }
 import {
   DEFAULT_DESKTOP_RELEASE_OWNER,
   DEFAULT_DESKTOP_RELEASE_REPO,
-  compareSemver,
 } from './macSelfUpdater.js'
 import type { DesktopUpdateState } from './types.js'
+import {
+  DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS,
+  DEFAULT_MANIFEST_MAX_BYTES,
+  DEFAULT_MANIFEST_TIMEOUT_MS,
+  compareSemverStrict,
+  fetchWithTimeout,
+  readBoundedResponseBytes,
+  streamResponseToFile,
+} from './updateUtils.js'
 
 export interface DesktopRuntimePaths {
   /** 当前生效的业务版本号（热更后为热更包版本，否则等于壳版本）。 */
@@ -37,11 +46,6 @@ export interface DesktopRuntimePaths {
   hostScriptPath: string
   /** 当前运行时来源：`builtin` 为安装包内置，`bundle` 为热更新槽位。 */
   source: 'builtin' | 'bundle'
-}
-
-export interface DesktopBundleTrustConfig {
-  shellApiVersion: number
-  trustedPublicKeys: string[]
 }
 
 interface BundleStateFile {
@@ -63,57 +67,6 @@ export interface DesktopBundleManagerOptions {
   resourcesDir: string
   userDataDir: string
   shellVersion: string
-}
-
-function readTrustFile(filePath: string): { shellApiVersion?: number; keys: string[] } {
-  if (!existsSync(filePath)) return { keys: [] }
-  try {
-    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as {
-      shellApiVersion?: unknown
-      trustedPublicKeys?: unknown
-    }
-    const keys: string[] = []
-    if (Array.isArray(parsed.trustedPublicKeys)) {
-      for (const item of parsed.trustedPublicKeys) {
-        if (typeof item === 'string' && parseEd25519PublicKey(item) !== null) {
-          keys.push(item.trim())
-        }
-      }
-    }
-    const shellApiVersion =
-      typeof parsed.shellApiVersion === 'number' &&
-      Number.isInteger(parsed.shellApiVersion) &&
-      parsed.shellApiVersion >= 1
-        ? parsed.shellApiVersion
-        : undefined
-    return { ...(shellApiVersion !== undefined ? { shellApiVersion } : {}), keys }
-  } catch {
-    return { keys: [] }
-  }
-}
-
-/**
- * 加载桌面热更新受信 Ed25519 公钥：
- * - 优先从只读打包目录 `resources/bundle-trust.json` 读取内置公钥；
- * - 可选合并 `userData/bundle-trust.json` 中用户显式追加的受信公钥（仅接受合法 Ed25519 公钥）。
- */
-export function loadDesktopBundleTrust(
-  resourcesDir: string,
-  userDataDir: string,
-): DesktopBundleTrustConfig {
-  const builtin = readTrustFile(join(resourcesDir, 'bundle-trust.json'))
-  const user = readTrustFile(join(userDataDir, 'bundle-trust.json'))
-  const seen = new Set<string>()
-  const trustedPublicKeys: string[] = []
-  for (const key of [...builtin.keys, ...user.keys]) {
-    if (seen.has(key)) continue
-    seen.add(key)
-    trustedPublicKeys.push(key)
-  }
-  return {
-    shellApiVersion: builtin.shellApiVersion ?? DESKTOP_SHELL_API_VERSION,
-    trustedPublicKeys,
-  }
 }
 
 function atomicWriteJson(filePath: string, data: unknown): void {
@@ -192,8 +145,9 @@ export class DesktopBundleManager {
   private resolveBundleRuntimeIfValid(version: string | undefined): DesktopRuntimePaths | null {
     if (version === undefined) return null
     if (this.state.badVersions.includes(version)) return null
-    // 若用户已覆盖安装更新的完整 Electron 壳，则不再沿用更旧的热更包。
-    if (compareSemver(version, this.shellVersion) <= 0) return null
+    // 若用户已覆盖安装更新的完整 Electron 壳，或版本号非法，则不再沿用热更包。
+    const cmp = compareSemverStrict(version, this.shellVersion)
+    if (cmp === null || cmp <= 0) return null
     const dir = this.getVersionDir(version)
     const webDir = join(dir, 'web')
     const hostScriptPath = join(dir, 'host', 'desktop-host.mjs')
@@ -207,6 +161,14 @@ export class DesktopBundleManager {
       hostScriptPath,
       source: 'bundle',
     }
+  }
+
+  /** 是否存在尚未通过稳定观察窗口确认的待确认热更新版本。 */
+  hasPendingBundle(): boolean {
+    return (
+      this.state.pendingVersion !== undefined &&
+      this.state.pendingVersion === this.state.activeVersion
+    )
   }
 
   /** 启动时解析运行时：若检测到上次切入的新热更包未完成健康确认（崩溃/异常退出），自动回滚并拉黑。 */
@@ -325,9 +287,19 @@ export class DesktopBundleManager {
     const keep = new Set<string>()
     if (this.state.activeVersion !== undefined) keep.add(this.state.activeVersion)
     if (this.state.previousVersion !== undefined) keep.add(this.state.previousVersion)
-    for (const entry of readdirSync(this.versionsDir)) {
+    let entries: string[]
+    try {
+      entries = readdirSync(this.versionsDir)
+    } catch {
+      return
+    }
+    for (const entry of entries) {
       if (keep.has(entry) || entry.startsWith('.staging-')) continue
-      rmSync(join(this.versionsDir, entry), { recursive: true, force: true })
+      try {
+        rmSync(join(this.versionsDir, entry), { recursive: true, force: true })
+      } catch {
+        // 忽略 Windows 文件锁（EBUSY/EPERM）等瞬时清理异常，绝不因清理旧版触发回滚或拉黑新版。
+      }
     }
   }
 }
@@ -349,9 +321,14 @@ export interface DesktopBundleUpdaterOptions {
   onStateChange: (state: DesktopUpdateState) => void
   onApplyHotBundle: (runtime: DesktopRuntimePaths) => Promise<void>
   fetchImpl?: typeof fetch
+  manifestTimeoutMs?: number
+  downloadIdleTimeoutMs?: number
+  manifestMaxBytes?: number
+  createWriter?: (filePath: string) => WriteStream
 }
 
 export interface DesktopBundleUpdaterController {
+  readonly trustedPublicKeys: readonly string[]
   getState(): DesktopUpdateState
   hasDownloadedUpdate(): boolean
   checkAndDownload(): Promise<BundleCheckOutcome>
@@ -361,8 +338,8 @@ export interface DesktopBundleUpdaterController {
 /**
  * 桌面客户端纯 JS 热更新控制器：
  * - 拉取 `latest-desktop-bundle.json` + `.sig` 并严格 Ed25519 验签；
- * - 若 `shellApiVersion` / `minShellVersion` 超出当前壳能力，返回 `requires-shell-update` 交由上层走整包更新；
- * - 否则流式下载 `.tgz`、校验 SHA-256 并安全解包，点击应用后原地热切换且失败自动回滚。
+ * - 若 `shellApiVersion` / `minShellVersion` 不兼容当前壳，返回 `requires-shell-update` 交由上层走整包更新；
+ * - 否则流式下载 `.tgz`、校验大小与 SHA-256 并安全解包，应用后保留 `pendingVersion` 待上层稳定窗口确认。
  */
 export function createDesktopBundleUpdater(
   options: DesktopBundleUpdaterOptions,
@@ -370,6 +347,9 @@ export function createDesktopBundleUpdater(
   const owner = options.owner ?? DEFAULT_DESKTOP_RELEASE_OWNER
   const repo = options.repo ?? DEFAULT_DESKTOP_RELEASE_REPO
   const fetchFn = options.fetchImpl ?? fetch
+  const manifestTimeoutMs = options.manifestTimeoutMs ?? DEFAULT_MANIFEST_TIMEOUT_MS
+  const downloadIdleTimeoutMs = options.downloadIdleTimeoutMs ?? DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS
+  const manifestMaxBytes = options.manifestMaxBytes ?? DEFAULT_MANIFEST_MAX_BYTES
   const downloadsDir = join(options.userDataDir, 'bundles', 'downloads')
 
   let state: DesktopUpdateState = { status: 'idle' }
@@ -396,35 +376,32 @@ export function createDesktopBundleUpdater(
 
     const downloadUrl = `https://github.com/${owner}/${repo}/releases/download/v${encodeURIComponent(manifest.version)}/${encodeURIComponent(manifest.artifactFile)}`
     const activeVer = options.bundleManager.getActiveRuntime().version
-    const res = await fetchFn(downloadUrl, {
-      redirect: 'follow',
-      headers: { 'user-agent': `Starhive-Desktop/${activeVer}` },
-    })
+    const res = await fetchWithTimeout(
+      fetchFn,
+      downloadUrl,
+      {
+        redirect: 'follow',
+        headers: { 'user-agent': `Starhive-Desktop/${activeVer}` },
+      },
+      downloadIdleTimeoutMs,
+      '下载热更新包',
+    )
     if (!res.ok || res.body === null) {
       throw new Error(`下载热更新包失败（HTTP ${String(res.status)}）`)
     }
 
-    const totalBytes = Number(res.headers.get('content-length') ?? manifest.sizeBytes)
     const partPath = `${tgzPath}.part.${process.pid}.${Date.now()}`
-    const writer = createWriteStream(partPath, { mode: 0o600 })
-    const reader = res.body.getReader()
-    let downloadedBytes = 0
     let lastPercent = -1
-
-    try {
-      for (;;) {
-        const chunk = await reader.read()
-        if (chunk.done) break
-        const buf = Buffer.from(chunk.value)
-        downloadedBytes += buf.byteLength
-        if (!writer.write(buf)) {
-          await new Promise<void>((resolveDrain, rejectDrain) => {
-            writer.once('drain', resolveDrain)
-            writer.once('error', rejectDrain)
-          })
-        }
-        if (totalBytes > 0) {
-          const percent = Math.min(99, Math.round((downloadedBytes / totalBytes) * 100))
+    const downloadedBytes = await streamResponseToFile({
+      res,
+      partPath,
+      maxBytes: manifest.sizeBytes,
+      idleTimeoutMs: downloadIdleTimeoutMs,
+      progressTotalBytes: manifest.sizeBytes,
+      ...(options.createWriter !== undefined ? { createWriter: options.createWriter } : {}),
+      onProgress: (downloaded, total) => {
+        if (total > 0) {
+          const percent = Math.min(99, Math.round((downloaded / total) * 100))
           if (percent !== lastPercent) {
             lastPercent = percent
             updateState({
@@ -435,15 +412,14 @@ export function createDesktopBundleUpdater(
             })
           }
         }
-      }
-      await new Promise<void>((resolveEnd, rejectEnd) => {
-        writer.once('error', rejectEnd)
-        writer.end(() => resolveEnd())
-      })
-    } catch (error) {
-      writer.destroy()
+      },
+    })
+
+    if (downloadedBytes !== manifest.sizeBytes) {
       rmSync(partPath, { force: true })
-      throw error
+      throw new Error(
+        `热更新包下载字节数不匹配（期望 ${String(manifest.sizeBytes)}，实际 ${String(downloadedBytes)}），已中止安装`,
+      )
     }
 
     const actualSha = await computeFileSha256Hex(partPath)
@@ -466,11 +442,29 @@ export function createDesktopBundleUpdater(
         'user-agent': `Starhive-Desktop/${options.bundleManager.getActiveRuntime().version}`,
       }
       const [manifestRes, sigRes] = await Promise.all([
-        fetchFn(`${base}/latest-desktop-bundle.json`, { redirect: 'follow', headers }),
-        fetchFn(`${base}/latest-desktop-bundle.json.sig`, { redirect: 'follow', headers }),
+        fetchWithTimeout(
+          fetchFn,
+          `${base}/latest-desktop-bundle.json`,
+          { redirect: 'follow', headers },
+          manifestTimeoutMs,
+          '获取热更新清单',
+        ),
+        fetchWithTimeout(
+          fetchFn,
+          `${base}/latest-desktop-bundle.json.sig`,
+          { redirect: 'follow', headers },
+          manifestTimeoutMs,
+          '获取热更新签名',
+        ),
       ])
-      if (manifestRes.status === 404 || sigRes.status === 404) {
+      // 区分清单 404 与签名 404：若清单存在但 .sig 为 404，绝不可返回 unavailable 降级！
+      if (manifestRes.status === 404) {
         return { kind: 'unavailable' }
+      }
+      if (sigRes.status === 404) {
+        const msg = '热更新清单签名文件缺失（HTTP 404），已拒绝降级更新'
+        updateState({ status: 'error', error: msg })
+        return { kind: 'error', error: msg }
       }
       if (!manifestRes.ok || !sigRes.ok) {
         const msg = `获取热更新清单失败（HTTP ${String(manifestRes.status)}/${String(sigRes.status)}）`
@@ -478,8 +472,11 @@ export function createDesktopBundleUpdater(
         return { kind: 'error', error: msg }
       }
 
-      const manifestBytes = new Uint8Array(await manifestRes.arrayBuffer())
-      const sigText = (await sigRes.text()).trim()
+      const [manifestBytes, sigBytes] = await Promise.all([
+        readBoundedResponseBytes(manifestRes, manifestMaxBytes, manifestTimeoutMs, '热更新清单'),
+        readBoundedResponseBytes(sigRes, manifestMaxBytes, manifestTimeoutMs, '热更新签名'),
+      ])
+      const sigText = Buffer.from(sigBytes).toString('utf8').trim()
       const verified = verifySignedBundleManifest(
         manifestBytes,
         sigText,
@@ -493,10 +490,15 @@ export function createDesktopBundleUpdater(
       const { manifest, signerFingerprint } = verified
       const activeRuntime = options.bundleManager.getActiveRuntime()
 
-      if (
-        manifest.shellApiVersion > options.shellApiVersion ||
-        compareSemver(activeRuntime.shellVersion, manifest.minShellVersion) < 0
-      ) {
+      const minShellCmp = compareSemverStrict(activeRuntime.shellVersion, manifest.minShellVersion)
+      const versionCmp = compareSemverStrict(manifest.version, activeRuntime.version)
+      if (minShellCmp === null || versionCmp === null) {
+        const msg = `热更新版本号非法（manifest=${manifest.version}, minShell=${manifest.minShellVersion}, current=${activeRuntime.version}）`
+        updateState({ status: 'error', error: msg })
+        return { kind: 'error', error: msg }
+      }
+
+      if (manifest.shellApiVersion !== options.shellApiVersion || minShellCmp < 0) {
         pendingManifest = null
         return {
           kind: 'requires-shell-update',
@@ -505,16 +507,19 @@ export function createDesktopBundleUpdater(
         }
       }
 
-      if (compareSemver(manifest.version, activeRuntime.version) <= 0) {
+      if (versionCmp <= 0) {
         pendingManifest = null
         updateState({ status: 'idle' })
         return { kind: 'up-to-date' }
       }
 
       if (options.bundleManager.isBadVersion(manifest.version)) {
-        const msg = `热更新版本 v${manifest.version} 此前启动异常已被跳过`
-        updateState({ status: 'error', error: msg })
-        return { kind: 'error', error: msg }
+        pendingManifest = null
+        return {
+          kind: 'requires-shell-update',
+          version: manifest.version,
+          reason: `热更新版本 v${manifest.version} 此前启动异常已被跳过，转为检查整包更新`,
+        }
       }
 
       updateState({ status: 'available', version: manifest.version, mode: 'hot' })
@@ -545,6 +550,7 @@ export function createDesktopBundleUpdater(
   }
 
   return {
+    trustedPublicKeys: options.trustedPublicKeys,
     getState: () => state,
     hasDownloadedUpdate: () => state.status === 'downloaded' && pendingManifest !== null,
     async checkAndDownload(): Promise<BundleCheckOutcome> {
@@ -571,7 +577,7 @@ export function createDesktopBundleUpdater(
       try {
         const nextRuntime = options.bundleManager.beginActivateBundle(target.version)
         await options.onApplyHotBundle(nextRuntime)
-        options.bundleManager.confirmActiveBundle()
+        // 不在此处立即 confirmActiveBundle()：保留 pendingVersion，待渲染层通过稳定观察窗口后再确认。
         pendingManifest = null
         updateState({ status: 'idle' })
       } catch (error) {

@@ -426,6 +426,8 @@ class OpencodeEngineAdapter implements EngineAdapter {
     this.resolveIdleWaiters()
     this.interactions.clear()
     this.eventRouter.finishReasoning()
+    this.eventRouter.failActiveBackgroundSubagents('对话已关闭，子代理未完成')
+    this.shellPoller.failAllExplicitShells('对话已关闭，后台任务未完成')
     this.eventRouter.clear()
     this.shellPoller.clear()
     this.clearCatalogTimer()
@@ -609,6 +611,8 @@ class OpencodeEngineAdapter implements EngineAdapter {
   private emitExited(code: number | null): void {
     if (this.exitedEmitted) return
     this.exitedEmitted = true
+    this.eventRouter.failActiveBackgroundSubagents('引擎已退出，子代理未完成')
+    this.shellPoller.failAllExplicitShells('引擎已退出，后台任务未完成')
     this.queue.push({ type: 'exited', code })
   }
 }

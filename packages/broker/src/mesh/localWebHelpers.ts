@@ -1,0 +1,87 @@
+import { createHash, X509Certificate } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { DEFAULT_WEB_PORT, type NodeWebConfig } from '@starhive/protocol'
+
+import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
+
+export function isAddrInUseError(error: unknown): boolean {
+  if (
+    error !== null &&
+    typeof error === 'object' &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'EADDRINUSE'
+  ) {
+    return true
+  }
+  return error instanceof Error && error.message.includes('EADDRINUSE')
+}
+
+export function defaultWebConfig(overrides?: Partial<NodeWebConfig>): NodeWebConfig {
+  return {
+    enabled: overrides?.enabled ?? false,
+    bind: overrides?.bind ?? 'loopback',
+    port: overrides?.port ?? DEFAULT_WEB_PORT,
+  }
+}
+
+export function tlsPublicInfoOf(material: DeviceTlsMaterial): {
+  caFingerprint: string
+  serverPin: string
+  caUrl: string
+} {
+  const caCert = new X509Certificate(material.caPem)
+  const serverCert = new X509Certificate(material.certPem)
+  const spki = serverCert.publicKey.export({ type: 'spki', format: 'der' })
+  return {
+    caFingerprint: createHash('sha256').update(caCert.raw).digest('hex'),
+    serverPin: `sha256//${createHash('sha256').update(spki).digest('base64')}`,
+    caUrl: '/ca.crt',
+  }
+}
+
+export function extractCertSanIps(certPem: string): string[] {
+  try {
+    const san = new X509Certificate(certPem).subjectAltName ?? ''
+    const ips: string[] = []
+    for (const part of san.split(',')) {
+      const trimmed = part.trim()
+      if (trimmed.startsWith('IP Address:')) {
+        const ip = trimmed.slice('IP Address:'.length).trim()
+        if (ip !== '' && ip !== '0:0:0:0:0:0:0:1' && ip !== '::1') ips.push(ip)
+      }
+    }
+    return ips
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 若 `<root>/state/tls/{device.key,device.crt,ca.crt}` 存在且未过期（例如受系统钥匙串信任的私有 CA 签发证书），
+ * 本地 Web 服务优先复用该证书，使浏览器在 Zero-Hub 切换后依然零告警直接访问。
+ */
+export function loadTrustedWebTlsFromDisk(root: string): DeviceTlsMaterial | null {
+  const tlsDir = join(root, 'state', 'tls')
+  const keyPath = join(tlsDir, 'device.key')
+  const certPath = join(tlsDir, 'device.crt')
+  const caPath = join(tlsDir, 'ca.crt')
+  if (!existsSync(keyPath) || !existsSync(certPath) || !existsSync(caPath)) return null
+  try {
+    const keyPem = readFileSync(keyPath, 'utf8')
+    const certPem = readFileSync(certPath, 'utf8')
+    const caPem = readFileSync(caPath, 'utf8')
+    const cert = new X509Certificate(certPem)
+    const validToMs = Date.parse(cert.validTo)
+    if (!Number.isFinite(validToMs) || validToMs <= Date.now() + 60_000) return null
+    return {
+      keyPem,
+      certPem,
+      caPem,
+      expiresAt: new Date(validToMs).toISOString(),
+    }
+  } catch {
+    return null
+  }
+}

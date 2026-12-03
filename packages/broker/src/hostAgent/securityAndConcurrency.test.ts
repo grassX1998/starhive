@@ -1,0 +1,387 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type { CronJob, HostAgentScope } from '@starhive/protocol'
+
+import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { ChatManager } from '../chat/manager.js'
+import type { GitManager } from '../git/runner.js'
+import { silentLogger } from '../log.js'
+import { HostAgentManager } from './manager.js'
+import { ProposalStore } from './proposalStore.js'
+import { HostAgentStore } from './store.js'
+import { HostTaskBridge, normalizeApprovalDecision } from './taskBridge.js'
+import { buildHostControlTools, type HostToolsBackend } from './tools.js'
+import type { LlmStreamResponse } from './types.js'
+import { createBrokerHostAgentAndCron } from './wireBroker.js'
+
+const tempDirs: string[] = []
+function makeRoot(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'starhive-host-sec-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true })
+  }
+})
+
+const MOCK_ROUTE: ResolvedHostLlmRoute = {
+  providerId: 'magpie',
+  providerName: 'magpie',
+  model: 'group/main',
+  protocol: 'anthropic-messages',
+  endpointUrl: 'https://magpie.example/v1/messages',
+  apiKey: 'sk-test-magpie',
+}
+
+function makeFakeChat(ops: Array<{ op: string; body: unknown }>): ChatManager {
+  return {
+    start: async () => undefined,
+    stop: async () => undefined,
+    onAgentConfigApplied: () => undefined,
+    hasRunningChatInCheckout: async () => false,
+    syncWorktreeBranch: async () => undefined,
+    dispatch: async (op, body) => {
+      ops.push({ op, body })
+      if (op === 'task.create') {
+        return {
+          chatId: `task-${ops.length}`,
+          worktree: { path: '/tmp/wt', branch: 'task/auto', baseBranch: 'main' },
+        }
+      }
+      return { ok: true }
+    },
+  }
+}
+
+describe('HostAgent security, concurrency, and tool validation regressions', () => {
+  it('enforces fail-closed approval & question validation in tools and taskBridge', async () => {
+    expect(normalizeApprovalDecision('once')).toBe('once')
+    expect(normalizeApprovalDecision('session')).toBe('session')
+    expect(normalizeApprovalDecision('reject')).toBe('reject')
+    expect(() => normalizeApprovalDecision(undefined)).toThrow()
+    expect(() => normalizeApprovalDecision('')).toThrow()
+    expect(() => normalizeApprovalDecision('deny')).toThrow()
+    expect(() => normalizeApprovalDecision('allow')).toThrow()
+
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const answerDecision = vi.fn().mockResolvedValue({ ok: true })
+    const scope: HostAgentScope = { kind: 'project', projectPath: '/workspace/demo' }
+
+    const backend = {
+      answerDecision,
+      getStateBoard: vi.fn(),
+      getTaskDetail: vi.fn(),
+      createTask: vi.fn(),
+      sendToTask: vi.fn(),
+      stopTask: vi.fn(),
+      archiveTask: vi.fn(),
+      listProposals: vi.fn(() => []),
+      getProposal: vi.fn(() => null),
+      approveProposal: vi.fn(),
+      rejectProposal: vi.fn(),
+      listCrons: vi.fn(() => ({ jobs: [], recentRuns: [] })),
+      updateMemory: vi.fn(),
+      compressHistory: vi.fn(() => ({ spans: 1 })),
+    } as unknown as HostToolsBackend
+
+    const tools = buildHostControlTools(scope, store, backend)
+    const answerTool = tools.find(t => t.name === 'answer_task_decision')!
+    const ctx = {
+      hostId: 'project:demo',
+      scope,
+      origin: 'user' as const,
+      signal: new AbortController().signal,
+    }
+
+    // Approval missing decision -> error, never calls backend
+    const rMissing = await answerTool.execute(
+      { chatId: 'c1', kind: 'approval', requestId: 'req-1' },
+      ctx,
+    )
+    expect(rMissing.isError).toBe(true)
+    expect(answerDecision).not.toHaveBeenCalled()
+
+    // Approval unknown decision -> error
+    const rInvalid = await answerTool.execute(
+      { chatId: 'c1', kind: 'approval', requestId: 'req-1', decision: 'approve' },
+      ctx,
+    )
+    expect(rInvalid.isError).toBe(true)
+    expect(answerDecision).not.toHaveBeenCalled()
+
+    // Question empty/missing answers -> error
+    const rEmptyQ = await answerTool.execute(
+      { chatId: 'c1', kind: 'question', requestId: 'req-2', answers: {} },
+      ctx,
+    )
+    expect(rEmptyQ.isError).toBe(true)
+    const rNullQ = await answerTool.execute(
+      { chatId: 'c1', kind: 'question', requestId: 'req-2' },
+      ctx,
+    )
+    expect(rNullQ.isError).toBe(true)
+    expect(answerDecision).not.toHaveBeenCalled()
+
+    // Valid approval & question pass
+    const rOkAp = await answerTool.execute(
+      { chatId: 'c1', kind: 'approval', requestId: 'req-1', decision: 'reject' },
+      ctx,
+    )
+    expect(rOkAp.isError).toBeUndefined()
+    const rOkQ = await answerTool.execute(
+      { chatId: 'c1', kind: 'question', requestId: 'req-2', answers: { k: 'v' } },
+      ctx,
+    )
+    expect(rOkQ.isError).toBeUndefined()
+    expect(answerDecision).toHaveBeenCalledTimes(2)
+  })
+
+  it('enforces strict managed project whitelist (never allows empty list or unmanaged project scopes)', async () => {
+    const root = makeRoot()
+    const ops: Array<{ op: string; body: unknown }> = []
+    const fakeChat = makeFakeChat(ops)
+
+    // wireBroker with empty localProjects must NOT allow arbitrary project paths
+    const wired = createBrokerHostAgentAndCron({
+      root,
+      getChat: () => fakeChat,
+      git: {} as GitManager,
+      agentConfig: null,
+      localProjects: null,
+      getNegotiated: () => [],
+      sendEvent: () => true,
+      logger: silentLogger,
+    })
+
+    const rogueScope: HostAgentScope = { kind: 'project', projectPath: '/etc' }
+    await expect(wired.hostAgent.getAgent(rogueScope)).rejects.toThrow(/托管项目/)
+    await expect(wired.hostAgent.sendUserMessage(rogueScope, 'hi')).rejects.toThrow(/托管项目/)
+    await expect(wired.hostAgent.configureAgent({ scope: rogueScope, memory: 'x' })).rejects.toThrow(
+      /托管项目/,
+    )
+    await expect(wired.hostAgent.subscribeAgent(rogueScope)).rejects.toThrow(/托管项目/)
+    await expect(wired.hostAgent.getHistory(rogueScope)).rejects.toThrow(/托管项目/)
+    expect(() => wired.hostAgent.abortTurn(rogueScope)).toThrow(/托管项目/)
+    expect(() => wired.hostAgent.listProposals(rogueScope)).toThrow(/托管项目/)
+    expect(() =>
+      wired.cron.upsert({
+        scope: rogueScope,
+        name: 'rogue',
+        enabled: true,
+        trigger: { kind: 'schedule', expr: '0 3 * * *' },
+        action: { mode: 'proposal', engine: 'claude', promptTemplate: 'x' },
+      }),
+    ).toThrow(/白名单/)
+
+    await wired.cron.stop()
+    wired.hostAgent.stop()
+  })
+
+  it('preserves first assistant reply for concurrent queued user messages without dropping higher-seq reply', async () => {
+    const root = makeRoot()
+    const seenMessagesPerTurn: string[][] = []
+    let releaseFirstTurn!: () => void
+    const firstTurnGate = new Promise<void>(resolve => {
+      releaseFirstTurn = resolve
+    })
+    let turnCall = 0
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app-a'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      streamImpl: async (_route, req): Promise<LlmStreamResponse> => {
+        turnCall += 1
+        seenMessagesPerTurn.push(
+          req.messages.map(m =>
+            m.role === 'user' ? `U:${m.content}` : m.role === 'assistant' ? `A:${m.text}` : 'T',
+          ),
+        )
+        if (turnCall === 1) {
+          await firstTurnGate
+          return {
+            text: 'FIRST_TURN_ASSISTANT_ANSWER',
+            toolCalls: [],
+            stopReason: 'end_turn',
+            usage: { inputTokens: 100, outputTokens: 20 },
+          }
+        }
+        return {
+          text: 'SECOND_TURN_ASSISTANT_ANSWER',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 120, outputTokens: 20 },
+        }
+      },
+    })
+
+    const scope: HostAgentScope = { kind: 'project', projectPath: '/workspace/app-a' }
+    const p1 = manager.sendUserMessageAndWait(scope, 'FIRST_QUESTION')
+    // Ensure turn 1 started before queueing turn 2
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const p2 = manager.sendUserMessageAndWait(scope, 'SECOND_QUESTION')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    releaseFirstTurn()
+
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1.text).toBe('FIRST_TURN_ASSISTANT_ANSWER')
+    expect(r2.text).toBe('SECOND_TURN_ASSISTANT_ANSWER')
+
+    // Turn 1 must NOT see SECOND_QUESTION
+    expect(seenMessagesPerTurn[0]!.join('\n')).not.toContain('SECOND_QUESTION')
+    // Turn 2 MUST see Turn 1's assistant reply AND must not duplicate SECOND_QUESTION
+    const turn2Joined = seenMessagesPerTurn[1]!.join('\n')
+    expect(turn2Joined).toContain('FIRST_QUESTION')
+    expect(turn2Joined).toContain('FIRST_TURN_ASSISTANT_ANSWER')
+    expect(turn2Joined.split('SECOND_QUESTION').length - 1).toBe(1)
+
+    manager.stop()
+  })
+
+  it('calls task.create without initialInput, then chat.setModel, then chat.send when model is specified', async () => {
+    const root = makeRoot()
+    const ops: Array<{ op: string; body: unknown }> = []
+    const bridge = new HostTaskBridge({
+      brokerRoot: root,
+      getChat: () => makeFakeChat(ops),
+      listManagedProjects: () => ['/workspace/app-a'],
+      proposals: new ProposalStore(root),
+      countEnabledCrons: () => 0,
+    })
+
+    await bridge.createTask({
+      projectPath: '/workspace/app-a',
+      title: 'Fix bug',
+      prompt: 'Details here',
+      engine: 'claude',
+      model: 'claude-sonnet-4',
+    })
+
+    expect(ops.map(o => o.op)).toEqual(['task.create', 'chat.setModel', 'chat.send'])
+    expect((ops[0]?.body as { initialInput?: unknown }).initialInput).toBeUndefined()
+    expect((ops[1]?.body as { model?: string }).model).toBe('claude-sonnet-4')
+    expect((ops[2]?.body as { input?: { text?: string } }).input?.text).toContain('Fix bug')
+  })
+
+  it('recomputes memoryBytes and compressedSpans after turn tools mutate them, and validates compress_history & preserves gate.command on upsert_cron', async () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const scope: HostAgentScope = { kind: 'project', projectPath: '/workspace/app-a' }
+
+    // 1. compress_history rejects invalid ranges; upsert_cron preserves existing gate.command
+    const existingJob: CronJob = {
+      id: 'cron-existing',
+      scope,
+      name: 'old',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 3 * * *' },
+      gate: {
+        requireGitChangesSinceLastRun: true,
+        command: 'pnpm test',
+        commandTriggerOn: 'non_zero',
+        timeoutMs: 30_000,
+      },
+      action: { mode: 'proposal', engine: 'claude', promptTemplate: 'old prompt' },
+      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 600_000 },
+      createdAt: '2026-12-02T00:00:00.000Z',
+      updatedAt: '2026-12-02T00:00:00.000Z',
+      consecutiveFailures: 0,
+    }
+    let upsertedInput: unknown
+    const backend = {
+      listCrons: () => ({ jobs: [existingJob], recentRuns: [] }),
+      upsertCron: (input: unknown) => {
+        upsertedInput = input
+        return existingJob
+      },
+      compressHistory: vi.fn(() => ({ spans: 1 })),
+    } as unknown as HostToolsBackend
+
+    const tools = buildHostControlTools(scope, store, backend)
+    const ctx = {
+      hostId: 'project:app',
+      scope,
+      origin: 'user' as const,
+      signal: new AbortController().signal,
+    }
+    const compressTool = tools.find(t => t.name === 'compress_history')!
+    expect((await compressTool.execute({ startSeq: 0, endSeq: 5, summary: 'x' }, ctx)).isError).toBe(
+      true,
+    )
+    expect((await compressTool.execute({ startSeq: 5, endSeq: 3, summary: 'x' }, ctx)).isError).toBe(
+      true,
+    )
+
+    const upsertTool = tools.find(t => t.name === 'upsert_cron')!
+    const upsertRes = await upsertTool.execute(
+      {
+        id: 'cron-existing',
+        name: 'new name',
+        trigger: { kind: 'schedule', expr: '0 4 * * *' },
+        engine: 'claude',
+        promptTemplate: 'new prompt',
+      },
+      ctx,
+    )
+    expect(upsertRes.isError).toBeUndefined()
+    expect((upsertedInput as { gate?: { command?: string } }).gate?.command).toBe('pnpm test')
+
+    // 2. turnRunner recalculates memoryBytes & compressedSpans after update_memory & compress_history
+    let step = 0
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app-a'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      streamImpl: async () => {
+        step += 1
+        if (step === 1) {
+          return {
+            text: '',
+            toolCalls: [
+              {
+                callId: 'c-mem',
+                name: 'update_memory',
+                input: { content: '永远保留单元测试' },
+                rawInputJson: '{"content":"永远保留单元测试"}',
+              },
+              {
+                callId: 'c-cmp',
+                name: 'compress_history',
+                input: { startSeq: 1, endSeq: 1, summary: '阶段摘要' },
+                rawInputJson: '{"startSeq":1,"endSeq":1,"summary":"阶段摘要"}',
+              },
+            ],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 100, outputTokens: 20 },
+          }
+        }
+        return {
+          text: '已更新记忆并压缩历史。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 100, outputTokens: 20 },
+        }
+      },
+    })
+
+    await manager.sendUserMessageAndWait(scope, '记住规则并压缩')
+    const agent = await manager.getAgent(scope)
+    expect(agent.summary.compression.memoryBytes).toBe(Buffer.byteLength('永远保留单元测试', 'utf8'))
+    expect(agent.summary.compression.compressedSpans).toBe(1)
+    manager.stop()
+  })
+})

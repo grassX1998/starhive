@@ -1,123 +1,93 @@
 import { existsSync } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
-import { join } from 'node:path'
 
-import {
-  MAX_CHAT_TEXT_CHARS,
-  type ChatToolDetail,
-  type ChatToolStatus,
-} from '@starhive/protocol'
+import type { ChatToolDetail, ChatToolStatus } from '@starhive/protocol'
 
 import type { AdapterEvent } from '../../contracts.js'
 import { resolveAgyBrainDir } from '../../shared/planEnv.js'
-import { stringField, truncate } from '../shared/parse.js'
+import { stringField } from '../shared/parse.js'
 import {
+  isCompletedSubagentState,
   isKilledSubagentState,
-  parseAgyTranscriptTail,
   readAgySubagentDescriptorsSync,
+  readChildTranscriptTailAsync,
   readChildTranscriptTailSync,
   readSingleSubagentDescriptorSync,
-  type AgySubagentDescriptor,
 } from './subagentDisk.js'
+import {
+  buildSubagentToolCallEvent,
+  createSyntheticSubagentRecord,
+  DEFAULT_ACTIVE_CHILD_TOOL_STALE_MS,
+  DEFAULT_DESCRIPTOR_IDLE_GRACE_MS,
+  DEFAULT_STALE_RUNNING_TIMEOUT_MS,
+  DEFAULT_SUBAGENT_POLL_MS,
+  DEFAULT_UNBOUND_TIMEOUT_MS,
+  DESCRIPTOR_FRESH_WINDOW_MS,
+  parseAgyChildToolCallId,
+  pickClosestByTime,
+  sameDetail,
+  type AgySubagentEmitCallbacks,
+  type AgySubagentRecord,
+  type AgySubagentTrackerOptions,
+} from './subagentHelpers.js'
 
 export {
   enrichAgySubagentEvents,
   readAgySubagentDescriptorsSync,
   type AgySubagentDescriptor,
+  type EnrichAgySubagentOptions,
 } from './subagentDisk.js'
-
-const AGY_CHILD_TOOL_PREFIX_RE =
-  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(.+)$/i
-const DEFAULT_SUBAGENT_POLL_MS = 1_500
-const SUBAGENT_OUTPUT_LIMIT = 8_000
-const SUMMARY_LIMIT = 200
-const DESCRIPTOR_FRESH_WINDOW_MS = 5_000
-
-export interface AgySubagentRecord {
-  toolId: string
-  name: string
-  role: string
-  typeName?: string
-  summary: string
-  detail?: ChatToolDetail
-  input?: string
-  childRef?: string
-  startedAt: number
-  lastActivatedAt: number
-  status: 'running' | 'succeeded' | 'failed'
-  completedAtLineCount?: number
-  completedAtLineRaw?: string
-  lastTranscriptMtimeMs?: number
-  lastTranscriptSize?: number
-}
-
-export interface AgySubagentEmitCallbacks {
-  sessionId: string | undefined
-  redact: (text: string) => string
-  redactDetail: (detail: ChatToolDetail) => ChatToolDetail
-  emit: (event: AdapterEvent) => void
-}
-
-/** 识别 `agy acp` 转发的子代理工具调用 ID（`<childConversationId>:<toolCallId>`）。 */
-export function parseAgyChildToolCallId(
-  toolCallId: string,
-  parentSessionId: string | undefined,
-): { childConvId: string; innerToolCallId: string } | undefined {
-  const match = AGY_CHILD_TOOL_PREFIX_RE.exec(toolCallId)
-  if (match?.[1] === undefined || match[2] === undefined) return undefined
-  const childConvId = match[1]
-  if (parentSessionId !== undefined && childConvId.toLowerCase() === parentSessionId.toLowerCase()) {
-    return undefined
-  }
-  return { childConvId, innerToolCallId: match[2] }
-}
-
-function sameDetail(a: ChatToolDetail | undefined, b: ChatToolDetail | undefined): boolean {
-  if (a === b) return true
-  if (a === undefined || b === undefined) return false
-  return JSON.stringify(a) === JSON.stringify(b)
-}
-
-function pickClosestDescriptor(
-  candidates: readonly AgySubagentDescriptor[],
-  startedAt: number,
-): AgySubagentDescriptor | undefined {
-  let best: AgySubagentDescriptor | undefined
-  let bestDelta = Number.POSITIVE_INFINITY
-  for (const candidate of candidates) {
-    const delta = Math.abs(candidate.mtimeMs - startedAt)
-    if (delta < bestDelta) {
-      best = candidate
-      bestDelta = delta
-    }
-  }
-  return best
-}
+export {
+  parseAgyChildToolCallId,
+  type AgySubagentEmitCallbacks,
+  type AgySubagentRecord,
+  type AgySubagentTrackerOptions,
+} from './subagentHelpers.js'
 
 /**
  * 跟踪 Antigravity 异步子代理（`invoke_subagent`）的绑定关系、子工具隔离与真实完成状态：
  * - `invoke_subagent` 在 ACP 中启动成功即返回 `completed`，但子代理仍在后台运行；
  * - 通过 `<parentBrainDir>/.system_generated/subagents/*.json` 与 `<childConvId>:` 工具前缀绑定 `childRef`；
- * - 轮询子代理元数据与 `<childBrainDir>/.system_generated/logs/transcript.jsonl` 判定真实完成/终止。
+ * - 异步尾部窗口轮询子代理元数据与 `<childBrainDir>/.system_generated/logs/transcript.jsonl` 判定真实完成/终止。
  */
 export class AgySubagentTracker {
   private readonly byToolId = new Map<string, AgySubagentRecord>()
   private readonly toolIdByChildId = new Map<string, string>()
   private readonly preExistingChildIds = new Set<string>()
-  private readonly activeChildTools = new Map<string, Set<string>>()
+  private readonly activeChildTools = new Map<string, Map<string, number>>()
+  private readonly pollIntervalMs: number
+  private readonly activeChildToolStaleMs: number
+  private readonly unboundTimeoutMs: number
+  private readonly descriptorIdleGraceMs: number
+  private readonly staleRunningTimeoutMs: number
+  private readonly now: () => number
   private pollTimer: ReturnType<typeof setInterval> | null = null
   private pollCallbacks: AgySubagentEmitCallbacks | null = null
   private polling = false
 
-  constructor(private readonly pollIntervalMs = DEFAULT_SUBAGENT_POLL_MS) {}
+  constructor(options: number | AgySubagentTrackerOptions = DEFAULT_SUBAGENT_POLL_MS) {
+    const cfg = typeof options === 'number' ? { pollIntervalMs: options } : options
+    this.pollIntervalMs = cfg.pollIntervalMs ?? DEFAULT_SUBAGENT_POLL_MS
+    this.activeChildToolStaleMs = cfg.activeChildToolStaleMs ?? DEFAULT_ACTIVE_CHILD_TOOL_STALE_MS
+    this.unboundTimeoutMs = cfg.unboundTimeoutMs ?? DEFAULT_UNBOUND_TIMEOUT_MS
+    this.descriptorIdleGraceMs = cfg.descriptorIdleGraceMs ?? DEFAULT_DESCRIPTOR_IDLE_GRACE_MS
+    this.staleRunningTimeoutMs = cfg.staleRunningTimeoutMs ?? DEFAULT_STALE_RUNNING_TIMEOUT_MS
+    this.now = cfg.now ?? (() => Date.now())
+  }
+
+  isTracked(toolId: string): boolean {
+    return this.byToolId.has(toolId)
+  }
+
+  isLaunchCompleted(toolId: string): boolean {
+    return this.byToolId.get(toolId)?.launchCompleted === true
+  }
 
   /**
    * 在会话初始化/恢复拿到 `sessionId` 时记录磁盘上已有的子代理 ID：
    * 避免后续新调用同 `role` 的 `invoke_subagent` 错绑到重启前已完成的历史子代理。
    */
   seedExistingSubagents(parentSessionId: string | undefined): void {
-    const descriptors = readAgySubagentDescriptorsSync(parentSessionId)
-    for (const desc of descriptors) {
+    for (const desc of readAgySubagentDescriptorsSync(parentSessionId)) {
       if (!this.toolIdByChildId.has(desc.conversationId)) {
         this.preExistingChildIds.add(desc.conversationId)
       }
@@ -140,6 +110,7 @@ export class AgySubagentTracker {
   ): { record: AgySubagentRecord; metadataChanged: boolean } {
     const existing = this.byToolId.get(input.toolId)
     let metadataChanged = false
+    const nowMs = this.now()
     const record: AgySubagentRecord = existing ?? {
       toolId: input.toolId,
       name: input.name,
@@ -149,7 +120,8 @@ export class AgySubagentTracker {
       ...(input.detail !== undefined ? { detail: input.detail } : {}),
       ...(input.input !== undefined ? { input: input.input } : {}),
       startedAt: input.startedAt,
-      lastActivatedAt: input.startedAt,
+      lastActivatedAt: nowMs,
+      lastProgressAt: nowMs,
       status: 'running',
     }
     if (existing !== undefined) {
@@ -198,6 +170,7 @@ export class AgySubagentTracker {
   ): boolean {
     const record = this.byToolId.get(toolId)
     if (record === undefined) return false
+    record.launchCompleted = true
     if (record.status !== 'running') return true
     this.pollCallbacks = cb
     const prevChildRef = record.childRef
@@ -225,10 +198,11 @@ export class AgySubagentTracker {
     const record = this.byToolId.get(toolId)
     if (record === undefined) return
     record.status = 'failed'
+    if (record.childRef !== undefined) this.activeChildTools.delete(record.childRef)
     this.maybeStopPolling()
   }
 
-  /** 将 `<childConvId>:<toolId>` 解析为父 `invoke_subagent` 的 `toolId`（必要时绑定或合成父卡）。 */
+  /** 将 `<childConvId>:<toolId>` 解析为父 `invoke_subagent` 的 `toolId`（优先匹配未绑定 invoke_subagent，必要时合成父卡）。 */
   resolveParentToolId(childConvId: string, cb: AgySubagentEmitCallbacks): string {
     this.pollCallbacks = cb
     let toolId = this.toolIdByChildId.get(childConvId)
@@ -244,9 +218,39 @@ export class AgySubagentTracker {
       return toolId
     }
 
-    // 恢复会话或早到子工具：读取 subagents/<childConvId>.json 合成父子代理卡，避免泄漏到主对话流。
+    // 早到子工具：优先匹配同 role 或唯一未绑定的 running invoke_subagent，避免生成重复合成卡片。
     const desc = readSingleSubagentDescriptorSync(cb.sessionId, childConvId)
-    const record = this.createSyntheticRecord(childConvId, desc)
+    const unbound = [...this.byToolId.values()].filter(
+      item => item.status === 'running' && item.childRef === undefined,
+    )
+    if (unbound.length > 0) {
+      let matched: AgySubagentRecord | undefined
+      if (desc?.role !== undefined) {
+        const exact = unbound.filter(
+          item =>
+            item.role === desc.role &&
+            (item.typeName === undefined ||
+              desc.typeName === undefined ||
+              item.typeName === desc.typeName),
+        )
+        const pool = exact.length > 0 ? exact : unbound.filter(item => item.role === desc.role)
+        matched = pickClosestByTime(pool, desc.mtimeMs, item => item.startedAt)
+      }
+      if (matched === undefined && unbound.length === 1) {
+        matched = unbound[0]
+      }
+      if (matched !== undefined) {
+        this.bindChild(matched, childConvId)
+        this.emitRecord(matched, cb)
+        this.ensurePolling()
+        return matched.toolId
+      }
+    }
+
+    // 恢复会话后的孤立子工具：读取 subagents/<childConvId>.json 合成父子代理卡，避免泄漏到主对话流。
+    const record = createSyntheticSubagentRecord(childConvId, desc, this.now())
+    this.byToolId.set(record.toolId, record)
+    this.bindChild(record, childConvId)
     this.emitRecord(record, cb)
     this.ensurePolling()
     return record.toolId
@@ -262,28 +266,35 @@ export class AgySubagentTracker {
       this.reactivateRecord(record, cb)
       return
     }
-    // 恢复会话后内存尚未映射该子代理：若磁盘存在其 descriptor，则记录当前 transcript 基线后唤醒轮询。
     const desc = readSingleSubagentDescriptorSync(cb.sessionId, childConvId)
     if (desc === undefined) return
     const tail = readChildTranscriptTailSync(childConvId)
-    const record = this.createSyntheticRecord(childConvId, desc, tail)
+    const record = createSyntheticSubagentRecord(childConvId, desc, this.now(), tail)
+    this.byToolId.set(record.toolId, record)
+    this.bindChild(record, childConvId)
     this.emitRecord(record, cb)
     this.ensurePolling()
   }
 
   noteChildToolStatus(childConvId: string, toolCallId: string, status: ChatToolStatus): void {
-    let activeSet = this.activeChildTools.get(childConvId)
+    const nowMs = this.now()
+    const parentToolId = this.toolIdByChildId.get(childConvId)
+    if (parentToolId !== undefined) {
+      const parentRecord = this.byToolId.get(parentToolId)
+      if (parentRecord !== undefined) parentRecord.lastProgressAt = nowMs
+    }
+    let activeMap = this.activeChildTools.get(childConvId)
     if (status === 'running' || status === 'started') {
-      if (activeSet === undefined) {
-        activeSet = new Set()
-        this.activeChildTools.set(childConvId, activeSet)
+      if (activeMap === undefined) {
+        activeMap = new Map()
+        this.activeChildTools.set(childConvId, activeMap)
       }
-      activeSet.add(toolCallId)
+      activeMap.set(toolCallId, nowMs)
       return
     }
-    if (activeSet !== undefined) {
-      activeSet.delete(toolCallId)
-      if (activeSet.size === 0) this.activeChildTools.delete(childConvId)
+    if (activeMap !== undefined) {
+      activeMap.delete(toolCallId)
+      if (activeMap.size === 0) this.activeChildTools.delete(childConvId)
     }
   }
 
@@ -303,17 +314,37 @@ export class AgySubagentTracker {
         this.stopPolling()
         return
       }
+      const nowMs = this.now()
       const descriptors = new Map(
         readAgySubagentDescriptorsSync(cb.sessionId).map(item => [item.conversationId, item]),
       )
       for (const record of running) {
-        if (record.childRef === undefined) continue
+        if (record.childRef === undefined) {
+          if (nowMs - record.lastActivatedAt >= this.unboundTimeoutMs) {
+            this.finishRecord(record, 'failed', '子代理启动超时，未检测到子会话', cb)
+          }
+          continue
+        }
         const desc = descriptors.get(record.childRef)
         if (desc !== undefined && isKilledSubagentState(desc.state)) {
           this.finishRecord(record, 'failed', '子代理已终止', cb)
           continue
         }
-        await this.checkChildTranscript(record, cb)
+        await this.checkChildTranscript(record, cb, nowMs)
+        if (record.status !== 'running') continue
+        if (this.hasFreshActiveChildTools(record.childRef, nowMs)) continue
+        if (
+          desc !== undefined &&
+          isCompletedSubagentState(desc.state) &&
+          (desc.mtimeMs >= record.lastActivatedAt - DESCRIPTOR_FRESH_WINDOW_MS ||
+            nowMs - record.lastActivatedAt >= this.descriptorIdleGraceMs)
+        ) {
+          this.finishRecord(record, 'succeeded', undefined, cb)
+          continue
+        }
+        if (nowMs - record.lastProgressAt >= this.staleRunningTimeoutMs) {
+          this.finishRecord(record, 'failed', '子代理长时间无进展，已超时收敛', cb)
+        }
       }
       this.maybeStopPolling()
     } finally {
@@ -328,21 +359,21 @@ export class AgySubagentTracker {
     emit: (event: AdapterEvent) => void,
   ): void {
     this.stopPolling()
+    const nowMs = this.now()
     for (const record of this.byToolId.values()) {
       if (record.status !== 'running') continue
       record.status = 'failed'
-      emit({
-        type: 'tool_call',
-        id: record.toolId,
-        name: truncate(record.name, 128),
-        status: 'failed',
-        summary: redact(truncate(record.summary, SUMMARY_LIMIT)),
-        output: '引擎已退出，任务未完成',
-        kind: 'task',
-        ...(record.childRef !== undefined ? { childRef: record.childRef } : {}),
-        ...(record.detail !== undefined ? { detail: redactDetail(record.detail) } : {}),
-        durationMs: Math.max(0, Date.now() - record.startedAt),
-      })
+      emit(
+        buildSubagentToolCallEvent(
+          record,
+          { redact, redactDetail },
+          {
+            output: '引擎已退出，任务未完成',
+            durationMs: Math.max(0, nowMs - record.startedAt),
+            includeInput: false,
+          },
+        ),
+      )
     }
     this.byToolId.clear()
     this.toolIdByChildId.clear()
@@ -355,44 +386,38 @@ export class AgySubagentTracker {
     this.stopPolling()
   }
 
-  private createSyntheticRecord(
-    childConvId: string,
-    desc: AgySubagentDescriptor | undefined,
-    baselineTail?: { lineCount: number; lastLineRaw: string },
-  ): AgySubagentRecord {
-    const syntheticId = `agy-subagent-${childConvId}`.slice(0, 128)
-    const role = desc?.role ?? '子代理任务'
-    const typeName = desc?.typeName
-    const detail: ChatToolDetail = {
-      description: role.slice(0, MAX_CHAT_TEXT_CHARS),
-      ...(typeName !== undefined && typeName.length <= 128 ? { subagentType: typeName } : {}),
+  private hasFreshActiveChildTools(childId: string, nowMs: number): boolean {
+    const activeMap = this.activeChildTools.get(childId)
+    if (activeMap === undefined) return false
+    for (const [toolCallId, updatedAt] of activeMap) {
+      if (nowMs - updatedAt > this.activeChildToolStaleMs) {
+        activeMap.delete(toolCallId)
+      }
     }
-    const now = Date.now()
-    const record: AgySubagentRecord = {
-      toolId: syntheticId,
-      name: 'invoke_subagent',
-      role,
-      ...(typeName !== undefined ? { typeName } : {}),
-      summary: `委派子任务 ${role}`,
-      detail,
-      childRef: childConvId,
-      startedAt: now,
-      lastActivatedAt: now,
-      status: 'running',
-      ...(baselineTail !== undefined
-        ? {
-            completedAtLineCount: baselineTail.lineCount,
-            completedAtLineRaw: baselineTail.lastLineRaw,
-          }
-        : {}),
+    if (activeMap.size === 0) {
+      this.activeChildTools.delete(childId)
+      return false
     }
-    this.byToolId.set(syntheticId, record)
-    this.bindChild(record, childConvId)
-    return record
+    return true
   }
 
   private bindChild(record: AgySubagentRecord, childConvId: string): void {
+    const prevToolId = this.toolIdByChildId.get(childConvId)
+    if (prevToolId !== undefined && prevToolId !== record.toolId) {
+      const prevRecord = this.byToolId.get(prevToolId)
+      if (prevRecord?.synthetic === true) {
+        if (record.completedAtFileSize === undefined && prevRecord.completedAtFileSize !== undefined) {
+          record.completedAtFileSize = prevRecord.completedAtFileSize
+        }
+        if (record.completedAtLineRaw === undefined && prevRecord.completedAtLineRaw !== undefined) {
+          record.completedAtLineRaw = prevRecord.completedAtLineRaw
+        }
+        record.lastProgressAt = Math.max(record.lastProgressAt, prevRecord.lastProgressAt)
+        this.byToolId.delete(prevToolId)
+      }
+    }
     record.childRef = childConvId
+    record.lastProgressAt = this.now()
     this.toolIdByChildId.set(childConvId, record.toolId)
     this.preExistingChildIds.delete(childConvId)
   }
@@ -419,7 +444,7 @@ export class AgySubagentTracker {
       )
       const byRolePool = exactPool.length > 0 ? exactPool : fresh.filter(desc => desc.role === record.role)
       const matched =
-        pickClosestDescriptor(byRolePool, record.startedAt) ??
+        pickClosestByTime(byRolePool, record.startedAt, item => item.mtimeMs) ??
         (unbound.length === 1 && fresh.length === 1 ? fresh[0] : undefined)
       if (matched === undefined) continue
       used.add(matched.conversationId)
@@ -431,46 +456,27 @@ export class AgySubagentTracker {
   private async checkChildTranscript(
     record: AgySubagentRecord,
     cb: AgySubagentEmitCallbacks,
+    nowMs: number,
   ): Promise<void> {
     const childId = record.childRef
     if (childId === undefined) return
-    if ((this.activeChildTools.get(childId)?.size ?? 0) > 0) return
+    if (this.hasFreshActiveChildTools(childId, nowMs)) return
 
-    const childBrainDir = resolveAgyBrainDir(childId)
-    if (childBrainDir === undefined) return
-    const transcriptPath = join(childBrainDir, '.system_generated', 'logs', 'transcript.jsonl')
-    let info
-    try {
-      info = await stat(transcriptPath)
-    } catch {
-      return
-    }
-    if (
-      record.lastTranscriptMtimeMs === info.mtimeMs &&
-      record.lastTranscriptSize === info.size
-    ) {
-      return
-    }
-    let raw: string
-    try {
-      raw = await readFile(transcriptPath, 'utf8')
-    } catch {
-      return
-    }
-    record.lastTranscriptMtimeMs = info.mtimeMs
-    record.lastTranscriptSize = info.size
+    const readRes = await readChildTranscriptTailAsync(childId, {
+      ...(record.lastTranscriptMtimeMs !== undefined ? { knownMtimeMs: record.lastTranscriptMtimeMs } : {}),
+      ...(record.lastTranscriptSize !== undefined ? { knownSize: record.lastTranscriptSize } : {}),
+    })
+    if (readRes.kind !== 'read') return
+    record.lastTranscriptMtimeMs = readRes.mtimeMs
+    record.lastTranscriptSize = readRes.size
+    record.lastProgressAt = nowMs
 
-    const tail = parseAgyTranscriptTail(raw)
+    const tail = readRes.tail
     if (tail === undefined) return
     if (
-      record.completedAtLineCount !== undefined &&
-      tail.lineCount <= record.completedAtLineCount
-    ) {
-      return
-    }
-    if (
-      record.completedAtLineRaw !== undefined &&
-      tail.lastLineRaw === record.completedAtLineRaw
+      record.completedAtFileSize !== undefined &&
+      tail.fileSize <= record.completedAtFileSize &&
+      (record.completedAtLineRaw === undefined || tail.lastLineRaw === record.completedAtLineRaw)
     ) {
       return
     }
@@ -480,30 +486,30 @@ export class AgySubagentTracker {
     const status = typeof last.status === 'string' ? last.status.toUpperCase() : ''
     if (type !== 'PLANNER_RESPONSE') return
     if (status === 'ERROR' || status === 'FAILED' || status === 'CANCELLED') {
-      record.completedAtLineCount = tail.lineCount
+      record.completedAtFileSize = tail.fileSize
       record.completedAtLineRaw = tail.lastLineRaw
-      const errText = stringField(last.content) ?? '子代理执行失败'
-      this.finishRecord(record, 'failed', errText, cb)
+      this.finishRecord(record, 'failed', stringField(last.content) ?? '子代理执行失败', cb)
       return
     }
     const toolCalls = Array.isArray(last.tool_calls) ? last.tool_calls : []
     if (status === 'DONE' && toolCalls.length === 0) {
-      record.completedAtLineCount = tail.lineCount
+      record.completedAtFileSize = tail.fileSize
       record.completedAtLineRaw = tail.lastLineRaw
-      const summaryText = stringField(last.content)
-      this.finishRecord(record, 'succeeded', summaryText, cb)
+      this.finishRecord(record, 'succeeded', stringField(last.content), cb)
     }
   }
 
   private reactivateRecord(record: AgySubagentRecord, cb: AgySubagentEmitCallbacks): void {
+    const nowMs = this.now()
     record.status = 'running'
-    record.lastActivatedAt = Date.now()
+    record.lastActivatedAt = nowMs
+    record.lastProgressAt = nowMs
     record.lastTranscriptMtimeMs = undefined
     record.lastTranscriptSize = undefined
-    if (record.completedAtLineCount === undefined && record.childRef !== undefined) {
+    if (record.completedAtFileSize === undefined && record.childRef !== undefined) {
       const tail = readChildTranscriptTailSync(record.childRef)
       if (tail !== undefined) {
-        record.completedAtLineCount = tail.lineCount
+        record.completedAtFileSize = tail.fileSize
         record.completedAtLineRaw = tail.lastLineRaw
       }
     }
@@ -518,38 +524,20 @@ export class AgySubagentTracker {
     cb: AgySubagentEmitCallbacks,
   ): void {
     record.status = status
-    const durationMs = Math.max(0, Date.now() - record.startedAt)
-    const trimmedOutput =
-      output !== undefined && output.trim().length > 0
-        ? cb.redact(truncate(output.trim(), SUBAGENT_OUTPUT_LIMIT))
-        : undefined
-    cb.emit({
-      type: 'tool_call',
-      id: record.toolId,
-      name: truncate(record.name, 128),
-      status,
-      summary: cb.redact(truncate(record.summary, SUMMARY_LIMIT)),
-      ...(record.input !== undefined ? { input: record.input } : {}),
-      ...(trimmedOutput !== undefined ? { output: trimmedOutput } : {}),
-      kind: 'task',
-      ...(record.childRef !== undefined ? { childRef: record.childRef } : {}),
-      ...(record.detail !== undefined ? { detail: cb.redactDetail(record.detail) } : {}),
-      durationMs,
-    })
+    if (record.childRef !== undefined) {
+      this.activeChildTools.delete(record.childRef)
+    }
+    cb.emit(
+      buildSubagentToolCallEvent(record, cb, {
+        ...(output !== undefined ? { output } : {}),
+        durationMs: Math.max(0, this.now() - record.startedAt),
+      }),
+    )
+    this.maybeStopPolling()
   }
 
   private emitRecord(record: AgySubagentRecord, cb: AgySubagentEmitCallbacks): void {
-    cb.emit({
-      type: 'tool_call',
-      id: record.toolId,
-      name: truncate(record.name, 128),
-      status: record.status,
-      summary: cb.redact(truncate(record.summary, SUMMARY_LIMIT)),
-      ...(record.input !== undefined ? { input: record.input } : {}),
-      kind: 'task',
-      ...(record.childRef !== undefined ? { childRef: record.childRef } : {}),
-      ...(record.detail !== undefined ? { detail: cb.redactDetail(record.detail) } : {}),
-    })
+    cb.emit(buildSubagentToolCallEvent(record, cb))
   }
 
   private ensurePolling(): void {

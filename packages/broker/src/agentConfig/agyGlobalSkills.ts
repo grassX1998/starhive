@@ -47,15 +47,18 @@ export function builtinSkillExcludePatterns(): string[] {
 async function atomicSymlink(target: string, linkPath: string): Promise<void> {
   const tmpLink = `${linkPath}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`
   try {
-    await symlink(target, tmpLink)
-    // 若旧路径是普通目录（异常残留），rename 会失败；先确认非目录后再原子替换。
+    await symlink(target, tmpLink, process.platform === 'win32' ? 'junction' : 'dir')
+    // 若旧路径是普通目录（异常残留）或在 Windows 上为既有 junction，先移除再替换。
     const existing = await lstat(linkPath).catch(() => null)
-    if (existing !== null && existing.isDirectory() && !existing.isSymbolicLink()) {
+    if (
+      existing !== null &&
+      (process.platform === 'win32' || (existing.isDirectory() && !existing.isSymbolicLink()))
+    ) {
       await rm(linkPath, { recursive: true, force: true })
     }
     await rename(tmpLink, linkPath)
   } catch (error) {
-    await rm(tmpLink, { force: true }).catch(() => undefined)
+    await rm(tmpLink, { recursive: true, force: true }).catch(() => undefined)
     throw error
   }
 }
@@ -92,6 +95,9 @@ export async function syncAgyGlobalSkills(options: SyncAgyGlobalSkillsOptions): 
   if (targetExists) {
     await mkdir(options.stateDir, { recursive: true, mode: 0o700 })
     await atomicSymlink(skillsTarget, currentLink)
+  } else {
+    // 当前版本无 Skills 目录时清理旧软链，避免指向已回收版本形成悬链。
+    await rm(currentLink, { recursive: true, force: true }).catch(() => undefined)
   }
 
   if (options.home === undefined || options.home.trim() === '') return

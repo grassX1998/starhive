@@ -7,7 +7,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { AdapterConfirmError, type AdapterEvent, type EngineRuntime } from '../contracts.js'
 import { createOpenCodeAdapter, OpencodeStartError } from './opencode.js'
+import { OpencodeEventRouter } from './opencode/events.js'
 import { summariseTool } from './opencode/helpers.js'
+import { OpencodeShellPoller } from './opencode/shellPoller.js'
 
 /**
  * 用可执行的假 `opencode serve` 验证适配器：v2 HTTP/SSE、Basic Auth、
@@ -2897,5 +2899,59 @@ describe('createOpenCodeAdapter', () => {
     expect(summariseTool('write', { filePath: '/repo/new.ts' })).toBe('写入文件 /repo/new.ts')
     expect(summariseTool('edit', { filePath: '/repo/a.ts' })).toBe('修改文件 /repo/a.ts')
     expect(summariseTool('lsp', { path: '/repo/a.ts' })).toBe('调用工具 lsp /repo/a.ts')
+  })
+
+  it('stopBackgroundTask 区分显式 !cmd shell 与普通 bash 工具：普通 bash 不中断整个主会话且返回 false 交由 host 兜底', async () => {
+    const emitted: AdapterEvent[] = []
+    const httpRequests: Array<{ method: string; path: string }> = []
+    const http = {
+      request: async (method: string, path: string) => {
+        httpRequests.push({ method, path })
+        return { status: 204, body: '' }
+      },
+      parseJson: () => null,
+      redactError: (e: unknown) => e as Error,
+      redactText: (t: string) => t,
+    }
+    const shellPoller = new OpencodeShellPoller({
+      http: http as never,
+      isClosing: () => false,
+      emit: (ev: AdapterEvent) => emitted.push(ev),
+    })
+    const router = new OpencodeEventRouter({
+      http: http as never,
+      interactions: {} as never,
+      shellPoller,
+      getSessionId: () => 'root-sess-1',
+      getActiveTurn: () => null,
+      emit: (ev: AdapterEvent) => emitted.push(ev),
+      scheduleCatalogRefresh: () => undefined,
+      loadModelLimits: async () => undefined,
+      noteSessionTitle: () => undefined,
+      noteCurrentModel: () => undefined,
+      finishTurn: () => undefined,
+    } as unknown as ConstructorParameters<typeof OpencodeEventRouter>[0])
+
+    // 1. 普通 bash 工具仅注册了 shellPoll，不在 explicitShells 中
+    shellPoller.startShellPoll('bash-tool-1', 'sh-normal-1')
+    const stoppedNormal = await router.stopBackgroundTask({ toolId: 'bash-tool-1' })
+    expect(stoppedNormal).toBe(false)
+    expect(httpRequests.some(r => r.path.includes('/interrupt'))).toBe(false)
+
+    // 2. 显式 !cmd shell 注册在 explicitShells 中，停止时正常中断并产生 failed 终态
+    await shellPoller.sendShell('root-sess-1', 'sleep 30')
+    shellPoller.handleExplicitShellStarted({ shell: { id: 'sh-explicit-1', command: 'sleep 30' } })
+    const stoppedExplicit = await router.stopBackgroundTask({ toolId: 'shell-sh-explicit-1' })
+    expect(stoppedExplicit).toBe(true)
+    expect(httpRequests.some(r => r.method === 'POST' && r.path === '/api/session/root-sess-1/interrupt')).toBe(true)
+    expect(emitted).toContainEqual(
+      expect.objectContaining({
+        type: 'tool_call',
+        id: 'shell-sh-explicit-1',
+        status: 'failed',
+        output: '后台任务已停止',
+      }),
+    )
+    shellPoller.clear()
   })
 })

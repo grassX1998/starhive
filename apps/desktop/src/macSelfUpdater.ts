@@ -4,23 +4,42 @@ import {
   accessSync,
   constants,
   createReadStream,
-  createWriteStream,
   existsSync,
   mkdirSync,
   readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
+  type WriteStream,
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
+import { verifyEd25519DetachedSignature } from './bundleCrypto.js'
 import type { DesktopUpdateState } from './types.js'
+import {
+  DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS,
+  DEFAULT_MAC_UPDATE_MAX_BYTES,
+  DEFAULT_MANIFEST_MAX_BYTES,
+  DEFAULT_MANIFEST_TIMEOUT_MS,
+  compareSemver,
+  compareSemverStrict,
+  fetchWithTimeout,
+  inspectZipArchiveSecurity,
+  parseSemverStrict,
+  readBoundedResponseBytes,
+  streamResponseToFile,
+  validateZipEntryListing,
+  verifyExtractedAppSymlinks,
+} from './updateUtils.js'
+
+export { compareSemver }
 
 const execFileAsync = promisify(execFile)
 
 export const DEFAULT_DESKTOP_RELEASE_OWNER = 'grassX1998'
 export const DEFAULT_DESKTOP_RELEASE_REPO = 'starhive'
+export const EXPECTED_MAC_BUNDLE_ID = 'dev.starhive.desktop'
 
 export interface MacReleaseAsset {
   version: string
@@ -37,74 +56,27 @@ export interface MacSelfUpdaterOptions {
   execPath: string
   owner?: string
   repo?: string
+  /** 若配置非空受信 Ed25519 公钥，强制要求 `latest-mac.yml.sig` 验签通过，拒绝未签名整包更新。 */
+  trustedPublicKeys?: readonly string[]
   onStateChange: (state: DesktopUpdateState) => void
   onBeforeInstall?: () => Promise<void> | void
   exitApp: () => void
-  /** 测试可注入自定义 fetch / 命令执行器。 */
+  /** 测试可注入自定义 fetch / 命令执行器 / 超时与流上限。 */
   fetchImpl?: typeof fetch
   runCommand?: (file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>
   spawnDetached?: (scriptPath: string) => void
   isWritableDir?: (dirPath: string) => boolean
+  manifestTimeoutMs?: number
+  downloadIdleTimeoutMs?: number
+  manifestMaxBytes?: number
+  maxDownloadBytes?: number
+  createWriter?: (filePath: string) => WriteStream
 }
 
 export interface MacSelfUpdaterController {
   getState(): DesktopUpdateState
   checkForUpdates(): Promise<DesktopUpdateState>
   installAndRestart(): Promise<void>
-}
-
-interface ParsedSemver {
-  major: number
-  minor: number
-  patch: number
-  prerelease: string[]
-}
-
-function parseSemver(raw: string): ParsedSemver | null {
-  const cleaned = raw.trim().replace(/^v/i, '').split('+')[0] ?? ''
-  const [core = '', pre = ''] = cleaned.split('-', 2)
-  const parts = core.split('.')
-  if (parts.length !== 3) return null
-  const major = Number(parts[0])
-  const minor = Number(parts[1])
-  const patch = Number(parts[2])
-  if (!Number.isInteger(major) || !Number.isInteger(minor) || !Number.isInteger(patch)) {
-    return null
-  }
-  return {
-    major,
-    minor,
-    patch,
-    prerelease: pre.length > 0 ? pre.split('.') : [],
-  }
-}
-
-/** 比较两个 SemVer 版本：`a > b` 返回正数，`a === b` 返回 0，`a < b` 返回负数。 */
-export function compareSemver(a: string, b: string): number {
-  const pa = parseSemver(a)
-  const pb = parseSemver(b)
-  if (pa === null || pb === null) return 0
-  if (pa.major !== pb.major) return pa.major - pb.major
-  if (pa.minor !== pb.minor) return pa.minor - pb.minor
-  if (pa.patch !== pb.patch) return pa.patch - pb.patch
-  if (pa.prerelease.length === 0 && pb.prerelease.length === 0) return 0
-  if (pa.prerelease.length === 0) return 1
-  if (pb.prerelease.length === 0) return -1
-  const len = Math.max(pa.prerelease.length, pb.prerelease.length)
-  for (let i = 0; i < len; i += 1) {
-    const ai = pa.prerelease[i]
-    const bi = pb.prerelease[i]
-    if (ai === undefined) return -1
-    if (bi === undefined) return 1
-    if (ai === bi) continue
-    const an = /^\d+$/.test(ai) ? Number(ai) : null
-    const bn = /^\d+$/.test(bi) ? Number(bi) : null
-    if (an !== null && bn !== null) return an - bn
-    if (an !== null) return -1
-    if (bn !== null) return 1
-    return ai < bi ? -1 : 1
-  }
-  return 0
 }
 
 function unquoteYamlValue(raw: string): string {
@@ -185,7 +157,7 @@ export function parseLatestMacYml(
     }
   }
 
-  if (version.length === 0 || parseSemver(version) === null) return null
+  if (version.length === 0 || parseSemverStrict(version) === null) return null
 
   const normalizedArch = arch === 'arm64' ? 'arm64' : 'x64'
   const zipCandidates = files.filter(
@@ -303,6 +275,7 @@ export function buildMacApplyUpdateScript(params: {
     'fi',
     'if ! mv "$STAGED_APP" "$TARGET_APP"; then',
     '  if [ -e "$BACKUP_APP" ]; then',
+    '    rm -rf "$TARGET_APP" 2>/dev/null || true',
     '    mv "$BACKUP_APP" "$TARGET_APP" 2>/dev/null || true',
     '  fi',
     '  rm -f "$SELF_SCRIPT"',
@@ -345,6 +318,11 @@ export function createMacSelfUpdater(options: MacSelfUpdaterOptions): MacSelfUpd
   const owner = options.owner ?? DEFAULT_DESKTOP_RELEASE_OWNER
   const repo = options.repo ?? DEFAULT_DESKTOP_RELEASE_REPO
   const fetchFn = options.fetchImpl ?? fetch
+  const manifestTimeoutMs = options.manifestTimeoutMs ?? DEFAULT_MANIFEST_TIMEOUT_MS
+  const downloadIdleTimeoutMs = options.downloadIdleTimeoutMs ?? DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS
+  const manifestMaxBytes = options.manifestMaxBytes ?? DEFAULT_MANIFEST_MAX_BYTES
+  const maxDownloadBytes = options.maxDownloadBytes ?? DEFAULT_MAC_UPDATE_MAX_BYTES
+  const trustedPublicKeys = options.trustedPublicKeys ?? []
   const runCmd =
     options.runCommand ??
     ((file: string, args: string[]) =>
@@ -364,6 +342,9 @@ export function createMacSelfUpdater(options: MacSelfUpdaterOptions): MacSelfUpd
   }
 
   const downloadAndVerify = async (asset: MacReleaseAsset): Promise<string> => {
+    if (asset.size !== undefined && (asset.size <= 0 || asset.size > maxDownloadBytes)) {
+      throw new Error(`更新包声明大小非法或超出上限（${String(asset.size)} bytes）`)
+    }
     const versionDir = join(updatesDir, asset.version)
     mkdirSync(versionDir, { recursive: true, mode: 0o700 })
     const zipPath = join(versionDir, asset.fileName)
@@ -377,55 +358,54 @@ export function createMacSelfUpdater(options: MacSelfUpdaterOptions): MacSelfUpd
       rmSync(zipPath, { force: true })
     }
 
-    const res = await fetchFn(asset.downloadUrl, {
-      redirect: 'follow',
-      headers: { 'user-agent': `Starhive-Desktop/${options.currentVersion}` },
-    })
+    const res = await fetchWithTimeout(
+      fetchFn,
+      asset.downloadUrl,
+      {
+        redirect: 'follow',
+        headers: { 'user-agent': `Starhive-Desktop/${options.currentVersion}` },
+      },
+      downloadIdleTimeoutMs,
+      '下载更新包',
+    )
     if (!res.ok || res.body === null) {
       throw new Error(`下载更新包失败（HTTP ${String(res.status)}）`)
     }
 
-    const totalBytes = Number(res.headers.get('content-length') ?? asset.size ?? 0)
+    const effectiveMaxBytes =
+      asset.size !== undefined && asset.size > 0
+        ? Math.min(asset.size, maxDownloadBytes)
+        : maxDownloadBytes
     const partPath = `${zipPath}.part.${process.pid}.${Date.now()}`
-    const writer = createWriteStream(partPath, { mode: 0o600 })
-    const reader = res.body.getReader()
-    let downloadedBytes = 0
     let lastPercent = -1
-
-    try {
-      for (;;) {
-        const chunk = await reader.read()
-        if (chunk.done) break
-        const buf = Buffer.from(chunk.value)
-        downloadedBytes += buf.byteLength
-        if (!writer.write(buf)) {
-          await new Promise<void>((resolveDrain, rejectDrain) => {
-            writer.once('drain', resolveDrain)
-            writer.once('error', rejectDrain)
-          })
-        }
-        if (totalBytes > 0) {
-          const percent = Math.min(99, Math.round((downloadedBytes / totalBytes) * 100))
+    const downloadedBytes = await streamResponseToFile({
+      res,
+      partPath,
+      maxBytes: effectiveMaxBytes,
+      idleTimeoutMs: downloadIdleTimeoutMs,
+      ...(asset.size !== undefined ? { progressTotalBytes: asset.size } : {}),
+      ...(options.createWriter !== undefined ? { createWriter: options.createWriter } : {}),
+      onProgress: (downloaded, total) => {
+        if (total > 0) {
+          const percent = Math.min(99, Math.round((downloaded / total) * 100))
           if (percent !== lastPercent) {
             lastPercent = percent
             updateState({ status: 'downloading', version: asset.version, progress: percent })
           }
         }
-      }
-      await new Promise<void>((resolveEnd, rejectEnd) => {
-        writer.once('error', rejectEnd)
-        writer.end(() => resolveEnd())
-      })
-    } catch (error) {
-      writer.destroy()
-      rmSync(partPath, { force: true })
-      throw error
-    }
+      },
+    })
 
     const actualSha512 = await computeFileSha512Base64(partPath)
     if (!sha512Matches(actualSha512, asset.sha512)) {
       rmSync(partPath, { force: true })
       throw new Error('更新包 SHA-512 校验失败，已中止安装')
+    }
+    if (asset.size !== undefined && downloadedBytes !== asset.size) {
+      rmSync(partPath, { force: true })
+      throw new Error(
+        `更新包下载字节数不匹配（期望 ${String(asset.size)}，实际 ${String(downloadedBytes)}），已中止安装`,
+      )
     }
     renameSync(partPath, zipPath)
     return zipPath
@@ -434,23 +414,80 @@ export function createMacSelfUpdater(options: MacSelfUpdaterOptions): MacSelfUpd
   const runCheck = async (): Promise<DesktopUpdateState> => {
     try {
       updateState({ status: 'checking' })
-      const manifestUrl = `https://github.com/${owner}/${repo}/releases/latest/download/latest-mac.yml`
-      const res = await fetchFn(manifestUrl, {
-        redirect: 'follow',
-        headers: { 'user-agent': `Starhive-Desktop/${options.currentVersion}` },
-      })
+      const base = `https://github.com/${owner}/${repo}/releases/latest/download`
+      const headers = { 'user-agent': `Starhive-Desktop/${options.currentVersion}` }
+      const manifestUrl = `${base}/latest-mac.yml`
+      const requireSig = trustedPublicKeys.length > 0
+
+      const manifestPromise = fetchWithTimeout(
+        fetchFn,
+        manifestUrl,
+        { redirect: 'follow', headers },
+        manifestTimeoutMs,
+        '获取整包更新清单',
+      )
+      const sigPromise = requireSig
+        ? fetchWithTimeout(
+            fetchFn,
+            `${base}/latest-mac.yml.sig`,
+            { redirect: 'follow', headers },
+            manifestTimeoutMs,
+            '获取整包更新签名',
+          )
+        : null
+
+      const [res, sigRes] = await Promise.all([manifestPromise, sigPromise])
       if (!res.ok) {
         return updateState({
           status: 'error',
           error: `获取更新清单失败（HTTP ${String(res.status)}）`,
         })
       }
-      const yamlText = await res.text()
+      if (requireSig && (sigRes === null || !sigRes.ok)) {
+        return updateState({
+          status: 'error',
+          error: `整包更新清单 Ed25519 签名缺失或获取失败（HTTP ${String(sigRes?.status ?? 0)}），已拒绝未验签更新`,
+        })
+      }
+
+      const yamlBytes = await readBoundedResponseBytes(
+        res,
+        manifestMaxBytes,
+        manifestTimeoutMs,
+        '整包更新清单',
+      )
+      if (requireSig && sigRes !== null) {
+        const sigBytes = await readBoundedResponseBytes(
+          sigRes,
+          manifestMaxBytes,
+          manifestTimeoutMs,
+          '整包更新签名',
+        )
+        const sigText = Buffer.from(sigBytes).toString('utf8').trim()
+        const verified = verifyEd25519DetachedSignature(
+          yamlBytes,
+          sigText,
+          trustedPublicKeys,
+          '整包更新清单',
+        )
+        if (!verified.ok) {
+          return updateState({ status: 'error', error: verified.error })
+        }
+      }
+
+      const yamlText = Buffer.from(yamlBytes).toString('utf8')
       const asset = parseLatestMacYml(yamlText, options.arch, owner, repo)
       if (asset === null) {
         return updateState({ status: 'error', error: '解析 latest-mac.yml 失败，未找到当前架构安装包' })
       }
-      if (compareSemver(asset.version, options.currentVersion) <= 0) {
+      const versionCmp = compareSemverStrict(asset.version, options.currentVersion)
+      if (versionCmp === null) {
+        return updateState({
+          status: 'error',
+          error: `整包更新版本号非法（remote=${asset.version}, current=${options.currentVersion}）`,
+        })
+      }
+      if (versionCmp <= 0) {
         pending = null
         return updateState({ status: 'idle' })
       }
@@ -473,7 +510,7 @@ export function createMacSelfUpdater(options: MacSelfUpdaterOptions): MacSelfUpd
     async checkForUpdates(): Promise<DesktopUpdateState> {
       if (inFlightCheck !== null) return inFlightCheck
       if (state.status === 'downloaded' && pending !== null && existsSync(pending.zipPath)) {
-        return state
+        return updateState(state)
       }
       inFlightCheck = runCheck().finally(() => {
         inFlightCheck = null
@@ -516,11 +553,32 @@ export function createMacSelfUpdater(options: MacSelfUpdaterOptions): MacSelfUpd
           throw new Error('已缓存更新包校验失效，请重新检查更新')
         }
 
+        // 解压前双层预检：Node 中央目录符号链接/穿越检查 + unzip -Z1 条目路径检查。
+        inspectZipArchiveSecurity(currentPending.zipPath)
+        const listing = await runCmd('unzip', ['-Z1', currentPending.zipPath])
+        validateZipEntryListing(listing.stdout)
+
         mkdirSync(stageDir, { recursive: true, mode: 0o700 })
         await runCmd('ditto', ['-xk', currentPending.zipPath, stageDir])
         const stagedAppPath = findStagedAppBundle(stageDir)
         if (stagedAppPath === null) {
           throw new Error('更新压缩包中未找到有效的 Starhive.app')
+        }
+
+        verifyExtractedAppSymlinks(stagedAppPath)
+        const infoPlistPath = join(stagedAppPath, 'Contents', 'Info.plist')
+        const bundleIdRes = await runCmd('plutil', [
+          '-extract',
+          'CFBundleIdentifier',
+          'raw',
+          '-o',
+          '-',
+          infoPlistPath,
+        ])
+        if (bundleIdRes.stdout.trim() !== EXPECTED_MAC_BUNDLE_ID) {
+          throw new Error(
+            `更新包 CFBundleIdentifier 不匹配（期望 ${EXPECTED_MAC_BUNDLE_ID}，实际 ${bundleIdRes.stdout.trim() || '空'}）`,
+          )
         }
 
         await runCmd('xattr', ['-dr', 'com.apple.quarantine', stagedAppPath]).catch(() => undefined)

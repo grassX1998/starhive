@@ -7,6 +7,23 @@ const MERMAID_FONT_FAMILY =
 
 const MAX_CACHE_ENTRIES = 80
 const COLOR_RE = /^(?:#[0-9a-f]{3,8}|rgb\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\))$/i
+const MERMAID_TMP_ID_PREFIX = 'starhive-mmd-tmp-'
+const MERMAID_INST_ID_PREFIX = 'starhive-mmd-inst-'
+const DEFAULT_RENDER_TIMEOUT_MS = 15_000
+const MAX_MERMAID_TEXT_SIZE = 50_000
+const MAX_MERMAID_EDGES = 500
+const MERMAID_SECURE_KEYS = [
+  'secure',
+  'securityLevel',
+  'startOnLoad',
+  'maxTextSize',
+  'maxEdges',
+  'themeCSS',
+  'themeVariables',
+  'flowchart',
+  'htmlLabels',
+]
+const NESTED_AT_RULES = new Set(['@media', '@supports', '@layer', '@container'])
 
 export interface MermaidThemeSpec {
   key: string
@@ -22,6 +39,7 @@ interface CachedRender {
 let mermaidPromise: Promise<Mermaid> | null = null
 let renderQueue: Promise<void> = Promise.resolve()
 let renderSeq = 0
+let renderTimeoutMs = DEFAULT_RENDER_TIMEOUT_MS
 const svgCache = new Map<string, CachedRender>()
 
 function safeColor(value: string | undefined, fallback: string): string {
@@ -191,6 +209,9 @@ function createMermaidConfig(theme: MermaidThemeSpec): MermaidConfig {
   return {
     startOnLoad: false,
     securityLevel: 'strict',
+    secure: [...MERMAID_SECURE_KEYS],
+    maxTextSize: MAX_MERMAID_TEXT_SIZE,
+    maxEdges: MAX_MERMAID_EDGES,
     suppressErrorRendering: true,
     theme: 'base',
     themeVariables: theme.variables,
@@ -218,6 +239,175 @@ function createMermaidConfig(theme: MermaidThemeSpec): MermaidConfig {
   }
 }
 
+function splitTopLevelSelectors(prelude: string): string[] {
+  const parts: string[] = []
+  let depthParen = 0
+  let depthBracket = 0
+  let quote: '"' | "'" | null = null
+  let start = 0
+  for (let i = 0; i < prelude.length; i += 1) {
+    const ch = prelude[i]
+    if (quote !== null) {
+      if (ch === '\\') {
+        i += 1
+      } else if (ch === quote) {
+        quote = null
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '(') {
+      depthParen += 1
+    } else if (ch === ')') {
+      depthParen = Math.max(0, depthParen - 1)
+    } else if (ch === '[') {
+      depthBracket += 1
+    } else if (ch === ']') {
+      depthBracket = Math.max(0, depthBracket - 1)
+    } else if (ch === ',' && depthParen === 0 && depthBracket === 0) {
+      parts.push(prelude.slice(start, i))
+      start = i + 1
+    }
+  }
+  parts.push(prelude.slice(start))
+  return parts
+}
+
+function isAlreadyScopedSelector(selector: string, scopePrefix: string): boolean {
+  if (selector === scopePrefix) return true
+  if (!selector.startsWith(scopePrefix)) return false
+  const next = selector[scopePrefix.length]
+  return next !== undefined && !/[a-zA-Z0-9_-]/.test(next)
+}
+
+function scopeSelectorList(prelude: string, scopeId: string): string {
+  const scopePrefix = `#${scopeId}`
+  return splitTopLevelSelectors(prelude)
+    .map(raw => raw.trim())
+    .filter(sel => sel.length > 0)
+    .map(sel => {
+      if (isAlreadyScopedSelector(sel, scopePrefix)) return sel
+      if (/^(?::root|html|body)$/i.test(sel)) return scopePrefix
+      return `${scopePrefix} ${sel}`
+    })
+    .join(', ')
+}
+
+function findMatchingBrace(css: string, openIndex: number): number {
+  let depth = 0
+  let quote: '"' | "'" | null = null
+  for (let i = openIndex; i < css.length; i += 1) {
+    const ch = css[i]
+    if (quote !== null) {
+      if (ch === '\\') {
+        i += 1
+      } else if (ch === quote) {
+        quote = null
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '{') {
+      depth += 1
+    } else if (ch === '}') {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function scopeCssBlocks(css: string, scopeId: string): string {
+  let out = ''
+  let i = 0
+  while (i < css.length) {
+    while (i < css.length && /\s/.test(css[i]!)) {
+      out += css[i]
+      i += 1
+    }
+    if (i >= css.length) break
+
+    let quote: '"' | "'" | null = null
+    let openIdx = -1
+    let semiIdx = -1
+    for (let j = i; j < css.length; j += 1) {
+      const ch = css[j]
+      if (quote !== null) {
+        if (ch === '\\') {
+          j += 1
+        } else if (ch === quote) {
+          quote = null
+        }
+        continue
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch
+      } else if (ch === '{') {
+        openIdx = j
+        break
+      } else if (ch === ';') {
+        semiIdx = j
+        break
+      }
+    }
+
+    if (semiIdx >= 0) {
+      // Top-level statement without block (e.g. stray @charset / @namespace); drop @import defensively
+      const stmt = css.slice(i, semiIdx + 1)
+      if (!/^\s*@import\b/i.test(stmt)) out += stmt
+      i = semiIdx + 1
+      continue
+    }
+    if (openIdx < 0) {
+      break
+    }
+    const closeIdx = findMatchingBrace(css, openIdx)
+    if (closeIdx < 0) {
+      break
+    }
+
+    const prelude = css.slice(i, openIdx).trim()
+    const body = css.slice(openIdx + 1, closeIdx)
+    if (prelude.startsWith('@')) {
+      const atName = prelude.split(/[\s(]/, 1)[0]?.toLowerCase() ?? ''
+      if (atName === '@import') {
+        // Strip @import
+      } else if (NESTED_AT_RULES.has(atName)) {
+        out += `${prelude}{${scopeCssBlocks(body, scopeId)}}`
+      } else {
+        out += `${prelude}{${body}}`
+      }
+    } else {
+      const scoped = scopeSelectorList(prelude, scopeId)
+      if (scoped.length > 0) {
+        out += `${scoped}{${body}}`
+      }
+    }
+    i = closeIdx + 1
+  }
+  return out
+}
+
+/**
+ * 二次防御净化 Mermaid 输出的 SVG `<style>`：
+ * 1. 剥离注释、`@import` 与外部 `url(http(s)://...)` / `url(//...)` 请求；
+ * 2. 将所有未加作用域的 CSS 选择器严格约束到 `#${renderId}` 下，防止样式泄露污染宿主 UI。
+ */
+export function sanitizeMermaidSvg(svg: string, renderId: string): string {
+  return svg.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_full, attrs: string, rawCss: string) => {
+    const noComments = rawCss.replace(/\/\*[\s\S]*?\*\//g, '')
+    const noImports = noComments.replace(/@import\b[^;{}]*(?:;|$)/gi, '')
+    const noExternalUrls = noImports.replace(
+      /url\(\s*(?:(['"])\s*(?:https?:|\/\/)[^'"]*\1|(?:https?:|\/\/)[^)\s]*)\s*\)/gi,
+      'none',
+    )
+    const scopedCss = scopeCssBlocks(noExternalUrls, renderId)
+    return `<style${attrs}>${scopedCss}</style>`
+  })
+}
+
 function formatMermaidError(error: unknown): string {
   const raw =
     error instanceof Error
@@ -235,14 +425,31 @@ function formatMermaidError(error: unknown): string {
 
 function cleanupOrphanMermaidNodes(renderId: string): void {
   if (typeof document === 'undefined') return
+  if (!renderId.startsWith(MERMAID_TMP_ID_PREFIX)) return
   document.getElementById(renderId)?.remove()
   document.getElementById(`d${renderId}`)?.remove()
+}
+
+async function renderWithTimeout<T>(task: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      task,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`图表渲染超时（超过 ${Math.max(1, Math.round(timeoutMs / 1000))} 秒）`))
+        }, timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
 }
 
 /**
  * 按需加载 Mermaid 并串行渲染为安全清洗后的 SVG。
  * - 使用全局串行队列保证 `initialize` 与 `render` 原子配对，多图并发时不互相覆盖主题；
- * - 渲染在隔离的隐藏容器内完成，并在结束后彻底移除残留错误节点。
+ * - 渲染在隔离的隐藏容器内完成，具备超时保护与二次 `<style>` 净化，结束后仅清理临时前缀孤儿节点。
  */
 export async function renderMermaidSvg(
   source: string,
@@ -253,7 +460,7 @@ export async function renderMermaidSvg(
   if (trimmed === '') {
     throw new Error('图表内容为空')
   }
-  const targetId = instanceId ?? `starhive-mmd-${++renderSeq}`
+  const targetId = instanceId ?? `${MERMAID_INST_ID_PREFIX}${++renderSeq}`
   const key = cacheKeyOf(source, theme)
   const cached = svgCache.get(key)
   if (cached !== undefined) {
@@ -273,7 +480,7 @@ export async function renderMermaidSvg(
       resolveTask(instantiateSvg(again, targetId))
       return
     }
-    const renderId = `starhive-mmd-r${++renderSeq}`
+    const renderId = `${MERMAID_TMP_ID_PREFIX}${++renderSeq}`
     let scratch: HTMLDivElement | null = null
     try {
       const mermaid = await loadMermaid()
@@ -289,11 +496,13 @@ export async function renderMermaidSvg(
         scratch.style.pointerEvents = 'none'
         document.body.appendChild(scratch)
       }
-      const result =
+      const renderTask =
         scratch !== null
-          ? await mermaid.render(renderId, trimmed, scratch)
-          : await mermaid.render(renderId, trimmed)
-      const entry: CachedRender = { renderId, svg: result.svg }
+          ? mermaid.render(renderId, trimmed, scratch)
+          : mermaid.render(renderId, trimmed)
+      const result = await renderWithTimeout(renderTask, renderTimeoutMs)
+      const sanitizedSvg = sanitizeMermaidSvg(result.svg, renderId)
+      const entry: CachedRender = { renderId, svg: sanitizedSvg }
       setCached(key, entry)
       resolveTask(instantiateSvg(entry, targetId))
     } catch (error) {
@@ -307,10 +516,16 @@ export async function renderMermaidSvg(
   return taskPromise
 }
 
+/** 仅用于测试覆盖单次渲染超时时长。 */
+export function setMermaidRenderTimeoutForTests(ms: number): void {
+  renderTimeoutMs = ms
+}
+
 /** 仅用于测试重置缓存与加载状态。 */
 export function resetMermaidRendererForTests(): void {
   svgCache.clear()
   mermaidPromise = null
   renderQueue = Promise.resolve()
   renderSeq = 0
+  renderTimeoutMs = DEFAULT_RENDER_TIMEOUT_MS
 }

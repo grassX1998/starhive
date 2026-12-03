@@ -1,10 +1,17 @@
-import { createHash } from 'node:crypto'
-import { chmodSync, lstatSync, mkdirSync, rmSync, statSync } from 'node:fs'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { connect, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
 import { CHAT_SOCKET_FILE_CHARS } from '@starhive/protocol'
+
+import { atomicWriteJsonSync } from '../shared/atomicFs.js'
+
+export interface PipeEndpointDescriptor {
+  endpoint: string
+  token: string
+}
 
 export function isNamedPipePath(endpoint: string): boolean {
   return endpoint.startsWith('\\\\.\\pipe\\')
@@ -14,6 +21,62 @@ export function windowsNamedPipePath(prefix: string, root: string, suffix = ''):
   const hash = createHash('sha256').update(resolve(root).toLowerCase()).digest('hex').slice(0, 12)
   const tail = suffix.length > 0 ? `-${suffix}` : ''
   return `\\\\.\\pipe\\${prefix}-${hash}${tail}`
+}
+
+export function chatPipeEndpointFilePath(root: string, chatId: string): string {
+  return join(resolve(root), 'state', 'c', `${chatId}.endpoint.json`)
+}
+
+export function createRandomChatPipeDescriptor(root: string, chatId: string): PipeEndpointDescriptor {
+  const nonce = randomBytes(8).toString('hex')
+  const endpoint = windowsNamedPipePath('starhive-chat', root, `${chatId}-${nonce}`)
+  const token = randomBytes(32).toString('hex')
+  return { endpoint, token }
+}
+
+export function writeChatPipeEndpointFile(
+  root: string,
+  chatId: string,
+  descriptor: PipeEndpointDescriptor,
+): string {
+  const filePath = chatPipeEndpointFilePath(root, chatId)
+  atomicWriteJsonSync(filePath, descriptor, 0o600)
+  return filePath
+}
+
+export function readChatPipeEndpointFile(root: string, chatId: string): PipeEndpointDescriptor | null {
+  const filePath = chatPipeEndpointFilePath(root, chatId)
+  if (!existsSync(filePath)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<PipeEndpointDescriptor>
+    if (
+      typeof parsed.endpoint === 'string' &&
+      parsed.endpoint.length > 0 &&
+      typeof parsed.token === 'string' &&
+      parsed.token.length > 0
+    ) {
+      return { endpoint: parsed.endpoint, token: parsed.token }
+    }
+  } catch {
+    // 忽略损坏或尚未写完的描述符。
+  }
+  return null
+}
+
+export function removeChatPipeEndpointFile(root: string, chatId: string): void {
+  try {
+    rmSync(chatPipeEndpointFilePath(root, chatId), { force: true })
+  } catch {
+    // ignore
+  }
+}
+
+export function verifyPipeAuthToken(provided: unknown, expected: string): boolean {
+  if (typeof provided !== 'string' || provided.length === 0) return false
+  const a = Buffer.from(provided, 'utf8')
+  const b = Buffer.from(expected, 'utf8')
+  if (a.byteLength !== b.byteLength) return false
+  return timingSafeEqual(a, b)
 }
 
 /**

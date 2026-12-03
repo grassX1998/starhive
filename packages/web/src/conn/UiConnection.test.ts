@@ -718,4 +718,36 @@ describe('终端帧保序、首帧缓冲与 resize 去重', () => {
     expect(socket.requests('term.resize')).toHaveLength(2)
     connection.dispose()
   })
+
+  it('首次握手连续失败（从未打开过）时在 attempt >= 1 触发 onReconnectFailed 以启动鉴权探针', async () => {
+    let failedCalls = 0
+    const created: TestSocket[] = []
+    const connection = new UiConnection({
+      url: 'ws://test/ws/ui',
+      createSocket: url => {
+        const s = new TestSocket(url)
+        created.push(s)
+        return s
+      },
+      reconnectBaseMs: 5,
+      reconnectMaxMs: 10,
+      onReconnectFailed: () => {
+        failedCalls += 1
+      },
+    })
+
+    connection.connect()
+    expect(created).toHaveLength(1)
+    // 第一次连接握手前即关闭（如 401）：attempt === 0，尚不触发探针，安排退避重试。
+    created[0]!.serverClose()
+    expect(failedCalls).toBe(0)
+
+    // 等待第 2 次握手创建后再次失败（attempt === 1，hasOpened 仍为 false）：必须触发 onReconnectFailed！
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(created.length).toBeGreaterThanOrEqual(2)
+    created[1]!.serverClose()
+    expect(failedCalls).toBe(1)
+
+    connection.dispose()
+  })
 })

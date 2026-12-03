@@ -208,17 +208,20 @@ export function computeNextRunAt(
     const p = zonedPartsOf(new Date(cursorMs), timezone)
 
     if (!parsed.months.has(p.month)) {
-      // 跳到下个月初（预留 1 天缓冲防时区偏移）
-      cursorMs += (28 - Math.min(27, p.day - 1)) * 24 * 60 * 60_000
-      cursorMs = Math.floor(cursorMs / 60_000) * 60_000
+      // 先扣除当日已过时分，再跳到下月 1 日 00:00 附近（预留 2 小时 DST 缓冲，单次至少 +1 分钟）
+      const daysInMonth = new Date(Date.UTC(p.year, p.month, 0)).getUTCDate()
+      const daysLeft = daysInMonth - p.day + 1
+      const elapsedMin = p.hour * 60 + p.minute
+      const stepMin = daysLeft * 1440 - elapsedMin - 120
+      cursorMs += (stepMin >= 1 ? stepMin : Math.max(1, 60 - p.minute)) * 60_000
       continue
     }
 
     if (!matchesDay(parsed, p)) {
-      // 跳到下一天 00:00 附近（按剩余小时跳转）
-      const hoursLeft = 24 - p.hour
-      const stepMin = Math.max(1, hoursLeft * 60 - p.minute)
-      cursorMs += stepMin * 60_000
+      // 扣除当前时分并预留 2 小时 DST 缓冲，防止 23 小时春季切变日跳过次日 00:00~00:59
+      const elapsedMin = p.hour * 60 + p.minute
+      const stepMin = 24 * 60 - elapsedMin - 120
+      cursorMs += (stepMin >= 1 ? stepMin : Math.max(1, 60 - p.minute)) * 60_000
       continue
     }
 

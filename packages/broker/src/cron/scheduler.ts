@@ -42,7 +42,10 @@ export interface CronSchedulerOptions {
   now?: () => Date
   logger?: Logger
   /** 测试可注入 gate 与 scout 执行器。 */
-  gateImpl?: (job: CronJob, options?: { isManual?: boolean; homeDir?: string }) => Promise<GateCheckResult>
+  gateImpl?: (
+    job: CronJob,
+    options?: { isManual?: boolean; homeDir?: string; signal?: AbortSignal },
+  ) => Promise<GateCheckResult>
   scoutImpl?: (input: RunScoutSubtaskInput) => Promise<ScoutExecutionResult>
 }
 
@@ -83,7 +86,7 @@ export class CronScheduler implements HostCronBridge {
     const now = this.now()
     const nowMs = now.getTime()
 
-    // 反熵清理上次崩溃遗留的孤儿调研 Worktree
+    // 反熵清理上次崩溃遗留的孤儿调研 Worktree（仅在清理成功后移除 activeScout 记录）
     const orphanScouts = this.store.listActiveScouts()
     if (orphanScouts.length > 0) {
       const chat = this.options.getChat()
@@ -91,8 +94,17 @@ export class CronScheduler implements HostCronBridge {
         for (const scout of orphanScouts) {
           this.scoutChatIds.add(scout.chatId)
           void cleanupScoutSession(chat, scout.chatId, scout.scope.kind === 'project', this.logger)
+            .then(cleaned => {
+              if (cleaned) {
+                this.store.removeActiveScout(scout.chatId)
+              }
+            })
+            .catch(error => {
+              this.logger.warn(
+                `cron orphan scout cleanup failed (${scout.chatId}): ${String(error)}`,
+              )
+            })
             .finally(() => {
-              this.store.removeActiveScout(scout.chatId)
               this.scoutChatIds.delete(scout.chatId)
             })
         }
@@ -289,7 +301,22 @@ export class CronScheduler implements HostCronBridge {
       const gate = await gateFn(job, {
         isManual: triggerSource === 'manual',
         ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}),
+        signal: abortCtrl.signal,
       })
+      if (abortCtrl.signal.aborted || this.store.getJob(job.id) === null) {
+        const finishedAt = this.now().toISOString()
+        return {
+          runId,
+          jobId: job.id,
+          scope: job.scope,
+          triggerSource,
+          status: 'skipped',
+          startedAt,
+          finishedAt,
+          durationMs: Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt)),
+          gateReason: '任务在执行期间被中止或已删除',
+        }
+      }
       if (!gate.pass) {
         const finishedAt = this.now().toISOString()
         const rec: CronRunRecord = {
@@ -342,8 +369,10 @@ export class CronScheduler implements HostCronBridge {
           this.scoutChatIds.add(chatId)
           this.store.addActiveScout({ chatId, jobId: job.id, scope: job.scope, startedAt })
         },
-        onScoutCleaned: chatId => {
-          this.store.removeActiveScout(chatId)
+        onScoutCleaned: (chatId, cleaned) => {
+          if (cleaned !== false) {
+            this.store.removeActiveScout(chatId)
+          }
           setTimeout(() => this.scoutChatIds.delete(chatId), 5_000).unref?.()
         },
       })

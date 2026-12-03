@@ -12,6 +12,26 @@ export const DESKTOP_APP_ORIGIN = `${DESKTOP_APP_SCHEME}://${DESKTOP_APP_HOST}`
 export const DESKTOP_SPLASH_PATH = '/__desktop/splash'
 export const DESKTOP_SESSION_COOKIE = 'starhive_desktop_session'
 
+/** 桌面应用内置协议安全策略（兼容内联样式/脚本、Mermaid SVG/data URI 与回环 WS）。 */
+export const DESKTOP_APP_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' blob:",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "worker-src 'self' blob:",
+  "connect-src 'self' ws://127.0.0.1:*",
+  "object-src 'none'",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+].join('; ')
+
+const STATIC_SECURITY_HEADERS: Record<string, string> = {
+  'content-security-policy': DESKTOP_APP_CSP,
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+}
+
 const MIME_MAP: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -105,7 +125,13 @@ export async function handleDesktopProtocolRequest(
     return new Response('Bad Request', { status: 400 })
   }
 
-  if (url.protocol !== `${DESKTOP_APP_SCHEME}:` || url.hostname !== DESKTOP_APP_HOST) {
+  if (
+    url.protocol !== `${DESKTOP_APP_SCHEME}:` ||
+    url.hostname !== DESKTOP_APP_HOST ||
+    url.port !== '' ||
+    url.username !== '' ||
+    url.password !== ''
+  ) {
     return new Response('Forbidden', { status: 403 })
   }
 
@@ -120,11 +146,27 @@ export async function handleDesktopProtocolRequest(
     const html = await readFile(options.splashHtmlPath)
     return new Response(method === 'HEAD' ? null : html, {
       status: 200,
-      headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+      headers: {
+        ...STATIC_SECURITY_HEADERS,
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+      },
     })
   }
 
   if (url.pathname.startsWith('/api/')) {
+    if (method !== 'GET' && method !== 'HEAD') {
+      const reqOrigin = request.headers.get('origin')
+      const secFetchSite = request.headers.get('sec-fetch-site')
+      if (reqOrigin !== DESKTOP_APP_ORIGIN && secFetchSite !== 'same-origin') {
+        return new Response(
+          JSON.stringify({
+            error: { code: 'FORBIDDEN', message: 'cross-origin API request rejected' },
+          }),
+          { status: 403, headers: { 'content-type': 'application/json; charset=utf-8' } },
+        )
+      }
+    }
     const target = options.getTarget()
     if (target === null) {
       return new Response(
@@ -148,6 +190,7 @@ export async function handleDesktopProtocolRequest(
   return new Response(method === 'HEAD' ? null : data, {
     status: 200,
     headers: {
+      ...STATIC_SECURITY_HEADERS,
       'content-type': mime,
       'cache-control': filePath.endsWith('index.html') ? 'no-cache' : 'public, max-age=3600',
     },
@@ -267,6 +310,13 @@ async function sendProxyApiRequestOnce(
   })
 }
 
+function buildLocalBrokerRestartingResponse(): Response {
+  return new Response(
+    JSON.stringify({ error: { code: 'SERVICE_UNAVAILABLE', message: 'local broker is restarting' } }),
+    { status: 503, headers: { 'content-type': 'application/json; charset=utf-8' } },
+  )
+}
+
 async function proxyApiRequestToBackend(
   request: Request,
   url: URL,
@@ -302,16 +352,32 @@ async function proxyApiRequestToBackend(
   if (refreshed === null) {
     // 模式 A 挂载本机 broker 正在重启时绝不透出 401 踢回登录页，返回 503 由前端平滑等待重连。
     if (first.kind === 'unauthorized') {
-      return new Response(
-        JSON.stringify({ error: { code: 'SERVICE_UNAVAILABLE', message: 'local broker is restarting' } }),
-        { status: 503, headers: { 'content-type': 'application/json; charset=utf-8' } },
-      )
+      return buildLocalBrokerRestartingResponse()
     }
     return first.response
   }
 
   const second = await sendProxyApiRequestOnce(method, url, baseHeaders, bodyBuf, refreshed)
-  return second.response
+  if (second.kind !== 'unauthorized') {
+    return second.response
+  }
+
+  // 二次重试仍返回 401 时，以 refreshed.cookieHeader 强制刷新一次（最多重试一次）；
+  // 若仍失败或再次 401，一律返回 503，确保模式 A 永不向渲染层透出 401。
+  let forcedRefreshed: DesktopBackendTarget | null = null
+  try {
+    forcedRefreshed = await refreshTarget({ staleCookie: refreshed.cookieHeader })
+  } catch {
+    forcedRefreshed = null
+  }
+  if (forcedRefreshed === null) {
+    return buildLocalBrokerRestartingResponse()
+  }
+  const third = await sendProxyApiRequestOnce(method, url, baseHeaders, bodyBuf, forcedRefreshed)
+  if (third.kind === 'unauthorized') {
+    return buildLocalBrokerRestartingResponse()
+  }
+  return third.response
 }
 
 export interface HeaderRewriteDetails {

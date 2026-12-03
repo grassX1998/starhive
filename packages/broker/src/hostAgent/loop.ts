@@ -47,10 +47,21 @@ function truncateToolOutput(text: string): string {
   return `${kept}\n…[已截断，总长度 ${text.length} 字符]`
 }
 
-function normalizeCallId(raw: string, fallbackIdx: number): string {
+function normalizeCallId(
+  raw: string,
+  step: number,
+  fallbackIdx: number,
+  usedCallIds: Set<string>,
+): string {
   const trimmed = raw.trim()
-  if (trimmed.length === 0) return `call_${fallbackIdx}`
-  return trimmed.slice(0, MAX_TOOL_CALL_ID_CHARS)
+  let candidate =
+    trimmed.length === 0 ? `call_s${step}_${fallbackIdx}` : trimmed.slice(0, MAX_TOOL_CALL_ID_CHARS)
+  if (usedCallIds.has(candidate)) {
+    const suffix = `_s${step}_${fallbackIdx}`
+    candidate = `${candidate.slice(0, MAX_TOOL_CALL_ID_CHARS - suffix.length)}${suffix}`
+  }
+  usedCallIds.add(candidate)
+  return candidate
 }
 
 function normalizeToolName(raw: string): string {
@@ -101,6 +112,7 @@ export async function runHostAgentLoop(
   const workingMessages: LlmMessage[] = [...options.initialMessages]
   const newMessages: LlmMessage[] = []
   const recordedCalls: HostAgentToolCallInfo[] = []
+  const usedCallIds = new Set<string>()
   const totalUsage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
   const finalTextParts: string[] = []
   let steps = 0
@@ -154,7 +166,7 @@ export async function runHostAgentLoop(
 
     const normalizedCalls = response.toolCalls.map((call, idx) => ({
       ...call,
-      callId: normalizeCallId(call.callId, idx),
+      callId: normalizeCallId(call.callId, steps, idx, usedCallIds),
       name: normalizeToolName(call.name),
     }))
 

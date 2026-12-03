@@ -49,11 +49,17 @@ export interface HostSendAndControlContext {
   record: (event: ChatStreamEvent | ((seq: number) => ChatStreamEvent)) => Promise<void>
 }
 
+function isBusyAdapterError(error: unknown): boolean {
+  if (error instanceof ChatOpError && error.code === 'CHAT_BUSY') return true
+  const msg = error instanceof Error ? error.message : String(error)
+  return /chat_busy|busy|already running|turn.*active|in progress|正在生成|运行中/i.test(msg)
+}
+
 /** 发送消息、中断、模式/模型切换与排队项编辑操作。 */
 export class HostSendAndControlOps {
   constructor(private readonly ctx: HostSendAndControlContext) {}
 
-  async opSend(body: unknown): Promise<void> {
+  async opSend(body: unknown): Promise<{ delivery?: ChatSendDelivery; queued?: boolean }> {
     const meta = this.ctx.getMeta()
     if (meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
     if (meta.closedAt !== undefined) throw new ChatOpError('BAD_REQUEST', '对话已关闭')
@@ -103,14 +109,14 @@ export class HostSendAndControlOps {
         if (existing.text !== displayText) {
           throw new ChatOpError('CONFLICT', `clientMessageId ${clientMessageId} 已用于不同内容`)
         }
-        return
+        return { ...(payload.delivery !== undefined ? { delivery: payload.delivery } : {}), queued: false }
       }
       const pendingQueued = this.ctx.events.getPendingQueuedMessage(clientMessageId)
       if (pendingQueued !== undefined) {
         if (pendingQueued.text !== displayText) {
           throw new ChatOpError('CONFLICT', `clientMessageId ${clientMessageId} 已用于不同内容`)
         }
-        return
+        return { ...(payload.delivery !== undefined ? { delivery: payload.delivery } : {}), queued: true }
       }
     }
 
@@ -144,6 +150,11 @@ export class HostSendAndControlOps {
     }
 
     await this.ctx.events.ensureAdapterCatalog()
+    const liveState = this.ctx.getState()
+    const isCurrentlyRunning = liveState !== null && liveState.turnState === 'running'
+    if (payload.delivery === undefined && isCurrentlyRunning) {
+      throw new ChatOpError('CHAT_BUSY', '对话正在生成中')
+    }
     const cleanAttachments =
       attachments !== undefined && attachments.length > 0
         ? attachments.map(item => withoutEmpty(item))
@@ -153,8 +164,7 @@ export class HostSendAndControlOps {
     const deferUserMessage =
       payload.delivery !== undefined &&
       clientMessageId !== undefined &&
-      state !== null &&
-      state.turnState === 'running'
+      isCurrentlyRunning
     if (deferUserMessage) {
       this.ctx.events.registerPendingQueuedMessage({
         clientMessageId,
@@ -162,8 +172,7 @@ export class HostSendAndControlOps {
         ...(cleanAttachments !== undefined ? { attachments: cleanAttachments } : {}),
       })
     } else {
-      const preAnchor =
-        payload.delivery === undefined ? adapter.prepareUserAnchor?.(outgoing) : undefined
+      const preAnchor = adapter.prepareUserAnchor?.(outgoing)
       let recordedAnchor: ChatAnchorEntry | undefined
       await this.ctx.record(seq => {
         const messageId = `m${seq}`
@@ -215,12 +224,19 @@ export class HostSendAndControlOps {
       if (deferUserMessage && clientMessageId !== undefined) {
         this.ctx.events.deletePendingQueuedMessage(clientMessageId)
       }
+      if (isBusyAdapterError(error)) {
+        throw new ChatOpError('CHAT_BUSY', (error as Error).message)
+      }
       await this.ctx.record({
         type: 'error',
         kind: 'engine',
         message: `发送失败：${(error as Error).message}`,
       })
       throw new ChatOpError('INTERNAL', (error as Error).message)
+    }
+    return {
+      ...(payload.delivery !== undefined ? { delivery: payload.delivery } : {}),
+      queued: deferUserMessage && payload.delivery === 'queue',
     }
   }
 

@@ -4,6 +4,7 @@ import type { Socket } from 'node:net'
 import {
   HOST_PROTO,
   chatIdSchema,
+  isSubagentToolCall,
   type ChatAttachment,
   type ChatBlobRef,
   type ChatEngine,
@@ -15,7 +16,7 @@ import {
 
 import { silentLogger, type Logger } from '../log.js'
 import { createEngineAdapter } from './adapters/index.js'
-import { generateHostInstance, planRecoveryExpirations } from './approvals.js'
+import { buildFailedToolEvent, generateHostInstance, planRecoveryExpirations } from './approvals.js'
 import type {
   AdapterHostApi,
   EngineAdapter,
@@ -62,7 +63,7 @@ import {
   type LoggedChatEvent,
   type ReconstructedChat,
 } from './log.js'
-import { chatSocketPath } from './socket-path.js'
+import { chatSocketPath, isNamedPipePath, readChatPipeEndpointFile } from './socket-path.js'
 import {
   encodeHostLine,
   isRecord,
@@ -354,15 +355,33 @@ class AgentHostRuntime {
 
   private async connectOnce(): Promise<void> {
     if (this.closed || this.hardStopped) return
+    let targetPath = this.socketPath
+    let pipeToken: string | undefined
+    if (this.options.socketPath === undefined) {
+      const desc = readChatPipeEndpointFile(this.options.root, this.options.chatId)
+      if (isNamedPipePath(targetPath)) {
+        if (desc === null) return
+        targetPath = desc.endpoint
+        pipeToken = desc.token
+      } else if (desc !== null && desc.endpoint === targetPath) {
+        pipeToken = desc.token
+      }
+    }
     await connectHostSocketOnce({
-      socketPath: this.socketPath,
+      socketPath: targetPath,
       signal: this.abort.signal,
       logger: this.logger,
       setSocket: socket => {
         this.socket = socket
       },
       onConnect: () => {
-        if (this.meta !== null) this.publish(buildHostHelloMessage(this.meta, this.lastSeq))
+        if (this.meta === null) return
+        const hello = buildHostHelloMessage(this.meta, this.lastSeq)
+        this.publish(
+          pipeToken !== undefined
+            ? ({ ...hello, auth: pipeToken } as unknown as HostToBrokerMessage)
+            : hello,
+        )
       },
       onMessage: value => this.onBrokerMessage(value),
     })
@@ -484,6 +503,14 @@ class AgentHostRuntime {
   private async handleEngineExit(code: number | null): Promise<void> {
     const entries = this.interactions.takePendingForEngineExit()
     for (const event of entries) await this.record(event)
+    for (const tool of [...(this.state?.runningTools.values() ?? [])]) {
+      await this.record(
+        buildFailedToolEvent(
+          tool,
+          isSubagentToolCall(tool) ? '引擎已退出，子代理未完成' : '引擎已退出，后台任务未完成',
+        ),
+      )
+    }
     if (this.state !== null && this.state.turnState === 'running') {
       await this.record({ type: 'turn_state', state: 'interrupted', reason: 'engine_exit' })
     }

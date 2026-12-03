@@ -9,6 +9,8 @@ import java.io.OutputStream
 
 class PayloadTooLargeException(msg: String) : Exception(msg)
 
+class BadRequestException(msg: String) : Exception(msg)
+
 /**
  * Pure HTTP/1.1 loopback framing helpers for `LocalProxyServer`:
  * bounded header/body reading (supporting both `Content-Length` and `Transfer-Encoding: chunked`),
@@ -39,32 +41,46 @@ object LoopbackHttpIo {
 
     fun readRequestBody(input: BufferedInputStream, headers: Map<String, String>): ByteArray {
         val te = headers["transfer-encoding"]?.lowercase()
+        val maxBytes = MAX_REQUEST_BODY_BYTES.toLong()
         if (te != null && te.contains("chunked")) {
             val out = ByteArrayOutputStream()
             while (true) {
                 val sizeLine = readAsciiLine(input) ?: throw EOFException("unexpected EOF in chunked body")
                 val sizeHex = sizeLine.substringBefore(';').trim()
-                val chunkSize = sizeHex.toIntOrNull(16) ?: throw EOFException("invalid chunk size")
-                if (chunkSize == 0) {
+                if (sizeHex.isEmpty() || !sizeHex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                    throw BadRequestException("invalid chunk size")
+                }
+                val chunkSize = sizeHex.toLongOrNull(16)
+                    ?: throw PayloadTooLargeException("chunk size exceeds limit")
+                if (chunkSize == 0L) {
                     while (true) {
                         val trailer = readAsciiLine(input) ?: break
                         if (trailer.isEmpty()) break
                     }
                     break
                 }
-                if (out.size() + chunkSize > MAX_REQUEST_BODY_BYTES) {
+                if (chunkSize !in 0L..maxBytes || out.size().toLong() + chunkSize > maxBytes) {
                     throw PayloadTooLargeException("chunked payload too large")
                 }
-                out.write(readExact(input, chunkSize))
-                readAsciiLine(input)
+                out.write(readExact(input, chunkSize.toInt()))
+                val crlf = readAsciiLine(input) ?: throw EOFException("unexpected EOF after chunk data")
+                if (crlf.isNotEmpty()) {
+                    throw BadRequestException("malformed chunk terminator")
+                }
             }
             return out.toByteArray()
         }
-        val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-        if (contentLength < 0 || contentLength > MAX_REQUEST_BODY_BYTES) {
+        val rawContentLength = headers["content-length"]?.trim()
+        if (rawContentLength.isNullOrEmpty()) return ByteArray(0)
+        if (!rawContentLength.all { it in '0'..'9' }) {
+            throw BadRequestException("invalid Content-Length")
+        }
+        val contentLength = rawContentLength.toLongOrNull()
+            ?: throw PayloadTooLargeException("Content-Length exceeds limit")
+        if (contentLength !in 0L..maxBytes) {
             throw PayloadTooLargeException("payload too large")
         }
-        return if (contentLength > 0) readExact(input, contentLength) else ByteArray(0)
+        return if (contentLength > 0L) readExact(input, contentLength.toInt()) else ByteArray(0)
     }
 
     fun readBoundedUpstreamBody(stream: InputStream?): ByteArray {

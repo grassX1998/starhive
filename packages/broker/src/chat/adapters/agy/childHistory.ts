@@ -1,5 +1,4 @@
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { open } from 'node:fs/promises'
 
 import {
   MAX_CHAT_DELTA_CHARS,
@@ -7,16 +6,35 @@ import {
   type ChatStreamEvent,
 } from '@starhive/protocol'
 
-import { resolveAgyBrainDir } from '../../shared/planEnv.js'
+import { isValidAgyConversationId, resolveAgyBrainDir } from '../../shared/planEnv.js'
 import {
   paginateChildHistoryEntries,
   sanitizeChildHistoryMessage,
   type ChildHistoryEntry,
 } from '../shared/childHistory.js'
 import { isRecord, safeJson, stringField, truncate } from '../shared/parse.js'
+import { resolveSafeAgyFileAsync } from './subagentDisk.js'
 
 const TRANSCRIPT_OUTPUT_LIMIT = 4_000
 const SUMMARY_LIMIT = 200
+/** 单份子会话 transcript.jsonl 的最大读取字节数（32 MiB），超大时仅解析尾部窗口以防 OOM。 */
+export const MAX_AGY_TRANSCRIPT_BYTES = 32 * 1024 * 1024
+const CHILD_HISTORY_CACHE_MAX = 32
+const CHILD_HISTORY_CACHE_TTL_MS = 30_000
+
+interface CachedChildHistory {
+  mtimeMs: number
+  size: number
+  cachedAt: number
+  entries: ChildHistoryEntry[]
+}
+
+const childHistoryCache = new Map<string, CachedChildHistory>()
+
+/** 仅供测试清理子会话历史缓存。 */
+export function clearAgyChildHistoryCache(): void {
+  childHistoryCache.clear()
+}
 
 function unwrapSystemMessagePrompt(raw: string): string {
   const backtickMatch = /\[Message\][^\n]*?content=`([\s\S]*?)`(?:\s*<\/SYSTEM_MESSAGE>|\s*$)/.exec(raw)
@@ -119,7 +137,7 @@ export function parseAgyTranscriptEntries(raw: string): ChildHistoryEntry[] {
         events.push({ type: 'reasoning_end', blockId, durationMs: 0 })
       }
       const toolCalls = Array.isArray(parsed.tool_calls) ? parsed.tool_calls.filter(isRecord) : []
-      const failed = typeof parsed.status === 'string' && /ERROR|FAILED/i.test(parsed.status)
+      const failed = typeof parsed.status === 'string' && /ERROR|FAILED|CANCELLED/i.test(parsed.status)
       toolCalls.forEach((tc, tcIndex) => {
         const name = stringField(tc.name) ?? 'tool'
         const inputStr = tc.args !== undefined ? truncate(safeJson(tc.args), TRANSCRIPT_OUTPUT_LIMIT) : undefined
@@ -193,19 +211,80 @@ export function parseAgyTranscriptEntries(raw: string): ChildHistoryEntry[] {
   return entries
 }
 
-/** 读取并分页返回 Antigravity 子会话历史。 */
+async function readBoundedTranscript(
+  filePath: string,
+  fileSize: number,
+  maxBytes: number,
+): Promise<string> {
+  if (fileSize <= 0) return ''
+  const readLen = Math.min(fileSize, maxBytes)
+  const start = fileSize - readLen
+  const handle = await open(filePath, 'r')
+  try {
+    const buf = Buffer.allocUnsafe(readLen)
+    let filled = 0
+    while (filled < readLen) {
+      const { bytesRead } = await handle.read(buf, filled, readLen - filled, start + filled)
+      if (bytesRead <= 0) break
+      filled += bytesRead
+    }
+    const slice = filled === readLen ? buf : buf.subarray(0, filled)
+    if (start > 0) {
+      const firstNl = slice.indexOf(0x0a)
+      return firstNl >= 0 ? slice.subarray(firstNl + 1).toString('utf8') : slice.toString('utf8')
+    }
+    return slice.toString('utf8')
+  } finally {
+    await handle.close()
+  }
+}
+
+/** 读取并分页返回 Antigravity 子会话历史（带边界/符号链接校验、32 MiB 上限与短时缓存）。 */
 export async function readAgyChildHistory(req: {
   childRef: string
   cursor?: string
+  maxBytes?: number
 }): Promise<ChatChildHistoryResponse> {
+  if (!isValidAgyConversationId(req.childRef)) return { messages: [] }
   const brainDir = resolveAgyBrainDir(req.childRef)
   if (brainDir === undefined) return { messages: [] }
-  const transcriptPath = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl')
+  const safeFile = await resolveSafeAgyFileAsync(brainDir, [
+    '.system_generated',
+    'logs',
+    'transcript.jsonl',
+  ])
+  if (safeFile === undefined) return { messages: [] }
+
+  const maxBytes = Math.max(1024, req.maxBytes ?? MAX_AGY_TRANSCRIPT_BYTES)
+  const cacheKey = `${safeFile.path}:${maxBytes}`
+  const nowMs = Date.now()
+  const cached = childHistoryCache.get(cacheKey)
+  if (
+    cached !== undefined &&
+    cached.mtimeMs === safeFile.mtimeMs &&
+    cached.size === safeFile.size &&
+    nowMs - cached.cachedAt <= CHILD_HISTORY_CACHE_TTL_MS
+  ) {
+    return paginateChildHistoryEntries(cached.entries, req.cursor)
+  }
+
   let raw: string
   try {
-    raw = await readFile(transcriptPath, 'utf8')
+    raw = await readBoundedTranscript(safeFile.path, safeFile.size, maxBytes)
   } catch {
     return { messages: [] }
   }
-  return paginateChildHistoryEntries(parseAgyTranscriptEntries(raw), req.cursor)
+  const entries = parseAgyTranscriptEntries(raw)
+  childHistoryCache.delete(cacheKey)
+  childHistoryCache.set(cacheKey, {
+    mtimeMs: safeFile.mtimeMs,
+    size: safeFile.size,
+    cachedAt: nowMs,
+    entries,
+  })
+  if (childHistoryCache.size > CHILD_HISTORY_CACHE_MAX) {
+    const oldest = childHistoryCache.keys().next().value
+    if (oldest !== undefined) childHistoryCache.delete(oldest)
+  }
+  return paginateChildHistoryEntries(entries, req.cursor)
 }

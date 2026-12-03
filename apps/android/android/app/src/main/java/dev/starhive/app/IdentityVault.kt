@@ -56,6 +56,24 @@ class IdentityVault(private val context: Context) {
         private const val GCM_TAG_BITS = 128
         private const val GCM_IV_BYTES = 12
         private const val VAULT_VERSION = 1
+
+        /**
+         * Resolves the SPKI pin for an upstream node during multi-node failover:
+         * 1. Valid NS4 `presence.webServerPin` (live published pin for private-CA or rotated TLS cert);
+         * 2. Valid pairing-time hint `webServerPin`;
+         * 3. Fallback to NS1 Ed25519 SPKI pin derived from `signPubKey`.
+         */
+        internal fun resolveNodeSpkiPin(
+            presenceWebServerPin: String?,
+            hintWebServerPin: String?,
+            signPubKey: String,
+        ): String {
+            val fromPresence = presenceWebServerPin?.takeIf { CryptoUtils.isValidSpkiPin(it) }
+            if (fromPresence != null) return fromPresence
+            val fromHint = hintWebServerPin?.takeIf { CryptoUtils.isValidSpkiPin(it) }
+            if (fromHint != null) return fromHint
+            return CryptoUtils.spkiPinFromPubKeyB64(signPubKey)
+        }
     }
 
     private val lock = Any()
@@ -204,7 +222,7 @@ class IdentityVault(private val context: Context) {
 
     /**
      * Lists candidate online Hub/Broker nodes exposing remote Local Web (`webEnabled && webBind != 'loopback'`),
-     * preferring any private-CA `webServerPin` hint learned at pairing time and falling back to each
+     * preferring live NS4 `presence.webServerPin`, then pairing-time hints, and falling back to each
      * node's NS1 Ed25519 SPKI pin (`sha256//<base64>`).
      */
     fun listOnlineWebNodes(): List<UpstreamNodeEndpoint> = synchronized(lock) {
@@ -235,8 +253,11 @@ class IdentityVault(private val context: Context) {
             val host = presence.optString("tailnetIp").takeIf { it.isNotBlank() }
                 ?: presence.optJSONArray("lanIps")?.optString(0)?.takeIf { it.isNotBlank() }
                 ?: continue
-            val pinned = hintByHost[host]?.webServerPin
-                ?: CryptoUtils.spkiPinFromPubKeyB64(signPubKey)
+            val pinned = resolveNodeSpkiPin(
+                presenceWebServerPin = presence.optString("webServerPin"),
+                hintWebServerPin = hintByHost[host]?.webServerPin,
+                signPubKey = signPubKey,
+            )
             seenHosts.add("$host:$webPort")
             result.add(
                 UpstreamNodeEndpoint(

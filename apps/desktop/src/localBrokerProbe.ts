@@ -1,5 +1,5 @@
 import { createHash, randomBytes, X509Certificate } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { homedir } from 'node:os'
@@ -11,6 +11,7 @@ import type { DesktopBackendTarget } from './types.js'
 
 const DEFAULT_PROBE_TIMEOUT_MS = 1_500
 const WS_TUNNEL_COOKIE_NAME = 'starhive_desktop_session'
+const SPKI_PIN_PATTERN = /^sha256\/\/[A-Za-z0-9+/]+=*$/
 
 /** 计算 X.509 DER 证书的 SPKI SHA-256 指纹（`sha256//<base64>`）。 */
 export function computeCertSpkiPin(certDer: Buffer): string {
@@ -91,6 +92,53 @@ export function resolveBrokerControlEndpoint(
   return join(normalizedRoot, 'state', 'control.sock')
 }
 
+export interface WindowsControlEndpointInfo {
+  endpoint: string
+  token: string
+}
+
+/**
+ * 读取 Windows 下本机 broker 写入的 `<brokerRoot>/state/control.endpoint.json`
+ * （格式 `{ endpoint: string, token: string }`）；文件不存在或格式非法时返回 `null`。
+ */
+export function readWindowsControlEndpoint(brokerRoot: string): WindowsControlEndpointInfo | null {
+  const endpointFile = join(resolve(brokerRoot), 'state', 'control.endpoint.json')
+  if (!existsSync(endpointFile)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(endpointFile, 'utf8')) as {
+      endpoint?: unknown
+      token?: unknown
+    }
+    if (
+      typeof parsed?.endpoint === 'string' &&
+      parsed.endpoint.trim().length > 0 &&
+      typeof parsed?.token === 'string' &&
+      parsed.token.trim().length > 0
+    ) {
+      return {
+        endpoint: parsed.endpoint.trim(),
+        token: parsed.token.trim(),
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+export function resolveBrokerControlConnection(
+  brokerRoot: string,
+  platform: NodeJS.Platform = process.platform,
+): { endpoint: string; authToken?: string } {
+  if (platform === 'win32') {
+    const winInfo = readWindowsControlEndpoint(brokerRoot)
+    if (winInfo !== null) {
+      return { endpoint: winInfo.endpoint, authToken: winInfo.token }
+    }
+  }
+  return { endpoint: resolveBrokerControlEndpoint(brokerRoot, platform) }
+}
+
 /** 推导当前平台默认本机常驻 broker 根目录。 */
 export function defaultLocalBrokerRoot(
   platform: NodeJS.Platform = process.platform,
@@ -115,12 +163,13 @@ export interface LocalBrokerControlResponse {
   error?: string
 }
 
-/** 通过 NDJSON 控制通道（Unix Socket 或 Windows Named Pipe）向本机 broker 发送标准 `{ id, action, params }` 请求。 */
+/** 通过 NDJSON 控制通道（Unix Socket 或 Windows Named Pipe）向本机 broker 发送标准 `{ id, action, params?, auth? }` 请求。 */
 export function sendLocalBrokerControlCommand(
   endpoint: string,
   action: string,
   params?: Record<string, unknown>,
   timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  authToken?: string,
 ): Promise<LocalBrokerControlResponse> {
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false
@@ -135,7 +184,9 @@ export function sendLocalBrokerControlCommand(
     let buf = ''
 
     socket.once('connect', () => {
-      const payload = params !== undefined ? { id, action, params } : { id, action }
+      const payload: Record<string, unknown> = { id, action }
+      if (params !== undefined) payload['params'] = params
+      if (authToken !== undefined && authToken.length > 0) payload['auth'] = authToken
       socket.write(`${JSON.stringify(payload)}\n`)
     })
     socket.on('data', (chunk: Buffer) => {
@@ -181,7 +232,7 @@ export async function probeLocalBroker(options: {
 } = {}): Promise<LocalBrokerProbeResult> {
   const platform = options.platform ?? process.platform
   const brokerRoot = options.brokerRoot ?? defaultLocalBrokerRoot(platform)
-  const endpoint = resolveBrokerControlEndpoint(brokerRoot, platform)
+  const { endpoint, authToken } = resolveBrokerControlConnection(brokerRoot, platform)
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS
 
   if (platform !== 'win32' && !existsSync(endpoint)) {
@@ -189,8 +240,10 @@ export async function probeLocalBroker(options: {
   }
   try {
     const [peerRes, webRes] = await Promise.all([
-      sendLocalBrokerControlCommand(endpoint, 'peer.status', undefined, timeoutMs).catch(() => null),
-      sendLocalBrokerControlCommand(endpoint, 'web.status', undefined, timeoutMs),
+      sendLocalBrokerControlCommand(endpoint, 'peer.status', undefined, timeoutMs, authToken).catch(
+        () => null,
+      ),
+      sendLocalBrokerControlCommand(endpoint, 'web.status', undefined, timeoutMs, authToken),
     ])
     if (!webRes.ok) return { available: false, brokerRoot, endpoint }
     const peerBody = (peerRes?.ok ? peerRes.body : undefined) as { deviceId?: string } | undefined
@@ -279,10 +332,19 @@ export interface AttachedLocalBrokerHandle {
 }
 
 async function fetchAttachedLocalBrokerUpstream(
-  endpoint: string,
+  brokerRoot: string,
+  platform: NodeJS.Platform,
   timeoutMs: number,
+  allowInsecureHttpForTest: boolean,
 ): Promise<LocalBrokerUpstream> {
-  const res = await sendLocalBrokerControlCommand(endpoint, 'web.desktopAttach', undefined, timeoutMs)
+  const { endpoint, authToken } = resolveBrokerControlConnection(brokerRoot, platform)
+  const res = await sendLocalBrokerControlCommand(
+    endpoint,
+    'web.desktopAttach',
+    undefined,
+    timeoutMs,
+    authToken,
+  )
   if (!res.ok) {
     throw new Error(res.error ?? 'local broker rejected web.desktopAttach')
   }
@@ -291,19 +353,26 @@ async function fetchAttachedLocalBrokerUpstream(
     throw new Error('local broker returned malformed web.desktopAttach response')
   }
   const parsed = new URL(body.url)
-  const backendProtocol = parsed.protocol === 'https:' ? 'https:' : 'http:'
+  if (parsed.hostname !== '127.0.0.1' || parsed.username !== '' || parsed.password !== '') {
+    throw new Error('local broker desktopAttach URL must target loopback 127.0.0.1')
+  }
+  if (parsed.protocol !== 'https:' && !(allowInsecureHttpForTest && parsed.protocol === 'http:')) {
+    throw new Error('local broker desktopAttach requires HTTPS with SPKI pinning')
+  }
+  const backendProtocol: 'http:' | 'https:' = parsed.protocol === 'https:' ? 'https:' : 'http:'
   const port = Number(parsed.port || (backendProtocol === 'https:' ? 443 : 80))
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
     throw new Error('local broker returned invalid desktopAttach port')
   }
-  if (backendProtocol === 'https:' && typeof body.serverPin !== 'string') {
-    throw new Error('local broker HTTPS attach missing serverPin')
+  const normalizedPin = typeof body.serverPin === 'string' ? body.serverPin.trim() : ''
+  if (backendProtocol === 'https:' && !SPKI_PIN_PATTERN.test(normalizedPin)) {
+    throw new Error('local broker HTTPS attach missing valid SPKI serverPin')
   }
 
   const sessionCookie = await exchangeLocalBrokerTicket({
     port,
     protocol: backendProtocol,
-    ...(body.serverPin !== undefined ? { serverPin: body.serverPin } : {}),
+    ...(normalizedPin.length > 0 ? { serverPin: normalizedPin } : {}),
     ticket: body.ticket,
   })
   return {
@@ -311,7 +380,7 @@ async function fetchAttachedLocalBrokerUpstream(
     origin: `${backendProtocol}//127.0.0.1:${port}`,
     backendProtocol,
     cookieHeader: sessionCookie,
-    ...(body.serverPin !== undefined ? { serverPin: body.serverPin } : {}),
+    ...(normalizedPin.length > 0 ? { serverPin: normalizedPin } : {}),
   }
 }
 
@@ -320,13 +389,20 @@ export async function attachToLocalBroker(input: {
   brokerRoot?: string
   platform?: NodeJS.Platform
   timeoutMs?: number
+  /** 仅单测显式允许回环明文 HTTP，生产路径默认强制 HTTPS + 合法 SPKI 指纹。 */
+  allowInsecureHttpForTest?: boolean
 } = {}): Promise<AttachedLocalBrokerHandle> {
   const platform = input.platform ?? process.platform
   const brokerRoot = input.brokerRoot ?? defaultLocalBrokerRoot(platform)
-  const endpoint = resolveBrokerControlEndpoint(brokerRoot, platform)
   const timeoutMs = input.timeoutMs ?? 5_000
+  const allowInsecureHttp = input.allowInsecureHttpForTest === true
 
-  let currentUpstream = await fetchAttachedLocalBrokerUpstream(endpoint, timeoutMs)
+  let currentUpstream = await fetchAttachedLocalBrokerUpstream(
+    brokerRoot,
+    platform,
+    timeoutMs,
+    allowInsecureHttp,
+  )
   let closed = false
   let inFlightRefresh: Promise<LocalBrokerUpstream> | null = null
 
@@ -340,7 +416,12 @@ export async function attachToLocalBroker(input: {
     if (inFlightRefresh !== null) {
       return inFlightRefresh
     }
-    const task = fetchAttachedLocalBrokerUpstream(endpoint, timeoutMs)
+    const task = fetchAttachedLocalBrokerUpstream(
+      brokerRoot,
+      platform,
+      timeoutMs,
+      allowInsecureHttp,
+    )
       .then(next => {
         if (closed) throw new Error('attached local broker handle closed')
         currentUpstream = next

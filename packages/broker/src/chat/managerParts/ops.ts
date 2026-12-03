@@ -19,8 +19,10 @@ import {
 } from '@starhive/protocol'
 
 import { readAgyChildHistory } from '../adapters/agy/childHistory.js'
+import { readSingleSubagentDescriptorSync } from '../adapters/agy/subagentDisk.js'
 import { ChatOpError } from '../errors.js'
-import { withFamilyLock, type ChatMeta } from '../log.js'
+import { readChatLog, withFamilyLock, type ChatMeta } from '../log.js'
+import { isValidAgyConversationId } from '../shared/planEnv.js'
 import {
   HOST_CAP_INTERACTIONS2,
   HOST_CAP_SESSION_OPS3,
@@ -272,6 +274,25 @@ export function createChatOpDispatcher(
     schema: chatChildHistoryBodySchema,
   })
 
+  async function assertAgyChildOwnedByChat(meta: ChatMeta, childRef: string): Promise<void> {
+    if (!isValidAgyConversationId(childRef)) {
+      throw new ChatOpError('BAD_REQUEST', '无效的子会话引用')
+    }
+    if (
+      meta.resumeId !== undefined &&
+      readSingleSubagentDescriptorSync(meta.resumeId, childRef) !== undefined
+    ) {
+      return
+    }
+    const log = await readChatLog(root, meta.chatId)
+    const owned = log.events.some(
+      entry => entry.event.type === 'tool_call' && entry.event.childRef === childRef,
+    )
+    if (!owned) {
+      throw new ChatOpError('NOT_FOUND', '未找到属于当前对话的子会话')
+    }
+  }
+
   async function handleChildHistory(body: unknown): Promise<ChatChildHistoryResponse> {
     if (!isRecord(body) || typeof body.chatId !== 'string') {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.childHistory body')
@@ -280,6 +301,9 @@ export function createChatOpDispatcher(
     const parsed = chatChildHistoryBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.childHistory body')
     const meta = await ctx.requireMeta(parsed.data.chatId)
+    if (meta.engine === 'agy') {
+      await assertAgyChildOwnedByChat(meta, parsed.data.childRef)
+    }
     const runtime = ctx.runtimeFor(meta.chatId)
     // agy 子会话历史直接落盘在 ~/.gemini/antigravity-cli/brain/<childRef>/：
     // 已关闭对话或未拉起 host 时直接只读读取，避免被「对话已关闭」拒绝或无谓拉起进程。

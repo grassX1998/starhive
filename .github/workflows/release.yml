@@ -18,9 +18,9 @@ on:
         default: false
         type: boolean
 
-# 自动发版串行执行（不取消正在发布的构建，防止半残 Release；排队期间的新提交会自动合并为最后一次待发版运行）
+# 统一发布并发组串行执行（避免 tag 与自动发版并发竞争，不取消正在发布的构建，防止半残 Release）
 concurrency:
-  group: release-${{ github.event_name == 'push' && github.ref_type == 'tag' && format('tag-{0}', github.ref_name) || 'auto' }}
+  group: release-publish
   cancel-in-progress: false
 
 # 最小权限原则：顶层只读，仅在 publish-release 显式授予 contents: write
@@ -264,10 +264,30 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Derive release signing public key (fail-closed, never passed as private key to electron-builder)
+        env:
+          STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}
+        shell: bash
+        run: |
+          if [ -z "$STARHIVE_RELEASE_SIGNING_KEY" ]; then
+            echo "Missing repository secret STARHIVE_RELEASE_SIGNING_KEY" >&2
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { createPrivateKey, createPublicKey } = require("node:crypto");
+            const raw = String(process.env.STARHIVE_RELEASE_SIGNING_KEY || "").trim();
+            const pem = raw.includes("-----BEGIN") ? `${raw}\n` : `${Buffer.from(raw, "base64").toString("utf8").trim()}\n`;
+            const priv = createPrivateKey(pem);
+            if (priv.asymmetricKeyType !== "ed25519") throw new Error("expected Ed25519 signing key");
+            const pubPem = createPublicKey(priv).export({ type: "spki", format: "pem" }).toString();
+            fs.writeFileSync(path.join(process.env.RUNNER_TEMP, "release-signing.pub.pem"), pubPem, { mode: 0o644 });
+          '
+
       - name: Build macOS Desktop App (arm64 + x64)
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
-          STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}
           CSC_LINK: ${{ secrets.APPLE_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.APPLE_CSC_KEY_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -278,7 +298,7 @@ jobs:
           pnpm --filter @starhive/protocol build
           pnpm --filter @starhive/web-server build
           pnpm --filter @starhive/broker build
-          ARGS=(scripts/build-desktop.mjs --target mac --version "$RELEASE_VERSION" --out dist/desktop-mac)
+          ARGS=(scripts/build-desktop.mjs --target mac --version "$RELEASE_VERSION" --out dist/desktop-mac --signing-pub-key "$RUNNER_TEMP/release-signing.pub.pem")
           if [ -z "$CSC_LINK" ]; then
             unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
             ARGS+=(--unsigned)
@@ -315,10 +335,30 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Derive release signing public key (fail-closed, never passed as private key to electron-builder)
+        env:
+          STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}
+        shell: pwsh
+        run: |
+          if (-not $env:STARHIVE_RELEASE_SIGNING_KEY) {
+            throw "Missing repository secret STARHIVE_RELEASE_SIGNING_KEY"
+          }
+          $script = @'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const { createPrivateKey, createPublicKey } = require("node:crypto");
+          const raw = String(process.env.STARHIVE_RELEASE_SIGNING_KEY || "").trim();
+          const pem = raw.includes("-----BEGIN") ? `${raw}\n` : `${Buffer.from(raw, "base64").toString("utf8").trim()}\n`;
+          const priv = createPrivateKey(pem);
+          if (priv.asymmetricKeyType !== "ed25519") throw new Error("expected Ed25519 signing key");
+          const pubPem = createPublicKey(priv).export({ type: "spki", format: "pem" }).toString();
+          fs.writeFileSync(path.join(process.env.RUNNER_TEMP, "release-signing.pub.pem"), pubPem, "utf8");
+          '@
+          node -e $script
+
       - name: Build Windows Desktop App
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
-          STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}
           CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         shell: pwsh
@@ -326,7 +366,8 @@ jobs:
           pnpm --filter @starhive/protocol build
           pnpm --filter @starhive/web-server build
           pnpm --filter @starhive/broker build
-          $argsList = @("scripts/build-desktop.mjs", "--target", "win-x64", "--version", $env:RELEASE_VERSION, "--out", "dist/desktop-win-x64")
+          $pubKeyPath = Join-Path $env:RUNNER_TEMP "release-signing.pub.pem"
+          $argsList = @("scripts/build-desktop.mjs", "--target", "win-x64", "--version", $env:RELEASE_VERSION, "--out", "dist/desktop-win-x64", "--signing-pub-key", $pubKeyPath)
           if (-not $env:CSC_LINK) {
             $argsList += "--unsigned"
           }
@@ -458,7 +499,11 @@ jobs:
           trap 'rm -f "$KEYSTORE_TMP"' EXIT
           pnpm --filter @starhive/protocol build
           ARGS=(scripts/build-android.mjs --version "$RELEASE_VERSION" --out dist/android)
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] || [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || [ -n "$ANDROID_KEY_ALIAS" ] || [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+              echo "Incomplete Android signing secrets: all 4 ANDROID_KEY* secrets must be configured together" >&2
+              exit 1
+            fi
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_TMP"
             chmod 600 "$KEYSTORE_TMP"
             export ANDROID_KEYSTORE_PATH="$KEYSTORE_TMP"
@@ -543,17 +588,23 @@ jobs:
         shell: bash
         run: |
           ls -la dist/release-bundle/
-          EXTRA_ARGS=()
-          if [ "$IS_PRERELEASE" = "true" ]; then
-            EXTRA_ARGS+=(--prerelease)
-          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/release-bundle/* --clobber
-            gh release edit "$TAG" --notes-file dist/release-notes.md "${EXTRA_ARGS[@]}"
+            EDIT_ARGS=(--notes-file dist/release-notes.md)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              EDIT_ARGS+=(--prerelease)
+            else
+              EDIT_ARGS+=(--prerelease=false)
+            fi
+            gh release edit "$TAG" "${EDIT_ARGS[@]}"
           else
-            gh release create "$TAG" dist/release-bundle/* \
-              --target "$GITHUB_SHA" \
-              --title "$TAG" \
-              --notes-file dist/release-notes.md \
-              "${EXTRA_ARGS[@]}"
+            CREATE_ARGS=(
+              --target "$GITHUB_SHA"
+              --title "$TAG"
+              --notes-file dist/release-notes.md
+            )
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" dist/release-bundle/* "${CREATE_ARGS[@]}"
           fi

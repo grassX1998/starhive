@@ -1,9 +1,10 @@
-import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { connect, createServer, type Server, type Socket } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 
 import { silentLogger, type Logger } from '../log.js'
+import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 
 export type ControlAction =
   | 'peer.status'
@@ -22,6 +23,7 @@ export interface ControlRequest {
   id: string
   action: ControlAction
   params?: Record<string, unknown>
+  auth?: string
 }
 
 export interface ControlResponse {
@@ -29,6 +31,11 @@ export interface ControlResponse {
   ok: boolean
   body?: unknown
   error?: string
+}
+
+export interface ControlEndpointDescriptor {
+  endpoint: string
+  token: string
 }
 
 export type ControlHandler = (
@@ -49,22 +56,74 @@ export function controlSocketPath(
   return join(normalizedRoot, 'state', 'control.sock')
 }
 
-function isNamedPipeEndpoint(endpoint: string): boolean {
+export function controlEndpointFilePath(root: string): string {
+  return join(resolve(root), 'state', 'control.endpoint.json')
+}
+
+export function createRandomControlPipePath(root: string): string {
+  const base = controlSocketPath(root, 'win32')
+  return `${base}-${randomBytes(8).toString('hex')}`
+}
+
+export function isNamedPipeEndpoint(endpoint: string): boolean {
   return endpoint.startsWith('\\\\.\\pipe\\')
 }
 
+export function verifyControlToken(provided: unknown, expected: string): boolean {
+  if (typeof provided !== 'string' || provided.length === 0) return false
+  const a = Buffer.from(provided, 'utf8')
+  const b = Buffer.from(expected, 'utf8')
+  if (a.byteLength !== b.byteLength) return false
+  return timingSafeEqual(a, b)
+}
+
+export function readControlEndpointFile(root: string): ControlEndpointDescriptor | null {
+  const filePath = controlEndpointFilePath(root)
+  if (!existsSync(filePath)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<ControlEndpointDescriptor>
+    if (
+      typeof parsed.endpoint === 'string' &&
+      parsed.endpoint.length > 0 &&
+      typeof parsed.token === 'string' &&
+      parsed.token.length > 0
+    ) {
+      return { endpoint: parsed.endpoint, token: parsed.token }
+    }
+  } catch {
+    // 忽略损坏或尚未落盘的描述符。
+  }
+  return null
+}
+
 /**
- * 本机 Unix Domain Socket 控制通道（`<root>/state/control.sock`，权限 0600）。
- * 用于本机 CLI (`starhive web enable|disable|status|open`) 无感热控制常驻节点，不暴露任何 TCP 端口。
+ * 本机 Unix Domain Socket / Windows Authenticated Named Pipe 控制通道。
+ * - POSIX：`<root>/state/control.sock`（权限 0600，父目录 0700）；
+ * - Windows：随机 Named Pipe + 32 字节随机 hex token 落盘 `<root>/state/control.endpoint.json`（0600），
+ *   每个请求须携带 `auth` 字段并经 `timingSafeEqual` 常量时间校验。
  */
 export class LocalControlServer {
-  private readonly socketPath: string
+  private readonly root: string
+  private socketPath: string
   private readonly handler: ControlHandler
   private readonly logger: Logger
+  private readonly forceTokenAuth: boolean
+  private readonly endpointFile: string
+  private authToken: string | null = null
+  private wroteEndpointFile = false
   private server: Server | null = null
 
-  constructor(options: { root: string; handler: ControlHandler; logger?: Logger }) {
-    this.socketPath = controlSocketPath(options.root)
+  constructor(options: {
+    root: string
+    handler: ControlHandler
+    logger?: Logger
+    /** 仅测试：在 POSIX 环境下强制启用 token 认证与 endpoint.json 协议。 */
+    requireTokenAuth?: boolean
+  }) {
+    this.root = resolve(options.root)
+    this.socketPath = controlSocketPath(this.root)
+    this.endpointFile = controlEndpointFilePath(this.root)
+    this.forceTokenAuth = options.requireTokenAuth === true
     this.handler = options.handler
     this.logger = options.logger ?? silentLogger
   }
@@ -73,9 +132,15 @@ export class LocalControlServer {
     return this.socketPath
   }
 
+  get token(): string | null {
+    return this.authToken
+  }
+
   async listen(): Promise<void> {
     const isPipe = isNamedPipeEndpoint(this.socketPath)
-    if (!isPipe) {
+    if (isPipe) {
+      this.socketPath = createRandomControlPipePath(this.root)
+    } else {
       mkdirSync(dirname(this.socketPath), { recursive: true, mode: 0o700 })
       if (existsSync(this.socketPath)) {
         try {
@@ -85,6 +150,9 @@ export class LocalControlServer {
         }
       }
     }
+    const useAuth = isPipe || this.forceTokenAuth
+    this.authToken = useAuth ? randomBytes(32).toString('hex') : null
+
     await new Promise<void>((resolveListen, reject) => {
       const server = createServer(socket => this.handleConnection(socket))
       server.once('error', reject)
@@ -97,6 +165,14 @@ export class LocalControlServer {
           } catch {
             // 某些文件系统可能不支持 socket chmod；父目录已是 0700。
           }
+        }
+        if (this.authToken !== null) {
+          atomicWriteJsonSync(
+            this.endpointFile,
+            { endpoint: this.socketPath, token: this.authToken },
+            0o600,
+          )
+          this.wroteEndpointFile = true
         }
         this.server = server
         resolveListen()
@@ -112,6 +188,15 @@ export class LocalControlServer {
         server.close(() => resolveClose())
       })
     }
+    if (this.wroteEndpointFile && existsSync(this.endpointFile)) {
+      try {
+        unlinkSync(this.endpointFile)
+      } catch {
+        // ignore
+      }
+    }
+    this.wroteEndpointFile = false
+    this.authToken = null
     if (!isNamedPipeEndpoint(this.socketPath) && existsSync(this.socketPath)) {
       try {
         unlinkSync(this.socketPath)
@@ -149,9 +234,15 @@ export class LocalControlServer {
       req = JSON.parse(line) as ControlRequest
     } catch {
       this.reply(socket, { id: '', ok: false, error: 'invalid JSON' })
+      if (this.authToken !== null) socket.end()
       return
     }
     const id = typeof req.id === 'string' ? req.id : ''
+    if (this.authToken !== null && !verifyControlToken(req.auth, this.authToken)) {
+      this.reply(socket, { id, ok: false, error: 'UNAUTHORIZED' })
+      socket.end()
+      return
+    }
     try {
       const body = await this.handler(req.action, req.params ?? {})
       this.reply(socket, { id, ok: true, body })
@@ -174,15 +265,30 @@ export class LocalControlServer {
   }
 }
 
-/** CLI 侧向常驻节点发送一条控制指令。 */
+/** CLI 侧向常驻节点发送一条控制指令（Windows 管道模式下自动读取 control.endpoint.json 并附带 auth token）。 */
 export function sendControlCommand<T = unknown>(
   root: string,
   action: ControlAction,
   params: Record<string, unknown> = {},
   timeoutMs = 5_000,
 ): Promise<T> {
-  const socketPath = controlSocketPath(root)
-  return new Promise<T>((resolve, reject) => {
+  const defaultPath = controlSocketPath(root)
+  const descriptor = readControlEndpointFile(root)
+  let socketPath = defaultPath
+  let authToken: string | undefined
+  if (isNamedPipeEndpoint(defaultPath)) {
+    if (descriptor === null) {
+      return Promise.reject(
+        new Error(`control endpoint file not found: ${controlEndpointFilePath(root)}`),
+      )
+    }
+    socketPath = descriptor.endpoint
+    authToken = descriptor.token
+  } else if (descriptor !== null && descriptor.endpoint === defaultPath) {
+    authToken = descriptor.token
+  }
+
+  return new Promise<T>((resolvePromise, reject) => {
     const socket = connect(socketPath)
     let settled = false
     let buffer = ''
@@ -192,7 +298,7 @@ export function sendControlCommand<T = unknown>(
       clearTimeout(timer)
       socket.destroy()
       if (error !== null) reject(error)
-      else resolve(value as T)
+      else resolvePromise(value as T)
     }
     const timer = setTimeout(() => {
       finish(new Error(`control command ${action} timed out after ${timeoutMs}ms`))
@@ -201,7 +307,12 @@ export function sendControlCommand<T = unknown>(
 
     socket.setEncoding('utf8')
     socket.once('connect', () => {
-      const req: ControlRequest = { id: '1', action, params }
+      const req: ControlRequest = {
+        id: '1',
+        action,
+        params,
+        ...(authToken !== undefined ? { auth: authToken } : {}),
+      }
       socket.write(`${JSON.stringify(req)}\n`)
     })
     socket.on('data', chunk => {

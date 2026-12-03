@@ -215,4 +215,119 @@ describe('streamHostLlm', () => {
       ),
     ).rejects.toThrow(/upstream quota exceeded \[redacted\]/)
   })
+
+  it('rejects premature EOF, unclosed tool_use, and truncated JSON without executing malformed tools', async () => {
+    const routeAnthropic: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/main',
+      protocol: 'anthropic-messages',
+      endpointUrl: 'https://magpie.example/v1/messages',
+      apiKey: 'sk-test-key',
+    }
+    const routeOpenAi: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/fast',
+      protocol: 'openai-chat',
+      endpointUrl: 'https://magpie.example/v1/chat/completions',
+      apiKey: 'sk-test-key',
+    }
+
+    // 1. Anthropic stream drops before message_stop / stop_reason
+    await expect(
+      streamHostLlm(
+        routeAnthropic,
+        { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+        async () =>
+          sseResponse([
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"half"}}\n\n',
+          ]),
+      ),
+    ).rejects.toThrow(HostLlmError)
+
+    // 2. Anthropic unclosed tool_use block
+    await expect(
+      streamHostLlm(
+        routeAnthropic,
+        { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+        async () =>
+          sseResponse([
+            'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu1","name":"create_task","input":{}}}\n\n',
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"title\\":\\"cut"}}\n\n',
+            'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}\n\n',
+          ]),
+      ),
+    ).rejects.toThrow(/未闭合/)
+
+    // 3. OpenAI premature EOF without finish_reason or [DONE]
+    await expect(
+      streamHostLlm(
+        routeOpenAi,
+        { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+        async () => sseResponse(['data: {"choices":[{"delta":{"content":"partial"}}]}\n\n']),
+      ),
+    ).rejects.toThrow(HostLlmError)
+
+    // 4. OpenAI truncated tool JSON arguments even with [DONE]
+    await expect(
+      streamHostLlm(
+        routeOpenAi,
+        { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+        async () =>
+          sseResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"list_tasks","arguments":"{\\"bad"}}]},"finish_reason":"tool_calls"}]}\n\n',
+            'data: [DONE]\n\n',
+          ]),
+      ),
+    ).rejects.toThrow(/不是合法 JSON/)
+  })
+
+  it('passes redirect:error, rejects non-http URLs, and falls back empty OpenAI assistant content to (no output)', async () => {
+    const capturedInits: Array<{ redirect?: string; body: Record<string, unknown> }> = []
+    const captureFetch: typeof fetch = async (_url, init) => {
+      capturedInits.push({
+        ...(init?.redirect !== undefined ? { redirect: init.redirect } : {}),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      })
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ])
+    }
+
+    const openaiRoute: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/fast',
+      protocol: 'openai-chat',
+      endpointUrl: 'https://magpie.example/v1/chat/completions',
+      apiKey: 'sk-test-key',
+    }
+    await streamHostLlm(
+      openaiRoute,
+      {
+        systemPrefix: 'SYS',
+        messages: [
+          { role: 'user', content: 'hi' },
+          { role: 'assistant', text: '', toolCalls: [] },
+          { role: 'user', content: 'next' },
+        ],
+        tools: [],
+      },
+      captureFetch,
+    )
+    expect(capturedInits[0]?.redirect).toBe('error')
+    const msgs = capturedInits[0]?.body.messages as Array<{ role: string; content: unknown }>
+    const emptyAssistant = msgs.find(m => m.role === 'assistant')
+    expect(emptyAssistant?.content).toBe('(no output)')
+
+    await expect(
+      streamHostLlm(
+        { ...openaiRoute, endpointUrl: 'file:///etc/passwd' },
+        { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+        captureFetch,
+      ),
+    ).rejects.toThrow(HostLlmError)
+  })
 })

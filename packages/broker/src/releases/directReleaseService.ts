@@ -117,10 +117,22 @@ export class BrokerDirectReleaseService {
       WORKSPACE_RELEASE_SOURCE_KEY,
     )
     const tokenFromNs2 = this.workspace?.store.readSecret(WORKSPACE_RELEASE_TOKEN_SECRET)
+    // 当工作区 NS2 已存在权威配置时，严格以 NS2 为准，不再从本地缓存回填已被清空的 proxyUrl / token。
+    if (fromNs2 !== undefined) {
+      const merged: StoredReleaseSource = {
+        ...defaultReleaseSource(),
+        ...fromNs2,
+      }
+      if (tokenFromNs2 !== undefined && tokenFromNs2 !== '') {
+        merged.token = tokenFromNs2
+      } else {
+        delete merged.token
+      }
+      return merged
+    }
     const merged: StoredReleaseSource = {
       ...defaultReleaseSource(),
       ...this.localSource,
-      ...(fromNs2 ?? {}),
     }
     if (tokenFromNs2 !== undefined && tokenFromNs2 !== '') {
       merged.token = tokenFromNs2

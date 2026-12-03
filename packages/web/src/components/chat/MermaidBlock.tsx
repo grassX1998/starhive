@@ -6,7 +6,6 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
-  type WheelEvent as ReactWheelEvent,
 } from 'react'
 
 import { CHAT_UI } from '../../copy'
@@ -53,6 +52,7 @@ function MermaidLightbox({
   const [zoom, setZoom] = useState(1)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
   const [dragging, setDragging] = useState(false)
+  const canvasRef = useRef<HTMLDivElement>(null)
   const dragOrigin = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null)
 
   useEffect(() => {
@@ -66,15 +66,21 @@ function MermaidLightbox({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [onClose])
 
+  useEffect(() => {
+    const el = canvasRef.current
+    if (el === null) return
+    const handleWheel = (event: WheelEvent): void => {
+      event.preventDefault()
+      const delta = event.deltaY < 0 ? 0.15 : -0.15
+      setZoom(current => clampZoom(current + delta))
+    }
+    el.addEventListener('wheel', handleWheel, { passive: false })
+    return () => el.removeEventListener('wheel', handleWheel)
+  }, [])
+
   function resetView(): void {
     setZoom(1)
     setOffset({ x: 0, y: 0 })
-  }
-
-  function onWheel(event: ReactWheelEvent<HTMLDivElement>): void {
-    event.preventDefault()
-    const delta = event.deltaY < 0 ? 0.15 : -0.15
-    setZoom(current => clampZoom(current + delta))
   }
 
   function onMouseDown(event: ReactMouseEvent<HTMLDivElement>): void {
@@ -158,8 +164,8 @@ function MermaidLightbox({
             </button>
           </div>
           <div
+            ref={canvasRef}
             className={`cmermaid-modal-canvas${dragging ? ' dragging' : ''}`}
-            onWheel={onWheel}
             onMouseDown={onMouseDown}
             onMouseMove={onMouseMove}
             onMouseUp={endDrag}
@@ -197,7 +203,7 @@ export function MermaidBlock({
   const activeTheme = useActiveTheme()
   const rawId = useId()
   const instanceId = useMemo(
-    () => `starhive-mmd-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`,
+    () => `starhive-mmd-inst-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`,
     [rawId],
   )
   const body = code.endsWith('\n') ? code.slice(0, -1) : code
@@ -256,7 +262,7 @@ export function MermaidBlock({
           const message = err instanceof Error ? err.message : '语法解析失败'
           setRenderState(prev => ({
             key: targetKey,
-            svg: prev.svg,
+            svg: standalone ? null : prev.svg,
             error: message,
           }))
         },
@@ -266,7 +272,7 @@ export function MermaidBlock({
       alive = false
       window.clearTimeout(timer)
     }
-  }, [body, instanceId, syncSvg, targetKey, themeSpec])
+  }, [body, instanceId, standalone, syncSvg, targetKey, themeSpec])
 
   const renderedSvg = syncSvg ?? renderState.svg
   const renderError =

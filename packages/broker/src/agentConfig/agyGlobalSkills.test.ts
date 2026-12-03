@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -146,5 +146,24 @@ describe('syncAgyGlobalSkills', () => {
 
     expect(warn).toHaveBeenCalledTimes(1)
     expect(await readFile(userSkillsPath, 'utf8')).toBe(brokenContent)
+  })
+
+  it('removes stale current-agy-skills symlink when target rev has no skills directory', async () => {
+    const root = await makeTempDir()
+    const stateDir = join(root, 'state', 'agent-config')
+    const home = join(root, 'home')
+    const rev1Skills = join(stateDir, '1', 'agy', '.agents', 'skills')
+    await mkdir(rev1Skills, { recursive: true })
+
+    await syncAgyGlobalSkills({ stateDir, rev: 1, home, agyEnabled: true })
+    expect(await readlink(join(stateDir, CURRENT_AGY_SKILLS_LINK))).toBe(rev1Skills)
+
+    // rev 2 未生成 .agents/skills 目录：应清理旧软链避免悬链，并清空 starhive-skills.json entries
+    await syncAgyGlobalSkills({ stateDir, rev: 2, home, agyEnabled: true })
+    await expect(lstat(join(stateDir, CURRENT_AGY_SKILLS_LINK))).rejects.toThrow()
+    const starhiveJson = JSON.parse(
+      await readFile(join(home, '.gemini', 'config', STARHIVE_AGY_SKILLS_JSON), 'utf8'),
+    ) as { entries: unknown[] }
+    expect(starhiveJson).toEqual({ entries: [] })
   })
 })

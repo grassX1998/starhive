@@ -91,7 +91,7 @@ describe('Broker skillRepoSync & Zero-Hub WorkspaceAgentConfigService integratio
     const source: SkillRepoSource = {
       id: 'ops-repo',
       name: 'Ops Skills',
-      url: bareDir,
+      url: 'https://git.example.com/ops/skills.git',
       ref: 'main',
       subdir: 'skills',
       auth: { type: 'ssh' },
@@ -103,10 +103,11 @@ describe('Broker skillRepoSync & Zero-Hub WorkspaceAgentConfigService integratio
       },
     }
 
-    // 1. 直接验证 syncSkillRepoFromGit 扫描结果
+    // 1. 直接验证 syncSkillRepoFromGit 扫描结果（通过测试专用选项放行本地 bare 仓库）
     const direct = await syncSkillRepoFromGit({
       cacheRoot: join(brokerRoot, 'state', 'skill-repos'),
-      source,
+      source: { ...source, url: bareDir },
+      allowLocalFileProtocolForTest: true,
     })
     expect(direct.commit).toMatch(/^[0-9a-f]{40}$/)
     expect(direct.skills).toHaveLength(1)
@@ -144,6 +145,12 @@ describe('Broker skillRepoSync & Zero-Hub WorkspaceAgentConfigService integratio
       workspace,
       agentConfigManager,
       skillRepoCacheRoot: join(brokerRoot, 'state', 'skill-repos'),
+      syncSkillRepo: input =>
+        syncSkillRepoFromGit({
+          ...input,
+          source: { ...input.source, url: bareDir },
+          allowLocalFileProtocolForTest: true,
+        }),
     })
 
     // 写入包含仓库源和手工 skill 的初始配置

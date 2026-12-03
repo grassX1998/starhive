@@ -87,6 +87,8 @@ export interface ToolState {
   parentId?: string
   /** 若为子代理工具，指向其子会话 ID。 */
   childConvId?: string
+  /** `send_message` 工具是否已记录过唤醒子代理的基线（避免后续更新重复触发）。 */
+  sentMessageToChild?: boolean
   /** 已上报的状态（同状态的重复 update 不再发 tool_call）。 */
   reported: ChatToolStatus | undefined
 }

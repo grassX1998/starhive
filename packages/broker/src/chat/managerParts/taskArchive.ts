@@ -7,7 +7,10 @@ import { isPathWithin } from '../../git/worktree.js'
 import { TmuxSessionNotFoundError } from '../../tmux.js'
 import { ChatOpError } from '../errors.js'
 import { listChatMetas, readChatMeta, writeChatMeta, type ChatMeta } from '../log.js'
+import { withChatMetaLock } from './subtasks.js'
 import type { ChatManagerOpsContext } from './types.js'
+
+const SUBTASK_ARCHIVE_RPC_TIMEOUT_MS = 20_000
 
 export interface TaskArchiveInternalInput {
   chatId: string
@@ -20,16 +23,48 @@ export interface TaskArchiveDeps {
   ctx: ChatManagerOpsContext
   closeChatInternal: (chatId: string) => Promise<void>
   archiveSubtaskLocal?: (body: unknown) => Promise<TaskArchiveResponse>
+  /** 单次远端/本地子任务级联归档超时上限（默认 20s），避免双倍超时超过外层 65s 预算。 */
+  subtaskArchiveTimeoutMs?: number
 }
 
-async function archiveLinkedSubtasks(
+export interface FailedLinkedSubtask {
+  nodeId: string
+  chatId: string
+  error: string
+}
+
+export interface ArchiveLinkedSubtasksResult {
+  archivedReasons: Map<string, 'merged' | 'abandoned'>
+  failedSubtasks: FailedLinkedSubtask[]
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new ChatOpError('TIMEOUT', `${label} timed out after ${timeoutMs}ms`))
+        }, Math.max(50, timeoutMs))
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+export async function archiveLinkedSubtasks(
   deps: TaskArchiveDeps,
   activeLatest: ChatMeta,
   allMetas: readonly ChatMeta[],
   allowForceSubtasks: boolean,
-): Promise<Map<string, 'merged' | 'abandoned'>> {
+): Promise<ArchiveLinkedSubtasksResult> {
   const { ctx, archiveSubtaskLocal } = deps
-  const archivedSubtaskReasons = new Map<string, 'merged' | 'abandoned'>()
+  const timeoutMs = deps.subtaskArchiveTimeoutMs ?? SUBTASK_ARCHIVE_RPC_TIMEOUT_MS
+  const archivedReasons = new Map<string, 'merged' | 'abandoned'>()
+  const failedSubtasks: FailedLinkedSubtask[] = []
   const selfNodeId = ctx.selfNodeId ?? 'local'
   const targets = new Map<string, { nodeId: string; chatId: string }>()
   for (const edge of activeLatest.subtasks ?? []) {
@@ -52,7 +87,7 @@ async function archiveLinkedSubtasks(
       }
     }
   }
-  if (targets.size === 0) return archivedSubtaskReasons
+  if (targets.size === 0) return { archivedReasons, failedSubtasks }
 
   await Promise.all(
     [...targets.entries()].map(async ([coord, target]) => {
@@ -65,16 +100,21 @@ async function archiveLinkedSubtasks(
         }
         if (target.nodeId === selfNodeId) {
           if (archiveSubtaskLocal === undefined) return null
-          return archiveSubtaskLocal(subBody)
+          return withTimeout(
+            archiveSubtaskLocal(subBody),
+            timeoutMs,
+            `local subtask.archive ${target.chatId}`,
+          )
         }
         if (ctx.callClusterNode === undefined) return null
-        return (await ctx.callClusterNode(
-          target.nodeId,
-          'subtask.archive',
-          subBody,
-        )) as TaskArchiveResponse
+        return withTimeout(
+          ctx.callClusterNode(target.nodeId, 'subtask.archive', subBody) as Promise<TaskArchiveResponse>,
+          timeoutMs,
+          `remote subtask.archive ${target.nodeId}:${target.chatId}`,
+        )
       }
       try {
+        // 单次调用严格限制在 timeoutMs（默认 20s），即使允许 force 回退最多也仅 2x20s=40s < 65s 外层超时。
         let subRes: TaskArchiveResponse | null = null
         try {
           subRes = await invoke(false)
@@ -94,7 +134,13 @@ async function archiveLinkedSubtasks(
           subRes = await invoke(true)
         }
         if (subRes?.archived === true) {
-          archivedSubtaskReasons.set(coord, subRes.reason)
+          archivedReasons.set(coord, subRes.reason)
+        } else if (subRes !== null) {
+          const reason = `blocked:${subRes.blocked?.reason ?? 'not_archived'}`
+          failedSubtasks.push({ nodeId: target.nodeId, chatId: target.chatId, error: reason })
+          ctx.logger.warn(
+            `auto-archive subtask ${target.nodeId}:${target.chatId} for parent ${activeLatest.chatId} was not archived (${reason})`,
+          )
         }
       } catch (error) {
         const isNotFound =
@@ -103,16 +149,18 @@ async function archiveLinkedSubtasks(
             error !== null &&
             (error as { code?: string }).code === 'NOT_FOUND')
         if (isNotFound) {
-          archivedSubtaskReasons.set(coord, 'abandoned')
+          archivedReasons.set(coord, 'abandoned')
         } else {
+          const msg = error instanceof Error ? error.message : String(error)
+          failedSubtasks.push({ nodeId: target.nodeId, chatId: target.chatId, error: msg })
           ctx.logger.warn(
-            `failed to auto-archive subtask ${target.nodeId}:${target.chatId} for parent ${activeLatest.chatId}: ${(error as Error).message}`,
+            `failed to auto-archive subtask ${target.nodeId}:${target.chatId} for parent ${activeLatest.chatId}: ${msg}`,
           )
         }
       }
     }),
   )
-  return archivedSubtaskReasons
+  return { archivedReasons, failedSubtasks }
 }
 
 async function syncArchivedSubtaskToParent(
@@ -124,33 +172,35 @@ async function syncArchivedSubtaskToParent(
   const parentRef = afterClose.parentTask?.parent
   if (parentRef === undefined || parentRef.nodeId !== (ctx.selfNodeId ?? 'local')) return
   try {
-    const parentMeta = await readChatMeta(ctx.root, parentRef.chatId)
-    if (parentMeta?.subtasks === undefined || parentMeta.subtasks.length === 0) return
-    let changed = false
-    const nextSubtasks = parentMeta.subtasks.map(edge => {
-      const matches =
-        edge.linkId === afterClose.parentTask?.linkId ||
-        (edge.target.nodeId === parentRef.nodeId && edge.target.chatId === afterClose.chatId)
-      if (!matches) return edge
-      changed = true
-      return {
-        ...edge,
-        snapshot: {
-          ...edge.snapshot,
-          archived: true,
-          ...(reason === 'merged' ? { merged: true } : {}),
+    await withChatMetaLock(ctx.root, parentRef.chatId, async () => {
+      const parentMeta = await readChatMeta(ctx.root, parentRef.chatId)
+      if (parentMeta?.subtasks === undefined || parentMeta.subtasks.length === 0) return
+      let changed = false
+      const nextSubtasks = parentMeta.subtasks.map(edge => {
+        const matches =
+          edge.linkId === afterClose.parentTask?.linkId ||
+          (edge.target.nodeId === parentRef.nodeId && edge.target.chatId === afterClose.chatId)
+        if (!matches) return edge
+        changed = true
+        return {
+          ...edge,
+          snapshot: {
+            ...edge.snapshot,
+            archived: true,
+            ...(reason === 'merged' ? { merged: true } : {}),
+            updatedAt: stamp,
+          },
+        }
+      })
+      if (changed) {
+        await writeChatMeta(ctx.root, {
+          ...parentMeta,
+          subtasks: nextSubtasks,
           updatedAt: stamp,
-        },
+        })
+        ctx.listSummaryCache.delete(parentMeta.chatId)
       }
     })
-    if (changed) {
-      await writeChatMeta(ctx.root, {
-        ...parentMeta,
-        subtasks: nextSubtasks,
-        updatedAt: stamp,
-      })
-      ctx.listSummaryCache.delete(parentMeta.chatId)
-    }
   } catch (error) {
     ctx.logger.warn(
       `failed to sync archived subtask snapshot to parent ${parentRef.chatId}: ${(error as Error).message}`,
@@ -274,9 +324,8 @@ export async function archiveTaskInternal(
         resolve(other.worktree.path) === normalizedWtPath,
     )
 
-    await closeChatInternal(activeLatest.chatId)
-
-    const archivedSubtaskReasons =
+    // 先级联归档关联 Subtask（单次受控超时），再关闭主会话与清理 worktree，避免半残状态。
+    const subtaskArchiveResult =
       input.archiveSubtasks !== false
         ? await archiveLinkedSubtasks(
             deps,
@@ -284,7 +333,15 @@ export async function archiveTaskInternal(
             allMetas,
             input.force === true || input.forceSubtasks === true,
           )
-        : new Map<string, 'merged' | 'abandoned'>()
+        : { archivedReasons: new Map<string, 'merged' | 'abandoned'>(), failedSubtasks: [] }
+    const archivedSubtaskReasons = subtaskArchiveResult.archivedReasons
+    if (subtaskArchiveResult.failedSubtasks.length > 0) {
+      logger.warn(
+        `task.archive ${activeLatest.chatId}: ${subtaskArchiveResult.failedSubtasks.length} linked subtask(s) failed to archive: ${subtaskArchiveResult.failedSubtasks.map(f => `${f.nodeId}:${f.chatId}(${f.error})`).join(', ')}`,
+      )
+    }
+
+    await closeChatInternal(activeLatest.chatId)
 
     let terminalsKilled = 0
     let worktreeRemoved = false

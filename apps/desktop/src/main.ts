@@ -9,6 +9,7 @@ import {
   app,
   ipcMain,
   nativeImage,
+  net,
   protocol,
   safeStorage,
   session,
@@ -29,6 +30,7 @@ import {
   probeLocalBroker,
   type AttachedLocalBrokerHandle,
 } from './localBrokerProbe.js'
+import { HotBundleStabilityMonitor, createSerialQueue } from './mainLifecycle.js'
 import { DesktopPreferencesStore } from './preferences.js'
 import {
   DESKTOP_APP_ORIGIN,
@@ -114,7 +116,10 @@ async function bootstrap(): Promise<void> {
   const getActiveTarget = (): DesktopBackendTarget | null =>
     attachedHandle?.target ?? hostManager?.getTarget() ?? null
 
-  const stopAttachedHandle = async (): Promise<void> => {
+  // 统一后端生命周期切换串行互斥队列，杜绝并发 attach/restart/hot-bundle/quit 产生双后端或 WS 隧道泄漏。
+  const enqueueBackendTransition = createSerialQueue()
+
+  const stopAttachedHandleUnlocked = async (): Promise<void> => {
     const handle = attachedHandle
     attachedHandle = null
     if (handle !== null) {
@@ -122,8 +127,8 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  const stopAllBackends = async (): Promise<void> => {
-    await stopAttachedHandle()
+  const stopAllBackendsUnlocked = async (): Promise<void> => {
+    await stopAttachedHandleUnlocked()
     await hostManager?.stop().catch(() => undefined)
   }
 
@@ -169,9 +174,21 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  const applyHotBundle = async (nextRuntime: DesktopRuntimePaths): Promise<void> => {
+  const electronNetFetch: typeof fetch = (input, init) => {
+    if (typeof net?.fetch === 'function') {
+      return net.fetch(input instanceof URL ? input.toString() : input, init)
+    }
+    return fetch(input, init)
+  }
+
+  const applyHotBundleUnlocked = async (nextRuntime: DesktopRuntimePaths): Promise<void> => {
     activeRuntime = nextRuntime
     lastRuntimeActivatedAt = Date.now()
+    if (nextRuntime.source === 'bundle' && bundleManager.hasPendingBundle()) {
+      stabilityMonitor.arm(nextRuntime.version)
+    } else {
+      stabilityMonitor.disarm()
+    }
     if (attachedHandle === null && hostManager !== null) {
       hostManager.updateRuntime({
         hostScriptPath: nextRuntime.hostScriptPath,
@@ -186,6 +203,28 @@ async function bootstrap(): Promise<void> {
     }
   }
 
+  const applyHotBundle = (nextRuntime: DesktopRuntimePaths): Promise<void> =>
+    enqueueBackendTransition(() => applyHotBundleUnlocked(nextRuntime))
+
+  const stabilityMonitor = new HotBundleStabilityMonitor({
+    onConfirm: () => {
+      if (activeRuntime.source === 'bundle') {
+        bundleManager.confirmActiveBundle()
+      }
+    },
+    onRollback: (_version, reason) => {
+      void enqueueBackendTransition(async () => {
+        if (isQuitting || activeRuntime.source !== 'bundle') return
+        const fallback = bundleManager.rollbackActiveBundle()
+        try {
+          await applyHotBundleUnlocked(fallback)
+        } catch {
+          loadSplash('crash', `热更新运行异常（${reason}），已回滚至 v${fallback.version}`)
+        }
+      })
+    },
+  })
+
   const bundleUpdater =
     bundleTrust.trustedPublicKeys.length > 0
       ? createDesktopBundleUpdater({
@@ -193,6 +232,7 @@ async function bootstrap(): Promise<void> {
           trustedPublicKeys: bundleTrust.trustedPublicKeys,
           shellApiVersion: bundleTrust.shellApiVersion,
           userDataDir,
+          fetchImpl: electronNetFetch,
           onStateChange: emitUpdateState,
           onApplyHotBundle: applyHotBundle,
         })
@@ -206,12 +246,16 @@ async function bootstrap(): Promise<void> {
     userDataDir,
     execPath: process.execPath,
     exitApp: () => app.exit(0),
+    trustedPublicKeys: bundleTrust.trustedPublicKeys,
+    fetchImpl: electronNetFetch,
     ...(bundleUpdater !== undefined ? { bundleUpdater } : {}),
-    onBeforeInstall: async () => {
-      isQuitting = true
-      await stopAllBackends()
-      cleanupCompleted = true
-    },
+    onBeforeInstall: () =>
+      enqueueBackendTransition(async () => {
+        isQuitting = true
+        stabilityMonitor.disarm()
+        await stopAllBackendsUnlocked()
+        cleanupCompleted = true
+      }),
     onStateChange: emitUpdateState,
   })
 
@@ -284,6 +328,28 @@ async function bootstrap(): Promise<void> {
       }
     })
 
+    win.webContents.on('did-finish-load', () => {
+      stabilityMonitor.notifyDidFinishLoad(win.webContents.getURL())
+    })
+
+    win.webContents.on('did-fail-load', (...args: unknown[]) => {
+      const errorCode = typeof args[1] === 'number' ? args[1] : 0
+      const errorDescription = typeof args[2] === 'string' ? args[2] : 'load failed'
+      const isMainFrame = args[4] !== false
+      // 忽略正常导航中止（ERR_ABORTED = -3）
+      if (isMainFrame && errorCode !== -3) {
+        stabilityMonitor.notifyFailure(`did-fail-load:${String(errorCode)}:${errorDescription}`)
+      }
+    })
+
+    win.webContents.on('render-process-gone', (...args: unknown[]) => {
+      const details = args[1] as { reason?: string } | undefined
+      const reason = details?.reason ?? 'crashed'
+      if (!stabilityMonitor.notifyFailure(`render-process-gone:${reason}`)) {
+        if (!isQuitting) loadSplash('crash', `渲染进程异常退出（${reason}）`)
+      }
+    })
+
     win.on('close', (...args: unknown[]) => {
       const event = args[0] as { preventDefault(): void } | undefined
       if (!isQuitting && process.platform === 'darwin') {
@@ -298,8 +364,8 @@ async function bootstrap(): Promise<void> {
   mainWin = createMainWindow()
   loadSplash('loading')
 
-  const startOrRestartHost = async (): Promise<void> => {
-    await stopAttachedHandle()
+  const startOrRestartHostUnlocked = async (): Promise<void> => {
+    await stopAttachedHandleUnlocked()
     if (hostManager === null) {
       hostManager = new DesktopHostManager({
         execPath: process.execPath,
@@ -310,11 +376,17 @@ async function bootstrap(): Promise<void> {
         vault,
         localBrokerAvailable: () => localBrokerAvailable,
         onCrash: info => {
+          if (stabilityMonitor.notifyFailure(`host-crash:${String(info.code)}`)) return
           // 热更新包启动后 30 秒内异常崩溃时自动回滚至安全版本并恢复服务
           if (activeRuntime.source === 'bundle' && Date.now() - lastRuntimeActivatedAt < 30_000) {
-            const fallback = bundleManager.rollbackActiveBundle()
-            void applyHotBundle(fallback).catch(() => {
-              loadSplash('crash', `本地 Host 异常退出（code=${String(info.code)}），已回滚至 v${fallback.version}`)
+            void enqueueBackendTransition(async () => {
+              if (isQuitting || activeRuntime.source !== 'bundle') return
+              const fallback = bundleManager.rollbackActiveBundle()
+              try {
+                await applyHotBundleUnlocked(fallback)
+              } catch {
+                loadSplash('crash', `本地 Host 异常退出（code=${String(info.code)}），已回滚至 v${fallback.version}`)
+              }
             })
             return
           }
@@ -342,8 +414,12 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  const activateAttachedHandle = async (handle: AttachedLocalBrokerHandle): Promise<void> => {
-    await stopAllBackends()
+  const activateAttachedHandleUnlocked = async (handle: AttachedLocalBrokerHandle): Promise<void> => {
+    await stopAllBackendsUnlocked()
+    if (isQuitting) {
+      await handle.close().catch(() => undefined)
+      return
+    }
     attachedHandle = handle
     localBrokerAvailable = true
     if (mainWin !== null && !mainWin.isDestroyed()) {
@@ -351,14 +427,14 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  const startInitialOrReconnectBackend = async (): Promise<void> => {
+  const startInitialOrReconnectBackendUnlocked = async (): Promise<void> => {
     await bootstrapDesktopBackend({
       prefsStore,
       probeLocalBroker: opts => probeLocalBroker(opts),
       attachLocalBroker: opts => attachToLocalBroker(opts),
       hasPairedIdentity: () => vault.tryLoad().identity !== undefined,
-      startEmbeddedHost: startOrRestartHost,
-      onAttached: activateAttachedHandle,
+      startEmbeddedHost: startOrRestartHostUnlocked,
+      onAttached: activateAttachedHandleUnlocked,
       onLocalBrokerProbed: available => {
         localBrokerAvailable = available
       },
@@ -367,8 +443,16 @@ async function bootstrap(): Promise<void> {
 
   const assertMainSender = (event: IpcMainInvokeEvent): void => {
     const mainId = getMainWebContentsId()
+    const mainFrame = mainWin !== null && !mainWin.isDestroyed() ? mainWin.webContents.mainFrame : null
     const frameUrl = event.senderFrame?.url ?? ''
-    if (mainId === null || event.sender.id !== mainId || !isAllowedNavigationUrl(frameUrl)) {
+    if (
+      mainId === null ||
+      mainFrame === null ||
+      mainFrame === undefined ||
+      event.sender.id !== mainId ||
+      event.senderFrame !== mainFrame ||
+      !isAllowedNavigationUrl(frameUrl)
+    ) {
       throw new Error('unauthorized IPC sender')
     }
   }
@@ -398,7 +482,10 @@ async function bootstrap(): Promise<void> {
 
   ipcMain.handle('starhive:probeLocalBroker', async event => {
     assertMainSender(event)
-    const probe = await probeLocalBroker()
+    const savedRoot = prefsStore.load().localBrokerRoot
+    const probe = await probeLocalBroker(
+      savedRoot !== undefined && savedRoot.trim().length > 0 ? { brokerRoot: savedRoot.trim() } : undefined,
+    )
     localBrokerAvailable = probe.available
     return {
       available: probe.available,
@@ -407,39 +494,47 @@ async function bootstrap(): Promise<void> {
     }
   })
 
-  ipcMain.handle('starhive:attachLocalBroker', async (event, brokerRoot: unknown) => {
+  // 严禁接受渲染进程传入的任意 brokerRoot 目录，始终使用主进程受控已保存目录或平台默认目录。
+  ipcMain.handle('starhive:attachLocalBroker', async event => {
     assertMainSender(event)
-    try {
-      const normalizedRoot =
-        typeof brokerRoot === 'string' && brokerRoot.trim().length > 0
-          ? brokerRoot.trim()
-          : undefined
-      const nextHandle = await attachToLocalBroker(
-        normalizedRoot !== undefined ? { brokerRoot: normalizedRoot } : undefined,
-      )
-      prefsStore.update({
-        autoAttachLocalBroker: true,
-        preferredMode: 'attached',
-        ...(normalizedRoot !== undefined ? { localBrokerRoot: normalizedRoot } : {}),
-      })
-      await activateAttachedHandle(nextHandle)
-      return { ok: true }
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
-    }
+    return enqueueBackendTransition(async () => {
+      if (isQuitting) return { ok: false, error: 'application is shutting down' }
+      try {
+        const savedRoot = prefsStore.load().localBrokerRoot
+        const controlledRoot =
+          savedRoot !== undefined && savedRoot.trim().length > 0 ? savedRoot.trim() : undefined
+        const nextHandle = await attachToLocalBroker(
+          controlledRoot !== undefined ? { brokerRoot: controlledRoot } : undefined,
+        )
+        if (isQuitting) {
+          await nextHandle.close().catch(() => undefined)
+          return { ok: false, error: 'application is shutting down' }
+        }
+        prefsStore.update({
+          autoAttachLocalBroker: true,
+          preferredMode: 'attached',
+        })
+        await activateAttachedHandleUnlocked(nextHandle)
+        return { ok: true }
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    })
   })
 
   ipcMain.handle('starhive:restartHost', async event => {
     assertMainSender(event)
-    try {
-      loadSplash('loading')
-      await startInitialOrReconnectBackend()
-      return { ok: true }
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      loadSplash('crash', msg)
-      return { ok: false, error: msg }
-    }
+    return enqueueBackendTransition(async () => {
+      try {
+        loadSplash('loading')
+        await startInitialOrReconnectBackendUnlocked()
+        return { ok: true }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        loadSplash('crash', msg)
+        return { ok: false, error: msg }
+      }
+    })
   })
 
   ipcMain.handle('starhive:getUpdateState', event => {
@@ -460,8 +555,10 @@ async function bootstrap(): Promise<void> {
   const menuCallbacks = {
     onShowWindow: showWindow,
     onRestartHost: () => {
-      loadSplash('loading')
-      void startInitialOrReconnectBackend().catch(err =>
+      void enqueueBackendTransition(async () => {
+        loadSplash('loading')
+        await startInitialOrReconnectBackendUnlocked()
+      }).catch(err =>
         loadSplash('crash', err instanceof Error ? err.message : String(err)),
       )
     },
@@ -491,13 +588,14 @@ async function bootstrap(): Promise<void> {
 
   app.on('before-quit', (...args: unknown[]) => {
     isQuitting = true
+    stabilityMonitor.disarm()
     updater.stopAutoCheck()
     if (cleanupCompleted) return
     const event = args[0] as { preventDefault(): void } | undefined
     event?.preventDefault()
     tray?.destroy()
     tray = null
-    void stopAllBackends().finally(() => {
+    void enqueueBackendTransition(() => stopAllBackendsUnlocked()).finally(() => {
       cleanupCompleted = true
       app.quit()
     })
@@ -510,27 +608,30 @@ async function bootstrap(): Promise<void> {
     }
   })
 
-  try {
-    await startInitialOrReconnectBackend()
-    if (activeRuntime.source === 'bundle') {
-      bundleManager.confirmActiveBundle()
+  await enqueueBackendTransition(async () => {
+    if (activeRuntime.source === 'bundle' && bundleManager.hasPendingBundle()) {
+      stabilityMonitor.arm(activeRuntime.version)
     }
-  } catch (error) {
-    if (activeRuntime.source === 'bundle') {
-      activeRuntime = bundleManager.rollbackActiveBundle()
-      lastRuntimeActivatedAt = Date.now()
-      try {
-        await startInitialOrReconnectBackend()
-      } catch (rollbackErr) {
-        loadSplash(
-          'crash',
-          rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
-        )
+    try {
+      await startInitialOrReconnectBackendUnlocked()
+    } catch (error) {
+      if (activeRuntime.source === 'bundle') {
+        stabilityMonitor.disarm()
+        activeRuntime = bundleManager.rollbackActiveBundle()
+        lastRuntimeActivatedAt = Date.now()
+        try {
+          await startInitialOrReconnectBackendUnlocked()
+        } catch (rollbackErr) {
+          loadSplash(
+            'crash',
+            rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
+          )
+        }
+      } else {
+        loadSplash('crash', error instanceof Error ? error.message : String(error))
       }
-    } else {
-      loadSplash('crash', error instanceof Error ? error.message : String(error))
     }
-  }
+  })
 
   updater.startAutoCheck()
 }

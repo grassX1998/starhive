@@ -1,0 +1,191 @@
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { ApiClient, ApiError } from '../api/client'
+import type { UiConnection } from '../conn/UiConnection'
+import { initialAppState, type Action, type AppState } from '../state/appState'
+import { initialWorkspaceV2State, type WorkspaceV2State } from '../state/workspaceState'
+import { useAppConnection } from './useAppConnection'
+
+function installDesktopBridge(): void {
+  window.__STARHIVE_DESKTOP__ = {
+    platform: 'darwin',
+    arch: 'arm64',
+    getBackendInfo: async () => ({
+      platform: 'darwin',
+      arch: 'arm64',
+      version: '0.28.0',
+      isPackaged: true,
+      wsBaseUrl: 'ws://127.0.0.1:9999',
+      mode: 'attached',
+      localBrokerAvailable: true,
+    }),
+    openExternal: async () => true,
+    probeLocalBroker: async () => ({ available: true, brokerRoot: '/tmp/broker' }),
+    attachLocalBroker: async () => ({ ok: true }),
+    restartHost: async () => ({ ok: true }),
+    getUpdateState: async () => ({ status: 'idle' }),
+    checkForUpdates: async () => ({ status: 'idle' }),
+    installUpdate: async () => undefined,
+  }
+}
+
+function makeFakeApi(overrides: Partial<ApiClient>): ApiClient {
+  return {
+    setUnauthorizedHandler: vi.fn(),
+    getDevices: vi.fn().mockResolvedValue({ devices: [] }),
+    getGatewayInfo: vi.fn().mockResolvedValue({ version: '0.28.0', clientMode: 'attached' }),
+    listUpdates: vi.fn().mockResolvedValue({ updates: [] }),
+    listArtifacts: vi.fn().mockResolvedValue({ artifacts: [] }),
+    getConfig: vi.fn().mockResolvedValue({}),
+    listProjects: vi.fn().mockResolvedValue({ supported: true, projects: [] }),
+    listSessions: vi.fn().mockResolvedValue({ sessions: [] }),
+    ...overrides,
+  } as unknown as ApiClient
+}
+
+describe('useAppConnection desktop bootstrap backoff retry', () => {
+  afterEach(() => {
+    cleanup()
+    delete window.__STARHIVE_DESKTOP__
+  })
+
+  it('retries with backoff on 502/503/network errors in desktop shell without kicking to login page', async () => {
+    installDesktopBridge()
+    let calls = 0
+    const api = makeFakeApi({
+      getDevices: vi.fn().mockImplementation(async () => {
+        calls += 1
+        if (calls === 1) throw new ApiError(503, 'SERVICE_UNAVAILABLE', 'local broker is restarting')
+        if (calls === 2) throw new ApiError(502, 'BAD_GATEWAY', 'bad gateway')
+        if (calls === 3) throw new TypeError('Failed to fetch')
+        return { devices: [] }
+      }),
+    })
+
+    const actions: Action[] = []
+    const dispatch = (action: Action) => {
+      actions.push(action)
+    }
+    const wsDispatch = vi.fn()
+    const setTerminalRuntime = vi.fn()
+    const showToast = vi.fn()
+    const clearMenu = vi.fn()
+    const now = () => Date.now()
+    const stateRef = { current: { ...initialAppState } as AppState }
+    const wsRef = { current: { ...initialWorkspaceV2State } as WorkspaceV2State }
+    const connectionRef = { current: null as UiConnection | null }
+    const connGenRef = { current: 0 }
+
+    renderHook(() =>
+      useAppConnection({
+        api,
+        auth: 'checking',
+        bootstrapRetryBaseMs: 10,
+        now,
+        stateRef,
+        wsRef,
+        connectionRef,
+        connGenRef,
+        dispatch,
+        wsDispatch,
+        setTerminalRuntime,
+        showToast,
+        clearMenu,
+      }),
+    )
+
+    // Wait for backoff retries (10ms + 20ms + 40ms) to complete and succeed
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 180))
+    })
+
+    expect(calls).toBe(4)
+    expect(actions.some(a => a.type === 'auth' && a.auth === 'login')).toBe(false)
+    expect(actions.some(a => a.type === 'auth' && a.auth === 'authed')).toBe(true)
+  })
+
+  it('still transitions to login on 401 in desktop shell, and immediately shows login on 503 in plain browser', async () => {
+    // 1. Desktop shell receiving explicit 401 -> login (expired)
+    installDesktopBridge()
+    const api401 = makeFakeApi({
+      getDevices: vi.fn().mockRejectedValue(new ApiError(401, 'UNAUTHORIZED', 'expired')),
+    })
+    const actions401: Action[] = []
+    const dispatch401 = (a: Action) => {
+      actions401.push(a)
+    }
+    const wsDispatch401 = vi.fn()
+    const setTerm401 = vi.fn()
+    const showToast401 = vi.fn()
+    const clearMenu401 = vi.fn()
+    const stateRef401 = { current: { ...initialAppState } }
+    const wsRef401 = { current: { ...initialWorkspaceV2State } }
+    const connRef401 = { current: null as UiConnection | null }
+    const genRef401 = { current: 0 }
+    const now = () => Date.now()
+    renderHook(() =>
+      useAppConnection({
+        api: api401,
+        auth: 'checking',
+        bootstrapRetryBaseMs: 10,
+        now,
+        stateRef: stateRef401,
+        wsRef: wsRef401,
+        connectionRef: connRef401,
+        connGenRef: genRef401,
+        dispatch: dispatch401,
+        wsDispatch: wsDispatch401,
+        setTerminalRuntime: setTerm401,
+        showToast: showToast401,
+        clearMenu: clearMenu401,
+      }),
+    )
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 30))
+    })
+    expect(actions401).toContainEqual({ type: 'auth', auth: 'login', expired: true })
+
+    // 2. Plain browser receiving 503 -> immediate login with network error (no desktop infinite retry)
+    cleanup()
+    delete window.__STARHIVE_DESKTOP__
+    const getDevicesBrowser = vi
+      .fn()
+      .mockRejectedValue(new ApiError(503, 'SERVICE_UNAVAILABLE', 'unavailable'))
+    const apiBrowser = makeFakeApi({ getDevices: getDevicesBrowser })
+    const actionsBrowser: Action[] = []
+    const dispatchBrowser = (a: Action) => {
+      actionsBrowser.push(a)
+    }
+    const wsDispatchBrowser = vi.fn()
+    const setTermBrowser = vi.fn()
+    const showToastBrowser = vi.fn()
+    const clearMenuBrowser = vi.fn()
+    const stateRefBrowser = { current: { ...initialAppState } }
+    const wsRefBrowser = { current: { ...initialWorkspaceV2State } }
+    const connRefBrowser = { current: null as UiConnection | null }
+    const genRefBrowser = { current: 0 }
+    renderHook(() =>
+      useAppConnection({
+        api: apiBrowser,
+        auth: 'checking',
+        bootstrapRetryBaseMs: 10,
+        now,
+        stateRef: stateRefBrowser,
+        wsRef: wsRefBrowser,
+        connectionRef: connRefBrowser,
+        connGenRef: genRefBrowser,
+        dispatch: dispatchBrowser,
+        wsDispatch: wsDispatchBrowser,
+        setTerminalRuntime: setTermBrowser,
+        showToast: showToastBrowser,
+        clearMenu: clearMenuBrowser,
+      }),
+    )
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 40))
+    })
+    expect(getDevicesBrowser).toHaveBeenCalledTimes(1)
+    expect(actionsBrowser).toContainEqual({ type: 'auth', auth: 'login' })
+  })
+})

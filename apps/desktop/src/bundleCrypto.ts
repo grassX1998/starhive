@@ -6,11 +6,13 @@ import {
   verify as cryptoVerify,
   type KeyObject,
 } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { createReadStream, existsSync, readFileSync } from 'node:fs'
 import { chmod, lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { dirname, join, sep } from 'node:path'
 import { TextDecoder } from 'node:util'
 import { gunzipSync } from 'node:zlib'
+
+import { isValidSemver } from './updateUtils.js'
 
 export const DESKTOP_SHELL_API_VERSION = 1
 
@@ -21,7 +23,6 @@ const HEADER_CHECKSUM_END = 156
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024
 const MAX_FILE_BYTES = 64 * 1024 * 1024
 const MAX_ENTRIES = 10_000
-const SEMVER_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$/
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/
 const SAFE_FILE_NAME_PATTERN = /^[A-Za-z0-9._-]+$/
 
@@ -65,6 +66,40 @@ export function parseEd25519PublicKey(pem: string): { key: KeyObject; fingerprin
   }
 }
 
+export type VerifyDetachedSignatureResult =
+  | { ok: true; signerFingerprint: string }
+  | { ok: false; error: string }
+
+/** 对任意原始字节载荷执行 Ed25519 分离签名验签。 */
+export function verifyEd25519DetachedSignature(
+  payloadBytes: Uint8Array,
+  signatureBase64: string,
+  trustedPublicKeys: readonly string[],
+  label = '更新清单',
+): VerifyDetachedSignatureResult {
+  if (trustedPublicKeys.length === 0) {
+    return { ok: false, error: `未配置${label}受信 Ed25519 公钥` }
+  }
+  const sigBytes = decodeEd25519Signature(signatureBase64)
+  if (sigBytes === null) {
+    return { ok: false, error: `${label}签名格式无效（须为 64 字节 base64）` }
+  }
+
+  const rawBuf = Buffer.from(payloadBytes)
+  for (const pem of trustedPublicKeys) {
+    const parsedKey = parseEd25519PublicKey(pem)
+    if (parsedKey === null) continue
+    try {
+      if (cryptoVerify(null, rawBuf, parsedKey.key, sigBytes)) {
+        return { ok: true, signerFingerprint: parsedKey.fingerprint }
+      }
+    } catch {
+      // 继续尝试下一个受信公钥
+    }
+  }
+  return { ok: false, error: `${label} Ed25519 签名校验失败` }
+}
+
 /**
  * 对热更新清单原始字节执行 Ed25519 验签，验签通过后再严格校验 JSON Schema。
  */
@@ -73,31 +108,15 @@ export function verifySignedBundleManifest(
   signatureBase64: string,
   trustedPublicKeys: readonly string[],
 ): VerifyBundleManifestResult {
-  if (trustedPublicKeys.length === 0) {
-    return { ok: false, error: '未配置热更新受信 Ed25519 公钥' }
-  }
-  const sigBytes = decodeEd25519Signature(signatureBase64)
-  if (sigBytes === null) {
-    return { ok: false, error: '热更新清单签名格式无效（须为 64 字节 base64）' }
-  }
-
+  const sigCheck = verifyEd25519DetachedSignature(
+    manifestBytes,
+    signatureBase64,
+    trustedPublicKeys,
+    '热更新清单',
+  )
+  if (!sigCheck.ok) return sigCheck
+  const { signerFingerprint } = sigCheck
   const rawBuf = Buffer.from(manifestBytes)
-  let signerFingerprint: string | null = null
-  for (const pem of trustedPublicKeys) {
-    const parsedKey = parseEd25519PublicKey(pem)
-    if (parsedKey === null) continue
-    try {
-      if (cryptoVerify(null, rawBuf, parsedKey.key, sigBytes)) {
-        signerFingerprint = parsedKey.fingerprint
-        break
-      }
-    } catch {
-      // 继续尝试下一个受信公钥
-    }
-  }
-  if (signerFingerprint === null) {
-    return { ok: false, error: '热更新清单 Ed25519 签名校验失败' }
-  }
 
   let parsed: unknown
   try {
@@ -113,7 +132,7 @@ export function verifySignedBundleManifest(
   if (obj.schemaVersion !== 1 || obj.name !== 'starhive-desktop-bundle') {
     return { ok: false, error: '热更新清单 schemaVersion 或 name 不匹配' }
   }
-  if (typeof obj.version !== 'string' || !SEMVER_PATTERN.test(obj.version)) {
+  if (typeof obj.version !== 'string' || !isValidSemver(obj.version)) {
     return { ok: false, error: '热更新清单 version 非法' }
   }
   if (
@@ -123,7 +142,7 @@ export function verifySignedBundleManifest(
   ) {
     return { ok: false, error: '热更新清单 shellApiVersion 非法' }
   }
-  if (typeof obj.minShellVersion !== 'string' || !SEMVER_PATTERN.test(obj.minShellVersion)) {
+  if (typeof obj.minShellVersion !== 'string' || !isValidSemver(obj.minShellVersion)) {
     return { ok: false, error: '热更新清单 minShellVersion 非法' }
   }
   if (
@@ -357,5 +376,61 @@ export async function extractBundleTarGzStrict(
   } catch (error) {
     await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined)
     throw error
+  }
+}
+
+export interface DesktopBundleTrustConfig {
+  shellApiVersion: number
+  trustedPublicKeys: string[]
+}
+
+function readTrustFile(filePath: string): { shellApiVersion?: number; keys: string[] } {
+  if (!existsSync(filePath)) return { keys: [] }
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as {
+      shellApiVersion?: unknown
+      trustedPublicKeys?: unknown
+    }
+    const keys: string[] = []
+    if (Array.isArray(parsed.trustedPublicKeys)) {
+      for (const item of parsed.trustedPublicKeys) {
+        if (typeof item === 'string' && parseEd25519PublicKey(item) !== null) {
+          keys.push(item.trim())
+        }
+      }
+    }
+    const shellApiVersion =
+      typeof parsed.shellApiVersion === 'number' &&
+      Number.isInteger(parsed.shellApiVersion) &&
+      parsed.shellApiVersion >= 1
+        ? parsed.shellApiVersion
+        : undefined
+    return { ...(shellApiVersion !== undefined ? { shellApiVersion } : {}), keys }
+  } catch {
+    return { keys: [] }
+  }
+}
+
+/**
+ * 加载桌面热更新受信 Ed25519 公钥：
+ * - 优先从只读打包目录 `resources/bundle-trust.json` 读取内置公钥；
+ * - 可选合并 `userData/bundle-trust.json` 中用户显式追加的受信公钥（仅接受合法 Ed25519 公钥）。
+ */
+export function loadDesktopBundleTrust(
+  resourcesDir: string,
+  userDataDir: string,
+): DesktopBundleTrustConfig {
+  const builtin = readTrustFile(join(resourcesDir, 'bundle-trust.json'))
+  const user = readTrustFile(join(userDataDir, 'bundle-trust.json'))
+  const seen = new Set<string>()
+  const trustedPublicKeys: string[] = []
+  for (const key of [...builtin.keys, ...user.keys]) {
+    if (seen.has(key)) continue
+    seen.add(key)
+    trustedPublicKeys.push(key)
+  }
+  return {
+    shellApiVersion: builtin.shellApiVersion ?? DESKTOP_SHELL_API_VERSION,
+    trustedPublicKeys,
   }
 }

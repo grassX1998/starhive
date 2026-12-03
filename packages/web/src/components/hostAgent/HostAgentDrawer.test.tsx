@@ -362,4 +362,170 @@ describe('HostAgentDrawer (Round 5)', () => {
     )
     expect(deviceSelect.value).toBe('dev-2')
   })
+
+  it('updates turnState on turn_start/turn_end, avoids redundant get on reconnect, merges entries by seq, and hides unwired git_push trigger', async () => {
+    const listeners = new Set<(ev: ConnectionEvent) => void>()
+    const getMock = vi.fn().mockResolvedValue({
+      summary: {
+        hostId: 'device:self',
+        scope: { kind: 'device' },
+        title: '设备管家',
+        turnState: 'idle',
+        modelSelection: {},
+        activeTasksCount: 0,
+        pendingDecisionsCount: 0,
+        pendingProposalsCount: 0,
+        enabledCronsCount: 0,
+        compression: {
+          estimatedTokens: 100,
+          softBudgetTokens: 14000,
+          hardBudgetTokens: 24000,
+          compressedSpans: 0,
+          prunedToolResults: 0,
+          archiveDigestCount: 0,
+          memoryBytes: 0,
+        },
+        lastSeq: 1,
+        updatedAt: '2026-12-02T00:00:00.000Z',
+      },
+      board: {
+        generatedAt: '2026-12-02T00:00:00.000Z',
+        scope: { kind: 'device' },
+        activeTasks: [],
+        pendingDecisions: [],
+        pendingProposalsCount: 0,
+        enabledCronsCount: 0,
+      },
+      memory: '记住红线',
+      models: [],
+    })
+    const subscribeMock = vi.fn().mockResolvedValue({
+      hostId: 'device:self',
+      summary: {
+        hostId: 'device:self',
+        scope: { kind: 'device' },
+        title: '设备管家',
+        turnState: 'idle',
+        modelSelection: {},
+        activeTasksCount: 0,
+        pendingDecisionsCount: 0,
+        pendingProposalsCount: 0,
+        enabledCronsCount: 0,
+        compression: {
+          estimatedTokens: 100,
+          softBudgetTokens: 14000,
+          hardBudgetTokens: 24000,
+          compressedSpans: 0,
+          prunedToolResults: 0,
+          archiveDigestCount: 0,
+          memoryBytes: 0,
+        },
+        lastSeq: 1,
+        updatedAt: '2026-12-02T00:00:00.000Z',
+      },
+      board: {
+        generatedAt: '2026-12-02T00:00:00.000Z',
+        scope: { kind: 'device' },
+        activeTasks: [],
+        pendingDecisions: [],
+        pendingProposalsCount: 0,
+        enabledCronsCount: 0,
+      },
+      entries: [
+        { seq: 1, at: '2026-12-02T00:00:00.000Z', kind: 'user', text: '初始消息' },
+      ],
+    })
+
+    const fakeConn = {
+      subscribe: (fn: (ev: ConnectionEvent) => void) => {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      },
+      approveChat: vi.fn(),
+      chatAnswer: vi.fn(),
+      hostAgent: {
+        subscribe: subscribeMock,
+        get: getMock,
+        listProposals: vi.fn().mockResolvedValue({ proposals: [] }),
+        listCrons: vi.fn().mockResolvedValue({ jobs: [], recentRuns: [] }),
+        send: vi.fn(),
+        approveProposal: vi.fn(),
+        rejectProposal: vi.fn(),
+        upsertCron: vi.fn(),
+        toggleCron: vi.fn(),
+        deleteCron: vi.fn(),
+        runCronNow: vi.fn(),
+        compress: vi.fn(),
+        configure: vi.fn(),
+        abort: vi.fn(),
+      },
+    } as unknown as UiConnection
+
+    render(
+      <HostAgentDrawer
+        open
+        connection={fakeConn}
+        devices={[makeDevice()]}
+        projects={[makeProject()]}
+        initialDeviceId="dev-1"
+        onClose={() => undefined}
+        onToast={vi.fn()}
+      />,
+    )
+
+    await screen.findByText('初始消息')
+    expect(getMock).toHaveBeenCalledTimes(1)
+
+    // 1. turn_start switches UI to running (中止 button visible); turn_end restores idle (发送 button visible)
+    for (const fn of listeners) {
+      fn({
+        type: 'host-agent-event',
+        deviceId: 'dev-1',
+        hostId: 'device:self',
+        scope: { kind: 'device' },
+        event: { type: 'turn_start', origin: 'user' },
+      })
+    }
+    await screen.findByRole('button', { name: '中止' })
+    expect(screen.getByText('思考与编排中…')).toBeTruthy()
+
+    for (const fn of listeners) {
+      fn({
+        type: 'host-agent-event',
+        deviceId: 'dev-1',
+        hostId: 'device:self',
+        scope: { kind: 'device' },
+        event: {
+          type: 'entry_appended',
+          entry: { seq: 2, at: '2026-12-02T00:00:05.000Z', kind: 'assistant', text: '在途回复', origin: 'user' },
+        },
+      })
+      fn({
+        type: 'host-agent-event',
+        deviceId: 'dev-1',
+        hostId: 'device:self',
+        scope: { kind: 'device' },
+        event: { type: 'turn_end' },
+      })
+    }
+    await screen.findByRole('button', { name: '发送' })
+    await screen.findByText('在途回复')
+
+    // 2. Reconnect reloadAll does NOT re-call get and preserves seq=2 entry when subscribe only returned seq=1
+    for (const fn of listeners) {
+      fn({ type: 'state', state: 'open' })
+    }
+    await waitFor(() => expect(subscribeMock).toHaveBeenCalledTimes(2))
+    expect(getMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('在途回复')).toBeTruthy()
+
+    // 3. CronPanel hides unwired git_push trigger
+    fireEvent.click(screen.getByRole('tab', { name: /定时任务/ }))
+    fireEvent.click(screen.getByRole('button', { name: '+ 新建定时任务' }))
+    fireEvent.change(screen.getByLabelText('触发类型'), { target: { value: 'event' } })
+    const eventSelect = screen.getByLabelText('触发事件')
+    expect(eventSelect.innerHTML).not.toContain('git_push')
+    expect(eventSelect.innerHTML).toContain('ci_failed')
+    expect(eventSelect.innerHTML).toContain('task_merged')
+  })
 })

@@ -22,6 +22,7 @@ import java.net.Socket
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Narrow native Android JS bridge exposing `window.__STARHIVE_ANDROID__` with 100% parity
@@ -43,6 +44,7 @@ class StarhiveBridgePlugin(
     private val launchQrScanner: (onResult: (String?) -> Unit) -> Unit,
 ) {
     companion object {
+        const val WEB_MESSAGE_OBJECT_NAME = "_StarhiveNativePort"
         private const val GITHUB_RELEASES_API =
             "https://api.github.com/repos/grassX1998/starhive/releases/latest"
         private const val TAILSCALE_PACKAGE = "com.tailscale.ipn"
@@ -57,6 +59,42 @@ class StarhiveBridgePlugin(
             "github-releases.githubusercontent.com",
         )
         private const val MAX_APK_BYTES = 250L * 1024 * 1024
+
+        internal data class ParsedBridgeMessage(
+            val type: String,
+            val id: Int = 0,
+            val method: String = "",
+            val argJson: String = "",
+        )
+
+        internal fun isAllowedWebMessageOrigin(
+            isMainFrame: Boolean,
+            sourceOrigin: String?,
+            expectedPort: Int,
+        ): Boolean {
+            if (!isMainFrame || sourceOrigin.isNullOrBlank() || expectedPort !in 1..65535) {
+                return false
+            }
+            return sourceOrigin == "http://127.0.0.1:$expectedPort"
+        }
+
+        internal fun parseWebMessage(rawMessage: String?): ParsedBridgeMessage? {
+            if (rawMessage.isNullOrBlank()) return null
+            return runCatching {
+                val obj = JSONObject(rawMessage)
+                when (val type = obj.optString("type")) {
+                    "exitApp" -> ParsedBridgeMessage(type = "exitApp")
+                    "invokeAsync" -> {
+                        val id = obj.optInt("id", 0)
+                        val method = obj.optString("method")
+                        val argJson = obj.optString("argJson", "")
+                        if (id <= 0 || method.isBlank()) null
+                        else ParsedBridgeMessage(type = "invokeAsync", id = id, method = method, argJson = argJson)
+                    }
+                    else -> null
+                }
+            }.getOrNull()
+        }
     }
 
     private val ioExecutor = Executors.newFixedThreadPool(4)
@@ -86,6 +124,15 @@ class StarhiveBridgePlugin(
     @Volatile
     private var currentWebViewUrl: String? = null
 
+    @Volatile
+    private var webMessageListenerEnabled: Boolean = false
+
+    private val installInProgress = AtomicBoolean(false)
+
+    fun setWebMessageListenerEnabled(enabled: Boolean) {
+        webMessageListenerEnabled = enabled
+    }
+
     fun onWebViewUrlChanged(url: String?) {
         currentWebViewUrl = url
     }
@@ -93,6 +140,7 @@ class StarhiveBridgePlugin(
     /** JS bootstrap snippet injected at document start to define `window.__STARHIVE_ANDROID__`. */
     fun buildInjectedJs(): String = """
         (function() {
+          if (window.self !== window.top) return;
           if (window.__STARHIVE_ANDROID__) return;
           const pending = new Map();
           const backListeners = new Set();
@@ -132,7 +180,20 @@ class StarhiveBridgePlugin(
             return new Promise(function(resolve, reject) {
               const id = ++seq;
               pending.set(id, { resolve: resolve, reject: reject });
-              window._StarhiveNative.invokeAsync(id, method, arg !== undefined ? JSON.stringify(arg) : '');
+              const argJson = arg !== undefined ? JSON.stringify(arg) : '';
+              if (window._StarhiveNativePort && typeof window._StarhiveNativePort.postMessage === 'function') {
+                window._StarhiveNativePort.postMessage(JSON.stringify({
+                  type: 'invokeAsync',
+                  id: id,
+                  method: method,
+                  argJson: argJson
+                }));
+              } else if (window._StarhiveNative && typeof window._StarhiveNative.invokeAsync === 'function') {
+                window._StarhiveNative.invokeAsync(id, method, argJson);
+              } else {
+                pending.delete(id);
+                reject(new Error('native bridge unavailable'));
+              }
             });
           }
 
@@ -159,7 +220,13 @@ class StarhiveBridgePlugin(
               revokedListeners.add(listener);
               return function() { revokedListeners.delete(listener); };
             },
-            exitApp: function() { window._StarhiveNative.exitApp(); }
+            exitApp: function() {
+              if (window._StarhiveNativePort && typeof window._StarhiveNativePort.postMessage === 'function') {
+                window._StarhiveNativePort.postMessage(JSON.stringify({ type: 'exitApp' }));
+              } else if (window._StarhiveNative && typeof window._StarhiveNative.exitApp === 'function') {
+                window._StarhiveNative.exitApp();
+              }
+            }
           };
         })();
     """.trimIndent()
@@ -170,12 +237,36 @@ class StarhiveBridgePlugin(
         return uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port == proxyServer.port
     }
 
+    /** Primary origin- and main-frame-verified entry point used by `WebViewCompat.addWebMessageListener`. */
+    fun handleWebMessage(
+        rawMessage: String?,
+        sourceOrigin: Uri,
+        isMainFrame: Boolean,
+        allowedOriginUri: Uri,
+    ) {
+        if (!isMainFrame ||
+            sourceOrigin != allowedOriginUri ||
+            !isAllowedWebMessageOrigin(isMainFrame, sourceOrigin.toString(), proxyServer.port)
+        ) {
+            return
+        }
+        val msg = parseWebMessage(rawMessage) ?: return
+        when (msg.type) {
+            "invokeAsync" -> dispatchInvokeAsync(msg.id, msg.method, msg.argJson)
+            "exitApp" -> activity.runOnUiThread { activity.finish() }
+        }
+    }
+
     @JavascriptInterface
     fun invokeAsync(callId: Int, method: String, argJson: String) {
-        if (!isTrustedLoopbackPage()) {
+        if (webMessageListenerEnabled || !isTrustedLoopbackPage()) {
             resolveJs(callId, false, JSONObject().put("error", "untrusted origin").toString())
             return
         }
+        dispatchInvokeAsync(callId, method, argJson)
+    }
+
+    private fun dispatchInvokeAsync(callId: Int, method: String, argJson: String) {
         when (method) {
             "getBackendInfo" -> {
                 val res = JSONObject().apply {
@@ -270,7 +361,7 @@ class StarhiveBridgePlugin(
 
     @JavascriptInterface
     fun exitApp() {
-        if (!isTrustedLoopbackPage()) return
+        if (webMessageListenerEnabled || !isTrustedLoopbackPage()) return
         activity.runOnUiThread { activity.finish() }
     }
 
@@ -423,82 +514,89 @@ class StarhiveBridgePlugin(
     }
 
     private fun downloadVerifyAndPromptInstallApk() {
-        val apkUrl = pendingApkUrl ?: throw IllegalStateException("no pending APK update")
-        val shaUrl = pendingShaUrl ?: throw IllegalStateException("missing APK .sha256 checksum asset")
-        val ver = pendingVersion?.takeIf { SEMVER_STRICT.matches(it) }
-            ?: throw IllegalStateException("invalid release version format")
-        require(isAllowedGithubAssetUrl(apkUrl) && isAllowedGithubAssetUrl(shaUrl)) {
-            "untrusted APK download URL"
+        if (!installInProgress.compareAndSet(false, true)) {
+            throw IllegalStateException("APK update already in progress")
         }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !activity.packageManager.canRequestPackageInstalls()
-        ) {
-            activity.runOnUiThread {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${activity.packageName}"),
-                )
-                activity.startActivity(intent)
+        try {
+            val apkUrl = pendingApkUrl ?: throw IllegalStateException("no pending APK update")
+            val shaUrl = pendingShaUrl ?: throw IllegalStateException("missing APK .sha256 checksum asset")
+            val ver = pendingVersion?.takeIf { SEMVER_STRICT.matches(it) }
+                ?: throw IllegalStateException("invalid release version format")
+            require(isAllowedGithubAssetUrl(apkUrl) && isAllowedGithubAssetUrl(shaUrl)) {
+                "untrusted APK download URL"
             }
-            throw IllegalStateException("请先在系统设置中授予 Starhive 安装未知应用权限，授权后再次点击安装")
-        }
 
-        val expectedSha = publicHttpClient.newCall(Request.Builder().url(shaUrl).build()).execute().use { res ->
-            if (!res.isSuccessful) throw IllegalStateException("failed to fetch APK sha256")
-            res.body?.string().orEmpty().trim().split(Regex("\\s+")).firstOrNull()?.lowercase()
-                ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
-                ?: throw IllegalStateException("invalid APK sha256 file format")
-        }
-
-        val updatesDir = File(activity.cacheDir, "updates").apply { mkdirs() }
-        val tmpApk = File(updatesDir, ".Starhive-$ver-android-arm64.apk.tmp")
-        val finalApk = File(updatesDir, "Starhive-$ver-android-arm64.apk")
-
-        // Stream APK directly to disk while hashing (prevents OOM on large APKs)
-        publicHttpClient.newCall(Request.Builder().url(apkUrl).build()).execute().use { res ->
-            if (!res.isSuccessful) throw IllegalStateException("failed to download APK (HTTP ${res.code})")
-            val bodyStream = res.body?.byteStream() ?: throw IllegalStateException("empty APK body")
-            val digest = MessageDigest.getInstance("SHA-256")
-            val buf = ByteArray(32 * 1024)
-            var total = 0L
-            try {
-                FileOutputStream(tmpApk).use { fos ->
-                    while (true) {
-                        val n = bodyStream.read(buf)
-                        if (n <= 0) break
-                        total += n
-                        if (total > MAX_APK_BYTES) throw SecurityException("APK exceeds maximum size limit")
-                        digest.update(buf, 0, n)
-                        fos.write(buf, 0, n)
-                    }
-                    fos.fd.sync()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !activity.packageManager.canRequestPackageInstalls()
+            ) {
+                activity.runOnUiThread {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${activity.packageName}"),
+                    )
+                    activity.startActivity(intent)
                 }
-            } catch (e: Exception) {
-                tmpApk.delete()
-                throw e
+                throw IllegalStateException("请先在系统设置中授予 Starhive 安装未知应用权限，授权后再次点击安装")
             }
-            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!CryptoUtils.constantTimeEquals(actualSha, expectedSha)) {
-                tmpApk.delete()
-                throw SecurityException("APK SHA-256 verification failed")
-            }
-            if (finalApk.exists()) finalApk.delete()
-            if (!tmpApk.renameTo(finalApk)) {
-                tmpApk.delete()
-                throw IllegalStateException("failed to finalize downloaded APK")
-            }
-        }
 
-        val apkUri = FileProvider.getUriForFile(
-            activity,
-            "${activity.packageName}.fileprovider",
-            finalApk,
-        )
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(apkUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            val expectedSha = publicHttpClient.newCall(Request.Builder().url(shaUrl).build()).execute().use { res ->
+                if (!res.isSuccessful) throw IllegalStateException("failed to fetch APK sha256")
+                res.body?.string().orEmpty().trim().split(Regex("\\s+")).firstOrNull()?.lowercase()
+                    ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+                    ?: throw IllegalStateException("invalid APK sha256 file format")
+            }
+
+            val updatesDir = File(activity.cacheDir, "updates").apply { mkdirs() }
+            val tmpApk = File(updatesDir, ".Starhive-$ver-android-arm64.apk.tmp")
+            val finalApk = File(updatesDir, "Starhive-$ver-android-arm64.apk")
+
+            // Stream APK directly to disk while hashing (prevents OOM on large APKs)
+            publicHttpClient.newCall(Request.Builder().url(apkUrl).build()).execute().use { res ->
+                if (!res.isSuccessful) throw IllegalStateException("failed to download APK (HTTP ${res.code})")
+                val bodyStream = res.body?.byteStream() ?: throw IllegalStateException("empty APK body")
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(32 * 1024)
+                var total = 0L
+                try {
+                    FileOutputStream(tmpApk).use { fos ->
+                        while (true) {
+                            val n = bodyStream.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > MAX_APK_BYTES) throw SecurityException("APK exceeds maximum size limit")
+                            digest.update(buf, 0, n)
+                            fos.write(buf, 0, n)
+                        }
+                        fos.fd.sync()
+                    }
+                } catch (e: Exception) {
+                    tmpApk.delete()
+                    throw e
+                }
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!CryptoUtils.constantTimeEquals(actualSha, expectedSha)) {
+                    tmpApk.delete()
+                    throw SecurityException("APK SHA-256 verification failed")
+                }
+                if (finalApk.exists()) finalApk.delete()
+                if (!tmpApk.renameTo(finalApk)) {
+                    tmpApk.delete()
+                    throw IllegalStateException("failed to finalize downloaded APK")
+                }
+            }
+
+            val apkUri = FileProvider.getUriForFile(
+                activity,
+                "${activity.packageName}.fileprovider",
+                finalApk,
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.runOnUiThread { activity.startActivity(intent) }
+        } finally {
+            installInProgress.set(false)
         }
-        activity.runOnUiThread { activity.startActivity(intent) }
     }
 }

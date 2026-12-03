@@ -130,7 +130,8 @@ function parseArchiveDigestRecord(value: unknown): ArchiveDigestRecord | null {
 }
 
 /** 安全裁剪字符串且不切断末尾 UTF-16 代理对。 */
-function safeSliceChars(text: string, maxChars: number): string {
+export function safeSliceChars(text: string, maxChars: number): string {
+  if (maxChars <= 0) return ''
   if (text.length <= maxChars) return text
   const cut = text.slice(0, maxChars)
   const last = cut.charCodeAt(cut.length - 1)
@@ -207,8 +208,58 @@ function durableAppendJsonLine(filePath: string, line: string): void {
   }
 }
 
+const MAX_TRANSCRIPT_USER_CHARS = 32_000
+const MAX_TRANSCRIPT_SYSTEM_SUMMARY_CHARS = 8_000
+const MAX_TRANSCRIPT_ASSISTANT_CHARS = 64_000
+const MAX_TRANSCRIPT_TOOL_CALLS = 64
+const MAX_TRANSCRIPT_ERROR_CHARS = 4_000
+
+type TranscriptEntryDraft =
+  | { at: string; kind: 'user'; text: string }
+  | { at: string; kind: 'system_event'; source: string; summary: string }
+  | {
+      at: string
+      kind: 'assistant'
+      text: string
+      toolCalls?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['toolCalls']
+      usage?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['usage']
+      origin: 'user' | 'event'
+    }
+  | { at: string; kind: 'error'; message: string }
+
+function sanitizeTranscriptDraft(draft: TranscriptEntryDraft): TranscriptEntryDraft {
+  if (draft.kind === 'user') {
+    return { ...draft, text: safeSliceChars(draft.text, MAX_TRANSCRIPT_USER_CHARS) }
+  }
+  if (draft.kind === 'system_event') {
+    const src = safeSliceChars(draft.source.trim(), 64)
+    return {
+      ...draft,
+      source: src.length > 0 ? src : 'system',
+      summary: safeSliceChars(draft.summary, MAX_TRANSCRIPT_SYSTEM_SUMMARY_CHARS),
+    }
+  }
+  if (draft.kind === 'error') {
+    return { ...draft, message: safeSliceChars(draft.message, MAX_TRANSCRIPT_ERROR_CHARS) }
+  }
+  const boundedCalls = draft.toolCalls?.slice(0, MAX_TRANSCRIPT_TOOL_CALLS).map(tc => ({
+    ...tc,
+    callId: safeSliceChars(tc.callId.trim(), 128) || 'call',
+    name: safeSliceChars(tc.name.trim(), 64) || 'unknown',
+    inputJson: safeSliceChars(tc.inputJson, 16_000),
+    ...(tc.outputText !== undefined ? { outputText: safeSliceChars(tc.outputText, 16_000) } : {}),
+  }))
+  return {
+    ...draft,
+    text: safeSliceChars(draft.text, MAX_TRANSCRIPT_ASSISTANT_CHARS),
+    ...(boundedCalls !== undefined ? { toolCalls: boundedCalls } : {}),
+  }
+}
+
 export class HostAgentStore {
   private readonly baseDir: string
+  /** 内存缓存各 hostId 的单调 lastSeq，避免每次 ensureMeta/append 都全量同步读盘和 Zod 解析。 */
+  private readonly lastSeqCache = new Map<string, number>()
 
   constructor(brokerRoot: string) {
     this.baseDir = join(brokerRoot, 'state', 'host-agents')
@@ -273,13 +324,20 @@ export class HostAgentStore {
     const hostId = hostIdForScope(normalizedScope)
     const file = this.metaPath(hostId)
     const existing = this.readMeta(hostId)
-    const transcriptMax = this.maxTranscriptSeq(hostId)
 
     if (existing !== null) {
-      if (transcriptMax > existing.lastSeq) {
+      let knownMax = this.lastSeqCache.get(hostId)
+      if (knownMax === undefined) {
+        knownMax = Math.max(existing.lastSeq, this.maxTranscriptSeq(hostId))
+        this.lastSeqCache.set(hostId, knownMax)
+      } else if (existing.lastSeq > knownMax) {
+        knownMax = existing.lastSeq
+        this.lastSeqCache.set(hostId, knownMax)
+      }
+      if (knownMax > existing.lastSeq) {
         const reconciled: HostAgentMetaRecord = {
           ...existing,
-          lastSeq: transcriptMax,
+          lastSeq: knownMax,
           updatedAt: nowIso,
         }
         this.writeMeta(reconciled)
@@ -287,6 +345,9 @@ export class HostAgentStore {
       }
       return existing
     }
+
+    const transcriptMax = this.maxTranscriptSeq(hostId)
+    this.lastSeqCache.set(hostId, transcriptMax)
 
     if (existsSync(file)) {
       try {
@@ -350,25 +411,18 @@ export class HostAgentStore {
 
   appendTranscriptEntry(
     meta: HostAgentMetaRecord,
-    draft:
-      | { at: string; kind: 'user'; text: string }
-      | { at: string; kind: 'system_event'; source: string; summary: string }
-      | {
-          at: string
-          kind: 'assistant'
-          text: string
-          toolCalls?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['toolCalls']
-          usage?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['usage']
-          origin: 'user' | 'event'
-        }
-      | { at: string; kind: 'error'; message: string },
+    draft: TranscriptEntryDraft,
   ): HostAgentTranscriptEntry {
     const latest = this.readMeta(meta.hostId)
-    const baseSeq = Math.max(meta.lastSeq, latest?.lastSeq ?? 0, this.maxTranscriptSeq(meta.hostId))
+    const cachedSeq = this.lastSeqCache.get(meta.hostId)
+    const diskMax = cachedSeq !== undefined ? cachedSeq : this.maxTranscriptSeq(meta.hostId)
+    const baseSeq = Math.max(meta.lastSeq, latest?.lastSeq ?? 0, diskMax)
     const seq = baseSeq + 1
-    const entry = hostAgentTranscriptEntrySchema.parse({ seq, ...draft })
+    const safeDraft = sanitizeTranscriptDraft(draft)
+    const entry = hostAgentTranscriptEntrySchema.parse({ seq, ...safeDraft })
     this.ensureDir(meta.hostId)
     durableAppendJsonLine(this.transcriptPath(meta.hostId), JSON.stringify(entry))
+    this.lastSeqCache.set(meta.hostId, seq)
     const mergedMeta: HostAgentMetaRecord = {
       ...(latest ?? meta),
       lastSeq: seq,

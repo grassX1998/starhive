@@ -39,6 +39,17 @@ function scopeKeyOf(deviceId: string, scope: HostAgentScope): string {
     : `${deviceId}::project::${normalizePath(scope.projectPath)}`
 }
 
+function mergeEntriesBySeq(
+  prev: readonly HostAgentTranscriptEntry[],
+  incoming: readonly HostAgentTranscriptEntry[],
+): HostAgentTranscriptEntry[] {
+  if (prev.length === 0) return [...incoming].sort((a, b) => a.seq - b.seq)
+  const bySeq = new Map<number, HostAgentTranscriptEntry>()
+  for (const item of prev) bySeq.set(item.seq, item)
+  for (const item of incoming) bySeq.set(item.seq, item)
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq)
+}
+
 export interface UseHostAgentDrawerOptions {
   open: boolean
   connection: UiConnection | null
@@ -74,6 +85,8 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
 
   const wasOpenRef = useRef(false)
   const loadSeqRef = useRef(0)
+  const busyCountRef = useRef(0)
+  const metaLoadedKeyRef = useRef<string | null>(null)
   const activeKeyRef = useRef(scopeKeyOf(deviceId, scope))
   const hostIdRef = useRef<string | null>(null)
   activeKeyRef.current = scopeKeyOf(deviceId, scope)
@@ -101,6 +114,7 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
   }, [open, deviceId, onlineDevices])
 
   const resetViewState = useCallback(() => {
+    metaLoadedKeyRef.current = null
     setSummary(null)
     setBoard(null)
     setEntries([])
@@ -131,26 +145,30 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
   )
 
   const reloadAll = useCallback(
-    async (opts: { clearStream?: boolean } = {}) => {
+    async (opts: { clearStream?: boolean; fetchMeta?: boolean } = {}) => {
       if (!open || !connection || !deviceId) return
       const reqSeq = ++loadSeqRef.current
       const reqKey = scopeKeyOf(deviceId, scope)
+      const needMeta = opts.fetchMeta === true || metaLoadedKeyRef.current !== reqKey
       setLoading(true)
       setErrorMsg(null)
       try {
         const [subRes, getRes, propRes, cronRes] = await Promise.all([
           connection.hostAgent.subscribe(deviceId, scope),
-          connection.hostAgent.get(deviceId, scope),
+          needMeta ? connection.hostAgent.get(deviceId, scope) : Promise.resolve(null),
           connection.hostAgent.listProposals(deviceId, scope),
           connection.hostAgent.listCrons(deviceId, scope),
         ])
         // 代次与作用域双校验，彻底消除慢节点回包串台
         if (loadSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return
-        setSummary(getRes.summary)
-        setBoard(getRes.board)
-        setModels(getRes.models)
-        setMemoryDraft(getRes.memory)
-        setEntries(subRes.entries)
+        setSummary(subRes.summary)
+        setBoard(subRes.board)
+        if (getRes !== null) {
+          setModels(getRes.models)
+          setMemoryDraft(getRes.memory)
+          metaLoadedKeyRef.current = reqKey
+        }
+        setEntries(prev => mergeEntriesBySeq(prev, subRes.entries))
         setProposals(propRes.proposals)
         setCrons(cronRes.jobs)
         setRecentRuns(cronRes.recentRuns)
@@ -190,6 +208,7 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
       const payload = ev.event
       switch (payload.type) {
         case 'turn_start':
+          setSummary(prev => (prev ? { ...prev, turnState: 'running' } : prev))
           setStreamingText('')
           setLiveTools([])
           break
@@ -209,9 +228,7 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
           )
           break
         case 'entry_appended':
-          setEntries(prev =>
-            prev.some(item => item.seq === payload.entry.seq) ? prev : [...prev, payload.entry],
-          )
+          setEntries(prev => mergeEntriesBySeq(prev, [payload.entry]))
           if (payload.entry.kind === 'assistant' || payload.entry.kind === 'error') {
             setStreamingText('')
             setLiveTools([])
@@ -230,6 +247,7 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
           setCrons(payload.jobs)
           break
         case 'turn_end':
+          setSummary(prev => (prev ? { ...prev, turnState: 'idle' } : prev))
           setStreamingText('')
           setLiveTools([])
           break
@@ -240,7 +258,7 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
     })
   }, [open, connection, deviceId, scope, reloadAll])
 
-  /** 统一受控异步动作执行器：捕获所有异常、防串台写回并给出 Toast/错误提示。 */
+  /** 统一受控异步动作执行器：捕获所有异常、防串台写回并引用计数管理 busy 状态。 */
   const runAction = useCallback(
     async (
       fn: (isStillCurrent: () => boolean) => Promise<void>,
@@ -248,6 +266,7 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
     ): Promise<boolean> => {
       const originKey = activeKeyRef.current
       const isStillCurrent = (): boolean => activeKeyRef.current === originKey
+      busyCountRef.current += 1
       setBusyAction(true)
       setErrorMsg(null)
       try {
@@ -262,7 +281,8 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
         }
         return false
       } finally {
-        setBusyAction(false)
+        busyCountRef.current = Math.max(0, busyCountRef.current - 1)
+        setBusyAction(busyCountRef.current > 0)
       }
     },
     [onToast],

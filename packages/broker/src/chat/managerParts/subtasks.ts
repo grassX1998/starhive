@@ -26,6 +26,7 @@ import {
 } from '@starhive/protocol'
 
 import { readTaskRemoteStatus } from '../../scm/remoteStatusStore.js'
+import { KeyedLock } from '../../shared/keyedLock.js'
 import type { EngineRuntime } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
 import {
@@ -42,6 +43,17 @@ import {
 import type { ChatManagerOpsContext, ChatManagerOptions } from './types.js'
 
 const MAX_LAST_ASSISTANT_CHARS = 8_000
+
+const chatMetaLocks = new KeyedLock()
+
+/** 按 `(root, chatId)` 串行化 chat meta 读改写，避免并发更新 `subtasks` 发生 Lost Update。 */
+export function withChatMetaLock<T>(
+  root: string,
+  chatId: string,
+  action: () => Promise<T>,
+): Promise<T> {
+  return chatMetaLocks.run(`${root}\u0000${chatId}`, action)
+}
 
 /** 为单个对话合并受限 Subtask IPC 环境变量与 AGY 内置 MCP 定义。 */
 export function enrichRuntimeWithSubtaskIpc(
@@ -96,6 +108,7 @@ export function createSubtaskOpHandlers(
   deps: SubtaskOpDeps = {},
 ): SubtaskOpHandlers {
   const { root, now, notifyChatsChanged, listSummaryCache } = ctx
+  const inFlightCreates = new Map<string, Promise<SubtaskCreateResponse>>()
 
   function assertSubtaskOwner(meta: ChatMeta, parentNodeId: string, parentChatId: string): void {
     if (meta.parentTask === undefined) {
@@ -162,135 +175,152 @@ export function createSubtaskOpHandlers(
       throw new ChatOpError('BAD_REQUEST', ancestryCheck.reason)
     }
 
-    // 幂等去重：相同 idempotencyKey 直接返回已有 Subtask，避免重复建 worktree。
-    const existingMetas = await listChatMetas(root)
-    const existing = existingMetas.find(
-      meta =>
-        meta.archived !== true &&
-        meta.parentTask?.idempotencyKey === input.idempotencyKey &&
-        meta.worktree !== undefined,
-    )
-    if (existing !== undefined && existing.worktree !== undefined) {
-      return {
-        linkId: existing.parentTask?.linkId ?? input.linkId,
-        chatId: existing.chatId,
-        worktree: {
-          path: existing.worktree.path,
-          branch: existing.worktree.branch,
-          baseBranch: existing.worktree.baseBranch,
-        },
-        ...(existing.title !== undefined ? { title: existing.title } : {}),
-        reused: true,
+    const dedupeKey = `${input.parent.nodeId}\u0000${input.parent.chatId}\u0000${input.idempotencyKey}`
+    const pendingCreate = inFlightCreates.get(dedupeKey)
+    if (pendingCreate !== undefined) {
+      const created = await pendingCreate
+      return { ...created, reused: true }
+    }
+
+    const runCreate = async (): Promise<SubtaskCreateResponse> => {
+      // 幂等去重：相同 idempotencyKey 直接返回已有 Subtask，避免重复建 worktree。
+      const existingMetas = await listChatMetas(root)
+      const existing = existingMetas.find(
+        meta =>
+          meta.archived !== true &&
+          meta.parentTask?.idempotencyKey === input.idempotencyKey &&
+          meta.worktree !== undefined,
+      )
+      if (existing !== undefined && existing.worktree !== undefined) {
+        return {
+          linkId: existing.parentTask?.linkId ?? input.linkId,
+          chatId: existing.chatId,
+          worktree: {
+            path: existing.worktree.path,
+            branch: existing.worktree.branch,
+            baseBranch: existing.worktree.baseBranch,
+          },
+          ...(existing.title !== undefined ? { title: existing.title } : {}),
+          reused: true,
+        }
       }
-    }
 
-    const mode: ChatMode = input.mode ?? defaultChatModeFor(input.engine as ChatEngine)
-    if (!isChatModeFor(input.engine, mode)) {
-      throw new ChatOpError('BAD_REQUEST', `mode ${mode} is not supported by ${input.engine}`)
-    }
+      const mode: ChatMode = input.mode ?? defaultChatModeFor(input.engine as ChatEngine)
+      if (!isChatModeFor(input.engine, mode)) {
+        throw new ChatOpError('BAD_REQUEST', `mode ${mode} is not supported by ${input.engine}`)
+      }
 
-    const projectDefaults = await ctx.getProjectTaskDefaults?.(projectPath).catch(() => null)
-    const baseRef = await resolveDefaultBaseRef(projectPath, input.baseRef)
-    let createdWorktree: { path: string; branch: string; baseBranch: string } | null = null
-    let createdChatId: string | null = null
+      const projectDefaults = await ctx.getProjectTaskDefaults?.(projectPath).catch(() => null)
+      const baseRef = await resolveDefaultBaseRef(projectPath, input.baseRef)
+      let createdWorktree: { path: string; branch: string; baseBranch: string } | null = null
+      let createdChatId: string | null = null
 
-    try {
-      const wt = await ctx.git.worktreeCreate({
-        root: projectPath,
-        baseRef,
-        ...(input.branch !== undefined ? { branch: input.branch } : {}),
-        ...(input.fetchRemote !== undefined ? { fetchRemote: input.fetchRemote } : {}),
-        ...(projectDefaults?.copyPatterns !== undefined
-          ? { copyPatterns: projectDefaults.copyPatterns }
-          : {}),
-      })
-      createdWorktree = { path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch }
+      try {
+        const wt = await ctx.git!.worktreeCreate({
+          root: projectPath,
+          baseRef,
+          ...(input.branch !== undefined ? { branch: input.branch } : {}),
+          ...(input.fetchRemote !== undefined ? { fetchRemote: input.fetchRemote } : {}),
+          ...(projectDefaults?.copyPatterns !== undefined
+            ? { copyPatterns: projectDefaults.copyPatterns }
+            : {}),
+        })
+        createdWorktree = { path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch }
 
-      const chatId = await ctx.allocateChatId()
-      createdChatId = chatId
-      const stamp = now().toISOString()
-      const meta: ChatMeta = {
-        chatId,
-        engine: input.engine,
-        cwd: wt.path,
-        mode,
-        title: input.title,
-        kind: 'task',
-        projectPath,
-        worktree: {
-          path: wt.path,
-          branch: wt.branch,
-          baseBranch: wt.baseBranch,
-          managed: true,
-        },
-        parentTask: {
-          linkId: input.linkId,
-          parent: input.parent,
-          ancestors: input.ancestors,
-          depth: input.depth,
-          relation: input.relation ?? 'subtask',
-          goal: input.goal,
-          idempotencyKey: input.idempotencyKey,
-          ...(input.parentTitle !== undefined ? { parentTitle: input.parentTitle } : {}),
+        const chatId = await ctx.allocateChatId()
+        createdChatId = chatId
+        const stamp = now().toISOString()
+        const meta: ChatMeta = {
+          chatId,
+          engine: input.engine,
+          cwd: wt.path,
+          mode,
+          title: input.title,
+          kind: 'task',
+          projectPath,
+          worktree: {
+            path: wt.path,
+            branch: wt.branch,
+            baseBranch: wt.baseBranch,
+            managed: true,
+          },
+          parentTask: {
+            linkId: input.linkId,
+            parent: input.parent,
+            ancestors: input.ancestors,
+            depth: input.depth,
+            relation: input.relation ?? 'subtask',
+            goal: input.goal,
+            idempotencyKey: input.idempotencyKey,
+            ...(input.parentTitle !== undefined ? { parentTitle: input.parentTitle } : {}),
+            createdAt: stamp,
+          },
           createdAt: stamp,
-        },
-        createdAt: stamp,
-        updatedAt: stamp,
-        configRev: 0,
-        baseSeq: 0,
-        hostInstances: [],
-        pendingNativeConfirms: [],
-        ...(input.engine === 'opencode' ? { familyRoot: chatId } : {}),
-      }
+          updatedAt: stamp,
+          configRev: 0,
+          baseSeq: 0,
+          hostInstances: [],
+          pendingNativeConfirms: [],
+          ...(input.engine === 'opencode' ? { familyRoot: chatId } : {}),
+        }
 
-      await ensureChatDir(root, chatId)
-      if (input.engine === 'opencode') {
-        await ensureOpencodeFamilyDir(root, chatId)
-      }
-      await writeChatMeta(root, meta)
-      await ctx.ensureHost(chatId)
+        await ensureChatDir(root, chatId)
+        if (input.engine === 'opencode') {
+          await ensureOpencodeFamilyDir(root, chatId)
+        }
+        await writeChatMeta(root, meta)
+        await ctx.ensureHost(chatId)
 
-      const runtime = ctx.runtimeFor(chatId)
-      await ctx.requestHost(runtime, 'send', {
-        chatId,
-        clientMessageId: `subtask-init-${randomUUID()}`,
-        input: {
-          kind: 'prompt',
-          text: input.prompt,
-        },
-        clientProto: 3,
-      })
+        const runtime = ctx.runtimeFor(chatId)
+        await ctx.requestHost(runtime, 'send', {
+          chatId,
+          clientMessageId: `subtask-init-${randomUUID()}`,
+          input: {
+            kind: 'prompt',
+            text: input.prompt,
+          },
+          clientProto: 3,
+        })
 
-      listSummaryCache.delete(chatId)
-      notifyChatsChanged()
+        listSummaryCache.delete(chatId)
+        notifyChatsChanged()
 
-      return {
-        linkId: input.linkId,
-        chatId,
-        worktree: {
-          path: wt.path,
-          branch: wt.branch,
-          baseBranch: wt.baseBranch,
-        },
-        title: input.title,
-        reused: false,
+        return {
+          linkId: input.linkId,
+          chatId,
+          worktree: {
+            path: wt.path,
+            branch: wt.branch,
+            baseBranch: wt.baseBranch,
+          },
+          title: input.title,
+          reused: false,
+        }
+      } catch (error) {
+        if (createdChatId !== null) {
+          await ctx.launcher.stop(createdChatId).catch(() => undefined)
+          await ctx.closeServer(ctx.runtimeFor(createdChatId), true).catch(() => undefined)
+          await removeChatFiles(root, createdChatId).catch(() => undefined)
+        }
+        if (createdWorktree !== null) {
+          await ctx.git!
+            .worktreeRemove({ root: projectPath, path: createdWorktree.path, force: true })
+            .catch(() => undefined)
+          await rm(createdWorktree.path, { recursive: true, force: true }).catch(() => undefined)
+          await ctx.git!
+            .branchDelete({ root: projectPath, branch: createdWorktree.branch, force: true })
+            .catch(() => undefined)
+        }
+        throw error
       }
-    } catch (error) {
-      if (createdChatId !== null) {
-        await ctx.launcher.stop(createdChatId).catch(() => undefined)
-        await ctx.closeServer(ctx.runtimeFor(createdChatId), true).catch(() => undefined)
-        await removeChatFiles(root, createdChatId).catch(() => undefined)
-      }
-      if (createdWorktree !== null) {
-        await ctx.git
-          .worktreeRemove({ root: projectPath, path: createdWorktree.path, force: true })
-          .catch(() => undefined)
-        await rm(createdWorktree.path, { recursive: true, force: true }).catch(() => undefined)
-        await ctx.git
-          .branchDelete({ root: projectPath, branch: createdWorktree.branch, force: true })
-          .catch(() => undefined)
-      }
-      throw error
+    }
+
+    const createPromise = runCreate()
+    inFlightCreates.set(dedupeKey, createPromise)
+    try {
+      return await createPromise
+    } finally {
+      if (inFlightCreates.get(dedupeKey) === createPromise) inFlightCreates.delete(dedupeKey)
     }
   }
 
@@ -309,14 +339,16 @@ export function createSubtaskOpHandlers(
       throw new ChatOpError('BAD_REQUEST', '该 Subtask 对话已关闭，无法继续发送指令')
     }
     const meta = await ctx.ensureHost(input.chatId)
+    const runtime = ctx.runtimeFor(meta.chatId)
     const { state } = await loadChatState(root, meta)
     let runningDuringSend = state.turnState === 'running'
     let effectiveDelivery: SubtaskDispatchDelivery | undefined =
       input.delivery !== undefined ? input.delivery : runningDuringSend ? 'queue' : undefined
 
-    const runtime = ctx.runtimeFor(meta.chatId)
-    const sendToHost = async (delivery?: SubtaskDispatchDelivery): Promise<void> => {
-      await ctx.requestHost(runtime, 'send', {
+    const sendToHost = async (
+      delivery?: SubtaskDispatchDelivery,
+    ): Promise<{ delivery?: SubtaskDispatchDelivery; queued?: boolean } | null> => {
+      const res = await ctx.requestHost(runtime, 'send', {
         chatId: meta.chatId,
         clientMessageId: `subtask-cmd-${randomUUID()}`,
         input: {
@@ -326,10 +358,15 @@ export function createSubtaskOpHandlers(
         ...(delivery !== undefined ? { delivery } : {}),
         clientProto: 3,
       })
+      if (typeof res === 'object' && res !== null && ('queued' in res || 'delivery' in res)) {
+        return res as { delivery?: SubtaskDispatchDelivery; queued?: boolean }
+      }
+      return null
     }
 
+    let sendRes: { delivery?: SubtaskDispatchDelivery; queued?: boolean } | null = null
     try {
-      await sendToHost(effectiveDelivery)
+      sendRes = await sendToHost(effectiveDelivery)
     } catch (error) {
       if (
         effectiveDelivery === undefined &&
@@ -339,7 +376,7 @@ export function createSubtaskOpHandlers(
         // 状态读取与发送之间恰好进入 running 时自动降级为 queue，避免误报「对话正在生成中」。
         runningDuringSend = true
         effectiveDelivery = 'queue'
-        await sendToHost(effectiveDelivery)
+        sendRes = await sendToHost(effectiveDelivery)
       } else if (
         effectiveDelivery === 'steer' &&
         error instanceof ChatOpError &&
@@ -347,7 +384,7 @@ export function createSubtaskOpHandlers(
       ) {
         // 不支持 steer 的引擎（如 Claude）自动回退为 queue，并在返回体明确告知实际投递策略。
         effectiveDelivery = 'queue'
-        await sendToHost(effectiveDelivery)
+        sendRes = await sendToHost(effectiveDelivery)
       } else {
         throw error
       }
@@ -355,13 +392,14 @@ export function createSubtaskOpHandlers(
 
     listSummaryCache.delete(meta.chatId)
     notifyChatsChanged()
-    if (effectiveDelivery === undefined) {
+    const finalDelivery = sendRes?.delivery ?? effectiveDelivery
+    if (finalDelivery === undefined) {
       return { dispatched: true }
     }
     return {
       dispatched: true,
-      delivery: effectiveDelivery,
-      queued: runningDuringSend && effectiveDelivery === 'queue',
+      delivery: finalDelivery,
+      queued: sendRes?.queued ?? (runningDuringSend && finalDelivery === 'queue'),
     }
   }
 
@@ -389,6 +427,8 @@ export function createSubtaskOpHandlers(
       if (alive) {
         await ctx.ensureHost(meta.chatId)
         runtime = ctx.runtimes.get(meta.chatId)
+      } else {
+        await ctx.recoverAfterHostDeath(ctx.runtimeFor(meta.chatId))
       }
     }
     if (runtime?.connected === true) {
@@ -513,70 +553,74 @@ export function createSubtaskOpHandlers(
     }
   }
 
-  async function attachSubtaskLink(parentChatId: string, link: LinkedSubtaskRef): Promise<ChatMeta> {
-    const parent = await readChatMeta(root, parentChatId)
-    if (parent === null) {
-      throw new ChatOpError('NOT_FOUND', `parent chat not found: ${parentChatId}`)
-    }
-    const current = parent.subtasks ?? []
-    const existingIdx = current.findIndex(
-      item =>
-        item.linkId === link.linkId ||
-        item.idempotencyKey === link.idempotencyKey ||
-        (item.target.nodeId === link.target.nodeId && item.target.chatId === link.target.chatId),
-    )
-    let nextSubtasks: LinkedSubtaskRef[]
-    if (existingIdx >= 0) {
-      nextSubtasks = current.map((item, idx) => (idx === existingIdx ? link : item))
-    } else {
-      if (current.length >= MAX_SUBTASKS_PER_TASK) {
-        throw new ChatOpError(
-          'BAD_REQUEST',
-          `单个父 Task 最多关联 ${MAX_SUBTASKS_PER_TASK} 个跨项目 Subtask`,
-        )
+  function attachSubtaskLink(parentChatId: string, link: LinkedSubtaskRef): Promise<ChatMeta> {
+    return withChatMetaLock(root, parentChatId, async () => {
+      const parent = await readChatMeta(root, parentChatId)
+      if (parent === null) {
+        throw new ChatOpError('NOT_FOUND', `parent chat not found: ${parentChatId}`)
       }
-      nextSubtasks = [...current, link]
-    }
-    const updated: ChatMeta = {
-      ...parent,
-      subtasks: nextSubtasks,
-      updatedAt: now().toISOString(),
-    }
-    await writeChatMeta(root, updated)
-    listSummaryCache.delete(parentChatId)
-    notifyChatsChanged()
-    return updated
+      const current = parent.subtasks ?? []
+      const existingIdx = current.findIndex(
+        item =>
+          item.linkId === link.linkId ||
+          item.idempotencyKey === link.idempotencyKey ||
+          (item.target.nodeId === link.target.nodeId && item.target.chatId === link.target.chatId),
+      )
+      let nextSubtasks: LinkedSubtaskRef[]
+      if (existingIdx >= 0) {
+        nextSubtasks = current.map((item, idx) => (idx === existingIdx ? link : item))
+      } else {
+        if (current.length >= MAX_SUBTASKS_PER_TASK) {
+          throw new ChatOpError(
+            'BAD_REQUEST',
+            `单个父 Task 最多关联 ${MAX_SUBTASKS_PER_TASK} 个跨项目 Subtask`,
+          )
+        }
+        nextSubtasks = [...current, link]
+      }
+      const updated: ChatMeta = {
+        ...parent,
+        subtasks: nextSubtasks,
+        updatedAt: now().toISOString(),
+      }
+      await writeChatMeta(root, updated)
+      listSummaryCache.delete(parentChatId)
+      notifyChatsChanged()
+      return updated
+    })
   }
 
-  async function updateSubtaskLinkSnapshot(
+  function updateSubtaskLinkSnapshot(
     parentChatId: string,
     linkId: string,
     patch: Partial<NonNullable<LinkedSubtaskRef['snapshot']>>,
   ): Promise<void> {
-    const parent = await readChatMeta(root, parentChatId)
-    if (parent?.subtasks === undefined || parent.subtasks.length === 0) return
-    let changed = false
-    const stamp = now().toISOString()
-    const nextSubtasks = parent.subtasks.map(item => {
-      if (item.linkId !== linkId) return item
-      changed = true
-      return {
-        ...item,
-        snapshot: {
-          ...item.snapshot,
-          ...patch,
-          updatedAt: patch.updatedAt ?? stamp,
-        },
-      }
+    return withChatMetaLock(root, parentChatId, async () => {
+      const parent = await readChatMeta(root, parentChatId)
+      if (parent?.subtasks === undefined || parent.subtasks.length === 0) return
+      let changed = false
+      const stamp = now().toISOString()
+      const nextSubtasks = parent.subtasks.map(item => {
+        if (item.linkId !== linkId) return item
+        changed = true
+        return {
+          ...item,
+          snapshot: {
+            ...item.snapshot,
+            ...patch,
+            updatedAt: patch.updatedAt ?? stamp,
+          },
+        }
+      })
+      if (!changed) return
+      await writeChatMeta(root, {
+        ...parent,
+        subtasks: nextSubtasks,
+        updatedAt: stamp,
+      })
+      listSummaryCache.delete(parentChatId)
+      notifyChatsChanged()
     })
-    if (!changed) return
-    await writeChatMeta(root, {
-      ...parent,
-      subtasks: nextSubtasks,
-      updatedAt: stamp,
-    })
-    listSummaryCache.delete(parentChatId)
-    notifyChatsChanged()
   }
 
   return {

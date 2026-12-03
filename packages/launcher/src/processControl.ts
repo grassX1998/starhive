@@ -48,6 +48,13 @@ function isWindowsProcessModel(): boolean {
   return procPlatform() === 'win32'
 }
 
+let cachedBootId: { platform: NodeJS.Platform; value: string } | null = null
+
+/** 仅用于测试重置系统 bootId 进程级缓存。 */
+export function resetProcessControlCacheForTests(): void {
+  cachedBootId = null
+}
+
 function runWindowsPowerShell(command: string): string | null {
   try {
     const out = execFileSync(
@@ -62,29 +69,40 @@ function runWindowsPowerShell(command: string): string | null {
 }
 
 function readBootId(): string | null {
-  if (isWindowsProcessModel()) {
-    return runWindowsPowerShell('(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString("o")')
+  const platform = procPlatform()
+  if (cachedBootId !== null && cachedBootId.platform === platform) {
+    return cachedBootId.value
   }
-  if (isDarwinProcessModel()) {
+  let value: string | null = null
+  if (platform === 'win32') {
+    value = runWindowsPowerShell('(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString("o")')
+  } else if (platform === 'darwin') {
     try {
       const out = execFileSync('sysctl', ['-n', 'kern.boottime'], {
         encoding: 'utf8',
         timeout: 2_000,
       })
       const match = /sec\s*=\s*(\d+)/.exec(out)
-      if (match !== null) return match[1] ?? null
-      const trimmed = out.trim()
-      return trimmed === '' ? null : trimmed
+      if (match !== null) value = match[1] ?? null
+      else {
+        const trimmed = out.trim()
+        value = trimmed === '' ? null : trimmed
+      }
     } catch {
-      return null
+      value = null
+    }
+  } else {
+    try {
+      const raw = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()
+      value = raw === '' ? null : raw
+    } catch {
+      value = null
     }
   }
-  try {
-    const value = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()
-    return value === '' ? null : value
-  } catch {
-    return null
+  if (value !== null) {
+    cachedBootId = { platform, value }
   }
+  return value
 }
 
 function readPidStart(pid: number): string | null {
@@ -119,8 +137,30 @@ function readPidStart(pid: number): string | null {
   }
 }
 
+function readWindowsChildIdentity(pid: number): ChildIdentity | null {
+  if (cachedBootId !== null && cachedBootId.platform === 'win32') {
+    const pidStart = readPidStart(pid)
+    return pidStart === null ? null : { bootId: cachedBootId.value, pidStart }
+  }
+  // 首次在 Windows 上采集身份时合并为单次 PowerShell CIM 查询，同时缓存 bootId
+  const combined = runWindowsPowerShell(
+    `$os = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime; $p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"; if ($os -and $p -and $p.CreationDate) { "$($os.ToString('o'))|$($p.CreationDate.ToString('o'))" }`,
+  )
+  if (combined === null) return null
+  const sep = combined.indexOf('|')
+  if (sep <= 0 || sep >= combined.length - 1) return null
+  const bootId = combined.slice(0, sep).trim()
+  const pidStart = combined.slice(sep + 1).trim()
+  if (bootId === '' || pidStart === '') return null
+  cachedBootId = { platform: 'win32', value: bootId }
+  return { bootId, pidStart }
+}
+
 export function readChildIdentity(pid: number): ChildIdentity | null {
   if (!Number.isInteger(pid) || pid <= 0) return null
+  if (isWindowsProcessModel()) {
+    return readWindowsChildIdentity(pid)
+  }
   const bootId = readBootId()
   const pidStart = readPidStart(pid)
   if (bootId === null || pidStart === null) return null
@@ -170,6 +210,32 @@ export function killGroup(pid: number, signal: NodeJS.Signals): void {
   }
 }
 
+/** 校验 Windows 命令行是否指向当前 root 下的 main.mjs，避免前缀碰撞（如 C:\starhive 误匹配 C:\starhive-other）。 */
+export function matchesWindowsChildCommandLine(cmdline: string, root: string): boolean {
+  const normalizedCmd = cmdline.replace(/\//g, '\\').toLowerCase()
+  if (!/(?:^|[\s"'\\])main\.mjs(?:$|[\s"'])/.test(normalizedCmd)) {
+    return false
+  }
+  const isWinAbs = /^[a-zA-Z]:[\\/]|^\\\\/.test(root)
+  const resolvedRoot = (isWinAbs ? path.win32.resolve(root) : path.resolve(root))
+    .replace(/\//g, '\\')
+    .toLowerCase()
+  const trimmedRoot =
+    /^[a-z]:\\$/.test(resolvedRoot) ? resolvedRoot : resolvedRoot.replace(/\\+$/, '')
+  const rootPrefix = trimmedRoot.endsWith('\\') ? trimmedRoot : `${trimmedRoot}\\`
+
+  let fromIndex = 0
+  while (fromIndex < normalizedCmd.length) {
+    const idx = normalizedCmd.indexOf(rootPrefix, fromIndex)
+    if (idx < 0) return false
+    if (idx === 0 || /[\s"'=]/.test(normalizedCmd[idx - 1]!)) {
+      return true
+    }
+    fromIndex = idx + 1
+  }
+  return false
+}
+
 /** Best effort: check the stale pid really belongs to this root's main.mjs. */
 export function isOurChild(pid: number, root: string): boolean {
   if (isWindowsProcessModel()) {
@@ -177,9 +243,7 @@ export function isOurChild(pid: number, root: string): boolean {
       `(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}").CommandLine`,
     )
     if (cmdline === null) return false
-    const lowerCmd = cmdline.toLowerCase()
-    const lowerRoot = path.resolve(root).toLowerCase()
-    return lowerCmd.includes('main.mjs') && lowerCmd.includes(lowerRoot)
+    return matchesWindowsChildCommandLine(cmdline, root)
   }
   try {
     const raw = readFileSync(`/proc/${pid}/cmdline`, 'utf8')

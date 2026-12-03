@@ -126,10 +126,11 @@ export async function dispatchHostOp(
     const adapterReady = ctx.getAdapterReady()
     if (adapterReady !== null) await adapterReady
     switch (op) {
-      case 'send':
-        await ctx.sendAndControl.opSend(body)
-        ctx.respond(id, {})
+      case 'send': {
+        const sendResult = await ctx.sendAndControl.opSend(body)
+        ctx.respond(id, sendResult)
         return
+      }
       case 'interrupt':
         await ctx.sendAndControl.opInterrupt()
         ctx.respond(id, {})

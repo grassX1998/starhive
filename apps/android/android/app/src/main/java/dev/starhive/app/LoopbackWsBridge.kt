@@ -33,12 +33,17 @@ sealed class WsConnectOutcome {
  * - Connects upstream WITH matching `Origin` and `Cookie` BEFORE replying `101 Switching Protocols`
  *   to WebView, enabling transparent `401` re-authentication and multi-node failover.
  * - Full RFC 6455 fragmented frame reassembly (`FIN` + continuation opcode `0x0`) for text & binary.
- * - Triggers `onRevoked` ONLY on genuine revocation close codes (`4001`/`4002`).
+ * - Triggers `onRevoked` ONLY on explicit revocation close codes (`4002`, or `4001` whose reason indicates
+ *   revocation); ordinary `4001` only clears the cached upstream session cookie without wiping keys.
  */
 object LoopbackWsBridge {
     private const val WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
     private const val MAX_MESSAGE_BYTES = 16 * 1024 * 1024
     private const val CONNECT_TIMEOUT_SEC = 8L
+
+    internal fun isRevocationClose(code: Int, reason: String): Boolean {
+        return code == 4002 || (code == 4001 && reason.lowercase().contains("revoked"))
+    }
 
     fun computeAcceptKey(secKey: String): String {
         val sha1 = MessageDigest.getInstance("SHA-1")
@@ -56,6 +61,7 @@ object LoopbackWsBridge {
         upstreamCookie: String,
         upstreamClient: OkHttpClient,
         onRevoked: (reason: String) -> Unit,
+        onSessionExpired: () -> Unit = {},
     ): WsConnectOutcome {
         val openLatch = CountDownLatch(1)
         val opened = AtomicBoolean(false)
@@ -136,8 +142,10 @@ object LoopbackWsBridge {
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    if (code == 4001 || code == 4002) {
+                    if (isRevocationClose(code, reason)) {
                         onRevoked(reason.ifBlank { "device_revoked" })
+                    } else if (code == 4001) {
+                        onSessionExpired()
                     }
                     // RFC 6455 §5.5: control frame payload max 125 bytes (2-byte code + max 123-byte UTF-8 reason)
                     val trimmedReason = truncateUtf8(reason, 123)

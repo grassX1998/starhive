@@ -1,7 +1,11 @@
 import { z } from 'zod'
 
 import { nonEmptyStringSchema, sha256HexSchema } from '../common.js'
-import { MAX_AGENT_INLINE_CONTENT_BYTES, MAX_CHAT_TEXT_CHARS } from '../constants.js'
+import {
+  MAX_AGENT_INLINE_CONTENT_BYTES,
+  MAX_AGENT_SKILL_FILE_BYTES,
+  MAX_CHAT_TEXT_CHARS,
+} from '../constants.js'
 
 const textEncoder = new TextEncoder()
 
@@ -35,7 +39,7 @@ export type AgentConfigValue = z.infer<typeof agentConfigValueSchema>
 export const agentTextBlobSchema = z
   .object({
     blob: sha256HexSchema,
-    size: z.number().int().nonnegative(),
+    size: z.number().int().nonnegative().max(MAX_AGENT_SKILL_FILE_BYTES),
   })
   .strict()
 

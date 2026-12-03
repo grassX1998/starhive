@@ -23,10 +23,15 @@ import {
 import {
   chatSocketPath,
   closeUnixServer,
+  createRandomChatPipeDescriptor,
   ensureSocketDir,
+  isNamedPipePath,
   listenUnixServer,
   probeLiveListener,
+  removeChatPipeEndpointFile,
   removeSocketFile,
+  verifyPipeAuthToken,
+  writeChatPipeEndpointFile,
 } from '../socket-path.js'
 import {
   decodeHostLines,
@@ -110,6 +115,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
   const root = options.root
   const brokerVersion = options.brokerVersion
   const serverSockets = new WeakMap<Server, Set<Socket>>()
+  const pipeAuthTokens = new Map<string, string>()
   const summaryTracker = new ChatSummaryChangeTracker()
   let startScanPromise: Promise<void> | null = null
 
@@ -158,9 +164,8 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     runtime.connected = false
     const server = runtime.server
     runtime.server = null
-    if (server !== null) {
-      await closeUnixServer(server, serverSockets.get(server))
-    }
+    if (server !== null) await closeUnixServer(server, serverSockets.get(server))
+    if (pipeAuthTokens.delete(runtime.chatId)) removeChatPipeEndpointFile(root, runtime.chatId)
     if (removeFile) removeSocketFile(socketPath)
   }
 
@@ -168,7 +173,11 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     if (runtime.server !== null) return
     if (runtime.serverPromise !== null) return runtime.serverPromise
     runtime.serverPromise = (async () => {
-      const socketPath = chatSocketPath(root, runtime.chatId)
+      const defaultPath = chatSocketPath(root, runtime.chatId)
+      const pipeDesc = isNamedPipePath(defaultPath)
+        ? createRandomChatPipeDescriptor(root, runtime.chatId)
+        : null
+      const socketPath = pipeDesc?.endpoint ?? defaultPath
       ensureSocketDir(socketPath)
       const sockets = new Set<Socket>()
       const server = createServer(socket => {
@@ -179,17 +188,20 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
       serverSockets.set(server, sockets)
       try {
         await listenUnixServer(server, socketPath)
-        runtime.server = server
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
+        if (pipeDesc !== null || (error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
         if (await probeLiveListener(socketPath)) {
           runtime.unoperable = true
           throw new ChatOpError('SERVICE_UNAVAILABLE', '对话 socket 已被其他 broker 占用')
         }
         removeSocketFile(socketPath)
         await listenUnixServer(server, socketPath)
-        runtime.server = server
       }
+      if (pipeDesc !== null) {
+        pipeAuthTokens.set(runtime.chatId, pipeDesc.token)
+        writeChatPipeEndpointFile(root, runtime.chatId, pipeDesc)
+      }
+      runtime.server = server
     })()
     try {
       await runtime.serverPromise
@@ -254,6 +266,12 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
   function handleHello(runtime: ChatRuntime, socket: Socket, value: unknown): boolean {
     if (!isRecord(value) || value.t !== 'hello') {
       logger.warn(`chat host ${runtime.chatId} sent no hello; closing`)
+      socket.destroy()
+      return false
+    }
+    const expectedToken = pipeAuthTokens.get(runtime.chatId)
+    if (expectedToken !== undefined && !verifyPipeAuthToken(value.auth, expectedToken)) {
+      logger.warn(`chat host ${runtime.chatId} hello auth token invalid; closing`)
       socket.destroy()
       return false
     }

@@ -54,11 +54,39 @@ export function withUpdatedSkillSource(
 
 export function withoutSkillSource(config: AgentConfig, sourceId: string): AgentConfig {
   const remaining = (config.skillSources ?? []).filter(item => item.id !== sourceId)
+  const removedSkillIds = new Set(
+    config.skills.filter(skill => skill.source?.sourceId === sourceId).map(skill => skill.id),
+  )
+  const nextSkills =
+    removedSkillIds.size > 0
+      ? config.skills.filter(skill => !removedSkillIds.has(skill.id))
+      : config.skills
+
+  let nextDeviceOverrides = config.deviceOverrides
+  if (removedSkillIds.size > 0) {
+    const cleaned: AgentConfig['deviceOverrides'] = {}
+    for (const [deviceId, overrides] of Object.entries(config.deviceOverrides)) {
+      const entries = Object.entries(overrides).filter(([key]) => {
+        if (!key.startsWith('skill:')) return true
+        return !removedSkillIds.has(key.slice('skill:'.length))
+      })
+      if (entries.length > 0) {
+        cleaned[deviceId] = Object.fromEntries(entries)
+      }
+    }
+    nextDeviceOverrides = cleaned
+  }
+
   if (remaining.length === 0) {
     const { skillSources: _removed, ...rest } = config
-    return rest
+    return { ...rest, skills: nextSkills, deviceOverrides: nextDeviceOverrides }
   }
-  return { ...config, skillSources: remaining }
+  return {
+    ...config,
+    skills: nextSkills,
+    deviceOverrides: nextDeviceOverrides,
+    skillSources: remaining,
+  }
 }
 
 /**

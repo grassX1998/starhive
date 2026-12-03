@@ -141,6 +141,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
   }, [activeChatKey, props.projectChats])
 
   const setSidebarTab = (next: SidebarTab): void => {
+    setCreateMenu(null)
     writeSidebarTab(next)
     if (props.onSidebarTabChange !== undefined) props.onSidebarTabChange(next)
     else setLocalSidebarTab(next)
@@ -296,170 +297,169 @@ export function Sidebar(props: SidebarProps): ReactNode {
         </button>
       </div>
       <div className="side-body">
-        {sidebarTab === 'tasks' ? (
-          <div
-            id="sidebar-panel-tasks"
-            role="tabpanel"
-            aria-labelledby="sidebar-tab-tasks"
-            className="side-panel"
-          >
-            <SidebarTaskQueue
-              queue={taskQueue}
-              scope={taskScope}
-              active={props.active}
-              {...(props.workspaces === undefined ? {} : { workspaces: props.workspaces })}
-              altPrefix={ALT}
-              {...(props.sessionOrder === undefined ? {} : { sessionOrder: props.sessionOrder })}
-              onScopeChange={setTaskScope}
-              onActivateProject={props.onActivateProject}
-              {...(props.onActivateProjectChat === undefined
-                ? {}
-                : { onActivateProjectChat: props.onActivateProjectChat })}
-              {...(props.onArchiveProjectChat === undefined
-                ? {}
-                : { onArchiveProjectChat: props.onArchiveProjectChat })}
-              onSwitchToDevices={() => setSidebarTab('devices')}
-            />
-          </div>
-        ) : (
-          <div
-            id="sidebar-panel-devices"
-            role="tabpanel"
-            aria-labelledby="sidebar-tab-devices"
-            className="side-panel dev-pane"
-          >
-            {updatableDevices.length > 0 ? (
-              <div className="dev-bar">
-                <span className="dev-bar-lbl">
-                  有 {updatableDevices.length} 台设备可更新
+        <div
+          id="sidebar-panel-tasks"
+          role="tabpanel"
+          aria-labelledby="sidebar-tab-tasks"
+          className="side-panel"
+          hidden={sidebarTab !== 'tasks'}
+        >
+          <SidebarTaskQueue
+            queue={taskQueue}
+            scope={taskScope}
+            active={props.active}
+            {...(props.workspaces === undefined ? {} : { workspaces: props.workspaces })}
+            altPrefix={ALT}
+            {...(props.sessionOrder === undefined ? {} : { sessionOrder: props.sessionOrder })}
+            onScopeChange={setTaskScope}
+            onActivateProject={props.onActivateProject}
+            {...(props.onActivateProjectChat === undefined
+              ? {}
+              : { onActivateProjectChat: props.onActivateProjectChat })}
+            {...(props.onArchiveProjectChat === undefined
+              ? {}
+              : { onArchiveProjectChat: props.onArchiveProjectChat })}
+            onSwitchToDevices={() => setSidebarTab('devices')}
+          />
+        </div>
+        <div
+          id="sidebar-panel-devices"
+          role="tabpanel"
+          aria-labelledby="sidebar-tab-devices"
+          className="side-panel dev-pane"
+          hidden={sidebarTab !== 'devices'}
+        >
+          {updatableDevices.length > 0 ? (
+            <div className="dev-bar">
+              <span className="dev-bar-lbl">
+                有 {updatableDevices.length} 台设备可更新
+              </span>
+              <button
+                type="button"
+                className="slabel-up"
+                disabled={!props.canWrite}
+                title={`一键更新全部 ${updatableDevices.length} 台待更新设备`}
+                aria-label={`一键更新 ${updatableDevices.length} 台设备`}
+                onClick={() => {
+                  for (const item of updatableDevices) {
+                    props.onDeviceUpdate(item.deviceId, item.version)
+                  }
+                }}
+              >
+                <Icon name="up" />
+                <span>
+                  一键更新{updatableDevices.length > 1 ? ` (${updatableDevices.length})` : ''}
                 </span>
-                <button
-                  type="button"
-                  className="slabel-up"
-                  disabled={!props.canWrite}
-                  title={`一键更新全部 ${updatableDevices.length} 台待更新设备`}
-                  aria-label={`一键更新 ${updatableDevices.length} 台设备`}
-                  onClick={() => {
-                    for (const item of updatableDevices) {
-                      props.onDeviceUpdate(item.deviceId, item.version)
-                    }
-                  }}
-                >
-                  <Icon name="up" />
-                  <span>
-                    一键更新{updatableDevices.length > 1 ? ` (${updatableDevices.length})` : ''}
-                  </span>
-                </button>
-              </div>
-            ) : null}
-            <div className="tree" role="tree" aria-label={PROJECT_UI.deviceTreeLabel}>
-              {props.devices.map(device => {
-                const update = latestUpdateFor(props.updates, device.deviceId)
-                const acked = update !== undefined && props.ackedUpdates.includes(update.updateId)
-                const looseExpanded = looseOpen[device.deviceId] ?? false
-                return (
-                  <SidebarDeviceNode
-                    key={device.deviceId}
-                    device={device}
-                    group={byDevice.get(device.deviceId)}
-                    isOpen={props.expanded[device.deviceId] ?? false}
-                    isNew={props.newDeviceIds.includes(device.deviceId)}
-                    update={update}
-                    acked={acked}
-                    availableVersion={availableFor(device)}
-                    connection={props.connection}
-                    now={props.now}
-                    canWrite={props.canWrite}
-                    active={props.active}
-                    projectMarks={props.projectMarks}
-                    {...(props.projectChats === undefined
-                      ? {}
-                      : { projectChats: props.projectChats })}
-                    {...(props.workspaces === undefined ? {} : { workspaces: props.workspaces })}
-                    projectOpen={projectOpen}
-                    looseExpanded={looseExpanded}
-                    hints={props.hints}
-                    createMenuKey={createMenu?.key ?? null}
-                    altPrefix={ALT}
-                    {...(props.sessionOrder === undefined
-                      ? {}
-                      : { sessionOrder: props.sessionOrder })}
-                    canCreateAnySession={canCreateAnySession}
-                    onToggleDevice={() => props.onToggleDevice(device.deviceId)}
-                    onClearNew={() => props.onClearNew(device.deviceId)}
-                    onDeviceInfo={() => props.onDeviceInfo(device.deviceId)}
-                    onDeviceMenu={event => props.onDeviceMenu(event, device.deviceId)}
-                    onDeviceUpdate={version => props.onDeviceUpdate(device.deviceId, version)}
-                    onOpenFolder={() => props.onOpenFolder(device.deviceId)}
-                    onUnsupported={props.onUnsupported}
-                    onSetProjectExpanded={setProjectExpanded}
-                    onActivateProject={props.onActivateProject}
-                    {...(props.onActivateProjectChat === undefined
-                      ? {}
-                      : { onActivateProjectChat: props.onActivateProjectChat })}
-                    {...(props.onArchiveProjectChat === undefined
-                      ? {}
-                      : { onArchiveProjectChat: props.onArchiveProjectChat })}
-                    onProjectMenu={props.onProjectMenu}
-                    {...(!canCreateAnySession
-                      ? {}
-                      : {
-                          onOpenCreateMenu: (key, projectName, anchor, anchorEl) => {
-                            if (createMenu?.key === key) {
-                              setCreateMenu(null)
-                              return
-                            }
-                            setCreateMenu({ key, projectName, device, anchor, anchorEl })
-                          },
-                        })}
-                    onAddProject={path => props.onAddProject(device.deviceId, path)}
-                    onDismissSuggestion={path => props.onDismissSuggestion(device.deviceId, path)}
-                    onToggleLoose={() =>
-                      setLooseOpen(current => ({ ...current, [device.deviceId]: !looseExpanded }))
-                    }
-                    onActivateLoose={session => props.onActivateLoose(device.deviceId, session)}
-                  />
-                )
-              })}
-              {props.orphans.length > 0 ? (
-                <>
-                  <div className="slabel">{PROJECT_UI.orphanGroup}</div>
-                  {props.orphans.map(orphan => {
-                    const ref = parseProjectKey(orphan.key)
-                    const path = ref?.path ?? orphan.key
-                    const deleted = orphan.scene.localReason === 'device-deleted'
-                    const selected =
-                      props.active?.type === 'project' && props.active.key === orphan.key
-                    return (
-                      <div
-                        key={orphan.key}
-                        className={`row prj orphan${selected ? ' sel' : ''}`}
-                        role="treeitem"
-                        aria-selected={selected}
-                        tabIndex={0}
-                        title={
-                          deleted
-                            ? PROJECT_UI.orphanDeletedHint(path)
-                            : PROJECT_UI.orphanHint(path)
-                        }
-                        onClick={() => props.onActivateProject(orphan.key)}
-                        onKeyDown={event => {
-                          if (event.key === 'Enter') props.onActivateProject(orphan.key)
-                        }}
-                      >
-                        <Icon name="warn" />
-                        <span className="lbl">{basename(path)}</span>
-                        <span className="meta">
-                          <span className="dot dirty" aria-hidden="true" />
-                        </span>
-                      </div>
-                    )
-                  })}
-                </>
-              ) : null}
+              </button>
             </div>
+          ) : null}
+          <div className="tree" role="tree" aria-label={PROJECT_UI.deviceTreeLabel}>
+            {props.devices.map(device => {
+              const update = latestUpdateFor(props.updates, device.deviceId)
+              const acked = update !== undefined && props.ackedUpdates.includes(update.updateId)
+              const looseExpanded = looseOpen[device.deviceId] ?? false
+              return (
+                <SidebarDeviceNode
+                  key={device.deviceId}
+                  device={device}
+                  group={byDevice.get(device.deviceId)}
+                  isOpen={props.expanded[device.deviceId] ?? false}
+                  isNew={props.newDeviceIds.includes(device.deviceId)}
+                  update={update}
+                  acked={acked}
+                  availableVersion={availableFor(device)}
+                  connection={props.connection}
+                  now={props.now}
+                  canWrite={props.canWrite}
+                  active={props.active}
+                  projectMarks={props.projectMarks}
+                  {...(props.projectChats === undefined
+                    ? {}
+                    : { projectChats: props.projectChats })}
+                  {...(props.workspaces === undefined ? {} : { workspaces: props.workspaces })}
+                  projectOpen={projectOpen}
+                  looseExpanded={looseExpanded}
+                  hints={props.hints}
+                  createMenuKey={createMenu?.key ?? null}
+                  altPrefix={ALT}
+                  {...(props.sessionOrder === undefined
+                    ? {}
+                    : { sessionOrder: props.sessionOrder })}
+                  canCreateAnySession={canCreateAnySession}
+                  onToggleDevice={() => props.onToggleDevice(device.deviceId)}
+                  onClearNew={() => props.onClearNew(device.deviceId)}
+                  onDeviceInfo={() => props.onDeviceInfo(device.deviceId)}
+                  onDeviceMenu={event => props.onDeviceMenu(event, device.deviceId)}
+                  onDeviceUpdate={version => props.onDeviceUpdate(device.deviceId, version)}
+                  onOpenFolder={() => props.onOpenFolder(device.deviceId)}
+                  onUnsupported={props.onUnsupported}
+                  onSetProjectExpanded={setProjectExpanded}
+                  onActivateProject={props.onActivateProject}
+                  {...(props.onActivateProjectChat === undefined
+                    ? {}
+                    : { onActivateProjectChat: props.onActivateProjectChat })}
+                  {...(props.onArchiveProjectChat === undefined
+                    ? {}
+                    : { onArchiveProjectChat: props.onArchiveProjectChat })}
+                  onProjectMenu={props.onProjectMenu}
+                  {...(!canCreateAnySession
+                    ? {}
+                    : {
+                        onOpenCreateMenu: (key, projectName, anchor, anchorEl) => {
+                          if (createMenu?.key === key) {
+                            setCreateMenu(null)
+                            return
+                          }
+                          setCreateMenu({ key, projectName, device, anchor, anchorEl })
+                        },
+                      })}
+                  onAddProject={path => props.onAddProject(device.deviceId, path)}
+                  onDismissSuggestion={path => props.onDismissSuggestion(device.deviceId, path)}
+                  onToggleLoose={() =>
+                    setLooseOpen(current => ({ ...current, [device.deviceId]: !looseExpanded }))
+                  }
+                  onActivateLoose={session => props.onActivateLoose(device.deviceId, session)}
+                />
+              )
+            })}
+            {props.orphans.length > 0 ? (
+              <>
+                <div className="slabel">{PROJECT_UI.orphanGroup}</div>
+                {props.orphans.map(orphan => {
+                  const ref = parseProjectKey(orphan.key)
+                  const path = ref?.path ?? orphan.key
+                  const deleted = orphan.scene.localReason === 'device-deleted'
+                  const selected =
+                    props.active?.type === 'project' && props.active.key === orphan.key
+                  return (
+                    <div
+                      key={orphan.key}
+                      className={`row prj orphan${selected ? ' sel' : ''}`}
+                      role="treeitem"
+                      aria-selected={selected}
+                      tabIndex={0}
+                      title={
+                        deleted
+                          ? PROJECT_UI.orphanDeletedHint(path)
+                          : PROJECT_UI.orphanHint(path)
+                      }
+                      onClick={() => props.onActivateProject(orphan.key)}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter') props.onActivateProject(orphan.key)
+                      }}
+                    >
+                      <Icon name="warn" />
+                      <span className="lbl">{basename(path)}</span>
+                      <span className="meta">
+                        <span className="dot dirty" aria-hidden="true" />
+                      </span>
+                    </div>
+                  )
+                })}
+              </>
+            ) : null}
           </div>
-        )}
+        </div>
       </div>
       <div className="sfoot">
         <Button onClick={props.onAddDevice} disabled={!props.canWrite}>

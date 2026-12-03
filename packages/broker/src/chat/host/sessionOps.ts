@@ -17,9 +17,11 @@ import {
   type ChatStreamEvent,
 } from '@starhive/protocol'
 
+import { readSingleSubagentDescriptorSync } from '../adapters/agy/subagentDisk.js'
 import type { EngineAdapter } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
-import type { ChatAnchorEntry, ChatMeta, ReconstructedChat } from '../log.js'
+import { readChatLog, type ChatAnchorEntry, type ChatMeta, type ReconstructedChat } from '../log.js'
+import { isValidAgyConversationId } from '../shared/planEnv.js'
 import { isRecord } from '../wire.js'
 import type { HostAdapterEventHandler } from './adapterEvents.js'
 import { executeHostForkOp } from './forkOp.js'
@@ -431,6 +433,29 @@ export class HostSessionOps {
     if (!features.has('childHistory') || adapter.childHistory === undefined) {
       throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持查看子会话历史')
     }
+    if (meta.engine === 'agy') {
+      const childRef = parsed.data.childRef
+      if (!isValidAgyConversationId(childRef)) {
+        throw new ChatOpError('BAD_REQUEST', '无效的子会话引用')
+      }
+      const inDisk =
+        meta.resumeId !== undefined &&
+        readSingleSubagentDescriptorSync(meta.resumeId, childRef) !== undefined
+      const state = this.ctx.getState()
+      const inRunning =
+        state !== null &&
+        [...state.runningTools.values()].some(tool => tool.childRef === childRef)
+      if (!inDisk && !inRunning) {
+        const log = await readChatLog(this.ctx.root, meta.chatId)
+        const inLog = log.events.some(
+          entry => entry.event.type === 'tool_call' && entry.event.childRef === childRef,
+        )
+        if (!inLog) {
+          throw new ChatOpError('NOT_FOUND', '未找到属于当前对话的子会话')
+        }
+      }
+    }
+
     const result = await adapter.childHistory({
       childRef: parsed.data.childRef,
       ...(parsed.data.cursor !== undefined ? { cursor: parsed.data.cursor } : {}),

@@ -34,6 +34,7 @@ import {
   listChatMetas,
   loadChatState,
   readChatBlobChunk,
+  readChatLog,
   readChatLogPage,
   readChatMeta,
   unsupportedEventGap,
@@ -50,6 +51,8 @@ import {
   replayFrames,
   scheduleReplay,
 } from './replay.js'
+import { withChatMetaLock } from './subtasks.js'
+import { archiveLinkedSubtasks, archiveTaskInternal } from './taskArchive.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 const CLOSE_HOST_TIMEOUT_MS = 4_000
@@ -235,9 +238,74 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     if (meta.closedAt === undefined) {
       throw new ChatOpError('BAD_REQUEST', '须先结束对话才能归档')
     }
-    meta.archived = parsed.data.archived
-    meta.updatedAt = now().toISOString()
-    await writeChatMeta(root, meta)
+    let archivedSubtaskReasons = new Map<string, 'merged' | 'abandoned'>()
+    if (parsed.data.archived === true) {
+      const allMetas = await listChatMetas(root)
+      const hasLinked =
+        (meta.subtasks?.some(edge => edge.snapshot?.archived !== true) ?? false) ||
+        allMetas.some(
+          other =>
+            other.chatId !== meta.chatId &&
+            other.archived !== true &&
+            other.parentTask?.parent.nodeId === (ctx.selfNodeId ?? 'local') &&
+            other.parentTask?.parent.chatId === meta.chatId,
+        )
+      if (hasLinked) {
+        const cascade = await archiveLinkedSubtasks(
+          {
+            ctx,
+            closeChatInternal,
+            archiveSubtaskLocal: async subBody => {
+              const subChatId =
+                isRecord(subBody) && typeof subBody.chatId === 'string' ? subBody.chatId : ''
+              const subForce = isRecord(subBody) && subBody.force === true
+              await ctx.onChatInterrupt?.(subChatId)
+              return archiveTaskInternal(
+                { ctx, closeChatInternal },
+                { chatId: subChatId, force: subForce, archiveSubtasks: false },
+              )
+            },
+          },
+          meta,
+          allMetas,
+          true,
+        )
+        archivedSubtaskReasons = cascade.archivedReasons
+        if (cascade.failedSubtasks.length > 0) {
+          logger.warn(
+            `chat.archive ${meta.chatId}: ${cascade.failedSubtasks.length} linked subtask(s) failed to archive: ${cascade.failedSubtasks.map(f => `${f.nodeId}:${f.chatId}(${f.error})`).join(', ')}`,
+          )
+        }
+      }
+    }
+    await withChatMetaLock(root, meta.chatId, async () => {
+      const latest = (await readChatMeta(root, meta.chatId)) ?? meta
+      const stamp = now().toISOString()
+      latest.archived = parsed.data.archived
+      latest.updatedAt = stamp
+      if (
+        archivedSubtaskReasons.size > 0 &&
+        latest.subtasks !== undefined &&
+        latest.subtasks.length > 0
+      ) {
+        latest.subtasks = latest.subtasks.map(edge => {
+          const subReason = archivedSubtaskReasons.get(
+            `${edge.target.nodeId}\u0000${edge.target.chatId}`,
+          )
+          if (subReason === undefined) return edge
+          return {
+            ...edge,
+            snapshot: {
+              ...edge.snapshot,
+              archived: true,
+              ...(subReason === 'merged' ? { merged: true } : {}),
+              updatedAt: stamp,
+            },
+          }
+        })
+      }
+      await writeChatMeta(root, latest)
+    })
     listSummaryCache.delete(meta.chatId)
     notifyChatsChanged()
     return {}
@@ -266,10 +334,27 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       ...page.unknownSeqs.map(seq => ({ seq, event: unsupportedEventGap(seq) })),
     ]
     events.sort((left, right) => left.seq - right.seq)
-    const enrichedEvents =
-      meta.engine === 'agy' && meta.resumeId !== undefined
-        ? enrichAgySubagentEvents(meta.resumeId, events)
-        : events
+    let enrichedEvents = events
+    if (
+      meta.engine === 'agy' &&
+      meta.resumeId !== undefined &&
+      events.some(
+        item =>
+          item.event.type === 'tool_call' &&
+          item.event.name === 'invoke_subagent' &&
+          item.event.childRef === undefined,
+      )
+    ) {
+      const isPartialPage = page.hasMore || parsed.data.beforeSeq !== undefined
+      const globalEntries = isPartialPage
+        ? (await readChatLog(root, meta.chatId)).events
+        : undefined
+      enrichedEvents = enrichAgySubagentEvents(
+        meta.resumeId,
+        events,
+        globalEntries !== undefined ? { globalEntries } : {},
+      )
+    }
     return {
       events: enrichedEvents,
       hasMore: page.hasMore,
@@ -302,10 +387,27 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       fromSeq,
     )
     const rawFramesBase = replayFrames(fromSeq, result)
-    const rawFrames =
-      meta.engine === 'agy' && meta.resumeId !== undefined
-        ? enrichAgySubagentEvents(meta.resumeId, rawFramesBase)
-        : rawFramesBase
+    let rawFrames = rawFramesBase
+    if (
+      meta.engine === 'agy' &&
+      meta.resumeId !== undefined &&
+      rawFramesBase.some(
+        item =>
+          item.event.type === 'tool_call' &&
+          item.event.name === 'invoke_subagent' &&
+          item.event.childRef === undefined,
+      )
+    ) {
+      const isPartialReplay = fromSeq > 0 || result.snapshot !== undefined
+      const globalEntries = isPartialReplay
+        ? (await readChatLog(root, meta.chatId)).events
+        : undefined
+      rawFrames = enrichAgySubagentEvents(
+        meta.resumeId,
+        rawFramesBase,
+        globalEntries !== undefined ? { globalEntries } : {},
+      )
+    }
     const frames =
       lazyEventsAllowed() && rawFrames.length > 0
         ? await compactLoggedEventsForLazy(root, meta.chatId, rawFrames)

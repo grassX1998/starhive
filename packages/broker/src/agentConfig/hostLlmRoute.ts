@@ -75,17 +75,43 @@ function pickSupportedProtocol(
   return null
 }
 
-function buildEndpointUrl(provider: ProviderConfig, protocol: SupportedHostLlmProtocol): string {
-  if (protocol === 'anthropic-messages') {
-    const base = (provider.anthropicBaseUrl ?? provider.baseUrl).replace(/\/+$/, '')
-    if (base.endsWith('/v1/messages')) return base
-    if (base.endsWith('/v1')) return `${base}/messages`
-    return `${base}/v1/messages`
+function buildEndpointUrl(
+  provider: ProviderConfig,
+  protocol: SupportedHostLlmProtocol,
+): string | null {
+  const rawBase =
+    protocol === 'anthropic-messages'
+      ? (provider.anthropicBaseUrl ?? provider.baseUrl)
+      : (provider.openaiBaseUrl ?? provider.baseUrl)
+  let url: URL
+  try {
+    url = new URL(rawBase.trim())
+  } catch {
+    return null
   }
-  const base = (provider.openaiBaseUrl ?? provider.baseUrl).replace(/\/+$/, '')
-  if (base.endsWith('/v1/chat/completions')) return base
-  if (base.endsWith('/v1')) return `${base}/chat/completions`
-  return `${base}/v1/chat/completions`
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return null
+  }
+  const basePath = url.pathname.replace(/\/+$/, '')
+  if (protocol === 'anthropic-messages') {
+    if (basePath.endsWith('/v1/messages')) {
+      url.pathname = basePath
+    } else if (basePath.endsWith('/v1')) {
+      url.pathname = `${basePath}/messages`
+    } else {
+      url.pathname = `${basePath}/v1/messages`
+    }
+  } else {
+    if (basePath.endsWith('/v1/chat/completions')) {
+      url.pathname = basePath
+    } else if (basePath.endsWith('/v1')) {
+      url.pathname = `${basePath}/chat/completions`
+    } else {
+      url.pathname = `${basePath}/v1/chat/completions`
+    }
+  }
+  url.hash = ''
+  return url.toString()
 }
 
 function defaultModelForProvider(
@@ -139,7 +165,7 @@ export function listHostLlmModels(
     if (entries.length > 0) {
       for (const entry of entries) {
         const protocol = pickSupportedProtocol(provider, entry)
-        if (protocol === null) continue
+        if (protocol === null || buildEndpointUrl(provider, protocol) === null) continue
         result.push({
           providerId: provider.id,
           providerName: provider.name,
@@ -152,7 +178,7 @@ export function listHostLlmModels(
       continue
     }
     const protocol = pickSupportedProtocol(provider)
-    if (protocol === null) continue
+    if (protocol === null || buildEndpointUrl(provider, protocol) === null) continue
     const fallback = defaultModelForProvider(config, provider, entries)
     if (fallback !== null) {
       result.push({
@@ -238,6 +264,12 @@ export function resolveHostLlmRoute(
     }
   }
   const endpointUrl = buildEndpointUrl(provider, protocol)
+  if (endpointUrl === null) {
+    return {
+      ok: false,
+      reason: `Provider "${provider.name}" 的端点 URL 非法或协议不受支持（仅允许 http/https）`,
+    }
+  }
   return {
     ok: true,
     route: {

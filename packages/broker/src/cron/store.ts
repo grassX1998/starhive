@@ -32,6 +32,25 @@ function normalizeScope(scope: HostAgentScope): HostAgentScope {
     : { kind: 'device' }
 }
 
+const GATE_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+
+function validateGateCommand(
+  incomingCommand: string | undefined,
+  existingCommand: string | undefined,
+  callerScope: HostAgentScope | undefined,
+): void {
+  if (callerScope !== undefined && incomingCommand !== existingCommand) {
+    throw new Error('权限拒绝：Host Agent 工具不允许新增或修改 gate.command 预检命令')
+  }
+  if (incomingCommand === undefined) return
+  if (incomingCommand.trim().length === 0) {
+    throw new Error('gate.command 不能为空白字符串')
+  }
+  if (GATE_CONTROL_CHARS_RE.test(incomingCommand)) {
+    throw new Error('gate.command 不允许包含换行符或控制字符')
+  }
+}
+
 export class CronStore {
   private readonly dir: string
   private readonly jobsPath: string
@@ -111,6 +130,8 @@ export class CronStore {
     const jobs = this.listJobs()
     const nowIso = now.toISOString()
     const existingIdx = input.id !== undefined ? jobs.findIndex(j => j.id === input.id) : -1
+    const existingJob = existingIdx >= 0 ? jobs[existingIdx] : undefined
+    validateGateCommand(input.gate?.command, existingJob?.gate?.command, callerScope)
 
     if (existingIdx >= 0) {
       const prev = jobs[existingIdx]!

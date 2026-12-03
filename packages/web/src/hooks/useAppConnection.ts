@@ -20,7 +20,7 @@ import {
   terminalFailureText,
   updateHeadline,
 } from '../copy'
-import { getClientBridge } from '../lib/clientBridge'
+import { detectHostKind, getClientBridge } from '../lib/clientBridge'
 import type { Action, AppState } from '../state/appState'
 import type { WorkspaceV2Action, WorkspaceV2State } from '../state/workspaceState'
 
@@ -30,6 +30,7 @@ export interface UseAppConnectionParams {
   clientMode?: 'unpaired' | 'paired' | 'attached' | undefined
   createSocket?: SocketFactory
   reconnectBaseMs?: number
+  bootstrapRetryBaseMs?: number
   now: () => number
   stateRef: MutableRefObject<AppState>
   wsRef: MutableRefObject<WorkspaceV2State>
@@ -43,6 +44,23 @@ export interface UseAppConnectionParams {
 }
 
 const RECONNECT_AUTH_PROBE_MIN_INTERVAL_MS = 4_000
+const DESKTOP_BOOTSTRAP_RETRY_BASE_MS = 500
+const DESKTOP_BOOTSTRAP_RETRY_MAX_MS = 5_000
+
+function isDesktopShell(): boolean {
+  if (detectHostKind() === 'desktop') return true
+  return (
+    typeof window !== 'undefined' &&
+    (window as { starhiveDesktop?: unknown }).starhiveDesktop !== undefined
+  )
+}
+
+function isTransientDesktopBootstrapError(error: unknown): boolean {
+  if (isApiError(error)) {
+    return error.status === 502 || error.status === 503 || error.status === 504 || error.status === 0
+  }
+  return true
+}
 
 function isTerminalUpdateStatus(status: UpdateRecord['status']): boolean {
   return (
@@ -73,6 +91,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
     clientMode,
     createSocket,
     reconnectBaseMs,
+    bootstrapRetryBaseMs,
     now,
     stateRef,
     wsRef,
@@ -200,6 +219,10 @@ export function useAppConnection(params: UseAppConnectionParams) {
 
   useEffect(() => {
     let disposed = false
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let attempt = 0
+    const retryBaseMs = bootstrapRetryBaseMs ?? DESKTOP_BOOTSTRAP_RETRY_BASE_MS
+
     const bootstrap = async (): Promise<void> => {
       // mesh.v1：`starhive web open` 携带 #login_ticket=<ticket> 时自动核销并立刻清除 URL hash。
       if (typeof window !== 'undefined' && window.location.hash.startsWith('#login_ticket=')) {
@@ -228,19 +251,35 @@ export function useAppConnection(params: UseAppConnectionParams) {
         refreshOnline(result.devices, true)
       }
     }
-    void bootstrap().catch((error: unknown) => {
-      if (disposed) return
-      if (isApiError(error) && error.status === 401) {
-        dispatch({ type: 'auth', auth: 'login', expired: true })
-        return
-      }
-      dispatch({ type: 'auth', auth: 'login' })
-      setLoginError(networkErrorText())
-    })
+
+    const runBootstrap = (): void => {
+      void bootstrap().catch((error: unknown) => {
+        if (disposed) return
+        if (isApiError(error) && error.status === 401) {
+          dispatch({ type: 'auth', auth: 'login', expired: true })
+          return
+        }
+        // 桌面壳环境下本机 broker / 内置 host 启动或重启期间返回 502/503/网络错误时退避重试，避免误踢回密码登录页。
+        if (isDesktopShell() && isTransientDesktopBootstrapError(error)) {
+          const delay = Math.min(DESKTOP_BOOTSTRAP_RETRY_MAX_MS, retryBaseMs * 2 ** Math.min(attempt, 4))
+          attempt += 1
+          retryTimer = setTimeout(() => {
+            retryTimer = undefined
+            if (!disposed) runBootstrap()
+          }, delay)
+          return
+        }
+        dispatch({ type: 'auth', auth: 'login' })
+        setLoginError(networkErrorText())
+      })
+    }
+
+    runBootstrap()
     return () => {
       disposed = true
+      if (retryTimer !== undefined) clearTimeout(retryTimer)
     }
-  }, [api, dispatch, refreshMeta, refreshOnline, wsDispatch])
+  }, [api, bootstrapRetryBaseMs, dispatch, refreshMeta, refreshOnline, wsDispatch])
 
   const login = useCallback(
     (token: string): void => {

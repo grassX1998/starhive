@@ -1142,4 +1142,42 @@ describe('Sidebar：设备 → 项目', () => {
     fireEvent.click(within(subList).getByText('实现 webhook 接口'))
     expect(onActivateProjectChat).toHaveBeenCalledWith(kTank, 't-sub-tank')
   })
+
+  it('侧栏设备/任务双面板常驻挂载并用 hidden 切换，保持滚动位置并在切 Tab 时收起新建菜单', () => {
+    window.localStorage.clear()
+    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'hub-node', caps: ['fs', 'git', 'chat'] })
+    const k1 = projectKey('d-1', '/work/demo')
+    const { container } = render(
+      <Sidebar
+        {...makeProps(d1, {
+          groups: [
+            makeGroups(d1, {
+              groups: [{ key: k1, path: '/work/demo', project: makeProject('d-1', '/work/demo'), sessions: [] }],
+            }),
+          ],
+          onCreateProjectChat: vi.fn(),
+          onStartTaskDraft: vi.fn(),
+        })}
+      />,
+    )
+
+    const devicesPanel = container.querySelector('#sidebar-panel-devices') as HTMLDivElement
+    const tasksPanel = container.querySelector('#sidebar-panel-tasks') as HTMLDivElement
+    expect(devicesPanel).not.toBeNull()
+    expect(tasksPanel).not.toBeNull()
+    expect(devicesPanel.hidden).toBe(false)
+    expect(tasksPanel.hidden).toBe(true)
+
+    // 打开项目新建菜单，然后切到任务 Tab，新建菜单应被主动收起且设备面板 DOM 实例未被卸载
+    fireEvent.click(screen.getByRole('button', { name: '在 demo 中新建对话' }))
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+
+    devicesPanel.scrollTop = 120
+    fireEvent.click(screen.getByRole('tab', { name: '任务' }))
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(devicesPanel.hidden).toBe(true)
+    expect(tasksPanel.hidden).toBe(false)
+    expect(container.querySelector('#sidebar-panel-devices')).toBe(devicesPanel)
+    expect(devicesPanel.scrollTop).toBe(120)
+  })
 })
