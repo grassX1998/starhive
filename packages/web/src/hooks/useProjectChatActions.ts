@@ -37,7 +37,7 @@ export interface UseProjectChatActionsParams {
   chatsByDevice: Record<string, ChatSummary[]>
   loadedChatDevices: ReadonlySet<string>
   now: () => number
-  activateProject: (key: string) => void
+  activateProject: (key: string, options?: { keepActiveChat?: boolean }) => void
   patchProject: (key: string, patch: WorkspacePatch) => void
   upsertChat: (deviceId: string, summary: ChatSummary) => void
   removeChat: (deviceId: string, chatId: string) => void
@@ -73,7 +73,7 @@ export function useProjectChatActions({
     (key: string): void => {
       draftSeqRef.current += 1
       const seq = draftSeqRef.current
-      activateProject(key)
+      activateProject(key, { keepActiveChat: true })
       patchProject(key, { layout: { chatCollapsed: false } })
       setTaskDraftRequests(current => ({ ...current, [key]: { seq } }))
       window.setTimeout(() => {
@@ -95,7 +95,7 @@ export function useProjectChatActions({
   const openProjectChat = useCallback(
     (key: string, chatId: string): void => {
       dismissTaskDraft(key)
-      activateProject(key)
+      activateProject(key, { keepActiveChat: true })
       patchProject(key, { activeChatId: chatId, layout: { chatCollapsed: false } })
     },
     [activateProject, dismissTaskDraft, patchProject],
@@ -128,7 +128,7 @@ export function useProjectChatActions({
             updatedAt: nowIso,
             lastSeq: 0,
           })
-          activateProject(key)
+          activateProject(key, { keepActiveChat: true })
           patchProject(key, {
             activeChatId: result.chatId,
             layout: { chatCollapsed: false },

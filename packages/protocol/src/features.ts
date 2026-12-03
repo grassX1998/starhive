@@ -130,7 +130,7 @@ export function hasWorkspaceV1(features: Iterable<string>): boolean {
   return set.has('workspace.v1')
 }
 
-/** 是否协商 hostAgent.v1（Project/Device 内置编排管家、提案闭环与原生 Cron，依赖 tasks.v1）。 */
+/** 是否协商 hostAgent.v1（Project/Device 内置 Host Agent、提案闭环与原生 Cron，依赖 tasks.v1）。 */
 export function hasHostAgentV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return hasTasksV1(set) && set.has('hostAgent.v1')

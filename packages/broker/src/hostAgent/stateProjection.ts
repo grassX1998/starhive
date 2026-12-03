@@ -7,7 +7,7 @@ import type {
 
 import { LAYER0_ARCHIVE_DIGEST_COUNT, type ArchiveDigestRecord } from './store.js'
 
-const CORE_SYSTEM_PROMPT = `你是 Starhive Host Agent（工程研发控制面管家）。
+const CORE_SYSTEM_PROMPT = `你是 Starhive Host Agent（工程研发控制面代理）。
 
 核心边界：
 1. 你严格不读写代码文件、不执行 Shell；所有代码开发、调研与修复均通过 Starhive 控制面工具派发给隔离 Worktree Task/Subtask 执行。

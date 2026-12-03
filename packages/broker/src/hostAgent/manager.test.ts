@@ -122,7 +122,7 @@ describe('HostAgentManager integration (Round 3)', () => {
       },
     })
 
-    // 1. 列出 1 个 Device + 2 个 Project 管家
+    // 1. 列出 1 个 Device + 2 个 Project Host Agent
     const listed = await manager.listAgents()
     expect(listed.agents).toHaveLength(3)
     expect(listed.agents[0]?.scope.kind).toBe('device')

@@ -170,11 +170,11 @@ export function hostDirNameForId(hostId: string): string {
 export function defaultTitleForScope(scope: HostAgentScope, hostname?: string): string {
   if (scope.kind === 'device') {
     return hostname !== undefined && hostname.trim().length > 0
-      ? `设备管家 · ${hostname.trim()}`
-      : '设备管家'
+      ? `${hostname.trim()} · Host Agent`
+      : 'Host Agent'
   }
   const base = basename(normalizeProjectPath(scope.projectPath)) || scope.projectPath
-  return `项目管家 · ${base}`
+  return `${base} · Host Agent`
 }
 
 export function emptyCompressionStats(): HostAgentCompressionStats {

@@ -1,7 +1,6 @@
 import type {
   CronJob,
   CronRunRecord,
-  DeviceSummary,
   HostAgentModelOption,
   HostAgentScope,
   HostAgentStateBoard,
@@ -9,7 +8,7 @@ import type {
   HostAgentTranscriptEntry,
   HostProposal,
 } from '@starhive/protocol'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 
@@ -50,25 +49,23 @@ function mergeEntriesBySeq(
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq)
 }
 
-export interface UseHostAgentDrawerOptions {
-  open: boolean
+function isUnsupportedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return msg.includes('PROTOCOL_UNSUPPORTED') || msg.includes('hostAgent.v1')
+}
+
+export interface UseHostAgentSessionOptions {
+  enabled: boolean
   connection: UiConnection | null
-  devices: readonly DeviceSummary[]
-  initialDeviceId?: string
-  initialProjectPath?: string
+  deviceId: string
+  scope: HostAgentScope
   onToast: (message: string) => void
 }
 
-export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
-  const { open, connection, devices, initialDeviceId, initialProjectPath, onToast } = options
-  const onlineDevices = useMemo(() => devices.filter(d => d.status === 'online'), [devices])
+export function useHostAgentSession(options: UseHostAgentSessionOptions) {
+  const { enabled, connection, deviceId, scope, onToast } = options
+  const scopeKey = scopeKeyOf(deviceId, scope)
 
-  const [deviceId, setDeviceId] = useState<string>(
-    () => initialDeviceId ?? onlineDevices[0]?.deviceId ?? '',
-  )
-  const [scope, setScope] = useState<HostAgentScope>(() =>
-    initialProjectPath ? { kind: 'project', projectPath: initialProjectPath } : { kind: 'device' },
-  )
   const [summary, setSummary] = useState<HostAgentSummary | null>(null)
   const [board, setBoard] = useState<HostAgentStateBoard | null>(null)
   const [models, setModels] = useState<HostAgentModelOption[]>([])
@@ -82,38 +79,20 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
   const [loading, setLoading] = useState(false)
   const [busyAction, setBusyAction] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [unsupported, setUnsupported] = useState(false)
 
-  const wasOpenRef = useRef(false)
   const loadSeqRef = useRef(0)
   const busyCountRef = useRef(0)
   const metaLoadedKeyRef = useRef<string | null>(null)
-  const activeKeyRef = useRef(scopeKeyOf(deviceId, scope))
+  const activeKeyRef = useRef(scopeKey)
   const hostIdRef = useRef<string | null>(null)
-  activeKeyRef.current = scopeKeyOf(deviceId, scope)
+  const scopeRef = useRef(scope)
+  activeKeyRef.current = scopeKey
   hostIdRef.current = summary?.hostId ?? null
+  scopeRef.current = scope
 
-  // 仅在抽屉从关闭变为打开的瞬间同步初始设备/项目，避免覆盖用户手动切换
+  // 切换设备或项目作用域时立刻清空上一作用域现场，防止串台闪烁
   useEffect(() => {
-    const justOpened = open && !wasOpenRef.current
-    wasOpenRef.current = open
-    if (!justOpened) return
-    if (initialDeviceId) {
-      setDeviceId(initialDeviceId)
-    } else if (onlineDevices[0]) {
-      setDeviceId(prev => prev || onlineDevices[0]!.deviceId)
-    }
-    if (initialProjectPath) {
-      setScope({ kind: 'project', projectPath: initialProjectPath })
-    }
-  }, [open, initialDeviceId, initialProjectPath, onlineDevices])
-
-  // 若尚未选中任何设备，待首台在线设备出现时自动兜底（绝不覆盖已有选择）
-  useEffect(() => {
-    if (!open || deviceId || !onlineDevices[0]) return
-    setDeviceId(onlineDevices[0].deviceId)
-  }, [open, deviceId, onlineDevices])
-
-  const resetViewState = useCallback(() => {
     metaLoadedKeyRef.current = null
     setSummary(null)
     setBoard(null)
@@ -125,42 +104,27 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
     setStreamingText('')
     setLiveTools([])
     setErrorMsg(null)
-  }, [])
-
-  const selectDevice = useCallback(
-    (nextDeviceId: string) => {
-      setDeviceId(nextDeviceId)
-      setScope({ kind: 'device' })
-      resetViewState()
-    },
-    [resetViewState],
-  )
-
-  const selectScope = useCallback(
-    (nextScope: HostAgentScope) => {
-      setScope(nextScope)
-      resetViewState()
-    },
-    [resetViewState],
-  )
+    setUnsupported(false)
+  }, [scopeKey])
 
   const reloadAll = useCallback(
     async (opts: { clearStream?: boolean; fetchMeta?: boolean } = {}) => {
-      if (!open || !connection || !deviceId) return
+      if (!enabled || !connection?.hostAgent || !deviceId) return
       const reqSeq = ++loadSeqRef.current
-      const reqKey = scopeKeyOf(deviceId, scope)
+      const reqScope = scopeRef.current
+      const reqKey = scopeKeyOf(deviceId, reqScope)
       const needMeta = opts.fetchMeta === true || metaLoadedKeyRef.current !== reqKey
       setLoading(true)
       setErrorMsg(null)
       try {
         const [subRes, getRes, propRes, cronRes] = await Promise.all([
-          connection.hostAgent.subscribe(deviceId, scope),
-          needMeta ? connection.hostAgent.get(deviceId, scope) : Promise.resolve(null),
-          connection.hostAgent.listProposals(deviceId, scope),
-          connection.hostAgent.listCrons(deviceId, scope),
+          connection.hostAgent.subscribe(deviceId, reqScope),
+          needMeta ? connection.hostAgent.get(deviceId, reqScope) : Promise.resolve(null),
+          connection.hostAgent.listProposals(deviceId, reqScope),
+          connection.hostAgent.listCrons(deviceId, reqScope),
         ])
-        // 代次与作用域双校验，彻底消除慢节点回包串台
         if (loadSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return
+        setUnsupported(false)
         setSummary(subRes.summary)
         setBoard(subRes.board)
         if (getRes !== null) {
@@ -178,14 +142,19 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
         }
       } catch (err) {
         if (loadSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return
-        setErrorMsg(err instanceof Error ? err.message : String(err))
+        if (isUnsupportedError(err)) {
+          setUnsupported(true)
+          setErrorMsg(null)
+        } else {
+          setErrorMsg(err instanceof Error ? err.message : String(err))
+        }
       } finally {
         if (loadSeqRef.current === reqSeq && activeKeyRef.current === reqKey) {
           setLoading(false)
         }
       }
     },
-    [open, connection, deviceId, scope],
+    [enabled, connection, deviceId, scopeKey],
   )
 
   useEffect(() => {
@@ -194,7 +163,7 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
 
   // 订阅实时事件 + WS 重连自动补拉
   useEffect(() => {
-    if (!open || !connection || !deviceId) return
+    if (!enabled || !connection?.hostAgent || !deviceId) return
     return connection.subscribe(ev => {
       if (ev.type === 'state' && ev.state === 'open') {
         void reloadAll()
@@ -203,7 +172,9 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
       if (ev.type !== 'host-agent-event') return
       if (ev.deviceId !== deviceId) return
       const matches =
-        hostIdRef.current !== null ? ev.hostId === hostIdRef.current : sameScope(ev.scope, scope)
+        hostIdRef.current !== null
+          ? ev.hostId === hostIdRef.current
+          : sameScope(ev.scope, scopeRef.current)
       if (!matches) return
       const payload = ev.event
       switch (payload.type) {
@@ -256,9 +227,8 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
           break
       }
     })
-  }, [open, connection, deviceId, scope, reloadAll])
+  }, [enabled, connection, deviceId, scopeKey, reloadAll])
 
-  /** 统一受控异步动作执行器：捕获所有异常、防串台写回并引用计数管理 busy 状态。 */
   const runAction = useCallback(
     async (
       fn: (isStillCurrent: () => boolean) => Promise<void>,
@@ -289,8 +259,6 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
   )
 
   return {
-    deviceId,
-    scope,
     summary,
     setSummary,
     board,
@@ -306,9 +274,7 @@ export function useHostAgentDrawer(options: UseHostAgentDrawerOptions) {
     loading,
     busyAction,
     errorMsg,
-    setErrorMsg,
-    selectDevice,
-    selectScope,
+    unsupported,
     reloadAll,
     runAction,
   }

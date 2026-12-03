@@ -74,7 +74,14 @@ function reconcile(state: WorkspaceV2State, options: ReconcileOptions): Workspac
   }
 
   let active = state.active
-  if (active !== null && active.type === 'project') {
+  if (active !== null && active.type === 'device') {
+    const deviceActive = active
+    const deviceGone = !state.devices.some(device => device.deviceId === deviceActive.deviceId)
+    if (deviceGone) {
+      const fallback = firstProjectKey(state.projects)
+      active = fallback === undefined ? null : { type: 'project', key: fallback }
+    }
+  } else if (active !== null && active.type === 'project') {
     const projectActive = active
     if (!projectKeys.has(projectActive.key)) {
       const fallback = firstProjectKey(state.projects)
@@ -320,6 +327,9 @@ export function workspaceV2Reducer(
     }
     case 'sessions-stale':
       return { ...state, sessions: markSessionsStale(state.sessions, action.deviceId) }
+    case 'activate-device':
+      if (!state.devices.some(device => device.deviceId === action.deviceId)) return state
+      return { ...state, active: { type: 'device', deviceId: action.deviceId } }
     case 'activate-project': {
       const known =
         state.projects.some(project => keyForProject(project) === action.key) ||

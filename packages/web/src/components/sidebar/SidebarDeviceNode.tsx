@@ -64,6 +64,7 @@ export interface SidebarDeviceNodeProps {
   sessionOrder?: readonly string[]
   canCreateAnySession: boolean
   onToggleDevice: () => void
+  onActivateDevice?: () => void
   onClearNew: () => void
   onDeviceInfo: () => void
   onDeviceMenu: (event: ReactMouseEvent) => void
@@ -104,30 +105,49 @@ export function SidebarDeviceNode(props: SidebarDeviceNodeProps): ReactNode {
     suggestion => !props.hints.includes(projectHintKey(device.deviceId, suggestion.path)),
   )
   const loose = group?.loose ?? []
+  const deviceSelected =
+    props.active?.type === 'device' && props.active.deviceId === device.deviceId
+
+  const handleActivateDeviceRow = (): void => {
+    props.onClearNew()
+    if (props.onActivateDevice !== undefined) {
+      if (!isOpen) props.onToggleDevice()
+      props.onActivateDevice()
+    } else {
+      props.onToggleDevice()
+    }
+  }
 
   return (
     <div>
       <div
-        className={`row dev${offline ? ' offline' : ''}`}
+        className={`row dev${offline ? ' offline' : ''}${deviceSelected ? ' sel' : ''}`}
         role="treeitem"
         aria-expanded={isOpen}
-        aria-selected={false}
+        aria-selected={deviceSelected}
         tabIndex={0}
         title={`${device.hostname} · ${deviceStatusText(device, props.connection, props.now)}`}
-        onClick={() => {
-          props.onClearNew()
-          props.onToggleDevice()
-        }}
+        onClick={handleActivateDeviceRow}
         onDoubleClick={props.onDeviceInfo}
         onContextMenu={props.onDeviceMenu}
         onKeyDown={event => {
           if (event.key === 'Enter') {
-            props.onClearNew()
-            props.onToggleDevice()
+            handleActivateDeviceRow()
           }
         }}
       >
-        <Icon name="chev" className={`chev${isOpen ? ' open' : ''}`} />
+        <button
+          type="button"
+          className="prj-chev"
+          aria-label={isOpen ? `折叠 ${device.hostname}` : `展开 ${device.hostname}`}
+          onClick={event => {
+            event.stopPropagation()
+            props.onClearNew()
+            props.onToggleDevice()
+          }}
+        >
+          <Icon name="chev" className={`chev${isOpen ? ' open' : ''}`} />
+        </button>
         <DeviceIcon device={device} connection={props.connection} />
         <span className="lbl">{device.hostname}</span>
         <SidebarDeviceMarker

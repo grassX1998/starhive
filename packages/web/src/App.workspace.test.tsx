@@ -82,6 +82,12 @@ describe('项目布局持久化', () => {
         socket.respond('chat.list', { chats: [existingChat] })
       }
     })
+
+    // 初始位于项目本身时直接展示 Project Host Agent；点击侧栏「旧会话」切入该会话。
+    expect(screen.getByTestId('project-host-agent-view')).toBeInTheDocument()
+    expect(screen.queryByTestId('open-host-agent-btn')).toBeNull()
+    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+    fireEvent.click(within(sidebar).getByText('旧会话'))
     await waitFor(() =>
       expect(
         socket.requests().some(
@@ -91,7 +97,6 @@ describe('项目布局持久化', () => {
     )
 
     // 点击侧栏 starhive 项目右侧「+」新建 Antigravity 会话。
-    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
     fireEvent.click(within(sidebar).getByRole('button', { name: '在 starhive 中新建对话' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Antigravity' }))
 
@@ -112,5 +117,11 @@ describe('项目布局持久化', () => {
     const key = projectKey('d-1', PROJECT_A)
     const stored = JSON.parse(window.localStorage.getItem(workspaceStorageKey(key)) ?? '{}')
     expect(stored.activeChatId).toBe(newChatId)
+
+    // 点击侧栏项目行回到 Project Host Agent，点击设备行切到 Device Host Agent。
+    fireEvent.click(within(sidebar).getByRole('treeitem', { name: /^starhive/ }))
+    await waitFor(() => expect(screen.getByTestId('project-host-agent-view')).toBeInTheDocument())
+    fireEvent.click(within(sidebar).getByRole('treeitem', { name: /^alpha/ }))
+    await waitFor(() => expect(screen.getByTestId('device-host-agent-view')).toBeInTheDocument())
   })
 })

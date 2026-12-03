@@ -570,7 +570,7 @@ export function buildDeterministicSpanSummary(
     } else if (item.kind === 'system_event') {
       points.push(`事件(${item.source}):${item.summary.replace(/[\r\n]+/g, ' ').slice(0, 80)}`)
     } else if (item.kind === 'assistant') {
-      points.push(`管家:${item.text.replace(/[\r\n]+/g, ' ').slice(0, 100)}`)
+      points.push(`Host Agent:${item.text.replace(/[\r\n]+/g, ' ').slice(0, 100)}`)
     }
   }
   const joined = points.slice(-12).join('；')
