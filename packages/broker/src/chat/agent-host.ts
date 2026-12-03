@@ -1,10 +1,8 @@
-import { mkdir } from 'node:fs/promises'
 import type { Socket } from 'node:net'
 
 import {
   HOST_PROTO,
   chatIdSchema,
-  isSubagentToolCall,
   type ChatAttachment,
   type ChatBlobRef,
   type ChatEngine,
@@ -16,7 +14,7 @@ import {
 
 import { silentLogger, type Logger } from '../log.js'
 import { createEngineAdapter } from './adapters/index.js'
-import { buildFailedToolEvent, generateHostInstance, planRecoveryExpirations } from './approvals.js'
+import { generateHostInstance, planRecoveryExpirations } from './approvals.js'
 import type {
   AdapterHostApi,
   EngineAdapter,
@@ -26,12 +24,16 @@ import type {
 import { ChatOpError } from './errors.js'
 import { HostAdapterEventHandler } from './host/adapterEvents.js'
 import { HostInteractionController } from './host/approvalsAndQuestions.js'
-import { nowIso, startErrorKind } from './host/helpers.js'
+import { delayWithAbort, nowIso, prepareAdapterStartOptions, startErrorKind } from './host/helpers.js'
 import {
   buildHostHelloMessage,
   connectHostSocketOnce,
   dispatchHostOp,
   executeHostClose,
+  executeHostEngineExit,
+  executeHostGracefulFinish,
+  isImmediateHostOp,
+  resolveHostEndpoint,
 } from './host/ipcDispatch.js'
 import { SessionPlanWatcher } from './host/planWatcher.js'
 import { HostSendAndControlOps } from './host/sendAndControl.js'
@@ -53,7 +55,6 @@ import {
   applyChatStateEvent,
   buildChatSummary,
   chatPaths,
-  ensureOpencodeFamilyDir,
   loadChatState,
   persistHostChatMeta,
   putChatBlob,
@@ -64,7 +65,7 @@ import {
   type LoggedChatEvent,
   type ReconstructedChat,
 } from './log.js'
-import { chatSocketPath, isNamedPipePath, readChatPipeEndpointFile } from './socket-path.js'
+import { chatSocketPath } from './socket-path.js'
 import {
   encodeHostLine,
   isRecord,
@@ -92,6 +93,7 @@ class AgentHostRuntime {
   private lastSeq = 0
   private instance = ''
   private adapter: EngineAdapter | null = null
+  private adapterStarting: EngineAdapter | null = null
   private adapterStarted = false
   private adapterReady: Promise<void> | null = null
   private runtimeUnavailableReported = false
@@ -180,7 +182,10 @@ class AgentHostRuntime {
     this.planWatcher = null
     this.abort.abort()
     void this.adapter?.close().catch(() => undefined)
+    void this.adapterStarting?.close().catch(() => undefined)
     this.adapter = null
+    this.adapterStarting = null
+    this.adapterStarted = false
     this.socket?.destroy()
   }
 
@@ -248,7 +253,7 @@ class AgentHostRuntime {
     while (!this.closed && !this.hardStopped) {
       await this.connectOnce()
       if (this.closed || this.hardStopped) break
-      await this.delay(this.options.connectRetryMs ?? 250)
+      await delayWithAbort(this.options.connectRetryMs ?? 250, this.abort.signal)
     }
 
     if (!this.hardStopped) await this.finishGracefully()
@@ -360,18 +365,14 @@ class AgentHostRuntime {
 
   private async connectOnce(): Promise<void> {
     if (this.closed || this.hardStopped) return
-    let targetPath = this.socketPath
-    let pipeToken: string | undefined
-    if (this.options.socketPath === undefined) {
-      const desc = readChatPipeEndpointFile(this.options.root, this.options.chatId)
-      if (isNamedPipePath(targetPath)) {
-        if (desc === null) return
-        targetPath = desc.endpoint
-        pipeToken = desc.token
-      } else if (desc !== null && desc.endpoint === targetPath) {
-        pipeToken = desc.token
-      }
-    }
+    const endpoint = resolveHostEndpoint({
+      root: this.options.root,
+      chatId: this.options.chatId,
+      socketPath: this.socketPath,
+      ...(this.options.socketPath !== undefined ? { explicitSocketPath: this.options.socketPath } : {}),
+    })
+    if (endpoint === null) return
+    const { targetPath, pipeToken } = endpoint
     await connectHostSocketOnce({
       socketPath: targetPath,
       signal: this.abort.signal,
@@ -405,9 +406,7 @@ class AgentHostRuntime {
       const runtime = value.runtime as EngineRuntime
       this.runtime = runtime
       if (this.adapter === null && !this.adapterStarted) {
-        this.adapterReady = this.startAdapter(runtime).catch(error => {
-          this.logger.warn(`failed to start adapter: ${(error as Error).message}`)
-        })
+        void this.ensureAdapterReady(true)
       }
       return
     }
@@ -419,9 +418,15 @@ class AgentHostRuntime {
       const id = typeof value.id === 'string' ? value.id : ''
       const op = value.op
       if (typeof op !== 'string') return
+      const hostOp = op as ChatHostOp
+      // 只读查询与关闭操作不排队等 opChain，避免慢引擎启动或发送阻塞 snapshot/state/close。
+      if (isImmediateHostOp(hostOp)) {
+        void this.handleOp(id, hostOp, value.body)
+        return
+      }
       this.opChain = this.opChain.then(
-        () => this.handleOp(id, op as ChatHostOp, value.body),
-        () => this.handleOp(id, op as ChatHostOp, value.body),
+        () => this.handleOp(id, hostOp, value.body),
+        () => this.handleOp(id, hostOp, value.body),
       )
     }
   }
@@ -445,48 +450,67 @@ class AgentHostRuntime {
     await this.record({ type: 'error', kind, message: unavailable.message })
   }
 
+  private ensureAdapterReady(allowRestart: boolean): Promise<void> {
+    if (this.adapterReady !== null) return this.adapterReady
+    if (
+      allowRestart &&
+      this.adapter === null &&
+      !this.adapterStarted &&
+      this.runtime !== null &&
+      !this.closed &&
+      !this.hardStopped
+    ) {
+      const startPromise = this.startAdapter(this.runtime)
+        .catch(error => {
+          this.logger.warn(`failed to start adapter: ${(error as Error).message}`)
+        })
+        .finally(() => {
+          if (this.adapterReady === startPromise) this.adapterReady = null
+        })
+      this.adapterReady = startPromise
+      return startPromise
+    }
+    return Promise.resolve()
+  }
+
   private async startAdapter(runtime: EngineRuntime): Promise<void> {
     if (this.meta === null || this.state === null) return
     if (this.adapter !== null || this.adapterStarted) return
     this.adapterStarted = true
     const factory = this.options.adapterFactory ?? createEngineAdapter
     const adapter = factory(this.meta.engine)
-    this.adapter = adapter
+    this.adapterStarting = adapter
     try {
-      let familyDir: string | undefined
-      if (this.meta.engine === 'opencode') {
-        const familyRoot = this.meta.familyRoot ?? this.meta.chatId
-        if (this.meta.familyRoot === undefined) {
-          this.meta.familyRoot = familyRoot
-          await this.persistMetaInBarrier()
-        }
-        familyDir = await ensureOpencodeFamilyDir(this.options.root, familyRoot)
-      }
-      const planDir = chatPaths(this.options.root, this.meta.chatId).planDir
-      await mkdir(planDir, { recursive: true, mode: 0o700 })
-      await adapter.start({
-        chatId: this.meta.chatId,
-        cwd: this.meta.cwd,
-        mode: this.meta.mode,
+      const startOptions = await prepareAdapterStartOptions({
+        root: this.options.root,
+        meta: this.meta,
+        state: this.state,
         runtime,
-        planDir,
-        ...(this.meta.resumeId !== undefined ? { resumeId: this.meta.resumeId } : {}),
-        ...(familyDir !== undefined ? { familyDir } : {}),
-        ...(this.meta.forkFrom !== undefined ? { forkFrom: this.meta.forkFrom } : {}),
-        ...(this.state.model?.model !== undefined ? { model: this.state.model.model } : {}),
         signal: this.abort.signal,
         host: this.adapterHostApi(),
+        persistMetaInBarrier: () => this.persistMetaInBarrier(),
       })
+      await adapter.start(startOptions)
     } catch (error) {
+      if (this.adapterStarting === adapter) this.adapterStarting = null
       this.adapter = null
       this.adapterStarted = false
-      await this.record({
-        type: 'error',
-        kind: startErrorKind(error),
-        message: `引擎启动失败：${(error as Error).message}`,
-      })
+      if (!this.closed && !this.hardStopped) {
+        await this.record({
+          type: 'error',
+          kind: startErrorKind(error),
+          message: `引擎启动失败：${(error as Error).message}`,
+        })
+      }
       return
     }
+    if (this.adapterStarting === adapter) this.adapterStarting = null
+    if (this.closed || this.hardStopped) {
+      this.adapterStarted = false
+      await adapter.close().catch(() => undefined)
+      return
+    }
+    this.adapter = adapter
     this.runtimeUnavailableReported = false
     void this.consume(adapter)
   }
@@ -506,26 +530,23 @@ class AgentHostRuntime {
   }
 
   private async handleEngineExit(code: number | null): Promise<void> {
-    const entries = this.interactions.takePendingForEngineExit()
-    for (const event of entries) await this.record(event)
-    for (const tool of [...(this.state?.runningTools.values() ?? [])]) {
-      await this.record(
-        buildFailedToolEvent(
-          tool,
-          isSubagentToolCall(tool) ? '引擎已退出，子代理未完成' : '引擎已退出，后台任务未完成',
-        ),
-      )
-    }
-    if (this.state !== null && this.state.turnState === 'running') {
-      await this.record({ type: 'turn_state', state: 'interrupted', reason: 'engine_exit' })
-    }
-    if (code !== null && code !== 0) {
-      await this.record({ type: 'error', kind: 'engine', message: `引擎已退出（code ${code}）` })
-    }
-    const adapter = this.adapter
+    await executeHostEngineExit(
+      {
+        getState: () => this.state,
+        takeAdapter: () => this.takeActiveAdapter(),
+        interactions: this.interactions,
+        record: event => this.record(event),
+      },
+      code,
+    )
+  }
+
+  private takeActiveAdapter(): EngineAdapter | null {
+    const adapter = this.adapter ?? this.adapterStarting
     this.adapter = null
+    this.adapterStarting = null
     this.adapterStarted = false
-    await adapter?.close().catch(() => undefined)
+    return adapter
   }
 
   private handleOp(id: string, op: ChatHostOp, body: unknown): Promise<void> {
@@ -541,7 +562,7 @@ class AgentHostRuntime {
         getMeta: () => this.meta,
         getState: () => this.state,
         getLastSeq: () => this.lastSeq,
-        getAdapterReady: () => this.adapterReady,
+        ensureAdapterReady: allowRestart => this.ensureAdapterReady(allowRestart),
         runInWriteBarrier: action => this.runInWriteBarrier(action),
         summary: hostAlive => this.summary(hostAlive),
         opClose: () => this.opClose(),
@@ -567,12 +588,7 @@ class AgentHostRuntime {
         this.planWatcher?.close()
         this.planWatcher = null
       },
-      takeAdapter: () => {
-        const adapter = this.adapter
-        this.adapter = null
-        this.adapterStarted = false
-        return adapter
-      },
+      takeAdapter: () => this.takeActiveAdapter(),
       interactions: this.interactions,
       record: event => this.record(event),
       persistMetaInBarrier: () => this.persistMetaInBarrier(),
@@ -589,37 +605,20 @@ class AgentHostRuntime {
   }
 
   private async finishGracefully(): Promise<void> {
-    this.planWatcher?.close()
-    this.planWatcher = null
-    if (this.meta !== null) {
-      this.meta.hostInstances = this.meta.hostInstances.map(item =>
-        item.instance === this.instance && item.endedAt === undefined
-          ? { ...item, endedAt: nowIso() }
-          : item,
-      )
-      this.meta.pendingNativeConfirms = []
-      await this.persistMetaInBarrier().catch(() => undefined)
-    }
-    await removeHostLock(this.options.root, this.options.chatId, this.logger).catch(() => undefined)
-    this.socket?.destroy()
-    this.socket = null
-  }
-
-  private delay(ms: number): Promise<void> {
-    return new Promise(resolve => {
-      if (this.abort.signal.aborted) {
-        resolve()
-        return
-      }
-      const timer = setTimeout(resolve, ms)
-      this.abort.signal.addEventListener(
-        'abort',
-        () => {
-          clearTimeout(timer)
-          resolve()
-        },
-        { once: true },
-      )
+    await executeHostGracefulFinish({
+      instance: this.instance,
+      closePlanWatcher: () => {
+        this.planWatcher?.close()
+        this.planWatcher = null
+      },
+      getMeta: () => this.meta,
+      persistMetaInBarrier: () => this.persistMetaInBarrier(),
+      destroySocket: () => {
+        this.socket?.destroy()
+        this.socket = null
+      },
+      removeLock: () => removeHostLock(this.options.root, this.options.chatId, this.logger),
+      nowIso,
     })
   }
 }
