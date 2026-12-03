@@ -36,6 +36,8 @@ function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_REQUEST_T
   if (base < 5_000) return base
   switch (op) {
     case 'task.create':
+    case 'hostAgent.proposals.approve':
+    case 'hostAgent.cron.runNow':
       return Math.max(base, 180_000)
     case 'task.archive':
     case 'subtask.archive':
@@ -423,6 +425,9 @@ export class MeshPeerRouter implements PeerRouter {
         return
       case 'task.remoteStatus':
         this.callbacks.onTaskRemoteStatus(this.selfDeviceId, body as BrokerEvtBody<'task.remoteStatus'>)
+        return
+      case 'hostAgent.event':
+        this.callbacks.onHostAgentEvent?.(this.selfDeviceId, body as BrokerEvtBody<'hostAgent.event'>)
         return
       case 'engines.status':
         this.callbacks.onEnginesStatus(this.selfDeviceId, body as BrokerEvtBody<'engines.status'>)

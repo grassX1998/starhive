@@ -129,7 +129,7 @@ export function chatKey(deviceId: string, chatId: string): string {
 export function capabilityForOp(op: string): DeviceCap | undefined {
   if (op.startsWith('fs.')) return 'fs'
   if (op.startsWith('git.') || op.startsWith('scm.')) return 'git'
-  if (op.startsWith('chat.') || op.startsWith('task.')) return 'chat'
+  if (op.startsWith('chat.') || op.startsWith('task.') || op.startsWith('hostAgent.')) return 'chat'
   return undefined
 }
 

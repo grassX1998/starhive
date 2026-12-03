@@ -36,7 +36,10 @@ import { createSystemEngineProbe, type SystemEngineProbe } from '../engines/syst
 import type { Credentials } from '../enroll.js'
 import { createExecManager, type ExecManager } from '../exec.js'
 import { createFsManager, type FsManager } from '../fs.js'
+import type { CronScheduler } from '../cron/scheduler.js'
 import { createGitManager, GitError, type GitManager } from '../git/runner.js'
+import type { HostAgentManager } from '../hostAgent/manager.js'
+import { createBrokerHostAgentAndCron } from '../hostAgent/wireBroker.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import {
@@ -89,6 +92,8 @@ export interface BrokerServices {
   taskMonitor: TaskMonitor | null
   deliveryAutopilot: DeliveryAutopilot | null
   taskBridge: TaskBridgeServer | null
+  hostAgent: HostAgentManager | null
+  cron: CronScheduler | null
 }
 
 export interface CreateBrokerServicesParams {
@@ -124,6 +129,7 @@ export interface CreateBrokerServicesParams {
   onFanoutChatEvent?: (body: BrokerEvtBody<'chat.event'>) => boolean
   onFanoutTaskSetupProgress?: (body: BrokerEvtBody<'task.setupProgress'>) => boolean
   onFanoutTaskRemoteStatus?: (body: BrokerEvtBody<'task.remoteStatus'>) => boolean
+  onFanoutHostAgentEvent?: (body: BrokerEvtBody<'hostAgent.event'>) => boolean
   onFanoutEnginesStatus?: (engines: import('@starhive/protocol').EngineStatusMap) => void
   onFanoutUpdateProgress?: (body: BrokerEvtBody<'update.progress'>) => boolean
   onFanoutUpdateFailed?: (body: BrokerEvtBody<'update.failed'>) => boolean
@@ -360,7 +366,9 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           canReport: () => params.hasFeature('usage.v1'),
           sendBatch: records => params.request('usage.report', { records }),
         })
+  let hostAgentRef: HostAgentManager | null = null
   const publishTaskRemoteStatus = (body: BrokerEvtBody<'task.remoteStatus'>): boolean => {
+    hostAgentRef?.onTaskRemoteStatus(body.chatId, body.status)
     const hubSent = hasScmV1(params.getNegotiated())
       ? params.sendEvent('task.remoteStatus', body)
       : false
@@ -498,6 +506,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           env: toolsEnv,
           sink: {
             sendEvent: body => {
+              hostAgentRef?.onChatEvent(body)
               const finalBody = projectChatEventForFeatures(
                 body,
                 params.getNegotiated(),
@@ -620,24 +629,18 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
         })
   subtaskIpcRef = subtaskIpc
 
+  const hostBundle = root === null ? null : createBrokerHostAgentAndCron({
+    root, getChat: () => chatRef, git, agentConfig, logger,
+    localProjects: params.localProjects ?? null, getNegotiated: params.getNegotiated, sendEvent: params.sendEvent,
+    ...(params.hostname !== undefined ? { hostname: params.hostname } : {}),
+    ...(params.onFanoutHostAgentEvent !== undefined ? { onFanoutHostAgentEvent: params.onFanoutHostAgentEvent } : {}),
+  })
+  const hostAgent = hostBundle?.hostAgent ?? null
+  const cron = hostBundle?.cron ?? null
+  hostAgentRef = hostAgent
+
   return {
-    tmux,
-    exec,
-    terminal,
-    fs,
-    git,
-    updater,
-    engines,
-    systemEngines,
-    engineLogin,
-    authProbe,
-    usage,
-    agentConfig,
-    chat,
-    subtaskIpc,
-    scm,
-    taskMonitor,
-    deliveryAutopilot,
-    taskBridge,
+    tmux, exec, terminal, fs, git, updater, engines, systemEngines, engineLogin, authProbe,
+    usage, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, taskBridge, hostAgent, cron,
   }
 }

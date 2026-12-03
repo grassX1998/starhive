@@ -56,6 +56,7 @@ export function createDeviceRuntimeFromServices(input: {
     tmux: s.tmux,
     git: s.git,
     chat: s.chat,
+    hostAgent: s.hostAgent,
     scm: s.scm,
     taskMonitor: s.taskMonitor,
     deliveryAutopilot: s.deliveryAutopilot,
@@ -113,6 +114,7 @@ export async function dispatchClientRequest(
     git: s.git,
     updater: s.updater,
     chat: s.chat,
+    hostAgent: s.hostAgent,
     scm: s.scm,
     taskMonitor: s.taskMonitor,
     deliveryAutopilot: s.deliveryAutopilot,
@@ -150,6 +152,7 @@ export function startBrokerBackgroundServices(
   })
   services.authProbe?.start()
   services.taskMonitor?.start()
+  services.cron?.start()
   void services.taskBridge?.start().catch(error => {
     logger.warn(`task bridge start failed: ${(error as Error).message}`)
   })
@@ -184,6 +187,8 @@ export async function stopBrokerRuntime(ctx: StopBrokerRuntimeContext): Promise<
   s.systemEngines?.stop()
   s.engineLogin.stopAll()
   s.authProbe?.stop()
+  await s.cron?.stop().catch(() => undefined)
+  s.hostAgent?.stop()
   s.taskMonitor?.stop()
   await s.taskBridge?.stop().catch(error => {
     logger.warn(`task bridge stop failed: ${(error as Error).message}`)

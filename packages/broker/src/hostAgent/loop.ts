@@ -1,0 +1,254 @@
+import type {
+  HostAgentScope,
+  HostAgentToolCallInfo,
+  HostAgentUsage,
+} from '@starhive/protocol'
+
+import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { streamHostLlm, type HostLlmFetch } from './llmClient.js'
+import type {
+  HostAgentLoopHooks,
+  HostAgentLoopResult,
+  HostToolDefinition,
+  HostTurnOrigin,
+  LlmMessage,
+  LlmStreamRequest,
+  LlmStreamResponse,
+  LlmToolResultBlock,
+} from './types.js'
+
+const DEFAULT_MAX_STEPS = 12
+const MAX_TOOL_OUTPUT_CHARS = 12_000
+const MAX_TOOL_INPUT_HOOK_CHARS = 16_000
+const MAX_TOOL_CALL_ID_CHARS = 128
+const MAX_TOOL_NAME_CHARS = 64
+
+export interface RunHostAgentLoopOptions {
+  hostId: string
+  scope: HostAgentScope
+  origin: HostTurnOrigin
+  route: ResolvedHostLlmRoute
+  systemPrefix: string
+  initialMessages: readonly LlmMessage[]
+  tools: readonly HostToolDefinition[]
+  signal: AbortSignal
+  maxSteps?: number
+  maxTokens?: number
+  timeoutMs?: number
+  hooks?: HostAgentLoopHooks
+  fetchImpl?: HostLlmFetch
+  /** 可选注入，供单测直接 mock 流式响应。 */
+  streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
+}
+
+function truncateToolOutput(text: string): string {
+  if (text.length <= MAX_TOOL_OUTPUT_CHARS) return text
+  const kept = text.slice(0, MAX_TOOL_OUTPUT_CHARS - 80)
+  return `${kept}\n…[已截断，总长度 ${text.length} 字符]`
+}
+
+function normalizeCallId(raw: string, fallbackIdx: number): string {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return `call_${fallbackIdx}`
+  return trimmed.slice(0, MAX_TOOL_CALL_ID_CHARS)
+}
+
+function normalizeToolName(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return 'unknown'
+  return trimmed.slice(0, MAX_TOOL_NAME_CHARS)
+}
+
+function accumulateUsage(total: HostAgentUsage, delta: HostAgentUsage): void {
+  total.inputTokens += delta.inputTokens
+  total.outputTokens += delta.outputTokens
+  if (delta.cacheReadTokens !== undefined) {
+    total.cacheReadTokens = (total.cacheReadTokens ?? 0) + delta.cacheReadTokens
+  }
+  if (delta.cacheWriteTokens !== undefined) {
+    total.cacheWriteTokens = (total.cacheWriteTokens ?? 0) + delta.cacheWriteTokens
+  }
+}
+
+function isToolAllowed(def: HostToolDefinition, origin: HostTurnOrigin): boolean {
+  if (origin === 'user') return true
+  return def.resultKind !== 'mutation' && def.allowInEventTurn
+}
+
+/**
+ * Broker 内置极简 Host Agent Loop：
+ * - 严格按 origin ('user' | 'event') 与 resultKind 强制执行双保险权限门禁；
+ * - 多步流式推理 + 工具执行，保证任意中断路径下 `tool_use` 与 `tool_result` 100% 成对；
+ * - 零文件/Shell 能力，仅操作注册进来的 Starhive 控制面工具。
+ */
+export async function runHostAgentLoop(
+  options: RunHostAgentLoopOptions,
+): Promise<HostAgentLoopResult> {
+  const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS
+  const toolMap = new Map<string, HostToolDefinition>()
+  for (const tool of options.tools) {
+    toolMap.set(tool.name, tool)
+  }
+
+  const toolSchemas = options.tools
+    .filter(tool => isToolAllowed(tool, options.origin))
+    .map(tool => ({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+    }))
+
+  const workingMessages: LlmMessage[] = [...options.initialMessages]
+  const newMessages: LlmMessage[] = []
+  const recordedCalls: HostAgentToolCallInfo[] = []
+  const totalUsage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
+  const finalTextParts: string[] = []
+  let steps = 0
+
+  const buildResult = (aborted: boolean): HostAgentLoopResult => ({
+    text: finalTextParts.join('\n\n').trim(),
+    toolCalls: recordedCalls,
+    usage: totalUsage,
+    steps,
+    aborted,
+    newMessages,
+  })
+
+  const callStream =
+    options.streamImpl ??
+    ((route: ResolvedHostLlmRoute, req: LlmStreamRequest) =>
+      streamHostLlm(route, req, options.fetchImpl))
+
+  while (steps < maxSteps) {
+    if (options.signal.aborted) {
+      return buildResult(true)
+    }
+    steps += 1
+    let stepText = ''
+    let response: LlmStreamResponse
+    try {
+      response = await callStream(options.route, {
+        systemPrefix: options.systemPrefix,
+        messages: workingMessages,
+        tools: toolSchemas,
+        signal: options.signal,
+        ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        onTextDelta: delta => {
+          stepText += delta
+          options.hooks?.onTextDelta?.(delta)
+        },
+      })
+    } catch (error) {
+      if (options.signal.aborted) {
+        if (stepText.trim().length > 0) finalTextParts.push(stepText.trim())
+        return buildResult(true)
+      }
+      throw error
+    }
+
+    accumulateUsage(totalUsage, response.usage)
+    if (response.text.trim().length > 0) {
+      finalTextParts.push(response.text.trim())
+    }
+
+    const normalizedCalls = response.toolCalls.map((call, idx) => ({
+      ...call,
+      callId: normalizeCallId(call.callId, idx),
+      name: normalizeToolName(call.name),
+    }))
+
+    const assistantMsg: LlmMessage = {
+      role: 'assistant',
+      text: response.text,
+      toolCalls: normalizedCalls,
+    }
+    workingMessages.push(assistantMsg)
+    newMessages.push(assistantMsg)
+
+    if (normalizedCalls.length === 0) {
+      break
+    }
+
+    const resultBlocks: LlmToolResultBlock[] = []
+    let abortedMidTools = false
+    for (const call of normalizedCalls) {
+      const safeInputJson = call.rawInputJson.slice(0, MAX_TOOL_INPUT_HOOK_CHARS)
+      if (options.signal.aborted) {
+        abortedMidTools = true
+        const abortOutput = '已中止：本次执行被取消'
+        recordedCalls.push({
+          callId: call.callId,
+          name: call.name,
+          inputJson: safeInputJson,
+          outputText: abortOutput,
+          isError: true,
+        })
+        resultBlocks.push({
+          callId: call.callId,
+          name: call.name,
+          content: abortOutput,
+          isError: true,
+        })
+        continue
+      }
+
+      options.hooks?.onToolStart?.(call.callId, call.name, safeInputJson)
+      const def = toolMap.get(call.name)
+      let outputText: string
+      let isError = false
+
+      if (def === undefined) {
+        outputText = `拒绝执行：未知控制面工具 "${call.name}"`
+        isError = true
+      } else if (!isToolAllowed(def, options.origin)) {
+        outputText = `权限拒绝：后台事件 Turn 不允许调用 "${call.name}"，请先向用户汇报并等待用户显式确认`
+        isError = true
+      } else {
+        try {
+          const execRes = await def.execute(call.input, {
+            hostId: options.hostId,
+            scope: options.scope,
+            origin: options.origin,
+            signal: options.signal,
+          })
+          outputText = truncateToolOutput(execRes.text)
+          isError = execRes.isError === true
+        } catch (error) {
+          outputText = truncateToolOutput(
+            `工具执行异常：${error instanceof Error ? error.message : String(error)}`,
+          )
+          isError = true
+        }
+      }
+
+      options.hooks?.onToolEnd?.(call.callId, call.name, outputText, isError)
+      recordedCalls.push({
+        callId: call.callId,
+        name: call.name,
+        inputJson: safeInputJson,
+        outputText: outputText.slice(0, MAX_TOOL_INPUT_HOOK_CHARS),
+        ...(isError ? { isError: true } : {}),
+      })
+      resultBlocks.push({
+        callId: call.callId,
+        name: call.name,
+        content: outputText,
+        ...(isError ? { isError: true } : {}),
+      })
+    }
+
+    const toolResultMsg: LlmMessage = {
+      role: 'user_tool_results',
+      results: resultBlocks,
+    }
+    workingMessages.push(toolResultMsg)
+    newMessages.push(toolResultMsg)
+
+    if (abortedMidTools || options.signal.aborted) {
+      return buildResult(true)
+    }
+  }
+
+  return buildResult(false)
+}

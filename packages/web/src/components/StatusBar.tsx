@@ -16,6 +16,7 @@ export interface StatusBarProps {
   deviceId: string | undefined
   projectPath: string | undefined
   devices: DeviceSummary[]
+  onOpenHostAgent?: () => void
   desktopUpdate?: DesktopUpdateState
   onInstallDesktopUpdate?: () => void
   onOpenUpdates: () => void
@@ -60,6 +61,18 @@ export function StatusBar(props: StatusBarProps): ReactNode {
         </span>
       )}
       <span className="grow" />
+      {props.onOpenHostAgent === undefined ? null : (
+        <button
+          type="button"
+          className="sb"
+          data-testid="open-host-agent-btn"
+          onClick={props.onOpenHostAgent}
+          title="打开 Project / Device Host Agent 管家"
+          aria-label="打开 Host Agent 管家"
+        >
+          ✦ 管家
+        </button>
+      )}
       {props.desktopUpdate?.status === 'downloading' ? (
         <span className="sb warn" role="status" data-testid="desktop-update-status">
           <span className="spin" aria-hidden="true" />

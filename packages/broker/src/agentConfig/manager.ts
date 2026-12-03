@@ -20,22 +20,20 @@ import {
   type EffectiveAgentConfig,
   type EngineName,
   type ErrorCode,
+  type HostAgentModelOption,
+  type HostAgentModelSelection,
   type ImportScan,
   type SystemEngine,
 } from '@starhive/protocol'
 
 import { getBrokerAgentPlugin } from '../agentPlugins/index.js'
-import type {
-  AgentRuntimeProvider,
-  EngineRuntime,
-  EngineRuntimePin,
-  EngineRuntimeUnavailable,
-} from '../chat/contracts.js'
+import type { AgentRuntimeProvider, EngineRuntime, EngineRuntimePin, EngineRuntimeUnavailable } from '../chat/contracts.js'
 import type { EngineManager } from '../engines/installer.js'
 import type { SystemEngineProbe } from '../engines/system.js'
 import { silentLogger, type Logger } from '../log.js'
 import { syncAgyGlobalSkills } from './agyGlobalSkills.js'
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
+import { listHostLlmModels, resolveHostLlmRoute, type ResolvedHostLlmRoute } from './hostLlmRoute.js'
 import { describeError, redact, runModelConnectivityTest, sanitizeMessage } from './modelTest.js'
 import {
   buildAcpMcpServers,
@@ -95,13 +93,14 @@ export interface AgentConfigManager extends AgentRuntimeProvider {
   modelTest(providerId?: string): Promise<AgentConfigModelTestResponse>
   currentRev(): number | null
   currentConfig(): EffectiveAgentConfig | null
-  /** 当前 rev 下某引擎的隔离配置目录（尚未下发配置时按 rev 构造）。 */
   configDirFor(rev: number, engine: EngineName): string
-  /** 运行中对话引用某配置 rev；GC 不会删除被引用的 rev。 */
   retainRev(rev: number): void
   releaseRev(rev: number): void
-  /** 测试等待在途 apply。 */
   waitForIdle(): Promise<void>
+  listHostLlmModels(): HostAgentModelOption[]
+  resolveHostLlmRoute(
+    selection?: HostAgentModelSelection,
+  ): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
 }
 
 interface ScanSession {
@@ -598,9 +597,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     })
   }
 
-  function retainRev(rev: number): void {
-    retained.set(rev, (retained.get(rev) ?? 0) + 1)
-  }
+  function retainRev(rev: number): void { retained.set(rev, (retained.get(rev) ?? 0) + 1) }
 
   function releaseRev(rev: number): void {
     const count = retained.get(rev) ?? 0
@@ -608,9 +605,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     else retained.set(rev, count - 1)
   }
 
-  async function waitForIdle(): Promise<void> {
-    await applyQueue
-  }
+  async function waitForIdle(): Promise<void> { await applyQueue }
 
   return {
     apply,
@@ -625,10 +620,9 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     retainRev,
     releaseRev,
     waitForIdle,
+    listHostLlmModels: () => listHostLlmModels(currentConfig, secrets),
+    resolveHostLlmRoute: selection => resolveHostLlmRoute(currentConfig, secrets, selection),
   }
 }
 
-/** 供测试：计算明文 sha256（扫描 blob 断言用）。 */
-export function sha256Of(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex')
-}
+export function sha256Of(text: string): string { return createHash('sha256').update(text, 'utf8').digest('hex') }

@@ -115,6 +115,7 @@ export function buildBrokerRequestedFeatures(flags: {
       'chat.images.v1',
       'tasks.v1',
       'subtasks.v1',
+      'hostAgent.v1',
     )
   }
   if (flags.hasScm) features.push('scm.v1')

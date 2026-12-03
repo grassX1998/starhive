@@ -1,0 +1,79 @@
+import {
+  hasHostAgentV1,
+  type BrokerEvtBody,
+  type BrokerFeature,
+} from '@starhive/protocol'
+
+import type { AgentConfigManager } from '../agentConfig/index.js'
+import type { ChatManager } from '../chat/manager.js'
+import { CronScheduler } from '../cron/scheduler.js'
+import type { GitManager } from '../git/runner.js'
+import type { Logger } from '../log.js'
+import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import { HostAgentManager } from './manager.js'
+import { normalizeProjectPath } from './store.js'
+
+export interface CreateBrokerHostAgentInput {
+  root: string
+  homeDir?: string
+  hostname?: string
+  getChat: () => ChatManager | null
+  git: GitManager
+  agentConfig: AgentConfigManager | null
+  localProjects?: LocalProjectsStore | null
+  getNegotiated: () => readonly BrokerFeature[]
+  sendEvent: (op: 'hostAgent.event', body: BrokerEvtBody<'hostAgent.event'>) => boolean
+  onFanoutHostAgentEvent?: (body: BrokerEvtBody<'hostAgent.event'>) => boolean
+  logger: Logger
+}
+
+export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput): {
+  hostAgent: HostAgentManager
+  cron: CronScheduler
+} {
+  let cronRef: CronScheduler | null = null
+  const listManaged = (): string[] => (input.localProjects?.list() ?? []).map(p => p.path)
+  const isManagedProject = (projectPath: string): boolean => {
+    const managed = listManaged().map(normalizeProjectPath)
+    return managed.length === 0 || managed.includes(normalizeProjectPath(projectPath))
+  }
+
+  const hostAgent = new HostAgentManager({
+    brokerRoot: input.root,
+    ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
+    getChat: input.getChat,
+    getGit: () => input.git,
+    listManagedProjects: listManaged,
+    listLlmModels: () => input.agentConfig?.listHostLlmModels() ?? [],
+    resolveLlmRoute: selection =>
+      input.agentConfig !== null
+        ? input.agentConfig.resolveHostLlmRoute(selection)
+        : { ok: false, reason: 'Agent 配置服务尚未就绪' },
+    publishEvent: body => {
+      const hubSent = hasHostAgentV1(input.getNegotiated())
+        ? input.sendEvent('hostAgent.event', body)
+        : false
+      const peerSent = input.onFanoutHostAgentEvent?.(body) ?? false
+      return hubSent || peerSent
+    },
+    getCronBridge: () => cronRef,
+    isIgnoredChat: chatId => cronRef?.isInternalScoutChat(chatId) ?? false,
+    onCronEventTrigger: (event, scope) => {
+      void cronRef?.triggerByEvent(event, scope)
+    },
+    logger: input.logger,
+  })
+
+  const cron = new CronScheduler({
+    brokerRoot: input.root,
+    ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
+    getChat: input.getChat,
+    getGit: () => input.git,
+    getHostAgent: () => hostAgent,
+    isManagedProject,
+    onCronsChanged: (scope, jobs) => hostAgent.broadcastCronsChanged(scope, jobs),
+    logger: input.logger,
+  })
+  cronRef = cron
+  return { hostAgent, cron }
+}

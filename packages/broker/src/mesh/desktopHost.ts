@@ -160,6 +160,8 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       uiHub.taskSetupProgress(deviceId, body),
     onTaskRemoteStatus: (deviceId: string, body: Parameters<MeshUiHub['taskRemoteStatus']>[1]) =>
       uiHub.taskRemoteStatus(deviceId, body),
+    onHostAgentEvent: (deviceId: string, body: Parameters<MeshUiHub['hostAgentEvent']>[1]) =>
+      uiHub.hostAgentEvent(deviceId, body),
     onEnginesStatus: (
       deviceId: string,
       body: { engines: Parameters<MeshUiHub['enginesStatus']>[1] },

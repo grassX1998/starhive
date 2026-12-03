@@ -190,6 +190,7 @@ export class BrokerClient {
       onFanoutChatEvent: body => runtimeRef?.fanoutChatEvent(body) ?? false,
       onFanoutTaskSetupProgress: body => runtimeRef?.fanoutTaskSetupProgress(body) ?? false,
       onFanoutTaskRemoteStatus: body => runtimeRef?.fanoutTaskRemoteStatus(body) ?? false,
+      onFanoutHostAgentEvent: body => runtimeRef?.fanoutHostAgentEvent(body) ?? false,
       onFanoutEnginesStatus: map => runtimeRef?.fanoutEnginesStatus(map),
       onFanoutUpdateProgress: body => runtimeRef?.fanoutUpdateProgress(body) ?? false,
       onFanoutUpdateFailed: body => runtimeRef?.fanoutUpdateFailed(body) ?? false,

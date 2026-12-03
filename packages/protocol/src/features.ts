@@ -53,6 +53,7 @@ export const BROKER_FEATURES = [
   'subtasks.v1',
   'mesh.v1',
   'workspace.v1',
+  'hostAgent.v1',
 ] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
@@ -127,6 +128,12 @@ export function hasMeshV1(features: Iterable<string>): boolean {
 export function hasWorkspaceV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('workspace.v1')
+}
+
+/** 是否协商 hostAgent.v1（Project/Device 内置编排管家、提案闭环与原生 Cron，依赖 tasks.v1）。 */
+export function hasHostAgentV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return hasTasksV1(set) && set.has('hostAgent.v1')
 }
 
 /** 已知 feature 名。 */

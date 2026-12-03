@@ -6,9 +6,8 @@ import { ContextMenu, type MenuState } from './components/ContextMenu'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { lazyWithRecovery } from './lazy'
 
-const CommandPalette = lazyWithRecovery(() =>
-  import('./components/CommandPalette').then(module => ({ default: module.CommandPalette })),
-)
+const CommandPalette = lazyWithRecovery(() => import('./components/CommandPalette').then(m => ({ default: m.CommandPalette })))
+const HostAgentDrawer = lazyWithRecovery(() => import('./components/hostAgent/HostAgentDrawer').then(m => ({ default: m.HostAgentDrawer })))
 import type { EditorGuard } from './components/editor/EditorWorkspace'
 import type { ProjectWorkspaceHandle } from './components/project/ProjectWorkspace'
 import type { TerminalRuntime } from './components/project/terminalTab'
@@ -100,6 +99,7 @@ export function App(props: AppProps): ReactNode {
   const agentConfigDirtyRef = useRef(false)
   const networkPolicyDirtyRef = useRef(false)
   const [networkPolicyDeviceId, setNetworkPolicyDeviceId] = useState<string | undefined>(undefined)
+  const [hostAgentOpen, setHostAgentOpen] = useState(false)
   const rawGroupsCache = useMemo(() => selectAllGroups(ws), [ws])
 
   const showToast = useCallback(
@@ -529,22 +529,26 @@ export function App(props: AppProps): ReactNode {
         />
 
         <StatusBar
-          connection={connectionPhase}
-          gatewayUpdating={state.gatewayUpdating}
-          gatewayVersion={state.gatewayInfo?.version}
-          gatewayUpdateAvailable={gatewayLatest}
-          deviceId={activeDeviceId}
+          connection={connectionPhase} gatewayUpdating={state.gatewayUpdating}
+          gatewayVersion={state.gatewayInfo?.version} gatewayUpdateAvailable={gatewayLatest}
+          deviceId={activeDeviceId} devices={ws.devices}
           projectPath={ws.active?.type === 'project' ? activePath : looseSession?.cwd}
-          devices={ws.devices}
-          {...(desktopClientUpdate.isDesktop
-            ? {
-                desktopUpdate: desktopClientUpdate.updateState,
-                onInstallDesktopUpdate: () => void desktopClientUpdate.installUpdate(),
-              }
-            : {})}
+          onOpenHostAgent={() => setHostAgentOpen(true)}
+          {...(desktopClientUpdate.isDesktop ? {
+            desktopUpdate: desktopClientUpdate.updateState,
+            onInstallDesktopUpdate: () => void desktopClientUpdate.installUpdate(),
+          } : {})}
           onOpenUpdates={() => openSettings('updates')}
         />
       </div>
+
+      {hostAgentOpen ? (
+        <ErrorBoundary variant="modal" resetKey="host-agent" onClose={() => setHostAgentOpen(false)}>
+          <Suspense fallback={null}>
+            <HostAgentDrawer open={hostAgentOpen} connection={connection} devices={ws.devices} projects={ws.projects} {...(activeDeviceId !== undefined ? { initialDeviceId: activeDeviceId } : {})} {...(ws.active?.type === 'project' && activePath ? { initialProjectPath: activePath } : {})} onClose={() => setHostAgentOpen(false)} onToast={msg => showToast(msg)} />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
 
       <ContextMenu menu={menu} onClose={clearMenu} />
 

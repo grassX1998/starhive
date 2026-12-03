@@ -219,6 +219,8 @@ export class LocalWebService implements WebConfigController {
         uiHubRef?.taskSetupProgress(deviceId, body),
       onTaskRemoteStatus: (deviceId: string, body: Parameters<MeshUiHub['taskRemoteStatus']>[1]) =>
         uiHubRef?.taskRemoteStatus(deviceId, body),
+      onHostAgentEvent: (deviceId: string, body: Parameters<MeshUiHub['hostAgentEvent']>[1]) =>
+        uiHubRef?.hostAgentEvent(deviceId, body),
       onEnginesStatus: (deviceId: string, body: { engines: Parameters<MeshUiHub['enginesStatus']>[1] }) =>
         uiHubRef?.enginesStatus(deviceId, body.engines),
       onProjectsChanged: (

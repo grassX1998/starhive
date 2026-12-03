@@ -4,6 +4,7 @@ import {
   ChatSummaryChangeTracker,
   MAX_WS_BUFFERED_BYTES,
   hasEnginesV2,
+  hasHostAgentV1,
   hasMeshV1,
   hasScmV1,
   hasTasksV1,
@@ -317,6 +318,13 @@ export class MeshUiHub {
     for (const conn of this.connections) {
       if (!hasScmV1(conn.features) || !this.subscribes(conn, deviceId)) continue
       this.sendEvent(conn, 'task.remoteStatus', { deviceId, ...body })
+    }
+  }
+
+  hostAgentEvent(deviceId: string, body: BrokerEvtBody<'hostAgent.event'>): void {
+    for (const conn of this.connections) {
+      if (!hasHostAgentV1(conn.features) || !this.subscribes(conn, deviceId)) continue
+      this.sendEvent(conn, 'hostAgent.event', { deviceId, ...body })
     }
   }
 
