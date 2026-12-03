@@ -317,6 +317,9 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
     })
     expect(screen.getByText(/严格只读托管/)).toBeInTheDocument()
     expect(screen.queryByRole('textbox')).toBeNull()
+    const processScroller = screen.getByLabelText('Subtask 执行记录')
+    expect(processScroller).toHaveAttribute('tabindex', '0')
+    expect(processScroller.className).toContain('ed-child-scroll')
 
     rerender(
       <SubtaskViewer
@@ -333,6 +336,9 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
       expect(screen.getByRole('option', { name: /src\/types\.ts/ })).toBeInTheDocument()
       expect(screen.getByText(/export const version = 2/)).toBeInTheDocument()
     })
+    const diffScroller = screen.getByLabelText('Subtask 变更 Diff')
+    expect(diffScroller).toHaveAttribute('tabindex', '0')
+    expect(diffScroller.className).toContain('subtask-diff-scroll')
   })
 
   it('TaskArchiveDialog：归档含未合并/运行中 Subtask 的父 Task 时默认勾选一并归档，确认后先归档子任务再归档父任务；取消勾选则仅归档父任务', async () => {
