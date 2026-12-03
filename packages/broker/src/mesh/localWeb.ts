@@ -8,6 +8,7 @@ import {
   type NodeWebConfig,
   type PeerDirectoryDocument,
   type PeerDirectoryEntry,
+  type UpdateRecord,
 } from '@starhive/protocol'
 import {
   LocalWebAuth,
@@ -285,6 +286,16 @@ export class LocalWebService implements WebConfigController {
 
   notifyLocalChatsChanged(): void {
     this.uiHub.chatsChanged(this.options.selfDeviceId)
+  }
+
+  notifyUpdateStatus(record: UpdateRecord): void {
+    this.uiHub.updateStatus(record)
+  }
+
+  notifyDeviceStatuses(): void {
+    for (const summary of this.router.listSummaries()) {
+      this.uiHub.deviceStatus(summary)
+    }
   }
 
   private enqueueOp<T>(fn: () => Promise<T>): Promise<T> {

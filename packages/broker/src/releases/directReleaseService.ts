@@ -67,6 +67,12 @@ export class BrokerDirectReleaseService {
   private readonly updates = new Map<string, UpdateRecord>()
   private readonly updateMeta = new Map<string, { phase: UpdatePhase; updatedAtMs: number }>()
   private syncing = false
+  private mutationListener: ((kind: 'source' | 'autoUpdate' | 'sync') => void) | null = null
+
+  /** 注册内部状态变化监听（供 ZeroHubAutoUpdater 联动重算调度与自更新）。 */
+  setMutationListener(listener: ((kind: 'source' | 'autoUpdate' | 'sync') => void) | null): void {
+    this.mutationListener = listener
+  }
 
   constructor(options: BrokerDirectReleaseServiceOptions) {
     this.sourcePath = join(options.root, 'state', SOURCE_FILE)
@@ -214,6 +220,7 @@ export class BrokerDirectReleaseService {
     if (this.workspace !== null && this.workspace.isTrusted) {
       await this.workspace.putConfig(WORKSPACE_AUTO_UPDATE_KEY, next)
     }
+    this.mutationListener?.('autoUpdate')
     return next
   }
 
@@ -262,6 +269,7 @@ export class BrokerDirectReleaseService {
         }
       }
     }
+    this.mutationListener?.('source')
     return this.toPublicSource(next)
   }
 
@@ -285,6 +293,7 @@ export class BrokerDirectReleaseService {
         this.cache.lastSyncedAt = syncedAt
         delete this.cache.lastError
         atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
+        this.mutationListener?.('sync')
         return { importedCount: 0, notModified: true, state: this.getState() }
       }
       if (status < 200 || status >= 300) {
@@ -302,6 +311,7 @@ export class BrokerDirectReleaseService {
         releases: parsed,
       }
       atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
+      this.mutationListener?.('sync')
       return {
         importedCount: parsed.reduce((sum, r) => sum + r.assets.length, 0),
         notModified: false,

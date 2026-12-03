@@ -32,6 +32,7 @@ import type { AgentRuntimeProvider, EngineRuntime, EngineRuntimePin, EngineRunti
 import type { EngineManager } from '../engines/installer.js'
 import type { SystemEngineProbe } from '../engines/system.js'
 import { silentLogger, type Logger } from '../log.js'
+import { overlayLiveProviderProxy } from '../shared/providerProxy.js'
 import { syncAgyGlobalSkills } from './agyGlobalSkills.js'
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
 import { listHostLlmModels, resolveHostLlmRoute, type ResolvedHostLlmRoute } from './hostLlmRoute.js'
@@ -526,6 +527,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     const extraRuntime = plugin.resolveExtraRuntime?.({ root, config, resolvedProvider }) ?? {}
     const shellProxy = options.system !== undefined ? await options.system.proxyEnv() : undefined
     const provider = resolvedProvider.mode === 'provider' ? resolvedProvider.provider : undefined
+    const liveProxy =
+      provider !== undefined ? overlayLiveProviderProxy(provider, currentConfig) : undefined
     return {
       engine,
       version: installed.version,
@@ -538,8 +541,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
         ? { providerId: resolvedProvider.providerId }
         : {}),
       ...(provider !== undefined ? { providerBaseUrl: provider.baseUrl } : {}),
-      ...(provider?.proxyMode !== undefined ? { providerProxyMode: provider.proxyMode } : {}),
-      ...(provider?.proxyUrl !== undefined ? { providerProxyUrl: provider.proxyUrl } : {}),
+      ...(liveProxy?.proxyMode !== undefined ? { providerProxyMode: liveProxy.proxyMode } : {}),
+      ...(liveProxy?.proxyUrl !== undefined ? { providerProxyUrl: liveProxy.proxyUrl } : {}),
       ...(shellProxy !== undefined && Object.keys(shellProxy).length > 0 ? { fallbackProxyEnv: shellProxy } : {}),
       ...extraRuntime,
       ...(base.model !== undefined ? { model: base.model } : {}),

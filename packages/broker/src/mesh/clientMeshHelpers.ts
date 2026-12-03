@@ -9,10 +9,16 @@ import {
   type WorkspaceDelta,
 } from '@starhive/protocol'
 
-import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { Logger } from '../log.js'
-import { BrokerDirectReleaseService } from '../releases/directReleaseService.js'
-import type { BrokerClientOptions } from '../rpc/clientTypes.js'
+import { ZeroHubAutoUpdater } from '../releases/autoUpdater.js'
+import {
+  BrokerDirectReleaseService,
+  WORKSPACE_AUTO_UPDATE_KEY,
+  WORKSPACE_RELEASE_SOURCE_KEY,
+  WORKSPACE_RELEASE_TOKEN_SECRET,
+} from '../releases/directReleaseService.js'
+import type { BrokerClientOptions, NormalizedBrokerClientConfig } from '../rpc/clientTypes.js'
+import type { BrokerServices } from '../rpc/clientServices.js'
 import { detectTailnet } from '../tailnet.js'
 import {
   BrokerHeadscaleClient,
@@ -65,54 +71,94 @@ export function resolveBrokerWorkspaceRuntime(input: {
   })
 }
 
-/** 按配置创建 Zero-Hub AgentConfig 同步服务与直连 GitHub Releases 自更新服务。 */
+/** 按配置创建 Zero-Hub AgentConfig 同步服务、直连 GitHub Releases 服务与单设备自动更新调度器。 */
 export function createBrokerZeroHubServices(input: {
-  root: string | null
-  zeroHub: boolean
+  deviceId: string
+  cfg: NormalizedBrokerClientConfig
   workspace: WorkspaceRuntime | null
-  agentConfig: AgentConfigManager | null
-  meshOptions: BrokerClientOptions['mesh']
-  logger: Logger
+  services: BrokerServices
+  getLocalWeb: () => LocalWebService | null
 }): {
   workspaceAgentConfig: WorkspaceAgentConfigService | null
   directReleases: BrokerDirectReleaseService | null
+  autoUpdater: ZeroHubAutoUpdater | null
 } {
+  const { cfg, workspace, services } = input
   const workspaceAgentConfig =
-    input.workspace !== null
+    workspace !== null
       ? new WorkspaceAgentConfigService({
-          workspace: input.workspace,
-          agentConfigManager: input.agentConfig,
-          ...(input.root !== null ? { skillRepoCacheRoot: join(input.root, 'state', 'skill-repos') } : {}),
-          logger: input.logger,
+          workspace,
+          agentConfigManager: services.agentConfig,
+          onApplied: () => services.chat?.onAgentConfigApplied(),
+          ...(cfg.root !== null ? { skillRepoCacheRoot: join(cfg.root, 'state', 'skill-repos') } : {}),
+          logger: cfg.logger,
         })
       : null
   workspaceAgentConfig?.startAutoSync()
   const directReleases =
-    input.root !== null && (input.workspace !== null || input.zeroHub)
+    cfg.root !== null && (workspace !== null || cfg.zeroHub)
       ? new BrokerDirectReleaseService({
-          root: input.root,
-          workspace: input.workspace,
-          ...(input.meshOptions?.releaseFetchImpl !== undefined
-            ? { fetchImpl: input.meshOptions.releaseFetchImpl }
+          root: cfg.root,
+          workspace,
+          ...(cfg.meshOptions?.releaseFetchImpl !== undefined
+            ? { fetchImpl: cfg.meshOptions.releaseFetchImpl }
             : {}),
-          logger: input.logger,
+          logger: cfg.logger,
         })
       : null
-  if (workspaceAgentConfig !== null && input.workspace !== null) {
-    input.workspace.addListeners({
+  const autoUpdater =
+    directReleases !== null && cfg.root !== null
+      ? new ZeroHubAutoUpdater({
+          root: cfg.root,
+          deviceId: input.deviceId,
+          os: cfg.os,
+          arch: cfg.arch,
+          currentVersion: cfg.version,
+          directReleases,
+          updater: services.updater,
+          shouldPollWithoutSelfAutoUpdate: () => input.getLocalWeb()?.isRunning === true,
+          onUpdateStatus: record => input.getLocalWeb()?.notifyUpdateStatus(record),
+          onReleasesSynced: () => input.getLocalWeb()?.notifyDeviceStatuses(),
+          logger: cfg.logger,
+        })
+      : null
+  if (directReleases !== null && autoUpdater !== null) {
+    directReleases.setMutationListener(kind => {
+      if (kind === 'sync') {
+        autoUpdater.onSynced('sync')
+      } else {
+        autoUpdater.onPolicyOrSourceChanged(kind)
+      }
+    })
+  }
+  if (workspace !== null) {
+    workspace.addListeners({
       onStateChanged: delta => {
-        const touched = delta.ns2?.some(
-          e => e.data.key === WORKSPACE_AGENT_CONFIG_KEY || e.data.key.startsWith('secret:'),
-        )
-        if (touched === true) {
-          void workspaceAgentConfig.applyLocal().catch(error => {
-            input.logger.warn(`workspace agentConfig auto-apply failed: ${String(error)}`)
-          })
+        if (workspaceAgentConfig !== null) {
+          const touchedConfig = delta.ns2?.some(
+            e => e.data.key === WORKSPACE_AGENT_CONFIG_KEY || e.data.key.startsWith('secret:'),
+          )
+          if (touchedConfig === true) {
+            void workspaceAgentConfig.applyLocal().catch(error => {
+              cfg.logger.warn(`workspace agentConfig auto-apply failed: ${String(error)}`)
+            })
+          }
+        }
+        if (autoUpdater !== null) {
+          const touchedRelease = delta.ns2?.some(
+            e =>
+              e.data.key === WORKSPACE_RELEASE_SOURCE_KEY ||
+              e.data.key === WORKSPACE_AUTO_UPDATE_KEY ||
+              e.data.key === `secret:${WORKSPACE_RELEASE_TOKEN_SECRET}`,
+          )
+          if (touchedRelease === true) {
+            autoUpdater.onPolicyOrSourceChanged('workspace-ns2')
+          }
         }
       },
     })
   }
-  return { workspaceAgentConfig, directReleases }
+  return { workspaceAgentConfig, directReleases, autoUpdater }
 }
 
 /** 按配置或自动探测初始化 Broker 侧 `tailnet-admin` 能力服务。 */
