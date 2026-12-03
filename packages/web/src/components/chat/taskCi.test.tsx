@@ -354,7 +354,6 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
         expanded={true}
         activeChatId={null}
         canCreateSession={true}
-        createMenuOpen={false}
         altPrefix="Alt+"
         sessionOrder={undefined}
         onSetExpanded={vi.fn()}

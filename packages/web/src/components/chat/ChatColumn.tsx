@@ -132,12 +132,12 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
     const [sheet, setSheet] = useState<CatalogSheetKind | null>(null)
     const [prefill, setPrefill] = useState<{ seq: number; text: string } | null>(null)
-    const [draftOpen, setDraftOpen] = useState(false)
+    const [draftOpen, setDraftOpen] = useState(() => (props.draftRequest?.seq ?? 0) > 0)
     const projectScope = useMemo(
       () => ({ kind: 'project' as const, projectPath: props.projectPath }),
       [props.projectPath],
     )
-    const lastDraftSeq = useRef(0)
+    const lastDraftSeq = useRef(props.draftRequest?.seq ?? 0)
     const prevActiveChatId = useRef<string | null>(props.activeChatId)
     const prefillSeq = useRef(0)
     const listGen = useRef(0)
@@ -383,10 +383,29 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             setDraftOpen(false)
             props.onDraftDismiss?.()
           }}
-          onCreated={chatId => {
+          onCreated={(chatId, engine) => {
             setDraftOpen(false)
             props.onDraftDismiss?.()
             pendingActive.current = chatId
+            const nowIso = new Date().toISOString()
+            setChats(current =>
+              current.some(item => item.chatId === chatId)
+                ? current
+                : [
+                    {
+                      chatId,
+                      engine,
+                      cwd: props.projectPath,
+                      mode: modesForEngine(engine)[0] ?? 'default',
+                      turnState: 'idle',
+                      pendingApprovals: 0,
+                      createdAt: nowIso,
+                      updatedAt: nowIso,
+                      lastSeq: 0,
+                    },
+                    ...current,
+                  ],
+            )
             props.onPatch({ activeChatId: chatId })
             void refreshList()
             props.onChatListChanged?.(props.deviceId)

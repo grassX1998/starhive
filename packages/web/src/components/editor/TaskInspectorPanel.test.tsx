@@ -167,7 +167,6 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
         expanded
         activeChatId={null}
         canCreateSession
-        createMenuOpen={false}
         altPrefix="⌥"
         sessionOrder={undefined}
         onSetExpanded={vi.fn()}

@@ -96,14 +96,24 @@ describe('项目布局持久化', () => {
       ).toBe(true),
     )
 
-    // 点击侧栏 starhive 项目右侧「+」新建 Antigravity 会话。
+    // 点击侧栏 starhive 项目右侧「+」直接进入新建草稿页（不弹出下拉菜单），切换为 Session 并发送创建。
     fireEvent.click(within(sidebar).getByRole('button', { name: '在 starhive 中新建对话' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Antigravity' }))
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(screen.getByText('新建并行任务（延迟创建）')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: /Session · 主目录/ }))
+    fireEvent.change(screen.getByPlaceholderText(/描述这项任务的目标/), {
+      target: { value: '检查构建脚本' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送并开始对话' }))
 
     await waitFor(() => expect(socket.pending('chat.create')).toBeDefined())
     const newChatId = 'newchat00002'
     await act(async () => {
       socket.respond('chat.create', { chatId: newChatId })
+    })
+    await waitFor(() => expect(socket.pending('chat.send')).toBeDefined())
+    await act(async () => {
+      socket.respond('chat.send', {})
     })
 
     // 即使后续 chat.list 尚未返回，对话列也已直接切换到并订阅新会话，且 activeChatId 未回退。
@@ -118,7 +128,11 @@ describe('项目布局持久化', () => {
     const stored = JSON.parse(window.localStorage.getItem(workspaceStorageKey(key)) ?? '{}')
     expect(stored.activeChatId).toBe(newChatId)
 
-    // 点击侧栏项目行回到 Project Host Agent，点击设备行切到 Device Host Agent。
+    // 点击侧栏项目行回到 Project Host Agent；再次点「+」进入草稿后点击项目行也可退出回到 Project Host Agent。
+    fireEvent.click(within(sidebar).getByRole('treeitem', { name: /^starhive/ }))
+    await waitFor(() => expect(screen.getByTestId('project-host-agent-view')).toBeInTheDocument())
+    fireEvent.click(within(sidebar).getByRole('button', { name: '在 starhive 中新建对话' }))
+    expect(screen.getByText('新建并行任务（延迟创建）')).toBeInTheDocument()
     fireEvent.click(within(sidebar).getByRole('treeitem', { name: /^starhive/ }))
     await waitFor(() => expect(screen.getByTestId('project-host-agent-view')).toBeInTheDocument())
     fireEvent.click(within(sidebar).getByRole('treeitem', { name: /^alpha/ }))

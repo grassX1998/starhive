@@ -371,7 +371,6 @@ export const CHAT_UI = {
   openEngineSettings: '打开 Agent 配置 › 引擎与版本',
   newChat: '新建对话',
   newChatTitle: (engine: string): string => `新建 ${engine} 对话`,
-  newChatInProject: (name: string): string => `新建对话（在 ${name} 中）`,
   projectChats: '本项目的对话',
   closeChat: '结束当前对话',
   closeChatConfirm: '结束后这个对话的引擎进程会退出，进行中的回复会停止，历史记录仍保留在设备上。确定结束吗？',
@@ -553,7 +552,6 @@ export const CHAT_MODE_DESCRIPTIONS: Record<string, Record<string, string>> = {
 export const TASK_UI = {
   tasksSection: 'Tasks · Worktree',
   sessionsSection: 'Sessions · 主目录',
-  newTaskMenu: '新建 Task（独立 Worktree）',
   newTaskEmptyBtn: '新建 Task（Worktree）',
   newSessionFallback: '改为普通 Session',
   draftBadge: 'Draft 草稿',

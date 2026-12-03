@@ -271,7 +271,6 @@ export function App(props: AppProps): ReactNode {
     projectChatsByKey,
     loadedChatDevices,
     refreshDeviceChats,
-    upsertChat,
     removeChat,
     reportChatTasks,
   } = useDeviceChats({
@@ -299,10 +298,8 @@ export function App(props: AppProps): ReactNode {
     projectChatsByKey,
     chatsByDevice,
     loadedChatDevices,
-    now,
     activateProject,
     patchProject,
-    upsertChat,
     removeChat,
     refreshDeviceChats,
     refreshSessions,
@@ -428,7 +425,6 @@ export function App(props: AppProps): ReactNode {
           projectChats={projectChatsByKey}
           deviceChats={chatsByDevice}
           loadedChatDevices={loadedChatDevices}
-          {...(enabledEnginesByDevice === undefined ? {} : { enabledEnginesByDevice })}
           workspaces={ws.workspaces}
           projectOrder={projectOrder}
           sessionOrder={sessionOrder}
@@ -445,9 +441,11 @@ export function App(props: AppProps): ReactNode {
           }))}
           onToggleDevice={toggleDevice}
           onActivateDevice={activateDevice}
-          onActivateProject={activateProject}
+          onActivateProject={key => {
+            chatActions.dismissTaskDraft(key)
+            activateProject(key)
+          }}
           onActivateProjectChat={chatActions.openProjectChat}
-          onCreateProjectChat={chatActions.handleCreateProjectChat}
           onStartTaskDraft={chatActions.handleStartTaskDraft}
           onArchiveProjectChat={chatActions.handleArchiveProjectChat}
           onActivateLoose={activateLoose}
