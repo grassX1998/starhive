@@ -1,0 +1,192 @@
+@layer features {
+/* Agent 间发送消息独立卡片（与普通工具卡/ToolGroup 视觉分离） */
+.cmsg-tool {
+  border: 1px solid color-mix(in srgb, var(--subrun) 28%, var(--line));
+  border-left: 3px solid var(--subrun);
+  border-radius: 9px;
+  background: var(--card);
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+}
+.cmsg-tool.tone-err {
+  border-color: var(--errbd);
+  border-left-color: var(--err);
+}
+.cmsg-tool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-height: 32px;
+  padding: 5px 10px;
+  background: color-mix(in srgb, var(--subrun) 7%, var(--card));
+  font-size: 12px;
+}
+.cmsg-tool-head-main {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.cmsg-tool-head-aside {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
+}
+.cmsg-tool.tone-err .cmsg-tool-head {
+  background: var(--errbg);
+}
+.cmsg-tool-ico {
+  display: inline-flex;
+  align-items: center;
+  color: var(--subrun);
+  flex: none;
+}
+.cmsg-tool-ico.spin-err {
+  color: var(--err);
+}
+.cmsg-tool-ico.spin-run svg {
+  animation: s 1.1s linear infinite;
+}
+.cmsg-tool-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--subrun);
+  white-space: nowrap;
+  flex: none;
+}
+.cmsg-tool.tone-err .cmsg-tool-badge {
+  color: var(--err);
+}
+.cmsg-tool-to {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--subrun) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--subrun) 24%, transparent);
+  font-size: 11.5px;
+  max-width: 240px;
+  min-width: 0;
+}
+.cmsg-tool-to-prefix {
+  color: var(--muted);
+  flex: none;
+}
+.cmsg-tool-to-name {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cmsg-tool-chip {
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--muted);
+  white-space: nowrap;
+  flex: none;
+}
+.cmsg-tool-subject {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px dashed var(--line);
+}
+.cmsg-tool-status {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  flex: none;
+}
+.cmsg-tool-status.err {
+  color: var(--err);
+}
+.cmsg-tool-meta-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  flex: none;
+}
+.cmsg-tool-meta-btn:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.cmsg-tool-body {
+  position: relative;
+  border-top: 1px solid color-mix(in srgb, var(--subrun) 14%, var(--line));
+  padding: 9px 12px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+  min-width: 0;
+}
+.cmsg-tool-body.clamped .cmsg-tool-content {
+  max-height: 164px;
+  overflow: hidden;
+}
+.cmsg-tool-content > :first-child {
+  margin-top: 0;
+}
+.cmsg-tool-content > :last-child {
+  margin-bottom: 0;
+}
+.cmsg-tool-fade {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 6px;
+}
+.cmsg-tool-body.clamped .cmsg-tool-fade {
+  position: relative;
+  margin-top: -28px;
+  padding-top: 24px;
+  background: linear-gradient(to bottom, transparent, var(--card) 72%);
+}
+.cmsg-tool-toggle {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 11.5px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.cmsg-tool-toggle:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.cmsg-tool-fallback {
+  color: var(--muted);
+  font-size: 12.5px;
+  margin-bottom: 6px;
+}
+.cmsg-tool-meta {
+  border-top: 1px solid var(--line);
+  padding: 8px 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  background: var(--sub);
+}
+}

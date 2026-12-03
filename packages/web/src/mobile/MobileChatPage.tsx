@@ -1,8 +1,15 @@
 import type { ChatSummary } from '@starhive/protocol'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
+import {
+  formatSendMessageRecipient,
+  isSendMessageToolName,
+  parseSendMessageTool,
+  sendMessageBadgeLabel,
+} from '../components/chat/sendMessageTool'
 import { useChatSubscription } from '../components/chat/useChatSubscription'
 import type { UiConnection } from '../conn/UiConnection'
+import { SEND_MESSAGE_UI } from '../copy'
 import { getClientBridge } from '../lib/clientBridge'
 import { chatTitle } from '../state/chatStore'
 import { Button } from '../ui'
@@ -180,6 +187,61 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
               )
             }
             if (item.kind === 'tool') {
+              if (item.toolKind === 'message' || isSendMessageToolName(item.name)) {
+                const payload = parseSendMessageTool(item)
+                const badge = sendMessageBadgeLabel(item.name, payload)
+                const recipient =
+                  payload.recipient !== undefined
+                    ? formatSendMessageRecipient(payload.recipient)
+                    : undefined
+                return (
+                  <div
+                    key={item.id}
+                    data-tool-kind="message"
+                    style={{
+                      marginBottom: 10,
+                      padding: '8px 10px',
+                      borderRadius: 10,
+                      border: '1px solid rgba(124, 58, 237, 0.35)',
+                      borderLeft: '3px solid var(--subrun, #7c3aed)',
+                      background: 'rgba(124, 58, 237, 0.08)',
+                      fontSize: 13,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        flexWrap: 'wrap',
+                        marginBottom: payload.body ? 6 : 0,
+                        fontSize: 12,
+                      }}
+                    >
+                      <strong style={{ color: 'var(--subrun, #a78bfa)' }}>{badge}</strong>
+                      {recipient !== undefined ? (
+                        <span className="muted">
+                          {SEND_MESSAGE_UI.toPrefix} {recipient}
+                        </span>
+                      ) : null}
+                      <span className="muted" style={{ marginLeft: 'auto' }}>
+                        {item.status === 'failed'
+                          ? SEND_MESSAGE_UI.statusFailed
+                          : item.status === 'succeeded'
+                            ? SEND_MESSAGE_UI.statusSent
+                            : SEND_MESSAGE_UI.statusSending}
+                      </span>
+                    </div>
+                    {payload.body ? (
+                      <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                        {payload.body}
+                      </div>
+                    ) : item.summary ? (
+                      <div className="muted">{item.summary}</div>
+                    ) : null}
+                  </div>
+                )
+              }
               return (
                 <details key={item.id} style={{ marginBottom: 8, padding: '8px 10px', borderRadius: 10, background: 'rgba(148,163,184,0.08)', fontSize: 12 }}>
                   <summary style={{ cursor: 'pointer' }}>{item.name} · {item.status}</summary>

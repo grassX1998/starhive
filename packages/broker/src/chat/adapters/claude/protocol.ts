@@ -68,6 +68,16 @@ export function controlResponseFrame(
   }
 }
 
+function isSendMessageTool(name: string): boolean {
+  return (
+    name === 'SendMessage' ||
+    name === 'send_message' ||
+    name === 'send_to_subtask' ||
+    name.endsWith('__send_to_subtask') ||
+    name.endsWith('__send_message')
+  )
+}
+
 /** 把工具名与输入映射成 v3 的 kind / detail（必须符合 chatToolDetailSchema）。 */
 export function describeTool(name: string, input: Record<string, unknown>): ToolDetail {
   const path = stringField(input, 'file_path') ?? stringField(input, 'notebook_path')
@@ -115,6 +125,9 @@ export function describeTool(name: string, input: Record<string, unknown>): Tool
     return url !== undefined
       ? { kind: 'web', detail: { url: url.slice(0, 4_096) } }
       : { kind: 'web' }
+  }
+  if (isSendMessageTool(name)) {
+    return { kind: 'message' }
   }
   if (name === 'Task' || name === 'Agent') {
     const description = stringField(input, 'description')
@@ -303,6 +316,21 @@ export function summarizeToolCall(name: string, input: Record<string, unknown>):
   if (name === 'Grep' || name === 'Glob') {
     const pattern = stringField(input, 'pattern')
     return truncate(pattern !== undefined ? `搜索 ${pattern}` : '搜索文件', 200)
+  }
+  if (isSendMessageTool(name)) {
+    const target =
+      stringField(input, 'to') ??
+      stringField(input, 'recipient') ??
+      stringField(input, 'Recipient') ??
+      stringField(input, 'chatId') ??
+      stringField(input, 'linkId')
+    const preview =
+      stringField(input, 'summary') ??
+      stringField(input, 'message') ??
+      stringField(input, 'Message') ??
+      stringField(input, 'instruction')
+    const head = target !== undefined ? `发送消息给 ${target}` : '发送消息'
+    return truncate(preview !== undefined ? `${head}：${preview}` : head, 200)
   }
   if (name === 'Task' || name === 'Agent') {
     const description = stringField(input, 'description')

@@ -186,7 +186,29 @@ export function toolPresentation(
 ): ToolPresentation {
   const input = state.rawInput
   const title = state.title
-  if (state.name.toLowerCase() === 'exit_plan_mode') {
+  const lowerName = state.name.toLowerCase()
+  if (
+    lowerName === 'send_message' ||
+    lowerName === 'send_to_subtask' ||
+    lowerName.endsWith('_send_to_subtask') ||
+    lowerName.endsWith('__send_to_subtask') ||
+    lowerName.endsWith('__send_message')
+  ) {
+    const target =
+      stringField(input.Recipient) ??
+      stringField(input.recipient) ??
+      stringField(input.chatId) ??
+      stringField(input.linkId)
+    const preview =
+      stringField(input.Message) ?? stringField(input.message) ?? stringField(input.instruction)
+    const firstLine = preview?.split(/\r?\n/).map(line => line.trim()).find(line => line.length > 0)
+    const head = target !== undefined ? `发送消息给 ${target}` : '发送消息'
+    return {
+      summary: firstLine !== undefined ? truncate(`${head}：${firstLine}`, SUMMARY_LIMIT) : head,
+      kind: 'message',
+    }
+  }
+  if (lowerName === 'exit_plan_mode') {
     const planText = stringField(input.plan)
     const firstLine = planText
       ?.split(/\r?\n/)
