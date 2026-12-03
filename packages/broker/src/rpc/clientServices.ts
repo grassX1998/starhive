@@ -183,6 +183,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             if (cfg.systemEngines?.agy?.enabled === false) return null
             return agentConfigRef.configDirFor(rev, 'agy')
           },
+          resolveEngineEnv: kind => agentConfigRef?.resolveTuiEnv(kind) ?? null,
           ...(tmuxManaged
             ? {
                 managed: true,

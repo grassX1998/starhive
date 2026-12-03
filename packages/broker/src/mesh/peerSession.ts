@@ -17,6 +17,7 @@ import {
 } from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
 import type { EngineLoginManager, EngineManager } from '../engines/index.js'
 import type { SystemEngineProbe } from '../engines/system.js'
@@ -84,6 +85,7 @@ export interface DeviceRuntimeDeps {
   webController?: WebConfigController | null
   tailnetPolicy?: BrokerTailnetPolicyService | null
   workspace?: WorkspaceRuntime | null
+  workspaceAgentConfig?: WorkspaceAgentConfigService | null
 }
 
 /**
@@ -195,6 +197,7 @@ export class PeerSession {
         peerDeviceId: this.peerDeviceId,
         tailnetPolicy: this.runtime.deps.tailnetPolicy ?? null,
         workspace: this.runtime.deps.workspace ?? null,
+        workspaceAgentConfig: this.runtime.deps.workspaceAgentConfig ?? null,
         updater: this.runtime.deps.updater,
       })
     }
@@ -308,6 +311,10 @@ export class DeviceRuntime {
 
   setTailnetPolicy(service: BrokerTailnetPolicyService | null): void {
     this.deps.tailnetPolicy = service
+  }
+
+  setWorkspaceAgentConfig(service: WorkspaceAgentConfigService | null): void {
+    this.deps.workspaceAgentConfig = service
   }
 
   createSession(options: PeerSessionOptions): PeerSession {

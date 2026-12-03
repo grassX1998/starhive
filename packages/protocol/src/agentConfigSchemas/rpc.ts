@@ -11,7 +11,10 @@ import {
   modelProtocolSchema,
   skillFileSchema,
   utf8ByteLength,
+  type AgentConfig,
   type AgentTextBlob,
+  type McpTransport,
+  type SkillEnvOverrideValue,
 } from './model.js'
 import {
   effectiveAgentConfigSchema,
@@ -248,7 +251,7 @@ export type AgentConfigModelTestResponse = z.infer<typeof agentConfigModelTestRe
 export const agentConfigScanBodySchema = emptyObjectSchema
 
 /**
- * 有效配置引用的全部 secretId（model.keySecret、providers[*].keySecret 与 MCP env/header 的 secret 值）。
+ * 有效配置引用的全部 secretId（model.keySecret、providers[*].keySecret、MCP env/header 与 Skill env 的 secret 值）。
  * apply 的 secrets 必须是它的子集；缺失引用允许（由 host 报 auth）。
  */
 export function collectSecretRefs(config: EffectiveAgentConfig): string[] {
@@ -263,6 +266,70 @@ export function collectSecretRefs(config: EffectiveAgentConfig): string[] {
     if (values === undefined) continue
     for (const value of Object.values(values)) {
       if ('secret' in value) refs.add(value.secret.secretId)
+    }
+  }
+  for (const skill of config.skills) {
+    if (skill.env === undefined) continue
+    for (const value of Object.values(skill.env)) {
+      if ('secret' in value) refs.add(value.secret.secretId)
+    }
+  }
+  return [...refs].sort()
+}
+
+/**
+ * 收集整份 `AgentConfig`（含全局、按设备筛选的 Skill 与所有 `deviceOverrides`）引用的全部 secretId，
+ * 供控制面/Web 列出密钥状态与清理未引用密钥。
+ */
+export function collectAllAgentConfigSecretRefs(config: AgentConfig): string[] {
+  const refs = new Set<string>()
+  refs.add(config.model.keySecret.secretId)
+  for (const provider of config.providers ?? []) {
+    refs.add(provider.keySecret.secretId)
+  }
+  for (const server of config.mcp) {
+    const values =
+      server.transport.type === 'stdio' ? server.transport.env : server.transport.headers
+    if (values === undefined) continue
+    for (const value of Object.values(values)) {
+      if ('secret' in value) refs.add(value.secret.secretId)
+    }
+  }
+  for (const skill of config.skills) {
+    if (skill.env === undefined) continue
+    for (const value of Object.values(skill.env)) {
+      if ('secret' in value) refs.add(value.secret.secretId)
+    }
+  }
+  for (const source of config.skillSources ?? []) {
+    if (source.auth?.type === 'token') {
+      refs.add(source.auth.secret.secretId)
+    }
+  }
+  for (const overrides of Object.values(config.deviceOverrides)) {
+    for (const [key, override] of Object.entries(overrides)) {
+      if (override.mode !== 'custom' || override.fields === undefined) continue
+      if (key === 'model') {
+        const keySecret = override.fields.keySecret as { secretId?: unknown } | undefined
+        if (typeof keySecret?.secretId === 'string') refs.add(keySecret.secretId)
+      } else if (key.startsWith('mcp:')) {
+        const transport = override.fields.transport as McpTransport | undefined
+        if (transport !== undefined) {
+          const values = transport.type === 'stdio' ? transport.env : transport.headers
+          if (values !== undefined) {
+            for (const value of Object.values(values)) {
+              if ('secret' in value) refs.add(value.secret.secretId)
+            }
+          }
+        }
+      } else if (key.startsWith('skill:')) {
+        const env = override.fields.env as Record<string, SkillEnvOverrideValue> | undefined
+        if (env !== undefined) {
+          for (const value of Object.values(env)) {
+            if (value !== null && 'secret' in value) refs.add(value.secret.secretId)
+          }
+        }
+      }
     }
   }
   return [...refs].sort()

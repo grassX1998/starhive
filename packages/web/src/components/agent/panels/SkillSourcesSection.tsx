@@ -1,18 +1,32 @@
-import { ENGINE_NAMES, type EngineName, type SkillRepoSource } from '@starhive/protocol'
+import {
+  ENGINE_NAMES,
+  isSkillSourceSubscribedOnDevice,
+  type EngineName,
+  type SkillRepoSource,
+} from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
 import { AGENT_UI, relativeTime } from '../../../copy'
 import { Icon } from '../../../icons'
-import { FieldRow, SecretField, SegControl } from '../AgentConfigFields'
+import {
+  DeviceMultiSelect,
+  FieldRow,
+  SecretField,
+  SegControl,
+  SyncDeviceSelect,
+} from '../AgentConfigFields'
 import {
   ENGINE_LABEL,
   isGlobalScope,
   skillSourceTokenSecretId,
   withNewSkillSource,
+  withSkillSourceDevices,
+  withSkillSourceDeviceSubscription,
+  withSkillSourceSyncDevice,
   withUpdatedSkillSource,
   withoutSkillSource,
 } from '../../../state/agent'
-import type { AgentPanelContext } from './shared'
+import { deviceHost, type AgentPanelContext } from './shared'
 
 const AUTO_SYNC_OPTIONS: ReadonlyArray<readonly [string, string]> = [
   ['', AGENT_UI.skills.sourcesAutoSyncOff],
@@ -29,6 +43,11 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
   const [syncingIds, setSyncingIds] = useState<Record<string, boolean>>({})
   const globalScope = isGlobalScope(ctx.scope)
   const editable = ctx.canWrite && globalScope
+  const knownDeviceIds = ctx.devices.map(d => d.deviceId)
+
+  const legacyOnlineHosts = ctx.devices
+    .filter(d => d.status === 'online' && ctx.deviceStatus[d.deviceId]?.supportsV6 === false)
+    .map(d => d.hostname)
 
   const updateSource = (
     sourceId: string,
@@ -98,8 +117,29 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
       {!globalScope ? (
         <div className="ovbar" role="note">
           <div className="l">
-            Git 仓库源在全局范围统一配置
-            <small>切换到「全局 · 所有设备」可新增、编辑或同步仓库源；同步后的 Skills 可在单设备范围单独启停。</small>
+            当前正在查看 <b>{ctx.host}</b> 的仓库源订阅状态
+            <small>
+              可在此快速为本机订阅或取消订阅各仓库源；如需修改仓库地址、凭据或执行拉取节点，请切换到全局范围。
+            </small>
+          </div>
+          {ctx.onChangeScope !== undefined ? (
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => ctx.onChangeScope?.('global')}
+            >
+              {AGENT_UI.skills.sourcesSwitchGlobal}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {legacyOnlineHosts.length > 0 ? (
+        <div className="ovbar warn" role="note">
+          <Icon name="warn" />
+          <div className="l">
+            {AGENT_UI.skills.sourcesV6UpgradeWarnTitle}
+            <small>{AGENT_UI.skills.sourcesV6UpgradeWarnBody(legacyOnlineHosts)}</small>
           </div>
         </div>
       ) : null}
@@ -130,6 +170,12 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
               : skillSourceTokenSecretId(source.id)
           const syncing = syncingIds[source.id] === true
           const lastSync = source.lastSync
+          const devicesMode: 'all' | 'selected' = source.devices === undefined ? 'all' : 'selected'
+          const isDeviceSubscribed = !globalScope && isSkillSourceSubscribedOnDevice(source, ctx.scope)
+          const syncedByHost =
+            lastSync?.syncedByDeviceId !== undefined
+              ? deviceHost(ctx, lastSync.syncedByDeviceId)
+              : undefined
 
           return (
             <div
@@ -143,6 +189,13 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
             >
               <div className="plugin-head-row" style={{ marginBottom: 10 }}>
                 <b className="mono">{source.name || source.id}</b>
+                {!globalScope ? (
+                  <span className={`ovtag ${isDeviceSubscribed ? 'sub' : 'unsub'}`}>
+                    {isDeviceSubscribed
+                      ? AGENT_UI.skills.sourcesDeviceSubscribed
+                      : AGENT_UI.skills.sourcesDeviceUnsubscribed}
+                  </span>
+                ) : null}
                 {lastSync?.commit !== undefined ? (
                   <span className="ovtag mono">{lastSync.commit.slice(0, 8)}</span>
                 ) : null}
@@ -150,6 +203,28 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                   <span className="ovtag">{lastSync.skillIds.length} Skills</span>
                 ) : null}
                 <span className="grow" />
+                {!globalScope ? (
+                  <button
+                    type="button"
+                    className={`btn sm${isDeviceSubscribed ? '' : ' pri'}`}
+                    disabled={!ctx.canWrite}
+                    onClick={() =>
+                      ctx.patch(draft =>
+                        withSkillSourceDeviceSubscription(
+                          draft,
+                          source.id,
+                          ctx.scope,
+                          !isDeviceSubscribed,
+                          knownDeviceIds,
+                        ),
+                      )
+                    }
+                  >
+                    {isDeviceSubscribed
+                      ? AGENT_UI.skills.sourcesUnsubscribeThisDevice
+                      : AGENT_UI.skills.sourcesSubscribeThisDevice}
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="btn sm"
@@ -182,6 +257,9 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                     {lastSync.error !== undefined ? (
                       <>
                         同步失败
+                        {syncedByHost !== undefined
+                          ? `（${AGENT_UI.skills.sourcesSyncedBy(syncedByHost)}）`
+                          : ''}
                         <small>{lastSync.error}</small>
                       </>
                     ) : (
@@ -191,6 +269,9 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                           已同步 {lastSync.skillIds.length} 个 Skill
                           {lastSync.commit !== undefined
                             ? ` · commit ${lastSync.commit.slice(0, 8)}`
+                            : ''}
+                          {syncedByHost !== undefined
+                            ? ` · ${AGENT_UI.skills.sourcesSyncedBy(syncedByHost)}`
                             : ''}
                         </small>
                       </>
@@ -265,6 +346,62 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                 />
               </FieldRow>
 
+              <FieldRow label={AGENT_UI.skills.sourcesDevicesLabel}>
+                <SegControl
+                  value={devicesMode}
+                  options={[
+                    ['all', AGENT_UI.skills.sourcesDevicesAll],
+                    ['selected', AGENT_UI.skills.sourcesDevicesSelected],
+                  ]}
+                  disabled={!editable}
+                  label={`${AGENT_UI.skills.sourcesDevicesLabel} ${source.id}`}
+                  onChange={choice =>
+                    ctx.patch(draft =>
+                      withSkillSourceDevices(draft, source.id, choice === 'all' ? undefined : []),
+                    )
+                  }
+                />
+                {devicesMode === 'selected' ? (
+                  <>
+                    <DeviceMultiSelect
+                      devices={ctx.devices}
+                      selectedIds={source.devices ?? []}
+                      disabled={!editable}
+                      label={`${AGENT_UI.skills.sourcesDevicesLabel}选择 ${source.id}`}
+                      {...(ctx.deviceRoles !== undefined ? { roles: ctx.deviceRoles } : {})}
+                      onChange={nextIds =>
+                        ctx.patch(draft => withSkillSourceDevices(draft, source.id, nextIds))
+                      }
+                    />
+                    {(source.devices ?? []).length === 0 ? (
+                      <div className="ovbar warn" role="note" style={{ marginTop: 8 }}>
+                        <Icon name="warn" />
+                        <div className="l">
+                          {AGENT_UI.skills.sourcesDevicesPausedTitle}
+                          <small>{AGENT_UI.skills.sourcesDevicesPausedBody}</small>
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
+              </FieldRow>
+
+              <FieldRow
+                label={AGENT_UI.skills.sourcesSyncDeviceLabel}
+                hint={AGENT_UI.skills.sourcesSyncDeviceHint}
+              >
+                <SyncDeviceSelect
+                  devices={ctx.devices}
+                  value={source.syncDeviceId}
+                  disabled={!editable}
+                  label={`${AGENT_UI.skills.sourcesSyncDeviceLabel} ${source.id}`}
+                  {...(ctx.deviceRoles !== undefined ? { roles: ctx.deviceRoles } : {})}
+                  onChange={nextId =>
+                    ctx.patch(draft => withSkillSourceSyncDevice(draft, source.id, nextId))
+                  }
+                />
+              </FieldRow>
+
               <FieldRow label={AGENT_UI.skills.sourcesAuth}>
                 <SegControl
                   value={authType}
@@ -303,10 +440,13 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
               ) : null}
 
               <FieldRow label={AGENT_UI.skills.sourcesDefaultEngines}>
-                <div className="engs" role="group" aria-label={`${AGENT_UI.skills.sourcesDefaultEngines} ${source.id}`}>
+                <div
+                  className="engs"
+                  role="group"
+                  aria-label={`${AGENT_UI.skills.sourcesDefaultEngines} ${source.id}`}
+                >
                   {ENGINE_NAMES.map((engine: EngineName) => {
-                    const enabled =
-                      source.defaultEngines[engine]?.enabled ?? (engine === 'agy')
+                    const enabled = source.defaultEngines[engine]?.enabled ?? engine === 'agy'
                     return (
                       <button
                         key={engine}
