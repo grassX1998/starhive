@@ -1416,4 +1416,51 @@ describe('AgentConfigView', () => {
     expect(screen.getByText('codex/gpt-6.2-sol')).toBeInTheDocument()
     expect(screen.getByText('65ms')).toBeInTheDocument()
   })
+
+  it('Agents 总览支持配置与清空全局 Host Agent 默认模型（不影响引擎默认模型）', async () => {
+    const api = makeFakeApi(
+      makeConfig({
+        providers: [
+          {
+            id: 'magpie',
+            name: 'magpie',
+            baseUrl: 'https://magpie.example',
+            keySecret: { secretId: 'model.key' },
+            protocols: ['anthropic-messages', 'openai-chat'],
+            models: {
+              claude: [
+                { id: 'group/main', label: 'main', protocols: ['anthropic-messages'] },
+                { id: 'group/neon', label: 'neon', protocols: ['anthropic-messages'] },
+              ],
+            },
+          },
+        ],
+        engineAuth: {
+          claude: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
+        },
+      }),
+    )
+    renderView(api)
+    await waitForView()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+    const hostSelect = (await screen.findByRole('combobox', {
+      name: 'Host Agent 默认模型',
+    })) as HTMLSelectElement
+    expect(hostSelect.value).toBe('')
+    expect(Array.from(hostSelect.options).map(o => o.value)).toContain('magpie::group/neon')
+
+    fireEvent.change(hostSelect, { target: { value: 'magpie::group/neon' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(1))
+    expect(api.lastPut?.hostAgent).toEqual({
+      defaultModel: { providerId: 'magpie', model: 'group/neon' },
+    })
+    expect(api.lastPut?.engineAuth?.claude?.defaultModel).toBe('group/main')
+
+    fireEvent.change(hostSelect, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(2))
+    expect(api.lastPut?.hostAgent).toBeUndefined()
+  })
 })

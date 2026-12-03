@@ -26,6 +26,7 @@ import {
   engineCompat,
   engineUseSchema,
   hasAgentConfigV6,
+  hasAgentConfigV7,
   importScanSchema,
   instructionsSchema,
   mcpServerSchema,
@@ -33,12 +34,15 @@ import {
   modelServiceSchema,
   preserveAgentConfigV3OnLegacyPut,
   preserveAgentConfigV6OnLegacyPut,
+  preserveAgentConfigV7OnLegacyPut,
   projectAgentConfigWithoutModels,
   projectAgentConfigWithoutV3,
   projectAgentConfigWithoutV6,
+  projectAgentConfigWithoutV7,
   projectEffectiveAgentConfigWithoutModels,
   projectEffectiveAgentConfigWithoutV3,
   projectEffectiveAgentConfigWithoutV6,
+  projectEffectiveAgentConfigWithoutV7,
   resolveAgentConfig,
   secretRefSchema,
   skillFileSchema,
@@ -1183,5 +1187,40 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
       ],
     })
     expect(parsedTest.success).toBe(true)
+  })
+
+  it('agentConfig.v7 Host Agent 全局默认模型校验、有效配置透传与向后兼容投影/保留', () => {
+    expect(hasAgentConfigV7(['agentConfig.v7'])).toBe(true)
+    expect(hasAgentConfigV7(['agentConfig.v6'])).toBe(false)
+
+    const cfg = makeConfig({
+      hostAgent: {
+        defaultModel: { providerId: 'magpie', model: 'group/neon' },
+      },
+    })
+    expect(agentConfigSchema.safeParse(cfg).success).toBe(true)
+
+    const badHostAgent = {
+      ...cfg,
+      hostAgent: { defaultModel: { providerId: 'magpie', model: 'group/neon', extra: 1 } },
+    }
+    expect(agentConfigSchema.safeParse(badHostAgent).success).toBe(false)
+
+    const effective = resolveAgentConfig(cfg, 'dev-1')
+    expect(effectiveAgentConfigSchema.safeParse(effective).success).toBe(true)
+    expect(effective.hostAgent).toEqual({
+      defaultModel: { providerId: 'magpie', model: 'group/neon' },
+    })
+
+    const projectedWeb = projectAgentConfigWithoutV7(cfg)
+    expect(projectedWeb.hostAgent).toBeUndefined()
+
+    const preserved = preserveAgentConfigV7OnLegacyPut(projectedWeb, cfg)
+    expect(preserved.hostAgent).toEqual({
+      defaultModel: { providerId: 'magpie', model: 'group/neon' },
+    })
+
+    const projectedBroker = projectEffectiveAgentConfigWithoutV7(effective)
+    expect(projectedBroker.hostAgent).toBeUndefined()
   })
 })

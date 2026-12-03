@@ -12,6 +12,7 @@ import {
   engineAuthConfigSchema,
   engineAuthMapSchema,
   engineUseMapSchema,
+  hostAgentConfigSchema,
   instructionsObjectSchema,
   mcpServerSchema,
   modelServiceSchema,
@@ -69,6 +70,8 @@ const effectiveAgentConfigObjectSchema = z
     opencode: opencodePluginConfigSchema.optional(),
     /** agentConfig.v4：内置 Skills 在本设备的启停解析结果（缺省 = 全部启用）。 */
     builtinSkills: effectiveBuiltinSkillsSchema.optional(),
+    /** agentConfig.v7：Host Agent 全局默认模型配置。 */
+    hostAgent: hostAgentConfigSchema.optional(),
   })
   .strict()
 
@@ -326,6 +329,7 @@ export function resolveAgentConfig(config: AgentConfig, deviceId: string): Effec
     ...(engineAuth === undefined ? {} : { engineAuth }),
     ...(config.opencode === undefined ? {} : { opencode: config.opencode }),
     ...(builtinSkills === undefined ? {} : { builtinSkills }),
+    ...(config.hostAgent === undefined ? {} : { hostAgent: config.hostAgent }),
   }
 }
 

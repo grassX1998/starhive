@@ -11,6 +11,7 @@ import {
   enabledEnginesForDevice,
   engineAuthInScope,
   fieldValue,
+  hostAgentDefaultModelOptions,
   inferSkillRelativePath,
   isFieldOverridden,
   isEmptyConfig,
@@ -33,6 +34,7 @@ import {
   withEngineAuthDeviceMode,
   withEngineAuthInScope,
   withEngineToggle,
+  withHostAgentDefaultModel,
   withInstructionEngineAppend,
   withInstructions,
   withItemField,
@@ -565,6 +567,63 @@ describe('Agent 配置纯数据', () => {
     expect(isValidSkillRelativePath('../escape.py')).toBe(false)
     expect(isLikelyExecutableSkillFile('scripts/helper')).toBe(true)
     expect(isLikelyExecutableSkillFile('references/doc.md')).toBe(false)
+  })
+
+  it('hostAgentDefaultModelOptions 与 withHostAgentDefaultModel 正确过滤协议、追踪脏键并在删除 Provider 时清理引用', () => {
+    const base: AgentConfig = {
+      ...sampleConfig(),
+      providers: [
+        {
+          id: 'alt',
+          name: 'Alt',
+          baseUrl: 'https://alt.example',
+          keySecret: { secretId: 'provider.alt.key' },
+          protocols: ['openai-chat'],
+          models: {
+            opencode: [{ id: 'gpt-4o-mini', label: 'GPT-4o mini', protocols: ['openai-chat'] }],
+          },
+        },
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: 'https://magpie.example',
+          keySecret: { secretId: 'model.key' },
+          protocols: ['anthropic-messages', 'openai-responses'],
+          models: {
+            claude: [
+              { id: 'group/neon', label: 'neon', protocols: ['anthropic-messages'] },
+              { id: 'codex/only-resp', label: 'resp', protocols: ['openai-responses'] },
+            ],
+          },
+        },
+      ],
+    }
+
+    const opts = hostAgentDefaultModelOptions(base)
+    expect(opts.map(o => `${o.providerId}:${o.model}`)).toEqual([
+      'magpie:group/neon',
+      'alt:gpt-4o-mini',
+    ])
+
+    const withNeon = withHostAgentDefaultModel(base, {
+      providerId: 'magpie',
+      model: 'group/neon',
+    })
+    expect(withNeon.hostAgent).toEqual({
+      defaultModel: { providerId: 'magpie', model: 'group/neon' },
+    })
+    expect(changedKeys(base, withNeon)).toContain('hostAgent')
+
+    const cleared = withHostAgentDefaultModel(withNeon, undefined)
+    expect(cleared.hostAgent).toBeUndefined()
+    expect(changedKeys(base, cleared)).toEqual([])
+
+    const withAlt = withHostAgentDefaultModel(base, {
+      providerId: 'alt',
+      model: 'gpt-4o-mini',
+    })
+    const afterRemoveAlt = withoutProvider(withAlt, 'alt')
+    expect(afterRemoveAlt.hostAgent).toBeUndefined()
   })
 })
 

@@ -192,18 +192,11 @@ export function listHostLlmModels(
   return result
 }
 
-/**
- * 解析 Host Agent 本次请求使用的 Provider 路由（BaseURL + 协议 + 内存 API Key + 模型）。
- * 优先尊重显式选择；未指定 providerId 但指定 model 时按目录反查；否则优先 `magpie` Provider。
- */
-export function resolveHostLlmRoute(
-  config: EffectiveAgentConfig | null,
+function resolveRouteInternal(
+  config: EffectiveAgentConfig,
   secrets: ReadonlyMap<string, string>,
   selection?: HostAgentModelSelection,
 ): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string } {
-  if (config === null) {
-    return { ok: false, reason: '未下发 Agent 模型配置（请先在设置中配置 Provider 与密钥）' }
-  }
   const providers = effectiveProvidersOf(toResolveInput(config))
   if (providers.length === 0) {
     return { ok: false, reason: '未配置任何可用的模型 Provider' }
@@ -282,4 +275,32 @@ export function resolveHostLlmRoute(
       ...(entry?.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
     },
   }
+}
+
+/**
+ * 解析 Host Agent 本次请求使用的 Provider 路由（BaseURL + 协议 + 内存 API Key + 模型）。
+ * 优先级：单 Agent 显式选择 > 全局 `hostAgent.defaultModel`（不可用时自动降级）> 优先 `magpie` Provider。
+ */
+export function resolveHostLlmRoute(
+  config: EffectiveAgentConfig | null,
+  secrets: ReadonlyMap<string, string>,
+  selection?: HostAgentModelSelection,
+): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string } {
+  if (config === null) {
+    return { ok: false, reason: '未下发 Agent 模型配置（请先在设置中配置 Provider 与密钥）' }
+  }
+  const hasExplicitSelection =
+    selection?.providerId !== undefined || (selection?.model?.trim().length ?? 0) > 0
+  if (!hasExplicitSelection) {
+    const globalDefault = config.hostAgent?.defaultModel
+    const hasGlobalDefault =
+      globalDefault?.providerId !== undefined || (globalDefault?.model?.trim().length ?? 0) > 0
+    if (hasGlobalDefault) {
+      const configured = resolveRouteInternal(config, secrets, globalDefault)
+      if (configured.ok) return configured
+      const fallback = resolveRouteInternal(config, secrets)
+      return fallback.ok ? fallback : configured
+    }
+  }
+  return resolveRouteInternal(config, secrets, selection)
 }
