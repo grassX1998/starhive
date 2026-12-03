@@ -4,6 +4,7 @@ import type { ChatCatalogFeature, ChatSummary } from '@starhive/protocol'
 
 import type { GitDiffBranchResult } from '../../conn/types'
 import type { UiConnection } from '../../conn/UiConnection'
+import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { ScrollPane } from '../../layout'
 import { foldChatStreamEvents, type ChatItem } from '../../state/chatStore'
@@ -381,6 +382,17 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
     [connection, doc.targetChatId, doc.targetNodeId],
   )
 
+  const lastItem = items[items.length - 1]
+  const lastDigest =
+    lastItem === undefined
+      ? ''
+      : lastItem.kind === 'tool'
+        ? `${lastItem.toolId}:${lastItem.status}:${lastItem.output?.length ?? 0}`
+        : 'text' in lastItem
+          ? `${lastItem.kind}:${lastItem.text.length}`
+          : lastItem.kind
+  const scrollSignature = `${sessionKey}:${items.length}:${lastDigest}`
+
   return (
     <div className="subtask-viewer" aria-label={`只读查看 Subtask ${doc.name}`}>
       <div className="subtask-viewer-banner" role="note">
@@ -476,7 +488,20 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
               }
             />
           ) : (
-            <ScrollPane className="child-viewer-scroll">
+            <ScrollPane
+              focusable
+              ariaLabel="Subtask 执行记录"
+              className="ed-child-view child-viewer-scroll"
+              scrollerClassName="ed-child-scroll"
+              contentClassName="ed-child-body"
+              stickyBottom={{
+                key: sessionKey,
+                initialPinned: running,
+                signature: scrollSignature,
+                jumpLabel: CHAT_UI.jumpToBottom,
+                jumpIcon: <Icon name="chev" className="chev dn" />,
+              }}
+            >
               {hasMore ? (
                 <div className="subtask-older-wrap">
                   <Button
@@ -548,7 +573,12 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
                   )
                 })}
               </div>
-              <ScrollPane className="subtask-diff-view">
+              <ScrollPane
+                focusable
+                ariaLabel="Subtask 变更 Diff"
+                className="subtask-diff-view"
+                scrollerClassName="subtask-diff-scroll"
+              >
                 {selectedFile === null ? (
                   <EmptyState icon="diff" description="选择左侧文件查看变更详情" />
                 ) : selectedFile.loading ? (
@@ -567,7 +597,14 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
               </ScrollPane>
             </div>
           ) : fallbackPatch !== null ? (
-            <ScrollPane className="subtask-diff-view">{renderUnifiedPatch(fallbackPatch)}</ScrollPane>
+            <ScrollPane
+              focusable
+              ariaLabel="Subtask 变更 Diff"
+              className="subtask-diff-view"
+              scrollerClassName="subtask-diff-scroll"
+            >
+              {renderUnifiedPatch(fallbackPatch)}
+            </ScrollPane>
           ) : (
             <EmptyState
               icon="diff"
