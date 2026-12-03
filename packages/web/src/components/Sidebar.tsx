@@ -1,5 +1,4 @@
 import type {
-  ChatEngine,
   ChatSummary,
   DeviceSummary,
   SessionInfo,
@@ -23,7 +22,6 @@ import {
   writeChatSeenSeq,
 } from './chat/chatCache'
 import type { ProjectMark } from './ProjectStatusDot'
-import { SidebarCreateMenu, type ProjectCreateMenuState } from './sidebar/SidebarCreateMenu'
 import { latestUpdateFor } from './sidebar/SidebarDeviceMarker'
 import { SidebarDeviceNode } from './sidebar/SidebarDeviceNode'
 import { SidebarTaskQueue } from './sidebar/SidebarTaskQueue'
@@ -62,7 +60,6 @@ export interface SidebarProps {
   projectChats?: Record<string, ChatSummary[]>
   deviceChats?: Record<string, ChatSummary[]>
   loadedChatDevices?: ReadonlySet<string>
-  enabledEnginesByDevice?: Record<string, ReadonlySet<ChatEngine>>
   workspaces?: Record<string, WorkspaceState>
   projectOrder: string[]
   sessionOrder?: readonly string[]
@@ -78,7 +75,6 @@ export interface SidebarProps {
   onActivateDevice?: (deviceId: string) => void
   onActivateProject: (key: string) => void
   onActivateProjectChat?: (key: string, chatId: string) => void
-  onCreateProjectChat?: (key: string, engine: ChatEngine) => void
   onStartTaskDraft?: (key: string) => void
   onArchiveProjectChat?: (key: string, chat: ChatSummary) => void
   onActivateLoose: (deviceId: string, session: SessionInfo) => void
@@ -113,7 +109,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
   const [seenVersion, setSeenVersion] = useState(0)
   const sidebarTab = props.sidebarTab ?? localSidebarTab
   const taskScope = props.taskQueueScope ?? localTaskScope
-  const [createMenu, setCreateMenu] = useState<ProjectCreateMenuState | null>(null)
 
   useEffect(() => subscribeChatSeenSeq(() => setSeenVersion(version => version + 1)), [])
 
@@ -142,7 +137,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
   }, [activeChatKey, props.projectChats])
 
   const setSidebarTab = (next: SidebarTab): void => {
-    setCreateMenu(null)
     writeSidebarTab(next)
     if (props.onSidebarTabChange !== undefined) props.onSidebarTabChange(next)
     else setLocalSidebarTab(next)
@@ -225,9 +219,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
           return version === undefined ? [] : [{ deviceId: device.deviceId, version }]
         })
       : []
-
-  const canCreateAnySession =
-    props.onCreateProjectChat !== undefined || props.onStartTaskDraft !== undefined
 
   return (
     <aside className="side" aria-label="设备与会话">
@@ -381,12 +372,10 @@ export function Sidebar(props: SidebarProps): ReactNode {
                   projectOpen={projectOpen}
                   looseExpanded={looseExpanded}
                   hints={props.hints}
-                  createMenuKey={createMenu?.key ?? null}
                   altPrefix={ALT}
                   {...(props.sessionOrder === undefined
                     ? {}
                     : { sessionOrder: props.sessionOrder })}
-                  canCreateAnySession={canCreateAnySession}
                   onToggleDevice={() => props.onToggleDevice(device.deviceId)}
                   {...(props.onActivateDevice === undefined
                     ? {}
@@ -406,15 +395,12 @@ export function Sidebar(props: SidebarProps): ReactNode {
                     ? {}
                     : { onArchiveProjectChat: props.onArchiveProjectChat })}
                   onProjectMenu={props.onProjectMenu}
-                  {...(!canCreateAnySession
+                  {...(props.onStartTaskDraft === undefined
                     ? {}
                     : {
-                        onOpenCreateMenu: (key, projectName, anchor, anchorEl) => {
-                          if (createMenu?.key === key) {
-                            setCreateMenu(null)
-                            return
-                          }
-                          setCreateMenu({ key, projectName, device, anchor, anchorEl })
+                        onStartTaskDraft: (key: string) => {
+                          setProjectExpanded(key, true)
+                          props.onStartTaskDraft?.(key)
                         },
                       })}
                   onAddProject={path => props.onAddProject(device.deviceId, path)}
@@ -499,20 +485,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
           <Icon name="gear" />
         </IconButton>
       </div>
-      <SidebarCreateMenu
-        menu={createMenu}
-        canWrite={props.canWrite}
-        connection={props.connection}
-        {...(props.enabledEnginesByDevice === undefined
-          ? {}
-          : { enabledEnginesByDevice: props.enabledEnginesByDevice })}
-        onClose={() => setCreateMenu(null)}
-        onExpandProject={key => setProjectExpanded(key, true)}
-        {...(props.onStartTaskDraft === undefined ? {} : { onStartTaskDraft: props.onStartTaskDraft })}
-        {...(props.onCreateProjectChat === undefined
-          ? {}
-          : { onCreateProjectChat: props.onCreateProjectChat })}
-      />
     </aside>
   )
 }

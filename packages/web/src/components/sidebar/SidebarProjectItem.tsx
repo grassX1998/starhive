@@ -3,7 +3,6 @@ import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 're
 
 import { CHAT_UI, KIND_LABEL, TASK_CI_UI, TASK_UI, basename } from '../../copy'
 import { Icon } from '../../icons'
-import type { FloatingRectAnchor } from '../../layout'
 import { projectKey, type ProjectSessionGroup } from '../../state/projects'
 import { readChatSeenSeqRecord, writeChatSeenSeq } from '../chat/chatCache'
 import { SessionStatusIcon } from '../chat/SessionStatusIcon'
@@ -20,7 +19,6 @@ export interface SidebarProjectItemProps {
   expanded: boolean
   activeChatId: string | null
   canCreateSession: boolean
-  createMenuOpen: boolean
   altPrefix: string
   sessionOrder: readonly string[] | undefined
   onSetExpanded: (open: boolean) => void
@@ -29,7 +27,7 @@ export interface SidebarProjectItemProps {
   onArchiveProjectChat?: (chat: ChatSummary) => void
   onJumpToParentTask?: (parentProjectKey: string, parentChatId: string) => void
   onProjectMenu: (event: ReactMouseEvent) => void
-  onOpenCreateMenu?: (projectName: string, anchor: FloatingRectAnchor, anchorEl: HTMLButtonElement) => void
+  onStartTaskDraft?: () => void
 }
 
 export function SidebarProjectItem({
@@ -42,7 +40,6 @@ export function SidebarProjectItem({
   expanded,
   activeChatId,
   canCreateSession,
-  createMenuOpen,
   altPrefix,
   sessionOrder,
   onSetExpanded,
@@ -51,7 +48,7 @@ export function SidebarProjectItem({
   onArchiveProjectChat,
   onJumpToParentTask,
   onProjectMenu,
-  onOpenCreateMenu,
+  onStartTaskDraft,
 }: SidebarProjectItemProps): ReactNode {
   const name = basename(item.path)
   const parent = basename(item.path.slice(0, item.path.lastIndexOf('/')))
@@ -108,30 +105,17 @@ export function SidebarProjectItem({
           {duplicate ? <small>{parent}</small> : null}
         </span>
         {expandedProject ? <span className="prj-cnt">{totalSessions}</span> : <ProjectStatusDot marks={marks} />}
-        {onOpenCreateMenu !== undefined ? (
+        {onStartTaskDraft !== undefined ? (
           <button
             type="button"
             className="ib prj-add"
             title={CHAT_UI.newChat}
             aria-label={`在 ${name} 中${CHAT_UI.newChat}`}
-            aria-haspopup="menu"
-            aria-expanded={createMenuOpen}
             disabled={!canCreateSession}
             onClick={event => {
               event.stopPropagation()
               if (!canCreateSession) return
-              const target = event.currentTarget
-              const rect = target.getBoundingClientRect()
-              onOpenCreateMenu(
-                name,
-                {
-                  left: rect.left,
-                  top: rect.top,
-                  right: rect.right,
-                  bottom: rect.bottom,
-                },
-                target,
-              )
+              onStartTaskDraft()
             }}
           >
             <Icon name="plus" />

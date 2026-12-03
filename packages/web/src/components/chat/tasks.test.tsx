@@ -1041,7 +1041,7 @@ describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {
     expect(onOpenDiff).toHaveBeenCalledWith('src/task.ts', 'MERGE_BASE', 'main')
   })
 
-  it('Sidebar 区分 Tasks (Worktree) 与 Sessions (主目录)，+ 菜单提供新建 Task 入口', () => {
+  it('Sidebar 区分 Tasks (Worktree) 与 Sessions (主目录)，点击 + 直接进入新建草稿页', () => {
     const device = makeDevice({
       deviceId: 'd-1',
       hostname: 'alpha',
@@ -1099,7 +1099,6 @@ describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {
         orphans={[]}
         onToggleDevice={vi.fn()}
         onActivateProject={vi.fn()}
-        onCreateProjectChat={vi.fn()}
         onStartTaskDraft={onStartTaskDraft}
         onActivateLoose={vi.fn()}
         onOpenFolder={vi.fn()}
@@ -1125,7 +1124,7 @@ describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {
     expect(screen.queryByRole('region', { name: '任务优先队列' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: '在 starhive 中新建对话' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '新建 Task（独立 Worktree）' }))
+    expect(screen.queryByRole('menu')).toBeNull()
     expect(onStartTaskDraft).toHaveBeenCalledWith(key)
 
     // 切到「任务」Tab 直接展示任务优先队列且隐藏设备树

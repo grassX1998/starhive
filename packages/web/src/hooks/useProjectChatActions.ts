@@ -1,7 +1,6 @@
-import type { ChatEngine, ChatSummary, DeviceSummary } from '@starhive/protocol'
+import type { ChatSummary, DeviceSummary } from '@starhive/protocol'
 import { useCallback, useRef, useState, type MutableRefObject } from 'react'
 
-import { engineState, modesForEngine, writeLastEngine } from '../components/chat/chatCache'
 import type { ProjectWorkspaceHandle } from '../components/project/ProjectWorkspace'
 import { formatArchiveToast, hasUnarchivedSubtasksForChat } from '../components/shell/appHelpers'
 import type { TaskArchiveResult } from '../conn/types'
@@ -36,17 +35,15 @@ export interface UseProjectChatActionsParams {
   projectChatsByKey: Record<string, ChatSummary[]>
   chatsByDevice: Record<string, ChatSummary[]>
   loadedChatDevices: ReadonlySet<string>
-  now: () => number
   activateProject: (key: string, options?: { keepActiveChat?: boolean }) => void
   patchProject: (key: string, patch: WorkspacePatch) => void
-  upsertChat: (deviceId: string, summary: ChatSummary) => void
   removeChat: (deviceId: string, chatId: string) => void
   refreshDeviceChats: (deviceId: string) => void
   refreshSessions: (device: DeviceSummary, force: boolean) => Promise<void>
   showToast: (message: string) => void
 }
 
-/** 管理 Task 草稿队列、项目对话创建以及普通/级联归档状态机。 */
+/** 管理 Task 草稿队列以及普通/级联归档状态机。 */
 export function useProjectChatActions({
   connectionRef,
   wsRef,
@@ -54,10 +51,8 @@ export function useProjectChatActions({
   projectChatsByKey,
   chatsByDevice,
   loadedChatDevices,
-  now,
   activateProject,
   patchProject,
-  upsertChat,
   removeChat,
   refreshDeviceChats,
   refreshSessions,
@@ -99,58 +94,6 @@ export function useProjectChatActions({
       patchProject(key, { activeChatId: chatId, layout: { chatCollapsed: false } })
     },
     [activateProject, dismissTaskDraft, patchProject],
-  )
-
-  const handleCreateProjectChat = useCallback(
-    (key: string, engine: ChatEngine): void => {
-      const conn = connectionRef.current
-      const ref = parseProjectKey(key)
-      if (conn === null || ref === undefined) return
-      const device = wsRef.current.devices.find(item => item.deviceId === ref.deviceId)
-      if (device === undefined || device.status !== 'online') return
-      if (engineState(device, engine) !== 'ready') {
-        showToast(CHAT_UI.engineNotReady)
-        return
-      }
-      void conn
-        .createChat(ref.deviceId, engine, ref.path)
-        .then(result => {
-          writeLastEngine(engine)
-          const nowIso = new Date(now()).toISOString()
-          upsertChat(ref.deviceId, {
-            chatId: result.chatId,
-            engine,
-            cwd: ref.path,
-            mode: modesForEngine(engine)[0] ?? 'default',
-            turnState: 'idle',
-            pendingApprovals: 0,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-            lastSeq: 0,
-          })
-          activateProject(key, { keepActiveChat: true })
-          patchProject(key, {
-            activeChatId: result.chatId,
-            layout: { chatCollapsed: false },
-          })
-          refreshDeviceChats(ref.deviceId)
-          window.setTimeout(() => {
-            workspaceHandles.current.get(key)?.focusChat()
-          }, 0)
-        })
-        .catch(() => showToast(CHAT_UI.createFailed))
-    },
-    [
-      activateProject,
-      connectionRef,
-      now,
-      patchProject,
-      refreshDeviceChats,
-      showToast,
-      upsertChat,
-      workspaceHandles,
-      wsRef,
-    ],
   )
 
   const syncArchivedChats = useCallback(
@@ -275,7 +218,6 @@ export function useProjectChatActions({
     handleStartTaskDraft,
     dismissTaskDraft,
     openProjectChat,
-    handleCreateProjectChat,
     syncArchivedChats,
     handleArchiveProjectChat,
     confirmArchiveChat,

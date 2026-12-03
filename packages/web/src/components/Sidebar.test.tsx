@@ -372,7 +372,7 @@ describe('Sidebar：设备 → 项目', () => {
       updatedAt: '2026-11-23T06:09:00Z',
       lastSeq: 1,
     }
-    const onCreateProjectChat = vi.fn()
+    const onStartTaskDraft = vi.fn()
     const onArchiveProjectChat = vi.fn()
     const baseProps = makeProps(device, {
       active: { type: 'project', key: k1 },
@@ -385,7 +385,7 @@ describe('Sidebar：设备 → 项目', () => {
         }),
       ],
       projectChats: { [k1]: [chat1], [k2]: [chat2] },
-      onCreateProjectChat,
+      onStartTaskDraft,
       onArchiveProjectChat,
     })
 
@@ -398,11 +398,10 @@ describe('Sidebar：设备 → 项目', () => {
     expect(screen.getByText('会话一')).toBeInTheDocument()
     expect(screen.getByText('会话二')).toBeInTheDocument()
 
-    // 项目行加号打开引擎菜单并创建会话（不包含终端模式菜单项）。
+    // 项目行加号直接进入新建草稿页，不再弹出中间下拉菜单。
     fireEvent.click(screen.getByRole('button', { name: '在 starhive 中新建对话' }))
-    expect(screen.queryByText(/终端模式/)).toBeNull()
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Antigravity' }))
-    expect(onCreateProjectChat).toHaveBeenCalledWith(k1, 'agy')
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(onStartTaskDraft).toHaveBeenCalledWith(k1)
 
     // 会话行归档按钮触发归档且不冒泡切换。
     fireEvent.click(screen.getByRole('button', { name: '归档 会话一' }))
@@ -1143,7 +1142,7 @@ describe('Sidebar：设备 → 项目', () => {
     expect(onActivateProjectChat).toHaveBeenCalledWith(kTank, 't-sub-tank')
   })
 
-  it('侧栏设备/任务双面板常驻挂载并用 hidden 切换，保持滚动位置并在切 Tab 时收起新建菜单', () => {
+  it('侧栏设备/任务双面板常驻挂载并用 hidden 切换，保持滚动位置', () => {
     window.localStorage.clear()
     const d1 = makeDevice({ deviceId: 'd-1', hostname: 'hub-node', caps: ['fs', 'git', 'chat'] })
     const k1 = projectKey('d-1', '/work/demo')
@@ -1155,7 +1154,6 @@ describe('Sidebar：设备 → 项目', () => {
               groups: [{ key: k1, path: '/work/demo', project: makeProject('d-1', '/work/demo'), sessions: [] }],
             }),
           ],
-          onCreateProjectChat: vi.fn(),
           onStartTaskDraft: vi.fn(),
         })}
       />,
@@ -1168,13 +1166,9 @@ describe('Sidebar：设备 → 项目', () => {
     expect(devicesPanel.hidden).toBe(false)
     expect(tasksPanel.hidden).toBe(true)
 
-    // 打开项目新建菜单，然后切到任务 Tab，新建菜单应被主动收起且设备面板 DOM 实例未被卸载
-    fireEvent.click(screen.getByRole('button', { name: '在 demo 中新建对话' }))
-    expect(screen.getByRole('menu')).toBeInTheDocument()
-
+    // 切到任务 Tab 后，设备面板 DOM 实例未被卸载且保持滚动位置
     devicesPanel.scrollTop = 120
     fireEvent.click(screen.getByRole('tab', { name: '任务' }))
-    expect(screen.queryByRole('menu')).toBeNull()
     expect(devicesPanel.hidden).toBe(true)
     expect(tasksPanel.hidden).toBe(false)
     expect(container.querySelector('#sidebar-panel-devices')).toBe(devicesPanel)

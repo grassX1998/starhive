@@ -1,5 +1,4 @@
 import type {
-  ChatEngine,
   ChatSummary,
   DeviceSummary,
   SessionInfo,
@@ -20,7 +19,6 @@ import {
   type ConnectionPhase,
 } from '../../copy'
 import { Icon } from '../../icons'
-import type { FloatingRectAnchor } from '../../layout'
 import { projectHintKey } from '../../state/persistence'
 import type { ActiveSelection, DeviceGroups, WorkspaceState } from '../../state/workspaceState'
 import { Button, IconButton } from '../../ui'
@@ -59,10 +57,8 @@ export interface SidebarDeviceNodeProps {
   projectOpen: Record<string, boolean>
   looseExpanded: boolean
   hints: string[]
-  createMenuKey: string | null
   altPrefix: string
   sessionOrder?: readonly string[]
-  canCreateAnySession: boolean
   onToggleDevice: () => void
   onActivateDevice?: () => void
   onClearNew: () => void
@@ -76,17 +72,10 @@ export interface SidebarDeviceNodeProps {
   onActivateProjectChat?: (key: string, chatId: string) => void
   onArchiveProjectChat?: (key: string, chat: ChatSummary) => void
   onProjectMenu: (event: ReactMouseEvent, key: string) => void
-  onOpenCreateMenu?: (
-    key: string,
-    projectName: string,
-    anchor: FloatingRectAnchor,
-    anchorEl: HTMLButtonElement,
-  ) => void
   onAddProject: (path: string) => void
   onDismissSuggestion: (path: string) => void
   onToggleLoose: () => void
   onActivateLoose: (session: SessionInfo) => void
-  onCreateProjectChat?: (key: string, engine: ChatEngine) => void
   onStartTaskDraft?: (key: string) => void
 }
 
@@ -214,7 +203,7 @@ export function SidebarDeviceNode(props: SidebarDeviceNodeProps): ReactNode {
                 !offline &&
                 props.canWrite &&
                 props.connection === 'open' &&
-                props.canCreateAnySession
+                props.onStartTaskDraft !== undefined
               return (
                 <SidebarProjectItem
                   key={item.key}
@@ -228,7 +217,6 @@ export function SidebarDeviceNode(props: SidebarDeviceNodeProps): ReactNode {
                   expanded={props.projectOpen[item.key] === true}
                   activeChatId={props.workspaces?.[item.key]?.activeChatId ?? null}
                   canCreateSession={canCreateSession}
-                  createMenuOpen={props.createMenuKey === item.key}
                   altPrefix={props.altPrefix}
                   sessionOrder={props.sessionOrder}
                   onSetExpanded={open => props.onSetProjectExpanded(item.key, open)}
@@ -248,11 +236,10 @@ export function SidebarDeviceNode(props: SidebarDeviceNodeProps): ReactNode {
                           props.onArchiveProjectChat?.(item.key, chat),
                       })}
                   onProjectMenu={event => props.onProjectMenu(event, item.key)}
-                  {...(props.onOpenCreateMenu === undefined
+                  {...(props.onStartTaskDraft === undefined
                     ? {}
                     : {
-                        onOpenCreateMenu: (projectName, anchor, anchorEl) =>
-                          props.onOpenCreateMenu?.(item.key, projectName, anchor, anchorEl),
+                        onStartTaskDraft: () => props.onStartTaskDraft?.(item.key),
                       })}
                 />
               )

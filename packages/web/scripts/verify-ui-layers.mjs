@@ -290,7 +290,7 @@ async function main() {
     await page.keyboard.press('Escape')
     await settingsDialog.waitFor({ state: 'detached' })
 
-    // 3. 侧栏项目 + 新建菜单（FloatingMenu Portal + z-index 40 + 视口内）与 F1 命令面板（z-index 51）
+    // 3. 侧栏项目 + 直达新建草稿页、项目右键菜单（Portal + z-index 40 + 视口内）与 F1 命令面板（z-index 51）
     const newChatBtn = page.getByRole('button', { name: /在 starhive 中新建对话/ })
     await newChatBtn.waitFor({ state: 'visible' })
     const newChatBtnHandle = await newChatBtn.elementHandle()
@@ -300,27 +300,36 @@ async function main() {
       { timeout: 10000 },
     )
     await newChatBtn.click()
-    const newChatMenu = page.getByRole('menu', { name: '新建对话' })
-    await newChatMenu.waitFor()
-    const menuBox = await newChatMenu.boundingBox()
-    assert(menuBox !== null, '新建菜单未获得布局盒')
+    assert(
+      (await page.getByRole('menu').count()) === 0,
+      '点击侧栏项目 + 不应再弹出中间下拉菜单',
+    )
+    const draftView = page.locator('.task-draft')
+    await draftView.waitFor({ state: 'visible' })
+
+    const projectRow = page.getByRole('treeitem', { name: /^starhive/ })
+    await projectRow.click({ button: 'right' })
+    const contextMenu = page.getByRole('menu', { name: '项目操作' })
+    await contextMenu.waitFor()
+    const menuBox = await contextMenu.boundingBox()
+    assert(menuBox !== null, '项目右键菜单未获得布局盒')
     assert(
       menuBox.x >= 0 && menuBox.y >= 0 && menuBox.x + menuBox.width <= 1280 && menuBox.y + menuBox.height <= 800,
-      `新建菜单超出视口: ${JSON.stringify(menuBox)}`,
+      `项目右键菜单超出视口: ${JSON.stringify(menuBox)}`,
     )
     const menuMeta = await page.evaluate(() => {
       const root = document.getElementById('starhive-overlay-root')
-      const menu = root?.querySelector('.prj-new-menu')
+      const menu = root?.querySelector('.menu')
       return {
         inPortal: Boolean(menu),
         zIndex: menu ? getComputedStyle(menu).zIndex : null,
       }
     })
-    assert(menuMeta.inPortal, '项目新建菜单未挂到 #starhive-overlay-root')
-    assert(menuMeta.zIndex === '40', `FloatingMenu z-index 应为 40，实际 ${menuMeta.zIndex}`)
+    assert(menuMeta.inPortal, '项目右键菜单未挂到 #starhive-overlay-root')
+    assert(menuMeta.zIndex === '40', `ContextMenu z-index 应为 40，实际 ${menuMeta.zIndex}`)
 
     await page.keyboard.press('Escape')
-    await newChatMenu.waitFor({ state: 'detached' })
+    await contextMenu.waitFor({ state: 'detached' })
 
     await page.keyboard.press('F1')
     const paletteDialog = page.getByRole('dialog', { name: '命令面板' })
