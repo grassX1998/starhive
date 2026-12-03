@@ -49,6 +49,12 @@ const MIME_MAP: Record<string, string> = {
   '.map': 'application/json; charset=utf-8',
 }
 
+const ALLOWED_DESKTOP_PERMISSIONS = new Set([
+  'clipboard-sanitized-write',
+  'clipboard-write',
+  'clipboard-read',
+])
+
 /** 严格导航白名单：仅允许停留在 `starhive-app://app`，彻底禁止 `file://` 等本地文件导航。 */
 export function isAllowedNavigationUrl(rawUrl: string): boolean {
   try {
@@ -64,6 +70,14 @@ export function isAllowedNavigationUrl(rawUrl: string): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * Electron 权限白名单：仅对主应用 `starhive-app://app` 放行剪贴板读写，
+ * 摄像头、麦克风、地理位置、通知等其余敏感权限及任何外部来源一律拒绝。
+ */
+export function isAllowedDesktopPermission(permission: string, requestingUrl: string): boolean {
+  return ALLOWED_DESKTOP_PERMISSIONS.has(permission) && isAllowedNavigationUrl(requestingUrl)
 }
 
 /** 安全解析 `starhive-app://app/...` 静态文件路径，严格防御目录穿越与符号链接越界。 */

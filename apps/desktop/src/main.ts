@@ -38,6 +38,7 @@ import {
   DESKTOP_SESSION_COOKIE,
   DESKTOP_SPLASH_PATH,
   handleDesktopProtocolRequest,
+  isAllowedDesktopPermission,
   isAllowedNavigationUrl,
   rewriteDesktopBackendHeaders,
 } from './protocolHandler.js'
@@ -151,9 +152,14 @@ async function bootstrap(): Promise<void> {
   await app.whenReady()
   await clearStaleAuthCookies()
 
-  // 默认拒绝摄像头、麦克风、地理位置等浏览器敏感权限请求。
-  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => {
-    callback(false)
+  // 仅对本应用 starhive-app://app 放行剪贴板读写；摄像头、麦克风、地理位置等其余权限一律拒绝。
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const url = details?.requestingUrl || wc.getURL()
+    callback(isAllowedDesktopPermission(permission, url))
+  })
+  session.defaultSession.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
+    const url = details?.requestingUrl || (requestingOrigin && requestingOrigin !== 'null' ? requestingOrigin : wc?.getURL() ?? '')
+    return isAllowedDesktopPermission(permission, url)
   })
 
   const userDataDir = app.getPath('userData')

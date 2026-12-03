@@ -1,5 +1,11 @@
 /** 终端剪贴板（OSC 52 / 浏览器读写兜底）、快捷键复制与鼠标滚轮桥接工具。 */
 
+export {
+  copyTextToClipboard,
+  copyWithExecCommand,
+  readTextFromClipboard,
+} from '../lib/clipboard'
+
 const MAX_OSC52_BASE64_LENGTH = 1_400_000
 
 /** 远端开启鼠标上报的 DEC 私有模式：拦截后由 xterm 保留原生选区，滚轮单独转发给远端。 */
@@ -27,65 +33,6 @@ export function decodeOsc52Text(data: string): string | null {
       bytes[index] = binary.charCodeAt(index)
     }
     return new TextDecoder('utf-8').decode(bytes)
-  } catch {
-    return null
-  }
-}
-
-/** 兜底的同步剪贴板写入（兼容非安全上下文或拒绝异步 writeText 的浏览器）。 */
-export function copyWithExecCommand(text: string): boolean {
-  if (text.length === 0 || typeof document === 'undefined' || document.body === null) return false
-  if (typeof document.execCommand !== 'function') return false
-  const previousActive = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  const textarea = document.createElement('textarea')
-  textarea.value = text
-  textarea.setAttribute('readonly', '')
-  textarea.style.position = 'fixed'
-  textarea.style.left = '-9999px'
-  textarea.style.top = '0'
-  textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  let copied = false
-  try {
-    textarea.focus({ preventScroll: true })
-    textarea.select()
-    copied = document.execCommand('copy')
-  } catch {
-    copied = false
-  } finally {
-    textarea.remove()
-    if (previousActive !== null && previousActive.isConnected) {
-      previousActive.focus({ preventScroll: true })
-    }
-  }
-  return copied
-}
-
-/**
- * 写入系统剪贴板：优先 Clipboard API，不可用或被拒时回退到 `execCommand('copy')`。
- * 在用户手势的同步调用栈内调用时，两条路径都能通过浏览器安全检查。
- */
-export async function copyTextToClipboard(text: string): Promise<boolean> {
-  if (text.length === 0) return false
-  const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
-  const secure = typeof window === 'undefined' || window.isSecureContext !== false
-  if (secure && typeof clipboard?.writeText === 'function') {
-    try {
-      await clipboard.writeText(text)
-      return true
-    } catch {
-      return copyWithExecCommand(text)
-    }
-  }
-  return copyWithExecCommand(text)
-}
-
-/** 从系统剪贴板读取纯文本（供终端右键「粘贴」使用）。 */
-export async function readTextFromClipboard(): Promise<string | null> {
-  const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
-  if (typeof clipboard?.readText !== 'function') return null
-  try {
-    return await clipboard.readText()
   } catch {
     return null
   }
