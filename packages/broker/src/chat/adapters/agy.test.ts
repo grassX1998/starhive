@@ -6,7 +6,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
 import { AdapterConfirmError } from '../contracts.js'
-import { AGY_SLASH_ESCAPE, classifyWarning, createAgyAdapter, escapeLeadingSlash } from './agy.js'
+import {
+  AGY_SLASH_ESCAPE,
+  AgyStartError,
+  classifyWarning,
+  createAgyAdapter,
+  escapeLeadingSlash,
+} from './agy.js'
+import { formatAgyAuthRequiredError } from './agy/helpers.js'
 
 /**
  * 用 fake node 脚本模拟 agy 1.5.14 `agy acp`（ACP，按行 JSON-RPC 2.0）：
@@ -71,6 +78,10 @@ rl.on('line', function (line) {
     return
   }
   if (message.method === 'session/new') {
+    if (process.env.FAKE_AGY_AUTH_REQUIRED) {
+      send({ id: message.id, error: { code: -32000, message: 'Authentication required' } })
+      return
+    }
     sessionId = 'ses-1'
     send({ id: message.id, result: { sessionId, models, modes } })
     if (process.env.FAKE_AGY_COMMANDS) {
@@ -86,6 +97,10 @@ rl.on('line', function (line) {
     return
   }
   if (message.method === 'session/resume') {
+    if (process.env.FAKE_AGY_AUTH_REQUIRED) {
+      send({ id: message.id, error: { code: -32000, message: 'Authentication required' } })
+      return
+    }
     if (params.sessionId === 'gone') {
       send({ id: message.id, error: { code: -32603, message: 'Failed to read session gone' } })
       return
@@ -1140,5 +1155,29 @@ describe('agy 引擎适配器', () => {
       if (prevBrain === undefined) delete process.env.STARHIVE_AGY_BRAIN_ROOT
       else process.env.STARHIVE_AGY_BRAIN_ROOT = prevBrain
     }
+  })
+
+  it('ACP 返回 -32000 Authentication required 时分类为 auth 错误并给出可操作指引', async () => {
+    const context = await newFakeContext()
+    const freshErr = await startAdapter(context, {
+      runtime: { env: { FAKE_AGY_AUTH_REQUIRED: '1' } },
+    }).catch((err: unknown) => err)
+    expect(freshErr).toBeInstanceOf(AgyStartError)
+    expect((freshErr as AgyStartError).kind).toBe('auth')
+    expect((freshErr as AgyStartError).message).toContain('Antigravity')
+
+    const resumeContext = await newFakeContext()
+    const resumeErr = await startAdapter(resumeContext, {
+      resumeId: 'ses-prev',
+      runtime: { env: { FAKE_AGY_LOG: resumeContext.logPath, FAKE_AGY_AUTH_REQUIRED: '1' } },
+    }).catch((err: unknown) => err)
+    expect(resumeErr).toBeInstanceOf(AgyStartError)
+    expect((resumeErr as AgyStartError).kind).toBe('auth')
+    const resumeMessages = await readMessages(resumeContext)
+    expect(resumeMessages.map(m => m.method)).toEqual(['initialize', 'session/resume'])
+
+    const macHint = formatAgyAuthRequiredError('darwin')
+    expect(macHint).toContain('macOS 登录钥匙串')
+    expect(macHint).toContain('AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy acp --login')
   })
 })

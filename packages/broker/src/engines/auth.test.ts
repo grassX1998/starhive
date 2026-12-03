@@ -2,8 +2,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { probeAgyAuth } from '../agentPlugins/agy.js'
+import { shouldForceAgyFileStorage } from '../shared/agyAuth.js'
 import { probeAllLocalEngineAuth, probeLocalEngineAuth } from './auth.js'
 
 const temps: string[] = []
@@ -155,5 +157,73 @@ describe('probeLocalEngineAuth', () => {
       source: 'host-oauth',
     })
     expect(JSON.stringify(logged)).not.toContain('opaque-oauth-token-bytes')
+  })
+
+  it('macOS LaunchDaemon 下仅有 history.jsonl 不再误判 Antigravity 已登录，需文件凭据', async () => {
+    const home = await tempHome()
+    await mkdir(join(home, '.gemini', 'antigravity-cli'), { recursive: true })
+    await writeFile(join(home, '.gemini', 'antigravity-cli', 'history.jsonl'), '{"q":"hi"}\n')
+    const hasMacKeychain = vi.fn(async () => true)
+
+    // LaunchDaemon（STARHIVE_SUPERVISOR=launchd）无法访问用户登录钥匙串，必须返回未登录且不误走钥匙串。
+    const launchdStatus = await probeAgyAuth(
+      home,
+      { STARHIVE_SUPERVISOR: 'launchd' },
+      { platform: 'darwin', hasMacKeychain },
+    )
+    expect(launchdStatus).toEqual({ loggedIn: false })
+    expect(hasMacKeychain).not.toHaveBeenCalled()
+
+    // 非 LaunchDaemon 会话下真实探测到钥匙串条目才判定已登录。
+    const guiStatus = await probeAgyAuth(home, {}, { platform: 'darwin', hasMacKeychain })
+    expect(guiStatus).toEqual({
+      loggedIn: true,
+      account: '本机钥匙串',
+      source: 'keychain',
+    })
+    expect(hasMacKeychain).toHaveBeenCalledTimes(1)
+
+    // 非 LaunchDaemon 下钥匙串不可读且无文件凭据时，即使存在 history.jsonl 也不误判。
+    const missingKeychainStatus = await probeAgyAuth(
+      home,
+      {},
+      { platform: 'darwin', hasMacKeychain: async () => false },
+    )
+    expect(missingKeychainStatus).toEqual({ loggedIn: false })
+
+    // 写入文件凭据后，LaunchDaemon 立即识别为已登录。
+    await writeFile(
+      join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      'token-bytes',
+    )
+    const fileLogged = await probeAgyAuth(
+      home,
+      { STARHIVE_SUPERVISOR: 'launchd' },
+      { platform: 'darwin', hasMacKeychain },
+    )
+    expect(fileLogged).toEqual({
+      loggedIn: true,
+      account: 'Google 订阅',
+      source: 'host-oauth',
+    })
+  })
+
+  it('shouldForceAgyFileStorage 在 macOS launchd 或存在文件凭据时生效，保留显式覆盖与非 macOS 行为', async () => {
+    const home = await tempHome()
+    expect(await shouldForceAgyFileStorage(home, {}, 'linux')).toBe(false)
+    expect(await shouldForceAgyFileStorage(home, { STARHIVE_SUPERVISOR: 'launchd' }, 'linux')).toBe(false)
+    expect(await shouldForceAgyFileStorage(home, {}, 'darwin')).toBe(false)
+    expect(await shouldForceAgyFileStorage(home, { STARHIVE_SUPERVISOR: 'launchd' }, 'darwin')).toBe(true)
+    expect(
+      await shouldForceAgyFileStorage(
+        home,
+        { STARHIVE_SUPERVISOR: 'launchd', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '0' },
+        'darwin',
+      ),
+    ).toBe(false)
+
+    await mkdir(join(home, '.gemini', 'antigravity-cli'), { recursive: true })
+    await writeFile(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'tok')
+    expect(await shouldForceAgyFileStorage(home, {}, 'darwin')).toBe(true)
   })
 })

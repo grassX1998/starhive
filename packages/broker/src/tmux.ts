@@ -5,6 +5,7 @@ import { stat } from 'node:fs/promises'
 import { SESSION_KINDS, type SessionInfo, type SessionKind } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from './log.js'
+import { AGY_FORCE_FILE_STORAGE_ENV, isMacLaunchdEnv } from './shared/agyAuth.js'
 
 /** tmux 会话不存在（list/kill/has 的调用方可映射成 NOT_FOUND）。 */
 export class TmuxSessionNotFoundError extends Error {
@@ -324,7 +325,14 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
       managedBinDir !== undefined && managedBinDir.length > 0
         ? `export PATH=${shellQuote(managedBinDir)}:"$PATH"; `
         : ''
-    return { argv: [loginShell(), '-lc', `${pathPrefix}exec ${command}`], label: override }
+    const agyStoragePrefix =
+      kind === 'agy' && isMacLaunchdEnv(env)
+        ? `[ -n "\${${AGY_FORCE_FILE_STORAGE_ENV}:-}" ] || export ${AGY_FORCE_FILE_STORAGE_ENV}=1; `
+        : ''
+    return {
+      argv: [loginShell(), '-lc', `${pathPrefix}${agyStoragePrefix}exec ${command}`],
+      label: override,
+    }
   }
 
   function parseSessionLine(line: string): SessionInfo | 'internal' | null {

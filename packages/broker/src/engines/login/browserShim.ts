@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import * as pty from 'node-pty'
 import type { IPty } from 'node-pty'
 
+import { agyOauthTokenFilePaths } from '../../shared/agyAuth.js'
+
 export interface LoginPtyProcess {
   onData(listener: (data: string) => void): { dispose(): void } | void
   onExit(listener: (ev: { exitCode: number; signal?: number }) => void): { dispose(): void } | void
@@ -67,7 +69,7 @@ export function defaultSpawnPty(
 export async function agyCredMtimeMs(home: string): Promise<number> {
   let latest = 0
   for (const path of [
-    join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+    ...agyOauthTokenFilePaths(home),
     join(home, '.gemini', 'oauth_creds.json'),
     join(home, '.gemini', 'google_accounts.json'),
   ]) {

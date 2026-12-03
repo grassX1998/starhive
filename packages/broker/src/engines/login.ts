@@ -13,6 +13,7 @@ import {
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
+import { AGY_FORCE_FILE_STORAGE_ENV } from '../shared/agyAuth.js'
 import { probeAllLocalEngineAuth, probeLocalEngineAuth } from './auth.js'
 import type { EngineManager } from './installer.js'
 import {
@@ -334,7 +335,10 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
     return getAgentPlugin(engine).lifecycle.binary
   }
 
-  const buildLoginEnv = async (shimDir: string): Promise<Record<string, string>> => {
+  const buildLoginEnv = async (
+    shimDir: string,
+    engine: EngineName,
+  ): Promise<Record<string, string>> => {
     const proxyEnv: Record<string, string> =
       (await options.systemEngines?.proxyEnv().catch(() => ({}) as Record<string, string>)) ?? {}
     const base: Record<string, string> = {}
@@ -349,6 +353,11 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
     base.HOME = options.home
     base.BROWSER = join(shimDir, 'xdg-open')
     base.TERM = 'xterm-256color'
+    // Antigravity 通过网页登录时强制写入文件凭据（~/.gemini/antigravity-cli/antigravity-oauth-token），
+    // 避免 macOS LaunchDaemon 无法写入用户登录钥匙串导致登录超时或 agy acp 无法读取凭据。
+    if (engine === 'agy' && base[AGY_FORCE_FILE_STORAGE_ENV] === undefined) {
+      base[AGY_FORCE_FILE_STORAGE_ENV] = '1'
+    }
     return base
   }
 
@@ -366,7 +375,7 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
       const beforeAuth = await probeSingle(engine).catch((): EngineAuthStatus => ({ loggedIn: false }))
       const agyMtimeBefore = engine === 'agy' ? await agyCredMtimeMs(options.home) : 0
       const { shimDir, urlFile } = await createBrowserShim()
-      const env = await buildLoginEnv(shimDir)
+      const env = await buildLoginEnv(shimDir, engine)
       const bin = resolveEngineBinary(engine)
       const now = Date.now()
       const sessionId = randomUUID()

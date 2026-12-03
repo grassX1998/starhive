@@ -15,9 +15,12 @@ import type {
 import { isRecord, nonNegativeInt, positiveInt } from '../shared/parse.js'
 import type { AdapterPendingQueue } from '../shared/pendingQueue.js'
 import {
+  AgyStartError,
   CLIENT_INFO,
   PROTOCOL_VERSION,
   composeAgyInstructions,
+  formatAgyAuthRequiredError,
+  isAgyAuthRequiredError,
   isAgyNativeMode,
   modeOf,
   supportsSystemPromptAppend,
@@ -111,6 +114,9 @@ export async function initializeAgySession(
       })
       sessionId = options.resumeId
     } catch (error) {
+      if (isAgyAuthRequiredError(error)) {
+        throw new AgyStartError('auth', formatAgyAuthRequiredError())
+      }
       host.emitEvent({
         type: 'notice',
         level: 'warn',
@@ -126,7 +132,14 @@ export async function initializeAgySession(
     if (instructions.length > 0 && appendSupported) {
       params._meta = { antigravity: { systemPrompt: { append: instructions } } }
     }
-    result = await host.request('session/new', params)
+    try {
+      result = await host.request('session/new', params)
+    } catch (error) {
+      if (isAgyAuthRequiredError(error)) {
+        throw new AgyStartError('auth', formatAgyAuthRequiredError())
+      }
+      throw error
+    }
     const record = isRecord(result) ? result : {}
     if (typeof record.sessionId !== 'string' || record.sessionId.length === 0) {
       throw new Error('agy session/new response missing sessionId')
