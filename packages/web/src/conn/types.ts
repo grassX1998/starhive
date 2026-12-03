@@ -184,6 +184,8 @@ export interface UiConnectionOptions {
   createSocket: SocketFactory
   reconnectBaseMs?: number
   reconnectMaxMs?: number
+  /** 断线后一次重连尝试未成功建立连接即关闭时触发（用于探测会话是否 401 失效）。 */
+  onReconnectFailed?: () => void
 }
 
 export type UiRequestFn = <T extends UiReqOp>(op: T, body: UiReqBody<T>) => Promise<UiResBody<T>>

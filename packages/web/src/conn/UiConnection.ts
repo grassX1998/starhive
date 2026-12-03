@@ -40,6 +40,7 @@ export class UiConnection extends UiRpcFacade {
   private readonly createSocket: SocketFactory
   private readonly reconnectBaseMs: number
   private readonly reconnectMaxMs: number
+  private readonly onReconnectFailed: (() => void) | undefined
   private readonly listeners = new Set<(event: ConnectionEvent) => void>()
   private readonly pending = new Map<FrameId, PendingRequest>()
   private readonly deviceOnline = new Map<string, boolean>()
@@ -48,6 +49,7 @@ export class UiConnection extends UiRpcFacade {
   private attempt = 0
   private requestSeq = 0
   private hasOpened = false
+  private openedCurrentSocket = false
   private disposed = false
   private currentState: ConnectionState = 'idle'
   /** 连接代次：每次 socket 打开或关闭都递增，用于丢弃跨连接的迟到响应。 */
@@ -72,6 +74,7 @@ export class UiConnection extends UiRpcFacade {
     this.createSocket = options.createSocket
     this.reconnectBaseMs = options.reconnectBaseMs ?? 500
     this.reconnectMaxMs = options.reconnectMaxMs ?? 8000
+    this.onReconnectFailed = options.onReconnectFailed
   }
 
   get state(): ConnectionState {
@@ -123,6 +126,7 @@ export class UiConnection extends UiRpcFacade {
 
   private openSocket(): void {
     if (this.disposed) return
+    this.openedCurrentSocket = false
     let socket: SocketLike
     try {
       socket = this.createSocket(this.url)
@@ -131,9 +135,18 @@ export class UiConnection extends UiRpcFacade {
       return
     }
     this.socket = socket
-    socket.onopen = () => this.handleOpen()
-    socket.onmessage = event => this.handleMessage(event.data)
-    socket.onclose = () => this.handleClose()
+    socket.onopen = () => {
+      if (this.socket !== socket) return
+      this.handleOpen()
+    }
+    socket.onmessage = event => {
+      if (this.socket !== socket) return
+      this.handleMessage(event.data)
+    }
+    socket.onclose = () => {
+      if (this.socket !== socket) return
+      this.handleClose()
+    }
     socket.onerror = () => {
       // onclose 随后到达；这里不重复改状态。
     }
@@ -143,6 +156,7 @@ export class UiConnection extends UiRpcFacade {
     if (this.disposed) return
     this.attempt = 0
     this.connGen += 1
+    this.openedCurrentSocket = true
     this.setState('open')
     const resuming = this.hasOpened
     this.hasOpened = true
@@ -246,6 +260,8 @@ export class UiConnection extends UiRpcFacade {
   }
 
   private handleClose(): void {
+    const failedReconnectAttempt = this.hasOpened && !this.openedCurrentSocket
+    this.openedCurrentSocket = false
     this.socket = undefined
     this.connGen += 1
     this.binaryQueue = Promise.resolve()
@@ -256,6 +272,7 @@ export class UiConnection extends UiRpcFacade {
     this.chatClient.resetOnClose()
     this.setState('reconnecting')
     this.scheduleReconnect()
+    if (failedReconnectAttempt) this.onReconnectFailed?.()
   }
 
   private scheduleReconnect(): void {
