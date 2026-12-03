@@ -15,6 +15,7 @@ import { buildFailedToolEvent } from '../approvals.js'
 import type { EngineAdapter } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
 import type { ChatMeta, ReconstructedChat } from '../log.js'
+import { isNamedPipePath, readChatPipeEndpointFile } from '../socket-path.js'
 import {
   decodeHostLines,
   type ChatHostOp,
@@ -34,6 +35,28 @@ export interface HostSocketConnectParams {
   setSocket: (socket: Socket | null) => void
   onConnect: () => void
   onMessage: (value: unknown) => void
+}
+
+/** 解析 host 连接 broker 的 socket 路径与可选命名管道鉴权令牌。 */
+export function resolveHostEndpoint(params: {
+  root: string
+  chatId: string
+  socketPath: string
+  explicitSocketPath?: string
+}): { targetPath: string; pipeToken?: string } | null {
+  let targetPath = params.socketPath
+  let pipeToken: string | undefined
+  if (params.explicitSocketPath === undefined) {
+    const desc = readChatPipeEndpointFile(params.root, params.chatId)
+    if (isNamedPipePath(targetPath)) {
+      if (desc === null) return null
+      targetPath = desc.endpoint
+      pipeToken = desc.token
+    } else if (desc !== null && desc.endpoint === targetPath) {
+      pipeToken = desc.token
+    }
+  }
+  return pipeToken !== undefined ? { targetPath, pipeToken } : { targetPath }
 }
 
 /** 单次连接 broker Unix socket 并按行解码入站消息，断连时返回供外层重试。 */
@@ -106,7 +129,7 @@ export interface HostOpDispatchContext {
   getMeta: () => ChatMeta | null
   getState: () => ReconstructedChat | null
   getLastSeq: () => number
-  getAdapterReady: () => Promise<void> | null
+  ensureAdapterReady: (allowRestart: boolean) => Promise<void>
   runInWriteBarrier: <T>(action: () => Promise<T>) => Promise<T>
   summary: (hostAlive: boolean) => ChatSummary
   opClose: () => Promise<void>
@@ -114,6 +137,25 @@ export interface HostOpDispatchContext {
   respond: (id: string, body: unknown) => void
   respondError: (id: string, code: ErrorCode, message: string) => void
 }
+
+const OPS_WITHOUT_ADAPTER_WAIT = new Set<ChatHostOp>(['snapshot', 'state', 'close'])
+
+/** 判断操作是否应绕过 opChain 排队与 adapterReady 等待（只读查询与关闭操作）。 */
+export function isImmediateHostOp(op: ChatHostOp): boolean {
+  return OPS_WITHOUT_ADAPTER_WAIT.has(op)
+}
+
+const OPS_ALLOW_ADAPTER_RESTART = new Set<ChatHostOp>([
+  'send',
+  'setMode',
+  'setModel',
+  'catalog',
+  'compact',
+  'mcp',
+  'fork',
+  'rewindFiles',
+  'revert',
+])
 
 /** 分发来自 broker 的 ChatHostOp 并统一处理 ChatOpError / 内部错误响应。 */
 export async function dispatchHostOp(
@@ -123,8 +165,9 @@ export async function dispatchHostOp(
   body: unknown,
 ): Promise<void> {
   try {
-    const adapterReady = ctx.getAdapterReady()
-    if (adapterReady !== null) await adapterReady
+    if (!OPS_WITHOUT_ADAPTER_WAIT.has(op)) {
+      await ctx.ensureAdapterReady(OPS_ALLOW_ADAPTER_RESTART.has(op))
+    }
     switch (op) {
       case 'send': {
         const sendResult = await ctx.sendAndControl.opSend(body)
@@ -305,4 +348,64 @@ export async function executeHostClose(ctx: HostCloseContext): Promise<void> {
   meta.updatedAt = meta.closedAt
   await ctx.persistMetaInBarrier()
   ctx.onClosed?.()
+}
+
+export interface HostEngineExitContext {
+  getState: () => ReconstructedChat | null
+  takeAdapter: () => EngineAdapter | null
+  interactions: HostInteractionController
+  record: (event: ChatStreamEvent) => Promise<void>
+}
+
+/** 引擎意外退出时的统一收尾：过期挂起交互、失败运行中工具、结束活跃轮次并回收适配器。 */
+export async function executeHostEngineExit(
+  ctx: HostEngineExitContext,
+  code: number | null,
+): Promise<void> {
+  const entries = ctx.interactions.takePendingForEngineExit()
+  for (const event of entries) await ctx.record(event)
+  const state = ctx.getState()
+  for (const tool of [...(state?.runningTools.values() ?? [])]) {
+    await ctx.record(
+      buildFailedToolEvent(
+        tool,
+        isSubagentToolCall(tool) ? '引擎已退出，子代理未完成' : '引擎已退出，后台任务未完成',
+      ),
+    )
+  }
+  if (state !== null && state.turnState === 'running') {
+    await ctx.record({ type: 'turn_state', state: 'interrupted', reason: 'engine_exit' })
+  }
+  if (code !== null && code !== 0) {
+    await ctx.record({ type: 'error', kind: 'engine', message: `引擎已退出（code ${code}）` })
+  }
+  const adapter = ctx.takeAdapter()
+  await adapter?.close().catch(() => undefined)
+}
+
+export interface HostGracefulFinishContext {
+  instance: string
+  closePlanWatcher: () => void
+  getMeta: () => ChatMeta | null
+  persistMetaInBarrier: () => Promise<void>
+  destroySocket: () => void
+  removeLock: () => Promise<void>
+  nowIso: () => string
+}
+
+/** host 退出前收尾：关闭计划监控、补写当前 hostInstance 结束时间、清理锁与 socket。 */
+export async function executeHostGracefulFinish(ctx: HostGracefulFinishContext): Promise<void> {
+  ctx.closePlanWatcher()
+  const meta = ctx.getMeta()
+  if (meta !== null) {
+    meta.hostInstances = meta.hostInstances.map(item =>
+      item.instance === ctx.instance && item.endedAt === undefined
+        ? { ...item, endedAt: ctx.nowIso() }
+        : item,
+    )
+    meta.pendingNativeConfirms = []
+    await ctx.persistMetaInBarrier().catch(() => undefined)
+  }
+  await ctx.removeLock().catch(() => undefined)
+  ctx.destroySocket()
 }

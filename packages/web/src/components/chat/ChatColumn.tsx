@@ -25,6 +25,7 @@ import { Icon } from '../../icons'
 import { chatOwnerProject } from '../../state/projects'
 import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
 import { HostAgentView } from '../hostAgent/HostAgentView'
+import type { HostAgentSessionState } from '../hostAgent/useHostAgentSession'
 import type { CatalogSheetKind } from './CatalogSheet'
 import { ChatCollapsedRail, ChatOldDeviceEmpty } from './ChatColumnViews'
 import {
@@ -115,6 +116,14 @@ export interface ChatColumnProps {
   onArchiveChat?: (chat: ChatSummary) => void
   onActiveChatChange?: (chat: ChatSummary | undefined) => void
   onChatListChanged?: (deviceId: string) => void
+  /** 项目级 Host Agent 共享状态与三栏联动回调。 */
+  hostBridge?: {
+    session: HostAgentSessionState
+    focusedDecisionKey: { key: string; seq: number } | null
+    onInspectTask: (chatId: string) => void
+    onInspectProposal: (proposalId: string) => void
+    onOpenGovernance: (target: 'crons' | 'memory') => void
+  }
 }
 
 /**
@@ -558,13 +567,21 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           title={basename(props.projectPath)}
           connection={props.connection}
           connectionOpen={props.connectionOpen}
+          {...(props.hostBridge !== undefined
+            ? {
+                session: props.hostBridge.session,
+                focusedDecisionKey: props.hostBridge.focusedDecisionKey,
+                onInspectTask: props.hostBridge.onInspectTask,
+                onInspectProposal: props.hostBridge.onInspectProposal,
+                onOpenGovernance: props.hostBridge.onOpenGovernance,
+              }
+            : {})}
           sidebarVisible={props.sidebarVisible}
           onOpenUpdates={props.onOpenUpdates}
           {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
           onOpenTask={chatId => {
             pendingActive.current = chatId
             props.onPatch({ activeChatId: chatId })
-            void refreshList()
           }}
           onToast={props.onNotice}
         />

@@ -439,4 +439,45 @@ describe('HostAgentManager integration (Round 3)', () => {
     }
     manager.stop()
   })
+
+  it('paginates subscribeAgent to the latest 30 entries with hasMore and supports beforeSeq history', async () => {
+    const root = makeRoot()
+    const scope = { kind: 'project' as const, projectPath: '/workspace/app-a' }
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app-a'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      streamImpl: async () => ({
+        text: 'ok',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 10, outputTokens: 2 },
+      }),
+    })
+
+    for (let i = 0; i < 18; i += 1) {
+      await manager.sendUserMessageAndWait(scope, `msg-${i}`)
+    }
+    // 18 轮用户 + 18 轮助手 = 36 条，首屏应仅返回尾部 30 条且 hasMore=true
+    const sub = await manager.subscribeAgent(scope)
+    expect(sub.entries.length).toBe(30)
+    expect(sub.hasMore).toBe(true)
+    const earliestSeq = sub.entries[0]!.seq
+    expect(earliestSeq).toBe(7)
+
+    const older = await manager.getHistory(scope, earliestSeq, 30)
+    expect(older.entries.length).toBe(6)
+    expect(older.entries[0]!.seq).toBe(1)
+    expect(older.hasMore).toBe(false)
+
+    // 增量 fromSeq 补拉返回空增量
+    const incr = await manager.subscribeAgent(scope, sub.entries[sub.entries.length - 1]!.seq)
+    expect(incr.entries.length).toBe(0)
+    expect(incr.hasMore).toBe(false)
+
+    manager.stop()
+  })
 })

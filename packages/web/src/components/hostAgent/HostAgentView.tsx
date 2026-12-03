@@ -1,15 +1,23 @@
-import type { DeviceSummary, HostAgentScope } from '@starhive/protocol'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import type {
+  ChatApprovalDecision,
+  DeviceSummary,
+  EngineName,
+  HostAgentScope,
+} from '@starhive/protocol'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
-import { MarkdownView } from '../chat/MarkdownView'
-import { DecisionBar } from './DecisionBar'
-import { formatSystemEventLines } from './formatSystemEvent'
+import { DecisionDeck } from './DecisionDeck'
 import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
+import { HostAgentMessageList } from './HostAgentMessageList'
 import styles from './HostAgentView.module.css'
-import { ProposalPanel } from './ProposalPanel'
-import { useHostAgentSession } from './useHostAgentSession'
+import { useHostAgentScrollWindow } from './useHostAgentScrollWindow'
+import {
+  scopeKeyOf,
+  useHostAgentSession,
+  type HostAgentSessionState,
+} from './useHostAgentSession'
 
 export interface HostAgentViewProps {
   variant: 'column' | 'page'
@@ -19,11 +27,17 @@ export interface HostAgentViewProps {
   title: string
   connection: UiConnection | null
   connectionOpen: boolean
+  /** 当外层工作区持有共享 session 时传入，避免重复订阅。 */
+  session?: HostAgentSessionState
+  focusedDecisionKey?: { key: string; seq: number } | null
   sidebarVisible?: boolean
   onShowSidebar?: () => void
   onOpenUpdates?: () => void
   onOpenFile?: (path: string, line?: number) => void
   onOpenTask?: (chatId: string, projectPath: string) => void
+  onInspectTask?: (chatId: string) => void
+  onInspectProposal?: (proposalId: string) => void
+  onOpenGovernance?: (target: 'crons' | 'memory') => void
   onToast: (message: string) => void
 }
 
@@ -33,39 +47,46 @@ function formatCompactTokens(tokens: number): string {
 }
 
 /**
- * 嵌入式极简 Host Agent 对话视图：
- * - `column`：直接嵌入项目工作区左侧对话列（Project Host Agent）；
- * - `page`：直接嵌入主内容区（Device Host Agent）；
- * - 主体以对话为主，待决策/待审提案按需内联浮现，定时任务/长期记忆/上下文压缩收进右上角轻量菜单。
+ * 嵌入式 Host Agent 对话视图：
+ * - `column`：嵌入项目工作区左侧对话列（Project Host Agent）；
+ * - `page`：嵌入主内容区（Device Host Agent）；
+ * - 消息流遵循尾部首屏 + 向上无跳动分页加载历史 + 智能粘底；
+ * - 待拍板决策与待审提案统一由 `DecisionDeck` 承载，与 Host Agent 运行态完全解耦。
  */
 export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const [draftText, setDraftText] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
   const [extrasModal, setExtrasModal] = useState<HostAgentExtrasKind | null>(null)
-  const bodyEndRef = useRef<HTMLDivElement | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
+  const composerRef = useRef<HTMLTextAreaElement | null>(null)
 
   const online = props.device?.status === 'online'
   const ready = props.connection !== null && props.connectionOpen && online
 
-  const state = useHostAgentSession({
-    enabled: ready,
+  const internalSession = useHostAgentSession({
+    enabled: props.session === undefined && ready,
     connection: props.connection,
     deviceId: props.deviceId,
     scope: props.scope,
     onToast: props.onToast,
   })
+  const state = props.session ?? internalSession
+
+  const viewKey = scopeKeyOf(props.deviceId, props.scope)
+  const scroll = useHostAgentScrollWindow({
+    viewKey,
+    entries: state.entries,
+    streamingText: state.streamingText,
+    liveToolsCount: state.liveTools.length,
+    hasMore: state.hasMore,
+    loadingOlder: state.loadingOlder,
+    onLoadOlder: state.loadOlderHistory,
+  })
 
   useEffect(() => {
     setMenuOpen(false)
     setExtrasModal(null)
-  }, [props.deviceId, props.scope])
-
-  const isRunning = state.summary?.turnState === 'running'
-
-  useEffect(() => {
-    bodyEndRef.current?.scrollIntoView?.({ behavior: 'smooth' })
-  }, [state.entries.length, state.streamingText, state.liveTools.length, isRunning])
+  }, [viewKey])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -86,9 +107,14 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   }, [menuOpen])
 
   const conn = props.connection
+  const isRunning = state.summary?.turnState === 'running'
   const actionDisabled = !ready || state.loading || state.busyAction || state.unsupported
+  const decisionDisabled = !ready || state.unsupported
   const pendingDecisions = state.board?.pendingDecisions ?? []
-  const pendingProposals = state.proposals.filter(item => item.status === 'pending')
+  const pendingProposals = useMemo(
+    () => state.proposals.filter(item => item.status === 'pending'),
+    [state.proposals],
+  )
   const enabledCronsCount = state.crons.filter(item => item.enabled).length
 
   const selectedModelValue =
@@ -99,6 +125,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const handleSend = async (): Promise<void> => {
     const text = draftText.trim()
     if (!conn || !ready || !text) return
+    scroll.pinToBottom()
     const ok = await state.runAction(async () => {
       await conn.hostAgent.send(props.deviceId, props.scope, text)
     })
@@ -107,7 +134,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
 
   const handleApproveProposal = async (
     proposalId: string,
-    opts: { userNote?: string; engine?: 'claude' | 'codex' | 'agy' | 'opencode' },
+    opts: { userNote?: string; engine?: EngineName },
   ): Promise<void> => {
     if (!conn) return
     await state.runAction(async () => {
@@ -135,6 +162,42 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
       await state.reloadAll()
     }, '已驳回提案')
   }
+
+  const handleAnswerApproval = (
+    chatId: string,
+    requestId: string,
+    decision: ChatApprovalDecision,
+    message?: string,
+  ): Promise<boolean> =>
+    state.runAction(async () => {
+      if (!conn) return
+      await conn.approveChat(
+        props.deviceId,
+        chatId,
+        requestId,
+        decision,
+        message !== undefined ? { message } : undefined,
+      )
+      await state.reloadAll()
+    }, '已转发审批决策')
+
+  const handleAnswerQuestion = (
+    chatId: string,
+    requestId: string,
+    answers: Record<string, string[]>,
+  ): Promise<boolean> =>
+    state.runAction(async () => {
+      if (!conn) return
+      await conn.chatAnswer(props.deviceId, chatId, requestId, { answers })
+      await state.reloadAll()
+    }, '已转发回答')
+
+  const handleCancelQuestion = (chatId: string, requestId: string): Promise<boolean> =>
+    state.runAction(async () => {
+      if (!conn) return
+      await conn.chatAnswer(props.deviceId, chatId, requestId, { cancel: true })
+      await state.reloadAll()
+    }, '已跳过提问')
 
   const baseDir = props.scope.kind === 'project' ? props.scope.projectPath : undefined
 
@@ -188,7 +251,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
                 className={styles.popoverItem}
                 onClick={() => {
                   setMenuOpen(false)
-                  setExtrasModal('crons')
+                  if (props.onOpenGovernance !== undefined) props.onOpenGovernance('crons')
+                  else setExtrasModal('crons')
                 }}
               >
                 <span>定时任务</span>
@@ -200,7 +264,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
                 className={styles.popoverItem}
                 onClick={() => {
                   setMenuOpen(false)
-                  setExtrasModal('memory')
+                  if (props.onOpenGovernance !== undefined) props.onOpenGovernance('memory')
+                  else setExtrasModal('memory')
                 }}
               >
                 <span>长期记忆 (memory.md)</span>
@@ -255,169 +320,83 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         </div>
       </div>
 
-      <div className={styles.messages} data-testid="host-agent-messages">
-        {!online ? (
-          <div className={styles.empty}>
-            <div className={styles.emptyTitle}>设备离线</div>
-            <div className={styles.emptyHint}>
-              {props.device?.hostname ?? props.deviceId} 当前离线，恢复连接后即可与 Host Agent 对话。
-            </div>
-          </div>
-        ) : state.unsupported ? (
-          <div className={styles.empty}>
-            <div className={styles.emptyTitle}>需要升级设备版本</div>
-            <div className={styles.emptyHint}>
-              当前设备的 broker 尚未支持 Host Agent（hostAgent.v1），升级后即可直接对话编排任务。
-            </div>
-            {props.onOpenUpdates ? (
-              <div className={styles.emptyActions}>
-                <button type="button" className={styles.btn} onClick={props.onOpenUpdates}>
-                  查看版本与更新
-                </button>
-              </div>
-            ) : null}
-          </div>
-        ) : (
-          <>
-            {state.errorMsg ? <div className={styles.msgError}>{state.errorMsg}</div> : null}
+      <div className={styles.messagesWrap}>
+        <div
+          ref={scroll.listRef}
+          className={styles.messages}
+          data-testid="host-agent-messages"
+          onScroll={scroll.handleScroll}
+        >
+          <HostAgentMessageList
+            title={props.title}
+            scopeKind={props.scope.kind}
+            {...(baseDir !== undefined ? { baseDir } : {})}
+            online={online}
+            {...(props.device?.hostname !== undefined ? { hostname: props.device.hostname } : {})}
+            deviceId={props.deviceId}
+            unsupported={state.unsupported}
+            loading={state.loading}
+            errorMsg={state.errorMsg}
+            hasMore={state.hasMore}
+            loadingOlder={state.loadingOlder}
+            entries={state.entries}
+            isRunning={isRunning}
+            streamingText={state.streamingText}
+            liveTools={state.liveTools}
+            olderSentinelRef={scroll.olderSentinelRef}
+            onTriggerLoadOlder={scroll.triggerLoadOlder}
+            {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
+            {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+            {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
+          />
+        </div>
 
-            {state.loading && state.entries.length === 0 ? (
-              <div className={styles.empty}>
-                <div className={styles.emptyHint}>正在连接 Host Agent…</div>
-              </div>
-            ) : null}
-
-            {!state.loading && state.entries.length === 0 && !state.streamingText && !isRunning ? (
-              <div className={styles.empty}>
-                <div className={styles.emptyTitle}>{props.title}</div>
-                <div className={styles.emptyHint}>
-                  {props.scope.kind === 'device'
-                    ? '当前设备的 Host Agent，可直接统筹跨项目任务、查看进度或委派指令。'
-                    : '当前项目的 Host Agent，可直接派发隔离任务、汇总阻塞决策与巡检提案。'}
-                </div>
-              </div>
-            ) : null}
-
-            {state.entries.map(entry => {
-              if (entry.kind === 'user') {
-                return (
-                  <div key={entry.seq} className={styles.msgUser}>
-                    {entry.text}
-                  </div>
-                )
-              }
-              if (entry.kind === 'system_event') {
-                const eventLines = formatSystemEventLines(entry.source, entry.summary)
-                return (
-                  <div key={entry.seq} className={styles.msgEvent} data-testid="host-agent-system-event">
-                    {eventLines.map((line, idx) => (
-                      <div key={idx} className={styles.eventLine}>
-                        <span className={styles.eventBadge}>{line.badge}</span>
-                        <span>{line.text}</span>
-                      </div>
-                    ))}
-                  </div>
-                )
-              }
-              if (entry.kind === 'error') {
-                return (
-                  <div key={entry.seq} className={styles.msgError}>
-                    {entry.message}
-                  </div>
-                )
-              }
-              return (
-                <div key={entry.seq} className={styles.msgAssistant}>
-                  <MarkdownView
-                    text={entry.text}
-                    {...(baseDir !== undefined ? { baseDir } : {})}
-                    {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
-                  />
-                  {entry.toolCalls && entry.toolCalls.length > 0 ? (
-                    <details className={styles.toolDetails}>
-                      <summary>已调用 {entry.toolCalls.length} 个控制面工具</summary>
-                      <div className={styles.toolList} style={{ marginTop: 6 }}>
-                        {entry.toolCalls.map(tc => (
-                          <span key={tc.callId} className={styles.toolChip}>
-                            {tc.isError ? '✕' : '✓'} {tc.name}
-                          </span>
-                        ))}
-                      </div>
-                    </details>
-                  ) : null}
-                </div>
-              )
-            })}
-
-            {isRunning || state.streamingText || state.liveTools.length > 0 ? (
-              <div className={styles.msgAssistant} data-testid="host-agent-streaming">
-                {state.liveTools.length > 0 ? (
-                  <div className={styles.toolList}>
-                    {state.liveTools.map(tool => (
-                      <span key={tool.callId} className={styles.toolChip}>
-                        {tool.done ? (tool.isError ? '✕' : '✓') : '…'} {tool.name}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-                {state.streamingText ? (
-                  <MarkdownView
-                    text={state.streamingText}
-                    {...(baseDir !== undefined ? { baseDir } : {})}
-                    {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
-                  />
-                ) : (
-                  <div className={styles.thinkingRow}>
-                    <span className={styles.runningDot} aria-hidden="true" />
-                    <span className={styles.muted}>
-                      {state.liveTools.length > 0 ? '正在处理…' : '正在思考…'}
-                    </span>
-                  </div>
-                )}
-              </div>
-            ) : null}
-
-            <div ref={bodyEndRef} />
-          </>
-        )}
+        {scroll.showJumpBottom ? (
+          <button
+            type="button"
+            className={styles.jumpBottom}
+            data-testid="host-agent-jump-bottom"
+            onClick={scroll.jumpToBottom}
+          >
+            <span aria-hidden="true">↓</span>
+            {scroll.unreadCount > 0 ? <span className={styles.unreadDot} /> : null}
+            <span>{scroll.unreadCount > 0 ? `${scroll.unreadCount} 条新消息` : '回到底部'}</span>
+          </button>
+        ) : null}
       </div>
 
       {online && !state.unsupported && (pendingDecisions.length > 0 || pendingProposals.length > 0) ? (
         <div className={styles.inlineDock} data-testid="host-agent-inline-dock">
-          <DecisionBar
+          <DecisionDeck
             decisions={pendingDecisions}
-            disabled={actionDisabled}
+            proposals={pendingProposals}
+            disabled={decisionDisabled}
+            wide={props.variant === 'page'}
+            {...(props.focusedDecisionKey !== undefined
+              ? { focusedDecisionKey: props.focusedDecisionKey }
+              : {})}
+            onAnswerApproval={handleAnswerApproval}
+            onAnswerQuestion={handleAnswerQuestion}
+            onCancelQuestion={handleCancelQuestion}
+            onApproveProposal={handleApproveProposal}
+            onRejectProposal={handleRejectProposal}
             {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
-            onAnswerApproval={(chatId, requestId, decision) =>
-              state.runAction(async () => {
-                if (!conn) return
-                await conn.approveChat(props.deviceId, chatId, requestId, decision)
-                await state.reloadAll()
-              }, '已转发审批决策')
-            }
-            onAnswerQuestion={(chatId, requestId, answers) =>
-              state.runAction(async () => {
-                if (!conn) return
-                await conn.chatAnswer(props.deviceId, chatId, requestId, { answers })
-                await state.reloadAll()
-              }, '已转发回复')
-            }
+            {...(props.onInspectTask !== undefined ? { onInspectTask: props.onInspectTask } : {})}
+            {...(props.onInspectProposal !== undefined
+              ? { onInspectProposal: props.onInspectProposal }
+              : {})}
+            onAskHostAdvice={prefill => {
+              setDraftText(prefill)
+              window.setTimeout(() => composerRef.current?.focus(), 10)
+            }}
           />
-          {pendingProposals.length > 0 ? (
-            <ProposalPanel
-              compact
-              proposals={pendingProposals}
-              disabled={actionDisabled}
-              onApprove={handleApproveProposal}
-              onReject={handleRejectProposal}
-            />
-          ) : null}
         </div>
       ) : null}
 
       <div className={styles.composerWrap}>
         <div className={styles.composerBox}>
           <textarea
+            ref={composerRef}
             aria-label="向 Host Agent 发送消息"
             className={styles.composerInput}
             rows={2}

@@ -326,7 +326,7 @@ describe('HostAgentView', () => {
     expect(onOpenUpdates).toHaveBeenCalledTimes(1)
   })
 
-  it('去重渲染系统事件标签、运行态展示思考提示，并支持多题交互决策直接作答与跳转任务', async () => {
+  it('折叠美化历史重复前缀系统事件，并在运行态尚未吐字时展示思考提示', async () => {
     const mock = createMockConnection({
       subscribeImpl: async (_deviceId, scope) => ({
         hostId: 'project:abc',
@@ -339,7 +339,7 @@ describe('HostAgentView', () => {
           resolvedProviderId: 'magpie',
           resolvedModel: 'neon',
           activeTasksCount: 1,
-          pendingDecisionsCount: 1,
+          pendingDecisionsCount: 0,
           pendingProposalsCount: 0,
           enabledCronsCount: 0,
           compression: {
@@ -358,40 +358,7 @@ describe('HostAgentView', () => {
           generatedAt: '2026-12-03T08:00:00.000Z',
           scope,
           activeTasks: [],
-          pendingDecisions: [
-            {
-              chatId: 't5giaq458m83',
-              taskTitle: '重新设计交互原型',
-              projectPath: '/workspace/starhive',
-              kind: 'question',
-              requestId: '0tlm22rj-1',
-              summary: '是否提交当前改动并创建 PR/MR?',
-              multiQuestion: true,
-              questions: [
-                {
-                  key: 'submit_pr',
-                  question: '是否提交当前改动并创建 PR/MR?',
-                  options: [
-                    { label: '提交并创建 PR（推荐）', value: 'commit_pr' },
-                    { label: '仅本地提交', value: 'commit_only' },
-                  ],
-                  required: true,
-                  allowOther: true,
-                },
-                {
-                  key: 'auto_merge',
-                  question: '是否开启自动合并与 CI 自动修复?',
-                  options: [
-                    { label: '开启自动合并（推荐）', value: 'auto_merge' },
-                    { label: '手动合并', value: 'manual' },
-                  ],
-                  required: true,
-                  allowOther: false,
-                },
-              ],
-              createdAt: '2026-12-03T08:00:00.000Z',
-            },
-          ],
+          pendingDecisions: [],
           pendingProposalsCount: 0,
           enabledCronsCount: 0,
         },
@@ -413,14 +380,13 @@ describe('HostAgentView', () => {
             seq: 3,
             at: '2026-12-03T07:59:20.000Z',
             kind: 'system_event' as const,
-            source: 'task.decision_needed',
-            summary:
-              '1. [task.decision_needed] 任务「重新设计交互原型」(t5giaq458m83) 需要你决策：是否提交当前改动并创建 PR/MR?\n2. [task.completed] 任务「重新设计交互原型」(t5giaq458m83) 已进入 idle（reason=done）',
+            source: 'proposal.created',
+            summary: '新自动化提案 prop-1：优化缓存策略',
           },
         ],
+        hasMore: false,
       }),
     })
-    const onOpenTask = vi.fn()
 
     render(
       <HostAgentView
@@ -431,45 +397,18 @@ describe('HostAgentView', () => {
         title="starhive"
         connection={mock.connection}
         connectionOpen
-        onOpenTask={onOpenTask}
         onToast={vi.fn()}
       />,
     )
 
-    // 1. 系统事件无重复 [task.completed] 前缀且使用中文标签
-    const eventNodes = await screen.findAllByTestId('host-agent-system-event')
-    expect(eventNodes).toHaveLength(2)
-    expect(eventNodes[0]!.textContent).not.toContain('[task.completed]')
-    expect(eventNodes[0]!.textContent).toContain('任务完成')
-    expect(eventNodes[1]!.textContent).not.toContain('[task.decision_needed]')
-    expect(eventNodes[1]!.textContent).toContain('待决策')
+    // 1. 连续系统事件折叠为清爽动态条，展开后无重复 [task.completed] 前缀且包含新提案标签
+    const strip = await screen.findByTestId('host-agent-activity-strip')
+    fireEvent.click(strip.querySelector('button')!)
+    expect(strip.textContent).not.toContain('[task.completed]')
+    expect(strip.textContent).toContain('已完成')
+    expect(strip.textContent).toContain('新提案')
 
     // 2. 运行态且尚未吐字时依然显示「正在思考…」提示
     expect(screen.getByTestId('host-agent-streaming').textContent).toContain('正在思考…')
-
-    // 3. 多题待拍板决策可直接逐题点选并提交，同时支持跳转至对应任务
-    expect(screen.getByText('1. 是否提交当前改动并创建 PR/MR?')).toBeTruthy()
-    expect(screen.getByText('2. 是否开启自动合并与 CI 自动修复?')).toBeTruthy()
-    const submitBtn = screen.getByRole('button', { name: '提交答复' }) as HTMLButtonElement
-    expect(submitBtn.disabled).toBe(true)
-
-    fireEvent.click(screen.getByRole('button', { name: '提交并创建 PR（推荐）' }))
-    expect(submitBtn.disabled).toBe(true)
-
-    fireEvent.click(screen.getByRole('button', { name: '开启自动合并（推荐）' }))
-    expect(submitBtn.disabled).toBe(false)
-
-    fireEvent.click(submitBtn)
-    await waitFor(() =>
-      expect(mock.connection.chatAnswer).toHaveBeenCalledWith('dev-1', 't5giaq458m83', '0tlm22rj-1', {
-        answers: {
-          submit_pr: ['commit_pr'],
-          auto_merge: ['auto_merge'],
-        },
-      }),
-    )
-
-    fireEvent.click(screen.getByRole('button', { name: '打开任务 ↗' }))
-    expect(onOpenTask).toHaveBeenCalledWith('t5giaq458m83', '/workspace/starhive')
   })
 })

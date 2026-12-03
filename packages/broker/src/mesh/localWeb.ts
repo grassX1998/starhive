@@ -8,7 +8,6 @@ import {
   type NodeWebConfig,
   type PeerDirectoryDocument,
   type PeerDirectoryEntry,
-  type UpdateRecord,
 } from '@starhive/protocol'
 import {
   LocalWebAuth,
@@ -19,7 +18,10 @@ import {
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import { silentLogger, type Logger } from '../log.js'
-import type { BrokerDirectReleaseService } from '../releases/directReleaseService.js'
+import type {
+  BrokerDirectReleaseService,
+  PeerAutoUpdateTransport,
+} from '../releases/index.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import { WORKSPACE_TAILNET_POLICY_KEY, type WorkspaceTailnetPolicyRecord } from '../tailnet/index.js'
@@ -57,6 +59,8 @@ export interface LocalWebServiceOptions {
   workspaceAgentConfig?: WorkspaceAgentConfigService | null
   /** Zero-Hub 直连 GitHub Releases 检查与自更新服务。 */
   directReleases?: BrokerDirectReleaseService | null
+  /** 远端设备上线或刷新版本后回调（用于触发自动更新重新评估）。 */
+  onPeerOnlineForAutoUpdate?: (deviceId: string) => void
   getSelfSummary: () => DeviceSummary
   getTailnetIp?: () => string | undefined
   getPeerPort?: () => number
@@ -81,6 +85,7 @@ export class LocalWebService implements WebConfigController {
   private readonly pool: MtlsPeerPool
   private readonly router: MeshPeerRouter
   private readonly uiHub: MeshUiHub
+  private readonly unsubscribeReleaseSync: (() => void) | null = null
   private config: NodeWebConfig
   private server: MeshWebServer | null = null
   private startingServer: Promise<void> | null = null
@@ -136,6 +141,9 @@ export class LocalWebService implements WebConfigController {
           for (const rec of settled) uiHubRef?.updateStatus(rec)
         }
         uiHubRef?.deviceStatus(routerRef?.enrichSummary(summary) ?? summary)
+        if (summary.status === 'online' && summary.deviceId !== options.selfDeviceId) {
+          options.onPeerOnlineForAutoUpdate?.(summary.deviceId)
+        }
       },
       onPeerInfoRefreshed: (summary: DeviceSummary) => {
         if (summary.status === 'online' && options.directReleases != null) {
@@ -144,6 +152,9 @@ export class LocalWebService implements WebConfigController {
             summary.version,
           )
           for (const rec of settled) uiHubRef?.updateStatus(rec)
+        }
+        if (summary.status === 'online') {
+          options.onPeerOnlineForAutoUpdate?.(summary.deviceId)
         }
       },
       onPeerDisconnected: (deviceId: string, gen: number) => uiHubRef?.peerDisconnected(deviceId, gen),
@@ -176,7 +187,12 @@ export class LocalWebService implements WebConfigController {
         deviceId: string,
         body: import('@starhive/protocol').BrokerEvtBody<'update.progress'>,
       ) => {
-        const updated = options.directReleases?.handleUpdateProgress(deviceId, body)
+        const peerSummary = routerRef?.getSummary(deviceId)
+        const adopt =
+          peerSummary !== undefined
+            ? { from: peerSummary.version, to: peerSummary.updateAvailable?.version ?? peerSummary.version }
+            : undefined
+        const updated = options.directReleases?.handleUpdateProgress(deviceId, body, adopt)
         if (updated !== undefined) uiHubRef?.updateStatus(updated)
       },
       onUpdateFailed: (
@@ -236,6 +252,24 @@ export class LocalWebService implements WebConfigController {
       logger: this.logger,
     })
     uiHubRef = this.uiHub
+    this.unsubscribeReleaseSync =
+      options.directReleases?.addSyncListener(() => {
+        for (const summary of this.router.listSummaries()) {
+          this.uiHub.deviceStatus(summary)
+        }
+      }) ?? null
+  }
+
+  createAutoUpdateTransport(): PeerAutoUpdateTransport {
+    return {
+      listRemoteOnlineSummaries: () =>
+        this.router
+          .listSummaries()
+          .filter(s => s.deviceId !== this.options.selfDeviceId && s.status === 'online'),
+      dispatchDirectUpdate: (deviceId, body) =>
+        this.router.request(deviceId, 'broker.directUpdate', body),
+      notifyUpdateStatus: record => this.uiHub.updateStatus(record),
+    }
   }
 
   get peerPool(): MtlsPeerPool {
@@ -286,16 +320,6 @@ export class LocalWebService implements WebConfigController {
 
   notifyLocalChatsChanged(): void {
     this.uiHub.chatsChanged(this.options.selfDeviceId)
-  }
-
-  notifyUpdateStatus(record: UpdateRecord): void {
-    this.uiHub.updateStatus(record)
-  }
-
-  notifyDeviceStatuses(): void {
-    for (const summary of this.router.listSummaries()) {
-      this.uiHub.deviceStatus(summary)
-    }
   }
 
   private enqueueOp<T>(fn: () => Promise<T>): Promise<T> {
@@ -376,6 +400,7 @@ export class LocalWebService implements WebConfigController {
 
   async close(): Promise<void> {
     this.closing = true
+    this.unsubscribeReleaseSync?.()
     await this.enqueueOp(() => this.stopServer())
     this.uiHub.close()
     this.pool.close()

@@ -1,6 +1,11 @@
 import { z } from 'zod'
 
 import { modelProtocolSchema } from './agentConfigSchemas/model.js'
+import { chatQuestionSchema } from './chatSchemas/events.js'
+import {
+  chatApprovalChoicesSchema,
+  chatInteractionRequestKindSchema,
+} from './chatSchemas/primitives.js'
 import {
   filePathSchema,
   nonEmptyStringSchema,
@@ -92,29 +97,15 @@ export const hostAgentQuestionOptionSchema = z
   .object({
     label: z.string().max(500),
     value: z.string().max(500),
-    description: z.string().max(500).optional(),
   })
   .strict()
-
-export const hostAgentPendingQuestionSchema = z
-  .object({
-    key: nonEmptyStringSchema.max(128),
-    header: z.string().max(200).optional(),
-    question: z.string().min(1).max(2000),
-    options: z.array(hostAgentQuestionOptionSchema).max(16),
-    multiSelect: z.boolean().optional(),
-    allowOther: z.boolean().optional(),
-    required: z.boolean().optional(),
-  })
-  .strict()
-
-export type HostAgentPendingQuestion = z.infer<typeof hostAgentPendingQuestionSchema>
 
 export const hostAgentPendingDecisionSchema = z
   .object({
     chatId: nonEmptyStringSchema.max(64),
     taskTitle: z.string().max(200),
     projectPath: filePathSchema,
+    branch: z.string().max(200).optional(),
     kind: z.enum(['question', 'approval']),
     requestId: nonEmptyStringSchema.max(128),
     summary: z.string().max(2000),
@@ -123,7 +114,12 @@ export const hostAgentPendingDecisionSchema = z
     questionOptions: z.array(hostAgentQuestionOptionSchema).max(16).optional(),
     allowOther: z.boolean().optional(),
     multiQuestion: z.boolean().optional(),
-    questions: z.array(hostAgentPendingQuestionSchema).max(8).optional(),
+    questions: z.array(chatQuestionSchema).min(1).max(4).optional(),
+    approvalKind: chatInteractionRequestKindSchema.optional(),
+    tool: nonEmptyStringSchema.max(128).optional(),
+    command: z.string().max(4000).optional(),
+    target: filePathSchema.optional(),
+    choices: chatApprovalChoicesSchema.optional(),
     createdAt: timestampSchema,
   })
   .strict()
@@ -426,6 +422,7 @@ export const hostAgentSubscribeResponseSchema = z
     summary: hostAgentSummarySchema,
     board: hostAgentStateBoardSchema,
     entries: z.array(hostAgentTranscriptEntrySchema).max(500),
+    hasMore: z.boolean().optional(),
   })
   .strict()
 export type HostAgentSubscribeResponse = z.infer<typeof hostAgentSubscribeResponseSchema>

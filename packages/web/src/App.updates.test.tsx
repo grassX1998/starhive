@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { initialAppState, reducer } from './state/appState'
 import { makeArtifact, makeDevice, makeUpdate } from './test/fixtures'
@@ -462,5 +462,60 @@ describe('设备更新', () => {
 
     fireEvent.click(toggle)
     await waitFor(() => expect(api.setAutoUpdate).toHaveBeenCalledWith('d-1', true))
+  })
+
+  it('设置「版本与更新」在后台自动检查完成后自动刷新同步时间并解除检查中状态', async () => {
+    const devA = makeDevice({ deviceId: 'd-1', hostname: 'alpha', version: '0.1.1' })
+    let pollCalls = 0
+    const api = createFakeApi({
+      devices: [devA],
+      githubReleases: {
+        source: {
+          enabled: true,
+          repo: 'grassX1998/starhive',
+          apiBaseUrl: 'https://api.github.com',
+          pollIntervalMs: 900_000,
+          includePrerelease: false,
+          hasToken: false,
+        },
+        syncing: true,
+        lastSyncedAt: '2026-11-24T07:00:00.000Z',
+        releases: [],
+        autoUpdate: { gateway: false, devices: { 'd-1': false } },
+      },
+    })
+    const originalGet = api.getGitHubReleases
+    api.getGitHubReleases = vi.fn(async () => {
+      pollCalls += 1
+      const base = (await originalGet())!
+      if (pollCalls === 1) return base
+      return {
+        ...base,
+        syncing: false,
+        lastSyncedAt: new Date().toISOString(),
+        releases: [
+          {
+            tagName: 'v0.1.3',
+            version: '0.1.3',
+            name: 'v0.1.3',
+            body: '自动检查拉取的新版本说明',
+            htmlUrl: 'https://github.com/grassX1998/starhive/releases/tag/v0.1.3',
+            publishedAt: new Date().toISOString(),
+            prerelease: false,
+            assets: [],
+          },
+        ],
+      }
+    })
+
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [devA])
+
+    const dialog = await openUpdatesPane()
+    expect(await within(dialog).findByText(/GitHub 发布源 · grassX1998\/starhive/)).toBeInTheDocument()
+    // syncing: true 时前端每 2 秒自动轮询一次，无需手动点击即可看到新版本日志与最新检查时间
+    expect(await within(dialog).findByText('自动检查拉取的新版本说明', {}, { timeout: 5_000 })).toBeInTheDocument()
+    expect(within(dialog).getByText(/刚刚检查 · 每 15 分钟自动检查/)).toBeInTheDocument()
   })
 })

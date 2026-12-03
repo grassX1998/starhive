@@ -567,6 +567,7 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
       webSupported: true,
       controlSocket: true,
       autoDetectTailnetProvider: true,
+      releaseAutoCheck: true,
       ...(command.zeroHub === true ? { zeroHub: true } : {}),
       ...(command.peerPort !== undefined ? { peerPort: command.peerPort } : {}),
       ...(command.webDir !== undefined ? { webDir: command.webDir } : {}),

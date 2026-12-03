@@ -214,18 +214,23 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                 sidebarVisible={state.sidebar}
                 onShowSidebar={props.onShowSidebar}
                 onOpenUpdates={props.onOpenUpdates}
-                {...(props.onOpenProjectChat === undefined
-                  ? {}
-                  : {
-                      onOpenTask: (chatId, projectPath) =>
-                        props.onOpenProjectChat?.(
-                          keyForProject({
-                            deviceId: activeDeviceTarget.deviceId,
-                            path: projectPath,
-                          }),
-                          chatId,
-                        ),
-                    })}
+                {...(props.onOpenProjectChat !== undefined
+                  ? {
+                      onOpenTask: (chatId, projectPath) => {
+                        const norm = projectPath.replace(/[\\/]+$/, '')
+                        const target = ws.projects.find(
+                          p =>
+                            p.deviceId === activeDeviceTarget.deviceId &&
+                            p.path.replace(/[\\/]+$/, '') === norm,
+                        )
+                        if (target !== undefined) {
+                          props.onOpenProjectChat?.(keyForProject(target), chatId)
+                        } else {
+                          props.onToast(`未找到对应的托管项目：${projectPath}`)
+                        }
+                      },
+                    }
+                  : {})}
                 onToast={message => props.onToast(message)}
               />
             </Suspense>

@@ -34,12 +34,14 @@ import {
   CLOSE_GRACE_MS,
   QUEUE_PREVIEW_LIMIT,
   REQUEST_TIMEOUT_MS,
+  SESSION_INIT_TIMEOUT_MS,
   SIGTERM_GRACE_MS,
   STDERR_TAIL_CHARS,
   buildAgyMcpCatalog,
   buildAgyPromptBlocks,
   buildAgySendText,
   escapeLeadingSlash,
+  formatAgyRpcTimeoutError,
   isAgyMode,
   isAgyNativeMode,
   readAgyChildHistory,
@@ -71,20 +73,18 @@ export { AGY_SLASH_ESCAPE, AgyStartError, classifyWarning, escapeLeadingSlash }
 export interface AgyAdapterOptions {
   /** 测试注入：子代理状态轮询周期（毫秒，默认 1500ms）。 */
   subagentPollMs?: number
+  /** 测试注入：普通 RPC 请求超时（毫秒，默认 30s）。 */
+  requestTimeoutMs?: number
+  /** 测试注入：`session/new` / `session/resume` 初始化超时（毫秒，默认 90s）。 */
+  sessionInitTimeoutMs?: number
 }
 
 class AgyEngineAdapter implements EngineAdapter {
   readonly engine: ChatEngine = 'agy'
 
   private readonly queue = new AsyncQueue<AdapterEvent>()
-  private readonly rpc = new NdjsonRpcTransport(
-    {
-      onServerRequest: (id, method, params) => this.interactions.handleServerRequest(id, method, params),
-      onNotification: (method, params) => this.handleNotification(method, params),
-      redact: text => this.redact(text),
-    },
-    { engineLabel: 'agy', defaultTimeoutMs: REQUEST_TIMEOUT_MS, jsonRpcVersion: '2.0' },
-  )
+  private readonly rpc: NdjsonRpcTransport
+  private readonly sessionInitTimeoutMs: number
   private readonly tools: AgyToolTracker
   private readonly interactions = new AgyInteractionStore({
     getMode: () => this.mode,
@@ -131,6 +131,20 @@ class AgyEngineAdapter implements EngineAdapter {
   private abortCleanup: (() => void) | null = null
 
   constructor(options: AgyAdapterOptions = {}) {
+    this.rpc = new NdjsonRpcTransport(
+      {
+        onServerRequest: (id, method, params) =>
+          this.interactions.handleServerRequest(id, method, params),
+        onNotification: (method, params) => this.handleNotification(method, params),
+        redact: text => this.redact(text),
+      },
+      {
+        engineLabel: 'agy',
+        defaultTimeoutMs: options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS,
+        jsonRpcVersion: '2.0',
+      },
+    )
+    this.sessionInitTimeoutMs = options.sessionInitTimeoutMs ?? SESSION_INIT_TIMEOUT_MS
     this.tools = new AgyToolTracker(options.subagentPollMs)
   }
 
@@ -477,8 +491,15 @@ class AgyEngineAdapter implements EngineAdapter {
     this.emitExit(code)
   }
 
-  private request(method: string, params: unknown): Promise<unknown> {
-    return this.rpc.request(method, params, { running: !this.closed && !this.exitEmitted })
+  private async request(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
+    try {
+      return await this.rpc.request(method, params, {
+        running: !this.closed && !this.exitEmitted,
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      })
+    } catch (error) {
+      throw formatAgyRpcTimeoutError(error, this.stderrTail, text => this.redact(text))
+    }
   }
 
   private requestDelivered(method: string, params: unknown): Promise<{ result: Promise<unknown> }> {
@@ -565,7 +586,8 @@ class AgyEngineAdapter implements EngineAdapter {
       setInterruptingForSend: value => {
         this.interruptingForSend = value
       },
-      request: (method, params) => this.request(method, params),
+      request: (method, params, timeoutMs) => this.request(method, params, timeoutMs),
+      getSessionInitTimeoutMs: () => this.sessionInitTimeoutMs,
       startTurn: payload => this.startTurn(payload),
       steerActiveTurn: payload => this.steerActiveTurn(payload),
       drainNextQueued: () => this.drainNextQueued(),

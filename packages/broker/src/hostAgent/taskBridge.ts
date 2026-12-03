@@ -132,24 +132,7 @@ export class HostTaskBridge {
           const firstQ = q.questions[0]
           const summary = firstQ?.question ?? '等待回答提问'
           const options = firstQ?.options.map(o => o.label)
-          const questionOptions = firstQ?.options.map(o => ({
-            label: o.label,
-            value: o.value,
-            ...(o.description !== undefined ? { description: o.description.slice(0, 500) } : {}),
-          }))
-          const questions = q.questions.slice(0, 8).map(item => ({
-            key: item.key.slice(0, 128),
-            ...(item.header !== undefined ? { header: item.header.slice(0, 200) } : {}),
-            question: item.question.slice(0, 2000),
-            options: item.options.slice(0, 16).map(o => ({
-              label: o.label.slice(0, 500),
-              value: o.value.slice(0, 500),
-              ...(o.description !== undefined ? { description: o.description.slice(0, 500) } : {}),
-            })),
-            ...(item.multiSelect !== undefined ? { multiSelect: item.multiSelect } : {}),
-            ...(item.allowOther !== undefined ? { allowOther: item.allowOther } : {}),
-            ...(item.required !== undefined ? { required: item.required } : {}),
-          }))
+          const questionOptions = firstQ?.options.map(o => ({ label: o.label, value: o.value }))
           if (blockedKind === undefined) {
             blockedKind = 'question'
             blockedSummary = summary.slice(0, 500)
@@ -158,6 +141,7 @@ export class HostTaskBridge {
             chatId: meta.chatId,
             taskTitle: safeSliceChars(meta.title ?? meta.chatId, 200),
             projectPath: proj,
+            ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
             kind: 'question',
             requestId: reqId,
             summary: summary.slice(0, 2000),
@@ -168,7 +152,7 @@ export class HostTaskBridge {
               : {}),
             ...(firstQ?.allowOther !== undefined ? { allowOther: firstQ.allowOther } : {}),
             ...(q.questions.length > 1 ? { multiQuestion: true } : {}),
-            ...(questions.length > 0 ? { questions } : {}),
+            ...(q.questions.length > 0 ? { questions: q.questions.slice(0, 4) } : {}),
             createdAt: meta.updatedAt,
           })
         }
@@ -183,10 +167,16 @@ export class HostTaskBridge {
             chatId: meta.chatId,
             taskTitle: safeSliceChars(meta.title ?? meta.chatId, 200),
             projectPath: proj,
+            ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
             kind: 'approval',
             requestId: reqId,
             summary: summary.slice(0, 2000),
-            options: ['once', 'session', 'reject'],
+            options: [...ap.choices],
+            approvalKind: ap.kind,
+            tool: ap.tool,
+            ...(ap.command !== undefined ? { command: ap.command.slice(0, 4000) } : {}),
+            ...(ap.target !== undefined ? { target: ap.target } : {}),
+            choices: [...ap.choices],
             createdAt: meta.updatedAt,
           })
         }
