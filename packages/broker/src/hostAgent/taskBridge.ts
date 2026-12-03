@@ -120,6 +120,7 @@ export class HostTaskBridge {
             chatId: meta.chatId,
             taskTitle: safeSliceChars(meta.title ?? meta.chatId, 200),
             projectPath: proj,
+            ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
             kind: 'question',
             requestId: reqId,
             summary: summary.slice(0, 2000),
@@ -130,6 +131,7 @@ export class HostTaskBridge {
               : {}),
             ...(firstQ?.allowOther !== undefined ? { allowOther: firstQ.allowOther } : {}),
             ...(q.questions.length > 1 ? { multiQuestion: true } : {}),
+            ...(q.questions.length > 0 ? { questions: q.questions.slice(0, 4) } : {}),
             createdAt: meta.updatedAt,
           })
         }
@@ -144,10 +146,16 @@ export class HostTaskBridge {
             chatId: meta.chatId,
             taskTitle: safeSliceChars(meta.title ?? meta.chatId, 200),
             projectPath: proj,
+            ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
             kind: 'approval',
             requestId: reqId,
             summary: summary.slice(0, 2000),
-            options: ['once', 'session', 'reject'],
+            options: [...ap.choices],
+            approvalKind: ap.kind,
+            tool: ap.tool,
+            ...(ap.command !== undefined ? { command: ap.command.slice(0, 4000) } : {}),
+            ...(ap.target !== undefined ? { target: ap.target } : {}),
+            choices: [...ap.choices],
             createdAt: meta.updatedAt,
           })
         }

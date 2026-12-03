@@ -257,8 +257,14 @@ export class HostAgentManager {
     const page =
       fromSeq !== undefined
         ? this.store.readTranscriptPage(meta.hostId, { afterSeq: fromSeq, limit: 200 })
-        : this.store.readTranscriptPage(meta.hostId, { limit: 100 })
-    return { hostId: meta.hostId, summary, board, entries: page.entries }
+        : this.store.readTranscriptPage(meta.hostId, { limit: 30 })
+    return {
+      hostId: meta.hostId,
+      summary,
+      board,
+      entries: page.entries,
+      hasMore: fromSeq !== undefined ? false : page.hasMore,
+    }
   }
 
   async getHistory(
