@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DesktopIdentityVault } from './identityVault.js'
 import type { AttachedLocalBrokerHandle, LocalBrokerProbeResult } from './localBrokerProbe.js'
 import {
+  EXPECTED_MAC_BUNDLE_ID,
   buildMacApplyUpdateScript,
   compareSemver,
   createMacSelfUpdater,
@@ -18,6 +19,11 @@ import { DesktopPreferencesStore } from './preferences.js'
 import { bootstrapDesktopBackend } from './startup.js'
 import type { DesktopUpdateState, SafeStorageLike } from './types.js'
 import { createDesktopUpdater } from './updater.js'
+import {
+  compareSemverStrict,
+  inspectZipArchiveSecurity,
+  parseSemverStrict,
+} from './updateUtils.js'
 
 function makeDummyHandle(): AttachedLocalBrokerHandle {
   return {
@@ -258,10 +264,16 @@ describe('Desktop auto-attach local broker & macOS unsigned self-updater', () =>
       isWritableDir: () => true,
       runCommand: async (file, args) => {
         commands.push({ file, args })
+        if (file === 'unzip') {
+          return { stdout: 'Starhive.app/Contents/Info.plist\nStarhive.app/Contents/MacOS/Starhive\n', stderr: '' }
+        }
         if (file === 'ditto') {
           const stageDir = args[2]!
           mkdirSync(join(stageDir, 'Starhive.app', 'Contents'), { recursive: true })
           writeFileSync(join(stageDir, 'Starhive.app', 'Contents', 'Info.plist'), '<plist/>')
+        }
+        if (file === 'plutil') {
+          return { stdout: `${EXPECTED_MAC_BUNDLE_ID}\n`, stderr: '' }
         }
         return { stdout: '', stderr: '' }
       },
@@ -276,10 +288,11 @@ describe('Desktop auto-attach local broker & macOS unsigned self-updater', () =>
 
     await updater.installAndRestart()
     expect(exited).toBe(true)
-    expect(commands.map(c => c.file)).toEqual(['ditto', 'xattr', 'codesign'])
+    expect(commands.map(c => c.file)).toEqual(['unzip', 'ditto', 'plutil', 'xattr', 'codesign'])
     expect(existsSync(spawnedScript)).toBe(true)
     const scriptText = readFileSync(spawnedScript, 'utf8')
     expect(scriptText).toContain('/Applications/Starhive.app')
+    expect(scriptText).toContain('rm -rf "$TARGET_APP"')
     expect(scriptText).toContain('xattr -dr com.apple.quarantine')
     expect(scriptText).toContain('open -n')
 
@@ -372,5 +385,189 @@ describe('Desktop auto-attach local broker & macOS unsigned self-updater', () =>
     expect(updater.getState()).toMatchObject({ status: 'downloaded', version: '0.28.0' })
     await updater.installAndRestart()
     expect(installMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('strict SemVer parsing preserves multi-hyphen prereleases and rejects malformed versions like 1..0', () => {
+    expect(parseSemverStrict('1.0.0-alpha-1.beta-2')).toEqual({
+      major: 1,
+      minor: 0,
+      patch: 0,
+      prerelease: ['alpha-1', 'beta-2'],
+    })
+    expect(compareSemverStrict('1.0.0-alpha-2', '1.0.0-alpha-1')).toBeGreaterThan(0)
+    expect(parseSemverStrict('1..0')).toBeNull()
+    expect(parseSemverStrict('01.2.3')).toBeNull()
+    expect(parseSemverStrict('1.2.3-')).toBeNull()
+    expect(compareSemverStrict('1..0', '1.0.0')).toBeNull()
+  })
+
+  it('macSelfUpdater enforces Ed25519 latest-mac.yml.sig, rejects unsafe zip entries/symlinks & wrong CFBundleIdentifier, and caps download size', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-mac-sec-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    const kp = generateKeyPairSync('ed25519')
+    const privPem = kp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    const pubPem = kp.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+
+    const zipBytes = Buffer.from('PK-SIGNED-MAC-PAYLOAD')
+    const sha512 = createHash('sha512').update(zipBytes).digest('base64')
+    const yml = [
+      'version: 0.29.0',
+      'files:',
+      '  - url: Starhive-0.29.0-mac-arm64.zip',
+      `    sha512: ${sha512}`,
+      `    size: ${String(zipBytes.byteLength)}`,
+    ].join('\n')
+    const validSig = cryptoSign(null, Buffer.from(yml, 'utf8'), privPem).toString('base64')
+
+    // 1. Rejects missing signature when trustedPublicKeys is non-empty
+    const noSigUpdater = createMacSelfUpdater({
+      currentVersion: '0.28.0',
+      arch: 'arm64',
+      userDataDir: join(dir, 'nosig'),
+      execPath: '/Applications/Starhive.app/Contents/MacOS/Starhive',
+      trustedPublicKeys: [pubPem],
+      onStateChange: () => undefined,
+      exitApp: () => undefined,
+      fetchImpl: async input => {
+        if (String(input).endsWith('latest-mac.yml')) return new Response(yml, { status: 200 })
+        return new Response('Not Found', { status: 404 })
+      },
+    })
+    expect((await noSigUpdater.checkForUpdates()).status).toBe('error')
+
+    // 2. Accepts valid Ed25519 signature, then rejects zip traversal before calling ditto
+    const traversalCommands: string[] = []
+    const signedUpdater = createMacSelfUpdater({
+      currentVersion: '0.28.0',
+      arch: 'arm64',
+      userDataDir: join(dir, 'signed'),
+      execPath: '/Applications/Starhive.app/Contents/MacOS/Starhive',
+      trustedPublicKeys: [pubPem],
+      onStateChange: () => undefined,
+      exitApp: () => undefined,
+      isWritableDir: () => true,
+      fetchImpl: async input => {
+        const u = String(input)
+        if (u.endsWith('latest-mac.yml')) return new Response(yml, { status: 200 })
+        if (u.endsWith('latest-mac.yml.sig')) return new Response(`${validSig}\n`, { status: 200 })
+        return new Response(zipBytes, { status: 200 })
+      },
+      runCommand: async file => {
+        traversalCommands.push(file)
+        if (file === 'unzip') return { stdout: 'Starhive.app/Contents/Info.plist\n../evil.sh\n', stderr: '' }
+        return { stdout: '', stderr: '' }
+      },
+    })
+    expect((await signedUpdater.checkForUpdates()).status).toBe('downloaded')
+    await signedUpdater.installAndRestart()
+    expect(signedUpdater.getState().status).toBe('error')
+    expect(signedUpdater.getState().error).toContain('非法路径')
+    expect(traversalCommands).toEqual(['unzip']) // never invoked ditto
+
+    // 3. Rejects wrong CFBundleIdentifier before codesign/swap
+    const wrongIdCommands: string[] = []
+    const wrongIdUpdater = createMacSelfUpdater({
+      currentVersion: '0.28.0',
+      arch: 'arm64',
+      userDataDir: join(dir, 'wrongid'),
+      execPath: '/Applications/Starhive.app/Contents/MacOS/Starhive',
+      onStateChange: () => undefined,
+      exitApp: () => undefined,
+      isWritableDir: () => true,
+      fetchImpl: async input => {
+        if (String(input).endsWith('latest-mac.yml')) return new Response(yml, { status: 200 })
+        return new Response(zipBytes, { status: 200 })
+      },
+      runCommand: async (file, args) => {
+        wrongIdCommands.push(file)
+        if (file === 'unzip') return { stdout: 'Starhive.app/Contents/Info.plist\n', stderr: '' }
+        if (file === 'ditto') {
+          const stageDir = args[2]!
+          mkdirSync(join(stageDir, 'Starhive.app', 'Contents'), { recursive: true })
+          writeFileSync(join(stageDir, 'Starhive.app', 'Contents', 'Info.plist'), '<plist/>')
+        }
+        if (file === 'plutil') return { stdout: 'com.evil.impostor\n', stderr: '' }
+        return { stdout: '', stderr: '' }
+      },
+    })
+    expect((await wrongIdUpdater.checkForUpdates()).status).toBe('downloaded')
+    await wrongIdUpdater.installAndRestart()
+    expect(wrongIdUpdater.getState().status).toBe('error')
+    expect(wrongIdUpdater.getState().error).toContain('CFBundleIdentifier')
+    expect(wrongIdCommands).toEqual(['unzip', 'ditto', 'plutil']) // stopped before codesign
+
+    // 4. Rejects oversized download stream via maxDownloadBytes
+    const capUpdater = createMacSelfUpdater({
+      currentVersion: '0.28.0',
+      arch: 'arm64',
+      userDataDir: join(dir, 'cap'),
+      execPath: '/Applications/Starhive.app/Contents/MacOS/Starhive',
+      maxDownloadBytes: 10,
+      onStateChange: () => undefined,
+      exitApp: () => undefined,
+      fetchImpl: async input => {
+        if (String(input).endsWith('latest-mac.yml')) {
+          return new Response(
+            `version: 0.29.0\nfiles:\n  - url: Starhive-0.29.0-mac-arm64.zip\n    sha512: ${sha512}\n`,
+            { status: 200 },
+          )
+        }
+        return new Response(Buffer.alloc(32), { status: 200 })
+      },
+    })
+    const capState = await capUpdater.checkForUpdates()
+    expect(capState.status).toBe('error')
+    expect(capState.error).toContain('超出上限')
+
+    // 5. Node-side ZIP central directory security pre-check rejects absolute symlinks
+    const makeSingleEntryZip = (name: string, content: Buffer, unixMode: number): Buffer => {
+      const nameBuf = Buffer.from(name, 'utf8')
+      const local = Buffer.alloc(30)
+      local.writeUInt32LE(0x04034b50, 0)
+      local.writeUInt16LE(20, 4)
+      local.writeUInt16LE(0, 8) // stored
+      local.writeUInt32LE(content.byteLength, 18)
+      local.writeUInt32LE(content.byteLength, 22)
+      local.writeUInt16LE(nameBuf.byteLength, 26)
+      const localRecord = Buffer.concat([local, nameBuf, content])
+
+      const cd = Buffer.alloc(46)
+      cd.writeUInt32LE(0x02014b50, 0)
+      cd.writeUInt16LE((3 << 8) | 20, 4) // Unix
+      cd.writeUInt16LE(20, 6)
+      cd.writeUInt32LE(content.byteLength, 20)
+      cd.writeUInt32LE(content.byteLength, 24)
+      cd.writeUInt16LE(nameBuf.byteLength, 28)
+      cd.writeUInt32LE((unixMode << 16) >>> 0, 38)
+      cd.writeUInt32LE(0, 42)
+      const cdRecord = Buffer.concat([cd, nameBuf])
+
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(1, 8)
+      eocd.writeUInt16LE(1, 10)
+      eocd.writeUInt32LE(cdRecord.byteLength, 12)
+      eocd.writeUInt32LE(localRecord.byteLength, 16)
+      return Buffer.concat([localRecord, cdRecord, eocd])
+    }
+
+    const evilSymlinkZip = join(dir, 'evil-symlink.zip')
+    writeFileSync(
+      evilSymlinkZip,
+      makeSingleEntryZip('Starhive.app/Contents/evil', Buffer.from('/etc/passwd', 'utf8'), 0o120777),
+    )
+    expect(() => inspectZipArchiveSecurity(evilSymlinkZip)).toThrow(/绝对符号链接/)
+
+    const safeSymlinkZip = join(dir, 'safe-symlink.zip')
+    writeFileSync(
+      safeSymlinkZip,
+      makeSingleEntryZip(
+        'Starhive.app/Contents/Frameworks/Foo.framework/Versions/Current',
+        Buffer.from('A', 'utf8'),
+        0o120777,
+      ),
+    )
+    expect(() => inspectZipArchiveSecurity(safeSymlinkZip)).not.toThrow()
   })
 })

@@ -10,8 +10,10 @@ export const GO_VERSION = '1.27.4'
 export const GO_SHA256 = '7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840'
 
 export const DEFAULT_NET_ROOT = join(homedir(), '.local', 'share', 'starhive-net')
-export const DEFAULT_HUB_ROOT = join(homedir(), '.local', 'share', 'starhive-hub')
-export const DEFAULT_CA_DIR = join(homedir(), '.config', 'starhive-hub', 'ca')
+export const DEFAULT_BROKER_ROOT = join(homedir(), '.local', 'share', 'starhive-broker2')
+/** 兼容旧导出名：Zero-Hub 架构下默认指向 `starhive-broker2`。 */
+export const DEFAULT_HUB_ROOT = DEFAULT_BROKER_ROOT
+export const DEFAULT_CA_DIR = join(homedir(), '.config', 'starhive-broker2', 'ca')
 export const DEFAULT_CONTROL_HOST = 'control.hive.internal'
 export const DEFAULT_CONTROL_PORT = '8444'
 export const DEFAULT_HUB_TUNNEL_PORT = 8444

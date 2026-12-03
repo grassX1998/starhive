@@ -266,13 +266,14 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
         const override = overrideOf(ctx, key)
         const editable = itemEditable(ctx, item, key)
         const repoSource = item.source
-        const repoManaged = repoSource !== undefined
-        const contentEditable = editable && !repoManaged
-        const repoSourceName =
+        const linkedRepoSource =
           repoSource !== undefined
-            ? (ctx.config.skillSources?.find(s => s.id === repoSource.sourceId)?.name ??
-              repoSource.sourceId)
-            : ''
+            ? ctx.config.skillSources?.find(s => s.id === repoSource.sourceId)
+            : undefined
+        const repoManaged = repoSource !== undefined
+        const repoSourceMissing = repoSource !== undefined && linkedRepoSource === undefined
+        const contentEditable = editable && !repoManaged
+        const repoSourceName = linkedRepoSource?.name ?? repoSource?.sourceId ?? ''
         const name = fieldValue(item, override, 'name')
         const description = fieldValue(item, override, 'description')
         const body = textValue(fieldValue(item, override, 'body'))
@@ -415,7 +416,7 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
                 })
               }}
             />
-            {repoManaged ? null : deleteButton(ctx, 'skill', item)}
+            {repoManaged && !repoSourceMissing ? null : deleteButton(ctx, 'skill', item)}
           </>
         )
       }}

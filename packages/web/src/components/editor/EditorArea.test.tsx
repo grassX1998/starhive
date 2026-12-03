@@ -476,4 +476,33 @@ describe('EditorArea 三种编辑状态', () => {
     expect(screen.getByRole('button', { name: '下载' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: '下载文件' })).not.toBeInTheDocument()
   })
+
+  it('切换不同 Mermaid 预览文档时通过 key 重置 MermaidBlock 实例', () => {
+    const mmdA = makeDoc({
+      id: 'file:/r/a.mmd',
+      path: '/r/a.mmd',
+      name: 'a.mmd',
+      content: '',
+      savedContent: '',
+      viewMode: 'preview',
+    })
+    const mmdB = makeDoc({
+      id: 'file:/r/b.mmd',
+      path: '/r/b.mmd',
+      name: 'b.mmd',
+      content: '',
+      savedContent: '',
+      viewMode: 'preview',
+    })
+    const { container, rerender } = render(
+      <EditorArea {...makeProps({ docs: [mmdA, mmdB], activeDocId: mmdA.id })} />,
+    )
+    const firstBlock = container.querySelector('.cmermaid')
+    expect(firstBlock).not.toBeNull()
+
+    rerender(<EditorArea {...makeProps({ docs: [mmdA, mmdB], activeDocId: mmdB.id })} />)
+    const secondBlock = container.querySelector('.cmermaid')
+    expect(secondBlock).not.toBeNull()
+    expect(secondBlock).not.toBe(firstBlock)
+  })
 })

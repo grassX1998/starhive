@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -11,6 +11,7 @@ import {
   assertIntegrity,
   assertMachOArch,
   decodeSigningKeyEnv,
+  deriveSigningKeyInfoFromPem,
   machoArchOfPlatform,
   normalizeExplicitVersion,
   parseArgs,
@@ -210,5 +211,21 @@ describe('制品命名与参数', () => {
     expect(decodeSigningKeyEnv(Buffer.from(pem).toString('base64'))).toBe(`${pem}\n`)
     expect(decodeSigningKeyEnv('')).toBeUndefined()
     expect(() => decodeSigningKeyEnv('not-a-key')).toThrow(/STARHIVE_RELEASE_SIGNING_KEY/)
+
+    // 在内存中直接派生 Ed25519 公钥与 16 位指纹，绝不落盘私钥
+    const ed = generateKeyPairSync('ed25519')
+    const edPrivPem = ed.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    const edPubPem = ed.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+    const expectedFp = createHash('sha256')
+      .update(ed.publicKey.export({ type: 'spki', format: 'der' }))
+      .digest('hex')
+      .slice(0, 16)
+    const derived = deriveSigningKeyInfoFromPem(edPrivPem)
+    expect(derived.publicKeyPem).toBe(edPubPem)
+    expect(derived.fingerprint).toBe(expectedFp)
+
+    const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const rsaPrivPem = rsa.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    expect(() => deriveSigningKeyInfoFromPem(rsaPrivPem)).toThrow(/Ed25519/)
   })
 })

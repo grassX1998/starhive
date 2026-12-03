@@ -32,6 +32,8 @@ import { createPeerHttpsAgent, fetchPeerInfo } from './peerPoolTransport.js'
 
 export interface PeerPoolCallbacks {
   onDeviceChanged(summary: DeviceSummary): void
+  /** 仅在 `/peer/info` 返回远端节点真实运行时版本与能力后触发（用于更新对账，避免 `ws.on('open')` 用旧缓存版本误判回滚）。 */
+  onPeerInfoRefreshed?(summary: DeviceSummary): void
   onPeerDisconnected(deviceId: string, gen: number): void
   onExecOutput(deviceId: string, body: BrokerEvtBody<'exec.output'>): void
   onExecExit(deviceId: string, body: BrokerEvtBody<'exec.exit'>): void
@@ -479,6 +481,7 @@ export class MtlsPeerPool {
         linkMode: 'direct',
       }
       this.callbacks.onDeviceChanged(link.summary)
+      this.callbacks.onPeerInfoRefreshed?.(link.summary)
     } catch (error) {
       this.logger.debug(`peer /peer/info refresh failed for ${link.deviceId}: ${String(error)}`)
     }

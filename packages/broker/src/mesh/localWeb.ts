@@ -1,4 +1,3 @@
-import { createHash, X509Certificate } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -25,6 +24,13 @@ import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import { WORKSPACE_TAILNET_POLICY_KEY, type WorkspaceTailnetPolicyRecord } from '../tailnet/index.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { computeCertSpkiPin } from '../workspace/pairing.js'
+import {
+  defaultWebConfig,
+  extractCertSanIps,
+  isAddrInUseError,
+  loadTrustedWebTlsFromDisk,
+  tlsPublicInfoOf,
+} from './localWebHelpers.js'
 import type { MtlsPeerPool } from './peerPool.js'
 import { createWorkspacePeerPool } from './peerPoolFactory.js'
 import { MeshPeerRouter } from './peerRouter.js'
@@ -59,86 +65,6 @@ export interface LocalWebServiceOptions {
   logger?: Logger
 }
 
-function isAddrInUseError(error: unknown): boolean {
-  if (
-    error !== null &&
-    typeof error === 'object' &&
-    'code' in error &&
-    (error as { code?: unknown }).code === 'EADDRINUSE'
-  ) {
-    return true
-  }
-  return error instanceof Error && error.message.includes('EADDRINUSE')
-}
-
-function defaultWebConfig(overrides?: Partial<NodeWebConfig>): NodeWebConfig {
-  return {
-    enabled: overrides?.enabled ?? false,
-    bind: overrides?.bind ?? 'loopback',
-    port: overrides?.port ?? DEFAULT_WEB_PORT,
-  }
-}
-
-function tlsPublicInfoOf(material: DeviceTlsMaterial): {
-  caFingerprint: string
-  serverPin: string
-  caUrl: string
-} {
-  const caCert = new X509Certificate(material.caPem)
-  const serverCert = new X509Certificate(material.certPem)
-  const spki = serverCert.publicKey.export({ type: 'spki', format: 'der' })
-  return {
-    caFingerprint: createHash('sha256').update(caCert.raw).digest('hex'),
-    serverPin: `sha256//${createHash('sha256').update(spki).digest('base64')}`,
-    caUrl: '/ca.crt',
-  }
-}
-
-function extractCertSanIps(certPem: string): string[] {
-  try {
-    const san = new X509Certificate(certPem).subjectAltName ?? ''
-    const ips: string[] = []
-    for (const part of san.split(',')) {
-      const trimmed = part.trim()
-      if (trimmed.startsWith('IP Address:')) {
-        const ip = trimmed.slice('IP Address:'.length).trim()
-        if (ip !== '' && ip !== '0:0:0:0:0:0:0:1' && ip !== '::1') ips.push(ip)
-      }
-    }
-    return ips
-  } catch {
-    return []
-  }
-}
-
-/**
- * 若 `<root>/state/tls/{device.key,device.crt,ca.crt}` 存在且未过期（例如受系统钥匙串信任的私有 CA 签发证书），
- * 本地 Web 服务优先复用该证书，使浏览器在 Zero-Hub 切换后依然零告警直接访问。
- */
-function loadTrustedWebTlsFromDisk(root: string): DeviceTlsMaterial | null {
-  const tlsDir = join(root, 'state', 'tls')
-  const keyPath = join(tlsDir, 'device.key')
-  const certPath = join(tlsDir, 'device.crt')
-  const caPath = join(tlsDir, 'ca.crt')
-  if (!existsSync(keyPath) || !existsSync(certPath) || !existsSync(caPath)) return null
-  try {
-    const keyPem = readFileSync(keyPath, 'utf8')
-    const certPem = readFileSync(certPath, 'utf8')
-    const caPem = readFileSync(caPath, 'utf8')
-    const cert = new X509Certificate(certPem)
-    const validToMs = Date.parse(cert.validTo)
-    if (!Number.isFinite(validToMs) || validToMs <= Date.now() + 60_000) return null
-    return {
-      keyPem,
-      certPem,
-      caPem,
-      expiresAt: new Date(validToMs).toISOString(),
-    }
-  } catch {
-    return null
-  }
-}
-
 /**
  * 节点可开关本地 Web 服务管理器：
  * - 持久化 `<root>/state/node-config.json`；
@@ -157,6 +83,8 @@ export class LocalWebService implements WebConfigController {
   private config: NodeWebConfig
   private server: MeshWebServer | null = null
   private startingServer: Promise<void> | null = null
+  private opChain: Promise<void> = Promise.resolve()
+  private ephemeralFallback = false
   private boundPort = 0
   private boundHosts: string[] = []
   private activePeerPort = 0
@@ -195,7 +123,11 @@ export class LocalWebService implements WebConfigController {
 
     const callbacks = {
       onDeviceChanged: (summary: DeviceSummary) => {
-        if (summary.status === 'online' && options.directReleases != null) {
+        if (
+          summary.deviceId === options.selfDeviceId &&
+          summary.status === 'online' &&
+          options.directReleases != null
+        ) {
           const settled = options.directReleases.reconcileDeviceVersion(
             summary.deviceId,
             summary.version,
@@ -203,6 +135,15 @@ export class LocalWebService implements WebConfigController {
           for (const rec of settled) uiHubRef?.updateStatus(rec)
         }
         uiHubRef?.deviceStatus(routerRef?.enrichSummary(summary) ?? summary)
+      },
+      onPeerInfoRefreshed: (summary: DeviceSummary) => {
+        if (summary.status === 'online' && options.directReleases != null) {
+          const settled = options.directReleases.reconcileDeviceVersion(
+            summary.deviceId,
+            summary.version,
+          )
+          for (const rec of settled) uiHubRef?.updateStatus(rec)
+        }
       },
       onPeerDisconnected: (deviceId: string, gen: number) => uiHubRef?.peerDisconnected(deviceId, gen),
       onExecOutput: (deviceId: string, body: Parameters<MeshUiHub['execOutput']>[1]) =>
@@ -314,11 +255,13 @@ export class LocalWebService implements WebConfigController {
 
   getConfig(): { config: NodeWebConfig; urls: string[] } {
     const effectivePort =
-      this.config.port > 0
-        ? this.config.port
-        : this.boundPort > 0
-          ? this.boundPort
-          : DEFAULT_WEB_PORT
+      this.ephemeralFallback && this.boundPort > 0
+        ? this.boundPort
+        : this.config.port > 0
+          ? this.config.port
+          : this.boundPort > 0
+            ? this.boundPort
+            : DEFAULT_WEB_PORT
     return {
       config: { ...this.config, port: effectivePort },
       urls: this.currentUrls(),
@@ -344,15 +287,39 @@ export class LocalWebService implements WebConfigController {
     this.uiHub.chatsChanged(this.options.selfDeviceId)
   }
 
-  /** 启动时按持久化配置决定是否开启本地 Web。 */
-  async startIfEnabled(): Promise<void> {
-    if (this.config.enabled) {
-      await this.startServer()
-    }
+  private enqueueOp<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.opChain.then(fn, fn)
+    this.opChain = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
   }
 
-  /** 运行时热修改并切换本地 Web 开关/绑定模式/端口。 */
-  async setConfig(
+  /** 启动时按持久化配置决定是否开启本地 Web（端口冲突时仅运行时回退临时回环端口，不覆写持久化配置）。 */
+  startIfEnabled(): Promise<void> {
+    return this.enqueueOp(async () => {
+      if (!this.config.enabled || this.closing) return
+      try {
+        await this.startServer()
+      } catch (error) {
+        if (!isAddrInUseError(error) || this.config.port === 0) throw error
+        this.logger.warn(
+          `local web port ${String(this.config.port)} is in use on startup; falling back to runtime ephemeral loopback port without modifying node-config.json`,
+        )
+        await this.startServer({ bind: 'loopback', port: 0 })
+      }
+    })
+  }
+
+  /** 运行时热修改并切换本地 Web 开关/绑定模式/端口（串行互斥）。 */
+  setConfig(
+    patch: Partial<NodeWebConfig>,
+  ): Promise<{ config: NodeWebConfig; urls: string[] }> {
+    return this.enqueueOp(() => this.setConfigUnlocked(patch))
+  }
+
+  private async setConfigUnlocked(
     patch: Partial<NodeWebConfig>,
   ): Promise<{ config: NodeWebConfig; urls: string[] }> {
     const prevConfig = this.config
@@ -363,7 +330,7 @@ export class LocalWebService implements WebConfigController {
     }
     const needRestart =
       this.server !== null &&
-      (next.bind !== this.config.bind || next.port !== this.config.port)
+      (this.ephemeralFallback || next.bind !== this.config.bind || next.port !== this.config.port)
     this.config = next
 
     try {
@@ -398,28 +365,54 @@ export class LocalWebService implements WebConfigController {
 
   async close(): Promise<void> {
     this.closing = true
-    await this.stopServer()
+    await this.enqueueOp(() => this.stopServer())
     this.uiHub.close()
     this.pool.close()
     await this.router.close()
   }
 
-  /** 为本机桌面壳提供一键挂载：确保 loopback Web 开启并签发一次性登录票据与目标地址。 */
-  async attachDesktopLocal(): Promise<{ url: string; ticket: string; expiresAt: string; serverPin?: string }> {
-    if (this.startingServer !== null) {
-      await this.startingServer.catch(() => undefined)
-    }
-    if (this.server === null) {
-      try {
-        await this.setConfig({ enabled: true, bind: this.config.bind, port: this.config.port })
-      } catch (error) {
-        // 默认/预设端口被本机其他进程占用时，自动回退到随机空闲回环端口，避免桌面端一键挂载卡死。
-        if (!isAddrInUseError(error) || this.config.port === 0) throw error
+  /** 为本机桌面壳提供一键挂载：确保 `127.0.0.1` loopback Web 开启并签发一次性登录票据与目标地址。 */
+  attachDesktopLocal(): Promise<{ url: string; ticket: string; expiresAt: string; serverPin?: string }> {
+    return this.enqueueOp(() => this.attachDesktopLocalUnlocked())
+  }
+
+  private async attachDesktopLocalUnlocked(): Promise<{
+    url: string
+    ticket: string
+    expiresAt: string
+    serverPin?: string
+  }> {
+    if (this.closing) throw new Error('local web service is closing')
+    if (this.server === null || !this.boundHosts.includes('127.0.0.1')) {
+      const startEphemeralLoopback = async (reason: string): Promise<void> => {
         this.logger.warn(
-          `local web port ${String(this.config.port)} is in use during desktopAttach; falling back to ephemeral loopback port`,
+          `${reason}; falling back to runtime ephemeral loopback port without overwriting node-config.json`,
         )
-        await this.setConfig({ enabled: true, bind: 'loopback', port: 0 })
+        await this.stopServer()
+        await this.startServer({ bind: 'loopback', port: 0 })
       }
+      if (this.server !== null) {
+        await startEphemeralLoopback(
+          `local web is missing 127.0.0.1 binding (${this.boundHosts.join(', ')}) during desktopAttach`,
+        )
+      } else {
+        try {
+          await this.setConfigUnlocked({ enabled: true, bind: this.config.bind, port: this.config.port })
+          if (!this.boundHosts.includes('127.0.0.1')) {
+            await startEphemeralLoopback(
+              `local web port ${String(this.config.port)} did not bind 127.0.0.1 during desktopAttach`,
+            )
+          }
+        } catch (error) {
+          if (!isAddrInUseError(error) || this.config.port === 0) throw error
+          await startEphemeralLoopback(
+            `local web port ${String(this.config.port)} is in use during desktopAttach`,
+          )
+        }
+      }
+    }
+    if (!this.boundHosts.includes('127.0.0.1') || this.boundPort <= 0) {
+      throw new Error('local web service failed to bind 127.0.0.1 for desktopAttach')
     }
     const { ticket, expiresAt } = this.auth.issueTicket()
     const base = `https://127.0.0.1:${this.boundPort}`
@@ -461,13 +454,16 @@ export class LocalWebService implements WebConfigController {
     return loadTrustedWebTlsFromDisk(this.options.root) ?? this.options.workspace?.tlsMaterial ?? null
   }
 
-  private async startServer(): Promise<void> {
+  private async startServer(runtimeOverride?: {
+    bind: NodeWebConfig['bind']
+    port: number
+  }): Promise<void> {
     if (this.closing || this.server !== null) return
     if (this.startingServer !== null) {
       await this.startingServer
       return
     }
-    const task = this.startServerUnlocked()
+    const task = this.startServerUnlocked(runtimeOverride)
     this.startingServer = task
     try {
       await task
@@ -476,14 +472,19 @@ export class LocalWebService implements WebConfigController {
     }
   }
 
-  private async startServerUnlocked(): Promise<void> {
+  private async startServerUnlocked(runtimeOverride?: {
+    bind: NodeWebConfig['bind']
+    port: number
+  }): Promise<void> {
     if (this.closing || this.server !== null) return
     const tls = this.resolveWebTls()
     if (tls === null) {
       throw new Error('cannot start local web service before device TLS certificate is ready')
     }
+    const effectiveBind = runtimeOverride?.bind ?? this.config.bind
+    const effectivePort = runtimeOverride?.port ?? this.config.port
     const hosts = ['127.0.0.1']
-    if (this.config.bind === 'tailnet') {
+    if (effectiveBind === 'tailnet') {
       const tip = this.options.getTailnetIp?.()
       if (tip !== undefined && tip !== '127.0.0.1' && !hosts.includes(tip)) hosts.push(tip)
       for (const sanIp of extractCertSanIps(tls.certPem)) {
@@ -544,10 +545,15 @@ export class LocalWebService implements WebConfigController {
         : {}),
       logger: this.logger,
     })
-    const listenRes = await server.listen(hosts, this.config.port)
+    const listenRes = await server.listen(hosts, effectivePort)
+    if (this.closing) {
+      await server.close()
+      return
+    }
     this.server = server
     this.boundPort = listenRes.port
     this.boundHosts = listenRes.bound
+    this.ephemeralFallback = runtimeOverride !== undefined
     this.pool.setActive(true)
     this.logger.info(`local web service listening on ${this.currentUrls().join(', ')}`)
   }
@@ -558,6 +564,7 @@ export class LocalWebService implements WebConfigController {
     this.server = null
     this.boundPort = 0
     this.boundHosts = []
+    this.ephemeralFallback = false
     if (srv !== null) await srv.close()
   }
 

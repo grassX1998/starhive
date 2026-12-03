@@ -68,6 +68,29 @@ describe('previewPdfExport 工具', () => {
     expect(out).not.toContain('<script')
   })
 
+  it('extractPrintableMarkdownHtml 剥离所有 on* 事件属性、srcdoc 与 javascript: 协议属性并保留 data-mermaid-source', () => {
+    const host = document.createElement('div')
+    host.className = 'ed-md-preview'
+    host.innerHTML = [
+      '<div class="md">',
+      '<div class="cmermaid" data-mermaid-source="flowchart LR&#10;A[javascript:keep]">',
+      '<img src="https://example.com/a.png" onerror="alert(1)" onload="alert(2)">',
+      '<a href="javascript:alert(3)" onclick="alert(4)">bad link</a>',
+      '<a href="  java\tscript:alert(5)">obfuscated</a>',
+      '<svg><a xlink:href="javascript:alert(6)"><text>svg</text></a></svg>',
+      '<iframe srcdoc="<script>alert(7)</script>"></iframe>',
+      '</div>',
+      '</div>',
+    ].join('')
+
+    const out = extractPrintableMarkdownHtml(host)
+    expect(out).not.toMatch(/\bon(?:error|load|click)=/i)
+    expect(out).not.toMatch(/href="[^"]*javascript:/i)
+    expect(out).not.toContain('srcdoc')
+    expect(out).toContain('data-mermaid-source="flowchart LR\nA[javascript:keep]"')
+    expect(out).toContain('src="https://example.com/a.png"')
+  })
+
   it('collectKatexHeadTags 仅收集 KaTeX 样式并解析相对字体路径', () => {
     const doc = document.implementation.createHTMLDocument('test')
     const base = doc.createElement('base')

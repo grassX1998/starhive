@@ -150,18 +150,23 @@ export class OpencodeShellPoller {
     for (const toolId of [...this.shellPolls.keys()]) this.stopShellPoll(toolId)
   }
 
-  hasActiveShell(toolId: string): boolean {
-    if (this.shellPolls.has(toolId)) return true
+  hasExplicitShell(toolId: string): boolean {
     for (const explicit of this.explicitShells.values()) {
       if (explicit.toolId === toolId) return true
     }
     return false
   }
 
-  markShellStopped(toolId: string): void {
+  hasActiveShell(toolId: string): boolean {
+    return this.hasExplicitShell(toolId)
+  }
+
+  markShellStopped(toolId: string, output = '后台任务已停止'): boolean {
     this.stopShellPoll(toolId)
+    let matched = false
     for (const [shellId, explicit] of [...this.explicitShells]) {
       if (explicit.toolId !== toolId) continue
+      matched = true
       this.explicitShells.delete(shellId)
       this.ctx.emit({
         type: 'tool_call',
@@ -169,11 +174,18 @@ export class OpencodeShellPoller {
         name: 'shell',
         status: 'failed',
         summary: truncate(`运行命令 ${explicit.command}`, MAX_SUMMARY_CHARS),
-        output: '后台任务已停止',
+        output,
         kind: 'shell',
         detail: { command: explicit.command.slice(0, MAX_CHAT_TEXT_CHARS) },
         durationMs: Math.max(0, Date.now() - explicit.startedAt),
       })
+    }
+    return matched
+  }
+
+  failAllExplicitShells(output: string): void {
+    for (const explicit of [...this.explicitShells.values()]) {
+      this.markShellStopped(explicit.toolId, output)
     }
   }
 

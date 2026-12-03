@@ -24,8 +24,8 @@ const desktopBridge = {
       deviceId?: string
     }>
   },
-  attachLocalBroker(brokerRoot?: string): Promise<{ ok: boolean; error?: string }> {
-    return ipcRenderer.invoke('starhive:attachLocalBroker', brokerRoot) as Promise<{
+  attachLocalBroker(_brokerRoot?: string): Promise<{ ok: boolean; error?: string }> {
+    return ipcRenderer.invoke('starhive:attachLocalBroker') as Promise<{
       ok: boolean
       error?: string
     }>

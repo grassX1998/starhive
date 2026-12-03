@@ -1,6 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { X509Certificate } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { connect as netConnect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 
 import { currentPointerPath, getCurrentRef, sameRelease, switchCurrent } from '@starhive/launcher/txn'
 import { decodeTerminalFrame } from '@starhive/protocol'
@@ -10,6 +13,7 @@ import { chatSocketPath } from '../chat/socket-path.js'
 import { subtaskIpcSocketPath } from '../chat/subtaskIpc.js'
 import { parseCliArgs, resolveDefaultRoot } from '../cli/args.js'
 import { resolveExecShellCommand } from '../exec.js'
+import { main as brokerMain } from '../main.js'
 import { controlSocketPath } from '../mesh/controlSocket.js'
 import { parseReleaseAssets } from '../releases/githubApi.js'
 import { taskBridgeSocketPath } from '../scm/taskBridge.js'
@@ -18,6 +22,7 @@ import { createTerminalManager } from '../terminal.js'
 import { TmuxServerUnavailableError, TmuxSessionNotFoundError } from '../tmux.js'
 import { WindowsConPtySessionManager } from './conptySessionManager.js'
 import {
+  ptyHostEndpointFilePath,
   resolvePtyHostEndpoint,
   WindowsPtyHostServer,
   type PtyProcessLike,
@@ -299,5 +304,135 @@ describe('M5: Windows native Hub/Broker primitives', () => {
       'broker:win32-x64',
       'runtime:win32-x64',
     ])
+  })
+
+  it('WindowsPtyHostServer enforces 32B token auth, broadcasts deduplicated exit on kill, drops slow subscribers, and rejects write/resize on closed stream', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-win-pty-sec-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const endpoint = resolvePtyHostEndpoint(root, 'linux')
+    const endpointFile = ptyHostEndpointFilePath(root)
+
+    let fake!: ReturnType<typeof createFakePty>
+    const host = new WindowsPtyHostServer({
+      root,
+      endpoint,
+      requireTokenAuth: true,
+      maxSubscriberBacklogBytes: 4096,
+      spawnPty: () => {
+        fake = createFakePty(5001)
+        return fake.pty
+      },
+    })
+    await host.listen()
+    cleanups.push(() => host.close(true))
+
+    expect(existsSync(endpointFile)).toBe(true)
+    if (process.platform !== 'win32') {
+      expect(statSync(endpointFile).mode & 0o777).toBe(0o600)
+    }
+
+    // Raw unauthenticated request must be rejected with UNAUTHORIZED
+    const unauthReply = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const sock = netConnect(endpoint)
+      let buf = ''
+      sock.setEncoding('utf8')
+      sock.once('connect', () => {
+        sock.write(`${JSON.stringify({ id: 'unauth-1', action: 'ping' })}\n`)
+      })
+      sock.on('data', chunk => {
+        buf += chunk
+        const idx = buf.indexOf('\n')
+        if (idx === -1) return
+        sock.destroy()
+        resolve(JSON.parse(buf.slice(0, idx)) as Record<string, unknown>)
+      })
+      sock.once('error', reject)
+    })
+    expect(unauthReply).toMatchObject({
+      id: 'unauth-1',
+      ok: false,
+      errorCode: 'UNAUTHORIZED',
+    })
+
+    // Authenticated manager reads pty-host.endpoint.json automatically
+    const mgr = new WindowsConPtySessionManager({ root, endpoint })
+    expect(await mgr.hasServer()).toBe(true)
+    await mgr.create({ kind: 'shell', cwd: root, name: 'auth-sh' })
+
+    const exits: number[] = []
+    const stream = await mgr.attachStream('auth-sh', {
+      onData: () => undefined,
+      onExit: code => exits.push(code),
+    })
+
+    // Kill must broadcast exit immediately to subscribers, and subsequent pty onExit must not duplicate
+    await mgr.kill('auth-sh')
+    fake.emitExit(0)
+    await new Promise(r => setTimeout(r, 40))
+    expect(exits).toEqual([-1])
+
+    // Write and resize on a closed stream must explicitly reject
+    await expect(stream.write('echo 1\n')).rejects.toThrow(/not writable/i)
+    await expect(stream.resize(100, 30)).rejects.toThrow(/not writable/i)
+
+    await host.close(true)
+    expect(existsSync(endpointFile)).toBe(false)
+  })
+
+  it('broker CLI tls issue generates a self-signed CA and issues verifiable DNS/IP SAN leaf certificates', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-tls-issue-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const caDir = join(dir, 'ca')
+    const outDir = join(dir, 'front')
+
+    const out1 = new PassThrough()
+    let stdout1 = ''
+    out1.on('data', chunk => {
+      stdout1 += chunk.toString('utf8')
+    })
+
+    const code1 = await brokerMain(
+      [
+        'tls',
+        'issue',
+        '--out',
+        outDir,
+        '--name',
+        'control',
+        '--san',
+        'control.hive.internal',
+        '--san',
+        '203.0.113.10',
+        '--ca-dir',
+        caDir,
+      ],
+      { stdout: out1 },
+    )
+    expect(code1).toBe(0)
+    const meta1 = JSON.parse(stdout1.trim()) as { cert: string; key: string; caCert: string }
+    expect(existsSync(meta1.cert)).toBe(true)
+    expect(existsSync(meta1.key)).toBe(true)
+    expect(existsSync(meta1.caCert)).toBe(true)
+
+    const caCert = new X509Certificate(readFileSync(meta1.caCert, 'utf8'))
+    const leafCert = new X509Certificate(readFileSync(meta1.cert, 'utf8'))
+    expect(caCert.ca).toBe(true)
+    expect(leafCert.verify(caCert.publicKey)).toBe(true)
+    expect(leafCert.checkIssued(caCert)).toBe(true)
+    expect(leafCert.subjectAltName).toContain('DNS:control.hive.internal')
+    expect(leafCert.subjectAltName).toContain('IP Address:203.0.113.10')
+
+    // Second invocation reuses the existing CA
+    const caPemBefore = readFileSync(meta1.caCert, 'utf8')
+    const out2 = new PassThrough()
+    const code2 = await brokerMain(
+      ['tls', 'issue', '--out', outDir, '--name', 'derp', '--san', '198.51.100.20', '--ca-dir', caDir],
+      { stdout: out2 },
+    )
+    expect(code2).toBe(0)
+    expect(readFileSync(meta1.caCert, 'utf8')).toBe(caPemBefore)
+    const leaf2 = new X509Certificate(readFileSync(join(outDir, 'derp.crt'), 'utf8'))
+    expect(leaf2.verify(caCert.publicKey)).toBe(true)
+    expect(leaf2.subjectAltName).toContain('IP Address:198.51.100.20')
   })
 })

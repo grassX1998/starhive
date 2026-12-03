@@ -118,7 +118,6 @@ export function CronPanel(props: CronPanelProps): ReactNode {
               >
                 <option value="ci_failed">CI 检查失败 (ci_failed)</option>
                 <option value="task_merged">PR 合入主分支 (task_merged)</option>
-                <option value="git_push">代码推送 (git_push)</option>
               </select>
             )}
             <select
@@ -128,10 +127,10 @@ export function CronPanel(props: CronPanelProps): ReactNode {
               value={engine}
               onChange={e => setEngine(e.target.value as EngineName)}
             >
-              <option value="claude">只读调研引擎: claude</option>
-              <option value="codex">只读调研引擎: codex</option>
-              <option value="opencode">只读调研引擎: opencode</option>
-              <option value="agy">只读调研引擎: agy</option>
+              <option value="claude">只读调研引擎: claude (plan)</option>
+              <option value="codex">只读调研引擎: codex (read-only)</option>
+              <option value="opencode">只读调研引擎: opencode (plan)</option>
+              <option value="agy">只读调研引擎: agy (plan)</option>
             </select>
             <select
               aria-label="产出模式"

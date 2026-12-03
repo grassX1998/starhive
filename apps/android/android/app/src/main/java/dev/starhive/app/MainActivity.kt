@@ -111,14 +111,34 @@ class MainActivity : AppCompatActivity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             mediaPlaybackRequiresUserGesture = true
         }
-        webView.addJavascriptInterface(bridge, "_StarhiveNative")
-
         val allowedOrigin = "http://127.0.0.1:$loopbackPort"
+        val allowedOriginUri = Uri.parse(allowedOrigin)
         val isAllowedLoopbackUri: (Uri?) -> Boolean = { uri ->
             uri != null &&
                 uri.scheme?.lowercase() == "http" &&
                 uri.host == "127.0.0.1" &&
                 uri.port == loopbackPort
+        }
+
+        // Prefer origin- & main-frame-scoped WebMessageListener so sandboxed `<iframe srcDoc>`
+        // can never reach native bridge methods; fall back to addJavascriptInterface only on old WebViews.
+        val hasWebMessageListener = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        bridge.setWebMessageListenerEnabled(hasWebMessageListener)
+        if (hasWebMessageListener) {
+            WebViewCompat.addWebMessageListener(
+                webView,
+                StarhiveBridgePlugin.WEB_MESSAGE_OBJECT_NAME,
+                setOf(allowedOrigin),
+            ) { _, message, sourceOrigin, isMainFrame, _ ->
+                bridge.handleWebMessage(
+                    rawMessage = message.data,
+                    sourceOrigin = sourceOrigin,
+                    isMainFrame = isMainFrame,
+                    allowedOriginUri = allowedOriginUri,
+                )
+            }
+        } else {
+            webView.addJavascriptInterface(bridge, "_StarhiveNative")
         }
 
         val hasDocStartScript = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)

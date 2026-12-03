@@ -155,4 +155,55 @@ describe('hostLlmRoute', () => {
     const catalog = listHostLlmModels(cfg, secrets)
     expect(catalog.map(m => m.model)).toEqual(['group/claude', 'gpt-4o-mini'])
   })
+
+  it('rejects non-http(s) or malformed endpoint URLs and preserves query strings safely', () => {
+    const secrets = new Map<string, string>([
+      ['bad-file-key', 'sk-test-1'],
+      ['bad-js-key', 'sk-test-2'],
+      ['ok-query-key', 'sk-test-3'],
+    ])
+    const cfg = baseConfig({
+      providers: [
+        {
+          id: 'bad-file',
+          name: 'Bad File',
+          baseUrl: 'file:///etc/passwd',
+          keySecret: { secretId: 'bad-file-key' },
+          protocols: ['anthropic-messages'],
+          models: { opencode: [{ id: 'm1', protocols: ['anthropic-messages'] }] },
+        },
+        {
+          id: 'bad-js',
+          name: 'Bad JS',
+          baseUrl: 'javascript:alert(1)',
+          keySecret: { secretId: 'bad-js-key' },
+          protocols: ['openai-chat'],
+          models: { opencode: [{ id: 'm2', protocols: ['openai-chat'] }] },
+        },
+        {
+          id: 'ok-query',
+          name: 'OK Query',
+          baseUrl: 'https://proxy.example/custom/?api-version=2025',
+          keySecret: { secretId: 'ok-query-key' },
+          protocols: ['openai-chat'],
+          models: { opencode: [{ id: 'm3', protocols: ['openai-chat'] }] },
+        },
+      ],
+    })
+
+    const rFile = resolveHostLlmRoute(cfg, secrets, { providerId: 'bad-file', model: 'm1' })
+    expect(rFile.ok).toBe(false)
+    const rJs = resolveHostLlmRoute(cfg, secrets, { providerId: 'bad-js', model: 'm2' })
+    expect(rJs.ok).toBe(false)
+
+    const rOk = resolveHostLlmRoute(cfg, secrets, { providerId: 'ok-query', model: 'm3' })
+    expect(rOk.ok).toBe(true)
+    if (rOk.ok) {
+      expect(rOk.route.endpointUrl).toBe(
+        'https://proxy.example/custom/v1/chat/completions?api-version=2025',
+      )
+    }
+
+    expect(listHostLlmModels(cfg, secrets).map(m => m.providerId)).toEqual(['ok-query'])
+  })
 })

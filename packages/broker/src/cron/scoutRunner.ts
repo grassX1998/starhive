@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { homedir } from 'node:os'
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import type { ChatMode, CronJob, EngineName, ProposalSeverity } from '@starhive/protocol'
 
@@ -44,15 +46,16 @@ export interface RunScoutSubtaskInput {
   signal?: AbortSignal
   logger?: Logger
   onScoutRegistered?: (chatId: string) => void
-  onScoutCleaned?: (chatId: string) => void
+  onScoutCleaned?: (chatId: string, cleaned?: boolean) => void
 }
 
 const VALID_SEVERITIES = new Set<ProposalSeverity>(['low', 'medium', 'high', 'critical'])
 const VALID_ENGINES = new Set<EngineName>(['claude', 'codex', 'agy', 'opencode'])
 
-function readOnlyModeForEngine(engine: EngineName): ChatMode | undefined {
+export function readOnlyModeForEngine(engine: EngineName): ChatMode {
+  if (engine === 'codex') return 'read-only'
   if (engine === 'claude' || engine === 'opencode' || engine === 'agy') return 'plan'
-  return undefined
+  throw new Error(`引擎 "${String(engine)}" 不支持强制只读调研模式，已拒绝启动自动 Scout`)
 }
 
 export function buildScoutPrompt(input: {
@@ -68,6 +71,11 @@ export function buildScoutPrompt(input: {
     `1. 本次任务为**纯只读调研与方案规划**，严禁修改任何代码、严禁 git commit、严禁 push、严禁创建 PR。`,
     `2. 仅针对确凿的问题、架构缺陷或高价值改进提出可执行方案；若当前无值得提出的问题，返回空数组 []，切勿凑数。`,
     `3. 严禁重复提出下方「已忽略指纹清单」中已被用户驳回的同类问题。`,
+    ...(job.scope.kind === 'device'
+      ? [
+          `4. 当前为设备级只读调研（运行于隔离空只读临时目录），严禁修改 $HOME、系统配置或任何业务仓库文件。`,
+        ]
+      : []),
     `## 调研目标\n${job.action.promptTemplate}`,
   ]
 
@@ -225,22 +233,25 @@ export async function cleanupScoutSession(
   chatId: string,
   isProjectTask: boolean,
   logger?: Logger,
-): Promise<void> {
+): Promise<boolean> {
   await chat.dispatch('chat.interrupt', { chatId }).catch(() => undefined)
   if (isProjectTask) {
     try {
       await chat.dispatch('task.archive', { chatId, force: true, clientProto: 3 })
+      return true
     } catch (error) {
       logger?.warn(`cron scout task.archive failed (${chatId}): ${String(error)}`)
       await chat.dispatch('chat.close', { chatId }).catch(() => undefined)
+      return false
     }
-  } else {
-    await chat.dispatch('chat.close', { chatId }).catch(() => undefined)
-    await chat
-      .dispatch('chat.archive', { chatId, archived: true, clientProto: 3 })
-      .catch(error => {
-        logger?.warn(`cron scout chat.archive failed (${chatId}): ${String(error)}`)
-      })
+  }
+  await chat.dispatch('chat.close', { chatId }).catch(() => undefined)
+  try {
+    await chat.dispatch('chat.archive', { chatId, archived: true, clientProto: 3 })
+    return true
+  } catch (error) {
+    logger?.warn(`cron scout chat.archive failed (${chatId}): ${String(error)}`)
+    return false
   }
 }
 
@@ -263,6 +274,7 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
   signal?.addEventListener('abort', onAbortDuringCreate, { once: true })
 
   let scoutChatId: string | null = null
+  let deviceSandboxDir: string | null = null
   try {
     if (job.scope.kind === 'project') {
       const baseRef = await detectBaseRef(git, job.scope.projectPath)
@@ -270,16 +282,24 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
         opId: createOpId,
         projectPath: job.scope.projectPath,
         engine: job.action.engine,
-        ...(readOnlyMode !== undefined ? { mode: readOnlyMode } : {}),
+        mode: readOnlyMode,
         baseRef,
         clientProto: 3,
       })) as { chatId: string }
       scoutChatId = created.chatId
     } else {
+      deviceSandboxDir = mkdtempSync(join(tmpdir(), 'starhive-scout-device-'))
+      if (process.platform !== 'win32') {
+        try {
+          chmodSync(deviceSandboxDir, 0o500)
+        } catch {
+          // ignore chmod error on restricted filesystems
+        }
+      }
       const created = (await chat.dispatch('chat.create', {
         engine: job.action.engine,
-        ...(readOnlyMode !== undefined ? { mode: readOnlyMode } : {}),
-        cwd: input.homeDir ?? homedir(),
+        mode: readOnlyMode,
+        cwd: deviceSandboxDir,
         title: `[Cron调研] ${job.name}`,
         clientProto: 3,
       })) as { chatId: string }
@@ -332,16 +352,47 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
       }
       const loaded = await loadChatState(brokerRoot, meta).catch(() => null)
       const state = loaded?.state
-      if (state === undefined) continue
+      if (state === undefined || loaded === null) continue
+      const hasErrorEvent = loaded.log.events.some(entry => entry.event.type === 'error')
       const assistantMsgs = state.messages.filter(m => m.role === 'assistant')
-      if (state.turnState === 'running' || assistantMsgs.length > 0 || state.lastSeq > 1) {
+      if (
+        state.turnState === 'running' ||
+        assistantMsgs.length > 0 ||
+        state.turnState === 'interrupted' ||
+        hasErrorEvent
+      ) {
         sawStartedOrMessages = true
       }
       if (assistantMsgs.length > 0) {
         finalAssistantText = assistantMsgs[assistantMsgs.length - 1]!.text
       }
+      if (state.pending.size > 0 || state.questions.size > 0) {
+        for (const [reqId] of state.pending) {
+          await chat
+            .dispatch('chat.approve', {
+              chatId: scoutChatId,
+              requestId: reqId,
+              decision: 'reject',
+              message: '自动化只读调研任务不支持交互审批，已自动拒绝并中止',
+              clientProto: 3,
+            })
+            .catch(() => undefined)
+        }
+        const reason =
+          state.pending.size > 0
+            ? `只读调研触发审批阻塞（${[...state.pending.values()].map(p => p.tool).join(', ')}），已自动拒绝并中止回收`
+            : '只读调研触发交互式提问阻塞，已自动中止回收'
+        throw new Error(reason)
+      }
       if (meta.closedAt !== undefined) break
-      if (sawStartedOrMessages && state.turnState !== 'running') break
+      if (sawStartedOrMessages && state.turnState !== 'running') {
+        if (hasErrorEvent && assistantMsgs.length === 0) {
+          const lastErr = [...loaded.log.events].reverse().find(e => e.event.type === 'error')
+          const errMsg = lastErr?.event.type === 'error' ? lastErr.event.message : '未知错误'
+          throw new Error(`只读调研会话发生错误：${errMsg}`)
+        }
+        break
+      }
     }
 
     if (!aborted && Date.now() >= deadline) {
@@ -367,8 +418,27 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
   } finally {
     signal?.removeEventListener('abort', onAbortDuringCreate)
     if (scoutChatId !== null) {
-      await cleanupScoutSession(chat, scoutChatId, job.scope.kind === 'project', logger)
-      input.onScoutCleaned?.(scoutChatId)
+      const cleaned = await cleanupScoutSession(
+        chat,
+        scoutChatId,
+        job.scope.kind === 'project',
+        logger,
+      )
+      input.onScoutCleaned?.(scoutChatId, cleaned)
+    }
+    if (deviceSandboxDir !== null) {
+      if (process.platform !== 'win32') {
+        try {
+          chmodSync(deviceSandboxDir, 0o700)
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        rmSync(deviceSandboxDir, { recursive: true, force: true })
+      } catch {
+        // ignore
+      }
     }
   }
 }

@@ -513,6 +513,8 @@ class CodexEngineAdapter implements EngineAdapter {
     this.rpc.detach()
     this.rpc.rejectAll(new Error('codex engine exited'))
     this.interactions.clear()
+    this.subagents.failRunningCards(this.closing ? '对话已关闭，子代理未完成' : '引擎已退出，子代理未完成')
+    this.subagents.reset()
     this.interruptingForSend = false
     this.flushReasoning()
     if (this.pendingQueue.clear()) {

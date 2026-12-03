@@ -270,4 +270,117 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     const recalled = searchTranscriptHistory(transcript, 'mod-17')
     expect(recalled[0]?.seq).toBe(33)
   })
+
+  it('calibrates Chinese liveTailMessage within hard budget, protects UTF-16 surrogates, and suggests compression when <=8 turns exceed soft budget', () => {
+    const hasLoneSurrogate = (str: string): boolean => {
+      for (let i = 0; i < str.length; i += 1) {
+        const c = str.charCodeAt(i)
+        if (c >= 0xd800 && c <= 0xdbff) {
+          const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0
+          if (next < 0xdc00 || next > 0xdfff) return true
+          i += 1
+        } else if (c >= 0xdc00 && c <= 0xdfff) {
+          return true
+        }
+      }
+      return false
+    }
+    const emojiPair = '🚀' // UTF-16 surrogate pair
+    const giantChineseTail = `${emojiPair.repeat(500)}${'架构检查与并发状态板输出内容'.repeat(600)}`
+    const shortTranscript: HostAgentTranscriptEntry[] = [
+      { seq: 1, at: '2026-12-02T01:00:00.000Z', kind: 'user', text: '轮1 ' + '中'.repeat(1500) },
+      { seq: 2, at: '2026-12-02T01:00:05.000Z', kind: 'assistant', text: '答1 ' + '文'.repeat(1500), origin: 'user' },
+      { seq: 3, at: '2026-12-02T01:01:00.000Z', kind: 'user', text: '轮2 ' + '中'.repeat(1500) },
+      { seq: 4, at: '2026-12-02T01:01:05.000Z', kind: 'assistant', text: '答2 ' + '文'.repeat(1500), origin: 'user' },
+      { seq: 5, at: '2026-12-02T01:02:00.000Z', kind: 'user', text: '轮3' },
+      { seq: 6, at: '2026-12-02T01:02:05.000Z', kind: 'assistant', text: '答3', origin: 'user' },
+      { seq: 7, at: '2026-12-02T01:03:00.000Z', kind: 'user', text: '轮4' },
+      { seq: 8, at: '2026-12-02T01:03:05.000Z', kind: 'assistant', text: '答4', origin: 'user' },
+    ]
+
+    // 1. All-Chinese liveTailMessage stays strictly within hardBudget without lone surrogates
+    const tailPruned = buildPrunedLlmMessages({
+      systemPrefix: 'SYSTEM',
+      transcript: [],
+      compressions: [],
+      liveTailMessage: giantChineseTail,
+      softBudgetTokens: 1_000,
+      hardBudgetTokens: 1_500,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(tailPruned.stats.estimatedTokens).toBeLessThanOrEqual(1_500)
+    const tailContent = tailPruned.messages[0]?.role === 'user' ? tailPruned.messages[0].content : ''
+    expect(hasLoneSurrogate(tailContent)).toBe(false)
+
+    // 2. <=8 turns but >2 turns exceeding softBudget triggers suggestedCompressRange
+    const softPruned = buildPrunedLlmMessages({
+      systemPrefix: 'SYSTEM',
+      transcript: shortTranscript,
+      compressions: [],
+      liveTailMessage: '当前状态',
+      softBudgetTokens: 2_000,
+      hardBudgetTokens: 20_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(softPruned.shouldAutoCompress).toBe(true)
+    expect(softPruned.suggestedCompressRange).toEqual({ startSeq: 1, endSeq: 4 })
+
+    // 3. excludeSeqs excludes queued pending user seq without dropping higher-seq assistant reply
+    const concurrentTranscript: HostAgentTranscriptEntry[] = [
+      { seq: 1, at: '2026-12-02T01:00:00.000Z', kind: 'user', text: 'msg1' },
+      { seq: 2, at: '2026-12-02T01:00:01.000Z', kind: 'user', text: 'msg2-queued' },
+      { seq: 3, at: '2026-12-02T01:00:02.000Z', kind: 'assistant', text: 'reply-to-msg1', origin: 'user' },
+    ]
+    const concurrentPruned = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: concurrentTranscript,
+      compressions: [],
+      excludeSeqs: new Set([2]),
+      liveTailMessage: 'msg2-queued',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    const serialized = JSON.stringify(concurrentPruned.messages)
+    expect(serialized).toContain('reply-to-msg1')
+    expect(serialized.split('msg2-queued').length - 1).toBe(1)
+  })
+
+  it('truncates oversized transcript entries safely in HostAgentStore without breaking surrogate pairs', () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-02T00:00:00.000Z')
+    const manyTools = Array.from({ length: 80 }, (_, idx) => ({
+      callId: `c-${idx}`,
+      name: 'list_tasks',
+      inputJson: '{}',
+      outputText: 'ok',
+    }))
+    const entry = store.appendTranscriptEntry(meta, {
+      at: '2026-12-02T00:01:00.000Z',
+      kind: 'assistant',
+      text: '🚀'.repeat(40_000),
+      toolCalls: manyTools,
+      origin: 'user',
+    })
+    expect(entry.kind).toBe('assistant')
+    if (entry.kind === 'assistant') {
+      expect(entry.text.length).toBeLessThanOrEqual(64_000)
+      const lastCode = entry.text.charCodeAt(entry.text.length - 1)
+      expect(lastCode >= 0xd800 && lastCode <= 0xdbff).toBe(false)
+      expect(entry.toolCalls).toHaveLength(64)
+    }
+
+    const sysEntry = store.appendTranscriptEntry(meta, {
+      at: '2026-12-02T00:02:00.000Z',
+      kind: 'system_event',
+      source: 'task.completed',
+      summary: 'A'.repeat(12_000),
+    })
+    expect(sysEntry.kind).toBe('system_event')
+    if (sysEntry.kind === 'system_event') {
+      expect(sysEntry.summary.length).toBe(8_000)
+    }
+  })
 })

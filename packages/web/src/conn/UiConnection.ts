@@ -260,7 +260,7 @@ export class UiConnection extends UiRpcFacade {
   }
 
   private handleClose(): void {
-    const failedReconnectAttempt = this.hasOpened && !this.openedCurrentSocket
+    const failedReconnectAttempt = !this.openedCurrentSocket && (this.hasOpened || this.attempt >= 1)
     this.openedCurrentSocket = false
     this.socket = undefined
     this.connGen += 1

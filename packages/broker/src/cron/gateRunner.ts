@@ -25,14 +25,37 @@ function buildSanitizedGateEnv(): NodeJS.ProcessEnv {
   return env
 }
 
-/** 独立进程组执行受限命令，超时时杀死整组子进程防止孤儿常驻。 */
+function killProcessTree(child: ReturnType<typeof spawn>, isPosix: boolean): void {
+  try {
+    if (isPosix && child.pid !== undefined) {
+      process.kill(-child.pid, 'SIGKILL')
+    } else if (!isPosix && child.pid !== undefined) {
+      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+      killer.unref()
+      child.kill('SIGKILL')
+    } else {
+      child.kill('SIGKILL')
+    }
+  } catch {
+    // 进程可能已退出
+  }
+}
+
+/** 独立进程组执行受限命令，超时或外部 AbortSignal 触发时杀死整组子进程防止孤儿常驻。 */
 function runProcessGroupCmd(
   bin: string,
   args: string[],
   cwd: string,
   timeoutMs: number,
   env: NodeJS.ProcessEnv,
-): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  signal?: AbortSignal,
+): Promise<{ exitCode: number; stdout: string; stderr: string; aborted?: boolean }> {
+  if (signal?.aborted) {
+    return Promise.resolve({ exitCode: 130, stdout: '', stderr: '[gate aborted]', aborted: true })
+  }
   return new Promise(resolve => {
     const isPosix = process.platform !== 'win32'
     const child = spawn(bin, args, {
@@ -53,23 +76,23 @@ function runProcessGroupCmd(
     })
 
     let settled = false
-    const finish = (exitCode: number): void => {
+    const finish = (exitCode: number, aborted = false): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      resolve({ exitCode, stdout, stderr })
+      signal?.removeEventListener('abort', onAbort)
+      resolve({ exitCode, stdout, stderr, ...(aborted ? { aborted: true } : {}) })
     }
 
+    const onAbort = (): void => {
+      killProcessTree(child, isPosix)
+      stderr += '\n[gate aborted]'
+      finish(130, true)
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+
     const timer = setTimeout(() => {
-      try {
-        if (isPosix && child.pid !== undefined) {
-          process.kill(-child.pid, 'SIGKILL')
-        } else {
-          child.kill('SIGKILL')
-        }
-      } catch {
-        // 进程可能已退出
-      }
+      killProcessTree(child, isPosix)
       stderr += `\n[gate timeout after ${timeoutMs}ms]`
       finish(124)
     }, timeoutMs)
@@ -85,15 +108,16 @@ function runProcessGroupCmd(
 /**
  * 确定性零 Token 前置门控：
  * - 项目级校验目录存在、检查默认分支 HEAD 变化，并采集变更范围（若 lastHeadSha 失效自动回退 24h）；
- * - 可选执行预检命令（受限非 login shell + 剔除敏感 env + 进程组超时回收）；
+ * - 可选执行预检命令（受限非 login shell + 剔除敏感 env + 进程组超时/中止回收）；
  * - 手动 runNow 时项目级/设备级一致放行。
  */
 export async function runCronGate(
   job: CronJob,
-  options: { isManual?: boolean; homeDir?: string } = {},
+  options: { isManual?: boolean; homeDir?: string; signal?: AbortSignal } = {},
 ): Promise<GateCheckResult> {
   const gate = job.gate
   const safeEnv = buildSanitizedGateEnv()
+  const { signal } = options
 
   if (job.scope.kind === 'device') {
     if (gate?.command === undefined) {
@@ -107,7 +131,11 @@ export async function runCronGate(
       safeCwd,
       timeoutMs,
       safeEnv,
+      signal,
     )
+    if (res.aborted) {
+      return { pass: false, reason: '前置门控已中止' }
+    }
     const triggerOn = gate.commandTriggerOn ?? 'non_zero'
     const matched = triggerOn === 'non_zero' ? res.exitCode !== 0 : res.exitCode === 0
     const output = `${res.stdout}\n${res.stderr}`.trim().slice(0, 4000)
@@ -126,7 +154,8 @@ export async function runCronGate(
     throw new Error(`项目目录不存在：${cwd}`)
   }
 
-  const headRes = await runProcessGroupCmd('git', ['rev-parse', 'HEAD'], cwd, 10_000, safeEnv)
+  const headRes = await runProcessGroupCmd('git', ['rev-parse', 'HEAD'], cwd, 10_000, safeEnv, signal)
+  if (headRes.aborted) return { pass: false, reason: '前置门控已中止' }
   const headSha = headRes.exitCode === 0 ? headRes.stdout.trim() : undefined
 
   const requireGitChanges = gate?.requireGitChangesSinceLastRun ?? true
@@ -154,8 +183,10 @@ export async function runCronGate(
             cwd,
             15_000,
             safeEnv,
+            signal,
           )
         : { exitCode: 1, stdout: '', stderr: '' }
+    if (logRes.aborted) return { pass: false, reason: '前置门控已中止' }
     // 若 lastHeadSha 因 rebase/gc 失效，自动回退最近 24h 提交日志
     if (logRes.exitCode !== 0) {
       logRes = await runProcessGroupCmd(
@@ -164,7 +195,9 @@ export async function runCronGate(
         cwd,
         15_000,
         safeEnv,
+        signal,
       )
+      if (logRes.aborted) return { pass: false, reason: '前置门控已中止' }
     }
     if (logRes.exitCode === 0 && logRes.stdout.trim().length > 0) {
       recentChanges = logRes.stdout.trim().slice(0, 4000)
@@ -179,7 +212,9 @@ export async function runCronGate(
       cwd,
       timeoutMs,
       safeEnv,
+      signal,
     )
+    if (cmdRes.aborted) return { pass: false, reason: '前置门控已中止' }
     const triggerOn = gate.commandTriggerOn ?? 'non_zero'
     const matched = triggerOn === 'non_zero' ? cmdRes.exitCode !== 0 : cmdRes.exitCode === 0
     const output = `${cmdRes.stdout}\n${cmdRes.stderr}`.trim().slice(0, 4000)

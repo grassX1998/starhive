@@ -65,16 +65,58 @@ export function parseAndroidBuildArgs(argv) {
 }
 
 export function computeVersionCode(semver) {
-  const core = semver.split(/[-+]/)[0] ?? '0.1.0'
+  const withoutBuild = String(semver ?? '0.1.0').split('+')[0] ?? '0.1.0'
+  const dashIdx = withoutBuild.indexOf('-')
+  const core = dashIdx >= 0 ? withoutBuild.slice(0, dashIdx) : withoutBuild
+  const pre = dashIdx >= 0 ? withoutBuild.slice(dashIdx + 1) : ''
   const [maj = 0, min = 0, pat = 0] = core.split('.').map(n => Number.parseInt(n, 10) || 0)
-  return Math.max(1, maj * 10000 + min * 100 + pat)
+  const base = Math.max(0, maj * 1_000_000 + min * 1_000 + pat) * 100
+  let offset = 99
+  if (pre.length > 0) {
+    const num = Number.parseInt(pre.match(/(\d+)/)?.[1] ?? '0', 10)
+    if (/^rc\b/i.test(pre)) {
+      offset = 60 + Math.min(38, Math.max(0, num))
+    } else if (/^beta\b/i.test(pre)) {
+      offset = 30 + Math.min(29, Math.max(0, num))
+    } else if (/^alpha\b/i.test(pre)) {
+      offset = 1 + Math.min(28, Math.max(0, num))
+    } else {
+      offset = Math.min(29, Math.max(1, num || 1))
+    }
+  }
+  return Math.max(1, base + offset)
 }
 
-export function resolveAndroidArtifactNames(version) {
-  const apkName = `Starhive-${version}-android-arm64.apk`
+export function resolveAndroidArtifactNames(version, unsigned = false) {
+  const apkName = unsigned
+    ? `Starhive-${version}-android-arm64-unsigned.apk`
+    : `Starhive-${version}-android-arm64.apk`
   return {
     apkName,
     sha256Name: `${apkName}.sha256`,
+  }
+}
+
+export const ANDROID_SIGNING_ENV_KEYS = [
+  'ANDROID_KEYSTORE_PATH',
+  'ANDROID_KEYSTORE_PASSWORD',
+  'ANDROID_KEY_ALIAS',
+  'ANDROID_KEY_PASSWORD',
+]
+
+export function validateAndroidSigningEnv(env, unsigned = false) {
+  if (unsigned) return
+  const missing = ANDROID_SIGNING_ENV_KEYS.filter(
+    key => typeof env[key] !== 'string' || env[key].trim().length === 0,
+  )
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing required Android signing environment variable(s): ${missing.join(', ')} (pass --unsigned for unsigned/debug build)`,
+    )
+  }
+  const ksPath = env.ANDROID_KEYSTORE_PATH.trim()
+  if (!existsSync(ksPath)) {
+    throw new Error(`ANDROID_KEYSTORE_PATH does not exist: ${ksPath}`)
   }
 }
 
@@ -84,14 +126,7 @@ export async function runAndroidBuild(options) {
   const versionCode = computeVersionCode(version)
   const outDir = resolve(repoRoot, options.out)
 
-  if (!options.unsigned) {
-    const ksPath = process.env['ANDROID_KEYSTORE_PATH'] ?? ''
-    if (!ksPath || !existsSync(ksPath)) {
-      throw new Error(
-        'Missing ANDROID_KEYSTORE_PATH for signed release APK (pass --unsigned for unsigned/debug build)',
-      )
-    }
-  }
+  validateAndroidSigningEnv(process.env, options.unsigned)
 
   if (!options.skipWebBuild) {
     runPnpm(['--filter', '@starhive/web', 'build'], {
@@ -105,6 +140,17 @@ export async function runAndroidBuild(options) {
     ? join(androidProjectDir, 'gradlew')
     : 'gradle'
 
+  const gradleEnv = {
+    ...process.env,
+    STARHIVE_VERSION: version,
+    STARHIVE_VERSION_CODE: String(versionCode),
+  }
+  if (options.unsigned) {
+    for (const key of ANDROID_SIGNING_ENV_KEYS) {
+      delete gradleEnv[key]
+    }
+  }
+
   // Always build release variant so applicationId stays `dev.starhive.app` (never `.debug`)
   execFileSync(
     gradleCmd,
@@ -117,11 +163,7 @@ export async function runAndroidBuild(options) {
     {
       cwd: androidProjectDir,
       stdio: 'inherit',
-      env: {
-        ...process.env,
-        STARHIVE_VERSION: version,
-        STARHIVE_VERSION_CODE: String(versionCode),
-      },
+      env: gradleEnv,
     },
   )
 
@@ -130,23 +172,19 @@ export async function runAndroidBuild(options) {
     androidProjectDir,
     'app/build/outputs/apk/release/app-release-unsigned.apk',
   )
-  const builtApk = options.unsigned
-    ? existsSync(unsignedApk)
-      ? unsignedApk
-      : signedApk
-    : signedApk
+  const builtApk = options.unsigned ? unsignedApk : signedApk
 
   if (!existsSync(builtApk)) {
     throw new Error(`Expected Gradle APK output not found: ${builtApk}`)
   }
 
   await mkdir(outDir, { recursive: true })
-  const { apkName, sha256Name } = resolveAndroidArtifactNames(version)
+  const { apkName, sha256Name } = resolveAndroidArtifactNames(version, options.unsigned)
   const destApk = join(outDir, apkName)
   await copyFile(builtApk, destApk)
   const sha = createHash('sha256').update(await readFile(destApk)).digest('hex')
   await writeFile(join(outDir, sha256Name), `${sha}  ${apkName}\n`, 'utf8')
-  return { version, versionCode, destApk, sha256: sha }
+  return { version, versionCode, destApk, sha256: sha, unsigned: options.unsigned }
 }
 
 const isCli =

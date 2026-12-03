@@ -26,6 +26,7 @@ import {
   computeVersionCode,
   parseAndroidBuildArgs,
   resolveAndroidArtifactNames,
+  validateAndroidSigningEnv,
 } from '../../../scripts/build-android.mjs'
 import { syncAndroidWebAssets } from './sync-web.mjs'
 
@@ -70,7 +71,7 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     ).rejects.toThrow(/monaco-editor/i)
   })
 
-  it('build-android.mjs validates args, computes Android versionCode and artifact naming', () => {
+  it('build-android.mjs validates args, signing env completeness, prerelease-aware versionCode and unsigned artifact naming', () => {
     const parsed = parseAndroidBuildArgs(['--version', 'v1.4.2', '--out', 'dist/apk', '--unsigned'])
     expect(parsed).toEqual({
       version: '1.4.2',
@@ -80,11 +81,31 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     })
     expect(() => parseAndroidBuildArgs(['--version', 'not-semver'])).toThrow(/invalid --version/)
     expect(() => parseAndroidBuildArgs(['--unknown', '1'])).toThrow(/unknown option/)
-    expect(computeVersionCode('1.4.2')).toBe(10402)
+
+    // Monotonic versionCode ordering across prereleases and stable releases
+    expect(computeVersionCode('1.4.1')).toBeLessThan(computeVersionCode('1.4.2-alpha.1'))
+    expect(computeVersionCode('1.4.2-alpha.1')).toBeLessThan(computeVersionCode('1.4.2-alpha.2'))
+    expect(computeVersionCode('1.4.2-alpha.2')).toBeLessThan(computeVersionCode('1.4.2-beta.1'))
+    expect(computeVersionCode('1.4.2-beta.1')).toBeLessThan(computeVersionCode('1.4.2-rc.1'))
+    expect(computeVersionCode('1.4.2-rc.1')).toBeLessThan(computeVersionCode('1.4.2-rc.2'))
+    expect(computeVersionCode('1.4.2-rc.2')).toBeLessThan(computeVersionCode('1.4.2'))
+    expect(computeVersionCode('1.4.2')).toBeLessThan(computeVersionCode('1.4.3-rc.1'))
+
     expect(resolveAndroidArtifactNames('1.4.2')).toEqual({
       apkName: 'Starhive-1.4.2-android-arm64.apk',
       sha256Name: 'Starhive-1.4.2-android-arm64.apk.sha256',
     })
+    expect(resolveAndroidArtifactNames('1.4.2', true)).toEqual({
+      apkName: 'Starhive-1.4.2-android-arm64-unsigned.apk',
+      sha256Name: 'Starhive-1.4.2-android-arm64-unsigned.apk.sha256',
+    })
+
+    // Signed builds require all 4 signing env vars + existing keystore file
+    expect(() => validateAndroidSigningEnv({}, false)).toThrow(/ANDROID_KEYSTORE_PATH/)
+    expect(() =>
+      validateAndroidSigningEnv({ ANDROID_KEYSTORE_PATH: '/tmp/ks.jks' }, false),
+    ).toThrow(/ANDROID_KEYSTORE_PASSWORD/)
+    expect(() => validateAndroidSigningEnv({}, true)).not.toThrow()
   })
 
   it('enforces Android security invariants: backup/transfer disabled, Tailscale query & loopback-only cleartext', () => {
@@ -214,13 +235,28 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(proxyKt).toContain('X-Starhive-Features')
     expect(proxyKt).toContain('vault.wipeAllIdentityAndWorkspace()')
 
-    // 6. WebSocket bridge sets upstream Origin, awaits onOpen before 101, and handles continuation frames
+    // 6. WebSocket bridge sets upstream Origin, awaits onOpen before 101, handles continuation frames,
+    //    and triggers revocation ONLY on 4002 or 4001-with-revoked (not generic unauthorized 4001)
     expect(wsKt).toContain('.header("Origin", upstreamOrigin)')
     expect(wsKt).toContain('openLatch.await(')
     expect(wsKt).toContain('0x0 ->')
-    expect(wsKt).toContain('code == 4001 || code == 4002')
+    expect(wsKt).toContain('isRevocationClose(code, reason)')
+    expect(wsKt).toContain('onSessionExpired()')
+    expect(wsKt).not.toContain('code == 4001 || code == 4002')
+    expect(proxyKt).not.toContain('lower.contains("unauthorized")')
+    expect(proxyKt).toContain('wsExecutor')
+    expect(proxyKt).toContain('httpExecutor')
     expect(vaultKt).toContain('AndroidKeyStore')
     expect(vaultKt).toContain('AtomicFile(')
+    expect(vaultKt).toContain('presence.optString("webServerPin")')
+
+    // 7. WebView bridge uses origin/main-frame-scoped WebMessageListener and HTTP I/O uses Long bounds
+    const mainKt = readFileSync(join(kotlinDir, 'MainActivity.kt'), 'utf8')
+    const httpIoKt = readFileSync(join(kotlinDir, 'LoopbackHttpIo.kt'), 'utf8')
+    expect(mainKt).toContain('WebViewFeature.WEB_MESSAGE_LISTENER')
+    expect(mainKt).toContain('WebViewCompat.addWebMessageListener(')
+    expect(httpIoKt).toContain('toLongOrNull(16)')
+    expect(httpIoKt).toContain('BadRequestException')
   })
 
   it('StarhiveBridgePlugin exposes 100% method parity with RawAndroidBridge and pins grassX1998/starhive', () => {
@@ -253,6 +289,8 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(bridgeKt).toContain('APK SHA-256 verification failed')
     expect(bridgeKt).toContain('canRequestPackageInstalls()')
     expect(bridgeKt).toContain('isNewerSemver(')
+    expect(bridgeKt).toContain('_StarhiveNativePort')
+    expect(bridgeKt).toContain('installInProgress.compareAndSet(false, true)')
   })
 
   it('all Android Kotlin sources have balanced nested block comments and release CI avoids retired macos-14', () => {

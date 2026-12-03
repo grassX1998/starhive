@@ -8,6 +8,7 @@ import type { ChatApprovalDecision, ChatAttachment, ChatMode } from '@starhive/p
 
 import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
 import { createCodexAdapter } from './codex.js'
+import { CodexSubagentUsageTracker } from './codex/subagents.js'
 
 /**
  * 用 fake node 脚本模拟 Codex 0.162.1 `app-server` 的行分隔 JSON-RPC：
@@ -1364,5 +1365,76 @@ describe('codex 引擎适配器', () => {
     // fork：调用 thread/fork 并透传 beforeTurnId
     const forked = await adapter.fork!({ nativeSession: 'thr-1', codex: { turnId: 'turn-1' } })
     expect(forked).toEqual({ resumeId: 'thr-forked-turn-1' })
+  })
+
+  it('CodexSubagentUsageTracker：早到 turn/completed 不导致 collab 卡片永久卡 running，failRunningCards 收尾残留卡片', () => {
+    const emitted: AdapterEvent[] = []
+    const tracker = new CodexSubagentUsageTracker({
+      getMainThreadId: () => 'thr-main',
+      getFallbackModel: () => 'gpt-5.4',
+      isActive: () => true,
+      requestThreadRead: async () => ({}),
+      emitEvent: ev => emitted.push(ev),
+    })
+
+    // 1. 子线程 turn/completed 早于主线程 item/completed(collabAgentToolCall) 到达
+    tracker.handleNotification('thr-child-early', 'turn/completed', {
+      turn: { id: 'ct-1', status: 'completed' },
+    })
+
+    const earlyCard = tracker.trackRunningCollabCard(
+      {
+        type: 'tool_call',
+        id: 'collab-1',
+        name: 'spawnAgent',
+        status: 'running',
+        summary: '子代理检查',
+        kind: 'task',
+      },
+      {
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'collab-1',
+          agentsStates: {
+            'thr-child-early': { status: 'running' },
+          },
+        },
+      },
+      Date.now() - 50,
+    )
+    expect(earlyCard.status).toBe('succeeded')
+
+    // 2. 仍在运行的 collab 卡片在引擎退出时由 failRunningCards 统一收尾为 failed
+    const activeCard = tracker.trackRunningCollabCard(
+      {
+        type: 'tool_call',
+        id: 'collab-2',
+        name: 'spawnAgent',
+        status: 'running',
+        summary: '仍在运行的子代理',
+        kind: 'task',
+      },
+      {
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'collab-2',
+          agentsStates: {
+            'thr-child-still-running': { status: 'running' },
+          },
+        },
+      },
+      Date.now() - 100,
+    )
+    expect(activeCard.status).toBe('running')
+
+    tracker.failRunningCards('引擎已退出，子代理未完成')
+    expect(emitted).toContainEqual(
+      expect.objectContaining({
+        type: 'tool_call',
+        id: 'collab-2',
+        status: 'failed',
+        output: '引擎已退出，子代理未完成',
+      }),
+    )
   })
 })

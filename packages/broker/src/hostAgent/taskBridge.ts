@@ -21,7 +21,9 @@ import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import type { HostControlEvent } from './eventBus.js'
 import type { ProposalStore } from './proposalStore.js'
-import { hostIdForScope, normalizeProjectPath } from './store.js'
+import { hostIdForScope, normalizeProjectPath, safeSliceChars } from './store.js'
+
+const MAX_REMOTE_SIGNATURE_ENTRIES = 1_000
 
 export interface HostTaskBridgeDeps {
   brokerRoot: string
@@ -43,10 +45,11 @@ function matchesScope(meta: ChatMeta, scope: HostAgentScope): boolean {
   return taskProjectOf(meta) === normalizeProjectPath(scope.projectPath)
 }
 
-function normalizeApprovalDecision(raw?: string): ChatApprovalDecision {
+export function normalizeApprovalDecision(raw?: string): ChatApprovalDecision {
   if (raw === 'once' || raw === 'session' || raw === 'reject') return raw
-  if (raw === 'deny') return 'reject'
-  return 'once'
+  throw new Error(
+    `非法或缺失审批决策值 "${String(raw ?? '')}"，必须显式指定 once / session / reject`,
+  )
 }
 
 async function detectBaseRef(git: GitManager | undefined, projectPath: string): Promise<string> {
@@ -115,7 +118,7 @@ export class HostTaskBridge {
           }
           pendingDecisions.push({
             chatId: meta.chatId,
-            taskTitle: meta.title ?? meta.chatId,
+            taskTitle: safeSliceChars(meta.title ?? meta.chatId, 200),
             projectPath: proj,
             kind: 'question',
             requestId: reqId,
@@ -139,7 +142,7 @@ export class HostTaskBridge {
           }
           pendingDecisions.push({
             chatId: meta.chatId,
-            taskTitle: meta.title ?? meta.chatId,
+            taskTitle: safeSliceChars(meta.title ?? meta.chatId, 200),
             projectPath: proj,
             kind: 'approval',
             requestId: reqId,
@@ -152,7 +155,7 @@ export class HostTaskBridge {
 
       activeTasks.push({
         chatId: meta.chatId,
-        title: (meta.title ?? meta.chatId).slice(0, 200),
+        title: safeSliceChars(meta.title ?? meta.chatId, 200),
         engine: meta.engine,
         projectPath: proj,
         turnState: state?.turnState ?? 'idle',
@@ -244,6 +247,35 @@ export class HostTaskBridge {
     const normalizedProj = normalizeProjectPath(input.projectPath)
     const baseRef = input.baseRef ?? (await detectBaseRef(this.deps.getGit?.(), normalizedProj))
     const engine: EngineName = input.engine ?? 'claude'
+    const trimmedModel = input.model?.trim()
+    const initialText = `# ${input.title}\n\n${input.prompt}`
+    if (trimmedModel !== undefined && trimmedModel.length > 0) {
+      const res = (await chat.dispatch('task.create', {
+        opId: `host-${randomUUID().slice(0, 12)}`,
+        projectPath: normalizedProj,
+        engine,
+        baseRef,
+        ...(input.branch !== undefined ? { branch: input.branch } : {}),
+        clientProto: 3,
+      })) as { chatId: string; worktree?: { branch?: string } }
+      await chat
+        .dispatch('chat.setModel', {
+          chatId: res.chatId,
+          model: trimmedModel,
+          clientProto: 3,
+        })
+        .catch(() => undefined)
+      await chat.dispatch('chat.send', {
+        chatId: res.chatId,
+        clientMessageId: `host-msg-${randomUUID().slice(0, 12)}`,
+        input: { kind: 'prompt', text: initialText },
+        clientProto: 3,
+      })
+      return {
+        chatId: res.chatId,
+        ...(res.worktree?.branch !== undefined ? { branch: res.worktree.branch } : {}),
+      }
+    }
     const res = (await chat.dispatch('task.create', {
       opId: `host-${randomUUID().slice(0, 12)}`,
       projectPath: normalizedProj,
@@ -252,19 +284,10 @@ export class HostTaskBridge {
       ...(input.branch !== undefined ? { branch: input.branch } : {}),
       initialInput: {
         clientMessageId: `host-msg-${randomUUID().slice(0, 12)}`,
-        text: `# ${input.title}\n\n${input.prompt}`,
+        text: initialText,
       },
       clientProto: 3,
     })) as { chatId: string; worktree?: { branch?: string } }
-    if (input.model !== undefined && input.model.trim().length > 0) {
-      await chat
-        .dispatch('chat.setModel', {
-          chatId: res.chatId,
-          model: input.model.trim(),
-          clientProto: 3,
-        })
-        .catch(() => undefined)
-    }
     return {
       chatId: res.chatId,
       ...(res.worktree?.branch !== undefined ? { branch: res.worktree.branch } : {}),
@@ -403,10 +426,23 @@ export class HostTaskBridge {
       return { ok: true }
     }
     const formattedAnswers: Record<string, string[]> = {}
-    if (input.answers !== undefined) {
-      for (const [key, value] of Object.entries(input.answers)) {
-        formattedAnswers[key] = [value]
+    if (
+      input.answers === undefined ||
+      input.answers === null ||
+      typeof input.answers !== 'object' ||
+      Array.isArray(input.answers)
+    ) {
+      throw new Error('回答问题时 answers 必须为非空对象')
+    }
+    const entries = Object.entries(input.answers)
+    if (entries.length === 0) {
+      throw new Error('回答问题时 answers 不能为空对象')
+    }
+    for (const [key, value] of entries) {
+      if (typeof value !== 'string') {
+        throw new Error(`问题答案 "${key}" 必须为字符串`)
       }
+      formattedAnswers[key] = [value]
     }
     await chat.dispatch('chat.answer', {
       chatId: input.chatId,
@@ -494,7 +530,12 @@ export class HostTaskBridge {
     const deliveryPhase = status.delivery?.phase ?? 'none'
     const signature = `${prState}|${ciState}|${deliveryPhase}`
     if (this.lastRemoteSignature.get(chatId) === signature) return null
+    this.lastRemoteSignature.delete(chatId)
     this.lastRemoteSignature.set(chatId, signature)
+    if (this.lastRemoteSignature.size > MAX_REMOTE_SIGNATURE_ENTRIES) {
+      const oldestKey = this.lastRemoteSignature.keys().next().value
+      if (oldestKey !== undefined) this.lastRemoteSignature.delete(oldestKey)
+    }
 
     const scope: HostAgentScope = { kind: 'project', projectPath: taskProjectOf(meta) }
     const title = meta.title ?? meta.chatId

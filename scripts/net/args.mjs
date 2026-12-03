@@ -32,7 +32,8 @@ export const USAGE = `Usage:
 
 init options:
   --net-root <dir>             网络数据目录（默认 ${DEFAULT_NET_ROOT}）
-  --hub-root <dir>             hub 数据目录（默认 ${DEFAULT_HUB_ROOT}）
+  --broker-root <dir>          broker 节点数据目录（默认 ${DEFAULT_HUB_ROOT}；兼容 --hub-root）
+  --hub-root <dir>             --broker-root 的兼容别名
   --ca-dir <dir>               私有 CA 目录（默认 ${DEFAULT_CA_DIR}）
   --control-host <name>        控制面 TLS 名字（默认 ${DEFAULT_CONTROL_HOST}）
   --control-url <url>          设备使用的控制面 URL（默认 https://<control-host>:8444）
@@ -41,8 +42,8 @@ init options:
   --metrics-port <port>        headscale metrics 端口（默认探测空闲回环端口）
   --front-listen <host:port>   net-front 监听（默认 ${DEFAULT_FRONT_LISTEN}）
   --user <name>                headscale 用户名（默认 ${DEFAULT_TAILNET_USER}）
-  --hub-tailnet-url <url>      hub 的 tailnet 地址（默认读本机 tailscale status）
-  --hub-pin <sha256//...>      hub 证书钉扎（默认读 <hub-root>/state/tls/server.crt）
+  --hub-tailnet-url <url>      节点 tailnet 地址（默认读本机 tailscale status）
+  --hub-pin <sha256//...>      节点证书钉扎（Zero-Hub 默认自动读取 broker TLS 或 control 证书）
   --initial-relay-name <name>  首个 DERP region 名（默认 relay-1）
   --initial-relay-ip <ip>      首个 DERP region 公网 IP（默认 127.0.0.1 占位）
   --initial-relay-derp-port    DERP 端口（默认 ${DEFAULT_DERP_PORT}）
@@ -68,7 +69,8 @@ relay add options:
   --derper-bin <file>          本地 derper 二进制
   --tunnel-key <file>          反向隧道专用 SSH 私钥
   --net-root <dir>             网络数据目录
-  --hub-root <dir>             hub 数据目录
+  --broker-root <dir>          broker 节点数据目录（兼容 --hub-root）
+  --hub-root <dir>             --broker-root 的兼容别名
   --ca-dir <dir>               私有 CA 目录
   --control-host <name>        控制面 TLS 名字
   --control-url <url>          设备使用的控制面 URL
@@ -130,8 +132,8 @@ function rejectUnknown(flags, allowed) {
 function applyCommonOptions(options, flags) {
   const netRoot = flagValue(flags, '--net-root')
   if (netRoot !== undefined) options.netRoot = resolve(expandHome(netRoot))
-  const hubRoot = flagValue(flags, '--hub-root')
-  if (hubRoot !== undefined) options.hubRoot = resolve(expandHome(hubRoot))
+  const brokerRoot = flagValue(flags, '--broker-root') ?? flagValue(flags, '--hub-root')
+  if (brokerRoot !== undefined) options.hubRoot = resolve(expandHome(brokerRoot))
   const caDir = flagValue(flags, '--ca-dir')
   if (caDir !== undefined) options.caDir = resolve(expandHome(caDir))
   const controlHost = flagValue(flags, '--control-host')
@@ -170,6 +172,7 @@ export function parseInitArgs(argv) {
   if (positionals.length > 0) throw new Error(`unexpected argument: ${positionals[0]}`)
   rejectUnknown(flags, [
     '--net-root',
+    '--broker-root',
     '--hub-root',
     '--ca-dir',
     '--control-host',
@@ -256,6 +259,7 @@ export function parseRelayArgs(argv) {
     '--derper-bin',
     '--tunnel-key',
     '--net-root',
+    '--broker-root',
     '--hub-root',
     '--ca-dir',
     '--control-host',
@@ -314,6 +318,7 @@ export function hubPaths(hubRoot) {
     apiKeyFile: join(hubRoot, 'state', 'headscale-api-key'),
     caCert: join(hubRoot, 'state', 'tls', 'ca.crt'),
     serverCert: join(hubRoot, 'state', 'tls', 'server.crt'),
+    deviceCert: join(hubRoot, 'state', 'tls', 'device.crt'),
     bootstrapDir: join(hubRoot, 'state', 'net', 'bootstrap'),
     gatewayMain: join(hubRoot, 'current', 'main.mjs'),
     nodeBin: join(hubRoot, 'current', 'node'),
@@ -380,7 +385,7 @@ export function parseMacosArgs(argv) {
   const { flags, positionals } = splitFlags(argv)
   if (flags.has('--help') || flags.has('-h')) return undefined
   if (positionals.length > 0) throw new Error(`unexpected argument: ${positionals[0]}`)
-  rejectUnknown(flags, ['--net-root', '--hub-root', '--dry-run'])
+  rejectUnknown(flags, ['--net-root', '--broker-root', '--hub-root', '--dry-run'])
   const options = baseOptions()
   applyCommonOptions(options, flags)
   return options
@@ -392,6 +397,7 @@ export function parsePolicyMigrateArgs(argv) {
   if (positionals.length > 0) throw new Error(`unexpected argument: ${positionals[0]}`)
   rejectUnknown(flags, [
     '--net-root',
+    '--broker-root',
     '--hub-root',
     '--user',
     '--keep-legacy-relay',

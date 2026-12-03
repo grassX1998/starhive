@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { arch as osArch, hostname as osHostname, platform as osPlatform } from 'node:os'
 
 import {
@@ -257,25 +257,54 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
     snapshot: WorkspaceSnapshot
     trustKeys: readonly string[]
   }): Promise<void> => {
-    await options.onPersistIdentity?.(input.identity)
-    for (const pem of input.trustKeys) {
-      if (pem.trim() !== '') await addTrustKey(options.root, pem)
+    const snapPath = workspaceSnapshotPath(options.root)
+    const previousSnapshot = existsSync(snapPath) ? readFileSync(snapPath) : null
+    const restoreSnapshot = (): void => {
+      try {
+        if (previousSnapshot !== null) writeFileSync(snapPath, previousSnapshot, { mode: 0o600 })
+        else rmSync(snapPath, { force: true })
+      } catch {
+        // ignore rollback cleanup error
+      }
     }
-    const rt = WorkspaceRuntime.importSnapshot({
-      root: options.root,
-      identity: input.identity,
-      snapshot: input.snapshot,
-      // 私钥由 Electron 主进程 safeStorage 加密保存，禁止明文落盘 identity.json。
-      persistIdentity: false,
-      logger,
-    })
-    activateWorkspace(rt)
-    const role = rt.role === 'root' || rt.role === 'trusted' ? rt.role : 'untrusted'
-    pairingState = {
-      phase: 'approved',
-      workspaceId: rt.workspaceId,
-      deviceId: rt.deviceId,
-      role,
+
+    // 1. 先验证并导入快照（未通过校验前绝不落盘钥匙串与 preferredMode: 'paired'）
+    let rt: WorkspaceRuntime
+    try {
+      rt = WorkspaceRuntime.importSnapshot({
+        root: options.root,
+        identity: input.identity,
+        snapshot: input.snapshot,
+        // 私钥由 Electron 主进程 safeStorage 加密保存，禁止明文落盘 identity.json。
+        persistIdentity: false,
+        logger,
+      })
+    } catch (error) {
+      restoreSnapshot()
+      throw error
+    }
+
+    try {
+      if (!rt.isMember(rt.deviceId) || rt.isRevoked(rt.deviceId)) {
+        throw new Error('imported workspace snapshot does not contain an active membership for this device')
+      }
+      for (const pem of input.trustKeys) {
+        if (pem.trim() !== '') await addTrustKey(options.root, pem)
+      }
+      // 2. 快照与成员校验通过后再持久化钥匙串与 preferredMode: 'paired'
+      await options.onPersistIdentity?.(input.identity)
+      activateWorkspace(rt)
+      const role = rt.role === 'root' || rt.role === 'trusted' ? rt.role : 'untrusted'
+      pairingState = {
+        phase: 'approved',
+        workspaceId: rt.workspaceId,
+        deviceId: rt.deviceId,
+        role,
+      }
+    } catch (error) {
+      rt.close()
+      if (workspace === null) restoreSnapshot()
+      throw error
     }
   }
 
@@ -340,34 +369,13 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
               }
               return
             }
+            let status: Awaited<ReturnType<typeof pollPairStatusFromPeer>>
             try {
-              const status = await pollPairStatusFromPeer({
+              status = await pollPairStatusFromPeer({
                 token,
                 requestId: submitRes.requestId,
                 pollToken: submitRes.pollToken,
               })
-              if (attempt.cancelled || closing || seq !== pairSeq) return
-              if (status.status === 'pending') {
-                schedulePoll()
-                return
-              }
-              if (status.status === 'approved') {
-                activeAttempt = null
-                await completePairing({
-                  identity,
-                  snapshot: status.snapshot,
-                  trustKeys: status.trustKeys,
-                })
-                return
-              }
-              activeAttempt = null
-              pairingState = {
-                phase: 'failed',
-                message:
-                  status.status === 'rejected'
-                    ? `入域申请已被拒绝${status.reason ? `：${status.reason}` : ''}`
-                    : '入域配对申请已过期，请重新获取配对码',
-              }
             } catch (error) {
               if (attempt.cancelled || closing || seq !== pairSeq) return
               if (
@@ -390,6 +398,40 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
                   : pollIntervalMs
               logger.warn(`desktop pairing poll error: ${String(error)}`)
               schedulePoll(nextDelay)
+              return
+            }
+
+            if (attempt.cancelled || closing || seq !== pairSeq) return
+            if (status.status === 'pending') {
+              schedulePoll()
+              return
+            }
+            if (status.status === 'approved') {
+              activeAttempt = null
+              try {
+                await completePairing({
+                  identity,
+                  snapshot: status.snapshot,
+                  trustKeys: status.trustKeys,
+                })
+              } catch (error) {
+                if (attempt.cancelled || closing || seq !== pairSeq) return
+                const reason = error instanceof Error ? error.message : String(error)
+                logger.warn(`desktop pairing completion failed: ${reason}`)
+                pairingState = {
+                  phase: 'failed',
+                  message: `配对审批已通过，但本地激活失败：${reason}`,
+                }
+              }
+              return
+            }
+            activeAttempt = null
+            pairingState = {
+              phase: 'failed',
+              message:
+                status.status === 'rejected'
+                  ? `入域申请已被拒绝${status.reason ? `：${status.reason}` : ''}`
+                  : '入域配对申请已过期，请重新获取配对码',
             }
           })()
         }, delayMs)

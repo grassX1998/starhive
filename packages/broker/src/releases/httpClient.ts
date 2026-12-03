@@ -92,6 +92,7 @@ function collectResponse(
   maxBytes: number,
   onDone: (result: BrokerReleaseHttpResponse) => void,
   onError: (error: Error) => void,
+  onActivity?: () => void,
 ): void {
   const declared = Number.parseInt(String(res.headers['content-length'] ?? ''), 10)
   if (Number.isSafeInteger(declared) && declared > maxBytes) {
@@ -102,6 +103,7 @@ function collectResponse(
   const chunks: Buffer[] = []
   let total = 0
   res.on('data', chunk => {
+    onActivity?.()
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     total += buf.byteLength
     if (total > maxBytes) {
@@ -129,29 +131,75 @@ async function performSingleGet(
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`unsupported URL protocol: ${parsed.protocol}`)
   }
-  const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const timeoutMs = Math.max(1, req.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   const maxBytes = req.maxBytes ?? DEFAULT_MAX_BYTES
   const headers: Record<string, string> = { ...(req.headers ?? {}) }
   const isHttps = parsed.protocol === 'https:'
   const targetPort = parsed.port !== '' ? Number(parsed.port) : isHttps ? 443 : 80
+  const deadline = Date.now() + timeoutMs
 
   if (proxyUrl !== undefined && isHttps) {
-    const rawSocket = await connectViaHttpProxy(proxyUrl, parsed.hostname, targetPort, timeoutMs)
+    const connectBudget = Math.max(1, deadline - Date.now())
+    const rawSocket = await connectViaHttpProxy(proxyUrl, parsed.hostname, targetPort, connectBudget)
+    const remainingAfterConnect = deadline - Date.now()
+    if (remainingAfterConnect <= 0) {
+      rawSocket.destroy()
+      throw new Error(`HTTP request timed out after ${timeoutMs}ms`)
+    }
     const tlsSocket = tlsConnect({
       socket: rawSocket,
       servername: parsed.hostname,
     })
     return new Promise<BrokerReleaseHttpResponse>((resolvePromise, rejectPromise) => {
       let settled = false
+      let request: http.ClientRequest | null = null
+      let idleTimer: NodeJS.Timeout | null = null
+      let totalTimer: NodeJS.Timeout | null = null
+
+      const clearTimers = (): void => {
+        if (totalTimer !== null) {
+          clearTimeout(totalTimer)
+          totalTimer = null
+        }
+        if (idleTimer !== null) {
+          clearTimeout(idleTimer)
+          idleTimer = null
+        }
+      }
+
       const fail = (err: Error): void => {
         if (settled) return
         settled = true
-        tlsSocket.destroy()
-        rawSocket.destroy()
+        clearTimers()
+        if (request !== null && !request.destroyed) request.destroy()
+        if (!tlsSocket.destroyed) tlsSocket.destroy()
+        if (!rawSocket.destroyed) rawSocket.destroy()
         rejectPromise(err)
       }
+
+      const succeed = (result: BrokerReleaseHttpResponse): void => {
+        if (settled) return
+        settled = true
+        clearTimers()
+        resolvePromise(result)
+      }
+
+      const resetIdleTimer = (): void => {
+        if (settled) return
+        if (idleTimer !== null) clearTimeout(idleTimer)
+        idleTimer = setTimeout(() => {
+          fail(new Error(`HTTP response stream idle timed out after ${timeoutMs}ms`))
+        }, timeoutMs)
+        idleTimer.unref?.()
+      }
+
+      totalTimer = setTimeout(() => {
+        fail(new Error(`HTTP request timed out after ${timeoutMs}ms`))
+      }, Math.max(1, deadline - Date.now()))
+      totalTimer.unref?.()
+
       tlsSocket.on('error', fail)
-      const request = https.request(
+      request = https.request(
         {
           hostname: parsed.hostname,
           port: targetPort,
@@ -162,20 +210,12 @@ async function performSingleGet(
           createConnection: () => tlsSocket,
         },
         res => {
-          collectResponse(
-            res,
-            maxBytes,
-            result => {
-              if (settled) return
-              settled = true
-              resolvePromise(result)
-            },
-            fail,
-          )
+          resetIdleTimer()
+          collectResponse(res, maxBytes, succeed, fail, resetIdleTimer)
         },
       )
       request.on('timeout', () => {
-        request.destroy(new Error(`HTTP request timed out after ${timeoutMs}ms`))
+        fail(new Error(`HTTP request timed out after ${timeoutMs}ms`))
       })
       request.on('error', fail)
       request.end()
@@ -184,10 +224,34 @@ async function performSingleGet(
 
   return new Promise<BrokerReleaseHttpResponse>((resolvePromise, rejectPromise) => {
     let settled = false
+    let request: http.ClientRequest | null = null
+    let idleTimer: NodeJS.Timeout | null = null
+    let totalTimer: NodeJS.Timeout | null = null
+
+    const clearTimers = (): void => {
+      if (totalTimer !== null) {
+        clearTimeout(totalTimer)
+        totalTimer = null
+      }
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer)
+        idleTimer = null
+      }
+    }
+
     const fail = (err: Error): void => {
       if (settled) return
       settled = true
+      clearTimers()
+      if (request !== null && !request.destroyed) request.destroy()
       rejectPromise(err)
+    }
+
+    const succeed = (result: BrokerReleaseHttpResponse): void => {
+      if (settled) return
+      settled = true
+      clearTimers()
+      resolvePromise(result)
     }
 
     let requestOptions: http.RequestOptions
@@ -225,23 +289,27 @@ async function performSingleGet(
       }
     }
 
-    const request = transport.request(requestOptions, res => {
-      collectResponse(
-        res,
-        maxBytes,
-        result => {
-          if (settled) return
-          settled = true
-          resolvePromise(result)
-        },
-        fail,
-      )
-    })
-    request.on('timeout', () => {
-      const err = usingExplicitHttpProxy
+    const timeoutError = (): Error =>
+      usingExplicitHttpProxy
         ? new ProxyTransportError(`proxy HTTP request timed out after ${timeoutMs}ms`)
         : new Error(`HTTP request timed out after ${timeoutMs}ms`)
-      request.destroy(err)
+
+    const resetIdleTimer = (): void => {
+      if (settled) return
+      if (idleTimer !== null) clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => fail(timeoutError()), timeoutMs)
+      idleTimer.unref?.()
+    }
+
+    totalTimer = setTimeout(() => fail(timeoutError()), timeoutMs)
+    totalTimer.unref?.()
+
+    request = transport.request(requestOptions, res => {
+      resetIdleTimer()
+      collectResponse(res, maxBytes, succeed, fail, resetIdleTimer)
+    })
+    request.on('timeout', () => {
+      fail(timeoutError())
     })
     request.on('error', err => {
       fail(

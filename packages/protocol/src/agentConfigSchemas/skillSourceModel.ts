@@ -38,10 +38,47 @@ export const skillRepoSyncResultSchema = z
 
 export type SkillRepoSyncResult = z.infer<typeof skillRepoSyncResultSchema>
 
+const SCP_SKILL_REPO_URL_RE =
+  /^[A-Za-z0-9._-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?:(?!\/\/|:)[^\s]+$/
+
+/**
+ * 校验 Skill Git 仓库 URL 是否命中安全协议白名单：
+ * 仅允许 `https://`、`ssh://`（含合法 host 且 host 不以 `-` 开头）与标准 SCP 格式（`user@host:path`）。
+ * 显式禁止 `file://`、本地路径、明文 `http://`、`ext::`、`fd::` 等。
+ */
+export function isAllowedSkillRepoUrl(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || /[\r\n\0\s]/.test(trimmed) || trimmed.startsWith('-')) {
+    return false
+  }
+  if (/^(?:https|ssh):\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed)
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'ssh:') return false
+      const host = parsed.hostname
+      if (
+        host.length === 0 ||
+        host.startsWith('-') ||
+        !/^[A-Za-z0-9.:\[\]-]+$/.test(host)
+      ) {
+        return false
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (trimmed.includes('://')) return false
+  return SCP_SKILL_REPO_URL_RE.test(trimmed)
+}
+
 export const skillRepoUrlSchema = nonEmptyStringSchema
   .max(2048)
   .refine(value => !/[\r\n\0]/.test(value), { message: 'repository url must not contain control chars' })
   .refine(value => !value.trim().startsWith('-'), { message: 'repository url must not start with -' })
+  .refine(value => isAllowedSkillRepoUrl(value), {
+    message: 'repository url must use https://, ssh://, or user@host:path format',
+  })
 
 export const skillRepoRefSchema = nonEmptyStringSchema
   .max(256)

@@ -5,8 +5,14 @@ declare module 'electron' {
     decryptString(encrypted: Buffer): string
   }
 
+  export interface WebFrameMain {
+    readonly url?: string
+  }
+
   export interface WebContents {
     readonly id: number
+    readonly mainFrame?: WebFrameMain | null
+    getURL(): string
     send(channel: string, ...args: unknown[]): void
     setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void
     on(event: string, listener: (...args: unknown[]) => void): void
@@ -54,10 +60,15 @@ declare module 'electron' {
     setPermissionRequestHandler(
       handler: ((webContents: WebContents, permission: string, callback: (granted: boolean) => void) => void) | null,
     ): void
+    clearCache(): Promise<void>
   }
 
   export const session: {
     defaultSession: Session
+  }
+
+  export const net: {
+    fetch: typeof fetch
   }
 
   export const protocol: {
@@ -83,7 +94,7 @@ declare module 'electron' {
 
   export interface IpcMainInvokeEvent {
     sender: WebContents
-    senderFrame?: { url?: string } | null
+    senderFrame?: WebFrameMain | null
   }
 
   export const ipcMain: {

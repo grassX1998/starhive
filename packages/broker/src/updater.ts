@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
-import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { unlinkSync } from 'node:fs'
 
@@ -253,7 +253,14 @@ export function createUpdater(options: UpdaterOptions): Updater {
       }
       const proxyUrl = opts.direct.proxyUrl
       const redact = (msg: string): string =>
-        redactSecretText(msg, [token, redactProxyPassword(proxyUrl)])
+        redactSecretText(msg, [
+          token,
+          redactProxyPassword(proxyUrl),
+          redactProxyPassword(process.env.https_proxy),
+          redactProxyPassword(process.env.HTTPS_PROXY),
+          redactProxyPassword(process.env.http_proxy),
+          redactProxyPassword(process.env.HTTP_PROXY),
+        ])
       try {
         if (fetchImpl !== undefined) {
           let currentUrl = url
@@ -463,10 +470,11 @@ export function createUpdater(options: UpdaterOptions): Updater {
       )
     }
 
-    const target = join(releasesDir(options.root), state.version)
+    const relRoot = releasesDir(options.root)
+    const target = join(relRoot, state.version)
     const manifestPath = join(target, 'manifest.json')
 
-    if (await exists(target)) {
+    const verifyExistingTarget = async (): Promise<void> => {
       let existing: Buffer | null = null
       try {
         existing = await readFile(manifestPath)
@@ -483,27 +491,47 @@ export function createUpdater(options: UpdaterOptions): Updater {
         throw new UpdateStepError('verifying', `release ${state.version} has no main.mjs`)
       }
       logger.info(`reusing verified release ${state.version}`)
+    }
+
+    if (await exists(target)) {
+      await verifyExistingTarget()
       return
     }
 
+    await mkdir(relRoot, { recursive: true, mode: 0o755 })
+    const stagingDir = join(relRoot, `.staging-${state.version}-${randomBytes(6).toString('hex')}`)
     try {
-      await extractTarGzStrict({ archive: downloaded.tgzPath, destDir: target })
-    } catch (error) {
-      const code = (error as { code?: unknown }).code
-      throw new UpdateStepError(
-        'verifying',
-        `extract rejected${typeof code === 'string' ? ` (${code})` : ''}: ${describeError(error)}`,
-      )
-    }
+      try {
+        await extractTarGzStrict({ archive: downloaded.tgzPath, destDir: stagingDir })
+      } catch (error) {
+        const code = (error as { code?: unknown }).code
+        throw new UpdateStepError(
+          'verifying',
+          `extract rejected${typeof code === 'string' ? ` (${code})` : ''}: ${describeError(error)}`,
+        )
+      }
 
-    // 把已验证的 manifest 固化为版本目录的一部分，供下次复用比对。
-    try {
-      await writeFile(manifestPath, downloaded.manifestBytes, { mode: 0o644 })
-    } catch (error) {
-      throw new UpdateStepError('verifying', `cannot write manifest: ${describeError(error)}`)
-    }
-    if (!(await exists(join(target, 'main.mjs')))) {
-      throw new UpdateStepError('verifying', `release ${state.version} has no main.mjs`)
+      // 把已验证的 manifest 固化为版本目录的一部分，供下次复用比对。
+      try {
+        await writeFile(join(stagingDir, 'manifest.json'), downloaded.manifestBytes, { mode: 0o644 })
+      } catch (error) {
+        throw new UpdateStepError('verifying', `cannot write manifest: ${describeError(error)}`)
+      }
+      if (!(await exists(join(stagingDir, 'main.mjs')))) {
+        throw new UpdateStepError('verifying', `release ${state.version} has no main.mjs`)
+      }
+
+      try {
+        await rename(stagingDir, target)
+      } catch (error) {
+        if (await exists(target)) {
+          await verifyExistingTarget()
+          return
+        }
+        throw new UpdateStepError('verifying', `cannot commit release directory: ${describeError(error)}`)
+      }
+    } finally {
+      await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined)
     }
   }
 

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -27,9 +28,11 @@ import {
 
 import { silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
+import { safeName } from '../shared/naming.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import type { AgentConfigManager } from './manager.js'
 import {
+  skillRepoCacheDirName,
   syncSkillRepoFromGit,
   type GitSkillRepoSyncInput,
   type GitSkillRepoSyncOutput,
@@ -135,6 +138,8 @@ export class WorkspaceAgentConfigService {
   private readonly logger: Logger
   private readonly now: () => Date
   private readonly inFlightSyncs = new Map<string, Promise<AgentConfigSkillSourceSyncResponse>>()
+  private readonly lastAttemptAtMs = new Map<string, number>()
+  private readonly consecutiveFailures = new Map<string, number>()
   private autoSyncTimer: ReturnType<typeof setInterval> | null = null
   private lastAppliedHash = ''
 
@@ -249,6 +254,23 @@ export class WorkspaceAgentConfigService {
     await this.applyLocal().catch(error => {
       this.logger.warn(`workspace agentConfig local apply failed: ${String(error)}`)
     })
+
+    const nextSourceIds = new Set((nextConfig.skillSources ?? []).map(item => item.id))
+    for (const prevSource of current.skillSources ?? []) {
+      if (nextSourceIds.has(prevSource.id)) continue
+      this.lastAttemptAtMs.delete(prevSource.id)
+      this.consecutiveFailures.delete(prevSource.id)
+      const cacheDirs = new Set([
+        join(this.skillRepoCacheRoot, skillRepoCacheDirName(prevSource.id)),
+        join(this.skillRepoCacheRoot, safeName(prevSource.id)),
+      ])
+      for (const dir of cacheDirs) {
+        void rm(dir, { recursive: true, force: true }).catch(error => {
+          this.logger.warn(`cleanup skill repo cache ${prevSource.id} failed: ${String(error)}`)
+        })
+      }
+    }
+
     return { ok: true, rev: nextRev, updatedAt }
   }
 
@@ -331,17 +353,26 @@ export class WorkspaceAgentConfigService {
     }
   }
 
-  private async pollDueSkillSources(): Promise<void> {
+  /** 定时检查到期的 Skill 仓库源（供内部轮询与单测直接驱动）。 */
+  async pollDueSkillSources(): Promise<void> {
     if (!this.workspace.isTrusted) return
     const config = this.getConfig()
     const nowMs = this.now().getTime()
+    const MAX_BACKOFF_MS = 24 * 60 * 60_000
     for (const source of config.skillSources ?? []) {
       if (source.autoSyncIntervalMin === undefined) continue
       if (this.inFlightSyncs.has(source.id)) continue
-      const lastAt =
+      const parsedLastSync =
         source.lastSync?.syncedAt !== undefined ? Date.parse(source.lastSync.syncedAt) : 0
-      const intervalMs = source.autoSyncIntervalMin * 60_000
-      if (Number.isFinite(lastAt) && nowMs - lastAt < intervalMs) continue
+      const lastSyncedAt = Number.isFinite(parsedLastSync) ? parsedLastSync : 0
+      const lastAt = Math.max(lastSyncedAt, this.lastAttemptAtMs.get(source.id) ?? 0)
+      const baseIntervalMs = source.autoSyncIntervalMin * 60_000
+      const failures = this.consecutiveFailures.get(source.id) ?? 0
+      const intervalMs =
+        failures > 0
+          ? Math.min(baseIntervalMs * 2 ** Math.min(failures, 6), MAX_BACKOFF_MS)
+          : baseIntervalMs
+      if (lastAt > 0 && nowMs - lastAt < intervalMs) continue
       await this.syncSkillSource(source.id).catch(error => {
         this.logger.warn(`auto sync skill source ${source.id} failed: ${String(error)}`)
       })
@@ -396,7 +427,9 @@ export class WorkspaceAgentConfigService {
       source.auth?.type === 'token'
         ? this.workspace.store.readSecret(source.auth.secret.secretId)
         : undefined
-    const syncedAt = this.now().toISOString()
+    const attemptDate = this.now()
+    const syncedAt = attemptDate.toISOString()
+    this.lastAttemptAtMs.set(sourceId, attemptDate.getTime())
 
     try {
       const fetched = await this.syncSkillRepo({
@@ -405,21 +438,18 @@ export class WorkspaceAgentConfigService {
         ...(token !== undefined ? { token } : {}),
         logger: this.logger,
       })
-      for (const [sha256, bytes] of fetched.blobs) {
-        if (!this.workspace.store.blobs.has(sha256)) {
-          this.workspace.store.blobs.putVerified(sha256, bytes)
-        }
-      }
-      // 读取最新配置，避免拉取期间其他字段被修改。
+      // 读取最新配置并先完成合并与 schema 校验，仅在校验通过且确实有变更时再落盘 blobs。
       const latest = this.getConfig()
       const merged = mergeSkillRepoSyncResult(latest, sourceId, fetched.skills, {
         commit: fetched.commit,
         syncedAt,
       })
       if (!merged.ok) {
+        this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
         return await this.persistSyncFailure(latest, sourceId, merged.error, syncedAt)
       }
       if (!merged.changed) {
+        this.consecutiveFailures.delete(sourceId)
         return {
           sourceId,
           ok: true,
@@ -435,11 +465,25 @@ export class WorkspaceAgentConfigService {
         }
       }
       const nextRev = latest.rev + 1
-      const committed = await this.commitConfigUpdate({
+      const candidate = syncLegacyModelFromProviders({
         ...merged.nextConfig,
         rev: nextRev,
         updatedAt: syncedAt,
       })
+      const validation = validateAgentConfig(candidate)
+      if (!validation.ok) {
+        const msg = validation.errors.map(e => `${e.path}: ${e.message}`).join('；')
+        throw new BrokerRequestError('BAD_REQUEST', msg || 'invalid agent config')
+      }
+      const referencedBlobs = new Set(collectConfigBlobSha256s(candidate))
+      for (const [sha256, bytes] of fetched.blobs) {
+        if (!referencedBlobs.has(sha256)) continue
+        if (!this.workspace.store.blobs.has(sha256)) {
+          this.workspace.store.blobs.putVerified(sha256, bytes)
+        }
+      }
+      const committed = await this.commitConfigUpdate(candidate)
+      this.consecutiveFailures.delete(sourceId)
       return {
         sourceId,
         ok: true,
@@ -454,6 +498,7 @@ export class WorkspaceAgentConfigService {
         skillIds: merged.skillIds,
       }
     } catch (error) {
+      this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
       const latest = this.getConfig()
       const message = error instanceof Error ? error.message : String(error)
       return await this.persistSyncFailure(latest, sourceId, message, syncedAt)

@@ -44,6 +44,10 @@ export interface DesktopUpdaterOptions {
   macSelfUpdaterFactory?: typeof createMacSelfUpdater
   /** 可选纯 JS 业务包热更新引擎（优先尝试热更新，仅在不兼容当前壳时回退整包更新）。 */
   bundleUpdater?: DesktopBundleUpdaterController
+  /** 受信 Ed25519 公钥：非空时整包自更新器也强制验签（防止 404 降级至未签名更新）。 */
+  trustedPublicKeys?: readonly string[]
+  /** 可选 fetch 实现（主进程注入 Electron `net.fetch` 以遵循系统代理/PAC）。 */
+  fetchImpl?: typeof fetch
 }
 
 async function defaultLoadAutoUpdater(): Promise<AutoUpdater | null> {
@@ -75,11 +79,17 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
     return next
   }
 
+  const effectiveTrustedKeys =
+    options.trustedPublicKeys ?? options.bundleUpdater?.trustedPublicKeys ?? []
+
+  const getShellState = (): DesktopUpdateState =>
+    macSelfUpdater !== null ? macSelfUpdater.getState() : state
+
   const getCurrentState = (): DesktopUpdateState => {
     if (activeSource === 'bundle' && options.bundleUpdater !== undefined) {
       return options.bundleUpdater.getState()
     }
-    return macSelfUpdater !== null ? macSelfUpdater.getState() : state
+    return getShellState()
   }
 
   const canUseMacSelfUpdater = (): boolean =>
@@ -112,6 +122,8 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
           execPath: options.execPath!,
           ...(options.owner !== undefined ? { owner: options.owner } : {}),
           ...(options.repo !== undefined ? { repo: options.repo } : {}),
+          ...(effectiveTrustedKeys.length > 0 ? { trustedPublicKeys: effectiveTrustedKeys } : {}),
+          ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
           onStateChange: next => {
             state = next
             options.onStateChange(next)
@@ -179,7 +191,15 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
   const checkForUpdates = async (): Promise<DesktopUpdateState> => {
     if (!options.isPackaged) return getCurrentState()
 
+    // 若整包更新器已有已下载待安装版本，直接复推状态并返回，不覆写为 checking。
+    const preShellState = getShellState()
+    if (activeSource === 'shell' && preShellState.status === 'downloaded') {
+      options.onStateChange(preShellState)
+      return preShellState
+    }
+
     // 1. 优先尝试跨平台纯 JS 热更新包（免下载 mac/win 安装包、秒级原地切换）
+    let fellBackFromBundle = false
     if (options.bundleUpdater !== undefined) {
       activeSource = 'bundle'
       const outcome = await options.bundleUpdater.checkAndDownload()
@@ -188,18 +208,36 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
         outcome.kind === 'downloaded' ||
         outcome.kind === 'error'
       ) {
-        return options.bundleUpdater.getState()
+        const bundleState = options.bundleUpdater.getState()
+        if (outcome.kind === 'downloaded') options.onStateChange(bundleState)
+        return bundleState
       }
-      // requires-shell-update 或 unavailable：无缝回退到整包壳更新器
+      // requires-shell-update 或 unavailable：无缝回退到整包壳更新器并同步一次当前壳状态
       activeSource = 'shell'
+      fellBackFromBundle = true
+      const currentShell = getShellState()
+      if (currentShell.status === 'downloaded') {
+        options.onStateChange(currentShell)
+        return currentShell
+      }
+      options.onStateChange(currentShell)
     }
 
     // 2. 整包壳更新（Windows NSIS / macOS Developer ID / macOS 无证书自更新）
     const engine = await ensureInit()
     if (engine === 'mac-self' && macSelfUpdater !== null) {
-      return macSelfUpdater.checkForUpdates()
+      const macState = await macSelfUpdater.checkForUpdates()
+      if (fellBackFromBundle) options.onStateChange(macState)
+      return macState
     }
-    if (engine !== 'electron' || updaterInstance === null) return state
+    if (engine !== 'electron' || updaterInstance === null) {
+      if (fellBackFromBundle) options.onStateChange(state)
+      return state
+    }
+    if (state.status === 'downloaded') {
+      options.onStateChange(state)
+      return state
+    }
     try {
       updateState({ status: 'checking' })
       await updaterInstance.checkForUpdates()

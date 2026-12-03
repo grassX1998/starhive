@@ -43,16 +43,31 @@ function describeErrorWithCause(error: unknown): string {
   return base
 }
 
-function safeParseJsonObject(raw: string): Record<string, unknown> {
+function assertHttpEndpointUrl(endpointUrl: string): void {
+  let parsed: URL
+  try {
+    parsed = new URL(endpointUrl)
+  } catch {
+    throw new HostLlmError(`无效的 LLM 端点 URL`)
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new HostLlmError(`不受支持的 LLM 端点协议：${parsed.protocol}`)
+  }
+}
+
+function parseToolInputJson(raw: string, toolName: string): Record<string, unknown> {
   const trimmed = raw.trim()
   if (trimmed.length === 0) return {}
+  let parsed: unknown
   try {
-    const parsed: unknown = JSON.parse(trimmed)
-    if (isPlainObject(parsed)) return parsed
-    return { value: parsed }
+    parsed = JSON.parse(trimmed)
   } catch {
-    return { _raw: trimmed }
+    throw new HostLlmError(`LLM 流提前中断或参数损坏：工具 "${toolName}" 的参数不是合法 JSON`)
   }
+  if (!isPlainObject(parsed)) {
+    throw new HostLlmError(`LLM 工具调用参数非法：工具 "${toolName}" 的参数必须为 JSON 对象`)
+  }
+  return parsed
 }
 
 async function* iterateSseLines(
@@ -204,6 +219,7 @@ async function streamAnthropic(
       'anthropic-version': '2023-06-01',
     },
     body: JSON.stringify(payload),
+    redirect: 'error',
     signal: combinedSignal,
   })
 
@@ -217,6 +233,7 @@ async function streamAnthropic(
 
   let text = ''
   let stopReason: LlmStreamResponse['stopReason'] = 'unknown'
+  let sawTerminal = false
   const usage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
   const activeTools = new Map<
     number,
@@ -235,13 +252,16 @@ async function streamAnthropic(
     finishedTools.push({
       callId: tool.callId,
       name: tool.name,
-      input: safeParseJsonObject(rawInputJson),
+      input: parseToolInputJson(rawInputJson, tool.name),
       rawInputJson,
     })
   }
 
   for await (const frame of iterateSseLines(response.body)) {
-    if (frame.data === '[DONE]') break
+    if (frame.data === '[DONE]') {
+      sawTerminal = true
+      break
+    }
     let parsedRaw: unknown
     try {
       parsedRaw = JSON.parse(frame.data)
@@ -299,13 +319,19 @@ async function streamAnthropic(
       }
     } else if (eventType === 'message_delta') {
       const delta = isPlainObject(parsed.delta) ? parsed.delta : undefined
-      if (delta?.stop_reason === 'tool_use') stopReason = 'tool_use'
-      else if (delta?.stop_reason === 'end_turn') stopReason = 'end_turn'
-      else if (delta?.stop_reason === 'max_tokens') stopReason = 'max_tokens'
+      if (typeof delta?.stop_reason === 'string' && delta.stop_reason.length > 0) {
+        sawTerminal = true
+        if (delta.stop_reason === 'tool_use') stopReason = 'tool_use'
+        else if (delta.stop_reason === 'end_turn' || delta.stop_reason === 'stop_sequence') {
+          stopReason = 'end_turn'
+        } else if (delta.stop_reason === 'max_tokens') stopReason = 'max_tokens'
+      }
       const u = isPlainObject(parsed.usage) ? parsed.usage : undefined
       if (typeof u?.output_tokens === 'number') {
         usage.outputTokens = u.output_tokens
       }
+    } else if (eventType === 'message_stop') {
+      sawTerminal = true
     } else if (eventType === 'error') {
       const errObj = isPlainObject(parsed.error) ? parsed.error : undefined
       const errMsg = typeof errObj?.message === 'string' ? errObj.message : frame.data
@@ -313,8 +339,11 @@ async function streamAnthropic(
     }
   }
 
-  for (const tool of activeTools.values()) {
-    finalizeTool(tool)
+  if (activeTools.size > 0) {
+    throw new HostLlmError('LLM 流提前中断：存在未闭合的工具调用块')
+  }
+  if (!sawTerminal) {
+    throw new HostLlmError('LLM 流提前中断：未收到 Anthropic 终结信号（message_stop/stop_reason）')
   }
   if (stopReason === 'unknown') {
     stopReason = finishedTools.length > 0 ? 'tool_use' : 'end_turn'
@@ -339,7 +368,8 @@ function buildOpenAiMessages(systemPrefix: string, messages: readonly LlmMessage
     } else {
       const entry: Record<string, unknown> = {
         role: 'assistant',
-        content: msg.text.length > 0 ? msg.text : null,
+        content:
+          msg.text.length > 0 ? msg.text : msg.toolCalls.length > 0 ? null : '(no output)',
       }
       if (msg.toolCalls.length > 0) {
         entry.tool_calls = msg.toolCalls.map(call => ({
@@ -391,6 +421,7 @@ async function streamOpenAiChat(
       authorization: `Bearer ${route.apiKey}`,
     },
     body: JSON.stringify(payload),
+    redirect: 'error',
     signal: combinedSignal,
   })
 
@@ -404,11 +435,15 @@ async function streamOpenAiChat(
 
   let text = ''
   let stopReason: LlmStreamResponse['stopReason'] = 'unknown'
+  let sawTerminal = false
   const usage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
   const toolAcc = new Map<number, { callId: string; name: string; rawJson: string }>()
 
   for await (const frame of iterateSseLines(response.body)) {
-    if (frame.data === '[DONE]') break
+    if (frame.data === '[DONE]') {
+      sawTerminal = true
+      break
+    }
     let parsedRaw: unknown
     try {
       parsedRaw = JSON.parse(frame.data)
@@ -441,9 +476,12 @@ async function streamOpenAiChat(
     const choices = Array.isArray(parsed.choices) ? parsed.choices : undefined
     const choice = choices !== undefined && isPlainObject(choices[0]) ? choices[0] : undefined
     if (choice === undefined) continue
-    if (choice.finish_reason === 'tool_calls') stopReason = 'tool_use'
-    else if (choice.finish_reason === 'stop') stopReason = 'end_turn'
-    else if (choice.finish_reason === 'length') stopReason = 'max_tokens'
+    if (typeof choice.finish_reason === 'string' && choice.finish_reason.length > 0) {
+      sawTerminal = true
+      if (choice.finish_reason === 'tool_calls') stopReason = 'tool_use'
+      else if (choice.finish_reason === 'stop') stopReason = 'end_turn'
+      else if (choice.finish_reason === 'length') stopReason = 'max_tokens'
+    }
 
     const delta = isPlainObject(choice.delta) ? choice.delta : undefined
     if (typeof delta?.content === 'string' && delta.content.length > 0) {
@@ -454,8 +492,9 @@ async function streamOpenAiChat(
     if (deltaCalls !== undefined) {
       for (const item of deltaCalls) {
         if (!isPlainObject(item)) continue
-        const index = typeof item.index === 'number' ? item.index : 0
         const idValue = nonEmptyTrimmed(item.id)
+        const index =
+          typeof item.index === 'number' ? item.index : idValue !== null ? toolAcc.size : 0
         const current = toolAcc.get(index) ?? {
           callId: idValue ?? `call_${index}`,
           name: '',
@@ -470,14 +509,22 @@ async function streamOpenAiChat(
     }
   }
 
+  if (!sawTerminal) {
+    throw new HostLlmError('LLM 流提前中断：未收到 OpenAI 终结信号（finish_reason/[DONE]）')
+  }
+
   const finishedTools: LlmToolCall[] = [...toolAcc.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([index, item]) => {
+      const name = nonEmptyTrimmed(item.name)
+      if (name === null) {
+        throw new HostLlmError('LLM 流提前中断：工具调用缺少工具名称')
+      }
       const rawInputJson = item.rawJson.trim().length > 0 ? item.rawJson : '{}'
       return {
         callId: nonEmptyTrimmed(item.callId) ?? `call_${index}`,
-        name: nonEmptyTrimmed(item.name) ?? 'unknown',
-        input: safeParseJsonObject(rawInputJson),
+        name,
+        input: parseToolInputJson(rawInputJson, name),
         rawInputJson,
       }
     })
@@ -502,6 +549,7 @@ export async function streamHostLlm(
     req.signal !== undefined ? AbortSignal.any([req.signal, timeoutSignal]) : timeoutSignal
 
   try {
+    assertHttpEndpointUrl(route.endpointUrl)
     if (route.protocol === 'anthropic-messages') {
       return await streamAnthropic(route, req, fetchImpl, combinedSignal)
     }

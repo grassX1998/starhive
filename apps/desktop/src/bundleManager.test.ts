@@ -1,5 +1,14 @@
+import { EventEmitter } from 'node:events'
 import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  type WriteStream,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -17,7 +26,8 @@ import {
   loadDesktopBundleTrust,
   type DesktopRuntimePaths,
 } from './bundleManager.js'
-import { handleDesktopProtocolRequest } from './protocolHandler.js'
+import { HotBundleStabilityMonitor, createSerialQueue } from './mainLifecycle.js'
+import { DESKTOP_APP_ORIGIN, DESKTOP_SPLASH_PATH, handleDesktopProtocolRequest } from './protocolHandler.js'
 import type { DesktopUpdateState } from './types.js'
 import { createDesktopUpdater } from './updater.js'
 
@@ -217,11 +227,16 @@ describe('Desktop OTA Bundle crypto, strict extraction, hot-apply, rollback & sh
     // Never touched full shell updater when OTA bundle is compatible
     expect(shellLoaderSpy).not.toHaveBeenCalled()
 
-    // Apply in-place hot update
+    // Apply in-place hot update: pendingVersion stays armed until stability confirmation
     await updater.installAndRestart()
     expect(activeRuntime.source).toBe('bundle')
     expect(activeRuntime.version).toBe('0.29.0')
+    expect(manager.hasPendingBundle()).toBe(true)
     expect(updater.getState()).toEqual({ status: 'idle' })
+
+    // Confirm after stability observation clears pendingVersion
+    manager.confirmActiveBundle()
+    expect(manager.hasPendingBundle()).toBe(false)
 
     // Protocol handler immediately serves new webDir without restarting Electron
     const htmlRes = await handleDesktopProtocolRequest(new Request('starhive-app://app/'), {
@@ -361,5 +376,312 @@ describe('Desktop OTA Bundle crypto, strict extraction, hot-apply, rollback & sh
     expect(res).toEqual({ status: 'downloaded', version: '0.30.0', progress: 100 })
     // Verify no broken bundle files were left behind
     expect(readFileSync(join(resourcesDir, 'web', 'index.html'), 'utf8')).toContain('builtin-0.28.0')
+  })
+
+  it('refuses HTTP 404 downgrade when bundle manifest exists but .sig is 404, and enforces Ed25519 on macSelfUpdater fallback', async () => {
+    const { resourcesDir, userDataDir } = makeEnv('0.28.0')
+    const kp = generateKeyPairSync('ed25519')
+    const privPem = kp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    const pubPem = kp.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+    const fx = createSignedBundleFixture({ version: '0.29.0', privateKeyPem: privPem })
+
+    const manager = new DesktopBundleManager({ resourcesDir, userDataDir, shellVersion: '0.28.0' })
+    const bundleUpdaterSig404 = createDesktopBundleUpdater({
+      bundleManager: manager,
+      trustedPublicKeys: [pubPem],
+      shellApiVersion: 1,
+      userDataDir,
+      fetchImpl: async input => {
+        const url = String(input)
+        if (url.endsWith('/latest-desktop-bundle.json')) {
+          return new Response(new Uint8Array(fx.manifestBytes), { status: 200 })
+        }
+        return new Response('Not Found', { status: 404 })
+      },
+      onStateChange: () => undefined,
+      onApplyHotBundle: async () => undefined,
+    })
+
+    const shellLoaderSpy = vi.fn()
+    const updaterSig404 = createDesktopUpdater({
+      isPackaged: true,
+      bundleUpdater: bundleUpdaterSig404,
+      trustedPublicKeys: [pubPem],
+      loadAutoUpdater: shellLoaderSpy,
+      onStateChange: () => undefined,
+    })
+    const res = await updaterSig404.checkForUpdates()
+    expect(res.status).toBe('error')
+    expect(res.error).toContain('404')
+    expect(shellLoaderSpy).not.toHaveBeenCalled()
+
+    // Even when manifest itself is 404 (unavailable), macSelfUpdater with trustedPublicKeys refuses unsigned latest-mac.yml
+    const bundleUpdaterManifest404 = createDesktopBundleUpdater({
+      bundleManager: manager,
+      trustedPublicKeys: [pubPem],
+      shellApiVersion: 1,
+      userDataDir,
+      fetchImpl: async () => new Response('Not Found', { status: 404 }),
+      onStateChange: () => undefined,
+      onApplyHotBundle: async () => undefined,
+    })
+    const macFetch: typeof fetch = async input => {
+      const url = String(input)
+      if (url.endsWith('/latest-mac.yml')) {
+        return new Response('version: 0.29.0\nfiles:\n  - url: Starhive-0.29.0-mac-arm64.zip\n    sha512: ABC==\n', {
+          status: 200,
+        })
+      }
+      return new Response('Not Found', { status: 404 })
+    }
+    const updaterFallback = createDesktopUpdater({
+      isPackaged: true,
+      platform: 'darwin',
+      arch: 'arm64',
+      currentVersion: '0.28.0',
+      userDataDir,
+      execPath: '/Applications/Starhive.app/Contents/MacOS/Starhive',
+      exitApp: () => undefined,
+      isDeveloperIdSigned: async () => false,
+      bundleUpdater: bundleUpdaterManifest404,
+      trustedPublicKeys: [pubPem],
+      fetchImpl: macFetch,
+      onStateChange: () => undefined,
+    })
+    const fallbackRes = await updaterFallback.checkForUpdates()
+    expect(fallbackRes.status).toBe('error')
+    expect(fallbackRes.error).toContain('Ed25519')
+  })
+
+  it('enforces download byte limits, timeouts, WriteStream async error handling, shellApiVersion !==, strict semver & badVersions fallback', async () => {
+    const { resourcesDir, userDataDir } = makeEnv('0.28.0')
+    const kp = generateKeyPairSync('ed25519')
+    const privPem = kp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    const pubPem = kp.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+    const fx = createSignedBundleFixture({ version: '0.29.0', privateKeyPem: privPem })
+    const manager = new DesktopBundleManager({ resourcesDir, userDataDir, shellVersion: '0.28.0' })
+
+    // 1. Oversized download stream aborted immediately
+    const oversizedUpdater = createDesktopBundleUpdater({
+      bundleManager: manager,
+      trustedPublicKeys: [pubPem],
+      shellApiVersion: 1,
+      userDataDir,
+      fetchImpl: async input => {
+        const url = String(input)
+        if (url.endsWith('/latest-desktop-bundle.json')) {
+          return new Response(new Uint8Array(fx.manifestBytes), { status: 200 })
+        }
+        if (url.endsWith('/latest-desktop-bundle.json.sig')) return new Response(fx.sig, { status: 200 })
+        return new Response(Buffer.concat([fx.tgz, Buffer.alloc(64)]), { status: 200 })
+      },
+      onStateChange: () => undefined,
+      onApplyHotBundle: async () => undefined,
+    })
+    const overOutcome = await oversizedUpdater.checkAndDownload()
+    expect(overOutcome.kind).toBe('error')
+    if (overOutcome.kind === 'error') expect(overOutcome.error).toContain('超出上限')
+
+    // 2. Manifest timeout prevents inFlightCheck hanging
+    const timeoutUpdater = createDesktopBundleUpdater({
+      bundleManager: manager,
+      trustedPublicKeys: [pubPem],
+      shellApiVersion: 1,
+      userDataDir,
+      manifestTimeoutMs: 30,
+      fetchImpl: () => new Promise<Response>(() => undefined),
+      onStateChange: () => undefined,
+      onApplyHotBundle: async () => undefined,
+    })
+    const timeoutOutcome = await timeoutUpdater.checkAndDownload()
+    expect(timeoutOutcome.kind).toBe('error')
+    if (timeoutOutcome.kind === 'error') expect(timeoutOutcome.error).toContain('超时')
+
+    // 3. Persistent WriteStream error listener catches async ENOSPC without crashing process
+    const diskErrUpdater = createDesktopBundleUpdater({
+      bundleManager: manager,
+      trustedPublicKeys: [pubPem],
+      shellApiVersion: 1,
+      userDataDir,
+      fetchImpl: async input => {
+        const url = String(input)
+        if (url.endsWith('/latest-desktop-bundle.json')) {
+          return new Response(new Uint8Array(fx.manifestBytes), { status: 200 })
+        }
+        if (url.endsWith('/latest-desktop-bundle.json.sig')) return new Response(fx.sig, { status: 200 })
+        return new Response(new Uint8Array(fx.tgz), { status: 200 })
+      },
+      createWriter: () => {
+        const emitter = new EventEmitter() as unknown as WriteStream
+        emitter.write = (() => {
+          queueMicrotask(() => emitter.emit('error', Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' })))
+          return false
+        }) as WriteStream['write']
+        emitter.end = (() => emitter) as unknown as WriteStream['end']
+        emitter.destroy = (() => emitter) as unknown as WriteStream['destroy']
+        return emitter
+      },
+      onStateChange: () => undefined,
+      onApplyHotBundle: async () => undefined,
+    })
+    const diskOutcome = await diskErrUpdater.checkAndDownload()
+    expect(diskOutcome.kind).toBe('error')
+    if (diskOutcome.kind === 'error') expect(diskOutcome.error).toContain('ENOSPC')
+
+    // 4. shellApiVersion < current (mismatch) triggers requires-shell-update
+    const olderApiUpdater = createDesktopBundleUpdater({
+      bundleManager: manager,
+      trustedPublicKeys: [pubPem],
+      shellApiVersion: 2, // manifest has 1, !== 2
+      userDataDir,
+      fetchImpl: async input => {
+        const url = String(input)
+        if (url.endsWith('/latest-desktop-bundle.json')) {
+          return new Response(new Uint8Array(fx.manifestBytes), { status: 200 })
+        }
+        if (url.endsWith('/latest-desktop-bundle.json.sig')) return new Response(fx.sig, { status: 200 })
+        return new Response('unexpected', { status: 500 })
+      },
+      onStateChange: () => undefined,
+      onApplyHotBundle: async () => undefined,
+    })
+    expect((await olderApiUpdater.checkAndDownload()).kind).toBe('requires-shell-update')
+
+    // 5. Invalid semver (1..0) explicitly rejected by verifySignedBundleManifest
+    const badSemverManifest = Buffer.from(
+      JSON.stringify({ ...fx.manifestObj, version: '1..0' }),
+      'utf8',
+    )
+    const badSemverSig = cryptoSign(null, badSemverManifest, privPem).toString('base64')
+    expect(verifySignedBundleManifest(badSemverManifest, badSemverSig, [pubPem]).ok).toBe(false)
+
+    // 6. badVersions triggers requires-shell-update fallback instead of wedging in error
+    const tgzPath = join(userDataDir, 'bad.tgz')
+    writeFileSync(tgzPath, fx.tgz)
+    await manager.stageVerifiedBundle('0.29.0', tgzPath, { sha256: fx.sha256, signerFingerprint: 'fp' })
+    manager.beginActivateBundle('0.29.0')
+    manager.rollbackActiveBundle()
+    expect(manager.isBadVersion('0.29.0')).toBe(true)
+
+    const badVerUpdater = createDesktopBundleUpdater({
+      bundleManager: manager,
+      trustedPublicKeys: [pubPem],
+      shellApiVersion: 1,
+      userDataDir,
+      fetchImpl: async input => {
+        const url = String(input)
+        if (url.endsWith('/latest-desktop-bundle.json')) {
+          return new Response(new Uint8Array(fx.manifestBytes), { status: 200 })
+        }
+        if (url.endsWith('/latest-desktop-bundle.json.sig')) return new Response(fx.sig, { status: 200 })
+        return new Response('unexpected', { status: 500 })
+      },
+      onStateChange: () => undefined,
+      onApplyHotBundle: async () => undefined,
+    })
+    expect((await badVerUpdater.checkAndDownload()).kind).toBe('requires-shell-update')
+  })
+
+  it('HotBundleStabilityMonitor delays confirmActiveBundle until stable, rolls back on crash, and createSerialQueue serializes transitions', async () => {
+    // 1. Stability monitor confirms only after non-splash did-finish-load + window
+    const confirmed: string[] = []
+    const rolledBack: Array<{ version: string; reason: string }> = []
+    const monitor = new HotBundleStabilityMonitor({
+      stabilityWindowMs: 25,
+      onConfirm: v => confirmed.push(v),
+      onRollback: (version, reason) => rolledBack.push({ version, reason }),
+    })
+
+    monitor.arm('0.29.0')
+    monitor.notifyDidFinishLoad(`${DESKTOP_APP_ORIGIN}${DESKTOP_SPLASH_PATH}?mode=loading`)
+    await new Promise(r => setTimeout(r, 40))
+    expect(confirmed).toEqual([]) // splash does NOT trigger confirmation
+
+    monitor.notifyDidFinishLoad(`${DESKTOP_APP_ORIGIN}/`)
+    await new Promise(r => setTimeout(r, 45))
+    expect(confirmed).toEqual(['0.29.0'])
+    expect(rolledBack).toEqual([])
+
+    // 2. Crash during stability window cancels confirmation and triggers rollback
+    monitor.arm('0.30.0')
+    monitor.notifyDidFinishLoad(`${DESKTOP_APP_ORIGIN}/`)
+    expect(monitor.notifyFailure('render-process-gone:crashed')).toBe(true)
+    await new Promise(r => setTimeout(r, 45))
+    expect(confirmed).toEqual(['0.29.0'])
+    expect(rolledBack).toEqual([{ version: '0.30.0', reason: 'render-process-gone:crashed' }])
+
+    // 3. Serial queue prevents concurrent overlap
+    const enqueue = createSerialQueue()
+    const trace: string[] = []
+    await Promise.all([
+      enqueue(async () => {
+        trace.push('A-start')
+        await new Promise(r => setTimeout(r, 20))
+        trace.push('A-end')
+      }),
+      enqueue(async () => {
+        trace.push('B-start')
+        await new Promise(r => setTimeout(r, 5))
+        trace.push('B-end')
+      }),
+    ])
+    expect(trace).toEqual(['A-start', 'A-end', 'B-start', 'B-end'])
+  })
+
+  it('updater re-emits downloaded shell state and never stays stuck in checking on bundle fallback', async () => {
+    const { resourcesDir, userDataDir } = makeEnv('0.28.0')
+    const kp = generateKeyPairSync('ed25519')
+    const pubPem = kp.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+    const manager = new DesktopBundleManager({ resourcesDir, userDataDir, shellVersion: '0.28.0' })
+
+    const emitted: DesktopUpdateState[] = []
+    const bundleUpdater = createDesktopBundleUpdater({
+      bundleManager: manager,
+      trustedPublicKeys: [pubPem],
+      shellApiVersion: 1,
+      userDataDir,
+      fetchImpl: async () => new Response('Not Found', { status: 404 }),
+      onStateChange: st => emitted.push(st),
+      onApplyHotBundle: async () => undefined,
+    })
+
+    // Shell engine returns 'none' (loadAutoUpdater -> null) after bundle returned unavailable:
+    // updater must sync state so renderer does not stay stuck in 'checking'.
+    const updater = createDesktopUpdater({
+      isPackaged: true,
+      bundleUpdater,
+      loadAutoUpdater: async () => null,
+      onStateChange: st => emitted.push(st),
+    })
+    const res = await updater.checkForUpdates()
+    expect(res.status).toBe('error')
+    expect(emitted[emitted.length - 1]?.status).toBe('error')
+
+    // When shell updater is already downloaded, re-checking directly re-emits downloaded without re-checking
+    const shellEmitted: DesktopUpdateState[] = []
+    const listeners = new Map<string, (...args: unknown[]) => void>()
+    const shellCheckSpy = vi.fn().mockImplementation(async () => {
+      listeners.get('update-downloaded')?.({ version: '0.31.0' })
+      return null
+    })
+    const shellUpdater = createDesktopUpdater({
+      isPackaged: true,
+      onStateChange: st => shellEmitted.push(st),
+      loadAutoUpdater: async () => ({
+        autoDownload: true,
+        autoInstallOnAppQuit: true,
+        on: (ev, fn) => {
+          listeners.set(ev, fn)
+        },
+        checkForUpdates: shellCheckSpy,
+        quitAndInstall: vi.fn(),
+      }),
+    })
+    expect((await shellUpdater.checkForUpdates()).status).toBe('downloaded')
+    shellEmitted.length = 0
+    const second = await shellUpdater.checkForUpdates()
+    expect(second).toEqual({ status: 'downloaded', version: '0.31.0', progress: 100 })
+    expect(shellCheckSpy).toHaveBeenCalledTimes(1)
+    expect(shellEmitted).toEqual([{ status: 'downloaded', version: '0.31.0', progress: 100 }])
   })
 })

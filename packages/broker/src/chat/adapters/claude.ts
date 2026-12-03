@@ -51,7 +51,7 @@ import {
   type ClaudeAdapterOptions,
   type SpawnLike,
 } from './claude/types.js'
-import { appendTail, killChildOrGroup, waitForExit } from './shared/process.js'
+import { appendTail, cleanupExitedProcessGroup, killChildOrGroup, waitForExit } from './shared/process.js'
 import { collectSecretValues, redactSecrets } from './shared/redactor.js'
 
 export type { ClaudeAdapterOptions }
@@ -430,6 +430,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
           if (!(await waitForExit(child, CLOSE_TIMEOUT_MS))) this.killQuietly('SIGKILL')
         }
       }
+      await cleanupExitedProcessGroup(child, this.usesDetachedGroup, 200)
       this.child = null
     }
     this.subagents.failRunning('对话已关闭，子代理未完成', '对话已关闭，后台任务未完成')

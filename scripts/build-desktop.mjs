@@ -120,6 +120,8 @@ export const DESKTOP_SIGNING_ENV_KEYS = [
  */
 export function buildElectronBuilderEnv(baseEnv, unsigned = false) {
   const env = { ...baseEnv }
+  // Never pass the Ed25519 release signing private key into electron-builder or third-party build hooks
+  delete env.STARHIVE_RELEASE_SIGNING_KEY
   for (const key of DESKTOP_SIGNING_ENV_KEYS) {
     if (unsigned || typeof env[key] !== 'string' || env[key].trim().length === 0) {
       delete env[key]

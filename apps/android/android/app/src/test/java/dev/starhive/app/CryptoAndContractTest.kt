@@ -1,15 +1,23 @@
 package dev.starhive.app
 
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
 import java.util.Base64
 
 /**
  * Pure JVM unit tests verifying byte-for-byte cryptographic & canonical JSON compatibility
- * between Android `CryptoUtils` and `@starhive/protocol` / `@starhive/broker`.
+ * between Android `CryptoUtils` and `@starhive/protocol` / `@starhive/broker`, plus
+ * security invariants for WebMessage bridge isolation, revocation detection, HTTP framing,
+ * and multi-node SPKI pin resolution.
  */
 class CryptoAndContractTest {
     @Test
@@ -55,5 +63,118 @@ class CryptoAndContractTest {
         val sigB64Url = CryptoUtils.signEd25519Base64Url(payload, pair.privKey)
         val sigBytes = Base64.getUrlDecoder().decode(sigB64Url)
         assertTrue(CryptoUtils.verifyEd25519Raw(payload.toByteArray(Charsets.UTF_8), sigBytes, pair.pubKey))
+    }
+
+    @Test
+    fun webMessageBridgeRejectsSubframesAndOpaqueOrigins() {
+        assertTrue(StarhiveBridgePlugin.isAllowedWebMessageOrigin(true, "http://127.0.0.1:43210", 43210))
+        assertFalse(StarhiveBridgePlugin.isAllowedWebMessageOrigin(false, "http://127.0.0.1:43210", 43210))
+        assertFalse(StarhiveBridgePlugin.isAllowedWebMessageOrigin(true, "null", 43210))
+        assertFalse(StarhiveBridgePlugin.isAllowedWebMessageOrigin(true, "http://127.0.0.1:9999", 43210))
+        assertFalse(StarhiveBridgePlugin.isAllowedWebMessageOrigin(true, "https://127.0.0.1:43210", 43210))
+
+        val parsedInvoke = StarhiveBridgePlugin.parseWebMessage(
+            """{"type":"invokeAsync","id":7,"method":"getBackendInfo","argJson":""}""",
+        )
+        assertNotNull(parsedInvoke)
+        assertEquals("invokeAsync", parsedInvoke?.type)
+        assertEquals(7, parsedInvoke?.id)
+        assertEquals("getBackendInfo", parsedInvoke?.method)
+
+        val parsedExit = StarhiveBridgePlugin.parseWebMessage("""{"type":"exitApp"}""")
+        assertNotNull(parsedExit)
+        assertEquals("exitApp", parsedExit?.type)
+
+        assertNull(StarhiveBridgePlugin.parseWebMessage("""{"type":"invokeAsync","id":0,"method":"x"}"""))
+        assertNull(StarhiveBridgePlugin.parseWebMessage("""{"type":"unknown"}"""))
+        assertNull(StarhiveBridgePlugin.parseWebMessage("not-json"))
+    }
+
+    @Test
+    fun revocationDetectionNeverTriggersOnGenericUnauthorizedOrPlainWs4001() {
+        assertFalse(LocalProxyServer.isRevocationResponse("""{"error":{"code":"UNAUTHORIZED","message":"unauthorized"}}"""))
+        assertFalse(LocalProxyServer.isRevocationResponse("session expired"))
+        assertTrue(LocalProxyServer.isRevocationResponse("""{"error":"device_revoked"}"""))
+        assertTrue(LocalProxyServer.isRevocationResponse("Device has been revoked"))
+        assertTrue(LocalProxyServer.isRevocationResponse("设备已被吊销"))
+        assertTrue(LocalProxyServer.isRevocationResponse("not a member of workspace"))
+        assertTrue(LocalProxyServer.isRevocationResponse("unknown device"))
+
+        assertTrue(LoopbackWsBridge.isRevocationClose(4002, ""))
+        assertTrue(LoopbackWsBridge.isRevocationClose(4001, "device_revoked"))
+        assertTrue(LoopbackWsBridge.isRevocationClose(4001, "Device Revoked by admin"))
+        assertFalse(LoopbackWsBridge.isRevocationClose(4001, "unauthorized"))
+        assertFalse(LoopbackWsBridge.isRevocationClose(4001, "session expired"))
+        assertFalse(LoopbackWsBridge.isRevocationClose(4001, ""))
+    }
+
+    @Test
+    fun loopbackHttpIoRejectsChunkOverflowAndInvalidContentLength() {
+        val validChunked = "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
+        val parsed = LoopbackHttpIo.readRequestBody(
+            BufferedInputStream(ByteArrayInputStream(validChunked.toByteArray(Charsets.ISO_8859_1))),
+            mapOf("transfer-encoding" to "chunked"),
+        )
+        assertArrayEquals("hello world".toByteArray(Charsets.ISO_8859_1), parsed)
+
+        // 32-bit signed overflow attempt: first chunk 5 bytes, second chunk 0x7fffffff -> must throw PayloadTooLargeException
+        val overflowChunked = "5\r\nhello\r\n7fffffff\r\n"
+        try {
+            LoopbackHttpIo.readRequestBody(
+                BufferedInputStream(ByteArrayInputStream(overflowChunked.toByteArray(Charsets.ISO_8859_1))),
+                mapOf("transfer-encoding" to "chunked"),
+            )
+            fail("expected PayloadTooLargeException for 0x7fffffff chunk")
+        } catch (_: PayloadTooLargeException) {
+            // expected
+        }
+
+        // Negative or non-hex chunk size must throw BadRequestException
+        val negChunked = "-1\r\n"
+        try {
+            LoopbackHttpIo.readRequestBody(
+                BufferedInputStream(ByteArrayInputStream(negChunked.toByteArray(Charsets.ISO_8859_1))),
+                mapOf("transfer-encoding" to "chunked"),
+            )
+            fail("expected BadRequestException for negative chunk size")
+        } catch (_: BadRequestException) {
+            // expected
+        }
+
+        // Non-numeric / duplicate Content-Length must throw BadRequestException instead of silently reading 0 bytes
+        for (badCl in listOf("abc", "-5", "10, 10")) {
+            try {
+                LoopbackHttpIo.readRequestBody(
+                    BufferedInputStream(ByteArrayInputStream(ByteArray(0))),
+                    mapOf("content-length" to badCl),
+                )
+                fail("expected BadRequestException for Content-Length: $badCl")
+            } catch (_: BadRequestException) {
+                // expected
+            }
+        }
+
+        // Huge 64-bit Content-Length must throw PayloadTooLargeException
+        try {
+            LoopbackHttpIo.readRequestBody(
+                BufferedInputStream(ByteArrayInputStream(ByteArray(0))),
+                mapOf("content-length" to "99999999999999999"),
+            )
+            fail("expected PayloadTooLargeException for huge Content-Length")
+        } catch (_: PayloadTooLargeException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun resolveNodeSpkiPinPrioritizesNs4WebServerPinOverHintAndSignKey() {
+        val pair = CryptoUtils.generateEd25519KeyPair()
+        val ns1Fallback = CryptoUtils.spkiPinFromPubKeyB64(pair.pubKey)
+        val ns4Pin = "sha256//${"A".repeat(43)}="
+        val hintPin = "sha256//${"B".repeat(43)}="
+
+        assertEquals(ns4Pin, IdentityVault.resolveNodeSpkiPin(ns4Pin, hintPin, pair.pubKey))
+        assertEquals(hintPin, IdentityVault.resolveNodeSpkiPin("invalid-pin", hintPin, pair.pubKey))
+        assertEquals(ns1Fallback, IdentityVault.resolveNodeSpkiPin("", null, pair.pubKey))
     }
 }

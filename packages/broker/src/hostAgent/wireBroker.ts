@@ -35,7 +35,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
   const listManaged = (): string[] => (input.localProjects?.list() ?? []).map(p => p.path)
   const isManagedProject = (projectPath: string): boolean => {
     const managed = listManaged().map(normalizeProjectPath)
-    return managed.length === 0 || managed.includes(normalizeProjectPath(projectPath))
+    return managed.includes(normalizeProjectPath(projectPath))
   }
 
   const hostAgent = new HostAgentManager({

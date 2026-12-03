@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -43,7 +44,23 @@ class LocalProxyServer(
     companion object {
         const val DESKTOP_COOKIE_NAME = "starhive_desktop_session"
         private const val PROTOCOL_VERSION = 2
+        private const val HTTP_HEADER_TIMEOUT_MS = 5_000
+        private const val HTTP_BODY_TIMEOUT_MS = 30_000
+        private const val MAX_CONCURRENT_WS = 16
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        /**
+         * Returns true ONLY when the upstream auth rejection explicitly denotes permanent device
+         * revocation/removal (never on generic `unauthorized` / expired nonce / transient 401).
+         */
+        internal fun isRevocationResponse(rawBody: String): Boolean {
+            val lower = rawBody.lowercase()
+            return lower.contains("device_revoked") ||
+                lower.contains("revoked") ||
+                lower.contains("吊销") ||
+                lower.contains("not a member") ||
+                lower.contains("unknown device")
+        }
     }
 
     private val startedAtIso = Instant.now().toString()
@@ -51,7 +68,9 @@ class LocalProxyServer(
     private val bootToken = AtomicReference<String?>(CryptoUtils.randomTokenHex(24))
     private val running = AtomicBoolean(false)
     private val acceptExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    private val executor: ExecutorService = Executors.newFixedThreadPool(16)
+    private val httpExecutor: ExecutorService = Executors.newFixedThreadPool(16)
+    private val wsExecutor: ExecutorService = Executors.newFixedThreadPool(MAX_CONCURRENT_WS)
+    private val activeWsCount = AtomicInteger(0)
     private val upstreamCookies = ConcurrentHashMap<String, String>()
 
     @Volatile
@@ -83,8 +102,8 @@ class LocalProxyServer(
             while (running.get() && !ss.isClosed) {
                 try {
                     val sock = ss.accept()
-                    sock.soTimeout = 30_000
-                    executor.execute { handleConnection(sock) }
+                    sock.soTimeout = HTTP_HEADER_TIMEOUT_MS
+                    httpExecutor.execute { handleConnection(sock) }
                 } catch (_: Exception) {
                     if (!running.get()) break
                 }
@@ -100,7 +119,8 @@ class LocalProxyServer(
         serverSocket = null
         CryptoUtils.clearClientCache()
         acceptExecutor.shutdownNow()
-        executor.shutdownNow()
+        httpExecutor.shutdownNow()
+        wsExecutor.shutdownNow()
     }
 
     /** Wipes workspace + rotates device identity so a revoked client can re-pair cleanly. */
@@ -112,7 +132,16 @@ class LocalProxyServer(
         onRevokedCallback(reason)
     }
 
+    private fun tryAcquireWsSlot(): Boolean {
+        while (true) {
+            val cur = activeWsCount.get()
+            if (cur >= MAX_CONCURRENT_WS) return false
+            if (activeWsCount.compareAndSet(cur, cur + 1)) return true
+        }
+    }
+
     private fun handleConnection(socket: Socket) {
+        var handedOffToWs = false
         try {
             val input = BufferedInputStream(socket.getInputStream(), 16 * 1024)
             val output = socket.getOutputStream()
@@ -167,7 +196,8 @@ class LocalProxyServer(
 
             val isAuthenticated = hasValidSessionCookie(headers["cookie"])
 
-            // WebSocket upgrade (/ws/ui)
+            // WebSocket upgrade (/ws/ui) -> hand off to dedicated bounded WS pool so long-lived
+            // sockets can never starve short-lived HTTP requests.
             if (method == "GET" && pathOnly == "/ws/ui" &&
                 headers["upgrade"]?.equals("websocket", ignoreCase = true) == true
             ) {
@@ -179,7 +209,26 @@ class LocalProxyServer(
                     LoopbackHttpIo.writeApiError(output, 400, "BAD_REQUEST", "missing websocket key")
                     return
                 }
-                handleWebSocketUpgrade(socket, input, output, fullTarget, secKey)
+                if (!tryAcquireWsSlot()) {
+                    LoopbackHttpIo.writeApiError(output, 503, "SERVICE_UNAVAILABLE", "too many active websocket connections")
+                    return
+                }
+                try {
+                    wsExecutor.execute {
+                        try {
+                            handleWebSocketUpgrade(socket, input, output, fullTarget, secKey)
+                        } catch (_: Exception) {
+                            // WebSocket closed or failed
+                        } finally {
+                            activeWsCount.decrementAndGet()
+                            runCatching { socket.close() }
+                        }
+                    }
+                    handedOffToWs = true
+                } catch (_: Exception) {
+                    activeWsCount.decrementAndGet()
+                    LoopbackHttpIo.writeApiError(output, 503, "SERVICE_UNAVAILABLE", "websocket service unavailable")
+                }
                 return
             }
 
@@ -193,10 +242,14 @@ class LocalProxyServer(
                     LoopbackHttpIo.writeApiError(output, 403, "FORBIDDEN", "cross-origin request rejected")
                     return
                 }
+                socket.soTimeout = HTTP_BODY_TIMEOUT_MS
                 val bodyBytes = try {
                     LoopbackHttpIo.readRequestBody(input, headers)
                 } catch (e: PayloadTooLargeException) {
                     LoopbackHttpIo.writeApiError(output, 413, "BAD_REQUEST", e.message ?: "payload too large")
+                    return
+                } catch (e: BadRequestException) {
+                    LoopbackHttpIo.writeApiError(output, 400, "BAD_REQUEST", e.message ?: "bad request")
                     return
                 } catch (_: EOFException) {
                     LoopbackHttpIo.writeApiError(output, 400, "BAD_REQUEST", "incomplete request body")
@@ -214,7 +267,9 @@ class LocalProxyServer(
         } catch (_: Exception) {
             // Connection closed or malformed
         } finally {
-            runCatching { socket.close() }
+            if (!handedOffToWs) {
+                runCatching { socket.close() }
+            }
         }
     }
 
@@ -397,6 +452,7 @@ class LocalProxyServer(
                         upstreamCookie = cookie,
                         upstreamClient = client,
                         onRevoked = { reason -> handleRevocation(reason) },
+                        onSessionExpired = { upstreamCookies.remove(node.deviceId) },
                     )
                     when (outcome) {
                         is WsConnectOutcome.Bridged -> {
@@ -475,15 +531,6 @@ class LocalProxyServer(
             upstreamCookies[node.deviceId] = sessionCookie
             sessionCookie
         }
-    }
-
-    private fun isRevocationResponse(rawBody: String): Boolean {
-        val lower = rawBody.lowercase()
-        return lower.contains("revoked") ||
-            lower.contains("吊销") ||
-            lower.contains("not a member") ||
-            lower.contains("unknown device") ||
-            lower.contains("unauthorized")
     }
 
     private fun orderedCandidateNodes(): List<UpstreamNodeEndpoint> {

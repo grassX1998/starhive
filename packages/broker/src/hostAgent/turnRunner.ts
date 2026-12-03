@@ -47,6 +47,7 @@ export interface ExecuteHostTurnDeps {
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
   setTurnState: (hostId: string, state: HostAgentTurnState) => void
   getTurnState: (hostId: string) => HostAgentTurnState | undefined
+  getPendingSeqs?: (hostId: string) => ReadonlySet<number>
   registerAbort: (hostId: string, ctrl: AbortController) => void
   clearAbort: (hostId: string, ctrl: AbortController) => void
   fetchImpl?: HostLlmFetch
@@ -86,11 +87,12 @@ export async function executeHostTurn(
     if (parentSignal.aborted) abortController.abort()
     else parentSignal.addEventListener('abort', onParentAbort, { once: true })
   }
-  deps.registerAbort(hostId, abortController)
-  deps.setTurnState(hostId, 'running')
-  deps.emit(hostId, scope, { type: 'turn_start', origin })
 
   try {
+    deps.registerAbort(hostId, abortController)
+    deps.setTurnState(hostId, 'running')
+    deps.emit(hostId, scope, { type: 'turn_start', origin })
+
     const board = await deps.taskBridge.buildStateBoard(scope)
     deps.emit(hostId, scope, { type: 'state_board', board })
 
@@ -106,11 +108,14 @@ export async function executeHostTurn(
     })
     const liveTailMessage = attachLiveBoardToPayload(boardText, payloadText)
 
+    const excludeSeqs = new Set<number>(deps.getPendingSeqs?.(hostId) ?? [])
+    excludeSeqs.add(currentSeq)
+
     const pruned = buildPrunedLlmMessages({
       systemPrefix,
       transcript,
       compressions,
-      maxHistorySeq: Math.max(0, currentSeq - 1),
+      excludeSeqs,
       liveTailMessage,
       archiveDigestCount: digests.length,
       memoryBytes: Buffer.byteLength(memory, 'utf8'),
@@ -175,6 +180,16 @@ export async function executeHostTurn(
       }
     }
 
+    const latestMemory = deps.store.readMemory(hostId)
+    const latestCompressions = deps.store.readCompressions(hostId)
+    const latestDigests = deps.store.readArchiveDigests(hostId)
+    finalStats = {
+      ...finalStats,
+      memoryBytes: Buffer.byteLength(latestMemory, 'utf8'),
+      compressedSpans: latestCompressions.length,
+      archiveDigestCount: latestDigests.length,
+    }
+
     const updatedMeta = deps.store.updateMeta(scope, deps.now().toISOString(), cur => ({
       ...cur,
       compression: finalStats,
@@ -204,9 +219,10 @@ export async function executeHostTurn(
     deps.emit(hostId, scope, { type: 'entry_appended', entry: errEntry })
     deps.emit(hostId, scope, { type: 'error', message: message.slice(0, 4000) })
     deps.emit(hostId, scope, { type: 'turn_end', aborted: abortController.signal.aborted })
+    const latestMeta = deps.store.readMeta(hostId) ?? meta
     deps.emit(hostId, scope, {
       type: 'summary_updated',
-      summary: await deps.buildSummary(meta),
+      summary: await deps.buildSummary(latestMeta),
     })
     return { ok: false, text: message }
   } finally {

@@ -209,4 +209,55 @@ describe('runHostAgentLoop', () => {
       expect(result.newMessages[1].results[1]?.isError).toBe(true)
     }
   })
+
+  it('prevents callId collisions across multi-step tool calls when upstream omits or repeats callId', async () => {
+    let step = 0
+    const tools: HostToolDefinition[] = [
+      {
+        name: 'list_tasks',
+        description: 'list',
+        inputSchema: { type: 'object' },
+        allowInEventTurn: true,
+        resultKind: 'snapshot',
+        execute: async () => ({ text: '[]' }),
+      },
+    ]
+
+    const result = await runHostAgentLoop({
+      hostId: 'project:test',
+      scope: { kind: 'project', projectPath: '/repo/demo' },
+      origin: 'user',
+      route: TEST_ROUTE,
+      systemPrefix: 'SYS',
+      initialMessages: [{ role: 'user', content: 'check twice' }],
+      tools,
+      signal: new AbortController().signal,
+      streamImpl: async () => {
+        step += 1
+        if (step <= 2) {
+          return {
+            text: '',
+            toolCalls: [
+              { callId: '', name: 'list_tasks', input: {}, rawInputJson: '{}' },
+              { callId: 'call_0', name: 'list_tasks', input: {}, rawInputJson: '{}' },
+            ],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 50, outputTokens: 10 },
+          }
+        }
+        return {
+          text: 'done',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 50, outputTokens: 10 },
+        }
+      },
+    })
+
+    const ids = result.toolCalls.map(c => c.callId)
+    expect(ids).toHaveLength(4)
+    expect(new Set(ids).size).toBe(4)
+    expect(ids[0]).toBe('call_s1_0')
+    expect(ids[2]).toBe('call_s2_0')
+  })
 })

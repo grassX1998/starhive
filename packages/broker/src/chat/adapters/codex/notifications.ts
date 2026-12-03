@@ -143,10 +143,11 @@ export function handleCodexNotification(
         host.setFinalAssistantText(mapped.finalAssistantText)
       }
       for (const event of mapped.events) {
+        let outEvent = event
         if (completed && event.type === 'tool_call' && event.status === 'running' && itemType === 'collabAgentToolCall') {
-          host.subagents.trackRunningCollabCard(event, record, startedAtMs ?? Date.now())
+          outEvent = host.subagents.trackRunningCollabCard(event, record, startedAtMs ?? Date.now())
         }
-        host.emitEvent(event)
+        host.emitEvent(outEvent)
       }
       return
     }

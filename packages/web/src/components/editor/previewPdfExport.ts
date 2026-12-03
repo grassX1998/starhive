@@ -100,7 +100,27 @@ export function collectKatexHeadTags(doc: Document): string {
   return tags.join('\n')
 }
 
-/** 克隆 Markdown 预览节点并剥离复制按钮等纯交互控件，返回干净的打印 HTML 片段。 */
+const JAVASCRIPT_PROTOCOL_RE = /^javascript:/i
+
+function stripDangerousAttributes(root: ParentNode): void {
+  for (const el of Array.from(root.querySelectorAll('*'))) {
+    for (const attr of Array.from(el.attributes)) {
+      const lowerName = attr.name.toLowerCase()
+      if (lowerName.startsWith('on') || lowerName === 'srcdoc') {
+        el.removeAttribute(attr.name)
+        continue
+      }
+      if (!lowerName.startsWith('data-')) {
+        const normalized = attr.value.replace(/[\u0000-\u0020]+/g, '')
+        if (JAVASCRIPT_PROTOCOL_RE.test(normalized)) {
+          el.removeAttribute(attr.name)
+        }
+      }
+    }
+  }
+}
+
+/** 克隆 Markdown 预览节点并剥离复制按钮等纯交互控件、事件属性与 javascript: 协议，返回干净的打印 HTML 片段。 */
 export function extractPrintableMarkdownHtml(container: HTMLElement): string {
   const source = container.matches('.md') ? container : (container.querySelector<HTMLElement>('.md') ?? container)
   const clone = source.cloneNode(true) as HTMLElement
@@ -116,6 +136,7 @@ export function extractPrintableMarkdownHtml(container: HTMLElement): string {
     if (checkbox.checked) checkbox.setAttribute('checked', '')
     else checkbox.removeAttribute('checked')
   }
+  stripDangerousAttributes(clone)
 
   return clone.innerHTML
 }
@@ -149,6 +170,7 @@ async function rerenderMermaidForLightPrint(contentHtml: string): Promise<string
       }
     }),
   )
+  stripDangerousAttributes(wrapper)
   return wrapper.innerHTML
 }
 

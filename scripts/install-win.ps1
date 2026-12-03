@@ -26,6 +26,11 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+$Root = $Root.TrimEnd('\', '/')
+if ([string]::IsNullOrWhiteSpace($Root)) {
+  throw "Invalid -Root directory"
+}
+
 function Write-Info([string]$Msg) { Write-Host "[starhive-win] $Msg" -ForegroundColor Cyan }
 function Write-Warn([string]$Msg) { Write-Host "[starhive-win] WARN: $Msg" -ForegroundColor Yellow }
 
@@ -112,8 +117,16 @@ function Switch-NtfsJunction([string]$LinkPath, [string]$TargetDir) {
   }
   try {
     Move-Item -LiteralPath $tmpLink -Destination $LinkPath -Force
-    if ($movedOld -and $null -ne (Get-Item -LiteralPath $backupLink -Force -ErrorAction SilentlyContinue)) {
-      [System.IO.Directory]::Delete($backupLink, $false)
+    if ($movedOld) {
+      $backupItem = Get-Item -LiteralPath $backupLink -Force -ErrorAction SilentlyContinue
+      if ($null -ne $backupItem) {
+        if ($backupItem.PSIsContainer) {
+          $isReparse = ($backupItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
+          [System.IO.Directory]::Delete($backupLink, (-not $isReparse))
+        } else {
+          Remove-Item -LiteralPath $backupLink -Force
+        }
+      }
     }
   } catch {
     if (
@@ -128,6 +141,37 @@ function Switch-NtfsJunction([string]$LinkPath, [string]$TargetDir) {
     }
     throw
   }
+}
+
+function Get-ArtifactSemverSortKey([string]$FileName) {
+  $stem = $FileName -replace '-(win32-x64|any)\.tgz$', ''
+  $stem = $stem -replace '-win32-x64$', ''
+  if ($stem -match '(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$') {
+    $isStable = if ($Matches[4]) { 0 } else { 1 }
+    $pre = if ($Matches[4]) { $Matches[4] } else { '' }
+    return [pscustomobject]@{
+      Major    = [int]$Matches[1]
+      Minor    = [int]$Matches[2]
+      Patch    = [int]$Matches[3]
+      IsStable = $isStable
+      Pre      = $pre
+    }
+  }
+  return [pscustomobject]@{ Major = -1; Minor = -1; Patch = -1; IsStable = 0; Pre = '' }
+}
+
+function Select-LatestArtifact([string]$Dir, [string]$Filter) {
+  $candidates = @(Get-ChildItem -LiteralPath $Dir -Filter $Filter -File -ErrorAction SilentlyContinue)
+  if ($candidates.Count -eq 0) { return $null }
+  if ($candidates.Count -eq 1) { return $candidates[0] }
+  return ($candidates | Sort-Object -Descending -Property @(
+    { (Get-ArtifactSemverSortKey $_.Name).Major },
+    { (Get-ArtifactSemverSortKey $_.Name).Minor },
+    { (Get-ArtifactSemverSortKey $_.Name).Patch },
+    { (Get-ArtifactSemverSortKey $_.Name).IsStable },
+    { (Get-ArtifactSemverSortKey $_.Name).Pre },
+    { $_.Name }
+  ) | Select-Object -First 1)
 }
 
 function Install-RuntimeNode([string]$StageNode, [string]$DestNode) {
@@ -163,7 +207,10 @@ Ensure-Dir $launcherDir
 Ensure-Dir $tmpDir
 
 try {
-  if ($TrustKeyPath -ne "" -and (Test-Path -LiteralPath $TrustKeyPath)) {
+  if ($TrustKeyPath -ne "") {
+    if (-not (Test-Path -LiteralPath $TrustKeyPath)) {
+      throw "Specified -TrustKeyPath does not exist: $TrustKeyPath"
+    }
     Copy-Item -LiteralPath $TrustKeyPath -Destination (Join-Path $trustDir "release-signing.pub.pem") -Force
   }
   $resolvedPubKey = Join-Path $trustDir "release-signing.pub.pem"
@@ -210,9 +257,9 @@ try {
     Copy-Item -LiteralPath $bundledPub -Destination $resolvedPubKey -Force
   }
 
-  $runtimeTgz = Get-ChildItem -LiteralPath $ArtifactDir -Filter "starhive-runtime-*-win32-x64.tgz" | Select-Object -First 1
-  $brokerTgz = Get-ChildItem -LiteralPath $ArtifactDir -Filter "starhive-broker-*-win32-x64.tgz" | Select-Object -First 1
-  $launcherTgz = Get-ChildItem -LiteralPath $ArtifactDir -Filter "starhive-launcher-*-any.tgz" | Select-Object -First 1
+  $runtimeTgz = Select-LatestArtifact $ArtifactDir "starhive-runtime-*-win32-x64.tgz"
+  $brokerTgz = Select-LatestArtifact $ArtifactDir "starhive-broker-*-win32-x64.tgz"
+  $launcherTgz = Select-LatestArtifact $ArtifactDir "starhive-launcher-*-any.tgz"
   if (-not $runtimeTgz -or -not $brokerTgz -or -not $launcherTgz) {
     throw "Incomplete win32-x64 artifact triplet in $ArtifactDir"
   }
@@ -269,15 +316,45 @@ try {
   $nodeExe = Join-Path $runtimeDir "node.exe"
   Install-RuntimeNode $stageNode $nodeExe
 
-  Invoke-TarExtract $launcherTgz.FullName $launcherDir
+  $launcherStage = Join-Path $Root (".launcher.stage-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+  try {
+    Invoke-TarExtract $launcherTgz.FullName $launcherStage
+    if (Test-Path -LiteralPath $launcherDir) {
+      $oldLauncherDir = Join-Path $Root (".launcher.old-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+      Move-Item -LiteralPath $launcherDir -Destination $oldLauncherDir -Force
+    }
+    Move-Item -LiteralPath $launcherStage -Destination $launcherDir -Force
+  } catch {
+    if (Test-Path -LiteralPath $launcherStage) {
+      Remove-Item -LiteralPath $launcherStage -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    throw
+  }
+  Get-ChildItem -LiteralPath $Root -Filter ".launcher.old-*" -Directory -ErrorAction SilentlyContinue |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
   $launcherEntry = Join-Path $launcherDir "launcher.mjs"
 
   $brokerManifestPath = $brokerTgz.FullName.Substring(0, $brokerTgz.FullName.Length - 4) + ".manifest.json"
   $brokerManifest = Get-Content -LiteralPath $brokerManifestPath -Raw | ConvertFrom-Json
   $verDirName = "$($brokerManifest.version)"
   $targetReleaseDir = Join-Path $releasesDir $verDirName
-  Invoke-TarExtract $brokerTgz.FullName $targetReleaseDir
-  Copy-Item -LiteralPath $brokerManifestPath -Destination (Join-Path $targetReleaseDir "manifest.json") -Force
+  $brokerStageDir = Join-Path $releasesDir (".staging-$verDirName-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+  try {
+    Invoke-TarExtract $brokerTgz.FullName $brokerStageDir
+    Copy-Item -LiteralPath $brokerManifestPath -Destination (Join-Path $brokerStageDir "manifest.json") -Force
+    if (Test-Path -LiteralPath $targetReleaseDir) {
+      $oldReleaseDir = Join-Path $releasesDir (".old-$verDirName-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+      Move-Item -LiteralPath $targetReleaseDir -Destination $oldReleaseDir -Force
+    }
+    Move-Item -LiteralPath $brokerStageDir -Destination $targetReleaseDir -Force
+  } catch {
+    if (Test-Path -LiteralPath $brokerStageDir) {
+      Remove-Item -LiteralPath $brokerStageDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    throw
+  }
+  Get-ChildItem -LiteralPath $releasesDir -Filter ".old-*" -Directory -ErrorAction SilentlyContinue |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
 
   # 5. 将受信发布公钥落盘到 state\trust.json，打通后续 OTA 自更新信任链
   & $nodeExe (Join-Path $targetReleaseDir "main.mjs") trust add $resolvedPubKey --root $Root
@@ -311,7 +388,14 @@ try {
     }
     if ((Get-ScheduledTask -TaskName $brokerTaskName).State -eq "Running") {
       Stop-ScheduledTask -TaskName $brokerTaskName
-      Start-Sleep -Seconds 1
+      $stopDeadline = (Get-Date).AddSeconds(15)
+      while ((Get-ScheduledTask -TaskName $brokerTaskName).State -eq "Running") {
+        if ((Get-Date) -ge $stopDeadline) {
+          Write-Warn "Timed out after 15s waiting for '$brokerTaskName' to stop before restarting."
+          break
+        }
+        Start-Sleep -Milliseconds 300
+      }
     }
     Start-ScheduledTask -TaskName $brokerTaskName
     Write-Info "Started Starhive Windows Hub node (existing pty-host sessions preserved)."

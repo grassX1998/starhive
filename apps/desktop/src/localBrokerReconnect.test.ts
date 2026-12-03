@@ -443,4 +443,59 @@ describe('Desktop attached local broker auto-reattach on hub update/restart', ()
     })
     expect(res.status).toBe(503)
   })
+
+  it('forces a second refresh on double-401 in Mode A and returns 503 instead of ever leaking 401', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-reattach-double401-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+
+    const web = await startFakeBrokerWeb({
+      root,
+      deviceId: 'dev-hub-double-401',
+      initialSession: 'sess-valid',
+      initialVersion: '0.28.0',
+    })
+    cleanups.push(() => web.close())
+
+    const makeTarget = (cookie: string) => ({
+      port: web.port,
+      origin: `https://127.0.0.1:${web.port}`,
+      wsOrigin: 'ws://127.0.0.1:9999',
+      wsPort: 9999,
+      mode: 'attached' as const,
+      cookieHeader: `starhive_session=${cookie}`,
+      wsCookieHeader: 'starhive_desktop_session=sec',
+      backendProtocol: 'https:' as const,
+      serverPin: web.serverPin,
+    })
+
+    // Case 1: first refresh returns another stale intermediate cookie -> second 401 triggers forced refresh -> succeeds
+    const seenStaleCookies: Array<string | undefined> = []
+    let refreshCall = 0
+    const recoveredRes = await handleDesktopProtocolRequest(
+      new Request(`${DESKTOP_APP_ORIGIN}/api/gateway`),
+      {
+        webDir: root,
+        getTarget: () => makeTarget('sess-stale-1'),
+        refreshTarget: async opts => {
+          seenStaleCookies.push(opts?.staleCookie)
+          refreshCall += 1
+          return refreshCall === 1 ? makeTarget('sess-stale-2') : makeTarget('sess-valid')
+        },
+      },
+    )
+    expect(recoveredRes.status).toBe(200)
+    expect(await recoveredRes.json()).toEqual({ version: '0.28.0' })
+    expect(seenStaleCookies).toEqual(['starhive_session=sess-stale-1', 'starhive_session=sess-stale-2'])
+
+    // Case 2: even if forced refresh still yields a 401, Mode A returns 503 and NEVER leaks 401
+    const never401Res = await handleDesktopProtocolRequest(
+      new Request(`${DESKTOP_APP_ORIGIN}/api/gateway`),
+      {
+        webDir: root,
+        getTarget: () => makeTarget('sess-stale-1'),
+        refreshTarget: async () => makeTarget('sess-still-stale'),
+      },
+    )
+    expect(never401Res.status).toBe(503)
+  })
 })

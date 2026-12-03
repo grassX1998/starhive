@@ -1,7 +1,9 @@
 import { z } from 'zod'
 
 import { nonEmptyStringSchema, timestampSchema } from '../common.js'
+import { SYSTEM_SKILLS } from '../systemSkills.js'
 import type { EffectiveAgentConfig } from './effective.js'
+export { isAllowedSkillRepoUrl } from './skillSourceModel.js'
 import type {
   AgentConfig,
   AgentText,
@@ -132,12 +134,23 @@ export function mergeSkillRepoSyncResult(
     return { ok: false, error: `skill source ${sourceId} not found` }
   }
 
-  // 1. 校验仓库内部自身是否存在重复 Skill 名称
+  // 1. 校验仓库内部自身是否存在重复 Skill 名称或与内置系统 Skill 重名
+  const systemSkillNames = new Set<string>()
+  for (const sysSkill of SYSTEM_SKILLS) {
+    systemSkillNames.add(sysSkill.id.trim().toLowerCase())
+    systemSkillNames.add(sysSkill.name.trim().toLowerCase())
+  }
   const seenNamesInRepo = new Map<string, string>()
   for (const item of scanned) {
     const key = item.name.trim().toLowerCase()
     if (key.length === 0) {
       return { ok: false, error: `仓库目录 ${item.relDir} 中的 Skill 缺少有效名称` }
+    }
+    if (systemSkillNames.has(key)) {
+      return {
+        ok: false,
+        error: `Skill「${item.name}」与内置系统 Skill 重名，已取消覆盖`,
+      }
     }
     const prevDir = seenNamesInRepo.get(key)
     if (prevDir !== undefined) {

@@ -56,6 +56,10 @@ async function listFilesRecursive(dir) {
   return out
 }
 
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
 export async function assembleReleaseBundle({
   inDir,
   outDir,
@@ -136,6 +140,54 @@ export async function assembleReleaseBundle({
         mergedArtifacts.push(art)
       }
     }
+
+    // 交叉校验 release-index.json 中每个条目引用的全部文件均真实存在且版本一致
+    const expectedVersion = version ?? base.releaseVersion
+    for (const art of mergedArtifacts) {
+      for (const field of ['filename', 'manifestFilename', 'signatureFilename']) {
+        const refFile = art[field]
+        if (typeof refFile !== 'string' || refFile.trim().length === 0) {
+          throw new Error(
+            `release-index.json entry ${art.kind}:${art.platform} missing required field "${field}"`,
+          )
+        }
+        if (!copiedNames.has(refFile)) {
+          throw new Error(
+            `release-index.json entry ${art.kind}:${art.platform} references missing file: ${refFile}`,
+          )
+        }
+      }
+      if ((art.kind === 'broker' || art.kind === 'launcher') && expectedVersion) {
+        if (art.version !== expectedVersion) {
+          throw new Error(
+            `release-index.json entry ${art.kind}:${art.platform} version mismatch: expected ${expectedVersion}, got ${art.version}`,
+          )
+        }
+        if (!art.filename.includes(`-${expectedVersion}-`)) {
+          throw new Error(
+            `release-index.json entry ${art.kind}:${art.platform} filename "${art.filename}" does not match version ${expectedVersion}`,
+          )
+        }
+      }
+      const manifestRaw = await readFile(join(destRoot, art.manifestFilename), 'utf8')
+      let manifestJson
+      try {
+        manifestJson = JSON.parse(manifestRaw)
+      } catch {
+        throw new Error(`Invalid JSON in manifest file: ${art.manifestFilename}`)
+      }
+      if (manifestJson.version !== art.version) {
+        throw new Error(
+          `Manifest version mismatch in ${art.manifestFilename}: expected ${art.version}, got ${manifestJson.version}`,
+        )
+      }
+      if (manifestJson.platform !== art.platform) {
+        throw new Error(
+          `Manifest platform mismatch in ${art.manifestFilename}: expected ${art.platform}, got ${manifestJson.platform}`,
+        )
+      }
+    }
+
     const merged = {
       schemaVersion: 1,
       releaseVersion: base.releaseVersion,
@@ -154,26 +206,62 @@ export async function assembleReleaseBundle({
   const names = [...copiedNames.keys()]
   if (requireFullMatrix) {
     const ver = version ?? releaseIndexes[0]?.parsed.releaseVersion
-    const checks = [
-      { label: 'linux-x64 broker', match: n => /^starhive-broker-.+-linux-x64\.tgz$/.test(n) },
-      { label: 'darwin-arm64 broker', match: n => /^starhive-broker-.+-darwin-arm64\.tgz$/.test(n) },
-      { label: 'darwin-x64 broker', match: n => /^starhive-broker-.+-darwin-x64\.tgz$/.test(n) },
-      { label: 'win32-x64 broker', match: n => /^starhive-broker-.+-win32-x64\.tgz$/.test(n) },
-      { label: 'launcher', match: n => /^starhive-launcher-.+-any\.tgz$/.test(n) },
-      { label: 'mac arm64 dmg', match: n => /^Starhive-.+-mac-arm64\.dmg$/.test(n) },
-      { label: 'mac x64 dmg', match: n => /^Starhive-.+-mac-x64\.dmg$/.test(n) },
+    const verPat = ver ? escapeRegex(ver) : '.+'
+    const nodePlatforms = ['linux-x64', 'darwin-arm64', 'darwin-x64', 'win32-x64']
+    const checks = []
+    for (const platform of nodePlatforms) {
+      const p = escapeRegex(platform)
+      for (const ext of ['tgz', 'manifest.json', 'manifest.sig']) {
+        const e = escapeRegex(ext)
+        checks.push({
+          label: `${platform} broker .${ext}`,
+          match: n => new RegExp(`^starhive-broker-${verPat}-${p}\\.${e}$`).test(n),
+        })
+        checks.push({
+          label: `${platform} runtime .${ext}`,
+          match: n => new RegExp(`^starhive-runtime-.+-${p}\\.${e}$`).test(n),
+        })
+      }
+    }
+    for (const ext of ['tgz', 'manifest.json', 'manifest.sig']) {
+      const e = escapeRegex(ext)
+      checks.push({
+        label: `launcher .${ext}`,
+        match: n => new RegExp(`^starhive-launcher-${verPat}-any\\.${e}$`).test(n),
+      })
+    }
+    checks.push(
+      { label: 'mac arm64 dmg', match: n => new RegExp(`^Starhive-${verPat}-mac-arm64\\.dmg$`).test(n) },
+      { label: 'mac x64 dmg', match: n => new RegExp(`^Starhive-${verPat}-mac-x64\\.dmg$`).test(n) },
       { label: 'latest-mac.yml', match: n => n === 'latest-mac.yml' },
-      { label: 'win x64 setup exe', match: n => /^Starhive-Setup-.+-win-x64\.exe$/.test(n) },
+      { label: 'install-desktop-mac.sh', match: n => n === 'install-desktop-mac.sh' },
+      {
+        label: 'win x64 setup exe',
+        match: n => new RegExp(`^Starhive-Setup-${verPat}-win-x64\\.exe$`).test(n),
+      },
       { label: 'latest.yml', match: n => n === 'latest.yml' },
-      { label: 'desktop OTA bundle tgz', match: n => /^starhive-desktop-bundle-.+-any\.tgz$/.test(n) },
+      {
+        label: 'desktop OTA bundle tgz',
+        match: n => new RegExp(`^starhive-desktop-bundle-${verPat}-any\\.tgz$`).test(n),
+      },
       { label: 'latest-desktop-bundle.json', match: n => n === 'latest-desktop-bundle.json' },
       { label: 'latest-desktop-bundle.json.sig', match: n => n === 'latest-desktop-bundle.json.sig' },
-      { label: 'android arm64 apk', match: n => /^Starhive-.+-android-arm64\.apk$/.test(n) },
-      { label: 'android arm64 apk sha256', match: n => /^Starhive-.+-android-arm64\.apk\.sha256$/.test(n) },
+      {
+        label: 'android arm64 apk',
+        match: n => new RegExp(`^Starhive-${verPat}-android-arm64(?:-unsigned)?\\.apk$`).test(n),
+      },
       { label: 'release-signing.pub.pem', match: n => n === 'release-signing.pub.pem' },
       { label: 'release-index.json', match: n => n === 'release-index.json' },
-    ]
+    )
     const missing = checks.filter(c => !names.some(c.match)).map(c => c.label)
+    const androidApks = names.filter(n =>
+      new RegExp(`^Starhive-${verPat}-android-arm64(?:-unsigned)?\\.apk$`).test(n),
+    )
+    for (const apk of androidApks) {
+      if (!copiedNames.has(`${apk}.sha256`)) {
+        missing.push(`${apk}.sha256`)
+      }
+    }
     if (missing.length > 0) {
       throw new Error(
         `Incomplete multi-platform release bundle${ver ? ` (v${ver})` : ''}; missing: ${missing.join(', ')}`,

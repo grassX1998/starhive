@@ -15,6 +15,9 @@ import {
   type TmuxCommands,
 } from '../tmux.js'
 import {
+  isNamedPipeEndpoint,
+  ptyHostEndpointFilePath,
+  readPtyHostEndpointFile,
   resolvePtyHostEndpoint,
   type PtyHostErrorCode,
   type PtyHostRequest,
@@ -27,6 +30,8 @@ const MAX_STREAM_BUFFER_CHARS = 1024 * 1024
 export interface WindowsConPtySessionManagerOptions {
   root: string
   endpoint?: string
+  endpointFilePath?: string
+  authToken?: string
   platform?: NodeJS.Platform
   timeoutMs?: number
   commands?: TmuxCommands
@@ -58,6 +63,7 @@ function isUnavailableErrno(err: unknown): boolean {
 
 function sendControlRpc(
   endpoint: string,
+  authToken: string | undefined,
   action: PtyHostRequest['action'],
   params: Record<string, unknown> | undefined,
   timeoutMs: number,
@@ -76,7 +82,12 @@ function sendControlRpc(
     let buf = ''
 
     socket.once('connect', () => {
-      const req: PtyHostRequest = params !== undefined ? { id, action, params } : { id, action }
+      const req: PtyHostRequest = {
+        id,
+        action,
+        ...(params !== undefined ? { params } : {}),
+        ...(authToken !== undefined ? { auth: authToken } : {}),
+      }
       socket.write(`${JSON.stringify(req)}\n`)
     })
     socket.on('data', (chunk: Buffer) => {
@@ -148,6 +159,9 @@ function buildPathOverrideEnv(
  */
 export class WindowsConPtySessionManager implements SessionBackend {
   readonly endpoint: string
+  private readonly explicitEndpoint: string | undefined
+  private readonly endpointFilePath: string
+  private readonly explicitAuthToken: string | undefined
   private readonly timeoutMs: number
   private readonly platform: NodeJS.Platform
   private readonly commands: TmuxCommands
@@ -155,10 +169,45 @@ export class WindowsConPtySessionManager implements SessionBackend {
 
   constructor(options: WindowsConPtySessionManagerOptions) {
     this.platform = options.platform ?? process.platform
+    this.explicitEndpoint = options.endpoint
     this.endpoint = options.endpoint ?? resolvePtyHostEndpoint(options.root, this.platform)
+    this.endpointFilePath = options.endpointFilePath ?? ptyHostEndpointFilePath(options.root)
+    this.explicitAuthToken = options.authToken
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     this.commands = options.commands ?? {}
     this.managedBinDir = options.managedBinDir
+  }
+
+  private resolveTarget(): { endpoint: string; authToken: string | undefined } {
+    const desc = readPtyHostEndpointFile(this.endpointFilePath)
+    if (this.explicitEndpoint !== undefined) {
+      const token =
+        this.explicitAuthToken ?? (desc !== null && desc.endpoint === this.explicitEndpoint ? desc.token : undefined)
+      return { endpoint: this.explicitEndpoint, authToken: token }
+    }
+    if (isNamedPipeEndpoint(this.endpoint)) {
+      if (desc === null) {
+        throw new RpcError('UNAVAILABLE', `pty-host endpoint file not found: ${this.endpointFilePath}`)
+      }
+      return { endpoint: desc.endpoint, authToken: this.explicitAuthToken ?? desc.token }
+    }
+    const token =
+      this.explicitAuthToken ?? (desc !== null && desc.endpoint === this.endpoint ? desc.token : undefined)
+    return { endpoint: this.endpoint, authToken: token }
+  }
+
+  private rpc(
+    action: PtyHostRequest['action'],
+    params: Record<string, unknown> | undefined,
+    timeoutMs = this.timeoutMs,
+  ): Promise<unknown> {
+    let target: { endpoint: string; authToken: string | undefined }
+    try {
+      target = this.resolveTarget()
+    } catch (error) {
+      return Promise.reject(error)
+    }
+    return sendControlRpc(target.endpoint, target.authToken, action, params, timeoutMs)
   }
 
   async configure(): Promise<void> {
@@ -167,7 +216,7 @@ export class WindowsConPtySessionManager implements SessionBackend {
 
   async hasServer(): Promise<boolean> {
     try {
-      await sendControlRpc(this.endpoint, 'ping', undefined, Math.min(this.timeoutMs, 1_500))
+      await this.rpc('ping', undefined, Math.min(this.timeoutMs, 1_500))
       return true
     } catch {
       return false
@@ -176,7 +225,7 @@ export class WindowsConPtySessionManager implements SessionBackend {
 
   async list(): Promise<SessionInfo[]> {
     try {
-      const res = (await sendControlRpc(this.endpoint, 'list', undefined, this.timeoutMs)) as {
+      const res = (await this.rpc('list', undefined)) as {
         sessions?: SessionInfo[]
       }
       return res.sessions ?? []
@@ -188,7 +237,7 @@ export class WindowsConPtySessionManager implements SessionBackend {
 
   async has(name: string): Promise<boolean> {
     try {
-      const res = (await sendControlRpc(this.endpoint, 'has', { name }, this.timeoutMs)) as {
+      const res = (await this.rpc('has', { name })) as {
         exists?: boolean
       }
       return res.exists === true
@@ -220,7 +269,7 @@ export class WindowsConPtySessionManager implements SessionBackend {
     }
 
     try {
-      const res = (await sendControlRpc(this.endpoint, 'create', params, this.timeoutMs)) as {
+      const res = (await this.rpc('create', params)) as {
         session: SessionInfo
       }
       return res.session
@@ -243,20 +292,15 @@ export class WindowsConPtySessionManager implements SessionBackend {
     }
     const envOverride = buildPathOverrideEnv(this.managedBinDir, this.platform)
     try {
-      await sendControlRpc(
-        this.endpoint,
-        'create',
-        {
-          name: input.name,
-          kind: 'shell',
-          cwd: input.cwd,
-          file,
-          args,
-          internal: true,
-          ...(envOverride !== undefined ? { env: envOverride } : {}),
-        },
-        this.timeoutMs,
-      )
+      await this.rpc('create', {
+        name: input.name,
+        kind: 'shell',
+        cwd: input.cwd,
+        file,
+        args,
+        internal: true,
+        ...(envOverride !== undefined ? { env: envOverride } : {}),
+      })
     } catch (err) {
       if (err instanceof RpcError && err.errorCode === 'UNAVAILABLE') {
         throw new TmuxServerUnavailableError()
@@ -267,7 +311,7 @@ export class WindowsConPtySessionManager implements SessionBackend {
 
   async kill(name: string): Promise<void> {
     try {
-      await sendControlRpc(this.endpoint, 'kill', { name }, this.timeoutMs)
+      await this.rpc('kill', { name })
     } catch (err) {
       if (err instanceof RpcError && err.errorCode === 'NOT_FOUND') {
         throw new TmuxSessionNotFoundError(name)
@@ -292,8 +336,18 @@ export class WindowsConPtySessionManager implements SessionBackend {
       onExit: (exitCode: number) => void
     },
   ): Promise<AttachedPtyStream> {
+    let target: { endpoint: string; authToken: string | undefined }
+    try {
+      target = this.resolveTarget()
+    } catch (err) {
+      return Promise.reject(
+        err instanceof RpcError && err.errorCode === 'UNAVAILABLE'
+          ? new TmuxServerUnavailableError()
+          : err,
+      )
+    }
     return new Promise((resolveStream, rejectStream) => {
-      const socket: Socket = netConnect(this.endpoint)
+      const socket: Socket = netConnect(target.endpoint)
       const attachId = randomBytes(8).toString('hex')
       const decoder = new StringDecoder('utf8')
       let attached = false
@@ -322,10 +376,12 @@ export class WindowsConPtySessionManager implements SessionBackend {
         handlers.onExit(code)
       }
 
-      const sendRaw = (req: PtyHostRequest): void => {
-        if (!socket.destroyed && socket.writable) {
-          socket.write(`${JSON.stringify(req)}\n`)
-        }
+      const sendRaw = (req: PtyHostRequest): boolean => {
+        if (socket.destroyed || !socket.writable) return false
+        const withAuth: PtyHostRequest =
+          target.authToken !== undefined ? { ...req, auth: target.authToken } : req
+        socket.write(`${JSON.stringify(withAuth)}\n`)
+        return true
       }
 
       socket.once('connect', () => {
@@ -376,21 +432,35 @@ export class WindowsConPtySessionManager implements SessionBackend {
                   resolveStream({
                     replay,
                     write: async data => {
+                      if (socket.destroyed || !socket.writable) {
+                        throw new Error('pty-host stream is not writable')
+                      }
                       const b64 = Buffer.isBuffer(data)
                         ? data.toString('base64')
                         : Buffer.from(data, 'utf8').toString('base64')
-                      sendRaw({
-                        id: randomBytes(6).toString('hex'),
-                        action: 'write',
-                        params: { name, dataB64: b64 },
-                      })
+                      if (
+                        !sendRaw({
+                          id: randomBytes(6).toString('hex'),
+                          action: 'write',
+                          params: { name, dataB64: b64 },
+                        })
+                      ) {
+                        throw new Error('pty-host stream is not writable')
+                      }
                     },
                     resize: async (cols, rows) => {
-                      sendRaw({
-                        id: randomBytes(6).toString('hex'),
-                        action: 'resize',
-                        params: { name, cols, rows },
-                      })
+                      if (socket.destroyed || !socket.writable) {
+                        throw new Error('pty-host stream is not writable')
+                      }
+                      if (
+                        !sendRaw({
+                          id: randomBytes(6).toString('hex'),
+                          action: 'resize',
+                          params: { name, cols, rows },
+                        })
+                      ) {
+                        throw new Error('pty-host stream is not writable')
+                      }
                     },
                     pause: () => {
                       socket.pause()

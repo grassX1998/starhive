@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -111,6 +111,7 @@ export function packPayload(files) {
 
 
 export function rerenderJoinScript(tailnet, hub) {
+  const caCertPath = existsSync(hub.caCert) ? hub.caCert : join(hub.bootstrapDir, 'ca.crt')
   const joinScript = renderJoinScript({
     controlUrl: tailnet.controlUrl,
     controlHost: tailnet.controlHost,
@@ -118,7 +119,7 @@ export function rerenderJoinScript(tailnet, hub) {
     tailscaleUrl: `${tailnet.controlUrl}/bootstrap/${tailnet.tailscalePackage}`,
     tailscaleSha256: sha256File(join(hub.bootstrapDir, tailnet.tailscalePackage)),
     darwinPackages: collectDarwinPackages(hub.bootstrapDir, tailnet.controlUrl),
-    caPem: readFileSync(hub.caCert, 'utf8'),
+    caPem: readFileSync(caCertPath, 'utf8'),
     hubTailnetUrl: tailnet.hubTailnetUrl,
     hubPin: tailnet.hubPin,
   })

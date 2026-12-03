@@ -54,16 +54,28 @@ export function appendTailLines(current: string[], chunk: string): string[] {
   return next.slice(-MAX_SCRIPT_TAIL_LINES)
 }
 
+const cleanedSetupGroups = new WeakSet<ChildProcess>()
+
 export function killChildGroup(child: ChildProcess | null): void {
-  if (child === null || child.pid === undefined) return
-  try {
-    process.kill(-child.pid, 'SIGKILL')
-  } catch {
+  if (child === null || child.pid === undefined || cleanedSetupGroups.has(child)) return
+  if (child.exitCode !== null || child.signalCode !== null) {
+    // 主进程已被 waitpid 回收：禁止再向可能已复用的 PID 发组信号。
+    cleanedSetupGroups.add(child)
+    return
+  }
+  cleanedSetupGroups.add(child)
+  if (process.platform !== 'win32' && child.pid > 0 && child.pid !== process.pid) {
     try {
-      child.kill('SIGKILL')
+      process.kill(-child.pid, 'SIGKILL')
+      return
     } catch {
-      // ignore
+      // fall back to direct child.kill
     }
+  }
+  try {
+    child.kill('SIGKILL')
+  } catch {
+    // ignore
   }
 }
 
