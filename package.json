@@ -17,11 +17,13 @@
     "test": "vitest run",
     "lint": "eslint .",
     "check:privacy": "node scripts/check-privacy.mjs",
-    "check:cycles": "node scripts/check-cycles.mjs"
+    "check:cycles": "node scripts/check-cycles.mjs",
+    "check:workflows": "node scripts/check-workflows.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
     "eslint": "^10.13.0",
+    "js-yaml": "4.3.2",
     "playwright": "^1.65.1",
     "tsup": "^8.5.0",
     "typescript": "~5.9.3",

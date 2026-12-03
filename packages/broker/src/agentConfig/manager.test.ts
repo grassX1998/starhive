@@ -264,7 +264,7 @@ describe('agent config apply', () => {
     expect(applied.ok).toBe(false)
     expect(manager.currentRev()).toBe(1)
     const names = await readdir(join(root, 'state', 'agent-config'))
-    expect(names.sort()).toEqual(['1', 'current'])
+    expect(names.sort()).toEqual(['1', 'current', 'current-agy-skills'])
   })
 
   it('同 rev 只轮换密钥时复用渲染结果', async () => {

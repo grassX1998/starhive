@@ -163,6 +163,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     random,
   } = params
 
+  let agentConfigRef: AgentConfigManager | null = null
   const tmux: TmuxManager =
     process.platform === 'win32' && root !== null
       ? new WindowsConPtySessionManager({
@@ -174,6 +175,14 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           socket: options.tmuxSocket,
           ...(options.commands !== undefined ? { commands: options.commands } : {}),
           ...(root !== null ? { managedBinDir: join(root, 'engines', 'bin') } : {}),
+          resolveAgyConfigDir: () => {
+            if (agentConfigRef === null) return null
+            const rev = agentConfigRef.currentRev()
+            const cfg = agentConfigRef.currentConfig()
+            if (rev === null || rev <= 0 || cfg === null) return null
+            if (cfg.systemEngines?.agy?.enabled === false) return null
+            return agentConfigRef.configDirFor(rev, 'agy')
+          },
           ...(tmuxManaged
             ? {
                 managed: true,
@@ -322,6 +331,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           },
           logger,
         })
+  agentConfigRef = agentConfig
   engines?.onChange(map => {
     if (params.hasFeature('engines.v1')) {
       params.sendEvent('engines.status', {
@@ -619,21 +629,12 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
         })
   subtaskIpcRef = subtaskIpc
 
-  const hostBundle =
-    root === null
-      ? null
-      : createBrokerHostAgentAndCron({
-          root,
-          ...(params.hostname !== undefined ? { hostname: params.hostname } : {}),
-          getChat: () => chatRef,
-          git,
-          agentConfig,
-          localProjects: params.localProjects ?? null,
-          getNegotiated: params.getNegotiated,
-          sendEvent: params.sendEvent,
-          ...(params.onFanoutHostAgentEvent !== undefined ? { onFanoutHostAgentEvent: params.onFanoutHostAgentEvent } : {}),
-          logger,
-        })
+  const hostBundle = root === null ? null : createBrokerHostAgentAndCron({
+    root, getChat: () => chatRef, git, agentConfig, logger,
+    localProjects: params.localProjects ?? null, getNegotiated: params.getNegotiated, sendEvent: params.sendEvent,
+    ...(params.hostname !== undefined ? { hostname: params.hostname } : {}),
+    ...(params.onFanoutHostAgentEvent !== undefined ? { onFanoutHostAgentEvent: params.onFanoutHostAgentEvent } : {}),
+  })
   const hostAgent = hostBundle?.hostAgent ?? null
   const cron = hostBundle?.cron ?? null
   hostAgentRef = hostAgent

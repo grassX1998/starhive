@@ -16,6 +16,12 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron'
 
+import {
+  DesktopBundleManager,
+  createDesktopBundleUpdater,
+  loadDesktopBundleTrust,
+  type DesktopRuntimePaths,
+} from './bundleManager.js'
 import { DesktopHostManager } from './hostManager.js'
 import { DesktopIdentityVault } from './identityVault.js'
 import {
@@ -23,6 +29,7 @@ import {
   probeLocalBroker,
   type AttachedLocalBrokerHandle,
 } from './localBrokerProbe.js'
+import { DesktopPreferencesStore } from './preferences.js'
 import {
   DESKTOP_APP_ORIGIN,
   DESKTOP_APP_SCHEME,
@@ -32,6 +39,7 @@ import {
   isAllowedNavigationUrl,
   rewriteDesktopBackendHeaders,
 } from './protocolHandler.js'
+import { bootstrapDesktopBackend } from './startup.js'
 import {
   buildApplicationMenuTemplate,
   buildTrayMenuTemplate,
@@ -95,8 +103,6 @@ async function bootstrap(): Promise<void> {
   let cleanupCompleted = false
 
   const resourcesDir = resolveResourcesDir()
-  const webDir = join(resourcesDir, 'web')
-  const hostScriptPath = join(resourcesDir, 'host', 'desktop-host.mjs')
   const splashPath = join(APP_ROOT, 'renderer', 'splash.html')
   // Electron sandbox:true 要求 preload 必须为 CommonJS（.cjs）。
   const preloadPath = join(HERE, 'preload.cjs')
@@ -147,24 +153,71 @@ async function bootstrap(): Promise<void> {
 
   const userDataDir = app.getPath('userData')
   const vault = new DesktopIdentityVault(userDataDir, safeStorage)
+  const prefsStore = new DesktopPreferencesStore(userDataDir)
+  const bundleManager = new DesktopBundleManager({
+    resourcesDir,
+    userDataDir,
+    shellVersion: app.getVersion(),
+  })
+  let activeRuntime: DesktopRuntimePaths = bundleManager.resolveStartupRuntime()
+  let lastRuntimeActivatedAt = Date.now()
+  const bundleTrust = loadDesktopBundleTrust(resourcesDir, userDataDir)
+
+  const emitUpdateState = (state: Parameters<Parameters<typeof createDesktopUpdater>[0]['onStateChange']>[0]): void => {
+    if (mainWin !== null && !mainWin.isDestroyed()) {
+      mainWin.webContents.send('starhive:updateState', state)
+    }
+  }
+
+  const applyHotBundle = async (nextRuntime: DesktopRuntimePaths): Promise<void> => {
+    activeRuntime = nextRuntime
+    lastRuntimeActivatedAt = Date.now()
+    if (attachedHandle === null && hostManager !== null) {
+      hostManager.updateRuntime({
+        hostScriptPath: nextRuntime.hostScriptPath,
+        webDir: nextRuntime.webDir,
+        version: nextRuntime.version,
+      })
+      await hostManager.restart()
+    }
+    await session.defaultSession.clearCache().catch(() => undefined)
+    if (mainWin !== null && !mainWin.isDestroyed()) {
+      await mainWin.loadURL(`${DESKTOP_APP_ORIGIN}/`)
+    }
+  }
+
+  const bundleUpdater =
+    bundleTrust.trustedPublicKeys.length > 0
+      ? createDesktopBundleUpdater({
+          bundleManager,
+          trustedPublicKeys: bundleTrust.trustedPublicKeys,
+          shellApiVersion: bundleTrust.shellApiVersion,
+          userDataDir,
+          onStateChange: emitUpdateState,
+          onApplyHotBundle: applyHotBundle,
+        })
+      : undefined
 
   const updater = createDesktopUpdater({
     isPackaged: app.isPackaged,
+    platform: process.platform,
+    arch: process.arch,
+    currentVersion: app.getVersion(),
+    userDataDir,
+    execPath: process.execPath,
+    exitApp: () => app.exit(0),
+    ...(bundleUpdater !== undefined ? { bundleUpdater } : {}),
     onBeforeInstall: async () => {
       isQuitting = true
       await stopAllBackends()
       cleanupCompleted = true
     },
-    onStateChange: state => {
-      if (mainWin !== null && !mainWin.isDestroyed()) {
-        mainWin.webContents.send('starhive:updateState', state)
-      }
-    },
+    onStateChange: emitUpdateState,
   })
 
   protocol.handle(DESKTOP_APP_SCHEME, req =>
     handleDesktopProtocolRequest(req, {
-      webDir,
+      getWebDir: () => activeRuntime.webDir,
       splashHtmlPath: splashPath,
       getTarget: getActiveTarget,
     }),
@@ -245,13 +298,21 @@ async function bootstrap(): Promise<void> {
     if (hostManager === null) {
       hostManager = new DesktopHostManager({
         execPath: process.execPath,
-        hostScriptPath,
+        hostScriptPath: activeRuntime.hostScriptPath,
         dataRoot: userDataDir,
-        webDir,
-        version: app.getVersion(),
+        webDir: activeRuntime.webDir,
+        version: activeRuntime.version,
         vault,
         localBrokerAvailable: () => localBrokerAvailable,
         onCrash: info => {
+          // 热更新包启动后 30 秒内异常崩溃时自动回滚至安全版本并恢复服务
+          if (activeRuntime.source === 'bundle' && Date.now() - lastRuntimeActivatedAt < 30_000) {
+            const fallback = bundleManager.rollbackActiveBundle()
+            void applyHotBundle(fallback).catch(() => {
+              loadSplash('crash', `本地 Host 异常退出（code=${String(info.code)}），已回滚至 v${fallback.version}`)
+            })
+            return
+          }
           loadSplash('crash', `本地 Host 异常退出（code=${String(info.code)}）`)
         },
         onRevoked: reason => {
@@ -259,12 +320,44 @@ async function bootstrap(): Promise<void> {
             mainWin.webContents.send('starhive:hostRevoked', reason)
           }
         },
+        onIdentityPersisted: () => {
+          prefsStore.update({ preferredMode: 'paired' })
+        },
+      })
+    } else {
+      hostManager.updateRuntime({
+        hostScriptPath: activeRuntime.hostScriptPath,
+        webDir: activeRuntime.webDir,
+        version: activeRuntime.version,
       })
     }
     await hostManager.restart()
     if (mainWin !== null && !mainWin.isDestroyed()) {
       await mainWin.loadURL(`${DESKTOP_APP_ORIGIN}/`)
     }
+  }
+
+  const activateAttachedHandle = async (handle: AttachedLocalBrokerHandle): Promise<void> => {
+    await stopAllBackends()
+    attachedHandle = handle
+    localBrokerAvailable = true
+    if (mainWin !== null && !mainWin.isDestroyed()) {
+      await mainWin.loadURL(`${DESKTOP_APP_ORIGIN}/`)
+    }
+  }
+
+  const startInitialOrReconnectBackend = async (): Promise<void> => {
+    await bootstrapDesktopBackend({
+      prefsStore,
+      probeLocalBroker: opts => probeLocalBroker(opts),
+      attachLocalBroker: opts => attachToLocalBroker(opts),
+      hasPairedIdentity: () => vault.tryLoad().identity !== undefined,
+      startEmbeddedHost: startOrRestartHost,
+      onAttached: activateAttachedHandle,
+      onLocalBrokerProbed: available => {
+        localBrokerAvailable = available
+      },
+    })
   }
 
   const assertMainSender = (event: IpcMainInvokeEvent): void => {
@@ -281,7 +374,9 @@ async function bootstrap(): Promise<void> {
     return {
       platform: process.platform,
       arch: process.arch,
-      version: app.getVersion(),
+      version: activeRuntime.version,
+      shellVersion: activeRuntime.shellVersion,
+      bundleSource: activeRuntime.source,
       isPackaged: app.isPackaged,
       wsBaseUrl: target?.wsOrigin ?? null,
       mode: target?.mode ?? 'unpaired',
@@ -310,16 +405,19 @@ async function bootstrap(): Promise<void> {
   ipcMain.handle('starhive:attachLocalBroker', async (event, brokerRoot: unknown) => {
     assertMainSender(event)
     try {
-      const nextHandle = await attachToLocalBroker({
-        ...(typeof brokerRoot === 'string' && brokerRoot.trim().length > 0
-          ? { brokerRoot: brokerRoot.trim() }
-          : {}),
+      const normalizedRoot =
+        typeof brokerRoot === 'string' && brokerRoot.trim().length > 0
+          ? brokerRoot.trim()
+          : undefined
+      const nextHandle = await attachToLocalBroker(
+        normalizedRoot !== undefined ? { brokerRoot: normalizedRoot } : undefined,
+      )
+      prefsStore.update({
+        autoAttachLocalBroker: true,
+        preferredMode: 'attached',
+        ...(normalizedRoot !== undefined ? { localBrokerRoot: normalizedRoot } : {}),
       })
-      await stopAllBackends()
-      attachedHandle = nextHandle
-      if (mainWin !== null && !mainWin.isDestroyed()) {
-        await mainWin.loadURL(`${DESKTOP_APP_ORIGIN}/`)
-      }
+      await activateAttachedHandle(nextHandle)
       return { ok: true }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
@@ -330,13 +428,18 @@ async function bootstrap(): Promise<void> {
     assertMainSender(event)
     try {
       loadSplash('loading')
-      await startOrRestartHost()
+      await startInitialOrReconnectBackend()
       return { ok: true }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       loadSplash('crash', msg)
       return { ok: false, error: msg }
     }
+  })
+
+  ipcMain.handle('starhive:getUpdateState', event => {
+    assertMainSender(event)
+    return updater.getState()
   })
 
   ipcMain.handle('starhive:checkForUpdates', async event => {
@@ -353,7 +456,7 @@ async function bootstrap(): Promise<void> {
     onShowWindow: showWindow,
     onRestartHost: () => {
       loadSplash('loading')
-      void startOrRestartHost().catch(err =>
+      void startInitialOrReconnectBackend().catch(err =>
         loadSplash('crash', err instanceof Error ? err.message : String(err)),
       )
     },
@@ -383,6 +486,7 @@ async function bootstrap(): Promise<void> {
 
   app.on('before-quit', (...args: unknown[]) => {
     isQuitting = true
+    updater.stopAutoCheck()
     if (cleanupCompleted) return
     const event = args[0] as { preventDefault(): void } | undefined
     event?.preventDefault()
@@ -401,14 +505,29 @@ async function bootstrap(): Promise<void> {
     }
   })
 
-  const probe = await probeLocalBroker().catch(() => ({ available: false }))
-  localBrokerAvailable = probe.available
-
   try {
-    await startOrRestartHost()
+    await startInitialOrReconnectBackend()
+    if (activeRuntime.source === 'bundle') {
+      bundleManager.confirmActiveBundle()
+    }
   } catch (error) {
-    loadSplash('crash', error instanceof Error ? error.message : String(error))
+    if (activeRuntime.source === 'bundle') {
+      activeRuntime = bundleManager.rollbackActiveBundle()
+      lastRuntimeActivatedAt = Date.now()
+      try {
+        await startInitialOrReconnectBackend()
+      } catch (rollbackErr) {
+        loadSplash(
+          'crash',
+          rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
+        )
+      }
+    } else {
+      loadSplash('crash', error instanceof Error ? error.message : String(error))
+    }
   }
+
+  updater.startAutoCheck()
 }
 
 void bootstrap()

@@ -265,6 +265,7 @@ export function changedKeys(saved: AgentConfig, draft: AgentConfig): string[] {
   if (!equal(saved.instructions, draft.instructions)) keys.add('instructions')
   if (!equal(saved.systemEngines, draft.systemEngines)) keys.add('systemEngines')
   if (!equal(saved.builtinSkills, draft.builtinSkills)) keys.add('builtinSkills')
+  if (!equal(saved.skillSources, draft.skillSources)) keys.add('skillSources')
   for (const kind of ['skill', 'mcp', 'agent'] as const) {
     const before = listFor(saved, kind)
     const after = listFor(draft, kind)
@@ -297,6 +298,7 @@ export function isEmptyConfig(config: AgentConfig): boolean {
     config.engineAutoUpdate === undefined &&
     config.opencode === undefined &&
     config.builtinSkills === undefined &&
+    (config.skillSources === undefined || config.skillSources.length === 0) &&
     config.skills.length === 0 &&
     config.mcp.length === 0 &&
     config.agents.length === 0 &&

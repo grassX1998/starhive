@@ -12,6 +12,7 @@ import type {
   AgentConfigSecretPutResponse,
   AgentConfigSkillFileUploadRequest,
   AgentConfigSkillFileUploadResponse,
+  AgentConfigSkillSourceSyncResponse,
   AgentConfigSyncProviderModelsRequest,
   AgentConfigSyncProviderModelsResponse,
   AgentConfigSystemEngineUpdateRequest,
@@ -61,6 +62,7 @@ export interface AgentConfigApi {
     skillId: string,
     body: AgentConfigSkillFileUploadRequest,
   ): Promise<AgentConfigSkillFileUploadResponse>
+  syncAgentConfigSkillSource?(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse>
   testAgentConfigModel(body?: AgentConfigModelTestRequest): Promise<AgentConfigModelTestResponse>
   syncAgentConfigProviderModels(
     body?: AgentConfigSyncProviderModelsRequest,

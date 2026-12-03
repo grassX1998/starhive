@@ -1,3 +1,6 @@
+import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import { dirname, resolve as resolvePath } from 'node:path'
+
 import type { ChatEngine, EffectiveAgentConfig, EngineName } from '@starhive/protocol'
 
 import {
@@ -82,4 +85,33 @@ export function renderAllEngines(context: RenderContext): RenderedEngine[] {
   return BROKER_AGENT_PLUGINS.filter(plugin => plugin.renderConfig !== undefined).map(plugin =>
     plugin.renderConfig!(context),
   )
+}
+
+function safeSegmentPath(root: string, relative: string): string {
+  if (relative === '' || relative.startsWith('/') || relative.includes('\\') || relative.includes('\0')) {
+    throw new Error(`unsafe rendered path: ${relative}`)
+  }
+  const segments = relative.split('/')
+  for (const segment of segments) {
+    if (segment === '' || segment === '.' || segment === '..') {
+      throw new Error(`unsafe rendered path: ${relative}`)
+    }
+  }
+  const target = resolvePath(root, ...segments)
+  if (!target.startsWith(`${resolvePath(root)}/`)) {
+    throw new Error(`rendered path escapes config dir: ${relative}`)
+  }
+  return target
+}
+
+/** 将引擎渲染产物写入目标隔离目录，校验相对路径并显式设置可执行位（规避 umask）。 */
+export async function writeRenderedFiles(root: string, rendered: RenderedEngine): Promise<void> {
+  for (const file of rendered.files) {
+    const target = safeSegmentPath(root, file.path)
+    await mkdir(dirname(target), { recursive: true, mode: 0o755 })
+    await writeFile(target, file.data, { mode: file.executable ? 0o755 : 0o644 })
+    if (file.executable) {
+      await chmod(target, 0o755)
+    }
+  }
 }

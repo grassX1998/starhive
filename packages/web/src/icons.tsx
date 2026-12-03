@@ -324,6 +324,9 @@ const PATHS = {
   external: (
     <path d="M9.5 3h3.5v3.5M7.2 8.8L13 3M12 9v3.5c0 .5-.4.9-.9.9H3.9a.9.9 0 01-.9-.9V5.3c0-.5.4-.9.9-.9H7.4" />
   ),
+  expand: (
+    <path d="M9.5 2.5h4v4M13.5 2.5L9.2 6.8M6.5 13.5h-4v-4M2.5 13.5l4.3-4.3" />
+  ),
 } satisfies Record<string, ReactElement>
 
 export type IconName = keyof typeof PATHS

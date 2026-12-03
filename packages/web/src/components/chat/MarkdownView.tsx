@@ -19,6 +19,7 @@ import {
   resolveLocalImagePath,
 } from '../../lib/filePreviewUtils'
 import { CodeBlock } from './CodeBlock'
+import { MermaidBlock } from './MermaidBlock'
 
 /** 放行 `file://` 交由组件拦截到右侧编辑器，同时保留 react-markdown 对 `javascript:` 等危险协议的过滤。 */
 function markdownUrlTransform(url: string): string {
@@ -58,14 +59,20 @@ function textOf(node: ReactNode): string {
   return ''
 }
 
-/** 代码围栏交给 CodeBlock：语言标签、复制按钮与高亮都在组件内完成。 */
+/** 代码围栏：Mermaid 图表交由 MermaidBlock 渲染，其余语言交给 CodeBlock。 */
 function MarkdownPre({ children }: { children?: ReactNode }): ReactNode {
   const first = Children.toArray(children)[0]
   if (!isValidElement<{ className?: string; children?: ReactNode }>(first)) {
     return <pre>{children}</pre>
   }
   const match = /language-([\w-]+)/.exec(first.props.className ?? '')
-  return <CodeBlock code={textOf(first.props.children)} language={match?.[1]} />
+  const language = match?.[1]
+  const normalized = language?.trim().toLowerCase()
+  const code = textOf(first.props.children)
+  if (normalized === 'mermaid' || normalized === 'mmd') {
+    return <MermaidBlock code={code} />
+  }
+  return <CodeBlock code={code} language={language} />
 }
 
 /** 同步缓存已解析的本地图片 object URL，避免重渲染时退回「加载中」导致页面闪烁跳动。 */

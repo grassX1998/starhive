@@ -1,5 +1,5 @@
 import type { ChatSummary } from '@starhive/protocol'
-import { useState, type CSSProperties, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import { CHAT_UI, KIND_LABEL, TASK_CI_UI } from '../../copy'
 import { Icon } from '../../icons'
@@ -17,18 +17,16 @@ import {
 
 export interface SidebarTaskQueueProps {
   queue: TaskQueueResult
-  open: boolean
   scope: TaskQueueScope
-  height: number | null
   active: ActiveSelection
   workspaces?: Record<string, WorkspaceState>
   altPrefix: string
   sessionOrder?: readonly string[]
-  onToggleOpen: () => void
   onScopeChange: (scope: TaskQueueScope) => void
   onActivateProject: (key: string) => void
   onActivateProjectChat?: (key: string, chatId: string) => void
   onArchiveProjectChat?: (key: string, chat: ChatSummary) => void
+  onSwitchToDevices?: () => void
 }
 
 function itemTooltip(item: TaskQueueItem): string {
@@ -66,18 +64,16 @@ function subtaskTooltip(subtask: ResolvedSubtask, parentItem: TaskQueueItem): st
 
 export function SidebarTaskQueue({
   queue,
-  open,
   scope,
-  height,
   active,
   workspaces,
   altPrefix,
   sessionOrder,
-  onToggleOpen,
   onScopeChange,
   onActivateProject,
   onActivateProjectChat,
   onArchiveProjectChat,
+  onSwitchToDevices,
 }: SidebarTaskQueueProps): ReactNode {
   const [expandedSubtasks, setExpandedSubtasks] = useState<Record<string, boolean>>(() =>
     readSidebarTaskSubtasksExpanded(),
@@ -92,9 +88,6 @@ export function SidebarTaskQueue({
       return next
     })
   }
-
-  const paneStyle: CSSProperties | undefined =
-    open && height !== null ? { flex: `0 0 ${height}px`, maxHeight: '72%' } : undefined
 
   const renderSubtask = (subtask: ResolvedSubtask, parentItem: TaskQueueItem): ReactNode => {
     const subSelected =
@@ -367,34 +360,10 @@ export function SidebarTaskQueue({
   }
 
   return (
-    <section
-      className={`tq-pane${open ? '' : ' collapsed'}${height !== null ? ' pinned' : ''}`}
-      style={paneStyle}
-      aria-label="任务优先队列"
-    >
-      <div className="slabel tq-head">
-        <button
-          type="button"
-          className="tq-toggle"
-          aria-expanded={open}
-          aria-label={open ? '折叠任务队列' : '展开任务队列'}
-          onClick={onToggleOpen}
-        >
-          <Icon name="chev" className={`chev${open ? ' open' : ''}`} />
-          <span>任务</span>
-          {queue.attentionCount > 0 ? (
-            <span className="tq-badge warn" title={`${queue.attentionCount} 个任务等待处理`}>
-              {queue.attentionCount} 待处理
-            </span>
-          ) : queue.unreadCount > 0 ? (
-            <span className="tq-badge unread" title={`${queue.unreadCount} 个任务有新回复`}>
-              {queue.unreadCount} 新回复
-            </span>
-          ) : (
-            <span className="tq-cnt">{queue.totalCount}</span>
-          )}
-        </button>
-        {open && queue.hasAnySession ? (
+    <section className="tq-pane" aria-label="任务优先队列">
+      {queue.hasAnySession ? (
+        <div className="tq-bar">
+          <span className="tq-bar-lbl">显示范围</span>
           <div className="tq-scope" role="group" aria-label="任务列表范围">
             <button
               type="button"
@@ -413,26 +382,35 @@ export function SidebarTaskQueue({
               含会话
             </button>
           </div>
-        ) : null}
-      </div>
-      {open ? (
-        <div className="tq-list" role="list" aria-label="任务优先列表">
-          {queue.sections.length === 0 ? (
-            <div className="tq-empty">暂无进行中或待处理任务</div>
-          ) : (
-            queue.sections.map(section => (
-              <div key={section.bucket} className={`tq-sec ${section.bucket}`}>
-                <div className="tq-grp">
-                  <span className={`tq-gdot ${section.bucket}`} aria-hidden="true" />
-                  <span>{section.label}</span>
-                  <span className="tq-gcnt">{section.items.length}</span>
-                </div>
-                {section.items.map(renderItem)}
-              </div>
-            ))
-          )}
         </div>
       ) : null}
+      <div className="tq-list" role="list" aria-label="任务优先列表">
+        {queue.sections.length === 0 ? (
+          <div className="tq-empty">
+            <div>暂无进行中或待处理任务</div>
+            {onSwitchToDevices !== undefined ? (
+              <button
+                type="button"
+                className="linkbtn tq-empty-link"
+                onClick={onSwitchToDevices}
+              >
+                前往设备列表新建任务
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          queue.sections.map(section => (
+            <div key={section.bucket} className={`tq-sec ${section.bucket}`}>
+              <div className="tq-grp">
+                <span className={`tq-gdot ${section.bucket}`} aria-hidden="true" />
+                <span>{section.label}</span>
+                <span className="tq-gcnt">{section.items.length}</span>
+              </div>
+              {section.items.map(renderItem)}
+            </div>
+          ))
+        )}
+      </div>
     </section>
   )
 }

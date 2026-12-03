@@ -1,14 +1,16 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import type {
-  ChatCatalogMcp,
-  ChatCatalogSkill,
-  ChatMention,
-  ChatMode,
-  ChatQuestion,
-  ChatToolDetail,
-  ChatToolStatus,
+import {
+  metaString,
+  parseFrontmatter,
+  type ChatCatalogMcp,
+  type ChatCatalogSkill,
+  type ChatMention,
+  type ChatMode,
+  type ChatQuestion,
+  type ChatToolDetail,
+  type ChatToolStatus,
 } from '@starhive/protocol'
 
 import type { AcpMcpServer, SendPayload } from '../../contracts.js'
@@ -193,19 +195,12 @@ export async function scanAgyDirectorySkills(configDir: string): Promise<ChatCat
     if (!entry.isDirectory()) continue
     try {
       const content = await readFile(join(skillsDir, entry.name, 'SKILL.md'), 'utf8')
-      const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content)
-      let name = entry.name
-      let description: string | undefined
-      if (fm?.[1] !== undefined) {
-        const nameMatch = /^name:\s*(.+)$/m.exec(fm[1])
-        if (nameMatch?.[1] !== undefined && nameMatch[1].trim().length > 0) {
-          name = nameMatch[1].trim().replace(/^['"]|['"]$/g, '')
-        }
-        const descMatch = /^description:\s*(.+)$/m.exec(fm[1])
-        if (descMatch?.[1] !== undefined && descMatch[1].trim().length > 0) {
-          description = descMatch[1].trim().replace(/^['"]|['"]$/g, '')
-        }
-      }
+      const { meta } = parseFrontmatter(content)
+      const parsedName = metaString(meta, 'name')?.trim()
+      const parsedDesc = metaString(meta, 'description')?.trim()
+      const name = parsedName !== undefined && parsedName.length > 0 ? parsedName : entry.name
+      const description =
+        parsedDesc !== undefined && parsedDesc.length > 0 ? parsedDesc : undefined
       skills.push({
         name: name.slice(0, 128),
         ...(description !== undefined ? { description: description.slice(0, 2000) } : {}),

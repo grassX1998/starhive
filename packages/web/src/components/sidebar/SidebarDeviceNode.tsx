@@ -62,7 +62,6 @@ export interface SidebarDeviceNodeProps {
   createMenuKey: string | null
   altPrefix: string
   sessionOrder?: readonly string[]
-  dedupTopTasks: boolean
   canCreateAnySession: boolean
   onToggleDevice: () => void
   onClearNew: () => void
@@ -212,7 +211,6 @@ export function SidebarDeviceNode(props: SidebarDeviceNodeProps): ReactNode {
                   createMenuOpen={props.createMenuKey === item.key}
                   altPrefix={props.altPrefix}
                   sessionOrder={props.sessionOrder}
-                  dedupTopTasks={props.dedupTopTasks}
                   onSetExpanded={open => props.onSetProjectExpanded(item.key, open)}
                   onActivateProject={() => props.onActivateProject(item.key)}
                   {...(props.onActivateProjectChat === undefined

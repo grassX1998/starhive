@@ -32,6 +32,8 @@ export interface DesktopHostManagerOptions {
   onCrash?: (info: { code: number | null; signal: NodeJS.Signals | null; stderrTail: string }) => void
   /** 设备被工作区吊销时回调（主进程已完成钥匙串清理）。 */
   onRevoked?: (reason: string) => void
+  /** 设备通过内置 host 完成配对并落盘钥匙串后回调。 */
+  onIdentityPersisted?: (deviceId: string) => void
   /** 测试可注入自定义 spawn 函数。 */
   spawnImpl?: typeof spawn
   /** 启动超时覆盖（默认 15s，供单测注入短超时）。 */
@@ -47,6 +49,9 @@ export interface DesktopHostManagerOptions {
  */
 export class DesktopHostManager {
   private readonly options: DesktopHostManagerOptions
+  private hostScriptPath: string
+  private webDir: string
+  private version: string
   private child: ChildProcess | null = null
   private target: DesktopBackendTarget | null = null
   private stopping = false
@@ -55,6 +60,16 @@ export class DesktopHostManager {
 
   constructor(options: DesktopHostManagerOptions) {
     this.options = options
+    this.hostScriptPath = options.hostScriptPath
+    this.webDir = options.webDir
+    this.version = options.version
+  }
+
+  /** 热更新切换运行时路径（下一次 `start` / `restart` 生效）。 */
+  updateRuntime(next: { hostScriptPath: string; webDir: string; version: string }): void {
+    this.hostScriptPath = next.hostScriptPath
+    this.webDir = next.webDir
+    this.version = next.version
   }
 
   getTarget(): DesktopBackendTarget | null {
@@ -96,11 +111,11 @@ export class DesktopHostManager {
     this.stderrTail = ''
 
     const secret = randomBytes(32).toString('base64url')
-    const initialIdentity = this.options.vault.load()
+    const initialIdentity = this.options.vault.tryLoad().identity
     const spawnFn = this.options.spawnImpl ?? spawn
     const startupTimeoutMs = this.options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS
 
-    const child = spawnFn(this.options.execPath, [this.options.hostScriptPath], {
+    const child = spawnFn(this.options.execPath, [this.hostScriptPath], {
       env: {
         ...process.env,
         ELECTRON_RUN_AS_NODE: '1',
@@ -156,8 +171,8 @@ export class DesktopHostManager {
           sendIpc({
             type: 'desktop-init',
             root: this.options.dataRoot,
-            webDir: this.options.webDir,
-            version: this.options.version,
+            webDir: this.webDir,
+            version: this.version,
             secret,
             ...(initialIdentity !== undefined ? { identity: initialIdentity } : {}),
             localBrokerAvailable: this.options.localBrokerAvailable?.() ?? false,
@@ -199,6 +214,7 @@ export class DesktopHostManager {
                 deviceId: msg.identity.deviceId,
               }
             }
+            this.options.onIdentityPersisted?.(msg.identity.deviceId)
             sendIpc({ type: 'persist-identity-ack', requestId: msg.requestId, ok: true })
           } catch (error) {
             sendIpc({

@@ -6,6 +6,7 @@ import { resolveDeviceIconStatus } from './DeviceIcon'
 import { shortRemotePath } from './project/shortRemotePath'
 import type { ConnectionPhase } from '../copy'
 import { Icon } from '../icons'
+import type { DesktopUpdateState } from '../lib/clientBridge'
 
 export interface StatusBarProps {
   connection: ConnectionPhase
@@ -16,6 +17,8 @@ export interface StatusBarProps {
   projectPath: string | undefined
   devices: DeviceSummary[]
   onOpenHostAgent?: () => void
+  desktopUpdate?: DesktopUpdateState
+  onInstallDesktopUpdate?: () => void
   onOpenUpdates: () => void
 }
 
@@ -70,6 +73,29 @@ export function StatusBar(props: StatusBarProps): ReactNode {
           ✦ 管家
         </button>
       )}
+      {props.desktopUpdate?.status === 'downloading' ? (
+        <span className="sb warn" role="status" data-testid="desktop-update-status">
+          <span className="spin" aria-hidden="true" />
+          {props.desktopUpdate.mode === 'hot' ? '客户端热更新下载中' : '客户端下载中'}{' '}
+          {props.desktopUpdate.progress ?? 0}%
+        </span>
+      ) : props.desktopUpdate?.status === 'downloaded' ? (
+        <button
+          type="button"
+          className="sb warn"
+          data-testid="desktop-update-restart-btn"
+          onClick={props.onInstallDesktopUpdate ?? props.onOpenUpdates}
+          title={
+            props.desktopUpdate.mode === 'hot'
+              ? '点击立即原地热更新桌面客户端（无需重装）'
+              : '点击立即重启并安装新版桌面客户端'
+          }
+        >
+          <Icon name="up" />
+          {props.desktopUpdate.mode === 'hot' ? '热更新客户端' : '重启更新客户端'} v
+          {props.desktopUpdate.version ?? ''}
+        </button>
+      ) : null}
       <button
         type="button"
         className="sb"

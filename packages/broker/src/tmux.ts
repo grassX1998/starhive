@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { stat } from 'node:fs/promises'
 
 import { SESSION_KINDS, type SessionInfo, type SessionKind } from '@starhive/protocol'
 
@@ -101,6 +102,8 @@ export interface TmuxManagerOptions {
   createSettleMs?: number
   /** Broker 托管引擎可执行文件符号链接目录（`<root>/engines/bin`），前置注入会话 PATH。 */
   managedBinDir?: string
+  /** 可选：返回当前 agy 隔离配置目录（存在时为 `kind: 'agy'` TUI 会话自动追加 `--add-dir`）。 */
+  resolveAgyConfigDir?: () => Promise<string | null> | string | null
 }
 
 export interface CreateSessionInput {
@@ -291,7 +294,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
    * 会话启动命令。codex/claude/opencode/agy（含自定义命令）经用户登录 shell 启动
    * （`$SHELL -lc 'exec …'`），以继承用户级 PATH、代理等；shell 会话保持 `$SHELL -l`。
    */
-  function launchCommandFor(kind: SessionKind): LaunchCommand {
+  function launchCommandFor(kind: SessionKind, agyConfigDir?: string | null): LaunchCommand {
     if (kind === 'shell') {
       if (commands.shell !== undefined) {
         return { argv: splitCommand(commands.shell), label: commands.shell }
@@ -306,7 +309,17 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
           : kind === 'agy'
             ? (commands.agy ?? env.STARHIVE_BROKER_AGY_CMD ?? 'agy')
             : (commands.claude ?? env.STARHIVE_BROKER_CLAUDE_CMD ?? 'claude')
-    const command = splitCommand(override).map(shellQuote).join(' ')
+    const parts = splitCommand(override)
+    if (
+      kind === 'agy' &&
+      agyConfigDir !== undefined &&
+      agyConfigDir !== null &&
+      agyConfigDir.length > 0 &&
+      !parts.includes('--add-dir')
+    ) {
+      parts.push('--add-dir', agyConfigDir)
+    }
+    const command = parts.map(shellQuote).join(' ')
     const pathPrefix =
       managedBinDir !== undefined && managedBinDir.length > 0
         ? `export PATH=${shellQuote(managedBinDir)}:"$PATH"; `
@@ -429,7 +442,22 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
       throw new Error(`invalid tmux session name (contains ':' or '.'): ${name}`)
     }
 
-    const launch = launchCommandFor(input.kind)
+    let agyConfigDir: string | null = null
+    if (input.kind === 'agy' && options.resolveAgyConfigDir !== undefined) {
+      try {
+        const candidate = await options.resolveAgyConfigDir()
+        if (candidate !== null && candidate.length > 0) {
+          const isDir = await stat(candidate).then(
+            info => info.isDirectory(),
+            () => false,
+          )
+          if (isDir) agyConfigDir = candidate
+        }
+      } catch {
+        // 探测失败不阻塞打开终端。
+      }
+    }
+    const launch = launchCommandFor(input.kind, agyConfigDir)
     try {
       // 新建会话与 @starhive_kind/@starhive_cwd 用同一次 tmux 调用（`\;` 分隔）完成，
       // 避免会话提前退出导致后续 set-option 单独失败。参数以 argv 传递，不经 shell 拼接。

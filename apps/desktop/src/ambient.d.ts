@@ -77,6 +77,7 @@ declare module 'electron' {
     requestSingleInstanceLock(): boolean
     whenReady(): Promise<void>
     quit(): void
+    exit(exitCode?: number): void
     on(event: string, listener: (...args: unknown[]) => void): void
   }
 

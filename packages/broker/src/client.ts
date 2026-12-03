@@ -516,6 +516,7 @@ export class BrokerClient {
 
   private async doStop(): Promise<void> {
     this.stopping = true
+    this.workspaceAgentConfig?.stopAutoSync()
     const subtaskPeerPool = this.subtaskPeerPool
     const peerServer = this.peerServer
     const controlServer = this.controlServer

@@ -18,8 +18,9 @@ import { AppMainContent } from './components/shell/AppMainContent'
 import { AppModals } from './components/shell/AppModals'
 import { Sidebar } from './components/Sidebar'
 import {
-  readSidebarTaskOpen,
+  readSidebarTab,
   readSidebarTaskScope,
+  type SidebarTab,
   type TaskQueueScope,
 } from './components/sidebar/taskQueue'
 import { StatusBar } from './components/StatusBar'
@@ -31,6 +32,7 @@ import { useAppConnection } from './hooks/useAppConnection'
 import { useAppHotkeysAndMenus } from './hooks/useAppHotkeysAndMenus'
 import { useAppShellActions } from './hooks/useAppShellActions'
 import { useDeviceChats } from './hooks/useDeviceChats'
+import { useDesktopClientUpdate } from './hooks/useDesktopClientUpdate'
 import { useDeviceOperations } from './hooks/useDeviceOperations'
 import { useEnabledEngines } from './hooks/useEnabledEngines'
 import { useProjectChatActions } from './hooks/useProjectChatActions'
@@ -106,6 +108,7 @@ export function App(props: AppProps): ReactNode {
     },
     [],
   )
+  const desktopClientUpdate = useDesktopClientUpdate(showToast)
 
   const clearMenu = useCallback(() => setMenu(null), [])
 
@@ -308,7 +311,7 @@ export function App(props: AppProps): ReactNode {
   })
 
   const [projectOpen, setProjectOpen] = useState<Record<string, boolean>>(() => readProjectOpen())
-  const [taskQueueOpen, setTaskQueueOpen] = useState<boolean>(() => readSidebarTaskOpen())
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>(() => readSidebarTab())
   const [taskQueueScope, setTaskQueueScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
   const {
     showAgentConfig,
@@ -332,7 +335,7 @@ export function App(props: AppProps): ReactNode {
     chatsByDevice,
     loadedChatDevices,
     projectOpen,
-    taskQueueOpen,
+    sidebarTab,
     taskQueueScope,
     terminalRuntime,
   })
@@ -432,8 +435,8 @@ export function App(props: AppProps): ReactNode {
           sessionOrder={sessionOrder}
           projectOpen={projectOpen}
           onProjectOpenChange={setProjectOpen}
-          taskQueueOpen={taskQueueOpen}
-          onTaskQueueOpenChange={setTaskQueueOpen}
+          sidebarTab={sidebarTab}
+          onSidebarTabChange={setSidebarTab}
           taskQueueScope={taskQueueScope}
           onTaskQueueScopeChange={setTaskQueueScope}
           hints={hints}
@@ -526,14 +529,15 @@ export function App(props: AppProps): ReactNode {
         />
 
         <StatusBar
-          connection={connectionPhase}
-          gatewayUpdating={state.gatewayUpdating}
-          gatewayVersion={state.gatewayInfo?.version}
-          gatewayUpdateAvailable={gatewayLatest}
-          deviceId={activeDeviceId}
+          connection={connectionPhase} gatewayUpdating={state.gatewayUpdating}
+          gatewayVersion={state.gatewayInfo?.version} gatewayUpdateAvailable={gatewayLatest}
+          deviceId={activeDeviceId} devices={ws.devices}
           projectPath={ws.active?.type === 'project' ? activePath : looseSession?.cwd}
-          devices={ws.devices}
           onOpenHostAgent={() => setHostAgentOpen(true)}
+          {...(desktopClientUpdate.isDesktop ? {
+            desktopUpdate: desktopClientUpdate.updateState,
+            onInstallDesktopUpdate: () => void desktopClientUpdate.installUpdate(),
+          } : {})}
           onOpenUpdates={() => openSettings('updates')}
         />
       </div>
@@ -541,12 +545,7 @@ export function App(props: AppProps): ReactNode {
       {hostAgentOpen ? (
         <ErrorBoundary variant="modal" resetKey="host-agent" onClose={() => setHostAgentOpen(false)}>
           <Suspense fallback={null}>
-            <HostAgentDrawer
-              open={hostAgentOpen} connection={connection} devices={ws.devices} projects={ws.projects}
-              {...(activeDeviceId !== undefined ? { initialDeviceId: activeDeviceId } : {})}
-              {...(ws.active?.type === 'project' && activePath ? { initialProjectPath: activePath } : {})}
-              onClose={() => setHostAgentOpen(false)} onToast={msg => showToast(msg)}
-            />
+            <HostAgentDrawer open={hostAgentOpen} connection={connection} devices={ws.devices} projects={ws.projects} {...(activeDeviceId !== undefined ? { initialDeviceId: activeDeviceId } : {})} {...(ws.active?.type === 'project' && activePath ? { initialProjectPath: activePath } : {})} onClose={() => setHostAgentOpen(false)} onToast={msg => showToast(msg)} />
           </Suspense>
         </ErrorBoundary>
       ) : null}

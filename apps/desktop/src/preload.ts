@@ -33,6 +33,9 @@ const desktopBridge = {
   restartHost(): Promise<{ ok: boolean; error?: string }> {
     return ipcRenderer.invoke('starhive:restartHost') as Promise<{ ok: boolean; error?: string }>
   },
+  getUpdateState(): Promise<DesktopUpdateState> {
+    return ipcRenderer.invoke('starhive:getUpdateState') as Promise<DesktopUpdateState>
+  },
   checkForUpdates(): Promise<DesktopUpdateState> {
     return ipcRenderer.invoke('starhive:checkForUpdates') as Promise<DesktopUpdateState>
   },

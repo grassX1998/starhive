@@ -12,6 +12,7 @@ import {
   agentConfigSecretPutResponseSchema,
   agentConfigSkillFileUploadRequestSchema,
   agentConfigSkillFileUploadResponseSchema,
+  agentConfigSkillSourceSyncResponseSchema,
   artifactListResponseSchema,
   autoUpdateSetRequestSchema,
   autoUpdateSetResponseSchema,
@@ -21,15 +22,18 @@ import {
   githubSyncResponseSchema,
   hasAgentConfigV3,
   hasAgentConfigV4,
+  hasAgentConfigV5,
   hasEnginesV2,
   parseFeatureHeader,
   preserveAgentConfigV3OnLegacyPut,
   preserveAgentConfigV4OnLegacyPut,
+  preserveAgentConfigV5OnLegacyPut,
   preserveSystemEnginesOnLegacyPut,
   projectAgentConfigWithoutModels,
   projectAgentConfigWithoutSystemEngines,
   projectAgentConfigWithoutV3,
   projectAgentConfigWithoutV4,
+  projectAgentConfigWithoutV5,
   pruneSystemEngineDevices,
   releaseSourceUpdateRequestSchema,
   releaseSourceUpdateResponseSchema,
@@ -226,6 +230,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       const supportsSystemEngines = hasEnginesV2(restFeatures)
       const supportsAgentConfigV3 = hasAgentConfigV3(restFeatures)
       const supportsAgentConfigV4 = hasAgentConfigV4(restFeatures)
+      const supportsAgentConfigV5 = hasAgentConfigV5(restFeatures)
 
       if (method === 'GET') {
         const full = controller.getAgentConfig()
@@ -233,6 +238,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         if (!supportsSystemEngines) config = projectAgentConfigWithoutSystemEngines(config)
         if (!supportsAgentConfigV3) config = projectAgentConfigWithoutV3(config)
         if (!supportsAgentConfigV4) config = projectAgentConfigWithoutV4(config)
+        if (!supportsAgentConfigV5) config = projectAgentConfigWithoutV5(config)
         const payload = config === full.config ? full : { ...full, config }
         sendJson(req, res, 200, agentConfigGetResponseSchema.parse(payload))
         return true
@@ -261,6 +267,9 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         }
         if (!supportsAgentConfigV4) {
           body.config = preserveAgentConfigV4OnLegacyPut(body.config, existing)
+        }
+        if (!supportsAgentConfigV5) {
+          body.config = preserveAgentConfigV5OnLegacyPut(body.config, existing)
         }
         const result = await controller.putAgentConfig(body)
         if (!result.ok) {
@@ -314,6 +323,17 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       )
       const uploaded = controller.uploadAgentConfigSkillFile(skillId, body)
       sendJson(req, res, 200, agentConfigSkillFileUploadResponseSchema.parse(uploaded))
+      return true
+    }
+
+    const skillSourceSyncMatch = /^\/api\/agent-config\/skill-sources\/([^/]+)\/sync$/.exec(pathname)
+    if (skillSourceSyncMatch !== null && controller.syncAgentConfigSkillSource !== undefined) {
+      if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      assertCanWrite(workspaceInfo, '同步 Skill 仓库源')
+      const sourceId = decodeURIComponent(skillSourceSyncMatch[1] as string)
+      const synced = await controller.syncAgentConfigSkillSource(sourceId)
+      if (synced.changed) uiHub.agentConfigChanged(synced.rev)
+      sendJson(req, res, 200, agentConfigSkillSourceSyncResponseSchema.parse(synced))
       return true
     }
 

@@ -128,9 +128,11 @@ jobs:
           pnpm typecheck
           pnpm check:privacy
           pnpm check:cycles
+          pnpm check:workflows
           pnpm lint
           pnpm exec vitest run \
             packages/protocol/src/releases.test.ts \
+            scripts/check-workflows.test.mjs \
             scripts/resolve-next-version.test.mjs \
             scripts/generate-changelog.test.mjs \
             scripts/build-release.test.mjs \
@@ -139,6 +141,8 @@ jobs:
             packages/broker/src/releases/directReleaseUpdate.test.ts \
             packages/broker/src/win/winNode.test.ts \
             apps/desktop/src/desktop.test.ts \
+            apps/desktop/src/desktopAutomation.test.ts \
+            apps/desktop/src/bundleManager.test.ts \
             apps/android/scripts/android.test.mjs \
             packages/web/src/App.updates.test.tsx \
             packages/web/src/mobile/mobileAndOnboarding.test.tsx
@@ -263,6 +267,7 @@ jobs:
       - name: Build macOS Desktop App (arm64 + x64)
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}
           CSC_LINK: ${{ secrets.APPLE_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.APPLE_CSC_KEY_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -279,6 +284,8 @@ jobs:
             ARGS+=(--unsigned)
           fi
           node "${ARGS[@]}"
+          cp scripts/install-desktop-mac.sh dist/desktop-mac/install-desktop-mac.sh
+          chmod +x dist/desktop-mac/install-desktop-mac.sh
 
       - name: Upload macOS Desktop artifacts
         uses: actions/upload-artifact@v4
@@ -311,6 +318,7 @@ jobs:
       - name: Build Windows Desktop App
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}
           CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         shell: pwsh
@@ -329,6 +337,52 @@ jobs:
         with:
           name: release-desktop-win-x64
           path: dist/desktop-win-x64/*
+
+  build-desktop-bundle:
+    name: Build Signed Cross-Platform Desktop OTA Bundle (macOS + Windows)
+    needs: [plan, verify]
+    if: ${{ needs.plan.outputs.should_release == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.0
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build & sign cross-platform Desktop OTA Bundle
+        env:
+          STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+        shell: bash
+        run: |
+          if [ -z "$STARHIVE_RELEASE_SIGNING_KEY" ]; then
+            echo "Missing repository secret STARHIVE_RELEASE_SIGNING_KEY" >&2
+            exit 1
+          fi
+          pnpm --filter @starhive/protocol build
+          pnpm --filter @starhive/release build
+          pnpm --filter @starhive/web-server build
+          pnpm --filter @starhive/broker build
+          node scripts/build-desktop-bundle.mjs \
+            --version "$RELEASE_VERSION" \
+            --out dist/desktop-bundle
+
+      - name: Upload Desktop OTA Bundle artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-bundle
+          path: dist/desktop-bundle/*
 
   build-android:
     name: Build Android Pure Client APK (arm64-v8a)
@@ -427,6 +481,7 @@ jobs:
       - build-node-win
       - build-desktop-mac
       - build-desktop-win
+      - build-desktop-bundle
       - build-android
     if: ${{ needs.plan.outputs.should_release == 'true' }}
     permissions:
@@ -471,6 +526,14 @@ jobs:
             ARGS+=(--from-ref "$PREVIOUS_TAG")
           fi
           node scripts/generate-changelog.mjs "${ARGS[@]}"
+          cat <<'EOF' >> dist/release-notes.md
+
+          ### macOS 桌面端一键安装 / 升级（免 Gatekeeper 拦截）
+          ```bash
+          curl -fsSL https://github.com/grassX1998/starhive/releases/latest/download/install-desktop-mac.sh | bash
+          ```
+          若通过浏览器手动下载 `.dmg`，拖入 `/Applications` 后执行一次 `xattr -dr com.apple.quarantine /Applications/Starhive.app` 即可，后续版本支持应用内自动更新。
+          EOF
 
       - name: Publish GitHub Release
         env:

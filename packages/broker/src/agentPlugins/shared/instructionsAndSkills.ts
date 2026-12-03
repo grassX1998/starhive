@@ -2,6 +2,7 @@ import {
   SYSTEM_SKILLS,
   isBuiltinSkillEnabledInEffective,
   renderSystemSkillBrief,
+  yamlQuotedString,
   type AgentText,
   type ChatEngine,
   type EffectiveAgentConfig,
@@ -60,7 +61,7 @@ export function skillFiles(skill: Skill, blobs: ReadonlyMap<string, Buffer>): Re
 }
 
 export function skillMarkdown(skill: Pick<Skill, 'name' | 'description'>, body: string): string {
-  return `---\nname: ${skill.name}\ndescription: ${skill.description}\n---\n\n${body}\n`
+  return `---\nname: ${yamlQuotedString(skill.name)}\ndescription: ${yamlQuotedString(skill.description)}\n---\n\n${body}\n`
 }
 
 /** 注入已启用的系统内置 Skills（若用户未定义同名 skill），避免与用户配置互相覆盖。 */

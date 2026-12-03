@@ -90,7 +90,8 @@ export function resolveSafeStaticPath(webDir: string, pathname: string): string 
 export async function handleDesktopProtocolRequest(
   request: Request,
   options: {
-    webDir: string
+    webDir?: string
+    getWebDir?: () => string
     splashHtmlPath?: string
     getTarget: () => DesktopBackendTarget | null
   },
@@ -135,7 +136,8 @@ export async function handleDesktopProtocolRequest(
   if (method !== 'GET' && method !== 'HEAD') {
     return new Response('Method Not Allowed', { status: 405 })
   }
-  const filePath = resolveSafeStaticPath(options.webDir, url.pathname)
+  const activeWebDir = options.getWebDir?.() ?? options.webDir ?? ''
+  const filePath = resolveSafeStaticPath(activeWebDir, url.pathname)
   if (filePath === null) {
     return new Response('Not Found', { status: 404 })
   }

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve as resolvePath } from 'node:path'
+import { join, resolve as resolvePath } from 'node:path'
 
 import {
   ENGINE_NAMES,
@@ -31,6 +31,7 @@ import type { AgentRuntimeProvider, EngineRuntime, EngineRuntimePin, EngineRunti
 import type { EngineManager } from '../engines/installer.js'
 import type { SystemEngineProbe } from '../engines/system.js'
 import { silentLogger, type Logger } from '../log.js'
+import { syncAgyGlobalSkills } from './agyGlobalSkills.js'
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
 import { listHostLlmModels, resolveHostLlmRoute, type ResolvedHostLlmRoute } from './hostLlmRoute.js'
 import { describeError, redact, runModelConnectivityTest, sanitizeMessage } from './modelTest.js'
@@ -40,7 +41,7 @@ import {
   renderEngine,
   renderSystemInstructions,
   resolveEngineProvider,
-  type RenderedEngine,
+  writeRenderedFiles,
 } from './render.js'
 import { scanLocalConfigs } from './scan.js'
 
@@ -115,31 +116,6 @@ const SYSTEM_INSTRUCTIONS_FILE = 'agy-instructions.md'
 const REV_PATTERN = /^\d+$/
 const DEFAULT_SCAN_TTL_MS = 10 * 60 * 1000
 const DEFAULT_MODEL_TEST_TIMEOUT_MS = 10_000
-
-function safeSegmentPath(root: string, relative: string): string {
-  if (relative === '' || relative.startsWith('/') || relative.includes('\\') || relative.includes('\0')) {
-    throw new AgentConfigError('INTERNAL', `unsafe rendered path: ${relative}`)
-  }
-  const segments = relative.split('/')
-  for (const segment of segments) {
-    if (segment === '' || segment === '.' || segment === '..') {
-      throw new AgentConfigError('INTERNAL', `unsafe rendered path: ${relative}`)
-    }
-  }
-  const target = resolvePath(root, ...segments)
-  if (!target.startsWith(`${resolvePath(root)}/`)) {
-    throw new AgentConfigError('INTERNAL', `rendered path escapes config dir: ${relative}`)
-  }
-  return target
-}
-
-async function writeRenderedFiles(root: string, rendered: RenderedEngine): Promise<void> {
-  for (const file of rendered.files) {
-    const target = safeSegmentPath(root, file.path)
-    await mkdir(dirname(target), { recursive: true, mode: 0o755 })
-    await writeFile(target, file.data, { mode: file.executable ? 0o755 : 0o644 })
-  }
-}
 
 export function createAgentConfigManager(options: AgentConfigManagerOptions): AgentConfigManager {
   const logger = options.logger ?? silentLogger
@@ -334,6 +310,15 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       currentFingerprint = fingerprint
       secrets = incoming
       secretsSynced = true
+      await syncAgyGlobalSkills({
+        stateDir,
+        rev,
+        ...(home !== undefined ? { home } : {}),
+        agyEnabled: isSystemEngineEnabled(config, 'agy'),
+        logger,
+      }).catch(error => {
+        logger.warn(`sync agy global skills failed: ${describeError(error)}`)
+      })
       await gcRevs().catch(error => {
         logger.warn(`agent config gc failed: ${describeError(error)}`)
       })
