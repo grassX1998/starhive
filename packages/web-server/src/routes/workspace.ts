@@ -26,12 +26,14 @@ import {
   hasAgentConfigV4,
   hasAgentConfigV5,
   hasAgentConfigV6,
+  hasAgentConfigV7,
   hasEnginesV2,
   parseFeatureHeader,
   preserveAgentConfigV3OnLegacyPut,
   preserveAgentConfigV4OnLegacyPut,
   preserveAgentConfigV5OnLegacyPut,
   preserveAgentConfigV6OnLegacyPut,
+  preserveAgentConfigV7OnLegacyPut,
   preserveSystemEnginesOnLegacyPut,
   projectAgentConfigWithoutModels,
   projectAgentConfigWithoutSystemEngines,
@@ -39,6 +41,7 @@ import {
   projectAgentConfigWithoutV4,
   projectAgentConfigWithoutV5,
   projectAgentConfigWithoutV6,
+  projectAgentConfigWithoutV7,
   pruneSystemEngineDevices,
   releaseSourceUpdateRequestSchema,
   releaseSourceUpdateResponseSchema,
@@ -237,6 +240,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       const supportsAgentConfigV4 = hasAgentConfigV4(restFeatures)
       const supportsAgentConfigV5 = hasAgentConfigV5(restFeatures)
       const supportsAgentConfigV6 = hasAgentConfigV6(restFeatures)
+      const supportsAgentConfigV7 = hasAgentConfigV7(restFeatures)
 
       if (method === 'GET') {
         const full = controller.getAgentConfig()
@@ -246,6 +250,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         if (!supportsAgentConfigV4) config = projectAgentConfigWithoutV4(config)
         if (!supportsAgentConfigV5) config = projectAgentConfigWithoutV5(config)
         if (!supportsAgentConfigV6) config = projectAgentConfigWithoutV6(config)
+        if (!supportsAgentConfigV7) config = projectAgentConfigWithoutV7(config)
         const payload = config === full.config ? full : { ...full, config }
         sendJson(req, res, 200, agentConfigGetResponseSchema.parse(payload))
         return true
@@ -280,6 +285,9 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         }
         if (!supportsAgentConfigV6) {
           body.config = preserveAgentConfigV6OnLegacyPut(body.config, existing)
+        }
+        if (!supportsAgentConfigV7) {
+          body.config = preserveAgentConfigV7OnLegacyPut(body.config, existing)
         }
         const result = await controller.putAgentConfig(body)
         if (!result.ok) {
