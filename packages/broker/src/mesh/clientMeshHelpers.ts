@@ -23,6 +23,7 @@ import {
   WORKSPACE_AGENT_CONFIG_KEY,
   WorkspaceAgentConfigService,
 } from '../agentConfig/workspaceSync.js'
+import type { SkillSourcePeerTransport } from '../agentConfig/skillSyncRemote.js'
 import { readTrustKeys } from '../trust.js'
 import { PairSessionRegistry } from '../workspace/pairing.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
@@ -71,17 +72,30 @@ export function createBrokerZeroHubServices(input: {
   zeroHub: boolean
   workspace: WorkspaceRuntime | null
   agentConfig: AgentConfigManager | null
+  getPeerPool?: () => MtlsPeerPool | null
   meshOptions: BrokerClientOptions['mesh']
   logger: Logger
 }): {
   workspaceAgentConfig: WorkspaceAgentConfigService | null
   directReleases: BrokerDirectReleaseService | null
 } {
+  const getPeerTransport = (): SkillSourcePeerTransport | null => {
+    const pool = input.getPeerPool?.()
+    if (pool === null || pool === undefined) return null
+    return {
+      isOnline: id => pool.isOnline(id),
+      hasFeature: (id, feature) => pool.hasFeature(id, feature),
+      listOnlinePeerIds: () => pool.listConnectedPeers(),
+      getHostname: id => pool.getSummary(id)?.hostname,
+      request: (id, op, body, timeoutMs) => pool.request(id, op, body, timeoutMs),
+    }
+  }
   const workspaceAgentConfig =
     input.workspace !== null
       ? new WorkspaceAgentConfigService({
           workspace: input.workspace,
           agentConfigManager: input.agentConfig,
+          getPeerTransport,
           ...(input.root !== null ? { skillRepoCacheRoot: join(input.root, 'state', 'skill-repos') } : {}),
           logger: input.logger,
         })

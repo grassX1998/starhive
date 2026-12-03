@@ -16,6 +16,8 @@ import {
   engineUseMapPatchSchema,
   engineUseMapSchema,
   secretRefSchema,
+  skillEnvMapSchema,
+  skillEnvOverrideMapSchema,
 } from './common.js'
 import { skillRepoSourceSchema, skillSourceRefSchema } from './skillSourceModel.js'
 
@@ -226,6 +228,10 @@ const skillObjectSchema = z
     engines: engineUseMapSchema,
     /** 只属于某台设备；其他设备解析时剔除。 */
     onlyDevice: nonEmptyStringSchema.max(128).optional(),
+    /** agentConfig.v6：多设备生效范围（与 onlyDevice 共存，解析时统一归一）。 */
+    onlyDevices: z.array(nonEmptyStringSchema.max(128)).max(256).optional(),
+    /** agentConfig.v6：全局默认配套环境变量与密钥引用。 */
+    env: skillEnvMapSchema.optional(),
     /** agentConfig.v5：若该 Skill 由 Git 仓库源托管同步，记录其来源。 */
     source: skillSourceRefSchema.optional(),
   })
@@ -418,10 +424,13 @@ const engineAuthOverrideFieldsSchema = engineAuthConfigSchema
 const modelOverrideFieldsSchema = modelServiceObjectSchema.omit({ models: true }).partial().strict()
 
 const skillOverrideFieldsSchema = skillObjectSchema
-  .omit({ id: true, onlyDevice: true, engines: true, source: true })
+  .omit({ id: true, onlyDevice: true, onlyDevices: true, engines: true, source: true, env: true })
   .partial()
+  .extend({
+    engines: engineUseMapPatchSchema.optional(),
+    env: skillEnvOverrideMapSchema.optional(),
+  })
   .strict()
-  .extend({ engines: engineUseMapPatchSchema.optional() })
 
 const mcpOverrideFieldsSchema = mcpServerObjectSchema
   .omit({ id: true, onlyDevice: true, engines: true })

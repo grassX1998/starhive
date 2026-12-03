@@ -221,11 +221,13 @@ export class BrokerClient {
       zeroHub: cfg.zeroHub,
       workspace: this.workspace,
       agentConfig: this.services.agentConfig,
+      getPeerPool: () => this.localWebService?.peerPool ?? this.subtaskPeerPool,
       meshOptions: cfg.meshOptions,
       logger: cfg.logger,
     })
     this.workspaceAgentConfig = zh.workspaceAgentConfig
     this.directReleases = zh.directReleases
+    this.runtime.setWorkspaceAgentConfig(this.workspaceAgentConfig)
 
     this.localProjects?.onChange(projects => {
       this.runtime.fanoutProjectsChanged(projects)

@@ -46,6 +46,8 @@ export interface ItemListRow {
   description: string
   tags?: ReactNode
   off?: boolean
+  unsubscribed?: boolean
+  group?: string
 }
 
 export function ItemList(props: {
@@ -57,6 +59,7 @@ export function ItemList(props: {
   onSelect: (id: string) => void
   onNew: () => void
 }): ReactNode {
+  let lastGroup: string | undefined
   return (
     <div className="ilist">
       <div className="lh">
@@ -69,21 +72,27 @@ export function ItemList(props: {
         </button>
       </div>
       <div className="lb">
-        {props.rows.map(row => (
-          <button
-            key={row.id}
-            type="button"
-            className={`it${props.selectedId === row.id ? ' cur' : ''}${row.off === true ? ' off' : ''}`}
-            aria-current={props.selectedId === row.id}
-            onClick={() => props.onSelect(row.id)}
-          >
-            <div className="t">
-              <span className="n">{row.name}</span>
-              {row.tags}
+        {props.rows.map(row => {
+          const showGroup = row.group !== undefined && row.group !== lastGroup
+          if (row.group !== undefined) lastGroup = row.group
+          return (
+            <div key={row.id}>
+              {showGroup ? <div className="it-group">{row.group}</div> : null}
+              <button
+                type="button"
+                className={`it${props.selectedId === row.id ? ' cur' : ''}${row.off === true ? ' off' : ''}${row.unsubscribed === true ? ' unsub' : ''}`}
+                aria-current={props.selectedId === row.id}
+                onClick={() => props.onSelect(row.id)}
+              >
+                <div className="t">
+                  <span className="n">{row.name}</span>
+                  {row.tags}
+                </div>
+                <div className="d">{row.description}</div>
+              </button>
             </div>
-            <div className="d">{row.description}</div>
-          </button>
-        ))}
+          )
+        })}
       </div>
     </div>
   )
