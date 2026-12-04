@@ -177,6 +177,9 @@ function createMockConnection(overrides?: {
     }),
     approveChat: vi.fn(async () => ({})),
     chatAnswer: vi.fn(async () => ({})),
+    makeDirectory: vi.fn(async () => ({})),
+    writeFileBytes: vi.fn(async () => ({})),
+    readFileBytes: vi.fn(async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47])),
   } as unknown as UiConnection
 
   return {
@@ -252,11 +255,128 @@ describe('HostAgentView', () => {
     })
     await waitFor(() => expect(screen.getByTestId('host-agent-streaming').textContent).toContain('当前一切正常。'))
 
-    // 底部栏切换模型
-    fireEvent.change(screen.getByLabelText('选择路由模型'), {
-      target: { value: 'magpie::claude-sonnet-4-5' },
-    })
+    // 底部栏弹出模型胶囊菜单切换模型
+    fireEvent.click(screen.getByRole('button', { name: '选择路由模型' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Claude Sonnet 4.5/ }))
     await waitFor(() => expect(mock.hostAgent.configure).toHaveBeenCalled())
+  })
+
+  it('支持粘贴图片上传发送、控制面工具展开明细与思考过程折叠展示', async () => {
+    const mock = createMockConnection({
+      subscribeImpl: async (_deviceId, scope) => ({
+        hostId: 'project:abc',
+        summary: {
+          hostId: 'project:abc',
+          scope,
+          title: 'starhive · Host Agent',
+          turnState: 'idle' as const,
+          modelSelection: {},
+          resolvedProviderId: 'magpie',
+          resolvedModel: 'claude-sonnet-4-5',
+          activeTasksCount: 1,
+          pendingDecisionsCount: 0,
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+          compression: {
+            estimatedTokens: 3200,
+            softBudgetTokens: 14000,
+            hardBudgetTokens: 24000,
+            compressedSpans: 0,
+            prunedToolResults: 0,
+            archiveDigestCount: 0,
+            memoryBytes: 0,
+          },
+          lastSeq: 2,
+          updatedAt: '2026-12-03T08:00:00.000Z',
+        },
+        board: {
+          generatedAt: '2026-12-03T08:00:00.000Z',
+          scope,
+          activeTasks: [],
+          pendingDecisions: [],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        },
+        entries: [
+          {
+            seq: 1,
+            at: '2026-12-03T07:59:00.000Z',
+            kind: 'user' as const,
+            text: '检查任务状态',
+          },
+          {
+            seq: 2,
+            at: '2026-12-03T07:59:10.000Z',
+            kind: 'assistant' as const,
+            text: '当前有 **1 个** 活跃任务。',
+            reasoning: '先查询活跃任务列表，再核对阻塞决策。',
+            toolCalls: [
+              {
+                callId: 'c-1',
+                name: 'list_tasks',
+                inputJson: '{}',
+                outputText: '[{"chatId":"t1"}]',
+              },
+              {
+                callId: 'c-2',
+                name: 'get_task_detail',
+                inputJson: '{"chatId":"t1"}',
+                outputText: '{"status":"running"}',
+              },
+            ],
+            usage: { inputTokens: 1200, outputTokens: 300, cacheReadTokens: 800 },
+            origin: 'user' as const,
+          },
+        ],
+        hasMore: false,
+      }),
+    })
+
+    render(
+      <HostAgentView
+        variant="column"
+        deviceId="dev-1"
+        device={{ ...ONLINE_DEVICE, home: '/home/dev' }}
+        scope={PROJECT_SCOPE}
+        title="starhive"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 控制面工具工作块可展开查看中文摘要与参数/输出
+    const workBlock = await screen.findByTestId('host-tool-work-block')
+    expect(workBlock.textContent).toContain('已调用 2 个控制面工具')
+    fireEvent.click(workBlock.querySelector('button.ctool-head')!)
+    expect(workBlock.textContent).toContain('查询活跃任务列表')
+    expect(workBlock.textContent).toContain('查看任务 t1 详情')
+
+    // 粘贴图片后自动上传并随发送携带 attachments
+    const textarea = screen.getByLabelText('向 Host Agent 发送消息')
+    const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2])], 'shot.png', {
+      type: 'image/png',
+    })
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        getData: () => '',
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => pngFile }],
+        files: [pngFile],
+      },
+    })
+
+    await waitFor(() => expect(mock.connection.writeFileBytes).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => {
+      expect(mock.hostAgent.send).toHaveBeenCalledWith(
+        'dev-1',
+        PROJECT_SCOPE,
+        '',
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'image', mimeType: 'image/png' }),
+        ]),
+      )
+    })
   })
 
   it('通过右上角轻量菜单按需打开定时任务、长期记忆并触发上下文压缩', async () => {

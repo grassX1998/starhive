@@ -2,13 +2,18 @@ import type {
   ChatApprovalDecision,
   DeviceSummary,
   EngineName,
+  HostAgentModelSelection,
   HostAgentScope,
+  HostAgentUsage,
 } from '@starhive/protocol'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
+import { readChatDraft, writeChatDraft } from '../../state/persistence'
+import { loadChatImagePreview, useChatImages } from '../chat/chatImages'
 import { DecisionDeck } from './DecisionDeck'
+import { HostAgentComposer } from './HostAgentComposer'
 import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
 import { HostAgentMessageList } from './HostAgentMessageList'
 import styles from './HostAgentView.module.css'
@@ -46,15 +51,24 @@ function formatCompactTokens(tokens: number): string {
   return String(tokens)
 }
 
+function sanitizeImageBucket(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '')
+  return cleaned.length > 0 ? `host-${cleaned.slice(-48)}` : 'host-agent'
+}
+
 /**
  * 嵌入式 Host Agent 对话视图：
  * - `column`：嵌入项目工作区左侧对话列（Project Host Agent）；
  * - `page`：嵌入主内容区（Device Host Agent）；
- * - 消息流遵循尾部首屏 + 向上无跳动分页加载历史 + 智能粘底；
+ * - 对齐常规 Chat 的消息流、控制面工具工作块、思考过程、多模态图片粘贴与 MD 预览体验；
  * - 待拍板决策与待审提案统一由 `DecisionDeck` 承载，与 Host Agent 运行态完全解耦。
  */
 export function HostAgentView(props: HostAgentViewProps): ReactNode {
-  const [draftText, setDraftText] = useState('')
+  const viewKey = scopeKeyOf(props.deviceId, props.scope)
+  const draftKey = `host:${viewKey}`
+
+  const [draftText, setDraftText] = useState(() => readChatDraft(draftKey))
+  const prevDraftKeyRef = useRef(draftKey)
   const [menuOpen, setMenuOpen] = useState(false)
   const [extrasModal, setExtrasModal] = useState<HostAgentExtrasKind | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
@@ -72,7 +86,15 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   })
   const state = props.session ?? internalSession
 
-  const viewKey = scopeKeyOf(props.deviceId, props.scope)
+  const imageBucket = sanitizeImageBucket(state.summary?.hostId ?? viewKey)
+  const images = useChatImages({
+    connection: props.connection,
+    deviceId: props.deviceId,
+    chatId: imageBucket,
+    home: props.device?.home,
+    onNotice: props.onToast,
+  })
+
   const scroll = useHostAgentScrollWindow({
     viewKey,
     entries: state.entries,
@@ -86,7 +108,17 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   useEffect(() => {
     setMenuOpen(false)
     setExtrasModal(null)
+    images.clear()
   }, [viewKey])
+
+  useEffect(() => {
+    if (prevDraftKeyRef.current !== draftKey) {
+      prevDraftKeyRef.current = draftKey
+      setDraftText(readChatDraft(draftKey))
+      return
+    }
+    writeChatDraft(draftKey, draftText)
+  }, [draftKey, draftText])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -106,6 +138,15 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     }
   }, [menuOpen])
 
+  const loadImage = useCallback(
+    (path: string, mimeType: string): Promise<string> => {
+      const conn = props.connection
+      if (conn === null) return Promise.reject(new Error('not connected'))
+      return loadChatImagePreview(conn, props.deviceId, path, mimeType)
+    },
+    [props.connection, props.deviceId],
+  )
+
   const conn = props.connection
   const isRunning = state.summary?.turnState === 'running'
   const actionDisabled = !ready || state.loading || state.busyAction || state.unsupported
@@ -117,19 +158,81 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   )
   const enabledCronsCount = state.crons.filter(item => item.enabled).length
 
-  const selectedModelValue =
-    state.summary?.modelSelection.providerId && state.summary?.modelSelection.model
-      ? `${state.summary.modelSelection.providerId}::${state.summary.modelSelection.model}`
-      : ''
+  const lastUsage = useMemo<HostAgentUsage | undefined>(() => {
+    for (let i = state.entries.length - 1; i >= 0; i -= 1) {
+      const e = state.entries[i]
+      if (e?.kind === 'assistant' && e.usage !== undefined) return e.usage
+    }
+    return undefined
+  }, [state.entries])
 
-  const handleSend = async (): Promise<void> => {
-    const text = draftText.trim()
-    if (!conn || !ready || !text) return
+  const lastUserMessage = useMemo(() => {
+    for (let i = state.entries.length - 1; i >= 0; i -= 1) {
+      const e = state.entries[i]
+      if (e?.kind === 'user' && (e.text.trim().length > 0 || (e.attachments?.length ?? 0) > 0)) {
+        return e
+      }
+    }
+    return undefined
+  }, [state.entries])
+
+  const sendPayload = async (
+    text: string,
+    attachments: typeof images.attachments,
+    clearInput: boolean,
+  ): Promise<void> => {
+    if (!conn || !ready) return
+    if (text.length === 0 && attachments.length === 0) return
     scroll.pinToBottom()
     const ok = await state.runAction(async () => {
-      await conn.hostAgent.send(props.deviceId, props.scope, text)
+      if (attachments.length > 0) {
+        await conn.hostAgent.send(props.deviceId, props.scope, text, attachments)
+      } else {
+        await conn.hostAgent.send(props.deviceId, props.scope, text)
+      }
     })
-    if (ok) setDraftText('')
+    if (ok && clearInput) {
+      setDraftText('')
+      images.clear()
+    }
+  }
+
+  const handleSend = async (): Promise<void> => {
+    if (images.uploading) return
+    await sendPayload(draftText.trim(), images.attachments, true)
+  }
+
+  const handleQuickPrompt = (prompt: string): void => {
+    if (actionDisabled || isRunning) {
+      setDraftText(prompt)
+      window.setTimeout(() => composerRef.current?.focus(), 10)
+      return
+    }
+    void sendPayload(prompt, [], false)
+  }
+
+  const handleSelectModel = (modelSelection: HostAgentModelSelection): void => {
+    if (!conn) return
+    void state.runAction(async isStillCurrent => {
+      const res = await conn.hostAgent.configure(props.deviceId, {
+        scope: props.scope,
+        modelSelection,
+      })
+      if (isStillCurrent()) state.setSummary(res.summary)
+    }, '已更新模型')
+  }
+
+  const handleCompress = (): void => {
+    if (!conn) return
+    void state.runAction(async isStillCurrent => {
+      const res = await conn.hostAgent.compress(props.deviceId, props.scope)
+      if (isStillCurrent()) {
+        state.setSummary(prev => (prev ? { ...prev, compression: res.compression } : prev))
+        props.onToast(
+          `已压缩上下文，当前约 ${formatCompactTokens(res.compression.estimatedTokens)} tokens`,
+        )
+      }
+    })
   }
 
   const handleApproveProposal = async (
@@ -295,18 +398,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
                 disabled={actionDisabled || isRunning}
                 onClick={() => {
                   setMenuOpen(false)
-                  if (!conn) return
-                  void state.runAction(async isStillCurrent => {
-                    const res = await conn.hostAgent.compress(props.deviceId, props.scope)
-                    if (isStillCurrent()) {
-                      state.setSummary(prev =>
-                        prev ? { ...prev, compression: res.compression } : prev,
-                      )
-                      props.onToast(
-                        `已压缩上下文，当前约 ${formatCompactTokens(res.compression.estimatedTokens)} tokens`,
-                      )
-                    }
-                  })
+                  handleCompress()
                 }}
               >
                 <span>压缩上下文</span>
@@ -342,12 +434,29 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             entries={state.entries}
             isRunning={isRunning}
             streamingText={state.streamingText}
+            streamingReasoning={state.streamingReasoning}
             liveTools={state.liveTools}
             olderSentinelRef={scroll.olderSentinelRef}
             onTriggerLoadOlder={scroll.triggerLoadOlder}
+            loadImage={loadImage}
+            onQuickPrompt={handleQuickPrompt}
+            {...(lastUserMessage !== undefined && !isRunning && ready
+              ? {
+                  onRetryLast: () =>
+                    void sendPayload(
+                      lastUserMessage.text,
+                      lastUserMessage.attachments ?? [],
+                      false,
+                    ),
+                }
+              : {})}
+            onDismissError={state.clearError}
             {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
             {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
             {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
+            {...(props.onInspectProposal !== undefined
+              ? { onInspectProposal: props.onInspectProposal }
+              : {})}
           />
         </div>
 
@@ -365,9 +474,10 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         ) : null}
       </div>
 
-      {online && !state.unsupported && (pendingDecisions.length > 0 || pendingProposals.length > 0) ? (
+      {online && !state.unsupported ? (
         <div className={styles.inlineDock} data-testid="host-agent-inline-dock">
           <DecisionDeck
+            key={viewKey}
             decisions={pendingDecisions}
             proposals={pendingProposals}
             disabled={decisionDisabled}
@@ -393,105 +503,51 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         </div>
       ) : null}
 
-      <div className={styles.composerWrap}>
-        <div className={styles.composerBox}>
-          <textarea
-            ref={composerRef}
-            aria-label="向 Host Agent 发送消息"
-            className={styles.composerInput}
-            rows={2}
-            value={draftText}
-            disabled={!ready || state.unsupported}
-            placeholder={
-              !online
-                ? '设备离线'
-                : state.unsupported
-                  ? '升级设备 broker 后可用'
-                  : props.scope.kind === 'device'
-                    ? '向设备 Host Agent 下达指令…（Enter 发送，Shift+Enter 换行）'
-                    : '向项目 Host Agent 下达指令…（Enter 发送，Shift+Enter 换行）'
-            }
-            onChange={event => setDraftText(event.target.value)}
-            onKeyDown={event => {
-              if (
-                event.key === 'Enter' &&
-                !event.shiftKey &&
-                !event.nativeEvent.isComposing
-              ) {
-                event.preventDefault()
-                if (!actionDisabled && !isRunning && draftText.trim()) {
-                  void handleSend()
-                }
-              }
-            }}
-          />
-          <div className={styles.composerBar}>
-            <select
-              aria-label="选择路由模型"
-              className={styles.modelSelect}
-              value={selectedModelValue}
-              disabled={actionDisabled}
-              onChange={event => {
-                if (!conn) return
-                const raw = event.target.value
-                const [providerId, model] = raw.split('::')
-                void state.runAction(async isStillCurrent => {
-                  const res = await conn.hostAgent.configure(props.deviceId, {
-                    scope: props.scope,
-                    modelSelection: providerId && model ? { providerId, model } : {},
-                  })
-                  if (isStillCurrent()) state.setSummary(res.summary)
-                }, '已更新模型')
-              }}
-            >
-              <option value="">
-                自动路由（{state.summary?.resolvedModel ?? '默认'}）
-              </option>
-              {state.models.map(m => (
-                <option key={`${m.providerId}::${m.model}`} value={`${m.providerId}::${m.model}`}>
-                  {m.providerName} · {m.label ?? m.model}
-                </option>
-              ))}
-            </select>
-
-            {isRunning ? (
-              <button
-                type="button"
-                className={`${styles.btn} ${styles.btnDanger}`}
-                disabled={!ready}
-                onClick={() => {
-                  if (!conn) return
-                  void state.runAction(async () => {
-                    await conn.hostAgent.abort(props.deviceId, props.scope)
-                  }, '已中止')
-                }}
-              >
-                停止
-              </button>
-            ) : (
-              <button
-                type="button"
-                className={`${styles.btn} ${styles.btnPrimary}`}
-                disabled={actionDisabled || !draftText.trim()}
-                onClick={() => void handleSend()}
-              >
-                发送
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
+      <HostAgentComposer
+        scopeKind={props.scope.kind}
+        online={online}
+        ready={ready}
+        unsupported={state.unsupported}
+        isRunning={isRunning}
+        actionDisabled={actionDisabled}
+        draftText={draftText}
+        textareaRef={composerRef}
+        images={images.images}
+        uploadingImages={images.uploading}
+        readyImageCount={images.attachments.length}
+        models={state.models}
+        modelSelection={state.summary?.modelSelection}
+        resolvedModel={state.summary?.resolvedModel}
+        resolvedProviderId={state.summary?.resolvedProviderId}
+        compression={state.summary?.compression}
+        lastUsage={lastUsage}
+        onDraftChange={setDraftText}
+        onPasteImages={images.add}
+        onRemoveImage={images.remove}
+        onSend={() => void handleSend()}
+        onAbort={() => {
+          if (!conn) return
+          void state.runAction(async () => {
+            await conn.hostAgent.abort(props.deviceId, props.scope)
+          }, '已中止')
+        }}
+        onSelectModel={handleSelectModel}
+        onCompress={handleCompress}
+      />
 
       {extrasModal !== null ? (
         <HostAgentExtrasModal
           kind={extrasModal}
           title={props.title}
           scope={props.scope}
+          {...(baseDir !== undefined ? { baseDir } : {})}
           disabled={actionDisabled}
           jobs={state.crons}
           recentRuns={state.recentRuns}
           proposals={state.proposals}
           memoryDraft={state.memoryDraft}
+          loadImage={loadImage}
+          {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
           onMemoryChange={state.setMemoryDraft}
           onSaveMemory={async () => {
             if (!conn) return

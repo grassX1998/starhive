@@ -17,6 +17,7 @@ interface ParsedActivity {
 
 const SOURCE_META: Record<string, { tag: string; tone: ParsedActivity['tone'] }> = {
   'task.decision_needed': { tag: '待拍板', tone: 'warn' },
+  'task.decision_resolved': { tag: '已处理', tone: 'ok' },
   'task.completed': { tag: '已完成', tone: 'ok' },
   'task.pr_merged': { tag: '已合并', tone: 'ok' },
   'task.ci_failed': { tag: 'CI 失败', tone: 'err' },

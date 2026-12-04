@@ -480,4 +480,124 @@ describe('HostAgentManager integration (Round 3)', () => {
 
     manager.stop()
   })
+
+  it('persists image attachments, streams reasoning, computes previewText, and syncs subtask approval_res to Project & Device hosts', async () => {
+    const root = makeRoot()
+    const imgDir = join(root, 'state', 'chat-images')
+    mkdirSync(imgDir, { recursive: true })
+    const imgPath = join(imgDir, 'sample.png')
+    const pngBytes = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000000020001e221bc330000000049454e44ae426082',
+      'hex',
+    )
+    writeFileSync(imgPath, pngBytes)
+
+    // 预置一个归属于 /workspace/app-a 的任务 chat meta，以便 decisionSync 归属到项目 Host
+    const chatId = 'task-sync-1'
+    const chatDir = join(root, 'state', 'chats', chatId)
+    mkdirSync(chatDir, { recursive: true })
+    writeFileSync(
+      join(chatDir, 'meta.json'),
+      JSON.stringify({
+        chatId,
+        kind: 'task',
+        engine: 'claude',
+        mode: 'default',
+        cwd: '/workspace/app-a/.worktrees/t1',
+        projectPath: '/workspace/app-a',
+        title: '修复部署脚本',
+        createdAt: '2026-12-03T09:00:00.000Z',
+        updatedAt: '2026-12-03T09:00:00.000Z',
+      }),
+    )
+
+    const events: BrokerEvtBody<'hostAgent.event'>[] = []
+    let capturedImages: ReadonlyArray<{ mimeType: string; base64Data: string }> | undefined
+    let llmCalls = 0
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      hostname: 'dev-box',
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app-a'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: body => {
+        events.push(body)
+        return true
+      },
+      eventCoalesceWindowMs: 20,
+      streamImpl: async (_route, req) => {
+        llmCalls += 1
+        const lastUser = [...req.messages].reverse().find(m => m.role === 'user')
+        if (lastUser?.role === 'user') capturedImages = lastUser.images
+        req.onReasoningDelta?.('先看报错截图')
+        req.onTextDelta?.('已看到报错截图，马上处理')
+        return {
+          text: '已看到报错截图，马上处理',
+          reasoning: '先看报错截图',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 120, outputTokens: 20 },
+        }
+      },
+    })
+
+    const scope = { kind: 'project' as const, projectPath: '/workspace/app-a' }
+    await manager.sendUserMessageAndWait(scope, '帮我看看这个报错', undefined, [
+      { kind: 'image', path: imgPath, mimeType: 'image/png' },
+    ])
+
+    expect(capturedImages).toHaveLength(1)
+    expect(capturedImages?.[0]?.mimeType).toBe('image/png')
+    expect(capturedImages?.[0]?.base64Data).toBe(pngBytes.toString('base64'))
+
+    const sub = await manager.subscribeAgent(scope)
+    const userEntry = sub.entries.find(e => e.kind === 'user')
+    const assistantEntry = sub.entries.find(e => e.kind === 'assistant')
+    expect(userEntry?.kind === 'user' && userEntry.attachments?.[0]?.path).toBe(imgPath)
+    expect(assistantEntry?.kind === 'assistant' && assistantEntry.reasoning).toBe('先看报错截图')
+    expect(sub.summary.previewText).toContain('已看到报错截图')
+    expect(events.some(e => e.event.type === 'reasoning_delta')).toBe(true)
+
+    // 模拟用户在 subtask 会话内直接完成审批（approval_res）：不触发 LLM，但立即广播 Project & Device 状态并记录已处理动态
+    const beforeLlmCalls = llmCalls
+    const beforeEvtCount = events.length
+    manager.onChatEvent({
+      chatId,
+      seq: 20,
+      event: {
+        type: 'approval_res',
+        requestId: '0tlm22rj-42',
+        status: 'decided',
+        decision: 'once',
+        by: 'user',
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 60))
+
+    expect(llmCalls).toBe(beforeLlmCalls)
+    const newEvents = events.slice(beforeEvtCount)
+    expect(
+      newEvents.some(
+        e => e.scope.kind === 'project' && e.event.type === 'state_board',
+      ),
+    ).toBe(true)
+    expect(
+      newEvents.some(
+        e => e.scope.kind === 'device' && e.event.type === 'summary_updated',
+      ),
+    ).toBe(true)
+
+    const hist = await manager.getHistory(scope)
+    const resolvedEvt = hist.entries.find(
+      e => e.kind === 'system_event' && e.source === 'task.decision_resolved',
+    )
+    expect(resolvedEvt?.kind === 'system_event').toBe(true)
+    if (resolvedEvt?.kind === 'system_event') {
+      expect(resolvedEvt.summary).toContain('修复部署脚本')
+      expect(resolvedEvt.summary).toContain('允许本次')
+    }
+
+    manager.stop()
+  })
 })

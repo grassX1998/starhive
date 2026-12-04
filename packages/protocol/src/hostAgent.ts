@@ -4,13 +4,16 @@ import { modelProtocolSchema } from './agentConfigSchemas/model.js'
 import { chatQuestionSchema } from './chatSchemas/events.js'
 import {
   chatApprovalChoicesSchema,
+  chatAttachmentSchema,
   chatInteractionRequestKindSchema,
+  type ChatAttachment,
 } from './chatSchemas/primitives.js'
 import {
   filePathSchema,
   nonEmptyStringSchema,
   timestampSchema,
 } from './common.js'
+import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
 import {
   cronJobSchema,
   cronJobUpsertInputSchema,
@@ -219,6 +222,7 @@ export const hostAgentSummarySchema = z
     enabledCronsCount: z.number().int().nonnegative(),
     compression: hostAgentCompressionStatsSchema,
     lastSeq: z.number().int().nonnegative(),
+    previewText: z.string().max(240).optional(),
     updatedAt: timestampSchema,
   })
   .strict()
@@ -255,6 +259,7 @@ export const hostAgentTranscriptEntrySchema = z.discriminatedUnion('kind', [
       at: timestampSchema,
       kind: z.literal('user'),
       text: z.string().max(32_000),
+      attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_IMAGES_PER_MESSAGE).optional(),
     })
     .strict(),
   z
@@ -272,6 +277,7 @@ export const hostAgentTranscriptEntrySchema = z.discriminatedUnion('kind', [
       at: timestampSchema,
       kind: z.literal('assistant'),
       text: z.string().max(64_000),
+      reasoning: z.string().max(32_000).optional(),
       toolCalls: z.array(hostAgentToolCallInfoSchema).max(64).optional(),
       usage: hostAgentUsageSchema.optional(),
       origin: z.enum(['user', 'event']),
@@ -299,6 +305,12 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('text_delta'),
+      delta: z.string().max(16_000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('reasoning_delta'),
       delta: z.string().max(16_000),
     })
     .strict(),
@@ -449,12 +461,34 @@ export const hostAgentHistoryResponseSchema = z
   .strict()
 export type HostAgentHistoryResponse = z.infer<typeof hostAgentHistoryResponseSchema>
 
-export const hostAgentSendBodySchema = z
+export const hostAgentSendBodyObjectSchema = z
   .object({
     scope: hostAgentScopeSchema,
-    text: nonEmptyStringSchema.max(32_000),
+    text: z.string().max(32_000),
+    attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_IMAGES_PER_MESSAGE).optional(),
   })
   .strict()
+
+export function validateHostAgentSendBody(
+  body: { text: string; attachments?: readonly ChatAttachment[] | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  const images = body.attachments?.filter(a => a.kind === 'image').length ?? 0
+  if (body.text.trim().length === 0 && images === 0) {
+    ctx.addIssue({ code: 'custom', path: ['text'], message: 'text must not be empty without images' })
+  }
+  if (images > MAX_CHAT_IMAGES_PER_MESSAGE) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['attachments'],
+      message: `at most ${MAX_CHAT_IMAGES_PER_MESSAGE} images per message`,
+    })
+  }
+}
+
+export const hostAgentSendBodySchema = hostAgentSendBodyObjectSchema.superRefine(
+  validateHostAgentSendBody,
+)
 export const hostAgentSendResponseSchema = z
   .object({
     hostId: hostAgentIdSchema,
@@ -463,22 +497,11 @@ export const hostAgentSendResponseSchema = z
   .strict()
 export type HostAgentSendResponse = z.infer<typeof hostAgentSendResponseSchema>
 
-export const hostAgentAbortBodySchema = z
-  .object({
-    scope: hostAgentScopeSchema,
-  })
-  .strict()
+export const hostAgentAbortBodySchema = z.object({ scope: hostAgentScopeSchema }).strict()
 
-export const hostAgentCompressBodySchema = z
-  .object({
-    scope: hostAgentScopeSchema,
-  })
-  .strict()
+export const hostAgentCompressBodySchema = z.object({ scope: hostAgentScopeSchema }).strict()
 export const hostAgentCompressResponseSchema = z
-  .object({
-    hostId: hostAgentIdSchema,
-    compression: hostAgentCompressionStatsSchema,
-  })
+  .object({ hostId: hostAgentIdSchema, compression: hostAgentCompressionStatsSchema })
   .strict()
 export type HostAgentCompressResponse = z.infer<typeof hostAgentCompressResponseSchema>
 

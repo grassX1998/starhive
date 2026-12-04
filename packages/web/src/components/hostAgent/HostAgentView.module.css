@@ -6,7 +6,7 @@
     height: 100%;
     min-height: 0;
     min-width: 0;
-    background: var(--bg);
+    background: var(--chat-bg, var(--bg));
     color: var(--text);
     position: relative;
   }
@@ -17,7 +17,7 @@
     flex: 1;
     min-height: 0;
     width: 100%;
-    max-width: 820px;
+    max-width: 860px;
     margin: 0 auto;
   }
 
@@ -28,6 +28,7 @@
     height: 40px;
     padding: 0 12px;
     border-bottom: 1px solid var(--line);
+    background: var(--panel, var(--bg));
     flex: none;
     min-width: 0;
   }
@@ -428,8 +429,89 @@
   .msgAssistant {
     align-self: stretch;
     font-size: 13px;
-    line-height: 1.6;
+    line-height: 1.62;
     word-break: break-word;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .workWrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .msgFootUser {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .msgFootAssistant {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
+
+  .msgActionBtn {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    cursor: pointer;
+    opacity: 0.72;
+  }
+
+  .msgActionBtn:hover {
+    opacity: 1;
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .originTag {
+    font-size: 10.5px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: var(--sub);
+    border: 1px solid var(--line);
+    color: var(--muted);
+  }
+
+  .usageTag {
+    font-size: 11px;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .quickPrompts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: center;
+    margin-top: 8px;
+    max-width: 440px;
+  }
+
+  .quickChip {
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--card, var(--panel));
+    color: var(--text);
+    font-size: 12px;
+    padding: 5px 11px;
+    cursor: pointer;
+    transition: border-color 0.12s ease, background 0.12s ease;
+  }
+
+  .quickChip:hover {
+    border-color: var(--line-strong);
+    background: var(--hover);
   }
 
   .msgEvent {
@@ -444,12 +526,76 @@
   .msgError {
     align-self: stretch;
     font-size: 12px;
-    color: var(--danger, #ef4444);
-    background: rgba(239, 68, 68, 0.08);
-    border: 1px solid rgba(239, 68, 68, 0.25);
+    color: var(--err, #ef4444);
+    background: var(--errbg, rgba(239, 68, 68, 0.08));
+    border: 1px solid var(--errbd, rgba(239, 68, 68, 0.25));
     border-radius: 8px;
     padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .msgErrorBody {
     white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .msgErrorActions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .lightboxOverlay {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-modal, 60);
+    background: var(--scrim, rgba(0, 0, 0, 0.55));
+    backdrop-filter: blur(2px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+
+  .lightboxBox {
+    max-width: 92vw;
+    max-height: 90vh;
+    background: var(--card, var(--bg));
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    box-shadow: var(--sh);
+  }
+
+  .lightboxBar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--sub);
+  }
+
+  .lightboxPath {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lightboxImg {
+    display: block;
+    max-width: 90vw;
+    max-height: calc(90vh - 46px);
+    object-fit: contain;
+    background: var(--chat-bg, var(--bg));
   }
 
   .toolList {
@@ -486,6 +632,10 @@
     flex-direction: column;
     gap: 6px;
     flex: none;
+  }
+
+  .inlineDock:empty {
+    display: none;
   }
 
   .composerWrap {

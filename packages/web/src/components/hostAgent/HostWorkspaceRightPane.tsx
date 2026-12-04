@@ -1,10 +1,11 @@
 import type { EngineName, HostAgentScope } from '@starhive/protocol'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
 import { Splitter } from '../../layout'
 import { DEFAULT_WORKSPACE_LAYOUT, WORKSPACE_LIMITS } from '../../state/workspaceState'
+import { loadChatImagePreview } from '../chat/chatImages'
 import { HostCanvasView, type HostCanvasTabId } from './HostCanvasView'
 import { HostControlPanel } from './HostControlPanel'
 import { HostGovernancePanel } from './HostGovernancePanel'
@@ -136,6 +137,14 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
       }
     })
   }
+
+  const loadImage = useCallback(
+    (path: string, mimeType: string): Promise<string> => {
+      if (conn === null) return Promise.reject(new Error('not connected'))
+      return loadChatImagePreview(conn, props.deviceId, path, mimeType)
+    },
+    [conn, props.deviceId],
+  )
 
   return (
     <div className={styles.hostPane} data-testid="host-workspace-right-pane">
@@ -276,6 +285,7 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
             onCloseTab={closeCanvasTab}
             onOpenGovernance={() => props.onSideTabChange('governance')}
             {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+            loadImage={loadImage}
             onFocusDecision={props.onFocusDecision}
             onEnterTask={props.onEnterTask}
             onApproveProposal={handleApproveProposal}

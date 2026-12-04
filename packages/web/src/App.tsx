@@ -31,6 +31,7 @@ import { useAppConnection } from './hooks/useAppConnection'
 import { useAppHotkeysAndMenus } from './hooks/useAppHotkeysAndMenus'
 import { useAppShellActions } from './hooks/useAppShellActions'
 import { useDeviceChats } from './hooks/useDeviceChats'
+import { useDeviceHostAgents } from './hooks/useDeviceHostAgents'
 import { useDesktopClientUpdate } from './hooks/useDesktopClientUpdate'
 import { useDeviceOperations } from './hooks/useDeviceOperations'
 import { useEnabledEngines } from './hooks/useEnabledEngines'
@@ -279,6 +280,11 @@ export function App(props: AppProps): ReactNode {
       devices: ws.devices,
       projects: ws.projects,
     })
+  const { hostAgentsByDevice } = useDeviceHostAgents({
+    connection,
+    connectionOpen: state.connection === 'open',
+    devices: ws.devices,
+  })
   const worktreePathsByDevice = useMemo(() => {
     const map: Record<string, string[]> = {}
     for (const [deviceId, chats] of Object.entries(chatsByDevice)) {
@@ -424,6 +430,7 @@ export function App(props: AppProps): ReactNode {
           projectMarks={projectMarksByKey}
           projectChats={projectChatsByKey}
           deviceChats={chatsByDevice}
+          hostAgentsByDevice={hostAgentsByDevice}
           loadedChatDevices={loadedChatDevices}
           workspaces={ws.workspaces}
           projectOrder={projectOrder}

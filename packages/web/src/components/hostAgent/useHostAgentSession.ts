@@ -15,8 +15,12 @@ import type { UiConnection } from '../../conn/UiConnection'
 export interface ActiveToolStatus {
   callId: string
   name: string
+  inputJson?: string
+  outputText?: string
   done: boolean
   isError?: boolean
+  startedAt?: number
+  durationMs?: number
 }
 
 function normalizePath(p: string): string {
@@ -78,6 +82,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const [recentRuns, setRecentRuns] = useState<CronRunRecord[]>([])
   const [memoryDraft, setMemoryDraft] = useState('')
   const [streamingText, setStreamingText] = useState('')
+  const [streamingReasoning, setStreamingReasoning] = useState('')
   const [liveTools, setLiveTools] = useState<ActiveToolStatus[]>([])
   const [loading, setLoading] = useState(false)
   const [busyAction, setBusyAction] = useState(false)
@@ -114,6 +119,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setRecentRuns([])
     setMemoryDraft('')
     setStreamingText('')
+    setStreamingReasoning('')
     setLiveTools([])
     setErrorMsg(null)
     setUnsupported(false)
@@ -134,8 +140,8 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         const [subRes, getRes, propRes, cronRes] = await Promise.all([
           connection.hostAgent.subscribe(deviceId, reqScope, lastSeq),
           needMeta ? connection.hostAgent.get(deviceId, reqScope) : Promise.resolve(null),
-          connection.hostAgent.listProposals(deviceId, reqScope),
-          connection.hostAgent.listCrons(deviceId, reqScope),
+          connection.hostAgent.listProposals(deviceId, reqScope).catch(() => ({ proposals: [] })),
+          connection.hostAgent.listCrons(deviceId, reqScope).catch(() => ({ jobs: [], recentRuns: [] })),
         ])
         if (loadSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return
         setUnsupported(false)
@@ -156,6 +162,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         setRecentRuns(cronRes.recentRuns)
         if (opts.clearStream) {
           setStreamingText('')
+          setStreamingReasoning('')
           setLiveTools([])
         }
       } catch (err) {
@@ -232,19 +239,40 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         case 'turn_start':
           setSummary(prev => (prev ? { ...prev, turnState: 'running' } : prev))
           setStreamingText('')
+          setStreamingReasoning('')
           setLiveTools([])
           break
         case 'text_delta':
           setStreamingText(prev => prev + payload.delta)
           break
+        case 'reasoning_delta':
+          setStreamingReasoning(prev => prev + payload.delta)
+          break
         case 'tool_start':
-          setLiveTools(prev => [...prev, { callId: payload.callId, name: payload.name, done: false }])
+          setLiveTools(prev => [
+            ...prev,
+            {
+              callId: payload.callId,
+              name: payload.name,
+              inputJson: payload.inputJson,
+              done: false,
+              startedAt: Date.now(),
+            },
+          ])
           break
         case 'tool_end':
           setLiveTools(prev =>
             prev.map(t =>
               t.callId === payload.callId
-                ? { ...t, done: true, ...(payload.isError ? { isError: true } : {}) }
+                ? {
+                    ...t,
+                    done: true,
+                    outputText: payload.outputText,
+                    ...(t.startedAt !== undefined
+                      ? { durationMs: Math.max(0, Date.now() - t.startedAt) }
+                      : {}),
+                    ...(payload.isError ? { isError: true } : {}),
+                  }
                 : t,
             ),
           )
@@ -253,11 +281,23 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setEntries(prev => mergeEntriesBySeq(prev, [payload.entry]))
           if (payload.entry.kind === 'assistant' || payload.entry.kind === 'error') {
             setStreamingText('')
+            setStreamingReasoning('')
             setLiveTools([])
           }
           break
         case 'state_board':
           setBoard(payload.board)
+          setSummary(prev =>
+            prev
+              ? {
+                  ...prev,
+                  activeTasksCount: payload.board.activeTasks.length,
+                  pendingDecisionsCount: payload.board.pendingDecisions.length,
+                  pendingProposalsCount: payload.board.pendingProposalsCount,
+                  enabledCronsCount: payload.board.enabledCronsCount,
+                }
+              : prev,
+          )
           break
         case 'summary_updated':
           setSummary(payload.summary)
@@ -271,6 +311,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         case 'turn_end':
           setSummary(prev => (prev ? { ...prev, turnState: 'idle' } : prev))
           setStreamingText('')
+          setStreamingReasoning('')
           setLiveTools([])
           break
         case 'error':
@@ -325,10 +366,12 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     memoryDraft,
     setMemoryDraft,
     streamingText,
+    streamingReasoning,
     liveTools,
     loading,
     busyAction,
     errorMsg,
+    clearError: useCallback(() => setErrorMsg(null), []),
     unsupported,
     reloadAll,
     runAction,

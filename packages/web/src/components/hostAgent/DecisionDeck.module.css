@@ -77,6 +77,143 @@
     flex: none;
   }
 
+  .dotOk {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ok);
+    flex: none;
+  }
+
+  .modeBtn {
+    height: 21px;
+    padding: 0 7px;
+    border-radius: 5px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--muted);
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .modeBtn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .cardStack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+    max-height: 360px;
+    overflow-y: auto;
+    background: var(--sub);
+  }
+
+  .cardItem {
+    flex: none;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--card);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transition: box-shadow 0.2s ease, border-color 0.2s ease;
+  }
+
+  .cardItemFlash {
+    border-color: var(--warn-dot);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn-dot) 28%, transparent);
+  }
+
+  .statePill {
+    font-size: 10.5px;
+    font-weight: 550;
+    padding: 1px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+    flex: none;
+  }
+
+  .statePending {
+    background: var(--warnbg);
+    color: var(--warn);
+    border: 1px solid var(--warnbd);
+  }
+
+  .stateSubmitting {
+    background: color-mix(in srgb, var(--run) 12%, var(--card));
+    color: var(--run);
+    border: 1px solid color-mix(in srgb, var(--run) 32%, var(--line));
+  }
+
+  .stateResolved {
+    background: var(--okbg);
+    color: var(--ok);
+    border: 1px solid var(--okbd);
+  }
+
+  .stateSubtask {
+    background: color-mix(in srgb, var(--automerge, #0f766e) 12%, var(--card));
+    color: var(--automerge, #0f766e);
+    border: 1px solid color-mix(in srgb, var(--automerge, #0f766e) 32%, var(--line));
+  }
+
+  .mdSummary {
+    font-size: 12.5px;
+    color: var(--text);
+  }
+
+  .cardResolved {
+    padding: 8px 10px;
+    gap: 4px;
+    background: var(--card);
+  }
+
+  .resolvedRow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .resolvedCheck {
+    color: var(--ok);
+    font-weight: 700;
+    flex: none;
+  }
+
+  .kindResolved {
+    background: var(--bar);
+    color: var(--muted);
+    border: 1px solid var(--line);
+  }
+
+  .resolvedTime {
+    margin-left: auto;
+    font-size: 10.5px;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+    flex: none;
+  }
+
+  .resolvedDesc {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--muted);
+    padding-left: 16px;
+  }
+
+  .syncBanner {
+    background: color-mix(in srgb, var(--automerge, #0f766e) 10%, var(--card));
+    color: var(--automerge, #0f766e);
+    border-bottom: 1px solid color-mix(in srgb, var(--automerge, #0f766e) 24%, var(--line));
+  }
+
   .cnt {
     font-size: 10.5px;
     font-variant-numeric: tabular-nums;
@@ -153,10 +290,11 @@
   }
 
   .meta {
-    padding: 8px 12px 7px;
+    padding: 8px 10px 7px;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    gap: 5px 6px;
     border-bottom: 1px solid var(--line);
     background: var(--card);
     min-width: 0;
@@ -189,11 +327,17 @@
   }
 
   .identity {
-    flex: 1;
+    order: 3;
+    flex: 1 0 100%;
     min-width: 0;
     display: flex;
     align-items: baseline;
     gap: 6px;
+  }
+
+  .deckWide .identity {
+    order: 0;
+    flex: 1;
   }
 
   .taskName {
@@ -221,10 +365,15 @@
   }
 
   .metaActions {
+    margin-left: auto;
     display: inline-flex;
     align-items: center;
     gap: 4px;
     flex: none;
+  }
+
+  .deckWide .metaActions {
+    margin-left: 0;
   }
 
   .linkBtn {
