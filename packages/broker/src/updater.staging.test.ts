@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { addTrustKey } from './trust.js'
 import { createUpdater } from './updater.js'
 import { HostAgentManager } from './hostAgent/manager.js'
-import { hostIdForScope } from './hostAgent/store.js'
+import { DEVICE_HOST_ID } from './hostAgent/store.js'
 
 describe('updater atomic staging & env proxy password redaction', () => {
   const cleanups: Array<() => void> = []
@@ -271,7 +271,7 @@ describe('updater atomic staging & env proxy password redaction', () => {
       await new Promise(r => setTimeout(r, 20))
     }
     expect(exitCode).toBe(75)
-    const entries = hostAgent.store.readAllTranscript(hostIdForScope(scope))
+    const entries = hostAgent.store.readAllTranscript(DEVICE_HOST_ID)
     expect(entries.map(e => e.kind)).toEqual(['user', 'assistant'])
     expect(entries[1]?.kind === 'assistant' ? entries[1].text : '').toBe('热更新前优雅排空完成')
   })

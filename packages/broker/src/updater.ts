@@ -263,6 +263,8 @@ export function createUpdater(options: UpdaterOptions): Updater {
           redactProxyPassword(process.env.HTTPS_PROXY),
           redactProxyPassword(process.env.http_proxy),
           redactProxyPassword(process.env.HTTP_PROXY),
+          redactProxyPassword(process.env.all_proxy),
+          redactProxyPassword(process.env.ALL_PROXY),
         ])
       try {
         if (fetchImpl !== undefined) {

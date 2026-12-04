@@ -1,0 +1,312 @@
+import type {
+  ChatSummary,
+  DeviceSummary,
+  HostAgentReplyContext,
+  HostAgentScope,
+  Project,
+} from '@starhive/protocol'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+
+import type { UiConnection } from '../../conn/UiConnection'
+import { Splitter } from '../../layout'
+import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
+import { HostAgentView } from './HostAgentView'
+import type { HostCanvasTabId } from './HostCanvasView'
+import { HostWorkspaceRightPane, type HostSideTab } from './HostWorkspaceRightPane'
+import { useHostAgentSession } from './useHostAgentSession'
+
+const DEVICE_HOST_SCOPE: HostAgentScope = { kind: 'device' }
+
+export interface DeviceHostWorkspaceProps {
+  device: DeviceSummary
+  projects: readonly Project[]
+  deviceChats?: readonly ChatSummary[]
+  initialFocusProjectPath?: string | null
+  connection: UiConnection | null
+  connectionOpen: boolean
+  sidebarVisible: boolean
+  onShowSidebar: () => void
+  onOpenUpdates: () => void
+  onOpenProjectChat?: (projectKey: string, chatId: string) => void
+  onOpenProject?: (projectPath: string, nodeId?: string) => void
+  onOpenProjectFile?: (projectKey: string, filePath: string, line?: number) => void
+  onArchiveProjectChat?: (projectKey: string, chat: ChatSummary) => void
+  onToast: (message: string) => void
+}
+
+/**
+ * 单机唯一 Host Agent 三栏联动工作区：
+ * - 左栏：HostAgentView（对话流 + 顶部待确认任务锚点条 + 引用回复 + DecisionDeck）
+ * - 中栏：HostControlPanel / HostGovernancePanel（跨项目筛选、待确认 KPI、任务快捷操作、全机巡检与分层记忆）
+ * - 右栏：HostCanvasView（单预览画布：设备态势总览 / 当前选中任务进展 / 提案审阅 / 分层 memory.md / 巡检配置）
+ */
+export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode {
+  const { device, connection, connectionOpen, onToast } = props
+  const ready = connection !== null && connectionOpen && device.status === 'online'
+
+  const session = useHostAgentSession({
+    enabled: ready,
+    connection,
+    deviceId: device.deviceId,
+    scope: DEVICE_HOST_SCOPE,
+    onToast,
+  })
+
+  const [focusedProjectPath, setFocusedProjectPath] = useState<string | null>(
+    props.initialFocusProjectPath ?? null,
+  )
+  const [sideTab, setSideTab] = useState<HostSideTab>('control')
+  const [canvasTab, setCanvasTab] = useState<HostCanvasTabId>('overview')
+  const [chatWidth, setChatWidth] = useState<number>(440)
+  const [treeWidth, setTreeWidth] = useState<number>(280)
+  const [treeCollapsed, setTreeCollapsed] = useState(false)
+  const [narrow, setNarrow] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 960 : false,
+  )
+  const [mobilePane, setMobilePane] = useState<'chat' | 'panel'>('chat')
+
+  const [focusedDecisionKey, setFocusedDecisionKey] = useState<{ key: string; seq: number } | null>(
+    null,
+  )
+  const [externalReply, setExternalReply] = useState<{
+    replyTo: HostAgentReplyContext
+    seq: number
+  } | null>(null)
+  const [externalJumpSeq, setExternalJumpSeq] = useState<{ seq: number; nonce: number } | null>(
+    null,
+  )
+  const seqRef = useRef(0)
+
+  useEffect(() => {
+    setFocusedProjectPath(props.initialFocusProjectPath ?? null)
+  }, [device.deviceId, props.initialFocusProjectPath])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onResize = (): void => setNarrow(window.innerWidth < 960)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  const deviceProjects = useMemo(
+    () => props.projects.filter(p => p.deviceId === device.deviceId),
+    [props.projects, device.deviceId],
+  )
+  const managedPaths = useMemo(() => deviceProjects.map(p => p.path), [deviceProjects])
+
+  const findProjectKey = useCallback(
+    (projectPath: string): string | undefined => {
+      const norm = projectPath.replace(/[\\/]+$/, '')
+      const found = deviceProjects.find(p => p.path.replace(/[\\/]+$/, '') === norm)
+      return found !== undefined ? keyForProject(found) : undefined
+    },
+    [deviceProjects],
+  )
+
+  const handleEnterTask = useCallback(
+    (chatId: string, projectPath: string): void => {
+      const resolvedPath =
+        projectPath.trim() !== ''
+          ? projectPath
+          : session.board?.activeTasks.find(t => t.chatId === chatId)?.projectPath ??
+            props.deviceChats?.find(c => c.chatId === chatId)?.cwd ??
+            ''
+      const key = resolvedPath !== '' ? findProjectKey(resolvedPath) : undefined
+      if (key !== undefined && props.onOpenProjectChat !== undefined) {
+        props.onOpenProjectChat(key, chatId)
+      } else {
+        onToast(`未找到对应的托管项目：${resolvedPath || chatId}`)
+      }
+    },
+    [findProjectKey, props.deviceChats, props.onOpenProjectChat, session.board?.activeTasks, onToast],
+  )
+
+  const handleOpenFile = useCallback(
+    (filePath: string, line?: number, projectPath?: string): void => {
+      const targetProj = projectPath ?? focusedProjectPath ?? deviceProjects[0]?.path
+      if (targetProj === undefined) return
+      const key = findProjectKey(targetProj)
+      if (key !== undefined && props.onOpenProjectFile !== undefined) {
+        props.onOpenProjectFile(key, filePath, line)
+      }
+    },
+    [deviceProjects, findProjectKey, focusedProjectPath, props.onOpenProjectFile],
+  )
+
+  const handleArchiveTask = useCallback(
+    (chatId: string, projectPath: string): void => {
+      const key = findProjectKey(projectPath)
+      const chat = props.deviceChats?.find(c => c.chatId === chatId)
+      if (key !== undefined && chat !== undefined && props.onArchiveProjectChat !== undefined) {
+        props.onArchiveProjectChat(key, chat)
+      }
+    },
+    [findProjectKey, props.deviceChats, props.onArchiveProjectChat],
+  )
+
+  const triggerFocusDecision = useCallback(
+    (key: string) => {
+      seqRef.current += 1
+      setFocusedDecisionKey({ key, seq: seqRef.current })
+      if (narrow) setMobilePane('chat')
+    },
+    [narrow],
+  )
+
+  const triggerLocateReport = useCallback(
+    (seq: number) => {
+      seqRef.current += 1
+      setExternalJumpSeq({ seq, nonce: seqRef.current })
+      if (narrow) setMobilePane('chat')
+    },
+    [narrow],
+  )
+
+  const triggerQuickReply = useCallback(
+    (replyTo: HostAgentReplyContext) => {
+      seqRef.current += 1
+      setExternalReply({ replyTo, seq: seqRef.current })
+      if (narrow) setMobilePane('chat')
+    },
+    [narrow],
+  )
+
+  return (
+    <section
+      className={`proj-ws${narrow ? ' narrow' : ''}`}
+      data-testid="device-host-workspace"
+      style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
+    >
+      {narrow ? (
+        <div className="seg" role="tablist" aria-label="设备 Host 工作区视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobilePane === 'chat'}
+            className={mobilePane === 'chat' ? 'on' : ''}
+            onClick={() => setMobilePane('chat')}
+          >
+            对话与待确认
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobilePane === 'panel'}
+            className={mobilePane === 'panel' ? 'on' : ''}
+            onClick={() => setMobilePane('panel')}
+          >
+            总控与画布
+          </button>
+        </div>
+      ) : null}
+
+      <div
+        style={{
+          display: 'flex',
+          flex: 1,
+          minHeight: 0,
+          minWidth: 0,
+          overflow: 'hidden',
+        }}
+      >
+        {!narrow || mobilePane === 'chat' ? (
+          <div
+            style={{
+              width: narrow ? '100%' : chatWidth,
+              minWidth: narrow ? 0 : WORKSPACE_LIMITS.chatWidth.min,
+              maxWidth: narrow ? '100%' : '56%',
+              flexShrink: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              minHeight: 0,
+              overflow: 'hidden',
+              borderRight: narrow ? 'none' : '1px solid var(--line)',
+            }}
+          >
+            <HostAgentView
+              variant="column"
+              deviceId={device.deviceId}
+              device={device}
+              scope={DEVICE_HOST_SCOPE}
+              title={device.hostname}
+              connection={connection}
+              connectionOpen={connectionOpen}
+              session={session}
+              focusedDecisionKey={focusedDecisionKey}
+              focusedProjectPath={focusedProjectPath}
+              externalReply={externalReply}
+              externalJumpSeq={externalJumpSeq}
+              sidebarVisible={props.sidebarVisible}
+              onShowSidebar={props.onShowSidebar}
+              onOpenUpdates={props.onOpenUpdates}
+              onOpenTask={handleEnterTask}
+              {...(props.onOpenProject !== undefined
+                ? { onOpenProject: props.onOpenProject }
+                : {})}
+              onOpenFile={(path, line) => handleOpenFile(path, line)}
+              onInspectTask={chatId => {
+                setSideTab('control')
+                setCanvasTab(`task:${chatId}`)
+                if (narrow) setMobilePane('panel')
+              }}
+              onInspectProposal={id => {
+                setSideTab('control')
+                setCanvasTab(`proposal:${id}`)
+                if (narrow) setMobilePane('panel')
+              }}
+              onOpenGovernance={target => {
+                setSideTab('governance')
+                setCanvasTab(target)
+                if (narrow) setMobilePane('panel')
+              }}
+              onToast={onToast}
+            />
+          </div>
+        ) : null}
+
+        {!narrow ? (
+          <Splitter
+            orientation="vertical"
+            value={chatWidth}
+            min={WORKSPACE_LIMITS.chatWidth.min}
+            max={WORKSPACE_LIMITS.chatWidth.max}
+            onChange={setChatWidth}
+            label="调整 Host 对话列宽度"
+          />
+        ) : null}
+
+        {!narrow || mobilePane === 'panel' ? (
+          <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
+            <HostWorkspaceRightPane
+              projectName={device.hostname}
+              deviceId={device.deviceId}
+              scope={DEVICE_HOST_SCOPE}
+              managedProjects={managedPaths}
+              focusedProjectPath={focusedProjectPath}
+              onFocusedProjectChange={setFocusedProjectPath}
+              connection={connection}
+              ready={ready}
+              session={session}
+              sideTab={sideTab}
+              canvasTab={canvasTab}
+              treeCollapsed={treeCollapsed}
+              treeWidth={treeWidth}
+              onSideTabChange={setSideTab}
+              onCanvasTabChange={setCanvasTab}
+              onTreeWidth={setTreeWidth}
+              onToggleTree={() => setTreeCollapsed(v => !v)}
+              onShowTree={() => setTreeCollapsed(false)}
+              onFocusDecision={triggerFocusDecision}
+              onLocateReport={triggerLocateReport}
+              onQuickReplyTask={triggerQuickReply}
+              onEnterTask={handleEnterTask}
+              onArchiveTask={handleArchiveTask}
+              onOpenFile={handleOpenFile}
+              onToast={onToast}
+            />
+          </div>
+        ) : null}
+      </div>
+    </section>
+  )
+}

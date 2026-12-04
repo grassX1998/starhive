@@ -333,9 +333,50 @@ export class UiRpcFacade {
     deviceId: string,
     chatId: string,
     force?: boolean,
-    options?: { archiveSubtasks?: boolean; forceSubtasks?: boolean },
+    options?: {
+      archiveSubtasks?: boolean
+      forceSubtasks?: boolean
+      keepBranch?: boolean
+      rollbackChanges?: boolean
+    },
   ): Promise<TaskArchiveResult> {
     return this.chatClient.archiveTask(deviceId, chatId, force, options)
+  }
+  projectInspect(
+    deviceId: string,
+    projectPath: string,
+  ): Promise<UiResBody<'project.inspect'>> {
+    return this.chatClient.projectInspect(deviceId, projectPath)
+  }
+  projectGitInit(
+    deviceId: string,
+    body: Omit<UiReqBody<'project.gitInit'>, 'deviceId'>,
+  ): Promise<UiResBody<'project.gitInit'>> {
+    return this.chatClient.projectGitInit(deviceId, body)
+  }
+  mergeTaskLocal(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.mergeLocal'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.mergeLocal'>> {
+    return this.chatClient.mergeTaskLocal(deviceId, body)
+  }
+  taskNonGitDiff(
+    deviceId: string,
+    chatId: string,
+  ): Promise<UiResBody<'task.nonGitDiff'>> {
+    return this.chatClient.taskNonGitDiff(deviceId, chatId)
+  }
+  taskRollback(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.rollback'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.rollback'>> {
+    return this.chatClient.taskRollback(deviceId, body)
+  }
+  taskApplyCopy(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.applyCopy'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.applyCopy'>> {
+    return this.chatClient.taskApplyCopy(deviceId, body)
   }
   stopChatTask(
     deviceId: string,

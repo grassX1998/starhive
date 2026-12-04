@@ -5,6 +5,7 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { retryWithBackoff, type RetryAttemptInfo } from '../shared/retry.js'
 import { streamHostLlm, type HostLlmFetch } from './llmClient.js'
 import type {
   HostAgentLoopHooks,
@@ -22,6 +23,21 @@ const MAX_TOOL_OUTPUT_CHARS = 12_000
 const MAX_TOOL_INPUT_HOOK_CHARS = 16_000
 const MAX_TOOL_CALL_ID_CHARS = 128
 const MAX_TOOL_NAME_CHARS = 64
+
+export interface HostLoopRetryInfo extends RetryAttemptInfo {
+  /** 失败尝试已通过 onTextDelta 推送、需由展示层丢弃的字符数。 */
+  discardChars: number
+}
+
+/** 轮次级有界自动重试：仅包裹单步 LLM 调用（工具执行不重放），整轮共享 `delaysMs.length` 次预算。 */
+export interface HostLoopRetryOptions {
+  delaysMs: readonly number[]
+  isRetryable: (error: unknown) => boolean
+  /** 取消后续自动重试（如用户切换模型），被触发后失败直接上抛。 */
+  cancelSignal?: AbortSignal
+  onRetry?: (info: HostLoopRetryInfo) => void
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+}
 
 export interface RunHostAgentLoopOptions {
   hostId: string
@@ -41,6 +57,7 @@ export interface RunHostAgentLoopOptions {
   fetchImpl?: HostLlmFetch
   /** 可选注入，供单测直接 mock 流式响应。 */
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
+  retry?: HostLoopRetryOptions
 }
 
 function truncateToolOutput(text: string): string {
@@ -123,8 +140,16 @@ export async function runHostAgentLoop(
   const usedCallIds = new Set<string>()
   const totalUsage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
   const finalTextParts: string[] = []
+  const reasoningParts: string[] = []
   let steps = 0
+  let retriesUsed = 0
   let hasExecutedMutation = false
+  const retry = options.retry
+  const retryDelays = retry?.delaysMs ?? []
+  const retrySignal =
+    retry?.cancelSignal !== undefined
+      ? AbortSignal.any([options.signal, retry.cancelSignal])
+      : options.signal
 
   const emitSnapshot = (extraStepText = ''): void => {
     const parts =
@@ -137,15 +162,19 @@ export async function runHostAgentLoop(
     })
   }
 
-  const buildResult = (aborted: boolean): HostAgentLoopResult => ({
-    text: finalTextParts.join('\n\n').trim(),
-    toolCalls: recordedCalls,
-    usage: totalUsage,
-    steps,
-    aborted,
-    hasExecutedMutation,
-    newMessages,
-  })
+  const buildResult = (aborted: boolean): HostAgentLoopResult => {
+    const reasoning = reasoningParts.join('\n\n').trim()
+    return {
+      text: finalTextParts.join('\n\n').trim(),
+      ...(reasoning.length > 0 ? { reasoning } : {}),
+      toolCalls: recordedCalls,
+      usage: totalUsage,
+      steps,
+      aborted,
+      hasExecutedMutation,
+      newMessages,
+    }
+  }
 
   const callStream =
     options.streamImpl ??
@@ -158,9 +187,12 @@ export async function runHostAgentLoop(
     }
     steps += 1
     let stepText = ''
+    let stepReasoning = ''
     let response: LlmStreamResponse
-    try {
-      response = await callStream(options.route, {
+    const callOnce = (): Promise<LlmStreamResponse> => {
+      stepText = ''
+      stepReasoning = ''
+      return callStream(options.route, {
         systemPrefix: options.systemPrefix,
         messages: workingMessages,
         tools: toolSchemas,
@@ -171,10 +203,38 @@ export async function runHostAgentLoop(
           stepText += delta
           options.hooks?.onTextDelta?.(delta)
         },
+        onReasoningDelta: delta => {
+          stepReasoning += delta
+          options.hooks?.onReasoningDelta?.(delta)
+        },
       })
+    }
+    try {
+      response =
+        retry === undefined
+          ? await callOnce()
+          : await retryWithBackoff(callOnce, {
+              delaysMs: retryDelays.slice(retriesUsed),
+              isRetryable: retry.isRetryable,
+              signal: retrySignal,
+              onRetry: info => {
+                retriesUsed += 1
+                const discardChars = stepText.length
+                stepText = ''
+                stepReasoning = ''
+                retry.onRetry?.({
+                  ...info,
+                  attempt: retriesUsed,
+                  maxRetries: retryDelays.length,
+                  discardChars,
+                })
+              },
+              ...(retry.sleep !== undefined ? { sleep: retry.sleep } : {}),
+            })
     } catch (error) {
       if (options.signal.aborted) {
         if (stepText.trim().length > 0) finalTextParts.push(stepText.trim())
+        if (stepReasoning.trim().length > 0) reasoningParts.push(stepReasoning.trim())
         emitSnapshot()
         return buildResult(true)
       }
@@ -184,6 +244,10 @@ export async function runHostAgentLoop(
     accumulateUsage(totalUsage, response.usage)
     if (response.text.trim().length > 0) {
       finalTextParts.push(response.text.trim())
+    }
+    const effectiveReasoning = response.reasoning?.trim() ?? stepReasoning.trim()
+    if (effectiveReasoning.length > 0) {
+      reasoningParts.push(effectiveReasoning)
     }
     emitSnapshot()
 

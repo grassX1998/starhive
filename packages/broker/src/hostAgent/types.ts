@@ -1,10 +1,16 @@
 import type {
+  ChatImageMimeType,
   HostAgentScope,
   HostAgentToolCallInfo,
   HostAgentUsage,
 } from '@starhive/protocol'
 
 export type HostTurnOrigin = 'user' | 'event'
+
+export interface LlmImageBlock {
+  mimeType: ChatImageMimeType
+  base64Data: string
+}
 
 export interface LlmToolDefinition {
   name: string
@@ -30,6 +36,7 @@ export type LlmMessage =
   | {
       role: 'user'
       content: string
+      images?: readonly LlmImageBlock[]
     }
   | {
       role: 'user_tool_results'
@@ -50,10 +57,12 @@ export interface LlmStreamRequest {
   signal?: AbortSignal
   timeoutMs?: number
   onTextDelta?: (delta: string) => void
+  onReasoningDelta?: (delta: string) => void
 }
 
 export interface LlmStreamResponse {
   text: string
+  reasoning?: string
   toolCalls: LlmToolCall[]
   stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | 'unknown'
   usage: HostAgentUsage
@@ -97,6 +106,7 @@ export interface HostAgentLoopSnapshot {
 
 export interface HostAgentLoopHooks {
   onTextDelta?: (delta: string) => void
+  onReasoningDelta?: (delta: string) => void
   onToolStart?: (callId: string, name: string, inputJson: string) => void
   onToolEnd?: (callId: string, name: string, outputText: string, isError: boolean) => void
   onSnapshot?: (snapshot: HostAgentLoopSnapshot) => void
@@ -104,6 +114,7 @@ export interface HostAgentLoopHooks {
 
 export interface HostAgentLoopResult {
   text: string
+  reasoning?: string
   toolCalls: HostAgentToolCallInfo[]
   usage: HostAgentUsage
   steps: number

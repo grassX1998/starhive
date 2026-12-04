@@ -132,7 +132,7 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
         .map(line => line.trim())
         .filter(Boolean)
       if (remotes.length === 0) {
-        hooks?.onStage?.('fetch', 'warning', '未配置远端，改用本地引用')
+        hooks?.onStage?.('fetch', 'skipped', '无远端仓库，已改用本地分支')
       } else {
         let remoteName = remotes.includes('origin') ? 'origin' : remotes[0]!
         let remoteBranch = input.baseRef

@@ -350,6 +350,7 @@ export function buildChatSummary(
   if (meta.kind !== undefined) summary.kind = meta.kind
   if (meta.projectPath !== undefined) summary.projectPath = meta.projectPath
   if (meta.worktree !== undefined) summary.worktree = meta.worktree
+  if (meta.workspace !== undefined) summary.workspace = meta.workspace
   if (meta.archiveReason !== undefined) summary.archiveReason = meta.archiveReason
   if (meta.parentTask !== undefined) summary.parentTask = meta.parentTask
   if (meta.subtasks !== undefined && meta.subtasks.length > 0) summary.subtasks = meta.subtasks

@@ -46,16 +46,20 @@ export const BROKER_FEATURES = [
   'agentConfig.v5',
   'agentConfig.v6',
   'agentConfig.v7',
+  'agentConfig.v8',
   'engines.v1',
   'engines.v2',
   'chat.images.v1',
   'usage.v1',
   'tasks.v1',
+  'tasks.v2',
   'scm.v1',
   'subtasks.v1',
   'mesh.v1',
   'workspace.v1',
   'hostAgent.v1',
+  'hostAgent.v2',
+  'hostAgent.retry.v1',
 ] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
@@ -82,6 +86,12 @@ export function hasChatChildEventsV1(features: Iterable<string>): boolean {
 export function hasTasksV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('chat.v3') && set.has('tasks.v1')
+}
+
+/** 是否协商 tasks.v2（无远端 Git 本地闭环、无 Git 原地/副本隔离、项目能力探测与回滚，依赖 tasks.v1）。 */
+export function hasTasksV2(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return hasTasksV1(set) && set.has('tasks.v2')
 }
 
 /** 是否协商 scm.v1（Broker 侧远端凭据、Push/Fetch 与 PR/CI 监控）。 */
@@ -114,7 +124,7 @@ export function hasAgentConfigV5(features: Iterable<string>): boolean {
   return set.has('agentConfig.v5')
 }
 
-/** 是否协商 agentConfig.v6（Provider 代理模式与专用代理地址配置）。 */
+/** 是否协商 agentConfig.v6（Provider 代理配置与分协议连通测试）。 */
 export function hasAgentConfigV6(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('agentConfig.v6')
@@ -124,6 +134,33 @@ export function hasAgentConfigV6(features: Iterable<string>): boolean {
 export function hasAgentConfigV7(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('agentConfig.v7')
+}
+
+/** 是否协商 agentConfig.v8（Skill 仓库源按设备订阅/跨节点拉取、Skill 多设备与配套环境变量）。 */
+export function hasAgentConfigV8(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('agentConfig.v8')
+}
+
+/**
+ * 仅用于连接握手协商、不得写入签名 presence / Peer 目录的特性：
+ * 旧端 presence/目录 schema 的 features 为封闭枚举，写入新特性会令旧端整条记录校验失败；
+ * 握手头经 `parseFeatureHeader` 解析时旧端会静默忽略未知特性，因此握手协商是安全的。
+ */
+export const HANDSHAKE_ONLY_FEATURES: readonly BrokerFeature[] = [
+  'hostAgent.v2',
+  'hostAgent.retry.v1',
+]
+
+/** 过滤出可安全写入签名 presence / Peer 目录的特性集合。 */
+export function presenceSafeFeatures(features: readonly BrokerFeature[]): BrokerFeature[] {
+  return features.filter(feature => !HANDSHAKE_ONLY_FEATURES.includes(feature))
+}
+
+/** 是否协商 hostAgent.retry.v1（Host Agent 轮次级自动重试提示与 hostAgent.retry 手动重试，依赖 hostAgent.v1）。 */
+export function hasHostAgentRetryV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('hostAgent.v1') && set.has('hostAgent.retry.v1')
 }
 
 /** 是否协商 usage.v1（Token 与费用账本上报）。 */
@@ -148,6 +185,12 @@ export function hasWorkspaceV1(features: Iterable<string>): boolean {
 export function hasHostAgentV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return hasTasksV1(set) && set.has('hostAgent.v1')
+}
+
+/** 是否协商 hostAgent.v2（状态板透出后台子任务计数、PR Draft 与自动合并状态，依赖 hostAgent.v1）。 */
+export function hasHostAgentV2(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return hasHostAgentV1(set) && set.has('hostAgent.v2')
 }
 
 /** 已知 feature 名。 */

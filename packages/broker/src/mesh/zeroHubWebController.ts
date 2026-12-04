@@ -114,6 +114,27 @@ export function createZeroHubWebController(
       return { revoked: true, deviceId }
     },
 
+    async renameDevice(deviceId, name) {
+      if (router.getSummary(deviceId) === undefined) {
+        throw new BrokerRequestError('NOT_FOUND', `未找到目标设备：${deviceId}`)
+      }
+      const { systemHostname, customName } = await workspace.setDeviceCustomName(deviceId, name)
+      const latest = router.getSummary(deviceId)
+      if (latest === undefined) {
+        throw new BrokerRequestError('NOT_FOUND', `未找到目标设备：${deviceId}`)
+      }
+      const updated = {
+        ...latest,
+        hostname: customName ?? systemHostname,
+      }
+      uiHub.deviceStatus(updated)
+      return {
+        device: updated,
+        systemHostname,
+        customName,
+      }
+    },
+
     ...(agentConfig !== null
       ? {
           getAgentConfig: () => agentConfig.getResponse(),
@@ -173,6 +194,7 @@ export function createZeroHubWebController(
             for (const expired of directReleases.reapStaleUpdates()) {
               uiHub.updateStatus(expired)
             }
+            directReleases.clearSkippedVersion(target, resolved.version)
             const record = directReleases.recordUpdate({
               target,
               from: summary.version,

@@ -1,19 +1,24 @@
 import type {
   HostAgentScope,
+  HostAgentStreamEvent,
+  HostAgentSummary,
   HostAgentToolCallInfo,
   HostAgentTranscriptEntry,
+  HostAgentTurnState,
+  HostAgentUsage,
 } from '@starhive/protocol'
 
 import type { Logger } from '../log.js'
-import type {
+import {
   HostCheckpointStore,
-  HostPendingTurnRecord,
-  HostRecoveryState,
-  HostTurnCheckpoint,
-  HostTurnInterruptReason,
+  type HostPendingTurnRecord,
+  type HostRecoveryState,
+  type HostTurnCheckpoint,
+  type HostTurnInterruptReason,
 } from './checkpointStore.js'
-import type { HostControlEvent } from './eventBus.js'
-import { safeSliceChars } from './store.js'
+import type { HostControlEvent, HostEventBus } from './eventBus.js'
+import type { HostAgentMetaRecord } from './store.js'
+import { safeSliceChars } from './storeHelpers.js'
 
 export const MAX_HOST_TURN_RESUME_ATTEMPTS = 2
 export const MAX_HOST_RECOVERY_AGE_MS = 24 * 60 * 60_000
@@ -268,6 +273,219 @@ export async function executeHostDrain(
   }
   hooks.flushEventBusAndQueues()
   hooks.finalizeStop()
+}
+
+export function mergeRecoveryToolCalls(
+  prior: readonly HostAgentToolCallInfo[],
+  next: readonly HostAgentToolCallInfo[],
+): HostAgentToolCallInfo[] {
+  if (prior.length === 0) return [...next]
+  if (next.length === 0) return [...prior]
+  return [...prior, ...next]
+}
+
+export function mergeRecoveryPartialText(prior: string, next: string): string {
+  const a = prior.trim()
+  const b = next.trim()
+  if (a.length === 0) return b
+  if (b.length === 0) return a
+  return `${a}\n\n${b}`
+}
+
+export async function emitShutdownInterruptState(input: {
+  hostId: string
+  scope: HostAgentScope
+  meta: HostAgentMetaRecord
+  usage?: HostAgentUsage
+  readMeta: (hostId: string) => HostAgentMetaRecord | null
+  buildSummary: (meta: HostAgentMetaRecord) => Promise<HostAgentSummary>
+  setTurnState: (hostId: string, state: HostAgentTurnState) => void
+  emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
+}): Promise<{ ok: false; text: string; aborted: true }> {
+  input.setTurnState(input.hostId, 'idle')
+  input.emit(input.hostId, input.scope, {
+    type: 'turn_end',
+    ...(input.usage !== undefined ? { usage: input.usage } : {}),
+    aborted: true,
+  })
+  const latestMeta = input.readMeta(input.hostId) ?? input.meta
+  const fallbackSummary: HostAgentSummary = {
+    hostId: latestMeta.hostId,
+    scope: latestMeta.scope,
+    title: latestMeta.title,
+    turnState: 'idle',
+    modelSelection: latestMeta.modelSelection,
+    activeTasksCount: 0,
+    pendingDecisionsCount: 0,
+    pendingProposalsCount: 0,
+    enabledCronsCount: 0,
+    compression: latestMeta.compression,
+    lastSeq: latestMeta.lastSeq,
+    updatedAt: latestMeta.updatedAt,
+  }
+  input.emit(input.hostId, input.scope, {
+    type: 'summary_updated',
+    summary: await input.buildSummary(latestMeta).catch(() => fallbackSummary),
+  })
+  return {
+    ok: false,
+    text: 'Broker 正在重启/更新，当前任务已保存断点并将在重启后自动续跑',
+    aborted: true,
+  }
+}
+
+export interface HostLifecycleHooks {
+  brokerRoot: string
+  eventBus: HostEventBus
+  now: () => Date
+  logger: Logger
+  isManagedScope: (scope: HostAgentScope) => boolean
+  isLlmConfigPendingSync: () => boolean
+  readAllTranscript: (hostId: string) => HostAgentTranscriptEntry[]
+  registerPendingSeqs: (hostId: string, seqs: readonly number[]) => void
+  clearPendingSeqs: (hostId: string, seqs: readonly number[]) => void
+  appendExhaustedRecovery: (checkpoint: HostTurnCheckpoint, text: string) => Promise<void>
+  resumeInterruptedTurn: (checkpoint: HostTurnCheckpoint) => Promise<void>
+  runPendingTurn: (pending: HostPendingTurnRecord) => Promise<void>
+  republishEvent: (event: HostControlEvent) => void
+  getActivePromises: () => readonly Promise<unknown>[]
+  abortAllActive: () => void
+  onFinalizeStop: () => void
+}
+
+/** 封装 Host Agent 启停生命周期：优雅排空、待处理队列落盘与重启自动恢复。 */
+export class HostAgentLifecycle {
+  readonly checkpoints: HostCheckpointStore
+  private readonly queuedTurns = new HostTurnQueueTracker()
+  private mode: 'active' | 'draining' | 'stopped' = 'active'
+  private interruptReason: HostTurnInterruptReason | null = null
+  private drainPromise: Promise<void> | null = null
+  private recoveryPromise: Promise<number> | null = null
+
+  constructor(private readonly hooks: HostLifecycleHooks) {
+    this.checkpoints = new HostCheckpointStore(hooks.brokerRoot)
+  }
+
+  get stopped(): boolean {
+    return this.mode === 'stopped'
+  }
+
+  get draining(): boolean {
+    return this.mode === 'draining'
+  }
+
+  get shutdownInterruptReason(): HostTurnInterruptReason | null {
+    return this.interruptReason
+  }
+
+  trackQueued(record: HostPendingTurnRecord): void {
+    this.queuedTurns.trackQueued(record)
+  }
+
+  untrackQueued(hostId: string, currentSeq: number): void {
+    this.queuedTurns.untrackQueued(hostId, currentSeq)
+  }
+
+  deferPending(record: HostPendingTurnRecord): void {
+    this.checkpoints.enqueuePendingTurn(record, this.hooks.now().toISOString())
+  }
+
+  deferEvents(hostId: string, scope: HostAgentScope, events: readonly HostControlEvent[]): void {
+    this.checkpoints.appendPendingEvents(hostId, scope, events, this.hooks.now().toISOString())
+  }
+
+  saveCheckpoint(cp: HostTurnCheckpoint): void {
+    this.checkpoints.setInterruptedTurn(cp, this.hooks.now().toISOString())
+  }
+
+  clearCheckpoint(hostId: string, currentSeq: number): void {
+    this.checkpoints.clearInterruptedTurn(hostId, currentSeq, this.hooks.now().toISOString())
+  }
+
+  start(): void {
+    void this.recoverPending().catch(error => {
+      this.hooks.logger.warn(`hostAgent startup recovery failed: ${String(error)}`)
+    })
+  }
+
+  onAgentConfigApplied(): void {
+    if (this.mode !== 'active' || this.recoveryPromise !== null) return
+    if (this.checkpoints.listAll().length === 0) return
+    this.start()
+  }
+
+  recoverPending(): Promise<number> {
+    if (this.recoveryPromise !== null) return this.recoveryPromise
+    if (this.hooks.isLlmConfigPendingSync()) {
+      if (this.checkpoints.listAll().length > 0) {
+        this.hooks.logger.info('hostAgent startup recovery deferred until agentConfig syncs')
+      }
+      return Promise.resolve(0)
+    }
+    this.recoveryPromise = recoverAllHostAgents({
+      checkpoints: this.checkpoints,
+      isManagedScope: this.hooks.isManagedScope,
+      isStoppedOrDraining: () => this.mode !== 'active',
+      now: this.hooks.now,
+      logger: this.hooks.logger,
+      readAllTranscript: this.hooks.readAllTranscript,
+      registerPendingSeqs: this.hooks.registerPendingSeqs,
+      clearPendingSeqs: this.hooks.clearPendingSeqs,
+      appendExhaustedRecovery: this.hooks.appendExhaustedRecovery,
+      resumeInterruptedTurn: this.hooks.resumeInterruptedTurn,
+      runPendingTurn: this.hooks.runPendingTurn,
+      republishEvent: this.hooks.republishEvent,
+    }).finally(() => {
+      this.recoveryPromise = null
+    })
+    return this.recoveryPromise
+  }
+
+  private flushToDisk(): void {
+    const nowIso = this.hooks.now().toISOString()
+    this.queuedTurns.flushQueuedToDisk(this.checkpoints, nowIso)
+    if (this.mode !== 'active') {
+      for (const batch of this.hooks.eventBus.drainAndStop()) {
+        this.checkpoints.appendPendingEvents(batch.hostId, batch.scope, batch.events, nowIso)
+      }
+    }
+  }
+
+  beginDrain(_reason: 'broker_updating' | 'broker_restarting' = 'broker_restarting'): void {
+    if (this.mode === 'active') this.mode = 'draining'
+    this.hooks.eventBus.pause()
+    this.queuedTurns.flushQueuedToDisk(this.checkpoints, this.hooks.now().toISOString())
+  }
+
+  drainAndStop(opts: HostAgentDrainOptions): Promise<void> {
+    if (this.drainPromise !== null) return this.drainPromise
+    this.drainPromise = executeHostDrain(opts, {
+      beginDrain: reason => this.beginDrain(reason),
+      getActivePromises: this.hooks.getActivePromises,
+      flushEventBusAndQueues: () => this.flushToDisk(),
+      abortAllForShutdown: reason => {
+        this.interruptReason = reason
+        this.hooks.abortAllActive()
+      },
+      finalizeStop: () => {
+        this.mode = 'stopped'
+        this.queuedTurns.clear()
+        this.hooks.onFinalizeStop()
+      },
+      logger: this.hooks.logger,
+    })
+    return this.drainPromise
+  }
+
+  stopSync(): void {
+    this.beginDrain('broker_restarting')
+    this.flushToDisk()
+    this.interruptReason = 'broker_restarting'
+    this.mode = 'stopped'
+    this.queuedTurns.clear()
+    this.hooks.abortAllActive()
+    this.hooks.onFinalizeStop()
+  }
 }
 
 /**

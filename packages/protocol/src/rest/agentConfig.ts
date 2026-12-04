@@ -41,6 +41,10 @@ export const agentConfigDeviceStatusSchema = z
     appliedRev: z.number().int().nonnegative().optional(),
     pendingRev: z.number().int().nonnegative().optional(),
     error: agentConfigAppliedErrorSchema.optional(),
+    /** agentConfig.v8：兼容旧字段名，标记该节点是否支持 Skill 按设备订阅/跨节点拉取/环境变量（旧客户端投影掉）。 */
+    supportsV6: z.boolean().optional(),
+    /** agentConfig.v8：标记该节点是否已升级支持 agentConfig.v8（未协商 v8 的旧客户端投影掉）。 */
+    supportsV8: z.boolean().optional(),
   })
   .strict()
 

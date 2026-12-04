@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 import { artifactKindSchema } from './artifacts.js'
-import { httpUrlSchema, nonEmptyStringSchema, timestampSchema } from './common.js'
+import { httpUrlSchema, nonEmptyStringSchema, proxyUrlSchema, timestampSchema } from './common.js'
 
 /** GitHub 仓库标识：`owner/repo`。 */
 export const githubRepoSchema = z
@@ -27,7 +27,7 @@ export const releaseSourceConfigSchema = z
       .min(MIN_RELEASE_POLL_INTERVAL_MS)
       .max(MAX_RELEASE_POLL_INTERVAL_MS),
     includePrerelease: z.boolean(),
-    proxyUrl: httpUrlSchema.optional(),
+    proxyUrl: proxyUrlSchema.optional(),
     hasToken: z.boolean(),
   })
   .strict()
@@ -47,7 +47,7 @@ export const releaseSourceUpdateRequestSchema = z
       .max(MAX_RELEASE_POLL_INTERVAL_MS)
       .optional(),
     includePrerelease: z.boolean().optional(),
-    proxyUrl: z.union([z.literal(''), httpUrlSchema]).optional(),
+    proxyUrl: z.union([z.literal(''), proxyUrlSchema]).optional(),
     token: z.string().max(1024).optional(),
   })
   .strict()

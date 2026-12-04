@@ -49,6 +49,12 @@ const MIME_MAP: Record<string, string> = {
   '.map': 'application/json; charset=utf-8',
 }
 
+const ALLOWED_DESKTOP_PERMISSIONS = new Set([
+  'clipboard-sanitized-write',
+  'clipboard-write',
+  'clipboard-read',
+])
+
 /** 严格导航白名单：仅允许停留在 `starhive-app://app`，彻底禁止 `file://` 等本地文件导航。 */
 export function isAllowedNavigationUrl(rawUrl: string): boolean {
   try {
@@ -64,6 +70,14 @@ export function isAllowedNavigationUrl(rawUrl: string): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * Electron 权限白名单：仅对主应用 `starhive-app://app` 放行剪贴板读写，
+ * 摄像头、麦克风、地理位置、通知等其余敏感权限及任何外部来源一律拒绝。
+ */
+export function isAllowedDesktopPermission(permission: string, requestingUrl: string): boolean {
+  return ALLOWED_DESKTOP_PERMISSIONS.has(permission) && isAllowedNavigationUrl(requestingUrl)
 }
 
 /** 安全解析 `starhive-app://app/...` 静态文件路径，严格防御目录穿越与符号链接越界。 */
@@ -98,6 +112,50 @@ export function resolveSafeStaticPath(webDir: string, pathname: string): string 
     return verifyWithinRoot(resolve(realRoot, 'index.html'))
   }
   return null
+}
+
+/**
+ * 桌面端 `/api/*` 写请求同源校验：
+ * - 显式拒绝任何非 `starhive-app://app` 的 `Origin`、`Sec-Fetch-Site` 或 `Referer`（防跨源 CSRF 与沙箱 iframe）；
+ * - 在 Electron 自定义协议 `protocol.handle` 下，Chromium 不会为非 HTTP(S) scheme 附带 `Sec-Fetch-Site`，
+ *   且同源 `fetch()` 可能省略 `Origin`，因此在确认无跨源头的前提下，除 `Origin === starhive-app://app` 与
+ *   `Sec-Fetch-Site === same-origin` 外，亦认可指向 `starhive-app://app` 的 `Referer` 或必须经同源/CORS
+ *   预检才能携带的自定义请求头（`x-starhive-features` / `x-requested-with`）。
+ */
+export function isAllowedDesktopApiWriteRequest(request: Request): boolean {
+  const rawOrigin = request.headers.get('origin')
+  const reqOrigin = rawOrigin !== null ? rawOrigin.trim().toLowerCase() : null
+  if (reqOrigin !== null && reqOrigin !== '' && reqOrigin !== DESKTOP_APP_ORIGIN) {
+    return false
+  }
+  const rawSecFetchSite = request.headers.get('sec-fetch-site')
+  const secFetchSite = rawSecFetchSite !== null ? rawSecFetchSite.trim().toLowerCase() : null
+  if (secFetchSite !== null && secFetchSite !== '' && secFetchSite !== 'same-origin') {
+    return false
+  }
+  const refererHeader = request.headers.get('referer')
+  const rawReferrer =
+    refererHeader !== null && refererHeader.trim() !== ''
+      ? refererHeader.trim()
+      : typeof request.referrer === 'string' &&
+          request.referrer.trim() !== '' &&
+          request.referrer !== 'about:client' &&
+          request.referrer !== 'no-referrer'
+        ? request.referrer.trim()
+        : null
+  if (rawReferrer !== null && !isAllowedNavigationUrl(rawReferrer)) {
+    return false
+  }
+
+  if (reqOrigin === DESKTOP_APP_ORIGIN) return true
+  if (secFetchSite === 'same-origin') return true
+  if (rawReferrer !== null && isAllowedNavigationUrl(rawReferrer)) return true
+  const featuresHeader = request.headers.get('x-starhive-features')
+  const requestedWithHeader = request.headers.get('x-requested-with')
+  return (
+    (featuresHeader !== null && featuresHeader.trim() !== '') ||
+    (requestedWithHeader !== null && requestedWithHeader.trim() !== '')
+  )
 }
 
 /**
@@ -155,17 +213,13 @@ export async function handleDesktopProtocolRequest(
   }
 
   if (url.pathname.startsWith('/api/')) {
-    if (method !== 'GET' && method !== 'HEAD') {
-      const reqOrigin = request.headers.get('origin')
-      const secFetchSite = request.headers.get('sec-fetch-site')
-      if (reqOrigin !== DESKTOP_APP_ORIGIN && secFetchSite !== 'same-origin') {
-        return new Response(
-          JSON.stringify({
-            error: { code: 'FORBIDDEN', message: 'cross-origin API request rejected' },
-          }),
-          { status: 403, headers: { 'content-type': 'application/json; charset=utf-8' } },
-        )
-      }
+    if (method === 'OPTIONS' || (method !== 'GET' && method !== 'HEAD' && !isAllowedDesktopApiWriteRequest(request))) {
+      return new Response(
+        JSON.stringify({
+          error: { code: 'FORBIDDEN', message: 'cross-origin API request rejected' },
+        }),
+        { status: 403, headers: { 'content-type': 'application/json; charset=utf-8' } },
+      )
     }
     const target = options.getTarget()
     if (target === null) {
@@ -209,6 +263,21 @@ function isRetryablePreRequestError(err: unknown, method: string): boolean {
     return true
   }
   return false
+}
+
+const DEFAULT_API_PROXY_TIMEOUT_MS = 30_000
+const SLOW_UPSTREAM_API_PROXY_TIMEOUT_MS = 60_000
+
+/** 判断是否为依赖外部网络/上游同步的慢接口（放宽桌面代理转发超时至 60s，避免代理先于后端 502）。 */
+export function resolveBackendProxyTimeoutMs(pathname: string): number {
+  if (
+    pathname === '/api/releases/sync' ||
+    pathname === '/api/agent-config/model-test' ||
+    /^\/api\/agent-config\/skill-sources\/[^/]+\/sync$/.test(pathname)
+  ) {
+    return SLOW_UPSTREAM_API_PROXY_TIMEOUT_MS
+  }
+  return DEFAULT_API_PROXY_TIMEOUT_MS
 }
 
 async function sendProxyApiRequestOnce(
@@ -260,7 +329,7 @@ async function sendProxyApiRequestOnce(
         path: `${url.pathname}${url.search}`,
         ...(verifiedSocket !== undefined ? { createConnection: () => verifiedSocket } : {}),
         headers: forwardHeaders,
-        timeout: 30_000,
+        timeout: resolveBackendProxyTimeoutMs(url.pathname),
       },
       res => {
         const chunks: Buffer[] = []

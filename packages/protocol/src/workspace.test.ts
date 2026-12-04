@@ -7,6 +7,9 @@ import {
   hasWorkspaceV1,
   isZeroHlc,
   ns2BucketOfKey,
+  parseBrokerFrame,
+  peerDirectoryEntrySchema,
+  peerPresenceDataSchema,
   workspaceSyncMessageSchema,
 } from './index.js'
 
@@ -53,5 +56,67 @@ describe('workspace.v1 protocol primitives', () => {
       digests: { ns1: sha, ns2: sha, ns3: sha, ns4: sha },
     })
     expect(parsed.type).toBe('sync.hello')
+  })
+
+  it('NS4 peerPresence 与 PeerDirectory 对未来未知 feature 前向兼容，不触发 BAD_REQUEST', () => {
+    const wsId = `ws_${'b'.repeat(26)}`
+    const presenceData = {
+      workspaceId: wsId,
+      deviceId: 'dev_future',
+      peerPort: 8445,
+      hostname: 'future-node',
+      os: 'linux',
+      arch: 'x64',
+      version: '0.99.0',
+      webEnabled: true,
+      features: ['mesh.v1', 'workspace.v1', 'tasks.v2', 'future.feature.v9'],
+      caps: ['fs', 'git'],
+      hlc: { pt: 1000, lc: 1, nodeId: 'dev_future' },
+    }
+    expect(peerPresenceDataSchema.parse(presenceData).features).toContain('future.feature.v9')
+
+    const frame = parseBrokerFrame(
+      JSON.stringify({
+        t: 'evt',
+        op: 'workspace.sync',
+        body: {
+          type: 'sync.delta',
+          workspaceId: wsId,
+          delta: {
+            ns4: [
+              {
+                data: presenceData,
+                signerDeviceId: 'dev_future',
+                signature: 'sig-placeholder',
+              },
+            ],
+          },
+        },
+      }),
+    )
+    expect(frame.ok).toBe(true)
+
+    expect(
+      peerDirectoryEntrySchema.parse({
+        deviceId: 'dev_future',
+        hostname: 'future-node',
+        os: 'linux',
+        arch: 'x64',
+        version: '0.99.0',
+        peerPort: 8445,
+        webEnabled: true,
+        features: ['mesh.v1', 'future.feature.v9'],
+        caps: ['fs'],
+        lastSeenAt: null,
+      }).features,
+    ).toContain('future.feature.v9')
+
+    // 仍拒绝空串或非法空格字符
+    expect(
+      peerPresenceDataSchema.safeParse({
+        ...presenceData,
+        features: ['mesh.v1', 'bad feature!'],
+      }).success,
+    ).toBe(false)
   })
 })

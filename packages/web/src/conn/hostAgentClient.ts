@@ -1,8 +1,10 @@
 import type {
+  ChatAttachment,
   CronJobUpsertInput,
   EngineName,
   HostAgentCompressResponse,
   HostAgentConfigureResponse,
+  HostAgentConfirmationDismissResponse,
   HostAgentCronListResponse,
   HostAgentCronRunNowResponse,
   HostAgentCronToggleResponse,
@@ -14,6 +16,8 @@ import type {
   HostAgentProposalApproveResponse,
   HostAgentProposalRejectResponse,
   HostAgentProposalsListResponse,
+  HostAgentReplyContext,
+  HostAgentRetryResponse,
   HostAgentScope,
   HostAgentSendResponse,
   HostAgentSubscribeResponse,
@@ -36,7 +40,12 @@ export class HostAgentRpcClient {
 
   configure(
     deviceId: string,
-    input: { scope: HostAgentScope; modelSelection?: HostAgentModelSelection; memory?: string },
+    input: {
+      scope: HostAgentScope
+      modelSelection?: HostAgentModelSelection
+      memory?: string
+      memoryTarget?: HostAgentScope
+    },
   ): Promise<HostAgentConfigureResponse> {
     return this.host.request('hostAgent.configure', { deviceId, ...input })
   }
@@ -60,37 +69,63 @@ export class HostAgentRpcClient {
   history(
     deviceId: string,
     scope: HostAgentScope,
-    options?: { beforeSeq?: number; limit?: number },
+    options?: { beforeSeq?: number; aroundSeq?: number; limit?: number },
   ): Promise<HostAgentHistoryResponse> {
     return this.host.request('hostAgent.history', {
       deviceId,
       scope,
       ...(options?.beforeSeq !== undefined ? { beforeSeq: options.beforeSeq } : {}),
+      ...(options?.aroundSeq !== undefined ? { aroundSeq: options.aroundSeq } : {}),
       ...(options?.limit !== undefined ? { limit: options.limit } : {}),
     })
   }
 
-  send(deviceId: string, scope: HostAgentScope, text: string): Promise<HostAgentSendResponse> {
-    return this.host.request('hostAgent.send', { deviceId, scope, text })
+  send(
+    deviceId: string,
+    scope: HostAgentScope,
+    text: string,
+    attachments?: readonly ChatAttachment[],
+    replyTo?: HostAgentReplyContext,
+  ): Promise<HostAgentSendResponse> {
+    return this.host.request('hostAgent.send', {
+      deviceId,
+      scope,
+      text,
+      ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}),
+      ...(replyTo !== undefined ? { replyTo } : {}),
+    })
   }
 
   abort(deviceId: string, scope: HostAgentScope): Promise<Record<string, never>> {
     return this.host.request('hostAgent.abort', { deviceId, scope })
   }
 
+  retry(deviceId: string, scope: HostAgentScope): Promise<HostAgentRetryResponse> {
+    return this.host.request('hostAgent.retry', { deviceId, scope })
+  }
+
   compress(deviceId: string, scope: HostAgentScope): Promise<HostAgentCompressResponse> {
     return this.host.request('hostAgent.compress', { deviceId, scope })
+  }
+
+  dismissConfirmation(
+    deviceId: string,
+    chatId: string,
+  ): Promise<HostAgentConfirmationDismissResponse> {
+    return this.host.request('hostAgent.confirmations.dismiss', { deviceId, chatId })
   }
 
   listProposals(
     deviceId: string,
     scope: HostAgentScope,
     status?: ProposalStatus,
+    projectPath?: string,
   ): Promise<HostAgentProposalsListResponse> {
     return this.host.request('hostAgent.proposals.list', {
       deviceId,
       scope,
       ...(status !== undefined ? { status } : {}),
+      ...(projectPath !== undefined ? { projectPath } : {}),
     })
   }
 

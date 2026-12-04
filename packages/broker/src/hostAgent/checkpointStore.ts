@@ -106,11 +106,31 @@ function parseControlEvent(value: unknown): HostControlEvent | null {
     typeof value.dedupeKey === 'string' && value.dedupeKey.length > 0
       ? safeSliceChars(value.dedupeKey, 256)
       : undefined
+  const projectPath =
+    typeof value.projectPath === 'string' && value.projectPath.length > 0
+      ? safeSliceChars(value.projectPath, 1024)
+      : undefined
+  const chatId =
+    typeof value.chatId === 'string' && value.chatId.length > 0
+      ? safeSliceChars(value.chatId, 128)
+      : undefined
+  const taskTitle =
+    typeof value.taskTitle === 'string' && value.taskTitle.length > 0
+      ? safeSliceChars(value.taskTitle, 256)
+      : undefined
+  const branch =
+    typeof value.branch === 'string' && value.branch.length > 0
+      ? safeSliceChars(value.branch, 256)
+      : undefined
   return {
     scope: scope.data,
     source: value.source as HostControlEvent['source'],
     summary: safeSliceChars(value.summary, 4_000),
     ...(dedupeKey !== undefined ? { dedupeKey } : {}),
+    ...(projectPath !== undefined ? { projectPath } : {}),
+    ...(chatId !== undefined ? { chatId } : {}),
+    ...(taskTitle !== undefined ? { taskTitle } : {}),
+    ...(branch !== undefined ? { branch } : {}),
     at: value.at,
   }
 }

@@ -1,0 +1,430 @@
+import type { HostAgentScope, HostProposal } from '@starhive/protocol'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { HostWorkspaceRightPane, type HostSideTab } from './HostWorkspaceRightPane'
+import type { HostCanvasTabId } from './HostCanvasView'
+import type { HostAgentSessionState } from './useHostAgentSession'
+
+const SCOPE: HostAgentScope = { kind: 'project', projectPath: '/workspace/starhive' }
+
+const PROPOSAL: HostProposal = {
+  id: 'prop-1',
+  hostId: 'project:abc',
+  scope: SCOPE,
+  status: 'pending',
+  title: '消除重连重复订阅',
+  category: 'reliability',
+  severity: 'medium',
+  fingerprint: 'fp-1',
+  summary: '重连前清理旧监听句柄',
+  context: '诊断详情',
+  proposedPlan: '增加代际校验',
+  affectedFiles: ['packages/web/src/components/hostAgent/useHostAgentSession.ts'],
+  suggestedEngine: 'claude',
+  createdAt: '2026-12-03T07:00:00.000Z',
+  updatedAt: '2026-12-03T07:00:00.000Z',
+}
+
+function makeSession(): HostAgentSessionState {
+  return {
+    scopeKey: 'dev-1::project::/workspace/starhive',
+    summary: {
+      hostId: 'project:abc',
+      scope: SCOPE,
+      title: 'starhive · Host Agent',
+      turnState: 'idle',
+      modelSelection: {},
+      activeTasksCount: 2,
+      pendingDecisionsCount: 1,
+      pendingProposalsCount: 1,
+      enabledCronsCount: 1,
+      compression: {
+        estimatedTokens: 4200,
+        softBudgetTokens: 14000,
+        hardBudgetTokens: 24000,
+        compressedSpans: 1,
+        prunedToolResults: 0,
+        archiveDigestCount: 3,
+        memoryBytes: 24,
+      },
+      lastSeq: 2,
+      updatedAt: '2026-12-03T07:30:00.000Z',
+    },
+    setSummary: vi.fn(),
+    board: {
+      generatedAt: '2026-12-03T07:30:00.000Z',
+      scope: SCOPE,
+      activeTasks: [
+        {
+          chatId: 'task-run',
+          title: '后台调研任务',
+          engine: 'codex',
+          projectPath: '/workspace/starhive',
+          turnState: 'running',
+          updatedAt: '2026-12-03T07:29:00.000Z',
+        },
+        {
+          chatId: 'task-blocked',
+          title: 'Subtask Error Analysis',
+          engine: 'claude',
+          projectPath: '/workspace/starhive',
+          turnState: 'idle',
+          branch: 'task/subtask-err',
+          blockedKind: 'question',
+          blockedSummary: '是否提交当前改动并创建 PR?',
+          updatedAt: '2026-12-03T07:28:00.000Z',
+        },
+      ],
+      pendingDecisions: [
+        {
+          chatId: 'task-blocked',
+          taskTitle: 'Subtask Error Analysis',
+          projectPath: '/workspace/starhive',
+          kind: 'question',
+          requestId: 'q-1',
+          summary: '是否提交当前改动并创建 PR?',
+          questionKey: 'submit_pr',
+          options: ['提交并创建 PR', '暂不提交'],
+          allowOther: true,
+          createdAt: '2026-12-03T07:28:00.000Z',
+        },
+      ],
+      pendingProposalsCount: 1,
+      enabledCronsCount: 1,
+    },
+    models: [],
+    entries: [],
+    hasMore: false,
+    loadingOlder: false,
+    loadOlderHistory: vi.fn(async () => undefined),
+    loadHistoryAround: vi.fn(async () => true),
+    proposals: [PROPOSAL],
+    crons: [],
+    recentRuns: [],
+    memoryDraft: '优先保证单测通过',
+    setMemoryDraft: vi.fn(),
+    projectMemories: { '/workspace/starhive': '保持单文件 <= 650 行' },
+    setProjectMemoryDraft: vi.fn(),
+    dismissConfirmation: vi.fn(async () => true),
+    streamingText: '',
+    streamingReasoning: '',
+    retryStatus: null,
+    liveTools: [],
+    loading: false,
+    busyAction: false,
+    aborting: false,
+    abortTurn: vi.fn(async () => undefined),
+    retryingFailedTurn: false,
+    retryFailedTurnError: null,
+    retryFailedTurn: vi.fn(async () => undefined),
+    errorMsg: null,
+    clearError: vi.fn(),
+    unsupported: false,
+    reloadAll: vi.fn(async () => undefined),
+    runAction: vi.fn(async fn => {
+      await fn(() => true)
+      return true
+    }),
+  }
+}
+
+afterEach(() => cleanup())
+
+describe('HostWorkspaceRightPane', () => {
+  it('默认激活项目总控，支持去拍板联动、预览提案及切换到巡检与记忆', async () => {
+    const onFocusDecision = vi.fn()
+    const onEnterTask = vi.fn()
+    let sideTab: HostSideTab = 'control'
+    let canvasTab: HostCanvasTabId = 'overview'
+
+    const { rerender } = render(
+      <HostWorkspaceRightPane
+        projectName="starhive"
+        deviceId="dev-1"
+        scope={SCOPE}
+        connection={null}
+        ready
+        session={makeSession()}
+        sideTab={sideTab}
+        canvasTab={canvasTab}
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={t => {
+          sideTab = t
+        }}
+        onCanvasTabChange={t => {
+          canvasTab = t
+        }}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        onFocusDecision={onFocusDecision}
+        onEnterTask={onEnterTask}
+        onToast={vi.fn()}
+        editorSlot={<div data-testid="editor-slot">editor</div>}
+      />,
+    )
+
+    expect(screen.getByTestId('host-control-panel')).toBeTruthy()
+    expect(screen.getByTestId('host-canvas-overview')).toBeTruthy()
+
+    // 点击「去拍板」触发与左侧待拍板工作台的联动
+    fireEvent.click(screen.getByRole('button', { name: '去拍板' }))
+    expect(onFocusDecision).toHaveBeenCalledWith('task-blocked:q-1')
+
+    // 点击待审提案打开右侧完整方案页
+    fireEvent.click(screen.getByText('消除重连重复订阅'))
+    expect(canvasTab).toBe('proposal:prop-1')
+
+    rerender(
+      <HostWorkspaceRightPane
+        projectName="starhive"
+        deviceId="dev-1"
+        scope={SCOPE}
+        connection={null}
+        ready
+        session={makeSession()}
+        sideTab="governance"
+        canvasTab="proposal:prop-1"
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={vi.fn()}
+        onCanvasTabChange={vi.fn()}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        onFocusDecision={onFocusDecision}
+        onEnterTask={onEnterTask}
+        onToast={vi.fn()}
+        editorSlot={<div data-testid="editor-slot">editor</div>}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('host-governance-panel')).toBeTruthy()
+      expect(screen.getByTestId('host-canvas-proposal-prop-1')).toBeTruthy()
+    })
+  })
+
+  it('任务预览采用单预览替换不堆叠多 Tab，并支持原地直接点选并提交回答', async () => {
+    const chatAnswer = vi.fn(async () => ({ ok: true }))
+    const fakeConn = { chatAnswer } as unknown as Parameters<typeof HostWorkspaceRightPane>[0]['connection']
+    let canvasTab: HostCanvasTabId = 'overview'
+    const onCanvasTabChange = vi.fn((next: HostCanvasTabId) => {
+      canvasTab = next
+    })
+
+    const { rerender } = render(
+      <HostWorkspaceRightPane
+        projectName="dev-box"
+        deviceId="dev-1"
+        scope={{ kind: 'device' }}
+        managedProjects={['/workspace/starhive']}
+        connection={fakeConn}
+        ready
+        session={makeSession()}
+        sideTab="control"
+        canvasTab={canvasTab}
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={vi.fn()}
+        onCanvasTabChange={onCanvasTabChange}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 先点第一个任务预览（阻塞优先排在首位），再点第二个任务预览：均通过单一 canvasTab 直接替换，无堆叠 Tab 栏
+    const previewBtns = screen.getAllByRole('button', { name: '预览进展' })
+    fireEvent.click(previewBtns[0]!)
+    expect(canvasTab).toBe('task:task-blocked')
+    fireEvent.click(previewBtns[1]!)
+    expect(canvasTab).toBe('task:task-run')
+
+    rerender(
+      <HostWorkspaceRightPane
+        projectName="dev-box"
+        deviceId="dev-1"
+        scope={{ kind: 'device' }}
+        managedProjects={['/workspace/starhive']}
+        connection={fakeConn}
+        ready
+        session={makeSession()}
+        sideTab="control"
+        canvasTab="task:task-blocked"
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={vi.fn()}
+        onCanvasTabChange={onCanvasTabChange}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 单预览顶部只出现「← 返回态势总览」，不出现多个 task tab
+    expect(screen.getByTestId('host-canvas-back-overview')).toBeTruthy()
+    expect(screen.getByTestId('host-canvas-task-task-blocked')).toBeTruthy()
+    expect(screen.queryByRole('tab', { name: /进展 ·/ })).toBeNull()
+
+    // 任务预览区直接内嵌交互选择卡与「提交回答」按钮
+    const submitBtn = screen.getByTestId('decision-submit-answer') as HTMLButtonElement
+    expect(submitBtn.textContent).toBe('提交回答')
+    expect(submitBtn.disabled).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: /提交并创建 PR/ }))
+    expect(submitBtn.disabled).toBe(false)
+    fireEvent.click(submitBtn)
+
+    await waitFor(() => {
+      expect(chatAnswer).toHaveBeenCalledWith('dev-1', 'task-blocked', 'q-1', {
+        answers: { submit_pr: ['提交并创建 PR'] },
+      })
+    })
+
+    // 点击一键返回态势总览
+    fireEvent.click(screen.getByTestId('host-canvas-back-overview'))
+    expect(onCanvasTabChange).toHaveBeenLastCalledWith('overview')
+  })
+
+  it('活跃任务面板正确拆分主执行态与次级 CI 标签，展示子任务运行中、自动合并中并过滤无 PR 历史 CI 误报', () => {
+    const session = makeSession()
+    session.board = {
+      generatedAt: '2026-12-04T06:30:00.000Z',
+      scope: SCOPE,
+      activeTasks: [
+        {
+          chatId: 't-nopr-ci',
+          title: '刚切分支未建 PR',
+          engine: 'claude',
+          projectPath: '/workspace/starhive',
+          turnState: 'idle',
+          branch: 'task/fresh',
+          ciState: 'failed',
+          updatedAt: '2026-12-04T06:29:00.000Z',
+        },
+        {
+          chatId: 't-run-ci',
+          title: '修复 CI 中的任务',
+          engine: 'codex',
+          projectPath: '/workspace/starhive',
+          turnState: 'running',
+          branch: 'task/fix-ci',
+          prNumber: 42,
+          prState: 'open',
+          ciState: 'failed',
+          updatedAt: '2026-12-04T06:28:00.000Z',
+        },
+        {
+          chatId: 't-sub',
+          title: '后台子任务运行态',
+          engine: 'agy',
+          projectPath: '/workspace/starhive',
+          turnState: 'idle',
+          runningSubagents: 2,
+          runningBgTasks: 1,
+          updatedAt: '2026-12-04T06:27:00.000Z',
+        },
+        {
+          chatId: 't-automerge',
+          title: 'PR 自动合并中任务',
+          engine: 'claude',
+          projectPath: '/workspace/starhive',
+          turnState: 'idle',
+          branch: 'task/auto-merge',
+          prNumber: 99,
+          prState: 'open',
+          ciState: 'running',
+          deliveryPhase: 'watching',
+          autoMerge: true,
+          updatedAt: '2026-12-04T06:26:00.000Z',
+        },
+        {
+          chatId: 't-draft',
+          title: 'Draft PR 不算自动合并',
+          engine: 'claude',
+          projectPath: '/workspace/starhive',
+          turnState: 'idle',
+          branch: 'task/draft',
+          prNumber: 100,
+          prState: 'open',
+          prDraft: true,
+          deliveryPhase: 'watching',
+          autoMerge: true,
+          updatedAt: '2026-12-04T06:25:00.000Z',
+        },
+      ],
+      pendingDecisions: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+
+    render(
+      <HostWorkspaceRightPane
+        projectName="starhive"
+        deviceId="dev-1"
+        scope={SCOPE}
+        connection={null}
+        ready
+        session={session}
+        sideTab="control"
+        canvasTab="overview"
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={vi.fn()}
+        onCanvasTabChange={vi.fn()}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 1) 运行中 + 开放 PR CI 失败：主徽章为「运行中」，次级标签展示「CI 失败」
+    expect(screen.getByTestId('host-control-task-primary-t-run-ci').textContent).toBe('运行中')
+    expect(screen.getByTestId('host-control-task-ci-t-run-ci').textContent).toBe('CI 失败')
+
+    // 2) 主 Turn idle + 后台子任务：展示「子任务运行中 (3)」
+    expect(screen.getByTestId('host-control-task-primary-t-sub').textContent).toBe('子任务运行中 (3)')
+
+    // 3) PR 自动合并中：展示「自动合并中」，且 Draft PR 降为「空闲」
+    expect(screen.getByTestId('host-control-task-primary-t-automerge').textContent).toBe('自动合并中')
+    expect(screen.getByTestId('host-control-task-primary-t-draft').textContent).toBe('空闲')
+
+    // 4) 无 PR 历史 CI 失败：主徽章为「空闲」，绝不展示 CI 失败标签，且排在运行/子任务/自动合并之后
+    expect(screen.getByTestId('host-control-task-primary-t-nopr-ci').textContent).toBe('空闲')
+    expect(screen.queryByTestId('host-control-task-ci-t-nopr-ci')).toBeNull()
+
+    const rows = Array.from(
+      screen.getByTestId('host-control-panel').querySelectorAll('[data-testid^="host-control-task-t-"]'),
+    ).map(el => el.getAttribute('data-testid'))
+    expect(rows).toEqual([
+      'host-control-task-t-run-ci',
+      'host-control-task-t-sub',
+      'host-control-task-t-automerge',
+      'host-control-task-t-nopr-ci',
+      'host-control-task-t-draft',
+    ])
+
+    // 5) 点击「运行」KPI：包含运行中、子任务运行中与自动合并中（共 3 项）
+    fireEvent.click(screen.getByRole('button', { name: /3\s*运行/ }))
+    const filteredRows = Array.from(
+      screen.getByTestId('host-control-panel').querySelectorAll('[data-testid^="host-control-task-t-"]'),
+    ).map(el => el.getAttribute('data-testid'))
+    expect(filteredRows).toEqual([
+      'host-control-task-t-run-ci',
+      'host-control-task-t-sub',
+      'host-control-task-t-automerge',
+    ])
+  })
+})

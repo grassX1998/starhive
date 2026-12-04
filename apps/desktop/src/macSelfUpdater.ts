@@ -21,10 +21,14 @@ import {
   DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS,
   DEFAULT_MAC_UPDATE_MAX_BYTES,
   DEFAULT_MANIFEST_MAX_BYTES,
+  DEFAULT_MANIFEST_MAX_RETRIES,
+  DEFAULT_MANIFEST_RETRY_DELAY_MS,
   DEFAULT_MANIFEST_TIMEOUT_MS,
   compareSemver,
   compareSemverStrict,
   fetchWithTimeout,
+  fetchWithTimeoutAndRetry,
+  formatDesktopNetworkError,
   inspectZipArchiveSecurity,
   parseSemverStrict,
   readBoundedResponseBytes,
@@ -63,10 +67,13 @@ export interface MacSelfUpdaterOptions {
   exitApp: () => void
   /** 测试可注入自定义 fetch / 命令执行器 / 超时与流上限。 */
   fetchImpl?: typeof fetch
+  describeRoute?: () => string
   runCommand?: (file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>
   spawnDetached?: (scriptPath: string) => void
   isWritableDir?: (dirPath: string) => boolean
   manifestTimeoutMs?: number
+  manifestMaxRetries?: number
+  manifestRetryDelayMs?: number
   downloadIdleTimeoutMs?: number
   manifestMaxBytes?: number
   maxDownloadBytes?: number
@@ -319,6 +326,9 @@ export function createMacSelfUpdater(options: MacSelfUpdaterOptions): MacSelfUpd
   const repo = options.repo ?? DEFAULT_DESKTOP_RELEASE_REPO
   const fetchFn = options.fetchImpl ?? fetch
   const manifestTimeoutMs = options.manifestTimeoutMs ?? DEFAULT_MANIFEST_TIMEOUT_MS
+  const manifestMaxRetries =
+    options.manifestMaxRetries ?? (options.fetchImpl !== undefined && options.describeRoute === undefined ? 0 : DEFAULT_MANIFEST_MAX_RETRIES)
+  const manifestRetryDelayMs = options.manifestRetryDelayMs ?? DEFAULT_MANIFEST_RETRY_DELAY_MS
   const downloadIdleTimeoutMs = options.downloadIdleTimeoutMs ?? DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS
   const manifestMaxBytes = options.manifestMaxBytes ?? DEFAULT_MANIFEST_MAX_BYTES
   const maxDownloadBytes = options.maxDownloadBytes ?? DEFAULT_MAC_UPDATE_MAX_BYTES
@@ -419,20 +429,27 @@ export function createMacSelfUpdater(options: MacSelfUpdaterOptions): MacSelfUpd
       const manifestUrl = `${base}/latest-mac.yml`
       const requireSig = trustedPublicKeys.length > 0
 
-      const manifestPromise = fetchWithTimeout(
+      const retryOpts = {
+        maxRetries: manifestMaxRetries,
+        retryDelayMs: manifestRetryDelayMs,
+        ...(options.describeRoute !== undefined ? { describeRoute: options.describeRoute } : {}),
+      }
+      const manifestPromise = fetchWithTimeoutAndRetry(
         fetchFn,
         manifestUrl,
         { redirect: 'follow', headers },
         manifestTimeoutMs,
         '获取整包更新清单',
+        retryOpts,
       )
       const sigPromise = requireSig
-        ? fetchWithTimeout(
+        ? fetchWithTimeoutAndRetry(
             fetchFn,
             `${base}/latest-mac.yml.sig`,
             { redirect: 'follow', headers },
             manifestTimeoutMs,
             '获取整包更新签名',
+            retryOpts,
           )
         : null
 
@@ -500,7 +517,7 @@ export function createMacSelfUpdater(options: MacSelfUpdaterOptions): MacSelfUpd
     } catch (error) {
       return updateState({
         status: 'error',
-        error: error instanceof Error ? error.message : String(error),
+        error: formatDesktopNetworkError(error, '检查整包更新', options.describeRoute?.()),
       })
     }
   }

@@ -10,7 +10,7 @@ import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import type { ChatManager } from '../chat/manager.js'
 import { silentLogger } from '../log.js'
 import { HostAgentManager } from './manager.js'
-import { hostDirNameForId, hostIdForScope } from './store.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostDirNameForId } from './store.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 const tempDirs: string[] = []
@@ -140,7 +140,7 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
     await drainPromise
 
     expect(manager.activeTurnCount()).toBe(0)
-    const hostId = hostIdForScope(PROJECT_SCOPE)
+    const hostId = DEVICE_HOST_ID
     expect(manager.checkpoints.read(hostId)).toBeNull()
     const entries = manager.store.readAllTranscript(hostId)
     expect(entries.map(e => e.kind)).toEqual(['user', 'assistant'])
@@ -192,7 +192,7 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
     allowFinish.resolve()
     await drainPromise
 
-    const hostId = hostIdForScope(PROJECT_SCOPE)
+    const hostId = DEVICE_HOST_ID
     const saved = mgr1.checkpoints.read(hostId)
     expect(saved).not.toBeNull()
     expect(saved?.interruptedTurn).toBeUndefined()
@@ -248,8 +248,8 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
               {
                 callId: 'call_create_1',
                 name: 'create_task',
-                input: { title: '修复重连抖动', prompt: '补充防抖与单测', engine: 'claude' },
-                rawInputJson: '{"title":"修复重连抖动","prompt":"补充防抖与单测","engine":"claude"}',
+                input: { projectPath: '/workspace/demo', title: '修复重连抖动', prompt: '补充防抖与单测', engine: 'claude' },
+                rawInputJson: '{"projectPath":"/workspace/demo","title":"修复重连抖动","prompt":"补充防抖与单测","engine":"claude"}',
               },
             ],
             stopReason: 'tool_use',
@@ -283,7 +283,7 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
     // create_task 在旧进程已实际执行 1 次
     expect(dispatchedOps.filter(o => o.op === 'task.create')).toHaveLength(1)
 
-    const hostId = hostIdForScope(PROJECT_SCOPE)
+    const hostId = DEVICE_HOST_ID
     const saved = mgr1.checkpoints.read(hostId)
     expect(saved?.interruptedTurn).toBeDefined()
     expect(saved?.interruptedTurn?.hasExecutedMutation).toBe(true)
@@ -310,8 +310,8 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
               {
                 callId: 'call_dup_create',
                 name: 'create_task',
-                input: { title: '重复任务', prompt: '不应执行' },
-                rawInputJson: '{"title":"重复任务","prompt":"不应执行"}',
+                input: { projectPath: '/workspace/demo', title: '重复任务', prompt: '不应执行' },
+                rawInputJson: '{"projectPath":"/workspace/demo","title":"重复任务","prompt":"不应执行"}',
               },
             ],
             stopReason: 'tool_use',
@@ -352,12 +352,12 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
 
   it('writes friendly exhausted summary when max resume attempts reached and never loops infinitely', async () => {
     const root = makeRoot()
-    const hostId = hostIdForScope(PROJECT_SCOPE)
+    const hostId = DEVICE_HOST_ID
     const mgr = createManager(root, async () => {
       throw new Error('should not call LLM when resume attempts exhausted')
     })
 
-    const meta = mgr.store.ensureMeta(PROJECT_SCOPE, '2026-05-01T00:00:00.000Z')
+    const meta = mgr.store.ensureMeta(DEVICE_HOST_SCOPE, '2026-05-01T00:00:00.000Z')
     const userEntry = mgr.store.appendTranscriptEntry(meta, {
       at: '2026-05-01T00:00:01.000Z',
       kind: 'user',
@@ -366,7 +366,7 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
     mgr.checkpoints.setInterruptedTurn(
       {
         hostId,
-        scope: PROJECT_SCOPE,
+        scope: DEVICE_HOST_SCOPE,
         origin: 'user',
         currentSeq: userEntry.seq,
         payloadText: '持续重启的任务',
@@ -411,7 +411,7 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
     const res = await turnPromise
     expect(res.ok).toBe(false)
 
-    const hostId = hostIdForScope(PROJECT_SCOPE)
+    const hostId = DEVICE_HOST_ID
     expect(mgr1.checkpoints.read(hostId)).toBeNull()
     mgr1.stop()
 
@@ -431,7 +431,7 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
 
   it('defers startup recovery while agentConfig secrets are pending sync, then resumes on onAgentConfigApplied()', async () => {
     const root = makeRoot()
-    const hostId = hostIdForScope(PROJECT_SCOPE)
+    const hostId = DEVICE_HOST_ID
     let pendingSync = true
     const prompts: string[] = []
 
@@ -460,7 +460,7 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
       },
     })
 
-    const meta = mgr.store.ensureMeta(PROJECT_SCOPE, '2026-05-01T00:00:00.000Z')
+    const meta = mgr.store.ensureMeta(DEVICE_HOST_SCOPE, '2026-05-01T00:00:00.000Z')
     const userEntry = mgr.store.appendTranscriptEntry(meta, {
       at: '2026-05-01T00:00:01.000Z',
       kind: 'user',
@@ -469,7 +469,7 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
     mgr.checkpoints.setInterruptedTurn(
       {
         hostId,
-        scope: PROJECT_SCOPE,
+        scope: DEVICE_HOST_SCOPE,
         origin: 'user',
         currentSeq: userEntry.seq,
         payloadText: '等配置同步后恢复执行',

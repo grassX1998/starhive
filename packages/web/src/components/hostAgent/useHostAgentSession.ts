@@ -15,8 +15,19 @@ import type { UiConnection } from '../../conn/UiConnection'
 export interface ActiveToolStatus {
   callId: string
   name: string
+  inputJson?: string
+  outputText?: string
   done: boolean
   isError?: boolean
+  startedAt?: number
+  durationMs?: number
+}
+
+/** hostAgent.retry.v1：当前轮次的自动重试提示。 */
+export interface HostAgentRetryStatus {
+  attempt: number
+  maxRetries: number
+  message: string
 }
 
 function normalizePath(p: string): string {
@@ -32,7 +43,7 @@ function sameScope(a: HostAgentScope, b: HostAgentScope): boolean {
   )
 }
 
-function scopeKeyOf(deviceId: string, scope: HostAgentScope): string {
+export function scopeKeyOf(deviceId: string, scope: HostAgentScope): string {
   return scope.kind === 'device'
     ? `${deviceId}::device`
     : `${deviceId}::project::${normalizePath(scope.projectPath)}`
@@ -43,6 +54,7 @@ function mergeEntriesBySeq(
   incoming: readonly HostAgentTranscriptEntry[],
 ): HostAgentTranscriptEntry[] {
   if (prev.length === 0) return [...incoming].sort((a, b) => a.seq - b.seq)
+  if (incoming.length === 0) return [...prev]
   const bySeq = new Map<number, HostAgentTranscriptEntry>()
   for (const item of prev) bySeq.set(item.seq, item)
   for (const item of incoming) bySeq.set(item.seq, item)
@@ -70,67 +82,108 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const [board, setBoard] = useState<HostAgentStateBoard | null>(null)
   const [models, setModels] = useState<HostAgentModelOption[]>([])
   const [entries, setEntries] = useState<HostAgentTranscriptEntry[]>([])
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
   const [proposals, setProposals] = useState<HostProposal[]>([])
   const [crons, setCrons] = useState<CronJob[]>([])
   const [recentRuns, setRecentRuns] = useState<CronRunRecord[]>([])
   const [memoryDraft, setMemoryDraft] = useState('')
+  const [projectMemories, setProjectMemories] = useState<Record<string, string>>({})
   const [streamingText, setStreamingText] = useState('')
+  const [streamingReasoning, setStreamingReasoning] = useState('')
+  const [retryStatus, setRetryStatus] = useState<HostAgentRetryStatus | null>(null)
   const [liveTools, setLiveTools] = useState<ActiveToolStatus[]>([])
   const [loading, setLoading] = useState(false)
   const [busyAction, setBusyAction] = useState(false)
+  const [aborting, setAborting] = useState(false)
+  const [retryingFailedTurn, setRetryingFailedTurn] = useState(false)
+  const [retryFailedTurnError, setRetryFailedTurnError] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [unsupported, setUnsupported] = useState(false)
 
   const loadSeqRef = useRef(0)
   const busyCountRef = useRef(0)
   const metaLoadedKeyRef = useRef<string | null>(null)
+  const initializedKeyRef = useRef<string | null>(null)
   const activeKeyRef = useRef(scopeKey)
   const hostIdRef = useRef<string | null>(null)
+  const turnStateRef = useRef<HostAgentSummary['turnState'] | undefined>(undefined)
   const scopeRef = useRef(scope)
+  const entriesRef = useRef<readonly HostAgentTranscriptEntry[]>(entries)
+  const loadingOlderRef = useRef(false)
+  const abortingRef = useRef(false)
+  const retryingFailedRef = useRef(false)
+
   activeKeyRef.current = scopeKey
   hostIdRef.current = summary?.hostId ?? null
+  turnStateRef.current = summary?.turnState
   scopeRef.current = scope
+  entriesRef.current = entries
 
   // 切换设备或项目作用域时立刻清空上一作用域现场，防止串台闪烁
   useEffect(() => {
     metaLoadedKeyRef.current = null
+    initializedKeyRef.current = null
+    loadingOlderRef.current = false
     setSummary(null)
     setBoard(null)
     setEntries([])
+    setHasMore(false)
+    setLoadingOlder(false)
     setProposals([])
     setCrons([])
     setRecentRuns([])
     setMemoryDraft('')
+    setProjectMemories({})
     setStreamingText('')
+    setStreamingReasoning('')
+    setRetryStatus(null)
     setLiveTools([])
+    abortingRef.current = false
+    setAborting(false)
+    retryingFailedRef.current = false
+    setRetryingFailedTurn(false)
+    setRetryFailedTurnError(null)
     setErrorMsg(null)
     setUnsupported(false)
   }, [scopeKey])
 
   const reloadAll = useCallback(
-    async (opts: { clearStream?: boolean; fetchMeta?: boolean } = {}) => {
+    async (opts: { clearStream?: boolean; fetchMeta?: boolean; full?: boolean } = {}) => {
       if (!enabled || !connection?.hostAgent || !deviceId) return
       const reqSeq = ++loadSeqRef.current
       const reqScope = scopeRef.current
       const reqKey = scopeKeyOf(deviceId, reqScope)
       const needMeta = opts.fetchMeta === true || metaLoadedKeyRef.current !== reqKey
-      setLoading(true)
+      const isInitial = opts.full === true || initializedKeyRef.current !== reqKey
+      const lastSeq = !isInitial ? entriesRef.current[entriesRef.current.length - 1]?.seq : undefined
+      if (isInitial) setLoading(true)
       setErrorMsg(null)
       try {
         const [subRes, getRes, propRes, cronRes] = await Promise.all([
-          connection.hostAgent.subscribe(deviceId, reqScope),
+          connection.hostAgent.subscribe(deviceId, reqScope, lastSeq),
           needMeta ? connection.hostAgent.get(deviceId, reqScope) : Promise.resolve(null),
-          connection.hostAgent.listProposals(deviceId, reqScope),
-          connection.hostAgent.listCrons(deviceId, reqScope),
+          connection.hostAgent.listProposals(deviceId, reqScope).catch(() => ({ proposals: [] })),
+          connection.hostAgent.listCrons(deviceId, reqScope).catch(() => ({ jobs: [], recentRuns: [] })),
         ])
         if (loadSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return
         setUnsupported(false)
+        turnStateRef.current = subRes.summary.turnState
         setSummary(subRes.summary)
+        if (subRes.summary.turnState !== 'running') {
+          abortingRef.current = false
+          setAborting(false)
+        }
         setBoard(subRes.board)
         if (getRes !== null) {
           setModels(getRes.models)
           setMemoryDraft(getRes.memory)
+          setProjectMemories(getRes.projectMemories ?? {})
           metaLoadedKeyRef.current = reqKey
+        }
+        initializedKeyRef.current = reqKey
+        if (isInitial) {
+          setHasMore(subRes.hasMore === true)
         }
         setEntries(prev => mergeEntriesBySeq(prev, subRes.entries))
         setProposals(propRes.proposals)
@@ -138,6 +191,8 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         setRecentRuns(cronRes.recentRuns)
         if (opts.clearStream || subRes.summary.turnState !== 'running') {
           setStreamingText('')
+          setStreamingReasoning('')
+          setRetryStatus(null)
           setLiveTools([])
         }
       } catch (err) {
@@ -157,11 +212,44 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     [enabled, connection, deviceId, scopeKey],
   )
 
+  const loadOlderHistory = useCallback(async () => {
+    if (!enabled || !connection?.hostAgent || !deviceId || !hasMore || loadingOlderRef.current) {
+      return
+    }
+    const earliestSeq = entriesRef.current[0]?.seq
+    if (earliestSeq === undefined || earliestSeq <= 1) {
+      setHasMore(false)
+      return
+    }
+    const reqScope = scopeRef.current
+    const reqKey = scopeKeyOf(deviceId, reqScope)
+    loadingOlderRef.current = true
+    setLoadingOlder(true)
+    try {
+      const res = await connection.hostAgent.history(deviceId, reqScope, {
+        beforeSeq: earliestSeq,
+        limit: 30,
+      })
+      if (activeKeyRef.current !== reqKey) return
+      setEntries(prev => mergeEntriesBySeq(prev, res.entries))
+      setHasMore(res.hasMore && res.entries.length > 0)
+    } catch (err) {
+      if (activeKeyRef.current === reqKey) {
+        onToast(`加载历史消息失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    } finally {
+      if (activeKeyRef.current === reqKey) {
+        loadingOlderRef.current = false
+        setLoadingOlder(false)
+      }
+    }
+  }, [enabled, connection, deviceId, hasMore, onToast])
+
   useEffect(() => {
-    void reloadAll({ clearStream: true })
+    void reloadAll({ clearStream: true, full: true })
   }, [reloadAll])
 
-  // 订阅实时事件 + WS 重连自动补拉
+  // 订阅实时事件 + WS 重连增量补拉
   useEffect(() => {
     if (!enabled || !connection?.hostAgent || !deviceId) return
     return connection.subscribe(ev => {
@@ -179,21 +267,48 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
       const payload = ev.event
       switch (payload.type) {
         case 'turn_start':
+          turnStateRef.current = 'running'
           setSummary(prev => (prev ? { ...prev, turnState: 'running' } : prev))
+          setErrorMsg(null)
           setStreamingText('')
+          setStreamingReasoning('')
+          setRetryStatus(null)
           setLiveTools([])
           break
         case 'text_delta':
           setStreamingText(prev => prev + payload.delta)
+          setRetryStatus(null)
+          break
+        case 'reasoning_delta':
+          setStreamingReasoning(prev => prev + payload.delta)
+          setRetryStatus(null)
           break
         case 'tool_start':
-          setLiveTools(prev => [...prev, { callId: payload.callId, name: payload.name, done: false }])
+          setLiveTools(prev => [
+            ...prev,
+            {
+              callId: payload.callId,
+              name: payload.name,
+              inputJson: payload.inputJson,
+              done: false,
+              startedAt: Date.now(),
+            },
+          ])
+          setRetryStatus(null)
           break
         case 'tool_end':
           setLiveTools(prev =>
             prev.map(t =>
               t.callId === payload.callId
-                ? { ...t, done: true, ...(payload.isError ? { isError: true } : {}) }
+                ? {
+                    ...t,
+                    done: true,
+                    outputText: payload.outputText,
+                    ...(t.startedAt !== undefined
+                      ? { durationMs: Math.max(0, Date.now() - t.startedAt) }
+                      : {}),
+                    ...(payload.isError ? { isError: true } : {}),
+                  }
                 : t,
             ),
           )
@@ -202,14 +317,35 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setEntries(prev => mergeEntriesBySeq(prev, [payload.entry]))
           if (payload.entry.kind === 'assistant' || payload.entry.kind === 'error') {
             setStreamingText('')
+            setStreamingReasoning('')
+            setRetryStatus(null)
             setLiveTools([])
           }
           break
         case 'state_board':
           setBoard(payload.board)
+          setSummary(prev =>
+            prev
+              ? {
+                  ...prev,
+                  activeTasksCount: payload.board.activeTasks.length,
+                  pendingDecisionsCount: payload.board.pendingDecisions.length,
+                  unconfirmedTasksCount: (payload.board.pendingTaskConfirmations ?? []).filter(
+                    c => c.state === 'pending',
+                  ).length,
+                  pendingProposalsCount: payload.board.pendingProposalsCount,
+                  enabledCronsCount: payload.board.enabledCronsCount,
+                }
+              : prev,
+          )
           break
         case 'summary_updated':
+          turnStateRef.current = payload.summary.turnState
           setSummary(payload.summary)
+          if (payload.summary.turnState !== 'running') {
+            abortingRef.current = false
+            setAborting(false)
+          }
           break
         case 'proposals_changed':
           setProposals(payload.proposals)
@@ -218,12 +354,32 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setCrons(payload.jobs)
           break
         case 'turn_end':
+          turnStateRef.current = 'idle'
+          abortingRef.current = false
+          setAborting(false)
           setSummary(prev => (prev ? { ...prev, turnState: 'idle' } : prev))
           setStreamingText('')
+          setStreamingReasoning('')
+          setRetryStatus(null)
           setLiveTools([])
           break
         case 'error':
           setErrorMsg(payload.message)
+          setRetryStatus(null)
+          break
+        case 'turn_retrying':
+          setRetryStatus({
+            attempt: payload.attempt,
+            maxRetries: payload.maxRetries,
+            message: payload.message,
+          })
+          setStreamingReasoning('')
+          // 失败尝试已推送的半截流式文本需从尾部丢弃，避免重试后内容重复。
+          setStreamingText(prev =>
+            payload.discardChars > 0
+              ? prev.slice(0, Math.max(0, prev.length - payload.discardChars))
+              : prev,
+          )
           break
       }
     })
@@ -258,24 +414,144 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     [onToast],
   )
 
+  const loadHistoryAround = useCallback(
+    async (seq: number): Promise<boolean> => {
+      if (!enabled || !connection?.hostAgent || !deviceId) return false
+      if (entriesRef.current.some(item => item.seq === seq)) return true
+      const reqScope = scopeRef.current
+      const reqKey = scopeKeyOf(deviceId, reqScope)
+      try {
+        const res = await connection.hostAgent.history(deviceId, reqScope, {
+          aroundSeq: seq,
+          limit: 60,
+        })
+        if (activeKeyRef.current !== reqKey) return false
+        setEntries(prev => mergeEntriesBySeq(prev, res.entries))
+        return res.entries.some(item => item.seq === seq)
+      } catch (err) {
+        if (activeKeyRef.current === reqKey) {
+          onToast(`定位历史消息失败：${err instanceof Error ? err.message : String(err)}`)
+        }
+        return false
+      }
+    },
+    [enabled, connection, deviceId, onToast],
+  )
+
+  const setProjectMemoryDraft = useCallback((projectPath: string, next: string): void => {
+    const norm = normalizePath(projectPath)
+    setProjectMemories(prev => ({ ...prev, [norm]: next }))
+  }, [])
+
+  const abortTurn = useCallback(async (): Promise<void> => {
+    if (!connection?.hostAgent || !deviceId || abortingRef.current) return
+    const originKey = activeKeyRef.current
+    abortingRef.current = true
+    setAborting(true)
+    setErrorMsg(null)
+    try {
+      await connection.hostAgent.abort(deviceId, scopeRef.current)
+      if (activeKeyRef.current !== originKey) return
+      if (turnStateRef.current === 'running') {
+        await reloadAll({ clearStream: true })
+        if (activeKeyRef.current !== originKey) return
+      }
+      if (turnStateRef.current !== 'running') {
+        onToast('已中止')
+      } else {
+        onToast('已发送中止指令，等待当前步骤结束')
+      }
+    } catch (err) {
+      if (activeKeyRef.current === originKey) {
+        const msg = err instanceof Error ? err.message : String(err)
+        setErrorMsg(msg)
+        onToast(`中止失败：${msg}`)
+      }
+    } finally {
+      if (activeKeyRef.current === originKey) {
+        abortingRef.current = false
+        setAborting(false)
+      }
+    }
+  }, [connection, deviceId, onToast, reloadAll])
+
+  const retryFailedTurn = useCallback(async (): Promise<void> => {
+    if (!connection?.hostAgent || !deviceId || retryingFailedRef.current) return
+    const originKey = activeKeyRef.current
+    retryingFailedRef.current = true
+    setRetryingFailedTurn(true)
+    setRetryFailedTurnError(null)
+    setErrorMsg(null)
+    try {
+      await connection.hostAgent.retry(deviceId, scopeRef.current)
+    } catch (err) {
+      if (activeKeyRef.current === originKey) {
+        const msg = err instanceof Error ? err.message : String(err)
+        const errCode =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? (err as { code?: unknown }).code
+            : undefined
+        setRetryFailedTurnError(
+          errCode === 'UNSUPPORTED_BY_DEVICE' || msg.includes('UNSUPPORTED_BY_DEVICE')
+            ? '设备 broker 版本过旧，不支持重试'
+            : msg,
+        )
+      }
+    } finally {
+      if (activeKeyRef.current === originKey) {
+        retryingFailedRef.current = false
+        setRetryingFailedTurn(false)
+      }
+    }
+  }, [connection, deviceId])
+
+  const dismissConfirmation = useCallback(
+    async (chatId: string): Promise<boolean> => {
+      if (!connection?.hostAgent || !deviceId) return false
+      return runAction(async () => {
+        await connection.hostAgent.dismissConfirmation(deviceId, chatId)
+        await reloadAll()
+      }, '已标记确认')
+    },
+    [connection, deviceId, reloadAll, runAction],
+  )
+
   return {
+    scopeKey,
     summary,
     setSummary,
     board,
     models,
     entries,
+    hasMore,
+    loadingOlder,
+    loadOlderHistory,
+    loadHistoryAround,
     proposals,
     crons,
     recentRuns,
     memoryDraft,
     setMemoryDraft,
+    projectMemories,
+    setProjectMemoryDraft,
+    dismissConfirmation,
     streamingText,
+    streamingReasoning,
+    retryStatus,
     liveTools,
     loading,
     busyAction,
+    aborting,
+    abortTurn,
+    retryingFailedTurn,
+    retryFailedTurnError,
+    retryFailedTurn,
     errorMsg,
+    clearError: useCallback(() => setErrorMsg(null), []),
     unsupported,
     reloadAll,
     runAction,
   }
 }
+
+export type HostAgentSessionState = ReturnType<typeof useHostAgentSession>

@@ -40,6 +40,7 @@ import type {
   UsageAuthMode,
   UsageQueryResponse,
   UsageRange,
+  WorkspaceStatusResponse,
 } from '@starhive/protocol'
 
 /**
@@ -106,4 +107,5 @@ export interface AgentConfigApi {
     sessionId: string,
   ): Promise<DeviceEngineLoginCancelResponse>
   getUsage(query?: UsageQuery): Promise<UsageQueryResponse>
+  getWorkspaceStatus?(): Promise<WorkspaceStatusResponse>
 }

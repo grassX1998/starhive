@@ -33,6 +33,8 @@ export const skillRepoSyncResultSchema = z
     syncedAt: timestampSchema,
     skillIds: z.array(nonEmptyStringSchema.max(128)).max(512),
     error: z.string().max(2000).optional(),
+    /** agentConfig.v6：实际执行拉取的节点 deviceId。 */
+    syncedByDeviceId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
 
@@ -85,7 +87,7 @@ export const skillRepoRefSchema = nonEmptyStringSchema
   .refine(value => !/[\r\n\0\s]/.test(value), { message: 'git ref must not contain whitespace' })
   .refine(value => !value.startsWith('-'), { message: 'git ref must not start with -' })
 
-/** agentConfig.v5：声明式 Git Skill 仓库源配置。 */
+/** agentConfig.v5/v6：声明式 Git Skill 仓库源配置。 */
 export const skillRepoSourceSchema = z
   .object({
     id: nonEmptyStringSchema.max(128).regex(/^[a-z0-9][a-z0-9_-]*$/i, 'invalid skill source id'),
@@ -97,8 +99,20 @@ export const skillRepoSourceSchema = z
     defaultEngines: engineUseMapSchema,
     /** 自动同步间隔（分钟），缺省不开启定时轮询。 */
     autoSyncIntervalMin: z.number().int().min(5).max(10080).optional(),
+    /** agentConfig.v6：订阅该仓库源的设备列表（undefined=全部设备，[]=暂停向任何设备下发）。 */
+    devices: z.array(nonEmptyStringSchema.max(128)).max(256).optional(),
+    /** agentConfig.v6：指定执行 Git 拉取的节点 deviceId（undefined=由主管理节点自动执行）。 */
+    syncDeviceId: nonEmptyStringSchema.max(128).optional(),
     lastSync: skillRepoSyncResultSchema.optional(),
   })
   .strict()
 
 export type SkillRepoSource = z.infer<typeof skillRepoSourceSchema>
+
+/** 判断某设备是否订阅了指定 Skill 仓库源（devices 未设置表示全部设备订阅，[] 表示暂停）。 */
+export function isSkillSourceSubscribedOnDevice(
+  source: Pick<SkillRepoSource, 'devices'>,
+  deviceId: string,
+): boolean {
+  return source.devices === undefined || source.devices.includes(deviceId)
+}

@@ -27,6 +27,7 @@ import {
   hasAgentConfigV5,
   hasAgentConfigV6,
   hasAgentConfigV7,
+  hasAgentConfigV8,
   hasEnginesV2,
   parseFeatureHeader,
   preserveAgentConfigV3OnLegacyPut,
@@ -34,6 +35,7 @@ import {
   preserveAgentConfigV5OnLegacyPut,
   preserveAgentConfigV6OnLegacyPut,
   preserveAgentConfigV7OnLegacyPut,
+  preserveAgentConfigV8OnLegacyPut,
   preserveSystemEnginesOnLegacyPut,
   projectAgentConfigWithoutModels,
   projectAgentConfigWithoutSystemEngines,
@@ -42,10 +44,13 @@ import {
   projectAgentConfigWithoutV5,
   projectAgentConfigWithoutV6,
   projectAgentConfigWithoutV7,
+  projectAgentConfigWithoutV8,
   pruneSystemEngineDevices,
   releaseSourceUpdateRequestSchema,
   releaseSourceUpdateResponseSchema,
   removeDeviceResponseSchema,
+  renameDeviceRequestSchema,
+  renameDeviceResponseSchema,
   updateListResponseSchema,
   updateResponseSchema,
   workspaceApproveJoinRequestSchema,
@@ -69,6 +74,7 @@ import {
 } from '../http/helpers.js'
 import type { PeerRouter, WorkspaceRuntimeInfo, ZeroHubWebController } from '../types.js'
 import type { MeshUiHub } from '../ui/hub.js'
+import { projectDeviceSummaryForRest } from './devices.js'
 
 /**
  * Skill 附件上传的专属请求体预算：只放宽这一条路由，不改全站 1 MiB 默认上限。
@@ -113,7 +119,12 @@ function mapControllerError(error: unknown): never {
   if (code === 'NOT_FOUND') {
     throw new WebHttpError(404, 'NOT_FOUND', message)
   }
-  if (code === 'CONFLICT' || code === 'DEVICE_REVOKED' || code === 'BROKER_DISCONNECTED') {
+  if (
+    code === 'CONFLICT' ||
+    code === 'DEVICE_REVOKED' ||
+    code === 'BROKER_DISCONNECTED' ||
+    code === 'UNSUPPORTED_BY_DEVICE'
+  ) {
     throw new WebHttpError(
       409,
       code === 'DEVICE_REVOKED' ? 'CONFLICT' : (code as ErrorCode),
@@ -220,15 +231,33 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       return true
     }
 
-    // 2. Zero-Hub 模式下的设备移除（映射为 Workspace 成员吊销）
-    const deleteDeviceMatch = /^\/api\/devices\/([^/]+)$/.exec(pathname)
-    if (deleteDeviceMatch !== null && method === 'DELETE') {
-      const deviceId = decodeURIComponent(deleteDeviceMatch[1] as string)
-      assertCanRevokeTarget(workspaceInfo, controller, deviceId)
-      await controller.revokeWorkspaceMember(deviceId, 'removed_from_web')
-      uiHub.disconnectByDeviceId(deviceId, 'device_revoked')
-      sendJson(req, res, 200, removeDeviceResponseSchema.parse({ removed: true }))
-      return true
+    // 2. Zero-Hub 模式下的设备移除与重命名（DELETE / PATCH /api/devices/:id）
+    const deviceMatch = /^\/api\/devices\/([^/]+)$/.exec(pathname)
+    if (deviceMatch !== null) {
+      const deviceId = decodeURIComponent(deviceMatch[1] as string)
+      if (method === 'DELETE') {
+        assertCanRevokeTarget(workspaceInfo, controller, deviceId)
+        await controller.revokeWorkspaceMember(deviceId, 'removed_from_web')
+        uiHub.disconnectByDeviceId(deviceId, 'device_revoked')
+        sendJson(req, res, 200, removeDeviceResponseSchema.parse({ removed: true }))
+        return true
+      }
+      if (method === 'PATCH' && controller.renameDevice !== undefined) {
+        assertCanWrite(workspaceInfo, '重命名设备')
+        const body = parsePayload(renameDeviceRequestSchema, await readJsonBody(req))
+        const result = await controller.renameDevice(deviceId, body.name)
+        const projected = projectDeviceSummaryForRest(req, result.device)
+        sendJson(
+          req,
+          res,
+          200,
+          renameDeviceResponseSchema.parse({
+            ...result,
+            device: projected,
+          }),
+        )
+        return true
+      }
     }
 
     // 3. Zero-Hub AgentConfig & Encrypted Secrets（NS2 CRDT）
@@ -241,6 +270,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       const supportsAgentConfigV5 = hasAgentConfigV5(restFeatures)
       const supportsAgentConfigV6 = hasAgentConfigV6(restFeatures)
       const supportsAgentConfigV7 = hasAgentConfigV7(restFeatures)
+      const supportsAgentConfigV8 = hasAgentConfigV8(restFeatures)
 
       if (method === 'GET') {
         const full = controller.getAgentConfig()
@@ -251,7 +281,22 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         if (!supportsAgentConfigV5) config = projectAgentConfigWithoutV5(config)
         if (!supportsAgentConfigV6) config = projectAgentConfigWithoutV6(config)
         if (!supportsAgentConfigV7) config = projectAgentConfigWithoutV7(config)
-        const payload = config === full.config ? full : { ...full, config }
+        if (!supportsAgentConfigV8) config = projectAgentConfigWithoutV8(config)
+        let devices = full.devices
+        if (!supportsAgentConfigV8) {
+          const stripped: typeof full.devices = {}
+          for (const [id, status] of Object.entries(full.devices)) {
+            if (status.supportsV6 !== undefined || status.supportsV8 !== undefined) {
+              const { supportsV6: _supportsV6, supportsV8: _supportsV8, ...restStatus } = status
+              stripped[id] = restStatus
+            } else {
+              stripped[id] = status
+            }
+          }
+          devices = stripped
+        }
+        const payload =
+          config === full.config && devices === full.devices ? full : { ...full, config, devices }
         sendJson(req, res, 200, agentConfigGetResponseSchema.parse(payload))
         return true
       }
@@ -288,6 +333,9 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         }
         if (!supportsAgentConfigV7) {
           body.config = preserveAgentConfigV7OnLegacyPut(body.config, existing)
+        }
+        if (!supportsAgentConfigV8) {
+          body.config = preserveAgentConfigV8OnLegacyPut(body.config, existing)
         }
         const result = await controller.putAgentConfig(body)
         if (!result.ok) {

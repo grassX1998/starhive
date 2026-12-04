@@ -1,0 +1,260 @@
+import type { HostAgentPendingDecision, HostProposal } from '@starhive/protocol'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { DecisionDeck } from './DecisionDeck'
+
+const MULTI_QUESTION_DECISION: HostAgentPendingDecision = {
+  chatId: 'nipoxl8gc5ok',
+  taskTitle: 'Subtask Error Analysis',
+  projectPath: '/workspace/starhive',
+  branch: 'task/subtask-err',
+  kind: 'question',
+  requestId: 'q-multi-1',
+  summary: '是否提交当前改动并创建 PR/MR？',
+  multiQuestion: true,
+  questions: [
+    {
+      key: 'commit_pr',
+      header: '提交与 PR',
+      question: '是否提交当前改动并创建 PR/MR？',
+      multiSelect: false,
+      allowOther: true,
+      required: true,
+      options: [
+        {
+          value: 'yes_pr',
+          label: '(Recommended) 提交并创建 PR',
+          description: '推送分支并创建指向 master 的 PR',
+        },
+        { value: 'keep', label: '暂不提交' },
+      ],
+    },
+    {
+      key: 'auto_merge',
+      header: '自动合并',
+      question: '是否开启自动合并与自动修复？',
+      multiSelect: false,
+      allowOther: true,
+      required: true,
+      options: [
+        { value: 'auto', label: '开启自动合并' },
+        { value: 'manual', label: '仅建 PR，手动跟进' },
+      ],
+    },
+  ],
+  createdAt: '2026-12-03T07:30:00.000Z',
+}
+
+const APPROVAL_DECISION: HostAgentPendingDecision = {
+  chatId: 'k9m2p4v8x1q0',
+  taskTitle: 'Mesh Relayer TLS 轮换',
+  projectPath: '/workspace/starhive',
+  branch: 'task/tls-rotate',
+  kind: 'approval',
+  approvalKind: 'command',
+  tool: 'Bash',
+  requestId: 'ap-1',
+  summary: '执行证书指纹校验演练',
+  command: 'node scripts/install-net.mjs verify --dry-run',
+  choices: ['once', 'session', 'reject'],
+  createdAt: '2026-12-03T07:31:00.000Z',
+}
+
+const SAMPLE_PROPOSAL: HostProposal = {
+  id: 'prop-1',
+  hostId: 'project:abc',
+  scope: { kind: 'project', projectPath: '/workspace/starhive' },
+  status: 'pending',
+  title: '消除断线重连重复订阅',
+  category: 'reliability',
+  severity: 'medium',
+  fingerprint: 'fp-1',
+  summary: '重连前清理旧监听句柄',
+  context: '诊断上下文',
+  proposedPlan: '增加代际校验',
+  affectedFiles: ['packages/web/src/components/hostAgent/useHostAgentSession.ts'],
+  suggestedEngine: 'claude',
+  createdAt: '2026-12-03T07:00:00.000Z',
+  updatedAt: '2026-12-03T07:00:00.000Z',
+}
+
+afterEach(() => cleanup())
+
+describe('DecisionDeck', () => {
+  it('原地完整作答多题交互提问并一次性转发全部答案，单条时隐藏翻页控件', async () => {
+    const onAnswerQuestion = vi.fn(async () => true)
+    const onAskHostAdvice = vi.fn()
+    const onOpenTask = vi.fn()
+
+    render(
+      <DecisionDeck
+        decisions={[MULTI_QUESTION_DECISION]}
+        proposals={[]}
+        disabled={false}
+        onAnswerApproval={vi.fn(async () => true)}
+        onAnswerQuestion={onAnswerQuestion}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApproveProposal={vi.fn(async () => undefined)}
+        onRejectProposal={vi.fn(async () => undefined)}
+        onOpenTask={onOpenTask}
+        onAskHostAdvice={onAskHostAdvice}
+      />,
+    )
+
+    // 单条决策隐藏翻页控件
+    expect(screen.queryByRole('button', { name: '上一条' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '下一条' })).toBeNull()
+
+    // 自动提取推荐标签
+    expect(screen.getByText('推荐')).toBeTruthy()
+    expect(screen.getByText('已答 0/2')).toBeTruthy()
+
+    // 未答完前提交按钮禁用
+    const submitBtn = screen.getByRole('button', { name: '提交 2 项回答' }) as HTMLButtonElement
+    expect(submitBtn.disabled).toBe(true)
+
+    // 第 1 题选推荐项并切到第 2 题选「其他」自定义输入
+    fireEvent.click(screen.getByRole('button', { name: /提交并创建 PR/ }))
+    fireEvent.click(screen.getByRole('button', { name: /自动合并/ }))
+    fireEvent.click(screen.getByRole('button', { name: /其他（自定义说明）/ }))
+    fireEvent.change(screen.getByLabelText(/自定义回复/), {
+      target: { value: 'CI 绿了后再手动合并' },
+    })
+
+    // 测试问建议与跳转会话
+    fireEvent.click(screen.getByRole('button', { name: '问建议' }))
+    expect(onAskHostAdvice).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: /会话 ↗/ }))
+    expect(onOpenTask).toHaveBeenCalledWith('nipoxl8gc5ok', '/workspace/starhive')
+
+    expect(submitBtn.disabled).toBe(false)
+    fireEvent.click(submitBtn)
+
+    await waitFor(() =>
+      expect(onAnswerQuestion).toHaveBeenCalledWith('nipoxl8gc5ok', 'q-multi-1', {
+        commit_pr: ['yes_pr'],
+        auto_merge: ['CI 绿了后再手动合并'],
+      }),
+    )
+    expect(screen.getByText(/已将 2 项回答直接转发/)).toBeTruthy()
+  })
+
+  it('支持独立交互卡片平铺、审批拒绝附言、逐条切换与子任务外部处理自动感知', async () => {
+    const onAnswerApproval = vi.fn(async () => true)
+
+    const { rerender } = render(
+      <DecisionDeck
+        decisions={[MULTI_QUESTION_DECISION, APPROVAL_DECISION]}
+        proposals={[SAMPLE_PROPOSAL]}
+        disabled={false}
+        onAnswerApproval={onAnswerApproval}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApproveProposal={vi.fn(async () => undefined)}
+        onRejectProposal={vi.fn(async () => undefined)}
+      />,
+    )
+
+    // 默认卡片列表模式同时展示所有待确认独立交互卡片（2 条决策 + 1 条提案）
+    expect(screen.getByTestId('decision-card-nipoxl8gc5ok:q-multi-1')).toBeTruthy()
+    expect(screen.getByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeTruthy()
+    expect(screen.getByTestId('proposal-card-prop-1')).toBeTruthy()
+    expect(screen.getByText('node scripts/install-net.mjs verify --dry-run')).toBeTruthy()
+
+    // 切换为逐条模式并支持翻页
+    fireEvent.click(screen.getByRole('button', { name: '逐条' }))
+    fireEvent.click(screen.getByRole('button', { name: '下一条' }))
+    expect(screen.getByText('node scripts/install-net.mjs verify --dry-run')).toBeTruthy()
+
+    // 第一次点击拒绝展开说明输入框，第二次确认携带 message 提交
+    fireEvent.click(screen.getByRole('button', { name: '拒绝' }))
+    fireEvent.change(screen.getByLabelText(/拒绝说明/), { target: { value: '请改用测试环境' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认拒绝' }))
+    await waitFor(() =>
+      expect(onAnswerApproval).toHaveBeenCalledWith(
+        'k9m2p4v8x1q0',
+        'ap-1',
+        'reject',
+        '请改用测试环境',
+      ),
+    )
+
+    // 模拟用户在子任务会话里直接处理了 MULTI_QUESTION_DECISION（从 decisions 消失）
+    rerender(
+      <DecisionDeck
+        decisions={[]}
+        proposals={[]}
+        disabled={false}
+        onAnswerApproval={onAnswerApproval}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApproveProposal={vi.fn(async () => undefined)}
+        onRejectProposal={vi.fn(async () => undefined)}
+      />,
+    )
+
+    // 自动感知并同步到「已处理」卡片列表，区分 Host 已批复 与 子任务已处理
+    await waitFor(() => {
+      expect(screen.getByText(/已在子任务处理/)).toBeTruthy()
+      expect(screen.getByTestId('resolved-card-dec:nipoxl8gc5ok:q-multi-1').textContent).toContain(
+        '子任务已处理',
+      )
+      expect(screen.getByTestId('resolved-card-dec:k9m2p4v8x1q0:ap-1').textContent).toContain(
+        'Host 已批复',
+      )
+    })
+  })
+
+  it('单题待决策选择卡与无选项提问均提供明确的「提交回答」按钮并展示提交中状态', async () => {
+    let resolveSubmit!: (ok: boolean) => void
+    const onAnswerQuestion = vi.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          resolveSubmit = resolve
+        }),
+    )
+    const singleQuestionDecision: HostAgentPendingDecision = {
+      chatId: 'chat-single-1',
+      taskTitle: '重构配置校验',
+      projectPath: '/workspace/demo',
+      kind: 'question',
+      requestId: 'q-single-1',
+      summary: '是否兼容旧版 YAML 格式？',
+      questionKey: 'compat',
+      options: ['保留兼容', '仅支持新版'],
+      allowOther: true,
+      createdAt: '2026-12-03T08:00:00.000Z',
+    }
+
+    render(
+      <DecisionDeck
+        decisions={[singleQuestionDecision]}
+        proposals={[]}
+        disabled={false}
+        onAnswerApproval={vi.fn(async () => true)}
+        onAnswerQuestion={onAnswerQuestion}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApproveProposal={vi.fn(async () => undefined)}
+        onRejectProposal={vi.fn(async () => undefined)}
+      />,
+    )
+
+    const submitBtn = screen.getByRole('button', { name: '提交回答' }) as HTMLButtonElement
+    expect(submitBtn.disabled).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: /保留兼容/ }))
+    expect(submitBtn.disabled).toBe(false)
+    fireEvent.click(submitBtn)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '提交中…' })).toBeTruthy()
+    })
+    resolveSubmit(true)
+    await waitFor(() => {
+      expect(onAnswerQuestion).toHaveBeenCalledWith('chat-single-1', 'q-single-1', {
+        compat: ['保留兼容'],
+      })
+    })
+  })
+})
