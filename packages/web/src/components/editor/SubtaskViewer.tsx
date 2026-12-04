@@ -1,30 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import type { ChatCatalogFeature, ChatSummary } from '@starhive/protocol'
+import { CHAT_ENGINE_MODES, type ChatSummary } from '@starhive/protocol'
 
+import { STANDARD_READONLY_FEATURES, useStandardChatController } from '../../chatCore'
 import type { GitDiffBranchResult } from '../../conn/types'
 import type { UiConnection } from '../../conn/UiConnection'
-import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { ScrollPane } from '../../layout'
-import { foldChatStreamEvents, type ChatItem } from '../../state/chatStore'
+import { parseUnifiedDiff } from '../../lib/unifiedDiff'
 import { Button, EmptyState, Notice, Spinner } from '../../ui'
 import { createSessionBlobLoader } from '../chat/chatBlobCache'
-import { CHILD_LIVE_REFRESH_MS, describeChildHistoryError } from '../chat/chatCache'
-import { MessageList } from '../chat/MessageList'
-import { parseUnifiedDiff } from '../../lib/unifiedDiff'
+import { StandardChatTimeline, UnifiedChatSurface } from '../chatSurface'
 import { joinRemotePath, type SubtaskDoc } from './editorTypes'
-
-/** Subtask 只读下钻查看器启用的展示能力集，与主对话 MessageList 对齐。 */
-const SUBTASK_VIEW_FEATURES: ReadonlySet<ChatCatalogFeature> = new Set([
-  'subagents',
-  'toolOutput',
-  'childHistory',
-  'reasoningEnd',
-  'compaction',
-])
-
-const LATEST_HISTORY_BEFORE_SEQ = 2_147_483_647
 
 interface DiffFileEntry {
   path: string
@@ -67,7 +54,6 @@ function buildLineDiffPatch(baseContent: string, modifiedContent: string, filePa
   const oldLines = baseContent === '' ? [] : baseContent.split('\n')
   const newLines = modifiedContent === '' ? [] : modifiedContent.split('\n')
   const lines: string[] = [`--- a/${filePath}`, `+++ b/${filePath}`]
-  // 简化前后缀公共行裁剪，保持只读预览紧凑可读。
   let prefix = 0
   while (
     prefix < oldLines.length &&
@@ -87,20 +73,14 @@ function buildLineDiffPatch(baseContent: string, modifiedContent: string, filePa
   const ctxStart = Math.max(0, prefix - 3)
   const oldEnd = Math.min(oldLines.length, oldLines.length - suffix + 3)
   const newEnd = Math.min(newLines.length, newLines.length - suffix + 3)
-  lines.push(`@@ -${ctxStart + 1},${Math.max(0, oldEnd - ctxStart)} +${ctxStart + 1},${Math.max(0, newEnd - ctxStart)} @@`)
-  for (let i = ctxStart; i < prefix; i += 1) {
-    lines.push(` ${oldLines[i] ?? ''}`)
-  }
-  for (let i = prefix; i < oldLines.length - suffix; i += 1) {
-    lines.push(`-${oldLines[i] ?? ''}`)
-  }
-  for (let i = prefix; i < newLines.length - suffix; i += 1) {
-    lines.push(`+${newLines[i] ?? ''}`)
-  }
+  lines.push(
+    `@@ -${ctxStart + 1},${Math.max(0, oldEnd - ctxStart)} +${ctxStart + 1},${Math.max(0, newEnd - ctxStart)} @@`,
+  )
+  for (let i = ctxStart; i < prefix; i += 1) lines.push(` ${oldLines[i] ?? ''}`)
+  for (let i = prefix; i < oldLines.length - suffix; i += 1) lines.push(`-${oldLines[i] ?? ''}`)
+  for (let i = prefix; i < newLines.length - suffix; i += 1) lines.push(`+${newLines[i] ?? ''}`)
   const tailStart = oldLines.length - suffix
-  for (let i = tailStart; i < oldEnd; i += 1) {
-    lines.push(` ${oldLines[i] ?? ''}`)
-  }
+  for (let i = tailStart; i < oldEnd; i += 1) lines.push(` ${oldLines[i] ?? ''}`)
   return lines.join('\n')
 }
 
@@ -130,8 +110,8 @@ function mapBranchFile(file: GitDiffBranchResult['files'][number]): DiffFileEntr
 
 /**
  * 右侧编辑器区内的跨项目 Subtask 只读下钻查看器：
- * - 支持「对话过程」与「变更 Diff」双模式切换；
- * - 全程停留在当前父 Task 工作区，不切离左侧主对话上下文、不开放输入框。
+ * - 复用统一 useStandardChatController（实时流式 + SWR 缓存 + 尾部优先分页 + 兼容历史降级）与 UnifiedChatSurface；
+ * - 支持「对话过程」与「变更 Diff」双模式切换，全程不切离左侧父 Task 对话上下文。
  */
 export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
   const { connection, connectionOpen, doc, liveSummary, online, refreshSeq } = props
@@ -143,121 +123,47 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
   const ci = liveSummary?.remoteStatus?.ci
   const merged =
     liveSummary?.remoteStatus?.mergedIntoBase === true || pr?.state === 'merged'
-
-  // ---- 对话过程态 ----
-  const [items, setItems] = useState<readonly ChatItem[]>([])
-  const [historyLoading, setHistoryLoading] = useState(true)
-  const [historyError, setHistoryError] = useState<string | null>(null)
-  const [hasMore, setHasMore] = useState(false)
-  const [nextBeforeSeq, setNextBeforeSeq] = useState<number | undefined>(undefined)
-  const [loadingOlder, setLoadingOlder] = useState(false)
-  const rawEventsRef = useRef<Array<{ seq: number; event: Parameters<typeof foldChatStreamEvents>[0][number] }>>([])
-  const wasRunningRef = useRef(false)
   const sessionKey = `${doc.targetNodeId}:${doc.targetChatId}`
-  const prevKeyRef = useRef(sessionKey)
 
-  const loadProcessHistory = useCallback(
-    async (silent: boolean): Promise<void> => {
-      if (connection === null || !connectionOpen || !online) {
-        if (!silent) {
-          setHistoryLoading(false)
-          setHistoryError(online ? '连接已断开，重连后可刷新查看子任务' : '目标设备离线，暂无法读取子任务过程')
-        }
-        return
-      }
-      if (typeof connection.chatHistory !== 'function') {
-        if (!silent) {
-          setHistoryLoading(false)
-          setHistoryError('当前连接不支持读取子任务历史')
-        }
-        return
-      }
-      if (!silent) {
-        setHistoryLoading(true)
-        setHistoryError(null)
-      }
-      try {
-        const page = await connection.chatHistory(doc.targetNodeId, doc.targetChatId, {
-          beforeSeq: LATEST_HISTORY_BEFORE_SEQ,
-          limitTurns: 50,
-        })
-        rawEventsRef.current = page.events
-        setItems(foldChatStreamEvents(page.events.map(entry => entry.event), doc.engine))
-        setHasMore(page.hasMore)
-        setNextBeforeSeq(page.nextBeforeSeq)
-        setHistoryLoading(false)
-        setHistoryError(null)
-      } catch (err: unknown) {
-        if (!silent) {
-          setItems([])
-          setHistoryLoading(false)
-          setHistoryError(describeChildHistoryError(err))
-        }
-      }
-    },
-    [connection, connectionOpen, doc.engine, doc.targetChatId, doc.targetNodeId, online],
+  const fallbackSummary = useMemo<ChatSummary>(
+    () =>
+      liveSummary ?? {
+        chatId: doc.targetChatId,
+        engine: doc.engine,
+        cwd: worktreePath ?? doc.targetProjectPath,
+        projectPath: doc.targetProjectPath,
+        mode: CHAT_ENGINE_MODES[doc.engine].default,
+        title: doc.name,
+        turnState: running ? 'running' : 'idle',
+        pendingApprovals: 0,
+        createdAt: '',
+        updatedAt: '',
+        lastSeq: 0,
+      },
+    [doc.engine, doc.name, doc.targetChatId, doc.targetProjectPath, liveSummary, running, worktreePath],
   )
 
-  const loadOlderHistory = useCallback(async (): Promise<void> => {
-    if (
-      connection === null ||
-      !connectionOpen ||
-      !online ||
-      loadingOlder ||
-      nextBeforeSeq === undefined ||
-      typeof connection.chatHistory !== 'function'
-    ) {
-      return
-    }
-    setLoadingOlder(true)
-    try {
-      const older = await connection.chatHistory(doc.targetNodeId, doc.targetChatId, {
-        beforeSeq: nextBeforeSeq,
-        limitTurns: 30,
-      })
-      const existingSeqs = new Set(rawEventsRef.current.map(entry => entry.seq))
-      const mergedEvents = [
-        ...older.events.filter(entry => !existingSeqs.has(entry.seq)),
-        ...rawEventsRef.current,
-      ].sort((left, right) => left.seq - right.seq)
-      rawEventsRef.current = mergedEvents
-      setItems(foldChatStreamEvents(mergedEvents.map(entry => entry.event), doc.engine))
-      setHasMore(older.hasMore)
-      setNextBeforeSeq(older.nextBeforeSeq)
-    } finally {
-      setLoadingOlder(false)
-    }
-  }, [connection, connectionOpen, doc.engine, doc.targetChatId, doc.targetNodeId, loadingOlder, nextBeforeSeq, online])
+  const chat = useStandardChatController({
+    connection: doc.viewTab === 'process' ? connection : null,
+    deviceId: doc.targetNodeId,
+    chatId: doc.targetChatId,
+    engine: doc.engine,
+    summary: fallbackSummary,
+    connectionOpen: doc.viewTab === 'process' && connectionOpen,
+    deviceOnline: online,
+    kind: 'subtask',
+    interactive: false,
+    fetchCatalog: false,
+  })
 
+  const prevRefreshRef = useRef(refreshSeq)
   useEffect(() => {
-    const keyChanged = prevKeyRef.current !== sessionKey
-    if (keyChanged) {
-      prevKeyRef.current = sessionKey
-      rawEventsRef.current = []
-      setItems([])
-      setHasMore(false)
-      setNextBeforeSeq(undefined)
+    if (prevRefreshRef.current === refreshSeq) return
+    prevRefreshRef.current = refreshSeq
+    if (doc.viewTab === 'process') {
+      chat.retrySync()
     }
-    if (doc.viewTab !== 'process') return
-    void loadProcessHistory(!keyChanged && refreshSeq === 0 && rawEventsRef.current.length > 0)
-  }, [doc.viewTab, loadProcessHistory, refreshSeq, sessionKey])
-
-  useEffect(() => {
-    if (doc.viewTab !== 'process') return
-    if (running) {
-      wasRunningRef.current = true
-      if (connection === null || !connectionOpen || !online) return
-      const timer = setInterval(() => {
-        void loadProcessHistory(true)
-      }, CHILD_LIVE_REFRESH_MS)
-      return () => clearInterval(timer)
-    }
-    if (wasRunningRef.current) {
-      wasRunningRef.current = false
-      void loadProcessHistory(true)
-    }
-    return undefined
-  }, [connection, connectionOpen, doc.viewTab, loadProcessHistory, online, running])
+  }, [chat, doc.viewTab, refreshSeq])
 
   // ---- 变更 Diff 态 ----
   const [diffLoading, setDiffLoading] = useState(false)
@@ -290,18 +196,14 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
             ? { content: '' }
             : await connection.readFile(doc.targetNodeId, fullPath).catch(() => ({ content: '' }))
         const patch = buildLineDiffPatch(baseContent, modifiedRes.content, file.path)
-        setSelectedFile({
-          path: file.path,
-          loading: false,
-          patch,
-          error: null,
-        })
+        setSelectedFile({ path: file.path, loading: false, patch, error: null })
       } catch (err: unknown) {
         setSelectedFile({
           path: file.path,
           loading: false,
           patch: null,
-          error: err instanceof Error && err.message.trim().length > 0 ? err.message : '读取文件改动失败',
+          error:
+            err instanceof Error && err.message.trim().length > 0 ? err.message : '读取文件改动失败',
         })
       }
     },
@@ -328,9 +230,7 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
           .gitDiffBranch(doc.targetNodeId, worktreePath, baseBranch)
           .catch(() => null)
         if (branchDiff !== null) {
-          for (const file of branchDiff.files) {
-            mergedByPath.set(file.path, mapBranchFile(file))
-          }
+          for (const file of branchDiff.files) mergedByPath.set(file.path, mapBranchFile(file))
         }
       }
       if (worktreePath !== undefined && typeof connection.gitStatus === 'function') {
@@ -360,15 +260,15 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
         const chatDiff = await connection
           .chatDiff(doc.targetNodeId, doc.targetChatId, { scope: 'chat' })
           .catch(() => null)
-        if (chatDiff !== null && chatDiff.patch.trim().length > 0) {
-          setFallbackPatch(chatDiff.patch)
-        }
+        if (chatDiff !== null && chatDiff.patch.trim().length > 0) setFallbackPatch(chatDiff.patch)
       }
       setSelectedFile(null)
       setDiffLoading(false)
     } catch (err: unknown) {
       setDiffLoading(false)
-      setDiffError(err instanceof Error && err.message.trim().length > 0 ? err.message : '读取子任务改动失败')
+      setDiffError(
+        err instanceof Error && err.message.trim().length > 0 ? err.message : '读取子任务改动失败',
+      )
     }
   }, [baseBranch, connection, connectionOpen, doc.targetChatId, doc.targetNodeId, loadFileDiff, online, worktreePath])
 
@@ -381,17 +281,6 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
     () => createSessionBlobLoader(connection, doc.targetNodeId, doc.targetChatId),
     [connection, doc.targetChatId, doc.targetNodeId],
   )
-
-  const lastItem = items[items.length - 1]
-  const lastDigest =
-    lastItem === undefined
-      ? ''
-      : lastItem.kind === 'tool'
-        ? `${lastItem.toolId}:${lastItem.status}:${lastItem.output?.length ?? 0}`
-        : 'text' in lastItem
-          ? `${lastItem.kind}:${lastItem.text.length}`
-          : lastItem.kind
-  const scrollSignature = `${sessionKey}:${items.length}:${lastDigest}`
 
   return (
     <div className="subtask-viewer" aria-label={`只读查看 Subtask ${doc.name}`}>
@@ -460,69 +349,34 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
 
       {doc.viewTab === 'process' ? (
         <div className="child-viewer subtask-viewer-body">
-          {historyLoading ? (
-            <div className="child-viewer-state">
-              <Spinner size="sm" label="正在加载 Subtask 执行记录…" />
-            </div>
-          ) : historyError !== null ? (
-            <div className="child-viewer-state">
-              <Notice
-                variant="banner"
-                tone="err"
-                icon="alert"
-                actions={
-                  <Button size="sm" onClick={() => void loadProcessHistory(false)}>
-                    重试
-                  </Button>
-                }
-              >
-                {historyError}
-              </Notice>
-            </div>
-          ) : items.length === 0 ? (
-            <EmptyState
-              icon="worktree"
-              title="暂无执行记录"
-              description={
-                running ? 'Subtask 正在启动执行，稍候将自动刷新…' : '该 Subtask 尚未产生可见消息。'
-              }
-            />
-          ) : (
-            <ScrollPane
-              focusable
-              ariaLabel="Subtask 执行记录"
-              className="ed-child-view child-viewer-scroll"
-              scrollerClassName="ed-child-scroll"
-              contentClassName="ed-child-body"
-              stickyBottom={{
-                key: sessionKey,
-                initialPinned: running,
-                signature: scrollSignature,
-                jumpLabel: CHAT_UI.jumpToBottom,
-                jumpIcon: <Icon name="chev" className="chev dn" />,
-              }}
-            >
-              {hasMore ? (
-                <div className="subtask-older-wrap">
-                  <Button
-                    size="sm"
-                    disabled={loadingOlder}
-                    onClick={() => void loadOlderHistory()}
-                  >
-                    {loadingOlder ? '正在加载更早记录…' : '加载更早历史'}
-                  </Button>
-                </div>
-              ) : null}
-              <MessageList
-                items={items}
+          <UnifiedChatSurface
+            variant="viewer"
+            controller={chat.controller}
+            revalidatingLabel="正在后台同步 Subtask 实时进展…"
+            timeline={
+              <StandardChatTimeline
+                controller={chat.controller}
+                items={chat.state.items}
                 engine={doc.engine}
-                features={SUBTASK_VIEW_FEATURES}
+                features={STANDARD_READONLY_FEATURES}
                 cwd={worktreePath ?? doc.targetProjectPath}
                 {...(props.deviceHome === undefined ? {} : { deviceHome: props.deviceHome })}
                 loadBlob={loadBlob}
+                scrollKey={sessionKey}
+                initialPinned={running}
+                ariaLabel="Subtask 执行记录"
+                loadingLabel="正在加载 Subtask 执行记录…"
+                emptyTitle="暂无执行记录"
+                emptyDescription={
+                  running ? '子任务正在启动并执行中…' : '该 Subtask 尚未产生可见对话内容。'
+                }
+                offlineTitle={online ? '连接已断开' : '目标设备离线'}
+                offlineDescription={
+                  online ? '连接已断开，重连后可刷新查看子任务' : '目标设备离线，暂无法读取子任务过程'
+                }
               />
-            </ScrollPane>
-          )}
+            }
+          />
         </div>
       ) : (
         <div className="subtask-diff-pane">
