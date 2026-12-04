@@ -526,7 +526,7 @@ export function App(props: AppProps): ReactNode {
           onOpenProjectChat={chatActions.openProjectChat}
           onOpenDeviceHost={activateDevice}
           onOpenProjectFile={(projectKey, filePath) => {
-            activateProject(projectKey)
+            activateProject(projectKey, { keepActiveChat: true })
             patchProject(projectKey, { activeFile: filePath })
           }}
           onActivateProject={activateProject}

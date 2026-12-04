@@ -10,6 +10,7 @@ import { useCallback, useState, type ReactNode } from 'react'
 import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
 import { Splitter } from '../../layout'
+import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { DEFAULT_WORKSPACE_LAYOUT, WORKSPACE_LIMITS } from '../../state/workspaceState'
 import { loadChatImagePreview } from '../chat/chatImages'
 import { HostCanvasView, type HostCanvasTabId } from './HostCanvasView'
@@ -182,7 +183,7 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
   const loadImage = useCallback(
     (path: string, mimeType: string): Promise<string> => {
       if (conn === null) return Promise.reject(new Error('not connected'))
-      return loadChatImagePreview(conn, props.deviceId, path, mimeType)
+      return loadChatImagePreview(conn, props.deviceId, path, mimeType, MAX_PREVIEW_IMAGE_BYTES)
     },
     [conn, props.deviceId],
   )

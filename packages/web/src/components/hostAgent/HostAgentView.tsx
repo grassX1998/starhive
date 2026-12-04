@@ -13,23 +13,21 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useHostAgentChatController } from '../../chatCore'
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
+import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { readChatDraft, writeChatDraft } from '../../state/persistence'
 import { loadChatImagePreview, useChatImages } from '../chat/chatImages'
 import { UnifiedChatSurface } from '../chatSurface'
 import { DecisionDeck } from './DecisionDeck'
 import { HostAgentComposer } from './HostAgentComposer'
 import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
+import { HostAgentFilePreviewModal, useHostAgentFilePreview } from './HostAgentFilePreviewModal'
 import { HostAgentHeader } from './HostAgentHeader'
 import { HostAgentMessageList } from './HostAgentMessageList'
 import styles from './HostAgentView.module.css'
 import { PendingConfirmationsStrip } from './PendingConfirmationsStrip'
 import { useHostAgentReply } from './useHostAgentReply'
 import { useHostAgentScrollWindow } from './useHostAgentScrollWindow'
-import {
-  scopeKeyOf,
-  useHostAgentSession,
-  type HostAgentSessionState,
-} from './useHostAgentSession'
+import { scopeKeyOf, useHostAgentSession, type HostAgentSessionState } from './useHostAgentSession'
 
 export interface HostAgentViewProps {
   variant: 'column' | 'page'
@@ -178,7 +176,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     (path: string, mimeType: string): Promise<string> => {
       const conn = props.connection
       if (conn === null) return Promise.reject(new Error('not connected'))
-      return loadChatImagePreview(conn, props.deviceId, path, mimeType)
+      return loadChatImagePreview(conn, props.deviceId, path, mimeType, MAX_PREVIEW_IMAGE_BYTES)
     },
     [props.connection, props.deviceId],
   )
@@ -194,6 +192,10 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     return all.filter(d => d.projectPath.replace(/[\\/]+$/, '') === norm)
   }, [state.board?.pendingDecisions, props.focusedProjectPath])
   const pendingConfirmations = state.board?.pendingTaskConfirmations ?? []
+  const activeTaskIds = useMemo<ReadonlySet<string> | undefined>(
+    () => (state.board !== null ? new Set(state.board.activeTasks.map(t => t.chatId)) : undefined),
+    [state.board],
+  )
   const pendingProposals = useMemo(() => {
     const all = state.proposals.filter(item => item.status === 'pending')
     if (!props.focusedProjectPath) return all
@@ -339,7 +341,15 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
       await state.reloadAll()
     }, '已跳过提问')
 
-  const baseDir = props.scope.kind === 'project' ? props.scope.projectPath : undefined
+  const baseDir =
+    props.scope.kind === 'project'
+      ? props.scope.projectPath
+      : (props.focusedProjectPath ?? props.device?.home)
+  const preview = useHostAgentFilePreview({
+    resetKey: viewKey,
+    ...(props.onOpenFile !== undefined ? { externalOpenFile: props.onOpenFile } : {}),
+    resolveBaseDir: () => baseDir,
+  })
   const hostController = useHostAgentChatController({
     source: state,
     online,
@@ -448,14 +458,11 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
                 : {})}
               onDismissError={state.clearError}
               {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
-              {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+              onOpenFile={(path, line) => preview.openFile(path, line)}
               {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
-              {...(props.onOpenProject !== undefined
-                ? { onOpenProject: props.onOpenProject }
-                : {})}
-              {...(props.onInspectProposal !== undefined
-                ? { onInspectProposal: props.onInspectProposal }
-                : {})}
+              {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
+              {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
+              {...(activeTaskIds !== undefined ? { activeTaskIds } : {})}
               highlightedSeq={reply.highlightedSeq}
               onReplyToEntry={reply.replyToEntry}
               onJumpToSeq={seq => void reply.jumpToSeq(seq)}
@@ -544,36 +551,52 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         />
       }
       overlays={
-        extrasModal !== null ? (
-          <HostAgentExtrasModal
-            kind={extrasModal}
-            title={props.title}
-            scope={props.scope}
-            {...(baseDir !== undefined ? { baseDir } : {})}
-            disabled={actionDisabled}
-            jobs={state.crons}
-            recentRuns={state.recentRuns}
-            proposals={state.proposals}
-            memoryDraft={state.memoryDraft}
-            loadImage={loadImage}
-            {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
-            onMemoryChange={state.setMemoryDraft}
-            onSaveMemory={async () => {
-              if (!conn) return
-              await state.runAction(async ok => {
-                const r = await conn.hostAgent.configure(props.deviceId, { scope: props.scope, memory: state.memoryDraft })
-                if (ok()) state.setSummary(r.summary)
-              }, '已保存长期记忆')
-            }}
-            onUpsertCron={job => state.runAction(async () => { if (!conn) return; await conn.hostAgent.upsertCron(props.deviceId, job); await state.reloadAll() }, '已保存定时任务')}
-            onToggleCron={(jobId, enabled) => state.runAction(async () => { if (!conn) return; await conn.hostAgent.toggleCron(props.deviceId, jobId, enabled); await state.reloadAll() })}
-            onDeleteCron={jobId => state.runAction(async () => { if (!conn) return; await conn.hostAgent.deleteCron(props.deviceId, jobId); await state.reloadAll() }, '已删除定时任务')}
-            onRunCronNow={jobId => state.runAction(async () => { if (!conn) return; const r = await conn.hostAgent.runCronNow(props.deviceId, jobId); await state.reloadAll(); props.onToast(`巡检执行完成：${r.run.status}`) })}
-            onApproveProposal={handleApproveProposal}
-            onRejectProposal={handleRejectProposal}
-            onClose={() => setExtrasModal(null)}
-          />
-        ) : null
+        <>
+          {extrasModal !== null ? (
+            <HostAgentExtrasModal
+              kind={extrasModal}
+              title={props.title}
+              scope={props.scope}
+              {...(baseDir !== undefined ? { baseDir } : {})}
+              disabled={actionDisabled}
+              jobs={state.crons}
+              recentRuns={state.recentRuns}
+              proposals={state.proposals}
+              memoryDraft={state.memoryDraft}
+              loadImage={loadImage}
+              onOpenFile={(path, line) => preview.openFile(path, line)}
+              onMemoryChange={state.setMemoryDraft}
+              onSaveMemory={async () => {
+                if (!conn) return
+                await state.runAction(async ok => {
+                  const r = await conn.hostAgent.configure(props.deviceId, { scope: props.scope, memory: state.memoryDraft })
+                  if (ok()) state.setSummary(r.summary)
+                }, '已保存长期记忆')
+              }}
+              onUpsertCron={job => state.runAction(async () => { if (!conn) return; await conn.hostAgent.upsertCron(props.deviceId, job); await state.reloadAll() }, '已保存定时任务')}
+              onToggleCron={(jobId, enabled) => state.runAction(async () => { if (!conn) return; await conn.hostAgent.toggleCron(props.deviceId, jobId, enabled); await state.reloadAll() })}
+              onDeleteCron={jobId => state.runAction(async () => { if (!conn) return; await conn.hostAgent.deleteCron(props.deviceId, jobId); await state.reloadAll() }, '已删除定时任务')}
+              onRunCronNow={jobId => state.runAction(async () => { if (!conn) return; const r = await conn.hostAgent.runCronNow(props.deviceId, jobId); await state.reloadAll(); props.onToast(`巡检执行完成：${r.run.status}`) })}
+              onApproveProposal={handleApproveProposal}
+              onRejectProposal={handleRejectProposal}
+              onClose={() => setExtrasModal(null)}
+            />
+          ) : null}
+          {preview.active !== undefined ? (
+            <HostAgentFilePreviewModal
+              connection={conn}
+              connectionOpen={props.connectionOpen}
+              deviceId={props.deviceId}
+              target={preview.active}
+              canGoBack={preview.canGoBack}
+              loadImage={loadImage}
+              onOpenFile={(path, line) => preview.openFile(path, line)}
+              onGoBack={preview.goBack}
+              onClose={preview.close}
+              onToast={props.onToast}
+            />
+          ) : null}
+        </>
       }
     />
   )

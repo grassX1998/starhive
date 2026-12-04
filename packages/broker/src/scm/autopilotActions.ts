@@ -1,0 +1,333 @@
+import type {
+  TaskAutoMergeMode,
+  TaskDeliveryState,
+  TaskMergeMethod,
+  TaskPrInfo,
+  TaskRemoteStatus,
+} from '@starhive/protocol'
+
+import { readChatMeta, type ChatMeta } from '../chat/log.js'
+import type { GitManager } from '../git/runner.js'
+import type { Logger } from '../log.js'
+import { MAX_FAILED_CHECKS_TO_FETCH } from './autopilotPolicy.js'
+import {
+  buildCiFixPrompt,
+  buildConflictPrompt,
+  fingerprintFailure,
+} from './autopilotPrompts.js'
+import { writeTaskDeliveryState } from './deliveryStore.js'
+import type { ScmManager } from './manager.js'
+import { readTaskRemoteStatus } from './remoteStatusStore.js'
+
+export interface AutopilotChatBridge {
+  isChatIdleAndReady(chatId: string): Promise<boolean>
+  sendAutopilotPrompt(chatId: string, prompt: string): Promise<void>
+  invalidateChatSummary?(chatId: string): void
+}
+
+export interface AutopilotActionDeps {
+  brokerRoot: string
+  scm: ScmManager
+  getGit: () => GitManager | undefined
+  getChatBridge: () => AutopilotChatBridge | null
+  now: () => Date
+  logger: Logger
+}
+
+export async function resolveAutoMergeSetup(
+  deps: Pick<AutopilotActionDeps, 'brokerRoot' | 'scm' | 'logger'>,
+  params: {
+    chatId: string
+    wantAutoMerge: boolean
+    mergeMethod: TaskMergeMethod
+    allowFallback: boolean
+    prNumber?: number
+    headSha?: string
+    nodeId?: string
+  },
+): Promise<{ enabled: boolean; mode?: TaskAutoMergeMode; note?: string }> {
+  const meta = await readChatMeta(deps.brokerRoot, params.chatId)
+  if (meta === null) return { enabled: false }
+  const ctx = await deps.scm.resolveTaskRemote(meta).catch(() => null)
+  const cachedRemote = await readTaskRemoteStatus(deps.brokerRoot, params.chatId)
+  const prNumber = params.prNumber ?? cachedRemote?.pr?.number
+  const headSha = params.headSha ?? cachedRemote?.headSha
+
+  if (!params.wantAutoMerge) {
+    if (ctx !== null && prNumber !== undefined) {
+      await deps.scm
+        .disableAutoMerge(ctx, {
+          prNumber,
+          ...(params.nodeId !== undefined ? { nodeId: params.nodeId } : {}),
+        })
+        .catch(() => undefined)
+    }
+    return { enabled: false }
+  }
+
+  if (ctx === null || prNumber === undefined) {
+    return {
+      enabled: params.allowFallback,
+      ...(params.allowFallback ? { mode: 'broker_fallback' as const } : {}),
+    }
+  }
+
+  const attempt = await deps.scm
+    .enableAutoMerge(ctx, {
+      prNumber,
+      mergeMethod: params.mergeMethod,
+      ...(headSha !== undefined ? { headSha } : {}),
+      ...(params.nodeId !== undefined ? { nodeId: params.nodeId } : {}),
+    })
+    .catch((error: unknown) => ({
+      ok: false,
+      fallbackAllowed: true,
+      reason: (error as Error).message,
+    }))
+
+  if (attempt.ok) return { enabled: true, mode: 'native' }
+  if (attempt.fallbackAllowed !== false && params.allowFallback) {
+    deps.logger.info(
+      `native auto-merge unavailable for ${params.chatId} (#${prNumber}), using broker_fallback: ${attempt.reason ?? ''}`,
+    )
+    return {
+      enabled: true,
+      mode: 'broker_fallback',
+      ...(attempt.reason !== undefined ? { note: attempt.reason } : {}),
+    }
+  }
+  return {
+    enabled: false,
+    ...(attempt.reason !== undefined ? { note: attempt.reason } : {}),
+  }
+}
+
+export async function resolveRemoteBaseSha(
+  getGit: () => GitManager | undefined,
+  workRoot: string,
+  baseBranch: string,
+): Promise<string | undefined> {
+  const git = getGit()
+  if (git === undefined) return undefined
+  await git.fetch({ root: workRoot, ref: baseBranch }).catch(() => undefined)
+  const check = await git
+    .mergeCheck({ root: workRoot, branch: `origin/${baseBranch}`, baseRef: baseBranch })
+    .catch(() => null)
+  return check?.headSha ?? undefined
+}
+
+export async function triggerConflictResolution(params: {
+  deps: AutopilotActionDeps
+  chatId: string
+  meta: ChatMeta
+  incoming: TaskRemoteStatus
+  pr: TaskPrInfo
+  state: TaskDeliveryState
+  origin: 'pr_status' | 'merge_api'
+  mergeErrorMessage?: string
+}): Promise<TaskRemoteStatus> {
+  const { deps, chatId, meta, incoming, pr, state, origin } = params
+  const conflictPr: TaskPrInfo =
+    origin === 'merge_api'
+      ? { ...pr, mergeable: false, hasConflicts: true, mergeState: 'dirty' }
+      : pr
+  const baseResult: TaskRemoteStatus =
+    origin === 'merge_api' ? { ...incoming, pr: conflictPr } : incoming
+
+  const bridge = deps.getChatBridge()
+  if (origin === 'pr_status' && bridge === null) {
+    return { ...baseResult, delivery: state }
+  }
+
+  if (state.conflictRounds >= state.policy.maxConflictRounds) {
+    const paused: TaskDeliveryState = {
+      ...state,
+      phase: 'paused',
+      pausedReason: `代码冲突自动解决已达上限（${state.policy.maxConflictRounds} 轮），请人工介入`,
+      updatedAt: deps.now().toISOString(),
+    }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
+    return { ...baseResult, delivery: paused }
+  }
+
+  if (bridge === null) {
+    const paused: TaskDeliveryState = {
+      ...state,
+      phase: 'paused',
+      pausedReason: `自动合并失败：${(params.mergeErrorMessage ?? '存在合并冲突').slice(0, 300)}`,
+      updatedAt: deps.now().toISOString(),
+    }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
+    return { ...baseResult, delivery: paused }
+  }
+
+  if (!(await bridge.isChatIdleAndReady(chatId))) {
+    if (origin === 'merge_api') {
+      const watching: TaskDeliveryState = {
+        ...state,
+        phase: 'watching',
+        updatedAt: deps.now().toISOString(),
+      }
+      await writeTaskDeliveryState(deps.brokerRoot, chatId, watching)
+      return { ...baseResult, delivery: watching }
+    }
+    return { ...baseResult, delivery: state }
+  }
+
+  const workRoot = meta.worktree?.path ?? meta.cwd
+  const remoteBaseSha = (await resolveRemoteBaseSha(deps.getGit, workRoot, incoming.baseBranch)) ?? 'unknown'
+  const conflictKey = `${incoming.headSha ?? 'head'}:${remoteBaseSha}`
+  if (state.lastHandledConflictKey === conflictKey) {
+    if (origin === 'merge_api') {
+      const paused: TaskDeliveryState = {
+        ...state,
+        phase: 'paused',
+        pausedReason: '自动合并仍存在代码冲突（当前提交已尝试过自动解冲突且基线未变化），请人工介入',
+        updatedAt: deps.now().toISOString(),
+      }
+      await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
+      return { ...baseResult, delivery: paused }
+    }
+    return { ...baseResult, delivery: state }
+  }
+
+  const nextRound = state.conflictRounds + 1
+  const prompt = buildConflictPrompt({
+    round: nextRound,
+    maxRounds: state.policy.maxConflictRounds,
+    branch: incoming.branch,
+    baseBranch: incoming.baseBranch,
+    strategy: state.policy.conflictStrategy,
+    prNumber: pr.number,
+    prUrl: pr.url,
+  })
+  try {
+    await bridge.sendAutopilotPrompt(chatId, prompt)
+    const resolving: TaskDeliveryState = {
+      ...state,
+      phase: 'resolving_conflict',
+      conflictRounds: nextRound,
+      lastHandledConflictKey: conflictKey,
+      updatedAt: deps.now().toISOString(),
+    }
+    delete resolving.pausedReason
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, resolving)
+    return { ...baseResult, delivery: resolving }
+  } catch (error) {
+    deps.logger.warn(
+      `failed to trigger auto conflict resolution for ${chatId}: ${(error as Error).message}`,
+    )
+    if (origin === 'merge_api') {
+      const watching: TaskDeliveryState = {
+        ...state,
+        phase: 'watching',
+        updatedAt: deps.now().toISOString(),
+      }
+      await writeTaskDeliveryState(deps.brokerRoot, chatId, watching)
+      return { ...baseResult, delivery: watching }
+    }
+    return { ...baseResult, delivery: state }
+  }
+}
+
+export async function triggerCiFix(params: {
+  deps: AutopilotActionDeps
+  chatId: string
+  meta: ChatMeta
+  incoming: TaskRemoteStatus
+  pr: TaskPrInfo
+  state: TaskDeliveryState
+  stamp: string
+}): Promise<TaskRemoteStatus> {
+  const { deps, chatId, meta, incoming, pr, state, stamp } = params
+  const bridge = deps.getChatBridge()
+  if (bridge === null) return { ...incoming, delivery: state }
+
+  if (incoming.headSha !== undefined && state.lastHandledCiSha === incoming.headSha) {
+    return { ...incoming, delivery: state }
+  }
+  if (state.ciFixRounds >= state.policy.maxCiFixRounds) {
+    const paused: TaskDeliveryState = {
+      ...state,
+      phase: 'paused',
+      pausedReason: `CI 自动修复已达上限（${state.policy.maxCiFixRounds} 轮），请人工介入`,
+      updatedAt: stamp,
+    }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
+    return { ...incoming, delivery: paused }
+  }
+  if (!(await bridge.isChatIdleAndReady(chatId))) return { ...incoming, delivery: state }
+  const ctx = await deps.scm.resolveTaskRemote(meta).catch(() => null)
+  if (ctx === null) return { ...incoming, delivery: state }
+
+  const failedChecks = incoming.ci.checks
+    .filter(
+      check =>
+        check.status === 'completed' &&
+        (check.conclusion === 'failure' || check.conclusion === 'timed_out'),
+    )
+    .slice(0, MAX_FAILED_CHECKS_TO_FETCH)
+  const failedLogs: Array<{ name: string; excerpt: string; url?: string }> = []
+  for (const check of failedChecks) {
+    try {
+      const log = await deps.scm.fetchFailedCheckLog(ctx, check.id)
+      failedLogs.push({
+        name: log.name,
+        excerpt: log.excerpt,
+        ...(log.url !== undefined ? { url: log.url } : {}),
+      })
+    } catch (error) {
+      failedLogs.push({
+        name: check.name,
+        excerpt: `拉取检查日志失败：${(error as Error).message}`,
+        ...(check.url !== undefined ? { url: check.url } : {}),
+      })
+    }
+  }
+  if (failedLogs.length === 0) {
+    failedLogs.push({
+      name: 'CI',
+      excerpt: '远端 CI 报告失败，请运行 `starhive-task ci-logs --failed` 或本地测试排查。',
+    })
+  }
+
+  const fp = fingerprintFailure(failedLogs)
+  if (state.lastFailureFingerprint !== undefined && state.lastFailureFingerprint === fp) {
+    const paused: TaskDeliveryState = {
+      ...state,
+      phase: 'paused',
+      pausedReason: '连续两次 CI 失败日志完全相同，疑似外部环境或非代码问题，已暂停自动修复',
+      updatedAt: stamp,
+    }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
+    return { ...incoming, delivery: paused }
+  }
+
+  const nextRound = state.ciFixRounds + 1
+  const prompt = buildCiFixPrompt({
+    round: nextRound,
+    maxRounds: state.policy.maxCiFixRounds,
+    branch: incoming.branch,
+    baseBranch: incoming.baseBranch,
+    prNumber: pr.number,
+    prUrl: pr.url,
+    failedLogs,
+  })
+  try {
+    await bridge.sendAutopilotPrompt(chatId, prompt)
+    const fixing: TaskDeliveryState = {
+      ...state,
+      phase: 'fixing_ci',
+      ciFixRounds: nextRound,
+      ...(incoming.headSha !== undefined ? { lastHandledCiSha: incoming.headSha } : {}),
+      lastFailureFingerprint: fp,
+      updatedAt: deps.now().toISOString(),
+    }
+    delete fixing.pausedReason
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, fixing)
+    return { ...incoming, delivery: fixing }
+  } catch (error) {
+    deps.logger.warn(`failed to trigger auto CI fix for ${chatId}: ${(error as Error).message}`)
+    return { ...incoming, delivery: state }
+  }
+}

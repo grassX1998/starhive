@@ -398,6 +398,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           },
         })
   scmRef = scm
+  let taskMonitorRef: TaskMonitor | null = null
   const deliveryAutopilot: DeliveryAutopilot | null =
     root === null || scm === null
       ? null
@@ -423,6 +424,9 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
                   },
                 },
           sendTaskRemoteStatus: publishTaskRemoteStatus,
+          scheduleRefresh: (chatId, delayMs) => {
+            taskMonitorRef?.scheduleRefresh(chatId, delayMs)
+          },
           logger,
         })
   const taskMonitor: TaskMonitor | null =
@@ -443,6 +447,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           isConnected: () => params.getNegotiated().length > 0,
           logger,
         })
+  taskMonitorRef = taskMonitor
   let subtaskIpcRef: SubtaskIpcServer | null = null
   let clusterTransportRef: ClusterTransport | null = null
   const mcpNodePath = options.chat?.nodePath ?? process.execPath

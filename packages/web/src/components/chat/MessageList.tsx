@@ -403,6 +403,7 @@ export function MessageList({
           <div className={`cmsg assistant${item.draft ? ' draft' : ''}`}>
             <MarkdownView
               text={item.text}
+              {...(cwd === undefined ? {} : { baseDir: cwd })}
               {...(onOpenFile === undefined ? {} : { onOpenFile })}
               {...(loadImage === undefined ? {} : { loadImage })}
             />
