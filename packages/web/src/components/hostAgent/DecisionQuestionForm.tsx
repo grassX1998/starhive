@@ -1,5 +1,5 @@
 import type { ChatQuestion, HostAgentPendingDecision } from '@starhive/protocol'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import styles from './DecisionDeck.module.css'
 
@@ -71,6 +71,21 @@ export function DecisionQuestionForm(props: DecisionQuestionFormProps): ReactNod
   const [qIdx, setQIdx] = useState(0)
   const [draft, setDraft] = useState<QuestionDraft>({ selected: {}, otherOn: {}, otherText: {} })
   const otherInputRef = useRef<HTMLInputElement>(null)
+  const advanceTimerRef = useRef<number | null>(null)
+  const focusTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (advanceTimerRef.current !== null) {
+        window.clearTimeout(advanceTimerRef.current)
+        advanceTimerRef.current = null
+      }
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current)
+        focusTimerRef.current = null
+      }
+    }
+  }, [])
 
   const safeIdx = Math.min(qIdx, questions.length - 1)
   const currentQ = questions[safeIdx]
@@ -102,7 +117,11 @@ export function DecisionQuestionForm(props: DecisionQuestionFormProps): ReactNod
     })
     if (!currentQ.multiSelect && safeIdx < questions.length - 1) {
       const fromIdx = safeIdx
-      window.setTimeout(() => {
+      if (advanceTimerRef.current !== null) {
+        window.clearTimeout(advanceTimerRef.current)
+      }
+      advanceTimerRef.current = window.setTimeout(() => {
+        advanceTimerRef.current = null
         setQIdx(cur => (cur === fromIdx ? fromIdx + 1 : cur))
       }, 180)
     }
@@ -199,7 +218,13 @@ export function DecisionQuestionForm(props: DecisionQuestionFormProps): ReactNod
                         : {}),
                     }
                   })
-                  window.setTimeout(() => otherInputRef.current?.focus(), 10)
+                  if (focusTimerRef.current !== null) {
+                    window.clearTimeout(focusTimerRef.current)
+                  }
+                  focusTimerRef.current = window.setTimeout(() => {
+                    focusTimerRef.current = null
+                    otherInputRef.current?.focus()
+                  }, 10)
                 }}
               >
                 <span
