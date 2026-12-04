@@ -31,7 +31,7 @@ const DEVICE_HOST_SCOPE = { kind: 'device' as const }
 import type { TerminalRuntime } from '../project/terminalTab'
 import type { UiConnection } from '../../conn/UiConnection'
 import { basename, sessionDisplayName, type ConnectionPhase } from '../../copy'
-import type { AppState, ExecRun } from '../../state/appState'
+import type { AppState, ExecRun, ToastTone } from '../../state/appState'
 import { parseProjectKey } from '../../state/projects'
 import { terminalKey } from '../../state/terminalKey'
 import {
@@ -69,7 +69,7 @@ export interface AppMainContentProps {
   onPatchProject: (key: string, patch: WorkspacePatch) => void
   onDirtyChange: (key: string, dirty: boolean) => void
   onRegisterEditorGuard: (key: string, guard: EditorGuard | null) => void
-  onToast: (message: string, actionLabel?: string, action?: () => void) => void
+  onToast: (message: string, actionLabel?: string, action?: () => void, tone?: ToastTone) => void
   onCreateProjectShell: (deviceId: string, path: string, kind: SessionKind, key: string) => void
   onReconnectTerminal: (key: string) => void
   onShellMenu: (event: ReactMouseEvent, session: SessionInfo) => void

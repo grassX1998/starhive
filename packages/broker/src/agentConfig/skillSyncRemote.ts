@@ -196,7 +196,7 @@ function formatTargetLabel(
  * 校验远端执行拉取节点状态并执行跨节点拉取：
  * - 目标已吊销/不在工作区 → CONFLICT（409）；
  * - 目标离线或无 Peer 连接 → BROKER_DISCONNECTED（409/503），严禁回退本地；
- * - 目标未支持 `agentConfig.v6` → UNSUPPORTED_BY_DEVICE（409），严禁回退本地；
+ * - 目标未支持 `agentConfig.v8` → UNSUPPORTED_BY_DEVICE（409），严禁回退本地；
  * - 目标为 `root`/`trusted` → 转发 `agentConfig.syncSkillSource`；
  * - 目标为 `untrusted` → 两段式只读代理 `agentConfig.fetchSkillSource` + 按需 `agentConfig.fetchSkillBlob`。
  */
@@ -221,10 +221,10 @@ export async function executeRemoteSkillSourceSync(input: {
       `指定的执行拉取节点「${label}」当前离线，已取消同步（不会回退到其他节点拉取）`,
     )
   }
-  if (!peerTransport.hasFeature(targetDeviceId, 'agentConfig.v6')) {
+  if (!peerTransport.hasFeature(targetDeviceId, 'agentConfig.v8')) {
     throw new BrokerRequestError(
       'UNSUPPORTED_BY_DEVICE',
-      `指定的执行拉取节点「${label}」尚未升级到支持 agentConfig.v6 的版本，请先升级该节点后再同步`,
+      `指定的执行拉取节点「${label}」尚未升级到支持 Skill 跨节点拉取（agentConfig.v8）的版本，请先升级该节点后再同步`,
     )
   }
 

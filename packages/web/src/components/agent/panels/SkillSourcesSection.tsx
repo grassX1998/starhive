@@ -1,5 +1,6 @@
 import {
   ENGINE_NAMES,
+  isAllowedSkillRepoUrl,
   isSkillSourceSubscribedOnDevice,
   type EngineName,
   type SkillRepoSource,
@@ -19,6 +20,7 @@ import {
   ENGINE_LABEL,
   isDeviceExclusiveSkillSource,
   isGlobalScope,
+  isValidSkillRelativePath,
   skillSourceTokenSecretId,
   withNewSkillSource,
   withSkillSourceDevices,
@@ -47,7 +49,12 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
   const knownDeviceIds = ctx.devices.map(d => d.deviceId)
 
   const legacyOnlineHosts = ctx.devices
-    .filter(d => d.status === 'online' && ctx.deviceStatus[d.deviceId]?.supportsV6 === false)
+    .filter(d => {
+      if (d.status !== 'online') return false
+      const st = ctx.deviceStatus[d.deviceId]
+      const supported = st?.supportsV8 ?? st?.supportsV6
+      return supported === false
+    })
     .map(d => d.hostname)
 
   const handleAddSource = (): void => {
@@ -70,18 +77,18 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
 
   const handleSync = async (source: SkillRepoSource): Promise<void> => {
     if (ctx.dirty) {
-      ctx.onToast(AGENT_UI.skills.sourcesSaveBeforeSync)
+      ctx.onToast(AGENT_UI.skills.sourcesSaveBeforeSync, 'warn')
       return
     }
     if (ctx.api.syncAgentConfigSkillSource === undefined) {
-      ctx.onToast(AGENT_UI.skills.sourcesSyncFailed('当前连接不支持仓库同步'))
+      ctx.onToast(AGENT_UI.skills.sourcesSyncFailed('当前连接不支持仓库同步'), 'error')
       return
     }
     setSyncingIds(current => ({ ...current, [source.id]: true }))
     try {
       const result = await ctx.api.syncAgentConfigSkillSource(source.id)
       if (!result.ok) {
-        ctx.onToast(AGENT_UI.skills.sourcesSyncFailed(result.error))
+        ctx.onToast(AGENT_UI.skills.sourcesSyncFailed(result.error), 'error')
       } else if (result.changed) {
         ctx.onToast(
           AGENT_UI.skills.sourcesSyncOk(
@@ -97,7 +104,7 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
       await ctx.onReloadConfig()
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
-      ctx.onToast(AGENT_UI.skills.sourcesSyncFailed(msg))
+      ctx.onToast(AGENT_UI.skills.sourcesSyncFailed(msg), 'error')
     } finally {
       setSyncingIds(current => ({ ...current, [source.id]: false }))
     }
@@ -305,9 +312,12 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                 </div>
               ) : null}
 
-              <FieldRow label={AGENT_UI.skills.sourcesName}>
+              <FieldRow
+                label={AGENT_UI.skills.sourcesName}
+                extra={source.name.trim() === '' ? <div className="ferr">名称不能为空</div> : null}
+              >
                 <input
-                  className="inp"
+                  className={`inp${source.name.trim() === '' ? ' bad' : ''}`}
                   aria-label={`${AGENT_UI.skills.sourcesName} ${source.id}`}
                   placeholder={AGENT_UI.skills.sourcesNamePlaceholder}
                   value={source.name}
@@ -319,15 +329,24 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                 />
               </FieldRow>
 
-              <FieldRow label={AGENT_UI.skills.sourcesUrl}>
+              <FieldRow
+                label={AGENT_UI.skills.sourcesUrl}
+                extra={
+                  source.url.trim() !== '' && !isAllowedSkillRepoUrl(source.url) ? (
+                    <div className="ferr">
+                      仓库地址须使用 https://、ssh:// 或 git@host:path 格式
+                    </div>
+                  ) : null
+                }
+              >
                 <input
-                  className="inp mono"
+                  className={`inp mono${source.url.trim() !== '' && !isAllowedSkillRepoUrl(source.url) ? ' bad' : ''}`}
                   aria-label={`${AGENT_UI.skills.sourcesUrl} ${source.id}`}
                   placeholder={AGENT_UI.skills.sourcesUrlPlaceholder}
                   value={source.url}
                   disabled={!sourceEditable}
                   onChange={event => {
-                    const val = event.target.value
+                    const val = event.target.value.trim()
                     updateSource(source.id, item => ({ ...item, url: val }))
                   }}
                 />
@@ -353,9 +372,18 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                 />
               </FieldRow>
 
-              <FieldRow label={AGENT_UI.skills.sourcesSubdir}>
+              <FieldRow
+                label={AGENT_UI.skills.sourcesSubdir}
+                extra={
+                  source.subdir !== undefined && !isValidSkillRelativePath(source.subdir) ? (
+                    <div className="ferr">
+                      子目录须为相对路径（不能以 / 开头、不能包含 .. 或尾部 /）
+                    </div>
+                  ) : null
+                }
+              >
                 <input
-                  className="inp mono"
+                  className={`inp mono${source.subdir !== undefined && !isValidSkillRelativePath(source.subdir) ? ' bad' : ''}`}
                   aria-label={`${AGENT_UI.skills.sourcesSubdir} ${source.id}`}
                   placeholder={AGENT_UI.skills.sourcesSubdirPlaceholder}
                   value={source.subdir ?? ''}

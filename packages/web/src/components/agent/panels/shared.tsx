@@ -16,6 +16,7 @@ import type { ReactNode } from 'react'
 
 import { AGENT_UI } from '../../../copy'
 import { Icon } from '../../../icons'
+import type { ToastTone } from '../../../state/appState'
 import type { AgentConfigApi } from '../agentApi'
 import {
   CompatCard,
@@ -63,7 +64,7 @@ export interface AgentPanelContext {
   patch: (mutate: (draft: AgentConfig) => AgentConfig | void) => void
   saveSecret: (secretId: string, value: string) => Promise<boolean>
   deleteSecret: (secretId: string) => Promise<boolean>
-  onToast: (message: string) => void
+  onToast: (message: string, tone?: ToastTone) => void
   onOpenWizard: () => void
   onReloadConfig: () => Promise<void>
   onOpenLoginTerminal?: (deviceId: string, engine: ChatEngine, cmd: string) => Promise<void>

@@ -13,6 +13,7 @@ import {
   writeAgentConfigSection,
   type PersistedAgentSection,
 } from '../../state/persistence'
+import type { ToastTone } from '../../state/appState'
 import type { AgentConfigApi } from './agentApi'
 import type { AgentPanelContext } from './AgentPanels'
 import { compatFor, PANEL_BY_SECTION } from './AgentPanels'
@@ -48,7 +49,7 @@ export interface AgentConfigViewProps {
   canWrite: boolean
   sidebarVisible?: boolean
   onShowSidebar?: () => void
-  onToast: (message: string, actionLabel?: string, action?: () => void) => void
+  onToast: (message: string, actionLabel?: string, action?: () => void, tone?: ToastTone) => void
   onDirtyChange?: (dirty: boolean) => void
   onOpenLoginTerminal?: (deviceId: string, engine: ChatEngine, cmd: string) => Promise<void>
 }
@@ -63,10 +64,15 @@ function deviceOverrideCount(
 }
 
 export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
+  const emitToast = (message: string, tone?: ToastTone): void => {
+    if (tone === undefined) props.onToast(message)
+    else props.onToast(message, undefined, undefined, tone)
+  }
+
   const controller = useAgentConfig({
     api: props.api,
     connection: props.connection,
-    onToast: message => props.onToast(message),
+    onToast: emitToast,
   })
   const { config, saved } = controller
   const [scope, setScope] = useState<Scope>('global')
@@ -247,7 +253,7 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
           patch: controller.patch,
           saveSecret: controller.saveSecret,
           deleteSecret: controller.deleteSecret,
-          onToast: message => props.onToast(message),
+          onToast: emitToast,
           onOpenWizard: () => setShowWizard(true),
           onRetryLoad: () => void controller.reload({ replaceDraft: true }),
           onReloadConfig: () => controller.reload({ replaceDraft: true }),

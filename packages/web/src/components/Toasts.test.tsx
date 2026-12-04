@@ -93,15 +93,21 @@ describe('ApiTransport 与错误文案透传', () => {
 describe('ToastList 视觉级别与图标区分', () => {
   it('resolveToastTone 按显式 tone 优先、缺省按消息语义区分 success/error/warn/info', () => {
     expect(resolveToastTone({ message: '操作没有成功，请稍后再试。' })).toBe('error')
+    expect(resolveToastTone({ message: '没有保存成功，更改还在，可以重试。' })).toBe('error')
+    expect(resolveToastTone({ message: '附件没有上传成功，请稍后再试' })).toBe('error')
+    expect(resolveToastTone({ message: '保存失败：请求参数有误（更改还在，可以重试）。' })).toBe('error')
     expect(resolveToastTone({ message: '请求被拒绝：cross-origin API request rejected' })).toBe('error')
     expect(resolveToastTone({ message: '无法连接 starhive 服务，请检查网络后重试。' })).toBe('error')
     expect(resolveToastTone({ message: '检查桌面客户端更新失败：network error' })).toBe('error')
+    expect(resolveToastTone({ message: '配置里有未填完或不合规范的项，先补齐再保存。' })).toBe('warn')
     expect(resolveToastTone({ message: '同步完成但有告警：GitHub Releases API returned HTTP 403' })).toBe(
       'warn',
     )
     expect(resolveToastTone({ message: '请先填写工作目录' })).toBe('warn')
     expect(resolveToastTone({ message: '正在重新连接，稍候…' })).toBe('info')
     expect(resolveToastTone({ message: '已检查 GitHub Releases，当前已是最新' })).toBe('success')
+    expect(resolveToastTone({ message: '已保存，4 台在线设备已更新；离线设备上线后更新' })).toBe('success')
+    expect(resolveToastTone({ message: '设备离线，恢复后再试。' })).toBe('error')
     expect(resolveToastTone({ message: '自定义文案', tone: 'error' })).toBe('error')
   })
 
