@@ -36,7 +36,13 @@ import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, safeSliceChars } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
-import type { HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
+import type {
+  HostSteerDrainResult,
+  HostSteerSegment,
+  HostTurnOrigin,
+  LlmStreamRequest,
+  LlmStreamResponse,
+} from './types.js'
 
 export interface ExecuteHostTurnDeps {
   store: HostAgentStore
@@ -63,6 +69,11 @@ export interface ExecuteHostTurnDeps {
   setTurnState: (hostId: string, state: HostAgentTurnState) => void
   getTurnState: (hostId: string) => HostAgentTurnState | undefined
   getPendingSeqs?: (hostId: string) => ReadonlySet<number>
+  /** 运行中插话排水（仅 origin==='user' 的 turn 使用）。 */
+  drainSteerMessages?: (
+    hostId: string,
+    segment: HostSteerSegment,
+  ) => HostSteerDrainResult | Promise<HostSteerDrainResult>
   registerAbort: (hostId: string, ctrl: AbortController) => void
   clearAbort: (hostId: string, ctrl: AbortController) => void
   fetchImpl?: HostLlmFetch
@@ -188,6 +199,7 @@ export async function executeHostTurn(
     currentSeq,
     parentSignal,
   } = input
+  const drainSteer = deps.drainSteerMessages
   if (deps.isStopped()) return { ok: false, text: 'HostAgentManager 已停止' }
 
   const meta = deps.ensureMeta(scope)
@@ -288,6 +300,9 @@ export async function executeHostTurn(
       signal: abortController.signal,
       ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
       ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
+      ...(origin === 'user' && drainSteer !== undefined
+        ? { drainSteerMessages: (segment: HostSteerSegment) => drainSteer(hostId, segment) }
+        : {}),
       hooks: {
         onTextDelta: delta => deps.emit(hostId, scope, { type: 'text_delta', delta }),
         onReasoningDelta: delta => deps.emit(hostId, scope, { type: 'reasoning_delta', delta }),
@@ -340,15 +355,19 @@ export async function executeHostTurn(
     }
     const relatedTasks = [...relatedById.values()].slice(0, 16)
 
+    // loop 返回后到 turn_end 之间用户点了停止：统一以信号为准。
+    const aborted = loopRes.aborted || abortController.signal.aborted
+    const finalText =
+      loopRes.tailText.length > 0 ? loopRes.tailText : aborted ? '（已中止）' : '（已完成）'
     const nowIso = deps.now().toISOString()
     const assistantEntry = deps.store.appendTranscriptEntry(meta, {
       at: nowIso,
       kind: 'assistant',
-      text: loopRes.text || (loopRes.aborted ? '（已中止）' : '（已完成）'),
-      ...(loopRes.reasoning !== undefined && loopRes.reasoning.length > 0
-        ? { reasoning: loopRes.reasoning }
+      text: finalText,
+      ...(loopRes.tailReasoning !== undefined && loopRes.tailReasoning.length > 0
+        ? { reasoning: loopRes.tailReasoning }
         : {}),
-      ...(loopRes.toolCalls.length > 0 ? { toolCalls: loopRes.toolCalls } : {}),
+      ...(loopRes.tailToolCalls.length > 0 ? { toolCalls: [...loopRes.tailToolCalls] } : {}),
       usage: loopRes.usage,
       origin,
       ...(relatedTasks.length > 0 ? { relatedTasks } : {}),
@@ -356,7 +375,7 @@ export async function executeHostTurn(
     deps.emit(hostId, scope, { type: 'entry_appended', entry: assistantEntry })
 
     // 更新待确认 Task 状态机（绑定 reportSeq / 推进 replied -> resolved）
-    if (!loopRes.aborted) {
+    if (!aborted) {
       for (const [cid, st] of touchedConfirmations.entries()) {
         if (st === 'awaiting_confirmation') {
           deps.confirmations.attachReportSeq(cid, assistantEntry.seq, nowIso)
@@ -436,7 +455,7 @@ export async function executeHostTurn(
     deps.emit(hostId, scope, {
       type: 'turn_end',
       usage: loopRes.usage,
-      ...(loopRes.aborted ? { aborted: true } : {}),
+      ...(aborted ? { aborted: true } : {}),
     })
     const latestBoard = await deps.taskBridge.buildStateBoard(scope)
     deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
@@ -445,9 +464,9 @@ export async function executeHostTurn(
       summary: await deps.buildSummary(updatedMeta, latestBoard),
     })
     return {
-      ok: !loopRes.aborted,
+      ok: !aborted,
       text: loopRes.text,
-      ...(loopRes.aborted ? { aborted: true } : {}),
+      ...(aborted ? { aborted: true } : {}),
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)

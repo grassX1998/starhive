@@ -2,6 +2,7 @@ import type {
   CronJob,
   CronRunRecord,
   HostAgentModelOption,
+  HostAgentQueueItem,
   HostAgentScope,
   HostAgentStateBoard,
   HostAgentSummary,
@@ -11,6 +12,7 @@ import type {
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
+import { CHAT_UI } from '../../copy'
 
 export interface ActiveToolStatus {
   callId: string
@@ -85,6 +87,8 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const [streamingText, setStreamingText] = useState('')
   const [streamingReasoning, setStreamingReasoning] = useState('')
   const [liveTools, setLiveTools] = useState<ActiveToolStatus[]>([])
+  const [queue, setQueue] = useState<HostAgentQueueItem[]>([])
+  const [queueSupported, setQueueSupported] = useState(false)
   const [loading, setLoading] = useState(false)
   const [busyAction, setBusyAction] = useState(false)
   const [aborting, setAborting] = useState(false)
@@ -92,6 +96,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const [unsupported, setUnsupported] = useState(false)
 
   const loadSeqRef = useRef(0)
+  const queueEventSeqRef = useRef(0)
   const busyCountRef = useRef(0)
   const metaLoadedKeyRef = useRef<string | null>(null)
   const initializedKeyRef = useRef<string | null>(null)
@@ -127,6 +132,9 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setStreamingText('')
     setStreamingReasoning('')
     setLiveTools([])
+    queueEventSeqRef.current = 0
+    setQueue([])
+    setQueueSupported(false)
     abortingRef.current = false
     setAborting(false)
     setErrorMsg(null)
@@ -137,6 +145,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     async (opts: { clearStream?: boolean; fetchMeta?: boolean; full?: boolean } = {}) => {
       if (!enabled || !connection?.hostAgent || !deviceId) return
       const reqSeq = ++loadSeqRef.current
+      const queueEventSeqAtStart = queueEventSeqRef.current
       const reqScope = scopeRef.current
       const reqKey = scopeKeyOf(deviceId, reqScope)
       const needMeta = opts.fetchMeta === true || metaLoadedKeyRef.current !== reqKey
@@ -160,6 +169,15 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setAborting(false)
         }
         setBoard(subRes.board)
+        // subscribe 响应带 queue 字段（哪怕空数组）即代表设备支持 hostAgent.queue.v1
+        const queueEventArrived = queueEventSeqRef.current !== queueEventSeqAtStart
+        if (subRes.queue !== undefined) {
+          setQueueSupported(true)
+          if (!queueEventArrived) setQueue(subRes.queue)
+        } else if (!queueEventArrived) {
+          setQueue([])
+          setQueueSupported(false)
+        }
         if (getRes !== null) {
           setModels(getRes.models)
           setMemoryDraft(getRes.memory)
@@ -331,6 +349,10 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         case 'crons_changed':
           setCrons(payload.jobs)
           break
+        case 'queue':
+          queueEventSeqRef.current += 1
+          setQueue(payload.items)
+          break
         case 'turn_end':
           turnStateRef.current = 'idle'
           abortingRef.current = false
@@ -448,6 +470,38 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     [connection, deviceId, reloadAll, runAction],
   )
 
+  const queueEdit = useCallback(
+    async (
+      clientMessageId: string,
+      version: number,
+      op: 'cancel' | 'steer' | 'replace',
+      text?: string,
+    ): Promise<boolean> => {
+      if (!connection?.hostAgent || !deviceId) return false
+      try {
+        // 队列以 broker 推送的 `queue` 事件为准，避免迟到的响应快照覆盖更新的队列状态。
+        await connection.hostAgent.queueEdit(deviceId, {
+          scope: scopeRef.current,
+          clientMessageId,
+          version,
+          op,
+          ...(text !== undefined ? { text } : {}),
+        })
+        return true
+      } catch {
+        onToast(
+          op === 'cancel'
+            ? CHAT_UI.queueCancelFailed
+            : op === 'steer'
+              ? CHAT_UI.queueSteerFailed
+              : CHAT_UI.queueEditFailed,
+        )
+        return false
+      }
+    },
+    [connection, deviceId, onToast],
+  )
+
   return {
     scopeKey,
     summary,
@@ -470,6 +524,10 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     streamingText,
     streamingReasoning,
     liveTools,
+    queue,
+    setQueue,
+    queueSupported,
+    queueEdit,
     loading,
     busyAction,
     aborting,

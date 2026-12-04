@@ -2,12 +2,14 @@ import {
   hasChatChildEventsV1,
   hasChatLazyV1,
   hasEnginesV2,
+  hasHostAgentQueueV1,
   hasHostAgentV1,
   hasImageAttachment,
   hasScmV1,
   hasTasksV1,
   hasTasksV2,
   isChatV3OnlyOp,
+  isHostAgentQueueV1Request,
   isHostAgentV1OnlyOp,
   isScmV1OnlyOp,
   isSystemEngine,
@@ -16,6 +18,7 @@ import {
   isTasksV2OnlyOp,
   projectChatListResponseWithoutSystemEngines,
   protocolError,
+  stripHostAgentSubscribeQueue,
   type BrokerReqOp,
   type BrokerResBody,
   type ChatAttachment,
@@ -298,6 +301,20 @@ function assertForwardedOpFeatures(
       )
     }
   }
+  if (isHostAgentQueueV1Request(op, body)) {
+    if (!hasHostAgentQueueV1(conn.features)) {
+      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate hostAgent.queue.v1 for ${op}`)
+    }
+    if (
+      ctx.router.isOnline(deviceId) &&
+      !ctx.router.hasFeature(deviceId, 'hostAgent.queue.v1')
+    ) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support hostAgent.queue.v1 (broker too old)`,
+      )
+    }
+  }
   if (
     (op === 'chat.create' || op === 'task.create') &&
     isSystemEngine((body as { engine?: string }).engine ?? '')
@@ -414,6 +431,11 @@ async function handleForwardedOp(
       } as UiResBody<typeof frame.op>
     }
     return childResult as UiResBody<typeof frame.op>
+  }
+  if (frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(conn.features)) {
+    return stripHostAgentSubscribeQueue(
+      result as { queue?: unknown },
+    ) as UiResBody<typeof frame.op>
   }
   return result as UiResBody<typeof frame.op>
 }

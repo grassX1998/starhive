@@ -31,6 +31,8 @@ import {
   hostAgentProposalRejectResponseSchema,
   hostAgentProposalsListBodySchema,
   hostAgentProposalsListResponseSchema,
+  hostAgentQueueEditBodySchema,
+  hostAgentQueueEditResponseSchema,
   hostAgentSendBodyObjectSchema,
   hostAgentSendResponseSchema,
   hostAgentSubscribeBodySchema,
@@ -51,6 +53,7 @@ import {
   type HostAgentProposalApproveResponse,
   type HostAgentProposalRejectResponse,
   type HostAgentProposalsListResponse,
+  type HostAgentQueueEditResponse,
   type HostAgentSendResponse,
   type HostAgentSubscribeResponse,
 } from '../../hostAgent.js'
@@ -65,6 +68,7 @@ export const uiHostAgentHistoryBodySchema = withDeviceId(hostAgentHistoryBodySch
 export const uiHostAgentSendBodySchema = hostAgentSendBodyObjectSchema
   .extend({ deviceId: nonEmptyStringSchema })
   .superRefine(validateHostAgentSendBody)
+export const uiHostAgentQueueEditBodySchema = withDeviceId(hostAgentQueueEditBodySchema)
 export const uiHostAgentAbortBodySchema = withDeviceId(hostAgentAbortBodySchema)
 export const uiHostAgentCompressBodySchema = withDeviceId(hostAgentCompressBodySchema)
 export const uiHostAgentConfirmationDismissBodySchema = withDeviceId(
@@ -154,6 +158,10 @@ export interface UiHostAgentOps {
   readonly 'hostAgent.cron.runNow': UiReqDef<
     z.infer<typeof uiHostAgentCronRunNowBodySchema>,
     HostAgentCronRunNowResponse
+  >
+  readonly 'hostAgent.queueEdit': UiReqDef<
+    z.infer<typeof uiHostAgentQueueEditBodySchema>,
+    HostAgentQueueEditResponse
   >
   readonly 'hostAgent.event': UiEvtDef<HostAgentEventBody & { deviceId: string }>
 }
@@ -267,6 +275,12 @@ export const uiHostAgentOps: UiHostAgentOps = {
     direction: 'browser->gateway',
     body: uiHostAgentCronRunNowBodySchema,
     response: hostAgentCronRunNowResponseSchema,
+  },
+  'hostAgent.queueEdit': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiHostAgentQueueEditBodySchema,
+    response: hostAgentQueueEditResponseSchema,
   },
   'hostAgent.event': {
     kind: 'evt',

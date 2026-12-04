@@ -2,6 +2,7 @@ import type {
   ChatApprovalDecision,
   DeviceSummary,
   EngineName,
+  HostAgentDelivery,
   HostAgentModelSelection,
   HostAgentReplyContext,
   HostAgentScope,
@@ -10,6 +11,7 @@ import type {
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
+import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { readChatDraft, writeChatDraft } from '../../state/persistence'
 import { loadChatImagePreview, useChatImages } from '../chat/chatImages'
@@ -122,6 +124,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     entries: state.entries,
     streamingText: state.streamingText,
     liveToolsCount: state.liveTools.length,
+    queueCount: state.queue.length,
     hasMore: state.hasMore,
     loadingOlder: state.loadingOlder,
     onLoadOlder: state.loadOlderHistory,
@@ -222,31 +225,45 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     attachments: typeof images.attachments,
     clearInput: boolean,
     replyContext?: HostAgentReplyContext | null,
-  ): Promise<void> => {
-    if (!conn || !ready) return
-    if (text.length === 0 && attachments.length === 0) return
+    delivery?: HostAgentDelivery,
+    clientMessageId?: string,
+  ): Promise<boolean> => {
+    if (!conn || !ready || (text.length === 0 && attachments.length === 0)) return false
     scroll.pinToBottom()
-    const ok = await state.runAction(async () => {
+    const ok = await state.runAction(async isStillCurrent => {
       const att = attachments.length > 0 ? attachments : undefined
       const rep = replyContext ?? undefined
-      if (rep !== undefined) {
-        await conn.hostAgent.send(props.deviceId, props.scope, text, att, rep)
-      } else if (att !== undefined) {
-        await conn.hostAgent.send(props.deviceId, props.scope, text, att)
-      } else {
-        await conn.hostAgent.send(props.deviceId, props.scope, text)
+      const opts =
+        delivery !== undefined
+          ? { delivery, ...(clientMessageId !== undefined ? { clientMessageId } : {}) }
+          : undefined
+      const res =
+        opts !== undefined
+          ? await conn.hostAgent.send(props.deviceId, props.scope, text, att, rep, opts)
+          : rep !== undefined
+            ? await conn.hostAgent.send(props.deviceId, props.scope, text, att, rep)
+            : att !== undefined
+              ? await conn.hostAgent.send(props.deviceId, props.scope, text, att)
+              : await conn.hostAgent.send(props.deviceId, props.scope, text)
+      if (!isStillCurrent() || delivery === undefined) return
+      if (res.outcome === 'queued') {
+        props.onToast(delivery === 'steer' ? '后台事件处理中，已转为排队' : CHAT_UI.sendQueued)
+      } else if (res.outcome === 'steered') {
+        props.onToast(CHAT_UI.sendSteerQueued)
       }
     })
     if (ok && clearInput) {
-      setDraftText('')
+      // 请求返回前用户可能已输入新内容：仅当草稿仍是本次发送的文本时才清空。
+      setDraftText(current => (current.trim() === text ? '' : current))
       images.clear()
       reply.clearReply()
     }
+    return ok
   }
 
-  const handleSend = async (): Promise<void> => {
-    if (images.uploading) return
-    await sendPayload(draftText.trim(), images.attachments, true, reply.replyTo)
+  const handleSend = (delivery?: HostAgentDelivery, clientMessageId?: string): Promise<boolean> => {
+    if (images.uploading) return Promise.resolve(false)
+    return sendPayload(draftText.trim(), images.attachments, true, reply.replyTo, delivery, clientMessageId)
   }
 
   const handleQuickPrompt = (prompt: string): void => {
@@ -282,60 +299,31 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     })
   }
 
-  const handleApproveProposal = async (
-    proposalId: string,
-    opts: { userNote?: string; engine?: EngineName },
-  ): Promise<void> => {
+  const handleApproveProposal = async (proposalId: string, opts: { userNote?: string; engine?: EngineName }): Promise<void> => {
     if (!conn) return
     await state.runAction(async () => {
-      const res = await conn.hostAgent.approveProposal(props.deviceId, {
-        scope: props.scope,
-        proposalId,
-        ...opts,
-      })
+      const res = await conn.hostAgent.approveProposal(props.deviceId, { scope: props.scope, proposalId, ...opts })
       await state.reloadAll()
       props.onToast(`已派发执行任务 ${res.taskChatId}`)
     })
   }
 
-  const handleRejectProposal = async (
-    proposalId: string,
-    opts: { reason?: string; dismissPermanently: boolean },
-  ): Promise<void> => {
+  const handleRejectProposal = async (proposalId: string, opts: { reason?: string; dismissPermanently: boolean }): Promise<void> => {
     if (!conn) return
     await state.runAction(async () => {
-      await conn.hostAgent.rejectProposal(props.deviceId, {
-        scope: props.scope,
-        proposalId,
-        ...opts,
-      })
+      await conn.hostAgent.rejectProposal(props.deviceId, { scope: props.scope, proposalId, ...opts })
       await state.reloadAll()
     }, '已驳回提案')
   }
 
-  const handleAnswerApproval = (
-    chatId: string,
-    requestId: string,
-    decision: ChatApprovalDecision,
-    message?: string,
-  ): Promise<boolean> =>
+  const handleAnswerApproval = (chatId: string, requestId: string, decision: ChatApprovalDecision, message?: string): Promise<boolean> =>
     state.runAction(async () => {
       if (!conn) return
-      await conn.approveChat(
-        props.deviceId,
-        chatId,
-        requestId,
-        decision,
-        message !== undefined ? { message } : undefined,
-      )
+      await conn.approveChat(props.deviceId, chatId, requestId, decision, message !== undefined ? { message } : undefined)
       await state.reloadAll()
     }, '已转发审批决策')
 
-  const handleAnswerQuestion = (
-    chatId: string,
-    requestId: string,
-    answers: Record<string, string[]>,
-  ): Promise<boolean> =>
+  const handleAnswerQuestion = (chatId: string, requestId: string, answers: Record<string, string[]>): Promise<boolean> =>
     state.runAction(async () => {
       if (!conn) return
       await conn.chatAnswer(props.deviceId, chatId, requestId, { answers })
@@ -580,6 +568,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         isRunning={isRunning}
         aborting={state.aborting}
         actionDisabled={actionDisabled}
+        queueSupported={state.queueSupported}
+        queue={state.queue}
         draftText={draftText}
         textareaRef={composerRef}
         images={images.images}
@@ -599,7 +589,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         onDraftChange={setDraftText}
         onPasteImages={images.add}
         onRemoveImage={images.remove}
-        onSend={() => void handleSend()}
+        onSend={handleSend}
+        onQueueEdit={state.queueEdit}
         onAbort={() => void state.abortTurn()}
         onSelectModel={handleSelectModel}
         onCompress={handleCompress}

@@ -33,6 +33,9 @@ export const FEATURE_QUERY = 'features'
  *   （依赖 chat.v3，用 `hasTasksV1` 判断）。
  * - scm.v1：Broker 侧 GitHub/GitLab 凭据配置、git fetch/push、PR/MR 与分支 CI 监控
  *   （用 `hasScmV1` 判断）。
+ * - hostAgent.queue.v1：Host Agent 运行中插话（steer）与排队（queue）、`hostAgent.queueEdit`
+ *   与 `queue` 事件（依赖 hostAgent.v1，用 `hasHostAgentQueueV1` 判断）。未协商的对端不下发
+ *   queue 事件、剥离 subscribe 响应中的 queue 字段，并拒绝带 delivery 的 send。
  */
 export const BROKER_FEATURES = [
   'chat.v2',
@@ -58,9 +61,34 @@ export const BROKER_FEATURES = [
   'mesh.v1',
   'workspace.v1',
   'hostAgent.v1',
+  'hostAgent.queue.v1',
 ] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
+
+/**
+ * 只用于握手协商、不得写入签名公告（NS4 presence / Peer 目录）的特性。
+ *
+ * 旧版节点用 `z.enum(BROKER_FEATURES)` 严格解析 presence 与目录条目的 `features`，
+ * 遇到未知值会拒绝整个 snapshot / delta。新特性只应通过 WS 握手头协商，
+ * 远端 link 的真实特性以握手结果为准（peerPool 在 upgrade 时覆盖 link.features）。
+ */
+export const HANDSHAKE_ONLY_FEATURES = ['hostAgent.queue.v1'] as const
+
+export type HandshakeOnlyFeature = (typeof HANDSHAKE_ONLY_FEATURES)[number]
+
+const HANDSHAKE_ONLY_FEATURE_SET: ReadonlySet<string> = new Set(HANDSHAKE_ONLY_FEATURES)
+
+/** 过滤掉握手专用特性，得到可安全写入签名公告的已知特性列表。 */
+export function toAnnouncedFeatures(features: Iterable<string>): BrokerFeature[] {
+  const result: BrokerFeature[] = []
+  for (const feature of features) {
+    if (isBrokerFeature(feature) && !HANDSHAKE_ONLY_FEATURE_SET.has(feature)) {
+      result.push(feature)
+    }
+  }
+  return result
+}
 
 /** `engines.v2` 只在同时协商 `engines.v1` 时生效（A4）。 */
 export function hasEnginesV2(features: Iterable<string>): boolean {
@@ -162,6 +190,12 @@ export function hasWorkspaceV1(features: Iterable<string>): boolean {
 export function hasHostAgentV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return hasTasksV1(set) && set.has('hostAgent.v1')
+}
+
+/** 是否协商 hostAgent.queue.v1（Host Agent 运行中插话 / 排队，依赖 hostAgent.v1）。 */
+export function hasHostAgentQueueV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return hasHostAgentV1(set) && set.has('hostAgent.queue.v1')
 }
 
 /** 已知 feature 名。 */

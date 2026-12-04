@@ -31,6 +31,8 @@ import {
   hostAgentProposalRejectResponseSchema,
   hostAgentProposalsListBodySchema,
   hostAgentProposalsListResponseSchema,
+  hostAgentQueueEditBodySchema,
+  hostAgentQueueEditResponseSchema,
   hostAgentSendBodySchema,
   hostAgentSendResponseSchema,
   hostAgentSubscribeBodySchema,
@@ -50,6 +52,7 @@ import {
   type HostAgentProposalApproveResponse,
   type HostAgentProposalRejectResponse,
   type HostAgentProposalsListResponse,
+  type HostAgentQueueEditResponse,
   type HostAgentSendResponse,
   type HostAgentSubscribeResponse,
 } from '../../hostAgent.js'
@@ -123,6 +126,10 @@ export interface BrokerHostAgentOps {
   readonly 'hostAgent.cron.runNow': ReqDef<
     z.infer<typeof hostAgentCronRunNowBodySchema>,
     HostAgentCronRunNowResponse
+  >
+  readonly 'hostAgent.queueEdit': ReqDef<
+    z.infer<typeof hostAgentQueueEditBodySchema>,
+    HostAgentQueueEditResponse
   >
   readonly 'hostAgent.event': EvtDef<HostAgentEventBody>
 }
@@ -236,6 +243,12 @@ export const brokerHostAgentOps: BrokerHostAgentOps = {
     direction: 'gateway->broker',
     body: hostAgentCronRunNowBodySchema,
     response: hostAgentCronRunNowResponseSchema,
+  },
+  'hostAgent.queueEdit': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentQueueEditBodySchema,
+    response: hostAgentQueueEditResponseSchema,
   },
   'hostAgent.event': {
     kind: 'evt',
