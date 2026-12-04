@@ -36,6 +36,26 @@ function makeRoot(): string {
   return dir
 }
 
+async function writeTaskMeta(root: string, chatId: string, projectPath: string, title: string): Promise<void> {
+  mkdirSync(join(root, 'state', 'chats', chatId), { recursive: true })
+  await writeChatMeta(root, {
+    chatId,
+    kind: 'task',
+    engine: 'claude',
+    mode: 'default',
+    cwd: projectPath,
+    projectPath,
+    title,
+    worktree: { path: `${projectPath}-wt`, managed: true, branch: `fix/${chatId}`, baseBranch: 'main' },
+    configRev: 1,
+    baseSeq: 0,
+    hostInstances: [],
+    pendingNativeConfirms: [],
+    createdAt: '2026-02-01T00:00:00.000Z',
+    updatedAt: '2026-02-01T00:00:00.000Z',
+  })
+}
+
 afterEach(() => {
   while (tempRoots.length > 0) {
     rmSync(tempRoots.pop()!, { recursive: true, force: true })
@@ -297,30 +317,14 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
     bus.stop()
   })
 
-  it('tracks pending task confirmations on task.completed, injects replyTo context, and auto-resolves on reply or dismiss', async () => {
+  it('uses opt-in confirmations on task.completed: no auto card, explicit registration binds reportSeq, then auto-resolves on reply or dismiss', async () => {
     const root = makeRoot()
     const projA = '/workspace/alpha'
     const chatId = 'task-auth-1'
-    const chatDir = join(root, 'state', 'chats', chatId)
-    mkdirSync(chatDir, { recursive: true })
-    await writeChatMeta(root, {
-      chatId,
-      kind: 'task',
-      engine: 'claude',
-      mode: 'default',
-      cwd: projA,
-      projectPath: projA,
-      title: '修复登录竞态',
-      worktree: { path: `${projA}-wt`, managed: true, branch: 'fix/auth-race', baseBranch: 'main' },
-      configRev: 1,
-      baseSeq: 0,
-      hostInstances: [],
-      pendingNativeConfirms: [],
-      createdAt: '2026-02-01T00:00:00.000Z',
-      updatedAt: '2026-02-01T00:00:00.000Z',
-    })
+    await writeTaskMeta(root, chatId, projA, '修复登录竞态')
 
     const capturedPayloads: string[] = []
+    let registerOnNextEvent = false
     const manager = new HostAgentManager({
       brokerRoot: root,
       getChat: () => null,
@@ -331,7 +335,31 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
       eventCoalesceWindowMs: 15,
       streamImpl: async (_route, req: LlmStreamRequest): Promise<LlmStreamResponse> => {
         const last = req.messages[req.messages.length - 1]
-        if (last?.role === 'user') capturedPayloads.push(last.content)
+        if (last?.role === 'user' && typeof last.content === 'string') {
+          capturedPayloads.push(last.content)
+          if (registerOnNextEvent && last.content.includes('【后台聚合事件通知】')) {
+            registerOnNextEvent = false
+            const input = {
+              chatId,
+              state: 'awaiting_confirmation',
+              category: 'review_result',
+              summary: '登录竞态最终修复完成，请验收后确认是否合并 PR',
+            }
+            return {
+              text: '',
+              toolCalls: [
+                {
+                  callId: 'conf-1',
+                  name: 'set_task_confirmation_state',
+                  input,
+                  rawInputJson: JSON.stringify(input),
+                },
+              ],
+              stopReason: 'tool_use',
+              usage: { inputTokens: 50, outputTokens: 10 },
+            }
+          }
+        }
         return {
           text: '登录竞态修复已完成，请确认是否发起 PR 合并。',
           toolCalls: [],
@@ -341,13 +369,17 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
       },
     })
 
-    // 1. 普通任务完成触发全量唤醒，自动登记待确认任务并绑定 reportSeq 与 relatedTasks
-    manager.onChatEvent({
-      chatId,
-      seq: 5,
-      event: { type: 'turn_state', state: 'idle' },
-    })
+    // 1. 子任务阶段性完成：Host 未显式登记时，不再自动挂「待验收」卡片
+    manager.onChatEvent({ chatId, seq: 5, event: { type: 'turn_state', state: 'idle' } })
     await new Promise(resolve => setTimeout(resolve, 120))
+    const afterStage = await manager.getAgent(DEVICE_HOST_SCOPE)
+    expect(afterStage.board.pendingTaskConfirmations ?? []).toHaveLength(0)
+    expect(capturedPayloads.some(p => p.includes('显式登记制'))).toBe(true)
+
+    // 2. Host 判断确需用户验收时显式登记：使用 Host 摘要而非原始事件文本，并绑定 reportSeq / relatedTasks
+    registerOnNextEvent = true
+    manager.onChatEvent({ chatId, seq: 9, event: { type: 'turn_state', state: 'idle' } })
+    await new Promise(resolve => setTimeout(resolve, 150))
 
     const afterEvt = await manager.getAgent(DEVICE_HOST_SCOPE)
     expect(afterEvt.board.pendingTaskConfirmations).toHaveLength(1)
@@ -355,6 +387,7 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
     expect(conf.taskRef.chatId).toBe(chatId)
     expect(conf.category).toBe('review_result')
     expect(conf.state).toBe('pending')
+    expect(conf.summary).toBe('登录竞态最终修复完成，请验收后确认是否合并 PR')
     expect(conf.reportSeq).toBeTypeOf('number')
 
     const hist = await manager.getHistory(DEVICE_HOST_SCOPE)
@@ -364,7 +397,7 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
       expect(reportEntry.relatedTasks?.some(t => t.chatId === chatId)).toBe(true)
     }
 
-    // 2. 用户引用该汇报并关联目标 Task 发起回复：注入原汇报全文 + Task 快照，且完成后自动消解 pending
+    // 3. 用户引用该汇报并关联目标 Task 发起回复：注入原汇报全文 + Task 快照，且完成后自动消解 pending
     const replyRes = await manager.sendUserMessageAndWait(
       DEVICE_HOST_SCOPE,
       '可以，继续发起 PR',
@@ -387,7 +420,7 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
     const afterReply = await manager.getAgent(DEVICE_HOST_SCOPE)
     expect(afterReply.board.pendingTaskConfirmations).toHaveLength(0)
 
-    // 3. aroundSeq 定位历史分页与手动 dismissConfirmation RPC
+    // 4. aroundSeq 定位历史分页与手动 dismissConfirmation RPC（前端「已阅」按钮）
     const around = await manager.getHistory(DEVICE_HOST_SCOPE, {
       aroundSeq: conf.reportSeq!,
       limit: 4,
@@ -401,6 +434,84 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
     const dismissed = await manager.dismissConfirmation(chatId)
     expect(dismissed.dismissed).toBe(true)
     expect((await manager.getAgent(DEVICE_HOST_SCOPE)).board.pendingTaskConfirmations).toHaveLength(0)
+    expect((await manager.dismissConfirmation(chatId)).dismissed).toBe(false)
+
+    manager.stop()
+  })
+
+  it('keeps auto fallback registration for high-signal non-completion events', async () => {
+    const root = makeRoot()
+    const projA = '/workspace/alpha'
+    const chatId = 'task-err-1'
+    await writeTaskMeta(root, chatId, projA, '修复构建脚本')
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => [projA],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      eventCoalesceWindowMs: 15,
+      streamImpl: async () => ({
+        text: '子任务报错，请关注。',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 10, outputTokens: 5 },
+      }),
+    })
+
+    manager.onChatEvent({ chatId, seq: 3, event: { type: 'error', kind: 'engine', message: 'build failed' } })
+    await new Promise(resolve => setTimeout(resolve, 120))
+    const board = (await manager.getAgent(DEVICE_HOST_SCOPE)).board
+    expect(board.pendingTaskConfirmations).toHaveLength(1)
+    expect(board.pendingTaskConfirmations![0]!.category).toBe('ci_or_error')
+
+    manager.stop()
+  })
+
+  it('clears stale review_result when the task enters running again, without touching other categories', async () => {
+    const root = makeRoot()
+    const projA = '/workspace/alpha'
+    const chatId = 'task-run-1'
+    const otherChatId = 'task-run-2'
+    await writeTaskMeta(root, chatId, projA, '重构缓存层')
+    await writeTaskMeta(root, otherChatId, projA, '修复 CI')
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => [projA],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+    })
+    const ref = (id: string, title: string) => ({ chatId: id, title, projectPath: projA })
+    manager.confirmations.upsertPending(
+      { taskRef: ref(chatId, '重构缓存层'), category: 'review_result', summary: '请验收缓存层重构' },
+      '2026-02-01T00:00:00.000Z',
+    )
+    manager.confirmations.upsertPending(
+      { taskRef: ref(otherChatId, '修复 CI'), category: 'ci_or_error', summary: 'CI 失败待处理' },
+      '2026-02-01T00:00:00.000Z',
+    )
+
+    manager.onChatEvent({ chatId, seq: 10, event: { type: 'turn_state', state: 'running' } })
+    manager.onChatEvent({ chatId: otherChatId, seq: 11, event: { type: 'turn_state', state: 'running' } })
+    await new Promise(resolve => setTimeout(resolve, 60))
+
+    expect(manager.confirmations.getByChatId(chatId)?.state).toBe('resolved')
+    expect(manager.confirmations.getByChatId(otherChatId)?.state).toBe('pending')
+
+    // 状态机层面：decision_needed 等非 review_result 类别不会被 running 清除
+    manager.confirmations.upsertPending(
+      { taskRef: ref(chatId, '重构缓存层'), category: 'decision_needed', summary: '待审批：Bash' },
+      '2026-02-01T00:01:00.000Z',
+    )
+    expect(
+      manager.confirmations.resolveIfCategory(chatId, ['review_result'], '2026-02-01T00:02:00.000Z'),
+    ).toBe(false)
+    expect(manager.confirmations.getByChatId(chatId)?.state).toBe('pending')
 
     manager.stop()
   })

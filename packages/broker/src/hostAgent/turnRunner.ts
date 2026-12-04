@@ -131,12 +131,17 @@ function extractChatIdsFromToolCalls(toolCalls: readonly HostAgentToolCallInfo[]
   return ids
 }
 
-function confirmationCategoryForEvent(source: HostControlEvent['source']): TaskConfirmationCategory | null {
+/**
+ * 事件 Turn 结束后、Host 未显式调用 set_task_confirmation_state 时的兜底待确认类别。
+ * `task.completed` 采用显式登记制（Opt-in）：子任务阶段性完成不再自动挂「待验收」，
+ * 仅当 Host 判断确需用户介入时主动登记；其余高信号异常事件保留自动兜底。
+ */
+function confirmationCategoryForEvent(
+  source: HostControlEvent['source'],
+): TaskConfirmationCategory | null {
   switch (source) {
     case 'task.decision_needed':
       return 'decision_needed'
-    case 'task.completed':
-      return 'review_result'
     case 'task.pr_merged':
       return 'recycle_confirm'
     case 'task.delivery_paused':

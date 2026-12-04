@@ -1051,9 +1051,14 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 260px;
+  min-width: min(260px, 100%);
+  max-width: 100%;
   overflow-x: auto;
+}
+
+.pendingStripPills > .pendingChip {
+  flex-shrink: 0;
 }
 
 .pendingChip {
@@ -1121,6 +1126,48 @@
   color: var(--muted);
   font-size: 11px;
   cursor: pointer;
+}
+
+/* 待确认 chip + 右侧「已阅」一键关闭按钮组合 */
+.pendingChipGroup {
+  display: inline-flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: min(260px, 100%);
+}
+
+.pendingChipGroup > .pendingChip {
+  flex: 0 1 auto;
+  min-width: 0;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.pendingChipDismiss {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--line));
+  border-left: none;
+  border-radius: 0 999px 999px 0;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pendingChipDismiss:hover:not(:disabled) {
+  color: var(--pri);
+  border-color: var(--pri);
+  background: color-mix(in srgb, var(--pri) 8%, var(--card));
+}
+
+.pendingChipDismiss:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .pendingDrawer {

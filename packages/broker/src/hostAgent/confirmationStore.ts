@@ -162,6 +162,25 @@ export class TaskConfirmationStore {
     return true
   }
 
+  /** 仅当该任务未消解记录属于指定类别时才消解（如任务重新 running 时清除遗留「待验收」）。 */
+  resolveIfCategory(
+    chatId: string,
+    categories: readonly TaskConfirmationCategory[],
+    nowIso: string,
+  ): boolean {
+    const all = this.readAllRaw()
+    const idx = all.findIndex(
+      item =>
+        item.taskRef.chatId === chatId &&
+        item.state !== 'resolved' &&
+        categories.includes(item.category),
+    )
+    if (idx === -1) return false
+    all[idx] = { ...all[idx]!, state: 'resolved', updatedAt: nowIso }
+    this.writeAllRaw(all)
+    return true
+  }
+
   /** 与当前活跃子任务及实时阻塞决策对账，自动清理已归档/已解除阻塞的条目。 */
   reconcile(
     activeChatIds: ReadonlySet<string>,

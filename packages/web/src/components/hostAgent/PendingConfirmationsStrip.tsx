@@ -38,7 +38,7 @@ export interface PendingConfirmationsStripProps {
 /**
  * 左栏顶部「待确认 / 选择卡 / 未回复任务」统一锚点条：
  * - 聚合展示来自子任务的结构化选择卡片（ask_question / approval）与待确认汇报；
- * - 选择卡支持一键定位到待决策卡片区点选并「提交回答」；汇报支持「定位汇报」「快速回复」与「已确认」。
+ * - 选择卡支持一键定位到待决策卡片区点选并「提交回答」；汇报支持「定位汇报」「快速回复」与「已阅」一键关闭（折叠态 chip 与展开抽屉均可）。
  */
 export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps): ReactNode {
   const [expanded, setExpanded] = useState(false)
@@ -134,20 +134,32 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
             {items.slice(0, Math.max(1, 4 - activeDecisions.slice(0, 3).length)).map(item => {
               const projName = basename(item.taskRef.projectPath)
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`${styles.pendingChip} ${item.state === 'replied' ? styles.pendingChipReplied : ''}`}
-                  title={`${projName} · ${item.taskRef.title}：${item.summary}（点击快速回复）`}
-                  disabled={props.disabled}
-                  onClick={() => triggerQuickReply(item)}
-                >
-                  <span className={styles.pendingChipProj}>{projName}</span>
-                  <span className={styles.pendingChipName}>{item.taskRef.title}</span>
-                  <span className={styles.pendingChipCat}>
-                    {item.state === 'replied' ? '处理中' : CATEGORY_LABELS[item.category]}
-                  </span>
-                </button>
+                <span key={item.id} className={styles.pendingChipGroup}>
+                  <button
+                    type="button"
+                    className={`${styles.pendingChip} ${item.state === 'replied' ? styles.pendingChipReplied : ''}`}
+                    title={`${projName} · ${item.taskRef.title}：${item.summary}（点击快速回复）`}
+                    disabled={props.disabled}
+                    onClick={() => triggerQuickReply(item)}
+                  >
+                    <span className={styles.pendingChipProj}>{projName}</span>
+                    <span className={styles.pendingChipName}>{item.taskRef.title}</span>
+                    <span className={styles.pendingChipCat}>
+                      {item.state === 'replied' ? '处理中' : CATEGORY_LABELS[item.category]}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.pendingChipDismiss}
+                    title="已阅：直接关闭此待确认项，无需回复"
+                    aria-label={`已阅：${item.taskRef.title}`}
+                    data-testid={`host-pending-dismiss-${item.taskRef.chatId}`}
+                    disabled={props.disabled}
+                    onClick={() => props.onDismiss(item.taskRef.chatId)}
+                  >
+                    已阅 ✓
+                  </button>
+                </span>
               )
             })}
             {totalItems > 4 ? (
@@ -261,10 +273,11 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
                     type="button"
                     className={styles.btn}
                     style={{ marginLeft: 'auto' }}
+                    title="已阅：直接关闭此待确认项，无需回复"
                     disabled={props.disabled}
                     onClick={() => props.onDismiss(item.taskRef.chatId)}
                   >
-                    已确认 ✓
+                    已阅 ✓
                   </button>
                 </div>
               </div>
