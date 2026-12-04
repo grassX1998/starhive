@@ -280,11 +280,15 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
             <HostWorkspaceRightPane
               projectName={device.hostname}
               deviceId={device.deviceId}
+              {...(device.home !== undefined ? { deviceHome: device.home } : {})}
               scope={DEVICE_HOST_SCOPE}
               managedProjects={managedPaths}
+              {...(props.deviceChats !== undefined ? { deviceChats: props.deviceChats } : {})}
               focusedProjectPath={focusedProjectPath}
               onFocusedProjectChange={setFocusedProjectPath}
               connection={connection}
+              connectionOpen={connectionOpen}
+              deviceOnline={device.status === 'online'}
               ready={ready}
               session={session}
               sideTab={sideTab}

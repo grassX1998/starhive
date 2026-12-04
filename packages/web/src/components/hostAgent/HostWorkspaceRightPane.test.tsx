@@ -431,4 +431,61 @@ describe('HostWorkspaceRightPane', () => {
       'host-control-task-t-automerge',
     ])
   })
+
+  it('点击任务整卡或按 Enter 均可触发右侧预览，点击卡内动作按钮不冒泡触发预览', () => {
+    const onCanvasTabChange = vi.fn()
+    const onFocusDecision = vi.fn()
+    const onEnterTask = vi.fn()
+    const onQuickReplyTask = vi.fn()
+
+    render(
+      <HostWorkspaceRightPane
+        projectName="dev-box"
+        deviceId="dev-1"
+        scope={{ kind: 'device' }}
+        connection={null}
+        ready
+        session={makeSession()}
+        sideTab="control"
+        canvasTab="overview"
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={vi.fn()}
+        onCanvasTabChange={onCanvasTabChange}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        onFocusDecision={onFocusDecision}
+        onQuickReplyTask={onQuickReplyTask}
+        onEnterTask={onEnterTask}
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 点击卡片主体触发预览
+    const runCard = screen.getByTestId('host-control-task-task-run')
+    fireEvent.click(runCard)
+    expect(onCanvasTabChange).toHaveBeenLastCalledWith('task:task-run')
+
+    // 键盘 Enter 同样触发预览
+    const blockedCard = screen.getByTestId('host-control-task-task-blocked')
+    fireEvent.keyDown(blockedCard, { key: 'Enter' })
+    expect(onCanvasTabChange).toHaveBeenLastCalledWith('task:task-blocked')
+
+    // 点击卡片内部动作按钮不会冒泡再次触发 onCanvasTabChange
+    onCanvasTabChange.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: '去拍板' }))
+    expect(onFocusDecision).toHaveBeenCalledWith('task-blocked:q-1')
+    expect(onCanvasTabChange).not.toHaveBeenCalled()
+
+    const enterBtns = screen.getAllByRole('button', { name: '进会话 ↗' })
+    fireEvent.click(enterBtns[0]!)
+    expect(onEnterTask).toHaveBeenCalledWith('task-blocked', '/workspace/starhive')
+    expect(onCanvasTabChange).not.toHaveBeenCalled()
+
+    const replyBtns = screen.getAllByRole('button', { name: '引用回复' })
+    fireEvent.click(replyBtns[0]!)
+    expect(onQuickReplyTask).toHaveBeenCalledTimes(1)
+    expect(onCanvasTabChange).not.toHaveBeenCalled()
+  })
 })

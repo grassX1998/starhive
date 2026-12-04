@@ -258,8 +258,19 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 return (
                   <div
                     key={task.chatId}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={selected}
                     data-testid={`host-control-task-${task.chatId}`}
-                    className={`${styles.taskRow} ${status === 'blocked' || status === 'unconfirmed' ? styles.taskRowUrgent : status === 'idle' && prCiFailed ? styles.taskRowErr : ''} ${selected ? styles.taskRowSel : ''}`}
+                    className={`${styles.taskRow} ${styles.taskRowInteractive} ${status === 'blocked' || status === 'unconfirmed' ? styles.taskRowUrgent : status === 'idle' && prCiFailed ? styles.taskRowErr : ''} ${selected ? styles.taskRowSel : ''}`}
+                    onClick={() => props.onPreviewTask(task.chatId)}
+                    onKeyDown={event => {
+                      if (event.target !== event.currentTarget) return
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        props.onPreviewTask(task.chatId)
+                      }
+                    }}
                   >
                     <div className={styles.rowTop}>
                       <span className={styles.rowTitle} title={`${projName} · ${task.title}`}>
@@ -321,7 +332,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         <button
                           type="button"
                           className={`${styles.btn} ${styles.btnXs} ${styles.btnWarn}`}
-                          onClick={() => props.onFocusDecision(decKey)}
+                          onClick={event => {
+                            event.stopPropagation()
+                            props.onFocusDecision(decKey)
+                          }}
                         >
                           去拍板
                         </button>
@@ -330,7 +344,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         <button
                           type="button"
                           className={`${styles.btn} ${styles.btnXs}`}
-                          onClick={() => props.onLocateReport?.(conf.reportSeq!)}
+                          onClick={event => {
+                            event.stopPropagation()
+                            props.onLocateReport?.(conf.reportSeq!)
+                          }}
                         >
                           定位汇报
                         </button>
@@ -339,7 +356,8 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         <button
                           type="button"
                           className={`${styles.btn} ${styles.btnXs} ${conf?.state === 'pending' ? styles.btnPri : ''}`}
-                          onClick={() =>
+                          onClick={event => {
+                            event.stopPropagation()
                             props.onQuickReplyTask?.({
                               replyToSeq: conf?.reportSeq ?? 1,
                               quotedExcerpt: (conf?.summary ?? task.blockedSummary ?? task.title).slice(0, 240),
@@ -352,22 +370,29 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                               },
                               ...(conf !== undefined ? { confirmationId: conf.id } : {}),
                             })
-                          }
+                          }}
                         >
                           引用回复
                         </button>
                       ) : null}
                       <button
                         type="button"
-                        className={`${styles.btn} ${styles.btnXs}`}
-                        onClick={() => props.onPreviewTask(task.chatId)}
+                        aria-pressed={selected}
+                        className={`${styles.btn} ${styles.btnXs} ${selected ? styles.btnPri : ''}`}
+                        onClick={event => {
+                          event.stopPropagation()
+                          props.onPreviewTask(task.chatId)
+                        }}
                       >
                         预览进展
                       </button>
                       <button
                         type="button"
                         className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
-                        onClick={() => props.onEnterTask(task.chatId, task.projectPath)}
+                        onClick={event => {
+                          event.stopPropagation()
+                          props.onEnterTask(task.chatId, task.projectPath)
+                        }}
                       >
                         进会话 ↗
                       </button>
@@ -377,7 +402,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                           className={`${styles.btn} ${styles.btnXs} ${styles.btnOk}`}
                           style={{ marginLeft: 'auto' }}
                           disabled={props.disabled}
-                          onClick={() => props.onArchiveTask?.(task.chatId, task.projectPath)}
+                          onClick={event => {
+                            event.stopPropagation()
+                            props.onArchiveTask?.(task.chatId, task.projectPath)
+                          }}
                         >
                           归档
                         </button>
