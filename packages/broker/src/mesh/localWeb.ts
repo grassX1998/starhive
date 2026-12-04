@@ -237,6 +237,7 @@ export class LocalWebService implements WebConfigController {
                 : undefined,
           }
         : {}),
+      ...(wsRuntime !== null ? { getDeviceCustomName: id => wsRuntime.getDeviceCustomName(id) } : {}),
     })
     routerRef = this.router
 

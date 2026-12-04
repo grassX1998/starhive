@@ -63,6 +63,27 @@ export interface DeviceRouteContext {
   workspaceInfo?: WorkspaceRuntimeInfo
 }
 
+/** 按 REST 请求头特性协商投影 DeviceSummary，兼容旧版 Web 客户端。 */
+export function projectDeviceSummaryForRest(
+  req: IncomingMessage,
+  device: DeviceSummary,
+): DeviceSummary {
+  const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
+  if (!restFeatures.includes('engines.v1')) {
+    return projectLegacyDeviceSummary(device) as unknown as DeviceSummary
+  }
+  let projected = hasEnginesV2(restFeatures)
+    ? device
+    : projectDeviceSummaryWithoutSystemEngines(device)
+  if (!hasAgentConfigV3(restFeatures)) {
+    projected = projectDeviceSummaryWithoutEngineAuth(projected)
+  }
+  if (!hasMeshV1(restFeatures)) {
+    projected = projectDeviceSummaryWithoutMesh(projected)
+  }
+  return projected
+}
+
 /** 处理 `/api/devices*`、`/api/projects` 与设备级 `sessions`/`exec`/`web-config`/`engines/*` 路由。 */
 export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boolean> {
   const { req, res, url, pathname, method, router, uiHub } = ctx
@@ -84,14 +105,7 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
     if (parsedQuery.data.status !== undefined) {
       devices = devices.filter(d => d.status === parsedQuery.data.status)
     }
-    const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
-    if (!restFeatures.includes('engines.v1')) {
-      devices = devices.map(projectLegacyDeviceSummary) as unknown as DeviceSummary[]
-    } else {
-      if (!hasEnginesV2(restFeatures)) devices = devices.map(projectDeviceSummaryWithoutSystemEngines)
-      if (!hasAgentConfigV3(restFeatures)) devices = devices.map(projectDeviceSummaryWithoutEngineAuth)
-      if (!hasMeshV1(restFeatures)) devices = devices.map(projectDeviceSummaryWithoutMesh)
-    }
+    devices = devices.map(device => projectDeviceSummaryForRest(req, device))
     sendJson(req, res, 200, deviceListResponseSchema.parse({ devices }))
     return true
   }

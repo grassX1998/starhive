@@ -162,6 +162,16 @@ export type HostAgentSendResponse = z.infer<typeof hostAgentSendResponseSchema>
 
 export const hostAgentAbortBodySchema = z.object({ scope: hostAgentScopeSchema }).strict()
 
+/** hostAgent.retry.v1：手动重试最近一次失败的轮次（按原 origin 重放，后台事件轮保持事件权限）。 */
+export const hostAgentRetryBodySchema = z.object({ scope: hostAgentScopeSchema }).strict()
+export const hostAgentRetryResponseSchema = z
+  .object({
+    hostId: hostAgentIdSchema,
+    retriedSeq: z.number().int().positive(),
+  })
+  .strict()
+export type HostAgentRetryResponse = z.infer<typeof hostAgentRetryResponseSchema>
+
 export const hostAgentCompressBodySchema = z.object({ scope: hostAgentScopeSchema }).strict()
 export const hostAgentCompressResponseSchema = z
   .object({ hostId: hostAgentIdSchema, compression: hostAgentCompressionStatsSchema })
@@ -289,6 +299,7 @@ export const HOST_AGENT_V1_OPS = [
   'hostAgent.history',
   'hostAgent.send',
   'hostAgent.abort',
+  'hostAgent.retry',
   'hostAgent.compress',
   'hostAgent.confirmations.dismiss',
   'hostAgent.proposals.list',

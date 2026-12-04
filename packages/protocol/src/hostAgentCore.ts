@@ -419,6 +419,20 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
       message: z.string().max(4000),
     })
     .strict(),
+  /**
+   * hostAgent.retry.v1：轮次级自动重试提示（可重试的瞬时 LLM 错误，整轮共享有限重试预算）。
+   * `discardChars` 为失败尝试已流式推送、需从当前流式文本尾部丢弃的字符数。旧端未知事件会被静默忽略。
+   */
+  z
+    .object({
+      type: z.literal('turn_retrying'),
+      attempt: z.number().int().min(1).max(10),
+      maxRetries: z.number().int().min(1).max(10),
+      delayMs: z.number().int().nonnegative().max(600_000),
+      message: z.string().max(4000),
+      discardChars: z.number().int().nonnegative(),
+    })
+    .strict(),
 ])
 
 export type HostAgentStreamEvent = z.infer<typeof hostAgentStreamEventSchema>

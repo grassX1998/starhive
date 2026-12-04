@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import builderConfig from '../apps/desktop/electron-builder.config.mjs'
 import { assembleReleaseBundle } from './assemble-release-bundle.mjs'
 import {
+  DEFAULT_MIN_SHELL_VERSION,
   buildDesktopBundleFromDirs,
   parseDesktopBundleArgs,
 } from './build-desktop-bundle.mjs'
@@ -292,10 +293,17 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
     const kp = generateKeyPairSync('ed25519')
     const privPem = kp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
 
+    expect(DEFAULT_MIN_SHELL_VERSION).toBe('0.40.1')
     expect(parseDesktopBundleArgs(['--version', 'v0.29.0', '--shell-api-version', '2'])).toMatchObject({
       version: '0.29.0',
       shellApiVersion: 2,
-      minShellVersion: '0.0.0',
+      minShellVersion: DEFAULT_MIN_SHELL_VERSION,
+    })
+    expect(
+      parseDesktopBundleArgs(['--version', 'v0.41.0', '--min-shell-version', '0.35.3']),
+    ).toMatchObject({
+      version: '0.41.0',
+      minShellVersion: '0.35.3',
     })
 
     const built = await buildDesktopBundleFromDirs({
@@ -305,6 +313,7 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
       outDir,
       privateKeyPem: privPem,
     })
+    expect(built.manifest.minShellVersion).toBe(DEFAULT_MIN_SHELL_VERSION)
     expect(built.artifactFile).toBe('starhive-desktop-bundle-0.29.0-any.tgz')
     const manifestBytes = readFileSync(built.manifestPath)
     const sigBase64 = readFileSync(built.sigPath, 'utf8').trim()

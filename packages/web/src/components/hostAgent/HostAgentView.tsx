@@ -282,60 +282,31 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     })
   }
 
-  const handleApproveProposal = async (
-    proposalId: string,
-    opts: { userNote?: string; engine?: EngineName },
-  ): Promise<void> => {
+  const handleApproveProposal = async (proposalId: string, opts: { userNote?: string; engine?: EngineName }): Promise<void> => {
     if (!conn) return
     await state.runAction(async () => {
-      const res = await conn.hostAgent.approveProposal(props.deviceId, {
-        scope: props.scope,
-        proposalId,
-        ...opts,
-      })
+      const res = await conn.hostAgent.approveProposal(props.deviceId, { scope: props.scope, proposalId, ...opts })
       await state.reloadAll()
       props.onToast(`已派发执行任务 ${res.taskChatId}`)
     })
   }
 
-  const handleRejectProposal = async (
-    proposalId: string,
-    opts: { reason?: string; dismissPermanently: boolean },
-  ): Promise<void> => {
+  const handleRejectProposal = async (proposalId: string, opts: { reason?: string; dismissPermanently: boolean }): Promise<void> => {
     if (!conn) return
     await state.runAction(async () => {
-      await conn.hostAgent.rejectProposal(props.deviceId, {
-        scope: props.scope,
-        proposalId,
-        ...opts,
-      })
+      await conn.hostAgent.rejectProposal(props.deviceId, { scope: props.scope, proposalId, ...opts })
       await state.reloadAll()
     }, '已驳回提案')
   }
 
-  const handleAnswerApproval = (
-    chatId: string,
-    requestId: string,
-    decision: ChatApprovalDecision,
-    message?: string,
-  ): Promise<boolean> =>
+  const handleAnswerApproval = (chatId: string, requestId: string, decision: ChatApprovalDecision, message?: string): Promise<boolean> =>
     state.runAction(async () => {
       if (!conn) return
-      await conn.approveChat(
-        props.deviceId,
-        chatId,
-        requestId,
-        decision,
-        message !== undefined ? { message } : undefined,
-      )
+      await conn.approveChat(props.deviceId, chatId, requestId, decision, message !== undefined ? { message } : undefined)
       await state.reloadAll()
     }, '已转发审批决策')
 
-  const handleAnswerQuestion = (
-    chatId: string,
-    requestId: string,
-    answers: Record<string, string[]>,
-  ): Promise<boolean> =>
+  const handleAnswerQuestion = (chatId: string, requestId: string, answers: Record<string, string[]>): Promise<boolean> =>
     state.runAction(async () => {
       if (!conn) return
       await conn.chatAnswer(props.deviceId, chatId, requestId, { answers })
@@ -496,13 +467,20 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             loadingOlder={state.loadingOlder}
             entries={state.entries}
             isRunning={isRunning}
+            ready={ready}
             streamingText={state.streamingText}
             streamingReasoning={state.streamingReasoning}
+            retryStatus={state.retryStatus}
             liveTools={state.liveTools}
             olderSentinelRef={scroll.olderSentinelRef}
             onTriggerLoadOlder={scroll.triggerLoadOlder}
             loadImage={loadImage}
             onQuickPrompt={handleQuickPrompt}
+            onRetryFailedTurn={() => {
+              if (ready) void state.retryFailedTurn()
+            }}
+            retryingFailedTurn={state.retryingFailedTurn}
+            retryFailedTurnError={state.retryFailedTurnError}
             {...(lastUserMessage !== undefined && !isRunning && ready
               ? {
                   onRetryLast: () =>

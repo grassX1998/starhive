@@ -14,6 +14,7 @@ import { MarkdownView } from '../chat/MarkdownView'
 import { ReasoningBlock } from '../chat/ReasoningBlock'
 import { MessageTime } from '../chat/UserMessage'
 import { ActivityStrip, type SystemEventEntry } from './ActivityStrip'
+import { HostAgentRetryNotice } from './HostAgentRetryNotice'
 import { HostAgentDelegationCards, partitionHostTools } from './HostAgentToolCalls'
 import styles from './HostAgentView.module.css'
 import {
@@ -21,7 +22,7 @@ import {
   fromRecordedTools,
   HostToolWorkBlock,
 } from './HostToolWorkBlock'
-import type { ActiveToolStatus } from './useHostAgentSession'
+import type { ActiveToolStatus, HostAgentRetryStatus } from './useHostAgentSession'
 
 type GroupedTranscriptBlock =
   | { kind: 'entry'; entry: Exclude<HostAgentTranscriptEntry, SystemEventEntry> }
@@ -151,14 +152,19 @@ export interface HostAgentMessageListProps {
   loadingOlder: boolean
   entries: readonly HostAgentTranscriptEntry[]
   isRunning: boolean
+  ready?: boolean
   streamingText: string
   streamingReasoning: string
+  retryStatus?: HostAgentRetryStatus | null
   liveTools: readonly ActiveToolStatus[]
   olderSentinelRef: RefObject<HTMLDivElement>
   onTriggerLoadOlder: () => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
   onQuickPrompt?: (text: string) => void
   onRetryLast?: () => void
+  onRetryFailedTurn?: () => void
+  retryingFailedTurn?: boolean
+  retryFailedTurnError?: string | null
   onDismissError?: () => void
   onOpenUpdates?: () => void
   onOpenFile?: (path: string, line?: number) => void
@@ -240,6 +246,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
     )
   }
 
+  const lastEntrySeq = props.entries[props.entries.length - 1]?.seq
   const quickPrompts = props.scopeKind === 'device' ? DEVICE_QUICK_PROMPTS : PROJECT_QUICK_PROMPTS
   const liveNormalizedTools = fromLiveTools(props.liveTools)
   const { delegationTools: liveDelegationTools, regularTools: liveRegularTools } =
@@ -387,9 +394,30 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
           )
         }
         if (entry.kind === 'error') {
+          const showRetry =
+            entry.seq === lastEntrySeq && !props.isRunning && props.onRetryFailedTurn !== undefined
           return (
-            <div key={entry.seq} className={styles.msgError}>
+            <div
+              key={entry.seq}
+              className={styles.msgError}
+              data-testid={`host-agent-error-${entry.seq}`}
+            >
               <div className={styles.msgErrorBody}>{entry.message}</div>
+              {showRetry ? (
+                <div className={styles.errorActions}>
+                  <button
+                    type="button"
+                    className={styles.btn}
+                    disabled={props.ready === false || props.retryingFailedTurn === true}
+                    onClick={props.onRetryFailedTurn}
+                  >
+                    {props.retryingFailedTurn ? '重试中…' : '重试'}
+                  </button>
+                  {props.retryFailedTurnError ? (
+                    <span className={styles.errorHint}>{props.retryFailedTurnError}</span>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           )
         }
@@ -500,6 +528,10 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
           </div>
         )
       })}
+
+      {props.isRunning && props.retryStatus ? (
+        <HostAgentRetryNotice status={props.retryStatus} />
+      ) : null}
 
       {hasStreaming ? (
         <div
