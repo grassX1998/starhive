@@ -1,5 +1,5 @@
 import type { ChatQuestion, HostAgentPendingDecision } from '@starhive/protocol'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import styles from './DecisionDeck.module.css'
 
@@ -11,22 +11,19 @@ export interface QuestionDraft {
 
 export function resolveDecisionQuestions(
   item: HostAgentPendingDecision,
-): readonly ChatQuestion[] | null {
+): readonly ChatQuestion[] {
   if (item.questions !== undefined && item.questions.length > 0) {
     return item.questions
-  }
-  if (item.multiQuestion === true || item.questionKey === undefined) {
-    return null
   }
   const options = (
     item.questionOptions ?? (item.options ?? []).map(label => ({ label, value: label }))
   ).map(o => ({ label: o.label, value: o.value }))
   return [
     {
-      key: item.questionKey,
+      key: item.questionKey ?? 'q1',
       question: item.summary,
       multiSelect: false,
-      allowOther: item.allowOther !== false,
+      allowOther: item.allowOther !== false || options.length === 0,
       required: true,
       options,
     },
@@ -71,15 +68,27 @@ export function DecisionQuestionForm(props: DecisionQuestionFormProps): ReactNod
   const [qIdx, setQIdx] = useState(0)
   const [draft, setDraft] = useState<QuestionDraft>({ selected: {}, otherOn: {}, otherText: {} })
   const otherInputRef = useRef<HTMLInputElement>(null)
+  const advanceTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (advanceTimerRef.current !== null) window.clearTimeout(advanceTimerRef.current)
+    }
+  }, [])
 
   const safeIdx = Math.min(qIdx, questions.length - 1)
   const currentQ = questions[safeIdx]
   if (currentQ === undefined) return null
 
   const selected = draft.selected[currentQ.key] ?? []
-  const otherOn = draft.otherOn[currentQ.key] === true
-  const answeredCount = questions.filter(q => isQuestionAnswered(q, draft)).length
-  const requiredLeft = questions.filter(q => q.required && !isQuestionAnswered(q, draft)).length
+  const hasOptions = currentQ.options.length > 0
+  const showOther = currentQ.allowOther || !hasOptions
+  const otherOn = draft.otherOn[currentQ.key] === true || !hasOptions
+  const effectiveDraft: QuestionDraft = hasOptions
+    ? draft
+    : { ...draft, otherOn: { ...draft.otherOn, [currentQ.key]: true } }
+  const answeredCount = questions.filter(q => isQuestionAnswered(q, effectiveDraft)).length
+  const requiredLeft = questions.filter(q => q.required && !isQuestionAnswered(q, effectiveDraft)).length
   const canSubmit = requiredLeft === 0 && !busy
 
   const pickOption = (value: string): void => {
@@ -102,7 +111,9 @@ export function DecisionQuestionForm(props: DecisionQuestionFormProps): ReactNod
     })
     if (!currentQ.multiSelect && safeIdx < questions.length - 1) {
       const fromIdx = safeIdx
-      window.setTimeout(() => {
+      if (advanceTimerRef.current !== null) window.clearTimeout(advanceTimerRef.current)
+      advanceTimerRef.current = window.setTimeout(() => {
+        advanceTimerRef.current = null
         setQIdx(cur => (cur === fromIdx ? fromIdx + 1 : cur))
       }, 180)
     }
@@ -112,7 +123,7 @@ export function DecisionQuestionForm(props: DecisionQuestionFormProps): ReactNod
     if (!canSubmit) return
     const answers: Record<string, string[]> = {}
     for (const q of questions) {
-      const vals = collectQuestionAnswers(q, draft)
+      const vals = collectQuestionAnswers(q, effectiveDraft)
       if (vals.length > 0) answers[q.key] = vals
     }
     await props.onSubmit(answers)
@@ -181,53 +192,62 @@ export function DecisionQuestionForm(props: DecisionQuestionFormProps): ReactNod
             )
           })}
 
-          {currentQ.allowOther ? (
+          {showOther ? (
             <div className={`${styles.otherWrap} ${otherOn ? styles.otherWrapOn : ''}`}>
-              <button
-                type="button"
-                className={styles.otherHead}
-                disabled={busy}
-                aria-pressed={otherOn}
-                onClick={() => {
-                  setDraft(cur => {
-                    const nextOn = cur.otherOn[currentQ.key] !== true
-                    return {
-                      ...cur,
-                      otherOn: { ...cur.otherOn, [currentQ.key]: nextOn },
-                      ...(nextOn && !currentQ.multiSelect
-                        ? { selected: { ...cur.selected, [currentQ.key]: [] } }
-                        : {}),
-                    }
-                  })
-                  window.setTimeout(() => otherInputRef.current?.focus(), 10)
-                }}
-              >
-                <span
-                  className={`${styles.optCtrl} ${currentQ.multiSelect ? styles.optCheck : styles.optRadio}`}
-                  aria-hidden="true"
+              {hasOptions ? (
+                <button
+                  type="button"
+                  className={styles.otherHead}
+                  disabled={busy}
+                  aria-pressed={otherOn}
+                  onClick={() => {
+                    setDraft(cur => {
+                      const nextOn = cur.otherOn[currentQ.key] !== true
+                      return {
+                        ...cur,
+                        otherOn: { ...cur.otherOn, [currentQ.key]: nextOn },
+                        ...(nextOn && !currentQ.multiSelect
+                          ? { selected: { ...cur.selected, [currentQ.key]: [] } }
+                          : {}),
+                      }
+                    })
+                    window.setTimeout(() => otherInputRef.current?.focus(), 10)
+                  }}
                 >
-                  {otherOn ? '✓' : ''}
-                </span>
-                <span className={styles.optText}>
-                  <span className={styles.optLabel}>其他（自定义说明）</span>
-                  <div className={styles.optDesc}>直接输入你的具体要求，转发给子任务执行</div>
-                </span>
-              </button>
+                  <span
+                    className={`${styles.optCtrl} ${currentQ.multiSelect ? styles.optCheck : styles.optRadio}`}
+                    aria-hidden="true"
+                  >
+                    {otherOn ? '✓' : ''}
+                  </span>
+                  <span className={styles.optText}>
+                    <span className={styles.optLabel}>其他（自定义说明）</span>
+                    <div className={styles.optDesc}>直接输入你的具体要求，转发给子任务执行</div>
+                  </span>
+                </button>
+              ) : null}
               {otherOn ? (
-                <div className={styles.otherInputBox}>
+                <div className={hasOptions ? styles.otherInputBox : styles.otherInputBoxBare}>
                   <input
                     ref={otherInputRef}
                     aria-label={`自定义回复 ${currentQ.question}`}
                     className={styles.textInput}
-                    placeholder="输入自定义决策内容…"
+                    placeholder="输入自定义回答内容，按 Enter 或点击「提交回答」…"
                     value={draft.otherText[currentQ.key] ?? ''}
                     disabled={busy}
                     onChange={e =>
                       setDraft(cur => ({
                         ...cur,
+                        otherOn: { ...cur.otherOn, [currentQ.key]: true },
                         otherText: { ...cur.otherText, [currentQ.key]: e.target.value },
                       }))
                     }
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && canSubmit) {
+                        e.preventDefault()
+                        void handleSubmit()
+                      }
+                    }}
                   />
                 </div>
               ) : null}
@@ -271,10 +291,15 @@ export function DecisionQuestionForm(props: DecisionQuestionFormProps): ReactNod
         <button
           type="button"
           className={`${styles.btn} ${styles.btnPri}`}
+          data-testid="decision-submit-answer"
           disabled={!canSubmit}
           onClick={() => void handleSubmit()}
         >
-          {questions.length > 1 ? `提交 ${questions.length} 项回答` : '确认并转发'}
+          {busy
+            ? '提交中…'
+            : questions.length > 1
+              ? `提交 ${questions.length} 项回答`
+              : '提交回答'}
         </button>
       </div>
     </>

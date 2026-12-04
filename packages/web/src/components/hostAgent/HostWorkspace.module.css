@@ -566,8 +566,9 @@
   .memHeadActions {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
-    flex: none;
+    max-width: 100%;
   }
 
   .seg {
@@ -623,7 +624,8 @@
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 10px 12px;
     padding-bottom: 12px;
     border-bottom: 1px solid var(--line);
   }
@@ -651,6 +653,8 @@
     border-radius: 9px;
     background: var(--sub);
     padding: 12px 14px;
+    min-width: 0;
+    overflow: hidden;
   }
 
   .docSecTitle {
@@ -754,8 +758,17 @@
 
   .overviewGrid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
     gap: 10px;
+  }
+
+  .overviewHint {
+    font-size: 11px;
+    color: var(--faint);
+    line-height: 1.45;
+    margin-top: 4px;
+    white-space: normal;
+    word-break: break-word;
   }
 
   .overviewBig {

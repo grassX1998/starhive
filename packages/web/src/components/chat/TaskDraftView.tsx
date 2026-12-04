@@ -141,7 +141,13 @@ export function TaskDraftView({
   }, [defaultEngine, engine, engines])
 
   useEffect(() => {
-    if (!gitCapable || connection === null || !connectionOpen || device?.status !== 'online') {
+    if (
+      !gitCapable ||
+      connection === null ||
+      !connectionOpen ||
+      device?.status !== 'online' ||
+      typeof connection.gitBranches !== 'function'
+    ) {
       if (!gitCapable) {
         setGitRepoOk(false)
         setMode('session')

@@ -205,4 +205,56 @@ describe('DecisionDeck', () => {
       )
     })
   })
+
+  it('单题待决策选择卡与无选项提问均提供明确的「提交回答」按钮并展示提交中状态', async () => {
+    let resolveSubmit!: (ok: boolean) => void
+    const onAnswerQuestion = vi.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          resolveSubmit = resolve
+        }),
+    )
+    const singleQuestionDecision: HostAgentPendingDecision = {
+      chatId: 'chat-single-1',
+      taskTitle: '重构配置校验',
+      projectPath: '/workspace/demo',
+      kind: 'question',
+      requestId: 'q-single-1',
+      summary: '是否兼容旧版 YAML 格式？',
+      questionKey: 'compat',
+      options: ['保留兼容', '仅支持新版'],
+      allowOther: true,
+      createdAt: '2026-12-03T08:00:00.000Z',
+    }
+
+    render(
+      <DecisionDeck
+        decisions={[singleQuestionDecision]}
+        proposals={[]}
+        disabled={false}
+        onAnswerApproval={vi.fn(async () => true)}
+        onAnswerQuestion={onAnswerQuestion}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApproveProposal={vi.fn(async () => undefined)}
+        onRejectProposal={vi.fn(async () => undefined)}
+      />,
+    )
+
+    const submitBtn = screen.getByRole('button', { name: '提交回答' }) as HTMLButtonElement
+    expect(submitBtn.disabled).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: /保留兼容/ }))
+    expect(submitBtn.disabled).toBe(false)
+    fireEvent.click(submitBtn)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '提交中…' })).toBeTruthy()
+    })
+    resolveSubmit(true)
+    await waitFor(() => {
+      expect(onAnswerQuestion).toHaveBeenCalledWith('chat-single-1', 'q-single-1', {
+        compat: ['保留兼容'],
+      })
+    })
+  })
 })

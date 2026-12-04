@@ -524,6 +524,11 @@ export function App(props: AppProps): ReactNode {
           onDraftDismiss={chatActions.dismissTaskDraft}
           onArchiveChat={chatActions.handleArchiveProjectChat}
           onOpenProjectChat={chatActions.openProjectChat}
+          onOpenDeviceHost={activateDevice}
+          onOpenProjectFile={(projectKey, filePath) => {
+            activateProject(projectKey)
+            patchProject(projectKey, { activeFile: filePath })
+          }}
           onActivateProject={activateProject}
           onChatListChanged={refreshDeviceChats}
           onReportChatTasks={reportChatTasks}

@@ -17,8 +17,6 @@ import {
 } from '../../state/workspaceState'
 import type { ChatColumnHandle } from '../chat/ChatColumn'
 import { EditorWorkspace, type EditorGuard, type EditorWorkspaceHandle } from '../editor/EditorWorkspace'
-import { HostWorkspaceRightPane } from '../hostAgent/HostWorkspaceRightPane'
-import type { ProjectHostBridge } from './useProjectHostMode'
 import { editorSceneToScopePartial, scopeSceneToEditorScene } from './workspaceSceneHelpers'
 
 export interface ProjectUpperEditorProps {
@@ -44,7 +42,6 @@ export interface ProjectUpperEditorProps {
   allProjectChats?: Record<string, ChatSummary[]>
   allDeviceChats?: Record<string, ChatSummary[]>
   loadedChatDevices?: ReadonlySet<string>
-  hostMode: ProjectHostBridge
   editorRefs: MutableRefObject<Map<string, EditorWorkspaceHandle>>
   chatRef: MutableRefObject<ChatColumnHandle | null>
   getLatestScene: () => WorkspaceState
@@ -61,9 +58,9 @@ export interface ProjectUpperEditorProps {
 }
 
 export function ProjectUpperEditor(props: ProjectUpperEditorProps): ReactNode {
-  const { workspace, mountedRoots, effectiveRoot, activeChat, activeWorktree, hostMode } = props
+  const { workspace, mountedRoots, effectiveRoot, activeChat, activeWorktree } = props
 
-  const editorNodes = (
+  return (
     <>
       {mountedRoots.map(root => {
         const scopeScene = readWorkspaceScope(workspace, root, props.projectPath)
@@ -97,7 +94,6 @@ export function ProjectUpperEditor(props: ProjectUpperEditorProps): ReactNode {
             canWrite={props.canWrite}
             treeCollapsed={props.treeCollapsed}
             treeWidth={props.treeWidth}
-            hideActivityBar={hostMode.active}
             onTreeWidth={width => props.onSetLayout({ treeWidth: width })}
             onShowTree={() => props.onSetLayout({ treeCollapsed: false })}
             onToggleTree={() => props.onSetLayout({ treeCollapsed: !props.treeCollapsed })}
@@ -183,41 +179,5 @@ export function ProjectUpperEditor(props: ProjectUpperEditorProps): ReactNode {
         )
       })}
     </>
-  )
-
-  if (!hostMode.active) {
-    return editorNodes
-  }
-
-  return (
-    <HostWorkspaceRightPane
-      projectName={props.projectName}
-      deviceId={props.deviceId}
-      scope={hostMode.scope}
-      connection={props.connection}
-      ready={hostMode.ready}
-      session={hostMode.session}
-      sideTab={hostMode.sideTab}
-      canvasTab={hostMode.canvasTab}
-      treeCollapsed={props.treeCollapsed}
-      treeWidth={props.treeWidth}
-      onSideTabChange={hostMode.setSideTab}
-      onCanvasTabChange={hostMode.setCanvasTab}
-      onTreeWidth={width => props.onSetLayout({ treeWidth: width })}
-      onToggleTree={() => props.onSetLayout({ treeCollapsed: !props.treeCollapsed })}
-      onShowTree={() => props.onSetLayout({ treeCollapsed: false })}
-      onFocusDecision={key => {
-        hostMode.focusDecision(key)
-        if (props.narrow) props.onSetMobile('chat')
-      }}
-      onEnterTask={chatId => {
-        hostMode.enterTask(chatId)
-        if (props.narrow) props.onSetMobile('chat')
-      }}
-      onArchiveTask={hostMode.archiveTaskById}
-      onOpenFile={path => hostMode.openFileInEditor(path)}
-      onToast={props.onToast}
-      editorSlot={editorNodes}
-    />
   )
 }

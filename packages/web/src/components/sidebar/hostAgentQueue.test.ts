@@ -138,4 +138,26 @@ describe('selectSidebarHostQueue', () => {
     writeHostSeenSeq(key, 9)
     expect(readHostSeenSeq(key)).toBe(9)
   })
+
+  it('单机 Host Agent 存在 unconfirmedTasksCount 时自动归入 action 需处理分组', () => {
+    const dev = makeDevice({ deviceId: 'd-2', hostname: 'box-2' })
+    const result = selectSidebarHostQueue({
+      groups: [{ device: dev, loose: [], suggestions: [], groups: [] }],
+      active: null,
+      hostAgentsByDevice: {
+        'd-2': [
+          makeSummary({
+            hostId: 'device:self',
+            scope: { kind: 'device' },
+            singleHostMode: true,
+            unconfirmedTasksCount: 2,
+            lastSeq: 5,
+          }),
+        ],
+      },
+    })
+    expect(result.byDeviceId['d-2']?.bucket).toBe('action')
+    expect(result.byDeviceId['d-2']?.needsConfirmation).toBe(true)
+    expect(result.actionCount).toBe(1)
+  })
 })

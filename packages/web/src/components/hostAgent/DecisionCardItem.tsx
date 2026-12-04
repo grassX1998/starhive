@@ -7,6 +7,7 @@ import type {
 } from '@starhive/protocol'
 import { useRef, useState, type ReactNode } from 'react'
 
+import { basename } from '../../copy'
 import { MarkdownView } from '../chat/MarkdownView'
 import styles from './DecisionDeck.module.css'
 import { DecisionQuestionForm, resolveDecisionQuestions } from './DecisionQuestionForm'
@@ -88,16 +89,23 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
 
   const questions = item.kind === 'question' ? resolveDecisionQuestions(item) : null
   const isBusy = disabled || busy
+  const legacyPartialMulti =
+    item.kind === 'question' &&
+    item.multiQuestion === true &&
+    (item.questions === undefined || item.questions.length === 0)
 
   const metaBar = (
     <div className={styles.meta}>
       <span
         className={`${styles.kindBadge} ${item.kind === 'approval' ? styles.kindApproval : styles.kindQuestion}`}
       >
-        {item.kind === 'approval' ? '审批' : '提问'}
+        {item.kind === 'approval' ? '审批' : '选择卡'}
       </span>
       <span className={`${styles.statePill} ${busy ? styles.stateSubmitting : styles.statePending}`}>
         {busy ? '提交中…' : '待确认'}
+      </span>
+      <span className={styles.projectPill} title={item.projectPath}>
+        {basename(item.projectPath)}
       </span>
       <div className={styles.identity}>
         <span className={styles.taskName} title={item.taskTitle}>
@@ -225,53 +233,21 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
     )
   }
 
-  if (questions === null) {
-    return (
-      <div
-        className={`${styles.cardItem} ${props.highlighted ? styles.cardItemFlash : ''}`}
-        data-testid={`decision-card-${decisionKeyOf(item)}`}
-      >
-        {metaBar}
-        <div className={styles.body}>
-          <div className={styles.qTitle}>{item.summary}</div>
-          <div className={styles.fallbackNote}>
-            当前节点版本未返回完整多题结构，请点击「会话 ↗」作答或点击「问建议」由 Host Agent 代为处理。
-          </div>
-        </div>
-        <div className={styles.foot}>
-          <button
-            type="button"
-            className={`${styles.btn} ${styles.btnGhost}`}
-            disabled={isBusy}
-            onClick={() => void props.onCancelQuestion()}
-          >
-            跳过提问
-          </button>
-          <span className={styles.footHint} />
-          {props.onOpenTask !== undefined ? (
-            <button
-              type="button"
-              className={`${styles.btn} ${styles.btnPri}`}
-              onClick={() => props.onOpenTask?.(item.chatId, item.projectPath)}
-            >
-              前往任务会话作答 ↗
-            </button>
-          ) : null}
-        </div>
-      </div>
-    )
-  }
-
   return (
     <div
       className={`${styles.cardItem} ${props.highlighted ? styles.cardItemFlash : ''}`}
       data-testid={`decision-card-${decisionKeyOf(item)}`}
     >
       {metaBar}
+      {legacyPartialMulti ? (
+        <div className={styles.legacyHint}>
+          旧版节点仅返回首题摘要，可直接在此提交回答，或点击「会话 ↗」查看完整多题。
+        </div>
+      ) : null}
       <DecisionQuestionForm
         key={decisionKeyOf(item)}
         item={item}
-        questions={questions}
+        questions={questions!}
         busy={isBusy}
         onSubmit={props.onAnswerQuestion}
         onCancel={props.onCancelQuestion}

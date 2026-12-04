@@ -29,6 +29,7 @@ export interface SidebarProjectItemProps {
   onArchiveProjectChat?: (chat: ChatSummary) => void
   onJumpToParentTask?: (parentProjectKey: string, parentChatId: string) => void
   onProjectMenu: (event: ReactMouseEvent) => void
+  onOpenDeviceHost?: () => void
   onStartTaskDraft?: () => void
 }
 
@@ -51,16 +52,16 @@ export function SidebarProjectItem({
   onArchiveProjectChat,
   onJumpToParentTask,
   onProjectMenu,
+  onOpenDeviceHost,
   onStartTaskDraft,
 }: SidebarProjectItemProps): ReactNode {
   const name = basename(item.path)
   const parent = basename(item.path.slice(0, item.path.lastIndexOf('/')))
   const totalSessions = chats.length
   const hasSessions = totalSessions > 0
-  const canExpand = hasSessions || hostItem !== undefined
+  const canExpand = hasSessions
   const expandedProject = canExpand && expanded
-  const hostSelected = selected && activeChatId === null
-  const projectRowSelected = hostSelected && !expandedProject
+  const projectRowSelected = selected && activeChatId === null
   const [subtasksOpen, setSubtasksOpen] = useState(false)
 
   const toggleProjectExpand = (): void => {
@@ -68,7 +69,7 @@ export function SidebarProjectItem({
     onSetExpanded(!expandedProject)
   }
 
-  const activateProjectHost = (): void => {
+  const activateProjectRow = (): void => {
     if (offline) return
     if (hostItem !== undefined && hostItem.summary.lastSeq > 0) {
       writeHostSeenSeq(hostItem.seenKey, hostItem.summary.lastSeq)
@@ -93,10 +94,10 @@ export function SidebarProjectItem({
         aria-selected={projectRowSelected}
         tabIndex={0}
         title={`${item.path}${marks.length > 0 ? ` · ${projectMarksTitle(marks)}` : ''}`}
-        onClick={activateProjectHost}
+        onClick={activateProjectRow}
         onKeyDown={event => {
           if (event.key !== 'Enter' || offline) return
-          activateProjectHost()
+          activateProjectRow()
         }}
         onContextMenu={onProjectMenu}
       >
@@ -142,6 +143,21 @@ export function SidebarProjectItem({
         ) : (
           <ProjectStatusDot marks={marks} />
         )}
+        {onOpenDeviceHost !== undefined && !offline ? (
+          <button
+            type="button"
+            className="ib prj-add"
+            data-testid={`sidebar-project-open-host-${item.key}`}
+            title={`前往本机 Host Agent（聚焦 ${name}）↗`}
+            aria-label={`前往本机 Host Agent（聚焦 ${name}）`}
+            onClick={event => {
+              event.stopPropagation()
+              onOpenDeviceHost()
+            }}
+          >
+            <Icon name="agent" />
+          </button>
+        ) : null}
         {onStartTaskDraft !== undefined ? (
           <button
             type="button"
@@ -161,41 +177,6 @@ export function SidebarProjectItem({
       </div>
       {expandedProject ? (
         <div className="prj-sessions" role="group" aria-label={`${name} 会话`}>
-          <div
-            className={`row prj-host${offline ? ' dis' : ''}${hostSelected ? ' sel' : ''}${hostActionTotal > 0 ? ' urgent' : ''}${hostUnread ? ' unread' : ''}`}
-            role="treeitem"
-            aria-selected={hostSelected}
-            tabIndex={0}
-            data-testid={`sidebar-project-host-${item.key}`}
-            title={
-              hostItem?.summary.previewText
-                ? `${name} · Host Agent — ${hostItem.summary.previewText}`
-                : `${name} · Host Agent`
-            }
-            onClick={activateProjectHost}
-            onKeyDown={event => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault()
-                activateProjectHost()
-              }
-            }}
-          >
-            <Icon name="agent" className="eng" />
-            <span className="lbl">Host Agent</span>
-            <span className="prj-host-badges">
-              {hostDecisionCount > 0 ? (
-                <span className="hq-pill warn">{hostDecisionCount} 拍板</span>
-              ) : null}
-              {hostProposalCount > 0 ? (
-                <span className="hq-pill warn">{hostProposalCount} 提案</span>
-              ) : null}
-              {hostError ? <span className="hq-pill err">异常</span> : null}
-              {hostUnread ? <span className="hq-pill run">新回复</span> : null}
-              {hostRunning ? (
-                <span className="spin muted" title="Host Agent 思考中" aria-label="Host Agent 思考中" />
-              ) : null}
-            </span>
-          </div>
           {(() => {
             const taskChats = chats.filter(chat => chat.kind === 'task' && !isSubtaskSummary(chat))
             const subtaskChats = chats.filter(chat => isSubtaskSummary(chat))

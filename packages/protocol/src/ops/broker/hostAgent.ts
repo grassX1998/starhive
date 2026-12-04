@@ -7,6 +7,8 @@ import {
   hostAgentCompressResponseSchema,
   hostAgentConfigureBodySchema,
   hostAgentConfigureResponseSchema,
+  hostAgentConfirmationDismissBodySchema,
+  hostAgentConfirmationDismissResponseSchema,
   hostAgentCronDeleteBodySchema,
   hostAgentCronListBodySchema,
   hostAgentCronListResponseSchema,
@@ -36,6 +38,7 @@ import {
   hostAgentUnsubscribeBodySchema,
   type HostAgentCompressResponse,
   type HostAgentConfigureResponse,
+  type HostAgentConfirmationDismissResponse,
   type HostAgentCronListResponse,
   type HostAgentCronRunNowResponse,
   type HostAgentCronToggleResponse,
@@ -87,6 +90,10 @@ export interface BrokerHostAgentOps {
   readonly 'hostAgent.compress': ReqDef<
     z.infer<typeof hostAgentCompressBodySchema>,
     HostAgentCompressResponse
+  >
+  readonly 'hostAgent.confirmations.dismiss': ReqDef<
+    z.infer<typeof hostAgentConfirmationDismissBodySchema>,
+    HostAgentConfirmationDismissResponse
   >
   readonly 'hostAgent.proposals.list': ReqDef<
     z.infer<typeof hostAgentProposalsListBodySchema>,
@@ -175,6 +182,12 @@ export const brokerHostAgentOps: BrokerHostAgentOps = {
     direction: 'gateway->broker',
     body: hostAgentCompressBodySchema,
     response: hostAgentCompressResponseSchema,
+  },
+  'hostAgent.confirmations.dismiss': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentConfirmationDismissBodySchema,
+    response: hostAgentConfirmationDismissResponseSchema,
   },
   'hostAgent.proposals.list': {
     kind: 'req',

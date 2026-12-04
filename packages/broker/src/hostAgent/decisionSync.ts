@@ -1,7 +1,9 @@
+import { basename } from 'node:path'
+
 import type { BrokerEvtBody, HostAgentScope } from '@starhive/protocol'
 
 import { readChatMeta } from '../chat/log.js'
-import { normalizeProjectPath } from './store.js'
+import { DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
 
 const DECISION_LABELS: Record<string, string> = {
   once: '允许本次',
@@ -17,12 +19,16 @@ const QUESTION_STATUS_LABELS: Record<string, string> = {
 
 export interface SubtaskDecisionSyncResult {
   scope: HostAgentScope
+  projectPath: string
+  chatId: string
   resolvedSummary?: string
+  /** 用户在子任务原会话内主动发消息或处理了审批/提问，表示已亲自介入处理。 */
+  userHandledInSubtask?: boolean
 }
 
 /**
- * 捕获子任务会话中的实时交互结果（审批批复 / 提问作答 / 状态变更），
- * 让上层 Project Host Agent 与 Device Host Agent 0 延迟感知（不消耗 LLM token）。
+ * 捕获子任务会话中的实时交互结果（审批批复 / 提问作答 / 用户直接介入 / 状态变更），
+ * 让单机 Host Agent 0 延迟感知（不消耗 LLM token），并自动消解待确认状态。
  */
 export async function inspectSubtaskSyncEvent(
   brokerRoot: string,
@@ -34,8 +40,10 @@ export async function inspectSubtaskSyncEvent(
 
   const ev = body.event
   const isDecisionRes = ev.type === 'approval_res' || ev.type === 'question_res'
+  const isUserDirectMsg = ev.type === 'message' && ev.message.role === 'user'
   const isBoardAffecting =
     isDecisionRes ||
+    isUserDirectMsg ||
     ev.type === 'approval_req' ||
     ev.type === 'question_req' ||
     ev.type === 'turn_state'
@@ -43,14 +51,23 @@ export async function inspectSubtaskSyncEvent(
 
   const meta = await readChatMeta(brokerRoot, body.chatId).catch(() => null)
   if (meta === null || meta.archived === true) return null
-  const scope: HostAgentScope = {
-    kind: 'project',
-    projectPath: normalizeProjectPath(meta.projectPath ?? meta.cwd),
+  const projectPath = normalizeProjectPath(meta.projectPath ?? meta.cwd)
+
+  if (isUserDirectMsg) {
+    return {
+      scope: DEVICE_HOST_SCOPE,
+      projectPath,
+      chatId: meta.chatId,
+      userHandledInSubtask: true,
+    }
   }
 
-  if (!isDecisionRes) return { scope }
+  if (!isDecisionRes) {
+    return { scope: DEVICE_HOST_SCOPE, projectPath, chatId: meta.chatId }
+  }
 
   const title = meta.title ?? meta.chatId
+  const projTag = `[${basename(projectPath)}] `
   if (ev.type === 'approval_res') {
     const label =
       ev.decision !== undefined
@@ -60,8 +77,11 @@ export async function inspectSubtaskSyncEvent(
           : ev.status
     const notePart = ev.note && ev.note.trim().length > 0 ? `（${ev.note.trim().slice(0, 120)}）` : ''
     return {
-      scope,
-      resolvedSummary: `任务「${title}」(${meta.chatId}) 审批已处理：${label}${notePart}`,
+      scope: DEVICE_HOST_SCOPE,
+      projectPath,
+      chatId: meta.chatId,
+      userHandledInSubtask: true,
+      resolvedSummary: `${projTag}任务「${title}」(${meta.chatId}) 审批已处理：${label}${notePart}`,
     }
   }
 
@@ -69,8 +89,11 @@ export async function inspectSubtaskSyncEvent(
   const ansPart =
     ev.summary && ev.summary.trim().length > 0 ? `（${ev.summary.trim().slice(0, 160)}）` : ''
   return {
-    scope,
-    resolvedSummary: `任务「${title}」(${meta.chatId}) 提问已处理：${qLabel}${ansPart}`,
+    scope: DEVICE_HOST_SCOPE,
+    projectPath,
+    chatId: meta.chatId,
+    userHandledInSubtask: true,
+    resolvedSummary: `${projTag}任务「${title}」(${meta.chatId}) 提问已处理：${qLabel}${ansPart}`,
   }
 }
 
@@ -79,15 +102,23 @@ export async function syncSubtaskEventToHosts(
   body: BrokerEvtBody<'chat.event'>,
   deps: {
     isIgnoredChat?: (chatId: string) => boolean
-    isManagedScope: (scope: HostAgentScope) => boolean
-    recordResolution: (scope: HostAgentScope, summary: string) => void
-    broadcastState: (scope: HostAgentScope) => Promise<void>
+    isManagedProject: (projectPath: string) => boolean
+    recordResolution: (info: { projectPath: string; chatId: string; summary: string }) => void
+    resolveConfirmation?: (chatId: string) => void
+    broadcastState: () => Promise<void>
   },
 ): Promise<void> {
   const sync = await inspectSubtaskSyncEvent(brokerRoot, body, deps.isIgnoredChat)
-  if (sync === null || !deps.isManagedScope(sync.scope)) return
-  if (sync.resolvedSummary !== undefined) {
-    deps.recordResolution(sync.scope, sync.resolvedSummary)
+  if (sync === null || !deps.isManagedProject(sync.projectPath)) return
+  if (sync.userHandledInSubtask) {
+    deps.resolveConfirmation?.(sync.chatId)
   }
-  await deps.broadcastState(sync.scope)
+  if (sync.resolvedSummary !== undefined) {
+    deps.recordResolution({
+      projectPath: sync.projectPath,
+      chatId: sync.chatId,
+      summary: sync.resolvedSummary,
+    })
+  }
+  await deps.broadcastState()
 }
