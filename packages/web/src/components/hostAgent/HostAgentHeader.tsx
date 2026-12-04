@@ -1,6 +1,8 @@
+import type { HostAgentDeviceOverview } from '@starhive/protocol'
 import type { ReactNode, Ref } from 'react'
 
 import { Icon } from '../../icons'
+import { ClusterDevicesPopover } from './ClusterDevicesPopover'
 import styles from './HostAgentView.module.css'
 
 export interface HostAgentHeaderProps {
@@ -22,6 +24,7 @@ export interface HostAgentHeaderProps {
   proposalsCount: number
   estimatedTokens: number
   hardBudgetTokens: number
+  clusterDevices?: readonly HostAgentDeviceOverview[]
   onOpenCrons: () => void
   onOpenMemory: () => void
   onOpenProposals: () => void
@@ -53,6 +56,7 @@ export function HostAgentHeader({
   proposalsCount,
   estimatedTokens,
   hardBudgetTokens,
+  clusterDevices,
   onOpenCrons,
   onOpenMemory,
   onOpenProposals,
@@ -81,7 +85,9 @@ export function HostAgentHeader({
         {isRunning ? <span className={styles.runningDot} title="思考中" /> : null}
       </div>
 
-      <div className={styles.menuAnchor} ref={menuRef}>
+      <div className={styles.headerActions}>
+        <ClusterDevicesPopover devices={clusterDevices ?? []} />
+        <div className={styles.menuAnchor} ref={menuRef}>
         <button
           type="button"
           className={styles.menuTrigger}
@@ -157,6 +163,7 @@ export function HostAgentHeader({
             </button>
           </div>
         ) : null}
+        </div>
       </div>
     </div>
   )

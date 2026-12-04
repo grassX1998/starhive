@@ -136,6 +136,7 @@ export function buildBrokerRequestedFeatures(flags: {
   if (flags.hasScm) features.push('scm.v1')
   if (flags.hasUsage) features.push('usage.v1')
   if (flags.hasRoot) features.push('mesh.v1')
+  if (flags.hasChat && flags.hasRoot) features.push('hostAgent.remote.v1')
   if (flags.hasWorkspace) features.push('workspace.v1')
   return features
 }

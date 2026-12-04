@@ -140,8 +140,13 @@ export class HostAgentRpcClient {
   dismissConfirmation(
     deviceId: string,
     chatId: string,
+    targetDeviceId?: string,
   ): Promise<HostAgentConfirmationDismissResponse> {
-    return this.host.request('hostAgent.confirmations.dismiss', { deviceId, chatId })
+    return this.host.request('hostAgent.confirmations.dismiss', {
+      deviceId,
+      chatId,
+      ...(targetDeviceId !== undefined ? { targetDeviceId } : {}),
+    })
   }
 
   listProposals(

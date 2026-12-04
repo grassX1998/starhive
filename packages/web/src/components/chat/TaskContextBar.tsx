@@ -406,6 +406,14 @@ export function TaskContextBar({
               {TASK_CI_UI.rateLimited}
             </span>
           ) : null}
+          {chat.orchestrator !== undefined && chat.orchestrator.deviceId !== deviceId ? (
+            <span
+              className="task-ctx-badge"
+              title={`由远端总控节点 ${chat.orchestrator.hostname ?? chat.orchestrator.deviceId} 调度发起`}
+            >
+              ↑ 由 [{chat.orchestrator.hostname ?? chat.orchestrator.deviceId.slice(0, 8)}] 总控调度
+            </span>
+          ) : null}
           {isSubtaskSummary(chat) && chat.parentTask !== undefined ? (
             <button
               type="button"

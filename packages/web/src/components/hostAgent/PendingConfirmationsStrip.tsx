@@ -31,8 +31,8 @@ export interface PendingConfirmationsStripProps {
   onFocusDecision?: (decisionKey: string) => void
   onLocateReport: (seq: number) => void
   onQuickReply: (replyTo: HostAgentReplyContext) => void
-  onDismiss: (chatId: string) => void
-  onEnterTask?: (chatId: string, projectPath: string) => void
+  onDismiss: (chatId: string, targetDeviceId?: string) => void
+  onEnterTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
 }
 
 /**
@@ -123,6 +123,9 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
                   disabled={props.disabled}
                   onClick={() => props.onFocusDecision?.(dKey)}
                 >
+                  {dec.isRemote === true || dec.deviceHostname !== undefined ? (
+                    <span className={styles.remoteBadge}>[{dec.deviceHostname ?? dec.deviceId}]</span>
+                  ) : null}
                   <span className={styles.pendingChipProj}>{projName}</span>
                   <span className={styles.pendingChipName}>{dec.taskTitle}</span>
                   <span className={styles.pendingChipCat}>
@@ -142,6 +145,11 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
                     disabled={props.disabled}
                     onClick={() => triggerQuickReply(item)}
                   >
+                    {item.taskRef.deviceHostname !== undefined || item.taskRef.deviceId !== undefined ? (
+                      <span className={styles.remoteBadge}>
+                        [{item.taskRef.deviceHostname ?? item.taskRef.deviceId}]
+                      </span>
+                    ) : null}
                     <span className={styles.pendingChipProj}>{projName}</span>
                     <span className={styles.pendingChipName}>{item.taskRef.title}</span>
                     <span className={styles.pendingChipCat}>
@@ -155,7 +163,11 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
                     aria-label={`已阅：${item.taskRef.title}`}
                     data-testid={`host-pending-dismiss-${item.taskRef.chatId}`}
                     disabled={props.disabled}
-                    onClick={() => props.onDismiss(item.taskRef.chatId)}
+                    onClick={() =>
+                      item.taskRef.deviceId !== undefined
+                        ? props.onDismiss(item.taskRef.chatId, item.taskRef.deviceId)
+                        : props.onDismiss(item.taskRef.chatId)
+                    }
                   >
                     已阅 ✓
                   </button>
@@ -187,6 +199,9 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
                 data-testid={`host-pending-decision-${dKey}`}
               >
                 <div className={styles.pendingRowTop}>
+                  {dec.isRemote === true || dec.deviceHostname !== undefined ? (
+                    <span className={styles.remoteBadge}>[{dec.deviceHostname ?? dec.deviceId}]</span>
+                  ) : null}
                   <span className={styles.pendingChipProj}>{projName}</span>
                   <strong className={styles.pendingRowTitle} title={dec.taskTitle}>
                     {dec.taskTitle}
@@ -212,7 +227,11 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
                     <button
                       type="button"
                       className={styles.btn}
-                      onClick={() => props.onEnterTask?.(dec.chatId, dec.projectPath)}
+                      onClick={() =>
+                        dec.deviceId !== undefined
+                          ? props.onEnterTask?.(dec.chatId, dec.projectPath, dec.deviceId)
+                          : props.onEnterTask?.(dec.chatId, dec.projectPath)
+                      }
                     >
                       进会话 ↗
                     </button>
@@ -230,6 +249,11 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
                 data-testid={`host-pending-item-${item.taskRef.chatId}`}
               >
                 <div className={styles.pendingRowTop}>
+                  {item.taskRef.deviceHostname !== undefined || item.taskRef.deviceId !== undefined ? (
+                    <span className={styles.remoteBadge}>
+                      [{item.taskRef.deviceHostname ?? item.taskRef.deviceId}]
+                    </span>
+                  ) : null}
                   <span className={styles.pendingChipProj}>{projName}</span>
                   <strong className={styles.pendingRowTitle} title={item.taskRef.title}>
                     {item.taskRef.title}
@@ -264,7 +288,15 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
                     <button
                       type="button"
                       className={styles.btn}
-                      onClick={() => props.onEnterTask?.(item.taskRef.chatId, item.taskRef.projectPath)}
+                      onClick={() =>
+                        item.taskRef.deviceId !== undefined
+                          ? props.onEnterTask?.(
+                              item.taskRef.chatId,
+                              item.taskRef.projectPath,
+                              item.taskRef.deviceId,
+                            )
+                          : props.onEnterTask?.(item.taskRef.chatId, item.taskRef.projectPath)
+                      }
                     >
                       进会话 ↗
                     </button>
@@ -275,7 +307,11 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
                     style={{ marginLeft: 'auto' }}
                     title="已阅：直接关闭此待确认项，无需回复"
                     disabled={props.disabled}
-                    onClick={() => props.onDismiss(item.taskRef.chatId)}
+                    onClick={() =>
+                      item.taskRef.deviceId !== undefined
+                        ? props.onDismiss(item.taskRef.chatId, item.taskRef.deviceId)
+                        : props.onDismiss(item.taskRef.chatId)
+                    }
                   >
                     已阅 ✓
                   </button>

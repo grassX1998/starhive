@@ -13,6 +13,7 @@ import type { TaskConfirmationStore } from './confirmationStore.js'
 import { mergeCompressionSpan } from './contextPruner.js'
 import { listManagedProjectDetails, registerManagedProject } from './projectAdmin.js'
 import type { ProposalStore } from './proposalStore.js'
+import type { HostRemoteCoordinator } from './remoteCoordinator.js'
 import type { HostCronBridge } from './rpcDispatch.js'
 import {
   deleteSkillSourceAdmin,
@@ -33,6 +34,7 @@ export interface CreateToolsBackendDeps {
   proposals: ProposalStore
   confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
+  remote?: HostRemoteCoordinator
   now: () => Date
   listManagedProjects: () => string[]
   localProjects?: LocalProjectsStore | null
@@ -61,6 +63,11 @@ export interface CreateToolsBackendDeps {
 
 export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsBackend {
   const cron = (): HostCronBridge | null => deps.getCronBridge()
+  const isRemoteDevice = (deviceId?: string): deviceId is string =>
+    deviceId !== undefined &&
+    deviceId.length > 0 &&
+    deps.remote !== undefined &&
+    deviceId !== deps.remote.selfDeviceId
   const emitCrons = (jobs: CronJob[]): void => {
     deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs })
   }
@@ -75,9 +82,88 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
 
   return {
     listManagedProjects: () => deps.listManagedProjects().map(normalizeProjectPath),
-    getStateBoard: (scope, projectPath) => deps.taskBridge.buildStateBoard(scope, projectPath),
-    getTaskDetail: (chatId, scope) => deps.taskBridge.getTaskDetail(chatId, scope),
-    createTask: input => deps.taskBridge.createTask(input),
+    ...(deps.remote !== undefined
+      ? {
+          listDevices: (includeOffline = true) => deps.remote!.cluster.listDevices(includeOffline),
+          listClusterProjects: (deviceId?: string) => deps.remote!.cluster.listProjects(deviceId),
+          delegateToRemoteHost: async input => {
+            const res = await deps.remote!.cluster.delegateToRemoteHost(input.deviceId, {
+              ...(input.projectPath !== undefined ? { projectPath: input.projectPath } : {}),
+              instruction: input.instruction,
+            })
+            if (res.affectedChatIds !== undefined) {
+              for (const chatId of res.affectedChatIds) {
+                deps.remote!.tracker.track({
+                  deviceId: input.deviceId,
+                  chatId,
+                  projectPath: input.projectPath ?? '/',
+                  relation: 'watched',
+                })
+              }
+            }
+            return res
+          },
+        }
+      : {}),
+    getStateBoard: async (scope, projectPath, deviceId) => {
+      if (isRemoteDevice(deviceId)) {
+        const res = await deps.remote!.cluster.getRemoteBoard(deviceId, {
+          ...(projectPath !== undefined ? { projectPath } : {}),
+        })
+        return {
+          ...res.board,
+          activeTasks: res.board.activeTasks.map(t => ({
+            ...t,
+            deviceId,
+            deviceHostname: res.hostname,
+            isRemote: true,
+          })),
+          pendingDecisions: res.board.pendingDecisions.map(d => ({
+            ...d,
+            deviceId,
+            deviceHostname: res.hostname,
+            isRemote: true,
+          })),
+        }
+      }
+      if (deps.remote !== undefined && scope.kind === 'device') {
+        return deps.remote.buildEnrichedBoard(scope, projectPath)
+      }
+      return deps.taskBridge.buildStateBoard(scope, projectPath)
+    },
+    getTaskDetail: (chatId, scope, deviceId) =>
+      isRemoteDevice(deviceId)
+        ? deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId)
+        : deps.taskBridge.getTaskDetail(chatId, scope),
+    createTask: async input => {
+      if (isRemoteDevice(input.deviceId)) {
+        const res = await deps.remote!.cluster.createRemoteTask(input.deviceId, {
+          projectPath: input.projectPath,
+          title: input.title,
+          prompt: input.prompt,
+          ...(input.engine !== undefined ? { engine: input.engine } : {}),
+          ...(input.model !== undefined ? { model: input.model } : {}),
+          ...(input.branch !== undefined ? { branch: input.branch } : {}),
+          ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+          ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}),
+          ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+          ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+          callerHostId: DEVICE_HOST_ID,
+        })
+        const deviceHostname = deps.remote!.cluster.resolveHostname(input.deviceId)
+        deps.remote!.tracker.track({
+          deviceId: input.deviceId,
+          deviceHostname,
+          chatId: res.chatId,
+          projectPath: res.projectPath,
+          title: input.title,
+          ...(input.engine !== undefined ? { engine: input.engine } : {}),
+          relation: 'owner',
+        })
+        return { ...res, deviceId: input.deviceId, deviceHostname }
+      }
+      return deps.taskBridge.createTask(input)
+    },
     mergeTaskLocal: async input => {
       const res = await deps.taskBridge.mergeTaskLocal(input)
       if (res.archived === true) {
@@ -87,7 +173,13 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       return res
     },
     sendToTask: async input => {
-      const res = await deps.taskBridge.sendToTask(input)
+      const res = isRemoteDevice(input.deviceId)
+        ? await deps.remote!.cluster.sendToRemoteTask(input.deviceId, {
+            chatId: input.chatId,
+            text: input.text,
+            ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
+          })
+        : await deps.taskBridge.sendToTask(input)
       if (res.ok) {
         deps.confirmations.resolveIfCategory(
           input.chatId,
@@ -98,8 +190,26 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       return res
     },
-    stopTask: (chatId, scope) => deps.taskBridge.stopTask(chatId, scope),
-    archiveTask: async (chatId, scope, force, origin) => {
+    stopTask: (chatId, scope, deviceId) =>
+      isRemoteDevice(deviceId)
+        ? deps.remote!.cluster.stopRemoteTask(deviceId, chatId)
+        : deps.taskBridge.stopTask(chatId, scope),
+    archiveTask: async (chatId, scope, force, origin, deviceId) => {
+      if (isRemoteDevice(deviceId)) {
+        const res = await deps.remote!.cluster.archiveRemoteTask(deviceId, chatId, force, origin)
+        if (res.ok) {
+          deps.remote!.tracker.untrack(deviceId, chatId)
+          deps.confirmations.resolve(chatId, deps.now().toISOString())
+          deps.onTaskArchived?.(chatId)
+          deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
+            at: deps.now().toISOString(),
+            kind: 'task',
+            refId: `${deviceId}:${chatId}`,
+            line: `已归档回收远端任务 [${deps.remote!.cluster.resolveHostname(deviceId)}] ${chatId}${force ? '（强制）' : ''}`,
+          })
+        }
+        return res
+      }
       const res = await deps.taskBridge.archiveTask(chatId, scope, force, origin)
       if (res.ok) {
         deps.confirmations.resolve(chatId, deps.now().toISOString())
@@ -115,7 +225,16 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       return res
     },
     answerDecision: async input => {
-      const res = await deps.taskBridge.answerDecision(input)
+      const res = isRemoteDevice(input.deviceId)
+        ? await deps.remote!.cluster.answerRemoteDecision(input.deviceId, {
+            chatId: input.chatId,
+            kind: input.kind,
+            requestId: input.requestId,
+            ...(input.decision !== undefined ? { decision: input.decision } : {}),
+            ...(input.answers !== undefined ? { answers: input.answers } : {}),
+            ...(input.note !== undefined ? { note: input.note } : {}),
+          })
+        : await deps.taskBridge.answerDecision(input)
       if (res.ok) {
         deps.confirmations.resolve(input.chatId, deps.now().toISOString())
         deps.onTaskConfirmationTouched?.(input.chatId, 'resolved')
@@ -124,12 +243,44 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     },
     setTaskConfirmationState: async input => {
       const nowIso = deps.now().toISOString()
+      if (isRemoteDevice(input.deviceId)) {
+        const res = await deps.remote!.cluster.setRemoteConfirmationState(input.deviceId, {
+          chatId: input.chatId,
+          state: input.state,
+          ...(input.category !== undefined ? { category: input.category } : {}),
+          ...(input.summary !== undefined ? { summary: input.summary } : {}),
+        })
+        if (input.state === 'resolved') {
+          deps.confirmations.resolve(input.chatId, nowIso)
+        } else {
+          const ref = deps.remote!.resolveTrackedTaskRef(input.chatId, input.deviceId) ?? {
+            chatId: input.chatId,
+            title: input.chatId,
+            projectPath: '/',
+            deviceId: input.deviceId,
+            deviceHostname: deps.remote!.cluster.resolveHostname(input.deviceId),
+          }
+          deps.confirmations.upsertPending(
+            {
+              taskRef: ref,
+              category: input.category ?? 'review_result',
+              summary: input.summary ?? `远端任务「${ref.title}」等待你确认`,
+            },
+            nowIso,
+          )
+        }
+        deps.onTaskConfirmationTouched?.(input.chatId, input.state)
+        return { ok: res.ok, state: res.state }
+      }
       if (input.state === 'resolved') {
         deps.confirmations.resolve(input.chatId, nowIso)
         deps.onTaskConfirmationTouched?.(input.chatId, 'resolved')
         return { ok: true, state: 'resolved' }
       }
-      const ref = await deps.taskBridge.resolveTaskRef(input.chatId)
+      const ref =
+        (await deps.taskBridge.resolveTaskRef(input.chatId)) ??
+        deps.remote?.resolveTrackedTaskRef(input.chatId) ??
+        null
       if (ref === null) {
         throw new Error(`未找到任务 ${input.chatId}，无法登记待确认状态`)
       }

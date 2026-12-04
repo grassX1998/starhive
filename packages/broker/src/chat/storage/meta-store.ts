@@ -9,6 +9,7 @@ import {
   isSystemEngine,
   linkedSubtaskRefSchema,
   parentTaskLinkSchema,
+  taskOrchestratorRefSchema,
   type ChatEngine,
   type LinkedSubtaskRef,
 } from '@starhive/protocol'
@@ -44,6 +45,8 @@ const BROKER_OWNED_META_FIELDS = [
   'worktree',
   'workspace',
   'parentTask',
+  'orchestrator',
+  'remoteIdempotencyKey',
   'kind',
   'projectPath',
   'configRev',
@@ -372,6 +375,13 @@ function normalizeMeta(value: unknown): ChatMeta | null {
       if (parsedItem.success) parsedSubtasks.push(parsedItem.data)
     }
     if (parsedSubtasks.length > 0) meta.subtasks = parsedSubtasks
+  }
+  if (record.orchestrator !== undefined) {
+    const parsedOrch = taskOrchestratorRefSchema.safeParse(record.orchestrator)
+    if (parsedOrch.success) meta.orchestrator = parsedOrch.data
+  }
+  if (typeof record.remoteIdempotencyKey === 'string' && record.remoteIdempotencyKey.length > 0) {
+    meta.remoteIdempotencyKey = record.remoteIdempotencyKey
   }
   if (typeof record.resumeId === 'string') meta.resumeId = record.resumeId
   if (typeof record.engineVersion === 'string') meta.engineVersion = record.engineVersion

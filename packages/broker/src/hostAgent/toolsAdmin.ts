@@ -24,12 +24,34 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
   return [
     {
       name: 'list_projects',
-      description: '查询当前设备已托管的项目列表及元信息（路径、显示名称、是否 Git 仓库、活跃任务数与待决策统计）。',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      description:
+        '查询本机、指定远端设备或全集群在线设备（deviceId="*"）已托管的项目列表及活跃任务/待决策统计。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          deviceId: {
+            type: 'string',
+            description: '可选目标设备 ID；省略表示本机，传入 "*" 返回全部在线节点托管项目摘要',
+          },
+        },
+        additionalProperties: false,
+      },
       resultKind: 'snapshot',
       allowInEventTurn: true,
-      execute: async () => {
+      execute: async input => {
+        const deviceId = asString(input.deviceId)
+        if (deviceId !== undefined) {
+          if (backend.listClusterProjects === undefined) {
+            return { text: '当前环境未启用跨设备托管项目查询能力', isError: true }
+          }
+          const projects = await backend.listClusterProjects(deviceId)
+          return { text: JSON.stringify({ projects }, null, 2) }
+        }
         if (backend.listProjects === undefined) {
+          if (backend.listClusterProjects !== undefined) {
+            const projects = await backend.listClusterProjects()
+            return { text: JSON.stringify({ projects }, null, 2) }
+          }
           return { text: '当前环境未启用托管项目查询能力', isError: true }
         }
         const projects = await backend.listProjects()

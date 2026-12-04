@@ -4,6 +4,7 @@ import type {
   CronJobUpsertInput,
   CronRunRecord,
   EngineName,
+  HostAgentDeviceOverview,
   HostAgentScope,
   HostAgentStateBoard,
   HostProposal,
@@ -18,6 +19,7 @@ import type {
   RegisterProjectInput,
   RegisterProjectResult,
 } from './projectAdmin.js'
+import type { ClusterProjectItem } from './remoteCluster.js'
 import type {
   DeleteSkillSourceResult,
   ListSkillSourcesResult,
@@ -27,9 +29,20 @@ import type {
 
 export interface HostToolsBackend {
   listManagedProjects(): string[]
-  getStateBoard(scope: HostAgentScope, projectPath?: string): Promise<HostAgentStateBoard>
-  getTaskDetail(chatId: string, scope: HostAgentScope): Promise<Record<string, unknown>>
+  listDevices?(includeOffline?: boolean): Promise<HostAgentDeviceOverview[]>
+  listClusterProjects?(deviceId?: string): Promise<ClusterProjectItem[]>
+  getStateBoard(
+    scope: HostAgentScope,
+    projectPath?: string,
+    deviceId?: string,
+  ): Promise<HostAgentStateBoard>
+  getTaskDetail(
+    chatId: string,
+    scope: HostAgentScope,
+    deviceId?: string,
+  ): Promise<Record<string, unknown>>
   createTask(input: {
+    deviceId?: string
     projectPath: string
     title: string
     prompt: string
@@ -39,7 +52,15 @@ export interface HostToolsBackend {
     baseRef?: string
     workspaceMode?: TaskCreateWorkspaceMode
     allowSharedInplace?: boolean
-  }): Promise<{ chatId: string; branch?: string; projectPath: string; workspaceMode?: string }>
+    idempotencyKey?: string
+  }): Promise<{
+    deviceId?: string
+    deviceHostname?: string
+    chatId: string
+    branch?: string
+    projectPath: string
+    workspaceMode?: string
+  }>
   mergeTaskLocal?(input: {
     chatId: string
     scope: HostAgentScope
@@ -47,19 +68,22 @@ export interface HostToolsBackend {
     autoArchive?: boolean
   }): Promise<Record<string, unknown>>
   sendToTask(input: {
+    deviceId?: string
     chatId: string
     scope: HostAgentScope
     text: string
     delivery?: 'queue' | 'steer' | 'interrupt'
   }): Promise<{ ok: boolean }>
-  stopTask(chatId: string, scope: HostAgentScope): Promise<{ ok: boolean }>
+  stopTask(chatId: string, scope: HostAgentScope, deviceId?: string): Promise<{ ok: boolean }>
   archiveTask(
     chatId: string,
     scope: HostAgentScope,
     force: boolean,
     origin: 'user' | 'event',
+    deviceId?: string,
   ): Promise<{ ok: boolean; reason?: string }>
   answerDecision(input: {
+    deviceId?: string
     chatId: string
     scope: HostAgentScope
     kind: 'question' | 'approval'
@@ -69,11 +93,16 @@ export interface HostToolsBackend {
     note?: string
   }): Promise<{ ok: boolean }>
   setTaskConfirmationState(input: {
+    deviceId?: string
     chatId: string
     state: 'awaiting_confirmation' | 'resolved'
     category?: TaskConfirmationCategory
     summary?: string
   }): Promise<{ ok: boolean; state: string }>
+  delegateToRemoteHost?(
+    input: { deviceId: string; projectPath?: string; instruction: string },
+    signal: AbortSignal,
+  ): Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }>
   listProposals(scope: HostAgentScope, status?: ProposalStatus, projectPath?: string): HostProposal[]
   getProposal(scope: HostAgentScope, proposalId: string): HostProposal | null
   approveProposal(input: {

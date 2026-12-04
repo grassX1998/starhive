@@ -172,7 +172,7 @@ export interface HostAgentMessageListProps {
   onDismissError?: () => void
   onOpenUpdates?: () => void
   onOpenFile?: (path: string, line?: number) => void
-  onOpenTask?: (chatId: string, projectPath: string) => void
+  onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onOpenProject?: (projectPath: string, nodeId?: string) => void
   onInspectProposal?: (proposalId: string) => void
   /** 当前仍活跃的任务 chatId 集合（状态板已加载时传入，用于过滤已归档任务的快捷回复 chip）。 */
@@ -362,6 +362,9 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
                     <span>↩ 回复 #{entry.replyTo.replyToSeq}</span>
                     {entry.replyTo.taskRef !== undefined ? (
                       <span className={styles.quoteTaskPill}>
+                        {entry.replyTo.taskRef.deviceHostname !== undefined || entry.replyTo.taskRef.deviceId !== undefined
+                          ? `[${entry.replyTo.taskRef.deviceHostname ?? entry.replyTo.taskRef.deviceId}] `
+                          : ''}
                         {basename(entry.replyTo.taskRef.projectPath)} · {entry.replyTo.taskRef.title}
                       </span>
                     ) : null}
@@ -494,6 +497,9 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
               <div className={styles.relatedTasksBar}>
                 {relatedTasks.map(ref => (
                   <span key={ref.chatId} className={styles.relatedTaskChip}>
+                    {ref.deviceHostname !== undefined || ref.deviceId !== undefined ? (
+                      <span className={styles.remoteBadge}>[{ref.deviceHostname ?? ref.deviceId}]</span>
+                    ) : null}
                     <span className={styles.relatedTaskProj}>{basename(ref.projectPath)}</span>
                     <span className={styles.relatedTaskTitle} title={ref.title}>
                       {ref.title}

@@ -21,6 +21,10 @@ import {
   hostAgentTaskRefSchema,
 } from './hostAgentConfirmations.js'
 import { hostAgentQueueItemsSchema } from './hostAgentQueue.js'
+import {
+  hostAgentDeviceOverviewSchema,
+  taskOrchestratorRefSchema,
+} from './hostAgentShared.js'
 
 export const hostAgentScopeSchema = z.discriminatedUnion('kind', [
   z
@@ -92,6 +96,14 @@ export const hostAgentTaskDigestSchema = z
     autoMerge: z.boolean().optional(),
     blockedKind: z.enum(['question', 'approval']).optional(),
     blockedSummary: z.string().max(500).optional(),
+    /** hostAgent.remote.v1：任务所在设备 ID（本机任务可省略，远端任务必填）。 */
+    deviceId: nonEmptyStringSchema.max(128).optional(),
+    /** hostAgent.remote.v1：任务所在设备展示名。 */
+    deviceHostname: nonEmptyStringSchema.max(200).optional(),
+    /** hostAgent.remote.v1：是否为远端追踪任务。 */
+    isRemote: z.boolean().optional(),
+    /** hostAgent.remote.v1：发起该跨设备任务的主控归属（防伪造）。 */
+    orchestrator: taskOrchestratorRefSchema.optional(),
     updatedAt: timestampSchema,
   })
   .strict()
@@ -147,6 +159,12 @@ export const hostAgentPendingDecisionSchema = z
     command: z.string().max(4000).optional(),
     target: filePathSchema.optional(),
     choices: chatApprovalChoicesSchema.optional(),
+    /** hostAgent.remote.v1：决策所属设备 ID。 */
+    deviceId: nonEmptyStringSchema.max(128).optional(),
+    /** hostAgent.remote.v1：决策所属设备展示名。 */
+    deviceHostname: nonEmptyStringSchema.max(200).optional(),
+    /** hostAgent.remote.v1：是否来自远端节点。 */
+    isRemote: z.boolean().optional(),
     createdAt: timestampSchema,
   })
   .strict()
@@ -213,6 +231,8 @@ export const hostAgentStateBoardSchema = z
     pendingProposalsCount: z.number().int().nonnegative(),
     enabledCronsCount: z.number().int().nonnegative(),
     projectOverviews: z.array(hostAgentProjectOverviewSchema).max(200).optional(),
+    /** hostAgent.remote.v1：集群在线/离线节点态势摘要（按需透出给设备总控）。 */
+    clusterDevices: z.array(hostAgentDeviceOverviewSchema).max(128).optional(),
   })
   .strict()
 
@@ -229,6 +249,62 @@ export function projectHostAgentStateBoardWithoutV2(
     return projected
   })
   return changed ? { ...board, activeTasks } : board
+}
+
+/** 对未协商 `hostAgent.remote.v1` 的旧端剥离状态板中的跨设备字段，兼容严格 `.strict()` 校验。 */
+export function projectHostAgentStateBoardWithoutRemoteV1(
+  board: HostAgentStateBoard,
+): HostAgentStateBoard {
+  let changed = board.clusterDevices !== undefined
+  const activeTasks = Array.isArray(board.activeTasks)
+    ? board.activeTasks.map(task => {
+        if (
+          task.deviceId === undefined &&
+          task.deviceHostname === undefined &&
+          task.isRemote === undefined &&
+          task.orchestrator === undefined
+        ) {
+          return task
+        }
+        changed = true
+        const {
+          deviceId: _deviceId,
+          deviceHostname: _deviceHostname,
+          isRemote: _isRemote,
+          orchestrator: _orchestrator,
+          ...rest
+        } = task
+        return rest
+      })
+    : board.activeTasks
+  const pendingDecisions = Array.isArray(board.pendingDecisions)
+    ? board.pendingDecisions.map(dec => {
+        if (dec.deviceId === undefined && dec.deviceHostname === undefined && dec.isRemote === undefined) {
+          return dec
+        }
+        changed = true
+        const { deviceId: _deviceId, deviceHostname: _deviceHostname, isRemote: _isRemote, ...rest } = dec
+        return rest
+      })
+    : board.pendingDecisions
+  const pendingTaskConfirmations = Array.isArray(board.pendingTaskConfirmations)
+    ? board.pendingTaskConfirmations.map(conf => {
+        if (conf.taskRef.deviceId === undefined && conf.taskRef.deviceHostname === undefined) {
+          return conf
+        }
+        changed = true
+        const { deviceId: _deviceId, deviceHostname: _deviceHostname, ...restRef } = conf.taskRef
+        return { ...conf, taskRef: restRef }
+      })
+    : board.pendingTaskConfirmations
+  if (!changed) return board
+  const { clusterDevices: _clusterDevices, ...restBoard } = board
+  return {
+    ...restBoard,
+    activeTasks,
+    pendingDecisions,
+    ...(pendingTaskConfirmations !== undefined ? { pendingTaskConfirmations } : {}),
+  }
 }
 
 export const hostAgentCompressionStatsSchema = z
@@ -314,6 +390,8 @@ export const hostAgentTranscriptEntrySchema = z.discriminatedUnion('kind', [
       summary: z.string().max(8000),
       projectPath: filePathSchema.optional(),
       chatId: nonEmptyStringSchema.max(64).optional(),
+      deviceId: nonEmptyStringSchema.max(128).optional(),
+      deviceHostname: nonEmptyStringSchema.max(200).optional(),
     })
     .strict(),
   z

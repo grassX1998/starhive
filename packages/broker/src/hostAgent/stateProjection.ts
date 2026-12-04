@@ -25,7 +25,8 @@ const CORE_SYSTEM_PROMPT = `你是 Starhive 单机 Host Agent（本设备唯一�
    - 当状态板存在待用户拍板的选择卡片或审批（pendingDecisions）时，简洁汇总所属任务与核心选项，引导用户在待决策区直接点选并提交回答，避免重复发纯文本追问。
 6. 引用回复纪律：若用户消息包含【用户引用回复上下文】，必须严格聚焦于被引用的历史汇报与关联的目标 Task（chatId）进行回应或操作，切勿混淆其他并行任务。
 7. 分层记忆与上下文压缩：设备全局规范存于 memory.md（已常驻加载）；各项目专属规范可按需调用 get_memory(projectPath) 读取或 update_memory(projectPath, content) 更新；阶段性讨论结束后可调用 compress_history 折叠，细节用 search_history 按需召回。
-8. 所有回复使用简洁清晰的中文，优先列出需要用户拍板或确认的关键决策与可执行建议。`
+8. 跨设备调度纪律（hostAgent.remote.v1）：实时状态板仅展示集群其他节点的紧凑概览与你发起/追踪的远端任务；需要查询其他设备上的项目或未追踪任务时，按需调用 list_devices / list_projects(deviceId) / list_tasks(deviceId)；明确的跨设备 Task 操作优先直接通过带 deviceId 的控制面工具（create_task / send_to_task / stop_task / archive_task / answer_task_decision / set_task_confirmation_state）直连执行，仅当需要结合远端项目记忆或复杂多步自治编排时才调用 delegate_to_remote_host。
+9. 所有回复使用简洁清晰的中文，优先列出需要用户拍板或确认的关键决策与可执行建议。`
 
 function oneLine(text: string, maxChars: number): string {
   const collapsed = text.replace(/[\r\n]+/g, ' ').trim()
@@ -118,6 +119,30 @@ export function renderLayer2LiveStateBoard(input: {
     }
   }
 
+  if (board.clusterDevices !== undefined && board.clusterDevices.length > 1) {
+    const remotes = board.clusterDevices.filter(d => !d.isSelf)
+    if (remotes.length > 0) {
+      lines.push(`### 集群其他计算节点 (${remotes.length})`)
+      for (const dev of remotes.slice(0, 16)) {
+        const st = dev.online ? 'online' : 'offline'
+        const cap = !dev.online
+          ? '离线'
+          : !dev.supportsRemoteHost
+            ? '需升级'
+            : dev.canDispatch
+              ? '可读写调度'
+              : '仅只读'
+        const eng = dev.engines && dev.engines.length > 0 ? ` | 引擎:${dev.engines.join(',')}` : ''
+        lines.push(
+          `- [${oneLine(dev.hostname, 64)}|${dev.deviceId}] ${st} | 角色:${dev.role} | ${cap} | 项目:${dev.managedProjectsCount} | 活跃:${dev.activeTasksCount} | 阻塞:${dev.blockedDecisionsCount}${eng}`,
+        )
+      }
+      if (remotes.length > 16) {
+        lines.push(`- …其余 ${remotes.length - 16} 个节点省略，可用 list_devices 查询`)
+      }
+    }
+  }
+
   lines.push(`### 活跃任务 (${board.activeTasks.length})`)
   if (board.activeTasks.length === 0) {
     lines.push('- (无活跃任务)')
@@ -162,8 +187,12 @@ export function renderLayer2LiveStateBoard(input: {
               ? ' [副本隔离]'
               : ' [主目录]'
             : ''
+      const remoteTag =
+        t.isRemote === true && t.deviceId !== undefined
+          ? `[远端:${oneLine(t.deviceHostname ?? t.deviceId, 48)}|${t.deviceId}] `
+          : ''
       lines.push(
-        `- ${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${turnLabel} | ${statusTag} ${ci}${blocked}`.trim(),
+        `- ${remoteTag}${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${turnLabel} | ${statusTag} ${ci}${blocked}`.trim(),
       )
     }
     if (board.activeTasks.length > 30) {
@@ -177,8 +206,12 @@ export function renderLayer2LiveStateBoard(input: {
     for (const c of confirmations.slice(0, 15)) {
       const seqHint = c.reportSeq !== undefined ? ` 汇报#${c.reportSeq}` : ''
       const stTag = c.state === 'replied' ? '处理中' : '待确认'
+      const remoteTag =
+        c.taskRef.deviceId !== undefined
+          ? `[远端:${oneLine(c.taskRef.deviceHostname ?? c.taskRef.deviceId, 48)}|${c.taskRef.deviceId}] `
+          : ''
       lines.push(
-        `- [${stTag}/${c.category}] ${projectTag(c.taskRef.projectPath)} ${c.taskRef.chatId}「${oneLine(c.taskRef.title, 80)}」${seqHint}: ${oneLine(c.summary, 160)}`,
+        `- [${stTag}/${c.category}] ${remoteTag}${projectTag(c.taskRef.projectPath)} ${c.taskRef.chatId}「${oneLine(c.taskRef.title, 80)}」${seqHint}: ${oneLine(c.summary, 160)}`,
       )
     }
   }
@@ -186,6 +219,10 @@ export function renderLayer2LiveStateBoard(input: {
   if (board.pendingDecisions.length > 0) {
     lines.push(`### 待用户拍板阻塞 (${board.pendingDecisions.length})`)
     for (const d of board.pendingDecisions.slice(0, 15)) {
+      const remoteTag =
+        d.isRemote === true && d.deviceId !== undefined
+          ? `[远端:${oneLine(d.deviceHostname ?? d.deviceId, 48)}|${d.deviceId}] `
+          : ''
       if (d.questions !== undefined && d.questions.length > 1) {
         const qList = d.questions
           .map((q, idx) => {
@@ -197,7 +234,7 @@ export function renderLayer2LiveStateBoard(input: {
           })
           .join(' ; ')
         lines.push(
-          `- [${d.kind}] ${projectTag(d.projectPath)} task=${d.chatId} req=${d.requestId} (${oneLine(d.taskTitle, 80)}): ${qList}`,
+          `- [${d.kind}] ${remoteTag}${projectTag(d.projectPath)} task=${d.chatId} req=${d.requestId} (${oneLine(d.taskTitle, 80)}): ${qList}`,
         )
       } else {
         const opts =
@@ -206,7 +243,7 @@ export function renderLayer2LiveStateBoard(input: {
             : ''
         const keyHint = d.questionKey !== undefined ? ` key=${d.questionKey}` : ''
         lines.push(
-          `- [${d.kind}] ${projectTag(d.projectPath)} task=${d.chatId} req=${d.requestId}${keyHint} (${oneLine(d.taskTitle, 80)}): ${oneLine(d.summary, 180)}${opts}`,
+          `- [${d.kind}] ${remoteTag}${projectTag(d.projectPath)} task=${d.chatId} req=${d.requestId}${keyHint} (${oneLine(d.taskTitle, 80)}): ${oneLine(d.summary, 180)}${opts}`,
         )
       }
     }

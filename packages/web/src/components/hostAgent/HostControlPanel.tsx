@@ -43,8 +43,8 @@ export interface HostControlPanelProps {
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onPreviewTask: (chatId: string) => void
-  onEnterTask: (chatId: string, projectPath: string) => void
-  onArchiveTask?: (chatId: string, projectPath: string) => void
+  onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onInspectProposal: (proposalId: string) => void
 }
 
@@ -292,6 +292,19 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     </div>
 
                     <div className={styles.rowMeta}>
+                      {task.isRemote === true || task.deviceHostname !== undefined ? (
+                        <span
+                          data-testid={`host-control-task-remote-${task.chatId}`}
+                          className={`${styles.remoteDevicePill} ${task.turnState === 'offline' ? styles.remoteDevicePillOffline : ''}`}
+                          title={`远端设备：${task.deviceHostname ?? task.deviceId ?? ''}`}
+                        >
+                          <span
+                            className={`${styles.remoteDot} ${task.turnState === 'offline' ? styles.remoteDotOffline : ''}`}
+                            aria-hidden="true"
+                          />
+                          <span>[{task.deviceHostname ?? task.deviceId}]</span>
+                        </span>
+                      ) : null}
                       <span className={styles.pill}>{projName}</span>
                       <span>{KIND_LABEL[task.engine] ?? task.engine}</span>
                       {task.branch ? (
@@ -373,6 +386,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                                 title: task.title,
                                 projectPath: task.projectPath,
                                 ...(task.branch !== undefined ? { branch: task.branch } : {}),
+                                ...(task.deviceId !== undefined ? { deviceId: task.deviceId } : {}),
+                                ...(task.deviceHostname !== undefined
+                                  ? { deviceHostname: task.deviceHostname }
+                                  : {}),
                               },
                               ...(conf !== undefined ? { confirmationId: conf.id } : {}),
                             })
@@ -386,7 +403,11 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
                         onClick={event => {
                           event.stopPropagation()
-                          props.onEnterTask(task.chatId, task.projectPath)
+                          if (task.deviceId !== undefined) {
+                            props.onEnterTask(task.chatId, task.projectPath, task.deviceId)
+                          } else {
+                            props.onEnterTask(task.chatId, task.projectPath)
+                          }
                         }}
                       >
                         进会话 ↗
@@ -399,7 +420,11 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                           disabled={props.disabled}
                           onClick={event => {
                             event.stopPropagation()
-                            props.onArchiveTask?.(task.chatId, task.projectPath)
+                            if (task.deviceId !== undefined) {
+                              props.onArchiveTask?.(task.chatId, task.projectPath, task.deviceId)
+                            } else {
+                              props.onArchiveTask?.(task.chatId, task.projectPath)
+                            }
                           }}
                         >
                           归档

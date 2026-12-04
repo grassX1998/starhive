@@ -47,8 +47,8 @@ export interface HostWorkspaceRightPaneProps {
   onFocusDecision: (decisionKey: string) => void
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
-  onEnterTask: (chatId: string, projectPath: string) => void
-  onArchiveTask?: (chatId: string, projectPath: string) => void
+  onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onOpenFile?: (path: string, line?: number, projectPath?: string) => void
   onToast: (message: string) => void
   /** 可选：仅旧项目兼容模式传入，单机设备 Host 工作区不传。 */
@@ -149,11 +149,12 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
     requestId: string,
     decision: ChatApprovalDecision,
     message?: string,
+    targetDeviceId?: string,
   ): Promise<boolean> =>
     state.runAction(async () => {
       if (!conn) return
       await conn.approveChat(
-        props.deviceId,
+        targetDeviceId ?? props.deviceId,
         chatId,
         requestId,
         decision,
@@ -166,17 +167,22 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
     chatId: string,
     requestId: string,
     answers: Record<string, string[]>,
+    targetDeviceId?: string,
   ): Promise<boolean> =>
     state.runAction(async () => {
       if (!conn) return
-      await conn.chatAnswer(props.deviceId, chatId, requestId, { answers })
+      await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { answers })
       await state.reloadAll()
     }, '已提交回答')
 
-  const handleCancelQuestion = (chatId: string, requestId: string): Promise<boolean> =>
+  const handleCancelQuestion = (
+    chatId: string,
+    requestId: string,
+    targetDeviceId?: string,
+  ): Promise<boolean> =>
     state.runAction(async () => {
       if (!conn) return
-      await conn.chatAnswer(props.deviceId, chatId, requestId, { cancel: true })
+      await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { cancel: true })
       await state.reloadAll()
     }, '已跳过提问')
 

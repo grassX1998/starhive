@@ -80,7 +80,7 @@ export interface DecisionCardProps {
   onAnswerApproval: (decision: ChatApprovalDecision, message?: string) => Promise<void>
   onAnswerQuestion: (answers: Record<string, string[]>) => Promise<void>
   onCancelQuestion: () => Promise<void>
-  onOpenTask?: (chatId: string, projectPath: string) => void
+  onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onInspectTask?: (chatId: string) => void
   onAskHostAdvice?: (prefillText: string) => void
 }
@@ -112,6 +112,15 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
       {busy || props.inDeck !== true ? (
         <span className={`${styles.statePill} ${busy ? styles.stateSubmitting : styles.statePending}`}>
           {busy ? '提交中…' : '待确认'}
+        </span>
+      ) : null}
+      {item.isRemote === true || item.deviceHostname !== undefined ? (
+        <span
+          className={styles.remoteBadge}
+          data-testid={`decision-remote-badge-${item.chatId}`}
+          title={`远端设备：${item.deviceHostname ?? item.deviceId ?? ''}`}
+        >
+          [{item.deviceHostname ?? item.deviceId}]
         </span>
       ) : null}
       <span className={styles.projectPill} title={item.projectPath}>
@@ -152,7 +161,11 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
             type="button"
             className={styles.linkBtn}
             title="切换到该子任务会话"
-            onClick={() => props.onOpenTask?.(item.chatId, item.projectPath)}
+            onClick={() =>
+              item.deviceId !== undefined
+                ? props.onOpenTask?.(item.chatId, item.projectPath, item.deviceId)
+                : props.onOpenTask?.(item.chatId, item.projectPath)
+            }
           >
             {props.wide === true ? '查看会话 ↗' : '会话 ↗'}
           </button>
@@ -377,7 +390,7 @@ export function ResolvedCardItem({
   onOpenTask,
 }: {
   item: ResolvedConfirmationItem
-  onOpenTask?: (chatId: string, projectPath: string) => void
+  onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
 }): ReactNode {
   const kindLabel = item.kind === 'approval' ? '审批' : item.kind === 'question' ? '提问' : '提案'
   return (

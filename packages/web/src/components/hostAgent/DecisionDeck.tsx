@@ -28,13 +28,19 @@ export interface DecisionDeckProps {
     requestId: string,
     decision: ChatApprovalDecision,
     message?: string,
+    targetDeviceId?: string,
   ) => Promise<boolean>
   onAnswerQuestion: (
     chatId: string,
     requestId: string,
     answers: Record<string, string[]>,
+    targetDeviceId?: string,
   ) => Promise<boolean>
-  onCancelQuestion: (chatId: string, requestId: string) => Promise<boolean>
+  onCancelQuestion: (
+    chatId: string,
+    requestId: string,
+    targetDeviceId?: string,
+  ) => Promise<boolean>
   onApproveProposal: (
     proposalId: string,
     options: { userNote?: string; engine?: EngineName },
@@ -43,7 +49,7 @@ export interface DecisionDeckProps {
     proposalId: string,
     options: { reason?: string; dismissPermanently: boolean },
   ) => Promise<void>
-  onOpenTask?: (chatId: string, projectPath: string) => void
+  onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onInspectTask?: (chatId: string) => void
   onInspectProposal?: (proposalId: string) => void
   onAskHostAdvice?: (prefillText: string) => void
@@ -235,7 +241,10 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
             setBusyId(cardId)
             localHandledRef.current.add(dKey)
             try {
-              const ok = await props.onAnswerApproval(item.chatId, item.requestId, dec, msg)
+              const ok =
+                item.deviceId !== undefined
+                  ? await props.onAnswerApproval(item.chatId, item.requestId, dec, msg, item.deviceId)
+                  : await props.onAnswerApproval(item.chatId, item.requestId, dec, msg)
               if (ok) {
                 const resText = `${DECISION_RESULT_LABEL[dec]}${msg ? `（${msg}）` : ''}`
                 appendResolved({
@@ -266,7 +275,10 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
             setBusyId(cardId)
             localHandledRef.current.add(dKey)
             try {
-              const ok = await props.onAnswerQuestion(item.chatId, item.requestId, answers)
+              const ok =
+                item.deviceId !== undefined
+                  ? await props.onAnswerQuestion(item.chatId, item.requestId, answers, item.deviceId)
+                  : await props.onAnswerQuestion(item.chatId, item.requestId, answers)
               if (ok) {
                 const count = Object.keys(answers).length
                 const flatSummary = Object.values(answers)
@@ -303,7 +315,10 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
             setBusyId(cardId)
             localHandledRef.current.add(dKey)
             try {
-              const ok = await props.onCancelQuestion(item.chatId, item.requestId)
+              const ok =
+                item.deviceId !== undefined
+                  ? await props.onCancelQuestion(item.chatId, item.requestId, item.deviceId)
+                  : await props.onCancelQuestion(item.chatId, item.requestId)
               if (ok) {
                 appendResolved({
                   id: cardId,

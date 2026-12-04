@@ -1,7 +1,9 @@
 import {
   hasHostAgentQueueV1,
+  hasHostAgentRemoteV1,
   hasHostAgentV1,
   hasHostAgentV2,
+  projectHostAgentEventWithoutRemoteV1,
   projectHostAgentEventWithoutV2,
   type BrokerEvtBody,
   type BrokerFeature,
@@ -14,7 +16,7 @@ import { CronScheduler } from '../cron/scheduler.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
-import { HostAgentManager } from './manager.js'
+import { HostAgentManager, type HostRemoteBridgeOptions } from './manager.js'
 import { normalizeProjectPath } from './store.js'
 
 export interface CreateBrokerHostAgentInput {
@@ -31,6 +33,7 @@ export interface CreateBrokerHostAgentInput {
   getNegotiated: () => readonly BrokerFeature[]
   sendEvent: (op: 'hostAgent.event', body: BrokerEvtBody<'hostAgent.event'>) => boolean
   onFanoutHostAgentEvent?: (body: BrokerEvtBody<'hostAgent.event'>) => boolean
+  remote?: HostRemoteBridgeOptions
   logger: Logger
 }
 
@@ -71,16 +74,18 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     publishEvent: body => {
       const negotiated = input.getNegotiated()
       const queueGated = body.event.type === 'queue' && !hasHostAgentQueueV1(negotiated)
+      let projected = hasHostAgentV2(negotiated) ? body : projectHostAgentEventWithoutV2(body)
+      if (!hasHostAgentRemoteV1(negotiated)) {
+        projected = projectHostAgentEventWithoutRemoteV1(projected)
+      }
       const hubSent =
         hasHostAgentV1(negotiated) && !queueGated
-          ? input.sendEvent(
-              'hostAgent.event',
-              hasHostAgentV2(negotiated) ? body : projectHostAgentEventWithoutV2(body),
-            )
+          ? input.sendEvent('hostAgent.event', projected)
           : false
       const peerSent = input.onFanoutHostAgentEvent?.(body) ?? false
       return hubSent || peerSent
     },
+    ...(input.remote !== undefined ? { remote: input.remote } : {}),
     getCronBridge: () => cronRef,
     isIgnoredChat: chatId => cronRef?.isInternalScoutChat(chatId) ?? false,
     onCronEventTrigger: (event, scope) => {

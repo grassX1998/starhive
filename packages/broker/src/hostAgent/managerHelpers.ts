@@ -29,6 +29,7 @@ import { syncSubtaskEventToHosts } from './decisionSync.js'
 import { formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
 import type { ProposalStore, CreateProposalInput } from './proposalStore.js'
 import { HOST_STEER_PREFIX, type DrainedSteerEntry } from './queueOrchestrator.js'
+import type { HostRemoteCoordinator } from './remoteCoordinator.js'
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './storeHelpers.js'
@@ -42,6 +43,8 @@ export interface ManagerHelperDeps {
   proposals: ProposalStore
   confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
+  remote?: HostRemoteCoordinator
+  buildStateBoard?: (scope: HostAgentScope, projectFilter?: string) => Promise<HostAgentStateBoard>
   ensureMeta: () => HostAgentMetaRecord
   listManagedProjects: () => string[]
   listCrons: () => CronJob[]
@@ -61,12 +64,16 @@ export interface ManagerHelperDeps {
 }
 
 export async function buildDeviceHostSummary(
-  deps: Pick<ManagerHelperDeps, 'store' | 'proposals' | 'taskBridge' | 'resolveLlmRoute' | 'getTurnState'>,
+  deps: Pick<ManagerHelperDeps, 'store' | 'proposals' | 'taskBridge' | 'buildStateBoard' | 'resolveLlmRoute' | 'getTurnState'>,
   meta: HostAgentMetaRecord,
   existingBoard?: HostAgentStateBoard,
   projectFilter?: string,
 ): Promise<HostAgentSummary> {
-  const board = existingBoard ?? (await deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE, projectFilter))
+  const board =
+    existingBoard ??
+    (await (deps.buildStateBoard
+      ? deps.buildStateBoard(DEVICE_HOST_SCOPE, projectFilter)
+      : deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE, projectFilter)))
   const routeRes = deps.resolveLlmRoute(meta.modelSelection)
   const pendingProposals = deps.proposals.list(DEVICE_HOST_ID, 'pending', projectFilter)
   const tailEntry = deps.store.readTranscriptPage(meta.hostId, { limit: 1 }).entries[0]
@@ -299,7 +306,7 @@ export async function rejectDeviceProposal(
 export async function processDeviceEventBatch(
   deps: Pick<
     ManagerHelperDeps,
-    'store' | 'taskBridge' | 'resolveLlmRoute' | 'now' | 'emit' | 'buildSummary'
+    'store' | 'taskBridge' | 'buildStateBoard' | 'resolveLlmRoute' | 'now' | 'emit' | 'buildSummary'
   > & {
     ensureMeta: () => HostAgentMetaRecord
     addPendingSeq: (hostId: string, seq: number) => void
@@ -310,6 +317,7 @@ export async function processDeviceEventBatch(
     }) => Promise<void>
   },
   batch: HostEventBatch,
+  suppressedOnly = false,
 ): Promise<void> {
   const meta = deps.ensureMeta()
   const summaryText = formatEventBatchSummary(batch.events)
@@ -321,17 +329,19 @@ export async function processDeviceEventBatch(
     kind: 'system_event',
     source: first?.source ?? 'system',
     summary: entrySummary,
-    ...(batch.events.length === 1 && first?.projectPath !== undefined
-      ? { projectPath: first.projectPath }
-      : {}),
+    ...(batch.events.length === 1 && first?.projectPath !== undefined ? { projectPath: first.projectPath } : {}),
     ...(batch.events.length === 1 && first?.chatId !== undefined ? { chatId: first.chatId } : {}),
+    ...(batch.events.length === 1 && first?.deviceId !== undefined ? { deviceId: first.deviceId } : {}),
+    ...(batch.events.length === 1 && first?.deviceHostname !== undefined ? { deviceHostname: first.deviceHostname } : {}),
   })
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
-  const board = await deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE)
+  const board = await (deps.buildStateBoard
+    ? deps.buildStateBoard(DEVICE_HOST_SCOPE)
+    : deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE))
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'state_board', board })
 
   const routeRes = deps.resolveLlmRoute(meta.modelSelection)
-  if (batch.circuitBrokenOnly || !routeRes.ok) {
+  if (suppressedOnly || batch.circuitBrokenOnly || !routeRes.ok) {
     deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
       type: 'summary_updated',
       summary: await deps.buildSummary(meta, board),
@@ -554,6 +564,7 @@ export function buildDeviceToolsBackend(
     proposals: ProposalStore
     confirmations: TaskConfirmationStore
     taskBridge: HostTaskBridge
+    remote?: HostRemoteCoordinator
     now: () => Date
     listManagedProjects: () => string[]
     localProjects?: LocalProjectsStore | null
@@ -605,6 +616,7 @@ export function buildDeviceToolsBackend(
     proposals: deps.proposals,
     confirmations: deps.confirmations,
     taskBridge: deps.taskBridge,
+    ...(deps.remote !== undefined ? { remote: deps.remote } : {}),
     now: deps.now,
     listManagedProjects: deps.listManagedProjects,
     localProjects: deps.localProjects ?? null,

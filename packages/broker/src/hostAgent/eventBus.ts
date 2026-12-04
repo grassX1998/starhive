@@ -1,6 +1,6 @@
 import { basename } from 'node:path'
 
-import type { HostAgentScope } from '@starhive/protocol'
+import type { HostAgentScope, TaskOrchestratorRef } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
@@ -33,6 +33,11 @@ export interface HostControlEvent {
   chatId?: string
   taskTitle?: string
   branch?: string
+  /** hostAgent.remote.v1：若事件来自远端节点，标记来源设备 ID 与主机名。 */
+  deviceId?: string
+  deviceHostname?: string
+  /** hostAgent.remote.v1：若事件来自被外部主控调度的本地任务，透传其主控归属用于抑制双端唤醒。 */
+  orchestrator?: TaskOrchestratorRef
   at: string
 }
 
@@ -173,9 +178,11 @@ export class HostEventBus {
     }
     if (incoming.dedupeKey !== undefined) bucket.seenDedupeKeys.add(incoming.dedupeKey)
 
-    // 同 Task 优先级折叠去重：同一批次同一 chatId 保留最高信号源
+    // 同 Task 优先级折叠去重：同一批次同一 (deviceId, chatId) 保留最高信号源
     if (incoming.chatId !== undefined) {
-      const existingIdx = bucket.events.findIndex(e => e.chatId === incoming.chatId)
+      const existingIdx = bucket.events.findIndex(
+        e => e.chatId === incoming.chatId && (e.deviceId ?? '') === (incoming.deviceId ?? ''),
+      )
       if (existingIdx >= 0) {
         const existing = bucket.events[existingIdx]!
         if (SOURCE_PRIORITY[incoming.source] >= SOURCE_PRIORITY[existing.source]) {

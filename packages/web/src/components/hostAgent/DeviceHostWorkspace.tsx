@@ -101,30 +101,45 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
   const managedPaths = useMemo(() => deviceProjects.map(p => p.path), [deviceProjects])
 
   const findProjectKey = useCallback(
-    (projectPath: string): string | undefined => {
+    (projectPath: string, targetDeviceId?: string): string | undefined => {
       const norm = projectPath.replace(/[\\/]+$/, '')
-      const found = deviceProjects.find(p => p.path.replace(/[\\/]+$/, '') === norm)
+      const effectiveDeviceId = targetDeviceId ?? device.deviceId
+      const found = props.projects.find(
+        p => p.deviceId === effectiveDeviceId && p.path.replace(/[\\/]+$/, '') === norm,
+      )
       return found !== undefined ? keyForProject(found) : undefined
     },
-    [deviceProjects],
+    [props.projects, device.deviceId],
   )
 
   const handleEnterTask = useCallback(
-    (chatId: string, projectPath: string): void => {
+    (chatId: string, projectPath: string, targetDeviceId?: string): void => {
+      const taskDigest = session.board?.activeTasks.find(t => t.chatId === chatId)
+      const resolvedDeviceId = targetDeviceId ?? taskDigest?.deviceId
       const resolvedPath =
         projectPath.trim() !== ''
           ? projectPath
-          : session.board?.activeTasks.find(t => t.chatId === chatId)?.projectPath ??
+          : taskDigest?.projectPath ??
             props.deviceChats?.find(c => c.chatId === chatId)?.cwd ??
             ''
-      const key = resolvedPath !== '' ? findProjectKey(resolvedPath) : undefined
+      const key = resolvedPath !== '' ? findProjectKey(resolvedPath, resolvedDeviceId) : undefined
       if (key !== undefined && props.onOpenProjectChat !== undefined) {
         props.onOpenProjectChat(key, chatId)
+      } else if (resolvedPath !== '' && props.onOpenProject !== undefined) {
+        props.onOpenProject(resolvedPath, resolvedDeviceId ?? device.deviceId)
       } else {
         onToast(`未找到对应的托管项目：${resolvedPath || chatId}`)
       }
     },
-    [findProjectKey, props.deviceChats, props.onOpenProjectChat, session.board?.activeTasks, onToast],
+    [
+      device.deviceId,
+      findProjectKey,
+      props.deviceChats,
+      props.onOpenProject,
+      props.onOpenProjectChat,
+      session.board?.activeTasks,
+      onToast,
+    ],
   )
 
   const preview = useHostAgentFilePreview({
@@ -151,8 +166,8 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
   const handleOpenFile = preview.openFile
 
   const handleArchiveTask = useCallback(
-    (chatId: string, projectPath: string): void => {
-      const key = findProjectKey(projectPath)
+    (chatId: string, projectPath: string, targetDeviceId?: string): void => {
+      const key = findProjectKey(projectPath, targetDeviceId)
       const chat = props.deviceChats?.find(c => c.chatId === chatId)
       if (key !== undefined && chat !== undefined && props.onArchiveProjectChat !== undefined) {
         props.onArchiveProjectChat(key, chat)

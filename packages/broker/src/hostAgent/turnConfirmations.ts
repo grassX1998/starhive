@@ -1,4 +1,8 @@
-import type { HostAgentReplyContext, TaskConfirmationCategory } from '@starhive/protocol'
+import type {
+  HostAgentReplyContext,
+  HostAgentToolCallInfo,
+  TaskConfirmationCategory,
+} from '@starhive/protocol'
 
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { HostControlEvent } from './eventBus.js'
@@ -104,6 +108,8 @@ export async function reconcileTurnConfirmations(input: {
           title: ev.taskTitle ?? ev.chatId,
           projectPath: ev.projectPath,
           ...(ev.branch !== undefined ? { branch: ev.branch } : {}),
+          ...(ev.deviceId !== undefined ? { deviceId: ev.deviceId } : {}),
+          ...(ev.deviceHostname !== undefined ? { deviceHostname: ev.deviceHostname } : {}),
         },
         category,
         summary: ev.summary,
@@ -112,4 +118,69 @@ export async function reconcileTurnConfirmations(input: {
       nowIso,
     )
   }
+}
+
+export function extractArchivedChatIdsFromToolCalls(
+  toolCalls: readonly HostAgentToolCallInfo[],
+): Set<string> {
+  const archived = new Set<string>()
+  for (const call of toolCalls) {
+    if (call.isError) continue
+    if (call.name !== 'archive_task' && call.name !== 'merge_task_local') continue
+    let chatId: string | undefined
+    try {
+      const parsed = JSON.parse(call.inputJson) as Record<string, unknown>
+      if (typeof parsed.chatId === 'string' && parsed.chatId.trim().length > 0) {
+        chatId = parsed.chatId.trim()
+      }
+    } catch {
+      continue
+    }
+    if (chatId === undefined) continue
+    let out: Record<string, unknown> | null = null
+    if (call.outputText !== undefined) {
+      try {
+        const parsedOut: unknown = JSON.parse(call.outputText)
+        if (parsedOut !== null && typeof parsedOut === 'object' && !Array.isArray(parsedOut)) {
+          out = parsedOut as Record<string, unknown>
+        }
+      } catch {
+        // 忽略非 JSON 返回
+      }
+    }
+    if (call.name === 'archive_task') {
+      if (out === null || out.ok !== false) archived.add(chatId)
+    } else if (out?.archived === true) {
+      archived.add(chatId)
+    }
+  }
+  return archived
+}
+
+export function extractChatIdsFromToolCalls(toolCalls: readonly HostAgentToolCallInfo[]): string[] {
+  const ids: string[] = []
+  for (const call of toolCalls) {
+    try {
+      const parsed = JSON.parse(call.inputJson) as Record<string, unknown>
+      if (typeof parsed.chatId === 'string' && parsed.chatId.trim().length > 0) {
+        ids.push(parsed.chatId.trim())
+      }
+    } catch {
+      // 忽略非 JSON 入参
+    }
+    if (call.outputText !== undefined && !call.isError) {
+      try {
+        const out = JSON.parse(call.outputText) as Record<string, unknown>
+        if (typeof out.chatId === 'string' && out.chatId.trim().length > 0) {
+          ids.push(out.chatId.trim())
+        }
+        if (typeof out.taskChatId === 'string' && out.taskChatId.trim().length > 0) {
+          ids.push(out.taskChatId.trim())
+        }
+      } catch {
+        // 忽略非 JSON 返回
+      }
+    }
+  }
+  return ids
 }

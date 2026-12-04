@@ -1,9 +1,21 @@
 import type {
+  BrokerFeature,
   ChatImageMimeType,
   HostAgentScope,
   HostAgentToolCallInfo,
   HostAgentUsage,
 } from '@starhive/protocol'
+
+export type PeerEffectiveRole = 'root' | 'trusted' | 'untrusted' | 'revoked' | 'unknown'
+
+export interface HostAgentRpcCallerContext {
+  peer?: {
+    deviceId: string
+    role: PeerEffectiveRole
+    isLocal?: boolean
+  }
+  negotiated?: readonly BrokerFeature[]
+}
 
 export type HostTurnOrigin = 'user' | 'event'
 

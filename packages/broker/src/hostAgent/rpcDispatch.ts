@@ -58,7 +58,7 @@ export interface HostAgentDispatchTarget {
   abortTurn(scope: HostAgentScope): void | Promise<void>
   retryLastFailedTurn(scope: HostAgentScope): Promise<unknown>
   compressNow(scope: HostAgentScope): Promise<unknown>
-  dismissConfirmation(chatId: string): Promise<unknown>
+  dismissConfirmation(chatId: string, targetDeviceId?: string): Promise<unknown>
   listProposals(
     scope: HostAgentScope,
     status?: HostProposal['status'],
@@ -161,7 +161,10 @@ export async function dispatchHostAgentRpc(
     case 'hostAgent.compress':
       return target.compressNow(body.scope as HostAgentScope)
     case 'hostAgent.confirmations.dismiss':
-      return target.dismissConfirmation(body.chatId as string)
+      return target.dismissConfirmation(
+        body.chatId as string,
+        body.targetDeviceId as string | undefined,
+      )
     case 'hostAgent.proposals.list':
       return target.listProposals(
         body.scope as HostAgentScope,

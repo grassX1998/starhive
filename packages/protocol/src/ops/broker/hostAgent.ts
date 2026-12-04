@@ -35,6 +35,21 @@ import {
   hostAgentProposalsListResponseSchema,
   hostAgentQueueEditBodySchema,
   hostAgentQueueEditResponseSchema,
+  hostAgentRemoteBoardBodySchema,
+  hostAgentRemoteBoardResponseSchema,
+  hostAgentRemoteDelegateBodySchema,
+  hostAgentRemoteDelegateResponseSchema,
+  hostAgentRemoteTaskAnswerBodySchema,
+  hostAgentRemoteTaskArchiveBodySchema,
+  hostAgentRemoteTaskConfirmationBodySchema,
+  hostAgentRemoteTaskConfirmationResponseSchema,
+  hostAgentRemoteTaskCreateBodySchema,
+  hostAgentRemoteTaskCreateResponseSchema,
+  hostAgentRemoteTaskDetailBodySchema,
+  hostAgentRemoteTaskDetailResponseSchema,
+  hostAgentRemoteTaskOkResponseSchema,
+  hostAgentRemoteTaskSendBodySchema,
+  hostAgentRemoteTaskStopBodySchema,
   hostAgentSendBodySchema,
   hostAgentSendResponseSchema,
   hostAgentSubscribeBodySchema,
@@ -55,6 +70,12 @@ import {
   type HostAgentProposalRejectResponse,
   type HostAgentProposalsListResponse,
   type HostAgentQueueEditResponse,
+  type HostAgentRemoteBoardResponse,
+  type HostAgentRemoteDelegateResponse,
+  type HostAgentRemoteTaskConfirmationResponse,
+  type HostAgentRemoteTaskCreateResponse,
+  type HostAgentRemoteTaskDetailResponse,
+  type HostAgentRemoteTaskOkResponse,
   type HostAgentRetryResponse,
   type HostAgentSendResponse,
   type HostAgentSubscribeResponse,
@@ -134,6 +155,42 @@ export interface BrokerHostAgentOps {
   readonly 'hostAgent.queueEdit': ReqDef<
     z.infer<typeof hostAgentQueueEditBodySchema>,
     HostAgentQueueEditResponse
+  >
+  readonly 'hostAgent.remote.board': ReqDef<
+    z.infer<typeof hostAgentRemoteBoardBodySchema>,
+    HostAgentRemoteBoardResponse
+  >
+  readonly 'hostAgent.remote.taskDetail': ReqDef<
+    z.infer<typeof hostAgentRemoteTaskDetailBodySchema>,
+    HostAgentRemoteTaskDetailResponse
+  >
+  readonly 'hostAgent.remote.taskCreate': ReqDef<
+    z.infer<typeof hostAgentRemoteTaskCreateBodySchema>,
+    HostAgentRemoteTaskCreateResponse
+  >
+  readonly 'hostAgent.remote.taskSend': ReqDef<
+    z.infer<typeof hostAgentRemoteTaskSendBodySchema>,
+    HostAgentRemoteTaskOkResponse
+  >
+  readonly 'hostAgent.remote.taskStop': ReqDef<
+    z.infer<typeof hostAgentRemoteTaskStopBodySchema>,
+    HostAgentRemoteTaskOkResponse
+  >
+  readonly 'hostAgent.remote.taskArchive': ReqDef<
+    z.infer<typeof hostAgentRemoteTaskArchiveBodySchema>,
+    HostAgentRemoteTaskOkResponse
+  >
+  readonly 'hostAgent.remote.taskAnswer': ReqDef<
+    z.infer<typeof hostAgentRemoteTaskAnswerBodySchema>,
+    HostAgentRemoteTaskOkResponse
+  >
+  readonly 'hostAgent.remote.taskConfirmation': ReqDef<
+    z.infer<typeof hostAgentRemoteTaskConfirmationBodySchema>,
+    HostAgentRemoteTaskConfirmationResponse
+  >
+  readonly 'hostAgent.remote.delegate': ReqDef<
+    z.infer<typeof hostAgentRemoteDelegateBodySchema>,
+    HostAgentRemoteDelegateResponse
   >
   readonly 'hostAgent.event': EvtDef<HostAgentEventBody>
 }
@@ -259,6 +316,60 @@ export const brokerHostAgentOps: BrokerHostAgentOps = {
     direction: 'gateway->broker',
     body: hostAgentQueueEditBodySchema,
     response: hostAgentQueueEditResponseSchema,
+  },
+  'hostAgent.remote.board': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteBoardBodySchema,
+    response: hostAgentRemoteBoardResponseSchema,
+  },
+  'hostAgent.remote.taskDetail': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteTaskDetailBodySchema,
+    response: hostAgentRemoteTaskDetailResponseSchema,
+  },
+  'hostAgent.remote.taskCreate': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteTaskCreateBodySchema,
+    response: hostAgentRemoteTaskCreateResponseSchema,
+  },
+  'hostAgent.remote.taskSend': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteTaskSendBodySchema,
+    response: hostAgentRemoteTaskOkResponseSchema,
+  },
+  'hostAgent.remote.taskStop': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteTaskStopBodySchema,
+    response: hostAgentRemoteTaskOkResponseSchema,
+  },
+  'hostAgent.remote.taskArchive': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteTaskArchiveBodySchema,
+    response: hostAgentRemoteTaskOkResponseSchema,
+  },
+  'hostAgent.remote.taskAnswer': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteTaskAnswerBodySchema,
+    response: hostAgentRemoteTaskOkResponseSchema,
+  },
+  'hostAgent.remote.taskConfirmation': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteTaskConfirmationBodySchema,
+    response: hostAgentRemoteTaskConfirmationResponseSchema,
+  },
+  'hostAgent.remote.delegate': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteDelegateBodySchema,
+    response: hostAgentRemoteDelegateResponseSchema,
   },
   'hostAgent.event': {
     kind: 'evt',

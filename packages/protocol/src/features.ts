@@ -62,6 +62,7 @@ export const BROKER_FEATURES = [
   'workspace.v1',
   'hostAgent.v1',
   'hostAgent.v2',
+  'hostAgent.remote.v1',
   'hostAgent.queue.v1',
   'hostAgent.retry.v1',
 ] as const
@@ -75,10 +76,15 @@ export type BrokerFeature = (typeof BROKER_FEATURES)[number]
  * 遇到未知值会拒绝整个 snapshot / delta。新特性只应通过 WS 握手头协商，
  * 远端 link 的真实特性以握手结果为准（peerPool 在 upgrade 时覆盖 link.features）。
  */
-export type HandshakeOnlyFeature = 'hostAgent.v2' | 'hostAgent.queue.v1' | 'hostAgent.retry.v1'
+export type HandshakeOnlyFeature =
+  | 'hostAgent.v2'
+  | 'hostAgent.remote.v1'
+  | 'hostAgent.queue.v1'
+  | 'hostAgent.retry.v1'
 
 export const HANDSHAKE_ONLY_FEATURES: readonly BrokerFeature[] = [
   'hostAgent.v2',
+  'hostAgent.remote.v1',
   'hostAgent.queue.v1',
   'hostAgent.retry.v1',
 ]
@@ -213,6 +219,12 @@ export function hasHostAgentV1(features: Iterable<string>): boolean {
 export function hasHostAgentV2(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return hasHostAgentV1(set) && set.has('hostAgent.v2')
+}
+
+/** 是否协商 hostAgent.remote.v1（Host Agent 跨设备态势感知、1 跳直连任务调度与远端委托，依赖 hostAgent.v1）。 */
+export function hasHostAgentRemoteV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return hasHostAgentV1(set) && set.has('hostAgent.remote.v1')
 }
 
 /** 是否协商 hostAgent.queue.v1（Host Agent 运行中插话 / 排队，依赖 hostAgent.v1）。 */

@@ -8,6 +8,7 @@ import {
 } from '../common.js'
 import { MAX_CHAT_TEXT_CHARS } from '../constants.js'
 import { ENGINE_NAMES, engineNameSchema, type EngineName } from '../engines.js'
+import { taskOrchestratorRefSchema } from '../hostAgentShared.js'
 import { taskRemoteStatusSchema } from '../scmStatus.js'
 import { chatTaskWorkspaceSchema } from '../taskWorkspacePrimitives.js'
 
@@ -534,6 +535,8 @@ const chatSummaryObjectSchema = z
     parentTask: parentTaskLinkSchema.optional(),
     /** subtasks.v1：当前父 Task 派发的跨项目 Subtask 出边引用列表。 */
     subtasks: z.array(linkedSubtaskRefSchema).max(32).optional(),
+    /** hostAgent.remote.v1：跨设备总控归属元信息（Owner Binding）。 */
+    orchestrator: taskOrchestratorRefSchema.optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
     /** 已写入 jsonl 的最后一条事件 seq；新对话为 0 表示尚无事件。 */

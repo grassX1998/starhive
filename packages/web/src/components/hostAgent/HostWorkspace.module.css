@@ -856,3 +856,36 @@
     flex-direction: column;
   }
 }
+
+.remoteDevicePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--pri) 38%, var(--line));
+  background: color-mix(in srgb, var(--pri) 10%, var(--card));
+  color: var(--pri);
+  white-space: nowrap;
+  flex: none;
+}
+
+.remoteDevicePillOffline {
+  border-color: var(--line);
+  background: var(--sub);
+  color: var(--muted);
+  opacity: 0.78;
+}
+
+.remoteDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok, #16a34a);
+}
+
+.remoteDotOffline {
+  background: var(--muted);
+}

@@ -65,17 +65,23 @@ export interface HostCanvasViewProps {
     requestId: string,
     decision: ChatApprovalDecision,
     message?: string,
+    targetDeviceId?: string,
   ) => Promise<boolean>
   onAnswerQuestion?: (
     chatId: string,
     requestId: string,
     answers: Record<string, string[]>,
+    targetDeviceId?: string,
   ) => Promise<boolean>
-  onCancelQuestion?: (chatId: string, requestId: string) => Promise<boolean>
+  onCancelQuestion?: (
+    chatId: string,
+    requestId: string,
+    targetDeviceId?: string,
+  ) => Promise<boolean>
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
-  onEnterTask: (chatId: string, projectPath: string) => void
-  onArchiveTask?: (chatId: string, projectPath: string) => void
+  onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onToast?: (message: string) => void
   onApproveProposal: (
     proposalId: string,

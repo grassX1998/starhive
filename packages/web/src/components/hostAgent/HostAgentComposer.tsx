@@ -283,7 +283,7 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
               }}
             >
               {props.replyTo.taskRef !== undefined
-                ? `关联: ${basename(props.replyTo.taskRef.projectPath)} · ${props.replyTo.taskRef.title}`
+                ? `关联: ${props.replyTo.taskRef.deviceHostname !== undefined || props.replyTo.taskRef.deviceId !== undefined ? `[${props.replyTo.taskRef.deviceHostname ?? props.replyTo.taskRef.deviceId}] ` : ''}${basename(props.replyTo.taskRef.projectPath)} · ${props.replyTo.taskRef.title}`
                 : '+ 关联任务'}
             </button>
             <button
@@ -328,11 +328,16 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
                         title: t.title,
                         projectPath: t.projectPath,
                         ...(t.branch !== undefined ? { branch: t.branch } : {}),
+                        ...(t.deviceId !== undefined ? { deviceId: t.deviceId } : {}),
+                        ...(t.deviceHostname !== undefined ? { deviceHostname: t.deviceHostname } : {}),
                       })
                       setReplyTaskAnchor(null)
                     }}
                   >
                     <span>
+                      {t.isRemote === true || t.deviceHostname !== undefined
+                        ? `[${t.deviceHostname ?? t.deviceId}] `
+                        : ''}
                       {basename(t.projectPath)} · {t.title}
                     </span>
                   </button>

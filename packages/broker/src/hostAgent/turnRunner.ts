@@ -41,7 +41,11 @@ import {
   isRetryableHostTurnError,
   type FailedHostTurnRecord,
 } from './turnRetry.js'
-import { reconcileTurnConfirmations } from './turnConfirmations.js'
+import {
+  extractArchivedChatIdsFromToolCalls,
+  extractChatIdsFromToolCalls,
+  reconcileTurnConfirmations,
+} from './turnConfirmations.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type {
   HostSteerDrainResult,
@@ -56,6 +60,8 @@ export interface ExecuteHostTurnDeps {
   proposals: ProposalStore
   confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
+  buildStateBoard?: (scope: HostAgentScope) => Promise<HostAgentStateBoard>
+  resolveTrackedTaskRef?: (chatId: string) => HostAgentTaskRef | null
   listManagedProjects: () => string[]
   now: () => Date
   isStopped: () => boolean
@@ -110,71 +116,6 @@ function extractEntryText(entry: HostAgentTranscriptEntry): string {
   return entry.message
 }
 
-function extractArchivedChatIdsFromToolCalls(
-  toolCalls: readonly HostAgentToolCallInfo[],
-): Set<string> {
-  const archived = new Set<string>()
-  for (const call of toolCalls) {
-    if (call.isError) continue
-    if (call.name !== 'archive_task' && call.name !== 'merge_task_local') continue
-    let chatId: string | undefined
-    try {
-      const parsed = JSON.parse(call.inputJson) as Record<string, unknown>
-      if (typeof parsed.chatId === 'string' && parsed.chatId.trim().length > 0) {
-        chatId = parsed.chatId.trim()
-      }
-    } catch {
-      continue
-    }
-    if (chatId === undefined) continue
-    let out: Record<string, unknown> | null = null
-    if (call.outputText !== undefined) {
-      try {
-        const parsedOut: unknown = JSON.parse(call.outputText)
-        if (parsedOut !== null && typeof parsedOut === 'object' && !Array.isArray(parsedOut)) {
-          out = parsedOut as Record<string, unknown>
-        }
-      } catch {
-        // 忽略非 JSON 返回
-      }
-    }
-    if (call.name === 'archive_task') {
-      if (out === null || out.ok !== false) archived.add(chatId)
-    } else if (out?.archived === true) {
-      archived.add(chatId)
-    }
-  }
-  return archived
-}
-
-function extractChatIdsFromToolCalls(toolCalls: readonly HostAgentToolCallInfo[]): string[] {
-  const ids: string[] = []
-  for (const call of toolCalls) {
-    try {
-      const parsed = JSON.parse(call.inputJson) as Record<string, unknown>
-      if (typeof parsed.chatId === 'string' && parsed.chatId.trim().length > 0) {
-        ids.push(parsed.chatId.trim())
-      }
-    } catch {
-      // 忽略非 JSON 入参
-    }
-    if (call.outputText !== undefined && !call.isError) {
-      try {
-        const out = JSON.parse(call.outputText) as Record<string, unknown>
-        if (typeof out.chatId === 'string' && out.chatId.trim().length > 0) {
-          ids.push(out.chatId.trim())
-        }
-        if (typeof out.taskChatId === 'string' && out.taskChatId.trim().length > 0) {
-          ids.push(out.taskChatId.trim())
-        }
-      } catch {
-        // 忽略非 JSON 返回
-      }
-    }
-  }
-  return ids
-}
-
 async function buildReplyInjectionPrefix(
   deps: ExecuteHostTurnDeps,
   hostId: string,
@@ -194,8 +135,12 @@ async function buildReplyInjectionPrefix(
   if (replyTo.taskRef !== undefined) {
     const ref = replyTo.taskRef
     const branchPart = ref.branch !== undefined ? ` | 分支 ${ref.branch}` : ''
+    const devPart =
+      ref.deviceId !== undefined
+        ? ` | 远端设备 [${ref.deviceHostname ?? ref.deviceId}|${ref.deviceId}]`
+        : ''
     lines.push(
-      `- 明确关联目标 Task：chatId=${ref.chatId} | 标题「${ref.title}」| 项目 ${ref.projectPath}${branchPart}`,
+      `- 明确关联目标 Task：chatId=${ref.chatId}${devPart} | 标题「${ref.title}」| 项目 ${ref.projectPath}${branchPart}`,
     )
     const liveTask = board.activeTasks.find(t => t.chatId === ref.chatId)
     if (liveTask !== undefined) {
@@ -229,11 +174,12 @@ export async function executeHostTurn(
     currentSeq: number
     parentSignal?: AbortSignal
     resumeFrom?: HostTurnCheckpoint
+    isRemoteDelegatedTurn?: boolean
   },
 ): Promise<{ ok: boolean; text: string; aborted?: boolean }> {
   const {
     hostId, scope, origin, payloadText, attachments, replyTo,
-    triggerEvents, currentSeq, parentSignal, resumeFrom,
+    triggerEvents, currentSeq, parentSignal, resumeFrom, isRemoteDelegatedTurn,
   } = input
   const drainSteer = deps.drainSteerMessages
   if (deps.isStopped()) return { ok: false, text: 'HostAgentManager 已停止' }
@@ -319,7 +265,9 @@ export async function executeHostTurn(
     persistCheckpoint('unexpected_exit')
     deps.emit(hostId, scope, { type: 'turn_start', origin })
 
-    const board = await deps.taskBridge.buildStateBoard(scope)
+    const board = await (deps.buildStateBoard
+      ? deps.buildStateBoard(scope)
+      : deps.taskBridge.buildStateBoard(scope))
     deps.emit(hostId, scope, { type: 'state_board', board })
 
     const memory = deps.store.readMemory(hostId)
@@ -378,6 +326,7 @@ export async function executeHostTurn(
         onTaskArchived: chatId => archivedChats.add(chatId),
         onTaskSent: chatId => wokenChats.add(chatId),
       }),
+      { ...(isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}) },
     )
     const writeToolNames = new Set(
       tools.filter(tool => tool.resultKind === 'mutation' || tool.resultKind === 'safe_mutation').map(t => t.name),
@@ -483,15 +432,15 @@ export async function executeHostTurn(
           title: digest.title,
           projectPath: digest.projectPath,
           ...(digest.branch !== undefined ? { branch: digest.branch } : {}),
+          ...(digest.deviceId !== undefined ? { deviceId: digest.deviceId } : {}),
+          ...(digest.deviceHostname !== undefined ? { deviceHostname: digest.deviceHostname } : {}),
         })
         return
       }
-      const ref = await deps.taskBridge.resolveTaskRef(cid, { activeOnly: true })
+      const ref = (await deps.taskBridge.resolveTaskRef(cid, { activeOnly: true })) ?? deps.resolveTrackedTaskRef?.(cid) ?? null
       if (ref !== null) relatedById.set(cid, fallbackRef ?? ref)
     }
-    if (replyTo?.taskRef !== undefined) {
-      await tryAddRelated(replyTo.taskRef.chatId, replyTo.taskRef)
-    }
+    if (replyTo?.taskRef !== undefined) await tryAddRelated(replyTo.taskRef.chatId, replyTo.taskRef)
     for (const ev of triggerEvents ?? []) {
       if (ev.chatId !== undefined && ev.projectPath !== undefined) {
         await tryAddRelated(ev.chatId, {
@@ -499,6 +448,8 @@ export async function executeHostTurn(
           title: ev.taskTitle ?? ev.chatId,
           projectPath: ev.projectPath,
           ...(ev.branch !== undefined ? { branch: ev.branch } : {}),
+          ...(ev.deviceId !== undefined ? { deviceId: ev.deviceId } : {}),
+          ...(ev.deviceHostname !== undefined ? { deviceHostname: ev.deviceHostname } : {}),
         })
       }
     }
@@ -584,7 +535,9 @@ export async function executeHostTurn(
       usage: loopRes.usage,
       ...(aborted ? { aborted: true } : {}),
     })
-    const latestBoard = await deps.taskBridge.buildStateBoard(scope)
+    const latestBoard = await (deps.buildStateBoard
+      ? deps.buildStateBoard(scope)
+      : deps.taskBridge.buildStateBoard(scope))
     deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
     deps.emit(hostId, scope, {
       type: 'summary_updated',

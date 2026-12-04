@@ -20,6 +20,7 @@ import {
   hostAgentSummarySchema,
   hostAgentTranscriptEntrySchema,
   hostProposalSchema,
+  projectHostAgentStateBoardWithoutRemoteV1,
   projectHostAgentStateBoardWithoutV2,
   proposalStatusSchema,
   type HostAgentStateBoard,
@@ -360,6 +361,20 @@ export function projectHostAgentEventWithoutV2(body: HostAgentEventBody): HostAg
   }
 }
 
+/** 对未协商 `hostAgent.remote.v1` 的旧端投影 `hostAgent.event` 载荷（剥离 state_board 中的跨设备字段）。 */
+export function projectHostAgentEventWithoutRemoteV1(body: HostAgentEventBody): HostAgentEventBody {
+  if (body.event.type !== 'state_board') return body
+  const projectedBoard = projectHostAgentStateBoardWithoutRemoteV1(body.event.board)
+  if (projectedBoard === body.event.board) return body
+  return {
+    ...body,
+    event: {
+      ...body.event,
+      board: projectedBoard,
+    },
+  }
+}
+
 /** 对未协商 `hostAgent.v2` 的旧端投影 `hostAgent.get` / `hostAgent.subscribe` 响应载荷。 */
 export function projectHostAgentRpcResultWithoutV2(op: string, result: unknown): unknown {
   if (
@@ -372,6 +387,22 @@ export function projectHostAgentRpcResultWithoutV2(op: string, result: unknown):
   const record = result as { board?: HostAgentStateBoard }
   if (record.board === undefined) return result
   const projectedBoard = projectHostAgentStateBoardWithoutV2(record.board)
+  if (projectedBoard === record.board) return result
+  return { ...record, board: projectedBoard }
+}
+
+/** 对未协商 `hostAgent.remote.v1` 的旧端投影 `hostAgent.get` / `hostAgent.subscribe` 响应载荷。 */
+export function projectHostAgentRpcResultWithoutRemoteV1(op: string, result: unknown): unknown {
+  if (
+    (op !== 'hostAgent.get' && op !== 'hostAgent.subscribe') ||
+    typeof result !== 'object' ||
+    result === null
+  ) {
+    return result
+  }
+  const record = result as { board?: HostAgentStateBoard }
+  if (record.board === undefined) return result
+  const projectedBoard = projectHostAgentStateBoardWithoutRemoteV1(record.board)
   if (projectedBoard === record.board) return result
   return { ...record, board: projectedBoard }
 }

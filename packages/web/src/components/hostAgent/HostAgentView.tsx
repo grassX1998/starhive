@@ -47,7 +47,7 @@ export interface HostAgentViewProps {
   onShowSidebar?: () => void
   onOpenUpdates?: () => void
   onOpenFile?: (path: string, line?: number) => void
-  onOpenTask?: (chatId: string, projectPath: string) => void
+  onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onOpenProject?: (projectPath: string, nodeId?: string) => void
   onInspectTask?: (chatId: string) => void
   onInspectProposal?: (proposalId: string) => void
@@ -320,24 +320,24 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     }, '已驳回提案')
   }
 
-  const handleAnswerApproval = (chatId: string, requestId: string, decision: ChatApprovalDecision, message?: string): Promise<boolean> =>
+  const handleAnswerApproval = (chatId: string, requestId: string, decision: ChatApprovalDecision, message?: string, targetDeviceId?: string): Promise<boolean> =>
     state.runAction(async () => {
       if (!conn) return
-      await conn.approveChat(props.deviceId, chatId, requestId, decision, message !== undefined ? { message } : undefined)
+      await conn.approveChat(targetDeviceId ?? props.deviceId, chatId, requestId, decision, message !== undefined ? { message } : undefined)
       await state.reloadAll()
     }, '已转发审批决策')
 
-  const handleAnswerQuestion = (chatId: string, requestId: string, answers: Record<string, string[]>): Promise<boolean> =>
+  const handleAnswerQuestion = (chatId: string, requestId: string, answers: Record<string, string[]>, targetDeviceId?: string): Promise<boolean> =>
     state.runAction(async () => {
       if (!conn) return
-      await conn.chatAnswer(props.deviceId, chatId, requestId, { answers })
+      await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { answers })
       await state.reloadAll()
     }, '已转发回答')
 
-  const handleCancelQuestion = (chatId: string, requestId: string): Promise<boolean> =>
+  const handleCancelQuestion = (chatId: string, requestId: string, targetDeviceId?: string): Promise<boolean> =>
     state.runAction(async () => {
       if (!conn) return
-      await conn.chatAnswer(props.deviceId, chatId, requestId, { cancel: true })
+      await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { cancel: true })
       await state.reloadAll()
     }, '已跳过提问')
 
@@ -381,6 +381,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           proposalsCount={state.proposals.length}
           estimatedTokens={state.summary?.compression.estimatedTokens ?? 0}
           hardBudgetTokens={state.summary?.compression.hardBudgetTokens ?? 24000}
+          clusterDevices={state.board?.clusterDevices ?? []}
           onOpenCrons={() => {
             if (props.onOpenGovernance) props.onOpenGovernance('crons')
             else setExtrasModal('crons')
@@ -405,7 +406,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             onFocusDecision={focusDecisionCard}
             onLocateReport={seq => void reply.jumpToSeq(seq)}
             onQuickReply={reply.startReply}
-            onDismiss={chatId => void state.dismissConfirmation(chatId)}
+            onDismiss={(chatId, targetDeviceId) => void state.dismissConfirmation(chatId, targetDeviceId)}
             {...(props.onOpenTask !== undefined ? { onEnterTask: props.onOpenTask } : {})}
           />
         ) : undefined

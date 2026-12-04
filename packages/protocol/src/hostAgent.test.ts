@@ -3,21 +3,28 @@ import { describe, expect, it } from 'vitest'
 import {
   BROKER_FEATURES,
   HANDSHAKE_ONLY_FEATURES,
+  HOST_AGENT_REMOTE_V1_OPS,
   HOST_AGENT_V1_OPS,
   brokerOps,
   cronJobUpsertInputSchema,
+  hasHostAgentRemoteV1,
   hasHostAgentRetryV1,
   hasHostAgentV1,
   hasHostAgentV2,
   hostAgentScopeSchema,
   hostAgentTaskDigestSchema,
   hostProposalSchema,
+  isHostAgentRemoteOp,
+  isHostAgentRemoteWriteOp,
   isHostAgentV1OnlyOp,
   parseBrokerFrame,
   parseUiFrame,
   presenceSafeFeatures,
+  projectHostAgentEventWithoutRemoteV1,
   projectHostAgentEventWithoutV2,
+  projectHostAgentRpcResultWithoutRemoteV1,
   projectHostAgentRpcResultWithoutV2,
+  projectHostAgentStateBoardWithoutRemoteV1,
   projectHostAgentStateBoardWithoutV2,
   projectHostAgentTaskDigestWithoutV2,
   uiOps,
@@ -319,6 +326,112 @@ describe('hostAgent.retry.v1 protocol', () => {
     const presence = presenceSafeFeatures([...BROKER_FEATURES])
     expect(presence).not.toContain('hostAgent.retry.v1')
     expect(presence).not.toContain('hostAgent.v2')
+    expect(presence).not.toContain('hostAgent.remote.v1')
     expect(presence.every(feature => legacyEnum.has(feature))).toBe(true)
+  })
+})
+
+describe('hostAgent.remote.v1 protocol', () => {
+  it('registers hostAgent.remote.v1 ops and enforces read/write separation helpers', () => {
+    expect(BROKER_FEATURES).toContain('hostAgent.remote.v1')
+    expect(hasHostAgentRemoteV1(['hostAgent.remote.v1'])).toBe(false)
+    expect(hasHostAgentRemoteV1(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.remote.v1'])).toBe(true)
+    for (const op of HOST_AGENT_REMOTE_V1_OPS) {
+      expect(isHostAgentRemoteOp(op)).toBe(true)
+      expect(brokerOps[op].direction).toBe('gateway->broker')
+    }
+    expect(isHostAgentRemoteWriteOp('hostAgent.remote.board')).toBe(false)
+    expect(isHostAgentRemoteWriteOp('hostAgent.remote.taskDetail')).toBe(false)
+    expect(isHostAgentRemoteWriteOp('hostAgent.remote.taskCreate')).toBe(true)
+    expect(isHostAgentRemoteWriteOp('hostAgent.remote.delegate')).toBe(true)
+
+    const createFrame = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'rem-1',
+        op: 'hostAgent.remote.taskCreate',
+        body: {
+          projectPath: '/workspace/api',
+          title: '跨设备修复',
+          prompt: '修复健康检查',
+          idempotencyKey: 'idem-1',
+        },
+      }),
+    )
+    expect(createFrame.ok).toBe(true)
+  })
+
+  it('strips remote fields from state board for peers without hostAgent.remote.v1', () => {
+    const board = {
+      generatedAt: '2026-12-04T06:00:00.000Z',
+      scope: { kind: 'device' as const },
+      activeTasks: [
+        {
+          chatId: 'rem-t1',
+          title: '远端任务',
+          engine: 'claude' as const,
+          projectPath: '/workspace/api',
+          turnState: 'running',
+          deviceId: 'dev-b',
+          deviceHostname: 'VM-0-5-ubuntu',
+          isRemote: true,
+          orchestrator: {
+            deviceId: 'dev-a',
+            hostId: 'device:self',
+            hostname: 'macbook-pro',
+            boundAt: '2026-12-04T05:59:00.000Z',
+          },
+          updatedAt: '2026-12-04T06:00:00.000Z',
+        },
+      ],
+      pendingDecisions: [
+        {
+          chatId: 'rem-t1',
+          taskTitle: '远端任务',
+          projectPath: '/workspace/api',
+          kind: 'approval' as const,
+          requestId: 'abcd1234-1',
+          summary: '允许执行命令',
+          deviceId: 'dev-b',
+          deviceHostname: 'VM-0-5-ubuntu',
+          isRemote: true,
+          createdAt: '2026-12-04T06:00:00.000Z',
+        },
+      ],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+      clusterDevices: [
+        {
+          deviceId: 'dev-b',
+          hostname: 'VM-0-5-ubuntu',
+          isSelf: false,
+          online: true,
+          role: 'trusted' as const,
+          supportsRemoteHost: true,
+          canDispatch: true,
+          managedProjectsCount: 1,
+          activeTasksCount: 1,
+          blockedDecisionsCount: 1,
+        },
+      ],
+    }
+    const stripped = projectHostAgentStateBoardWithoutRemoteV1(board)
+    expect('clusterDevices' in stripped).toBe(false)
+    expect('deviceId' in stripped.activeTasks[0]!).toBe(false)
+    expect('orchestrator' in stripped.activeTasks[0]!).toBe(false)
+    expect('deviceId' in stripped.pendingDecisions[0]!).toBe(false)
+
+    const evtRes = projectHostAgentEventWithoutRemoteV1({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      event: { type: 'state_board', board },
+    })
+    expect(evtRes.event.type === 'state_board' && 'clusterDevices' in evtRes.event.board).toBe(false)
+
+    const rpcRes = projectHostAgentRpcResultWithoutRemoteV1('hostAgent.get', {
+      board,
+      memory: '',
+    }) as { board: typeof board }
+    expect('clusterDevices' in rpcRes.board).toBe(false)
   })
 })

@@ -90,6 +90,7 @@ export class TaskBridgeEventTranslator {
       chatId: meta.chatId,
       taskTitle: title,
       ...(branch !== undefined ? { branch } : {}),
+      ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
       at,
     }
 
@@ -207,6 +208,7 @@ export class TaskBridgeEventTranslator {
       chatId: meta.chatId,
       taskTitle: title,
       ...(branch !== undefined ? { branch } : {}),
+      ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
       at,
     }
 

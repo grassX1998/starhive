@@ -99,6 +99,10 @@ export class TaskConfirmationStore {
       title: safeSliceChars(input.taskRef.title.trim() || input.taskRef.chatId, 200),
       projectPath: normalizeProjectPath(input.taskRef.projectPath),
       ...(input.taskRef.branch !== undefined ? { branch: safeSliceChars(input.taskRef.branch, 200) } : {}),
+      ...(input.taskRef.deviceId !== undefined ? { deviceId: input.taskRef.deviceId } : {}),
+      ...(input.taskRef.deviceHostname !== undefined
+        ? { deviceHostname: safeSliceChars(input.taskRef.deviceHostname, 200) }
+        : {}),
     }
     const reportSeq = input.reportSeq ?? prev?.reportSeq
     const record = hostAgentTaskConfirmationSchema.parse({
@@ -220,6 +224,10 @@ export class TaskConfirmationStore {
             title: safeSliceChars(dec.taskTitle, 200),
             projectPath: normalizeProjectPath(dec.projectPath),
             ...(dec.branch !== undefined ? { branch: safeSliceChars(dec.branch, 200) } : {}),
+            ...(dec.deviceId !== undefined ? { deviceId: dec.deviceId } : {}),
+            ...(dec.deviceHostname !== undefined
+              ? { deviceHostname: safeSliceChars(dec.deviceHostname, 200) }
+              : {}),
           },
           category: 'decision_needed',
           state: 'pending',

@@ -39,22 +39,13 @@ export interface HostCanvasTaskPreviewProps {
   confirmation: HostAgentTaskConfirmation | undefined
   disabled: boolean
   onFocusDecision: (decisionKey: string) => void
-  onAnswerApproval?: (
-    chatId: string,
-    requestId: string,
-    decision: ChatApprovalDecision,
-    message?: string,
-  ) => Promise<boolean>
-  onAnswerQuestion?: (
-    chatId: string,
-    requestId: string,
-    answers: Record<string, string[]>,
-  ) => Promise<boolean>
-  onCancelQuestion?: (chatId: string, requestId: string) => Promise<boolean>
+  onAnswerApproval?: (chatId: string, requestId: string, decision: ChatApprovalDecision, message?: string, targetDeviceId?: string) => Promise<boolean>
+  onAnswerQuestion?: (chatId: string, requestId: string, answers: Record<string, string[]>, targetDeviceId?: string) => Promise<boolean>
+  onCancelQuestion?: (chatId: string, requestId: string, targetDeviceId?: string) => Promise<boolean>
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
-  onEnterTask: (chatId: string, projectPath: string) => void
-  onArchiveTask?: (chatId: string, projectPath: string) => void
+  onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onOpenFile?: (path: string, line?: number, projectPath?: string) => void
   onToast?: (message: string) => void
 }
@@ -114,11 +105,13 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
     return () => ro.disconnect()
   }, [])
 
+  const effectiveDeviceId = task.deviceId ?? props.deviceId
+  const effectiveOnline = task.isRemote === true ? task.turnState !== 'offline' : props.deviceOnline
   const session = useTaskPreviewSession({
     connection: props.connection,
     connectionOpen: props.connectionOpen,
-    deviceOnline: props.deviceOnline,
-    deviceId: props.deviceId,
+    deviceOnline: effectiveOnline,
+    deviceId: effectiveDeviceId,
     task,
     liveSummary: props.liveSummary,
     ...(props.onToast !== undefined ? { onNotice: props.onToast } : {}),
@@ -176,6 +169,8 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
         title: task.title,
         projectPath: task.projectPath,
         ...(task.branch !== undefined ? { branch: task.branch } : {}),
+        ...(task.deviceId !== undefined ? { deviceId: task.deviceId } : {}),
+        ...(task.deviceHostname !== undefined ? { deviceHostname: task.deviceHostname } : {}),
       },
       ...(confirmation !== undefined ? { confirmationId: confirmation.id } : {}),
     })
@@ -217,6 +212,18 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
           ) : null}
         </div>
         <div className={previewStyles.headerBadges}>
+          {task.isRemote === true || task.deviceHostname !== undefined ? (
+            <span
+              data-testid={`host-canvas-task-remote-${task.chatId}`}
+              className={`${styles.remoteDevicePill} ${task.turnState === 'offline' ? styles.remoteDevicePillOffline : ''}`}
+            >
+              <span
+                className={`${styles.remoteDot} ${task.turnState === 'offline' ? styles.remoteDotOffline : ''}`}
+                aria-hidden="true"
+              />
+              <span>[{task.deviceHostname ?? task.deviceId}]</span>
+            </span>
+          ) : null}
           <span className={styles.pill}>{basename(task.projectPath)}</span>
           <span className={styles.pill}>{KIND_LABEL[task.engine] ?? task.engine}</span>
           {task.branch ? <span className={styles.codeInline}>{task.branch}</span> : null}
@@ -283,7 +290,11 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
             type="button"
             className={`${styles.btn} ${styles.btnXs} ${styles.btnOk}`}
             disabled={disabled}
-            onClick={() => props.onArchiveTask?.(task.chatId, task.projectPath)}
+            onClick={() =>
+              task.deviceId !== undefined
+                ? props.onArchiveTask?.(task.chatId, task.projectPath, task.deviceId)
+                : props.onArchiveTask?.(task.chatId, task.projectPath)
+            }
           >
             归档
           </button>
@@ -291,7 +302,11 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
         <button
           type="button"
           className={`${styles.btn} ${styles.btnXs} ${styles.btnPri}`}
-          onClick={() => props.onEnterTask(task.chatId, task.projectPath)}
+          onClick={() =>
+            task.deviceId !== undefined
+              ? props.onEnterTask(task.chatId, task.projectPath, task.deviceId)
+              : props.onEnterTask(task.chatId, task.projectPath)
+          }
         >
           进入任务会话 ↗
         </button>
@@ -361,7 +376,11 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
                   if (!props.onAnswerApproval) return
                   setBusyDecisionKey(dKey)
                   try {
-                    const ok = await props.onAnswerApproval(dec.chatId, dec.requestId, choice, msg)
+                    const targetDev = dec.deviceId ?? task.deviceId
+                    const ok =
+                      targetDev !== undefined
+                        ? await props.onAnswerApproval(dec.chatId, dec.requestId, choice, msg, targetDev)
+                        : await props.onAnswerApproval(dec.chatId, dec.requestId, choice, msg)
                     if (ok) {
                       setResolvedFeedback(
                         choice === 'reject'
@@ -377,7 +396,11 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
                   if (!props.onAnswerQuestion) return
                   setBusyDecisionKey(dKey)
                   try {
-                    const ok = await props.onAnswerQuestion(dec.chatId, dec.requestId, answers)
+                    const targetDev = dec.deviceId ?? task.deviceId
+                    const ok =
+                      targetDev !== undefined
+                        ? await props.onAnswerQuestion(dec.chatId, dec.requestId, answers, targetDev)
+                        : await props.onAnswerQuestion(dec.chatId, dec.requestId, answers)
                     if (ok) setResolvedFeedback(`已提交回答至「${dec.taskTitle}」，状态将自动收敛`)
                   } finally {
                     setBusyDecisionKey(null)
@@ -387,7 +410,11 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
                   if (!props.onCancelQuestion) return
                   setBusyDecisionKey(dKey)
                   try {
-                    const ok = await props.onCancelQuestion(dec.chatId, dec.requestId)
+                    const targetDev = dec.deviceId ?? task.deviceId
+                    const ok =
+                      targetDev !== undefined
+                        ? await props.onCancelQuestion(dec.chatId, dec.requestId, targetDev)
+                        : await props.onCancelQuestion(dec.chatId, dec.requestId)
                     if (ok) setResolvedFeedback(`已跳过「${dec.taskTitle}」的提问`)
                   } finally {
                     setBusyDecisionKey(null)
@@ -484,7 +511,11 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
           <button
             type="button"
             className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
-            onClick={() => props.onEnterTask(task.chatId, task.projectPath)}
+            onClick={() =>
+              task.deviceId !== undefined
+                ? props.onEnterTask(task.chatId, task.projectPath, task.deviceId)
+                : props.onEnterTask(task.chatId, task.projectPath)
+            }
           >
             进会话交互 ↗
           </button>

@@ -9,6 +9,7 @@ import { searchTranscriptHistory } from './contextPruner.js'
 import type { HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, normalizeProjectPath } from './storeHelpers.js'
 import { buildAdminControlTools } from './toolsAdmin.js'
+import { buildDeviceRemoteControlTools } from './toolsDeviceRemote.js'
 import { buildScopedControlTools } from './toolsScoped.js'
 import { asEngine, asNumber, asString, type HostToolsBackend } from './toolsShared.js'
 import type { HostToolDefinition } from './types.js'
@@ -22,14 +23,17 @@ export function buildHostControlTools(
   scope: HostAgentScope,
   store: HostAgentStore,
   backend: HostToolsBackend,
+  options: { isRemoteDelegatedTurn?: boolean } = {},
 ): HostToolDefinition[] {
   const tools: HostToolDefinition[] = [
     {
       name: 'list_tasks',
-      description: '列出本机托管项目下的活跃任务与待决策状态（可按 projectPath 筛选）。',
+      description:
+        '列出本机（含已追踪远端任务）或指定远端设备的活跃任务与待决策状态（可按 deviceId / projectPath 筛选）。',
       inputSchema: {
         type: 'object',
         properties: {
+          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机（含已追踪远端任务）' },
           projectPath: { type: 'string', description: '可选：按项目路径过滤' },
         },
         additionalProperties: false,
@@ -37,35 +41,42 @@ export function buildHostControlTools(
       resultKind: 'snapshot',
       allowInEventTurn: true,
       execute: async input => {
+        const deviceId = asString(input.deviceId)
         const projectPath = asString(input.projectPath)
-        const board = await backend.getStateBoard(scope, projectPath)
+        const board = await backend.getStateBoard(scope, projectPath, deviceId)
         return { text: JSON.stringify(board.activeTasks, null, 2) }
       },
     },
     {
       name: 'get_task_detail',
-      description: '按需获取单个任务的最新结论、Plan 进度、变更文件与失败 CI 检查。',
+      description: '按需获取本机或指定远端设备单个任务的最新结论、Plan 进度、变更文件与失败 CI 检查。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
-        properties: { chatId: { type: 'string', description: '任务 chatId' } },
+        properties: {
+          deviceId: { type: 'string', description: '可选：目标远端设备 ID，省略表示本机' },
+          chatId: { type: 'string', description: '任务 chatId' },
+        },
         additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
       execute: async input => {
+        const deviceId = asString(input.deviceId)
         const chatId = asString(input.chatId)
         if (chatId === undefined) return { text: '缺少必填参数 chatId', isError: true }
-        const detail = await backend.getTaskDetail(chatId, scope)
+        const detail = await backend.getTaskDetail(chatId, scope, deviceId)
         return { text: JSON.stringify(detail, null, 2) }
       },
     },
     {
       name: 'list_pending_decisions',
-      description: '列出当前阻塞在 ask_question 或 approval 的子任务问题与可选项（可按 projectPath 筛选）。',
+      description:
+        '列出本机（含已追踪远端任务）或指定远端设备当前阻塞在 ask_question 或 approval 的子任务问题与可选项。',
       inputSchema: {
         type: 'object',
         properties: {
+          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机' },
           projectPath: { type: 'string', description: '可选：按项目路径过滤' },
         },
         additionalProperties: false,
@@ -73,8 +84,9 @@ export function buildHostControlTools(
       resultKind: 'snapshot',
       allowInEventTurn: true,
       execute: async input => {
+        const deviceId = asString(input.deviceId)
         const projectPath = asString(input.projectPath)
-        const board = await backend.getStateBoard(scope, projectPath)
+        const board = await backend.getStateBoard(scope, projectPath, deviceId)
         return { text: JSON.stringify(board.pendingDecisions, null, 2) }
       },
     },
@@ -425,6 +437,7 @@ export function buildHostControlTools(
   ]
 
   tools.push(...buildAdminControlTools(backend))
-  tools.push(...buildScopedControlTools(scope, backend))
+  tools.push(...buildScopedControlTools(scope, backend, options))
+  tools.push(...buildDeviceRemoteControlTools(backend, options))
   return tools
 }

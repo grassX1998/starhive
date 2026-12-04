@@ -853,3 +853,18 @@
     font-size: 11.5px;
   }
 }
+
+.remoteBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--pri) 38%, var(--line));
+  background: color-mix(in srgb, var(--pri) 10%, var(--card));
+  color: var(--pri);
+  white-space: nowrap;
+  flex-shrink: 0;
+}

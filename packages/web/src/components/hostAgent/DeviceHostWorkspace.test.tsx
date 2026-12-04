@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ConnectionEvent } from '../../conn/types'
 import type { UiConnection } from '../../conn/UiConnection'
+import { keyForProject } from '../../state/workspaceState'
 import { resetChatImagePreviews } from '../chat/chatImages'
 import { DeviceHostWorkspace } from './DeviceHostWorkspace'
 import { HostAgentView } from './HostAgentView'
@@ -52,6 +53,7 @@ function mockObjectUrl(value: string): () => void {
 function createMockConnection(options: {
   entries: HostAgentTranscriptEntry[]
   proposals?: HostProposal[]
+  boardOverride?: Partial<import('@starhive/protocol').HostAgentStateBoard>
   statFile?: (deviceId: string, path: string) => Promise<unknown>
   readFile?: (deviceId: string, path: string) => Promise<{ content: string; totalSize: number }>
   readFileBytes?: (deviceId: string, path: string, maxBytes?: number) => Promise<Uint8Array>
@@ -92,6 +94,7 @@ function createMockConnection(options: {
     pendingTaskConfirmations: [],
     pendingProposalsCount: proposals.filter(p => p.status === 'pending').length,
     enabledCronsCount: 0,
+    ...options.boardOverride,
   })
 
   const hostAgent = {
@@ -174,6 +177,21 @@ function createMockConnection(options: {
     }),
     approveChat: vi.fn(async () => ({})),
     chatAnswer: vi.fn(async () => ({})),
+    subscribeChat: vi.fn(async () => ({
+      summary: {
+        chatId: 'rem-task-1',
+        engine: 'claude',
+        cwd: '/srv/api',
+        mode: 'default',
+        turnState: 'idle',
+        createdAt: '2026-12-04T08:00:00.000Z',
+        updatedAt: '2026-12-04T08:00:00.000Z',
+        lastSeq: 1,
+      },
+      events: [],
+      hasMore: false,
+    })),
+    unsubscribeChat: vi.fn(async () => ({})),
     statFile,
     readFile,
     readFileBytes,
@@ -398,5 +416,140 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
     } finally {
       restoreObjectUrl()
     }
+  })
+
+  it('跨设备态势浮层、远端任务徽章、实时右侧预览、引用回复与审批路由均精准指向远端目标设备', async () => {
+    const mock = createMockConnection({
+      entries: [],
+      boardOverride: {
+        clusterDevices: [
+          {
+            deviceId: 'dev-1',
+            hostname: 'macbook-pro',
+            isSelf: true,
+            online: true,
+            role: 'root',
+            supportsRemoteHost: true,
+            canDispatch: true,
+            managedProjectsCount: 1,
+            activeTasksCount: 0,
+            blockedDecisionsCount: 0,
+          },
+          {
+            deviceId: 'dev-2',
+            hostname: 'VM-0-5-ubuntu',
+            isSelf: false,
+            online: true,
+            role: 'trusted',
+            supportsRemoteHost: true,
+            canDispatch: true,
+            managedProjectsCount: 1,
+            activeTasksCount: 1,
+            blockedDecisionsCount: 1,
+          },
+        ],
+        activeTasks: [
+          {
+            chatId: 'rem-task-1',
+            title: '修复远端支付回调',
+            engine: 'claude',
+            projectPath: '/srv/api',
+            turnState: 'running',
+            branch: 'task/rem-pay',
+            blockedKind: 'approval',
+            blockedSummary: 'bash: npm test',
+            deviceId: 'dev-2',
+            deviceHostname: 'VM-0-5-ubuntu',
+            isRemote: true,
+            updatedAt: '2026-12-04T08:01:00.000Z',
+          },
+        ],
+        pendingDecisions: [
+          {
+            chatId: 'rem-task-1',
+            taskTitle: '修复远端支付回调',
+            projectPath: '/srv/api',
+            branch: 'task/rem-pay',
+            kind: 'approval',
+            requestId: 'abcd1234-1',
+            summary: 'bash: npm test',
+            tool: 'bash',
+            command: 'npm test',
+            choices: ['once', 'session', 'reject'],
+            deviceId: 'dev-2',
+            deviceHostname: 'VM-0-5-ubuntu',
+            isRemote: true,
+            createdAt: '2026-12-04T08:01:00.000Z',
+          },
+        ],
+      },
+    })
+
+    const onOpenProjectChat = vi.fn()
+    const allProjects: Project[] = [
+      ...PROJECTS,
+      { deviceId: 'dev-2', path: '/srv/api', addedAt: '2026-12-04T08:00:00.000Z' },
+    ]
+
+    render(
+      <DeviceHostWorkspace
+        device={DEVICE}
+        projects={allProjects}
+        connection={mock.connection}
+        connectionOpen
+        sidebarVisible
+        onShowSidebar={vi.fn()}
+        onOpenUpdates={vi.fn()}
+        onOpenProjectChat={onOpenProjectChat}
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 1. 集群态势浮层展示 2/2 在线与远端节点
+    const clusterPill = await waitFor(() => screen.getByTestId('host-agent-cluster-pill'))
+    expect(clusterPill.textContent).toContain('集群 2/2 在线')
+    fireEvent.click(clusterPill)
+    const dropdown = await waitFor(() => screen.getByTestId('host-agent-cluster-dropdown'))
+    expect(dropdown.textContent).toContain('VM-0-5-ubuntu')
+    expect(dropdown.textContent).toContain('可调度')
+
+    // 2. 活跃任务卡与待决策卡均标注 [VM-0-5-ubuntu]
+    expect(screen.getByTestId('host-control-task-remote-rem-task-1').textContent).toContain('[VM-0-5-ubuntu]')
+    expect(screen.getByTestId('decision-remote-badge-rem-task-1').textContent).toContain('[VM-0-5-ubuntu]')
+
+    // 3. 点击引用回复 -> 回复横幅携带 [VM-0-5-ubuntu]
+    const taskRow = screen.getByTestId('host-control-task-rem-task-1')
+    fireEvent.click(within(taskRow).getByRole('button', { name: '引用回复' }))
+    const replyBanner = await waitFor(() => screen.getByTestId('host-reply-banner'))
+    expect(replyBanner.textContent).toContain('[VM-0-5-ubuntu]')
+
+    // 4. 点击任务卡片 -> 右侧原生画布以 dev-2 订阅远端实时会话
+    fireEvent.click(taskRow)
+    await waitFor(() => expect(screen.getByTestId('host-canvas-task-remote-rem-task-1')).toBeTruthy())
+    expect(mock.connection.subscribeChat).toHaveBeenCalledWith(
+      'dev-2',
+      'rem-task-1',
+      expect.anything(),
+    )
+
+    // 5. 点击「进会话 ↗」-> 路由到远端 dev-2 项目
+    fireEvent.click(within(taskRow).getByRole('button', { name: '进会话 ↗' }))
+    expect(onOpenProjectChat).toHaveBeenCalledWith(
+      keyForProject({ deviceId: 'dev-2', path: '/srv/api' }),
+      'rem-task-1',
+    )
+
+    // 6. 在 DecisionDeck 点击允许本次 -> approveChat 精准转发到 dev-2
+    const deck = screen.getByTestId('host-agent-decision-bar')
+    fireEvent.click(within(deck).getByRole('button', { name: '允许本次' }))
+    await waitFor(() =>
+      expect(mock.connection.approveChat).toHaveBeenCalledWith(
+        'dev-2',
+        'rem-task-1',
+        'abcd1234-1',
+        'once',
+        undefined,
+      ),
+    )
   })
 })

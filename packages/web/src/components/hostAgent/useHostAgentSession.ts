@@ -540,10 +540,10 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   }, [connection, deviceId])
 
   const dismissConfirmation = useCallback(
-    async (chatId: string): Promise<boolean> => {
+    async (chatId: string, targetDeviceId?: string): Promise<boolean> => {
       if (!connection?.hostAgent || !deviceId) return false
       return runAction(async () => {
-        await connection.hostAgent.dismissConfirmation(deviceId, chatId)
+        await connection.hostAgent.dismissConfirmation(deviceId, chatId, targetDeviceId)
         await reloadAll()
       }, '已标记已阅')
     },

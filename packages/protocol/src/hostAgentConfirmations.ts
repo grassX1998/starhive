@@ -18,6 +18,10 @@ export const hostAgentTaskRefSchema = z
     title: z.string().max(200),
     projectPath: filePathSchema,
     branch: z.string().max(200).optional(),
+    /** hostAgent.remote.v1：远端所属设备 ID（本机任务可省略）。 */
+    deviceId: nonEmptyStringSchema.max(128).optional(),
+    /** hostAgent.remote.v1：远端所属设备名快照（用于前端展示来源徽章）。 */
+    deviceHostname: nonEmptyStringSchema.max(200).optional(),
   })
   .strict()
 
@@ -82,6 +86,8 @@ export type HostAgentProjectMemories = z.infer<typeof hostAgentProjectMemoriesSc
 export const hostAgentConfirmationDismissBodySchema = z
   .object({
     chatId: nonEmptyStringSchema.max(64),
+    /** hostAgent.remote.v1：可选远端任务所属设备 ID（不与 UI 路由字段 deviceId 冲突）。 */
+    targetDeviceId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
 

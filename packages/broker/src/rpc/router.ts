@@ -4,6 +4,7 @@ import {
   hasChatLazyV1,
   hasEnginesV2,
   hasHostAgentQueueV1,
+  hasHostAgentRemoteV1,
   hasHostAgentV1,
   hasHostAgentV2,
   hasScmV1,
@@ -11,11 +12,13 @@ import {
   hasTasksV1,
   isChatV3OnlyOp,
   isHostAgentQueueV1Request,
+  isHostAgentRemoteOp,
   isSystemEngine,
   isTasksV1DiffBaseBody,
   projectChatEventWithoutLazy,
   projectChatFrameToV2,
   projectEnginesForNegotiated,
+  projectHostAgentRpcResultWithoutRemoteV1,
   projectHostAgentRpcResultWithoutV2,
   projectSessionsWithoutSystemEngines,
   protocolError,
@@ -41,6 +44,7 @@ import type { ExecManager } from '../exec.js'
 import type { FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
+import type { PeerEffectiveRole } from '../hostAgent/types.js'
 import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
@@ -90,6 +94,7 @@ export interface BrokerDispatchContext {
   toolsEnv?: NodeJS.ProcessEnv
   logger: Logger
   negotiated: readonly BrokerFeature[]
+  peer?: { deviceId: string; role: PeerEffectiveRole; isLocal?: boolean }
   chatCapable: boolean
   exec: ExecManager
   tmux: TmuxManager
@@ -618,11 +623,16 @@ export async function dispatchBrokerRequest(
         if (ctx.hostAgent === null || ctx.hostAgent === undefined || !hasHostAgentV1(ctx.negotiated)) {
           throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.v1 negotiation`)
         }
+        if (isHostAgentRemoteOp(frame.op) && !hasHostAgentRemoteV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.remote.v1 negotiation`)
         if (isHostAgentQueueV1Request(frame.op, frame.body) && !hasHostAgentQueueV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.queue.v1 negotiation`)
-        const res = await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
-        let projected: unknown = hasHostAgentV2(ctx.negotiated)
-          ? res
-          : projectHostAgentRpcResultWithoutV2(frame.op, res)
+        const res = isHostAgentRemoteOp(frame.op)
+          ? await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>, {
+              ...(ctx.peer !== undefined ? { peer: ctx.peer } : {}),
+              negotiated: ctx.negotiated,
+            })
+          : await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
+        let projected: unknown = hasHostAgentV2(ctx.negotiated) ? res : projectHostAgentRpcResultWithoutV2(frame.op, res)
+        if (!hasHostAgentRemoteV1(ctx.negotiated)) projected = projectHostAgentRpcResultWithoutRemoteV1(frame.op, projected)
         if (frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(ctx.negotiated)) {
           projected = stripHostAgentSubscribeQueue(projected as { queue?: unknown })
         }

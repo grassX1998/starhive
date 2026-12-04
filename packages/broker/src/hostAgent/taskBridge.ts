@@ -51,6 +51,8 @@ export interface HostTaskBridgeDeps {
   confirmations?: TaskConfirmationStore
   countEnabledCrons: (scope?: HostAgentScope) => number
   isIgnoredChat?: (chatId: string) => boolean
+  getExtraActiveChatIds?: () => ReadonlySet<string>
+  checkArchiveOwnership?: (meta: ChatMeta, origin: 'user' | 'event') => { allowed: boolean; reason?: string }
   now?: () => Date
 }
 
@@ -254,6 +256,7 @@ export class HostTaskBridge {
         ...(autoMerge ? { autoMerge: true } : {}),
         ...(blockedKind !== undefined ? { blockedKind } : {}),
         ...(blockedSummary !== undefined ? { blockedSummary } : {}),
+        ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
         updatedAt: meta.updatedAt,
       })
     }
@@ -262,6 +265,7 @@ export class HostTaskBridge {
 
     let allConfirmations: HostAgentTaskConfirmation[] = []
     if (this.deps.confirmations !== undefined) {
+      for (const cid of this.deps.getExtraActiveChatIds?.() ?? []) allActiveChatIds.add(cid)
       allConfirmations = this.deps.confirmations.reconcile(
         allActiveChatIds,
         allPendingDecisions,
@@ -526,6 +530,8 @@ export class HostTaskBridge {
     if (meta === null || !matchesScope(meta, scope, this.deps.listManagedProjects())) {
       throw new Error(`任务不存在或越界：${chatId}`)
     }
+    const ownerCheck = this.deps.checkArchiveOwnership?.(meta, origin)
+    if (ownerCheck !== undefined && !ownerCheck.allowed) return { ok: false, ...(ownerCheck.reason !== undefined ? { reason: ownerCheck.reason } : {}) }
     const proj = taskProjectOf(meta)
     if (meta.kind === 'task') {
       if (origin === 'event' && meta.worktree === undefined) {
