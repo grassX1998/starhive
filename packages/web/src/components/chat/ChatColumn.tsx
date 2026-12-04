@@ -542,6 +542,16 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             {...(props.onOpenChildSession === undefined
               ? {}
               : { onOpenChildSession: props.onOpenChildSession })}
+            onOpenTask={target => {
+              const targetKey =
+                target.projectPath !== undefined
+                  ? keyForProject({ deviceId: target.nodeId ?? props.deviceId, path: target.projectPath })
+                  : Object.entries(props.allProjectChats ?? {}).find(([, list]) =>
+                      list.some(entry => entry.chatId === target.chatId),
+                    )?.[0] ?? keyForProject({ deviceId: props.deviceId, path: props.projectPath })
+              if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, target.chatId)
+              else props.onPatch({ activeChatId: target.chatId })
+            }}
             {...(props.onAgentRuntime === undefined ? {} : { onAgentRuntime: props.onAgentRuntime })}
             onOpenEngineSettings={props.onOpenEngineSettings}
             onNotice={props.onNotice}

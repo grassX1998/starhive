@@ -89,6 +89,7 @@ export interface AppMainContentProps {
   onOpenProjectChat?: (key: string, chatId: string) => void
   onOpenDeviceHost?: (deviceId: string, focusProjectPath?: string) => void
   onOpenProjectFile?: (projectKey: string, filePath: string, line?: number) => void
+  onActivateProject?: (key: string) => void
   onChatListChanged?: (deviceId: string) => void
   onReportChatTasks?: (
     deviceId: string,
@@ -228,6 +229,18 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                 {...(props.onArchiveChat !== undefined
                   ? { onArchiveProjectChat: props.onArchiveChat }
                   : {})}
+                onOpenProject={(projectPath, nodeId) => {
+                  const targetDeviceId = nodeId ?? activeDeviceTarget.deviceId
+                  const targetKey = keyForProject({ deviceId: targetDeviceId, path: projectPath })
+                  if (
+                    props.onActivateProject !== undefined &&
+                    ws.projects.some(item => keyForProject(item) === targetKey)
+                  ) {
+                    props.onActivateProject(targetKey)
+                  } else {
+                    props.onAddProject(targetDeviceId, projectPath)
+                  }
+                }}
                 onToast={message => props.onToast(message)}
               />
             </Suspense>

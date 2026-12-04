@@ -529,6 +529,7 @@ export function App(props: AppProps): ReactNode {
             activateProject(projectKey)
             patchProject(projectKey, { activeFile: filePath })
           }}
+          onActivateProject={activateProject}
           onChatListChanged={refreshDeviceChats}
           onReportChatTasks={reportChatTasks}
           onCloseExecPanel={() => dispatch({ type: 'panel', open: false })}

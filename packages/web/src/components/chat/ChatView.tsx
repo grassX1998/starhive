@@ -40,6 +40,7 @@ import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
 import { ChatInteractionDock } from './ChatInteractionDock'
 import type { PendingChatImage } from './chatImages'
 import { ChatViewBanners, chatErrorText, type ChatCatalogStatus } from './ChatViewBanners'
+import type { DelegationTaskTarget } from './DelegationToolCard'
 import { MessageList } from './MessageList'
 import type { PlanDecision } from './PlanCard'
 import type { ProposalDecision } from './ProposalCard'
@@ -154,6 +155,8 @@ export interface ChatViewProps {
   } | null
   onOpenChildSession?: (childRef: string, summary: string) => void
   onCloseChildSession?: () => void
+  onOpenTask?: (target: DelegationTaskTarget) => void
+  onOpenProject?: (projectPath: string, nodeId?: string) => void
   /** chat.v3：切换模型。 */
   onSetModel?: (patch: {
     model: string
@@ -428,6 +431,10 @@ export function ChatView(props: ChatViewProps): ReactNode {
                   : {})}
                 {...(props.onOpenChildSession !== undefined
                   ? { onOpenChildSession: props.onOpenChildSession }
+                  : {})}
+                {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
+                {...(props.onOpenProject !== undefined
+                  ? { onOpenProject: props.onOpenProject }
                   : {})}
                 loadImage={props.loadImage}
                 {...(listV3 && props.loadBlob !== undefined ? { loadBlob: props.loadBlob } : {})}

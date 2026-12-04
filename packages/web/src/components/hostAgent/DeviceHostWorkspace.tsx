@@ -28,6 +28,7 @@ export interface DeviceHostWorkspaceProps {
   onShowSidebar: () => void
   onOpenUpdates: () => void
   onOpenProjectChat?: (projectKey: string, chatId: string) => void
+  onOpenProject?: (projectPath: string, nodeId?: string) => void
   onOpenProjectFile?: (projectKey: string, filePath: string, line?: number) => void
   onArchiveProjectChat?: (projectKey: string, chat: ChatSummary) => void
   onToast: (message: string) => void
@@ -104,14 +105,20 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
 
   const handleEnterTask = useCallback(
     (chatId: string, projectPath: string): void => {
-      const key = findProjectKey(projectPath)
+      const resolvedPath =
+        projectPath.trim() !== ''
+          ? projectPath
+          : session.board?.activeTasks.find(t => t.chatId === chatId)?.projectPath ??
+            props.deviceChats?.find(c => c.chatId === chatId)?.cwd ??
+            ''
+      const key = resolvedPath !== '' ? findProjectKey(resolvedPath) : undefined
       if (key !== undefined && props.onOpenProjectChat !== undefined) {
         props.onOpenProjectChat(key, chatId)
       } else {
-        onToast(`未找到对应的托管项目：${projectPath}`)
+        onToast(`未找到对应的托管项目：${resolvedPath || chatId}`)
       }
     },
-    [findProjectKey, props.onOpenProjectChat, onToast],
+    [findProjectKey, props.deviceChats, props.onOpenProjectChat, session.board?.activeTasks, onToast],
   )
 
   const handleOpenFile = useCallback(
@@ -232,6 +239,9 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
               onShowSidebar={props.onShowSidebar}
               onOpenUpdates={props.onOpenUpdates}
               onOpenTask={handleEnterTask}
+              {...(props.onOpenProject !== undefined
+                ? { onOpenProject: props.onOpenProject }
+                : {})}
               onOpenFile={(path, line) => handleOpenFile(path, line)}
               onInspectTask={chatId => {
                 setSideTab('control')

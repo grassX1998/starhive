@@ -46,6 +46,7 @@ export interface HostAgentViewProps {
   onOpenUpdates?: () => void
   onOpenFile?: (path: string, line?: number) => void
   onOpenTask?: (chatId: string, projectPath: string) => void
+  onOpenProject?: (projectPath: string, nodeId?: string) => void
   onInspectTask?: (chatId: string) => void
   onInspectProposal?: (proposalId: string) => void
   onOpenGovernance?: (target: 'crons' | 'memory') => void
@@ -400,7 +401,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
                 className={styles.popoverItem}
                 onClick={() => {
                   setMenuOpen(false)
-                  if (props.onOpenGovernance !== undefined) props.onOpenGovernance('crons')
+                  if (props.onOpenGovernance) props.onOpenGovernance('crons')
                   else setExtrasModal('crons')
                 }}
               >
@@ -413,7 +414,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
                 className={styles.popoverItem}
                 onClick={() => {
                   setMenuOpen(false)
-                  if (props.onOpenGovernance !== undefined) props.onOpenGovernance('memory')
+                  if (props.onOpenGovernance) props.onOpenGovernance('memory')
                   else setExtrasModal('memory')
                 }}
               >
@@ -516,6 +517,9 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
             {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
             {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
+            {...(props.onOpenProject !== undefined
+              ? { onOpenProject: props.onOpenProject }
+              : {})}
             {...(props.onInspectProposal !== undefined
               ? { onInspectProposal: props.onInspectProposal }
               : {})}
@@ -619,8 +623,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           onSaveMemory={async () => {
             if (!conn) return
             await state.runAction(async ok => {
-              const res = await conn.hostAgent.configure(props.deviceId, { scope: props.scope, memory: state.memoryDraft })
-              if (ok()) state.setSummary(res.summary)
+              const r = await conn.hostAgent.configure(props.deviceId, { scope: props.scope, memory: state.memoryDraft })
+              if (ok()) state.setSummary(r.summary)
             }, '已保存长期记忆')
           }}
           onUpsertCron={job => state.runAction(async () => { if (!conn) return; await conn.hostAgent.upsertCron(props.deviceId, job); await state.reloadAll() }, '已保存定时任务')}
@@ -635,15 +639,9 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     </>
   )
 
+  const rootTestId = props.scope.kind === 'device' || props.variant === 'page' ? 'device-host-agent-view' : 'project-host-agent-view'
   return (
-    <div
-      className={styles.root}
-      data-testid={
-        props.scope.kind === 'device' || props.variant === 'page'
-          ? 'device-host-agent-view'
-          : 'project-host-agent-view'
-      }
-    >
+    <div className={styles.root} data-testid={rootTestId}>
       {props.variant === 'page' ? <div className={styles.pageShell}>{inner}</div> : inner}
     </div>
   )
