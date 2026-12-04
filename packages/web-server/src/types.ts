@@ -27,6 +27,7 @@ import type {
   Project,
   ReleaseSourceConfig,
   ReleaseSourceUpdateRequest,
+  RenameDeviceResponse,
   TailnetPolicyPublishResponse,
   UpdateRecord,
   UsageQueryResponse,
@@ -166,6 +167,7 @@ export interface ZeroHubWebController {
   ): Promise<WorkspaceApproveJoinResponse>
   rejectWorkspaceJoin(requestId: string, reason?: string): Promise<WorkspaceRejectJoinResponse>
   revokeWorkspaceMember(deviceId: string, reason?: string): Promise<WorkspaceRevokeMemberResponse>
+  renameDevice?(deviceId: string, name: string | null): Promise<RenameDeviceResponse>
 
   getAgentConfig?(): AgentConfigGetResponse
   putAgentConfig?(

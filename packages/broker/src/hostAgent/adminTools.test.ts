@@ -18,7 +18,7 @@ import { WorkspaceRuntime } from '../workspace/runtime.js'
 import { runHostAgentLoop } from './loop.js'
 import { HostAgentManager } from './manager.js'
 import { validateRegisterProjectPath } from './projectAdmin.js'
-import { HostAgentStore } from './store.js'
+import { HostAgentStore, hostIdForScope } from './store.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type { LlmStreamResponse } from './types.js'
 import { createBrokerHostAgentAndCron } from './wireBroker.js'
@@ -289,7 +289,7 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
     ).toBe(true)
 
     const projAgent = await wired.hostAgent.getAgent({ kind: 'project', projectPath: realProjectDir })
-    expect(projAgent.summary.title).toBe('Demo 应用 · Host Agent')
+    expect(projAgent.summary.singleHostMode).toBe(true)
 
     const cronJob = wired.cron.upsert({
       scope: { kind: 'project', projectPath: realProjectDir },
@@ -299,7 +299,9 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
       action: { mode: 'proposal', engine: 'claude', promptTemplate: '检查健康度' },
     })
     expect(cronJob.name).toBe('每日巡检')
-    expect(store.readMeta(projAgent.summary.hostId)?.title).toBe('Demo 应用 · Host Agent')
+    expect(
+      store.readMeta(hostIdForScope({ kind: 'project', projectPath: realProjectDir }))?.title,
+    ).toBe('Demo 应用 · Host Agent')
 
     registerHost.stop()
     await wired.cron.stop()

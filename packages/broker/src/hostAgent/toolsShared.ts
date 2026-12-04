@@ -8,6 +8,9 @@ import type {
   HostAgentStateBoard,
   HostProposal,
   ProposalStatus,
+  TaskConfirmationCategory,
+  TaskCreateWorkspaceMode,
+  TaskLocalMergeStrategy,
 } from '@starhive/protocol'
 
 import type {
@@ -23,16 +26,26 @@ import type {
 } from './skillSourcesAdmin.js'
 
 export interface HostToolsBackend {
-  getStateBoard(scope: HostAgentScope): Promise<HostAgentStateBoard>
+  listManagedProjects(): string[]
+  getStateBoard(scope: HostAgentScope, projectPath?: string): Promise<HostAgentStateBoard>
   getTaskDetail(chatId: string, scope: HostAgentScope): Promise<Record<string, unknown>>
   createTask(input: {
     projectPath: string
     title: string
     prompt: string
     engine?: EngineName
+    model?: string
     branch?: string
     baseRef?: string
-  }): Promise<{ chatId: string; branch?: string }>
+    workspaceMode?: TaskCreateWorkspaceMode
+    allowSharedInplace?: boolean
+  }): Promise<{ chatId: string; branch?: string; projectPath: string; workspaceMode?: string }>
+  mergeTaskLocal?(input: {
+    chatId: string
+    scope: HostAgentScope
+    strategy?: TaskLocalMergeStrategy
+    autoArchive?: boolean
+  }): Promise<Record<string, unknown>>
   sendToTask(input: {
     chatId: string
     scope: HostAgentScope
@@ -52,10 +65,16 @@ export interface HostToolsBackend {
     kind: 'question' | 'approval'
     requestId: string
     decision?: 'once' | 'session' | 'reject'
-    answers?: Record<string, string>
+    answers?: Record<string, string | string[]>
     note?: string
   }): Promise<{ ok: boolean }>
-  listProposals(scope: HostAgentScope, status?: ProposalStatus): HostProposal[]
+  setTaskConfirmationState(input: {
+    chatId: string
+    state: 'awaiting_confirmation' | 'resolved'
+    category?: TaskConfirmationCategory
+    summary?: string
+  }): Promise<{ ok: boolean; state: string }>
+  listProposals(scope: HostAgentScope, status?: ProposalStatus, projectPath?: string): HostProposal[]
   getProposal(scope: HostAgentScope, proposalId: string): HostProposal | null
   approveProposal(input: {
     scope: HostAgentScope
@@ -70,17 +89,13 @@ export interface HostToolsBackend {
     reason?: string
     dismissPermanently?: boolean
   }): Promise<HostProposal>
-  listCrons(scope: HostAgentScope): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
+  listCrons(scope: HostAgentScope, projectPath?: string): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
   upsertCron?(input: CronJobUpsertInput, callerScope: HostAgentScope): CronJob
   toggleCron?(jobId: string, enabled: boolean, callerScope: HostAgentScope): CronJob
   deleteCron?(jobId: string, callerScope: HostAgentScope): void
   runCronNow?(jobId: string, callerScope: HostAgentScope): Promise<CronRunRecord>
-  delegateToProjectHost?(
-    projectPath: string,
-    instruction: string,
-    signal: AbortSignal,
-  ): Promise<{ ok: boolean; text: string }>
-  updateMemory(scope: HostAgentScope, content: string): Promise<string>
+  getMemory(projectPath?: string): string
+  updateMemory(scope: HostAgentScope, content: string, projectPath?: string): Promise<string>
   compressHistory(hostId: string, startSeq: number, endSeq: number, summary: string): { spans: number }
   listProjects?(): Promise<ManagedProjectDetail[]>
   registerProject?(input: RegisterProjectInput): Promise<RegisterProjectResult>
@@ -104,14 +119,22 @@ export function asEngine(value: unknown): EngineName | undefined {
     : undefined
 }
 
-export function asNonEmptyStringRecord(value: unknown): Record<string, string> | undefined {
+export function asNonEmptyStringRecord(
+  value: unknown,
+): Record<string, string | string[]> | undefined {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
   const entries = Object.entries(value as Record<string, unknown>)
   if (entries.length === 0) return undefined
-  const out: Record<string, string> = {}
+  const out: Record<string, string | string[]> = {}
   for (const [k, v] of entries) {
-    if (k.trim().length === 0 || typeof v !== 'string') return undefined
-    out[k] = v
+    if (k.trim().length === 0) return undefined
+    if (typeof v === 'string') {
+      out[k] = v
+    } else if (Array.isArray(v) && v.length > 0 && v.every(item => typeof item === 'string')) {
+      out[k] = v
+    } else {
+      return undefined
+    }
   }
   return out
 }

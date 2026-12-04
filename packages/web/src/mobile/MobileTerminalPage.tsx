@@ -4,6 +4,7 @@ import { Terminal } from '@xterm/xterm'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../conn/UiConnection'
+import { readTextFromClipboard } from '../lib/clipboard'
 import { MobileTerminalKeybar, applyTerminalModifiers } from './MobileTerminalKeybar'
 
 export interface MobileTerminalPageProps {
@@ -167,14 +168,15 @@ export function MobileTerminalPage(props: MobileTerminalPageProps): ReactNode {
   }
 
   const handlePaste = (): void => {
-    void navigator.clipboard
-      ?.readText()
-      .then(text => {
-        if (text && props.connection !== null && termKey !== null) {
-          props.connection.writeTerminal(termKey, text)
-        }
-      })
-      .catch(() => props.onToast('无法读取剪贴板，请使用输入法粘贴'))
+    void readTextFromClipboard().then(text => {
+      if (text === null) {
+        props.onToast('无法读取剪贴板，请使用输入法粘贴')
+        return
+      }
+      if (text && props.connection !== null && termKey !== null) {
+        props.connection.writeTerminal(termKey, text)
+      }
+    })
   }
 
   return (

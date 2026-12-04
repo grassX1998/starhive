@@ -42,6 +42,7 @@ import type { HostAgentManager } from '../hostAgent/manager.js'
 import { createBrokerHostAgentAndCron } from '../hostAgent/wireBroker.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import { createTaskRuntimePatchResolver } from './taskRuntimePatch.js'
 import {
   createMeshClusterTransport,
   type MeshSubtaskPeerPool,
@@ -185,6 +186,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             if (cfg.systemEngines?.agy?.enabled === false) return null
             return agentConfigRef.configDirFor(rev, 'agy')
           },
+          resolveEngineEnv: kind => agentConfigRef?.resolveTuiEnv(kind) ?? null,
           ...(tmuxManaged
             ? {
                 managed: true,
@@ -534,37 +536,13 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             ? { checkRemoteMerged: meta => taskMonitor.checkRemoteMerged(meta) }
             : {}),
           ...(scm !== null
-            ? { getProjectTaskDefaults: projectPath => scm.getProjectTaskDefaults(projectPath) }
-            : {}),
-          ...(scm !== null && taskBridge !== null
             ? {
-                resolveTaskRuntimePatch: async meta => {
-                  if (meta.kind !== 'task' || meta.worktree === undefined) return null
-                  const bridgeCtx = await taskBridge.issueForChat(meta.chatId)
-                  const remoteCtx = await scm.resolveTaskRemote(meta).catch(() => null)
-                  const defaults =
-                    meta.projectPath !== undefined
-                      ? (await scm.getProjectTaskDefaults(meta.projectPath).catch(() => null))
-                          ?.deliveryDefaults
-                      : undefined
-                  const promptEnabled =
-                    meta.parentTask === undefined &&
-                    remoteCtx !== null &&
-                    defaults?.deliveryPromptEnabled !== false
-                  return {
-                    env: {
-                      STARHIVE_TASK_MODE: '1',
-                      STARHIVE_TASK_BRANCH: meta.worktree.branch,
-                      STARHIVE_TASK_BASE_BRANCH: meta.worktree.baseBranch,
-                      STARHIVE_TASK_DELIVERY_PROMPT: promptEnabled ? '1' : '0',
-                      STARHIVE_TASK_BRIDGE_SOCKET: bridgeCtx.socketPath,
-                      STARHIVE_TASK_BRIDGE_TOKEN: bridgeCtx.token,
-                    },
-                    extraPathDirs: [bridgeCtx.binDir],
-                  }
-                },
+                getProjectTaskDefaults: projectPath => scm.getProjectTaskDefaults(projectPath),
+                isProjectScmBound: projectPath => scm.isProjectScmBound(projectPath),
               }
             : {}),
+          worktreesDir: join(root, 'worktrees'),
+          resolveTaskRuntimePatch: createTaskRuntimePatchResolver({ scm, taskBridge }),
           ...(deliveryAutopilot !== null
             ? { onChatInterrupt: chatId => deliveryAutopilot.onUserInterrupt(chatId) }
             : {}),

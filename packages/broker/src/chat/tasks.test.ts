@@ -177,9 +177,9 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       clientProto: 3,
     })) as TaskCreateResponse
 
-    expect(created.worktree.branch).toBe('feat/task-alpha')
-    expect(created.worktree.baseBranch).toBe('main')
-    expect(created.worktree.path.startsWith(wtRoot)).toBe(true)
+    expect(created.worktree!.branch).toBe('feat/task-alpha')
+    expect(created.worktree!.baseBranch).toBe('main')
+    expect(created.worktree!.path.startsWith(wtRoot)).toBe(true)
     expect(createdAdapters[0]?.received.send.map(item => item.text)).toContain('hello from task draft')
     expect(progressEvents.some(ev => ev.phase === 'done' && ev.chatId === created.chatId)).toBe(true)
 
@@ -201,7 +201,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       kind: 'task',
       projectPath: repo,
       worktree: {
-        path: created.worktree.path,
+        path: created.worktree!.path,
         branch: 'feat/task-alpha',
         baseBranch: 'main',
         managed: true,
@@ -209,8 +209,8 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     })
 
     // External git checkout inside worktree synchronizes meta.worktree.branch on status()
-    await git(created.worktree.path, ['checkout', '-q', '-b', 'feat/task-renamed'])
-    await gitMgr.status({ root: created.worktree.path })
+    await git(created.worktree!.path, ['checkout', '-q', '-b', 'feat/task-renamed'])
+    await gitMgr.status({ root: created.worktree!.path })
     const updatedMeta = await readChatMeta(brokerRoot, created.chatId)
     expect(updatedMeta?.worktree?.branch).toBe('feat/task-renamed')
 
@@ -220,7 +220,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
 
     // Dirty uncommitted change blocks task.archive without force
-    await writeFile(join(created.worktree.path, 'wip.txt'), 'dirty\n')
+    await writeFile(join(created.worktree!.path, 'wip.txt'), 'dirty\n')
     const blocked = (await manager.dispatch('task.archive', {
       chatId: created.chatId,
       force: false,
@@ -237,8 +237,8 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     })
 
     // Commit, merge into main, then task.archive succeeds and removes worktree & branch
-    await gitMgr.stage({ root: created.worktree.path, paths: ['wip.txt'] })
-    await gitMgr.commit({ root: created.worktree.path, message: 'feat: complete task' })
+    await gitMgr.stage({ root: created.worktree!.path, paths: ['wip.txt'] })
+    await gitMgr.commit({ root: created.worktree!.path, message: 'feat: complete task' })
     await git(repo, ['merge', '--ff-only', 'feat/task-renamed'])
 
     const archived = (await manager.dispatch('task.archive', {
@@ -255,7 +255,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
         sharedByOthers: false,
       },
     })
-    await expect(lstat(created.worktree.path)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(lstat(created.worktree!.path)).rejects.toMatchObject({ code: 'ENOENT' })
     const finalMeta = await readChatMeta(brokerRoot, created.chatId)
     expect(finalMeta?.archived).toBe(true)
     expect(finalMeta?.archiveReason).toBe('merged')
@@ -367,7 +367,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       title: 'forked task',
     })
 
-    const wtTerm = await tmux.create({ kind: 'shell', cwd: created.worktree.path, name: 'wt-shell' })
+    const wtTerm = await tmux.create({ kind: 'shell', cwd: created.worktree!.path, name: 'wt-shell' })
     const mainTerm = await tmux.create({ kind: 'shell', cwd: repo, name: 'main-shell' })
 
     const firstArchive = (await manager.dispatch('task.archive', {
@@ -385,7 +385,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
         sharedByOthers: true,
       },
     })
-    expect((await lstat(created.worktree.path)).isDirectory()).toBe(true)
+    expect((await lstat(created.worktree!.path)).isDirectory()).toBe(true)
     expect(await tmux.has(wtTerm.name)).toBe(true)
 
     const finalArchive = (await manager.dispatch('task.archive', {
@@ -403,7 +403,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
         sharedByOthers: false,
       },
     })
-    await expect(lstat(created.worktree.path)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(lstat(created.worktree!.path)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await tmux.has(wtTerm.name)).toBe(false)
     expect(await tmux.has(mainTerm.name)).toBe(true)
     void (0 as unknown as ChatForkResponse)
@@ -452,7 +452,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       clientProto: 3,
     })) as TaskCreateResponse
 
-    expect(created.worktree.branch).toBe('feat/task-img')
+    expect(created.worktree!.branch).toBe('feat/task-img')
     expect(createdAdapters[0]?.received.send).toHaveLength(1)
     expect(createdAdapters[0]?.received.send[0]).toMatchObject({
       text: '',
@@ -571,10 +571,10 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     })) as TaskCreateResponse
 
     // Agent switches to a new branch and merges it into main WITHOUT any prior git.status call
-    await git(created.worktree.path, ['checkout', '-q', '-b', 'feat/delivered-mr'])
-    await writeFile(join(created.worktree.path, 'delivered.txt'), 'done\n')
-    await git(created.worktree.path, ['add', '--', 'delivered.txt'])
-    await git(created.worktree.path, ['commit', '-q', '-m', 'feat: delivered'])
+    await git(created.worktree!.path, ['checkout', '-q', '-b', 'feat/delivered-mr'])
+    await writeFile(join(created.worktree!.path, 'delivered.txt'), 'done\n')
+    await git(created.worktree!.path, ['add', '--', 'delivered.txt'])
+    await git(created.worktree!.path, ['commit', '-q', '-m', 'feat: delivered'])
     await git(repo, ['merge', '--no-ff', '-m', 'merge delivered', 'feat/delivered-mr'])
 
     const archived = (await manager.dispatch('task.archive', {
@@ -734,7 +734,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
         sharedByOthers: false,
       },
     })
-    await expect(lstat(created.worktree.path)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(lstat(created.worktree!.path)).rejects.toMatchObject({ code: 'ENOENT' })
     const remainingBranches = (await gitMgr.branches({ root: repo })).branches.map(b => b.name)
     expect(remainingBranches).not.toContain('task/origin-ahead')
     const finalMeta = await readChatMeta(brokerRoot, created.chatId)
@@ -797,7 +797,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       branch: 'task/partial-recover',
       clientProto: 3,
     })) as TaskCreateResponse
-    await gitMgr.worktreeRemove({ root: repo, path: partial.worktree.path, force: true })
+    await gitMgr.worktreeRemove({ root: repo, path: partial.worktree!.path, force: true })
     await writeFile(join(repo, 'main-dirty.txt'), 'uncommitted in main repo\n')
 
     const t1 = Date.now()

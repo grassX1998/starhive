@@ -4,9 +4,12 @@ import { dirname } from 'node:path'
 import {
   effectiveEngineAuthOf,
   effectiveProvidersOf,
+  isValidSkillEnvKey,
+  type ChatEngine,
   type EffectiveAgentConfig,
   type ManagedEngine,
   type McpServer,
+  type Skill,
 } from '@starhive/protocol'
 
 import { sha256Hex } from '../../shared/naming.js'
@@ -95,6 +98,44 @@ export function collectMcpSecretEnv(
       if (secret !== undefined) env[name] = secret
     }
   }
+}
+
+/**
+ * agentConfig.v6：收集对指定引擎启用的全部生效 Skill 配套环境变量（明文直写、密钥经 SecretValueLookup 内存注入）。
+ * 多 Skill 同名键按数组顺序确定性合并，并做保留键二次防御。
+ */
+export function collectSkillEnv(
+  skills: readonly Skill[],
+  engine: ChatEngine,
+  secrets: SecretValueLookup,
+  env: Record<string, string>,
+): void {
+  for (const skill of skills) {
+    if (skill.engines[engine]?.enabled !== true) continue
+    if (skill.env === undefined) continue
+    for (const [key, value] of Object.entries(skill.env)) {
+      if (!isValidSkillEnvKey(key)) continue
+      if ('literal' in value) {
+        env[key] = value.literal
+      } else {
+        const secret = secrets(value.secret.secretId)
+        if (secret !== undefined) env[key] = secret
+      }
+    }
+  }
+}
+
+/** agentConfig.v6：提取指定引擎启用的全部生效 Skill 声明的合法环境变量名（排序去重，供 Codex 白名单放行）。 */
+export function collectSkillEnvKeys(skills: readonly Skill[], engine: ChatEngine): string[] {
+  const keys = new Set<string>()
+  for (const skill of skills) {
+    if (skill.engines[engine]?.enabled !== true) continue
+    if (skill.env === undefined) continue
+    for (const key of Object.keys(skill.env)) {
+      if (isValidSkillEnvKey(key)) keys.add(key)
+    }
+  }
+  return [...keys].sort()
 }
 
 export async function ensureHostSymlink(hostFile: string, linkPath: string): Promise<void> {

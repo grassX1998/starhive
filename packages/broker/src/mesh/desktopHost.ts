@@ -206,6 +206,7 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       disconnectPeer: peerId => {
         nextPool.disconnectPeer(peerId)
       },
+      getPeerFeatures: peerId => nextPool.getPeerFeatures(peerId),
     })
     rt.addListeners({
       onDirectoryChanged: doc => {
@@ -570,6 +571,11 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
         const ctrl = delegatingZeroHub()
         if (ctrl === undefined) throw new BrokerRequestError('CONFLICT', 'workspace not paired')
         return ctrl.revokeWorkspaceMember(deviceId, reason)
+      },
+      renameDevice: async (deviceId, name) => {
+        const ctrl = delegatingZeroHub()
+        if (ctrl === undefined) throw new BrokerRequestError('CONFLICT', 'workspace not paired')
+        return ctrl.renameDevice!(deviceId, name)
       },
     },
     logger,
