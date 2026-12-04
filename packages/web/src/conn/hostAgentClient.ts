@@ -17,6 +17,7 @@ import type {
   HostAgentProposalRejectResponse,
   HostAgentProposalsListResponse,
   HostAgentReplyContext,
+  HostAgentRetryResponse,
   HostAgentScope,
   HostAgentSendResponse,
   HostAgentSubscribeResponse,
@@ -97,6 +98,10 @@ export class HostAgentRpcClient {
 
   abort(deviceId: string, scope: HostAgentScope): Promise<Record<string, never>> {
     return this.host.request('hostAgent.abort', { deviceId, scope })
+  }
+
+  retry(deviceId: string, scope: HostAgentScope): Promise<HostAgentRetryResponse> {
+    return this.host.request('hostAgent.retry', { deviceId, scope })
   }
 
   compress(deviceId: string, scope: HostAgentScope): Promise<HostAgentCompressResponse> {

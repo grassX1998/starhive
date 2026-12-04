@@ -59,6 +59,7 @@ import {
   finishAgyTurn,
   handleAgyNotification,
   initializeAgySession,
+  switchAgyModel,
   type AgySessionOpsHost,
 } from './agy/sessionOps.js'
 import { AgyToolTracker } from './agy/tools.js'
@@ -77,6 +78,8 @@ export interface AgyAdapterOptions {
   requestTimeoutMs?: number
   /** 测试注入：`session/new` / `session/resume` 初始化超时（毫秒，默认 90s）。 */
   sessionInitTimeoutMs?: number
+  /** 测试注入：bridge 层 `session/set_model` 重试退避（默认 1s → 3s）。 */
+  retryDelaysMs?: readonly number[]
 }
 
 class AgyEngineAdapter implements EngineAdapter {
@@ -107,6 +110,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private stderrTail = ''
   private secretValues: string[] = []
   private turnCounter = 0
+  private setModelGen = 0 // 模型切换代次：新切换取消旧切换的后续自动重试
   private sessionId: string | undefined
   /** 逻辑模式（对外公布，可为适配层 `bypassPermissions`）。 */
   private mode: ChatMode = 'default'
@@ -130,7 +134,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private spawnError: Error | null = null
   private abortCleanup: (() => void) | null = null
 
-  constructor(options: AgyAdapterOptions = {}) {
+  constructor(private readonly options: AgyAdapterOptions = {}) {
     this.rpc = new NdjsonRpcTransport(
       {
         onServerRequest: (id, method, params) =>
@@ -278,8 +282,8 @@ class AgyEngineAdapter implements EngineAdapter {
 
   async setModel(req: SetModelRequest): Promise<void> {
     if (this.sessionId === undefined) throw new Error('agy adapter is not started')
-    await this.request('session/set_model', { sessionId: this.sessionId, modelId: req.model })
-    this.updateCurrentModel(req.model)
+    const gen = ++this.setModelGen
+    await switchAgyModel(this.sessionOpsHost(), req.model, () => gen === this.setModelGen)
   }
 
   async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
@@ -588,6 +592,7 @@ class AgyEngineAdapter implements EngineAdapter {
       },
       request: (method, params, timeoutMs) => this.request(method, params, timeoutMs),
       getSessionInitTimeoutMs: () => this.sessionInitTimeoutMs,
+      getRetryDelaysMs: () => this.options.retryDelaysMs,
       startTurn: payload => this.startTurn(payload),
       steerActiveTurn: payload => this.steerActiveTurn(payload),
       drainNextQueued: () => this.drainNextQueued(),

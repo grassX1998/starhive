@@ -14,6 +14,7 @@ import type {
   HostAgentProposalRejectResponse,
   HostAgentProposalsListResponse,
   HostAgentReplyContext,
+  HostAgentRetryResponse,
   HostAgentScope,
   HostAgentSendResponse,
   HostAgentStateBoard,
@@ -48,6 +49,7 @@ import {
   type ManagerHelperDeps,
 } from './managerHelpers.js'
 import { runSingleHostMigrationIfNeeded } from './migration.js'
+import { HostPendingSeqs } from './pendingSeqs.js'
 import { ProposalStore, type CreateProposalInput } from './proposalStore.js'
 import { dispatchHostAgentRpc, type HostCronBridge } from './rpcDispatch.js'
 import {
@@ -60,12 +62,16 @@ import {
 import { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import { createHostToolsBackend } from './toolsBackend.js'
-import { executeHostTurn } from './turnRunner.js'
+import {
+  FailedHostTurnStore,
+  HostTurnRetryCancels,
+  effectiveModelChanged,
+  requireRetryableFailedTurn,
+} from './turnRetry.js'
+import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
 import type { HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 export type { HostCronBridge }
-
-const EMPTY_SEQ_SET: ReadonlySet<number> = new Set<number>()
 
 export interface HostAgentManagerOptions {
   brokerRoot: string
@@ -86,6 +92,8 @@ export interface HostAgentManagerOptions {
   logger?: Logger
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
+  /** 测试注入：轮次级自动重试退避与等待实现。 */
+  turnRetry?: Pick<ExecuteHostTurnDeps, 'retryDelaysMs' | 'retrySleep'>
 }
 
 export class HostAgentManager {
@@ -99,7 +107,9 @@ export class HostAgentManager {
   private readonly proposalLocks = new KeyedLock()
   private readonly turnStates = new Map<string, HostAgentTurnState>()
   private readonly activeAborts = new Map<string, AbortController>()
-  private readonly pendingSeqs = new Map<string, Set<number>>()
+  private readonly retryCancels = new HostTurnRetryCancels()
+  private readonly failedTurns: FailedHostTurnStore
+  private readonly pendingSeqs = new HostPendingSeqs()
   private abortGeneration = 0
   private activeTurnPromise: Promise<unknown> | null = null
   private readonly now: () => Date
@@ -111,6 +121,7 @@ export class HostAgentManager {
     this.logger = options.logger ?? silentLogger
     this.store = new HostAgentStore(options.brokerRoot)
     this.proposals = new ProposalStore(options.brokerRoot)
+    this.failedTurns = new FailedHostTurnStore(hostId => this.store.dirFor(hostId))
     this.confirmations = new TaskConfirmationStore(options.brokerRoot)
 
     try {
@@ -121,7 +132,6 @@ export class HostAgentManager {
     } catch (error) {
       this.logger.warn(`hostAgent single-host migration failed: ${String(error)}`)
     }
-
     this.taskBridge = new HostTaskBridge({
       brokerRoot: options.brokerRoot,
       getChat: options.getChat,
@@ -162,19 +172,6 @@ export class HostAgentManager {
 
   private projectFilterFor(scope: HostAgentScope): string | undefined {
     return scope.kind === 'project' ? normalizeProjectPath(scope.projectPath) : undefined
-  }
-
-  private addPendingSeq(hostId: string, seq: number): void {
-    const set = this.pendingSeqs.get(hostId) ?? new Set<number>()
-    set.add(seq)
-    this.pendingSeqs.set(hostId, set)
-  }
-
-  private removePendingSeq(hostId: string, seq: number): void {
-    const set = this.pendingSeqs.get(hostId)
-    if (set === undefined) return
-    set.delete(seq)
-    if (set.size === 0) this.pendingSeqs.delete(hostId)
   }
 
   private ensureDeviceMeta(): HostAgentMetaRecord {
@@ -224,6 +221,10 @@ export class HostAgentManager {
     const callerScope = this.assertManagedScope(input.scope)
     const effectiveMemTarget =
       input.memoryTarget !== undefined ? this.assertManagedScope(input.memoryTarget) : callerScope
+    const prevSelection = this.store.readMeta(DEVICE_HOST_ID)?.modelSelection
+    if (effectiveModelChanged(this.options.resolveLlmRoute, prevSelection, input.modelSelection)) {
+      this.retryCancels.cancel(DEVICE_HOST_ID) // 用户切换到实际不同的模型：立即取消本轮后续自动重试
+    }
     return configureDeviceHost(this.helperDeps(), {
       effectiveMemTarget,
       ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
@@ -294,48 +295,24 @@ export class HostAgentManager {
       this.confirmations.markReplied(replyTo.taskRef.chatId, entry.seq, nowIso)
       if (broadcastReplied) void this.broadcastDeviceState()
     }
-    this.addPendingSeq(DEVICE_HOST_ID, entry.seq)
+    this.pendingSeqs.add(DEVICE_HOST_ID, entry.seq)
     return { seq: entry.seq, ...(validated !== undefined ? { validated } : {}) }
   }
 
-  async sendUserMessage(
-    scopeInput: HostAgentScope,
-    text: string,
-    attachments?: readonly ChatAttachment[],
-    replyTo?: HostAgentReplyContext,
-  ): Promise<HostAgentSendResponse> {
+  async sendUserMessage(scopeInput: HostAgentScope, text: string, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext): Promise<HostAgentSendResponse> {
     if (this.stopped) throw new Error('HostAgentManager 已停止')
     const { seq, validated } = await this.enqueueUserEntry(scopeInput, text, attachments, replyTo, true)
-    void this.runTurn({
-      origin: 'user',
-      payloadText: text,
-      currentSeq: seq,
-      ...(validated !== undefined ? { attachments: validated } : {}),
-      ...(replyTo !== undefined ? { replyTo } : {}),
-    }).catch(error =>
+    void this.runTurn({ origin: 'user', payloadText: text, currentSeq: seq, ...(validated !== undefined ? { attachments: validated } : {}), ...(replyTo !== undefined ? { replyTo } : {}) }).catch(error =>
       this.logger.warn(`hostAgent user turn failed (${DEVICE_HOST_ID}): ${String(error)}`),
     )
     return { hostId: DEVICE_HOST_ID, acceptedSeq: seq }
   }
 
   /** 同步执行一轮用户对话并返回结构化结果（供集成测试与内部调用使用）。 */
-  async sendUserMessageAndWait(
-    scopeInput: HostAgentScope,
-    text: string,
-    parentSignal?: AbortSignal,
-    attachments?: readonly ChatAttachment[],
-    replyTo?: HostAgentReplyContext,
-  ): Promise<{ ok: boolean; text: string }> {
+  async sendUserMessageAndWait(scopeInput: HostAgentScope, text: string, parentSignal?: AbortSignal, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext): Promise<{ ok: boolean; text: string }> {
     if (this.stopped) return { ok: false, text: 'HostAgentManager 已停止' }
     const { seq, validated } = await this.enqueueUserEntry(scopeInput, text, attachments, replyTo, false)
-    return this.runTurn({
-      origin: 'user',
-      payloadText: text,
-      currentSeq: seq,
-      ...(parentSignal !== undefined ? { parentSignal } : {}),
-      ...(validated !== undefined ? { attachments: validated } : {}),
-      ...(replyTo !== undefined ? { replyTo } : {}),
-    })
+    return this.runTurn({ origin: 'user', payloadText: text, currentSeq: seq, ...(parentSignal !== undefined ? { parentSignal } : {}), ...(validated !== undefined ? { attachments: validated } : {}), ...(replyTo !== undefined ? { replyTo } : {}) })
   }
 
   abortTurn(scopeInput: HostAgentScope): void {
@@ -374,6 +351,22 @@ export class HostAgentManager {
       broadcastDeviceState: () => this.broadcastDeviceState(),
       runWithProposalLock: fn => this.proposalLocks.run(DEVICE_HOST_ID, fn),
     }
+  }
+
+  /** 手动重试最近一次彻底失败的轮次（按持久化的失败记录以原 origin/载荷重放）。 */
+  async retryLastFailedTurn(scopeInput: HostAgentScope): Promise<HostAgentRetryResponse> {
+    if (this.stopped) throw new Error('HostAgentManager 已停止')
+    this.assertManagedScope(scopeInput)
+    this.ensureDeviceMeta()
+    const failed = requireRetryableFailedTurn({
+      busy: this.turnStates.get(DEVICE_HOST_ID) === 'running' || this.pendingSeqs.has(DEVICE_HOST_ID),
+      failed: this.failedTurns.read(DEVICE_HOST_ID),
+    })
+    this.pendingSeqs.add(DEVICE_HOST_ID, failed.triggerSeq)
+    void this.runTurn({ origin: failed.origin, payloadText: failed.payloadText, currentSeq: failed.triggerSeq }).catch(error => {
+      this.logger.warn(`hostAgent retry turn failed (${DEVICE_HOST_ID}): ${String(error)}`)
+    })
+    return { hostId: DEVICE_HOST_ID, retriedSeq: failed.triggerSeq }
   }
 
   async compressNow(scopeInput: HostAgentScope): Promise<HostAgentCompressResponse> {
@@ -491,7 +484,7 @@ export class HostAgentManager {
       {
         ...this.helperDeps(),
         ensureMeta: () => this.ensureDeviceMeta(),
-        addPendingSeq: (id, seq) => this.addPendingSeq(id, seq),
+        addPendingSeq: (id, seq) => this.pendingSeqs.add(id, seq),
         runEventTurn: async turnInput => {
           await this.runTurn({ origin: 'event', ...turnInput })
         },
@@ -567,13 +560,19 @@ export class HostAgentManager {
             emit: (id, s, ev) => this.emit(id, s, ev),
             setTurnState: (id, st) => this.turnStates.set(id, st),
             getTurnState: id => this.turnStates.get(id),
-            getPendingSeqs: id => this.pendingSeqs.get(id) ?? EMPTY_SEQ_SET,
+            getPendingSeqs: id => this.pendingSeqs.get(id),
+            clearPendingSeq: (id, seq) => this.pendingSeqs.remove(id, seq),
             registerAbort: (id, ctrl) => this.activeAborts.set(id, ctrl),
             clearAbort: (id, ctrl) => {
               if (this.activeAborts.get(id) === ctrl) this.activeAborts.delete(id)
             },
-            ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
-            ...(this.options.streamImpl ? { streamImpl: this.options.streamImpl } : {}),
+            ...(this.options.fetchImpl !== undefined ? { fetchImpl: this.options.fetchImpl } : {}),
+            ...(this.options.streamImpl !== undefined ? { streamImpl: this.options.streamImpl } : {}),
+            ...this.options.turnRetry,
+            registerRetryCancel: (id, ctrl) => this.retryCancels.register(id, ctrl),
+            clearRetryCancel: (id, ctrl) => this.retryCancels.clear(id, ctrl),
+            recordFailedTurn: (id, record) => this.failedTurns.write(id, record),
+            clearFailedTurn: id => this.failedTurns.clear(id),
           },
           {
             hostId: DEVICE_HOST_ID,
@@ -598,7 +597,7 @@ export class HostAgentManager {
       })
       return { ok: res.ok, text: res.text }
     } finally {
-      this.removePendingSeq(DEVICE_HOST_ID, input.currentSeq)
+      this.pendingSeqs.remove(DEVICE_HOST_ID, input.currentSeq)
       if (!aborted && this.abortGeneration === turnGen) {
         this.eventBus.notifyIdle(DEVICE_HOST_ID)
       }
@@ -617,6 +616,7 @@ export class HostAgentManager {
         sendUserMessage: (scope, text, attachments, replyTo) =>
           this.sendUserMessage(scope, text, attachments, replyTo),
         abortTurn: scope => this.abortTurnAndWait(scope),
+        retryLastFailedTurn: scope => this.retryLastFailedTurn(scope),
         compressNow: scope => this.compressNow(scope),
         dismissConfirmation: chatId => this.dismissConfirmation(chatId),
         listProposals: (scope, status, projectPath) => this.listProposals(scope, status, projectPath),
