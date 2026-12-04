@@ -2,7 +2,11 @@ import type { AgentConfig, Skill } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
 import { emptyAgentConfig } from './index'
-import { withoutSkillSource } from './skillSources'
+import {
+  isDeviceExclusiveSkillSource,
+  withNewSkillSource,
+  withoutSkillSource,
+} from './skillSources'
 
 function makeSkill(id: string, sourceId?: string): Skill {
   return {
@@ -75,5 +79,32 @@ describe('withoutSkillSource', () => {
     const afterRemoveAll = withoutSkillSource(next, 'repo-b')
     expect(afterRemoveAll.skillSources).toBeUndefined()
     expect(afterRemoveAll.skills.map(s => s.id)).toEqual(['manual-1'])
+  })
+})
+
+describe('withNewSkillSource & isDeviceExclusiveSkillSource', () => {
+  it('prefills devices and syncDeviceId when deviceId is provided and detects exclusive sources', () => {
+    const base = emptyAgentConfig('2026-04-01T00:00:00.000Z')
+    const globalAdded = withNewSkillSource(base)
+    const globalSource = globalAdded.config.skillSources?.[0]
+    expect(globalSource?.devices).toBeUndefined()
+    expect(globalSource?.syncDeviceId).toBeUndefined()
+    expect(globalSource?.defaultEngines.agy?.enabled).toBe(true)
+    expect(isDeviceExclusiveSkillSource(globalSource!, 'dev-a')).toBe(false)
+
+    const deviceAdded = withNewSkillSource(globalAdded.config, { deviceId: 'dev-a' })
+    const exclusiveSource = deviceAdded.config.skillSources?.[1]
+    expect(exclusiveSource?.devices).toEqual(['dev-a'])
+    expect(exclusiveSource?.syncDeviceId).toBe('dev-a')
+    expect(exclusiveSource?.defaultEngines).toEqual({
+      claude: { enabled: true },
+      codex: { enabled: true },
+      opencode: { enabled: true },
+      agy: { enabled: true },
+    })
+    expect(isDeviceExclusiveSkillSource(exclusiveSource!, 'dev-a')).toBe(true)
+    expect(isDeviceExclusiveSkillSource(exclusiveSource!, 'dev-b')).toBe(false)
+    expect(isDeviceExclusiveSkillSource({ devices: ['dev-a', 'dev-b'] }, 'dev-a')).toBe(false)
+    expect(isDeviceExclusiveSkillSource({ devices: [] }, 'dev-a')).toBe(false)
   })
 })

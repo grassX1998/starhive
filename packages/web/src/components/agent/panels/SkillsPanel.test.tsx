@@ -327,5 +327,194 @@ describe('agentConfig.v6 SkillsPanel & SkillSourcesSection interactions', () => 
     const afterRestore = runPatched(patch4, afterUnmask)
     expect(afterRestore.deviceOverrides['dev-a']).toBeUndefined()
   })
+
+  it('allows adding and fully editing a device-exclusive skill repo source directly in single-device scope', () => {
+    const emptyCfg = emptyAgentConfig('2026-04-01T00:00:00.000Z')
+
+    // 1. 单设备视角空态：顶栏与空态卡片的「新增仓库源」按钮均可点击
+    const emptyPatch = vi.fn()
+    const syncSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      changed: true,
+      rev: 2,
+      added: 1,
+      updated: 0,
+      removed: 0,
+      total: 1,
+    })
+    const { rerender } = render(
+      <SkillsPanel
+        {...makeCtx(emptyCfg, '__skill_sources__', {
+          scope: 'dev-a',
+          host: 'alpha-host',
+          patch: emptyPatch,
+          api: { syncAgentConfigSkillSource: syncSpy } as unknown as AgentPanelContext['api'],
+        })}
+      />,
+    )
+    expect(screen.getByText(/可在此直接新增仅本机订阅的仓库源/)).toBeTruthy()
+    const addButtons = screen.getAllByRole('button', { name: /新增仓库源/ })
+    expect(addButtons).toHaveLength(2)
+    for (const btn of addButtons) {
+      expect((btn as HTMLButtonElement).disabled).toBe(false)
+    }
+
+    // 点击空态卡片「新增仓库源」：自动预填 devices=['dev-a']、syncDeviceId='dev-a' 与含 agy 的默认引擎
+    fireEvent.click(addButtons[1]!)
+    const afterAdd = runPatched(emptyPatch, emptyCfg)
+    expect(afterAdd.skillSources).toHaveLength(1)
+    const created = afterAdd.skillSources![0]!
+    expect(created.devices).toEqual(['dev-a'])
+    expect(created.syncDeviceId).toBe('dev-a')
+    expect(created.defaultEngines.agy?.enabled).toBe(true)
+
+    // 2. 渲染新建的当前设备专属源：展示「本机专属」徽章，全部表单控件与删除均可用
+    const editPatch = vi.fn()
+    rerender(
+      <SkillsPanel
+        {...makeCtx(afterAdd, '__skill_sources__', {
+          scope: 'dev-a',
+          host: 'alpha-host',
+          patch: editPatch,
+          api: { syncAgentConfigSkillSource: syncSpy } as unknown as AgentPanelContext['api'],
+        })}
+      />,
+    )
+    expect(screen.getByText('本机专属')).toBeTruthy()
+    const topAddBtn = screen.getByRole('button', { name: /新增仓库源/ }) as HTMLButtonElement
+    expect(topAddBtn.disabled).toBe(false)
+
+    const nameInput = screen.getByLabelText(`名称 ${created.id}`) as HTMLInputElement
+    const urlInput = screen.getByLabelText(`仓库地址 ${created.id}`) as HTMLInputElement
+    const refInput = screen.getByLabelText(`分支 / Tag ${created.id}`) as HTMLInputElement
+    const subdirInput = screen.getByLabelText(`子目录 ${created.id}`) as HTMLInputElement
+    const syncDeviceSelect = screen.getByLabelText(`执行拉取节点 ${created.id}`) as HTMLSelectElement
+    const autoSyncSelect = screen.getByLabelText(`自动轮询同步 ${created.id}`) as HTMLSelectElement
+    const deleteBtn = screen.getByRole('button', {
+      name: `移除此仓库源 ${created.name}`,
+    }) as HTMLButtonElement
+
+    expect(nameInput.disabled).toBe(false)
+    expect(urlInput.disabled).toBe(false)
+    expect(refInput.disabled).toBe(false)
+    expect(subdirInput.disabled).toBe(false)
+    expect(syncDeviceSelect.disabled).toBe(false)
+    expect(syncDeviceSelect.value).toBe('dev-a')
+    expect(autoSyncSelect.disabled).toBe(false)
+    expect(deleteBtn.disabled).toBe(false)
+
+    // 输入名称、仓库地址、分支、子目录均可正常写入配置
+    fireEvent.change(nameInput, { target: { value: 'alpha-private' } })
+    let updated = runPatched(editPatch, afterAdd)
+    fireEvent.change(urlInput, { target: { value: 'https://git.internal/alpha/skills.git' } })
+    updated = runPatched(editPatch, updated)
+    fireEvent.change(refInput, { target: { value: 'release' } })
+    updated = runPatched(editPatch, updated)
+    fireEvent.change(subdirInput, { target: { value: 'custom-skills' } })
+    updated = runPatched(editPatch, updated)
+
+    expect(updated.skillSources?.[0]).toMatchObject({
+      name: 'alpha-private',
+      url: 'https://git.internal/alpha/skills.git',
+      ref: 'release',
+      subdir: 'custom-skills',
+      devices: ['dev-a'],
+      syncDeviceId: 'dev-a',
+    })
+
+    // 填写 URL 并保存（dirty=false）后，单设备视角可直接点击「立即同步」
+    rerender(
+      <SkillsPanel
+        {...makeCtx(updated, '__skill_sources__', {
+          scope: 'dev-a',
+          host: 'alpha-host',
+          dirty: false,
+          api: { syncAgentConfigSkillSource: syncSpy } as unknown as AgentPanelContext['api'],
+        })}
+      />,
+    )
+    const syncBtn = screen.getByRole('button', { name: /立即同步/ }) as HTMLButtonElement
+    expect(syncBtn.disabled).toBe(false)
+    fireEvent.click(syncBtn)
+    expect(syncSpy).toHaveBeenCalledWith(created.id)
+  })
+
+  it('protects global and multi-device shared sources in single-device scope while allowing subscribe, sync, and switch-to-global', () => {
+    const config: AgentConfig = {
+      ...emptyAgentConfig('2026-04-01T00:00:00.000Z'),
+      skillSources: [
+        {
+          id: 'global-shared',
+          name: 'global-shared',
+          url: 'https://git.example.com/global/skills.git',
+          defaultEngines: ENGINES_ALL,
+        },
+        {
+          id: 'multi-shared',
+          name: 'multi-shared',
+          url: 'https://git.example.com/multi/skills.git',
+          defaultEngines: ENGINES_ALL,
+          devices: ['dev-a', 'dev-b'],
+        },
+      ],
+    }
+
+    const patch = vi.fn()
+    const onChangeScope = vi.fn()
+    const syncSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      changed: false,
+      rev: 1,
+      added: 0,
+      updated: 0,
+      removed: 0,
+      total: 0,
+    })
+
+    render(
+      <SkillsPanel
+        {...makeCtx(config, '__skill_sources__', {
+          scope: 'dev-a',
+          host: 'alpha-host',
+          patch,
+          onChangeScope,
+          api: { syncAgentConfigSkillSource: syncSpy } as unknown as AgentPanelContext['api'],
+        })}
+      />,
+    )
+
+    // 共享源元数据输入框与删除按钮仍受保护禁用
+    expect((screen.getByLabelText('名称 global-shared') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByLabelText('仓库地址 global-shared') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByLabelText('名称 multi-shared') as HTMLInputElement).disabled).toBe(true)
+    expect(
+      (screen.getByRole('button', { name: '移除此仓库源 global-shared' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true)
+    expect(
+      (screen.getByRole('button', { name: '移除此仓库源 multi-shared' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true)
+
+    // 展示「本机已订阅」徽章，提供取消本机订阅、立即同步与切换到全局编辑按钮
+    expect(screen.getAllByText('本机已订阅')).toHaveLength(2)
+    const unsubBtns = screen.getAllByRole('button', { name: '取消本机订阅' })
+    expect(unsubBtns).toHaveLength(2)
+    fireEvent.click(unsubBtns[0]!)
+    const afterUnsub = runPatched(patch, config)
+    expect(afterUnsub.skillSources?.find(s => s.id === 'global-shared')?.devices).toEqual(['dev-b'])
+
+    const syncBtns = screen.getAllByRole('button', { name: /立即同步/ })
+    expect(syncBtns).toHaveLength(2)
+    expect((syncBtns[0] as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(syncBtns[0]!)
+    expect(syncSpy).toHaveBeenCalledWith('global-shared')
+
+    // 顶栏提示条 + 两张共享源卡片均有「切换到全局编辑」按钮
+    const switchBtns = screen.getAllByRole('button', { name: '切换到全局编辑' })
+    expect(switchBtns.length).toBeGreaterThanOrEqual(3)
+    fireEvent.click(switchBtns[1]!)
+    expect(onChangeScope).toHaveBeenCalledWith('global')
+  })
 })
 

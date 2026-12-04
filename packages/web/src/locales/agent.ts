@@ -393,6 +393,14 @@ export const AGENT_UI = {
     sourcesEmptyTitle: '还没有配置 Git 仓库源',
     sourcesEmptyBody:
       '添加包含 skills/<name>/SKILL.md（及 scripts/、references/）的 Git 仓库后，支持一键同步与定时轮询，按订阅范围自动下发到目标节点和已启用引擎。',
+    sourcesEmptyBodyDevice: (host: string): string =>
+      `可在此直接新增仅 ${host} 订阅并由本机拉取的 Git 仓库源，或在全局范围管理所有设备共享的仓库源。`,
+    sourcesDeviceBannerBody:
+      '可在此直接新增仅本机订阅的仓库源，或管理本机对全局仓库源的订阅；多设备共享源的仓库地址与凭据请切换到全局范围编辑。',
+    sourcesExclusiveTag: '本机专属',
+    sourcesAddedToastGlobal: '已添加仓库源，请填写仓库地址并保存后同步',
+    sourcesAddedToastDevice: (host: string): string =>
+      `已为 ${host} 添加专属仓库源，请填写仓库地址并保存后同步`,
     sourcesAdd: '新增仓库源',
     sourcesName: '名称',
     sourcesNamePlaceholder: '例如 team-skills',
