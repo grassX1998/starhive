@@ -350,6 +350,7 @@ export interface HostLifecycleHooks {
   republishEvent: (event: HostControlEvent) => void
   getActivePromises: () => readonly Promise<unknown>[]
   abortAllActive: () => void
+  onFlushQueuesForDrain?: () => void
   onFinalizeStop: () => void
 }
 
@@ -462,7 +463,10 @@ export class HostAgentLifecycle {
     this.drainPromise = executeHostDrain(opts, {
       beginDrain: reason => this.beginDrain(reason),
       getActivePromises: this.hooks.getActivePromises,
-      flushEventBusAndQueues: () => this.flushToDisk(),
+      flushEventBusAndQueues: () => {
+        this.flushToDisk()
+        this.hooks.onFlushQueuesForDrain?.()
+      },
       abortAllForShutdown: reason => {
         this.interruptReason = reason
         this.hooks.abortAllActive()

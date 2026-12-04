@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import {
   ChatSummaryChangeTracker,
   hasEnginesV2,
+  hasHostAgentQueueV1,
   hasHostAgentV1,
   hasHostAgentV2,
   hasMeshV1,
@@ -382,6 +383,7 @@ export class DeviceRuntime {
     let delivered = false
     for (const session of this.sessions) {
       if (session.isClosed || !hasHostAgentV1(session.negotiated)) continue
+      if (body.event.type === 'queue' && !hasHostAgentQueueV1(session.negotiated)) continue
       const projected = hasHostAgentV2(session.negotiated)
         ? body
         : projectHostAgentEventWithoutV2(body)

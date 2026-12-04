@@ -108,6 +108,7 @@ export interface GitManager {
   fetch(input: BrokerReqBody<'git.fetch'>): Promise<void>
   push(input: BrokerReqBody<'git.push'>): Promise<BrokerResBody<'git.push'>>
   resolveMainRepoRoot?(rootPath: string): Promise<string | null>
+  initRepo?(rootPath: string): Promise<{ initialized: boolean; createdInitialCommit: boolean; branch?: string }>
   inspectDirectory?(projectPath: string): Promise<GitDirectoryInspection>
   initProject?(input: GitInitProjectInput): Promise<GitInitProjectResult>
   mergeLocal?(input: GitMergeLocalInput): Promise<BrokerResBody<'task.mergeLocal'>>
@@ -634,6 +635,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     fetch: remoteOps.fetchRemote,
     push: remoteOps.pushRemote,
     resolveMainRepoRoot: remoteOps.resolveMainRepoRoot,
+    initRepo: remoteOps.initRepo,
     inspectDirectory: localOps.inspectDirectory,
     initProject: localOps.initProject,
     mergeLocal: localOps.mergeLocal,

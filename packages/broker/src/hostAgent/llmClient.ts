@@ -30,6 +30,14 @@ export class HostLlmError extends Error {
 
 export type HostLlmFetch = typeof fetch
 
+/** Anthropic Messages API 请求体中的 content 块（序列化用，仅内部使用）。 */
+type AnthropicContentBlock = Record<string, unknown>
+
+interface AnthropicMessage {
+  role: 'user' | 'assistant'
+  content: string | AnthropicContentBlock[]
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -75,34 +83,51 @@ function parseToolInputJson(raw: string, toolName: string): Record<string, unkno
   return parsed
 }
 
+function appendAnthropicUserContent(
+  out: AnthropicMessage[],
+  content: string | AnthropicContentBlock[],
+): void {
+  const last = out[out.length - 1]
+  if (last === undefined || last.role !== 'user') {
+    out.push({ role: 'user', content })
+    return
+  }
+  // 相邻 user 消息合并，避免违反 Anthropic 的 user/assistant 交替约束（如 tool_result 后紧跟插话）。
+  const prev: AnthropicContentBlock[] =
+    typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : last.content
+  const next: AnthropicContentBlock[] =
+    typeof content === 'string' ? [{ type: 'text', text: content }] : content
+  last.content = [...prev, ...next]
+}
+
 function buildAnthropicMessages(messages: readonly LlmMessage[]): unknown[] {
-  const out: unknown[] = []
+  const out: AnthropicMessage[] = []
   for (const msg of messages) {
     if (msg.role === 'user') {
       if (msg.images !== undefined && msg.images.length > 0) {
-        const blocks: unknown[] = msg.images.map(img => ({
+        const blocks: AnthropicContentBlock[] = msg.images.map(img => ({
           type: 'image',
           source: { type: 'base64', media_type: img.mimeType, data: img.base64Data },
         }))
         if (msg.content.trim().length > 0) {
           blocks.push({ type: 'text', text: msg.content })
         }
-        out.push({ role: 'user', content: blocks })
+        appendAnthropicUserContent(out, blocks)
       } else {
-        out.push({ role: 'user', content: msg.content.length > 0 ? msg.content : ' ' })
+        appendAnthropicUserContent(out, msg.content.length > 0 ? msg.content : ' ')
       }
     } else if (msg.role === 'user_tool_results') {
-      out.push({
-        role: 'user',
-        content: msg.results.map(result => ({
+      appendAnthropicUserContent(
+        out,
+        msg.results.map(result => ({
           type: 'tool_result',
           tool_use_id: result.callId,
           content: result.content.length > 0 ? result.content : '(empty)',
           ...(result.isError ? { is_error: true } : {}),
         })),
-      })
+      )
     } else {
-      const blocks: unknown[] = []
+      const blocks: AnthropicContentBlock[] = []
       if (msg.text.length > 0) {
         blocks.push({ type: 'text', text: msg.text })
       }

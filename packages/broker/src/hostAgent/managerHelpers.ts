@@ -8,6 +8,7 @@ import type {
   HostAgentModelSelection,
   HostAgentProposalApproveResponse,
   HostAgentProposalRejectResponse,
+  HostAgentReplyContext,
   HostAgentScope,
   HostAgentStateBoard,
   HostAgentStreamEvent,
@@ -18,25 +19,34 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import { buildHostPreviewText } from './attachments.js'
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import type { GitManager } from '../git/runner.js'
+import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { buildDeterministicSpanSummary, buildPrunedLlmMessages, mergeCompressionSpan } from './contextPruner.js'
 import { syncSubtaskEventToHosts } from './decisionSync.js'
 import { formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
 import type { ProposalStore, CreateProposalInput } from './proposalStore.js'
+import { HOST_STEER_PREFIX, type DrainedSteerEntry } from './queueOrchestrator.js'
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
+import type { HostToolsBackend } from './tools.js'
+import { createHostToolsBackend } from './toolsBackend.js'
+import type { HostSteerDrainResult, HostSteerSegment, LlmImageBlock } from './types.js'
 
 export interface ManagerHelperDeps {
   store: HostAgentStore
   proposals: ProposalStore
+  confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
+  ensureMeta: () => HostAgentMetaRecord
   listManagedProjects: () => string[]
-  listCrons: () => readonly CronJob[]
+  listCrons: () => CronJob[]
   resolveLlmRoute: (
-    sel: HostAgentMetaRecord['modelSelection'],
+    sel?: HostAgentMetaRecord['modelSelection'],
   ) => { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
   getTurnState: (hostId: string) => HostAgentTurnState | undefined
   now: () => Date
@@ -417,4 +427,185 @@ export function forwardRemoteStatusToDeviceHost(
       }
     })
     .catch(() => undefined)
+}
+
+/** 队列出队 / 插话排水时同步落用户条目（不登记 pendingSeq），支持附件与引用回复。 */
+export function appendDeviceQueueUserEntry(
+  deps: {
+    ensureMeta: () => HostAgentMetaRecord
+    store: HostAgentStore
+    confirmations: TaskConfirmationStore
+    now: () => Date
+    emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
+    broadcastDeviceState: () => Promise<void>
+  },
+  text: string,
+  attachments?: readonly ChatAttachment[],
+  replyTo?: HostAgentReplyContext,
+  broadcastReplied = true,
+): number {
+  const meta = deps.ensureMeta()
+  const nowIso = deps.now().toISOString()
+  const entry = deps.store.appendTranscriptEntry(meta, {
+    at: nowIso,
+    kind: 'user',
+    text,
+    ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}),
+    ...(replyTo !== undefined ? { replyTo } : {}),
+  })
+  deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
+  if (replyTo?.taskRef !== undefined) {
+    deps.confirmations.markReplied(replyTo.taskRef.chatId, entry.seq, nowIso)
+    if (broadcastReplied) void deps.broadcastDeviceState()
+  }
+  return entry.seq
+}
+
+/** 插话边界处把已产生的助手输出段（文本 / 思考 / 工具调用）落盘为独立 assistant 条目。 */
+export function appendDeviceAssistantSegment(
+  deps: {
+    ensureMeta: () => HostAgentMetaRecord
+    store: HostAgentStore
+    now: () => Date
+    emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
+  },
+  segment: HostSteerSegment,
+): void {
+  const meta = deps.ensureMeta()
+  const entry = deps.store.appendTranscriptEntry(meta, {
+    at: deps.now().toISOString(),
+    kind: 'assistant',
+    text: segment.text,
+    ...(segment.reasoning !== undefined && segment.reasoning.length > 0
+      ? { reasoning: segment.reasoning }
+      : {}),
+    ...(segment.toolCalls.length > 0 ? { toolCalls: [...segment.toolCalls] } : {}),
+    origin: 'user',
+  })
+  deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
+}
+
+/** 把排水出的插话条目组装为可注入 LLM 的文本与图片块。 */
+export async function buildDrainedSteerResult(drained: {
+  entries: readonly DrainedSteerEntry[]
+  segmented: boolean
+}): Promise<HostSteerDrainResult> {
+  const texts: string[] = []
+  let imagesByIndex: Map<number, readonly LlmImageBlock[]> | undefined
+  for (let i = 0; i < drained.entries.length; i += 1) {
+    const entry = drained.entries[i]!
+    const parts: string[] = []
+    if (entry.replyTo !== undefined) {
+      const refPart =
+        entry.replyTo.taskRef !== undefined
+          ? `（关联任务 chatId=${entry.replyTo.taskRef.chatId}「${entry.replyTo.taskRef.title}」）`
+          : ''
+      parts.push(`【引用回复 #${entry.replyTo.replyToSeq}${refPart}】> ${entry.replyTo.quotedExcerpt}`)
+    }
+    if (entry.text.length > 0) parts.push(entry.text)
+    if (entry.attachments !== undefined && entry.attachments.length > 0) {
+      const { blocks, missingNotes } = await loadHostImageBlocks(entry.attachments)
+      if (blocks.length > 0) {
+        imagesByIndex ??= new Map()
+        imagesByIndex.set(i, blocks)
+      }
+      if (missingNotes.length > 0) parts.push(...missingNotes)
+      if (entry.text.trim().length === 0 && blocks.length > 0) {
+        parts.push('（请结合附带图片分析并答复）')
+      }
+    }
+    texts.push(`${HOST_STEER_PREFIX}${parts.join('\n')}`)
+  }
+  return {
+    texts,
+    ...(imagesByIndex !== undefined ? { imagesByIndex } : {}),
+    segmented: drained.segmented,
+  }
+}
+
+export function buildDeviceToolsBackend(
+  deps: {
+    brokerRoot: string
+    homeDir?: string
+    extraAllowedProjectRoots?: readonly string[]
+    store: HostAgentStore
+    proposals: ProposalStore
+    confirmations: TaskConfirmationStore
+    taskBridge: HostTaskBridge
+    now: () => Date
+    listManagedProjects: () => string[]
+    localProjects?: LocalProjectsStore | null
+    getGit?: () => GitManager | undefined
+    getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
+    onAgentConfigChanged?: (rev: number) => void
+    onProjectRegistered?: (projectPath: string) => Promise<void> | void
+    getCronBridge: () => {
+      list: (scope?: HostAgentScope) => { jobs: CronJob[]; recentRuns: unknown[] }
+      upsert: (input: never, callerScope?: HostAgentScope) => CronJob
+      toggle: (jobId: string, enabled: boolean, callerScope?: HostAgentScope) => CronJob
+      delete: (jobId: string, callerScope?: HostAgentScope) => HostAgentScope | null
+      runNow: (jobId: string, callerScope?: HostAgentScope) => Promise<unknown>
+      countEnabled: (scope?: HostAgentScope) => number
+    } | null
+    emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
+    approveProposal: (input: {
+      scope: HostAgentScope
+      proposalId: string
+      userNote?: string
+      engine?: HostProposal['suggestedEngine']
+      model?: string
+    }) => Promise<HostAgentProposalApproveResponse>
+    rejectProposal: (input: {
+      scope: HostAgentScope
+      proposalId: string
+      reason?: string
+      dismissPermanently?: boolean
+    }) => Promise<HostAgentProposalRejectResponse>
+    configureAgent: (input: {
+      scope: HostAgentScope
+      memory?: string
+      memoryTarget?: HostAgentScope
+    }) => Promise<unknown>
+  },
+  hooks?: {
+    onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
+    onTaskArchived?: (chatId: string) => void
+  },
+): HostToolsBackend {
+  return createHostToolsBackend({
+    brokerRoot: deps.brokerRoot,
+    ...(deps.homeDir !== undefined ? { homeDir: deps.homeDir } : {}),
+    ...(deps.extraAllowedProjectRoots !== undefined
+      ? { extraAllowedProjectRoots: deps.extraAllowedProjectRoots }
+      : {}),
+    store: deps.store,
+    proposals: deps.proposals,
+    confirmations: deps.confirmations,
+    taskBridge: deps.taskBridge,
+    now: deps.now,
+    listManagedProjects: deps.listManagedProjects,
+    localProjects: deps.localProjects ?? null,
+    ...(deps.getGit !== undefined ? { getGit: deps.getGit } : {}),
+    ...(deps.getWorkspaceAgentConfig !== undefined
+      ? { getWorkspaceAgentConfig: deps.getWorkspaceAgentConfig }
+      : {}),
+    ...(deps.onAgentConfigChanged !== undefined
+      ? { onAgentConfigChanged: deps.onAgentConfigChanged }
+      : {}),
+    ...(deps.onProjectRegistered !== undefined
+      ? { onProjectRegistered: deps.onProjectRegistered }
+      : {}),
+    getCronBridge: deps.getCronBridge as never,
+    emit: deps.emit,
+    approveProposal: deps.approveProposal,
+    rejectProposal: deps.rejectProposal,
+    configureMemory: async (scope, content, memoryTarget) => {
+      await deps.configureAgent({ scope, memory: content, ...(memoryTarget ? { memoryTarget } : {}) })
+      return memoryTarget?.kind === 'project'
+        ? deps.store.readProjectMemory(memoryTarget.projectPath)
+        : deps.store.readMemory(DEVICE_HOST_ID)
+    },
+    ...(hooks?.onTaskConfirmationTouched ? { onTaskConfirmationTouched: hooks.onTaskConfirmationTouched } : {}),
+    ...(hooks?.onTaskArchived ? { onTaskArchived: hooks.onTaskArchived } : {}),
+  })
 }

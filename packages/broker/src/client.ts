@@ -166,6 +166,8 @@ export class BrokerClient {
       hostname: cfg.hostname,
       root: cfg.root,
       localProjects: this.localProjects,
+      getWorkspaceAgentConfig: () => this.zh?.workspaceAgentConfig ?? null,
+      onAgentConfigChanged: rev => this.localWebService?.notifyAgentConfigChanged(rev),
       getMeshPeerPool: () => this.localWebService?.peerPool ?? this.subtaskPeerPool,
       getWorkspaceBlob: sha => this.workspace?.store.blobs.get(sha),
       tmuxManaged: cfg.tmuxManaged,

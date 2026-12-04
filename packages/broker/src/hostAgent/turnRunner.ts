@@ -1,17 +1,7 @@
 import type {
-  ChatAttachment,
-  CronJob,
-  HostAgentModelSelection,
-  HostAgentReplyContext,
-  HostAgentScope,
-  HostAgentStateBoard,
-  HostAgentStreamEvent,
-  HostAgentSummary,
-  HostAgentTaskRef,
-  HostAgentToolCallInfo,
-  HostAgentTranscriptEntry,
-  HostAgentTurnState,
-  HostProposal,
+  ChatAttachment, CronJob, HostAgentModelSelection, HostAgentReplyContext, HostAgentScope,
+  HostAgentStateBoard, HostAgentStreamEvent, HostAgentSummary, HostAgentTaskRef,
+  HostAgentToolCallInfo, HostAgentTranscriptEntry, HostAgentTurnState, HostProposal,
   TaskConfirmationCategory,
 } from '@starhive/protocol'
 
@@ -53,7 +43,13 @@ import {
   type FailedHostTurnRecord,
 } from './turnRetry.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
-import type { HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
+import type {
+  HostSteerDrainResult,
+  HostSteerSegment,
+  HostTurnOrigin,
+  LlmStreamRequest,
+  LlmStreamResponse,
+} from './types.js'
 
 export interface ExecuteHostTurnDeps {
   store: HostAgentStore
@@ -86,6 +82,11 @@ export interface ExecuteHostTurnDeps {
   getTurnState: (hostId: string) => HostAgentTurnState | undefined
   getPendingSeqs?: (hostId: string) => ReadonlySet<number>
   clearPendingSeq?: (hostId: string, seq: number) => void
+  /** 运行中插话排水（仅 origin==='user' 的 turn 使用）。 */
+  drainSteerMessages?: (
+    hostId: string,
+    segment: HostSteerSegment,
+  ) => HostSteerDrainResult | Promise<HostSteerDrainResult>
   registerAbort: (hostId: string, ctrl: AbortController) => void
   clearAbort: (hostId: string, ctrl: AbortController) => void
   fetchImpl?: HostLlmFetch
@@ -211,17 +212,10 @@ export async function executeHostTurn(
   },
 ): Promise<{ ok: boolean; text: string; aborted?: boolean }> {
   const {
-    hostId,
-    scope,
-    origin,
-    payloadText,
-    attachments,
-    replyTo,
-    triggerEvents,
-    currentSeq,
-    parentSignal,
-    resumeFrom,
+    hostId, scope, origin, payloadText, attachments, replyTo,
+    triggerEvents, currentSeq, parentSignal, resumeFrom,
   } = input
+  const drainSteer = deps.drainSteerMessages
   if (deps.isStopped()) return { ok: false, text: 'HostAgentManager 已停止' }
   if (deps.isDraining?.() === true && parentSignal === undefined) {
     deps.deferPendingTurn?.({
@@ -378,6 +372,9 @@ export async function executeHostTurn(
       ...(priorMutation ? { disallowMutationTools: true } : {}),
       ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
       ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
+      ...(origin === 'user' && drainSteer !== undefined
+        ? { drainSteerMessages: (segment: HostSteerSegment) => drainSteer(hostId, segment) }
+        : {}),
       retry: {
         delaysMs: deps.retryDelaysMs ?? HOST_TURN_RETRY_DELAYS_MS,
         isRetryable: isRetryableHostTurnError,
@@ -474,15 +471,23 @@ export async function executeHostTurn(
     }
     const relatedTasks = [...relatedById.values()].slice(0, 16)
 
+    // loop 返回后到 turn_end 之间用户点了停止：统一以信号为准。
+    const aborted = loopRes.aborted || abortController.signal.aborted
+    const finalText =
+      loopRes.tailText.length > 0 ? loopRes.tailText : aborted ? '（已中止）' : '（已完成）'
+    const finalToolCalls =
+      loopRes.tailToolCalls.length === loopRes.toolCalls.length
+        ? mergeRecoveryToolCalls(priorToolCalls, loopRes.tailToolCalls)
+        : [...loopRes.tailToolCalls]
     const nowIso = deps.now().toISOString()
     const assistantEntry = deps.store.appendTranscriptEntry(meta, {
       at: nowIso,
       kind: 'assistant',
-      text: loopRes.text || (loopRes.aborted ? '（已中止）' : '（已完成）'),
-      ...(loopRes.reasoning !== undefined && loopRes.reasoning.length > 0
-        ? { reasoning: loopRes.reasoning }
+      text: finalText,
+      ...(loopRes.tailReasoning !== undefined && loopRes.tailReasoning.length > 0
+        ? { reasoning: loopRes.tailReasoning }
         : {}),
-      ...(latestToolCalls.length > 0 ? { toolCalls: latestToolCalls } : {}),
+      ...(finalToolCalls.length > 0 ? { toolCalls: finalToolCalls } : {}),
       usage: loopRes.usage,
       origin,
       ...(relatedTasks.length > 0 ? { relatedTasks } : {}),
@@ -492,7 +497,7 @@ export async function executeHostTurn(
     deps.clearFailedTurn?.(hostId)
 
     // 更新待确认 Task 状态机（绑定 reportSeq / 推进 replied -> resolved）
-    if (!loopRes.aborted) {
+    if (!aborted) {
       for (const [cid, st] of touchedConfirmations.entries()) {
         if (st === 'awaiting_confirmation') {
           deps.confirmations.attachReportSeq(cid, assistantEntry.seq, nowIso)
@@ -573,7 +578,7 @@ export async function executeHostTurn(
     deps.emit(hostId, scope, {
       type: 'turn_end',
       usage: loopRes.usage,
-      ...(loopRes.aborted ? { aborted: true } : {}),
+      ...(aborted ? { aborted: true } : {}),
     })
     const latestBoard = await deps.taskBridge.buildStateBoard(scope)
     deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
@@ -582,9 +587,9 @@ export async function executeHostTurn(
       summary: await deps.buildSummary(updatedMeta, latestBoard),
     })
     return {
-      ok: !loopRes.aborted,
+      ok: !aborted,
       text: loopRes.text,
-      ...(loopRes.aborted ? { aborted: true } : {}),
+      ...(aborted ? { aborted: true } : {}),
     }
   } catch (error) {
     const shutdownReason = deps.getShutdownInterruptReason?.() ?? null

@@ -9,6 +9,7 @@ import type {
   HostAgentCronRunNowResponse,
   HostAgentCronToggleResponse,
   HostAgentCronUpsertResponse,
+  HostAgentDelivery,
   HostAgentGetResponse,
   HostAgentHistoryResponse,
   HostAgentListResponse,
@@ -16,6 +17,7 @@ import type {
   HostAgentProposalApproveResponse,
   HostAgentProposalRejectResponse,
   HostAgentProposalsListResponse,
+  HostAgentQueueEditResponse,
   HostAgentReplyContext,
   HostAgentRetryResponse,
   HostAgentScope,
@@ -80,12 +82,14 @@ export class HostAgentRpcClient {
     })
   }
 
+  /** hostAgent.queue.v1：`options.delivery` / `clientMessageId` 缺省时保持旧语义（立即落 transcript）。 */
   send(
     deviceId: string,
     scope: HostAgentScope,
     text: string,
     attachments?: readonly ChatAttachment[],
     replyTo?: HostAgentReplyContext,
+    options?: { delivery?: HostAgentDelivery; clientMessageId?: string },
   ): Promise<HostAgentSendResponse> {
     return this.host.request('hostAgent.send', {
       deviceId,
@@ -93,6 +97,31 @@ export class HostAgentRpcClient {
       text,
       ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}),
       ...(replyTo !== undefined ? { replyTo } : {}),
+      ...(options?.delivery !== undefined ? { delivery: options.delivery } : {}),
+      ...(options?.clientMessageId !== undefined
+        ? { clientMessageId: options.clientMessageId }
+        : {}),
+    })
+  }
+
+  /** hostAgent.queue.v1：编辑排队项（取消 / 转插话 / 改写），返回最新队列快照。 */
+  queueEdit(
+    deviceId: string,
+    input: {
+      scope: HostAgentScope
+      clientMessageId: string
+      version: number
+      op: 'cancel' | 'steer' | 'replace'
+      text?: string
+    },
+  ): Promise<HostAgentQueueEditResponse> {
+    return this.host.request('hostAgent.queueEdit', {
+      deviceId,
+      scope: input.scope,
+      clientMessageId: input.clientMessageId,
+      version: input.version,
+      op: input.op,
+      ...(input.text !== undefined ? { text: input.text } : {}),
     })
   }
 

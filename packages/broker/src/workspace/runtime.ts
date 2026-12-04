@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import {
   buildDeviceLoginSigningPayload,
+  toAnnouncedFeatures,
   type AdminAuthVerifier,
   type DeviceKind,
   type PeerDirectoryDocument,
@@ -20,11 +21,7 @@ import {
 import { silentLogger, type Logger } from '../log.js'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
-import {
-  generateDeviceIdentity,
-  verifyUtf8Ed25519,
-  type DeviceIdentity,
-} from './crypto.js'
+import { generateDeviceIdentity, verifyUtf8Ed25519, type DeviceIdentity } from './crypto.js'
 import {
   applyDeviceCustomNameChange,
   isDeviceCustomNameDelta,
@@ -483,7 +480,7 @@ export class WorkspaceRuntime {
         webEnabled: presence?.webEnabled ?? false,
         ...(presence?.webBind !== undefined ? { webBind: presence.webBind } : {}),
         ...(presence?.webPort !== undefined ? { webPort: presence.webPort } : {}),
-        features: presence?.features ?? ['mesh.v1', 'workspace.v1'],
+        features: toAnnouncedFeatures(presence?.features ?? ['mesh.v1', 'workspace.v1']),
         caps: presence?.caps ?? ['fs', 'git'],
         lastSeenAt:
           presence !== undefined && presence.hlc.pt > 0

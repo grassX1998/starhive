@@ -506,4 +506,69 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
     expect(finalEntries.map(e => e.kind)).toEqual(['user', 'assistant'])
     mgr.stop()
   })
+
+  it('persists unconsumed queued/steer messages from HostAgentQueueOrchestrator during drain and executes them after restart', async () => {
+    const root = makeRoot()
+    const streamStarted = createDeferred<void>()
+    const allowFinish = createDeferred<void>()
+
+    const mgr1 = createManager(root, async () => {
+      streamStarted.resolve()
+      await allowFinish.promise
+      return {
+        text: '首轮回复完成',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 60, outputTokens: 12 },
+      }
+    })
+
+    const first = await mgr1.sendUserMessageWithDelivery(PROJECT_SCOPE, {
+      text: '第一条任务',
+      delivery: 'queue',
+    })
+    expect(first.outcome).toBe('started')
+    await streamStarted.promise
+
+    // 运行中先排队一条消息（未消费），随后进入热更新排空
+    const queued = await mgr1.sendUserMessageWithDelivery(PROJECT_SCOPE, {
+      text: '排空前入队的第二条消息',
+      delivery: 'queue',
+    })
+    expect(queued.outcome).toBe('queued')
+
+    const drainPromise = mgr1.drainAndStop({
+      timeoutMs: 2_000,
+      pollMs: 15,
+      reason: 'broker_updating',
+    })
+
+    allowFinish.resolve()
+    await drainPromise
+
+    // 旧进程排空期间不得偷跑第二条，且应已将其落盘并写入 recovery.json
+    const saved = mgr1.checkpoints.read(DEVICE_HOST_ID)
+    expect(saved?.interruptedTurn).toBeUndefined()
+    expect(saved?.pendingTurns.map(p => p.payloadText)).toEqual(['排空前入队的第二条消息'])
+
+    // 重启后新实例应自动执行该排队消息
+    const prompts: string[] = []
+    const mgr2 = createManager(root, async (_route, req) => {
+      const tail = req.messages[req.messages.length - 1]
+      if (tail?.role === 'user') prompts.push(tail.content)
+      return {
+        text: '重启后已续跑排队消息',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 70, outputTokens: 14 },
+      }
+    })
+
+    const recovered = await mgr2.recoverPending()
+    expect(recovered).toBe(1)
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]).toContain('排空前入队的第二条消息')
+    expect(mgr2.checkpoints.read(DEVICE_HOST_ID)).toBeNull()
+    mgr2.stop()
+  })
 })

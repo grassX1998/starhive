@@ -3,12 +3,14 @@ import {
   hasChatChildEventsV1,
   hasChatLazyV1,
   hasEnginesV2,
+  hasHostAgentQueueV1,
   hasHostAgentV1,
   hasHostAgentV2,
   hasScmV1,
   hasSubtasksV1,
   hasTasksV1,
   isChatV3OnlyOp,
+  isHostAgentQueueV1Request,
   isSystemEngine,
   isTasksV1DiffBaseBody,
   projectChatEventWithoutLazy,
@@ -17,6 +19,7 @@ import {
   projectHostAgentRpcResultWithoutV2,
   projectSessionsWithoutSystemEngines,
   protocolError,
+  stripHostAgentSubscribeQueue,
   type BrokerEvtBody,
   type BrokerEvtOp,
   type BrokerFeature,
@@ -615,10 +618,15 @@ export async function dispatchBrokerRequest(
         if (ctx.hostAgent === null || ctx.hostAgent === undefined || !hasHostAgentV1(ctx.negotiated)) {
           throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.v1 negotiation`)
         }
+        if (isHostAgentQueueV1Request(frame.op, frame.body) && !hasHostAgentQueueV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.queue.v1 negotiation`)
         const res = await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
-        return hasHostAgentV2(ctx.negotiated)
+        let projected: unknown = hasHostAgentV2(ctx.negotiated)
           ? res
           : projectHostAgentRpcResultWithoutV2(frame.op, res)
+        if (frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(ctx.negotiated)) {
+          projected = stripHostAgentSubscribeQueue(projected as { queue?: unknown })
+        }
+        return projected
       }
       throw new BrokerRequestError('BAD_REQUEST', `unsupported broker op: ${frame.op}`)
   }

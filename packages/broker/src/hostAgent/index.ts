@@ -51,6 +51,34 @@ export {
 } from './store.js'
 export type { ArchiveDigestRecord, CompressionSpan, HostAgentMetaRecord } from './store.js'
 export { HostTaskBridge } from './taskBridge.js'
+export {
+  extractProjectDisplayName,
+  listManagedProjectDetails,
+  parseEnvAllowedProjectRoots,
+  registerManagedProject,
+  validateRegisterProjectPath,
+} from './projectAdmin.js'
+export type {
+  ManagedProjectDetail,
+  RegisterProjectInput,
+  RegisterProjectResult,
+  ValidateProjectPathOptions,
+  ValidateProjectPathResult,
+} from './projectAdmin.js'
+export {
+  deleteSkillSourceAdmin,
+  listSkillSourcesAdmin,
+  syncSkillSourceAdmin,
+  upsertSkillSourceAdmin,
+} from './skillSourcesAdmin.js'
+export type {
+  DeleteSkillSourceResult,
+  ListSkillSourcesResult,
+  SkillSourceView,
+  SkillSourcesAdminDeps,
+  UpsertSkillSourceInput,
+  UpsertSkillSourceResult,
+} from './skillSourcesAdmin.js'
 export { buildHostControlTools } from './tools.js'
 export type { HostToolsBackend } from './tools.js'
 export type {

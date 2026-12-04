@@ -1,7 +1,9 @@
 import type {
   HostAgentCompressionStats,
+  HostAgentDelivery,
   HostAgentModelOption,
   HostAgentModelSelection,
+  HostAgentQueueItem,
   HostAgentReplyContext,
   HostAgentTaskDigest,
   HostAgentTaskRef,
@@ -24,6 +26,8 @@ import { FloatingMenu, type FloatingRectAnchor } from '../../layout'
 import { Button } from '../../ui'
 import { imagesFromClipboard, type PendingChatImage } from '../chat/chatImages'
 import { ComposerAttachments } from '../chat/ComposerAttachments'
+import { ComposerQueueBar } from '../chat/ComposerQueueBar'
+import { MOD, newClientMessageId } from '../chat/composerUtils'
 import { formatTokenCount } from '../chat/formatTokens'
 import { useAutoResizeTextarea } from '../chat/useAutoResizeTextarea'
 import styles from './HostAgentView.module.css'
@@ -36,6 +40,9 @@ export interface HostAgentComposerProps {
   isRunning: boolean
   aborting?: boolean
   actionDisabled: boolean
+  /** 设备是否支持 hostAgent.queue.v1（subscribe 响应带 queue 字段）。 */
+  queueSupported?: boolean
+  queue?: readonly HostAgentQueueItem[]
   draftText: string
   textareaRef: RefObject<HTMLTextAreaElement>
   images: readonly PendingChatImage[]
@@ -55,7 +62,13 @@ export interface HostAgentComposerProps {
   onDraftChange: (next: string) => void
   onPasteImages: (files: File[]) => void
   onRemoveImage: (id: string) => void
-  onSend: () => void
+  onSend: (delivery?: HostAgentDelivery, clientMessageId?: string) => Promise<boolean> | void
+  onQueueEdit?: (
+    clientMessageId: string,
+    version: number,
+    op: 'cancel' | 'steer' | 'replace',
+    text?: string,
+  ) => Promise<boolean>
   onAbort: () => void
   onSelectModel: (selection: HostAgentModelSelection) => void
   onCompress: () => void
@@ -96,13 +109,32 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
   const ctxTriggerRef = useRef<HTMLButtonElement>(null)
   const replyTaskTriggerRef = useRef<HTMLButtonElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  /** 失败重试复用同一 clientMessageId，防止 broker 重复入队/执行；内容变化或成功后重置。 */
+  const pendingSendRef = useRef<{ key: string; clientMessageId: string } | null>(null)
 
   const offline = !props.ready || props.unsupported
-  const canSend =
-    !props.actionDisabled &&
-    !props.isRunning &&
-    !props.uploadingImages &&
-    (props.draftText.trim().length > 0 || props.readyImageCount > 0)
+  const queueSupported = props.queueSupported === true
+  const visibleQueue = (props.queue ?? []).filter(
+    item => item.state === 'queued' || item.state === 'sending',
+  )
+  const hasContent = props.draftText.trim().length > 0 || props.readyImageCount > 0
+  const canSendIdle = !props.actionDisabled && !props.isRunning && !props.uploadingImages && hasContent
+  const canSendRunning =
+    !props.actionDisabled && props.isRunning && queueSupported && !props.uploadingImages && hasContent
+
+  const submitWithDelivery = async (delivery?: HostAgentDelivery): Promise<void> => {
+    if (delivery === undefined ? !canSendIdle : !canSendRunning) return
+    let clientMessageId: string | undefined
+    if (delivery !== undefined) {
+      const key = `${props.draftText.trim()}\0${props.readyImageCount}\0${props.replyTo?.replyToSeq ?? ''}`
+      const pending = pendingSendRef.current
+      clientMessageId =
+        pending !== null && pending.key === key ? pending.clientMessageId : newClientMessageId()
+      pendingSendRef.current = { key, clientMessageId }
+    }
+    const ok = await props.onSend(delivery, clientMessageId)
+    if (ok === true) pendingSendRef.current = null
+  }
 
   // textarea 自适应高度（与常规 ChatComposer 共享实现，含宽度变更同步与防横向溢出）
   useAutoResizeTextarea(props.textareaRef, props.draftText, { minHeight: 22, maxHeight: 132 })
@@ -173,7 +205,13 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
     }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
-      if (canSend) props.onSend()
+      if (!props.isRunning) {
+        if (canSendIdle) void submitWithDelivery()
+        return
+      }
+      // 旧 broker 不支持运行中插话 / 排队：保持 Enter 不发送
+      if (!queueSupported) return
+      if (canSendRunning) void submitWithDelivery(event.metaKey || event.ctrlKey ? 'queue' : 'steer')
     }
   }
 
@@ -181,9 +219,11 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
     ? '设备离线'
     : props.unsupported
       ? '升级设备 broker 后可用'
-      : props.scopeKind === 'device'
-        ? '向设备 Host Agent 下达指令…（支持粘贴或拖拽图片，Enter 发送）'
-        : '向项目 Host Agent 下达指令…（支持粘贴或拖拽图片，Enter 发送）'
+      : props.isRunning && queueSupported
+        ? CHAT_UI.composerPlaceholderSteer
+        : props.scopeKind === 'device'
+          ? '向设备 Host Agent 下达指令…（支持粘贴或拖拽图片，Enter 发送）'
+          : '向项目 Host Agent 下达指令…（支持粘贴或拖拽图片，Enter 发送）'
 
   return (
     <div
@@ -196,22 +236,24 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
       {dragging ? (
         <div
           style={{
-            position: 'absolute',
-            inset: 4,
-            zIndex: 20,
-            borderRadius: 9,
+            position: 'absolute', inset: 4, zIndex: 20, borderRadius: 9,
             border: '1.5px dashed var(--pri)',
             background: 'color-mix(in srgb, var(--card) 92%, var(--pri) 8%)',
-            display: 'grid',
-            placeItems: 'center',
-            fontSize: 12.5,
-            fontWeight: 600,
-            color: 'var(--text)',
-            pointerEvents: 'none',
+            display: 'grid', placeItems: 'center', fontSize: 12.5, fontWeight: 600,
+            color: 'var(--text)', pointerEvents: 'none',
           }}
         >
           松开即可附带图片发送给 Host Agent
         </div>
+      ) : null}
+
+      {visibleQueue.length > 0 ? (
+        <ComposerQueueBar
+          queue={visibleQueue}
+          busy={props.isRunning}
+          offline={!props.ready}
+          {...(props.onQueueEdit !== undefined ? { onQueueEdit: props.onQueueEdit } : {})}
+        />
       ) : null}
 
       {props.replyTo !== undefined && props.replyTo !== null ? (
@@ -236,12 +278,7 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
                 }
                 const rect = replyTaskTriggerRef.current?.getBoundingClientRect()
                 if (rect) {
-                  setReplyTaskAnchor({
-                    left: rect.left,
-                    right: rect.right,
-                    top: rect.top,
-                    bottom: rect.bottom,
-                  })
+                  setReplyTaskAnchor({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom })
                 }
               }}
             >
@@ -322,11 +359,22 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
           value={props.draftText}
           disabled={offline}
           placeholder={placeholder}
-          onChange={event => props.onDraftChange(event.target.value)}
+          onChange={event => {
+            pendingSendRef.current = null
+            props.onDraftChange(event.target.value)
+          }}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
         />
       </div>
+
+      {props.isRunning && queueSupported ? (
+        <div className="chint">
+          <span>
+            {CHAT_UI.composerHintRunningSteer} · {CHAT_UI.composerHintQueue(MOD)}
+          </span>
+        </div>
+      ) : null}
 
       <div className="cbar">
         <input
@@ -368,12 +416,7 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
                 return
               }
               const rect = event.currentTarget.getBoundingClientRect()
-              setModelAnchor({
-                left: rect.left,
-                top: rect.top,
-                right: rect.right,
-                bottom: rect.bottom,
-              })
+              setModelAnchor({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom })
             }}
           >
             <span>{activeModelLabel}</span>
@@ -537,25 +580,53 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
           ) : null}
 
           {props.isRunning ? (
-            <button
-              type="button"
-              className="btn sm danger"
-              title={props.aborting === true ? '正在中止…' : '中止当前思考（Esc）'}
-              aria-label={props.aborting === true ? '正在中止' : '停止'}
-              disabled={!props.ready || props.aborting === true}
-              onClick={props.onAbort}
-            >
-              <Icon name="stop" />
-              <span className="lbl">{props.aborting === true ? '中止中…' : '停止'}</span>
-            </button>
+            <>
+              {queueSupported ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn sm pri"
+                    title={CHAT_UI.sendSteerDesc}
+                    aria-label={CHAT_UI.sendSteer}
+                    disabled={!canSendRunning}
+                    onClick={() => void submitWithDelivery('steer')}
+                  >
+                    <Icon name="send" />
+                    <span className="lbl">{CHAT_UI.sendSteer}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    title={CHAT_UI.sendQueueDesc}
+                    aria-label={CHAT_UI.sendQueue}
+                    disabled={!canSendRunning}
+                    onClick={() => void submitWithDelivery('queue')}
+                  >
+                    <Icon name="clock" />
+                    <span className="lbl">{CHAT_UI.sendQueue}</span>
+                  </button>
+                </>
+              ) : null}
+              <button
+                type="button"
+                className="btn sm danger"
+                title={props.aborting === true ? '正在中止…' : '中止当前思考（Esc）'}
+                aria-label={props.aborting === true ? '正在中止' : '停止'}
+                disabled={!props.ready || props.aborting === true}
+                onClick={props.onAbort}
+              >
+                <Icon name="stop" />
+                <span className="lbl">{props.aborting === true ? '中止中…' : '停止'}</span>
+              </button>
+            </>
           ) : (
             <button
               type="button"
               className="btn sm pri"
               title={props.uploadingImages ? CHAT_UI.imageWaitUpload : '发送（Enter）'}
               aria-label="发送"
-              disabled={!canSend}
-              onClick={props.onSend}
+              disabled={!canSendIdle}
+              onClick={() => void submitWithDelivery()}
             >
               <Icon name="send" />
               <span className="lbl">发送</span>

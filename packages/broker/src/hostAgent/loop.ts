@@ -10,6 +10,8 @@ import { streamHostLlm, type HostLlmFetch } from './llmClient.js'
 import type {
   HostAgentLoopHooks,
   HostAgentLoopResult,
+  HostSteerDrainResult,
+  HostSteerSegment,
   HostToolDefinition,
   HostTurnOrigin,
   LlmMessage,
@@ -54,6 +56,10 @@ export interface RunHostAgentLoopOptions {
   maxTokens?: number
   timeoutMs?: number
   hooks?: HostAgentLoopHooks
+  /** 可选：取出待注入的用户插话文本（仅 origin==='user' 的 turn 提供）。 */
+  drainSteerMessages?: (
+    segment: HostSteerSegment,
+  ) => HostSteerDrainResult | Promise<HostSteerDrainResult>
   fetchImpl?: HostLlmFetch
   /** 可选注入，供单测直接 mock 流式响应。 */
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
@@ -142,6 +148,10 @@ export async function runHostAgentLoop(
   const finalTextParts: string[] = []
   const reasoningParts: string[] = []
   let steps = 0
+  /** 当前输出段的起点：插话注入时推进，用于落分段 assistant 条目。 */
+  let segmentTextStart = 0
+  let segmentReasoningStart = 0
+  let segmentCallStart = 0
   let retriesUsed = 0
   let hasExecutedMutation = false
   const retry = options.retry
@@ -164,9 +174,13 @@ export async function runHostAgentLoop(
 
   const buildResult = (aborted: boolean): HostAgentLoopResult => {
     const reasoning = reasoningParts.join('\n\n').trim()
+    const tailReasoning = reasoningParts.slice(segmentReasoningStart).join('\n\n').trim()
     return {
       text: finalTextParts.join('\n\n').trim(),
       ...(reasoning.length > 0 ? { reasoning } : {}),
+      tailText: finalTextParts.slice(segmentTextStart).join('\n\n').trim(),
+      ...(tailReasoning.length > 0 ? { tailReasoning } : {}),
+      tailToolCalls: recordedCalls.slice(segmentCallStart),
       toolCalls: recordedCalls,
       usage: totalUsage,
       steps,
@@ -174,6 +188,38 @@ export async function runHostAgentLoop(
       hasExecutedMutation,
       newMessages,
     }
+  }
+
+  /** 把待注入插话追加为 user 消息；返回是否实际追加了内容。 */
+  const appendSteerMessages = async (): Promise<boolean> => {
+    const drain = options.drainSteerMessages
+    if (drain === undefined) return false
+    const segReasoning = reasoningParts.slice(segmentReasoningStart).join('\n\n').trim()
+    const segment: HostSteerSegment = {
+      text: finalTextParts.slice(segmentTextStart).join('\n\n').trim(),
+      ...(segReasoning.length > 0 ? { reasoning: segReasoning } : {}),
+      toolCalls: recordedCalls.slice(segmentCallStart),
+    }
+    const drained = await drain(segment)
+    if (drained.segmented) {
+      // 插话之后另起新段，轮次结束时最后一条只包含尾段。
+      segmentTextStart = finalTextParts.length
+      segmentReasoningStart = reasoningParts.length
+      segmentCallStart = recordedCalls.length
+    }
+    if (drained.texts.length === 0) return false
+    for (let i = 0; i < drained.texts.length; i += 1) {
+      const text = drained.texts[i]!
+      const images = drained.imagesByIndex?.get(i)
+      const userMsg: LlmMessage = {
+        role: 'user',
+        content: text,
+        ...(images !== undefined && images.length > 0 ? { images } : {}),
+      }
+      workingMessages.push(userMsg)
+      newMessages.push(userMsg)
+    }
+    return true
   }
 
   const callStream =
@@ -266,6 +312,8 @@ export async function runHostAgentLoop(
     newMessages.push(assistantMsg)
 
     if (normalizedCalls.length === 0) {
+      if (options.signal.aborted) return buildResult(true)
+      if (steps < maxSteps && (await appendSteerMessages())) continue
       break
     }
 
@@ -354,6 +402,7 @@ export async function runHostAgentLoop(
     if (abortedMidTools || options.signal.aborted) {
       return buildResult(true)
     }
+    if (steps < maxSteps) await appendSteerMessages()
   }
 
   return buildResult(false)

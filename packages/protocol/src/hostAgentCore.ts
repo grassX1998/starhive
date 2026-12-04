@@ -20,6 +20,7 @@ import {
   hostAgentTaskConfirmationSchema,
   hostAgentTaskRefSchema,
 } from './hostAgentConfirmations.js'
+import { hostAgentQueueItemsSchema } from './hostAgentQueue.js'
 
 export const hostAgentScopeSchema = z.discriminatedUnion('kind', [
   z
@@ -417,6 +418,13 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
     .object({
       type: z.literal('error'),
       message: z.string().max(4000),
+    })
+    .strict(),
+  /** hostAgent.queue.v1：排队 / 待注入插话的全量快照（全量替换）。 */
+  z
+    .object({
+      type: z.literal('queue'),
+      items: hostAgentQueueItemsSchema,
     })
     .strict(),
   /**
