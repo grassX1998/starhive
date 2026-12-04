@@ -126,6 +126,7 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     padding: 10px;
     display: flex;
     flex-direction: column;
@@ -237,6 +238,7 @@
     display: flex;
     flex-direction: column;
     gap: 5px;
+    min-width: 0;
   }
 
   .taskRow:last-child {
@@ -266,17 +268,42 @@
     align-items: center;
     gap: 6px;
     min-width: 0;
+    overflow: hidden;
   }
 
   .rowTitle {
     font-size: 12.5px;
     font-weight: 600;
     color: var(--text);
-    flex: 1;
+    flex: 1 1 0%;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .rowBadges {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  .rowBadgesDual {
+    gap: 3px;
+  }
+
+  .rowBadgesDual .pill {
+    font-size: 10px;
+    padding: 1px 5px;
+    line-height: 1.35;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .rowMeta {

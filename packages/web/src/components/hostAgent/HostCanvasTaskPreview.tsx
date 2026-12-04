@@ -13,6 +13,7 @@ import styles from './HostWorkspace.module.css'
 import {
   primaryBadgeLabel,
   secondaryCiBadgeOf,
+  secondaryConfirmationBadgeOf,
   taskBackgroundDetail,
   taskPrimaryStatus,
 } from './taskDigestStatus'
@@ -60,6 +61,7 @@ export function HostCanvasTaskPreview(props: HostCanvasTaskPreviewProps): ReactN
   const firstDecision = decisions[0]
   const status = taskPrimaryStatus(task, confirmation?.state === 'pending')
   const primaryLabel = primaryBadgeLabel(task, status, confirmation)
+  const confBadgeLabel = secondaryConfirmationBadgeOf(status, confirmation)
   const bgDetail = taskBackgroundDetail(task)
   const ciBadge = secondaryCiBadgeOf(task)
 
@@ -87,6 +89,15 @@ export function HostCanvasTaskPreview(props: HostCanvasTaskPreviewProps): ReactN
             >
               {primaryLabel}
             </span>
+            {confBadgeLabel !== null ? (
+              <span
+                data-testid={`host-canvas-task-conf-${task.chatId}`}
+                className={`${styles.pill} ${styles.pillWarn}`}
+                title={confirmation?.summary}
+              >
+                {confBadgeLabel}
+              </span>
+            ) : null}
             <span className={styles.pill}>{basename(task.projectPath)}</span>
             <span className={styles.pill}>{KIND_LABEL[task.engine] ?? task.engine}</span>
             {task.branch ? <span className={styles.codeInline}>{task.branch}</span> : null}

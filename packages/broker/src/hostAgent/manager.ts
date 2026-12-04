@@ -464,9 +464,8 @@ export class HostAgentManager {
     if (this.stopped) return
     forwardRemoteStatusToDeviceHost(
       {
-        taskBridge: this.taskBridge,
+        ...this.helperDeps(),
         isManagedProject: p => this.isManagedProject(p),
-        broadcastDeviceState: () => this.broadcastDeviceState(),
         publishControlEvent: ev => this.eventBus.publish(ev),
         ...(this.options.onCronEventTrigger !== undefined
           ? { onCronEventTrigger: this.options.onCronEventTrigger }
@@ -508,6 +507,7 @@ export class HostAgentManager {
   private buildToolsBackend(hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
     onTaskArchived?: (chatId: string) => void
+    onTaskSent?: (chatId: string) => void
   }): HostToolsBackend {
     const o = this.options
     return buildDeviceToolsBackend(

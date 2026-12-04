@@ -12,11 +12,13 @@ import { decisionKeyOf } from './DecisionDeck'
 import styles from './HostWorkspace.module.css'
 import {
   compareTaskUrgency,
+  countHostTasks,
   hasActivePrCiFailure,
   isTaskMerged,
   matchesTaskFilter,
   primaryBadgeLabel,
   secondaryCiBadgeOf,
+  secondaryConfirmationBadgeOf,
   taskBackgroundCount,
   taskBackgroundDetail,
   taskPrimaryStatus,
@@ -121,26 +123,15 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
     [filteredTasks, confirmationByChat],
   )
 
-  const counts = useMemo(() => {
-    let attention = 0
-    let running = 0
-    let merged = 0
-    for (const t of filteredTasks) {
-      const status = taskPrimaryStatus(t, confirmationByChat.get(t.chatId)?.state === 'pending')
-      if (status === 'blocked' || status === 'unconfirmed') attention += 1
-      else if (status === 'running' || status === 'subrunning' || status === 'auto_merging') running += 1
-      else if (status === 'merged') merged += 1
-    }
-    return { attention, running, merged, total: filteredTasks.length }
-  }, [filteredTasks, confirmationByChat])
+  const counts = useMemo(
+    () => countHostTasks(filteredTasks, chatId => confirmationByChat.get(chatId)?.state === 'pending'),
+    [filteredTasks, confirmationByChat],
+  )
 
   const shownTasks = useMemo(() => {
     if (filter === 'all') return sortedTasks
     return sortedTasks.filter(t =>
-      matchesTaskFilter(
-        taskPrimaryStatus(t, confirmationByChat.get(t.chatId)?.state === 'pending'),
-        filter,
-      ),
+      matchesTaskFilter(t, confirmationByChat.get(t.chatId)?.state === 'pending', filter),
     )
   }, [sortedTasks, filter, confirmationByChat])
 
@@ -245,8 +236,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
             <div>
               {shownTasks.map(task => {
                 const conf = confirmationByChat.get(task.chatId)
-                const status = taskPrimaryStatus(task, conf?.state === 'pending')
+                const hasPendingConf = conf?.state === 'pending'
+                const status = taskPrimaryStatus(task, hasPendingConf)
                 const primaryLabel = primaryBadgeLabel(task, status, conf)
+                const confBadgeLabel = secondaryConfirmationBadgeOf(status, conf)
                 const bgCount = taskBackgroundCount(task)
                 const bgDetail = taskBackgroundDetail(task)
                 const ciBadge = secondaryCiBadgeOf(task)
@@ -259,18 +252,31 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                   <div
                     key={task.chatId}
                     data-testid={`host-control-task-${task.chatId}`}
-                    className={`${styles.taskRow} ${status === 'blocked' || status === 'unconfirmed' ? styles.taskRowUrgent : status === 'idle' && prCiFailed ? styles.taskRowErr : ''} ${selected ? styles.taskRowSel : ''}`}
+                    className={`${styles.taskRow} ${status === 'blocked' || status === 'unconfirmed' || hasPendingConf ? styles.taskRowUrgent : status === 'idle' && prCiFailed ? styles.taskRowErr : ''} ${selected ? styles.taskRowSel : ''}`}
                   >
                     <div className={styles.rowTop}>
                       <span className={styles.rowTitle} title={`${projName} · ${task.title}`}>
                         {task.title}
                       </span>
                       <span
-                        data-testid={`host-control-task-primary-${task.chatId}`}
-                        className={primaryPillClass(task, status)}
-                        title={status === 'subrunning' ? bgDetail : undefined}
+                        className={`${styles.rowBadges} ${confBadgeLabel !== null ? styles.rowBadgesDual : ''}`}
                       >
-                        {primaryLabel}
+                        <span
+                          data-testid={`host-control-task-primary-${task.chatId}`}
+                          className={primaryPillClass(task, status)}
+                          title={status === 'subrunning' ? bgDetail : undefined}
+                        >
+                          {primaryLabel}
+                        </span>
+                        {confBadgeLabel !== null ? (
+                          <span
+                            data-testid={`host-control-task-conf-${task.chatId}`}
+                            className={`${styles.pill} ${styles.pillWarn}`}
+                            title={conf?.summary}
+                          >
+                            {confBadgeLabel}
+                          </span>
+                        ) : null}
                       </span>
                     </div>
 

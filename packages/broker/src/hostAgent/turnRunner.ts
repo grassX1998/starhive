@@ -66,6 +66,7 @@ export interface ExecuteHostTurnDeps {
   buildToolsBackend: (hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
     onTaskArchived?: (chatId: string) => void
+    onTaskSent?: (chatId: string) => void
   }) => HostToolsBackend
   buildSummary: (
     meta: HostAgentMetaRecord,
@@ -255,6 +256,7 @@ export async function executeHostTurn(
 
   const touchedConfirmations = new Map<string, 'awaiting_confirmation' | 'resolved'>()
   const archivedChats = new Set<string>()
+  const wokenChats = new Set<string>()
 
   try {
     deps.registerAbort(hostId, abortController)
@@ -319,6 +321,7 @@ export async function executeHostTurn(
       deps.buildToolsBackend({
         onTaskConfirmationTouched: (chatId, st) => touchedConfirmations.set(chatId, st),
         onTaskArchived: chatId => archivedChats.add(chatId),
+        onTaskSent: chatId => wokenChats.add(chatId),
       }),
     )
     const writeToolNames = new Set(
@@ -441,6 +444,15 @@ export async function executeHostTurn(
         }
       }
       if (origin === 'event' && triggerEvents !== undefined) {
+        const runningCache = new Map<string, boolean>()
+        const isRunningOrWoken = async (chatId: string): Promise<boolean> => {
+          if (wokenChats.has(chatId)) return true
+          const cached = runningCache.get(chatId)
+          if (cached !== undefined) return cached
+          const active = await deps.taskBridge.isTaskActivelyRunning(chatId)
+          runningCache.set(chatId, active)
+          return active
+        }
         for (const ev of triggerEvents) {
           if (ev.chatId === undefined || ev.projectPath === undefined) continue
           if (archivedChats.has(ev.chatId)) continue
@@ -452,6 +464,10 @@ export async function executeHostTurn(
           }
           const category = confirmationCategoryForEvent(ev.source)
           if (category === null) continue
+          // 目标任务已处于活跃运行态或本轮刚被唤醒时，跳过非阻塞类事件的自动兜底挂起（仍保留 Host 显式登记）
+          if (category !== 'decision_needed' && (await isRunningOrWoken(ev.chatId))) {
+            continue
+          }
           deps.confirmations.upsertPending(
             {
               taskRef: {
