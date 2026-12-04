@@ -251,7 +251,7 @@ export function SidebarProjectItem({
                   }}
                 >
                   <Icon name={chat.engine} className="eng" />
-                  {isTask && chat.worktree !== undefined ? (
+                  {isTask ? (
                     <span className="prj-chat-body">
                       <span className="lbl">{chatLabel}</span>
                       <span className="prj-task-meta">
@@ -263,8 +263,19 @@ export function SidebarProjectItem({
                             ↑ {parentProjectName}
                           </span>
                         ) : null}
-                        <Icon name="branch" />
-                        <code>{chat.worktree.branch}</code>
+                        {chat.worktree !== undefined ? (
+                          <>
+                            <Icon name="branch" />
+                            <code>{chat.worktree.branch}</code>
+                            {chat.workspace?.vcsKind === 'git-local' ? (
+                              <span className="prj-task-pill">仅本地</span>
+                            ) : null}
+                          </>
+                        ) : (
+                          <span className="prj-task-pill">
+                            {chat.workspace?.mode === 'copy' ? '副本隔离' : '主目录任务'}
+                          </span>
+                        )}
                         {chat.remoteStatus?.mergedIntoBase === true ||
                         chat.remoteStatus?.pr?.state === 'merged' ? (
                           <span className="prj-task-pill merged">

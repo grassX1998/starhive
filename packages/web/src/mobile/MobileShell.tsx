@@ -216,7 +216,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
             project={currentRoute.project}
             device={devMap.get(currentRoute.project.deviceId)}
             chats={(props.chatsByDevice[currentRoute.project.deviceId] ?? []).filter(
-              c => !c.archived && c.cwd === currentRoute.project.path,
+              c => !c.archived && (c.projectPath ?? c.cwd) === currentRoute.project.path,
             )}
             sessions={(props.sessionsByDevice[currentRoute.project.deviceId] ?? []).filter(
               s => s.cwd === currentRoute.project.path,

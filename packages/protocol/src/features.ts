@@ -51,6 +51,7 @@ export const BROKER_FEATURES = [
   'chat.images.v1',
   'usage.v1',
   'tasks.v1',
+  'tasks.v2',
   'scm.v1',
   'subtasks.v1',
   'mesh.v1',
@@ -82,6 +83,12 @@ export function hasChatChildEventsV1(features: Iterable<string>): boolean {
 export function hasTasksV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('chat.v3') && set.has('tasks.v1')
+}
+
+/** 是否协商 tasks.v2（无远端 Git 本地闭环、无 Git 原地/副本隔离、项目能力探测与回滚，依赖 tasks.v1）。 */
+export function hasTasksV2(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return hasTasksV1(set) && set.has('tasks.v2')
 }
 
 /** 是否协商 scm.v1（Broker 侧远端凭据、Push/Fetch 与 PR/CI 监控）。 */

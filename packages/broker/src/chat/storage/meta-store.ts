@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import {
   CHAT_ENGINES,
   chatWorktreeSchema,
+  chatTaskWorkspaceSchema,
   isSystemEngine,
   linkedSubtaskRefSchema,
   parentTaskLinkSchema,
@@ -41,6 +42,7 @@ const BROKER_OWNED_META_FIELDS = [
   'archived',
   'archiveReason',
   'worktree',
+  'workspace',
   'parentTask',
   'kind',
   'projectPath',
@@ -348,7 +350,15 @@ function normalizeMeta(value: unknown): ChatMeta | null {
     const parsedWorktree = chatWorktreeSchema.safeParse(record.worktree)
     if (parsedWorktree.success) meta.worktree = parsedWorktree.data
   }
-  if (record.archiveReason === 'merged' || record.archiveReason === 'abandoned') {
+  if (record.workspace !== undefined) {
+    const parsedWorkspace = chatTaskWorkspaceSchema.safeParse(record.workspace)
+    if (parsedWorkspace.success) meta.workspace = parsedWorkspace.data
+  }
+  if (
+    record.archiveReason === 'merged' ||
+    record.archiveReason === 'completed' ||
+    record.archiveReason === 'abandoned'
+  ) {
     meta.archiveReason = record.archiveReason
   }
   if (record.parentTask !== undefined) {

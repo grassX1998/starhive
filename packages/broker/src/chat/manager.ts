@@ -136,6 +136,10 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     ...(options.getProjectTaskDefaults !== undefined
       ? { getProjectTaskDefaults: options.getProjectTaskDefaults }
       : {}),
+    ...(options.isProjectScmBound !== undefined
+      ? { isProjectScmBound: options.isProjectScmBound }
+      : {}),
+    ...(options.worktreesDir !== undefined ? { worktreesDir: options.worktreesDir } : {}),
     ...(options.onChatInterrupt !== undefined ? { onChatInterrupt: options.onChatInterrupt } : {}),
     ...(options.onChatClosed !== undefined ? { onChatClosed: options.onChatClosed } : {}),
     notifyChatsChanged,

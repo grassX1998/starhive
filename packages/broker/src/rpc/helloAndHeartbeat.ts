@@ -123,6 +123,7 @@ export function buildBrokerRequestedFeatures(flags: {
       'chat.childEvents.v1',
       'chat.images.v1',
       'tasks.v1',
+      'tasks.v2',
       'subtasks.v1',
       'hostAgent.v1',
     )

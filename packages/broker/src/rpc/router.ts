@@ -12,10 +12,6 @@ import {
   isTasksV1DiffBaseBody,
   projectChatEventWithoutLazy,
   projectChatFrameToV2,
-  projectChatSummaryToV2,
-  projectChatSummaryWithoutScm,
-  projectChatSummaryWithoutSubtasks,
-  projectChatSummaryWithoutTasks,
   projectEnginesForNegotiated,
   projectSessionsWithoutSystemEngines,
   protocolError,
@@ -43,6 +39,10 @@ import type { HostAgentManager } from '../hostAgent/manager.js'
 import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
+import {
+  assertTaskOrProjectOpNegotiated,
+  projectChatSummaryForFeatures,
+} from './taskRouterHelpers.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
 import { BrokerRequestError, isBrokerDomainError } from '../shared/errors.js'
 import { projectAgentConfigApplyForNegotiated } from './projectAgentConfig.js'
@@ -537,36 +537,19 @@ export async function dispatchBrokerRequest(
         }
         const result = await ctx.chat.dispatch(frame.op, frame.body)
         if (frame.op === 'chat.list') {
-          let list = result as ChatListResponse
-          if (!ctx.hasFeature('chat.v3')) {
-            return { ...list, chats: list.chats.map(projectChatSummaryToV2) }
+          const list = result as ChatListResponse
+          const hasV3 = ctx.hasFeature('chat.v3')
+          return {
+            ...list,
+            chats: list.chats.map(s => projectChatSummaryForFeatures(s, ctx.negotiated, hasV3)),
           }
-          if (!hasTasksV1(ctx.negotiated)) {
-            list = { ...list, chats: list.chats.map(projectChatSummaryWithoutTasks) }
-          }
-          if (!hasScmV1(ctx.negotiated)) {
-            list = { ...list, chats: list.chats.map(projectChatSummaryWithoutScm) }
-          }
-          if (!hasSubtasksV1(ctx.negotiated)) {
-            list = { ...list, chats: list.chats.map(projectChatSummaryWithoutSubtasks) }
-          }
-          return list
         }
         if (frame.op === 'chat.subscribe') {
-          let sub = result as ChatSubscribeResponse
-          if (!ctx.hasFeature('chat.v3')) {
-            return { ...sub, summary: projectChatSummaryToV2(sub.summary) }
+          const sub = result as ChatSubscribeResponse
+          return {
+            ...sub,
+            summary: projectChatSummaryForFeatures(sub.summary, ctx.negotiated, ctx.hasFeature('chat.v3')),
           }
-          if (!hasTasksV1(ctx.negotiated)) {
-            sub = { ...sub, summary: projectChatSummaryWithoutTasks(sub.summary) }
-          }
-          if (!hasScmV1(ctx.negotiated)) {
-            sub = { ...sub, summary: projectChatSummaryWithoutScm(sub.summary) }
-          }
-          if (!hasSubtasksV1(ctx.negotiated)) {
-            sub = { ...sub, summary: projectChatSummaryWithoutSubtasks(sub.summary) }
-          }
-          return sub
         }
         if (
           frame.op === 'chat.history' &&
@@ -607,13 +590,14 @@ export async function dispatchBrokerRequest(
         }
         return result
       }
-      if (frame.op.startsWith('task.')) {
-        if (!ctx.chatCapable || ctx.chat === null || !hasTasksV1(ctx.negotiated)) {
+      if (frame.op.startsWith('task.') || frame.op === 'project.inspect' || frame.op === 'project.gitInit') {
+        if (!ctx.chatCapable || ctx.chat === null) {
           throw new BrokerRequestError(
             'UNSUPPORTED_BY_DEVICE',
-            `${frame.op} requires tasks.v1 negotiation`,
+            `${frame.op} requires chat service`,
           )
         }
+        assertTaskOrProjectOpNegotiated(frame.op, ctx.negotiated)
         return ctx.chat.dispatch(frame.op, frame.body)
       }
       if (frame.op.startsWith('subtask.')) {

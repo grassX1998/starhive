@@ -12,6 +12,7 @@ import {
   isChatModeFor,
   isSubagentToolCall,
   isSystemEngine,
+  type ChatArchiveReason,
   type ChatBlobGetResponse,
   type ChatCatalogResponse,
   type ChatEngine,
@@ -240,7 +241,7 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     if (meta.closedAt === undefined) {
       throw new ChatOpError('BAD_REQUEST', '须先结束对话才能归档')
     }
-    let archivedSubtaskReasons = new Map<string, 'merged' | 'abandoned'>()
+    let archivedSubtaskReasons = new Map<string, ChatArchiveReason>()
     if (parsed.data.archived === true) {
       const allMetas = await listChatMetas(root)
       const hasLinked =

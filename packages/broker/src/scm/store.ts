@@ -298,6 +298,9 @@ export function createScmStore(root: string, now: () => Date = () => new Date())
             ? { worktreeInclude: config.worktreeInclude }
             : {}),
           ...(config.setupCommand !== undefined ? { setupCommand: config.setupCommand } : {}),
+          ...(config.defaultTaskMode !== undefined
+            ? { defaultTaskMode: config.defaultTaskMode }
+            : {}),
           ciMonitorEnabled: config.ciMonitorEnabled,
           ...(config.deliveryDefaults !== undefined
             ? { deliveryDefaults: config.deliveryDefaults }
