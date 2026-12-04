@@ -40,6 +40,7 @@ export interface HostAgentViewProps {
   onOpenUpdates?: () => void
   onOpenFile?: (path: string, line?: number) => void
   onOpenTask?: (chatId: string, projectPath: string) => void
+  onOpenProject?: (projectPath: string, nodeId?: string) => void
   onInspectTask?: (chatId: string) => void
   onInspectProposal?: (proposalId: string) => void
   onOpenGovernance?: (target: 'crons' | 'memory') => void
@@ -454,6 +455,9 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
             {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
             {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
+            {...(props.onOpenProject !== undefined
+              ? { onOpenProject: props.onOpenProject }
+              : {})}
             {...(props.onInspectProposal !== undefined
               ? { onInspectProposal: props.onInspectProposal }
               : {})}

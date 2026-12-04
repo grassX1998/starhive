@@ -524,6 +524,7 @@ export function App(props: AppProps): ReactNode {
           onDraftDismiss={chatActions.dismissTaskDraft}
           onArchiveChat={chatActions.handleArchiveProjectChat}
           onOpenProjectChat={chatActions.openProjectChat}
+          onActivateProject={activateProject}
           onChatListChanged={refreshDeviceChats}
           onReportChatTasks={reportChatTasks}
           onCloseExecPanel={() => dispatch({ type: 'panel', open: false })}

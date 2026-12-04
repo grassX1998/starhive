@@ -88,6 +88,7 @@ export interface AppMainContentProps {
   onDraftDismiss?: (key: string) => void
   onArchiveChat?: (key: string, chat: ChatSummary) => void
   onOpenProjectChat?: (key: string, chatId: string) => void
+  onActivateProject?: (key: string) => void
   onChatListChanged?: (deviceId: string) => void
   onReportChatTasks?: (
     deviceId: string,
@@ -218,19 +219,48 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                   ? {
                       onOpenTask: (chatId, projectPath) => {
                         const norm = projectPath.replace(/[\\/]+$/, '')
-                        const target = ws.projects.find(
-                          p =>
-                            p.deviceId === activeDeviceTarget.deviceId &&
-                            p.path.replace(/[\\/]+$/, '') === norm,
-                        )
-                        if (target !== undefined) {
-                          props.onOpenProjectChat?.(keyForProject(target), chatId)
+                        if (norm !== '') {
+                          const target = ws.projects.find(
+                            p =>
+                              p.deviceId === activeDeviceTarget.deviceId &&
+                              p.path.replace(/[\\/]+$/, '') === norm,
+                          )
+                          if (target !== undefined) {
+                            props.onOpenProjectChat?.(keyForProject(target), chatId)
+                            return
+                          }
+                        }
+                        if (props.projectChatsByKey !== undefined) {
+                          for (const [projectKey, list] of Object.entries(props.projectChatsByKey)) {
+                            if (list.some(entry => entry.chatId === chatId)) {
+                              props.onOpenProjectChat?.(projectKey, chatId)
+                              return
+                            }
+                          }
+                        }
+                        if (norm !== '') {
+                          props.onOpenProjectChat?.(
+                            keyForProject({ deviceId: activeDeviceTarget.deviceId, path: projectPath }),
+                            chatId,
+                          )
                         } else {
-                          props.onToast(`未找到对应的托管项目：${projectPath}`)
+                          props.onToast(`未找到对应的托管项目：${chatId}`)
                         }
                       },
                     }
                   : {})}
+                onOpenProject={(projectPath, nodeId) => {
+                  const targetDeviceId = nodeId ?? activeDeviceTarget.deviceId
+                  const targetKey = keyForProject({ deviceId: targetDeviceId, path: projectPath })
+                  if (
+                    props.onActivateProject !== undefined &&
+                    ws.projects.some(item => keyForProject(item) === targetKey)
+                  ) {
+                    props.onActivateProject(targetKey)
+                  } else {
+                    props.onAddProject(targetDeviceId, projectPath)
+                  }
+                }}
                 onToast={message => props.onToast(message)}
               />
             </Suspense>

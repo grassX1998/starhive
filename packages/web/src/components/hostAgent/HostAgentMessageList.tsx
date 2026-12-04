@@ -13,6 +13,7 @@ import { MarkdownView } from '../chat/MarkdownView'
 import { ReasoningBlock } from '../chat/ReasoningBlock'
 import { MessageTime } from '../chat/UserMessage'
 import { ActivityStrip, type SystemEventEntry } from './ActivityStrip'
+import { HostAgentDelegationCards, partitionHostTools } from './HostAgentToolCalls'
 import styles from './HostAgentView.module.css'
 import {
   fromLiveTools,
@@ -161,6 +162,7 @@ export interface HostAgentMessageListProps {
   onOpenUpdates?: () => void
   onOpenFile?: (path: string, line?: number) => void
   onOpenTask?: (chatId: string, projectPath: string) => void
+  onOpenProject?: (projectPath: string, nodeId?: string) => void
   onInspectProposal?: (proposalId: string) => void
 }
 
@@ -199,6 +201,11 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
     props.onOpenTask !== undefined && props.baseDir !== undefined
       ? (cid: string) => props.onOpenTask?.(cid, props.baseDir!)
       : undefined
+  const openDelegationTask =
+    props.onOpenTask !== undefined
+      ? (target: { chatId: string; projectPath?: string }) =>
+          props.onOpenTask?.(target.chatId, target.projectPath ?? props.baseDir ?? '')
+      : undefined
 
   if (!props.online) {
     return (
@@ -231,6 +238,8 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
 
   const quickPrompts = props.scopeKind === 'device' ? DEVICE_QUICK_PROMPTS : PROJECT_QUICK_PROMPTS
   const liveNormalizedTools = fromLiveTools(props.liveTools)
+  const { delegationTools: liveDelegationTools, regularTools: liveRegularTools } =
+    partitionHostTools(liveNormalizedTools)
   const hasStreaming =
     props.isRunning ||
     props.streamingText.length > 0 ||
@@ -358,17 +367,18 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
         }
 
         const recordedTools = fromRecordedTools(entry.toolCalls)
+        const { delegationTools, regularTools } = partitionHostTools(recordedTools)
         const hasReasoning = entry.reasoning !== undefined && entry.reasoning.trim().length > 0
-        const hasTools = recordedTools.length > 0
+        const hasRegularTools = regularTools.length > 0
         const usageText = formatUsageBadge(entry.usage)
         const copyId = `a-${entry.seq}`
 
         const workSection =
-          hasReasoning && hasTools ? (
+          hasReasoning && hasRegularTools ? (
             <div className="cwork">
               <ReasoningBlock text={entry.reasoning!} draft={false} />
               <HostToolWorkBlock
-                tools={recordedTools}
+                tools={regularTools}
                 {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
                 {...(props.onInspectProposal !== undefined
                   ? { onInspectProposal: props.onInspectProposal }
@@ -377,9 +387,9 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
             </div>
           ) : hasReasoning ? (
             <ReasoningBlock text={entry.reasoning!} draft={false} />
-          ) : hasTools ? (
+          ) : hasRegularTools ? (
             <HostToolWorkBlock
-              tools={recordedTools}
+              tools={regularTools}
               {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
               {...(props.onInspectProposal !== undefined
                 ? { onInspectProposal: props.onInspectProposal }
@@ -390,6 +400,16 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
         return (
           <div key={entry.seq} className={`cmsg assistant ${styles.msgAssistant}`}>
             {workSection !== null ? <div className={styles.workWrap}>{workSection}</div> : null}
+            {delegationTools.length > 0 ? (
+              <HostAgentDelegationCards
+                tools={delegationTools}
+                {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+                {...(openDelegationTask !== undefined ? { onOpenTask: openDelegationTask } : {})}
+                {...(props.onOpenProject !== undefined
+                  ? { onOpenProject: props.onOpenProject }
+                  : {})}
+              />
+            ) : null}
             <MarkdownView
               text={entry.text}
               {...(props.baseDir !== undefined ? { baseDir: props.baseDir } : {})}
@@ -420,16 +440,16 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
           className={`cmsg assistant${props.streamingText ? ' draft' : ''} ${styles.msgAssistant}`}
           data-testid="host-agent-streaming"
         >
-          {props.streamingReasoning.length > 0 || liveNormalizedTools.length > 0 ? (
+          {props.streamingReasoning.length > 0 || liveRegularTools.length > 0 ? (
             <div className={styles.workWrap}>
-              {props.streamingReasoning.length > 0 && liveNormalizedTools.length > 0 ? (
+              {props.streamingReasoning.length > 0 && liveRegularTools.length > 0 ? (
                 <div className="cwork">
                   <ReasoningBlock
                     text={props.streamingReasoning}
                     draft={props.streamingText.length === 0}
                   />
                   <HostToolWorkBlock
-                    tools={liveNormalizedTools}
+                    tools={liveRegularTools}
                     defaultOpen
                     {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
                     {...(props.onInspectProposal !== undefined
@@ -444,7 +464,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
                 />
               ) : (
                 <HostToolWorkBlock
-                  tools={liveNormalizedTools}
+                  tools={liveRegularTools}
                   defaultOpen
                   {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
                   {...(props.onInspectProposal !== undefined
@@ -453,6 +473,17 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
                 />
               )}
             </div>
+          ) : null}
+
+          {liveDelegationTools.length > 0 ? (
+            <HostAgentDelegationCards
+              tools={liveDelegationTools}
+              {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+              {...(openDelegationTask !== undefined ? { onOpenTask: openDelegationTask } : {})}
+              {...(props.onOpenProject !== undefined
+                ? { onOpenProject: props.onOpenProject }
+                : {})}
+            />
           ) : null}
 
           {props.streamingText ? (

@@ -22,6 +22,7 @@ import { CHILD_LIVE_REFRESH_MS, describeChildHistoryError, loadChildItems } from
 import { loadChatImagePreview, useChatImages } from './chatImages'
 import { ChatView } from './ChatView'
 import { EFFORT_LABEL, GROUPED_EFFORT_LABEL, groupModelCatalog } from './composerUtils'
+import type { DelegationTaskTarget } from './DelegationToolCard'
 import { summarizeSubagentChildren } from './toolKind'
 import type { BlobLoader } from './ToolBlobOutput'
 import { useChatSessionActions } from './useChatSessionActions'
@@ -57,6 +58,8 @@ export interface ChatSessionProps {
     title: string
     engine: ChatEngine
   }) => void
+  onOpenTask?: (target: DelegationTaskTarget) => void
+  onOpenProject?: (projectPath: string, nodeId?: string) => void
   onOpenEngineSettings: () => void
   onNotice: (message: string) => void
   mentionFiles?: readonly string[]
@@ -520,6 +523,8 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       childView={childView}
       onOpenChildSession={handleOpenChildSession}
       onCloseChildSession={() => setChildView(null)}
+      {...(props.onOpenTask === undefined ? {} : { onOpenTask: props.onOpenTask })}
+      {...(props.onOpenProject === undefined ? {} : { onOpenProject: props.onOpenProject })}
       onSetModel={actions.setModel}
       onQueueEdit={actions.queueEdit}
       onSetMode={actions.setMode}
