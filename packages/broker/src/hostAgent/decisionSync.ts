@@ -1,6 +1,13 @@
 import { basename } from 'node:path'
 
-import type { BrokerEvtBody, HostAgentScope } from '@starhive/protocol'
+import {
+  isExplicitBgToolCall,
+  isInteractiveQuestionToolName,
+  isSubagentToolCall,
+  type BrokerEvtBody,
+  type ChatSummaryChangeTracker,
+  type HostAgentScope,
+} from '@starhive/protocol'
 
 import { readChatMeta } from '../chat/log.js'
 import { DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
@@ -34,6 +41,7 @@ export async function inspectSubtaskSyncEvent(
   brokerRoot: string,
   body: BrokerEvtBody<'chat.event'>,
   isIgnoredChat?: (chatId: string) => boolean,
+  summaryTracker?: ChatSummaryChangeTracker,
 ): Promise<SubtaskDecisionSyncResult | null> {
   if (body.subscriptionId !== undefined) return null
   if (isIgnoredChat?.(body.chatId) === true) return null
@@ -41,9 +49,22 @@ export async function inspectSubtaskSyncEvent(
   const ev = body.event
   const isDecisionRes = ev.type === 'approval_res' || ev.type === 'question_res'
   const isUserDirectMsg = ev.type === 'message' && ev.message.role === 'user'
+  let isBgTaskChange = false
+  if (summaryTracker !== undefined) {
+    const tracked = summaryTracker.observe(body.chatId, ev)
+    if (ev.type === 'tool_call') isBgTaskChange = tracked
+  } else if (
+    ev.type === 'tool_call' &&
+    ev.parentId === undefined &&
+    !isInteractiveQuestionToolName(ev.name) &&
+    (isSubagentToolCall(ev) || isExplicitBgToolCall(ev))
+  ) {
+    isBgTaskChange = true
+  }
   const isBoardAffecting =
     isDecisionRes ||
     isUserDirectMsg ||
+    isBgTaskChange ||
     ev.type === 'approval_req' ||
     ev.type === 'question_req' ||
     ev.type === 'turn_state'
@@ -102,13 +123,19 @@ export async function syncSubtaskEventToHosts(
   body: BrokerEvtBody<'chat.event'>,
   deps: {
     isIgnoredChat?: (chatId: string) => boolean
+    summaryTracker?: ChatSummaryChangeTracker
     isManagedProject: (projectPath: string) => boolean
     recordResolution: (info: { projectPath: string; chatId: string; summary: string }) => void
     resolveConfirmation?: (chatId: string) => void
     broadcastState: () => Promise<void>
   },
 ): Promise<void> {
-  const sync = await inspectSubtaskSyncEvent(brokerRoot, body, deps.isIgnoredChat)
+  const sync = await inspectSubtaskSyncEvent(
+    brokerRoot,
+    body,
+    deps.isIgnoredChat,
+    deps.summaryTracker,
+  )
   if (sync === null || !deps.isManagedProject(sync.projectPath)) return
   if (sync.userHandledInSubtask) {
     deps.resolveConfirmation?.(sync.chatId)

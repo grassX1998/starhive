@@ -355,6 +355,18 @@
     color: var(--run);
   }
 
+  .pillSubRun {
+    border-color: color-mix(in srgb, var(--subrun) 35%, var(--line));
+    background: color-mix(in srgb, var(--subrun) 10%, var(--card));
+    color: var(--subrun);
+  }
+
+  .pillAutoMerge {
+    border-color: color-mix(in srgb, var(--automerge) 35%, var(--line));
+    background: color-mix(in srgb, var(--automerge) 10%, var(--card));
+    color: var(--automerge);
+  }
+
   .btn {
     display: inline-flex;
     align-items: center;

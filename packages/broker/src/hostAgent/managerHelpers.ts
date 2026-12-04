@@ -1,5 +1,7 @@
 import type {
   BrokerEvtBody,
+  ChatAttachment,
+  ChatSummaryChangeTracker,
   CronJob,
   HostAgentCompressResponse,
   HostAgentConfigureResponse,
@@ -340,6 +342,7 @@ export function forwardChatEventToDeviceHost(
     store: HostAgentStore
     confirmations: TaskConfirmationStore
     taskBridge: HostTaskBridge
+    summaryTracker?: ChatSummaryChangeTracker
     isIgnoredChat?: (chatId: string) => boolean
     isManagedProject: (projectPath: string) => boolean
     ensureMeta: () => HostAgentMetaRecord
@@ -352,6 +355,7 @@ export function forwardChatEventToDeviceHost(
 ): void {
   void syncSubtaskEventToHosts(deps.brokerRoot, body, {
     ...(deps.isIgnoredChat !== undefined ? { isIgnoredChat: deps.isIgnoredChat } : {}),
+    ...(deps.summaryTracker !== undefined ? { summaryTracker: deps.summaryTracker } : {}),
     isManagedProject: deps.isManagedProject,
     resolveConfirmation: chatId => {
       deps.confirmations.resolve(chatId, deps.now().toISOString())
@@ -383,6 +387,7 @@ export function forwardRemoteStatusToDeviceHost(
   deps: {
     taskBridge: HostTaskBridge
     isManagedProject: (projectPath: string) => boolean
+    broadcastDeviceState: () => Promise<void>
     publishControlEvent: (ev: HostControlEvent) => void
     onCronEventTrigger?: (kind: 'ci_failed' | 'task_merged', scope: HostAgentScope) => void
   },
@@ -390,11 +395,16 @@ export function forwardRemoteStatusToDeviceHost(
   status: TaskRemoteStatus,
 ): void {
   void deps.taskBridge
-    .translateRemoteStatus(chatId, status)
-    .then(ev => {
-      if (ev === null || (ev.projectPath !== undefined && !deps.isManagedProject(ev.projectPath))) {
+    .inspectRemoteStatus(chatId, status)
+    .then(res => {
+      if (res.projectPath !== undefined && !deps.isManagedProject(res.projectPath)) {
         return
       }
+      if (res.boardChanged) {
+        void deps.broadcastDeviceState().catch(() => undefined)
+      }
+      const ev = res.event
+      if (ev === null) return
       deps.publishControlEvent(ev)
       const triggerScope: HostAgentScope =
         ev.projectPath !== undefined

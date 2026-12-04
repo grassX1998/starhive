@@ -20,7 +20,9 @@ import {
   hostAgentSummarySchema,
   hostAgentTranscriptEntrySchema,
   hostProposalSchema,
+  projectHostAgentStateBoardWithoutV2,
   proposalStatusSchema,
+  type HostAgentStateBoard,
 } from './hostAgentCore.js'
 import {
   MAX_HOST_MEMORY_CHARS,
@@ -312,4 +314,34 @@ export const HOST_AGENT_V1_OPS = [
 
 export function isHostAgentV1OnlyOp(op: string): boolean {
   return (HOST_AGENT_V1_OPS as readonly string[]).includes(op) || op === 'hostAgent.event'
+}
+
+/** 对未协商 `hostAgent.v2` 的旧端投影 `hostAgent.event` 载荷（剥离 state_board 中的 v2 字段）。 */
+export function projectHostAgentEventWithoutV2(body: HostAgentEventBody): HostAgentEventBody {
+  if (body.event.type !== 'state_board') return body
+  const projectedBoard = projectHostAgentStateBoardWithoutV2(body.event.board)
+  if (projectedBoard === body.event.board) return body
+  return {
+    ...body,
+    event: {
+      ...body.event,
+      board: projectedBoard,
+    },
+  }
+}
+
+/** 对未协商 `hostAgent.v2` 的旧端投影 `hostAgent.get` / `hostAgent.subscribe` 响应载荷。 */
+export function projectHostAgentRpcResultWithoutV2(op: string, result: unknown): unknown {
+  if (
+    (op !== 'hostAgent.get' && op !== 'hostAgent.subscribe') ||
+    typeof result !== 'object' ||
+    result === null
+  ) {
+    return result
+  }
+  const record = result as { board?: HostAgentStateBoard }
+  if (record.board === undefined) return result
+  const projectedBoard = projectHostAgentStateBoardWithoutV2(record.board)
+  if (projectedBoard === record.board) return result
+  return { ...record, board: projectedBoard }
 }

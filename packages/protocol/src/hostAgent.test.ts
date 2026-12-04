@@ -8,12 +8,18 @@ import {
   cronJobUpsertInputSchema,
   hasHostAgentRetryV1,
   hasHostAgentV1,
+  hasHostAgentV2,
   hostAgentScopeSchema,
+  hostAgentTaskDigestSchema,
   hostProposalSchema,
   isHostAgentV1OnlyOp,
   parseBrokerFrame,
   parseUiFrame,
   presenceSafeFeatures,
+  projectHostAgentEventWithoutV2,
+  projectHostAgentRpcResultWithoutV2,
+  projectHostAgentStateBoardWithoutV2,
+  projectHostAgentTaskDigestWithoutV2,
   uiOps,
 } from './index.js'
 
@@ -214,6 +220,75 @@ describe('hostAgent.v1 protocol', () => {
     )
     expect(summaryEvt.ok).toBe(true)
   })
+
+  it('registers hostAgent.v2 and strips v2 digest fields for legacy v1 peers', () => {
+    expect(BROKER_FEATURES).toContain('hostAgent.v2')
+    expect(hasHostAgentV2(['hostAgent.v2'])).toBe(false)
+    expect(hasHostAgentV2(['chat.v3', 'tasks.v1', 'hostAgent.v1'])).toBe(false)
+    expect(hasHostAgentV2(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2'])).toBe(true)
+
+    const digestV2 = hostAgentTaskDigestSchema.parse({
+      chatId: 'task-1',
+      title: '自动合并与子任务',
+      engine: 'claude',
+      projectPath: '/workspace/demo',
+      turnState: 'idle',
+      runningSubagents: 2,
+      runningBgTasks: 1,
+      prNumber: 88,
+      prState: 'open',
+      prDraft: false,
+      ciState: 'running',
+      deliveryPhase: 'watching',
+      autoMerge: true,
+      updatedAt: '2026-12-04T06:00:00.000Z',
+    })
+    expect(digestV2.runningSubagents).toBe(2)
+    expect(digestV2.autoMerge).toBe(true)
+
+    const strippedDigest = projectHostAgentTaskDigestWithoutV2(digestV2)
+    expect('runningSubagents' in strippedDigest).toBe(false)
+    expect('runningBgTasks' in strippedDigest).toBe(false)
+    expect('prDraft' in strippedDigest).toBe(false)
+    expect('autoMerge' in strippedDigest).toBe(false)
+    expect(strippedDigest.prNumber).toBe(88)
+    expect(strippedDigest.deliveryPhase).toBe('watching')
+    // 无 v2 字段时原样返回避免冗余拷贝
+    expect(projectHostAgentTaskDigestWithoutV2(strippedDigest)).toBe(strippedDigest)
+
+    const board = {
+      generatedAt: '2026-12-04T06:00:00.000Z',
+      scope: { kind: 'device' as const },
+      activeTasks: [digestV2],
+      pendingDecisions: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+    const strippedBoard = projectHostAgentStateBoardWithoutV2(board)
+    expect(strippedBoard.activeTasks[0]).toEqual(strippedDigest)
+
+    const evtBody = {
+      hostId: 'device:self',
+      scope: { kind: 'device' as const },
+      event: { type: 'state_board' as const, board },
+    }
+    const strippedEvt = projectHostAgentEventWithoutV2(evtBody)
+    expect(strippedEvt.event.type === 'state_board' && strippedEvt.event.board.activeTasks[0]).toEqual(
+      strippedDigest,
+    )
+
+    const getRes = projectHostAgentRpcResultWithoutV2('hostAgent.get', { board, memory: '' }) as {
+      board: typeof board
+    }
+    expect(getRes.board.activeTasks[0]).toEqual(strippedDigest)
+
+    const subRes = projectHostAgentRpcResultWithoutV2('hostAgent.subscribe', {
+      hostId: 'device:self',
+      board,
+      entries: [],
+    }) as { board: typeof board }
+    expect(subRes.board.activeTasks[0]).toEqual(strippedDigest)
+  })
 })
 
 describe('hostAgent.retry.v1 protocol', () => {
@@ -243,6 +318,7 @@ describe('hostAgent.retry.v1 protocol', () => {
     const legacyEnum = new Set<string>(BROKER_FEATURES.filter(f => !HANDSHAKE_ONLY_FEATURES.includes(f)))
     const presence = presenceSafeFeatures([...BROKER_FEATURES])
     expect(presence).not.toContain('hostAgent.retry.v1')
+    expect(presence).not.toContain('hostAgent.v2')
     expect(presence.every(feature => legacyEnum.has(feature))).toBe(true)
   })
 })

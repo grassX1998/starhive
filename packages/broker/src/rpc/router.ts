@@ -4,6 +4,7 @@ import {
   hasChatLazyV1,
   hasEnginesV2,
   hasHostAgentV1,
+  hasHostAgentV2,
   hasScmV1,
   hasSubtasksV1,
   hasTasksV1,
@@ -13,6 +14,7 @@ import {
   projectChatEventWithoutLazy,
   projectChatFrameToV2,
   projectEnginesForNegotiated,
+  projectHostAgentRpcResultWithoutV2,
   projectSessionsWithoutSystemEngines,
   protocolError,
   type BrokerEvtBody,
@@ -613,7 +615,10 @@ export async function dispatchBrokerRequest(
         if (ctx.hostAgent === null || ctx.hostAgent === undefined || !hasHostAgentV1(ctx.negotiated)) {
           throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.v1 negotiation`)
         }
-        return ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
+        const res = await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
+        return hasHostAgentV2(ctx.negotiated)
+          ? res
+          : projectHostAgentRpcResultWithoutV2(frame.op, res)
       }
       throw new BrokerRequestError('BAD_REQUEST', `unsupported broker op: ${frame.op}`)
   }

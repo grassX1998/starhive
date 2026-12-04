@@ -10,6 +10,12 @@ import { useState, type ReactNode } from 'react'
 import { basename, KIND_LABEL } from '../../copy'
 import { DecisionCardItem, decisionKeyOf } from './DecisionCardItem'
 import styles from './HostWorkspace.module.css'
+import {
+  primaryBadgeLabel,
+  secondaryCiBadgeOf,
+  taskBackgroundDetail,
+  taskPrimaryStatus,
+} from './taskDigestStatus'
 
 export interface HostCanvasTaskPreviewProps {
   task: HostAgentTaskDigest | undefined
@@ -52,6 +58,10 @@ export function HostCanvasTaskPreview(props: HostCanvasTaskPreviewProps): ReactN
   }
 
   const firstDecision = decisions[0]
+  const status = taskPrimaryStatus(task, confirmation?.state === 'pending')
+  const primaryLabel = primaryBadgeLabel(task, status, confirmation)
+  const bgDetail = taskBackgroundDetail(task)
+  const ciBadge = secondaryCiBadgeOf(task)
 
   return (
     <div className={styles.docShell} data-testid={`host-canvas-task-${task.chatId}`}>
@@ -59,15 +69,47 @@ export function HostCanvasTaskPreview(props: HostCanvasTaskPreviewProps): ReactN
         <div>
           <h2 className={styles.docTitle}>{task.title}</h2>
           <div className={styles.docSub}>
+            <span
+              className={`${styles.pill} ${
+                status === 'running'
+                  ? styles.pillRun
+                  : status === 'subrunning'
+                    ? styles.pillSubRun
+                    : status === 'auto_merging'
+                      ? styles.pillAutoMerge
+                      : status === 'merged'
+                        ? styles.pillOk
+                        : status === 'blocked' || status === 'unconfirmed'
+                          ? styles.pillWarn
+                          : ''
+              }`}
+              title={bgDetail}
+            >
+              {primaryLabel}
+            </span>
             <span className={styles.pill}>{basename(task.projectPath)}</span>
             <span className={styles.pill}>{KIND_LABEL[task.engine] ?? task.engine}</span>
             {task.branch ? <span className={styles.codeInline}>{task.branch}</span> : null}
             {task.prNumber !== undefined ? (
               <span className={`${styles.pill} ${task.prState === 'merged' ? styles.pillOk : ''}`}>
-                PR #{task.prNumber} · {task.prState ?? 'open'}
+                PR #{task.prNumber} · {task.prDraft ? 'draft' : (task.prState ?? 'open')}
               </span>
             ) : null}
-            {task.ciState ? <span className={styles.pill}>CI: {task.ciState}</span> : null}
+            {ciBadge !== null ? (
+              <span
+                className={`${styles.pill} ${
+                  ciBadge.tone === 'err'
+                    ? styles.pillErr
+                    : ciBadge.tone === 'run'
+                      ? styles.pillRun
+                      : ciBadge.tone === 'ok'
+                        ? styles.pillOk
+                        : ''
+                }`}
+              >
+                {ciBadge.label}
+              </span>
+            ) : null}
           </div>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -128,7 +170,11 @@ export function HostCanvasTaskPreview(props: HostCanvasTaskPreviewProps): ReactN
         <h4 className={styles.docSecTitle}>运行与交付态势（只读预览 · 不切离 Host Agent）</h4>
         <p className={styles.docText}>
           所属项目：<code>{task.projectPath}</code> · 当前轮次状态：{task.turnState}
+          {bgDetail !== undefined ? ` · ${bgDetail}` : ''}
           {task.deliveryPhase ? ` · 交付阶段：${task.deliveryPhase}` : ''}
+          {task.autoMerge === true && task.prDraft !== true && task.prState !== 'merged'
+            ? ' · 已开启自动合并'
+            : ''}
         </p>
         {resolvedFeedback !== null ? (
           <div className={styles.pillOk} role="status" style={{ marginTop: 8, padding: '6px 10px', borderRadius: 6 }}>

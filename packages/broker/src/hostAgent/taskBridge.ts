@@ -18,6 +18,7 @@ import type {
 
 import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
+import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
@@ -191,20 +192,43 @@ export class HostTaskBridge {
       if (effectiveFilter !== undefined && proj !== effectiveFilter) continue
 
       pendingDecisions.push(...taskDecisions)
+      const chatMgr = this.deps.getChat()
+      const hostAlive =
+        chatMgr !== null && chatMgr.isHostAlive !== undefined
+          ? chatMgr.isHostAlive(meta.chatId)
+          : true
+      const bgCounts =
+        state !== null && hostAlive && meta.closedAt === undefined
+          ? countRunningTasks(state.runningTools, state.turnState)
+          : { runningSubagents: 0, runningBgTasks: 0 }
+      const pr = remote?.pr
+      const effectiveDelivery = delivery ?? remote?.delivery ?? null
+      const autoMerge =
+        effectiveDelivery !== null
+          ? effectiveDelivery.policy.autoMerge
+          : pr?.autoMergeEnabled === true
+      const prCiState =
+        pr !== undefined && remote !== null && remote.ci.state !== 'none'
+          ? remote.ci.state
+          : undefined
+
       activeTasks.push({
         chatId: meta.chatId,
         title: safeSliceChars(meta.title ?? meta.chatId, 200),
         engine: meta.engine,
         projectPath: proj,
         turnState: state?.turnState ?? 'idle',
+        ...(bgCounts.runningSubagents > 0 ? { runningSubagents: bgCounts.runningSubagents } : {}),
+        ...(bgCounts.runningBgTasks > 0 ? { runningBgTasks: bgCounts.runningBgTasks } : {}),
         ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
         ...(meta.workspace?.mode !== undefined ? { workspaceMode: meta.workspace.mode } : {}),
         ...(meta.workspace?.vcsKind !== undefined ? { vcsKind: meta.workspace.vcsKind } : {}),
         ...(meta.workspace?.mergedLocallyAt !== undefined ? { mergedLocally: true } : {}),
-        ...(remote?.pr?.number !== undefined ? { prNumber: remote.pr.number } : {}),
-        ...(remote?.pr?.state !== undefined ? { prState: remote.pr.state } : {}),
-        ...(remote?.ci?.state !== undefined ? { ciState: remote.ci.state } : {}),
-        ...(delivery?.phase !== undefined ? { deliveryPhase: delivery.phase } : {}),
+        ...(pr !== undefined ? { prNumber: pr.number, prState: pr.state } : {}),
+        ...(pr?.draft === true ? { prDraft: true } : {}),
+        ...(prCiState !== undefined ? { ciState: prCiState } : {}),
+        ...(effectiveDelivery?.phase !== undefined ? { deliveryPhase: effectiveDelivery.phase } : {}),
+        ...(autoMerge ? { autoMerge: true } : {}),
         ...(blockedKind !== undefined ? { blockedKind } : {}),
         ...(blockedSummary !== undefined ? { blockedSummary } : {}),
         updatedAt: meta.updatedAt,
@@ -285,6 +309,15 @@ export class HostTaskBridge {
     const remote = await readTaskRemoteStatus(this.deps.brokerRoot, chatId).catch(() => null)
     const delivery = await readTaskDeliveryState(this.deps.brokerRoot, chatId).catch(() => null)
     const lastAssistant = state?.messages.filter(m => m.role === 'assistant').slice(-1)[0]
+    const chatMgr = this.deps.getChat()
+    const hostAlive =
+      chatMgr !== null && chatMgr.isHostAlive !== undefined
+        ? chatMgr.isHostAlive(meta.chatId)
+        : true
+    const bgCounts =
+      state !== null && hostAlive && meta.closedAt === undefined
+        ? countRunningTasks(state.runningTools, state.turnState)
+        : { runningSubagents: 0, runningBgTasks: 0 }
     return {
       chatId: meta.chatId,
       title: meta.title ?? meta.chatId,
@@ -292,6 +325,8 @@ export class HostTaskBridge {
       projectPath: taskProjectOf(meta),
       worktree: meta.worktree,
       turnState: state?.turnState ?? 'idle',
+      ...(bgCounts.runningSubagents > 0 ? { runningSubagents: bgCounts.runningSubagents } : {}),
+      ...(bgCounts.runningBgTasks > 0 ? { runningBgTasks: bgCounts.runningBgTasks } : {}),
       lastAssistantText: lastAssistant?.text?.slice(-2000) ?? '',
       plan: state?.plan,
       remoteStatus: remote,
@@ -572,5 +607,13 @@ export class HostTaskBridge {
   /** 将远端 PR/CI/Autopilot 状态变化翻译为高信号单机事件（带状态指纹去重）。 */
   translateRemoteStatus(chatId: string, status: TaskRemoteStatus): Promise<HostControlEvent | null> {
     return this.events.translateRemoteStatus(chatId, status)
+  }
+
+  /** 检测远端 PR/CI/Delivery 状态变化，区分「仅需刷新状态板」与「高信号唤醒事件」。 */
+  inspectRemoteStatus(
+    chatId: string,
+    status: TaskRemoteStatus,
+  ): Promise<{ event: HostControlEvent | null; boardChanged: boolean; projectPath?: string }> {
+    return this.events.inspectRemoteStatus(chatId, status)
   }
 }
