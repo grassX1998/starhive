@@ -371,6 +371,31 @@ describe('M2 Zero-Hub pairing over :8445 + ClientOnlyDesktopHost e2e', () => {
       true,
     )
 
+    // Untrusted desktop client cannot rename devices (403); Root rename syncs via NS2 to DesktopHost
+    const untrustedRenameRes = await fetch(
+      `${desktopHost.origin}/api/devices/${encodeURIComponent(rootWs.deviceId)}`,
+      {
+        method: 'PATCH',
+        headers: desktopHeaders,
+        body: JSON.stringify({ name: '非法改名' }),
+      },
+    )
+    expect(untrustedRenameRes.status).toBe(403)
+
+    await rootWs.setDeviceCustomName(rootWs.deviceId, '主控节点 Alpha')
+    await waitUntil(
+      () => desktopHost.getWorkspaceRuntime()?.getDeviceCustomName(rootWs.deviceId) === '主控节点 Alpha',
+      5_000,
+    )
+    const renamedListRes = await fetch(`${desktopHost.origin}/api/devices`, {
+      headers: { cookie: desktopHeaders.cookie },
+    })
+    expect(renamedListRes.status).toBe(200)
+    const renamedList = (await renamedListRes.json()) as { devices: DeviceSummary[] }
+    expect(
+      renamedList.devices.some(d => d.deviceId === rootWs.deviceId && d.hostname === '主控节点 Alpha'),
+    ).toBe(true)
+
     // 7. Verify Ed25519 device login signature verification helper on Root
     const nonce = 'test-login-nonce-xyz'
     const sigPayload = buildDeviceLoginSigningPayload({
