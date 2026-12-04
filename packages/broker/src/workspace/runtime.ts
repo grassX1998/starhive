@@ -134,6 +134,10 @@ class DelegatingSyncTransport implements SyncTransport {
   disconnectPeer(peerId: string, reason: string): void {
     this.inner?.disconnectPeer(peerId, reason)
   }
+
+  getPeerFeatures(peerId: string): ReadonlySet<string> | undefined {
+    return this.inner?.getPeerFeatures?.(peerId)
+  }
 }
 
 /**

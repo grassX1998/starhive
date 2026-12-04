@@ -1,21 +1,30 @@
 import type {
+  ChatAttachment,
   CronJob,
   HostAgentModelSelection,
+  HostAgentReplyContext,
   HostAgentScope,
   HostAgentStateBoard,
   HostAgentStreamEvent,
   HostAgentSummary,
+  HostAgentTaskRef,
+  HostAgentToolCallInfo,
+  HostAgentTranscriptEntry,
   HostAgentTurnState,
   HostProposal,
+  TaskConfirmationCategory,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { errorMessageOf } from '../shared/retry.js'
+import { loadHostImageBlocks } from './attachments.js'
+import type { TaskConfirmationStore } from './confirmationStore.js'
 import {
   buildDeterministicSpanSummary,
   buildPrunedLlmMessages,
   mergeCompressionSpan,
 } from './contextPruner.js'
+import type { HostControlEvent } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import { runHostAgentLoop } from './loop.js'
 import type { ProposalStore } from './proposalStore.js'
@@ -25,6 +34,7 @@ import {
   renderLayer2LiveStateBoard,
 } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
+import { DEVICE_HOST_ID, safeSliceChars } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import {
   HOST_TURN_RETRY_DELAYS_MS,
@@ -37,7 +47,9 @@ import type { HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './type
 export interface ExecuteHostTurnDeps {
   store: HostAgentStore
   proposals: ProposalStore
+  confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
+  listManagedProjects: () => string[]
   now: () => Date
   isStopped: () => boolean
   ensureMeta: (scope: HostAgentScope) => HostAgentMetaRecord
@@ -45,7 +57,10 @@ export interface ExecuteHostTurnDeps {
     selection?: HostAgentModelSelection,
   ) => { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
   listCrons: (scope: HostAgentScope) => CronJob[]
-  buildToolsBackend: () => HostToolsBackend
+  buildToolsBackend: (hooks?: {
+    onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
+    onTaskArchived?: (chatId: string) => void
+  }) => HostToolsBackend
   buildSummary: (
     meta: HostAgentMetaRecord,
     board?: HostAgentStateBoard,
@@ -54,6 +69,7 @@ export interface ExecuteHostTurnDeps {
   setTurnState: (hostId: string, state: HostAgentTurnState) => void
   getTurnState: (hostId: string) => HostAgentTurnState | undefined
   getPendingSeqs?: (hostId: string) => ReadonlySet<number>
+  clearPendingSeq?: (hostId: string, seq: number) => void
   registerAbort: (hostId: string, ctrl: AbortController) => void
   clearAbort: (hostId: string, ctrl: AbortController) => void
   fetchImpl?: HostLlmFetch
@@ -69,6 +85,100 @@ export interface ExecuteHostTurnDeps {
   clearFailedTurn?: (hostId: string) => void
 }
 
+function extractEntryText(entry: HostAgentTranscriptEntry): string {
+  if (entry.kind === 'user') return entry.text
+  if (entry.kind === 'assistant') return entry.text
+  if (entry.kind === 'system_event') return entry.summary
+  return entry.message
+}
+
+function extractChatIdsFromToolCalls(toolCalls: readonly HostAgentToolCallInfo[]): string[] {
+  const ids: string[] = []
+  for (const call of toolCalls) {
+    try {
+      const parsed = JSON.parse(call.inputJson) as Record<string, unknown>
+      if (typeof parsed.chatId === 'string' && parsed.chatId.trim().length > 0) {
+        ids.push(parsed.chatId.trim())
+      }
+    } catch {
+      // 忽略非 JSON 入参
+    }
+    if (call.outputText !== undefined && !call.isError) {
+      try {
+        const out = JSON.parse(call.outputText) as Record<string, unknown>
+        if (typeof out.chatId === 'string' && out.chatId.trim().length > 0) {
+          ids.push(out.chatId.trim())
+        }
+        if (typeof out.taskChatId === 'string' && out.taskChatId.trim().length > 0) {
+          ids.push(out.taskChatId.trim())
+        }
+      } catch {
+        // 忽略非 JSON 返回
+      }
+    }
+  }
+  return ids
+}
+
+function confirmationCategoryForEvent(source: HostControlEvent['source']): TaskConfirmationCategory | null {
+  switch (source) {
+    case 'task.decision_needed':
+      return 'decision_needed'
+    case 'task.completed':
+      return 'review_result'
+    case 'task.pr_merged':
+      return 'recycle_confirm'
+    case 'task.delivery_paused':
+      return 'pr_merge'
+    case 'task.ci_failed':
+    case 'task.error':
+      return 'ci_or_error'
+    default:
+      return null
+  }
+}
+
+async function buildReplyInjectionPrefix(
+  deps: ExecuteHostTurnDeps,
+  hostId: string,
+  replyTo: HostAgentReplyContext,
+  board: HostAgentStateBoard,
+): Promise<string> {
+  const lines: string[] = ['【用户引用回复上下文】']
+  const original = deps.store.readTranscriptEntryBySeq(hostId, replyTo.replyToSeq)
+  const quotedText =
+    original !== null
+      ? safeSliceChars(extractEntryText(original), 1500)
+      : replyTo.quotedExcerpt
+  const timePart = original !== null ? ` · ${original.at}` : ''
+  lines.push(`- 引用历史消息 #${replyTo.replyToSeq}（${replyTo.quotedRole}${timePart}）：`)
+  lines.push(`  > ${quotedText.replace(/\n/g, '\n  > ')}`)
+
+  if (replyTo.taskRef !== undefined) {
+    const ref = replyTo.taskRef
+    const branchPart = ref.branch !== undefined ? ` | 分支 ${ref.branch}` : ''
+    lines.push(
+      `- 明确关联目标 Task：chatId=${ref.chatId} | 标题「${ref.title}」| 项目 ${ref.projectPath}${branchPart}`,
+    )
+    const liveTask = board.activeTasks.find(t => t.chatId === ref.chatId)
+    if (liveTask !== undefined) {
+      const prPart = liveTask.prNumber !== undefined ? `PR#${liveTask.prNumber}(${liveTask.prState ?? '?'})` : '无PR'
+      const ciPart = liveTask.ciState !== undefined ? `CI:${liveTask.ciState}` : ''
+      const blockPart =
+        liveTask.blockedKind !== undefined
+          ? `阻塞[${liveTask.blockedKind}]: ${liveTask.blockedSummary ?? ''}`
+          : '无阻塞'
+      lines.push(`- 目标 Task 实时态：${liveTask.turnState} | ${prPart} ${ciPart} | ${blockPart}`.trim())
+    }
+    const projMem = deps.store.readProjectMemory(ref.projectPath)
+    if (projMem.length > 0) {
+      lines.push(`- 目标项目专属规范（已自动加载）：\n${safeSliceChars(projMem, 1000)}`)
+    }
+  }
+  lines.push('- 约束：请严格围绕上述引用消息与目标 Task 理解意图并执行操作，切勿混淆其他并行任务。')
+  return lines.join('\n')
+}
+
 export async function executeHostTurn(
   deps: ExecuteHostTurnDeps,
   input: {
@@ -76,11 +186,24 @@ export async function executeHostTurn(
     scope: HostAgentScope
     origin: HostTurnOrigin
     payloadText: string
+    attachments?: readonly ChatAttachment[]
+    replyTo?: HostAgentReplyContext
+    triggerEvents?: readonly HostControlEvent[]
     currentSeq: number
     parentSignal?: AbortSignal
   },
-): Promise<{ ok: boolean; text: string }> {
-  const { hostId, scope, origin, payloadText, currentSeq, parentSignal } = input
+): Promise<{ ok: boolean; text: string; aborted?: boolean }> {
+  const {
+    hostId,
+    scope,
+    origin,
+    payloadText,
+    attachments,
+    replyTo,
+    triggerEvents,
+    currentSeq,
+    parentSignal,
+  } = input
   if (deps.isStopped()) return { ok: false, text: 'HostAgentManager 已停止' }
 
   const meta = deps.ensureMeta(scope)
@@ -113,6 +236,9 @@ export async function executeHostTurn(
     else parentSignal.addEventListener('abort', onParentAbort, { once: true })
   }
 
+  const touchedConfirmations = new Map<string, 'awaiting_confirmation' | 'resolved'>()
+  const archivedChats = new Set<string>()
+
   try {
     deps.registerAbort(hostId, abortController)
     deps.registerRetryCancel?.(hostId, retryCancel)
@@ -123,16 +249,35 @@ export async function executeHostTurn(
     deps.emit(hostId, scope, { type: 'state_board', board })
 
     const memory = deps.store.readMemory(hostId)
+    const projectMemories = deps.store.listProjectMemories(deps.listManagedProjects())
     const digests = deps.store.readArchiveDigests(hostId)
     const transcript = deps.store.readAllTranscript(hostId)
     const compressions = deps.store.readCompressions(hostId)
-    const systemPrefix = buildLayer0SystemPrefix({ scope, memory, archiveDigests: digests })
+    const systemPrefix = buildLayer0SystemPrefix({
+      scope,
+      memory,
+      projectMemories,
+      archiveDigests: digests,
+    })
     const boardText = renderLayer2LiveStateBoard({
       board,
-      pendingProposals: deps.proposals.list(hostId, 'pending') as HostProposal[],
+      pendingProposals: deps.proposals.list(DEVICE_HOST_ID, 'pending') as HostProposal[],
       crons: deps.listCrons(scope),
     })
-    const liveTailMessage = attachLiveBoardToPayload(boardText, payloadText)
+    const { blocks: liveTailImages, missingNotes } = await loadHostImageBlocks(attachments)
+    const replyInjection =
+      replyTo !== undefined ? await buildReplyInjectionPrefix(deps, hostId, replyTo, board) : ''
+    const effectivePayload = [
+      replyInjection,
+      payloadText.trim(),
+      ...missingNotes,
+      payloadText.trim().length === 0 && liveTailImages.length > 0
+        ? '（请结合附带图片分析并答复）'
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    const liveTailMessage = attachLiveBoardToPayload(boardText, effectivePayload)
 
     const excludeSeqs = new Set<number>(deps.getPendingSeqs?.(hostId) ?? [])
     excludeSeqs.add(currentSeq)
@@ -143,6 +288,7 @@ export async function executeHostTurn(
       compressions,
       excludeSeqs,
       liveTailMessage,
+      ...(liveTailImages.length > 0 ? { liveTailImages } : {}),
       archiveDigestCount: digests.length,
       memoryBytes: Buffer.byteLength(memory, 'utf8'),
       ...(meta.compression.lastCompressedAt !== undefined
@@ -150,7 +296,14 @@ export async function executeHostTurn(
         : {}),
     })
 
-    const tools = buildHostControlTools(scope, deps.store, deps.buildToolsBackend())
+    const tools = buildHostControlTools(
+      scope,
+      deps.store,
+      deps.buildToolsBackend({
+        onTaskConfirmationTouched: (chatId, st) => touchedConfirmations.set(chatId, st),
+        onTaskArchived: chatId => archivedChats.add(chatId),
+      }),
+    )
     const writeToolNames = new Set(
       tools.filter(tool => tool.resultKind === 'mutation' || tool.resultKind === 'safe_mutation').map(t => t.name),
     )
@@ -182,6 +335,7 @@ export async function executeHostTurn(
       },
       hooks: {
         onTextDelta: delta => deps.emit(hostId, scope, { type: 'text_delta', delta }),
+        onReasoningDelta: delta => deps.emit(hostId, scope, { type: 'reasoning_delta', delta }),
         onToolStart: (callId, name, inputJson) => {
           if (writeToolNames.has(name)) sideEffects = true
           deps.emit(hostId, scope, { type: 'tool_start', callId, name, inputJson })
@@ -197,16 +351,100 @@ export async function executeHostTurn(
       },
     })
 
+    // 确定性提取本轮关联 Task 列表（事件包 + 工具调用 + 引用上下文 + 显式标记）
+    const relatedById = new Map<string, HostAgentTaskRef>()
+    if (replyTo?.taskRef !== undefined) {
+      relatedById.set(replyTo.taskRef.chatId, replyTo.taskRef)
+    }
+    for (const ev of triggerEvents ?? []) {
+      if (ev.chatId !== undefined && ev.projectPath !== undefined) {
+        relatedById.set(ev.chatId, {
+          chatId: ev.chatId,
+          title: ev.taskTitle ?? ev.chatId,
+          projectPath: ev.projectPath,
+          ...(ev.branch !== undefined ? { branch: ev.branch } : {}),
+        })
+      }
+    }
+    const candidateIds = new Set<string>([
+      ...extractChatIdsFromToolCalls(loopRes.toolCalls),
+      ...touchedConfirmations.keys(),
+    ])
+    for (const cid of candidateIds) {
+      if (relatedById.has(cid)) continue
+      const digest = board.activeTasks.find(t => t.chatId === cid)
+      if (digest !== undefined) {
+        relatedById.set(cid, {
+          chatId: digest.chatId,
+          title: digest.title,
+          projectPath: digest.projectPath,
+          ...(digest.branch !== undefined ? { branch: digest.branch } : {}),
+        })
+      } else {
+        const ref = await deps.taskBridge.resolveTaskRef(cid)
+        if (ref !== null) relatedById.set(cid, ref)
+      }
+    }
+    const relatedTasks = [...relatedById.values()].slice(0, 16)
+
+    const nowIso = deps.now().toISOString()
     const assistantEntry = deps.store.appendTranscriptEntry(meta, {
-      at: deps.now().toISOString(),
+      at: nowIso,
       kind: 'assistant',
       text: loopRes.text || (loopRes.aborted ? '（已中止）' : '（已完成）'),
+      ...(loopRes.reasoning !== undefined && loopRes.reasoning.length > 0
+        ? { reasoning: loopRes.reasoning }
+        : {}),
       ...(loopRes.toolCalls.length > 0 ? { toolCalls: loopRes.toolCalls } : {}),
       usage: loopRes.usage,
       origin,
+      ...(relatedTasks.length > 0 ? { relatedTasks } : {}),
     })
     deps.emit(hostId, scope, { type: 'entry_appended', entry: assistantEntry })
     deps.clearFailedTurn?.(hostId)
+
+    // 更新待确认 Task 状态机（绑定 reportSeq / 推进 replied -> resolved）
+    if (!loopRes.aborted) {
+      for (const [cid, st] of touchedConfirmations.entries()) {
+        if (st === 'awaiting_confirmation') {
+          deps.confirmations.attachReportSeq(cid, assistantEntry.seq, nowIso)
+        }
+      }
+      if (origin === 'user' && replyTo?.taskRef !== undefined) {
+        const targetCid = replyTo.taskRef.chatId
+        if (touchedConfirmations.get(targetCid) !== 'awaiting_confirmation') {
+          deps.confirmations.resolveIfReplied(targetCid, nowIso)
+        }
+      }
+      if (origin === 'event' && triggerEvents !== undefined) {
+        for (const ev of triggerEvents) {
+          if (ev.chatId === undefined || ev.projectPath === undefined) continue
+          if (archivedChats.has(ev.chatId)) continue
+          const touched = touchedConfirmations.get(ev.chatId)
+          if (touched === 'resolved') continue
+          if (touched === 'awaiting_confirmation') {
+            deps.confirmations.attachReportSeq(ev.chatId, assistantEntry.seq, nowIso)
+            continue
+          }
+          const category = confirmationCategoryForEvent(ev.source)
+          if (category === null) continue
+          deps.confirmations.upsertPending(
+            {
+              taskRef: {
+                chatId: ev.chatId,
+                title: ev.taskTitle ?? ev.chatId,
+                projectPath: ev.projectPath,
+                ...(ev.branch !== undefined ? { branch: ev.branch } : {}),
+              },
+              category,
+              summary: ev.summary,
+              reportSeq: assistantEntry.seq,
+            },
+            nowIso,
+          )
+        }
+      }
+    }
 
     let finalStats = pruned.stats
     if (pruned.shouldAutoCompress && pruned.suggestedCompressRange !== undefined) {
@@ -242,19 +480,24 @@ export async function executeHostTurn(
       compression: finalStats,
     }))
 
-    const latestBoard = await deps.taskBridge.buildStateBoard(scope)
-    deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
+    deps.setTurnState(hostId, 'idle')
+    deps.clearPendingSeq?.(hostId, currentSeq)
     deps.emit(hostId, scope, {
       type: 'turn_end',
       usage: loopRes.usage,
       ...(loopRes.aborted ? { aborted: true } : {}),
     })
-    deps.setTurnState(hostId, 'idle')
+    const latestBoard = await deps.taskBridge.buildStateBoard(scope)
+    deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
     deps.emit(hostId, scope, {
       type: 'summary_updated',
       summary: await deps.buildSummary(updatedMeta, latestBoard),
     })
-    return { ok: !loopRes.aborted, text: loopRes.text }
+    return {
+      ok: !loopRes.aborted,
+      text: loopRes.text,
+      ...(loopRes.aborted ? { aborted: true } : {}),
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     const errEntry = deps.store.appendTranscriptEntry(meta, {
@@ -271,6 +514,7 @@ export async function executeHostTurn(
       sideEffects,
       at: errEntry.at,
     })
+    deps.clearPendingSeq?.(hostId, currentSeq)
     deps.emit(hostId, scope, { type: 'entry_appended', entry: errEntry })
     deps.emit(hostId, scope, { type: 'error', message: message.slice(0, 4000) })
     deps.emit(hostId, scope, { type: 'turn_end', aborted: abortController.signal.aborted })
@@ -279,7 +523,7 @@ export async function executeHostTurn(
       type: 'summary_updated',
       summary: await deps.buildSummary(latestMeta),
     })
-    return { ok: false, text: message }
+    return { ok: false, text: message, ...(abortController.signal.aborted ? { aborted: true } : {}) }
   } finally {
     parentSignal?.removeEventListener('abort', onParentAbort)
     deps.clearAbort(hostId, abortController)

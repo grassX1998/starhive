@@ -132,6 +132,17 @@ export function hostBusyError(): BrokerRequestError {
   return new BrokerRequestError('CONFLICT', '当前仍有进行中或排队的轮次，请稍后再重试')
 }
 
+/** 校验并取出可重放的失败轮次记录；运行/排队中或已执行写工具时抛出标准协议错误。 */
+export function requireRetryableFailedTurn(input: {
+  busy: boolean
+  failed: FailedHostTurnRecord | null
+}): FailedHostTurnRecord {
+  if (input.busy) throw hostBusyError()
+  if (input.failed === null) throw noRetryableTurnError()
+  if (input.failed.sideEffects) throw sideEffectRetryError()
+  return input.failed
+}
+
 /** 按 hostId 维护当前轮次的「自动重试取消」控制器：用户切换模型时立即取消后续自动重试。 */
 export class HostTurnRetryCancels {
   private readonly controllers = new Map<string, AbortController>()

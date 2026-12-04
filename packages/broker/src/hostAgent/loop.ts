@@ -132,6 +132,7 @@ export async function runHostAgentLoop(
   const usedCallIds = new Set<string>()
   const totalUsage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
   const finalTextParts: string[] = []
+  const reasoningParts: string[] = []
   let steps = 0
   let retriesUsed = 0
   const retry = options.retry
@@ -141,14 +142,18 @@ export async function runHostAgentLoop(
       ? AbortSignal.any([options.signal, retry.cancelSignal])
       : options.signal
 
-  const buildResult = (aborted: boolean): HostAgentLoopResult => ({
-    text: finalTextParts.join('\n\n').trim(),
-    toolCalls: recordedCalls,
-    usage: totalUsage,
-    steps,
-    aborted,
-    newMessages,
-  })
+  const buildResult = (aborted: boolean): HostAgentLoopResult => {
+    const reasoning = reasoningParts.join('\n\n').trim()
+    return {
+      text: finalTextParts.join('\n\n').trim(),
+      ...(reasoning.length > 0 ? { reasoning } : {}),
+      toolCalls: recordedCalls,
+      usage: totalUsage,
+      steps,
+      aborted,
+      newMessages,
+    }
+  }
 
   const callStream =
     options.streamImpl ??
@@ -161,9 +166,11 @@ export async function runHostAgentLoop(
     }
     steps += 1
     let stepText = ''
+    let stepReasoning = ''
     let response: LlmStreamResponse
     const callOnce = (): Promise<LlmStreamResponse> => {
       stepText = ''
+      stepReasoning = ''
       return callStream(options.route, {
         systemPrefix: options.systemPrefix,
         messages: workingMessages,
@@ -174,6 +181,10 @@ export async function runHostAgentLoop(
         onTextDelta: delta => {
           stepText += delta
           options.hooks?.onTextDelta?.(delta)
+        },
+        onReasoningDelta: delta => {
+          stepReasoning += delta
+          options.hooks?.onReasoningDelta?.(delta)
         },
       })
     }
@@ -189,6 +200,7 @@ export async function runHostAgentLoop(
                 retriesUsed += 1
                 const discardChars = stepText.length
                 stepText = ''
+                stepReasoning = ''
                 retry.onRetry?.({
                   ...info,
                   attempt: retriesUsed,
@@ -201,6 +213,7 @@ export async function runHostAgentLoop(
     } catch (error) {
       if (options.signal.aborted) {
         if (stepText.trim().length > 0) finalTextParts.push(stepText.trim())
+        if (stepReasoning.trim().length > 0) reasoningParts.push(stepReasoning.trim())
         return buildResult(true)
       }
       throw error
@@ -209,6 +222,10 @@ export async function runHostAgentLoop(
     accumulateUsage(totalUsage, response.usage)
     if (response.text.trim().length > 0) {
       finalTextParts.push(response.text.trim())
+    }
+    const effectiveReasoning = response.reasoning?.trim() ?? stepReasoning.trim()
+    if (effectiveReasoning.length > 0) {
+      reasoningParts.push(effectiveReasoning)
     }
 
     const normalizedCalls = response.toolCalls.map((call, idx) => ({

@@ -19,7 +19,7 @@ export function HostAgentRetryNotice({ status }: { status: HostAgentRetryStatus 
   return (
     <div className={styles.retryNotice} data-testid="host-agent-retry-notice" title={status.message}>
       <span className={styles.retryDot} aria-hidden="true" />
-      <span>
+      <span className={styles.retryLabel}>
         正在自动重试 ({status.attempt}/{status.maxRetries})
       </span>
       {status.message.trim() ? (

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 
 import type { GatewayInfoResponse } from '../../api/types'
 import { Icon } from '../../icons'
+import { copyTextToClipboard } from '../../lib/clipboard'
 import { Button } from '../../ui'
 
 function groupedFingerprint(value: string): string {
@@ -21,15 +22,9 @@ export function SettingsAccountPane({ gatewayInfo, onLogout }: SettingsAccountPa
 
   const copyFingerprint = (): void => {
     if (tls === undefined) return
-    const write = navigator.clipboard?.writeText(tls.caFingerprint)
-    if (write === undefined) {
-      setCopied('复制失败')
-      return
-    }
-    void write.then(
-      () => setCopied('已复制'),
-      () => setCopied('复制失败'),
-    )
+    void copyTextToClipboard(tls.caFingerprint).then(ok => {
+      setCopied(ok ? '已复制' : '复制失败')
+    })
   }
 
   return (

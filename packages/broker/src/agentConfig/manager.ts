@@ -32,6 +32,7 @@ import type { AgentRuntimeProvider, EngineRuntime, EngineRuntimePin, EngineRunti
 import type { EngineManager } from '../engines/installer.js'
 import type { SystemEngineProbe } from '../engines/system.js'
 import { silentLogger, type Logger } from '../log.js'
+import { overlayLiveProviderProxy } from '../shared/providerProxy.js'
 import { syncAgyGlobalSkills } from './agyGlobalSkills.js'
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
 import { listHostLlmModels, resolveHostLlmRoute, type ResolvedHostLlmRoute } from './hostLlmRoute.js'
@@ -102,6 +103,8 @@ export interface AgentConfigManager extends AgentRuntimeProvider {
   resolveHostLlmRoute(
     selection?: HostAgentModelSelection,
   ): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
+  /** 返回当前生效配置下指定引擎的运行时环境变量（供 tmux TUI 会话内存注入，不落盘）。 */
+  resolveTuiEnv(engine: ChatEngine): Promise<Record<string, string>>
 }
 
 interface ScanSession {
@@ -526,6 +529,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     const extraRuntime = plugin.resolveExtraRuntime?.({ root, config, resolvedProvider }) ?? {}
     const shellProxy = options.system !== undefined ? await options.system.proxyEnv() : undefined
     const provider = resolvedProvider.mode === 'provider' ? resolvedProvider.provider : undefined
+    const liveProxy = provider !== undefined ? overlayLiveProviderProxy(provider, currentConfig) : undefined
     return {
       engine,
       version: installed.version,
@@ -534,12 +538,10 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       configRev: resolvedRev,
       env: base.env,
       authMode: resolvedProvider.mode,
-      ...(resolvedProvider.mode === 'provider' && resolvedProvider.providerId !== undefined
-        ? { providerId: resolvedProvider.providerId }
-        : {}),
+      ...(resolvedProvider.mode === 'provider' && resolvedProvider.providerId !== undefined ? { providerId: resolvedProvider.providerId } : {}),
       ...(provider !== undefined ? { providerBaseUrl: provider.baseUrl } : {}),
-      ...(provider?.proxyMode !== undefined ? { providerProxyMode: provider.proxyMode } : {}),
-      ...(provider?.proxyUrl !== undefined ? { providerProxyUrl: provider.proxyUrl } : {}),
+      ...(liveProxy?.proxyMode !== undefined ? { providerProxyMode: liveProxy.proxyMode } : {}),
+      ...(liveProxy?.proxyUrl !== undefined ? { providerProxyUrl: liveProxy.proxyUrl } : {}),
       ...(shellProxy !== undefined && Object.keys(shellProxy).length > 0 ? { fallbackProxyEnv: shellProxy } : {}),
       ...extraRuntime,
       ...(base.model !== undefined ? { model: base.model } : {}),
@@ -620,9 +622,15 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
 
   async function waitForIdle(): Promise<void> { await applyQueue }
 
+  async function resolveTuiEnv(engine: ChatEngine): Promise<Record<string, string>> {
+    await load()
+    return currentConfig === null ? {} : buildEngineEnv(currentConfig, engine, secretValue).env
+  }
+
   return {
     apply,
     resolve: resolveRuntime,
+    resolveTuiEnv,
     isPendingInitialSync: () => !secretsSynced,
     scan,
     scanBlobGet,

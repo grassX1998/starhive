@@ -48,3 +48,9 @@ export {
   emptyWorkspaceAgentConfig,
 } from './workspaceSync.js'
 export type { WorkspaceAgentConfigServiceOptions } from './workspaceSync.js'
+export {
+  SkillFetchSessionStore,
+  executeRemoteSkillSourceSync,
+  shouldRunScheduledSkillSync,
+} from './skillSyncRemote.js'
+export type { RemoteSkillSyncOutcome, SkillSourcePeerTransport } from './skillSyncRemote.js'

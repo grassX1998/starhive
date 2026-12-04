@@ -1,4 +1,5 @@
 import type {
+  ChatAttachment,
   CronJob,
   CronJobUpsertInput,
   CronRunRecord,
@@ -7,21 +8,21 @@ import type {
   HostAgentCronToggleResponse,
   HostAgentCronUpsertResponse,
   HostAgentModelSelection,
+  HostAgentReplyContext,
   HostAgentScope,
   HostAgentStreamEvent,
   HostProposal,
 } from '@starhive/protocol'
 
-import { hostIdForScope } from './store.js'
+import { DEVICE_HOST_SCOPE, hostIdForScope, normalizeProjectPath } from './storeHelpers.js'
 
 export interface HostCronBridge {
   list(scope?: HostAgentScope): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
-  get?(jobId: string): CronJob | null
   upsert(input: CronJobUpsertInput, callerScope?: HostAgentScope): CronJob
   toggle(jobId: string, enabled: boolean, callerScope?: HostAgentScope): CronJob
   delete(jobId: string, callerScope?: HostAgentScope): HostAgentScope | null
   runNow(jobId: string, callerScope?: HostAgentScope): Promise<CronRunRecord>
-  countEnabled(scope: HostAgentScope): number
+  countEnabled(scope?: HostAgentScope): number
 }
 
 export interface HostAgentDispatchTarget {
@@ -31,14 +32,28 @@ export interface HostAgentDispatchTarget {
     scope: HostAgentScope
     modelSelection?: HostAgentModelSelection
     memory?: string
+    memoryTarget?: HostAgentScope
   }): Promise<unknown>
   subscribeAgent(scope: HostAgentScope, fromSeq?: number): Promise<unknown>
-  getHistory(scope: HostAgentScope, beforeSeq?: number, limit?: number): Promise<unknown>
-  sendUserMessage(scope: HostAgentScope, text: string): Promise<unknown>
-  abortTurn(scope: HostAgentScope): void
+  getHistory(
+    scope: HostAgentScope,
+    options?: { beforeSeq?: number; aroundSeq?: number; limit?: number },
+  ): Promise<unknown>
+  sendUserMessage(
+    scope: HostAgentScope,
+    text: string,
+    attachments?: readonly ChatAttachment[],
+    replyTo?: HostAgentReplyContext,
+  ): Promise<unknown>
+  abortTurn(scope: HostAgentScope): void | Promise<void>
   retryLastFailedTurn(scope: HostAgentScope): Promise<unknown>
   compressNow(scope: HostAgentScope): Promise<unknown>
-  listProposals(scope: HostAgentScope, status?: HostProposal['status']): unknown
+  dismissConfirmation(chatId: string): Promise<unknown>
+  listProposals(
+    scope: HostAgentScope,
+    status?: HostProposal['status'],
+    projectPath?: string,
+  ): unknown
   approveProposal(input: {
     scope: HostAgentScope
     proposalId: string
@@ -78,6 +93,7 @@ export async function dispatchHostAgentRpc(
           scope: HostAgentScope
           modelSelection?: HostAgentModelSelection
           memory?: string
+          memoryTarget?: HostAgentScope
         },
       )
     case 'hostAgent.subscribe':
@@ -85,24 +101,32 @@ export async function dispatchHostAgentRpc(
     case 'hostAgent.unsubscribe':
       return {}
     case 'hostAgent.history':
-      return target.getHistory(
-        body.scope as HostAgentScope,
-        body.beforeSeq as number | undefined,
-        body.limit as number | undefined,
-      )
+      return target.getHistory(body.scope as HostAgentScope, {
+        ...(body.beforeSeq !== undefined ? { beforeSeq: body.beforeSeq as number } : {}),
+        ...(body.aroundSeq !== undefined ? { aroundSeq: body.aroundSeq as number } : {}),
+        ...(body.limit !== undefined ? { limit: body.limit as number } : {}),
+      })
     case 'hostAgent.send':
-      return target.sendUserMessage(body.scope as HostAgentScope, body.text as string)
+      return target.sendUserMessage(
+        body.scope as HostAgentScope,
+        body.text as string,
+        body.attachments as ChatAttachment[] | undefined,
+        body.replyTo as HostAgentReplyContext | undefined,
+      )
     case 'hostAgent.abort':
-      target.abortTurn(body.scope as HostAgentScope)
+      await target.abortTurn(body.scope as HostAgentScope)
       return {}
     case 'hostAgent.retry':
       return target.retryLastFailedTurn(body.scope as HostAgentScope)
     case 'hostAgent.compress':
       return target.compressNow(body.scope as HostAgentScope)
+    case 'hostAgent.confirmations.dismiss':
+      return target.dismissConfirmation(body.chatId as string)
     case 'hostAgent.proposals.list':
       return target.listProposals(
         body.scope as HostAgentScope,
         body.status as HostProposal['status'] | undefined,
+        body.projectPath as string | undefined,
       )
     case 'hostAgent.proposals.approve':
       return target.approveProposal(
@@ -124,32 +148,41 @@ export async function dispatchHostAgentRpc(
         },
       )
     case 'hostAgent.cron.list': {
-      const list: HostAgentCronListResponse = requireCron().list(
-        body.scope as HostAgentScope | undefined,
-      )
+      const projectPath = body.projectPath as string | undefined
+      const effectiveScope =
+        projectPath !== undefined
+          ? ({ kind: 'project', projectPath: normalizeProjectPath(projectPath) } as const)
+          : (body.scope as HostAgentScope | undefined)
+      const list: HostAgentCronListResponse = requireCron().list(effectiveScope)
       return list
     }
     case 'hostAgent.cron.upsert': {
       const cron = requireCron()
       const job = cron.upsert(body.job as CronJobUpsertInput)
       const res: HostAgentCronUpsertResponse = { job }
-      target.emitEvent(job.scope, { type: 'crons_changed', jobs: cron.list(job.scope).jobs })
+      target.emitEvent(DEVICE_HOST_SCOPE, {
+        type: 'crons_changed',
+        jobs: cron.list(DEVICE_HOST_SCOPE).jobs,
+      })
       return res
     }
     case 'hostAgent.cron.toggle': {
       const cron = requireCron()
       const job = cron.toggle(body.jobId as string, body.enabled as boolean)
       const res: HostAgentCronToggleResponse = { job }
-      target.emitEvent(job.scope, { type: 'crons_changed', jobs: cron.list(job.scope).jobs })
+      target.emitEvent(DEVICE_HOST_SCOPE, {
+        type: 'crons_changed',
+        jobs: cron.list(DEVICE_HOST_SCOPE).jobs,
+      })
       return res
     }
     case 'hostAgent.cron.delete': {
       const cron = requireCron()
       const deletedScope = cron.delete(body.jobId as string)
       if (deletedScope !== null) {
-        target.emitEvent(deletedScope, {
+        target.emitEvent(DEVICE_HOST_SCOPE, {
           type: 'crons_changed',
-          jobs: cron.list(deletedScope).jobs,
+          jobs: cron.list(DEVICE_HOST_SCOPE).jobs,
         })
       }
       return {}
@@ -165,11 +198,16 @@ export async function dispatchHostAgentRpc(
   }
 }
 
+/**
+ * 校验 Cron 操作归属：
+ * - 单机设备级 Host Agent（`callerScope.kind === 'device'`）天然拥有本机全部设备级与已托管项目级 Cron 权限；
+ * - 兼容旧项目级调用方：仍仅允许操作匹配自身项目的 Cron。
+ */
 export function assertCronOwnedByScope(
   jobScope: HostAgentScope,
   callerScope?: HostAgentScope,
 ): void {
-  if (callerScope === undefined) return
+  if (callerScope === undefined || callerScope.kind === 'device') return
   if (hostIdForScope(jobScope) !== hostIdForScope(callerScope)) {
     throw new Error('权限拒绝：不允许跨作用域操作其他项目或设备的定时任务')
   }

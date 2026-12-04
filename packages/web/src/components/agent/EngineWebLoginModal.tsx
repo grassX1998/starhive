@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 
 import { Icon } from '../../icons'
 import { Modal } from '../Modal'
+import { copyTextToClipboard } from '../../lib/clipboard'
 import { humanError } from '../../lib/errors'
 import type { AgentConfigApi } from './agentApi'
 
@@ -193,21 +194,15 @@ export function EngineWebLoginModal(props: EngineWebLoginModalProps): ReactNode 
   }, [api, device.deviceId, session?.sessionId, session?.status])
 
   const copyText = (text: string, message: string): void => {
-    const write = navigator.clipboard?.writeText(text)
-    if (write === undefined) {
-      onToast('复制失败，请手动选中复制')
-      return
-    }
-    void write.then(
-      () => onToast(message),
-      () => onToast('复制失败，请手动选中复制'),
-    )
+    void copyTextToClipboard(text).then(ok => {
+      onToast(ok ? message : '复制失败，请手动选中复制')
+    })
   }
 
   const openAuthPage = (copyCodeFirst: boolean): void => {
     if (session?.authUrl === undefined) return
     if (copyCodeFirst && session.userCode !== undefined) {
-      void navigator.clipboard?.writeText(session.userCode).catch(() => undefined)
+      void copyTextToClipboard(session.userCode)
       onToast(`已复制验证码 ${session.userCode}，正在打开登录网页`)
     }
     setPopupBlocked(false)

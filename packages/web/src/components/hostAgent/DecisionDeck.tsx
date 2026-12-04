@@ -1,0 +1,526 @@
+import type {
+  ChatApprovalDecision,
+  EngineName,
+  HostAgentPendingDecision,
+  HostProposal,
+} from '@starhive/protocol'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+
+import {
+  DecisionCardItem,
+  ProposalCardItem,
+  ResolvedCardItem,
+  decisionKeyOf,
+  type ResolvedConfirmationItem,
+} from './DecisionCardItem'
+import styles from './DecisionDeck.module.css'
+
+export { decisionKeyOf }
+
+export interface DecisionDeckProps {
+  decisions: readonly HostAgentPendingDecision[]
+  proposals: readonly HostProposal[]
+  disabled: boolean
+  wide?: boolean
+  focusedDecisionKey?: { key: string; seq: number } | null
+  onAnswerApproval: (
+    chatId: string,
+    requestId: string,
+    decision: ChatApprovalDecision,
+    message?: string,
+  ) => Promise<boolean>
+  onAnswerQuestion: (
+    chatId: string,
+    requestId: string,
+    answers: Record<string, string[]>,
+  ) => Promise<boolean>
+  onCancelQuestion: (chatId: string, requestId: string) => Promise<boolean>
+  onApproveProposal: (
+    proposalId: string,
+    options: { userNote?: string; engine?: EngineName },
+  ) => Promise<void>
+  onRejectProposal: (
+    proposalId: string,
+    options: { reason?: string; dismissPermanently: boolean },
+  ) => Promise<void>
+  onOpenTask?: (chatId: string, projectPath: string) => void
+  onInspectTask?: (chatId: string) => void
+  onInspectProposal?: (proposalId: string) => void
+  onAskHostAdvice?: (prefillText: string) => void
+}
+
+type DeckTab = 'pending' | 'resolved'
+type DeckLayout = 'cards' | 'single'
+
+type UnifiedPendingItem =
+  | { kind: 'decision'; id: string; item: HostAgentPendingDecision }
+  | { kind: 'proposal'; id: string; item: HostProposal }
+
+const DECISION_RESULT_LABEL: Record<ChatApprovalDecision, string> = {
+  once: '已允许本次',
+  session: '已设为本会话信任',
+  reject: '已拒绝请求',
+}
+
+/**
+ * 待我确认交互卡片工作台：
+ * - 将每一条待拍板审批、待回答提问与待审提案渲染为独立可操作卡片；
+ * - 内置完整状态管理（待确认 → 提交中 → 已在 Host 批复 / 已在子任务处理）；
+ * - 当用户在子任务会话中直接交互完成审批或提问后，自动感知状态变化并转入「已处理（子任务已处理）」，
+ *   保证用户在 Host Agent 始终清晰掌握自己还需要做什么。
+ */
+export function DecisionDeck(props: DecisionDeckProps): ReactNode {
+  const pendingProposals = useMemo(
+    () => props.proposals.filter(p => p.status === 'pending'),
+    [props.proposals],
+  )
+  const pendingItems = useMemo<UnifiedPendingItem[]>(
+    () => [
+      ...props.decisions.map(
+        item => ({ kind: 'decision', id: `dec:${decisionKeyOf(item)}`, item }) as const,
+      ),
+      ...pendingProposals.map(item => ({ kind: 'proposal', id: `prop:${item.id}`, item }) as const),
+    ],
+    [props.decisions, pendingProposals],
+  )
+
+  const [activeTab, setActiveTab] = useState<DeckTab>('pending')
+  const [layout, setLayout] = useState<DeckLayout>('cards')
+  const [singleIdx, setSingleIdx] = useState(0)
+  const [collapsed, setCollapsed] = useState(false)
+  const [highlightedKey, setHighlightedKey] = useState<string | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [resolvedItems, setResolvedItems] = useState<ResolvedConfirmationItem[]>([])
+  const [feedbackBanner, setFeedbackBanner] = useState<{
+    text: string
+    tone: 'ok' | 'sync'
+  } | null>(null)
+
+  const bannerTimerRef = useRef<number | null>(null)
+  const lastFocusSeqRef = useRef<number>(0)
+  const prevDecisionsRef = useRef<Map<string, HostAgentPendingDecision>>(new Map())
+  const localHandledRef = useRef<Set<string>>(new Set())
+
+  const showFeedback = (text: string, tone: 'ok' | 'sync' = 'ok'): void => {
+    setFeedbackBanner({ text, tone })
+    if (bannerTimerRef.current !== null) window.clearTimeout(bannerTimerRef.current)
+    bannerTimerRef.current = window.setTimeout(() => {
+      setFeedbackBanner(null)
+      bannerTimerRef.current = null
+    }, 2400)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (bannerTimerRef.current !== null) window.clearTimeout(bannerTimerRef.current)
+    }
+  }, [])
+
+  // 感知子任务会话中直接处理过的审批/提问，自动同步到「已处理」状态卡片
+  useEffect(() => {
+    const currentKeys = new Set(props.decisions.map(decisionKeyOf))
+    const prevMap = prevDecisionsRef.current
+    const externallyResolved: ResolvedConfirmationItem[] = []
+
+    for (const [key, prevDecision] of prevMap.entries()) {
+      if (currentKeys.has(key)) continue
+      if (localHandledRef.current.has(key)) {
+        localHandledRef.current.delete(key)
+        continue
+      }
+      externallyResolved.push({
+        id: `dec:${key}`,
+        kind: prevDecision.kind,
+        title: prevDecision.taskTitle,
+        summary: prevDecision.summary,
+        chatId: prevDecision.chatId,
+        projectPath: prevDecision.projectPath,
+        ...(prevDecision.branch !== undefined ? { branch: prevDecision.branch } : {}),
+        source: 'subtask',
+        resolutionText:
+          prevDecision.kind === 'approval'
+            ? '已在子任务会话中完成审批，无需重复操作'
+            : '已在子任务会话中完成作答，无需重复操作',
+        resolvedAt: new Date().toISOString(),
+      })
+    }
+
+    const nextMap = new Map<string, HostAgentPendingDecision>()
+    for (const d of props.decisions) nextMap.set(decisionKeyOf(d), d)
+    prevDecisionsRef.current = nextMap
+
+    if (externallyResolved.length > 0) {
+      setResolvedItems(prev => {
+        const existingIds = new Set(prev.map(i => i.id))
+        const fresh = externallyResolved.filter(i => !existingIds.has(i.id))
+        return fresh.length > 0 ? [...fresh, ...prev].slice(0, 20) : prev
+      })
+      const first = externallyResolved[0]!
+      showFeedback(
+        externallyResolved.length === 1
+          ? `已同步：「${first.title}」的${first.kind === 'approval' ? '审批' : '提问'}已在子任务处理`
+          : `已同步：${externallyResolved.length} 项待确认已在子任务处理`,
+        'sync',
+      )
+    }
+  }, [props.decisions])
+
+  // 响应右侧「项目总控」点击「去拍板」的定位联动
+  useEffect(() => {
+    const target = props.focusedDecisionKey
+    if (target == null || target.seq === lastFocusSeqRef.current) return
+    lastFocusSeqRef.current = target.seq
+    const foundIdx = pendingItems.findIndex(
+      entry => entry.kind === 'decision' && decisionKeyOf(entry.item) === target.key,
+    )
+    if (foundIdx < 0) return
+    setActiveTab('pending')
+    setSingleIdx(foundIdx)
+    setCollapsed(false)
+    setHighlightedKey(target.key)
+    window.setTimeout(() => {
+      const card = document.querySelector(`[data-testid="decision-card-${target.key}"]`)
+      if (card instanceof HTMLElement && typeof card.scrollIntoView === 'function') {
+        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      }
+    }, 30)
+    const timer = window.setTimeout(() => setHighlightedKey(null), 900)
+    return () => window.clearTimeout(timer)
+  }, [props.focusedDecisionKey, pendingItems])
+
+  const pendingCount = pendingItems.length
+  const resolvedCount = resolvedItems.length
+
+  const effectiveTab: DeckTab =
+    activeTab === 'pending' && pendingCount === 0 && resolvedCount > 0
+      ? 'resolved'
+      : activeTab === 'resolved' && resolvedCount === 0 && pendingCount > 0
+        ? 'pending'
+        : activeTab
+
+  if (pendingCount === 0 && resolvedCount === 0 && feedbackBanner === null) {
+    return null
+  }
+
+  const safeSingleIdx = pendingCount > 0 ? Math.min(singleIdx, pendingCount - 1) : 0
+  const visiblePending =
+    layout === 'single' && pendingCount > 1
+      ? [pendingItems[safeSingleIdx]!]
+      : pendingItems
+
+  const appendResolved = (record: ResolvedConfirmationItem): void => {
+    setResolvedItems(prev => [record, ...prev.filter(i => i.id !== record.id)].slice(0, 20))
+  }
+
+  const renderPendingEntry = (entry: UnifiedPendingItem): ReactNode => {
+    if (entry.kind === 'decision') {
+      const item = entry.item
+      const dKey = decisionKeyOf(item)
+      const cardId = entry.id
+      return (
+        <DecisionCardItem
+          key={cardId}
+          item={item}
+          busy={busyId === cardId}
+          disabled={props.disabled}
+          {...(props.wide !== undefined ? { wide: props.wide } : {})}
+          highlighted={highlightedKey === dKey}
+          {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
+          {...(props.onInspectTask !== undefined ? { onInspectTask: props.onInspectTask } : {})}
+          {...(props.onAskHostAdvice !== undefined
+            ? { onAskHostAdvice: props.onAskHostAdvice }
+            : {})}
+          onAnswerApproval={async (dec, msg) => {
+            setBusyId(cardId)
+            localHandledRef.current.add(dKey)
+            try {
+              const ok = await props.onAnswerApproval(item.chatId, item.requestId, dec, msg)
+              if (ok) {
+                const resText = `${DECISION_RESULT_LABEL[dec]}${msg ? `（${msg}）` : ''}`
+                appendResolved({
+                  id: cardId,
+                  kind: 'approval',
+                  title: item.taskTitle,
+                  summary: item.summary,
+                  chatId: item.chatId,
+                  projectPath: item.projectPath,
+                  ...(item.branch !== undefined ? { branch: item.branch } : {}),
+                  source: 'host',
+                  resolutionText: resText,
+                  resolvedAt: new Date().toISOString(),
+                })
+                showFeedback(
+                  dec === 'reject'
+                    ? `已拒绝「${item.taskTitle}」的审批请求`
+                    : `已将审批决定转发至「${item.taskTitle}」`,
+                )
+              } else {
+                localHandledRef.current.delete(dKey)
+              }
+            } finally {
+              setBusyId(null)
+            }
+          }}
+          onAnswerQuestion={async answers => {
+            setBusyId(cardId)
+            localHandledRef.current.add(dKey)
+            try {
+              const ok = await props.onAnswerQuestion(item.chatId, item.requestId, answers)
+              if (ok) {
+                const count = Object.keys(answers).length
+                const flatSummary = Object.values(answers)
+                  .flat()
+                  .join(' / ')
+                  .slice(0, 120)
+                appendResolved({
+                  id: cardId,
+                  kind: 'question',
+                  title: item.taskTitle,
+                  summary: item.summary,
+                  chatId: item.chatId,
+                  projectPath: item.projectPath,
+                  ...(item.branch !== undefined ? { branch: item.branch } : {}),
+                  source: 'host',
+                  resolutionText: flatSummary
+                    ? `已回答：${flatSummary}`
+                    : `已提交 ${count} 项回答`,
+                  resolvedAt: new Date().toISOString(),
+                })
+                showFeedback(
+                  count > 1
+                    ? `已将 ${count} 项回答直接转发至「${item.taskTitle}」`
+                    : `已将回答转发至「${item.taskTitle}」`,
+                )
+              } else {
+                localHandledRef.current.delete(dKey)
+              }
+            } finally {
+              setBusyId(null)
+            }
+          }}
+          onCancelQuestion={async () => {
+            setBusyId(cardId)
+            localHandledRef.current.add(dKey)
+            try {
+              const ok = await props.onCancelQuestion(item.chatId, item.requestId)
+              if (ok) {
+                appendResolved({
+                  id: cardId,
+                  kind: 'question',
+                  title: item.taskTitle,
+                  summary: item.summary,
+                  chatId: item.chatId,
+                  projectPath: item.projectPath,
+                  ...(item.branch !== undefined ? { branch: item.branch } : {}),
+                  source: 'host',
+                  resolutionText: '已跳过该提问',
+                  resolvedAt: new Date().toISOString(),
+                })
+                showFeedback(`已跳过「${item.taskTitle}」的提问`)
+              } else {
+                localHandledRef.current.delete(dKey)
+              }
+            } finally {
+              setBusyId(null)
+            }
+          }}
+        />
+      )
+    }
+
+    const prop = entry.item
+    const cardId = entry.id
+    return (
+      <ProposalCardItem
+        key={cardId}
+        proposal={prop}
+        busy={busyId === cardId}
+        disabled={props.disabled}
+        {...(props.onInspectProposal !== undefined
+          ? { onInspectProposal: props.onInspectProposal }
+          : {})}
+        onApprove={async engine => {
+          setBusyId(cardId)
+          try {
+            await props.onApproveProposal(prop.id, { engine })
+            appendResolved({
+              id: cardId,
+              kind: 'proposal',
+              title: prop.title,
+              summary: prop.summary,
+              source: 'host',
+              resolutionText: `已确认并派发执行（引擎：${engine}）`,
+              resolvedAt: new Date().toISOString(),
+            })
+            showFeedback(`已派发执行任务「${prop.title}」`)
+          } finally {
+            setBusyId(null)
+          }
+        }}
+        onReject={async () => {
+          setBusyId(cardId)
+          try {
+            await props.onRejectProposal(prop.id, { dismissPermanently: true })
+            appendResolved({
+              id: cardId,
+              kind: 'proposal',
+              title: prop.title,
+              summary: prop.summary,
+              source: 'host',
+              resolutionText: '已驳回并永久忽略该提案',
+              resolvedAt: new Date().toISOString(),
+            })
+            showFeedback(`已驳回提案「${prop.title}」`)
+          } finally {
+            setBusyId(null)
+          }
+        }}
+      />
+    )
+  }
+
+  return (
+    <div
+      className={`${styles.deck} ${pendingCount > 0 ? styles.deckUrgent : ''} ${props.wide ? styles.deckWide : ''}`}
+      data-testid="host-agent-decision-bar"
+    >
+      <div className={`${styles.top} ${collapsed ? styles.topCollapsed : ''}`}>
+        <div className={styles.tabs}>
+          {pendingCount > 0 ? (
+            <button
+              type="button"
+              className={`${styles.tab} ${effectiveTab === 'pending' ? styles.tabOn : ''}`}
+              onClick={() => {
+                setActiveTab('pending')
+                setCollapsed(false)
+              }}
+            >
+              <span className={styles.dotWarn} aria-hidden="true" />
+              <span>待我确认</span>
+              <span className={styles.cnt}>{pendingCount}</span>
+            </button>
+          ) : null}
+          {resolvedCount > 0 ? (
+            <button
+              type="button"
+              className={`${styles.tab} ${effectiveTab === 'resolved' ? styles.tabOn : ''}`}
+              onClick={() => {
+                setActiveTab('resolved')
+                setCollapsed(false)
+              }}
+            >
+              <span className={styles.dotOk} aria-hidden="true" />
+              <span>已处理</span>
+              <span className={`${styles.cnt} ${styles.cntNeutral}`}>{resolvedCount}</span>
+            </button>
+          ) : null}
+        </div>
+
+        {collapsed ? (
+          <button
+            type="button"
+            className={styles.collapsedPreview}
+            onClick={() => setCollapsed(false)}
+            title="展开待确认交互卡片"
+          >
+            {pendingCount > 0
+              ? `${pendingCount} 项待确认 · ${
+                  pendingItems[0]!.kind === 'decision'
+                    ? pendingItems[0]!.item.taskTitle
+                    : pendingItems[0]!.item.title
+                }`
+              : `已处理 ${resolvedCount} 项`}
+          </button>
+        ) : null}
+
+        <div className={styles.nav}>
+          {!collapsed && effectiveTab === 'pending' && pendingCount > 1 ? (
+            <>
+              {layout === 'single' ? (
+                <>
+                  <span className={styles.pager}>
+                    {safeSingleIdx + 1} / {pendingCount}
+                  </span>
+                  <button
+                    type="button"
+                    className={styles.iconBtn}
+                    aria-label="上一条"
+                    disabled={safeSingleIdx === 0}
+                    onClick={() => setSingleIdx(i => Math.max(0, i - 1))}
+                  >
+                    ‹
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.iconBtn}
+                    aria-label="下一条"
+                    disabled={safeSingleIdx >= pendingCount - 1}
+                    onClick={() => setSingleIdx(i => Math.min(pendingCount - 1, i + 1))}
+                  >
+                    ›
+                  </button>
+                </>
+              ) : null}
+              <button
+                type="button"
+                className={styles.modeBtn}
+                title={layout === 'cards' ? '切换为单卡翻页' : '展开全部独立卡片'}
+                onClick={() => setLayout(m => (m === 'cards' ? 'single' : 'cards'))}
+              >
+                {layout === 'cards' ? '逐条' : '全部卡片'}
+              </button>
+            </>
+          ) : null}
+
+          {!collapsed && effectiveTab === 'resolved' && resolvedCount > 0 ? (
+            <button
+              type="button"
+              className={styles.modeBtn}
+              onClick={() => setResolvedItems([])}
+            >
+              清空
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            className={styles.iconBtn}
+            aria-label={collapsed ? '展开工作台' : '收起工作台'}
+            title={collapsed ? '展开工作台' : '收起为提醒条'}
+            onClick={() => setCollapsed(c => !c)}
+          >
+            {collapsed ? '⌃' : '⌄'}
+          </button>
+        </div>
+      </div>
+
+      {feedbackBanner !== null ? (
+        <div
+          className={`${styles.sentBanner} ${feedbackBanner.tone === 'sync' ? styles.syncBanner : ''}`}
+          role="status"
+        >
+          <span>{feedbackBanner.tone === 'sync' ? '↻' : '✓'}</span>
+          <span>{feedbackBanner.text}</span>
+        </div>
+      ) : null}
+
+      {!collapsed && effectiveTab === 'pending' && pendingCount > 0 ? (
+        <div className={styles.cardStack} data-testid="host-decision-card-stack">
+          {visiblePending.map(renderPendingEntry)}
+        </div>
+      ) : null}
+
+      {!collapsed && effectiveTab === 'resolved' && resolvedCount > 0 ? (
+        <div className={styles.cardStack} data-testid="host-resolved-card-stack">
+          {resolvedItems.map(item => (
+            <ResolvedCardItem
+              key={item.id}
+              item={item}
+              {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}

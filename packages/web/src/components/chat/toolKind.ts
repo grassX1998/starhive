@@ -2,6 +2,7 @@ import { NON_SUBAGENT_TOOL_NAMES, type ChatToolDetail } from '@starhive/protocol
 
 import { CHAT_UI } from '../../copy'
 import type { ChatToolItem, SubagentActivityStats } from '../../state/chat/types'
+import { isExplicitTaskDelegationToolName } from './delegationTool'
 import { isSendMessageToolName } from './sendMessageTool'
 
 export type { SubagentActivityStats }
@@ -15,6 +16,7 @@ export type ToolCardKind =
   | 'read'
   | 'search'
   | 'agent'
+  | 'delegation'
   | 'web'
   | 'write'
   | 'message'
@@ -132,6 +134,7 @@ export function toolDetailLines(
 /** 按工具名推断展示类型；summary 只用于兜底识别命令。 */
 export function inferToolKind(name: string, summary = ''): ToolCardKind {
   if (isSendMessageToolName(name)) return 'message'
+  if (isExplicitTaskDelegationToolName(name)) return 'delegation'
   const normalized = normalize(name)
   if (normalized !== '') {
     if (NON_SUBAGENT_NAMES.has(normalized)) return 'other'

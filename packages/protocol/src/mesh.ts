@@ -6,10 +6,10 @@ import {
   nonEmptyStringSchema,
   portSchema,
   projectSchema,
+  proxyUrlSchema,
   timestampSchema,
   webBindModeSchema,
 } from './common.js'
-import { BROKER_FEATURES } from './features.js'
 import { usageLedgerRecordSchema } from './usage.js'
 
 /** 分布式 Mesh 节点默认端口。 */
@@ -39,7 +39,12 @@ export const adminAuthVerifierSchema = z
 
 export type AdminAuthVerifier = z.infer<typeof adminAuthVerifierSchema>
 
-const brokerFeatureEnumSchema = z.enum(BROKER_FEATURES)
+/** 节点特性标识（前向兼容）：允许未来版本新增 feature，消费侧按 `isBrokerFeature` 过滤。 */
+const brokerFeatureNameSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9._-]+$/)
 
 /** 签名 Peer 目录中的单台设备条目。 */
 export const peerDirectoryEntrySchema = z
@@ -57,7 +62,7 @@ export const peerDirectoryEntrySchema = z
     webEnabled: z.boolean(),
     webBind: webBindModeSchema.optional(),
     webPort: portSchema.optional(),
-    features: z.array(brokerFeatureEnumSchema),
+    features: z.array(brokerFeatureNameSchema).max(128),
     caps: deviceCapsSchema,
     lastSeenAt: timestampSchema.nullable(),
   })
@@ -252,7 +257,7 @@ export const brokerDirectUpdateBodySchema = z
     tgzUrl: httpUrlSchema,
     manifestUrl: httpUrlSchema,
     sigUrl: httpUrlSchema,
-    proxyUrl: httpUrlSchema.optional(),
+    proxyUrl: proxyUrlSchema.optional(),
   })
   .strict()
 

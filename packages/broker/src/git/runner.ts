@@ -36,6 +36,13 @@ import {
   parseStatus,
 } from './parser.js'
 import { createGitRemoteOps } from './remoteOps.js'
+import {
+  createGitLocalOps,
+  type GitDirectoryInspection,
+  type GitInitProjectInput,
+  type GitInitProjectResult,
+  type GitMergeLocalInput,
+} from './localOps.js'
 import { isValidGitRefName } from './worktree.js'
 import {
   createGitWorktreeOps,
@@ -44,6 +51,12 @@ import {
 } from './worktreeOps.js'
 
 export { GitError, buildGitEnv, normalizeGitPath }
+export type {
+  GitDirectoryInspection,
+  GitInitProjectInput,
+  GitInitProjectResult,
+  GitMergeLocalInput,
+} from './localOps.js'
 export type { WorktreeCreateHooks } from './worktreeOps.js'
 
 export interface GitManagerOptions {
@@ -95,6 +108,9 @@ export interface GitManager {
   fetch(input: BrokerReqBody<'git.fetch'>): Promise<void>
   push(input: BrokerReqBody<'git.push'>): Promise<BrokerResBody<'git.push'>>
   resolveMainRepoRoot?(rootPath: string): Promise<string | null>
+  inspectDirectory?(projectPath: string): Promise<GitDirectoryInspection>
+  initProject?(input: GitInitProjectInput): Promise<GitInitProjectResult>
+  mergeLocal?(input: GitMergeLocalInput): Promise<BrokerResBody<'task.mergeLocal'>>
 }
 
 const DEFAULT_READ_TIMEOUT_MS = 15_000
@@ -577,6 +593,26 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     createError: (code, message) => new GitError(code, message),
   })
 
+  const localOps = createGitLocalOps({
+    home,
+    platform,
+    resolveRoot,
+    resolveRepoTopLevel,
+    serialize,
+    execGit,
+    execGitWithStatus,
+    readStatus,
+    remoteInfo: remoteOps.remoteInfo,
+    isGitInstalled: async () => {
+      try {
+        await locateGit()
+        return true
+      } catch {
+        return false
+      }
+    },
+  })
+
   return {
     status,
     diffBase,
@@ -598,5 +634,8 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     fetch: remoteOps.fetchRemote,
     push: remoteOps.pushRemote,
     resolveMainRepoRoot: remoteOps.resolveMainRepoRoot,
+    inspectDirectory: localOps.inspectDirectory,
+    initProject: localOps.initProject,
+    mergeLocal: localOps.mergeLocal,
   }
 }

@@ -558,7 +558,7 @@ export const CHAT_MODE_DESCRIPTIONS: Record<string, Record<string, string>> = {
 
 /** Task / Worktree 隔离与延迟创建文案。 */
 export const TASK_UI = {
-  tasksSection: 'Tasks · Worktree',
+  tasksSection: 'Tasks',
   sessionsSection: 'Sessions · 主目录',
   newTaskEmptyBtn: '新建 Task（Worktree）',
   newSessionFallback: '改为普通 Session',

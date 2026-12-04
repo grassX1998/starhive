@@ -8,6 +8,7 @@ import type {
   LinkedSubtaskRef,
   SubtaskNodeOp,
   TaskRemoteStatus,
+  TaskWorkspaceMode,
   UsageLedgerRecord,
 } from '@starhive/protocol'
 
@@ -73,10 +74,18 @@ export interface ChatManagerOptions {
   tasksAllowed?: () => boolean
   /** 可选远端合并校验回调（Phase 3 接入）；若未配置则仅检查本地合并状态。 */
   checkRemoteMerged?: (meta: ChatMeta) => Promise<RemoteMergeStatus | null>
-  /** scm.v1：读取项目级默认 worktreeCopy / setupCommand。 */
+  /** scm.v1 / tasks.v2：读取项目级默认 worktreeCopy / setupCommand / defaultTaskMode。 */
   getProjectTaskDefaults?: (
     projectPath: string,
-  ) => Promise<{ copyPatterns?: string[]; setupCommand?: string } | null>
+  ) => Promise<{
+    copyPatterns?: string[]
+    setupCommand?: string
+    defaultTaskMode?: TaskWorkspaceMode
+  } | null>
+  /** tasks.v2：探测项目是否已绑定有效 SCM 账号（供 project.inspect 返回 scmBound）。 */
+  isProjectScmBound?: (projectPath: string) => Promise<boolean>
+  /** tasks.v2：受控副本隔离根目录（默认 `<root>/worktrees`）。 */
+  worktreesDir?: string
   /** 当前运行的 broker 版本；提供后会在空闲时自动重启旧版 agent-host 以启用新版适配器。 */
   brokerVersion?: string
   /** 每轮带 token 明细的 usage 事件回调（供 UsageReporter 异步落盘与批量上报）。 */
@@ -166,6 +175,8 @@ export interface ChatRuntime {
   hostVersion: string | undefined
   recycling: Promise<void> | null
   recycleAttempted: boolean
+  /** Provider 网络代理策略变更但当前对话正在生成中，待空闲后自动重启 host 生效。 */
+  configRecyclePending: boolean
 }
 
 export interface CachedListSummary {
@@ -200,7 +211,13 @@ export interface ChatManagerOpsContext {
   checkRemoteMerged?: (meta: ChatMeta) => Promise<RemoteMergeStatus | null>
   getProjectTaskDefaults?: (
     projectPath: string,
-  ) => Promise<{ copyPatterns?: string[]; setupCommand?: string } | null>
+  ) => Promise<{
+    copyPatterns?: string[]
+    setupCommand?: string
+    defaultTaskMode?: TaskWorkspaceMode
+  } | null>
+  isProjectScmBound?: (projectPath: string) => Promise<boolean>
+  worktreesDir?: string
   onChatInterrupt?: (chatId: string) => void | Promise<void>
   onChatClosed?: (chatId: string) => void
   notifyChatsChanged: () => void

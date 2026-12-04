@@ -173,6 +173,7 @@ export function createZeroHubWebController(
             for (const expired of directReleases.reapStaleUpdates()) {
               uiHub.updateStatus(expired)
             }
+            directReleases.clearSkippedVersion(target, resolved.version)
             const record = directReleases.recordUpdate({
               target,
               from: summary.version,
