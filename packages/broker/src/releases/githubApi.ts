@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import {
   DEFAULT_GITHUB_API_BASE_URL,
   DEFAULT_GITHUB_RELEASE_REPO,
@@ -202,6 +204,24 @@ export function parseGitHubReleasesList(
     })
   }
   return parsed
+}
+
+export function sourceCacheFingerprint(src: StoredReleaseSource): string {
+  const tokenDigest =
+    src.token !== undefined && src.token.trim() !== ''
+      ? createHash('sha256').update(src.token.trim()).digest('hex')
+      : ''
+  return JSON.stringify([src.repo, src.apiBaseUrl, src.includePrerelease, tokenDigest])
+}
+
+export function collectReleaseAssetKeys(releases: readonly CachedGitHubRelease[]): Set<string> {
+  const keys = new Set<string>()
+  for (const rel of releases) {
+    for (const asset of rel.assets) {
+      keys.add(`${asset.kind}:${asset.platform}:${asset.version}`)
+    }
+  }
+  return keys
 }
 
 export function hasIncompleteAssetApiUrls(releases: readonly CachedGitHubRelease[]): boolean {

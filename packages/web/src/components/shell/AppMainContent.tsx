@@ -31,7 +31,7 @@ const DEVICE_HOST_SCOPE = { kind: 'device' as const }
 import type { TerminalRuntime } from '../project/terminalTab'
 import type { UiConnection } from '../../conn/UiConnection'
 import { basename, sessionDisplayName, type ConnectionPhase } from '../../copy'
-import type { AppState, ExecRun } from '../../state/appState'
+import type { AppState, ExecRun, ToastTone } from '../../state/appState'
 import { parseProjectKey } from '../../state/projects'
 import { terminalKey } from '../../state/terminalKey'
 import {
@@ -69,7 +69,7 @@ export interface AppMainContentProps {
   onPatchProject: (key: string, patch: WorkspacePatch) => void
   onDirtyChange: (key: string, dirty: boolean) => void
   onRegisterEditorGuard: (key: string, guard: EditorGuard | null) => void
-  onToast: (message: string, actionLabel?: string, action?: () => void) => void
+  onToast: (message: string, actionLabel?: string, action?: () => void, tone?: ToastTone) => void
   onCreateProjectShell: (deviceId: string, path: string, kind: SessionKind, key: string) => void
   onReconnectTerminal: (key: string) => void
   onShellMenu: (event: ReactMouseEvent, session: SessionInfo) => void
@@ -88,6 +88,7 @@ export interface AppMainContentProps {
   onDraftDismiss?: (key: string) => void
   onArchiveChat?: (key: string, chat: ChatSummary) => void
   onOpenProjectChat?: (key: string, chatId: string) => void
+  onActivateProject?: (key: string) => void
   onChatListChanged?: (deviceId: string) => void
   onReportChatTasks?: (
     deviceId: string,
@@ -214,6 +215,52 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                 sidebarVisible={state.sidebar}
                 onShowSidebar={props.onShowSidebar}
                 onOpenUpdates={props.onOpenUpdates}
+                {...(props.onOpenProjectChat !== undefined
+                  ? {
+                      onOpenTask: (chatId, projectPath) => {
+                        const norm = projectPath.replace(/[\\/]+$/, '')
+                        if (norm !== '') {
+                          const target = ws.projects.find(
+                            p =>
+                              p.deviceId === activeDeviceTarget.deviceId &&
+                              p.path.replace(/[\\/]+$/, '') === norm,
+                          )
+                          if (target !== undefined) {
+                            props.onOpenProjectChat?.(keyForProject(target), chatId)
+                            return
+                          }
+                        }
+                        if (props.projectChatsByKey !== undefined) {
+                          for (const [projectKey, list] of Object.entries(props.projectChatsByKey)) {
+                            if (list.some(entry => entry.chatId === chatId)) {
+                              props.onOpenProjectChat?.(projectKey, chatId)
+                              return
+                            }
+                          }
+                        }
+                        if (norm !== '') {
+                          props.onOpenProjectChat?.(
+                            keyForProject({ deviceId: activeDeviceTarget.deviceId, path: projectPath }),
+                            chatId,
+                          )
+                        } else {
+                          props.onToast(`未找到对应的托管项目：${chatId}`)
+                        }
+                      },
+                    }
+                  : {})}
+                onOpenProject={(projectPath, nodeId) => {
+                  const targetDeviceId = nodeId ?? activeDeviceTarget.deviceId
+                  const targetKey = keyForProject({ deviceId: targetDeviceId, path: projectPath })
+                  if (
+                    props.onActivateProject !== undefined &&
+                    ws.projects.some(item => keyForProject(item) === targetKey)
+                  ) {
+                    props.onActivateProject(targetKey)
+                  } else {
+                    props.onAddProject(targetDeviceId, projectPath)
+                  }
+                }}
                 onToast={message => props.onToast(message)}
               />
             </Suspense>

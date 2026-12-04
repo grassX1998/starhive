@@ -578,10 +578,13 @@ describe('Sidebar：设备 → 项目', () => {
     fireEvent.click(within(queue).getByRole('button', { name: '含会话' }))
     expect(within(queue).getByText('普通主目录会话')).toBeInTheDocument()
 
-    // 重新挂载保持上次选中的「任务」Tab，且方向键可切回「设备」Tab。
+    // 重新挂载保持上次选中的「任务」Tab，且方向键可依次切经「Host」再回到「设备」Tab。
     unmount()
     render(<Sidebar {...props} />)
     expect(screen.getByRole('tab', { name: /任务/ })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(screen.getByRole('tablist', { name: '侧栏视图' }), { key: 'ArrowLeft' })
+    expect(screen.getByRole('tab', { name: /Host/ })).toHaveAttribute('aria-selected', 'true')
+    expect(window.localStorage.getItem('starhive.v2.sidebarTab')).toBe('hosts')
     fireEvent.keyDown(screen.getByRole('tablist', { name: '侧栏视图' }), { key: 'ArrowLeft' })
     expect(screen.getByRole('tab', { name: '设备' })).toHaveAttribute('aria-selected', 'true')
     expect(window.localStorage.getItem('starhive.v2.sidebarTab')).toBe('devices')
@@ -1173,5 +1176,125 @@ describe('Sidebar：设备 → 项目', () => {
     expect(tasksPanel.hidden).toBe(false)
     expect(container.querySelector('#sidebar-panel-devices')).toBe(devicesPanel)
     expect(devicesPanel.scrollTop).toBe(120)
+  })
+
+  it('Host 独立 Tab 按紧急度分组展示，且设备 Tab 展开项目后展示显式 Host Agent 入口行', () => {
+    window.localStorage.clear()
+    const d1 = makeDevice({
+      deviceId: 'd-1',
+      hostname: 'alpha-box',
+      caps: ['fs', 'git', 'chat'],
+    })
+    const projA = makeProject('d-1', '/work/starhive')
+    const projB = makeProject('d-1', '/work/docs')
+    const keyA = projectKey('d-1', projA.path)
+    const keyB = projectKey('d-1', projB.path)
+    const onActivateProject = vi.fn()
+    const onActivateDevice = vi.fn()
+
+    const baseCompression = {
+      estimatedTokens: 0,
+      softBudgetTokens: 80000,
+      hardBudgetTokens: 120000,
+      compressedSpans: 0,
+      prunedToolResults: 0,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    }
+    const hostAgentsByDevice = {
+      'd-1': [
+        {
+          hostId: 'project:starhive',
+          scope: { kind: 'project' as const, projectPath: '/work/starhive' },
+          title: 'starhive Host Agent',
+          turnState: 'idle' as const,
+          modelSelection: {},
+          lastSeq: 12,
+          pendingDecisionsCount: 2,
+          pendingProposalsCount: 1,
+          activeTasksCount: 1,
+          enabledCronsCount: 0,
+          compression: baseCompression,
+          previewText: '等待你审批「部署变更」与提案「清理过期索引」',
+          updatedAt: '2026-12-03T10:00:00.000Z',
+        },
+        {
+          hostId: 'project:docs',
+          scope: { kind: 'project' as const, projectPath: '/work/docs' },
+          title: 'docs Host Agent',
+          turnState: 'idle' as const,
+          modelSelection: {},
+          lastSeq: 2,
+          pendingDecisionsCount: 0,
+          pendingProposalsCount: 0,
+          activeTasksCount: 0,
+          enabledCronsCount: 0,
+          compression: baseCompression,
+          updatedAt: '2026-12-03T09:00:00.000Z',
+        },
+        {
+          hostId: 'device',
+          scope: { kind: 'device' as const },
+          title: 'alpha-box Host Agent',
+          turnState: 'running' as const,
+          modelSelection: {},
+          lastSeq: 5,
+          pendingDecisionsCount: 0,
+          pendingProposalsCount: 0,
+          activeTasksCount: 1,
+          enabledCronsCount: 0,
+          compression: baseCompression,
+          previewText: '正在巡检设备磁盘空间',
+          updatedAt: '2026-12-03T10:01:00.000Z',
+        },
+      ],
+    }
+
+    render(
+      <Sidebar
+        {...makeProps(d1, {
+          groups: [
+            makeGroups(d1, {
+              groups: [
+                { key: keyA, path: projA.path, project: projA, sessions: [] },
+                { key: keyB, path: projB.path, project: projB, sessions: [] },
+              ],
+            }),
+          ],
+          hostAgentsByDevice,
+          onActivateProject,
+          onActivateDevice,
+          active: { type: 'project', key: keyA },
+        })}
+      />,
+    )
+
+    // 1. 设备 Tab 下展开的项目应显示显式 Host Agent 入口行，并携带待确认角标
+    const hostRowA = screen.getByTestId(`sidebar-project-host-${keyA}`)
+    expect(hostRowA).toHaveTextContent('Host Agent')
+    expect(hostRowA).toHaveTextContent('2 拍板')
+    expect(hostRowA).toHaveTextContent('1 提案')
+    fireEvent.click(hostRowA)
+    expect(onActivateProject).toHaveBeenCalledWith(keyA)
+
+    // 2. 切到 Host Tab，应看到「需拍板与审阅」「托管中」与折叠的「空闲」分组
+    const hostTab = screen.getByRole('tab', { name: /Host/ })
+    expect(hostTab).toHaveTextContent('1')
+    fireEvent.click(hostTab)
+
+    const queue = screen.getByRole('region', { name: 'Host Agent 调度队列' })
+    expect(within(queue).getByText('需拍板与审阅')).toBeInTheDocument()
+    expect(within(queue).getByText('等待你审批「部署变更」与提案「清理过期索引」')).toBeInTheDocument()
+    expect(within(queue).getByText('托管中')).toBeInTheDocument()
+    expect(within(queue).getByText('alpha-box')).toBeInTheDocument()
+
+    // 空闲分组默认折叠，点击展开后显示 docs
+    expect(within(queue).queryByText('docs')).toBeNull()
+    fireEvent.click(within(queue).getByRole('button', { name: /其余 1 个空闲 Host Agent/ }))
+    expect(within(queue).getByText('docs')).toBeInTheDocument()
+
+    // 点击设备总控卡片触发 onActivateDevice
+    fireEvent.click(within(queue).getByText('alpha-box'))
+    expect(onActivateDevice).toHaveBeenCalledWith('d-1')
   })
 })

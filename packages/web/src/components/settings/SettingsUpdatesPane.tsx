@@ -1,11 +1,13 @@
-import type {
-  ArtifactInfo,
-  DeviceSummary,
-  GitHubReleasesResponse,
-  ReleaseSourceUpdateRequest,
-  UpdateRecord,
+import {
+  DEFAULT_GITHUB_API_BASE_URL,
+  type ArtifactInfo,
+  type DeviceSummary,
+  type GitHubReleasesResponse,
+  type ReleaseSourceUpdateRequest,
+  type UpdateRecord,
 } from '@starhive/protocol'
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -20,8 +22,8 @@ import { Icon } from '../../icons'
 import { Button, StatusDot } from '../../ui'
 import { humanError } from '../../lib/errors'
 import { DesktopClientUpdateCard } from './DesktopClientUpdateCard'
-import { GitHubReleaseSourceCard } from './GitHubReleaseSourceCard'
 import { ReleaseChangelogList } from './ReleaseChangelogList'
+import { ReleaseSourceCard } from './ReleaseSourceCard'
 
 export interface UploadFiles {
   tgz: File
@@ -100,9 +102,33 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
   const [githubState, setGithubState] = useState<GitHubReleasesResponse | undefined>(undefined)
   const [syncing, setSyncing] = useState(false)
   const [downloadingVersion, setDownloadingVersion] = useState<string | null>(null)
+  const [configOpen, setConfigOpen] = useState(false)
   const [savingSource, setSavingSource] = useState(false)
   const [busyAutoTargets, setBusyAutoTargets] = useState<Record<string, boolean>>({})
   const [expandedTags, setExpandedTags] = useState<Record<string, boolean>>({})
+
+  const [repoInput, setRepoInput] = useState('')
+  const [pollMinutesInput, setPollMinutesInput] = useState('15')
+  const [proxyInput, setProxyInput] = useState('')
+  const [apiBaseUrlInput, setApiBaseUrlInput] = useState(DEFAULT_GITHUB_API_BASE_URL)
+  const [tokenInput, setTokenInput] = useState('')
+  const [clearToken, setClearToken] = useState(false)
+  const [enabledInput, setEnabledInput] = useState(true)
+  const [prereleaseInput, setPrereleaseInput] = useState(false)
+  const configOpenRef = useRef(configOpen)
+  configOpenRef.current = configOpen
+
+  const syncFormFromSource = useCallback((state: GitHubReleasesResponse | undefined): void => {
+    if (state === undefined) return
+    setRepoInput(state.source.repo)
+    setPollMinutesInput(String(Math.max(1, Math.round(state.source.pollIntervalMs / 60_000))))
+    setProxyInput(state.source.proxyUrl ?? '')
+    setApiBaseUrlInput(state.source.apiBaseUrl)
+    setTokenInput('')
+    setClearToken(false)
+    setEnabledInput(state.source.enabled)
+    setPrereleaseInput(state.source.includePrerelease)
+  }, [])
 
   useEffect(() => {
     const api = props.api
@@ -113,12 +139,36 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
       .then(result => {
         if (cancelled) return
         setGithubState(result)
+        syncFormFromSource(result)
       })
       .catch(() => undefined)
     return () => {
       cancelled = true
     }
-  }, [props.api])
+  }, [props.api, syncFormFromSource])
+
+  // 打开更新面板期间定时拉取最新检查时间与同步态（后端自动检查完成后界面实时刷新，不覆盖正在编辑的配置表单）。
+  const backendSyncing = githubState?.syncing === true
+  useEffect(() => {
+    const api = props.api
+    if (api === undefined) return
+    let cancelled = false
+    const intervalMs = backendSyncing ? 2_000 : 30_000
+    const timer = window.setInterval(() => {
+      void api
+        .getGitHubReleases()
+        .then(result => {
+          if (cancelled || result === undefined) return
+          setGithubState(result)
+          if (!configOpenRef.current) syncFormFromSource(result)
+        })
+        .catch(() => undefined)
+    }, intervalMs)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [props.api, backendSyncing, syncFormFromSource])
 
   const isZeroHub = props.gatewayInfo?.workspace !== undefined
   const gatewayVersion = props.gatewayInfo?.version
@@ -134,6 +184,7 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
       .syncGitHubReleases(version !== undefined ? { version } : { force: true })
       .then(res => {
         setGithubState(res.state)
+        if (!configOpenRef.current) syncFormFromSource(res.state)
         props.onArtifactsSynced?.()
         if (res.importedCount > 0) {
           props.onToast?.(`已从 GitHub 同步并校验 ${res.importedCount} 个新制品`)
@@ -152,21 +203,37 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
       })
   }
 
-  const handleSaveSource = async (patch: ReleaseSourceUpdateRequest): Promise<boolean> => {
+  const handleSaveSource = (): void => {
     const api = props.api
-    if (api === undefined) return false
-    setSavingSource(true)
-    try {
-      const res = await api.updateReleaseSource(patch)
-      setGithubState(prev => (prev === undefined ? prev : { ...prev, source: res.source }))
-      props.onToast?.('GitHub 发布源设置已保存')
-      return true
-    } catch (error: unknown) {
-      props.onToast?.(humanError(error))
-      return false
-    } finally {
-      setSavingSource(false)
+    if (api === undefined) return
+    const minutes = Number(pollMinutesInput)
+    const normalizedApiBase = apiBaseUrlInput.trim() || DEFAULT_GITHUB_API_BASE_URL
+    const patch: ReleaseSourceUpdateRequest = {
+      enabled: enabledInput,
+      repo: repoInput.trim(),
+      apiBaseUrl: normalizedApiBase,
+      includePrerelease: prereleaseInput,
+      proxyUrl: proxyInput.trim(),
+      ...(Number.isFinite(minutes) && minutes >= 1
+        ? { pollIntervalMs: Math.min(1440, Math.max(1, Math.round(minutes))) * 60_000 }
+        : {}),
+      ...(clearToken ? { token: '' } : tokenInput.trim() !== '' ? { token: tokenInput.trim() } : {}),
     }
+    setSavingSource(true)
+    void api
+      .updateReleaseSource(patch)
+      .then(res => {
+        setGithubState(prev => (prev === undefined ? prev : { ...prev, source: res.source }))
+        setApiBaseUrlInput(res.source.apiBaseUrl)
+        setTokenInput('')
+        setClearToken(false)
+        setConfigOpen(false)
+        props.onToast?.('GitHub 发布源设置已保存')
+      })
+      .catch((error: unknown) => {
+        props.onToast?.(humanError(error))
+      })
+      .finally(() => setSavingSource(false))
   }
 
   const handleToggleAutoUpdate = (target: string, label: string, enabled: boolean): void => {
@@ -265,14 +332,38 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
       <h3>版本与更新</h3>
       <DesktopClientUpdateCard {...(props.onToast !== undefined ? { onToast: props.onToast } : {})} />
       {githubState !== undefined ? (
-        <GitHubReleaseSourceCard
+        <ReleaseSourceCard
           githubState={githubState}
-          canWrite={props.canWrite}
           now={props.now}
+          canWrite={props.canWrite}
           syncing={syncing}
+          configOpen={configOpen}
           savingSource={savingSource}
+          repoInput={repoInput}
+          pollMinutesInput={pollMinutesInput}
+          proxyInput={proxyInput}
+          apiBaseUrlInput={apiBaseUrlInput}
+          tokenInput={tokenInput}
+          clearToken={clearToken}
+          enabledInput={enabledInput}
+          prereleaseInput={prereleaseInput}
+          onToggleConfig={() => setConfigOpen(open => !open)}
           onSync={() => handleSync()}
           onSaveSource={handleSaveSource}
+          onRepoChange={setRepoInput}
+          onPollMinutesChange={setPollMinutesInput}
+          onProxyChange={setProxyInput}
+          onApiBaseUrlChange={setApiBaseUrlInput}
+          onTokenChange={value => {
+            setTokenInput(value)
+            if (value !== '') setClearToken(false)
+          }}
+          onClearTokenChange={checked => {
+            setClearToken(checked)
+            if (checked) setTokenInput('')
+          }}
+          onEnabledChange={setEnabledInput}
+          onPrereleaseChange={setPrereleaseInput}
         />
       ) : null}
 

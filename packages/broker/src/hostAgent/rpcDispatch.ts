@@ -1,4 +1,5 @@
 import type {
+  ChatAttachment,
   CronJob,
   CronJobUpsertInput,
   CronRunRecord,
@@ -34,7 +35,11 @@ export interface HostAgentDispatchTarget {
   }): Promise<unknown>
   subscribeAgent(scope: HostAgentScope, fromSeq?: number): Promise<unknown>
   getHistory(scope: HostAgentScope, beforeSeq?: number, limit?: number): Promise<unknown>
-  sendUserMessage(scope: HostAgentScope, text: string): Promise<unknown>
+  sendUserMessage(
+    scope: HostAgentScope,
+    text: string,
+    attachments?: readonly ChatAttachment[],
+  ): Promise<unknown>
   abortTurn(scope: HostAgentScope): void
   compressNow(scope: HostAgentScope): Promise<unknown>
   listProposals(scope: HostAgentScope, status?: HostProposal['status']): unknown
@@ -90,7 +95,11 @@ export async function dispatchHostAgentRpc(
         body.limit as number | undefined,
       )
     case 'hostAgent.send':
-      return target.sendUserMessage(body.scope as HostAgentScope, body.text as string)
+      return target.sendUserMessage(
+        body.scope as HostAgentScope,
+        body.text as string,
+        body.attachments as ChatAttachment[] | undefined,
+      )
     case 'hostAgent.abort':
       target.abortTurn(body.scope as HostAgentScope)
       return {}

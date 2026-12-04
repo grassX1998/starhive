@@ -302,6 +302,7 @@ export function createChatRuntime(chatId: string): ChatRuntime {
     hostVersion: undefined,
     recycling: null,
     recycleAttempted: false,
+    configRecyclePending: false,
   }
 }
 

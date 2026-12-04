@@ -101,13 +101,27 @@ export function renderLayer2LiveStateBoard(input: {
   if (board.pendingDecisions.length > 0) {
     lines.push(`### 待用户决策 (${board.pendingDecisions.length})`)
     for (const d of board.pendingDecisions.slice(0, 15)) {
-      const opts =
-        d.options !== undefined && d.options.length > 0
-          ? ` 选项:[${d.options.map(o => oneLine(o, 60)).join(' / ')}]`
-          : ''
-      lines.push(
-        `- [${d.kind}] task=${d.chatId} req=${d.requestId} (${oneLine(d.taskTitle, 80)}): ${oneLine(d.summary, 180)}${opts}`,
-      )
+      if (d.kind === 'question' && d.questions !== undefined && d.questions.length > 1) {
+        const qParts = d.questions.map((q, idx) => {
+          const qOpts =
+            q.options.length > 0
+              ? ` 选项:[${q.options.map(o => oneLine(o.label, 50)).join(' / ')}]`
+              : ''
+          return `Q${idx + 1}(key=${q.key}): ${oneLine(q.question, 100)}${qOpts}`
+        })
+        lines.push(
+          `- [${d.kind}] task=${d.chatId} req=${d.requestId} (${oneLine(d.taskTitle, 80)}): ${qParts.join(' ; ')}`,
+        )
+      } else {
+        const opts =
+          d.options !== undefined && d.options.length > 0
+            ? ` 选项:[${d.options.map(o => oneLine(o, 60)).join(' / ')}]`
+            : ''
+        const keyHint = d.questionKey !== undefined ? ` key=${d.questionKey}` : ''
+        lines.push(
+          `- [${d.kind}] task=${d.chatId} req=${d.requestId}${keyHint} (${oneLine(d.taskTitle, 80)}): ${oneLine(d.summary, 180)}${opts}`,
+        )
+      }
     }
     if (board.pendingDecisions.length > 15) {
       lines.push(`- …其余 ${board.pendingDecisions.length - 15} 条待决策省略`)

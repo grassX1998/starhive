@@ -171,6 +171,10 @@ export interface BrokerClientOptions {
     tailnetFetchImpl?: typeof fetch
     /** 测试注入：Zero-Hub 直连 GitHub Releases 请求 fetch。 */
     releaseFetchImpl?: typeof fetch
+    /** 是否启动后台定时 GitHub Releases 自动检查（生产 CLI 默认 true，嵌入式测试默认 false）。 */
+    releaseAutoCheck?: boolean
+    /** 后台首次定时检查延迟（毫秒，默认 5000；测试可注入短值）。 */
+    releaseInitialDelayMs?: number
   }
   random?: () => number
 }
