@@ -709,12 +709,16 @@ describe('BrokerAutoUpdateController dual-mode execution & safety guards', () =>
       activeUpdateId: () => null,
     }
 
+    let nowMs = Date.parse('2026-12-04T04:30:00.000Z')
     const ctrl = new BrokerAutoUpdateController({
       selfDeviceId: 'dev-admin',
       getSelfSummary: () => makeSummary({ deviceId: 'dev-admin', version: '0.29.0' }),
       directReleases: svc,
       updater: fakeUpdater,
       getPeerTransport: () => transport,
+      now: () => new Date(nowMs),
+      conflictCooldownMs: 30_000,
+      disconnectCooldownMs: 10_000,
       logger: silentLogger,
     })
     cleanups.push(() => ctrl.close())
@@ -724,17 +728,30 @@ describe('BrokerAutoUpdateController dual-mode execution & safety guards', () =>
     await svc.setAutoUpdate('dev-admin', true)
     await ctrl.evaluate('conflict-check')
 
-    // 远端优先于本机；CONFLICT 不记录失败也不跳过该版本
+    // 远端优先于本机；CONFLICT 不记录失败也不跳过该版本，但进入短冷却窗口避免重复派发风暴
     expect(callOrder[0]).toBe('peer:dev-peer-a')
     expect(callOrder).toContain('self')
     expect(svc.listUpdates({ target: 'dev-peer-a' })).toHaveLength(0)
     expect(svc.isVersionSkipped('dev-peer-a', '0.31.0')).toBe(false)
 
-    // 临时断连不拉黑版本，重连后可重新派发成功
+    // 冷却窗口内再次触发不会重复派发
+    const callsAfterConflict = callOrder.filter(item => item === 'peer:dev-peer-a').length
+    nowMs += 5_000
+    await ctrl.evaluate('conflict-cooldown-check')
+    expect(callOrder.filter(item => item === 'peer:dev-peer-a').length).toBe(callsAfterConflict)
+
+    // 冷却窗口过后触发临时断连：不拉黑版本，但进入断连冷却窗口
+    nowMs += 30_000
     failMode = 'disconnect'
     await ctrl.evaluate('disconnect-check')
     expect(svc.isVersionSkipped('dev-peer-a', '0.31.0')).toBe(false)
+    const callsAfterDisconnect = callOrder.filter(item => item === 'peer:dev-peer-a').length
+    nowMs += 3_000
+    await ctrl.evaluate('disconnect-cooldown-check')
+    expect(callOrder.filter(item => item === 'peer:dev-peer-a').length).toBe(callsAfterDisconnect)
 
+    // 冷却结束后重连可重新派发成功
+    nowMs += 10_000
     failMode = 'ok'
     await ctrl.evaluate('reconnect-check')
     expect(svc.listUpdates({ target: 'dev-peer-a', status: 'running' })).toHaveLength(1)

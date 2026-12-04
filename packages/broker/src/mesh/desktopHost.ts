@@ -206,6 +206,7 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       disconnectPeer: peerId => {
         nextPool.disconnectPeer(peerId)
       },
+      getPeerFeatures: peerId => nextPool.getPeerFeatures(peerId),
     })
     rt.addListeners({
       onDirectoryChanged: doc => {

@@ -141,9 +141,6 @@ export class LocalWebService implements WebConfigController {
           for (const rec of settled) uiHubRef?.updateStatus(rec)
         }
         uiHubRef?.deviceStatus(routerRef?.enrichSummary(summary) ?? summary)
-        if (summary.status === 'online' && summary.deviceId !== options.selfDeviceId) {
-          options.onPeerOnlineForAutoUpdate?.(summary.deviceId)
-        }
       },
       onPeerInfoRefreshed: (summary: DeviceSummary) => {
         if (summary.status === 'online' && options.directReleases != null) {

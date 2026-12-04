@@ -430,19 +430,26 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
             update !== undefined && (update.status === 'pending' || update.status === 'running')
           const available = running ? undefined : props.availableVersionFor(device)
           const autoEnabled = githubState?.autoUpdate.devices[device.deviceId] ?? false
-          const detail = running
+          const offline = device.status !== 'online'
+          const reason = update?.detail?.trim() ?? ''
+          const baseDetail = running
             ? update === undefined
               ? '正在更新…'
               : updateHeadline(update)
             : update?.status === 'rolled_back'
-              ? '上次更新失败，已恢复'
+              ? reason !== ''
+                ? `上次更新失败，已恢复 · ${reason}`
+                : '上次更新失败，已恢复'
               : update?.status === 'failed'
-                ? '上次更新没有成功'
+                ? reason !== ''
+                  ? `上次更新没有成功 · ${reason}`
+                  : '上次更新没有成功'
                 : update?.status === 'halted'
                   ? '需要处理'
                   : available === undefined
                     ? '已是最新'
                     : `可更新到 ${available}`
+          const detail = offline && !running ? `设备离线 · ${baseDetail}` : baseDetail
           return (
             <div className="gi" key={device.deviceId}>
               <StatusDot tone={device.status === 'online' ? 'ok' : 'off'} />
@@ -467,9 +474,8 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
               {available !== undefined ? (
                 <Button
                   size="sm"
-                  disabled={
-                    !props.canWrite || device.status !== 'online' || props.gatewayUpdating
-                  }
+                  disabled={!props.canWrite || offline || props.gatewayUpdating}
+                  title={offline ? '设备当前离线，上线后可更新' : undefined}
                   onClick={() => props.onDeviceUpdate(device.deviceId, available)}
                 >
                   更新

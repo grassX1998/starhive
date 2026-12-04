@@ -7,6 +7,7 @@ import {
   decodeTerminalFrame,
   encodeTerminalFrame,
   formatFeatureHeader,
+  isBrokerFeature,
   parseBrokerFrame,
   parseBrokerResponse,
   parseFeatureHeader,
@@ -68,6 +69,8 @@ export interface MtlsPeerPoolOptions {
   requestTimeoutMs?: number
   reconnectMinMs?: number
   reconnectMaxMs?: number
+  /** 连接至少稳定存活该时长（毫秒）后才重置重连退避，避免建连即被 1002 秒踢时卡死在最小间隔风暴重连。 */
+  stableConnectionMs?: number
   logger?: Logger
 }
 
@@ -77,6 +80,7 @@ interface PeerLink {
   port: number
   ws: WebSocket | null
   connected: boolean
+  openedAtMs: number
   gen: number
   features: Set<BrokerFeature>
   caps: Set<DeviceCap>
@@ -134,6 +138,7 @@ export class MtlsPeerPool {
   private readonly requestTimeoutMs: number
   private readonly reconnectMinMs: number
   private readonly reconnectMaxMs: number
+  private readonly stableConnectionMs: number
   private readonly logger: Logger
   private readonly links = new Map<string, PeerLink>()
   private readonly directoryEntries = new Map<string, PeerDirectoryEntry>()
@@ -151,6 +156,7 @@ export class MtlsPeerPool {
     this.requestTimeoutMs = options.requestTimeoutMs ?? 10_000
     this.reconnectMinMs = options.reconnectMinMs ?? 500
     this.reconnectMaxMs = options.reconnectMaxMs ?? 15_000
+    this.stableConnectionMs = options.stableConnectionMs ?? 5_000
     this.logger = options.logger ?? silentLogger
   }
 
@@ -220,6 +226,13 @@ export class MtlsPeerPool {
   hasFeature(deviceId: string, feature: BrokerFeature): boolean {
     const link = this.links.get(deviceId)
     return link !== undefined && link.connected && link.features.has(feature)
+  }
+
+  /** 返回指定已建连远端节点协商出的特性集合（用于跨版本 workspace.sync 兼容判断）。 */
+  getPeerFeatures(deviceId: string): ReadonlySet<BrokerFeature> | undefined {
+    const link = this.links.get(deviceId)
+    if (link === undefined || !link.connected || link.features.size === 0) return undefined
+    return link.features
   }
 
   currentGen(deviceId: string): number | undefined {
@@ -357,8 +370,9 @@ export class MtlsPeerPool {
       port: endpoint.port,
       ws: null,
       connected: false,
+      openedAtMs: 0,
       gen: 0,
-      features: new Set(entry.features),
+      features: new Set(entry.features.filter(isBrokerFeature)),
       caps: new Set(entry.caps),
       summary: summaryFromEntry(entry, false),
       pending: new Map(),
@@ -397,8 +411,8 @@ export class MtlsPeerPool {
     ws.on('open', () => {
       if (link.ws !== ws) return
       link.connected = true
+      link.openedAtMs = Date.now()
       link.gen = ++this.genSeq
-      link.reconnectDelay = this.reconnectMinMs
       link.summary = { ...link.summary, status: 'online', linkMode: 'direct' }
       this.callbacks.onDeviceChanged(link.summary)
       this.callbacks.onPeerConnected?.(link.deviceId)
@@ -438,6 +452,16 @@ export class MtlsPeerPool {
       }
       link.pending.clear()
       if (wasConnected) {
+        const livedMs = link.openedAtMs > 0 ? Date.now() - link.openedAtMs : 0
+        if (livedMs >= this.stableConnectionMs) {
+          link.reconnectDelay = this.reconnectMinMs
+        }
+        if (code !== 1000 && code !== 1001 && code !== 4002) {
+          const reasonText = reasonBuf.toString('utf8')
+          this.logger.warn(
+            `peer link ${link.deviceId} closed abnormally (code=${code}${reasonText !== '' ? `, reason=${reasonText}` : ''}, lived=${livedMs}ms)`,
+          )
+        }
         const { linkMode: _lm, ...offlineRest } = link.summary
         link.summary = { ...offlineRest, status: 'offline' }
         this.callbacks.onPeerDisconnected(link.deviceId, oldGen)

@@ -20,6 +20,11 @@ export interface BrokerAutoUpdateControllerOptions {
   updater: Updater | null
   workspace?: WorkspaceRuntime | null
   getPeerTransport?: () => PeerAutoUpdateTransport | null
+  now?: () => Date
+  /** 对端返回 CONFLICT（正在更新）后的派发冷却时间（默认 30s），防止反复重连触发派发风暴。 */
+  conflictCooldownMs?: number
+  /** 对端断连/超时后的派发冷却时间（默认 10s），防止闪断时持续刷出失败记录。 */
+  disconnectCooldownMs?: number
   logger?: Logger
 }
 
@@ -51,8 +56,12 @@ export class BrokerAutoUpdateController {
   private readonly updater: Updater | null
   private readonly workspace: WorkspaceRuntime | null
   private readonly getPeerTransport: () => PeerAutoUpdateTransport | null
+  private readonly now: () => Date
+  private readonly conflictCooldownMs: number
+  private readonly disconnectCooldownMs: number
   private readonly logger: Logger
   private readonly unsubscribers: Array<() => void> = []
+  private readonly peerCooldownUntil = new Map<string, number>()
   private closing = false
   private inflight: Promise<void> | null = null
   private rerunRequested = false
@@ -65,6 +74,9 @@ export class BrokerAutoUpdateController {
     this.updater = options.updater
     this.workspace = options.workspace ?? null
     this.getPeerTransport = options.getPeerTransport ?? (() => null)
+    this.now = options.now ?? (() => new Date())
+    this.conflictCooldownMs = options.conflictCooldownMs ?? 30_000
+    this.disconnectCooldownMs = options.disconnectCooldownMs ?? 10_000
     this.logger = options.logger ?? silentLogger
 
     const selfSummary = this.getSelfSummary()
@@ -159,9 +171,16 @@ export class BrokerAutoUpdateController {
     if (this.directReleases.hasActiveUpdate(peer.deviceId)) return
 
     const available = this.directReleases.getUpdateAvailable(peer.os, peer.arch, peer.version)
-    if (available === undefined) return
-    if (!isNewerVersion(available.version, peer.version)) return
+    if (available === undefined || !isNewerVersion(available.version, peer.version)) {
+      this.peerCooldownUntil.delete(peer.deviceId)
+      return
+    }
     if (this.directReleases.isVersionSkipped(peer.deviceId, available.version)) return
+
+    const nowMs = this.now().getTime()
+    const cooldownUntil = this.peerCooldownUntil.get(peer.deviceId)
+    if (cooldownUntil !== undefined && nowMs < cooldownUntil) return
+    this.peerCooldownUntil.delete(peer.deviceId)
 
     const resolved = this.directReleases.resolveBrokerDirectUpdate(
       available.version,
@@ -188,8 +207,9 @@ export class BrokerAutoUpdateController {
     } catch (error) {
       const code = errorCodeOf(error)
       if (code === 'CONFLICT') {
-        // 对端已自主启动更新：静默丢弃本次重复记录，不标记失败也不加入跳过表。
+        // 对端已自主启动更新：静默丢弃本次重复记录并进入短冷却，不标记失败也不加入跳过表。
         this.directReleases.discardUpdate(record.updateId)
+        this.peerCooldownUntil.set(peer.deviceId, this.now().getTime() + this.conflictCooldownMs)
         this.logger.info(
           `auto-update (${reason}): peer ${peer.deviceId} already updating; skipping duplicate dispatch`,
         )
@@ -198,9 +218,12 @@ export class BrokerAutoUpdateController {
       const msg = errorMessageOf(error)
       const failed = this.directReleases.updateRecordStatus(record.updateId, 'failed', msg)
       if (failed !== undefined) transport.notifyUpdateStatus(failed)
-      // 仅对非临时断连错误记录防循环跳过，避免设备短暂离线后永久不再自动更新。
+      // 仅对非临时断连错误记录防循环跳过，避免设备短暂离线后永久不再自动更新；
+      // 临时断连/超时则施加短冷却，防止瞬断重连期间持续刷出失败记录。
       if (code !== 'BROKER_DISCONNECTED' && code !== 'TIMEOUT') {
         this.directReleases.markVersionSkipped(peer.deviceId, resolved.version, `dispatch:${code ?? 'error'}`)
+      } else {
+        this.peerCooldownUntil.set(peer.deviceId, this.now().getTime() + this.disconnectCooldownMs)
       }
       this.logger.warn(
         `auto-update (${reason}): failed to dispatch ${peer.deviceId} -> ${resolved.version}: ${msg}`,
