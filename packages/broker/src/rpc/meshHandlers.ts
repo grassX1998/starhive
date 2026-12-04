@@ -1,5 +1,6 @@
 import {
   hasAgentConfigV6,
+  hasAgentConfigV8,
   hasMeshV1,
   type BrokerFeature,
   type BrokerRequestFrame,
@@ -162,8 +163,8 @@ function requireTrustedSkillSyncPeer(
   ctx: MeshRpcContext,
   op: string,
 ): WorkspaceAgentConfigService {
-  if (!hasAgentConfigV6(ctx.negotiated)) {
-    throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${op} requires agentConfig.v6`)
+  if (!hasAgentConfigV8(ctx.negotiated) && !hasAgentConfigV6(ctx.negotiated)) {
+    throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${op} requires agentConfig.v8`)
   }
   const ws = ctx.workspace
   const caller = ctx.peerDeviceId ?? ''

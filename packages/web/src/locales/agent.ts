@@ -447,7 +447,7 @@ export const AGENT_UI = {
     sourcesSwitchGlobal: '切换到全局编辑',
     sourcesV6UpgradeWarnTitle: '部分在线节点尚未升级',
     sourcesV6UpgradeWarnBody: (hosts: readonly string[]): string =>
-      `以下在线节点暂未支持 agentConfig.v6（${hosts.join('、')}），升级后即可使用跨节点拉取、按设备订阅与 Skill 环境变量注入。`,
+      `以下在线节点尚未升级到支持 Skill 按设备订阅与跨节点拉取（agentConfig.v8）的版本（${hosts.join('、')}），请先升级节点以完整启用按设备订阅、跨节点拉取与 Skill 环境变量注入。`,
     deviceRoleRoot: 'Root',
     deviceRoleTrusted: '管理',
     deviceRoleUntrusted: '成员',

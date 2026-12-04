@@ -2,6 +2,7 @@ import type {
   AgentConfig,
   AgentConfigDeviceStatus,
   AgentConfigSecretStatus,
+  AgentConfigValidationError,
   EngineStatusMap,
   WorkspaceRole,
 } from '@starhive/protocol'
@@ -11,7 +12,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isApiError } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
 import { AGENT_UI } from '../../copy'
+import { humanError } from '../../lib/errors'
 import { changedKeys } from '../../state/agent'
+import type { ToastTone } from '../../state/appState'
 import type { AgentConfigApi } from './agentApi'
 
 export type AgentConfigStatus = 'loading' | 'ready' | 'error'
@@ -39,7 +42,7 @@ export interface AgentConfigController {
 export interface UseAgentConfigOptions {
   api: AgentConfigApi
   connection: UiConnection | null
-  onToast: (message: string) => void
+  onToast: (message: string, tone?: ToastTone) => void
 }
 
 function clone(config: AgentConfig): AgentConfig {
@@ -54,6 +57,42 @@ function loadErrorMessage(error: unknown): string {
     }
   }
   return AGENT_UI.errors.loadBody
+}
+
+const LEGACY_V8_UNRECOGNIZED_KEY_RE =
+  /Unrecognized key.*(?:devices|syncDeviceId|onlyDevices|env|syncedByDeviceId)/i
+
+function formatValidationErrorHint(errors: readonly AgentConfigValidationError[]): string {
+  const first = errors[0]
+  if (first === undefined) return AGENT_UI.errors.saveInvalid
+  const path = first.path
+  if (/^skillSources\.\d+\.url$/.test(path)) {
+    return 'Git 仓库源地址不能为空，且须为 https://、ssh:// 或 git@host:path 格式。'
+  }
+  if (/^skillSources\.\d+\.name$/.test(path)) {
+    return 'Git 仓库源名称不能为空。'
+  }
+  if (/^skillSources\.\d+\.subdir$/.test(path)) {
+    return 'Git 仓库源子目录须为相对路径（不能以 / 开头、不能包含 .. 或尾部 /）。'
+  }
+  if (/^skillSources\.\d+\.ref$/.test(path)) {
+    return 'Git 仓库源分支 / Tag 不能包含空白字符或以 - 开头。'
+  }
+  const detail = path.length > 0 ? `${path}: ${first.message}` : first.message
+  return `${AGENT_UI.errors.saveInvalid}（${detail}）`
+}
+
+function formatSaveErrorMessage(error: unknown): string {
+  if (
+    isApiError(error) &&
+    error.status === 400 &&
+    error.serverMessage !== undefined &&
+    LEGACY_V8_UNRECOGNIZED_KEY_RE.test(error.serverMessage)
+  ) {
+    return '保存失败：当前连接的节点服务版本较旧，暂不支持 Skill 按设备订阅/跨节点拉取/环境变量配置，请先升级该节点后再保存（更改还在，可以重试）。'
+  }
+  const reason = humanError(error).replace(/[。．]+$/, '')
+  return `保存失败：${reason}（更改还在，可以重试）。`
 }
 
 /** Agent 配置的数据控制：载入、乐观并发保存、密钥、实时事件。 */
@@ -79,6 +118,8 @@ export function useAgentConfig(options: UseAgentConfigOptions): AgentConfigContr
   )
   const dirtyRef = useRef(dirty)
   dirtyRef.current = dirty
+  const savingRef = useRef(saving)
+  savingRef.current = saving
   const toastRef = useRef(options.onToast)
   toastRef.current = options.onToast
 
@@ -137,6 +178,7 @@ export function useAgentConfig(options: UseAgentConfigOptions): AgentConfigContr
     if (connection === null) return undefined
     return connection.subscribe(event => {
       if (event.type === 'agent-config-changed') {
+        if (savingRef.current) return
         if (dirtyRef.current) toastRef.current(AGENT_UI.common.changedElsewhere)
         else void reloadRef.current({ replaceDraft: true })
         return
@@ -184,9 +226,10 @@ export function useAgentConfig(options: UseAgentConfigOptions): AgentConfigContr
     if (draft === undefined || base === undefined) return false
     const validation = validateAgentConfig(draft)
     if (!validation.ok) {
-      toastRef.current(AGENT_UI.errors.saveInvalid)
+      toastRef.current(formatValidationErrorHint(validation.errors), 'warn')
       return false
     }
+    savingRef.current = true
     setSaving(true)
     try {
       const response = await api.putAgentConfig({ rev: base.rev, config: draft })
@@ -200,9 +243,10 @@ export function useAgentConfig(options: UseAgentConfigOptions): AgentConfigContr
         await reloadRef.current()
         return false
       }
-      toastRef.current(AGENT_UI.common.saveFailed)
+      toastRef.current(formatSaveErrorMessage(error), 'error')
       return false
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
   }, [api])
@@ -218,7 +262,7 @@ export function useAgentConfig(options: UseAgentConfigOptions): AgentConfigContr
         toastRef.current(AGENT_UI.common.savedSecret)
         return true
       } catch (error) {
-        toastRef.current(isApiError(error) ? AGENT_UI.common.saveFailed : AGENT_UI.common.saveFailed)
+        toastRef.current(formatSaveErrorMessage(error), 'error')
         return false
       }
     },
@@ -232,8 +276,8 @@ export function useAgentConfig(options: UseAgentConfigOptions): AgentConfigContr
         setSecrets(current => ({ ...current, [secretId]: { set: false } }))
         toastRef.current(AGENT_UI.common.clearedSecret)
         return true
-      } catch {
-        toastRef.current(AGENT_UI.common.saveFailed)
+      } catch (error) {
+        toastRef.current(formatSaveErrorMessage(error), 'error')
         return false
       }
     },

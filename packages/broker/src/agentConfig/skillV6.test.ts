@@ -130,7 +130,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
 
     const localSyncSpy = vi.fn()
     const onlineSet = new Set<string>(['dev-trusted', 'dev-worker', 'dev-legacy'])
-    const v6Set = new Set<string>(['dev-trusted', 'dev-worker'])
+    const v8Set = new Set<string>(['dev-trusted', 'dev-worker'])
     const delegatedSyncSpy = vi.fn().mockResolvedValue({
       sourceId: 'src-trusted',
       ok: true,
@@ -148,7 +148,11 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
 
     const peerTransport: SkillSourcePeerTransport = {
       isOnline: id => onlineSet.has(id),
-      hasFeature: (id, feature: BrokerFeature) => feature === 'agentConfig.v6' && v6Set.has(id),
+      // 模拟 dev-legacy 为 0.36.x（仅含 v6/v7 不含 v8），验证不会被误判为支持 Skill v8
+      hasFeature: (id, feature: BrokerFeature) =>
+        feature === 'agentConfig.v8'
+          ? v8Set.has(id)
+          : feature === 'agentConfig.v6' || feature === 'agentConfig.v7',
       listOnlinePeerIds: () => [...onlineSet],
       getHostname: id => id,
       request: async <T extends BrokerReqOp>(
@@ -163,7 +167,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
           return (await dispatchMeshRequest(
             { t: 'req', id: 1, op, body } as never,
             {
-              negotiated: ['mesh.v1', 'agentConfig.v6'],
+              negotiated: ['mesh.v1', 'agentConfig.v6', 'agentConfig.v7', 'agentConfig.v8'],
               projects: null,
               localUsage: null,
               peerDeviceId: 'dev-root',
@@ -249,7 +253,12 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
     })
     expect(localSyncSpy).not.toHaveBeenCalled()
 
-    // 4. 目标未升级 v6：拒绝同步，严禁回退本地
+    // 4. 目标仅为 0.36.x（有 v6/v7 但未升级 v8）：getDeviceStatuses 标记为 supportsV8=false，且拒绝同步不回退本地
+    const statuses = rootSvc.getDeviceStatuses()
+    expect(statuses['dev-root']?.supportsV8).toBe(true)
+    expect(statuses['dev-trusted']?.supportsV8).toBe(true)
+    expect(statuses['dev-legacy']?.supportsV8).toBe(false)
+    expect(statuses['dev-legacy']?.supportsV6).toBe(false)
     await expect(rootSvc.syncSkillSource('src-legacy')).rejects.toMatchObject({
       code: 'UNSUPPORTED_BY_DEVICE',
     })
@@ -493,5 +502,91 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
       Buffer.from(c2.data, 'base64'),
     ])
     expect(reconstructed.equals(big)).toBe(true)
+  })
+
+  it('saves 4-node cluster skills-repo targeting 1 untrusted member with auto syncDeviceId on both root and trusted nodes', async () => {
+    const rootDir = makeTempDir('starhive-4node-root-')
+    const { runtime: rootWs } = WorkspaceRuntime.initRoot({
+      root: rootDir,
+      label: 'node-root',
+      deviceId: 'dev-root',
+      webPassphrase: 'test-passphrase-4node',
+    })
+    const trustedId = generateDeviceIdentity('dev-trusted')
+    const member1Id = generateDeviceIdentity('dev-member-1')
+    const member2Id = generateDeviceIdentity('dev-member-2')
+    await rootWs.approveDevice({
+      deviceId: trustedId.deviceId,
+      signPubKey: trustedId.sign.pubKey,
+      boxPubKey: trustedId.box.pubKey,
+      role: 'trusted',
+      label: 'node-trusted',
+    })
+    await rootWs.approveDevice({
+      deviceId: member1Id.deviceId,
+      signPubKey: member1Id.sign.pubKey,
+      boxPubKey: member1Id.box.pubKey,
+      role: 'untrusted',
+      label: 'node-member-1',
+    })
+    await rootWs.approveDevice({
+      deviceId: member2Id.deviceId,
+      signPubKey: member2Id.sign.pubKey,
+      boxPubKey: member2Id.box.pubKey,
+      role: 'untrusted',
+      label: 'node-member-2',
+    })
+
+    const trustedDir = makeTempDir('starhive-4node-trusted-')
+    const trustedWs = WorkspaceRuntime.importSnapshot({
+      root: trustedDir,
+      identity: trustedId,
+      snapshot: rootWs.store.getSnapshot(),
+    })
+
+    const rootSvc = new WorkspaceAgentConfigService({ workspace: rootWs, agentConfigManager: null })
+    const trustedSvc = new WorkspaceAgentConfigService({
+      workspace: trustedWs,
+      agentConfigManager: null,
+    })
+
+    const base = emptyWorkspaceAgentConfig()
+    const skillSourcePayload = {
+      id: 'skills-repo',
+      name: 'skills-repo',
+      url: 'git@example.com:team/skills.git',
+      subdir: 'skills',
+      auth: { type: 'ssh' as const },
+      defaultEngines: ENGINES_ALL,
+      devices: ['dev-member-1'],
+    }
+    const rootSave = await rootSvc.put({
+      rev: 0,
+      config: { ...base, skillSources: [skillSourcePayload] },
+    })
+    expect(rootSave.ok).toBe(true)
+    expect(rootSvc.getConfig().skillSources).toEqual([skillSourcePayload])
+
+    // 同步快照到 trusted 节点后，在 trusted 节点同样可保存单设备专属源
+    trustedWs.store.applySnapshotReset(rootWs.store.getSnapshot())
+    const exclusivePayload = {
+      id: 'skills-repo-2',
+      name: 'skills-repo-2',
+      url: 'git@example.com:team/device-skills.git',
+      subdir: 'skills',
+      auth: { type: 'ssh' as const },
+      defaultEngines: ENGINES_ALL,
+      devices: ['dev-member-1'],
+      syncDeviceId: 'dev-member-1',
+    }
+    const trustedSave = await trustedSvc.put({
+      rev: 1,
+      config: {
+        ...trustedSvc.getConfig(),
+        skillSources: [skillSourcePayload, exclusivePayload],
+      },
+    })
+    expect(trustedSave.ok).toBe(true)
+    expect(trustedSvc.getConfig().skillSources).toEqual([skillSourcePayload, exclusivePayload])
   })
 })

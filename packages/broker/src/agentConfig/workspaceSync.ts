@@ -180,20 +180,20 @@ export class WorkspaceAgentConfigService {
     for (const member of this.workspace.listMembers()) {
       if (member.revoked) continue
       const isSelf = member.deviceId === this.workspace.deviceId
-      let supportsV6: boolean | undefined
+      let supportsV8: boolean | undefined
       if (isSelf) {
-        supportsV6 = true
+        supportsV8 = true
       } else if (peerTransport !== null && peerTransport.isOnline(member.deviceId)) {
-        supportsV6 = peerTransport.hasFeature(member.deviceId, 'agentConfig.v6')
+        supportsV8 = peerTransport.hasFeature(member.deviceId, 'agentConfig.v8')
       } else {
         const features = ns4[member.deviceId]?.data.features
         if (features !== undefined) {
-          supportsV6 = features.includes('agentConfig.v6')
+          supportsV8 = features.includes('agentConfig.v8')
         }
       }
       result[member.deviceId] = {
         ...(isSelf && localRev !== null && localRev > 0 ? { appliedRev: localRev } : {}),
-        ...(supportsV6 !== undefined ? { supportsV6 } : {}),
+        ...(supportsV8 !== undefined ? { supportsV6: supportsV8, supportsV8 } : {}),
       }
     }
     return result
