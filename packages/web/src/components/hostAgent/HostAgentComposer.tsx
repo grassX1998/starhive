@@ -8,7 +8,6 @@ import type {
   HostAgentUsage,
 } from '@starhive/protocol'
 import {
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -26,6 +25,7 @@ import { Button } from '../../ui'
 import { imagesFromClipboard, type PendingChatImage } from '../chat/chatImages'
 import { ComposerAttachments } from '../chat/ComposerAttachments'
 import { formatTokenCount } from '../chat/formatTokens'
+import { useAutoResizeTextarea } from '../chat/useAutoResizeTextarea'
 import styles from './HostAgentView.module.css'
 
 export interface HostAgentComposerProps {
@@ -103,13 +103,8 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
     !props.uploadingImages &&
     (props.draftText.trim().length > 0 || props.readyImageCount > 0)
 
-  // textarea 自适应高度（与常规 ChatComposer 保持一致）
-  useEffect(() => {
-    const node = props.textareaRef.current
-    if (node === null) return
-    node.style.height = 'auto'
-    node.style.height = `${Math.min(Math.max(node.scrollHeight, 24), 132)}px`
-  }, [props.draftText, props.textareaRef])
+  // textarea 自适应高度（与常规 ChatComposer 共享实现，含宽度变更同步与防横向溢出）
+  useAutoResizeTextarea(props.textareaRef, props.draftText, { minHeight: 22, maxHeight: 132 })
 
   const groupedModels = useMemo(() => {
     const map = new Map<string, { providerName: string; items: HostAgentModelOption[] }>()

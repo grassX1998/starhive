@@ -665,8 +665,11 @@
 
   .composerInput {
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     min-height: 44px;
     max-height: 160px;
+    margin: 0;
     resize: none;
     border: 0;
     outline: none;
@@ -677,6 +680,11 @@
     line-height: 1.5;
     font-family: inherit;
     box-sizing: border-box;
+    overflow-x: hidden;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .composerBar {
@@ -807,7 +815,10 @@
 
   .input {
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     min-height: 54px;
+    margin: 0;
     resize: vertical;
     padding: 8px 10px;
     border-radius: 8px;
@@ -815,8 +826,14 @@
     background: var(--bg);
     color: var(--text);
     font-size: 12.5px;
+    line-height: 1.5;
     font-family: inherit;
     box-sizing: border-box;
+    overflow-x: hidden;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .formGrid {

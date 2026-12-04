@@ -621,10 +621,12 @@
   opacity: 0.9;
 }
 .cinput {
+  min-width: 0;
   border: 1px solid var(--line-strong);
   border-radius: 9px;
   background: var(--card);
-  padding: 7px 9px;
+  padding: 8px 10px;
+  overflow: hidden;
 }
 .cinput:focus-within {
   border-color: var(--muted);
@@ -633,14 +635,24 @@
 .cinput textarea {
   display: block;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 22px;
   max-height: 132px;
+  margin: 0;
+  padding: 0;
   resize: none;
   border: 0;
   outline: none;
   background: none;
+  color: var(--text);
   font: inherit;
   line-height: 1.5;
+  overflow-x: hidden;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .cbar {
   display: flex;
