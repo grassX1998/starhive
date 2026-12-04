@@ -19,6 +19,13 @@ export interface ActiveToolStatus {
   isError?: boolean
 }
 
+/** hostAgent.retry.v1：当前轮次的自动重试提示。 */
+export interface HostAgentRetryStatus {
+  attempt: number
+  maxRetries: number
+  message: string
+}
+
 function normalizePath(p: string): string {
   return p.replace(/[\\/]+$/, '')
 }
@@ -75,6 +82,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const [recentRuns, setRecentRuns] = useState<CronRunRecord[]>([])
   const [memoryDraft, setMemoryDraft] = useState('')
   const [streamingText, setStreamingText] = useState('')
+  const [retryStatus, setRetryStatus] = useState<HostAgentRetryStatus | null>(null)
   const [liveTools, setLiveTools] = useState<ActiveToolStatus[]>([])
   const [loading, setLoading] = useState(false)
   const [busyAction, setBusyAction] = useState(false)
@@ -102,6 +110,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setRecentRuns([])
     setMemoryDraft('')
     setStreamingText('')
+    setRetryStatus(null)
     setLiveTools([])
     setErrorMsg(null)
     setUnsupported(false)
@@ -181,13 +190,16 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         case 'turn_start':
           setSummary(prev => (prev ? { ...prev, turnState: 'running' } : prev))
           setStreamingText('')
+          setRetryStatus(null)
           setLiveTools([])
           break
         case 'text_delta':
           setStreamingText(prev => prev + payload.delta)
+          setRetryStatus(null)
           break
         case 'tool_start':
           setLiveTools(prev => [...prev, { callId: payload.callId, name: payload.name, done: false }])
+          setRetryStatus(null)
           break
         case 'tool_end':
           setLiveTools(prev =>
@@ -202,6 +214,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setEntries(prev => mergeEntriesBySeq(prev, [payload.entry]))
           if (payload.entry.kind === 'assistant' || payload.entry.kind === 'error') {
             setStreamingText('')
+            setRetryStatus(null)
             setLiveTools([])
           }
           break
@@ -220,10 +233,25 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         case 'turn_end':
           setSummary(prev => (prev ? { ...prev, turnState: 'idle' } : prev))
           setStreamingText('')
+          setRetryStatus(null)
           setLiveTools([])
           break
         case 'error':
           setErrorMsg(payload.message)
+          setRetryStatus(null)
+          break
+        case 'turn_retrying':
+          setRetryStatus({
+            attempt: payload.attempt,
+            maxRetries: payload.maxRetries,
+            message: payload.message,
+          })
+          // 失败尝试已推送的半截流式文本需从尾部丢弃，避免重试后内容重复。
+          setStreamingText(prev =>
+            payload.discardChars > 0
+              ? prev.slice(0, Math.max(0, prev.length - payload.discardChars))
+              : prev,
+          )
           break
       }
     })
@@ -270,6 +298,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     memoryDraft,
     setMemoryDraft,
     streamingText,
+    retryStatus,
     liveTools,
     loading,
     busyAction,

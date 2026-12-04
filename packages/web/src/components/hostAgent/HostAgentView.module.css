@@ -254,6 +254,51 @@
     white-space: pre-wrap;
   }
 
+  .errorActions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+    white-space: normal;
+  }
+
+  .errorHint {
+    font-size: 11px;
+    color: var(--danger, #ef4444);
+    opacity: 0.85;
+    word-break: break-word;
+  }
+
+  .retryNotice {
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--muted);
+    padding: 2px 2px;
+  }
+
+  .retryDot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--warn, #d97706);
+    flex: none;
+    animation: hostAgentPulse 1.2s ease-in-out infinite;
+  }
+
+  .retryReason {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    opacity: 0.8;
+  }
+
   .toolList {
     display: flex;
     flex-wrap: wrap;

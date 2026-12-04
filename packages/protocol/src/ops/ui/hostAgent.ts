@@ -3,6 +3,8 @@ import type { z } from 'zod'
 import { emptyObjectSchema, nonEmptyStringSchema } from '../../common.js'
 import {
   hostAgentAbortBodySchema,
+  hostAgentRetryBodySchema,
+  hostAgentRetryResponseSchema,
   hostAgentCompressBodySchema,
   hostAgentCompressResponseSchema,
   hostAgentConfigureBodySchema,
@@ -47,6 +49,7 @@ import {
   type HostAgentProposalApproveResponse,
   type HostAgentProposalRejectResponse,
   type HostAgentProposalsListResponse,
+  type HostAgentRetryResponse,
   type HostAgentSendResponse,
   type HostAgentSubscribeResponse,
 } from '../../hostAgent.js'
@@ -60,6 +63,7 @@ export const uiHostAgentUnsubscribeBodySchema = withDeviceId(hostAgentUnsubscrib
 export const uiHostAgentHistoryBodySchema = withDeviceId(hostAgentHistoryBodySchema)
 export const uiHostAgentSendBodySchema = withDeviceId(hostAgentSendBodySchema)
 export const uiHostAgentAbortBodySchema = withDeviceId(hostAgentAbortBodySchema)
+export const uiHostAgentRetryBodySchema = withDeviceId(hostAgentRetryBodySchema)
 export const uiHostAgentCompressBodySchema = withDeviceId(hostAgentCompressBodySchema)
 export const uiHostAgentProposalsListBodySchema = withDeviceId(hostAgentProposalsListBodySchema)
 export const uiHostAgentProposalApproveBodySchema = withDeviceId(hostAgentProposalApproveBodySchema)
@@ -109,6 +113,7 @@ export interface UiHostAgentOps {
   >
   readonly 'hostAgent.send': UiReqDef<z.infer<typeof uiHostAgentSendBodySchema>, HostAgentSendResponse>
   readonly 'hostAgent.abort': UiReqDef<z.infer<typeof uiHostAgentAbortBodySchema>, EmptyBody>
+  readonly 'hostAgent.retry': UiReqDef<z.infer<typeof uiHostAgentRetryBodySchema>, HostAgentRetryResponse>
   readonly 'hostAgent.compress': UiReqDef<
     z.infer<typeof uiHostAgentCompressBodySchema>,
     HostAgentCompressResponse
@@ -194,6 +199,12 @@ export const uiHostAgentOps: UiHostAgentOps = {
     direction: 'browser->gateway',
     body: uiHostAgentAbortBodySchema,
     response: emptyObjectSchema,
+  },
+  'hostAgent.retry': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiHostAgentRetryBodySchema,
+    response: hostAgentRetryResponseSchema,
   },
   'hostAgent.compress': {
     kind: 'req',

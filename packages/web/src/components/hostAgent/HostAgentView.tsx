@@ -6,6 +6,7 @@ import { Icon } from '../../icons'
 import { MarkdownView } from '../chat/MarkdownView'
 import { DecisionBar } from './DecisionBar'
 import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
+import { HostAgentRetryNotice } from './HostAgentRetryNotice'
 import styles from './HostAgentView.module.css'
 import { ProposalPanel } from './ProposalPanel'
 import { useHostAgentSession } from './useHostAgentSession'
@@ -40,6 +41,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const [draftText, setDraftText] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
   const [extrasModal, setExtrasModal] = useState<HostAgentExtrasKind | null>(null)
+  const [retrying, setRetrying] = useState(false)
+  const [retryError, setRetryError] = useState<string | null>(null)
   const bodyEndRef = useRef<HTMLDivElement | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
 
@@ -57,6 +60,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   useEffect(() => {
     setMenuOpen(false)
     setExtrasModal(null)
+    setRetrying(false)
+    setRetryError(null)
   }, [props.deviceId, props.scope])
 
   useEffect(() => {
@@ -131,6 +136,22 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
       })
       await state.reloadAll()
     }, '已驳回提案')
+  }
+
+  const handleRetry = async (): Promise<void> => {
+    if (!conn || !ready || retrying) return
+    setRetrying(true)
+    setRetryError(null)
+    try {
+      await conn.hostAgent.retry(props.deviceId, props.scope)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setRetryError(
+        msg.includes('UNSUPPORTED_BY_DEVICE') ? '设备 broker 版本过旧，不支持重试' : msg,
+      )
+    } finally {
+      setRetrying(false)
+    }
   }
 
   const baseDir = props.scope.kind === 'project' ? props.scope.projectPath : undefined
@@ -295,7 +316,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               </div>
             ) : null}
 
-            {state.entries.map(entry => {
+            {state.entries.map((entry, index) => {
+              const isLastEntry = index === state.entries.length - 1
               if (entry.kind === 'user') {
                 return (
                   <div key={entry.seq} className={styles.msgUser}>
@@ -311,9 +333,29 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
                 )
               }
               if (entry.kind === 'error') {
+                const showRetry = isLastEntry && !isRunning
                 return (
-                  <div key={entry.seq} className={styles.msgError}>
-                    {entry.message}
+                  <div
+                    key={entry.seq}
+                    className={styles.msgError}
+                    data-testid={`host-agent-error-${entry.seq}`}
+                  >
+                    <div>{entry.message}</div>
+                    {showRetry ? (
+                      <div className={styles.errorActions}>
+                        <button
+                          type="button"
+                          className={styles.btn}
+                          disabled={!ready || retrying}
+                          onClick={() => void handleRetry()}
+                        >
+                          {retrying ? '重试中…' : '重试'}
+                        </button>
+                        {retryError ? (
+                          <span className={styles.errorHint}>{retryError}</span>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
                 )
               }
@@ -339,6 +381,10 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
                 </div>
               )
             })}
+
+            {isRunning && state.retryStatus ? (
+              <HostAgentRetryNotice status={state.retryStatus} />
+            ) : null}
 
             {state.streamingText || state.liveTools.length > 0 ? (
               <div className={styles.msgAssistant} data-testid="host-agent-streaming">

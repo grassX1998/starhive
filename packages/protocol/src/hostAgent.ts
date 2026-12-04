@@ -350,6 +350,20 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
       message: z.string().max(4000),
     })
     .strict(),
+  /**
+   * hostAgent.retry.v1：轮次级自动重试提示（可重试的瞬时 LLM 错误，整轮共享有限重试预算）。
+   * `discardChars` 为失败尝试已流式推送、需从当前流式文本尾部丢弃的字符数。旧端未知事件会被静默忽略。
+   */
+  z
+    .object({
+      type: z.literal('turn_retrying'),
+      attempt: z.number().int().min(1).max(10),
+      maxRetries: z.number().int().min(1).max(10),
+      delayMs: z.number().int().nonnegative().max(600_000),
+      message: z.string().max(4000),
+      discardChars: z.number().int().nonnegative(),
+    })
+    .strict(),
 ])
 
 export type HostAgentStreamEvent = z.infer<typeof hostAgentStreamEventSchema>
@@ -455,6 +469,20 @@ export const hostAgentAbortBodySchema = z
     scope: hostAgentScopeSchema,
   })
   .strict()
+
+/** hostAgent.retry.v1：手动重试最近一次失败的轮次（按原 origin 重放，后台事件轮保持事件权限）。 */
+export const hostAgentRetryBodySchema = z
+  .object({
+    scope: hostAgentScopeSchema,
+  })
+  .strict()
+export const hostAgentRetryResponseSchema = z
+  .object({
+    hostId: hostAgentIdSchema,
+    retriedSeq: z.number().int().positive(),
+  })
+  .strict()
+export type HostAgentRetryResponse = z.infer<typeof hostAgentRetryResponseSchema>
 
 export const hostAgentCompressBodySchema = z
   .object({
@@ -588,6 +616,7 @@ export const HOST_AGENT_V1_OPS = [
   'hostAgent.history',
   'hostAgent.send',
   'hostAgent.abort',
+  'hostAgent.retry',
   'hostAgent.compress',
   'hostAgent.proposals.list',
   'hostAgent.proposals.approve',

@@ -1,4 +1,10 @@
-import type { DeviceSummary, HostAgentScope, HostProposal } from '@starhive/protocol'
+import type {
+  DeviceSummary,
+  HostAgentScope,
+  HostAgentStreamEvent,
+  HostAgentTranscriptEntry,
+  HostProposal,
+} from '@starhive/protocol'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -25,10 +31,12 @@ const DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 
 function createMockConnection(overrides?: {
   proposals?: HostProposal[]
+  entries?: HostAgentTranscriptEntry[]
   subscribeImpl?: (deviceId: string, scope: HostAgentScope) => Promise<unknown>
 }) {
   const listeners = new Set<(ev: ConnectionEvent) => void>()
   const proposals: HostProposal[] = overrides?.proposals ?? []
+  const entries: HostAgentTranscriptEntry[] = overrides?.entries ?? []
 
   const hostAgent = {
     subscribe: vi.fn(async (deviceId: string, scope: HostAgentScope) => {
@@ -68,7 +76,7 @@ function createMockConnection(overrides?: {
           pendingProposalsCount: proposals.filter(p => p.status === 'pending').length,
           enabledCronsCount: 1,
         },
-        entries: [],
+        entries,
       }
     }),
     get: vi.fn(async (_deviceId: string, scope: HostAgentScope) => ({
@@ -119,6 +127,7 @@ function createMockConnection(overrides?: {
     listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
     send: vi.fn(async () => ({ hostId: 'project:abc', acceptedSeq: 1 })),
     abort: vi.fn(async () => ({})),
+    retry: vi.fn(async () => ({ hostId: 'project:abc', retriedSeq: 2 })),
     configure: vi.fn(async (_deviceId: string, input: { scope: HostAgentScope }) => ({
       summary: {
         hostId: input.scope.kind === 'project' ? 'project:abc' : 'device:self',
@@ -324,5 +333,217 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(screen.getByText('需要升级设备版本')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: '查看版本与更新' }))
     expect(onOpenUpdates).toHaveBeenCalledTimes(1)
+  })
+
+  it('收到 turn_retrying 时展示自动重试提示，并按 discardChars 截断流式文本', async () => {
+    const mock = createMockConnection()
+    const emit = (event: HostAgentStreamEvent): void =>
+      mock.emit({
+        type: 'host-agent-event',
+        deviceId: 'dev-1',
+        hostId: 'device:self',
+        scope: DEVICE_SCOPE,
+        event,
+      })
+
+    render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={DEVICE_SCOPE}
+        title="macbook-pro"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(mock.hostAgent.subscribe).toHaveBeenCalledTimes(1))
+
+    emit({ type: 'turn_start', origin: 'user' })
+    emit({ type: 'text_delta', delta: '正在生成内容' })
+    await waitFor(() =>
+      expect(screen.getByTestId('host-agent-streaming').textContent).toContain('正在生成内容'),
+    )
+
+    emit({
+      type: 'turn_retrying',
+      attempt: 1,
+      maxRetries: 2,
+      delayMs: 800,
+      message: '上游暂时不可用 (503)',
+      discardChars: 4,
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('host-agent-retry-notice').textContent).toContain(
+        '正在自动重试 (1/2)',
+      ),
+    )
+    expect(screen.getByTestId('host-agent-retry-notice').textContent).toContain('上游暂时不可用')
+    // discardChars=4：尾部「生成内容」被丢弃，仅保留「正在」
+    expect(screen.getByTestId('host-agent-streaming').textContent).toContain('正在')
+    expect(screen.getByTestId('host-agent-streaming').textContent).not.toContain('生成内容')
+
+    // 重试产出新的 text_delta 后提示消失
+    emit({ type: 'text_delta', delta: '（重试成功）' })
+    await waitFor(() => expect(screen.queryByTestId('host-agent-retry-notice')).toBeNull())
+    await waitFor(() =>
+      expect(screen.getByTestId('host-agent-streaming').textContent).toContain(
+        '正在（重试成功）',
+      ),
+    )
+
+    // 再次进入重试后，turn_end 也会清除提示
+    emit({
+      type: 'turn_retrying',
+      attempt: 2,
+      maxRetries: 2,
+      delayMs: 1600,
+      message: '上游暂时不可用 (503)',
+      discardChars: 0,
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('host-agent-retry-notice').textContent).toContain(
+        '正在自动重试 (2/2)',
+      ),
+    )
+    emit({ type: 'turn_end' })
+    await waitFor(() => expect(screen.queryByTestId('host-agent-retry-notice')).toBeNull())
+  })
+
+  it('末条错误卡片提供重试按钮并调用 hostAgent.retry', async () => {
+    const userEntry: HostAgentTranscriptEntry = {
+      seq: 1,
+      at: '2026-04-20T00:00:00.000Z',
+      kind: 'user',
+      text: '帮我看看构建失败',
+    }
+    const errorEntry: HostAgentTranscriptEntry = {
+      seq: 2,
+      at: '2026-04-20T00:00:01.000Z',
+      kind: 'error',
+      message: '上游持续返回 503',
+    }
+    const mock = createMockConnection({ entries: [userEntry, errorEntry] })
+
+    render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={DEVICE_SCOPE}
+        title="macbook-pro"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId('host-agent-error-2')).toBeTruthy())
+    expect(screen.getByTestId('host-agent-error-2').textContent).toContain('上游持续返回 503')
+
+    const retryButton = screen.getByRole('button', { name: '重试' })
+    fireEvent.click(retryButton)
+    await waitFor(() =>
+      expect(mock.hostAgent.retry).toHaveBeenCalledWith('dev-1', DEVICE_SCOPE),
+    )
+  })
+
+  it('重试请求失败时在错误卡片内提示，旧 broker 给出升级提示', async () => {
+    const errorEntry: HostAgentTranscriptEntry = {
+      seq: 1,
+      at: '2026-04-20T00:00:00.000Z',
+      kind: 'error',
+      message: '上游持续返回 503',
+    }
+    const mock = createMockConnection({ entries: [errorEntry] })
+    mock.hostAgent.retry.mockRejectedValueOnce(
+      new Error('UNSUPPORTED_BY_DEVICE: broker does not support hostAgent.retry.v1'),
+    )
+
+    render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={DEVICE_SCOPE}
+        title="macbook-pro"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId('host-agent-error-1')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() =>
+      expect(screen.getByText('设备 broker 版本过旧，不支持重试')).toBeTruthy(),
+    )
+  })
+
+  it('非末条错误或轮次运行中不显示重试按钮', async () => {
+    const userEntry: HostAgentTranscriptEntry = {
+      seq: 1,
+      at: '2026-04-20T00:00:00.000Z',
+      kind: 'user',
+      text: '帮我看看构建失败',
+    }
+    const errorEntry: HostAgentTranscriptEntry = {
+      seq: 2,
+      at: '2026-04-20T00:00:01.000Z',
+      kind: 'error',
+      message: '上游持续返回 503',
+    }
+    const assistantEntry: HostAgentTranscriptEntry = {
+      seq: 3,
+      at: '2026-04-20T00:00:02.000Z',
+      kind: 'assistant',
+      text: '已恢复',
+      origin: 'user',
+    }
+    const mock = createMockConnection({ entries: [userEntry, errorEntry, assistantEntry] })
+
+    const view = render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={DEVICE_SCOPE}
+        title="macbook-pro"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId('host-agent-error-2')).toBeTruthy())
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
+
+    // 末条错误在运行中同样隐藏按钮
+    view.unmount()
+    const runningMock = createMockConnection({ entries: [userEntry, errorEntry] })
+    render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={DEVICE_SCOPE}
+        title="macbook-pro"
+        connection={runningMock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '重试' })).toBeTruthy())
+    runningMock.emit({
+      type: 'host-agent-event',
+      deviceId: 'dev-1',
+      hostId: 'device:self',
+      scope: DEVICE_SCOPE,
+      event: { type: 'turn_start', origin: 'event' },
+    })
+    await waitFor(() => expect(screen.queryByRole('button', { name: '重试' })).toBeNull())
   })
 })

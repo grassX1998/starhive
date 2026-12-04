@@ -36,6 +36,7 @@ export interface HostAgentDispatchTarget {
   getHistory(scope: HostAgentScope, beforeSeq?: number, limit?: number): Promise<unknown>
   sendUserMessage(scope: HostAgentScope, text: string): Promise<unknown>
   abortTurn(scope: HostAgentScope): void
+  retryLastFailedTurn(scope: HostAgentScope): Promise<unknown>
   compressNow(scope: HostAgentScope): Promise<unknown>
   listProposals(scope: HostAgentScope, status?: HostProposal['status']): unknown
   approveProposal(input: {
@@ -94,6 +95,8 @@ export async function dispatchHostAgentRpc(
     case 'hostAgent.abort':
       target.abortTurn(body.scope as HostAgentScope)
       return {}
+    case 'hostAgent.retry':
+      return target.retryLastFailedTurn(body.scope as HostAgentScope)
     case 'hostAgent.compress':
       return target.compressNow(body.scope as HostAgentScope)
     case 'hostAgent.proposals.list':

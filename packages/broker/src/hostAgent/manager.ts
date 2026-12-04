@@ -10,6 +10,7 @@ import type {
   HostAgentProposalApproveResponse,
   HostAgentProposalRejectResponse,
   HostAgentProposalsListResponse,
+  HostAgentRetryResponse,
   HostAgentScope,
   HostAgentSendResponse,
   HostAgentStateBoard,
@@ -38,6 +39,7 @@ import {
   type HostEventBatch,
 } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
+import { HostPendingSeqs } from './pendingSeqs.js'
 import { ProposalStore, type CreateProposalInput } from './proposalStore.js'
 import { dispatchHostAgentRpc, type HostCronBridge } from './rpcDispatch.js'
 import {
@@ -53,12 +55,12 @@ import {
 import { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import { createHostToolsBackend } from './toolsBackend.js'
-import { executeHostTurn } from './turnRunner.js'
+import { FailedHostTurnStore, HostTurnRetryCancels, buildEventTurnPrompt, effectiveModelChanged } from './turnRetry.js'
+import { hostBusyError, noRetryableTurnError, sideEffectRetryError } from './turnRetry.js'
+import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
 import type { HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 export type { HostCronBridge }
-
-const EMPTY_SEQ_SET: ReadonlySet<number> = new Set<number>()
 
 export interface HostAgentManagerOptions {
   brokerRoot: string
@@ -79,6 +81,8 @@ export interface HostAgentManagerOptions {
   logger?: Logger
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
+  /** 测试注入：轮次级自动重试退避与等待实现。 */
+  turnRetry?: Pick<ExecuteHostTurnDeps, 'retryDelaysMs' | 'retrySleep'>
 }
 
 export class HostAgentManager {
@@ -91,7 +95,9 @@ export class HostAgentManager {
   private readonly proposalLocks = new KeyedLock()
   private readonly turnStates = new Map<string, HostAgentTurnState>()
   private readonly activeAborts = new Map<string, AbortController>()
-  private readonly pendingSeqs = new Map<string, Set<number>>()
+  private readonly retryCancels = new HostTurnRetryCancels()
+  private readonly failedTurns: FailedHostTurnStore
+  private readonly pendingSeqs = new HostPendingSeqs()
   private readonly now: () => Date
   private readonly logger: Logger
   private stopped = false
@@ -101,6 +107,7 @@ export class HostAgentManager {
     this.logger = options.logger ?? silentLogger
     this.store = new HostAgentStore(options.brokerRoot)
     this.proposals = new ProposalStore(options.brokerRoot)
+    this.failedTurns = new FailedHostTurnStore(hostId => this.store.dirFor(hostId))
     this.taskBridge = new HostTaskBridge({
       brokerRoot: options.brokerRoot,
       getChat: options.getChat,
@@ -144,22 +151,6 @@ export class HostAgentManager {
       )
     }
     return norm
-  }
-
-  private addPendingSeq(hostId: string, seq: number): void {
-    let set = this.pendingSeqs.get(hostId)
-    if (set === undefined) {
-      set = new Set<number>()
-      this.pendingSeqs.set(hostId, set)
-    }
-    set.add(seq)
-  }
-
-  private removePendingSeq(hostId: string, seq: number): void {
-    const set = this.pendingSeqs.get(hostId)
-    if (set === undefined) return
-    set.delete(seq)
-    if (set.size === 0) this.pendingSeqs.delete(hostId)
   }
 
   private ensureMeta(scope: HostAgentScope): HostAgentMetaRecord {
@@ -235,6 +226,10 @@ export class HostAgentManager {
       const saved = this.store.writeMemory(hostId, input.memory)
       memoryBytes = Buffer.byteLength(saved, 'utf8')
     }
+    const prevSelection = this.store.readMeta(hostId)?.modelSelection
+    if (effectiveModelChanged(this.options.resolveLlmRoute, prevSelection, input.modelSelection)) {
+      this.retryCancels.cancel(hostId) // 用户切换到实际不同的模型：立即取消本轮后续自动重试
+    }
     const updated = this.store.updateMeta(scope, nowIso, current => ({
       ...current,
       ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
@@ -283,7 +278,7 @@ export class HostAgentManager {
       text,
     })
     this.emit(meta.hostId, meta.scope, { type: 'entry_appended', entry })
-    this.addPendingSeq(meta.hostId, entry.seq)
+    this.pendingSeqs.add(meta.hostId, entry.seq)
     void this.runTurn(meta.scope, 'user', text, entry.seq).catch(error => {
       this.logger.warn(`hostAgent user turn failed (${meta.hostId}): ${String(error)}`)
     })
@@ -304,13 +299,30 @@ export class HostAgentManager {
       text,
     })
     this.emit(meta.hostId, meta.scope, { type: 'entry_appended', entry })
-    this.addPendingSeq(meta.hostId, entry.seq)
+    this.pendingSeqs.add(meta.hostId, entry.seq)
     return this.runTurn(meta.scope, 'user', text, entry.seq, parentSignal)
   }
 
   abortTurn(scopeInput: HostAgentScope): void {
     const hostId = hostIdForScope(this.assertManagedScope(scopeInput))
     this.activeAborts.get(hostId)?.abort()
+  }
+
+  /** 手动重试最近一次彻底失败的轮次（按持久化的失败记录以原 origin/载荷重放）。 */
+  async retryLastFailedTurn(scopeInput: HostAgentScope): Promise<HostAgentRetryResponse> {
+    if (this.stopped) throw new Error('HostAgentManager 已停止')
+    const meta = this.ensureMeta(scopeInput)
+    if (this.turnStates.get(meta.hostId) === 'running' || this.pendingSeqs.has(meta.hostId)) {
+      throw hostBusyError()
+    }
+    const failed = this.failedTurns.read(meta.hostId)
+    if (failed === null) throw noRetryableTurnError()
+    if (failed.sideEffects) throw sideEffectRetryError()
+    this.pendingSeqs.add(meta.hostId, failed.triggerSeq)
+    void this.runTurn(meta.scope, failed.origin, failed.payloadText, failed.triggerSeq).catch(error => {
+      this.logger.warn(`hostAgent retry turn failed (${meta.hostId}): ${String(error)}`)
+    })
+    return { hostId: meta.hostId, retriedSeq: failed.triggerSeq }
   }
 
   async compressNow(scopeInput: HostAgentScope): Promise<HostAgentCompressResponse> {
@@ -519,13 +531,8 @@ export class HostAgentManager {
       })
       return
     }
-    this.addPendingSeq(meta.hostId, entry.seq)
-    await this.runTurn(
-      meta.scope,
-      'event',
-      `【后台聚合事件通知】\n${summaryText}\n\n请基于实时状态板给出简洁精炼的状态同步或待用户拍板提醒；如有已合并隔离任务可安全回收。`,
-      entry.seq,
-    )
+    this.pendingSeqs.add(meta.hostId, entry.seq)
+    await this.runTurn(meta.scope, 'event', buildEventTurnPrompt(summaryText), entry.seq)
   }
 
   private buildToolsBackend(): HostToolsBackend {
@@ -575,13 +582,18 @@ export class HostAgentManager {
             emit: (id, s, ev) => this.emit(id, s, ev),
             setTurnState: (id, st) => this.turnStates.set(id, st),
             getTurnState: id => this.turnStates.get(id),
-            getPendingSeqs: id => this.pendingSeqs.get(id) ?? EMPTY_SEQ_SET,
+            getPendingSeqs: id => this.pendingSeqs.get(id),
             registerAbort: (id, ctrl) => this.activeAborts.set(id, ctrl),
             clearAbort: (id, ctrl) => {
               if (this.activeAborts.get(id) === ctrl) this.activeAborts.delete(id)
             },
             ...(this.options.fetchImpl !== undefined ? { fetchImpl: this.options.fetchImpl } : {}),
             ...(this.options.streamImpl !== undefined ? { streamImpl: this.options.streamImpl } : {}),
+            ...this.options.turnRetry,
+            registerRetryCancel: (id, ctrl) => this.retryCancels.register(id, ctrl),
+            clearRetryCancel: (id, ctrl) => this.retryCancels.clear(id, ctrl),
+            recordFailedTurn: (id, record) => this.failedTurns.write(id, record),
+            clearFailedTurn: id => this.failedTurns.clear(id),
           },
           {
             hostId,
@@ -594,7 +606,7 @@ export class HostAgentManager {
         ),
       )
     } finally {
-      this.removePendingSeq(hostId, currentSeq)
+      this.pendingSeqs.remove(hostId, currentSeq)
     }
   }
 
@@ -609,6 +621,7 @@ export class HostAgentManager {
         getHistory: (scope, beforeSeq, limit) => this.getHistory(scope, beforeSeq, limit),
         sendUserMessage: (scope, text) => this.sendUserMessage(scope, text),
         abortTurn: scope => this.abortTurn(scope),
+        retryLastFailedTurn: scope => this.retryLastFailedTurn(scope),
         compressNow: scope => this.compressNow(scope),
         listProposals: (scope, status) => this.listProposals(scope, status),
         approveProposal: input => this.approveProposal(input),

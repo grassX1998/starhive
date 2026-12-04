@@ -2,15 +2,18 @@ import { describe, expect, it } from 'vitest'
 
 import {
   BROKER_FEATURES,
+  HANDSHAKE_ONLY_FEATURES,
   HOST_AGENT_V1_OPS,
   brokerOps,
   cronJobUpsertInputSchema,
+  hasHostAgentRetryV1,
   hasHostAgentV1,
   hostAgentScopeSchema,
   hostProposalSchema,
   isHostAgentV1OnlyOp,
   parseBrokerFrame,
   parseUiFrame,
+  presenceSafeFeatures,
   uiOps,
 } from './index.js'
 
@@ -100,5 +103,36 @@ describe('hostAgent.v1 protocol', () => {
       updatedAt: '2026-12-02T03:10:00.000Z',
     })
     expect(proposal.status).toBe('pending')
+  })
+})
+
+describe('hostAgent.retry.v1 protocol', () => {
+  it('turn_retrying 事件与 hostAgent.retry 请求可被解析；特性依赖 hostAgent.v1', () => {
+    expect(hasHostAgentRetryV1(['hostAgent.retry.v1'])).toBe(false)
+    expect(hasHostAgentRetryV1(['hostAgent.v1', 'hostAgent.retry.v1'])).toBe(true)
+    expect(isHostAgentV1OnlyOp('hostAgent.retry')).toBe(true)
+    const evt = parseBrokerFrame(
+      JSON.stringify({
+        t: 'evt',
+        op: 'hostAgent.event',
+        body: {
+          hostId: 'device',
+          scope: { kind: 'device' },
+          event: { type: 'turn_retrying', attempt: 1, maxRetries: 2, delayMs: 1500, message: 'HTTP 503', discardChars: 0 },
+        },
+      }),
+    )
+    expect(evt.ok).toBe(true)
+    const req = parseUiFrame(
+      JSON.stringify({ t: 'req', id: '1', op: 'hostAgent.retry', body: { deviceId: 'd1', scope: { kind: 'device' } } }),
+    )
+    expect(req.ok).toBe(true)
+  })
+
+  it('握手专用特性不写入签名 presence：旧端封闭枚举仍可解析新设备的特性集合', () => {
+    const legacyEnum = new Set<string>(BROKER_FEATURES.filter(f => !HANDSHAKE_ONLY_FEATURES.includes(f)))
+    const presence = presenceSafeFeatures([...BROKER_FEATURES])
+    expect(presence).not.toContain('hostAgent.retry.v1')
+    expect(presence.every(feature => legacyEnum.has(feature))).toBe(true)
   })
 })

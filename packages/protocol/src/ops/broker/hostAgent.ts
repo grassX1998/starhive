@@ -3,6 +3,8 @@ import type { z } from 'zod'
 import { ackBodySchema } from '../../brokerBodies.js'
 import {
   hostAgentAbortBodySchema,
+  hostAgentRetryBodySchema,
+  hostAgentRetryResponseSchema,
   hostAgentCompressBodySchema,
   hostAgentCompressResponseSchema,
   hostAgentConfigureBodySchema,
@@ -47,6 +49,7 @@ import {
   type HostAgentProposalApproveResponse,
   type HostAgentProposalRejectResponse,
   type HostAgentProposalsListResponse,
+  type HostAgentRetryResponse,
   type HostAgentSendResponse,
   type HostAgentSubscribeResponse,
 } from '../../hostAgent.js'
@@ -84,6 +87,7 @@ export interface BrokerHostAgentOps {
   >
   readonly 'hostAgent.send': ReqDef<z.infer<typeof hostAgentSendBodySchema>, HostAgentSendResponse>
   readonly 'hostAgent.abort': ReqDef<z.infer<typeof hostAgentAbortBodySchema>, AckBody>
+  readonly 'hostAgent.retry': ReqDef<z.infer<typeof hostAgentRetryBodySchema>, HostAgentRetryResponse>
   readonly 'hostAgent.compress': ReqDef<
     z.infer<typeof hostAgentCompressBodySchema>,
     HostAgentCompressResponse
@@ -169,6 +173,12 @@ export const brokerHostAgentOps: BrokerHostAgentOps = {
     direction: 'gateway->broker',
     body: hostAgentAbortBodySchema,
     response: ackBodySchema,
+  },
+  'hostAgent.retry': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRetryBodySchema,
+    response: hostAgentRetryResponseSchema,
   },
   'hostAgent.compress': {
     kind: 'req',
