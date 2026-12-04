@@ -1,11 +1,17 @@
 import type { DeviceSummary, HostAgentScope } from '@starhive/protocol'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
+import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
+import { loadChatImagePreview } from '../chat/chatImages'
 import { MarkdownView } from '../chat/MarkdownView'
 import { DecisionBar } from './DecisionBar'
 import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
+import {
+  HostAgentFilePreviewModal,
+  type HostAgentPreviewTarget,
+} from './HostAgentFilePreviewModal'
 import styles from './HostAgentView.module.css'
 import { ProposalPanel } from './ProposalPanel'
 import { useHostAgentSession } from './useHostAgentSession'
@@ -40,6 +46,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const [draftText, setDraftText] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
   const [extrasModal, setExtrasModal] = useState<HostAgentExtrasKind | null>(null)
+  const [previewHistory, setPreviewHistory] = useState<HostAgentPreviewTarget[]>([])
   const bodyEndRef = useRef<HTMLDivElement | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
 
@@ -57,6 +64,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   useEffect(() => {
     setMenuOpen(false)
     setExtrasModal(null)
+    setPreviewHistory([])
   }, [props.deviceId, props.scope])
 
   useEffect(() => {
@@ -133,7 +141,41 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     }, '已驳回提案')
   }
 
-  const baseDir = props.scope.kind === 'project' ? props.scope.projectPath : undefined
+  const baseDir =
+    props.scope.kind === 'project' ? props.scope.projectPath : props.device?.home
+  const loadImage = useCallback(
+    (path: string, mimeType: string): Promise<string> => {
+      if (conn === null || !props.connectionOpen) {
+        return Promise.reject(new Error('offline'))
+      }
+      return loadChatImagePreview(
+        conn,
+        props.deviceId,
+        path,
+        mimeType,
+        MAX_PREVIEW_IMAGE_BYTES,
+      )
+    },
+    [conn, props.connectionOpen, props.deviceId],
+  )
+  const externalOpenFile = props.onOpenFile
+  const handleOpenFile = useCallback(
+    (path: string, line?: number): void => {
+      if (externalOpenFile !== undefined) {
+        externalOpenFile(path, line)
+        return
+      }
+      setPreviewHistory(prev => {
+        const next: HostAgentPreviewTarget = line === undefined ? { path } : { path, line }
+        const top = prev[prev.length - 1]
+        if (top?.path === next.path && top?.line === next.line) return prev
+        return [...prev, next]
+      })
+    },
+    [externalOpenFile],
+  )
+  const activePreview =
+    previewHistory.length > 0 ? previewHistory[previewHistory.length - 1] : undefined
 
   const inner = (
     <>
@@ -322,7 +364,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
                   <MarkdownView
                     text={entry.text}
                     {...(baseDir !== undefined ? { baseDir } : {})}
-                    {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+                    onOpenFile={handleOpenFile}
+                    loadImage={loadImage}
                   />
                   {entry.toolCalls && entry.toolCalls.length > 0 ? (
                     <details className={styles.toolDetails}>
@@ -355,7 +398,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
                   <MarkdownView
                     text={state.streamingText}
                     {...(baseDir !== undefined ? { baseDir } : {})}
-                    {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+                    onOpenFile={handleOpenFile}
+                    loadImage={loadImage}
                   />
                 ) : (
                   <span className={styles.muted}>正在处理…</span>
@@ -543,6 +587,21 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           onApproveProposal={handleApproveProposal}
           onRejectProposal={handleRejectProposal}
           onClose={() => setExtrasModal(null)}
+        />
+      ) : null}
+
+      {activePreview !== undefined ? (
+        <HostAgentFilePreviewModal
+          connection={conn}
+          connectionOpen={props.connectionOpen}
+          deviceId={props.deviceId}
+          target={activePreview}
+          canGoBack={previewHistory.length > 1}
+          loadImage={loadImage}
+          onOpenFile={handleOpenFile}
+          onGoBack={() => setPreviewHistory(prev => prev.slice(0, -1))}
+          onClose={() => setPreviewHistory([])}
+          onToast={props.onToast}
         />
       ) : null}
     </>

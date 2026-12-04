@@ -1,0 +1,135 @@
+@layer features {
+  .overlay {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-modal, 70);
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+
+  .dialog {
+    width: min(980px, 94vw);
+    height: min(84vh, 820px);
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.36);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--sub);
+    flex: none;
+    min-width: 0;
+  }
+
+  .titleWrap {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .fileName {
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    flex: none;
+  }
+
+  .filePath {
+    font-size: 11.5px;
+    color: var(--muted);
+    font-family: var(--mono, ui-monospace, monospace);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+
+  .body {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--bg);
+  }
+
+  .stateBox {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 24px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 13px;
+  }
+
+  .stateTitle {
+    color: var(--text);
+    font-weight: 600;
+    font-size: 14px;
+  }
+
+  .codeScroll {
+    position: absolute;
+    inset: 0;
+    overflow: auto;
+    padding: 12px 0;
+    background: var(--card, var(--bg));
+    font-family: var(--mono, ui-monospace, monospace);
+    font-size: 12.5px;
+    line-height: 1.6;
+  }
+
+  .codeTable {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: auto;
+  }
+
+  .codeRowActive {
+    background: color-mix(in srgb, var(--accent, #3b82f6) 16%, transparent);
+  }
+
+  .codeLineNo {
+    width: 1%;
+    min-width: 44px;
+    padding: 0 12px;
+    text-align: right;
+    color: var(--muted);
+    user-select: none;
+    vertical-align: top;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .codeLineText {
+    padding: 0 16px 0 4px;
+    white-space: pre;
+    color: var(--text);
+  }
+}

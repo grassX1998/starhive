@@ -1,9 +1,15 @@
-import type { DeviceSummary, HostAgentScope, HostProposal } from '@starhive/protocol'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type {
+  DeviceSummary,
+  HostAgentScope,
+  HostAgentTranscriptEntry,
+  HostProposal,
+} from '@starhive/protocol'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ConnectionEvent } from '../../conn/types'
 import type { UiConnection } from '../../conn/UiConnection'
+import { resetChatImagePreviews } from '../chat/chatImages'
 import { HostAgentView } from './HostAgentView'
 
 const ONLINE_DEVICE: DeviceSummary = {
@@ -12,6 +18,7 @@ const ONLINE_DEVICE: DeviceSummary = {
   os: 'darwin',
   arch: 'arm64',
   version: '0.2.0',
+  home: '/Users/demo',
   status: 'online',
   lastSeenAt: '2026-04-20T00:00:00.000Z',
 }
@@ -25,10 +32,15 @@ const DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 
 function createMockConnection(overrides?: {
   proposals?: HostProposal[]
+  entries?: HostAgentTranscriptEntry[]
   subscribeImpl?: (deviceId: string, scope: HostAgentScope) => Promise<unknown>
+  statFile?: (deviceId: string, path: string) => Promise<unknown>
+  readFile?: (deviceId: string, path: string) => Promise<{ content: string; totalSize: number }>
+  readFileBytes?: (deviceId: string, path: string, maxBytes?: number) => Promise<Uint8Array>
 }) {
   const listeners = new Set<(ev: ConnectionEvent) => void>()
   const proposals: HostProposal[] = overrides?.proposals ?? []
+  const initialEntries: HostAgentTranscriptEntry[] = overrides?.entries ?? []
 
   const hostAgent = {
     subscribe: vi.fn(async (deviceId: string, scope: HostAgentScope) => {
@@ -68,7 +80,7 @@ function createMockConnection(overrides?: {
           pendingProposalsCount: proposals.filter(p => p.status === 'pending').length,
           enabledCronsCount: 1,
         },
-        entries: [],
+        entries: initialEntries,
       }
     }),
     get: vi.fn(async (_deviceId: string, scope: HostAgentScope) => ({
@@ -169,6 +181,23 @@ function createMockConnection(overrides?: {
     runCronNow: vi.fn(async () => ({ run: { status: 'succeeded' } })),
   }
 
+  const statFile = vi.fn(
+    overrides?.statFile ??
+      (async () => ({
+        type: 'file' as const,
+        size: 128,
+        mtimeMs: 0,
+        isBinary: false,
+        sha256: 'sha-default',
+      })),
+  )
+  const readFile = vi.fn(
+    overrides?.readFile ?? (async () => ({ content: '# 默认文档', totalSize: 14 })),
+  )
+  const readFileBytes = vi.fn(
+    overrides?.readFileBytes ?? (async () => new Uint8Array([137, 80, 78, 71])),
+  )
+
   const connection = {
     hostAgent,
     subscribe: vi.fn((fn: (ev: ConnectionEvent) => void) => {
@@ -177,11 +206,17 @@ function createMockConnection(overrides?: {
     }),
     approveChat: vi.fn(async () => ({})),
     chatAnswer: vi.fn(async () => ({})),
+    statFile,
+    readFile,
+    readFileBytes,
   } as unknown as UiConnection
 
   return {
     connection,
     hostAgent,
+    statFile,
+    readFile,
+    readFileBytes,
     emit: (ev: ConnectionEvent) => {
       for (const fn of listeners) fn(ev)
     },
@@ -191,6 +226,7 @@ function createMockConnection(overrides?: {
 describe('HostAgentView', () => {
   afterEach(() => {
     cleanup()
+    resetChatImagePreviews()
   })
 
   it('在项目对话列中以极简形态渲染，支持发消息、流式展示、模型切换与内联提案审批', async () => {
@@ -324,5 +360,186 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(screen.getByText('需要升级设备版本')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: '查看版本与更新' }))
     expect(onOpenUpdates).toHaveBeenCalledTimes(1)
+  })
+
+function mockObjectUrl(value: string): () => void {
+  const original = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: vi.fn(() => value),
+  })
+  return () => {
+    if (original === undefined) {
+      delete (URL as { createObjectURL?: unknown }).createObjectURL
+    } else {
+      Object.defineProperty(URL, 'createObjectURL', original)
+    }
+  }
+}
+
+  it('设备总控（page 模式）自动加载本地图片，点击图片与文档/附件原地弹出预览且不跳转页面', async () => {
+    const restoreObjectUrl = mockObjectUrl('blob:host-agent-preview')
+    try {
+      const mock = createMockConnection({
+        entries: [
+          {
+            seq: 1,
+            at: '2026-04-20T00:00:01.000Z',
+            kind: 'assistant',
+            origin: 'user',
+            text: [
+              '以下是巡检结果：',
+              '',
+              '![架构截图](/Users/demo/shots/arch.png)',
+              '',
+              '文档：[设计方案](/Users/demo/docs/design.md) · [核心代码](/Users/demo/src/app.ts#L2) · [归档包](/Users/demo/release.zip) · [官网](https://example.com)',
+            ].join('\n'),
+          },
+        ],
+        statFile: async (_deviceId, path) => {
+          if (path.endsWith('.png')) {
+            return { type: 'file' as const, size: 20480, mtimeMs: 0, isBinary: true }
+          }
+          if (path.endsWith('.zip')) {
+            return { type: 'file' as const, size: 409600, mtimeMs: 0, isBinary: true }
+          }
+          return {
+            type: 'file' as const,
+            size: 256,
+            mtimeMs: 0,
+            isBinary: false,
+            sha256: `sha-${path}`,
+          }
+        },
+        readFile: async (_deviceId, path) => {
+          if (path === '/Users/demo/docs/design.md') {
+            return {
+              content: '# 总体架构\n\n详见 [子文档](./sub.md)。',
+              totalSize: 32,
+            }
+          }
+          if (path === '/Users/demo/docs/sub.md') {
+            return {
+              content: '# 子文档标题\n\n子文档正文。',
+              totalSize: 24,
+            }
+          }
+          return {
+            content: 'const a = 1\nconst targetLine = 2\nconst c = 3',
+            totalSize: 44,
+          }
+        },
+      })
+
+      render(
+        <HostAgentView
+          variant="page"
+          deviceId="dev-1"
+          device={ONLINE_DEVICE}
+          scope={DEVICE_SCOPE}
+          title="macbook-pro"
+          connection={mock.connection}
+          connectionOpen
+          onToast={vi.fn()}
+        />,
+      )
+
+      // 1. 消息内本地图片自动拉取渲染，点击弹出图片预览弹窗并支持原始尺寸切换
+      const inlineImg = await waitFor(() => screen.getByRole('img', { name: '架构截图' }))
+      expect(inlineImg).toHaveAttribute('src', 'blob:host-agent-preview')
+      fireEvent.click(inlineImg)
+
+      const imgModal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
+      expect(within(imgModal).getByRole('img', { name: 'arch.png' })).toHaveAttribute(
+        'src',
+        'blob:host-agent-preview',
+      )
+      fireEvent.click(within(imgModal).getByRole('button', { name: '原始尺寸' }))
+      expect(within(imgModal).getByRole('button', { name: '适应窗口' })).toBeTruthy()
+      fireEvent.click(within(imgModal).getByRole('button', { name: '关闭' }))
+      expect(screen.queryByTestId('host-agent-file-preview-modal')).toBeNull()
+
+      // 2. 点击 Markdown 文档链接原地预览，支持切换源码及内链跳转与返回
+      const mdLink = screen.getByRole('link', { name: '设计方案' })
+      expect(mdLink).not.toHaveAttribute('target')
+      fireEvent.click(mdLink)
+
+      const mdModal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
+      await waitFor(() => expect(within(mdModal).getByRole('heading', { name: '总体架构' })).toBeTruthy())
+      fireEvent.click(within(mdModal).getByRole('link', { name: '子文档' }))
+      await waitFor(() => expect(within(mdModal).getByRole('heading', { name: '子文档标题' })).toBeTruthy())
+      fireEvent.click(within(mdModal).getByRole('button', { name: '← 返回' }))
+      await waitFor(() => expect(within(mdModal).getByRole('heading', { name: '总体架构' })).toBeTruthy())
+      fireEvent.click(within(mdModal).getByRole('button', { name: '源码' }))
+      expect(within(mdModal).getByText('# 总体架构')).toBeTruthy()
+      fireEvent.click(within(mdModal).getByRole('button', { name: '关闭' }))
+
+      // 3. 点击带行号的代码链接自动定位并高亮该行
+      fireEvent.click(screen.getByRole('link', { name: '核心代码' }))
+      const codeModal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
+      await waitFor(() => expect(within(codeModal).getByText('const targetLine = 2')).toBeTruthy())
+      const highlighted = codeModal.querySelector('tr[data-line="2"]')
+      expect(highlighted?.className).toContain('codeRowActive')
+      fireEvent.click(within(codeModal).getByRole('button', { name: '关闭' }))
+
+      // 4. 点击二进制附件展示只读下载提示
+      fireEvent.click(screen.getByRole('link', { name: '归档包' }))
+      const zipModal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
+      await waitFor(() => expect(within(zipModal).getAllByRole('button', { name: '下载' }).length).toBeGreaterThan(0))
+      fireEvent.click(within(zipModal).getByRole('button', { name: '关闭' }))
+
+      // 5. 外部 https 链接仍保持新标签打开
+      expect(screen.getByRole('link', { name: '官网' })).toHaveAttribute('target', '_blank')
+    } finally {
+      restoreObjectUrl()
+    }
+  })
+
+  it('项目级 Host Agent（column 模式）支持远程图片加载，点击图片与文档委托右侧编辑器打开', async () => {
+    const restoreObjectUrl = mockObjectUrl('blob:project-host-img')
+    try {
+      const mock = createMockConnection({
+        entries: [
+          {
+            seq: 1,
+            at: '2026-04-20T00:00:01.000Z',
+            kind: 'assistant',
+            origin: 'user',
+            text: '![项目图](./assets/demo.png)\n\n查看 [README](./README.md#L15)',
+          },
+        ],
+      })
+      const onOpenFile = vi.fn()
+
+      render(
+        <HostAgentView
+          variant="column"
+          deviceId="dev-1"
+          device={ONLINE_DEVICE}
+          scope={PROJECT_SCOPE}
+          title="starhive"
+          connection={mock.connection}
+          connectionOpen
+          onOpenFile={onOpenFile}
+          onToast={vi.fn()}
+        />,
+      )
+
+      const img = await waitFor(() => screen.getByRole('img', { name: '项目图' }))
+      expect(mock.readFileBytes).toHaveBeenCalledWith(
+        'dev-1',
+        '/workspace/starhive/assets/demo.png',
+        expect.any(Number),
+      )
+      fireEvent.click(img)
+      expect(onOpenFile).toHaveBeenCalledWith('/workspace/starhive/assets/demo.png', undefined)
+
+      fireEvent.click(screen.getByRole('link', { name: 'README' }))
+      expect(onOpenFile).toHaveBeenCalledWith('/workspace/starhive/README.md', 15)
+      expect(screen.queryByTestId('host-agent-file-preview-modal')).toBeNull()
+    } finally {
+      restoreObjectUrl()
+    }
   })
 })
