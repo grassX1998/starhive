@@ -138,7 +138,8 @@
 
   .decisionDock {
     flex: none;
-    max-height: 44%;
+    max-height: 54%;
+    overflow-x: hidden;
     overflow-y: auto;
     padding: 10px 14px;
     border-bottom: 1px solid var(--line);
@@ -146,6 +147,31 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+
+  @supports (-moz-appearance: none) {
+    .decisionDock {
+      scrollbar-width: thin;
+      scrollbar-color: var(--line-strong) transparent;
+    }
+  }
+
+  .decisionDock::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .decisionDock::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .decisionDock::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--line-strong) 85%, transparent);
+    border-radius: 999px;
+  }
+
+  .decisionDock::-webkit-scrollbar-thumb:hover {
+    background: var(--faint);
   }
 
   .decisionDockHead {

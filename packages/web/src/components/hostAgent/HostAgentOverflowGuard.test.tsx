@@ -57,7 +57,11 @@ describe('Host Agent 消息列表横向防溢出样式契约', () => {
     expect(cmessagesRule).toContain('max-width: min(820px, 100%)')
 
     expect(rulesFor(deckCss, '.cardStack')).toContain('overflow-x: hidden')
+    expect(rulesFor(deckCss, '.cardStack')).toContain('padding: 0')
+    expect(rulesFor(deckCss, '.deck .cardItem')).toContain('border: 0')
     expect(rulesFor(deckCss, '.body')).toContain('overflow-x: hidden')
+    expect(rulesFor(deckCss, '.body')).toContain('max-height: min(400px, 47vh)')
+    expect(rulesFor(deckCss, '.body::-webkit-scrollbar')).toContain('width: 6px')
   })
 
   it('锁定 Markdown 折行且保留代码块内部独立横向滚动', () => {

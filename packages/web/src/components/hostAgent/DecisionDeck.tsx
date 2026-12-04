@@ -223,6 +223,7 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
           item={item}
           busy={busyId === cardId}
           disabled={props.disabled}
+          inDeck
           {...(props.wide !== undefined ? { wide: props.wide } : {})}
           highlighted={highlightedKey === dKey}
           {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
@@ -336,6 +337,7 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
         proposal={prop}
         busy={busyId === cardId}
         disabled={props.disabled}
+        inDeck
         {...(props.onInspectProposal !== undefined
           ? { onInspectProposal: props.onInspectProposal }
           : {})}
@@ -379,6 +381,8 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
     )
   }
 
+  const hasMultipleTabs = pendingCount > 0 && resolvedCount > 0
+
   return (
     <div
       className={`${styles.deck} ${pendingCount > 0 ? styles.deckUrgent : ''} ${props.wide ? styles.deckWide : ''}`}
@@ -389,7 +393,13 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
           {pendingCount > 0 ? (
             <button
               type="button"
-              className={`${styles.tab} ${effectiveTab === 'pending' ? styles.tabOn : ''}`}
+              className={`${styles.tab} ${
+                hasMultipleTabs
+                  ? effectiveTab === 'pending'
+                    ? styles.tabOn
+                    : ''
+                  : styles.tabStatic
+              }`}
               onClick={() => {
                 setActiveTab('pending')
                 setCollapsed(false)
@@ -403,7 +413,13 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
           {resolvedCount > 0 ? (
             <button
               type="button"
-              className={`${styles.tab} ${effectiveTab === 'resolved' ? styles.tabOn : ''}`}
+              className={`${styles.tab} ${
+                hasMultipleTabs
+                  ? effectiveTab === 'resolved'
+                    ? styles.tabOn
+                    : ''
+                  : styles.tabStatic
+              }`}
               onClick={() => {
                 setActiveTab('resolved')
                 setCollapsed(false)
@@ -505,13 +521,19 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
       ) : null}
 
       {!collapsed && effectiveTab === 'pending' && pendingCount > 0 ? (
-        <div className={styles.cardStack} data-testid="host-decision-card-stack">
+        <div
+          className={`${styles.cardStack} ${visiblePending.length > 1 ? styles.cardStackMulti : ''}`}
+          data-testid="host-decision-card-stack"
+        >
           {visiblePending.map(renderPendingEntry)}
         </div>
       ) : null}
 
       {!collapsed && effectiveTab === 'resolved' && resolvedCount > 0 ? (
-        <div className={styles.cardStack} data-testid="host-resolved-card-stack">
+        <div
+          className={`${styles.cardStack} ${resolvedItems.length > 1 ? styles.cardStackMulti : ''}`}
+          data-testid="host-resolved-card-stack"
+        >
           {resolvedItems.map(item => (
             <ResolvedCardItem
               key={item.id}
