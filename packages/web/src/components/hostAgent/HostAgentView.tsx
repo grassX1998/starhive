@@ -13,21 +13,19 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
+import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { readChatDraft, writeChatDraft } from '../../state/persistence'
 import { loadChatImagePreview, useChatImages } from '../chat/chatImages'
 import { DecisionDeck } from './DecisionDeck'
 import { HostAgentComposer } from './HostAgentComposer'
 import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
+import { HostAgentFilePreviewModal, useHostAgentFilePreview } from './HostAgentFilePreviewModal'
 import { HostAgentMessageList } from './HostAgentMessageList'
 import styles from './HostAgentView.module.css'
 import { PendingConfirmationsStrip } from './PendingConfirmationsStrip'
 import { useHostAgentReply } from './useHostAgentReply'
 import { useHostAgentScrollWindow } from './useHostAgentScrollWindow'
-import {
-  scopeKeyOf,
-  useHostAgentSession,
-  type HostAgentSessionState,
-} from './useHostAgentSession'
+import { scopeKeyOf, useHostAgentSession, type HostAgentSessionState } from './useHostAgentSession'
 
 export interface HostAgentViewProps {
   variant: 'column' | 'page'
@@ -176,7 +174,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     (path: string, mimeType: string): Promise<string> => {
       const conn = props.connection
       if (conn === null) return Promise.reject(new Error('not connected'))
-      return loadChatImagePreview(conn, props.deviceId, path, mimeType)
+      return loadChatImagePreview(conn, props.deviceId, path, mimeType, MAX_PREVIEW_IMAGE_BYTES)
     },
     [props.connection, props.deviceId],
   )
@@ -341,7 +339,12 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
       await state.reloadAll()
     }, '已跳过提问')
 
-  const baseDir = props.scope.kind === 'project' ? props.scope.projectPath : undefined
+  const baseDir = props.scope.kind === 'project' ? props.scope.projectPath : (props.focusedProjectPath ?? props.device?.home)
+  const preview = useHostAgentFilePreview({
+    resetKey: viewKey,
+    ...(props.onOpenFile !== undefined ? { externalOpenFile: props.onOpenFile } : {}),
+    resolveBaseDir: () => baseDir,
+  })
 
   const inner = (
     <>
@@ -514,14 +517,10 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               : {})}
             onDismissError={state.clearError}
             {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
-            {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+            onOpenFile={(path, line) => preview.openFile(path, line)}
             {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
-            {...(props.onOpenProject !== undefined
-              ? { onOpenProject: props.onOpenProject }
-              : {})}
-            {...(props.onInspectProposal !== undefined
-              ? { onInspectProposal: props.onInspectProposal }
-              : {})}
+            {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
+            {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
             {...(activeTaskIds !== undefined ? { activeTaskIds } : {})}
             highlightedSeq={reply.highlightedSeq}
             onReplyToEntry={reply.replyToEntry}
@@ -551,9 +550,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             proposals={pendingProposals}
             disabled={decisionDisabled}
             wide={props.variant === 'page'}
-            {...(effectiveFocusedDecision !== undefined
-              ? { focusedDecisionKey: effectiveFocusedDecision }
-              : {})}
+            {...(effectiveFocusedDecision !== undefined ? { focusedDecisionKey: effectiveFocusedDecision } : {})}
             onAnswerApproval={handleAnswerApproval}
             onAnswerQuestion={handleAnswerQuestion}
             onCancelQuestion={handleCancelQuestion}
@@ -561,9 +558,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             onRejectProposal={handleRejectProposal}
             {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
             {...(props.onInspectTask !== undefined ? { onInspectTask: props.onInspectTask } : {})}
-            {...(props.onInspectProposal !== undefined
-              ? { onInspectProposal: props.onInspectProposal }
-              : {})}
+            {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
             onAskHostAdvice={prefill => {
               setDraftText(prefill)
               window.setTimeout(() => composerRef.current?.focus(), 10)
@@ -620,7 +615,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           proposals={state.proposals}
           memoryDraft={state.memoryDraft}
           loadImage={loadImage}
-          {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+          onOpenFile={(path, line) => preview.openFile(path, line)}
           onMemoryChange={state.setMemoryDraft}
           onSaveMemory={async () => {
             if (!conn) return
@@ -637,6 +632,10 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           onRejectProposal={handleRejectProposal}
           onClose={() => setExtrasModal(null)}
         />
+      ) : null}
+
+      {preview.active !== undefined ? (
+        <HostAgentFilePreviewModal connection={conn} connectionOpen={props.connectionOpen} deviceId={props.deviceId} target={preview.active} canGoBack={preview.canGoBack} loadImage={loadImage} onOpenFile={(path, line) => preview.openFile(path, line)} onGoBack={preview.goBack} onClose={preview.close} onToast={props.onToast} />
       ) : null}
     </>
   )

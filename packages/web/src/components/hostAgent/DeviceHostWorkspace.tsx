@@ -9,7 +9,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { Splitter } from '../../layout'
+import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
+import { loadChatImagePreview } from '../chat/chatImages'
+import {
+  HostAgentFilePreviewModal,
+  useHostAgentFilePreview,
+} from './HostAgentFilePreviewModal'
 import { HostAgentView } from './HostAgentView'
 import type { HostCanvasTabId } from './HostCanvasView'
 import { HostWorkspaceRightPane, type HostSideTab } from './HostWorkspaceRightPane'
@@ -121,17 +127,28 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
     [findProjectKey, props.deviceChats, props.onOpenProjectChat, session.board?.activeTasks, onToast],
   )
 
-  const handleOpenFile = useCallback(
-    (filePath: string, line?: number, projectPath?: string): void => {
-      const targetProj = projectPath ?? focusedProjectPath ?? deviceProjects[0]?.path
-      if (targetProj === undefined) return
-      const key = findProjectKey(targetProj)
-      if (key !== undefined && props.onOpenProjectFile !== undefined) {
-        props.onOpenProjectFile(key, filePath, line)
+  const preview = useHostAgentFilePreview({
+    resetKey: device.deviceId,
+    resolveBaseDir: projectPath => projectPath ?? focusedProjectPath ?? device.home,
+  })
+
+  const loadImage = useCallback(
+    (path: string, mimeType: string): Promise<string> => {
+      if (connection === null || !connectionOpen) {
+        return Promise.reject(new Error('not connected'))
       }
+      return loadChatImagePreview(
+        connection,
+        device.deviceId,
+        path,
+        mimeType,
+        MAX_PREVIEW_IMAGE_BYTES,
+      )
     },
-    [deviceProjects, findProjectKey, focusedProjectPath, props.onOpenProjectFile],
+    [connection, connectionOpen, device.deviceId],
   )
+
+  const handleOpenFile = preview.openFile
 
   const handleArchiveTask = useCallback(
     (chatId: string, projectPath: string): void => {
@@ -311,6 +328,21 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
           </div>
         ) : null}
       </div>
+
+      {preview.active !== undefined ? (
+        <HostAgentFilePreviewModal
+          connection={connection}
+          connectionOpen={connectionOpen}
+          deviceId={device.deviceId}
+          target={preview.active}
+          canGoBack={preview.canGoBack}
+          loadImage={loadImage}
+          onOpenFile={(path, line) => preview.openFile(path, line)}
+          onGoBack={preview.goBack}
+          onClose={preview.close}
+          onToast={onToast}
+        />
+      ) : null}
     </section>
   )
 }
