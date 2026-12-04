@@ -1,4 +1,8 @@
-import type { HostAgentScope } from '@starhive/protocol'
+import {
+  TASK_CONFIRMATION_CATEGORIES,
+  type HostAgentScope,
+  type TaskConfirmationCategory,
+} from '@starhive/protocol'
 
 import {
   asEngine,
@@ -8,55 +12,32 @@ import {
 } from './toolsShared.js'
 import type { HostToolDefinition } from './types.js'
 
-/** 构建按作用域区分的控制面工具（项目级 Task/提案/决策工具，或设备级跨项目委派工具）。 */
+const VALID_CONF_CATEGORIES = new Set<string>(TASK_CONFIRMATION_CATEGORIES)
+
+/**
+ * 构建单机 Host Agent 统一任务/决策/提案操控工具集：
+ * - 单机 Host 直接统筹本机全部托管项目（无需二层 delegate_to_project_host）；
+ * - `create_task` 强约束显式 `projectPath`（经托管项目白名单校验）；
+ * - 新增 `set_task_confirmation_state` 供事件汇报或人工处理后精准维护待确认状态机。
+ */
 export function buildScopedControlTools(
   scope: HostAgentScope,
   backend: HostToolsBackend,
 ): HostToolDefinition[] {
-  if (scope.kind === 'device') {
-    return [
-      {
-        name: 'delegate_to_project_host',
-        description: '将针对特定托管项目的用户指令委派给该项目的 Project Host Agent 并返回其答复。',
-        inputSchema: {
-          type: 'object',
-          required: ['projectPath', 'instruction'],
-          properties: {
-            projectPath: { type: 'string' },
-            instruction: { type: 'string' },
-          },
-          additionalProperties: false,
-        },
-        resultKind: 'mutation',
-        allowInEventTurn: false,
-        execute: async (input, ctx) => {
-          if (backend.delegateToProjectHost === undefined) {
-            return { text: '未启用跨项目委派', isError: true }
-          }
-          const projectPath = asString(input.projectPath)
-          const instruction = asString(input.instruction)
-          if (!projectPath || !instruction) {
-            return { text: '缺少必填参数 projectPath/instruction', isError: true }
-          }
-          const res = await backend.delegateToProjectHost(projectPath, instruction, ctx.signal)
-          return { text: res.text, ...(res.ok ? {} : { isError: true }) }
-        },
-      },
-    ]
-  }
-
   return [
     {
       name: 'create_task',
       description:
-        '在当前项目创建 Task 并派发给指定 Coding 引擎执行（Git 仓库自动使用隔离 Worktree，非 Git 目录使用主目录任务或受控副本）。',
+        '在指定的已托管项目中创建 Task 并派发给指定 Coding 引擎执行（Git 仓库自动使用隔离 Worktree，非 Git 目录自动使用主目录任务或受控副本；projectPath 必须为本机已托管项目绝对路径）。',
       inputSchema: {
         type: 'object',
-        required: ['title', 'prompt'],
+        required: ['projectPath', 'title', 'prompt'],
         properties: {
+          projectPath: { type: 'string', description: '目标托管项目的绝对路径（见实时状态板项目列表）' },
           title: { type: 'string' },
           prompt: { type: 'string', description: '自包含的任务背景、契约、验证与完成标准' },
           engine: { type: 'string', enum: ['claude', 'codex', 'agy', 'opencode'] },
+          model: { type: 'string' },
           branch: { type: 'string', description: '仅 Git 仓库生效：自定义任务分支名' },
           baseRef: { type: 'string', description: '仅 Git 仓库生效：基准分支或引用' },
           workspaceMode: {
@@ -74,9 +55,17 @@ export function buildScopedControlTools(
       resultKind: 'mutation',
       allowInEventTurn: false,
       execute: async input => {
+        const projectPath =
+          asString(input.projectPath) ?? (scope.kind === 'project' ? scope.projectPath : undefined)
         const title = asString(input.title)
         const prompt = asString(input.prompt)
-        if (!title || !prompt) return { text: '缺少必填参数 title/prompt', isError: true }
+        if (!projectPath || !title || !prompt) {
+          const managed = backend.listManagedProjects()
+          return {
+            text: `缺少必填参数 projectPath/title/prompt（本机已托管项目：${managed.join(', ') || '无'}）`,
+            isError: true,
+          }
+        }
         const wsMode =
           input.workspaceMode === 'auto' ||
           input.workspaceMode === 'worktree' ||
@@ -85,10 +74,11 @@ export function buildScopedControlTools(
             ? input.workspaceMode
             : undefined
         const res = await backend.createTask({
-          projectPath: scope.projectPath,
+          projectPath,
           title,
           prompt,
           ...(asEngine(input.engine) !== undefined ? { engine: asEngine(input.engine) } : {}),
+          ...(asString(input.model) !== undefined ? { model: asString(input.model) } : {}),
           ...(asString(input.branch) !== undefined ? { branch: asString(input.branch) } : {}),
           ...(asString(input.baseRef) !== undefined ? { baseRef: asString(input.baseRef) } : {}),
           ...(wsMode !== undefined ? { workspaceMode: wsMode } : {}),
@@ -99,7 +89,7 @@ export function buildScopedControlTools(
     },
     {
       name: 'send_to_task',
-      description: '向当前项目的指定任务发送补充指令或纠偏。',
+      description: '向本机托管项目中的指定任务发送补充指令或纠偏。',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'text'],
@@ -267,6 +257,57 @@ export function buildScopedControlTools(
           requestId,
           answers,
           ...(asString(input.note) !== undefined ? { note: asString(input.note) } : {}),
+        })
+        return { text: JSON.stringify(res) }
+      },
+    },
+    {
+      name: 'set_task_confirmation_state',
+      description:
+        '更新指定任务的「待用户确认 / 未回复」追踪状态（如汇报成果后标为 awaiting_confirmation，或已处理/无需打扰时标为 resolved）。',
+      inputSchema: {
+        type: 'object',
+        required: ['chatId', 'state'],
+        properties: {
+          chatId: { type: 'string' },
+          state: { type: 'string', enum: ['awaiting_confirmation', 'resolved'] },
+          category: {
+            type: 'string',
+            enum: [
+              'decision_needed',
+              'review_result',
+              'plan_approval',
+              'pr_merge',
+              'ci_or_error',
+              'recycle_confirm',
+            ],
+          },
+          summary: { type: 'string', description: '一句话待确认摘要（state=awaiting_confirmation 时建议提供）' },
+        },
+        additionalProperties: false,
+      },
+      resultKind: 'safe_mutation',
+      allowInEventTurn: true,
+      execute: async input => {
+        const chatId = asString(input.chatId)
+        const state =
+          input.state === 'awaiting_confirmation' || input.state === 'resolved'
+            ? input.state
+            : undefined
+        if (!chatId || state === undefined) {
+          return { text: '缺少必填参数 chatId/state', isError: true }
+        }
+        const rawCat = asString(input.category)
+        const category =
+          rawCat !== undefined && VALID_CONF_CATEGORIES.has(rawCat)
+            ? (rawCat as TaskConfirmationCategory)
+            : undefined
+        const summary = asString(input.summary)
+        const res = await backend.setTaskConfirmationState({
+          chatId,
+          state,
+          ...(category !== undefined ? { category } : {}),
+          ...(summary !== undefined ? { summary } : {}),
         })
         return { text: JSON.stringify(res) }
       },

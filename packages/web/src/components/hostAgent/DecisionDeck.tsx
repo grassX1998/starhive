@@ -178,6 +178,12 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
     setSingleIdx(foundIdx)
     setCollapsed(false)
     setHighlightedKey(target.key)
+    window.setTimeout(() => {
+      const card = document.querySelector(`[data-testid="decision-card-${target.key}"]`)
+      if (card instanceof HTMLElement && typeof card.scrollIntoView === 'function') {
+        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      }
+    }, 30)
     const timer = window.setTimeout(() => setHighlightedKey(null), 900)
     return () => window.clearTimeout(timer)
   }, [props.focusedDecisionKey, pendingItems])

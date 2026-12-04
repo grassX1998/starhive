@@ -5,19 +5,22 @@ import {
 } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
+import { basename } from '../../copy'
 import { MarkdownView } from '../chat/MarkdownView'
 import styles from './HostWorkspace.module.css'
 
 export interface HostGovernancePanelProps {
   jobs: readonly CronJob[]
   memoryDraft: string
+  projectMemories?: Readonly<Record<string, string>>
+  focusedProjectPath?: string | null
   compression: HostAgentCompressionStats | undefined
   disabled: boolean
   isRunning: boolean
   onToggleCron: (jobId: string, enabled: boolean) => Promise<void>
   onRunCronNow: (jobId: string) => Promise<void>
   onManageCrons: () => void
-  onOpenMemoryEditor: () => void
+  onOpenMemoryEditor: (projectPath?: string) => void
   onCompressContext: () => Promise<void>
 }
 
@@ -27,9 +30,19 @@ function formatCompactTokens(tokens: number): string {
 }
 
 export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode {
-  const enabledCount = props.jobs.filter(j => j.enabled).length
+  const normFocus = props.focusedProjectPath?.replace(/[\\/]+$/, '') ?? null
+  const visibleJobs =
+    normFocus === null
+      ? props.jobs
+      : props.jobs.filter(
+          j => j.scope.kind === 'project' && j.scope.projectPath.replace(/[\\/]+$/, '') === normFocus,
+        )
+  const enabledCount = visibleJobs.filter(j => j.enabled).length
+  const configuredProjMems = Object.entries(props.projectMemories ?? {}).filter(
+    ([, content]) => content.trim().length > 0,
+  )
   const used = props.compression?.estimatedTokens ?? 0
-  const budget = props.compression?.hardBudgetTokens ?? 24000
+  const budget = props.compression?.hardBudgetTokens ?? 32000
   const pct = budget > 0 ? Math.min(100, Math.round((used / budget) * 100)) : 0
   const archives = props.compression?.archiveDigestCount ?? 0
 
@@ -43,7 +56,7 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
         <div className={styles.card}>
           <div className={styles.cardHead}>
             <span>
-              巡检任务（{enabledCount}/{props.jobs.length}）
+              巡检任务（{enabledCount}/{visibleJobs.length}）
             </span>
             <button
               type="button"
@@ -54,13 +67,13 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
               管理
             </button>
           </div>
-          {props.jobs.length === 0 ? (
+          {visibleJobs.length === 0 ? (
             <div className={styles.emptyCard}>
-              尚未配置定时或事件触发巡检。点击右上角「管理 / 新建」可创建夜间提案巡检。
+              尚未配置定时或事件触发巡检。点击右上角「管理」可为任意项目或本机创建夜间提案巡检。
             </div>
           ) : (
             <div>
-              {props.jobs.map(job => {
+              {visibleJobs.map(job => {
                 const triggerText =
                   job.trigger.kind === 'schedule'
                     ? job.trigger.expr
@@ -82,6 +95,9 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
                       />
                     </div>
                     <div className={styles.rowMeta}>
+                      <span className={styles.pill}>
+                        {job.scope.kind === 'project' ? basename(job.scope.projectPath) : '设备'}
+                      </span>
                       <span className={styles.branchTag}>{triggerText}</span>
                       <span className={styles.pill}>
                         {job.action.mode === 'proposal' ? '提案先行' : '仅汇报'}
@@ -109,25 +125,26 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
 
         <div className={styles.card}>
           <div className={styles.cardHead}>
-            <span>长期记忆</span>
+            <span>长期记忆（分层）</span>
             <span className={styles.cardHint}>
-              {props.memoryDraft.length}/{MAX_HOST_MEMORY_CHARS}
+              全局 {props.memoryDraft.length}/{MAX_HOST_MEMORY_CHARS}
+              {configuredProjMems.length > 0 ? ` · ${configuredProjMems.length} 项目` : ''}
             </span>
           </div>
           <div className={styles.memPreview}>
             {props.memoryDraft.trim().length > 0 ? (
               <MarkdownView text={props.memoryDraft} />
             ) : (
-              '尚未配置项目长期记忆。可记录架构约定、代码规范红线与协作偏好。'
+              '尚未配置设备全局长期记忆。可记录跨项目协作偏好与代码规范红线，并为指定项目单独配置专属记忆。'
             )}
           </div>
           <div style={{ padding: '8px 10px', display: 'flex', justifyContent: 'flex-end' }}>
             <button
               type="button"
               className={`${styles.btn} ${styles.btnXs} ${styles.btnPri}`}
-              onClick={props.onOpenMemoryEditor}
+              onClick={() => props.onOpenMemoryEditor(normFocus ?? undefined)}
             >
-              在右侧编辑器打开
+              在画布编辑记忆
             </button>
           </div>
         </div>

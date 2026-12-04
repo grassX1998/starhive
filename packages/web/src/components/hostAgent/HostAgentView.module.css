@@ -626,6 +626,13 @@
     user-select: none;
   }
 
+  .delegationStack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
   .inlineDock {
     padding: 0 12px 6px;
     display: flex;
@@ -863,4 +870,367 @@
     flex-direction: column;
     gap: 10px;
   }
+}
+
+/* 待确认 / 未回复任务锚点条 */
+.pendingStrip {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--warn) 6%, var(--bg-soft));
+  padding: 6px 10px;
+}
+
+.pendingStripHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  flex-wrap: wrap;
+}
+
+.pendingStripToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.pendingStripToggle:hover {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+.pendingStripDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex-shrink: 0;
+}
+
+.pendingStripTitle {
+  white-space: nowrap;
+}
+
+.pendingStripChev {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.pendingStripPills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.pendingChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 220px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--line));
+  background: var(--card);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pendingChip:hover {
+  border-color: var(--pri);
+}
+
+.pendingChipReplied {
+  opacity: 0.72;
+  border-color: var(--line);
+}
+
+.pendingChipProj {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--pri) 12%, transparent);
+  color: var(--pri);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.pendingChipName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pendingChipCat {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.pendingChipMore {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.pendingDrawer {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.pendingRow {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pendingRowTop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pendingRowTitle {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.pendingRowSummary {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.pendingRowActs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* 消息流引用块、关联任务条与定位脉冲高亮 */
+.quoteBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-start;
+  text-align: left;
+  width: 100%;
+  max-width: 520px;
+  margin-bottom: 4px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--pri);
+  background: color-mix(in srgb, var(--pri) 6%, var(--bg-soft));
+  color: var(--text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.quoteBlock:hover {
+  border-color: var(--pri);
+}
+
+.quoteHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.quoteTaskPill {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--pri) 14%, transparent);
+  color: var(--pri);
+  font-size: 10.5px;
+}
+
+.quoteExcerpt {
+  color: var(--text);
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.relatedTasksBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.relatedTaskChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-soft);
+  font-size: 11px;
+}
+
+.relatedTaskProj {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--pri);
+}
+
+.relatedTaskTitle {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.relatedTaskReplyBtn {
+  border: none;
+  background: color-mix(in srgb, var(--pri) 12%, transparent);
+  color: var(--pri);
+  border-radius: 999px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.relatedTaskReplyBtn:hover {
+  background: color-mix(in srgb, var(--pri) 22%, transparent);
+}
+
+.msgFootActions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.entryHighlighted {
+  border-radius: 10px;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pri) 70%, transparent);
+  background: color-mix(in srgb, var(--pri) 8%, transparent);
+  transition: box-shadow 0.25s ease, background 0.25s ease;
+}
+
+/* 输入区引用回复预览条 */
+.replyBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--pri) 30%, var(--line));
+  border-left: 3px solid var(--pri);
+  background: color-mix(in srgb, var(--pri) 6%, var(--bg-soft));
+  font-size: 12px;
+}
+
+.replyBannerMain {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.replyBannerLead {
+  font-weight: 600;
+  color: var(--pri);
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+
+.replyBannerExcerpt {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+
+.replyBannerActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.replyTaskBtn {
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.replyTaskBtn:hover {
+  border-color: var(--pri);
+  color: var(--pri);
+}
+
+.replyCancelBtn {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.replyCancelBtn:hover {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text);
 }

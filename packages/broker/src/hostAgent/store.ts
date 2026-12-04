@@ -1,281 +1,64 @@
-import { createHash } from 'node:crypto'
-import {
-  closeSync,
-  existsSync,
-  fstatSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  renameSync,
-  writeSync,
-} from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from 'node:fs'
+import { join } from 'node:path'
 
 import {
   MAX_HOST_MEMORY_CHARS,
-  hostAgentCompressionStatsSchema,
-  hostAgentModelSelectionSchema,
-  hostAgentScopeSchema,
   hostAgentTranscriptEntrySchema,
-  type HostAgentCompressionStats,
-  type HostAgentModelSelection,
   type HostAgentScope,
   type HostAgentTranscriptEntry,
 } from '@starhive/protocol'
 
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
+import {
+  DEFAULT_HARD_BUDGET_TOKENS,
+  DEFAULT_SOFT_BUDGET_TOKENS,
+  DEVICE_HOST_ID,
+  DEVICE_HOST_SCOPE,
+  LAYER0_ARCHIVE_DIGEST_COUNT,
+  MAX_ARCHIVE_DIGEST_LINES,
+  defaultTitleForScope,
+  durableAppendJsonLine,
+  emptyCompressionStats,
+  hostDirNameForId,
+  hostIdForScope,
+  normalizeProjectPath,
+  parseArchiveDigestRecord,
+  parseCompressionSpan,
+  parseHostAgentMetaRecord,
+  projectPathHash,
+  safeSliceChars,
+  sanitizeTranscriptDraft,
+  type ArchiveDigestRecord,
+  type CompressionSpan,
+  type HostAgentMetaRecord,
+  type TranscriptEntryDraft,
+} from './storeHelpers.js'
 
-export const DEFAULT_SOFT_BUDGET_TOKENS = 14_000
-export const DEFAULT_HARD_BUDGET_TOKENS = 24_000
-export const MAX_ARCHIVE_DIGEST_LINES = 200
-export const LAYER0_ARCHIVE_DIGEST_COUNT = 30
-
-export interface CompressionSpan {
-  startSeq: number
-  endSeq: number
-  summary: string
-  createdAt: string
+export {
+  DEFAULT_HARD_BUDGET_TOKENS,
+  DEFAULT_SOFT_BUDGET_TOKENS,
+  DEVICE_HOST_ID,
+  DEVICE_HOST_SCOPE,
+  LAYER0_ARCHIVE_DIGEST_COUNT,
+  MAX_ARCHIVE_DIGEST_LINES,
+  defaultTitleForScope,
+  emptyCompressionStats,
+  hostDirNameForId,
+  hostIdForScope,
+  normalizeProjectPath,
+  projectPathHash,
+  safeSliceChars,
 }
+export type { ArchiveDigestRecord, CompressionSpan, HostAgentMetaRecord, TranscriptEntryDraft }
 
-export interface HostAgentMetaRecord {
+export interface LegacyTranscriptArchive {
   hostId: string
-  scope: HostAgentScope
-  title: string
-  modelSelection: HostAgentModelSelection
-  lastSeq: number
-  compression: HostAgentCompressionStats
-  createdAt: string
-  updatedAt: string
-}
-
-export interface ArchiveDigestRecord {
-  at: string
-  kind: 'task' | 'proposal' | 'cron'
-  refId: string
-  line: string
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function parseCompressionSpan(value: unknown): CompressionSpan | null {
-  if (!isPlainRecord(value)) return null
-  const { startSeq, endSeq, summary, createdAt } = value
-  if (
-    typeof startSeq !== 'number' ||
-    !Number.isInteger(startSeq) ||
-    startSeq <= 0 ||
-    typeof endSeq !== 'number' ||
-    !Number.isInteger(endSeq) ||
-    endSeq < startSeq ||
-    typeof summary !== 'string' ||
-    typeof createdAt !== 'string' ||
-    createdAt.length === 0
-  ) {
-    return null
-  }
-  return { startSeq, endSeq, summary, createdAt }
-}
-
-function parseHostAgentMetaRecord(value: unknown): HostAgentMetaRecord | null {
-  if (!isPlainRecord(value)) return null
-  if (
-    typeof value.hostId !== 'string' ||
-    value.hostId.length === 0 ||
-    typeof value.title !== 'string' ||
-    value.title.length === 0 ||
-    typeof value.lastSeq !== 'number' ||
-    !Number.isInteger(value.lastSeq) ||
-    value.lastSeq < 0 ||
-    typeof value.createdAt !== 'string' ||
-    value.createdAt.length === 0 ||
-    typeof value.updatedAt !== 'string' ||
-    value.updatedAt.length === 0
-  ) {
-    return null
-  }
-  const scope = hostAgentScopeSchema.safeParse(value.scope)
-  const modelSelection = hostAgentModelSelectionSchema.safeParse(value.modelSelection)
-  const compression = hostAgentCompressionStatsSchema.safeParse(value.compression)
-  if (!scope.success || !modelSelection.success || !compression.success) return null
-  return {
-    hostId: value.hostId,
-    scope: scope.data,
-    title: value.title,
-    modelSelection: modelSelection.data,
-    lastSeq: value.lastSeq,
-    compression: compression.data,
-    createdAt: value.createdAt,
-    updatedAt: value.updatedAt,
-  }
-}
-
-function parseArchiveDigestRecord(value: unknown): ArchiveDigestRecord | null {
-  if (!isPlainRecord(value)) return null
-  const { at, kind, refId, line } = value
-  if (
-    typeof at !== 'string' ||
-    at.length === 0 ||
-    (kind !== 'task' && kind !== 'proposal' && kind !== 'cron') ||
-    typeof refId !== 'string' ||
-    refId.length === 0 ||
-    typeof line !== 'string'
-  ) {
-    return null
-  }
-  return { at, kind, refId, line }
-}
-
-/** 安全裁剪字符串且不切断末尾 UTF-16 代理对。 */
-export function safeSliceChars(text: string, maxChars: number): string {
-  if (maxChars <= 0) return ''
-  if (text.length <= maxChars) return text
-  const cut = text.slice(0, maxChars)
-  const last = cut.charCodeAt(cut.length - 1)
-  if (last >= 0xd800 && last <= 0xdbff) {
-    return cut.slice(0, -1)
-  }
-  return cut
-}
-
-export function normalizeProjectPath(projectPath: string): string {
-  const resolved = resolve(projectPath)
-  // 保护 Windows 盘符根（如 C:\）与 POSIX 根（/）不被剥离尾斜杠
-  if (resolved === '/' || /^[a-zA-Z]:[\\/]?$/.test(resolved)) {
-    return resolved
-  }
-  return resolved.replace(/[\\/]+$/, '')
-}
-
-export function hostIdForScope(scope: HostAgentScope): string {
-  if (scope.kind === 'device') return 'device:self'
-  const normalized = normalizeProjectPath(scope.projectPath)
-  const hashInput = process.platform === 'win32' ? normalized.toLowerCase() : normalized
-  const hash = createHash('sha256').update(hashInput, 'utf8').digest('hex').slice(0, 16)
-  return `project:${hash}`
-}
-
-/** Windows / POSIX 均安全的目录名（不含冒号，拒绝空串）。 */
-export function hostDirNameForId(hostId: string): string {
-  const sanitized = hostId.replace(/[^a-zA-Z0-9_-]/g, '-').replace(/^-+|-+$/g, '')
-  if (sanitized.length === 0) {
-    throw new Error(`invalid hostId for directory name: "${hostId}"`)
-  }
-  return sanitized
-}
-
-export function defaultTitleForScope(scope: HostAgentScope, hostname?: string): string {
-  if (scope.kind === 'device') {
-    return hostname !== undefined && hostname.trim().length > 0
-      ? `${hostname.trim()} · Host Agent`
-      : 'Host Agent'
-  }
-  const base = basename(normalizeProjectPath(scope.projectPath)) || scope.projectPath
-  return `${base} · Host Agent`
-}
-
-export function emptyCompressionStats(): HostAgentCompressionStats {
-  return {
-    estimatedTokens: 0,
-    softBudgetTokens: DEFAULT_SOFT_BUDGET_TOKENS,
-    hardBudgetTokens: DEFAULT_HARD_BUDGET_TOKENS,
-    compressedSpans: 0,
-    prunedToolResults: 0,
-    archiveDigestCount: 0,
-    memoryBytes: 0,
-  }
-}
-
-/** 原子且持久地追加 JSONL 单行；若既有文件尾缺换行先补 `\n` 防止拼坏新行，并 fsync。 */
-function durableAppendJsonLine(filePath: string, line: string): void {
-  const fd = openSync(filePath, 'a+', 0o600)
-  try {
-    const stat = fstatSync(fd)
-    let prefix = ''
-    if (stat.size > 0) {
-      const tail = Buffer.alloc(1)
-      readSync(fd, tail, 0, 1, stat.size - 1)
-      if (tail[0] !== 0x0a) prefix = '\n'
-    }
-    const payload = Buffer.from(`${prefix}${line}\n`, 'utf8')
-    writeSync(fd, payload)
-    fsyncSync(fd)
-  } finally {
-    closeSync(fd)
-  }
-}
-
-const MAX_TRANSCRIPT_USER_CHARS = 32_000
-const MAX_TRANSCRIPT_SYSTEM_SUMMARY_CHARS = 8_000
-const MAX_TRANSCRIPT_ASSISTANT_CHARS = 64_000
-const MAX_TRANSCRIPT_REASONING_CHARS = 32_000
-const MAX_TRANSCRIPT_TOOL_CALLS = 64
-const MAX_TRANSCRIPT_ERROR_CHARS = 4_000
-
-type TranscriptEntryDraft =
-  | {
-      at: string
-      kind: 'user'
-      text: string
-      attachments?: Extract<HostAgentTranscriptEntry, { kind: 'user' }>['attachments']
-    }
-  | { at: string; kind: 'system_event'; source: string; summary: string }
-  | {
-      at: string
-      kind: 'assistant'
-      text: string
-      reasoning?: string
-      toolCalls?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['toolCalls']
-      usage?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['usage']
-      origin: 'user' | 'event'
-    }
-  | { at: string; kind: 'error'; message: string }
-
-function sanitizeTranscriptDraft(draft: TranscriptEntryDraft): TranscriptEntryDraft {
-  if (draft.kind === 'user') {
-    return {
-      ...draft,
-      text: safeSliceChars(draft.text, MAX_TRANSCRIPT_USER_CHARS),
-      ...(draft.attachments !== undefined && draft.attachments.length > 0
-        ? { attachments: draft.attachments }
-        : {}),
-    }
-  }
-  if (draft.kind === 'system_event') {
-    const src = safeSliceChars(draft.source.trim(), 64)
-    return {
-      ...draft,
-      source: src.length > 0 ? src : 'system',
-      summary: safeSliceChars(draft.summary, MAX_TRANSCRIPT_SYSTEM_SUMMARY_CHARS),
-    }
-  }
-  if (draft.kind === 'error') {
-    return { ...draft, message: safeSliceChars(draft.message, MAX_TRANSCRIPT_ERROR_CHARS) }
-  }
-  const boundedCalls = draft.toolCalls?.slice(0, MAX_TRANSCRIPT_TOOL_CALLS).map(tc => ({
-    ...tc,
-    callId: safeSliceChars(tc.callId.trim(), 128) || 'call',
-    name: safeSliceChars(tc.name.trim(), 64) || 'unknown',
-    inputJson: safeSliceChars(tc.inputJson, 16_000),
-    ...(tc.outputText !== undefined ? { outputText: safeSliceChars(tc.outputText, 16_000) } : {}),
-  }))
-  const boundedReasoning =
-    draft.reasoning !== undefined && draft.reasoning.trim().length > 0
-      ? safeSliceChars(draft.reasoning, MAX_TRANSCRIPT_REASONING_CHARS)
-      : undefined
-  return {
-    ...draft,
-    text: safeSliceChars(draft.text, MAX_TRANSCRIPT_ASSISTANT_CHARS),
-    ...(boundedReasoning !== undefined ? { reasoning: boundedReasoning } : {}),
-    ...(boundedCalls !== undefined ? { toolCalls: boundedCalls } : {}),
-  }
+  projectPath?: string
+  entries: HostAgentTranscriptEntry[]
 }
 
 export class HostAgentStore {
-  private readonly baseDir: string
+  readonly baseDir: string
   /** 内存缓存各 hostId 的单调 lastSeq，避免每次 ensureMeta/append 都全量同步读盘和 Zod 解析。 */
   private readonly lastSeqCache = new Map<string, number>()
 
@@ -293,6 +76,14 @@ export class HostAgentStore {
 
   private memoryPath(hostId: string): string {
     return join(this.dirFor(hostId), 'memory.md')
+  }
+
+  projectMemoryDir(): string {
+    return join(this.dirFor(DEVICE_HOST_ID), 'projects')
+  }
+
+  projectMemoryPath(projectPath: string): string {
+    return join(this.projectMemoryDir(), `${projectPathHash(projectPath)}.memory.md`)
   }
 
   private transcriptPath(hostId: string): string {
@@ -427,6 +218,46 @@ export class HostAgentStore {
     return bounded
   }
 
+  readProjectMemory(projectPath: string): string {
+    const file = this.projectMemoryPath(projectPath)
+    if (!existsSync(file)) return ''
+    try {
+      return safeSliceChars(readFileSync(file, 'utf8').trim(), MAX_HOST_MEMORY_CHARS)
+    } catch {
+      return ''
+    }
+  }
+
+  writeProjectMemory(projectPath: string, content: string): string {
+    const bounded = safeSliceChars(content.trim(), MAX_HOST_MEMORY_CHARS)
+    mkdirSync(this.projectMemoryDir(), { recursive: true, mode: 0o700 })
+    atomicWriteFileSync(this.projectMemoryPath(projectPath), bounded.length > 0 ? `${bounded}\n` : '')
+    return bounded
+  }
+
+  listProjectMemories(managedProjects: readonly string[]): Record<string, string> {
+    const out: Record<string, string> = {}
+    const seen = new Set<string>()
+    for (const raw of managedProjects) {
+      const norm = normalizeProjectPath(raw)
+      if (seen.has(norm)) continue
+      seen.add(norm)
+      const content = this.readProjectMemory(norm)
+      if (content.length > 0) out[norm] = content
+    }
+    return out
+  }
+
+  /** 读取设备全局记忆与指定项目记忆的合并文本（供项目级 Cron Scout 与项目上下文增强使用）。 */
+  readCombinedMemory(projectPath?: string): string {
+    const globalMem = this.readMemory(DEVICE_HOST_ID).trim()
+    const projMem = projectPath !== undefined ? this.readProjectMemory(projectPath).trim() : ''
+    if (globalMem.length > 0 && projMem.length > 0) {
+      return `### 设备全局规范\n${globalMem}\n\n### 项目专属规范 (${normalizeProjectPath(projectPath!)})\n${projMem}`
+    }
+    return projMem.length > 0 ? projMem : globalMem
+  }
+
   appendTranscriptEntry(
     meta: HostAgentMetaRecord,
     draft: TranscriptEntryDraft,
@@ -452,8 +283,7 @@ export class HostAgentStore {
     return entry
   }
 
-  readAllTranscript(hostId: string): HostAgentTranscriptEntry[] {
-    const file = this.transcriptPath(hostId)
+  private parseTranscriptFile(file: string): HostAgentTranscriptEntry[] {
     if (!existsSync(file)) return []
     let raw: string
     try {
@@ -475,14 +305,38 @@ export class HostAgentStore {
     return entries
   }
 
+  readAllTranscript(hostId: string): HostAgentTranscriptEntry[] {
+    return this.parseTranscriptFile(this.transcriptPath(hostId))
+  }
+
+  readTranscriptEntryBySeq(hostId: string, seq: number): HostAgentTranscriptEntry | null {
+    const all = this.readAllTranscript(hostId)
+    return all.find(item => item.seq === seq) ?? null
+  }
+
   readTranscriptPage(
     hostId: string,
-    options: { beforeSeq?: number; afterSeq?: number; limit?: number } = {},
+    options: { beforeSeq?: number; afterSeq?: number; aroundSeq?: number; limit?: number } = {},
   ): { entries: HostAgentTranscriptEntry[]; hasMore: boolean } {
     const all = this.readAllTranscript(hostId)
     const rawLimit = options.limit ?? 100
     const safeLimit = Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 100
     const limit = Math.max(1, Math.min(safeLimit, 500))
+    if (options.aroundSeq !== undefined) {
+      const targetIdx = all.findIndex(item => item.seq >= options.aroundSeq!)
+      if (targetIdx === -1) {
+        const tail = all.slice(-limit)
+        return { entries: tail, hasMore: all.length > tail.length }
+      }
+      const half = Math.floor(limit / 2)
+      const start = Math.max(0, targetIdx - half)
+      const end = Math.min(all.length, start + limit)
+      const adjustedStart = Math.max(0, end - limit)
+      return {
+        entries: all.slice(adjustedStart, end),
+        hasMore: adjustedStart > 0,
+      }
+    }
     if (options.afterSeq !== undefined) {
       const filtered = all.filter(item => item.seq > options.afterSeq!)
       const slice = filtered.slice(0, limit)
@@ -498,6 +352,50 @@ export class HostAgentStore {
       entries: slice,
       hasMore: filtered.length > slice.length,
     }
+  }
+
+  /** 只读扫描迁移前遗留的旧项目 Host Agent transcript，供 search_history 跨历史召回。 */
+  readLegacyProjectTranscripts(projectPathFilter?: string): LegacyTranscriptArchive[] {
+    if (!existsSync(this.baseDir)) return []
+    const normFilter =
+      projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : undefined
+    const archives: LegacyTranscriptArchive[] = []
+    let names: string[]
+    try {
+      names = readdirSync(this.baseDir)
+    } catch {
+      return []
+    }
+    for (const dirName of names) {
+      if (!dirName.startsWith('project-')) continue
+      const dir = join(this.baseDir, dirName)
+      const metaFile = join(dir, 'meta.json')
+      let projectPath: string | undefined
+      let hostId = dirName
+      if (existsSync(metaFile)) {
+        try {
+          const meta = parseHostAgentMetaRecord(JSON.parse(readFileSync(metaFile, 'utf8')))
+          if (meta !== null) {
+            hostId = meta.hostId
+            if (meta.scope.kind === 'project') {
+              projectPath = normalizeProjectPath(meta.scope.projectPath)
+            }
+          }
+        } catch {
+          // 忽略损坏 meta
+        }
+      }
+      if (normFilter !== undefined && projectPath !== normFilter) continue
+      const entries = this.parseTranscriptFile(join(dir, 'transcript.jsonl'))
+      if (entries.length > 0) {
+        archives.push({
+          hostId,
+          ...(projectPath !== undefined ? { projectPath } : {}),
+          entries,
+        })
+      }
+    }
+    return archives
   }
 
   readCompressions(hostId: string): CompressionSpan[] {

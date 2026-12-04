@@ -111,9 +111,10 @@ export function TaskDraftView({
         connection.scm !== undefined
           ? connection.scm.projectGet(deviceId, projectPath).catch(() => null)
           : Promise.resolve(null)
-      const branchesPromise = gitCapable
-        ? connection.gitBranches(deviceId, projectPath).catch(() => null)
-        : Promise.resolve(null)
+      const branchesPromise =
+        gitCapable && typeof connection.gitBranches === 'function'
+          ? connection.gitBranches(deviceId, projectPath).catch(() => null)
+          : Promise.resolve(null)
 
       const [inspected, branchResult, projectInfo] = await Promise.all([
         inspectPromise,

@@ -2,15 +2,23 @@ import type { ChatApprovalDecision, HostAgentScope } from '@starhive/protocol'
 
 import type { ChatMeta } from '../chat/log.js'
 import type { GitManager } from '../git/runner.js'
-import { normalizeProjectPath } from './store.js'
+import { normalizeProjectPath } from './storeHelpers.js'
 
 export function taskProjectOf(meta: ChatMeta): string {
   return normalizeProjectPath(meta.projectPath ?? meta.cwd)
 }
 
-export function matchesScope(meta: ChatMeta, scope: HostAgentScope): boolean {
-  if (scope.kind === 'device') return true
-  return taskProjectOf(meta) === normalizeProjectPath(scope.projectPath)
+export function matchesScope(
+  meta: ChatMeta,
+  scope: HostAgentScope,
+  managedProjects: readonly string[] = [],
+): boolean {
+  const proj = taskProjectOf(meta)
+  if (scope.kind === 'project') {
+    return proj === normalizeProjectPath(scope.projectPath)
+  }
+  if (managedProjects.length === 0) return true
+  return managedProjects.map(normalizeProjectPath).includes(proj)
 }
 
 export function normalizeApprovalDecision(raw?: string): ChatApprovalDecision {

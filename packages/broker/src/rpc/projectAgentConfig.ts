@@ -1,10 +1,14 @@
 import {
   collectSecretRefs,
   hasAgentConfigV6,
+  hasAgentConfigV7,
+  hasAgentConfigV8,
   hasEnginesV2,
   projectEffectiveAgentConfigWithoutModels,
   projectEffectiveAgentConfigWithoutSystemEngines,
   projectEffectiveAgentConfigWithoutV6,
+  projectEffectiveAgentConfigWithoutV7,
+  projectEffectiveAgentConfigWithoutV8,
   type AgentConfigApplyBody,
   type BrokerFeature,
 } from '@starhive/protocol'
@@ -13,7 +17,9 @@ import {
  * 按连接协商特性投影 `agentConfig.apply` 载荷：
  * - 未协商 `agentConfig.v2`：剥离模型目录；
  * - 未协商 `engines.v2`：剥离系统引擎开关；
- * - 未协商 `agentConfig.v6`：剥离 Provider 代理策略与 Skill `onlyDevices`/`env`，并裁剪多余 secrets。
+ * - 未协商 `agentConfig.v6`：剥离 Provider 代理策略；
+ * - 未协商 `agentConfig.v7`：剥离 Host Agent 默认模型配置；
+ * - 未协商 `agentConfig.v8`：剥离 Skill `onlyDevices`/`env`，并裁剪多余 secrets。
  */
 export function projectAgentConfigApplyForNegotiated(
   body: AgentConfigApplyBody,
@@ -27,9 +33,15 @@ export function projectAgentConfigApplyForNegotiated(
   if (!hasEnginesV2(negotiated)) {
     config = projectEffectiveAgentConfigWithoutSystemEngines(config)
   }
-  let secrets = body.secrets
   if (!hasAgentConfigV6(negotiated)) {
-    const next = projectEffectiveAgentConfigWithoutV6(config)
+    config = projectEffectiveAgentConfigWithoutV6(config)
+  }
+  if (!hasAgentConfigV7(negotiated)) {
+    config = projectEffectiveAgentConfigWithoutV7(config)
+  }
+  let secrets = body.secrets
+  if (!hasAgentConfigV8(negotiated)) {
+    const next = projectEffectiveAgentConfigWithoutV8(config)
     if (next !== config) {
       config = next
       const allowed = new Set(collectSecretRefs(config))

@@ -326,7 +326,7 @@ function projectProvidersWithoutV6(
   return changed ? next : undefined
 }
 
-function projectSkillsWithoutV6(skills: readonly Skill[]): Skill[] | undefined {
+function projectSkillsWithoutV8(skills: readonly Skill[]): Skill[] | undefined {
   let changed = false
   const next = skills.map(skill => {
     if (skill.onlyDevices === undefined && skill.env === undefined) return skill
@@ -337,7 +337,7 @@ function projectSkillsWithoutV6(skills: readonly Skill[]): Skill[] | undefined {
   return changed ? next : undefined
 }
 
-function projectSkillSourcesWithoutV6(
+function projectSkillSourcesWithoutV8(
   sources: readonly SkillRepoSource[] | undefined,
 ): SkillRepoSource[] | undefined {
   if (sources === undefined) return undefined
@@ -355,7 +355,7 @@ function projectSkillSourcesWithoutV6(
   return changed ? next : undefined
 }
 
-function projectDeviceOverridesWithoutV6(
+function projectDeviceOverridesWithoutV8(
   deviceOverrides: AgentConfig['deviceOverrides'],
 ): AgentConfig['deviceOverrides'] | undefined {
   let changed = false
@@ -382,86 +382,113 @@ function projectDeviceOverridesWithoutV6(
   return changed ? next : undefined
 }
 
-/**
- * 未协商 agentConfig.v6 的 Web GET：
- * 剥离 providers[*].proxyMode/proxyUrl、skillSources[*].devices/syncDeviceId/lastSync.syncedByDeviceId、
- * skills[*].onlyDevices/env 与 deviceOverrides[*]['skill:*'].fields.env。
- */
+/** 未协商 agentConfig.v6 的 Web GET：剥离 providers[*].proxyMode 与 proxyUrl。 */
 export function projectAgentConfigWithoutV6(config: AgentConfig): AgentConfig {
   const providers = projectProvidersWithoutV6(config.providers)
-  const skills = projectSkillsWithoutV6(config.skills)
-  const skillSources = projectSkillSourcesWithoutV6(config.skillSources)
-  const deviceOverrides = projectDeviceOverridesWithoutV6(config.deviceOverrides)
-  if (
-    providers === undefined &&
-    skills === undefined &&
-    skillSources === undefined &&
-    deviceOverrides === undefined
-  ) {
+  return providers === undefined ? config : { ...config, providers }
+}
+
+/** 未协商 agentConfig.v6 的 broker：剥离 effective.providers[*].proxyMode 与 proxyUrl。 */
+export function projectEffectiveAgentConfigWithoutV6(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  const providers = projectProvidersWithoutV6(config.providers)
+  return providers === undefined ? config : { ...config, providers }
+}
+
+/** 未协商 agentConfig.v6 的 Web PUT：从磁盘保留已有同 id Provider 的 proxyMode/proxyUrl。 */
+export function preserveAgentConfigV6OnLegacyPut(
+  incoming: AgentConfig,
+  stored: AgentConfig,
+): AgentConfig {
+  if (incoming.providers === undefined || stored.providers === undefined) return incoming
+  const storedById = new Map(
+    stored.providers
+      .filter(item => item.proxyMode !== undefined || item.proxyUrl !== undefined)
+      .map(item => [item.id, item]),
+  )
+  if (storedById.size === 0) return incoming
+  let providersChanged = false
+  const providers = incoming.providers.map(provider => {
+    const prev = storedById.get(provider.id)
+    if (prev === undefined) return provider
+    const proxyMode = provider.proxyMode ?? prev.proxyMode
+    const proxyUrl = provider.proxyUrl ?? prev.proxyUrl
+    if (proxyMode === provider.proxyMode && proxyUrl === provider.proxyUrl) return provider
+    providersChanged = true
+    return {
+      ...provider,
+      ...(proxyMode !== undefined ? { proxyMode } : {}),
+      ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+    }
+  })
+  return providersChanged ? { ...incoming, providers } : incoming
+}
+
+/** 未协商 agentConfig.v7 的 Web GET：剥离顶层 hostAgent。 */
+export function projectAgentConfigWithoutV7(config: AgentConfig): AgentConfig {
+  if (config.hostAgent === undefined) return config
+  const { hostAgent: _hostAgent, ...rest } = config
+  return rest
+}
+
+/** 未协商 agentConfig.v7 的 broker：剥离 effective.hostAgent。 */
+export function projectEffectiveAgentConfigWithoutV7(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  if (config.hostAgent === undefined) return config
+  const { hostAgent: _hostAgent, ...rest } = config
+  return rest
+}
+
+/** 未协商 agentConfig.v7 的 Web PUT：从磁盘保留 hostAgent。 */
+export function preserveAgentConfigV7OnLegacyPut(
+  incoming: AgentConfig,
+  stored: AgentConfig,
+): AgentConfig {
+  if (stored.hostAgent === undefined || incoming.hostAgent !== undefined) return incoming
+  return { ...incoming, hostAgent: stored.hostAgent }
+}
+
+/**
+ * 未协商 agentConfig.v8 的 Web GET：
+ * 剥离 skillSources[*].devices/syncDeviceId/lastSync.syncedByDeviceId、
+ * skills[*].onlyDevices/env 与 deviceOverrides[*]['skill:*'].fields.env。
+ */
+export function projectAgentConfigWithoutV8(config: AgentConfig): AgentConfig {
+  const skills = projectSkillsWithoutV8(config.skills)
+  const skillSources = projectSkillSourcesWithoutV8(config.skillSources)
+  const deviceOverrides = projectDeviceOverridesWithoutV8(config.deviceOverrides)
+  if (skills === undefined && skillSources === undefined && deviceOverrides === undefined) {
     return config
   }
   return {
     ...config,
-    ...(providers !== undefined ? { providers } : {}),
     ...(skills !== undefined ? { skills } : {}),
     ...(skillSources !== undefined ? { skillSources } : {}),
     ...(deviceOverrides !== undefined ? { deviceOverrides } : {}),
   }
 }
 
-/** 未协商 agentConfig.v6 的 broker：剥离 effective.providers[*].proxyMode/proxyUrl 与 effective.skills[*].onlyDevices/env。 */
-export function projectEffectiveAgentConfigWithoutV6(
+/** 未协商 agentConfig.v8 的 broker：剥离 effective.skills[*].onlyDevices/env。 */
+export function projectEffectiveAgentConfigWithoutV8(
   config: EffectiveAgentConfig,
 ): EffectiveAgentConfig {
-  const providers = projectProvidersWithoutV6(config.providers)
-  const skills = projectSkillsWithoutV6(config.skills)
-  if (providers === undefined && skills === undefined) return config
-  return {
-    ...config,
-    ...(providers !== undefined ? { providers } : {}),
-    ...(skills !== undefined ? { skills } : {}),
-  }
+  const skills = projectSkillsWithoutV8(config.skills)
+  return skills === undefined ? config : { ...config, skills }
 }
 
 /**
- * 未协商 agentConfig.v6 的 Web PUT：
- * 从磁盘保留已有同 id Provider 的 proxyMode/proxyUrl、同 id SkillRepoSource 的 devices/syncDeviceId/syncedByDeviceId、
+ * 未协商 agentConfig.v8 的 Web PUT：
+ * 从磁盘保留已有同 id SkillRepoSource 的 devices/syncDeviceId/syncedByDeviceId、
  * 同 id Skill 的 onlyDevices/env 以及 deviceOverrides[*]['skill:*'].fields.env。
  */
-export function preserveAgentConfigV6OnLegacyPut(
+export function preserveAgentConfigV8OnLegacyPut(
   incoming: AgentConfig,
   stored: AgentConfig,
 ): AgentConfig {
   let next = incoming
   let changed = false
-
-  if (next.providers !== undefined && stored.providers !== undefined) {
-    const storedById = new Map(
-      stored.providers
-        .filter(item => item.proxyMode !== undefined || item.proxyUrl !== undefined)
-        .map(item => [item.id, item]),
-    )
-    if (storedById.size > 0) {
-      let providersChanged = false
-      const providers = next.providers.map(provider => {
-        const prev = storedById.get(provider.id)
-        if (prev === undefined) return provider
-        const proxyMode = provider.proxyMode ?? prev.proxyMode
-        const proxyUrl = provider.proxyUrl ?? prev.proxyUrl
-        if (proxyMode === provider.proxyMode && proxyUrl === provider.proxyUrl) return provider
-        providersChanged = true
-        return {
-          ...provider,
-          ...(proxyMode !== undefined ? { proxyMode } : {}),
-          ...(proxyUrl !== undefined ? { proxyUrl } : {}),
-        }
-      })
-      if (providersChanged) {
-        next = { ...next, providers }
-        changed = true
-      }
-    }
-  }
 
   if (next.skillSources !== undefined && stored.skillSources !== undefined) {
     const storedSourceById = new Map(stored.skillSources.map(item => [item.id, item]))
@@ -552,29 +579,4 @@ export function preserveAgentConfigV6OnLegacyPut(
   }
 
   return changed ? next : incoming
-}
-
-/** 未协商 agentConfig.v7 的 Web GET：剥离顶层 hostAgent。 */
-export function projectAgentConfigWithoutV7(config: AgentConfig): AgentConfig {
-  if (config.hostAgent === undefined) return config
-  const { hostAgent: _hostAgent, ...rest } = config
-  return rest
-}
-
-/** 未协商 agentConfig.v7 的 broker：剥离 effective.hostAgent。 */
-export function projectEffectiveAgentConfigWithoutV7(
-  config: EffectiveAgentConfig,
-): EffectiveAgentConfig {
-  if (config.hostAgent === undefined) return config
-  const { hostAgent: _hostAgent, ...rest } = config
-  return rest
-}
-
-/** 未协商 agentConfig.v7 的 Web PUT：从磁盘保留 hostAgent。 */
-export function preserveAgentConfigV7OnLegacyPut(
-  incoming: AgentConfig,
-  stored: AgentConfig,
-): AgentConfig {
-  if (stored.hostAgent === undefined || incoming.hostAgent !== undefined) return incoming
-  return { ...incoming, hostAgent: stored.hostAgent }
 }

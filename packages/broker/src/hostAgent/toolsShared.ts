@@ -7,23 +7,26 @@ import type {
   HostAgentStateBoard,
   HostProposal,
   ProposalStatus,
+  TaskConfirmationCategory,
   TaskCreateWorkspaceMode,
   TaskLocalMergeStrategy,
 } from '@starhive/protocol'
 
 export interface HostToolsBackend {
-  getStateBoard(scope: HostAgentScope): Promise<HostAgentStateBoard>
+  listManagedProjects(): string[]
+  getStateBoard(scope: HostAgentScope, projectPath?: string): Promise<HostAgentStateBoard>
   getTaskDetail(chatId: string, scope: HostAgentScope): Promise<Record<string, unknown>>
   createTask(input: {
     projectPath: string
     title: string
     prompt: string
     engine?: EngineName
+    model?: string
     branch?: string
     baseRef?: string
     workspaceMode?: TaskCreateWorkspaceMode
     allowSharedInplace?: boolean
-  }): Promise<{ chatId: string; branch?: string; workspaceMode?: string }>
+  }): Promise<{ chatId: string; branch?: string; projectPath: string; workspaceMode?: string }>
   mergeTaskLocal?(input: {
     chatId: string
     scope: HostAgentScope
@@ -52,7 +55,13 @@ export interface HostToolsBackend {
     answers?: Record<string, string | string[]>
     note?: string
   }): Promise<{ ok: boolean }>
-  listProposals(scope: HostAgentScope, status?: ProposalStatus): HostProposal[]
+  setTaskConfirmationState(input: {
+    chatId: string
+    state: 'awaiting_confirmation' | 'resolved'
+    category?: TaskConfirmationCategory
+    summary?: string
+  }): Promise<{ ok: boolean; state: string }>
+  listProposals(scope: HostAgentScope, status?: ProposalStatus, projectPath?: string): HostProposal[]
   getProposal(scope: HostAgentScope, proposalId: string): HostProposal | null
   approveProposal(input: {
     scope: HostAgentScope
@@ -67,17 +76,13 @@ export interface HostToolsBackend {
     reason?: string
     dismissPermanently?: boolean
   }): Promise<HostProposal>
-  listCrons(scope: HostAgentScope): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
+  listCrons(scope: HostAgentScope, projectPath?: string): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
   upsertCron?(input: CronJobUpsertInput, callerScope: HostAgentScope): CronJob
   toggleCron?(jobId: string, enabled: boolean, callerScope: HostAgentScope): CronJob
   deleteCron?(jobId: string, callerScope: HostAgentScope): void
   runCronNow?(jobId: string, callerScope: HostAgentScope): Promise<CronRunRecord>
-  delegateToProjectHost?(
-    projectPath: string,
-    instruction: string,
-    signal: AbortSignal,
-  ): Promise<{ ok: boolean; text: string }>
-  updateMemory(scope: HostAgentScope, content: string): Promise<string>
+  getMemory(projectPath?: string): string
+  updateMemory(scope: HostAgentScope, content: string, projectPath?: string): Promise<string>
   compressHistory(hostId: string, startSeq: number, endSeq: number, summary: string): { spans: number }
 }
 

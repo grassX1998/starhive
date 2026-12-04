@@ -25,6 +25,7 @@ const DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 
 function createMockConnection(overrides?: {
   proposals?: HostProposal[]
+  entries?: import('@starhive/protocol').HostAgentTranscriptEntry[]
   subscribeImpl?: (deviceId: string, scope: HostAgentScope) => Promise<unknown>
 }) {
   const listeners = new Set<(ev: ConnectionEvent) => void>()
@@ -68,7 +69,7 @@ function createMockConnection(overrides?: {
           pendingProposalsCount: proposals.filter(p => p.status === 'pending').length,
           enabledCronsCount: 1,
         },
-        entries: [],
+        entries: overrides?.entries ?? [],
       }
     }),
     get: vi.fn(async (_deviceId: string, scope: HostAgentScope) => ({
@@ -530,5 +531,267 @@ describe('HostAgentView', () => {
 
     // 2. 运行态且尚未吐字时依然显示「正在思考…」提示
     expect(screen.getByTestId('host-agent-streaming').textContent).toContain('正在思考…')
+  })
+
+  it('聚合展示待确认任务与选择卡锚点条，并支持消息引用回复携带 replyTo 与关联 Task 发送', async () => {
+    const mock = createMockConnection({
+      subscribeImpl: async (_deviceId, scope) => ({
+        hostId: 'device:self',
+        summary: {
+          hostId: 'device:self',
+          scope,
+          singleHostMode: true,
+          title: 'dev-box · Host Agent',
+          turnState: 'idle' as const,
+          modelSelection: {},
+          activeTasksCount: 1,
+          pendingDecisionsCount: 1,
+          unconfirmedTasksCount: 1,
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+          compression: {
+            estimatedTokens: 1200,
+            softBudgetTokens: 18000,
+            hardBudgetTokens: 32000,
+            compressedSpans: 0,
+            prunedToolResults: 0,
+            archiveDigestCount: 0,
+            memoryBytes: 0,
+          },
+          lastSeq: 2,
+          updatedAt: '2026-12-03T08:05:00.000Z',
+        },
+        board: {
+          generatedAt: '2026-12-03T08:05:00.000Z',
+          scope,
+          activeTasks: [
+            {
+              chatId: 'task-auth',
+              title: '修复鉴权超时',
+              engine: 'claude',
+              projectPath: '/workspace/starhive',
+              branch: 'fix/auth-timeout',
+              turnState: 'idle',
+              updatedAt: '2026-12-03T08:04:00.000Z',
+            },
+          ],
+          pendingDecisions: [
+            {
+              chatId: 'task-card',
+              taskTitle: '数据库迁移',
+              projectPath: '/workspace/starhive',
+              kind: 'question',
+              requestId: 'q-db-1',
+              summary: '是否启用零停机双写方案？',
+              questionKey: 'strategy',
+              options: ['启用双写', '停机窗口直接迁移'],
+              allowOther: true,
+              createdAt: '2026-12-03T08:04:30.000Z',
+            },
+          ],
+          pendingTaskConfirmations: [
+            {
+              id: 'conf-auth',
+              taskRef: {
+                chatId: 'task-auth',
+                title: '修复鉴权超时',
+                projectPath: '/workspace/starhive',
+                branch: 'fix/auth-timeout',
+              },
+              category: 'review_result',
+              state: 'pending',
+              summary: '鉴权超时修复已通过 14 项单测，请确认是否提交 PR',
+              reportSeq: 2,
+              createdAt: '2026-12-03T08:04:00.000Z',
+              updatedAt: '2026-12-03T08:05:00.000Z',
+            },
+          ],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        },
+        entries: [
+          {
+            seq: 2,
+            at: '2026-12-03T08:05:00.000Z',
+            kind: 'assistant' as const,
+            origin: 'user' as const,
+            text: '任务「修复鉴权超时」已完成，请确认是否直接建 PR。',
+            relatedTasks: [
+              {
+                chatId: 'task-auth',
+                title: '修复鉴权超时',
+                projectPath: '/workspace/starhive',
+                branch: 'fix/auth-timeout',
+              },
+            ],
+          },
+        ],
+        hasMore: false,
+      }),
+    })
+
+    render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={{ kind: 'device' }}
+        title="dev-box"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 1. 顶部待确认锚点条聚合展示选择卡 + 待确认任务
+    const strip = await screen.findByTestId('host-pending-confirmations-strip')
+    expect(strip.textContent).toContain('2 项待确认 · 含 1 张选择卡')
+
+    // 2. 点击快速回复芯片自动挂载引用预览条，发送时附带 replyTo 与关联 Task
+    fireEvent.click(screen.getByTitle(/修复鉴权超时.*点击快速回复/))
+    const replyBanner = await screen.findByTestId('host-reply-banner')
+    expect(replyBanner.textContent).toContain('回复 #2')
+    expect(replyBanner.textContent).toContain('修复鉴权超时')
+
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '可以，直接建 PR 并开启自动合并' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+
+    await waitFor(() => {
+      expect(mock.hostAgent.send).toHaveBeenCalledWith(
+        'dev-1',
+        { kind: 'device' },
+        '可以，直接建 PR 并开启自动合并',
+        undefined,
+        expect.objectContaining({
+          replyToSeq: 2,
+          confirmationId: 'conf-auth',
+          taskRef: expect.objectContaining({ chatId: 'task-auth' }),
+        }),
+      )
+    })
+  })
+
+  it('将 delegate_to_project_host / create_task 等委派工具从思考与控制面工具折叠块中拆分为独立卡片，并支持流式卡片与跳转', async () => {
+    const mock = createMockConnection({
+      entries: [
+        {
+          seq: 1,
+          at: '2026-04-20T00:00:00.000Z',
+          kind: 'assistant',
+          origin: 'user',
+          reasoning: '先列出活跃任务，再派发修复任务并委派文档项目。',
+          text: '已向 starhive 派发修复任务并委派项目 Host 核查构建。',
+          toolCalls: [
+            {
+              callId: 'call-list',
+              name: 'list_tasks',
+              inputJson: '{}',
+              outputText: '[]',
+            },
+            {
+              callId: 'call-create',
+              name: 'create_task',
+              inputJson: JSON.stringify({
+                title: '修复消息流卡片渲染',
+                prompt: '拆分委派工具为独立卡片',
+                engine: 'claude',
+              }),
+              outputText: JSON.stringify({ chatId: 'chat_task_88', branch: 'fix/delegation-card' }),
+            },
+            {
+              callId: 'call-deleg',
+              name: 'delegate_to_project_host',
+              inputJson: JSON.stringify({
+                projectPath: '/workspace/starhive-docs',
+                instruction: '同步更新架构文档',
+              }),
+              outputText: '文档项目已登记更新计划。',
+            },
+          ],
+        },
+      ],
+    })
+    const onOpenTask = vi.fn()
+    const onOpenProject = vi.fn()
+
+    const { container } = render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={DEVICE_SCOPE}
+        title="macbook-pro"
+        connection={mock.connection}
+        connectionOpen
+        onOpenTask={onOpenTask}
+        onOpenProject={onOpenProject}
+        onToast={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(mock.hostAgent.subscribe).toHaveBeenCalledTimes(1))
+
+    // 2 个委派类工具拆为独立 .cdeleg 卡片（不在 .cwork 折叠块内），仅 1 个常规控制面工具留在 HostToolWorkBlock
+    const workBlock = screen.getByTestId('host-tool-work-block')
+    expect(workBlock.textContent).toContain('查询活跃任务列表')
+    expect(workBlock.querySelectorAll('.cdeleg')).toHaveLength(0)
+    expect(container.querySelectorAll('.cwork .cdeleg')).toHaveLength(0)
+    expect(container.querySelectorAll('.cdeleg')).toHaveLength(2)
+    expect(screen.getByText('修复消息流卡片渲染')).toBeTruthy()
+    expect(screen.getByText('#chat_task_88')).toBeTruthy()
+    expect(screen.getByText('starhive-docs')).toBeTruthy()
+
+    // 快捷跳转任务与项目
+    fireEvent.click(screen.getByRole('button', { name: '打开任务' }))
+    expect(onOpenTask).toHaveBeenCalledWith('chat_task_88', '')
+    fireEvent.click(screen.getByRole('button', { name: '打开项目' }))
+    expect(onOpenProject).toHaveBeenCalledWith('/workspace/starhive-docs', undefined)
+
+    // 展开 delegate_to_project_host 卡片查看指令与返回结果
+    fireEvent.click(screen.getByRole('button', { name: /委派项目 Host/ }))
+    expect(screen.getAllByText('同步更新架构文档').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('文档项目已登记更新计划。')).toBeTruthy()
+
+    // 实时流式 tool_start -> tool_end：委派工具实时呈现独立卡片
+    mock.emit({
+      type: 'host-agent-event',
+      deviceId: 'dev-1',
+      hostId: 'device:self',
+      scope: DEVICE_SCOPE,
+      event: {
+        type: 'tool_start',
+        callId: 'live-1',
+        name: 'send_to_task',
+        inputJson: JSON.stringify({
+          chatId: 'chat_live_9',
+          text: '补充 Playwright 截图',
+          delivery: 'steer',
+        }),
+      },
+    })
+    await waitFor(() => {
+      const streaming = screen.getByTestId('host-agent-streaming')
+      expect(streaming.querySelector('.cdeleg.tone-run')).not.toBeNull()
+      expect(streaming.textContent).toContain('发送任务指令')
+      expect(streaming.textContent).toContain('#chat_live_9')
+    })
+
+    mock.emit({
+      type: 'host-agent-event',
+      deviceId: 'dev-1',
+      hostId: 'device:self',
+      scope: DEVICE_SCOPE,
+      event: {
+        type: 'tool_end',
+        callId: 'live-1',
+        name: 'send_to_task',
+        outputText: '{"ok":true}',
+      },
+    })
+    await waitFor(() => {
+      const streaming = screen.getByTestId('host-agent-streaming')
+      expect(streaming.querySelector('.cdeleg.tone-ok')).not.toBeNull()
+    })
   })
 })

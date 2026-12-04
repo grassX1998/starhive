@@ -27,6 +27,7 @@ import {
   hasAgentConfigV5,
   hasAgentConfigV6,
   hasAgentConfigV7,
+  hasAgentConfigV8,
   hasEnginesV2,
   parseFeatureHeader,
   preserveAgentConfigV3OnLegacyPut,
@@ -34,6 +35,7 @@ import {
   preserveAgentConfigV5OnLegacyPut,
   preserveAgentConfigV6OnLegacyPut,
   preserveAgentConfigV7OnLegacyPut,
+  preserveAgentConfigV8OnLegacyPut,
   preserveSystemEnginesOnLegacyPut,
   projectAgentConfigWithoutModels,
   projectAgentConfigWithoutSystemEngines,
@@ -42,6 +44,7 @@ import {
   projectAgentConfigWithoutV5,
   projectAgentConfigWithoutV6,
   projectAgentConfigWithoutV7,
+  projectAgentConfigWithoutV8,
   pruneSystemEngineDevices,
   releaseSourceUpdateRequestSchema,
   releaseSourceUpdateResponseSchema,
@@ -246,6 +249,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       const supportsAgentConfigV5 = hasAgentConfigV5(restFeatures)
       const supportsAgentConfigV6 = hasAgentConfigV6(restFeatures)
       const supportsAgentConfigV7 = hasAgentConfigV7(restFeatures)
+      const supportsAgentConfigV8 = hasAgentConfigV8(restFeatures)
 
       if (method === 'GET') {
         const full = controller.getAgentConfig()
@@ -256,12 +260,13 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         if (!supportsAgentConfigV5) config = projectAgentConfigWithoutV5(config)
         if (!supportsAgentConfigV6) config = projectAgentConfigWithoutV6(config)
         if (!supportsAgentConfigV7) config = projectAgentConfigWithoutV7(config)
+        if (!supportsAgentConfigV8) config = projectAgentConfigWithoutV8(config)
         let devices = full.devices
-        if (!supportsAgentConfigV6) {
+        if (!supportsAgentConfigV8) {
           const stripped: typeof full.devices = {}
           for (const [id, status] of Object.entries(full.devices)) {
-            if (status.supportsV6 !== undefined) {
-              const { supportsV6: _supportsV6, ...restStatus } = status
+            if (status.supportsV6 !== undefined || status.supportsV8 !== undefined) {
+              const { supportsV6: _supportsV6, supportsV8: _supportsV8, ...restStatus } = status
               stripped[id] = restStatus
             } else {
               stripped[id] = status
@@ -307,6 +312,9 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         }
         if (!supportsAgentConfigV7) {
           body.config = preserveAgentConfigV7OnLegacyPut(body.config, existing)
+        }
+        if (!supportsAgentConfigV8) {
+          body.config = preserveAgentConfigV8OnLegacyPut(body.config, existing)
         }
         const result = await controller.putAgentConfig(body)
         if (!result.ok) {

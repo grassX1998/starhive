@@ -112,6 +112,8 @@ export function buildBrokerRequestedFeatures(flags: {
       'agentConfig.v4',
       'agentConfig.v5',
       'agentConfig.v6',
+      'agentConfig.v7',
+      'agentConfig.v8',
     )
   }
   if (flags.hasEngines) features.push('engines.v1', 'engines.v2')
