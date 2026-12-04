@@ -1,9 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
   DEFAULT_WEB_PORT,
-  nodeWebConfigSchema,
   type DeviceSummary,
   type NodeWebConfig,
   type PeerDirectoryDocument,
@@ -22,30 +20,28 @@ import type {
   BrokerDirectReleaseService,
   PeerAutoUpdateTransport,
 } from '../releases/index.js'
-import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import { WORKSPACE_TAILNET_POLICY_KEY, type WorkspaceTailnetPolicyRecord } from '../tailnet/index.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { computeCertSpkiPin } from '../workspace/pairing.js'
 import {
-  defaultWebConfig,
   extractCertSanIps,
   isAddrInUseError,
+  loadStoredNodeConfig,
   loadTrustedWebTlsFromDisk,
+  persistStoredNodeConfig,
   tlsPublicInfoOf,
 } from './localWebHelpers.js'
 import type { MtlsPeerPool } from './peerPool.js'
 import { createWorkspacePeerPool } from './peerPoolFactory.js'
 import { MeshPeerRouter } from './peerRouter.js'
 import type { DeviceRuntime, WebConfigController } from './peerSession.js'
-import { createZeroHubWebController, type PairingAdvertiseInfo } from './zeroHubWebController.js'
-
-const NODE_CONFIG_VERSION = 1
-
-interface StoredNodeConfig {
-  version: number
-  web: NodeWebConfig
-}
+import {
+  createZeroHubEngineRuntime,
+  createZeroHubWebController,
+  type PairingAdvertiseInfo,
+  type ZeroHubEngineRuntime,
+} from './zeroHubWebController.js'
 
 export interface LocalWebServiceOptions {
   root: string
@@ -85,6 +81,7 @@ export class LocalWebService implements WebConfigController {
   private readonly pool: MtlsPeerPool
   private readonly router: MeshPeerRouter
   private readonly uiHub: MeshUiHub
+  private readonly engineRuntime: ZeroHubEngineRuntime | null = null
   private readonly unsubscribeReleaseSync: (() => void) | null = null
   private config: NodeWebConfig
   private server: MeshWebServer | null = null
@@ -101,7 +98,7 @@ export class LocalWebService implements WebConfigController {
     this.logger = options.logger ?? silentLogger
     this.startedAt = new Date().toISOString()
     this.configPath = join(options.root, 'state', 'node-config.json')
-    this.config = this.loadConfig(options.initialConfig)
+    this.config = loadStoredNodeConfig(this.configPath, options.initialConfig)
 
     let uiHubRef: MeshUiHub | null = null
     let routerRef: MeshPeerRouter | null = null
@@ -152,6 +149,7 @@ export class LocalWebService implements WebConfigController {
         }
         if (summary.status === 'online') {
           options.onPeerOnlineForAutoUpdate?.(summary.deviceId)
+          this.engineRuntime?.orchestrator.autoEnsure(summary.deviceId)
         }
       },
       onPeerDisconnected: (deviceId: string, gen: number) => uiHubRef?.peerDisconnected(deviceId, gen),
@@ -250,6 +248,13 @@ export class LocalWebService implements WebConfigController {
       logger: this.logger,
     })
     uiHubRef = this.uiHub
+    if (wsRuntime !== null) {
+      this.engineRuntime = createZeroHubEngineRuntime({
+        workspace: wsRuntime, router: this.router, agentConfig: options.workspaceAgentConfig ?? null,
+        directReleases: options.directReleases ?? null, uiHub: this.uiHub,
+        autoStartAutoUpdater: true, logger: this.logger,
+      })
+    }
     this.unsubscribeReleaseSync =
       options.directReleases?.addSyncListener(() => {
         for (const summary of this.router.listSummaries()) {
@@ -385,7 +390,7 @@ export class LocalWebService implements WebConfigController {
     }
     const effective = this.getConfig().config
     this.config = effective
-    this.persistConfig(effective)
+    persistStoredNodeConfig(this.configPath, effective)
     this.options.onConfigChanged?.(effective)
     return this.getConfig()
   }
@@ -402,6 +407,7 @@ export class LocalWebService implements WebConfigController {
 
   async close(): Promise<void> {
     this.closing = true
+    this.engineRuntime?.close()
     this.unsubscribeReleaseSync?.()
     await this.enqueueOp(() => this.stopServer())
     this.uiHub.close()
@@ -561,6 +567,8 @@ export class LocalWebService implements WebConfigController {
               directReleases: this.options.directReleases ?? null,
               router: this.router,
               uiHub: this.uiHub,
+              engineRuntime: this.engineRuntime,
+              logger: this.logger,
               getPairingAdvertiseInfo: () => this.resolvePairingAdvertiseInfo(),
             }),
             onTailnetPolicyPublished: async res => {
@@ -612,29 +620,5 @@ export class LocalWebService implements WebConfigController {
       const host = h.includes(':') ? `[${h}]` : h
       return `https://${host}:${this.boundPort}`
     })
-  }
-
-  private loadConfig(overrides?: Partial<NodeWebConfig>): NodeWebConfig {
-    if (existsSync(this.configPath)) {
-      try {
-        const raw = JSON.parse(readFileSync(this.configPath, 'utf8')) as Partial<StoredNodeConfig>
-        const parsed = nodeWebConfigSchema.safeParse(raw.web)
-        if (parsed.success) {
-          return {
-            enabled: overrides?.enabled ?? parsed.data.enabled,
-            bind: overrides?.bind ?? parsed.data.bind,
-            port: overrides?.port ?? parsed.data.port,
-          }
-        }
-      } catch {
-        // ignore corrupted config
-      }
-    }
-    return defaultWebConfig(overrides)
-  }
-
-  private persistConfig(web: NodeWebConfig): void {
-    const payload: StoredNodeConfig = { version: NODE_CONFIG_VERSION, web }
-    atomicWriteJsonSync(this.configPath, payload, 0o600)
   }
 }

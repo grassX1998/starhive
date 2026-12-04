@@ -275,6 +275,18 @@ export class WorkspaceAgentConfigService {
     return { ok: true, rev: nextRev, updatedAt }
   }
 
+  /** 由领域编排服务原子更新 AgentConfig（校验、落盘 NS2、广播 Delta 并触发本机渲染）。 */
+  async updateConfigAtomically(
+    updater: (current: AgentConfig, updatedAt: string) => AgentConfig,
+  ): Promise<{ rev: number; updatedAt: string; config: AgentConfig }> {
+    this.assertCanWrite()
+    const current = this.getConfig()
+    const updatedAt = this.now().toISOString()
+    const nextConfig = updater(current, updatedAt)
+    const committed = await this.commitConfigUpdate(nextConfig)
+    return { ...committed, config: nextConfig }
+  }
+
   async setSecret(secretId: string, value: string): Promise<AgentConfigSecretPutResponse> {
     this.assertCanWrite()
     const cleanId = secretId.trim()
