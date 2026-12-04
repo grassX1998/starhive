@@ -109,6 +109,7 @@ export class HostEventBus {
   private readonly buckets = new Map<string, PendingBucket>()
   private readonly deferred = new Map<string, PendingBucket>()
   private readonly circuits = new Map<string, CircuitTracker>()
+  private paused = false
   private stopped = false
 
   constructor(options: HostEventBusOptions) {
@@ -210,8 +211,8 @@ export class HostEventBus {
         ? { ...event, summary: `${event.summary}（${circuit.notice}）` }
         : event
 
-    // Host 正在执行 Turn 时直接合入执行中缓冲队列，避免串行排队风暴
-    if (this.isBusy(hostId)) {
+    // Host 正在执行 Turn 或处于停机排空期时，直接合入缓冲队列不再启动防抖唤醒
+    if (this.paused || this.isBusy(hostId)) {
       let buf = this.deferred.get(hostId)
       if (buf === undefined) {
         buf = {
@@ -262,9 +263,20 @@ export class HostEventBus {
     this.buckets.set(hostId, bucket)
   }
 
+  /** 进入排空期：冻结所有待触发防抖定时器，新事件继续合入缓冲等待落盘。 */
+  pause(): void {
+    this.paused = true
+    for (const bucket of this.buckets.values()) {
+      if (bucket.timer !== null) {
+        clearTimeout(bucket.timer)
+        bucket.timer = null
+      }
+    }
+  }
+
   /** 当单机 Host Agent 完成当前 Turn 进入空闲时调用，一次性冲刷执行期间积攒的事件。 */
   notifyIdle(hostId = DEVICE_HOST_ID): void {
-    if (this.stopped || this.isBusy(hostId)) return
+    if (this.stopped || this.paused || this.isBusy(hostId)) return
     const buf = this.deferred.get(hostId)
     if (buf === undefined || buf.events.length === 0) return
     this.deferred.delete(hostId)
@@ -284,7 +296,7 @@ export class HostEventBus {
     if (bucket === undefined) return
     if (bucket.timer !== null) clearTimeout(bucket.timer)
     this.buckets.delete(hostId)
-    if (this.stopped || bucket.events.length === 0) return
+    if (this.stopped || this.paused || bucket.events.length === 0) return
 
     if (this.isBusy(hostId)) {
       let buf = this.deferred.get(hostId)
@@ -321,13 +333,41 @@ export class HostEventBus {
     })
   }
 
-  stop(): void {
+  /** 停止事件总线并返回 buckets 与 deferred 中尚未 flush 的全部事件批次，供停机前原子落盘。 */
+  drainAndStop(): HostEventBatch[] {
     this.stopped = true
-    for (const bucket of this.buckets.values()) {
-      if (bucket.timer !== null) clearTimeout(bucket.timer)
+    this.paused = true
+    const merged = new Map<string, { scope: HostAgentScope; events: HostControlEvent[]; seen: Set<string> }>()
+    const collect = (map: Map<string, PendingBucket>): void => {
+      for (const [hostId, bucket] of map) {
+        if (bucket.timer !== null) clearTimeout(bucket.timer)
+        if (bucket.events.length === 0) continue
+        let acc = merged.get(hostId)
+        if (acc === undefined) {
+          acc = { scope: bucket.scope, events: [], seen: new Set<string>() }
+          merged.set(hostId, acc)
+        }
+        for (const ev of bucket.events) {
+          if (ev.dedupeKey !== undefined) {
+            if (acc.seen.has(ev.dedupeKey)) continue
+            acc.seen.add(ev.dedupeKey)
+          }
+          if (acc.events.length < MAX_EVENTS_PER_BATCH) acc.events.push(ev)
+        }
+      }
+      map.clear()
     }
-    this.buckets.clear()
-    this.deferred.clear()
+    collect(this.buckets)
+    collect(this.deferred)
+    return [...merged.entries()].map(([hostId, acc]) => ({
+      hostId,
+      scope: acc.scope,
+      events: acc.events,
+    }))
+  }
+
+  stop(): void {
+    this.drainAndStop()
   }
 }
 

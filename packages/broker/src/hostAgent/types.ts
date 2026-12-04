@@ -111,11 +111,19 @@ export type HostToolDefinition =
       allowInEventTurn: boolean
     })
 
+export interface HostAgentLoopSnapshot {
+  stepsCompleted: number
+  partialText: string
+  toolCalls: HostAgentToolCallInfo[]
+  hasExecutedMutation: boolean
+}
+
 export interface HostAgentLoopHooks {
   onTextDelta?: (delta: string) => void
   onReasoningDelta?: (delta: string) => void
   onToolStart?: (callId: string, name: string, inputJson: string) => void
   onToolEnd?: (callId: string, name: string, outputText: string, isError: boolean) => void
+  onSnapshot?: (snapshot: HostAgentLoopSnapshot) => void
 }
 
 export interface HostAgentLoopResult {
@@ -133,5 +141,6 @@ export interface HostAgentLoopResult {
   usage: HostAgentUsage
   steps: number
   aborted: boolean
+  hasExecutedMutation: boolean
   newMessages: LlmMessage[]
 }

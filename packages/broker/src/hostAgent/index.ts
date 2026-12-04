@@ -1,3 +1,10 @@
+export { HostCheckpointStore } from './checkpointStore.js'
+export type {
+  HostPendingTurnRecord,
+  HostRecoveryState,
+  HostTurnCheckpoint,
+  HostTurnInterruptReason,
+} from './checkpointStore.js'
 export { TaskConfirmationStore, confirmationIdForChat } from './confirmationStore.js'
 export {
   buildDeterministicSpanSummary,
@@ -15,9 +22,18 @@ export type { HostLlmFetch } from './llmClient.js'
 export { runHostAgentLoop } from './loop.js'
 export type { RunHostAgentLoopOptions } from './loop.js'
 export { HostAgentManager } from './manager.js'
-export type { HostAgentManagerOptions, HostCronBridge } from './manager.js'
+export type { HostAgentDrainOptions, HostAgentManagerOptions, HostCronBridge } from './manager.js'
 export { ProposalStore } from './proposalStore.js'
 export type { CreateProposalInput, DismissedFingerprintRecord } from './proposalStore.js'
+export {
+  DEFAULT_HOST_ABORT_GRACE_MS,
+  DEFAULT_HOST_STOP_DRAIN_MS,
+  MAX_HOST_RECOVERY_AGE_MS,
+  MAX_HOST_TURN_RESUME_ATTEMPTS,
+  buildExhaustedRecoveryMessage,
+  buildRecoveryTailPayload,
+  isTurnSeqAlreadyAnswered,
+} from './recovery.js'
 export {
   attachLiveBoardToPayload,
   buildLayer0SystemPrefix,

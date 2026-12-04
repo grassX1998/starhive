@@ -19,50 +19,31 @@ import { silentLogger, type Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { validateHostAttachments } from './attachments.js'
+import type { HostCheckpointStore, HostTurnCheckpoint } from './checkpointStore.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
 import { HostEventBus, formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import {
-  appendDeviceAssistantSegment,
-  appendDeviceQueueUserEntry,
-  approveDeviceProposal,
-  buildDeviceHostSummary,
-  buildDeviceToolsBackend,
-  buildDrainedSteerResult,
-  compressDeviceHostContext,
-  configureDeviceHost,
-  createDeviceProposal,
-  forwardChatEventToDeviceHost,
-  forwardRemoteStatusToDeviceHost,
-  processDeviceEventBatch,
-  rejectDeviceProposal,
-  waitWithTimeout,
-  type ManagerHelperDeps,
+  appendDeviceAssistantSegment, appendDeviceQueueUserEntry, approveDeviceProposal,
+  buildDeviceHostSummary, buildDeviceToolsBackend, buildDrainedSteerResult,
+  compressDeviceHostContext, configureDeviceHost, createDeviceProposal,
+  forwardChatEventToDeviceHost, forwardRemoteStatusToDeviceHost, processDeviceEventBatch,
+  rejectDeviceProposal, waitWithTimeout, type ManagerHelperDeps,
 } from './managerHelpers.js'
 import { runSingleHostMigrationIfNeeded } from './migration.js'
 import { HostPendingSeqs } from './pendingSeqs.js'
 import { ProposalStore, type CreateProposalInput } from './proposalStore.js'
 import { HostAgentQueueOrchestrator, type HostSendQueueInput } from './queueOrchestrator.js'
+import { HostAgentLifecycle, type HostAgentDrainOptions } from './recovery.js'
 import { dispatchHostAgentRpc, type HostCronBridge } from './rpcDispatch.js'
-import {
-  DEVICE_HOST_ID,
-  DEVICE_HOST_SCOPE,
-  HostAgentStore,
-  normalizeProjectPath,
-  type HostAgentMetaRecord,
-} from './store.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore, normalizeProjectPath, type HostAgentMetaRecord } from './store.js'
 import { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
-import {
-  FailedHostTurnStore,
-  HostTurnRetryCancels,
-  effectiveModelChanged,
-  requireRetryableFailedTurn,
-} from './turnRetry.js'
+import { FailedHostTurnStore, HostTurnRetryCancels, effectiveModelChanged, requireRetryableFailedTurn } from './turnRetry.js'
 import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
 import type { HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
-export type { HostCronBridge }
+export type { HostAgentDrainOptions, HostCronBridge }
 
 export interface HostAgentManagerOptions {
   brokerRoot: string
@@ -79,6 +60,7 @@ export interface HostAgentManagerOptions {
   resolveLlmRoute: (
     selection?: HostAgentModelSelection,
   ) => { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
+  isLlmConfigPendingSync?: () => boolean
   publishEvent: (body: BrokerEvtBody<'hostAgent.event'>) => boolean
   getCronBridge?: () => HostCronBridge | null
   isIgnoredChat?: (chatId: string) => boolean
@@ -97,6 +79,8 @@ export class HostAgentManager {
   readonly proposals: ProposalStore
   readonly confirmations: TaskConfirmationStore
   readonly eventBus: HostEventBus
+  readonly checkpoints: HostCheckpointStore
+  private readonly lifecycle: HostAgentLifecycle
   private readonly taskBridge: HostTaskBridge
   private readonly queues: HostAgentQueueOrchestrator
   private readonly turnLocks = new KeyedLock()
@@ -112,7 +96,6 @@ export class HostAgentManager {
   private activeTurnPromise: Promise<unknown> | null = null
   private readonly now: () => Date
   private readonly logger: Logger
-  private stopped = false
 
   constructor(private readonly options: HostAgentManagerOptions) {
     this.now = options.now ?? (() => new Date())
@@ -152,45 +135,70 @@ export class HostAgentManager {
     })
     this.queues = new HostAgentQueueOrchestrator({
       emit: (id, s, ev) => this.emit(id, s, ev),
-      appendUserEntry: (_s, text, attachments, replyTo) =>
-        appendDeviceQueueUserEntry(this.helperDeps(), text, attachments, replyTo),
-      appendAssistantSegment: (_s, segment) =>
-        appendDeviceAssistantSegment(this.helperDeps(), segment),
-      launchUserTurn: (_s, text, seq, attachments, replyTo) => {
-        this.pendingSeqs.add(DEVICE_HOST_ID, seq)
-        this.fireUserTurn(text, seq, attachments, replyTo)
-      },
+      appendUserEntry: (_s, text, attachments, replyTo) => appendDeviceQueueUserEntry(this.helperDeps(), text, attachments, replyTo),
+      appendAssistantSegment: (_s, segment) => appendDeviceAssistantSegment(this.helperDeps(), segment),
+      launchUserTurn: (_s, text, seq, attachments, replyTo) => { this.pendingSeqs.add(DEVICE_HOST_ID, seq); this.fireUserTurn(text, seq, attachments, replyTo) },
       isStopped: () => this.stopped,
+      isDraining: () => this.lifecycle.draining,
       logWarning: message => this.logger.warn(message),
     })
+    this.lifecycle = new HostAgentLifecycle({
+      brokerRoot: options.brokerRoot,
+      eventBus: this.eventBus,
+      now: this.now,
+      logger: this.logger,
+      isManagedScope: scope => scope.kind === 'device' || this.isManagedProject(scope.projectPath),
+      isLlmConfigPendingSync: () => this.options.isLlmConfigPendingSync?.() ?? false,
+      readAllTranscript: hostId => this.store.readAllTranscript(hostId),
+      registerPendingSeqs: (id, seqs) => { for (const seq of seqs) this.pendingSeqs.add(id, seq) },
+      clearPendingSeqs: (id, seqs) => { for (const seq of seqs) this.pendingSeqs.remove(id, seq) },
+      appendExhaustedRecovery: async (cp, text) => {
+        const meta = this.ensureDeviceMeta()
+        const entry = this.store.appendTranscriptEntry(meta, { at: this.now().toISOString(), kind: 'assistant', text, ...(cp.toolCalls.length > 0 ? { toolCalls: cp.toolCalls } : {}), origin: cp.origin })
+        this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
+        this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'summary_updated', summary: await this.buildSummary(meta) })
+      },
+      resumeInterruptedTurn: async cp => { await this.runTurn({ origin: cp.origin, payloadText: cp.payloadText, currentSeq: cp.currentSeq, resumeFrom: cp }) },
+      runPendingTurn: async p => { await this.runTurn({ origin: p.origin, payloadText: p.payloadText, currentSeq: p.currentSeq }) },
+      republishEvent: ev => this.publishControlEvent(ev),
+      getActivePromises: () => (this.activeTurnPromise !== null ? [this.activeTurnPromise] : []),
+      abortAllActive: () => { for (const ctrl of this.activeAborts.values()) ctrl.abort() },
+      onFlushQueuesForDrain: () => {
+        for (const entry of this.queues.drainPendingForShutdown(DEVICE_HOST_SCOPE)) {
+          const seq = appendDeviceQueueUserEntry(this.helperDeps(), entry.text, entry.attachments, entry.replyTo)
+          this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: entry.text, enqueuedAt: this.now().toISOString() })
+        }
+      },
+      onFinalizeStop: () => { this.activeAborts.clear(); this.pendingSeqs.clear(); this.queues.clearAll(); this.chatSummaryTracker.clear() },
+    })
+    this.checkpoints = this.lifecycle.checkpoints
   }
 
-  private emit(hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent): void {
-    this.options.publishEvent({ hostId, scope, event })
-  }
+  private get stopped(): boolean { return this.lifecycle.stopped }
+  activeTurnCount(): number { return this.activeTurnPromise !== null ? 1 : 0 }
+  isDraining(): boolean { return this.lifecycle.draining }
+  start(): void { this.lifecycle.start() }
+  onAgentConfigApplied(): void { this.lifecycle.onAgentConfigApplied() }
+  recoverPending(): Promise<number> { return this.lifecycle.recoverPending() }
+  beginDrain(reason: 'broker_updating' | 'broker_restarting' = 'broker_restarting'): void { this.lifecycle.beginDrain(reason) }
+  drainAndStop(opts: HostAgentDrainOptions): Promise<void> { return this.lifecycle.drainAndStop(opts) }
 
+  private emit(hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent): void { this.options.publishEvent({ hostId, scope, event }) }
   private isManagedProject(projectPath: string): boolean {
-    const norm = normalizeProjectPath(projectPath)
-    return this.options.listManagedProjects().map(normalizeProjectPath).includes(norm)
+    return this.options.listManagedProjects().map(normalizeProjectPath).includes(normalizeProjectPath(projectPath))
   }
-
   private assertManagedScope(scope: HostAgentScope): HostAgentScope {
     if (scope.kind === 'device') return DEVICE_HOST_SCOPE
     const norm = normalizeProjectPath(scope.projectPath)
-    if (!this.isManagedProject(norm)) {
-      throw new Error(`项目路径 "${norm}" 不在当前设备已托管项目白名单中`)
-    }
+    if (!this.isManagedProject(norm)) throw new Error(`项目路径 "${norm}" 不在当前设备已托管项目白名单中`)
     return { kind: 'project', projectPath: norm }
   }
-
   private projectFilterFor(scope: HostAgentScope): string | undefined {
     return scope.kind === 'project' ? normalizeProjectPath(scope.projectPath) : undefined
   }
-
   private ensureDeviceMeta(): HostAgentMetaRecord {
     return this.store.ensureMeta(DEVICE_HOST_SCOPE, this.now().toISOString(), this.options.hostname)
   }
-
   private buildSummary(meta: HostAgentMetaRecord, existingBoard?: HostAgentStateBoard, projectFilter?: string): Promise<HostAgentSummary> {
     return buildDeviceHostSummary(this.helperDeps(), meta, existingBoard, projectFilter)
   }
@@ -203,33 +211,24 @@ export class HostAgentManager {
   }
 
   async getAgent(scopeInput: HostAgentScope): Promise<HostAgentGetResponse> {
-    const validated = this.assertManagedScope(scopeInput)
+    const filter = this.projectFilterFor(this.assertManagedScope(scopeInput))
     const meta = this.ensureDeviceMeta()
-    const filter = this.projectFilterFor(validated)
     const board = await this.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE, filter)
-    const memory =
-      filter !== undefined
-        ? this.store.readProjectMemory(filter)
-        : this.store.readMemory(DEVICE_HOST_ID)
-    const projectMemories = this.store.listProjectMemories(this.options.listManagedProjects())
+    const memory = filter !== undefined ? this.store.readProjectMemory(filter) : this.store.readMemory(DEVICE_HOST_ID)
     return {
       summary: await this.buildSummary(meta, board, filter),
       board,
       memory,
-      projectMemories,
+      projectMemories: this.store.listProjectMemories(this.options.listManagedProjects()),
       models: this.options.listLlmModels(),
     }
   }
 
   async configureAgent(input: {
-    scope: HostAgentScope
-    modelSelection?: HostAgentModelSelection
-    memory?: string
-    memoryTarget?: HostAgentScope
+    scope: HostAgentScope; modelSelection?: HostAgentModelSelection; memory?: string; memoryTarget?: HostAgentScope
   }): Promise<HostAgentConfigureResponse> {
     const callerScope = this.assertManagedScope(input.scope)
-    const effectiveMemTarget =
-      input.memoryTarget !== undefined ? this.assertManagedScope(input.memoryTarget) : callerScope
+    const effectiveMemTarget = input.memoryTarget !== undefined ? this.assertManagedScope(input.memoryTarget) : callerScope
     const prevSelection = this.store.readMeta(DEVICE_HOST_ID)?.modelSelection
     if (effectiveModelChanged(this.options.resolveLlmRoute, prevSelection, input.modelSelection)) {
       this.retryCancels.cancel(DEVICE_HOST_ID) // 用户切换到实际不同的模型：立即取消本轮后续自动重试
@@ -241,22 +240,16 @@ export class HostAgentManager {
     })
   }
 
-  async subscribeAgent(
-    scopeInput: HostAgentScope,
-    fromSeq?: number,
-  ): Promise<HostAgentSubscribeResponse> {
-    const validated = this.assertManagedScope(scopeInput)
-    const filter = this.projectFilterFor(validated)
+  async subscribeAgent(scopeInput: HostAgentScope, fromSeq?: number): Promise<HostAgentSubscribeResponse> {
+    const filter = this.projectFilterFor(this.assertManagedScope(scopeInput))
     const meta = this.ensureDeviceMeta()
     const board = await this.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE, filter)
-    const summary = await this.buildSummary(meta, board, filter)
-    const page =
-      fromSeq !== undefined
-        ? this.store.readTranscriptPage(DEVICE_HOST_ID, { afterSeq: fromSeq, limit: 200 })
-        : this.store.readTranscriptPage(DEVICE_HOST_ID, { limit: 30 })
+    const page = fromSeq !== undefined
+      ? this.store.readTranscriptPage(DEVICE_HOST_ID, { afterSeq: fromSeq, limit: 200 })
+      : this.store.readTranscriptPage(DEVICE_HOST_ID, { limit: 30 })
     return {
       hostId: DEVICE_HOST_ID,
-      summary,
+      summary: await this.buildSummary(meta, board, filter),
       board,
       entries: page.entries,
       hasMore: fromSeq !== undefined ? false : page.hasMore,
@@ -271,23 +264,15 @@ export class HostAgentManager {
   ): Promise<HostAgentHistoryResponse> {
     this.assertManagedScope(scopeInput)
     this.ensureDeviceMeta()
-    const options =
-      typeof beforeSeqOrOptions === 'object' && beforeSeqOrOptions !== null
-        ? beforeSeqOrOptions
-        : {
-            ...(beforeSeqOrOptions !== undefined ? { beforeSeq: beforeSeqOrOptions } : {}),
-            ...(limit !== undefined ? { limit } : {}),
-          }
+    const options = typeof beforeSeqOrOptions === 'object' && beforeSeqOrOptions !== null
+      ? beforeSeqOrOptions
+      : { ...(beforeSeqOrOptions !== undefined ? { beforeSeq: beforeSeqOrOptions } : {}), ...(limit !== undefined ? { limit } : {}) }
     const page = this.store.readTranscriptPage(DEVICE_HOST_ID, options)
     return { hostId: DEVICE_HOST_ID, entries: page.entries, hasMore: page.hasMore }
   }
 
   private async enqueueUserEntry(
-    scopeInput: HostAgentScope,
-    text: string,
-    attachments?: readonly ChatAttachment[],
-    replyTo?: HostAgentReplyContext,
-    broadcastReplied = false,
+    scopeInput: HostAgentScope, text: string, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, broadcastReplied = false,
   ): Promise<{ seq: number; validated?: readonly ChatAttachment[] }> {
     this.assertManagedScope(scopeInput)
     const validated = await validateHostAttachments(attachments)
@@ -299,6 +284,11 @@ export class HostAgentManager {
   async sendUserMessage(scopeInput: HostAgentScope, text: string, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext): Promise<HostAgentSendResponse> {
     if (this.stopped) throw new Error('HostAgentManager 已停止')
     const { seq, validated } = await this.enqueueUserEntry(scopeInput, text, attachments, replyTo, true)
+    if (this.lifecycle.draining) {
+      this.pendingSeqs.remove(DEVICE_HOST_ID, seq)
+      this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, enqueuedAt: this.now().toISOString() })
+      return { hostId: DEVICE_HOST_ID, acceptedSeq: seq }
+    }
     this.fireUserTurn(text, seq, validated, replyTo)
     return { hostId: DEVICE_HOST_ID, acceptedSeq: seq }
   }
@@ -307,6 +297,11 @@ export class HostAgentManager {
   async sendUserMessageAndWait(scopeInput: HostAgentScope, text: string, parentSignal?: AbortSignal, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext): Promise<{ ok: boolean; text: string }> {
     if (this.stopped) return { ok: false, text: 'HostAgentManager 已停止' }
     const { seq, validated } = await this.enqueueUserEntry(scopeInput, text, attachments, replyTo, false)
+    if (this.lifecycle.draining && parentSignal === undefined) {
+      this.pendingSeqs.remove(DEVICE_HOST_ID, seq)
+      this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, enqueuedAt: this.now().toISOString() })
+      return { ok: false, text: 'Broker 正在重启/更新，消息已持久化并将在重启后自动执行' }
+    }
     return this.runTurn({ origin: 'user', payloadText: text, currentSeq: seq, ...(parentSignal !== undefined ? { parentSignal } : {}), ...(validated !== undefined ? { attachments: validated } : {}), ...(replyTo !== undefined ? { replyTo } : {}) })
   }
 
@@ -417,21 +412,14 @@ export class HostAgentManager {
 
   /** 带独立锁 + 状态预占（pending → approved → dispatched）防止并发双击重复派发。 */
   async approveProposal(input: {
-    scope: HostAgentScope
-    proposalId: string
-    userNote?: string
-    engine?: HostProposal['suggestedEngine']
-    model?: string
+    scope: HostAgentScope; proposalId: string; userNote?: string; engine?: HostProposal['suggestedEngine']; model?: string
   }): Promise<HostAgentProposalApproveResponse> {
     this.assertManagedScope(input.scope)
     return approveDeviceProposal(this.helperDeps(), input)
   }
 
   async rejectProposal(input: {
-    scope: HostAgentScope
-    proposalId: string
-    reason?: string
-    dismissPermanently?: boolean
+    scope: HostAgentScope; proposalId: string; reason?: string; dismissPermanently?: boolean
   }): Promise<HostAgentProposalRejectResponse> {
     this.assertManagedScope(input.scope)
     return rejectDeviceProposal(this.helperDeps(), input)
@@ -447,62 +435,44 @@ export class HostAgentManager {
 
   onChatEvent(body: BrokerEvtBody<'chat.event'>): void {
     if (this.stopped) return
-    forwardChatEventToDeviceHost(
-      {
-        ...this.helperDeps(),
-        brokerRoot: this.options.brokerRoot,
-        summaryTracker: this.chatSummaryTracker,
-        ...(this.options.isIgnoredChat !== undefined ? { isIgnoredChat: this.options.isIgnoredChat } : {}),
-        isManagedProject: p => this.isManagedProject(p),
-        publishControlEvent: ev => this.eventBus.publish(ev),
-      },
-      body,
-    )
+    forwardChatEventToDeviceHost({
+      ...this.helperDeps(),
+      brokerRoot: this.options.brokerRoot,
+      summaryTracker: this.chatSummaryTracker,
+      ...(this.options.isIgnoredChat !== undefined ? { isIgnoredChat: this.options.isIgnoredChat } : {}),
+      isManagedProject: p => this.isManagedProject(p),
+      publishControlEvent: ev => this.eventBus.publish(ev),
+    }, body)
   }
 
   onTaskRemoteStatus(chatId: string, status: TaskRemoteStatus): void {
     if (this.stopped) return
-    forwardRemoteStatusToDeviceHost(
-      {
-        taskBridge: this.taskBridge,
-        isManagedProject: p => this.isManagedProject(p),
-        broadcastDeviceState: () => this.broadcastDeviceState(),
-        publishControlEvent: ev => this.eventBus.publish(ev),
-        ...(this.options.onCronEventTrigger !== undefined
-          ? { onCronEventTrigger: this.options.onCronEventTrigger }
-          : {}),
-      },
-      chatId,
-      status,
-    )
+    forwardRemoteStatusToDeviceHost({
+      taskBridge: this.taskBridge,
+      isManagedProject: p => this.isManagedProject(p),
+      broadcastDeviceState: () => this.broadcastDeviceState(),
+      publishControlEvent: ev => this.eventBus.publish(ev),
+      ...(this.options.onCronEventTrigger !== undefined ? { onCronEventTrigger: this.options.onCronEventTrigger } : {}),
+    }, chatId, status)
   }
 
-  broadcastCronsChanged(_scope: HostAgentScope, jobs: CronJob[]): void {
-    this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs })
-  }
+  broadcastCronsChanged(_scope: HostAgentScope, jobs: CronJob[]): void { this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs }) }
 
   publishControlEvent(event: HostControlEvent): void {
     if (this.stopped) return
-    const projectPath =
-      event.projectPath ?? (event.scope.kind === 'project' ? event.scope.projectPath : undefined)
+    const projectPath = event.projectPath ?? (event.scope.kind === 'project' ? event.scope.projectPath : undefined)
     if (projectPath !== undefined && !this.isManagedProject(projectPath)) return
-    this.eventBus.publish({
-      ...event,
-      scope: DEVICE_HOST_SCOPE,
-      ...(projectPath !== undefined ? { projectPath } : {}),
-    })
+    this.eventBus.publish({ ...event, scope: DEVICE_HOST_SCOPE, ...(projectPath !== undefined ? { projectPath } : {}) })
   }
 
   private async handleEventBatch(batch: HostEventBatch): Promise<void> {
     if (this.stopped) return
-    await processDeviceEventBatch(
-      {
-        ...this.helperDeps(),
-        addPendingSeq: (id, seq) => this.pendingSeqs.add(id, seq),
-        runEventTurn: async turnInput => { await this.runTurn({ origin: 'event', ...turnInput }) },
-      },
-      batch,
-    )
+    if (this.lifecycle.draining) { this.lifecycle.deferEvents(batch.hostId, batch.scope, batch.events); return }
+    await processDeviceEventBatch({
+      ...this.helperDeps(),
+      addPendingSeq: (id, seq) => this.pendingSeqs.add(id, seq),
+      runEventTurn: async turnInput => { await this.runTurn({ origin: 'event', ...turnInput }) },
+    }, batch)
   }
 
   private buildToolsBackend(hooks?: {
@@ -538,29 +508,41 @@ export class HostAgentManager {
     attachments?: readonly ChatAttachment[]
     replyTo?: HostAgentReplyContext
     triggerEvents?: readonly HostControlEvent[]
+    resumeFrom?: HostTurnCheckpoint
   }): Promise<{ ok: boolean; text: string }> {
     const turnGen = this.abortGeneration
     let aborted = false
     let ok = false
+    if (input.resumeFrom === undefined && input.parentSignal === undefined) {
+      this.lifecycle.trackQueued({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: input.origin, currentSeq: input.currentSeq, payloadText: input.payloadText, enqueuedAt: this.now().toISOString() })
+    }
     this.queues.turnStarted(DEVICE_HOST_SCOPE)
     try {
       const res = await this.turnLocks.run(DEVICE_HOST_ID, async () => {
+        this.lifecycle.untrackQueued(DEVICE_HOST_ID, input.currentSeq)
         if (this.stopped || this.abortGeneration !== turnGen) {
           aborted = true
           return { ok: false, text: '（已中止）', aborted: true }
+        }
+        if (this.lifecycle.draining && input.parentSignal === undefined) {
+          this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: input.origin, currentSeq: input.currentSeq, payloadText: input.payloadText, enqueuedAt: this.now().toISOString() })
+          return { ok: false, text: 'Broker 正在重启/更新，消息已持久化并将在重启后自动执行', aborted: true }
         }
         const token = this.queues.turnEntered(DEVICE_HOST_SCOPE, input.origin)
         let payloadText = input.payloadText
         if (input.origin === 'user') {
           const deferred = this.eventBus.drainDeferred(DEVICE_HOST_ID)
-          if (deferred.length > 0) {
-            payloadText = `${payloadText}\n\n【期间新到达的后台动态】\n${formatEventBatchSummary(deferred)}`
-          }
+          if (deferred.length > 0) payloadText = `${payloadText}\n\n【期间新到达的后台动态】\n${formatEventBatchSummary(deferred)}`
         }
         const turnPromise = executeHostTurn(
           {
             ...this.helperDeps(),
             isStopped: () => this.stopped,
+            isDraining: () => this.lifecycle.draining,
+            getShutdownInterruptReason: () => this.lifecycle.shutdownInterruptReason,
+            saveCheckpoint: cp => this.lifecycle.saveCheckpoint(cp),
+            clearCheckpoint: (id, seq) => this.lifecycle.clearCheckpoint(id, seq),
+            deferPendingTurn: rec => this.lifecycle.deferPending(rec),
             buildToolsBackend: hooks => this.buildToolsBackend(hooks),
             setTurnState: (id, st) => this.turnStates.set(id, st),
             getPendingSeqs: id => this.pendingSeqs.get(id),
@@ -586,6 +568,7 @@ export class HostAgentManager {
             ...(input.replyTo ? { replyTo: input.replyTo } : {}),
             ...(input.triggerEvents ? { triggerEvents: input.triggerEvents } : {}),
             ...(input.parentSignal ? { parentSignal: input.parentSignal } : {}),
+            ...(input.resumeFrom ? { resumeFrom: input.resumeFrom } : {}),
           },
         )
         this.activeTurnPromise = turnPromise
@@ -601,6 +584,7 @@ export class HostAgentManager {
       ok = res.ok
       return { ok: res.ok, text: res.text }
     } finally {
+      this.lifecycle.untrackQueued(DEVICE_HOST_ID, input.currentSeq)
       this.pendingSeqs.remove(DEVICE_HOST_ID, input.currentSeq)
       this.queues.turnFinished(DEVICE_HOST_SCOPE, input.origin, ok)
       if (!aborted && this.abortGeneration === turnGen && !this.queues.isBusy(DEVICE_HOST_SCOPE)) {
@@ -637,12 +621,6 @@ export class HostAgentManager {
   }
 
   stop(): void {
-    this.stopped = true
-    this.eventBus.stop()
-    for (const ctrl of this.activeAborts.values()) ctrl.abort()
-    this.activeAborts.clear()
-    this.pendingSeqs.clear()
-    this.queues.clearAll()
-    this.chatSummaryTracker.clear()
+    this.lifecycle.stopSync()
   }
 }

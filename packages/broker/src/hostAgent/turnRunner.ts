@@ -1,23 +1,18 @@
 import type {
-  ChatAttachment,
-  CronJob,
-  HostAgentModelSelection,
-  HostAgentReplyContext,
-  HostAgentScope,
-  HostAgentStateBoard,
-  HostAgentStreamEvent,
-  HostAgentSummary,
-  HostAgentTaskRef,
-  HostAgentToolCallInfo,
-  HostAgentTranscriptEntry,
-  HostAgentTurnState,
-  HostProposal,
+  ChatAttachment, CronJob, HostAgentModelSelection, HostAgentReplyContext, HostAgentScope,
+  HostAgentStateBoard, HostAgentStreamEvent, HostAgentSummary, HostAgentTaskRef,
+  HostAgentToolCallInfo, HostAgentTranscriptEntry, HostAgentTurnState, HostProposal,
   TaskConfirmationCategory,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { errorMessageOf } from '../shared/retry.js'
 import { loadHostImageBlocks } from './attachments.js'
+import type {
+  HostPendingTurnRecord,
+  HostTurnCheckpoint,
+  HostTurnInterruptReason,
+} from './checkpointStore.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import {
   buildDeterministicSpanSummary,
@@ -28,6 +23,12 @@ import type { HostControlEvent } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import { runHostAgentLoop } from './loop.js'
 import type { ProposalStore } from './proposalStore.js'
+import {
+  buildRecoveryTailPayload,
+  emitShutdownInterruptState,
+  mergeRecoveryPartialText,
+  mergeRecoveryToolCalls,
+} from './recovery.js'
 import {
   attachLiveBoardToPayload,
   buildLayer0SystemPrefix,
@@ -58,6 +59,11 @@ export interface ExecuteHostTurnDeps {
   listManagedProjects: () => string[]
   now: () => Date
   isStopped: () => boolean
+  isDraining?: () => boolean
+  getShutdownInterruptReason?: () => HostTurnInterruptReason | null
+  saveCheckpoint?: (checkpoint: HostTurnCheckpoint) => void
+  clearCheckpoint?: (hostId: string, currentSeq: number) => void
+  deferPendingTurn?: (record: HostPendingTurnRecord) => void
   ensureMeta: (scope: HostAgentScope) => HostAgentMetaRecord
   resolveLlmRoute: (
     selection?: HostAgentModelSelection,
@@ -207,21 +213,26 @@ export async function executeHostTurn(
     triggerEvents?: readonly HostControlEvent[]
     currentSeq: number
     parentSignal?: AbortSignal
+    resumeFrom?: HostTurnCheckpoint
   },
 ): Promise<{ ok: boolean; text: string; aborted?: boolean }> {
   const {
-    hostId,
-    scope,
-    origin,
-    payloadText,
-    attachments,
-    replyTo,
-    triggerEvents,
-    currentSeq,
-    parentSignal,
+    hostId, scope, origin, payloadText, attachments, replyTo,
+    triggerEvents, currentSeq, parentSignal, resumeFrom,
   } = input
   const drainSteer = deps.drainSteerMessages
   if (deps.isStopped()) return { ok: false, text: 'HostAgentManager 已停止' }
+  if (deps.isDraining?.() === true && parentSignal === undefined) {
+    deps.deferPendingTurn?.({
+      hostId,
+      scope,
+      origin,
+      currentSeq,
+      payloadText,
+      enqueuedAt: deps.now().toISOString(),
+    })
+    return { ok: false, text: 'Broker 正在重启/更新，消息已持久化并将在重启后自动执行' }
+  }
 
   const meta = deps.ensureMeta(scope)
   const routeRes = deps.resolveLlmRoute(meta.modelSelection)
@@ -231,6 +242,7 @@ export async function executeHostTurn(
       kind: 'error',
       message: routeRes.reason,
     })
+    deps.clearCheckpoint?.(hostId, currentSeq)
     deps.recordFailedTurn?.(hostId, {
       origin,
       payloadText,
@@ -244,9 +256,37 @@ export async function executeHostTurn(
     return { ok: false, text: routeRes.reason }
   }
 
+  const startedAt = resumeFrom?.startedAt ?? deps.now().toISOString()
+  const resumeAttempt = resumeFrom?.resumeAttempt ?? 0
+  const priorSteps = resumeFrom?.stepsCompleted ?? 0
+  const priorPartialText = resumeFrom?.partialText ?? ''
+  const priorToolCalls = resumeFrom?.toolCalls ?? []
+  const priorMutation = resumeFrom?.hasExecutedMutation ?? false
+  let latestSteps = priorSteps
+  let latestPartialText = priorPartialText
+  let latestToolCalls: HostAgentToolCallInfo[] = [...priorToolCalls]
+  let latestMutation = priorMutation
+  const persistCheckpoint = (reason: HostTurnInterruptReason): void => {
+    deps.saveCheckpoint?.({
+      hostId,
+      scope,
+      origin,
+      currentSeq,
+      payloadText,
+      startedAt,
+      interruptedAt: deps.now().toISOString(),
+      reason,
+      stepsCompleted: latestSteps,
+      partialText: latestPartialText,
+      toolCalls: latestToolCalls,
+      hasExecutedMutation: latestMutation,
+      resumeAttempt,
+    })
+  }
+
   const abortController = new AbortController()
   const retryCancel = new AbortController()
-  let sideEffects = false
+  let sideEffects = priorMutation
   const onParentAbort = (): void => abortController.abort()
   if (parentSignal !== undefined) {
     if (parentSignal.aborted) abortController.abort()
@@ -260,6 +300,7 @@ export async function executeHostTurn(
     deps.registerAbort(hostId, abortController)
     deps.registerRetryCancel?.(hostId, retryCancel)
     deps.setTurnState(hostId, 'running')
+    persistCheckpoint('unexpected_exit')
     deps.emit(hostId, scope, { type: 'turn_start', origin })
 
     const board = await deps.taskBridge.buildStateBoard(scope)
@@ -286,7 +327,7 @@ export async function executeHostTurn(
       replyTo !== undefined ? await buildReplyInjectionPrefix(deps, hostId, replyTo, board) : ''
     const effectivePayload = [
       replyInjection,
-      payloadText.trim(),
+      resumeFrom !== undefined ? buildRecoveryTailPayload(payloadText.trim(), resumeFrom) : payloadText.trim(),
       ...missingNotes,
       payloadText.trim().length === 0 && liveTailImages.length > 0
         ? '（请结合附带图片分析并答复）'
@@ -333,6 +374,7 @@ export async function executeHostTurn(
       initialMessages: pruned.messages,
       tools,
       signal: abortController.signal,
+      ...(priorMutation ? { disallowMutationTools: true } : {}),
       ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
       ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
       ...(origin === 'user' && drainSteer !== undefined
@@ -368,8 +410,35 @@ export async function executeHostTurn(
             outputText,
             ...(isError ? { isError: true } : {}),
           }),
+        onSnapshot: snap => {
+          latestSteps = priorSteps + snap.stepsCompleted
+          latestPartialText = mergeRecoveryPartialText(priorPartialText, snap.partialText)
+          latestToolCalls = mergeRecoveryToolCalls(priorToolCalls, snap.toolCalls)
+          latestMutation = priorMutation || snap.hasExecutedMutation
+          persistCheckpoint(deps.getShutdownInterruptReason?.() ?? 'unexpected_exit')
+        },
       },
     })
+
+    latestSteps = priorSteps + loopRes.steps
+    latestPartialText = mergeRecoveryPartialText(priorPartialText, loopRes.text)
+    latestToolCalls = mergeRecoveryToolCalls(priorToolCalls, loopRes.toolCalls)
+    latestMutation = priorMutation || loopRes.hasExecutedMutation
+
+    const shutdownReason = deps.getShutdownInterruptReason?.() ?? null
+    if (loopRes.aborted && shutdownReason !== null) {
+      persistCheckpoint(shutdownReason)
+      return await emitShutdownInterruptState({
+        hostId,
+        scope,
+        meta,
+        usage: loopRes.usage,
+        readMeta: id => deps.store.readMeta(id),
+        buildSummary: m => deps.buildSummary(m),
+        setTurnState: deps.setTurnState,
+        emit: deps.emit,
+      })
+    }
 
     // 确定性提取本轮关联 Task 列表（事件包 + 工具调用 + 引用上下文 + 显式标记）
     const relatedById = new Map<string, HostAgentTaskRef>()
@@ -411,6 +480,10 @@ export async function executeHostTurn(
     const aborted = loopRes.aborted || abortController.signal.aborted
     const finalText =
       loopRes.tailText.length > 0 ? loopRes.tailText : aborted ? '（已中止）' : '（已完成）'
+    const finalToolCalls =
+      loopRes.tailToolCalls.length === loopRes.toolCalls.length
+        ? mergeRecoveryToolCalls(priorToolCalls, loopRes.tailToolCalls)
+        : [...loopRes.tailToolCalls]
     const nowIso = deps.now().toISOString()
     const assistantEntry = deps.store.appendTranscriptEntry(meta, {
       at: nowIso,
@@ -419,11 +492,12 @@ export async function executeHostTurn(
       ...(loopRes.tailReasoning !== undefined && loopRes.tailReasoning.length > 0
         ? { reasoning: loopRes.tailReasoning }
         : {}),
-      ...(loopRes.tailToolCalls.length > 0 ? { toolCalls: [...loopRes.tailToolCalls] } : {}),
+      ...(finalToolCalls.length > 0 ? { toolCalls: finalToolCalls } : {}),
       usage: loopRes.usage,
       origin,
       ...(relatedTasks.length > 0 ? { relatedTasks } : {}),
     })
+    deps.clearCheckpoint?.(hostId, currentSeq)
     deps.emit(hostId, scope, { type: 'entry_appended', entry: assistantEntry })
     deps.clearFailedTurn?.(hostId)
 
@@ -523,12 +597,26 @@ export async function executeHostTurn(
       ...(aborted ? { aborted: true } : {}),
     }
   } catch (error) {
+    const shutdownReason = deps.getShutdownInterruptReason?.() ?? null
+    if (shutdownReason !== null) {
+      persistCheckpoint(shutdownReason)
+      return await emitShutdownInterruptState({
+        hostId,
+        scope,
+        meta,
+        readMeta: id => deps.store.readMeta(id),
+        buildSummary: m => deps.buildSummary(m),
+        setTurnState: deps.setTurnState,
+        emit: deps.emit,
+      })
+    }
     const message = error instanceof Error ? error.message : String(error)
     const errEntry = deps.store.appendTranscriptEntry(meta, {
       at: deps.now().toISOString(),
       kind: 'error',
       message: message.slice(0, 4000),
     })
+    deps.clearCheckpoint?.(hostId, currentSeq)
     deps.setTurnState(hostId, 'error')
     deps.recordFailedTurn?.(hostId, {
       origin,
