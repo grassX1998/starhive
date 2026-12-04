@@ -511,7 +511,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
       return runAction(async () => {
         await connection.hostAgent.dismissConfirmation(deviceId, chatId)
         await reloadAll()
-      }, '已标记确认')
+      }, '已标记已阅')
     },
     [connection, deviceId, reloadAll, runAction],
   )

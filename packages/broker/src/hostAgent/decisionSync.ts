@@ -24,6 +24,8 @@ export interface SubtaskDecisionSyncResult {
   resolvedSummary?: string
   /** 用户在子任务原会话内主动发消息或处理了审批/提问，表示已亲自介入处理。 */
   userHandledInSubtask?: boolean
+  /** 子任务重新进入 running（新一轮执行开始），上一轮遗留的「待验收」应失效。 */
+  turnStarted?: boolean
 }
 
 /**
@@ -63,7 +65,12 @@ export async function inspectSubtaskSyncEvent(
   }
 
   if (!isDecisionRes) {
-    return { scope: DEVICE_HOST_SCOPE, projectPath, chatId: meta.chatId }
+    return {
+      scope: DEVICE_HOST_SCOPE,
+      projectPath,
+      chatId: meta.chatId,
+      ...(ev.type === 'turn_state' && ev.state === 'running' ? { turnStarted: true } : {}),
+    }
   }
 
   const title = meta.title ?? meta.chatId
@@ -105,6 +112,8 @@ export async function syncSubtaskEventToHosts(
     isManagedProject: (projectPath: string) => boolean
     recordResolution: (info: { projectPath: string; chatId: string; summary: string }) => void
     resolveConfirmation?: (chatId: string) => void
+    /** 子任务新一轮执行开始时清除遗留「待验收」（review_result），不影响其他类别。 */
+    clearStaleReview?: (chatId: string) => void
     broadcastState: () => Promise<void>
   },
 ): Promise<void> {
@@ -112,6 +121,8 @@ export async function syncSubtaskEventToHosts(
   if (sync === null || !deps.isManagedProject(sync.projectPath)) return
   if (sync.userHandledInSubtask) {
     deps.resolveConfirmation?.(sync.chatId)
+  } else if (sync.turnStarted) {
+    deps.clearStaleReview?.(sync.chatId)
   }
   if (sync.resolvedSummary !== undefined) {
     deps.recordResolution({

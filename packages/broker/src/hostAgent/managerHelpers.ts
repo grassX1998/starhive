@@ -328,7 +328,7 @@ export async function processDeviceEventBatch(
   }
   deps.addPendingSeq(DEVICE_HOST_ID, entry.seq)
   await deps.runEventTurn({
-    payloadText: `【后台聚合事件通知】\n${summaryText}\n\n请基于实时状态板自主判断下一步：对已合并且符合安全条件的隔离任务可调用 archive_task(force=false) 回收并标记 resolved；对需要用户验收、拍板或确认的任务请给出简洁汇报并调用 set_task_confirmation_state 登记待确认摘要。`,
+    payloadText: `【后台聚合事件通知】\n${summaryText}\n\n请基于实时状态板自主判断下一步：对已合并且符合安全条件的隔离任务可调用 archive_task(force=false) 回收并标记 resolved；待确认采用显式登记制（任务完成不会自动挂待验收），仅当确需用户验收最终成果、拍板或确认时，才给出简洁汇报并调用 set_task_confirmation_state(state="awaiting_confirmation") 登记待确认摘要，阶段性完成无需登记。`,
     currentSeq: entry.seq,
     triggerEvents: batch.events,
   })
@@ -355,6 +355,9 @@ export function forwardChatEventToDeviceHost(
     isManagedProject: deps.isManagedProject,
     resolveConfirmation: chatId => {
       deps.confirmations.resolve(chatId, deps.now().toISOString())
+    },
+    clearStaleReview: chatId => {
+      deps.confirmations.resolveIfCategory(chatId, ['review_result'], deps.now().toISOString())
     },
     recordResolution: info => {
       const entry = deps.store.appendTranscriptEntry(deps.ensureMeta(), {
