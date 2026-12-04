@@ -22,6 +22,13 @@ export interface SecondaryCiBadge {
   tone: SecondaryCiTone
 }
 
+export interface HostTaskCounts {
+  attention: number
+  running: number
+  merged: number
+  total: number
+}
+
 export const CONF_LABEL: Record<TaskConfirmationCategory, string> = {
   decision_needed: '待拍板',
   review_result: '待验收',
@@ -148,9 +155,34 @@ export function primaryBadgeLabel(
 }
 
 /**
+ * 提取与主执行态并列展示的次级待确认徽标：
+ * 仅当主徽章已由运行态占据（running / subrunning / auto_merging）且任务仍挂有 pending 待确认时返回，
+ * 避免「运行中」与「PR 待确认 / 待验收」互相遮盖。
+ */
+export function secondaryConfirmationBadgeOf(
+  status: HostTaskPrimaryStatus,
+  conf?: HostAgentTaskConfirmation,
+): string | null {
+  if (conf === undefined || conf.state !== 'pending') return null
+  if (status === 'blocked' || status === 'unconfirmed') return null
+  return CONF_LABEL[conf.category]
+}
+
+/** 判定任务是否需要关注（阻塞待决策或挂有未消解待确认）。 */
+export function taskNeedsAttention(t: HostAgentTaskDigest, hasPendingConf: boolean): boolean {
+  return t.blockedKind !== undefined || hasPendingConf
+}
+
+/** 判定任务是否处于活跃执行态（主 Turn 运行中、后台子任务运行中或 PR 自动合并中；阻塞态除外）。 */
+export function isTaskRunning(t: HostAgentTaskDigest): boolean {
+  if (t.blockedKind !== undefined) return false
+  return t.turnState === 'running' || taskBackgroundCount(t) > 0 || isTaskAutoMerging(t)
+}
+
+/**
  * 按紧迫度排序：
  * 待决策 (0) > 待验收 (1) > 运行中 (2) > 子任务运行中 (3) > 自动合并中 (4) > 已合并 (5) > 空闲 (6)；
- * 同主态内仅对真实开放 PR 的 CI 失败提权，再按 updatedAt 倒序。
+ * 同主态内优先将挂有待确认的任务排前，再对真实开放 PR 的 CI 失败提权，最后按 updatedAt 倒序。
  */
 const URGENCY_RANK: Record<HostTaskPrimaryStatus, number> = {
   blocked: 0,
@@ -172,20 +204,43 @@ export function compareTaskUrgency(
   const statusB = taskPrimaryStatus(b, confB)
   const rankDiff = URGENCY_RANK[statusA] - URGENCY_RANK[statusB]
   if (rankDiff !== 0) return rankDiff
+  if (confA !== confB) return confA ? -1 : 1
   const ciFailA = hasActivePrCiFailure(a) ? 0 : 1
   const ciFailB = hasActivePrCiFailure(b) ? 0 : 1
   if (ciFailA !== ciFailB) return ciFailA - ciFailB
   return b.updatedAt.localeCompare(a.updatedAt)
 }
 
+/**
+ * 活跃任务面板筛选判定（双维独立、非互斥）：
+ * - attention（待确认）：阻塞待决策 或 挂有待确认（含运行中且挂待确认的任务）；
+ * - running（运行）：主 Turn 运行中 / 后台子任务运行中 / PR 自动合并中（即使挂待确认也不漏算）；
+ * - merged（回收）：PR 已合并或本地已合入（即使挂待回收确认也不漏算）。
+ */
 export function matchesTaskFilter(
-  status: HostTaskPrimaryStatus,
+  t: HostAgentTaskDigest,
+  hasPendingConf: boolean,
   filter: HostTaskFilter,
 ): boolean {
   if (filter === 'all') return true
-  if (filter === 'attention') return status === 'blocked' || status === 'unconfirmed'
-  if (filter === 'running') {
-    return status === 'running' || status === 'subrunning' || status === 'auto_merging'
+  if (filter === 'attention') return taskNeedsAttention(t, hasPendingConf)
+  if (filter === 'running') return isTaskRunning(t)
+  return isTaskMerged(t)
+}
+
+/** 汇总顶部 KPI 四格计数（待确认 / 运行 / 回收 / 全部；双维独立不互斥）。 */
+export function countHostTasks(
+  tasks: readonly HostAgentTaskDigest[],
+  hasPendingConfOf: (chatId: string) => boolean,
+): HostTaskCounts {
+  let attention = 0
+  let running = 0
+  let merged = 0
+  for (const t of tasks) {
+    const hasPendingConf = hasPendingConfOf(t.chatId)
+    if (taskNeedsAttention(t, hasPendingConf)) attention += 1
+    if (isTaskRunning(t)) running += 1
+    if (isTaskMerged(t)) merged += 1
   }
-  return status === 'merged'
+  return { attention, running, merged, total: tasks.length }
 }

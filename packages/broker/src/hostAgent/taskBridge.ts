@@ -78,6 +78,23 @@ export class HostTaskBridge {
     }
   }
 
+  /** 判定任务当前是否处于非阻塞的活跃执行态（主 Turn 运行中或存在活跃后台子任务，受 isHostAlive 保护）。 */
+  async isTaskActivelyRunning(chatId: string): Promise<boolean> {
+    const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
+    if (meta === null || meta.archived === true || meta.closedAt !== undefined) return false
+    const chatMgr = this.deps.getChat()
+    if (chatMgr !== null && chatMgr.isHostAlive !== undefined && !chatMgr.isHostAlive(meta.chatId)) {
+      return false
+    }
+    const loaded = await loadChatState(this.deps.brokerRoot, meta).catch(() => null)
+    const state = loaded?.state ?? null
+    if (state === null) return false
+    if (state.questions.size > 0 || state.pending.size > 0) return false
+    if (state.turnState === 'running') return true
+    const bg = countRunningTasks(state.runningTools, state.turnState)
+    return bg.runningSubagents > 0 || bg.runningBgTasks > 0
+  }
+
   async buildStateBoard(
     scope: HostAgentScope,
     projectPathFilter?: string,

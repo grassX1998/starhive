@@ -31,7 +31,7 @@ export interface SubtaskDecisionSyncResult {
   resolvedSummary?: string
   /** 用户在子任务原会话内主动发消息或处理了审批/提问，表示已亲自介入处理。 */
   userHandledInSubtask?: boolean
-  /** 子任务重新进入 running（新一轮执行开始），上一轮遗留的「待验收」应失效。 */
+  /** 子任务重新进入 running（新一轮执行开始），上一轮遗留的「待验收」/「PR 待确认」应失效。 */
   turnStarted?: boolean
 }
 
@@ -134,7 +134,7 @@ export async function syncSubtaskEventToHosts(
     isManagedProject: (projectPath: string) => boolean
     recordResolution: (info: { projectPath: string; chatId: string; summary: string }) => void
     resolveConfirmation?: (chatId: string) => void
-    /** 子任务新一轮执行开始时清除遗留「待验收」（review_result），不影响其他类别。 */
+    /** 子任务新一轮执行开始时清除遗留「待验收 / PR 待确认」，不影响 decision_needed / ci_or_error。 */
     clearStaleReview?: (chatId: string) => void
     broadcastState: () => Promise<void>
   },

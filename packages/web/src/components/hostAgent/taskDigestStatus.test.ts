@@ -1,15 +1,33 @@
-import type { HostAgentTaskDigest } from '@starhive/protocol'
+import type { HostAgentTaskConfirmation, HostAgentTaskDigest } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
 import {
   compareTaskUrgency,
+  countHostTasks,
   hasActivePrCiFailure,
   isTaskAutoMerging,
   matchesTaskFilter,
   primaryBadgeLabel,
   secondaryCiBadgeOf,
+  secondaryConfirmationBadgeOf,
   taskPrimaryStatus,
 } from './taskDigestStatus'
+
+function makeConf(
+  chatId: string,
+  patch: Partial<HostAgentTaskConfirmation> = {},
+): HostAgentTaskConfirmation {
+  return {
+    id: `conf:${chatId}`,
+    taskRef: { chatId, title: '默认任务', projectPath: '/workspace/starhive' },
+    category: 'pr_merge',
+    state: 'pending',
+    summary: '自动交付暂停：存在合并冲突',
+    createdAt: '2026-12-04T06:00:00.000Z',
+    updatedAt: '2026-12-04T06:00:00.000Z',
+    ...patch,
+  }
+}
 
 function makeTask(patch: Partial<HostAgentTaskDigest> = {}): HostAgentTaskDigest {
   return {
@@ -189,13 +207,73 @@ describe('taskDigestStatus', () => {
     expect(sorted.map(t => t.chatId)).toEqual(['t-run', 't-pr-fail', 't-idle-new', 't-nopr'])
   })
 
-  it('KPI 运行筛选包含运行中、子任务运行中与自动合并中', () => {
-    expect(matchesTaskFilter('running', 'running')).toBe(true)
-    expect(matchesTaskFilter('subrunning', 'running')).toBe(true)
-    expect(matchesTaskFilter('auto_merging', 'running')).toBe(true)
-    expect(matchesTaskFilter('idle', 'running')).toBe(false)
-    expect(matchesTaskFilter('blocked', 'attention')).toBe(true)
-    expect(matchesTaskFilter('unconfirmed', 'attention')).toBe(true)
-    expect(matchesTaskFilter('merged', 'merged')).toBe(true)
+  it('双维独立计数与筛选：运行中且挂待确认同时计入「运行」与「待确认」，已合并挂待回收同时计入「回收」与「待确认」', () => {
+    const runningWithConf = makeTask({ chatId: 't-run-conf', turnState: 'running' })
+    const subrunningWithConf = makeTask({ chatId: 't-sub-conf', runningSubagents: 2 })
+    const autoMergeTask = makeTask({
+      chatId: 't-auto',
+      prNumber: 40,
+      prState: 'open',
+      autoMerge: true,
+      deliveryPhase: 'watching',
+    })
+    const blockedRunning = makeTask({
+      chatId: 't-blocked',
+      turnState: 'running',
+      blockedKind: 'question',
+    })
+    const mergedWithConf = makeTask({ chatId: 't-merged', prNumber: 41, prState: 'merged' })
+    const idleTask = makeTask({ chatId: 't-idle' })
+
+    const pendingIds = new Set(['t-run-conf', 't-sub-conf', 't-merged'])
+    const counts = countHostTasks(
+      [runningWithConf, subrunningWithConf, autoMergeTask, blockedRunning, mergedWithConf, idleTask],
+      id => pendingIds.has(id),
+    )
+    expect(counts).toEqual({
+      attention: 4, // t-run-conf + t-sub-conf + t-blocked + t-merged
+      running: 3, // t-run-conf + t-sub-conf + t-auto（blockedRunning 不算 running）
+      merged: 1, // t-merged
+      total: 6,
+    })
+
+    expect(matchesTaskFilter(runningWithConf, true, 'running')).toBe(true)
+    expect(matchesTaskFilter(runningWithConf, true, 'attention')).toBe(true)
+    expect(matchesTaskFilter(subrunningWithConf, true, 'running')).toBe(true)
+    expect(matchesTaskFilter(subrunningWithConf, true, 'attention')).toBe(true)
+    expect(matchesTaskFilter(autoMergeTask, false, 'running')).toBe(true)
+    expect(matchesTaskFilter(blockedRunning, false, 'running')).toBe(false)
+    expect(matchesTaskFilter(blockedRunning, false, 'attention')).toBe(true)
+    expect(matchesTaskFilter(mergedWithConf, true, 'merged')).toBe(true)
+    expect(matchesTaskFilter(mergedWithConf, true, 'attention')).toBe(true)
+    expect(matchesTaskFilter(idleTask, false, 'running')).toBe(false)
+  })
+
+  it('运行态并列待确认返回次级徽标，且同为运行中时挂待确认的任务排序优先', () => {
+    const prConf = makeConf('t-1', { category: 'pr_merge', state: 'pending' })
+    const reviewConf = makeConf('t-2', { category: 'review_result', state: 'pending' })
+    const repliedConf = makeConf('t-3', { category: 'pr_merge', state: 'replied' })
+
+    expect(secondaryConfirmationBadgeOf('running', prConf)).toBe('PR 待确认')
+    expect(secondaryConfirmationBadgeOf('subrunning', reviewConf)).toBe('待验收')
+    expect(secondaryConfirmationBadgeOf('auto_merging', prConf)).toBe('PR 待确认')
+    expect(secondaryConfirmationBadgeOf('unconfirmed', prConf)).toBeNull()
+    expect(secondaryConfirmationBadgeOf('blocked', prConf)).toBeNull()
+    expect(secondaryConfirmationBadgeOf('running', repliedConf)).toBeNull()
+
+    const plainRunningNewer = makeTask({
+      chatId: 't-plain-run',
+      turnState: 'running',
+      updatedAt: '2026-12-04T07:00:00.000Z',
+    })
+    const runningWithConfOlder = makeTask({
+      chatId: 't-conf-run',
+      turnState: 'running',
+      updatedAt: '2026-12-04T06:00:00.000Z',
+    })
+    const sorted = [plainRunningNewer, runningWithConfOlder].sort((a, b) =>
+      compareTaskUrgency(a, a.chatId === 't-conf-run', b, b.chatId === 't-conf-run'),
+    )
+    expect(sorted.map(t => t.chatId)).toEqual(['t-conf-run', 't-plain-run'])
   })
 })

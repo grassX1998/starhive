@@ -371,7 +371,11 @@ export function forwardChatEventToDeviceHost(
       deps.confirmations.resolve(chatId, deps.now().toISOString())
     },
     clearStaleReview: chatId => {
-      deps.confirmations.resolveIfCategory(chatId, ['review_result'], deps.now().toISOString())
+      deps.confirmations.resolveIfCategory(
+        chatId,
+        ['review_result', 'pr_merge'],
+        deps.now().toISOString(),
+      )
     },
     recordResolution: info => {
       const entry = deps.store.appendTranscriptEntry(deps.ensureMeta(), {
@@ -399,6 +403,8 @@ export function forwardChatEventToDeviceHost(
 export function forwardRemoteStatusToDeviceHost(
   deps: {
     taskBridge: HostTaskBridge
+    confirmations?: TaskConfirmationStore
+    now?: () => Date
     isManagedProject: (projectPath: string) => boolean
     broadcastDeviceState: () => Promise<void>
     publishControlEvent: (ev: HostControlEvent) => void
@@ -413,7 +419,20 @@ export function forwardRemoteStatusToDeviceHost(
       if (res.projectPath !== undefined && !deps.isManagedProject(res.projectPath)) {
         return
       }
-      if (res.boardChanged) {
+      const deliveryRecovered =
+        status.pr?.state === 'merged' ||
+        status.delivery?.phase === 'watching' ||
+        status.delivery?.phase === 'merging' ||
+        status.delivery?.phase === 'merged'
+      const clearedStalePrMerge =
+        deliveryRecovered && deps.confirmations !== undefined
+          ? deps.confirmations.resolveIfCategory(
+              chatId,
+              ['pr_merge'],
+              (deps.now ?? (() => new Date()))().toISOString(),
+            )
+          : false
+      if (res.boardChanged || clearedStalePrMerge) {
         void deps.broadcastDeviceState().catch(() => undefined)
       }
       const ev = res.event
@@ -573,6 +592,7 @@ export function buildDeviceToolsBackend(
   hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
     onTaskArchived?: (chatId: string) => void
+    onTaskSent?: (chatId: string) => void
   },
 ): HostToolsBackend {
   return createHostToolsBackend({
@@ -610,5 +630,6 @@ export function buildDeviceToolsBackend(
     },
     ...(hooks?.onTaskConfirmationTouched ? { onTaskConfirmationTouched: hooks.onTaskConfirmationTouched } : {}),
     ...(hooks?.onTaskArchived ? { onTaskArchived: hooks.onTaskArchived } : {}),
+    ...(hooks?.onTaskSent ? { onTaskSent: hooks.onTaskSent } : {}),
   })
 }

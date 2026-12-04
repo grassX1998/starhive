@@ -56,6 +56,7 @@ export interface CreateToolsBackendDeps {
   ) => Promise<string>
   onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
   onTaskArchived?: (chatId: string) => void
+  onTaskSent?: (chatId: string) => void
 }
 
 export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsBackend {
@@ -78,7 +79,18 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     getTaskDetail: (chatId, scope) => deps.taskBridge.getTaskDetail(chatId, scope),
     createTask: input => deps.taskBridge.createTask(input),
     mergeTaskLocal: input => deps.taskBridge.mergeTaskLocal(input),
-    sendToTask: input => deps.taskBridge.sendToTask(input),
+    sendToTask: async input => {
+      const res = await deps.taskBridge.sendToTask(input)
+      if (res.ok) {
+        deps.confirmations.resolveIfCategory(
+          input.chatId,
+          ['review_result', 'pr_merge'],
+          deps.now().toISOString(),
+        )
+        deps.onTaskSent?.(input.chatId)
+      }
+      return res
+    },
     stopTask: (chatId, scope) => deps.taskBridge.stopTask(chatId, scope),
     archiveTask: async (chatId, scope, force, origin) => {
       const res = await deps.taskBridge.archiveTask(chatId, scope, force, origin)

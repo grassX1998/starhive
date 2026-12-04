@@ -22,6 +22,7 @@ import {
   isTaskMerged,
   primaryBadgeLabel,
   secondaryCiBadgeOf,
+  secondaryConfirmationBadgeOf,
   taskBackgroundDetail,
   taskPrimaryStatus,
 } from './taskDigestStatus'
@@ -149,6 +150,7 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
   const firstDecision = decisions[0]
   const status = taskPrimaryStatus(task, confirmation?.state === 'pending')
   const primaryLabel = primaryBadgeLabel(task, status, confirmation)
+  const confBadgeLabel = secondaryConfirmationBadgeOf(status, confirmation)
   const bgDetail = taskBackgroundDetail(task)
   const ciBadge = secondaryCiBadgeOf(task)
   const canArchive = isTaskMerged(task)
@@ -213,6 +215,11 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
             <span className={pillClassForStatus(status, task.blockedKind)} title={bgDetail}>
               {primaryLabel}
             </span>
+            {confBadgeLabel !== null ? (
+              <span data-testid={`host-canvas-task-conf-${task.chatId}`} className={`${styles.pill} ${styles.pillWarn}`} title={confirmation?.summary}>
+                {confBadgeLabel}
+              </span>
+            ) : null}
           </div>
           <div className={previewStyles.headerBadges}>
             <span className={styles.pill}>{basename(task.projectPath)}</span>

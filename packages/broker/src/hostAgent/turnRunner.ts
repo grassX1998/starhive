@@ -2,7 +2,6 @@ import type {
   ChatAttachment, CronJob, HostAgentModelSelection, HostAgentReplyContext, HostAgentScope,
   HostAgentStateBoard, HostAgentStreamEvent, HostAgentSummary, HostAgentTaskRef,
   HostAgentToolCallInfo, HostAgentTranscriptEntry, HostAgentTurnState, HostProposal,
-  TaskConfirmationCategory,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
@@ -42,6 +41,7 @@ import {
   isRetryableHostTurnError,
   type FailedHostTurnRecord,
 } from './turnRetry.js'
+import { reconcileTurnConfirmations } from './turnConfirmations.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type {
   HostSteerDrainResult,
@@ -72,6 +72,7 @@ export interface ExecuteHostTurnDeps {
   buildToolsBackend: (hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
     onTaskArchived?: (chatId: string) => void
+    onTaskSent?: (chatId: string) => void
   }) => HostToolsBackend
   buildSummary: (
     meta: HostAgentMetaRecord,
@@ -135,29 +136,6 @@ function extractChatIdsFromToolCalls(toolCalls: readonly HostAgentToolCallInfo[]
     }
   }
   return ids
-}
-
-/**
- * 事件 Turn 结束后、Host 未显式调用 set_task_confirmation_state 时的兜底待确认类别。
- * `task.completed` 采用显式登记制（Opt-in）：子任务阶段性完成不再自动挂「待验收」，
- * 仅当 Host 判断确需用户介入时主动登记；其余高信号异常事件保留自动兜底。
- */
-function confirmationCategoryForEvent(
-  source: HostControlEvent['source'],
-): TaskConfirmationCategory | null {
-  switch (source) {
-    case 'task.decision_needed':
-      return 'decision_needed'
-    case 'task.pr_merged':
-      return 'recycle_confirm'
-    case 'task.delivery_paused':
-      return 'pr_merge'
-    case 'task.ci_failed':
-    case 'task.error':
-      return 'ci_or_error'
-    default:
-      return null
-  }
 }
 
 async function buildReplyInjectionPrefix(
@@ -295,6 +273,7 @@ export async function executeHostTurn(
 
   const touchedConfirmations = new Map<string, 'awaiting_confirmation' | 'resolved'>()
   const archivedChats = new Set<string>()
+  const wokenChats = new Set<string>()
 
   try {
     deps.registerAbort(hostId, abortController)
@@ -360,6 +339,7 @@ export async function executeHostTurn(
       deps.buildToolsBackend({
         onTaskConfirmationTouched: (chatId, st) => touchedConfirmations.set(chatId, st),
         onTaskArchived: chatId => archivedChats.add(chatId),
+        onTaskSent: chatId => wokenChats.add(chatId),
       }),
     )
     const writeToolNames = new Set(
@@ -503,45 +483,18 @@ export async function executeHostTurn(
 
     // 更新待确认 Task 状态机（绑定 reportSeq / 推进 replied -> resolved）
     if (!aborted) {
-      for (const [cid, st] of touchedConfirmations.entries()) {
-        if (st === 'awaiting_confirmation') {
-          deps.confirmations.attachReportSeq(cid, assistantEntry.seq, nowIso)
-        }
-      }
-      if (origin === 'user' && replyTo?.taskRef !== undefined) {
-        const targetCid = replyTo.taskRef.chatId
-        if (touchedConfirmations.get(targetCid) !== 'awaiting_confirmation') {
-          deps.confirmations.resolveIfReplied(targetCid, nowIso)
-        }
-      }
-      if (origin === 'event' && triggerEvents !== undefined) {
-        for (const ev of triggerEvents) {
-          if (ev.chatId === undefined || ev.projectPath === undefined) continue
-          if (archivedChats.has(ev.chatId)) continue
-          const touched = touchedConfirmations.get(ev.chatId)
-          if (touched === 'resolved') continue
-          if (touched === 'awaiting_confirmation') {
-            deps.confirmations.attachReportSeq(ev.chatId, assistantEntry.seq, nowIso)
-            continue
-          }
-          const category = confirmationCategoryForEvent(ev.source)
-          if (category === null) continue
-          deps.confirmations.upsertPending(
-            {
-              taskRef: {
-                chatId: ev.chatId,
-                title: ev.taskTitle ?? ev.chatId,
-                projectPath: ev.projectPath,
-                ...(ev.branch !== undefined ? { branch: ev.branch } : {}),
-              },
-              category,
-              summary: ev.summary,
-              reportSeq: assistantEntry.seq,
-            },
-            nowIso,
-          )
-        }
-      }
+      await reconcileTurnConfirmations({
+        confirmations: deps.confirmations,
+        taskBridge: deps.taskBridge,
+        origin,
+        ...(replyTo !== undefined ? { replyTo } : {}),
+        ...(triggerEvents !== undefined ? { triggerEvents } : {}),
+        touchedConfirmations,
+        archivedChats,
+        wokenChats,
+        reportSeq: assistantEntry.seq,
+        nowIso,
+      })
     }
 
     let finalStats = pruned.stats
