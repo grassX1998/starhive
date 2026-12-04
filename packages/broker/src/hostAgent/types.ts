@@ -1,8 +1,23 @@
 import type {
+  BrokerFeature,
   HostAgentScope,
   HostAgentToolCallInfo,
   HostAgentUsage,
+  WorkspaceRole,
 } from '@starhive/protocol'
+
+export type PeerEffectiveRole = WorkspaceRole | 'revoked' | 'unknown'
+
+export interface PeerCallerInfo {
+  deviceId: string
+  role: PeerEffectiveRole
+  isLocal: boolean
+}
+
+export interface HostAgentRpcCallerContext {
+  peer?: PeerCallerInfo
+  negotiated?: readonly BrokerFeature[]
+}
 
 export type HostTurnOrigin = 'user' | 'event'
 

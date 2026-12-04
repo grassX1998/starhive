@@ -1,6 +1,10 @@
 import type { HostAgentScope } from '@starhive/protocol'
 
 import {
+  buildDeviceControlTools,
+  buildTaskConfirmationStateTool,
+} from './toolsDeviceRemote.js'
+import {
   asEngine,
   asNonEmptyStringRecord,
   asString,
@@ -8,41 +12,14 @@ import {
 } from './toolsShared.js'
 import type { HostToolDefinition } from './types.js'
 
-/** 构建按作用域区分的控制面工具（项目级 Task/提案/决策工具，或设备级跨项目委派工具）。 */
+/** 构建按作用域区分的控制面工具（项目级 Task/提案/决策工具，或设备级本机+跨设备调度工具）。 */
 export function buildScopedControlTools(
   scope: HostAgentScope,
   backend: HostToolsBackend,
+  options: { isRemoteDelegatedTurn?: boolean } = {},
 ): HostToolDefinition[] {
   if (scope.kind === 'device') {
-    return [
-      {
-        name: 'delegate_to_project_host',
-        description: '将针对特定托管项目的用户指令委派给该项目的 Project Host Agent 并返回其答复。',
-        inputSchema: {
-          type: 'object',
-          required: ['projectPath', 'instruction'],
-          properties: {
-            projectPath: { type: 'string' },
-            instruction: { type: 'string' },
-          },
-          additionalProperties: false,
-        },
-        resultKind: 'mutation',
-        allowInEventTurn: false,
-        execute: async (input, ctx) => {
-          if (backend.delegateToProjectHost === undefined) {
-            return { text: '未启用跨项目委派', isError: true }
-          }
-          const projectPath = asString(input.projectPath)
-          const instruction = asString(input.instruction)
-          if (!projectPath || !instruction) {
-            return { text: '缺少必填参数 projectPath/instruction', isError: true }
-          }
-          const res = await backend.delegateToProjectHost(projectPath, instruction, ctx.signal)
-          return { text: res.text, ...(res.ok ? {} : { isError: true }) }
-        },
-      },
-    ]
+    return buildDeviceControlTools(scope, backend, options)
   }
 
   return [
@@ -210,6 +187,7 @@ export function buildScopedControlTools(
         return { text: JSON.stringify(res) }
       },
     },
+    buildTaskConfirmationStateTool(scope, backend, false),
     {
       name: 'approve_proposal',
       description: '用户确认提案后，携带完整诊断上下文与方案派发正式隔离 Worktree 执行任务。',

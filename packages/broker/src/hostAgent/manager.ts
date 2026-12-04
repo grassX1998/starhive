@@ -10,6 +10,7 @@ import type {
   HostAgentProposalApproveResponse,
   HostAgentProposalRejectResponse,
   HostAgentProposalsListResponse,
+  HostAgentQuoteRef,
   HostAgentScope,
   HostAgentSendResponse,
   HostAgentStateBoard,
@@ -27,11 +28,6 @@ import type { GitManager } from '../git/runner.js'
 import { silentLogger, type Logger } from '../log.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import {
-  buildDeterministicSpanSummary,
-  buildPrunedLlmMessages,
-  mergeCompressionSpan,
-} from './contextPruner.js'
-import {
   HostEventBus,
   formatEventBatchSummary,
   type HostControlEvent,
@@ -39,11 +35,10 @@ import {
 } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import { ProposalStore, type CreateProposalInput } from './proposalStore.js'
+import { executeApproveProposal, executeRejectProposal } from './proposalLifecycle.js'
+import { HostRemoteCoordinator, type HostRemoteBridgeOptions } from './remoteCoordinator.js'
 import { dispatchHostAgentRpc, type HostCronBridge } from './rpcDispatch.js'
-import {
-  buildLayer0SystemPrefix,
-  renderLayer2LiveStateBoard,
-} from './stateProjection.js'
+import { formatQuotesPrefix } from './stateProjection.js'
 import {
   HostAgentStore,
   hostIdForScope,
@@ -53,10 +48,15 @@ import {
 import { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import { createHostToolsBackend } from './toolsBackend.js'
-import { executeHostTurn } from './turnRunner.js'
-import type { HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
+import { executeHostTurn, executeManualCompress } from './turnRunner.js'
+import type {
+  HostAgentRpcCallerContext,
+  HostTurnOrigin,
+  LlmStreamRequest,
+  LlmStreamResponse,
+} from './types.js'
 
-export type { HostCronBridge }
+export type { HostCronBridge, HostRemoteBridgeOptions }
 
 const EMPTY_SEQ_SET: ReadonlySet<number> = new Set<number>()
 
@@ -79,12 +79,14 @@ export interface HostAgentManagerOptions {
   logger?: Logger
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
+  remote?: HostRemoteBridgeOptions
 }
 
 export class HostAgentManager {
   readonly store: HostAgentStore
   readonly proposals: ProposalStore
   readonly eventBus: HostEventBus
+  readonly remote: HostRemoteCoordinator
   private readonly taskBridge: HostTaskBridge
   private readonly turnLocks = new KeyedLock()
   /** 独立于 turnLocks，防止 runTurn 内调用 approve_proposal/reject_proposal 自死锁。 */
@@ -108,8 +110,32 @@ export class HostAgentManager {
       listManagedProjects: options.listManagedProjects,
       proposals: this.proposals,
       countEnabledCrons: scope => options.getCronBridge?.()?.countEnabled(scope) ?? 0,
+      getOwnerGuard: () => this.remote?.ownerGuard ?? null,
       ...(options.isIgnoredChat !== undefined ? { isIgnoredChat: options.isIgnoredChat } : {}),
       now: this.now,
+    })
+    this.remote = new HostRemoteCoordinator({
+      brokerRoot: options.brokerRoot,
+      hostname: options.hostname ?? 'local',
+      taskBridge: this.taskBridge,
+      listManagedProjects: options.listManagedProjects,
+      publishControlEvent: ev => this.publishControlEvent(ev),
+      onBoardInvalidated: scope => {
+        void this.pushBoardUpdate(scope)
+      },
+      onRemoteArchived: entry => {
+        this.store.appendArchiveDigest(hostIdForScope({ kind: 'device' }), {
+          at: this.now().toISOString(),
+          kind: 'task',
+          refId: `${entry.deviceId}:${entry.chatId}`,
+          line: `远端任务 [${entry.deviceHostname ?? entry.deviceId}] ${entry.title} (${entry.chatId}) 已归档`,
+        })
+      },
+      delegateLocalHost: (scope, instruction) =>
+        this.sendUserMessageAndWait(scope, instruction, undefined, { isRemoteDelegatedTurn: true }),
+      ...(options.remote !== undefined ? { remote: options.remote } : {}),
+      now: this.now,
+      logger: this.logger,
     })
     this.eventBus = new HostEventBus({
       ...(options.eventCoalesceWindowMs !== undefined
@@ -117,6 +143,21 @@ export class HostAgentManager {
         : {}),
       logger: this.logger,
       onFlush: batch => this.handleEventBatch(batch),
+    })
+  }
+
+  attachRemotePool(): void {
+    this.remote.tracker.ensureAttached()
+  }
+
+  private async pushBoardUpdate(scope: HostAgentScope): Promise<void> {
+    if (this.stopped || !this.isManagedScope(scope)) return
+    const meta = this.ensureMeta(scope)
+    const board = await this.remote.buildEnrichedBoard(meta.scope)
+    this.emit(meta.hostId, meta.scope, { type: 'state_board', board })
+    this.emit(meta.hostId, meta.scope, {
+      type: 'summary_updated',
+      summary: await this.buildSummary(meta, board),
     })
   }
 
@@ -174,7 +215,7 @@ export class HostAgentManager {
     meta: HostAgentMetaRecord,
     existingBoard?: HostAgentStateBoard,
   ): Promise<HostAgentSummary> {
-    const board = existingBoard ?? (await this.taskBridge.buildStateBoard(meta.scope))
+    const board = existingBoard ?? (await this.remote.buildEnrichedBoard(meta.scope))
     const routeRes = this.options.resolveLlmRoute(meta.modelSelection)
     return {
       hostId: meta.hostId,
@@ -213,7 +254,7 @@ export class HostAgentManager {
 
   async getAgent(scopeInput: HostAgentScope): Promise<HostAgentGetResponse> {
     const meta = this.ensureMeta(scopeInput)
-    const board = await this.taskBridge.buildStateBoard(meta.scope)
+    const board = await this.remote.buildEnrichedBoard(meta.scope)
     return {
       summary: await this.buildSummary(meta, board),
       board,
@@ -252,7 +293,7 @@ export class HostAgentManager {
     fromSeq?: number,
   ): Promise<HostAgentSubscribeResponse> {
     const meta = this.ensureMeta(scopeInput)
-    const board = await this.taskBridge.buildStateBoard(meta.scope)
+    const board = await this.remote.buildEnrichedBoard(meta.scope)
     const summary = await this.buildSummary(meta, board)
     const page =
       fromSeq !== undefined
@@ -274,28 +315,35 @@ export class HostAgentManager {
     return { hostId: meta.hostId, entries: page.entries, hasMore: page.hasMore }
   }
 
-  async sendUserMessage(scopeInput: HostAgentScope, text: string): Promise<HostAgentSendResponse> {
+  async sendUserMessage(
+    scopeInput: HostAgentScope,
+    text: string,
+    quotes?: HostAgentQuoteRef[],
+  ): Promise<HostAgentSendResponse> {
     if (this.stopped) throw new Error('HostAgentManager 已停止')
     const meta = this.ensureMeta(scopeInput)
     const entry = this.store.appendTranscriptEntry(meta, {
       at: this.now().toISOString(),
       kind: 'user',
       text,
+      ...(quotes !== undefined && quotes.length > 0 ? { quotes } : {}),
     })
     this.emit(meta.hostId, meta.scope, { type: 'entry_appended', entry })
     this.addPendingSeq(meta.hostId, entry.seq)
-    void this.runTurn(meta.scope, 'user', text, entry.seq).catch(error => {
+    const payload = `${formatQuotesPrefix(quotes)}${text}`
+    void this.runTurn(meta.scope, 'user', payload, entry.seq).catch(error => {
       this.logger.warn(`hostAgent user turn failed (${meta.hostId}): ${String(error)}`)
     })
     return { hostId: meta.hostId, acceptedSeq: entry.seq }
   }
 
-  /** 同步执行一轮用户对话并返回结构化结果（供 Device→Project 委派与测试使用）。 */
+  /** 同步执行一轮用户对话并返回结构化结果（供 Device→Project / 跨设备委派与测试使用）。 */
   async sendUserMessageAndWait(
     scopeInput: HostAgentScope,
     text: string,
     parentSignal?: AbortSignal,
-  ): Promise<{ ok: boolean; text: string }> {
+    turnOptions?: { isRemoteDelegatedTurn?: boolean },
+  ): Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }> {
     if (this.stopped) return { ok: false, text: 'HostAgentManager 已停止' }
     const meta = this.ensureMeta(scopeInput)
     const entry = this.store.appendTranscriptEntry(meta, {
@@ -305,7 +353,7 @@ export class HostAgentManager {
     })
     this.emit(meta.hostId, meta.scope, { type: 'entry_appended', entry })
     this.addPendingSeq(meta.hostId, entry.seq)
-    return this.runTurn(meta.scope, 'user', text, entry.seq, parentSignal)
+    return this.runTurn(meta.scope, 'user', text, entry.seq, parentSignal, turnOptions)
   }
 
   abortTurn(scopeInput: HostAgentScope): void {
@@ -315,47 +363,20 @@ export class HostAgentManager {
 
   async compressNow(scopeInput: HostAgentScope): Promise<HostAgentCompressResponse> {
     const meta = this.ensureMeta(scopeInput)
-    return this.turnLocks.run(meta.hostId, async () => {
-      const entries = this.store.readAllTranscript(meta.hostId)
-      if (entries.length > 4) {
-        const endIdx = Math.max(0, entries.length - 5)
-        const startSeq = entries[0]!.seq
-        const endSeq = entries[endIdx]!.seq
-        const summary = buildDeterministicSpanSummary(entries, startSeq, endSeq)
-        const merged = mergeCompressionSpan(this.store.readCompressions(meta.hostId), {
-          startSeq,
-          endSeq,
-          summary,
-          createdAt: this.now().toISOString(),
-        })
-        this.store.writeCompressions(meta.hostId, merged)
-      }
-      const board = await this.taskBridge.buildStateBoard(meta.scope)
-      const memory = this.store.readMemory(meta.hostId)
-      const digests = this.store.readArchiveDigests(meta.hostId)
-      const pruned = buildPrunedLlmMessages({
-        systemPrefix: buildLayer0SystemPrefix({ scope: meta.scope, memory, archiveDigests: digests }),
-        transcript: entries,
-        compressions: this.store.readCompressions(meta.hostId),
-        liveTailMessage: renderLayer2LiveStateBoard({
-          board,
-          pendingProposals: this.proposals.list(meta.hostId, 'pending'),
-          crons: this.options.getCronBridge?.()?.list(meta.scope).jobs ?? [],
-        }),
-        archiveDigestCount: digests.length,
-        memoryBytes: Buffer.byteLength(memory, 'utf8'),
-        lastCompressedAt: this.now().toISOString(),
-      })
-      const updated = this.store.updateMeta(meta.scope, this.now().toISOString(), cur => ({
-        ...cur,
-        compression: pruned.stats,
-      }))
-      this.emit(updated.hostId, updated.scope, {
-        type: 'summary_updated',
-        summary: await this.buildSummary(updated, board),
-      })
-      return { hostId: updated.hostId, compression: updated.compression }
-    })
+    return this.turnLocks.run(meta.hostId, () =>
+      executeManualCompress(
+        {
+          store: this.store,
+          proposals: this.proposals,
+          buildStateBoard: s => this.remote.buildEnrichedBoard(s),
+          buildSummary: (m, b) => this.buildSummary(m, b),
+          listCrons: s => this.options.getCronBridge?.()?.list(s).jobs ?? [],
+          emit: (id, s, ev) => this.emit(id, s, ev),
+          now: this.now,
+        },
+        meta,
+      ),
+    )
   }
 
   createProposal(input: CreateProposalInput): HostProposal | null {
@@ -382,83 +403,38 @@ export class HostAgentManager {
     return { proposals: this.proposals.list(hostId, status) }
   }
 
+  private proposalLifecycleDeps() {
+    return {
+      proposals: this.proposals,
+      proposalLocks: this.proposalLocks,
+      taskBridge: this.taskBridge,
+      store: this.store,
+      now: this.now,
+      assertManagedScope: (s: HostAgentScope) => this.assertManagedScope(s),
+      ensureMeta: (s: HostAgentScope) => this.ensureMeta(s),
+      buildSummary: (m: HostAgentMetaRecord) => this.buildSummary(m),
+      emit: (id: string, s: HostAgentScope, ev: HostAgentStreamEvent) => this.emit(id, s, ev),
+    }
+  }
+
   /** 带独立锁 + 状态预占（pending → approved → dispatched）防止并发双击重复派发。 */
-  async approveProposal(input: {
+  approveProposal(input: {
     scope: HostAgentScope
     proposalId: string
     userNote?: string
     engine?: HostProposal['suggestedEngine']
     model?: string
   }): Promise<HostAgentProposalApproveResponse> {
-    const scope = this.assertManagedScope(input.scope)
-    const hostId = hostIdForScope(scope)
-
-    const reserved = await this.proposalLocks.run(hostId, async () =>
-      this.proposals.reserveForDispatch(
-        hostId,
-        input.proposalId,
-        this.now().toISOString(),
-        input.userNote,
-      ),
-    )
-
-    let createdTask: { chatId: string; branch?: string }
-    try {
-      createdTask = await this.taskBridge.dispatchApprovedProposal(reserved, {
-        ...(input.userNote !== undefined ? { userNote: input.userNote } : {}),
-        ...(input.engine !== undefined ? { engine: input.engine } : {}),
-        ...(input.model !== undefined ? { model: input.model } : {}),
-      })
-    } catch (error) {
-      await this.proposalLocks.run(hostId, async () => {
-        this.proposals.rollbackToPending(hostId, reserved.id, this.now().toISOString())
-      })
-      throw error
-    }
-
-    const updated = await this.proposalLocks.run(hostId, async () =>
-      this.proposals.markDispatched(
-        hostId,
-        reserved.id,
-        createdTask.chatId,
-        this.now().toISOString(),
-        input.userNote,
-      ),
-    )
-    if (updated === null) throw new Error(`更新提案状态失败：${reserved.id}`)
-    this.store.appendArchiveDigest(hostId, {
-      at: this.now().toISOString(),
-      kind: 'proposal',
-      refId: updated.id,
-      line: `已确认提案「${updated.title}」并派发任务 ${createdTask.chatId}`,
-    })
-    this.emit(hostId, scope, { type: 'proposals_changed', proposals: this.proposals.list(hostId) })
-    const meta = this.ensureMeta(scope)
-    this.emit(hostId, scope, { type: 'summary_updated', summary: await this.buildSummary(meta) })
-    return { proposal: updated, taskChatId: createdTask.chatId }
+    return executeApproveProposal(this.proposalLifecycleDeps(), input)
   }
 
-  async rejectProposal(input: {
+  rejectProposal(input: {
     scope: HostAgentScope
     proposalId: string
     reason?: string
     dismissPermanently?: boolean
   }): Promise<HostAgentProposalRejectResponse> {
-    const scope = this.assertManagedScope(input.scope)
-    const hostId = hostIdForScope(scope)
-    const updated = await this.proposalLocks.run(hostId, async () =>
-      this.proposals.markRejected(hostId, input.proposalId, this.now().toISOString(), {
-        ...(input.reason !== undefined ? { reason: input.reason } : {}),
-        ...(input.dismissPermanently !== undefined
-          ? { dismissPermanently: input.dismissPermanently }
-          : {}),
-      }),
-    )
-    if (updated === null) throw new Error(`未找到提案：${input.proposalId}`)
-    this.emit(hostId, scope, { type: 'proposals_changed', proposals: this.proposals.list(hostId) })
-    const meta = this.ensureMeta(scope)
-    this.emit(hostId, scope, { type: 'summary_updated', summary: await this.buildSummary(meta) })
-    return { proposal: updated }
+    return executeRejectProposal(this.proposalLifecycleDeps(), input)
   }
 
   onChatEvent(body: BrokerEvtBody<'chat.event'>): void {
@@ -500,16 +476,24 @@ export class HostAgentManager {
   private async handleEventBatch(batch: HostEventBatch): Promise<void> {
     if (this.stopped || !this.isManagedScope(batch.scope)) return
     const meta = this.ensureMeta(batch.scope)
-    const summaryText = formatEventBatchSummary(batch.events)
+    const filtered = this.remote.filterBatchForLocalWakeup(batch)
+    const board = await this.remote.buildEnrichedBoard(meta.scope)
+    this.emit(meta.hostId, meta.scope, { type: 'state_board', board })
+    if (filtered.suppressedOnly) {
+      this.emit(meta.hostId, meta.scope, {
+        type: 'summary_updated',
+        summary: await this.buildSummary(meta, board),
+      })
+      return
+    }
+    const summaryText = formatEventBatchSummary(filtered.wakeEvents)
     const entry = this.store.appendTranscriptEntry(meta, {
       at: this.now().toISOString(),
       kind: 'system_event',
-      source: batch.events[0]?.source ?? 'system',
+      source: filtered.wakeEvents[0]?.source ?? 'system',
       summary: summaryText,
     })
     this.emit(meta.hostId, meta.scope, { type: 'entry_appended', entry })
-    const board = await this.taskBridge.buildStateBoard(meta.scope)
-    this.emit(meta.hostId, meta.scope, { type: 'state_board', board })
 
     const routeRes = this.options.resolveLlmRoute(meta.modelSelection)
     if (!routeRes.ok) {
@@ -533,6 +517,7 @@ export class HostAgentManager {
       store: this.store,
       proposals: this.proposals,
       taskBridge: this.taskBridge,
+      remote: this.remote,
       now: this.now,
       listManagedProjects: this.options.listManagedProjects,
       getCronBridge: () => this.options.getCronBridge?.() ?? null,
@@ -554,7 +539,8 @@ export class HostAgentManager {
     payloadText: string,
     currentSeq: number,
     parentSignal?: AbortSignal,
-  ): Promise<{ ok: boolean; text: string }> {
+    turnOptions?: { isRemoteDelegatedTurn?: boolean },
+  ): Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }> {
     const scope = this.assertManagedScope(scopeInput)
     const hostId = hostIdForScope(scope)
 
@@ -564,7 +550,7 @@ export class HostAgentManager {
           {
             store: this.store,
             proposals: this.proposals,
-            taskBridge: this.taskBridge,
+            buildStateBoard: s => this.remote.buildEnrichedBoard(s),
             now: this.now,
             isStopped: () => this.stopped,
             ensureMeta: s => this.ensureMeta(s),
@@ -590,6 +576,9 @@ export class HostAgentManager {
             payloadText,
             currentSeq,
             ...(parentSignal !== undefined ? { parentSignal } : {}),
+            ...(turnOptions?.isRemoteDelegatedTurn === true
+              ? { isRemoteDelegatedTurn: true }
+              : {}),
           },
         ),
       )
@@ -598,7 +587,11 @@ export class HostAgentManager {
     }
   }
 
-  dispatch(op: string, body: Record<string, unknown>): Promise<unknown> {
+  dispatch(
+    op: string,
+    body: Record<string, unknown>,
+    caller?: HostAgentRpcCallerContext,
+  ): Promise<unknown> {
     if (this.stopped) return Promise.reject(new Error('HostAgentManager 已停止'))
     return dispatchHostAgentRpc(
       {
@@ -607,22 +600,26 @@ export class HostAgentManager {
         configureAgent: input => this.configureAgent(input),
         subscribeAgent: (scope, fromSeq) => this.subscribeAgent(scope, fromSeq),
         getHistory: (scope, beforeSeq, limit) => this.getHistory(scope, beforeSeq, limit),
-        sendUserMessage: (scope, text) => this.sendUserMessage(scope, text),
+        sendUserMessage: (scope, text, quotes) => this.sendUserMessage(scope, text, quotes),
         abortTurn: scope => this.abortTurn(scope),
         compressNow: scope => this.compressNow(scope),
         listProposals: (scope, status) => this.listProposals(scope, status),
         approveProposal: input => this.approveProposal(input),
         rejectProposal: input => this.rejectProposal(input),
+        dispatchRemote: (remoteOp, remoteBody, remoteCaller) =>
+          this.remote.dispatchRemoteRpc(remoteOp, remoteBody, remoteCaller),
         getCronBridge: () => this.options.getCronBridge?.() ?? null,
         emitEvent: (scope, event) => this.emit(hostIdForScope(scope), scope, event),
       },
       op,
       body,
+      caller,
     )
   }
 
   stop(): void {
     this.stopped = true
+    this.remote.stop()
     this.eventBus.stop()
     for (const ctrl of this.activeAborts.values()) {
       ctrl.abort()

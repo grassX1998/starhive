@@ -10,7 +10,7 @@ import { CronScheduler } from '../cron/scheduler.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
-import { HostAgentManager } from './manager.js'
+import { HostAgentManager, type HostRemoteBridgeOptions } from './manager.js'
 import { normalizeProjectPath } from './store.js'
 
 export interface CreateBrokerHostAgentInput {
@@ -21,6 +21,7 @@ export interface CreateBrokerHostAgentInput {
   git: GitManager
   agentConfig: AgentConfigManager | null
   localProjects?: LocalProjectsStore | null
+  remote?: HostRemoteBridgeOptions
   getNegotiated: () => readonly BrokerFeature[]
   sendEvent: (op: 'hostAgent.event', body: BrokerEvtBody<'hostAgent.event'>) => boolean
   onFanoutHostAgentEvent?: (body: BrokerEvtBody<'hostAgent.event'>) => boolean
@@ -61,6 +62,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     onCronEventTrigger: (event, scope) => {
       void cronRef?.triggerByEvent(event, scope)
     },
+    ...(input.remote !== undefined ? { remote: input.remote } : {}),
     logger: input.logger,
   })
 

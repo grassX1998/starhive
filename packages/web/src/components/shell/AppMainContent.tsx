@@ -207,6 +207,11 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                 variant="page"
                 deviceId={activeDeviceTarget.deviceId}
                 device={activeDeviceTarget}
+                devices={ws.devices}
+                projects={ws.projects}
+                {...(state.gatewayInfo?.workspace?.role !== undefined
+                  ? { workspaceRole: state.gatewayInfo.workspace.role }
+                  : {})}
                 scope={DEVICE_HOST_SCOPE}
                 title={activeDeviceTarget.hostname}
                 connection={props.connection}
@@ -214,6 +219,7 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                 sidebarVisible={state.sidebar}
                 onShowSidebar={props.onShowSidebar}
                 onOpenUpdates={props.onOpenUpdates}
+                onOpenProjectChat={props.onOpenProjectChat}
                 onToast={message => props.onToast(message)}
               />
             </Suspense>

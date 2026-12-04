@@ -1,4 +1,9 @@
-import type { DeviceSummary, HostAgentScope, HostProposal } from '@starhive/protocol'
+import type {
+  DeviceSummary,
+  HostAgentScope,
+  HostAgentStateBoard,
+  HostProposal,
+} from '@starhive/protocol'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -25,6 +30,7 @@ const DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 
 function createMockConnection(overrides?: {
   proposals?: HostProposal[]
+  board?: Partial<HostAgentStateBoard>
   subscribeImpl?: (deviceId: string, scope: HostAgentScope) => Promise<unknown>
 }) {
   const listeners = new Set<(ev: ConnectionEvent) => void>()
@@ -67,6 +73,7 @@ function createMockConnection(overrides?: {
           pendingDecisions: [],
           pendingProposalsCount: proposals.filter(p => p.status === 'pending').length,
           enabledCronsCount: 1,
+          ...overrides?.board,
         },
         entries: [],
       }
@@ -177,6 +184,14 @@ function createMockConnection(overrides?: {
     }),
     approveChat: vi.fn(async () => ({})),
     chatAnswer: vi.fn(async () => ({})),
+    interruptChat: vi.fn(async () => ({})),
+    chatHistory: vi.fn(async () => ({
+      events: [
+        { seq: 1, event: { type: 'user_msg', text: '修复鉴权' } },
+        { seq: 2, event: { type: 'text_delta', text: '正在补充测试用例。' } },
+      ],
+      hasMore: false,
+    })),
   } as unknown as UiConnection
 
   return {
@@ -324,5 +339,147 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(screen.getByText('需要升级设备版本')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: '查看版本与更新' }))
     expect(onOpenUpdates).toHaveBeenCalledTimes(1)
+  })
+
+  it('在设备总控页展示远端任务来源徽章、动态路由待决策、Quote Chip 与只读预览抽屉', async () => {
+    const remoteDevice: DeviceSummary = {
+      deviceId: 'dev-2',
+      hostname: 'VM-0-5-ubuntu',
+      os: 'linux',
+      arch: 'x64',
+      version: '0.35.0',
+      status: 'online',
+      lastSeenAt: '2026-04-20T00:00:00.000Z',
+    }
+    const mock = createMockConnection({
+      board: {
+        clusterDevices: [
+          {
+            deviceId: 'dev-1',
+            hostname: 'macbook-pro',
+            isSelf: true,
+            online: true,
+            role: 'root',
+            supportsHostV2: true,
+            canDispatch: true,
+            managedProjectsCount: 2,
+            activeTasksCount: 0,
+            blockedDecisionsCount: 0,
+          },
+          {
+            deviceId: 'dev-2',
+            hostname: 'VM-0-5-ubuntu',
+            isSelf: false,
+            online: true,
+            role: 'trusted',
+            supportsHostV2: true,
+            canDispatch: true,
+            managedProjectsCount: 1,
+            activeTasksCount: 1,
+            blockedDecisionsCount: 1,
+          },
+        ],
+        activeTasks: [
+          {
+            chatId: 'rem123456789',
+            title: '补齐跨节点单测',
+            engine: 'codex',
+            projectPath: '/srv/api',
+            turnState: 'running',
+            deviceId: 'dev-2',
+            deviceHostname: 'VM-0-5-ubuntu',
+            isRemote: true,
+            confirmationState: 'awaiting_user_review',
+            blockedKind: 'approval',
+            blockedSummary: 'shell: pnpm test',
+            updatedAt: '2026-04-20T00:00:00.000Z',
+          },
+        ],
+        pendingDecisions: [
+          {
+            chatId: 'rem123456789',
+            taskTitle: '补齐跨节点单测',
+            projectPath: '/srv/api',
+            kind: 'approval',
+            requestId: 'ap-remote-1',
+            summary: 'shell: pnpm test',
+            options: ['once', 'session', 'reject'],
+            deviceId: 'dev-2',
+            deviceHostname: 'VM-0-5-ubuntu',
+            isRemote: true,
+            createdAt: '2026-04-20T00:00:00.000Z',
+          },
+        ],
+      },
+    })
+    const onOpenProjectChat = vi.fn()
+
+    render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        devices={[ONLINE_DEVICE, remoteDevice]}
+        projects={[{ deviceId: 'dev-2', path: '/srv/api', addedAt: '2026-04-20T00:00:00.000Z' }]}
+        workspaceRole="root"
+        scope={DEVICE_SCOPE}
+        title="macbook-pro"
+        connection={mock.connection}
+        connectionOpen
+        onOpenProjectChat={onOpenProjectChat}
+        onToast={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId('host-agent-active-tasks')).toBeTruthy())
+    expect(screen.getByTestId('host-agent-cluster-pill').textContent).toContain('集群 2/2 在线')
+    expect(screen.getByTestId('host-task-card-rem123456789').textContent).toContain('[VM-0-5-ubuntu]')
+    expect(screen.getByTestId('host-task-card-rem123456789').textContent).toContain('待验收')
+
+    // 1. 远端待决策审批必须路由至 dev-2 而非本机 dev-1
+    fireEvent.click(screen.getByRole('button', { name: '允许本次' }))
+    await waitFor(() =>
+      expect(mock.connection.approveChat).toHaveBeenCalledWith(
+        'dev-2',
+        'rem123456789',
+        'ap-remote-1',
+        'once',
+      ),
+    )
+
+    // 2. 点击「引用」生成 Quote Chip 并随消息结构化透传
+    fireEvent.click(screen.getByRole('button', { name: '引用' }))
+    expect(screen.getByTestId('host-agent-quote-bar').textContent).toContain('@VM-0-5-ubuntu')
+    const textarea = screen.getByLabelText('向 Host Agent 发送消息')
+    fireEvent.change(textarea, { target: { value: '总结这个任务的变更' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() =>
+      expect(mock.hostAgent.send).toHaveBeenCalledWith(
+        'dev-1',
+        DEVICE_SCOPE,
+        '总结这个任务的变更',
+        [
+          expect.objectContaining({
+            kind: 'task',
+            deviceId: 'dev-2',
+            chatId: 'rem123456789',
+          }),
+        ],
+      ),
+    )
+
+    // 3. 点击「预览」打开只读预览抽屉并拉取 dev-2 会话历史
+    const previewBtns = screen.getAllByRole('button', { name: '预览' })
+    fireEvent.click(previewBtns[0]!)
+    await waitFor(() => expect(screen.getByTestId('remote-task-preview-drawer')).toBeTruthy())
+    await waitFor(() =>
+      expect(mock.connection.chatHistory).toHaveBeenCalledWith(
+        'dev-2',
+        'rem123456789',
+        expect.anything(),
+      ),
+    )
+    fireEvent.click(screen.getByRole('button', { name: '打开项目' }))
+    expect(onOpenProjectChat).toHaveBeenCalledWith(expect.stringContaining('dev-2'), 'rem123456789')
   })
 })

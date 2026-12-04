@@ -19,26 +19,51 @@ export function buildHostControlTools(
   scope: HostAgentScope,
   store: HostAgentStore,
   backend: HostToolsBackend,
+  options: { isRemoteDelegatedTurn?: boolean } = {},
 ): HostToolDefinition[] {
+  const allowDeviceId = scope.kind === 'device'
   const tools: HostToolDefinition[] = [
     {
       name: 'list_tasks',
-      description: '列出当前作用域下的活跃任务与待决策状态（通常直接看实时状态板即可）。',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      description: allowDeviceId
+        ? '列出本机或指定远端设备的活跃任务状态（省略 deviceId 查看本机与已追踪远端任务）。'
+        : '列出当前作用域下的活跃任务与待决策状态（通常直接看实时状态板即可）。',
+      inputSchema: allowDeviceId
+        ? {
+            type: 'object',
+            properties: {
+              deviceId: { type: 'string', description: '可选目标设备 ID；省略表示本机+追踪任务' },
+              projectPath: { type: 'string', description: '可选按项目路径过滤' },
+            },
+            additionalProperties: false,
+          }
+        : { type: 'object', properties: {}, additionalProperties: false },
       resultKind: 'snapshot',
       allowInEventTurn: true,
-      execute: async () => {
-        const board = await backend.getStateBoard(scope)
+      execute: async input => {
+        const deviceId = allowDeviceId ? asString(input.deviceId) : undefined
+        const projectPath = allowDeviceId ? asString(input.projectPath) : undefined
+        const board = await backend.getStateBoard(scope, {
+          ...(deviceId !== undefined ? { deviceId } : {}),
+          ...(projectPath !== undefined ? { projectPath } : {}),
+        })
         return { text: JSON.stringify(board.activeTasks, null, 2) }
       },
     },
     {
       name: 'get_task_detail',
-      description: '按需获取单个任务的最新结论、Plan 进度、变更文件与失败 CI 检查。',
+      description: allowDeviceId
+        ? '按需获取本机或指定远端设备单个任务的最新结论、Plan 进度、变更文件与失败 CI 检查。'
+        : '按需获取单个任务的最新结论、Plan 进度、变更文件与失败 CI 检查。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
-        properties: { chatId: { type: 'string', description: '任务 chatId' } },
+        properties: {
+          ...(allowDeviceId
+            ? { deviceId: { type: 'string', description: '可选目标设备 ID；省略表示本机' } }
+            : {}),
+          chatId: { type: 'string', description: '任务 chatId' },
+        },
         additionalProperties: false,
       },
       resultKind: 'detail',
@@ -46,18 +71,32 @@ export function buildHostControlTools(
       execute: async input => {
         const chatId = asString(input.chatId)
         if (chatId === undefined) return { text: '缺少必填参数 chatId', isError: true }
-        const detail = await backend.getTaskDetail(chatId, scope)
+        const deviceId = allowDeviceId ? asString(input.deviceId) : undefined
+        const detail = await backend.getTaskDetail(chatId, scope, deviceId)
         return { text: JSON.stringify(detail, null, 2) }
       },
     },
     {
       name: 'list_pending_decisions',
-      description: '列出当前阻塞在 ask_question 或 approval 的子任务问题与可选项。',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      description: allowDeviceId
+        ? '列出本机或指定远端设备当前阻塞在 ask_question 或 approval 的子任务问题与可选项。'
+        : '列出当前阻塞在 ask_question 或 approval 的子任务问题与可选项。',
+      inputSchema: allowDeviceId
+        ? {
+            type: 'object',
+            properties: {
+              deviceId: { type: 'string', description: '可选目标设备 ID；省略表示本机+追踪待决策' },
+            },
+            additionalProperties: false,
+          }
+        : { type: 'object', properties: {}, additionalProperties: false },
       resultKind: 'snapshot',
       allowInEventTurn: true,
-      execute: async () => {
-        const board = await backend.getStateBoard(scope)
+      execute: async input => {
+        const deviceId = allowDeviceId ? asString(input.deviceId) : undefined
+        const board = await backend.getStateBoard(scope, {
+          ...(deviceId !== undefined ? { deviceId } : {}),
+        })
         return { text: JSON.stringify(board.pendingDecisions, null, 2) }
       },
     },
@@ -324,6 +363,6 @@ export function buildHostControlTools(
     },
   ]
 
-  tools.push(...buildScopedControlTools(scope, backend))
+  tools.push(...buildScopedControlTools(scope, backend, options))
   return tools
 }

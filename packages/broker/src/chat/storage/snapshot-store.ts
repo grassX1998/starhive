@@ -353,6 +353,8 @@ export function buildChatSummary(
   if (meta.archiveReason !== undefined) summary.archiveReason = meta.archiveReason
   if (meta.parentTask !== undefined) summary.parentTask = meta.parentTask
   if (meta.subtasks !== undefined && meta.subtasks.length > 0) summary.subtasks = meta.subtasks
+  if (meta.orchestrator !== undefined) summary.orchestrator = meta.orchestrator
+  if (meta.confirmationState !== undefined) summary.confirmationState = meta.confirmationState
   if (options.hostAlive && meta.closedAt === undefined) {
     const { runningSubagents, runningBgTasks } = countRunningTasks(state.runningTools, turnState)
     if (runningSubagents > 0) summary.runningSubagents = runningSubagents

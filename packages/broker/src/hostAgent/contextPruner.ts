@@ -12,6 +12,8 @@ import {
 import type { LlmMessage } from './types.js'
 
 const SNAPSHOT_TOOL_NAMES = new Set([
+  'list_devices',
+  'list_projects',
   'list_tasks',
   'list_pending_decisions',
   'list_proposals',

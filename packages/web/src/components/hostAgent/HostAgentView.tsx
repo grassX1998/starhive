@@ -1,19 +1,38 @@
-import type { DeviceSummary, HostAgentScope } from '@starhive/protocol'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import type {
+  DeviceSummary,
+  HostAgentPendingDecision,
+  HostAgentQuoteRef,
+  HostAgentScope,
+  HostAgentTaskDigest,
+  Project,
+  WorkspaceRole,
+} from '@starhive/protocol'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
-import { MarkdownView } from '../chat/MarkdownView'
+import { projectKey } from '../../state/projects'
+import { ActiveTasksStrip } from './ActiveTasksStrip'
+import { ClusterDevicesPopover } from './ClusterDevicesPopover'
 import { DecisionBar } from './DecisionBar'
 import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
+import { HostAgentHeaderMenu } from './HostAgentHeaderMenu'
+import { HostAgentMessageList } from './HostAgentMessageList'
 import styles from './HostAgentView.module.css'
 import { ProposalPanel } from './ProposalPanel'
+import {
+  RemoteTaskPreviewDrawer,
+  type RemoteTaskPreviewTarget,
+} from './RemoteTaskPreviewDrawer'
 import { useHostAgentSession } from './useHostAgentSession'
 
 export interface HostAgentViewProps {
   variant: 'column' | 'page'
   deviceId: string
   device: DeviceSummary | undefined
+  devices?: readonly DeviceSummary[]
+  projects?: readonly Project[]
+  workspaceRole?: WorkspaceRole
   scope: HostAgentScope
   title: string
   connection: UiConnection | null
@@ -22,6 +41,7 @@ export interface HostAgentViewProps {
   onShowSidebar?: () => void
   onOpenUpdates?: () => void
   onOpenFile?: (path: string, line?: number) => void
+  onOpenProjectChat?: (projectKey: string, chatId: string) => void
   onToast: (message: string) => void
 }
 
@@ -33,15 +53,22 @@ function formatCompactTokens(tokens: number): string {
 /**
  * 嵌入式极简 Host Agent 对话视图：
  * - `column`：直接嵌入项目工作区左侧对话列（Project Host Agent）；
- * - `page`：直接嵌入主内容区（Device Host Agent）；
- * - 主体以对话为主，待决策/待审提案按需内联浮现，定时任务/长期记忆/上下文压缩收进右上角轻量菜单。
+ * - `page`：直接嵌入主内容区（Device Host Agent，含集群态势、活跃任务卡、跨设备待决策、Quote Chip 与只读预览抽屉）。
  */
 export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const [draftText, setDraftText] = useState('')
-  const [menuOpen, setMenuOpen] = useState(false)
+  const [quotes, setQuotes] = useState<HostAgentQuoteRef[]>([])
+  const [previewTarget, setPreviewTarget] = useState<RemoteTaskPreviewTarget | null>(null)
   const [extrasModal, setExtrasModal] = useState<HostAgentExtrasKind | null>(null)
   const bodyEndRef = useRef<HTMLDivElement | null>(null)
-  const menuRef = useRef<HTMLDivElement | null>(null)
+
+  const deviceById = useMemo(() => {
+    const map = new Map<string, DeviceSummary>()
+    if (props.device !== undefined) map.set(props.device.deviceId, props.device)
+    for (const d of props.devices ?? []) map.set(d.deviceId, d)
+    return map
+  }, [props.device, props.devices])
+  const canRemoteWrite = props.workspaceRole !== 'untrusted'
 
   const online = props.device?.status === 'online'
   const ready = props.connection !== null && props.connectionOpen && online
@@ -55,38 +82,87 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   })
 
   useEffect(() => {
-    setMenuOpen(false)
     setExtrasModal(null)
+    setQuotes([])
+    setPreviewTarget(null)
   }, [props.deviceId, props.scope])
 
   useEffect(() => {
     bodyEndRef.current?.scrollIntoView?.({ behavior: 'smooth' })
   }, [state.entries.length, state.streamingText])
 
-  useEffect(() => {
-    if (!menuOpen) return
-    const onPointerDown = (event: MouseEvent): void => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        setMenuOpen(false)
-      }
-    }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setMenuOpen(false)
-    }
-    window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [menuOpen])
-
   const conn = props.connection
   const isRunning = state.summary?.turnState === 'running'
   const actionDisabled = !ready || state.loading || state.busyAction || state.unsupported
+  const activeTasks = state.board?.activeTasks ?? []
   const pendingDecisions = state.board?.pendingDecisions ?? []
+  const clusterDevices = state.board?.clusterDevices ?? []
   const pendingProposals = state.proposals.filter(item => item.status === 'pending')
   const enabledCronsCount = state.crons.filter(item => item.enabled).length
+
+  const appendQuote = (ref: HostAgentQuoteRef): void => {
+    setQuotes(prev => {
+      const k = `${ref.kind}:${ref.deviceId ?? props.deviceId}:${ref.chatId}:${ref.requestId ?? ''}`
+      if (
+        prev.some(
+          item =>
+            `${item.kind}:${item.deviceId ?? props.deviceId}:${item.chatId}:${item.requestId ?? ''}` === k,
+        )
+      ) {
+        return prev
+      }
+      return [...prev.slice(-4), ref]
+    })
+  }
+
+  const openTaskInWorkspace = (targetDeviceId: string, projPath: string, chatId: string): void => {
+    if (!props.onOpenProjectChat) {
+      props.onToast('当前视图不支持跳转工作区，请使用只读预览')
+      return
+    }
+    const targetKey = projectKey(targetDeviceId, projPath)
+    const registered =
+      props.projects?.some(p => projectKey(p.deviceId, p.path) === targetKey) ?? true
+    if (!registered) {
+      props.onToast('目标项目尚未加入侧栏项目列表，请先在只读预览中查看')
+      return
+    }
+    setPreviewTarget(null)
+    props.onOpenProjectChat(targetKey, chatId)
+  }
+
+  const openTaskPreview = (task: HostAgentTaskDigest): void => {
+    const targetDeviceId = task.deviceId ?? props.deviceId
+    const isRemote = task.isRemote === true || targetDeviceId !== props.deviceId
+    setPreviewTarget({
+      deviceId: targetDeviceId,
+      deviceHostname:
+        deviceById.get(targetDeviceId)?.hostname ?? task.deviceHostname ?? targetDeviceId.slice(0, 8),
+      isRemote,
+      chatId: task.chatId,
+      projectPath: task.projectPath,
+      title: task.title,
+      engine: task.engine,
+    })
+  }
+
+  const openDecisionPreview = (dec: HostAgentPendingDecision): void => {
+    const targetDeviceId = dec.deviceId ?? props.deviceId
+    const matched = activeTasks.find(
+      t => t.chatId === dec.chatId && (t.deviceId ?? props.deviceId) === targetDeviceId,
+    )
+    const isRemote = dec.isRemote === true || targetDeviceId !== props.deviceId
+    setPreviewTarget({
+      deviceId: targetDeviceId,
+      deviceHostname:
+        deviceById.get(targetDeviceId)?.hostname ?? dec.deviceHostname ?? targetDeviceId.slice(0, 8),
+      isRemote,
+      chatId: dec.chatId,
+      projectPath: dec.projectPath,
+      title: dec.taskTitle,
+      engine: matched?.engine ?? 'claude',
+    })
+  }
 
   const selectedModelValue =
     state.summary?.modelSelection.providerId && state.summary?.modelSelection.model
@@ -96,10 +172,18 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const handleSend = async (): Promise<void> => {
     const text = draftText.trim()
     if (!conn || !ready || !text) return
+    const payloadQuotes = quotes.length > 0 ? [...quotes] : undefined
     const ok = await state.runAction(async () => {
-      await conn.hostAgent.send(props.deviceId, props.scope, text)
+      if (payloadQuotes !== undefined) {
+        await conn.hostAgent.send(props.deviceId, props.scope, text, payloadQuotes)
+      } else {
+        await conn.hostAgent.send(props.deviceId, props.scope, text)
+      }
     })
-    if (ok) setDraftText('')
+    if (ok) {
+      setDraftText('')
+      setQuotes([])
+    }
   }
 
   const handleApproveProposal = async (
@@ -156,238 +240,131 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           <Icon name="agent" />
           <span className={styles.headerName}>{props.title}</span>
           <span className={styles.roleTag}>Host Agent</span>
+          {props.variant === 'page' && props.workspaceRole !== undefined ? (
+            <span className={styles.metaPill}>
+              {props.workspaceRole === 'untrusted' ? '只读成员' : props.workspaceRole}
+            </span>
+          ) : null}
           {isRunning ? <span className={styles.runningDot} title="思考中" /> : null}
         </div>
 
-        <div className={styles.menuAnchor} ref={menuRef}>
-          <button
-            type="button"
-            className={styles.menuTrigger}
-            aria-label="Host Agent 选项"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            disabled={!ready || state.unsupported}
-            onClick={() => setMenuOpen(open => !open)}
-          >
-            <span>···</span>
-            {enabledCronsCount > 0 ? (
-              <span className={styles.menuBadge} title={`${enabledCronsCount} 个定时任务启用中`}>
-                {enabledCronsCount}
-              </span>
-            ) : null}
-          </button>
-
-          {menuOpen ? (
-            <div className={styles.popover} role="menu" data-testid="host-agent-menu">
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.popoverItem}
-                onClick={() => {
-                  setMenuOpen(false)
-                  setExtrasModal('crons')
-                }}
-              >
-                <span>定时任务</span>
-                <span className={styles.popoverMeta}>{state.crons.length}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.popoverItem}
-                onClick={() => {
-                  setMenuOpen(false)
-                  setExtrasModal('memory')
-                }}
-              >
-                <span>长期记忆 (memory.md)</span>
-                <span className={styles.popoverMeta}>
-                  {state.memoryDraft.trim().length > 0 ? '已配置' : '空'}
-                </span>
-              </button>
-              {state.proposals.length > 0 ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.popoverItem}
-                  onClick={() => {
-                    setMenuOpen(false)
-                    setExtrasModal('proposals')
-                  }}
-                >
-                  <span>全部提案</span>
-                  <span className={styles.popoverMeta}>{state.proposals.length}</span>
-                </button>
-              ) : null}
-              <div className={styles.popoverDivider} />
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.popoverItem}
-                disabled={actionDisabled || isRunning}
-                onClick={() => {
-                  setMenuOpen(false)
-                  if (!conn) return
-                  void state.runAction(async isStillCurrent => {
-                    const res = await conn.hostAgent.compress(props.deviceId, props.scope)
-                    if (isStillCurrent()) {
-                      state.setSummary(prev =>
-                        prev ? { ...prev, compression: res.compression } : prev,
-                      )
-                      props.onToast(
-                        `已压缩上下文，当前约 ${formatCompactTokens(res.compression.estimatedTokens)} tokens`,
-                      )
-                    }
-                  })
-                }}
-              >
-                <span>压缩上下文</span>
-                <span className={styles.popoverMeta}>
-                  {formatCompactTokens(state.summary?.compression.estimatedTokens ?? 0)} /{' '}
-                  {formatCompactTokens(state.summary?.compression.hardBudgetTokens ?? 24000)}
-                </span>
-              </button>
-            </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {props.variant === 'page' && clusterDevices.length > 1 ? (
+            <ClusterDevicesPopover devices={clusterDevices} />
           ) : null}
+          <HostAgentHeaderMenu
+            disabled={!ready || state.unsupported}
+            actionDisabled={actionDisabled}
+            isRunning={isRunning}
+            enabledCronsCount={enabledCronsCount}
+            cronsCount={state.crons.length}
+            memoryNonEmpty={state.memoryDraft.trim().length > 0}
+            proposalsCount={state.proposals.length}
+            summary={state.summary}
+            onOpenExtras={setExtrasModal}
+            onCompress={() => {
+              if (!conn) return
+              void state.runAction(async isStillCurrent => {
+                const res = await conn.hostAgent.compress(props.deviceId, props.scope)
+                if (isStillCurrent()) {
+                  state.setSummary(prev =>
+                    prev ? { ...prev, compression: res.compression } : prev,
+                  )
+                  props.onToast(
+                    `已压缩上下文，当前约 ${formatCompactTokens(res.compression.estimatedTokens)} tokens`,
+                  )
+                }
+              })
+            }}
+          />
         </div>
       </div>
 
-      <div className={styles.messages} data-testid="host-agent-messages">
-        {!online ? (
-          <div className={styles.empty}>
-            <div className={styles.emptyTitle}>设备离线</div>
-            <div className={styles.emptyHint}>
-              {props.device?.hostname ?? props.deviceId} 当前离线，恢复连接后即可与 Host Agent 对话。
-            </div>
-          </div>
-        ) : state.unsupported ? (
-          <div className={styles.empty}>
-            <div className={styles.emptyTitle}>需要升级设备版本</div>
-            <div className={styles.emptyHint}>
-              当前设备的 broker 尚未支持 Host Agent（hostAgent.v1），升级后即可直接对话编排任务。
-            </div>
-            {props.onOpenUpdates ? (
-              <div className={styles.emptyActions}>
-                <button type="button" className={styles.btn} onClick={props.onOpenUpdates}>
-                  查看版本与更新
-                </button>
-              </div>
-            ) : null}
-          </div>
-        ) : (
-          <>
-            {state.errorMsg ? <div className={styles.msgError}>{state.errorMsg}</div> : null}
+      {online && !state.unsupported && activeTasks.length > 0 ? (
+        <ActiveTasksStrip
+          currentDeviceId={props.deviceId}
+          tasks={activeTasks}
+          deviceById={deviceById}
+          canRemoteWrite={canRemoteWrite}
+          disabled={actionDisabled}
+          onPreviewTask={openTaskPreview}
+          onOpenTask={task =>
+            openTaskInWorkspace(task.deviceId ?? props.deviceId, task.projectPath, task.chatId)
+          }
+          onQuoteTask={task =>
+            appendQuote({
+              kind: 'task',
+              ...(task.deviceId !== undefined ? { deviceId: task.deviceId } : {}),
+              ...(task.deviceHostname !== undefined ? { deviceHostname: task.deviceHostname } : {}),
+              chatId: task.chatId,
+              projectPath: task.projectPath,
+              title: task.title,
+            })
+          }
+          onStopTask={async task => {
+            if (!conn) return
+            const targetId = task.deviceId ?? props.deviceId
+            await state.runAction(async () => {
+              await conn.interruptChat(targetId, task.chatId)
+              await state.reloadAll()
+            }, '已发送停止指令')
+          }}
+        />
+      ) : null}
 
-            {state.loading && state.entries.length === 0 ? (
-              <div className={styles.empty}>
-                <div className={styles.emptyHint}>正在连接 Host Agent…</div>
-              </div>
-            ) : null}
-
-            {!state.loading && state.entries.length === 0 && !state.streamingText ? (
-              <div className={styles.empty}>
-                <div className={styles.emptyTitle}>{props.title}</div>
-                <div className={styles.emptyHint}>
-                  {props.scope.kind === 'device'
-                    ? '当前设备的 Host Agent，可直接统筹跨项目任务、查看进度或委派指令。'
-                    : '当前项目的 Host Agent，可直接派发隔离任务、汇总阻塞决策与巡检提案。'}
-                </div>
-              </div>
-            ) : null}
-
-            {state.entries.map(entry => {
-              if (entry.kind === 'user') {
-                return (
-                  <div key={entry.seq} className={styles.msgUser}>
-                    {entry.text}
-                  </div>
-                )
-              }
-              if (entry.kind === 'system_event') {
-                return (
-                  <div key={entry.seq} className={styles.msgEvent}>
-                    [{entry.source}] {entry.summary}
-                  </div>
-                )
-              }
-              if (entry.kind === 'error') {
-                return (
-                  <div key={entry.seq} className={styles.msgError}>
-                    {entry.message}
-                  </div>
-                )
-              }
-              return (
-                <div key={entry.seq} className={styles.msgAssistant}>
-                  <MarkdownView
-                    text={entry.text}
-                    {...(baseDir !== undefined ? { baseDir } : {})}
-                    {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
-                  />
-                  {entry.toolCalls && entry.toolCalls.length > 0 ? (
-                    <details className={styles.toolDetails}>
-                      <summary>已调用 {entry.toolCalls.length} 个控制面工具</summary>
-                      <div className={styles.toolList} style={{ marginTop: 6 }}>
-                        {entry.toolCalls.map(tc => (
-                          <span key={tc.callId} className={styles.toolChip}>
-                            {tc.isError ? '✕' : '✓'} {tc.name}
-                          </span>
-                        ))}
-                      </div>
-                    </details>
-                  ) : null}
-                </div>
-              )
-            })}
-
-            {state.streamingText || state.liveTools.length > 0 ? (
-              <div className={styles.msgAssistant} data-testid="host-agent-streaming">
-                {state.liveTools.length > 0 ? (
-                  <div className={styles.toolList}>
-                    {state.liveTools.map(tool => (
-                      <span key={tool.callId} className={styles.toolChip}>
-                        {tool.done ? (tool.isError ? '✕' : '✓') : '…'} {tool.name}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-                {state.streamingText ? (
-                  <MarkdownView
-                    text={state.streamingText}
-                    {...(baseDir !== undefined ? { baseDir } : {})}
-                    {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
-                  />
-                ) : (
-                  <span className={styles.muted}>正在处理…</span>
-                )}
-              </div>
-            ) : null}
-
-            <div ref={bodyEndRef} />
-          </>
-        )}
-      </div>
+      <HostAgentMessageList
+        online={online}
+        unsupported={state.unsupported}
+        loading={state.loading}
+        errorMsg={state.errorMsg}
+        deviceId={props.deviceId}
+        device={props.device}
+        scope={props.scope}
+        title={props.title}
+        {...(baseDir !== undefined ? { baseDir } : {})}
+        entries={state.entries}
+        streamingText={state.streamingText}
+        liveTools={state.liveTools}
+        bodyEndRef={bodyEndRef}
+        {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
+        {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+      />
 
       {online && !state.unsupported && (pendingDecisions.length > 0 || pendingProposals.length > 0) ? (
         <div className={styles.inlineDock} data-testid="host-agent-inline-dock">
           <DecisionBar
+            currentDeviceId={props.deviceId}
             decisions={pendingDecisions}
+            deviceById={deviceById}
+            canRemoteWrite={canRemoteWrite}
             disabled={actionDisabled}
-            onAnswerApproval={(chatId, requestId, decision) =>
+            onAnswerApproval={(targetDeviceId, chatId, requestId, decision) =>
               state.runAction(async () => {
                 if (!conn) return
-                await conn.approveChat(props.deviceId, chatId, requestId, decision)
+                await conn.approveChat(targetDeviceId, chatId, requestId, decision)
                 await state.reloadAll()
               }, '已转发审批决策')
             }
-            onAnswerQuestion={(chatId, requestId, questionKey, answerValue) =>
+            onAnswerQuestion={(targetDeviceId, chatId, requestId, questionKey, answerValue) =>
               state.runAction(async () => {
                 if (!conn) return
-                await conn.chatAnswer(props.deviceId, chatId, requestId, {
+                await conn.chatAnswer(targetDeviceId, chatId, requestId, {
                   answers: { [questionKey]: [answerValue] },
                 })
                 await state.reloadAll()
               }, '已转发回复')
+            }
+            onPreviewDecision={openDecisionPreview}
+            onQuoteDecision={dec =>
+              appendQuote({
+                kind: 'decision',
+                ...(dec.deviceId !== undefined ? { deviceId: dec.deviceId } : {}),
+                ...(dec.deviceHostname !== undefined ? { deviceHostname: dec.deviceHostname } : {}),
+                chatId: dec.chatId,
+                projectPath: dec.projectPath,
+                title: dec.taskTitle,
+                requestId: dec.requestId,
+              })
             }
           />
           {pendingProposals.length > 0 ? (
@@ -404,6 +381,31 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
 
       <div className={styles.composerWrap}>
         <div className={styles.composerBox}>
+          {quotes.length > 0 ? (
+            <div className={styles.quoteBar} data-testid="host-agent-quote-bar">
+              {quotes.map((q, idx) => {
+                const hostLabel =
+                  q.deviceId !== undefined && q.deviceId !== props.deviceId
+                    ? deviceById.get(q.deviceId)?.hostname ?? q.deviceHostname ?? q.deviceId.slice(0, 8)
+                    : '本机'
+                return (
+                  <span key={`${q.chatId}:${q.requestId ?? idx}`} className={styles.quoteChip}>
+                    <span>
+                      @{hostLabel} · {q.title ?? q.chatId}
+                    </span>
+                    <button
+                      type="button"
+                      className={styles.quoteRemove}
+                      aria-label={`移除引用 ${q.title ?? q.chatId}`}
+                      onClick={() => setQuotes(prev => prev.filter((_, i) => i !== idx))}
+                    >
+                      ×
+                    </button>
+                  </span>
+                )
+              })}
+            </div>
+          ) : null}
           <textarea
             aria-label="向 Host Agent 发送消息"
             className={styles.composerInput}
@@ -416,7 +418,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
                 : state.unsupported
                   ? '升级设备 broker 后可用'
                   : props.scope.kind === 'device'
-                    ? '向设备 Host Agent 下达指令…（Enter 发送，Shift+Enter 换行）'
+                    ? '向设备 Host Agent 下达指令（可调度集群在线设备）…（Enter 发送，Shift+Enter 换行）'
                     : '向项目 Host Agent 下达指令…（Enter 发送，Shift+Enter 换行）'
             }
             onChange={event => setDraftText(event.target.value)}
@@ -543,6 +545,34 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           onApproveProposal={handleApproveProposal}
           onRejectProposal={handleRejectProposal}
           onClose={() => setExtrasModal(null)}
+        />
+      ) : null}
+
+      {previewTarget !== null ? (
+        <RemoteTaskPreviewDrawer
+          target={previewTarget}
+          connection={props.connection}
+          connectionOpen={props.connectionOpen}
+          online={!previewTarget.isRemote || deviceById.get(previewTarget.deviceId)?.status !== 'offline'}
+          onClose={() => setPreviewTarget(null)}
+          onQuote={() => {
+            appendQuote({
+              kind: 'task',
+              deviceId: previewTarget.deviceId,
+              deviceHostname: previewTarget.deviceHostname,
+              chatId: previewTarget.chatId,
+              projectPath: previewTarget.projectPath,
+              title: previewTarget.title,
+            })
+            setPreviewTarget(null)
+          }}
+          onOpenProject={() =>
+            openTaskInWorkspace(
+              previewTarget.deviceId,
+              previewTarget.projectPath,
+              previewTarget.chatId,
+            )
+          }
         />
       ) : null}
     </>

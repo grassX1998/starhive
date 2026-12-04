@@ -38,9 +38,12 @@ function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_REQUEST_T
     case 'task.create':
     case 'hostAgent.proposals.approve':
     case 'hostAgent.cron.runNow':
+    case 'hostAgent.remote.taskCreate':
+    case 'hostAgent.remote.delegate':
       return Math.max(base, 180_000)
     case 'task.archive':
     case 'subtask.archive':
+    case 'hostAgent.remote.taskArchive':
     case 'git.worktreeRemove':
     case 'git.worktreeCreate':
     case 'git.fetch':
@@ -100,6 +103,7 @@ export class MeshPeerRouter implements PeerRouter {
 
     this.localSession = this.runtime.createSession({
       peerDeviceId: this.selfDeviceId,
+      isLocal: true,
       negotiated: BROKER_FEATURES,
       sink: {
         sendEvent: <Op extends BrokerEvtOp>(op: Op, body: BrokerEvtBody<Op>): boolean => {

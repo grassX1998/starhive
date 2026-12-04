@@ -12,6 +12,12 @@ import {
   cronRunRecordSchema,
 } from './cron.js'
 import { engineNameSchema } from './engines.js'
+import {
+  hostAgentDeviceOverviewSchema,
+  hostAgentQuoteRefSchema,
+  taskConfirmationStateSchema,
+  taskOrchestratorRefSchema,
+} from './hostAgentShared.js'
 
 /**
  * Starhive Host Agent 协议定义（hostAgent.v1）。
@@ -82,6 +88,11 @@ export const hostAgentTaskDigestSchema = z
     deliveryPhase: z.string().max(64).optional(),
     blockedKind: z.enum(['question', 'approval']).optional(),
     blockedSummary: z.string().max(500).optional(),
+    deviceId: nonEmptyStringSchema.max(128).optional(),
+    deviceHostname: nonEmptyStringSchema.max(200).optional(),
+    isRemote: z.boolean().optional(),
+    confirmationState: taskConfirmationStateSchema.optional(),
+    orchestrator: taskOrchestratorRefSchema.optional(),
     updatedAt: timestampSchema,
   })
   .strict()
@@ -108,6 +119,9 @@ export const hostAgentPendingDecisionSchema = z
     questionOptions: z.array(hostAgentQuestionOptionSchema).max(16).optional(),
     allowOther: z.boolean().optional(),
     multiQuestion: z.boolean().optional(),
+    deviceId: nonEmptyStringSchema.max(128).optional(),
+    deviceHostname: nonEmptyStringSchema.max(200).optional(),
+    isRemote: z.boolean().optional(),
     createdAt: timestampSchema,
   })
   .strict()
@@ -172,6 +186,7 @@ export const hostAgentStateBoardSchema = z
     pendingProposalsCount: z.number().int().nonnegative(),
     enabledCronsCount: z.number().int().nonnegative(),
     projectOverviews: z.array(hostAgentProjectOverviewSchema).max(200).optional(),
+    clusterDevices: z.array(hostAgentDeviceOverviewSchema).max(64).optional(),
   })
   .strict()
 
@@ -243,6 +258,7 @@ export const hostAgentTranscriptEntrySchema = z.discriminatedUnion('kind', [
       at: timestampSchema,
       kind: z.literal('user'),
       text: z.string().max(32_000),
+      quotes: z.array(hostAgentQuoteRefSchema).max(8).optional(),
     })
     .strict(),
   z
@@ -440,6 +456,7 @@ export const hostAgentSendBodySchema = z
   .object({
     scope: hostAgentScopeSchema,
     text: nonEmptyStringSchema.max(32_000),
+    quotes: z.array(hostAgentQuoteRefSchema).max(8).optional(),
   })
   .strict()
 export const hostAgentSendResponseSchema = z

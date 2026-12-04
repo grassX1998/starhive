@@ -42,6 +42,7 @@ import type { ExecManager } from '../exec.js'
 import type { FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
+import type { PeerCallerInfo } from '../hostAgent/types.js'
 import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
@@ -86,6 +87,7 @@ export interface BrokerDispatchContext {
   toolsEnv?: NodeJS.ProcessEnv
   logger: Logger
   negotiated: readonly BrokerFeature[]
+  peer?: PeerCallerInfo
   chatCapable: boolean
   exec: ExecManager
   tmux: TmuxManager
@@ -635,7 +637,10 @@ export async function dispatchBrokerRequest(
         if (ctx.hostAgent === null || ctx.hostAgent === undefined || !hasHostAgentV1(ctx.negotiated)) {
           throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.v1 negotiation`)
         }
-        return ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
+        return ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>, {
+          ...(ctx.peer !== undefined ? { peer: ctx.peer } : {}),
+          negotiated: ctx.negotiated,
+        })
       }
       throw new BrokerRequestError('BAD_REQUEST', `unsupported broker op: ${frame.op}`)
   }

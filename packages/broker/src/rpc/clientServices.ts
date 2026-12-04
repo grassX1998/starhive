@@ -38,7 +38,7 @@ import { createExecManager, type ExecManager } from '../exec.js'
 import { createFsManager, type FsManager } from '../fs.js'
 import type { CronScheduler } from '../cron/scheduler.js'
 import { createGitManager, GitError, type GitManager } from '../git/runner.js'
-import type { HostAgentManager } from '../hostAgent/manager.js'
+import type { HostAgentManager, HostRemoteBridgeOptions } from '../hostAgent/manager.js'
 import { createBrokerHostAgentAndCron } from '../hostAgent/wireBroker.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
@@ -109,6 +109,7 @@ export interface CreateBrokerServicesParams {
   root: string | null
   localProjects?: LocalProjectsStore | null
   getMeshPeerPool?: () => MeshSubtaskPeerPool | null
+  hostAgentRemote?: HostRemoteBridgeOptions
   /** Zero-Hub：优先从本机 WorkspaceBlobStore 读取内容寻址 blob，脱离 Hub blobGet。 */
   getWorkspaceBlob?: (sha256: string) => Buffer | undefined
   tmuxManaged: boolean
@@ -633,6 +634,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     root, getChat: () => chatRef, git, agentConfig, logger,
     localProjects: params.localProjects ?? null, getNegotiated: params.getNegotiated, sendEvent: params.sendEvent,
     ...(params.hostname !== undefined ? { hostname: params.hostname } : {}),
+    ...(params.hostAgentRemote !== undefined ? { remote: params.hostAgentRemote } : {}),
     ...(params.onFanoutHostAgentEvent !== undefined ? { onFanoutHostAgentEvent: params.onFanoutHostAgentEvent } : {}),
   })
   const hostAgent = hostBundle?.hostAgent ?? null

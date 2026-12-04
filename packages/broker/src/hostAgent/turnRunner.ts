@@ -5,6 +5,7 @@ import type {
   HostAgentStateBoard,
   HostAgentStreamEvent,
   HostAgentSummary,
+  HostAgentToolCallInfo,
   HostAgentTurnState,
   HostProposal,
 } from '@starhive/protocol'
@@ -24,14 +25,33 @@ import {
   renderLayer2LiveStateBoard,
 } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
-import type { HostTaskBridge } from './taskBridge.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
+
+function extractAffectedChatIds(toolCalls: readonly HostAgentToolCallInfo[]): string[] {
+  const ids = new Set<string>()
+  for (const call of toolCalls) {
+    if (call.isError === true || !call.outputText) continue
+    if (call.name !== 'create_task' && call.name !== 'approve_proposal' && call.name !== 'send_to_task') {
+      continue
+    }
+    try {
+      const parsed = JSON.parse(call.outputText) as { chatId?: unknown; taskChatId?: unknown }
+      if (typeof parsed.chatId === 'string' && parsed.chatId.length > 0) ids.add(parsed.chatId)
+      if (typeof parsed.taskChatId === 'string' && parsed.taskChatId.length > 0) {
+        ids.add(parsed.taskChatId)
+      }
+    } catch {
+      // ignore non-JSON tool output
+    }
+  }
+  return [...ids].slice(0, 32)
+}
 import type { HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 export interface ExecuteHostTurnDeps {
   store: HostAgentStore
   proposals: ProposalStore
-  taskBridge: HostTaskBridge
+  buildStateBoard: (scope: HostAgentScope) => Promise<HostAgentStateBoard>
   now: () => Date
   isStopped: () => boolean
   ensureMeta: (scope: HostAgentScope) => HostAgentMetaRecord
@@ -54,6 +74,59 @@ export interface ExecuteHostTurnDeps {
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
 }
 
+export async function executeManualCompress(
+  deps: {
+    store: HostAgentStore
+    proposals: ProposalStore
+    buildStateBoard: (scope: HostAgentScope) => Promise<HostAgentStateBoard>
+    buildSummary: (meta: HostAgentMetaRecord, board?: HostAgentStateBoard) => Promise<HostAgentSummary>
+    listCrons: (scope: HostAgentScope) => CronJob[]
+    emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
+    now: () => Date
+  },
+  meta: HostAgentMetaRecord,
+): Promise<{ hostId: string; compression: HostAgentMetaRecord['compression'] }> {
+  const entries = deps.store.readAllTranscript(meta.hostId)
+  if (entries.length > 4) {
+    const endIdx = Math.max(0, entries.length - 5)
+    const startSeq = entries[0]!.seq
+    const endSeq = entries[endIdx]!.seq
+    const summary = buildDeterministicSpanSummary(entries, startSeq, endSeq)
+    const merged = mergeCompressionSpan(deps.store.readCompressions(meta.hostId), {
+      startSeq,
+      endSeq,
+      summary,
+      createdAt: deps.now().toISOString(),
+    })
+    deps.store.writeCompressions(meta.hostId, merged)
+  }
+  const board = await deps.buildStateBoard(meta.scope)
+  const memory = deps.store.readMemory(meta.hostId)
+  const digests = deps.store.readArchiveDigests(meta.hostId)
+  const pruned = buildPrunedLlmMessages({
+    systemPrefix: buildLayer0SystemPrefix({ scope: meta.scope, memory, archiveDigests: digests }),
+    transcript: entries,
+    compressions: deps.store.readCompressions(meta.hostId),
+    liveTailMessage: renderLayer2LiveStateBoard({
+      board,
+      pendingProposals: deps.proposals.list(meta.hostId, 'pending'),
+      crons: deps.listCrons(meta.scope),
+    }),
+    archiveDigestCount: digests.length,
+    memoryBytes: Buffer.byteLength(memory, 'utf8'),
+    lastCompressedAt: deps.now().toISOString(),
+  })
+  const updated = deps.store.updateMeta(meta.scope, deps.now().toISOString(), cur => ({
+    ...cur,
+    compression: pruned.stats,
+  }))
+  deps.emit(updated.hostId, updated.scope, {
+    type: 'summary_updated',
+    summary: await deps.buildSummary(updated, board),
+  })
+  return { hostId: updated.hostId, compression: updated.compression }
+}
+
 export async function executeHostTurn(
   deps: ExecuteHostTurnDeps,
   input: {
@@ -63,9 +136,11 @@ export async function executeHostTurn(
     payloadText: string
     currentSeq: number
     parentSignal?: AbortSignal
+    isRemoteDelegatedTurn?: boolean
   },
-): Promise<{ ok: boolean; text: string }> {
-  const { hostId, scope, origin, payloadText, currentSeq, parentSignal } = input
+): Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }> {
+  const { hostId, scope, origin, payloadText, currentSeq, parentSignal, isRemoteDelegatedTurn } =
+    input
   if (deps.isStopped()) return { ok: false, text: 'HostAgentManager 已停止' }
 
   const meta = deps.ensureMeta(scope)
@@ -93,7 +168,7 @@ export async function executeHostTurn(
     deps.setTurnState(hostId, 'running')
     deps.emit(hostId, scope, { type: 'turn_start', origin })
 
-    const board = await deps.taskBridge.buildStateBoard(scope)
+    const board = await deps.buildStateBoard(scope)
     deps.emit(hostId, scope, { type: 'state_board', board })
 
     const memory = deps.store.readMemory(hostId)
@@ -124,7 +199,9 @@ export async function executeHostTurn(
         : {}),
     })
 
-    const tools = buildHostControlTools(scope, deps.store, deps.buildToolsBackend())
+    const tools = buildHostControlTools(scope, deps.store, deps.buildToolsBackend(), {
+      ...(isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}),
+    })
     const loopRes = await runHostAgentLoop({
       hostId,
       scope,
@@ -195,7 +272,7 @@ export async function executeHostTurn(
       compression: finalStats,
     }))
 
-    const latestBoard = await deps.taskBridge.buildStateBoard(scope)
+    const latestBoard = await deps.buildStateBoard(scope)
     deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
     deps.emit(hostId, scope, {
       type: 'turn_end',
@@ -207,7 +284,12 @@ export async function executeHostTurn(
       type: 'summary_updated',
       summary: await deps.buildSummary(updatedMeta, latestBoard),
     })
-    return { ok: !loopRes.aborted, text: loopRes.text }
+    const affectedChatIds = extractAffectedChatIds(loopRes.toolCalls)
+    return {
+      ok: !loopRes.aborted,
+      text: loopRes.text,
+      ...(affectedChatIds.length > 0 ? { affectedChatIds } : {}),
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     const errEntry = deps.store.appendTranscriptEntry(meta, {

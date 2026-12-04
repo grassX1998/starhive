@@ -11,15 +11,23 @@ import type {
   HostAgentTaskDigest,
   HostProposal,
   TaskArchiveResponse,
+  TaskConfirmationState,
   TaskRemoteStatus,
 } from '@starhive/protocol'
 
-import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
+import {
+  listChatMetas,
+  loadChatState,
+  patchChatMeta,
+  readChatMeta,
+  type ChatMeta,
+} from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import type { HostControlEvent } from './eventBus.js'
+import type { HostOwnerGuard } from './ownerGuard.js'
 import type { ProposalStore } from './proposalStore.js'
 import { hostIdForScope, normalizeProjectPath, safeSliceChars } from './store.js'
 
@@ -32,6 +40,7 @@ export interface HostTaskBridgeDeps {
   listManagedProjects: () => string[]
   proposals: ProposalStore
   countEnabledCrons: (scope: HostAgentScope) => number
+  getOwnerGuard?: () => HostOwnerGuard | null
   isIgnoredChat?: (chatId: string) => boolean
   now?: () => Date
 }
@@ -166,6 +175,8 @@ export class HostTaskBridge {
         ...(delivery?.phase !== undefined ? { deliveryPhase: delivery.phase } : {}),
         ...(blockedKind !== undefined ? { blockedKind } : {}),
         ...(blockedSummary !== undefined ? { blockedSummary } : {}),
+        ...(meta.confirmationState !== undefined ? { confirmationState: meta.confirmationState } : {}),
+        ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
         updatedAt: meta.updatedAt,
       })
     }
@@ -228,6 +239,9 @@ export class HostTaskBridge {
       delivery,
       pendingQuestions: state ? [...state.questions.values()] : [],
       pendingApprovals: state ? [...state.pending.values()] : [],
+      confirmationState: meta.confirmationState ?? 'none',
+      ...(meta.confirmationNote !== undefined ? { confirmationNote: meta.confirmationNote } : {}),
+      ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
       archived: meta.archived === true,
       closedAt: meta.closedAt,
     }
@@ -373,6 +387,10 @@ export class HostTaskBridge {
     if (meta === null || !matchesScope(meta, scope)) {
       throw new Error(`任务不存在或越界：${chatId}`)
     }
+    const ownerCheck = this.deps.getOwnerGuard?.()?.checkArchiveOwnership(meta, origin)
+    if (ownerCheck !== undefined && !ownerCheck.allowed) {
+      return { ok: false, reason: ownerCheck.reason }
+    }
     if (meta.kind === 'task') {
       const res = (await chat.dispatch('task.archive', {
         chatId,
@@ -453,6 +471,31 @@ export class HostTaskBridge {
     return { ok: true }
   }
 
+  async setTaskConfirmationState(input: {
+    chatId: string
+    scope: HostAgentScope
+    state: TaskConfirmationState
+    note?: string
+  }): Promise<{ ok: boolean; chatId: string; state: TaskConfirmationState }> {
+    const meta = await readChatMeta(this.deps.brokerRoot, input.chatId)
+    if (meta === null || !matchesScope(meta, input.scope)) {
+      throw new Error(`任务不存在或越界：${input.chatId}`)
+    }
+    const nowIso = this.now().toISOString()
+    await patchChatMeta(
+      this.deps.brokerRoot,
+      input.chatId,
+      {
+        confirmationState: input.state,
+        ...(input.note !== undefined ? { confirmationNote: input.note } : {}),
+        updatedAt: nowIso,
+      },
+      input.note === undefined ? { unset: ['confirmationNote'] } : {},
+    )
+    this.deps.getChat()?.invalidateChatSummary?.(input.chatId)
+    return { ok: true, chatId: input.chatId, state: input.state }
+  }
+
   /** 将 ChatManager 的实时流事件翻译为高信号 HostControlEvent（跳过历史回放帧）。 */
   async translateChatEvent(body: BrokerEvtBody<'chat.event'>): Promise<HostControlEvent | null> {
     // 严格忽略客户端订阅历史回放帧与内部 Cron 只读调研会话，防止洪泛唤醒 LLM
@@ -476,6 +519,7 @@ export class HostTaskBridge {
     const scope: HostAgentScope = { kind: 'project', projectPath: taskProjectOf(meta) }
     const title = meta.title ?? meta.chatId
     const at = this.now().toISOString()
+    const orch = meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}
 
     if (ev.type === 'question_req') {
       const qText = ev.questions[0]?.question ?? '子任务提出了一个问题'
@@ -485,6 +529,7 @@ export class HostTaskBridge {
         summary: `任务「${title}」(${meta.chatId}) 需要你决策（question:${ev.requestId}）：${qText.slice(0, 240)}`,
         dedupeKey: `q:${meta.chatId}:${ev.requestId}`,
         at,
+        ...orch,
       }
     }
     if (ev.type === 'approval_req') {
@@ -494,6 +539,7 @@ export class HostTaskBridge {
         summary: `任务「${title}」(${meta.chatId}) 等待审批（approval:${ev.requestId}）：${ev.tool} ${ev.summary ?? ''}`.slice(0, 300),
         dedupeKey: `ap:${meta.chatId}:${ev.requestId}`,
         at,
+        ...orch,
       }
     }
     if (ev.type === 'error') {
@@ -503,6 +549,7 @@ export class HostTaskBridge {
         summary: `任务「${title}」(${meta.chatId}) 发生错误：${ev.message.slice(0, 240)}`,
         dedupeKey: `err:${meta.chatId}:${body.seq}`,
         at,
+        ...orch,
       }
     }
     return {
@@ -511,6 +558,7 @@ export class HostTaskBridge {
       summary: `任务「${title}」(${meta.chatId}) 已进入 ${ev.state}（reason=${ev.reason ?? 'done'}）`,
       dedupeKey: `end:${meta.chatId}:${body.seq}`,
       at,
+      ...orch,
     }
   }
 
@@ -540,6 +588,7 @@ export class HostTaskBridge {
     const scope: HostAgentScope = { kind: 'project', projectPath: taskProjectOf(meta) }
     const title = meta.title ?? meta.chatId
     const at = this.now().toISOString()
+    const orch = meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}
 
     if (prState === 'merged') {
       return {
@@ -548,6 +597,7 @@ export class HostTaskBridge {
         summary: `任务「${title}」(${chatId}) PR#${status.pr?.number ?? '?'} 已合并，可按规则安全归档回收 Worktree`,
         dedupeKey: `merged:${chatId}`,
         at,
+        ...orch,
       }
     }
     if (deliveryPhase === 'paused') {
@@ -558,6 +608,7 @@ export class HostTaskBridge {
         summary: `任务「${title}」(${chatId}) 自动交付已暂停：${reason}`,
         dedupeKey: `paused:${chatId}:${reason}`,
         at,
+        ...orch,
       }
     }
     if (ciState === 'failed') {
@@ -567,6 +618,7 @@ export class HostTaskBridge {
         summary: `任务「${title}」(${chatId}) PR#${status.pr?.number ?? '?'} CI 检查失败`,
         dedupeKey: `ci_fail:${chatId}:${status.headSha ?? status.syncedAt}`,
         at,
+        ...orch,
       }
     }
     return null

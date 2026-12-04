@@ -1,4 +1,4 @@
-import type { HostAgentScope } from '@starhive/protocol'
+import type { HostAgentScope, TaskOrchestratorRef } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
 import { hostIdForScope } from './store.js'
@@ -20,6 +20,8 @@ export interface HostControlEvent {
   summary: string
   dedupeKey?: string
   at: string
+  /** 若事件来自远端总控主控的本地任务，携带归属元信息供 OwnerGuard 抑制重复唤醒。 */
+  orchestrator?: TaskOrchestratorRef
 }
 
 export interface HostEventBatch {

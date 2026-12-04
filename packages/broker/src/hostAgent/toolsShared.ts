@@ -3,37 +3,56 @@ import type {
   CronJobUpsertInput,
   CronRunRecord,
   EngineName,
+  HostAgentDeviceOverview,
   HostAgentScope,
   HostAgentStateBoard,
   HostProposal,
   ProposalStatus,
+  TaskConfirmationState,
 } from '@starhive/protocol'
 
+import type { ClusterProjectItem } from './remoteCluster.js'
+
 export interface HostToolsBackend {
-  getStateBoard(scope: HostAgentScope): Promise<HostAgentStateBoard>
-  getTaskDetail(chatId: string, scope: HostAgentScope): Promise<Record<string, unknown>>
+  listDevices(includeOffline: boolean): Promise<HostAgentDeviceOverview[]>
+  listProjects(deviceId?: string): Promise<ClusterProjectItem[]>
+  getStateBoard(
+    scope: HostAgentScope,
+    options?: { deviceId?: string; projectPath?: string },
+  ): Promise<HostAgentStateBoard>
+  getTaskDetail(
+    chatId: string,
+    scope: HostAgentScope,
+    deviceId?: string,
+  ): Promise<Record<string, unknown>>
   createTask(input: {
+    deviceId?: string
     projectPath: string
     title: string
     prompt: string
     engine?: EngineName
+    model?: string
     branch?: string
     baseRef?: string
-  }): Promise<{ chatId: string; branch?: string }>
+    idempotencyKey?: string
+  }): Promise<{ chatId: string; branch?: string; deviceId?: string; projectPath?: string }>
   sendToTask(input: {
+    deviceId?: string
     chatId: string
     scope: HostAgentScope
     text: string
     delivery?: 'queue' | 'steer' | 'interrupt'
   }): Promise<{ ok: boolean }>
-  stopTask(chatId: string, scope: HostAgentScope): Promise<{ ok: boolean }>
+  stopTask(chatId: string, scope: HostAgentScope, deviceId?: string): Promise<{ ok: boolean }>
   archiveTask(
     chatId: string,
     scope: HostAgentScope,
     force: boolean,
     origin: 'user' | 'event',
+    deviceId?: string,
   ): Promise<{ ok: boolean; reason?: string }>
   answerDecision(input: {
+    deviceId?: string
     chatId: string
     scope: HostAgentScope
     kind: 'question' | 'approval'
@@ -42,6 +61,13 @@ export interface HostToolsBackend {
     answers?: Record<string, string>
     note?: string
   }): Promise<{ ok: boolean }>
+  setTaskConfirmationState(input: {
+    deviceId?: string
+    chatId: string
+    scope: HostAgentScope
+    state: TaskConfirmationState
+    note?: string
+  }): Promise<{ ok: boolean; chatId: string; state: TaskConfirmationState }>
   listProposals(scope: HostAgentScope, status?: ProposalStatus): HostProposal[]
   getProposal(scope: HostAgentScope, proposalId: string): HostProposal | null
   approveProposal(input: {
@@ -67,6 +93,10 @@ export interface HostToolsBackend {
     instruction: string,
     signal: AbortSignal,
   ): Promise<{ ok: boolean; text: string }>
+  delegateToRemoteHost?(
+    input: { deviceId: string; projectPath?: string; instruction: string },
+    signal: AbortSignal,
+  ): Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }>
   updateMemory(scope: HostAgentScope, content: string): Promise<string>
   compressHistory(hostId: string, startSeq: number, endSeq: number, summary: string): { spans: number }
 }

@@ -513,4 +513,332 @@
     flex-direction: column;
     gap: 10px;
   }
+
+  .clusterPill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--sub);
+    color: var(--text);
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .clusterPill:hover {
+    border-color: var(--line-strong);
+  }
+
+  .clusterDropdown {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 45;
+    width: 310px;
+    max-height: 320px;
+    overflow-y: auto;
+    background: var(--bg);
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.24);
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .clusterDropdownHead {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    padding: 2px 4px;
+  }
+
+  .clusterRow {
+    padding: 6px 8px;
+    border-radius: 7px;
+    background: var(--sub);
+    border: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .clusterRowMain {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+  }
+
+  .clusterHost {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .clusterRowMeta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .statusDot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .statusDotOnline {
+    background: #22c55e;
+  }
+
+  .statusDotOffline {
+    background: var(--muted);
+    opacity: 0.6;
+  }
+
+  .tasksStrip {
+    border-bottom: 1px solid var(--line);
+    background: var(--sub);
+    padding: 6px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .tasksStripBar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .tasksToggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 12px;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  .tasksFilterGroup {
+    display: inline-flex;
+    gap: 4px;
+  }
+
+  .filterChip {
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--muted);
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .filterChipActive {
+    border-color: var(--accent, #3b82f6);
+    color: var(--accent, #3b82f6);
+  }
+
+  .tasksList {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 196px;
+    overflow-y: auto;
+  }
+
+  .taskCard {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+  }
+
+  .taskCardMain {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .taskCardHead {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 12px;
+  }
+
+  .taskTitle {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 280px;
+  }
+
+  .taskCardMeta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .taskCardActions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .deviceBadge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgba(59, 130, 246, 0.14);
+    color: var(--accent, #3b82f6);
+    border: 1px solid rgba(59, 130, 246, 0.3);
+  }
+
+  .deviceBadgeOffline {
+    opacity: 0.65;
+    background: var(--sub);
+    color: var(--muted);
+    border-color: var(--line);
+  }
+
+  .projectChip {
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 11px;
+    background: var(--sub);
+    border: 1px solid var(--line);
+    color: var(--text);
+  }
+
+  .metaPill {
+    padding: 0 5px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    border: 1px solid var(--line);
+    color: var(--muted);
+  }
+
+  .confirmPill {
+    padding: 0 6px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: rgba(245, 158, 11, 0.15);
+    color: #d97706;
+    border: 1px solid rgba(245, 158, 11, 0.35);
+  }
+
+  .blockedText {
+    color: var(--danger, #ef4444);
+    font-weight: 600;
+  }
+
+  .quoteBar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 6px 10px 2px;
+  }
+
+  .quoteChip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 11px;
+    background: rgba(59, 130, 246, 0.12);
+    border: 1px solid rgba(59, 130, 246, 0.28);
+    color: var(--text);
+  }
+
+  .quoteRemove {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: 12px;
+    line-height: 1;
+  }
+
+  .quoteRemove:hover {
+    color: var(--danger, #ef4444);
+  }
+
+  .drawerBackdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 65;
+    background: rgba(0, 0, 0, 0.36);
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .drawerPanel {
+    width: min(560px, 92vw);
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    border-left: 1px solid var(--line-strong);
+    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.28);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .drawerMeta {
+    padding: 6px 14px;
+    font-size: 11px;
+    color: var(--muted);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .previewTurn {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--sub);
+    border: 1px solid var(--line);
+    font-size: 12.5px;
+  }
+
+  .previewRole {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
 }

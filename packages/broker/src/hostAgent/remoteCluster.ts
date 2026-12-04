@@ -1,0 +1,510 @@
+import { basename } from 'node:path'
+
+import {
+  type BrokerFeature,
+  type BrokerReqBody,
+  type BrokerReqOp,
+  type BrokerResBody,
+  type DeviceSummary,
+  type EngineName,
+  type HostAgentDeviceOverview,
+  type HostAgentRemoteBoardResponse,
+  type HostAgentRemoteDelegateResponse,
+  type HostAgentRemoteTaskConfirmationResponse,
+  type HostAgentRemoteTaskCreateResponse,
+  type HostAgentRemoteTaskOkResponse,
+  type HostAgentStateBoard,
+  type TaskConfirmationState,
+} from '@starhive/protocol'
+
+import { silentLogger, type Logger } from '../log.js'
+import type { PeerPoolEventListener } from '../mesh/peerPoolEvents.js'
+import { normalizeProjectPath } from './store.js'
+import type { PeerEffectiveRole } from './types.js'
+
+const OVERVIEW_CACHE_TTL_MS = 30_000
+const CONNECT_TIMEOUT_MS = 3_500
+const READ_RPC_TIMEOUT_MS = 10_000
+const WRITE_RPC_TIMEOUT_MS = 30_000
+const CREATE_RPC_TIMEOUT_MS = 180_000
+const ARCHIVE_RPC_TIMEOUT_MS = 65_000
+const DELEGATE_RPC_TIMEOUT_MS = 130_000
+const MAX_CLUSTER_PROJECTS_TOTAL = 100
+
+/** `MtlsPeerPool` 供 Host Agent 跨设备模块消费的最小抽象接口。 */
+export interface HostRemotePeerPool {
+  listSummaries(): DeviceSummary[]
+  getSummary(deviceId: string): DeviceSummary | undefined
+  isOnline(deviceId: string): boolean
+  hasFeature(deviceId: string, feature: BrokerFeature): boolean
+  ensureConnected(deviceId: string, timeoutMs?: number): Promise<boolean>
+  request<T extends BrokerReqOp>(
+    deviceId: string,
+    op: T,
+    body: BrokerReqBody<T>,
+    timeoutMs?: number,
+  ): Promise<BrokerResBody<T>>
+  addEventListener?(listener: PeerPoolEventListener): () => void
+  acquireKeepAlive?(reason: string): void
+  releaseKeepAlive?(reason: string): void
+}
+
+export interface ClusterProjectItem {
+  deviceId: string
+  hostname: string
+  online: boolean
+  projectPath: string
+  projectName: string
+  activeTasks: number
+  blockedDecisions: number
+  pendingProposals: number
+}
+
+export interface HostRemoteClusterDeps {
+  selfDeviceId: string
+  getSelfHostname: () => string
+  getSelfSummary?: () => DeviceSummary | undefined
+  getSelfRole?: () => PeerEffectiveRole
+  getPeerRole?: (deviceId: string) => PeerEffectiveRole
+  listLocalManagedProjects: () => string[]
+  getLocalDeviceBoard: () => Promise<HostAgentStateBoard>
+  getPeerPool: () => HostRemotePeerPool | null
+  now?: () => Date
+  logger?: Logger
+}
+
+interface CachedPeerOverview {
+  fetchedAt: number
+  managedProjectsCount: number
+  activeTasksCount: number
+  blockedDecisionsCount: number
+  projects: ClusterProjectItem[]
+}
+
+function isTrustedRole(role: PeerEffectiveRole): boolean {
+  return role === 'root' || role === 'trusted'
+}
+
+function projectNameOf(projectPath: string): string {
+  const norm = normalizeProjectPath(projectPath)
+  return basename(norm) || norm
+}
+
+function extractEngines(summary: DeviceSummary | undefined): EngineName[] | undefined {
+  if (summary?.engines === undefined) return undefined
+  const names = Object.entries(summary.engines)
+    .filter(([, st]) => st?.status === 'ready')
+    .map(([name]) => name as EngineName)
+  return names.length > 0 ? names : undefined
+}
+
+/**
+ * 跨设备感知、轻量概览缓存与统一 mTLS 1 跳路由器：
+ * - 聚合本机与 `MtlsPeerPool` 在线节点元数据及 NS1 有效角色；
+ * - 读操作对 `root` / `trusted` / `untrusted` 开放；
+ * - 写操作在发起端预检本机角色（纵深防御第 2 层），最终由目标节点入站 PeerServer 硬拦截。
+ */
+export class HostRemoteCluster {
+  private readonly overviewCache = new Map<string, CachedPeerOverview>()
+  private readonly now: () => Date
+  private readonly logger: Logger
+
+  constructor(private readonly deps: HostRemoteClusterDeps) {
+    this.now = deps.now ?? (() => new Date())
+    this.logger = deps.logger ?? silentLogger
+  }
+
+  get selfDeviceId(): string {
+    return this.deps.selfDeviceId
+  }
+
+  get selfHostname(): string {
+    return this.deps.getSelfHostname()
+  }
+
+  get selfRole(): PeerEffectiveRole {
+    return this.deps.getSelfRole?.() ?? 'root'
+  }
+
+  canDispatchRemoteWrite(): boolean {
+    return isTrustedRole(this.selfRole)
+  }
+
+  invalidatePeerCache(deviceId: string): void {
+    this.overviewCache.delete(deviceId)
+  }
+
+  resolveHostname(deviceId: string): string {
+    if (deviceId === this.deps.selfDeviceId) return this.deps.getSelfHostname()
+    return this.deps.getPeerPool()?.getSummary(deviceId)?.hostname ?? deviceId
+  }
+
+  private assertSelfCanWriteRemote(): void {
+    if (!this.canDispatchRemoteWrite()) {
+      throw new Error(
+        `权限拒绝：当前节点角色为 "${this.selfRole}"，仅允许跨设备只读查询；如需跨设备派发或操控任务，请在 root / trusted 管理节点发起（FORBIDDEN_UNTRUSTED_PEER）`,
+      )
+    }
+  }
+
+  private async requirePeer(
+    deviceId: string,
+    options: { requireHostV2: boolean },
+  ): Promise<HostRemotePeerPool> {
+    const pool = this.deps.getPeerPool()
+    if (pool === null) {
+      throw new Error(`跨设备连接池未就绪，无法访问目标设备 ${deviceId}`)
+    }
+    const summary = pool.getSummary(deviceId)
+    if (summary === undefined) {
+      throw new Error(`未在集群目录中找到设备 "${deviceId}"（可能未入域或已吊销）`)
+    }
+    const connected =
+      pool.isOnline(deviceId) || (await pool.ensureConnected(deviceId, CONNECT_TIMEOUT_MS))
+    if (!connected) {
+      throw new Error(`目标设备 "${summary.hostname}" (${deviceId}) 当前离线或不可达`)
+    }
+    if (options.requireHostV2 && !pool.hasFeature(deviceId, 'hostAgent.v2')) {
+      throw new Error(
+        `目标设备 "${summary.hostname}" (${deviceId}) 尚未升级支持 hostAgent.v2，请先更新该节点 broker`,
+      )
+    }
+    return pool
+  }
+
+  private async refreshPeerOverview(
+    pool: HostRemotePeerPool,
+    summary: DeviceSummary,
+    force = false,
+  ): Promise<CachedPeerOverview | null> {
+    const nowMs = this.now().getTime()
+    const cached = this.overviewCache.get(summary.deviceId)
+    if (!force && cached !== undefined && nowMs - cached.fetchedAt < OVERVIEW_CACHE_TTL_MS) {
+      return cached
+    }
+    if (!pool.isOnline(summary.deviceId)) return cached ?? null
+
+    try {
+      if (pool.hasFeature(summary.deviceId, 'hostAgent.v2')) {
+        const res = await pool.request(
+          summary.deviceId,
+          'hostAgent.remote.board',
+          {},
+          READ_RPC_TIMEOUT_MS,
+        )
+        const overviews = res.board.projectOverviews ?? []
+        const byPath = new Map(overviews.map(o => [normalizeProjectPath(o.projectPath), o]))
+        const allPaths = new Set([
+          ...res.managedProjects.map(normalizeProjectPath),
+          ...byPath.keys(),
+        ])
+        const projects: ClusterProjectItem[] = [...allPaths]
+          .sort((a, b) => a.localeCompare(b))
+          .map(p => {
+            const ov = byPath.get(p)
+            return {
+              deviceId: summary.deviceId,
+              hostname: res.hostname || summary.hostname,
+              online: true,
+              projectPath: p,
+              projectName: projectNameOf(p),
+              activeTasks: ov?.activeTasks ?? 0,
+              blockedDecisions: ov?.blockedDecisions ?? 0,
+              pendingProposals: ov?.pendingProposals ?? 0,
+            }
+          })
+        const next: CachedPeerOverview = {
+          fetchedAt: nowMs,
+          managedProjectsCount: projects.length,
+          activeTasksCount: res.board.activeTasks.length,
+          blockedDecisionsCount: res.board.pendingDecisions.length,
+          projects,
+        }
+        this.overviewCache.set(summary.deviceId, next)
+        return next
+      }
+
+      if (pool.hasFeature(summary.deviceId, 'mesh.v1')) {
+        const res = await pool.request(summary.deviceId, 'projects.list', {}, READ_RPC_TIMEOUT_MS)
+        const projects: ClusterProjectItem[] = res.projects.map(p => ({
+          deviceId: summary.deviceId,
+          hostname: summary.hostname,
+          online: true,
+          projectPath: normalizeProjectPath(p.path),
+          projectName: projectNameOf(p.path),
+          activeTasks: 0,
+          blockedDecisions: 0,
+          pendingProposals: 0,
+        }))
+        const next: CachedPeerOverview = {
+          fetchedAt: nowMs,
+          managedProjectsCount: projects.length,
+          activeTasksCount: 0,
+          blockedDecisionsCount: 0,
+          projects,
+        }
+        this.overviewCache.set(summary.deviceId, next)
+        return next
+      }
+    } catch (error) {
+      this.logger.debug(`hostAgent remote overview skipped for ${summary.deviceId}: ${String(error)}`)
+    }
+    return cached ?? null
+  }
+
+  async listDevices(includeOffline = true): Promise<HostAgentDeviceOverview[]> {
+    const localBoard = await this.deps.getLocalDeviceBoard()
+    const selfSummary = this.deps.getSelfSummary?.()
+    const selfRole = this.selfRole
+    const selfEngines = extractEngines(selfSummary)
+    const selfItem: HostAgentDeviceOverview = {
+      deviceId: this.deps.selfDeviceId,
+      hostname: this.deps.getSelfHostname(),
+      isSelf: true,
+      online: true,
+      role: selfRole === 'revoked' ? 'unknown' : selfRole,
+      ...(selfSummary?.os !== undefined ? { os: selfSummary.os } : {}),
+      ...(selfSummary?.arch !== undefined ? { arch: selfSummary.arch } : {}),
+      ...(selfEngines !== undefined ? { engines: selfEngines } : {}),
+      supportsHostV2: true,
+      canDispatch: true,
+      managedProjectsCount: this.deps.listLocalManagedProjects().length,
+      activeTasksCount: localBoard.activeTasks.filter(t => t.isRemote !== true).length,
+      blockedDecisionsCount: localBoard.pendingDecisions.filter(d => d.isRemote !== true).length,
+    }
+
+    const pool = this.deps.getPeerPool()
+    if (pool === null) return [selfItem]
+
+    const summaries = pool.listSummaries()
+    const selfCanWrite = this.canDispatchRemoteWrite()
+    const peers = await Promise.all(
+      summaries.map(async summary => {
+        const online = pool.isOnline(summary.deviceId)
+        if (!online && !includeOffline) return null
+        const ov = online ? await this.refreshPeerOverview(pool, summary) : null
+        const rawRole = this.deps.getPeerRole?.(summary.deviceId) ?? 'unknown'
+        const supportsHostV2 = online && pool.hasFeature(summary.deviceId, 'hostAgent.v2')
+        const peerEngines = extractEngines(summary)
+        const item: HostAgentDeviceOverview = {
+          deviceId: summary.deviceId,
+          hostname: summary.hostname,
+          isSelf: false,
+          online,
+          role: rawRole === 'revoked' ? 'unknown' : rawRole,
+          ...(summary.os !== undefined ? { os: summary.os } : {}),
+          ...(summary.arch !== undefined ? { arch: summary.arch } : {}),
+          ...(peerEngines !== undefined ? { engines: peerEngines } : {}),
+          supportsHostV2,
+          canDispatch: online && supportsHostV2 && selfCanWrite,
+          managedProjectsCount: ov?.managedProjectsCount ?? 0,
+          activeTasksCount: ov?.activeTasksCount ?? 0,
+          blockedDecisionsCount: ov?.blockedDecisionsCount ?? 0,
+        }
+        return item
+      }),
+    )
+
+    const validPeers = peers
+      .filter((item): item is HostAgentDeviceOverview => item !== null)
+      .sort((a, b) => Number(b.online) - Number(a.online) || a.hostname.localeCompare(b.hostname))
+    return [selfItem, ...validPeers].slice(0, 64)
+  }
+
+  async listProjects(deviceId?: string): Promise<ClusterProjectItem[]> {
+    const buildLocalProjects = async (): Promise<ClusterProjectItem[]> => {
+      const board = await this.deps.getLocalDeviceBoard()
+      const byPath = new Map(
+        (board.projectOverviews ?? []).map(o => [normalizeProjectPath(o.projectPath), o]),
+      )
+      const allPaths = new Set([
+        ...this.deps.listLocalManagedProjects().map(normalizeProjectPath),
+        ...byPath.keys(),
+      ])
+      return [...allPaths]
+        .sort((a, b) => a.localeCompare(b))
+        .map(p => {
+          const ov = byPath.get(p)
+          return {
+            deviceId: this.deps.selfDeviceId,
+            hostname: this.deps.getSelfHostname(),
+            online: true,
+            projectPath: p,
+            projectName: projectNameOf(p),
+            activeTasks: ov?.activeTasks ?? 0,
+            blockedDecisions: ov?.blockedDecisions ?? 0,
+            pendingProposals: ov?.pendingProposals ?? 0,
+          }
+        })
+    }
+
+    if (deviceId === undefined || deviceId === this.deps.selfDeviceId) {
+      return buildLocalProjects()
+    }
+
+    const pool = this.deps.getPeerPool()
+    if (deviceId === '*') {
+      const local = await buildLocalProjects()
+      if (pool === null) return local
+      const peerLists = await Promise.all(
+        pool.listSummaries().map(async summary => {
+          const online =
+            pool.isOnline(summary.deviceId) ||
+            (await pool.ensureConnected(summary.deviceId, CONNECT_TIMEOUT_MS).catch(() => false))
+          if (!online) return [] as ClusterProjectItem[]
+          const ov = await this.refreshPeerOverview(pool, summary, true)
+          return (ov?.projects ?? []).slice(0, 30)
+        }),
+      )
+      return [...local, ...peerLists.flat()].slice(0, MAX_CLUSTER_PROJECTS_TOTAL)
+    }
+
+    const activePool = await this.requirePeer(deviceId, { requireHostV2: false })
+    const summary = activePool.getSummary(deviceId)!
+    const ov = await this.refreshPeerOverview(activePool, summary, true)
+    return ov?.projects ?? []
+  }
+
+  async getRemoteBoard(
+    deviceId: string,
+    opts?: { projectPath?: string; chatIds?: string[] },
+  ): Promise<HostAgentRemoteBoardResponse> {
+    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    return pool.request(
+      deviceId,
+      'hostAgent.remote.board',
+      {
+        ...(opts?.projectPath !== undefined ? { projectPath: opts.projectPath } : {}),
+        ...(opts?.chatIds !== undefined ? { chatIds: opts.chatIds } : {}),
+      },
+      READ_RPC_TIMEOUT_MS,
+    )
+  }
+
+  async getRemoteTaskDetail(deviceId: string, chatId: string): Promise<Record<string, unknown>> {
+    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    const res = await pool.request(
+      deviceId,
+      'hostAgent.remote.taskDetail',
+      { chatId },
+      READ_RPC_TIMEOUT_MS,
+    )
+    return {
+      ...res.detail,
+      deviceId,
+      deviceHostname: this.resolveHostname(deviceId),
+      isRemote: true,
+    }
+  }
+
+  async createRemoteTask(
+    deviceId: string,
+    input: {
+      projectPath: string
+      title: string
+      prompt: string
+      engine?: EngineName
+      model?: string
+      branch?: string
+      baseRef?: string
+      idempotencyKey?: string
+      callerHostId?: string
+    },
+  ): Promise<HostAgentRemoteTaskCreateResponse> {
+    this.assertSelfCanWriteRemote()
+    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    this.invalidatePeerCache(deviceId)
+    return pool.request(
+      deviceId,
+      'hostAgent.remote.taskCreate',
+      {
+        ...input,
+        callerHostname: this.deps.getSelfHostname(),
+      },
+      CREATE_RPC_TIMEOUT_MS,
+    )
+  }
+
+  async sendToRemoteTask(
+    deviceId: string,
+    input: { chatId: string; text: string; delivery?: 'queue' | 'steer' | 'interrupt' },
+  ): Promise<HostAgentRemoteTaskOkResponse> {
+    this.assertSelfCanWriteRemote()
+    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    return pool.request(deviceId, 'hostAgent.remote.taskSend', input, WRITE_RPC_TIMEOUT_MS)
+  }
+
+  async stopRemoteTask(deviceId: string, chatId: string): Promise<HostAgentRemoteTaskOkResponse> {
+    this.assertSelfCanWriteRemote()
+    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    return pool.request(deviceId, 'hostAgent.remote.taskStop', { chatId }, WRITE_RPC_TIMEOUT_MS)
+  }
+
+  async archiveRemoteTask(
+    deviceId: string,
+    chatId: string,
+    force: boolean,
+    origin: 'user' | 'event',
+  ): Promise<HostAgentRemoteTaskOkResponse> {
+    this.assertSelfCanWriteRemote()
+    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    this.invalidatePeerCache(deviceId)
+    return pool.request(
+      deviceId,
+      'hostAgent.remote.taskArchive',
+      { chatId, force, origin },
+      ARCHIVE_RPC_TIMEOUT_MS,
+    )
+  }
+
+  async answerRemoteDecision(
+    deviceId: string,
+    input: {
+      chatId: string
+      kind: 'question' | 'approval'
+      requestId: string
+      decision?: 'once' | 'session' | 'reject'
+      answers?: Record<string, string>
+      note?: string
+    },
+  ): Promise<HostAgentRemoteTaskOkResponse> {
+    this.assertSelfCanWriteRemote()
+    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    this.invalidatePeerCache(deviceId)
+    return pool.request(deviceId, 'hostAgent.remote.taskAnswer', input, WRITE_RPC_TIMEOUT_MS)
+  }
+
+  async setRemoteConfirmationState(
+    deviceId: string,
+    input: { chatId: string; state: TaskConfirmationState; note?: string },
+  ): Promise<HostAgentRemoteTaskConfirmationResponse> {
+    this.assertSelfCanWriteRemote()
+    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    this.invalidatePeerCache(deviceId)
+    return pool.request(
+      deviceId,
+      'hostAgent.remote.taskConfirmation',
+      input,
+      WRITE_RPC_TIMEOUT_MS,
+    )
+  }
+
+  async delegateToRemoteHost(
+    deviceId: string,
+    input: { projectPath?: string; instruction: string; delegationChain?: string[] },
+  ): Promise<HostAgentRemoteDelegateResponse> {
+    this.assertSelfCanWriteRemote()
+    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    this.invalidatePeerCache(deviceId)
+    return pool.request(
+      deviceId,
+      'hostAgent.remote.delegate',
+      {
+        ...(input.projectPath !== undefined ? { projectPath: input.projectPath } : {}),
+        instruction: input.instruction,
+        delegationChain: input.delegationChain ?? [this.deps.selfDeviceId],
+      },
+      DELEGATE_RPC_TIMEOUT_MS,
+    )
+  }
+}

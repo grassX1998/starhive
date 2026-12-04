@@ -1,18 +1,21 @@
-import type {
-  CronJob,
-  CronJobUpsertInput,
-  CronRunRecord,
-  HostAgentCronListResponse,
-  HostAgentCronRunNowResponse,
-  HostAgentCronToggleResponse,
-  HostAgentCronUpsertResponse,
-  HostAgentModelSelection,
-  HostAgentScope,
-  HostAgentStreamEvent,
-  HostProposal,
+import {
+  isHostAgentRemoteOp,
+  type CronJob,
+  type CronJobUpsertInput,
+  type CronRunRecord,
+  type HostAgentCronListResponse,
+  type HostAgentCronRunNowResponse,
+  type HostAgentCronToggleResponse,
+  type HostAgentCronUpsertResponse,
+  type HostAgentModelSelection,
+  type HostAgentQuoteRef,
+  type HostAgentScope,
+  type HostAgentStreamEvent,
+  type HostProposal,
 } from '@starhive/protocol'
 
 import { hostIdForScope } from './store.js'
+import type { HostAgentRpcCallerContext } from './types.js'
 
 export interface HostCronBridge {
   list(scope?: HostAgentScope): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
@@ -34,7 +37,11 @@ export interface HostAgentDispatchTarget {
   }): Promise<unknown>
   subscribeAgent(scope: HostAgentScope, fromSeq?: number): Promise<unknown>
   getHistory(scope: HostAgentScope, beforeSeq?: number, limit?: number): Promise<unknown>
-  sendUserMessage(scope: HostAgentScope, text: string): Promise<unknown>
+  sendUserMessage(
+    scope: HostAgentScope,
+    text: string,
+    quotes?: HostAgentQuoteRef[],
+  ): Promise<unknown>
   abortTurn(scope: HostAgentScope): void
   compressNow(scope: HostAgentScope): Promise<unknown>
   listProposals(scope: HostAgentScope, status?: HostProposal['status']): unknown
@@ -51,6 +58,11 @@ export interface HostAgentDispatchTarget {
     reason?: string
     dismissPermanently?: boolean
   }): Promise<unknown>
+  dispatchRemote?(
+    op: string,
+    body: Record<string, unknown>,
+    caller?: HostAgentRpcCallerContext,
+  ): Promise<unknown>
   getCronBridge(): HostCronBridge | null
   emitEvent(scope: HostAgentScope, event: HostAgentStreamEvent): void
 }
@@ -59,7 +71,14 @@ export async function dispatchHostAgentRpc(
   target: HostAgentDispatchTarget,
   op: string,
   body: Record<string, unknown>,
+  caller?: HostAgentRpcCallerContext,
 ): Promise<unknown> {
+  if (isHostAgentRemoteOp(op)) {
+    if (target.dispatchRemote === undefined) {
+      throw new Error(`未启用跨设备 Host Agent RPC：${op}`)
+    }
+    return target.dispatchRemote(op, body, caller)
+  }
   const requireCron = (): HostCronBridge => {
     const bridge = target.getCronBridge()
     if (bridge === null) throw new Error('Cron 调度器未启用')
@@ -90,7 +109,11 @@ export async function dispatchHostAgentRpc(
         body.limit as number | undefined,
       )
     case 'hostAgent.send':
-      return target.sendUserMessage(body.scope as HostAgentScope, body.text as string)
+      return target.sendUserMessage(
+        body.scope as HostAgentScope,
+        body.text as string,
+        body.quotes as HostAgentQuoteRef[] | undefined,
+      )
     case 'hostAgent.abort':
       target.abortTurn(body.scope as HostAgentScope)
       return {}

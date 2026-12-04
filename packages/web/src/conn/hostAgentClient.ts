@@ -14,6 +14,7 @@ import type {
   HostAgentProposalApproveResponse,
   HostAgentProposalRejectResponse,
   HostAgentProposalsListResponse,
+  HostAgentQuoteRef,
   HostAgentScope,
   HostAgentSendResponse,
   HostAgentSubscribeResponse,
@@ -70,8 +71,18 @@ export class HostAgentRpcClient {
     })
   }
 
-  send(deviceId: string, scope: HostAgentScope, text: string): Promise<HostAgentSendResponse> {
-    return this.host.request('hostAgent.send', { deviceId, scope, text })
+  send(
+    deviceId: string,
+    scope: HostAgentScope,
+    text: string,
+    quotes?: HostAgentQuoteRef[],
+  ): Promise<HostAgentSendResponse> {
+    return this.host.request('hostAgent.send', {
+      deviceId,
+      scope,
+      text,
+      ...(quotes !== undefined && quotes.length > 0 ? { quotes } : {}),
+    })
   }
 
   abort(deviceId: string, scope: HostAgentScope): Promise<Record<string, never>> {

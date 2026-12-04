@@ -21,6 +21,7 @@ import {
   hostAgentTranscriptEntrySchema,
   type HostAgentCompressionStats,
   type HostAgentModelSelection,
+  type HostAgentQuoteRef,
   type HostAgentScope,
   type HostAgentTranscriptEntry,
 } from '@starhive/protocol'
@@ -215,7 +216,7 @@ const MAX_TRANSCRIPT_TOOL_CALLS = 64
 const MAX_TRANSCRIPT_ERROR_CHARS = 4_000
 
 type TranscriptEntryDraft =
-  | { at: string; kind: 'user'; text: string }
+  | { at: string; kind: 'user'; text: string; quotes?: HostAgentQuoteRef[] }
   | { at: string; kind: 'system_event'; source: string; summary: string }
   | {
       at: string

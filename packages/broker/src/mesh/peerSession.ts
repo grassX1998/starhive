@@ -54,6 +54,7 @@ export interface PeerSessionSink {
 
 export interface PeerSessionOptions {
   peerDeviceId: string
+  isLocal?: boolean
   negotiated: readonly BrokerFeature[]
   sink: PeerSessionSink
   /** 可选：配置更新回调（通常只有控制面/主会话触发）。 */
@@ -95,6 +96,7 @@ export interface DeviceRuntimeDeps {
 export class PeerSession {
   readonly sessionId: string
   readonly peerDeviceId: string
+  readonly isLocal: boolean
   readonly negotiated: readonly BrokerFeature[]
   readonly terminal: TerminalManager
   readonly exec: ExecManager
@@ -112,6 +114,7 @@ export class PeerSession {
     this.sessionId = randomUUID()
     this.runtime = runtime
     this.peerDeviceId = options.peerDeviceId
+    this.isLocal = options.isLocal === true
     this.negotiated = [...options.negotiated]
     this.featureSet = new Set(options.negotiated)
     this.sink = options.sink
@@ -199,11 +202,15 @@ export class PeerSession {
       })
     }
 
+    const ws = this.runtime.deps.workspace ?? null
+    const peerRole =
+      ws !== null ? ws.getRoleOf(this.peerDeviceId) : this.isLocal ? 'root' : 'trusted'
     const result = await dispatchBrokerRequest(frame, {
       home: this.runtime.deps.home,
       toolsEnv: this.runtime.deps.toolsEnv,
       logger: this.runtime.deps.logger,
       negotiated: this.negotiated,
+      peer: { deviceId: this.peerDeviceId, role: peerRole, isLocal: this.isLocal },
       chatCapable: this.chatCapable,
       exec: this.exec,
       tmux: this.runtime.deps.tmux,
@@ -322,6 +329,14 @@ export class DeviceRuntime {
 
   getActiveSessions(): readonly PeerSession[] {
     return [...this.sessions]
+  }
+
+  /** 检查指定远端设备当前是否存在活跃的入站 PeerSession（供 Owner Binding 判定在线性）。 */
+  hasInboundPeer(deviceId: string): boolean {
+    for (const session of this.sessions) {
+      if (!session.isClosed && !session.isLocal && session.peerDeviceId === deviceId) return true
+    }
+    return false
   }
 
   /**

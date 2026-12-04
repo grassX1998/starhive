@@ -143,6 +143,10 @@ export async function collectSnapshot(
         ...(meta.subtasks !== undefined && meta.subtasks.length > 0
           ? { subtasks: meta.subtasks }
           : {}),
+        ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
+        ...(meta.confirmationState !== undefined
+          ? { confirmationState: meta.confirmationState }
+          : {}),
       }
       if (Object.keys(brokerSummaryPatch).length > 0) {
         normalized.summary = { ...normalized.summary, ...brokerSummaryPatch }

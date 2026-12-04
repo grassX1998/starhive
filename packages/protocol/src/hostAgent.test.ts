@@ -2,12 +2,18 @@ import { describe, expect, it } from 'vitest'
 
 import {
   BROKER_FEATURES,
+  HOST_AGENT_REMOTE_READ_OPS,
+  HOST_AGENT_REMOTE_WRITE_OPS,
   HOST_AGENT_V1_OPS,
+  HOST_AGENT_V2_OPS,
   brokerOps,
   cronJobUpsertInputSchema,
   hasHostAgentV1,
+  hasHostAgentV2,
   hostAgentScopeSchema,
   hostProposalSchema,
+  isHostAgentRemoteOp,
+  isHostAgentRemoteWriteOp,
   isHostAgentV1OnlyOp,
   parseBrokerFrame,
   parseUiFrame,
@@ -100,5 +106,44 @@ describe('hostAgent.v1 protocol', () => {
       updatedAt: '2026-12-02T03:10:00.000Z',
     })
     expect(proposal.status).toBe('pending')
+  })
+
+  it('gates hostAgent.v2 on hostAgent.v1 + mesh.v1 and registers all remote ops', () => {
+    expect(BROKER_FEATURES).toContain('hostAgent.v2')
+    expect(hasHostAgentV2(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2'])).toBe(false)
+    expect(hasHostAgentV2(['chat.v3', 'tasks.v1', 'mesh.v1', 'hostAgent.v1', 'hostAgent.v2'])).toBe(true)
+    for (const op of HOST_AGENT_V2_OPS) {
+      expect(isHostAgentRemoteOp(op)).toBe(true)
+      expect(brokerOps[op].direction).toBe('gateway->broker')
+    }
+    for (const op of HOST_AGENT_REMOTE_READ_OPS) {
+      expect(isHostAgentRemoteWriteOp(op)).toBe(false)
+    }
+    for (const op of HOST_AGENT_REMOTE_WRITE_OPS) {
+      expect(isHostAgentRemoteWriteOp(op)).toBe(true)
+    }
+    const sendWithQuotes = parseUiFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'req-q1',
+        op: 'hostAgent.send',
+        body: {
+          deviceId: 'dev-a',
+          scope: { kind: 'device' },
+          text: '帮我看下这个远端阻塞任务',
+          quotes: [
+            {
+              kind: 'decision',
+              deviceId: 'dev-b',
+              deviceHostname: 'VM-0-5-ubuntu',
+              chatId: 'c1234567890a',
+              requestId: 'req-99',
+              title: '补齐单测',
+            },
+          ],
+        },
+      }),
+    )
+    expect(sendWithQuotes.ok).toBe(true)
   })
 })

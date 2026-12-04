@@ -29,6 +29,9 @@ import { BrokerRequestError } from '../shared/errors.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import { pendingKey, rawToBuffer, type PendingRequest } from '../shared/wsFrame.js'
 import { createPeerHttpsAgent, fetchPeerInfo } from './peerPoolTransport.js'
+import { PeerPoolEventHub, type PeerPoolEventListener } from './peerPoolEvents.js'
+
+export type { PeerPoolEventListener }
 
 export interface PeerPoolCallbacks {
   onDeviceChanged(summary: DeviceSummary): void
@@ -137,6 +140,8 @@ export class MtlsPeerPool {
   private readonly logger: Logger
   private readonly links = new Map<string, PeerLink>()
   private readonly directoryEntries = new Map<string, PeerDirectoryEntry>()
+  private readonly eventHub = new PeerPoolEventHub()
+  private readonly keepAliveReasons = new Set<string>()
   private genSeq = 0
   private active = false
   private closed = false
@@ -154,9 +159,34 @@ export class MtlsPeerPool {
     this.logger = options.logger ?? silentLogger
   }
 
-  /** 按需激活或休眠连接池（本地 Web 开启且有浏览器活跃时激活）。 */
+  /** 注册额外的事件监听者（与构造期 callbacks 并行派发，支持随时注销）。 */
+  addEventListener(listener: PeerPoolEventListener): () => void {
+    return this.eventHub.add(listener)
+  }
+
+  /** 按需申请保活原因（多消费者引用计数，关闭本地 Web 不影响后台远端任务追踪）。 */
+  acquireKeepAlive(reason: string): void {
+    if (this.closed) return
+    this.keepAliveReasons.add(reason)
+    this.syncActiveState()
+  }
+
+  /** 释放指定保活原因；仅当全部原因均释放时休眠自动重连。 */
+  releaseKeepAlive(reason: string): void {
+    this.keepAliveReasons.delete(reason)
+    this.syncActiveState()
+  }
+
+  /** 按需激活或休眠连接池（兼容旧单源调用，映射到 default 保活原因）。 */
   setActive(nextActive: boolean): void {
-    if (this.closed || this.active === nextActive) return
+    if (nextActive) this.acquireKeepAlive('default')
+    else this.releaseKeepAlive('default')
+  }
+
+  private syncActiveState(): void {
+    if (this.closed) return
+    const nextActive = this.keepAliveReasons.size > 0
+    if (this.active === nextActive) return
     this.active = nextActive
     if (nextActive) {
       for (const entry of this.directoryEntries.values()) {
@@ -333,6 +363,8 @@ export class MtlsPeerPool {
   close(): void {
     this.closed = true
     this.active = false
+    this.keepAliveReasons.clear()
+    this.eventHub.clear()
     for (const link of this.links.values()) this.teardownLink(link)
     this.links.clear()
   }
@@ -402,6 +434,8 @@ export class MtlsPeerPool {
       link.summary = { ...link.summary, status: 'online', linkMode: 'direct' }
       this.callbacks.onDeviceChanged(link.summary)
       this.callbacks.onPeerConnected?.(link.deviceId)
+      this.eventHub.emit('onDeviceChanged', link.summary)
+      this.eventHub.emit('onPeerConnected', link.deviceId)
       void this.refreshPeerInfo(link, tls)
     })
 
@@ -442,6 +476,8 @@ export class MtlsPeerPool {
         link.summary = { ...offlineRest, status: 'offline' }
         this.callbacks.onPeerDisconnected(link.deviceId, oldGen)
         this.callbacks.onDeviceChanged(link.summary)
+        this.eventHub.emit('onPeerDisconnected', link.deviceId, oldGen)
+        this.eventHub.emit('onDeviceChanged', link.summary)
       }
       if (code === 4002 && !revokedByPeer) {
         revokedByPeer = true
@@ -482,6 +518,7 @@ export class MtlsPeerPool {
       }
       this.callbacks.onDeviceChanged(link.summary)
       this.callbacks.onPeerInfoRefreshed?.(link.summary)
+      this.eventHub.emit('onDeviceChanged', link.summary)
     } catch (error) {
       this.logger.debug(`peer /peer/info refresh failed for ${link.deviceId}: ${String(error)}`)
     }
@@ -532,21 +569,25 @@ export class MtlsPeerPool {
         return
       case 'chat.event':
         this.callbacks.onChatEvent(link.deviceId, frame.body)
+        this.eventHub.emit('onChatEvent', link.deviceId, frame.body)
         return
       case 'task.setupProgress':
         this.callbacks.onTaskSetupProgress(link.deviceId, frame.body)
         return
       case 'task.remoteStatus':
         this.callbacks.onTaskRemoteStatus(link.deviceId, frame.body)
+        this.eventHub.emit('onTaskRemoteStatus', link.deviceId, frame.body)
         return
       case 'hostAgent.event':
         this.callbacks.onHostAgentEvent?.(link.deviceId, frame.body)
+        this.eventHub.emit('onHostAgentEvent', link.deviceId, frame.body)
         return
       case 'engines.status':
         this.callbacks.onEnginesStatus(link.deviceId, frame.body)
         return
       case 'projects.changed':
         this.callbacks.onProjectsChanged(link.deviceId, frame.body)
+        this.eventHub.emit('onProjectsChanged', link.deviceId, frame.body)
         return
       case 'update.progress':
         this.callbacks.onUpdateProgress?.(link.deviceId, frame.body)

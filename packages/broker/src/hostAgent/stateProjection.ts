@@ -1,5 +1,6 @@
 import type {
   CronJob,
+  HostAgentQuoteRef,
   HostAgentScope,
   HostAgentStateBoard,
   HostProposal,
@@ -24,7 +25,7 @@ function oneLine(text: string, maxChars: number): string {
 
 function scopeHeader(scope: HostAgentScope): string {
   if (scope.kind === 'device') {
-    return '当前作用域：Device Host Agent（本设备全局总控，负责汇总本机所有项目态势、设备级定时任务，并可将具体项目需求委派给对应 Project Host Agent）。'
+    return '当前作用域：Device Host Agent（设备全局总控，负责汇总本机与集群设备态势、直接调度本机或跨设备托管项目上的隔离 Task，并可将复杂项目级需求委派给本机或远端 Host Agent）。操作远端任务时务必准确传递 deviceId；简单查状态/建任务/发指令/停任务/审批优先使用带 deviceId 的控制面工具，仅当需要利用远端项目长期记忆或提案闭环时再使用 delegate_to_remote_host。'
   }
   return `当前作用域：Project Host Agent（托管项目路径：${scope.projectPath}）。`
 }
@@ -65,6 +66,21 @@ export function renderLayer2LiveStateBoard(input: {
   const { board, pendingProposals, crons } = input
   const lines: string[] = [`【实时状态板 · ${board.generatedAt}】`]
 
+  if (board.clusterDevices !== undefined && board.clusterDevices.length > 0) {
+    const onlineCount = board.clusterDevices.filter(d => d.online).length
+    lines.push(`### 集群设备概览 (${onlineCount} 在线 / ${board.clusterDevices.length} 总计)`)
+    for (const d of board.clusterDevices.slice(0, 20)) {
+      const tag = d.isSelf ? '本机' : d.online ? '在线' : '离线'
+      const dispatchable = d.isSelf ? '' : d.canDispatch ? ' | 可调度:是' : ' | 只读'
+      lines.push(
+        `- ${d.deviceId} (${oneLine(d.hostname, 60)} · ${tag} · ${d.role}) | 项目:${d.managedProjectsCount} | 活跃任务:${d.activeTasksCount} | 待决策:${d.blockedDecisionsCount}${dispatchable}`,
+      )
+    }
+    if (board.clusterDevices.length > 20) {
+      lines.push(`- …其余 ${board.clusterDevices.length - 20} 台设备省略，可用 list_devices 查询`)
+    }
+  }
+
   if (board.projectOverviews !== undefined && board.projectOverviews.length > 0) {
     lines.push('### 本设备项目概览')
     for (const p of board.projectOverviews.slice(0, 30)) {
@@ -82,15 +98,23 @@ export function renderLayer2LiveStateBoard(input: {
     lines.push('- (无活跃任务)')
   } else {
     for (const t of board.activeTasks.slice(0, 30)) {
+      const originTag =
+        t.isRemote === true && t.deviceId !== undefined
+          ? `[${oneLine(t.deviceHostname ?? t.deviceId, 48)}|${t.deviceId}] `
+          : ''
       const pr = t.prNumber !== undefined ? `PR#${t.prNumber}(${t.prState ?? '?'})` : '无PR'
       const ci = t.ciState !== undefined ? `CI:${t.ciState}` : ''
+      const confirm =
+        t.confirmationState !== undefined && t.confirmationState !== 'none'
+          ? ` 确认态:${t.confirmationState}`
+          : ''
       const blocked =
         t.blockedKind !== undefined
           ? ` ⚠️阻塞[${t.blockedKind}]: ${oneLine(t.blockedSummary ?? '', 140)}`
           : ''
       const branch = t.branch !== undefined ? ` [${oneLine(t.branch, 80)}]` : ''
       lines.push(
-        `- ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${t.turnState} | ${pr} ${ci}${blocked}`.trim(),
+        `- ${originTag}${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${t.turnState} | ${pr} ${ci}${confirm}${blocked}`.trim(),
       )
     }
     if (board.activeTasks.length > 30) {
@@ -101,12 +125,16 @@ export function renderLayer2LiveStateBoard(input: {
   if (board.pendingDecisions.length > 0) {
     lines.push(`### 待用户决策 (${board.pendingDecisions.length})`)
     for (const d of board.pendingDecisions.slice(0, 15)) {
+      const devPrefix =
+        d.isRemote === true && d.deviceId !== undefined
+          ? `device=${d.deviceId}(${oneLine(d.deviceHostname ?? d.deviceId, 40)}) `
+          : ''
       const opts =
         d.options !== undefined && d.options.length > 0
           ? ` 选项:[${d.options.map(o => oneLine(o, 60)).join(' / ')}]`
           : ''
       lines.push(
-        `- [${d.kind}] task=${d.chatId} req=${d.requestId} (${oneLine(d.taskTitle, 80)}): ${oneLine(d.summary, 180)}${opts}`,
+        `- [${d.kind}] ${devPrefix}task=${d.chatId} req=${d.requestId} (${oneLine(d.taskTitle, 80)}): ${oneLine(d.summary, 180)}${opts}`,
       )
     }
     if (board.pendingDecisions.length > 15) {
@@ -141,6 +169,20 @@ export function renderLayer2LiveStateBoard(input: {
   }
 
   return lines.join('\n')
+}
+
+export function formatQuotesPrefix(quotes: readonly HostAgentQuoteRef[] | undefined): string {
+  if (quotes === undefined || quotes.length === 0) return ''
+  const lines = quotes.map(q => {
+    const dev =
+      q.deviceId !== undefined
+        ? `deviceId=${q.deviceId}(${oneLine(q.deviceHostname ?? q.deviceId, 48)}) `
+        : ''
+    const req = q.requestId !== undefined ? ` requestId=${q.requestId}` : ''
+    const title = q.title !== undefined ? ` 「${oneLine(q.title, 80)}」` : ''
+    return `- [${q.kind}] ${dev}chatId=${q.chatId}${req}${title}`
+  })
+  return `【用户引用上下文】\n${lines.join('\n')}\n\n`
 }
 
 export function attachLiveBoardToPayload(boardText: string, payloadText: string): string {

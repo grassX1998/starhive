@@ -554,12 +554,12 @@ export class LocalWebService implements WebConfigController {
     this.boundPort = listenRes.port
     this.boundHosts = listenRes.bound
     this.ephemeralFallback = runtimeOverride !== undefined
-    this.pool.setActive(true)
+    this.pool.acquireKeepAlive('local-web')
     this.logger.info(`local web service listening on ${this.currentUrls().join(', ')}`)
   }
 
   private async stopServer(): Promise<void> {
-    this.pool.setActive(false)
+    this.pool.releaseKeepAlive('local-web')
     const srv = this.server
     this.server = null
     this.boundPort = 0
