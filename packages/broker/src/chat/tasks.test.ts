@@ -515,9 +515,14 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     // 引擎推送自生成 task name 后持久化并刷新列表
     const changedBefore = chatsChangedCount
     createdAdapters[0]!.emit({ type: 'title', title: 'Task 草稿支持粘贴图片' })
-    await vi.waitFor(() => expect(chatsChangedCount).toBeGreaterThan(changedBefore))
+    await vi.waitFor(
+      async () => {
+        expect(chatsChangedCount).toBeGreaterThan(changedBefore)
+        expect((await readChatMeta(brokerRoot, created.chatId))?.title).toBe('Task 草稿支持粘贴图片')
+      },
+      { timeout: 5000 },
+    )
 
-    expect((await readChatMeta(brokerRoot, created.chatId))?.title).toBe('Task 草稿支持粘贴图片')
     const afterList = (await manager.dispatch('chat.list', { clientProto: 3 })) as ChatListResponse
     expect(afterList.chats.find(c => c.chatId === created.chatId)?.title).toBe(
       'Task 草稿支持粘贴图片',

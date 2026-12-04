@@ -51,7 +51,16 @@ function pickStr(obj: Record<string, unknown> | null, key: string): string | und
   return typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined
 }
 
-function describeHostTool(tool: NormalizedHostTool): ToolPresentation {
+const CONFIRMATION_CATEGORY_LABELS: Record<string, string> = {
+  decision_needed: '待拍板',
+  review_result: '待验收',
+  plan_approval: '方案待审',
+  pr_merge: 'PR 待确认',
+  ci_or_error: 'CI / 异常',
+  recycle_confirm: '待回收',
+}
+
+export function describeHostTool(tool: NormalizedHostTool): ToolPresentation {
   const input = tryParseJson(tool.inputJson)
   const output = tryParseJson(tool.outputText)
   const chatId = pickStr(input, 'chatId') ?? pickStr(output, 'taskChatId') ?? pickStr(output, 'chatId')
@@ -116,6 +125,41 @@ function describeHostTool(tool: NormalizedHostTool): ToolPresentation {
         category: '回收',
         summary: chatId ? `归档回收任务 ${chatId}` : '归档回收任务',
       }
+    case 'merge_task_local': {
+      const autoArchive = input?.autoArchive === true || output?.archived === true
+      const strategy = pickStr(input, 'strategy')
+      const suffix = strategy ? `（${strategy}）` : ''
+      return {
+        category: '合并',
+        summary: chatId
+          ? `本地合并${autoArchive ? '并归档' : ''}任务 ${chatId}${suffix}`
+          : `本地合并${autoArchive ? '并归档' : ''}任务分支`,
+        ...(!autoArchive && chatId ? { taskChatId: chatId } : {}),
+      }
+    }
+    case 'set_task_confirmation_state': {
+      const state = pickStr(input, 'state')
+      const rawCat = pickStr(input, 'category')
+      const catLabel = rawCat !== undefined ? CONFIRMATION_CATEGORY_LABELS[rawCat] : undefined
+      if (state === 'resolved') {
+        return {
+          category: '待确认',
+          summary: chatId ? `解除任务 ${chatId} 待确认` : '解除任务待确认',
+        }
+      }
+      if (state === 'awaiting_confirmation') {
+        const label = catLabel ?? '待确认'
+        return {
+          category: '待确认',
+          summary: chatId ? `登记任务 ${chatId} ${label}` : `登记${label}`,
+          ...(chatId ? { taskChatId: chatId } : {}),
+        }
+      }
+      return {
+        category: '待确认',
+        summary: chatId ? `更新任务 ${chatId} 待确认状态` : '更新任务待确认状态',
+      }
+    }
     case 'answer_task_decision': {
       const kind = pickStr(input, 'kind')
       return {
@@ -139,13 +183,46 @@ function describeHostTool(tool: NormalizedHostTool): ToolPresentation {
       return { category: '巡检', summary: '删除定时巡检' }
     case 'run_cron_now':
       return { category: '巡检', summary: '立即执行一次巡检' }
-    case 'update_memory':
-      return { category: '记忆', summary: '更新长期记忆 memory.md' }
+    case 'get_memory': {
+      const proj = pickStr(input, 'projectPath')
+      return {
+        category: '记忆',
+        summary: proj ? `读取项目「${basename(proj)}」记忆` : '读取长期记忆 memory.md',
+      }
+    }
+    case 'update_memory': {
+      const proj = pickStr(input, 'projectPath')
+      return {
+        category: '记忆',
+        summary: proj ? `更新项目「${basename(proj)}」记忆` : '更新长期记忆 memory.md',
+      }
+    }
     case 'compress_history':
       return { category: '压缩', summary: '折叠早期对话阶段摘要' }
     case 'search_history': {
       const q = pickStr(input, 'query')
       return { category: '检索', summary: q ? `检索历史记录「${q}」` : '检索历史记录' }
+    }
+    case 'list_projects':
+      return { category: '项目', summary: '查询托管项目列表' }
+    case 'register_project': {
+      const proj = pickStr(input, 'projectPath')
+      const name = pickStr(input, 'name') ?? (proj ? basename(proj) : undefined)
+      return { category: '项目', summary: name ? `注册托管项目「${name}」` : '注册托管项目' }
+    }
+    case 'list_skill_sources':
+      return { category: '技能', summary: '查看 Skills 订阅源列表' }
+    case 'upsert_skill_source': {
+      const label = pickStr(input, 'name') ?? pickStr(input, 'id')
+      return { category: '技能', summary: label ? `配置 Skills 订阅源「${label}」` : '配置 Skills 订阅源' }
+    }
+    case 'sync_skill_source': {
+      const sourceId = pickStr(input, 'sourceId')
+      return { category: '技能', summary: sourceId ? `同步 Skills 订阅源 ${sourceId}` : '同步 Skills 订阅源' }
+    }
+    case 'delete_skill_source': {
+      const sourceId = pickStr(input, 'sourceId')
+      return { category: '技能', summary: sourceId ? `删除 Skills 订阅源 ${sourceId}` : '删除 Skills 订阅源' }
     }
     case 'delegate_to_project_host': {
       const p = pickStr(input, 'projectPath')
@@ -194,8 +271,10 @@ function statusTone(status: NormalizedHostTool['status']): 'run' | 'ok' | 'err' 
 
 export interface HostToolWorkBlockProps {
   tools: readonly NormalizedHostTool[]
-  /** 流式运行态默认展开列表便于观察进度；历史完成态默认折叠为紧凑汇总行。 */
+  /** 流式运行态默认展开多条工具列表便于观察进度；单条工具与各条工具的参数/返回 JSON 详情始终默认折叠。 */
   defaultOpen?: boolean
+  /** 当前活跃任务集合（传入后仅对仍活跃的任务显示「会话 ↗」快捷跳转，避免跳转已归档任务）。 */
+  activeTaskIds?: ReadonlySet<string>
   onOpenTask?: (chatId: string) => void
   onInspectProposal?: (proposalId: string) => void
 }
@@ -204,14 +283,20 @@ export interface HostToolWorkBlockProps {
 export function HostToolWorkBlock({
   tools,
   defaultOpen = false,
+  activeTaskIds,
   onOpenTask,
   onInspectProposal,
 }: HostToolWorkBlockProps): ReactNode {
-  const [open, setOpen] = useState(defaultOpen)
+  const [groupOpen, setGroupOpen] = useState(defaultOpen)
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   if (tools.length === 0) return null
+
+  const canOpenTask = (chatId: string | undefined): chatId is string =>
+    chatId !== undefined &&
+    onOpenTask !== undefined &&
+    (activeTaskIds === undefined || activeTaskIds.has(chatId))
 
   const runningCount = tools.filter(t => t.status === 'running').length
   const failedCount = tools.filter(t => t.status === 'failed').length
@@ -270,12 +355,13 @@ export function HostToolWorkBlock({
     )
   }
 
-  // 单条工具直接用单卡呈现
+  // 单条工具直接用单卡呈现（参数/返回 JSON 详情默认始终折叠，点击后按 callId 独立展开）
   if (tools.length === 1) {
     const only = tools[0]!
     const info = describeHostTool(only)
     const formattedInput = prettyJson(only.inputJson)
     const hasDetail = formattedInput !== undefined || (only.outputText?.trim().length ?? 0) > 0
+    const detailOpen = expandedIds[only.callId] === true
     const statusLabel =
       only.status === 'running'
         ? '执行中…'
@@ -286,13 +372,15 @@ export function HostToolWorkBlock({
             : '已完成'
 
     return (
-      <div className={`ctool${open ? ' open' : ''}`} data-testid="host-tool-work-block">
+      <div className={`ctool${detailOpen ? ' open' : ''}`} data-testid="host-tool-work-block">
         <button
           type="button"
           className="ctool-head"
-          aria-expanded={open}
+          aria-expanded={detailOpen}
           disabled={!hasDetail}
-          onClick={() => setOpen(v => !v)}
+          onClick={() =>
+            setExpandedIds(cur => ({ ...cur, [only.callId]: !cur[only.callId] }))
+          }
         >
           <span className={`ctool-st spin-${tone}`} aria-hidden="true">
             <Icon name={statusIcon(only.status)} />
@@ -301,7 +389,7 @@ export function HostToolWorkBlock({
           <span className="ctool-title" title={`${info.summary} (${only.name})`}>
             {info.summary}
           </span>
-          {info.taskChatId && onOpenTask ? (
+          {canOpenTask(info.taskChatId) ? (
             <span
               role="button"
               tabIndex={0}
@@ -309,13 +397,13 @@ export function HostToolWorkBlock({
               style={{ height: 20, padding: '0 6px', fontSize: 11 }}
               onClick={e => {
                 e.stopPropagation()
-                onOpenTask(info.taskChatId!)
+                onOpenTask!(info.taskChatId!)
               }}
               onKeyDown={e => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault()
                   e.stopPropagation()
-                  onOpenTask(info.taskChatId!)
+                  onOpenTask!(info.taskChatId!)
                 }
               }}
             >
@@ -346,9 +434,9 @@ export function HostToolWorkBlock({
           <span className={`ctool-status${only.status === 'failed' ? ' err' : ''}`}>
             {statusLabel}
           </span>
-          {hasDetail ? <Icon name="chev" className={open ? 'chev open' : 'chev'} /> : null}
+          {hasDetail ? <Icon name="chev" className={detailOpen ? 'chev open' : 'chev'} /> : null}
         </button>
-        {open && hasDetail ? <div className="ctool-body">{renderToolDetail(only)}</div> : null}
+        {detailOpen && hasDetail ? <div className="ctool-body">{renderToolDetail(only)}</div> : null}
       </div>
     )
   }
@@ -366,12 +454,12 @@ export function HostToolWorkBlock({
         : '已完成'
 
   return (
-    <div className={`ctool ctool-group${open ? ' open' : ''}`} data-testid="host-tool-work-block">
+    <div className={`ctool ctool-group${groupOpen ? ' open' : ''}`} data-testid="host-tool-work-block">
       <button
         type="button"
         className="ctool-head"
-        aria-expanded={open}
-        onClick={() => setOpen(v => !v)}
+        aria-expanded={groupOpen}
+        onClick={() => setGroupOpen(v => !v)}
       >
         <span className={`ctool-st spin-${tone}`} aria-hidden="true">
           <Icon name={statusIcon(overallStatus)} />
@@ -380,10 +468,10 @@ export function HostToolWorkBlock({
         <span className={`ctool-status${overallStatus === 'failed' ? ' err' : ''}`}>
           {groupStatusLabel}
         </span>
-        <Icon name="chev" className={open ? 'chev open' : 'chev'} />
+        <Icon name="chev" className={groupOpen ? 'chev open' : 'chev'} />
       </button>
 
-      {open ? (
+      {groupOpen ? (
         <div className="ctool-body">
           <div className="ctool-list">
             {tools.map(tool => {
@@ -412,7 +500,7 @@ export function HostToolWorkBlock({
                     <span className="p" title={`${info.summary} (${tool.name})`} style={{ fontFamily: 'inherit' }}>
                       {info.summary}
                     </span>
-                    {info.taskChatId && onOpenTask ? (
+                    {canOpenTask(info.taskChatId) ? (
                       <span
                         role="button"
                         tabIndex={0}
@@ -420,13 +508,13 @@ export function HostToolWorkBlock({
                         style={{ height: 19, padding: '0 5px', fontSize: 10.5 }}
                         onClick={e => {
                           e.stopPropagation()
-                          onOpenTask(info.taskChatId!)
+                          onOpenTask!(info.taskChatId!)
                         }}
                         onKeyDown={e => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault()
                             e.stopPropagation()
-                            onOpenTask(info.taskChatId!)
+                            onOpenTask!(info.taskChatId!)
                           }
                         }}
                       >

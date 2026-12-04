@@ -192,6 +192,10 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     return all.filter(d => d.projectPath.replace(/[\\/]+$/, '') === norm)
   }, [state.board?.pendingDecisions, props.focusedProjectPath])
   const pendingConfirmations = state.board?.pendingTaskConfirmations ?? []
+  const activeTaskIds = useMemo<ReadonlySet<string> | undefined>(
+    () => (state.board !== null ? new Set(state.board.activeTasks.map(t => t.chatId)) : undefined),
+    [state.board],
+  )
   const pendingProposals = useMemo(() => {
     const all = state.proposals.filter(item => item.status === 'pending')
     if (!props.focusedProjectPath) return all
@@ -518,6 +522,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             {...(props.onInspectProposal !== undefined
               ? { onInspectProposal: props.onInspectProposal }
               : {})}
+            {...(activeTaskIds !== undefined ? { activeTaskIds } : {})}
             highlightedSeq={reply.highlightedSeq}
             onReplyToEntry={reply.replyToEntry}
             onJumpToSeq={seq => void reply.jumpToSeq(seq)}

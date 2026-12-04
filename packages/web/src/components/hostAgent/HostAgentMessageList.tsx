@@ -15,7 +15,11 @@ import { ReasoningBlock } from '../chat/ReasoningBlock'
 import { MessageTime } from '../chat/UserMessage'
 import { ActivityStrip, type SystemEventEntry } from './ActivityStrip'
 import { HostAgentRetryNotice } from './HostAgentRetryNotice'
-import { HostAgentDelegationCards, partitionHostTools } from './HostAgentToolCalls'
+import {
+  extractArchivedTaskIds,
+  HostAgentDelegationCards,
+  partitionHostTools,
+} from './HostAgentToolCalls'
 import styles from './HostAgentView.module.css'
 import {
   fromLiveTools,
@@ -171,6 +175,8 @@ export interface HostAgentMessageListProps {
   onOpenTask?: (chatId: string, projectPath: string) => void
   onOpenProject?: (projectPath: string, nodeId?: string) => void
   onInspectProposal?: (proposalId: string) => void
+  /** 当前仍活跃的任务 chatId 集合（状态板已加载时传入，用于过滤已归档任务的快捷回复 chip）。 */
+  activeTaskIds?: ReadonlySet<string>
   highlightedSeq?: number | null
   onReplyToEntry?: (entry: HostAgentTranscriptEntry, taskRef?: HostAgentTaskRef) => void
   onJumpToSeq?: (seq: number) => void
@@ -435,6 +441,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
               <ReasoningBlock text={entry.reasoning!} draft={false} />
               <HostToolWorkBlock
                 tools={regularTools}
+                {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
                 {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
                 {...(props.onInspectProposal !== undefined
                   ? { onInspectProposal: props.onInspectProposal }
@@ -446,6 +453,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
           ) : hasRegularTools ? (
             <HostToolWorkBlock
               tools={regularTools}
+              {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
               {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
               {...(props.onInspectProposal !== undefined
                 ? { onInspectProposal: props.onInspectProposal }
@@ -453,7 +461,12 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
             />
           ) : null
 
-        const relatedTasks = entry.relatedTasks ?? []
+        const archivedInEntry = extractArchivedTaskIds(recordedTools)
+        const relatedTasks = (entry.relatedTasks ?? []).filter(
+          ref =>
+            !archivedInEntry.has(ref.chatId) &&
+            (props.activeTaskIds === undefined || props.activeTaskIds.has(ref.chatId)),
+        )
         return (
           <div
             key={entry.seq}
@@ -549,6 +562,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
                   <HostToolWorkBlock
                     tools={liveRegularTools}
                     defaultOpen
+                    {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
                     {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
                     {...(props.onInspectProposal !== undefined
                       ? { onInspectProposal: props.onInspectProposal }
@@ -564,6 +578,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
                 <HostToolWorkBlock
                   tools={liveRegularTools}
                   defaultOpen
+                  {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
                   {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
                   {...(props.onInspectProposal !== undefined
                     ? { onInspectProposal: props.onInspectProposal }
