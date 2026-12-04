@@ -4,92 +4,56 @@ import { connect as tlsConnect } from 'node:tls'
 
 import {
   ProxyTransportError,
-  connectViaHttpProxy,
-  isNoProxyMatch,
+  connectViaProxy,
+  isSocks5ProxyUrl,
   normalizeHttpHeaders,
-  readEnvValue,
 } from '../shared/httpProxy.js'
+import {
+  BrokerReleaseHttpError,
+  redactProxyPassword,
+  redactSecretText,
+  resolveBrokerReleaseProxy,
+  resolveBrokerReleaseProxyRoute,
+  type BrokerReleaseHttpErrorOptions,
+  type BrokerReleaseHttpRequest,
+  type BrokerReleaseHttpResponse,
+  type ProxyRouteSource,
+  type ResolvedProxyRoute,
+} from './httpClientTypes.js'
 
-export interface BrokerReleaseHttpRequest {
-  url: string
-  headers?: Record<string, string>
-  timeoutMs?: number
-  maxBytes?: number
-  /** 显式 HTTP/HTTPS 代理地址；省略时回退进程 env 的 https_proxy / http_proxy（遵循 no_proxy）。 */
-  proxyUrl?: string
-  proxyEnv?: Readonly<Record<string, string | undefined>>
-  /**
-   * 显式 proxyUrl 建连失败（例如集群共享出口代理仅放行部分节点 ACL）时，
-   * 是否自动降级回退到本机环境代理或直连（默认 true）。
-   */
-  fallbackOnProxyError?: boolean
-}
-
-export interface BrokerReleaseHttpResponse {
-  status: number
-  headers: Record<string, string>
-  body: Buffer
+export {
+  BrokerReleaseHttpError,
+  redactProxyPassword,
+  redactSecretText,
+  resolveBrokerReleaseProxy,
+  resolveBrokerReleaseProxyRoute,
+  type BrokerReleaseHttpErrorOptions,
+  type BrokerReleaseHttpRequest,
+  type BrokerReleaseHttpResponse,
+  type ProxyRouteSource,
+  type ResolvedProxyRoute,
 }
 
 const MAX_REDIRECTS = 5
 const DEFAULT_TIMEOUT_MS = 30_000
 const DEFAULT_MAX_BYTES = 512 * 1024 * 1024
-
-export function redactSecretText(message: string, secrets: readonly (string | undefined)[]): string {
-  let out = message
-  for (const secret of secrets) {
-    if (secret !== undefined && secret.length > 0) {
-      out = out.split(secret).join('***')
-    }
-  }
-  return out
-}
-
-export function redactProxyPassword(proxyUrl: string | undefined): string | undefined {
-  if (proxyUrl === undefined || proxyUrl.trim() === '') return undefined
-  try {
-    const parsed = new URL(proxyUrl)
-    return parsed.password !== '' ? parsed.password : undefined
-  } catch {
-    return undefined
-  }
-}
-
-export function resolveBrokerReleaseProxy(
-  targetUrl: string,
-  explicitProxyUrl: string | undefined,
-  proxyEnv: Readonly<Record<string, string | undefined>> | undefined = process.env,
-): string | undefined {
-  const parsed = new URL(targetUrl)
-  if (explicitProxyUrl !== undefined && explicitProxyUrl.trim() !== '') {
-    const candidate = explicitProxyUrl.trim()
-    const parsedProxy = new URL(candidate)
-    if (parsedProxy.protocol !== 'http:' && parsedProxy.protocol !== 'https:') {
-      throw new Error(`unsupported proxy protocol: ${parsedProxy.protocol}`)
-    }
-    return candidate
-  }
-  const noProxy = readEnvValue(proxyEnv, 'no_proxy', 'NO_PROXY')
-  if (isNoProxyMatch(parsed.hostname, noProxy)) return undefined
-  const envUrl =
-    parsed.protocol === 'https:'
-      ? readEnvValue(proxyEnv, 'https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY')
-      : readEnvValue(proxyEnv, 'http_proxy', 'HTTP_PROXY')
-  if (envUrl === undefined) return undefined
-  try {
-    const parsedProxy = new URL(envUrl)
-    if (parsedProxy.protocol === 'http:' || parsedProxy.protocol === 'https:') return envUrl
-  } catch {
-    // 忽略不支持的代理协议（如 socks5）。
-  }
-  return undefined
-}
+const DEFAULT_RETRY_DELAY_MS = 800
+const RETRYABLE_STATUS_CODES = new Set([502, 503, 504])
+const RETRYABLE_ERROR_CODES = new Set([
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'EPIPE',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+])
 
 const normalizeHeaders = normalizeHttpHeaders
 
 function collectResponse(
   res: http.IncomingMessage,
   maxBytes: number,
+  route: ResolvedProxyRoute,
   onDone: (result: BrokerReleaseHttpResponse) => void,
   onError: (error: Error) => void,
   onActivity?: () => void,
@@ -119,13 +83,48 @@ function collectResponse(
       status: res.statusCode ?? 0,
       headers: normalizeHeaders(res.headers),
       body: Buffer.concat(chunks),
+      route,
     })
   })
 }
 
+interface RequestTimers {
+  armTotal(ms: number, onExpire: () => void): void
+  resetIdle(ms: number, onExpire: () => void): void
+  clear(): void
+}
+
+function createRequestTimers(): RequestTimers {
+  let totalTimer: NodeJS.Timeout | null = null
+  let idleTimer: NodeJS.Timeout | null = null
+  return {
+    armTotal(ms, onExpire) {
+      if (totalTimer !== null) clearTimeout(totalTimer)
+      totalTimer = setTimeout(onExpire, Math.max(1, ms))
+      totalTimer.unref?.()
+    },
+    resetIdle(ms, onExpire) {
+      if (idleTimer !== null) clearTimeout(idleTimer)
+      idleTimer = setTimeout(onExpire, Math.max(1, ms))
+      idleTimer.unref?.()
+    },
+    clear() {
+      if (totalTimer !== null) {
+        clearTimeout(totalTimer)
+        totalTimer = null
+      }
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer)
+        idleTimer = null
+      }
+    },
+  }
+}
+
 async function performSingleGet(
   req: BrokerReleaseHttpRequest,
-  proxyUrl: string | undefined,
+  route: ResolvedProxyRoute,
+  connectTimeoutOverrideMs?: number,
 ): Promise<BrokerReleaseHttpResponse> {
   const parsed = new URL(req.url)
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -137,69 +136,80 @@ async function performSingleGet(
   const isHttps = parsed.protocol === 'https:'
   const targetPort = parsed.port !== '' ? Number(parsed.port) : isHttps ? 443 : 80
   const deadline = Date.now() + timeoutMs
+  const proxyUrl = route.proxyUrl
 
-  if (proxyUrl !== undefined && isHttps) {
-    const connectBudget = Math.max(1, deadline - Date.now())
-    const rawSocket = await connectViaHttpProxy(proxyUrl, parsed.hostname, targetPort, connectBudget)
+  // 1. HTTPS over HTTP(S) CONNECT 隧道，或任意 HTTP/HTTPS over SOCKS5(h) 隧道
+  if (proxyUrl !== undefined && (isHttps || isSocks5ProxyUrl(proxyUrl))) {
+    const connectBudget = Math.max(
+      1,
+      connectTimeoutOverrideMs !== undefined
+        ? Math.min(connectTimeoutOverrideMs, deadline - Date.now())
+        : deadline - Date.now(),
+    )
+    const rawSocket = await connectViaProxy(proxyUrl, parsed.hostname, targetPort, connectBudget)
     const remainingAfterConnect = deadline - Date.now()
     if (remainingAfterConnect <= 0) {
       rawSocket.destroy()
-      throw new Error(`HTTP request timed out after ${timeoutMs}ms`)
+      throw new BrokerReleaseHttpError(`HTTP request timed out after ${timeoutMs}ms`, {
+        route,
+        timedOut: true,
+        timeoutMs,
+      })
     }
-    const tlsSocket = tlsConnect({
-      socket: rawSocket,
-      servername: parsed.hostname,
-    })
+    const transportSocket = isHttps
+      ? tlsConnect({ socket: rawSocket, servername: parsed.hostname })
+      : rawSocket
+    const transportMod = isHttps ? https : http
+
     return new Promise<BrokerReleaseHttpResponse>((resolvePromise, rejectPromise) => {
       let settled = false
       let request: http.ClientRequest | null = null
-      let idleTimer: NodeJS.Timeout | null = null
-      let totalTimer: NodeJS.Timeout | null = null
+      const timers = createRequestTimers()
 
-      const clearTimers = (): void => {
-        if (totalTimer !== null) {
-          clearTimeout(totalTimer)
-          totalTimer = null
-        }
-        if (idleTimer !== null) {
-          clearTimeout(idleTimer)
-          idleTimer = null
-        }
-      }
-
-      const fail = (err: Error): void => {
+      const fail = (err: Error, timedOut = false): void => {
         if (settled) return
         settled = true
-        clearTimers()
+        timers.clear()
         if (request !== null && !request.destroyed) request.destroy()
-        if (!tlsSocket.destroyed) tlsSocket.destroy()
+        if (!transportSocket.destroyed) transportSocket.destroy()
         if (!rawSocket.destroyed) rawSocket.destroy()
-        rejectPromise(err)
+        if (err instanceof BrokerReleaseHttpError) {
+          rejectPromise(err)
+          return
+        }
+        const code = (err as NodeJS.ErrnoException).code
+        rejectPromise(
+          new BrokerReleaseHttpError(err.message, {
+            route,
+            timedOut,
+            ...(timedOut ? { timeoutMs } : {}),
+            ...(typeof code === 'string' ? { code } : {}),
+            cause: err,
+          }),
+        )
       }
 
       const succeed = (result: BrokerReleaseHttpResponse): void => {
         if (settled) return
         settled = true
-        clearTimers()
+        timers.clear()
         resolvePromise(result)
       }
 
-      const resetIdleTimer = (): void => {
-        if (settled) return
-        if (idleTimer !== null) clearTimeout(idleTimer)
-        idleTimer = setTimeout(() => {
-          fail(new Error(`HTTP response stream idle timed out after ${timeoutMs}ms`))
-        }, timeoutMs)
-        idleTimer.unref?.()
+      const resetIdle = (): void => {
+        if (!settled) {
+          timers.resetIdle(timeoutMs, () => {
+            fail(new Error(`HTTP response stream idle timed out after ${timeoutMs}ms`), true)
+          })
+        }
       }
 
-      totalTimer = setTimeout(() => {
-        fail(new Error(`HTTP request timed out after ${timeoutMs}ms`))
-      }, Math.max(1, deadline - Date.now()))
-      totalTimer.unref?.()
+      timers.armTotal(deadline - Date.now(), () => {
+        fail(new Error(`HTTP request timed out after ${timeoutMs}ms`), true)
+      })
 
-      tlsSocket.on('error', fail)
-      request = https.request(
+      transportSocket.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
+      request = transportMod.request(
         {
           hostname: parsed.hostname,
           port: targetPort,
@@ -207,56 +217,63 @@ async function performSingleGet(
           method: 'GET',
           headers,
           timeout: timeoutMs,
-          createConnection: () => tlsSocket,
+          createConnection: () => transportSocket,
         },
         res => {
-          resetIdleTimer()
-          collectResponse(res, maxBytes, succeed, fail, resetIdleTimer)
+          resetIdle()
+          collectResponse(res, maxBytes, route, succeed, err => fail(err), resetIdle)
         },
       )
-      request.on('timeout', () => {
-        fail(new Error(`HTTP request timed out after ${timeoutMs}ms`))
-      })
-      request.on('error', fail)
+      request.on('timeout', () => fail(new Error(`HTTP request timed out after ${timeoutMs}ms`), true))
+      request.on('error', err => fail(err))
       request.end()
     })
   }
 
+  // 2. 明文 HTTP over HTTP(S) 代理，或直连 HTTP/HTTPS
   return new Promise<BrokerReleaseHttpResponse>((resolvePromise, rejectPromise) => {
     let settled = false
     let request: http.ClientRequest | null = null
-    let idleTimer: NodeJS.Timeout | null = null
-    let totalTimer: NodeJS.Timeout | null = null
+    const timers = createRequestTimers()
 
-    const clearTimers = (): void => {
-      if (totalTimer !== null) {
-        clearTimeout(totalTimer)
-        totalTimer = null
-      }
-      if (idleTimer !== null) {
-        clearTimeout(idleTimer)
-        idleTimer = null
-      }
-    }
-
-    const fail = (err: Error): void => {
+    const fail = (err: Error, timedOut = false): void => {
       if (settled) return
       settled = true
-      clearTimers()
+      timers.clear()
       if (request !== null && !request.destroyed) request.destroy()
-      rejectPromise(err)
+      if (err instanceof ProxyTransportError || err instanceof BrokerReleaseHttpError) {
+        rejectPromise(err)
+        return
+      }
+      const code = (err as NodeJS.ErrnoException).code
+      rejectPromise(
+        new BrokerReleaseHttpError(err.message, {
+          route,
+          timedOut,
+          ...(timedOut ? { timeoutMs } : {}),
+          ...(typeof code === 'string' ? { code } : {}),
+          cause: err,
+        }),
+      )
     }
 
     const succeed = (result: BrokerReleaseHttpResponse): void => {
       if (settled) return
       settled = true
-      clearTimers()
+      timers.clear()
       resolvePromise(result)
     }
 
-    let requestOptions: http.RequestOptions
-    let transport: typeof http | typeof https
     const usingExplicitHttpProxy = proxyUrl !== undefined && !isHttps
+    const effectiveTimeout =
+      usingExplicitHttpProxy && connectTimeoutOverrideMs !== undefined
+        ? Math.min(connectTimeoutOverrideMs, timeoutMs)
+        : timeoutMs
+    let requestOptions: http.RequestOptions & {
+      autoSelectFamily?: boolean
+      autoSelectFamilyAttemptTimeout?: number
+    }
+    let transport: typeof http | typeof https
     if (usingExplicitHttpProxy) {
       const proxy = new URL(proxyUrl)
       transport = proxy.protocol === 'https:' ? https : http
@@ -275,7 +292,9 @@ async function performSingleGet(
         path: parsed.toString(),
         method: 'GET',
         headers: proxyHeaders,
-        timeout: timeoutMs,
+        timeout: effectiveTimeout,
+        autoSelectFamily: true,
+        autoSelectFamilyAttemptTimeout: 300,
       }
     } else {
       transport = isHttps ? https : http
@@ -286,31 +305,27 @@ async function performSingleGet(
         method: 'GET',
         headers,
         timeout: timeoutMs,
+        autoSelectFamily: true,
+        autoSelectFamilyAttemptTimeout: 300,
       }
     }
 
     const timeoutError = (): Error =>
       usingExplicitHttpProxy
-        ? new ProxyTransportError(`proxy HTTP request timed out after ${timeoutMs}ms`)
+        ? new ProxyTransportError(`proxy HTTP request timed out after ${effectiveTimeout}ms`)
         : new Error(`HTTP request timed out after ${timeoutMs}ms`)
 
-    const resetIdleTimer = (): void => {
-      if (settled) return
-      if (idleTimer !== null) clearTimeout(idleTimer)
-      idleTimer = setTimeout(() => fail(timeoutError()), timeoutMs)
-      idleTimer.unref?.()
+    const resetIdle = (): void => {
+      if (!settled) timers.resetIdle(timeoutMs, () => fail(timeoutError(), true))
     }
 
-    totalTimer = setTimeout(() => fail(timeoutError()), timeoutMs)
-    totalTimer.unref?.()
+    timers.armTotal(effectiveTimeout, () => fail(timeoutError(), true))
 
     request = transport.request(requestOptions, res => {
-      resetIdleTimer()
-      collectResponse(res, maxBytes, succeed, fail, resetIdleTimer)
+      resetIdle()
+      collectResponse(res, maxBytes, route, succeed, err => fail(err), resetIdle)
     })
-    request.on('timeout', () => {
-      fail(timeoutError())
-    })
+    request.on('timeout', () => fail(timeoutError(), true))
     request.on('error', err => {
       fail(
         usingExplicitHttpProxy && !(err instanceof ProxyTransportError)
@@ -331,20 +346,44 @@ export function stripAuthHeaders(headers: Record<string, string>): Record<string
   return next
 }
 
-/**
- * 执行 GET 请求，支持 HTTP/HTTPS 代理、代理不通时降级直连，以及最多 5 次重定向；
- * 跨 origin 重定向（如 GitHub Asset API → objects.githubusercontent.com）时自动剥离 Authorization 头。
- */
-export async function fetchBrokerReleaseHttp(
+function isRetryableError(error: unknown): boolean {
+  if (error instanceof BrokerReleaseHttpError) {
+    if (error.timedOut) return true
+    if (error.code !== undefined && RETRYABLE_ERROR_CODES.has(error.code)) return true
+  }
+  if (error instanceof ProxyTransportError) {
+    return /timeout/i.test(error.message)
+  }
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  if (typeof code === 'string' && RETRYABLE_ERROR_CODES.has(code)) return true
+  return false
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
+}
+
+async function fetchBrokerReleaseHttpOnce(
   req: BrokerReleaseHttpRequest,
 ): Promise<BrokerReleaseHttpResponse> {
   let currentUrl = req.url
   let currentHeaders = { ...(req.headers ?? {}) }
-  let explicitProxy = req.proxyUrl !== undefined && req.proxyUrl.trim() !== '' ? req.proxyUrl.trim() : undefined
+  let explicitProxy =
+    req.proxyUrl !== undefined && req.proxyUrl.trim() !== '' ? req.proxyUrl.trim() : undefined
   const allowProxyFallback = req.fallbackOnProxyError !== false
+  const timeoutMs = Math.max(1, req.timeoutMs ?? DEFAULT_TIMEOUT_MS)
 
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
-    const resolvedProxy = resolveBrokerReleaseProxy(currentUrl, explicitProxy, req.proxyEnv)
+    const route = await resolveBrokerReleaseProxyRoute(currentUrl, explicitProxy, {
+      ...(req.proxyEnv !== undefined ? { proxyEnv: req.proxyEnv } : {}),
+      ...(req.useSystemProxy !== undefined ? { useSystemProxy: req.useSystemProxy } : {}),
+    })
+    const connectOverrideMs =
+      allowProxyFallback && explicitProxy !== undefined ? Math.min(timeoutMs, 10_000) : undefined
+
     let response: BrokerReleaseHttpResponse
     try {
       response = await performSingleGet(
@@ -353,21 +392,56 @@ export async function fetchBrokerReleaseHttp(
           url: currentUrl,
           headers: currentHeaders,
         },
-        resolvedProxy,
+        route,
+        connectOverrideMs,
       )
     } catch (error) {
       if (allowProxyFallback && explicitProxy !== undefined && error instanceof ProxyTransportError) {
-        // 集群共享 proxyUrl 可能仅对部分节点开放 ACL；建连失败时自动回退至本机环境代理或直连。
+        const failedProxyUrl = explicitProxy
+        const proxyErrMsg = error.message
         explicitProxy = undefined
-        const fallbackProxy = resolveBrokerReleaseProxy(currentUrl, undefined, req.proxyEnv)
-        response = await performSingleGet(
-          {
-            ...req,
-            url: currentUrl,
-            headers: currentHeaders,
-          },
-          fallbackProxy,
-        )
+        const fallbackRoute = await resolveBrokerReleaseProxyRoute(currentUrl, undefined, {
+          ...(req.proxyEnv !== undefined ? { proxyEnv: req.proxyEnv } : {}),
+          ...(req.useSystemProxy !== undefined ? { useSystemProxy: req.useSystemProxy } : {}),
+        })
+        try {
+          response = await performSingleGet(
+            {
+              ...req,
+              url: currentUrl,
+              headers: currentHeaders,
+            },
+            fallbackRoute,
+          )
+        } catch (fallbackError) {
+          if (fallbackError instanceof BrokerReleaseHttpError) {
+            throw new BrokerReleaseHttpError(fallbackError.message, {
+              route: fallbackError.route,
+              timedOut: fallbackError.timedOut,
+              ...(fallbackError.timeoutMs !== undefined ? { timeoutMs: fallbackError.timeoutMs } : {}),
+              ...(fallbackError.code !== undefined ? { code: fallbackError.code } : {}),
+              proxyErrorMessage: proxyErrMsg,
+              failedProxyUrl,
+              cause: fallbackError,
+            })
+          }
+          const msg = fallbackError instanceof Error ? fallbackError.message : String(fallbackError)
+          throw new BrokerReleaseHttpError(msg, {
+            route: fallbackRoute,
+            timedOut: /timed out/i.test(msg),
+            timeoutMs,
+            proxyErrorMessage: proxyErrMsg,
+            failedProxyUrl,
+            cause: fallbackError,
+          })
+        }
+      } else if (error instanceof ProxyTransportError) {
+        throw new BrokerReleaseHttpError(error.message, {
+          route,
+          timedOut: /timeout|timed out/i.test(error.message),
+          timeoutMs,
+          cause: error,
+        })
       } else {
         throw error
       }
@@ -397,4 +471,35 @@ export async function fetchBrokerReleaseHttp(
     return response
   }
   throw new Error(`redirect loop while fetching ${req.url}`)
+}
+
+/**
+ * 执行 GET 请求，支持 HTTP/HTTPS/SOCKS5 代理、系统代理回退、显式代理不通时降级直连、
+ * 可选短退避重试以及最多 5 次重定向；跨 origin 重定向自动剥离 Authorization 头。
+ */
+export async function fetchBrokerReleaseHttp(
+  req: BrokerReleaseHttpRequest,
+): Promise<BrokerReleaseHttpResponse> {
+  const maxRetries = Math.max(0, Math.trunc(req.maxRetries ?? 0))
+  const baseDelayMs = Math.max(10, Math.trunc(req.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS))
+  let attempt = 0
+
+  for (;;) {
+    try {
+      const response = await fetchBrokerReleaseHttpOnce(req)
+      if (attempt < maxRetries && RETRYABLE_STATUS_CODES.has(response.status)) {
+        attempt += 1
+        await delay(baseDelayMs * 2 ** (attempt - 1))
+        continue
+      }
+      return response
+    } catch (error) {
+      if (attempt < maxRetries && isRetryableError(error)) {
+        attempt += 1
+        await delay(baseDelayMs * 2 ** (attempt - 1))
+        continue
+      }
+      throw error
+    }
+  }
 }

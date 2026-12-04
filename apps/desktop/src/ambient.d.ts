@@ -43,6 +43,13 @@ declare module 'electron' {
     secure?: boolean
   }
 
+  export interface SessionProxyConfig {
+    mode?: 'direct' | 'auto_detect' | 'pac_script' | 'fixed_servers' | 'system'
+    pacScript?: string
+    proxyRules?: string
+    proxyBypassRules?: string
+  }
+
   export interface Session {
     cookies: {
       get(filter: { name?: string }): Promise<Cookie[]>
@@ -77,11 +84,15 @@ declare module 'electron' {
           ) => boolean)
         | null,
     ): void
+    setProxy(config: SessionProxyConfig): Promise<void>
+    resolveProxy(url: string): Promise<string>
+    fetch?: (input: string | Request, init?: RequestInit) => Promise<Response>
     clearCache(): Promise<void>
   }
 
   export const session: {
     defaultSession: Session
+    fromPartition(partition: string, options?: { cache?: boolean }): Session
   }
 
   export const net: {

@@ -10,7 +10,10 @@ import {
   type UpdateAvailable,
 } from '@starhive/protocol'
 
-import { fetchBrokerReleaseHttp } from './httpClient.js'
+import { fetchBrokerReleaseHttp, type ResolvedProxyRoute } from './httpClient.js'
+
+export const DEFAULT_GITHUB_RELEASES_TIMEOUT_MS = 25_000
+export const DEFAULT_GITHUB_RELEASES_MAX_RETRIES = 2
 
 const ASSET_PATTERN =
   /^starhive-(gateway|broker|runtime|launcher)-(.+)-(linux-x64|darwin-arm64|darwin-x64|win32-x64|any)\.(tgz|manifest\.json|manifest\.sig)$/
@@ -236,8 +239,12 @@ export async function fetchGitHubReleasesRaw(input: {
   source: StoredReleaseSource
   etag?: string
   fetchImpl?: typeof fetch
-}): Promise<{ status: number; etag?: string; rawList?: unknown }> {
+  timeoutMs?: number
+  maxRetries?: number
+}): Promise<{ status: number; etag?: string; rawList?: unknown; route?: ResolvedProxyRoute }> {
   const { source, etag: ifNoneMatch, fetchImpl } = input
+  const timeoutMs = input.timeoutMs ?? DEFAULT_GITHUB_RELEASES_TIMEOUT_MS
+  const maxRetries = input.maxRetries ?? DEFAULT_GITHUB_RELEASES_MAX_RETRIES
   const base = source.apiBaseUrl.replace(/\/+$/, '')
   const url = `${base}/repos/${source.repo}/releases?per_page=15`
   const headers: Record<string, string> = {
@@ -251,7 +258,7 @@ export async function fetchGitHubReleasesRaw(input: {
     headers['if-none-match'] = ifNoneMatch
   }
   if (fetchImpl !== undefined) {
-    const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(15_000) })
+    const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timeoutMs) })
     const nextEtag = res.headers.get('etag') ?? undefined
     const rawList =
       res.status >= 200 && res.status < 300 ? ((await res.json()) as unknown) : undefined
@@ -264,8 +271,9 @@ export async function fetchGitHubReleasesRaw(input: {
   const res = await fetchBrokerReleaseHttp({
     url,
     headers,
-    timeoutMs: 15_000,
+    timeoutMs,
     maxBytes: 16 * 1024 * 1024,
+    maxRetries,
     ...(source.proxyUrl !== undefined && source.proxyUrl !== '' ? { proxyUrl: source.proxyUrl } : {}),
   })
   const rawList =
@@ -276,6 +284,7 @@ export async function fetchGitHubReleasesRaw(input: {
     status: res.status,
     ...(res.headers.etag !== undefined ? { etag: res.headers.etag } : {}),
     ...(rawList !== undefined ? { rawList } : {}),
+    route: res.route,
   }
 }
 

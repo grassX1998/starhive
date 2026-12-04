@@ -408,14 +408,20 @@ describe('设备更新', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '检查更新' }))
     await waitFor(() => expect(api.syncGitHubReleases).toHaveBeenCalledWith({ force: true }))
 
-    // 展开并保存发布源配置
+    // 展开并保存发布源配置（出口代理支持 http/socks5，高级选项支持 API 镜像地址）
     fireEvent.click(within(dialog).getByRole('button', { name: '配置' }))
-    const proxyInput = within(dialog).getByRole('textbox', { name: 'HTTP 代理' })
-    fireEvent.change(proxyInput, { target: { value: 'http://100.64.0.2:10808' } })
+    const proxyInput = within(dialog).getByRole('textbox', { name: '出口代理' })
+    fireEvent.change(proxyInput, { target: { value: 'socks5://100.64.0.2:10808' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: /高级选项/ }))
+    const apiBaseInput = within(dialog).getByRole('textbox', { name: 'GitHub API 镜像地址' })
+    fireEvent.change(apiBaseInput, { target: { value: 'https://gh-mirror.example.com/api' } })
     fireEvent.click(within(dialog).getByRole('button', { name: '保存配置' }))
     await waitFor(() =>
       expect(api.updateReleaseSource).toHaveBeenCalledWith(
-        expect.objectContaining({ proxyUrl: 'http://100.64.0.2:10808' }),
+        expect.objectContaining({
+          proxyUrl: 'socks5://100.64.0.2:10808',
+          apiBaseUrl: 'https://gh-mirror.example.com/api',
+        }),
       ),
     )
   })

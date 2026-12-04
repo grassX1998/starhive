@@ -1,5 +1,5 @@
-import type { GitHubReleasesResponse } from '@starhive/protocol'
-import type { ReactNode } from 'react'
+import { DEFAULT_GITHUB_API_BASE_URL, type GitHubReleasesResponse } from '@starhive/protocol'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import { relativeTime } from '../../copy'
 import { Icon } from '../../icons'
@@ -15,6 +15,7 @@ export interface ReleaseSourceCardProps {
   repoInput: string
   pollMinutesInput: string
   proxyInput: string
+  apiBaseUrlInput: string
   tokenInput: string
   clearToken: boolean
   enabledInput: boolean
@@ -25,6 +26,7 @@ export interface ReleaseSourceCardProps {
   onRepoChange: (value: string) => void
   onPollMinutesChange: (value: string) => void
   onProxyChange: (value: string) => void
+  onApiBaseUrlChange: (value: string) => void
   onTokenChange: (value: string) => void
   onClearTokenChange: (checked: boolean) => void
   onEnabledChange: (checked: boolean) => void
@@ -33,6 +35,16 @@ export interface ReleaseSourceCardProps {
 
 export function ReleaseSourceCard(props: ReleaseSourceCardProps): ReactNode {
   const { githubState } = props
+  const [advancedOpen, setAdvancedOpen] = useState(
+    () => githubState.source.apiBaseUrl !== DEFAULT_GITHUB_API_BASE_URL,
+  )
+
+  useEffect(() => {
+    if (githubState.source.apiBaseUrl !== DEFAULT_GITHUB_API_BASE_URL) {
+      setAdvancedOpen(true)
+    }
+  }, [githubState.source.apiBaseUrl])
+
   const pollMinutes = Math.max(1, Math.round(githubState.source.pollIntervalMs / 60_000))
   const statusSubtitle =
     githubState.lastError !== undefined
@@ -90,12 +102,12 @@ export function ReleaseSourceCard(props: ReleaseSourceCardProps): ReactNode {
             />
           </label>
           <label className="rel-form-row">
-            <span>HTTP 代理</span>
+            <span>出口代理</span>
             <input
               type="text"
               value={props.proxyInput}
-              placeholder="留空则跟随系统代理，如 http://127.0.0.1:7890"
-              aria-label="HTTP 代理"
+              placeholder="留空自动跟随系统代理；支持 http(s):// 或 socks5://（桌面端共享）"
+              aria-label="出口代理"
               onChange={e => props.onProxyChange(e.target.value)}
             />
           </label>
@@ -113,6 +125,28 @@ export function ReleaseSourceCard(props: ReleaseSourceCardProps): ReactNode {
               onChange={e => props.onTokenChange(e.target.value)}
             />
           </label>
+          <div>
+            <button
+              type="button"
+              className="rel-form-adv-toggle"
+              aria-expanded={advancedOpen}
+              onClick={() => setAdvancedOpen(open => !open)}
+            >
+              {advancedOpen ? '收起高级选项' : '高级选项（API 镜像地址）'}
+            </button>
+          </div>
+          {advancedOpen ? (
+            <label className="rel-form-row">
+              <span>API 镜像地址</span>
+              <input
+                type="text"
+                value={props.apiBaseUrlInput}
+                placeholder={DEFAULT_GITHUB_API_BASE_URL}
+                aria-label="GitHub API 镜像地址"
+                onChange={e => props.onApiBaseUrlChange(e.target.value)}
+              />
+            </label>
+          ) : null}
           <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'center' }}>
             <label className="auto-toggle">
               <input

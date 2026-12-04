@@ -49,6 +49,7 @@ import {
   isSafeExternalUrl,
 } from './trayAndMenu.js'
 import type { DesktopBackendTarget, DesktopBridgePublicInfo } from './types.js'
+import { UPDATER_SESSION_PARTITION, createDesktopUpdateFetch } from './updateProxy.js'
 import { createDesktopUpdater } from './updater.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -78,16 +79,11 @@ function resolveResourcesDir(): string {
 async function clearStaleAuthCookies(): Promise<void> {
   for (const name of ['starhive_session', DESKTOP_SESSION_COOKIE]) {
     try {
-      const cookies = await session.defaultSession.cookies.get({ name })
-      for (const cookie of cookies) {
-        const domain = (cookie.domain ?? '127.0.0.1').replace(/^\./, '')
-        const scheme = cookie.secure ? 'https' : 'http'
-        const path = cookie.path ?? '/'
-        await session.defaultSession.cookies.remove(`${scheme}://${domain}${path}`, name)
+      for (const c of await session.defaultSession.cookies.get({ name })) {
+        const host = (c.domain ?? '127.0.0.1').replace(/^\./, '')
+        await session.defaultSession.cookies.remove(`${c.secure ? 'https' : 'http'}://${host}${c.path ?? '/'}`, name)
       }
-    } catch {
-      // 忽略清理异常，不影响启动。
-    }
+    } catch { /* ignore */ }
   }
 }
 
@@ -180,12 +176,19 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  const electronNetFetch: typeof fetch = (input, init) => {
-    if (typeof net?.fetch === 'function') {
-      return net.fetch(input instanceof URL ? input.toString() : input, init)
-    }
-    return fetch(input, init)
-  }
+  const electronNetFetch: typeof fetch = (input, init) =>
+    typeof net?.fetch === 'function'
+      ? net.fetch(input instanceof URL ? input.toString() : input, init)
+      : fetch(input, init)
+
+  const updateFetch = createDesktopUpdateFetch({
+    getUpdaterSession: () =>
+      typeof session?.fromPartition === 'function'
+        ? session.fromPartition(UPDATER_SESSION_PARTITION, { cache: false })
+        : null,
+    fallbackFetch: electronNetFetch,
+    getBackendTarget: getActiveTarget,
+  })
 
   const applyHotBundleUnlocked = async (nextRuntime: DesktopRuntimePaths): Promise<void> => {
     activeRuntime = nextRuntime
@@ -238,7 +241,8 @@ async function bootstrap(): Promise<void> {
           trustedPublicKeys: bundleTrust.trustedPublicKeys,
           shellApiVersion: bundleTrust.shellApiVersion,
           userDataDir,
-          fetchImpl: electronNetFetch,
+          fetchImpl: updateFetch.fetchImpl,
+          describeRoute: updateFetch.describeRoute,
           onStateChange: emitUpdateState,
           onApplyHotBundle: applyHotBundle,
         })
@@ -253,7 +257,8 @@ async function bootstrap(): Promise<void> {
     execPath: process.execPath,
     exitApp: () => app.exit(0),
     trustedPublicKeys: bundleTrust.trustedPublicKeys,
-    fetchImpl: electronNetFetch,
+    fetchImpl: updateFetch.fetchImpl,
+    describeRoute: updateFetch.describeRoute,
     ...(bundleUpdater !== undefined ? { bundleUpdater } : {}),
     onBeforeInstall: () =>
       enqueueBackendTransition(async () => {

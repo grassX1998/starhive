@@ -1,9 +1,10 @@
-import type {
-  ArtifactInfo,
-  DeviceSummary,
-  GitHubReleasesResponse,
-  ReleaseSourceUpdateRequest,
-  UpdateRecord,
+import {
+  DEFAULT_GITHUB_API_BASE_URL,
+  type ArtifactInfo,
+  type DeviceSummary,
+  type GitHubReleasesResponse,
+  type ReleaseSourceUpdateRequest,
+  type UpdateRecord,
 } from '@starhive/protocol'
 import {
   useCallback,
@@ -109,6 +110,7 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
   const [repoInput, setRepoInput] = useState('')
   const [pollMinutesInput, setPollMinutesInput] = useState('15')
   const [proxyInput, setProxyInput] = useState('')
+  const [apiBaseUrlInput, setApiBaseUrlInput] = useState(DEFAULT_GITHUB_API_BASE_URL)
   const [tokenInput, setTokenInput] = useState('')
   const [clearToken, setClearToken] = useState(false)
   const [enabledInput, setEnabledInput] = useState(true)
@@ -121,6 +123,7 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
     setRepoInput(state.source.repo)
     setPollMinutesInput(String(Math.max(1, Math.round(state.source.pollIntervalMs / 60_000))))
     setProxyInput(state.source.proxyUrl ?? '')
+    setApiBaseUrlInput(state.source.apiBaseUrl)
     setTokenInput('')
     setClearToken(false)
     setEnabledInput(state.source.enabled)
@@ -181,7 +184,7 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
       .syncGitHubReleases(version !== undefined ? { version } : { force: true })
       .then(res => {
         setGithubState(res.state)
-        syncFormFromSource(res.state)
+        if (!configOpenRef.current) syncFormFromSource(res.state)
         props.onArtifactsSynced?.()
         if (res.importedCount > 0) {
           props.onToast?.(`已从 GitHub 同步并校验 ${res.importedCount} 个新制品`)
@@ -204,9 +207,11 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
     const api = props.api
     if (api === undefined) return
     const minutes = Number(pollMinutesInput)
+    const normalizedApiBase = apiBaseUrlInput.trim() || DEFAULT_GITHUB_API_BASE_URL
     const patch: ReleaseSourceUpdateRequest = {
       enabled: enabledInput,
       repo: repoInput.trim(),
+      apiBaseUrl: normalizedApiBase,
       includePrerelease: prereleaseInput,
       proxyUrl: proxyInput.trim(),
       ...(Number.isFinite(minutes) && minutes >= 1
@@ -219,6 +224,7 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
       .updateReleaseSource(patch)
       .then(res => {
         setGithubState(prev => (prev === undefined ? prev : { ...prev, source: res.source }))
+        setApiBaseUrlInput(res.source.apiBaseUrl)
         setTokenInput('')
         setClearToken(false)
         setConfigOpen(false)
@@ -336,6 +342,7 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
           repoInput={repoInput}
           pollMinutesInput={pollMinutesInput}
           proxyInput={proxyInput}
+          apiBaseUrlInput={apiBaseUrlInput}
           tokenInput={tokenInput}
           clearToken={clearToken}
           enabledInput={enabledInput}
@@ -346,6 +353,7 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
           onRepoChange={setRepoInput}
           onPollMinutesChange={setPollMinutesInput}
           onProxyChange={setProxyInput}
+          onApiBaseUrlChange={setApiBaseUrlInput}
           onTokenChange={value => {
             setTokenInput(value)
             if (value !== '') setClearToken(false)

@@ -458,6 +458,17 @@ dd {
   font-size: 12px;
   min-width: 0;
 }
+.rel-form-adv-toggle {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--pri);
+  font-size: 12px;
+  cursor: pointer;
+}
+.rel-form-adv-toggle:hover {
+  text-decoration: underline;
+}
 .rel-changelog {
   padding: 10px 14px;
   border-top: 1px solid var(--line);
