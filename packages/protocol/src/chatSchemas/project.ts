@@ -48,8 +48,7 @@ export function projectChatSummaryToV2(summary: ChatSummary): ChatSummary {
     summary.remoteStatus === undefined &&
     summary.parentTask === undefined &&
     summary.subtasks === undefined &&
-    summary.orchestrator === undefined &&
-    summary.confirmationState === undefined
+    summary.orchestrator === undefined
   ) {
     return summary
   }
@@ -65,7 +64,6 @@ export function projectChatSummaryToV2(summary: ChatSummary): ChatSummary {
     parentTask: _parentTask,
     subtasks: _subtasks,
     orchestrator: _orchestrator,
-    confirmationState: _confirmationState,
     ...rest
   } = summary
   return rest

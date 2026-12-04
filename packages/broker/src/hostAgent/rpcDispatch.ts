@@ -1,30 +1,30 @@
-import {
-  isHostAgentRemoteOp,
-  type CronJob,
-  type CronJobUpsertInput,
-  type CronRunRecord,
-  type HostAgentCronListResponse,
-  type HostAgentCronRunNowResponse,
-  type HostAgentCronToggleResponse,
-  type HostAgentCronUpsertResponse,
-  type HostAgentModelSelection,
-  type HostAgentQuoteRef,
-  type HostAgentScope,
-  type HostAgentStreamEvent,
-  type HostProposal,
+import type {
+  ChatAttachment,
+  CronJob,
+  CronJobUpsertInput,
+  CronRunRecord,
+  HostAgentCronListResponse,
+  HostAgentCronRunNowResponse,
+  HostAgentCronToggleResponse,
+  HostAgentCronUpsertResponse,
+  HostAgentModelSelection,
+  HostAgentReplyContext,
+  HostAgentScope,
+  HostAgentStreamEvent,
+  HostProposal,
 } from '@starhive/protocol'
 
-import { hostIdForScope } from './store.js'
-import type { HostAgentRpcCallerContext } from './types.js'
+import { BrokerRequestError } from '../shared/errors.js'
+import type { HostSendQueueInput } from './queueOrchestrator.js'
+import { DEVICE_HOST_SCOPE, hostIdForScope, normalizeProjectPath } from './storeHelpers.js'
 
 export interface HostCronBridge {
   list(scope?: HostAgentScope): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
-  get?(jobId: string): CronJob | null
   upsert(input: CronJobUpsertInput, callerScope?: HostAgentScope): CronJob
   toggle(jobId: string, enabled: boolean, callerScope?: HostAgentScope): CronJob
   delete(jobId: string, callerScope?: HostAgentScope): HostAgentScope | null
   runNow(jobId: string, callerScope?: HostAgentScope): Promise<CronRunRecord>
-  countEnabled(scope: HostAgentScope): number
+  countEnabled(scope?: HostAgentScope): number
 }
 
 export interface HostAgentDispatchTarget {
@@ -34,17 +34,36 @@ export interface HostAgentDispatchTarget {
     scope: HostAgentScope
     modelSelection?: HostAgentModelSelection
     memory?: string
+    memoryTarget?: HostAgentScope
   }): Promise<unknown>
   subscribeAgent(scope: HostAgentScope, fromSeq?: number): Promise<unknown>
-  getHistory(scope: HostAgentScope, beforeSeq?: number, limit?: number): Promise<unknown>
+  getHistory(
+    scope: HostAgentScope,
+    options?: { beforeSeq?: number; aroundSeq?: number; limit?: number },
+  ): Promise<unknown>
   sendUserMessage(
     scope: HostAgentScope,
     text: string,
-    quotes?: HostAgentQuoteRef[],
+    attachments?: readonly ChatAttachment[],
+    replyTo?: HostAgentReplyContext,
   ): Promise<unknown>
-  abortTurn(scope: HostAgentScope): void
+  sendUserMessageWithDelivery(scope: HostAgentScope, input: HostSendQueueInput): Promise<unknown> | unknown
+  queueEdit(input: {
+    scope: HostAgentScope
+    clientMessageId: string
+    version: number
+    op: 'cancel' | 'steer' | 'replace'
+    text?: string
+  }): unknown
+  abortTurn(scope: HostAgentScope): void | Promise<void>
+  retryLastFailedTurn(scope: HostAgentScope): Promise<unknown>
   compressNow(scope: HostAgentScope): Promise<unknown>
-  listProposals(scope: HostAgentScope, status?: HostProposal['status']): unknown
+  dismissConfirmation(chatId: string, targetDeviceId?: string): Promise<unknown>
+  listProposals(
+    scope: HostAgentScope,
+    status?: HostProposal['status'],
+    projectPath?: string,
+  ): unknown
   approveProposal(input: {
     scope: HostAgentScope
     proposalId: string
@@ -58,11 +77,6 @@ export interface HostAgentDispatchTarget {
     reason?: string
     dismissPermanently?: boolean
   }): Promise<unknown>
-  dispatchRemote?(
-    op: string,
-    body: Record<string, unknown>,
-    caller?: HostAgentRpcCallerContext,
-  ): Promise<unknown>
   getCronBridge(): HostCronBridge | null
   emitEvent(scope: HostAgentScope, event: HostAgentStreamEvent): void
 }
@@ -71,14 +85,7 @@ export async function dispatchHostAgentRpc(
   target: HostAgentDispatchTarget,
   op: string,
   body: Record<string, unknown>,
-  caller?: HostAgentRpcCallerContext,
 ): Promise<unknown> {
-  if (isHostAgentRemoteOp(op)) {
-    if (target.dispatchRemote === undefined) {
-      throw new Error(`未启用跨设备 Host Agent RPC：${op}`)
-    }
-    return target.dispatchRemote(op, body, caller)
-  }
   const requireCron = (): HostCronBridge => {
     const bridge = target.getCronBridge()
     if (bridge === null) throw new Error('Cron 调度器未启用')
@@ -96,6 +103,7 @@ export async function dispatchHostAgentRpc(
           scope: HostAgentScope
           modelSelection?: HostAgentModelSelection
           memory?: string
+          memoryTarget?: HostAgentScope
         },
       )
     case 'hostAgent.subscribe':
@@ -103,26 +111,65 @@ export async function dispatchHostAgentRpc(
     case 'hostAgent.unsubscribe':
       return {}
     case 'hostAgent.history':
-      return target.getHistory(
-        body.scope as HostAgentScope,
-        body.beforeSeq as number | undefined,
-        body.limit as number | undefined,
-      )
-    case 'hostAgent.send':
-      return target.sendUserMessage(
-        body.scope as HostAgentScope,
-        body.text as string,
-        body.quotes as HostAgentQuoteRef[] | undefined,
+      return target.getHistory(body.scope as HostAgentScope, {
+        ...(body.beforeSeq !== undefined ? { beforeSeq: body.beforeSeq as number } : {}),
+        ...(body.aroundSeq !== undefined ? { aroundSeq: body.aroundSeq as number } : {}),
+        ...(body.limit !== undefined ? { limit: body.limit as number } : {}),
+      })
+    case 'hostAgent.send': {
+      if (body.delivery === undefined) {
+        if (body.clientMessageId !== undefined) {
+          throw new BrokerRequestError(
+            'BAD_REQUEST',
+            'hostAgent.send 携带 clientMessageId 时必须同时提供 delivery',
+          )
+        }
+        return target.sendUserMessage(
+          body.scope as HostAgentScope,
+          body.text as string,
+          body.attachments as ChatAttachment[] | undefined,
+          body.replyTo as HostAgentReplyContext | undefined,
+        )
+      }
+      return target.sendUserMessageWithDelivery(body.scope as HostAgentScope, {
+        text: body.text as string,
+        delivery: body.delivery as HostSendQueueInput['delivery'],
+        ...(body.clientMessageId !== undefined
+          ? { clientMessageId: body.clientMessageId as string }
+          : {}),
+        ...(body.attachments !== undefined
+          ? { attachments: body.attachments as ChatAttachment[] }
+          : {}),
+        ...(body.replyTo !== undefined ? { replyTo: body.replyTo as HostAgentReplyContext } : {}),
+      })
+    }
+    case 'hostAgent.queueEdit':
+      return target.queueEdit(
+        body as {
+          scope: HostAgentScope
+          clientMessageId: string
+          version: number
+          op: 'cancel' | 'steer' | 'replace'
+          text?: string
+        },
       )
     case 'hostAgent.abort':
-      target.abortTurn(body.scope as HostAgentScope)
+      await target.abortTurn(body.scope as HostAgentScope)
       return {}
+    case 'hostAgent.retry':
+      return target.retryLastFailedTurn(body.scope as HostAgentScope)
     case 'hostAgent.compress':
       return target.compressNow(body.scope as HostAgentScope)
+    case 'hostAgent.confirmations.dismiss':
+      return target.dismissConfirmation(
+        body.chatId as string,
+        body.targetDeviceId as string | undefined,
+      )
     case 'hostAgent.proposals.list':
       return target.listProposals(
         body.scope as HostAgentScope,
         body.status as HostProposal['status'] | undefined,
+        body.projectPath as string | undefined,
       )
     case 'hostAgent.proposals.approve':
       return target.approveProposal(
@@ -144,32 +191,41 @@ export async function dispatchHostAgentRpc(
         },
       )
     case 'hostAgent.cron.list': {
-      const list: HostAgentCronListResponse = requireCron().list(
-        body.scope as HostAgentScope | undefined,
-      )
+      const projectPath = body.projectPath as string | undefined
+      const effectiveScope =
+        projectPath !== undefined
+          ? ({ kind: 'project', projectPath: normalizeProjectPath(projectPath) } as const)
+          : (body.scope as HostAgentScope | undefined)
+      const list: HostAgentCronListResponse = requireCron().list(effectiveScope)
       return list
     }
     case 'hostAgent.cron.upsert': {
       const cron = requireCron()
       const job = cron.upsert(body.job as CronJobUpsertInput)
       const res: HostAgentCronUpsertResponse = { job }
-      target.emitEvent(job.scope, { type: 'crons_changed', jobs: cron.list(job.scope).jobs })
+      target.emitEvent(DEVICE_HOST_SCOPE, {
+        type: 'crons_changed',
+        jobs: cron.list(DEVICE_HOST_SCOPE).jobs,
+      })
       return res
     }
     case 'hostAgent.cron.toggle': {
       const cron = requireCron()
       const job = cron.toggle(body.jobId as string, body.enabled as boolean)
       const res: HostAgentCronToggleResponse = { job }
-      target.emitEvent(job.scope, { type: 'crons_changed', jobs: cron.list(job.scope).jobs })
+      target.emitEvent(DEVICE_HOST_SCOPE, {
+        type: 'crons_changed',
+        jobs: cron.list(DEVICE_HOST_SCOPE).jobs,
+      })
       return res
     }
     case 'hostAgent.cron.delete': {
       const cron = requireCron()
       const deletedScope = cron.delete(body.jobId as string)
       if (deletedScope !== null) {
-        target.emitEvent(deletedScope, {
+        target.emitEvent(DEVICE_HOST_SCOPE, {
           type: 'crons_changed',
-          jobs: cron.list(deletedScope).jobs,
+          jobs: cron.list(DEVICE_HOST_SCOPE).jobs,
         })
       }
       return {}
@@ -185,11 +241,16 @@ export async function dispatchHostAgentRpc(
   }
 }
 
+/**
+ * 校验 Cron 操作归属：
+ * - 单机设备级 Host Agent（`callerScope.kind === 'device'`）天然拥有本机全部设备级与已托管项目级 Cron 权限；
+ * - 兼容旧项目级调用方：仍仅允许操作匹配自身项目的 Cron。
+ */
 export function assertCronOwnedByScope(
   jobScope: HostAgentScope,
   callerScope?: HostAgentScope,
 ): void {
-  if (callerScope === undefined) return
+  if (callerScope === undefined || callerScope.kind === 'device') return
   if (hostIdForScope(jobScope) !== hostIdForScope(callerScope)) {
     throw new Error('权限拒绝：不允许跨作用域操作其他项目或设备的定时任务')
   }

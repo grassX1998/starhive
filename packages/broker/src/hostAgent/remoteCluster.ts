@@ -14,7 +14,7 @@ import {
   type HostAgentRemoteTaskCreateResponse,
   type HostAgentRemoteTaskOkResponse,
   type HostAgentStateBoard,
-  type TaskConfirmationState,
+  type TaskConfirmationCategory,
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
@@ -149,7 +149,7 @@ export class HostRemoteCluster {
 
   private async requirePeer(
     deviceId: string,
-    options: { requireHostV2: boolean },
+    options: { requireRemoteHost: boolean },
   ): Promise<HostRemotePeerPool> {
     const pool = this.deps.getPeerPool()
     if (pool === null) {
@@ -164,9 +164,9 @@ export class HostRemoteCluster {
     if (!connected) {
       throw new Error(`目标设备 "${summary.hostname}" (${deviceId}) 当前离线或不可达`)
     }
-    if (options.requireHostV2 && !pool.hasFeature(deviceId, 'hostAgent.v2')) {
+    if (options.requireRemoteHost && !pool.hasFeature(deviceId, 'hostAgent.remote.v1')) {
       throw new Error(
-        `目标设备 "${summary.hostname}" (${deviceId}) 尚未升级支持 hostAgent.v2，请先更新该节点 broker`,
+        `目标设备 "${summary.hostname}" (${deviceId}) 尚未升级支持 hostAgent.remote.v1，请先更新该节点 broker`,
       )
     }
     return pool
@@ -185,7 +185,7 @@ export class HostRemoteCluster {
     if (!pool.isOnline(summary.deviceId)) return cached ?? null
 
     try {
-      if (pool.hasFeature(summary.deviceId, 'hostAgent.v2')) {
+      if (pool.hasFeature(summary.deviceId, 'hostAgent.remote.v1')) {
         const res = await pool.request(
           summary.deviceId,
           'hostAgent.remote.board',
@@ -266,7 +266,7 @@ export class HostRemoteCluster {
       ...(selfSummary?.os !== undefined ? { os: selfSummary.os } : {}),
       ...(selfSummary?.arch !== undefined ? { arch: selfSummary.arch } : {}),
       ...(selfEngines !== undefined ? { engines: selfEngines } : {}),
-      supportsHostV2: true,
+      supportsRemoteHost: true,
       canDispatch: true,
       managedProjectsCount: this.deps.listLocalManagedProjects().length,
       activeTasksCount: localBoard.activeTasks.filter(t => t.isRemote !== true).length,
@@ -284,7 +284,7 @@ export class HostRemoteCluster {
         if (!online && !includeOffline) return null
         const ov = online ? await this.refreshPeerOverview(pool, summary) : null
         const rawRole = this.deps.getPeerRole?.(summary.deviceId) ?? 'unknown'
-        const supportsHostV2 = online && pool.hasFeature(summary.deviceId, 'hostAgent.v2')
+        const supportsRemoteHost = online && pool.hasFeature(summary.deviceId, 'hostAgent.remote.v1')
         const peerEngines = extractEngines(summary)
         const item: HostAgentDeviceOverview = {
           deviceId: summary.deviceId,
@@ -295,8 +295,8 @@ export class HostRemoteCluster {
           ...(summary.os !== undefined ? { os: summary.os } : {}),
           ...(summary.arch !== undefined ? { arch: summary.arch } : {}),
           ...(peerEngines !== undefined ? { engines: peerEngines } : {}),
-          supportsHostV2,
-          canDispatch: online && supportsHostV2 && selfCanWrite,
+          supportsRemoteHost,
+          canDispatch: online && supportsRemoteHost && selfCanWrite,
           managedProjectsCount: ov?.managedProjectsCount ?? 0,
           activeTasksCount: ov?.activeTasksCount ?? 0,
           blockedDecisionsCount: ov?.blockedDecisionsCount ?? 0,
@@ -359,7 +359,7 @@ export class HostRemoteCluster {
       return [...local, ...peerLists.flat()].slice(0, MAX_CLUSTER_PROJECTS_TOTAL)
     }
 
-    const activePool = await this.requirePeer(deviceId, { requireHostV2: false })
+    const activePool = await this.requirePeer(deviceId, { requireRemoteHost: false })
     const summary = activePool.getSummary(deviceId)!
     const ov = await this.refreshPeerOverview(activePool, summary, true)
     return ov?.projects ?? []
@@ -369,7 +369,7 @@ export class HostRemoteCluster {
     deviceId: string,
     opts?: { projectPath?: string; chatIds?: string[] },
   ): Promise<HostAgentRemoteBoardResponse> {
-    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
     return pool.request(
       deviceId,
       'hostAgent.remote.board',
@@ -382,7 +382,7 @@ export class HostRemoteCluster {
   }
 
   async getRemoteTaskDetail(deviceId: string, chatId: string): Promise<Record<string, unknown>> {
-    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
     const res = await pool.request(
       deviceId,
       'hostAgent.remote.taskDetail',
@@ -407,12 +407,14 @@ export class HostRemoteCluster {
       model?: string
       branch?: string
       baseRef?: string
+      workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
+      allowSharedInplace?: boolean
       idempotencyKey?: string
       callerHostId?: string
     },
   ): Promise<HostAgentRemoteTaskCreateResponse> {
     this.assertSelfCanWriteRemote()
-    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
     this.invalidatePeerCache(deviceId)
     return pool.request(
       deviceId,
@@ -430,13 +432,13 @@ export class HostRemoteCluster {
     input: { chatId: string; text: string; delivery?: 'queue' | 'steer' | 'interrupt' },
   ): Promise<HostAgentRemoteTaskOkResponse> {
     this.assertSelfCanWriteRemote()
-    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
     return pool.request(deviceId, 'hostAgent.remote.taskSend', input, WRITE_RPC_TIMEOUT_MS)
   }
 
   async stopRemoteTask(deviceId: string, chatId: string): Promise<HostAgentRemoteTaskOkResponse> {
     this.assertSelfCanWriteRemote()
-    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
     return pool.request(deviceId, 'hostAgent.remote.taskStop', { chatId }, WRITE_RPC_TIMEOUT_MS)
   }
 
@@ -447,7 +449,7 @@ export class HostRemoteCluster {
     origin: 'user' | 'event',
   ): Promise<HostAgentRemoteTaskOkResponse> {
     this.assertSelfCanWriteRemote()
-    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
     this.invalidatePeerCache(deviceId)
     return pool.request(
       deviceId,
@@ -464,22 +466,27 @@ export class HostRemoteCluster {
       kind: 'question' | 'approval'
       requestId: string
       decision?: 'once' | 'session' | 'reject'
-      answers?: Record<string, string>
+      answers?: Record<string, string | string[]>
       note?: string
     },
   ): Promise<HostAgentRemoteTaskOkResponse> {
     this.assertSelfCanWriteRemote()
-    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
     this.invalidatePeerCache(deviceId)
     return pool.request(deviceId, 'hostAgent.remote.taskAnswer', input, WRITE_RPC_TIMEOUT_MS)
   }
 
   async setRemoteConfirmationState(
     deviceId: string,
-    input: { chatId: string; state: TaskConfirmationState; note?: string },
+    input: {
+      chatId: string
+      state: 'awaiting_confirmation' | 'resolved'
+      category?: TaskConfirmationCategory
+      summary?: string
+    },
   ): Promise<HostAgentRemoteTaskConfirmationResponse> {
     this.assertSelfCanWriteRemote()
-    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
     this.invalidatePeerCache(deviceId)
     return pool.request(
       deviceId,
@@ -494,7 +501,7 @@ export class HostRemoteCluster {
     input: { projectPath?: string; instruction: string; delegationChain?: string[] },
   ): Promise<HostAgentRemoteDelegateResponse> {
     this.assertSelfCanWriteRemote()
-    const pool = await this.requirePeer(deviceId, { requireHostV2: true })
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
     this.invalidatePeerCache(deviceId)
     return pool.request(
       deviceId,

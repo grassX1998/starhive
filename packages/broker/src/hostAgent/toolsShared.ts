@@ -1,4 +1,5 @@
 import type {
+  AgentConfigSkillSourceSyncResponse,
   CronJob,
   CronJobUpsertInput,
   CronRunRecord,
@@ -8,17 +9,32 @@ import type {
   HostAgentStateBoard,
   HostProposal,
   ProposalStatus,
-  TaskConfirmationState,
+  TaskConfirmationCategory,
+  TaskCreateWorkspaceMode,
+  TaskLocalMergeStrategy,
 } from '@starhive/protocol'
 
+import type {
+  ManagedProjectDetail,
+  RegisterProjectInput,
+  RegisterProjectResult,
+} from './projectAdmin.js'
 import type { ClusterProjectItem } from './remoteCluster.js'
+import type {
+  DeleteSkillSourceResult,
+  ListSkillSourcesResult,
+  UpsertSkillSourceInput,
+  UpsertSkillSourceResult,
+} from './skillSourcesAdmin.js'
 
 export interface HostToolsBackend {
-  listDevices(includeOffline: boolean): Promise<HostAgentDeviceOverview[]>
-  listProjects(deviceId?: string): Promise<ClusterProjectItem[]>
+  listManagedProjects(): string[]
+  listDevices?(includeOffline?: boolean): Promise<HostAgentDeviceOverview[]>
+  listClusterProjects?(deviceId?: string): Promise<ClusterProjectItem[]>
   getStateBoard(
     scope: HostAgentScope,
-    options?: { deviceId?: string; projectPath?: string },
+    projectPath?: string,
+    deviceId?: string,
   ): Promise<HostAgentStateBoard>
   getTaskDetail(
     chatId: string,
@@ -34,8 +50,23 @@ export interface HostToolsBackend {
     model?: string
     branch?: string
     baseRef?: string
+    workspaceMode?: TaskCreateWorkspaceMode
+    allowSharedInplace?: boolean
     idempotencyKey?: string
-  }): Promise<{ chatId: string; branch?: string; deviceId?: string; projectPath?: string }>
+  }): Promise<{
+    deviceId?: string
+    deviceHostname?: string
+    chatId: string
+    branch?: string
+    projectPath: string
+    workspaceMode?: string
+  }>
+  mergeTaskLocal?(input: {
+    chatId: string
+    scope: HostAgentScope
+    strategy?: TaskLocalMergeStrategy
+    autoArchive?: boolean
+  }): Promise<Record<string, unknown>>
   sendToTask(input: {
     deviceId?: string
     chatId: string
@@ -58,17 +89,21 @@ export interface HostToolsBackend {
     kind: 'question' | 'approval'
     requestId: string
     decision?: 'once' | 'session' | 'reject'
-    answers?: Record<string, string>
+    answers?: Record<string, string | string[]>
     note?: string
   }): Promise<{ ok: boolean }>
   setTaskConfirmationState(input: {
     deviceId?: string
     chatId: string
-    scope: HostAgentScope
-    state: TaskConfirmationState
-    note?: string
-  }): Promise<{ ok: boolean; chatId: string; state: TaskConfirmationState }>
-  listProposals(scope: HostAgentScope, status?: ProposalStatus): HostProposal[]
+    state: 'awaiting_confirmation' | 'resolved'
+    category?: TaskConfirmationCategory
+    summary?: string
+  }): Promise<{ ok: boolean; state: string }>
+  delegateToRemoteHost?(
+    input: { deviceId: string; projectPath?: string; instruction: string },
+    signal: AbortSignal,
+  ): Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }>
+  listProposals(scope: HostAgentScope, status?: ProposalStatus, projectPath?: string): HostProposal[]
   getProposal(scope: HostAgentScope, proposalId: string): HostProposal | null
   approveProposal(input: {
     scope: HostAgentScope
@@ -83,22 +118,20 @@ export interface HostToolsBackend {
     reason?: string
     dismissPermanently?: boolean
   }): Promise<HostProposal>
-  listCrons(scope: HostAgentScope): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
+  listCrons(scope: HostAgentScope, projectPath?: string): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
   upsertCron?(input: CronJobUpsertInput, callerScope: HostAgentScope): CronJob
   toggleCron?(jobId: string, enabled: boolean, callerScope: HostAgentScope): CronJob
   deleteCron?(jobId: string, callerScope: HostAgentScope): void
   runCronNow?(jobId: string, callerScope: HostAgentScope): Promise<CronRunRecord>
-  delegateToProjectHost?(
-    projectPath: string,
-    instruction: string,
-    signal: AbortSignal,
-  ): Promise<{ ok: boolean; text: string }>
-  delegateToRemoteHost?(
-    input: { deviceId: string; projectPath?: string; instruction: string },
-    signal: AbortSignal,
-  ): Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }>
-  updateMemory(scope: HostAgentScope, content: string): Promise<string>
+  getMemory(projectPath?: string): string
+  updateMemory(scope: HostAgentScope, content: string, projectPath?: string): Promise<string>
   compressHistory(hostId: string, startSeq: number, endSeq: number, summary: string): { spans: number }
+  listProjects?(): Promise<ManagedProjectDetail[]>
+  registerProject?(input: RegisterProjectInput): Promise<RegisterProjectResult>
+  listSkillSources?(): Promise<ListSkillSourcesResult> | ListSkillSourcesResult
+  upsertSkillSource?(input: UpsertSkillSourceInput): Promise<UpsertSkillSourceResult>
+  syncSkillSource?(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse>
+  deleteSkillSource?(sourceId: string): Promise<DeleteSkillSourceResult>
 }
 
 export function asString(value: unknown): string | undefined {
@@ -115,14 +148,22 @@ export function asEngine(value: unknown): EngineName | undefined {
     : undefined
 }
 
-export function asNonEmptyStringRecord(value: unknown): Record<string, string> | undefined {
+export function asNonEmptyStringRecord(
+  value: unknown,
+): Record<string, string | string[]> | undefined {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
   const entries = Object.entries(value as Record<string, unknown>)
   if (entries.length === 0) return undefined
-  const out: Record<string, string> = {}
+  const out: Record<string, string | string[]> = {}
   for (const [k, v] of entries) {
-    if (k.trim().length === 0 || typeof v !== 'string') return undefined
-    out[k] = v
+    if (k.trim().length === 0) return undefined
+    if (typeof v === 'string') {
+      out[k] = v
+    } else if (Array.isArray(v) && v.length > 0 && v.every(item => typeof item === 'string')) {
+      out[k] = v
+    } else {
+      return undefined
+    }
   }
   return out
 }

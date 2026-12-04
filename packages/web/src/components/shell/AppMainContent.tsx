@@ -12,7 +12,7 @@ import type { AgentSection } from '../../state/agent'
 import type { EditorGuard } from '../editor/EditorWorkspace'
 import { EmptyState } from '../EmptyState'
 import { ErrorBoundary } from '../ErrorBoundary'
-import { HostAgentView } from '../hostAgent/HostAgentView'
+import { DeviceHostWorkspace } from '../hostAgent/DeviceHostWorkspace'
 import { ProjectWorkspace, type ProjectWorkspaceHandle } from '../project/ProjectWorkspace'
 
 const AgentConfigView = lazyWithRecovery(() =>
@@ -27,11 +27,10 @@ const ExecPanel = lazyWithRecovery(() =>
 const LooseSessionView = lazyWithRecovery(() =>
   import('../project/LooseSessionView').then(module => ({ default: module.LooseSessionView })),
 )
-const DEVICE_HOST_SCOPE = { kind: 'device' as const }
 import type { TerminalRuntime } from '../project/terminalTab'
 import type { UiConnection } from '../../conn/UiConnection'
 import { basename, sessionDisplayName, type ConnectionPhase } from '../../copy'
-import type { AppState, ExecRun } from '../../state/appState'
+import type { AppState, ExecRun, ToastTone } from '../../state/appState'
 import { parseProjectKey } from '../../state/projects'
 import { terminalKey } from '../../state/terminalKey'
 import {
@@ -69,7 +68,7 @@ export interface AppMainContentProps {
   onPatchProject: (key: string, patch: WorkspacePatch) => void
   onDirtyChange: (key: string, dirty: boolean) => void
   onRegisterEditorGuard: (key: string, guard: EditorGuard | null) => void
-  onToast: (message: string, actionLabel?: string, action?: () => void) => void
+  onToast: (message: string, actionLabel?: string, action?: () => void, tone?: ToastTone) => void
   onCreateProjectShell: (deviceId: string, path: string, kind: SessionKind, key: string) => void
   onReconnectTerminal: (key: string) => void
   onShellMenu: (event: ReactMouseEvent, session: SessionInfo) => void
@@ -88,6 +87,9 @@ export interface AppMainContentProps {
   onDraftDismiss?: (key: string) => void
   onArchiveChat?: (key: string, chat: ChatSummary) => void
   onOpenProjectChat?: (key: string, chatId: string) => void
+  onOpenDeviceHost?: (deviceId: string, focusProjectPath?: string) => void
+  onOpenProjectFile?: (projectKey: string, filePath: string, line?: number) => void
+  onActivateProject?: (key: string) => void
   onChatListChanged?: (deviceId: string) => void
   onReportChatTasks?: (
     deviceId: string,
@@ -184,6 +186,9 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         {...(props.onOpenProjectSettings !== undefined
           ? { onOpenProjectSettings: () => props.onOpenProjectSettings?.(key) }
           : {})}
+        {...(props.onOpenDeviceHost !== undefined
+          ? { onOpenDeviceHost: () => props.onOpenDeviceHost?.(ref.deviceId, path) }
+          : {})}
         {...(props.onReportChatTasks === undefined
           ? {}
           : { onReportChatTasks: props.onReportChatTasks })}
@@ -203,23 +208,39 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         {ws.active?.type === 'device' && activeDeviceTarget !== undefined ? (
           <ErrorBoundary variant="panel" resetKey={`device-host:${activeDeviceTarget.deviceId}`}>
             <Suspense fallback={null}>
-              <HostAgentView
-                variant="page"
-                deviceId={activeDeviceTarget.deviceId}
+              <DeviceHostWorkspace
                 device={activeDeviceTarget}
-                devices={ws.devices}
                 projects={ws.projects}
-                {...(state.gatewayInfo?.workspace?.role !== undefined
-                  ? { workspaceRole: state.gatewayInfo.workspace.role }
+                {...(props.chatsByDevice?.[activeDeviceTarget.deviceId] !== undefined
+                  ? { deviceChats: props.chatsByDevice[activeDeviceTarget.deviceId]! }
                   : {})}
-                scope={DEVICE_HOST_SCOPE}
-                title={activeDeviceTarget.hostname}
+                initialFocusProjectPath={ws.active.focusProjectPath ?? null}
                 connection={props.connection}
                 connectionOpen={state.connection === 'open'}
                 sidebarVisible={state.sidebar}
                 onShowSidebar={props.onShowSidebar}
                 onOpenUpdates={props.onOpenUpdates}
-                onOpenProjectChat={props.onOpenProjectChat}
+                {...(props.onOpenProjectChat !== undefined
+                  ? { onOpenProjectChat: props.onOpenProjectChat }
+                  : {})}
+                {...(props.onOpenProjectFile !== undefined
+                  ? { onOpenProjectFile: props.onOpenProjectFile }
+                  : {})}
+                {...(props.onArchiveChat !== undefined
+                  ? { onArchiveProjectChat: props.onArchiveChat }
+                  : {})}
+                onOpenProject={(projectPath, nodeId) => {
+                  const targetDeviceId = nodeId ?? activeDeviceTarget.deviceId
+                  const targetKey = keyForProject({ deviceId: targetDeviceId, path: projectPath })
+                  if (
+                    props.onActivateProject !== undefined &&
+                    ws.projects.some(item => keyForProject(item) === targetKey)
+                  ) {
+                    props.onActivateProject(targetKey)
+                  } else {
+                    props.onAddProject(targetDeviceId, projectPath)
+                  }
+                }}
                 onToast={message => props.onToast(message)}
               />
             </Suspense>

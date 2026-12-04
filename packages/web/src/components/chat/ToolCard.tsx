@@ -4,6 +4,8 @@ import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatToolItem } from '../../state/chatStore'
 import { FilePathText } from './FilePathText'
+import { DelegationToolCard, type DelegationTaskTarget } from './DelegationToolCard'
+import { isDelegationToolItem } from './delegationTool'
 import { SendMessageCard } from './SendMessageCard'
 import { isSendMessageToolName } from './sendMessageTool'
 import { ToolBlobOutput, ToolBlobSection, type BlobLoader } from './ToolBlobOutput'
@@ -70,6 +72,10 @@ export interface ToolCardProps {
   v3?: boolean
   /** chat.v3 第三批：点击带有 childRef 的子代理卡片进入只读子会话。 */
   onOpenChildSession?: (childRef: string, summary: string) => void
+  /** Subtask / 委派卡片快捷跳转到目标任务会话。 */
+  onOpenTask?: (target: DelegationTaskTarget) => void
+  /** 委派卡片快捷跳转到目标托管项目。 */
+  onOpenProject?: (projectPath: string, nodeId?: string) => void
 }
 
 function durationText(durationMs: number | undefined): string | undefined {
@@ -116,21 +122,24 @@ export function ToolCard({
   loadBlob,
   v3 = false,
   onOpenChildSession,
+  onOpenTask,
+  onOpenProject,
 }: ToolCardProps): ReactNode {
   const [open, setOpen] = useState(false)
   const resolvedKind = isSendMessageToolName(item.name)
     ? 'message'
     : (kind ?? inferToolKind(item.name, item.summary))
+  const isDelegation = resolvedKind !== 'message' && isDelegationToolItem(item, v3)
   const isSubagent =
     resolvedKind !== 'message' && (resolvedKind === 'agent' || item.childRef !== undefined)
   const isActive = item.status === 'running' || item.status === 'started'
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   useEffect(() => {
-    if (!isSubagent || !isActive || item.startedAt === undefined) return
+    if (isDelegation || !isSubagent || !isActive || item.startedAt === undefined) return
     const timer = setInterval(() => setNowMs(Date.now()), 1_000)
     return () => clearInterval(timer)
-  }, [isSubagent, isActive, item.startedAt])
+  }, [isDelegation, isSubagent, isActive, item.startedAt])
 
   if (resolvedKind === 'message') {
     return (
@@ -140,6 +149,22 @@ export function ToolCard({
         {...(children === undefined ? {} : { children })}
         {...(loadBlob === undefined ? {} : { loadBlob })}
         {...(onOpenChildSession === undefined ? {} : { onOpenChildSession })}
+        v3={v3}
+      />
+    )
+  }
+
+  if (isDelegation) {
+    return (
+      <DelegationToolCard
+        item={item}
+        {...(durationMs === undefined ? {} : { durationMs })}
+        {...(children === undefined ? {} : { children })}
+        {...(childStats === undefined ? {} : { childStats })}
+        {...(loadBlob === undefined ? {} : { loadBlob })}
+        {...(onOpenChildSession === undefined ? {} : { onOpenChildSession })}
+        {...(onOpenTask === undefined ? {} : { onOpenTask })}
+        {...(onOpenProject === undefined ? {} : { onOpenProject })}
         v3={v3}
       />
     )

@@ -1,0 +1,542 @@
+import { createHash } from 'node:crypto'
+import { lstat, mkdir, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { dirname, join, relative, resolve, sep } from 'node:path'
+
+import {
+  MAX_CHAT_TEXT_CHARS,
+  type TaskNonGitChangedFile,
+  type TaskNonGitDiffResponse,
+  type TaskRollbackResponse,
+} from '@starhive/protocol'
+
+import { chatStateDir } from '../socket-path.js'
+import { writeJsonAtomic } from './paths.js'
+
+/** 非 Git 目录启动基线扫描硬上限（防大目录扫爆 I/O）。 */
+export const MANIFEST_MAX_FILES = 5_000
+/** 单文件参与基线哈希/备份的最大体积（2 MiB）。 */
+export const BACKUP_MAX_SINGLE_FILE_BYTES = 2 * 1024 * 1024
+/** 单 Task Pre-edit Backup 总体积上限（32 MiB）。 */
+export const BACKUP_MAX_TOTAL_BYTES = 32 * 1024 * 1024
+
+export const NON_GIT_IGNORED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.next',
+  '.nuxt',
+  'dist',
+  'build',
+  'target',
+  '.cache',
+  '.turbo',
+  '.parcel-cache',
+])
+
+export interface DirManifestEntry {
+  size: number
+  mtimeMs: number
+  sha256?: string
+  backedUp?: boolean
+}
+
+export interface DirManifestFile {
+  version: 1
+  projectPath: string
+  capturedAt: string
+  skipped: boolean
+  backupBytes: number
+  backupLimitExceeded: boolean
+  files: Record<string, DirManifestEntry>
+}
+
+function manifestPath(root: string, chatId: string): string {
+  return join(chatStateDir(root, chatId), 'manifest.json')
+}
+
+function backupsDir(root: string, chatId: string): string {
+  return join(chatStateDir(root, chatId), 'backups')
+}
+
+function backupBlobPath(root: string, chatId: string, sha256: string): string {
+  return join(backupsDir(root, chatId), `${sha256}.blob`)
+}
+
+function isWithinDir(target: string, rootDir: string): boolean {
+  const rRoot = resolve(rootDir)
+  const rTarget = resolve(target)
+  const normRoot = process.platform === 'win32' ? rRoot.toLowerCase() : rRoot
+  const normTarget = process.platform === 'win32' ? rTarget.toLowerCase() : rTarget
+  return normTarget === normRoot || normTarget.startsWith(normRoot + sep)
+}
+
+function toPosixRel(rootDir: string, absPath: string): string {
+  return relative(rootDir, absPath).split(sep).join('/')
+}
+
+function sha256Buf(buf: Buffer): string {
+  return createHash('sha256').update(buf).digest('hex')
+}
+
+function looksBinary(buf: Buffer): boolean {
+  const probeLen = Math.min(buf.length, 4096)
+  for (let i = 0; i < probeLen; i += 1) {
+    if (buf[i] === 0) return true
+  }
+  return false
+}
+
+export interface ScannedDirEntry {
+  relPath: string
+  absPath: string
+  size: number
+  mtimeMs: number
+}
+
+/** 扫描目录（跳过软链与常见巨型忽略目录），超过 maxFiles 返回 truncated=true。 */
+export async function scanNonGitDirectory(
+  rootDir: string,
+  maxFiles: number = MANIFEST_MAX_FILES,
+): Promise<{ entries: ScannedDirEntry[]; truncated: boolean }> {
+  const resolvedRoot = resolve(rootDir)
+  const entries: ScannedDirEntry[] = []
+  let truncated = false
+  const stack: string[] = [resolvedRoot]
+
+  while (stack.length > 0) {
+    const dir = stack.pop()!
+    let items
+    try {
+      items = await readdir(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    items.sort((a, b) => a.name.localeCompare(b.name))
+    for (const item of items) {
+      if (item.isSymbolicLink()) continue
+      const abs = join(dir, item.name)
+      if (item.isDirectory()) {
+        if (NON_GIT_IGNORED_DIRS.has(item.name)) continue
+        stack.push(abs)
+      } else if (item.isFile()) {
+        if (entries.length >= maxFiles) {
+          truncated = true
+          return { entries, truncated }
+        }
+        try {
+          const st = await lstat(abs)
+          if (st.isSymbolicLink() || !st.isFile()) continue
+          entries.push({
+            relPath: toPosixRel(resolvedRoot, abs),
+            absPath: abs,
+            size: st.size,
+            mtimeMs: Math.trunc(st.mtimeMs),
+          })
+        } catch {
+          // ignore transient unreadable file
+        }
+      }
+    }
+  }
+  return { entries, truncated }
+}
+
+/** 计算非 Git 目录的确定性文件指纹（供 Phase 2 Cron 变更门禁使用）。 */
+export async function computeDirFingerprint(projectPath: string): Promise<string | null> {
+  const { entries } = await scanNonGitDirectory(projectPath, MANIFEST_MAX_FILES)
+  const hash = createHash('sha256')
+  for (const e of entries) {
+    hash.update(`${e.relPath}\0${e.size}\0${e.mtimeMs}\n`)
+  }
+  return hash.digest('hex')
+}
+
+/**
+ * Phase 2：在非 Git `inplace` Task 启动时采集目录基线 Manifest + 32 MiB 预算内 Pre-edit Backup。
+ * 绝不修改项目目录本身；所有备份存于 `<brokerRoot>/state/chats/<chatId>/backups/`。
+ */
+export async function captureNonGitBaseline(
+  root: string,
+  chatId: string,
+  projectPath: string,
+): Promise<DirManifestFile> {
+  const resolvedProject = resolve(projectPath)
+  const { entries, truncated } = await scanNonGitDirectory(resolvedProject, MANIFEST_MAX_FILES)
+  const files: Record<string, DirManifestEntry> = {}
+  let backupBytes = 0
+  let backupLimitExceeded = false
+  const writtenShas = new Set<string>()
+
+  if (!truncated) {
+    await mkdir(backupsDir(root, chatId), { recursive: true })
+    // 优先为较小的文本/代码文件保留备份预算
+    const sortedForBackup = [...entries].sort((a, b) => a.size - b.size)
+    for (const item of sortedForBackup) {
+      const entry: DirManifestEntry = { size: item.size, mtimeMs: item.mtimeMs }
+      if (item.size <= BACKUP_MAX_SINGLE_FILE_BYTES) {
+        try {
+          const buf = await readFile(item.absPath)
+          const hash = sha256Buf(buf)
+          entry.sha256 = hash
+          if (!looksBinary(buf)) {
+            if (writtenShas.has(hash)) {
+              entry.backedUp = true
+            } else if (backupBytes + buf.length <= BACKUP_MAX_TOTAL_BYTES) {
+              await writeFile(backupBlobPath(root, chatId, hash), buf)
+              writtenShas.add(hash)
+              backupBytes += buf.length
+              entry.backedUp = true
+            } else {
+              backupLimitExceeded = true
+            }
+          }
+        } catch {
+          // ignore unreadable file
+        }
+      }
+      files[item.relPath] = entry
+    }
+  }
+
+  const manifest: DirManifestFile = {
+    version: 1,
+    projectPath: resolvedProject,
+    capturedAt: new Date().toISOString(),
+    skipped: truncated,
+    backupBytes,
+    backupLimitExceeded,
+    files,
+  }
+  await writeJsonAtomic(manifestPath(root, chatId), manifest)
+  return manifest
+}
+
+export async function readNonGitManifest(
+  root: string,
+  chatId: string,
+): Promise<DirManifestFile | null> {
+  try {
+    const raw = await readFile(manifestPath(root, chatId), 'utf8')
+    const parsed = JSON.parse(raw) as Partial<DirManifestFile>
+    if (parsed.version !== 1 || typeof parsed.files !== 'object' || parsed.files === null) {
+      return null
+    }
+    return parsed as DirManifestFile
+  } catch {
+    return null
+  }
+}
+
+/** 构造简洁准确的 Unified Diff（无外部 `diff` 命令依赖，跨平台 100% 可用）。 */
+export function buildSimpleUnifiedDiff(
+  relPath: string,
+  oldText: string | null,
+  newText: string | null,
+): { patch: string; added: number; removed: number } {
+  const oldLines = oldText === null ? [] : oldText.replace(/\r\n/g, '\n').split('\n')
+  const newLines = newText === null ? [] : newText.replace(/\r\n/g, '\n').split('\n')
+  if (oldLines.length > 0 && oldLines[oldLines.length - 1] === '') oldLines.pop()
+  if (newLines.length > 0 && newLines[newLines.length - 1] === '') newLines.pop()
+
+  if (oldText === null) {
+    const body = newLines.map(l => `+${l}`).join('\n')
+    const header = `--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1,${newLines.length} @@`
+    return {
+      patch: body.length > 0 ? `${header}\n${body}` : header,
+      added: newLines.length,
+      removed: 0,
+    }
+  }
+  if (newText === null) {
+    const body = oldLines.map(l => `-${l}`).join('\n')
+    const header = `--- a/${relPath}\n+++ /dev/null\n@@ -1,${oldLines.length} +0,0 @@`
+    return {
+      patch: body.length > 0 ? `${header}\n${body}` : header,
+      added: 0,
+      removed: oldLines.length,
+    }
+  }
+
+  // 寻找前后公共前缀与后缀，精准框定改动块
+  let prefix = 0
+  const minLen = Math.min(oldLines.length, newLines.length)
+  while (prefix < minLen && oldLines[prefix] === newLines[prefix]) prefix += 1
+
+  let oldEnd = oldLines.length
+  let newEnd = newLines.length
+  while (oldEnd > prefix && newEnd > prefix && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
+    oldEnd -= 1
+    newEnd -= 1
+  }
+
+  const removedSlice = oldLines.slice(prefix, oldEnd)
+  const addedSlice = newLines.slice(prefix, newEnd)
+  if (removedSlice.length === 0 && addedSlice.length === 0) {
+    return { patch: '', added: 0, removed: 0 }
+  }
+
+  const ctxStart = Math.max(0, prefix - 3)
+  const ctxEndOld = Math.min(oldLines.length, oldEnd + 3)
+  const ctxEndNew = Math.min(newLines.length, newEnd + 3)
+  const lines: string[] = [
+    `--- a/${relPath}`,
+    `+++ b/${relPath}`,
+    `@@ -${ctxStart + 1},${ctxEndOld - ctxStart} +${ctxStart + 1},${ctxEndNew - ctxStart} @@`,
+  ]
+  for (let i = ctxStart; i < prefix; i += 1) lines.push(` ${oldLines[i]}`)
+  for (const l of removedSlice) lines.push(`-${l}`)
+  for (const l of addedSlice) lines.push(`+${l}`)
+  for (let i = oldEnd; i < ctxEndOld; i += 1) lines.push(` ${oldLines[i]}`)
+
+  return {
+    patch: lines.join('\n'),
+    added: addedSlice.length,
+    removed: removedSlice.length,
+  }
+}
+
+/**
+ * 汇总非 Git `inplace` Task 的完整变更：合并目录 Manifest/Backup 实测变化与 `chat.diff` 事件日志。
+ */
+export async function computeInplaceNonGitDiff(
+  root: string,
+  chatId: string,
+  projectPath: string,
+  chatLogPatch?: string,
+): Promise<TaskNonGitDiffResponse> {
+  const manifest = await readNonGitManifest(root, chatId)
+  const files: TaskNonGitChangedFile[] = []
+  const patches: string[] = []
+  let totalAdded = 0
+  let totalRemoved = 0
+  const seenPaths = new Set<string>()
+
+  if (manifest !== null && !manifest.skipped) {
+    const resolvedProject = resolve(projectPath)
+    const { entries } = await scanNonGitDirectory(resolvedProject, MANIFEST_MAX_FILES)
+    const currentMap = new Map(entries.map(e => [e.relPath, e]))
+
+    // 1. 新增与修改
+    for (const [relPath, cur] of currentMap.entries()) {
+      const base = manifest.files[relPath]
+      if (base === undefined) {
+        let added = 0
+        let patch = ''
+        if (cur.size <= BACKUP_MAX_SINGLE_FILE_BYTES) {
+          const buf = await readFile(cur.absPath).catch(() => null)
+          if (buf !== null && !looksBinary(buf)) {
+            const diff = buildSimpleUnifiedDiff(relPath, null, buf.toString('utf8'))
+            patch = diff.patch
+            added = diff.added
+          }
+        }
+        seenPaths.add(relPath)
+        files.push({
+          path: relPath,
+          status: 'added',
+          added,
+          removed: 0,
+          hasBackup: true,
+          source: 'manifest',
+        })
+        if (patch.length > 0) patches.push(patch)
+        totalAdded += added
+        continue
+      }
+
+      if (cur.size === base.size && cur.mtimeMs === base.mtimeMs) continue
+      const buf =
+        cur.size <= BACKUP_MAX_SINGLE_FILE_BYTES
+          ? await readFile(cur.absPath).catch(() => null)
+          : null
+      const curSha = buf !== null ? sha256Buf(buf) : undefined
+      if (curSha !== undefined && base.sha256 !== undefined && curSha === base.sha256) continue
+
+      let added = 0
+      let removed = 0
+      let patch = ''
+      const hasBackup = base.backedUp === true && base.sha256 !== undefined
+      if (hasBackup && buf !== null && !looksBinary(buf)) {
+        const oldBuf = await readFile(backupBlobPath(root, chatId, base.sha256!)).catch(() => null)
+        if (oldBuf !== null) {
+          const diff = buildSimpleUnifiedDiff(
+            relPath,
+            oldBuf.toString('utf8'),
+            buf.toString('utf8'),
+          )
+          patch = diff.patch
+          added = diff.added
+          removed = diff.removed
+        }
+      }
+      seenPaths.add(relPath)
+      files.push({
+        path: relPath,
+        status: 'modified',
+        added,
+        removed,
+        hasBackup,
+        source: 'manifest',
+      })
+      if (patch.length > 0) patches.push(patch)
+      totalAdded += added
+      totalRemoved += removed
+    }
+
+    // 2. 删除的文件
+    for (const [relPath, base] of Object.entries(manifest.files)) {
+      if (currentMap.has(relPath)) continue
+      let removed = 0
+      let patch = ''
+      const hasBackup = base.backedUp === true && base.sha256 !== undefined
+      if (hasBackup) {
+        const oldBuf = await readFile(backupBlobPath(root, chatId, base.sha256!)).catch(() => null)
+        if (oldBuf !== null && !looksBinary(oldBuf)) {
+          const diff = buildSimpleUnifiedDiff(relPath, oldBuf.toString('utf8'), null)
+          patch = diff.patch
+          removed = diff.removed
+        }
+      }
+      seenPaths.add(relPath)
+      files.push({
+        path: relPath,
+        status: 'deleted',
+        added: 0,
+        removed,
+        hasBackup,
+        source: 'manifest',
+      })
+      if (patch.length > 0) patches.push(patch)
+      totalRemoved += removed
+    }
+  }
+
+  // 3. 若 manifest 跳过或为空，回退合并 chat.diff 补丁中的文件
+  if ((manifest === null || manifest.skipped || files.length === 0) && chatLogPatch && chatLogPatch.trim().length > 0) {
+    const parsedFromChat = extractFilesFromUnifiedPatch(chatLogPatch)
+    for (const f of parsedFromChat) {
+      if (seenPaths.has(f.path)) continue
+      seenPaths.add(f.path)
+      files.push(f)
+      totalAdded += f.added
+      totalRemoved += f.removed
+    }
+    if (patches.length === 0) patches.push(chatLogPatch)
+  }
+
+  files.sort((a, b) => a.path.localeCompare(b.path))
+  const joined = patches.join('\n')
+  const truncated = joined.length > MAX_CHAT_TEXT_CHARS
+  return {
+    mode: 'inplace',
+    files: files.slice(0, 500),
+    patch: joined.slice(0, MAX_CHAT_TEXT_CHARS),
+    totalAdded,
+    totalRemoved,
+    ...(truncated ? { truncated: true } : {}),
+    hasBackup: manifest !== null && !manifest.skipped,
+    ...(manifest !== null ? { backupBytes: manifest.backupBytes } : {}),
+    ...(manifest?.backupLimitExceeded === true ? { backupLimitExceeded: true } : {}),
+    ...(manifest?.skipped === true ? { manifestSkipped: true } : {}),
+  }
+}
+
+export function extractFilesFromUnifiedPatch(patch: string): TaskNonGitChangedFile[] {
+  const result: TaskNonGitChangedFile[] = []
+  const chunks = patch.split(/(?=^--- )/m)
+  for (const chunk of chunks) {
+    const lines = chunk.split('\n')
+    const minus = lines.find(l => l.startsWith('--- '))
+    const plus = lines.find(l => l.startsWith('+++ '))
+    if (!minus && !plus) continue
+    const rawOld = minus?.slice(4).trim() ?? ''
+    const rawNew = plus?.slice(4).trim() ?? ''
+    const isAdded = rawOld === '/dev/null'
+    const isDeleted = rawNew === '/dev/null'
+    const path = (isDeleted ? rawOld : rawNew).replace(/^[ab]\//, '')
+    if (!path || path === '/dev/null') continue
+    let added = 0
+    let removed = 0
+    for (const l of lines) {
+      if (l.startsWith('+') && !l.startsWith('+++')) added += 1
+      else if (l.startsWith('-') && !l.startsWith('---')) removed += 1
+    }
+    result.push({
+      path,
+      status: isAdded ? 'added' : isDeleted ? 'deleted' : 'modified',
+      added,
+      removed,
+      hasBackup: false,
+      source: 'chat',
+    })
+  }
+  return result
+}
+
+/**
+ * Phase 2：按 Pre-edit Backup 回滚非 Git `inplace` Task 的全部或指定文件改动。
+ * - 修改/删除的文件：从 `<chatId>/backups/<sha>.blob` 精确还原；
+ * - Task 新增的文件（不在 manifest 中）：删除该文件；
+ * - 无备份的大文件或二进制文件：记入 `skippedConflicts`，绝不盲目破坏。
+ */
+export async function rollbackNonGitInplaceChanges(
+  root: string,
+  chatId: string,
+  projectPath: string,
+  targetPaths?: string[],
+): Promise<TaskRollbackResponse> {
+  const manifest = await readNonGitManifest(root, chatId)
+  if (manifest === null || manifest.skipped) {
+    return { restored: [], removed: [], skippedConflicts: targetPaths ?? [] }
+  }
+  const resolvedProject = resolve(projectPath)
+  const diff = await computeInplaceNonGitDiff(root, chatId, resolvedProject)
+  const filterSet = targetPaths !== undefined ? new Set(targetPaths) : null
+
+  const restored: string[] = []
+  const removed: string[] = []
+  const skippedConflicts: string[] = []
+
+  for (const file of diff.files) {
+    if (filterSet !== null && !filterSet.has(file.path)) continue
+    const abs = resolve(resolvedProject, file.path)
+    if (!isWithinDir(abs, resolvedProject)) {
+      skippedConflicts.push(file.path)
+      continue
+    }
+    if (file.status === 'added') {
+      try {
+        await unlink(abs)
+        removed.push(file.path)
+      } catch {
+        skippedConflicts.push(file.path)
+      }
+      continue
+    }
+    const base = manifest.files[file.path]
+    if (base?.backedUp === true && base.sha256 !== undefined) {
+      try {
+        const blob = await readFile(backupBlobPath(root, chatId, base.sha256))
+        await mkdir(dirname(abs), { recursive: true })
+        await writeFile(abs, blob)
+        restored.push(file.path)
+      } catch {
+        skippedConflicts.push(file.path)
+      }
+    } else {
+      skippedConflicts.push(file.path)
+    }
+  }
+
+  return { restored, removed, skippedConflicts }
+}
+
+/** 归档清理非 Git 快照与备份目录（不影响用户主目录）。 */
+export async function cleanupNonGitSnapshot(root: string, chatId: string): Promise<void> {
+  await Promise.all([
+    rm(manifestPath(root, chatId), { force: true }).catch(() => {}),
+    rm(backupsDir(root, chatId), { recursive: true, force: true }).catch(() => {}),
+  ])
+}

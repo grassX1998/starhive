@@ -1,6 +1,7 @@
 import {
-  hasHostAgentV2,
+  hasHostAgentRemoteV1,
   isHostAgentRemoteWriteOp,
+  TASK_CONFIRMATION_CATEGORIES,
   type EngineName,
   type HostAgentRemoteBoardResponse,
   type HostAgentRemoteDelegateResponse,
@@ -10,24 +11,27 @@ import {
   type HostAgentRemoteTaskOkResponse,
   type HostAgentScope,
   type HostAgentStateBoard,
-  type TaskConfirmationState,
+  type TaskConfirmationCategory,
 } from '@starhive/protocol'
 
 import { listChatMetas, patchChatMeta, readChatMeta } from '../chat/log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { KeyedLock } from '../shared/keyedLock.js'
+import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { HostOwnerGuard } from './ownerGuard.js'
 import { normalizeProjectPath } from './store.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostAgentRpcCallerContext } from './types.js'
 
 const MAX_REMOTE_DELEGATION_DEPTH = 1
+const VALID_CONF_CATEGORIES = new Set<string>(TASK_CONFIRMATION_CATEGORIES)
 
 export interface HostRemoteRpcDeps {
   brokerRoot: string
   selfDeviceId: string
   hostname: string
   taskBridge: HostTaskBridge
+  confirmations: TaskConfirmationStore
   ownerGuard: HostOwnerGuard
   listManagedProjects: () => string[]
   delegateLocalHost: (
@@ -107,10 +111,10 @@ export class HostRemoteRpcHandler {
     body: Record<string, unknown>,
     caller?: HostAgentRpcCallerContext,
   ): Promise<unknown> {
-    if (caller?.negotiated !== undefined && !hasHostAgentV2(caller.negotiated)) {
+    if (caller?.negotiated !== undefined && !hasHostAgentRemoteV1(caller.negotiated)) {
       throw new BrokerRequestError(
         'UNSUPPORTED_BY_DEVICE',
-        `${op} requires hostAgent.v2 negotiation`,
+        `${op} requires hostAgent.remote.v1 negotiation`,
       )
     }
     const peerDeviceId = isHostAgentRemoteWriteOp(op)
@@ -212,6 +216,13 @@ export class HostRemoteRpcHandler {
         }
       }
 
+      const wsMode =
+        body.workspaceMode === 'auto' ||
+        body.workspaceMode === 'worktree' ||
+        body.workspaceMode === 'inplace' ||
+        body.workspaceMode === 'copy'
+          ? body.workspaceMode
+          : undefined
       const created = await this.deps.taskBridge.createTask({
         projectPath,
         title,
@@ -220,6 +231,8 @@ export class HostRemoteRpcHandler {
         ...(typeof body.model === 'string' ? { model: body.model } : {}),
         ...(typeof body.branch === 'string' ? { branch: body.branch } : {}),
         ...(typeof body.baseRef === 'string' ? { baseRef: body.baseRef } : {}),
+        ...(wsMode !== undefined ? { workspaceMode: wsMode } : {}),
+        ...(body.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
       })
 
       await patchChatMeta(this.deps.brokerRoot, created.chatId, {
@@ -238,6 +251,7 @@ export class HostRemoteRpcHandler {
         chatId: created.chatId,
         ...(created.branch !== undefined ? { branch: created.branch } : {}),
         projectPath,
+        ...(created.workspaceMode !== undefined ? { workspaceMode: created.workspaceMode } : {}),
       }
     })
   }
@@ -309,7 +323,9 @@ export class HostRemoteRpcHandler {
       kind,
       requestId: String(body.requestId ?? ''),
       ...(typeof body.decision === 'string' ? { decision: body.decision } : {}),
-      ...(body.answers !== undefined ? { answers: body.answers as Record<string, string> } : {}),
+      ...(body.answers !== undefined
+        ? { answers: body.answers as Record<string, string | string[]> }
+        : {}),
       ...(typeof body.note === 'string' ? { note: body.note } : {}),
     })
     this.deps.onBoardMutated?.(projectPath)
@@ -321,16 +337,32 @@ export class HostRemoteRpcHandler {
   ): Promise<HostAgentRemoteTaskConfirmationResponse> {
     const chatId = String(body.chatId ?? '')
     const projectPath = await this.assertTaskInManagedProject(chatId)
-    const state = body.state as TaskConfirmationState
-    const note = typeof body.note === 'string' && body.note.trim().length > 0 ? body.note.trim() : undefined
-    const res = await this.deps.taskBridge.setTaskConfirmationState({
-      chatId,
-      scope: { kind: 'device' },
-      state,
-      ...(note !== undefined ? { note } : {}),
-    })
+    const state =
+      body.state === 'awaiting_confirmation' || body.state === 'resolved'
+        ? body.state
+        : 'resolved'
+    const nowIso = this.now().toISOString()
+    if (state === 'resolved') {
+      this.deps.confirmations.resolve(chatId, nowIso)
+      this.deps.onBoardMutated?.(projectPath)
+      return { ok: true, chatId, state: 'resolved' }
+    }
+    const ref = await this.deps.taskBridge.resolveTaskRef(chatId)
+    if (ref === null) {
+      throw new BrokerRequestError('NOT_FOUND', `目标节点未找到任务：${chatId}`)
+    }
+    const rawCat = typeof body.category === 'string' ? body.category : undefined
+    const category: TaskConfirmationCategory =
+      rawCat !== undefined && VALID_CONF_CATEGORIES.has(rawCat)
+        ? (rawCat as TaskConfirmationCategory)
+        : 'review_result'
+    const summary =
+      typeof body.summary === 'string' && body.summary.trim().length > 0
+        ? body.summary.trim()
+        : `任务「${ref.title}」等待你确认`
+    this.deps.confirmations.upsertPending({ taskRef: ref, category, summary }, nowIso)
     this.deps.onBoardMutated?.(projectPath)
-    return res
+    return { ok: true, chatId, state: 'pending' }
   }
 
   private async handleDelegate(

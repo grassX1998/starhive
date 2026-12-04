@@ -2,11 +2,11 @@ import { z } from 'zod'
 
 import { filePathSchema, nonEmptyStringSchema } from './common.js'
 import { engineNameSchema } from './engines.js'
-import { hostAgentIdSchema, hostAgentStateBoardSchema } from './hostAgent.js'
-import { taskConfirmationStateSchema } from './hostAgentShared.js'
+import { taskConfirmationCategorySchema } from './hostAgentConfirmations.js'
+import { hostAgentIdSchema, hostAgentStateBoardSchema } from './hostAgentCore.js'
 
 /**
- * Host Agent 跨设备 Broker-to-Broker 控制面 RPC 协议定义（hostAgent.v2）。
+ * Host Agent 跨设备 Broker-to-Broker 控制面 RPC 协议定义（hostAgent.remote.v1）。
  *
  * 所有 `hostAgent.remote.*` 均通过 Zero-Hub mTLS `:8445 /ws/peer` 1 跳直连调用：
  * - 只读操作（board / taskDetail）：允许 root / trusted / untrusted 成员调用；
@@ -55,6 +55,8 @@ export const hostAgentRemoteTaskCreateBodySchema = z
     model: nonEmptyStringSchema.max(200).optional(),
     branch: nonEmptyStringSchema.max(200).optional(),
     baseRef: nonEmptyStringSchema.max(200).optional(),
+    workspaceMode: z.enum(['auto', 'worktree', 'inplace', 'copy']).optional(),
+    allowSharedInplace: z.boolean().optional(),
     idempotencyKey: nonEmptyStringSchema.max(128).optional(),
     callerHostId: hostAgentIdSchema.optional(),
     callerHostname: nonEmptyStringSchema.max(200).optional(),
@@ -66,6 +68,7 @@ export const hostAgentRemoteTaskCreateResponseSchema = z
     chatId: nonEmptyStringSchema.max(64),
     branch: z.string().max(200).optional(),
     projectPath: filePathSchema,
+    workspaceMode: z.string().max(32).optional(),
   })
   .strict()
 export type HostAgentRemoteTaskCreateResponse = z.infer<
@@ -108,7 +111,12 @@ export const hostAgentRemoteTaskAnswerBodySchema = z
     kind: z.enum(['question', 'approval']),
     requestId: nonEmptyStringSchema.max(128),
     decision: z.enum(['once', 'session', 'reject']).optional(),
-    answers: z.record(z.string().min(1), z.string()).optional(),
+    answers: z
+      .record(
+        z.string().min(1),
+        z.union([z.string(), z.array(z.string().min(1)).min(1)]),
+      )
+      .optional(),
     note: z.string().max(2000).optional(),
   })
   .strict()
@@ -116,8 +124,9 @@ export const hostAgentRemoteTaskAnswerBodySchema = z
 export const hostAgentRemoteTaskConfirmationBodySchema = z
   .object({
     chatId: nonEmptyStringSchema.max(64),
-    state: taskConfirmationStateSchema,
-    note: z.string().max(2000).optional(),
+    state: z.enum(['awaiting_confirmation', 'resolved']),
+    category: taskConfirmationCategorySchema.optional(),
+    summary: z.string().max(400).optional(),
   })
   .strict()
 
@@ -125,7 +134,7 @@ export const hostAgentRemoteTaskConfirmationResponseSchema = z
   .object({
     ok: z.boolean(),
     chatId: nonEmptyStringSchema.max(64),
-    state: taskConfirmationStateSchema,
+    state: z.string().max(64),
   })
   .strict()
 export type HostAgentRemoteTaskConfirmationResponse = z.infer<
@@ -165,21 +174,17 @@ export const HOST_AGENT_REMOTE_WRITE_OPS = [
   'hostAgent.remote.delegate',
 ] as const
 
-export const HOST_AGENT_V2_OPS = [
+export const HOST_AGENT_REMOTE_V1_OPS = [
   ...HOST_AGENT_REMOTE_READ_OPS,
   ...HOST_AGENT_REMOTE_WRITE_OPS,
 ] as const
 
-export type HostAgentRemoteOp = (typeof HOST_AGENT_V2_OPS)[number]
+export type HostAgentRemoteOp = (typeof HOST_AGENT_REMOTE_V1_OPS)[number]
 
 export function isHostAgentRemoteOp(op: string): op is HostAgentRemoteOp {
-  return (HOST_AGENT_V2_OPS as readonly string[]).includes(op)
+  return (HOST_AGENT_REMOTE_V1_OPS as readonly string[]).includes(op)
 }
 
 export function isHostAgentRemoteWriteOp(op: string): boolean {
   return (HOST_AGENT_REMOTE_WRITE_OPS as readonly string[]).includes(op)
-}
-
-export function isHostAgentV2OnlyOp(op: string): boolean {
-  return isHostAgentRemoteOp(op)
 }

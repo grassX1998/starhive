@@ -6,6 +6,7 @@ import type {
   AgentConfigSkillFileUploadRequest,
   AgentConfigSkillFileUploadResponse,
   AgentConfigSkillSourceSyncResponse,
+  AgentConfigSystemEngineUpdateResponse,
   AuthPrincipal,
   AutoUpdatePolicyState,
   BrokerFeature,
@@ -18,8 +19,19 @@ import type {
   DesktopPairStartRequest,
   DesktopStatusResponse,
   DeviceCap,
+  DeviceEnginesResponse,
   DeviceLoginChallengeResponse,
   DeviceSummary,
+  EngineAutoUpdateRunResponse,
+  EngineAutoUpdateStatusResponse,
+  EngineEnsureResponse,
+  EngineInstallPolicy,
+  EngineName,
+  EnginePolicyUpdateResponse,
+  EngineSystemUpdateResponse,
+  EngineVersionsCheckResponse,
+  EngineVersionsPutRequest,
+  EngineVersionsPutResponse,
   GitHubReleasesResponse,
   GitHubSyncRequest,
   GitHubSyncResponse,
@@ -27,6 +39,7 @@ import type {
   Project,
   ReleaseSourceConfig,
   ReleaseSourceUpdateRequest,
+  RenameDeviceResponse,
   TailnetPolicyPublishResponse,
   UpdateRecord,
   UsageQueryResponse,
@@ -166,6 +179,7 @@ export interface ZeroHubWebController {
   ): Promise<WorkspaceApproveJoinResponse>
   rejectWorkspaceJoin(requestId: string, reason?: string): Promise<WorkspaceRejectJoinResponse>
   revokeWorkspaceMember(deviceId: string, reason?: string): Promise<WorkspaceRevokeMemberResponse>
+  renameDevice?(deviceId: string, name: string | null): Promise<RenameDeviceResponse>
 
   getAgentConfig?(): AgentConfigGetResponse
   putAgentConfig?(
@@ -178,6 +192,22 @@ export interface ZeroHubWebController {
     body: AgentConfigSkillFileUploadRequest,
   ): AgentConfigSkillFileUploadResponse
   syncAgentConfigSkillSource?(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse>
+
+  getDeviceEngines?(deviceId: string): DeviceEnginesResponse
+  updateDeviceEnginePolicy?(
+    deviceId: string,
+    policy: EngineInstallPolicy,
+  ): Promise<EnginePolicyUpdateResponse>
+  ensureDeviceEngine?(deviceId: string, engine: EngineName): Promise<EngineEnsureResponse>
+  updateDeviceSystemEngine?(
+    deviceId: string,
+    engine: EngineName,
+  ): Promise<EngineSystemUpdateResponse>
+  updateSystemEngineAll?(engine: EngineName): Promise<AgentConfigSystemEngineUpdateResponse>
+  checkEngineUpdates?(): Promise<EngineVersionsCheckResponse>
+  updateEngineVersions?(body: EngineVersionsPutRequest): Promise<EngineVersionsPutResponse>
+  getEngineAutoUpdateStatus?(): EngineAutoUpdateStatusResponse
+  runEngineAutoUpdate?(engine?: EngineName): Promise<EngineAutoUpdateRunResponse>
 
   getGitHubReleases?(): GitHubReleasesResponse
   updateReleaseSource?(patch: ReleaseSourceUpdateRequest): Promise<ReleaseSourceConfig>

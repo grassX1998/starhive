@@ -43,3 +43,21 @@ export type {
   EngineManagerOptions,
   EngineStatusListener,
 } from './installer.js'
+export {
+  createEngineRegistry,
+  hexSha512ToSri,
+  type EngineRegistryOptions,
+  type EngineRegistryService,
+} from './registry.js'
+export {
+  DEVICE_ENGINE_POLICY_PREFIX,
+  ZeroHubEngineOrchestrator,
+  deviceEnginePolicyConfigKey,
+  type AgentConfigStoreAdapter,
+  type ZeroHubEngineOrchestratorOptions,
+} from './orchestrator.js'
+export {
+  ZeroHubEngineAutoUpdater,
+  compareEngineVersions,
+  type ZeroHubEngineAutoUpdaterDeps,
+} from './autoUpdater.js'

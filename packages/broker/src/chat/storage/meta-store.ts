@@ -5,10 +5,10 @@ import { dirname, join } from 'node:path'
 import {
   CHAT_ENGINES,
   chatWorktreeSchema,
+  chatTaskWorkspaceSchema,
   isSystemEngine,
   linkedSubtaskRefSchema,
   parentTaskLinkSchema,
-  taskConfirmationStateSchema,
   taskOrchestratorRefSchema,
   type ChatEngine,
   type LinkedSubtaskRef,
@@ -43,10 +43,9 @@ const BROKER_OWNED_META_FIELDS = [
   'archived',
   'archiveReason',
   'worktree',
+  'workspace',
   'parentTask',
   'orchestrator',
-  'confirmationState',
-  'confirmationNote',
   'remoteIdempotencyKey',
   'kind',
   'projectPath',
@@ -354,7 +353,15 @@ function normalizeMeta(value: unknown): ChatMeta | null {
     const parsedWorktree = chatWorktreeSchema.safeParse(record.worktree)
     if (parsedWorktree.success) meta.worktree = parsedWorktree.data
   }
-  if (record.archiveReason === 'merged' || record.archiveReason === 'abandoned') {
+  if (record.workspace !== undefined) {
+    const parsedWorkspace = chatTaskWorkspaceSchema.safeParse(record.workspace)
+    if (parsedWorkspace.success) meta.workspace = parsedWorkspace.data
+  }
+  if (
+    record.archiveReason === 'merged' ||
+    record.archiveReason === 'completed' ||
+    record.archiveReason === 'abandoned'
+  ) {
     meta.archiveReason = record.archiveReason
   }
   if (record.parentTask !== undefined) {
@@ -372,13 +379,6 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   if (record.orchestrator !== undefined) {
     const parsedOrch = taskOrchestratorRefSchema.safeParse(record.orchestrator)
     if (parsedOrch.success) meta.orchestrator = parsedOrch.data
-  }
-  if (record.confirmationState !== undefined) {
-    const parsedState = taskConfirmationStateSchema.safeParse(record.confirmationState)
-    if (parsedState.success) meta.confirmationState = parsedState.data
-  }
-  if (typeof record.confirmationNote === 'string' && record.confirmationNote.length > 0) {
-    meta.confirmationNote = record.confirmationNote
   }
   if (typeof record.remoteIdempotencyKey === 'string' && record.remoteIdempotencyKey.length > 0) {
     meta.remoteIdempotencyKey = record.remoteIdempotencyKey

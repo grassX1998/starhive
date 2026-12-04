@@ -3,25 +3,45 @@ import type {
   HostAgentScope,
   HostAgentStreamEvent,
   HostProposal,
+  TaskConfirmationCategory,
 } from '@starhive/protocol'
 
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import type { GitManager } from '../git/runner.js'
+import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import type { TaskConfirmationStore } from './confirmationStore.js'
 import { mergeCompressionSpan } from './contextPruner.js'
+import { listManagedProjectDetails, registerManagedProject } from './projectAdmin.js'
 import type { ProposalStore } from './proposalStore.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
 import type { HostCronBridge } from './rpcDispatch.js'
-import { hostIdForScope, normalizeProjectPath, type HostAgentStore } from './store.js'
+import {
+  deleteSkillSourceAdmin,
+  listSkillSourcesAdmin,
+  syncSkillSourceAdmin,
+  upsertSkillSourceAdmin,
+} from './skillSourcesAdmin.js'
+import type { HostAgentStore } from './store.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 
-const DELEGATE_TIMEOUT_MS = 120_000
-
 export interface CreateToolsBackendDeps {
+  brokerRoot: string
+  homeDir?: string
+  extraAllowedProjectRoots?: readonly string[]
   store: HostAgentStore
   proposals: ProposalStore
+  confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
-  remote: HostRemoteCoordinator
+  remote?: HostRemoteCoordinator
   now: () => Date
   listManagedProjects: () => string[]
+  localProjects?: LocalProjectsStore | null
+  getGit?: () => GitManager | undefined
+  getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
+  onAgentConfigChanged?: (rev: number) => void
+  onProjectRegistered?: (projectPath: string) => Promise<void> | void
   getCronBridge: () => HostCronBridge | null
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
   approveProposal: HostToolsBackend['approveProposal']
@@ -31,80 +51,93 @@ export interface CreateToolsBackendDeps {
     reason?: string
     dismissPermanently?: boolean
   }) => Promise<{ proposal: HostProposal }>
-  configureMemory: (scope: HostAgentScope, memory: string) => Promise<string>
-  sendUserMessageAndWait: (
+  configureMemory: (
     scope: HostAgentScope,
-    text: string,
-    parentSignal?: AbortSignal,
-  ) => Promise<{ ok: boolean; text: string }>
+    memory: string,
+    memoryTarget?: HostAgentScope,
+  ) => Promise<string>
+  onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
+  onTaskArchived?: (chatId: string) => void
+  onTaskSent?: (chatId: string) => void
 }
 
 export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsBackend {
   const cron = (): HostCronBridge | null => deps.getCronBridge()
-  const emitCrons = (scope: HostAgentScope, jobs: CronJob[]): void => {
-    deps.emit(hostIdForScope(scope), scope, { type: 'crons_changed', jobs })
+  const isRemoteDevice = (deviceId?: string): deviceId is string =>
+    deviceId !== undefined &&
+    deviceId.length > 0 &&
+    deps.remote !== undefined &&
+    deviceId !== deps.remote.selfDeviceId
+  const emitCrons = (jobs: CronJob[]): void => {
+    deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs })
   }
-  const isRemoteDevice = (deviceId: string | undefined): deviceId is string =>
-    deviceId !== undefined && deviceId !== deps.remote.selfDeviceId
-
-  const assertManagedLocalProject = (projectPath: string): string => {
-    const norm = normalizeProjectPath(projectPath)
-    const managed = deps.listManagedProjects().map(normalizeProjectPath)
-    if (!managed.includes(norm)) {
-      throw new Error(`项目路径 "${projectPath}" 不在当前设备已托管项目白名单中`)
-    }
-    return norm
+  const skillDeps = {
+    ...(deps.getWorkspaceAgentConfig !== undefined
+      ? { getWorkspaceAgentConfig: deps.getWorkspaceAgentConfig }
+      : {}),
+    ...(deps.onAgentConfigChanged !== undefined
+      ? { onAgentConfigChanged: deps.onAgentConfigChanged }
+      : {}),
   }
 
   return {
-    listDevices: includeOffline => deps.remote.cluster.listDevices(includeOffline),
-    listProjects: deviceId => deps.remote.cluster.listProjects(deviceId),
-    getStateBoard: async (scope, options) => {
-      if (isRemoteDevice(options?.deviceId)) {
-        const res = await deps.remote.cluster.getRemoteBoard(options.deviceId, {
-          ...(options.projectPath !== undefined ? { projectPath: options.projectPath } : {}),
+    listManagedProjects: () => deps.listManagedProjects().map(normalizeProjectPath),
+    ...(deps.remote !== undefined
+      ? {
+          listDevices: (includeOffline = true) => deps.remote!.cluster.listDevices(includeOffline),
+          listClusterProjects: (deviceId?: string) => deps.remote!.cluster.listProjects(deviceId),
+          delegateToRemoteHost: async input => {
+            const res = await deps.remote!.cluster.delegateToRemoteHost(input.deviceId, {
+              ...(input.projectPath !== undefined ? { projectPath: input.projectPath } : {}),
+              instruction: input.instruction,
+            })
+            if (res.affectedChatIds !== undefined) {
+              for (const chatId of res.affectedChatIds) {
+                deps.remote!.tracker.track({
+                  deviceId: input.deviceId,
+                  chatId,
+                  projectPath: input.projectPath ?? '/',
+                  relation: 'watched',
+                })
+              }
+            }
+            return res
+          },
+        }
+      : {}),
+    getStateBoard: async (scope, projectPath, deviceId) => {
+      if (isRemoteDevice(deviceId)) {
+        const res = await deps.remote!.cluster.getRemoteBoard(deviceId, {
+          ...(projectPath !== undefined ? { projectPath } : {}),
         })
-        const hostname = res.hostname || deps.remote.cluster.resolveHostname(options.deviceId)
         return {
           ...res.board,
           activeTasks: res.board.activeTasks.map(t => ({
             ...t,
-            deviceId: options.deviceId,
-            deviceHostname: hostname,
+            deviceId,
+            deviceHostname: res.hostname,
             isRemote: true,
           })),
           pendingDecisions: res.board.pendingDecisions.map(d => ({
             ...d,
-            deviceId: options.deviceId,
-            deviceHostname: hostname,
+            deviceId,
+            deviceHostname: res.hostname,
             isRemote: true,
           })),
         }
       }
-      const board = await deps.remote.buildEnrichedBoard(scope)
-      if (options?.projectPath !== undefined) {
-        const norm = normalizeProjectPath(options.projectPath)
-        return {
-          ...board,
-          activeTasks: board.activeTasks.filter(
-            t => normalizeProjectPath(t.projectPath) === norm,
-          ),
-          pendingDecisions: board.pendingDecisions.filter(
-            d => normalizeProjectPath(d.projectPath) === norm,
-          ),
-        }
+      if (deps.remote !== undefined && scope.kind === 'device') {
+        return deps.remote.buildEnrichedBoard(scope, projectPath)
       }
-      return board
+      return deps.taskBridge.buildStateBoard(scope, projectPath)
     },
-    getTaskDetail: (chatId, scope, deviceId) => {
-      if (isRemoteDevice(deviceId)) {
-        return deps.remote.cluster.getRemoteTaskDetail(deviceId, chatId)
-      }
-      return deps.taskBridge.getTaskDetail(chatId, scope)
-    },
+    getTaskDetail: (chatId, scope, deviceId) =>
+      isRemoteDevice(deviceId)
+        ? deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId)
+        : deps.taskBridge.getTaskDetail(chatId, scope),
     createTask: async input => {
       if (isRemoteDevice(input.deviceId)) {
-        const created = await deps.remote.cluster.createRemoteTask(input.deviceId, {
+        const res = await deps.remote!.cluster.createRemoteTask(input.deviceId, {
           projectPath: input.projectPath,
           title: input.title,
           prompt: input.prompt,
@@ -112,197 +145,213 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           ...(input.model !== undefined ? { model: input.model } : {}),
           ...(input.branch !== undefined ? { branch: input.branch } : {}),
           ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+          ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}),
+          ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
           ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
-          callerHostId: 'device:self',
+          callerHostId: DEVICE_HOST_ID,
         })
-        deps.remote.tracker.track({
+        const deviceHostname = deps.remote!.cluster.resolveHostname(input.deviceId)
+        deps.remote!.tracker.track({
           deviceId: input.deviceId,
-          chatId: created.chatId,
-          projectPath: created.projectPath,
+          deviceHostname,
+          chatId: res.chatId,
+          projectPath: res.projectPath,
           title: input.title,
           ...(input.engine !== undefined ? { engine: input.engine } : {}),
           relation: 'owner',
         })
-        return {
-          chatId: created.chatId,
-          ...(created.branch !== undefined ? { branch: created.branch } : {}),
-          deviceId: input.deviceId,
-          projectPath: created.projectPath,
-        }
+        return { ...res, deviceId: input.deviceId, deviceHostname }
       }
-      const normProj = assertManagedLocalProject(input.projectPath)
-      return deps.taskBridge.createTask({
-        projectPath: normProj,
-        title: input.title,
-        prompt: input.prompt,
-        ...(input.engine !== undefined ? { engine: input.engine } : {}),
-        ...(input.model !== undefined ? { model: input.model } : {}),
-        ...(input.branch !== undefined ? { branch: input.branch } : {}),
-        ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
-      })
+      return deps.taskBridge.createTask(input)
+    },
+    mergeTaskLocal: async input => {
+      const res = await deps.taskBridge.mergeTaskLocal(input)
+      if (res.archived === true) {
+        deps.confirmations.resolve(input.chatId, deps.now().toISOString())
+        deps.onTaskArchived?.(input.chatId)
+      }
+      return res
     },
     sendToTask: async input => {
-      if (isRemoteDevice(input.deviceId)) {
-        const res = await deps.remote.cluster.sendToRemoteTask(input.deviceId, {
-          chatId: input.chatId,
-          text: input.text,
-          ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
-        })
-        if (res.ok) {
-          const detail = await deps.remote.cluster
-            .getRemoteTaskDetail(input.deviceId, input.chatId)
-            .catch(() => null)
-          const projectPath =
-            typeof detail?.projectPath === 'string' && detail.projectPath.length > 0
-              ? detail.projectPath
-              : '/'
-          deps.remote.tracker.track({
-            deviceId: input.deviceId,
+      const res = isRemoteDevice(input.deviceId)
+        ? await deps.remote!.cluster.sendToRemoteTask(input.deviceId, {
             chatId: input.chatId,
-            projectPath,
-            ...(typeof detail?.title === 'string' ? { title: detail.title } : {}),
-            relation: 'watched',
+            text: input.text,
+            ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
           })
-        }
-        return res
+        : await deps.taskBridge.sendToTask(input)
+      if (res.ok) {
+        deps.confirmations.resolveIfCategory(
+          input.chatId,
+          ['review_result', 'pr_merge'],
+          deps.now().toISOString(),
+        )
+        deps.onTaskSent?.(input.chatId)
       }
-      return deps.taskBridge.sendToTask(input)
+      return res
     },
-    stopTask: (chatId, scope, deviceId) => {
-      if (isRemoteDevice(deviceId)) {
-        return deps.remote.cluster.stopRemoteTask(deviceId, chatId)
-      }
-      return deps.taskBridge.stopTask(chatId, scope)
-    },
+    stopTask: (chatId, scope, deviceId) =>
+      isRemoteDevice(deviceId)
+        ? deps.remote!.cluster.stopRemoteTask(deviceId, chatId)
+        : deps.taskBridge.stopTask(chatId, scope),
     archiveTask: async (chatId, scope, force, origin, deviceId) => {
       if (isRemoteDevice(deviceId)) {
-        if (origin === 'event' && !deps.remote.tracker.isOwner(deviceId, chatId)) {
-          return {
-            ok: false,
-            reason: '权限拒绝：后台事件 Turn 仅允许安全回收由本总控发起（owner）的远端任务',
-          }
-        }
-        const res = await deps.remote.cluster.archiveRemoteTask(deviceId, chatId, force, origin)
+        const res = await deps.remote!.cluster.archiveRemoteTask(deviceId, chatId, force, origin)
         if (res.ok) {
-          deps.remote.tracker.untrack(deviceId, chatId)
-          const hostLabel = deps.remote.cluster.resolveHostname(deviceId)
-          deps.store.appendArchiveDigest(hostIdForScope(scope), {
+          deps.remote!.tracker.untrack(deviceId, chatId)
+          deps.confirmations.resolve(chatId, deps.now().toISOString())
+          deps.onTaskArchived?.(chatId)
+          deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
             at: deps.now().toISOString(),
             kind: 'task',
             refId: `${deviceId}:${chatId}`,
-            line: `已归档回收远端任务 [${hostLabel}] ${chatId}${force ? '（强制）' : ''}`,
+            line: `已归档回收远端任务 [${deps.remote!.cluster.resolveHostname(deviceId)}] ${chatId}${force ? '（强制）' : ''}`,
           })
         }
         return res
       }
       const res = await deps.taskBridge.archiveTask(chatId, scope, force, origin)
       if (res.ok) {
-        deps.store.appendArchiveDigest(hostIdForScope(scope), {
+        deps.confirmations.resolve(chatId, deps.now().toISOString())
+        deps.onTaskArchived?.(chatId)
+        deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
           at: deps.now().toISOString(),
           kind: 'task',
           refId: chatId,
           line: `已归档回收任务 ${chatId}${force ? '（强制）' : ''}`,
+          ...(res.projectPath !== undefined ? { projectPath: res.projectPath } : {}),
         })
       }
       return res
     },
-    answerDecision: input => {
-      if (isRemoteDevice(input.deviceId)) {
-        return deps.remote.cluster.answerRemoteDecision(input.deviceId, {
-          chatId: input.chatId,
-          kind: input.kind,
-          requestId: input.requestId,
-          ...(input.decision !== undefined ? { decision: input.decision } : {}),
-          ...(input.answers !== undefined ? { answers: input.answers } : {}),
-          ...(input.note !== undefined ? { note: input.note } : {}),
-        })
+    answerDecision: async input => {
+      const res = isRemoteDevice(input.deviceId)
+        ? await deps.remote!.cluster.answerRemoteDecision(input.deviceId, {
+            chatId: input.chatId,
+            kind: input.kind,
+            requestId: input.requestId,
+            ...(input.decision !== undefined ? { decision: input.decision } : {}),
+            ...(input.answers !== undefined ? { answers: input.answers } : {}),
+            ...(input.note !== undefined ? { note: input.note } : {}),
+          })
+        : await deps.taskBridge.answerDecision(input)
+      if (res.ok) {
+        deps.confirmations.resolve(input.chatId, deps.now().toISOString())
+        deps.onTaskConfirmationTouched?.(input.chatId, 'resolved')
       }
-      return deps.taskBridge.answerDecision(input)
+      return res
     },
-    setTaskConfirmationState: input => {
+    setTaskConfirmationState: async input => {
+      const nowIso = deps.now().toISOString()
       if (isRemoteDevice(input.deviceId)) {
-        return deps.remote.cluster.setRemoteConfirmationState(input.deviceId, {
+        const res = await deps.remote!.cluster.setRemoteConfirmationState(input.deviceId, {
           chatId: input.chatId,
           state: input.state,
-          ...(input.note !== undefined ? { note: input.note } : {}),
+          ...(input.category !== undefined ? { category: input.category } : {}),
+          ...(input.summary !== undefined ? { summary: input.summary } : {}),
         })
+        if (input.state === 'resolved') {
+          deps.confirmations.resolve(input.chatId, nowIso)
+        } else {
+          const ref = deps.remote!.resolveTrackedTaskRef(input.chatId, input.deviceId) ?? {
+            chatId: input.chatId,
+            title: input.chatId,
+            projectPath: '/',
+            deviceId: input.deviceId,
+            deviceHostname: deps.remote!.cluster.resolveHostname(input.deviceId),
+          }
+          deps.confirmations.upsertPending(
+            {
+              taskRef: ref,
+              category: input.category ?? 'review_result',
+              summary: input.summary ?? `远端任务「${ref.title}」等待你确认`,
+            },
+            nowIso,
+          )
+        }
+        deps.onTaskConfirmationTouched?.(input.chatId, input.state)
+        return { ok: res.ok, state: res.state }
       }
-      return deps.taskBridge.setTaskConfirmationState(input)
+      if (input.state === 'resolved') {
+        deps.confirmations.resolve(input.chatId, nowIso)
+        deps.onTaskConfirmationTouched?.(input.chatId, 'resolved')
+        return { ok: true, state: 'resolved' }
+      }
+      const ref =
+        (await deps.taskBridge.resolveTaskRef(input.chatId)) ??
+        deps.remote?.resolveTrackedTaskRef(input.chatId) ??
+        null
+      if (ref === null) {
+        throw new Error(`未找到任务 ${input.chatId}，无法登记待确认状态`)
+      }
+      const category: TaskConfirmationCategory = input.category ?? 'review_result'
+      deps.confirmations.upsertPending(
+        {
+          taskRef: ref,
+          category,
+          summary: input.summary ?? `任务「${ref.title}」等待你确认`,
+        },
+        nowIso,
+      )
+      deps.onTaskConfirmationTouched?.(input.chatId, 'awaiting_confirmation')
+      return { ok: true, state: 'pending' }
     },
-    listProposals: (scope, status) => deps.proposals.list(hostIdForScope(scope), status),
-    getProposal: (scope, proposalId) => deps.proposals.get(hostIdForScope(scope), proposalId),
+    listProposals: (_scope, status, projectPath) =>
+      deps.proposals.list(DEVICE_HOST_ID, status, projectPath),
+    getProposal: (_scope, proposalId) => deps.proposals.get(DEVICE_HOST_ID, proposalId),
     approveProposal: input => deps.approveProposal(input),
     rejectProposal: async input => (await deps.rejectProposal(input)).proposal,
-    listCrons: scope => cron()?.list(scope) ?? { jobs: [], recentRuns: [] },
+    listCrons: (_scope, projectPath) => {
+      const bridge = cron()
+      if (bridge === null) return { jobs: [], recentRuns: [] }
+      if (projectPath !== undefined) {
+        return bridge.list({ kind: 'project', projectPath: normalizeProjectPath(projectPath) })
+      }
+      return bridge.list(DEVICE_HOST_SCOPE)
+    },
     upsertCron: (input, callerScope) => {
       const bridge = cron()
       if (bridge === null) throw new Error('Cron 调度器未就绪')
       const job = bridge.upsert(input, callerScope)
-      emitCrons(job.scope, bridge.list(job.scope).jobs)
+      emitCrons(bridge.list(DEVICE_HOST_SCOPE).jobs)
       return job
     },
     toggleCron: (jobId, enabled, callerScope) => {
       const bridge = cron()
       if (bridge === null) throw new Error('Cron 调度器未就绪')
       const job = bridge.toggle(jobId, enabled, callerScope)
-      emitCrons(job.scope, bridge.list(job.scope).jobs)
+      emitCrons(bridge.list(DEVICE_HOST_SCOPE).jobs)
       return job
     },
     deleteCron: (jobId, callerScope) => {
       const bridge = cron()
       if (bridge === null) throw new Error('Cron 调度器未就绪')
       const deletedScope = bridge.delete(jobId, callerScope)
-      if (deletedScope !== null) emitCrons(deletedScope, bridge.list(deletedScope).jobs)
+      if (deletedScope !== null) emitCrons(bridge.list(DEVICE_HOST_SCOPE).jobs)
     },
     runCronNow: async (jobId, callerScope) => {
       const bridge = cron()
       if (bridge === null) throw new Error('Cron 调度器未就绪')
       return bridge.runNow(jobId, callerScope)
     },
-    delegateToProjectHost: async (projectPath, instruction, signal) => {
-      const normTarget = normalizeProjectPath(projectPath)
+    getMemory: projectPath => {
+      if (projectPath === undefined) return deps.store.readMemory(DEVICE_HOST_ID)
+      const norm = normalizeProjectPath(projectPath)
       const managed = deps.listManagedProjects().map(normalizeProjectPath)
-      if (!managed.includes(normTarget)) {
-        return {
-          ok: false,
-          text: `拒绝委派：项目路径 "${projectPath}" 不在当前设备已托管项目列表中`,
-        }
+      if (!managed.includes(norm)) {
+        throw new Error(`项目路径 "${projectPath}" 不在当前设备已托管项目白名单中`)
       }
-      const combined = AbortSignal.any([signal, AbortSignal.timeout(DELEGATE_TIMEOUT_MS)])
-      return deps.sendUserMessageAndWait(
-        { kind: 'project', projectPath: normTarget },
-        instruction,
-        combined,
-      )
+      return deps.store.readProjectMemory(norm)
     },
-    delegateToRemoteHost: async (input, signal) => {
-      if (signal.aborted) return { ok: false, text: '已中止远程委托' }
-      if (!isRemoteDevice(input.deviceId)) {
-        if (input.projectPath !== undefined) {
-          const combined = AbortSignal.any([signal, AbortSignal.timeout(DELEGATE_TIMEOUT_MS)])
-          return deps.sendUserMessageAndWait(
-            { kind: 'project', projectPath: assertManagedLocalProject(input.projectPath) },
-            input.instruction,
-            combined,
-          )
-        }
-        return { ok: false, text: '禁止向本机 Device Host 自委托' }
-      }
-      const res = await deps.remote.cluster.delegateToRemoteHost(input.deviceId, {
-        ...(input.projectPath !== undefined ? { projectPath: input.projectPath } : {}),
-        instruction: input.instruction,
-      })
-      for (const chatId of res.affectedChatIds ?? []) {
-        deps.remote.tracker.track({
-          deviceId: input.deviceId,
-          chatId,
-          projectPath: input.projectPath ?? '/',
-          relation: 'watched',
+    updateMemory: (scope, content, projectPath) => {
+      if (projectPath !== undefined) {
+        return deps.configureMemory(scope, content, {
+          kind: 'project',
+          projectPath: normalizeProjectPath(projectPath),
         })
       }
-      return res
+      return deps.configureMemory(scope, content, DEVICE_HOST_SCOPE)
     },
-    updateMemory: (scope, content) => deps.configureMemory(scope, content),
     compressHistory: (hostId, startSeq, endSeq, summary) => {
       const merged = mergeCompressionSpan(deps.store.readCompressions(hostId), {
         startSeq,
@@ -313,5 +362,35 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       deps.store.writeCompressions(hostId, merged)
       return { spans: merged.length }
     },
+    listProjects: () =>
+      listManagedProjectDetails({
+        store: deps.store,
+        listManagedProjects: deps.listManagedProjects,
+        ...(deps.localProjects !== undefined ? { localProjects: deps.localProjects } : {}),
+        ...(deps.getGit?.() !== undefined ? { git: deps.getGit()! } : {}),
+        getDeviceStateBoard: () => deps.taskBridge.buildStateBoard({ kind: 'device' }),
+      }),
+    registerProject: input =>
+      registerManagedProject(
+        {
+          brokerRoot: deps.brokerRoot,
+          ...(deps.homeDir !== undefined ? { homeDir: deps.homeDir } : {}),
+          ...(deps.extraAllowedProjectRoots !== undefined
+            ? { extraAllowedRoots: deps.extraAllowedProjectRoots }
+            : {}),
+          store: deps.store,
+          ...(deps.localProjects !== undefined ? { localProjects: deps.localProjects } : {}),
+          ...(deps.getGit?.() !== undefined ? { git: deps.getGit()! } : {}),
+          now: deps.now,
+          ...(deps.onProjectRegistered !== undefined
+            ? { onRegistered: deps.onProjectRegistered }
+            : {}),
+        },
+        input,
+      ),
+    listSkillSources: () => listSkillSourcesAdmin(skillDeps),
+    upsertSkillSource: input => upsertSkillSourceAdmin(skillDeps, input),
+    syncSkillSource: sourceId => syncSkillSourceAdmin(skillDeps, sourceId),
+    deleteSkillSource: sourceId => deleteSkillSourceAdmin(skillDeps, sourceId),
   }
 }

@@ -1,5 +1,6 @@
 import type {
   AgentConfig,
+  AgentConfigDeviceStatus,
   AgentConfigSecretStatus,
   DeviceOverride,
   DeviceSummary,
@@ -8,12 +9,14 @@ import type {
   EngineStatusMap,
   EngineUseMap,
   McpServer,
+  WorkspaceRole,
 } from '@starhive/protocol'
 import { ENGINE_NAMES, engineCompat } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import { AGENT_UI } from '../../../copy'
 import { Icon } from '../../../icons'
+import type { ToastTone } from '../../../state/appState'
 import type { AgentConfigApi } from '../agentApi'
 import {
   CompatCard,
@@ -52,14 +55,16 @@ export interface AgentPanelContext {
   readOnly: boolean
   dirty: boolean
   secrets: Record<string, AgentConfigSecretStatus>
-  deviceStatus: Record<string, { appliedRev?: number; pendingRev?: number; error?: unknown }>
+  deviceStatus: Record<string, AgentConfigDeviceStatus>
+  deviceRoles?: Record<string, WorkspaceRole>
   liveEngines: Record<string, EngineStatusMap>
   selection: Partial<Record<'skill' | 'mcp' | 'agent', string>>
   onSelect: (kind: 'skill' | 'mcp' | 'agent', id: string) => void
+  onChangeScope?: (scope: Scope) => void
   patch: (mutate: (draft: AgentConfig) => AgentConfig | void) => void
   saveSecret: (secretId: string, value: string) => Promise<boolean>
   deleteSecret: (secretId: string) => Promise<boolean>
-  onToast: (message: string) => void
+  onToast: (message: string, tone?: ToastTone) => void
   onOpenWizard: () => void
   onReloadConfig: () => Promise<void>
   onOpenLoginTerminal?: (deviceId: string, engine: ChatEngine, cmd: string) => Promise<void>

@@ -174,7 +174,7 @@ function createInMemoryPeerPool(input: {
   }
 }
 
-describe('HostAgent cross-device orchestration (hostAgent.v2)', () => {
+describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
   it('supports list_devices, list_projects, remote create_task with Owner Binding, confirmation state, and event relay', async () => {
     const rootA = makeRoot('starhive-ha-node-a-')
     const rootB = makeRoot('starhive-ha-node-b-')
@@ -310,8 +310,9 @@ describe('HostAgent cross-device orchestration (hostAgent.v2)', () => {
                 input: {
                   deviceId: 'dev-b',
                   chatId: parsed.chatId,
-                  state: 'awaiting_user_review',
-                  note: '等待用户验收接口变更',
+                  state: 'awaiting_confirmation',
+                  category: 'review_result',
+                  summary: '等待用户验收接口变更',
                 },
                 rawInputJson: '{}',
               },
@@ -336,14 +337,14 @@ describe('HostAgent cross-device orchestration (hostAgent.v2)', () => {
     )
     expect(res.ok).toBe(true)
 
-    // 1. 验证目标节点 meta 原子写入了不可伪造的 orchestrator 与 confirmationState
+    // 1. 验证目标节点 meta 原子写入了不可伪造的 orchestrator，且待确认状态已落盘
     const createdChatId = 'rem000000001'
     const metaB = await readChatMeta(rootB, createdChatId)
     expect(metaB?.orchestrator?.deviceId).toBe('dev-a')
     expect(metaB?.orchestrator?.hostname).toBe('MacBook-Pro')
-    expect(metaB?.confirmationState).toBe('awaiting_user_review')
+    expect(managerB.confirmations.getByChatId(createdChatId)?.state).toBe('pending')
 
-    // 2. 验证发起方追踪账本生效且持有 keep-alive，状态板融合了集群设备与远端任务
+    // 2. 验证发起方追踪账本生效且持有 keep-alive，状态板融合了集群设备、远端任务与远端待确认
     expect(wiredPool.keepAlives.has('host-remote-tracker')).toBe(true)
     const agentA = await managerA.getAgent({ kind: 'device' })
     expect(agentA.board.clusterDevices?.some(d => d.deviceId === 'dev-b')).toBe(true)
@@ -351,7 +352,12 @@ describe('HostAgent cross-device orchestration (hostAgent.v2)', () => {
     expect(remoteDigest?.isRemote).toBe(true)
     expect(remoteDigest?.deviceId).toBe('dev-b')
     expect(remoteDigest?.deviceHostname).toBe('VM-0-5-ubuntu')
-    expect(remoteDigest?.confirmationState).toBe('awaiting_user_review')
+    const remoteConf = agentA.board.pendingTaskConfirmations?.find(
+      c => c.taskRef.chatId === createdChatId,
+    )
+    expect(remoteConf?.state).toBe('pending')
+    expect(remoteConf?.taskRef.deviceId).toBe('dev-b')
+    expect(remoteConf?.taskRef.deviceHostname).toBe('VM-0-5-ubuntu')
 
     // 3. Owner Binding：远端任务触发 question_req 时，Node B 本地 Host 抑制 LLM 唤醒，仅 Node A 自动唤醒
     const questionEvent: BrokerEvtBody<'chat.event'> = {

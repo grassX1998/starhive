@@ -191,7 +191,13 @@ export function removeWorkspace(key: string): void {
 function parseActive(value: unknown): ActiveSelection {
   if (!isRecord(value)) return null
   if (value.type === 'device' && typeof value.deviceId === 'string' && value.deviceId !== '') {
-    return { type: 'device', deviceId: value.deviceId }
+    return {
+      type: 'device',
+      deviceId: value.deviceId,
+      ...(typeof value.focusProjectPath === 'string' && value.focusProjectPath !== ''
+        ? { focusProjectPath: value.focusProjectPath }
+        : {}),
+    }
   }
   if (value.type === 'project' && typeof value.key === 'string' && value.key !== '') {
     return { type: 'project', key: value.key }

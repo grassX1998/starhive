@@ -259,11 +259,19 @@ export class RemoteTaskTracker {
     entry.updatedAt = this.now().toISOString()
     const at = entry.updatedAt
     const scope = { kind: 'device' as const }
+    const metaFields = {
+      projectPath: entry.projectPath,
+      chatId: entry.chatId,
+      taskTitle: entry.title,
+      deviceId,
+      deviceHostname: hostLabel,
+    }
 
     if (ev.type === 'question_req') {
       const qText = ev.questions[0]?.question ?? '子任务提出了一个问题'
       this.deps.onControlEvent({
         scope,
+        ...metaFields,
         source: 'task.decision_needed',
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 需要你决策（question:${ev.requestId}）：${qText.slice(0, 220)}`,
         dedupeKey: `rem-q:${deviceId}:${entry.chatId}:${ev.requestId}`,
@@ -274,6 +282,7 @@ export class RemoteTaskTracker {
     if (ev.type === 'approval_req') {
       this.deps.onControlEvent({
         scope,
+        ...metaFields,
         source: 'task.decision_needed',
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 等待审批（approval:${ev.requestId}）：${ev.tool} ${ev.summary ?? ''}`.slice(0, 300),
         dedupeKey: `rem-ap:${deviceId}:${entry.chatId}:${ev.requestId}`,
@@ -284,6 +293,7 @@ export class RemoteTaskTracker {
     if (ev.type === 'error') {
       this.deps.onControlEvent({
         scope,
+        ...metaFields,
         source: 'task.error',
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 发生错误：${ev.message.slice(0, 220)}`,
         dedupeKey: `rem-err:${deviceId}:${entry.chatId}:${body.seq}`,
@@ -295,6 +305,7 @@ export class RemoteTaskTracker {
     this.saveToDisk()
     this.deps.onControlEvent({
       scope,
+      ...metaFields,
       source: 'task.completed',
       summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 已进入 ${ev.state}（reason=${ev.reason ?? 'done'}）`,
       dedupeKey: `rem-end:${deviceId}:${entry.chatId}:${body.seq}`,
@@ -322,9 +333,17 @@ export class RemoteTaskTracker {
     const hostLabel = this.deps.cluster.resolveHostname(deviceId)
     const scope = { kind: 'device' as const }
     const at = entry.updatedAt
+    const metaFields = {
+      projectPath: entry.projectPath,
+      chatId: entry.chatId,
+      taskTitle: entry.title,
+      deviceId,
+      deviceHostname: hostLabel,
+    }
     if (prState === 'merged') {
       this.deps.onControlEvent({
         scope,
+        ...metaFields,
         source: 'task.pr_merged',
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) PR#${status.pr?.number ?? '?'} 已合并，可按规则安全归档回收 Worktree`,
         dedupeKey: `rem-merged:${deviceId}:${entry.chatId}`,
@@ -334,6 +353,7 @@ export class RemoteTaskTracker {
       const reason = status.delivery?.pausedReason ?? '需要人工介入'
       this.deps.onControlEvent({
         scope,
+        ...metaFields,
         source: 'task.delivery_paused',
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 自动交付已暂停：${reason}`,
         dedupeKey: `rem-paused:${deviceId}:${entry.chatId}:${reason}`,
@@ -342,6 +362,7 @@ export class RemoteTaskTracker {
     } else if (ciState === 'failed') {
       this.deps.onControlEvent({
         scope,
+        ...metaFields,
         source: 'task.ci_failed',
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) PR#${status.pr?.number ?? '?'} CI 检查失败`,
         dedupeKey: `rem-ci:${deviceId}:${entry.chatId}:${status.headSha ?? status.syncedAt}`,
@@ -381,6 +402,11 @@ export class RemoteTaskTracker {
           dirty = true
           this.deps.onControlEvent({
             scope: { kind: 'device' },
+            projectPath: entry.projectPath,
+            chatId: entry.chatId,
+            taskTitle: entry.title,
+            deviceId,
+            deviceHostname: hostLabel,
             source: 'task.pr_merged',
             summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) PR#${remoteDigest.prNumber ?? '?'} 已合并（重连对账发现）`,
             dedupeKey: `rem-merged:${deviceId}:${entry.chatId}`,
@@ -396,6 +422,12 @@ export class RemoteTaskTracker {
         if (!this.tracked.has(trackKey(deviceId, dec.chatId))) continue
         this.deps.onControlEvent({
           scope: { kind: 'device' },
+          projectPath: dec.projectPath,
+          chatId: dec.chatId,
+          taskTitle: dec.taskTitle,
+          ...(dec.branch !== undefined ? { branch: dec.branch } : {}),
+          deviceId,
+          deviceHostname: hostLabel,
           source: 'task.decision_needed',
           summary: `[${hostLabel}|${deviceId}] 任务「${dec.taskTitle}」(${dec.chatId}) 等待决策（${dec.kind}:${dec.requestId}）：${dec.summary.slice(0, 200)}`,
           dedupeKey: `rem-${dec.kind === 'approval' ? 'ap' : 'q'}:${deviceId}:${dec.chatId}:${dec.requestId}`,

@@ -3,10 +3,14 @@ import type { z } from 'zod'
 import { ackBodySchema } from '../../brokerBodies.js'
 import {
   hostAgentAbortBodySchema,
+  hostAgentRetryBodySchema,
+  hostAgentRetryResponseSchema,
   hostAgentCompressBodySchema,
   hostAgentCompressResponseSchema,
   hostAgentConfigureBodySchema,
   hostAgentConfigureResponseSchema,
+  hostAgentConfirmationDismissBodySchema,
+  hostAgentConfirmationDismissResponseSchema,
   hostAgentCronDeleteBodySchema,
   hostAgentCronListBodySchema,
   hostAgentCronListResponseSchema,
@@ -29,28 +33,8 @@ import {
   hostAgentProposalRejectResponseSchema,
   hostAgentProposalsListBodySchema,
   hostAgentProposalsListResponseSchema,
-  hostAgentSendBodySchema,
-  hostAgentSendResponseSchema,
-  hostAgentSubscribeBodySchema,
-  hostAgentSubscribeResponseSchema,
-  hostAgentUnsubscribeBodySchema,
-  type HostAgentCompressResponse,
-  type HostAgentConfigureResponse,
-  type HostAgentCronListResponse,
-  type HostAgentCronRunNowResponse,
-  type HostAgentCronToggleResponse,
-  type HostAgentCronUpsertResponse,
-  type HostAgentEventBody,
-  type HostAgentGetResponse,
-  type HostAgentHistoryResponse,
-  type HostAgentListResponse,
-  type HostAgentProposalApproveResponse,
-  type HostAgentProposalRejectResponse,
-  type HostAgentProposalsListResponse,
-  type HostAgentSendResponse,
-  type HostAgentSubscribeResponse,
-} from '../../hostAgent.js'
-import {
+  hostAgentQueueEditBodySchema,
+  hostAgentQueueEditResponseSchema,
   hostAgentRemoteBoardBodySchema,
   hostAgentRemoteBoardResponseSchema,
   hostAgentRemoteDelegateBodySchema,
@@ -66,13 +50,36 @@ import {
   hostAgentRemoteTaskOkResponseSchema,
   hostAgentRemoteTaskSendBodySchema,
   hostAgentRemoteTaskStopBodySchema,
+  hostAgentSendBodySchema,
+  hostAgentSendResponseSchema,
+  hostAgentSubscribeBodySchema,
+  hostAgentSubscribeResponseSchema,
+  hostAgentUnsubscribeBodySchema,
+  type HostAgentCompressResponse,
+  type HostAgentConfigureResponse,
+  type HostAgentConfirmationDismissResponse,
+  type HostAgentCronListResponse,
+  type HostAgentCronRunNowResponse,
+  type HostAgentCronToggleResponse,
+  type HostAgentCronUpsertResponse,
+  type HostAgentEventBody,
+  type HostAgentGetResponse,
+  type HostAgentHistoryResponse,
+  type HostAgentListResponse,
+  type HostAgentProposalApproveResponse,
+  type HostAgentProposalRejectResponse,
+  type HostAgentProposalsListResponse,
+  type HostAgentQueueEditResponse,
   type HostAgentRemoteBoardResponse,
   type HostAgentRemoteDelegateResponse,
   type HostAgentRemoteTaskConfirmationResponse,
   type HostAgentRemoteTaskCreateResponse,
   type HostAgentRemoteTaskDetailResponse,
   type HostAgentRemoteTaskOkResponse,
-} from '../../hostAgentRemote.js'
+  type HostAgentRetryResponse,
+  type HostAgentSendResponse,
+  type HostAgentSubscribeResponse,
+} from '../../hostAgent.js'
 
 type AckBody = z.infer<typeof ackBodySchema>
 
@@ -107,9 +114,14 @@ export interface BrokerHostAgentOps {
   >
   readonly 'hostAgent.send': ReqDef<z.infer<typeof hostAgentSendBodySchema>, HostAgentSendResponse>
   readonly 'hostAgent.abort': ReqDef<z.infer<typeof hostAgentAbortBodySchema>, AckBody>
+  readonly 'hostAgent.retry': ReqDef<z.infer<typeof hostAgentRetryBodySchema>, HostAgentRetryResponse>
   readonly 'hostAgent.compress': ReqDef<
     z.infer<typeof hostAgentCompressBodySchema>,
     HostAgentCompressResponse
+  >
+  readonly 'hostAgent.confirmations.dismiss': ReqDef<
+    z.infer<typeof hostAgentConfirmationDismissBodySchema>,
+    HostAgentConfirmationDismissResponse
   >
   readonly 'hostAgent.proposals.list': ReqDef<
     z.infer<typeof hostAgentProposalsListBodySchema>,
@@ -139,6 +151,10 @@ export interface BrokerHostAgentOps {
   readonly 'hostAgent.cron.runNow': ReqDef<
     z.infer<typeof hostAgentCronRunNowBodySchema>,
     HostAgentCronRunNowResponse
+  >
+  readonly 'hostAgent.queueEdit': ReqDef<
+    z.infer<typeof hostAgentQueueEditBodySchema>,
+    HostAgentQueueEditResponse
   >
   readonly 'hostAgent.remote.board': ReqDef<
     z.infer<typeof hostAgentRemoteBoardBodySchema>,
@@ -229,11 +245,23 @@ export const brokerHostAgentOps: BrokerHostAgentOps = {
     body: hostAgentAbortBodySchema,
     response: ackBodySchema,
   },
+  'hostAgent.retry': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRetryBodySchema,
+    response: hostAgentRetryResponseSchema,
+  },
   'hostAgent.compress': {
     kind: 'req',
     direction: 'gateway->broker',
     body: hostAgentCompressBodySchema,
     response: hostAgentCompressResponseSchema,
+  },
+  'hostAgent.confirmations.dismiss': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentConfirmationDismissBodySchema,
+    response: hostAgentConfirmationDismissResponseSchema,
   },
   'hostAgent.proposals.list': {
     kind: 'req',
@@ -282,6 +310,12 @@ export const brokerHostAgentOps: BrokerHostAgentOps = {
     direction: 'gateway->broker',
     body: hostAgentCronRunNowBodySchema,
     response: hostAgentCronRunNowResponseSchema,
+  },
+  'hostAgent.queueEdit': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentQueueEditBodySchema,
+    response: hostAgentQueueEditResponseSchema,
   },
   'hostAgent.remote.board': {
     kind: 'req',

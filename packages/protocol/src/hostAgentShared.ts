@@ -1,25 +1,14 @@
 import { z } from 'zod'
 
 import {
-  filePathSchema,
   nonEmptyStringSchema,
   timestampSchema,
 } from './common.js'
 import { engineNameSchema } from './engines.js'
 
 /**
- * Host Agent 跨设备调度共享元模型（hostAgent.v2，零业务循环依赖，仅依赖 zod / common / engines）。
+ * Host Agent 跨设备调度共享元模型（hostAgent.remote.v1，零业务循环依赖，仅依赖 zod / common / engines）。
  */
-
-export const TASK_CONFIRMATION_STATES = [
-  'none',
-  'awaiting_user_review',
-  'user_confirmed',
-  'auto_delivery_paused',
-] as const
-
-export const taskConfirmationStateSchema = z.enum(TASK_CONFIRMATION_STATES)
-export type TaskConfirmationState = z.infer<typeof taskConfirmationStateSchema>
 
 export const taskOrchestratorRefSchema = z
   .object({
@@ -36,20 +25,6 @@ export const taskOrchestratorRefSchema = z
 
 export type TaskOrchestratorRef = z.infer<typeof taskOrchestratorRefSchema>
 
-export const hostAgentQuoteRefSchema = z
-  .object({
-    kind: z.enum(['task', 'decision']),
-    deviceId: nonEmptyStringSchema.max(128).optional(),
-    deviceHostname: nonEmptyStringSchema.max(200).optional(),
-    chatId: nonEmptyStringSchema.max(64),
-    projectPath: filePathSchema.optional(),
-    title: z.string().max(200).optional(),
-    requestId: nonEmptyStringSchema.max(128).optional(),
-  })
-  .strict()
-
-export type HostAgentQuoteRef = z.infer<typeof hostAgentQuoteRefSchema>
-
 export const hostAgentDeviceOverviewSchema = z
   .object({
     deviceId: nonEmptyStringSchema.max(128),
@@ -60,7 +35,7 @@ export const hostAgentDeviceOverviewSchema = z
     os: z.string().max(64).optional(),
     arch: z.string().max(64).optional(),
     engines: z.array(engineNameSchema).max(16).optional(),
-    supportsHostV2: z.boolean(),
+    supportsRemoteHost: z.boolean(),
     canDispatch: z.boolean(),
     managedProjectsCount: z.number().int().nonnegative(),
     activeTasksCount: z.number().int().nonnegative(),

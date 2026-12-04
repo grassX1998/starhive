@@ -14,6 +14,11 @@ import {
   type ChatSummary,
 } from './chatSchemas/primitives.js'
 import { chatMentionSchema } from './chatSchemas/rpcV3.js'
+import {
+  chatTaskWorkspaceSchema,
+  taskCreateWorkspaceModeSchema,
+  taskEmptyRepoStrategySchema,
+} from './taskWorkspacePrimitives.js'
 
 export const TASK_SETUP_STAGE_IDS = ['fetch', 'checkout', 'files', 'setup-script', 'agent'] as const
 
@@ -83,11 +88,20 @@ export const taskCreateBodyObjectSchema = z
     projectPath: filePathSchema,
     engine: chatEngineSchema,
     mode: chatModeSchema.optional(),
-    baseRef: nonEmptyStringSchema,
+    /** tasks.v2：在 inplace / copy / auto 模式下可省略；worktree 模式下由入参或后端自动推导。 */
+    baseRef: nonEmptyStringSchema.optional(),
     branch: nonEmptyStringSchema.optional(),
     fetchRemote: z.boolean().optional(),
     setupCommand: z.string().max(2000).optional(),
     copyPatterns: z.array(nonEmptyStringSchema).max(128).optional(),
+    /** tasks.v2：工作区隔离载体模式，缺省 auto（按项目 VCS 自动选择）。 */
+    workspaceMode: taskCreateWorkspaceModeSchema.optional(),
+    /** tasks.v2：空 Git 仓（0 commit）时的处理策略。 */
+    emptyRepoStrategy: taskEmptyRepoStrategySchema.optional(),
+    /** tasks.v2：inplace 模式下显式跳过独占写租约并发运行。 */
+    allowSharedInplace: z.boolean().optional(),
+    /** tasks.v2：只读任务标记（不申请独占写租约）。 */
+    readonly: z.boolean().optional(),
     initialInput: taskInitialInputSchema.optional(),
     clientProto: chatClientProtoSchema.optional(),
   })
@@ -108,7 +122,10 @@ export const taskCreateWorktreeSchema = z
 export const taskCreateResponseSchema = z
   .object({
     chatId: chatIdSchema,
-    worktree: taskCreateWorktreeSchema,
+    /** worktree 模式下必填；inplace / copy 模式下省略。 */
+    worktree: taskCreateWorktreeSchema.optional(),
+    /** tasks.v2：Task 统一工作区信息。 */
+    workspace: chatTaskWorkspaceSchema.optional(),
   })
   .strict()
 
@@ -138,24 +155,53 @@ export const taskArchiveBodySchema = z
     archiveSubtasks: z.boolean().optional(),
     /** 当关联 Subtask 存在未合并改动或仍在运行时，是否允许强制停止并回收。 */
     forceSubtasks: z.boolean().optional(),
+    /** tasks.v2：纯本地 Git 归档时仅删除 worktree 与归档对话，保留本地分支。 */
+    keepBranch: z.boolean().optional(),
+    /** tasks.v2：非 Git inplace 放弃归档时是否按 Pre-edit Backup 回滚本次改动。 */
+    rollbackChanges: z.boolean().optional(),
     clientProto: chatClientProtoSchema.optional(),
   })
   .strict()
 
 export type TaskArchiveBody = z.infer<typeof taskArchiveBodySchema>
 
-export const taskMergeGateBlockSchema = z
+export const taskMergeGateBlockNotMergedSchema = z
   .object({
     reason: z.literal('not_merged'),
     branch: nonEmptyStringSchema,
     baseBranch: nonEmptyStringSchema,
     dirtyFiles: z.number().int().nonnegative(),
     unpushedCommits: z.number().int().nonnegative(),
+    /** tasks.v2：仓库是否配置了远端；false 时 UI 展示本地未合入提示而非未推送提交。 */
+    hasRemote: z.boolean().optional(),
+    /** tasks.v2：相对本地 baseBranch 的未合入提交数。 */
+    aheadOfBase: z.number().int().nonnegative().optional(),
     prState: z.enum(['open', 'merged', 'closed']).optional(),
     prUrl: nonEmptyStringSchema.max(2048).optional(),
     ciState: z.enum(['none', 'pending', 'running', 'passed', 'failed', 'cancelled']).optional(),
   })
   .strict()
+
+export const taskMergeGateBlockActiveRunningSchema = z
+  .object({
+    reason: z.literal('active_running'),
+    turnState: nonEmptyStringSchema.max(32),
+    pendingApprovals: z.number().int().nonnegative(),
+  })
+  .strict()
+
+export const taskMergeGateBlockUnappliedCopySchema = z
+  .object({
+    reason: z.literal('unapplied_copy'),
+    changedFiles: z.number().int().nonnegative(),
+  })
+  .strict()
+
+export const taskMergeGateBlockSchema = z.discriminatedUnion('reason', [
+  taskMergeGateBlockNotMergedSchema,
+  taskMergeGateBlockActiveRunningSchema,
+  taskMergeGateBlockUnappliedCopySchema,
+])
 
 export type TaskMergeGateBlock = z.infer<typeof taskMergeGateBlockSchema>
 
@@ -165,6 +211,10 @@ export const taskArchiveCleanupSchema = z
     branchDeleted: z.boolean(),
     terminalsKilled: z.number().int().nonnegative(),
     sharedByOthers: z.boolean(),
+    leaseReleased: z.boolean().optional(),
+    copyRemoved: z.boolean().optional(),
+    rolledBackFiles: z.number().int().nonnegative().optional(),
+    branchKept: z.boolean().optional(),
   })
   .strict()
 
@@ -216,6 +266,7 @@ export function projectChatSummaryWithoutTasks(summary: ChatSummary): ChatSummar
     summary.kind === undefined &&
     summary.projectPath === undefined &&
     summary.worktree === undefined &&
+    summary.workspace === undefined &&
     summary.archiveReason === undefined &&
     summary.remoteStatus === undefined &&
     summary.parentTask === undefined &&
@@ -227,11 +278,24 @@ export function projectChatSummaryWithoutTasks(summary: ChatSummary): ChatSummar
     kind: _kind,
     projectPath: _projectPath,
     worktree: _worktree,
+    workspace: _workspace,
     archiveReason: _archiveReason,
     remoteStatus: _remoteStatus,
     parentTask: _parentTask,
     subtasks: _subtasks,
     ...rest
   } = summary
+  return rest
+}
+
+/** 已协商 tasks.v1 但未协商 tasks.v2 的对端：剥离 workspace 并将 completed 归档原因投影为 merged。 */
+export function projectChatSummaryWithoutTasksV2(summary: ChatSummary): ChatSummary {
+  if (summary.workspace === undefined && summary.archiveReason !== 'completed') {
+    return summary
+  }
+  const { workspace: _workspace, ...rest } = summary
+  if (rest.archiveReason === 'completed') {
+    return { ...rest, archiveReason: 'merged' }
+  }
   return rest
 }

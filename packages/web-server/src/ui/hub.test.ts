@@ -167,4 +167,129 @@ describe('MeshUiHub protocol feature gates & events', () => {
     expect(wsOld.sent).toHaveLength(0)
     hub.close()
   })
+
+  it('sends hostAgent queue events only to clients negotiating hostAgent.queue.v1', () => {
+    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
+    const wsNew = new FakeWebSocket()
+    const wsOld = new FakeWebSocket()
+    hub.attach(wsNew as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.queue.v1'])
+    hub.attach(wsOld as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
+
+    hub.hostAgentEvent('dev-1', {
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      event: { type: 'queue', items: [] },
+    })
+
+    expect(wsNew.sent).toHaveLength(1)
+    expect(wsOld.sent).toHaveLength(0)
+    hub.close()
+  })
+
+  it('rejects hostAgent queue requests from UI or devices lacking hostAgent.queue.v1', async () => {
+    const router = makeRouter({
+      hasFeature: (_id, feature) =>
+        feature === 'chat.v3' || feature === 'tasks.v1' || feature === 'hostAgent.v1',
+    })
+    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    const legacyWs = new FakeWebSocket()
+    const modernWs = new FakeWebSocket()
+    hub.attach(legacyWs as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
+    hub.attach(modernWs as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.queue.v1'])
+
+    legacyWs.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'q1',
+        op: 'hostAgent.send',
+        body: { deviceId: 'dev-1', scope: { kind: 'device' }, text: 'hi', delivery: 'queue' },
+      }),
+      false,
+    )
+    modernWs.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'q2',
+        op: 'hostAgent.queueEdit',
+        body: { deviceId: 'dev-1', scope: { kind: 'device' }, clientMessageId: 'c', version: 1, op: 'cancel' },
+      }),
+      false,
+    )
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    const q1 = legacyWs.sent.find(m => (m as { id?: string }).id === 'q1') as {
+      ok: boolean
+      error?: { code: string }
+    }
+    const q2 = modernWs.sent.find(m => (m as { id?: string }).id === 'q2') as {
+      ok: boolean
+      error?: { code: string }
+    }
+    expect(q1?.error?.code).toBe('PROTOCOL_UNSUPPORTED')
+    expect(q2?.error?.code).toBe('UNSUPPORTED_BY_DEVICE')
+    expect(router.request).not.toHaveBeenCalled()
+    hub.close()
+  })
+
+  it('strips hostAgent.v2 task digest fields for hostAgent.v1-only UI clients while preserving them for v2 clients', () => {
+    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
+    const wsV2 = new FakeWebSocket()
+    const wsV1 = new FakeWebSocket()
+    hub.attach(wsV2 as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2'])
+    hub.attach(wsV1 as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
+
+    hub.hostAgentEvent('dev-1', {
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      event: {
+        type: 'state_board',
+        board: {
+          generatedAt: '2026-12-04T06:00:00.000Z',
+          scope: { kind: 'device' },
+          activeTasks: [
+            {
+              chatId: 't-1',
+              title: 'Subagent & AutoMerge Task',
+              engine: 'claude',
+              projectPath: '/workspace/demo',
+              turnState: 'idle',
+              runningSubagents: 2,
+              runningBgTasks: 1,
+              prNumber: 12,
+              prState: 'open',
+              prDraft: false,
+              ciState: 'running',
+              deliveryPhase: 'watching',
+              autoMerge: true,
+              updatedAt: '2026-12-04T06:00:00.000Z',
+            },
+          ],
+          pendingDecisions: [],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        },
+      },
+    })
+
+    const sentV2 = wsV2.sent[0] as { body: { event: { board: { activeTasks: Record<string, unknown>[] } } } }
+    const sentV1 = wsV1.sent[0] as { body: { event: { board: { activeTasks: Record<string, unknown>[] } } } }
+    expect(sentV2.body.event.board.activeTasks[0]).toMatchObject({
+      runningSubagents: 2,
+      runningBgTasks: 1,
+      prDraft: false,
+      autoMerge: true,
+    })
+    expect('runningSubagents' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
+    expect('runningBgTasks' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
+    expect('prDraft' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
+    expect('autoMerge' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
+    expect(sentV1.body.event.board.activeTasks[0]).toMatchObject({
+      chatId: 't-1',
+      prNumber: 12,
+      deliveryPhase: 'watching',
+    })
+    hub.close()
+  })
 })

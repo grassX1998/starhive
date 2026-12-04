@@ -1,5 +1,10 @@
 export { AliasSelect, FieldRow, MarkdownField, SecretField, SegControl } from './fields/primitives'
 export {
+  DeviceMultiSelect,
+  SyncDeviceSelect,
+  deviceRoleLabel,
+} from './fields/devicePickers'
+export {
   ArgList,
   AttachmentList,
   KeyValueTable,

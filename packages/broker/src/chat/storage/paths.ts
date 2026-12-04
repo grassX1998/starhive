@@ -9,10 +9,10 @@ import type {
   ChatMode,
   ChatSnapshotEventV3,
   ChatStreamEvent,
+  ChatTaskWorkspace,
   ChatWorktree,
   LinkedSubtaskRef,
   ParentTaskLink,
-  TaskConfirmationState,
   TaskOrchestratorRef,
 } from '@starhive/protocol'
 
@@ -64,19 +64,17 @@ export interface ChatMeta {
   projectPath?: string
   /** tasks.v1：隔离 worktree 元数据。 */
   worktree?: ChatWorktree
+  /** tasks.v2：统一 Task 工作区载体（worktree / inplace / copy）。 */
+  workspace?: ChatTaskWorkspace
   /** tasks.v1：Task 归档原因。 */
   archiveReason?: ChatArchiveReason
   /** subtasks.v1：若为跨项目只读托管 Subtask，记录来源父任务与防环祖先链。 */
   parentTask?: ParentTaskLink
   /** subtasks.v1：当前父 Task 派发的跨项目 Subtask 出边列表（去中心化存储）。 */
   subtasks?: LinkedSubtaskRef[]
-  /** hostAgent.v2：跨设备总控归属元信息（Owner Binding，基于 mTLS peerDeviceId 写入）。 */
+  /** hostAgent.remote.v1：跨设备总控归属元信息（Owner Binding，基于 mTLS peerDeviceId 写入）。 */
   orchestrator?: TaskOrchestratorRef
-  /** hostAgent.v2：任务人工确认/托管确认状态。 */
-  confirmationState?: TaskConfirmationState
-  /** hostAgent.v2：任务确认状态附注。 */
-  confirmationNote?: string
-  /** hostAgent.v2：远端创建幂等键（防重入创建重复 Worktree）。 */
+  /** hostAgent.remote.v1：远端创建幂等键（防重入创建重复 Worktree）。 */
   remoteIdempotencyKey?: string
   resumeId?: string
   configRev: number

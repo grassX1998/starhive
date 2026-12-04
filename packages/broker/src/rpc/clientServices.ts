@@ -42,6 +42,7 @@ import type { HostAgentManager, HostRemoteBridgeOptions } from '../hostAgent/man
 import { createBrokerHostAgentAndCron } from '../hostAgent/wireBroker.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import { createTaskRuntimePatchResolver } from './taskRuntimePatch.js'
 import {
   createMeshClusterTransport,
   type MeshSubtaskPeerPool,
@@ -108,6 +109,8 @@ export interface CreateBrokerServicesParams {
   hostname?: string
   root: string | null
   localProjects?: LocalProjectsStore | null
+  getWorkspaceAgentConfig?: () => import('../agentConfig/workspaceSync.js').WorkspaceAgentConfigService | null
+  onAgentConfigChanged?: (rev: number) => void
   getMeshPeerPool?: () => MeshSubtaskPeerPool | null
   hostAgentRemote?: HostRemoteBridgeOptions
   /** Zero-Hub：优先从本机 WorkspaceBlobStore 读取内容寻址 blob，脱离 Hub blobGet。 */
@@ -184,6 +187,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             if (cfg.systemEngines?.agy?.enabled === false) return null
             return agentConfigRef.configDirFor(rev, 'agy')
           },
+          resolveEngineEnv: kind => agentConfigRef?.resolveTuiEnv(kind) ?? null,
           ...(tmuxManaged
             ? {
                 managed: true,
@@ -222,6 +226,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   })
   let chatRef: ChatManager | null = null
   let scmRef: ScmManager | null = null
+  let hostAgentRef: HostAgentManager | null = null
   const git = createGitManager({
     env: toolsEnv,
     home,
@@ -273,6 +278,10 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
               terminal.closeAll(reason, opts)
               params.closeAllSessionTerminals?.(reason, opts)
             },
+          },
+          hostAgent: {
+            activeCount: () => hostAgentRef?.activeTurnCount() ?? 0,
+            drainAndFreeze: input => hostAgentRef?.drainAndStop(input) ?? Promise.resolve(),
           },
           ...(options.updaterTimeouts !== undefined ? { timeouts: options.updaterTimeouts } : {}),
           ...(options.updaterExit !== undefined ? { exit: options.updaterExit } : {}),
@@ -330,6 +339,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             }
             return params.request('agentConfig.blobGet', { sha256, offset, length })
           },
+          onApplied: () => hostAgentRef?.onAgentConfigApplied(),
           logger,
         })
   agentConfigRef = agentConfig
@@ -367,12 +377,9 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           canReport: () => params.hasFeature('usage.v1'),
           sendBatch: records => params.request('usage.report', { records }),
         })
-  let hostAgentRef: HostAgentManager | null = null
   const publishTaskRemoteStatus = (body: BrokerEvtBody<'task.remoteStatus'>): boolean => {
     hostAgentRef?.onTaskRemoteStatus(body.chatId, body.status)
-    const hubSent = hasScmV1(params.getNegotiated())
-      ? params.sendEvent('task.remoteStatus', body)
-      : false
+    const hubSent = hasScmV1(params.getNegotiated()) ? params.sendEvent('task.remoteStatus', body) : false
     const peerSent = params.onFanoutTaskRemoteStatus?.(body) ?? false
     return hubSent || peerSent
   }
@@ -533,37 +540,13 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             ? { checkRemoteMerged: meta => taskMonitor.checkRemoteMerged(meta) }
             : {}),
           ...(scm !== null
-            ? { getProjectTaskDefaults: projectPath => scm.getProjectTaskDefaults(projectPath) }
-            : {}),
-          ...(scm !== null && taskBridge !== null
             ? {
-                resolveTaskRuntimePatch: async meta => {
-                  if (meta.kind !== 'task' || meta.worktree === undefined) return null
-                  const bridgeCtx = await taskBridge.issueForChat(meta.chatId)
-                  const remoteCtx = await scm.resolveTaskRemote(meta).catch(() => null)
-                  const defaults =
-                    meta.projectPath !== undefined
-                      ? (await scm.getProjectTaskDefaults(meta.projectPath).catch(() => null))
-                          ?.deliveryDefaults
-                      : undefined
-                  const promptEnabled =
-                    meta.parentTask === undefined &&
-                    remoteCtx !== null &&
-                    defaults?.deliveryPromptEnabled !== false
-                  return {
-                    env: {
-                      STARHIVE_TASK_MODE: '1',
-                      STARHIVE_TASK_BRANCH: meta.worktree.branch,
-                      STARHIVE_TASK_BASE_BRANCH: meta.worktree.baseBranch,
-                      STARHIVE_TASK_DELIVERY_PROMPT: promptEnabled ? '1' : '0',
-                      STARHIVE_TASK_BRIDGE_SOCKET: bridgeCtx.socketPath,
-                      STARHIVE_TASK_BRIDGE_TOKEN: bridgeCtx.token,
-                    },
-                    extraPathDirs: [bridgeCtx.binDir],
-                  }
-                },
+                getProjectTaskDefaults: projectPath => scm.getProjectTaskDefaults(projectPath),
+                isProjectScmBound: projectPath => scm.isProjectScmBound(projectPath),
               }
             : {}),
+          worktreesDir: join(root, 'worktrees'),
+          resolveTaskRuntimePatch: createTaskRuntimePatchResolver({ scm, taskBridge }),
           ...(deliveryAutopilot !== null
             ? { onChatInterrupt: chatId => deliveryAutopilot.onUserInterrupt(chatId) }
             : {}),
@@ -631,8 +614,10 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   subtaskIpcRef = subtaskIpc
 
   const hostBundle = root === null ? null : createBrokerHostAgentAndCron({
-    root, getChat: () => chatRef, git, agentConfig, logger,
+    root, homeDir: params.home, getChat: () => chatRef, git, agentConfig, logger,
     localProjects: params.localProjects ?? null, getNegotiated: params.getNegotiated, sendEvent: params.sendEvent,
+    ...(params.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: params.getWorkspaceAgentConfig } : {}),
+    ...(params.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: params.onAgentConfigChanged } : {}),
     ...(params.hostname !== undefined ? { hostname: params.hostname } : {}),
     ...(params.hostAgentRemote !== undefined ? { remote: params.hostAgentRemote } : {}),
     ...(params.onFanoutHostAgentEvent !== undefined ? { onFanoutHostAgentEvent: params.onFanoutHostAgentEvent } : {}),
