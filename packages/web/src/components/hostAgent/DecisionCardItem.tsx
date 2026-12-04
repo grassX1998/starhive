@@ -10,7 +10,11 @@ import { useRef, useState, type ReactNode } from 'react'
 import { basename } from '../../copy'
 import { MarkdownView } from '../chat/MarkdownView'
 import styles from './DecisionDeck.module.css'
-import { DecisionQuestionForm, resolveDecisionQuestions } from './DecisionQuestionForm'
+import {
+  DecisionQuestionForm,
+  resolveDecisionQuestions,
+  useAlignedScrollBody,
+} from './DecisionQuestionForm'
 
 export type ResolvedDecisionSource = 'host' | 'subtask'
 
@@ -71,6 +75,7 @@ export interface DecisionCardProps {
   busy: boolean
   disabled: boolean
   wide?: boolean
+  inDeck?: boolean
   highlighted?: boolean
   onAnswerApproval: (decision: ChatApprovalDecision, message?: string) => Promise<void>
   onAnswerQuestion: (answers: Record<string, string[]>) => Promise<void>
@@ -86,6 +91,9 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
   const [rejectOpen, setRejectOpen] = useState(false)
   const [rejectNote, setRejectNote] = useState('')
   const rejectInputRef = useRef<HTMLInputElement>(null)
+  const alignedApprovalBody = useAlignedScrollBody(
+    `${item.requestId}:${rejectOpen ? '1' : '0'}:${item.command ?? item.target ?? ''}`,
+  )
 
   const questions = item.kind === 'question' ? resolveDecisionQuestions(item) : null
   const isBusy = disabled || busy
@@ -101,9 +109,11 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
       >
         {item.kind === 'approval' ? '审批' : '选择卡'}
       </span>
-      <span className={`${styles.statePill} ${busy ? styles.stateSubmitting : styles.statePending}`}>
-        {busy ? '提交中…' : '待确认'}
-      </span>
+      {busy || props.inDeck !== true ? (
+        <span className={`${styles.statePill} ${busy ? styles.stateSubmitting : styles.statePending}`}>
+          {busy ? '提交中…' : '待确认'}
+        </span>
+      ) : null}
       <span className={styles.projectPill} title={item.projectPath}>
         {basename(item.projectPath)}
       </span>
@@ -168,7 +178,15 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
         data-testid={`decision-card-${decisionKeyOf(item)}`}
       >
         {metaBar}
-        <div className={styles.body}>
+        <div
+          ref={alignedApprovalBody.ref}
+          className={styles.body}
+          style={
+            alignedApprovalBody.paddingRight !== undefined
+              ? { paddingRight: alignedApprovalBody.paddingRight }
+              : undefined
+          }
+        >
           <div>
             <div className={styles.qTitle}>{item.summary}</div>
             <div className={styles.qSub}>请求类型：{kindLabel}</div>
@@ -260,6 +278,7 @@ export interface ProposalCardItemProps {
   proposal: HostProposal
   busy: boolean
   disabled: boolean
+  inDeck?: boolean
   onInspectProposal?: (proposalId: string) => void
   onApprove: (engine: EngineName) => Promise<void>
   onReject: () => Promise<void>
@@ -269,6 +288,7 @@ export interface ProposalCardItemProps {
 export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
   const { proposal: prop, busy, disabled } = props
   const [engine, setEngine] = useState<EngineName>(prop.suggestedEngine ?? 'claude')
+  const alignedProposalBody = useAlignedScrollBody(`${prop.id}:${prop.affectedFiles.length}`)
   const isBusy = disabled || busy
 
   return (
@@ -277,9 +297,11 @@ export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
         <span className={`${styles.kindBadge} ${styles.kindProposal}`}>
           提案 · {prop.category}
         </span>
-        <span className={`${styles.statePill} ${busy ? styles.stateSubmitting : styles.statePending}`}>
-          {busy ? '处理中…' : '待审阅'}
-        </span>
+        {busy || props.inDeck !== true ? (
+          <span className={`${styles.statePill} ${busy ? styles.stateSubmitting : styles.statePending}`}>
+            {busy ? '处理中…' : '待审阅'}
+          </span>
+        ) : null}
         <div className={styles.identity}>
           <span className={styles.taskName} title={prop.title}>
             {prop.title}
@@ -297,7 +319,15 @@ export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
           </div>
         ) : null}
       </div>
-      <div className={styles.body}>
+      <div
+        ref={alignedProposalBody.ref}
+        className={styles.body}
+        style={
+          alignedProposalBody.paddingRight !== undefined
+            ? { paddingRight: alignedProposalBody.paddingRight }
+            : undefined
+        }
+      >
         <div className={styles.mdSummary}>
           <MarkdownView text={prop.summary} />
         </div>

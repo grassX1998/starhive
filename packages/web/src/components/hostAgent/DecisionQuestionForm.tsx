@@ -1,7 +1,41 @@
 import type { ChatQuestion, HostAgentPendingDecision } from '@starhive/protocol'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 import styles from './DecisionDeck.module.css'
+
+const BODY_BASE_PAD_X = 12
+const BODY_MIN_PAD_RIGHT = 4
+
+/**
+ * 监测可滚动内容区的真实滚动条占位宽度，自动收缩右侧 padding 以抵消滚动条宽度，
+ * 保证内容项右边缘在「未滚动 / 滚动中」两种状态下均与顶栏/底栏严格对齐。
+ */
+export function useAlignedScrollBody(
+  revisionKey: string,
+): { ref: RefObject<HTMLDivElement>; paddingRight: number | undefined } {
+  const ref = useRef<HTMLDivElement>(null)
+  const [scrollbarWidth, setScrollbarWidth] = useState(0)
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (el === null) return
+    const measure = (): void => {
+      const sbw = Math.max(0, el.offsetWidth - el.clientWidth)
+      setScrollbarWidth(prev => (prev === sbw ? prev : sbw))
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [revisionKey])
+
+  return {
+    ref,
+    paddingRight:
+      scrollbarWidth > 0 ? Math.max(BODY_MIN_PAD_RIGHT, BODY_BASE_PAD_X - scrollbarWidth) : undefined,
+  }
+}
 
 export interface QuestionDraft {
   selected: Record<string, string[]>
@@ -86,12 +120,16 @@ export function DecisionQuestionForm(props: DecisionQuestionFormProps): ReactNod
 
   const safeIdx = Math.min(qIdx, questions.length - 1)
   const currentQ = questions[safeIdx]
+  const currentKey = currentQ?.key ?? ''
+  const hasOptions = (currentQ?.options.length ?? 0) > 0
+  const otherOn = currentKey !== '' && (draft.otherOn[currentKey] === true || !hasOptions)
+  const alignedBody = useAlignedScrollBody(
+    `${currentKey}:${currentQ?.options.length ?? 0}:${otherOn ? '1' : '0'}:${questions.length}`,
+  )
   if (currentQ === undefined) return null
 
   const selected = draft.selected[currentQ.key] ?? []
-  const hasOptions = currentQ.options.length > 0
   const showOther = currentQ.allowOther || !hasOptions
-  const otherOn = draft.otherOn[currentQ.key] === true || !hasOptions
   const effectiveDraft: QuestionDraft = hasOptions
     ? draft
     : { ...draft, otherOn: { ...draft.otherOn, [currentQ.key]: true } }
@@ -139,7 +177,16 @@ export function DecisionQuestionForm(props: DecisionQuestionFormProps): ReactNod
 
   return (
     <>
-      <div className={styles.body}>
+      <div
+        ref={alignedBody.ref}
+        className={styles.body}
+        data-testid="decision-question-body"
+        style={
+          alignedBody.paddingRight !== undefined
+            ? { paddingRight: alignedBody.paddingRight }
+            : undefined
+        }
+      >
         {questions.length > 1 ? (
           <div className={styles.steps}>
             {questions.map((q, idx) => {

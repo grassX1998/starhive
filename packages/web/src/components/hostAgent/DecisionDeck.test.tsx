@@ -2,6 +2,7 @@ import type { HostAgentPendingDecision, HostProposal } from '@starhive/protocol'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { DecisionCardItem } from './DecisionCardItem'
 import { DecisionDeck } from './DecisionDeck'
 
 const MULTI_QUESTION_DECISION: HostAgentPendingDecision = {
@@ -256,5 +257,76 @@ describe('DecisionDeck', () => {
         compat: ['保留兼容'],
       })
     })
+  })
+
+  it('Deck 内省略重复静态「待确认」角标，独立卡片保留状态角标，且单页签顶栏扁平呈现', () => {
+    const { unmount } = render(
+      <DecisionDeck
+        decisions={[MULTI_QUESTION_DECISION]}
+        proposals={[]}
+        disabled={false}
+        onAnswerApproval={vi.fn(async () => true)}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApproveProposal={vi.fn(async () => undefined)}
+        onRejectProposal={vi.fn(async () => undefined)}
+      />,
+    )
+
+    // Deck 顶栏已展示「待我确认」，单卡内不再重复渲染静态「待确认」角标
+    expect(screen.queryByText('待确认')).toBeNull()
+    const pendingTabBtn = screen.getByRole('button', { name: /待我确认/ })
+    expect(pendingTabBtn.className).toContain('tabStatic')
+    unmount()
+
+    // 独立渲染（如右侧任务预览区）保留「待确认」状态角标
+    render(
+      <DecisionCardItem
+        item={MULTI_QUESTION_DECISION}
+        busy={false}
+        disabled={false}
+        onAnswerApproval={vi.fn(async () => undefined)}
+        onAnswerQuestion={vi.fn(async () => undefined)}
+        onCancelQuestion={vi.fn(async () => undefined)}
+      />,
+    )
+    expect(screen.getByText('待确认')).toBeTruthy()
+  })
+
+  it('选项区出现纵向滚动条时自动收缩右侧 padding 抵消滚动条宽度以保持右边缘对齐', () => {
+    const origOffset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')
+    const origClient = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get() {
+        return this.getAttribute?.('data-testid') === 'decision-question-body' ? 400 : 0
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get() {
+        return this.getAttribute?.('data-testid') === 'decision-question-body' ? 394 : 0
+      },
+    })
+
+    try {
+      render(
+        <DecisionDeck
+          decisions={[MULTI_QUESTION_DECISION]}
+          proposals={[]}
+          disabled={false}
+          onAnswerApproval={vi.fn(async () => true)}
+          onAnswerQuestion={vi.fn(async () => true)}
+          onCancelQuestion={vi.fn(async () => true)}
+          onApproveProposal={vi.fn(async () => undefined)}
+          onRejectProposal={vi.fn(async () => undefined)}
+        />,
+      )
+      const body = screen.getByTestId('decision-question-body')
+      expect(body.style.paddingRight).toBe('6px')
+    } finally {
+      if (origOffset) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', origOffset)
+      if (origClient) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClient)
+    }
   })
 })
