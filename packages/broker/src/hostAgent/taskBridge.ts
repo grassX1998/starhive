@@ -67,9 +67,15 @@ export class HostTaskBridge {
     })
   }
 
-  async resolveTaskRef(chatId: string): Promise<HostAgentTaskRef | null> {
+  async resolveTaskRef(
+    chatId: string,
+    options?: { activeOnly?: boolean },
+  ): Promise<HostAgentTaskRef | null> {
     const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
     if (meta === null) return null
+    if (options?.activeOnly === true && (meta.archived === true || meta.closedAt !== undefined)) {
+      return null
+    }
     return {
       chatId: meta.chatId,
       title: safeSliceChars(meta.title ?? meta.chatId, 200),

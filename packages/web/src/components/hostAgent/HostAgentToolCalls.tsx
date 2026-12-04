@@ -12,6 +12,38 @@ export function isStandaloneHostToolName(name: string): boolean {
   return isDelegationToolName(name) || isSendMessageToolName(name)
 }
 
+function tryParseObj(raw: string | undefined): Record<string, unknown> | null {
+  if (!raw || raw.trim().length === 0) return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/** 提取某条回复中已成功归档回收的任务 chatId，用于在状态板尚未刷新或旧历史消息回放时即时隐藏残留回复 chip。 */
+export function extractArchivedTaskIds(tools: readonly NormalizedHostTool[]): ReadonlySet<string> {
+  const archived = new Set<string>()
+  for (const tool of tools) {
+    if (tool.status !== 'succeeded') continue
+    if (tool.name !== 'archive_task' && tool.name !== 'merge_task_local') continue
+    const input = tryParseObj(tool.inputJson)
+    const chatId = typeof input?.chatId === 'string' ? input.chatId.trim() : ''
+    if (!chatId) continue
+    const output = tryParseObj(tool.outputText)
+    if (tool.name === 'archive_task') {
+      if (output === null || output.ok !== false) archived.add(chatId)
+    } else if (output?.archived === true) {
+      archived.add(chatId)
+    }
+  }
+  return archived
+}
+
 /** 将 Host Agent 工具列表拆分为需要独立卡片渲染的委派/消息工具与可折叠聚合的常规控制面工具。 */
 export function partitionHostTools(tools: readonly NormalizedHostTool[]): {
   delegationTools: NormalizedHostTool[]

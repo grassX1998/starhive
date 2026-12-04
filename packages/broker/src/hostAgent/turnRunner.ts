@@ -110,6 +110,43 @@ function extractEntryText(entry: HostAgentTranscriptEntry): string {
   return entry.message
 }
 
+function extractArchivedChatIdsFromToolCalls(
+  toolCalls: readonly HostAgentToolCallInfo[],
+): Set<string> {
+  const archived = new Set<string>()
+  for (const call of toolCalls) {
+    if (call.isError) continue
+    if (call.name !== 'archive_task' && call.name !== 'merge_task_local') continue
+    let chatId: string | undefined
+    try {
+      const parsed = JSON.parse(call.inputJson) as Record<string, unknown>
+      if (typeof parsed.chatId === 'string' && parsed.chatId.trim().length > 0) {
+        chatId = parsed.chatId.trim()
+      }
+    } catch {
+      continue
+    }
+    if (chatId === undefined) continue
+    let out: Record<string, unknown> | null = null
+    if (call.outputText !== undefined) {
+      try {
+        const parsedOut: unknown = JSON.parse(call.outputText)
+        if (parsedOut !== null && typeof parsedOut === 'object' && !Array.isArray(parsedOut)) {
+          out = parsedOut as Record<string, unknown>
+        }
+      } catch {
+        // 忽略非 JSON 返回
+      }
+    }
+    if (call.name === 'archive_task') {
+      if (out === null || out.ok !== false) archived.add(chatId)
+    } else if (out?.archived === true) {
+      archived.add(chatId)
+    }
+  }
+  return archived
+}
+
 function extractChatIdsFromToolCalls(toolCalls: readonly HostAgentToolCallInfo[]): string[] {
   const ids: string[] = []
   for (const call of toolCalls) {
@@ -420,14 +457,44 @@ export async function executeHostTurn(
       })
     }
 
-    // 确定性提取本轮关联 Task 列表（事件包 + 工具调用 + 引用上下文 + 显式标记）
+    // loop 返回后到 turn_end 之间用户点了停止：统一以信号为准。
+    const aborted = loopRes.aborted || abortController.signal.aborted
+    const finalText =
+      loopRes.tailText.length > 0 ? loopRes.tailText : aborted ? '（已中止）' : '（已完成）'
+    const finalToolCalls =
+      loopRes.tailToolCalls.length === loopRes.toolCalls.length
+        ? mergeRecoveryToolCalls(priorToolCalls, loopRes.tailToolCalls)
+        : [...loopRes.tailToolCalls]
+
+    // 确定性提取本轮活跃关联 Task 列表（排除本轮归档及已归档/关闭的历史任务）
+    const effectiveArchivedChats = new Set<string>([
+      ...archivedChats,
+      ...extractArchivedChatIdsFromToolCalls(loopRes.toolCalls),
+      ...extractArchivedChatIdsFromToolCalls(finalToolCalls),
+    ])
+    const activeBoardById = new Map(board.activeTasks.map(t => [t.chatId, t]))
     const relatedById = new Map<string, HostAgentTaskRef>()
+    const tryAddRelated = async (cid: string, fallbackRef?: HostAgentTaskRef): Promise<void> => {
+      if (effectiveArchivedChats.has(cid) || relatedById.has(cid)) return
+      const digest = activeBoardById.get(cid)
+      if (digest !== undefined) {
+        relatedById.set(cid, {
+          chatId: digest.chatId,
+          title: digest.title,
+          projectPath: digest.projectPath,
+          ...(digest.branch !== undefined ? { branch: digest.branch } : {}),
+        })
+        return
+      }
+      const ref = await deps.taskBridge.resolveTaskRef(cid, { activeOnly: true })
+      if (ref !== null) relatedById.set(cid, fallbackRef ?? ref)
+    }
     if (replyTo?.taskRef !== undefined) {
-      relatedById.set(replyTo.taskRef.chatId, replyTo.taskRef)
+      await tryAddRelated(replyTo.taskRef.chatId, replyTo.taskRef)
     }
     for (const ev of triggerEvents ?? []) {
       if (ev.chatId !== undefined && ev.projectPath !== undefined) {
-        relatedById.set(ev.chatId, {
+        await tryAddRelated(ev.chatId, {
           chatId: ev.chatId,
           title: ev.taskTitle ?? ev.chatId,
           projectPath: ev.projectPath,
@@ -440,30 +507,9 @@ export async function executeHostTurn(
       ...touchedConfirmations.keys(),
     ])
     for (const cid of candidateIds) {
-      if (relatedById.has(cid)) continue
-      const digest = board.activeTasks.find(t => t.chatId === cid)
-      if (digest !== undefined) {
-        relatedById.set(cid, {
-          chatId: digest.chatId,
-          title: digest.title,
-          projectPath: digest.projectPath,
-          ...(digest.branch !== undefined ? { branch: digest.branch } : {}),
-        })
-      } else {
-        const ref = await deps.taskBridge.resolveTaskRef(cid)
-        if (ref !== null) relatedById.set(cid, ref)
-      }
+      await tryAddRelated(cid)
     }
     const relatedTasks = [...relatedById.values()].slice(0, 16)
-
-    // loop 返回后到 turn_end 之间用户点了停止：统一以信号为准。
-    const aborted = loopRes.aborted || abortController.signal.aborted
-    const finalText =
-      loopRes.tailText.length > 0 ? loopRes.tailText : aborted ? '（已中止）' : '（已完成）'
-    const finalToolCalls =
-      loopRes.tailToolCalls.length === loopRes.toolCalls.length
-        ? mergeRecoveryToolCalls(priorToolCalls, loopRes.tailToolCalls)
-        : [...loopRes.tailToolCalls]
     const nowIso = deps.now().toISOString()
     const assistantEntry = deps.store.appendTranscriptEntry(meta, {
       at: nowIso,

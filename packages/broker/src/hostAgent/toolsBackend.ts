@@ -78,7 +78,14 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     getStateBoard: (scope, projectPath) => deps.taskBridge.buildStateBoard(scope, projectPath),
     getTaskDetail: (chatId, scope) => deps.taskBridge.getTaskDetail(chatId, scope),
     createTask: input => deps.taskBridge.createTask(input),
-    mergeTaskLocal: input => deps.taskBridge.mergeTaskLocal(input),
+    mergeTaskLocal: async input => {
+      const res = await deps.taskBridge.mergeTaskLocal(input)
+      if (res.archived === true) {
+        deps.confirmations.resolve(input.chatId, deps.now().toISOString())
+        deps.onTaskArchived?.(input.chatId)
+      }
+      return res
+    },
     sendToTask: async input => {
       const res = await deps.taskBridge.sendToTask(input)
       if (res.ok) {

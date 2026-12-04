@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { writeChatMeta } from '../chat/log.js'
@@ -36,7 +36,13 @@ function makeRoot(): string {
   return dir
 }
 
-async function writeTaskMeta(root: string, chatId: string, projectPath: string, title: string): Promise<void> {
+async function writeTaskMeta(
+  root: string,
+  chatId: string,
+  projectPath: string,
+  title: string,
+  extra?: { archived?: boolean; closedAt?: string },
+): Promise<void> {
   mkdirSync(join(root, 'state', 'chats', chatId), { recursive: true })
   await writeChatMeta(root, {
     chatId,
@@ -53,6 +59,8 @@ async function writeTaskMeta(root: string, chatId: string, projectPath: string, 
     pendingNativeConfirms: [],
     createdAt: '2026-02-01T00:00:00.000Z',
     updatedAt: '2026-02-01T00:00:00.000Z',
+    ...(extra?.archived !== undefined ? { archived: extra.archived } : {}),
+    ...(extra?.closedAt !== undefined ? { closedAt: extra.closedAt } : {}),
   })
 }
 
@@ -371,15 +379,28 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
 
     // 1. 子任务阶段性完成：Host 未显式登记时，不再自动挂「待验收」卡片
     manager.onChatEvent({ chatId, seq: 5, event: { type: 'turn_state', state: 'idle' } })
-    await new Promise(resolve => setTimeout(resolve, 120))
-    const afterStage = await manager.getAgent(DEVICE_HOST_SCOPE)
-    expect(afterStage.board.pendingTaskConfirmations ?? []).toHaveLength(0)
-    expect(capturedPayloads.some(p => p.includes('显式登记制'))).toBe(true)
+    await vi.waitFor(
+      async () => {
+        expect(capturedPayloads.some(p => p.includes('显式登记制'))).toBe(true)
+        const stage = await manager.getAgent(DEVICE_HOST_SCOPE)
+        expect(stage.summary.turnState).toBe('idle')
+        expect(stage.board.pendingTaskConfirmations ?? []).toHaveLength(0)
+      },
+      { timeout: 5000 },
+    )
 
     // 2. Host 判断确需用户验收时显式登记：使用 Host 摘要而非原始事件文本，并绑定 reportSeq / relatedTasks
     registerOnNextEvent = true
     manager.onChatEvent({ chatId, seq: 9, event: { type: 'turn_state', state: 'idle' } })
-    await new Promise(resolve => setTimeout(resolve, 150))
+    await vi.waitFor(
+      async () => {
+        const cur = await manager.getAgent(DEVICE_HOST_SCOPE)
+        expect(cur.summary.turnState).toBe('idle')
+        expect(cur.board.pendingTaskConfirmations).toHaveLength(1)
+        expect(cur.board.pendingTaskConfirmations![0]!.reportSeq).toBeTypeOf('number')
+      },
+      { timeout: 5000 },
+    )
 
     const afterEvt = await manager.getAgent(DEVICE_HOST_SCOPE)
     expect(afterEvt.board.pendingTaskConfirmations).toHaveLength(1)
@@ -462,10 +483,14 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
     })
 
     manager.onChatEvent({ chatId, seq: 3, event: { type: 'error', kind: 'engine', message: 'build failed' } })
-    await new Promise(resolve => setTimeout(resolve, 120))
-    const board = (await manager.getAgent(DEVICE_HOST_SCOPE)).board
-    expect(board.pendingTaskConfirmations).toHaveLength(1)
-    expect(board.pendingTaskConfirmations![0]!.category).toBe('ci_or_error')
+    await vi.waitFor(
+      async () => {
+        const board = (await manager.getAgent(DEVICE_HOST_SCOPE)).board
+        expect(board.pendingTaskConfirmations).toHaveLength(1)
+        expect(board.pendingTaskConfirmations![0]!.category).toBe('ci_or_error')
+      },
+      { timeout: 5000 },
+    )
 
     manager.stop()
   })
@@ -498,10 +523,13 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
 
     manager.onChatEvent({ chatId, seq: 10, event: { type: 'turn_state', state: 'running' } })
     manager.onChatEvent({ chatId: otherChatId, seq: 11, event: { type: 'turn_state', state: 'running' } })
-    await new Promise(resolve => setTimeout(resolve, 60))
-
-    expect(manager.confirmations.getByChatId(chatId)?.state).toBe('resolved')
-    expect(manager.confirmations.getByChatId(otherChatId)?.state).toBe('pending')
+    await vi.waitFor(
+      () => {
+        expect(manager.confirmations.getByChatId(chatId)?.state).toBe('resolved')
+        expect(manager.confirmations.getByChatId(otherChatId)?.state).toBe('pending')
+      },
+      { timeout: 5000 },
+    )
 
     // 状态机层面：decision_needed 等非 review_result 类别不会被 running 清除
     manager.confirmations.upsertPending(
@@ -512,6 +540,141 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
       manager.confirmations.resolveIfCategory(chatId, ['review_result'], '2026-02-01T00:02:00.000Z'),
     ).toBe(false)
     expect(manager.confirmations.getByChatId(chatId)?.state).toBe('pending')
+
+    manager.stop()
+  })
+
+  it('omits archived tasks from assistant relatedTasks while preserving active or archive-blocked tasks', async () => {
+    const root = makeRoot()
+    const projA = '/workspace/alpha'
+    const archiveTarget = '9jeg9z3kjjvr'
+    const activeSibling = 'task-active-2'
+    const alreadyArchived = 'task-old-arch'
+    await writeTaskMeta(root, archiveTarget, projA, '待归档任务')
+    await writeTaskMeta(root, activeSibling, projA, '进行中兄弟任务')
+    await writeTaskMeta(root, alreadyArchived, projA, '历史已归档任务', { archived: true })
+
+    let archiveShouldFail = false
+    let stepMode: 'archive_and_sibling' | 'archive_blocked' | 'inspect_old' = 'archive_and_sibling'
+    let roundInTurn = 0
+    const fakeChat = {
+      dispatch: async (op: string, body: Record<string, unknown>) => {
+        if (op === 'task.archive') {
+          if (archiveShouldFail) {
+            return { archived: false, blocked: { reason: 'PR 尚未合并' } }
+          }
+          await writeTaskMeta(root, String(body.chatId), projA, '待归档任务', { archived: true })
+          return { archived: true }
+        }
+        return { ok: true }
+      },
+    }
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => fakeChat as unknown as never,
+      listManagedProjects: () => [projA],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      streamImpl: async (): Promise<LlmStreamResponse> => {
+        roundInTurn += 1
+        if (roundInTurn === 1) {
+          if (stepMode === 'archive_and_sibling') {
+            return {
+              text: '',
+              toolCalls: [
+                {
+                  callId: 'arch-ok',
+                  name: 'archive_task',
+                  input: { chatId: archiveTarget, force: false },
+                  rawInputJson: JSON.stringify({ chatId: archiveTarget, force: false }),
+                },
+                {
+                  callId: 'detail-sibling',
+                  name: 'get_task_detail',
+                  input: { chatId: activeSibling },
+                  rawInputJson: JSON.stringify({ chatId: activeSibling }),
+                },
+              ],
+              stopReason: 'tool_use',
+              usage: { inputTokens: 20, outputTokens: 10 },
+            }
+          }
+          if (stepMode === 'archive_blocked') {
+            return {
+              text: '',
+              toolCalls: [
+                {
+                  callId: 'arch-blk',
+                  name: 'archive_task',
+                  input: { chatId: activeSibling, force: false },
+                  rawInputJson: JSON.stringify({ chatId: activeSibling, force: false }),
+                },
+              ],
+              stopReason: 'tool_use',
+              usage: { inputTokens: 20, outputTokens: 10 },
+            }
+          }
+          return {
+            text: '',
+            toolCalls: [
+              {
+                callId: 'detail-old',
+                name: 'get_task_detail',
+                input: { chatId: alreadyArchived },
+                rawInputJson: JSON.stringify({ chatId: alreadyArchived }),
+              },
+            ],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 20, outputTokens: 10 },
+          }
+        }
+        return {
+          text: '操作完成。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 30, outputTokens: 10 },
+        }
+      },
+    })
+
+    // 1. 引用待归档任务发起归档，并顺带查看活跃兄弟任务：relatedTasks 应排除 archiveTarget，保留 activeSibling
+    roundInTurn = 0
+    stepMode = 'archive_and_sibling'
+    await manager.sendUserMessageAndWait(DEVICE_HOST_SCOPE, '归档这个任务', undefined, undefined, {
+      replyToSeq: 1,
+      quotedExcerpt: 'PR 已合并',
+      quotedRole: 'assistant',
+      taskRef: { chatId: archiveTarget, title: '待归档任务', projectPath: projA },
+    })
+    let hist = await manager.getHistory(DEVICE_HOST_SCOPE)
+    let lastAssistant = [...hist.entries].reverse().find(e => e.kind === 'assistant')
+    expect(lastAssistant?.kind).toBe('assistant')
+    if (lastAssistant?.kind === 'assistant') {
+      expect(lastAssistant.relatedTasks?.map(t => t.chatId)).toEqual([activeSibling])
+    }
+
+    // 2. archive_task 被门禁拦截（失败）时，活跃任务仍保留在 relatedTasks 中
+    roundInTurn = 0
+    archiveShouldFail = true
+    stepMode = 'archive_blocked'
+    await manager.sendUserMessageAndWait(DEVICE_HOST_SCOPE, '尝试归档兄弟任务')
+    hist = await manager.getHistory(DEVICE_HOST_SCOPE)
+    lastAssistant = [...hist.entries].reverse().find(e => e.kind === 'assistant')
+    if (lastAssistant?.kind === 'assistant') {
+      expect(lastAssistant.relatedTasks?.map(t => t.chatId)).toEqual([activeSibling])
+    }
+
+    // 3. 查询早已归档的历史任务详情时，不会将该已归档任务写入 relatedTasks
+    roundInTurn = 0
+    stepMode = 'inspect_old'
+    await manager.sendUserMessageAndWait(DEVICE_HOST_SCOPE, '查一下旧任务的详情')
+    hist = await manager.getHistory(DEVICE_HOST_SCOPE)
+    lastAssistant = [...hist.entries].reverse().find(e => e.kind === 'assistant')
+    if (lastAssistant?.kind === 'assistant') {
+      expect(lastAssistant.relatedTasks).toBeUndefined()
+    }
 
     manager.stop()
   })
