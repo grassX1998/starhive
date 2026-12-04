@@ -207,16 +207,9 @@ export class BrokerClient {
     })
 
     this.runtime = createDeviceRuntimeFromServices({
-      deviceId: this.deviceId,
-      home: cfg.home,
-      toolsEnv: cfg.toolsEnv,
-      timeouts: cfg.timeouts,
-      logger: cfg.logger,
-      chatSupported: cfg.chatSupported,
-      services: this.services,
-      projects: this.localProjects,
-      localUsage: this.localUsage,
-      workspace: this.workspace,
+      deviceId: this.deviceId, home: cfg.home, toolsEnv: cfg.toolsEnv, timeouts: cfg.timeouts,
+      logger: cfg.logger, chatSupported: cfg.chatSupported, services: this.services,
+      projects: this.localProjects, localUsage: this.localUsage, workspace: this.workspace,
       webController: this.webController,
     })
     runtimeRef = this.runtime
@@ -224,11 +217,13 @@ export class BrokerClient {
     this.zh = createBrokerZeroHubServices({
       root: cfg.root, deviceId: this.deviceId, zeroHub: cfg.zeroHub, workspace: this.workspace,
       agentConfig: this.services.agentConfig, updater: this.services.updater,
+      getPeerPool: () => this.localWebService?.peerPool ?? this.subtaskPeerPool,
       onAgentConfigApplied: () => this.services.chat?.onAgentConfigApplied(),
       getSelfSummary: () => this.buildLocalSummary(),
       getPeerTransport: () => this.localWebService?.createAutoUpdateTransport() ?? null,
       meshOptions: cfg.meshOptions, logger: cfg.logger,
     })
+    this.runtime.setWorkspaceAgentConfig(this.zh.workspaceAgentConfig)
 
     this.localProjects?.onChange(projects => {
       this.runtime.fanoutProjectsChanged(projects)

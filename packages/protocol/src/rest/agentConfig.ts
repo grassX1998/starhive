@@ -41,6 +41,8 @@ export const agentConfigDeviceStatusSchema = z
     appliedRev: z.number().int().nonnegative().optional(),
     pendingRev: z.number().int().nonnegative().optional(),
     error: agentConfigAppliedErrorSchema.optional(),
+    /** agentConfig.v6：标记该节点是否已升级支持 agentConfig.v6（旧客户端投影掉）。 */
+    supportsV6: z.boolean().optional(),
   })
   .strict()
 

@@ -114,7 +114,7 @@ export function hasAgentConfigV5(features: Iterable<string>): boolean {
   return set.has('agentConfig.v5')
 }
 
-/** 是否协商 agentConfig.v6（Provider 代理模式与专用代理地址配置）。 */
+/** 是否协商 agentConfig.v6（Provider 代理配置、Skill 仓库源按设备订阅/跨节点拉取、Skill 多设备与配套环境变量）。 */
 export function hasAgentConfigV6(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('agentConfig.v6')
