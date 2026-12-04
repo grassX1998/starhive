@@ -25,6 +25,7 @@ import { Icon } from '../../icons'
 import { chatOwnerProject } from '../../state/projects'
 import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
 import { HostAgentView } from '../hostAgent/HostAgentView'
+import type { HostAgentSessionState } from '../hostAgent/useHostAgentSession'
 import type { CatalogSheetKind } from './CatalogSheet'
 import { ChatCollapsedRail, ChatOldDeviceEmpty } from './ChatColumnViews'
 import {
@@ -34,7 +35,6 @@ import {
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import { ChatColumnHeader } from './ChatColumnHeader'
 import { ChatSession, type ChatSessionHandle } from './ChatSession'
-import type { DelegationTaskTarget } from './DelegationToolCard'
 import { TaskContextBar } from './TaskContextBar'
 import { TaskDraftView } from './TaskDraftView'
 import {
@@ -116,6 +116,14 @@ export interface ChatColumnProps {
   onArchiveChat?: (chat: ChatSummary) => void
   onActiveChatChange?: (chat: ChatSummary | undefined) => void
   onChatListChanged?: (deviceId: string) => void
+  /** 项目级 Host Agent 共享状态与三栏联动回调。 */
+  hostBridge?: {
+    session: HostAgentSessionState
+    focusedDecisionKey: { key: string; seq: number } | null
+    onInspectTask: (chatId: string) => void
+    onInspectProposal: (proposalId: string) => void
+    onOpenGovernance: (target: 'crons' | 'memory') => void
+  }
 }
 
 /**
@@ -527,28 +535,14 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               ? {}
               : { onOpenChildSession: props.onOpenChildSession })}
             onOpenTask={target => {
-              const targetDeviceId = target.nodeId ?? props.deviceId
-              if (target.projectPath !== undefined && props.onOpenProjectChat !== undefined) {
-                props.onOpenProjectChat(
-                  keyForProject({ deviceId: targetDeviceId, path: target.projectPath }),
-                  target.chatId,
-                )
-                return
-              }
-              if (props.allProjectChats !== undefined && props.onOpenProjectChat !== undefined) {
-                for (const [projectKey, list] of Object.entries(props.allProjectChats)) {
-                  if (list.some(entry => entry.chatId === target.chatId)) {
-                    props.onOpenProjectChat(projectKey, target.chatId)
-                    return
-                  }
-                }
-              }
-              const currentKey = keyForProject({ deviceId: props.deviceId, path: props.projectPath })
-              if (props.onOpenProjectChat !== undefined) {
-                props.onOpenProjectChat(currentKey, target.chatId)
-              } else {
-                props.onPatch({ activeChatId: target.chatId })
-              }
+              const targetKey =
+                target.projectPath !== undefined
+                  ? keyForProject({ deviceId: target.nodeId ?? props.deviceId, path: target.projectPath })
+                  : Object.entries(props.allProjectChats ?? {}).find(([, list]) =>
+                      list.some(entry => entry.chatId === target.chatId),
+                    )?.[0] ?? keyForProject({ deviceId: props.deviceId, path: props.projectPath })
+              if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, target.chatId)
+              else props.onPatch({ activeChatId: target.chatId })
             }}
             {...(props.onAgentRuntime === undefined ? {} : { onAgentRuntime: props.onAgentRuntime })}
             onOpenEngineSettings={props.onOpenEngineSettings}
@@ -583,19 +577,29 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           title={basename(props.projectPath)}
           connection={props.connection}
           connectionOpen={props.connectionOpen}
+          {...(props.hostBridge !== undefined
+            ? {
+                session: props.hostBridge.session,
+                focusedDecisionKey: props.hostBridge.focusedDecisionKey,
+                onInspectTask: props.hostBridge.onInspectTask,
+                onInspectProposal: props.hostBridge.onInspectProposal,
+                onOpenGovernance: props.hostBridge.onOpenGovernance,
+              }
+            : {})}
           sidebarVisible={props.sidebarVisible}
           onOpenUpdates={props.onOpenUpdates}
           {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
-          onOpenTask={(target: DelegationTaskTarget) => {
-            const targetKey = keyForProject({
-              deviceId: target.nodeId ?? props.deviceId,
-              path: target.projectPath ?? props.projectPath,
-            })
-            if (props.onOpenProjectChat !== undefined) {
-              props.onOpenProjectChat(targetKey, target.chatId)
-            } else {
-              props.onPatch({ activeChatId: target.chatId })
+          onOpenTask={(chatId, projectPath) => {
+            if (
+              projectPath !== '' &&
+              projectPath !== props.projectPath &&
+              props.onOpenProjectChat !== undefined
+            ) {
+              props.onOpenProjectChat(keyForProject({ deviceId: props.deviceId, path: projectPath }), chatId)
+              return
             }
+            pendingActive.current = chatId
+            props.onPatch({ activeChatId: chatId })
           }}
           onToast={props.onNotice}
         />

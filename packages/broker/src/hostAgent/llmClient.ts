@@ -143,7 +143,18 @@ function buildAnthropicMessages(messages: readonly LlmMessage[]): unknown[] {
   const out: unknown[] = []
   for (const msg of messages) {
     if (msg.role === 'user') {
-      out.push({ role: 'user', content: msg.content.length > 0 ? msg.content : ' ' })
+      if (msg.images !== undefined && msg.images.length > 0) {
+        const blocks: unknown[] = msg.images.map(img => ({
+          type: 'image',
+          source: { type: 'base64', media_type: img.mimeType, data: img.base64Data },
+        }))
+        if (msg.content.trim().length > 0) {
+          blocks.push({ type: 'text', text: msg.content })
+        }
+        out.push({ role: 'user', content: blocks })
+      } else {
+        out.push({ role: 'user', content: msg.content.length > 0 ? msg.content : ' ' })
+      }
     } else if (msg.role === 'user_tool_results') {
       out.push({
         role: 'user',
@@ -232,6 +243,7 @@ async function streamAnthropic(
   }
 
   let text = ''
+  let reasoning = ''
   let stopReason: LlmStreamResponse['stopReason'] = 'unknown'
   let sawTerminal = false
   const usage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
@@ -297,6 +309,13 @@ async function streamAnthropic(
       } else if (block?.type === 'text' && typeof block.text === 'string' && block.text.length > 0) {
         text += block.text
         req.onTextDelta?.(block.text)
+      } else if (
+        block?.type === 'thinking' &&
+        typeof block.thinking === 'string' &&
+        block.thinking.length > 0
+      ) {
+        reasoning += block.thinking
+        req.onReasoningDelta?.(block.thinking)
       }
     } else if (eventType === 'content_block_delta') {
       const index = typeof parsed.index === 'number' ? parsed.index : -1
@@ -304,6 +323,9 @@ async function streamAnthropic(
       if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
         text += delta.text
         req.onTextDelta?.(delta.text)
+      } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+        reasoning += delta.thinking
+        req.onReasoningDelta?.(delta.thinking)
       } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
         const current = activeTools.get(index)
         if (current !== undefined) {
@@ -348,7 +370,13 @@ async function streamAnthropic(
   if (stopReason === 'unknown') {
     stopReason = finishedTools.length > 0 ? 'tool_use' : 'end_turn'
   }
-  return { text, toolCalls: finishedTools, stopReason, usage }
+  return {
+    text,
+    ...(reasoning.trim().length > 0 ? { reasoning } : {}),
+    toolCalls: finishedTools,
+    stopReason,
+    usage,
+  }
 }
 
 function buildOpenAiMessages(systemPrefix: string, messages: readonly LlmMessage[]): unknown[] {
@@ -356,7 +384,21 @@ function buildOpenAiMessages(systemPrefix: string, messages: readonly LlmMessage
     systemPrefix.trim().length > 0 ? [{ role: 'system', content: systemPrefix }] : []
   for (const msg of messages) {
     if (msg.role === 'user') {
-      out.push({ role: 'user', content: msg.content })
+      if (msg.images !== undefined && msg.images.length > 0) {
+        const parts: unknown[] = []
+        if (msg.content.trim().length > 0) {
+          parts.push({ type: 'text', text: msg.content })
+        }
+        for (const img of msg.images) {
+          parts.push({
+            type: 'image_url',
+            image_url: { url: `data:${img.mimeType};base64,${img.base64Data}` },
+          })
+        }
+        out.push({ role: 'user', content: parts })
+      } else {
+        out.push({ role: 'user', content: msg.content })
+      }
     } else if (msg.role === 'user_tool_results') {
       for (const result of msg.results) {
         out.push({
@@ -434,6 +476,7 @@ async function streamOpenAiChat(
   }
 
   let text = ''
+  let reasoning = ''
   let stopReason: LlmStreamResponse['stopReason'] = 'unknown'
   let sawTerminal = false
   const usage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
@@ -484,6 +527,16 @@ async function streamOpenAiChat(
     }
 
     const delta = isPlainObject(choice.delta) ? choice.delta : undefined
+    const reasoningChunk =
+      typeof delta?.reasoning_content === 'string' && delta.reasoning_content.length > 0
+        ? delta.reasoning_content
+        : typeof delta?.reasoning === 'string' && delta.reasoning.length > 0
+          ? delta.reasoning
+          : ''
+    if (reasoningChunk.length > 0) {
+      reasoning += reasoningChunk
+      req.onReasoningDelta?.(reasoningChunk)
+    }
     if (typeof delta?.content === 'string' && delta.content.length > 0) {
       text += delta.content
       req.onTextDelta?.(delta.content)
@@ -531,7 +584,13 @@ async function streamOpenAiChat(
   if (stopReason === 'unknown') {
     stopReason = finishedTools.length > 0 ? 'tool_use' : 'end_turn'
   }
-  return { text, toolCalls: finishedTools, stopReason, usage }
+  return {
+    text,
+    ...(reasoning.trim().length > 0 ? { reasoning } : {}),
+    toolCalls: finishedTools,
+    stopReason,
+    usage,
+  }
 }
 
 /**

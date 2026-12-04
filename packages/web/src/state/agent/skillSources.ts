@@ -21,8 +21,25 @@ export function nextSkillSourceId(config: AgentConfig, base = 'skills-repo'): st
   return `${base}-${index}`
 }
 
-export function withNewSkillSource(config: AgentConfig): { config: AgentConfig; id: string } {
+export interface NewSkillSourceOptions {
+  /** 单设备视角下新建专属仓库源时，自动预填订阅设备与执行拉取节点为该设备。 */
+  deviceId?: string
+}
+
+/** 判断某 Git 仓库源是否为指定设备的专属源（仅订阅当前这一台设备）。 */
+export function isDeviceExclusiveSkillSource(
+  source: Pick<SkillRepoSource, 'devices'>,
+  deviceId: string,
+): boolean {
+  return Array.isArray(source.devices) && source.devices.length === 1 && source.devices[0] === deviceId
+}
+
+export function withNewSkillSource(
+  config: AgentConfig,
+  options?: NewSkillSourceOptions,
+): { config: AgentConfig; id: string } {
   const id = nextSkillSourceId(config)
+  const deviceId = options?.deviceId
   const created: SkillRepoSource = {
     id,
     name: id,
@@ -30,6 +47,9 @@ export function withNewSkillSource(config: AgentConfig): { config: AgentConfig; 
     subdir: 'skills',
     auth: { type: 'ssh' },
     defaultEngines: defaultSkillSourceEngines(),
+    ...(deviceId !== undefined && deviceId !== ''
+      ? { devices: [deviceId], syncDeviceId: deviceId }
+      : {}),
   }
   return {
     id,

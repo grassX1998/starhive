@@ -1,10 +1,12 @@
 import {
+  hasAgentConfigV6,
   hasMeshV1,
   type BrokerFeature,
   type BrokerRequestFrame,
   type NodeWebConfig,
 } from '@starhive/protocol'
 
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { LocalUsageStore } from '../mesh/localUsage.js'
 import type { BrokerTailnetPolicyService } from '../tailnet/index.js'
@@ -26,6 +28,7 @@ export interface MeshRpcContext {
   peerDeviceId?: string
   tailnetPolicy?: BrokerTailnetPolicyService | null
   workspace?: WorkspaceRuntime | null
+  workspaceAgentConfig?: WorkspaceAgentConfigService | null
   updater?: Updater | null
 }
 
@@ -45,6 +48,9 @@ const PEER_EXTENDED_MESH_OPS = new Set<string>([
   'tailnet.policy.rollback',
   'tailnet.policy.simulate',
   'broker.directUpdate',
+  'agentConfig.syncSkillSource',
+  'agentConfig.fetchSkillSource',
+  'agentConfig.fetchSkillBlob',
 ])
 
 /** 判断请求 op 是否属于 mesh.v1 RPC 族（含或不含 Peer 专属控制 op）。 */
@@ -135,9 +141,49 @@ export async function dispatchMeshRequest(
       }
       return {}
     }
+    case 'agentConfig.syncSkillSource': {
+      const svc = requireTrustedSkillSyncPeer(ctx, frame.op)
+      return svc.syncSkillSource(frame.body.sourceId)
+    }
+    case 'agentConfig.fetchSkillSource': {
+      const svc = requireTrustedSkillSyncPeer(ctx, frame.op)
+      return svc.fetchSkillSourceReadOnly(frame.body)
+    }
+    case 'agentConfig.fetchSkillBlob': {
+      const svc = requireTrustedSkillSyncPeer(ctx, frame.op)
+      return svc.fetchSkillBlob(frame.body)
+    }
     default:
       throw new BrokerRequestError('BAD_REQUEST', `unsupported mesh op: ${frame.op}`)
   }
+}
+
+function requireTrustedSkillSyncPeer(
+  ctx: MeshRpcContext,
+  op: string,
+): WorkspaceAgentConfigService {
+  if (!hasAgentConfigV6(ctx.negotiated)) {
+    throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${op} requires agentConfig.v6`)
+  }
+  const ws = ctx.workspace
+  const caller = ctx.peerDeviceId ?? ''
+  if (ws === null || ws === undefined) {
+    throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'workspace runtime unavailable')
+  }
+  if (!ws.isTrustedRole(caller)) {
+    throw new BrokerRequestError(
+      'UNAUTHORIZED',
+      `设备 ${caller} 非管理角色，无权调用 ${op}`,
+    )
+  }
+  const svc = ctx.workspaceAgentConfig
+  if (svc === null || svc === undefined) {
+    throw new BrokerRequestError(
+      'UNSUPPORTED_BY_DEVICE',
+      'workspace agentConfig service unavailable on this node',
+    )
+  }
+  return svc
 }
 
 function requireTailnetPolicy(ctx: MeshRpcContext): BrokerTailnetPolicyService {

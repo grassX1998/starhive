@@ -4,6 +4,7 @@ import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction 
 import type { MenuState } from '../components/ContextMenu'
 import type { ProjectWorkspaceHandle } from '../components/project/ProjectWorkspace'
 import { AGENT_UI, APP_UI } from '../copy'
+import { copyTextToClipboard } from '../lib/clipboard'
 import type { AgentSection } from '../state/agent'
 import type { Action, AppState, PrefsPane } from '../state/appState'
 import {
@@ -209,15 +210,9 @@ export function useAppShellActions({
 
   const copyText = useCallback(
     (text: string, message: string): void => {
-      const write = navigator.clipboard?.writeText(text)
-      if (write === undefined) {
-        showToast('复制失败，请手动选择')
-        return
-      }
-      void write.then(
-        () => showToast(message),
-        () => showToast('复制失败，请手动选择'),
-      )
+      void copyTextToClipboard(text).then(ok => {
+        showToast(ok ? message : '复制失败，请手动选择')
+      })
     },
     [showToast],
   )

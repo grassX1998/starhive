@@ -113,7 +113,12 @@ function mapControllerError(error: unknown): never {
   if (code === 'NOT_FOUND') {
     throw new WebHttpError(404, 'NOT_FOUND', message)
   }
-  if (code === 'CONFLICT' || code === 'DEVICE_REVOKED' || code === 'BROKER_DISCONNECTED') {
+  if (
+    code === 'CONFLICT' ||
+    code === 'DEVICE_REVOKED' ||
+    code === 'BROKER_DISCONNECTED' ||
+    code === 'UNSUPPORTED_BY_DEVICE'
+  ) {
     throw new WebHttpError(
       409,
       code === 'DEVICE_REVOKED' ? 'CONFLICT' : (code as ErrorCode),
@@ -251,7 +256,21 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         if (!supportsAgentConfigV5) config = projectAgentConfigWithoutV5(config)
         if (!supportsAgentConfigV6) config = projectAgentConfigWithoutV6(config)
         if (!supportsAgentConfigV7) config = projectAgentConfigWithoutV7(config)
-        const payload = config === full.config ? full : { ...full, config }
+        let devices = full.devices
+        if (!supportsAgentConfigV6) {
+          const stripped: typeof full.devices = {}
+          for (const [id, status] of Object.entries(full.devices)) {
+            if (status.supportsV6 !== undefined) {
+              const { supportsV6: _supportsV6, ...restStatus } = status
+              stripped[id] = restStatus
+            } else {
+              stripped[id] = status
+            }
+          }
+          devices = stripped
+        }
+        const payload =
+          config === full.config && devices === full.devices ? full : { ...full, config, devices }
         sendJson(req, res, 200, agentConfigGetResponseSchema.parse(payload))
         return true
       }

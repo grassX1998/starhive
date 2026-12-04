@@ -104,7 +104,16 @@ export function buildBrokerRequestedFeatures(flags: {
   hasWorkspace: boolean
 }): BrokerFeature[] {
   const features: BrokerFeature[] = []
-  if (flags.hasAgentConfig) features.push('agentConfig.v1', 'agentConfig.v2', 'agentConfig.v3')
+  if (flags.hasAgentConfig) {
+    features.push(
+      'agentConfig.v1',
+      'agentConfig.v2',
+      'agentConfig.v3',
+      'agentConfig.v4',
+      'agentConfig.v5',
+      'agentConfig.v6',
+    )
+  }
   if (flags.hasEngines) features.push('engines.v1', 'engines.v2')
   if (flags.hasChat) {
     features.push(

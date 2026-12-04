@@ -211,16 +211,23 @@ function durableAppendJsonLine(filePath: string, line: string): void {
 const MAX_TRANSCRIPT_USER_CHARS = 32_000
 const MAX_TRANSCRIPT_SYSTEM_SUMMARY_CHARS = 8_000
 const MAX_TRANSCRIPT_ASSISTANT_CHARS = 64_000
+const MAX_TRANSCRIPT_REASONING_CHARS = 32_000
 const MAX_TRANSCRIPT_TOOL_CALLS = 64
 const MAX_TRANSCRIPT_ERROR_CHARS = 4_000
 
 type TranscriptEntryDraft =
-  | { at: string; kind: 'user'; text: string }
+  | {
+      at: string
+      kind: 'user'
+      text: string
+      attachments?: Extract<HostAgentTranscriptEntry, { kind: 'user' }>['attachments']
+    }
   | { at: string; kind: 'system_event'; source: string; summary: string }
   | {
       at: string
       kind: 'assistant'
       text: string
+      reasoning?: string
       toolCalls?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['toolCalls']
       usage?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['usage']
       origin: 'user' | 'event'
@@ -229,7 +236,13 @@ type TranscriptEntryDraft =
 
 function sanitizeTranscriptDraft(draft: TranscriptEntryDraft): TranscriptEntryDraft {
   if (draft.kind === 'user') {
-    return { ...draft, text: safeSliceChars(draft.text, MAX_TRANSCRIPT_USER_CHARS) }
+    return {
+      ...draft,
+      text: safeSliceChars(draft.text, MAX_TRANSCRIPT_USER_CHARS),
+      ...(draft.attachments !== undefined && draft.attachments.length > 0
+        ? { attachments: draft.attachments }
+        : {}),
+    }
   }
   if (draft.kind === 'system_event') {
     const src = safeSliceChars(draft.source.trim(), 64)
@@ -249,9 +262,14 @@ function sanitizeTranscriptDraft(draft: TranscriptEntryDraft): TranscriptEntryDr
     inputJson: safeSliceChars(tc.inputJson, 16_000),
     ...(tc.outputText !== undefined ? { outputText: safeSliceChars(tc.outputText, 16_000) } : {}),
   }))
+  const boundedReasoning =
+    draft.reasoning !== undefined && draft.reasoning.trim().length > 0
+      ? safeSliceChars(draft.reasoning, MAX_TRANSCRIPT_REASONING_CHARS)
+      : undefined
   return {
     ...draft,
     text: safeSliceChars(draft.text, MAX_TRANSCRIPT_ASSISTANT_CHARS),
+    ...(boundedReasoning !== undefined ? { reasoning: boundedReasoning } : {}),
     ...(boundedCalls !== undefined ? { toolCalls: boundedCalls } : {}),
   }
 }

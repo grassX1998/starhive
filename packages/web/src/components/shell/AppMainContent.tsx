@@ -215,24 +215,40 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                 sidebarVisible={state.sidebar}
                 onShowSidebar={props.onShowSidebar}
                 onOpenUpdates={props.onOpenUpdates}
-                onOpenTask={target => {
-                  const targetDeviceId = target.nodeId ?? activeDeviceTarget.deviceId
-                  if (target.projectPath !== undefined && props.onOpenProjectChat !== undefined) {
-                    props.onOpenProjectChat(
-                      keyForProject({ deviceId: targetDeviceId, path: target.projectPath }),
-                      target.chatId,
-                    )
-                    return
-                  }
-                  if (props.projectChatsByKey !== undefined && props.onOpenProjectChat !== undefined) {
-                    for (const [projectKey, list] of Object.entries(props.projectChatsByKey)) {
-                      if (list.some(entry => entry.chatId === target.chatId)) {
-                        props.onOpenProjectChat(projectKey, target.chatId)
-                        return
-                      }
+                {...(props.onOpenProjectChat !== undefined
+                  ? {
+                      onOpenTask: (chatId, projectPath) => {
+                        const norm = projectPath.replace(/[\\/]+$/, '')
+                        if (norm !== '') {
+                          const target = ws.projects.find(
+                            p =>
+                              p.deviceId === activeDeviceTarget.deviceId &&
+                              p.path.replace(/[\\/]+$/, '') === norm,
+                          )
+                          if (target !== undefined) {
+                            props.onOpenProjectChat?.(keyForProject(target), chatId)
+                            return
+                          }
+                        }
+                        if (props.projectChatsByKey !== undefined) {
+                          for (const [projectKey, list] of Object.entries(props.projectChatsByKey)) {
+                            if (list.some(entry => entry.chatId === chatId)) {
+                              props.onOpenProjectChat?.(projectKey, chatId)
+                              return
+                            }
+                          }
+                        }
+                        if (norm !== '') {
+                          props.onOpenProjectChat?.(
+                            keyForProject({ deviceId: activeDeviceTarget.deviceId, path: projectPath }),
+                            chatId,
+                          )
+                        } else {
+                          props.onToast(`未找到对应的托管项目：${chatId}`)
+                        }
+                      },
                     }
-                  }
-                }}
+                  : {})}
                 onOpenProject={(projectPath, nodeId) => {
                   const targetDeviceId = nodeId ?? activeDeviceTarget.deviceId
                   const targetKey = keyForProject({ deviceId: targetDeviceId, path: projectPath })

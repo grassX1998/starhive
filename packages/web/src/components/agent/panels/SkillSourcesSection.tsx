@@ -1,18 +1,33 @@
-import { ENGINE_NAMES, type EngineName, type SkillRepoSource } from '@starhive/protocol'
+import {
+  ENGINE_NAMES,
+  isSkillSourceSubscribedOnDevice,
+  type EngineName,
+  type SkillRepoSource,
+} from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
 import { AGENT_UI, relativeTime } from '../../../copy'
 import { Icon } from '../../../icons'
-import { FieldRow, SecretField, SegControl } from '../AgentConfigFields'
+import {
+  DeviceMultiSelect,
+  FieldRow,
+  SecretField,
+  SegControl,
+  SyncDeviceSelect,
+} from '../AgentConfigFields'
 import {
   ENGINE_LABEL,
+  isDeviceExclusiveSkillSource,
   isGlobalScope,
   skillSourceTokenSecretId,
   withNewSkillSource,
+  withSkillSourceDevices,
+  withSkillSourceDeviceSubscription,
+  withSkillSourceSyncDevice,
   withUpdatedSkillSource,
   withoutSkillSource,
 } from '../../../state/agent'
-import type { AgentPanelContext } from './shared'
+import { deviceHost, type AgentPanelContext } from './shared'
 
 const AUTO_SYNC_OPTIONS: ReadonlyArray<readonly [string, string]> = [
   ['', AGENT_UI.skills.sourcesAutoSyncOff],
@@ -28,7 +43,23 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
   const sources = ctx.config.skillSources ?? []
   const [syncingIds, setSyncingIds] = useState<Record<string, boolean>>({})
   const globalScope = isGlobalScope(ctx.scope)
-  const editable = ctx.canWrite && globalScope
+  const canAdd = ctx.canWrite
+  const knownDeviceIds = ctx.devices.map(d => d.deviceId)
+
+  const legacyOnlineHosts = ctx.devices
+    .filter(d => d.status === 'online' && ctx.deviceStatus[d.deviceId]?.supportsV6 === false)
+    .map(d => d.hostname)
+
+  const handleAddSource = (): void => {
+    ctx.patch(draft =>
+      withNewSkillSource(draft, globalScope ? undefined : { deviceId: ctx.scope }).config,
+    )
+    ctx.onToast(
+      globalScope
+        ? AGENT_UI.skills.sourcesAddedToastGlobal
+        : AGENT_UI.skills.sourcesAddedToastDevice(ctx.host),
+    )
+  }
 
   const updateSource = (
     sourceId: string,
@@ -84,11 +115,8 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
         <button
           type="button"
           className="btn sm pri"
-          disabled={!editable}
-          onClick={() => {
-            ctx.patch(draft => withNewSkillSource(draft).config)
-            ctx.onToast('已添加仓库源，请填写仓库地址并保存后同步')
-          }}
+          disabled={!canAdd}
+          onClick={handleAddSource}
         >
           <Icon name="plus" />
           {AGENT_UI.skills.sourcesAdd}
@@ -98,8 +126,27 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
       {!globalScope ? (
         <div className="ovbar" role="note">
           <div className="l">
-            Git 仓库源在全局范围统一配置
-            <small>切换到「全局 · 所有设备」可新增、编辑或同步仓库源；同步后的 Skills 可在单设备范围单独启停。</small>
+            当前正在查看 <b>{ctx.host}</b> 的 Skill 仓库源
+            <small>{AGENT_UI.skills.sourcesDeviceBannerBody}</small>
+          </div>
+          {ctx.onChangeScope !== undefined ? (
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => ctx.onChangeScope?.('global')}
+            >
+              {AGENT_UI.skills.sourcesSwitchGlobal}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {legacyOnlineHosts.length > 0 ? (
+        <div className="ovbar warn" role="note">
+          <Icon name="warn" />
+          <div className="l">
+            {AGENT_UI.skills.sourcesV6UpgradeWarnTitle}
+            <small>{AGENT_UI.skills.sourcesV6UpgradeWarnBody(legacyOnlineHosts)}</small>
           </div>
         </div>
       ) : null}
@@ -109,13 +156,15 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
           <Icon name="git" />
           <b>{AGENT_UI.skills.sourcesEmptyTitle}</b>
           <p className="small" style={{ margin: 0, maxWidth: 420 }}>
-            {AGENT_UI.skills.sourcesEmptyBody}
+            {globalScope
+              ? AGENT_UI.skills.sourcesEmptyBody
+              : AGENT_UI.skills.sourcesEmptyBodyDevice(ctx.host)}
           </p>
           <button
             type="button"
             className="btn sm pri"
-            disabled={!editable}
-            onClick={() => ctx.patch(draft => withNewSkillSource(draft).config)}
+            disabled={!canAdd}
+            onClick={handleAddSource}
           >
             <Icon name="plus" />
             {AGENT_UI.skills.sourcesAdd}
@@ -130,6 +179,17 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
               : skillSourceTokenSecretId(source.id)
           const syncing = syncingIds[source.id] === true
           const lastSync = source.lastSync
+          const devicesMode: 'all' | 'selected' = source.devices === undefined ? 'all' : 'selected'
+          const isExclusiveToCurrentDevice =
+            !globalScope && isDeviceExclusiveSkillSource(source, ctx.scope)
+          const isSharedInDeviceScope = !globalScope && !isExclusiveToCurrentDevice
+          const sourceEditable = ctx.canWrite && (globalScope || isExclusiveToCurrentDevice)
+          const canSync = ctx.canWrite && !syncing && source.url.trim() !== ''
+          const isDeviceSubscribed = !globalScope && isSkillSourceSubscribedOnDevice(source, ctx.scope)
+          const syncedByHost =
+            lastSync?.syncedByDeviceId !== undefined
+              ? deviceHost(ctx, lastSync.syncedByDeviceId)
+              : undefined
 
           return (
             <div
@@ -143,6 +203,15 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
             >
               <div className="plugin-head-row" style={{ marginBottom: 10 }}>
                 <b className="mono">{source.name || source.id}</b>
+                {isExclusiveToCurrentDevice ? (
+                  <span className="ovtag only">{AGENT_UI.skills.sourcesExclusiveTag}</span>
+                ) : isSharedInDeviceScope ? (
+                  <span className={`ovtag ${isDeviceSubscribed ? 'sub' : 'unsub'}`}>
+                    {isDeviceSubscribed
+                      ? AGENT_UI.skills.sourcesDeviceSubscribed
+                      : AGENT_UI.skills.sourcesDeviceUnsubscribed}
+                  </span>
+                ) : null}
                 {lastSync?.commit !== undefined ? (
                   <span className="ovtag mono">{lastSync.commit.slice(0, 8)}</span>
                 ) : null}
@@ -150,19 +219,50 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                   <span className="ovtag">{lastSync.skillIds.length} Skills</span>
                 ) : null}
                 <span className="grow" />
+                {isSharedInDeviceScope ? (
+                  <button
+                    type="button"
+                    className={`btn sm${isDeviceSubscribed ? '' : ' pri'}`}
+                    disabled={!ctx.canWrite}
+                    onClick={() =>
+                      ctx.patch(draft =>
+                        withSkillSourceDeviceSubscription(
+                          draft,
+                          source.id,
+                          ctx.scope,
+                          !isDeviceSubscribed,
+                          knownDeviceIds,
+                        ),
+                      )
+                    }
+                  >
+                    {isDeviceSubscribed
+                      ? AGENT_UI.skills.sourcesUnsubscribeThisDevice
+                      : AGENT_UI.skills.sourcesSubscribeThisDevice}
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="btn sm"
-                  disabled={!editable || syncing || source.url.trim() === ''}
+                  disabled={!canSync}
                   onClick={() => void handleSync(source)}
                 >
                   {syncing ? <span className="spin" /> : <Icon name="refresh" />}
                   {syncing ? AGENT_UI.skills.sourcesSyncing : AGENT_UI.skills.sourcesSyncNow}
                 </button>
+                {isSharedInDeviceScope && ctx.onChangeScope !== undefined ? (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => ctx.onChangeScope?.('global')}
+                  >
+                    {AGENT_UI.skills.sourcesSwitchGlobal}
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="btn sm dang"
-                  disabled={!editable || syncing}
+                  disabled={!sourceEditable || syncing}
                   aria-label={`${AGENT_UI.skills.sourcesDelete} ${source.name || source.id}`}
                   onClick={() => {
                     ctx.patch(draft => withoutSkillSource(draft, source.id))
@@ -182,6 +282,9 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                     {lastSync.error !== undefined ? (
                       <>
                         同步失败
+                        {syncedByHost !== undefined
+                          ? `（${AGENT_UI.skills.sourcesSyncedBy(syncedByHost)}）`
+                          : ''}
                         <small>{lastSync.error}</small>
                       </>
                     ) : (
@@ -191,6 +294,9 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                           已同步 {lastSync.skillIds.length} 个 Skill
                           {lastSync.commit !== undefined
                             ? ` · commit ${lastSync.commit.slice(0, 8)}`
+                            : ''}
+                          {syncedByHost !== undefined
+                            ? ` · ${AGENT_UI.skills.sourcesSyncedBy(syncedByHost)}`
                             : ''}
                         </small>
                       </>
@@ -205,10 +311,11 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                   aria-label={`${AGENT_UI.skills.sourcesName} ${source.id}`}
                   placeholder={AGENT_UI.skills.sourcesNamePlaceholder}
                   value={source.name}
-                  disabled={!editable}
-                  onChange={event =>
-                    updateSource(source.id, item => ({ ...item, name: event.target.value }))
-                  }
+                  disabled={!sourceEditable}
+                  onChange={event => {
+                    const val = event.target.value
+                    updateSource(source.id, item => ({ ...item, name: val }))
+                  }}
                 />
               </FieldRow>
 
@@ -218,10 +325,11 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                   aria-label={`${AGENT_UI.skills.sourcesUrl} ${source.id}`}
                   placeholder={AGENT_UI.skills.sourcesUrlPlaceholder}
                   value={source.url}
-                  disabled={!editable}
-                  onChange={event =>
-                    updateSource(source.id, item => ({ ...item, url: event.target.value }))
-                  }
+                  disabled={!sourceEditable}
+                  onChange={event => {
+                    const val = event.target.value
+                    updateSource(source.id, item => ({ ...item, url: val }))
+                  }}
                 />
               </FieldRow>
 
@@ -231,7 +339,7 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                   aria-label={`${AGENT_UI.skills.sourcesRef} ${source.id}`}
                   placeholder={AGENT_UI.skills.sourcesRefPlaceholder}
                   value={source.ref ?? ''}
-                  disabled={!editable}
+                  disabled={!sourceEditable}
                   onChange={event => {
                     const val = event.target.value.trim()
                     updateSource(source.id, item => {
@@ -251,7 +359,7 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                   aria-label={`${AGENT_UI.skills.sourcesSubdir} ${source.id}`}
                   placeholder={AGENT_UI.skills.sourcesSubdirPlaceholder}
                   value={source.subdir ?? ''}
-                  disabled={!editable}
+                  disabled={!sourceEditable}
                   onChange={event => {
                     const val = event.target.value.trim()
                     updateSource(source.id, item => {
@@ -265,6 +373,62 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                 />
               </FieldRow>
 
+              <FieldRow label={AGENT_UI.skills.sourcesDevicesLabel}>
+                <SegControl
+                  value={devicesMode}
+                  options={[
+                    ['all', AGENT_UI.skills.sourcesDevicesAll],
+                    ['selected', AGENT_UI.skills.sourcesDevicesSelected],
+                  ]}
+                  disabled={!sourceEditable}
+                  label={`${AGENT_UI.skills.sourcesDevicesLabel} ${source.id}`}
+                  onChange={choice =>
+                    ctx.patch(draft =>
+                      withSkillSourceDevices(draft, source.id, choice === 'all' ? undefined : []),
+                    )
+                  }
+                />
+                {devicesMode === 'selected' ? (
+                  <>
+                    <DeviceMultiSelect
+                      devices={ctx.devices}
+                      selectedIds={source.devices ?? []}
+                      disabled={!sourceEditable}
+                      label={`${AGENT_UI.skills.sourcesDevicesLabel}选择 ${source.id}`}
+                      {...(ctx.deviceRoles !== undefined ? { roles: ctx.deviceRoles } : {})}
+                      onChange={nextIds =>
+                        ctx.patch(draft => withSkillSourceDevices(draft, source.id, nextIds))
+                      }
+                    />
+                    {(source.devices ?? []).length === 0 ? (
+                      <div className="ovbar warn" role="note" style={{ marginTop: 8 }}>
+                        <Icon name="warn" />
+                        <div className="l">
+                          {AGENT_UI.skills.sourcesDevicesPausedTitle}
+                          <small>{AGENT_UI.skills.sourcesDevicesPausedBody}</small>
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
+              </FieldRow>
+
+              <FieldRow
+                label={AGENT_UI.skills.sourcesSyncDeviceLabel}
+                hint={AGENT_UI.skills.sourcesSyncDeviceHint}
+              >
+                <SyncDeviceSelect
+                  devices={ctx.devices}
+                  value={source.syncDeviceId}
+                  disabled={!sourceEditable}
+                  label={`${AGENT_UI.skills.sourcesSyncDeviceLabel} ${source.id}`}
+                  {...(ctx.deviceRoles !== undefined ? { roles: ctx.deviceRoles } : {})}
+                  onChange={nextId =>
+                    ctx.patch(draft => withSkillSourceSyncDevice(draft, source.id, nextId))
+                  }
+                />
+              </FieldRow>
+
               <FieldRow label={AGENT_UI.skills.sourcesAuth}>
                 <SegControl
                   value={authType}
@@ -272,7 +436,7 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                     ['ssh', AGENT_UI.skills.sourcesAuthSsh],
                     ['token', AGENT_UI.skills.sourcesAuthToken],
                   ]}
-                  disabled={!editable}
+                  disabled={!sourceEditable}
                   label={`${AGENT_UI.skills.sourcesAuth} ${source.id}`}
                   onChange={choice =>
                     updateSource(source.id, item => ({
@@ -294,7 +458,7 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                   <SecretField
                     secretId={secretId}
                     status={ctx.secrets[secretId]}
-                    editable={editable}
+                    editable={sourceEditable}
                     required
                     onSave={ctx.saveSecret}
                     onDelete={ctx.deleteSecret}
@@ -303,17 +467,20 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
               ) : null}
 
               <FieldRow label={AGENT_UI.skills.sourcesDefaultEngines}>
-                <div className="engs" role="group" aria-label={`${AGENT_UI.skills.sourcesDefaultEngines} ${source.id}`}>
+                <div
+                  className="engs"
+                  role="group"
+                  aria-label={`${AGENT_UI.skills.sourcesDefaultEngines} ${source.id}`}
+                >
                   {ENGINE_NAMES.map((engine: EngineName) => {
-                    const enabled =
-                      source.defaultEngines[engine]?.enabled ?? (engine === 'agy')
+                    const enabled = source.defaultEngines[engine]?.enabled ?? engine === 'agy'
                     return (
                       <button
                         key={engine}
                         type="button"
                         className={`ec${enabled ? '' : ' off'}`}
                         aria-pressed={enabled}
-                        disabled={!editable}
+                        disabled={!sourceEditable}
                         onClick={() =>
                           updateSource(source.id, item => ({
                             ...item,
@@ -342,7 +509,7 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
                       ? ''
                       : String(source.autoSyncIntervalMin)
                   }
-                  disabled={!editable}
+                  disabled={!sourceEditable}
                   onChange={event => {
                     const val = event.target.value
                     updateSource(source.id, item => {

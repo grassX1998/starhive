@@ -9,6 +9,7 @@ import {
   useThemeSelection,
 } from '../hooks/useScheme'
 import { Icon } from '../icons'
+import { copyTextToClipboard } from '../lib/clipboard'
 import {
   exportCurrentThemeJson,
   importThemeJson,
@@ -148,9 +149,7 @@ export function SettingsThemeSection(): ReactNode {
   const handleExport = (): void => {
     const content = exportCurrentThemeJson()
     downloadJsonFile(`${activeTheme.meta.id}.starhive-theme.json`, content)
-    if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
-      void navigator.clipboard.writeText(content).catch(() => undefined)
-    }
+    void copyTextToClipboard(content)
     setErrors([])
     setStatusMessage(APPEARANCE_UI.exportedHint(activeTheme.meta.name))
   }

@@ -39,7 +39,7 @@ export interface HostToolsBackend {
     kind: 'question' | 'approval'
     requestId: string
     decision?: 'once' | 'session' | 'reject'
-    answers?: Record<string, string>
+    answers?: Record<string, string | string[]>
     note?: string
   }): Promise<{ ok: boolean }>
   listProposals(scope: HostAgentScope, status?: ProposalStatus): HostProposal[]
@@ -85,14 +85,22 @@ export function asEngine(value: unknown): EngineName | undefined {
     : undefined
 }
 
-export function asNonEmptyStringRecord(value: unknown): Record<string, string> | undefined {
+export function asNonEmptyStringRecord(
+  value: unknown,
+): Record<string, string | string[]> | undefined {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
   const entries = Object.entries(value as Record<string, unknown>)
   if (entries.length === 0) return undefined
-  const out: Record<string, string> = {}
+  const out: Record<string, string | string[]> = {}
   for (const [k, v] of entries) {
-    if (k.trim().length === 0 || typeof v !== 'string') return undefined
-    out[k] = v
+    if (k.trim().length === 0) return undefined
+    if (typeof v === 'string') {
+      out[k] = v
+    } else if (Array.isArray(v) && v.length > 0 && v.every(item => typeof item === 'string')) {
+      out[k] = v
+    } else {
+      return undefined
+    }
   }
   return out
 }

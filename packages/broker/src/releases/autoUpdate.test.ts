@@ -1,0 +1,919 @@
+import { generateKeyPairSync, sign } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { writeTxn } from '@starhive/launcher/txn'
+import { PROTOCOL_VERSION, normalizePlatform, type DeviceSummary } from '@starhive/protocol'
+import { packTarGz, sha256Hex } from '@starhive/release'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { BrokerClient } from '../client.js'
+import { silentLogger } from '../log.js'
+import { addTrustKey } from '../trust.js'
+import { createUpdater, UpdateInProgressError } from '../updater.js'
+import { generateDeviceIdentity } from '../workspace/crypto.js'
+import { WorkspaceRuntime } from '../workspace/runtime.js'
+import { BrokerAutoUpdateController, type PeerAutoUpdateTransport } from './autoUpdater.js'
+import { BrokerDirectReleaseService } from './directReleaseService.js'
+
+const cleanups: Array<() => Promise<void> | void> = []
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()
+    await fn?.()
+  }
+})
+
+async function waitFor(predicate: () => boolean, timeoutMs = 8_000, stepMs = 20): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await new Promise(resolve => setTimeout(resolve, stepMs))
+  }
+  throw new Error(`waitFor timed out after ${timeoutMs}ms`)
+}
+
+async function startServer(
+  handler: (req: IncomingMessage, res: ServerResponse) => void,
+): Promise<{ port: number; url: string; close: () => Promise<void> }> {
+  const srv = createServer(handler)
+  const port = await new Promise<number>((resolve, reject) => {
+    srv.once('error', reject)
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address()
+      if (addr === null || typeof addr === 'string') reject(new Error('no port'))
+      else resolve(addr.port)
+    })
+  })
+  const close = (): Promise<void> =>
+    new Promise(resolve => {
+      srv.close(() => resolve())
+    })
+  cleanups.push(close)
+  return { port, url: `http://127.0.0.1:${port}`, close }
+}
+
+async function createSignedBrokerRelease(input: {
+  version: string
+  platform: string
+  privateKey: ReturnType<typeof generateKeyPairSync>['privateKey']
+}): Promise<{ tgzBuf: Buffer; manifestBytes: Buffer; sigBase64: string }> {
+  const stage = mkdtempSync(join(tmpdir(), `starhive-rel-stage-${input.version}-`))
+  cleanups.push(() => rmSync(stage, { recursive: true, force: true }))
+  writeFileSync(join(stage, 'main.mjs'), `export const version = ${JSON.stringify(input.version)}\n`)
+  const tgzBuf = await packTarGz({ srcDir: stage })
+  const manifestObj = {
+    name: 'starhive-broker',
+    version: input.version,
+    protocol: { min: 1, max: PROTOCOL_VERSION },
+    sha256: sha256Hex(tgzBuf),
+    node: process.version,
+    platform: input.platform,
+  }
+  const manifestBytes = Buffer.from(JSON.stringify(manifestObj, null, 2), 'utf8')
+  const sigBase64 = sign(null, manifestBytes, input.privateKey).toString('base64')
+  return { tgzBuf, manifestBytes, sigBase64 }
+}
+
+function makeSummary(overrides: Partial<DeviceSummary> & { deviceId: string }): DeviceSummary {
+  return {
+    deviceId: overrides.deviceId,
+    hostname: overrides.hostname ?? overrides.deviceId,
+    os: overrides.os ?? process.platform,
+    arch: overrides.arch ?? process.arch,
+    version: overrides.version ?? '0.29.0',
+    status: overrides.status ?? 'online',
+    lastSeenAt: '2026-12-03T08:00:00.000Z',
+    configRev: 1,
+    caps: ['fs', 'git'],
+  }
+}
+
+describe('BrokerDirectReleaseService auto-check scheduler', () => {
+  it('runs initial check for stale cache, polls periodically with ETag, pauses/resumes on config change, and invalidates ETag on includePrerelease toggle', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-autocheck-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+
+    // 模拟 23 小时前的过期缓存（对应 UI 出现「23 小时前检查 · 每 15 分钟自动检查」场景）
+    mkdirSync(join(root, 'state'), { recursive: true })
+    writeFileSync(
+      join(root, 'state', 'github-releases.json'),
+      JSON.stringify({
+        etag: '"etag-old"',
+        lastSyncedAt: '2026-12-02T09:00:00.000Z',
+        releases: [],
+      }),
+    )
+
+    let requestCount = 0
+    const receivedEtags: Array<string | undefined> = []
+    const hostPlatform = normalizePlatform(process.platform, process.arch)!
+    const server = await startServer((req, res) => {
+      requestCount += 1
+      const inm = req.headers['if-none-match']
+      receivedEtags.push(typeof inm === 'string' ? inm : undefined)
+      if (inm === '"etag-v1"') {
+        res.statusCode = 304
+        res.end()
+        return
+      }
+      res.setHeader('content-type', 'application/json')
+      res.setHeader('etag', '"etag-v1"')
+      res.end(
+        JSON.stringify([
+          {
+            tag_name: 'v0.30.0-beta.1',
+            name: 'v0.30.0-beta.1',
+            body: 'beta release',
+            html_url: 'https://github.com/org/starhive/releases/tag/v0.30.0-beta.1',
+            published_at: '2026-12-03T08:00:00Z',
+            draft: false,
+            prerelease: true,
+            assets: [],
+          },
+          {
+            tag_name: 'v0.29.5',
+            name: 'v0.29.5',
+            body: 'stable release',
+            html_url: 'https://github.com/org/starhive/releases/tag/v0.29.5',
+            published_at: '2026-12-03T07:00:00Z',
+            draft: false,
+            prerelease: false,
+            assets: [
+              {
+                name: `starhive-broker-0.29.5-${hostPlatform}.tgz`,
+                size: 1024,
+                url: `${server.url}/a1`,
+                browser_download_url: `${server.url}/d1`,
+              },
+              {
+                name: `starhive-broker-0.29.5-${hostPlatform}.manifest.json`,
+                size: 128,
+                url: `${server.url}/a2`,
+                browser_download_url: `${server.url}/d2`,
+              },
+              {
+                name: `starhive-broker-0.29.5-${hostPlatform}.manifest.sig`,
+                size: 64,
+                url: `${server.url}/a3`,
+                browser_download_url: `${server.url}/d3`,
+              },
+            ],
+          },
+        ]),
+      )
+    })
+
+    let nowMs = Date.parse('2026-12-03T08:00:00.000Z')
+    const svc = new BrokerDirectReleaseService({
+      root,
+      initialDelayMs: 25,
+      now: () => new Date(nowMs),
+      logger: silentLogger,
+    })
+    cleanups.push(() => svc.stop())
+
+    await svc.updateSource({
+      repo: 'org/starhive',
+      apiBaseUrl: server.url,
+      pollIntervalMs: 80,
+      enabled: true,
+    })
+
+    const syncEvents: number[] = []
+    svc.addSyncListener(res => {
+      syncEvents.push(res.importedCount)
+    })
+
+    svc.start()
+    // 1. 首次自动检查 + 至少一次周期自动检查（带 If-None-Match 命中 304）
+    await waitFor(() => requestCount >= 2, 3_000)
+    expect(svc.getState().lastSyncedAt).toBe('2026-12-03T08:00:00.000Z')
+    expect(svc.getState().releases.map(r => r.version)).toEqual(['0.29.5'])
+    expect(receivedEtags[1]).toBe('"etag-v1"')
+    expect(syncEvents[0]).toBe(1)
+    expect(syncEvents[1]).toBe(0)
+
+    // 2. 暂停自动检查后不再继续发请求
+    await svc.updateSource({ enabled: false })
+    const pausedCount = requestCount
+    await new Promise(resolve => setTimeout(resolve, 180))
+    expect(requestCount).toBe(pausedCount)
+
+    // 3. 强制手动检查绕过 ETag，且因无新增制品 importedCount 应为 0
+    nowMs += 60_000
+    const forced = await svc.sync({ force: true })
+    expect(forced.notModified).toBe(false)
+    expect(forced.importedCount).toBe(0)
+    expect(receivedEtags.at(-1)).toBeUndefined()
+
+    // 4. 开启 includePrerelease 会清掉 ETag 并重新包含预发布版本
+    await svc.updateSource({ includePrerelease: true, enabled: true })
+    await waitFor(() => svc.getState().releases.some(r => r.version === '0.30.0-beta.1'), 3_000)
+    expect(svc.getState().releases.map(r => r.version)).toEqual(['0.30.0-beta.1', '0.29.5'])
+  })
+
+  it('does not immediately re-sync on startup when cached releases are still fresh within pollIntervalMs', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-fresh-cache-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const hostPlatform = normalizePlatform(process.platform, process.arch)!
+    let hits = 0
+    const server = await startServer((_req, res) => {
+      hits += 1
+      res.setHeader('content-type', 'application/json')
+      res.end('[]')
+    })
+
+    const nowMs = Date.parse('2026-12-03T08:00:00.000Z')
+    mkdirSync(join(root, 'state'), { recursive: true })
+    writeFileSync(
+      join(root, 'state', 'github-releases.json'),
+      JSON.stringify({
+        etag: '"etag-fresh"',
+        lastSyncedAt: new Date(nowMs - 60_000).toISOString(),
+        releases: [
+          {
+            tagName: 'v0.29.5',
+            version: '0.29.5',
+            name: 'v0.29.5',
+            body: '',
+            htmlUrl: 'https://github.com/org/starhive/releases/tag/v0.29.5',
+            publishedAt: '2026-12-03T07:00:00Z',
+            prerelease: false,
+            assets: [
+              {
+                kind: 'broker',
+                platform: hostPlatform,
+                version: '0.29.5',
+                sizeBytes: 100,
+                tgzUrl: `${server.url}/1`,
+                tgzApiUrl: `${server.url}/1`,
+                manifestUrl: `${server.url}/2`,
+                manifestApiUrl: `${server.url}/2`,
+                sigUrl: `${server.url}/3`,
+                sigApiUrl: `${server.url}/3`,
+              },
+            ],
+          },
+        ],
+      }),
+    )
+
+    const svc = new BrokerDirectReleaseService({
+      root,
+      initialDelayMs: 10,
+      now: () => new Date(nowMs),
+      logger: silentLogger,
+    })
+    cleanups.push(() => svc.stop())
+    await svc.updateSource({
+      repo: 'org/starhive',
+      apiBaseUrl: server.url,
+      pollIntervalMs: 600_000,
+      enabled: true,
+    })
+    svc.start()
+    await new Promise(resolve => setTimeout(resolve, 120))
+    expect(hits).toBe(0)
+  })
+})
+
+describe('BrokerAutoUpdateController dual-mode execution & safety guards', () => {
+  it('autonomously self-updates a headless node when autoUpdate is enabled and newer release is synced', async () => {
+    const hostPlatform = normalizePlatform(process.platform, process.arch)!
+    const root = mkdtempSync(join(tmpdir(), 'starhive-self-auto-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    await addTrustKey(root, publicKey.export({ type: 'spki', format: 'pem' }).toString())
+    mkdirSync(join(root, 'releases', '0.29.0'), { recursive: true })
+    writeFileSync(join(root, 'releases', '0.29.0', 'main.mjs'), 'export {}\n')
+    symlinkSync('releases/0.29.0', join(root, 'current'))
+
+    const rel = await createSignedBrokerRelease({
+      version: '0.30.0',
+      platform: hostPlatform,
+      privateKey,
+    })
+
+    const server = await startServer((req, res) => {
+      if (req.url?.startsWith('/repos/org/starhive/releases?')) {
+        res.setHeader('content-type', 'application/json')
+        res.end(
+          JSON.stringify([
+            {
+              tag_name: 'v0.30.0',
+              name: 'v0.30.0',
+              body: 'auto update test',
+              html_url: 'https://github.com/org/starhive/releases/tag/v0.30.0',
+              published_at: '2026-12-03T08:00:00Z',
+              draft: false,
+              prerelease: false,
+              assets: [
+                {
+                  name: `starhive-broker-0.30.0-${hostPlatform}.tgz`,
+                  size: rel.tgzBuf.byteLength,
+                  url: `${server.url}/dl/broker.tgz`,
+                  browser_download_url: `${server.url}/dl/broker.tgz`,
+                },
+                {
+                  name: `starhive-broker-0.30.0-${hostPlatform}.manifest.json`,
+                  size: rel.manifestBytes.byteLength,
+                  url: `${server.url}/dl/broker.manifest.json`,
+                  browser_download_url: `${server.url}/dl/broker.manifest.json`,
+                },
+                {
+                  name: `starhive-broker-0.30.0-${hostPlatform}.manifest.sig`,
+                  size: rel.sigBase64.length,
+                  url: `${server.url}/dl/broker.manifest.sig`,
+                  browser_download_url: `${server.url}/dl/broker.manifest.sig`,
+                },
+              ],
+            },
+          ]),
+        )
+        return
+      }
+      if (req.url === '/dl/broker.tgz') return res.end(rel.tgzBuf)
+      if (req.url === '/dl/broker.manifest.json') return res.end(rel.manifestBytes)
+      if (req.url === '/dl/broker.manifest.sig') return res.end(rel.sigBase64)
+      res.statusCode = 404
+      res.end('not found')
+    })
+
+    const svc = new BrokerDirectReleaseService({ root, logger: silentLogger })
+    cleanups.push(() => svc.stop())
+    await svc.updateSource({ repo: 'org/starhive', apiBaseUrl: server.url, enabled: true })
+
+    let exitCode: number | null = null
+    const updater = createUpdater({
+      root,
+      gatewayUrl: '',
+      credentials: { deviceId: 'dev-headless', deviceSecret: 'sec' },
+      platform: hostPlatform,
+      send: {
+        progress: body => {
+          svc.handleUpdateProgress('dev-headless', body)
+        },
+        failed: body => {
+          svc.handleUpdateFailed('dev-headless', body)
+        },
+      },
+      exec: { activeCount: () => 0, killAll: () => {} },
+      terminal: { closeAll: () => {} },
+      timeouts: { flushMs: 1 },
+      exit: code => {
+        exitCode = code
+      },
+      logger: silentLogger,
+    })
+
+    const controller = new BrokerAutoUpdateController({
+      selfDeviceId: 'dev-headless',
+      getSelfSummary: () => makeSummary({ deviceId: 'dev-headless', version: '0.29.0' }),
+      directReleases: svc,
+      updater,
+      logger: silentLogger,
+    })
+    cleanups.push(() => controller.close())
+
+    // 未开启自动更新时同步不触发升级
+    await svc.sync()
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect(exitCode).toBeNull()
+
+    // 开启自动更新后立即自动下载验签切链并 exit(75)
+    await svc.setAutoUpdate('dev-headless', true)
+    await waitFor(() => exitCode === 75, 5_000)
+    expect(readlinkSync(join(root, 'current'))).toBe('releases/0.30.0')
+  })
+
+  it('persists skipped versions across restarts after failed download or launcher rollback and resumes on newer version', async () => {
+    const hostPlatform = normalizePlatform(process.platform, process.arch)!
+    const root = mkdtempSync(join(tmpdir(), 'starhive-anti-loop-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    mkdirSync(join(root, 'releases', '0.29.0'), { recursive: true })
+    writeFileSync(join(root, 'releases', '0.29.0', 'main.mjs'), 'export {}\n')
+    mkdirSync(join(root, 'releases', '0.30.0'), { recursive: true })
+    writeFileSync(join(root, 'releases', '0.30.0', 'main.mjs'), 'export {}\n')
+    symlinkSync('releases/0.29.0', join(root, 'current'))
+
+    // 模拟 launcher 刚回滚过 0.30.0
+    writeTxn(root, {
+      txnId: 'txn-rb-1',
+      phase: 'rolled_back',
+      from: 'releases/0.29.0',
+      to: 'releases/0.30.0',
+      gen: 2,
+      startedAt: '2026-12-03T07:50:00.000Z',
+      updatedAt: '2026-12-03T07:55:00.000Z',
+      reason: 'startup confirm timeout',
+      meta: { updateId: 'txn-rb-1', version: '0.30.0' },
+    })
+
+    let currentTag = 'v0.30.0'
+    const server = await startServer((req, res) => {
+      if (req.url?.startsWith('/repos/org/starhive/releases?')) {
+        const ver = currentTag.replace(/^v/, '')
+        res.setHeader('content-type', 'application/json')
+        res.end(
+          JSON.stringify([
+            {
+              tag_name: currentTag,
+              name: currentTag,
+              body: '',
+              html_url: `https://github.com/org/starhive/releases/tag/${currentTag}`,
+              published_at: '2026-12-03T08:00:00Z',
+              draft: false,
+              prerelease: false,
+              assets: [
+                {
+                  name: `starhive-broker-${ver}-${hostPlatform}.tgz`,
+                  size: 100,
+                  url: `${server.url}/missing.tgz`,
+                  browser_download_url: `${server.url}/missing.tgz`,
+                },
+                {
+                  name: `starhive-broker-${ver}-${hostPlatform}.manifest.json`,
+                  size: 100,
+                  url: `${server.url}/missing.json`,
+                  browser_download_url: `${server.url}/missing.json`,
+                },
+                {
+                  name: `starhive-broker-${ver}-${hostPlatform}.manifest.sig`,
+                  size: 100,
+                  url: `${server.url}/missing.sig`,
+                  browser_download_url: `${server.url}/missing.sig`,
+                },
+              ],
+            },
+          ]),
+        )
+        return
+      }
+      res.statusCode = 404
+      res.end('not found')
+    })
+
+    const svc1 = new BrokerDirectReleaseService({ root, logger: silentLogger })
+    cleanups.push(() => svc1.stop())
+    await svc1.updateSource({ repo: 'org/starhive', apiBaseUrl: server.url, enabled: true })
+    await svc1.setAutoUpdate('dev-self', true)
+
+    const startDirectSpy = vi.fn(() => 'started' as const)
+    const fakeUpdater = {
+      start: vi.fn(() => 'started' as const),
+      startDirect: startDirectSpy,
+      isUpdating: () => false,
+      activeUpdateId: () => null,
+    }
+
+    const ctrl1 = new BrokerAutoUpdateController({
+      selfDeviceId: 'dev-self',
+      getSelfSummary: () => makeSummary({ deviceId: 'dev-self', version: '0.29.0' }),
+      directReleases: svc1,
+      updater: fakeUpdater,
+      logger: silentLogger,
+    })
+    cleanups.push(() => ctrl1.close())
+
+    // 同步到已回滚的 0.30.0：必须自动跳过，不死循环
+    await svc1.sync()
+    await ctrl1.evaluate('test')
+    expect(startDirectSpy).not.toHaveBeenCalled()
+
+    // 发布更新版本 0.30.1 后应自动恢复升级
+    currentTag = 'v0.30.1'
+    await svc1.sync({ force: true })
+    await ctrl1.evaluate('newer')
+    expect(startDirectSpy).toHaveBeenCalledTimes(1)
+    expect(startDirectSpy).toHaveBeenCalledWith(expect.objectContaining({ version: '0.30.1' }))
+
+    // 模拟 0.30.1 下载失败后重启进程：新实例仍记住 0.30.1 失败并跳过
+    const active = svc1.listUpdates({ target: 'dev-self' })[0]!
+    svc1.handleUpdateFailed('dev-self', {
+      updateId: active.updateId,
+      phase: 'downloading',
+      detail: 'HTTP 404',
+    })
+    ctrl1.close()
+
+    const svc2 = new BrokerDirectReleaseService({ root, logger: silentLogger })
+    cleanups.push(() => svc2.stop())
+    await svc2.setAutoUpdate('dev-self', true)
+    const startDirectSpy2 = vi.fn(() => 'started' as const)
+    const ctrl2 = new BrokerAutoUpdateController({
+      selfDeviceId: 'dev-self',
+      getSelfSummary: () => makeSummary({ deviceId: 'dev-self', version: '0.29.0' }),
+      directReleases: svc2,
+      updater: { ...fakeUpdater, startDirect: startDirectSpy2 },
+      logger: silentLogger,
+    })
+    cleanups.push(() => ctrl2.close())
+    await ctrl2.evaluate('after-restart')
+    expect(startDirectSpy2).not.toHaveBeenCalled()
+  })
+
+  it('skips self version on restart when previous attempt did not stick without launcher txn, and does not skip on UpdateInProgressError', async () => {
+    const hostPlatform = normalizePlatform(process.platform, process.arch)!
+    const root = mkdtempSync(join(tmpdir(), 'starhive-attempt-guard-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+
+    const server = await startServer((req, res) => {
+      if (req.url?.startsWith('/repos/org/starhive/releases?')) {
+        res.setHeader('content-type', 'application/json')
+        res.end(
+          JSON.stringify([
+            {
+              tag_name: 'v0.33.0',
+              name: 'v0.33.0',
+              body: '',
+              html_url: 'https://github.com/org/starhive/releases/tag/v0.33.0',
+              published_at: '2026-12-03T08:00:00Z',
+              draft: false,
+              prerelease: false,
+              assets: [
+                {
+                  name: `starhive-broker-0.33.0-${hostPlatform}.tgz`,
+                  size: 100,
+                  url: `${server.url}/a.tgz`,
+                  browser_download_url: `${server.url}/a.tgz`,
+                },
+                {
+                  name: `starhive-broker-0.33.0-${hostPlatform}.manifest.json`,
+                  size: 100,
+                  url: `${server.url}/a.json`,
+                  browser_download_url: `${server.url}/a.json`,
+                },
+                {
+                  name: `starhive-broker-0.33.0-${hostPlatform}.manifest.sig`,
+                  size: 100,
+                  url: `${server.url}/a.sig`,
+                  browser_download_url: `${server.url}/a.sig`,
+                },
+              ],
+            },
+          ]),
+        )
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+
+    const svc1 = new BrokerDirectReleaseService({ root, logger: silentLogger })
+    cleanups.push(() => svc1.stop())
+    await svc1.updateSource({ repo: 'org/starhive', apiBaseUrl: server.url, enabled: true })
+    await svc1.sync()
+
+    let busy = true
+    const started: string[] = []
+    const ctrl1 = new BrokerAutoUpdateController({
+      selfDeviceId: 'dev-1',
+      getSelfSummary: () => makeSummary({ deviceId: 'dev-1', version: '0.29.1' }),
+      directReleases: svc1,
+      updater: {
+        start: vi.fn(() => 'started' as const),
+        startDirect: body => {
+          if (busy) throw new UpdateInProgressError('other-update')
+          started.push(body.version)
+          return 'started' as const
+        },
+        isUpdating: () => false,
+        activeUpdateId: () => null,
+      },
+      logger: silentLogger,
+    })
+    cleanups.push(() => ctrl1.close())
+
+    await svc1.setAutoUpdate('dev-1', true)
+    await ctrl1.evaluate('busy')
+    expect(started).toEqual([])
+    expect(svc1.isVersionSkipped('dev-1', '0.33.0')).toBe(false)
+
+    // 冲突解除后可以正常启动并持久化 lastSelfAttempt
+    busy = false
+    await ctrl1.evaluate('retry-after-busy')
+    expect(started).toEqual(['0.33.0'])
+    ctrl1.close()
+
+    // 模拟无 launcher txn 的静默回滚重启（仍停留在 0.29.1）：新实例自动跳过 0.33.0
+    const svc2 = new BrokerDirectReleaseService({ root, logger: silentLogger })
+    cleanups.push(() => svc2.stop())
+    await svc2.setAutoUpdate('dev-1', true)
+    const started2: string[] = []
+    const ctrl2 = new BrokerAutoUpdateController({
+      selfDeviceId: 'dev-1',
+      getSelfSummary: () => makeSummary({ deviceId: 'dev-1', version: '0.29.1' }),
+      directReleases: svc2,
+      updater: {
+        start: vi.fn(() => 'started' as const),
+        startDirect: body => {
+          started2.push(body.version)
+          return 'started' as const
+        },
+        isUpdating: () => false,
+        activeUpdateId: () => null,
+      },
+      logger: silentLogger,
+    })
+    cleanups.push(() => ctrl2.close())
+    await ctrl2.evaluate('after-silent-rollback')
+    expect(started2).toEqual([])
+  })
+
+  it('dispatches remote peers before self, ignores CONFLICT race gracefully, and retries after transient disconnect', async () => {
+    const hostPlatform = normalizePlatform(process.platform, process.arch)!
+    const root = mkdtempSync(join(tmpdir(), 'starhive-peer-orch-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+
+    const server = await startServer((req, res) => {
+      if (req.url?.startsWith('/repos/org/starhive/releases?')) {
+        res.setHeader('content-type', 'application/json')
+        res.end(
+          JSON.stringify([
+            {
+              tag_name: 'v0.31.0',
+              name: 'v0.31.0',
+              body: '',
+              html_url: 'https://github.com/org/starhive/releases/tag/v0.31.0',
+              published_at: '2026-12-03T08:00:00Z',
+              draft: false,
+              prerelease: false,
+              assets: [
+                {
+                  name: `starhive-broker-0.31.0-${hostPlatform}.tgz`,
+                  size: 100,
+                  url: `${server.url}/a.tgz`,
+                  browser_download_url: `${server.url}/a.tgz`,
+                },
+                {
+                  name: `starhive-broker-0.31.0-${hostPlatform}.manifest.json`,
+                  size: 100,
+                  url: `${server.url}/a.json`,
+                  browser_download_url: `${server.url}/a.json`,
+                },
+                {
+                  name: `starhive-broker-0.31.0-${hostPlatform}.manifest.sig`,
+                  size: 100,
+                  url: `${server.url}/a.sig`,
+                  browser_download_url: `${server.url}/a.sig`,
+                },
+              ],
+            },
+          ]),
+        )
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+
+    const svc = new BrokerDirectReleaseService({ root, logger: silentLogger })
+    cleanups.push(() => svc.stop())
+    await svc.updateSource({ repo: 'org/starhive', apiBaseUrl: server.url, enabled: true })
+    await svc.sync()
+
+    const callOrder: string[] = []
+    let failMode: 'conflict' | 'disconnect' | 'ok' = 'conflict'
+    const transport: PeerAutoUpdateTransport = {
+      listRemoteOnlineSummaries: () => [
+        makeSummary({ deviceId: 'dev-peer-a', version: '0.29.0' }),
+        makeSummary({ deviceId: 'dev-peer-b', version: '0.31.0' }), // already latest
+      ],
+      dispatchDirectUpdate: async deviceId => {
+        callOrder.push(`peer:${deviceId}`)
+        if (failMode === 'conflict') throw new UpdateInProgressError('peer-self-upd')
+        if (failMode === 'disconnect') {
+          const err = new Error('offline') as Error & { code: string }
+          err.code = 'BROKER_DISCONNECTED'
+          throw err
+        }
+      },
+      notifyUpdateStatus: () => {},
+    }
+
+    const fakeUpdater = {
+      start: vi.fn(() => 'started' as const),
+      startDirect: vi.fn(() => {
+        callOrder.push('self')
+        return 'started' as const
+      }),
+      isUpdating: () => false,
+      activeUpdateId: () => null,
+    }
+
+    const ctrl = new BrokerAutoUpdateController({
+      selfDeviceId: 'dev-admin',
+      getSelfSummary: () => makeSummary({ deviceId: 'dev-admin', version: '0.29.0' }),
+      directReleases: svc,
+      updater: fakeUpdater,
+      getPeerTransport: () => transport,
+      logger: silentLogger,
+    })
+    cleanups.push(() => ctrl.close())
+
+    await svc.setAutoUpdate('dev-peer-a', true)
+    await svc.setAutoUpdate('dev-peer-b', true)
+    await svc.setAutoUpdate('dev-admin', true)
+    await ctrl.evaluate('conflict-check')
+
+    // 远端优先于本机；CONFLICT 不记录失败也不跳过该版本
+    expect(callOrder[0]).toBe('peer:dev-peer-a')
+    expect(callOrder).toContain('self')
+    expect(svc.listUpdates({ target: 'dev-peer-a' })).toHaveLength(0)
+    expect(svc.isVersionSkipped('dev-peer-a', '0.31.0')).toBe(false)
+
+    // 临时断连不拉黑版本，重连后可重新派发成功
+    failMode = 'disconnect'
+    await ctrl.evaluate('disconnect-check')
+    expect(svc.isVersionSkipped('dev-peer-a', '0.31.0')).toBe(false)
+
+    failMode = 'ok'
+    await ctrl.evaluate('reconnect-check')
+    expect(svc.listUpdates({ target: 'dev-peer-a', status: 'running' })).toHaveLength(1)
+  })
+})
+
+describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () => {
+  it('propagates release.source + release.auto_update over NS2 and auto-updates worker node without manual trigger', async () => {
+    const hostPlatform = normalizePlatform(process.platform, process.arch)!
+    const baseDir = mkdtempSync(join(tmpdir(), 'starhive-zh-auto-e2e-'))
+    cleanups.push(() => rmSync(baseDir, { recursive: true, force: true }))
+    const rootAdmin = join(baseDir, 'admin')
+    const rootWorker = join(baseDir, 'worker')
+    const webDir = join(baseDir, 'web')
+    mkdirSync(webDir, { recursive: true })
+    writeFileSync(join(webDir, 'index.html'), '<!doctype html><title>test</title>\n')
+
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString()
+    await addTrustKey(rootWorker, pubPem)
+    mkdirSync(join(rootWorker, 'releases', '0.29.0'), { recursive: true })
+    writeFileSync(join(rootWorker, 'releases', '0.29.0', 'main.mjs'), 'export {}\n')
+    symlinkSync('releases/0.29.0', join(rootWorker, 'current'))
+
+    const rel = await createSignedBrokerRelease({
+      version: '0.32.0',
+      platform: hostPlatform,
+      privateKey,
+    })
+
+    const ghServer = await startServer((req, res) => {
+      if (req.url?.startsWith('/repos/grassX1998/starhive/releases?')) {
+        res.setHeader('content-type', 'application/json')
+        res.end(
+          JSON.stringify([
+            {
+              tag_name: 'v0.32.0',
+              name: 'v0.32.0',
+              body: 'Auto-update E2E',
+              html_url: 'https://github.com/grassX1998/starhive/releases/tag/v0.32.0',
+              published_at: '2026-12-03T08:00:00Z',
+              draft: false,
+              prerelease: false,
+              assets: [
+                {
+                  name: `starhive-broker-0.32.0-${hostPlatform}.tgz`,
+                  size: rel.tgzBuf.byteLength,
+                  url: `${ghServer.url}/dl/broker.tgz`,
+                  browser_download_url: `${ghServer.url}/dl/broker.tgz`,
+                },
+                {
+                  name: `starhive-broker-0.32.0-${hostPlatform}.manifest.json`,
+                  size: rel.manifestBytes.byteLength,
+                  url: `${ghServer.url}/dl/broker.manifest.json`,
+                  browser_download_url: `${ghServer.url}/dl/broker.manifest.json`,
+                },
+                {
+                  name: `starhive-broker-0.32.0-${hostPlatform}.manifest.sig`,
+                  size: rel.sigBase64.length,
+                  url: `${ghServer.url}/dl/broker.manifest.sig`,
+                  browser_download_url: `${ghServer.url}/dl/broker.manifest.sig`,
+                },
+              ],
+            },
+          ]),
+        )
+        return
+      }
+      if (req.url === '/dl/broker.tgz') return res.end(rel.tgzBuf)
+      if (req.url === '/dl/broker.manifest.json') return res.end(rel.manifestBytes)
+      if (req.url === '/dl/broker.manifest.sig') return res.end(rel.sigBase64)
+      res.statusCode = 404
+      res.end()
+    })
+
+    const { runtime: adminWs } = WorkspaceRuntime.initRoot({
+      root: rootAdmin,
+      deviceId: 'dev-admin',
+      label: 'admin-node',
+      webPassphrase: 'test-passphrase-1234',
+    })
+    const workerIdentity = generateDeviceIdentity('dev-worker')
+    const { snapshot: workerSnapshot } = await adminWs.approveDevice({
+      deviceId: workerIdentity.deviceId,
+      signPubKey: workerIdentity.sign.pubKey,
+      boxPubKey: workerIdentity.box.pubKey,
+      role: 'untrusted',
+      label: 'worker-node',
+    })
+    WorkspaceRuntime.importSnapshot({
+      root: rootWorker,
+      identity: workerIdentity,
+      snapshot: workerSnapshot,
+    })
+    await adminWs.putConfig('release.source', {
+      enabled: true,
+      repo: 'grassX1998/starhive',
+      apiBaseUrl: ghServer.url,
+      pollIntervalMs: 60_000,
+      includePrerelease: false,
+    })
+    await adminWs.putConfig('release.auto_update', {
+      gateway: false,
+      devices: { 'dev-worker': true },
+    })
+    adminWs.close()
+
+    const portMap = new Map<string, number>()
+    let workerExitCode: number | null = null
+
+    const workerBroker = new BrokerClient({
+      credentials: { deviceId: 'dev-worker', deviceSecret: '', gatewayUrl: '' },
+      gatewayUrl: '',
+      tmuxSocket: `starhive-au-w-${Date.now()}`,
+      root: rootWorker,
+      hostname: 'worker-node',
+      os: process.platform,
+      arch: process.arch,
+      version: '0.29.0',
+      toolsDetector: async () => ({ codex: false, claude: false }),
+      tailnetDetector: async () => ({ ip: '127.0.0.1', name: 'worker-node' }),
+      updaterTimeouts: { drainMs: 500, downloadMs: 5_000, flushMs: 5 },
+      updaterExit: code => {
+        workerExitCode = code
+      },
+      mesh: {
+        zeroHub: true,
+        peerEnabled: true,
+        peerPort: 0,
+        peerHosts: ['127.0.0.1'],
+        webSupported: false,
+        releaseAutoCheck: true,
+        releaseInitialDelayMs: 30,
+        workspaceAntiEntropyMs: 150,
+        resolvePeerEndpoint: entry => {
+          const p = portMap.get(entry.deviceId)
+          return p !== undefined ? { host: '127.0.0.1', port: p } : null
+        },
+      },
+    })
+    cleanups.push(() => workerBroker.stop())
+
+    const adminBroker = new BrokerClient({
+      credentials: { deviceId: 'dev-admin', deviceSecret: '', gatewayUrl: '' },
+      gatewayUrl: '',
+      tmuxSocket: `starhive-au-a-${Date.now()}`,
+      root: rootAdmin,
+      hostname: 'admin-node',
+      os: process.platform,
+      arch: process.arch,
+      version: '0.29.0',
+      toolsDetector: async () => ({ codex: false, claude: false }),
+      tailnetDetector: async () => ({ ip: '127.0.0.1', name: 'admin-node' }),
+      mesh: {
+        zeroHub: true,
+        peerEnabled: true,
+        peerPort: 0,
+        peerHosts: ['127.0.0.1'],
+        webSupported: true,
+        webEnabled: true,
+        webBind: 'loopback',
+        webPort: 0,
+        webDir,
+        releaseAutoCheck: true,
+        releaseInitialDelayMs: 30,
+        workspaceAntiEntropyMs: 150,
+        resolvePeerEndpoint: entry => {
+          const p = portMap.get(entry.deviceId)
+          return p !== undefined ? { host: '127.0.0.1', port: p } : null
+        },
+      },
+    })
+    cleanups.push(() => adminBroker.stop())
+
+    workerBroker.start()
+    portMap.set('dev-worker', await workerBroker.startPeerServer())
+    adminBroker.start()
+    portMap.set('dev-admin', await adminBroker.startPeerServer())
+    await adminBroker.activePeerPool!.ensureConnected('dev-worker', 5_000)
+
+    // 无需任何手动点击：自动检查 + 自动更新应自动把 worker 节点升级至 0.32.0 并 exit(75)
+    await waitFor(() => workerExitCode === 75, 10_000)
+    expect(readlinkSync(join(rootWorker, 'current'))).toBe('releases/0.32.0')
+  }, 20_000)
+})

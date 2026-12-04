@@ -6,7 +6,7 @@ import type { DeviceGroups } from '../../state/workspaceState'
 import { readChatSeenSeqRecord } from '../chat/chatCache'
 import { resolveSubtasksForParent, type ParentSubtaskRollup } from '../../state/subtaskGraph'
 
-export type SidebarTab = 'devices' | 'tasks'
+export type SidebarTab = 'devices' | 'hosts' | 'tasks'
 export type TaskQueueScope = 'tasks' | 'all'
 export type TaskQueueBucket = 'attention' | 'finished' | 'running' | 'offline'
 export type TaskAttentionKind = 'waiting' | 'subtask_attention' | 'ci_failed'
@@ -71,7 +71,9 @@ export function hotkeyIdForChat(projectKey: string, chatId: string): string {
 
 export function readSidebarTab(): SidebarTab {
   try {
-    return localStorage.getItem(SIDEBAR_TAB_KEY) === 'tasks' ? 'tasks' : 'devices'
+    const raw = localStorage.getItem(SIDEBAR_TAB_KEY)
+    if (raw === 'tasks' || raw === 'hosts') return raw
+    return 'devices'
   } catch {
     return 'devices'
   }

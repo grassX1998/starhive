@@ -24,6 +24,7 @@ import type { ActiveSelection, DeviceGroups, WorkspaceState } from '../../state/
 import { Button, IconButton } from '../../ui'
 import { DeviceIcon } from '../DeviceIcon'
 import type { ProjectMark } from '../ProjectStatusDot'
+import { writeHostSeenSeq, type HostQueueItem } from './hostAgentQueue'
 import { SidebarDeviceMarker } from './SidebarDeviceMarker'
 import { SidebarProjectItem } from './SidebarProjectItem'
 
@@ -52,6 +53,8 @@ export interface SidebarDeviceNodeProps {
   canWrite: boolean
   active: ActiveSelection
   projectMarks: Record<string, ProjectMark[]>
+  deviceHostItem?: HostQueueItem
+  projectHostItems?: Record<string, HostQueueItem>
   projectChats?: Record<string, ChatSummary[]>
   workspaces?: Record<string, WorkspaceState>
   projectOpen: Record<string, boolean>
@@ -99,6 +102,9 @@ export function SidebarDeviceNode(props: SidebarDeviceNodeProps): ReactNode {
 
   const handleActivateDeviceRow = (): void => {
     props.onClearNew()
+    if (props.deviceHostItem !== undefined && props.deviceHostItem.summary.lastSeq > 0) {
+      writeHostSeenSeq(props.deviceHostItem.seenKey, props.deviceHostItem.summary.lastSeq)
+    }
     if (props.onActivateDevice !== undefined) {
       if (!isOpen) props.onToggleDevice()
       props.onActivateDevice()
@@ -106,6 +112,10 @@ export function SidebarDeviceNode(props: SidebarDeviceNodeProps): ReactNode {
       props.onToggleDevice()
     }
   }
+
+  const devHost = props.deviceHostItem
+  const devHostActionTotal =
+    (devHost?.summary.pendingDecisionsCount ?? 0) + (devHost?.summary.pendingProposalsCount ?? 0)
 
   return (
     <div>
@@ -139,6 +149,21 @@ export function SidebarDeviceNode(props: SidebarDeviceNodeProps): ReactNode {
         </button>
         <DeviceIcon device={device} connection={props.connection} />
         <span className="lbl">{device.hostname}</span>
+        {devHostActionTotal > 0 ? (
+          <span className="hq-pill warn dev-host-pill" title={`设备 Host Agent：${devHostActionTotal} 项待处理`}>
+            {devHostActionTotal} 待处理
+          </span>
+        ) : devHost?.hasError ? (
+          <span className="hq-pill err dev-host-pill" title="设备 Host Agent 执行异常">
+            Host 异常
+          </span>
+        ) : devHost?.unread ? (
+          <span className="hq-pill run dev-host-pill" title="设备 Host Agent 有新回复">
+            新回复
+          </span>
+        ) : devHost?.isRunning ? (
+          <span className="spin muted dev-host-pill" title="设备 Host Agent 思考中" />
+        ) : null}
         <SidebarDeviceMarker
           device={device}
           connection={props.connection}
@@ -213,6 +238,9 @@ export function SidebarDeviceNode(props: SidebarDeviceNodeProps): ReactNode {
                   selected={selected}
                   duplicate={(basenames.get(name) ?? 0) > 1}
                   marks={props.projectMarks[item.key] ?? []}
+                  {...(props.projectHostItems?.[item.key] !== undefined
+                    ? { hostItem: props.projectHostItems[item.key]! }
+                    : {})}
                   chats={props.projectChats?.[item.key] ?? []}
                   expanded={props.projectOpen[item.key] === true}
                   activeChatId={props.workspaces?.[item.key]?.activeChatId ?? null}

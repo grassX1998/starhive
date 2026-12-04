@@ -1,6 +1,7 @@
 import type {
   ChatSummary,
   DeviceSummary,
+  HostAgentSummary,
   SessionInfo,
   UpdateRecord,
 } from '@starhive/protocol'
@@ -22,8 +23,17 @@ import {
   writeChatSeenSeq,
 } from './chat/chatCache'
 import type { ProjectMark } from './ProjectStatusDot'
+import {
+  isHostItemSelected,
+  readHostSeenSeq,
+  seedHostSeenBaseline,
+  selectSidebarHostQueue,
+  subscribeHostSeenSeq,
+  writeHostSeenSeq,
+} from './sidebar/hostAgentQueue'
 import { latestUpdateFor } from './sidebar/SidebarDeviceMarker'
 import { SidebarDeviceNode } from './sidebar/SidebarDeviceNode'
+import { SidebarHostQueue } from './sidebar/SidebarHostQueue'
 import { SidebarTaskQueue } from './sidebar/SidebarTaskQueue'
 import {
   readSidebarTab,
@@ -59,6 +69,7 @@ export interface SidebarProps {
   projectMarks: Record<string, ProjectMark[]>
   projectChats?: Record<string, ChatSummary[]>
   deviceChats?: Record<string, ChatSummary[]>
+  hostAgentsByDevice?: Record<string, HostAgentSummary[]>
   loadedChatDevices?: ReadonlySet<string>
   workspaces?: Record<string, WorkspaceState>
   projectOrder: string[]
@@ -107,10 +118,12 @@ export function Sidebar(props: SidebarProps): ReactNode {
   const [localSidebarTab, setLocalSidebarTab] = useState<SidebarTab>(() => readSidebarTab())
   const [localTaskScope, setLocalTaskScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
   const [seenVersion, setSeenVersion] = useState(0)
+  const [hostSeenVersion, setHostSeenVersion] = useState(0)
   const sidebarTab = props.sidebarTab ?? localSidebarTab
   const taskScope = props.taskQueueScope ?? localTaskScope
 
   useEffect(() => subscribeChatSeenSeq(() => setSeenVersion(version => version + 1)), [])
+  useEffect(() => subscribeHostSeenSeq(() => setHostSeenVersion(version => version + 1)), [])
 
   const activeChatKey = useMemo(() => {
     if (props.active?.type !== 'project') return null
@@ -147,6 +160,31 @@ export function Sidebar(props: SidebarProps): ReactNode {
     if (props.onTaskQueueScopeChange !== undefined) props.onTaskQueueScopeChange(next)
     else setLocalTaskScope(next)
   }
+
+  const hostQueue = useMemo(
+    () =>
+      selectSidebarHostQueue({
+        groups: props.groups,
+        ...(props.hostAgentsByDevice === undefined
+          ? {}
+          : { hostAgentsByDevice: props.hostAgentsByDevice }),
+        active: props.active,
+        ...(props.workspaces === undefined ? {} : { workspaces: props.workspaces }),
+      }),
+    [hostSeenVersion, props.active, props.groups, props.hostAgentsByDevice, props.workspaces],
+  )
+
+  useEffect(() => {
+    for (const item of hostQueue.items) {
+      if (isHostItemSelected(item, props.active, props.workspaces)) {
+        if (item.summary.lastSeq > 0) writeHostSeenSeq(item.seenKey, item.summary.lastSeq)
+        continue
+      }
+      if (readHostSeenSeq(item.seenKey) === null) {
+        seedHostSeenBaseline(item.seenKey, item.summary.lastSeq)
+      }
+    }
+  }, [hostQueue.items, props.active, props.workspaces])
 
   const taskQueue = useMemo(
     () =>
@@ -238,7 +276,10 @@ export function Sidebar(props: SidebarProps): ReactNode {
         onKeyDown={event => {
           if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
           event.preventDefault()
-          const next: SidebarTab = sidebarTab === 'devices' ? 'tasks' : 'devices'
+          const order: readonly SidebarTab[] = ['devices', 'hosts', 'tasks']
+          const idx = order.indexOf(sidebarTab)
+          const step = event.key === 'ArrowRight' ? 1 : -1
+          const next = order[(idx + step + order.length) % order.length]!
           setSidebarTab(next)
           event.currentTarget
             .querySelector<HTMLButtonElement>(`#sidebar-tab-${next}`)
@@ -267,6 +308,31 @@ export function Sidebar(props: SidebarProps): ReactNode {
         <button
           type="button"
           role="tab"
+          id="sidebar-tab-hosts"
+          aria-selected={sidebarTab === 'hosts'}
+          aria-controls="sidebar-panel-hosts"
+          tabIndex={sidebarTab === 'hosts' ? 0 : -1}
+          className={`side-tab${sidebarTab === 'hosts' ? ' on' : ''}`}
+          onClick={() => setSidebarTab('hosts')}
+        >
+          <span>Host</span>
+          {hostQueue.actionCount > 0 ? (
+            <span className="tq-badge warn" title={`${hostQueue.actionCount} 个 Host Agent 待拍板或审阅`}>
+              {hostQueue.actionCount}
+            </span>
+          ) : hostQueue.respondCount > 0 ? (
+            <span className="tq-badge unread" title={`${hostQueue.respondCount} 个 Host Agent 有新回复或异常`}>
+              {hostQueue.respondCount}
+            </span>
+          ) : hostQueue.runningCount > 0 ? (
+            <span className="tq-cnt" title={`${hostQueue.runningCount} 个 Host Agent 思考中`}>
+              {hostQueue.runningCount}
+            </span>
+          ) : null}
+        </button>
+        <button
+          type="button"
+          role="tab"
           id="sidebar-tab-tasks"
           aria-selected={sidebarTab === 'tasks'}
           aria-controls="sidebar-panel-tasks"
@@ -289,6 +355,25 @@ export function Sidebar(props: SidebarProps): ReactNode {
         </button>
       </div>
       <div className="side-body">
+        <div
+          id="sidebar-panel-hosts"
+          role="tabpanel"
+          aria-labelledby="sidebar-tab-hosts"
+          className="side-panel"
+          hidden={sidebarTab !== 'hosts'}
+        >
+          <SidebarHostQueue
+            queue={hostQueue}
+            active={props.active}
+            {...(props.workspaces === undefined ? {} : { workspaces: props.workspaces })}
+            now={props.now}
+            {...(props.onActivateDevice === undefined
+              ? {}
+              : { onActivateDevice: props.onActivateDevice })}
+            onActivateProject={props.onActivateProject}
+            onSwitchToDevices={() => setSidebarTab('devices')}
+          />
+        </div>
         <div
           id="sidebar-panel-tasks"
           role="tabpanel"
@@ -365,6 +450,10 @@ export function Sidebar(props: SidebarProps): ReactNode {
                   canWrite={props.canWrite}
                   active={props.active}
                   projectMarks={props.projectMarks}
+                  {...(hostQueue.byDeviceId[device.deviceId] !== undefined
+                    ? { deviceHostItem: hostQueue.byDeviceId[device.deviceId]! }
+                    : {})}
+                  projectHostItems={hostQueue.byProjectKey}
                   {...(props.projectChats === undefined
                     ? {}
                     : { projectChats: props.projectChats })}

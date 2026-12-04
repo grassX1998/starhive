@@ -3,6 +3,7 @@ import type {
   AgentConfigDeviceStatus,
   AgentConfigSecretStatus,
   EngineStatusMap,
+  WorkspaceRole,
 } from '@starhive/protocol'
 import { validateAgentConfig } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -22,6 +23,7 @@ export interface AgentConfigController {
   saved: AgentConfig | undefined
   secrets: Record<string, AgentConfigSecretStatus>
   deviceStatus: Record<string, AgentConfigDeviceStatus>
+  deviceRoles: Record<string, WorkspaceRole>
   liveEngines: Record<string, EngineStatusMap>
   changes: string[]
   dirty: boolean
@@ -63,6 +65,7 @@ export function useAgentConfig(options: UseAgentConfigOptions): AgentConfigContr
   const [saved, setSaved] = useState<AgentConfig | undefined>(undefined)
   const [secrets, setSecrets] = useState<Record<string, AgentConfigSecretStatus>>({})
   const [deviceStatus, setDeviceStatus] = useState<Record<string, AgentConfigDeviceStatus>>({})
+  const [deviceRoles, setDeviceRoles] = useState<Record<string, WorkspaceRole>>({})
   const [liveEngines, setLiveEngines] = useState<Record<string, EngineStatusMap>>({})
   const [saving, setSaving] = useState(false)
 
@@ -107,6 +110,25 @@ export function useAgentConfig(options: UseAgentConfigOptions): AgentConfigContr
   useEffect(() => {
     void reload({ replaceDraft: true })
   }, [reload])
+
+  useEffect(() => {
+    if (api.getWorkspaceStatus === undefined) return undefined
+    let active = true
+    void api
+      .getWorkspaceStatus()
+      .then(ws => {
+        if (!active) return
+        const roles: Record<string, WorkspaceRole> = {}
+        for (const member of ws.members) {
+          if (!member.revoked) roles[member.deviceId] = member.role
+        }
+        setDeviceRoles(roles)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [api])
 
   const reloadRef = useRef(reload)
   reloadRef.current = reload
@@ -230,6 +252,7 @@ export function useAgentConfig(options: UseAgentConfigOptions): AgentConfigContr
     saved,
     secrets,
     deviceStatus,
+    deviceRoles,
     liveEngines,
     changes,
     dirty,

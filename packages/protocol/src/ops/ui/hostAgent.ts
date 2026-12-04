@@ -29,11 +29,12 @@ import {
   hostAgentProposalRejectResponseSchema,
   hostAgentProposalsListBodySchema,
   hostAgentProposalsListResponseSchema,
-  hostAgentSendBodySchema,
+  hostAgentSendBodyObjectSchema,
   hostAgentSendResponseSchema,
   hostAgentSubscribeBodySchema,
   hostAgentSubscribeResponseSchema,
   hostAgentUnsubscribeBodySchema,
+  validateHostAgentSendBody,
   type HostAgentCompressResponse,
   type HostAgentConfigureResponse,
   type HostAgentCronListResponse,
@@ -58,7 +59,9 @@ export const uiHostAgentConfigureBodySchema = withDeviceId(hostAgentConfigureBod
 export const uiHostAgentSubscribeBodySchema = withDeviceId(hostAgentSubscribeBodySchema)
 export const uiHostAgentUnsubscribeBodySchema = withDeviceId(hostAgentUnsubscribeBodySchema)
 export const uiHostAgentHistoryBodySchema = withDeviceId(hostAgentHistoryBodySchema)
-export const uiHostAgentSendBodySchema = withDeviceId(hostAgentSendBodySchema)
+export const uiHostAgentSendBodySchema = hostAgentSendBodyObjectSchema
+  .extend({ deviceId: nonEmptyStringSchema })
+  .superRefine(validateHostAgentSendBody)
 export const uiHostAgentAbortBodySchema = withDeviceId(hostAgentAbortBodySchema)
 export const uiHostAgentCompressBodySchema = withDeviceId(hostAgentCompressBodySchema)
 export const uiHostAgentProposalsListBodySchema = withDeviceId(hostAgentProposalsListBodySchema)
