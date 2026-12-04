@@ -82,7 +82,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   }, [menuOpen])
 
   const conn = props.connection
-  const isRunning = state.summary?.turnState === 'running'
+  const isRunning = ready && state.summary?.turnState === 'running'
   const actionDisabled = !ready || state.loading || state.busyAction || state.unsupported
   const pendingDecisions = state.board?.pendingDecisions ?? []
   const pendingProposals = state.proposals.filter(item => item.status === 'pending')
@@ -340,7 +340,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               )
             })}
 
-            {state.streamingText || state.liveTools.length > 0 ? (
+            {isRunning || state.streamingText || state.liveTools.length > 0 ? (
               <div className={styles.msgAssistant} data-testid="host-agent-streaming">
                 {state.liveTools.length > 0 ? (
                   <div className={styles.toolList}>

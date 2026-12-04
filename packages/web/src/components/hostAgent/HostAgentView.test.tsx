@@ -325,4 +325,109 @@ describe('HostAgentView', () => {
     fireEvent.click(screen.getByRole('button', { name: '查看版本与更新' }))
     expect(onOpenUpdates).toHaveBeenCalledTimes(1)
   })
+
+  it('Broker 重启重连后自动清理残留流式气泡并同步最新回复与恢复中状态', async () => {
+    let phase: 'initial' | 'recovered_idle' | 'recovered_running' = 'initial'
+    const mock = createMockConnection({
+      subscribeImpl: async (_deviceId, scope) => ({
+        hostId: 'project:abc',
+        summary: {
+          hostId: 'project:abc',
+          scope,
+          title: 'starhive · Host Agent',
+          turnState: phase === 'recovered_running' ? ('running' as const) : ('idle' as const),
+          modelSelection: {},
+          resolvedProviderId: 'magpie',
+          resolvedModel: 'claude-sonnet-4-5',
+          activeTasksCount: 0,
+          pendingDecisionsCount: 0,
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+          compression: {
+            estimatedTokens: 1200,
+            softBudgetTokens: 14000,
+            hardBudgetTokens: 24000,
+            compressedSpans: 0,
+            prunedToolResults: 0,
+            archiveDigestCount: 0,
+            memoryBytes: 0,
+          },
+          lastSeq: phase === 'recovered_idle' ? 2 : 1,
+          updatedAt: '2026-04-20T00:00:00.000Z',
+        },
+        board: {
+          generatedAt: '2026-04-20T00:00:00.000Z',
+          scope,
+          activeTasks: [],
+          pendingDecisions: [],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        },
+        entries:
+          phase === 'recovered_idle'
+            ? [
+                { seq: 1, at: '2026-04-20T00:00:00.000Z', kind: 'user', text: '汇报状态' },
+                {
+                  seq: 2,
+                  at: '2026-04-20T00:00:05.000Z',
+                  kind: 'assistant',
+                  text: '重启恢复后已全部完成。',
+                  origin: 'user',
+                },
+              ]
+            : [{ seq: 1, at: '2026-04-20T00:00:00.000Z', kind: 'user', text: '汇报状态' }],
+      }),
+    })
+
+    render(
+      <HostAgentView
+        variant="column"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={PROJECT_SCOPE}
+        title="starhive"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(mock.hostAgent.subscribe).toHaveBeenCalledTimes(1))
+
+    // 模拟断线前正在输出流式内容与工具调用
+    mock.emit({
+      type: 'host-agent-event',
+      deviceId: 'dev-1',
+      hostId: 'project:abc',
+      scope: PROJECT_SCOPE,
+      event: { type: 'turn_start', origin: 'user' },
+    })
+    mock.emit({
+      type: 'host-agent-event',
+      deviceId: 'dev-1',
+      hostId: 'project:abc',
+      scope: PROJECT_SCOPE,
+      event: { type: 'text_delta', delta: '断线前的半截流式输出…' },
+    })
+    await waitFor(() => expect(screen.getByText('断线前的半截流式输出…')).toBeTruthy())
+
+    // 模拟 Broker 重启后仍在自动续跑（turnState === 'running'）：应清掉旧残片并显示正在处理占位
+    phase = 'recovered_running'
+    mock.emit({ type: 'state', state: 'open' })
+    await waitFor(() => expect(mock.hostAgent.subscribe).toHaveBeenCalledTimes(2))
+    await waitFor(() => {
+      expect(screen.queryByText('断线前的半截流式输出…')).toBeNull()
+      expect(screen.getByTestId('host-agent-streaming')).toBeTruthy()
+      expect(screen.getByText('正在处理…')).toBeTruthy()
+    })
+
+    // 模拟再次重连时后端已恢复完成（turnState === 'idle'）：应清空流式气泡并显示落盘最终回复
+    phase = 'recovered_idle'
+    mock.emit({ type: 'state', state: 'open' })
+    await waitFor(() => expect(mock.hostAgent.subscribe).toHaveBeenCalledTimes(3))
+    await waitFor(() => {
+      expect(screen.queryByTestId('host-agent-streaming')).toBeNull()
+      expect(screen.getByText('重启恢复后已全部完成。')).toBeTruthy()
+    })
+  })
 })

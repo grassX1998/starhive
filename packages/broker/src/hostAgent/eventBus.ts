@@ -38,7 +38,7 @@ interface PendingBucket {
   scope: HostAgentScope
   events: HostControlEvent[]
   seenDedupeKeys: Set<string>
-  timer: NodeJS.Timeout
+  timer: NodeJS.Timeout | null
 }
 
 /**
@@ -51,6 +51,7 @@ export class HostEventBus {
   private readonly logger: Logger
   private readonly onFlush: (batch: HostEventBatch) => void | Promise<void>
   private readonly buckets = new Map<string, PendingBucket>()
+  private paused = false
   private stopped = false
 
   constructor(options: HostEventBusOptions) {
@@ -76,10 +77,13 @@ export class HostEventBus {
 
     const seenDedupeKeys = new Set<string>()
     if (event.dedupeKey !== undefined) seenDedupeKeys.add(event.dedupeKey)
-    const timer = setTimeout(() => {
-      this.flushNow(hostId)
-    }, this.windowMs)
-    if (typeof timer.unref === 'function') timer.unref()
+    let timer: NodeJS.Timeout | null = null
+    if (!this.paused) {
+      timer = setTimeout(() => {
+        this.flushNow(hostId)
+      }, this.windowMs)
+      if (typeof timer.unref === 'function') timer.unref()
+    }
 
     this.buckets.set(hostId, {
       scope: event.scope,
@@ -89,12 +93,23 @@ export class HostEventBus {
     })
   }
 
+  /** 进入排空期：暂停新/已有防抖定时器触发唤醒，继续收容事件等待持久化落盘。 */
+  pause(): void {
+    this.paused = true
+    for (const bucket of this.buckets.values()) {
+      if (bucket.timer !== null) {
+        clearTimeout(bucket.timer)
+        bucket.timer = null
+      }
+    }
+  }
+
   flushNow(hostId: string): void {
     const bucket = this.buckets.get(hostId)
     if (bucket === undefined) return
-    clearTimeout(bucket.timer)
+    if (bucket.timer !== null) clearTimeout(bucket.timer)
     this.buckets.delete(hostId)
-    if (this.stopped || bucket.events.length === 0) return
+    if (this.stopped || this.paused || bucket.events.length === 0) return
     void Promise.resolve(
       this.onFlush({
         hostId,
@@ -106,12 +121,23 @@ export class HostEventBus {
     })
   }
 
-  stop(): void {
+  /** 停止事件总线并返回尚未 flush 的所有防抖批次，供停机前原子落盘。 */
+  drainAndStop(): HostEventBatch[] {
     this.stopped = true
-    for (const bucket of this.buckets.values()) {
-      clearTimeout(bucket.timer)
+    this.paused = true
+    const batches: HostEventBatch[] = []
+    for (const [hostId, bucket] of this.buckets) {
+      if (bucket.timer !== null) clearTimeout(bucket.timer)
+      if (bucket.events.length > 0) {
+        batches.push({ hostId, scope: bucket.scope, events: [...bucket.events] })
+      }
     }
     this.buckets.clear()
+    return batches
+  }
+
+  stop(): void {
+    this.drainAndStop()
   }
 }
 

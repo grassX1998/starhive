@@ -221,6 +221,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   })
   let chatRef: ChatManager | null = null
   let scmRef: ScmManager | null = null
+  let hostAgentRef: HostAgentManager | null = null
   const git = createGitManager({
     env: toolsEnv,
     home,
@@ -272,6 +273,10 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
               terminal.closeAll(reason, opts)
               params.closeAllSessionTerminals?.(reason, opts)
             },
+          },
+          hostAgent: {
+            activeCount: () => hostAgentRef?.activeTurnCount() ?? 0,
+            drainAndFreeze: input => hostAgentRef?.drainAndStop(input) ?? Promise.resolve(),
           },
           ...(options.updaterTimeouts !== undefined ? { timeouts: options.updaterTimeouts } : {}),
           ...(options.updaterExit !== undefined ? { exit: options.updaterExit } : {}),
@@ -329,6 +334,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             }
             return params.request('agentConfig.blobGet', { sha256, offset, length })
           },
+          onApplied: () => hostAgentRef?.onAgentConfigApplied(),
           logger,
         })
   agentConfigRef = agentConfig
@@ -366,12 +372,9 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           canReport: () => params.hasFeature('usage.v1'),
           sendBatch: records => params.request('usage.report', { records }),
         })
-  let hostAgentRef: HostAgentManager | null = null
   const publishTaskRemoteStatus = (body: BrokerEvtBody<'task.remoteStatus'>): boolean => {
     hostAgentRef?.onTaskRemoteStatus(body.chatId, body.status)
-    const hubSent = hasScmV1(params.getNegotiated())
-      ? params.sendEvent('task.remoteStatus', body)
-      : false
+    const hubSent = hasScmV1(params.getNegotiated()) ? params.sendEvent('task.remoteStatus', body) : false
     const peerSent = params.onFanoutTaskRemoteStatus?.(body) ?? false
     return hubSent || peerSent
   }

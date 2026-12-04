@@ -92,6 +92,11 @@ export interface UpdaterSink {
   failed(body: BrokerEvtBody<'update.failed'>): void
 }
 
+export interface UpdaterHostAgentDrain {
+  activeCount(): number
+  drainAndFreeze(input: { timeoutMs: number; reason: 'broker_updating'; onProgress?: (detail: string) => void }): Promise<void>
+}
+
 export interface UpdaterOptions {
   root: string
   gatewayUrl: string
@@ -99,16 +104,14 @@ export interface UpdaterOptions {
   send: UpdaterSink
   exec: Pick<ExecManager, 'activeCount' | 'killAll'>
   terminal: Pick<TerminalManager, 'closeAll'>
-  /** 钉扎的 gateway CA PEM（state/gateway-ca.pem）；https 制品下载严格校验。 */
+  /** 可选：Host Agent 排空与断点冻结钩子（与 exec 共享 drainMs 预算）。 */
+  hostAgent?: UpdaterHostAgentDrain
   ca?: string
-  /** 本机平台；由 client 按 hello 的 os/arch 传出。缺省由 process.os/arch 推出。 */
   platform?: string
-  /** Zero-Hub 直连下载私有仓库 Release 资产时读取当前节点的 GitHub 访问令牌。 */
   getDirectReleaseToken?: () => string | undefined
   timeouts?: Partial<UpdaterTimeouts>
   logger?: Logger
   fetchImpl?: typeof fetch
-  /** 完成切换后的退出函数；默认 process.exit(75)，测试可注入。 */
   exit?: (code: number) => void
 }
 
@@ -376,11 +379,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
         },
       }
       try {
-        await Promise.all([
-          downloadOne(state.direct.manifestUrl, manifestPath, directOpts),
-          downloadOne(state.direct.tgzUrl, tgzPath, directOpts),
-          downloadOne(state.direct.sigUrl, sigPath, directOpts),
-        ])
+        await Promise.all([downloadOne(state.direct.manifestUrl, manifestPath, directOpts), downloadOne(state.direct.tgzUrl, tgzPath, directOpts), downloadOne(state.direct.sigUrl, sigPath, directOpts)])
       } catch (error) {
         throw new UpdateStepError('downloading', `direct download failed: ${describeError(error)}`)
       }
@@ -411,10 +410,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
         throw new UpdateStepError('downloading', 'manifest is not a valid artifact manifest')
       }
       const urls = brokerArtifactUrls(options.gatewayUrl, parsed.data.version, localPlatform)
-      await Promise.all([
-        downloadOne(urls.tgz, tgzPath),
-        downloadOne(urls.sig, sigPath),
-      ])
+      await Promise.all([downloadOne(urls.tgz, tgzPath), downloadOne(urls.sig, sigPath)])
     } catch (error) {
       if (error instanceof UpdateStepError) throw error
       throw new UpdateStepError('downloading', `download failed: ${describeError(error)}`)
@@ -538,19 +534,22 @@ export function createUpdater(options: UpdaterOptions): Updater {
   async function drain(state: UpdateState): Promise<void> {
     state.phase = 'draining'
     progress(state, 'draining')
-
+    const hostDrain = options.hostAgent
+      ?.drainAndFreeze({
+        timeoutMs: timeouts.drainMs,
+        reason: 'broker_updating',
+        onProgress: detail => progress(state, 'draining', detail),
+      })
+      .catch(error => { logger.warn(`hostAgent drain failed: ${describeError(error)}`) })
     const deadline = Date.now() + timeouts.drainMs
-    while (options.exec.activeCount() > 0 && Date.now() < deadline) {
-      await sleep(timeouts.pollMs)
+    while (options.exec.activeCount() > 0 && Date.now() < deadline) await sleep(timeouts.pollMs)
+    if (options.exec.activeCount() > 0) {
+      logger.info(`drain timeout (${timeouts.drainMs}ms), killing active execs`)
+      options.exec.killAll('killed')
+      const killDeadline = Date.now() + timeouts.killWaitMs
+      while (options.exec.activeCount() > 0 && Date.now() < killDeadline) await sleep(timeouts.pollMs)
     }
-    if (options.exec.activeCount() === 0) return
-
-    logger.info(`drain timeout (${timeouts.drainMs}ms), killing active execs`)
-    options.exec.killAll('killed')
-    const killDeadline = Date.now() + timeouts.killWaitMs
-    while (options.exec.activeCount() > 0 && Date.now() < killDeadline) {
-      await sleep(timeouts.pollMs)
-    }
+    await hostDrain
   }
 
   async function run(state: UpdateState): Promise<void> {

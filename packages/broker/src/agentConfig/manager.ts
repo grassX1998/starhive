@@ -78,6 +78,7 @@ export interface AgentConfigManagerOptions {
   system?: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'>
   /** 返回仍被未关闭对话引用的 configRev 集合；GC 不会删除这些 rev（跨 broker 重启生效）。 */
   pinnedRevs?: () => Promise<Iterable<number>> | Iterable<number>
+  onApplied?: () => void
   logger?: Logger
   /** 扫描结果与 scan blob 的有效期，默认 10 分钟。 */
   scanTtlMs?: number
@@ -253,6 +254,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
         secrets = incoming
         secretsSynced = true
         currentConfig = config
+        options.onApplied?.()
         return { deliveryId: body.deliveryId, rev, ok: true }
       }
 
@@ -323,6 +325,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       await gcRevs().catch(error => {
         logger.warn(`agent config gc failed: ${describeError(error)}`)
       })
+      options.onApplied?.()
       return { deliveryId: body.deliveryId, rev, ok: true }
     } catch (error) {
       await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined)

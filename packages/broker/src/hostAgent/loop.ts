@@ -32,6 +32,8 @@ export interface RunHostAgentLoopOptions {
   initialMessages: readonly LlmMessage[]
   tools: readonly HostToolDefinition[]
   signal: AbortSignal
+  /** 恢复续跑时若中断前已执行过写操作，强制物理禁止再次调用 mutation 工具。 */
+  disallowMutationTools?: boolean
   maxSteps?: number
   maxTokens?: number
   timeoutMs?: number
@@ -81,7 +83,12 @@ function accumulateUsage(total: HostAgentUsage, delta: HostAgentUsage): void {
   }
 }
 
-function isToolAllowed(def: HostToolDefinition, origin: HostTurnOrigin): boolean {
+function isToolAllowed(
+  def: HostToolDefinition,
+  origin: HostTurnOrigin,
+  disallowMutationTools = false,
+): boolean {
+  if (disallowMutationTools && def.resultKind === 'mutation') return false
   if (origin === 'user') return true
   return def.resultKind !== 'mutation' && def.allowInEventTurn
 }
@@ -96,13 +103,14 @@ export async function runHostAgentLoop(
   options: RunHostAgentLoopOptions,
 ): Promise<HostAgentLoopResult> {
   const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS
+  const disallowMutation = options.disallowMutationTools === true
   const toolMap = new Map<string, HostToolDefinition>()
   for (const tool of options.tools) {
     toolMap.set(tool.name, tool)
   }
 
   const toolSchemas = options.tools
-    .filter(tool => isToolAllowed(tool, options.origin))
+    .filter(tool => isToolAllowed(tool, options.origin, disallowMutation))
     .map(tool => ({
       name: tool.name,
       description: tool.description,
@@ -116,6 +124,18 @@ export async function runHostAgentLoop(
   const totalUsage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
   const finalTextParts: string[] = []
   let steps = 0
+  let hasExecutedMutation = false
+
+  const emitSnapshot = (extraStepText = ''): void => {
+    const parts =
+      extraStepText.trim().length > 0 ? [...finalTextParts, extraStepText.trim()] : finalTextParts
+    options.hooks?.onSnapshot?.({
+      stepsCompleted: steps,
+      partialText: parts.join('\n\n').trim(),
+      toolCalls: [...recordedCalls],
+      hasExecutedMutation,
+    })
+  }
 
   const buildResult = (aborted: boolean): HostAgentLoopResult => ({
     text: finalTextParts.join('\n\n').trim(),
@@ -123,6 +143,7 @@ export async function runHostAgentLoop(
     usage: totalUsage,
     steps,
     aborted,
+    hasExecutedMutation,
     newMessages,
   })
 
@@ -154,6 +175,7 @@ export async function runHostAgentLoop(
     } catch (error) {
       if (options.signal.aborted) {
         if (stepText.trim().length > 0) finalTextParts.push(stepText.trim())
+        emitSnapshot()
         return buildResult(true)
       }
       throw error
@@ -163,6 +185,7 @@ export async function runHostAgentLoop(
     if (response.text.trim().length > 0) {
       finalTextParts.push(response.text.trim())
     }
+    emitSnapshot()
 
     const normalizedCalls = response.toolCalls.map((call, idx) => ({
       ...call,
@@ -213,10 +236,16 @@ export async function runHostAgentLoop(
       if (def === undefined) {
         outputText = `拒绝执行：未知控制面工具 "${call.name}"`
         isError = true
-      } else if (!isToolAllowed(def, options.origin)) {
-        outputText = `权限拒绝：后台事件 Turn 不允许调用 "${call.name}"，请先向用户汇报并等待用户显式确认`
+      } else if (!isToolAllowed(def, options.origin, disallowMutation)) {
+        outputText = disallowMutation
+          ? `权限拒绝：本轮重启恢复已禁止重复执行写操作工具 "${call.name}"，请基于已完成结果汇总收尾`
+          : `权限拒绝：后台事件 Turn 不允许调用 "${call.name}"，请先向用户汇报并等待用户显式确认`
         isError = true
       } else {
+        if (def.resultKind === 'mutation') {
+          hasExecutedMutation = true
+          emitSnapshot()
+        }
         try {
           const execRes = await def.execute(call.input, {
             hostId: options.hostId,
@@ -242,6 +271,7 @@ export async function runHostAgentLoop(
         outputText: outputText.slice(0, MAX_TOOL_INPUT_HOOK_CHARS),
         ...(isError ? { isError: true } : {}),
       })
+      emitSnapshot()
       resultBlocks.push({
         callId: call.callId,
         name: call.name,

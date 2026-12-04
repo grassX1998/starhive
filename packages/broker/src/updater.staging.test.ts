@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { addTrustKey } from './trust.js'
 import { createUpdater } from './updater.js'
+import { HostAgentManager } from './hostAgent/manager.js'
+import { hostIdForScope } from './hostAgent/store.js'
 
 describe('updater atomic staging & env proxy password redaction', () => {
   const cleanups: Array<() => void> = []
@@ -141,5 +143,136 @@ describe('updater atomic staging & env proxy password redaction', () => {
     expect(failedEvents).toHaveLength(1)
     expect(failedEvents[0]!.detail).not.toContain('SuperSecretEnvPwd99')
     expect(failedEvents[0]!.detail).toContain('***')
+  })
+
+  it('drains active Host Agent turn before switching current and exiting 75', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-updater-host-drain-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+
+    const v1Dir = join(root, 'releases', '1.0.0')
+    mkdirSync(v1Dir, { recursive: true })
+    writeFileSync(join(v1Dir, 'main.mjs'), 'export {}\n')
+    switchCurrent({ root, to: 'releases/1.0.0', txnId: 'init' })
+
+    const keyPath = join(root, 'signing.key')
+    const key = await generateSigningKey(keyPath)
+    await addTrustKey(root, key.publicKeyPem)
+
+    const payloadDir = join(root, 'payload')
+    mkdirSync(payloadDir, { recursive: true })
+    writeFileSync(join(payloadDir, 'main.mjs'), 'export const version = "1.2.0"\n')
+
+    const platform = normalizePlatform(process.platform, process.arch) ?? 'linux-x64'
+    const tgzBytes = await packTarGz({ srcDir: payloadDir })
+    const manifestBytes = Buffer.from(
+      JSON.stringify({
+        name: '@starhive/broker',
+        version: '1.2.0',
+        platform,
+        protocol: { min: 1, max: 3 },
+        sha256: sha256Hex(tgzBytes),
+        node: '>=22.22.0',
+      }),
+      'utf8',
+    )
+    const sig = signManifest(manifestBytes, readFileSync(keyPath, 'utf8'))
+
+    let resolveTurn!: () => void
+    let markStarted!: () => void
+    const turnStarted = new Promise<void>(r => { markStarted = r })
+    const allowFinish = new Promise<void>(r => { resolveTurn = r })
+
+    const scope = { kind: 'project' as const, projectPath: '/workspace/demo' }
+    const hostAgent = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/demo'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({
+        ok: true,
+        route: {
+          providerId: 'magpie',
+          providerName: 'magpie',
+          model: 'group/main',
+          protocol: 'anthropic-messages',
+          endpointUrl: 'https://magpie.example/v1/messages',
+          apiKey: 'sk-test',
+        },
+      }),
+      publishEvent: () => true,
+      streamImpl: async () => {
+        markStarted()
+        await allowFinish
+        return {
+          text: '热更新前优雅排空完成',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 60, outputTokens: 12 },
+        }
+      },
+    })
+
+    await hostAgent.sendUserMessage(scope, '帮我总结')
+    await turnStarted
+
+    const progressEvents: Array<{ phase: string; detail?: string }> = []
+    let exitCode: number | null = null
+
+    const updater = createUpdater({
+      root,
+      gatewayUrl: '',
+      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
+      platform,
+      send: {
+        progress: body => progressEvents.push({ phase: body.phase, ...(body.detail !== undefined ? { detail: body.detail } : {}) }),
+        failed: () => undefined,
+      },
+      exec: { activeCount: () => 0, killAll: () => undefined },
+      terminal: { closeAll: () => undefined },
+      hostAgent: {
+        activeCount: () => hostAgent.activeTurnCount(),
+        drainAndFreeze: input => hostAgent.drainAndStop(input),
+      },
+      timeouts: { drainMs: 3_000, pollMs: 15, flushMs: 5 },
+      fetchImpl: async url => {
+        const u = String(url)
+        if (u.endsWith('.manifest.json')) return new Response(manifestBytes)
+        if (u.endsWith('.manifest.sig')) return new Response(sig)
+        return new Response(tgzBytes)
+      },
+      exit: code => {
+        exitCode = code
+      },
+    })
+
+    updater.startDirect({
+      updateId: 'upd-host-drain-1',
+      version: '1.2.0',
+      manifestUrl: 'https://example.invalid/a.manifest.json',
+      tgzUrl: 'https://example.invalid/a.tgz',
+      sigUrl: 'https://example.invalid/a.manifest.sig',
+    })
+
+    // 等待进入 draining 并上报等待活跃 Host Agent Turn
+    const drainDeadline = Date.now() + 3_000
+    while (
+      !progressEvents.some(e => e.phase === 'draining' && e.detail?.includes('active Host Agent turn')) &&
+      Date.now() < drainDeadline
+    ) {
+      await new Promise(r => setTimeout(r, 20))
+    }
+    expect(progressEvents.some(e => e.phase === 'draining' && e.detail?.includes('active Host Agent turn'))).toBe(true)
+    // 尚未完成 Turn 时绝不可退出切换
+    expect(exitCode).toBeNull()
+
+    resolveTurn()
+    const exitDeadline = Date.now() + 3_000
+    while (exitCode === null && Date.now() < exitDeadline) {
+      await new Promise(r => setTimeout(r, 20))
+    }
+    expect(exitCode).toBe(75)
+    const entries = hostAgent.store.readAllTranscript(hostIdForScope(scope))
+    expect(entries.map(e => e.kind)).toEqual(['user', 'assistant'])
+    expect(entries[1]?.kind === 'assistant' ? entries[1].text : '').toBe('热更新前优雅排空完成')
   })
 })
