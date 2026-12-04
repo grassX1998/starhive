@@ -1,5 +1,6 @@
 import type {
   ChatApprovalDecision,
+  ChatSummary,
   EngineName,
   HostAgentReplyContext,
   HostAgentScope,
@@ -22,11 +23,15 @@ export type HostSideTab = 'control' | 'governance' | 'files' | 'scm'
 export interface HostWorkspaceRightPaneProps {
   projectName: string
   deviceId: string
+  deviceHome?: string
   scope: HostAgentScope
   managedProjects?: readonly string[]
+  deviceChats?: readonly ChatSummary[]
   focusedProjectPath?: string | null
   onFocusedProjectChange?: (projectPath: string | null) => void
   connection: UiConnection | null
+  connectionOpen?: boolean
+  deviceOnline?: boolean
   ready: boolean
   session: HostAgentSessionState
   sideTab: HostSideTab
@@ -333,6 +338,12 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
 
           <HostCanvasView
             projectName={props.projectName}
+            deviceId={props.deviceId}
+            {...(props.deviceHome !== undefined ? { deviceHome: props.deviceHome } : {})}
+            connection={conn}
+            connectionOpen={props.connectionOpen ?? props.ready}
+            deviceOnline={props.deviceOnline ?? props.ready}
+            {...(props.deviceChats !== undefined ? { deviceChats: props.deviceChats } : {})}
             scope={props.scope}
             {...(props.managedProjects !== undefined
               ? { managedProjects: props.managedProjects }
@@ -372,6 +383,8 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
               ? { onQuickReplyTask: props.onQuickReplyTask }
               : {})}
             onEnterTask={props.onEnterTask}
+            {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+            onToast={props.onToast}
             onApproveProposal={handleApproveProposal}
             onRejectProposal={handleRejectProposal}
             onMemoryChange={(next, proj) => {
