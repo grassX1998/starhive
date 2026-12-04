@@ -553,3 +553,28 @@ export function preserveAgentConfigV6OnLegacyPut(
 
   return changed ? next : incoming
 }
+
+/** 未协商 agentConfig.v7 的 Web GET：剥离顶层 hostAgent。 */
+export function projectAgentConfigWithoutV7(config: AgentConfig): AgentConfig {
+  if (config.hostAgent === undefined) return config
+  const { hostAgent: _hostAgent, ...rest } = config
+  return rest
+}
+
+/** 未协商 agentConfig.v7 的 broker：剥离 effective.hostAgent。 */
+export function projectEffectiveAgentConfigWithoutV7(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  if (config.hostAgent === undefined) return config
+  const { hostAgent: _hostAgent, ...rest } = config
+  return rest
+}
+
+/** 未协商 agentConfig.v7 的 Web PUT：从磁盘保留 hostAgent。 */
+export function preserveAgentConfigV7OnLegacyPut(
+  incoming: AgentConfig,
+  stored: AgentConfig,
+): AgentConfig {
+  if (stored.hostAgent === undefined || incoming.hostAgent !== undefined) return incoming
+  return { ...incoming, hostAgent: stored.hostAgent }
+}

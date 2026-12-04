@@ -1,11 +1,19 @@
 import { z } from 'zod'
 
 import { modelProtocolSchema } from './agentConfigSchemas/model.js'
+import { chatQuestionSchema } from './chatSchemas/events.js'
+import {
+  chatApprovalChoicesSchema,
+  chatAttachmentSchema,
+  chatInteractionRequestKindSchema,
+  type ChatAttachment,
+} from './chatSchemas/primitives.js'
 import {
   filePathSchema,
   nonEmptyStringSchema,
   timestampSchema,
 } from './common.js'
+import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
 import {
   cronJobSchema,
   cronJobUpsertInputSchema,
@@ -100,6 +108,7 @@ export const hostAgentPendingDecisionSchema = z
     chatId: nonEmptyStringSchema.max(64),
     taskTitle: z.string().max(200),
     projectPath: filePathSchema,
+    branch: z.string().max(200).optional(),
     kind: z.enum(['question', 'approval']),
     requestId: nonEmptyStringSchema.max(128),
     summary: z.string().max(2000),
@@ -108,6 +117,12 @@ export const hostAgentPendingDecisionSchema = z
     questionOptions: z.array(hostAgentQuestionOptionSchema).max(16).optional(),
     allowOther: z.boolean().optional(),
     multiQuestion: z.boolean().optional(),
+    questions: z.array(chatQuestionSchema).min(1).max(4).optional(),
+    approvalKind: chatInteractionRequestKindSchema.optional(),
+    tool: nonEmptyStringSchema.max(128).optional(),
+    command: z.string().max(4000).optional(),
+    target: filePathSchema.optional(),
+    choices: chatApprovalChoicesSchema.optional(),
     createdAt: timestampSchema,
   })
   .strict()
@@ -207,6 +222,7 @@ export const hostAgentSummarySchema = z
     enabledCronsCount: z.number().int().nonnegative(),
     compression: hostAgentCompressionStatsSchema,
     lastSeq: z.number().int().nonnegative(),
+    previewText: z.string().max(240).optional(),
     updatedAt: timestampSchema,
   })
   .strict()
@@ -243,6 +259,7 @@ export const hostAgentTranscriptEntrySchema = z.discriminatedUnion('kind', [
       at: timestampSchema,
       kind: z.literal('user'),
       text: z.string().max(32_000),
+      attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_IMAGES_PER_MESSAGE).optional(),
     })
     .strict(),
   z
@@ -260,6 +277,7 @@ export const hostAgentTranscriptEntrySchema = z.discriminatedUnion('kind', [
       at: timestampSchema,
       kind: z.literal('assistant'),
       text: z.string().max(64_000),
+      reasoning: z.string().max(32_000).optional(),
       toolCalls: z.array(hostAgentToolCallInfoSchema).max(64).optional(),
       usage: hostAgentUsageSchema.optional(),
       origin: z.enum(['user', 'event']),
@@ -287,6 +305,12 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('text_delta'),
+      delta: z.string().max(16_000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('reasoning_delta'),
       delta: z.string().max(16_000),
     })
     .strict(),
@@ -410,6 +434,7 @@ export const hostAgentSubscribeResponseSchema = z
     summary: hostAgentSummarySchema,
     board: hostAgentStateBoardSchema,
     entries: z.array(hostAgentTranscriptEntrySchema).max(500),
+    hasMore: z.boolean().optional(),
   })
   .strict()
 export type HostAgentSubscribeResponse = z.infer<typeof hostAgentSubscribeResponseSchema>
@@ -436,12 +461,34 @@ export const hostAgentHistoryResponseSchema = z
   .strict()
 export type HostAgentHistoryResponse = z.infer<typeof hostAgentHistoryResponseSchema>
 
-export const hostAgentSendBodySchema = z
+export const hostAgentSendBodyObjectSchema = z
   .object({
     scope: hostAgentScopeSchema,
-    text: nonEmptyStringSchema.max(32_000),
+    text: z.string().max(32_000),
+    attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_IMAGES_PER_MESSAGE).optional(),
   })
   .strict()
+
+export function validateHostAgentSendBody(
+  body: { text: string; attachments?: readonly ChatAttachment[] | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  const images = body.attachments?.filter(a => a.kind === 'image').length ?? 0
+  if (body.text.trim().length === 0 && images === 0) {
+    ctx.addIssue({ code: 'custom', path: ['text'], message: 'text must not be empty without images' })
+  }
+  if (images > MAX_CHAT_IMAGES_PER_MESSAGE) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['attachments'],
+      message: `at most ${MAX_CHAT_IMAGES_PER_MESSAGE} images per message`,
+    })
+  }
+}
+
+export const hostAgentSendBodySchema = hostAgentSendBodyObjectSchema.superRefine(
+  validateHostAgentSendBody,
+)
 export const hostAgentSendResponseSchema = z
   .object({
     hostId: hostAgentIdSchema,
@@ -450,22 +497,11 @@ export const hostAgentSendResponseSchema = z
   .strict()
 export type HostAgentSendResponse = z.infer<typeof hostAgentSendResponseSchema>
 
-export const hostAgentAbortBodySchema = z
-  .object({
-    scope: hostAgentScopeSchema,
-  })
-  .strict()
+export const hostAgentAbortBodySchema = z.object({ scope: hostAgentScopeSchema }).strict()
 
-export const hostAgentCompressBodySchema = z
-  .object({
-    scope: hostAgentScopeSchema,
-  })
-  .strict()
+export const hostAgentCompressBodySchema = z.object({ scope: hostAgentScopeSchema }).strict()
 export const hostAgentCompressResponseSchema = z
-  .object({
-    hostId: hostAgentIdSchema,
-    compression: hostAgentCompressionStatsSchema,
-  })
+  .object({ hostId: hostAgentIdSchema, compression: hostAgentCompressionStatsSchema })
   .strict()
 export type HostAgentCompressResponse = z.infer<typeof hostAgentCompressResponseSchema>
 

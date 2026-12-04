@@ -94,6 +94,8 @@ export interface WorkspaceAgentConfigServiceOptions {
   getPeerTransport?: () => SkillSourcePeerTransport | null
   /** 自动同步轮询检查周期（毫秒，默认 60s）。 */
   autoSyncPollMs?: number
+  /** 本地 apply 成功后回调（通知 ChatManager 刷新运行时或按需热重启空闲 host）。 */
+  onApplied?: () => void
   logger?: Logger
   now?: () => Date
 }
@@ -108,6 +110,7 @@ export interface WorkspaceAgentConfigServiceOptions {
 export class WorkspaceAgentConfigService {
   private readonly workspace: WorkspaceRuntime
   private readonly manager: AgentConfigManager | null
+  private readonly onApplied: (() => void) | undefined
   private readonly skillRepoCacheRoot: string
   private readonly syncSkillRepo: (input: GitSkillRepoSyncInput) => Promise<GitSkillRepoSyncOutput>
   private readonly getPeerTransport: () => SkillSourcePeerTransport | null
@@ -124,6 +127,7 @@ export class WorkspaceAgentConfigService {
   constructor(options: WorkspaceAgentConfigServiceOptions) {
     this.workspace = options.workspace
     this.manager = options.agentConfigManager
+    this.onApplied = options.onApplied
     this.skillRepoCacheRoot =
       options.skillRepoCacheRoot ?? join(tmpdir(), `starhive-skill-repos-${options.workspace.deviceId}`)
     this.syncSkillRepo = options.syncSkillRepo ?? syncSkillRepoFromGit
@@ -324,6 +328,7 @@ export class WorkspaceAgentConfigService {
 
     await this.manager.apply({ deliveryId: randomUUID(), config: effective, secrets })
     this.lastAppliedHash = digest
+    this.onApplied?.()
   }
 
   /** 启动 Skill 仓库源定时轮询（仅 Root/Trusted 节点执行，unref 避免阻断进程退出）。 */

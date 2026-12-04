@@ -125,8 +125,13 @@ export function extractPrintableMarkdownHtml(container: HTMLElement): string {
   const source = container.matches('.md') ? container : (container.querySelector<HTMLElement>('.md') ?? container)
   const clone = source.cloneNode(true) as HTMLElement
 
-  for (const el of Array.from(clone.querySelectorAll('.ccode-copy, .cmermaid-actions, script'))) {
+  for (const el of Array.from(
+    clone.querySelectorAll('.ccode-copy, .cmermaid-actions, .ccarousel-actions, .ccarousel-foot, script'),
+  )) {
     el.remove()
+  }
+  for (const slide of Array.from(clone.querySelectorAll<HTMLElement>('.ccarousel-slide'))) {
+    slide.removeAttribute('hidden')
   }
   for (const canvas of Array.from(clone.querySelectorAll<HTMLElement>('.cmermaid-canvas'))) {
     canvas.classList.remove('scaled')

@@ -53,6 +53,31 @@ describe('代码块', () => {
     expect(await screen.findByRole('button', { name: CHAT_UI.codeCopied })).toBeInTheDocument()
   })
 
+  it('Async Clipboard 权限被拒或不可用时自动回退 execCommand 复制成功，全部失败才提示复制失败', async () => {
+    const originalExecCommand = Object.getOwnPropertyDescriptor(document, 'execCommand')
+    const writeText = vi.fn().mockRejectedValue(new DOMException('Denied', 'NotAllowedError'))
+    const execCommand = vi.fn().mockReturnValue(true)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true })
+    try {
+      const { unmount } = render(<MarkdownView text={'```bash\nscutil --proxy\n```'} />)
+
+      fireEvent.click(screen.getByRole('button', { name: CHAT_UI.codeCopy }))
+      await waitFor(() => expect(execCommand).toHaveBeenCalledWith('copy'))
+      expect(await screen.findByRole('button', { name: CHAT_UI.codeCopied })).toBeInTheDocument()
+      unmount()
+
+      Reflect.deleteProperty(navigator, 'clipboard')
+      execCommand.mockReturnValue(false)
+      render(<MarkdownView text={'```bash\necho fail\n```'} />)
+      fireEvent.click(screen.getByRole('button', { name: CHAT_UI.codeCopy }))
+      expect(await screen.findByRole('button', { name: CHAT_UI.codeCopyFailed })).toBeInTheDocument()
+    } finally {
+      if (originalExecCommand === undefined) Reflect.deleteProperty(document, 'execCommand')
+      else Object.defineProperty(document, 'execCommand', originalExecCommand)
+    }
+  })
+
   it('没有语言标注时仍显示纯文本标签与复制按钮', () => {
     render(<MarkdownView text={'```\nplain text\n```'} />)
     expect(screen.getByText(CHAT_UI.codePlain)).toBeInTheDocument()

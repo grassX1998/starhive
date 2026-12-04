@@ -1,4 +1,5 @@
 import type {
+  ChatAttachment,
   CronJobUpsertInput,
   EngineName,
   HostAgentCompressResponse,
@@ -70,8 +71,18 @@ export class HostAgentRpcClient {
     })
   }
 
-  send(deviceId: string, scope: HostAgentScope, text: string): Promise<HostAgentSendResponse> {
-    return this.host.request('hostAgent.send', { deviceId, scope, text })
+  send(
+    deviceId: string,
+    scope: HostAgentScope,
+    text: string,
+    attachments?: readonly ChatAttachment[],
+  ): Promise<HostAgentSendResponse> {
+    return this.host.request('hostAgent.send', {
+      deviceId,
+      scope,
+      text,
+      ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}),
+    })
   }
 
   abort(deviceId: string, scope: HostAgentScope): Promise<Record<string, never>> {

@@ -31,6 +31,7 @@ import { EngineWebLoginModal } from '../EngineWebLoginModal'
 import { AgentAutoUpdateCard } from './AgentAutoUpdateCard'
 import { AgentPluginDetailView } from './AgentPluginDetailView'
 import { AgentRuntimeOverview } from './AgentRuntimeStatus'
+import { HostAgentDefaultModelCard } from './HostAgentDefaultModelCard'
 import type { AgentPanelContext } from './shared'
 
 const OVERVIEW_ID = '__overview__'
@@ -489,12 +490,15 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
               </p>
 
               {isGlobalScope(ctx.scope) ? (
-                <AgentAutoUpdateCard
-                  ctx={ctx}
-                  status={autoUpdateStatus}
-                  running={runningAutoUpdate}
-                  onRunNow={engine => void handleRunAutoUpdate(engine)}
-                />
+                <>
+                  <AgentAutoUpdateCard
+                    ctx={ctx}
+                    status={autoUpdateStatus}
+                    running={runningAutoUpdate}
+                    onRunNow={engine => void handleRunAutoUpdate(engine)}
+                  />
+                  <HostAgentDefaultModelCard ctx={ctx} />
+                </>
               ) : null}
 
               <AgentRuntimeOverview

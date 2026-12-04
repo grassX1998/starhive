@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
 import { isSystemEngine, type ChatStreamEvent, type ChatSummary } from '@starhive/protocol'
 
 import type { Logger } from '../../log.js'
@@ -5,8 +8,9 @@ import { planRecoveryExpirations } from '../approvals.js'
 import {
   appendChatEvents,
   loadChatState,
+  patchChatMeta,
   readChatMeta,
-  writeChatMeta,
+  withChatMetaLock,
   type ChatMeta,
 } from '../log.js'
 import type { BrokerToHostMessage, ChatHostOp } from '../wire.js'
@@ -49,22 +53,31 @@ async function bindRuntimeMeta(
     meta.configRev > 0 && result.configRev > 0 && meta.configRev !== result.configRev
   const needsAuth = meta.authMode === undefined && result.authMode !== undefined
   if (!needsInitialBind && !needsFallbackRebind && !needsAuth) return
+  const patch: Partial<Omit<ChatMeta, 'chatId' | 'engine'>> = {}
+  const unset: (keyof ChatMeta)[] = []
   if (needsInitialBind) {
     meta.configRev = result.configRev
     meta.engineVersion = result.version
+    patch.configRev = result.configRev
+    patch.engineVersion = result.version
   } else if (needsFallbackRebind) {
     meta.configRev = result.configRev
+    patch.configRev = result.configRev
   }
   if (result.authMode !== undefined) {
     meta.authMode = result.authMode
+    patch.authMode = result.authMode
     if (result.authMode === 'provider' && result.providerId !== undefined) {
       meta.providerId = result.providerId
+      patch.providerId = result.providerId
     } else {
       delete meta.providerId
+      unset.push('providerId')
     }
   }
   meta.updatedAt = deps.now().toISOString()
-  await writeChatMeta(deps.options.root, meta)
+  patch.updatedAt = meta.updatedAt
+  await patchChatMeta(deps.options.root, meta.chatId, patch, unset.length > 0 ? { unset } : {})
 }
 
 function isDeferredMissingSecret(
@@ -182,20 +195,35 @@ export async function reportHostUsageEvent(
 async function markHostInstancesEnded(
   deps: HostRuntimeDeliveryDeps,
   meta: ChatMeta,
+  pendingNativeConfirms?: string[],
 ): Promise<void> {
-  const stamp = deps.now().toISOString()
-  let changed = false
-  meta.hostInstances = meta.hostInstances.map(item => {
-    if (item.endedAt === undefined) {
-      changed = true
-      return { ...item, endedAt: stamp }
+  await withChatMetaLock(deps.options.root, meta.chatId, async () => {
+    const latest = (await readChatMeta(deps.options.root, meta.chatId)) ?? meta
+    const stamp = deps.now().toISOString()
+    let changed = false
+    const nextInstances = latest.hostInstances.map(item => {
+      if (item.endedAt === undefined) {
+        changed = true
+        return { ...item, endedAt: stamp }
+      }
+      return item
+    })
+    const patch: Partial<Omit<ChatMeta, 'chatId' | 'engine'>> = {}
+    if (changed) {
+      patch.hostInstances = nextInstances
+      meta.hostInstances = nextInstances
     }
-    return item
+    if (pendingNativeConfirms !== undefined) {
+      patch.pendingNativeConfirms = pendingNativeConfirms
+      meta.pendingNativeConfirms = pendingNativeConfirms
+      changed = true
+    }
+    if (changed) {
+      patch.updatedAt = stamp
+      meta.updatedAt = stamp
+      await patchChatMeta(deps.options.root, meta.chatId, patch)
+    }
   })
-  if (changed) {
-    meta.updatedAt = stamp
-    await writeChatMeta(deps.options.root, meta)
-  }
 }
 
 export async function recoverAfterHostDeathInternal(
@@ -228,8 +256,7 @@ export async function recoverAfterHostDeathInternal(
     await appendChatEvents(root, runtime.chatId, plan.entries)
     for (const entry of plan.entries) deps.emit(runtime.chatId, entry.seq, entry.event)
   }
-  meta.pendingNativeConfirms = plan.pendingNativeConfirms
-  await markHostInstancesEnded(deps, meta)
+  await markHostInstancesEnded(deps, meta, plan.pendingNativeConfirms)
 }
 
 export interface StaleHostRecycleDeps {
@@ -245,6 +272,84 @@ export interface StaleHostRecycleDeps {
   ) => Promise<unknown>
   ensureHost: (chatId: string) => Promise<ChatMeta>
   notifyChatsChanged: () => void
+}
+
+/** 计算运行时网络代理策略指纹，用于识别 Provider 代理配置变更并安全热重启空闲 host。 */
+export function runtimeProxyFingerprint(
+  runtime: ChatRuntime['runtime'],
+): string | null {
+  if (runtime === null || 'unavailable' in runtime) return null
+  return JSON.stringify([
+    runtime.authMode ?? '',
+    runtime.providerId ?? '',
+    runtime.providerBaseUrl ?? '',
+    runtime.providerProxyMode ?? 'auto',
+    runtime.providerProxyUrl ?? '',
+  ])
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/** 等待旧 agent-host 退出并释放 host.lock（避免 tmux kill 异步收尾期间新 host 立即因锁冲突退出）。 */
+async function waitForHostLockCleared(root: string, chatId: string, timeoutMs = 2_000): Promise<void> {
+  const lockPath = join(root, 'state', 'chats', chatId, 'host.lock')
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const raw = JSON.parse(await readFile(lockPath, 'utf8')) as { pid?: unknown }
+      if (typeof raw.pid !== 'number' || raw.pid === process.pid || !isPidAlive(raw.pid)) return
+    } catch {
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+}
+
+async function restartIdleHost(
+  deps: StaleHostRecycleDeps,
+  runtime: ChatRuntime,
+  reasonLabel: string,
+  markVersionRecycleAttempted: boolean,
+): Promise<boolean> {
+  const { options, logger } = deps
+  const meta = await readChatMeta(options.root, runtime.chatId)
+  if (meta === null || meta.closedAt !== undefined) return false
+  const stateRes = (await deps.requestHost(runtime, 'state', {})) as {
+    summary?: ChatSummary
+    runningTools?: number
+  }
+  const summary = stateRes?.summary
+  if (
+    summary === undefined ||
+    summary.turnState === 'running' ||
+    summary.pendingApprovals > 0 ||
+    (stateRes.runningTools ?? 0) > 0
+  ) {
+    return false
+  }
+  if (markVersionRecycleAttempted) runtime.recycleAttempted = true
+  runtime.configRecyclePending = false
+  logger.info(reasonLabel)
+  runtime.stopping = true
+  await options.launcher.stop(runtime.chatId).catch(() => undefined)
+  runtime.socket?.destroy()
+  runtime.socket = null
+  runtime.connected = false
+  runtime.runtime = null
+  runtime.hostVersion = undefined
+  await waitForHostLockCleared(options.root, runtime.chatId)
+  runtime.stopping = false
+  await deps.ensureHost(runtime.chatId)
+  deps.notifyChatsChanged()
+  return true
 }
 
 /** 空闲时自动回收并重启版本落后的 agent-host，避免升级后长期驻留旧进程。 */
@@ -270,39 +375,72 @@ export async function recycleStaleHost(
   }
   const run = (async () => {
     try {
-      const meta = await readChatMeta(options.root, runtime.chatId)
-      if (meta === null || meta.closedAt !== undefined) return
-      const stateRes = (await deps.requestHost(runtime, 'state', {})) as {
-        summary?: ChatSummary
-        runningTools?: number
-      }
-      const summary = stateRes?.summary
-      if (
-        summary === undefined ||
-        summary.turnState === 'running' ||
-        summary.pendingApprovals > 0 ||
-        (stateRes.runningTools ?? 0) > 0
-      ) {
-        return
-      }
-      runtime.recycleAttempted = true
-      logger.info(
+      await restartIdleHost(
+        deps,
+        runtime,
         `recycling stale idle agent-host for ${runtime.chatId} (${runtime.hostVersion ?? 'legacy'} -> ${brokerVersion})`,
+        true,
       )
-      runtime.stopping = true
-      await options.launcher.stop(runtime.chatId).catch(() => undefined)
-      runtime.socket?.destroy()
-      runtime.socket = null
-      runtime.connected = false
-      runtime.runtime = null
-      runtime.hostVersion = undefined
-      runtime.stopping = false
-      await deps.ensureHost(runtime.chatId)
-      deps.notifyChatsChanged()
     } catch (error) {
       runtime.stopping = false
       logger.warn(
         `failed to recycle stale agent-host ${runtime.chatId}: ${(error as Error).message}`,
+      )
+    }
+  })()
+  runtime.recycling = run
+  try {
+    await run
+  } finally {
+    if (runtime.recycling === run) runtime.recycling = null
+  }
+}
+
+/** Provider 网络代理策略变更时安全重启空闲 agent-host；运行中则标记延迟，待本轮结束后自动重启。 */
+export async function recycleHostOnProxyConfigChange(
+  deliveryDeps: HostRuntimeDeliveryDeps,
+  recycleDeps: StaleHostRecycleDeps,
+  runtime: ChatRuntime,
+): Promise<void> {
+  if (
+    recycleDeps.isStopping() ||
+    runtime.stopping ||
+    !runtime.connected ||
+    runtime.runtime === null ||
+    'unavailable' in runtime.runtime ||
+    deliveryDeps.options.runtimeProvider.isPendingInitialSync?.() === true
+  ) {
+    return
+  }
+  const prevFp = runtimeProxyFingerprint(runtime.runtime)
+  if (prevFp === null) return
+  const meta = await readChatMeta(deliveryDeps.options.root, runtime.chatId)
+  if (meta === null || meta.closedAt !== undefined) return
+  const fresh = await resolveRuntimeForChat(deliveryDeps, meta)
+  const nextFp = runtimeProxyFingerprint(fresh)
+  if (nextFp === null || nextFp === prevFp) {
+    runtime.configRecyclePending = false
+    return
+  }
+  if (runtime.recycling !== null) {
+    runtime.configRecyclePending = true
+    return
+  }
+  const run = (async () => {
+    try {
+      const restarted = await restartIdleHost(
+        recycleDeps,
+        runtime,
+        `recycling idle agent-host for ${runtime.chatId} after provider proxy config change`,
+        false,
+      )
+      if (!restarted) {
+        runtime.configRecyclePending = true
+      }
+    } catch (error) {
+      runtime.stopping = false
+      recycleDeps.logger.warn(
+        `failed to recycle agent-host ${runtime.chatId} after proxy config change: ${(error as Error).message}`,
       )
     }
   })()

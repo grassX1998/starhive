@@ -18,6 +18,7 @@ import {
   AgyStartError,
   CLIENT_INFO,
   PROTOCOL_VERSION,
+  SESSION_INIT_TIMEOUT_MS,
   composeAgyInstructions,
   formatAgyAuthRequiredError,
   isAgyAuthRequiredError,
@@ -67,7 +68,8 @@ export interface AgySessionOpsHost {
   getInterruptingForSend(): boolean
   setInterruptingForSend(value: boolean): void
 
-  request(method: string, params: unknown): Promise<unknown>
+  request(method: string, params: unknown, timeoutMs?: number): Promise<unknown>
+  getSessionInitTimeoutMs?(): number
   startTurn(payload: SendPayload): Promise<void>
   steerActiveTurn(payload: SendPayload): Promise<void>
   drainNextQueued(): Promise<void>
@@ -102,16 +104,21 @@ export async function initializeAgySession(
   const additionalDirs =
     options.runtime.configDir.length > 0 ? { additionalDirectories: [options.runtime.configDir] } : {}
 
+  const sessionInitTimeoutMs = host.getSessionInitTimeoutMs?.() ?? SESSION_INIT_TIMEOUT_MS
   let result: unknown
   let sessionId: string | undefined
   if (options.resumeId !== undefined) {
     try {
-      result = await host.request('session/resume', {
-        sessionId: options.resumeId,
-        cwd: options.cwd,
-        mcpServers,
-        ...additionalDirs,
-      })
+      result = await host.request(
+        'session/resume',
+        {
+          sessionId: options.resumeId,
+          cwd: options.cwd,
+          mcpServers,
+          ...additionalDirs,
+        },
+        sessionInitTimeoutMs,
+      )
       sessionId = options.resumeId
     } catch (error) {
       if (isAgyAuthRequiredError(error)) {
@@ -133,7 +140,7 @@ export async function initializeAgySession(
       params._meta = { antigravity: { systemPrompt: { append: instructions } } }
     }
     try {
-      result = await host.request('session/new', params)
+      result = await host.request('session/new', params, sessionInitTimeoutMs)
     } catch (error) {
       if (isAgyAuthRequiredError(error)) {
         throw new AgyStartError('auth', formatAgyAuthRequiredError())

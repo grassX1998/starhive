@@ -206,4 +206,52 @@ describe('hostLlmRoute', () => {
 
     expect(listHostLlmModels(cfg, secrets).map(m => m.providerId)).toEqual(['ok-query'])
   })
+
+  it('prefers global hostAgent.defaultModel when per-agent selection is empty, while keeping explicit selection higher priority', () => {
+    const secrets = new Map<string, string>([
+      ['magpie-key', 'sk-test-magpie-key'],
+      ['other-key', 'sk-test-other-key'],
+    ])
+    const cfg = baseConfig({
+      engineAuth: {
+        claude: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
+      },
+      hostAgent: {
+        defaultModel: { providerId: 'magpie', model: 'group/fast' },
+      },
+    })
+
+    // 未显式选择（空对象或 undefined）时优先走全局 hostAgent.defaultModel，不影响 Claude 的 group/main
+    const autoResolved = resolveHostLlmRoute(cfg, secrets, {})
+    expect(autoResolved.ok).toBe(true)
+    if (autoResolved.ok) {
+      expect(autoResolved.route.providerId).toBe('magpie')
+      expect(autoResolved.route.model).toBe('group/fast')
+      expect(autoResolved.route.protocol).toBe('openai-chat')
+    }
+
+    // 单个 Host Agent 显式选择覆盖全局默认
+    const explicitResolved = resolveHostLlmRoute(cfg, secrets, {
+      providerId: 'other',
+      model: 'gpt-4o-mini',
+    })
+    expect(explicitResolved.ok).toBe(true)
+    if (explicitResolved.ok) {
+      expect(explicitResolved.route.providerId).toBe('other')
+      expect(explicitResolved.route.model).toBe('gpt-4o-mini')
+    }
+
+    // 全局默认指向已失效 Provider 时平滑回退到可用 Provider
+    const staleCfg = baseConfig({
+      hostAgent: {
+        defaultModel: { providerId: 'removed-provider', model: 'group/neon' },
+      },
+    })
+    const fallbackResolved = resolveHostLlmRoute(staleCfg, secrets, {})
+    expect(fallbackResolved.ok).toBe(true)
+    if (fallbackResolved.ok) {
+      expect(fallbackResolved.route.providerId).toBe('magpie')
+      expect(fallbackResolved.route.model).toBe('group/main')
+    }
+  })
 })

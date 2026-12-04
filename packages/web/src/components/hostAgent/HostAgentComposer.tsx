@@ -1,0 +1,464 @@
+import type {
+  HostAgentCompressionStats,
+  HostAgentModelOption,
+  HostAgentModelSelection,
+  HostAgentUsage,
+} from '@starhive/protocol'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react'
+
+import { CHAT_UI } from '../../copy'
+import { Icon } from '../../icons'
+import { FloatingMenu, type FloatingRectAnchor } from '../../layout'
+import { Button } from '../../ui'
+import { imagesFromClipboard, type PendingChatImage } from '../chat/chatImages'
+import { ComposerAttachments } from '../chat/ComposerAttachments'
+import { formatTokenCount } from '../chat/formatTokens'
+
+export interface HostAgentComposerProps {
+  scopeKind: 'device' | 'project'
+  online: boolean
+  ready: boolean
+  unsupported: boolean
+  isRunning: boolean
+  actionDisabled: boolean
+  draftText: string
+  textareaRef: RefObject<HTMLTextAreaElement>
+  images: readonly PendingChatImage[]
+  uploadingImages: boolean
+  readyImageCount: number
+  models: readonly HostAgentModelOption[]
+  modelSelection: HostAgentModelSelection | undefined
+  resolvedModel: string | undefined
+  resolvedProviderId: string | undefined
+  compression: HostAgentCompressionStats | undefined
+  lastUsage: HostAgentUsage | undefined
+  onDraftChange: (next: string) => void
+  onPasteImages: (files: File[]) => void
+  onRemoveImage: (id: string) => void
+  onSend: () => void
+  onAbort: () => void
+  onSelectModel: (selection: HostAgentModelSelection) => void
+  onCompress: () => void
+}
+
+function modelTone(percent: number): 'warn' | 'err' | '' {
+  if (percent > 80) return 'err'
+  if (percent >= 50) return 'warn'
+  return ''
+}
+
+function modelLabelOf(
+  models: readonly HostAgentModelOption[],
+  selection: HostAgentModelSelection | undefined,
+  resolvedModel: string | undefined,
+): string {
+  if (selection?.providerId && selection.model) {
+    const matched = models.find(
+      m => m.providerId === selection.providerId && m.model === selection.model,
+    )
+    if (matched) return `${matched.providerName} · ${matched.label ?? matched.model}`
+    return `${selection.providerId} · ${selection.model}`
+  }
+  const resolved = resolvedModel
+    ? models.find(m => m.model === resolvedModel)
+    : undefined
+  if (resolved) return `自动 · ${resolved.label ?? resolved.model}`
+  return resolvedModel ? `自动 · ${resolvedModel}` : '自动路由'
+}
+
+/** Host Agent 升级版输入区：支持图片粘贴/选图/拖拽、自适应高度、Provider 分组模型胶囊菜单、上下文容量环与一键压缩。 */
+export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
+  const [modelAnchor, setModelAnchor] = useState<FloatingRectAnchor | null>(null)
+  const [ctxAnchor, setCtxAnchor] = useState<FloatingRectAnchor | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const modelTriggerRef = useRef<HTMLButtonElement>(null)
+  const ctxTriggerRef = useRef<HTMLButtonElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const offline = !props.ready || props.unsupported
+  const canSend =
+    !props.actionDisabled &&
+    !props.isRunning &&
+    !props.uploadingImages &&
+    (props.draftText.trim().length > 0 || props.readyImageCount > 0)
+
+  // textarea 自适应高度（与常规 ChatComposer 保持一致）
+  useEffect(() => {
+    const node = props.textareaRef.current
+    if (node === null) return
+    node.style.height = 'auto'
+    node.style.height = `${Math.min(Math.max(node.scrollHeight, 24), 132)}px`
+  }, [props.draftText, props.textareaRef])
+
+  const groupedModels = useMemo(() => {
+    const map = new Map<string, { providerName: string; items: HostAgentModelOption[] }>()
+    for (const m of props.models) {
+      let bucket = map.get(m.providerId)
+      if (!bucket) {
+        bucket = { providerName: m.providerName, items: [] }
+        map.set(m.providerId, bucket)
+      }
+      bucket.items.push(m)
+    }
+    return [...map.entries()]
+  }, [props.models])
+
+  const activeModelLabel = modelLabelOf(props.models, props.modelSelection, props.resolvedModel)
+  const isAutoRoute = !props.modelSelection?.providerId || !props.modelSelection?.model
+
+  const usedTokens = props.compression?.estimatedTokens ?? 0
+  const hardBudget = props.compression?.hardBudgetTokens ?? 24_000
+  const ctxPercent = hardBudget > 0 ? Math.min(100, Math.round((usedTokens / hardBudget) * 100)) : 0
+  const ctxTone = modelTone(ctxPercent)
+
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+    if (offline) return
+    const files = imagesFromClipboard(event.clipboardData)
+    if (files.length === 0) return
+    event.preventDefault()
+    props.onPasteImages(files)
+  }
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>): void => {
+    if (offline) return
+    const hasFile = Array.from(event.dataTransfer.types).includes('Files')
+    if (!hasFile) return
+    event.preventDefault()
+    setDragging(true)
+  }
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>): void => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setDragging(false)
+    }
+  }
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>): void => {
+    setDragging(false)
+    if (offline) return
+    const imageFiles = Array.from(event.dataTransfer.files).filter(f => f.type.startsWith('image/'))
+    if (imageFiles.length === 0) return
+    event.preventDefault()
+    props.onPasteImages(imageFiles)
+  }
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'Escape' && props.isRunning && props.ready) {
+      event.preventDefault()
+      props.onAbort()
+      return
+    }
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      if (canSend) props.onSend()
+    }
+  }
+
+  const placeholder = !props.online
+    ? '设备离线'
+    : props.unsupported
+      ? '升级设备 broker 后可用'
+      : props.scopeKind === 'device'
+        ? '向设备 Host Agent 下达指令…（支持粘贴或拖拽图片，Enter 发送）'
+        : '向项目 Host Agent 下达指令…（支持粘贴或拖拽图片，Enter 发送）'
+
+  return (
+    <div
+      className="ccomposer"
+      style={{ position: 'relative' }}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {dragging ? (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 4,
+            zIndex: 20,
+            borderRadius: 9,
+            border: '1.5px dashed var(--pri)',
+            background: 'color-mix(in srgb, var(--card) 92%, var(--pri) 8%)',
+            display: 'grid',
+            placeItems: 'center',
+            fontSize: 12.5,
+            fontWeight: 600,
+            color: 'var(--text)',
+            pointerEvents: 'none',
+          }}
+        >
+          松开即可附带图片发送给 Host Agent
+        </div>
+      ) : null}
+
+      <ComposerAttachments
+        images={props.images}
+        attachments={[]}
+        disabled={props.actionDisabled}
+        onRemoveImage={props.onRemoveImage}
+        onRemoveAttachment={() => undefined}
+      />
+
+      <div className="cinput">
+        <textarea
+          ref={props.textareaRef}
+          aria-label="向 Host Agent 发送消息"
+          rows={1}
+          value={props.draftText}
+          disabled={offline}
+          placeholder={placeholder}
+          onChange={event => props.onDraftChange(event.target.value)}
+          onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
+        />
+      </div>
+
+      <div className="cbar">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/gif,image/webp"
+          multiple
+          hidden
+          onChange={event => {
+            const files = Array.from(event.target.files ?? [])
+            if (files.length > 0) props.onPasteImages(files)
+            event.target.value = ''
+          }}
+        />
+        <button
+          type="button"
+          className="ib"
+          title="上传图片（也支持直接粘贴或拖拽）"
+          aria-label="上传图片"
+          disabled={offline || props.actionDisabled}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <Icon name="image" />
+        </button>
+
+        <div className="cpop-wrap">
+          <button
+            ref={modelTriggerRef}
+            type="button"
+            className="cpill"
+            aria-label="选择路由模型"
+            aria-haspopup="menu"
+            aria-expanded={modelAnchor !== null}
+            title={`当前模型：${activeModelLabel}`}
+            disabled={props.actionDisabled}
+            onClick={event => {
+              if (modelAnchor !== null) {
+                setModelAnchor(null)
+                return
+              }
+              const rect = event.currentTarget.getBoundingClientRect()
+              setModelAnchor({
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+              })
+            }}
+          >
+            <span>{activeModelLabel}</span>
+            <Icon name="chev" className="chev" />
+          </button>
+
+          <FloatingMenu
+            open={modelAnchor !== null}
+            anchor={modelAnchor}
+            anchorEl={modelTriggerRef.current}
+            placement="top-start"
+            width={280}
+            estimatedHeight={260}
+            label="选择路由模型"
+            className="cctx-pop"
+            onClose={() => setModelAnchor(null)}
+          >
+            <div className="mg">路由模型</div>
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={isAutoRoute}
+              className={`mi${isAutoRoute ? ' on' : ''}`}
+              onClick={() => {
+                setModelAnchor(null)
+                props.onSelectModel({})
+              }}
+            >
+              <b>自动路由</b>
+              <small>默认：{props.resolvedModel ?? '自动选择'}</small>
+            </button>
+            {groupedModels.map(([providerId, group]) => (
+              <div key={providerId}>
+                <div className="msep" />
+                <div className="mg">{group.providerName}</div>
+                {group.items.map(item => {
+                  const checked =
+                    !isAutoRoute &&
+                    props.modelSelection?.providerId === item.providerId &&
+                    props.modelSelection?.model === item.model
+                  return (
+                    <button
+                      key={`${item.providerId}::${item.model}`}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={checked}
+                      className={`mi${checked ? ' on' : ''}`}
+                      onClick={() => {
+                        setModelAnchor(null)
+                        props.onSelectModel({ providerId: item.providerId, model: item.model })
+                      }}
+                    >
+                      <b>{item.label ?? item.model}</b>
+                      <small>
+                        {item.contextWindow !== undefined
+                          ? `${formatTokenCount(item.contextWindow)} 上下文 · `
+                          : ''}
+                        {item.protocol === 'anthropic-messages' ? 'Anthropic' : 'OpenAI'}
+                      </small>
+                    </button>
+                  )
+                })}
+              </div>
+            ))}
+          </FloatingMenu>
+        </div>
+
+        <div className="cbar-acts">
+          {props.compression !== undefined ? (
+            <div className="cpop-wrap">
+              <button
+                ref={ctxTriggerRef}
+                type="button"
+                className={`cpill cctx${ctxTone ? ` ${ctxTone}` : ''}`}
+                title={`上下文占用 ${ctxPercent}%（${formatTokenCount(usedTokens)} / ${formatTokenCount(hardBudget)}）`}
+                aria-label="上下文占用与压缩"
+                aria-expanded={ctxAnchor !== null}
+                onClick={event => {
+                  if (ctxAnchor !== null) {
+                    setCtxAnchor(null)
+                    return
+                  }
+                  const rect = event.currentTarget.getBoundingClientRect()
+                  setCtxAnchor({
+                    left: rect.left,
+                    top: rect.top,
+                    right: rect.right,
+                    bottom: rect.bottom,
+                  })
+                }}
+              >
+                <span className="cring" aria-hidden="true">
+                  <i
+                    style={{
+                      background: `conic-gradient(currentColor ${ctxPercent}%, var(--line) 0)`,
+                    }}
+                  />
+                </span>
+                {ctxPercent >= 35 ? <span className="cring-t">{ctxPercent}%</span> : null}
+              </button>
+
+              <FloatingMenu
+                open={ctxAnchor !== null}
+                anchor={ctxAnchor}
+                anchorEl={ctxTriggerRef.current}
+                placement="top-end"
+                width={272}
+                estimatedHeight={260}
+                role="dialog"
+                label="Host Agent 上下文占用"
+                className="cctx-pop"
+                onClose={() => setCtxAnchor(null)}
+              >
+                <div className="mg">上下文预算（DCP）</div>
+                <div className="ctx-summary">
+                  <b>已用 {ctxPercent}%</b>
+                  <small>
+                    {formatTokenCount(usedTokens)} / {formatTokenCount(hardBudget)} tokens
+                  </small>
+                </div>
+                <div className="cbigbar" aria-hidden="true">
+                  <i style={{ width: `${ctxPercent}%` }} />
+                </div>
+                <dl className="cstat">
+                  <dt>折叠阶段</dt>
+                  <dd>{props.compression.compressedSpans} 段</dd>
+                  <dt>归档里程碑</dt>
+                  <dd>{props.compression.archiveDigestCount} 条</dd>
+                  <dt>长期记忆</dt>
+                  <dd>{props.compression.memoryBytes} B</dd>
+                  {props.lastUsage !== undefined ? (
+                    <>
+                      <dt>上轮输入 / 输出</dt>
+                      <dd>
+                        {formatTokenCount(props.lastUsage.inputTokens)} /{' '}
+                        {formatTokenCount(props.lastUsage.outputTokens)}
+                      </dd>
+                      {props.lastUsage.cacheReadTokens !== undefined ? (
+                        <>
+                          <dt>缓存命中</dt>
+                          <dd>{formatTokenCount(props.lastUsage.cacheReadTokens)}</dd>
+                        </>
+                      ) : null}
+                    </>
+                  ) : null}
+                </dl>
+                <div className="ccard-acts" style={{ padding: '4px 6px 2px' }}>
+                  <Button
+                    size="sm"
+                    disabled={props.actionDisabled || props.isRunning}
+                    onClick={() => {
+                      setCtxAnchor(null)
+                      props.onCompress()
+                    }}
+                  >
+                    立即压缩上下文
+                  </Button>
+                </div>
+              </FloatingMenu>
+            </div>
+          ) : null}
+
+          {props.isRunning ? (
+            <button
+              type="button"
+              className="btn sm danger"
+              title="中止当前思考（Esc）"
+              aria-label="停止"
+              disabled={!props.ready}
+              onClick={props.onAbort}
+            >
+              <Icon name="stop" />
+              <span className="lbl">停止</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn sm pri"
+              title={props.uploadingImages ? CHAT_UI.imageWaitUpload : '发送（Enter）'}
+              aria-label="发送"
+              disabled={!canSend}
+              onClick={props.onSend}
+            >
+              <Icon name="send" />
+              <span className="lbl">发送</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

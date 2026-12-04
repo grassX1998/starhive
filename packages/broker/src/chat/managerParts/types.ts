@@ -166,6 +166,8 @@ export interface ChatRuntime {
   hostVersion: string | undefined
   recycling: Promise<void> | null
   recycleAttempted: boolean
+  /** Provider 网络代理策略变更但当前对话正在生成中，待空闲后自动重启 host 生效。 */
+  configRecyclePending: boolean
 }
 
 export interface CachedListSummary {

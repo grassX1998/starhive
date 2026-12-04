@@ -177,6 +177,9 @@ function createMockConnection(overrides?: {
     }),
     approveChat: vi.fn(async () => ({})),
     chatAnswer: vi.fn(async () => ({})),
+    makeDirectory: vi.fn(async () => ({})),
+    writeFileBytes: vi.fn(async () => ({})),
+    readFileBytes: vi.fn(async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47])),
   } as unknown as UiConnection
 
   return {
@@ -252,11 +255,128 @@ describe('HostAgentView', () => {
     })
     await waitFor(() => expect(screen.getByTestId('host-agent-streaming').textContent).toContain('当前一切正常。'))
 
-    // 底部栏切换模型
-    fireEvent.change(screen.getByLabelText('选择路由模型'), {
-      target: { value: 'magpie::claude-sonnet-4-5' },
-    })
+    // 底部栏弹出模型胶囊菜单切换模型
+    fireEvent.click(screen.getByRole('button', { name: '选择路由模型' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Claude Sonnet 4.5/ }))
     await waitFor(() => expect(mock.hostAgent.configure).toHaveBeenCalled())
+  })
+
+  it('支持粘贴图片上传发送、控制面工具展开明细与思考过程折叠展示', async () => {
+    const mock = createMockConnection({
+      subscribeImpl: async (_deviceId, scope) => ({
+        hostId: 'project:abc',
+        summary: {
+          hostId: 'project:abc',
+          scope,
+          title: 'starhive · Host Agent',
+          turnState: 'idle' as const,
+          modelSelection: {},
+          resolvedProviderId: 'magpie',
+          resolvedModel: 'claude-sonnet-4-5',
+          activeTasksCount: 1,
+          pendingDecisionsCount: 0,
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+          compression: {
+            estimatedTokens: 3200,
+            softBudgetTokens: 14000,
+            hardBudgetTokens: 24000,
+            compressedSpans: 0,
+            prunedToolResults: 0,
+            archiveDigestCount: 0,
+            memoryBytes: 0,
+          },
+          lastSeq: 2,
+          updatedAt: '2026-12-03T08:00:00.000Z',
+        },
+        board: {
+          generatedAt: '2026-12-03T08:00:00.000Z',
+          scope,
+          activeTasks: [],
+          pendingDecisions: [],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        },
+        entries: [
+          {
+            seq: 1,
+            at: '2026-12-03T07:59:00.000Z',
+            kind: 'user' as const,
+            text: '检查任务状态',
+          },
+          {
+            seq: 2,
+            at: '2026-12-03T07:59:10.000Z',
+            kind: 'assistant' as const,
+            text: '当前有 **1 个** 活跃任务。',
+            reasoning: '先查询活跃任务列表，再核对阻塞决策。',
+            toolCalls: [
+              {
+                callId: 'c-1',
+                name: 'list_tasks',
+                inputJson: '{}',
+                outputText: '[{"chatId":"t1"}]',
+              },
+              {
+                callId: 'c-2',
+                name: 'get_task_detail',
+                inputJson: '{"chatId":"t1"}',
+                outputText: '{"status":"running"}',
+              },
+            ],
+            usage: { inputTokens: 1200, outputTokens: 300, cacheReadTokens: 800 },
+            origin: 'user' as const,
+          },
+        ],
+        hasMore: false,
+      }),
+    })
+
+    render(
+      <HostAgentView
+        variant="column"
+        deviceId="dev-1"
+        device={{ ...ONLINE_DEVICE, home: '/home/dev' }}
+        scope={PROJECT_SCOPE}
+        title="starhive"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 控制面工具工作块可展开查看中文摘要与参数/输出
+    const workBlock = await screen.findByTestId('host-tool-work-block')
+    expect(workBlock.textContent).toContain('已调用 2 个控制面工具')
+    fireEvent.click(workBlock.querySelector('button.ctool-head')!)
+    expect(workBlock.textContent).toContain('查询活跃任务列表')
+    expect(workBlock.textContent).toContain('查看任务 t1 详情')
+
+    // 粘贴图片后自动上传并随发送携带 attachments
+    const textarea = screen.getByLabelText('向 Host Agent 发送消息')
+    const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2])], 'shot.png', {
+      type: 'image/png',
+    })
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        getData: () => '',
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => pngFile }],
+        files: [pngFile],
+      },
+    })
+
+    await waitFor(() => expect(mock.connection.writeFileBytes).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => {
+      expect(mock.hostAgent.send).toHaveBeenCalledWith(
+        'dev-1',
+        PROJECT_SCOPE,
+        '',
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'image', mimeType: 'image/png' }),
+        ]),
+      )
+    })
   })
 
   it('通过右上角轻量菜单按需打开定时任务、长期记忆并触发上下文压缩', async () => {
@@ -324,5 +444,91 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(screen.getByText('需要升级设备版本')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: '查看版本与更新' }))
     expect(onOpenUpdates).toHaveBeenCalledTimes(1)
+  })
+
+  it('折叠美化历史重复前缀系统事件，并在运行态尚未吐字时展示思考提示', async () => {
+    const mock = createMockConnection({
+      subscribeImpl: async (_deviceId, scope) => ({
+        hostId: 'project:abc',
+        summary: {
+          hostId: 'project:abc',
+          scope,
+          title: 'starhive · Host Agent',
+          turnState: 'running' as const,
+          modelSelection: {},
+          resolvedProviderId: 'magpie',
+          resolvedModel: 'neon',
+          activeTasksCount: 1,
+          pendingDecisionsCount: 0,
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+          compression: {
+            estimatedTokens: 800,
+            softBudgetTokens: 14000,
+            hardBudgetTokens: 24000,
+            compressedSpans: 0,
+            prunedToolResults: 0,
+            archiveDigestCount: 0,
+            memoryBytes: 0,
+          },
+          lastSeq: 3,
+          updatedAt: '2026-12-03T08:00:00.000Z',
+        },
+        board: {
+          generatedAt: '2026-12-03T08:00:00.000Z',
+          scope,
+          activeTasks: [],
+          pendingDecisions: [],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        },
+        entries: [
+          {
+            seq: 1,
+            at: '2026-12-03T07:59:00.000Z',
+            kind: 'user' as const,
+            text: '你自动清理吧',
+          },
+          {
+            seq: 2,
+            at: '2026-12-03T07:59:10.000Z',
+            kind: 'system_event' as const,
+            source: 'task.completed',
+            summary: '[task.completed] 任务「Agy Session New Timeout」(3hlzak7cqqr1) 已进入 idle（reason=done）',
+          },
+          {
+            seq: 3,
+            at: '2026-12-03T07:59:20.000Z',
+            kind: 'system_event' as const,
+            source: 'proposal.created',
+            summary: '新自动化提案 prop-1：优化缓存策略',
+          },
+        ],
+        hasMore: false,
+      }),
+    })
+
+    render(
+      <HostAgentView
+        variant="column"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={PROJECT_SCOPE}
+        title="starhive"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 1. 连续系统事件折叠为清爽动态条，展开后无重复 [task.completed] 前缀且包含新提案标签
+    const strip = await screen.findByTestId('host-agent-activity-strip')
+    fireEvent.click(strip.querySelector('button')!)
+    expect(strip.textContent).not.toContain('[task.completed]')
+    expect(strip.textContent).toContain('已完成')
+    expect(strip.textContent).toContain('新提案')
+
+    // 2. 运行态且尚未吐字时依然显示「正在思考…」提示
+    expect(screen.getByTestId('host-agent-streaming').textContent).toContain('正在思考…')
   })
 })

@@ -156,7 +156,10 @@ export function buildScopedControlTools(
           kind: { type: 'string', enum: ['question', 'approval'] },
           requestId: { type: 'string' },
           decision: { type: 'string', enum: ['once', 'session', 'reject'] },
-          answers: { type: 'object', additionalProperties: { type: 'string' } },
+          answers: {
+            type: 'object',
+            description: '按问题 key 映射答案（字符串或字符串数组，支持多题与多选）',
+          },
           note: { type: 'string' },
         },
         additionalProperties: false,

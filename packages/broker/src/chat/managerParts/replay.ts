@@ -135,6 +135,18 @@ export async function collectSnapshot(
       const input: ChatSnapshotInput = { fromSeq }
       const result = (await deps.requestHost(runtime, 'snapshot', input)) as ChatSnapshotResult
       const normalized = await normalizeLegacyHostSnapshot(deps.root, meta, fromSeq, result)
+      const brokerSummaryPatch: Partial<ChatSummary> = {
+        ...(meta.archived !== undefined ? { archived: meta.archived } : {}),
+        ...(meta.archiveReason !== undefined ? { archiveReason: meta.archiveReason } : {}),
+        ...(meta.worktree !== undefined ? { worktree: meta.worktree } : {}),
+        ...(meta.parentTask !== undefined ? { parentTask: meta.parentTask } : {}),
+        ...(meta.subtasks !== undefined && meta.subtasks.length > 0
+          ? { subtasks: meta.subtasks }
+          : {}),
+      }
+      if (Object.keys(brokerSummaryPatch).length > 0) {
+        normalized.summary = { ...normalized.summary, ...brokerSummaryPatch }
+      }
       if (meta.kind === 'task') {
         const remoteStatus = await readTaskRemoteStatus(deps.root, meta.chatId)
         if (remoteStatus !== null) {
@@ -290,6 +302,7 @@ export function createChatRuntime(chatId: string): ChatRuntime {
     hostVersion: undefined,
     recycling: null,
     recycleAttempted: false,
+    configRecyclePending: false,
   }
 }
 

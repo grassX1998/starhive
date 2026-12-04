@@ -23,6 +23,8 @@ export const AGY_ARGS = ['acp']
 export const CLIENT_INFO = { name: 'starhive', version: '0.1.0' } as const
 export const PROTOCOL_VERSION = 1
 export const REQUEST_TIMEOUT_MS = 30_000
+/** `session/new` / `session/resume` 涉及上游鉴权、模型目录拉取与 MCP 启动，给予更宽裕超时。 */
+export const SESSION_INIT_TIMEOUT_MS = 90_000
 export const CLOSE_GRACE_MS = 2_000
 export const SIGTERM_GRACE_MS = 1_000
 export const STDERR_TAIL_CHARS = 4_096
@@ -300,6 +302,19 @@ export function formatAgyAuthRequiredError(
     '请在「设置 → Agent 配置 → Antigravity」中对该设备完成登录，' +
     '或在设备终端执行 `agy acp --login` 后重试。'
   )
+}
+
+/** RPC 超时时附带脱敏后的子进程 stderr 尾部摘要，便于排查代理/网络等启动故障。 */
+export function formatAgyRpcTimeoutError(
+  error: unknown,
+  stderrTail: string,
+  redact: (text: string) => string,
+): Error {
+  const err = error instanceof Error ? error : new Error(String(error ?? 'unknown error'))
+  if (!err.message.endsWith(' 超时')) return err
+  const detail = stderrTail.trim()
+  if (detail.length === 0) return err
+  return new Error(redact(`${err.message}：${detail.slice(-1000)}`))
 }
 
 /** 构造 ACP `session/prompt` 载荷块（文本 + 图片附件），空载荷抛错。 */

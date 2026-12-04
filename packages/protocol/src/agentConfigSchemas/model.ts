@@ -570,6 +570,24 @@ export const opencodePluginConfigSchema = z
 
 export type OpencodePluginConfig = z.infer<typeof opencodePluginConfigSchema>
 
+/** agentConfig.v7：Host Agent 全局默认模型配置（各 Host Agent 未显式选择模型时默认走此路由）。 */
+export const hostAgentDefaultModelSchema = z
+  .object({
+    providerId: nonEmptyStringSchema.max(64).optional(),
+    model: nonEmptyStringSchema.max(200).optional(),
+  })
+  .strict()
+
+export type HostAgentDefaultModel = z.infer<typeof hostAgentDefaultModelSchema>
+
+export const hostAgentConfigSchema = z
+  .object({
+    defaultModel: hostAgentDefaultModelSchema.optional(),
+  })
+  .strict()
+
+export type HostAgentConfig = z.infer<typeof hostAgentConfigSchema>
+
 const agentConfigObjectSchema = z
   .object({
     rev: z.number().int().nonnegative(),
@@ -593,6 +611,8 @@ const agentConfigObjectSchema = z
     engineAutoUpdate: engineAutoUpdateConfigSchema.optional(),
     /** agentConfig.v5：声明式 Git Skill 仓库源列表。 */
     skillSources: z.array(skillRepoSourceSchema).max(32).optional(),
+    /** agentConfig.v7：Host Agent 全局默认模型配置。 */
+    hostAgent: hostAgentConfigSchema.optional(),
   })
   .strict()
 

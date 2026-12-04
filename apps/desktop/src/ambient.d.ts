@@ -58,7 +58,24 @@ declare module 'electron' {
       ): void
     }
     setPermissionRequestHandler(
-      handler: ((webContents: WebContents, permission: string, callback: (granted: boolean) => void) => void) | null,
+      handler:
+        | ((
+            webContents: WebContents,
+            permission: string,
+            callback: (granted: boolean) => void,
+            details?: { requestingUrl?: string },
+          ) => void)
+        | null,
+    ): void
+    setPermissionCheckHandler(
+      handler:
+        | ((
+            webContents: WebContents | null,
+            permission: string,
+            requestingOrigin: string,
+            details?: { requestingUrl?: string },
+          ) => boolean)
+        | null,
     ): void
     clearCache(): Promise<void>
   }

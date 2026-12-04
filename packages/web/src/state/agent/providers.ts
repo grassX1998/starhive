@@ -7,6 +7,7 @@ import {
   type AgentConfig,
   type EngineAuthConfig,
   type EngineAuthMode,
+  type HostAgentDefaultModel,
   type ManagedEngine,
   type ModelCatalog,
   type ModelEntry,
@@ -126,11 +127,19 @@ export function withProviders(
     }
     if (changed) nextAuth = updatedAuth
   }
-  return {
+  const hostDefault = config.hostAgent?.defaultModel
+  const shouldDropHostDefault =
+    hostDefault?.providerId !== undefined && !validIds.has(hostDefault.providerId)
+  const baseConfig: AgentConfig = {
     ...config,
     providers: nextProviders,
     ...(nextAuth === undefined ? {} : { engineAuth: nextAuth }),
   }
+  if (shouldDropHostDefault) {
+    const { hostAgent: _oldHostAgent, ...rest } = baseConfig
+    return rest
+  }
+  return baseConfig
 }
 
 export function withUpsertedProvider(
@@ -390,6 +399,110 @@ export function withEngineAuthDeviceMode(
     deviceOverrides: {
       ...config.deviceOverrides,
       [deviceId]: deviceMap,
+    },
+  }
+}
+
+export interface HostAgentDefaultModelOption {
+  providerId: string
+  providerName: string
+  model: string
+  label?: string
+  secretId: string
+}
+
+function supportsHostAgentProtocol(
+  provider: ProviderConfig,
+  entry?: ModelEntry,
+): boolean {
+  const providerProtos: readonly ModelProtocol[] =
+    provider.protocols !== undefined && provider.protocols.length > 0
+      ? provider.protocols
+      : ['anthropic-messages', 'openai-chat']
+  const modelProtos =
+    entry?.protocols !== undefined && entry.protocols.length > 0 ? entry.protocols : providerProtos
+  const candidates = modelProtos.filter(proto => providerProtos.includes(proto))
+  const effective = candidates.length > 0 ? candidates : modelProtos
+  return effective.includes('anthropic-messages') || effective.includes('openai-chat')
+}
+
+/** 汇总所有可用于 Host Agent 路由的 Provider + Model 候选项（magpie 优先，仅包含支持 anthropic-messages / openai-chat 的模型）。 */
+export function hostAgentDefaultModelOptions(
+  config: AgentConfig,
+): HostAgentDefaultModelOption[] {
+  const providers = [...providersOf(config)].sort((a, b) => {
+    if (a.id === 'magpie' && b.id !== 'magpie') return -1
+    if (b.id === 'magpie' && a.id !== 'magpie') return 1
+    return 0
+  })
+  const authMap = effectiveEngineAuthOf(config)
+  const out: HostAgentDefaultModelOption[] = []
+  for (const provider of providers) {
+    const seen = new Set<string>()
+    const entries: ModelEntry[] = []
+    for (const engine of ['opencode', 'claude', 'codex'] as const) {
+      for (const item of provider.models?.[engine] ?? []) {
+        const id = item.id.trim()
+        if (id === '' || seen.has(id)) continue
+        seen.add(id)
+        entries.push(item)
+      }
+    }
+    if (entries.length > 0) {
+      for (const entry of entries) {
+        if (!supportsHostAgentProtocol(provider, entry)) continue
+        out.push({
+          providerId: provider.id,
+          providerName: provider.name.trim() === '' ? provider.id : provider.name,
+          model: entry.id,
+          ...(entry.label !== undefined ? { label: entry.label } : {}),
+          secretId: provider.keySecret.secretId,
+        })
+      }
+      continue
+    }
+    if (!supportsHostAgentProtocol(provider)) continue
+    let fallbackModel: string | undefined
+    for (const engine of MANAGED_ENGINES) {
+      const auth = authMap[engine]
+      if (auth.mode === 'provider' && auth.providerId === provider.id && auth.defaultModel) {
+        fallbackModel = auth.defaultModel
+        break
+      }
+    }
+    if (fallbackModel !== undefined) {
+      out.push({
+        providerId: provider.id,
+        providerName: provider.name.trim() === '' ? provider.id : provider.name,
+        model: fallbackModel,
+        secretId: provider.keySecret.secretId,
+      })
+    }
+  }
+  return out
+}
+
+/** 设置或清空全局 Host Agent 默认模型（传 undefined 或空选择则清除 hostAgent.defaultModel）。 */
+export function withHostAgentDefaultModel(
+  config: AgentConfig,
+  selection: HostAgentDefaultModel | undefined,
+): AgentConfig {
+  const providerId = selection?.providerId?.trim()
+  const model = selection?.model?.trim()
+  if ((providerId === undefined || providerId === '') && (model === undefined || model === '')) {
+    if (config.hostAgent === undefined) return config
+    const { hostAgent: _old, ...rest } = config
+    return rest
+  }
+  const nextDefault: HostAgentDefaultModel = {
+    ...(providerId !== undefined && providerId !== '' ? { providerId } : {}),
+    ...(model !== undefined && model !== '' ? { model } : {}),
+  }
+  return {
+    ...config,
+    hostAgent: {
+      ...(config.hostAgent ?? {}),
+      defaultModel: nextDefault,
     },
   }
 }

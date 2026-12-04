@@ -102,9 +102,12 @@ export type ModalState =
   | { type: 'remove-project'; key: string; dirty: boolean }
   | null
 
+export type ToastTone = 'success' | 'error' | 'warn' | 'info'
+
 export interface Toast {
   id: number
   message: string
+  tone?: ToastTone
   actionLabel?: string
   action?: () => void
 }
@@ -199,7 +202,7 @@ export type Action =
   | { type: 'connection'; connection: ConnectionState }
   | { type: 'modal'; modal: ModalState }
   | { type: 'palette'; open: boolean }
-  | { type: 'toast'; message: string; actionLabel?: string; action?: () => void }
+  | { type: 'toast'; message: string; actionLabel?: string; action?: () => void; tone?: ToastTone }
   | { type: 'dismiss-toast'; id: number }
   | { type: 'gateway-updating'; value: boolean }
   | { type: 'reset' }
@@ -506,6 +509,7 @@ export function reducer(state: AppState, action: Action): AppState {
       const toast: Toast = {
         id: state.toastSeq + 1,
         message: action.message,
+        ...(action.tone !== undefined ? { tone: action.tone } : {}),
         actionLabel: action.actionLabel,
         action: action.action,
       }
