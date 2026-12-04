@@ -567,4 +567,43 @@ describe('设备更新', () => {
     expect(alertToast).toHaveTextContent('请求被拒绝：cross-origin API request rejected')
     expect(alertToast.textContent).not.toContain('✓')
   })
+
+  it('更新设置页展示离线设备的具体失败原因，并为禁用的更新按钮提供离线提示', async () => {
+    const offlineMac = makeDevice({
+      deviceId: 'd-mac',
+      hostname: 'MacBook-Air.local',
+      os: 'darwin',
+      arch: 'arm64',
+      version: '0.39.0',
+      status: 'offline',
+      updateAvailable: { version: '0.40.0' },
+    })
+    const failedUpdate = makeUpdate({
+      updateId: 'u-mac-timeout',
+      target: 'd-mac',
+      from: '0.39.0',
+      to: '0.40.0',
+      status: 'failed',
+      detail: '更新超时：未收到目标节点完成或失败回传，请检查节点状态后重试',
+    })
+    const api = createFakeApi({
+      devices: [offlineMac],
+      updates: [failedUpdate],
+    })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [offlineMac])
+
+    const dialog = await openUpdatesPane()
+    const row = (await within(dialog).findByText(/MacBook-Air\.local · 0\.39\.0/)).closest('.gi')
+    expect(row).not.toBeNull()
+    expect(
+      within(row as HTMLElement).getByText(
+        '设备离线 · 上次更新没有成功 · 更新超时：未收到目标节点完成或失败回传，请检查节点状态后重试',
+      ),
+    ).toBeInTheDocument()
+    const updateBtn = within(row as HTMLElement).getByRole('button', { name: '更新' })
+    expect(updateBtn).toBeDisabled()
+    expect(updateBtn).toHaveAttribute('title', '设备当前离线，上线后可更新')
+  })
 })
