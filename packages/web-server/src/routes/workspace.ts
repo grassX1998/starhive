@@ -75,6 +75,7 @@ import {
 import type { PeerRouter, WorkspaceRuntimeInfo, ZeroHubWebController } from '../types.js'
 import type { MeshUiHub } from '../ui/hub.js'
 import { projectDeviceSummaryForRest } from './devices.js'
+import { handleAgentConfigEngineRoutes } from './engines.js'
 
 /**
  * Skill 附件上传的专属请求体预算：只放宽这一条路由，不改全站 1 MiB 默认上限。
@@ -424,6 +425,20 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       const synced = await controller.syncAgentConfigSkillSource(sourceId)
       if (synced.changed) uiHub.agentConfigChanged(synced.rev)
       sendJson(req, res, 200, agentConfigSkillSourceSyncResponseSchema.parse(synced))
+      return true
+    }
+
+    if (
+      await handleAgentConfigEngineRoutes({
+        req,
+        res,
+        pathname,
+        method,
+        controller,
+        uiHub,
+        workspaceInfo,
+      })
+    ) {
       return true
     }
 

@@ -1597,4 +1597,66 @@ describe('AgentConfigView', () => {
       ),
     )
   })
+
+  it('surfaces backend error message and HTTP status in toast when ensure or bulk engine install fails', async () => {
+    const api = makeFakeApi(makeConfig())
+    api.ensureDeviceEngine = vi.fn(async () => {
+      throw new ApiError(
+        409,
+        'BROKER_DISCONNECTED',
+        'device d-1 is offline',
+        'device d-1 is offline',
+      )
+    })
+    api.updateSystemEngineAll = vi.fn(async () => {
+      throw new ApiError(501, 'UNSUPPORTED_BY_DEVICE', 'bulk engine update unavailable')
+    })
+
+    const onToast = vi.fn()
+    render(
+      <AgentConfigView
+        api={api}
+        devices={[
+          makeDevice({
+            deviceId: 'd-1',
+            hostname: 'VM-0-5-ubuntu',
+            status: 'online',
+            engines: {
+              claude: { status: 'missing' },
+              codex: { status: 'missing' },
+              opencode: { status: 'missing' },
+              agy: { status: 'missing' },
+            },
+          }),
+        ]}
+        connection={null}
+        connectionPhase="open"
+        canWrite
+        onToast={onToast}
+      />,
+    )
+    await waitForView()
+
+    // 切换到 Agents 面板，展开 Antigravity 插件卡片，点击单设备安装与批量全部同步
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '全部同步 Antigravity' }))
+    await waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith(
+        '批量下发 Antigravity 安装/同步失败：HTTP 501 UNSUPPORTED_BY_DEVICE',
+      ),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Antigravity.*目标 v/ }))
+    const agyCard = screen
+      .getByRole('button', { name: /Antigravity.*目标 v/ })
+      .closest('.rt-card') as HTMLElement
+    fireEvent.click(
+      within(agyCard).getByRole('button', { name: '安装 VM-0-5-ubuntu 上的 Antigravity' }),
+    )
+    await waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith(
+        '向 VM-0-5-ubuntu 下发安装 Antigravity 失败：device d-1 is offline (HTTP 409)',
+      ),
+    )
+  })
 })

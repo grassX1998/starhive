@@ -2,19 +2,11 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import {
-  ENGINE_NAMES,
   FEATURE_HEADER,
   createProjectResponseSchema,
   createSessionRequestSchema,
   createSessionResponseSchema,
   deleteProjectResponseSchema,
-  deviceEngineLoginCancelResponseSchema,
-  deviceEngineLoginPollResponseSchema,
-  deviceEngineLoginStartRequestSchema,
-  deviceEngineLoginStartResponseSchema,
-  deviceEngineLoginSubmitRequestSchema,
-  deviceEngineLoginSubmitResponseSchema,
-  deviceEnginesProbeAuthResponseSchema,
   deviceListQuerySchema,
   deviceListResponseSchema,
   execRequestSchema,
@@ -31,14 +23,11 @@ import {
   projectDeviceSummaryWithoutEngineAuth,
   projectDeviceSummaryWithoutMesh,
   projectDeviceSummaryWithoutSystemEngines,
-  projectEngineStatusMapWithoutAuth,
-  projectEngineStatusMapWithoutSystemEngines,
   projectLegacyDeviceSummary,
   projectListResponseSchema,
   projectRequestSchema,
   projectSessionsWithoutSystemEngines,
   type DeviceSummary,
-  type EngineName,
 } from '@starhive/protocol'
 
 import {
@@ -49,8 +38,9 @@ import {
   readJsonBody,
   sendJson,
 } from '../http/helpers.js'
-import type { PeerRouter, WorkspaceRuntimeInfo } from '../types.js'
+import type { PeerRouter, WorkspaceRuntimeInfo, ZeroHubWebController } from '../types.js'
 import type { MeshUiHub } from '../ui/hub.js'
+import { handleDeviceEngineRoutes } from './engines.js'
 
 export interface DeviceRouteContext {
   req: IncomingMessage
@@ -61,6 +51,7 @@ export interface DeviceRouteContext {
   router: PeerRouter
   uiHub: MeshUiHub
   workspaceInfo?: WorkspaceRuntimeInfo
+  controller?: ZeroHubWebController
 }
 
 /** 按 REST 请求头特性协商投影 DeviceSummary，兼容旧版 Web 客户端。 */
@@ -220,102 +211,13 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
     throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
   }
 
-  return handleDeviceEngineRoutes(ctx)
-}
-
-async function handleDeviceEngineRoutes(ctx: DeviceRouteContext): Promise<boolean> {
-  const { req, res, pathname, method, router } = ctx
-
-  const engineProbeAuthMatch = /^\/api\/devices\/([^/]+)\/engines\/probe-auth$/.exec(pathname)
-  if (engineProbeAuthMatch !== null) {
-    if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-    const deviceId = decodeURIComponent(engineProbeAuthMatch[1] as string)
-    const probed = await router.request(deviceId, 'engines.probeAuth', {})
-    const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
-    let engines = hasEnginesV2(restFeatures)
-      ? probed.engines
-      : projectEngineStatusMapWithoutSystemEngines(probed.engines)
-    if (!hasAgentConfigV3(restFeatures)) {
-      engines = projectEngineStatusMapWithoutAuth(engines)
-    }
-    sendJson(req, res, 200, deviceEnginesProbeAuthResponseSchema.parse({ engines }))
-    return true
-  }
-
-  const engineLoginStartMatch = /^\/api\/devices\/([^/]+)\/engines\/([^/]+)\/login\/start$/.exec(
+  return handleDeviceEngineRoutes({
+    req,
+    res,
     pathname,
-  )
-  if (engineLoginStartMatch !== null) {
-    if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-    const deviceId = decodeURIComponent(engineLoginStartMatch[1] as string)
-    const engine = decodeURIComponent(engineLoginStartMatch[2] as string)
-    if (!(ENGINE_NAMES as readonly string[]).includes(engine)) {
-      throw new WebHttpError(404, 'NOT_FOUND', `unknown engine ${engine}`)
-    }
-    const body = parsePayload(deviceEngineLoginStartRequestSchema, (await readJsonBody(req)) ?? {})
-    const resBody = await router.request(deviceId, 'engines.loginStart', {
-      engine: engine as EngineName,
-      ...(body.method !== undefined ? { method: body.method } : {}),
-    })
-    sendJson(req, res, 200, deviceEngineLoginStartResponseSchema.parse(resBody))
-    return true
-  }
-
-  const engineLoginSubmitMatch = /^\/api\/devices\/([^/]+)\/engines\/login\/([^/]+)\/submit$/.exec(
-    pathname,
-  )
-  if (engineLoginSubmitMatch !== null) {
-    if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-    const deviceId = decodeURIComponent(engineLoginSubmitMatch[1] as string)
-    const sessionId = decodeURIComponent(engineLoginSubmitMatch[2] as string)
-    const body = parsePayload(deviceEngineLoginSubmitRequestSchema, (await readJsonBody(req)) ?? {})
-    const resBody = await router.request(deviceId, 'engines.loginSubmit', {
-      sessionId,
-      input: body.input,
-    })
-    sendJson(req, res, 200, deviceEngineLoginSubmitResponseSchema.parse(resBody))
-    return true
-  }
-
-  const engineLoginCancelMatch = /^\/api\/devices\/([^/]+)\/engines\/login\/([^/]+)\/cancel$/.exec(
-    pathname,
-  )
-  if (engineLoginCancelMatch !== null) {
-    if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-    const deviceId = decodeURIComponent(engineLoginCancelMatch[1] as string)
-    const sessionId = decodeURIComponent(engineLoginCancelMatch[2] as string)
-    await router.request(deviceId, 'engines.loginCancel', { sessionId })
-    sendJson(req, res, 200, deviceEngineLoginCancelResponseSchema.parse({ ok: true }))
-    return true
-  }
-
-  const engineLoginPollMatch = /^\/api\/devices\/([^/]+)\/engines\/login\/([^/]+)$/.exec(pathname)
-  if (engineLoginPollMatch !== null) {
-    if (method !== 'GET') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-    const deviceId = decodeURIComponent(engineLoginPollMatch[1] as string)
-    const sessionId = decodeURIComponent(engineLoginPollMatch[2] as string)
-    const polled = await router.request(deviceId, 'engines.loginPoll', { sessionId })
-    const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
-    let engines = polled.engines
-    if (engines !== undefined) {
-      if (!hasEnginesV2(restFeatures)) {
-        engines = projectEngineStatusMapWithoutSystemEngines(engines)
-      }
-      if (!hasAgentConfigV3(restFeatures)) {
-        engines = projectEngineStatusMapWithoutAuth(engines)
-      }
-    }
-    sendJson(
-      req,
-      res,
-      200,
-      deviceEngineLoginPollResponseSchema.parse({
-        session: polled.session,
-        ...(engines !== undefined ? { engines } : {}),
-      }),
-    )
-    return true
-  }
-
-  return false
+    method,
+    router,
+    ...(ctx.workspaceInfo !== undefined ? { workspaceInfo: ctx.workspaceInfo } : {}),
+    ...(ctx.controller !== undefined ? { controller: ctx.controller } : {}),
+  })
 }
