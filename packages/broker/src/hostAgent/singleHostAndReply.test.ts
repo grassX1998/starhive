@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { writeChatMeta } from '../chat/log.js'
@@ -379,15 +379,28 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
 
     // 1. 子任务阶段性完成：Host 未显式登记时，不再自动挂「待验收」卡片
     manager.onChatEvent({ chatId, seq: 5, event: { type: 'turn_state', state: 'idle' } })
-    await new Promise(resolve => setTimeout(resolve, 120))
-    const afterStage = await manager.getAgent(DEVICE_HOST_SCOPE)
-    expect(afterStage.board.pendingTaskConfirmations ?? []).toHaveLength(0)
-    expect(capturedPayloads.some(p => p.includes('显式登记制'))).toBe(true)
+    await vi.waitFor(
+      async () => {
+        expect(capturedPayloads.some(p => p.includes('显式登记制'))).toBe(true)
+        const stage = await manager.getAgent(DEVICE_HOST_SCOPE)
+        expect(stage.summary.turnState).toBe('idle')
+        expect(stage.board.pendingTaskConfirmations ?? []).toHaveLength(0)
+      },
+      { timeout: 5000 },
+    )
 
     // 2. Host 判断确需用户验收时显式登记：使用 Host 摘要而非原始事件文本，并绑定 reportSeq / relatedTasks
     registerOnNextEvent = true
     manager.onChatEvent({ chatId, seq: 9, event: { type: 'turn_state', state: 'idle' } })
-    await new Promise(resolve => setTimeout(resolve, 150))
+    await vi.waitFor(
+      async () => {
+        const cur = await manager.getAgent(DEVICE_HOST_SCOPE)
+        expect(cur.summary.turnState).toBe('idle')
+        expect(cur.board.pendingTaskConfirmations).toHaveLength(1)
+        expect(cur.board.pendingTaskConfirmations![0]!.reportSeq).toBeTypeOf('number')
+      },
+      { timeout: 5000 },
+    )
 
     const afterEvt = await manager.getAgent(DEVICE_HOST_SCOPE)
     expect(afterEvt.board.pendingTaskConfirmations).toHaveLength(1)
@@ -470,10 +483,14 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
     })
 
     manager.onChatEvent({ chatId, seq: 3, event: { type: 'error', kind: 'engine', message: 'build failed' } })
-    await new Promise(resolve => setTimeout(resolve, 120))
-    const board = (await manager.getAgent(DEVICE_HOST_SCOPE)).board
-    expect(board.pendingTaskConfirmations).toHaveLength(1)
-    expect(board.pendingTaskConfirmations![0]!.category).toBe('ci_or_error')
+    await vi.waitFor(
+      async () => {
+        const board = (await manager.getAgent(DEVICE_HOST_SCOPE)).board
+        expect(board.pendingTaskConfirmations).toHaveLength(1)
+        expect(board.pendingTaskConfirmations![0]!.category).toBe('ci_or_error')
+      },
+      { timeout: 5000 },
+    )
 
     manager.stop()
   })
@@ -506,10 +523,13 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
 
     manager.onChatEvent({ chatId, seq: 10, event: { type: 'turn_state', state: 'running' } })
     manager.onChatEvent({ chatId: otherChatId, seq: 11, event: { type: 'turn_state', state: 'running' } })
-    await new Promise(resolve => setTimeout(resolve, 60))
-
-    expect(manager.confirmations.getByChatId(chatId)?.state).toBe('resolved')
-    expect(manager.confirmations.getByChatId(otherChatId)?.state).toBe('pending')
+    await vi.waitFor(
+      () => {
+        expect(manager.confirmations.getByChatId(chatId)?.state).toBe('resolved')
+        expect(manager.confirmations.getByChatId(otherChatId)?.state).toBe('pending')
+      },
+      { timeout: 5000 },
+    )
 
     // 状态机层面：decision_needed 等非 review_result 类别不会被 running 清除
     manager.confirmations.upsertPending(
