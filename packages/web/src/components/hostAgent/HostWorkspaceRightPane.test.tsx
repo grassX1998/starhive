@@ -243,11 +243,11 @@ describe('HostWorkspaceRightPane', () => {
       />,
     )
 
-    // 先点第一个任务预览（阻塞优先排在首位），再点第二个任务预览：均通过单一 canvasTab 直接替换，无堆叠 Tab 栏
-    const previewBtns = screen.getAllByRole('button', { name: '预览进展' })
-    fireEvent.click(previewBtns[0]!)
+    // 不再渲染冗余的「预览进展」按钮；点击整卡（阻塞优先排在首位）即可单预览切换，无堆叠 Tab 栏
+    expect(screen.queryByRole('button', { name: '预览进展' })).toBeNull()
+    fireEvent.click(screen.getByTestId('host-control-task-task-blocked'))
     expect(canvasTab).toBe('task:task-blocked')
-    fireEvent.click(previewBtns[1]!)
+    fireEvent.click(screen.getByTestId('host-control-task-task-run'))
     expect(canvasTab).toBe('task:task-run')
 
     rerender(
@@ -274,7 +274,9 @@ describe('HostWorkspaceRightPane', () => {
       />,
     )
 
-    // 单预览顶部只出现「← 返回态势总览」，不出现多个 task tab
+    // 单预览顶部只出现「← 返回态势总览」，不出现多个 task tab，且对应任务卡片呈选中态
+    expect(screen.getByTestId('host-control-task-task-blocked').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByTestId('host-control-task-task-run').getAttribute('aria-pressed')).toBe('false')
     expect(screen.getByTestId('host-canvas-back-overview')).toBeTruthy()
     expect(screen.getByTestId('host-canvas-task-task-blocked')).toBeTruthy()
     expect(screen.queryByRole('tab', { name: /进展 ·/ })).toBeNull()
@@ -462,15 +464,20 @@ describe('HostWorkspaceRightPane', () => {
       />,
     )
 
+    // 不渲染冗余的「预览进展」按钮
+    expect(screen.queryByRole('button', { name: '预览进展' })).toBeNull()
+
     // 点击卡片主体触发预览
     const runCard = screen.getByTestId('host-control-task-task-run')
     fireEvent.click(runCard)
     expect(onCanvasTabChange).toHaveBeenLastCalledWith('task:task-run')
 
-    // 键盘 Enter 同样触发预览
+    // 键盘 Enter / Space 同样触发预览
     const blockedCard = screen.getByTestId('host-control-task-task-blocked')
     fireEvent.keyDown(blockedCard, { key: 'Enter' })
     expect(onCanvasTabChange).toHaveBeenLastCalledWith('task:task-blocked')
+    fireEvent.keyDown(runCard, { key: ' ' })
+    expect(onCanvasTabChange).toHaveBeenLastCalledWith('task:task-run')
 
     // 点击卡片内部动作按钮不会冒泡再次触发 onCanvasTabChange
     onCanvasTabChange.mockClear()
