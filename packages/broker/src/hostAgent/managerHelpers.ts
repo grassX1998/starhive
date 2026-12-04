@@ -2,6 +2,8 @@ import type {
   BrokerEvtBody,
   CronJob,
   HostAgentCompressResponse,
+  HostAgentConfigureResponse,
+  HostAgentModelSelection,
   HostAgentProposalApproveResponse,
   HostAgentProposalRejectResponse,
   HostAgentScope,
@@ -19,7 +21,7 @@ import type { TaskConfirmationStore } from './confirmationStore.js'
 import { buildDeterministicSpanSummary, buildPrunedLlmMessages, mergeCompressionSpan } from './contextPruner.js'
 import { syncSubtaskEventToHosts } from './decisionSync.js'
 import { formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
-import type { ProposalStore } from './proposalStore.js'
+import type { ProposalStore, CreateProposalInput } from './proposalStore.js'
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './storeHelpers.js'
@@ -79,6 +81,75 @@ export async function buildDeviceHostSummary(
     lastSeq: meta.lastSeq,
     ...(previewText !== undefined ? { previewText } : {}),
     updatedAt: meta.updatedAt,
+  }
+}
+
+export async function configureDeviceHost(
+  deps: Pick<ManagerHelperDeps, 'store' | 'now' | 'emit' | 'buildSummary'>,
+  input: {
+    effectiveMemTarget: HostAgentScope
+    modelSelection?: HostAgentModelSelection
+    memory?: string
+  },
+): Promise<HostAgentConfigureResponse> {
+  const nowIso = deps.now().toISOString()
+  let memoryBytes: number | undefined
+  if (input.memory !== undefined) {
+    if (input.effectiveMemTarget.kind === 'project') {
+      deps.store.writeProjectMemory(input.effectiveMemTarget.projectPath, input.memory)
+    } else {
+      const saved = deps.store.writeMemory(DEVICE_HOST_ID, input.memory)
+      memoryBytes = Buffer.byteLength(saved, 'utf8')
+    }
+  }
+  const updated = deps.store.updateMeta(DEVICE_HOST_SCOPE, nowIso, current => ({
+    ...current,
+    ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
+    ...(memoryBytes !== undefined
+      ? { compression: { ...current.compression, memoryBytes } }
+      : {}),
+  }))
+  const summary = await deps.buildSummary(updated)
+  deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'summary_updated', summary })
+  return { summary }
+}
+
+export function createDeviceProposal(
+  deps: Pick<ManagerHelperDeps, 'proposals' | 'now' | 'emit'> & {
+    publishControlEvent: (ev: HostControlEvent) => void
+  },
+  input: CreateProposalInput,
+  scope: HostAgentScope,
+): HostProposal | null {
+  const created = deps.proposals.create({ ...input, scope }, deps.now().toISOString())
+  if (created === null) return null
+  deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
+    type: 'proposals_changed',
+    proposals: deps.proposals.list(DEVICE_HOST_ID),
+  })
+  deps.publishControlEvent({
+    scope: DEVICE_HOST_SCOPE,
+    ...(scope.kind === 'project' ? { projectPath: scope.projectPath } : {}),
+    source: 'proposal.created',
+    summary: `新自动化提案 ${created.id} [${created.severity}/${created.category}]：${created.title} — ${created.summary.slice(0, 160)}`,
+    dedupeKey: `prop:${created.id}`,
+    at: created.createdAt,
+  })
+  return created
+}
+
+export async function waitWithTimeout(promise: Promise<unknown>, maxWaitMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  try {
+    await Promise.race([
+      promise.catch(() => undefined),
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, maxWaitMs)
+        if (typeof timer.unref === 'function') timer.unref()
+      }),
+    ])
+  } finally {
+    if (timer !== null) clearTimeout(timer)
   }
 }
 

@@ -431,4 +431,87 @@ describe('streamHostLlm', () => {
       },
     ])
   })
+
+  it('aborts hanging SSE stream immediately even when underlying fetch/stream ignores AbortSignal', async () => {
+    let streamCancelled = false
+    const hangingFetch: typeof fetch = async () => {
+      const encoder = new TextEncoder()
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":10}}}\n\n',
+            ),
+          )
+          // 刻意不关闭且不监听 signal，模拟上游 SSE 长连接卡死
+        },
+        cancel() {
+          streamCancelled = true
+        },
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }
+
+    const route: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/neon',
+      protocol: 'anthropic-messages',
+      endpointUrl: 'https://magpie.example/v1/messages',
+      apiKey: 'sk-test-abort',
+    }
+    const ctrl = new AbortController()
+    const startedAt = Date.now()
+    const timer = setTimeout(() => ctrl.abort(), 40)
+    try {
+      await expect(
+        streamHostLlm(
+          route,
+          {
+            systemPrefix: 'SYS',
+            messages: [{ role: 'user', content: 'hi' }],
+            tools: [],
+            signal: ctrl.signal,
+            timeoutMs: 30_000,
+          },
+          hangingFetch,
+        ),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+    } finally {
+      clearTimeout(timer)
+    }
+    expect(Date.now() - startedAt).toBeLessThan(1500)
+    expect(streamCancelled).toBe(true)
+  })
+
+  it('enforces timeoutMs immediately even when fetch never resolves headers', async () => {
+    const neverResolvingFetch: typeof fetch = () => new Promise<Response>(() => undefined)
+    const route: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/neon',
+      protocol: 'anthropic-messages',
+      endpointUrl: 'https://magpie.example/v1/messages',
+      apiKey: 'sk-test-timeout',
+    }
+    const ctrl = new AbortController()
+    const startedAt = Date.now()
+    await expect(
+      streamHostLlm(
+        route,
+        {
+          systemPrefix: 'SYS',
+          messages: [{ role: 'user', content: 'hi' }],
+          tools: [],
+          signal: ctrl.signal,
+          timeoutMs: 60,
+        },
+        neverResolvingFetch,
+      ),
+    ).rejects.toThrow(/超时/)
+    expect(Date.now() - startedAt).toBeLessThan(1500)
+  })
 })

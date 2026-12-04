@@ -591,4 +591,113 @@ describe('HostAgentManager integration (Round 3)', () => {
 
     manager.stop()
   })
+
+  it('aborts hanging turn via RPC cleanly, does not auto-restart deferred background events, and reconciles idle abort', async () => {
+    const root = makeRoot()
+    const events: BrokerEvtBody<'hostAgent.event'>[] = []
+    let llmCalls = 0
+    let lastUserPrompt = ''
+    let streamStartedResolve: (() => void) | null = null
+    const streamStarted = new Promise<void>(resolve => {
+      streamStartedResolve = resolve
+    })
+
+    const hangingFetch: typeof fetch = async (_url, init) => {
+      llmCalls += 1
+      if (llmCalls === 1) {
+        streamStartedResolve?.()
+        // 返回永不结束的 SSE 流（刻意不监听 signal），验证 createStreamAbortGuard + iterateSseLines 立即打断
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(': keepalive\n\n'))
+          },
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+        messages?: Array<{ role: string; content: unknown }>
+      }
+      const last = parsed.messages?.[parsed.messages.length - 1]
+      lastUserPrompt = typeof last?.content === 'string' ? last.content : JSON.stringify(last?.content)
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode(
+              'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"好的，已收到后续指令。"}}\n\n' +
+                'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":12}}\n\n',
+            ),
+          )
+          controller.close()
+        },
+      })
+      return new Response(body, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      hostname: 'dev-abort',
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app-a'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: body => {
+        events.push(body)
+        return true
+      },
+      eventCoalesceWindowMs: 10,
+      fetchImpl: hangingFetch,
+    })
+
+    const deviceScope = { kind: 'device' as const }
+    await manager.sendUserMessage(deviceScope, '帮我查一下任务')
+    await streamStarted
+
+    // 在 Turn 运行期间到达后台事件（会被放入 deferred 队列）
+    manager.publishControlEvent({
+      scope: deviceScope,
+      projectPath: '/workspace/app-a',
+      source: 'task.pr_merged',
+      summary: 'PR#94 已自动合并',
+      chatId: 'task-pr-94',
+      at: new Date().toISOString(),
+    })
+
+    const abortStartedAt = Date.now()
+    await manager.dispatch('hostAgent.abort', { scope: deviceScope })
+    expect(Date.now() - abortStartedAt).toBeLessThan(1200)
+
+    // 中止完成后应立即回到 idle、落盘（已中止），且绝不会在 50ms 后因 deferred 后台事件重新进入 running
+    await new Promise(resolve => setTimeout(resolve, 80))
+    const subAfterAbort = await manager.subscribeAgent(deviceScope)
+    expect(subAfterAbort.summary.turnState).toBe('idle')
+    expect(llmCalls).toBe(1)
+    expect(
+      subAfterAbort.entries.some(e => e.kind === 'assistant' && e.text === '（已中止）'),
+    ).toBe(true)
+    expect(
+      events.some(e => e.event.type === 'turn_end' && e.event.aborted === true),
+    ).toBe(true)
+
+    // 后端已空闲时再次调用 hostAgent.abort，仍会补发 turn_end + summary_updated 帮助失步前端自愈
+    const evtCountBeforeReconcile = events.length
+    await manager.dispatch('hostAgent.abort', { scope: deviceScope })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    const reconcileEvents = events.slice(evtCountBeforeReconcile)
+    expect(reconcileEvents.some(e => e.event.type === 'turn_end')).toBe(true)
+    expect(reconcileEvents.some(e => e.event.type === 'summary_updated')).toBe(true)
+
+    // 下一条用户消息仍能自然附着期间缓冲的后台动态
+    const nextRes = await manager.sendUserMessageAndWait(deviceScope, '继续处理吧')
+    expect(nextRes.ok).toBe(true)
+    expect(llmCalls).toBe(2)
+    expect(lastUserPrompt).toContain('PR#94 已自动合并')
+
+    manager.stop()
+  })
 })

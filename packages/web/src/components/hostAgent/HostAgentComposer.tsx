@@ -34,6 +34,7 @@ export interface HostAgentComposerProps {
   ready: boolean
   unsupported: boolean
   isRunning: boolean
+  aborting?: boolean
   actionDisabled: boolean
   draftText: string
   textareaRef: RefObject<HTMLTextAreaElement>
@@ -165,7 +166,7 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
       props.onCancelReply?.()
       return
     }
-    if (event.key === 'Escape' && props.isRunning && props.ready) {
+    if (event.key === 'Escape' && props.isRunning && props.ready && props.aborting !== true) {
       event.preventDefault()
       props.onAbort()
       return
@@ -539,13 +540,13 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
             <button
               type="button"
               className="btn sm danger"
-              title="中止当前思考（Esc）"
-              aria-label="停止"
-              disabled={!props.ready}
+              title={props.aborting === true ? '正在中止…' : '中止当前思考（Esc）'}
+              aria-label={props.aborting === true ? '正在中止' : '停止'}
+              disabled={!props.ready || props.aborting === true}
               onClick={props.onAbort}
             >
               <Icon name="stop" />
-              <span className="lbl">停止</span>
+              <span className="lbl">{props.aborting === true ? '中止中…' : '停止'}</span>
             </button>
           ) : (
             <button

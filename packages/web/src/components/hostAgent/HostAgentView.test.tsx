@@ -794,4 +794,123 @@ describe('HostAgentView', () => {
       expect(streaming.querySelector('.cdeleg.tone-ok')).not.toBeNull()
     })
   })
+
+  it('中止运行中的 Host Agent 时防重复点击、自动对账并避免虚假已中止提示', async () => {
+    let serverTurnState: 'running' | 'idle' = 'running'
+    const onToast = vi.fn()
+    const abortGate: { resolve: (() => void) | null } = { resolve: null }
+    const mock = createMockConnection({
+      subscribeImpl: async (_deviceId, scope) => ({
+        hostId: 'device:self',
+        summary: {
+          hostId: 'device:self',
+          scope,
+          title: 'macbook-pro · Host Agent',
+          turnState: serverTurnState,
+          modelSelection: {},
+          resolvedProviderId: 'magpie',
+          resolvedModel: 'group/neon',
+          activeTasksCount: 0,
+          pendingDecisionsCount: 0,
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+          compression: {
+            estimatedTokens: 1200,
+            softBudgetTokens: 14000,
+            hardBudgetTokens: 24000,
+            compressedSpans: 0,
+            prunedToolResults: 0,
+            archiveDigestCount: 0,
+            memoryBytes: 12,
+          },
+          lastSeq: 1,
+          updatedAt: '2026-04-20T00:00:00.000Z',
+        },
+        board: {
+          generatedAt: '2026-04-20T00:00:00.000Z',
+          scope,
+          activeTasks: [],
+          pendingDecisions: [],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        },
+        entries: [
+          {
+            seq: 1,
+            at: '2026-04-20T00:00:00.000Z',
+            kind: 'user',
+            text: '这个需要我确认什么？',
+            replyTo: {
+              replyToSeq: 50,
+              quotedRole: 'assistant',
+              quotedExcerpt:
+                '任务「Host Agent 的 steer 与 queue 支持」(1qlgvlpjlc18) 已完成全部修改并通过全量本地验证',
+              taskRef: {
+                chatId: '1qlgvlpjlc18',
+                title: 'Host Agent 的 steer 与 queue 支持',
+                projectPath: '/workspace/starhive',
+              },
+            },
+          },
+        ],
+      }),
+    })
+    mock.hostAgent.abort.mockImplementation(
+      () =>
+        new Promise<Record<string, never>>(resolve => {
+          abortGate.resolve = () => resolve({})
+        }),
+    )
+
+    render(
+      <HostAgentView
+        variant="column"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={DEVICE_SCOPE}
+        title="macbook-pro"
+        connection={mock.connection}
+        connectionOpen
+        onToast={onToast}
+      />,
+    )
+
+    const stopBtn = await screen.findByRole('button', { name: '停止' })
+    expect(screen.getByTestId('host-agent-streaming').textContent).toContain('正在思考…')
+    expect(screen.getByTestId('host-quote-ref-1')).toBeTruthy()
+
+    // 点击停止按钮后进入中止中禁用态，防止重复点击
+    fireEvent.click(stopBtn)
+    await waitFor(() => {
+      const abortingBtn = screen.getByRole('button', { name: '正在中止' }) as HTMLButtonElement
+      expect(abortingBtn.disabled).toBe(true)
+    })
+    expect(mock.hostAgent.abort).toHaveBeenCalledTimes(1)
+
+    // 场景 1：RPC 返回但前端未收到 turn_end 且后端实际已 idle -> 自动 subscribe 对账并恢复空闲、提示「已中止」
+    serverTurnState = 'idle'
+    abortGate.resolve?.()
+    await waitFor(() => {
+      expect(screen.queryByTestId('host-agent-streaming')).toBeNull()
+      expect(screen.getByRole('button', { name: '发送' })).toBeTruthy()
+    })
+    expect(onToast).toHaveBeenCalledWith('已中止')
+
+    // 场景 2：再次进入运行态，若 RPC 返回且对账后后端仍在 running，则提示等待而非虚假「已中止」
+    serverTurnState = 'running'
+    onToast.mockClear()
+    mock.emit({
+      type: 'host-agent-event',
+      deviceId: 'dev-1',
+      hostId: 'device:self',
+      scope: DEVICE_SCOPE,
+      event: { type: 'turn_start', origin: 'user' },
+    })
+    const stopBtn2 = await screen.findByRole('button', { name: '停止' })
+    mock.hostAgent.abort.mockResolvedValueOnce({})
+    fireEvent.click(stopBtn2)
+    await waitFor(() => {
+      expect(onToast).toHaveBeenCalledWith('已发送中止指令，等待当前步骤结束')
+    })
+  })
 })

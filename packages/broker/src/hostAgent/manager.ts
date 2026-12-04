@@ -38,10 +38,13 @@ import {
   approveDeviceProposal,
   buildDeviceHostSummary,
   compressDeviceHostContext,
+  configureDeviceHost,
+  createDeviceProposal,
   forwardChatEventToDeviceHost,
   forwardRemoteStatusToDeviceHost,
   processDeviceEventBatch,
   rejectDeviceProposal,
+  waitWithTimeout,
   type ManagerHelperDeps,
 } from './managerHelpers.js'
 import { runSingleHostMigrationIfNeeded } from './migration.js'
@@ -97,6 +100,8 @@ export class HostAgentManager {
   private readonly turnStates = new Map<string, HostAgentTurnState>()
   private readonly activeAborts = new Map<string, AbortController>()
   private readonly pendingSeqs = new Map<string, Set<number>>()
+  private abortGeneration = 0
+  private activeTurnPromise: Promise<unknown> | null = null
   private readonly now: () => Date
   private readonly logger: Logger
   private stopped = false
@@ -181,18 +186,7 @@ export class HostAgentManager {
     existingBoard?: HostAgentStateBoard,
     projectFilter?: string,
   ): Promise<HostAgentSummary> {
-    return buildDeviceHostSummary(
-      {
-        store: this.store,
-        proposals: this.proposals,
-        taskBridge: this.taskBridge,
-        resolveLlmRoute: sel => this.options.resolveLlmRoute(sel),
-        getTurnState: id => this.turnStates.get(id),
-      },
-      meta,
-      existingBoard,
-      projectFilter,
-    )
+    return buildDeviceHostSummary(this.helperDeps(), meta, existingBoard, projectFilter)
   }
 
   /** 单机单 Host Agent：仅返回本设备唯一 device:self 实例。 */
@@ -230,26 +224,11 @@ export class HostAgentManager {
     const callerScope = this.assertManagedScope(input.scope)
     const effectiveMemTarget =
       input.memoryTarget !== undefined ? this.assertManagedScope(input.memoryTarget) : callerScope
-    const nowIso = this.now().toISOString()
-    let memoryBytes: number | undefined
-    if (input.memory !== undefined) {
-      if (effectiveMemTarget.kind === 'project') {
-        this.store.writeProjectMemory(effectiveMemTarget.projectPath, input.memory)
-      } else {
-        const saved = this.store.writeMemory(DEVICE_HOST_ID, input.memory)
-        memoryBytes = Buffer.byteLength(saved, 'utf8')
-      }
-    }
-    const updated = this.store.updateMeta(DEVICE_HOST_SCOPE, nowIso, current => ({
-      ...current,
+    return configureDeviceHost(this.helperDeps(), {
+      effectiveMemTarget,
       ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
-      ...(memoryBytes !== undefined
-        ? { compression: { ...current.compression, memoryBytes } }
-        : {}),
-    }))
-    const summary = await this.buildSummary(updated)
-    this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'summary_updated', summary })
-    return { summary }
+      ...(input.memory !== undefined ? { memory: input.memory } : {}),
+    })
   }
 
   async subscribeAgent(
@@ -361,7 +340,23 @@ export class HostAgentManager {
 
   abortTurn(scopeInput: HostAgentScope): void {
     this.assertManagedScope(scopeInput)
-    this.activeAborts.get(DEVICE_HOST_ID)?.abort()
+    this.abortGeneration += 1
+    const active = this.activeAborts.get(DEVICE_HOST_ID)
+    if (active !== undefined) {
+      active.abort()
+      return
+    }
+    if (this.turnStates.get(DEVICE_HOST_ID) !== 'running') {
+      this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'turn_end', aborted: true })
+      void this.broadcastDeviceState()
+    }
+  }
+
+  async abortTurnAndWait(scopeInput: HostAgentScope, maxWaitMs = 1500): Promise<void> {
+    this.abortTurn(scopeInput)
+    if (this.activeTurnPromise !== null) {
+      await waitWithTimeout(this.activeTurnPromise, maxWaitMs)
+    }
   }
 
   private helperDeps(): ManagerHelperDeps {
@@ -389,36 +384,20 @@ export class HostAgentManager {
 
   async dismissConfirmation(chatId: string): Promise<HostAgentConfirmationDismissResponse> {
     const dismissed = this.confirmations.resolve(chatId, this.now().toISOString())
-    if (dismissed) {
-      await this.broadcastDeviceState()
-    }
+    if (dismissed) await this.broadcastDeviceState()
     return { dismissed }
   }
 
   createProposal(input: CreateProposalInput): HostProposal | null {
     const scope = this.assertManagedScope(input.scope)
-    const created = this.proposals.create({ ...input, scope }, this.now().toISOString())
-    if (created === null) return null
-    this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
-      type: 'proposals_changed',
-      proposals: this.proposals.list(DEVICE_HOST_ID),
-    })
-    this.eventBus.publish({
-      scope: DEVICE_HOST_SCOPE,
-      ...(scope.kind === 'project' ? { projectPath: scope.projectPath } : {}),
-      source: 'proposal.created',
-      summary: `新自动化提案 ${created.id} [${created.severity}/${created.category}]：${created.title} — ${created.summary.slice(0, 160)}`,
-      dedupeKey: `prop:${created.id}`,
-      at: created.createdAt,
-    })
-    return created
+    return createDeviceProposal(
+      { ...this.helperDeps(), publishControlEvent: ev => this.eventBus.publish(ev) },
+      input,
+      scope,
+    )
   }
 
-  listProposals(
-    scopeInput: HostAgentScope,
-    status?: HostProposal['status'],
-    projectPath?: string,
-  ): HostAgentProposalsListResponse {
+  listProposals(scopeInput: HostAgentScope, status?: HostProposal['status'], projectPath?: string): HostAgentProposalsListResponse {
     const validated = this.assertManagedScope(scopeInput)
     const filter = projectPath !== undefined ? normalizeProjectPath(projectPath) : this.projectFilterFor(validated)
     return { proposals: this.proposals.list(DEVICE_HOST_ID, status, filter) }
@@ -451,10 +430,7 @@ export class HostAgentManager {
     const meta = this.ensureDeviceMeta()
     const board = await this.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE)
     this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'state_board', board })
-    this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
-      type: 'summary_updated',
-      summary: await this.buildSummary(meta, board),
-    })
+    this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'summary_updated', summary: await this.buildSummary(meta, board) })
   }
 
   onChatEvent(body: BrokerEvtBody<'chat.event'>): void {
@@ -559,8 +535,14 @@ export class HostAgentManager {
     replyTo?: HostAgentReplyContext
     triggerEvents?: readonly HostControlEvent[]
   }): Promise<{ ok: boolean; text: string }> {
+    const turnGen = this.abortGeneration
+    let aborted = false
     try {
-      return await this.turnLocks.run(DEVICE_HOST_ID, () => {
+      const res = await this.turnLocks.run(DEVICE_HOST_ID, async () => {
+        if (this.stopped || this.abortGeneration !== turnGen) {
+          aborted = true
+          return { ok: false, text: '（已中止）', aborted: true }
+        }
         let payloadText = input.payloadText
         if (input.origin === 'user') {
           const deferred = this.eventBus.drainDeferred(DEVICE_HOST_ID)
@@ -568,7 +550,7 @@ export class HostAgentManager {
             payloadText = `${payloadText}\n\n【期间新到达的后台动态】\n${formatEventBatchSummary(deferred)}`
           }
         }
-        return executeHostTurn(
+        const turnPromise = executeHostTurn(
           {
             store: this.store,
             proposals: this.proposals,
@@ -605,10 +587,21 @@ export class HostAgentManager {
             ...(input.parentSignal ? { parentSignal: input.parentSignal } : {}),
           },
         )
+        this.activeTurnPromise = turnPromise
+        try {
+          const out = await turnPromise
+          if (out.aborted === true) aborted = true
+          return out
+        } finally {
+          if (this.activeTurnPromise === turnPromise) this.activeTurnPromise = null
+        }
       })
+      return { ok: res.ok, text: res.text }
     } finally {
       this.removePendingSeq(DEVICE_HOST_ID, input.currentSeq)
-      this.eventBus.notifyIdle(DEVICE_HOST_ID)
+      if (!aborted && this.abortGeneration === turnGen) {
+        this.eventBus.notifyIdle(DEVICE_HOST_ID)
+      }
     }
   }
 
@@ -623,7 +616,7 @@ export class HostAgentManager {
         getHistory: (scope, options) => this.getHistory(scope, options),
         sendUserMessage: (scope, text, attachments, replyTo) =>
           this.sendUserMessage(scope, text, attachments, replyTo),
-        abortTurn: scope => this.abortTurn(scope),
+        abortTurn: scope => this.abortTurnAndWait(scope),
         compressNow: scope => this.compressNow(scope),
         dismissConfirmation: chatId => this.dismissConfirmation(chatId),
         listProposals: (scope, status, projectPath) => this.listProposals(scope, status, projectPath),

@@ -176,7 +176,7 @@ export async function executeHostTurn(
     currentSeq: number
     parentSignal?: AbortSignal
   },
-): Promise<{ ok: boolean; text: string }> {
+): Promise<{ ok: boolean; text: string; aborted?: boolean }> {
   const {
     hostId,
     scope,
@@ -432,19 +432,23 @@ export async function executeHostTurn(
       compression: finalStats,
     }))
 
-    const latestBoard = await deps.taskBridge.buildStateBoard(scope)
-    deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
+    deps.setTurnState(hostId, 'idle')
     deps.emit(hostId, scope, {
       type: 'turn_end',
       usage: loopRes.usage,
       ...(loopRes.aborted ? { aborted: true } : {}),
     })
-    deps.setTurnState(hostId, 'idle')
+    const latestBoard = await deps.taskBridge.buildStateBoard(scope)
+    deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
     deps.emit(hostId, scope, {
       type: 'summary_updated',
       summary: await deps.buildSummary(updatedMeta, latestBoard),
     })
-    return { ok: !loopRes.aborted, text: loopRes.text }
+    return {
+      ok: !loopRes.aborted,
+      text: loopRes.text,
+      ...(loopRes.aborted ? { aborted: true } : {}),
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     const errEntry = deps.store.appendTranscriptEntry(meta, {
@@ -461,7 +465,7 @@ export async function executeHostTurn(
       type: 'summary_updated',
       summary: await deps.buildSummary(latestMeta),
     })
-    return { ok: false, text: message }
+    return { ok: false, text: message, ...(abortController.signal.aborted ? { aborted: true } : {}) }
   } finally {
     parentSignal?.removeEventListener('abort', onParentAbort)
     deps.clearAbort(hostId, abortController)
