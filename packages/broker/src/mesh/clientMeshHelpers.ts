@@ -2,7 +2,7 @@ import { join } from 'node:path'
 
 import {
   DEFAULT_PEER_PORT,
-  presenceSafeFeatures,
+  toAnnouncedFeatures,
   type BrokerFeature,
   type DeviceSummary,
   type PeerDirectoryDocument,
@@ -513,7 +513,7 @@ export async function bootstrapBrokerPeerServer(ctx: {
       webEnabled: web?.enabled ?? false,
       ...(web?.bind !== undefined ? { webBind: web.bind } : {}),
       ...(web !== undefined && web.port > 0 ? { webPort: web.port } : {}),
-      features: presenceSafeFeatures(ctx.requestedFeatures()),
+      features: toAnnouncedFeatures(ctx.requestedFeatures()),
       caps: summary.caps ?? ['fs', 'git'],
     })
     .catch(error => {

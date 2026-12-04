@@ -4,6 +4,7 @@ import {
   ChatSummaryChangeTracker,
   MAX_WS_BUFFERED_BYTES,
   hasEnginesV2,
+  hasHostAgentQueueV1,
   hasHostAgentV1,
   hasHostAgentV2,
   hasMeshV1,
@@ -326,6 +327,7 @@ export class MeshUiHub {
   hostAgentEvent(deviceId: string, body: BrokerEvtBody<'hostAgent.event'>): void {
     for (const conn of this.connections) {
       if (!hasHostAgentV1(conn.features) || !this.subscribes(conn, deviceId)) continue
+      if (body.event.type === 'queue' && !hasHostAgentQueueV1(conn.features)) continue
       const projected = hasHostAgentV2(conn.features)
         ? body
         : projectHostAgentEventWithoutV2(body)

@@ -7,6 +7,20 @@ import type {
 
 export type HostTurnOrigin = 'user' | 'event'
 
+/** 插话注入边界处的当前输出段（自上次分段以来的助手文本、思考与工具调用）。 */
+export interface HostSteerSegment {
+  text: string
+  reasoning?: string
+  toolCalls: readonly HostAgentToolCallInfo[]
+}
+
+/** 单次插话排水的返回：注入文本 + 可选按索引附加的图片块 + 是否已落分段 assistant 条目。 */
+export interface HostSteerDrainResult {
+  texts: string[]
+  imagesByIndex?: ReadonlyMap<number, readonly LlmImageBlock[]>
+  segmented: boolean
+}
+
 export interface LlmImageBlock {
   mimeType: ChatImageMimeType
   base64Data: string
@@ -105,8 +119,16 @@ export interface HostAgentLoopHooks {
 }
 
 export interface HostAgentLoopResult {
+  /** 全轮完整文本（含插话分段之前的内容）。 */
   text: string
+  /** 全轮完整思考文本。 */
   reasoning?: string
+  /** 自最后一次插话分段以来的尾段文本（用于落最后一条 assistant 条目）。 */
+  tailText: string
+  /** 尾段的思考文本。 */
+  tailReasoning?: string
+  /** 尾段的工具调用记录。 */
+  tailToolCalls: HostAgentToolCallInfo[]
   toolCalls: HostAgentToolCallInfo[]
   usage: HostAgentUsage
   steps: number

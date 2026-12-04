@@ -1,4 +1,5 @@
 import {
+  hasHostAgentQueueV1,
   hasHostAgentV1,
   hasHostAgentV2,
   projectHostAgentEventWithoutV2,
@@ -53,12 +54,14 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
         : { ok: false, reason: 'Agent 配置服务尚未就绪' },
     publishEvent: body => {
       const negotiated = input.getNegotiated()
-      const hubSent = hasHostAgentV1(negotiated)
-        ? input.sendEvent(
-            'hostAgent.event',
-            hasHostAgentV2(negotiated) ? body : projectHostAgentEventWithoutV2(body),
-          )
-        : false
+      const queueGated = body.event.type === 'queue' && !hasHostAgentQueueV1(negotiated)
+      const hubSent =
+        hasHostAgentV1(negotiated) && !queueGated
+          ? input.sendEvent(
+              'hostAgent.event',
+              hasHostAgentV2(negotiated) ? body : projectHostAgentEventWithoutV2(body),
+            )
+          : false
       const peerSent = input.onFanoutHostAgentEvent?.(body) ?? false
       return hubSent || peerSent
     },

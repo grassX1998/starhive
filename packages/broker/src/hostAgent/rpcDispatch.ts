@@ -14,6 +14,8 @@ import type {
   HostProposal,
 } from '@starhive/protocol'
 
+import { BrokerRequestError } from '../shared/errors.js'
+import type { HostSendQueueInput } from './queueOrchestrator.js'
 import { DEVICE_HOST_SCOPE, hostIdForScope, normalizeProjectPath } from './storeHelpers.js'
 
 export interface HostCronBridge {
@@ -45,6 +47,14 @@ export interface HostAgentDispatchTarget {
     attachments?: readonly ChatAttachment[],
     replyTo?: HostAgentReplyContext,
   ): Promise<unknown>
+  sendUserMessageWithDelivery(scope: HostAgentScope, input: HostSendQueueInput): Promise<unknown> | unknown
+  queueEdit(input: {
+    scope: HostAgentScope
+    clientMessageId: string
+    version: number
+    op: 'cancel' | 'steer' | 'replace'
+    text?: string
+  }): unknown
   abortTurn(scope: HostAgentScope): void | Promise<void>
   retryLastFailedTurn(scope: HostAgentScope): Promise<unknown>
   compressNow(scope: HostAgentScope): Promise<unknown>
@@ -106,12 +116,42 @@ export async function dispatchHostAgentRpc(
         ...(body.aroundSeq !== undefined ? { aroundSeq: body.aroundSeq as number } : {}),
         ...(body.limit !== undefined ? { limit: body.limit as number } : {}),
       })
-    case 'hostAgent.send':
-      return target.sendUserMessage(
-        body.scope as HostAgentScope,
-        body.text as string,
-        body.attachments as ChatAttachment[] | undefined,
-        body.replyTo as HostAgentReplyContext | undefined,
+    case 'hostAgent.send': {
+      if (body.delivery === undefined) {
+        if (body.clientMessageId !== undefined) {
+          throw new BrokerRequestError(
+            'BAD_REQUEST',
+            'hostAgent.send 携带 clientMessageId 时必须同时提供 delivery',
+          )
+        }
+        return target.sendUserMessage(
+          body.scope as HostAgentScope,
+          body.text as string,
+          body.attachments as ChatAttachment[] | undefined,
+          body.replyTo as HostAgentReplyContext | undefined,
+        )
+      }
+      return target.sendUserMessageWithDelivery(body.scope as HostAgentScope, {
+        text: body.text as string,
+        delivery: body.delivery as HostSendQueueInput['delivery'],
+        ...(body.clientMessageId !== undefined
+          ? { clientMessageId: body.clientMessageId as string }
+          : {}),
+        ...(body.attachments !== undefined
+          ? { attachments: body.attachments as ChatAttachment[] }
+          : {}),
+        ...(body.replyTo !== undefined ? { replyTo: body.replyTo as HostAgentReplyContext } : {}),
+      })
+    }
+    case 'hostAgent.queueEdit':
+      return target.queueEdit(
+        body as {
+          scope: HostAgentScope
+          clientMessageId: string
+          version: number
+          op: 'cancel' | 'steer' | 'replace'
+          text?: string
+        },
       )
     case 'hostAgent.abort':
       await target.abortTurn(body.scope as HostAgentScope)

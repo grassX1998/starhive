@@ -31,6 +31,12 @@ import {
   hostAgentProjectMemoriesSchema,
   hostAgentReplyContextSchema,
 } from './hostAgentConfirmations.js'
+import {
+  buildHostAgentQueueEditBodySchema,
+  hostAgentDeliverySchema,
+  hostAgentQueueItemsSchema,
+  hostAgentSendOutcomeSchema,
+} from './hostAgentQueue.js'
 
 export {
   hostAgentConfirmationDismissBodySchema,
@@ -94,6 +100,8 @@ export const hostAgentSubscribeResponseSchema = z
     board: hostAgentStateBoardSchema,
     entries: z.array(hostAgentTranscriptEntrySchema).max(500),
     hasMore: z.boolean().optional(),
+    /** hostAgent.queue.v1：当前队列快照；字段存在即代表设备支持运行中插话 / 排队。 */
+    queue: hostAgentQueueItemsSchema.optional(),
   })
   .strict()
 export type HostAgentSubscribeResponse = z.infer<typeof hostAgentSubscribeResponseSchema>
@@ -129,6 +137,10 @@ export const hostAgentSendBodyObjectSchema = z
     attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_IMAGES_PER_MESSAGE).optional(),
     /** 可选：引用/回复指定历史消息并显式关联目标 Task。 */
     replyTo: hostAgentReplyContextSchema.optional(),
+    /** hostAgent.queue.v1：运行中发送策略；缺省保持旧语义（立即落 transcript 并串行排在当前轮之后）。 */
+    delivery: hostAgentDeliverySchema.optional(),
+    /** hostAgent.queue.v1：客户端幂等键，同时作为队列项 ID。 */
+    clientMessageId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
 
@@ -155,10 +167,24 @@ export const hostAgentSendBodySchema = hostAgentSendBodyObjectSchema.superRefine
 export const hostAgentSendResponseSchema = z
   .object({
     hostId: hostAgentIdSchema,
-    acceptedSeq: z.number().int().positive(),
+    /** 已落入 transcript 的用户条目 seq；排队 / 待注入的插话尚未落盘时缺省。 */
+    acceptedSeq: z.number().int().positive().optional(),
+    /** hostAgent.queue.v1：仅带 delivery 的请求返回。 */
+    clientMessageId: nonEmptyStringSchema.max(128).optional(),
+    outcome: hostAgentSendOutcomeSchema.optional(),
   })
   .strict()
 export type HostAgentSendResponse = z.infer<typeof hostAgentSendResponseSchema>
+
+/** hostAgent.queue.v1：编辑排队项（取消 / 转插话 / 改写）。 */
+export const hostAgentQueueEditBodySchema = buildHostAgentQueueEditBodySchema(hostAgentScopeSchema)
+export const hostAgentQueueEditResponseSchema = z
+  .object({
+    hostId: hostAgentIdSchema,
+    items: hostAgentQueueItemsSchema,
+  })
+  .strict()
+export type HostAgentQueueEditResponse = z.infer<typeof hostAgentQueueEditResponseSchema>
 
 export const hostAgentAbortBodySchema = z.object({ scope: hostAgentScopeSchema }).strict()
 
@@ -313,7 +339,11 @@ export const HOST_AGENT_V1_OPS = [
 ] as const
 
 export function isHostAgentV1OnlyOp(op: string): boolean {
-  return (HOST_AGENT_V1_OPS as readonly string[]).includes(op) || op === 'hostAgent.event'
+  return (
+    (HOST_AGENT_V1_OPS as readonly string[]).includes(op) ||
+    op === 'hostAgent.event' ||
+    op === 'hostAgent.queueEdit'
+  )
 }
 
 /** 对未协商 `hostAgent.v2` 的旧端投影 `hostAgent.event` 载荷（剥离 state_board 中的 v2 字段）。 */

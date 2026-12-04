@@ -9,6 +9,7 @@ export interface UseHostAgentScrollWindowParams {
   entries: readonly HostAgentTranscriptEntry[]
   streamingText: string
   liveToolsCount: number
+  queueCount?: number
   hasMore: boolean
   loadingOlder: boolean
   onLoadOlder: () => Promise<void> | void
@@ -25,6 +26,7 @@ export function useHostAgentScrollWindow({
   entries,
   streamingText,
   liveToolsCount,
+  queueCount = 0,
   hasMore,
   loadingOlder,
   onLoadOlder,
@@ -84,7 +86,7 @@ export function useHostAgentScrollWindow({
     })
   }, [hasMore, loadingOlder, onLoadOlder, firstSeq])
 
-  const contentSignature = `${viewKey}:${entries.length}:${firstSeq ?? 0}:${lastSeq}:${streamingText.length}:${liveToolsCount}`
+  const contentSignature = `${viewKey}:${entries.length}:${firstSeq ?? 0}:${lastSeq}:${streamingText.length}:${liveToolsCount}:${queueCount}`
 
   useLayoutEffect(() => {
     const node = listRef.current
@@ -104,6 +106,17 @@ export function useHostAgentScrollWindow({
       node.scrollTop = node.scrollHeight
     }
   }, [contentSignature, firstSeq, loadingOlder])
+
+  // composer 高度变化（队列条出现/增删、提示行、textarea 增高）会压缩消息区高度：原本贴底时重新贴底。
+  useEffect(() => {
+    const node = listRef.current
+    if (node === null || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (pinnedRef.current) node.scrollTop = node.scrollHeight
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     const root = listRef.current
