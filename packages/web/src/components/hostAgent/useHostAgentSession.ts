@@ -87,6 +87,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const [liveTools, setLiveTools] = useState<ActiveToolStatus[]>([])
   const [loading, setLoading] = useState(false)
   const [busyAction, setBusyAction] = useState(false)
+  const [aborting, setAborting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [unsupported, setUnsupported] = useState(false)
 
@@ -96,12 +97,15 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const initializedKeyRef = useRef<string | null>(null)
   const activeKeyRef = useRef(scopeKey)
   const hostIdRef = useRef<string | null>(null)
+  const turnStateRef = useRef<HostAgentSummary['turnState'] | undefined>(undefined)
   const scopeRef = useRef(scope)
   const entriesRef = useRef<readonly HostAgentTranscriptEntry[]>(entries)
   const loadingOlderRef = useRef(false)
+  const abortingRef = useRef(false)
 
   activeKeyRef.current = scopeKey
   hostIdRef.current = summary?.hostId ?? null
+  turnStateRef.current = summary?.turnState
   scopeRef.current = scope
   entriesRef.current = entries
 
@@ -123,6 +127,8 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setStreamingText('')
     setStreamingReasoning('')
     setLiveTools([])
+    abortingRef.current = false
+    setAborting(false)
     setErrorMsg(null)
     setUnsupported(false)
   }, [scopeKey])
@@ -147,7 +153,12 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         ])
         if (loadSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return
         setUnsupported(false)
+        turnStateRef.current = subRes.summary.turnState
         setSummary(subRes.summary)
+        if (subRes.summary.turnState !== 'running') {
+          abortingRef.current = false
+          setAborting(false)
+        }
         setBoard(subRes.board)
         if (getRes !== null) {
           setModels(getRes.models)
@@ -240,6 +251,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
       const payload = ev.event
       switch (payload.type) {
         case 'turn_start':
+          turnStateRef.current = 'running'
           setSummary(prev => (prev ? { ...prev, turnState: 'running' } : prev))
           setStreamingText('')
           setStreamingReasoning('')
@@ -306,7 +318,12 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           )
           break
         case 'summary_updated':
+          turnStateRef.current = payload.summary.turnState
           setSummary(payload.summary)
+          if (payload.summary.turnState !== 'running') {
+            abortingRef.current = false
+            setAborting(false)
+          }
           break
         case 'proposals_changed':
           setProposals(payload.proposals)
@@ -315,6 +332,9 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setCrons(payload.jobs)
           break
         case 'turn_end':
+          turnStateRef.current = 'idle'
+          abortingRef.current = false
+          setAborting(false)
           setSummary(prev => (prev ? { ...prev, turnState: 'idle' } : prev))
           setStreamingText('')
           setStreamingReasoning('')
@@ -385,6 +405,38 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setProjectMemories(prev => ({ ...prev, [norm]: next }))
   }, [])
 
+  const abortTurn = useCallback(async (): Promise<void> => {
+    if (!connection?.hostAgent || !deviceId || abortingRef.current) return
+    const originKey = activeKeyRef.current
+    abortingRef.current = true
+    setAborting(true)
+    setErrorMsg(null)
+    try {
+      await connection.hostAgent.abort(deviceId, scopeRef.current)
+      if (activeKeyRef.current !== originKey) return
+      if (turnStateRef.current === 'running') {
+        await reloadAll({ clearStream: true })
+        if (activeKeyRef.current !== originKey) return
+      }
+      if (turnStateRef.current !== 'running') {
+        onToast('已中止')
+      } else {
+        onToast('已发送中止指令，等待当前步骤结束')
+      }
+    } catch (err) {
+      if (activeKeyRef.current === originKey) {
+        const msg = err instanceof Error ? err.message : String(err)
+        setErrorMsg(msg)
+        onToast(`中止失败：${msg}`)
+      }
+    } finally {
+      if (activeKeyRef.current === originKey) {
+        abortingRef.current = false
+        setAborting(false)
+      }
+    }
+  }, [connection, deviceId, onToast, reloadAll])
+
   const dismissConfirmation = useCallback(
     async (chatId: string): Promise<boolean> => {
       if (!connection?.hostAgent || !deviceId) return false
@@ -420,6 +472,8 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     liveTools,
     loading,
     busyAction,
+    aborting,
+    abortTurn,
     errorMsg,
     clearError: useCallback(() => setErrorMsg(null), []),
     unsupported,

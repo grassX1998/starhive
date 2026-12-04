@@ -45,7 +45,7 @@ export interface HostAgentDispatchTarget {
     attachments?: readonly ChatAttachment[],
     replyTo?: HostAgentReplyContext,
   ): Promise<unknown>
-  abortTurn(scope: HostAgentScope): void
+  abortTurn(scope: HostAgentScope): void | Promise<void>
   compressNow(scope: HostAgentScope): Promise<unknown>
   dismissConfirmation(chatId: string): Promise<unknown>
   listProposals(
@@ -113,7 +113,7 @@ export async function dispatchHostAgentRpc(
         body.replyTo as HostAgentReplyContext | undefined,
       )
     case 'hostAgent.abort':
-      target.abortTurn(body.scope as HostAgentScope)
+      await target.abortTurn(body.scope as HostAgentScope)
       return {}
     case 'hostAgent.compress':
       return target.compressNow(body.scope as HostAgentScope)

@@ -2,6 +2,11 @@ import type { HostAgentUsage } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { describeError, redact, sanitizeMessage } from '../agentConfig/modelTest.js'
+import {
+  createStreamAbortGuard,
+  iterateSseLines,
+  type StreamAbortGuard,
+} from './sseStream.js'
 import type {
   LlmMessage,
   LlmStreamRequest,
@@ -70,75 +75,6 @@ function parseToolInputJson(raw: string, toolName: string): Record<string, unkno
   return parsed
 }
 
-async function* iterateSseLines(
-  body: ReadableStream<Uint8Array>,
-): AsyncGenerator<{ event?: string; data: string }> {
-  const reader = body.getReader()
-  const decoder = new TextDecoder('utf-8')
-  let buffer = ''
-  let currentEvent: string | undefined
-  let dataLines: string[] = []
-  let completed = false
-
-  const flush = (): { event?: string; data: string } | null => {
-    if (dataLines.length === 0) {
-      currentEvent = undefined
-      return null
-    }
-    const payload = {
-      ...(currentEvent !== undefined ? { event: currentEvent } : {}),
-      data: dataLines.join('\n'),
-    }
-    currentEvent = undefined
-    dataLines = []
-    return payload
-  }
-
-  const processLine = (rawLine: string): { event?: string; data: string } | null => {
-    const line = rawLine.replace(/\r$/, '')
-    if (line.length === 0) return flush()
-    if (line.startsWith('event:')) {
-      currentEvent = line.slice(6).trim()
-    } else if (line.startsWith('data:')) {
-      dataLines.push(line.slice(5).trimStart())
-    }
-    return null
-  }
-
-  try {
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) {
-        completed = true
-        break
-      }
-      buffer += decoder.decode(value, { stream: true })
-      let newlineIdx = buffer.indexOf('\n')
-      while (newlineIdx !== -1) {
-        const line = buffer.slice(0, newlineIdx)
-        buffer = buffer.slice(newlineIdx + 1)
-        const item = processLine(line)
-        if (item !== null) yield item
-        newlineIdx = buffer.indexOf('\n')
-      }
-    }
-    buffer += decoder.decode()
-    if (buffer.length > 0) {
-      for (const line of buffer.split('\n')) {
-        const item = processLine(line)
-        if (item !== null) yield item
-      }
-    }
-    const tail = flush()
-    if (tail !== null) yield tail
-  } finally {
-    if (!completed) {
-      await reader.cancel().catch(() => undefined)
-    }
-    reader.releaseLock()
-  }
-}
-
 function buildAnthropicMessages(messages: readonly LlmMessage[]): unknown[] {
   const out: unknown[] = []
   for (const msg of messages) {
@@ -200,7 +136,7 @@ async function streamAnthropic(
   route: ResolvedHostLlmRoute,
   req: LlmStreamRequest,
   fetchImpl: HostLlmFetch,
-  combinedSignal: AbortSignal,
+  guard: StreamAbortGuard,
 ): Promise<LlmStreamResponse> {
   const payload: Record<string, unknown> = {
     model: route.model,
@@ -222,20 +158,22 @@ async function streamAnthropic(
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
   }
 
-  const response = await fetchImpl(route.endpointUrl, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': route.apiKey,
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify(payload),
-    redirect: 'error',
-    signal: combinedSignal,
-  })
+  const response = await guard.race(
+    fetchImpl(route.endpointUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': route.apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify(payload),
+      redirect: 'error',
+      signal: guard.signal,
+    }),
+  )
 
   if (!response.ok || response.body === null) {
-    const errText = await response.text().catch(() => '')
+    const errText = await guard.race(response.text()).catch(() => '')
     throw new HostLlmError(
       redact(sanitizeMessage(`HTTP ${response.status}: ${errText.slice(0, 500)}`), [route.apiKey]),
       response.status,
@@ -269,7 +207,7 @@ async function streamAnthropic(
     })
   }
 
-  for await (const frame of iterateSseLines(response.body)) {
+  for await (const frame of iterateSseLines(response.body, guard)) {
     if (frame.data === '[DONE]') {
       sawTerminal = true
       break
@@ -433,7 +371,7 @@ async function streamOpenAiChat(
   route: ResolvedHostLlmRoute,
   req: LlmStreamRequest,
   fetchImpl: HostLlmFetch,
-  combinedSignal: AbortSignal,
+  guard: StreamAbortGuard,
 ): Promise<LlmStreamResponse> {
   const payload: Record<string, unknown> = {
     model: route.model,
@@ -456,19 +394,21 @@ async function streamOpenAiChat(
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
   }
 
-  const response = await fetchImpl(route.endpointUrl, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${route.apiKey}`,
-    },
-    body: JSON.stringify(payload),
-    redirect: 'error',
-    signal: combinedSignal,
-  })
+  const response = await guard.race(
+    fetchImpl(route.endpointUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${route.apiKey}`,
+      },
+      body: JSON.stringify(payload),
+      redirect: 'error',
+      signal: guard.signal,
+    }),
+  )
 
   if (!response.ok || response.body === null) {
-    const errText = await response.text().catch(() => '')
+    const errText = await guard.race(response.text()).catch(() => '')
     throw new HostLlmError(
       redact(sanitizeMessage(`HTTP ${response.status}: ${errText.slice(0, 500)}`), [route.apiKey]),
       response.status,
@@ -482,7 +422,7 @@ async function streamOpenAiChat(
   const usage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
   const toolAcc = new Map<number, { callId: string; name: string; rawJson: string }>()
 
-  for await (const frame of iterateSseLines(response.body)) {
+  for await (const frame of iterateSseLines(response.body, guard)) {
     if (frame.data === '[DONE]') {
       sawTerminal = true
       break
@@ -603,24 +543,24 @@ export async function streamHostLlm(
   fetchImpl: HostLlmFetch = fetch,
 ): Promise<LlmStreamResponse> {
   const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const timeoutSignal = AbortSignal.timeout(timeoutMs)
-  const combinedSignal =
-    req.signal !== undefined ? AbortSignal.any([req.signal, timeoutSignal]) : timeoutSignal
+  const guard = createStreamAbortGuard(req.signal, timeoutMs)
 
   try {
     assertHttpEndpointUrl(route.endpointUrl)
     if (route.protocol === 'anthropic-messages') {
-      return await streamAnthropic(route, req, fetchImpl, combinedSignal)
+      return await streamAnthropic(route, req, fetchImpl, guard)
     }
-    return await streamOpenAiChat(route, req, fetchImpl, combinedSignal)
+    return await streamOpenAiChat(route, req, fetchImpl, guard)
   } catch (error) {
-    if (error instanceof HostLlmError) throw error
     const safeMsg = redact(sanitizeMessage(describeErrorWithCause(error)), [route.apiKey])
     if (req.signal?.aborted) {
       const abortErr = new Error(safeMsg)
       abortErr.name = 'AbortError'
       throw abortErr
     }
+    if (error instanceof HostLlmError) throw error
     throw new HostLlmError(safeMsg)
+  } finally {
+    guard.dispose()
   }
 }

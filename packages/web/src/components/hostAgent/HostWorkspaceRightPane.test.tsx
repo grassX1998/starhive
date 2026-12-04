@@ -112,6 +112,8 @@ function makeSession(): HostAgentSessionState {
     liveTools: [],
     loading: false,
     busyAction: false,
+    aborting: false,
+    abortTurn: vi.fn(async () => undefined),
     errorMsg: null,
     clearError: vi.fn(),
     unsupported: false,

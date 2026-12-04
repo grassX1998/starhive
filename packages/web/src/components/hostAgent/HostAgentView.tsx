@@ -578,6 +578,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         ready={ready}
         unsupported={state.unsupported}
         isRunning={isRunning}
+        aborting={state.aborting}
         actionDisabled={actionDisabled}
         draftText={draftText}
         textareaRef={composerRef}
@@ -599,9 +600,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         onPasteImages={images.add}
         onRemoveImage={images.remove}
         onSend={() => void handleSend()}
-        onAbort={() => {
-          if (conn) void state.runAction(() => conn.hostAgent.abort(props.deviceId, props.scope).then(() => undefined), '已中止')
-        }}
+        onAbort={() => void state.abortTurn()}
         onSelectModel={handleSelectModel}
         onCompress={handleCompress}
       />
