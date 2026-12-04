@@ -484,13 +484,20 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             loadingOlder={state.loadingOlder}
             entries={state.entries}
             isRunning={isRunning}
+            ready={ready}
             streamingText={state.streamingText}
             streamingReasoning={state.streamingReasoning}
+            retryStatus={state.retryStatus}
             liveTools={state.liveTools}
             olderSentinelRef={scroll.olderSentinelRef}
             onTriggerLoadOlder={scroll.triggerLoadOlder}
             loadImage={loadImage}
             onQuickPrompt={handleQuickPrompt}
+            onRetryFailedTurn={() => {
+              if (ready) void state.retryFailedTurn()
+            }}
+            retryingFailedTurn={state.retryingFailedTurn}
+            retryFailedTurnError={state.retryFailedTurnError}
             {...(lastUserMessage !== undefined && !isRunning && ready
               ? {
                   onRetryLast: () =>

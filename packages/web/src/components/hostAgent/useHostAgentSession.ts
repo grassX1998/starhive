@@ -25,6 +25,13 @@ export interface ActiveToolStatus {
   durationMs?: number
 }
 
+/** hostAgent.retry.v1：当前轮次的自动重试提示。 */
+export interface HostAgentRetryStatus {
+  attempt: number
+  maxRetries: number
+  message: string
+}
+
 function normalizePath(p: string): string {
   return p.replace(/[\\/]+$/, '')
 }
@@ -86,12 +93,15 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const [projectMemories, setProjectMemories] = useState<Record<string, string>>({})
   const [streamingText, setStreamingText] = useState('')
   const [streamingReasoning, setStreamingReasoning] = useState('')
+  const [retryStatus, setRetryStatus] = useState<HostAgentRetryStatus | null>(null)
   const [liveTools, setLiveTools] = useState<ActiveToolStatus[]>([])
   const [queue, setQueue] = useState<HostAgentQueueItem[]>([])
   const [queueSupported, setQueueSupported] = useState(false)
   const [loading, setLoading] = useState(false)
   const [busyAction, setBusyAction] = useState(false)
   const [aborting, setAborting] = useState(false)
+  const [retryingFailedTurn, setRetryingFailedTurn] = useState(false)
+  const [retryFailedTurnError, setRetryFailedTurnError] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [unsupported, setUnsupported] = useState(false)
 
@@ -107,6 +117,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const entriesRef = useRef<readonly HostAgentTranscriptEntry[]>(entries)
   const loadingOlderRef = useRef(false)
   const abortingRef = useRef(false)
+  const retryingFailedRef = useRef(false)
 
   activeKeyRef.current = scopeKey
   hostIdRef.current = summary?.hostId ?? null
@@ -131,12 +142,16 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setProjectMemories({})
     setStreamingText('')
     setStreamingReasoning('')
+    setRetryStatus(null)
     setLiveTools([])
     queueEventSeqRef.current = 0
     setQueue([])
     setQueueSupported(false)
     abortingRef.current = false
     setAborting(false)
+    retryingFailedRef.current = false
+    setRetryingFailedTurn(false)
+    setRetryFailedTurnError(null)
     setErrorMsg(null)
     setUnsupported(false)
   }, [scopeKey])
@@ -195,6 +210,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         if (opts.clearStream) {
           setStreamingText('')
           setStreamingReasoning('')
+          setRetryStatus(null)
           setLiveTools([])
         }
       } catch (err) {
@@ -271,15 +287,19 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         case 'turn_start':
           turnStateRef.current = 'running'
           setSummary(prev => (prev ? { ...prev, turnState: 'running' } : prev))
+          setErrorMsg(null)
           setStreamingText('')
           setStreamingReasoning('')
+          setRetryStatus(null)
           setLiveTools([])
           break
         case 'text_delta':
           setStreamingText(prev => prev + payload.delta)
+          setRetryStatus(null)
           break
         case 'reasoning_delta':
           setStreamingReasoning(prev => prev + payload.delta)
+          setRetryStatus(null)
           break
         case 'tool_start':
           setLiveTools(prev => [
@@ -292,6 +312,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
               startedAt: Date.now(),
             },
           ])
+          setRetryStatus(null)
           break
         case 'tool_end':
           setLiveTools(prev =>
@@ -315,6 +336,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           if (payload.entry.kind === 'assistant' || payload.entry.kind === 'error') {
             setStreamingText('')
             setStreamingReasoning('')
+            setRetryStatus(null)
             setLiveTools([])
           }
           break
@@ -360,10 +382,26 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setSummary(prev => (prev ? { ...prev, turnState: 'idle' } : prev))
           setStreamingText('')
           setStreamingReasoning('')
+          setRetryStatus(null)
           setLiveTools([])
           break
         case 'error':
           setErrorMsg(payload.message)
+          setRetryStatus(null)
+          break
+        case 'turn_retrying':
+          setRetryStatus({
+            attempt: payload.attempt,
+            maxRetries: payload.maxRetries,
+            message: payload.message,
+          })
+          setStreamingReasoning('')
+          // 失败尝试已推送的半截流式文本需从尾部丢弃，避免重试后内容重复。
+          setStreamingText(prev =>
+            payload.discardChars > 0
+              ? prev.slice(0, Math.max(0, prev.length - payload.discardChars))
+              : prev,
+          )
           break
       }
     })
@@ -459,6 +497,36 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     }
   }, [connection, deviceId, onToast, reloadAll])
 
+  const retryFailedTurn = useCallback(async (): Promise<void> => {
+    if (!connection?.hostAgent || !deviceId || retryingFailedRef.current) return
+    const originKey = activeKeyRef.current
+    retryingFailedRef.current = true
+    setRetryingFailedTurn(true)
+    setRetryFailedTurnError(null)
+    setErrorMsg(null)
+    try {
+      await connection.hostAgent.retry(deviceId, scopeRef.current)
+    } catch (err) {
+      if (activeKeyRef.current === originKey) {
+        const msg = err instanceof Error ? err.message : String(err)
+        const errCode =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? (err as { code?: unknown }).code
+            : undefined
+        setRetryFailedTurnError(
+          errCode === 'UNSUPPORTED_BY_DEVICE' || msg.includes('UNSUPPORTED_BY_DEVICE')
+            ? '设备 broker 版本过旧，不支持重试'
+            : msg,
+        )
+      }
+    } finally {
+      if (activeKeyRef.current === originKey) {
+        retryingFailedRef.current = false
+        setRetryingFailedTurn(false)
+      }
+    }
+  }, [connection, deviceId])
+
   const dismissConfirmation = useCallback(
     async (chatId: string): Promise<boolean> => {
       if (!connection?.hostAgent || !deviceId) return false
@@ -523,6 +591,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     dismissConfirmation,
     streamingText,
     streamingReasoning,
+    retryStatus,
     liveTools,
     queue,
     setQueue,
@@ -532,6 +601,9 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     busyAction,
     aborting,
     abortTurn,
+    retryingFailedTurn,
+    retryFailedTurnError,
+    retryFailedTurn,
     errorMsg,
     clearError: useCallback(() => setErrorMsg(null), []),
     unsupported,

@@ -123,23 +123,25 @@ export function resolveSafeStaticPath(webDir: string, pathname: string): string 
  *   预检才能携带的自定义请求头（`x-starhive-features` / `x-requested-with`）。
  */
 export function isAllowedDesktopApiWriteRequest(request: Request): boolean {
-  const reqOrigin = request.headers.get('origin')
+  const rawOrigin = request.headers.get('origin')
+  const reqOrigin = rawOrigin !== null ? rawOrigin.trim().toLowerCase() : null
   if (reqOrigin !== null && reqOrigin !== '' && reqOrigin !== DESKTOP_APP_ORIGIN) {
     return false
   }
-  const secFetchSite = request.headers.get('sec-fetch-site')
+  const rawSecFetchSite = request.headers.get('sec-fetch-site')
+  const secFetchSite = rawSecFetchSite !== null ? rawSecFetchSite.trim().toLowerCase() : null
   if (secFetchSite !== null && secFetchSite !== '' && secFetchSite !== 'same-origin') {
     return false
   }
   const refererHeader = request.headers.get('referer')
   const rawReferrer =
-    refererHeader !== null && refererHeader !== ''
-      ? refererHeader
+    refererHeader !== null && refererHeader.trim() !== ''
+      ? refererHeader.trim()
       : typeof request.referrer === 'string' &&
-          request.referrer !== '' &&
+          request.referrer.trim() !== '' &&
           request.referrer !== 'about:client' &&
           request.referrer !== 'no-referrer'
-        ? request.referrer
+        ? request.referrer.trim()
         : null
   if (rawReferrer !== null && !isAllowedNavigationUrl(rawReferrer)) {
     return false

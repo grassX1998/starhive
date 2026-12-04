@@ -3,6 +3,8 @@ import type { z } from 'zod'
 import { emptyObjectSchema, nonEmptyStringSchema } from '../../common.js'
 import {
   hostAgentAbortBodySchema,
+  hostAgentRetryBodySchema,
+  hostAgentRetryResponseSchema,
   hostAgentCompressBodySchema,
   hostAgentCompressResponseSchema,
   hostAgentConfigureBodySchema,
@@ -54,6 +56,7 @@ import {
   type HostAgentProposalRejectResponse,
   type HostAgentProposalsListResponse,
   type HostAgentQueueEditResponse,
+  type HostAgentRetryResponse,
   type HostAgentSendResponse,
   type HostAgentSubscribeResponse,
 } from '../../hostAgent.js'
@@ -70,6 +73,7 @@ export const uiHostAgentSendBodySchema = hostAgentSendBodyObjectSchema
   .superRefine(validateHostAgentSendBody)
 export const uiHostAgentQueueEditBodySchema = withDeviceId(hostAgentQueueEditBodySchema)
 export const uiHostAgentAbortBodySchema = withDeviceId(hostAgentAbortBodySchema)
+export const uiHostAgentRetryBodySchema = withDeviceId(hostAgentRetryBodySchema)
 export const uiHostAgentCompressBodySchema = withDeviceId(hostAgentCompressBodySchema)
 export const uiHostAgentConfirmationDismissBodySchema = withDeviceId(
   hostAgentConfirmationDismissBodySchema,
@@ -122,6 +126,7 @@ export interface UiHostAgentOps {
   >
   readonly 'hostAgent.send': UiReqDef<z.infer<typeof uiHostAgentSendBodySchema>, HostAgentSendResponse>
   readonly 'hostAgent.abort': UiReqDef<z.infer<typeof uiHostAgentAbortBodySchema>, EmptyBody>
+  readonly 'hostAgent.retry': UiReqDef<z.infer<typeof uiHostAgentRetryBodySchema>, HostAgentRetryResponse>
   readonly 'hostAgent.compress': UiReqDef<
     z.infer<typeof uiHostAgentCompressBodySchema>,
     HostAgentCompressResponse
@@ -215,6 +220,12 @@ export const uiHostAgentOps: UiHostAgentOps = {
     direction: 'browser->gateway',
     body: uiHostAgentAbortBodySchema,
     response: emptyObjectSchema,
+  },
+  'hostAgent.retry': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiHostAgentRetryBodySchema,
+    response: hostAgentRetryResponseSchema,
   },
   'hostAgent.compress': {
     kind: 'req',

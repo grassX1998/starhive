@@ -16,6 +16,7 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { errorMessageOf } from '../shared/retry.js'
 import { loadHostImageBlocks } from './attachments.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import {
@@ -35,6 +36,11 @@ import {
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, safeSliceChars } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
+import {
+  HOST_TURN_RETRY_DELAYS_MS,
+  isRetryableHostTurnError,
+  type FailedHostTurnRecord,
+} from './turnRetry.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type {
   HostSteerDrainResult,
@@ -69,6 +75,7 @@ export interface ExecuteHostTurnDeps {
   setTurnState: (hostId: string, state: HostAgentTurnState) => void
   getTurnState: (hostId: string) => HostAgentTurnState | undefined
   getPendingSeqs?: (hostId: string) => ReadonlySet<number>
+  clearPendingSeq?: (hostId: string, seq: number) => void
   /** 运行中插话排水（仅 origin==='user' 的 turn 使用）。 */
   drainSteerMessages?: (
     hostId: string,
@@ -78,6 +85,15 @@ export interface ExecuteHostTurnDeps {
   clearAbort: (hostId: string, ctrl: AbortController) => void
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
+  /** 本轮「自动重试取消」控制器登记（用户切换模型时由 manager 触发）。 */
+  registerRetryCancel?: (hostId: string, ctrl: AbortController) => void
+  clearRetryCancel?: (hostId: string, ctrl: AbortController) => void
+  /** 测试注入：轮次级重试退避序列（默认 HOST_TURN_RETRY_DELAYS_MS）与等待实现。 */
+  retryDelaysMs?: readonly number[]
+  retrySleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  /** 彻底失败时持久化失败轮次（供手动重试按原 origin/载荷重放）；任一轮正常结束时清除。 */
+  recordFailedTurn?: (hostId: string, record: FailedHostTurnRecord) => void
+  clearFailedTurn?: (hostId: string) => void
 }
 
 function extractEntryText(entry: HostAgentTranscriptEntry): string {
@@ -210,12 +226,22 @@ export async function executeHostTurn(
       kind: 'error',
       message: routeRes.reason,
     })
+    deps.recordFailedTurn?.(hostId, {
+      origin,
+      payloadText,
+      triggerSeq: currentSeq,
+      errorSeq: errEntry.seq,
+      sideEffects: false,
+      at: errEntry.at,
+    })
     deps.emit(hostId, scope, { type: 'entry_appended', entry: errEntry })
     deps.emit(hostId, scope, { type: 'error', message: routeRes.reason })
     return { ok: false, text: routeRes.reason }
   }
 
   const abortController = new AbortController()
+  const retryCancel = new AbortController()
+  let sideEffects = false
   const onParentAbort = (): void => abortController.abort()
   if (parentSignal !== undefined) {
     if (parentSignal.aborted) abortController.abort()
@@ -227,6 +253,7 @@ export async function executeHostTurn(
 
   try {
     deps.registerAbort(hostId, abortController)
+    deps.registerRetryCancel?.(hostId, retryCancel)
     deps.setTurnState(hostId, 'running')
     deps.emit(hostId, scope, { type: 'turn_start', origin })
 
@@ -289,6 +316,9 @@ export async function executeHostTurn(
         onTaskArchived: chatId => archivedChats.add(chatId),
       }),
     )
+    const writeToolNames = new Set(
+      tools.filter(tool => tool.resultKind === 'mutation' || tool.resultKind === 'safe_mutation').map(t => t.name),
+    )
     const loopRes = await runHostAgentLoop({
       hostId,
       scope,
@@ -303,11 +333,28 @@ export async function executeHostTurn(
       ...(origin === 'user' && drainSteer !== undefined
         ? { drainSteerMessages: (segment: HostSteerSegment) => drainSteer(hostId, segment) }
         : {}),
+      retry: {
+        delaysMs: deps.retryDelaysMs ?? HOST_TURN_RETRY_DELAYS_MS,
+        isRetryable: isRetryableHostTurnError,
+        cancelSignal: retryCancel.signal,
+        ...(deps.retrySleep !== undefined ? { sleep: deps.retrySleep } : {}),
+        onRetry: info =>
+          deps.emit(hostId, scope, {
+            type: 'turn_retrying',
+            attempt: info.attempt,
+            maxRetries: info.maxRetries,
+            delayMs: Math.round(info.delayMs),
+            message: errorMessageOf(info.error).slice(0, 4000),
+            discardChars: info.discardChars,
+          }),
+      },
       hooks: {
         onTextDelta: delta => deps.emit(hostId, scope, { type: 'text_delta', delta }),
         onReasoningDelta: delta => deps.emit(hostId, scope, { type: 'reasoning_delta', delta }),
-        onToolStart: (callId, name, inputJson) =>
-          deps.emit(hostId, scope, { type: 'tool_start', callId, name, inputJson }),
+        onToolStart: (callId, name, inputJson) => {
+          if (writeToolNames.has(name)) sideEffects = true
+          deps.emit(hostId, scope, { type: 'tool_start', callId, name, inputJson })
+        },
         onToolEnd: (callId, name, outputText, isError) =>
           deps.emit(hostId, scope, {
             type: 'tool_end',
@@ -373,6 +420,7 @@ export async function executeHostTurn(
       ...(relatedTasks.length > 0 ? { relatedTasks } : {}),
     })
     deps.emit(hostId, scope, { type: 'entry_appended', entry: assistantEntry })
+    deps.clearFailedTurn?.(hostId)
 
     // 更新待确认 Task 状态机（绑定 reportSeq / 推进 replied -> resolved）
     if (!aborted) {
@@ -452,6 +500,7 @@ export async function executeHostTurn(
     }))
 
     deps.setTurnState(hostId, 'idle')
+    deps.clearPendingSeq?.(hostId, currentSeq)
     deps.emit(hostId, scope, {
       type: 'turn_end',
       usage: loopRes.usage,
@@ -476,6 +525,15 @@ export async function executeHostTurn(
       message: message.slice(0, 4000),
     })
     deps.setTurnState(hostId, 'error')
+    deps.recordFailedTurn?.(hostId, {
+      origin,
+      payloadText,
+      triggerSeq: currentSeq,
+      errorSeq: errEntry.seq,
+      sideEffects,
+      at: errEntry.at,
+    })
+    deps.clearPendingSeq?.(hostId, currentSeq)
     deps.emit(hostId, scope, { type: 'entry_appended', entry: errEntry })
     deps.emit(hostId, scope, { type: 'error', message: message.slice(0, 4000) })
     deps.emit(hostId, scope, { type: 'turn_end', aborted: abortController.signal.aborted })
@@ -488,6 +546,7 @@ export async function executeHostTurn(
   } finally {
     parentSignal?.removeEventListener('abort', onParentAbort)
     deps.clearAbort(hostId, abortController)
+    deps.clearRetryCancel?.(hostId, retryCancel)
     if (deps.getTurnState(hostId) === 'running') {
       deps.setTurnState(hostId, 'idle')
     }

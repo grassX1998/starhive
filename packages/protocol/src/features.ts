@@ -62,6 +62,7 @@ export const BROKER_FEATURES = [
   'workspace.v1',
   'hostAgent.v1',
   'hostAgent.queue.v1',
+  'hostAgent.retry.v1',
 ] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
@@ -73,9 +74,12 @@ export type BrokerFeature = (typeof BROKER_FEATURES)[number]
  * 遇到未知值会拒绝整个 snapshot / delta。新特性只应通过 WS 握手头协商，
  * 远端 link 的真实特性以握手结果为准（peerPool 在 upgrade 时覆盖 link.features）。
  */
-export const HANDSHAKE_ONLY_FEATURES = ['hostAgent.queue.v1'] as const
+export type HandshakeOnlyFeature = 'hostAgent.queue.v1' | 'hostAgent.retry.v1'
 
-export type HandshakeOnlyFeature = (typeof HANDSHAKE_ONLY_FEATURES)[number]
+export const HANDSHAKE_ONLY_FEATURES: readonly BrokerFeature[] = [
+  'hostAgent.queue.v1',
+  'hostAgent.retry.v1',
+]
 
 const HANDSHAKE_ONLY_FEATURE_SET: ReadonlySet<string> = new Set(HANDSHAKE_ONLY_FEATURES)
 
@@ -88,6 +92,11 @@ export function toAnnouncedFeatures(features: Iterable<string>): BrokerFeature[]
     }
   }
   return result
+}
+
+/** 过滤出可安全写入签名 presence / Peer 目录的特性集合（`toAnnouncedFeatures` 别名）。 */
+export function presenceSafeFeatures(features: readonly BrokerFeature[]): BrokerFeature[] {
+  return toAnnouncedFeatures(features)
 }
 
 /** `engines.v2` 只在同时协商 `engines.v1` 时生效（A4）。 */
@@ -166,6 +175,12 @@ export function hasAgentConfigV7(features: Iterable<string>): boolean {
 export function hasAgentConfigV8(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('agentConfig.v8')
+}
+
+/** 是否协商 hostAgent.retry.v1（Host Agent 轮次级自动重试提示与 hostAgent.retry 手动重试，依赖 hostAgent.v1）。 */
+export function hasHostAgentRetryV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('hostAgent.v1') && set.has('hostAgent.retry.v1')
 }
 
 /** 是否协商 usage.v1（Token 与费用账本上报）。 */

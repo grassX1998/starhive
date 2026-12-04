@@ -3,6 +3,7 @@ import { z } from 'zod'
 
 import {
   BROKER_FEATURES,
+  HANDSHAKE_ONLY_FEATURES,
   ZERO_HLC,
   peerPresenceDataSchema,
   toAnnouncedFeatures,
@@ -11,11 +12,12 @@ import {
 } from './index.js'
 
 /**
- * 旧版节点（hostAgent.queue.v1 上线前）的严格枚举：
+ * 旧版节点（握手专用特性上线前）的严格枚举：
  * 用当前特性列表排除握手专用位模拟上一版本，旧代码以 `z.enum(BROKER_FEATURES)` 解析 presence。
  */
+const HANDSHAKE_ONLY_SET = new Set<string>(HANDSHAKE_ONLY_FEATURES)
 const OLD_BROKER_FEATURES = BROKER_FEATURES.filter(
-  feature => feature !== 'hostAgent.queue.v1',
+  feature => !HANDSHAKE_ONLY_SET.has(feature),
 ) as [BrokerFeature, ...BrokerFeature[]]
 
 const oldPeerPresenceSchema = peerPresenceDataSchema.extend({
@@ -23,12 +25,14 @@ const oldPeerPresenceSchema = peerPresenceDataSchema.extend({
 })
 
 describe('握手专用特性不进入签名公告', () => {
-  it('toAnnouncedFeatures 过滤掉 hostAgent.queue.v1，保留其余已知特性', () => {
+  it('toAnnouncedFeatures 过滤掉全部握手专用特性，保留其余已知特性', () => {
     const announced = toAnnouncedFeatures([...BROKER_FEATURES])
-    expect(announced).not.toContain('hostAgent.queue.v1')
+    for (const feature of HANDSHAKE_ONLY_FEATURES) {
+      expect(announced).not.toContain(feature)
+    }
     expect(announced).toContain('hostAgent.v1')
     expect(announced).toContain('workspace.v1')
-    expect(announced).toHaveLength(BROKER_FEATURES.length - 1)
+    expect(announced).toHaveLength(BROKER_FEATURES.length - HANDSHAKE_ONLY_FEATURES.length)
   })
 
   it('新版生成的 presence 可被旧版严格枚举 schema 解析', () => {

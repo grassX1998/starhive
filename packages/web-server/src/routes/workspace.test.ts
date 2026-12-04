@@ -447,4 +447,149 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
     const errJson = (await syncRes.json()) as { error?: { code?: string; message?: string } }
     expect(errJson.error?.code).toBe('UNSUPPORTED_BY_DEVICE')
   })
+
+  it('handles PATCH /api/devices/:id for renaming & resetting devices, enforcing RBAC, validation, and same-origin', async () => {
+    const webDir = mkdtempSync(join(tmpdir(), 'starhive-web-server-'))
+    temps.push(webDir)
+    writeFileSync(join(webDir, 'index.html'), '<html><body>ok</body></html>')
+
+    const router = makeRouter()
+    const auth = new LocalWebAuth({ getVerifier: () => undefined })
+    const { ticket } = auth.issueTicket()
+    const uiHub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+
+    let canWrite = true
+    const renamedCalls: Array<{ deviceId: string; name: string | null }> = []
+    const server = createMeshWebServer({
+      webDir,
+      version: '0.40.5',
+      startedAt: new Date().toISOString(),
+      auth,
+      router,
+      uiHub,
+      getWorkspaceInfo: () => ({
+        workspaceId: 'ws-1',
+        deviceId: 'dev-1',
+        role: canWrite ? 'root' : 'untrusted',
+        canWrite,
+      }),
+      zeroHubControl: {
+        getWorkspaceStatus: () => ({
+          workspaceId: 'ws-1',
+          deviceId: 'dev-1',
+          role: canWrite ? 'root' : 'untrusted',
+          canWrite,
+          isRoot: canWrite,
+          configEpoch: 1,
+          memberCount: 1,
+          revokedCount: 0,
+          pendingJoinCount: 0,
+          members: [],
+          pendingRequests: [],
+        }),
+        createWorkspaceInvite: () => ({
+          workspaceId: 'ws-1',
+          inviteCode: 'code',
+          inviteHash: 'hash',
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        }),
+        approveWorkspaceJoin: async () => ({ approved: true, deviceId: 'dev-2', role: 'untrusted' }),
+        rejectWorkspaceJoin: async () => ({ rejected: true, requestId: 'req-1' }),
+        revokeWorkspaceMember: async () => ({ revoked: true, deviceId: 'dev-2' }),
+        renameDevice: async (deviceId, name) => {
+          renamedCalls.push({ deviceId, name })
+          const trimmed = name === null ? '' : name.trim()
+          const customName = trimmed.length === 0 || trimmed === 'alpha-host' ? null : trimmed
+          return {
+            device: {
+              deviceId,
+              hostname: customName ?? 'alpha-host',
+              os: 'linux',
+              arch: 'x64',
+              version: '0.40.5',
+              status: 'online',
+              lastSeenAt: '2026-04-01T00:00:00.000Z',
+            },
+            systemHostname: 'alpha-host',
+            customName,
+          }
+        },
+      },
+      logger: silentLogger,
+    })
+    closers.push(async () => {
+      uiHub.close()
+      await server.close()
+    })
+
+    const { port } = await server.listen(['127.0.0.1'], 0)
+    const origin = `http://127.0.0.1:${port}`
+    const loginRes = await fetch(`${origin}/api/login/ticket`, {
+      method: 'POST',
+      headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ ticket }),
+    })
+    const cookieHeader = (loginRes.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+
+    // 1. Trusted rename succeeds
+    const renameRes = await fetch(`${origin}/api/devices/dev-1`, {
+      method: 'PATCH',
+      headers: {
+        origin,
+        cookie: cookieHeader,
+        'content-type': 'application/json',
+        'x-starhive-features': 'engines.v1,engines.v2,mesh.v1',
+      },
+      body: JSON.stringify({ name: '生产主节点' }),
+    })
+    expect(renameRes.status).toBe(200)
+    expect(await renameRes.json()).toMatchObject({
+      device: { deviceId: 'dev-1', hostname: '生产主节点' },
+      systemHostname: 'alpha-host',
+      customName: '生产主节点',
+    })
+
+    // 2. Reset to default with null
+    const resetRes = await fetch(`${origin}/api/devices/dev-1`, {
+      method: 'PATCH',
+      headers: { origin, cookie: cookieHeader, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: null }),
+    })
+    expect(resetRes.status).toBe(200)
+    expect(await resetRes.json()).toMatchObject({
+      device: { deviceId: 'dev-1', hostname: 'alpha-host' },
+      systemHostname: 'alpha-host',
+      customName: null,
+    })
+
+    // 3. Invalid payload rejected with 400
+    const badRes = await fetch(`${origin}/api/devices/dev-1`, {
+      method: 'PATCH',
+      headers: { origin, cookie: cookieHeader, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'line1\nline2' }),
+    })
+    expect(badRes.status).toBe(400)
+
+    // 4. Cross-origin PATCH rejected with 403
+    const crossOriginRes = await fetch(`${origin}/api/devices/dev-1`, {
+      method: 'PATCH',
+      headers: {
+        origin: 'https://evil.example',
+        cookie: cookieHeader,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ name: 'hacked' }),
+    })
+    expect(crossOriginRes.status).toBe(403)
+
+    // 5. Untrusted role rejected with 403
+    canWrite = false
+    const forbiddenRes = await fetch(`${origin}/api/devices/dev-1`, {
+      method: 'PATCH',
+      headers: { origin, cookie: cookieHeader, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'denied' }),
+    })
+    expect(forbiddenRes.status).toBe(403)
+    expect(renamedCalls).toHaveLength(2)
+  })
 })

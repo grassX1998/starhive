@@ -219,6 +219,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
               display: 'flex',
               flexDirection: 'column',
               minHeight: 0,
+              overflow: 'hidden',
               borderRight: narrow ? 'none' : '1px solid var(--line)',
             }}
           >

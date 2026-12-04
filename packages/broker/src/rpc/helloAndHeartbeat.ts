@@ -129,6 +129,7 @@ export function buildBrokerRequestedFeatures(flags: {
       'subtasks.v1',
       'hostAgent.v1',
       'hostAgent.queue.v1',
+      'hostAgent.retry.v1',
     )
   }
   if (flags.hasScm) features.push('scm.v1')

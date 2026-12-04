@@ -572,6 +572,11 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
         if (ctrl === undefined) throw new BrokerRequestError('CONFLICT', 'workspace not paired')
         return ctrl.revokeWorkspaceMember(deviceId, reason)
       },
+      renameDevice: async (deviceId, name) => {
+        const ctrl = delegatingZeroHub()
+        if (ctrl === undefined) throw new BrokerRequestError('CONFLICT', 'workspace not paired')
+        return ctrl.renameDevice!(deviceId, name)
+      },
     },
     logger,
   })

@@ -21,11 +21,12 @@ import {
 import { silentLogger, type Logger } from '../log.js'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
+import { generateDeviceIdentity, verifyUtf8Ed25519, type DeviceIdentity } from './crypto.js'
 import {
-  generateDeviceIdentity,
-  verifyUtf8Ed25519,
-  type DeviceIdentity,
-} from './crypto.js'
+  applyDeviceCustomNameChange,
+  isDeviceCustomNameDelta,
+  readDeviceCustomName,
+} from './deviceCustomName.js'
 import {
   WorkspaceStore,
   WorkspaceStoreError,
@@ -189,7 +190,7 @@ export class WorkspaceRuntime {
       callbacks: {
         onStateChanged: (delta, sourcePeerId) => {
           this.emitStateChanged(delta, sourcePeerId)
-          if (delta.ns1 !== undefined || delta.ns4 !== undefined) {
+          if (delta.ns1 !== undefined || delta.ns4 !== undefined || isDeviceCustomNameDelta(delta)) {
             this.emitDirectoryChanged()
           }
         },
@@ -461,9 +462,10 @@ export class WorkspaceRuntime {
       // 纯桌面/移动客户端不作为被拨号的计算节点出现在 PeerDirectory 列表。
       if (member.data.deviceKind === 'client') continue
       const presence = snap.ns4[deviceId]?.data
+      const customName = this.getDeviceCustomName(deviceId)
       devices.push({
         deviceId,
-        hostname: presence?.hostname ?? member.data.label,
+        hostname: customName ?? presence?.hostname ?? member.data.label,
         os: presence?.os ?? 'linux',
         arch: presence?.arch ?? 'x64',
         version: presence?.version ?? '0.0.0',
@@ -517,6 +519,21 @@ export class WorkspaceRuntime {
 
   getConfig<T = unknown>(key: string): T | undefined {
     return this.store.getConfigValue<T>(key)
+  }
+
+  getDeviceCustomName(deviceId: string): string | undefined {
+    return readDeviceCustomName(this.store, deviceId)
+  }
+
+  async setDeviceCustomName(
+    deviceId: string,
+    name: string | null,
+  ): Promise<{ systemHostname: string; customName: string | null }> {
+    const { systemHostname, customName, delta } = applyDeviceCustomNameChange(this.store, deviceId, name)
+    this.emitStateChanged(delta, null)
+    this.emitDirectoryChanged()
+    await this.syncEngine.broadcastLocalDelta(delta)
+    return { systemHostname, customName }
   }
 
   issueInviteCode(ttlMs?: number): {

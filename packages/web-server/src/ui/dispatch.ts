@@ -3,6 +3,7 @@ import {
   hasChatLazyV1,
   hasEnginesV2,
   hasHostAgentQueueV1,
+  hasHostAgentRetryV1,
   hasHostAgentV1,
   hasImageAttachment,
   hasScmV1,
@@ -298,6 +299,15 @@ function assertForwardedOpFeatures(
       throw protocolError(
         'UNSUPPORTED_BY_DEVICE',
         `device ${deviceId} does not support hostAgent.v1 (broker too old)`,
+      )
+    }
+    if (op === 'hostAgent.retry' && !hasHostAgentRetryV1(conn.features)) {
+      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate hostAgent.retry.v1 for ${op}`)
+    }
+    if (op === 'hostAgent.retry' && ctx.router.isOnline(deviceId) && !ctx.router.hasFeature(deviceId, 'hostAgent.retry.v1')) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support hostAgent.retry.v1 (broker too old)`,
       )
     }
   }
