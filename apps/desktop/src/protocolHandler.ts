@@ -211,6 +211,21 @@ function isRetryablePreRequestError(err: unknown, method: string): boolean {
   return false
 }
 
+const DEFAULT_API_PROXY_TIMEOUT_MS = 30_000
+const SLOW_UPSTREAM_API_PROXY_TIMEOUT_MS = 60_000
+
+/** 判断是否为依赖外部网络/上游同步的慢接口（放宽桌面代理转发超时至 60s，避免代理先于后端 502）。 */
+export function resolveBackendProxyTimeoutMs(pathname: string): number {
+  if (
+    pathname === '/api/releases/sync' ||
+    pathname === '/api/agent-config/model-test' ||
+    /^\/api\/agent-config\/skill-sources\/[^/]+\/sync$/.test(pathname)
+  ) {
+    return SLOW_UPSTREAM_API_PROXY_TIMEOUT_MS
+  }
+  return DEFAULT_API_PROXY_TIMEOUT_MS
+}
+
 async function sendProxyApiRequestOnce(
   method: string,
   url: URL,
@@ -260,7 +275,7 @@ async function sendProxyApiRequestOnce(
         path: `${url.pathname}${url.search}`,
         ...(verifiedSocket !== undefined ? { createConnection: () => verifiedSocket } : {}),
         headers: forwardHeaders,
-        timeout: 30_000,
+        timeout: resolveBackendProxyTimeoutMs(url.pathname),
       },
       res => {
         const chunks: Buffer[] = []

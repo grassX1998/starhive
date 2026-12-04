@@ -37,6 +37,25 @@ describe('releases protocol schemas', () => {
 
     expect(
       releaseSourceUpdateRequestSchema.safeParse({
+        proxyUrl: 'socks5://127.0.0.1:7891',
+        apiBaseUrl: 'https://mirror.example.com/github',
+      }).success,
+    ).toBe(true)
+
+    expect(
+      releaseSourceUpdateRequestSchema.safeParse({
+        proxyUrl: 'socks5h://user:pass@127.0.0.1:1080',
+      }).success,
+    ).toBe(true)
+
+    expect(
+      releaseSourceUpdateRequestSchema.safeParse({
+        proxyUrl: 'ftp://127.0.0.1:21',
+      }).success,
+    ).toBe(false)
+
+    expect(
+      releaseSourceUpdateRequestSchema.safeParse({
         pollIntervalMs: 1000,
       }).success,
     ).toBe(false)

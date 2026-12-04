@@ -23,6 +23,7 @@ import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import {
+  DEFAULT_GITHUB_RELEASES_TIMEOUT_MS,
   defaultReleaseSource,
   fetchGitHubReleasesRaw,
   findBrokerDirectUpdateAsset,
@@ -32,7 +33,7 @@ import {
   type CachedReleasesFile,
   type StoredReleaseSource,
 } from './githubApi.js'
-import { redactProxyPassword, redactSecretText } from './httpClient.js'
+import { formatReleaseSyncError, formatReleaseSyncHttpStatusError } from './errorDiagnosis.js'
 
 export const WORKSPACE_RELEASE_SOURCE_KEY = 'release.source'
 export const WORKSPACE_RELEASE_TOKEN_SECRET = 'release.github_token'
@@ -274,7 +275,7 @@ export class BrokerDirectReleaseService {
         this.cache.etag !== undefined && !hasIncompleteAssetApiUrls(this.cache.releases)
           ? this.cache.etag
           : undefined
-      const { status, etag, rawList } = await fetchGitHubReleasesRaw({
+      const { status, etag, rawList, route } = await fetchGitHubReleasesRaw({
         source: src,
         ...(ifNoneMatch !== undefined ? { etag: ifNoneMatch } : {}),
         ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
@@ -285,13 +286,15 @@ export class BrokerDirectReleaseService {
         this.cache.lastSyncedAt = syncedAt
         delete this.cache.lastError
         atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
+        this.syncing = false
         return { importedCount: 0, notModified: true, state: this.getState() }
       }
       if (status < 200 || status >= 300) {
-        const msg = `GitHub Releases API returned HTTP ${status}`
+        const msg = formatReleaseSyncHttpStatusError(status, route)
         this.cache.lastSyncedAt = syncedAt
         this.cache.lastError = msg
         atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
+        this.syncing = false
         return { importedCount: 0, notModified: false, state: this.getState() }
       }
 
@@ -302,18 +305,23 @@ export class BrokerDirectReleaseService {
         releases: parsed,
       }
       atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
+      this.syncing = false
       return {
         importedCount: parsed.reduce((sum, r) => sum + r.assets.length, 0),
         notModified: false,
         state: this.getState(),
       }
     } catch (error) {
-      const rawMsg = error instanceof Error ? error.message : String(error)
-      const msg = redactSecretText(rawMsg, [src.token, redactProxyPassword(src.proxyUrl)])
+      const msg = formatReleaseSyncError(error, {
+        ...(src.token !== undefined ? { token: src.token } : {}),
+        ...(src.proxyUrl !== undefined ? { configuredProxyUrl: src.proxyUrl } : {}),
+        timeoutMs: DEFAULT_GITHUB_RELEASES_TIMEOUT_MS,
+      })
       this.logger.warn(`direct github release sync failed: ${msg}`)
       this.cache.lastSyncedAt = this.now().toISOString()
       this.cache.lastError = msg
       atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
+      this.syncing = false
       return { importedCount: 0, notModified: false, state: this.getState() }
     } finally {
       this.syncing = false

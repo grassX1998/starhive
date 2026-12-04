@@ -46,8 +46,10 @@ export interface DesktopUpdaterOptions {
   bundleUpdater?: DesktopBundleUpdaterController
   /** 受信 Ed25519 公钥：非空时整包自更新器也强制验签（防止 404 降级至未签名更新）。 */
   trustedPublicKeys?: readonly string[]
-  /** 可选 fetch 实现（主进程注入 Electron `net.fetch` 以遵循系统代理/PAC）。 */
+  /** 可选 fetch 实现（主进程注入隔离 updater partition + 代理共享 fetch）。 */
   fetchImpl?: typeof fetch
+  /** 返回当前更新实际出网方式标签（发布源代理 / 系统代理 / 直连）。 */
+  describeRoute?: () => string
 }
 
 async function defaultLoadAutoUpdater(): Promise<AutoUpdater | null> {
@@ -124,6 +126,7 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
           ...(options.repo !== undefined ? { repo: options.repo } : {}),
           ...(effectiveTrustedKeys.length > 0 ? { trustedPublicKeys: effectiveTrustedKeys } : {}),
           ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+          ...(options.describeRoute !== undefined ? { describeRoute: options.describeRoute } : {}),
           onStateChange: next => {
             state = next
             options.onStateChange(next)

@@ -11,7 +11,9 @@ import { dirname, join, posix, resolve, sep } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 
 export const DEFAULT_MANIFEST_MAX_BYTES = 1 * 1024 * 1024 // 1 MiB
-export const DEFAULT_MANIFEST_TIMEOUT_MS = 15_000 // 15s
+export const DEFAULT_MANIFEST_TIMEOUT_MS = 25_000 // 25s
+export const DEFAULT_MANIFEST_MAX_RETRIES = 2
+export const DEFAULT_MANIFEST_RETRY_DELAY_MS = 800
 export const DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS = 45_000 // 45s
 export const DEFAULT_MAC_UPDATE_MAX_BYTES = 512 * 1024 * 1024 // 512 MiB
 
@@ -139,6 +141,115 @@ export async function fetchWithTimeout(
     `${label}请求超时（${String(timeoutMs)}ms）`,
     () => controller.abort(new Error(`${label} timed out`)),
   )
+}
+
+const RETRYABLE_HTTP_STATUS = new Set([502, 503, 504])
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise(resolveSleep => {
+    const timer = setTimeout(resolveSleep, ms)
+    timer.unref()
+  })
+}
+
+/** 将桌面端更新请求的网络/超时异常统一格式化为中文诊断文案，并附带当前实际出网方式。 */
+export function formatDesktopNetworkError(
+  error: unknown,
+  label: string,
+  routeDescription?: string,
+): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  if (raw.includes('当前为') || raw.includes('当前经') || raw.includes('回退')) {
+    return raw
+  }
+  const route = routeDescription?.trim() || '直连'
+  const directHint =
+    route === '直连' ? '；若需经代理访问请在「版本与更新 → 配置」中填写出口代理' : ''
+
+  const timeoutMatch = /请求超时（(\d+)ms）/.exec(raw)
+  if (timeoutMatch?.[1] !== undefined) {
+    return `${label}请求超时（${timeoutMatch[1]}ms，当前为${route}${directHint}）`
+  }
+
+  const lower = raw.toLowerCase()
+  if (lower.includes('err_timed_out') || lower.includes('timed out') || lower.includes('timeout')) {
+    return `${label}请求超时（当前为${route}${directHint}）`
+  }
+  if (lower.includes('err_proxy_connection_failed') || lower.includes('proxy')) {
+    return `${label}代理连接失败（当前经${route}，请检查出口代理状态）`
+  }
+  if (lower.includes('err_name_not_resolved') || lower.includes('enotfound')) {
+    return `${label} DNS 解析失败（当前为${route}${directHint}）`
+  }
+  if (lower.includes('err_connection_refused') || lower.includes('econnrefused')) {
+    return `${label}连接被拒绝（当前为${route}）`
+  }
+  if (
+    lower.includes('err_connection_reset') ||
+    lower.includes('err_connection_closed') ||
+    lower.includes('econnreset')
+  ) {
+    return `${label}连接被中断（当前为${route}${directHint}）`
+  }
+  if (lower.includes('err_internet_disconnected') || lower.includes('err_network_changed')) {
+    return `${label}网络未连接或网络已切换（当前为${route}）`
+  }
+  if (lower.includes('err_cert') || lower.includes('certificate')) {
+    return `${label} TLS 证书校验失败（当前为${route}）`
+  }
+  if (lower.includes('fetch failed') || lower.includes('net::err_')) {
+    return `${label}网络请求失败（当前为${route}${directHint}）：${raw}`
+  }
+  return raw
+}
+
+export interface FetchWithRetryOptions {
+  maxRetries?: number
+  retryDelayMs?: number
+  describeRoute?: () => string
+}
+
+/**
+ * 面向幂等清单/签名 GET 请求的超时 + 短退避重试封装：
+ * - 仅在超时、瞬态网络异常或 502/503/504 时重试；
+ * - 404 / 401 / 403 等确定性状态立即返回，不重试；
+ * - 最终异常统一格式化为带当前出网方式的中文诊断信息。
+ */
+export async function fetchWithTimeoutAndRetry(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  label: string,
+  options: FetchWithRetryOptions = {},
+): Promise<Response> {
+  const maxRetries = Math.max(0, Math.trunc(options.maxRetries ?? DEFAULT_MANIFEST_MAX_RETRIES))
+  const retryDelayMs = Math.max(
+    10,
+    Math.trunc(options.retryDelayMs ?? DEFAULT_MANIFEST_RETRY_DELAY_MS),
+  )
+  let attempt = 0
+
+  for (;;) {
+    try {
+      const res = await fetchWithTimeout(fetchFn, url, init, timeoutMs, label)
+      if (attempt < maxRetries && RETRYABLE_HTTP_STATUS.has(res.status)) {
+        await res.body?.cancel().catch(() => undefined)
+        attempt += 1
+        await sleepMs(retryDelayMs * 2 ** (attempt - 1))
+        continue
+      }
+      return res
+    } catch (error) {
+      if (attempt < maxRetries) {
+        attempt += 1
+        await sleepMs(retryDelayMs * 2 ** (attempt - 1))
+        continue
+      }
+      const route = options.describeRoute?.()
+      throw new Error(formatDesktopNetworkError(error, label, route))
+    }
+  }
 }
 
 /** 有界限、带空闲超时的响应体读取（用于清单与签名文件，防止超大响应 OOM）。 */

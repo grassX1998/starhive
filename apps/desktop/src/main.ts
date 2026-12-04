@@ -48,6 +48,7 @@ import {
   isSafeExternalUrl,
 } from './trayAndMenu.js'
 import type { DesktopBackendTarget, DesktopBridgePublicInfo } from './types.js'
+import { UPDATER_SESSION_PARTITION, createDesktopUpdateFetch } from './updateProxy.js'
 import { createDesktopUpdater } from './updater.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -174,12 +175,19 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  const electronNetFetch: typeof fetch = (input, init) => {
-    if (typeof net?.fetch === 'function') {
-      return net.fetch(input instanceof URL ? input.toString() : input, init)
-    }
-    return fetch(input, init)
-  }
+  const electronNetFetch: typeof fetch = (input, init) =>
+    typeof net?.fetch === 'function'
+      ? net.fetch(input instanceof URL ? input.toString() : input, init)
+      : fetch(input, init)
+
+  const updateFetch = createDesktopUpdateFetch({
+    getUpdaterSession: () =>
+      typeof session?.fromPartition === 'function'
+        ? session.fromPartition(UPDATER_SESSION_PARTITION, { cache: false })
+        : null,
+    fallbackFetch: electronNetFetch,
+    getBackendTarget: getActiveTarget,
+  })
 
   const applyHotBundleUnlocked = async (nextRuntime: DesktopRuntimePaths): Promise<void> => {
     activeRuntime = nextRuntime
@@ -232,7 +240,8 @@ async function bootstrap(): Promise<void> {
           trustedPublicKeys: bundleTrust.trustedPublicKeys,
           shellApiVersion: bundleTrust.shellApiVersion,
           userDataDir,
-          fetchImpl: electronNetFetch,
+          fetchImpl: updateFetch.fetchImpl,
+          describeRoute: updateFetch.describeRoute,
           onStateChange: emitUpdateState,
           onApplyHotBundle: applyHotBundle,
         })
@@ -247,7 +256,8 @@ async function bootstrap(): Promise<void> {
     execPath: process.execPath,
     exitApp: () => app.exit(0),
     trustedPublicKeys: bundleTrust.trustedPublicKeys,
-    fetchImpl: electronNetFetch,
+    fetchImpl: updateFetch.fetchImpl,
+    describeRoute: updateFetch.describeRoute,
     ...(bundleUpdater !== undefined ? { bundleUpdater } : {}),
     onBeforeInstall: () =>
       enqueueBackendTransition(async () => {

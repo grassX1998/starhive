@@ -6,6 +6,7 @@ import {
   nonEmptyStringSchema,
   portSchema,
   projectSchema,
+  proxyUrlSchema,
   timestampSchema,
   webBindModeSchema,
 } from './common.js'
@@ -252,7 +253,7 @@ export const brokerDirectUpdateBodySchema = z
     tgzUrl: httpUrlSchema,
     manifestUrl: httpUrlSchema,
     sigUrl: httpUrlSchema,
-    proxyUrl: httpUrlSchema.optional(),
+    proxyUrl: proxyUrlSchema.optional(),
   })
   .strict()
 
