@@ -282,6 +282,13 @@
     user-select: none;
   }
 
+  .delegationStack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
   .inlineDock {
     padding: 0 12px 6px;
     display: flex;

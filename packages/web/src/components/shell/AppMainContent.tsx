@@ -88,6 +88,7 @@ export interface AppMainContentProps {
   onDraftDismiss?: (key: string) => void
   onArchiveChat?: (key: string, chat: ChatSummary) => void
   onOpenProjectChat?: (key: string, chatId: string) => void
+  onActivateProject?: (key: string) => void
   onChatListChanged?: (deviceId: string) => void
   onReportChatTasks?: (
     deviceId: string,
@@ -214,6 +215,36 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                 sidebarVisible={state.sidebar}
                 onShowSidebar={props.onShowSidebar}
                 onOpenUpdates={props.onOpenUpdates}
+                onOpenTask={target => {
+                  const targetDeviceId = target.nodeId ?? activeDeviceTarget.deviceId
+                  if (target.projectPath !== undefined && props.onOpenProjectChat !== undefined) {
+                    props.onOpenProjectChat(
+                      keyForProject({ deviceId: targetDeviceId, path: target.projectPath }),
+                      target.chatId,
+                    )
+                    return
+                  }
+                  if (props.projectChatsByKey !== undefined && props.onOpenProjectChat !== undefined) {
+                    for (const [projectKey, list] of Object.entries(props.projectChatsByKey)) {
+                      if (list.some(entry => entry.chatId === target.chatId)) {
+                        props.onOpenProjectChat(projectKey, target.chatId)
+                        return
+                      }
+                    }
+                  }
+                }}
+                onOpenProject={(projectPath, nodeId) => {
+                  const targetDeviceId = nodeId ?? activeDeviceTarget.deviceId
+                  const targetKey = keyForProject({ deviceId: targetDeviceId, path: projectPath })
+                  if (
+                    props.onActivateProject !== undefined &&
+                    ws.projects.some(item => keyForProject(item) === targetKey)
+                  ) {
+                    props.onActivateProject(targetKey)
+                  } else {
+                    props.onAddProject(targetDeviceId, projectPath)
+                  }
+                }}
                 onToast={message => props.onToast(message)}
               />
             </Suspense>

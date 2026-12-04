@@ -34,6 +34,7 @@ import {
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import { ChatColumnHeader } from './ChatColumnHeader'
 import { ChatSession, type ChatSessionHandle } from './ChatSession'
+import type { DelegationTaskTarget } from './DelegationToolCard'
 import { TaskContextBar } from './TaskContextBar'
 import { TaskDraftView } from './TaskDraftView'
 import {
@@ -525,6 +526,30 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             {...(props.onOpenChildSession === undefined
               ? {}
               : { onOpenChildSession: props.onOpenChildSession })}
+            onOpenTask={target => {
+              const targetDeviceId = target.nodeId ?? props.deviceId
+              if (target.projectPath !== undefined && props.onOpenProjectChat !== undefined) {
+                props.onOpenProjectChat(
+                  keyForProject({ deviceId: targetDeviceId, path: target.projectPath }),
+                  target.chatId,
+                )
+                return
+              }
+              if (props.allProjectChats !== undefined && props.onOpenProjectChat !== undefined) {
+                for (const [projectKey, list] of Object.entries(props.allProjectChats)) {
+                  if (list.some(entry => entry.chatId === target.chatId)) {
+                    props.onOpenProjectChat(projectKey, target.chatId)
+                    return
+                  }
+                }
+              }
+              const currentKey = keyForProject({ deviceId: props.deviceId, path: props.projectPath })
+              if (props.onOpenProjectChat !== undefined) {
+                props.onOpenProjectChat(currentKey, target.chatId)
+              } else {
+                props.onPatch({ activeChatId: target.chatId })
+              }
+            }}
             {...(props.onAgentRuntime === undefined ? {} : { onAgentRuntime: props.onAgentRuntime })}
             onOpenEngineSettings={props.onOpenEngineSettings}
             onNotice={props.onNotice}
@@ -561,6 +586,17 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           sidebarVisible={props.sidebarVisible}
           onOpenUpdates={props.onOpenUpdates}
           {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+          onOpenTask={(target: DelegationTaskTarget) => {
+            const targetKey = keyForProject({
+              deviceId: target.nodeId ?? props.deviceId,
+              path: target.projectPath ?? props.projectPath,
+            })
+            if (props.onOpenProjectChat !== undefined) {
+              props.onOpenProjectChat(targetKey, target.chatId)
+            } else {
+              props.onPatch({ activeChatId: target.chatId })
+            }
+          }}
           onToast={props.onNotice}
         />
       )

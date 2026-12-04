@@ -15,6 +15,8 @@ import type { UiConnection } from '../../conn/UiConnection'
 export interface ActiveToolStatus {
   callId: string
   name: string
+  inputJson?: string
+  outputText?: string
   done: boolean
   isError?: boolean
 }
@@ -187,13 +189,21 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setStreamingText(prev => prev + payload.delta)
           break
         case 'tool_start':
-          setLiveTools(prev => [...prev, { callId: payload.callId, name: payload.name, done: false }])
+          setLiveTools(prev => [
+            ...prev,
+            { callId: payload.callId, name: payload.name, inputJson: payload.inputJson, done: false },
+          ])
           break
         case 'tool_end':
           setLiveTools(prev =>
             prev.map(t =>
               t.callId === payload.callId
-                ? { ...t, done: true, ...(payload.isError ? { isError: true } : {}) }
+                ? {
+                    ...t,
+                    done: true,
+                    outputText: payload.outputText,
+                    ...(payload.isError ? { isError: true } : {}),
+                  }
                 : t,
             ),
           )

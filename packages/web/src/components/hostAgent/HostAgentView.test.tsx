@@ -25,6 +25,7 @@ const DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 
 function createMockConnection(overrides?: {
   proposals?: HostProposal[]
+  entries?: import('@starhive/protocol').HostAgentTranscriptEntry[]
   subscribeImpl?: (deviceId: string, scope: HostAgentScope) => Promise<unknown>
 }) {
   const listeners = new Set<(ev: ConnectionEvent) => void>()
@@ -68,7 +69,7 @@ function createMockConnection(overrides?: {
           pendingProposalsCount: proposals.filter(p => p.status === 'pending').length,
           enabledCronsCount: 1,
         },
-        entries: [],
+        entries: overrides?.entries ?? [],
       }
     }),
     get: vi.fn(async (_deviceId: string, scope: HostAgentScope) => ({
@@ -324,5 +325,122 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(screen.getByText('需要升级设备版本')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: '查看版本与更新' }))
     expect(onOpenUpdates).toHaveBeenCalledTimes(1)
+  })
+
+  it('将 delegate_to_project_host / create_task 等委派工具拆分为独立卡片，其余控制面工具保持折叠，并支持实时流式卡片与跳转', async () => {
+    const mock = createMockConnection({
+      entries: [
+        {
+          seq: 1,
+          at: '2026-04-20T00:00:00.000Z',
+          kind: 'assistant',
+          origin: 'user',
+          text: '已向 starhive 派发修复任务并委派项目 Host 核查构建。',
+          toolCalls: [
+            {
+              callId: 'call-list',
+              name: 'list_tasks',
+              inputJson: '{}',
+              outputText: '[]',
+            },
+            {
+              callId: 'call-create',
+              name: 'create_task',
+              inputJson: JSON.stringify({
+                title: '修复消息流卡片渲染',
+                prompt: '拆分委派工具为独立卡片',
+                engine: 'claude',
+              }),
+              outputText: JSON.stringify({ chatId: 'chat_task_88', branch: 'fix/delegation-card' }),
+            },
+            {
+              callId: 'call-deleg',
+              name: 'delegate_to_project_host',
+              inputJson: JSON.stringify({
+                projectPath: '/workspace/starhive-docs',
+                instruction: '同步更新架构文档',
+              }),
+              outputText: '文档项目已登记更新计划。',
+            },
+          ],
+        },
+      ],
+    })
+    const onOpenTask = vi.fn()
+    const onOpenProject = vi.fn()
+
+    const { container } = render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={DEVICE_SCOPE}
+        title="macbook-pro"
+        connection={mock.connection}
+        connectionOpen
+        onOpenTask={onOpenTask}
+        onOpenProject={onOpenProject}
+        onToast={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(mock.hostAgent.subscribe).toHaveBeenCalledTimes(1))
+
+    // 2 个委派类工具拆为独立 .cdeleg 卡片，只有 1 个普通控制面工具留在折叠块中
+    expect(container.querySelectorAll('.cdeleg')).toHaveLength(2)
+    expect(screen.getByText('已调用 1 个控制面工具')).toBeTruthy()
+    expect(screen.getByText('修复消息流卡片渲染')).toBeTruthy()
+    expect(screen.getByText('#chat_task_88')).toBeTruthy()
+    expect(screen.getByText('starhive-docs')).toBeTruthy()
+
+    // 快捷跳转任务与项目
+    fireEvent.click(screen.getByRole('button', { name: '打开任务' }))
+    expect(onOpenTask).toHaveBeenCalledWith({
+      chatId: 'chat_task_88',
+    })
+    fireEvent.click(screen.getByRole('button', { name: '打开项目' }))
+    expect(onOpenProject).toHaveBeenCalledWith('/workspace/starhive-docs', undefined)
+
+    // 展开 delegate_to_project_host 卡片查看指令与返回结果（折叠头标题也会自动提取指令首行）
+    fireEvent.click(screen.getByRole('button', { name: /委派项目 Host/ }))
+    expect(screen.getAllByText('同步更新架构文档').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('文档项目已登记更新计划。')).toBeTruthy()
+
+    // 实时流式 tool_start -> tool_end：委派工具实时呈现独立卡片
+    mock.emit({
+      type: 'host-agent-event',
+      deviceId: 'dev-1',
+      hostId: 'device:self',
+      scope: DEVICE_SCOPE,
+      event: {
+        type: 'tool_start',
+        callId: 'live-1',
+        name: 'send_to_task',
+        inputJson: JSON.stringify({ chatId: 'chat_live_9', text: '补充 Playwright 截图', delivery: 'steer' }),
+      },
+    })
+    await waitFor(() => {
+      const streaming = screen.getByTestId('host-agent-streaming')
+      expect(streaming.querySelector('.cdeleg.tone-run')).not.toBeNull()
+      expect(streaming.textContent).toContain('发送任务指令')
+      expect(streaming.textContent).toContain('#chat_live_9')
+    })
+
+    mock.emit({
+      type: 'host-agent-event',
+      deviceId: 'dev-1',
+      hostId: 'device:self',
+      scope: DEVICE_SCOPE,
+      event: {
+        type: 'tool_end',
+        callId: 'live-1',
+        name: 'send_to_task',
+        outputText: '{"ok":true}',
+      },
+    })
+    await waitFor(() => {
+      const streaming = screen.getByTestId('host-agent-streaming')
+      expect(streaming.querySelector('.cdeleg.tone-ok')).not.toBeNull()
+    })
   })
 })

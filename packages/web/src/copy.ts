@@ -1,6 +1,7 @@
 export * from './locales/core'
 export * from './locales/editor'
 export * from './locales/chat'
+export * from './locales/delegation'
 export * from './locales/sendMessage'
 export * from './locales/shell'
 export * from './locales/agent'

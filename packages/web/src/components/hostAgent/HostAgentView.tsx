@@ -3,9 +3,11 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
+import type { DelegationTaskTarget } from '../chat/DelegationToolCard'
 import { MarkdownView } from '../chat/MarkdownView'
 import { DecisionBar } from './DecisionBar'
 import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
+import { HostAgentLiveTools, HostAgentRecordedTools } from './HostAgentToolCalls'
 import styles from './HostAgentView.module.css'
 import { ProposalPanel } from './ProposalPanel'
 import { useHostAgentSession } from './useHostAgentSession'
@@ -22,6 +24,8 @@ export interface HostAgentViewProps {
   onShowSidebar?: () => void
   onOpenUpdates?: () => void
   onOpenFile?: (path: string, line?: number) => void
+  onOpenTask?: (target: DelegationTaskTarget) => void
+  onOpenProject?: (projectPath: string, nodeId?: string) => void
   onToast: (message: string) => void
 }
 
@@ -319,22 +323,22 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               }
               return (
                 <div key={entry.seq} className={styles.msgAssistant}>
-                  <MarkdownView
-                    text={entry.text}
-                    {...(baseDir !== undefined ? { baseDir } : {})}
-                    {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
-                  />
                   {entry.toolCalls && entry.toolCalls.length > 0 ? (
-                    <details className={styles.toolDetails}>
-                      <summary>已调用 {entry.toolCalls.length} 个控制面工具</summary>
-                      <div className={styles.toolList} style={{ marginTop: 6 }}>
-                        {entry.toolCalls.map(tc => (
-                          <span key={tc.callId} className={styles.toolChip}>
-                            {tc.isError ? '✕' : '✓'} {tc.name}
-                          </span>
-                        ))}
-                      </div>
-                    </details>
+                    <HostAgentRecordedTools
+                      toolCalls={entry.toolCalls}
+                      {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+                      {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
+                      {...(props.onOpenProject !== undefined
+                        ? { onOpenProject: props.onOpenProject }
+                        : {})}
+                    />
+                  ) : null}
+                  {entry.text.trim() !== '' ? (
+                    <MarkdownView
+                      text={entry.text}
+                      {...(baseDir !== undefined ? { baseDir } : {})}
+                      {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+                    />
                   ) : null}
                 </div>
               )
@@ -343,13 +347,14 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             {state.streamingText || state.liveTools.length > 0 ? (
               <div className={styles.msgAssistant} data-testid="host-agent-streaming">
                 {state.liveTools.length > 0 ? (
-                  <div className={styles.toolList}>
-                    {state.liveTools.map(tool => (
-                      <span key={tool.callId} className={styles.toolChip}>
-                        {tool.done ? (tool.isError ? '✕' : '✓') : '…'} {tool.name}
-                      </span>
-                    ))}
-                  </div>
+                  <HostAgentLiveTools
+                    tools={state.liveTools}
+                    {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+                    {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
+                    {...(props.onOpenProject !== undefined
+                      ? { onOpenProject: props.onOpenProject }
+                      : {})}
+                  />
                 ) : null}
                 {state.streamingText ? (
                   <MarkdownView
