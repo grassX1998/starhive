@@ -5,6 +5,7 @@ import {
 } from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
 import { CronScheduler } from '../cron/scheduler.js'
 import type { GitManager } from '../git/runner.js'
@@ -16,11 +17,14 @@ import { normalizeProjectPath } from './store.js'
 export interface CreateBrokerHostAgentInput {
   root: string
   homeDir?: string
+  extraAllowedProjectRoots?: readonly string[]
   hostname?: string
   getChat: () => ChatManager | null
   git: GitManager
   agentConfig: AgentConfigManager | null
   localProjects?: LocalProjectsStore | null
+  getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
+  onAgentConfigChanged?: (rev: number) => void
   getNegotiated: () => readonly BrokerFeature[]
   sendEvent: (op: 'hostAgent.event', body: BrokerEvtBody<'hostAgent.event'>) => boolean
   onFanoutHostAgentEvent?: (body: BrokerEvtBody<'hostAgent.event'>) => boolean
@@ -40,10 +44,21 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
 
   const hostAgent = new HostAgentManager({
     brokerRoot: input.root,
+    ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
+    ...(input.extraAllowedProjectRoots !== undefined
+      ? { extraAllowedProjectRoots: input.extraAllowedProjectRoots }
+      : {}),
     ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
     getChat: input.getChat,
     getGit: () => input.git,
     listManagedProjects: listManaged,
+    localProjects: input.localProjects ?? null,
+    ...(input.getWorkspaceAgentConfig !== undefined
+      ? { getWorkspaceAgentConfig: input.getWorkspaceAgentConfig }
+      : {}),
+    ...(input.onAgentConfigChanged !== undefined
+      ? { onAgentConfigChanged: input.onAgentConfigChanged }
+      : {}),
     listLlmModels: () => input.agentConfig?.listHostLlmModels() ?? [],
     resolveLlmRoute: selection =>
       input.agentConfig !== null

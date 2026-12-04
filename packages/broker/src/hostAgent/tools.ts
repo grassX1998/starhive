@@ -6,6 +6,7 @@ import {
 
 import { searchTranscriptHistory } from './contextPruner.js'
 import type { HostAgentStore } from './store.js'
+import { buildAdminControlTools } from './toolsAdmin.js'
 import { buildScopedControlTools } from './toolsScoped.js'
 import { asEngine, asNumber, asString, type HostToolsBackend } from './toolsShared.js'
 import type { HostToolDefinition } from './types.js'
@@ -324,6 +325,7 @@ export function buildHostControlTools(
     },
   ]
 
+  tools.push(...buildAdminControlTools(backend))
   tools.push(...buildScopedControlTools(scope, backend))
   return tools
 }

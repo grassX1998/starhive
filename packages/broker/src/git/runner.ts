@@ -95,6 +95,7 @@ export interface GitManager {
   fetch(input: BrokerReqBody<'git.fetch'>): Promise<void>
   push(input: BrokerReqBody<'git.push'>): Promise<BrokerResBody<'git.push'>>
   resolveMainRepoRoot?(rootPath: string): Promise<string | null>
+  initRepo?(rootPath: string): Promise<{ initialized: boolean; createdInitialCommit: boolean; branch?: string }>
 }
 
 const DEFAULT_READ_TIMEOUT_MS = 15_000
@@ -598,5 +599,6 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     fetch: remoteOps.fetchRemote,
     push: remoteOps.pushRemote,
     resolveMainRepoRoot: remoteOps.resolveMainRepoRoot,
+    initRepo: remoteOps.initRepo,
   }
 }

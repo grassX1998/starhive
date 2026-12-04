@@ -1,4 +1,5 @@
 import type {
+  AgentConfigSkillSourceSyncResponse,
   CronJob,
   CronJobUpsertInput,
   CronRunRecord,
@@ -8,6 +9,18 @@ import type {
   HostProposal,
   ProposalStatus,
 } from '@starhive/protocol'
+
+import type {
+  ManagedProjectDetail,
+  RegisterProjectInput,
+  RegisterProjectResult,
+} from './projectAdmin.js'
+import type {
+  DeleteSkillSourceResult,
+  ListSkillSourcesResult,
+  UpsertSkillSourceInput,
+  UpsertSkillSourceResult,
+} from './skillSourcesAdmin.js'
 
 export interface HostToolsBackend {
   getStateBoard(scope: HostAgentScope): Promise<HostAgentStateBoard>
@@ -69,6 +82,12 @@ export interface HostToolsBackend {
   ): Promise<{ ok: boolean; text: string }>
   updateMemory(scope: HostAgentScope, content: string): Promise<string>
   compressHistory(hostId: string, startSeq: number, endSeq: number, summary: string): { spans: number }
+  listProjects?(): Promise<ManagedProjectDetail[]>
+  registerProject?(input: RegisterProjectInput): Promise<RegisterProjectResult>
+  listSkillSources?(): Promise<ListSkillSourcesResult> | ListSkillSourcesResult
+  upsertSkillSource?(input: UpsertSkillSourceInput): Promise<UpsertSkillSourceResult>
+  syncSkillSource?(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse>
+  deleteSkillSource?(sourceId: string): Promise<DeleteSkillSourceResult>
 }
 
 export function asString(value: unknown): string | undefined {

@@ -5,9 +5,19 @@ import type {
   HostProposal,
 } from '@starhive/protocol'
 
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import type { GitManager } from '../git/runner.js'
+import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import { mergeCompressionSpan } from './contextPruner.js'
+import { listManagedProjectDetails, registerManagedProject } from './projectAdmin.js'
 import type { ProposalStore } from './proposalStore.js'
 import type { HostCronBridge } from './rpcDispatch.js'
+import {
+  deleteSkillSourceAdmin,
+  listSkillSourcesAdmin,
+  syncSkillSourceAdmin,
+  upsertSkillSourceAdmin,
+} from './skillSourcesAdmin.js'
 import { hostIdForScope, normalizeProjectPath, type HostAgentStore } from './store.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
@@ -15,11 +25,19 @@ import type { HostToolsBackend } from './tools.js'
 const DELEGATE_TIMEOUT_MS = 120_000
 
 export interface CreateToolsBackendDeps {
+  brokerRoot: string
+  homeDir?: string
+  extraAllowedProjectRoots?: readonly string[]
   store: HostAgentStore
   proposals: ProposalStore
   taskBridge: HostTaskBridge
   now: () => Date
   listManagedProjects: () => string[]
+  localProjects?: LocalProjectsStore | null
+  getGit?: () => GitManager | undefined
+  getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
+  onAgentConfigChanged?: (rev: number) => void
+  onProjectRegistered?: (projectPath: string) => Promise<void> | void
   getCronBridge: () => HostCronBridge | null
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
   approveProposal: HostToolsBackend['approveProposal']
@@ -41,6 +59,14 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
   const cron = (): HostCronBridge | null => deps.getCronBridge()
   const emitCrons = (scope: HostAgentScope, jobs: CronJob[]): void => {
     deps.emit(hostIdForScope(scope), scope, { type: 'crons_changed', jobs })
+  }
+  const skillDeps = {
+    ...(deps.getWorkspaceAgentConfig !== undefined
+      ? { getWorkspaceAgentConfig: deps.getWorkspaceAgentConfig }
+      : {}),
+    ...(deps.onAgentConfigChanged !== undefined
+      ? { onAgentConfigChanged: deps.onAgentConfigChanged }
+      : {}),
   }
 
   return {
@@ -119,5 +145,35 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       deps.store.writeCompressions(hostId, merged)
       return { spans: merged.length }
     },
+    listProjects: () =>
+      listManagedProjectDetails({
+        store: deps.store,
+        listManagedProjects: deps.listManagedProjects,
+        ...(deps.localProjects !== undefined ? { localProjects: deps.localProjects } : {}),
+        ...(deps.getGit?.() !== undefined ? { git: deps.getGit()! } : {}),
+        getDeviceStateBoard: () => deps.taskBridge.buildStateBoard({ kind: 'device' }),
+      }),
+    registerProject: input =>
+      registerManagedProject(
+        {
+          brokerRoot: deps.brokerRoot,
+          ...(deps.homeDir !== undefined ? { homeDir: deps.homeDir } : {}),
+          ...(deps.extraAllowedProjectRoots !== undefined
+            ? { extraAllowedRoots: deps.extraAllowedProjectRoots }
+            : {}),
+          store: deps.store,
+          ...(deps.localProjects !== undefined ? { localProjects: deps.localProjects } : {}),
+          ...(deps.getGit?.() !== undefined ? { git: deps.getGit()! } : {}),
+          now: deps.now,
+          ...(deps.onProjectRegistered !== undefined
+            ? { onRegistered: deps.onProjectRegistered }
+            : {}),
+        },
+        input,
+      ),
+    listSkillSources: () => listSkillSourcesAdmin(skillDeps),
+    upsertSkillSource: input => upsertSkillSourceAdmin(skillDeps, input),
+    syncSkillSource: sourceId => syncSkillSourceAdmin(skillDeps, sourceId),
+    deleteSkillSource: sourceId => deleteSkillSourceAdmin(skillDeps, sourceId),
   }
 }

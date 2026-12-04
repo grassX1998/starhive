@@ -22,9 +22,11 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import { silentLogger, type Logger } from '../log.js'
+import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import {
   buildDeterministicSpanSummary,
@@ -62,10 +64,15 @@ const EMPTY_SEQ_SET: ReadonlySet<number> = new Set<number>()
 
 export interface HostAgentManagerOptions {
   brokerRoot: string
+  homeDir?: string
+  extraAllowedProjectRoots?: readonly string[]
   hostname?: string
   getChat: () => ChatManager | null
   getGit?: () => GitManager | undefined
   listManagedProjects: () => string[]
+  localProjects?: LocalProjectsStore | null
+  getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
+  onAgentConfigChanged?: (rev: number) => void
   listLlmModels: () => HostAgentModelOption[]
   resolveLlmRoute: (
     selection?: HostAgentModelSelection,
@@ -529,22 +536,29 @@ export class HostAgentManager {
   }
 
   private buildToolsBackend(): HostToolsBackend {
+    const o = this.options
     return createHostToolsBackend({
-      store: this.store,
-      proposals: this.proposals,
-      taskBridge: this.taskBridge,
-      now: this.now,
-      listManagedProjects: this.options.listManagedProjects,
-      getCronBridge: () => this.options.getCronBridge?.() ?? null,
+      brokerRoot: o.brokerRoot,
+      ...(o.homeDir !== undefined ? { homeDir: o.homeDir } : {}),
+      ...(o.extraAllowedProjectRoots !== undefined ? { extraAllowedProjectRoots: o.extraAllowedProjectRoots } : {}),
+      store: this.store, proposals: this.proposals, taskBridge: this.taskBridge, now: this.now,
+      listManagedProjects: o.listManagedProjects, localProjects: o.localProjects ?? null,
+      ...(o.getGit !== undefined ? { getGit: o.getGit } : {}),
+      ...(o.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: o.getWorkspaceAgentConfig } : {}),
+      ...(o.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: o.onAgentConfigChanged } : {}),
+      onProjectRegistered: async () => {
+        const devScope: HostAgentScope = { kind: 'device' }
+        const devMeta = this.ensureMeta(devScope)
+        const devBoard = await this.taskBridge.buildStateBoard(devScope)
+        this.emit(devMeta.hostId, devScope, { type: 'state_board', board: devBoard })
+        this.emit(devMeta.hostId, devScope, { type: 'summary_updated', summary: await this.buildSummary(devMeta, devBoard) })
+      },
+      getCronBridge: () => o.getCronBridge?.() ?? null,
       emit: (id, scope, ev) => this.emit(id, scope, ev),
       approveProposal: input => this.approveProposal(input),
       rejectProposal: input => this.rejectProposal(input),
-      configureMemory: async (scope, content) => {
-        const res = await this.configureAgent({ scope, memory: content })
-        return this.store.readMemory(res.summary.hostId)
-      },
-      sendUserMessageAndWait: (scope, text, signal) =>
-        this.sendUserMessageAndWait(scope, text, signal),
+      configureMemory: async (scope, content) => this.store.readMemory((await this.configureAgent({ scope, memory: content })).summary.hostId),
+      sendUserMessageAndWait: (scope, text, signal) => this.sendUserMessageAndWait(scope, text, signal),
     })
   }
 

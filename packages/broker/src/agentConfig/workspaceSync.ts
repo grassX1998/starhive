@@ -154,6 +154,14 @@ export class WorkspaceAgentConfigService {
     this.now = options.now ?? (() => new Date())
   }
 
+  canWrite(): boolean {
+    return this.workspace.isTrusted
+  }
+
+  get deviceId(): string {
+    return this.workspace.deviceId
+  }
+
   private assertCanWrite(): void {
     if (!this.workspace.isTrusted) {
       throw new BrokerRequestError(
