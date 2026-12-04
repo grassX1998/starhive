@@ -14,10 +14,22 @@ export interface TaskBridgeEventDeps {
 
 /** 追踪任务活跃决策与远端状态指纹，并将 Chat/Remote 事件翻译为单机 HostControlEvent。 */
 export class TaskBridgeEventTranslator {
-  private readonly lastRemoteSignature = new Map<string, string>()
+  private readonly lastRemoteEventSignature = new Map<string, string>()
+  private readonly lastRemoteBoardSignature = new Map<string, string>()
   private readonly activeDecisionRequests = new Map<string, Set<string>>()
 
   constructor(private readonly deps: TaskBridgeEventDeps) {}
+
+  private rememberSignature(map: Map<string, string>, chatId: string, signature: string): boolean {
+    if (map.get(chatId) === signature) return false
+    map.delete(chatId)
+    map.set(chatId, signature)
+    if (map.size > MAX_REMOTE_SIGNATURE_ENTRIES) {
+      const oldestKey = map.keys().next().value
+      if (oldestKey !== undefined) map.delete(oldestKey)
+    }
+    return true
+  }
 
   markDecisionPending(chatId: string, requestId: string): void {
     let set = this.activeDecisionRequests.get(chatId)
@@ -40,7 +52,8 @@ export class TaskBridgeEventTranslator {
   }
 
   clearTask(chatId: string): void {
-    this.lastRemoteSignature.delete(chatId)
+    this.lastRemoteEventSignature.delete(chatId)
+    this.lastRemoteBoardSignature.delete(chatId)
     this.clearDecisionPending(chatId)
   }
 
@@ -129,30 +142,62 @@ export class TaskBridgeEventTranslator {
     }
   }
 
-  /** 将远端 PR/CI/Autopilot 状态变化翻译为高信号单机事件（带状态指纹去重）。 */
-  async translateRemoteStatus(
+  /**
+   * 检测远端 PR/CI/Delivery 状态变化：
+   * - 任何影响状态板展示的字段变化（PR/Draft/CI/deliveryPhase/autoMerge）均返回 `boardChanged: true`，
+   *   用于不经 LLM 实时推送 `state_board`；
+   * - 仅对高信号异常/终态（PR 已合并、托管暂停、开放 PR 的 CI 失败）返回 `event` 以唤醒 Host Agent。
+   */
+  async inspectRemoteStatus(
     chatId: string,
     status: TaskRemoteStatus,
-  ): Promise<HostControlEvent | null> {
-    if (this.deps.isIgnoredChat?.(chatId) === true) return null
+  ): Promise<{ event: HostControlEvent | null; boardChanged: boolean; projectPath?: string }> {
+    if (this.deps.isIgnoredChat?.(chatId) === true) return { event: null, boardChanged: false }
     const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
     if (meta === null || meta.archived === true) {
-      this.lastRemoteSignature.delete(chatId)
-      return null
+      this.lastRemoteEventSignature.delete(chatId)
+      this.lastRemoteBoardSignature.delete(chatId)
+      return { event: null, boardChanged: false }
     }
+    const prNumber = status.pr?.number ?? 0
     const prState = status.pr?.state ?? 'none'
-    const ciState = status.ci?.state ?? 'none'
+    const prDraft = status.pr?.draft === true ? '1' : '0'
+    const ciState = status.pr !== undefined ? (status.ci?.state ?? 'none') : 'none'
     const deliveryPhase = status.delivery?.phase ?? 'none'
-    const signature = `${prState}|${ciState}|${deliveryPhase}`
-    if (this.lastRemoteSignature.get(chatId) === signature) return null
-    this.lastRemoteSignature.delete(chatId)
-    this.lastRemoteSignature.set(chatId, signature)
-    if (this.lastRemoteSignature.size > MAX_REMOTE_SIGNATURE_ENTRIES) {
-      const oldestKey = this.lastRemoteSignature.keys().next().value
-      if (oldestKey !== undefined) this.lastRemoteSignature.delete(oldestKey)
-    }
+    const autoMerge =
+      status.delivery !== undefined
+        ? status.delivery.policy.autoMerge
+          ? '1'
+          : '0'
+        : status.pr?.autoMergeEnabled === true
+          ? '1'
+          : '0'
+    const boardSignature = `${prNumber}|${prState}|${prDraft}|${ciState}|${deliveryPhase}|${autoMerge}`
+    const boardChanged = this.rememberSignature(
+      this.lastRemoteBoardSignature,
+      chatId,
+      boardSignature,
+    )
 
     const projectPath = normalizeProjectPath(meta.projectPath ?? meta.cwd)
+    const pausedReason = status.delivery?.pausedReason ?? '需要人工介入'
+    let eventSignature = 'none'
+    if (prState === 'merged') {
+      eventSignature = `merged|${prNumber}`
+    } else if (deliveryPhase === 'paused') {
+      eventSignature = `paused|${pausedReason}`
+    } else if (prState === 'open' && ciState === 'failed') {
+      eventSignature = `ci_failed|${prNumber}|${status.headSha ?? ''}`
+    }
+    const eventChanged = this.rememberSignature(
+      this.lastRemoteEventSignature,
+      chatId,
+      eventSignature,
+    )
+    if (!eventChanged || eventSignature === 'none') {
+      return { event: null, boardChanged, projectPath }
+    }
+
     const title = meta.title ?? meta.chatId
     const branch = meta.worktree?.branch
     const at = this.deps.now().toISOString()
@@ -167,29 +212,49 @@ export class TaskBridgeEventTranslator {
 
     if (prState === 'merged') {
       return {
-        ...base,
-        source: 'task.pr_merged',
-        summary: `任务「${title}」(${chatId}) PR#${status.pr?.number ?? '?'} 已合并，可按规则安全归档回收 Worktree`,
-        dedupeKey: `merged:${chatId}`,
+        event: {
+          ...base,
+          source: 'task.pr_merged',
+          summary: `任务「${title}」(${chatId}) PR#${status.pr?.number ?? '?'} 已合并，可按规则安全归档回收 Worktree`,
+          dedupeKey: `merged:${chatId}`,
+        },
+        boardChanged,
+        projectPath,
       }
     }
     if (deliveryPhase === 'paused') {
-      const reason = status.delivery?.pausedReason ?? '需要人工介入'
       return {
-        ...base,
-        source: 'task.delivery_paused',
-        summary: `任务「${title}」(${chatId}) 自动交付已暂停：${reason}`,
-        dedupeKey: `paused:${chatId}:${reason}`,
+        event: {
+          ...base,
+          source: 'task.delivery_paused',
+          summary: `任务「${title}」(${chatId}) 自动交付已暂停：${pausedReason}`,
+          dedupeKey: `paused:${chatId}:${pausedReason}`,
+        },
+        boardChanged,
+        projectPath,
       }
     }
-    if (ciState === 'failed') {
+    if (prState === 'open' && ciState === 'failed' && status.pr !== undefined) {
       return {
-        ...base,
-        source: 'task.ci_failed',
-        summary: `任务「${title}」(${chatId}) PR#${status.pr?.number ?? '?'} CI 检查失败`,
-        dedupeKey: `ci_fail:${chatId}:${status.headSha ?? status.syncedAt}`,
+        event: {
+          ...base,
+          source: 'task.ci_failed',
+          summary: `任务「${title}」(${chatId}) PR#${status.pr.number} CI 检查失败`,
+          dedupeKey: `ci_fail:${chatId}:${status.headSha ?? status.syncedAt}`,
+        },
+        boardChanged,
+        projectPath,
       }
     }
-    return null
+    return { event: null, boardChanged, projectPath }
+  }
+
+  /** 将远端 PR/CI/Autopilot 状态变化翻译为高信号单机事件（带状态指纹去重）。 */
+  async translateRemoteStatus(
+    chatId: string,
+    status: TaskRemoteStatus,
+  ): Promise<HostControlEvent | null> {
+    const res = await this.inspectRemoteStatus(chatId, status)
+    return res.event
   }
 }

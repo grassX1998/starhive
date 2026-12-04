@@ -4,13 +4,26 @@ import type {
   HostAgentTaskConfirmation,
   HostAgentTaskDigest,
   HostProposal,
-  TaskConfirmationCategory,
 } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
 import { basename, KIND_LABEL } from '../../copy'
 import { decisionKeyOf } from './DecisionDeck'
 import styles from './HostWorkspace.module.css'
+import {
+  compareTaskUrgency,
+  hasActivePrCiFailure,
+  isTaskMerged,
+  matchesTaskFilter,
+  primaryBadgeLabel,
+  secondaryCiBadgeOf,
+  taskBackgroundCount,
+  taskBackgroundDetail,
+  taskPrimaryStatus,
+  type HostTaskFilter,
+  type HostTaskPrimaryStatus,
+  type SecondaryCiTone,
+} from './taskDigestStatus'
 
 export interface HostControlPanelProps {
   title?: string
@@ -33,44 +46,44 @@ export interface HostControlPanelProps {
   onInspectProposal: (proposalId: string) => void
 }
 
-type TaskFilter = 'all' | 'attention' | 'running' | 'merged'
-
-const CONF_LABEL: Record<TaskConfirmationCategory, string> = {
-  decision_needed: '待拍板',
-  review_result: '待验收',
-  plan_approval: '方案待审',
-  pr_merge: 'PR 待确认',
-  ci_or_error: 'CI 异常',
-  recycle_confirm: '待回收',
-}
-
 function normalizePath(p: string): string {
   return p.replace(/[\\/]+$/, '')
 }
 
-function taskCategory(
-  t: HostAgentTaskDigest,
-  hasPendingConf: boolean,
-): 'blocked' | 'unconfirmed' | 'ci_failed' | 'running' | 'merged' | 'idle' {
-  if (t.blockedKind !== undefined) return 'blocked'
-  if (hasPendingConf) return 'unconfirmed'
-  if (t.ciState === 'failed') return 'ci_failed'
-  if (t.turnState === 'running') return 'running'
-  if (t.prState === 'merged') return 'merged'
-  return 'idle'
+function primaryPillClass(t: HostAgentTaskDigest, status: HostTaskPrimaryStatus): string {
+  switch (status) {
+    case 'blocked':
+      return t.blockedKind === 'approval' ? `${styles.pill} ${styles.pillErr}` : `${styles.pill} ${styles.pillWarn}`
+    case 'running':
+      return `${styles.pill} ${styles.pillRun}`
+    case 'subrunning':
+      return `${styles.pill} ${styles.pillSubRun}`
+    case 'auto_merging':
+      return `${styles.pill} ${styles.pillAutoMerge}`
+    case 'unconfirmed':
+      return `${styles.pill} ${styles.pillWarn}`
+    case 'merged':
+      return `${styles.pill} ${styles.pillOk}`
+    case 'idle':
+      return styles.pill ?? ''
+  }
 }
 
-const URGENCY_ORDER: Record<ReturnType<typeof taskCategory>, number> = {
-  blocked: 0,
-  unconfirmed: 1,
-  ci_failed: 2,
-  running: 3,
-  merged: 4,
-  idle: 5,
+function secondaryCiPillClass(tone: SecondaryCiTone): string {
+  switch (tone) {
+    case 'err':
+      return `${styles.pill} ${styles.pillErr}`
+    case 'run':
+      return `${styles.pill} ${styles.pillRun}`
+    case 'ok':
+      return `${styles.pill} ${styles.pillOk}`
+    case 'neutral':
+      return styles.pill ?? ''
+  }
 }
 
 export function HostControlPanel(props: HostControlPanelProps): ReactNode {
-  const [filter, setFilter] = useState<TaskFilter>('all')
+  const [filter, setFilter] = useState<HostTaskFilter>('all')
 
   const normFocus = props.focusedProjectPath ? normalizePath(props.focusedProjectPath) : null
 
@@ -97,13 +110,14 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
 
   const sortedTasks = useMemo(
     () =>
-      [...filteredTasks].sort((a, b) => {
-        const confA = confirmationByChat.get(a.chatId)?.state === 'pending'
-        const confB = confirmationByChat.get(b.chatId)?.state === 'pending'
-        const diff = URGENCY_ORDER[taskCategory(a, confA)] - URGENCY_ORDER[taskCategory(b, confB)]
-        if (diff !== 0) return diff
-        return b.updatedAt.localeCompare(a.updatedAt)
-      }),
+      [...filteredTasks].sort((a, b) =>
+        compareTaskUrgency(
+          a,
+          confirmationByChat.get(a.chatId)?.state === 'pending',
+          b,
+          confirmationByChat.get(b.chatId)?.state === 'pending',
+        ),
+      ),
     [filteredTasks, confirmationByChat],
   )
 
@@ -112,21 +126,22 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
     let running = 0
     let merged = 0
     for (const t of filteredTasks) {
-      const cat = taskCategory(t, confirmationByChat.get(t.chatId)?.state === 'pending')
-      if (cat === 'blocked' || cat === 'unconfirmed') attention += 1
-      else if (cat === 'running') running += 1
-      else if (cat === 'merged') merged += 1
+      const status = taskPrimaryStatus(t, confirmationByChat.get(t.chatId)?.state === 'pending')
+      if (status === 'blocked' || status === 'unconfirmed') attention += 1
+      else if (status === 'running' || status === 'subrunning' || status === 'auto_merging') running += 1
+      else if (status === 'merged') merged += 1
     }
     return { attention, running, merged, total: filteredTasks.length }
   }, [filteredTasks, confirmationByChat])
 
   const shownTasks = useMemo(() => {
     if (filter === 'all') return sortedTasks
-    return sortedTasks.filter(t => {
-      const cat = taskCategory(t, confirmationByChat.get(t.chatId)?.state === 'pending')
-      if (filter === 'attention') return cat === 'blocked' || cat === 'unconfirmed'
-      return cat === filter
-    })
+    return sortedTasks.filter(t =>
+      matchesTaskFilter(
+        taskPrimaryStatus(t, confirmationByChat.get(t.chatId)?.state === 'pending'),
+        filter,
+      ),
+    )
   }, [sortedTasks, filter, confirmationByChat])
 
   const decisionKeyByChat = useMemo(() => {
@@ -230,39 +245,33 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
             <div>
               {shownTasks.map(task => {
                 const conf = confirmationByChat.get(task.chatId)
-                const cat = taskCategory(task, conf?.state === 'pending')
+                const status = taskPrimaryStatus(task, conf?.state === 'pending')
+                const primaryLabel = primaryBadgeLabel(task, status, conf)
+                const bgCount = taskBackgroundCount(task)
+                const bgDetail = taskBackgroundDetail(task)
+                const ciBadge = secondaryCiBadgeOf(task)
+                const prCiFailed = hasActivePrCiFailure(task)
                 const decKey = decisionKeyByChat.get(task.chatId)
                 const selected = props.activeCanvasId === `task:${task.chatId}`
                 const projName = basename(task.projectPath)
+                const canArchive = isTaskMerged(task)
                 return (
                   <div
                     key={task.chatId}
                     data-testid={`host-control-task-${task.chatId}`}
-                    className={`${styles.taskRow} ${cat === 'blocked' || cat === 'unconfirmed' ? styles.taskRowUrgent : ''} ${cat === 'ci_failed' ? styles.taskRowErr : ''} ${selected ? styles.taskRowSel : ''}`}
+                    className={`${styles.taskRow} ${status === 'blocked' || status === 'unconfirmed' ? styles.taskRowUrgent : status === 'idle' && prCiFailed ? styles.taskRowErr : ''} ${selected ? styles.taskRowSel : ''}`}
                   >
                     <div className={styles.rowTop}>
                       <span className={styles.rowTitle} title={`${projName} · ${task.title}`}>
                         {task.title}
                       </span>
-                      {cat === 'blocked' ? (
-                        <span
-                          className={`${styles.pill} ${task.blockedKind === 'approval' ? styles.pillErr : styles.pillWarn}`}
-                        >
-                          {task.blockedKind === 'approval' ? '待审批' : '待作答'}
-                        </span>
-                      ) : cat === 'unconfirmed' && conf !== undefined ? (
-                        <span className={`${styles.pill} ${styles.pillWarn}`}>
-                          {CONF_LABEL[conf.category]}
-                        </span>
-                      ) : cat === 'ci_failed' ? (
-                        <span className={`${styles.pill} ${styles.pillErr}`}>CI 失败</span>
-                      ) : cat === 'running' ? (
-                        <span className={`${styles.pill} ${styles.pillRun}`}>运行中</span>
-                      ) : cat === 'merged' ? (
-                        <span className={`${styles.pill} ${styles.pillOk}`}>已合并</span>
-                      ) : (
-                        <span className={styles.pill}>空闲</span>
-                      )}
+                      <span
+                        data-testid={`host-control-task-primary-${task.chatId}`}
+                        className={primaryPillClass(task, status)}
+                        title={status === 'subrunning' ? bgDetail : undefined}
+                      >
+                        {primaryLabel}
+                      </span>
                     </div>
 
                     <div className={styles.rowMeta}>
@@ -273,10 +282,30 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                           {task.branch}
                         </span>
                       ) : null}
+                      {status === 'running' && bgCount > 0 ? (
+                        <span
+                          className={`${styles.pill} ${styles.pillSubRun}`}
+                          title={bgDetail}
+                        >
+                          子任务 ({bgCount})
+                        </span>
+                      ) : null}
                       {task.prNumber !== undefined ? (
                         <span>
                           #{task.prNumber}
-                          {task.prState ? ` (${task.prState})` : ''}
+                          {task.prDraft === true && (task.prState === undefined || task.prState === 'open')
+                            ? ' (draft)'
+                            : task.prState
+                              ? ` (${task.prState})`
+                              : ''}
+                        </span>
+                      ) : null}
+                      {ciBadge !== null ? (
+                        <span
+                          data-testid={`host-control-task-ci-${task.chatId}`}
+                          className={secondaryCiPillClass(ciBadge.tone)}
+                        >
+                          {ciBadge.label}
                         </span>
                       ) : null}
                     </div>
@@ -342,7 +371,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                       >
                         进会话 ↗
                       </button>
-                      {cat === 'merged' && props.onArchiveTask !== undefined ? (
+                      {canArchive && props.onArchiveTask !== undefined ? (
                         <button
                           type="button"
                           className={`${styles.btn} ${styles.btnXs} ${styles.btnOk}`}

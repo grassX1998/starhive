@@ -167,4 +167,64 @@ describe('MeshUiHub protocol feature gates & events', () => {
     expect(wsOld.sent).toHaveLength(0)
     hub.close()
   })
+
+  it('strips hostAgent.v2 task digest fields for hostAgent.v1-only UI clients while preserving them for v2 clients', () => {
+    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
+    const wsV2 = new FakeWebSocket()
+    const wsV1 = new FakeWebSocket()
+    hub.attach(wsV2 as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2'])
+    hub.attach(wsV1 as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
+
+    hub.hostAgentEvent('dev-1', {
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      event: {
+        type: 'state_board',
+        board: {
+          generatedAt: '2026-12-04T06:00:00.000Z',
+          scope: { kind: 'device' },
+          activeTasks: [
+            {
+              chatId: 't-1',
+              title: 'Subagent & AutoMerge Task',
+              engine: 'claude',
+              projectPath: '/workspace/demo',
+              turnState: 'idle',
+              runningSubagents: 2,
+              runningBgTasks: 1,
+              prNumber: 12,
+              prState: 'open',
+              prDraft: false,
+              ciState: 'running',
+              deliveryPhase: 'watching',
+              autoMerge: true,
+              updatedAt: '2026-12-04T06:00:00.000Z',
+            },
+          ],
+          pendingDecisions: [],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        },
+      },
+    })
+
+    const sentV2 = wsV2.sent[0] as { body: { event: { board: { activeTasks: Record<string, unknown>[] } } } }
+    const sentV1 = wsV1.sent[0] as { body: { event: { board: { activeTasks: Record<string, unknown>[] } } } }
+    expect(sentV2.body.event.board.activeTasks[0]).toMatchObject({
+      runningSubagents: 2,
+      runningBgTasks: 1,
+      prDraft: false,
+      autoMerge: true,
+    })
+    expect('runningSubagents' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
+    expect('runningBgTasks' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
+    expect('prDraft' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
+    expect('autoMerge' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
+    expect(sentV1.body.event.board.activeTasks[0]).toMatchObject({
+      chatId: 't-1',
+      prNumber: 12,
+      deliveryPhase: 'watching',
+    })
+    hub.close()
+  })
 })

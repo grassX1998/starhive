@@ -1,5 +1,7 @@
 import {
   hasHostAgentV1,
+  hasHostAgentV2,
+  projectHostAgentEventWithoutV2,
   type BrokerEvtBody,
   type BrokerFeature,
 } from '@starhive/protocol'
@@ -50,8 +52,12 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
         ? input.agentConfig.resolveHostLlmRoute(selection)
         : { ok: false, reason: 'Agent 配置服务尚未就绪' },
     publishEvent: body => {
-      const hubSent = hasHostAgentV1(input.getNegotiated())
-        ? input.sendEvent('hostAgent.event', body)
+      const negotiated = input.getNegotiated()
+      const hubSent = hasHostAgentV1(negotiated)
+        ? input.sendEvent(
+            'hostAgent.event',
+            hasHostAgentV2(negotiated) ? body : projectHostAgentEventWithoutV2(body),
+          )
         : false
       const peerSent = input.onFanoutHostAgentEvent?.(body) ?? false
       return hubSent || peerSent

@@ -129,7 +129,9 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
         baseRef: ctx.baseBranch,
       })
       .catch(() => null)
-    return check?.headSha ?? undefined
+    // 刚切分支且尚无新提交时 headSha 等于基线 commit，不传给无 PR 的 CI 轮询以避免误报历史基线 CI 失败
+    if (check === null || check.headSha === null || !check.hasCommits) return undefined
+    return check.headSha
   }
 
   async function pollMeta(

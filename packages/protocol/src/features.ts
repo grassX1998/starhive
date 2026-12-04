@@ -58,6 +58,7 @@ export const BROKER_FEATURES = [
   'mesh.v1',
   'workspace.v1',
   'hostAgent.v1',
+  'hostAgent.v2',
 ] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
@@ -162,6 +163,12 @@ export function hasWorkspaceV1(features: Iterable<string>): boolean {
 export function hasHostAgentV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return hasTasksV1(set) && set.has('hostAgent.v1')
+}
+
+/** 是否协商 hostAgent.v2（状态板透出后台子任务计数、PR Draft 与自动合并状态，依赖 hostAgent.v1）。 */
+export function hasHostAgentV2(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return hasHostAgentV1(set) && set.has('hostAgent.v2')
 }
 
 /** 已知 feature 名。 */

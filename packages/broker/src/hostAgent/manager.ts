@@ -1,3 +1,4 @@
+import { ChatSummaryChangeTracker } from '@starhive/protocol'
 import type {
   BrokerEvtBody,
   ChatAttachment,
@@ -100,6 +101,7 @@ export class HostAgentManager {
   private readonly turnStates = new Map<string, HostAgentTurnState>()
   private readonly activeAborts = new Map<string, AbortController>()
   private readonly pendingSeqs = new Map<string, Set<number>>()
+  private readonly chatSummaryTracker = new ChatSummaryChangeTracker()
   private abortGeneration = 0
   private activeTurnPromise: Promise<unknown> | null = null
   private readonly now: () => Date
@@ -441,6 +443,7 @@ export class HostAgentManager {
         store: this.store,
         confirmations: this.confirmations,
         taskBridge: this.taskBridge,
+        summaryTracker: this.chatSummaryTracker,
         ...(this.options.isIgnoredChat !== undefined ? { isIgnoredChat: this.options.isIgnoredChat } : {}),
         isManagedProject: p => this.isManagedProject(p),
         ensureMeta: () => this.ensureDeviceMeta(),
@@ -459,6 +462,7 @@ export class HostAgentManager {
       {
         taskBridge: this.taskBridge,
         isManagedProject: p => this.isManagedProject(p),
+        broadcastDeviceState: () => this.broadcastDeviceState(),
         publishControlEvent: ev => this.eventBus.publish(ev),
         ...(this.options.onCronEventTrigger !== undefined
           ? { onCronEventTrigger: this.options.onCronEventTrigger }
@@ -636,5 +640,6 @@ export class HostAgentManager {
     for (const ctrl of this.activeAborts.values()) ctrl.abort()
     this.activeAborts.clear()
     this.pendingSeqs.clear()
+    this.chatSummaryTracker.clear()
   }
 }

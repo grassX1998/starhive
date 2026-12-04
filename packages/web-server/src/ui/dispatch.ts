@@ -3,6 +3,7 @@ import {
   hasChatLazyV1,
   hasEnginesV2,
   hasHostAgentV1,
+  hasHostAgentV2,
   hasImageAttachment,
   hasScmV1,
   hasTasksV1,
@@ -15,6 +16,7 @@ import {
   isTasksV1OnlyOp,
   isTasksV2OnlyOp,
   projectChatListResponseWithoutSystemEngines,
+  projectHostAgentRpcResultWithoutV2,
   protocolError,
   type BrokerReqOp,
   type BrokerResBody,
@@ -414,6 +416,12 @@ async function handleForwardedOp(
       } as UiResBody<typeof frame.op>
     }
     return childResult as UiResBody<typeof frame.op>
+  }
+  if (
+    (frame.op === 'hostAgent.get' || frame.op === 'hostAgent.subscribe') &&
+    !hasHostAgentV2(conn.features)
+  ) {
+    return projectHostAgentRpcResultWithoutV2(frame.op, result) as UiResBody<typeof frame.op>
   }
   return result as UiResBody<typeof frame.op>
 }
