@@ -189,16 +189,19 @@ describe('BrokerDirectReleaseService auto-check scheduler', () => {
     })
 
     svc.start()
-    // 1. 首次自动检查 + 至少一次周期自动检查（带 If-None-Match 命中 304）
-    await waitFor(() => requestCount >= 2, 3_000)
+    // 1. 首次自动检查 + 至少一次周期自动检查（带 If-None-Match 命中 304），
+    // 等待两次 sync 回调都已落盘完成，避免仅按服务端收到请求计数放行导致与 syncEvents[1] 竞态。
+    await waitFor(() => syncEvents.length >= 2, 3_000)
+    expect(requestCount).toBeGreaterThanOrEqual(2)
     expect(svc.getState().lastSyncedAt).toBe('2026-12-03T08:00:00.000Z')
     expect(svc.getState().releases.map(r => r.version)).toEqual(['0.29.5'])
     expect(receivedEtags[1]).toBe('"etag-v1"')
     expect(syncEvents[0]).toBe(1)
     expect(syncEvents[1]).toBe(0)
 
-    // 2. 暂停自动检查后不再继续发请求
+    // 2. 暂停自动检查后不再继续发请求（先等待可能已在途的同步结束，避免 CI 高负载下计入旧请求）
     await svc.updateSource({ enabled: false })
+    await waitFor(() => !svc.getState().syncing, 3_000)
     const pausedCount = requestCount
     await new Promise(resolve => setTimeout(resolve, 180))
     expect(requestCount).toBe(pausedCount)
