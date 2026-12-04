@@ -219,8 +219,13 @@ describe('M3 apps/desktop unit, security & integration tests', () => {
     // Non-GET/HEAD /api/* 校验：拒绝裸请求、跨源 Origin/Sec-Fetch-Site/Referer 与 OPTIONS 预检
     for (const req of [
       new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, { method: 'DELETE' }),
+      new Request(`${DESKTOP_APP_ORIGIN}/api/devices/dev-1`, { method: 'PATCH' }),
       new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, {
         method: 'POST',
+        headers: { origin: 'https://evil.example', 'x-starhive-features': 'chat.v3' },
+      }),
+      new Request(`${DESKTOP_APP_ORIGIN}/api/devices/dev-1`, {
+        method: 'PATCH',
         headers: { origin: 'https://evil.example', 'x-starhive-features': 'chat.v3' },
       }),
       new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, {
@@ -244,19 +249,29 @@ describe('M3 apps/desktop unit, security & integration tests', () => {
       expect(blocked.status).toBe(403)
     }
 
-    // Electron 自定义协议同源 fetch（无 Origin/Sec-Fetch-Site）凭 Referer 或自定义头放行
-    for (const headers of [
-      { origin: DESKTOP_APP_ORIGIN },
-      { 'sec-fetch-site': 'same-origin' },
-      { referer: `${DESKTOP_APP_ORIGIN}/` },
-      { 'x-starhive-features': 'chat.v3,task.v1' },
-      { 'x-requested-with': 'starhive-web' },
-    ] as Array<Record<string, string>>) {
-      const allowed = await handleDesktopProtocolRequest(
-        new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, { method: 'DELETE', headers }),
-        { webDir, getTarget: () => target },
-      )
-      expect(allowed.status).toBe(204)
+    // Electron 自定义协议同源 fetch（含 PATCH/PUT/POST/DELETE，无 Origin/Sec-Fetch-Site）凭 Referer 或自定义头放行
+    for (const method of ['DELETE', 'PATCH', 'PUT', 'POST'] as const) {
+      for (const headers of [
+        { origin: DESKTOP_APP_ORIGIN },
+        { origin: 'STARHIVE-APP://APP' },
+        { 'sec-fetch-site': 'same-origin' },
+        { referer: `${DESKTOP_APP_ORIGIN}/` },
+        { 'x-starhive-features': 'chat.v3,task.v1' },
+        { 'x-requested-with': 'starhive-web' },
+      ] as Array<Record<string, string>>) {
+        const allowed = await handleDesktopProtocolRequest(
+          new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, {
+            method,
+            headers:
+              method === 'PATCH'
+                ? { ...headers, 'content-type': 'application/json' }
+                : headers,
+            ...(method === 'PATCH' ? { body: JSON.stringify({ name: '生产节点' }) } : {}),
+          }),
+          { webDir, getTarget: () => target },
+        )
+        expect(allowed.status).toBe(204)
+      }
     }
 
     const resHead = await handleDesktopProtocolRequest(
