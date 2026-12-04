@@ -8,7 +8,9 @@ import type {
   HostAgentProjectOverview,
   HostAgentScope,
   HostAgentStateBoard,
+  HostAgentTaskConfirmation,
   HostAgentTaskDigest,
+  HostAgentTaskRef,
   HostProposal,
   TaskArchiveResponse,
   TaskRemoteStatus,
@@ -16,14 +18,29 @@ import type {
 
 import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
+import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
+import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { HostControlEvent } from './eventBus.js'
 import type { ProposalStore } from './proposalStore.js'
-import { hostIdForScope, normalizeProjectPath, safeSliceChars } from './store.js'
+import {
+  DEVICE_HOST_ID,
+  DEVICE_HOST_SCOPE,
+  hostIdForScope,
+  normalizeProjectPath,
+  safeSliceChars,
+} from './storeHelpers.js'
+import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
+import {
+  detectBaseRef,
+  matchesScope,
+  normalizeApprovalDecision,
+  taskProjectOf,
+} from './taskBridgeHelpers.js'
 
-const MAX_REMOTE_SIGNATURE_ENTRIES = 1_000
+export { normalizeApprovalDecision }
 
 export interface HostTaskBridgeDeps {
   brokerRoot: string
@@ -31,71 +48,97 @@ export interface HostTaskBridgeDeps {
   getGit?: () => GitManager | undefined
   listManagedProjects: () => string[]
   proposals: ProposalStore
-  countEnabledCrons: (scope: HostAgentScope) => number
+  confirmations?: TaskConfirmationStore
+  countEnabledCrons: (scope?: HostAgentScope) => number
   isIgnoredChat?: (chatId: string) => boolean
   now?: () => Date
 }
 
-function taskProjectOf(meta: ChatMeta): string {
-  return normalizeProjectPath(meta.projectPath ?? meta.cwd)
-}
-
-function matchesScope(meta: ChatMeta, scope: HostAgentScope): boolean {
-  if (scope.kind === 'device') return true
-  return taskProjectOf(meta) === normalizeProjectPath(scope.projectPath)
-}
-
-export function normalizeApprovalDecision(raw?: string): ChatApprovalDecision {
-  if (raw === 'once' || raw === 'session' || raw === 'reject') return raw
-  throw new Error(
-    `非法或缺失审批决策值 "${String(raw ?? '')}"，必须显式指定 once / session / reject`,
-  )
-}
-
-async function detectBaseRef(git: GitManager | undefined, projectPath: string): Promise<string> {
-  if (git === undefined) return 'main'
-  try {
-    const info = await git.branches({ root: projectPath })
-    if (info.current && info.current.trim().length > 0) return info.current.trim()
-    const preferred = info.branches.find(b => b.name === 'main' || b.name === 'master')
-    if (preferred !== undefined) return preferred.name
-  } catch {
-    // 非 git 或查询失败回退 HEAD
-  }
-  return 'HEAD'
-}
-
 export class HostTaskBridge {
   private readonly now: () => Date
-  private readonly lastRemoteSignature = new Map<string, string>()
+  private readonly events: TaskBridgeEventTranslator
 
   constructor(private readonly deps: HostTaskBridgeDeps) {
     this.now = deps.now ?? (() => new Date())
+    this.events = new TaskBridgeEventTranslator({
+      brokerRoot: deps.brokerRoot,
+      ...(deps.isIgnoredChat !== undefined ? { isIgnoredChat: deps.isIgnoredChat } : {}),
+      now: this.now,
+    })
   }
 
-  async buildStateBoard(scope: HostAgentScope): Promise<HostAgentStateBoard> {
+  async resolveTaskRef(chatId: string): Promise<HostAgentTaskRef | null> {
+    const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
+    if (meta === null) return null
+    return {
+      chatId: meta.chatId,
+      title: safeSliceChars(meta.title ?? meta.chatId, 200),
+      projectPath: taskProjectOf(meta),
+      ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
+    }
+  }
+
+  /** 判定任务当前是否处于非阻塞的活跃执行态（主 Turn 运行中或存在活跃后台子任务，受 isHostAlive 保护）。 */
+  async isTaskActivelyRunning(chatId: string): Promise<boolean> {
+    const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
+    if (meta === null || meta.archived === true || meta.closedAt !== undefined) return false
+    const chatMgr = this.deps.getChat()
+    if (chatMgr !== null && chatMgr.isHostAlive !== undefined && !chatMgr.isHostAlive(meta.chatId)) {
+      return false
+    }
+    const loaded = await loadChatState(this.deps.brokerRoot, meta).catch(() => null)
+    const state = loaded?.state ?? null
+    if (state === null) return false
+    if (state.questions.size > 0 || state.pending.size > 0) return false
+    if (state.turnState === 'running') return true
+    const bg = countRunningTasks(state.runningTools, state.turnState)
+    return bg.runningSubagents > 0 || bg.runningBgTasks > 0
+  }
+
+  async buildStateBoard(
+    scope: HostAgentScope,
+    projectPathFilter?: string,
+  ): Promise<HostAgentStateBoard> {
     const nowIso = this.now().toISOString()
+    const managedProjects = this.deps.listManagedProjects().map(normalizeProjectPath)
+    const managedSet = new Set(managedProjects)
     const metas = await listChatMetas(this.deps.brokerRoot)
+    const allActiveChatIds = new Set<string>()
+    const allPendingDecisions: HostAgentPendingDecision[] = []
     const activeTasks: HostAgentTaskDigest[] = []
     const pendingDecisions: HostAgentPendingDecision[] = []
-    const perProject = new Map<string, { activeTasks: number; blockedDecisions: number }>()
+    const perProject = new Map<
+      string,
+      { activeTasks: number; blockedDecisions: number; unconfirmedTasks: number }
+    >()
 
-    for (const project of this.deps.listManagedProjects()) {
-      const norm = normalizeProjectPath(project)
-      if (!perProject.has(norm)) {
-        perProject.set(norm, { activeTasks: 0, blockedDecisions: 0 })
+    for (const project of managedProjects) {
+      if (!perProject.has(project)) {
+        perProject.set(project, { activeTasks: 0, blockedDecisions: 0, unconfirmedTasks: 0 })
       }
     }
+
+    const effectiveFilter =
+      projectPathFilter !== undefined
+        ? normalizeProjectPath(projectPathFilter)
+        : scope.kind === 'project'
+          ? normalizeProjectPath(scope.projectPath)
+          : undefined
 
     for (const meta of metas) {
       if (meta.archived === true || meta.closedAt !== undefined) continue
       if (this.deps.isIgnoredChat?.(meta.chatId) === true) continue
       const proj = taskProjectOf(meta)
-      const bucket = perProject.get(proj) ?? { activeTasks: 0, blockedDecisions: 0 }
+      if (managedSet.size > 0 && !managedSet.has(proj)) continue
+      allActiveChatIds.add(meta.chatId)
+
+      const bucket = perProject.get(proj) ?? {
+        activeTasks: 0,
+        blockedDecisions: 0,
+        unconfirmedTasks: 0,
+      }
       bucket.activeTasks += 1
       perProject.set(proj, bucket)
-
-      if (!matchesScope(meta, scope)) continue
 
       const loaded = await loadChatState(this.deps.brokerRoot, meta).catch(() => null)
       const state = loaded?.state ?? null
@@ -104,6 +147,7 @@ export class HostTaskBridge {
 
       let blockedKind: 'question' | 'approval' | undefined
       let blockedSummary: string | undefined
+      const taskDecisions: HostAgentPendingDecision[] = []
 
       if (state !== null) {
         for (const [reqId, q] of state.questions) {
@@ -116,10 +160,11 @@ export class HostTaskBridge {
             blockedKind = 'question'
             blockedSummary = summary.slice(0, 500)
           }
-          pendingDecisions.push({
+          taskDecisions.push({
             chatId: meta.chatId,
             taskTitle: safeSliceChars(meta.title ?? meta.chatId, 200),
             projectPath: proj,
+            ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
             kind: 'question',
             requestId: reqId,
             summary: summary.slice(0, 2000),
@@ -130,6 +175,7 @@ export class HostTaskBridge {
               : {}),
             ...(firstQ?.allowOther !== undefined ? { allowOther: firstQ.allowOther } : {}),
             ...(q.questions.length > 1 ? { multiQuestion: true } : {}),
+            ...(q.questions.length > 0 ? { questions: q.questions.slice(0, 4) } : {}),
             createdAt: meta.updatedAt,
           })
         }
@@ -140,18 +186,48 @@ export class HostTaskBridge {
             blockedKind = 'approval'
             blockedSummary = summary.slice(0, 500)
           }
-          pendingDecisions.push({
+          taskDecisions.push({
             chatId: meta.chatId,
             taskTitle: safeSliceChars(meta.title ?? meta.chatId, 200),
             projectPath: proj,
+            ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
             kind: 'approval',
             requestId: reqId,
             summary: summary.slice(0, 2000),
-            options: ['once', 'session', 'reject'],
+            options: [...ap.choices],
+            approvalKind: ap.kind,
+            tool: ap.tool,
+            ...(ap.command !== undefined ? { command: ap.command.slice(0, 4000) } : {}),
+            ...(ap.target !== undefined ? { target: ap.target } : {}),
+            choices: [...ap.choices],
             createdAt: meta.updatedAt,
           })
         }
       }
+
+      allPendingDecisions.push(...taskDecisions)
+      if (effectiveFilter !== undefined && proj !== effectiveFilter) continue
+
+      pendingDecisions.push(...taskDecisions)
+      const chatMgr = this.deps.getChat()
+      const hostAlive =
+        chatMgr !== null && chatMgr.isHostAlive !== undefined
+          ? chatMgr.isHostAlive(meta.chatId)
+          : true
+      const bgCounts =
+        state !== null && hostAlive && meta.closedAt === undefined
+          ? countRunningTasks(state.runningTools, state.turnState)
+          : { runningSubagents: 0, runningBgTasks: 0 }
+      const pr = remote?.pr
+      const effectiveDelivery = delivery ?? remote?.delivery ?? null
+      const autoMerge =
+        effectiveDelivery !== null
+          ? effectiveDelivery.policy.autoMerge
+          : pr?.autoMergeEnabled === true
+      const prCiState =
+        pr !== undefined && remote !== null && remote.ci.state !== 'none'
+          ? remote.ci.state
+          : undefined
 
       activeTasks.push({
         chatId: meta.chatId,
@@ -159,11 +235,17 @@ export class HostTaskBridge {
         engine: meta.engine,
         projectPath: proj,
         turnState: state?.turnState ?? 'idle',
+        ...(bgCounts.runningSubagents > 0 ? { runningSubagents: bgCounts.runningSubagents } : {}),
+        ...(bgCounts.runningBgTasks > 0 ? { runningBgTasks: bgCounts.runningBgTasks } : {}),
         ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
-        ...(remote?.pr?.number !== undefined ? { prNumber: remote.pr.number } : {}),
-        ...(remote?.pr?.state !== undefined ? { prState: remote.pr.state } : {}),
-        ...(remote?.ci?.state !== undefined ? { ciState: remote.ci.state } : {}),
-        ...(delivery?.phase !== undefined ? { deliveryPhase: delivery.phase } : {}),
+        ...(meta.workspace?.mode !== undefined ? { workspaceMode: meta.workspace.mode } : {}),
+        ...(meta.workspace?.vcsKind !== undefined ? { vcsKind: meta.workspace.vcsKind } : {}),
+        ...(meta.workspace?.mergedLocallyAt !== undefined ? { mergedLocally: true } : {}),
+        ...(pr !== undefined ? { prNumber: pr.number, prState: pr.state } : {}),
+        ...(pr?.draft === true ? { prDraft: true } : {}),
+        ...(prCiState !== undefined ? { ciState: prCiState } : {}),
+        ...(effectiveDelivery?.phase !== undefined ? { deliveryPhase: effectiveDelivery.phase } : {}),
+        ...(autoMerge ? { autoMerge: true } : {}),
         ...(blockedKind !== undefined ? { blockedKind } : {}),
         ...(blockedSummary !== undefined ? { blockedSummary } : {}),
         updatedAt: meta.updatedAt,
@@ -172,23 +254,51 @@ export class HostTaskBridge {
 
     activeTasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 
-    const hostId = hostIdForScope(scope)
-    const pendingProposalsCount = this.deps.proposals.list(hostId, 'pending').length
-    const enabledCronsCount = this.deps.countEnabledCrons(scope)
+    let allConfirmations: HostAgentTaskConfirmation[] = []
+    if (this.deps.confirmations !== undefined) {
+      allConfirmations = this.deps.confirmations.reconcile(
+        allActiveChatIds,
+        allPendingDecisions,
+        nowIso,
+      )
+      for (const conf of allConfirmations) {
+        if (conf.state !== 'pending') continue
+        const p = normalizeProjectPath(conf.taskRef.projectPath)
+        const b = perProject.get(p)
+        if (b !== undefined) b.unconfirmedTasks += 1
+      }
+    }
+
+    const filteredConfirmations =
+      effectiveFilter !== undefined
+        ? allConfirmations.filter(
+            c => normalizeProjectPath(c.taskRef.projectPath) === effectiveFilter,
+          )
+        : allConfirmations
+
+    const pendingProposalsCount =
+      effectiveFilter !== undefined
+        ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', effectiveFilter).length
+        : this.deps.proposals.list(DEVICE_HOST_ID, 'pending').length
+
+    const enabledCronsCount =
+      effectiveFilter !== undefined
+        ? this.deps.countEnabledCrons({ kind: 'project', projectPath: effectiveFilter })
+        : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
 
     let projectOverviews: HostAgentProjectOverview[] | undefined
-    if (scope.kind === 'device') {
+    if (scope.kind === 'device' && effectiveFilter === undefined) {
       projectOverviews = [...perProject.entries()]
         .sort((a, b) => a[0].localeCompare(b[0]))
         .map(([projectPath, stats]) => {
           const pScope: HostAgentScope = { kind: 'project', projectPath }
-          const pHostId = hostIdForScope(pScope)
           return {
             projectPath,
-            hostId: pHostId,
+            hostId: DEVICE_HOST_ID,
             activeTasks: stats.activeTasks,
             blockedDecisions: stats.blockedDecisions,
-            pendingProposals: this.deps.proposals.list(pHostId, 'pending').length,
+            unconfirmedTasks: stats.unconfirmedTasks,
+            pendingProposals: this.deps.proposals.list(hostIdForScope(pScope), 'pending').length,
             enabledCrons: this.deps.countEnabledCrons(pScope),
           }
         })
@@ -199,6 +309,7 @@ export class HostTaskBridge {
       scope,
       activeTasks: activeTasks.slice(0, 200),
       pendingDecisions: pendingDecisions.slice(0, 100),
+      pendingTaskConfirmations: filteredConfirmations.slice(0, 200),
       pendingProposalsCount,
       enabledCronsCount,
       ...(projectOverviews !== undefined ? { projectOverviews: projectOverviews.slice(0, 200) } : {}),
@@ -207,14 +318,23 @@ export class HostTaskBridge {
 
   async getTaskDetail(chatId: string, scope: HostAgentScope): Promise<Record<string, unknown>> {
     const meta = await readChatMeta(this.deps.brokerRoot, chatId)
-    if (meta === null || !matchesScope(meta, scope)) {
-      throw new Error(`任务不存在或不属于当前作用域：${chatId}`)
+    if (meta === null || !matchesScope(meta, scope, this.deps.listManagedProjects())) {
+      throw new Error(`任务不存在或不属于当前设备已托管项目：${chatId}`)
     }
     const loaded = await loadChatState(this.deps.brokerRoot, meta).catch(() => null)
     const state = loaded?.state ?? null
     const remote = await readTaskRemoteStatus(this.deps.brokerRoot, chatId).catch(() => null)
     const delivery = await readTaskDeliveryState(this.deps.brokerRoot, chatId).catch(() => null)
     const lastAssistant = state?.messages.filter(m => m.role === 'assistant').slice(-1)[0]
+    const chatMgr = this.deps.getChat()
+    const hostAlive =
+      chatMgr !== null && chatMgr.isHostAlive !== undefined
+        ? chatMgr.isHostAlive(meta.chatId)
+        : true
+    const bgCounts =
+      state !== null && hostAlive && meta.closedAt === undefined
+        ? countRunningTasks(state.runningTools, state.turnState)
+        : { runningSubagents: 0, runningBgTasks: 0 }
     return {
       chatId: meta.chatId,
       title: meta.title ?? meta.chatId,
@@ -222,6 +342,8 @@ export class HostTaskBridge {
       projectPath: taskProjectOf(meta),
       worktree: meta.worktree,
       turnState: state?.turnState ?? 'idle',
+      ...(bgCounts.runningSubagents > 0 ? { runningSubagents: bgCounts.runningSubagents } : {}),
+      ...(bgCounts.runningBgTasks > 0 ? { runningBgTasks: bgCounts.runningBgTasks } : {}),
       lastAssistantText: lastAssistant?.text?.slice(-2000) ?? '',
       plan: state?.plan,
       remoteStatus: remote,
@@ -241,29 +363,49 @@ export class HostTaskBridge {
     model?: string
     branch?: string
     baseRef?: string
-  }): Promise<{ chatId: string; branch?: string }> {
+    workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
+    allowSharedInplace?: boolean
+  }): Promise<{ chatId: string; branch?: string; projectPath: string; workspaceMode?: string }> {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const normalizedProj = normalizeProjectPath(input.projectPath)
-    const baseRef = input.baseRef ?? (await detectBaseRef(this.deps.getGit?.(), normalizedProj))
+    const managed = this.deps.listManagedProjects().map(normalizeProjectPath)
+    if (!managed.includes(normalizedProj)) {
+      throw new Error(
+        `项目路径 "${input.projectPath}" 不在当前设备已托管项目白名单中（可用项目：${managed.join(', ') || '无'}）`,
+      )
+    }
+    const git = this.deps.getGit?.()
+    const inspected =
+      git?.inspectDirectory !== undefined
+        ? await git.inspectDirectory(normalizedProj).catch(() => null)
+        : null
+    const isGitReady = inspected === null ? true : inspected.isGitRepo && inspected.hasCommits
+    const baseRef = isGitReady ? (input.baseRef ?? (await detectBaseRef(git, normalizedProj))) : undefined
     const engine: EngineName = input.engine ?? 'claude'
     const trimmedModel = input.model?.trim()
-    const initialText = `# ${input.title}\n\n${input.prompt}`
-    if (trimmedModel !== undefined && trimmedModel.length > 0) {
-      const res = (await chat.dispatch('task.create', {
-        opId: `host-${randomUUID().slice(0, 12)}`,
-        projectPath: normalizedProj,
-        engine,
-        baseRef,
-        ...(input.branch !== undefined ? { branch: input.branch } : {}),
-        clientProto: 3,
-      })) as { chatId: string; worktree?: { branch?: string } }
+    const cardGuidance = /\bask_question\b/i.test(input.prompt)
+      ? ''
+      : '\n\n## 与 Host Agent 协作确认约定\n如在实现过程中需要向用户确认方案分支、需求范围、破坏性变更或提交/PR/合并策略，请优先调用结构化提问工具（`ask_question`）给出清晰选项卡片，避免仅用纯文本追问，以便用户在 Host Agent 界面直观管理并一键提交回答。'
+    const initialText = `# ${input.title}\n\n${input.prompt}${cardGuidance}`
+    const commonBody = {
+      opId: `host-${randomUUID().slice(0, 12)}`,
+      projectPath: normalizedProj,
+      engine,
+      workspaceMode: input.workspaceMode ?? 'auto',
+      ...(baseRef !== undefined ? { baseRef } : {}),
+      ...(input.branch !== undefined && isGitReady ? { branch: input.branch } : {}),
+      ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      clientProto: 3 as const,
+    }
+    const hasModel = trimmedModel !== undefined && trimmedModel.length > 0
+    const res = (await chat.dispatch('task.create', hasModel ? commonBody : {
+      ...commonBody,
+      initialInput: { clientMessageId: `host-msg-${randomUUID().slice(0, 12)}`, text: initialText },
+    })) as { chatId: string; worktree?: { branch?: string }; workspace?: { mode?: string } }
+    if (hasModel) {
       await chat
-        .dispatch('chat.setModel', {
-          chatId: res.chatId,
-          model: trimmedModel,
-          clientProto: 3,
-        })
+        .dispatch('chat.setModel', { chatId: res.chatId, model: trimmedModel, clientProto: 3 })
         .catch(() => undefined)
       await chat.dispatch('chat.send', {
         chatId: res.chatId,
@@ -271,33 +413,38 @@ export class HostTaskBridge {
         input: { kind: 'prompt', text: initialText },
         clientProto: 3,
       })
-      return {
-        chatId: res.chatId,
-        ...(res.worktree?.branch !== undefined ? { branch: res.worktree.branch } : {}),
-      }
     }
-    const res = (await chat.dispatch('task.create', {
-      opId: `host-${randomUUID().slice(0, 12)}`,
-      projectPath: normalizedProj,
-      engine,
-      baseRef,
-      ...(input.branch !== undefined ? { branch: input.branch } : {}),
-      initialInput: {
-        clientMessageId: `host-msg-${randomUUID().slice(0, 12)}`,
-        text: initialText,
-      },
-      clientProto: 3,
-    })) as { chatId: string; worktree?: { branch?: string } }
     return {
       chatId: res.chatId,
+      projectPath: normalizedProj,
       ...(res.worktree?.branch !== undefined ? { branch: res.worktree.branch } : {}),
+      ...(res.workspace?.mode !== undefined ? { workspaceMode: res.workspace.mode } : {}),
     }
+  }
+
+  async mergeTaskLocal(input: {
+    chatId: string
+    scope: HostAgentScope
+    strategy?: 'ff-only' | 'merge' | 'squash'
+    autoArchive?: boolean
+  }): Promise<Record<string, unknown>> {
+    const chat = this.deps.getChat()
+    if (chat === null) throw new Error('ChatManager 未初始化')
+    const meta = await readChatMeta(this.deps.brokerRoot, input.chatId)
+    if (meta === null || !matchesScope(meta, input.scope, this.deps.listManagedProjects())) {
+      throw new Error(`任务不存在或越界：${input.chatId}`)
+    }
+    return (await chat.dispatch('task.mergeLocal', {
+      chatId: input.chatId,
+      ...(input.strategy !== undefined ? { strategy: input.strategy } : {}),
+      ...(input.autoArchive === true ? { autoArchive: true } : {}),
+    })) as Record<string, unknown>
   }
 
   async dispatchApprovedProposal(
     proposal: HostProposal,
     options: { userNote?: string; engine?: EngineName; model?: string } = {},
-  ): Promise<{ chatId: string; branch?: string }> {
+  ): Promise<{ chatId: string; branch?: string; projectPath: string }> {
     if (proposal.scope.kind !== 'project') {
       throw new Error('仅项目级提案支持派发隔离 Worktree Task')
     }
@@ -332,7 +479,7 @@ export class HostTaskBridge {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, input.chatId)
-    if (meta === null || !matchesScope(meta, input.scope)) {
+    if (meta === null || !matchesScope(meta, input.scope, this.deps.listManagedProjects())) {
       throw new Error(`任务不存在或越界：${input.chatId}`)
     }
     if (input.delivery === 'interrupt') {
@@ -354,7 +501,7 @@ export class HostTaskBridge {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, chatId)
-    if (meta === null || !matchesScope(meta, scope)) {
+    if (meta === null || !matchesScope(meta, scope, this.deps.listManagedProjects())) {
       throw new Error(`任务不存在或越界：${chatId}`)
     }
     await chat.dispatch('chat.interrupt', { chatId })
@@ -366,14 +513,21 @@ export class HostTaskBridge {
     scope: HostAgentScope,
     force: boolean,
     origin: 'user' | 'event' = 'user',
-  ): Promise<{ ok: boolean; reason?: string }> {
+  ): Promise<{ ok: boolean; reason?: string; projectPath?: string }> {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, chatId)
-    if (meta === null || !matchesScope(meta, scope)) {
+    if (meta === null || !matchesScope(meta, scope, this.deps.listManagedProjects())) {
       throw new Error(`任务不存在或越界：${chatId}`)
     }
+    const proj = taskProjectOf(meta)
     if (meta.kind === 'task') {
+      if (origin === 'event' && meta.worktree === undefined) {
+        return {
+          ok: false,
+          reason: '非 Worktree 主目录/副本任务不允许后台事件自动回收，请由用户显式确认归档',
+        }
+      }
       const res = (await chat.dispatch('task.archive', {
         chatId,
         force,
@@ -385,8 +539,8 @@ export class HostTaskBridge {
           reason: res.blocked?.reason ?? '归档门禁拦截（尚未合并）',
         }
       }
-      this.lastRemoteSignature.delete(chatId)
-      return { ok: true }
+      this.events.clearTask(chatId)
+      return { ok: true, projectPath: proj }
     }
     if (origin === 'event' || !force) {
       return {
@@ -396,8 +550,8 @@ export class HostTaskBridge {
     }
     await chat.dispatch('chat.close', { chatId }).catch(() => undefined)
     await chat.dispatch('chat.archive', { chatId, archived: true, clientProto: 3 })
-    this.lastRemoteSignature.delete(chatId)
-    return { ok: true }
+    this.events.clearTask(chatId)
+    return { ok: true, projectPath: proj }
   }
 
   async answerDecision(input: {
@@ -406,13 +560,13 @@ export class HostTaskBridge {
     kind: 'question' | 'approval'
     requestId: string
     decision?: string
-    answers?: Record<string, string>
+    answers?: Record<string, string | string[]>
     note?: string
   }): Promise<{ ok: boolean }> {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, input.chatId)
-    if (meta === null || !matchesScope(meta, input.scope)) {
+    if (meta === null || !matchesScope(meta, input.scope, this.deps.listManagedProjects())) {
       throw new Error(`任务不存在或越界：${input.chatId}`)
     }
     if (input.kind === 'approval') {
@@ -423,6 +577,7 @@ export class HostTaskBridge {
         ...(input.note !== undefined ? { message: input.note } : {}),
         clientProto: 3,
       })
+      this.events.clearDecisionPending(input.chatId, input.requestId)
       return { ok: true }
     }
     const formattedAnswers: Record<string, string[]> = {}
@@ -439,10 +594,17 @@ export class HostTaskBridge {
       throw new Error('回答问题时 answers 不能为空对象')
     }
     for (const [key, value] of entries) {
-      if (typeof value !== 'string') {
-        throw new Error(`问题答案 "${key}" 必须为字符串`)
+      if (typeof value === 'string') {
+        formattedAnswers[key] = [value]
+      } else if (
+        Array.isArray(value) &&
+        value.length > 0 &&
+        value.every(item => typeof item === 'string')
+      ) {
+        formattedAnswers[key] = value
+      } else {
+        throw new Error(`问题答案 "${key}" 必须为字符串或非空字符串数组`)
       }
-      formattedAnswers[key] = [value]
     }
     await chat.dispatch('chat.answer', {
       chatId: input.chatId,
@@ -450,125 +612,25 @@ export class HostTaskBridge {
       answers: formattedAnswers,
       clientProto: 3,
     })
+    this.events.clearDecisionPending(input.chatId, input.requestId)
     return { ok: true }
   }
 
-  /** 将 ChatManager 的实时流事件翻译为高信号 HostControlEvent（跳过历史回放帧）。 */
-  async translateChatEvent(body: BrokerEvtBody<'chat.event'>): Promise<HostControlEvent | null> {
-    // 严格忽略客户端订阅历史回放帧与内部 Cron 只读调研会话，防止洪泛唤醒 LLM
-    if (body.subscriptionId !== undefined) return null
-    if (this.deps.isIgnoredChat?.(body.chatId) === true) return null
-
-    const ev = body.event
-    if (
-      ev.type !== 'turn_state' &&
-      ev.type !== 'error' &&
-      ev.type !== 'question_req' &&
-      ev.type !== 'approval_req'
-    ) {
-      return null
-    }
-    if (ev.type === 'turn_state' && ev.state !== 'idle' && ev.state !== 'interrupted') {
-      return null
-    }
-    const meta = await readChatMeta(this.deps.brokerRoot, body.chatId).catch(() => null)
-    if (meta === null || meta.archived === true) return null
-    const scope: HostAgentScope = { kind: 'project', projectPath: taskProjectOf(meta) }
-    const title = meta.title ?? meta.chatId
-    const at = this.now().toISOString()
-
-    if (ev.type === 'question_req') {
-      const qText = ev.questions[0]?.question ?? '子任务提出了一个问题'
-      return {
-        scope,
-        source: 'task.decision_needed',
-        summary: `任务「${title}」(${meta.chatId}) 需要你决策（question:${ev.requestId}）：${qText.slice(0, 240)}`,
-        dedupeKey: `q:${meta.chatId}:${ev.requestId}`,
-        at,
-      }
-    }
-    if (ev.type === 'approval_req') {
-      return {
-        scope,
-        source: 'task.decision_needed',
-        summary: `任务「${title}」(${meta.chatId}) 等待审批（approval:${ev.requestId}）：${ev.tool} ${ev.summary ?? ''}`.slice(0, 300),
-        dedupeKey: `ap:${meta.chatId}:${ev.requestId}`,
-        at,
-      }
-    }
-    if (ev.type === 'error') {
-      return {
-        scope,
-        source: 'task.error',
-        summary: `任务「${title}」(${meta.chatId}) 发生错误：${ev.message.slice(0, 240)}`,
-        dedupeKey: `err:${meta.chatId}:${body.seq}`,
-        at,
-      }
-    }
-    return {
-      scope,
-      source: 'task.completed',
-      summary: `任务「${title}」(${meta.chatId}) 已进入 ${ev.state}（reason=${ev.reason ?? 'done'}）`,
-      dedupeKey: `end:${meta.chatId}:${body.seq}`,
-      at,
-    }
+  /** 将 ChatManager 实时流事件翻译为单机 HostControlEvent（全量覆盖 task.completed）。 */
+  translateChatEvent(body: BrokerEvtBody<'chat.event'>): Promise<HostControlEvent | null> {
+    return this.events.translateChatEvent(body)
   }
 
-  /** 将远端 PR/CI/Autopilot 状态变化翻译为高信号事件（带状态指纹去重）。 */
-  async translateRemoteStatus(
+  /** 将远端 PR/CI/Autopilot 状态变化翻译为高信号单机事件（带状态指纹去重）。 */
+  translateRemoteStatus(chatId: string, status: TaskRemoteStatus): Promise<HostControlEvent | null> {
+    return this.events.translateRemoteStatus(chatId, status)
+  }
+
+  /** 检测远端 PR/CI/Delivery 状态变化，区分「仅需刷新状态板」与「高信号唤醒事件」。 */
+  inspectRemoteStatus(
     chatId: string,
     status: TaskRemoteStatus,
-  ): Promise<HostControlEvent | null> {
-    if (this.deps.isIgnoredChat?.(chatId) === true) return null
-    const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
-    if (meta === null || meta.archived === true) {
-      this.lastRemoteSignature.delete(chatId)
-      return null
-    }
-    const prState = status.pr?.state ?? 'none'
-    const ciState = status.ci?.state ?? 'none'
-    const deliveryPhase = status.delivery?.phase ?? 'none'
-    const signature = `${prState}|${ciState}|${deliveryPhase}`
-    if (this.lastRemoteSignature.get(chatId) === signature) return null
-    this.lastRemoteSignature.delete(chatId)
-    this.lastRemoteSignature.set(chatId, signature)
-    if (this.lastRemoteSignature.size > MAX_REMOTE_SIGNATURE_ENTRIES) {
-      const oldestKey = this.lastRemoteSignature.keys().next().value
-      if (oldestKey !== undefined) this.lastRemoteSignature.delete(oldestKey)
-    }
-
-    const scope: HostAgentScope = { kind: 'project', projectPath: taskProjectOf(meta) }
-    const title = meta.title ?? meta.chatId
-    const at = this.now().toISOString()
-
-    if (prState === 'merged') {
-      return {
-        scope,
-        source: 'task.pr_merged',
-        summary: `任务「${title}」(${chatId}) PR#${status.pr?.number ?? '?'} 已合并，可按规则安全归档回收 Worktree`,
-        dedupeKey: `merged:${chatId}`,
-        at,
-      }
-    }
-    if (deliveryPhase === 'paused') {
-      const reason = status.delivery?.pausedReason ?? '需要人工介入'
-      return {
-        scope,
-        source: 'task.delivery_paused',
-        summary: `任务「${title}」(${chatId}) 自动交付已暂停：${reason}`,
-        dedupeKey: `paused:${chatId}:${reason}`,
-        at,
-      }
-    }
-    if (ciState === 'failed') {
-      return {
-        scope,
-        source: 'task.ci_failed',
-        summary: `任务「${title}」(${chatId}) PR#${status.pr?.number ?? '?'} CI 检查失败`,
-        dedupeKey: `ci_fail:${chatId}:${status.headSha ?? status.syncedAt}`,
-        at,
-      }
-    }
-    return null
+  ): Promise<{ event: HostControlEvent | null; boardChanged: boolean; projectPath?: string }> {
+    return this.events.inspectRemoteStatus(chatId, status)
   }
 }

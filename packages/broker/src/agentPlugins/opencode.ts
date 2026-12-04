@@ -13,6 +13,7 @@ import { createOpenCodeAdapter } from '../chat/adapters/opencode.js'
 import type { EngineRuntime } from '../chat/contracts.js'
 import {
   collectMcpSecretEnv,
+  collectSkillEnv,
   isRecord,
   mergeBuiltinMcpServers,
   providerEnvKey,
@@ -160,6 +161,7 @@ function buildOpencodeEnv(
     secrets,
     env,
   )
+  collectSkillEnv(config.skills, 'opencode', secrets, env)
   return { env, ...(model !== undefined ? { model } : {}) }
 }
 

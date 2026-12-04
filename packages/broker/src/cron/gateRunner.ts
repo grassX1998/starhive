@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { computeDirFingerprint } from '../chat/storage/nonGitSnapshot.js'
 import { homedir } from 'node:os'
 
 import type { CronJob } from '@starhive/protocol'
@@ -156,7 +157,22 @@ export async function runCronGate(
 
   const headRes = await runProcessGroupCmd('git', ['rev-parse', 'HEAD'], cwd, 10_000, safeEnv, signal)
   if (headRes.aborted) return { pass: false, reason: '前置门控已中止' }
-  const headSha = headRes.exitCode === 0 ? headRes.stdout.trim() : undefined
+  let headSha = headRes.exitCode === 0 ? headRes.stdout.trim() : undefined
+
+  // Phase 2：非 Git 目录支持目录文件指纹变更门禁（复用 lastHeadSha 存储 dir:<sha>）
+  if (headSha === undefined && gate?.requireDirChangesSinceLastRun === true) {
+    const fp = await computeDirFingerprint(cwd).catch(() => null)
+    if (fp !== null) {
+      headSha = `dir:${fp}`
+      if (!options.isManual && job.lastHeadSha !== undefined && headSha === job.lastHeadSha) {
+        return {
+          pass: false,
+          reason: `自上次成功巡检以来目录文件无变化（${fp.slice(0, 8)}），跳过（0 Token）`,
+          headSha,
+        }
+      }
+    }
+  }
 
   const requireGitChanges = gate?.requireGitChangesSinceLastRun ?? true
   if (

@@ -155,4 +155,104 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
     expect(refreshedVersions).toEqual(['0.27.0'])
     expect(changedVersions).toEqual(['0.26.0', '0.27.0'])
   })
+
+  it('backs off exponentially when peer closes immediately after open (e.g. 1002 BAD_REQUEST)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peerpool-backoff-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const selfId = generateDeviceIdentity('dev-self')
+    const peerId = generateDeviceIdentity('dev-peer')
+    const selfTls = ensureWorkspaceSelfSignedTls({
+      stateDir: join(dir, 'self'),
+      identity: selfId,
+      persistKey: false,
+    })
+    const peerTls = ensureWorkspaceSelfSignedTls({
+      stateDir: join(dir, 'peer'),
+      identity: peerId,
+      persistKey: false,
+    })
+
+    const openTimestamps: number[] = []
+    const wss = new WebSocketServer({ noServer: true })
+    const server = createHttpsServer(
+      { key: peerTls.keyPem, cert: peerTls.certPem, requestCert: true, rejectUnauthorized: false },
+      (_req, res) => {
+        res.statusCode = 404
+        res.end()
+      },
+    )
+    server.on('upgrade', (req, socket, head) => {
+      wss.handleUpgrade(req, socket, head, ws => {
+        openTimestamps.push(Date.now())
+        // 建连后立刻模拟旧版节点 1002 BAD_REQUEST 踢断连接
+        setTimeout(() => ws.close(1002, 'BAD_REQUEST'), 5)
+      })
+    })
+    cleanups.push(async () => {
+      for (const client of wss.clients) client.terminate()
+      wss.close()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const port = (server.address() as { port: number }).port
+
+    const pool = new MtlsPeerPool({
+      selfDeviceId: selfId.deviceId,
+      getTls: () => selfTls,
+      isRevoked: () => false,
+      verifyServerCert: () => true,
+      resolveEndpoint: () => ({ host: '127.0.0.1', port }),
+      reconnectMinMs: 40,
+      reconnectMaxMs: 400,
+      stableConnectionMs: 2_000,
+      callbacks: {
+        onDeviceChanged: () => undefined,
+        onPeerDisconnected: () => undefined,
+        onExecOutput: () => undefined,
+        onExecExit: () => undefined,
+        onFsChanged: () => undefined,
+        onChatEvent: () => undefined,
+        onTaskSetupProgress: () => undefined,
+        onTaskRemoteStatus: () => undefined,
+        onEnginesStatus: () => undefined,
+        onProjectsChanged: () => undefined,
+        onTerminalData: () => undefined,
+        onTermClosed: () => undefined,
+      },
+    })
+    cleanups.push(() => pool.close())
+    pool.setActive(true)
+    pool.syncDirectory({
+      version: 1,
+      epoch: 1,
+      generatedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      adminAuth: { scheme: 'scrypt-v1', salt: 's', hash: 'h', rev: 1 },
+      devices: [
+        {
+          deviceId: peerId.deviceId,
+          hostname: 'legacy-peer',
+          os: 'darwin',
+          arch: 'arm64',
+          version: '0.39.0',
+          peerPort: port,
+          webEnabled: false,
+          features: ['mesh.v1', 'workspace.v1', 'future.unknown.v1'],
+          caps: ['fs'],
+          lastSeenAt: null,
+        },
+      ],
+      revoked: [],
+    })
+
+    // 等待 4 次连接尝试（40 + 80 + 160 = 280ms），验证第 3 次间隔明显大于第 1 次（指数退避生效）
+    const deadline = Date.now() + 2_000
+    while (openTimestamps.length < 4 && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 15))
+    }
+    expect(openTimestamps.length).toBeGreaterThanOrEqual(4)
+    const gap1 = openTimestamps[1]! - openTimestamps[0]!
+    const gap3 = openTimestamps[3]! - openTimestamps[2]!
+    expect(gap3).toBeGreaterThan(gap1 * 2)
+  })
 })

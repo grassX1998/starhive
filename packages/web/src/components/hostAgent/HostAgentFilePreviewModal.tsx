@@ -1,5 +1,5 @@
 import { MAX_EDITABLE_FILE_BYTES } from '@starhive/protocol'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import {
@@ -18,6 +18,7 @@ import {
   isMarkdownPath,
   isMermaidPath,
   isPreviewableDocPath,
+  parseFileLinkHref,
 } from '../../lib/filePreviewUtils'
 import { Button, SegmentedControl, Spinner } from '../../ui'
 import { loadChatImagePreview } from '../chat/chatImages'
@@ -36,6 +37,61 @@ import styles from './HostAgentFilePreviewModal.module.css'
 export interface HostAgentPreviewTarget {
   path: string
   line?: number
+}
+
+export interface UseHostAgentFilePreviewOptions {
+  resetKey: string
+  externalOpenFile?: (path: string, line?: number) => void
+  resolveBaseDir?: (projectPath?: string) => string | undefined
+}
+
+/** 统一管理 Host Agent 原地文件/图片预览栈，并规范化相对与 `file://` 路径。 */
+export function useHostAgentFilePreview(options: UseHostAgentFilePreviewOptions) {
+  const { resetKey, externalOpenFile, resolveBaseDir } = options
+  const [history, setHistory] = useState<HostAgentPreviewTarget[]>([])
+  const resolveBaseDirRef = useRef(resolveBaseDir)
+  resolveBaseDirRef.current = resolveBaseDir
+
+  useEffect(() => {
+    setHistory([])
+  }, [resetKey])
+
+  const openFile = useCallback(
+    (rawPath: string, line?: number, projectPath?: string): void => {
+      const baseDir = resolveBaseDirRef.current?.(projectPath)
+      const parsed = parseFileLinkHref(rawPath, baseDir)
+      const resolvedPath = parsed?.path ?? rawPath
+      const resolvedLine = line ?? parsed?.line
+      if (externalOpenFile !== undefined) {
+        externalOpenFile(resolvedPath, resolvedLine)
+        return
+      }
+      setHistory(prev => {
+        const next: HostAgentPreviewTarget =
+          resolvedLine === undefined ? { path: resolvedPath } : { path: resolvedPath, line: resolvedLine }
+        const top = prev[prev.length - 1]
+        if (top?.path === next.path && top?.line === next.line) return prev
+        return [...prev, next]
+      })
+    },
+    [externalOpenFile],
+  )
+
+  const goBack = useCallback((): void => {
+    setHistory(prev => prev.slice(0, -1))
+  }, [])
+
+  const close = useCallback((): void => {
+    setHistory([])
+  }, [])
+
+  return {
+    active: history.length > 0 ? history[history.length - 1] : undefined,
+    canGoBack: history.length > 1,
+    openFile,
+    goBack,
+    close,
+  }
 }
 
 export interface HostAgentFilePreviewModalProps {

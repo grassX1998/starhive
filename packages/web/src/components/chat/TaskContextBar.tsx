@@ -13,6 +13,8 @@ import { Icon } from '../../icons'
 import type { ParentSubtaskRollup } from '../../state/subtaskGraph'
 import { isAutoMergeWaitingCi } from './SessionStatusIcon'
 import { TaskChecksPopover } from './TaskChecksPopover'
+import { TaskLocalMergePopover } from './TaskLocalMergePopover'
+import { TaskNonGitChangesPopover } from './TaskNonGitChangesPopover'
 
 export interface TaskContextBarProps {
   connection: UiConnection | null
@@ -101,6 +103,8 @@ export function TaskContextBar({
   const [checking, setChecking] = useState(false)
   const [checksOpen, setChecksOpen] = useState(false)
   const [deliveryOpen, setDeliveryOpen] = useState(false)
+  const [localMergeOpen, setLocalMergeOpen] = useState(false)
+  const [nonGitChangesOpen, setNonGitChangesOpen] = useState(false)
   const [updatingDelivery, setUpdatingDelivery] = useState(false)
 
   const onRemoteUpdatedRef = useRef(onRemoteUpdated)
@@ -111,6 +115,8 @@ export function TaskContextBar({
     setRemoteOverride(undefined)
     setChecksOpen(false)
     setDeliveryOpen(false)
+    setLocalMergeOpen(false)
+    setNonGitChangesOpen(false)
     setChecking(false)
   }, [chat.chatId])
 
@@ -191,55 +197,120 @@ export function TaskContextBar({
   }, [check, chat.lastSeq])
 
   if (worktree === undefined) {
-    if (subtaskRollup === undefined || subtaskRollup.total === 0) return null
+    const ws = chat.workspace
+    const isNonGitTask = chat.kind === 'task'
+    if (!isNonGitTask && (subtaskRollup === undefined || subtaskRollup.total === 0)) return null
+    const wsMode = ws?.mode === 'copy' ? 'copy' : 'inplace'
+    const wsCleaned = ws?.cleanedAt !== undefined
     return (
       <div className="task-ctx-wrap">
-        <div className="task-ctx-bar" role="region" aria-label="跨项目 Subtask 上下文">
+        <div
+          className="task-ctx-bar"
+          role="region"
+          aria-label={isNonGitTask ? '非 Git Task 上下文' : '跨项目 Subtask 上下文'}
+          data-testid="task-context-bar-nongit"
+        >
           <div className="task-ctx-meta">
-            <span className="task-ctx-badge">主目录</span>
-            <button
-              type="button"
-              className={`task-link-pill${subtaskRollup.attention > 0 ? ' warn' : ''}`}
-              title="查看跨项目 Subtask 追踪面板"
-              onClick={() => onOpenTaskPanel?.()}
-            >
-              <span>
-                {subtaskRollup.attention > 0
-                  ? `子任务待处理 (${subtaskRollup.attention}/${subtaskRollup.total})`
-                  : subtaskRollup.running > 0
-                    ? `子任务 ${subtaskRollup.running}/${subtaskRollup.total} 运行中`
-                    : `${subtaskRollup.total} 个子任务`}
+            <span className="task-ctx-badge">
+              {isNonGitTask
+                ? wsMode === 'copy'
+                  ? '副本隔离 Task'
+                  : '主目录 Task'
+                : '主目录'}
+            </span>
+            {ws?.sharedInplace === true && !wsCleaned ? (
+              <span className="task-ctx-badge warn" title="已跳过独占写锁，与主目录其他任务并行">
+                共享并行
               </span>
-            </button>
+            ) : null}
+            {ws?.appliedCopyAt !== undefined && !wsCleaned ? (
+              <span className="task-ctx-badge ok">已回写主目录</span>
+            ) : null}
+            {wsCleaned ? <span className="task-ctx-badge">{TASK_UI.archivedCleaned}</span> : null}
+            {subtaskRollup !== undefined && subtaskRollup.total > 0 ? (
+              <button
+                type="button"
+                className={`task-link-pill${subtaskRollup.attention > 0 ? ' warn' : ''}`}
+                title="查看跨项目 Subtask 追踪面板"
+                onClick={() => onOpenTaskPanel?.()}
+              >
+                <span>
+                  {subtaskRollup.attention > 0
+                    ? `子任务待处理 (${subtaskRollup.attention}/${subtaskRollup.total})`
+                    : subtaskRollup.running > 0
+                      ? `子任务 ${subtaskRollup.running}/${subtaskRollup.total} 运行中`
+                      : `${subtaskRollup.total} 个子任务`}
+                </span>
+              </button>
+            ) : null}
           </div>
+          {isNonGitTask ? (
+            <div className="task-ctx-acts">
+              {!wsCleaned ? (
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={!connectionOpen || !deviceOnline}
+                  data-testid="nongit-changes-btn"
+                  onClick={() => setNonGitChangesOpen(open => !open)}
+                >
+                  {wsMode === 'copy' ? '变更与回写' : '查看变更 / 撤销'}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="btn sm"
+                disabled={!connectionOpen || !deviceOnline}
+                data-testid="task-archive-btn"
+                onClick={() => onRequestArchive(chat)}
+              >
+                {wsCleaned ? '归档记录' : '完成归档'}
+              </button>
+            </div>
+          ) : null}
         </div>
+        {nonGitChangesOpen && isNonGitTask ? (
+          <TaskNonGitChangesPopover
+            connection={connection}
+            deviceId={deviceId}
+            chatId={chat.chatId}
+            workspaceMode={wsMode}
+            onClose={() => setNonGitChangesOpen(false)}
+            {...(onNotice !== undefined ? { onNotice } : {})}
+          />
+        ) : null}
       </div>
     )
   }
 
   const cleaned = worktree.cleanedAt !== undefined
+  const isLocalGitOnly = chat.workspace?.vcsKind === 'git-local'
   const remoteMerged =
-    remoteStatus?.mergedIntoBase === true || remoteStatus?.pr?.state === 'merged'
+    !isLocalGitOnly &&
+    (remoteStatus?.mergedIntoBase === true || remoteStatus?.pr?.state === 'merged')
   const localMerged =
-    mergeCheck !== null &&
-    mergeCheck.isAncestor &&
-    mergeCheck.hasCommits === true &&
-    mergeCheck.dirtyFiles === 0
+    chat.workspace?.mergedLocallyAt !== undefined ||
+    (mergeCheck !== null &&
+      mergeCheck.isAncestor &&
+      mergeCheck.hasCommits === true &&
+      mergeCheck.dirtyFiles === 0)
   const merged = !cleaned && (remoteMerged || localMerged)
 
-  const pr = remoteStatus?.pr
-  const ci = remoteStatus?.ci
-  const delivery = remoteStatus?.delivery
+  const pr = isLocalGitOnly ? undefined : remoteStatus?.pr
+  const ci = isLocalGitOnly ? undefined : remoteStatus?.ci
+  const delivery = isLocalGitOnly ? undefined : remoteStatus?.delivery
   const showCiPill = ci !== undefined && (ci.state !== 'none' || ci.total > 0)
   const showDeliveryPill =
     !cleaned && pr !== undefined && pr.state === 'open' && !pr.draft
-  const waitingAutoMergeCi = !cleaned && isAutoMergeWaitingCi(remoteStatus)
+  const waitingAutoMergeCi = !cleaned && !isLocalGitOnly && isAutoMergeWaitingCi(remoteStatus)
   const hasPendingChanges =
     !cleaned &&
     !merged &&
+    !isLocalGitOnly &&
     pr === undefined &&
     mergeCheck !== null &&
     (mergeCheck.dirtyFiles > 0 || mergeCheck.unpushedCommits > 0 || mergeCheck.hasCommits === true)
+  const canLocalMerge = !cleaned && !merged && (isLocalGitOnly || pr === undefined)
 
   const updateDelivery = async (
     body: Omit<Parameters<NonNullable<UiConnection['scm']>['taskDeliveryUpdate']>[1], 'chatId'>,
@@ -272,6 +343,11 @@ export function TaskContextBar({
             <code>{worktree.branch}</code>
             <span className="task-ctx-arrow">→ {worktree.baseBranch}</span>
           </span>
+          {isLocalGitOnly ? (
+            <span className="task-ctx-badge" data-testid="task-local-git-badge">
+              纯本地 Git
+            </span>
+          ) : null}
           {cleaned ? (
             <span className="task-ctx-badge">{TASK_UI.archivedCleaned}</span>
           ) : mergeCheck !== null && mergeCheck.dirtyFiles > 0 ? (
@@ -358,6 +434,22 @@ export function TaskContextBar({
         </div>
 
         <div className="task-ctx-acts">
+          {canLocalMerge ? (
+            <button
+              type="button"
+              className="btn sm"
+              disabled={!connectionOpen || !deviceOnline}
+              data-testid="local-merge-open-btn"
+              onClick={() => {
+                setChecksOpen(false)
+                setDeliveryOpen(false)
+                setLocalMergeOpen(open => !open)
+              }}
+            >
+              <Icon name="branch" />
+              合并到 {worktree.baseBranch}
+            </button>
+          ) : null}
           {hasPendingChanges && onFixCi !== undefined ? (
             <button
               type="button"
@@ -474,6 +566,20 @@ export function TaskContextBar({
         </div>
       ) : null}
 
+      {localMergeOpen ? (
+        <TaskLocalMergePopover
+          connection={connection}
+          deviceId={deviceId}
+          chatId={chat.chatId}
+          branch={worktree.branch}
+          baseBranch={worktree.baseBranch}
+          onClose={() => setLocalMergeOpen(false)}
+          onMerged={() => {
+            void check(false)
+          }}
+          {...(onNotice !== undefined ? { onNotice } : {})}
+        />
+      ) : null}
       {checksOpen && ci !== undefined ? (
         <TaskChecksPopover
           connection={connection}

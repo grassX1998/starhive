@@ -5,10 +5,13 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { retryWithBackoff, type RetryAttemptInfo } from '../shared/retry.js'
 import { streamHostLlm, type HostLlmFetch } from './llmClient.js'
 import type {
   HostAgentLoopHooks,
   HostAgentLoopResult,
+  HostSteerDrainResult,
+  HostSteerSegment,
   HostToolDefinition,
   HostTurnOrigin,
   LlmMessage,
@@ -23,6 +26,21 @@ const MAX_TOOL_INPUT_HOOK_CHARS = 16_000
 const MAX_TOOL_CALL_ID_CHARS = 128
 const MAX_TOOL_NAME_CHARS = 64
 
+export interface HostLoopRetryInfo extends RetryAttemptInfo {
+  /** 失败尝试已通过 onTextDelta 推送、需由展示层丢弃的字符数。 */
+  discardChars: number
+}
+
+/** 轮次级有界自动重试：仅包裹单步 LLM 调用（工具执行不重放），整轮共享 `delaysMs.length` 次预算。 */
+export interface HostLoopRetryOptions {
+  delaysMs: readonly number[]
+  isRetryable: (error: unknown) => boolean
+  /** 取消后续自动重试（如用户切换模型），被触发后失败直接上抛。 */
+  cancelSignal?: AbortSignal
+  onRetry?: (info: HostLoopRetryInfo) => void
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+}
+
 export interface RunHostAgentLoopOptions {
   hostId: string
   scope: HostAgentScope
@@ -32,13 +50,20 @@ export interface RunHostAgentLoopOptions {
   initialMessages: readonly LlmMessage[]
   tools: readonly HostToolDefinition[]
   signal: AbortSignal
+  /** 恢复续跑时若中断前已执行过写操作，强制物理禁止再次调用 mutation 工具。 */
+  disallowMutationTools?: boolean
   maxSteps?: number
   maxTokens?: number
   timeoutMs?: number
   hooks?: HostAgentLoopHooks
+  /** 可选：取出待注入的用户插话文本（仅 origin==='user' 的 turn 提供）。 */
+  drainSteerMessages?: (
+    segment: HostSteerSegment,
+  ) => HostSteerDrainResult | Promise<HostSteerDrainResult>
   fetchImpl?: HostLlmFetch
   /** 可选注入，供单测直接 mock 流式响应。 */
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
+  retry?: HostLoopRetryOptions
 }
 
 function truncateToolOutput(text: string): string {
@@ -81,7 +106,12 @@ function accumulateUsage(total: HostAgentUsage, delta: HostAgentUsage): void {
   }
 }
 
-function isToolAllowed(def: HostToolDefinition, origin: HostTurnOrigin): boolean {
+function isToolAllowed(
+  def: HostToolDefinition,
+  origin: HostTurnOrigin,
+  disallowMutationTools = false,
+): boolean {
+  if (disallowMutationTools && def.resultKind === 'mutation') return false
   if (origin === 'user') return true
   return def.resultKind !== 'mutation' && def.allowInEventTurn
 }
@@ -96,13 +126,14 @@ export async function runHostAgentLoop(
   options: RunHostAgentLoopOptions,
 ): Promise<HostAgentLoopResult> {
   const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS
+  const disallowMutation = options.disallowMutationTools === true
   const toolMap = new Map<string, HostToolDefinition>()
   for (const tool of options.tools) {
     toolMap.set(tool.name, tool)
   }
 
   const toolSchemas = options.tools
-    .filter(tool => isToolAllowed(tool, options.origin))
+    .filter(tool => isToolAllowed(tool, options.origin, disallowMutation))
     .map(tool => ({
       name: tool.name,
       description: tool.description,
@@ -115,16 +146,81 @@ export async function runHostAgentLoop(
   const usedCallIds = new Set<string>()
   const totalUsage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
   const finalTextParts: string[] = []
+  const reasoningParts: string[] = []
   let steps = 0
+  /** 当前输出段的起点：插话注入时推进，用于落分段 assistant 条目。 */
+  let segmentTextStart = 0
+  let segmentReasoningStart = 0
+  let segmentCallStart = 0
+  let retriesUsed = 0
+  let hasExecutedMutation = false
+  const retry = options.retry
+  const retryDelays = retry?.delaysMs ?? []
+  const retrySignal =
+    retry?.cancelSignal !== undefined
+      ? AbortSignal.any([options.signal, retry.cancelSignal])
+      : options.signal
 
-  const buildResult = (aborted: boolean): HostAgentLoopResult => ({
-    text: finalTextParts.join('\n\n').trim(),
-    toolCalls: recordedCalls,
-    usage: totalUsage,
-    steps,
-    aborted,
-    newMessages,
-  })
+  const emitSnapshot = (extraStepText = ''): void => {
+    const parts =
+      extraStepText.trim().length > 0 ? [...finalTextParts, extraStepText.trim()] : finalTextParts
+    options.hooks?.onSnapshot?.({
+      stepsCompleted: steps,
+      partialText: parts.join('\n\n').trim(),
+      toolCalls: [...recordedCalls],
+      hasExecutedMutation,
+    })
+  }
+
+  const buildResult = (aborted: boolean): HostAgentLoopResult => {
+    const reasoning = reasoningParts.join('\n\n').trim()
+    const tailReasoning = reasoningParts.slice(segmentReasoningStart).join('\n\n').trim()
+    return {
+      text: finalTextParts.join('\n\n').trim(),
+      ...(reasoning.length > 0 ? { reasoning } : {}),
+      tailText: finalTextParts.slice(segmentTextStart).join('\n\n').trim(),
+      ...(tailReasoning.length > 0 ? { tailReasoning } : {}),
+      tailToolCalls: recordedCalls.slice(segmentCallStart),
+      toolCalls: recordedCalls,
+      usage: totalUsage,
+      steps,
+      aborted,
+      hasExecutedMutation,
+      newMessages,
+    }
+  }
+
+  /** 把待注入插话追加为 user 消息；返回是否实际追加了内容。 */
+  const appendSteerMessages = async (): Promise<boolean> => {
+    const drain = options.drainSteerMessages
+    if (drain === undefined) return false
+    const segReasoning = reasoningParts.slice(segmentReasoningStart).join('\n\n').trim()
+    const segment: HostSteerSegment = {
+      text: finalTextParts.slice(segmentTextStart).join('\n\n').trim(),
+      ...(segReasoning.length > 0 ? { reasoning: segReasoning } : {}),
+      toolCalls: recordedCalls.slice(segmentCallStart),
+    }
+    const drained = await drain(segment)
+    if (drained.segmented) {
+      // 插话之后另起新段，轮次结束时最后一条只包含尾段。
+      segmentTextStart = finalTextParts.length
+      segmentReasoningStart = reasoningParts.length
+      segmentCallStart = recordedCalls.length
+    }
+    if (drained.texts.length === 0) return false
+    for (let i = 0; i < drained.texts.length; i += 1) {
+      const text = drained.texts[i]!
+      const images = drained.imagesByIndex?.get(i)
+      const userMsg: LlmMessage = {
+        role: 'user',
+        content: text,
+        ...(images !== undefined && images.length > 0 ? { images } : {}),
+      }
+      workingMessages.push(userMsg)
+      newMessages.push(userMsg)
+    }
+    return true
+  }
 
   const callStream =
     options.streamImpl ??
@@ -137,9 +233,12 @@ export async function runHostAgentLoop(
     }
     steps += 1
     let stepText = ''
+    let stepReasoning = ''
     let response: LlmStreamResponse
-    try {
-      response = await callStream(options.route, {
+    const callOnce = (): Promise<LlmStreamResponse> => {
+      stepText = ''
+      stepReasoning = ''
+      return callStream(options.route, {
         systemPrefix: options.systemPrefix,
         messages: workingMessages,
         tools: toolSchemas,
@@ -150,10 +249,39 @@ export async function runHostAgentLoop(
           stepText += delta
           options.hooks?.onTextDelta?.(delta)
         },
+        onReasoningDelta: delta => {
+          stepReasoning += delta
+          options.hooks?.onReasoningDelta?.(delta)
+        },
       })
+    }
+    try {
+      response =
+        retry === undefined
+          ? await callOnce()
+          : await retryWithBackoff(callOnce, {
+              delaysMs: retryDelays.slice(retriesUsed),
+              isRetryable: retry.isRetryable,
+              signal: retrySignal,
+              onRetry: info => {
+                retriesUsed += 1
+                const discardChars = stepText.length
+                stepText = ''
+                stepReasoning = ''
+                retry.onRetry?.({
+                  ...info,
+                  attempt: retriesUsed,
+                  maxRetries: retryDelays.length,
+                  discardChars,
+                })
+              },
+              ...(retry.sleep !== undefined ? { sleep: retry.sleep } : {}),
+            })
     } catch (error) {
       if (options.signal.aborted) {
         if (stepText.trim().length > 0) finalTextParts.push(stepText.trim())
+        if (stepReasoning.trim().length > 0) reasoningParts.push(stepReasoning.trim())
+        emitSnapshot()
         return buildResult(true)
       }
       throw error
@@ -163,6 +291,11 @@ export async function runHostAgentLoop(
     if (response.text.trim().length > 0) {
       finalTextParts.push(response.text.trim())
     }
+    const effectiveReasoning = response.reasoning?.trim() ?? stepReasoning.trim()
+    if (effectiveReasoning.length > 0) {
+      reasoningParts.push(effectiveReasoning)
+    }
+    emitSnapshot()
 
     const normalizedCalls = response.toolCalls.map((call, idx) => ({
       ...call,
@@ -179,6 +312,8 @@ export async function runHostAgentLoop(
     newMessages.push(assistantMsg)
 
     if (normalizedCalls.length === 0) {
+      if (options.signal.aborted) return buildResult(true)
+      if (steps < maxSteps && (await appendSteerMessages())) continue
       break
     }
 
@@ -213,10 +348,16 @@ export async function runHostAgentLoop(
       if (def === undefined) {
         outputText = `拒绝执行：未知控制面工具 "${call.name}"`
         isError = true
-      } else if (!isToolAllowed(def, options.origin)) {
-        outputText = `权限拒绝：后台事件 Turn 不允许调用 "${call.name}"，请先向用户汇报并等待用户显式确认`
+      } else if (!isToolAllowed(def, options.origin, disallowMutation)) {
+        outputText = disallowMutation
+          ? `权限拒绝：本轮重启恢复已禁止重复执行写操作工具 "${call.name}"，请基于已完成结果汇总收尾`
+          : `权限拒绝：后台事件 Turn 不允许调用 "${call.name}"，请先向用户汇报并等待用户显式确认`
         isError = true
       } else {
+        if (def.resultKind === 'mutation') {
+          hasExecutedMutation = true
+          emitSnapshot()
+        }
         try {
           const execRes = await def.execute(call.input, {
             hostId: options.hostId,
@@ -242,6 +383,7 @@ export async function runHostAgentLoop(
         outputText: outputText.slice(0, MAX_TOOL_INPUT_HOOK_CHARS),
         ...(isError ? { isError: true } : {}),
       })
+      emitSnapshot()
       resultBlocks.push({
         callId: call.callId,
         name: call.name,
@@ -260,6 +402,7 @@ export async function runHostAgentLoop(
     if (abortedMidTools || options.signal.aborted) {
       return buildResult(true)
     }
+    if (steps < maxSteps) await appendSteerMessages()
   }
 
   return buildResult(false)

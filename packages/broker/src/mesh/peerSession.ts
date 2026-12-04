@@ -3,11 +3,14 @@ import { randomUUID } from 'node:crypto'
 import {
   ChatSummaryChangeTracker,
   hasEnginesV2,
+  hasHostAgentQueueV1,
   hasHostAgentV1,
+  hasHostAgentV2,
   hasMeshV1,
   hasScmV1,
   hasTasksV1,
   projectEnginesForNegotiated,
+  projectHostAgentEventWithoutV2,
   type BrokerEvtBody,
   type BrokerEvtOp,
   type BrokerFeature,
@@ -17,6 +20,7 @@ import {
 } from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
 import type { EngineLoginManager, EngineManager } from '../engines/index.js'
 import type { SystemEngineProbe } from '../engines/system.js'
@@ -84,6 +88,7 @@ export interface DeviceRuntimeDeps {
   webController?: WebConfigController | null
   tailnetPolicy?: BrokerTailnetPolicyService | null
   workspace?: WorkspaceRuntime | null
+  workspaceAgentConfig?: WorkspaceAgentConfigService | null
 }
 
 /**
@@ -195,6 +200,7 @@ export class PeerSession {
         peerDeviceId: this.peerDeviceId,
         tailnetPolicy: this.runtime.deps.tailnetPolicy ?? null,
         workspace: this.runtime.deps.workspace ?? null,
+        workspaceAgentConfig: this.runtime.deps.workspaceAgentConfig ?? null,
         updater: this.runtime.deps.updater,
       })
     }
@@ -310,6 +316,10 @@ export class DeviceRuntime {
     this.deps.tailnetPolicy = service
   }
 
+  setWorkspaceAgentConfig(service: WorkspaceAgentConfigService | null): void {
+    this.deps.workspaceAgentConfig = service
+  }
+
   createSession(options: PeerSessionOptions): PeerSession {
     const session = new PeerSession(this, options)
     this.sessions.add(session)
@@ -373,7 +383,11 @@ export class DeviceRuntime {
     let delivered = false
     for (const session of this.sessions) {
       if (session.isClosed || !hasHostAgentV1(session.negotiated)) continue
-      if (session.sendEvent('hostAgent.event', body)) delivered = true
+      if (body.event.type === 'queue' && !hasHostAgentQueueV1(session.negotiated)) continue
+      const projected = hasHostAgentV2(session.negotiated)
+        ? body
+        : projectHostAgentEventWithoutV2(body)
+      if (session.sendEvent('hostAgent.event', projected)) delivered = true
     }
     return delivered
   }
