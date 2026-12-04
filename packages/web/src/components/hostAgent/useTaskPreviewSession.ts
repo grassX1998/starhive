@@ -7,6 +7,11 @@ import {
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import {
+  readCachedChildChat,
+  writeCachedChildChat,
+  type UnifiedChatController,
+} from '../../chatCore'
 import type { UiConnection } from '../../conn/UiConnection'
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import type { ChatItem, ChatToolItem } from '../../state/chatStore'
@@ -155,8 +160,21 @@ export function useTaskPreviewSession({
     summary: fallbackSummary,
     connectionOpen: canSubscribe && connectionOpen,
     deviceOnline,
+    kind: 'task',
+    interactive: false,
     onNotice: silentNotice,
   })
+
+  const controller = useMemo<UnifiedChatController>(() => {
+    if (!canSubscribe) {
+      return {
+        ...sub.controller,
+        loadPhase: 'unsupported',
+        synced: false,
+      }
+    }
+    return sub.controller
+  }, [canSubscribe, sub.controller])
 
   const effectiveSummary = useMemo<ChatSummary>(() => {
     const subscribed = sub.state.summary
@@ -231,24 +249,31 @@ export function useTaskPreviewSession({
     [canSubscribe, connection, deviceId],
   )
 
-  // 子 Agent 子会话原地查看 + 运行中自动刷新
+  // 子 Agent 子会话原地查看（命中 SWR 缓存秒开 + 运行中自动刷新）
   const [childView, setChildView] = useState<TaskPreviewChildView | null>(null)
   const openChildSession = useCallback(
     (childRef: string, title: string): void => {
       if (!canSubscribe) return
-      setChildView({ childRef, title, items: [], loading: true })
+      const cached = readCachedChildChat(connection, deviceId, task.chatId, childRef)
+      setChildView({
+        childRef,
+        title,
+        items: cached ?? [],
+        loading: cached === undefined,
+      })
       void loadChildItems(connection, deviceId, task.chatId, childRef, task.engine)
         .then(items => {
+          writeCachedChildChat(connection, deviceId, task.chatId, childRef, items)
           setChildView({ childRef, title, items, loading: false })
         })
         .catch((error: unknown) => {
-          setChildView({
+          setChildView(prev => ({
             childRef,
             title,
-            items: [],
+            items: prev?.childRef === childRef ? prev.items : [],
             loading: false,
             error: describeChildHistoryError(error),
-          })
+          }))
         })
     },
     [canSubscribe, connection, deviceId, task.chatId, task.engine],
@@ -257,6 +282,41 @@ export function useTaskPreviewSession({
   const closeChildSession = useCallback((): void => {
     setChildView(null)
   }, [])
+
+  const childController = useMemo<UnifiedChatController | null>(() => {
+    if (childView === null) return null
+    const hasData = childView.items.length > 0
+    return {
+      key: `${deviceId}:${task.chatId}:child:${childView.childRef}`,
+      kind: 'child',
+      loadPhase:
+        childView.error !== undefined && !hasData
+          ? 'error'
+          : childView.loading && !hasData
+            ? 'loading'
+            : childView.loading
+              ? 'stale-revalidating'
+              : 'live',
+      synced: !childView.loading && childView.error === undefined,
+      reconnected: false,
+      hasData,
+      turnState: 'idle',
+      ...(childView.error === undefined ? {} : { error: { message: childView.error, retryable: true } }),
+      history: {
+        hasMore: false,
+        loadingOlder: false,
+        loadOlder: async () => undefined,
+      },
+      capabilities: {
+        interactive: false,
+        supportsQueue: false,
+        supportsAttachments: false,
+        supportsChildDrilldown: false,
+        supportsReplyQuote: false,
+      },
+      retrySync: () => openChildSession(childView.childRef, childView.title),
+    }
+  }, [childView, deviceId, openChildSession, task.chatId])
 
   const childRef = childView?.childRef
   const childParentRunning =
@@ -418,9 +478,12 @@ export function useTaskPreviewSession({
 
   return {
     canSubscribe,
+    controller,
+    childController,
     state: sub.state,
     synced: sub.synced,
     reconnected: sub.reconnected,
+    retrySync: sub.retrySync,
     v3Ready,
     features,
     loadingOlderHistory: sub.loadingOlderHistory,

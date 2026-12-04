@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 
+import { readCachedChildChat, writeCachedChildChat } from '../../chatCore'
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
@@ -89,6 +90,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     loadCatalog,
     loadingOlderHistory,
     loadOlderHistory,
+    controller,
   } = useChatSubscription({
     connection: props.connection,
     deviceId: props.deviceId,
@@ -97,6 +99,8 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     summary: props.summary,
     connectionOpen: props.connectionOpen,
     deviceOnline: props.deviceOnline,
+    kind: props.subtaskReadOnly !== undefined ? 'subtask' : 'task',
+    interactive: props.subtaskReadOnly === undefined,
     onNotice: props.onNotice,
   })
   const [changesScope, setChangesScope] = useState<'turn' | 'chat'>('chat')
@@ -202,14 +206,16 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     }
     const connection = props.connection
     if (connection === null) return
+    const cached = readCachedChildChat(connection, props.deviceId, props.chatId, childRef)
     setChildView({
       childRef,
       title: summaryText,
-      items: [],
-      loading: true,
+      items: cached ?? [],
+      loading: cached === undefined,
     })
     void loadChildItems(connection, props.deviceId, props.chatId, childRef, props.engine)
       .then(items => {
+        writeCachedChildChat(connection, props.deviceId, props.chatId, childRef, items)
         setChildView({
           childRef,
           title: summaryText,
@@ -218,13 +224,13 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
         })
       })
       .catch((error: unknown) => {
-        setChildView({
+        setChildView(prev => ({
           childRef,
           title: summaryText,
-          items: [],
+          items: prev?.childRef === childRef ? prev.items : [],
           loading: false,
           error: describeChildHistoryError(error),
-        })
+        }))
       })
   }
 
@@ -389,6 +395,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
 
   return (
     <ChatView
+      controller={controller}
       state={state}
       cwd={state.summary?.cwd ?? props.summary.cwd}
       {...(props.deviceHome === undefined ? {} : { deviceHome: props.deviceHome })}

@@ -205,60 +205,93 @@ export class PeerSession {
       })
     }
 
-    const result = await dispatchBrokerRequest(frame, {
-      home: this.runtime.deps.home,
-      toolsEnv: this.runtime.deps.toolsEnv,
-      logger: this.runtime.deps.logger,
-      negotiated: this.negotiated,
-      chatCapable: this.chatCapable,
-      exec: this.exec,
-      tmux: this.runtime.deps.tmux,
-      terminal: this.terminal,
-      fs: this.fs,
-      git: this.runtime.deps.git,
-      updater: this.runtime.deps.updater,
-      chat: this.runtime.deps.chat,
-      ...(this.runtime.deps.hostAgent !== undefined ? { hostAgent: this.runtime.deps.hostAgent } : {}),
-      scm: this.runtime.deps.scm,
-      taskMonitor: this.runtime.deps.taskMonitor,
-      ...(this.runtime.deps.deliveryAutopilot !== undefined
-        ? { deliveryAutopilot: this.runtime.deps.deliveryAutopilot }
-        : {}),
-      systemEngines: this.runtime.deps.systemEngines,
-      ...(this.runtime.deps.engineLogin !== undefined
-        ? { engineLogin: this.runtime.deps.engineLogin }
-        : {}),
-      hasFeature: feature => this.hasFeature(feature),
-      requireFeature: feature => {
-        if (!this.hasFeature(feature)) {
-          throw new BrokerRequestError(
-            'BAD_REQUEST',
-            `op requires negotiated feature ${feature}`,
-          )
+    // chat.subscribe 必须在 dispatch 前预登记 chatId 与 subscriptionId，
+    // 避免 scheduleReplay 在 RPC 回执发出前触发扇出时因 ownsSubscriptionId=false 而丢帧。
+    let preRegChatId: string | null = null
+    let preRegHadChat = false
+    let preRegSubId: string | null = null
+    if (frame.op === 'chat.subscribe') {
+      preRegChatId = frame.body.chatId
+      preRegHadChat = this.chatIds.has(preRegChatId)
+      this.chatIds.add(preRegChatId)
+      if (typeof frame.body.subscriptionId === 'string' && frame.body.subscriptionId.length > 0) {
+        preRegSubId = frame.body.subscriptionId
+        let ids = this.chatSubscriptionIds.get(preRegChatId)
+        if (ids === undefined) {
+          ids = new Set()
+          this.chatSubscriptionIds.set(preRegChatId, ids)
         }
-      },
-      requireEngines: () => {
-        if (this.runtime.deps.engines === null) {
-          throw new BrokerRequestError('INTERNAL', 'engine management requires a broker root')
+        ids.add(preRegSubId)
+      }
+    }
+
+    let result: unknown
+    try {
+      result = await dispatchBrokerRequest(frame, {
+        home: this.runtime.deps.home,
+        toolsEnv: this.runtime.deps.toolsEnv,
+        logger: this.runtime.deps.logger,
+        negotiated: this.negotiated,
+        chatCapable: this.chatCapable,
+        exec: this.exec,
+        tmux: this.runtime.deps.tmux,
+        terminal: this.terminal,
+        fs: this.fs,
+        git: this.runtime.deps.git,
+        updater: this.runtime.deps.updater,
+        chat: this.runtime.deps.chat,
+        ...(this.runtime.deps.hostAgent !== undefined ? { hostAgent: this.runtime.deps.hostAgent } : {}),
+        scm: this.runtime.deps.scm,
+        taskMonitor: this.runtime.deps.taskMonitor,
+        ...(this.runtime.deps.deliveryAutopilot !== undefined
+          ? { deliveryAutopilot: this.runtime.deps.deliveryAutopilot }
+          : {}),
+        systemEngines: this.runtime.deps.systemEngines,
+        ...(this.runtime.deps.engineLogin !== undefined
+          ? { engineLogin: this.runtime.deps.engineLogin }
+          : {}),
+        hasFeature: feature => this.hasFeature(feature),
+        requireFeature: feature => {
+          if (!this.hasFeature(feature)) {
+            throw new BrokerRequestError(
+              'BAD_REQUEST',
+              `op requires negotiated feature ${feature}`,
+            )
+          }
+        },
+        requireEngines: () => {
+          if (this.runtime.deps.engines === null) {
+            throw new BrokerRequestError('INTERNAL', 'engine management requires a broker root')
+          }
+          return this.runtime.deps.engines
+        },
+        requireAgentConfig: () => {
+          if (this.runtime.deps.agentConfig === null) {
+            throw new BrokerRequestError('INTERNAL', 'agent config requires a broker root')
+          }
+          return this.runtime.deps.agentConfig
+        },
+        resolveCwd: cwd => resolveSessionCwd(cwd, this.runtime.deps.home),
+        applyConfigUpdate: (rev, params) => {
+          if (params.maxWsBufferedBytes !== undefined) {
+            this.terminal.setMaxBufferedBytes(params.maxWsBufferedBytes)
+          }
+          this.onConfigUpdate?.(rev, params)
+          this.sink.sendEvent('config.applied', { rev })
+        },
+        sendEvent: (op, body) => this.sink.sendEvent(op, body),
+      })
+    } catch (error) {
+      if (preRegChatId !== null) {
+        if (preRegSubId !== null) {
+          const ids = this.chatSubscriptionIds.get(preRegChatId)
+          ids?.delete(preRegSubId)
+          if (ids !== undefined && ids.size === 0) this.chatSubscriptionIds.delete(preRegChatId)
         }
-        return this.runtime.deps.engines
-      },
-      requireAgentConfig: () => {
-        if (this.runtime.deps.agentConfig === null) {
-          throw new BrokerRequestError('INTERNAL', 'agent config requires a broker root')
-        }
-        return this.runtime.deps.agentConfig
-      },
-      resolveCwd: cwd => resolveSessionCwd(cwd, this.runtime.deps.home),
-      applyConfigUpdate: (rev, params) => {
-        if (params.maxWsBufferedBytes !== undefined) {
-          this.terminal.setMaxBufferedBytes(params.maxWsBufferedBytes)
-        }
-        this.onConfigUpdate?.(rev, params)
-        this.sink.sendEvent('config.applied', { rev })
-      },
-      sendEvent: (op, body) => this.sink.sendEvent(op, body),
-    })
+        if (!preRegHadChat) this.chatIds.delete(preRegChatId)
+      }
+      throw error
+    }
 
     if (frame.op === 'chat.subscribe') {
       const chatId = frame.body.chatId
