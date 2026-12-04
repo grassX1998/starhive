@@ -28,7 +28,7 @@ export function buildScopedControlTools(
     {
       name: 'create_task',
       description:
-        '在指定的已托管项目中创建隔离 Git Worktree Task 并派发给指定 Coding 引擎执行（projectPath 必须为本机已托管项目绝对路径）。',
+        '在指定的已托管项目中创建 Task 并派发给指定 Coding 引擎执行（Git 仓库自动使用隔离 Worktree，非 Git 目录自动使用主目录任务或受控副本；projectPath 必须为本机已托管项目绝对路径）。',
       inputSchema: {
         type: 'object',
         required: ['projectPath', 'title', 'prompt'],
@@ -38,8 +38,17 @@ export function buildScopedControlTools(
           prompt: { type: 'string', description: '自包含的任务背景、契约、验证与完成标准' },
           engine: { type: 'string', enum: ['claude', 'codex', 'agy', 'opencode'] },
           model: { type: 'string' },
-          branch: { type: 'string' },
-          baseRef: { type: 'string' },
+          branch: { type: 'string', description: '仅 Git 仓库生效：自定义任务分支名' },
+          baseRef: { type: 'string', description: '仅 Git 仓库生效：基准分支或引用' },
+          workspaceMode: {
+            type: 'string',
+            enum: ['auto', 'worktree', 'inplace', 'copy'],
+            description: '工作区模式（默认 auto 自动适配 Git / 非 Git 目录）',
+          },
+          allowSharedInplace: {
+            type: 'boolean',
+            description: '仅非 Git 原地模式生效：显式跳过独占写锁并发运行',
+          },
         },
         additionalProperties: false,
       },
@@ -57,6 +66,13 @@ export function buildScopedControlTools(
             isError: true,
           }
         }
+        const wsMode =
+          input.workspaceMode === 'auto' ||
+          input.workspaceMode === 'worktree' ||
+          input.workspaceMode === 'inplace' ||
+          input.workspaceMode === 'copy'
+            ? input.workspaceMode
+            : undefined
         const res = await backend.createTask({
           projectPath,
           title,
@@ -65,6 +81,8 @@ export function buildScopedControlTools(
           ...(asString(input.model) !== undefined ? { model: asString(input.model) } : {}),
           ...(asString(input.branch) !== undefined ? { branch: asString(input.branch) } : {}),
           ...(asString(input.baseRef) !== undefined ? { baseRef: asString(input.baseRef) } : {}),
+          ...(wsMode !== undefined ? { workspaceMode: wsMode } : {}),
+          ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
         })
         return { text: JSON.stringify(res, null, 2) }
       },
@@ -116,7 +134,8 @@ export function buildScopedControlTools(
     },
     {
       name: 'archive_task',
-      description: '安全归档并回收已完成合并的隔离 Worktree Task（后台事件仅允许 force=false 安全归档）。',
+      description:
+        '安全归档并回收已完成 Task（Worktree 任务检查合并门禁，非 Git 任务释放写锁并保留改动；后台事件仅允许自动归档已合并 Worktree Task）。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
@@ -136,6 +155,44 @@ export function buildScopedControlTools(
         return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }
       },
     },
+    ...(backend.mergeTaskLocal !== undefined
+      ? [
+          {
+            name: 'merge_task_local',
+            description:
+              '将纯本地 Git 或 Worktree Task 的分支本地合并回基准分支（默认 ff-only，可选 merge/squash 与合并后自动归档）。',
+            inputSchema: {
+              type: 'object' as const,
+              required: ['chatId'],
+              properties: {
+                chatId: { type: 'string' },
+                strategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'] },
+                autoArchive: { type: 'boolean' },
+              },
+              additionalProperties: false,
+            },
+            resultKind: 'mutation' as const,
+            allowInEventTurn: false as const,
+            execute: async (input: Record<string, unknown>) => {
+              const chatId = asString(input.chatId)
+              if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
+              const strategy =
+                input.strategy === 'ff-only' ||
+                input.strategy === 'merge' ||
+                input.strategy === 'squash'
+                  ? input.strategy
+                  : undefined
+              const res = await backend.mergeTaskLocal!({
+                chatId,
+                scope,
+                ...(strategy !== undefined ? { strategy } : {}),
+                ...(input.autoArchive === true ? { autoArchive: true } : {}),
+              })
+              return { text: JSON.stringify(res, null, 2) }
+            },
+          },
+        ]
+      : []),
     {
       name: 'answer_task_decision',
       description: '将用户对阻塞任务的拍板决定代为提交给对应子任务（审批决策值：once/session/reject）。',

@@ -9,6 +9,7 @@ import type {
   ChatMode,
   ChatSnapshotEventV3,
   ChatStreamEvent,
+  ChatTaskWorkspace,
   ChatWorktree,
   LinkedSubtaskRef,
   ParentTaskLink,
@@ -62,6 +63,8 @@ export interface ChatMeta {
   projectPath?: string
   /** tasks.v1：隔离 worktree 元数据。 */
   worktree?: ChatWorktree
+  /** tasks.v2：统一 Task 工作区载体（worktree / inplace / copy）。 */
+  workspace?: ChatTaskWorkspace
   /** tasks.v1：Task 归档原因。 */
   archiveReason?: ChatArchiveReason
   /** subtasks.v1：若为跨项目只读托管 Subtask，记录来源父任务与防环祖先链。 */

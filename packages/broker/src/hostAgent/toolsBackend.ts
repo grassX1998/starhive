@@ -51,6 +51,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     getStateBoard: (scope, projectPath) => deps.taskBridge.buildStateBoard(scope, projectPath),
     getTaskDetail: (chatId, scope) => deps.taskBridge.getTaskDetail(chatId, scope),
     createTask: input => deps.taskBridge.createTask(input),
+    mergeTaskLocal: input => deps.taskBridge.mergeTaskLocal(input),
     sendToTask: input => deps.taskBridge.sendToTask(input),
     stopTask: (chatId, scope) => deps.taskBridge.stopTask(chatId, scope),
     archiveTask: async (chatId, scope, force, origin) => {

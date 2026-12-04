@@ -258,12 +258,25 @@ export function composeAgyInstructions(
     parts.push(`当前 Starhive 会话共享计划目录（STARHIVE_PLAN_DIR）：${planDir}`)
   }
   if (taskEnv?.STARHIVE_TASK_MODE === '1') {
+    const wsMode = taskEnv.STARHIVE_TASK_WORKSPACE_MODE ?? 'worktree'
+    const deliveryMode = taskEnv.STARHIVE_TASK_DELIVERY_MODE
     const branch = taskEnv.STARHIVE_TASK_BRANCH ?? ''
     const baseBranch = taskEnv.STARHIVE_TASK_BASE_BRANCH ?? ''
-    const promptFlag = taskEnv.STARHIVE_TASK_DELIVERY_PROMPT === '1' ? '开启' : '关闭'
-    parts.push(
-      `当前为 Starhive Task Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，收尾交付确认：${promptFlag}；可使用 \`starhive-task\` 执行安全推送/建 PR/查 CI 日志）。`,
-    )
+    if (wsMode !== 'worktree' || deliveryMode === 'none') {
+      const modeLabel = wsMode === 'copy' ? '受控副本隔离 Task' : '非 Git 主目录 Task'
+      parts.push(
+        `当前为 Starhive ${modeLabel} 会话（STARHIVE_TASK_MODE=1，无 Git 远端与 PR 流程；请专注完成任务与本地验证，切勿执行 git push 或创建 PR）。`,
+      )
+    } else if (deliveryMode === 'local-merge') {
+      parts.push(
+        `当前为 Starhive 纯本地 Git Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，无远端仓库；请完成本地提交与验证，由用户或控制面本地合并交付，切勿执行 push 或创建 PR）。`,
+      )
+    } else {
+      const promptFlag = taskEnv.STARHIVE_TASK_DELIVERY_PROMPT === '1' ? '开启' : '关闭'
+      parts.push(
+        `当前为 Starhive Task Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，收尾交付确认：${promptFlag}；可使用 \`starhive-task\` 执行安全推送/建 PR/查 CI 日志）。`,
+      )
+    }
   }
   return parts.join('\n\n')
 }

@@ -220,7 +220,7 @@ export function MobileDiffSheet(props: MobileDiffSheetProps): ReactNode {
           {errorText}
         </div>
       ) : null}
-      {!loading && files.length === 0 ? (
+      {!loading && errorText === null && files.length === 0 ? (
         <div className="muted small">工作区当前干净，无未提交变更。</div>
       ) : null}
       {files.length > 0 ? (

@@ -462,7 +462,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               )
           : undefined
       const showTaskContextBar =
-        (active.kind === 'task' && active.worktree !== undefined) ||
+        active.kind === 'task' ||
         (subtaskRollup !== undefined && subtaskRollup.total > 0)
       body = (
         <>

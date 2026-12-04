@@ -1,13 +1,22 @@
-import type { ChatEngine, DeviceSummary, TaskSetupStage } from '@starhive/protocol'
+import type {
+  ChatEngine,
+  DeviceSummary,
+  ProjectInspectResponse,
+  TaskEmptyRepoStrategy,
+  TaskSetupStage,
+  TaskWorkspaceMode,
+} from '@starhive/protocol'
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react'
 
-import { ConnectionError, type ConnectionEvent, type GitBranch, type ScmProjectGetResponse, type TaskSetupProgress } from '../../conn/types'
+import { ConnectionError, type ConnectionEvent, type GitBranch, type TaskSetupProgress } from '../../conn/types'
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI, KIND_LABEL, TASK_UI, apiErrorText, deviceCapAvailable } from '../../copy'
 import { Icon } from '../../icons'
 import { engineState, engineStateHint, pickerEngines, readLastEngine, writeLastEngine } from './chatCache'
 import { imagesFromClipboard, useChatImages } from './chatImages'
 import { ComposerAttachments } from './ComposerAttachments'
+import { makeUniqueId, resolveBaseBranchOptions } from './taskDraftHelpers'
+import { TaskDraftWorkspaceSection } from './TaskDraftWorkspaceSection'
 import { WorktreeSetupCard } from './WorktreeSetupCard'
 
 export interface TaskDraftViewProps {
@@ -21,63 +30,6 @@ export interface TaskDraftViewProps {
   onDismiss: () => void
   onCreated: (chatId: string, engine: ChatEngine) => void
   onNotice: (message: string) => void
-}
-
-function makeUniqueId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID()
-  }
-  return `op_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
-}
-
-function findRemoteDefaultBranch(branches: readonly GitBranch[]): string | undefined {
-  const remoteNames = branches.filter(item => item.remote === true).map(item => item.name)
-  for (const candidate of ['main', 'master']) {
-    if (remoteNames.includes(`origin/${candidate}`)) return candidate
-  }
-  for (const candidate of ['main', 'master']) {
-    const suffix = `/${candidate}`
-    if (
-      remoteNames.some(
-        name => name.endsWith(suffix) && name.indexOf('/') === name.length - suffix.length,
-      )
-    ) {
-      return candidate
-    }
-  }
-  return undefined
-}
-
-function resolveBaseBranchOptions(
-  result: { current: string | null; branches: readonly GitBranch[] },
-  projectInfo: ScmProjectGetResponse | null,
-): { options: GitBranch[]; preferred: string | undefined } {
-  const local = result.branches.filter(item => item.remote !== true)
-  const baseList: GitBranch[] = local.length > 0 ? [...local] : [...result.branches]
-
-  const configuredDefault = projectInfo?.config.defaultBranch?.trim()
-  const detectedDefault = projectInfo?.detected.defaultBranch?.trim()
-  const scmDefault =
-    configuredDefault !== undefined && configuredDefault !== ''
-      ? configuredDefault
-      : detectedDefault !== undefined && detectedDefault !== ''
-        ? detectedDefault
-        : undefined
-
-  const preferred =
-    scmDefault ??
-    local.find(item => item.name === 'main')?.name ??
-    local.find(item => item.name === 'master')?.name ??
-    findRemoteDefaultBranch(result.branches) ??
-    (result.current !== null && result.current !== '' ? result.current : undefined) ??
-    baseList[0]?.name
-
-  const options =
-    preferred !== undefined && !baseList.some(item => item.name === preferred)
-      ? [{ name: preferred, current: false }, ...baseList]
-      : baseList
-
-  return { options, preferred }
 }
 
 export function TaskDraftView({
@@ -100,16 +52,21 @@ export function TaskDraftView({
   }, [device, engines])
 
   const gitCapable = deviceCapAvailable(device, 'git')
-  const [mode, setMode] = useState<'task' | 'session'>(gitCapable ? 'task' : 'session')
+  const [mode, setMode] = useState<'task' | 'session'>('task')
   const [engine, setEngine] = useState<ChatEngine>(defaultEngine)
+  const [inspect, setInspect] = useState<ProjectInspectResponse | null>(null)
+  const [inspectRev, setInspectRev] = useState(0)
   const [branches, setBranches] = useState<GitBranch[]>([])
   const [branchesLoading, setBranchesLoading] = useState(false)
-  const [gitRepoOk, setGitRepoOk] = useState(gitCapable)
-  const [gitHint, setGitHint] = useState<string | null>(gitCapable ? null : TASK_UI.nonGitHint)
+  const [taskSupported, setTaskSupported] = useState(true)
+  const [gitHint, setGitHint] = useState<string | null>(null)
   const [baseRef, setBaseRef] = useState('main')
-  const [fetchRemote, setFetchRemote] = useState(true)
+  const [fetchRemote, setFetchRemote] = useState(false)
   const [branchName, setBranchName] = useState('')
   const [setupCommand, setSetupCommand] = useState('')
+  const [emptyRepoStrategy, setEmptyRepoStrategy] = useState<TaskEmptyRepoStrategy>('init-commit')
+  const [nonGitMode, setNonGitMode] = useState<TaskWorkspaceMode>('inplace')
+  const [allowSharedInplace, setAllowSharedInplace] = useState(false)
   const [prompt, setPrompt] = useState('')
   const [draftImageScope] = useState(() => `draft-${makeUniqueId()}`)
 
@@ -141,49 +98,95 @@ export function TaskDraftView({
   }, [defaultEngine, engine, engines])
 
   useEffect(() => {
-    if (
-      !gitCapable ||
-      connection === null ||
-      !connectionOpen ||
-      device?.status !== 'online' ||
-      typeof connection.gitBranches !== 'function'
-    ) {
-      if (!gitCapable) {
-        setGitRepoOk(false)
-        setMode('session')
-        setGitHint(TASK_UI.nonGitHint)
-      }
-      return
-    }
+    if (connection === null || !connectionOpen || device?.status !== 'online') return
     let cancelled = false
     setBranchesLoading(true)
-    const projectInfoPromise =
-      connection.scm !== undefined
-        ? connection.scm.projectGet(deviceId, projectPath).catch(() => null)
-        : Promise.resolve(null)
-    void Promise.all([connection.gitBranches(deviceId, projectPath), projectInfoPromise])
-      .then(([result, projectInfo]) => {
-        if (cancelled) return
-        const { options, preferred } = resolveBaseBranchOptions(result, projectInfo)
-        setBranches(options)
-        setGitRepoOk(true)
+
+    const loadInspectAndBranches = async (): Promise<void> => {
+      const inspectPromise: Promise<ProjectInspectResponse | null> =
+        typeof connection.projectInspect === 'function'
+          ? connection.projectInspect(deviceId, projectPath).catch(() => null)
+          : Promise.resolve(null)
+      const projectInfoPromise =
+        connection.scm !== undefined
+          ? connection.scm.projectGet(deviceId, projectPath).catch(() => null)
+          : Promise.resolve(null)
+      const branchesPromise =
+        gitCapable && typeof connection.gitBranches === 'function'
+          ? connection.gitBranches(deviceId, projectPath).catch(() => null)
+          : Promise.resolve(null)
+
+      const [inspected, branchResult, projectInfo] = await Promise.all([
+        inspectPromise,
+        branchesPromise,
+        projectInfoPromise,
+      ])
+      if (cancelled) return
+
+      if (inspected !== null) {
+        setInspect(inspected)
+        setTaskSupported(true)
         setGitHint(null)
+        setFetchRemote(inspected.vcsKind === 'git-remote')
+        if (inspected.vcsKind === 'non-git') {
+          setNonGitMode(prev =>
+            prev === 'copy' && inspected.copyEligible === true ? 'copy' : 'inplace',
+          )
+          setBranches([])
+          return
+        }
+        if (inspected.vcsKind === 'git-empty') {
+          setBranches([])
+          setBaseRef(inspected.defaultBranch ?? 'main')
+          return
+        }
+        if (branchResult !== null) {
+          const { options, preferred } = resolveBaseBranchOptions(branchResult, projectInfo)
+          setBranches(options)
+          if (preferred !== undefined) setBaseRef(preferred)
+        }
+        return
+      }
+
+      if (branchResult !== null) {
+        const { options, preferred } = resolveBaseBranchOptions(branchResult, projectInfo)
+        setBranches(options)
         if (preferred !== undefined) setBaseRef(preferred)
-      })
-      .catch(() => {
-        if (cancelled) return
-        setBranches([])
-        setGitRepoOk(false)
-        setMode('session')
-        setGitHint(TASK_UI.nonGitHint)
-      })
-      .finally(() => {
-        if (!cancelled) setBranchesLoading(false)
-      })
+        const hasRemotes = projectInfo === null ? true : projectInfo.detected.remotes.length > 0
+        setFetchRemote(hasRemotes)
+        setInspect({
+          projectPath,
+          exists: true,
+          vcsKind: options.length === 0 ? 'git-empty' : hasRemotes ? 'git-remote' : 'git-local',
+          gitInstalled: true,
+          isGitRepo: true,
+          hasCommits: options.length > 0,
+          hasRemotes,
+          remotes: projectInfo?.detected.remotes ?? [],
+          ...(preferred !== undefined ? { defaultBranch: preferred } : {}),
+          scmBound: false,
+          supportedTaskModes: options.length > 0 ? ['worktree'] : ['worktree', 'inplace'],
+          defaultTaskMode: options.length > 0 ? 'worktree' : 'inplace',
+          activeInplaceTasks: [],
+        })
+        setTaskSupported(true)
+        setGitHint(null)
+        return
+      }
+
+      setBranches([])
+      setTaskSupported(false)
+      setMode('session')
+      setGitHint(TASK_UI.nonGitHint)
+    }
+
+    void loadInspectAndBranches().finally(() => {
+      if (!cancelled) setBranchesLoading(false)
+    })
     return () => {
       cancelled = true
     }
-  }, [connection, connectionOpen, device?.status, deviceId, gitCapable, projectPath])
+  }, [connection, connectionOpen, device?.status, deviceId, gitCapable, projectPath, inspectRev])
 
   useEffect(() => {
     if (connection === null) return
@@ -275,15 +278,29 @@ export function TaskDraftView({
     setErrorMsg(null)
     setBusy(true)
     try {
+      const vcsKind = inspect?.vcsKind ?? 'git-remote'
       const customBranch = branchName.trim()
       const customSetup = setupCommand.trim()
+      const isNonGit = vcsKind === 'non-git'
+      const isGitEmpty = vcsKind === 'git-empty'
+      const effectiveWsMode = isNonGit
+        ? nonGitMode
+        : isGitEmpty
+          ? emptyRepoStrategy === 'init-commit'
+            ? 'worktree'
+            : 'inplace'
+          : 'worktree'
+      const needsGitRef = effectiveWsMode === 'worktree'
       const created = await connection.createTask(deviceId, {
         opId,
         projectPath,
         engine,
-        baseRef: baseRef.trim() || 'HEAD',
-        ...(customBranch !== '' ? { branch: customBranch } : {}),
-        fetchRemote,
+        workspaceMode: effectiveWsMode,
+        ...(isGitEmpty ? { emptyRepoStrategy } : {}),
+        ...(effectiveWsMode === 'inplace' && allowSharedInplace ? { allowSharedInplace: true } : {}),
+        ...(needsGitRef ? { baseRef: baseRef.trim() || 'HEAD' } : {}),
+        ...(needsGitRef && customBranch !== '' ? { branch: customBranch } : {}),
+        ...(needsGitRef ? { fetchRemote: vcsKind === 'git-remote' ? fetchRemote : false } : {}),
         ...(customSetup !== '' ? { setupCommand: customSetup } : {}),
         initialInput: {
           clientMessageId,
@@ -306,9 +323,21 @@ export function TaskDraftView({
         onNotice(CHAT_UI.imageUnsupportedDevice)
       } else if (
         error instanceof ConnectionError &&
+        error.code === 'CONFLICT' &&
+        error.message.startsWith('INPLACE_LOCKED:')
+      ) {
+        const [, holderId, holderTitle] = error.message.split(':')
+        setActiveOpId(null)
+        setProgress(null)
+        setInspectRev(v => v + 1)
+        setErrorMsg(
+          `主目录写锁被任务「${holderTitle || holderId}」占用。请先归档该任务，或勾选「仍要共享主目录并行执行」后重试。`,
+        )
+      } else if (
+        error instanceof ConnectionError &&
         (error.code === 'UNSUPPORTED_BY_DEVICE' || error.code === 'PROTOCOL_UNSUPPORTED')
       ) {
-        setGitRepoOk(false)
+        setTaskSupported(false)
         setMode('session')
         setGitHint(TASK_UI.unsupportedHint)
         setActiveOpId(null)
@@ -407,13 +436,26 @@ export function TaskDraftView({
             role="radio"
             aria-checked={mode === 'task'}
             className={`task-mode-btn${mode === 'task' ? ' on' : ''}`}
-            disabled={!gitRepoOk || formLocked}
+            disabled={!taskSupported || formLocked}
+            data-testid="draft-mode-task"
             onClick={() => setMode('task')}
           >
             <Icon name="worktree" />
             <span>
-              <strong>{TASK_UI.modeTask}</strong>
-              <small>{TASK_UI.modeTaskDesc}</small>
+              <strong>
+                {inspect?.vcsKind === 'non-git'
+                  ? nonGitMode === 'copy'
+                    ? 'Task · 副本隔离'
+                    : 'Task · 主目录任务'
+                  : TASK_UI.modeTask}
+              </strong>
+              <small>
+                {inspect?.vcsKind === 'non-git'
+                  ? '带任务生命周期、写锁防护与变更回滚'
+                  : inspect?.vcsKind === 'git-local'
+                    ? '独立本地分支与 Worktree，支持本地合并'
+                    : TASK_UI.modeTaskDesc}
+              </small>
             </span>
           </button>
           <button
@@ -422,6 +464,7 @@ export function TaskDraftView({
             aria-checked={mode === 'session'}
             className={`task-mode-btn${mode === 'session' ? ' on' : ''}`}
             disabled={formLocked}
+            data-testid="draft-mode-session"
             onClick={() => setMode('session')}
           >
             <Icon name={engine} />
@@ -476,70 +519,42 @@ export function TaskDraftView({
           </div>
 
           {mode === 'task' ? (
-            <>
-              <div className="task-draft-row">
-                <label className="task-draft-field grow">
-                  <span>{TASK_UI.baseBranchLabel}</span>
-                  {branches.length > 0 ? (
-                    <select
-                      className="input"
-                      value={baseRef}
-                      disabled={formLocked}
-                      onChange={event => setBaseRef(event.target.value)}
-                    >
-                      {branches.map(item => (
-                        <option key={item.name} value={item.name}>
-                          {item.name}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      className="input"
-                      value={baseRef}
-                      disabled={formLocked || branchesLoading}
-                      placeholder={branchesLoading ? TASK_UI.loadingBranches : 'main'}
-                      onChange={event => setBaseRef(event.target.value)}
-                    />
-                  )}
-                </label>
-                <label className="task-draft-check">
-                  <input
-                    type="checkbox"
-                    checked={fetchRemote}
-                    disabled={formLocked}
-                    onChange={event => setFetchRemote(event.target.checked)}
-                  />
-                  <span>{TASK_UI.fetchRemoteLabel}</span>
-                </label>
-              </div>
-
-              <div className="task-draft-row">
-                <label className="task-draft-field grow">
-                  <span>{TASK_UI.branchNameLabel}</span>
-                  <input
-                    className="input"
-                    value={branchName}
-                    disabled={formLocked}
-                    placeholder={TASK_UI.branchNamePlaceholder}
-                    onChange={event => setBranchName(event.target.value)}
-                  />
-                </label>
-              </div>
-
-              <div className="task-draft-row">
-                <label className="task-draft-field grow">
-                  <span>{TASK_UI.setupCommandLabel}</span>
-                  <input
-                    className="input mono"
-                    value={setupCommand}
-                    disabled={formLocked}
-                    placeholder={TASK_UI.setupCommandPlaceholder}
-                    onChange={event => setSetupCommand(event.target.value)}
-                  />
-                </label>
-              </div>
-            </>
+            <TaskDraftWorkspaceSection
+              inspect={inspect}
+              branches={branches}
+              branchesLoading={branchesLoading}
+              baseRef={baseRef}
+              onBaseRefChange={setBaseRef}
+              fetchRemote={fetchRemote}
+              onFetchRemoteChange={setFetchRemote}
+              branchName={branchName}
+              onBranchNameChange={setBranchName}
+              setupCommand={setupCommand}
+              onSetupCommandChange={setSetupCommand}
+              emptyRepoStrategy={emptyRepoStrategy}
+              onEmptyRepoStrategyChange={setEmptyRepoStrategy}
+              nonGitMode={nonGitMode}
+              onNonGitModeChange={setNonGitMode}
+              allowSharedInplace={allowSharedInplace}
+              onAllowSharedInplaceChange={setAllowSharedInplace}
+              formLocked={formLocked}
+              onGitInit={async createInitialCommit => {
+                if (connection === null) return
+                await connection.projectGitInit(deviceId, {
+                  projectPath,
+                  createInitialCommit,
+                })
+                onNotice(
+                  createInitialCommit
+                    ? '已初始化 Git 仓库并创建初始提交，现可使用 Worktree 隔离'
+                    : '已初始化 Git 仓库',
+                )
+                setInspectRev(v => v + 1)
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(new CustomEvent('starhive:project-git-init'))
+                }
+              }}
+            />
           ) : null}
         </div>
 
@@ -584,7 +599,12 @@ export function TaskDraftView({
           data-chat-focus
           rows={3}
           disabled={!ready || formLocked}
-          placeholder={TASK_UI.draftPromptPlaceholder}
+          placeholder={
+            inspect?.vcsKind === 'non-git' ||
+            (inspect?.vcsKind === 'git-empty' && emptyRepoStrategy === 'inplace')
+              ? '描述这项任务的目标，按 Enter 发送并启动任务...'
+              : TASK_UI.draftPromptPlaceholder
+          }
           value={prompt}
           onChange={event => setPrompt(event.target.value)}
           onKeyDown={event => {

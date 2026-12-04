@@ -32,6 +32,14 @@ import {
   safeSliceChars,
 } from './storeHelpers.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
+import {
+  detectBaseRef,
+  matchesScope,
+  normalizeApprovalDecision,
+  taskProjectOf,
+} from './taskBridgeHelpers.js'
+
+export { normalizeApprovalDecision }
 
 export interface HostTaskBridgeDeps {
   brokerRoot: string
@@ -43,43 +51,6 @@ export interface HostTaskBridgeDeps {
   countEnabledCrons: (scope?: HostAgentScope) => number
   isIgnoredChat?: (chatId: string) => boolean
   now?: () => Date
-}
-
-function taskProjectOf(meta: ChatMeta): string {
-  return normalizeProjectPath(meta.projectPath ?? meta.cwd)
-}
-
-function matchesScope(
-  meta: ChatMeta,
-  scope: HostAgentScope,
-  managedProjects: readonly string[],
-): boolean {
-  const proj = taskProjectOf(meta)
-  if (scope.kind === 'project') {
-    return proj === normalizeProjectPath(scope.projectPath)
-  }
-  if (managedProjects.length === 0) return true
-  return managedProjects.map(normalizeProjectPath).includes(proj)
-}
-
-export function normalizeApprovalDecision(raw?: string): ChatApprovalDecision {
-  if (raw === 'once' || raw === 'session' || raw === 'reject') return raw
-  throw new Error(
-    `非法或缺失审批决策值 "${String(raw ?? '')}"，必须显式指定 once / session / reject`,
-  )
-}
-
-async function detectBaseRef(git: GitManager | undefined, projectPath: string): Promise<string> {
-  if (git === undefined) return 'main'
-  try {
-    const info = await git.branches({ root: projectPath })
-    if (info.current && info.current.trim().length > 0) return info.current.trim()
-    const preferred = info.branches.find(b => b.name === 'main' || b.name === 'master')
-    if (preferred !== undefined) return preferred.name
-  } catch {
-    // 非 git 或查询失败回退 HEAD
-  }
-  return 'HEAD'
 }
 
 export class HostTaskBridge {
@@ -227,6 +198,9 @@ export class HostTaskBridge {
         projectPath: proj,
         turnState: state?.turnState ?? 'idle',
         ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
+        ...(meta.workspace?.mode !== undefined ? { workspaceMode: meta.workspace.mode } : {}),
+        ...(meta.workspace?.vcsKind !== undefined ? { vcsKind: meta.workspace.vcsKind } : {}),
+        ...(meta.workspace?.mergedLocallyAt !== undefined ? { mergedLocally: true } : {}),
         ...(remote?.pr?.number !== undefined ? { prNumber: remote.pr.number } : {}),
         ...(remote?.pr?.state !== undefined ? { prState: remote.pr.state } : {}),
         ...(remote?.ci?.state !== undefined ? { ciState: remote.ci.state } : {}),
@@ -337,7 +311,9 @@ export class HostTaskBridge {
     model?: string
     branch?: string
     baseRef?: string
-  }): Promise<{ chatId: string; branch?: string; projectPath: string }> {
+    workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
+    allowSharedInplace?: boolean
+  }): Promise<{ chatId: string; branch?: string; projectPath: string; workspaceMode?: string }> {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const normalizedProj = normalizeProjectPath(input.projectPath)
@@ -347,28 +323,37 @@ export class HostTaskBridge {
         `项目路径 "${input.projectPath}" 不在当前设备已托管项目白名单中（可用项目：${managed.join(', ') || '无'}）`,
       )
     }
-    const baseRef = input.baseRef ?? (await detectBaseRef(this.deps.getGit?.(), normalizedProj))
+    const git = this.deps.getGit?.()
+    const inspected =
+      git?.inspectDirectory !== undefined
+        ? await git.inspectDirectory(normalizedProj).catch(() => null)
+        : null
+    const isGitReady = inspected === null ? true : inspected.isGitRepo && inspected.hasCommits
+    const baseRef = isGitReady ? (input.baseRef ?? (await detectBaseRef(git, normalizedProj))) : undefined
     const engine: EngineName = input.engine ?? 'claude'
     const trimmedModel = input.model?.trim()
     const cardGuidance = /\bask_question\b/i.test(input.prompt)
       ? ''
       : '\n\n## 与 Host Agent 协作确认约定\n如在实现过程中需要向用户确认方案分支、需求范围、破坏性变更或提交/PR/合并策略，请优先调用结构化提问工具（`ask_question`）给出清晰选项卡片，避免仅用纯文本追问，以便用户在 Host Agent 界面直观管理并一键提交回答。'
     const initialText = `# ${input.title}\n\n${input.prompt}${cardGuidance}`
-    if (trimmedModel !== undefined && trimmedModel.length > 0) {
-      const res = (await chat.dispatch('task.create', {
-        opId: `host-${randomUUID().slice(0, 12)}`,
-        projectPath: normalizedProj,
-        engine,
-        baseRef,
-        ...(input.branch !== undefined ? { branch: input.branch } : {}),
-        clientProto: 3,
-      })) as { chatId: string; worktree?: { branch?: string } }
+    const commonBody = {
+      opId: `host-${randomUUID().slice(0, 12)}`,
+      projectPath: normalizedProj,
+      engine,
+      workspaceMode: input.workspaceMode ?? 'auto',
+      ...(baseRef !== undefined ? { baseRef } : {}),
+      ...(input.branch !== undefined && isGitReady ? { branch: input.branch } : {}),
+      ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      clientProto: 3 as const,
+    }
+    const hasModel = trimmedModel !== undefined && trimmedModel.length > 0
+    const res = (await chat.dispatch('task.create', hasModel ? commonBody : {
+      ...commonBody,
+      initialInput: { clientMessageId: `host-msg-${randomUUID().slice(0, 12)}`, text: initialText },
+    })) as { chatId: string; worktree?: { branch?: string }; workspace?: { mode?: string } }
+    if (hasModel) {
       await chat
-        .dispatch('chat.setModel', {
-          chatId: res.chatId,
-          model: trimmedModel,
-          clientProto: 3,
-        })
+        .dispatch('chat.setModel', { chatId: res.chatId, model: trimmedModel, clientProto: 3 })
         .catch(() => undefined)
       await chat.dispatch('chat.send', {
         chatId: res.chatId,
@@ -376,29 +361,32 @@ export class HostTaskBridge {
         input: { kind: 'prompt', text: initialText },
         clientProto: 3,
       })
-      return {
-        chatId: res.chatId,
-        projectPath: normalizedProj,
-        ...(res.worktree?.branch !== undefined ? { branch: res.worktree.branch } : {}),
-      }
     }
-    const res = (await chat.dispatch('task.create', {
-      opId: `host-${randomUUID().slice(0, 12)}`,
-      projectPath: normalizedProj,
-      engine,
-      baseRef,
-      ...(input.branch !== undefined ? { branch: input.branch } : {}),
-      initialInput: {
-        clientMessageId: `host-msg-${randomUUID().slice(0, 12)}`,
-        text: initialText,
-      },
-      clientProto: 3,
-    })) as { chatId: string; worktree?: { branch?: string } }
     return {
       chatId: res.chatId,
       projectPath: normalizedProj,
       ...(res.worktree?.branch !== undefined ? { branch: res.worktree.branch } : {}),
+      ...(res.workspace?.mode !== undefined ? { workspaceMode: res.workspace.mode } : {}),
     }
+  }
+
+  async mergeTaskLocal(input: {
+    chatId: string
+    scope: HostAgentScope
+    strategy?: 'ff-only' | 'merge' | 'squash'
+    autoArchive?: boolean
+  }): Promise<Record<string, unknown>> {
+    const chat = this.deps.getChat()
+    if (chat === null) throw new Error('ChatManager 未初始化')
+    const meta = await readChatMeta(this.deps.brokerRoot, input.chatId)
+    if (meta === null || !matchesScope(meta, input.scope, this.deps.listManagedProjects())) {
+      throw new Error(`任务不存在或越界：${input.chatId}`)
+    }
+    return (await chat.dispatch('task.mergeLocal', {
+      chatId: input.chatId,
+      ...(input.strategy !== undefined ? { strategy: input.strategy } : {}),
+      ...(input.autoArchive === true ? { autoArchive: true } : {}),
+    })) as Record<string, unknown>
   }
 
   async dispatchApprovedProposal(
@@ -482,6 +470,12 @@ export class HostTaskBridge {
     }
     const proj = taskProjectOf(meta)
     if (meta.kind === 'task') {
+      if (origin === 'event' && meta.worktree === undefined) {
+        return {
+          ok: false,
+          reason: '非 Worktree 主目录/副本任务不允许后台事件自动回收，请由用户显式确认归档',
+        }
+      }
       const res = (await chat.dispatch('task.archive', {
         chatId,
         force,

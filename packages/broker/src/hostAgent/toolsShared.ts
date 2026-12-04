@@ -8,6 +8,8 @@ import type {
   HostProposal,
   ProposalStatus,
   TaskConfirmationCategory,
+  TaskCreateWorkspaceMode,
+  TaskLocalMergeStrategy,
 } from '@starhive/protocol'
 
 export interface HostToolsBackend {
@@ -22,7 +24,15 @@ export interface HostToolsBackend {
     model?: string
     branch?: string
     baseRef?: string
-  }): Promise<{ chatId: string; branch?: string; projectPath: string }>
+    workspaceMode?: TaskCreateWorkspaceMode
+    allowSharedInplace?: boolean
+  }): Promise<{ chatId: string; branch?: string; projectPath: string; workspaceMode?: string }>
+  mergeTaskLocal?(input: {
+    chatId: string
+    scope: HostAgentScope
+    strategy?: TaskLocalMergeStrategy
+    autoArchive?: boolean
+  }): Promise<Record<string, unknown>>
   sendToTask(input: {
     chatId: string
     scope: HostAgentScope

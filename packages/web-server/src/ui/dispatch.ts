@@ -6,12 +6,14 @@ import {
   hasImageAttachment,
   hasScmV1,
   hasTasksV1,
+  hasTasksV2,
   isChatV3OnlyOp,
   isHostAgentV1OnlyOp,
   isScmV1OnlyOp,
   isSystemEngine,
   isTasksV1DiffBaseBody,
   isTasksV1OnlyOp,
+  isTasksV2OnlyOp,
   projectChatListResponseWithoutSystemEngines,
   protocolError,
   type BrokerReqOp,
@@ -253,6 +255,22 @@ function assertForwardedOpFeatures(
       )
     }
   }
+  if (isTasksV2OnlyOp(op)) {
+    if (!hasTasksV2(conn.features)) {
+      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate tasks.v2 for ${op}`)
+    }
+    if (
+      ctx.router.isOnline(deviceId) &&
+      (!ctx.router.hasFeature(deviceId, 'tasks.v2') ||
+        !ctx.router.hasFeature(deviceId, 'tasks.v1') ||
+        !ctx.router.hasFeature(deviceId, 'chat.v3'))
+    ) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support tasks.v2 (broker too old)`,
+      )
+    }
+  }
   if (isScmV1OnlyOp(op)) {
     if (!hasScmV1(conn.features)) {
       throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate scm.v1 for ${op}`)
@@ -350,6 +368,8 @@ async function handleForwardedOp(
     frame.op === 'hostAgent.proposals.approve' ||
     frame.op === 'scm.prCreate' ||
     frame.op === 'task.deliveryUpdate' ||
+    (frame.op === 'task.mergeLocal' && (result as { merged?: boolean }).merged === true) ||
+    (frame.op === 'task.applyCopy' && (result as { applied?: boolean }).applied === true) ||
     (frame.op === 'task.archive' && (result as { archived?: boolean }).archived === true)
   ) {
     ctx.chatsChanged(deviceId)

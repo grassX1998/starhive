@@ -183,7 +183,13 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
       activeChat.worktree.cleanedAt === undefined
         ? activeChat.worktree
         : undefined
-    const effectiveRoot = activeWorktree?.path ?? props.path
+    const activeCopyRoot =
+      activeChat?.kind === 'task' &&
+      activeChat.workspace?.mode === 'copy' &&
+      activeChat.workspace.cleanedAt === undefined
+        ? activeChat.workspace.rootPath
+        : undefined
+    const effectiveRoot = activeWorktree?.path ?? activeCopyRoot ?? props.path
     const isTaskScope = effectiveRoot !== props.path
     const knownWorktreePaths = useMemo(
       () => collectWorktreePaths(props.projectChats ?? []),

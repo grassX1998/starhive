@@ -69,10 +69,18 @@ export function DecisionQuestionForm(props: DecisionQuestionFormProps): ReactNod
   const [draft, setDraft] = useState<QuestionDraft>({ selected: {}, otherOn: {}, otherText: {} })
   const otherInputRef = useRef<HTMLInputElement>(null)
   const advanceTimerRef = useRef<number | null>(null)
+  const focusTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     return () => {
-      if (advanceTimerRef.current !== null) window.clearTimeout(advanceTimerRef.current)
+      if (advanceTimerRef.current !== null) {
+        window.clearTimeout(advanceTimerRef.current)
+        advanceTimerRef.current = null
+      }
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current)
+        focusTimerRef.current = null
+      }
     }
   }, [])
 
@@ -211,7 +219,13 @@ export function DecisionQuestionForm(props: DecisionQuestionFormProps): ReactNod
                           : {}),
                       }
                     })
-                    window.setTimeout(() => otherInputRef.current?.focus(), 10)
+                    if (focusTimerRef.current !== null) {
+                      window.clearTimeout(focusTimerRef.current)
+                    }
+                    focusTimerRef.current = window.setTimeout(() => {
+                      focusTimerRef.current = null
+                      otherInputRef.current?.focus()
+                    }, 10)
                   }}
                 >
                   <span

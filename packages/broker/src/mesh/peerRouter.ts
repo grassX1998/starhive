@@ -40,12 +40,18 @@ function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_REQUEST_T
     case 'hostAgent.cron.runNow':
       return Math.max(base, 180_000)
     case 'task.archive':
+    case 'task.mergeLocal':
+    case 'task.applyCopy':
+    case 'task.rollback':
     case 'subtask.archive':
     case 'git.worktreeRemove':
     case 'git.worktreeCreate':
     case 'git.fetch':
     case 'git.push':
       return Math.max(base, 65_000)
+    case 'project.inspect':
+    case 'project.gitInit':
+    case 'task.nonGitDiff':
     case 'git.mergeCheck':
     case 'git.status':
     case 'git.diffBranch':

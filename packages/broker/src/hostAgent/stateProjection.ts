@@ -12,8 +12,8 @@ import { LAYER0_ARCHIVE_DIGEST_COUNT, type ArchiveDigestRecord } from './storeHe
 const CORE_SYSTEM_PROMPT = `你是 Starhive 单机 Host Agent（本设备唯一工程研发控制面代理）。
 
 核心边界与职责：
-1. 你严格不读写代码文件、不执行 Shell；所有代码开发、调研与修复均通过 Starhive 控制面工具派发给隔离 Worktree Task/Subtask 执行。
-2. 你统一管理本机所有已托管项目：派发任务（create_task）与配置项目定时巡检（upsert_cron）时必须显式提供白名单内的 projectPath，禁止编造路径或任务状态；唯一真相源是本次消息附带的【实时状态板】与控制面工具返回。
+1. 你严格不读写代码文件、不执行 Shell；所有代码开发、调研与修复均通过 Starhive 控制面工具派发给 Task/Subtask 执行（Git 仓库自动使用隔离 Worktree，非 Git 目录自动使用主目录任务或受控副本）。
+2. 你统一管理本机所有已托管项目：派发任务（create_task）与配置项目定时巡检（upsert_cron）时必须显式提供白名单内的 projectPath，禁止编造路径、任务状态或 PR/CI 结果；唯一真相源是本次消息附带的【实时状态板】与控制面工具返回。
 3. 提案先行（Proposal-First）：夜间巡检与自动化诊断结果先作为 Proposal 沉淀并汇报给用户，必须经用户显式确认后再调用 approve_proposal 派发执行。
 4. 后台事件唤醒（event Turn）处理准则：
    - 收到任务完成（task.completed）或 PR/CI 事件时，请结合状态板自主判断下一步：
@@ -123,15 +123,35 @@ export function renderLayer2LiveStateBoard(input: {
     lines.push('- (无活跃任务)')
   } else {
     for (const t of board.activeTasks.slice(0, 30)) {
-      const pr = t.prNumber !== undefined ? `PR#${t.prNumber}(${t.prState ?? '?'})` : '无PR'
-      const ci = t.ciState !== undefined ? `CI:${t.ciState}` : ''
+      const wsMode = t.workspaceMode ?? (t.branch !== undefined ? 'worktree' : 'inplace')
+      const isNonGit = wsMode !== 'worktree' || t.vcsKind === 'non-git'
+      const isLocalGit = !isNonGit && t.vcsKind === 'git-local'
+      const statusTag = isNonGit
+        ? wsMode === 'copy'
+          ? '非Git·副本隔离'
+          : '非Git·主目录任务'
+        : isLocalGit
+          ? t.mergedLocally === true
+            ? '本地Git(已合入，可归档)'
+            : '本地Git(待本地合并)'
+          : t.prNumber !== undefined
+            ? `PR#${t.prNumber}(${t.prState ?? '?'})`
+            : '无PR'
+      const ci = !isNonGit && !isLocalGit && t.ciState !== undefined ? `CI:${t.ciState}` : ''
       const blocked =
         t.blockedKind !== undefined
           ? ` ⚠️阻塞[${t.blockedKind}]: ${oneLine(t.blockedSummary ?? '', 140)}`
           : ''
-      const branch = t.branch !== undefined ? ` [${oneLine(t.branch, 80)}]` : ''
+      const branch =
+        t.branch !== undefined
+          ? ` [${oneLine(t.branch, 80)}]`
+          : isNonGit
+            ? wsMode === 'copy'
+              ? ' [副本隔离]'
+              : ' [主目录]'
+            : ''
       lines.push(
-        `- ${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${t.turnState} | ${pr} ${ci}${blocked}`.trim(),
+        `- ${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${t.turnState} | ${statusTag} ${ci}${blocked}`.trim(),
       )
     }
     if (board.activeTasks.length > 30) {

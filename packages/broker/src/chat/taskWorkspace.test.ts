@@ -1,0 +1,434 @@
+import { execFile } from 'node:child_process'
+import { lstat, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+import type {
+  ProjectInspectResponse,
+  TaskApplyCopyResponse,
+  TaskArchiveResponse,
+  TaskCreateResponse,
+  TaskMergeLocalResponse,
+  TaskNonGitDiffResponse,
+  TaskRollbackResponse,
+} from '@starhive/protocol'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { createGitManager } from '../git/runner.js'
+import { silentLogger } from '../log.js'
+import { createTaskRuntimePatchResolver } from '../rpc/taskRuntimePatch.js'
+import { createScmManager } from '../scm/manager.js'
+import { composeAgyInstructions } from './adapters/agy/helpers.js'
+import { startAgentHost, type AgentHostHandle } from './agent-host.js'
+import type { AgentRuntimeProvider } from './contracts.js'
+import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
+import { createChatManager } from './manager.js'
+import { computeDirFingerprint } from './storage/nonGitSnapshot.js'
+import { readChatMeta } from './storage/meta-store.js'
+import { StubEngineAdapter } from './stub-adapter.js'
+
+const execFileAsync = promisify(execFile)
+
+async function git(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('git', args, {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+  })
+  return stdout.trim()
+}
+
+function makeFakeRuntimeProvider(): AgentRuntimeProvider {
+  return {
+    resolve: async engine => ({
+      engine,
+      version: 'test-1',
+      binPath: '/bin/true',
+      configDir: '/tmp',
+      configRev: 1,
+      env: {},
+      model: 'test/model',
+    }),
+  }
+}
+
+describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
+  const tempDirs: string[] = []
+
+  async function makeDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), prefix))
+    tempDirs.push(dir)
+    return dir
+  }
+
+  function createHarness(brokerRoot: string, worktreesDir: string) {
+    const hosts = new Map<string, AgentHostHandle>()
+    const launcher: AgentHostLauncher = {
+      async ensure(input: AgentHostLaunchInput) {
+        if (hosts.has(input.chatId)) return
+        const host = startAgentHost({
+          chatId: input.chatId,
+          root: input.root,
+          adapterFactory: engine => new StubEngineAdapter(engine),
+          logger: silentLogger,
+          checkLock: false,
+          connectRetryMs: 20,
+        })
+        hosts.set(input.chatId, host)
+      },
+      async stop(chatId: string) {
+        hosts.get(chatId)?.hardStop()
+        hosts.delete(chatId)
+      },
+      async isAlive(chatId: string) {
+        return hosts.has(chatId)
+      },
+    }
+    const gitMgr = createGitManager({ home: brokerRoot, worktreesDir })
+    const scmMgr = createScmManager({ brokerRoot, getGit: () => gitMgr })
+    const chat = createChatManager({
+      root: brokerRoot,
+      home: brokerRoot,
+      runtimeProvider: makeFakeRuntimeProvider(),
+      launcher,
+      git: gitMgr,
+      worktreesDir,
+      sink: { sendEvent: () => true, sendTaskSetupProgress: () => true },
+      tasksAllowed: () => true,
+      systemEnginesAllowed: () => true,
+      getProjectTaskDefaults: p => scmMgr.getProjectTaskDefaults(p),
+      isProjectScmBound: p => scmMgr.isProjectScmBound(p),
+      resolveTaskRuntimePatch: createTaskRuntimePatchResolver({ scm: scmMgr, taskBridge: null }),
+    })
+    return {
+      chat,
+      gitMgr,
+      scmMgr,
+      cleanup: async () => {
+        await chat.stop()
+        for (const h of hosts.values()) h.hardStop()
+      },
+    }
+  }
+
+  afterEach(async () => {
+    for (const dir of tempDirs.splice(0)) {
+      await rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('supports pure-local Git worktree, ff/merge/conflict mergeLocal, and keepBranch archive', async () => {
+    const brokerRoot = await makeDir('sh-broker-localgit-')
+    const wtRoot = await makeDir('sh-wt-localgit-')
+    const repo = await makeDir('sh-repo-localgit-')
+    await git(repo, ['init', '-b', 'main'])
+    await writeFile(join(repo, 'app.txt'), 'v1\n')
+    await git(repo, ['add', '.'])
+    await git(repo, ['commit', '-m', 'init'])
+
+    const h = createHarness(brokerRoot, wtRoot)
+    try {
+      const inspected = (await h.chat.dispatch('project.inspect', {
+        projectPath: repo,
+      })) as ProjectInspectResponse
+      expect(inspected.vcsKind).toBe('git-local')
+      expect(inspected.hasRemotes).toBe(false)
+      expect(inspected.defaultTaskMode).toBe('worktree')
+
+      const created = (await h.chat.dispatch('task.create', {
+        opId: 'op-local-1',
+        projectPath: repo,
+        engine: 'claude',
+        workspaceMode: 'auto',
+        branch: 'feat/local-ff',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(created.worktree?.branch).toBe('feat/local-ff')
+      expect(created.workspace?.vcsKind).toBe('git-local')
+
+      // Check runtime patch & AGY instructions do NOT promote push/PR
+      const meta = (await readChatMeta(brokerRoot, created.chatId))!
+      const patch = await createTaskRuntimePatchResolver({ scm: h.scmMgr, taskBridge: null })(meta)
+      expect(patch?.env.STARHIVE_TASK_DELIVERY_MODE).toBe('local-merge')
+      expect(patch?.env.STARHIVE_TASK_DELIVERY_PROMPT).toBe('0')
+      const agyInstr = composeAgyInstructions(undefined, undefined, patch?.env)
+      expect(agyInstr).toContain('纯本地 Git')
+      expect(agyInstr).toContain('切勿执行 push')
+
+      // Make a commit inside worktree
+      await writeFile(join(created.worktree!.path, 'app.txt'), 'v2\n')
+      await git(created.worktree!.path, ['add', 'app.txt'])
+      await git(created.worktree!.path, ['commit', '-m', 'feat: update app'])
+
+      // Unmerged archive returns blocked with hasRemote=false
+      const blockedRes = (await h.chat.dispatch('task.archive', {
+        chatId: created.chatId,
+        force: false,
+        clientProto: 3,
+      })) as TaskArchiveResponse
+      expect(blockedRes.archived).toBe(false)
+      if (!blockedRes.archived && blockedRes.blocked.reason === 'not_merged') {
+        expect(blockedRes.blocked.hasRemote).toBe(false)
+        expect(blockedRes.blocked.aheadOfBase).toBe(1)
+      }
+
+      // Local merge + autoArchive succeeds cleanly
+      const mergeRes = (await h.chat.dispatch('task.mergeLocal', {
+        chatId: created.chatId,
+        strategy: 'ff-only',
+        autoArchive: true,
+      })) as TaskMergeLocalResponse
+      expect(mergeRes.merged).toBe(true)
+      expect(mergeRes.archived).toBe(true)
+      expect(await readFile(join(repo, 'app.txt'), 'utf8')).toBe('v2\n')
+      await expect(lstat(created.worktree!.path)).rejects.toMatchObject({ code: 'ENOENT' })
+
+      // Second task: test keepBranch=true archive retains local branch while deleting worktree
+      const created2 = (await h.chat.dispatch('task.create', {
+        opId: 'op-local-2',
+        projectPath: repo,
+        engine: 'claude',
+        branch: 'feat/keep-me',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      await writeFile(join(created2.worktree!.path, 'extra.txt'), 'keep\n')
+      await git(created2.worktree!.path, ['add', 'extra.txt'])
+      await git(created2.worktree!.path, ['commit', '-m', 'wip'])
+
+      const keptRes = (await h.chat.dispatch('task.archive', {
+        chatId: created2.chatId,
+        force: true,
+        keepBranch: true,
+        clientProto: 3,
+      })) as TaskArchiveResponse
+      expect(keptRes.archived).toBe(true)
+      if (keptRes.archived) {
+        expect(keptRes.cleanup.worktreeRemoved).toBe(true)
+        expect(keptRes.cleanup.branchDeleted).toBe(false)
+        expect(keptRes.cleanup.branchKept).toBe(true)
+      }
+      const branches = await git(repo, ['branch', '--list', 'feat/keep-me'])
+      expect(branches).toContain('feat/keep-me')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('handles empty Git repo (0 commit) with inplace fallback or init-commit upgrade', async () => {
+    const brokerRoot = await makeDir('sh-broker-emptygit-')
+    const wtRoot = await makeDir('sh-wt-emptygit-')
+    const repo = await makeDir('sh-repo-emptygit-')
+    await git(repo, ['init', '-b', 'main'])
+
+    const h = createHarness(brokerRoot, wtRoot)
+    try {
+      const inspected = (await h.chat.dispatch('project.inspect', {
+        projectPath: repo,
+      })) as ProjectInspectResponse
+      expect(inspected.vcsKind).toBe('git-empty')
+      expect(inspected.hasCommits).toBe(false)
+
+      // Strategy 1: inplace does not touch git history
+      const t1 = (await h.chat.dispatch('task.create', {
+        opId: 'op-empty-inplace',
+        projectPath: repo,
+        engine: 'claude',
+        emptyRepoStrategy: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(t1.worktree).toBeUndefined()
+      expect(t1.workspace?.mode).toBe('inplace')
+      expect(t1.workspace?.vcsKind).toBe('git-empty')
+      await h.chat.dispatch('task.archive', { chatId: t1.chatId, force: false, clientProto: 3 })
+
+      // Strategy 2: init-commit creates initial commit and unlocks worktree
+      const t2 = (await h.chat.dispatch('task.create', {
+        opId: 'op-empty-init',
+        projectPath: repo,
+        engine: 'claude',
+        emptyRepoStrategy: 'init-commit',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(t2.worktree?.baseBranch).toBe('main')
+      expect(t2.workspace?.mode).toBe('worktree')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('supports non-Git inplace write lease, manifest diff, Pre-edit Backup rollback, explicit gitInit, and Phase 3 copy isolation', async () => {
+    const brokerRoot = await makeDir('sh-broker-nongit-')
+    const wtRoot = await makeDir('sh-wt-nongit-')
+    const dir = await makeDir('sh-nongit-')
+    await writeFile(join(dir, 'hello.txt'), 'line1\nline2\n')
+    await writeFile(join(dir, 'remove-me.txt'), 'bye\n')
+
+    const h = createHarness(brokerRoot, wtRoot)
+    try {
+      // scm.projectGet no longer throws on non-Git dirs
+      const scmProj = await h.scmMgr.projectGet(dir)
+      expect(scmProj.isGitRepo).toBe(false)
+      expect(scmProj.vcsKind).toBe('non-git')
+
+      const inspected = (await h.chat.dispatch('project.inspect', {
+        projectPath: dir,
+      })) as ProjectInspectResponse
+      expect(inspected.vcsKind).toBe('non-git')
+      expect(inspected.copyEligible).toBe(true)
+      expect(inspected.supportedTaskModes).toEqual(['inplace', 'copy'])
+
+      // 1. Inplace exclusive write lease
+      const t1 = (await h.chat.dispatch('task.create', {
+        opId: 'op-ng-1',
+        projectPath: dir,
+        engine: 'claude',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(t1.worktree).toBeUndefined()
+      expect(t1.workspace?.mode).toBe('inplace')
+
+      // Second write Task is blocked by INPLACE_LOCKED
+      await expect(
+        h.chat.dispatch('task.create', {
+          opId: 'op-ng-2',
+          projectPath: dir,
+          engine: 'claude',
+          workspaceMode: 'inplace',
+          clientProto: 3,
+        }),
+      ).rejects.toThrow(/INPLACE_LOCKED:/)
+
+      // Readonly Task allowed concurrently
+      const roTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-ng-ro',
+        projectPath: dir,
+        engine: 'claude',
+        workspaceMode: 'inplace',
+        readonly: true,
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(roTask.workspace?.readonly).toBe(true)
+      await h.chat.dispatch('task.archive', { chatId: roTask.chatId, force: false, clientProto: 3 })
+
+      // 2. Phase 2 Manifest Diff + Pre-edit Backup Rollback
+      const fpBefore = await computeDirFingerprint(dir)
+      await writeFile(join(dir, 'hello.txt'), 'line1\nline2-edited\n')
+      await writeFile(join(dir, 'added.txt'), 'brand new\n')
+      await unlink(join(dir, 'remove-me.txt'))
+      const fpAfter = await computeDirFingerprint(dir)
+      expect(fpAfter).not.toBe(fpBefore)
+
+      const diff = (await h.chat.dispatch('task.nonGitDiff', {
+        chatId: t1.chatId,
+      })) as TaskNonGitDiffResponse
+      expect(diff.mode).toBe('inplace')
+      expect(diff.hasBackup).toBe(true)
+      expect(diff.files.map(f => `${f.status}:${f.path}`)).toEqual([
+        'added:added.txt',
+        'modified:hello.txt',
+        'deleted:remove-me.txt',
+      ])
+      expect(diff.patch).toContain('+line2-edited')
+
+      const rb = (await h.chat.dispatch('task.rollback', {
+        chatId: t1.chatId,
+      })) as TaskRollbackResponse
+      expect(rb.restored.sort()).toEqual(['hello.txt', 'remove-me.txt'])
+      expect(rb.removed).toEqual(['added.txt'])
+      expect(await readFile(join(dir, 'hello.txt'), 'utf8')).toBe('line1\nline2\n')
+      expect(await readFile(join(dir, 'remove-me.txt'), 'utf8')).toBe('bye\n')
+      await expect(lstat(join(dir, 'added.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+
+      // Archive releases lease and NEVER deletes project dir
+      const arch1 = (await h.chat.dispatch('task.archive', {
+        chatId: t1.chatId,
+        force: false,
+        clientProto: 3,
+      })) as TaskArchiveResponse
+      expect(arch1.archived).toBe(true)
+      if (arch1.archived) {
+        expect(arch1.reason).toBe('completed')
+        expect(arch1.cleanup.leaseReleased).toBe(true)
+      }
+      expect((await lstat(dir)).isDirectory()).toBe(true)
+
+      // 3. Phase 3 Controlled Copy Isolation + 3-way conflict detection & apply
+      const copyTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-ng-copy',
+        projectPath: dir,
+        engine: 'claude',
+        workspaceMode: 'copy',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(copyTask.workspace?.mode).toBe('copy')
+      const copyRoot = copyTask.workspace!.rootPath
+      expect(copyRoot).not.toBe(dir)
+
+      await writeFile(join(copyRoot, 'hello.txt'), 'copy-version\n')
+      await mkdir(join(copyRoot, 'sub'), { recursive: true })
+      await writeFile(join(copyRoot, 'sub/new.txt'), 'nested\n')
+      // Main dir is still untouched!
+      expect(await readFile(join(dir, 'hello.txt'), 'utf8')).toBe('line1\nline2\n')
+
+      const copyDiff = (await h.chat.dispatch('task.nonGitDiff', {
+        chatId: copyTask.chatId,
+      })) as TaskNonGitDiffResponse
+      expect(copyDiff.mode).toBe('copy')
+      expect(copyDiff.files.length).toBe(2)
+
+      // Archive without apply blocks with unapplied_copy
+      const copyBlocked = (await h.chat.dispatch('task.archive', {
+        chatId: copyTask.chatId,
+        force: false,
+        clientProto: 3,
+      })) as TaskArchiveResponse
+      expect(copyBlocked.archived).toBe(false)
+      if (!copyBlocked.archived) {
+        expect(copyBlocked.blocked.reason).toBe('unapplied_copy')
+      }
+
+      // Simulate external modification in main dir -> 3-way conflict detected
+      await writeFile(join(dir, 'hello.txt'), 'external-edit\n')
+      const conflictApply = (await h.chat.dispatch('task.applyCopy', {
+        chatId: copyTask.chatId,
+        overwriteConflicts: false,
+      })) as TaskApplyCopyResponse
+      expect(conflictApply.applied).toBe(false)
+      expect(conflictApply.conflicts).toEqual(['hello.txt'])
+
+      // Explicit overwrite + autoArchive writes back and deletes copy dir
+      const okApply = (await h.chat.dispatch('task.applyCopy', {
+        chatId: copyTask.chatId,
+        overwriteConflicts: true,
+        autoArchive: true,
+      })) as TaskApplyCopyResponse
+      expect(okApply.applied).toBe(true)
+      expect(okApply.archived).toBe(true)
+      expect(await readFile(join(dir, 'hello.txt'), 'utf8')).toBe('copy-version\n')
+      expect(await readFile(join(dir, 'sub/new.txt'), 'utf8')).toBe('nested\n')
+      await expect(lstat(copyRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+
+      // 4. Phase 2 Explicit project.gitInit upgrades non-Git dir -> git-local
+      const initRes = (await h.chat.dispatch('project.gitInit', {
+        projectPath: dir,
+        createInitialCommit: true,
+      })) as { initialized: boolean; defaultBranch: string; initialCommitSha?: string }
+      expect(initRes.initialized).toBe(true)
+      expect(initRes.initialCommitSha).toBeTruthy()
+      const afterInit = (await h.chat.dispatch('project.inspect', {
+        projectPath: dir,
+      })) as ProjectInspectResponse
+      expect(afterInit.vcsKind).toBe('git-local')
+      expect(afterInit.hasCommits).toBe(true)
+    } finally {
+      await h.cleanup()
+    }
+  })
+})
