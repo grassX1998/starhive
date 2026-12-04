@@ -12,6 +12,7 @@ import {
 import { useState, type ReactNode } from 'react'
 
 import { KIND_LABEL } from '../../copy'
+import { MarkdownView } from '../chat/MarkdownView'
 import { CronPanel } from './CronPanel'
 import { decisionKeyOf } from './DecisionDeck'
 import styles from './HostWorkspace.module.css'
@@ -38,7 +39,8 @@ export interface HostCanvasViewProps {
   onSelectTab: (tab: HostCanvasTabId) => void
   onCloseTab: (tab: HostCanvasTabId) => void
   onOpenGovernance: () => void
-  onOpenFile?: (path: string) => void
+  onOpenFile?: (path: string, line?: number) => void
+  loadImage?: (path: string, mimeType: string) => Promise<string>
   onFocusDecision: (decisionKey: string) => void
   onEnterTask: (chatId: string, projectPath: string) => void
   onApproveProposal: (
@@ -81,6 +83,14 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
   const [propNotes, setPropNotes] = useState<Record<string, string>>({})
   const [propEngines, setPropEngines] = useState<Record<string, EngineName>>({})
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [memoryMode, setMemoryMode] = useState<'edit' | 'preview' | 'split'>('split')
+
+  const baseDir = props.scope.kind === 'project' ? props.scope.projectPath : undefined
+  const mdProps = {
+    ...(baseDir !== undefined ? { baseDir } : {}),
+    ...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {}),
+    ...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {}),
+  }
 
   const pendingProposals = props.proposals.filter(p => p.status === 'pending')
   const enabledCrons = props.jobs.filter(j => j.enabled).length
@@ -116,17 +126,17 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
 
           <div className={styles.docSec}>
             <h4 className={styles.docSecTitle}>问题摘要与诊断上下文</h4>
-            <p className={styles.docText}>{prop.summary}</p>
+            <MarkdownView text={prop.summary} {...mdProps} />
             {prop.context.trim().length > 0 ? (
-              <p className={styles.docText} style={{ marginTop: 8, color: 'var(--muted)' }}>
-                {prop.context}
-              </p>
+              <div className={styles.docDivider}>
+                <MarkdownView text={prop.context} {...mdProps} />
+              </div>
             ) : null}
           </div>
 
           <div className={styles.docSec}>
             <h4 className={styles.docSecTitle}>建议修改方案</h4>
-            <p className={styles.docText}>{prop.proposedPlan}</p>
+            <MarkdownView text={prop.proposedPlan} {...mdProps} />
           </div>
 
           {prop.affectedFiles.length > 0 ? (
@@ -156,7 +166,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
           {prop.verificationPlan ? (
             <div className={styles.docSec}>
               <h4 className={styles.docSecTitle}>验证计划</h4>
-              <p className={styles.docText}>{prop.verificationPlan}</p>
+              <MarkdownView text={prop.verificationPlan} {...mdProps} />
             </div>
           ) : null}
 
@@ -298,34 +308,74 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
 
     if (props.activeTab === 'memory') {
       return (
-        <div className={styles.docShell} data-testid="host-canvas-memory">
+        <div
+          className={`${styles.docShell} ${memoryMode === 'split' ? styles.docShellWide : ''}`}
+          data-testid="host-canvas-memory"
+        >
           <div className={styles.docHead}>
             <div>
               <h2 className={styles.docTitle}>长期记忆 · memory.md</h2>
               <div className={styles.docSub}>
                 <span>
-                  此项目 Host Agent 每轮对话都会作为高命中缓存前缀加载，可记录架构约束与协作偏好。
+                  此项目 Host Agent 每轮对话都会作为高命中缓存前缀加载，支持 Markdown 记录架构约束与协作偏好。
                 </span>
               </div>
             </div>
-            <button
-              type="button"
-              className={`${styles.btn} ${styles.btnPri}`}
-              disabled={props.disabled}
-              onClick={() => void props.onSaveMemory()}
-            >
-              保存记忆
-            </button>
+            <div className={styles.memHeadActions}>
+              <div className={styles.seg} role="tablist" aria-label="memory.md 视图模式">
+                {(
+                  [
+                    ['edit', '编辑'],
+                    ['preview', '预览'],
+                    ['split', '分屏'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="tab"
+                    aria-selected={memoryMode === mode}
+                    className={`${styles.segBtn} ${memoryMode === mode ? styles.segBtnOn : ''}`}
+                    onClick={() => setMemoryMode(mode)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnPri}`}
+                disabled={props.disabled}
+                onClick={() => void props.onSaveMemory()}
+              >
+                保存记忆
+              </button>
+            </div>
           </div>
-          <textarea
-            aria-label="编辑长期记忆"
-            className={styles.memEditor}
-            maxLength={MAX_HOST_MEMORY_CHARS}
-            value={props.memoryDraft}
-            disabled={props.disabled}
-            onChange={e => props.onMemoryChange(e.target.value)}
-            placeholder="记录你的协作偏好、代码规范红线或项目架构约定，Host Agent 每轮对话都会参考。"
-          />
+
+          <div className={memoryMode === 'split' ? styles.memSplit : undefined}>
+            {memoryMode !== 'preview' ? (
+              <textarea
+                aria-label="编辑长期记忆"
+                className={styles.memEditor}
+                maxLength={MAX_HOST_MEMORY_CHARS}
+                value={props.memoryDraft}
+                disabled={props.disabled}
+                onChange={e => props.onMemoryChange(e.target.value)}
+                placeholder="使用 Markdown 记录你的协作偏好、代码规范红线或项目架构约定，Host Agent 每轮对话都会参考。"
+              />
+            ) : null}
+            {memoryMode !== 'edit' ? (
+              <div className={styles.memMdPane} data-testid="host-memory-md-preview">
+                {props.memoryDraft.trim().length > 0 ? (
+                  <MarkdownView text={props.memoryDraft} {...mdProps} />
+                ) : (
+                  <span className={styles.cardHint}>暂无内容，切换到编辑或分屏模式输入 Markdown 即可实时预览。</span>
+                )}
+              </div>
+            ) : null}
+          </div>
+
           <div style={{ display: 'flex', justifyContent: 'space-between' }} className={styles.cardHint}>
             <span>
               字符上限：{props.memoryDraft.length} / {MAX_HOST_MEMORY_CHARS}

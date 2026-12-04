@@ -140,10 +140,10 @@ describe('DecisionDeck', () => {
     expect(screen.getByText(/已将 2 项回答直接转发/)).toBeTruthy()
   })
 
-  it('支持队列翻页、审批命令预览、附言拒绝、折叠态与待审提案标签切换', async () => {
+  it('支持独立交互卡片平铺、审批拒绝附言、逐条切换与子任务外部处理自动感知', async () => {
     const onAnswerApproval = vi.fn(async () => true)
 
-    render(
+    const { rerender } = render(
       <DecisionDeck
         decisions={[MULTI_QUESTION_DECISION, APPROVAL_DECISION]}
         proposals={[SAMPLE_PROPOSAL]}
@@ -156,7 +156,14 @@ describe('DecisionDeck', () => {
       />,
     )
 
-    // 翻到第 2 条审批卡
+    // 默认卡片列表模式同时展示所有待确认独立交互卡片（2 条决策 + 1 条提案）
+    expect(screen.getByTestId('decision-card-nipoxl8gc5ok:q-multi-1')).toBeTruthy()
+    expect(screen.getByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeTruthy()
+    expect(screen.getByTestId('proposal-card-prop-1')).toBeTruthy()
+    expect(screen.getByText('node scripts/install-net.mjs verify --dry-run')).toBeTruthy()
+
+    // 切换为逐条模式并支持翻页
+    fireEvent.click(screen.getByRole('button', { name: '逐条' }))
     fireEvent.click(screen.getByRole('button', { name: '下一条' }))
     expect(screen.getByText('node scripts/install-net.mjs verify --dry-run')).toBeTruthy()
 
@@ -172,5 +179,30 @@ describe('DecisionDeck', () => {
         '请改用测试环境',
       ),
     )
+
+    // 模拟用户在子任务会话里直接处理了 MULTI_QUESTION_DECISION（从 decisions 消失）
+    rerender(
+      <DecisionDeck
+        decisions={[]}
+        proposals={[]}
+        disabled={false}
+        onAnswerApproval={onAnswerApproval}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApproveProposal={vi.fn(async () => undefined)}
+        onRejectProposal={vi.fn(async () => undefined)}
+      />,
+    )
+
+    // 自动感知并同步到「已处理」卡片列表，区分 Host 已批复 与 子任务已处理
+    await waitFor(() => {
+      expect(screen.getByText(/已在子任务处理/)).toBeTruthy()
+      expect(screen.getByTestId('resolved-card-dec:nipoxl8gc5ok:q-multi-1').textContent).toContain(
+        '子任务已处理',
+      )
+      expect(screen.getByTestId('resolved-card-dec:k9m2p4v8x1q0:ap-1').textContent).toContain(
+        'Host 已批复',
+      )
+    })
   })
 })

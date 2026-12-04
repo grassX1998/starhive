@@ -101,4 +101,114 @@ describe('hostAgent.v1 protocol', () => {
     })
     expect(proposal.status).toBe('pending')
   })
+
+  it('validates hostAgent.send image attachments, reasoning_delta, and summary previewText', () => {
+    // 1. 纯图片（空文案）允许发送
+    const imageOnlyBroker = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'req-img-1',
+        op: 'hostAgent.send',
+        body: {
+          scope: { kind: 'project', projectPath: '/workspace/demo' },
+          text: '',
+          attachments: [
+            {
+              kind: 'image',
+              path: '/tmp/shot.png',
+              mimeType: 'image/png',
+            },
+          ],
+        },
+      }),
+    )
+    expect(imageOnlyBroker.ok).toBe(true)
+
+    const imageOnlyUi = parseUiFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'req-img-2',
+        op: 'hostAgent.send',
+        body: {
+          deviceId: 'dev-1',
+          scope: { kind: 'device' },
+          text: '   ',
+          attachments: [
+            {
+              kind: 'image',
+              path: '/tmp/shot.png',
+              mimeType: 'image/png',
+            },
+          ],
+        },
+      }),
+    )
+    expect(imageOnlyUi.ok).toBe(true)
+
+    // 2. 空文案且无图片拒绝
+    const emptyBoth = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'req-empty',
+        op: 'hostAgent.send',
+        body: {
+          scope: { kind: 'device' },
+          text: '   ',
+        },
+      }),
+    )
+    expect(emptyBoth.ok).toBe(false)
+
+    // 3. reasoning_delta 与 summary_updated.previewText 均合法
+    const reasoningEvt = parseBrokerFrame(
+      JSON.stringify({
+        t: 'evt',
+        op: 'hostAgent.event',
+        body: {
+          hostId: 'project:demo',
+          scope: { kind: 'project', projectPath: '/workspace/demo' },
+          event: { type: 'reasoning_delta', delta: '先排查 CI 失败原因' },
+        },
+      }),
+    )
+    expect(reasoningEvt.ok).toBe(true)
+
+    const summaryEvt = parseBrokerFrame(
+      JSON.stringify({
+        t: 'evt',
+        op: 'hostAgent.event',
+        body: {
+          hostId: 'project:demo',
+          scope: { kind: 'project', projectPath: '/workspace/demo' },
+          event: {
+            type: 'summary_updated',
+            summary: {
+              hostId: 'project:demo',
+              scope: { kind: 'project', projectPath: '/workspace/demo' },
+              title: 'demo Host Agent',
+              turnState: 'idle',
+              modelSelection: {},
+              lastSeq: 5,
+              pendingDecisionsCount: 1,
+              pendingProposalsCount: 0,
+              activeTasksCount: 1,
+              enabledCronsCount: 0,
+              compression: {
+                estimatedTokens: 0,
+                softBudgetTokens: 80000,
+                hardBudgetTokens: 120000,
+                compressedSpans: 0,
+                prunedToolResults: 0,
+                archiveDigestCount: 0,
+                memoryBytes: 0,
+              },
+              previewText: '等待你确认权限审批',
+              updatedAt: '2026-12-03T10:00:00.000Z',
+            },
+          },
+        },
+      }),
+    )
+    expect(summaryEvt.ok).toBe(true)
+  })
 })

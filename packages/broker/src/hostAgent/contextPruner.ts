@@ -9,7 +9,7 @@ import {
   safeSliceChars,
   type CompressionSpan,
 } from './store.js'
-import type { LlmMessage } from './types.js'
+import type { LlmImageBlock, LlmMessage } from './types.js'
 
 const SNAPSHOT_TOOL_NAMES = new Set([
   'list_tasks',
@@ -36,6 +36,7 @@ export interface PruneContextInput {
   transcript: readonly HostAgentTranscriptEntry[]
   compressions: readonly CompressionSpan[]
   liveTailMessage: string
+  liveTailImages?: readonly LlmImageBlock[]
   /** 可选：仅包含 seq <= maxHistorySeq 的历史记录，防止并发排队消息提前混入当前轮上下文。 */
   maxHistorySeq?: number
   /** 可选：排除已写入 transcript 的当前轮消息 seq，避免与 liveTailMessage 重复发送。 */
@@ -271,6 +272,8 @@ function coalesceAlternatingMessages(messages: readonly LlmMessage[]): LlmMessag
     const prev = out[out.length - 1]
     if (prev !== undefined && prev.role === 'user' && msg.role === 'user') {
       prev.content = `${prev.content}\n\n${msg.content}`
+      const mergedImages = [...(prev.images ?? []), ...(msg.images ?? [])]
+      if (mergedImages.length > 0) prev.images = mergedImages
       continue
     }
     if (
@@ -428,14 +431,10 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     const turnsAgo = Math.max(1, totalTurns + 1 - (turnIndexBySeq.get(entry.seq) ?? totalTurns))
 
     if (entry.kind === 'user') {
-      chunks.push(
-        makeChunk(
-          entry.seq,
-          entry.seq,
-          [{ role: 'user', content: clampSingleText(entry.text, MAX_SINGLE_MESSAGE_CHARS) }],
-          false,
-        ),
-      )
+      const imgCount = entry.attachments?.filter(a => a.kind === 'image').length ?? 0
+      const prefix = imgCount > 0 ? `[用户附带 ${imgCount} 张图片]\n` : ''
+      const content = `${prefix}${clampSingleText(entry.text, MAX_SINGLE_MESSAGE_CHARS)}`.trim()
+      chunks.push(makeChunk(entry.seq, entry.seq, [{ role: 'user', content }], false))
     } else if (entry.kind === 'system_event') {
       const content =
         turnsAgo >= SNAPSHOT_TTL_TURNS + 1
@@ -484,7 +483,13 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   const systemTokens = estimateTokens(input.systemPrefix)
   const maxTailTokens = Math.max(512, hardBudget - systemTokens - HARD_DROP_NOTICE_TOKENS_RESERVE)
   const boundedTailText = clampTextToTokenBudget(input.liveTailMessage, maxTailTokens)
-  const tailMessage: LlmMessage = { role: 'user', content: boundedTailText }
+  const tailMessage: LlmMessage = {
+    role: 'user',
+    content: boundedTailText,
+    ...(input.liveTailImages !== undefined && input.liveTailImages.length > 0
+      ? { images: input.liveTailImages }
+      : {}),
+  }
   const tailTokens = estimateLlmMessageTokens(tailMessage)
 
   let historyTokens = activeChunks.reduce((sum, c) => sum + c.tokens, 0)

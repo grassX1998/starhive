@@ -101,10 +101,12 @@ function makeSession(): HostAgentSessionState {
     memoryDraft: '优先保证单测通过',
     setMemoryDraft: vi.fn(),
     streamingText: '',
+    streamingReasoning: '',
     liveTools: [],
     loading: false,
     busyAction: false,
     errorMsg: null,
+    clearError: vi.fn(),
     unsupported: false,
     reloadAll: vi.fn(async () => undefined),
     runAction: vi.fn(async fn => {

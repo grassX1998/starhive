@@ -5,6 +5,7 @@ import {
 } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
+import { MarkdownView } from '../chat/MarkdownView'
 import styles from './HostWorkspace.module.css'
 
 export interface HostGovernancePanelProps {
@@ -114,9 +115,11 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
             </span>
           </div>
           <div className={styles.memPreview}>
-            {props.memoryDraft.trim().length > 0
-              ? props.memoryDraft
-              : '尚未配置项目长期记忆。可记录架构约定、代码规范红线与协作偏好。'}
+            {props.memoryDraft.trim().length > 0 ? (
+              <MarkdownView text={props.memoryDraft} />
+            ) : (
+              '尚未配置项目长期记忆。可记录架构约定、代码规范红线与协作偏好。'
+            )}
           </div>
           <div style={{ padding: '8px 10px', display: 'flex', justifyContent: 'flex-end' }}>
             <button

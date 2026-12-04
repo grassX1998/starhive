@@ -1,4 +1,5 @@
 import type {
+  ChatAttachment,
   CronJob,
   HostAgentModelSelection,
   HostAgentScope,
@@ -10,6 +11,7 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { loadHostImageBlocks } from './attachments.js'
 import {
   buildDeterministicSpanSummary,
   buildPrunedLlmMessages,
@@ -61,11 +63,12 @@ export async function executeHostTurn(
     scope: HostAgentScope
     origin: HostTurnOrigin
     payloadText: string
+    attachments?: readonly ChatAttachment[]
     currentSeq: number
     parentSignal?: AbortSignal
   },
 ): Promise<{ ok: boolean; text: string }> {
-  const { hostId, scope, origin, payloadText, currentSeq, parentSignal } = input
+  const { hostId, scope, origin, payloadText, attachments, currentSeq, parentSignal } = input
   if (deps.isStopped()) return { ok: false, text: 'HostAgentManager 已停止' }
 
   const meta = deps.ensureMeta(scope)
@@ -106,7 +109,17 @@ export async function executeHostTurn(
       pendingProposals: deps.proposals.list(hostId, 'pending') as HostProposal[],
       crons: deps.listCrons(scope),
     })
-    const liveTailMessage = attachLiveBoardToPayload(boardText, payloadText)
+    const { blocks: liveTailImages, missingNotes } = await loadHostImageBlocks(attachments)
+    const effectivePayload = [
+      payloadText.trim(),
+      ...missingNotes,
+      payloadText.trim().length === 0 && liveTailImages.length > 0
+        ? '（请结合附带图片分析并答复）'
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n')
+    const liveTailMessage = attachLiveBoardToPayload(boardText, effectivePayload)
 
     const excludeSeqs = new Set<number>(deps.getPendingSeqs?.(hostId) ?? [])
     excludeSeqs.add(currentSeq)
@@ -117,6 +130,7 @@ export async function executeHostTurn(
       compressions,
       excludeSeqs,
       liveTailMessage,
+      ...(liveTailImages.length > 0 ? { liveTailImages } : {}),
       archiveDigestCount: digests.length,
       memoryBytes: Buffer.byteLength(memory, 'utf8'),
       ...(meta.compression.lastCompressedAt !== undefined
@@ -138,6 +152,7 @@ export async function executeHostTurn(
       ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
       hooks: {
         onTextDelta: delta => deps.emit(hostId, scope, { type: 'text_delta', delta }),
+        onReasoningDelta: delta => deps.emit(hostId, scope, { type: 'reasoning_delta', delta }),
         onToolStart: (callId, name, inputJson) =>
           deps.emit(hostId, scope, { type: 'tool_start', callId, name, inputJson }),
         onToolEnd: (callId, name, outputText, isError) =>
@@ -155,6 +170,9 @@ export async function executeHostTurn(
       at: deps.now().toISOString(),
       kind: 'assistant',
       text: loopRes.text || (loopRes.aborted ? '（已中止）' : '（已完成）'),
+      ...(loopRes.reasoning !== undefined && loopRes.reasoning.length > 0
+        ? { reasoning: loopRes.reasoning }
+        : {}),
       ...(loopRes.toolCalls.length > 0 ? { toolCalls: loopRes.toolCalls } : {}),
       usage: loopRes.usage,
       origin,
