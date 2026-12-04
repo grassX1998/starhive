@@ -6,6 +6,7 @@ import {
   hasEnginesV2,
   hasHostAgentQueueV1,
   hasHostAgentV1,
+  hasHostAgentV2,
   hasMeshV1,
   hasScmV1,
   hasTasksV1,
@@ -14,6 +15,7 @@ import {
   projectDeviceSummaryWithoutEngineAuth,
   projectDeviceSummaryWithoutMesh,
   projectDeviceSummaryWithoutSystemEngines,
+  projectHostAgentEventWithoutV2,
   projectLegacyDeviceStatusBody,
   projectLegacyDeviceSummary,
   projectUiEnginesStatusBodyWithoutAuth,
@@ -326,7 +328,10 @@ export class MeshUiHub {
     for (const conn of this.connections) {
       if (!hasHostAgentV1(conn.features) || !this.subscribes(conn, deviceId)) continue
       if (body.event.type === 'queue' && !hasHostAgentQueueV1(conn.features)) continue
-      this.sendEvent(conn, 'hostAgent.event', { deviceId, ...body })
+      const projected = hasHostAgentV2(conn.features)
+        ? body
+        : projectHostAgentEventWithoutV2(body)
+      this.sendEvent(conn, 'hostAgent.event', { deviceId, ...projected })
     }
   }
 

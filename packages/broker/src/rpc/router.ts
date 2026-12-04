@@ -5,6 +5,7 @@ import {
   hasEnginesV2,
   hasHostAgentQueueV1,
   hasHostAgentV1,
+  hasHostAgentV2,
   hasScmV1,
   hasSubtasksV1,
   hasTasksV1,
@@ -15,6 +16,7 @@ import {
   projectChatEventWithoutLazy,
   projectChatFrameToV2,
   projectEnginesForNegotiated,
+  projectHostAgentRpcResultWithoutV2,
   projectSessionsWithoutSystemEngines,
   protocolError,
   stripHostAgentSubscribeQueue,
@@ -618,9 +620,13 @@ export async function dispatchBrokerRequest(
         }
         if (isHostAgentQueueV1Request(frame.op, frame.body) && !hasHostAgentQueueV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.queue.v1 negotiation`)
         const res = await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
-        return frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(ctx.negotiated)
-          ? stripHostAgentSubscribeQueue(res as { queue?: unknown })
-          : res
+        let projected: unknown = hasHostAgentV2(ctx.negotiated)
+          ? res
+          : projectHostAgentRpcResultWithoutV2(frame.op, res)
+        if (frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(ctx.negotiated)) {
+          projected = stripHostAgentSubscribeQueue(projected as { queue?: unknown })
+        }
+        return projected
       }
       throw new BrokerRequestError('BAD_REQUEST', `unsupported broker op: ${frame.op}`)
   }

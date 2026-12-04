@@ -74,14 +74,22 @@ export const hostAgentTaskDigestSchema = z
     engine: engineNameSchema,
     projectPath: filePathSchema,
     turnState: z.string().max(32),
+    /** 当前运行中的子 Agent 数量（hostAgent.v2，未协商旧端按需剥离）。 */
+    runningSubagents: z.number().int().nonnegative().optional(),
+    /** 当前运行中的后台任务数量（hostAgent.v2，未协商旧端按需剥离）。 */
+    runningBgTasks: z.number().int().nonnegative().optional(),
     branch: z.string().max(200).optional(),
     workspaceMode: z.enum(['worktree', 'inplace', 'copy']).optional(),
     vcsKind: z.enum(['git-remote', 'git-local', 'git-empty', 'non-git']).optional(),
     mergedLocally: z.boolean().optional(),
     prNumber: z.number().int().positive().optional(),
     prState: z.string().max(32).optional(),
+    /** 关联 PR 是否处于草稿态（hostAgent.v2，未协商旧端按需剥离）。 */
+    prDraft: z.boolean().optional(),
     ciState: z.string().max(32).optional(),
     deliveryPhase: z.string().max(64).optional(),
+    /** 是否启用了自动合并（hostAgent.v2，未协商旧端按需剥离）。 */
+    autoMerge: z.boolean().optional(),
     blockedKind: z.enum(['question', 'approval']).optional(),
     blockedSummary: z.string().max(500).optional(),
     updatedAt: timestampSchema,
@@ -89,6 +97,28 @@ export const hostAgentTaskDigestSchema = z
   .strict()
 
 export type HostAgentTaskDigest = z.infer<typeof hostAgentTaskDigestSchema>
+
+/** 对未协商 `hostAgent.v2` 的旧端剥离新增任务摘要字段，兼容严格 `.strict()` 校验。 */
+export function projectHostAgentTaskDigestWithoutV2(
+  digest: HostAgentTaskDigest,
+): HostAgentTaskDigest {
+  if (
+    digest.runningSubagents === undefined &&
+    digest.runningBgTasks === undefined &&
+    digest.prDraft === undefined &&
+    digest.autoMerge === undefined
+  ) {
+    return digest
+  }
+  const {
+    runningSubagents: _runningSubagents,
+    runningBgTasks: _runningBgTasks,
+    prDraft: _prDraft,
+    autoMerge: _autoMerge,
+    ...rest
+  } = digest
+  return rest
+}
 
 export const hostAgentQuestionOptionSchema = z
   .object({
@@ -187,6 +217,19 @@ export const hostAgentStateBoardSchema = z
   .strict()
 
 export type HostAgentStateBoard = z.infer<typeof hostAgentStateBoardSchema>
+
+/** 对未协商 `hostAgent.v2` 的旧端剥离状态板中的 v2 任务摘要字段。 */
+export function projectHostAgentStateBoardWithoutV2(
+  board: HostAgentStateBoard,
+): HostAgentStateBoard {
+  let changed = false
+  const activeTasks = board.activeTasks.map(task => {
+    const projected = projectHostAgentTaskDigestWithoutV2(task)
+    if (projected !== task) changed = true
+    return projected
+  })
+  return changed ? { ...board, activeTasks } : board
+}
 
 export const hostAgentCompressionStatsSchema = z
   .object({

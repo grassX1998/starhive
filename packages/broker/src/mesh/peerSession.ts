@@ -5,10 +5,12 @@ import {
   hasEnginesV2,
   hasHostAgentQueueV1,
   hasHostAgentV1,
+  hasHostAgentV2,
   hasMeshV1,
   hasScmV1,
   hasTasksV1,
   projectEnginesForNegotiated,
+  projectHostAgentEventWithoutV2,
   type BrokerEvtBody,
   type BrokerEvtOp,
   type BrokerFeature,
@@ -382,7 +384,10 @@ export class DeviceRuntime {
     for (const session of this.sessions) {
       if (session.isClosed || !hasHostAgentV1(session.negotiated)) continue
       if (body.event.type === 'queue' && !hasHostAgentQueueV1(session.negotiated)) continue
-      if (session.sendEvent('hostAgent.event', body)) delivered = true
+      const projected = hasHostAgentV2(session.negotiated)
+        ? body
+        : projectHostAgentEventWithoutV2(body)
+      if (session.sendEvent('hostAgent.event', projected)) delivered = true
     }
     return delivered
   }

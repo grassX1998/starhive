@@ -180,6 +180,10 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     notifyChatsChanged()
   }
 
+  function isHostAlive(chatId: string): boolean {
+    return runtimes.get(chatId)?.connected ?? false
+  }
+
   return {
     start: hostPool.start,
     stop: hostPool.stop,
@@ -187,6 +191,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     onAgentConfigApplied: hostPool.onAgentConfigApplied,
     hasRunningChatInCheckout,
     syncWorktreeBranch,
+    isHostAlive,
     invalidateChatSummary,
     attachSubtaskLink: subtaskHandlers.attachSubtaskLink,
     updateSubtaskLinkSnapshot: subtaskHandlers.updateSubtaskLinkSnapshot,

@@ -5,6 +5,7 @@ import {
   hasHostAgentQueueV1,
   hasHostAgentRetryV1,
   hasHostAgentV1,
+  hasHostAgentV2,
   hasImageAttachment,
   hasScmV1,
   hasTasksV1,
@@ -18,6 +19,7 @@ import {
   isTasksV1OnlyOp,
   isTasksV2OnlyOp,
   projectChatListResponseWithoutSystemEngines,
+  projectHostAgentRpcResultWithoutV2,
   protocolError,
   stripHostAgentSubscribeQueue,
   type BrokerReqOp,
@@ -442,10 +444,15 @@ async function handleForwardedOp(
     }
     return childResult as UiResBody<typeof frame.op>
   }
-  if (frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(conn.features)) {
-    return stripHostAgentSubscribeQueue(
-      result as { queue?: unknown },
-    ) as UiResBody<typeof frame.op>
+  let projected: unknown = result
+  if (
+    (frame.op === 'hostAgent.get' || frame.op === 'hostAgent.subscribe') &&
+    !hasHostAgentV2(conn.features)
+  ) {
+    projected = projectHostAgentRpcResultWithoutV2(frame.op, projected)
   }
-  return result as UiResBody<typeof frame.op>
+  if (frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(conn.features)) {
+    projected = stripHostAgentSubscribeQueue(projected as { queue?: unknown })
+  }
+  return projected as UiResBody<typeof frame.op>
 }

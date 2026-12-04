@@ -298,4 +298,137 @@ describe('HostWorkspaceRightPane', () => {
     fireEvent.click(screen.getByTestId('host-canvas-back-overview'))
     expect(onCanvasTabChange).toHaveBeenLastCalledWith('overview')
   })
+
+  it('活跃任务面板正确拆分主执行态与次级 CI 标签，展示子任务运行中、自动合并中并过滤无 PR 历史 CI 误报', () => {
+    const session = makeSession()
+    session.board = {
+      generatedAt: '2026-12-04T06:30:00.000Z',
+      scope: SCOPE,
+      activeTasks: [
+        {
+          chatId: 't-nopr-ci',
+          title: '刚切分支未建 PR',
+          engine: 'claude',
+          projectPath: '/workspace/starhive',
+          turnState: 'idle',
+          branch: 'task/fresh',
+          ciState: 'failed',
+          updatedAt: '2026-12-04T06:29:00.000Z',
+        },
+        {
+          chatId: 't-run-ci',
+          title: '修复 CI 中的任务',
+          engine: 'codex',
+          projectPath: '/workspace/starhive',
+          turnState: 'running',
+          branch: 'task/fix-ci',
+          prNumber: 42,
+          prState: 'open',
+          ciState: 'failed',
+          updatedAt: '2026-12-04T06:28:00.000Z',
+        },
+        {
+          chatId: 't-sub',
+          title: '后台子任务运行态',
+          engine: 'agy',
+          projectPath: '/workspace/starhive',
+          turnState: 'idle',
+          runningSubagents: 2,
+          runningBgTasks: 1,
+          updatedAt: '2026-12-04T06:27:00.000Z',
+        },
+        {
+          chatId: 't-automerge',
+          title: 'PR 自动合并中任务',
+          engine: 'claude',
+          projectPath: '/workspace/starhive',
+          turnState: 'idle',
+          branch: 'task/auto-merge',
+          prNumber: 99,
+          prState: 'open',
+          ciState: 'running',
+          deliveryPhase: 'watching',
+          autoMerge: true,
+          updatedAt: '2026-12-04T06:26:00.000Z',
+        },
+        {
+          chatId: 't-draft',
+          title: 'Draft PR 不算自动合并',
+          engine: 'claude',
+          projectPath: '/workspace/starhive',
+          turnState: 'idle',
+          branch: 'task/draft',
+          prNumber: 100,
+          prState: 'open',
+          prDraft: true,
+          deliveryPhase: 'watching',
+          autoMerge: true,
+          updatedAt: '2026-12-04T06:25:00.000Z',
+        },
+      ],
+      pendingDecisions: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+
+    render(
+      <HostWorkspaceRightPane
+        projectName="starhive"
+        deviceId="dev-1"
+        scope={SCOPE}
+        connection={null}
+        ready
+        session={session}
+        sideTab="control"
+        canvasTab="overview"
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={vi.fn()}
+        onCanvasTabChange={vi.fn()}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 1) 运行中 + 开放 PR CI 失败：主徽章为「运行中」，次级标签展示「CI 失败」
+    expect(screen.getByTestId('host-control-task-primary-t-run-ci').textContent).toBe('运行中')
+    expect(screen.getByTestId('host-control-task-ci-t-run-ci').textContent).toBe('CI 失败')
+
+    // 2) 主 Turn idle + 后台子任务：展示「子任务运行中 (3)」
+    expect(screen.getByTestId('host-control-task-primary-t-sub').textContent).toBe('子任务运行中 (3)')
+
+    // 3) PR 自动合并中：展示「自动合并中」，且 Draft PR 降为「空闲」
+    expect(screen.getByTestId('host-control-task-primary-t-automerge').textContent).toBe('自动合并中')
+    expect(screen.getByTestId('host-control-task-primary-t-draft').textContent).toBe('空闲')
+
+    // 4) 无 PR 历史 CI 失败：主徽章为「空闲」，绝不展示 CI 失败标签，且排在运行/子任务/自动合并之后
+    expect(screen.getByTestId('host-control-task-primary-t-nopr-ci').textContent).toBe('空闲')
+    expect(screen.queryByTestId('host-control-task-ci-t-nopr-ci')).toBeNull()
+
+    const rows = Array.from(
+      screen.getByTestId('host-control-panel').querySelectorAll('[data-testid^="host-control-task-t-"]'),
+    ).map(el => el.getAttribute('data-testid'))
+    expect(rows).toEqual([
+      'host-control-task-t-run-ci',
+      'host-control-task-t-sub',
+      'host-control-task-t-automerge',
+      'host-control-task-t-nopr-ci',
+      'host-control-task-t-draft',
+    ])
+
+    // 5) 点击「运行」KPI：包含运行中、子任务运行中与自动合并中（共 3 项）
+    fireEvent.click(screen.getByRole('button', { name: /3\s*运行/ }))
+    const filteredRows = Array.from(
+      screen.getByTestId('host-control-panel').querySelectorAll('[data-testid^="host-control-task-t-"]'),
+    ).map(el => el.getAttribute('data-testid'))
+    expect(filteredRows).toEqual([
+      'host-control-task-t-run-ci',
+      'host-control-task-t-sub',
+      'host-control-task-t-automerge',
+    ])
+  })
 })

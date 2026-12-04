@@ -8,7 +8,7 @@ const HOST_V1 = ['chat.v3', 'tasks.v1', 'hostAgent.v1']
 function makeCtx(negotiated: string[]) {
   const dispatch = vi.fn(async (op: string) =>
     op === 'hostAgent.subscribe'
-      ? { hostId: 'device:self', summary: {}, board: {}, entries: [], queue: [] }
+      ? { hostId: 'device:self', summary: {}, board: { activeTasks: [] }, entries: [], queue: [] }
       : { hostId: 'device:self', items: [] },
   )
   const ctx = { negotiated, hostAgent: { dispatch } } as unknown as BrokerDispatchContext

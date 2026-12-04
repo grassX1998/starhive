@@ -127,6 +127,8 @@ export interface ChatManager {
   hasRunningChatInCheckout(checkoutRoot: string): Promise<boolean>
   /** 外部 git 切分支后对账更新对应 Task 的 worktree.branch。 */
   syncWorktreeBranch(worktreePath: string, branch: string | null): Promise<void>
+  /** 检查指定对话的 agent-host 是否处于存活连接状态（用于后台任务计数防幽灵态）。 */
+  isHostAlive?(chatId: string): boolean
   /** scm.v1 / Phase 3：远端 PR/CI 状态更新后刷新摘要缓存并通知列表变更。 */
   invalidateChatSummary?(chatId: string): void
   /** subtasks.v1：把跨项目 Subtask 出边安全写入父 Task 的 meta.json。 */

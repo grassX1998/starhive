@@ -126,6 +126,17 @@ export function renderLayer2LiveStateBoard(input: {
       const wsMode = t.workspaceMode ?? (t.branch !== undefined ? 'worktree' : 'inplace')
       const isNonGit = wsMode !== 'worktree' || t.vcsKind === 'non-git'
       const isLocalGit = !isNonGit && t.vcsKind === 'git-local'
+      const bgTotal = (t.runningSubagents ?? 0) + (t.runningBgTasks ?? 0)
+      const turnLabel =
+        t.turnState !== 'running' && bgTotal > 0
+          ? `${t.turnState}(子任务运行中:${bgTotal})`
+          : bgTotal > 0
+            ? `${t.turnState}(含子任务:${bgTotal})`
+            : t.turnState
+      const prLabel =
+        t.prNumber !== undefined
+          ? `PR#${t.prNumber}(${t.prDraft === true ? 'draft' : (t.prState ?? '?')}${t.autoMerge === true && t.prState !== 'merged' && t.prDraft !== true ? ',自动合并中' : ''})`
+          : '无PR'
       const statusTag = isNonGit
         ? wsMode === 'copy'
           ? '非Git·副本隔离'
@@ -134,10 +145,11 @@ export function renderLayer2LiveStateBoard(input: {
           ? t.mergedLocally === true
             ? '本地Git(已合入，可归档)'
             : '本地Git(待本地合并)'
-          : t.prNumber !== undefined
-            ? `PR#${t.prNumber}(${t.prState ?? '?'})`
-            : '无PR'
-      const ci = !isNonGit && !isLocalGit && t.ciState !== undefined ? `CI:${t.ciState}` : ''
+          : prLabel
+      const ci =
+        !isNonGit && !isLocalGit && t.prNumber !== undefined && t.ciState !== undefined
+          ? `CI:${t.ciState}`
+          : ''
       const blocked =
         t.blockedKind !== undefined
           ? ` ⚠️阻塞[${t.blockedKind}]: ${oneLine(t.blockedSummary ?? '', 140)}`
@@ -151,7 +163,7 @@ export function renderLayer2LiveStateBoard(input: {
               : ' [主目录]'
             : ''
       lines.push(
-        `- ${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${t.turnState} | ${statusTag} ${ci}${blocked}`.trim(),
+        `- ${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${turnLabel} | ${statusTag} ${ci}${blocked}`.trim(),
       )
     }
     if (board.activeTasks.length > 30) {
