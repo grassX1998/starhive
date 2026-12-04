@@ -1,36 +1,22 @@
-import { ChatSummaryChangeTracker } from '@starhive/protocol'
-import type {
-  BrokerEvtBody,
-  ChatAttachment,
-  CronJob,
-  HostAgentCompressResponse,
-  HostAgentConfigureResponse,
-  HostAgentConfirmationDismissResponse,
-  HostAgentGetResponse,
-  HostAgentHistoryResponse,
-  HostAgentListResponse,
-  HostAgentModelOption,
-  HostAgentModelSelection,
-  HostAgentProposalApproveResponse,
-  HostAgentProposalRejectResponse,
-  HostAgentProposalsListResponse,
-  HostAgentReplyContext,
-  HostAgentRetryResponse,
-  HostAgentScope,
-  HostAgentSendResponse,
-  HostAgentStateBoard,
-  HostAgentStreamEvent,
-  HostAgentSubscribeResponse,
-  HostAgentSummary,
-  HostAgentTurnState,
-  HostProposal,
-  TaskRemoteStatus,
+import {
+  ChatSummaryChangeTracker,
+  type BrokerEvtBody, type ChatAttachment, type CronJob,
+  type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentConfirmationDismissResponse,
+  type HostAgentGetResponse, type HostAgentHistoryResponse, type HostAgentListResponse,
+  type HostAgentModelOption, type HostAgentModelSelection,
+  type HostAgentProposalApproveResponse, type HostAgentProposalRejectResponse, type HostAgentProposalsListResponse,
+  type HostAgentReplyContext, type HostAgentRetryResponse, type HostAgentScope,
+  type HostAgentSendResponse, type HostAgentStateBoard, type HostAgentStreamEvent,
+  type HostAgentSubscribeResponse, type HostAgentSummary, type HostAgentTurnState,
+  type HostProposal, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import { silentLogger, type Logger } from '../log.js'
+import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { validateHostAttachments } from './attachments.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
@@ -80,10 +66,15 @@ export type { HostCronBridge }
 
 export interface HostAgentManagerOptions {
   brokerRoot: string
+  homeDir?: string
+  extraAllowedProjectRoots?: readonly string[]
   hostname?: string
   getChat: () => ChatManager | null
   getGit?: () => GitManager | undefined
   listManagedProjects: () => string[]
+  localProjects?: LocalProjectsStore | null
+  getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
+  onAgentConfigChanged?: (rev: number) => void
   listLlmModels: () => HostAgentModelOption[]
   resolveLlmRoute: (
     selection?: HostAgentModelSelection,
@@ -518,10 +509,19 @@ export class HostAgentManager {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
     onTaskArchived?: (chatId: string) => void
   }): HostToolsBackend {
+    const o = this.options
     return buildDeviceToolsBackend(
       {
         ...this.helperDeps(),
-        getCronBridge: () => this.options.getCronBridge?.() ?? null,
+        brokerRoot: o.brokerRoot,
+        ...(o.homeDir !== undefined ? { homeDir: o.homeDir } : {}),
+        ...(o.extraAllowedProjectRoots !== undefined ? { extraAllowedProjectRoots: o.extraAllowedProjectRoots } : {}),
+        localProjects: o.localProjects ?? null,
+        ...(o.getGit !== undefined ? { getGit: o.getGit } : {}),
+        ...(o.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: o.getWorkspaceAgentConfig } : {}),
+        ...(o.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: o.onAgentConfigChanged } : {}),
+        onProjectRegistered: () => this.broadcastDeviceState(),
+        getCronBridge: () => o.getCronBridge?.() ?? null,
         approveProposal: input => this.approveProposal(input),
         rejectProposal: input => this.rejectProposal(input),
         configureAgent: input => this.configureAgent(input),

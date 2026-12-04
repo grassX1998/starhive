@@ -109,6 +109,8 @@ export interface CreateBrokerServicesParams {
   hostname?: string
   root: string | null
   localProjects?: LocalProjectsStore | null
+  getWorkspaceAgentConfig?: () => import('../agentConfig/workspaceSync.js').WorkspaceAgentConfigService | null
+  onAgentConfigChanged?: (rev: number) => void
   getMeshPeerPool?: () => MeshSubtaskPeerPool | null
   /** Zero-Hub：优先从本机 WorkspaceBlobStore 读取内容寻址 blob，脱离 Hub blobGet。 */
   getWorkspaceBlob?: (sha256: string) => Buffer | undefined
@@ -608,8 +610,10 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   subtaskIpcRef = subtaskIpc
 
   const hostBundle = root === null ? null : createBrokerHostAgentAndCron({
-    root, getChat: () => chatRef, git, agentConfig, logger,
+    root, homeDir: params.home, getChat: () => chatRef, git, agentConfig, logger,
     localProjects: params.localProjects ?? null, getNegotiated: params.getNegotiated, sendEvent: params.sendEvent,
+    ...(params.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: params.getWorkspaceAgentConfig } : {}),
+    ...(params.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: params.onAgentConfigChanged } : {}),
     ...(params.hostname !== undefined ? { hostname: params.hostname } : {}),
     ...(params.onFanoutHostAgentEvent !== undefined ? { onFanoutHostAgentEvent: params.onFanoutHostAgentEvent } : {}),
   })

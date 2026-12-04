@@ -138,6 +138,14 @@ export class WorkspaceAgentConfigService {
     this.fetchSessions = new SkillFetchSessionStore({ now: () => this.now().getTime() })
   }
 
+  canWrite(): boolean {
+    return this.workspace.isTrusted
+  }
+
+  get deviceId(): string {
+    return this.workspace.deviceId
+  }
+
   private assertCanWrite(): void {
     if (!this.workspace.isTrusted) {
       throw new BrokerRequestError(

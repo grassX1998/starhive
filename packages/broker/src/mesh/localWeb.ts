@@ -320,6 +320,10 @@ export class LocalWebService implements WebConfigController {
     this.uiHub.chatsChanged(this.options.selfDeviceId)
   }
 
+  notifyAgentConfigChanged(rev: number): void {
+    this.uiHub.agentConfigChanged(rev)
+  }
+
   private enqueueOp<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.opChain.then(fn, fn)
     this.opChain = run.then(

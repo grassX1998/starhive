@@ -19,6 +19,9 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import type { GitManager } from '../git/runner.js'
+import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { buildDeterministicSpanSummary, buildPrunedLlmMessages, mergeCompressionSpan } from './contextPruner.js'
@@ -522,12 +525,20 @@ export async function buildDrainedSteerResult(drained: {
 
 export function buildDeviceToolsBackend(
   deps: {
+    brokerRoot: string
+    homeDir?: string
+    extraAllowedProjectRoots?: readonly string[]
     store: HostAgentStore
     proposals: ProposalStore
     confirmations: TaskConfirmationStore
     taskBridge: HostTaskBridge
     now: () => Date
     listManagedProjects: () => string[]
+    localProjects?: LocalProjectsStore | null
+    getGit?: () => GitManager | undefined
+    getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
+    onAgentConfigChanged?: (rev: number) => void
+    onProjectRegistered?: (projectPath: string) => Promise<void> | void
     getCronBridge: () => {
       list: (scope?: HostAgentScope) => { jobs: CronJob[]; recentRuns: unknown[] }
       upsert: (input: never, callerScope?: HostAgentScope) => CronJob
@@ -562,12 +573,28 @@ export function buildDeviceToolsBackend(
   },
 ): HostToolsBackend {
   return createHostToolsBackend({
+    brokerRoot: deps.brokerRoot,
+    ...(deps.homeDir !== undefined ? { homeDir: deps.homeDir } : {}),
+    ...(deps.extraAllowedProjectRoots !== undefined
+      ? { extraAllowedProjectRoots: deps.extraAllowedProjectRoots }
+      : {}),
     store: deps.store,
     proposals: deps.proposals,
     confirmations: deps.confirmations,
     taskBridge: deps.taskBridge,
     now: deps.now,
     listManagedProjects: deps.listManagedProjects,
+    localProjects: deps.localProjects ?? null,
+    ...(deps.getGit !== undefined ? { getGit: deps.getGit } : {}),
+    ...(deps.getWorkspaceAgentConfig !== undefined
+      ? { getWorkspaceAgentConfig: deps.getWorkspaceAgentConfig }
+      : {}),
+    ...(deps.onAgentConfigChanged !== undefined
+      ? { onAgentConfigChanged: deps.onAgentConfigChanged }
+      : {}),
+    ...(deps.onProjectRegistered !== undefined
+      ? { onProjectRegistered: deps.onProjectRegistered }
+      : {}),
     getCronBridge: deps.getCronBridge as never,
     emit: deps.emit,
     approveProposal: deps.approveProposal,
