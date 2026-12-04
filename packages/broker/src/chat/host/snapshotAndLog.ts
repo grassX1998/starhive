@@ -125,6 +125,24 @@ export interface HostSnapshotContext {
  * 不会与自己的压缩（写快照 → 写 meta → 截断）交错，因此 manager 无需二次读盘。
  * 尾部事件超过 IPC 余量时改发快照（快照受消息预算约束，体积有界）。
  */
+/** 快照阶段等待 adapter.catalog() 的软上限：避免引擎忙碌或冷启动卡住 chat.subscribe 首屏。 */
+const SNAPSHOT_CATALOG_WAIT_MS = 250
+
+async function waitForCatalogSoft(ensureAdapterCatalog: () => Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      ensureAdapterCatalog().catch(() => undefined),
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, SNAPSHOT_CATALOG_WAIT_MS)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 export async function buildOpSnapshot(
   ctx: HostSnapshotContext,
   body: unknown,
@@ -137,7 +155,7 @@ export async function buildOpSnapshot(
       ? body.fromSeq
       : 0
   return ctx.runInWriteBarrier(async () => {
-    await ctx.ensureAdapterCatalog()
+    await waitForCatalogSoft(ctx.ensureAdapterCatalog)
     ctx.refreshStateMessageActions()
     const meta = ctx.getMeta()
     const state = ctx.getState()

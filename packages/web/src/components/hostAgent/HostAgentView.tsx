@@ -10,17 +10,18 @@ import type {
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
+import { useHostAgentChatController } from '../../chatCore'
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
-import { Icon } from '../../icons'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { readChatDraft, writeChatDraft } from '../../state/persistence'
 import { loadChatImagePreview, useChatImages } from '../chat/chatImages'
-import { ClusterDevicesPopover } from './ClusterDevicesPopover'
+import { UnifiedChatSurface } from '../chatSurface'
 import { DecisionDeck } from './DecisionDeck'
 import { HostAgentComposer } from './HostAgentComposer'
 import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
 import { HostAgentFilePreviewModal, useHostAgentFilePreview } from './HostAgentFilePreviewModal'
+import { HostAgentHeader } from './HostAgentHeader'
 import { HostAgentMessageList } from './HostAgentMessageList'
 import styles from './HostAgentView.module.css'
 import { PendingConfirmationsStrip } from './PendingConfirmationsStrip'
@@ -340,254 +341,265 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
       await state.reloadAll()
     }, '已跳过提问')
 
-  const baseDir = props.scope.kind === 'project' ? props.scope.projectPath : (props.focusedProjectPath ?? props.device?.home)
+  const baseDir =
+    props.scope.kind === 'project'
+      ? props.scope.projectPath
+      : (props.focusedProjectPath ?? props.device?.home)
   const preview = useHostAgentFilePreview({
     resetKey: viewKey,
     ...(props.onOpenFile !== undefined ? { externalOpenFile: props.onOpenFile } : {}),
     resolveBaseDir: () => baseDir,
   })
+  const hostController = useHostAgentChatController({
+    source: state,
+    online,
+    connectionOpen: props.connectionOpen,
+  })
 
   const inner = (
-    <>
-      <div
-        className={`${styles.header} ${props.variant === 'column' && props.sidebarVisible !== false ? styles.headerColumn : ''}`}
-      >
-        {props.variant === 'page' && props.sidebarVisible === false && props.onShowSidebar ? (
-          <button
-            type="button"
-            className="ib"
-            title="显示侧栏"
-            aria-label="显示侧栏"
-            onClick={props.onShowSidebar}
-          >
-            <Icon name="side" />
-          </button>
-        ) : null}
-
-        <div className={styles.headerTitle}>
-          <Icon name="agent" />
-          <span className={styles.headerName}>{props.title}</span>
-          <span className={styles.roleTag}>Host Agent</span>
-          {isRunning ? <span className={styles.runningDot} title="思考中" /> : null}
-        </div>
-
-        <div className={styles.headerActions}>
-          <ClusterDevicesPopover devices={state.board?.clusterDevices ?? []} />
-          <div className={styles.menuAnchor} ref={menuRef}>
-            <button type="button" className={styles.menuTrigger} aria-label="Host Agent 选项" aria-haspopup="menu" aria-expanded={menuOpen} disabled={!ready || state.unsupported} onClick={() => setMenuOpen(open => !open)}>
-              <span>···</span>
-              {enabledCronsCount > 0 ? <span className={styles.menuBadge} title={`${enabledCronsCount} 个定时任务启用中`}>{enabledCronsCount}</span> : null}
-            </button>
-            {menuOpen ? (
-              <div className={styles.popover} role="menu" data-testid="host-agent-menu">
-                <button type="button" role="menuitem" className={styles.popoverItem} onClick={() => { setMenuOpen(false); if (props.onOpenGovernance) props.onOpenGovernance('crons'); else setExtrasModal('crons') }}>
-                  <span>定时任务</span><span className={styles.popoverMeta}>{state.crons.length}</span>
-                </button>
-                <button type="button" role="menuitem" className={styles.popoverItem} onClick={() => { setMenuOpen(false); if (props.onOpenGovernance) props.onOpenGovernance('memory'); else setExtrasModal('memory') }}>
-                  <span>长期记忆 (memory.md)</span><span className={styles.popoverMeta}>{state.memoryDraft.trim().length > 0 ? '已配置' : '空'}</span>
-                </button>
-                {state.proposals.length > 0 ? (
-                  <button type="button" role="menuitem" className={styles.popoverItem} onClick={() => { setMenuOpen(false); setExtrasModal('proposals') }}>
-                    <span>全部提案</span><span className={styles.popoverMeta}>{state.proposals.length}</span>
-                  </button>
-                ) : null}
-                <div className={styles.popoverDivider} />
-                <button type="button" role="menuitem" className={styles.popoverItem} disabled={actionDisabled || isRunning} onClick={() => { setMenuOpen(false); handleCompress() }}>
-                  <span>压缩上下文</span>
-                  <span className={styles.popoverMeta}>
-                    {formatCompactTokens(state.summary?.compression.estimatedTokens ?? 0)} / {formatCompactTokens(state.summary?.compression.hardBudgetTokens ?? 24000)}
-                  </span>
-                </button>
-              </div>
-            ) : null}
-          </div>
-        </div>
-      </div>
-
-      {online && !state.unsupported ? (
-        <PendingConfirmationsStrip
-          confirmations={pendingConfirmations}
-          decisions={pendingDecisions}
-          {...(props.focusedProjectPath !== undefined
-            ? { focusedProjectPath: props.focusedProjectPath }
-            : {})}
-          disabled={decisionDisabled}
-          onFocusDecision={focusDecisionCard}
-          onLocateReport={seq => void reply.jumpToSeq(seq)}
-          onQuickReply={reply.startReply}
-          onDismiss={(chatId, targetDeviceId) => void state.dismissConfirmation(chatId, targetDeviceId)}
-          {...(props.onOpenTask !== undefined ? { onEnterTask: props.onOpenTask } : {})}
-        />
-      ) : null}
-
-      <div className={styles.messagesWrap}>
-        <div
-          ref={scroll.listRef}
-          className={styles.messages}
-          data-testid="host-agent-messages"
-          onScroll={scroll.handleScroll}
-        >
-          <HostAgentMessageList
-            title={props.title}
-            scopeKind={props.scope.kind}
-            {...(baseDir !== undefined ? { baseDir } : {})}
-            online={online}
-            {...(props.device?.hostname !== undefined ? { hostname: props.device.hostname } : {})}
-            deviceId={props.deviceId}
-            unsupported={state.unsupported}
-            loading={state.loading}
-            errorMsg={state.errorMsg}
-            hasMore={state.hasMore}
-            loadingOlder={state.loadingOlder}
-            entries={state.entries}
-            isRunning={isRunning}
-            ready={ready}
-            streamingText={state.streamingText}
-            streamingReasoning={state.streamingReasoning}
-            retryStatus={state.retryStatus}
-            liveTools={state.liveTools}
-            olderSentinelRef={scroll.olderSentinelRef}
-            onTriggerLoadOlder={scroll.triggerLoadOlder}
-            loadImage={loadImage}
-            onQuickPrompt={handleQuickPrompt}
-            onRetryFailedTurn={() => {
-              if (ready) void state.retryFailedTurn()
-            }}
-            retryingFailedTurn={state.retryingFailedTurn}
-            retryFailedTurnError={state.retryFailedTurnError}
-            {...(lastUserMessage !== undefined && !isRunning && ready
-              ? {
-                  onRetryLast: () =>
-                    void sendPayload(
-                      lastUserMessage.text,
-                      lastUserMessage.attachments ?? [],
-                      false,
-                    ),
-                }
-              : {})}
-            onDismissError={state.clearError}
-            {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
-            onOpenFile={(path, line) => preview.openFile(path, line)}
-            {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
-            {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
-            {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
-            {...(activeTaskIds !== undefined ? { activeTaskIds } : {})}
-            highlightedSeq={reply.highlightedSeq}
-            onReplyToEntry={reply.replyToEntry}
-            onJumpToSeq={seq => void reply.jumpToSeq(seq)}
-          />
-        </div>
-
-        {scroll.showJumpBottom ? (
-          <button
-            type="button"
-            className={styles.jumpBottom}
-            data-testid="host-agent-jump-bottom"
-            onClick={scroll.jumpToBottom}
-          >
-            <span aria-hidden="true">↓</span>
-            {scroll.unreadCount > 0 ? <span className={styles.unreadDot} /> : null}
-            <span>{scroll.unreadCount > 0 ? `${scroll.unreadCount} 条新消息` : '回到底部'}</span>
-          </button>
-        ) : null}
-      </div>
-
-      {online && !state.unsupported ? (
-        <div className={styles.inlineDock} data-testid="host-agent-inline-dock">
-          <DecisionDeck
-            key={viewKey}
-            decisions={pendingDecisions}
-            proposals={pendingProposals}
-            disabled={decisionDisabled}
-            wide={props.variant === 'page'}
-            {...(effectiveFocusedDecision !== undefined ? { focusedDecisionKey: effectiveFocusedDecision } : {})}
-            onAnswerApproval={handleAnswerApproval}
-            onAnswerQuestion={handleAnswerQuestion}
-            onCancelQuestion={handleCancelQuestion}
-            onApproveProposal={handleApproveProposal}
-            onRejectProposal={handleRejectProposal}
-            {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
-            {...(props.onInspectTask !== undefined ? { onInspectTask: props.onInspectTask } : {})}
-            {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
-            onAskHostAdvice={prefill => {
-              setDraftText(prefill)
-              window.setTimeout(() => composerRef.current?.focus(), 10)
-            }}
-          />
-        </div>
-      ) : null}
-
-      <HostAgentComposer
-        scopeKind={props.scope.kind}
-        online={online}
-        ready={ready}
-        unsupported={state.unsupported}
-        isRunning={isRunning}
-        aborting={state.aborting}
-        actionDisabled={actionDisabled}
-        queueSupported={state.queueSupported}
-        queue={state.queue}
-        draftText={draftText}
-        textareaRef={composerRef}
-        images={images.images}
-        uploadingImages={images.uploading}
-        readyImageCount={images.attachments.length}
-        models={state.models}
-        modelSelection={state.summary?.modelSelection}
-        resolvedModel={state.summary?.resolvedModel}
-        resolvedProviderId={state.summary?.resolvedProviderId}
-        compression={state.summary?.compression}
-        lastUsage={lastUsage}
-        replyTo={reply.replyTo}
-        availableTasks={state.board?.activeTasks ?? []}
-        {...(props.focusedProjectPath !== undefined ? { focusedProjectPath: props.focusedProjectPath } : {})}
-        onCancelReply={reply.clearReply}
-        onChangeReplyTask={reply.changeReplyTask}
-        onDraftChange={setDraftText}
-        onPasteImages={images.add}
-        onRemoveImage={images.remove}
-        onSend={handleSend}
-        onQueueEdit={state.queueEdit}
-        onAbort={() => void state.abortTurn()}
-        onSelectModel={handleSelectModel}
-        onCompress={handleCompress}
-      />
-
-      {extrasModal !== null ? (
-        <HostAgentExtrasModal
-          kind={extrasModal}
+    <UnifiedChatSurface
+      variant="host"
+      controller={hostController}
+      revalidatingLabel="正在后台同步 Host Agent 状态…"
+      header={
+        <HostAgentHeader
+          variant={props.variant}
           title={props.title}
-          scope={props.scope}
-          {...(baseDir !== undefined ? { baseDir } : {})}
-          disabled={actionDisabled}
-          jobs={state.crons}
-          recentRuns={state.recentRuns}
-          proposals={state.proposals}
-          memoryDraft={state.memoryDraft}
-          loadImage={loadImage}
-          onOpenFile={(path, line) => preview.openFile(path, line)}
-          onMemoryChange={state.setMemoryDraft}
-          onSaveMemory={async () => {
-            if (!conn) return
-            await state.runAction(async ok => {
-              const r = await conn.hostAgent.configure(props.deviceId, { scope: props.scope, memory: state.memoryDraft })
-              if (ok()) state.setSummary(r.summary)
-            }, '已保存长期记忆')
+          {...(props.sidebarVisible === undefined ? {} : { sidebarVisible: props.sidebarVisible })}
+          {...(props.onShowSidebar === undefined ? {} : { onShowSidebar: props.onShowSidebar })}
+          isRunning={isRunning}
+          ready={ready}
+          unsupported={state.unsupported}
+          actionDisabled={actionDisabled}
+          menuOpen={menuOpen}
+          onToggleMenu={() => setMenuOpen(open => !open)}
+          onCloseMenu={() => setMenuOpen(false)}
+          menuRef={menuRef}
+          enabledCronsCount={enabledCronsCount}
+          cronsCount={state.crons.length}
+          memoryConfigured={state.memoryDraft.trim().length > 0}
+          proposalsCount={state.proposals.length}
+          estimatedTokens={state.summary?.compression.estimatedTokens ?? 0}
+          hardBudgetTokens={state.summary?.compression.hardBudgetTokens ?? 24000}
+          clusterDevices={state.board?.clusterDevices ?? []}
+          onOpenCrons={() => {
+            if (props.onOpenGovernance) props.onOpenGovernance('crons')
+            else setExtrasModal('crons')
           }}
-          onUpsertCron={job => state.runAction(async () => { if (!conn) return; await conn.hostAgent.upsertCron(props.deviceId, job); await state.reloadAll() }, '已保存定时任务')}
-          onToggleCron={(jobId, enabled) => state.runAction(async () => { if (!conn) return; await conn.hostAgent.toggleCron(props.deviceId, jobId, enabled); await state.reloadAll() })}
-          onDeleteCron={jobId => state.runAction(async () => { if (!conn) return; await conn.hostAgent.deleteCron(props.deviceId, jobId); await state.reloadAll() }, '已删除定时任务')}
-          onRunCronNow={jobId => state.runAction(async () => { if (!conn) return; const r = await conn.hostAgent.runCronNow(props.deviceId, jobId); await state.reloadAll(); props.onToast(`巡检执行完成：${r.run.status}`) })}
-          onApproveProposal={handleApproveProposal}
-          onRejectProposal={handleRejectProposal}
-          onClose={() => setExtrasModal(null)}
+          onOpenMemory={() => {
+            if (props.onOpenGovernance) props.onOpenGovernance('memory')
+            else setExtrasModal('memory')
+          }}
+          onOpenProposals={() => setExtrasModal('proposals')}
+          onCompress={handleCompress}
         />
-      ) : null}
+      }
+      banners={
+        online && !state.unsupported ? (
+          <PendingConfirmationsStrip
+            confirmations={pendingConfirmations}
+            decisions={pendingDecisions}
+            {...(props.focusedProjectPath !== undefined
+              ? { focusedProjectPath: props.focusedProjectPath }
+              : {})}
+            disabled={decisionDisabled}
+            onFocusDecision={focusDecisionCard}
+            onLocateReport={seq => void reply.jumpToSeq(seq)}
+            onQuickReply={reply.startReply}
+            onDismiss={(chatId, targetDeviceId) => void state.dismissConfirmation(chatId, targetDeviceId)}
+            {...(props.onOpenTask !== undefined ? { onEnterTask: props.onOpenTask } : {})}
+          />
+        ) : undefined
+      }
+      timeline={
+        <div className={styles.messagesWrap}>
+          <div
+            ref={scroll.listRef}
+            className={styles.messages}
+            data-testid="host-agent-messages"
+            onScroll={scroll.handleScroll}
+          >
+            <HostAgentMessageList
+              title={props.title}
+              scopeKind={props.scope.kind}
+              {...(baseDir !== undefined ? { baseDir } : {})}
+              online={online}
+              {...(props.device?.hostname !== undefined ? { hostname: props.device.hostname } : {})}
+              deviceId={props.deviceId}
+              unsupported={state.unsupported}
+              loading={state.loading}
+              errorMsg={state.errorMsg}
+              hasMore={state.hasMore}
+              loadingOlder={state.loadingOlder}
+              entries={state.entries}
+              isRunning={isRunning}
+              ready={ready}
+              streamingText={state.streamingText}
+              streamingReasoning={state.streamingReasoning}
+              retryStatus={state.retryStatus}
+              liveTools={state.liveTools}
+              olderSentinelRef={scroll.olderSentinelRef}
+              onTriggerLoadOlder={scroll.triggerLoadOlder}
+              loadImage={loadImage}
+              onQuickPrompt={handleQuickPrompt}
+              onRetryFailedTurn={() => {
+                if (ready) void state.retryFailedTurn()
+              }}
+              retryingFailedTurn={state.retryingFailedTurn}
+              retryFailedTurnError={state.retryFailedTurnError}
+              {...(lastUserMessage !== undefined && !isRunning && ready
+                ? {
+                    onRetryLast: () =>
+                      void sendPayload(
+                        lastUserMessage.text,
+                        lastUserMessage.attachments ?? [],
+                        false,
+                      ),
+                  }
+                : {})}
+              onDismissError={state.clearError}
+              {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
+              onOpenFile={(path, line) => preview.openFile(path, line)}
+              {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
+              {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
+              {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
+              {...(activeTaskIds !== undefined ? { activeTaskIds } : {})}
+              highlightedSeq={reply.highlightedSeq}
+              onReplyToEntry={reply.replyToEntry}
+              onJumpToSeq={seq => void reply.jumpToSeq(seq)}
+            />
+          </div>
 
-      {preview.active !== undefined ? (
-        <HostAgentFilePreviewModal connection={conn} connectionOpen={props.connectionOpen} deviceId={props.deviceId} target={preview.active} canGoBack={preview.canGoBack} loadImage={loadImage} onOpenFile={(path, line) => preview.openFile(path, line)} onGoBack={preview.goBack} onClose={preview.close} onToast={props.onToast} />
-      ) : null}
-    </>
+          {scroll.showJumpBottom ? (
+            <button
+              type="button"
+              className={styles.jumpBottom}
+              data-testid="host-agent-jump-bottom"
+              onClick={scroll.jumpToBottom}
+            >
+              <span aria-hidden="true">↓</span>
+              {scroll.unreadCount > 0 ? <span className={styles.unreadDot} /> : null}
+              <span>{scroll.unreadCount > 0 ? `${scroll.unreadCount} 条新消息` : '回到底部'}</span>
+            </button>
+          ) : null}
+        </div>
+      }
+      interactionDock={
+        online && !state.unsupported ? (
+          <div className={styles.inlineDock} data-testid="host-agent-inline-dock">
+            <DecisionDeck
+              key={viewKey}
+              decisions={pendingDecisions}
+              proposals={pendingProposals}
+              disabled={decisionDisabled}
+              wide={props.variant === 'page'}
+              {...(effectiveFocusedDecision !== undefined
+                ? { focusedDecisionKey: effectiveFocusedDecision }
+                : {})}
+              onAnswerApproval={handleAnswerApproval}
+              onAnswerQuestion={handleAnswerQuestion}
+              onCancelQuestion={handleCancelQuestion}
+              onApproveProposal={handleApproveProposal}
+              onRejectProposal={handleRejectProposal}
+              {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
+              {...(props.onInspectTask !== undefined ? { onInspectTask: props.onInspectTask } : {})}
+              {...(props.onInspectProposal !== undefined
+                ? { onInspectProposal: props.onInspectProposal }
+                : {})}
+              onAskHostAdvice={prefill => {
+                setDraftText(prefill)
+                window.setTimeout(() => composerRef.current?.focus(), 10)
+              }}
+            />
+          </div>
+        ) : undefined
+      }
+      footer={
+        <HostAgentComposer
+          scopeKind={props.scope.kind}
+          online={online}
+          ready={ready}
+          unsupported={state.unsupported}
+          isRunning={isRunning}
+          aborting={state.aborting}
+          actionDisabled={actionDisabled}
+          queueSupported={state.queueSupported}
+          queue={state.queue}
+          draftText={draftText}
+          textareaRef={composerRef}
+          images={images.images}
+          uploadingImages={images.uploading}
+          readyImageCount={images.attachments.length}
+          models={state.models}
+          modelSelection={state.summary?.modelSelection}
+          resolvedModel={state.summary?.resolvedModel}
+          resolvedProviderId={state.summary?.resolvedProviderId}
+          compression={state.summary?.compression}
+          lastUsage={lastUsage}
+          replyTo={reply.replyTo}
+          availableTasks={state.board?.activeTasks ?? []}
+          {...(props.focusedProjectPath !== undefined ? { focusedProjectPath: props.focusedProjectPath } : {})}
+          onCancelReply={reply.clearReply}
+          onChangeReplyTask={reply.changeReplyTask}
+          onDraftChange={setDraftText}
+          onPasteImages={images.add}
+          onRemoveImage={images.remove}
+          onSend={handleSend}
+          onQueueEdit={state.queueEdit}
+          onAbort={() => void state.abortTurn()}
+          onSelectModel={handleSelectModel}
+          onCompress={handleCompress}
+        />
+      }
+      overlays={
+        <>
+          {extrasModal !== null ? (
+            <HostAgentExtrasModal
+              kind={extrasModal}
+              title={props.title}
+              scope={props.scope}
+              {...(baseDir !== undefined ? { baseDir } : {})}
+              disabled={actionDisabled}
+              jobs={state.crons}
+              recentRuns={state.recentRuns}
+              proposals={state.proposals}
+              memoryDraft={state.memoryDraft}
+              loadImage={loadImage}
+              onOpenFile={(path, line) => preview.openFile(path, line)}
+              onMemoryChange={state.setMemoryDraft}
+              onSaveMemory={async () => {
+                if (!conn) return
+                await state.runAction(async ok => {
+                  const r = await conn.hostAgent.configure(props.deviceId, { scope: props.scope, memory: state.memoryDraft })
+                  if (ok()) state.setSummary(r.summary)
+                }, '已保存长期记忆')
+              }}
+              onUpsertCron={job => state.runAction(async () => { if (!conn) return; await conn.hostAgent.upsertCron(props.deviceId, job); await state.reloadAll() }, '已保存定时任务')}
+              onToggleCron={(jobId, enabled) => state.runAction(async () => { if (!conn) return; await conn.hostAgent.toggleCron(props.deviceId, jobId, enabled); await state.reloadAll() })}
+              onDeleteCron={jobId => state.runAction(async () => { if (!conn) return; await conn.hostAgent.deleteCron(props.deviceId, jobId); await state.reloadAll() }, '已删除定时任务')}
+              onRunCronNow={jobId => state.runAction(async () => { if (!conn) return; const r = await conn.hostAgent.runCronNow(props.deviceId, jobId); await state.reloadAll(); props.onToast(`巡检执行完成：${r.run.status}`) })}
+              onApproveProposal={handleApproveProposal}
+              onRejectProposal={handleRejectProposal}
+              onClose={() => setExtrasModal(null)}
+            />
+          ) : null}
+          {preview.active !== undefined ? (
+            <HostAgentFilePreviewModal
+              connection={conn}
+              connectionOpen={props.connectionOpen}
+              deviceId={props.deviceId}
+              target={preview.active}
+              canGoBack={preview.canGoBack}
+              loadImage={loadImage}
+              onOpenFile={(path, line) => preview.openFile(path, line)}
+              onGoBack={preview.goBack}
+              onClose={preview.close}
+              onToast={props.onToast}
+            />
+          ) : null}
+        </>
+      }
+    />
   )
 
   const rootTestId = props.scope.kind === 'device' || props.variant === 'page' ? 'device-host-agent-view' : 'project-host-agent-view'

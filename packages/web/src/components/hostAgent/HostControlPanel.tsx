@@ -400,17 +400,6 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                       ) : null}
                       <button
                         type="button"
-                        aria-pressed={selected}
-                        className={`${styles.btn} ${styles.btnXs} ${selected ? styles.btnPri : ''}`}
-                        onClick={event => {
-                          event.stopPropagation()
-                          props.onPreviewTask(task.chatId)
-                        }}
-                      >
-                        预览进展
-                      </button>
-                      <button
-                        type="button"
                         className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
                         onClick={event => {
                           event.stopPropagation()

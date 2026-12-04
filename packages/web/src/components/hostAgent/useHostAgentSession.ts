@@ -11,6 +11,7 @@ import type {
 } from '@starhive/protocol'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { readCachedHostAgent, writeCachedHostAgent } from '../../chatCore'
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
 
@@ -125,28 +126,30 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   scopeRef.current = scope
   entriesRef.current = entries
 
-  // 切换设备或项目作用域时立刻清空上一作用域现场，防止串台闪烁
+  // 切换设备或项目作用域时：优先命中 SWR 缓存秒开，未命中则清空上一作用域现场防止串台闪烁
   useEffect(() => {
+    const cached = readCachedHostAgent(connection, scopeKey)
     metaLoadedKeyRef.current = null
     initializedKeyRef.current = null
     loadingOlderRef.current = false
-    setSummary(null)
-    setBoard(null)
-    setEntries([])
-    setHasMore(false)
+    setSummary(cached?.summary ?? null)
+    setBoard(cached?.board ?? null)
+    if (cached !== undefined) setModels(cached.models)
+    setEntries(cached?.entries ?? [])
+    setHasMore(cached?.hasMore ?? false)
     setLoadingOlder(false)
-    setProposals([])
-    setCrons([])
-    setRecentRuns([])
-    setMemoryDraft('')
-    setProjectMemories({})
+    setProposals(cached?.proposals ?? [])
+    setCrons(cached?.crons ?? [])
+    setRecentRuns(cached?.recentRuns ?? [])
+    setMemoryDraft(cached?.memoryDraft ?? '')
+    setProjectMemories(cached?.projectMemories ?? {})
     setStreamingText('')
     setStreamingReasoning('')
     setRetryStatus(null)
     setLiveTools([])
     queueEventSeqRef.current = 0
-    setQueue([])
-    setQueueSupported(false)
+    setQueue(cached?.queue ?? [])
+    setQueueSupported(cached?.queueSupported ?? false)
     abortingRef.current = false
     setAborting(false)
     retryingFailedRef.current = false
@@ -154,7 +157,16 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setRetryFailedTurnError(null)
     setErrorMsg(null)
     setUnsupported(false)
-  }, [scopeKey])
+  }, [connection, scopeKey])
+
+  // 将当前作用域最新快照写入共享 SWR 缓存，切回设备总控时 0ms 回显
+  useEffect(() => {
+    if (summary === null && entries.length === 0) return
+    writeCachedHostAgent(connection, scopeKey, {
+      summary, board, models, entries, hasMore, proposals, crons, recentRuns,
+      memoryDraft, projectMemories, queue, queueSupported,
+    })
+  }, [connection, scopeKey, summary, board, models, entries, hasMore, proposals, crons, recentRuns, memoryDraft, projectMemories, queue, queueSupported])
 
   const reloadAll = useCallback(
     async (opts: { clearStream?: boolean; fetchMeta?: boolean; full?: boolean } = {}) => {

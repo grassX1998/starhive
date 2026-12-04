@@ -523,8 +523,8 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
     const replyBanner = await waitFor(() => screen.getByTestId('host-reply-banner'))
     expect(replyBanner.textContent).toContain('[VM-0-5-ubuntu]')
 
-    // 4. 点击预览进展 -> 右侧原生画布以 dev-2 订阅远端实时会话
-    fireEvent.click(within(taskRow).getByRole('button', { name: '预览进展' }))
+    // 4. 点击任务卡片 -> 右侧原生画布以 dev-2 订阅远端实时会话
+    fireEvent.click(taskRow)
     await waitFor(() => expect(screen.getByTestId('host-canvas-task-remote-rem-task-1')).toBeTruthy())
     expect(mock.connection.subscribeChat).toHaveBeenCalledWith(
       'dev-2',

@@ -292,4 +292,62 @@ describe('MeshUiHub protocol feature gates & events', () => {
     })
     hub.close()
   })
+
+  it('routes early chat.event replay frames arriving before chat.subscribe RPC resolves', async () => {
+    let hubRef: MeshUiHub | null = null
+    const router = makeRouter({
+      request: vi.fn(async (_deviceId: string, op: string, body: Record<string, unknown>) => {
+        if (op === 'chat.subscribe') {
+          const subId = body.subscriptionId as string
+          // 模拟高速/本地节点在 RPC 返回前先派发定向回放帧：预登记必须确保不丢帧。
+          hubRef?.chatEvent('dev-1', {
+            chatId: body.chatId as string,
+            seq: 1,
+            subscriptionId: subId,
+            event: { type: 'text_delta', text: 'early-replay-frame' },
+          })
+          return {
+            subscriptionId: subId,
+            replayTo: 1,
+            summary: {
+              chatId: body.chatId,
+              engine: 'claude',
+              cwd: '/repo',
+              mode: 'bypassPermissions',
+              turnState: 'idle',
+              pendingApprovals: 0,
+              createdAt: '2026-12-04T06:00:00.000Z',
+              updatedAt: '2026-12-04T06:00:00.000Z',
+              lastSeq: 1,
+            },
+          } as never
+        }
+        return {} as never
+      }) as PeerRouter['request'],
+    })
+    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    hubRef = hub
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, ['chat.v2', 'chat.v3'])
+
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'sub-early-1',
+        op: 'chat.subscribe',
+        body: { deviceId: 'dev-1', chatId: 'chatearly001', fromSeq: 0 },
+      }),
+      false,
+    )
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    const replayEvt = ws.sent.find(
+      m => (m as { t?: string; op?: string }).t === 'evt' && (m as { op?: string }).op === 'chat.event',
+    ) as { body: { seq: number; event: { text: string } } } | undefined
+    expect(replayEvt).toBeDefined()
+    expect(replayEvt?.body.seq).toBe(1)
+    expect(replayEvt?.body.event.text).toBe('early-replay-frame')
+    hub.close()
+  })
 })

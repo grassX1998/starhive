@@ -239,6 +239,7 @@
     flex-direction: column;
     gap: 5px;
     min-width: 0;
+    transition: background 0.12s ease;
   }
 
   .taskRow:last-child {
@@ -246,7 +247,7 @@
   }
 
   .taskRow:hover {
-    background: var(--sub);
+    background: var(--hover);
   }
 
   .taskRowInteractive {
@@ -258,8 +259,10 @@
     outline-offset: -1.5px;
   }
 
-  .taskRowSel {
-    background: var(--hover);
+  .taskRowSel,
+  .taskRowSel:hover {
+    background: var(--sel);
+    box-shadow: inset 2.5px 0 0 var(--pri);
   }
 
   .taskRowUrgent {
@@ -270,6 +273,11 @@
   .taskRowErr {
     border-left: 2.5px solid var(--err);
     padding-left: 8px;
+  }
+
+  .taskRowUrgent.taskRowSel,
+  .taskRowErr.taskRowSel {
+    box-shadow: none;
   }
 
   .rowTop {
