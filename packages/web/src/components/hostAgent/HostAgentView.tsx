@@ -182,7 +182,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   )
 
   const conn = props.connection
-  const isRunning = state.summary?.turnState === 'running'
+  const isRunning = ready && state.summary?.turnState === 'running'
   const actionDisabled = !ready || state.loading || state.busyAction || state.unsupported
   const decisionDisabled = !ready || state.unsupported
   const pendingDecisions = useMemo(() => {

@@ -432,94 +432,80 @@ describe('HostWorkspaceRightPane', () => {
     ])
   })
 
+  it('点击任务整卡或按 Enter 均可触发右侧预览，点击卡内动作按钮不冒泡触发预览', () => {
+    const onCanvasTabChange = vi.fn()
+    const onFocusDecision = vi.fn()
+    const onEnterTask = vi.fn()
+    const onQuickReplyTask = vi.fn()
+
+    render(
+      <HostWorkspaceRightPane
+        projectName="dev-box"
+        deviceId="dev-1"
+        scope={{ kind: 'device' }}
+        connection={null}
+        ready
+        session={makeSession()}
+        sideTab="control"
+        canvasTab="overview"
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={vi.fn()}
+        onCanvasTabChange={onCanvasTabChange}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        onFocusDecision={onFocusDecision}
+        onQuickReplyTask={onQuickReplyTask}
+        onEnterTask={onEnterTask}
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 点击卡片主体触发预览
+    const runCard = screen.getByTestId('host-control-task-task-run')
+    fireEvent.click(runCard)
+    expect(onCanvasTabChange).toHaveBeenLastCalledWith('task:task-run')
+
+    // 键盘 Enter 同样触发预览
+    const blockedCard = screen.getByTestId('host-control-task-task-blocked')
+    fireEvent.keyDown(blockedCard, { key: 'Enter' })
+    expect(onCanvasTabChange).toHaveBeenLastCalledWith('task:task-blocked')
+
+    // 点击卡片内部动作按钮不会冒泡再次触发 onCanvasTabChange
+    onCanvasTabChange.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: '去拍板' }))
+    expect(onFocusDecision).toHaveBeenCalledWith('task-blocked:q-1')
+    expect(onCanvasTabChange).not.toHaveBeenCalled()
+
+    const enterBtns = screen.getAllByRole('button', { name: '进会话 ↗' })
+    fireEvent.click(enterBtns[0]!)
+    expect(onEnterTask).toHaveBeenCalledWith('task-blocked', '/workspace/starhive')
+    expect(onCanvasTabChange).not.toHaveBeenCalled()
+
+    const replyBtns = screen.getAllByRole('button', { name: '引用回复' })
+    fireEvent.click(replyBtns[0]!)
+    expect(onQuickReplyTask).toHaveBeenCalledTimes(1)
+    expect(onCanvasTabChange).not.toHaveBeenCalled()
+  })
+
   it('运行中且挂待确认的任务在卡片与预览页并列展示双徽标，且顶部 KPI 双维独立计数不漏算', () => {
     const session = makeSession()
+    const proj = '/workspace/starhive'
     session.board = {
       generatedAt: '2026-12-04T08:00:00.000Z',
       scope: SCOPE,
       activeTasks: [
-        {
-          chatId: 't-run-pr',
-          title: '拉取最新 master 解冲突',
-          engine: 'agy',
-          projectPath: '/workspace/starhive',
-          turnState: 'running',
-          branch: 'task/conflict-fix',
-          prNumber: 108,
-          prState: 'open',
-          deliveryPhase: 'paused',
-          updatedAt: '2026-12-04T07:55:00.000Z',
-        },
-        {
-          chatId: 't-run-plain',
-          title: '普通运行中任务',
-          engine: 'codex',
-          projectPath: '/workspace/starhive',
-          turnState: 'running',
-          updatedAt: '2026-12-04T07:59:00.000Z',
-        },
-        {
-          chatId: 't-sub-review',
-          title: '后台子任务且挂待验收',
-          engine: 'claude',
-          projectPath: '/workspace/starhive',
-          turnState: 'idle',
-          runningSubagents: 2,
-          updatedAt: '2026-12-04T07:50:00.000Z',
-        },
-        {
-          chatId: 't-merged-rec',
-          title: '已合并待回收任务',
-          engine: 'claude',
-          projectPath: '/workspace/starhive',
-          turnState: 'idle',
-          prNumber: 105,
-          prState: 'merged',
-          updatedAt: '2026-12-04T07:40:00.000Z',
-        },
+        { chatId: 't-run-pr', title: '拉取最新 master 解冲突', engine: 'agy', projectPath: proj, turnState: 'running', branch: 'task/conflict-fix', prNumber: 108, prState: 'open', deliveryPhase: 'paused', updatedAt: '2026-12-04T07:55:00.000Z' },
+        { chatId: 't-run-plain', title: '普通运行中任务', engine: 'codex', projectPath: proj, turnState: 'running', updatedAt: '2026-12-04T07:59:00.000Z' },
+        { chatId: 't-sub-review', title: '后台子任务且挂待验收', engine: 'claude', projectPath: proj, turnState: 'idle', runningSubagents: 2, updatedAt: '2026-12-04T07:50:00.000Z' },
+        { chatId: 't-merged-rec', title: '已合并待回收任务', engine: 'claude', projectPath: proj, turnState: 'idle', prNumber: 105, prState: 'merged', updatedAt: '2026-12-04T07:40:00.000Z' },
       ],
       pendingDecisions: [],
       pendingTaskConfirmations: [
-        {
-          id: 'conf:t-run-pr',
-          taskRef: {
-            chatId: 't-run-pr',
-            title: '拉取最新 master 解冲突',
-            projectPath: '/workspace/starhive',
-            branch: 'task/conflict-fix',
-          },
-          category: 'pr_merge',
-          state: 'pending',
-          summary: '自动交付已暂停：合并冲突待处理',
-          createdAt: '2026-12-04T07:50:00.000Z',
-          updatedAt: '2026-12-04T07:55:00.000Z',
-        },
-        {
-          id: 'conf:t-sub-review',
-          taskRef: {
-            chatId: 't-sub-review',
-            title: '后台子任务且挂待验收',
-            projectPath: '/workspace/starhive',
-          },
-          category: 'review_result',
-          state: 'pending',
-          summary: '请验收阶段成果',
-          createdAt: '2026-12-04T07:45:00.000Z',
-          updatedAt: '2026-12-04T07:50:00.000Z',
-        },
-        {
-          id: 'conf:t-merged-rec',
-          taskRef: {
-            chatId: 't-merged-rec',
-            title: '已合并待回收任务',
-            projectPath: '/workspace/starhive',
-          },
-          category: 'recycle_confirm',
-          state: 'pending',
-          summary: 'PR #105 已合并，待回收 Worktree',
-          createdAt: '2026-12-04T07:35:00.000Z',
-          updatedAt: '2026-12-04T07:40:00.000Z',
-        },
+        { id: 'conf:t-run-pr', taskRef: { chatId: 't-run-pr', title: '拉取最新 master 解冲突', projectPath: proj, branch: 'task/conflict-fix' }, category: 'pr_merge', state: 'pending', summary: '自动交付已暂停：合并冲突待处理', createdAt: '2026-12-04T07:50:00.000Z', updatedAt: '2026-12-04T07:55:00.000Z' },
+        { id: 'conf:t-sub-review', taskRef: { chatId: 't-sub-review', title: '后台子任务且挂待验收', projectPath: proj }, category: 'review_result', state: 'pending', summary: '请验收阶段成果', createdAt: '2026-12-04T07:45:00.000Z', updatedAt: '2026-12-04T07:50:00.000Z' },
+        { id: 'conf:t-merged-rec', taskRef: { chatId: 't-merged-rec', title: '已合并待回收任务', projectPath: proj }, category: 'recycle_confirm', state: 'pending', summary: 'PR #105 已合并，待回收 Worktree', createdAt: '2026-12-04T07:35:00.000Z', updatedAt: '2026-12-04T07:40:00.000Z' },
       ],
       pendingProposalsCount: 0,
       enabledCronsCount: 0,
@@ -548,18 +534,14 @@ describe('HostWorkspaceRightPane', () => {
       />,
     )
 
-    // 卡片双徽标并列展示「运行中」+「PR 待确认」，预览页同步展示
     expect(screen.getByTestId('host-control-task-primary-t-run-pr').textContent).toBe('运行中')
     expect(screen.getByTestId('host-control-task-conf-t-run-pr').textContent).toBe('PR 待确认')
     expect(screen.getByTestId('host-canvas-task-conf-t-run-pr').textContent).toBe('PR 待确认')
-
-    // 子任务运行中 + 待验收双徽标；已合并待回收仅展示单一主徽标「待回收」
     expect(screen.getByTestId('host-control-task-primary-t-sub-review').textContent).toBe('子任务运行中 (2)')
     expect(screen.getByTestId('host-control-task-conf-t-sub-review').textContent).toBe('待验收')
     expect(screen.getByTestId('host-control-task-primary-t-merged-rec').textContent).toBe('待回收')
     expect(screen.queryByTestId('host-control-task-conf-t-merged-rec')).toBeNull()
 
-    // 顶部 KPI 双维独立计数：待确认 3 / 运行 3 / 回收 1 / 全部 4
     const attentionBtn = screen.getByRole('button', { name: /3\s*待确认/ })
     const runningBtn = screen.getByRole('button', { name: /3\s*运行/ })
     const mergedBtn = screen.getByRole('button', { name: /1\s*回收/ })
@@ -570,23 +552,18 @@ describe('HostWorkspaceRightPane', () => {
         screen.getByTestId('host-control-panel').querySelectorAll('[data-testid^="host-control-task-t-"]'),
       ).map(el => el.getAttribute('data-testid'))
 
-    // 点击「运行」：包含运行中+PR待确认、普通运行中、子任务运行中（共 3 项，t-run-pr 排在普通运行中前）
     fireEvent.click(runningBtn)
     expect(listTaskIds()).toEqual([
       'host-control-task-t-run-pr',
       'host-control-task-t-run-plain',
       'host-control-task-t-sub-review',
     ])
-
-    // 点击「待确认」：包含待回收、运行中+PR待确认、子任务运行中+待验收（共 3 项）
     fireEvent.click(attentionBtn)
     expect(listTaskIds()).toEqual([
       'host-control-task-t-merged-rec',
       'host-control-task-t-run-pr',
       'host-control-task-t-sub-review',
     ])
-
-    // 点击「回收」：包含已合并待回收任务（共 1 项）
     fireEvent.click(mergedBtn)
     expect(listTaskIds()).toEqual(['host-control-task-t-merged-rec'])
   })

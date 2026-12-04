@@ -67,6 +67,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
       input.agentConfig !== null
         ? input.agentConfig.resolveHostLlmRoute(selection)
         : { ok: false, reason: 'Agent 配置服务尚未就绪' },
+    isLlmConfigPendingSync: () => input.agentConfig?.isPendingInitialSync?.() ?? false,
     publishEvent: body => {
       const negotiated = input.getNegotiated()
       const queueGated = body.event.type === 'queue' && !hasHostAgentQueueV1(negotiated)

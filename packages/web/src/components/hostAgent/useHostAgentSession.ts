@@ -207,7 +207,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         setProposals(propRes.proposals)
         setCrons(cronRes.jobs)
         setRecentRuns(cronRes.recentRuns)
-        if (opts.clearStream) {
+        if (opts.clearStream || subRes.summary.turnState !== 'running') {
           setStreamingText('')
           setStreamingReasoning('')
           setRetryStatus(null)
@@ -272,7 +272,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     if (!enabled || !connection?.hostAgent || !deviceId) return
     return connection.subscribe(ev => {
       if (ev.type === 'state' && ev.state === 'open') {
-        void reloadAll()
+        void reloadAll({ clearStream: true })
         return
       }
       if (ev.type !== 'host-agent-event') return

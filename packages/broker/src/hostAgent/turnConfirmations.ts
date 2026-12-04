@@ -1,0 +1,115 @@
+import type { HostAgentReplyContext, TaskConfirmationCategory } from '@starhive/protocol'
+
+import type { TaskConfirmationStore } from './confirmationStore.js'
+import type { HostControlEvent } from './eventBus.js'
+import type { HostTaskBridge } from './taskBridge.js'
+import type { HostTurnOrigin } from './types.js'
+
+/**
+ * 事件 Turn 结束后、Host 未显式调用 set_task_confirmation_state 时的兜底待确认类别。
+ * `task.completed` 采用显式登记制（Opt-in）：子任务阶段性完成不再自动挂「待验收」，
+ * 仅当 Host 判断确需用户介入时主动登记；其余高信号异常事件保留自动兜底。
+ */
+export function confirmationCategoryForEvent(
+  source: HostControlEvent['source'],
+): TaskConfirmationCategory | null {
+  switch (source) {
+    case 'task.decision_needed':
+      return 'decision_needed'
+    case 'task.pr_merged':
+      return 'recycle_confirm'
+    case 'task.delivery_paused':
+      return 'pr_merge'
+    case 'task.ci_failed':
+    case 'task.error':
+      return 'ci_or_error'
+    default:
+      return null
+  }
+}
+
+/**
+ * 轮次正常结束后更新待确认状态机：
+ * - 为显式登记的待确认项绑定最新汇报消息 seq；
+ * - 用户引用回复对应的任务若未被重新标为待确认，将 replied 推进为 resolved；
+ * - 后台事件 Turn 兜底挂起前检查目标任务是否处于非阻塞运行态或本轮刚被唤醒，避免误报。
+ */
+export async function reconcileTurnConfirmations(input: {
+  confirmations: TaskConfirmationStore
+  taskBridge: HostTaskBridge
+  origin: HostTurnOrigin
+  replyTo?: HostAgentReplyContext
+  triggerEvents?: readonly HostControlEvent[]
+  touchedConfirmations: ReadonlyMap<string, 'awaiting_confirmation' | 'resolved'>
+  archivedChats: ReadonlySet<string>
+  wokenChats: ReadonlySet<string>
+  reportSeq: number
+  nowIso: string
+}): Promise<void> {
+  const {
+    confirmations,
+    taskBridge,
+    origin,
+    replyTo,
+    triggerEvents,
+    touchedConfirmations,
+    archivedChats,
+    wokenChats,
+    reportSeq,
+    nowIso,
+  } = input
+
+  for (const [cid, st] of touchedConfirmations.entries()) {
+    if (st === 'awaiting_confirmation') {
+      confirmations.attachReportSeq(cid, reportSeq, nowIso)
+    }
+  }
+  if (origin === 'user' && replyTo?.taskRef !== undefined) {
+    const targetCid = replyTo.taskRef.chatId
+    if (touchedConfirmations.get(targetCid) !== 'awaiting_confirmation') {
+      confirmations.resolveIfReplied(targetCid, nowIso)
+    }
+  }
+  if (origin !== 'event' || triggerEvents === undefined) return
+
+  const runningCache = new Map<string, boolean>()
+  const isRunningOrWoken = async (chatId: string): Promise<boolean> => {
+    if (wokenChats.has(chatId)) return true
+    const cached = runningCache.get(chatId)
+    if (cached !== undefined) return cached
+    const active = await taskBridge.isTaskActivelyRunning(chatId)
+    runningCache.set(chatId, active)
+    return active
+  }
+
+  for (const ev of triggerEvents) {
+    if (ev.chatId === undefined || ev.projectPath === undefined) continue
+    if (archivedChats.has(ev.chatId)) continue
+    const touched = touchedConfirmations.get(ev.chatId)
+    if (touched === 'resolved') continue
+    if (touched === 'awaiting_confirmation') {
+      confirmations.attachReportSeq(ev.chatId, reportSeq, nowIso)
+      continue
+    }
+    const category = confirmationCategoryForEvent(ev.source)
+    if (category === null) continue
+    // 目标任务已处于活跃运行态或本轮刚被唤醒时，跳过非阻塞类事件的自动兜底挂起（仍保留 Host 显式登记）
+    if (category !== 'decision_needed' && (await isRunningOrWoken(ev.chatId))) {
+      continue
+    }
+    confirmations.upsertPending(
+      {
+        taskRef: {
+          chatId: ev.chatId,
+          title: ev.taskTitle ?? ev.chatId,
+          projectPath: ev.projectPath,
+          ...(ev.branch !== undefined ? { branch: ev.branch } : {}),
+        },
+        category,
+        summary: ev.summary,
+        reportSeq,
+      },
+      nowIso,
+    )
+  }
+}

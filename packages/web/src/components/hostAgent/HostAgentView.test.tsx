@@ -1135,4 +1135,88 @@ describe('HostAgentView', () => {
     })
     await waitFor(() => expect(screen.queryByRole('button', { name: '重试' })).toBeNull())
   })
+
+  it('Broker 断线重连后立即清理残留流式片段，并在服务端恢复续跑时保持运行态占位', async () => {
+    let subCalls = 0
+    const mock = createMockConnection({
+      subscribeImpl: async (_deviceId, scope) => {
+        subCalls += 1
+        const running = subCalls >= 2
+        return {
+          hostId: 'device:self',
+          summary: {
+            hostId: 'device:self',
+            scope,
+            title: 'macbook-pro · Host Agent',
+            turnState: running ? ('running' as const) : ('idle' as const),
+            modelSelection: {},
+            resolvedProviderId: 'magpie',
+            resolvedModel: 'claude-sonnet-4-5',
+            activeTasksCount: 0,
+            pendingDecisionsCount: 0,
+            pendingProposalsCount: 0,
+            enabledCronsCount: 0,
+            compression: {
+              estimatedTokens: 600,
+              softBudgetTokens: 14000,
+              hardBudgetTokens: 24000,
+              compressedSpans: 0,
+              prunedToolResults: 0,
+              archiveDigestCount: 0,
+              memoryBytes: 0,
+            },
+            lastSeq: 1,
+            updatedAt: '2026-04-20T00:00:00.000Z',
+          },
+          board: {
+            generatedAt: '2026-04-20T00:00:00.000Z',
+            scope,
+            activeTasks: [],
+            pendingDecisions: [],
+            pendingProposalsCount: 0,
+            enabledCronsCount: 0,
+          },
+          entries: [
+            { seq: 1, at: '2026-04-20T00:00:00.000Z', kind: 'user', text: '继续执行任务' },
+          ],
+          hasMore: false,
+        }
+      },
+    })
+
+    render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={DEVICE_SCOPE}
+        title="macbook-pro"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(mock.hostAgent.subscribe).toHaveBeenCalledTimes(1))
+
+    // 重启前已输出半截流式内容
+    mock.emit({
+      type: 'host-agent-event',
+      deviceId: 'dev-1',
+      hostId: 'device:self',
+      scope: DEVICE_SCOPE,
+      event: { type: 'text_delta', delta: '旧进程半截流式输出' },
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('host-agent-streaming').textContent).toContain('旧进程半截流式输出'),
+    )
+
+    // 模拟 Broker 重启后连接重新建立：应清掉旧进程残留流式内容，并展示新进程 running 状态
+    mock.emit({ type: 'state', state: 'open' })
+    await waitFor(() => expect(mock.hostAgent.subscribe).toHaveBeenCalledTimes(2))
+    await waitFor(() =>
+      expect(screen.getByTestId('host-agent-streaming').textContent).not.toContain('旧进程半截流式输出'),
+    )
+    expect(screen.getByTestId('host-agent-streaming')).toBeTruthy()
+  })
 })

@@ -1,6 +1,7 @@
 import {
   MAX_HOST_MEMORY_CHARS,
   type ChatApprovalDecision,
+  type ChatSummary,
   type CronJob,
   type CronJobUpsertInput,
   type CronRunRecord,
@@ -15,6 +16,7 @@ import {
 } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
+import type { UiConnection } from '../../conn/UiConnection'
 import { basename, KIND_LABEL } from '../../copy'
 import { MarkdownView } from '../chat/MarkdownView'
 import { CronPanel } from './CronPanel'
@@ -31,6 +33,12 @@ export type HostCanvasTabId =
 
 export interface HostCanvasViewProps {
   projectName: string
+  deviceId: string
+  deviceHome?: string
+  connection: UiConnection | null
+  connectionOpen: boolean
+  deviceOnline: boolean
+  deviceChats?: readonly ChatSummary[]
   scope: HostAgentScope
   managedProjects?: readonly string[]
   projectOverviews?: readonly HostAgentProjectOverview[]
@@ -67,6 +75,8 @@ export interface HostCanvasViewProps {
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onEnterTask: (chatId: string, projectPath: string) => void
+  onArchiveTask?: (chatId: string, projectPath: string) => void
+  onToast?: (message: string) => void
   onApproveProposal: (
     proposalId: string,
     opts: { userNote?: string; engine?: EngineName },
@@ -285,31 +295,33 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
     if (props.activeTab.startsWith('task:')) {
       const chatId = props.activeTab.slice('task:'.length)
       const task = props.tasks.find(t => t.chatId === chatId)
+      const liveSummary = props.deviceChats?.find(c => c.chatId === chatId)
       const taskDecisions = props.decisions.filter(d => d.chatId === chatId)
       const conf = (props.confirmations ?? []).find(
         c => c.taskRef.chatId === chatId && c.state !== 'resolved',
       )
       return (
         <HostCanvasTaskPreview
+          deviceId={props.deviceId}
+          {...(props.deviceHome !== undefined ? { deviceHome: props.deviceHome } : {})}
+          connection={props.connection}
+          connectionOpen={props.connectionOpen}
+          deviceOnline={props.deviceOnline}
           task={task}
+          {...(liveSummary !== undefined ? { liveSummary } : {})}
           decisions={taskDecisions}
           confirmation={conf}
           disabled={props.disabled}
           onFocusDecision={props.onFocusDecision}
-          {...(props.onAnswerApproval !== undefined
-            ? { onAnswerApproval: props.onAnswerApproval }
-            : {})}
-          {...(props.onAnswerQuestion !== undefined
-            ? { onAnswerQuestion: props.onAnswerQuestion }
-            : {})}
-          {...(props.onCancelQuestion !== undefined
-            ? { onCancelQuestion: props.onCancelQuestion }
-            : {})}
+          {...(props.onAnswerApproval !== undefined ? { onAnswerApproval: props.onAnswerApproval } : {})}
+          {...(props.onAnswerQuestion !== undefined ? { onAnswerQuestion: props.onAnswerQuestion } : {})}
+          {...(props.onCancelQuestion !== undefined ? { onCancelQuestion: props.onCancelQuestion } : {})}
           {...(props.onLocateReport !== undefined ? { onLocateReport: props.onLocateReport } : {})}
-          {...(props.onQuickReplyTask !== undefined
-            ? { onQuickReplyTask: props.onQuickReplyTask }
-            : {})}
+          {...(props.onQuickReplyTask !== undefined ? { onQuickReplyTask: props.onQuickReplyTask } : {})}
           onEnterTask={props.onEnterTask}
+          {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+          {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+          {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
         />
       )
     }
@@ -605,7 +617,16 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
           </button>
         </div>
       ) : null}
-      <div className={styles.canvasBody}>{renderContent()}</div>
+      <div
+        className={
+          props.activeTab.startsWith('task:') &&
+          props.tasks.some(t => t.chatId === props.activeTab.slice('task:'.length))
+            ? styles.canvasBodyFlush
+            : styles.canvasBody
+        }
+      >
+        {renderContent()}
+      </div>
     </main>
   )
 }

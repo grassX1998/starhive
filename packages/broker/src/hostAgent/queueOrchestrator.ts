@@ -46,6 +46,8 @@ export interface HostQueueOrchestratorDeps {
     replyTo?: HostAgentReplyContext,
   ) => void
   isStopped: () => boolean
+  /** 排空期间禁止自动启动下一条排队消息（留待停机落盘并在重启后自动恢复）。 */
+  isDraining?: () => boolean
   /** 队列持久化 / 自动出队失败时的日志回调。 */
   logWarning?: (message: string) => void
 }
@@ -245,7 +247,7 @@ export class HostAgentQueueOrchestrator {
   }
 
   private startNextIfIdle(rt: HostQueueRuntime): void {
-    if (this.deps.isStopped() || rt.inflight > 0 || rt.queue.paused) return
+    if (this.deps.isStopped() || this.deps.isDraining?.() === true || rt.inflight > 0 || rt.queue.paused) return
     const next = rt.queue.peekFirst()
     if (next === undefined) return
     this.persistAndLaunch(rt, next)
@@ -399,6 +401,22 @@ export class HostAgentQueueOrchestrator {
         ? '后台事件轮运行中暂不支持插话，消息将保持排队'
         : '当前轮尚未开始，插话暂不可用，消息将保持排队',
     )
+  }
+
+  /** 排空收尾时提取并清空尚未消费的插话/排队消息，供持久化并在重启后按原顺序恢复执行。 */
+  drainPendingForShutdown(scope: HostAgentScope): HostQueueEntry[] {
+    const rt = this.hosts.get(hostIdForScope(scope))
+    if (rt === undefined || rt.queue.isEmpty()) return []
+    rt.queue.demoteSteersToFront()
+    const drained: HostQueueEntry[] = []
+    let next = rt.queue.takeFirst()
+    while (next !== undefined) {
+      drained.push(next)
+      next = rt.queue.takeFirst()
+    }
+    rt.queue.setPaused(false)
+    this.emitQueue(rt)
+    return drained
   }
 
   /** `hostAgent.stop` 时清空全部队列。 */

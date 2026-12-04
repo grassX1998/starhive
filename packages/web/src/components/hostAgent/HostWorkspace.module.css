@@ -249,6 +249,15 @@
     background: var(--sub);
   }
 
+  .taskRowInteractive {
+    cursor: pointer;
+  }
+
+  .taskRowInteractive:focus-visible {
+    outline: 1.5px solid var(--pri);
+    outline-offset: -1.5px;
+  }
+
   .taskRowSel {
     background: var(--hover);
   }
@@ -539,7 +548,7 @@
     border-bottom: 1px solid var(--line);
     background: var(--side);
     display: flex;
-    align-items: stretch;
+    align-items: center;
     padding: 0 8px;
     gap: 2px;
     overflow-x: auto;
@@ -582,6 +591,16 @@
     min-height: 0;
     overflow-y: auto;
     padding: 20px 24px;
+  }
+
+  .canvasBodyFlush {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: 0;
   }
 
   .docShell {
