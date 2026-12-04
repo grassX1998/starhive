@@ -83,7 +83,7 @@ describe('HostAgentManager integration (Round 3)', () => {
         callCount += 1
         const lastMsg = req.messages[req.messages.length - 1]
         const text = lastMsg?.role === 'user' ? lastMsg.content : ''
-        // Project host creates a task on request
+        // Single-host device agent creates a task with explicit projectPath
         if (text.includes('新建修复任务') && req.tools.some(t => t.name === 'create_task') && callCount === 1) {
           return {
             text: '好的，马上为你创建隔离 Worktree 任务。',
@@ -91,28 +91,18 @@ describe('HostAgentManager integration (Round 3)', () => {
               {
                 callId: 'call_create_1',
                 name: 'create_task',
-                input: { title: '修复缓存击穿', prompt: '加互斥锁并补单测', engine: 'claude' },
-                rawInputJson: '{"title":"修复缓存击穿","prompt":"加互斥锁并补单测","engine":"claude"}',
+                input: {
+                  projectPath: '/workspace/app-a',
+                  title: '修复缓存击穿',
+                  prompt: '加互斥锁并补单测',
+                  engine: 'claude',
+                },
+                rawInputJson:
+                  '{"projectPath":"/workspace/app-a","title":"修复缓存击穿","prompt":"加互斥锁并补单测","engine":"claude"}',
               },
             ],
             stopReason: 'tool_use',
             usage: { inputTokens: 300, outputTokens: 30 },
-          }
-        }
-        // Device host delegates to Project host
-        if (text.includes('帮我让 app-a 汇报') && req.tools.some(t => t.name === 'delegate_to_project_host')) {
-          return {
-            text: '',
-            toolCalls: [
-              {
-                callId: 'call_del_1',
-                name: 'delegate_to_project_host',
-                input: { projectPath: '/workspace/app-a', instruction: '汇报最新进展' },
-                rawInputJson: '{"projectPath":"/workspace/app-a","instruction":"汇报最新进展"}',
-              },
-            ],
-            stopReason: 'tool_use',
-            usage: { inputTokens: 200, outputTokens: 25 },
           }
         }
         return {
@@ -124,14 +114,15 @@ describe('HostAgentManager integration (Round 3)', () => {
       },
     })
 
-    // 1. 列出 1 个 Device + 2 个 Project Host Agent
+    // 1. 单机单 Host Agent：仅返回 1 个 device:self 实例，并带 singleHostMode 标记
     const listed = await manager.listAgents()
-    expect(listed.agents).toHaveLength(3)
+    expect(listed.agents).toHaveLength(1)
     expect(listed.agents[0]?.scope.kind).toBe('device')
+    expect(listed.agents[0]?.singleHostMode).toBe(true)
 
-    // 2. 通过 Project Host Agent 创建任务
+    // 2. 通过单机 Host Agent 显式指定 projectPath 创建任务
     const projectScope = { kind: 'project' as const, projectPath: '/workspace/app-a' }
-    const reply = await manager.sendUserMessageAndWait(projectScope, '新建修复任务')
+    const reply = await manager.sendUserMessageAndWait({ kind: 'device' }, '新建修复任务')
     expect(reply.ok).toBe(true)
     expect(reply.text).toContain('收到处理完成')
     expect(dispatchedOps.some(item => item.op === 'task.create')).toBe(true)
@@ -225,10 +216,10 @@ describe('HostAgentManager integration (Round 3)', () => {
     }
     expect(createBody.initialInput?.text).toContain('顺便把超时日志也补上')
 
-    // 4. Device Host Agent 委派给 Project Host Agent
+    // 4. 单机 Host Agent 跨项目直接响应（不再依赖 delegate_to_project_host）
     const devReply = await manager.sendUserMessageAndWait(
       { kind: 'device' },
-      '帮我让 app-a 汇报',
+      '帮我查看 app-a 的最新态势',
     )
     expect(devReply.ok).toBe(true)
     expect(devReply.text).toContain('收到处理完成')
@@ -579,7 +570,7 @@ describe('HostAgentManager integration (Round 3)', () => {
     const newEvents = events.slice(beforeEvtCount)
     expect(
       newEvents.some(
-        e => e.scope.kind === 'project' && e.event.type === 'state_board',
+        e => e.scope.kind === 'device' && e.event.type === 'state_board',
       ),
     ).toBe(true)
     expect(

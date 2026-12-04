@@ -531,4 +531,142 @@ describe('HostAgentView', () => {
     // 2. 运行态且尚未吐字时依然显示「正在思考…」提示
     expect(screen.getByTestId('host-agent-streaming').textContent).toContain('正在思考…')
   })
+
+  it('聚合展示待确认任务与选择卡锚点条，并支持消息引用回复携带 replyTo 与关联 Task 发送', async () => {
+    const mock = createMockConnection({
+      subscribeImpl: async (_deviceId, scope) => ({
+        hostId: 'device:self',
+        summary: {
+          hostId: 'device:self',
+          scope,
+          singleHostMode: true,
+          title: 'dev-box · Host Agent',
+          turnState: 'idle' as const,
+          modelSelection: {},
+          activeTasksCount: 1,
+          pendingDecisionsCount: 1,
+          unconfirmedTasksCount: 1,
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+          compression: {
+            estimatedTokens: 1200,
+            softBudgetTokens: 18000,
+            hardBudgetTokens: 32000,
+            compressedSpans: 0,
+            prunedToolResults: 0,
+            archiveDigestCount: 0,
+            memoryBytes: 0,
+          },
+          lastSeq: 2,
+          updatedAt: '2026-12-03T08:05:00.000Z',
+        },
+        board: {
+          generatedAt: '2026-12-03T08:05:00.000Z',
+          scope,
+          activeTasks: [
+            {
+              chatId: 'task-auth',
+              title: '修复鉴权超时',
+              engine: 'claude',
+              projectPath: '/workspace/starhive',
+              branch: 'fix/auth-timeout',
+              turnState: 'idle',
+              updatedAt: '2026-12-03T08:04:00.000Z',
+            },
+          ],
+          pendingDecisions: [
+            {
+              chatId: 'task-card',
+              taskTitle: '数据库迁移',
+              projectPath: '/workspace/starhive',
+              kind: 'question',
+              requestId: 'q-db-1',
+              summary: '是否启用零停机双写方案？',
+              questionKey: 'strategy',
+              options: ['启用双写', '停机窗口直接迁移'],
+              allowOther: true,
+              createdAt: '2026-12-03T08:04:30.000Z',
+            },
+          ],
+          pendingTaskConfirmations: [
+            {
+              id: 'conf-auth',
+              taskRef: {
+                chatId: 'task-auth',
+                title: '修复鉴权超时',
+                projectPath: '/workspace/starhive',
+                branch: 'fix/auth-timeout',
+              },
+              category: 'review_result',
+              state: 'pending',
+              summary: '鉴权超时修复已通过 14 项单测，请确认是否提交 PR',
+              reportSeq: 2,
+              createdAt: '2026-12-03T08:04:00.000Z',
+              updatedAt: '2026-12-03T08:05:00.000Z',
+            },
+          ],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        },
+        entries: [
+          {
+            seq: 2,
+            at: '2026-12-03T08:05:00.000Z',
+            kind: 'assistant' as const,
+            text: '任务「修复鉴权超时」已完成，请确认是否直接建 PR。',
+            relatedTasks: [
+              {
+                chatId: 'task-auth',
+                title: '修复鉴权超时',
+                projectPath: '/workspace/starhive',
+                branch: 'fix/auth-timeout',
+              },
+            ],
+          },
+        ],
+        hasMore: false,
+      }),
+    })
+
+    render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={{ kind: 'device' }}
+        title="dev-box"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 1. 顶部待确认锚点条聚合展示选择卡 + 待确认任务
+    const strip = await screen.findByTestId('host-pending-confirmations-strip')
+    expect(strip.textContent).toContain('2 项待确认 · 含 1 张选择卡')
+
+    // 2. 点击快速回复芯片自动挂载引用预览条，发送时附带 replyTo 与关联 Task
+    fireEvent.click(screen.getByTitle(/修复鉴权超时.*点击快速回复/))
+    const replyBanner = await screen.findByTestId('host-reply-banner')
+    expect(replyBanner.textContent).toContain('回复 #2')
+    expect(replyBanner.textContent).toContain('修复鉴权超时')
+
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '可以，直接建 PR 并开启自动合并' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+
+    await waitFor(() => {
+      expect(mock.hostAgent.send).toHaveBeenCalledWith(
+        'dev-1',
+        { kind: 'device' },
+        '可以，直接建 PR 并开启自动合并',
+        undefined,
+        expect.objectContaining({
+          replyToSeq: 2,
+          confirmationId: 'conf-auth',
+          taskRef: expect.objectContaining({ chatId: 'task-auth' }),
+        }),
+      )
+    })
+  })
 })

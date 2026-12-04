@@ -21,6 +21,7 @@ const SNAPSHOT_TOOL_NAMES = new Set([
 const DETAIL_TOOL_NAMES = new Set([
   'get_task_detail',
   'get_proposal',
+  'get_memory',
   'search_history',
 ])
 
@@ -432,8 +433,12 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
 
     if (entry.kind === 'user') {
       const imgCount = entry.attachments?.filter(a => a.kind === 'image').length ?? 0
-      const prefix = imgCount > 0 ? `[用户附带 ${imgCount} 张图片]\n` : ''
-      const content = `${prefix}${clampSingleText(entry.text, MAX_SINGLE_MESSAGE_CHARS)}`.trim()
+      const imgPrefix = imgCount > 0 ? `[用户附带 ${imgCount} 张图片]\n` : ''
+      const replyPrefix =
+        entry.replyTo !== undefined
+          ? `[回复 #${entry.replyTo.replyToSeq}${entry.replyTo.taskRef ? ` · Task:${entry.replyTo.taskRef.chatId}(${entry.replyTo.taskRef.title})` : ''}] `
+          : ''
+      const content = `${imgPrefix}${replyPrefix}${clampSingleText(entry.text, MAX_SINGLE_MESSAGE_CHARS)}`.trim()
       chunks.push(makeChunk(entry.seq, entry.seq, [{ role: 'user', content }], false))
     } else if (entry.kind === 'system_event') {
       const content =
@@ -582,44 +587,49 @@ export function buildDeterministicSpanSummary(
   return joined.length > 0 ? joined.slice(0, 1200) : `seq ${startSeq}-${endSeq} 已归档`
 }
 
-/** 按关键词从磁盘完整 transcript 中按需召回被压缩/淘汰的历史细节。 */
+/** 按关键词（及可选 projectPath）从磁盘完整 transcript 中按需召回被压缩/淘汰的历史细节。 */
 export function searchTranscriptHistory(
   entries: readonly HostAgentTranscriptEntry[],
   query: string,
   limit = 10,
+  projectPath?: string,
 ): HostAgentTranscriptEntry[] {
   const safeLimit = Number.isFinite(limit) ? Math.floor(limit) : 10
   if (safeLimit <= 0) return []
   const cappedLimit = Math.min(safeLimit, 100)
-
+  const projLower = projectPath?.trim().toLowerCase()
+  const filtered =
+    projLower === undefined || projLower.length === 0
+      ? entries
+      : entries.filter(e =>
+          (e.kind === 'system_event' && e.projectPath?.toLowerCase() === projLower) ||
+          (e.kind === 'user' && e.replyTo?.taskRef?.projectPath.toLowerCase() === projLower) ||
+          (e.kind === 'assistant' &&
+            (e.relatedTasks?.some(t => t.projectPath.toLowerCase() === projLower) ?? false)) ||
+          JSON.stringify(e).toLowerCase().includes(projLower),
+        )
   const tokens = [
     ...new Set(
-      query
-        .toLowerCase()
-        .split(/\s+/)
-        .map(t => t.trim())
-        .filter(t => t.length > 0),
+      query.toLowerCase().split(/\s+/).map(t => t.trim()).filter(t => t.length > 0),
     ),
   ].slice(0, 12)
-  if (tokens.length === 0) return entries.slice(-cappedLimit)
+  if (tokens.length === 0) return filtered.slice(-cappedLimit)
 
   const matches: HostAgentTranscriptEntry[] = []
-  for (let i = entries.length - 1; i >= 0 && matches.length < cappedLimit; i -= 1) {
-    const entry = entries[i]!
+  for (let i = filtered.length - 1; i >= 0 && matches.length < cappedLimit; i -= 1) {
+    const entry = filtered[i]!
     const haystack =
       entry.kind === 'user'
-        ? entry.text
+        ? `${entry.text} ${entry.replyTo?.quotedExcerpt ?? ''} ${entry.replyTo?.taskRef?.title ?? ''}`
         : entry.kind === 'system_event'
-          ? `${entry.source} ${entry.summary}`
+          ? `${entry.source} ${entry.projectPath ?? ''} ${entry.summary}`
           : entry.kind === 'assistant'
             ? `${entry.text} ${(entry.toolCalls ?? [])
                 .map(c => `${c.name} ${c.inputJson.slice(0, 500)} ${(c.outputText ?? '').slice(0, 800)}`)
                 .join(' ')}`
             : entry.message
     const lower = haystack.toLowerCase()
-    if (tokens.every(tok => lower.includes(tok))) {
-      matches.push(entry)
-    }
+    if (tokens.every(tok => lower.includes(tok))) matches.push(entry)
   }
   return matches.reverse()
 }

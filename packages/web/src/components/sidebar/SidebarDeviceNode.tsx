@@ -63,7 +63,7 @@ export interface SidebarDeviceNodeProps {
   altPrefix: string
   sessionOrder?: readonly string[]
   onToggleDevice: () => void
-  onActivateDevice?: () => void
+  onActivateDevice?: (focusProjectPath?: string) => void
   onClearNew: () => void
   onDeviceInfo: () => void
   onDeviceMenu: (event: ReactMouseEvent) => void
@@ -115,7 +115,9 @@ export function SidebarDeviceNode(props: SidebarDeviceNodeProps): ReactNode {
 
   const devHost = props.deviceHostItem
   const devHostActionTotal =
-    (devHost?.summary.pendingDecisionsCount ?? 0) + (devHost?.summary.pendingProposalsCount ?? 0)
+    (devHost?.summary.pendingDecisionsCount ?? 0) +
+    (devHost?.summary.unconfirmedTasksCount ?? 0) +
+    (devHost?.summary.pendingProposalsCount ?? 0)
 
   return (
     <div>
@@ -264,6 +266,11 @@ export function SidebarDeviceNode(props: SidebarDeviceNodeProps): ReactNode {
                           props.onArchiveProjectChat?.(item.key, chat),
                       })}
                   onProjectMenu={event => props.onProjectMenu(event, item.key)}
+                  {...(props.onActivateDevice === undefined
+                    ? {}
+                    : {
+                        onOpenDeviceHost: () => props.onActivateDevice?.(item.path),
+                      })}
                   {...(props.onStartTaskDraft === undefined
                     ? {}
                     : {

@@ -124,7 +124,8 @@ describe('ChatColumn：对话列', () => {
     render(<ChatColumn {...props} />)
 
     await waitFor(() => expect(connection.listChats).toHaveBeenCalled())
-    expect(screen.getByTestId('project-host-agent-view')).toBeInTheDocument()
+    expect(screen.queryByTestId('project-host-agent-view')).toBeNull()
+    expect(screen.getByText('新建并行任务（延迟创建）')).toBeInTheDocument()
     expect(props.onPatch).not.toHaveBeenCalled()
     expect(connection.subscribeChat).not.toHaveBeenCalled()
   })
@@ -558,7 +559,8 @@ describe('ChatColumn：对话列', () => {
 
     await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ activeChatId: null }))
     expect(connection.subscribeChat).not.toHaveBeenCalled()
-    expect(screen.getByTestId('project-host-agent-view')).toBeInTheDocument()
+    expect(screen.queryByTestId('project-host-agent-view')).toBeNull()
+    expect(screen.getByText('新建并行任务（延迟创建）')).toBeInTheDocument()
   })
 
   it('侧栏新建会话切换 activeChatId 后，刷新返回前的重渲染不会踢回旧会话，且借助 knownChats 立刻订阅新会话', async () => {

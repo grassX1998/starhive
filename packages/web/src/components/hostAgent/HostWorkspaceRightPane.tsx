@@ -1,5 +1,10 @@
-import type { EngineName, HostAgentScope } from '@starhive/protocol'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import type {
+  ChatApprovalDecision,
+  EngineName,
+  HostAgentReplyContext,
+  HostAgentScope,
+} from '@starhive/protocol'
+import { useCallback, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
@@ -18,6 +23,9 @@ export interface HostWorkspaceRightPaneProps {
   projectName: string
   deviceId: string
   scope: HostAgentScope
+  managedProjects?: readonly string[]
+  focusedProjectPath?: string | null
+  onFocusedProjectChange?: (projectPath: string | null) => void
   connection: UiConnection | null
   ready: boolean
   session: HostAgentSessionState
@@ -31,31 +39,32 @@ export interface HostWorkspaceRightPaneProps {
   onToggleTree: () => void
   onShowTree: () => void
   onFocusDecision: (decisionKey: string) => void
+  onLocateReport?: (seq: number) => void
+  onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onEnterTask: (chatId: string, projectPath: string) => void
-  onArchiveTask?: (chatId: string) => void
-  onOpenFile?: (path: string) => void
+  onArchiveTask?: (chatId: string, projectPath: string) => void
+  onOpenFile?: (path: string, line?: number, projectPath?: string) => void
   onToast: (message: string) => void
-  /** 当用户切到「项目文件」或「主分支 Git」时展示已挂载的 EditorWorkspace。 */
-  editorSlot: ReactNode
+  /** 可选：仅旧项目兼容模式传入，单机设备 Host 工作区不传。 */
+  editorSlot?: ReactNode
 }
 
 export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): ReactNode {
-  const [openTabs, setOpenTabs] = useState<HostCanvasTabId[]>(['overview'])
-
-  useEffect(() => {
-    setOpenTabs(prev => (prev.includes(props.canvasTab) ? prev : [...prev, props.canvasTab]))
-  }, [props.canvasTab])
-
+  const [memoryInitProject, setMemoryInitProject] = useState<string | null>(null)
   const state = props.session
   const conn = props.connection
   const isRunning = state.summary?.turnState === 'running'
   const actionDisabled = !props.ready || state.loading || state.busyAction || state.unsupported
   const tasks = state.board?.activeTasks ?? []
   const decisions = state.board?.pendingDecisions ?? []
+  const confirmations = state.board?.pendingTaskConfirmations ?? []
   const pendingProposalsCount = state.proposals.filter(p => p.status === 'pending').length
   const enabledCronsCount = state.crons.filter(j => j.enabled).length
+  const attentionCount =
+    decisions.length + confirmations.filter(c => c.state === 'pending').length
 
-  const isEditorTab = props.sideTab === 'files' || props.sideTab === 'scm'
+  const hasEditorSlot = props.editorSlot !== undefined
+  const isEditorTab = hasEditorSlot && (props.sideTab === 'files' || props.sideTab === 'scm')
 
   const clickTab = (target: HostSideTab): void => {
     if (props.sideTab === target && !props.treeCollapsed && !isEditorTab) {
@@ -66,23 +75,11 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
     if (props.treeCollapsed) props.onShowTree()
   }
 
-  const openCanvasTab = (tab: HostCanvasTabId): void => {
-    setOpenTabs(prev => (prev.includes(tab) ? prev : [...prev, tab]))
+  const openCanvasView = (tab: HostCanvasTabId): void => {
     props.onCanvasTabChange(tab)
     if (isEditorTab) {
       props.onSideTabChange(tab === 'memory' || tab === 'crons' ? 'governance' : 'control')
     }
-  }
-
-  const closeCanvasTab = (tab: HostCanvasTabId): void => {
-    if (tab === 'overview') return
-    setOpenTabs(prev => {
-      const next = prev.filter(t => t !== tab)
-      if (props.canvasTab === tab) {
-        props.onCanvasTabChange(next[next.length - 1] ?? 'overview')
-      }
-      return next.length > 0 ? next : ['overview']
-    })
   }
 
   const handleApproveProposal = async (
@@ -116,15 +113,18 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
     }, '已驳回提案')
   }
 
-  const handleSaveMemory = async (): Promise<void> => {
+  const handleSaveMemory = async (projectPath?: string): Promise<void> => {
     if (!conn) return
+    const normProj = projectPath?.replace(/[\\/]+$/, '')
+    const content = normProj ? (state.projectMemories[normProj] ?? '') : state.memoryDraft
     await state.runAction(async isStillCurrent => {
       const res = await conn.hostAgent.configure(props.deviceId, {
         scope: props.scope,
-        memory: state.memoryDraft,
+        memory: content,
+        ...(normProj ? { memoryTarget: { kind: 'project', projectPath: normProj } } : {}),
       })
       if (isStillCurrent()) state.setSummary(res.summary)
-    }, '已保存长期记忆')
+    }, normProj ? '已保存项目专属记忆' : '已保存设备全局长期记忆')
   }
 
   const handleCompress = async (): Promise<void> => {
@@ -137,6 +137,42 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
       }
     })
   }
+
+  const handleAnswerApproval = (
+    chatId: string,
+    requestId: string,
+    decision: ChatApprovalDecision,
+    message?: string,
+  ): Promise<boolean> =>
+    state.runAction(async () => {
+      if (!conn) return
+      await conn.approveChat(
+        props.deviceId,
+        chatId,
+        requestId,
+        decision,
+        message !== undefined ? { message } : undefined,
+      )
+      await state.reloadAll()
+    }, '已转发审批决策')
+
+  const handleAnswerQuestion = (
+    chatId: string,
+    requestId: string,
+    answers: Record<string, string[]>,
+  ): Promise<boolean> =>
+    state.runAction(async () => {
+      if (!conn) return
+      await conn.chatAnswer(props.deviceId, chatId, requestId, { answers })
+      await state.reloadAll()
+    }, '已提交回答')
+
+  const handleCancelQuestion = (chatId: string, requestId: string): Promise<boolean> =>
+    state.runAction(async () => {
+      if (!conn) return
+      await conn.chatAnswer(props.deviceId, chatId, requestId, { cancel: true })
+      await state.reloadAll()
+    }, '已跳过提问')
 
   const loadImage = useCallback(
     (path: string, mimeType: string): Promise<string> => {
@@ -154,12 +190,12 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
           role="tab"
           aria-selected={props.sideTab === 'control' && !props.treeCollapsed}
           className={`${styles.actBtn} ${props.sideTab === 'control' && !props.treeCollapsed ? styles.actBtnOn : ''}`}
-          title="项目总控（活跃任务与待审提案）"
-          aria-label="项目总控"
+          title="设备总控（活跃任务、待确认与提案）"
+          aria-label="设备总控"
           onClick={() => clickTab('control')}
         >
           <Icon name="agent" />
-          {decisions.length > 0 ? (
+          {attentionCount > 0 ? (
             <span className={styles.actDot} aria-hidden="true" />
           ) : pendingProposalsCount > 0 ? (
             <span className={styles.actBadge}>{pendingProposalsCount}</span>
@@ -171,7 +207,7 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
           role="tab"
           aria-selected={props.sideTab === 'governance' && !props.treeCollapsed}
           className={`${styles.actBtn} ${props.sideTab === 'governance' && !props.treeCollapsed ? styles.actBtnOn : ''}`}
-          title="巡检与记忆（定时巡检 / memory.md / 上下文压缩）"
+          title="巡检与记忆（定时巡检 / 分层 memory.md / 上下文压缩）"
           aria-label="巡检与记忆"
           onClick={() => clickTab('governance')}
         >
@@ -179,31 +215,33 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
           {enabledCronsCount > 0 ? <span className={styles.actBadge}>{enabledCronsCount}</span> : null}
         </button>
 
-        <div className={styles.actSep} />
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={props.sideTab === 'files'}
-          className={`${styles.actBtn} ${props.sideTab === 'files' ? styles.actBtnOn : ''}`}
-          title="项目文件（主分支浏览）"
-          aria-label="项目文件"
-          onClick={() => clickTab('files')}
-        >
-          <Icon name="file" />
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={props.sideTab === 'scm'}
-          className={`${styles.actBtn} ${props.sideTab === 'scm' ? styles.actBtnOn : ''}`}
-          title="主分支 Git 状态"
-          aria-label="主分支 Git"
-          onClick={() => clickTab('scm')}
-        >
-          <Icon name="git" />
-        </button>
+        {hasEditorSlot ? (
+          <>
+            <div className={styles.actSep} />
+            <button
+              type="button"
+              role="tab"
+              aria-selected={props.sideTab === 'files'}
+              className={`${styles.actBtn} ${props.sideTab === 'files' ? styles.actBtnOn : ''}`}
+              title="项目文件（主分支浏览）"
+              aria-label="项目文件"
+              onClick={() => clickTab('files')}
+            >
+              <Icon name="file" />
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={props.sideTab === 'scm'}
+              className={`${styles.actBtn} ${props.sideTab === 'scm' ? styles.actBtnOn : ''}`}
+              title="主分支 Git 状态"
+              aria-label="主分支 Git"
+              onClick={() => clickTab('scm')}
+            >
+              <Icon name="git" />
+            </button>
+          </>
+        ) : null}
       </nav>
 
       {!isEditorTab ? (
@@ -216,24 +254,45 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
               >
                 {props.sideTab === 'control' ? (
                   <HostControlPanel
+                    title={props.scope.kind === 'device' ? '设备总控' : '项目总控'}
+                    {...(props.managedProjects !== undefined
+                      ? { managedProjects: props.managedProjects }
+                      : {})}
+                    {...(props.focusedProjectPath !== undefined
+                      ? { focusedProjectPath: props.focusedProjectPath }
+                      : {})}
+                    {...(props.onFocusedProjectChange !== undefined
+                      ? { onFocusedProjectChange: props.onFocusedProjectChange }
+                      : {})}
                     tasks={tasks}
                     decisions={decisions}
+                    confirmations={confirmations}
                     proposals={state.proposals}
                     activeCanvasId={props.canvasTab}
                     disabled={actionDisabled}
-                    onOpenOverview={() => openCanvasTab('overview')}
+                    onOpenOverview={() => openCanvasView('overview')}
                     onFocusDecision={props.onFocusDecision}
-                    onPreviewTask={chatId => openCanvasTab(`task:${chatId}`)}
+                    {...(props.onLocateReport !== undefined
+                      ? { onLocateReport: props.onLocateReport }
+                      : {})}
+                    {...(props.onQuickReplyTask !== undefined
+                      ? { onQuickReplyTask: props.onQuickReplyTask }
+                      : {})}
+                    onPreviewTask={chatId => openCanvasView(`task:${chatId}`)}
                     onEnterTask={props.onEnterTask}
                     {...(props.onArchiveTask !== undefined
                       ? { onArchiveTask: props.onArchiveTask }
                       : {})}
-                    onInspectProposal={id => openCanvasTab(`proposal:${id}`)}
+                    onInspectProposal={id => openCanvasView(`proposal:${id}`)}
                   />
                 ) : (
                   <HostGovernancePanel
                     jobs={state.crons}
                     memoryDraft={state.memoryDraft}
+                    projectMemories={state.projectMemories}
+                    {...(props.focusedProjectPath !== undefined
+                      ? { focusedProjectPath: props.focusedProjectPath }
+                      : {})}
                     compression={state.summary?.compression}
                     disabled={actionDisabled}
                     isRunning={isRunning}
@@ -252,8 +311,11 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                         props.onToast(`巡检执行完成：${res.run.status}`)
                       })
                     }}
-                    onManageCrons={() => openCanvasTab('crons')}
-                    onOpenMemoryEditor={() => openCanvasTab('memory')}
+                    onManageCrons={() => openCanvasView('crons')}
+                    onOpenMemoryEditor={proj => {
+                      setMemoryInitProject(proj ?? null)
+                      openCanvasView('memory')
+                    }}
                     onCompressContext={handleCompress}
                   />
                 )}
@@ -272,25 +334,50 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
           <HostCanvasView
             projectName={props.projectName}
             scope={props.scope}
+            {...(props.managedProjects !== undefined
+              ? { managedProjects: props.managedProjects }
+              : {})}
+            {...(state.board?.projectOverviews !== undefined
+              ? { projectOverviews: state.board.projectOverviews }
+              : {})}
+            {...(props.focusedProjectPath !== undefined
+              ? { focusedProjectPath: props.focusedProjectPath }
+              : {})}
+            {...(props.onFocusedProjectChange !== undefined
+              ? { onSelectProjectFilter: props.onFocusedProjectChange }
+              : {})}
             activeTab={props.canvasTab}
-            openTabs={openTabs}
             tasks={tasks}
             decisions={decisions}
+            confirmations={confirmations}
             proposals={state.proposals}
             jobs={state.crons}
             recentRuns={state.recentRuns}
             memoryDraft={state.memoryDraft}
+            projectMemories={state.projectMemories}
+            initialMemoryProject={memoryInitProject}
             disabled={actionDisabled}
-            onSelectTab={openCanvasTab}
-            onCloseTab={closeCanvasTab}
+            onSelectTab={openCanvasView}
             onOpenGovernance={() => props.onSideTabChange('governance')}
             {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
             loadImage={loadImage}
             onFocusDecision={props.onFocusDecision}
+            onAnswerApproval={handleAnswerApproval}
+            onAnswerQuestion={handleAnswerQuestion}
+            onCancelQuestion={handleCancelQuestion}
+            {...(props.onLocateReport !== undefined
+              ? { onLocateReport: props.onLocateReport }
+              : {})}
+            {...(props.onQuickReplyTask !== undefined
+              ? { onQuickReplyTask: props.onQuickReplyTask }
+              : {})}
             onEnterTask={props.onEnterTask}
             onApproveProposal={handleApproveProposal}
             onRejectProposal={handleRejectProposal}
-            onMemoryChange={state.setMemoryDraft}
+            onMemoryChange={(next, proj) => {
+              if (proj) state.setProjectMemoryDraft(proj, next)
+              else state.setMemoryDraft(next)
+            }}
             onSaveMemory={handleSaveMemory}
             onUpsertCron={job =>
               state.runAction(async () => {
@@ -325,9 +412,11 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
         </>
       ) : null}
 
-      <div className={isEditorTab ? styles.embeddedEditor : styles.hiddenPane}>
-        {props.editorSlot}
-      </div>
+      {hasEditorSlot ? (
+        <div className={isEditorTab ? styles.embeddedEditor : styles.hiddenPane}>
+          {props.editorSlot}
+        </div>
+      ) : null}
     </div>
   )
 }

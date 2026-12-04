@@ -1,32 +1,59 @@
 import type {
   HostAgentPendingDecision,
+  HostAgentReplyContext,
+  HostAgentTaskConfirmation,
   HostAgentTaskDigest,
   HostProposal,
+  TaskConfirmationCategory,
 } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
-import { KIND_LABEL } from '../../copy'
+import { basename, KIND_LABEL } from '../../copy'
 import { decisionKeyOf } from './DecisionDeck'
 import styles from './HostWorkspace.module.css'
 
 export interface HostControlPanelProps {
+  title?: string
+  managedProjects?: readonly string[]
+  focusedProjectPath?: string | null
+  onFocusedProjectChange?: (projectPath: string | null) => void
   tasks: readonly HostAgentTaskDigest[]
   decisions: readonly HostAgentPendingDecision[]
+  confirmations?: readonly HostAgentTaskConfirmation[]
   proposals: readonly HostProposal[]
   activeCanvasId: string
   disabled: boolean
   onOpenOverview: () => void
   onFocusDecision: (decisionKey: string) => void
+  onLocateReport?: (seq: number) => void
+  onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onPreviewTask: (chatId: string) => void
   onEnterTask: (chatId: string, projectPath: string) => void
-  onArchiveTask?: (chatId: string) => void
+  onArchiveTask?: (chatId: string, projectPath: string) => void
   onInspectProposal: (proposalId: string) => void
 }
 
-type TaskFilter = 'all' | 'blocked' | 'running' | 'merged'
+type TaskFilter = 'all' | 'attention' | 'running' | 'merged'
 
-function taskCategory(t: HostAgentTaskDigest): 'blocked' | 'ci_failed' | 'running' | 'merged' | 'idle' {
+const CONF_LABEL: Record<TaskConfirmationCategory, string> = {
+  decision_needed: '待拍板',
+  review_result: '待验收',
+  plan_approval: '方案待审',
+  pr_merge: 'PR 待确认',
+  ci_or_error: 'CI 异常',
+  recycle_confirm: '待回收',
+}
+
+function normalizePath(p: string): string {
+  return p.replace(/[\\/]+$/, '')
+}
+
+function taskCategory(
+  t: HostAgentTaskDigest,
+  hasPendingConf: boolean,
+): 'blocked' | 'unconfirmed' | 'ci_failed' | 'running' | 'merged' | 'idle' {
   if (t.blockedKind !== undefined) return 'blocked'
+  if (hasPendingConf) return 'unconfirmed'
   if (t.ciState === 'failed') return 'ci_failed'
   if (t.turnState === 'running') return 'running'
   if (t.prState === 'merged') return 'merged'
@@ -35,47 +62,72 @@ function taskCategory(t: HostAgentTaskDigest): 'blocked' | 'ci_failed' | 'runnin
 
 const URGENCY_ORDER: Record<ReturnType<typeof taskCategory>, number> = {
   blocked: 0,
-  ci_failed: 1,
-  running: 2,
-  merged: 3,
-  idle: 4,
+  unconfirmed: 1,
+  ci_failed: 2,
+  running: 3,
+  merged: 4,
+  idle: 5,
 }
 
 export function HostControlPanel(props: HostControlPanelProps): ReactNode {
   const [filter, setFilter] = useState<TaskFilter>('all')
 
-  const pendingProposals = useMemo(
-    () => props.proposals.filter(p => p.status === 'pending'),
-    [props.proposals],
-  )
+  const normFocus = props.focusedProjectPath ? normalizePath(props.focusedProjectPath) : null
+
+  const filteredTasks = useMemo(() => {
+    if (normFocus === null) return props.tasks
+    return props.tasks.filter(t => normalizePath(t.projectPath) === normFocus)
+  }, [props.tasks, normFocus])
+
+  const pendingProposals = useMemo(() => {
+    const list = props.proposals.filter(p => p.status === 'pending')
+    if (normFocus === null) return list
+    return list.filter(
+      p => p.scope.kind === 'project' && normalizePath(p.scope.projectPath) === normFocus,
+    )
+  }, [props.proposals, normFocus])
+
+  const confirmationByChat = useMemo(() => {
+    const map = new Map<string, HostAgentTaskConfirmation>()
+    for (const c of props.confirmations ?? []) {
+      if (c.state !== 'resolved') map.set(c.taskRef.chatId, c)
+    }
+    return map
+  }, [props.confirmations])
 
   const sortedTasks = useMemo(
     () =>
-      [...props.tasks].sort((a, b) => {
-        const diff = URGENCY_ORDER[taskCategory(a)] - URGENCY_ORDER[taskCategory(b)]
+      [...filteredTasks].sort((a, b) => {
+        const confA = confirmationByChat.get(a.chatId)?.state === 'pending'
+        const confB = confirmationByChat.get(b.chatId)?.state === 'pending'
+        const diff = URGENCY_ORDER[taskCategory(a, confA)] - URGENCY_ORDER[taskCategory(b, confB)]
         if (diff !== 0) return diff
         return b.updatedAt.localeCompare(a.updatedAt)
       }),
-    [props.tasks],
+    [filteredTasks, confirmationByChat],
   )
 
   const counts = useMemo(() => {
-    let blocked = 0
+    let attention = 0
     let running = 0
     let merged = 0
-    for (const t of props.tasks) {
-      const cat = taskCategory(t)
-      if (cat === 'blocked') blocked += 1
+    for (const t of filteredTasks) {
+      const cat = taskCategory(t, confirmationByChat.get(t.chatId)?.state === 'pending')
+      if (cat === 'blocked' || cat === 'unconfirmed') attention += 1
       else if (cat === 'running') running += 1
       else if (cat === 'merged') merged += 1
     }
-    return { blocked, running, merged, total: props.tasks.length }
-  }, [props.tasks])
+    return { attention, running, merged, total: filteredTasks.length }
+  }, [filteredTasks, confirmationByChat])
 
   const shownTasks = useMemo(() => {
     if (filter === 'all') return sortedTasks
-    return sortedTasks.filter(t => taskCategory(t) === filter)
-  }, [sortedTasks, filter])
+    return sortedTasks.filter(t => {
+      const cat = taskCategory(t, confirmationByChat.get(t.chatId)?.state === 'pending')
+      if (filter === 'attention') return cat === 'blocked' || cat === 'unconfirmed'
+      return cat === filter
+    })
+  }, [sortedTasks, filter, confirmationByChat])
 
   const decisionKeyByChat = useMemo(() => {
     const map = new Map<string, string>()
@@ -85,26 +137,53 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
     return map
   }, [props.decisions])
 
+  const projectOptions = useMemo(() => {
+    const set = new Set<string>()
+    for (const p of props.managedProjects ?? []) set.add(normalizePath(p))
+    for (const t of props.tasks) set.add(normalizePath(t.projectPath))
+    return [...set].sort((a, b) => a.localeCompare(b))
+  }, [props.managedProjects, props.tasks])
+
   return (
     <>
       <div className={styles.sideHead}>
-        <span>项目总控</span>
+        <span>{props.title ?? '设备总控'}</span>
         <button type="button" className={`${styles.btn} ${styles.btnXs}`} onClick={props.onOpenOverview}>
           全景
         </button>
       </div>
 
       <div className={styles.sideScroll} data-testid="host-control-panel">
+        {props.onFocusedProjectChange !== undefined && projectOptions.length > 0 ? (
+          <div style={{ padding: '0 0 8px' }}>
+            <select
+              aria-label="按项目筛选"
+              data-testid="host-project-filter"
+              className={styles.selectSm}
+              style={{ width: '100%' }}
+              value={normFocus ?? ''}
+              onChange={e => props.onFocusedProjectChange?.(e.target.value || null)}
+            >
+              <option value="">全部托管项目（{projectOptions.length}）</option>
+              {projectOptions.map(proj => (
+                <option key={proj} value={proj}>
+                  {basename(proj)} · {proj}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+
         <div className={styles.kpiGrid}>
           <button
             type="button"
-            className={`${styles.kpi} ${filter === 'blocked' ? styles.kpiOn : ''}`}
-            onClick={() => setFilter(f => (f === 'blocked' ? 'all' : 'blocked'))}
+            className={`${styles.kpi} ${filter === 'attention' ? styles.kpiOn : ''}`}
+            onClick={() => setFilter(f => (f === 'attention' ? 'all' : 'attention'))}
           >
-            <span className={`${styles.kpiNum} ${counts.blocked > 0 ? styles.kpiWarn : ''}`}>
-              {counts.blocked}
+            <span className={`${styles.kpiNum} ${counts.attention > 0 ? styles.kpiWarn : ''}`}>
+              {counts.attention}
             </span>
-            <span className={styles.kpiLbl}>阻塞</span>
+            <span className={styles.kpiLbl}>待确认</span>
           </button>
           <button
             type="button"
@@ -143,23 +222,26 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
           </div>
           {shownTasks.length === 0 ? (
             <div className={styles.emptyCard}>
-              {props.tasks.length === 0
-                ? '当前项目暂无活跃子任务，可在左侧直接向 Host Agent 下达派发指令。'
+              {filteredTasks.length === 0
+                ? '暂无活跃子任务，可在左侧直接向 Host Agent 下达派发指令。'
                 : '当前筛选条件下暂无任务。'}
             </div>
           ) : (
             <div>
               {shownTasks.map(task => {
-                const cat = taskCategory(task)
+                const conf = confirmationByChat.get(task.chatId)
+                const cat = taskCategory(task, conf?.state === 'pending')
                 const decKey = decisionKeyByChat.get(task.chatId)
                 const selected = props.activeCanvasId === `task:${task.chatId}`
+                const projName = basename(task.projectPath)
                 return (
                   <div
                     key={task.chatId}
-                    className={`${styles.taskRow} ${cat === 'blocked' ? styles.taskRowUrgent : ''} ${cat === 'ci_failed' ? styles.taskRowErr : ''} ${selected ? styles.taskRowSel : ''}`}
+                    data-testid={`host-control-task-${task.chatId}`}
+                    className={`${styles.taskRow} ${cat === 'blocked' || cat === 'unconfirmed' ? styles.taskRowUrgent : ''} ${cat === 'ci_failed' ? styles.taskRowErr : ''} ${selected ? styles.taskRowSel : ''}`}
                   >
                     <div className={styles.rowTop}>
-                      <span className={styles.rowTitle} title={task.title}>
+                      <span className={styles.rowTitle} title={`${projName} · ${task.title}`}>
                         {task.title}
                       </span>
                       {cat === 'blocked' ? (
@@ -167,6 +249,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                           className={`${styles.pill} ${task.blockedKind === 'approval' ? styles.pillErr : styles.pillWarn}`}
                         >
                           {task.blockedKind === 'approval' ? '待审批' : '待作答'}
+                        </span>
+                      ) : cat === 'unconfirmed' && conf !== undefined ? (
+                        <span className={`${styles.pill} ${styles.pillWarn}`}>
+                          {CONF_LABEL[conf.category]}
                         </span>
                       ) : cat === 'ci_failed' ? (
                         <span className={`${styles.pill} ${styles.pillErr}`}>CI 失败</span>
@@ -180,6 +266,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     </div>
 
                     <div className={styles.rowMeta}>
+                      <span className={styles.pill}>{projName}</span>
                       <span>{KIND_LABEL[task.engine] ?? task.engine}</span>
                       {task.branch ? (
                         <span className={styles.branchTag} title={task.branch}>
@@ -196,6 +283,8 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
 
                     {task.blockedSummary ? (
                       <div className={styles.blockedBox}>{task.blockedSummary}</div>
+                    ) : conf !== undefined && conf.state === 'pending' ? (
+                      <div className={styles.blockedBox}>{conf.summary}</div>
                     ) : null}
 
                     <div className={styles.rowActs}>
@@ -206,6 +295,37 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                           onClick={() => props.onFocusDecision(decKey)}
                         >
                           去拍板
+                        </button>
+                      ) : null}
+                      {conf?.reportSeq !== undefined && props.onLocateReport !== undefined ? (
+                        <button
+                          type="button"
+                          className={`${styles.btn} ${styles.btnXs}`}
+                          onClick={() => props.onLocateReport?.(conf.reportSeq!)}
+                        >
+                          定位汇报
+                        </button>
+                      ) : null}
+                      {props.onQuickReplyTask !== undefined ? (
+                        <button
+                          type="button"
+                          className={`${styles.btn} ${styles.btnXs} ${conf?.state === 'pending' ? styles.btnPri : ''}`}
+                          onClick={() =>
+                            props.onQuickReplyTask?.({
+                              replyToSeq: conf?.reportSeq ?? 1,
+                              quotedExcerpt: (conf?.summary ?? task.blockedSummary ?? task.title).slice(0, 240),
+                              quotedRole: 'assistant',
+                              taskRef: {
+                                chatId: task.chatId,
+                                title: task.title,
+                                projectPath: task.projectPath,
+                                ...(task.branch !== undefined ? { branch: task.branch } : {}),
+                              },
+                              ...(conf !== undefined ? { confirmationId: conf.id } : {}),
+                            })
+                          }
+                        >
+                          引用回复
                         </button>
                       ) : null}
                       <button
@@ -228,7 +348,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                           className={`${styles.btn} ${styles.btnXs} ${styles.btnOk}`}
                           style={{ marginLeft: 'auto' }}
                           disabled={props.disabled}
-                          onClick={() => props.onArchiveTask?.(task.chatId)}
+                          onClick={() => props.onArchiveTask?.(task.chatId, task.projectPath)}
                         >
                           归档
                         </button>
@@ -266,6 +386,9 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     <span className={styles.pill}>{prop.severity}</span>
                   </div>
                   <div className={styles.rowMeta}>
+                    <span className={styles.pill}>
+                      {prop.scope.kind === 'project' ? basename(prop.scope.projectPath) : '设备'}
+                    </span>
                     <span>{prop.category}</span>
                     {prop.affectedFiles.length > 0 ? (
                       <span>· {prop.affectedFiles.length} 个文件</span>

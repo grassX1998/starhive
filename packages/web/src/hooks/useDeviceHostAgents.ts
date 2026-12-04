@@ -168,10 +168,15 @@ export function useDeviceHostAgents(options: {
           }
         } else if (event.type === 'state_board') {
           const decision = event.board.pendingDecisions[0]
+          const unconf = (event.board.pendingTaskConfirmations ?? []).filter(
+            c => c.state === 'pending',
+          )
+          const firstConf = unconf[0]
           patched = {
             ...existing,
             activeTasksCount: event.board.activeTasks.length,
             pendingDecisionsCount: event.board.pendingDecisions.length,
+            unconfirmedTasksCount: unconf.length,
             pendingProposalsCount: event.board.pendingProposalsCount,
             enabledCronsCount: event.board.enabledCronsCount,
             ...(decision !== undefined
@@ -180,7 +185,13 @@ export function useDeviceHostAgents(options: {
                     `${decision.kind === 'approval' ? '待审批' : '待回答'}（${decision.taskTitle}）：${decision.command ?? decision.target ?? decision.summary}`,
                   ),
                 }
-              : {}),
+              : firstConf !== undefined
+                ? {
+                    previewText: compactPreview(
+                      `待确认（${firstConf.taskRef.title}）：${firstConf.summary}`,
+                    ),
+                  }
+                : {}),
           }
         } else if (event.type === 'entry_appended') {
           const entry = event.entry

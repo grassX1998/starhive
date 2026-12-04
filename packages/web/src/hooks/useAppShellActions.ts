@@ -130,11 +130,19 @@ export function useAppShellActions({
   )
 
   const activateDevice = useCallback(
-    (deviceId: string): void => {
+    (deviceId: string, focusProjectPath?: string): void => {
       if (!confirmLeaveAgentConfig()) return
       if (!wsRef.current.devices.some(device => device.deviceId === deviceId)) return
-      wsDispatch({ type: 'activate-device', deviceId })
-      writeActive({ type: 'device', deviceId })
+      wsDispatch({
+        type: 'activate-device',
+        deviceId,
+        ...(focusProjectPath !== undefined ? { focusProjectPath } : {}),
+      })
+      writeActive({
+        type: 'device',
+        deviceId,
+        ...(focusProjectPath !== undefined ? { focusProjectPath } : {}),
+      })
     },
     [confirmLeaveAgentConfig, wsDispatch, wsRef],
   )

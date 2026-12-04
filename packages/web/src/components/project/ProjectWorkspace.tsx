@@ -47,7 +47,6 @@ import { ProjectUpperEditor } from './ProjectUpperEditor'
 import { ShellPanel } from './ShellPanel'
 import { Splitter } from '../../layout/Splitter'
 import type { TerminalRuntime } from './terminalTab'
-import { useProjectHostMode } from './useProjectHostMode'
 import { projectWorkspaceBanner } from './workspaceSceneHelpers'
 
 export interface ProjectWorkspaceHandle {
@@ -105,6 +104,7 @@ export interface ProjectWorkspaceProps {
   onOpenUpdates: () => void
   onOpenEngineSettings: () => void
   onOpenProjectSettings?: () => void
+  onOpenDeviceHost?: () => void
   onReportChatTasks?: (
     deviceId: string,
     chatId: string,
@@ -233,27 +233,6 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
     const chatRef = useRef<ChatColumnHandle>(null)
     const latest = useRef({ props, layout, sessions: scopedSessions, shellPrefs, effectiveRoot })
     latest.current = { props, layout, sessions: scopedSessions, shellPrefs, effectiveRoot }
-
-    const hostMode = useProjectHostMode({
-      active: workspace.activeChatId === null && activeChat === undefined,
-      deviceId: props.deviceId,
-      projectPath: props.path,
-      device,
-      connection: props.connection,
-      connectionOpen: props.connectionOpen,
-      projectChats: props.projectChats,
-      onSelectChat: chatId => props.onPatch({ activeChatId: chatId }),
-      ...(props.onArchiveChat === undefined ? {} : { onArchiveChat: props.onArchiveChat }),
-      onOpenEditorFile: (path, line) => {
-        editorRefs.current.get(effectiveRoot)?.openFile(path, {
-          ...(line === undefined ? {} : { line }),
-          preview: true,
-        })
-        if (narrow) setMobile('files')
-      },
-      getEditorHandle: () => editorRefs.current.get(effectiveRoot),
-      onToast: props.onToast,
-    })
 
     useEffect(() => {
       const combinedGuard: EditorGuard = {
@@ -430,32 +409,15 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
               if (narrow) setMobile('files')
             }}
             onOpenFile={(path, line) => {
-              if (hostMode.active) {
-                hostMode.openFileInEditor(path, line)
-                return
-              }
               editorRefs.current.get(effectiveRoot)?.openFile(path, {
                 ...(line === undefined ? {} : { line }),
                 preview: true,
               })
               if (narrow) setMobile('files')
             }}
-            hostBridge={{
-              session: hostMode.session,
-              focusedDecisionKey: hostMode.focusedDecisionKey,
-              onInspectTask: chatId => {
-                hostMode.inspectTask(chatId)
-                if (narrow) setMobile('files')
-              },
-              onInspectProposal: proposalId => {
-                hostMode.inspectProposal(proposalId)
-                if (narrow) setMobile('files')
-              },
-              onOpenGovernance: target => {
-                hostMode.openGovernance(target)
-                if (narrow) setMobile('files')
-              },
-            }}
+            {...(props.onOpenDeviceHost === undefined
+              ? {}
+              : { onOpenDeviceHost: props.onOpenDeviceHost })}
             onOpenChildSession={info => {
               editorRefs.current.get(effectiveRoot)?.openChildSession(info)
               if (narrow) setMobile('files')
@@ -520,6 +482,40 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                 <span className="ws-scope-path mono" title={effectiveRoot}>
                   {effectiveRoot}
                 </span>
+                {props.onOpenDeviceHost !== undefined ? (
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    style={{ marginLeft: 'auto', flexShrink: 0 }}
+                    data-testid="project-open-device-host-btn"
+                    title="前往本机 Host Agent（聚焦本项目）"
+                    onClick={props.onOpenDeviceHost}
+                  >
+                    <Icon name="agent" />
+                    <span>本机 Host ↗</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : props.onOpenDeviceHost !== undefined ? (
+              <div className="ws-scope-bar" role="status" aria-label="项目快捷栏">
+                <span className="ws-scope-badge">
+                  <Icon name="project" />
+                  {props.name}
+                </span>
+                <span className="ws-scope-path mono" title={effectiveRoot}>
+                  {effectiveRoot}
+                </span>
+                <button
+                  type="button"
+                  className="btn sm ghost"
+                  style={{ marginLeft: 'auto', flexShrink: 0 }}
+                  data-testid="project-open-device-host-btn"
+                  title="前往本机 Host Agent（聚焦本项目）"
+                  onClick={props.onOpenDeviceHost}
+                >
+                  <Icon name="agent" />
+                  <span>前往本机 Host（聚焦本项目）↗</span>
+                </button>
               </div>
             ) : null}
             <div className="ws-upper">
@@ -552,7 +548,6 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                 {...(props.loadedChatDevices === undefined
                   ? {}
                   : { loadedChatDevices: props.loadedChatDevices })}
-                hostMode={hostMode}
                 editorRefs={editorRefs}
                 chatRef={chatRef}
                 getLatestScene={() => latest.current.props.scene}

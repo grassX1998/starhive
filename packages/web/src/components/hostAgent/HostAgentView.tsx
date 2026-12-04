@@ -3,6 +3,7 @@ import type {
   DeviceSummary,
   EngineName,
   HostAgentModelSelection,
+  HostAgentReplyContext,
   HostAgentScope,
   HostAgentUsage,
 } from '@starhive/protocol'
@@ -17,6 +18,8 @@ import { HostAgentComposer } from './HostAgentComposer'
 import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
 import { HostAgentMessageList } from './HostAgentMessageList'
 import styles from './HostAgentView.module.css'
+import { PendingConfirmationsStrip } from './PendingConfirmationsStrip'
+import { useHostAgentReply } from './useHostAgentReply'
 import { useHostAgentScrollWindow } from './useHostAgentScrollWindow'
 import {
   scopeKeyOf,
@@ -35,6 +38,9 @@ export interface HostAgentViewProps {
   /** 当外层工作区持有共享 session 时传入，避免重复订阅。 */
   session?: HostAgentSessionState
   focusedDecisionKey?: { key: string; seq: number } | null
+  focusedProjectPath?: string | null
+  externalReply?: { replyTo: HostAgentReplyContext; seq: number } | null
+  externalJumpSeq?: { seq: number; nonce: number } | null
   sidebarVisible?: boolean
   onShowSidebar?: () => void
   onOpenUpdates?: () => void
@@ -71,8 +77,23 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const prevDraftKeyRef = useRef(draftKey)
   const [menuOpen, setMenuOpen] = useState(false)
   const [extrasModal, setExtrasModal] = useState<HostAgentExtrasKind | null>(null)
+  const [localFocusDecision, setLocalFocusDecision] = useState<{ key: string; seq: number } | null>(
+    null,
+  )
+  const localFocusSeqRef = useRef(0)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
+  const focusDecisionCard = useCallback((key: string): void => {
+    localFocusSeqRef.current += 1
+    setLocalFocusDecision({ key, seq: localFocusSeqRef.current })
+  }, [])
+  const effectiveFocusedDecision = useMemo(() => {
+    if (localFocusDecision === null) return props.focusedDecisionKey
+    if (props.focusedDecisionKey == null) return localFocusDecision
+    return localFocusDecision.seq > props.focusedDecisionKey.seq
+      ? localFocusDecision
+      : props.focusedDecisionKey
+  }, [localFocusDecision, props.focusedDecisionKey])
 
   const online = props.device?.status === 'online'
   const ready = props.connection !== null && props.connectionOpen && online
@@ -103,6 +124,15 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     hasMore: state.hasMore,
     loadingOlder: state.loadingOlder,
     onLoadOlder: state.loadOlderHistory,
+  })
+
+  const reply = useHostAgentReply({
+    viewKey,
+    listRef: scroll.listRef,
+    composerRef,
+    loadHistoryAround: state.loadHistoryAround,
+    ...(props.externalReply !== undefined ? { externalReply: props.externalReply } : {}),
+    ...(props.externalJumpSeq !== undefined ? { externalJumpSeq: props.externalJumpSeq } : {}),
   })
 
   useEffect(() => {
@@ -151,11 +181,21 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const isRunning = state.summary?.turnState === 'running'
   const actionDisabled = !ready || state.loading || state.busyAction || state.unsupported
   const decisionDisabled = !ready || state.unsupported
-  const pendingDecisions = state.board?.pendingDecisions ?? []
-  const pendingProposals = useMemo(
-    () => state.proposals.filter(item => item.status === 'pending'),
-    [state.proposals],
-  )
+  const pendingDecisions = useMemo(() => {
+    const all = state.board?.pendingDecisions ?? []
+    if (!props.focusedProjectPath) return all
+    const norm = props.focusedProjectPath.replace(/[\\/]+$/, '')
+    return all.filter(d => d.projectPath.replace(/[\\/]+$/, '') === norm)
+  }, [state.board?.pendingDecisions, props.focusedProjectPath])
+  const pendingConfirmations = state.board?.pendingTaskConfirmations ?? []
+  const pendingProposals = useMemo(() => {
+    const all = state.proposals.filter(item => item.status === 'pending')
+    if (!props.focusedProjectPath) return all
+    const norm = props.focusedProjectPath.replace(/[\\/]+$/, '')
+    return all.filter(
+      p => p.scope.kind === 'project' && p.scope.projectPath.replace(/[\\/]+$/, '') === norm,
+    )
+  }, [state.proposals, props.focusedProjectPath])
   const enabledCronsCount = state.crons.filter(item => item.enabled).length
 
   const lastUsage = useMemo<HostAgentUsage | undefined>(() => {
@@ -180,13 +220,18 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     text: string,
     attachments: typeof images.attachments,
     clearInput: boolean,
+    replyContext?: HostAgentReplyContext | null,
   ): Promise<void> => {
     if (!conn || !ready) return
     if (text.length === 0 && attachments.length === 0) return
     scroll.pinToBottom()
     const ok = await state.runAction(async () => {
-      if (attachments.length > 0) {
-        await conn.hostAgent.send(props.deviceId, props.scope, text, attachments)
+      const att = attachments.length > 0 ? attachments : undefined
+      const rep = replyContext ?? undefined
+      if (rep !== undefined) {
+        await conn.hostAgent.send(props.deviceId, props.scope, text, att, rep)
+      } else if (att !== undefined) {
+        await conn.hostAgent.send(props.deviceId, props.scope, text, att)
       } else {
         await conn.hostAgent.send(props.deviceId, props.scope, text)
       }
@@ -194,12 +239,13 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     if (ok && clearInput) {
       setDraftText('')
       images.clear()
+      reply.clearReply()
     }
   }
 
   const handleSend = async (): Promise<void> => {
     if (images.uploading) return
-    await sendPayload(draftText.trim(), images.attachments, true)
+    await sendPayload(draftText.trim(), images.attachments, true, reply.replyTo)
   }
 
   const handleQuickPrompt = (prompt: string): void => {
@@ -412,6 +458,22 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         </div>
       </div>
 
+      {online && !state.unsupported ? (
+        <PendingConfirmationsStrip
+          confirmations={pendingConfirmations}
+          decisions={pendingDecisions}
+          {...(props.focusedProjectPath !== undefined
+            ? { focusedProjectPath: props.focusedProjectPath }
+            : {})}
+          disabled={decisionDisabled}
+          onFocusDecision={focusDecisionCard}
+          onLocateReport={seq => void reply.jumpToSeq(seq)}
+          onQuickReply={reply.startReply}
+          onDismiss={chatId => void state.dismissConfirmation(chatId)}
+          {...(props.onOpenTask !== undefined ? { onEnterTask: props.onOpenTask } : {})}
+        />
+      ) : null}
+
       <div className={styles.messagesWrap}>
         <div
           ref={scroll.listRef}
@@ -457,6 +519,9 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             {...(props.onInspectProposal !== undefined
               ? { onInspectProposal: props.onInspectProposal }
               : {})}
+            highlightedSeq={reply.highlightedSeq}
+            onReplyToEntry={reply.replyToEntry}
+            onJumpToSeq={seq => void reply.jumpToSeq(seq)}
           />
         </div>
 
@@ -482,8 +547,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             proposals={pendingProposals}
             disabled={decisionDisabled}
             wide={props.variant === 'page'}
-            {...(props.focusedDecisionKey !== undefined
-              ? { focusedDecisionKey: props.focusedDecisionKey }
+            {...(effectiveFocusedDecision !== undefined
+              ? { focusedDecisionKey: effectiveFocusedDecision }
               : {})}
             onAnswerApproval={handleAnswerApproval}
             onAnswerQuestion={handleAnswerQuestion}
@@ -521,15 +586,17 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         resolvedProviderId={state.summary?.resolvedProviderId}
         compression={state.summary?.compression}
         lastUsage={lastUsage}
+        replyTo={reply.replyTo}
+        availableTasks={state.board?.activeTasks ?? []}
+        {...(props.focusedProjectPath !== undefined ? { focusedProjectPath: props.focusedProjectPath } : {})}
+        onCancelReply={reply.clearReply}
+        onChangeReplyTask={reply.changeReplyTask}
         onDraftChange={setDraftText}
         onPasteImages={images.add}
         onRemoveImage={images.remove}
         onSend={() => void handleSend()}
         onAbort={() => {
-          if (!conn) return
-          void state.runAction(async () => {
-            await conn.hostAgent.abort(props.deviceId, props.scope)
-          }, '已中止')
+          if (conn) void state.runAction(() => conn.hostAgent.abort(props.deviceId, props.scope).then(() => undefined), '已中止')
         }}
         onSelectModel={handleSelectModel}
         onCompress={handleCompress}
@@ -551,43 +618,15 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           onMemoryChange={state.setMemoryDraft}
           onSaveMemory={async () => {
             if (!conn) return
-            await state.runAction(async isStillCurrent => {
-              const res = await conn.hostAgent.configure(props.deviceId, {
-                scope: props.scope,
-                memory: state.memoryDraft,
-              })
-              if (isStillCurrent()) state.setSummary(res.summary)
+            await state.runAction(async ok => {
+              const res = await conn.hostAgent.configure(props.deviceId, { scope: props.scope, memory: state.memoryDraft })
+              if (ok()) state.setSummary(res.summary)
             }, '已保存长期记忆')
           }}
-          onUpsertCron={job =>
-            state.runAction(async () => {
-              if (!conn) return
-              await conn.hostAgent.upsertCron(props.deviceId, job)
-              await state.reloadAll()
-            }, '已保存定时任务')
-          }
-          onToggleCron={(jobId, enabled) =>
-            state.runAction(async () => {
-              if (!conn) return
-              await conn.hostAgent.toggleCron(props.deviceId, jobId, enabled)
-              await state.reloadAll()
-            })
-          }
-          onDeleteCron={jobId =>
-            state.runAction(async () => {
-              if (!conn) return
-              await conn.hostAgent.deleteCron(props.deviceId, jobId)
-              await state.reloadAll()
-            }, '已删除定时任务')
-          }
-          onRunCronNow={jobId =>
-            state.runAction(async () => {
-              if (!conn) return
-              const res = await conn.hostAgent.runCronNow(props.deviceId, jobId)
-              await state.reloadAll()
-              props.onToast(`巡检执行完成：${res.run.status}`)
-            })
-          }
+          onUpsertCron={job => state.runAction(async () => { if (!conn) return; await conn.hostAgent.upsertCron(props.deviceId, job); await state.reloadAll() }, '已保存定时任务')}
+          onToggleCron={(jobId, enabled) => state.runAction(async () => { if (!conn) return; await conn.hostAgent.toggleCron(props.deviceId, jobId, enabled); await state.reloadAll() })}
+          onDeleteCron={jobId => state.runAction(async () => { if (!conn) return; await conn.hostAgent.deleteCron(props.deviceId, jobId); await state.reloadAll() }, '已删除定时任务')}
+          onRunCronNow={jobId => state.runAction(async () => { if (!conn) return; const r = await conn.hostAgent.runCronNow(props.deviceId, jobId); await state.reloadAll(); props.onToast(`巡检执行完成：${r.run.status}`) })}
           onApproveProposal={handleApproveProposal}
           onRejectProposal={handleRejectProposal}
           onClose={() => setExtrasModal(null)}
@@ -599,7 +638,11 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   return (
     <div
       className={styles.root}
-      data-testid={props.variant === 'page' ? 'device-host-agent-view' : 'project-host-agent-view'}
+      data-testid={
+        props.scope.kind === 'device' || props.variant === 'page'
+          ? 'device-host-agent-view'
+          : 'project-host-agent-view'
+      }
     >
       {props.variant === 'page' ? <div className={styles.pageShell}>{inner}</div> : inner}
     </div>

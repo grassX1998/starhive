@@ -2,6 +2,9 @@ import type {
   HostAgentCompressionStats,
   HostAgentModelOption,
   HostAgentModelSelection,
+  HostAgentReplyContext,
+  HostAgentTaskDigest,
+  HostAgentTaskRef,
   HostAgentUsage,
 } from '@starhive/protocol'
 import {
@@ -16,13 +19,14 @@ import {
   type RefObject,
 } from 'react'
 
-import { CHAT_UI } from '../../copy'
+import { basename, CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { FloatingMenu, type FloatingRectAnchor } from '../../layout'
 import { Button } from '../../ui'
 import { imagesFromClipboard, type PendingChatImage } from '../chat/chatImages'
 import { ComposerAttachments } from '../chat/ComposerAttachments'
 import { formatTokenCount } from '../chat/formatTokens'
+import styles from './HostAgentView.module.css'
 
 export interface HostAgentComposerProps {
   scopeKind: 'device' | 'project'
@@ -42,6 +46,11 @@ export interface HostAgentComposerProps {
   resolvedProviderId: string | undefined
   compression: HostAgentCompressionStats | undefined
   lastUsage: HostAgentUsage | undefined
+  replyTo?: HostAgentReplyContext | null
+  availableTasks?: readonly HostAgentTaskDigest[]
+  focusedProjectPath?: string | null
+  onCancelReply?: () => void
+  onChangeReplyTask?: (taskRef: HostAgentTaskRef | undefined) => void
   onDraftChange: (next: string) => void
   onPasteImages: (files: File[]) => void
   onRemoveImage: (id: string) => void
@@ -80,9 +89,11 @@ function modelLabelOf(
 export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
   const [modelAnchor, setModelAnchor] = useState<FloatingRectAnchor | null>(null)
   const [ctxAnchor, setCtxAnchor] = useState<FloatingRectAnchor | null>(null)
+  const [replyTaskAnchor, setReplyTaskAnchor] = useState<FloatingRectAnchor | null>(null)
   const [dragging, setDragging] = useState(false)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const ctxTriggerRef = useRef<HTMLButtonElement>(null)
+  const replyTaskTriggerRef = useRef<HTMLButtonElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const offline = !props.ready || props.unsupported
@@ -154,6 +165,11 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.nativeEvent.isComposing) return
+    if (event.key === 'Escape' && props.replyTo !== undefined && props.replyTo !== null && !props.isRunning) {
+      event.preventDefault()
+      props.onCancelReply?.()
+      return
+    }
     if (event.key === 'Escape' && props.isRunning && props.ready) {
       event.preventDefault()
       props.onAbort()
@@ -199,6 +215,98 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
           }}
         >
           松开即可附带图片发送给 Host Agent
+        </div>
+      ) : null}
+
+      {props.replyTo !== undefined && props.replyTo !== null ? (
+        <div className={styles.replyBanner} data-testid="host-reply-banner">
+          <div className={styles.replyBannerMain}>
+            <span className={styles.replyBannerLead}>↩ 回复 #{props.replyTo.replyToSeq}</span>
+            <span className={styles.replyBannerExcerpt} title={props.replyTo.quotedExcerpt}>
+              {props.replyTo.quotedExcerpt}
+            </span>
+          </div>
+          <div className={styles.replyBannerActions}>
+            <button
+              ref={replyTaskTriggerRef}
+              type="button"
+              className={styles.replyTaskBtn}
+              data-testid="host-reply-task-picker"
+              title="切换或清除关联 Task"
+              onClick={() => {
+                if (replyTaskAnchor !== null) {
+                  setReplyTaskAnchor(null)
+                  return
+                }
+                const rect = replyTaskTriggerRef.current?.getBoundingClientRect()
+                if (rect) {
+                  setReplyTaskAnchor({
+                    left: rect.left,
+                    right: rect.right,
+                    top: rect.top,
+                    bottom: rect.bottom,
+                  })
+                }
+              }}
+            >
+              {props.replyTo.taskRef !== undefined
+                ? `关联: ${basename(props.replyTo.taskRef.projectPath)} · ${props.replyTo.taskRef.title}`
+                : '+ 关联任务'}
+            </button>
+            <button
+              type="button"
+              className={styles.replyCancelBtn}
+              aria-label="取消引用回复"
+              title="取消引用回复 (Esc)"
+              onClick={() => props.onCancelReply?.()}
+            >
+              ×
+            </button>
+          </div>
+          {replyTaskAnchor !== null ? (
+            <FloatingMenu
+              open
+              label="切换关联目标 Task"
+              anchor={replyTaskAnchor}
+              placement="top-start"
+              onClose={() => setReplyTaskAnchor(null)}
+            >
+              <div className="cmenu-head">关联目标 Task</div>
+              <button
+                type="button"
+                className={`cmenu-item${props.replyTo.taskRef === undefined ? ' on' : ''}`}
+                onClick={() => {
+                  props.onChangeReplyTask?.(undefined)
+                  setReplyTaskAnchor(null)
+                }}
+              >
+                <span>不关联特定任务（仅引用消息）</span>
+              </button>
+              {(props.availableTasks ?? []).map(t => {
+                const selected = props.replyTo?.taskRef?.chatId === t.chatId
+                return (
+                  <button
+                    key={t.chatId}
+                    type="button"
+                    className={`cmenu-item${selected ? ' on' : ''}`}
+                    onClick={() => {
+                      props.onChangeReplyTask?.({
+                        chatId: t.chatId,
+                        title: t.title,
+                        projectPath: t.projectPath,
+                        ...(t.branch !== undefined ? { branch: t.branch } : {}),
+                      })
+                      setReplyTaskAnchor(null)
+                    }}
+                  >
+                    <span>
+                      {basename(t.projectPath)} · {t.title}
+                    </span>
+                  </button>
+                )
+              })}
+            </FloatingMenu>
+          ) : null}
         </div>
       ) : null}
 

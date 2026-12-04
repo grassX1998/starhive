@@ -12,7 +12,7 @@ import type { AgentSection } from '../../state/agent'
 import type { EditorGuard } from '../editor/EditorWorkspace'
 import { EmptyState } from '../EmptyState'
 import { ErrorBoundary } from '../ErrorBoundary'
-import { HostAgentView } from '../hostAgent/HostAgentView'
+import { DeviceHostWorkspace } from '../hostAgent/DeviceHostWorkspace'
 import { ProjectWorkspace, type ProjectWorkspaceHandle } from '../project/ProjectWorkspace'
 
 const AgentConfigView = lazyWithRecovery(() =>
@@ -27,7 +27,6 @@ const ExecPanel = lazyWithRecovery(() =>
 const LooseSessionView = lazyWithRecovery(() =>
   import('../project/LooseSessionView').then(module => ({ default: module.LooseSessionView })),
 )
-const DEVICE_HOST_SCOPE = { kind: 'device' as const }
 import type { TerminalRuntime } from '../project/terminalTab'
 import type { UiConnection } from '../../conn/UiConnection'
 import { basename, sessionDisplayName, type ConnectionPhase } from '../../copy'
@@ -88,6 +87,8 @@ export interface AppMainContentProps {
   onDraftDismiss?: (key: string) => void
   onArchiveChat?: (key: string, chat: ChatSummary) => void
   onOpenProjectChat?: (key: string, chatId: string) => void
+  onOpenDeviceHost?: (deviceId: string, focusProjectPath?: string) => void
+  onOpenProjectFile?: (projectKey: string, filePath: string, line?: number) => void
   onChatListChanged?: (deviceId: string) => void
   onReportChatTasks?: (
     deviceId: string,
@@ -184,6 +185,9 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         {...(props.onOpenProjectSettings !== undefined
           ? { onOpenProjectSettings: () => props.onOpenProjectSettings?.(key) }
           : {})}
+        {...(props.onOpenDeviceHost !== undefined
+          ? { onOpenDeviceHost: () => props.onOpenDeviceHost?.(ref.deviceId, path) }
+          : {})}
         {...(props.onReportChatTasks === undefined
           ? {}
           : { onReportChatTasks: props.onReportChatTasks })}
@@ -203,33 +207,26 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         {ws.active?.type === 'device' && activeDeviceTarget !== undefined ? (
           <ErrorBoundary variant="panel" resetKey={`device-host:${activeDeviceTarget.deviceId}`}>
             <Suspense fallback={null}>
-              <HostAgentView
-                variant="page"
-                deviceId={activeDeviceTarget.deviceId}
+              <DeviceHostWorkspace
                 device={activeDeviceTarget}
-                scope={DEVICE_HOST_SCOPE}
-                title={activeDeviceTarget.hostname}
+                projects={ws.projects}
+                {...(props.chatsByDevice?.[activeDeviceTarget.deviceId] !== undefined
+                  ? { deviceChats: props.chatsByDevice[activeDeviceTarget.deviceId]! }
+                  : {})}
+                initialFocusProjectPath={ws.active.focusProjectPath ?? null}
                 connection={props.connection}
                 connectionOpen={state.connection === 'open'}
                 sidebarVisible={state.sidebar}
                 onShowSidebar={props.onShowSidebar}
                 onOpenUpdates={props.onOpenUpdates}
                 {...(props.onOpenProjectChat !== undefined
-                  ? {
-                      onOpenTask: (chatId, projectPath) => {
-                        const norm = projectPath.replace(/[\\/]+$/, '')
-                        const target = ws.projects.find(
-                          p =>
-                            p.deviceId === activeDeviceTarget.deviceId &&
-                            p.path.replace(/[\\/]+$/, '') === norm,
-                        )
-                        if (target !== undefined) {
-                          props.onOpenProjectChat?.(keyForProject(target), chatId)
-                        } else {
-                          props.onToast(`未找到对应的托管项目：${projectPath}`)
-                        }
-                      },
-                    }
+                  ? { onOpenProjectChat: props.onOpenProjectChat }
+                  : {})}
+                {...(props.onOpenProjectFile !== undefined
+                  ? { onOpenProjectFile: props.onOpenProjectFile }
+                  : {})}
+                {...(props.onArchiveChat !== undefined
+                  ? { onArchiveProjectChat: props.onArchiveChat }
                   : {})}
                 onToast={message => props.onToast(message)}
               />

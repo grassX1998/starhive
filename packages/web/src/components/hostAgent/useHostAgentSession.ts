@@ -81,6 +81,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const [crons, setCrons] = useState<CronJob[]>([])
   const [recentRuns, setRecentRuns] = useState<CronRunRecord[]>([])
   const [memoryDraft, setMemoryDraft] = useState('')
+  const [projectMemories, setProjectMemories] = useState<Record<string, string>>({})
   const [streamingText, setStreamingText] = useState('')
   const [streamingReasoning, setStreamingReasoning] = useState('')
   const [liveTools, setLiveTools] = useState<ActiveToolStatus[]>([])
@@ -118,6 +119,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setCrons([])
     setRecentRuns([])
     setMemoryDraft('')
+    setProjectMemories({})
     setStreamingText('')
     setStreamingReasoning('')
     setLiveTools([])
@@ -150,6 +152,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         if (getRes !== null) {
           setModels(getRes.models)
           setMemoryDraft(getRes.memory)
+          setProjectMemories(getRes.projectMemories ?? {})
           metaLoadedKeyRef.current = reqKey
         }
         initializedKeyRef.current = reqKey
@@ -293,6 +296,9 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
                   ...prev,
                   activeTasksCount: payload.board.activeTasks.length,
                   pendingDecisionsCount: payload.board.pendingDecisions.length,
+                  unconfirmedTasksCount: (payload.board.pendingTaskConfirmations ?? []).filter(
+                    c => c.state === 'pending',
+                  ).length,
                   pendingProposalsCount: payload.board.pendingProposalsCount,
                   enabledCronsCount: payload.board.enabledCronsCount,
                 }
@@ -350,6 +356,46 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     [onToast],
   )
 
+  const loadHistoryAround = useCallback(
+    async (seq: number): Promise<boolean> => {
+      if (!enabled || !connection?.hostAgent || !deviceId) return false
+      if (entriesRef.current.some(item => item.seq === seq)) return true
+      const reqScope = scopeRef.current
+      const reqKey = scopeKeyOf(deviceId, reqScope)
+      try {
+        const res = await connection.hostAgent.history(deviceId, reqScope, {
+          aroundSeq: seq,
+          limit: 60,
+        })
+        if (activeKeyRef.current !== reqKey) return false
+        setEntries(prev => mergeEntriesBySeq(prev, res.entries))
+        return res.entries.some(item => item.seq === seq)
+      } catch (err) {
+        if (activeKeyRef.current === reqKey) {
+          onToast(`定位历史消息失败：${err instanceof Error ? err.message : String(err)}`)
+        }
+        return false
+      }
+    },
+    [enabled, connection, deviceId, onToast],
+  )
+
+  const setProjectMemoryDraft = useCallback((projectPath: string, next: string): void => {
+    const norm = normalizePath(projectPath)
+    setProjectMemories(prev => ({ ...prev, [norm]: next }))
+  }, [])
+
+  const dismissConfirmation = useCallback(
+    async (chatId: string): Promise<boolean> => {
+      if (!connection?.hostAgent || !deviceId) return false
+      return runAction(async () => {
+        await connection.hostAgent.dismissConfirmation(deviceId, chatId)
+        await reloadAll()
+      }, '已标记确认')
+    },
+    [connection, deviceId, reloadAll, runAction],
+  )
+
   return {
     scopeKey,
     summary,
@@ -360,11 +406,15 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     hasMore,
     loadingOlder,
     loadOlderHistory,
+    loadHistoryAround,
     proposals,
     crons,
     recentRuns,
     memoryDraft,
     setMemoryDraft,
+    projectMemories,
+    setProjectMemoryDraft,
+    dismissConfirmation,
     streamingText,
     streamingReasoning,
     liveTools,

@@ -102,6 +102,9 @@ export function SidebarHostQueue({
           {s.pendingDecisionsCount > 0 ? (
             <span className="hq-pill warn">{s.pendingDecisionsCount} 待拍板</span>
           ) : null}
+          {(s.unconfirmedTasksCount ?? 0) > 0 ? (
+            <span className="hq-pill warn">{s.unconfirmedTasksCount} 待确认</span>
+          ) : null}
           {s.pendingProposalsCount > 0 ? (
             <span className="hq-pill warn">{s.pendingProposalsCount} 提案</span>
           ) : null}

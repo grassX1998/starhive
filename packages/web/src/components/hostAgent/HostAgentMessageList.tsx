@@ -1,11 +1,12 @@
 import type {
   ChatAttachment,
+  HostAgentTaskRef,
   HostAgentTranscriptEntry,
   HostAgentUsage,
 } from '@starhive/protocol'
 import { useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
 
-import { CHAT_UI } from '../../copy'
+import { basename, CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { formatTokenCount } from '../chat/formatTokens'
@@ -162,6 +163,9 @@ export interface HostAgentMessageListProps {
   onOpenFile?: (path: string, line?: number) => void
   onOpenTask?: (chatId: string, projectPath: string) => void
   onInspectProposal?: (proposalId: string) => void
+  highlightedSeq?: number | null
+  onReplyToEntry?: (entry: HostAgentTranscriptEntry, taskRef?: HostAgentTaskRef) => void
+  onJumpToSeq?: (seq: number) => void
 }
 
 export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNode {
@@ -314,11 +318,35 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
           )
         }
         const entry = block.entry
+        const isHighlighted = props.highlightedSeq === entry.seq
         if (entry.kind === 'user') {
           const imgs = (entry.attachments ?? []).filter(a => a.kind === 'image')
           const copyId = `u-${entry.seq}`
           return (
-            <div key={entry.seq} className="cmsg user">
+            <div
+              key={entry.seq}
+              data-entry-seq={entry.seq}
+              className={`cmsg user${isHighlighted ? ` ${styles.entryHighlighted}` : ''}`}
+            >
+              {entry.replyTo !== undefined ? (
+                <button
+                  type="button"
+                  className={styles.quoteBlock}
+                  data-testid={`host-quote-ref-${entry.seq}`}
+                  title={`点击定位原消息 #${entry.replyTo.replyToSeq}`}
+                  onClick={() => props.onJumpToSeq?.(entry.replyTo!.replyToSeq)}
+                >
+                  <span className={styles.quoteHead}>
+                    <span>↩ 回复 #{entry.replyTo.replyToSeq}</span>
+                    {entry.replyTo.taskRef !== undefined ? (
+                      <span className={styles.quoteTaskPill}>
+                        {basename(entry.replyTo.taskRef.projectPath)} · {entry.replyTo.taskRef.title}
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className={styles.quoteExcerpt}>{entry.replyTo.quotedExcerpt}</span>
+                </button>
+              ) : null}
               {imgs.length > 0 ? (
                 <div className="cimages">
                   {imgs.map((att, idx) => (
@@ -387,8 +415,13 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
             />
           ) : null
 
+        const relatedTasks = entry.relatedTasks ?? []
         return (
-          <div key={entry.seq} className={`cmsg assistant ${styles.msgAssistant}`}>
+          <div
+            key={entry.seq}
+            data-entry-seq={entry.seq}
+            className={`cmsg assistant ${styles.msgAssistant}${isHighlighted ? ` ${styles.entryHighlighted}` : ''}`}
+          >
             {workSection !== null ? <div className={styles.workWrap}>{workSection}</div> : null}
             <MarkdownView
               text={entry.text}
@@ -396,20 +429,53 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
               {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
               {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
             />
+            {relatedTasks.length > 0 ? (
+              <div className={styles.relatedTasksBar}>
+                {relatedTasks.map(ref => (
+                  <span key={ref.chatId} className={styles.relatedTaskChip}>
+                    <span className={styles.relatedTaskProj}>{basename(ref.projectPath)}</span>
+                    <span className={styles.relatedTaskTitle} title={ref.title}>
+                      {ref.title}
+                    </span>
+                    {props.onReplyToEntry !== undefined ? (
+                      <button
+                        type="button"
+                        className={styles.relatedTaskReplyBtn}
+                        title={`引用此汇报并关联任务「${ref.title}」回复`}
+                        onClick={() => props.onReplyToEntry?.(entry, ref)}
+                      >
+                        ↩ 回复
+                      </button>
+                    ) : null}
+                  </span>
+                ))}
+              </div>
+            ) : null}
             <div className={styles.msgFootAssistant}>
               <MessageTime at={entry.at} now={now} />
               {entry.origin === 'event' ? <span className={styles.originTag}>后台同步</span> : null}
               {usageText !== null ? <span className={styles.usageTag}>{usageText}</span> : null}
-              {entry.text.trim().length > 0 ? (
-                <button
-                  type="button"
-                  className={styles.msgActionBtn}
-                  style={{ marginLeft: 'auto' }}
-                  onClick={() => handleCopy(copyId, entry.text)}
-                >
-                  {copiedKey === copyId ? '已复制' : '复制'}
-                </button>
-              ) : null}
+              <span className={styles.msgFootActions}>
+                {props.onReplyToEntry !== undefined ? (
+                  <button
+                    type="button"
+                    className={styles.msgActionBtn}
+                    data-testid={`host-reply-btn-${entry.seq}`}
+                    onClick={() => props.onReplyToEntry?.(entry, relatedTasks[0])}
+                  >
+                    ↩ 回复
+                  </button>
+                ) : null}
+                {entry.text.trim().length > 0 ? (
+                  <button
+                    type="button"
+                    className={styles.msgActionBtn}
+                    onClick={() => handleCopy(copyId, entry.text)}
+                  >
+                    {copiedKey === copyId ? '已复制' : '复制'}
+                  </button>
+                ) : null}
+              </span>
             </div>
           </div>
         )

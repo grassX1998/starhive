@@ -84,6 +84,9 @@ function makeSession(): HostAgentSessionState {
           kind: 'question',
           requestId: 'q-1',
           summary: '是否提交当前改动并创建 PR?',
+          questionKey: 'submit_pr',
+          options: ['提交并创建 PR', '暂不提交'],
+          allowOther: true,
           createdAt: '2026-12-03T07:28:00.000Z',
         },
       ],
@@ -95,11 +98,15 @@ function makeSession(): HostAgentSessionState {
     hasMore: false,
     loadingOlder: false,
     loadOlderHistory: vi.fn(async () => undefined),
+    loadHistoryAround: vi.fn(async () => true),
     proposals: [PROPOSAL],
     crons: [],
     recentRuns: [],
     memoryDraft: '优先保证单测通过',
     setMemoryDraft: vi.fn(),
+    projectMemories: { '/workspace/starhive': '保持单文件 <= 650 行' },
+    setProjectMemoryDraft: vi.fn(),
+    dismissConfirmation: vi.fn(async () => true),
     streamingText: '',
     streamingReasoning: '',
     liveTools: [],
@@ -192,5 +199,93 @@ describe('HostWorkspaceRightPane', () => {
       expect(screen.getByTestId('host-governance-panel')).toBeTruthy()
       expect(screen.getByTestId('host-canvas-proposal-prop-1')).toBeTruthy()
     })
+  })
+
+  it('任务预览采用单预览替换不堆叠多 Tab，并支持原地直接点选并提交回答', async () => {
+    const chatAnswer = vi.fn(async () => ({ ok: true }))
+    const fakeConn = { chatAnswer } as unknown as Parameters<typeof HostWorkspaceRightPane>[0]['connection']
+    let canvasTab: HostCanvasTabId = 'overview'
+    const onCanvasTabChange = vi.fn((next: HostCanvasTabId) => {
+      canvasTab = next
+    })
+
+    const { rerender } = render(
+      <HostWorkspaceRightPane
+        projectName="dev-box"
+        deviceId="dev-1"
+        scope={{ kind: 'device' }}
+        managedProjects={['/workspace/starhive']}
+        connection={fakeConn}
+        ready
+        session={makeSession()}
+        sideTab="control"
+        canvasTab={canvasTab}
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={vi.fn()}
+        onCanvasTabChange={onCanvasTabChange}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 先点第一个任务预览（阻塞优先排在首位），再点第二个任务预览：均通过单一 canvasTab 直接替换，无堆叠 Tab 栏
+    const previewBtns = screen.getAllByRole('button', { name: '预览进展' })
+    fireEvent.click(previewBtns[0]!)
+    expect(canvasTab).toBe('task:task-blocked')
+    fireEvent.click(previewBtns[1]!)
+    expect(canvasTab).toBe('task:task-run')
+
+    rerender(
+      <HostWorkspaceRightPane
+        projectName="dev-box"
+        deviceId="dev-1"
+        scope={{ kind: 'device' }}
+        managedProjects={['/workspace/starhive']}
+        connection={fakeConn}
+        ready
+        session={makeSession()}
+        sideTab="control"
+        canvasTab="task:task-blocked"
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={vi.fn()}
+        onCanvasTabChange={onCanvasTabChange}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 单预览顶部只出现「← 返回态势总览」，不出现多个 task tab
+    expect(screen.getByTestId('host-canvas-back-overview')).toBeTruthy()
+    expect(screen.getByTestId('host-canvas-task-task-blocked')).toBeTruthy()
+    expect(screen.queryByRole('tab', { name: /进展 ·/ })).toBeNull()
+
+    // 任务预览区直接内嵌交互选择卡与「提交回答」按钮
+    const submitBtn = screen.getByTestId('decision-submit-answer') as HTMLButtonElement
+    expect(submitBtn.textContent).toBe('提交回答')
+    expect(submitBtn.disabled).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: /提交并创建 PR/ }))
+    expect(submitBtn.disabled).toBe(false)
+    fireEvent.click(submitBtn)
+
+    await waitFor(() => {
+      expect(chatAnswer).toHaveBeenCalledWith('dev-1', 'task-blocked', 'q-1', {
+        answers: { submit_pr: ['提交并创建 PR'] },
+      })
+    })
+
+    // 点击一键返回态势总览
+    fireEvent.click(screen.getByTestId('host-canvas-back-overview'))
+    expect(onCanvasTabChange).toHaveBeenLastCalledWith('overview')
   })
 })
