@@ -242,10 +242,15 @@ describe('HostAgentView', () => {
     expect(screen.getByTestId('project-host-agent-view')).toBeTruthy()
     expect(document.body.textContent).not.toContain('管家')
 
-    // 待确认提案自动内联呈现在对话区
+    // 待确认提案自动内联呈现在对话区，未指定建议引擎时默认使用 agy 派发
     expect(screen.getByTestId('proposal-card-prop-1')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '确认派发执行' }))
-    await waitFor(() => expect(mock.hostAgent.approveProposal).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(mock.hostAgent.approveProposal).toHaveBeenCalledWith(
+        'dev-1',
+        expect.objectContaining({ proposalId: 'prop-1', engine: 'agy' }),
+      ),
+    )
 
     // 输入消息发送并渲染流式事件
     const textarea = screen.getByLabelText('向 Host Agent 发送消息')
@@ -408,10 +413,12 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(mock.hostAgent.subscribe).toHaveBeenCalledTimes(1))
     expect(screen.getByTestId('device-host-agent-view')).toBeTruthy()
 
-    // 打开轻量菜单 -> 定时任务弹层
+    // 打开轻量菜单 -> 定时任务弹层，新建表单默认选中 agy
     fireEvent.click(screen.getByRole('button', { name: 'Host Agent 选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: /定时任务/ }))
     expect(screen.getByTestId('host-agent-modal-crons')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '+ 新建定时任务' }))
+    expect((screen.getByLabelText('调研引擎') as HTMLSelectElement).value).toBe('agy')
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
 
     // 打开轻量菜单 -> 长期记忆弹层

@@ -1,9 +1,11 @@
-import type {
-  ChatApprovalDecision,
-  ChatQuestion,
-  EngineName,
-  HostAgentPendingDecision,
-  HostProposal,
+import {
+  DEFAULT_ENGINE,
+  ENGINE_NAMES,
+  type ChatApprovalDecision,
+  type ChatQuestion,
+  type EngineName,
+  type HostAgentPendingDecision,
+  type HostProposal,
 } from '@starhive/protocol'
 import { useRef, useState, type ReactNode } from 'react'
 
@@ -46,7 +48,7 @@ const APPROVAL_CHOICE_LABEL: Record<ChatApprovalDecision, string> = {
   reject: '拒绝',
 }
 
-const ENGINES: readonly EngineName[] = ['claude', 'codex', 'opencode', 'agy']
+const ENGINES: readonly EngineName[] = ENGINE_NAMES
 
 export function decisionKeyOf(item: Pick<HostAgentPendingDecision, 'chatId' | 'requestId'>): string {
   return `${item.chatId}:${item.requestId}`
@@ -300,7 +302,7 @@ export interface ProposalCardItemProps {
 /** 单条待审自动化提案的独立交互卡片。 */
 export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
   const { proposal: prop, busy, disabled } = props
-  const [engine, setEngine] = useState<EngineName>(prop.suggestedEngine ?? 'claude')
+  const [engine, setEngine] = useState<EngineName>(prop.suggestedEngine ?? DEFAULT_ENGINE)
   const alignedProposalBody = useAlignedScrollBody(`${prop.id}:${prop.affectedFiles.length}`)
   const isBusy = disabled || busy
 

@@ -1,12 +1,13 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import type {
-  BrokerEvtBody,
-  EngineName,
-  HostAgentPendingDecision,
-  HostAgentTaskDigest,
-  TaskRemoteStatus,
+import {
+  DEFAULT_ENGINE,
+  type BrokerEvtBody,
+  type EngineName,
+  type HostAgentPendingDecision,
+  type HostAgentTaskDigest,
+  type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
@@ -466,7 +467,7 @@ export class RemoteTaskTracker {
       activeTasks.push({
         chatId: item.chatId,
         title: item.title,
-        engine: item.engine ?? 'claude',
+        engine: item.engine ?? DEFAULT_ENGINE,
         projectPath: item.projectPath,
         turnState: 'offline',
         deviceId,

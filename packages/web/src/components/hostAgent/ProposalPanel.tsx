@@ -1,4 +1,4 @@
-import type { EngineName, HostProposal } from '@starhive/protocol'
+import { DEFAULT_ENGINE, ENGINE_NAMES, type EngineName, type HostProposal } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
 import { MarkdownView } from '../chat/MarkdownView'
@@ -15,7 +15,7 @@ export interface ProposalPanelProps {
   onReject: (proposalId: string, options: { reason?: string; dismissPermanently: boolean }) => Promise<void>
 }
 
-const ENGINES: readonly EngineName[] = ['claude', 'codex', 'opencode', 'agy']
+const ENGINES: readonly EngineName[] = ENGINE_NAMES
 
 export function ProposalPanel(props: ProposalPanelProps): ReactNode {
   const [expandedId, setExpandedId] = useState<string | null>(null)
@@ -39,7 +39,7 @@ export function ProposalPanel(props: ProposalPanelProps): ReactNode {
       {props.proposals.map(prop => {
         const expanded = expandedId === prop.id
         const busy = props.disabled || busyId === prop.id
-        const selectedEngine = engines[prop.id] ?? prop.suggestedEngine ?? 'claude'
+        const selectedEngine = engines[prop.id] ?? prop.suggestedEngine ?? DEFAULT_ENGINE
         const isCompact = props.compact === true
         return (
           <div key={prop.id} className={styles.card} data-testid={`proposal-card-${prop.id}`}>

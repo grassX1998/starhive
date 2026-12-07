@@ -13,15 +13,12 @@ import type {
   HostTurnInterruptReason,
 } from './checkpointStore.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
-import {
-  buildDeterministicSpanSummary,
-  buildPrunedLlmMessages,
-  mergeCompressionSpan,
-} from './contextPruner.js'
+import { buildPrunedLlmMessages, computeContextBudgets } from './contextPruner.js'
 import type { HostControlEvent } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import { runHostAgentLoop } from './loop.js'
 import type { ProposalStore } from './proposalStore.js'
+import { finalizeTurnCompression } from './turnCompression.js'
 import {
   buildRecoveryTailPayload,
   emitShutdownInterruptState,
@@ -305,20 +302,6 @@ export async function executeHostTurn(
     const excludeSeqs = new Set<number>(deps.getPendingSeqs?.(hostId) ?? [])
     excludeSeqs.add(currentSeq)
 
-    const pruned = buildPrunedLlmMessages({
-      systemPrefix,
-      transcript,
-      compressions,
-      excludeSeqs,
-      liveTailMessage,
-      ...(liveTailImages.length > 0 ? { liveTailImages } : {}),
-      archiveDigestCount: digests.length,
-      memoryBytes: Buffer.byteLength(memory, 'utf8'),
-      ...(meta.compression.lastCompressedAt !== undefined
-        ? { lastCompressedAt: meta.compression.lastCompressedAt }
-        : {}),
-    })
-
     const tools = buildHostControlTools(
       scope,
       deps.store,
@@ -329,6 +312,34 @@ export async function executeHostTurn(
       }),
       { ...(isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}) },
     )
+    const exposedToolSchemas = tools
+      .filter(
+        tool =>
+          (!priorMutation || tool.resultKind !== 'mutation') &&
+          (origin === 'user' || (tool.resultKind !== 'mutation' && tool.allowInEventTurn)),
+      )
+      .map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }))
+    const { softBudgetTokens, hardBudgetTokens } = computeContextBudgets(
+      routeRes.route.contextWindow,
+    )
+
+    const pruned = buildPrunedLlmMessages({
+      systemPrefix,
+      transcript,
+      compressions,
+      excludeSeqs,
+      liveTailMessage,
+      ...(liveTailImages.length > 0 ? { liveTailImages } : {}),
+      tools: exposedToolSchemas,
+      softBudgetTokens,
+      hardBudgetTokens,
+      archiveDigestCount: digests.length,
+      memoryBytes: Buffer.byteLength(memory, 'utf8'),
+      ...(meta.compression.lastCompressedAt !== undefined
+        ? { lastCompressedAt: meta.compression.lastCompressedAt }
+        : {}),
+    })
+
     const writeToolNames = new Set(
       tools.filter(tool => tool.resultKind === 'mutation' || tool.resultKind === 'safe_mutation').map(t => t.name),
     )
@@ -350,6 +361,7 @@ export async function executeHostTurn(
       tools,
       signal: abortController.signal,
       currentSeq,
+      hardBudgetTokens,
       ...(proxyEnv !== undefined ? { proxyEnv } : {}),
       ...(priorMutation ? { disallowMutationTools: true } : {}),
       ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
@@ -505,34 +517,34 @@ export async function executeHostTurn(
       })
     }
 
-    let finalStats = pruned.stats
-    if (pruned.shouldAutoCompress && pruned.suggestedCompressRange !== undefined) {
-      const allAfter = deps.store.readAllTranscript(hostId)
-      const { startSeq, endSeq } = pruned.suggestedCompressRange
-      const autoSummary = buildDeterministicSpanSummary(allAfter, startSeq, endSeq)
-      const merged = mergeCompressionSpan(deps.store.readCompressions(hostId), {
-        startSeq,
-        endSeq,
-        summary: autoSummary,
-        createdAt: deps.now().toISOString(),
-      })
-      deps.store.writeCompressions(hostId, merged)
-      finalStats = {
-        ...finalStats,
-        compressedSpans: merged.length,
-        lastCompressedAt: deps.now().toISOString(),
-      }
-    }
-
-    const latestMemory = deps.store.readMemory(hostId)
-    const latestCompressions = deps.store.readCompressions(hostId)
-    const latestDigests = deps.store.readArchiveDigests(hostId)
-    finalStats = {
-      ...finalStats,
-      memoryBytes: Buffer.byteLength(latestMemory, 'utf8'),
-      compressedSpans: latestCompressions.length,
-      archiveDigestCount: latestDigests.length,
-    }
+    const latestBoard = await (deps.buildStateBoard
+      ? deps.buildStateBoard(scope)
+      : deps.taskBridge.buildStateBoard(scope))
+    const finalStats = await finalizeTurnCompression({
+      hostId,
+      scope,
+      store: deps.store,
+      proposals: deps.proposals,
+      now: deps.now,
+      listManagedProjects: deps.listManagedProjects,
+      listCrons: deps.listCrons,
+      latestBoard,
+      route: routeRes.route,
+      pruned,
+      exposedToolSchemas,
+      softBudgetTokens,
+      hardBudgetTokens,
+      priorMemory: memory,
+      ...(meta.compression.lastCompressedAt !== undefined
+        ? { priorLastCompressedAt: meta.compression.lastCompressedAt }
+        : {}),
+      loopToolCalls: loopRes.toolCalls,
+      aborted,
+      signal: abortController.signal,
+      ...(proxyEnv !== undefined ? { proxyEnv } : {}),
+      ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
+      ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
+    })
 
     const updatedMeta = deps.store.updateMeta(scope, deps.now().toISOString(), cur => ({
       ...cur,
@@ -546,9 +558,6 @@ export async function executeHostTurn(
       usage: loopRes.usage,
       ...(aborted ? { aborted: true } : {}),
     })
-    const latestBoard = await (deps.buildStateBoard
-      ? deps.buildStateBoard(scope)
-      : deps.taskBridge.buildStateBoard(scope))
     deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
     deps.emit(hostId, scope, {
       type: 'summary_updated',

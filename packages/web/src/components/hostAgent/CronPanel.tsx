@@ -1,10 +1,11 @@
-import type {
-  CronEventTrigger,
-  CronJob,
-  CronJobUpsertInput,
-  CronRunRecord,
-  EngineName,
-  HostAgentScope,
+import {
+  DEFAULT_ENGINE,
+  type CronEventTrigger,
+  type CronJob,
+  type CronJobUpsertInput,
+  type CronRunRecord,
+  type EngineName,
+  type HostAgentScope,
 } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
@@ -35,7 +36,7 @@ export function CronPanel(props: CronPanelProps): ReactNode {
   const [triggerKind, setTriggerKind] = useState<'schedule' | 'event'>('schedule')
   const [expr, setExpr] = useState('0 3 * * *')
   const [eventOn, setEventOn] = useState<CronEventTrigger>('ci_failed')
-  const [engine, setEngine] = useState<EngineName>('claude')
+  const [engine, setEngine] = useState<EngineName>(DEFAULT_ENGINE)
   const [mode, setMode] = useState<'proposal' | 'report_only'>('proposal')
   const [requireGitChanges, setRequireGitChanges] = useState(true)
   const [promptTemplate, setPromptTemplate] = useState(
@@ -161,10 +162,10 @@ export function CronPanel(props: CronPanelProps): ReactNode {
               value={engine}
               onChange={e => setEngine(e.target.value as EngineName)}
             >
+              <option value="agy">只读调研引擎: agy (plan)</option>
               <option value="claude">只读调研引擎: claude (plan)</option>
               <option value="codex">只读调研引擎: codex (read-only)</option>
               <option value="opencode">只读调研引擎: opencode (plan)</option>
-              <option value="agy">只读调研引擎: agy (plan)</option>
             </select>
             <select
               aria-label="产出模式"

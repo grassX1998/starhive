@@ -1,4 +1,6 @@
 import {
+  DEFAULT_ENGINE,
+  ENGINE_NAMES,
   TASK_CONFIRMATION_CATEGORIES,
   type HostAgentScope,
   type TaskConfirmationCategory,
@@ -48,7 +50,11 @@ export function buildScopedControlTools(
           projectPath: { type: 'string', description: '目标托管项目的绝对路径（见实时状态板项目列表或 list_projects）' },
           title: { type: 'string' },
           prompt: { type: 'string', description: '自包含的任务背景、契约、验证与完成标准' },
-          engine: { type: 'string', enum: ['claude', 'codex', 'agy', 'opencode'] },
+          engine: {
+            type: 'string',
+            enum: [...ENGINE_NAMES],
+            description: `可选：执行引擎（默认 ${DEFAULT_ENGINE}）`,
+          },
           model: { type: 'string' },
           branch: { type: 'string', description: '仅 Git 仓库生效：自定义任务分支名' },
           baseRef: { type: 'string', description: '仅 Git 仓库生效：基准分支或引用' },
@@ -378,7 +384,11 @@ export function buildScopedControlTools(
         properties: {
           proposalId: { type: 'string' },
           userNote: { type: 'string' },
-          engine: { type: 'string', enum: ['claude', 'codex', 'agy', 'opencode'] },
+          engine: {
+            type: 'string',
+            enum: [...ENGINE_NAMES],
+            description: `可选：执行引擎（默认 ${DEFAULT_ENGINE}）`,
+          },
           model: { type: 'string' },
         },
         additionalProperties: false,

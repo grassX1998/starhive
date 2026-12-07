@@ -24,19 +24,26 @@ import type { GitManager } from '../git/runner.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
-import { buildDeterministicSpanSummary, buildPrunedLlmMessages, mergeCompressionSpan } from './contextPruner.js'
 import { syncSubtaskEventToHosts } from './decisionSync.js'
 import { formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
+import type { HostLlmFetch } from './llmClient.js'
 import type { ProposalStore, CreateProposalInput } from './proposalStore.js'
 import { HOST_STEER_PREFIX, type DrainedSteerEntry } from './queueOrchestrator.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
-import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import { createHostToolsBackend } from './toolsBackend.js'
-import type { HostSteerDrainResult, HostSteerSegment, LlmImageBlock } from './types.js'
+import { compressDeviceHostContextImpl } from './turnCompression.js'
+import type {
+  HostSteerDrainResult,
+  HostSteerSegment,
+  LlmImageBlock,
+  LlmStreamRequest,
+  LlmStreamResponse,
+  LlmToolDefinition,
+} from './types.js'
 
 export interface ManagerHelperDeps {
   store: HostAgentStore
@@ -61,6 +68,10 @@ export interface ManagerHelperDeps {
   ) => Promise<HostAgentSummary>
   broadcastDeviceState: () => Promise<void>
   runWithProposalLock: <T>(fn: () => Promise<T>) => Promise<T>
+  listToolSchemas?: () => readonly LlmToolDefinition[]
+  getProxyEnv?: () => Promise<Record<string, string>>
+  fetchImpl?: HostLlmFetch
+  streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
 }
 
 export async function buildDeviceHostSummary(
@@ -172,54 +183,10 @@ export async function waitWithTimeout(promise: Promise<unknown>, maxWaitMs: numb
   }
 }
 
-export async function compressDeviceHostContext(
+export function compressDeviceHostContext(
   deps: ManagerHelperDeps,
 ): Promise<HostAgentCompressResponse> {
-  const entries = deps.store.readAllTranscript(DEVICE_HOST_ID)
-  if (entries.length > 4) {
-    const endIdx = Math.max(0, entries.length - 5)
-    const startSeq = entries[0]!.seq
-    const endSeq = entries[endIdx]!.seq
-    const summary = buildDeterministicSpanSummary(entries, startSeq, endSeq)
-    const merged = mergeCompressionSpan(deps.store.readCompressions(DEVICE_HOST_ID), {
-      startSeq,
-      endSeq,
-      summary,
-      createdAt: deps.now().toISOString(),
-    })
-    deps.store.writeCompressions(DEVICE_HOST_ID, merged)
-  }
-  const board = await deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE)
-  const memory = deps.store.readMemory(DEVICE_HOST_ID)
-  const projectMemories = deps.store.listProjectMemories(deps.listManagedProjects())
-  const digests = deps.store.readArchiveDigests(DEVICE_HOST_ID)
-  const pruned = buildPrunedLlmMessages({
-    systemPrefix: buildLayer0SystemPrefix({
-      scope: DEVICE_HOST_SCOPE,
-      memory,
-      projectMemories,
-      archiveDigests: digests,
-    }),
-    transcript: entries,
-    compressions: deps.store.readCompressions(DEVICE_HOST_ID),
-    liveTailMessage: renderLayer2LiveStateBoard({
-      board,
-      pendingProposals: deps.proposals.list(DEVICE_HOST_ID, 'pending'),
-      crons: deps.listCrons(),
-    }),
-    archiveDigestCount: digests.length,
-    memoryBytes: Buffer.byteLength(memory, 'utf8'),
-    lastCompressedAt: deps.now().toISOString(),
-  })
-  const updated = deps.store.updateMeta(DEVICE_HOST_SCOPE, deps.now().toISOString(), cur => ({
-    ...cur,
-    compression: pruned.stats,
-  }))
-  deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
-    type: 'summary_updated',
-    summary: await deps.buildSummary(updated, board),
-  })
-  return { hostId: DEVICE_HOST_ID, compression: updated.compression }
+  return compressDeviceHostContextImpl(deps)
 }
 
 /** 带独立锁 + 状态预占（pending → approved → dispatched）防止并发双击重复派发。 */

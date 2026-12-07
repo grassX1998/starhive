@@ -1,4 +1,4 @@
-import type { ChatEngine, ChatStreamEvent } from '@starhive/protocol'
+import { DEFAULT_ENGINE, type ChatEngine, type ChatStreamEvent } from '@starhive/protocol'
 
 import { ConnectionError } from '../conn/types'
 import type { UiConnection } from '../conn/UiConnection'
@@ -16,7 +16,7 @@ export async function loadChildItems(
   deviceId: string,
   chatId: string,
   childRef: string,
-  engine: ChatEngine = 'claude',
+  engine: ChatEngine = DEFAULT_ENGINE,
 ): Promise<ChatItem[]> {
   const fallbackItems: ChatItem[] = []
   const streamEvents: ChatStreamEvent[] = []

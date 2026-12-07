@@ -11,7 +11,7 @@ import type { ChatManager } from '../chat/manager.js'
 import { runCronGate } from './gateRunner.js'
 import { computeNextRunAt } from './parser.js'
 import { CronScheduler } from './scheduler.js'
-import { readOnlyModeForEngine, runScoutSubtask } from './scoutRunner.js'
+import { buildScoutPrompt, readOnlyModeForEngine, runScoutSubtask } from './scoutRunner.js'
 import { CronStore } from './store.js'
 
 const tempDirs: string[] = []
@@ -72,6 +72,24 @@ describe('Cron parser, scoutRunner, gateRunner, and CronStore regressions', () =
     expect(readOnlyModeForEngine('claude')).toBe('plan')
     expect(readOnlyModeForEngine('opencode')).toBe('plan')
     expect(readOnlyModeForEngine('agy')).toBe('plan')
+    const samplePrompt = buildScoutPrompt({
+      job: {
+        id: 'cron-prompt-sample',
+        scope: { kind: 'project', projectPath: '/workspace/app' },
+        name: 'sample',
+        enabled: true,
+        trigger: { kind: 'schedule', expr: '0 3 * * *' },
+        action: { mode: 'proposal', engine: 'agy', promptTemplate: 'check' },
+        guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 600_000 },
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+        consecutiveFailures: 0,
+      },
+      gate: { pass: true, reason: 'ok' },
+      memory: '',
+      dismissed: [],
+    })
+    expect(samplePrompt).toContain('"suggestedEngine": "agy"')
 
     const root = makeRoot()
     const ops: Array<{ op: string; body: Record<string, unknown> }> = []

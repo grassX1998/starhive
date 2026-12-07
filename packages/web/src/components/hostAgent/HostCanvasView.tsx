@@ -1,4 +1,6 @@
 import {
+  DEFAULT_ENGINE,
+  ENGINE_NAMES,
   MAX_HOST_MEMORY_CHARS,
   type ChatApprovalDecision,
   type ChatSummary,
@@ -105,7 +107,7 @@ export interface HostCanvasViewProps {
   onRunCronNow: (jobId: string) => Promise<boolean>
 }
 
-const ENGINES: readonly EngineName[] = ['claude', 'codex', 'opencode', 'agy']
+const ENGINES: readonly EngineName[] = ENGINE_NAMES
 
 function viewTitleOf(
   tab: HostCanvasTabId,
@@ -167,7 +169,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
           : {}),
         ...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {}),
       }
-      const engine = propEngines[prop.id] ?? prop.suggestedEngine ?? 'claude'
+      const engine = propEngines[prop.id] ?? prop.suggestedEngine ?? DEFAULT_ENGINE
       const busy = props.disabled || busyId === prop.id
       return (
         <div className={styles.docShell} data-testid={`host-canvas-proposal-${prop.id}`}>

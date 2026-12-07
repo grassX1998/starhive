@@ -1,4 +1,4 @@
-import type { ChatEngine, ChatSummary, DeviceSummary, Project } from '@starhive/protocol'
+import { DEFAULT_ENGINE, type ChatEngine, type ChatSummary, type DeviceSummary, type Project } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
 import { relativeTime } from '../copy'
@@ -45,7 +45,7 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
   const [newSheetOpen, setNewSheetOpen] = useState(false)
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('')
   const [selectedCwd, setSelectedCwd] = useState<string>('')
-  const [selectedEngine, setSelectedEngine] = useState<ChatEngine>('claude')
+  const [selectedEngine, setSelectedEngine] = useState<ChatEngine>(DEFAULT_ENGINE)
   const [firstPrompt, setFirstPrompt] = useState('')
   const [creating, setCreating] = useState(false)
 
@@ -259,10 +259,10 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
               onChange={e => setSelectedEngine(e.target.value as ChatEngine)}
               style={{ width: '100%', minHeight: 40 }}
             >
+              <option value="agy">Antigravity (AGY)</option>
               <option value="claude">Claude Code</option>
               <option value="codex">Codex</option>
               <option value="opencode">OpenCode</option>
-              <option value="agy">Antigravity (AGY)</option>
             </select>
           </label>
 

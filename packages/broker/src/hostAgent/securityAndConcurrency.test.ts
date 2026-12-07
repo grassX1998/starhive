@@ -272,6 +272,34 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     expect((ops[0]?.body as { initialInput?: unknown }).initialInput).toBeUndefined()
     expect((ops[1]?.body as { model?: string }).model).toBe('claude-sonnet-4')
     expect((ops[2]?.body as { input?: { text?: string } }).input?.text).toContain('Fix bug')
+
+    // 省略 engine 时默认使用系统默认引擎 agy（createTask & dispatchApprovedProposal）
+    ops.length = 0
+    await bridge.createTask({
+      projectPath: '/workspace/app-a',
+      title: 'Default engine task',
+      prompt: 'Use system default engine',
+    })
+    expect((ops[0]?.body as { engine?: string }).engine).toBe('agy')
+
+    ops.length = 0
+    const propStore = new ProposalStore(root)
+    const prop = propStore.create(
+      {
+        scope: { kind: 'project', projectPath: '/workspace/app-a' },
+        title: '无建议引擎的提案',
+        category: 'bug',
+        severity: 'medium',
+        fingerprint: 'bug:default-engine',
+        summary: '验证默认派发引擎',
+        context: 'context',
+        proposedPlan: 'plan',
+        affectedFiles: [],
+      },
+      '2026-12-07T00:00:00.000Z',
+    )
+    await bridge.dispatchApprovedProposal(prop!)
+    expect((ops[0]?.body as { engine?: string }).engine).toBe('agy')
   })
 
   it('recomputes memoryBytes and compressedSpans after turn tools mutate them, and validates compress_history & preserves gate.command on upsert_cron', async () => {
@@ -337,6 +365,18 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     expect(upsertRes.isError).toBeUndefined()
     expect((upsertedInput as { gate?: { command?: string } }).gate?.command).toBe('pnpm test')
 
+    // 新建 Cron 省略 engine 时默认使用 agy
+    const defaultCronRes = await upsertTool.execute(
+      {
+        name: 'default engine cron',
+        trigger: { kind: 'schedule', expr: '0 5 * * *' },
+        promptTemplate: 'inspect default',
+      },
+      ctx,
+    )
+    expect(defaultCronRes.isError).toBeUndefined()
+    expect((upsertedInput as { action?: { engine?: string } }).action?.engine).toBe('agy')
+
     // 2. turnRunner recalculates memoryBytes & compressedSpans after update_memory & compress_history
     let step = 0
     const toolErrors: string[] = []
@@ -389,8 +429,8 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
               {
                 callId: 'c-cmp',
                 name: 'compress_history',
-                input: { startSeq: 1, endSeq: 2, summary: '阶段摘要' },
-                rawInputJson: '{"startSeq":1,"endSeq":2,"summary":"阶段摘要"}',
+                input: { startSeq: 1, endSeq: 2, summary: '阶段一完成：已完成首轮排查并确认所有前置条件就绪。' },
+                rawInputJson: '{"startSeq":1,"endSeq":2,"summary":"阶段一完成：已完成首轮排查并确认所有前置条件就绪。"}',
               },
             ],
             stopReason: 'tool_use',
