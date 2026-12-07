@@ -70,7 +70,7 @@ function defaultSnippet(item: HostQueueItem): string | undefined {
       ? `${item.projectCount} 个项目 · ${s.activeTasksCount} 个活跃任务`
       : `${s.activeTasksCount} 个活跃任务托管中`
   }
-  if (s.enabledCronsCount > 0) return `${s.enabledCronsCount} 个定时巡检启用中`
+  if (s.enabledCronsCount > 0) return `${s.enabledCronsCount} 个定时任务启用中`
   if (item.scopeKind === 'device') {
     return item.projectCount > 0 ? '暂无活跃任务' : '尚无托管项目，点 + 打开文件夹'
   }
@@ -263,7 +263,7 @@ export function SidebarHostQueue({
               <span className="hq-pill neutral">{s.activeTasksCount} 任务</span>
             ) : null}
             {s.enabledCronsCount > 0 ? (
-              <span className="hq-pill neutral">{s.enabledCronsCount} 巡检</span>
+              <span className="hq-pill neutral">{s.enabledCronsCount} 定时任务</span>
             ) : null}
           </div>
         ) : null}

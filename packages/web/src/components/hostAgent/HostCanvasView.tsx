@@ -23,6 +23,7 @@ import { MarkdownView } from '../chat/MarkdownView'
 import { CronPanel } from './CronPanel'
 import { decisionKeyOf } from './DecisionDeck'
 import { HostCanvasTaskPreview } from './HostCanvasTaskPreview'
+import { HostCronDetailView } from './HostCronDetailView'
 import {
   HostOverviewPanel,
   type HostCanvasTabId,
@@ -111,10 +112,16 @@ function viewTitleOf(
   tab: HostCanvasTabId,
   tasks: readonly HostAgentTaskDigest[],
   proposals: readonly HostProposal[],
+  jobs: readonly CronJob[],
 ): string {
   if (tab === 'overview') return '态势总览'
   if (tab === 'memory') return '长期记忆 · memory.md'
-  if (tab === 'crons') return '自动化巡检配置'
+  if (tab === 'crons') return '定时任务配置'
+  if (tab.startsWith('cron:')) {
+    const id = tab.slice('cron:'.length)
+    const j = jobs.find(item => item.id === id)
+    return j ? `定时任务 · ${j.name}` : '定时任务详情'
+  }
   if (tab.startsWith('proposal:')) {
     const id = tab.slice('proposal:'.length)
     const p = proposals.find(item => item.id === id)
@@ -127,7 +134,7 @@ function viewTitleOf(
 
 /**
  * 单预览主画布视图（不堆叠多任务 Tab）：
- * - 在「态势总览」与「当前选中详情预览（任务进展 / 提案审阅 / 分层 memory.md / 巡检配置）」间清爽切换；
+ * - 在「态势总览」与「当前选中详情预览（任务进展 / 提案审阅 / 分层 memory.md / 定时任务详情与配置）」间清爽切换；
  * - 点击任意任务直接替换当前预览内容，顶部提供一键返回「态势总览」。
  */
 export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
@@ -367,7 +374,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
               <div className={styles.docSub}>
                 <span>
                   {isProjectMem
-                    ? '该项目专属记忆将在讨论本项目或执行项目巡检时与设备全局记忆叠加加载。'
+                    ? '该项目专属记忆将在讨论本项目或执行项目定时任务时与设备全局记忆叠加加载。'
                     : '设备全局记忆每轮对话作为高命中缓存前缀加载，支持 Markdown 记录跨项目规范与偏好。'}
                 </span>
               </div>
@@ -459,12 +466,41 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
       )
     }
 
+    if (props.activeTab.startsWith('cron:')) {
+      const jobId = props.activeTab.slice('cron:'.length)
+      const job = props.jobs.find(j => j.id === jobId)
+      if (job === undefined) {
+        return (
+          <div className={styles.docShell}>
+            <div className={styles.emptyCard}>该定时任务已不存在或已被删除。</div>
+          </div>
+        )
+      }
+      return (
+        <HostCronDetailView
+          job={job}
+          tasks={props.tasks}
+          confirmations={props.confirmations ?? []}
+          proposals={props.proposals}
+          recentRuns={props.recentRuns}
+          disabled={props.disabled}
+          onToggle={props.onToggleCron}
+          onRunNow={props.onRunCronNow}
+          onManageCrons={() => props.onSelectTab('crons')}
+          onPreviewTask={chatId => props.onSelectTab(`task:${chatId}`)}
+          onEnterTask={props.onEnterTask}
+          onInspectProposal={id => props.onSelectTab(`proposal:${id}`)}
+          {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
+        />
+      )
+    }
+
     if (props.activeTab === 'crons') {
       return (
         <div className={styles.docShell} data-testid="host-canvas-crons">
           <div className={styles.docHead}>
             <div>
-              <h2 className={styles.docTitle}>自动化巡检配置 · {props.projectName}</h2>
+              <h2 className={styles.docTitle}>定时任务配置 · {props.projectName}</h2>
               <div className={styles.docSub}>
                 <span>统一管理本设备与所有托管项目的定时/事件触发只读调研任务，结果以 Proposal 沉淀待确认</span>
               </div>
@@ -483,6 +519,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
             onToggle={props.onToggleCron}
             onDelete={props.onDeleteCron}
             onRunNow={props.onRunCronNow}
+            onInspect={jobId => props.onSelectTab(`cron:${jobId}`)}
           />
         </div>
       )
@@ -540,7 +577,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
               whiteSpace: 'nowrap',
             }}
           >
-            {viewTitleOf(props.activeTab, props.tasks, props.proposals)}
+            {viewTitleOf(props.activeTab, props.tasks, props.proposals, props.jobs)}
           </span>
           <button
             type="button"

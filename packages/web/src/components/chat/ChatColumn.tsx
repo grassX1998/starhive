@@ -375,7 +375,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
             >
               <span className="grow" style={{ fontSize: 12 }}>
-                统筹多任务、巡检与待确认请前往本机 Host Agent
+                统筹多任务、定时任务与待确认请前往本机 Host Agent
               </span>
               <button
                 type="button"

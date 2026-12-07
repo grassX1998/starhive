@@ -445,7 +445,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
           </div>
           {pendingProposals.length === 0 ? (
             <div className={styles.emptyCard}>
-              暂无待审提案。启用定时巡检后，诊断方案会沉淀在这里等你确认派发。
+              暂无待审提案。启用定时任务后，诊断方案会沉淀在这里等你确认派发。
             </div>
           ) : (
             <div>

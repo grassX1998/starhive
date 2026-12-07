@@ -28,7 +28,7 @@ export function ProposalPanel(props: ProposalPanelProps): ReactNode {
     return (
       <div className={styles.card}>
         <span className={styles.muted}>
-          当前暂无自动化提案。配置定时巡检后，调研产出的修改方案与诊断上下文会先沉淀在这里等你确认。
+          当前暂无自动化提案。配置定时任务后，调研产出的修改方案与诊断上下文会先沉淀在这里等你确认。
         </span>
       </div>
     )

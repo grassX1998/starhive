@@ -1110,3 +1110,107 @@
 .remoteDotOffline {
   background: var(--muted);
 }
+
+.cronSecHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.cronSecHead .docSecTitle {
+  margin: 0;
+}
+
+.cronMetaGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+
+@media (max-width: 640px) {
+  .cronMetaGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.cronMetaItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cronMetaLabel {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.cronMetaVal {
+  font-size: 12.5px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.cronPromptPre {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.cronList {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  overflow: hidden;
+}
+
+.cronListItem {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  transition: background 0.12s ease;
+}
+
+.cronListItem:last-child {
+  border-bottom: 0;
+}
+
+.cronListItemClickable {
+  cursor: pointer;
+}
+
+.cronListItemClickable:hover {
+  background: var(--hover);
+}
+
+.cronListItemClickable:focus-visible {
+  outline: 1.5px solid var(--pri);
+  outline-offset: -1.5px;
+}
+
+.cronWarnBanner {
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
+  background: color-mix(in srgb, var(--warn) 10%, var(--card));
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}

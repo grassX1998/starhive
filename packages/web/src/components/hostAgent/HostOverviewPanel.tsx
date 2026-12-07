@@ -32,6 +32,7 @@ export type HostCanvasTabId =
   | 'overview'
   | 'memory'
   | 'crons'
+  | `cron:${string}`
   | `proposal:${string}`
   | `task:${string}`
 
@@ -194,7 +195,7 @@ export function HostOverviewPanel(props: HostOverviewPanelProps): ReactNode {
                 ) : null}
               </>
             ) : (
-              <span>一屏统筹本机全部托管项目、并行子任务、待确认回复与自动化巡检提案</span>
+              <span>一屏统筹本机全部托管项目、并行子任务、待确认回复与定时任务提案</span>
             )}
           </div>
         </div>
@@ -282,7 +283,7 @@ export function HostOverviewPanel(props: HostOverviewPanelProps): ReactNode {
           <div className={styles.overviewHint}>点选提案可在此展开完整 Markdown 方案</div>
         </div>
         <div className={styles.docSec}>
-          <h4 className={styles.docSecTitle}>启用中的巡检</h4>
+          <h4 className={styles.docSecTitle}>启用中的定时任务</h4>
           <div className={`${styles.overviewBig} ${props.enabledCrons > 0 ? styles.kpiOk : ''}`}>
             {props.enabledCrons}
           </div>
@@ -377,7 +378,7 @@ export function HostOverviewPanel(props: HostOverviewPanelProps): ReactNode {
                         · 待确认 {item.attention}
                       </span>
                       <span>· 提案 {item.pendingProposals}</span>
-                      <span>· 巡检 {item.enabledCrons}</span>
+                      <span>· 定时任务 {item.enabledCrons}</span>
                     </div>
 
                     <div className={styles.projCardActs}>
@@ -512,7 +513,7 @@ export function HostOverviewPanel(props: HostOverviewPanelProps): ReactNode {
               props.onSelectTab('crons')
             }}
           >
-            配置定时巡检与上下文压缩
+            配置定时任务与上下文压缩
           </button>
         </div>
       </div>
