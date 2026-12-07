@@ -488,7 +488,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
               />
             ) : null}
             <MarkdownView
-              text={entry.text}
+              text={entry.text} imageCacheScope={props.deviceId}
               {...(props.baseDir !== undefined ? { baseDir: props.baseDir } : {})}
               {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
               {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
@@ -607,7 +607,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
 
           {props.streamingText ? (
             <MarkdownView
-              text={props.streamingText}
+              text={props.streamingText} imageCacheScope={props.deviceId}
               {...(props.baseDir !== undefined ? { baseDir: props.baseDir } : {})}
               {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
               {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}

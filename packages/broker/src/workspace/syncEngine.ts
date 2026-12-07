@@ -146,17 +146,7 @@ export class WorkspaceSyncEngine {
 
   /** 本地产生新变更后触发 Eager Push，推送给当前所有在线直连 Peer。 */
   async broadcastLocalDelta(delta: WorkspaceDelta): Promise<void> {
-    const peers = this.transport.listOnlinePeers()
-    for (const peerId of peers) {
-      if (this.store.isRevoked(peerId)) continue
-      const filtered = this.filterDeltaForPeer(peerId, delta)
-      if (filtered === null) continue
-      await this.transport.send(peerId, {
-        type: 'sync.delta',
-        workspaceId: this.store.workspaceId,
-        delta: filtered,
-      })
-    }
+    await this.forwardDeltaExcept(null, delta)
   }
 
   /** 周期性反熵：随机挑选至多 maxPeers 个在线 Peer 交换摘要。 */
@@ -455,10 +445,7 @@ export class WorkspaceSyncEngine {
       this.callbacks.onRejected?.(fromPeerId, res.rejectedReasons)
     }
 
-    for (const kicked of res.kickedDevices) {
-      this.transport.disconnectPeer(kicked, 'device_revoked')
-      this.callbacks.onDeviceRevoked?.(kicked)
-    }
+    this.notifyKickedDevices(res.kickedDevices)
 
     // Blob-Before-Commit：若存在缺失 Blob，暂存条目并向来源 Peer 拉取 Blob。
     if (res.pendingNs2Entries.length > 0 && res.missingBlobs.length > 0) {
@@ -558,18 +545,10 @@ export class WorkspaceSyncEngine {
       try {
         const snapRes = this.store.applySnapshotReset(pendingSnap)
         if (snapRes.applied) {
-          this.pendingSnapshotByPeer.delete(fromPeerId)
-          this.pendingSnapshotRequests.delete(fromPeerId)
-          for (const kicked of snapRes.kickedDevices) {
-            this.transport.disconnectPeer(kicked, 'device_revoked')
-            this.callbacks.onDeviceRevoked?.(kicked)
-          }
-          this.callbacks.onSnapshotReset?.(fromPeerId)
+          this.finalizeSnapshotReset(fromPeerId, snapRes.kickedDevices)
         }
       } catch {
-        this.pendingSnapshotByPeer.delete(fromPeerId)
-        this.pendingSnapshotRequests.delete(fromPeerId)
-        this.callbacks.onRejected?.(fromPeerId, ['snapshot_reset:invalid_integrity'])
+        this.abortSnapshotReset(fromPeerId)
       }
     }
 
@@ -589,7 +568,10 @@ export class WorkspaceSyncEngine {
     }
   }
 
-  private async handleSnapshotRes(fromPeerId: string, snapshot: WorkspaceSnapshot): Promise<void> {
+  private async handleSnapshotRes(
+    fromPeerId: string,
+    snapshot: WorkspaceSnapshot,
+  ): Promise<void> {
     if (!this.pendingSnapshotRequests.has(fromPeerId)) {
       this.callbacks.onRejected?.(fromPeerId, ['snapshot_reset:unsolicited'])
       return
@@ -599,23 +581,39 @@ export class WorkspaceSyncEngine {
       if (!res.applied && res.missingBlobs.length > 0) {
         this.pendingSnapshotByPeer.set(fromPeerId, snapshot)
         this.recordRequestedBlobs(fromPeerId, res.missingBlobs)
-        await this.transport.send(fromPeerId, { type: 'sync.getBlobsReq', workspaceId: this.store.workspaceId, sha256s: res.missingBlobs })
+        await this.transport.send(fromPeerId, {
+          type: 'sync.getBlobsReq',
+          workspaceId: this.store.workspaceId,
+          sha256s: res.missingBlobs,
+        })
         return
       }
       if (res.applied) {
-        this.pendingSnapshotRequests.delete(fromPeerId)
-        this.pendingSnapshotByPeer.delete(fromPeerId)
-        for (const kicked of res.kickedDevices) {
-          this.transport.disconnectPeer(kicked, 'device_revoked')
-          this.callbacks.onDeviceRevoked?.(kicked)
-        }
-        this.callbacks.onSnapshotReset?.(fromPeerId)
+        this.finalizeSnapshotReset(fromPeerId, res.kickedDevices)
       }
     } catch {
-      this.pendingSnapshotRequests.delete(fromPeerId)
-      this.pendingSnapshotByPeer.delete(fromPeerId)
-      this.callbacks.onRejected?.(fromPeerId, ['snapshot_reset:invalid_integrity'])
+      this.abortSnapshotReset(fromPeerId)
     }
+  }
+
+  private notifyKickedDevices(kickedDevices: readonly string[]): void {
+    for (const kicked of kickedDevices) {
+      this.transport.disconnectPeer(kicked, 'device_revoked')
+      this.callbacks.onDeviceRevoked?.(kicked)
+    }
+  }
+
+  private finalizeSnapshotReset(fromPeerId: string, kickedDevices: readonly string[]): void {
+    this.pendingSnapshotRequests.delete(fromPeerId)
+    this.pendingSnapshotByPeer.delete(fromPeerId)
+    this.notifyKickedDevices(kickedDevices)
+    this.callbacks.onSnapshotReset?.(fromPeerId)
+  }
+
+  private abortSnapshotReset(fromPeerId: string): void {
+    this.pendingSnapshotRequests.delete(fromPeerId)
+    this.pendingSnapshotByPeer.delete(fromPeerId)
+    this.callbacks.onRejected?.(fromPeerId, ['snapshot_reset:invalid_integrity'])
   }
 
   private recordRequestedBlobs(peerId: string, sha256s: readonly string[]): void {
@@ -630,12 +628,20 @@ export class WorkspaceSyncEngine {
     }
   }
 
-  private async forwardDeltaExcept(sourcePeerId: string, delta: WorkspaceDelta): Promise<void> {
+  private async forwardDeltaExcept(
+    sourcePeerId: string | null,
+    delta: WorkspaceDelta,
+  ): Promise<void> {
     for (const peerId of this.transport.listOnlinePeers()) {
-      if (peerId === sourcePeerId || this.store.isRevoked(peerId)) continue
+      if (peerId === sourcePeerId) continue
+      if (this.store.isRevoked(peerId)) continue
       const filtered = this.filterDeltaForPeer(peerId, delta)
       if (filtered === null) continue
-      await this.transport.send(peerId, { type: 'sync.delta', workspaceId: this.store.workspaceId, delta: filtered })
+      await this.transport.send(peerId, {
+        type: 'sync.delta',
+        workspaceId: this.store.workspaceId,
+        delta: filtered,
+      })
     }
   }
 }

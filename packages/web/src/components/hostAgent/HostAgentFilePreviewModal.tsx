@@ -454,6 +454,7 @@ export function HostAgentFilePreviewModal(props: HostAgentFilePreviewModalProps)
                   text={state.content}
                   {...(docBaseDir === undefined ? {} : { baseDir: docBaseDir })}
                   loadImage={loadImage}
+                  imageCacheScope={deviceId}
                   onOpenFile={onOpenFile}
                 />
               )}

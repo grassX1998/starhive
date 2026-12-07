@@ -304,11 +304,11 @@ export function buildHostControlTools(
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
-      execute: async input => {
+      execute: async (input, ctx) => {
         if (backend.runCronNow === undefined) return { text: 'Cron 调度器尚未启用', isError: true }
         const jobId = asString(input.jobId)
         if (!jobId) return { text: '缺少必填参数 jobId', isError: true }
-        const run = await backend.runCronNow(jobId, scope)
+        const run = await backend.runCronNow(jobId, scope, ctx.signal)
         return { text: JSON.stringify(run, null, 2) }
       },
     },
@@ -388,6 +388,21 @@ export function buildHostControlTools(
           return {
             text: `参数无效：要求 startSeq >= 1 且 endSeq >= startSeq（收到 [${start}..${end}]）`,
             isError: true,
+          }
+        }
+        if (ctx.currentSeq !== undefined && end >= ctx.currentSeq) {
+          return {
+            text: `参数无效：endSeq (${end}) 必须严格小于当前轮序号 (${ctx.currentSeq})，禁止压缩当前或未来消息`,
+            isError: true,
+          }
+        }
+        if (ctx.currentSeq === undefined) {
+          const meta = store.readMeta(ctx.hostId)
+          if (meta !== null && end > meta.lastSeq) {
+            return {
+              text: `参数无效：endSeq (${end}) 超过已有最大消息序号 (${meta.lastSeq})`,
+              isError: true,
+            }
           }
         }
         const res = backend.compressHistory(ctx.hostId, start, end, summary)

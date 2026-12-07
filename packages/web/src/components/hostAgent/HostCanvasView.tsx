@@ -154,6 +154,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
       }
       const propBaseDir = prop.scope.kind === 'project' ? prop.scope.projectPath : undefined
       const mdProps = {
+        imageCacheScope: props.deviceId,
         ...(propBaseDir !== undefined ? { baseDir: propBaseDir } : {}),
         ...(props.onOpenFile !== undefined
           ? { onOpenFile: (path: string, line?: number) => props.onOpenFile?.(path, line, propBaseDir) }

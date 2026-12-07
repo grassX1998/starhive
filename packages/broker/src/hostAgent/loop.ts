@@ -55,6 +55,8 @@ export interface RunHostAgentLoopOptions {
   maxSteps?: number
   maxTokens?: number
   timeoutMs?: number
+  currentSeq?: number
+  proxyEnv?: Readonly<Record<string, string | undefined>>
   hooks?: HostAgentLoopHooks
   /** 可选：取出待注入的用户插话文本（仅 origin==='user' 的 turn 提供）。 */
   drainSteerMessages?: (
@@ -225,7 +227,11 @@ export async function runHostAgentLoop(
   const callStream =
     options.streamImpl ??
     ((route: ResolvedHostLlmRoute, req: LlmStreamRequest) =>
-      streamHostLlm(route, req, options.fetchImpl))
+      streamHostLlm(
+        route,
+        options.proxyEnv !== undefined ? { ...req, proxyEnv: options.proxyEnv } : req,
+        options.fetchImpl,
+      ))
 
   while (steps < maxSteps) {
     if (options.signal.aborted) {
@@ -364,6 +370,7 @@ export async function runHostAgentLoop(
             scope: options.scope,
             origin: options.origin,
             signal: options.signal,
+            ...(options.currentSeq !== undefined ? { currentSeq: options.currentSeq } : {}),
           })
           outputText = truncateToolOutput(execRes.text)
           isError = execRes.isError === true

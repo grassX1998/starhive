@@ -577,7 +577,7 @@ export function buildDeviceToolsBackend(
       upsert: (input: never, callerScope?: HostAgentScope) => CronJob
       toggle: (jobId: string, enabled: boolean, callerScope?: HostAgentScope) => CronJob
       delete: (jobId: string, callerScope?: HostAgentScope) => HostAgentScope | null
-      runNow: (jobId: string, callerScope?: HostAgentScope) => Promise<unknown>
+      runNow: (jobId: string, callerScope?: HostAgentScope, signal?: AbortSignal) => Promise<unknown>
       countEnabled: (scope?: HostAgentScope) => number
     } | null
     emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void

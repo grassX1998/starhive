@@ -416,7 +416,7 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
       />,
     )
     termView.unmount()
-    expect(removeTerminal).toHaveBeenCalledWith('dev-linux\u0000sh-1', true)
+    expect(removeTerminal).toHaveBeenCalledWith('terminal\u0000dev-linux\u0000sh-1', true)
 
     // Keybar modifier synthesis
     expect(applyTerminalModifiers('c', { ctrl: true, alt: false })).toBe('\x03')

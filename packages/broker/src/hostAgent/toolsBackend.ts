@@ -86,11 +86,15 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       ? {
           listDevices: (includeOffline = true) => deps.remote!.cluster.listDevices(includeOffline),
           listClusterProjects: (deviceId?: string) => deps.remote!.cluster.listProjects(deviceId),
-          delegateToRemoteHost: async input => {
-            const res = await deps.remote!.cluster.delegateToRemoteHost(input.deviceId, {
-              ...(input.projectPath !== undefined ? { projectPath: input.projectPath } : {}),
-              instruction: input.instruction,
-            })
+          delegateToRemoteHost: async (input, signal) => {
+            const res = await deps.remote!.cluster.delegateToRemoteHost(
+              input.deviceId,
+              {
+                ...(input.projectPath !== undefined ? { projectPath: input.projectPath } : {}),
+                instruction: input.instruction,
+              },
+              signal,
+            )
             if (res.affectedChatIds !== undefined) {
               for (const chatId of res.affectedChatIds) {
                 deps.remote!.tracker.track({
@@ -329,10 +333,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       const deletedScope = bridge.delete(jobId, callerScope)
       if (deletedScope !== null) emitCrons(bridge.list(DEVICE_HOST_SCOPE).jobs)
     },
-    runCronNow: async (jobId, callerScope) => {
+    runCronNow: async (jobId, callerScope, signal) => {
       const bridge = cron()
       if (bridge === null) throw new Error('Cron 调度器未就绪')
-      return bridge.runNow(jobId, callerScope)
+      return bridge.runNow(jobId, callerScope, signal)
     },
     getMemory: projectPath => {
       if (projectPath === undefined) return deps.store.readMemory(DEVICE_HOST_ID)

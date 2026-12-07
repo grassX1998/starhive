@@ -499,11 +499,22 @@ export class HostRemoteCluster {
   async delegateToRemoteHost(
     deviceId: string,
     input: { projectPath?: string; instruction: string; delegationChain?: string[] },
+    signal?: AbortSignal,
   ): Promise<HostAgentRemoteDelegateResponse> {
+    if (signal?.aborted) {
+      const err = new Error('远端委派已中止')
+      err.name = 'AbortError'
+      throw err
+    }
     this.assertSelfCanWriteRemote()
     const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
+    if (signal?.aborted) {
+      const err = new Error('远端委派已中止')
+      err.name = 'AbortError'
+      throw err
+    }
     this.invalidatePeerCache(deviceId)
-    return pool.request(
+    const requestPromise = pool.request(
       deviceId,
       'hostAgent.remote.delegate',
       {
@@ -513,5 +524,30 @@ export class HostRemoteCluster {
       },
       DELEGATE_RPC_TIMEOUT_MS,
     )
+    if (signal === undefined) return requestPromise
+    return new Promise<HostAgentRemoteDelegateResponse>((resolve, reject) => {
+      if (signal.aborted) {
+        const err = new Error('远端委派已中止')
+        err.name = 'AbortError'
+        reject(err)
+        return
+      }
+      const onAbort = (): void => {
+        const err = new Error('远端委派已中止')
+        err.name = 'AbortError'
+        reject(err)
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      void requestPromise.then(
+        res => {
+          signal.removeEventListener('abort', onAbort)
+          resolve(res)
+        },
+        err => {
+          signal.removeEventListener('abort', onAbort)
+          reject(err)
+        },
+      )
+    })
   }
 }

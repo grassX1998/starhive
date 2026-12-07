@@ -42,6 +42,7 @@ import {
   CLOSED_REPLAY_FEATURES,
   buildFallbackChatController,
   catalogFeatureSet,
+  findLastRetryableUserItem,
   resolveChatModes,
 } from './chatViewHelpers'
 import type { DelegationTaskTarget } from './DelegationToolCard'
@@ -91,6 +92,8 @@ export interface ChatViewProps {
   onSend: (text: string) => void
   /** chat.v3 发送：input 联合 + delivery + mentions。 */
   onSendV3?: (input: ChatSendV3Input, options: ComposerSendOptions) => Promise<boolean>
+  /** 独立重试上一条用户消息（保留原附件、不干扰输入框草稿附件）。 */
+  onRetryMessage?: (item: ChatUserItem) => Promise<boolean>
   onInterrupt: () => void
   onStopTask?: (toolId: string, childRef?: string) => void
   stoppingToolIds?: ReadonlySet<string>
@@ -285,28 +288,30 @@ export function ChatView(props: ChatViewProps): ReactNode {
       : undefined
   const visibleError =
     state.error !== undefined && dismissedErrorKey !== errorKey ? state.error : undefined
-  let lastUserText: string | undefined
-  for (let i = state.items.length - 1; i >= 0; i -= 1) {
-    const item = state.items[i]
-    if (item?.kind === 'user' && item.text.trim().length > 0) {
-      lastUserText = item.text
-      break
-    }
-  }
+  const lastRetryableUserItem = findLastRetryableUserItem(state.items)
   const canRetryLast =
-    !inChildView &&
-    !busy &&
-    !offline &&
-    props.subtaskReadOnly === undefined &&
-    lastUserText !== undefined
+    !inChildView && !busy && !offline && props.subtaskReadOnly === undefined && lastRetryableUserItem !== undefined
   const handleRetryLast = (): void => {
-    if (lastUserText === undefined) return
-    if (errorKey !== undefined) setDismissedErrorKey(errorKey)
-    if (props.onSendV3 !== undefined) {
-      void handleSendV3({ kind: 'prompt', text: lastUserText }, { displayText: lastUserText })
-    } else {
-      handleSend(lastUserText)
+    if (lastRetryableUserItem === undefined) return
+    const keyToDismiss = errorKey
+    if (props.onRetryMessage !== undefined) {
+      void props.onRetryMessage(lastRetryableUserItem).then(ok => {
+        if (ok && keyToDismiss !== undefined) setDismissedErrorKey(keyToDismiss)
+      })
+      return
     }
+    if (props.onSendV3 !== undefined) {
+      const promptInput: ChatSendV3Input =
+        lastRetryableUserItem.attachments && lastRetryableUserItem.attachments.length > 0
+          ? { kind: 'prompt', text: lastRetryableUserItem.text, attachments: lastRetryableUserItem.attachments }
+          : { kind: 'prompt', text: lastRetryableUserItem.text }
+      void handleSendV3(promptInput, { displayText: lastRetryableUserItem.text }).then(ok => {
+        if (ok && keyToDismiss !== undefined) setDismissedErrorKey(keyToDismiss)
+      })
+      return
+    }
+    if (keyToDismiss !== undefined) setDismissedErrorKey(keyToDismiss)
+    handleSend(lastRetryableUserItem.text)
   }
 
   const fallbackController = useMemo<UnifiedChatController>(
@@ -412,7 +417,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
                 {...(props.onOpenProject !== undefined
                   ? { onOpenProject: props.onOpenProject }
                   : {})}
-                loadImage={props.loadImage}
+                loadImage={props.loadImage} imageCacheScope={state.deviceId}
                 {...(listV3 && props.loadBlob !== undefined ? { loadBlob: props.loadBlob } : {})}
                 {...(focusTarget === undefined ? {} : { focusTarget })}
                 v3={listV3}
