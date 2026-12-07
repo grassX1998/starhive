@@ -1,5 +1,6 @@
 import {
   CHAT_ENGINE_MODES,
+  DEFAULT_ENGINE,
   getAgentPlugin,
   type ChatEngine,
   type ChatMode,
@@ -82,7 +83,7 @@ export async function loadChildItems(
   deviceId: string,
   chatId: string,
   childRef: string,
-  engine: ChatEngine = 'claude',
+  engine: ChatEngine = DEFAULT_ENGINE,
 ): Promise<ChatItem[]> {
   const fallbackItems: ChatItem[] = []
   const streamEvents: ChatStreamEvent[] = []
@@ -233,7 +234,7 @@ export function readLastEngine(): ChatEngine {
   } catch {
     // 隐私模式下 localStorage 可能不可用。
   }
-  return 'agy'
+  return DEFAULT_ENGINE
 }
 
 export function writeLastEngine(engine: ChatEngine): void {

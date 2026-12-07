@@ -1,4 +1,6 @@
 import {
+  DEFAULT_ENGINE,
+  ENGINE_NAMES,
   cronTriggerSchema,
   type HostAgentScope,
   type ProposalStatus,
@@ -123,7 +125,7 @@ export function buildHostControlTools(
       description: '新增或更新当前作用域的定时/事件触发巡检任务（默认 proposal 模式，调研出方案后等你确认）。',
       inputSchema: {
         type: 'object',
-        required: ['name', 'trigger', 'engine', 'promptTemplate'],
+        required: ['name', 'trigger', 'promptTemplate'],
         properties: {
           id: { type: 'string' },
           name: { type: 'string' },
@@ -136,7 +138,11 @@ export function buildHostControlTools(
           },
           requireGitChangesSinceLastRun: { type: 'boolean' },
           mode: { type: 'string', enum: ['proposal', 'report_only'] },
-          engine: { type: 'string', enum: ['claude', 'codex', 'agy', 'opencode'] },
+          engine: {
+            type: 'string',
+            enum: [...ENGINE_NAMES],
+            description: `可选：只读调研引擎（省略时默认 ${DEFAULT_ENGINE}）`,
+          },
           model: { type: 'string' },
           promptTemplate: { type: 'string' },
         },
@@ -149,17 +155,21 @@ export function buildHostControlTools(
           return { text: 'Cron 调度器尚未启用', isError: true }
         }
         const name = asString(input.name)
-        const engine = asEngine(input.engine)
+        const parsedEngine = asEngine(input.engine)
+        if (input.engine !== undefined && parsedEngine === undefined) {
+          return { text: '参数无效：engine 必须为合法引擎名', isError: true }
+        }
         const promptTemplate = asString(input.promptTemplate)
         const parsedTrigger = cronTriggerSchema.safeParse(input.trigger)
-        if (!name || !engine || !promptTemplate || !parsedTrigger.success) {
-          return { text: '参数无效：请提供合法的 name/trigger/engine/promptTemplate', isError: true }
+        if (!name || !promptTemplate || !parsedTrigger.success) {
+          return { text: '参数无效：请提供合法的 name/trigger/promptTemplate', isError: true }
         }
         const existingId = asString(input.id)
         const existingJob =
           existingId !== undefined
             ? backend.listCrons(scope).jobs.find(item => item.id === existingId)
             : undefined
+        const engine = parsedEngine ?? existingJob?.action.engine ?? DEFAULT_ENGINE
         const nextGate = {
           ...(existingJob?.gate ?? {}),
           requireGitChangesSinceLastRun:

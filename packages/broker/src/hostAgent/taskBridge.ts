@@ -1,17 +1,18 @@
 import { randomUUID } from 'node:crypto'
 
-import type {
-  BrokerEvtBody,
-  ChatApprovalDecision,
-  EngineName,
-  HostAgentPendingDecision,
-  HostAgentProjectOverview,
-  HostAgentScope,
-  HostAgentStateBoard,
-  HostAgentTaskDigest,
-  HostProposal,
-  TaskArchiveResponse,
-  TaskRemoteStatus,
+import {
+  DEFAULT_ENGINE,
+  type BrokerEvtBody,
+  type ChatApprovalDecision,
+  type EngineName,
+  type HostAgentPendingDecision,
+  type HostAgentProjectOverview,
+  type HostAgentScope,
+  type HostAgentStateBoard,
+  type HostAgentTaskDigest,
+  type HostProposal,
+  type TaskArchiveResponse,
+  type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
@@ -246,7 +247,7 @@ export class HostTaskBridge {
     if (chat === null) throw new Error('ChatManager 未初始化')
     const normalizedProj = normalizeProjectPath(input.projectPath)
     const baseRef = input.baseRef ?? (await detectBaseRef(this.deps.getGit?.(), normalizedProj))
-    const engine: EngineName = input.engine ?? 'claude'
+    const engine: EngineName = input.engine ?? DEFAULT_ENGINE
     const trimmedModel = input.model?.trim()
     const initialText = `# ${input.title}\n\n${input.prompt}`
     if (trimmedModel !== undefined && trimmedModel.length > 0) {
@@ -318,7 +319,7 @@ export class HostTaskBridge {
       projectPath: proposal.scope.projectPath,
       title: proposal.title,
       prompt: promptParts.join('\n\n'),
-      engine: options.engine ?? proposal.suggestedEngine ?? 'claude',
+      engine: options.engine ?? proposal.suggestedEngine ?? DEFAULT_ENGINE,
       ...(options.model !== undefined ? { model: options.model } : {}),
     })
   }

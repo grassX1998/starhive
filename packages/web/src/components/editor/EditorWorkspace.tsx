@@ -18,6 +18,7 @@ import { isMac } from '../../hooks/useHotkeys'
 import type { EditorTab } from '../../state/appState'
 import { DEFAULT_WORKSPACE_LAYOUT, WORKSPACE_LIMITS } from '../../state/workspaceState'
 import {
+  DEFAULT_ENGINE,
   deviceHasCap,
   isSubtaskSummary,
   type ChatAttachment,
@@ -480,7 +481,7 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                           : { worktreePath: item.liveSummary.worktree.path }),
                         ...(item.branch === undefined ? {} : { branch: item.branch }),
                         ...(item.baseBranch === undefined ? {} : { baseBranch: item.baseBranch }),
-                        engine: item.liveSummary?.engine ?? 'claude',
+                        engine: item.liveSummary?.engine ?? DEFAULT_ENGINE,
                         viewTab,
                       })
                     }}

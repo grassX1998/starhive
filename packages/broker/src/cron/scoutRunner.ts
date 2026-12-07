@@ -3,7 +3,14 @@ import { chmodSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import type { ChatMode, CronJob, EngineName, ProposalSeverity } from '@starhive/protocol'
+import {
+  DEFAULT_ENGINE,
+  ENGINE_NAMES,
+  type ChatMode,
+  type CronJob,
+  type EngineName,
+  type ProposalSeverity,
+} from '@starhive/protocol'
 
 import { loadChatState, readChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
@@ -50,7 +57,7 @@ export interface RunScoutSubtaskInput {
 }
 
 const VALID_SEVERITIES = new Set<ProposalSeverity>(['low', 'medium', 'high', 'critical'])
-const VALID_ENGINES = new Set<EngineName>(['claude', 'codex', 'agy', 'opencode'])
+const VALID_ENGINES = new Set<EngineName>(ENGINE_NAMES)
 
 export function readOnlyModeForEngine(engine: EngineName): ChatMode {
   if (engine === 'codex') return 'read-only'
@@ -110,7 +117,7 @@ export function buildScoutPrompt(input: {
       '    "proposedPlan": "分步骤的具体修改方案",',
       '    "affectedFiles": ["relative/path/a.ts"],',
       '    "verificationPlan": "如何通过单测/集成测试验证修复",',
-      '    "suggestedEngine": "claude"',
+      `    "suggestedEngine": "${DEFAULT_ENGINE}"`,
       '  }',
       ']',
       '```',

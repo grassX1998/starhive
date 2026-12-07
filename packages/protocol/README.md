@@ -618,7 +618,7 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
 二进制由设备自己安装并自我更新，凭据是设备本机的 agy 登录。以下条款覆盖 M4/M5/V5/V6/V7 中与之冲突的部分，**仅对 agy 生效**。
 
 ### A1 引擎集合与系统引擎
-- `ENGINE_NAMES = ['claude','codex','opencode','agy']`（`CHAT_ENGINES` 同源）。新增
+- `ENGINE_NAMES = ['agy','claude','codex','opencode']`（`CHAT_ENGINES` 同源），系统默认执行引擎常量 `DEFAULT_ENGINE = 'agy'`。新增
   `MANAGED_ENGINES = ['claude','codex','opencode']`（锁表、安装器、Agent 配置按引擎 map 的键集合）与
   `SYSTEM_ENGINES = ['agy']`，以及 `managedEngineNameSchema`。
 - `ENGINE_LOCK` 改为 `satisfies Record<ManagedEngine, …>`；`enginesEnsureBodySchema.engine` 用

@@ -1,4 +1,4 @@
-import type { HostAgentScope } from '@starhive/protocol'
+import { DEFAULT_ENGINE, ENGINE_NAMES, type HostAgentScope } from '@starhive/protocol'
 
 import {
   asEngine,
@@ -55,7 +55,11 @@ export function buildScopedControlTools(
         properties: {
           title: { type: 'string' },
           prompt: { type: 'string', description: '自包含的任务背景、契约、验证与完成标准' },
-          engine: { type: 'string', enum: ['claude', 'codex', 'agy', 'opencode'] },
+          engine: {
+            type: 'string',
+            enum: [...ENGINE_NAMES],
+            description: `可选：执行引擎（默认 ${DEFAULT_ENGINE}）`,
+          },
           branch: { type: 'string' },
           baseRef: { type: 'string' },
         },
@@ -219,7 +223,11 @@ export function buildScopedControlTools(
         properties: {
           proposalId: { type: 'string' },
           userNote: { type: 'string' },
-          engine: { type: 'string', enum: ['claude', 'codex', 'agy', 'opencode'] },
+          engine: {
+            type: 'string',
+            enum: [...ENGINE_NAMES],
+            description: `可选：执行引擎（默认 ${DEFAULT_ENGINE}）`,
+          },
           model: { type: 'string' },
         },
         additionalProperties: false,
