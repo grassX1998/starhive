@@ -93,4 +93,37 @@ describe('check-workflows', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('rejects unpinned third-party actions and pnpm build mixed with signing secrets', () => {
+    const unpinnedYaml = [
+      'name: Unpinned',
+      'on: push',
+      'jobs:',
+      '  test:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '',
+    ].join('\n')
+    const unpinnedErrors = validateWorkflowContent('.github/workflows/unpinned.yml', unpinnedYaml)
+    expect(unpinnedErrors.some(e => e.includes('must be pinned to a full 40-char commit SHA'))).toBe(true)
+
+    const mixedSecretYaml = [
+      'name: MixedSecret',
+      'on: push',
+      'jobs:',
+      '  release:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - name: Build and sign together',
+      '        env:',
+      '          STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}',
+      '        run: |',
+      '          pnpm build',
+      '          node scripts/build-release.mjs',
+      '',
+    ].join('\n')
+    const mixedErrors = validateWorkflowContent('.github/workflows/mixed.yml', mixedSecretYaml)
+    expect(mixedErrors.some(e => e.includes('mixes pnpm build with signing secret'))).toBe(true)
+  })
 })

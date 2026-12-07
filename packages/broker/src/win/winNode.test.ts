@@ -295,7 +295,9 @@ describe('M5: Windows native Hub/Broker primitives', () => {
       'Starhive-Setup-0.26.0-win-x64.exe',
       'Starhive-0.26.0-android-arm64.apk',
       'latest.yml',
+      'latest.yml.sig',
       'latest-mac.yml',
+      'latest-mac.yml.sig',
     ].map(name => ({
       name,
       size: 1024,

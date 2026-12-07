@@ -1,0 +1,333 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer as createHttpsServer } from 'node:https'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import {
+  WORKSPACE_DOMAIN_SEP,
+  type SignedMemberRecord,
+  type SignedRevokeRecord,
+  type WorkspaceSyncMessage,
+} from '@starhive/protocol'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { createPeerHttpsAgent, fetchPeerInfo } from '../mesh/peerPoolTransport.js'
+import { WorkspaceBlobStore } from './blobStore.js'
+import { sha256Hex } from './canonical.js'
+import { generateDeviceIdentity, signCanonical } from './crypto.js'
+import { WorkspaceStore } from './store.js'
+import { verifyNs1StateIntegrity } from './storeVerify.js'
+import { WorkspaceSyncEngine } from './syncEngine.js'
+import { ensureWorkspaceSelfSignedTls } from './tls.js'
+
+function setupCluster() {
+  let nowMs = 1_750_000_000_000
+  const clock = () => {
+    nowMs += 10
+    return nowMs
+  }
+  const rootId = generateDeviceIdentity('dev-root')
+  const { store: rootStore } = WorkspaceStore.initRoot({
+    identity: rootId,
+    label: 'Root',
+    webPassphrase: 'root-passphrase-1234',
+    now: clock,
+  })
+  const trustedId = generateDeviceIdentity('dev-trusted')
+  rootStore.approveDevice({
+    deviceId: trustedId.deviceId,
+    signPubKey: trustedId.sign.pubKey,
+    boxPubKey: trustedId.box.pubKey,
+    role: 'trusted',
+    label: 'Trusted-1',
+  })
+  const untrustedId = generateDeviceIdentity('dev-untrusted')
+  rootStore.approveDevice({
+    deviceId: untrustedId.deviceId,
+    signPubKey: untrustedId.sign.pubKey,
+    boxPubKey: untrustedId.box.pubKey,
+    role: 'untrusted',
+    label: 'Worker-1',
+  })
+  const trustedStore = new WorkspaceStore({
+    identity: trustedId,
+    snapshot: rootStore.getSnapshot(),
+    now: clock,
+  })
+  const untrustedStore = new WorkspaceStore({
+    identity: untrustedId,
+    snapshot: rootStore.getSnapshot(),
+    now: clock,
+  })
+  return { rootId, trustedId, untrustedId, rootStore, trustedStore, untrustedStore, clock }
+}
+
+describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
+  const temps: string[] = []
+  const closers: Array<() => Promise<void>> = []
+
+  afterEach(async () => {
+    for (const close of closers.splice(0)) await close()
+    for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('P0-2: blocks secondary trusted node from downgrading Root or swapping any member public keys', () => {
+    const { rootId, trustedId, untrustedId, rootStore } = setupCluster()
+    const attackerId = generateDeviceIdentity('dev-attacker')
+    const baseSnap = rootStore.getSnapshot()
+    const highHlc = { pt: Date.now() + 5_000, lc: 10, nodeId: trustedId.deviceId }
+
+    // 1. Trusted tries to downgrade Root to untrusted and replace Root's pubkey
+    const forgedRootData: SignedMemberRecord['data'] = {
+      workspaceId: rootStore.workspaceId,
+      deviceId: rootId.deviceId,
+      signPubKey: attackerId.sign.pubKey,
+      boxPubKey: attackerId.box.pubKey,
+      role: 'untrusted',
+      label: 'Hijacked Root',
+      approvedAt: new Date().toISOString(),
+      approvedBy: trustedId.deviceId,
+      hlc: highHlc,
+    }
+    const forgedRoot: SignedMemberRecord = {
+      data: forgedRootData,
+      signerDeviceId: trustedId.deviceId,
+      signature: signCanonical(WORKSPACE_DOMAIN_SEP.member, forgedRootData, trustedId.sign.privKey),
+    }
+
+    const resRoot = rootStore.mergeDelta({ ns1: { members: [forgedRoot] } })
+    expect(resRoot.hasChanges).toBe(false)
+    expect(resRoot.rejectedReasons).toContain(`ns1.member:${rootId.deviceId}:invalid_sig`)
+    expect(rootStore.getSnapshot().ns1.members[rootId.deviceId]?.data.role).toBe('root')
+    expect(rootStore.getSnapshot().ns1.members[rootId.deviceId]?.data.signPubKey).toBe(
+      baseSnap.ns1.members[rootId.deviceId]?.data.signPubKey,
+    )
+
+    // 2. Trusted tries to swap an existing untrusted member's pubkey
+    const forgedWorkerData: SignedMemberRecord['data'] = {
+      workspaceId: rootStore.workspaceId,
+      deviceId: untrustedId.deviceId,
+      signPubKey: attackerId.sign.pubKey,
+      boxPubKey: attackerId.box.pubKey,
+      role: 'untrusted',
+      label: 'Hijacked Worker',
+      approvedAt: new Date().toISOString(),
+      approvedBy: trustedId.deviceId,
+      hlc: { pt: highHlc.pt + 1, lc: 0, nodeId: trustedId.deviceId },
+    }
+    const forgedWorker: SignedMemberRecord = {
+      data: forgedWorkerData,
+      signerDeviceId: trustedId.deviceId,
+      signature: signCanonical(
+        WORKSPACE_DOMAIN_SEP.member,
+        forgedWorkerData,
+        trustedId.sign.privKey,
+      ),
+    }
+
+    const resWorker = rootStore.mergeDelta({ ns1: { members: [forgedWorker] } })
+    expect(resWorker.hasChanges).toBe(false)
+    expect(resWorker.rejectedReasons).toContain(`ns1.member:${untrustedId.deviceId}:invalid_sig`)
+    expect(rootStore.getSnapshot().ns1.members[untrustedId.deviceId]?.data.signPubKey).toBe(
+      untrustedId.sign.pubKey,
+    )
+  })
+
+  it('P1-10: blocks non-Root preemptive revoke of unknown deviceId and keeps cold-boot NS1 integrity intact', () => {
+    const { rootId, trustedId, rootStore, trustedStore, clock } = setupCluster()
+    const futureTrustedId = generateDeviceIdentity('dev-future-trusted')
+    const hlc = { pt: clock(), lc: 5, nodeId: trustedId.deviceId }
+
+    // 1. Rogue Trusted tries to preemptively revoke an unknown/unjoined deviceId
+    const rogueRevData: SignedRevokeRecord['data'] = {
+      workspaceId: rootStore.workspaceId,
+      deviceId: futureTrustedId.deviceId,
+      revokedAt: new Date().toISOString(),
+      revokedBy: trustedId.deviceId,
+      reason: 'preemptive brick attempt',
+      hlc,
+    }
+    const rogueRev: SignedRevokeRecord = {
+      data: rogueRevData,
+      signerDeviceId: trustedId.deviceId,
+      signature: signCanonical(WORKSPACE_DOMAIN_SEP.revoke, rogueRevData, trustedId.sign.privKey),
+    }
+
+    const res = rootStore.mergeDelta({ ns1: { revoked: [rogueRev] } })
+    expect(res.hasChanges).toBe(false)
+    expect(res.rejectedReasons).toContain(`ns1.revoke:${futureTrustedId.deviceId}:invalid_sig`)
+    expect(rootStore.isRevoked(futureTrustedId.deviceId)).toBe(false)
+
+    // 2. Root legitimately approves futureTrustedId as trusted -> NS1 integrity passes on reload
+    const { delta: approveDelta } = rootStore.approveDevice({
+      deviceId: futureTrustedId.deviceId,
+      signPubKey: futureTrustedId.sign.pubKey,
+      boxPubKey: futureTrustedId.box.pubKey,
+      role: 'trusted',
+      label: 'Trusted-2',
+    })
+    trustedStore.mergeDelta(approveDelta)
+    expect(verifyNs1StateIntegrity(trustedStore.getSnapshot().ns1, trustedStore.workspaceId)).toBe(
+      true,
+    )
+    expect(
+      () => new WorkspaceStore({ identity: trustedId, snapshot: trustedStore.getSnapshot() }),
+    ).not.toThrow()
+
+    // 3. Trusted legitimately approves & revokes an untrusted worker, and another node receives both in one delta
+    const worker2 = generateDeviceIdentity('dev-worker-2')
+    const { delta: d1 } = trustedStore.approveDevice({
+      deviceId: worker2.deviceId,
+      signPubKey: worker2.sign.pubKey,
+      boxPubKey: worker2.box.pubKey,
+      role: 'untrusted',
+      label: 'Worker-2',
+    })
+    const { delta: d2 } = trustedStore.revokeDevice({ deviceId: worker2.deviceId, reason: 'retired' })
+    const combinedDelta = {
+      ns1: {
+        members: d1.ns1?.members ?? [],
+        revoked: d2.ns1?.revoked ?? [],
+      },
+    }
+    const mergeCombined = rootStore.mergeDelta(combinedDelta)
+    expect(mergeCombined.kickedDevices).toContain(worker2.deviceId)
+    expect(rootStore.isRevoked(worker2.deviceId)).toBe(true)
+    expect(verifyNs1StateIntegrity(rootStore.getSnapshot().ns1, rootStore.workspaceId)).toBe(true)
+    expect(
+      () => new WorkspaceStore({ identity: rootId, snapshot: rootStore.getSnapshot() }),
+    ).not.toThrow()
+  })
+
+  it('P0-3: rejects unsolicited sync.snapshotRes and prevents snapshot rollback / un-revoking', async () => {
+    const { rootStore, untrustedId, untrustedStore } = setupCluster()
+    // Capture historical snapshot BEFORE revoking untrustedId & rotating checkpoint
+    const historicalSnapshot = rootStore.getSnapshot()
+
+    // Revoke untrustedId (and a second worker) and advance checkpoint/webAuth
+    const victimWorker = generateDeviceIdentity('dev-revoked-worker')
+    rootStore.approveDevice({
+      deviceId: victimWorker.deviceId,
+      signPubKey: victimWorker.sign.pubKey,
+      boxPubKey: victimWorker.box.pubKey,
+      role: 'untrusted',
+      label: 'Victim',
+    })
+    const snapBeforeRevoke = rootStore.getSnapshot()
+    rootStore.revokeDevice({ deviceId: victimWorker.deviceId, reason: 'compromised' })
+    expect(rootStore.isRevoked(victimWorker.deviceId)).toBe(true)
+
+    const rejected: string[] = []
+    const engine = new WorkspaceSyncEngine({
+      store: rootStore,
+      transport: {
+        listOnlinePeers: () => [untrustedId.deviceId],
+        send: () => undefined,
+        disconnectPeer: () => undefined,
+      },
+      callbacks: {
+        onRejected: (_peer, reasons) => rejected.push(...reasons),
+      },
+    })
+
+    // 1. Unsolicited sync.snapshotRes from untrusted peer MUST be rejected
+    await engine.handleMessage(untrustedId.deviceId, {
+      type: 'sync.snapshotRes',
+      workspaceId: rootStore.workspaceId,
+      snapshot: historicalSnapshot,
+    } satisfies WorkspaceSyncMessage)
+    expect(rejected).toContain('snapshot_reset:unsolicited')
+    expect(rootStore.isRevoked(victimWorker.deviceId)).toBe(true)
+
+    // 2. Direct applySnapshotReset with older checkpoint epoch MUST fail
+    const trusted2 = generateDeviceIdentity('dev-t2')
+    rootStore.approveDevice({
+      deviceId: trusted2.deviceId,
+      signPubKey: trusted2.sign.pubKey,
+      boxPubKey: trusted2.box.pubKey,
+      role: 'trusted',
+      label: 'T2',
+    })
+    rootStore.revokeDevice({ deviceId: trusted2.deviceId, reason: 'bump epoch' })
+    expect(rootStore.configEpoch).toBeGreaterThan(historicalSnapshot.ns1.checkpoint.data.epoch)
+    expect(() => rootStore.applySnapshotReset(historicalSnapshot)).toThrow(/rollback/i)
+
+    // 3. Direct applySnapshotReset with same epoch but missing local revocation preserves Revoke-Wins union
+    untrustedStore.mergeDelta({
+      ns1: {
+        members: [snapBeforeRevoke.ns1.members[victimWorker.deviceId]!],
+        revoked: [rootStore.getSnapshot().ns1.revoked[victimWorker.deviceId]!],
+      },
+    })
+    expect(untrustedStore.isRevoked(victimWorker.deviceId)).toBe(true)
+    const applied = untrustedStore.applySnapshotReset(snapBeforeRevoke)
+    expect(applied.applied).toBe(true)
+    expect(untrustedStore.isRevoked(victimWorker.deviceId)).toBe(true)
+  })
+
+  it('P1-9: drops unsolicited sync.getBlobsRes, enforces BlobStore LRU/size caps, and bounds fetchPeerInfo', async () => {
+    const { rootStore, untrustedId } = setupCluster()
+    const rejected: string[] = []
+    const engine = new WorkspaceSyncEngine({
+      store: rootStore,
+      transport: {
+        listOnlinePeers: () => [untrustedId.deviceId],
+        send: () => undefined,
+        disconnectPeer: () => undefined,
+      },
+      callbacks: {
+        onRejected: (_peer, reasons) => rejected.push(...reasons),
+      },
+    })
+
+    // 1. Unsolicited sync.getBlobsRes with self-consistent random blob MUST be dropped
+    const junk = Buffer.from('unsolicited-dos-payload-12345')
+    const junkSha = sha256Hex(junk)
+    await engine.handleMessage(untrustedId.deviceId, {
+      type: 'sync.getBlobsRes',
+      workspaceId: rootStore.workspaceId,
+      blobs: { [junkSha]: junk.toString('base64') },
+      missing: [],
+    } satisfies WorkspaceSyncMessage)
+    expect(rootStore.blobs.has(junkSha)).toBe(false)
+    expect(rejected).toContain('blobs:unsolicited')
+
+    // 2. WorkspaceBlobStore enforces LRU entry/byte caps and maxBlobBytes
+    const blobDir = mkdtempSync(join(tmpdir(), 'starhive-blob-lru-'))
+    temps.push(blobDir)
+    const store = new WorkspaceBlobStore(blobDir, {
+      maxMemEntries: 2,
+      maxMemBytes: 2048,
+      maxBlobBytes: 1500,
+    })
+    const b1 = store.put(Buffer.alloc(800, 0x61))
+    const b2 = store.put(Buffer.alloc(800, 0x62))
+    const b3 = store.put(Buffer.alloc(800, 0x63))
+    expect(store.memEntryCount()).toBeLessThanOrEqual(2)
+    expect(store.memByteCount()).toBeLessThanOrEqual(2048)
+    // Disk fallback still works for evicted entry
+    expect(store.get(b1.sha256)?.byteLength).toBe(800)
+    expect(store.has(b2.sha256)).toBe(true)
+    expect(store.has(b3.sha256)).toBe(true)
+    // Oversized blob rejected
+    const huge = Buffer.alloc(2000, 0x64)
+    expect(store.putVerified(sha256Hex(huge), huge)).toBe(false)
+
+    // 3. fetchPeerInfo enforces maxBytes cap
+    const tlsDir = mkdtempSync(join(tmpdir(), 'starhive-peerinfo-'))
+    temps.push(tlsDir)
+    const serverId = generateDeviceIdentity('dev-big-peer')
+    const tls = ensureWorkspaceSelfSignedTls({ stateDir: tlsDir, identity: serverId })
+    const server = createHttpsServer({ key: tls.keyPem, cert: tls.certPem }, (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('A'.repeat(20_000))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    closers.push(() => new Promise<void>(resolve => server.close(() => resolve())))
+    const addr = server.address() as { port: number }
+    const agent = createPeerHttpsAgent(serverId.deviceId, tls, () => true)
+    await expect(fetchPeerInfo('127.0.0.1', addr.port, agent, 5_000, 4_096)).rejects.toThrow(
+      /exceeded 4096 bytes/i,
+    )
+  })
+})

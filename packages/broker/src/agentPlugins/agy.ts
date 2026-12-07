@@ -11,13 +11,14 @@ import {
 } from '@starhive/protocol'
 
 import {
+  AGY_FORCE_FILE_STORAGE_ENV,
   AGY_MAC_KEYCHAIN_SERVICES,
   hasAgyOauthTokenFile,
   isMacLaunchdEnv,
 } from '../shared/agyAuth.js'
 import { safeName, uniqueSafeNames } from '../shared/naming.js'
 import { createAgyAdapter } from '../chat/adapters/agy.js'
-import { collectMcpSecretEnv, readJsonObject } from './shared/helpers.js'
+import { collectMcpSecretEnv, collectSkillEnv, readJsonObject } from './shared/helpers.js'
 import {
   engineInstructionsFromBlobs,
   joinInstructions,
@@ -111,6 +112,10 @@ function buildAgyEnv(
 ): { env: Record<string, string>; model?: string } {
   const env: Record<string, string> = {}
   collectMcpSecretEnv(resolveAgyMcpServers(config), secrets, env)
+  collectSkillEnv(config.skills, 'agy', secrets, env)
+  if (isMacLaunchdEnv() && process.env[AGY_FORCE_FILE_STORAGE_ENV] === undefined) {
+    env[AGY_FORCE_FILE_STORAGE_ENV] = '1'
+  }
   return { env }
 }
 

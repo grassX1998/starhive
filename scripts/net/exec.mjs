@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { sha256File, shellQuote as shq, waitFor } from '../lib/common.mjs'
@@ -8,6 +9,54 @@ import { collectDarwinPackages, writeJoinScript } from './join-script.mjs'
 import { renderJoinScript } from './templates.mjs'
 
 export { shq, waitFor }
+
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i
+
+/**
+ * 校验下载文件或内存缓冲区的 SHA-256 摘要（fail-closed：拒绝空摘要或非法格式）。
+ */
+export function verifySha256Hex(actualHex, expectedSha256, label) {
+  const expected = typeof expectedSha256 === 'string' ? expectedSha256.trim().toLowerCase() : ''
+  if (!SHA256_HEX_PATTERN.test(expected)) {
+    throw new Error(
+      `refusing unverified download for ${label}: pinned SHA-256 is missing or invalid`,
+    )
+  }
+  const actual = String(actualHex).trim().toLowerCase()
+  if (actual !== expected) {
+    throw new Error(
+      `SHA-256 mismatch for ${label}: expected ${expected}, got ${actual}`,
+    )
+  }
+}
+
+/**
+ * 先下载到临时文件、校验固定 SHA-256 通过后再原子重命名到目标路径（或返回 Buffer）。
+ */
+export function downloadVerifiedFile(url, expectedSha256, options = {}) {
+  const label = options.label ?? url
+  const expected = typeof expectedSha256 === 'string' ? expectedSha256.trim().toLowerCase() : ''
+  if (!SHA256_HEX_PATTERN.test(expected)) {
+    throw new Error(
+      `refusing unverified download for ${label}: pinned SHA-256 is missing or invalid`,
+    )
+  }
+  const stageDir = mkdtempSync(join(tmpdir(), 'starhive-net-dl-'))
+  const tmpFile = join(stageDir, 'payload.tmp')
+  try {
+    const exec = options.execFile ?? execFileSync
+    exec('curl', ['-fsSL', '--retry', '3', '-o', tmpFile, url], { stdio: options.stdio ?? 'inherit' })
+    const buf = readFileSync(tmpFile)
+    const actual = createHash('sha256').update(buf).digest('hex')
+    verifySha256Hex(actual, expected, label)
+    if (options.destPath !== undefined) {
+      atomicWrite(options.destPath, buf, options.mode ?? 0o600)
+    }
+    return buf
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true })
+  }
+}
 
 export function log(message) {
   process.stdout.write(`[install-net] ${message}\n`)
@@ -74,14 +123,28 @@ export function verifyTailscalePackage(path) {
 }
 
 
+export function assertSafeSshTarget(target) {
+  if (
+    typeof target !== 'string' ||
+    target.length === 0 ||
+    target.startsWith('-') ||
+    /[\s\r\n\0]/.test(target)
+  ) {
+    throw new Error(`unsafe ssh target: ${String(target)}`)
+  }
+  return target
+}
+
 export function sshArgs(options, extra = []) {
+  const target = assertSafeSshTarget(options.sshTarget)
   return [
     '-o',
     'BatchMode=yes',
     '-o',
     'StrictHostKeyChecking=accept-new',
     ...extra,
-    options.sshTarget,
+    '--',
+    target,
   ]
 }
 

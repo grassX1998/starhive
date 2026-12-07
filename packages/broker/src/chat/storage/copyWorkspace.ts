@@ -1,0 +1,383 @@
+import { createHash, randomBytes } from 'node:crypto'
+import { constants, copyFile, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve, sep } from 'node:path'
+
+import {
+  MAX_CHAT_TEXT_CHARS,
+  type TaskApplyCopyResponse,
+  type TaskNonGitChangedFile,
+  type TaskNonGitDiffResponse,
+} from '@starhive/protocol'
+
+import { chatStateDir } from '../socket-path.js'
+import {
+  BACKUP_MAX_SINGLE_FILE_BYTES,
+  buildSimpleUnifiedDiff,
+  scanNonGitDirectory,
+} from './nonGitSnapshot.js'
+import { writeJsonAtomic } from './paths.js'
+
+/** Phase 3 受控副本隔离硬阈值：最多 2,000 个文件、总大小 200 MiB。 */
+export const COPY_WORKSPACE_MAX_FILES = 2_000
+export const COPY_WORKSPACE_MAX_BYTES = 200 * 1024 * 1024
+
+export interface CopyEligibilityResult {
+  eligible: boolean
+  reason?: string
+  fileCount: number
+  totalBytes: number
+}
+
+export interface CopyBaseManifest {
+  version: 1
+  projectPath: string
+  copyPath: string
+  createdAt: string
+  files: Record<string, { size: number; sha256: string }>
+}
+
+function copyManifestPath(root: string, chatId: string): string {
+  return join(chatStateDir(root, chatId), 'copy-base-manifest.json')
+}
+
+function isWithinDir(target: string, rootDir: string): boolean {
+  const rRoot = resolve(rootDir)
+  const rTarget = resolve(target)
+  const normRoot = process.platform === 'win32' ? rRoot.toLowerCase() : rRoot
+  const normTarget = process.platform === 'win32' ? rTarget.toLowerCase() : rTarget
+  return normTarget === normRoot || normTarget.startsWith(normRoot + sep)
+}
+
+function sha256Buf(buf: Buffer): string {
+  return createHash('sha256').update(buf).digest('hex')
+}
+
+function looksBinary(buf: Buffer): boolean {
+  const probeLen = Math.min(buf.length, 4096)
+  for (let i = 0; i < probeLen; i += 1) {
+    if (buf[i] === 0) return true
+  }
+  return false
+}
+
+function slugifyName(name: string): string {
+  const cleaned = name.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
+  return cleaned.slice(0, 40) || 'dir'
+}
+
+/** 评估非 Git 目录是否满足受控 `copy` 隔离模式阈值。 */
+export async function evaluateCopyEligibility(
+  projectPath: string,
+): Promise<CopyEligibilityResult> {
+  const { entries, truncated } = await scanNonGitDirectory(
+    projectPath,
+    COPY_WORKSPACE_MAX_FILES + 1,
+  )
+  if (truncated || entries.length > COPY_WORKSPACE_MAX_FILES) {
+    return {
+      eligible: false,
+      reason: `目录文件数超过受控副本上限（${COPY_WORKSPACE_MAX_FILES} 个），请使用原地模式或初始化 Git 仓库。`,
+      fileCount: entries.length,
+      totalBytes: 0,
+    }
+  }
+  let totalBytes = 0
+  for (const e of entries) {
+    totalBytes += e.size
+    if (totalBytes > COPY_WORKSPACE_MAX_BYTES) {
+      return {
+        eligible: false,
+        reason: `目录体积超过受控副本上限（200 MiB），请使用原地模式或初始化 Git 仓库。`,
+        fileCount: entries.length,
+        totalBytes,
+      }
+    }
+  }
+  return { eligible: true, fileCount: entries.length, totalBytes }
+}
+
+/** 优先尝试 CoW reflink（Linux btrfs/xfs / macOS APFS），不支持时无缝回退普通拷贝。 */
+async function copyFilePreferCow(src: string, dest: string): Promise<void> {
+  try {
+    await copyFile(src, dest, constants.COPYFILE_FICLONE)
+  } catch {
+    await copyFile(src, dest)
+  }
+}
+
+/**
+ * Phase 3：为小中型非 Git 目录创建隔离副本工作区，并返回基线清单（供后续三方冲突回写）。
+ */
+export async function createCopyWorkspace(
+  worktreesDir: string,
+  projectPath: string,
+): Promise<{ copyPath: string; manifest: CopyBaseManifest }> {
+  const resolvedProject = resolve(projectPath)
+  const eligibility = await evaluateCopyEligibility(resolvedProject)
+  if (!eligibility.eligible) {
+    throw new Error(eligibility.reason ?? '目录不满足副本隔离条件')
+  }
+
+  const slug = slugifyName(basename(resolvedProject))
+  const uniq = randomBytes(6).toString('hex')
+  const copyPath = resolve(worktreesDir, slug, `copy-${uniq}`)
+  if (!isWithinDir(copyPath, worktreesDir)) {
+    throw new Error('副本工作区路径越界')
+  }
+
+  await mkdir(copyPath, { recursive: true })
+  const { entries } = await scanNonGitDirectory(resolvedProject, COPY_WORKSPACE_MAX_FILES)
+  const files: Record<string, { size: number; sha256: string }> = {}
+
+  try {
+    for (const item of entries) {
+      const dest = resolve(copyPath, item.relPath)
+      if (!isWithinDir(dest, copyPath)) continue
+      await mkdir(dirname(dest), { recursive: true })
+      await copyFilePreferCow(item.absPath, dest)
+      const buf = await readFile(item.absPath)
+      files[item.relPath] = { size: buf.length, sha256: sha256Buf(buf) }
+    }
+  } catch (err) {
+    await rm(copyPath, { recursive: true, force: true }).catch(() => {})
+    throw err
+  }
+
+  const manifest: CopyBaseManifest = {
+    version: 1,
+    projectPath: resolvedProject,
+    copyPath,
+    createdAt: new Date().toISOString(),
+    files,
+  }
+  return { copyPath, manifest }
+}
+
+export async function saveCopyBaseManifest(
+  root: string,
+  chatId: string,
+  manifest: CopyBaseManifest,
+): Promise<void> {
+  await writeJsonAtomic(copyManifestPath(root, chatId), manifest)
+}
+
+export async function readCopyBaseManifest(
+  root: string,
+  chatId: string,
+): Promise<CopyBaseManifest | null> {
+  try {
+    const raw = await readFile(copyManifestPath(root, chatId), 'utf8')
+    const parsed = JSON.parse(raw) as Partial<CopyBaseManifest>
+    if (parsed.version !== 1 || typeof parsed.files !== 'object' || parsed.files === null) {
+      return null
+    }
+    return parsed as CopyBaseManifest
+  } catch {
+    return null
+  }
+}
+
+/** 计算 `copy` 副本目录相对创建基线的变更集与 Unified Diff。 */
+export async function computeCopyWorkspaceDiff(
+  root: string,
+  chatId: string,
+  copyPath: string,
+): Promise<TaskNonGitDiffResponse> {
+  const manifest = await readCopyBaseManifest(root, chatId)
+  if (manifest === null) {
+    return {
+      mode: 'copy',
+      files: [],
+      patch: '',
+      totalAdded: 0,
+      totalRemoved: 0,
+      hasBackup: false,
+    }
+  }
+  const resolvedCopy = resolve(copyPath)
+  const resolvedProject = resolve(manifest.projectPath)
+  const { entries } = await scanNonGitDirectory(resolvedCopy, COPY_WORKSPACE_MAX_FILES + 500)
+  const currentMap = new Map(entries.map(e => [e.relPath, e]))
+
+  const files: TaskNonGitChangedFile[] = []
+  const patches: string[] = []
+  let totalAdded = 0
+  let totalRemoved = 0
+
+  for (const [relPath, cur] of currentMap.entries()) {
+    const base = manifest.files[relPath]
+    const curBuf = await readFile(cur.absPath).catch(() => null)
+    if (curBuf === null) continue
+    const curSha = sha256Buf(curBuf)
+
+    if (base === undefined) {
+      let added = 0
+      if (curBuf.length <= BACKUP_MAX_SINGLE_FILE_BYTES && !looksBinary(curBuf)) {
+        const d = buildSimpleUnifiedDiff(relPath, null, curBuf.toString('utf8'))
+        if (d.patch.length > 0) patches.push(d.patch)
+        added = d.added
+      }
+      files.push({
+        path: relPath,
+        status: 'added',
+        added,
+        removed: 0,
+        hasBackup: false,
+        source: 'copy',
+      })
+      totalAdded += added
+      continue
+    }
+
+    if (curSha === base.sha256) continue
+    let added = 0
+    let removed = 0
+    if (curBuf.length <= BACKUP_MAX_SINGLE_FILE_BYTES && !looksBinary(curBuf)) {
+      const origAbs = resolve(resolvedProject, relPath)
+      const origBuf = isWithinDir(origAbs, resolvedProject)
+        ? await readFile(origAbs).catch(() => null)
+        : null
+      if (origBuf !== null && !looksBinary(origBuf)) {
+        const d = buildSimpleUnifiedDiff(relPath, origBuf.toString('utf8'), curBuf.toString('utf8'))
+        if (d.patch.length > 0) patches.push(d.patch)
+        added = d.added
+        removed = d.removed
+      }
+    }
+    files.push({
+      path: relPath,
+      status: 'modified',
+      added,
+      removed,
+      hasBackup: false,
+      source: 'copy',
+    })
+    totalAdded += added
+    totalRemoved += removed
+  }
+
+  for (const relPath of Object.keys(manifest.files)) {
+    if (currentMap.has(relPath)) continue
+    let removed = 0
+    const origAbs = resolve(resolvedProject, relPath)
+    const origBuf = isWithinDir(origAbs, resolvedProject)
+      ? await readFile(origAbs).catch(() => null)
+      : null
+    if (origBuf !== null && origBuf.length <= BACKUP_MAX_SINGLE_FILE_BYTES && !looksBinary(origBuf)) {
+      const d = buildSimpleUnifiedDiff(relPath, origBuf.toString('utf8'), null)
+      if (d.patch.length > 0) patches.push(d.patch)
+      removed = d.removed
+    }
+    files.push({
+      path: relPath,
+      status: 'deleted',
+      added: 0,
+      removed,
+      hasBackup: false,
+      source: 'copy',
+    })
+    totalRemoved += removed
+  }
+
+  files.sort((a, b) => a.path.localeCompare(b.path))
+  const joined = patches.join('\n')
+  const truncated = joined.length > MAX_CHAT_TEXT_CHARS
+  return {
+    mode: 'copy',
+    files: files.slice(0, 500),
+    patch: joined.slice(0, MAX_CHAT_TEXT_CHARS),
+    totalAdded,
+    totalRemoved,
+    ...(truncated ? { truncated: true } : {}),
+    hasBackup: false,
+  }
+}
+
+/**
+ * Phase 3：将 `copy` 副本目录改动三方比对后回写至主项目目录。
+ * - 若主目录对应文件自 Task 启动后被外部修改且 `overwriteConflicts !== true`，记入 `conflicts` 并跳过；
+ * - 若全部无冲突（或显式允许覆盖），逐个写回/删除主目录文件并更新基线清单。
+ */
+export async function applyCopyWorkspaceToProject(
+  root: string,
+  chatId: string,
+  copyPath: string,
+  options: { overwriteConflicts?: boolean; paths?: string[] } = {},
+): Promise<TaskApplyCopyResponse> {
+  const manifest = await readCopyBaseManifest(root, chatId)
+  if (manifest === null) {
+    return { applied: false, written: [], deleted: [], conflicts: [] }
+  }
+  const diff = await computeCopyWorkspaceDiff(root, chatId, copyPath)
+  const filterSet = options.paths !== undefined ? new Set(options.paths) : null
+  const resolvedProject = resolve(manifest.projectPath)
+  const resolvedCopy = resolve(copyPath)
+
+  const conflicts: string[] = []
+  const toApply: TaskNonGitChangedFile[] = []
+
+  for (const file of diff.files) {
+    if (filterSet !== null && !filterSet.has(file.path)) continue
+    const projAbs = resolve(resolvedProject, file.path)
+    if (!isWithinDir(projAbs, resolvedProject)) {
+      conflicts.push(file.path)
+      continue
+    }
+    const base = manifest.files[file.path]
+    const projBuf = await readFile(projAbs).catch(() => null)
+    const projSha = projBuf !== null ? sha256Buf(projBuf) : null
+
+    const externalChanged =
+      base === undefined
+        ? projSha !== null // 主目录外部也新建了同名文件
+        : projSha !== base.sha256 // 主目录外部已修改或删除
+    if (externalChanged && options.overwriteConflicts !== true) {
+      conflicts.push(file.path)
+      continue
+    }
+    toApply.push(file)
+  }
+
+  if (conflicts.length > 0 && options.overwriteConflicts !== true) {
+    return { applied: false, written: [], deleted: [], conflicts }
+  }
+
+  const written: string[] = []
+  const deleted: string[] = []
+  const nextFiles = { ...manifest.files }
+
+  for (const file of toApply) {
+    const projAbs = resolve(resolvedProject, file.path)
+    const copyAbs = resolve(resolvedCopy, file.path)
+    if (file.status === 'deleted') {
+      await unlink(projAbs).catch(() => {})
+      delete nextFiles[file.path]
+      deleted.push(file.path)
+    } else {
+      const buf = await readFile(copyAbs)
+      await mkdir(dirname(projAbs), { recursive: true })
+      await writeFile(projAbs, buf)
+      nextFiles[file.path] = { size: buf.length, sha256: sha256Buf(buf) }
+      written.push(file.path)
+    }
+  }
+
+  await saveCopyBaseManifest(root, chatId, { ...manifest, files: nextFiles })
+  return { applied: true, written, deleted, conflicts: [] }
+}
+
+/** 安全删除托管的副本隔离目录（严格校验必须位于 `worktreesDir` 内部）。 */
+export async function removeCopyWorkspace(
+  root: string,
+  chatId: string,
+  worktreesDir: string,
+  copyPath: string,
+): Promise<boolean> {
+  let removed = false
+  if (isWithinDir(copyPath, worktreesDir) && resolve(copyPath) !== resolve(worktreesDir)) {
+    await rm(copyPath, { recursive: true, force: true })
+    removed = true
+  }
+  await rm(copyManifestPath(root, chatId), { force: true }).catch(() => {})
+  return removed
+}

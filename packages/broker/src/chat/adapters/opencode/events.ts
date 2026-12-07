@@ -1,6 +1,7 @@
 import type { ChatTodoItem } from '@starhive/protocol'
 
 import type { AdapterEvent } from '../../contracts.js'
+import { classifyAdapterError } from '../shared/errors.js'
 import { isRecord, stringField } from '../shared/parse.js'
 import { normalizeOpencodeSessionTitle } from './helpers.js'
 import type { OpencodeHttpClient } from './httpClient.js'
@@ -506,7 +507,7 @@ export class OpencodeEventRouter {
     const turn = this.ctx.getActiveTurn()
     if (turn === null) return
     const message = extractOpencodeErrorMessage(data)
-    const kind = /auth|unauthor|api[-_ ]?key|credential/i.test(message) ? 'auth' : 'engine'
+    const kind = classifyAdapterError(message)
     if (!turn.errorEmitted) {
       turn.errorEmitted = true
       this.ctx.emit({ type: 'error', kind, message: this.ctx.http.redactText(message) })
@@ -518,9 +519,10 @@ export class OpencodeEventRouter {
     const turn = this.ctx.getActiveTurn()
     if (turn === null) return
     const message = extractOpencodeErrorMessage(data)
+    const kind = classifyAdapterError(message)
     if (!turn.errorEmitted) {
       turn.errorEmitted = true
-      this.ctx.emit({ type: 'error', kind: 'engine', message: this.ctx.http.redactText(message) })
+      this.ctx.emit({ type: 'error', kind, message: this.ctx.http.redactText(message) })
     }
     this.ctx.finishTurn('failed')
   }

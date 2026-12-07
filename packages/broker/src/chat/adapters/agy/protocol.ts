@@ -492,6 +492,7 @@ export function buildAgyToolState(
     startedAt: previous?.startedAt ?? Date.now(),
     ...(previous?.parentId !== undefined ? { parentId: previous.parentId } : {}),
     ...(previous?.childConvId !== undefined ? { childConvId: previous.childConvId } : {}),
+    ...(previous?.sentMessageToChild === true ? { sentMessageToChild: true } : {}),
     reported: previous?.reported,
   }
 }

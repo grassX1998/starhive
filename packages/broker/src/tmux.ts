@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 
-import { SESSION_KINDS, type SessionInfo, type SessionKind } from '@starhive/protocol'
+import { SESSION_KINDS, type ChatEngine, type SessionInfo, type SessionKind } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from './log.js'
 import { AGY_FORCE_FILE_STORAGE_ENV, isMacLaunchdEnv } from './shared/agyAuth.js'
@@ -106,6 +106,10 @@ export interface TmuxManagerOptions {
   managedBinDir?: string
   /** 可选：返回当前 agy 隔离配置目录（存在时为 `kind: 'agy'` TUI 会话自动追加 `--add-dir`）。 */
   resolveAgyConfigDir?: () => Promise<string | null> | string | null
+  /** 可选：返回指定引擎的运行时环境变量（仅内存注入 tmux 会话环境，不写磁盘或历史）。 */
+  resolveEngineEnv?: (
+    kind: ChatEngine,
+  ) => Promise<Record<string, string> | null> | Record<string, string> | null
 }
 
 export interface CreateSessionInput {
@@ -268,6 +272,12 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     return ['-u', '-L', socket, '-f', '/dev/null', ...(managed ? ['-N'] : [])]
   }
 
+  function redactEnvArgs(args: readonly string[]): string {
+    return args
+      .map((arg, i) => (i > 0 && args[i - 1] === '-e' ? `${arg.split('=')[0] ?? ''}=[REDACTED]` : arg))
+      .join(' ')
+  }
+
   function run(args: string[]): Promise<string> {
     return new Promise((resolve, reject) => {
       execFile(
@@ -278,7 +288,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
           if (error !== null) {
             const err = error as TmuxRunError
             err.stderr = stderr
-            logger.debug(`tmux ${args.join(' ')} failed: ${stderr.trim()}`)
+            logger.debug(`tmux ${redactEnvArgs(args)} failed: ${stderr.trim()}`)
             reject(err)
             return
           }
@@ -469,15 +479,31 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
         // 探测失败不阻塞打开终端。
       }
     }
+    let engineEnv: Record<string, string> | null = null
+    if (input.kind !== 'shell' && options.resolveEngineEnv !== undefined) {
+      try {
+        engineEnv = (await options.resolveEngineEnv(input.kind)) ?? null
+      } catch {
+        // 环境变量读取失败不阻塞打开终端。
+      }
+    }
     const launch = launchCommandFor(input.kind, agyConfigDir)
     try {
       // 新建会话与 @starhive_kind/@starhive_cwd 用同一次 tmux 调用（`\;` 分隔）完成，
       // 避免会话提前退出导致后续 set-option 单独失败。参数以 argv 传递，不经 shell 拼接。
       // set-option 的 -t 不接受 `=` 前缀（tmux 3.4 实测），刚创建的会话名精确匹配。
-      const envArgs =
+      const envArgs: string[] =
         managedBinDir !== undefined && managedBinDir.length > 0
           ? ['-e', `PATH=${managedBinDir}${env.PATH !== undefined && env.PATH.length > 0 ? `:${env.PATH}` : ''}`]
           : []
+      if (engineEnv !== null) {
+        for (const [key, value] of Object.entries(engineEnv)) {
+          if (key === 'PATH' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || /[\0\r\n]/.test(value)) {
+            continue
+          }
+          envArgs.push('-e', `${key}=${value}`)
+        }
+      }
       await run([
         'new-session',
         '-d',
@@ -565,29 +591,13 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     }
     const kind = input.kind ?? INTERNAL_SESSION_KIND
     const command = input.command.map(shellQuote).join(' ')
+    const envArgs = env.STARHIVE_SUPERVISOR ? ['-e', `STARHIVE_SUPERVISOR=${env.STARHIVE_SUPERVISOR}`] : []
     try {
       await run([
-        'new-session',
-        '-d',
-        '-s',
-        name,
-        '-c',
-        input.cwd,
-        loginShell(),
-        '-lc',
-        `exec ${command}`,
-        ';',
-        'set-option',
-        '-t',
-        name,
-        '@starhive_kind',
-        kind,
-        ';',
-        'set-option',
-        '-t',
-        name,
-        '@starhive_cwd',
-        input.cwd,
+        'new-session', '-d', '-s', name, '-c', input.cwd, ...envArgs,
+        loginShell(), '-lc', `exec ${command}`, ';',
+        'set-option', '-t', name, '@starhive_kind', kind, ';',
+        'set-option', '-t', name, '@starhive_cwd', input.cwd,
       ])
     } catch (error) {
       if (isNoServerError(error)) {

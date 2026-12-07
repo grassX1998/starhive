@@ -25,6 +25,7 @@ export interface UseChatSessionActionsOptions {
   dispatch: Dispatch<ChatAction>
   lastSeq: MutableRefObject<number>
   catalogStatus: ChatCatalogStatus
+  v3Ready?: boolean
   setCatalog: Dispatch<SetStateAction<ChatCatalogResponse | null>>
   loadCatalog: () => void
   attachments: readonly ChatAttachment[]
@@ -49,6 +50,7 @@ export function useChatSessionActions(opts: UseChatSessionActionsOptions) {
     dispatch,
     lastSeq,
     catalogStatus,
+    v3Ready = catalogStatus === 'ready',
     setCatalog,
     loadCatalog,
     attachments: propAttachments,
@@ -153,6 +155,54 @@ export function useChatSessionActions(opts: UseChatSessionActionsOptions) {
       if (optimisticDispatched) {
         dispatch({ type: 'rollback-send', clientMessageId })
       }
+      if (error instanceof ConnectionError && error.code === 'CHAT_BUSY') {
+        dispatch({ type: 'local-notice', tone: 'warn', text: CHAT_UI.sendBusy })
+        onNotice(CHAT_UI.sendBusy)
+        void connection.subscribeChat(deviceId, chatId, lastSeq.current).catch(() => undefined)
+        return false
+      }
+      if (error instanceof ConnectionError && error.code === 'REVERT_STAGED') {
+        dispatch({ type: 'local-notice', tone: 'warn', text: CHAT_UI.revertStagedError })
+        onNotice(CHAT_UI.revertStagedError)
+        void connection.subscribeChat(deviceId, chatId, lastSeq.current).catch(() => undefined)
+        return false
+      }
+      dispatch({ type: 'local-notice', tone: 'error', text: CHAT_UI.sendFailed })
+      onNotice(CHAT_UI.sendFailed)
+      return false
+    }
+  }
+
+  /** 按原用户消息的文本与附件独立重发，不读取也不清空输入框待发附件。 */
+  const retryMessage = async (item: ChatUserItem): Promise<boolean> => {
+    if (connection === null) return false
+    const attachments = item.attachments ?? []
+    if (item.text.trim().length === 0 && attachments.length === 0) return false
+    const clientMessageId = newClientMessageId()
+    dispatch({
+      type: 'send',
+      text: item.text,
+      at: new Date().toISOString(),
+      clientMessageId,
+      ...(attachments.length > 0 ? { attachments } : {}),
+    })
+    try {
+      if (v3Ready) {
+        const promptInput: ChatSendV3Input =
+          attachments.length > 0
+            ? { kind: 'prompt', text: item.text, attachments }
+            : { kind: 'prompt', text: item.text }
+        await connection.sendChatV3(deviceId, chatId, {
+          clientMessageId,
+          input: promptInput,
+          ...(state.revert?.staged === true ? { revertVersion: state.revert.version } : {}),
+        })
+      } else {
+        await connection.sendChat(deviceId, chatId, item.text, attachments)
+      }
+      return true
+    } catch (error: unknown) {
+      dispatch({ type: 'rollback-send', clientMessageId })
       if (error instanceof ConnectionError && error.code === 'CHAT_BUSY') {
         dispatch({ type: 'local-notice', tone: 'warn', text: CHAT_UI.sendBusy })
         onNotice(CHAT_UI.sendBusy)
@@ -437,6 +487,7 @@ export function useChatSessionActions(opts: UseChatSessionActionsOptions) {
     dismissRewindFiles: () => setRewindFailedFiles([]),
     send,
     sendV3,
+    retryMessage,
     answerQuestion,
     cancelQuestion,
     decideProposal,

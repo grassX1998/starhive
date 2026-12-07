@@ -13,7 +13,11 @@ import { EDITOR_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { Button } from '../../ui'
 import { remoteDirname } from './editorTypes'
-import { hasLocalHtmlAssets, inlineHtmlLocalAssets } from './htmlPreviewAssets'
+import {
+  hasLocalHtmlAssets,
+  injectHtmlPreviewCsp,
+  inlineHtmlLocalAssets,
+} from './htmlPreviewAssets'
 import {
   createHtmlPrintToken,
   injectHtmlPrintBridge,
@@ -154,7 +158,7 @@ export const HtmlPreview = forwardRef<HtmlPreviewHandle, HtmlPreviewProps>(funct
 
   const baseSrcDoc = needsAssetInlining && hasResolvedAssets ? resolvedDoc.html : html
   const srcDoc = useMemo(
-    () => injectHtmlPrintBridge(baseSrcDoc, printToken),
+    () => injectHtmlPrintBridge(injectHtmlPreviewCsp(baseSrcDoc), printToken),
     [baseSrcDoc, printToken],
   )
 

@@ -277,13 +277,20 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
   let deviceSandboxDir: string | null = null
   try {
     if (job.scope.kind === 'project') {
-      const baseRef = await detectBaseRef(git, job.scope.projectPath)
+      const inspected =
+        git?.inspectDirectory !== undefined
+          ? await git.inspectDirectory(job.scope.projectPath).catch(() => null)
+          : null
+      const useWorktree = inspected === null ? true : inspected.isGitRepo && inspected.hasCommits
+      const baseRef = useWorktree ? await detectBaseRef(git, job.scope.projectPath) : undefined
       const created = (await chat.dispatch('task.create', {
         opId: createOpId,
         projectPath: job.scope.projectPath,
         engine: job.action.engine,
         mode: readOnlyMode,
-        baseRef,
+        workspaceMode: useWorktree ? 'worktree' : 'inplace',
+        readonly: true,
+        ...(baseRef !== undefined ? { baseRef } : {}),
         clientProto: 3,
       })) as { chatId: string }
       scoutChatId = created.chatId
@@ -398,8 +405,29 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
     if (!aborted && Date.now() >= deadline) {
       const meta = await readChatMeta(brokerRoot, scoutChatId).catch(() => null)
       const loaded = meta !== null ? await loadChatState(brokerRoot, meta).catch(() => null) : null
-      if (!sawStartedOrMessages || loaded?.state.turnState === 'running') {
+      if (loaded === null) {
         timedOut = true
+      } else {
+        const assistantMsgs = loaded.state.messages.filter(m => m.role === 'assistant')
+        const hasErrorEvent = loaded.log.events.some(e => e.event.type === 'error')
+        if (
+          loaded.state.turnState === 'running' ||
+          assistantMsgs.length > 0 ||
+          hasErrorEvent ||
+          meta?.closedAt !== undefined
+        ) {
+          sawStartedOrMessages = true
+        }
+        if (assistantMsgs.length > 0) {
+          finalAssistantText = assistantMsgs[assistantMsgs.length - 1]!.text
+        }
+        if (loaded.state.turnState === 'running' || (!sawStartedOrMessages && meta?.closedAt === undefined)) {
+          timedOut = true
+        } else if (hasErrorEvent && assistantMsgs.length === 0) {
+          const lastErr = [...loaded.log.events].reverse().find(e => e.event.type === 'error')
+          const errMsg = lastErr?.event.type === 'error' ? lastErr.event.message : '未知错误'
+          throw new Error(`只读调研会话发生错误：${errMsg}`)
+        }
       }
     }
 

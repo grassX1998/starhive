@@ -1,0 +1,271 @@
+import type {
+  DeviceSummary,
+  HostAgentScope,
+  HostAgentStateBoard,
+  HostAgentTaskRef,
+} from '@starhive/protocol'
+
+import type { Logger } from '../log.js'
+import type { TaskConfirmationStore } from './confirmationStore.js'
+import type { HostControlEvent, HostEventBatch } from './eventBus.js'
+import { HostOwnerGuard } from './ownerGuard.js'
+import { HostRemoteCluster, type HostRemotePeerPool } from './remoteCluster.js'
+import { HostRemoteRpcHandler } from './remoteRpcHandler.js'
+import { RemoteTaskTracker, type TrackedRemoteTask } from './remoteTracker.js'
+import type { HostAgentStore } from './store.js'
+import { DEVICE_HOST_ID, normalizeProjectPath } from './storeHelpers.js'
+import type { HostTaskBridge } from './taskBridge.js'
+import type { HostAgentRpcCallerContext, PeerEffectiveRole } from './types.js'
+
+export interface HostRemoteBridgeOptions {
+  selfDeviceId: string
+  getSelfHostname?: () => string
+  getSelfSummary?: () => DeviceSummary | undefined
+  getSelfRole?: () => PeerEffectiveRole
+  getPeerRole?: (deviceId: string) => PeerEffectiveRole
+  getPeerPool?: () => HostRemotePeerPool | null
+  hasInboundPeer?: (deviceId: string) => boolean
+  isPeerRevoked?: (deviceId: string) => boolean
+  ownerOfflineGraceMs?: number
+}
+
+export interface HostRemoteCoordinatorDeps {
+  brokerRoot: string
+  hostname: string
+  taskBridge: HostTaskBridge
+  confirmations: TaskConfirmationStore
+  listManagedProjects: () => string[]
+  publishControlEvent: (event: HostControlEvent) => void
+  onBoardInvalidated: (scope: HostAgentScope) => void
+  onRemoteArchived: (entry: TrackedRemoteTask) => void
+  delegateLocalHost: (
+    scope: HostAgentScope,
+    instruction: string,
+    opts: { delegatedFromDeviceId: string; delegationChain: string[] },
+  ) => Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }>
+  remote?: HostRemoteBridgeOptions
+  now: () => Date
+  logger: Logger
+}
+
+/**
+ * 封装 Host Agent 跨设备能力的统一协调器（组合 OwnerGuard + RemoteCluster + RemoteTaskTracker + RemoteRpcHandler），
+ * 避免 `HostAgentManager` 膨胀超限。
+ */
+export class HostRemoteCoordinator {
+  readonly selfDeviceId: string
+  readonly ownerGuard: HostOwnerGuard
+  readonly cluster: HostRemoteCluster
+  readonly tracker: RemoteTaskTracker
+  readonly rpcHandler: HostRemoteRpcHandler
+
+  constructor(private readonly deps: HostRemoteCoordinatorDeps) {
+    const r = deps.remote
+    this.selfDeviceId = r?.selfDeviceId ?? 'local-self'
+    const getSelfHostname = r?.getSelfHostname ?? (() => deps.hostname)
+    const getPeerPool = r?.getPeerPool ?? (() => null)
+
+    this.ownerGuard = new HostOwnerGuard({
+      selfDeviceId: this.selfDeviceId,
+      hasActivePeer: deviceId =>
+        r?.hasInboundPeer?.(deviceId) === true || getPeerPool()?.isOnline(deviceId) === true,
+      ...(r?.isPeerRevoked !== undefined ? { isPeerRevoked: r.isPeerRevoked } : {}),
+      ...(r?.ownerOfflineGraceMs !== undefined ? { graceMs: r.ownerOfflineGraceMs } : {}),
+      now: deps.now,
+    })
+
+    this.cluster = new HostRemoteCluster({
+      selfDeviceId: this.selfDeviceId,
+      getSelfHostname,
+      ...(r?.getSelfSummary !== undefined ? { getSelfSummary: r.getSelfSummary } : {}),
+      ...(r?.getSelfRole !== undefined ? { getSelfRole: r.getSelfRole } : {}),
+      ...(r?.getPeerRole !== undefined ? { getPeerRole: r.getPeerRole } : {}),
+      listLocalManagedProjects: deps.listManagedProjects,
+      getLocalDeviceBoard: () => deps.taskBridge.buildStateBoard({ kind: 'device' }),
+      getPeerPool,
+      now: deps.now,
+      logger: deps.logger,
+    })
+
+    this.tracker = new RemoteTaskTracker({
+      brokerRoot: deps.brokerRoot,
+      cluster: this.cluster,
+      getPeerPool,
+      onControlEvent: ev => deps.publishControlEvent(ev),
+      onBoardInvalidated: () => deps.onBoardInvalidated({ kind: 'device' }),
+      onRemoteArchived: entry => deps.onRemoteArchived(entry),
+      now: deps.now,
+      logger: deps.logger,
+    })
+
+    this.rpcHandler = new HostRemoteRpcHandler({
+      brokerRoot: deps.brokerRoot,
+      selfDeviceId: this.selfDeviceId,
+      hostname: getSelfHostname(),
+      taskBridge: deps.taskBridge,
+      confirmations: deps.confirmations,
+      ownerGuard: this.ownerGuard,
+      listManagedProjects: deps.listManagedProjects,
+      delegateLocalHost: deps.delegateLocalHost,
+      onBoardMutated: () => {
+        deps.onBoardInvalidated({ kind: 'device' })
+      },
+      now: deps.now,
+    })
+
+    this.tracker.ensureAttached()
+  }
+
+  /** 返回所有已追踪远端任务的 chatId 集合，防止本地 TaskConfirmationStore 对账误清。 */
+  trackedRemoteChatIds(): ReadonlySet<string> {
+    return new Set(this.tracker.list().map(item => item.chatId))
+  }
+
+  /** 根据追踪表解析远端任务的 HostAgentTaskRef（含 deviceId / deviceHostname）。 */
+  resolveTrackedTaskRef(chatId: string, deviceId?: string): HostAgentTaskRef | null {
+    const found = this.tracker
+      .list()
+      .find(item => item.chatId === chatId && (deviceId === undefined || item.deviceId === deviceId))
+    if (found === undefined) return null
+    return {
+      chatId: found.chatId,
+      title: found.title,
+      projectPath: found.projectPath,
+      deviceId: found.deviceId,
+      deviceHostname: found.deviceHostname ?? this.cluster.resolveHostname(found.deviceId),
+    }
+  }
+
+  /** 为单机 Device Host 构建融合集群设备概览与远端追踪任务的状态板（支持可选项目过滤）。 */
+  async buildEnrichedBoard(
+    scope: HostAgentScope,
+    projectFilter?: string,
+  ): Promise<HostAgentStateBoard> {
+    const localBoard = await this.deps.taskBridge.buildStateBoard(scope, projectFilter)
+    if (scope.kind !== 'device') return localBoard
+
+    this.tracker.ensureAttached()
+    const [clusterDevices, overlay] = await Promise.all([
+      this.cluster.listDevices(true),
+      this.tracker.collectBoardOverlay(),
+    ])
+    const normFilter = projectFilter !== undefined ? normalizeProjectPath(projectFilter) : undefined
+    const remoteTasks =
+      normFilter !== undefined
+        ? overlay.activeTasks.filter(t => normalizeProjectPath(t.projectPath) === normFilter)
+        : overlay.activeTasks
+    const remoteDecisions =
+      normFilter !== undefined
+        ? overlay.pendingDecisions.filter(d => normalizeProjectPath(d.projectPath) === normFilter)
+        : overlay.pendingDecisions
+    const activeTasks = [...localBoard.activeTasks, ...remoteTasks]
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, 200)
+    const pendingDecisions = [...localBoard.pendingDecisions, ...remoteDecisions].slice(0, 100)
+    const nowIso = this.deps.now().toISOString()
+    const allActiveIds = new Set(activeTasks.map(t => t.chatId))
+    const reconciledConfirmations = this.deps.confirmations.reconcile(
+      allActiveIds,
+      pendingDecisions,
+      nowIso,
+    )
+    const filteredConfirmations =
+      normFilter !== undefined
+        ? reconciledConfirmations.filter(
+            c => normalizeProjectPath(c.taskRef.projectPath) === normFilter,
+          )
+        : reconciledConfirmations
+    return {
+      ...localBoard,
+      activeTasks,
+      pendingDecisions,
+      pendingTaskConfirmations: filteredConfirmations.slice(0, 200),
+      ...(clusterDevices.length > 0 ? { clusterDevices } : {}),
+    }
+  }
+
+  /**
+   * 评估整批事件是否应抑制本地 LLM 自动唤醒（Owner Binding）：
+   * 若批内全部事件均归属在线远端 Owner，则仅静默刷新本地状态板；
+   * 若存在 Owner 离线超时降级接管事件，则为对应摘要附加接管提示并正常唤醒。
+   */
+  filterBatchForLocalWakeup(batch: HostEventBatch): {
+    wakeEvents: HostControlEvent[]
+    suppressedOnly: boolean
+  } {
+    const wakeEvents: HostControlEvent[] = []
+    for (const ev of batch.events) {
+      const verdict = this.ownerGuard.shouldSuppressLocalWakeup(ev.orchestrator, ev.source)
+      if (verdict.suppress) continue
+      if (verdict.failoverTakeover && ev.orchestrator !== undefined) {
+        const ownerLabel = ev.orchestrator.hostname ?? ev.orchestrator.deviceId
+        wakeEvents.push({
+          ...ev,
+          summary: `${ev.summary}（原发起总控 [${ownerLabel}] 离线超时，已由本机降级接管提醒）`,
+        })
+      } else {
+        wakeEvents.push(ev)
+      }
+    }
+    return { wakeEvents, suppressedOnly: wakeEvents.length === 0 }
+  }
+
+  dispatchRemoteRpc(
+    op: string,
+    body: Record<string, unknown>,
+    caller?: HostAgentRpcCallerContext,
+  ): Promise<unknown> {
+    return this.rpcHandler.dispatch(op, body, caller)
+  }
+
+  stop(): void {
+    this.tracker.stop()
+  }
+}
+
+/** 供 HostAgentManager 构造跨设备协调器的瘦身辅助工厂。 */
+export function createRemoteCoordinatorForManager(input: {
+  brokerRoot: string
+  hostname: string
+  store: HostAgentStore
+  taskBridge: HostTaskBridge
+  confirmations: TaskConfirmationStore
+  listManagedProjects: () => string[]
+  publishControlEvent: (event: HostControlEvent) => void
+  broadcastDeviceState: () => Promise<void>
+  runDelegatedTurn: (scope: HostAgentScope, text: string) => Promise<{ ok: boolean; text: string }>
+  remote?: HostRemoteBridgeOptions
+  now: () => Date
+  logger: Logger
+}): HostRemoteCoordinator {
+  return new HostRemoteCoordinator({
+    brokerRoot: input.brokerRoot,
+    hostname: input.hostname,
+    taskBridge: input.taskBridge,
+    confirmations: input.confirmations,
+    listManagedProjects: input.listManagedProjects,
+    publishControlEvent: input.publishControlEvent,
+    onBoardInvalidated: () => {
+      void input.broadcastDeviceState().catch(() => undefined)
+    },
+    onRemoteArchived: entry => {
+      input.confirmations.resolve(entry.chatId, input.now().toISOString())
+      input.store.appendArchiveDigest(DEVICE_HOST_ID, {
+        at: input.now().toISOString(),
+        kind: 'task',
+        refId: `${entry.deviceId}:${entry.chatId}`,
+        line: `远端任务 [${entry.deviceHostname ?? entry.deviceId}]「${entry.title}」(${entry.chatId}) 已在目标节点归档`,
+      })
+    },
+    delegateLocalHost: async (scope, instruction, opts) => {
+      const projHint = scope.kind === 'project' ? `【聚焦项目：${scope.projectPath}】\n` : ''
+      return input.runDelegatedTurn(
+        scope,
+        `【跨设备远端委托 · 来源节点 ${opts.delegatedFromDeviceId}】\n${projHint}${instruction}`,
+      )
+    },
+    ...(input.remote !== undefined ? { remote: input.remote } : {}),
+    now: input.now,
+    logger: input.logger,
+  })
+}

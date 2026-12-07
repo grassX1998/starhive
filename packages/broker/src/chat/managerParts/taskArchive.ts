@@ -1,7 +1,7 @@
 import { lstat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-import type { TaskArchiveResponse } from '@starhive/protocol'
+import type { ChatArchiveReason, TaskArchiveResponse } from '@starhive/protocol'
 
 import { isPathWithin } from '../../git/worktree.js'
 import { TmuxSessionNotFoundError } from '../../tmux.js'
@@ -13,6 +13,7 @@ import {
   withChatMetaLock,
   type ChatMeta,
 } from '../log.js'
+import { archiveNonWorktreeTask } from './taskArchiveNonGit.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 const SUBTASK_ARCHIVE_RPC_TIMEOUT_MS = 20_000
@@ -22,6 +23,8 @@ export interface TaskArchiveInternalInput {
   force?: boolean
   archiveSubtasks?: boolean
   forceSubtasks?: boolean
+  keepBranch?: boolean
+  rollbackChanges?: boolean
 }
 
 export interface TaskArchiveDeps {
@@ -39,7 +42,7 @@ export interface FailedLinkedSubtask {
 }
 
 export interface ArchiveLinkedSubtasksResult {
-  archivedReasons: Map<string, 'merged' | 'abandoned'>
+  archivedReasons: Map<string, ChatArchiveReason>
   failedSubtasks: FailedLinkedSubtask[]
 }
 
@@ -68,7 +71,7 @@ export async function archiveLinkedSubtasks(
 ): Promise<ArchiveLinkedSubtasksResult> {
   const { ctx, archiveSubtaskLocal } = deps
   const timeoutMs = deps.subtaskArchiveTimeoutMs ?? SUBTASK_ARCHIVE_RPC_TIMEOUT_MS
-  const archivedReasons = new Map<string, 'merged' | 'abandoned'>()
+  const archivedReasons = new Map<string, ChatArchiveReason>()
   const failedSubtasks: FailedLinkedSubtask[] = []
   const selfNodeId = ctx.selfNodeId ?? 'local'
   const targets = new Map<string, { nodeId: string; chatId: string }>()
@@ -168,10 +171,47 @@ export async function archiveLinkedSubtasks(
   return { archivedReasons, failedSubtasks }
 }
 
+export async function persistArchivedSubtaskSnapshots(
+  ctx: ChatManagerOpsContext,
+  parentChatId: string,
+  archivedSubtaskReasons: ReadonlyMap<string, ChatArchiveReason>,
+  stamp: string,
+): Promise<void> {
+  if (archivedSubtaskReasons.size === 0) return
+  await withChatMetaLock(ctx.root, parentChatId, async () => {
+    const current = await readChatMeta(ctx.root, parentChatId)
+    if (current?.subtasks === undefined || current.subtasks.length === 0) return
+    let changed = false
+    const nextSubtasks = current.subtasks.map(edge => {
+      const subReason = archivedSubtaskReasons.get(
+        `${edge.target.nodeId}\u0000${edge.target.chatId}`,
+      )
+      if (subReason === undefined) return edge
+      changed = true
+      return {
+        ...edge,
+        snapshot: {
+          ...edge.snapshot,
+          archived: true,
+          ...(subReason === 'merged' || subReason === 'completed' ? { merged: true } : {}),
+          updatedAt: stamp,
+        },
+      }
+    })
+    if (changed) {
+      await patchChatMeta(ctx.root, parentChatId, {
+        subtasks: nextSubtasks,
+        updatedAt: stamp,
+      })
+      ctx.listSummaryCache.delete(parentChatId)
+    }
+  })
+}
+
 async function syncArchivedSubtaskToParent(
   ctx: ChatManagerOpsContext,
   afterClose: ChatMeta,
-  reason: 'merged' | 'abandoned',
+  reason: ChatArchiveReason,
   stamp: string,
 ): Promise<void> {
   const parentRef = afterClose.parentTask?.parent
@@ -192,7 +232,7 @@ async function syncArchivedSubtaskToParent(
           snapshot: {
             ...edge.snapshot,
             archived: true,
-            ...(reason === 'merged' ? { merged: true } : {}),
+            ...(reason === 'merged' || reason === 'completed' ? { merged: true } : {}),
             updatedAt: stamp,
           },
         }
@@ -220,8 +260,14 @@ export async function archiveTaskInternal(
   const { ctx, closeChatInternal } = deps
   const { root, logger, now, notifyChatsChanged, listSummaryCache } = ctx
   const meta = await ctx.requireMeta(input.chatId)
-  if (meta.kind !== 'task' || meta.worktree === undefined) {
+  if (meta.kind !== 'task') {
     throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
+  }
+  if (meta.worktree === undefined) {
+    if (meta.workspace === undefined) {
+      throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
+    }
+    return archiveNonWorktreeTask(deps, input, archiveLinkedSubtasks, syncArchivedSubtaskToParent)
   }
   if (ctx.git === undefined) {
     throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
@@ -290,11 +336,17 @@ export async function archiveTaskInternal(
     }
 
     if (input.force !== true) {
-      const localCheck = await git.mergeCheck({
-        root: checkRoot,
-        branch: activeWt.branch,
-        baseRef: activeWt.baseBranch,
-      })
+      const [localCheck, remoteMeta] = await Promise.all([
+        git.mergeCheck({
+          root: checkRoot,
+          branch: activeWt.branch,
+          baseRef: activeWt.baseBranch,
+        }),
+        typeof git.remoteInfo === 'function'
+          ? git.remoteInfo({ root: projectRoot }).catch(() => ({ remotes: [] }))
+          : Promise.resolve({ remotes: [] }),
+      ])
+      const hasRemote = remoteMeta.remotes.length > 0
       const dirtyFiles = wtExists ? localCheck.dirtyFiles : 0
       const merged =
         remoteMerged ||
@@ -309,6 +361,8 @@ export async function archiveTaskInternal(
             baseBranch: activeWt.baseBranch,
             dirtyFiles,
             unpushedCommits: localCheck.unpushedCommits,
+            hasRemote,
+            aheadOfBase: localCheck.unpushedCommits,
             ...(remoteInfo?.prState !== undefined ? { prState: remoteInfo.prState } : {}),
             ...(remoteInfo?.prUrl !== undefined ? { prUrl: remoteInfo.prUrl } : {}),
             ...(remoteInfo?.ciState !== undefined ? { ciState: remoteInfo.ciState } : {}),
@@ -337,63 +391,106 @@ export async function archiveTaskInternal(
             allMetas,
             input.force === true || input.forceSubtasks === true,
           )
-        : { archivedReasons: new Map<string, 'merged' | 'abandoned'>(), failedSubtasks: [] }
+        : { archivedReasons: new Map<string, ChatArchiveReason>(), failedSubtasks: [] }
     const archivedSubtaskReasons = subtaskArchiveResult.archivedReasons
     if (subtaskArchiveResult.failedSubtasks.length > 0) {
+      const summary = subtaskArchiveResult.failedSubtasks
+        .map(f => `${f.nodeId}:${f.chatId}(${f.error})`)
+        .join(', ')
       logger.warn(
-        `task.archive ${activeLatest.chatId}: ${subtaskArchiveResult.failedSubtasks.length} linked subtask(s) failed to archive: ${subtaskArchiveResult.failedSubtasks.map(f => `${f.nodeId}:${f.chatId}(${f.error})`).join(', ')}`,
+        `task.archive ${activeLatest.chatId}: ${subtaskArchiveResult.failedSubtasks.length} linked subtask(s) failed to archive: ${summary}`,
       )
+      const hasBlockedFailure = subtaskArchiveResult.failedSubtasks.some(f =>
+        f.error.startsWith('blocked:'),
+      )
+      if (input.force !== true || hasBlockedFailure) {
+        if (archivedSubtaskReasons.size > 0) {
+          await persistArchivedSubtaskSnapshots(
+            ctx,
+            latest.chatId,
+            archivedSubtaskReasons,
+            now().toISOString(),
+          ).catch(() => undefined)
+          notifyChatsChanged()
+        }
+        throw new ChatOpError(
+          'CONFLICT',
+          `关联子任务归档失败或存在未合并改动，父任务暂未归档：${summary}`,
+        )
+      }
     }
-
-    await closeChatInternal(activeLatest.chatId)
 
     let terminalsKilled = 0
     let worktreeRemoved = false
     let branchDeleted = false
+    let branchKept = false
 
-    if (!sharedByOthers && activeWt.managed && activeWt.cleanedAt === undefined) {
-      if (ctx.tmux !== undefined) {
-        const sessions = await ctx.tmux.list().catch(() => [])
-        for (const session of sessions) {
-          if (!isPathWithin(session.cwd, normalizedWtPath)) continue
-          try {
-            await ctx.tmux.kill(session.name)
-            terminalsKilled += 1
-          } catch (error) {
-            if (!(error instanceof TmuxSessionNotFoundError)) {
-              logger.warn(`failed to kill worktree terminal ${session.name}: ${(error as Error).message}`)
+    try {
+      await closeChatInternal(activeLatest.chatId)
+
+      if (!sharedByOthers && activeWt.managed && activeWt.cleanedAt === undefined) {
+        if (ctx.tmux !== undefined) {
+          const sessions = await ctx.tmux.list().catch(() => [])
+          for (const session of sessions) {
+            if (!isPathWithin(session.cwd, normalizedWtPath)) continue
+            try {
+              await ctx.tmux.kill(session.name)
+              terminalsKilled += 1
+            } catch (error) {
+              if (!(error instanceof TmuxSessionNotFoundError)) {
+                logger.warn(
+                  `failed to kill worktree terminal ${session.name}: ${(error as Error).message}`,
+                )
+              }
+            }
+          }
+        }
+
+        const forceCleanup = input.force === true || remoteMerged
+        await git.worktreeRemove({
+          root: projectRoot,
+          path: activeWt.path,
+          force: forceCleanup,
+        })
+        worktreeRemoved = true
+
+        if (activeWt.branch !== activeWt.baseBranch) {
+          if (input.keepBranch === true) {
+            branchKept = true
+          } else {
+            try {
+              await git.branchDelete({
+                root: projectRoot,
+                branch: activeWt.branch,
+                force: true,
+              })
+              branchDeleted = true
+            } catch (error) {
+              branchDeleted = false
+              const code =
+                typeof error === 'object' && error !== null
+                  ? (error as { code?: string }).code
+                  : undefined
+              if (!(error instanceof ChatOpError) && code !== 'NOT_FOUND') {
+                logger.warn(
+                  `task.archive ${activeLatest.chatId}: worktree removed but branch delete failed (${activeWt.branch}): ${(error as Error).message}`,
+                )
+              }
             }
           }
         }
       }
-
-      const forceCleanup = input.force === true || remoteMerged
-      await git.worktreeRemove({
-        root: projectRoot,
-        path: activeWt.path,
-        force: forceCleanup,
-      })
-      worktreeRemoved = true
-
-      if (activeWt.branch !== activeWt.baseBranch) {
-        try {
-          await git.branchDelete({
-            root: projectRoot,
-            branch: activeWt.branch,
-            force: true,
-          })
-          branchDeleted = true
-        } catch (error) {
-          if (
-            error instanceof ChatOpError ||
-            (typeof error === 'object' && error !== null && (error as { code?: string }).code === 'NOT_FOUND')
-          ) {
-            branchDeleted = false
-          } else {
-            throw error
-          }
-        }
+    } catch (error) {
+      if (archivedSubtaskReasons.size > 0) {
+        await persistArchivedSubtaskSnapshots(
+          ctx,
+          latest.chatId,
+          archivedSubtaskReasons,
+          now().toISOString(),
+        ).catch(() => undefined)
+        notifyChatsChanged()
       }
+      throw error
     }
 
     const stamp = now().toISOString()
@@ -410,6 +507,12 @@ export async function archiveTaskInternal(
         patch.worktree = {
           ...current.worktree,
           cleanedAt: current.worktree.cleanedAt ?? stamp,
+        }
+      }
+      if (!sharedByOthers && current.workspace !== undefined) {
+        patch.workspace = {
+          ...current.workspace,
+          cleanedAt: current.workspace.cleanedAt ?? stamp,
         }
       }
       if (
@@ -448,6 +551,7 @@ export async function archiveTaskInternal(
         branchDeleted,
         terminalsKilled,
         sharedByOthers,
+        ...(branchKept ? { branchKept: true } : {}),
       },
     }
   })

@@ -1,12 +1,15 @@
+import { createServer } from 'node:http'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import type { AdapterEvent } from '../../contracts.js'
 import { OpencodeEventRouter } from './events.js'
 import { extractChildHistoryEntries, extractSessionMessages } from './messages.js'
-import type { OpencodeHttpClient } from './httpClient.js'
+import { OpencodeHttpClient } from './httpClient.js'
 import { OpencodeInteractionManager } from './interactions.js'
 import { OpencodeSessionOps } from './sessionOps.js'
 import type { OpencodeShellPoller } from './shellPoller.js'
+import { OpencodeSseController } from './sseReconcile.js'
 import type { ActiveTurn } from './types.js'
 
 describe('OpenCode subagent status, inbox filtering & childHistory', () => {
@@ -512,5 +515,103 @@ describe('OpenCode subagent status, inbox filtering & childHistory', () => {
         e => e.type === 'tool_call' && 'childRef' in e && e.childRef === 'ses_other_unrelated',
       ),
     ).toBe(false)
+  })
+
+  it('session.error 与 session.execution.failed 统一走 classifyAdapterError 准确区分 network / auth / engine', () => {
+    const events: AdapterEvent[] = []
+    let activeTurn: ActiveTurn | null = null
+    const http = new OpencodeHttpClient()
+    http.configure({ serverPassword: 'pw', cwd: '/tmp', secrets: [] })
+    const router = new OpencodeEventRouter({
+      http,
+      shellPoller: {
+        startShellPoll: () => undefined,
+        stopShellPoll: () => undefined,
+        handleExplicitShellStarted: () => undefined,
+        handleShellEnded: () => undefined,
+      } as unknown as OpencodeShellPoller,
+      interactions: {} as unknown as OpencodeInteractionManager,
+      getSessionId: () => 'ses_err',
+      getActiveTurn: () => activeTurn,
+      beginTurn: () => {
+        activeTurn = { id: 't1', text: '', partStart: 0, partText: '', rejected: false, errorEmitted: false }
+        return activeTurn
+      },
+      finishTurn: () => {
+        activeTurn = null
+      },
+      getCurrentModel: () => null,
+      getCurrentAgent: () => null,
+      getPendingAgent: () => null,
+      setCurrentAgent: () => undefined,
+      noteCurrentModel: () => undefined,
+      noteSessionTitle: () => undefined,
+      modelLimitFor: () => undefined,
+      scheduleCatalogRefresh: () => undefined,
+      loadModelLimits: async () => undefined,
+      emit: ev => events.push(ev),
+    })
+
+    // 1. session.error 遇到 429 / Bad Gateway 应归类为 network
+    activeTurn = { id: 't1', text: '', partStart: 0, partText: '', rejected: false, errorEmitted: false }
+    router.handleEvent({
+      type: 'session.error',
+      data: { sessionID: 'ses_err', error: { message: 'HTTP 502 Bad Gateway from upstream' } },
+    })
+    // 2. session.execution.failed 遇到 401 应归类为 auth
+    activeTurn = { id: 't2', text: '', partStart: 0, partText: '', rejected: false, errorEmitted: false }
+    router.handleEvent({
+      type: 'session.execution.failed',
+      data: { sessionID: 'ses_err', message: 'HTTP 401 Unauthorized: invalid api key' },
+    })
+    // 3. session.execution.failed 遇到 ECONNRESET 应归类为 network
+    activeTurn = { id: 't3', text: '', partStart: 0, partText: '', rejected: false, errorEmitted: false }
+    router.handleEvent({
+      type: 'session.execution.failed',
+      data: { sessionID: 'ses_err', message: 'socket hang up ECONNRESET' },
+    })
+
+    const errorKinds = events
+      .filter((e): e is Extract<AdapterEvent, { type: 'error' }> => e.type === 'error')
+      .map(e => e.kind)
+    expect(errorKinds).toEqual(['network', 'auth', 'network'])
+  })
+
+  it('OpencodeSseController.openEventStream 在上游服务端挂起响应头时按握手超时快速失败', async () => {
+    const server = createServer((_req, _res) => {
+      // 刻意不写任何响应头，模拟死锁的 OpenCode 服务
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const address = server.address()
+    const port = typeof address === 'object' && address !== null ? address.port : 0
+
+    try {
+      const http = new OpencodeHttpClient()
+      http.configure({ port, serverPassword: 'secret', cwd: '/tmp', secrets: [] })
+      const sse = new OpencodeSseController({
+        http,
+        interactions: {} as unknown as OpencodeInteractionManager,
+        handshakeTimeoutMs: 120,
+        isClosing: () => false,
+        isChildExited: () => false,
+        getSessionId: () => 'ses_1',
+        getActiveTurn: () => null,
+        finishTurn: () => undefined,
+        failNetwork: () => undefined,
+        onEvent: () => undefined,
+        noteSessionTitle: () => undefined,
+        getActiveBackgroundChildIds: () => [],
+        reconcileBackgroundChild: () => undefined,
+        emit: () => undefined,
+      })
+
+      const started = Date.now()
+      await expect(sse.openEventStream()).rejects.toThrow(/握手超时/)
+      expect(Date.now() - started).toBeLessThan(2_000)
+      sse.destroyEventStream()
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
   })
 })

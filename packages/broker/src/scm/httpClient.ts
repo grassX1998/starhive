@@ -13,6 +13,9 @@ import {
 
 export { isNoProxyMatch }
 
+export const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+export const DEFAULT_TAIL_RESPONSE_BYTES = 64 * 1024
+
 export interface ScmHttpRequest {
   method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
   url: string
@@ -21,6 +24,8 @@ export interface ScmHttpRequest {
   timeoutMs?: number
   proxyMode?: ScmProxyMode
   proxyEnv?: Readonly<Record<string, string | undefined>>
+  maxResponseBytes?: number
+  responseMode?: 'full' | 'tail'
 }
 
 export interface ScmHttpResponse {
@@ -28,6 +33,7 @@ export interface ScmHttpResponse {
   headers: Record<string, string>
   text: string
   json: unknown
+  truncated?: boolean
 }
 
 export type ScmHttpClient = (req: ScmHttpRequest) => Promise<ScmHttpResponse>
@@ -59,10 +65,127 @@ export function resolveProxyUrl(
 
 const normalizeHeaders = normalizeHttpHeaders
 
+const SENSITIVE_REDIRECT_HEADERS = new Set([
+  'authorization',
+  'private-token',
+  'cookie',
+  'proxy-authorization',
+])
+
+function stripHeadersCaseInsensitive(
+  headers: Record<string, string>,
+  names: ReadonlySet<string>,
+): void {
+  for (const key of Object.keys(headers)) {
+    if (names.has(key.toLowerCase())) {
+      delete headers[key]
+    }
+  }
+}
+
+function appendTailChunk(
+  chunks: Buffer[],
+  state: { totalBytes: number; truncated: boolean },
+  chunk: Buffer,
+  limit: number,
+): void {
+  if (chunk.length === 0) return
+  if (chunk.length >= limit) {
+    chunks.length = 0
+    chunks.push(chunk.subarray(chunk.length - limit))
+    state.totalBytes = limit
+    state.truncated = true
+    return
+  }
+  chunks.push(chunk)
+  state.totalBytes += chunk.length
+  if (state.totalBytes > limit) {
+    state.truncated = true
+    let overflow = state.totalBytes - limit
+    while (overflow > 0 && chunks.length > 0) {
+      const first = chunks[0]!
+      if (first.length <= overflow) {
+        chunks.shift()
+        overflow -= first.length
+        state.totalBytes -= first.length
+      } else {
+        chunks[0] = first.subarray(overflow)
+        state.totalBytes -= overflow
+        overflow = 0
+      }
+    }
+  }
+}
+
+function wireHttpResponse(params: {
+  request: http.ClientRequest
+  res: http.IncomingMessage
+  responseMode: 'full' | 'tail'
+  maxResponseBytes: number
+  isSettled: () => boolean
+  succeed: (response: ScmHttpResponse) => void
+  fail: (err: Error) => void
+}): void {
+  const { request, res, responseMode, maxResponseBytes, isSettled, succeed, fail } = params
+  const chunks: Buffer[] = []
+  const state = { totalBytes: 0, truncated: false }
+
+  res.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
+  res.on('close', () => {
+    if (!isSettled() && !res.complete) {
+      fail(new Error('HTTP response closed prematurely'))
+    }
+  })
+  res.on('data', rawChunk => {
+    if (isSettled()) return
+    const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk)
+    if (responseMode === 'tail') {
+      appendTailChunk(chunks, state, buf, maxResponseBytes)
+      return
+    }
+    if (state.totalBytes + buf.length > maxResponseBytes) {
+      const err = new Error(`HTTP response exceeded ${maxResponseBytes} bytes limit`)
+      request.destroy(err)
+      res.destroy(err)
+      fail(err)
+      return
+    }
+    chunks.push(buf)
+    state.totalBytes += buf.length
+  })
+  res.on('end', () => {
+    if (isSettled()) return
+    const text = Buffer.concat(chunks).toString('utf8')
+    let json: unknown = null
+    if (responseMode !== 'tail' && text.trim().length > 0) {
+      try {
+        json = JSON.parse(text)
+      } catch {
+        json = null
+      }
+    }
+    succeed({
+      status: res.statusCode ?? 0,
+      headers: normalizeHeaders(res.headers),
+      text,
+      json,
+      ...(state.truncated ? { truncated: true } : {}),
+    })
+  })
+}
+
 async function performSingleHttpRequest(req: ScmHttpRequest): Promise<ScmHttpResponse> {
   const parsed = new URL(req.url)
   const timeoutMs = req.timeoutMs ?? 15_000
   const proxyMode = req.proxyMode ?? 'auto'
+  const responseMode = req.responseMode ?? 'full'
+  const maxResponseBytes = Math.max(
+    1024,
+    Math.trunc(
+      req.maxResponseBytes ??
+        (responseMode === 'tail' ? DEFAULT_TAIL_RESPONSE_BYTES : DEFAULT_MAX_RESPONSE_BYTES),
+    ),
+  )
   const proxyUrl = resolveProxyUrl(req.url, proxyMode, req.proxyEnv)
   if (proxyMode === 'proxy' && proxyUrl === undefined) {
     throw new Error('代理模式已设置为强制走代理，但设备上未配置 http_proxy / https_proxy')
@@ -90,13 +213,23 @@ async function performSingleHttpRequest(req: ScmHttpRequest): Promise<ScmHttpRes
     })
     return new Promise<ScmHttpResponse>((resolvePromise, rejectPromise) => {
       let settled = false
+      const cleanup = (): void => {
+        if (!tlsSocket.destroyed) tlsSocket.destroy()
+        if (!rawSocket.destroyed) rawSocket.destroy()
+      }
       const fail = (err: Error): void => {
         if (settled) return
         settled = true
-        tlsSocket.destroy()
-        rawSocket.destroy()
+        cleanup()
         rejectPromise(err)
       }
+      const succeed = (response: ScmHttpResponse): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolvePromise(response)
+      }
+      rawSocket.on('error', fail)
       tlsSocket.on('error', fail)
       const request = https.request(
         {
@@ -106,31 +239,19 @@ async function performSingleHttpRequest(req: ScmHttpRequest): Promise<ScmHttpRes
           method: req.method,
           headers,
           timeout: timeoutMs,
+          agent: false,
           createConnection: () => tlsSocket,
         },
-        res => {
-          const chunks: Buffer[] = []
-          res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
-          res.on('end', () => {
-            if (settled) return
-            settled = true
-            const text = Buffer.concat(chunks).toString('utf8')
-            let json: unknown = null
-            if (text.trim().length > 0) {
-              try {
-                json = JSON.parse(text)
-              } catch {
-                json = null
-              }
-            }
-            resolvePromise({
-              status: res.statusCode ?? 0,
-              headers: normalizeHeaders(res.headers),
-              text,
-              json,
-            })
-          })
-        },
+        res =>
+          wireHttpResponse({
+            request,
+            res,
+            responseMode,
+            maxResponseBytes,
+            isSettled: () => settled,
+            succeed,
+            fail,
+          }),
       )
       request.on('timeout', () => {
         request.destroy(new Error(`HTTP request timed out after ${timeoutMs}ms`))
@@ -155,6 +276,17 @@ async function performSingleHttpRequest(req: ScmHttpRequest): Promise<ScmHttpRes
       proxyHeaders['Proxy-Authorization'] = `Basic ${auth}`
     }
     return new Promise<ScmHttpResponse>((resolvePromise, rejectPromise) => {
+      let settled = false
+      const fail = (err: Error): void => {
+        if (settled) return
+        settled = true
+        rejectPromise(err)
+      }
+      const succeed = (response: ScmHttpResponse): void => {
+        if (settled) return
+        settled = true
+        resolvePromise(response)
+      }
       const request = mod.request(
         {
           hostname: proxy.hostname,
@@ -164,30 +296,21 @@ async function performSingleHttpRequest(req: ScmHttpRequest): Promise<ScmHttpRes
           headers: proxyHeaders,
           timeout: timeoutMs,
         },
-        res => {
-          const chunks: Buffer[] = []
-          res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
-          res.on('end', () => {
-            const text = Buffer.concat(chunks).toString('utf8')
-            let json: unknown = null
-            if (text.trim().length > 0) {
-              try {
-                json = JSON.parse(text)
-              } catch {
-                json = null
-              }
-            }
-            resolvePromise({
-              status: res.statusCode ?? 0,
-              headers: normalizeHeaders(res.headers),
-              text,
-              json,
-            })
-          })
-        },
+        res =>
+          wireHttpResponse({
+            request,
+            res,
+            responseMode,
+            maxResponseBytes,
+            isSettled: () => settled,
+            succeed,
+            fail,
+          }),
       )
-      request.on('timeout', () => request.destroy(new Error(`HTTP request timed out after ${timeoutMs}ms`)))
-      request.on('error', rejectPromise)
+      request.on('timeout', () =>
+        request.destroy(new Error(`HTTP request timed out after ${timeoutMs}ms`)),
+      )
+      request.on('error', fail)
       if (payload !== undefined) request.write(payload)
       request.end()
     })
@@ -195,6 +318,17 @@ async function performSingleHttpRequest(req: ScmHttpRequest): Promise<ScmHttpRes
 
   const mod = isHttps ? https : http
   return new Promise<ScmHttpResponse>((resolvePromise, rejectPromise) => {
+    let settled = false
+    const fail = (err: Error): void => {
+      if (settled) return
+      settled = true
+      rejectPromise(err)
+    }
+    const succeed = (response: ScmHttpResponse): void => {
+      if (settled) return
+      settled = true
+      resolvePromise(response)
+    }
     const request = mod.request(
       req.url,
       {
@@ -202,33 +336,52 @@ async function performSingleHttpRequest(req: ScmHttpRequest): Promise<ScmHttpRes
         headers,
         timeout: timeoutMs,
       },
-      res => {
-        const chunks: Buffer[] = []
-        res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
-        res.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8')
-          let json: unknown = null
-          if (text.trim().length > 0) {
-            try {
-              json = JSON.parse(text)
-            } catch {
-              json = null
-            }
-          }
-          resolvePromise({
-            status: res.statusCode ?? 0,
-            headers: normalizeHeaders(res.headers),
-            text,
-            json,
-          })
-        })
-      },
+      res =>
+        wireHttpResponse({
+          request,
+          res,
+          responseMode,
+          maxResponseBytes,
+          isSettled: () => settled,
+          succeed,
+          fail,
+        }),
     )
-    request.on('timeout', () => request.destroy(new Error(`HTTP request timed out after ${timeoutMs}ms`)))
-    request.on('error', rejectPromise)
+    request.on('timeout', () =>
+      request.destroy(new Error(`HTTP request timed out after ${timeoutMs}ms`)),
+    )
+    request.on('error', fail)
     if (payload !== undefined) request.write(payload)
     request.end()
   })
+}
+
+export function buildRedirectRequest(
+  req: ScmHttpRequest,
+  status: number,
+  location: string,
+): ScmHttpRequest {
+  const prevUrl = new URL(req.url)
+  const nextUrl = new URL(location, req.url)
+  if (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') {
+    throw new Error(`Unsupported redirect protocol: ${nextUrl.protocol}`)
+  }
+  const nextHeaders = { ...(req.headers ?? {}) }
+  const originChanged = nextUrl.origin !== prevUrl.origin
+  const protocolDowngraded = prevUrl.protocol === 'https:' && nextUrl.protocol !== 'https:'
+  if (originChanged || protocolDowngraded) {
+    stripHeadersCaseInsensitive(nextHeaders, SENSITIVE_REDIRECT_HEADERS)
+  }
+  if (status === 303) {
+    stripHeadersCaseInsensitive(nextHeaders, new Set(['content-length', 'content-type']))
+  }
+  return {
+    ...req,
+    method: status === 303 ? 'GET' : req.method,
+    url: nextUrl.toString(),
+    headers: nextHeaders,
+    ...(status === 303 ? { body: undefined } : {}),
+  }
 }
 
 export async function scmHttpRequest(initialReq: ScmHttpRequest): Promise<ScmHttpResponse> {
@@ -237,27 +390,16 @@ export async function scmHttpRequest(initialReq: ScmHttpRequest): Promise<ScmHtt
     const res = await performSingleHttpRequest(req)
     const loc = res.headers.location
     if (
-      (res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308) &&
+      (res.status === 301 ||
+        res.status === 302 ||
+        res.status === 303 ||
+        res.status === 307 ||
+        res.status === 308) &&
       loc !== undefined &&
       loc.length > 0 &&
       redirects < 3
     ) {
-      const prevHost = new URL(req.url).host
-      const nextUrl = new URL(loc, req.url)
-      const nextHeaders = { ...(req.headers ?? {}) }
-      if (nextUrl.host !== prevHost) {
-        delete nextHeaders.Authorization
-        delete nextHeaders.authorization
-        delete nextHeaders['PRIVATE-TOKEN']
-        delete nextHeaders['private-token']
-      }
-      req = {
-        ...req,
-        method: res.status === 303 ? 'GET' : req.method,
-        url: nextUrl.toString(),
-        headers: nextHeaders,
-        ...(res.status === 303 ? { body: undefined } : {}),
-      }
+      req = buildRedirectRequest(req, res.status, loc)
       continue
     }
     return res

@@ -194,6 +194,8 @@ describe('Zero-Hub direct release download, proxy & status feedback', () => {
         credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
         platform: hostPlatform,
         getDirectReleaseToken: () => svc.getDirectToken(),
+        getDirectReleaseApiBaseUrl: () => svc.getDirectApiBaseUrl(),
+        allowInsecureLoopbackDirectToken: true,
         send: {
           progress: b => phases.push(b.phase),
           failed: b => {
@@ -418,7 +420,9 @@ describe('Zero-Hub direct release download, proxy & status feedback', () => {
           'Starhive-Setup-0.27.0-win-x64.exe',
           'Starhive-Setup-0.27.0-win-x64.exe.blockmap',
           'latest.yml',
+          'latest.yml.sig',
           'latest-mac.yml',
+          'latest-mac.yml.sig',
           'Starhive-0.27.0-android-arm64.apk',
           'Starhive-0.27.0-android-arm64.apk.sha256',
           'release-signing.pub.pem',
