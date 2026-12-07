@@ -98,6 +98,7 @@ export interface ExecuteHostTurnDeps {
   clearAbort: (hostId: string, ctrl: AbortController) => void
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
+  getProxyEnv?: () => Promise<Record<string, string>>
   /** 本轮「自动重试取消」控制器登记（用户切换模型时由 manager 触发）。 */
   registerRetryCancel?: (hostId: string, ctrl: AbortController) => void
   clearRetryCancel?: (hostId: string, ctrl: AbortController) => void
@@ -331,6 +332,14 @@ export async function executeHostTurn(
     const writeToolNames = new Set(
       tools.filter(tool => tool.resultKind === 'mutation' || tool.resultKind === 'safe_mutation').map(t => t.name),
     )
+    const shellProxy =
+      deps.getProxyEnv !== undefined
+        ? await deps.getProxyEnv().catch(() => ({} as Record<string, string>))
+        : undefined
+    const proxyEnv =
+      shellProxy !== undefined && Object.keys(shellProxy).length > 0
+        ? { ...shellProxy, ...process.env }
+        : undefined
     const loopRes = await runHostAgentLoop({
       hostId,
       scope,
@@ -340,6 +349,8 @@ export async function executeHostTurn(
       initialMessages: pruned.messages,
       tools,
       signal: abortController.signal,
+      currentSeq,
+      ...(proxyEnv !== undefined ? { proxyEnv } : {}),
       ...(priorMutation ? { disallowMutationTools: true } : {}),
       ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
       ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),

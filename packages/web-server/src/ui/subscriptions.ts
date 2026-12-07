@@ -87,8 +87,20 @@ export class UiSubscriptionManager {
   }
 
   async openWatch(conn: UiConnection, deviceId: string, path: string): Promise<string> {
+    if (conn.closed) {
+      throw protocolError('BROKER_DISCONNECTED', 'ui connection closed')
+    }
     this.deps.requireCapability(deviceId, 'fs')
     const { watchId } = await this.deps.router.request(deviceId, 'fs.watch', { path })
+    if (conn.closed) {
+      const key = watchKey(deviceId, watchId)
+      if (!this.watches.has(key) && this.deps.router.isOnline(deviceId)) {
+        void this.deps.router.request(deviceId, 'fs.unwatch', { watchId }).catch(() => {
+          // 补偿清理失败时忽略（peer 可能已离线）。
+        })
+      }
+      throw protocolError('BROKER_DISCONNECTED', 'ui connection closed during fs.watch')
+    }
     this.registerWatch(conn, deviceId, watchId, path)
     return watchId
   }
@@ -136,6 +148,9 @@ export class UiSubscriptionManager {
     chatId: string,
     fromSeq: number,
   ): Promise<BrokerResBody<'chat.subscribe'>> {
+    if (conn.closed) {
+      throw protocolError('BROKER_DISCONNECTED', 'ui connection closed')
+    }
     this.deps.requireCapability(deviceId, 'chat')
     const key = chatKey(deviceId, chatId)
     const hadChat = conn.chats.has(key)
@@ -153,6 +168,23 @@ export class UiSubscriptionManager {
           subscriptionId,
         }) as BrokerReqBody<'chat.subscribe'>,
       )
+      if (conn.closed || !conn.chats.has(key)) {
+        this.unregisterSubscription(conn, key, subscriptionId)
+        if (!this.chatSubscriptions.has(key) && this.deps.router.isOnline(deviceId)) {
+          void this.deps.router
+            .request(
+              deviceId,
+              'chat.unsubscribe',
+              this.deps.withClientProto(conn, deviceId, 'chat.unsubscribe', {
+                chatId,
+              }) as BrokerReqBody<'chat.unsubscribe'>,
+            )
+            .catch(() => {
+              // 补偿退订失败时忽略。
+            })
+        }
+        throw protocolError('BROKER_DISCONNECTED', 'ui connection closed during chat.subscribe')
+      }
       if (isSystemEngine(response.summary.engine) && !hasEnginesV2(conn.features)) {
         this.removeChatOwner(conn, key, true)
         throw protocolError(

@@ -182,6 +182,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   )
 
   const conn = props.connection
+  const viewKeyRef = useRef(viewKey)
+  viewKeyRef.current = viewKey
   const isRunning = ready && state.summary?.turnState === 'running'
   const actionDisabled = !ready || state.loading || state.busyAction || state.unsupported
   const decisionDisabled = !ready || state.unsupported
@@ -234,6 +236,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   ): Promise<boolean> => {
     if (!conn || !ready || (text.length === 0 && attachments.length === 0)) return false
     scroll.pinToBottom()
+    const originViewKey = viewKey
     const ok = await state.runAction(async isStillCurrent => {
       const att = attachments.length > 0 ? attachments : undefined
       const rep = replyContext ?? undefined
@@ -256,8 +259,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         props.onToast(CHAT_UI.sendSteerQueued)
       }
     })
-    if (ok && clearInput) {
-      // 请求返回前用户可能已输入新内容：仅当草稿仍是本次发送的文本时才清空。
+    if (ok && clearInput && viewKeyRef.current === originViewKey) {
+      // 请求返回前用户可能已输入新内容：仅当仍在原视图且草稿仍是本次发送的文本时才清空。
       setDraftText(current => (current.trim() === text ? '' : current))
       images.clear()
       reply.clearReply()
@@ -305,40 +308,41 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
 
   const handleApproveProposal = async (proposalId: string, opts: { userNote?: string; engine?: EngineName }): Promise<void> => {
     if (!conn) return
-    await state.runAction(async () => {
+    await state.runAction(async isStillCurrent => {
       const res = await conn.hostAgent.approveProposal(props.deviceId, { scope: props.scope, proposalId, ...opts })
+      if (!isStillCurrent()) return
       await state.reloadAll()
-      props.onToast(`已派发执行任务 ${res.taskChatId}`)
+      if (isStillCurrent()) props.onToast(`已派发执行任务 ${res.taskChatId}`)
     })
   }
 
   const handleRejectProposal = async (proposalId: string, opts: { reason?: string; dismissPermanently: boolean }): Promise<void> => {
     if (!conn) return
-    await state.runAction(async () => {
+    await state.runAction(async isStillCurrent => {
       await conn.hostAgent.rejectProposal(props.deviceId, { scope: props.scope, proposalId, ...opts })
-      await state.reloadAll()
+      if (isStillCurrent()) await state.reloadAll()
     }, '已驳回提案')
   }
 
   const handleAnswerApproval = (chatId: string, requestId: string, decision: ChatApprovalDecision, message?: string, targetDeviceId?: string): Promise<boolean> =>
-    state.runAction(async () => {
+    state.runAction(async isStillCurrent => {
       if (!conn) return
       await conn.approveChat(targetDeviceId ?? props.deviceId, chatId, requestId, decision, message !== undefined ? { message } : undefined)
-      await state.reloadAll()
+      if (isStillCurrent()) await state.reloadAll()
     }, '已转发审批决策')
 
   const handleAnswerQuestion = (chatId: string, requestId: string, answers: Record<string, string[]>, targetDeviceId?: string): Promise<boolean> =>
-    state.runAction(async () => {
+    state.runAction(async isStillCurrent => {
       if (!conn) return
       await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { answers })
-      await state.reloadAll()
+      if (isStillCurrent()) await state.reloadAll()
     }, '已转发回答')
 
   const handleCancelQuestion = (chatId: string, requestId: string, targetDeviceId?: string): Promise<boolean> =>
-    state.runAction(async () => {
+    state.runAction(async isStillCurrent => {
       if (!conn) return
       await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { cancel: true })
-      await state.reloadAll()
+      if (isStillCurrent()) await state.reloadAll()
     }, '已跳过提问')
 
   const baseDir =

@@ -209,6 +209,7 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
           <ErrorBoundary variant="panel" resetKey={`device-host:${activeDeviceTarget.deviceId}`}>
             <Suspense fallback={null}>
               <DeviceHostWorkspace
+                key={activeDeviceTarget.deviceId}
                 device={activeDeviceTarget}
                 projects={ws.projects}
                 {...(props.chatsByDevice?.[activeDeviceTarget.deviceId] !== undefined

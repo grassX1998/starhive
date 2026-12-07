@@ -8,7 +8,7 @@ import {
 } from '@starhive/protocol'
 
 import type { UnifiedChatController } from '../../chatCore'
-import type { ChatState } from '../../state/chatStore'
+import type { ChatItem, ChatState, ChatUserItem } from '../../state/chatStore'
 
 const KNOWN_CATALOG_FEATURES = new Set<string>(CHAT_CATALOG_FEATURES)
 
@@ -49,6 +49,20 @@ export function resolveChatModes(
   }
   if (state.mode === 'orchestrator') return baseModes
   return baseModes.filter(mode => mode !== 'orchestrator')
+}
+
+/** 查找最近一条可重试的用户消息（非空文本或含附件/图片）。 */
+export function findLastRetryableUserItem(items: readonly ChatItem[]): ChatUserItem | undefined {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i]
+    if (
+      item?.kind === 'user' &&
+      (item.text.trim().length > 0 || (item.attachments?.length ?? 0) > 0)
+    ) {
+      return item
+    }
+  }
+  return undefined
 }
 
 export function buildFallbackChatController(params: {

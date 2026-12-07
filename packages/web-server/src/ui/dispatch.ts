@@ -153,6 +153,7 @@ async function handleResume(
   const watches: { deviceId: string; path: string; watchId: string }[] = []
   const failedWatches: { deviceId: string; path: string; error: ProtocolError }[] = []
   for (const watch of frame.body.watches ?? []) {
+    if (conn.closed) break
     try {
       const existing = ctx.subscriptions.findWatch(conn, watch.deviceId, watch.path)
       const watchId = existing ?? (await ctx.subscriptions.openWatch(conn, watch.deviceId, watch.path))
@@ -173,6 +174,7 @@ async function handleResume(
   }[] = []
   const failedChats: { deviceId: string; chatId: string; error: ProtocolError }[] = []
   for (const chat of frame.body.chats ?? []) {
+    if (conn.closed) break
     if (!conn.features.has('chat.v2')) {
       failedChats.push({
         deviceId: chat.deviceId,
@@ -205,6 +207,7 @@ async function handleResume(
   const terminals: { deviceId: string; session: string; channel: number }[] = []
   const failedTerminals: { deviceId: string; session: string; error: ProtocolError }[] = []
   for (const terminal of frame.body.terminals ?? []) {
+    if (conn.closed) break
     try {
       const channel = await ctx.terminals.openTerminal(
         conn,

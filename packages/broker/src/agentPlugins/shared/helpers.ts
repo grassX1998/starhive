@@ -9,6 +9,7 @@ import {
   type EffectiveAgentConfig,
   type ManagedEngine,
   type McpServer,
+  type ProviderConfig,
   type Skill,
 } from '@starhive/protocol'
 
@@ -204,5 +205,31 @@ export function extractJwtEmail(idToken: unknown): string | undefined {
     return typeof email === 'string' && email.trim().length > 0 ? email.trim().slice(0, 120) : undefined
   } catch {
     return undefined
+  }
+}
+
+/** 按目标引擎返回 Provider 的有效协议入口地址（优先引擎专属入口，缺省回退通用 baseUrl）。 */
+export function resolveProviderBaseUrl(provider: ProviderConfig, engine: ManagedEngine): string {
+  if (engine === 'codex') {
+    return provider.openaiBaseUrl ?? provider.baseUrl
+  }
+  return provider.anthropicBaseUrl ?? provider.baseUrl
+}
+
+/**
+ * 规范化 OpenAI / Codex 的 `/v1` 根地址：
+ * 仅在 pathname 尚未以 `/v1` 结尾时补齐 `/v1`，避免生成 `/v1/v1` 或破坏查询参数。
+ */
+export function normalizeOpenAiV1BaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  try {
+    const url = new URL(trimmed)
+    url.hash = ''
+    const cleanPath = url.pathname.replace(/\/+$/, '')
+    url.pathname = cleanPath.endsWith('/v1') ? cleanPath : `${cleanPath}/v1`
+    return url.toString()
+  } catch {
+    const clean = trimmed.replace(/\/+$/, '')
+    return clean.endsWith('/v1') ? clean : `${clean}/v1`
   }
 }

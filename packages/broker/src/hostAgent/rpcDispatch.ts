@@ -23,7 +23,7 @@ export interface HostCronBridge {
   upsert(input: CronJobUpsertInput, callerScope?: HostAgentScope): CronJob
   toggle(jobId: string, enabled: boolean, callerScope?: HostAgentScope): CronJob
   delete(jobId: string, callerScope?: HostAgentScope): HostAgentScope | null
-  runNow(jobId: string, callerScope?: HostAgentScope): Promise<CronRunRecord>
+  runNow(jobId: string, callerScope?: HostAgentScope, signal?: AbortSignal): Promise<CronRunRecord>
   countEnabled(scope?: HostAgentScope): number
 }
 

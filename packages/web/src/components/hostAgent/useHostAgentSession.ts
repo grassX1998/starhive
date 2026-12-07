@@ -112,6 +112,8 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const metaLoadedKeyRef = useRef<string | null>(null)
   const initializedKeyRef = useRef<string | null>(null)
   const activeKeyRef = useRef(scopeKey)
+  const stateOwnerKeyRef = useRef(scopeKey)
+  const subscribedRef = useRef<{ conn: UiConnection; deviceId: string; hostId: string } | null>(null)
   const hostIdRef = useRef<string | null>(null)
   const turnStateRef = useRef<HostAgentSummary['turnState'] | undefined>(undefined)
   const scopeRef = useRef(scope)
@@ -129,38 +131,33 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   // 切换设备或项目作用域时：优先命中 SWR 缓存秒开，未命中则清空上一作用域现场防止串台闪烁
   useEffect(() => {
     const cached = readCachedHostAgent(connection, scopeKey)
+    loadSeqRef.current += 1
     metaLoadedKeyRef.current = null
     initializedKeyRef.current = null
     loadingOlderRef.current = false
+    stateOwnerKeyRef.current = scopeKey
     setSummary(cached?.summary ?? null)
     setBoard(cached?.board ?? null)
-    if (cached !== undefined) setModels(cached.models)
+    setModels(cached?.models ?? [])
     setEntries(cached?.entries ?? [])
     setHasMore(cached?.hasMore ?? false)
     setLoadingOlder(false)
+    setLoading(false)
     setProposals(cached?.proposals ?? [])
     setCrons(cached?.crons ?? [])
     setRecentRuns(cached?.recentRuns ?? [])
     setMemoryDraft(cached?.memoryDraft ?? '')
     setProjectMemories(cached?.projectMemories ?? {})
-    setStreamingText('')
-    setStreamingReasoning('')
-    setRetryStatus(null)
-    setLiveTools([])
-    queueEventSeqRef.current = 0
-    setQueue(cached?.queue ?? [])
-    setQueueSupported(cached?.queueSupported ?? false)
-    abortingRef.current = false
-    setAborting(false)
-    retryingFailedRef.current = false
-    setRetryingFailedTurn(false)
-    setRetryFailedTurnError(null)
-    setErrorMsg(null)
-    setUnsupported(false)
+    setStreamingText(''); setStreamingReasoning(''); setRetryStatus(null); setLiveTools([])
+    queueEventSeqRef.current = 0; setQueue(cached?.queue ?? []); setQueueSupported(cached?.queueSupported ?? false)
+    abortingRef.current = false; setAborting(false)
+    retryingFailedRef.current = false; setRetryingFailedTurn(false); setRetryFailedTurnError(null)
+    setErrorMsg(null); setUnsupported(false)
   }, [connection, scopeKey])
 
-  // 将当前作用域最新快照写入共享 SWR 缓存，切回设备总控时 0ms 回显
+  // 将当前作用域最新快照写入共享 SWR 缓存，切回设备总控时 0ms 回显（严格校验 ownerKey 防跨设备污染）
   useEffect(() => {
+    if (stateOwnerKeyRef.current !== scopeKey) return
     if (summary === null && entries.length === 0) return
     writeCachedHostAgent(connection, scopeKey, {
       summary, board, models, entries, hasMore, proposals, crons, recentRuns,
@@ -168,9 +165,23 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     })
   }, [connection, scopeKey, summary, board, models, entries, hasMore, proposals, crons, recentRuns, memoryDraft, projectMemories, queue, queueSupported])
 
+  // 作用域切换、离线禁用或组件卸载时主动退订远端 Host Agent 订阅，防止订阅泄漏
+  useEffect(() => {
+    if (!enabled) setLoading(false)
+    return () => {
+      const sub = subscribedRef.current
+      if (sub === null) return
+      subscribedRef.current = null
+      void sub.conn.hostAgent?.unsubscribe?.(sub.deviceId, sub.hostId).catch(() => undefined)
+    }
+  }, [connection, deviceId, scopeKey, enabled])
+
   const reloadAll = useCallback(
     async (opts: { clearStream?: boolean; fetchMeta?: boolean; full?: boolean } = {}) => {
-      if (!enabled || !connection?.hostAgent || !deviceId) return
+      if (!enabled || !connection?.hostAgent || !deviceId) {
+        setLoading(false)
+        return
+      }
       const reqSeq = ++loadSeqRef.current
       const queueEventSeqAtStart = queueEventSeqRef.current
       const reqScope = scopeRef.current
@@ -187,7 +198,13 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           connection.hostAgent.listProposals(deviceId, reqScope).catch(() => ({ proposals: [] })),
           connection.hostAgent.listCrons(deviceId, reqScope).catch(() => ({ jobs: [], recentRuns: [] })),
         ])
-        if (loadSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return
+        if (loadSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) {
+          if (activeKeyRef.current !== reqKey) {
+            void connection.hostAgent.unsubscribe?.(deviceId, subRes.summary.hostId).catch(() => undefined)
+          }
+          return
+        }
+        subscribedRef.current = { conn: connection, deviceId, hostId: subRes.summary.hostId }
         setUnsupported(false)
         turnStateRef.current = subRes.summary.turnState
         setSummary(subRes.summary)

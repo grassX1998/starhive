@@ -1,5 +1,11 @@
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
-import { dirname, resolve as resolvePath } from 'node:path'
+import {
+  dirname,
+  isAbsolute as isAbsolutePath,
+  relative as relativePath,
+  resolve as resolvePath,
+  sep as pathSep,
+} from 'node:path'
 
 import type { ChatEngine, EffectiveAgentConfig, EngineName } from '@starhive/protocol'
 
@@ -87,18 +93,38 @@ export function renderAllEngines(context: RenderContext): RenderedEngine[] {
   )
 }
 
-function safeSegmentPath(root: string, relative: string): string {
+export interface SegmentPathOps {
+  resolve: (...paths: string[]) => string
+  relative: (from: string, to: string) => string
+  isAbsolute: (path: string) => boolean
+  sep: string
+}
+
+const DEFAULT_PATH_OPS: SegmentPathOps = {
+  resolve: resolvePath,
+  relative: relativePath,
+  isAbsolute: isAbsolutePath,
+  sep: pathSep,
+}
+
+export function safeSegmentPath(
+  root: string,
+  relative: string,
+  pathOps: SegmentPathOps = DEFAULT_PATH_OPS,
+): string {
   if (relative === '' || relative.startsWith('/') || relative.includes('\\') || relative.includes('\0')) {
     throw new Error(`unsafe rendered path: ${relative}`)
   }
   const segments = relative.split('/')
   for (const segment of segments) {
-    if (segment === '' || segment === '.' || segment === '..') {
+    if (segment === '' || segment === '.' || segment === '..' || /^[A-Za-z]:/.test(segment)) {
       throw new Error(`unsafe rendered path: ${relative}`)
     }
   }
-  const target = resolvePath(root, ...segments)
-  if (!target.startsWith(`${resolvePath(root)}/`)) {
+  const resolvedRoot = pathOps.resolve(root)
+  const target = pathOps.resolve(resolvedRoot, ...segments)
+  const rel = pathOps.relative(resolvedRoot, target)
+  if (rel === '' || rel === '..' || rel.startsWith(`..${pathOps.sep}`) || pathOps.isAbsolute(rel)) {
     throw new Error(`rendered path escapes config dir: ${relative}`)
   }
   return target

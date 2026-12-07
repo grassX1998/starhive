@@ -115,17 +115,31 @@ function connectViaHttpProxyHost(
       autoSelectFamilyAttemptTimeout: 300,
     }
     const req = mod.request(reqOptions)
-    req.on('timeout', () => {
-      req.destroy(new ProxyTransportError(`proxy CONNECT timeout after ${timeoutMs}ms`))
-    })
-    req.on('error', err => {
+    let settled = false
+    const finishError = (err: Error): void => {
+      if (settled) return
+      settled = true
       rejectPromise(
         err instanceof ProxyTransportError
           ? err
           : new ProxyTransportError(`proxy CONNECT error: ${err.message}`),
       )
+    }
+    req.on('timeout', () => {
+      req.destroy(new ProxyTransportError(`proxy CONNECT timeout after ${timeoutMs}ms`))
+    })
+    req.on('error', finishError)
+    req.on('close', () => {
+      if (!settled) {
+        finishError(new ProxyTransportError('proxy CONNECT closed before tunnel established'))
+      }
     })
     req.on('connect', (res, socket) => {
+      if (settled) {
+        socket.destroy()
+        return
+      }
+      settled = true
       if (res.statusCode !== undefined && res.statusCode >= 200 && res.statusCode < 300) {
         resolvePromise(socket)
         return
@@ -145,7 +159,17 @@ export async function connectViaHttpProxy(
   targetPort: number,
   timeoutMs: number,
 ): Promise<Duplex> {
-  const proxy = new URL(proxyUrl)
+  let proxy: URL
+  try {
+    proxy = new URL(proxyUrl)
+  } catch {
+    throw new ProxyTransportError(`invalid HTTP proxy URL: ${formatProxyLabelForDisplay(proxyUrl)}`)
+  }
+  if (proxy.protocol !== 'http:' && proxy.protocol !== 'https:') {
+    throw new ProxyTransportError(
+      `unsupported HTTP proxy protocol (${formatProxyLabelForDisplay(proxyUrl)})`,
+    )
+  }
   const port = proxy.port !== '' ? Number(proxy.port) : proxy.protocol === 'https:' ? 443 : 80
   try {
     return await connectViaHttpProxyHost(proxy, proxy.hostname, port, targetHost, targetPort, timeoutMs)
@@ -384,7 +408,17 @@ export async function connectViaSocks5Proxy(
   targetPort: number,
   timeoutMs: number,
 ): Promise<Duplex> {
-  const proxy = new URL(proxyUrl)
+  let proxy: URL
+  try {
+    proxy = new URL(proxyUrl)
+  } catch {
+    throw new ProxyTransportError(`invalid SOCKS5 proxy URL: ${formatProxyLabelForDisplay(proxyUrl)}`)
+  }
+  if (proxy.protocol !== 'socks5:' && proxy.protocol !== 'socks5h:') {
+    throw new ProxyTransportError(
+      `unsupported SOCKS5 proxy protocol (${formatProxyLabelForDisplay(proxyUrl)})`,
+    )
+  }
   const port = proxy.port !== '' ? Number(proxy.port) : 1080
   try {
     return await connectViaSocks5Host(proxy, proxy.hostname, port, targetHost, targetPort, timeoutMs)
@@ -403,6 +437,17 @@ export async function connectViaProxy(
   targetPort: number,
   timeoutMs: number,
 ): Promise<Duplex> {
+  let parsed: URL
+  try {
+    parsed = new URL(proxyUrl)
+  } catch {
+    throw new ProxyTransportError(`invalid proxy URL: ${formatProxyLabelForDisplay(proxyUrl)}`)
+  }
+  if (!isSupportedProxyProtocol(parsed.protocol)) {
+    throw new ProxyTransportError(
+      `unsupported proxy protocol (${formatProxyLabelForDisplay(proxyUrl)})`,
+    )
+  }
   if (isSocks5ProxyUrl(proxyUrl)) {
     return connectViaSocks5Proxy(proxyUrl, targetHost, targetPort, timeoutMs)
   }

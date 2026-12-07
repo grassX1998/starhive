@@ -40,6 +40,7 @@ import {
   type WorkspacePatch,
   type WorkspaceState,
 } from '../../state/workspaceState'
+import { sameAgentRuntimeSnapshot } from '../chat/buildAgentRuntimeSnapshot'
 import { ChatColumn, type ChatColumnHandle } from '../chat/ChatColumn'
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import type { EditorGuard, EditorWorkspaceHandle } from '../editor/EditorWorkspace'
@@ -137,6 +138,7 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
     )
     const [mobile, setMobile] = useState<'chat' | 'files' | 'term'>('chat')
     const [agentRuntime, setAgentRuntime] = useState<AgentRuntimeSnapshot | null>(null)
+    const lastReportedTaskKeyRef = useRef<string | null>(null)
     const [reportedActiveChat, setReportedActiveChat] = useState<ChatSummary | undefined>(undefined)
     const [dirtyByRoot, setDirtyByRoot] = useState<Record<string, boolean>>({})
 
@@ -441,14 +443,18 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
               : { onChatListChanged: props.onChatListChanged })}
             onActiveChatChange={setReportedActiveChat}
             onAgentRuntime={snapshot => {
-              setAgentRuntime(snapshot)
+              setAgentRuntime(prev => (sameAgentRuntimeSnapshot(prev, snapshot) ? prev : snapshot))
               if (snapshot !== null) {
-                props.onReportChatTasks?.(
-                  snapshot.deviceId,
-                  snapshot.chatId,
-                  snapshot.runningSubagents,
-                  snapshot.runningBgTasks,
-                )
+                const taskKey = `${snapshot.deviceId}\0${snapshot.chatId}\0${snapshot.runningSubagents}\0${snapshot.runningBgTasks}`
+                if (lastReportedTaskKeyRef.current !== taskKey) {
+                  lastReportedTaskKeyRef.current = taskKey
+                  props.onReportChatTasks?.(
+                    snapshot.deviceId,
+                    snapshot.chatId,
+                    snapshot.runningSubagents,
+                    snapshot.runningBgTasks,
+                  )
+                }
               }
             }}
           />

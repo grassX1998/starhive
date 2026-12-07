@@ -57,6 +57,19 @@ export function isAllowedSkillRepoUrl(raw: string): boolean {
     try {
       const parsed = new URL(trimmed)
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'ssh:') return false
+      const authority = trimmed.slice(trimmed.indexOf('://') + 3).split(/[/?#]/, 1)[0] ?? ''
+      const atIndex = authority.lastIndexOf('@')
+      if (parsed.protocol === 'https:') {
+        // 禁止在 HTTPS URL 中明文内嵌用户名/口令（含 https://:@host 等空凭据形式）
+        if (parsed.username !== '' || parsed.password !== '' || atIndex !== -1) {
+          return false
+        }
+      } else {
+        // SSH URL 允许 ssh://git@host/...，但禁止明文密码（含 ssh://git:@host/...）
+        if (parsed.password !== '' || (atIndex !== -1 && authority.slice(0, atIndex).includes(':'))) {
+          return false
+        }
+      }
       const host = parsed.hostname
       if (
         host.length === 0 ||
