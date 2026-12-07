@@ -16,6 +16,8 @@ import type { HostRemoteCluster, HostRemotePeerPool } from './remoteCluster.js'
 
 const MAX_TRACKED_REMOTE_TASKS = 200
 const KEEP_ALIVE_REASON = 'host-remote-tracker'
+const OVERLAY_RPC_TIMEOUT_MS = 2_500
+const OVERLAY_FAILURE_COOLDOWN_MS = 30_000
 
 export interface TrackedRemoteTask {
   deviceId: string
@@ -38,6 +40,8 @@ export interface RemoteTaskTrackerDeps {
   onControlEvent: (event: HostControlEvent) => void
   onBoardInvalidated?: () => void
   onRemoteArchived?: (entry: TrackedRemoteTask) => void
+  overlayRpcTimeoutMs?: number
+  overlayFailureCooldownMs?: number
   now?: () => Date
   logger?: Logger
 }
@@ -57,6 +61,9 @@ function trackKey(deviceId: string, chatId: string): string {
 export class RemoteTaskTracker {
   private readonly storePath: string
   private readonly tracked = new Map<string, TrackedRemoteTask>()
+  private readonly overlayFailedAt = new Map<string, number>()
+  private readonly overlayRpcTimeoutMs: number
+  private readonly overlayFailureCooldownMs: number
   private readonly now: () => Date
   private readonly logger: Logger
   private attachedPool: HostRemotePeerPool | null = null
@@ -72,6 +79,8 @@ export class RemoteTaskTracker {
       'device-self',
       'tracked-remote-tasks.json',
     )
+    this.overlayRpcTimeoutMs = deps.overlayRpcTimeoutMs ?? OVERLAY_RPC_TIMEOUT_MS
+    this.overlayFailureCooldownMs = deps.overlayFailureCooldownMs ?? OVERLAY_FAILURE_COOLDOWN_MS
     this.now = deps.now ?? (() => new Date())
     this.logger = deps.logger ?? silentLogger
     this.loadFromDisk()
@@ -143,10 +152,12 @@ export class RemoteTaskTracker {
             this.deps.cluster.invalidatePeerCache(deviceId)
           },
           onPeerConnected: deviceId => {
+            this.overlayFailedAt.delete(deviceId)
             this.deps.cluster.invalidatePeerCache(deviceId)
             void this.reconcilePeer(deviceId)
           },
           onPeerDisconnected: deviceId => {
+            this.overlayFailedAt.delete(deviceId)
             this.deps.cluster.invalidatePeerCache(deviceId)
             this.deps.onBoardInvalidated?.()
           },
@@ -445,7 +456,28 @@ export class RemoteTaskTracker {
     }
   }
 
-  /** 为 Device Host 状态板拉取所有已追踪远端任务的最新摘要与待决策（带离线兜底）。 */
+  private pushOfflineFallback(
+    deviceId: string,
+    fallbackHost: string,
+    items: readonly TrackedRemoteTask[],
+    activeTasks: HostAgentTaskDigest[],
+  ): void {
+    for (const item of items) {
+      activeTasks.push({
+        chatId: item.chatId,
+        title: item.title,
+        engine: item.engine ?? 'claude',
+        projectPath: item.projectPath,
+        turnState: 'offline',
+        deviceId,
+        deviceHostname: item.deviceHostname ?? fallbackHost,
+        isRemote: true,
+        updatedAt: item.updatedAt,
+      })
+    }
+  }
+
+  /** 为 Device Host 状态板拉取所有已追踪远端任务的最新摘要与待决策（带短超时、冷却退避与离线兜底）。 */
   async collectBoardOverlay(): Promise<{
     activeTasks: HostAgentTaskDigest[]
     pendingDecisions: HostAgentPendingDecision[]
@@ -462,15 +494,26 @@ export class RemoteTaskTracker {
 
     const activeTasks: HostAgentTaskDigest[] = []
     const pendingDecisions: HostAgentPendingDecision[] = []
+    const pool = this.deps.getPeerPool()
+    const nowMs = this.now().getTime()
     let removedAny = false
 
     await Promise.all(
       [...byDevice.entries()].map(async ([deviceId, items]) => {
         const fallbackHost = this.deps.cluster.resolveHostname(deviceId)
+        const failedAt = this.overlayFailedAt.get(deviceId)
+        const inCooldown = failedAt !== undefined && nowMs - failedAt < this.overlayFailureCooldownMs
+        if (pool === null || !pool.isOnline(deviceId) || inCooldown) {
+          this.pushOfflineFallback(deviceId, fallbackHost, items, activeTasks)
+          return
+        }
         try {
           const res = await this.deps.cluster.getRemoteBoard(deviceId, {
             chatIds: items.map(i => i.chatId),
+            timeoutMs: this.overlayRpcTimeoutMs,
+            connectIfOffline: false,
           })
+          this.overlayFailedAt.delete(deviceId)
           const hostname = res.hostname || fallbackHost
           const activeIds = new Set<string>()
           for (const task of res.board.activeTasks) {
@@ -504,20 +547,9 @@ export class RemoteTaskTracker {
             }
           }
         } catch {
-          // 远端离线时保留缓存条目以便前端置灰显示，不误删追踪记录
-          for (const item of items) {
-            activeTasks.push({
-              chatId: item.chatId,
-              title: item.title,
-              engine: item.engine ?? 'claude',
-              projectPath: item.projectPath,
-              turnState: 'offline',
-              deviceId,
-              deviceHostname: item.deviceHostname ?? fallbackHost,
-              isRemote: true,
-              updatedAt: item.updatedAt,
-            })
-          }
+          this.overlayFailedAt.set(deviceId, this.now().getTime())
+          // 远端离线或超时时保留缓存条目以便前端置灰显示，不误删追踪记录
+          this.pushOfflineFallback(deviceId, fallbackHost, items, activeTasks)
         }
       }),
     )

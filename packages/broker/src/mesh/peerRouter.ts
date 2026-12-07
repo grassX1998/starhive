@@ -32,7 +32,7 @@ import type { DeviceRuntime, PeerSession } from './peerSession.js'
 
 const DEFAULT_LOCAL_REQUEST_TIMEOUT_MS = 10_000
 
-function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_REQUEST_TIMEOUT_MS): number {
+export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_REQUEST_TIMEOUT_MS): number {
   if (base < 5_000) return base
   switch (op) {
     case 'task.create':
@@ -52,6 +52,10 @@ function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_REQUEST_T
     case 'git.fetch':
     case 'git.push':
       return Math.max(base, 65_000)
+    case 'hostAgent.list':
+    case 'hostAgent.get':
+    case 'hostAgent.subscribe':
+    case 'hostAgent.remote.board':
     case 'project.inspect':
     case 'project.gitInit':
     case 'task.nonGitDiff':

@@ -23,6 +23,8 @@ import { normalizeProjectPath } from './store.js'
 import type { PeerEffectiveRole } from './types.js'
 
 const OVERVIEW_CACHE_TTL_MS = 30_000
+const OVERVIEW_RPC_TIMEOUT_MS = 2_500
+const OVERVIEW_FAILURE_COOLDOWN_MS = 30_000
 const CONNECT_TIMEOUT_MS = 3_500
 const READ_RPC_TIMEOUT_MS = 10_000
 const WRITE_RPC_TIMEOUT_MS = 30_000
@@ -69,6 +71,9 @@ export interface HostRemoteClusterDeps {
   listLocalManagedProjects: () => string[]
   getLocalDeviceBoard: () => Promise<HostAgentStateBoard>
   getPeerPool: () => HostRemotePeerPool | null
+  overviewRpcTimeoutMs?: number
+  overviewFailureCooldownMs?: number
+  onOverviewUpdated?: (deviceId: string) => void
   now?: () => Date
   logger?: Logger
 }
@@ -98,6 +103,25 @@ function extractEngines(summary: DeviceSummary | undefined): EngineName[] | unde
   return names.length > 0 ? names : undefined
 }
 
+function createAbortError(): Error {
+  const err = new Error('远端委派已中止')
+  err.name = 'AbortError'
+  return err
+}
+
+function withRpcTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs)
+      timer.unref?.()
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
+}
+
 /**
  * 跨设备感知、轻量概览缓存与统一 mTLS 1 跳路由器：
  * - 聚合本机与 `MtlsPeerPool` 在线节点元数据及 NS1 有效角色；
@@ -106,32 +130,28 @@ function extractEngines(summary: DeviceSummary | undefined): EngineName[] | unde
  */
 export class HostRemoteCluster {
   private readonly overviewCache = new Map<string, CachedPeerOverview>()
+  private readonly overviewFailedAt = new Map<string, number>()
+  private readonly overviewInflight = new Map<string, Promise<CachedPeerOverview | null>>()
+  private readonly overviewRpcTimeoutMs: number
+  private readonly overviewFailureCooldownMs: number
   private readonly now: () => Date
   private readonly logger: Logger
 
   constructor(private readonly deps: HostRemoteClusterDeps) {
+    this.overviewRpcTimeoutMs = deps.overviewRpcTimeoutMs ?? OVERVIEW_RPC_TIMEOUT_MS
+    this.overviewFailureCooldownMs = deps.overviewFailureCooldownMs ?? OVERVIEW_FAILURE_COOLDOWN_MS
     this.now = deps.now ?? (() => new Date())
     this.logger = deps.logger ?? silentLogger
   }
 
-  get selfDeviceId(): string {
-    return this.deps.selfDeviceId
-  }
-
-  get selfHostname(): string {
-    return this.deps.getSelfHostname()
-  }
-
-  get selfRole(): PeerEffectiveRole {
-    return this.deps.getSelfRole?.() ?? 'root'
-  }
-
-  canDispatchRemoteWrite(): boolean {
-    return isTrustedRole(this.selfRole)
-  }
+  get selfDeviceId(): string { return this.deps.selfDeviceId }
+  get selfHostname(): string { return this.deps.getSelfHostname() }
+  get selfRole(): PeerEffectiveRole { return this.deps.getSelfRole?.() ?? 'root' }
+  canDispatchRemoteWrite(): boolean { return isTrustedRole(this.selfRole) }
 
   invalidatePeerCache(deviceId: string): void {
     this.overviewCache.delete(deviceId)
+    this.overviewFailedAt.delete(deviceId)
   }
 
   resolveHostname(deviceId: string): string {
@@ -149,7 +169,7 @@ export class HostRemoteCluster {
 
   private async requirePeer(
     deviceId: string,
-    options: { requireRemoteHost: boolean },
+    options: { requireRemoteHost: boolean; connectIfOffline?: boolean },
   ): Promise<HostRemotePeerPool> {
     const pool = this.deps.getPeerPool()
     if (pool === null) {
@@ -160,7 +180,8 @@ export class HostRemoteCluster {
       throw new Error(`未在集群目录中找到设备 "${deviceId}"（可能未入域或已吊销）`)
     }
     const connected =
-      pool.isOnline(deviceId) || (await pool.ensureConnected(deviceId, CONNECT_TIMEOUT_MS))
+      pool.isOnline(deviceId) ||
+      (options.connectIfOffline !== false && (await pool.ensureConnected(deviceId, CONNECT_TIMEOUT_MS)))
     if (!connected) {
       throw new Error(`目标设备 "${summary.hostname}" (${deviceId}) 当前离线或不可达`)
     }
@@ -170,6 +191,11 @@ export class HostRemoteCluster {
       )
     }
     return pool
+  }
+
+  private isOverviewInCooldown(deviceId: string, nowMs: number): boolean {
+    const failedAt = this.overviewFailedAt.get(deviceId)
+    return failedAt !== undefined && nowMs - failedAt < this.overviewFailureCooldownMs
   }
 
   private async refreshPeerOverview(
@@ -183,14 +209,38 @@ export class HostRemoteCluster {
       return cached
     }
     if (!pool.isOnline(summary.deviceId)) return cached ?? null
+    if (force) {
+      this.overviewFailedAt.delete(summary.deviceId)
+    } else if (this.isOverviewInCooldown(summary.deviceId, nowMs)) {
+      return cached ?? null
+    }
 
+    const inflight = this.overviewInflight.get(summary.deviceId)
+    if (inflight !== undefined) return inflight
+
+    const task = this.fetchPeerOverview(pool, summary, cached)
+    this.overviewInflight.set(summary.deviceId, task)
+    try {
+      return await task
+    } finally {
+      if (this.overviewInflight.get(summary.deviceId) === task) {
+        this.overviewInflight.delete(summary.deviceId)
+      }
+    }
+  }
+
+  private async fetchPeerOverview(
+    pool: HostRemotePeerPool,
+    summary: DeviceSummary,
+    cached: CachedPeerOverview | undefined,
+  ): Promise<CachedPeerOverview | null> {
+    const timeoutMs = this.overviewRpcTimeoutMs
     try {
       if (pool.hasFeature(summary.deviceId, 'hostAgent.remote.v1')) {
-        const res = await pool.request(
-          summary.deviceId,
-          'hostAgent.remote.board',
-          {},
-          READ_RPC_TIMEOUT_MS,
+        const res = await withRpcTimeout(
+          pool.request(summary.deviceId, 'hostAgent.remote.board', {}, timeoutMs),
+          timeoutMs,
+          `hostAgent.remote.board(${summary.deviceId})`,
         )
         const overviews = res.board.projectOverviews ?? []
         const byPath = new Map(overviews.map(o => [normalizeProjectPath(o.projectPath), o]))
@@ -214,18 +264,23 @@ export class HostRemoteCluster {
             }
           })
         const next: CachedPeerOverview = {
-          fetchedAt: nowMs,
+          fetchedAt: this.now().getTime(),
           managedProjectsCount: projects.length,
           activeTasksCount: res.board.activeTasks.length,
           blockedDecisionsCount: res.board.pendingDecisions.length,
           projects,
         }
+        this.overviewFailedAt.delete(summary.deviceId)
         this.overviewCache.set(summary.deviceId, next)
         return next
       }
 
       if (pool.hasFeature(summary.deviceId, 'mesh.v1')) {
-        const res = await pool.request(summary.deviceId, 'projects.list', {}, READ_RPC_TIMEOUT_MS)
+        const res = await withRpcTimeout(
+          pool.request(summary.deviceId, 'projects.list', {}, timeoutMs),
+          timeoutMs,
+          `projects.list(${summary.deviceId})`,
+        )
         const projects: ClusterProjectItem[] = res.projects.map(p => ({
           deviceId: summary.deviceId,
           hostname: summary.hostname,
@@ -237,22 +292,47 @@ export class HostRemoteCluster {
           pendingProposals: 0,
         }))
         const next: CachedPeerOverview = {
-          fetchedAt: nowMs,
+          fetchedAt: this.now().getTime(),
           managedProjectsCount: projects.length,
           activeTasksCount: 0,
           blockedDecisionsCount: 0,
           projects,
         }
+        this.overviewFailedAt.delete(summary.deviceId)
         this.overviewCache.set(summary.deviceId, next)
         return next
       }
     } catch (error) {
+      this.overviewFailedAt.set(summary.deviceId, this.now().getTime())
       this.logger.debug(`hostAgent remote overview skipped for ${summary.deviceId}: ${String(error)}`)
     }
     return cached ?? null
   }
 
-  async listDevices(includeOffline = true): Promise<HostAgentDeviceOverview[]> {
+  private triggerBackgroundOverviewRefresh(
+    pool: HostRemotePeerPool,
+    summary: DeviceSummary,
+    prev: CachedPeerOverview | null,
+  ): void {
+    void this.refreshPeerOverview(pool, summary)
+      .then(next => {
+        if (next === null) return
+        const changed =
+          prev === null ||
+          prev.managedProjectsCount !== next.managedProjectsCount ||
+          prev.activeTasksCount !== next.activeTasksCount ||
+          prev.blockedDecisionsCount !== next.blockedDecisionsCount
+        if (changed) {
+          this.deps.onOverviewUpdated?.(summary.deviceId)
+        }
+      })
+      .catch(() => undefined)
+  }
+
+  async listDevices(
+    includeOffline = true,
+    opts?: { backgroundRefresh?: boolean },
+  ): Promise<HostAgentDeviceOverview[]> {
     const localBoard = await this.deps.getLocalDeviceBoard()
     const selfSummary = this.deps.getSelfSummary?.()
     const selfRole = this.selfRole
@@ -278,11 +358,32 @@ export class HostRemoteCluster {
 
     const summaries = pool.listSummaries()
     const selfCanWrite = this.canDispatchRemoteWrite()
+    const backgroundRefresh = opts?.backgroundRefresh === true
+    const nowMs = this.now().getTime()
     const peers = await Promise.all(
       summaries.map(async summary => {
         const online = pool.isOnline(summary.deviceId)
         if (!online && !includeOffline) return null
-        const ov = online ? await this.refreshPeerOverview(pool, summary) : null
+        let ov: CachedPeerOverview | null = null
+        if (online) {
+          if (backgroundRefresh) {
+            ov = this.overviewCache.get(summary.deviceId) ?? null
+            const stale = ov === null || nowMs - ov.fetchedAt >= OVERVIEW_CACHE_TTL_MS
+            const canProbe =
+              pool.hasFeature(summary.deviceId, 'hostAgent.remote.v1') ||
+              pool.hasFeature(summary.deviceId, 'mesh.v1')
+            if (
+              stale &&
+              canProbe &&
+              !this.isOverviewInCooldown(summary.deviceId, nowMs) &&
+              !this.overviewInflight.has(summary.deviceId)
+            ) {
+              this.triggerBackgroundOverviewRefresh(pool, summary, ov)
+            }
+          } else {
+            ov = await this.refreshPeerOverview(pool, summary)
+          }
+        }
         const rawRole = this.deps.getPeerRole?.(summary.deviceId) ?? 'unknown'
         const supportsRemoteHost = online && pool.hasFeature(summary.deviceId, 'hostAgent.remote.v1')
         const peerEngines = extractEngines(summary)
@@ -367,17 +468,25 @@ export class HostRemoteCluster {
 
   async getRemoteBoard(
     deviceId: string,
-    opts?: { projectPath?: string; chatIds?: string[] },
+    opts?: { projectPath?: string; chatIds?: string[]; timeoutMs?: number; connectIfOffline?: boolean },
   ): Promise<HostAgentRemoteBoardResponse> {
-    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
-    return pool.request(
-      deviceId,
-      'hostAgent.remote.board',
-      {
-        ...(opts?.projectPath !== undefined ? { projectPath: opts.projectPath } : {}),
-        ...(opts?.chatIds !== undefined ? { chatIds: opts.chatIds } : {}),
-      },
-      READ_RPC_TIMEOUT_MS,
+    const pool = await this.requirePeer(deviceId, {
+      requireRemoteHost: true,
+      ...(opts?.connectIfOffline !== undefined ? { connectIfOffline: opts.connectIfOffline } : {}),
+    })
+    const timeoutMs = opts?.timeoutMs ?? READ_RPC_TIMEOUT_MS
+    return withRpcTimeout(
+      pool.request(
+        deviceId,
+        'hostAgent.remote.board',
+        {
+          ...(opts?.projectPath !== undefined ? { projectPath: opts.projectPath } : {}),
+          ...(opts?.chatIds !== undefined ? { chatIds: opts.chatIds } : {}),
+        },
+        timeoutMs,
+      ),
+      timeoutMs,
+      `hostAgent.remote.board(${deviceId})`,
     )
   }
 
@@ -501,18 +610,10 @@ export class HostRemoteCluster {
     input: { projectPath?: string; instruction: string; delegationChain?: string[] },
     signal?: AbortSignal,
   ): Promise<HostAgentRemoteDelegateResponse> {
-    if (signal?.aborted) {
-      const err = new Error('远端委派已中止')
-      err.name = 'AbortError'
-      throw err
-    }
+    if (signal?.aborted) throw createAbortError()
     this.assertSelfCanWriteRemote()
     const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
-    if (signal?.aborted) {
-      const err = new Error('远端委派已中止')
-      err.name = 'AbortError'
-      throw err
-    }
+    if (signal?.aborted) throw createAbortError()
     this.invalidatePeerCache(deviceId)
     const requestPromise = pool.request(
       deviceId,
@@ -527,26 +628,14 @@ export class HostRemoteCluster {
     if (signal === undefined) return requestPromise
     return new Promise<HostAgentRemoteDelegateResponse>((resolve, reject) => {
       if (signal.aborted) {
-        const err = new Error('远端委派已中止')
-        err.name = 'AbortError'
-        reject(err)
+        reject(createAbortError())
         return
       }
-      const onAbort = (): void => {
-        const err = new Error('远端委派已中止')
-        err.name = 'AbortError'
-        reject(err)
-      }
+      const onAbort = (): void => reject(createAbortError())
       signal.addEventListener('abort', onAbort, { once: true })
       void requestPromise.then(
-        res => {
-          signal.removeEventListener('abort', onAbort)
-          resolve(res)
-        },
-        err => {
-          signal.removeEventListener('abort', onAbort)
-          reject(err)
-        },
+        res => { signal.removeEventListener('abort', onAbort); resolve(res) },
+        err => { signal.removeEventListener('abort', onAbort); reject(err) },
       )
     })
   }
