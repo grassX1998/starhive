@@ -12,12 +12,20 @@ export interface SchemaLike<T> {
 export class ApiError extends Error {
   readonly status: number
   readonly code: string | undefined
+  /** 服务端在 JSON 错误体中返回的原始可读消息（无或非 JSON 时为 undefined）。 */
+  readonly serverMessage: string | undefined
 
-  constructor(status: number, code: string | undefined, message: string) {
+  constructor(
+    status: number,
+    code: string | undefined,
+    message: string,
+    serverMessage?: string,
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.serverMessage = serverMessage
   }
 }
 
@@ -93,14 +101,40 @@ export class ApiTransport {
 
     if (!response.ok) {
       let code: string | undefined
+      let serverMessage: string | undefined
       try {
-        const parsed = apiErrorResponseSchema.safeParse(await response.json())
-        if (parsed.success) code = parsed.data.error.code
+        const raw: unknown = await response.json()
+        const parsed = apiErrorResponseSchema.safeParse(raw)
+        if (parsed.success) {
+          code = parsed.data.error.code
+          const trimmed = parsed.data.error.message.trim()
+          if (trimmed !== '') serverMessage = trimmed
+        } else if (
+          raw !== null &&
+          typeof raw === 'object' &&
+          'error' in raw &&
+          raw.error !== null &&
+          typeof raw.error === 'object'
+        ) {
+          // 兼容桌面/Android 本地代理或新版服务端扩展错误码（如 FORBIDDEN / BAD_GATEWAY），避免丢弃 code 与 message。
+          const errObj = raw.error as Record<string, unknown>
+          if (typeof errObj.code === 'string' && errObj.code.trim() !== '') {
+            code = errObj.code.trim()
+          }
+          if (typeof errObj.message === 'string' && errObj.message.trim() !== '') {
+            serverMessage = errObj.message.trim()
+          }
+        }
       } catch {
         // 错误体不是 JSON 时按状态码处理。
       }
       if (response.status === 401) this.onUnauthorized?.()
-      throw new ApiError(response.status, code, `request failed: ${method} ${path}`)
+      throw new ApiError(
+        response.status,
+        code,
+        serverMessage ?? `request failed: ${method} ${path}`,
+        serverMessage,
+      )
     }
 
     if (response.status === 204) {

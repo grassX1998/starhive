@@ -131,7 +131,7 @@ export type DeviceLoginVerifyRequest = z.infer<typeof deviceLoginVerifyRequestSc
 /** POST /api/login */
 export const loginRequestSchema = z
   .object({
-    token: nonEmptyStringSchema,
+    token: nonEmptyStringSchema.max(512),
   })
   .strict()
 

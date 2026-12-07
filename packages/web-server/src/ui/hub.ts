@@ -4,7 +4,9 @@ import {
   ChatSummaryChangeTracker,
   MAX_WS_BUFFERED_BYTES,
   hasEnginesV2,
+  hasHostAgentQueueV1,
   hasHostAgentV1,
+  hasHostAgentV2,
   hasMeshV1,
   hasScmV1,
   hasTasksV1,
@@ -13,6 +15,7 @@ import {
   projectDeviceSummaryWithoutEngineAuth,
   projectDeviceSummaryWithoutMesh,
   projectDeviceSummaryWithoutSystemEngines,
+  projectHostAgentEventWithoutV2,
   projectLegacyDeviceStatusBody,
   projectLegacyDeviceSummary,
   projectUiEnginesStatusBodyWithoutAuth,
@@ -324,7 +327,11 @@ export class MeshUiHub {
   hostAgentEvent(deviceId: string, body: BrokerEvtBody<'hostAgent.event'>): void {
     for (const conn of this.connections) {
       if (!hasHostAgentV1(conn.features) || !this.subscribes(conn, deviceId)) continue
-      this.sendEvent(conn, 'hostAgent.event', { deviceId, ...body })
+      if (body.event.type === 'queue' && !hasHostAgentQueueV1(conn.features)) continue
+      const projected = hasHostAgentV2(conn.features)
+        ? body
+        : projectHostAgentEventWithoutV2(body)
+      this.sendEvent(conn, 'hostAgent.event', { deviceId, ...projected })
     }
   }
 

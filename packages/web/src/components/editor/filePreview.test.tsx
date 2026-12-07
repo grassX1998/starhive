@@ -41,6 +41,21 @@ describe('filePreviewUtils', () => {
       path: '/home/u/docs/sibling.md',
       line: 3,
     })
+    expect(parseFileLinkHref('/home/u/report.md')).toEqual({
+      path: '/home/u/report.md',
+    })
+    expect(parseFileLinkHref('/home/u/src/app.ts:42')).toEqual({
+      path: '/home/u/src/app.ts',
+      line: 42,
+    })
+    expect(parseFileLinkHref('~/docs/plan.md#L8', '/workspace/repo')).toEqual({
+      path: '~/docs/plan.md',
+      line: 8,
+    })
+    expect(parseFileLinkHref('docs/spec.md')).toEqual({
+      path: 'docs/spec.md',
+    })
+    expect(parseFileLinkHref('//cdn.example.com/a.md', '/home/u/docs')).toBeNull()
     expect(parseFileLinkHref('https://example.com/a.md', '/home/u/docs')).toBeNull()
     expect(parseFileLinkHref('#section', '/home/u/docs')).toBeNull()
   })
@@ -65,6 +80,9 @@ describe('filePreviewUtils', () => {
     expect(imageMimeForPath('/tmp/app.ts')).toBeUndefined()
     expect(resolveLocalImagePath('/home/u/a.png')).toBe('/home/u/a.png')
     expect(resolveLocalImagePath('./a.png', '/home/u/brain')).toBe('/home/u/brain/a.png')
+    expect(resolveLocalImagePath('~/shots/a.png', '/workspace/repo')).toBe('~/shots/a.png')
+    expect(resolveLocalImagePath('shots/a.png')).toBe('shots/a.png')
+    expect(resolveLocalImagePath('//cdn.example/a.png', '/home/u/brain')).toBeNull()
     expect(resolveLocalImagePath('https://cdn.example/a.png', '/home/u/brain')).toBeNull()
     expect(resolveLocalAssetPath('./style.css?v=1', '/home/u/demo')).toBe('/home/u/demo/style.css')
     expect(resolveLocalAssetPath('../shared/app.js', '/home/u/demo')).toBe('/home/u/shared/app.js')
@@ -200,6 +218,33 @@ describe('MarkdownView 本地文件链接拦截与远程图片渲染', () => {
     expect(screen.getByRole('img', { name: '稳定图' })).toBe(img1)
     expect(screen.queryByText(EDITOR_UI.imageLoading)).toBeNull()
     expect(loadImage2).not.toHaveBeenCalled()
+  })
+
+  it('带外层本地链接的图片点击只触发一次 onOpenFile，且无 onOpenFile 时本地链接不渲染为跳转外链', async () => {
+    const loadImage = vi.fn(async () => 'blob:linked-pic')
+    const onOpenFile = vi.fn()
+    render(
+      <MarkdownView
+        text={'[![架构图](/home/u/arch.png)](/home/u/arch.png) [节内锚点](#sec)'}
+        loadImage={loadImage}
+        onOpenFile={onOpenFile}
+      />,
+    )
+
+    const img = await waitFor(() => screen.getByRole('img', { name: '架构图' }))
+    fireEvent.click(img)
+    expect(onOpenFile).toHaveBeenCalledTimes(1)
+    expect(onOpenFile).toHaveBeenCalledWith('/home/u/arch.png', undefined)
+
+    const anchor = screen.getByRole('link', { name: '节内锚点' })
+    expect(anchor).not.toHaveAttribute('target')
+
+    const { container } = render(
+      <MarkdownView text={'[本地报告](/home/u/report.md) [外链](https://example.com)'} />,
+    )
+    expect(container.querySelector('a[href="/home/u/report.md"]')).toBeNull()
+    expect(container.querySelector('span.md-file-link')).toHaveTextContent('本地报告')
+    expect(container.querySelector('a[href="https://example.com"]')).toHaveAttribute('target', '_blank')
   })
 })
 

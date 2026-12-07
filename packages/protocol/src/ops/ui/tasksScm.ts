@@ -31,6 +31,20 @@ import {
   taskCreateResponseSchema,
   taskSetupProgressBodySchema,
 } from '../../task.js'
+import {
+  projectGitInitBodySchema,
+  projectGitInitResponseSchema,
+  projectInspectBodySchema,
+  projectInspectResponseSchema,
+  taskApplyCopyBodySchema,
+  taskApplyCopyResponseSchema,
+  taskMergeLocalBodySchema,
+  taskMergeLocalResponseSchema,
+  taskNonGitDiffBodySchema,
+  taskNonGitDiffResponseSchema,
+  taskRollbackBodySchema,
+  taskRollbackResponseSchema,
+} from '../../taskWorkspace.js'
 import { withDeviceId, withDeviceIdChat } from './helpers.js'
 
 export const uiScmAccountListBodySchema = withDeviceId(scmAccountListBodySchema)
@@ -53,6 +67,12 @@ export const uiTaskRefreshRemoteBodySchema = withDeviceId(taskRefreshRemoteBodyS
 export const uiTaskFailedCheckLogBodySchema = withDeviceId(taskFailedCheckLogBodySchema)
 export const uiTaskDeliveryUpdateBodySchema = withDeviceId(taskDeliveryUpdateBodySchema)
 export const uiTaskRemoteStatusBodySchema = withDeviceId(taskRemoteStatusEventSchema)
+export const uiProjectInspectBodySchema = withDeviceId(projectInspectBodySchema)
+export const uiProjectGitInitBodySchema = withDeviceId(projectGitInitBodySchema)
+export const uiTaskMergeLocalBodySchema = withDeviceId(taskMergeLocalBodySchema)
+export const uiTaskNonGitDiffBodySchema = withDeviceId(taskNonGitDiffBodySchema)
+export const uiTaskRollbackBodySchema = withDeviceId(taskRollbackBodySchema)
+export const uiTaskApplyCopyBodySchema = withDeviceId(taskApplyCopyBodySchema)
 
 /** /ws/ui SCM 与并行 Task op 定义。 */
 export const uiTasksScmOps = {
@@ -143,5 +163,41 @@ export const uiTasksScmOps = {
     kind: 'evt',
     direction: 'gateway->browser',
     body: uiTaskRemoteStatusBodySchema,
+  },
+  'project.inspect': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiProjectInspectBodySchema,
+    response: projectInspectResponseSchema,
+  },
+  'project.gitInit': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiProjectGitInitBodySchema,
+    response: projectGitInitResponseSchema,
+  },
+  'task.mergeLocal': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskMergeLocalBodySchema,
+    response: taskMergeLocalResponseSchema,
+  },
+  'task.nonGitDiff': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskNonGitDiffBodySchema,
+    response: taskNonGitDiffResponseSchema,
+  },
+  'task.rollback': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskRollbackBodySchema,
+    response: taskRollbackResponseSchema,
+  },
+  'task.applyCopy': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskApplyCopyBodySchema,
+    response: taskApplyCopyResponseSchema,
   },
 } as const

@@ -39,6 +39,8 @@ export interface ScmFetchStatusInput {
 
 export interface ScmPollStatusInput extends ScmFetchStatusInput {
   etag?: string
+  etagSha?: string
+  etagPipelineId?: number
   previousChecks?: readonly TaskCiCheck[]
   previousPr?: TaskPrInfo
 }
@@ -139,27 +141,54 @@ export function mapScmHttpError(
 ): ScmError {
   const detail = extractScmApiError(res, token)
   if (res.status === 401 || res.status === 403) {
-    return new ScmError('UNAUTHORIZED', `${providerLabel} 鉴权或权限不足：${detail || fallback}`)
+    return new ScmError(
+      'UNAUTHORIZED',
+      `${providerLabel} 鉴权或权限不足：${detail || fallback}`,
+      res.status,
+    )
   }
   if (res.status === 404) {
     return new ScmError(
       'NOT_FOUND',
       `${providerLabel} ${resourceLabel}或资源不存在：${detail || fallback}`,
+      res.status,
     )
   }
   if (res.status === 409 || res.status === 422) {
     return new ScmError(
       'CONFLICT',
       `${providerLabel} 请求冲突或校验失败：${detail || fallback}`,
+      res.status,
     )
   }
   if (res.status === 429 || res.status >= 500) {
     return new ScmError(
       'SERVICE_UNAVAILABLE',
       `${providerLabel} 服务暂时不可用：${detail || fallback}`,
+      res.status,
     )
   }
-  return new ScmError('BAD_REQUEST', `${fallback}：${detail}`)
+  return new ScmError('BAD_REQUEST', `${fallback}：${detail}`, res.status)
+}
+
+function prioritizeChecksForCap(checks: TaskCiCheck[], cap: number): TaskCiCheck[] {
+  if (checks.length <= cap) return checks
+  const failed: TaskCiCheck[] = []
+  const pending: TaskCiCheck[] = []
+  const cancelled: TaskCiCheck[] = []
+  const passed: TaskCiCheck[] = []
+  for (const check of checks) {
+    if (check.status !== 'completed') {
+      pending.push(check)
+    } else if (check.conclusion === 'failure' || check.conclusion === 'timed_out') {
+      failed.push(check)
+    } else if (check.conclusion === 'cancelled') {
+      cancelled.push(check)
+    } else {
+      passed.push(check)
+    }
+  }
+  return [...failed, ...pending, ...cancelled, ...passed].slice(0, cap)
 }
 
 export function summarizeChecks(checks: TaskCiCheck[], url?: string): TaskCiSummary {
@@ -195,6 +224,6 @@ export function summarizeChecks(checks: TaskCiCheck[], url?: string): TaskCiSumm
     failed,
     pending,
     ...(url !== undefined ? { url } : {}),
-    checks: checks.slice(0, 100),
+    checks: prioritizeChecksForCap(checks, 100),
   }
 }

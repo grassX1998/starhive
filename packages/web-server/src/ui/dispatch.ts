@@ -2,18 +2,26 @@ import {
   hasChatChildEventsV1,
   hasChatLazyV1,
   hasEnginesV2,
+  hasHostAgentQueueV1,
+  hasHostAgentRetryV1,
   hasHostAgentV1,
+  hasHostAgentV2,
   hasImageAttachment,
   hasScmV1,
   hasTasksV1,
+  hasTasksV2,
   isChatV3OnlyOp,
+  isHostAgentQueueV1Request,
   isHostAgentV1OnlyOp,
   isScmV1OnlyOp,
   isSystemEngine,
   isTasksV1DiffBaseBody,
   isTasksV1OnlyOp,
+  isTasksV2OnlyOp,
   projectChatListResponseWithoutSystemEngines,
+  projectHostAgentRpcResultWithoutV2,
   protocolError,
+  stripHostAgentSubscribeQueue,
   type BrokerReqOp,
   type BrokerResBody,
   type ChatAttachment,
@@ -233,11 +241,16 @@ function assertForwardedOpFeatures(
   deviceId: string,
   body: Record<string, unknown>,
 ): void {
-  if (
-    (isChatV3OnlyOp(op) || (op === 'chat.list' && 'includeArchived' in body)) &&
-    !conn.features.has('chat.v3')
-  ) {
-    throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate chat.v3 for ${op}`)
+  if (isChatV3OnlyOp(op) || (op === 'chat.list' && 'includeArchived' in body)) {
+    if (!conn.features.has('chat.v3')) {
+      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate chat.v3 for ${op}`)
+    }
+    if (ctx.router.isOnline(deviceId) && !ctx.router.hasFeature(deviceId, 'chat.v3')) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support chat.v3 (broker too old)`,
+      )
+    }
   }
   if (isTasksV1OnlyOp(op) || (op === 'git.diffBase' && isTasksV1DiffBaseBody(body))) {
     if (!hasTasksV1(conn.features)) {
@@ -250,6 +263,22 @@ function assertForwardedOpFeatures(
       throw protocolError(
         'UNSUPPORTED_BY_DEVICE',
         `device ${deviceId} does not support tasks.v1 (broker too old)`,
+      )
+    }
+  }
+  if (isTasksV2OnlyOp(op)) {
+    if (!hasTasksV2(conn.features)) {
+      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate tasks.v2 for ${op}`)
+    }
+    if (
+      ctx.router.isOnline(deviceId) &&
+      (!ctx.router.hasFeature(deviceId, 'tasks.v2') ||
+        !ctx.router.hasFeature(deviceId, 'tasks.v1') ||
+        !ctx.router.hasFeature(deviceId, 'chat.v3'))
+    ) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support tasks.v2 (broker too old)`,
       )
     }
   }
@@ -277,6 +306,29 @@ function assertForwardedOpFeatures(
       throw protocolError(
         'UNSUPPORTED_BY_DEVICE',
         `device ${deviceId} does not support hostAgent.v1 (broker too old)`,
+      )
+    }
+    if (op === 'hostAgent.retry' && !hasHostAgentRetryV1(conn.features)) {
+      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate hostAgent.retry.v1 for ${op}`)
+    }
+    if (op === 'hostAgent.retry' && ctx.router.isOnline(deviceId) && !ctx.router.hasFeature(deviceId, 'hostAgent.retry.v1')) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support hostAgent.retry.v1 (broker too old)`,
+      )
+    }
+  }
+  if (isHostAgentQueueV1Request(op, body)) {
+    if (!hasHostAgentQueueV1(conn.features)) {
+      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate hostAgent.queue.v1 for ${op}`)
+    }
+    if (
+      ctx.router.isOnline(deviceId) &&
+      !ctx.router.hasFeature(deviceId, 'hostAgent.queue.v1')
+    ) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support hostAgent.queue.v1 (broker too old)`,
       )
     }
   }
@@ -350,6 +402,8 @@ async function handleForwardedOp(
     frame.op === 'hostAgent.proposals.approve' ||
     frame.op === 'scm.prCreate' ||
     frame.op === 'task.deliveryUpdate' ||
+    (frame.op === 'task.mergeLocal' && (result as { merged?: boolean }).merged === true) ||
+    (frame.op === 'task.applyCopy' && (result as { applied?: boolean }).applied === true) ||
     (frame.op === 'task.archive' && (result as { archived?: boolean }).archived === true)
   ) {
     ctx.chatsChanged(deviceId)
@@ -395,5 +449,15 @@ async function handleForwardedOp(
     }
     return childResult as UiResBody<typeof frame.op>
   }
-  return result as UiResBody<typeof frame.op>
+  let projected: unknown = result
+  if (
+    (frame.op === 'hostAgent.get' || frame.op === 'hostAgent.subscribe') &&
+    !hasHostAgentV2(conn.features)
+  ) {
+    projected = projectHostAgentRpcResultWithoutV2(frame.op, projected)
+  }
+  if (frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(conn.features)) {
+    projected = stripHostAgentSubscribeQueue(projected as { queue?: unknown })
+  }
+  return projected as UiResBody<typeof frame.op>
 }

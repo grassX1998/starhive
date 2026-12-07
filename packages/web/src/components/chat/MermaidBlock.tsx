@@ -12,6 +12,7 @@ import { CHAT_UI } from '../../copy'
 import { useActiveTheme } from '../../hooks/useScheme'
 import { Icon } from '../../icons'
 import { OverlayPortal } from '../../layout/OverlayPortal'
+import { copyTextToClipboard } from '../../lib/clipboard'
 import {
   buildMermaidThemeSpec,
   getCachedMermaidSvg,
@@ -28,18 +29,6 @@ const STREAM_DEBOUNCE_MS = 220
 
 function clampZoom(value: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100))
-}
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText !== undefined) {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    // 忽略剪贴板权限异常，由调用方展示失败态。
-  }
-  return false
 }
 
 function MermaidLightbox({
@@ -286,7 +275,7 @@ export function MermaidBlock({
   }, [instanceId, modalOpen, renderedSvg])
 
   async function onCopy(): Promise<void> {
-    const ok = await copyText(body)
+    const ok = await copyTextToClipboard(body)
     setCopyState(ok ? 'copied' : 'failed')
     if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current)
     copyTimer.current = window.setTimeout(() => setCopyState('idle'), 1500)

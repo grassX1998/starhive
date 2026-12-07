@@ -578,10 +578,13 @@ describe('Sidebar：设备 → 项目', () => {
     fireEvent.click(within(queue).getByRole('button', { name: '含会话' }))
     expect(within(queue).getByText('普通主目录会话')).toBeInTheDocument()
 
-    // 重新挂载保持上次选中的「任务」Tab，且方向键可切回「设备」Tab。
+    // 重新挂载保持上次选中的「任务」Tab，且方向键可依次切经「Host」再回到「设备」Tab。
     unmount()
     render(<Sidebar {...props} />)
     expect(screen.getByRole('tab', { name: /任务/ })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(screen.getByRole('tablist', { name: '侧栏视图' }), { key: 'ArrowLeft' })
+    expect(screen.getByRole('tab', { name: /Host/ })).toHaveAttribute('aria-selected', 'true')
+    expect(window.localStorage.getItem('starhive.v2.sidebarTab')).toBe('hosts')
     fireEvent.keyDown(screen.getByRole('tablist', { name: '侧栏视图' }), { key: 'ArrowLeft' })
     expect(screen.getByRole('tab', { name: '设备' })).toHaveAttribute('aria-selected', 'true')
     expect(window.localStorage.getItem('starhive.v2.sidebarTab')).toBe('devices')
@@ -1173,5 +1176,92 @@ describe('Sidebar：设备 → 项目', () => {
     expect(tasksPanel.hidden).toBe(false)
     expect(container.querySelector('#sidebar-panel-devices')).toBe(devicesPanel)
     expect(devicesPanel.scrollTop).toBe(120)
+  })
+
+  it('Host 独立 Tab 按紧急度分组展示，且设备 Tab 移除项目级 Host 子行并支持一键前往本机 Host 聚焦项目', () => {
+    window.localStorage.clear()
+    const d1 = makeDevice({
+      deviceId: 'd-1',
+      hostname: 'alpha-box',
+      caps: ['fs', 'git', 'chat'],
+    })
+    const projA = makeProject('d-1', '/work/starhive')
+    const projB = makeProject('d-1', '/work/docs')
+    const keyA = projectKey('d-1', projA.path)
+    const keyB = projectKey('d-1', projB.path)
+    const onActivateProject = vi.fn()
+    const onActivateDevice = vi.fn()
+
+    const baseCompression = {
+      estimatedTokens: 0,
+      softBudgetTokens: 80000,
+      hardBudgetTokens: 120000,
+      compressedSpans: 0,
+      prunedToolResults: 0,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    }
+    const hostAgentsByDevice = {
+      'd-1': [
+        {
+          hostId: 'device:self',
+          scope: { kind: 'device' as const },
+          singleHostMode: true,
+          title: 'alpha-box Host Agent',
+          turnState: 'idle' as const,
+          modelSelection: {},
+          lastSeq: 12,
+          pendingDecisionsCount: 2,
+          unconfirmedTasksCount: 1,
+          pendingProposalsCount: 1,
+          activeTasksCount: 1,
+          enabledCronsCount: 0,
+          compression: baseCompression,
+          previewText: '等待你审批「部署变更」与提案「清理过期索引」',
+          updatedAt: '2026-12-03T10:00:00.000Z',
+        },
+      ],
+    }
+
+    render(
+      <Sidebar
+        {...makeProps(d1, {
+          groups: [
+            makeGroups(d1, {
+              groups: [
+                { key: keyA, path: projA.path, project: projA, sessions: [] },
+                { key: keyB, path: projB.path, project: projB, sessions: [] },
+              ],
+            }),
+          ],
+          hostAgentsByDevice,
+          onActivateProject,
+          onActivateDevice,
+          active: { type: 'project', key: keyA },
+        })}
+      />,
+    )
+
+    // 1. 设备 Tab 下不再出现项目级独立 Host Agent 子行，而是在项目行提供「前往本机 Host（聚焦本项目）」入口
+    expect(screen.queryByTestId(`sidebar-project-host-${keyA}`)).toBeNull()
+    const openHostBtnA = screen.getByTestId(`sidebar-project-open-host-${keyA}`)
+    fireEvent.click(openHostBtnA)
+    expect(onActivateDevice).toHaveBeenCalledWith('d-1', '/work/starhive')
+
+    // 2. 切到 Host Tab，应看到单机单卡及待拍板/待确认/提案角标
+    const hostTab = screen.getByRole('tab', { name: /Host/ })
+    expect(hostTab).toHaveTextContent('1')
+    fireEvent.click(hostTab)
+
+    const queue = screen.getByRole('region', { name: 'Host Agent 调度队列' })
+    expect(within(queue).getByText('需拍板与审阅')).toBeInTheDocument()
+    expect(within(queue).getByText('2 待拍板')).toBeInTheDocument()
+    expect(within(queue).getByText('1 待确认')).toBeInTheDocument()
+    expect(within(queue).getByText('1 提案')).toBeInTheDocument()
+    expect(within(queue).getByText('等待你审批「部署变更」与提案「清理过期索引」')).toBeInTheDocument()
+
+    // 点击设备总控卡片触发 onActivateDevice
+    fireEvent.click(within(queue).getByText('alpha-box'))
+    expect(onActivateDevice).toHaveBeenCalledWith('d-1')
   })
 })

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import type { ApiClient } from '../../api/client'
 import { relativeTime } from '../../copy'
 import { Icon } from '../../icons'
+import { copyTextToClipboard } from '../../lib/clipboard'
 import { humanError } from '../../lib/errors'
 import { buildQrSvgData } from '../../lib/qrSvg'
 import { Button, StatusDot } from '../../ui'
@@ -111,18 +112,18 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
 
   const handleCopyInvite = (): void => {
     if (invite === null) return
-    void navigator.clipboard
-      ?.writeText(invite.inviteCode)
-      .then(() => props.onToast?.('已复制邀请码'))
-      .catch(() => props.onToast?.('复制失败，请手动复制'))
+    void copyTextToClipboard(invite.inviteCode).then(ok => {
+      props.onToast?.(ok ? '已复制邀请码' : '复制失败，请手动复制')
+    })
   }
 
   const handleCopyPairingToken = (): void => {
     if (!invite?.pairingToken) return
-    void navigator.clipboard
-      ?.writeText(invite.pairingToken)
-      .then(() => props.onToast?.('已复制一体化配对令牌，可在桌面/移动端直接粘贴'))
-      .catch(() => props.onToast?.('复制失败，请手动复制'))
+    void copyTextToClipboard(invite.pairingToken).then(ok => {
+      props.onToast?.(
+        ok ? '已复制一体化配对令牌，可在桌面/移动端直接粘贴' : '复制失败，请手动复制',
+      )
+    })
   }
 
   const handleApprove = async (

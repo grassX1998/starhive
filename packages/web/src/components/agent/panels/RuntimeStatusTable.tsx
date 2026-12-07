@@ -13,6 +13,7 @@ import { Fragment, type ReactNode } from 'react'
 
 import { AGENT_UI, relativeTime } from '../../../copy'
 import { Icon } from '../../../icons'
+import { copyTextToClipboard } from '../../../lib/clipboard'
 import {
   deviceEngineEnabled,
   engineAuthInScope,
@@ -224,8 +225,11 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
   const { ctx, perspective, rows } = props
 
   const copyErrorLog = (device: DeviceSummary, plugin: WebAgentPlugin, error: string): void => {
-    void navigator.clipboard?.writeText(error).catch(() => undefined)
-    ctx.onToast(AGENT_UI.engines.errorCopied(device.hostname, plugin.descriptor.label))
+    void copyTextToClipboard(error).then(ok => {
+      ctx.onToast(
+        ok ? AGENT_UI.engines.errorCopied(device.hostname, plugin.descriptor.label) : '复制失败，请手动复制',
+      )
+    })
   }
 
   return (

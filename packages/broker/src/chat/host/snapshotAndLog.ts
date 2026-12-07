@@ -125,6 +125,24 @@ export interface HostSnapshotContext {
  * 不会与自己的压缩（写快照 → 写 meta → 截断）交错，因此 manager 无需二次读盘。
  * 尾部事件超过 IPC 余量时改发快照（快照受消息预算约束，体积有界）。
  */
+/** 快照阶段等待 adapter.catalog() 的软上限：避免引擎忙碌或冷启动卡住 chat.subscribe 首屏。 */
+const SNAPSHOT_CATALOG_WAIT_MS = 250
+
+async function waitForCatalogSoft(ensureAdapterCatalog: () => Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      ensureAdapterCatalog().catch(() => undefined),
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, SNAPSHOT_CATALOG_WAIT_MS)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 export async function buildOpSnapshot(
   ctx: HostSnapshotContext,
   body: unknown,
@@ -136,8 +154,8 @@ export async function buildOpSnapshot(
     isRecord(body) && typeof body.fromSeq === 'number' && Number.isFinite(body.fromSeq)
       ? body.fromSeq
       : 0
-  // 在进入写屏障前按需拉取 adapter.catalog()，避免慢外部引擎查询阻塞事件持久化 writeChain。
-  await ctx.ensureAdapterCatalog()
+  // 在进入写屏障前带软超时按需拉取 adapter.catalog()，既避免阻塞事件持久化 writeChain，又防止慢引擎卡住首屏。
+  await waitForCatalogSoft(ctx.ensureAdapterCatalog)
   return ctx.runInWriteBarrier(async () => {
     ctx.refreshStateMessageActions()
     const meta = ctx.getMeta()

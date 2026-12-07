@@ -7,6 +7,7 @@ import {
   decodeTerminalFrame,
   encodeTerminalFrame,
   formatFeatureHeader,
+  isBrokerFeature,
   parseBrokerFrame,
   parseBrokerResponse,
   parseFeatureHeader,
@@ -28,7 +29,16 @@ import { silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import { pendingKey, rawToBuffer, type PendingRequest } from '../shared/wsFrame.js'
-import { createPeerHttpsAgent, fetchPeerInfo } from './peerPoolTransport.js'
+import { REVOKE_PROOF_HEADER } from '../workspace/tls.js'
+import {
+  createPeerHttpsAgent,
+  defaultResolveEndpoint,
+  fetchPeerInfo,
+  summaryFromEntry,
+} from './peerPoolTransport.js'
+import { PeerPoolEventHub, type PeerPoolEventListener } from './peerPoolEvents.js'
+
+export type { PeerPoolEventListener }
 
 export interface PeerPoolCallbacks {
   onDeviceChanged(summary: DeviceSummary): void
@@ -52,7 +62,9 @@ export interface PeerPoolCallbacks {
   onPeerConnected?(deviceId: string): void
   /** Zero-Hub 模式：收到对端 `workspace.sync` 同步帧。 */
   onWorkspaceSync?(deviceId: string, message: WorkspaceSyncMessage): void
-  /** Zero-Hub 模式：已验证对端明确通知本设备已被吊销（WS close 4002 或握手 403）。 */
+  /** Zero-Hub 模式：收到对端 403 握手头附带的签名自吊销证明时验签并应用（仅验签通过返回 true）。 */
+  onRevokeProof?(byPeerDeviceId: string, proofHeader: string): boolean | Promise<boolean>
+  /** Zero-Hub 模式：已验证本机被吊销后触发（仅在密码学验签确认后调用）。 */
   onSelfRevoked?(byPeerDeviceId: string, reason: string): void
 }
 
@@ -68,6 +80,8 @@ export interface MtlsPeerPoolOptions {
   requestTimeoutMs?: number
   reconnectMinMs?: number
   reconnectMaxMs?: number
+  /** 连接至少稳定存活该时长（毫秒）后才重置重连退避，避免建连即被 1002 秒踢时卡死在最小间隔风暴重连。 */
+  stableConnectionMs?: number
   logger?: Logger
 }
 
@@ -77,6 +91,7 @@ interface PeerLink {
   port: number
   ws: WebSocket | null
   connected: boolean
+  openedAtMs: number
   gen: number
   features: Set<BrokerFeature>
   caps: Set<DeviceCap>
@@ -86,36 +101,6 @@ interface PeerLink {
   reconnectTimer: NodeJS.Timeout | null
   reconnectDelay: number
   closing: boolean
-}
-
-function defaultResolveEndpoint(entry: PeerDirectoryEntry): { host: string; port: number } | null {
-  if (entry.peerPort <= 0) return null
-  if (entry.tailnetIp !== undefined && entry.tailnetIp.trim().length > 0) {
-    return { host: entry.tailnetIp.trim(), port: entry.peerPort }
-  }
-  return null
-}
-
-function summaryFromEntry(entry: PeerDirectoryEntry, online: boolean): DeviceSummary {
-  return {
-    deviceId: entry.deviceId,
-    hostname: entry.hostname,
-    os: entry.os,
-    arch: entry.arch,
-    version: entry.version,
-    status: online ? 'online' : 'offline',
-    lastSeenAt: entry.lastSeenAt,
-    ...(entry.home !== undefined ? { home: entry.home } : {}),
-    ...(entry.caps.length > 0 ? { caps: [...entry.caps] } : {}),
-    ...(entry.tailnetIp !== undefined && entry.tailnetName !== undefined
-      ? { tailnet: { ip: entry.tailnetIp, name: entry.tailnetName } }
-      : {}),
-    ...(entry.peerPort > 0 ? { peerPort: entry.peerPort } : {}),
-    webEnabled: entry.webEnabled,
-    ...(entry.webBind !== undefined ? { webBind: entry.webBind } : {}),
-    ...(entry.webPort !== undefined ? { webPort: entry.webPort } : {}),
-    ...(online ? { linkMode: 'direct' as const } : {}),
-  }
 }
 
 /**
@@ -134,9 +119,12 @@ export class MtlsPeerPool {
   private readonly requestTimeoutMs: number
   private readonly reconnectMinMs: number
   private readonly reconnectMaxMs: number
+  private readonly stableConnectionMs: number
   private readonly logger: Logger
   private readonly links = new Map<string, PeerLink>()
   private readonly directoryEntries = new Map<string, PeerDirectoryEntry>()
+  private readonly eventHub = new PeerPoolEventHub()
+  private readonly keepAliveReasons = new Set<string>()
   private genSeq = 0
   private active = false
   private closed = false
@@ -151,12 +139,38 @@ export class MtlsPeerPool {
     this.requestTimeoutMs = options.requestTimeoutMs ?? 10_000
     this.reconnectMinMs = options.reconnectMinMs ?? 500
     this.reconnectMaxMs = options.reconnectMaxMs ?? 15_000
+    this.stableConnectionMs = options.stableConnectionMs ?? 5_000
     this.logger = options.logger ?? silentLogger
   }
 
-  /** 按需激活或休眠连接池（本地 Web 开启且有浏览器活跃时激活）。 */
+  /** 注册额外的事件监听者（与构造期 callbacks 并行派发，支持随时注销）。 */
+  addEventListener(listener: PeerPoolEventListener): () => void {
+    return this.eventHub.add(listener)
+  }
+
+  /** 按需申请保活原因（多消费者引用计数，关闭本地 Web 不影响后台远端任务追踪）。 */
+  acquireKeepAlive(reason: string): void {
+    if (this.closed) return
+    this.keepAliveReasons.add(reason)
+    this.syncActiveState()
+  }
+
+  /** 释放指定保活原因；仅当全部原因均释放时休眠自动重连。 */
+  releaseKeepAlive(reason: string): void {
+    this.keepAliveReasons.delete(reason)
+    this.syncActiveState()
+  }
+
+  /** 按需激活或休眠连接池（兼容旧单源调用，映射到 default 保活原因）。 */
   setActive(nextActive: boolean): void {
-    if (this.closed || this.active === nextActive) return
+    if (nextActive) this.acquireKeepAlive('default')
+    else this.releaseKeepAlive('default')
+  }
+
+  private syncActiveState(): void {
+    if (this.closed) return
+    const nextActive = this.keepAliveReasons.size > 0
+    if (this.active === nextActive) return
     this.active = nextActive
     if (nextActive) {
       for (const entry of this.directoryEntries.values()) {
@@ -220,6 +234,13 @@ export class MtlsPeerPool {
   hasFeature(deviceId: string, feature: BrokerFeature): boolean {
     const link = this.links.get(deviceId)
     return link !== undefined && link.connected && link.features.has(feature)
+  }
+
+  /** 返回指定已建连远端节点协商出的特性集合（用于跨版本 workspace.sync 兼容判断）。 */
+  getPeerFeatures(deviceId: string): ReadonlySet<BrokerFeature> | undefined {
+    const link = this.links.get(deviceId)
+    if (link === undefined || !link.connected || link.features.size === 0) return undefined
+    return link.features
   }
 
   currentGen(deviceId: string): number | undefined {
@@ -333,6 +354,8 @@ export class MtlsPeerPool {
   close(): void {
     this.closed = true
     this.active = false
+    this.keepAliveReasons.clear()
+    this.eventHub.clear()
     for (const link of this.links.values()) this.teardownLink(link)
     this.links.clear()
   }
@@ -357,8 +380,9 @@ export class MtlsPeerPool {
       port: endpoint.port,
       ws: null,
       connected: false,
+      openedAtMs: 0,
       gen: 0,
-      features: new Set(entry.features),
+      features: new Set(entry.features.filter(isBrokerFeature)),
       caps: new Set(entry.caps),
       summary: summaryFromEntry(entry, false),
       pending: new Map(),
@@ -397,11 +421,13 @@ export class MtlsPeerPool {
     ws.on('open', () => {
       if (link.ws !== ws) return
       link.connected = true
+      link.openedAtMs = Date.now()
       link.gen = ++this.genSeq
-      link.reconnectDelay = this.reconnectMinMs
       link.summary = { ...link.summary, status: 'online', linkMode: 'direct' }
       this.callbacks.onDeviceChanged(link.summary)
       this.callbacks.onPeerConnected?.(link.deviceId)
+      this.eventHub.emit('onDeviceChanged', link.summary)
+      this.eventHub.emit('onPeerConnected', link.deviceId)
       void this.refreshPeerInfo(link, tls)
     })
 
@@ -419,9 +445,27 @@ export class MtlsPeerPool {
     ws.on('unexpected-response', (_req, res) => {
       if (link.ws !== ws) return
       if (res.statusCode === 403) {
-        revokedByPeer = true
-        this.logger.warn(`peer ${link.deviceId} rejected our mTLS handshake with 403 (revoked)`)
-        this.callbacks.onSelfRevoked?.(link.deviceId, 'peer rejected handshake with 403')
+        const rawHeader = res.headers[REVOKE_PROOF_HEADER]
+        const proofHeader = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
+        if (typeof proofHeader === 'string' && proofHeader.length > 0 && this.callbacks.onRevokeProof !== undefined) {
+          void Promise.resolve(this.callbacks.onRevokeProof(link.deviceId, proofHeader))
+            .then(verified => {
+              if (verified) {
+                revokedByPeer = true
+                this.logger.warn(`peer ${link.deviceId} provided verified self-revoke proof`)
+                this.callbacks.onSelfRevoked?.(link.deviceId, 'verified_revoke_proof')
+              } else {
+                this.logger.warn(`peer ${link.deviceId} sent invalid 403 revoke proof; ignoring`)
+              }
+            })
+            .catch(() => {
+              this.logger.warn(`peer ${link.deviceId} revoke proof verification failed; ignoring`)
+            })
+        } else {
+          this.logger.warn(
+            `peer ${link.deviceId} rejected handshake with unverified 403; backing off without self-revoking`,
+          )
+        }
       }
       ws.terminate()
     })
@@ -438,19 +482,39 @@ export class MtlsPeerPool {
       }
       link.pending.clear()
       if (wasConnected) {
+        const livedMs = link.openedAtMs > 0 ? Date.now() - link.openedAtMs : 0
+        if (livedMs >= this.stableConnectionMs) {
+          link.reconnectDelay = this.reconnectMinMs
+        }
+        if (code !== 1000 && code !== 1001 && code !== 4002) {
+          const reasonText = reasonBuf.toString('utf8')
+          this.logger.warn(
+            `peer link ${link.deviceId} closed abnormally (code=${code}${reasonText !== '' ? `, reason=${reasonText}` : ''}, lived=${livedMs}ms)`,
+          )
+        }
         const { linkMode: _lm, ...offlineRest } = link.summary
         link.summary = { ...offlineRest, status: 'offline' }
         this.callbacks.onPeerDisconnected(link.deviceId, oldGen)
         this.callbacks.onDeviceChanged(link.summary)
+        this.eventHub.emit('onPeerDisconnected', link.deviceId, oldGen)
+        this.eventHub.emit('onDeviceChanged', link.summary)
       }
+      // 严禁仅凭未验签的 WS 4002 触发永久自吊销：仅当本地 WorkspaceStore 已验签确认本机被吊销时才停止重连。
       if (code === 4002 && !revokedByPeer) {
-        revokedByPeer = true
-        const reason = reasonBuf.toString('utf8') || 'device_revoked'
-        this.logger.warn(`peer ${link.deviceId} closed connection with 4002 (${reason})`)
-        this.callbacks.onSelfRevoked?.(link.deviceId, reason)
+        if (this.isRevoked(this.selfDeviceId)) {
+          revokedByPeer = true
+          const reason = reasonBuf.toString('utf8') || 'device_revoked'
+          this.logger.warn(`peer ${link.deviceId} closed connection with verified 4002 (${reason})`)
+          this.callbacks.onSelfRevoked?.(link.deviceId, reason)
+        } else {
+          this.logger.warn(
+            `peer ${link.deviceId} closed connection with unverified 4002; ignoring self-revocation`,
+          )
+        }
       }
       if (
         !revokedByPeer &&
+        !this.isRevoked(this.selfDeviceId) &&
         !this.closed &&
         !link.closing &&
         this.active &&
@@ -482,6 +546,7 @@ export class MtlsPeerPool {
       }
       this.callbacks.onDeviceChanged(link.summary)
       this.callbacks.onPeerInfoRefreshed?.(link.summary)
+      this.eventHub.emit('onDeviceChanged', link.summary)
     } catch (error) {
       this.logger.debug(`peer /peer/info refresh failed for ${link.deviceId}: ${String(error)}`)
     }
@@ -532,21 +597,25 @@ export class MtlsPeerPool {
         return
       case 'chat.event':
         this.callbacks.onChatEvent(link.deviceId, frame.body)
+        this.eventHub.emit('onChatEvent', link.deviceId, frame.body)
         return
       case 'task.setupProgress':
         this.callbacks.onTaskSetupProgress(link.deviceId, frame.body)
         return
       case 'task.remoteStatus':
         this.callbacks.onTaskRemoteStatus(link.deviceId, frame.body)
+        this.eventHub.emit('onTaskRemoteStatus', link.deviceId, frame.body)
         return
       case 'hostAgent.event':
         this.callbacks.onHostAgentEvent?.(link.deviceId, frame.body)
+        this.eventHub.emit('onHostAgentEvent', link.deviceId, frame.body)
         return
       case 'engines.status':
         this.callbacks.onEnginesStatus(link.deviceId, frame.body)
         return
       case 'projects.changed':
         this.callbacks.onProjectsChanged(link.deviceId, frame.body)
+        this.eventHub.emit('onProjectsChanged', link.deviceId, frame.body)
         return
       case 'update.progress':
         this.callbacks.onUpdateProgress?.(link.deviceId, frame.body)
@@ -564,22 +633,14 @@ export class MtlsPeerPool {
 
   private teardownLink(link: PeerLink): void {
     link.closing = true
-    if (link.reconnectTimer !== null) {
-      clearTimeout(link.reconnectTimer)
-      link.reconnectTimer = null
-    }
+    if (link.reconnectTimer !== null) { clearTimeout(link.reconnectTimer); link.reconnectTimer = null }
     for (const pending of link.pending.values()) {
       clearTimeout(pending.timer)
       pending.reject(new BrokerRequestError('BROKER_DISCONNECTED', 'peer pool closing'))
     }
     link.pending.clear()
     if (link.ws !== null) {
-      try {
-        link.ws.close(1000, 'peer_pool_close')
-        link.ws.terminate()
-      } catch {
-        // ignore
-      }
+      try { link.ws.close(1000, 'peer_pool_close'); link.ws.terminate() } catch { /* ignore */ }
       link.ws = null
     }
     link.connected = false

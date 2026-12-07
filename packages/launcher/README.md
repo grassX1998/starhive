@@ -13,7 +13,7 @@ node launcher.mjs --root <root> [options] [-- <child args...>]
 
   --root <path>            starhive root（必填）
   --confirm-ms <ms>        切换后的待确认期，默认 30000
-  --term-grace-ms <ms>     SIGTERM 后等待多久再 SIGKILL，默认 5000
+  --term-grace-ms <ms>     SIGTERM 后等待多久再 SIGKILL，默认 15000
   --backoff-ms <ms>        committed 版本崩溃后的初始重启退避，默认 1000
   --backoff-max-ms <ms>    退避上限，默认 30000
   --hook-timeout-ms <ms>   回滚钩子超时，默认 30000

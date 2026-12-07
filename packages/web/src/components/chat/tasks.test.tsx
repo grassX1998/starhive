@@ -1118,7 +1118,7 @@ describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {
     )
 
     const deviceTree = screen.getByRole('tree', { name: '设备' })
-    expect(within(deviceTree).getByText('Tasks · Worktree')).toBeInTheDocument()
+    expect(within(deviceTree).getByText('Tasks')).toBeInTheDocument()
     expect(within(deviceTree).getByText('Sessions · 主目录')).toBeInTheDocument()
     expect(within(deviceTree).getByText('feat/worktree')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '任务优先队列' })).toBeNull()

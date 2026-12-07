@@ -14,19 +14,23 @@ export interface ArchivedSubtaskRef {
 
 export type BlockedArchiveInfo = Extract<TaskArchiveResult, { archived: false }>['blocked']
 
-export function subtaskArchiveKey(
-  item: Pick<ResolvedSubtask, 'targetNodeId' | 'targetChatId'>,
-): string {
+export function isRiskySubtask(item: ResolvedSubtask): boolean {
+  return !item.merged || item.status === 'running' || item.status === 'waiting' || item.status === 'ci_failed'
+}
+
+export function subtaskArchiveKey(item: Pick<ResolvedSubtask, 'targetNodeId' | 'targetChatId'>): string {
   return `${item.targetNodeId}:${item.targetChatId}`
 }
 
-export function isRiskySubtask(item: ResolvedSubtask): boolean {
-  return (
-    !item.merged ||
-    item.status === 'running' ||
-    item.status === 'waiting' ||
-    item.status === 'ci_failed'
-  )
+function blockedSubtaskMessage(blocked: BlockedArchiveInfo, forceRejected: boolean): string {
+  if (blocked.reason === 'not_merged') {
+    return forceRejected
+      ? `分支 ${blocked.branch} 尚未合并，归档被拒绝`
+      : `分支 ${blocked.branch} 存在未合并改动，请确认后强制归档或取消一并归档`
+  }
+  return blocked.reason === 'unapplied_copy'
+    ? `副本中有 ${blocked.changedFiles} 个未回写改动`
+    : '子任务仍在运行中，请先停止或勾选强制归档'
 }
 
 export function subtaskArchiveBadge(
@@ -108,11 +112,16 @@ export function useTaskArchiveFlow({
   onArchived,
 }: UseTaskArchiveFlowParams) {
   const worktree = chat.worktree
-  const isWorktreeTask = chat.kind === 'task' && worktree !== undefined
+  const workspace = chat.workspace
+  const isTask = chat.kind === 'task'
+  const isWorktreeTask = isTask && worktree !== undefined
+  const isNonWorktreeTask = isTask && worktree === undefined
+  const nonGitMode = workspace?.mode === 'copy' ? 'copy' : 'inplace'
   const worktreePath = worktree?.path
   const worktreeBranch = worktree?.branch
   const worktreeBaseBranch = worktree?.baseBranch
-  const cleaned = worktree?.cleanedAt !== undefined
+  const cleaned =
+    worktree !== undefined ? worktree.cleanedAt !== undefined : workspace?.cleanedAt !== undefined
   const remoteMerged =
     chat.remoteStatus?.mergedIntoBase === true || chat.remoteStatus?.pr?.state === 'merged'
 
@@ -120,6 +129,10 @@ export function useTaskArchiveFlow({
   const [checkError, setCheckError] = useState<string | null>(null)
   const [checkNonce, setCheckNonce] = useState(0)
   const [mergeCheck, setMergeCheck] = useState<GitMergeCheckResult | null>(null)
+  const [nonGitChangedCount, setNonGitChangedCount] = useState<number | null>(null)
+  const [nonGitHasBackup, setNonGitHasBackup] = useState(false)
+  const [rollbackChanges, setRollbackChanges] = useState(false)
+  const [keepBranch, setKeepBranch] = useState(false)
   const [blocked, setBlocked] = useState<BlockedArchiveInfo | null>(null)
   const [confirmedForce, setConfirmedForce] = useState(false)
   const [archiveSubtasks, setArchiveSubtasks] = useState(true)
@@ -162,6 +175,10 @@ export function useTaskArchiveFlow({
     setBlocked(null)
     setCheckError(null)
     setConfirmedForce(false)
+    setRollbackChanges(false)
+    setKeepBranch(false)
+    setNonGitChangedCount(null)
+    setNonGitHasBackup(false)
     setArchiveSubtasks(true)
     setConfirmedSubtaskRisk(false)
     setArchivedSubtaskKeys(new Set())
@@ -170,6 +187,27 @@ export function useTaskArchiveFlow({
     setSubtaskErrors({})
     setError(null)
   }, [chat.chatId, worktreePath, worktreeBranch, worktreeBaseBranch])
+
+  useEffect(() => {
+    if (!isNonWorktreeTask || cleaned || connection === null) return
+    let cancelled = false
+    void connection
+      .taskNonGitDiff(deviceId, chat.chatId)
+      .then(res => {
+        if (cancelled) return
+        setNonGitChangedCount(res.files.length)
+        setNonGitHasBackup(res.hasBackup)
+        if (nonGitMode === 'copy' && res.files.length > 0 && workspace?.appliedCopyAt === undefined) {
+          setBlocked({ reason: 'unapplied_copy', changedFiles: res.files.length })
+        }
+      })
+      .catch(() => {
+        // ignore diff probe error on older broker
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [chat.chatId, cleaned, connection, deviceId, isNonWorktreeTask, nonGitMode, workspace?.appliedCopyAt])
 
   useEffect(() => {
     if (
@@ -226,12 +264,15 @@ export function useTaskArchiveFlow({
         const branchGone = result.headSha === null
         const remoteStatus = remoteStatusRef.current
         if (!branchGone && (!result.isAncestor || result.dirtyFiles > 0)) {
+          const isLocalGit = chat.workspace?.vcsKind === 'git-local'
           setBlocked({
             reason: 'not_merged',
             branch: worktreeBranch,
             baseBranch: worktreeBaseBranch,
             dirtyFiles: result.dirtyFiles,
             unpushedCommits: result.unpushedCommits,
+            hasRemote: !isLocalGit,
+            aheadOfBase: result.unpushedCommits,
             ...(remoteStatus?.pr !== undefined
               ? { prState: remoteStatus.pr.state, prUrl: remoteStatus.pr.url }
               : {}),
@@ -293,19 +334,9 @@ export function useTaskArchiveFlow({
               if (allowForceSubtasks) {
                 const forced = await archiveOne(true)
                 if (forced.archived) return { item, key, status: 'archived' as const }
-                return {
-                  item,
-                  key,
-                  status: 'blocked' as const,
-                  message: `分支 ${forced.blocked.branch} 尚未合并，归档被拒绝`,
-                }
+                return { item, key, status: 'blocked' as const, message: blockedSubtaskMessage(forced.blocked, true) }
               }
-              return {
-                item,
-                key,
-                status: 'blocked' as const,
-                message: `分支 ${first.blocked.branch} 存在未合并改动，请确认后强制归档或取消一并归档`,
-              }
+              return { item, key, status: 'blocked' as const, message: blockedSubtaskMessage(first.blocked, false) }
             } catch (err) {
               if (
                 err instanceof ConnectionError &&
@@ -319,19 +350,9 @@ export function useTaskArchiveFlow({
                   try {
                     const forced = await archiveOne(true)
                     if (forced.archived) return { item, key, status: 'archived' as const }
-                    return {
-                      item,
-                      key,
-                      status: 'blocked' as const,
-                      message: `分支 ${forced.blocked.branch} 尚未合并，归档被拒绝`,
-                    }
+                    return { item, key, status: 'blocked' as const, message: blockedSubtaskMessage(forced.blocked, true) }
                   } catch (retryErr) {
-                    return {
-                      item,
-                      key,
-                      status: 'error' as const,
-                      message: formatArchiveError(retryErr),
-                    }
+                    return { item, key, status: 'error' as const, message: formatArchiveError(retryErr) }
                   }
                 }
                 return {
@@ -403,7 +424,7 @@ export function useTaskArchiveFlow({
         }
       }
 
-      if (!isWorktreeTask) {
+      if (!isTask) {
         if (chat.closedAt === undefined) {
           await withTimeout(
             connection.closeChat(deviceId, chat.chatId),
@@ -435,10 +456,16 @@ export function useTaskArchiveFlow({
       }
 
       const skipCascade = !archiveSubtasks && remainingSubtasks.length > 0
+      const archiveOpts = {
+        ...(skipCascade ? { archiveSubtasks: false } : {}),
+        ...(keepBranch ? { keepBranch: true } : {}),
+        ...(rollbackChanges ? { rollbackChanges: true } : {}),
+      }
+      const effectiveForce = force || rollbackChanges
       const result = await withTimeout(
-        skipCascade
-          ? connection.archiveTask(deviceId, chat.chatId, force, { archiveSubtasks: false })
-          : connection.archiveTask(deviceId, chat.chatId, force),
+        Object.keys(archiveOpts).length > 0
+          ? connection.archiveTask(deviceId, chat.chatId, effectiveForce, archiveOpts)
+          : connection.archiveTask(deviceId, chat.chatId, effectiveForce),
         ARCHIVE_SUBMIT_TIMEOUT_MS,
         '归档请求超时',
       )
@@ -477,9 +504,101 @@ export function useTaskArchiveFlow({
     }
   }
 
+  const mergeLocalAndArchive = async (): Promise<void> => {
+    if (connection === null || submitting) return
+    setSubmitting(true)
+    setError(null)
+    try {
+      const res = await withTimeout(
+        connection.mergeTaskLocal(deviceId, {
+          chatId: chat.chatId,
+          strategy: 'ff-only',
+          autoArchive: true,
+        }),
+        ARCHIVE_SUBMIT_TIMEOUT_MS,
+        '本地合并并归档请求超时',
+      )
+      if (!mountedRef.current) return
+      if (!res.merged) {
+        setError(res.message ?? '本地合并未完成，请先解决分叉或工作区改动')
+        return
+      }
+      onArchived(
+        {
+          archived: true,
+          reason: 'merged',
+          cleanup: {
+            worktreeRemoved: true,
+            branchDeleted: true,
+            terminalsKilled: 0,
+            sharedByOthers: false,
+          },
+        },
+        { archivedSubtasks: archivedSubtaskRefs },
+      )
+    } catch (err) {
+      if (mountedRef.current) setError(formatArchiveError(err))
+    } finally {
+      if (mountedRef.current) setSubmitting(false)
+    }
+  }
+
+  const applyCopyAndArchive = async (): Promise<void> => {
+    if (connection === null || submitting) return
+    setSubmitting(true)
+    setError(null)
+    try {
+      const res = await withTimeout(
+        connection.taskApplyCopy(deviceId, {
+          chatId: chat.chatId,
+          overwriteConflicts: false,
+          autoArchive: true,
+        }),
+        ARCHIVE_SUBMIT_TIMEOUT_MS,
+        '回写主目录并归档超时',
+      )
+      if (!mountedRef.current) return
+      if (!res.applied) {
+        setError(
+          res.conflicts.length > 0
+            ? `回写存在 ${res.conflicts.length} 个主目录冲突文件（${res.conflicts.slice(0, 3).join(', ')}），请先在任务栏处理冲突。`
+            : '回写主目录未完成',
+        )
+        return
+      }
+      onArchived(
+        {
+          archived: true,
+          reason: 'completed',
+          cleanup: {
+            worktreeRemoved: false,
+            branchDeleted: false,
+            terminalsKilled: 0,
+            sharedByOthers: false,
+            copyRemoved: true,
+          },
+        },
+        { archivedSubtasks: archivedSubtaskRefs },
+      )
+    } catch (err) {
+      if (mountedRef.current) setError(formatArchiveError(err))
+    } finally {
+      if (mountedRef.current) setSubmitting(false)
+    }
+  }
+
   return {
     worktree,
+    isTask,
     isWorktreeTask,
+    isNonWorktreeTask,
+    nonGitMode,
+    nonGitChangedCount,
+    nonGitHasBackup,
+    rollbackChanges,
+    setRollbackChanges,
+    keepBranch,
+    setKeepBranch,
     cleaned,
     remoteMerged,
     checking,
@@ -510,5 +629,7 @@ export function useTaskArchiveFlow({
     riskySubtasks,
     willArchiveSubtasks,
     submitArchive,
+    mergeLocalAndArchive,
+    applyCopyAndArchive,
   }
 }

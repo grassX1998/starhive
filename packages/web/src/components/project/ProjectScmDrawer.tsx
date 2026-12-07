@@ -49,6 +49,14 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
   const [maxCiFixRounds, setMaxCiFixRounds] = useState(6)
   const [maxConflictRounds, setMaxConflictRounds] = useState(5)
 
+  const [isGitRepo, setIsGitRepo] = useState(true)
+  const [vcsKind, setVcsKind] = useState<'git-remote' | 'git-local' | 'git-empty' | 'non-git'>(
+    'git-remote',
+  )
+  const [defaultTaskMode, setDefaultTaskMode] = useState<'inplace' | 'copy'>('inplace')
+  const [gitInitBusy, setGitInitBusy] = useState(false)
+  const [reloadRev, setReloadRev] = useState(0)
+
   useEffect(() => {
     let active = true
     if (uiConnection === null || !online) {
@@ -66,6 +74,15 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
       .then(([projRes, accRes]) => {
         if (!active) return
         setDetected(projRes.detected)
+        setIsGitRepo(projRes.isGitRepo !== false)
+        setVcsKind(
+          projRes.vcsKind ??
+            (projRes.isGitRepo === false
+              ? 'non-git'
+              : projRes.detected.remotes.length > 0
+                ? 'git-remote'
+                : 'git-local'),
+        )
         setAccounts(accRes.accounts)
         setRemoteName(projRes.config.remoteName)
         setAccountId(projRes.config.accountId ?? '')
@@ -73,6 +90,7 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
         setDefaultBranch(projRes.config.defaultBranch ?? projRes.detected.defaultBranch ?? '')
         setWorktreeIncludeText((projRes.config.worktreeInclude ?? []).join('\n'))
         setSetupCommand(projRes.config.setupCommand ?? '')
+        setDefaultTaskMode(projRes.config.defaultTaskMode === 'copy' ? 'copy' : 'inplace')
         setCiMonitorEnabled(projRes.config.ciMonitorEnabled)
         const dd = projRes.config.deliveryDefaults
         setDeliveryPromptEnabled(dd?.deliveryPromptEnabled !== false)
@@ -91,7 +109,7 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
     return () => {
       active = false
     }
-  }, [deviceId, online, projectPath, uiConnection])
+  }, [deviceId, online, projectPath, uiConnection, reloadRev])
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
@@ -109,7 +127,8 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
       ...(trimmedBranch !== '' ? { defaultBranch: trimmedBranch } : {}),
       ...(patterns.length > 0 ? { worktreeInclude: patterns } : {}),
       ...(trimmedSetup !== '' ? { setupCommand: trimmedSetup } : {}),
-      ciMonitorEnabled,
+      ...(!isGitRepo ? { defaultTaskMode } : {}),
+      ciMonitorEnabled: isGitRepo && detected.remotes.length > 0 ? ciMonitorEnabled : false,
       deliveryDefaults: {
         deliveryPromptEnabled,
         defaultMergeMethod,
@@ -158,18 +177,48 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
             <p className="muted small">{PROJECT_SCM_UI.loading}</p>
           ) : (
             <>
-              <div className="scm-detect-box">
+              <div className="scm-detect-box" data-testid="project-settings-vcs-box">
                 <div className="scm-detect-head">
-                  <span className="small muted">{PROJECT_SCM_UI.detectedTitle}</span>
-                  {detected.defaultBranch !== undefined ? (
+                  <span className="small muted">
+                    {!isGitRepo ? '目录形态：非 Git 普通目录' : PROJECT_SCM_UI.detectedTitle}
+                  </span>
+                  {isGitRepo && detected.defaultBranch !== undefined ? (
                     <span className="scm-badge">
                       {PROJECT_SCM_UI.defaultBranchBadge(detected.defaultBranch)}
                     </span>
                   ) : null}
+                  {vcsKind === 'git-local' ? <span className="scm-badge">纯本地 Git</span> : null}
+                  {vcsKind === 'git-empty' ? <span className="scm-badge">空 Git 仓库</span> : null}
                 </div>
-                {detected.remotes.length === 0 ? (
+                {!isGitRepo ? (
+                  <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span className="muted small">
+                      当前目录未初始化 Git，支持主目录任务与受控副本模式；初始化后可解锁 Worktree 并行。
+                    </span>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={!canWrite || !online || gitInitBusy || uiConnection === null}
+                      data-testid="drawer-git-init-btn"
+                      onClick={() => {
+                        if (uiConnection === null) return
+                        setGitInitBusy(true)
+                        void uiConnection
+                          .projectGitInit(deviceId, { projectPath, createInitialCommit: true })
+                          .then(() => {
+                            props.onToast?.('已初始化 Git 仓库并创建初始提交')
+                            setReloadRev(v => v + 1)
+                          })
+                          .catch(err => setError(errorText(err)))
+                          .finally(() => setGitInitBusy(false))
+                      }}
+                    >
+                      {gitInitBusy ? '初始化中…' : '初始化 Git 仓库'}
+                    </button>
+                  </div>
+                ) : detected.remotes.length === 0 ? (
                   <p className="muted small" style={{ margin: '4px 0 0' }}>
-                    {PROJECT_SCM_UI.noRemotes}
+                    当前仓库未配置 Git remote（纯本地模式）。如需启用 PR 与 CI 托管，请先在仓库中添加 remote。
                   </p>
                 ) : (
                   <ul className="scm-remote-list">
@@ -184,10 +233,24 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
                 )}
               </div>
 
-              <div className="scm-form-grid">
+              {!isGitRepo ? (
                 <label className="scm-field">
-                  <span>{PROJECT_SCM_UI.remoteNameLabel}</span>
-                  {detected.remotes.length > 0 ? (
+                  <span>非 Git 默认 Task 隔离模式</span>
+                  <select
+                    className="input"
+                    value={defaultTaskMode}
+                    onChange={e => setDefaultTaskMode(e.target.value === 'copy' ? 'copy' : 'inplace')}
+                  >
+                    <option value="inplace">原地主目录执行（默认，带独占写锁与快照回滚）</option>
+                    <option value="copy">受控副本隔离（小中型目录 ≤ 2000 文件 / 200 MiB）</option>
+                  </select>
+                </label>
+              ) : null}
+
+              {isGitRepo && detected.remotes.length > 0 ? (
+                <div className="scm-form-grid">
+                  <label className="scm-field">
+                    <span>{PROJECT_SCM_UI.remoteNameLabel}</span>
                     <select
                       className="input"
                       value={remoteName}
@@ -202,15 +265,19 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
                         <option value={remoteName}>{remoteName}</option>
                       ) : null}
                     </select>
-                  ) : (
+                  </label>
+
+                  <label className="scm-field">
+                    <span>{PROJECT_SCM_UI.defaultBranchLabel}</span>
                     <input
                       className="input"
-                      value={remoteName}
-                      onChange={event => setRemoteName(event.target.value)}
+                      placeholder={PROJECT_SCM_UI.defaultBranchPlaceholder}
+                      value={defaultBranch}
+                      onChange={event => setDefaultBranch(event.target.value)}
                     />
-                  )}
-                </label>
-
+                  </label>
+                </div>
+              ) : isGitRepo ? (
                 <label className="scm-field">
                   <span>{PROJECT_SCM_UI.defaultBranchLabel}</span>
                   <input
@@ -220,56 +287,62 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
                     onChange={event => setDefaultBranch(event.target.value)}
                   />
                 </label>
-              </div>
+              ) : null}
 
-              <div className="scm-field">
-                <div className="scm-field-row">
-                  <span>{PROJECT_SCM_UI.accountLabel}</span>
-                  <button
-                    type="button"
-                    className="scm-link-btn"
-                    onClick={() => {
-                      props.onClose()
-                      props.onOpenScmSettings()
-                    }}
-                  >
-                    {PROJECT_SCM_UI.manageAccountsBtn}
-                  </button>
-                </div>
-                <select
-                  className="input"
-                  value={accountId}
-                  onChange={event => setAccountId(event.target.value)}
-                >
-                  <option value="">{PROJECT_SCM_UI.accountAutoMatch}</option>
-                  {accounts.map(acc => (
-                    <option key={acc.accountId} value={acc.accountId}>
-                      [{acc.provider}] {acc.name} ({acc.host}
-                      {acc.username !== undefined ? ` · @${acc.username}` : ''})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {isGitRepo && detected.remotes.length > 0 ? (
+                <>
+                  <div className="scm-field">
+                    <div className="scm-field-row">
+                      <span>{PROJECT_SCM_UI.accountLabel}</span>
+                      <button
+                        type="button"
+                        className="scm-link-btn"
+                        onClick={() => {
+                          props.onClose()
+                          props.onOpenScmSettings()
+                        }}
+                      >
+                        {PROJECT_SCM_UI.manageAccountsBtn}
+                      </button>
+                    </div>
+                    <select
+                      className="input"
+                      value={accountId}
+                      onChange={event => setAccountId(event.target.value)}
+                    >
+                      <option value="">{PROJECT_SCM_UI.accountAutoMatch}</option>
+                      {accounts.map(acc => (
+                        <option key={acc.accountId} value={acc.accountId}>
+                          [{acc.provider}] {acc.name} ({acc.host}
+                          {acc.username !== undefined ? ` · @${acc.username}` : ''})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-              <label className="scm-check">
-                <input
-                  type="checkbox"
-                  checked={preferHttpsWithToken}
-                  onChange={event => setPreferHttpsWithToken(event.target.checked)}
-                />
-                <span className="small">{PROJECT_SCM_UI.preferHttpsLabel}</span>
-              </label>
+                  <label className="scm-check">
+                    <input
+                      type="checkbox"
+                      checked={preferHttpsWithToken}
+                      onChange={event => setPreferHttpsWithToken(event.target.checked)}
+                    />
+                    <span className="small">{PROJECT_SCM_UI.preferHttpsLabel}</span>
+                  </label>
+                </>
+              ) : null}
 
-              <label className="scm-field">
-                <span>{PROJECT_SCM_UI.worktreeIncludeLabel}</span>
-                <textarea
-                  className="input mono"
-                  rows={3}
-                  placeholder={PROJECT_SCM_UI.worktreeIncludePlaceholder}
-                  value={worktreeIncludeText}
-                  onChange={event => setWorktreeIncludeText(event.target.value)}
-                />
-              </label>
+              {isGitRepo ? (
+                <label className="scm-field">
+                  <span>{PROJECT_SCM_UI.worktreeIncludeLabel}</span>
+                  <textarea
+                    className="input mono"
+                    rows={3}
+                    placeholder={PROJECT_SCM_UI.worktreeIncludePlaceholder}
+                    value={worktreeIncludeText}
+                    onChange={event => setWorktreeIncludeText(event.target.value)}
+                  />
+                </label>
+              ) : null}
 
               <label className="scm-field">
                 <span>{PROJECT_SCM_UI.setupCommandLabel}</span>
@@ -281,87 +354,91 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
                 />
               </label>
 
-              <label className="scm-check">
-                <input
-                  type="checkbox"
-                  checked={ciMonitorEnabled}
-                  onChange={event => setCiMonitorEnabled(event.target.checked)}
-                />
-                <span className="small">{PROJECT_SCM_UI.ciMonitorLabel}</span>
-              </label>
+              {isGitRepo && detected.remotes.length > 0 ? (
+                <>
+                  <label className="scm-check">
+                    <input
+                      type="checkbox"
+                      checked={ciMonitorEnabled}
+                      onChange={event => setCiMonitorEnabled(event.target.checked)}
+                    />
+                    <span className="small">{PROJECT_SCM_UI.ciMonitorLabel}</span>
+                  </label>
 
-              <div className="scm-detect-box" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <span className="small muted">{PROJECT_SCM_UI.deliverySectionTitle}</span>
-                <label className="scm-check">
-                  <input
-                    type="checkbox"
-                    checked={deliveryPromptEnabled}
-                    onChange={event => setDeliveryPromptEnabled(event.target.checked)}
-                  />
-                  <span className="small">{PROJECT_SCM_UI.deliveryPromptLabel}</span>
-                </label>
-                <div className="scm-form-grid">
-                  <label className="scm-field">
-                    <span>{PROJECT_SCM_UI.defaultMergeMethodLabel}</span>
-                    <select
-                      className="input"
-                      value={defaultMergeMethod}
-                      onChange={event =>
-                        setDefaultMergeMethod(event.target.value as 'squash' | 'merge' | 'rebase')
-                      }
-                    >
-                      <option value="squash">{PROJECT_SCM_UI.mergeMethodSquash}</option>
-                      <option value="merge">{PROJECT_SCM_UI.mergeMethodMerge}</option>
-                      <option value="rebase">{PROJECT_SCM_UI.mergeMethodRebase}</option>
-                    </select>
-                  </label>
-                  <label className="scm-field">
-                    <span>{PROJECT_SCM_UI.conflictStrategyLabel}</span>
-                    <select
-                      className="input"
-                      value={conflictStrategy}
-                      onChange={event =>
-                        setConflictStrategy(event.target.value as 'merge' | 'rebase')
-                      }
-                    >
-                      <option value="merge">{PROJECT_SCM_UI.conflictStrategyMerge}</option>
-                      <option value="rebase">{PROJECT_SCM_UI.conflictStrategyRebase}</option>
-                    </select>
-                  </label>
-                </div>
-                <label className="scm-check">
-                  <input
-                    type="checkbox"
-                    checked={allowBrokerFallbackMerge}
-                    onChange={event => setAllowBrokerFallbackMerge(event.target.checked)}
-                  />
-                  <span className="small">{PROJECT_SCM_UI.allowFallbackMergeLabel}</span>
-                </label>
-                <div className="scm-form-grid">
-                  <label className="scm-field">
-                    <span>{PROJECT_SCM_UI.maxCiFixRoundsLabel}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={10}
-                      className="input"
-                      value={maxCiFixRounds}
-                      onChange={event => setMaxCiFixRounds(Number(event.target.value) || 0)}
-                    />
-                  </label>
-                  <label className="scm-field">
-                    <span>{PROJECT_SCM_UI.maxConflictRoundsLabel}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={10}
-                      className="input"
-                      value={maxConflictRounds}
-                      onChange={event => setMaxConflictRounds(Number(event.target.value) || 0)}
-                    />
-                  </label>
-                </div>
-              </div>
+                  <div className="scm-detect-box" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <span className="small muted">{PROJECT_SCM_UI.deliverySectionTitle}</span>
+                    <label className="scm-check">
+                      <input
+                        type="checkbox"
+                        checked={deliveryPromptEnabled}
+                        onChange={event => setDeliveryPromptEnabled(event.target.checked)}
+                      />
+                      <span className="small">{PROJECT_SCM_UI.deliveryPromptLabel}</span>
+                    </label>
+                    <div className="scm-form-grid">
+                      <label className="scm-field">
+                        <span>{PROJECT_SCM_UI.defaultMergeMethodLabel}</span>
+                        <select
+                          className="input"
+                          value={defaultMergeMethod}
+                          onChange={event =>
+                            setDefaultMergeMethod(event.target.value as 'squash' | 'merge' | 'rebase')
+                          }
+                        >
+                          <option value="squash">{PROJECT_SCM_UI.mergeMethodSquash}</option>
+                          <option value="merge">{PROJECT_SCM_UI.mergeMethodMerge}</option>
+                          <option value="rebase">{PROJECT_SCM_UI.mergeMethodRebase}</option>
+                        </select>
+                      </label>
+                      <label className="scm-field">
+                        <span>{PROJECT_SCM_UI.conflictStrategyLabel}</span>
+                        <select
+                          className="input"
+                          value={conflictStrategy}
+                          onChange={event =>
+                            setConflictStrategy(event.target.value as 'merge' | 'rebase')
+                          }
+                        >
+                          <option value="merge">{PROJECT_SCM_UI.conflictStrategyMerge}</option>
+                          <option value="rebase">{PROJECT_SCM_UI.conflictStrategyRebase}</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label className="scm-check">
+                      <input
+                        type="checkbox"
+                        checked={allowBrokerFallbackMerge}
+                        onChange={event => setAllowBrokerFallbackMerge(event.target.checked)}
+                      />
+                      <span className="small">{PROJECT_SCM_UI.allowFallbackMergeLabel}</span>
+                    </label>
+                    <div className="scm-form-grid">
+                      <label className="scm-field">
+                        <span>{PROJECT_SCM_UI.maxCiFixRoundsLabel}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10}
+                          className="input"
+                          value={maxCiFixRounds}
+                          onChange={event => setMaxCiFixRounds(Number(event.target.value) || 0)}
+                        />
+                      </label>
+                      <label className="scm-field">
+                        <span>{PROJECT_SCM_UI.maxConflictRoundsLabel}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10}
+                          className="input"
+                          value={maxConflictRounds}
+                          onChange={event => setMaxConflictRounds(Number(event.target.value) || 0)}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </>
+              ) : null}
             </>
           )}
         </div>

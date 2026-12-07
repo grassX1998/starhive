@@ -83,9 +83,9 @@ describe('项目布局持久化', () => {
       }
     })
 
-    // 初始位于项目本身时直接展示 Project Host Agent；点击侧栏「旧会话」切入该会话。
-    expect(screen.getByTestId('project-host-agent-view')).toBeInTheDocument()
-    expect(screen.queryByTestId('open-host-agent-btn')).toBeNull()
+    // 初始位于项目本身时展示新建任务草稿与前往本机 Host 入口；点击侧栏「旧会话」切入该会话。
+    expect(screen.queryByTestId('project-host-agent-view')).toBeNull()
+    expect(screen.getByTestId('chat-column-open-device-host')).toBeInTheDocument()
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
     fireEvent.click(within(sidebar).getByText('旧会话'))
     await waitFor(() =>
@@ -128,13 +128,13 @@ describe('项目布局持久化', () => {
     const stored = JSON.parse(window.localStorage.getItem(workspaceStorageKey(key)) ?? '{}')
     expect(stored.activeChatId).toBe(newChatId)
 
-    // 点击侧栏项目行回到 Project Host Agent；再次点「+」进入草稿后点击项目行也可退出回到 Project Host Agent。
+    // 点击侧栏项目行回到项目新建草稿视图；点击设备行进入单机 Device Host Agent 工作区。
     fireEvent.click(within(sidebar).getByRole('treeitem', { name: /^starhive/ }))
-    await waitFor(() => expect(screen.getByTestId('project-host-agent-view')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('chat-column-open-device-host')).toBeInTheDocument())
     fireEvent.click(within(sidebar).getByRole('button', { name: '在 starhive 中新建对话' }))
     expect(screen.getByText('新建并行任务（延迟创建）')).toBeInTheDocument()
     fireEvent.click(within(sidebar).getByRole('treeitem', { name: /^starhive/ }))
-    await waitFor(() => expect(screen.getByTestId('project-host-agent-view')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('chat-column-open-device-host')).toBeInTheDocument())
     fireEvent.click(within(sidebar).getByRole('treeitem', { name: /^alpha/ }))
     await waitFor(() => expect(screen.getByTestId('device-host-agent-view')).toBeInTheDocument())
   })

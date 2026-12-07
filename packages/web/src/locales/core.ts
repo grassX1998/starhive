@@ -242,8 +242,34 @@ export function deviceStatusText(
   return `离线 · ${relativeTime(device.lastSeenAt, now)}`
 }
 
-export function apiErrorText(status: number, code: string | undefined): string {
-  if (status === 401 || code === 'UNAUTHORIZED') return '登录已过期，请重新输入访问令牌。'
+const INTERNAL_API_ERROR_RE =
+  /^(?:request failed:|network request failed|unexpected .+ response|invalid JSON in )/i
+
+function sanitizeErrorDetail(detail: string | undefined): string | undefined {
+  if (detail === undefined) return undefined
+  const firstLine = detail.split(/\r?\n/, 1)[0]?.replace(/\s+/g, ' ').trim() ?? ''
+  if (firstLine === '' || INTERNAL_API_ERROR_RE.test(firstLine)) return undefined
+  return firstLine.length > 160 ? `${firstLine.slice(0, 159)}…` : firstLine
+}
+
+function containsCjk(text: string): boolean {
+  return /[\u4e00-\u9fff]/.test(text)
+}
+
+export function apiErrorText(
+  status: number,
+  code: string | undefined,
+  detail?: string,
+): string {
+  const safeDetail = sanitizeErrorDetail(detail)
+  if (status === 401) return '登录已过期，请重新输入访问令牌。'
+  if (status === 403 || code === 'FORBIDDEN') {
+    if (safeDetail !== undefined) {
+      return containsCjk(safeDetail) ? safeDetail : `请求被拒绝：${safeDetail}`
+    }
+    return '当前没有权限执行此操作。'
+  }
+  if (code === 'UNAUTHORIZED') return '登录已过期，请重新输入访问令牌。'
   if (code === 'BROKER_DISCONNECTED') return '设备离线，恢复后再试。'
   if (code === 'BROKER_UPDATING') return '设备正在更新，稍后再试。'
   if (code === 'SERVICE_UNAVAILABLE' || status === 503) return 'starhive 正在更新，稍后再试。'
@@ -252,7 +278,18 @@ export function apiErrorText(status: number, code: string | undefined): string {
   if (code === 'TIMEOUT') return '操作超时，请稍后再试。'
   if (code === 'PROTOCOL_UNSUPPORTED') return 'starhive 版本不兼容，请更新后再试。'
   if (code === 'UNSUPPORTED_BY_DEVICE') return '这台设备需要更新，更新后再试。'
+  if (status === 413) return '提交的内容过大，请精简后重试。'
+  if (status === 429) return '请求过于频繁，请稍后再试。'
+  if (status === 400 || code === 'BAD_REQUEST') {
+    if (safeDetail !== undefined) {
+      return containsCjk(safeDetail) ? safeDetail : `请求参数有误：${safeDetail}`
+    }
+    return '请求参数有误，请检查后重试。'
+  }
   if (status >= 500) return 'starhive 服务暂时不可用，稍后再试。'
+  if (safeDetail !== undefined) {
+    return containsCjk(safeDetail) ? safeDetail : `操作没有成功：${safeDetail}`
+  }
   return '操作没有成功，请稍后再试。'
 }
 

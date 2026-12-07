@@ -430,15 +430,26 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
         }
         const chunks: Buffer[] = []
         let total = 0
+        let aborted = false
+        req.on('error', () => {
+          aborted = true
+        })
         req.on('data', (chunk: Buffer) => {
+          if (aborted) return
           total += chunk.length
           if (total > MAX_BODY_BYTES) {
+            aborted = true
+            if (!res.headersSent) {
+              res.writeHead(413, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ ok: false, error: 'request body too large' }))
+            }
             req.destroy()
             return
           }
           chunks.push(chunk)
         })
         req.on('end', () => {
+          if (aborted) return
           void (async () => {
             try {
               const raw = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
@@ -468,6 +479,9 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
         const listenTarget = isPipe ? { path: socketPath, exclusive: true } : socketPath
         srv.listen(listenTarget, () => {
           srv.off('error', rejectPromise)
+          srv.on('error', err => {
+            logger.warn(`task bridge server error: ${err.message}`)
+          })
           resolvePromise()
         })
       })
@@ -488,7 +502,9 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
     const srv = server
     server = null
     if (srv !== null) {
-      await new Promise<void>(resolvePromise => srv.close(() => resolvePromise()))
+      const closed = new Promise<void>(resolvePromise => srv.close(() => resolvePromise()))
+      srv.closeAllConnections?.()
+      await closed
     }
     if (!isNamedPipePath(socketPath)) {
       await rm(socketPath, { force: true }).catch(() => undefined)
