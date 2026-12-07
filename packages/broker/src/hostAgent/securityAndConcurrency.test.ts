@@ -379,14 +379,30 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
 
     // 2. turnRunner recalculates memoryBytes & compressedSpans after update_memory & compress_history
     let step = 0
+    const toolErrors: string[] = []
+    let turnIndex = 0
     const manager = new HostAgentManager({
       brokerRoot: root,
       getChat: () => null,
       listManagedProjects: () => ['/workspace/app-a'],
       listLlmModels: () => [],
       resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
-      publishEvent: () => true,
+      publishEvent: body => {
+        if (body.event.type === 'tool_end' && body.event.isError) {
+          toolErrors.push(body.event.outputText)
+        }
+        return true
+      },
       streamImpl: async () => {
+        if (turnIndex === 0) {
+          turnIndex = 1
+          return {
+            text: '首轮完成。',
+            toolCalls: [],
+            stopReason: 'end_turn',
+            usage: { inputTokens: 50, outputTokens: 10 },
+          }
+        }
         step += 1
         if (step === 1) {
           return {
@@ -399,10 +415,22 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
                 rawInputJson: '{"content":"永远保留单元测试"}',
               },
               {
+                callId: 'c-cmp-future',
+                name: 'compress_history',
+                input: { startSeq: 1, endSeq: 999, summary: '非法未来区间' },
+                rawInputJson: '{"startSeq":1,"endSeq":999,"summary":"非法未来区间"}',
+              },
+              {
+                callId: 'c-cmp-self',
+                name: 'compress_history',
+                input: { startSeq: 1, endSeq: 3, summary: '非法包含当前轮' },
+                rawInputJson: '{"startSeq":1,"endSeq":3,"summary":"非法包含当前轮"}',
+              },
+              {
                 callId: 'c-cmp',
                 name: 'compress_history',
-                input: { startSeq: 1, endSeq: 1, summary: '阶段摘要' },
-                rawInputJson: '{"startSeq":1,"endSeq":1,"summary":"阶段摘要"}',
+                input: { startSeq: 1, endSeq: 2, summary: '阶段摘要' },
+                rawInputJson: '{"startSeq":1,"endSeq":2,"summary":"阶段摘要"}',
               },
             ],
             stopReason: 'tool_use',
@@ -418,10 +446,12 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       },
     })
 
+    await manager.sendUserMessageAndWait(scope, '第一轮历史消息')
     await manager.sendUserMessageAndWait(scope, '记住规则并压缩')
     const agent = await manager.getAgent(scope)
     expect(agent.summary.compression.memoryBytes).toBe(Buffer.byteLength('永远保留单元测试', 'utf8'))
     expect(agent.summary.compression.compressedSpans).toBe(1)
+    expect(toolErrors.filter(e => e.includes('严格小于当前轮序号')).length).toBe(2)
     manager.stop()
   })
 })

@@ -1,0 +1,647 @@
+import type {
+  ChatAttachment,
+  HostAgentTaskRef,
+  HostAgentTranscriptEntry,
+  HostAgentUsage,
+} from '@starhive/protocol'
+import { useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
+
+import { basename, CHAT_UI } from '../../copy'
+import { Icon } from '../../icons'
+import { copyTextToClipboard } from '../../lib/clipboard'
+import { formatTokenCount } from '../chat/formatTokens'
+import { MarkdownView } from '../chat/MarkdownView'
+import { ReasoningBlock } from '../chat/ReasoningBlock'
+import { MessageTime } from '../chat/UserMessage'
+import { ActivityStrip, type SystemEventEntry } from './ActivityStrip'
+import { HostAgentRetryNotice } from './HostAgentRetryNotice'
+import {
+  extractArchivedTaskIds,
+  HostAgentDelegationCards,
+  partitionHostTools,
+} from './HostAgentToolCalls'
+import styles from './HostAgentView.module.css'
+import {
+  fromLiveTools,
+  fromRecordedTools,
+  HostToolWorkBlock,
+} from './HostToolWorkBlock'
+import type { ActiveToolStatus, HostAgentRetryStatus } from './useHostAgentSession'
+
+type GroupedTranscriptBlock =
+  | { kind: 'entry'; entry: Exclude<HostAgentTranscriptEntry, SystemEventEntry> }
+  | { kind: 'activities'; key: number; events: SystemEventEntry[] }
+
+function groupTranscriptEntries(
+  entries: readonly HostAgentTranscriptEntry[],
+): GroupedTranscriptBlock[] {
+  const blocks: GroupedTranscriptBlock[] = []
+  for (const entry of entries) {
+    if (entry.kind === 'system_event') {
+      const prev = blocks[blocks.length - 1]
+      if (prev !== undefined && prev.kind === 'activities') {
+        prev.events.push(entry)
+      } else {
+        blocks.push({ kind: 'activities', key: entry.seq, events: [entry] })
+      }
+    } else {
+      blocks.push({ kind: 'entry', entry })
+    }
+  }
+  return blocks
+}
+
+function useRelativeClock(entries: readonly HostAgentTranscriptEntry[]): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (entries.length === 0) return
+    const latest = entries[entries.length - 1]
+    const parsed = latest ? Date.parse(latest.at) : NaN
+    const ageMs = Number.isNaN(parsed) ? 60_000 : Math.max(0, Date.now() - parsed)
+    const delay = ageMs < 60_000 ? 1_000 : ageMs < 3_600_000 ? 30_000 : 60_000
+    const timer = setTimeout(() => setNow(Date.now()), delay)
+    return () => clearTimeout(timer)
+  }, [entries, now])
+  return now
+}
+
+function formatUsageBadge(usage: HostAgentUsage | undefined): string | null {
+  if (!usage) return null
+  if (usage.inputTokens === 0 && usage.outputTokens === 0) return null
+  const base = `↑${formatTokenCount(usage.inputTokens)} ↓${formatTokenCount(usage.outputTokens)}`
+  if (usage.cacheReadTokens && usage.cacheReadTokens > 0) {
+    const denom = usage.inputTokens + usage.cacheReadTokens + (usage.cacheWriteTokens ?? 0)
+    const pct = denom > 0 ? Math.round((usage.cacheReadTokens / denom) * 100) : 0
+    return pct > 0 ? `${base} · 缓存 ${pct}%` : base
+  }
+  return base
+}
+
+function HostUserImage({
+  attachment,
+  loadImage,
+  onPreview,
+}: {
+  attachment: ChatAttachment
+  loadImage?: (path: string, mimeType: string) => Promise<string>
+  onPreview: (url: string, path: string) => void
+}): ReactNode {
+  const [url, setUrl] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  const name = attachment.path.split('/').pop() ?? attachment.path
+
+  useEffect(() => {
+    if (!loadImage) return
+    let alive = true
+    setFailed(false)
+    loadImage(attachment.path, attachment.mimeType ?? 'image/png').then(
+      next => {
+        if (alive) setUrl(next)
+      },
+      () => {
+        if (alive) setFailed(true)
+      },
+    )
+    return () => {
+      alive = false
+    }
+  }, [attachment.path, attachment.mimeType, loadImage])
+
+  if (url === null) {
+    return (
+      <span
+        className={`cimage${failed ? ' error' : ' uploading'}`}
+        title={failed ? `${CHAT_UI.imageLoadFailed}：${attachment.path}` : attachment.path}
+      >
+        <Icon name="image" />
+      </span>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      className="cimage clickable"
+      title={`预览原图：${attachment.path}`}
+      onClick={() => onPreview(url, attachment.path)}
+    >
+      <img src={url} alt={name} />
+    </button>
+  )
+}
+
+const PROJECT_QUICK_PROMPTS = [
+  '帮我看一下当前项目的状态',
+  '梳理待拍板决策与自动化提案',
+  '汇报所有活跃任务的最新进度',
+] as const
+
+const DEVICE_QUICK_PROMPTS = [
+  '汇总当前设备全部托管项目态势',
+  '检查哪些项目有阻塞待拍板或待审提案',
+  '查看所有启用中的定时巡检任务',
+] as const
+
+export interface HostAgentMessageListProps {
+  title: string
+  scopeKind: 'device' | 'project'
+  baseDir?: string
+  online: boolean
+  hostname?: string
+  deviceId: string
+  unsupported: boolean
+  loading: boolean
+  errorMsg: string | null
+  hasMore: boolean
+  loadingOlder: boolean
+  entries: readonly HostAgentTranscriptEntry[]
+  isRunning: boolean
+  ready?: boolean
+  streamingText: string
+  streamingReasoning: string
+  retryStatus?: HostAgentRetryStatus | null
+  liveTools: readonly ActiveToolStatus[]
+  olderSentinelRef: RefObject<HTMLDivElement>
+  onTriggerLoadOlder: () => void
+  loadImage?: (path: string, mimeType: string) => Promise<string>
+  onQuickPrompt?: (text: string) => void
+  onRetryLast?: () => void
+  onRetryFailedTurn?: () => void
+  retryingFailedTurn?: boolean
+  retryFailedTurnError?: string | null
+  onDismissError?: () => void
+  onOpenUpdates?: () => void
+  onOpenFile?: (path: string, line?: number) => void
+  onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onOpenProject?: (projectPath: string, nodeId?: string) => void
+  onInspectProposal?: (proposalId: string) => void
+  /** 当前仍活跃的任务 chatId 集合（状态板已加载时传入，用于过滤已归档任务的快捷回复 chip）。 */
+  activeTaskIds?: ReadonlySet<string>
+  highlightedSeq?: number | null
+  onReplyToEntry?: (entry: HostAgentTranscriptEntry, taskRef?: HostAgentTaskRef) => void
+  onJumpToSeq?: (seq: number) => void
+}
+
+export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNode {
+  const groupedBlocks = useMemo(() => groupTranscriptEntries(props.entries), [props.entries])
+  const now = useRelativeClock(props.entries)
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  const [lightbox, setLightbox] = useState<{ url: string; path: string } | null>(null)
+
+  useEffect(() => {
+    if (lightbox === null) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setLightbox(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [lightbox])
+
+  const handleCopy = (key: string, text: string): void => {
+    void copyTextToClipboard(text)
+    setCopiedKey(key)
+    window.setTimeout(() => {
+      setCopiedKey(cur => (cur === key ? null : cur))
+    }, 1400)
+  }
+
+  const handlePreviewImage = (url: string, path: string): void => {
+    if (props.onOpenFile !== undefined) {
+      props.onOpenFile(path)
+      return
+    }
+    setLightbox({ url, path })
+  }
+
+  const openTaskById =
+    props.onOpenTask !== undefined && props.baseDir !== undefined
+      ? (cid: string) => props.onOpenTask?.(cid, props.baseDir!)
+      : undefined
+  const openDelegationTask =
+    props.onOpenTask !== undefined
+      ? (target: { chatId: string; projectPath?: string }) =>
+          props.onOpenTask?.(target.chatId, target.projectPath ?? props.baseDir ?? '')
+      : undefined
+
+  if (!props.online) {
+    return (
+      <div className={styles.empty}>
+        <div className={styles.emptyTitle}>设备离线</div>
+        <div className={styles.emptyHint}>
+          {props.hostname ?? props.deviceId} 当前离线，恢复连接后即可与 Host Agent 对话。
+        </div>
+      </div>
+    )
+  }
+
+  if (props.unsupported) {
+    return (
+      <div className={styles.empty}>
+        <div className={styles.emptyTitle}>需要升级设备版本</div>
+        <div className={styles.emptyHint}>
+          当前设备的 broker 尚未支持 Host Agent（hostAgent.v1），升级后即可直接对话编排任务。
+        </div>
+        {props.onOpenUpdates ? (
+          <div className={styles.emptyActions}>
+            <button type="button" className={styles.btn} onClick={props.onOpenUpdates}>
+              查看版本与更新
+            </button>
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
+  const lastEntrySeq = props.entries[props.entries.length - 1]?.seq
+  const quickPrompts = props.scopeKind === 'device' ? DEVICE_QUICK_PROMPTS : PROJECT_QUICK_PROMPTS
+  const liveNormalizedTools = fromLiveTools(props.liveTools)
+  const { delegationTools: liveDelegationTools, regularTools: liveRegularTools } =
+    partitionHostTools(liveNormalizedTools)
+  const hasStreaming =
+    props.isRunning ||
+    props.streamingText.length > 0 ||
+    props.streamingReasoning.length > 0 ||
+    liveNormalizedTools.length > 0
+
+  return (
+    <div className="cmessages" role="log" aria-live="polite">
+      {props.hasMore ? (
+        <div ref={props.olderSentinelRef} className={styles.historyBar}>
+          <button
+            type="button"
+            className={styles.historyBtn}
+            disabled={props.loadingOlder}
+            onClick={props.onTriggerLoadOlder}
+          >
+            {props.loadingOlder ? '正在加载更早历史…' : '向上滚动或点击加载更早历史'}
+          </button>
+        </div>
+      ) : null}
+
+      {props.errorMsg ? (
+        <div className={styles.msgError} role="alert">
+          <div className={styles.msgErrorBody}>{props.errorMsg}</div>
+          <div className={styles.msgErrorActions}>
+            {props.onRetryLast !== undefined ? (
+              <button type="button" className="btn sm" onClick={props.onRetryLast}>
+                重试上一条
+              </button>
+            ) : null}
+            {props.onDismissError !== undefined ? (
+              <button type="button" className="btn sm ghost" onClick={props.onDismissError}>
+                关闭
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {props.loading && props.entries.length === 0 ? (
+        <div className={styles.empty}>
+          <span className="spin" aria-hidden="true" />
+          <div className={styles.emptyHint}>正在连接 Host Agent…</div>
+        </div>
+      ) : null}
+
+      {!props.loading && props.entries.length === 0 && !hasStreaming ? (
+        <div className={styles.empty}>
+          <Icon name="agent" />
+          <div className={styles.emptyTitle}>{props.title}</div>
+          <div className={styles.emptyHint}>
+            {props.scopeKind === 'device'
+              ? '当前设备的 Host Agent，可直接统筹跨项目任务、查看进度或委派指令。'
+              : '当前项目的 Host Agent，可直接派发隔离任务、汇总阻塞决策与巡检提案。'}
+          </div>
+          {props.onQuickPrompt !== undefined ? (
+            <div className={styles.quickPrompts}>
+              {quickPrompts.map(prompt => (
+                <button
+                  key={prompt}
+                  type="button"
+                  className={styles.quickChip}
+                  onClick={() => props.onQuickPrompt?.(prompt)}
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {groupedBlocks.map(block => {
+        if (block.kind === 'activities') {
+          return (
+            <ActivityStrip
+              key={`act-${block.key}`}
+              events={block.events}
+              {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
+            />
+          )
+        }
+        const entry = block.entry
+        const isHighlighted = props.highlightedSeq === entry.seq
+        if (entry.kind === 'user') {
+          const imgs = (entry.attachments ?? []).filter(a => a.kind === 'image')
+          const copyId = `u-${entry.seq}`
+          return (
+            <div
+              key={entry.seq}
+              data-entry-seq={entry.seq}
+              className={`cmsg user${isHighlighted ? ` ${styles.entryHighlighted}` : ''}`}
+            >
+              {entry.replyTo !== undefined ? (
+                <button
+                  type="button"
+                  className={styles.quoteBlock}
+                  data-testid={`host-quote-ref-${entry.seq}`}
+                  title={`点击定位原消息 #${entry.replyTo.replyToSeq}`}
+                  onClick={() => props.onJumpToSeq?.(entry.replyTo!.replyToSeq)}
+                >
+                  <span className={styles.quoteHead}>
+                    <span>↩ 回复 #{entry.replyTo.replyToSeq}</span>
+                    {entry.replyTo.taskRef !== undefined ? (
+                      <span className={styles.quoteTaskPill}>
+                        {entry.replyTo.taskRef.deviceHostname !== undefined || entry.replyTo.taskRef.deviceId !== undefined
+                          ? `[${entry.replyTo.taskRef.deviceHostname ?? entry.replyTo.taskRef.deviceId}] `
+                          : ''}
+                        {basename(entry.replyTo.taskRef.projectPath)} · {entry.replyTo.taskRef.title}
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className={styles.quoteExcerpt}>{entry.replyTo.quotedExcerpt}</span>
+                </button>
+              ) : null}
+              {imgs.length > 0 ? (
+                <div className="cimages">
+                  {imgs.map((att, idx) => (
+                    <HostUserImage
+                      key={`${att.path}-${idx}`}
+                      attachment={att}
+                      {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
+                      onPreview={handlePreviewImage}
+                    />
+                  ))}
+                </div>
+              ) : null}
+              {entry.text.trim().length > 0 ? (
+                <div className="cbubble">{entry.text}</div>
+              ) : null}
+              <div className={styles.msgFootUser}>
+                <MessageTime at={entry.at} now={now} />
+                {entry.text.trim().length > 0 ? (
+                  <button
+                    type="button"
+                    className={styles.msgActionBtn}
+                    onClick={() => handleCopy(copyId, entry.text)}
+                  >
+                    {copiedKey === copyId ? '已复制' : '复制'}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          )
+        }
+        if (entry.kind === 'error') {
+          const showRetry =
+            entry.seq === lastEntrySeq && !props.isRunning && props.onRetryFailedTurn !== undefined
+          return (
+            <div
+              key={entry.seq}
+              className={styles.msgError}
+              data-testid={`host-agent-error-${entry.seq}`}
+            >
+              <div className={styles.msgErrorBody}>{entry.message}</div>
+              {showRetry ? (
+                <div className={styles.errorActions}>
+                  <button
+                    type="button"
+                    className={styles.btn}
+                    disabled={props.ready === false || props.retryingFailedTurn === true}
+                    onClick={props.onRetryFailedTurn}
+                  >
+                    {props.retryingFailedTurn ? '重试中…' : '重试'}
+                  </button>
+                  {props.retryFailedTurnError ? (
+                    <span className={styles.errorHint}>{props.retryFailedTurnError}</span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          )
+        }
+
+        const recordedTools = fromRecordedTools(entry.toolCalls)
+        const { delegationTools, regularTools } = partitionHostTools(recordedTools)
+        const hasReasoning = entry.reasoning !== undefined && entry.reasoning.trim().length > 0
+        const hasRegularTools = regularTools.length > 0
+        const usageText = formatUsageBadge(entry.usage)
+        const copyId = `a-${entry.seq}`
+
+        const workSection =
+          hasReasoning && hasRegularTools ? (
+            <div className="cwork">
+              <ReasoningBlock text={entry.reasoning!} draft={false} />
+              <HostToolWorkBlock
+                tools={regularTools}
+                {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
+                {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
+                {...(props.onInspectProposal !== undefined
+                  ? { onInspectProposal: props.onInspectProposal }
+                  : {})}
+              />
+            </div>
+          ) : hasReasoning ? (
+            <ReasoningBlock text={entry.reasoning!} draft={false} />
+          ) : hasRegularTools ? (
+            <HostToolWorkBlock
+              tools={regularTools}
+              {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
+              {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
+              {...(props.onInspectProposal !== undefined
+                ? { onInspectProposal: props.onInspectProposal }
+                : {})}
+            />
+          ) : null
+
+        const archivedInEntry = extractArchivedTaskIds(recordedTools)
+        const relatedTasks = (entry.relatedTasks ?? []).filter(
+          ref =>
+            !archivedInEntry.has(ref.chatId) &&
+            (props.activeTaskIds === undefined || props.activeTaskIds.has(ref.chatId)),
+        )
+        return (
+          <div
+            key={entry.seq}
+            data-entry-seq={entry.seq}
+            className={`cmsg assistant ${styles.msgAssistant}${isHighlighted ? ` ${styles.entryHighlighted}` : ''}`}
+          >
+            {workSection !== null ? <div className={styles.workWrap}>{workSection}</div> : null}
+            {delegationTools.length > 0 ? (
+              <HostAgentDelegationCards
+                tools={delegationTools}
+                {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+                {...(openDelegationTask !== undefined ? { onOpenTask: openDelegationTask } : {})}
+                {...(props.onOpenProject !== undefined
+                  ? { onOpenProject: props.onOpenProject }
+                  : {})}
+              />
+            ) : null}
+            <MarkdownView
+              text={entry.text} imageCacheScope={props.deviceId}
+              {...(props.baseDir !== undefined ? { baseDir: props.baseDir } : {})}
+              {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+              {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
+            />
+            {relatedTasks.length > 0 ? (
+              <div className={styles.relatedTasksBar}>
+                {relatedTasks.map(ref => (
+                  <span key={ref.chatId} className={styles.relatedTaskChip}>
+                    {ref.deviceHostname !== undefined || ref.deviceId !== undefined ? (
+                      <span className={styles.remoteBadge}>[{ref.deviceHostname ?? ref.deviceId}]</span>
+                    ) : null}
+                    <span className={styles.relatedTaskProj}>{basename(ref.projectPath)}</span>
+                    <span className={styles.relatedTaskTitle} title={ref.title}>
+                      {ref.title}
+                    </span>
+                    {props.onReplyToEntry !== undefined ? (
+                      <button
+                        type="button"
+                        className={styles.relatedTaskReplyBtn}
+                        title={`引用此汇报并关联任务「${ref.title}」回复`}
+                        onClick={() => props.onReplyToEntry?.(entry, ref)}
+                      >
+                        ↩ 回复
+                      </button>
+                    ) : null}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            <div className={styles.msgFootAssistant}>
+              <MessageTime at={entry.at} now={now} />
+              {entry.origin === 'event' ? <span className={styles.originTag}>后台同步</span> : null}
+              {usageText !== null ? <span className={styles.usageTag}>{usageText}</span> : null}
+              <span className={styles.msgFootActions}>
+                {props.onReplyToEntry !== undefined ? (
+                  <button
+                    type="button"
+                    className={styles.msgActionBtn}
+                    data-testid={`host-reply-btn-${entry.seq}`}
+                    onClick={() => props.onReplyToEntry?.(entry, relatedTasks[0])}
+                  >
+                    ↩ 回复
+                  </button>
+                ) : null}
+                {entry.text.trim().length > 0 ? (
+                  <button
+                    type="button"
+                    className={styles.msgActionBtn}
+                    onClick={() => handleCopy(copyId, entry.text)}
+                  >
+                    {copiedKey === copyId ? '已复制' : '复制'}
+                  </button>
+                ) : null}
+              </span>
+            </div>
+          </div>
+        )
+      })}
+
+      {props.isRunning && props.retryStatus ? (
+        <HostAgentRetryNotice status={props.retryStatus} />
+      ) : null}
+
+      {hasStreaming ? (
+        <div
+          className={`cmsg assistant${props.streamingText ? ' draft' : ''} ${styles.msgAssistant}`}
+          data-testid="host-agent-streaming"
+        >
+          {props.streamingReasoning.length > 0 || liveRegularTools.length > 0 ? (
+            <div className={styles.workWrap}>
+              {props.streamingReasoning.length > 0 && liveRegularTools.length > 0 ? (
+                <div className="cwork">
+                  <ReasoningBlock
+                    text={props.streamingReasoning}
+                    draft={props.streamingText.length === 0}
+                  />
+                  <HostToolWorkBlock
+                    tools={liveRegularTools}
+                    defaultOpen
+                    {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
+                    {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
+                    {...(props.onInspectProposal !== undefined
+                      ? { onInspectProposal: props.onInspectProposal }
+                      : {})}
+                  />
+                </div>
+              ) : props.streamingReasoning.length > 0 ? (
+                <ReasoningBlock
+                  text={props.streamingReasoning}
+                  draft={props.streamingText.length === 0}
+                />
+              ) : (
+                <HostToolWorkBlock
+                  tools={liveRegularTools}
+                  defaultOpen
+                  {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
+                  {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
+                  {...(props.onInspectProposal !== undefined
+                    ? { onInspectProposal: props.onInspectProposal }
+                    : {})}
+                />
+              )}
+            </div>
+          ) : null}
+
+          {liveDelegationTools.length > 0 ? (
+            <HostAgentDelegationCards
+              tools={liveDelegationTools}
+              {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+              {...(openDelegationTask !== undefined ? { onOpenTask: openDelegationTask } : {})}
+              {...(props.onOpenProject !== undefined
+                ? { onOpenProject: props.onOpenProject }
+                : {})}
+            />
+          ) : null}
+
+          {props.streamingText ? (
+            <MarkdownView
+              text={props.streamingText} imageCacheScope={props.deviceId}
+              {...(props.baseDir !== undefined ? { baseDir: props.baseDir } : {})}
+              {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+              {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
+            />
+          ) : (
+            <div className={styles.thinkingRow}>
+              <span className="spin" aria-hidden="true" />
+              <span className={styles.muted}>
+                {liveNormalizedTools.length > 0 ? '正在处理…' : '正在思考…'}
+              </span>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {lightbox !== null ? (
+        <div
+          className={styles.lightboxOverlay}
+          role="dialog"
+          aria-modal="true"
+          aria-label="图片预览"
+          onClick={() => setLightbox(null)}
+        >
+          <div className={styles.lightboxBox} onClick={e => e.stopPropagation()}>
+            <div className={styles.lightboxBar}>
+              <span className={styles.lightboxPath}>{lightbox.path}</span>
+              <button type="button" className="btn sm" onClick={() => setLightbox(null)}>
+                关闭
+              </button>
+            </div>
+            <img src={lightbox.url} alt={lightbox.path} className={styles.lightboxImg} />
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}

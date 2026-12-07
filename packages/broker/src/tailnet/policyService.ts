@@ -94,6 +94,7 @@ export class BrokerTailnetPolicyService {
   private readonly logger: Logger
   private readonly now: () => Date
   private history: StoredRevisionEntry[]
+  private mutationChain: Promise<void> = Promise.resolve()
 
   constructor(options: BrokerTailnetPolicyServiceOptions) {
     this.historyPath = join(options.root, 'state', 'tailnet-policy-history.json')
@@ -370,7 +371,23 @@ export class BrokerTailnetPolicyService {
     }
   }
 
-  async publish(
+  private enqueueMutation<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.mutationChain.then(fn, fn)
+    this.mutationChain = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
+
+  publish(
+    req: TailnetPolicyPublishRequest,
+    callerDeviceId: string,
+  ): Promise<TailnetPolicyPublishResponse> {
+    return this.enqueueMutation(() => this.publishUnlocked(req, callerDeviceId))
+  }
+
+  private async publishUnlocked(
     req: TailnetPolicyPublishRequest,
     callerDeviceId: string,
   ): Promise<TailnetPolicyPublishResponse> {
@@ -515,23 +532,25 @@ export class BrokerTailnetPolicyService {
     }
   }
 
-  async rollback(
+  rollback(
     req: TailnetPolicyRollbackRequest,
     callerDeviceId: string,
   ): Promise<TailnetPolicyPublishResponse> {
-    this.assertCanMutate(callerDeviceId)
-    const target = this.history.find(entry => entry.revision === req.targetRevision)
-    if (target === undefined) {
-      throw new BrokerRequestError('NOT_FOUND', `未找到历史策略版本 v${req.targetRevision}`)
-    }
-    return this.publish(
-      {
-        model: target.model,
-        message: req.message ?? `回滚至历史版本 v${req.targetRevision}`,
-        forceOverrideDrift: true,
-      },
-      callerDeviceId,
-    )
+    return this.enqueueMutation(async () => {
+      this.assertCanMutate(callerDeviceId)
+      const target = this.history.find(entry => entry.revision === req.targetRevision)
+      if (target === undefined) {
+        throw new BrokerRequestError('NOT_FOUND', `未找到历史策略版本 v${req.targetRevision}`)
+      }
+      return this.publishUnlocked(
+        {
+          model: target.model,
+          message: req.message ?? `回滚至历史版本 v${req.targetRevision}`,
+          forceOverrideDrift: true,
+        },
+        callerDeviceId,
+      )
+    })
   }
 
   async simulate(req: TailnetPolicySimulateRequest): Promise<TailnetPolicySimulateResponse> {

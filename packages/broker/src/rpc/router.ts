@@ -3,24 +3,26 @@ import {
   hasChatChildEventsV1,
   hasChatLazyV1,
   hasEnginesV2,
+  hasHostAgentQueueV1,
+  hasHostAgentRemoteV1,
   hasHostAgentV1,
+  hasHostAgentV2,
   hasScmV1,
   hasSubtasksV1,
   hasTasksV1,
   isChatV3OnlyOp,
+  isHostAgentQueueV1Request,
+  isHostAgentRemoteOp,
   isSystemEngine,
   isTasksV1DiffBaseBody,
   projectChatEventWithoutLazy,
   projectChatFrameToV2,
-  projectChatSummaryToV2,
-  projectChatSummaryWithoutScm,
-  projectChatSummaryWithoutSubtasks,
-  projectChatSummaryWithoutTasks,
-  projectEffectiveAgentConfigWithoutModels,
-  projectEffectiveAgentConfigWithoutSystemEngines,
   projectEnginesForNegotiated,
+  projectHostAgentRpcResultWithoutRemoteV1,
+  projectHostAgentRpcResultWithoutV2,
   projectSessionsWithoutSystemEngines,
   protocolError,
+  stripHostAgentSubscribeQueue,
   type BrokerEvtBody,
   type BrokerEvtOp,
   type BrokerFeature,
@@ -42,11 +44,17 @@ import type { ExecManager } from '../exec.js'
 import type { FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
+import type { PeerEffectiveRole } from '../hostAgent/types.js'
 import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
+import {
+  assertTaskOrProjectOpNegotiated,
+  projectChatSummaryForFeatures,
+} from './taskRouterHelpers.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
 import { BrokerRequestError, isBrokerDomainError } from '../shared/errors.js'
+import { projectAgentConfigApplyForNegotiated } from './projectAgentConfig.js'
 import type { TerminalManager } from '../terminal.js'
 import { isInternalSessionName, type TmuxManager } from '../tmux.js'
 import type { Updater } from '../updater.js'
@@ -86,6 +94,7 @@ export interface BrokerDispatchContext {
   toolsEnv?: NodeJS.ProcessEnv
   logger: Logger
   negotiated: readonly BrokerFeature[]
+  peer?: { deviceId: string; role: PeerEffectiveRole; isLocal?: boolean }
   chatCapable: boolean
   exec: ExecManager
   tmux: TmuxManager
@@ -485,16 +494,11 @@ export async function dispatchBrokerRequest(
     case 'agentConfig.apply': {
       ctx.requireFeature('agentConfig.v1')
       const agentConfig = ctx.requireAgentConfig()
-      const body = frame.body
-      // V7：未协商 agentConfig.v2 的 broker 投影掉模型目录（默认模型不受影响）。
-      const withModels =
-        ctx.hasFeature('agentConfig.v2') || body.config.model === null
-          ? body
-          : { ...body, config: projectEffectiveAgentConfigWithoutModels(body.config) }
-      // A3：systemEngines 只在协商 engines.v2 时生效（防御：未协商的 gateway 不会发）。
-      const appliedBody = hasEnginesV2(ctx.negotiated)
-        ? withModels
-        : { ...withModels, config: projectEffectiveAgentConfigWithoutSystemEngines(withModels.config) }
+      const appliedBody = projectAgentConfigApplyForNegotiated(
+        frame.body,
+        ctx.negotiated,
+        ctx.hasFeature,
+      )
       // ACK 先回，实际应用（含 blob 拉取与渲染）在后台完成，结果经 applied 事件上报。
       setImmediate(() => {
         void agentConfig
@@ -543,36 +547,19 @@ export async function dispatchBrokerRequest(
         }
         const result = await ctx.chat.dispatch(frame.op, frame.body)
         if (frame.op === 'chat.list') {
-          let list = result as ChatListResponse
-          if (!ctx.hasFeature('chat.v3')) {
-            return { ...list, chats: list.chats.map(projectChatSummaryToV2) }
+          const list = result as ChatListResponse
+          const hasV3 = ctx.hasFeature('chat.v3')
+          return {
+            ...list,
+            chats: list.chats.map(s => projectChatSummaryForFeatures(s, ctx.negotiated, hasV3)),
           }
-          if (!hasTasksV1(ctx.negotiated)) {
-            list = { ...list, chats: list.chats.map(projectChatSummaryWithoutTasks) }
-          }
-          if (!hasScmV1(ctx.negotiated)) {
-            list = { ...list, chats: list.chats.map(projectChatSummaryWithoutScm) }
-          }
-          if (!hasSubtasksV1(ctx.negotiated)) {
-            list = { ...list, chats: list.chats.map(projectChatSummaryWithoutSubtasks) }
-          }
-          return list
         }
         if (frame.op === 'chat.subscribe') {
-          let sub = result as ChatSubscribeResponse
-          if (!ctx.hasFeature('chat.v3')) {
-            return { ...sub, summary: projectChatSummaryToV2(sub.summary) }
+          const sub = result as ChatSubscribeResponse
+          return {
+            ...sub,
+            summary: projectChatSummaryForFeatures(sub.summary, ctx.negotiated, ctx.hasFeature('chat.v3')),
           }
-          if (!hasTasksV1(ctx.negotiated)) {
-            sub = { ...sub, summary: projectChatSummaryWithoutTasks(sub.summary) }
-          }
-          if (!hasScmV1(ctx.negotiated)) {
-            sub = { ...sub, summary: projectChatSummaryWithoutScm(sub.summary) }
-          }
-          if (!hasSubtasksV1(ctx.negotiated)) {
-            sub = { ...sub, summary: projectChatSummaryWithoutSubtasks(sub.summary) }
-          }
-          return sub
         }
         if (
           frame.op === 'chat.history' &&
@@ -613,13 +600,14 @@ export async function dispatchBrokerRequest(
         }
         return result
       }
-      if (frame.op.startsWith('task.')) {
-        if (!ctx.chatCapable || ctx.chat === null || !hasTasksV1(ctx.negotiated)) {
+      if (frame.op.startsWith('task.') || frame.op === 'project.inspect' || frame.op === 'project.gitInit') {
+        if (!ctx.chatCapable || ctx.chat === null) {
           throw new BrokerRequestError(
             'UNSUPPORTED_BY_DEVICE',
-            `${frame.op} requires tasks.v1 negotiation`,
+            `${frame.op} requires chat service`,
           )
         }
+        assertTaskOrProjectOpNegotiated(frame.op, ctx.negotiated)
         return ctx.chat.dispatch(frame.op, frame.body)
       }
       if (frame.op.startsWith('subtask.')) {
@@ -635,7 +623,20 @@ export async function dispatchBrokerRequest(
         if (ctx.hostAgent === null || ctx.hostAgent === undefined || !hasHostAgentV1(ctx.negotiated)) {
           throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.v1 negotiation`)
         }
-        return ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
+        if (isHostAgentRemoteOp(frame.op) && !hasHostAgentRemoteV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.remote.v1 negotiation`)
+        if (isHostAgentQueueV1Request(frame.op, frame.body) && !hasHostAgentQueueV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.queue.v1 negotiation`)
+        const res = isHostAgentRemoteOp(frame.op)
+          ? await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>, {
+              ...(ctx.peer !== undefined ? { peer: ctx.peer } : {}),
+              negotiated: ctx.negotiated,
+            })
+          : await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
+        let projected: unknown = hasHostAgentV2(ctx.negotiated) ? res : projectHostAgentRpcResultWithoutV2(frame.op, res)
+        if (!hasHostAgentRemoteV1(ctx.negotiated)) projected = projectHostAgentRpcResultWithoutRemoteV1(frame.op, projected)
+        if (frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(ctx.negotiated)) {
+          projected = stripHostAgentSubscribeQueue(projected as { queue?: unknown })
+        }
+        return projected
       }
       throw new BrokerRequestError('BAD_REQUEST', `unsupported broker op: ${frame.op}`)
   }

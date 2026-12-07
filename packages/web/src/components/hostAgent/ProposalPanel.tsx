@@ -1,12 +1,16 @@
 import { DEFAULT_ENGINE, ENGINE_NAMES, type EngineName, type HostProposal } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
+import { MarkdownView } from '../chat/MarkdownView'
 import styles from './HostAgentView.module.css'
 
 export interface ProposalPanelProps {
   proposals: readonly HostProposal[]
   disabled: boolean
   compact?: boolean
+  baseDir?: string
+  onOpenFile?: (path: string, line?: number) => void
+  loadImage?: (path: string, mimeType: string) => Promise<string>
   onApprove: (proposalId: string, options: { userNote?: string; engine?: EngineName }) => Promise<void>
   onReject: (proposalId: string, options: { reason?: string; dismissPermanently: boolean }) => Promise<void>
 }
@@ -67,21 +71,33 @@ export function ProposalPanel(props: ProposalPanelProps): ReactNode {
 
             {expanded ? (
               <>
-                <div className={styles.pre}>
-                  <strong>诊断上下文</strong>
-                  {'\n'}
-                  {prop.context}
+                <div className={styles.card}>
+                  <strong style={{ fontSize: 12 }}>诊断上下文</strong>
+                  <MarkdownView
+                    text={prop.context}
+                    {...(props.baseDir !== undefined ? { baseDir: props.baseDir } : {})}
+                    {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+                    {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
+                  />
                 </div>
-                <div className={styles.pre}>
-                  <strong>修改方案</strong>
-                  {'\n'}
-                  {prop.proposedPlan}
+                <div className={styles.card}>
+                  <strong style={{ fontSize: 12 }}>修改方案</strong>
+                  <MarkdownView
+                    text={prop.proposedPlan}
+                    {...(props.baseDir !== undefined ? { baseDir: props.baseDir } : {})}
+                    {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+                    {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
+                  />
                 </div>
                 {prop.verificationPlan ? (
-                  <div className={styles.pre}>
-                    <strong>验证计划</strong>
-                    {'\n'}
-                    {prop.verificationPlan}
+                  <div className={styles.card}>
+                    <strong style={{ fontSize: 12 }}>验证计划</strong>
+                    <MarkdownView
+                      text={prop.verificationPlan}
+                      {...(props.baseDir !== undefined ? { baseDir: props.baseDir } : {})}
+                      {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+                      {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
+                    />
                   </div>
                 ) : null}
               </>

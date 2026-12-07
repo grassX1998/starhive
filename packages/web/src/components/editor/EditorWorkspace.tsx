@@ -56,6 +56,8 @@ export interface EditorWorkspaceHandle {
   openChildSession: (options: OpenChildSessionOptions) => void
   /** 展开并切到右侧第 4 个「Task 状态」面板。 */
   openTaskPanel: () => void
+  /** 切换文件/Git 侧栏视图（Host Agent 模式切到文件或 Git 视图时同步）。 */
+  setSideView?: (view: 'files' | 'scm') => void
   /** 当前文件/选区的引用，含未保存内容。 */
   getAttachment: () => ChatAttachment | null
   /** 已加载目录里的文件路径，供对话输入区 @ 提及。 */
@@ -72,6 +74,8 @@ export interface EditorWorkspaceProps {
   /** 文件树列宽与折叠状态（由项目工作区管理并持久化）。 */
   treeCollapsed?: boolean
   treeWidth?: number
+  /** 嵌入 Host 工作区外层 Activity Bar 时隐藏内部重复 Activity Bar。 */
+  hideActivityBar?: boolean
   onTreeWidth?: (width: number) => void
   onShowTree?: () => void
   onToggleTree?: () => void
@@ -138,6 +142,11 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
         },
         openTaskPanel: () => {
           files.setView('task')
+          if (props.onShowTree !== undefined) props.onShowTree()
+          else setLocalCollapsed(false)
+        },
+        setSideView: view => {
+          files.setView(view)
           if (props.onShowTree !== undefined) props.onShowTree()
           else setLocalCollapsed(false)
         },
@@ -323,7 +332,8 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
         onKeyDownCapture={onKeyDownCapture}
       >
         <div className="editor-body">
-          <nav className="ed-actbar" role="tablist" aria-label={EDITOR_PANE_UI.viewLabel}>
+          {props.hideActivityBar === true ? null : (
+            <nav className="ed-actbar" role="tablist" aria-label={EDITOR_PANE_UI.viewLabel}>
             <button
               type="button"
               role="tab"
@@ -384,7 +394,8 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                 <span className="ed-act-badge">{taskRollup.total}</span>
               ) : null}
             </button>
-          </nav>
+            </nav>
+          )}
           {treeCollapsed ? null : (
             <>
               <aside

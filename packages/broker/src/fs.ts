@@ -4,13 +4,14 @@ import {
   mkdir,
   open,
   readdir,
+  realpath,
   rename,
   rm,
   rmdir,
   stat,
   type FileHandle,
 } from 'node:fs/promises'
-import { isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 import {
   FS_CHUNK_BYTES,
@@ -41,6 +42,8 @@ type FsEntryType = (typeof FS_ENTRY_TYPES)[number]
 export interface FsManagerOptions {
   /** 相对路径与 `~` 的展开目标（设备用户 home）。 */
   home: string
+  /** 额外禁止 `fs.*` 读写的敏感根目录（如 `<broker-root>/state`）。 */
+  deniedRoots?: readonly string[]
   /** fs.changed 事件出口（WS 断线时 sendEvent 自身丢弃，不影响本地状态）。 */
   send: (body: BrokerEvtBody<'fs.changed'>) => void
   logger?: Logger
@@ -125,6 +128,46 @@ function compareEntries(a: BrokerResBody<'fs.list'>['entries'][number], b: typeo
   return 0
 }
 
+function isInsideDeniedRoot(deniedRoot: string, candidate: string): boolean {
+  const normRoot = process.platform === 'win32' ? deniedRoot.toLowerCase() : deniedRoot
+  const normCandidate = process.platform === 'win32' ? candidate.toLowerCase() : candidate
+  const rel = relative(normRoot, normCandidate)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+async function resolveWithNearestExistingRealpath(target: string): Promise<string> {
+  const normalized = resolve(target)
+  try {
+    return await realpath(normalized)
+  } catch {
+    // 路径或其末尾段尚未存在时，向上定位最近的已存在祖先并解析其 realpath。
+  }
+  const trailing: string[] = []
+  let current = normalized
+  while (true) {
+    const parent = dirname(current)
+    if (parent === current) return normalized
+    trailing.unshift(basename(current))
+    current = parent
+    try {
+      const ancestorReal = await realpath(current)
+      return resolve(ancestorReal, ...trailing)
+    } catch {
+      // 继续向上探测
+    }
+  }
+}
+
+function defaultSensitiveRoots(home: string, extra?: readonly string[]): string[] {
+  const roots = [
+    resolve(home, '.local', 'share', 'starhive-net'),
+    resolve(home, '.local', 'share', 'starhive-broker2', 'state'),
+    resolve(home, '.config', 'starhive-hub'),
+    ...(extra ?? []).filter(r => r.trim().length > 0).map(r => resolve(r)),
+  ]
+  return [...new Set(roots)]
+}
+
 /**
  * broker 侧文件系统服务：以 broker 用户身份读写设备文件。
  *
@@ -132,6 +175,7 @@ function compareEntries(a: BrokerResBody<'fs.list'>['entries'][number], b: typeo
  *   新建文件仍由 umask 决定）。
  * - sha256 只对 ≤ MAX_EDITABLE_FILE_BYTES 的常规文件计算，避免大文件阻塞事件循环。
  * - watch 首版监听单个路径（文件或目录），150ms 防抖后推送 fs.changed。
+ * - 基于 realpath 强制屏蔽 `<broker-root>/state`、`~/.local/share/starhive-net` 等敏感目录。
  */
 export function createFsManager(options: FsManagerOptions): FsManager {
   const home = options.home
@@ -141,15 +185,40 @@ export function createFsManager(options: FsManagerOptions): FsManager {
   const maxUploads = Math.max(1, Math.trunc(options.maxUploads ?? DEFAULT_MAX_UPLOADS))
   const maxWatches = Math.max(1, Math.trunc(options.maxWatches ?? MAX_FS_WATCHES_PER_DEVICE))
   const binaryProbeBytes = Math.max(1, Math.trunc(options.binaryProbeBytes ?? DEFAULT_BINARY_PROBE_BYTES))
+  const deniedRoots = defaultSensitiveRoots(home, options.deniedRoots)
 
   function resolvePath(input: string): string {
     const expanded = expandHome(input, home)
-    return isAbsolute(expanded) ? expanded : resolve(home, expanded)
+    return isAbsolute(expanded) ? resolve(expanded) : resolve(home, expanded)
   }
 
-  const uploadCtrl = createFsUploadController({ resolvePath, uploadTtlMs, maxUploads, logger })
+  async function assertPathAllowed(target: string): Promise<void> {
+    const lexical = resolve(target)
+    const canonical = await resolveWithNearestExistingRealpath(lexical)
+    for (const root of deniedRoots) {
+      if (isInsideDeniedRoot(root, lexical) || isInsideDeniedRoot(root, canonical)) {
+        throw new FsError('UNAUTHORIZED', '禁止访问受保护的系统敏感目录')
+      }
+      const rootReal = await resolveWithNearestExistingRealpath(root)
+      if (
+        rootReal !== root &&
+        (isInsideDeniedRoot(rootReal, lexical) || isInsideDeniedRoot(rootReal, canonical))
+      ) {
+        throw new FsError('UNAUTHORIZED', '禁止访问受保护的系统敏感目录')
+      }
+    }
+  }
+
+  const uploadCtrl = createFsUploadController({
+    resolvePath,
+    assertPathAllowed,
+    uploadTtlMs,
+    maxUploads,
+    logger,
+  })
   const watchCtrl = createFsWatchController({
     resolvePath,
+    assertPathAllowed,
     send: options.send,
     watchDebounceMs,
     maxWatches,
@@ -158,6 +227,7 @@ export function createFsManager(options: FsManagerOptions): FsManager {
 
   async function list(input: BrokerReqBody<'fs.list'>): Promise<BrokerResBody<'fs.list'>> {
     const target = resolvePath(input.path)
+    await assertPathAllowed(target)
     let dirents
     try {
       dirents = await readdir(target, { withFileTypes: true })
@@ -190,6 +260,7 @@ export function createFsManager(options: FsManagerOptions): FsManager {
 
   async function statPath(input: BrokerReqBody<'fs.stat'>): Promise<BrokerResBody<'fs.stat'>> {
     const target = resolvePath(input.path)
+    await assertPathAllowed(target)
     let stats: Stats
     try {
       stats = await lstat(target)
@@ -222,6 +293,7 @@ export function createFsManager(options: FsManagerOptions): FsManager {
 
   async function readFileChunk(input: BrokerReqBody<'fs.read'>): Promise<BrokerResBody<'fs.read'>> {
     const target = resolvePath(input.path)
+    await assertPathAllowed(target)
     let stats: Stats
     try {
       stats = await stat(target)
@@ -261,6 +333,7 @@ export function createFsManager(options: FsManagerOptions): FsManager {
 
   async function makeDir(input: BrokerReqBody<'fs.mkdir'>): Promise<void> {
     const target = resolvePath(input.path)
+    await assertPathAllowed(target)
     try {
       await mkdir(target, { recursive: input.recursive === true })
     } catch (error) {
@@ -271,6 +344,8 @@ export function createFsManager(options: FsManagerOptions): FsManager {
   async function renamePath(input: BrokerReqBody<'fs.rename'>): Promise<void> {
     const from = resolvePath(input.from)
     const to = resolvePath(input.to)
+    await assertPathAllowed(from)
+    await assertPathAllowed(to)
     try {
       await rename(from, to)
     } catch (error) {
@@ -280,6 +355,7 @@ export function createFsManager(options: FsManagerOptions): FsManager {
 
   async function deletePath(input: BrokerReqBody<'fs.delete'>): Promise<void> {
     const target = resolvePath(input.path)
+    await assertPathAllowed(target)
     let stats: Stats
     try {
       stats = await lstat(target)

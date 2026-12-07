@@ -47,7 +47,7 @@ async function newRoot(): Promise<string> {
 }
 
 describe('chat log', () => {
-  it('坏尾行截断到最后一条合法记录', async () => {
+  it('默认只读 readChatLog 遇到坏尾不重写文件；显式 repairTail 才备份并原子截断', async () => {
     const root = await newRoot()
     try {
       await ensureChatDir(root, CHAT_ID)
@@ -58,15 +58,23 @@ describe('chat log', () => {
       await appendChatEvent(root, CHAT_ID, 1, event)
       const paths = chatPaths(root, CHAT_ID)
       const original = await readFile(paths.eventsPath, 'utf8')
-      await writeFile(paths.eventsPath, `${original}{"seq":2,"event":{"type":"te`, 'utf8')
+      const withPartialTail = `${original}{"seq":2,"event":{"type":"te`
+      await writeFile(paths.eventsPath, withPartialTail, 'utf8')
 
-      const result = await readChatLog(root, CHAT_ID)
-      expect(result.truncated).toBe(true)
-      expect(result.lastSeq).toBe(1)
-      expect(result.events).toHaveLength(1)
+      // 默认只读模式：解析出合法前缀并标记 truncated，但绝不覆写磁盘或写备份
+      const readOnly = await readChatLog(root, CHAT_ID)
+      expect(readOnly.truncated).toBe(true)
+      expect(readOnly.lastSeq).toBe(1)
+      expect(readOnly.events).toHaveLength(1)
+      expect(await readFile(paths.eventsPath, 'utf8')).toBe(withPartialTail)
+      expect((await readdir(paths.dir)).some(name => name.startsWith('events.jsonl.corrupt-'))).toBe(false)
 
-      const rewritten = await readFile(paths.eventsPath, 'utf8')
-      expect(rewritten).toBe(original)
+      // 显式 repairTail（仅持有 host.lock 的 AgentHost 启动恢复使用）：原子截断且不残留 .tmp-*
+      const repaired = await readChatLog(root, CHAT_ID, { repairTail: true })
+      expect(repaired.truncated).toBe(true)
+      expect(repaired.lastSeq).toBe(1)
+      expect(await readFile(paths.eventsPath, 'utf8')).toBe(original)
+      expect((await readdir(paths.dir)).some(name => name.includes('.tmp-'))).toBe(false)
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -212,14 +220,14 @@ describe('chat log 兼容与 seq 不变量', () => {
     }
   })
 
-  it('坏尾截断、备份原始文件为 events.jsonl.corrupt-*', async () => {
+  it('repairTail 坏尾截断、备份原始文件为 events.jsonl.corrupt-*', async () => {
     const root = await newRoot()
     try {
       const valid = line(1, messageEvent('one'))
       const original = `${valid}{"seq":2,"event":{"type":"mess`
       const path = await writeRawLog(root, original)
 
-      const log = await readChatLog(root, CHAT_ID)
+      const log = await readChatLog(root, CHAT_ID, { repairTail: true })
       expect(log.truncated).toBe(true)
       expect(log.lastSeq).toBe(1)
       expect(log.events.map(entry => entry.seq)).toEqual([1])

@@ -2,6 +2,7 @@
 @import './styles/chat/base.css';
 @import './styles/chat/rich.css';
 @import './styles/chat/carousel.css';
+@import './styles/chat/delegation.css';
 @import './styles/chat/send-message.css';
 @import './styles/chat/v3-chrome.css';
 @import './styles/chat/v3-interactions.css';

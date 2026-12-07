@@ -1,0 +1,265 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import type { ProviderProxyMode } from '@starhive/protocol'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { silentLogger } from '../log.js'
+import { startAgentHost, type AgentHostHandle } from './agent-host.js'
+import { AsyncQueue } from './async-queue.js'
+import type {
+  AdapterEvent,
+  AgentRuntimeProvider,
+  EngineAdapter,
+  EngineStartOptions,
+  SendPayload,
+} from './contracts.js'
+import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
+import { createChatManager, type ChatManager } from './manager.js'
+
+const roots: string[] = []
+const managers: ChatManager[] = []
+const hosts: AgentHostHandle[] = []
+
+afterEach(async () => {
+  while (managers.length > 0) {
+    await managers.pop()?.stop()
+  }
+  while (hosts.length > 0) {
+    await hosts.pop()?.hardStop()
+  }
+  while (roots.length > 0) {
+    const dir = roots.pop()
+    if (dir !== undefined) await rm(dir, { recursive: true, force: true })
+  }
+})
+
+class ControlledAdapter implements EngineAdapter {
+  readonly engine = 'codex' as const
+  private readonly queue = new AsyncQueue<AdapterEvent>()
+  private closed = false
+  private pendingTurnFinish: (() => void) | null = null
+
+  constructor(
+    private readonly onStart: (opts: EngineStartOptions) => void,
+    private readonly holdTurns = false,
+  ) {}
+
+  async start(options: EngineStartOptions): Promise<void> {
+    this.onStart(options)
+    this.queue.push({ type: 'engine_session', resumeId: 'thr-1' })
+  }
+
+  events(): AsyncIterable<AdapterEvent> {
+    return this.queue.iterator()
+  }
+
+  async send(_payload: SendPayload): Promise<void> {
+    this.queue.push({ type: 'turn_started', turnId: 'turn-1' })
+    const complete = (): void => {
+      this.queue.push({ type: 'assistant_message', text: 'ok' })
+      this.queue.push({ type: 'turn_finished', turnId: 'turn-1', state: 'completed' })
+    }
+    if (this.holdTurns) {
+      this.pendingTurnFinish = complete
+      return
+    }
+    complete()
+  }
+
+  finishHeldTurn(): void {
+    const fn = this.pendingTurnFinish
+    this.pendingTurnFinish = null
+    fn?.()
+  }
+
+  async interrupt(): Promise<void> {}
+  async setMode(): Promise<void> {}
+  async answer(): Promise<void> {}
+
+  async close(): Promise<void> {
+    if (this.closed) return
+    this.closed = true
+    this.queue.push({ type: 'exited', code: 0 })
+    this.queue.close()
+  }
+}
+
+class InProcessLauncher implements AgentHostLauncher {
+  private readonly running = new Map<string, AgentHostHandle>()
+  readonly startedRuntimes: Array<{ proxyMode?: ProviderProxyMode; proxyUrl?: string }> = []
+  readonly adapters: ControlledAdapter[] = []
+
+  constructor(private readonly holdTurns = false) {}
+
+  async isAlive(chatId: string): Promise<boolean> {
+    return this.running.has(chatId)
+  }
+
+  async ensure(input: AgentHostLaunchInput): Promise<void> {
+    if (this.running.has(input.chatId)) return
+    const host = startAgentHost({
+      root: input.root,
+      chatId: input.chatId,
+      checkLock: false,
+      connectRetryMs: 20,
+      adapterFactory: () => {
+        const adapter = new ControlledAdapter(opts => {
+          this.startedRuntimes.push({
+            ...(opts.runtime.providerProxyMode !== undefined
+              ? { proxyMode: opts.runtime.providerProxyMode }
+              : {}),
+            ...(opts.runtime.providerProxyUrl !== undefined
+              ? { proxyUrl: opts.runtime.providerProxyUrl }
+              : {}),
+          })
+        }, this.holdTurns)
+        this.adapters.push(adapter)
+        return adapter
+      },
+      logger: silentLogger,
+    })
+    hosts.push(host)
+    this.running.set(input.chatId, host)
+    void host.done.finally(() => {
+      if (this.running.get(input.chatId) === host) this.running.delete(input.chatId)
+    })
+  }
+
+  async stop(chatId: string): Promise<void> {
+    const host = this.running.get(chatId)
+    if (host === undefined) return
+    this.running.delete(chatId)
+    await host.hardStop()
+    await host.done.catch(() => undefined)
+  }
+}
+
+describe('ChatManager provider proxy hot-recycle', () => {
+  it('Provider 代理策略变更后 onAgentConfigApplied 自动热重启空闲 host 并注入新代理配置', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-proxy-recycle-'))
+    roots.push(root)
+
+    let currentProxyMode: ProviderProxyMode = 'auto'
+    let currentProxyUrl: string | undefined
+
+    const runtimeProvider: AgentRuntimeProvider = {
+      resolve: async engine => ({
+        engine,
+        version: '0.172.0',
+        binPath: '/bin/true',
+        configDir: root,
+        configRev: 25,
+        env: {},
+        authMode: 'provider',
+        providerId: 'magpie',
+        providerBaseUrl: 'http://10.0.0.40:3425',
+        providerProxyMode: currentProxyMode,
+        ...(currentProxyUrl !== undefined ? { providerProxyUrl: currentProxyUrl } : {}),
+      }),
+    }
+
+    const launcher = new InProcessLauncher()
+    const manager = createChatManager({
+      root,
+      home: root,
+      runtimeProvider,
+      launcher,
+      sink: { sendEvent: () => true },
+      logger: silentLogger,
+    })
+    managers.push(manager)
+    await manager.start()
+
+    await manager.dispatch('chat.create', {
+      engine: 'codex',
+      cwd: root,
+      mode: 'full-access',
+    })
+
+    await vi.waitFor(() => expect(launcher.startedRuntimes).toHaveLength(1), { timeout: 3000 })
+    expect(launcher.startedRuntimes[0]).toEqual({ proxyMode: 'auto' })
+
+    // 代理策略未变时不应多余重启 host。
+    manager.onAgentConfigApplied()
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect(launcher.startedRuntimes).toHaveLength(1)
+
+    // 用户切换为 proxy + proxyUrl 并下发新配置后，自动回收空闲 host 并以新代理策略启动。
+    currentProxyMode = 'proxy'
+    currentProxyUrl = 'http://100.64.0.2:10808'
+    manager.onAgentConfigApplied()
+
+    await vi.waitFor(() => expect(launcher.startedRuntimes).toHaveLength(2), { timeout: 3000 })
+    expect(launcher.startedRuntimes[1]).toEqual({
+      proxyMode: 'proxy',
+      proxyUrl: 'http://100.64.0.2:10808',
+    })
+  })
+
+  it('对话正在生成中修改代理策略不打断当前轮，待进入 idle 后自动热重启 host', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-proxy-recycle-busy-'))
+    roots.push(root)
+
+    let currentProxyMode: ProviderProxyMode = 'auto'
+    const runtimeProvider: AgentRuntimeProvider = {
+      resolve: async engine => ({
+        engine,
+        version: '0.172.0',
+        binPath: '/bin/true',
+        configDir: root,
+        configRev: 25,
+        env: {},
+        authMode: 'provider',
+        providerId: 'magpie',
+        providerBaseUrl: 'http://10.0.0.40:3425',
+        providerProxyMode: currentProxyMode,
+      }),
+    }
+
+    const launcher = new InProcessLauncher(true)
+    const turnStates: string[] = []
+    const manager = createChatManager({
+      root,
+      home: root,
+      runtimeProvider,
+      launcher,
+      sink: {
+        sendEvent: body => {
+          if (body.event.type === 'turn_state') turnStates.push(body.event.state)
+          return true
+        },
+      },
+      logger: silentLogger,
+    })
+    managers.push(manager)
+    await manager.start()
+
+    const created = (await manager.dispatch('chat.create', {
+      engine: 'codex',
+      cwd: root,
+      mode: 'full-access',
+    })) as { chatId: string }
+    await vi.waitFor(() => expect(launcher.startedRuntimes).toHaveLength(1), { timeout: 3000 })
+
+    await manager.dispatch('chat.send', {
+      chatId: created.chatId,
+      clientMessageId: 'busy-1',
+      input: { kind: 'prompt', text: 'working' },
+      clientProto: 3,
+    })
+    await vi.waitFor(() => expect(turnStates).toContain('running'), { timeout: 3000 })
+
+    // 本轮进行中切换代理模式：不能打断当前轮。
+    currentProxyMode = 'direct'
+    manager.onAgentConfigApplied()
+    await new Promise(resolve => setTimeout(resolve, 120))
+    expect(launcher.startedRuntimes).toHaveLength(1)
+
+    // 当前轮结束后自动触发延迟热重启，下一轮即生效新代理模式。
+    launcher.adapters[0]?.finishHeldTurn()
+    await vi.waitFor(() => expect(launcher.startedRuntimes).toHaveLength(2), { timeout: 3000 })
+    expect(launcher.startedRuntimes[1]).toEqual({ proxyMode: 'direct' })
+  })
+})

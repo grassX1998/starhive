@@ -35,6 +35,7 @@ import { createScmStore, type ScmAccountWithSecret, type ScmStore } from './stor
 
 export interface ResolvedTaskRemoteContext {
   config: ProjectScmConfig | null
+  remoteName?: string
   host: string
   ownerRepo: string
   provider: ScmProvider
@@ -73,16 +74,25 @@ export interface ScmManager {
   ): Promise<{
     copyPatterns?: string[]
     setupCommand?: string
+    defaultTaskMode?: ProjectScmConfig['defaultTaskMode']
     deliveryDefaults?: ProjectDeliveryDefaults
   } | null>
+  isProjectScmBound(projectPath: string): Promise<boolean>
   resolveTaskRemote(meta: {
     cwd: string
     projectPath?: string
     worktree?: { path: string; branch: string; baseBranch: string }
+    workspace?: { mode: 'worktree' | 'inplace' | 'copy' }
   }): Promise<ResolvedTaskRemoteContext | null>
   pollTaskRemote(
     ctx: ResolvedTaskRemoteContext,
-    opts?: { headSha?: string; etag?: string; previous?: TaskRemoteStatus },
+    opts?: {
+      headSha?: string
+      etag?: string
+      etagSha?: string
+      etagPipelineId?: number
+      previous?: TaskRemoteStatus
+    },
   ): Promise<ScmPollResult>
   enableAutoMerge(
     ctx: ResolvedTaskRemoteContext,
@@ -204,16 +214,47 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
   }
 
   async function projectGet(projectPath: string): Promise<ScmProjectGetResponse> {
-    const git = requireGit()
-    const detected = await git.remoteInfo({ root: projectPath })
+    const git = deps.getGit()
     const saved = await store.getProjectConfig(projectPath)
+    if (git !== undefined && git.inspectDirectory !== undefined) {
+      const inspected = await git.inspectDirectory(projectPath)
+      const detected: GitRemoteInfoResponse = {
+        remotes: inspected.remotes,
+        ...(inspected.defaultBranch !== undefined ? { defaultBranch: inspected.defaultBranch } : {}),
+      }
+      const fallbackRemote = pickRemote(detected)?.name ?? 'origin'
+      const config: ProjectScmConfig = saved ?? {
+        remoteName: fallbackRemote,
+        ...(detected.defaultBranch !== undefined ? { defaultBranch: detected.defaultBranch } : {}),
+        ciMonitorEnabled: inspected.hasRemotes,
+      }
+      return {
+        detected,
+        config,
+        vcsKind: inspected.vcsKind,
+        isGitRepo: inspected.isGitRepo,
+      }
+    }
+    const reqGit = requireGit()
+    let detected: GitRemoteInfoResponse = { remotes: [] }
+    let isGitRepo = true
+    try {
+      detected = await reqGit.remoteInfo({ root: projectPath })
+    } catch {
+      isGitRepo = false
+    }
     const fallbackRemote = pickRemote(detected)?.name ?? 'origin'
     const config: ProjectScmConfig = saved ?? {
       remoteName: fallbackRemote,
       ...(detected.defaultBranch !== undefined ? { defaultBranch: detected.defaultBranch } : {}),
-      ciMonitorEnabled: true,
+      ciMonitorEnabled: isGitRepo && detected.remotes.length > 0,
     }
-    return { detected, config }
+    return {
+      detected,
+      config,
+      vcsKind: !isGitRepo ? 'non-git' : detected.remotes.length > 0 ? 'git-remote' : 'git-local',
+      isGitRepo,
+    }
   }
 
   async function projectPut(
@@ -261,6 +302,7 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
   ): Promise<{
     copyPatterns?: string[]
     setupCommand?: string
+    defaultTaskMode?: ProjectScmConfig['defaultTaskMode']
     deliveryDefaults?: ProjectDeliveryDefaults
   } | null> {
     const saved = await store.getProjectConfig(projectPath)
@@ -268,9 +310,22 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     return {
       ...(saved.worktreeInclude !== undefined ? { copyPatterns: saved.worktreeInclude } : {}),
       ...(saved.setupCommand !== undefined ? { setupCommand: saved.setupCommand } : {}),
+      ...(saved.defaultTaskMode !== undefined ? { defaultTaskMode: saved.defaultTaskMode } : {}),
       ...(saved.deliveryDefaults !== undefined
         ? { deliveryDefaults: saved.deliveryDefaults }
         : {}),
+    }
+  }
+
+  async function isProjectScmBound(projectPath: string): Promise<boolean> {
+    try {
+      const { config, detected } = await resolveProjectConfigForRoot(projectPath)
+      const targetRemote = pickRemote(detected, config?.remoteName)
+      if (targetRemote === undefined || targetRemote.ownerRepo === undefined) return false
+      const matched = await resolveAccountForRemote(targetRemote, config?.accountId)
+      return matched !== null
+    } catch {
+      return false
     }
   }
 
@@ -393,8 +448,11 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     cwd: string
     projectPath?: string
     worktree?: { path: string; branch: string; baseBranch: string }
+    workspace?: { mode: 'worktree' | 'inplace' | 'copy' }
   }): Promise<ResolvedTaskRemoteContext | null> {
-    const git = requireGit()
+    if (meta.workspace !== undefined && meta.workspace.mode !== 'worktree') return null
+    const git = deps.getGit()
+    if (git === undefined) return null
     const workRoot = meta.worktree?.path ?? meta.cwd
     const projectRoot = meta.projectPath ?? meta.cwd
     let branch = meta.worktree?.branch
@@ -406,7 +464,9 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     }
     if (branch === undefined || branch.length === 0 || branch === 'HEAD') return null
 
-    const { config, detected } = await resolveProjectConfigForRoot(projectRoot)
+    const resolved = await resolveProjectConfigForRoot(projectRoot).catch(() => null)
+    if (resolved === null) return null
+    const { config, detected } = resolved
     const targetRemote = pickRemote(detected, config?.remoteName)
     if (targetRemote === undefined || targetRemote.ownerRepo === undefined) return null
 
@@ -423,6 +483,7 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     const proxyEnv = await deps.getProxyEnv?.()
     return {
       config,
+      remoteName: targetRemote.name,
       host: targetRemote.host ?? matched.account.host,
       ownerRepo: targetRemote.ownerRepo,
       provider,
@@ -436,7 +497,13 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
 
   async function pollTaskRemote(
     ctx: ResolvedTaskRemoteContext,
-    opts: { headSha?: string; etag?: string; previous?: TaskRemoteStatus } = {},
+    opts: {
+      headSha?: string
+      etag?: string
+      etagSha?: string
+      etagPipelineId?: number
+      previous?: TaskRemoteStatus
+    } = {},
   ): Promise<ScmPollResult> {
     const input = {
       account: ctx.account,
@@ -446,8 +513,13 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
       baseBranch: ctx.baseBranch,
       ...(opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
       ...(opts.etag !== undefined ? { etag: opts.etag } : {}),
+      ...(opts.etagSha !== undefined ? { etagSha: opts.etagSha } : {}),
+      ...(opts.etagPipelineId !== undefined ? { etagPipelineId: opts.etagPipelineId } : {}),
       ...(opts.previous !== undefined
-        ? { previousChecks: opts.previous.ci.checks, ...(opts.previous.pr !== undefined ? { previousPr: opts.previous.pr } : {}) }
+        ? {
+            previousChecks: opts.previous.ci.checks,
+            ...(opts.previous.pr !== undefined ? { previousPr: opts.previous.pr } : {}),
+          }
         : {}),
       now: now(),
       ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
@@ -563,6 +635,7 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     prCreate,
     resolveGitAuth,
     getProjectTaskDefaults,
+    isProjectScmBound,
     resolveTaskRemote,
     pollTaskRemote,
     enableAutoMerge,

@@ -83,9 +83,10 @@ describe('项目列表与迁移', () => {
       ).not.toBeNull(),
     )
     expect(window.sessionStorage.getItem(MIGRATION_MARKER_KEY)).toBe('1')
-    // 旧键只读保留。
+    // 旧键只读保留；迁移后侧栏 Host 卡片展示该项目计数且主区已激活 starhive 工作区。
     expect(window.sessionStorage.getItem(V1_TABS_KEY)).not.toBeNull()
-    expect(await screen.findByText('starhive', { selector: '.lbl' })).toBeInTheDocument()
+    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+    expect(await within(sidebar).findByText('1 项目')).toBeInTheDocument()
   })
 
   it('hub 不支持项目列表时不迁移、不写现场', async () => {
@@ -172,7 +173,7 @@ describe('远端移除项目', () => {
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
     expect(await within(sidebar).findByText(PROJECT_UI.orphanGroup)).toBeInTheDocument()
     const orphan = within(sidebar)
-      .getAllByRole('treeitem')
+      .getAllByRole('listitem')
       .find(row => row.title.includes(PROJECT_A))!
     expect(within(orphan).getByText('starhive')).toBeInTheDocument()
     // 草稿所在的编辑器保持挂载，内容没有丢。

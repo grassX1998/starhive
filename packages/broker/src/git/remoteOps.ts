@@ -17,6 +17,7 @@ export interface GitRemoteExecOptions {
 export interface GitRemoteOpsDeps {
   resolveRoot(input: string): string
   resolveRepoTopLevel(root: string): Promise<string>
+  resolveRepoLockKey(root: string): Promise<string>
   serialize<T>(root: string, task: () => Promise<T>): Promise<T>
   execGit(
     root: string,
@@ -80,11 +81,18 @@ export function parseGitRemoteVerbose(raw: string): GitRemoteEntry[] {
   return entries
 }
 
+export interface GitInitRepoResult {
+  initialized: boolean
+  createdInitialCommit: boolean
+  branch?: string
+}
+
 export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
   remoteInfo(input: BrokerReqBody<'git.remoteInfo'>): Promise<BrokerResBody<'git.remoteInfo'>>
   fetchRemote(input: BrokerReqBody<'git.fetch'>): Promise<void>
   pushRemote(input: BrokerReqBody<'git.push'>): Promise<BrokerResBody<'git.push'>>
   resolveMainRepoRoot(rootPath: string): Promise<string | null>
+  initRepo(rootPath: string): Promise<GitInitRepoResult>
 } {
   async function resolveMainRepoRoot(rootPath: string): Promise<string | null> {
     const resolved = deps.resolveRoot(rootPath)
@@ -175,20 +183,23 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
     if (remotes.length === 0) {
       throw deps.createError('BAD_REQUEST', '当前仓库未配置远端（remote）')
     }
-    return remotes.includes('origin') ? 'origin' : remotes[0]!
+    const selected = remotes.includes('origin') ? 'origin' : remotes[0]!
+    assertSafeRemoteName(deps.createError, selected)
+    return selected
   }
 
   async function fetchRemote(input: BrokerReqBody<'git.fetch'>): Promise<void> {
     const root = deps.resolveRoot(input.root)
     const repoRoot = await deps.resolveRepoTopLevel(root)
+    const lockKey = await deps.resolveRepoLockKey(repoRoot)
     const remote = await pickTargetRemote(repoRoot, input.remote)
     if (input.ref !== undefined && !isValidGitRefName(input.ref)) {
       throw deps.createError('BAD_REQUEST', `非法引用名：${input.ref}`)
     }
     const auth = (await deps.resolveGitAuth?.(root, remote)) ?? null
-    await deps.serialize(repoRoot, async () => {
+    await deps.serialize(lockKey, async () => {
       await withGitAuth(auth, deps.getBaseEnv(), async gitAuth => {
-        const args = [...gitAuth.extraArgs, 'fetch', '--prune', '--no-tags', remote]
+        const args = [...gitAuth.extraArgs, 'fetch', '--prune', '--no-tags', '--', remote]
         if (input.ref !== undefined) args.push(input.ref)
         await deps.execGit(repoRoot, args, {
           write: true,
@@ -236,13 +247,14 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
 
     const headSha = (await deps.runRead(root, ['rev-parse', 'HEAD'])).trim()
     const auth = (await deps.resolveGitAuth?.(root, remote)) ?? null
+    const lockKey = await deps.resolveRepoLockKey(repoRoot)
 
-    await deps.serialize(repoRoot, async () => {
+    await deps.serialize(lockKey, async () => {
       await withGitAuth(auth, deps.getBaseEnv(), async gitAuth => {
         const args = [...gitAuth.extraArgs, 'push']
         if (input.setUpstream === true) args.push('--set-upstream')
         if (input.forceWithLease === true) args.push('--force-with-lease')
-        args.push(remote, branch)
+        args.push('--', remote, branch)
         await deps.execGit(root, args, {
           write: true,
           timeoutMs: deps.fetchTimeoutMs,
@@ -255,10 +267,64 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
     return { remote, branch, headSha }
   }
 
+  async function initRepo(rootPath: string): Promise<GitInitRepoResult> {
+    const resolved = deps.resolveRoot(rootPath)
+    return deps.serialize(resolved, async () => {
+      const inTree = await deps.execGitWithStatus(resolved, ['rev-parse', '--is-inside-work-tree'])
+      const alreadyRepo = inTree.exitCode === 0 && inTree.stdout.toString('utf8').trim() === 'true'
+      let initialized = false
+      if (!alreadyRepo) {
+        const initWithBranch = await deps.execGitWithStatus(resolved, ['init', '-b', 'main'], {
+          write: true,
+        })
+        if (initWithBranch.exitCode !== 0) {
+          await deps.execGit(resolved, ['init'], { write: true })
+        }
+        initialized = true
+      }
+
+      const hasCommit = await deps.execGitWithStatus(resolved, [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        'HEAD^{commit}',
+      ])
+      let createdInitialCommit = false
+      if (hasCommit.exitCode !== 0) {
+        const nameCfg = await deps.execGitWithStatus(resolved, ['config', '--get', 'user.name'])
+        const emailCfg = await deps.execGitWithStatus(resolved, ['config', '--get', 'user.email'])
+        const commitArgs: string[] = ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null']
+        if (nameCfg.exitCode !== 0 || nameCfg.stdout.toString('utf8').trim() === '') {
+          commitArgs.push('-c', 'user.name=Starhive')
+        }
+        if (emailCfg.exitCode !== 0 || emailCfg.stdout.toString('utf8').trim() === '') {
+          commitArgs.push('-c', 'user.email=starhive@local')
+        }
+        commitArgs.push('commit', '--allow-empty', '--no-gpg-sign', '-m', 'chore: initial commit')
+        await deps.execGit(resolved, commitArgs, { write: true })
+        createdInitialCommit = true
+      }
+
+      const branchRes = await deps.execGitWithStatus(resolved, [
+        'symbolic-ref',
+        '--quiet',
+        '--short',
+        'HEAD',
+      ])
+      const branch = branchRes.exitCode === 0 ? branchRes.stdout.toString('utf8').trim() : ''
+      return {
+        initialized,
+        createdInitialCommit,
+        ...(branch.length > 0 ? { branch } : {}),
+      }
+    })
+  }
+
   return {
     remoteInfo,
     fetchRemote,
     pushRemote,
     resolveMainRepoRoot,
+    initRepo,
   }
 }

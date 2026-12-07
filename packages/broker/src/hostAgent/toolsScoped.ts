@@ -1,4 +1,10 @@
-import { DEFAULT_ENGINE, ENGINE_NAMES, type HostAgentScope } from '@starhive/protocol'
+import {
+  DEFAULT_ENGINE,
+  ENGINE_NAMES,
+  TASK_CONFIRMATION_CATEGORIES,
+  type HostAgentScope,
+  type TaskConfirmationCategory,
+} from '@starhive/protocol'
 
 import {
   asEngine,
@@ -8,51 +14,40 @@ import {
 } from './toolsShared.js'
 import type { HostToolDefinition } from './types.js'
 
-/** 构建按作用域区分的控制面工具（项目级 Task/提案/决策工具，或设备级跨项目委派工具）。 */
+const VALID_CONF_CATEGORIES = new Set<string>(TASK_CONFIRMATION_CATEGORIES)
+
+/**
+ * 构建单机 Host Agent 统一任务/决策/提案操控工具集：
+ * - 单机 Host 直接统筹本机全部托管项目（无需二层 delegate_to_project_host）；
+ * - `create_task` 强约束显式 `projectPath`（经托管项目白名单校验）；
+ * - 新增 `set_task_confirmation_state` 供事件汇报或人工处理后精准维护待确认状态机。
+ */
 export function buildScopedControlTools(
   scope: HostAgentScope,
   backend: HostToolsBackend,
+  options: { isRemoteDelegatedTurn?: boolean } = {},
 ): HostToolDefinition[] {
-  if (scope.kind === 'device') {
-    return [
-      {
-        name: 'delegate_to_project_host',
-        description: '将针对特定托管项目的用户指令委派给该项目的 Project Host Agent 并返回其答复。',
-        inputSchema: {
-          type: 'object',
-          required: ['projectPath', 'instruction'],
-          properties: {
-            projectPath: { type: 'string' },
-            instruction: { type: 'string' },
-          },
-          additionalProperties: false,
-        },
-        resultKind: 'mutation',
-        allowInEventTurn: false,
-        execute: async (input, ctx) => {
-          if (backend.delegateToProjectHost === undefined) {
-            return { text: '未启用跨项目委派', isError: true }
-          }
-          const projectPath = asString(input.projectPath)
-          const instruction = asString(input.instruction)
-          if (!projectPath || !instruction) {
-            return { text: '缺少必填参数 projectPath/instruction', isError: true }
-          }
-          const res = await backend.delegateToProjectHost(projectPath, instruction, ctx.signal)
-          return { text: res.text, ...(res.ok ? {} : { isError: true }) }
-        },
-      },
-    ]
+  const denyRemoteWrite = (deviceId: string | undefined): { text: string; isError: true } | null => {
+    if (options.isRemoteDelegatedTurn === true && deviceId !== undefined) {
+      return {
+        text: '权限拒绝：当前正处于跨设备被委托执行上下文中，禁止再次发起跨设备写操作（防环保护）',
+        isError: true,
+      }
+    }
+    return null
   }
 
   return [
     {
       name: 'create_task',
-      description: '在当前项目创建隔离 Git Worktree Task 并派发给指定 Coding 引擎执行。',
+      description:
+        '在本机或指定远端设备的已托管项目中创建 Task 并派发给指定 Coding 引擎执行（Git 仓库自动使用隔离 Worktree，非 Git 目录自动使用主目录任务或受控副本；projectPath 必须为目标设备已托管项目绝对路径）。',
       inputSchema: {
         type: 'object',
-        required: ['title', 'prompt'],
+        required: ['projectPath', 'title', 'prompt'],
         properties: {
+          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机' },
+          projectPath: { type: 'string', description: '目标托管项目的绝对路径（见实时状态板项目列表或 list_projects）' },
           title: { type: 'string' },
           prompt: { type: 'string', description: '自包含的任务背景、契约、验证与完成标准' },
           engine: {
@@ -60,35 +55,75 @@ export function buildScopedControlTools(
             enum: [...ENGINE_NAMES],
             description: `可选：执行引擎（默认 ${DEFAULT_ENGINE}）`,
           },
-          branch: { type: 'string' },
-          baseRef: { type: 'string' },
+          model: { type: 'string' },
+          branch: { type: 'string', description: '仅 Git 仓库生效：自定义任务分支名' },
+          baseRef: { type: 'string', description: '仅 Git 仓库生效：基准分支或引用' },
+          workspaceMode: {
+            type: 'string',
+            enum: ['auto', 'worktree', 'inplace', 'copy'],
+            description: '工作区模式（默认 auto 自动适配 Git / 非 Git 目录）',
+          },
+          allowSharedInplace: {
+            type: 'boolean',
+            description: '仅非 Git 原地模式生效：显式跳过独占写锁并发运行',
+          },
+          idempotencyKey: {
+            type: 'string',
+            description: '可选幂等键（跨设备创建防重入重复建 Worktree）',
+          },
         },
         additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
       execute: async input => {
+        const deviceId = asString(input.deviceId)
+        const denied = denyRemoteWrite(deviceId)
+        if (denied !== null) return denied
+        const projectPath =
+          asString(input.projectPath) ?? (scope.kind === 'project' ? scope.projectPath : undefined)
         const title = asString(input.title)
         const prompt = asString(input.prompt)
-        if (!title || !prompt) return { text: '缺少必填参数 title/prompt', isError: true }
+        if (!projectPath || !title || !prompt) {
+          const managed = backend.listManagedProjects()
+          return {
+            text: `缺少必填参数 projectPath/title/prompt（本机已托管项目：${managed.join(', ') || '无'}）`,
+            isError: true,
+          }
+        }
+        const wsMode =
+          input.workspaceMode === 'auto' ||
+          input.workspaceMode === 'worktree' ||
+          input.workspaceMode === 'inplace' ||
+          input.workspaceMode === 'copy'
+            ? input.workspaceMode
+            : undefined
         const res = await backend.createTask({
-          projectPath: scope.projectPath,
+          ...(deviceId !== undefined ? { deviceId } : {}),
+          projectPath,
           title,
           prompt,
           ...(asEngine(input.engine) !== undefined ? { engine: asEngine(input.engine) } : {}),
+          ...(asString(input.model) !== undefined ? { model: asString(input.model) } : {}),
           ...(asString(input.branch) !== undefined ? { branch: asString(input.branch) } : {}),
           ...(asString(input.baseRef) !== undefined ? { baseRef: asString(input.baseRef) } : {}),
+          ...(wsMode !== undefined ? { workspaceMode: wsMode } : {}),
+          ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+          ...(asString(input.idempotencyKey) !== undefined
+            ? { idempotencyKey: asString(input.idempotencyKey) }
+            : {}),
         })
         return { text: JSON.stringify(res, null, 2) }
       },
     },
     {
       name: 'send_to_task',
-      description: '向当前项目的指定任务发送补充指令或纠偏。',
+      description: '向本机或指定远端设备的指定任务发送补充指令或纠偏。',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'text'],
         properties: {
+          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机' },
           chatId: { type: 'string' },
           text: { type: 'string' },
           delivery: { type: 'string', enum: ['queue', 'steer', 'interrupt'] },
@@ -98,6 +133,9 @@ export function buildScopedControlTools(
       resultKind: 'mutation',
       allowInEventTurn: false,
       execute: async input => {
+        const deviceId = asString(input.deviceId)
+        const denied = denyRemoteWrite(deviceId)
+        if (denied !== null) return denied
         const chatId = asString(input.chatId)
         const text = asString(input.text)
         if (!chatId || !text) return { text: '缺少必填参数 chatId/text', isError: true }
@@ -105,62 +143,124 @@ export function buildScopedControlTools(
           input.delivery === 'steer' || input.delivery === 'interrupt' || input.delivery === 'queue'
             ? input.delivery
             : 'queue'
-        const res = await backend.sendToTask({ chatId, scope, text, delivery })
+        const res = await backend.sendToTask({
+          ...(deviceId !== undefined ? { deviceId } : {}),
+          chatId,
+          scope,
+          text,
+          delivery,
+        })
         return { text: JSON.stringify(res) }
       },
     },
     {
       name: 'stop_task',
-      description: '中断正在运行的任务。',
+      description: '中断本机或指定远端设备正在运行的任务。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
-        properties: { chatId: { type: 'string' } },
+        properties: {
+          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机' },
+          chatId: { type: 'string' },
+        },
         additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
       execute: async input => {
+        const deviceId = asString(input.deviceId)
+        const denied = denyRemoteWrite(deviceId)
+        if (denied !== null) return denied
         const chatId = asString(input.chatId)
         if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
-        const res = await backend.stopTask(chatId, scope)
+        const res = await backend.stopTask(chatId, scope, deviceId)
         return { text: JSON.stringify(res) }
       },
     },
     {
       name: 'archive_task',
-      description: '安全归档并回收已完成合并的隔离 Worktree Task（后台事件仅允许 force=false 安全归档）。',
+      description:
+        '安全归档并回收本机或远端已完成 Task（Worktree 任务检查合并门禁，非 Git 任务释放写锁并保留改动；后台事件仅允许自动归档已合并 Worktree Task）。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
-        properties: { chatId: { type: 'string' }, force: { type: 'boolean' } },
+        properties: {
+          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机' },
+          chatId: { type: 'string' },
+          force: { type: 'boolean' },
+        },
         additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
       execute: async (input, ctx) => {
+        const deviceId = asString(input.deviceId)
+        const denied = denyRemoteWrite(deviceId)
+        if (denied !== null) return denied
         const chatId = asString(input.chatId)
         if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
         const force = input.force === true
         if (force && ctx.origin === 'event') {
           return { text: '权限拒绝：后台事件 Turn 不允许强制归档（force=true）', isError: true }
         }
-        const res = await backend.archiveTask(chatId, scope, force, ctx.origin)
+        const res = await backend.archiveTask(chatId, scope, force, ctx.origin, deviceId)
         return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }
       },
     },
+    ...(backend.mergeTaskLocal !== undefined
+      ? [
+          {
+            name: 'merge_task_local',
+            description:
+              '将纯本地 Git 或 Worktree Task 的分支本地合并回基准分支（默认 ff-only，可选 merge/squash 与合并后自动归档）。',
+            inputSchema: {
+              type: 'object' as const,
+              required: ['chatId'],
+              properties: {
+                chatId: { type: 'string' },
+                strategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'] },
+                autoArchive: { type: 'boolean' },
+              },
+              additionalProperties: false,
+            },
+            resultKind: 'mutation' as const,
+            allowInEventTurn: false as const,
+            execute: async (input: Record<string, unknown>) => {
+              const chatId = asString(input.chatId)
+              if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
+              const strategy =
+                input.strategy === 'ff-only' ||
+                input.strategy === 'merge' ||
+                input.strategy === 'squash'
+                  ? input.strategy
+                  : undefined
+              const res = await backend.mergeTaskLocal!({
+                chatId,
+                scope,
+                ...(strategy !== undefined ? { strategy } : {}),
+                ...(input.autoArchive === true ? { autoArchive: true } : {}),
+              })
+              return { text: JSON.stringify(res, null, 2) }
+            },
+          },
+        ]
+      : []),
     {
       name: 'answer_task_decision',
-      description: '将用户对阻塞任务的拍板决定代为提交给对应子任务（审批决策值：once/session/reject）。',
+      description: '将用户对本机或远端阻塞任务的拍板决定代为提交给对应子任务（审批决策值：once/session/reject）。',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'kind', 'requestId'],
         properties: {
+          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机' },
           chatId: { type: 'string' },
           kind: { type: 'string', enum: ['question', 'approval'] },
           requestId: { type: 'string' },
           decision: { type: 'string', enum: ['once', 'session', 'reject'] },
-          answers: { type: 'object', additionalProperties: { type: 'string' } },
+          answers: {
+            type: 'object',
+            description: '按问题 key 映射答案（字符串或字符串数组，支持多题与多选）',
+          },
           note: { type: 'string' },
         },
         additionalProperties: false,
@@ -168,6 +268,9 @@ export function buildScopedControlTools(
       resultKind: 'mutation',
       allowInEventTurn: false,
       execute: async input => {
+        const deviceId = asString(input.deviceId)
+        const denied = denyRemoteWrite(deviceId)
+        if (denied !== null) return denied
         const chatId = asString(input.chatId)
         const requestId = asString(input.requestId)
         const kind =
@@ -187,6 +290,7 @@ export function buildScopedControlTools(
             }
           }
           const res = await backend.answerDecision({
+            ...(deviceId !== undefined ? { deviceId } : {}),
             chatId,
             scope,
             kind,
@@ -204,12 +308,69 @@ export function buildScopedControlTools(
           }
         }
         const res = await backend.answerDecision({
+          ...(deviceId !== undefined ? { deviceId } : {}),
           chatId,
           scope,
           kind,
           requestId,
           answers,
           ...(asString(input.note) !== undefined ? { note: asString(input.note) } : {}),
+        })
+        return { text: JSON.stringify(res) }
+      },
+    },
+    {
+      name: 'set_task_confirmation_state',
+      description:
+        '显式登记/消解本机或远端指定任务的「待用户确认」追踪状态（Opt-in）：任务完成不会自动挂待验收，仅当确需用户介入（验收最终成果、拍板方案、确认 PR 合并/回收、处理异常）时标为 awaiting_confirmation；已处理或无需打扰时标为 resolved。阶段性完成请勿登记。',
+      inputSchema: {
+        type: 'object',
+        required: ['chatId', 'state'],
+        properties: {
+          deviceId: { type: 'string', description: '可选：目标远端设备 ID，省略表示本机' },
+          chatId: { type: 'string' },
+          state: { type: 'string', enum: ['awaiting_confirmation', 'resolved'] },
+          category: {
+            type: 'string',
+            enum: [
+              'decision_needed',
+              'review_result',
+              'plan_approval',
+              'pr_merge',
+              'ci_or_error',
+              'recycle_confirm',
+            ],
+          },
+          summary: { type: 'string', description: '一句话待确认摘要（state=awaiting_confirmation 时建议提供）' },
+        },
+        additionalProperties: false,
+      },
+      resultKind: 'safe_mutation',
+      allowInEventTurn: true,
+      execute: async input => {
+        const deviceId = asString(input.deviceId)
+        const denied = denyRemoteWrite(deviceId)
+        if (denied !== null) return denied
+        const chatId = asString(input.chatId)
+        const state =
+          input.state === 'awaiting_confirmation' || input.state === 'resolved'
+            ? input.state
+            : undefined
+        if (!chatId || state === undefined) {
+          return { text: '缺少必填参数 chatId/state', isError: true }
+        }
+        const rawCat = asString(input.category)
+        const category =
+          rawCat !== undefined && VALID_CONF_CATEGORIES.has(rawCat)
+            ? (rawCat as TaskConfirmationCategory)
+            : undefined
+        const summary = asString(input.summary)
+        const res = await backend.setTaskConfirmationState({
+          ...(deviceId !== undefined ? { deviceId } : {}),
+          chatId,
+          state,
+          ...(category !== undefined ? { category } : {}),
+          ...(summary !== undefined ? { summary } : {}),
         })
         return { text: JSON.stringify(res) }
       },

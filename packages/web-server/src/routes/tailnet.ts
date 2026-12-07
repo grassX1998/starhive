@@ -9,6 +9,7 @@ import {
   tailnetPolicyStateResponseSchema,
   tailnetPolicyValidateRequestSchema,
   tailnetPolicyValidateResponseSchema,
+  type AuthPrincipal,
 } from '@starhive/protocol'
 
 import { WebHttpError, parsePayload, readJsonBody, sendJson } from '../http/helpers.js'
@@ -23,6 +24,7 @@ export interface TailnetRouteContext {
   res: ServerResponse
   pathname: string
   method: string
+  principal: AuthPrincipal
   router: PeerRouter
   workspaceInfo: WorkspaceRuntimeInfo | undefined
   onTailnetPolicyPublished?: OnTailnetPolicyPublished
@@ -47,7 +49,7 @@ function findTailnetAdminPeer(router: PeerRouter): string | undefined {
 
 /** 处理 `/api/tailnet/policy*` 路由；命中并找到在线 `tailnet-admin` 节点时返回 `true`。 */
 export async function handleTailnetRoutes(ctx: TailnetRouteContext): Promise<boolean> {
-  const { req, res, pathname, method, router, workspaceInfo, onTailnetPolicyPublished } = ctx
+  const { req, res, pathname, method, principal, router, workspaceInfo, onTailnetPolicyPublished } = ctx
   if (!pathname.startsWith('/api/tailnet/policy')) return false
 
   const providerId = findTailnetAdminPeer(router)
@@ -68,11 +70,11 @@ export async function handleTailnetRoutes(ctx: TailnetRouteContext): Promise<boo
     (pathname === '/api/tailnet/policy/publish' && method === 'POST') ||
     (pathname === '/api/tailnet/policy' && method === 'PUT')
   ) {
-    if (workspaceInfo !== undefined && !workspaceInfo.canWrite) {
+    if (principal.role === 'untrusted' || workspaceInfo?.canWrite !== true) {
       throw new WebHttpError(
         403,
         'UNAUTHORIZED',
-        '当前节点为非管理角色（untrusted），无权修改域内网络策略；请在 Root / Trusted 管理节点执行',
+        '当前会话或节点不具备管理写权限，无权修改域内网络策略；请在活跃 Root / Trusted 管理节点执行',
       )
     }
     const body = parsePayload(tailnetPolicyPublishRequestSchema, await readJsonBody(req))
@@ -83,11 +85,11 @@ export async function handleTailnetRoutes(ctx: TailnetRouteContext): Promise<boo
     return true
   }
   if (pathname === '/api/tailnet/policy/rollback' && method === 'POST') {
-    if (workspaceInfo !== undefined && !workspaceInfo.canWrite) {
+    if (principal.role === 'untrusted' || workspaceInfo?.canWrite !== true) {
       throw new WebHttpError(
         403,
         'UNAUTHORIZED',
-        '当前节点为非管理角色（untrusted），无权回滚域内网络策略；请在 Root / Trusted 管理节点执行',
+        '当前会话或节点不具备管理写权限，无权回滚域内网络策略；请在活跃 Root / Trusted 管理节点执行',
       )
     }
     const body = parsePayload(tailnetPolicyRollbackRequestSchema, await readJsonBody(req))

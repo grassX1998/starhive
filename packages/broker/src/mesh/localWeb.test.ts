@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { request as httpsRequest } from 'node:https'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -174,5 +175,130 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
     expect(r2.url).toMatch(/^https:\/\/127\.0\.0\.1:\d+$/)
     expect(r3.urls.length).toBeGreaterThan(0)
     expect(svc.isRunning).toBe(true)
+  })
+
+  it('persists device rename via PATCH /api/devices/:id in Zero-Hub NS2 and restores system hostname on reset', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-localweb-rename-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const { svc, ws } = makeService({ root, initialConfig: { enabled: false, bind: 'loopback', port: 0 } })
+    const attach = await svc.attachDesktopLocal()
+    const baseUrl = new URL(attach.url)
+
+    const sendHttpsJson = (opts: {
+      method: string
+      path: string
+      headers?: Record<string, string>
+      body?: unknown
+    }): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: unknown }> =>
+      new Promise((resolveReq, rejectReq) => {
+        const raw = opts.body === undefined ? undefined : Buffer.from(JSON.stringify(opts.body), 'utf8')
+        const req = httpsRequest(
+          {
+            hostname: baseUrl.hostname,
+            port: Number(baseUrl.port),
+            method: opts.method,
+            path: opts.path,
+            rejectUnauthorized: false,
+            headers: {
+              origin: attach.url,
+              ...(raw !== undefined
+                ? { 'content-type': 'application/json', 'content-length': String(raw.byteLength) }
+                : {}),
+              ...(opts.headers ?? {}),
+            },
+          },
+          res => {
+            const chunks: Buffer[] = []
+            res.on('data', (c: Buffer) => chunks.push(c))
+            res.on('end', () => {
+              const text = Buffer.concat(chunks).toString('utf8')
+              resolveReq({
+                status: res.statusCode ?? 0,
+                headers: res.headers,
+                body: text.length > 0 ? (JSON.parse(text) as unknown) : undefined,
+              })
+            })
+          },
+        )
+        req.on('error', rejectReq)
+        if (raw !== undefined) req.write(raw)
+        req.end()
+      })
+
+    const loginRes = await sendHttpsJson({
+      method: 'POST',
+      path: '/api/login/ticket',
+      body: { ticket: attach.ticket },
+    })
+    expect(loginRes.status).toBe(200)
+    const setCookies = loginRes.headers['set-cookie']
+    const firstCookie = Array.isArray(setCookies) ? (setCookies[0] ?? '') : (setCookies ?? '')
+    const cookie = firstCookie.split(';')[0] ?? ''
+
+    // 1. Rename self device via PATCH /api/devices/:id
+    const renameRes = await sendHttpsJson({
+      method: 'PATCH',
+      path: `/api/devices/${encodeURIComponent(ws.deviceId)}`,
+      headers: { cookie, 'x-starhive-features': 'engines.v1,engines.v2,mesh.v1' },
+      body: { name: '开发主机 A' },
+    })
+    expect(renameRes.status).toBe(200)
+    expect(renameRes.body).toMatchObject({
+      device: { deviceId: ws.deviceId, hostname: '开发主机 A' },
+      systemHostname: 'localweb-test',
+      customName: '开发主机 A',
+    })
+    expect(ws.getDeviceCustomName(ws.deviceId)).toBe('开发主机 A')
+    expect(ws.toPeerDirectoryDocument().devices[0]?.hostname).toBe('开发主机 A')
+
+    // 2. GET /api/devices reflects renamed hostname
+    const listRes = await sendHttpsJson({
+      method: 'GET',
+      path: '/api/devices',
+      headers: { cookie, 'x-starhive-features': 'engines.v1,engines.v2,mesh.v1' },
+    })
+    expect(listRes.status).toBe(200)
+    expect(listRes.body).toMatchObject({
+      devices: [{ deviceId: ws.deviceId, hostname: '开发主机 A' }],
+    })
+
+    // 3. Reset to default system hostname with null
+    const resetRes = await sendHttpsJson({
+      method: 'PATCH',
+      path: `/api/devices/${encodeURIComponent(ws.deviceId)}`,
+      headers: { cookie, 'x-starhive-features': 'engines.v1,engines.v2,mesh.v1' },
+      body: { name: null },
+    })
+    expect(resetRes.status).toBe(200)
+    expect(resetRes.body).toMatchObject({
+      device: { deviceId: ws.deviceId, hostname: 'localweb-test' },
+      systemHostname: 'localweb-test',
+      customName: null,
+    })
+    expect(ws.getDeviceCustomName(ws.deviceId)).toBeUndefined()
+    expect(ws.toPeerDirectoryDocument().devices[0]?.hostname).toBe('localweb-test')
+  })
+
+  it('rolls back and restarts previous local web listener when switching to an occupied port fails', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-localweb-rollback-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const occupiedPort = await occupyLoopbackPort()
+    const probe = createNetServer()
+    await new Promise<void>(r => probe.listen(0, '127.0.0.1', r))
+    const initialPort = (probe.address() as { port: number }).port
+    await new Promise<void>(r => probe.close(() => r()))
+
+    const { svc } = makeService({
+      root,
+      persistedConfig: { enabled: true, bind: 'loopback', port: initialPort },
+    })
+    await svc.startIfEnabled()
+    expect(svc.isRunning).toBe(true)
+    expect(svc.activePort).toBe(initialPort)
+
+    await expect(svc.setConfig({ enabled: true, bind: 'loopback', port: occupiedPort })).rejects.toThrow()
+    expect(svc.isRunning).toBe(true)
+    expect(svc.activePort).toBe(initialPort)
+    expect(svc.getConfig().config.port).toBe(initialPort)
   })
 })

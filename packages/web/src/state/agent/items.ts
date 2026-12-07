@@ -1,5 +1,6 @@
 import {
   AGENT_PLUGIN_BY_ID,
+  collectAllAgentConfigSecretRefs,
   ENGINE_NAMES,
   MANAGED_ENGINES,
 } from '@starhive/protocol'
@@ -430,21 +431,5 @@ export function rowsToRecord(rows: readonly KeyValueRow[]): Record<string, Agent
 }
 
 export function secretRefsOf(config: AgentConfig): string[] {
-  const ids = new Set<string>()
-  ids.add(config.model.keySecret.secretId)
-  for (const provider of config.providers ?? []) {
-    ids.add(provider.keySecret.secretId)
-  }
-  for (const server of config.mcp) {
-    const values =
-      server.transport.type === 'stdio' ? server.transport.env : server.transport.headers
-    if (values === undefined) continue
-    for (const value of Object.values(values)) {
-      if ('secret' in value) ids.add(value.secret.secretId)
-    }
-  }
-  for (const source of config.skillSources ?? []) {
-    if (source.auth?.type === 'token') ids.add(source.auth.secret.secretId)
-  }
-  return [...ids].sort()
+  return collectAllAgentConfigSecretRefs(config)
 }

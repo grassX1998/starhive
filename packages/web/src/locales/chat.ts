@@ -269,6 +269,7 @@ export const CHAT_UI = {
   modeRunningNext: '下一条消息生效',
   /** chat.v3 排队与发送策略。 */
   queueTitle: (count: number): string => `排队 ${count} 条 · 这一轮结束后按顺序发送`,
+  queueSteerTitle: (count: number): string => `插话 ${count} 条 · 将在下一步送达`,
   queueStopped: (count: number): string => `已停止 · 排队的 ${count} 条不会自动发送`,
   queueEmptyPreview: '（图片）',
   queueCancel: '取消',
@@ -283,6 +284,7 @@ export const CHAT_UI = {
     cancelled: '已取消',
     failed: '发送失败',
   },
+  queueStatePaused: '已暂停',
   sendQueue: '排队',
   sendNow: '立即发送',
   sendSteer: '插话',
@@ -448,6 +450,7 @@ export const CHAT_UI = {
   queueEditSave: '保存',
   queueEditCancel: '取消',
   queueEditFailed: '修改排队内容没有完成，请稍后再试',
+  queueStaleHint: '该消息已被修改，保存可能失败',
   /** chat.v3 第三批：主动压缩。 */
   contextCompact: '立即压缩',
   contextCompactRunning: '正在压缩…',
@@ -558,7 +561,7 @@ export const CHAT_MODE_DESCRIPTIONS: Record<string, Record<string, string>> = {
 
 /** Task / Worktree 隔离与延迟创建文案。 */
 export const TASK_UI = {
-  tasksSection: 'Tasks · Worktree',
+  tasksSection: 'Tasks',
   sessionsSection: 'Sessions · 主目录',
   newTaskEmptyBtn: '新建 Task（Worktree）',
   newSessionFallback: '改为普通 Session',

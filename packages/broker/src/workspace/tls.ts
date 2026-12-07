@@ -3,7 +3,11 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { join } from 'node:path'
 
-import type { WorkspaceRole } from '@starhive/protocol'
+import {
+  workspaceDeltaSchema,
+  type WorkspaceDelta,
+  type WorkspaceRole,
+} from '@starhive/protocol'
 
 import { atomicWriteFileSync } from '../shared/atomicFs.js'
 import { extractDeviceIdFromCert, type DeviceTlsMaterial } from '../shared/tlsMaterial.js'
@@ -298,9 +302,74 @@ export function ensureWorkspaceSelfSignedTls(options: {
   }
 }
 
+export const REVOKE_PROOF_HEADER = 'x-starhive-revoke-proof'
+const MAX_REVOKE_PROOF_HEADER_CHARS = 16 * 1024
+
 export type WorkspacePeerCertVerifyResult =
   | { ok: true; deviceId: string; role: WorkspaceRole }
-  | { ok: false; reason: string }
+  | {
+      ok: false
+      code: 'invalid_cert' | 'revoked' | 'unknown_member'
+      deviceId?: string
+      reason: string
+    }
+
+export type PeerCertClassification =
+  | { status: 'ok'; deviceId: string }
+  | { status: 'revoked'; deviceId: string; proofHeader?: string }
+  | { status: 'unknown_member'; deviceId: string }
+  | { status: 'invalid' }
+
+/** 构造含签名吊销证明（及必要委托证书）的 base64url Header，供对端零信任核验自吊销。 */
+export function buildRevokeProofHeader(store: WorkspaceStore, deviceId: string): string | undefined {
+  const snap = store.getSnapshot()
+  const rev = snap.ns1.revoked[deviceId]
+  if (rev === undefined) return undefined
+  const delegation = snap.ns1.delegations[rev.signerDeviceId]
+  const delta: WorkspaceDelta = {
+    ns1: {
+      revoked: [rev],
+      ...(delegation !== undefined ? { delegations: [delegation] } : {}),
+    },
+  }
+  const encoded = Buffer.from(JSON.stringify(delta), 'utf8').toString('base64url')
+  return encoded.length <= MAX_REVOKE_PROOF_HEADER_CHARS ? encoded : undefined
+}
+
+/** 解码并结构校验 `x-starhive-revoke-proof` Header（不含签名验真，验真由 WorkspaceStore 执行）。 */
+export function decodeRevokeProofHeader(header: string): WorkspaceDelta | undefined {
+  if (header.length === 0 || header.length > MAX_REVOKE_PROOF_HEADER_CHARS) return undefined
+  try {
+    const raw = JSON.parse(Buffer.from(header, 'base64url').toString('utf8')) as unknown
+    const parsed = workspaceDeltaSchema.safeParse(raw)
+    if (!parsed.success) return undefined
+    if ((parsed.data.ns1?.revoked?.length ?? 0) === 0) return undefined
+    return parsed.data
+  } catch {
+    return undefined
+  }
+}
+
+/** 将入站证书结果分类为 ok / revoked(含签证明) / unknown_member(可重试) / invalid。 */
+export function classifyWorkspacePeerCert(
+  certInput: string | X509Certificate,
+  store: WorkspaceStore,
+): PeerCertClassification {
+  const res = verifyWorkspacePeerCert(certInput, store)
+  if (res.ok) return { status: 'ok', deviceId: res.deviceId }
+  if (res.code === 'revoked' && res.deviceId !== undefined) {
+    const proofHeader = buildRevokeProofHeader(store, res.deviceId)
+    return {
+      status: 'revoked',
+      deviceId: res.deviceId,
+      ...(proofHeader !== undefined ? { proofHeader } : {}),
+    }
+  }
+  if (res.code === 'unknown_member' && res.deviceId !== undefined) {
+    return { status: 'unknown_member', deviceId: res.deviceId }
+  }
+  return { status: 'invalid' }
+}
 
 /**
  * 零信任核验对端 mTLS X.509 证书（完全不依赖中心 CA）：
@@ -316,21 +385,36 @@ export function verifyWorkspacePeerCert(
 ): WorkspacePeerCertVerifyResult {
   const deviceId = extractDeviceIdFromCert(certInput)
   if (deviceId === undefined) {
-    return { ok: false, reason: 'missing SPIFFE deviceId in peer certificate' }
+    return { ok: false, code: 'invalid_cert', reason: 'missing SPIFFE deviceId in peer certificate' }
   }
   if (expectedDeviceId !== undefined && deviceId !== expectedDeviceId) {
-    return { ok: false, reason: `peer deviceId mismatch: expected ${expectedDeviceId}, got ${deviceId}` }
+    return {
+      ok: false,
+      code: 'invalid_cert',
+      deviceId,
+      reason: `peer deviceId mismatch: expected ${expectedDeviceId}, got ${deviceId}`,
+    }
   }
   if (store.isRevoked(deviceId)) {
-    return { ok: false, reason: `device ${deviceId} is revoked` }
+    return { ok: false, code: 'revoked', deviceId, reason: `device ${deviceId} is revoked` }
   }
   const member = store.getSnapshot().ns1.members[deviceId]
   if (member === undefined) {
-    return { ok: false, reason: `device ${deviceId} is not a workspace member` }
+    return {
+      ok: false,
+      code: 'unknown_member',
+      deviceId,
+      reason: `device ${deviceId} is not a workspace member`,
+    }
   }
   const pubKeySpki = extractPublicKeySpkiB64(certInput)
   if (pubKeySpki === undefined || pubKeySpki !== member.data.signPubKey) {
-    return { ok: false, reason: `peer certificate public key does not match NS1 member ${deviceId}` }
+    return {
+      ok: false,
+      code: 'invalid_cert',
+      deviceId,
+      reason: `peer certificate public key does not match NS1 member ${deviceId}`,
+    }
   }
   return { ok: true, deviceId, role: member.data.role }
 }

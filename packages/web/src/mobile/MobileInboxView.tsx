@@ -79,7 +79,9 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
   })
 
   const onlineDevices = props.devices.filter(d => d.status === 'online')
-  const activeDevId = selectedDeviceId || onlineDevices[0]?.deviceId || ''
+  const activeDevId = onlineDevices.some(d => d.deviceId === selectedDeviceId)
+    ? selectedDeviceId
+    : (onlineDevices[0]?.deviceId ?? '')
   const activeDevice = onlineDevices.find(d => d.deviceId === activeDevId)
   const deviceProjects = props.projects.filter(p => p.deviceId === activeDevId)
   const activeCwd = selectedCwd || deviceProjects[0]?.path || activeDevice?.home || '~'

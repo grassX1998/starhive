@@ -1,0 +1,320 @@
+import { createHash } from 'node:crypto'
+import {
+  closeSync,
+  fstatSync,
+  fsyncSync,
+  openSync,
+  readSync,
+  writeSync,
+} from 'node:fs'
+import { basename, resolve } from 'node:path'
+
+import {
+  hostAgentCompressionStatsSchema,
+  hostAgentModelSelectionSchema,
+  hostAgentScopeSchema,
+  type HostAgentCompressionStats,
+  type HostAgentModelSelection,
+  type HostAgentScope,
+  type HostAgentTranscriptEntry,
+} from '@starhive/protocol'
+
+export const DEVICE_HOST_ID = 'device:self'
+export const DEVICE_HOST_SCOPE: HostAgentScope = { kind: 'device' }
+export const DEFAULT_SOFT_BUDGET_TOKENS = 18_000
+export const DEFAULT_HARD_BUDGET_TOKENS = 32_000
+export const MAX_ARCHIVE_DIGEST_LINES = 200
+export const LAYER0_ARCHIVE_DIGEST_COUNT = 30
+
+export interface CompressionSpan {
+  startSeq: number
+  endSeq: number
+  summary: string
+  createdAt: string
+}
+
+export interface HostAgentMetaRecord {
+  hostId: string
+  scope: HostAgentScope
+  title: string
+  modelSelection: HostAgentModelSelection
+  lastSeq: number
+  compression: HostAgentCompressionStats
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ArchiveDigestRecord {
+  at: string
+  kind: 'task' | 'proposal' | 'cron'
+  refId: string
+  line: string
+  projectPath?: string
+}
+
+export type TranscriptEntryDraft =
+  | {
+      at: string
+      kind: 'user'
+      text: string
+      attachments?: Extract<HostAgentTranscriptEntry, { kind: 'user' }>['attachments']
+      replyTo?: Extract<HostAgentTranscriptEntry, { kind: 'user' }>['replyTo']
+    }
+  | {
+      at: string
+      kind: 'system_event'
+      source: string
+      summary: string
+      projectPath?: string
+      chatId?: string
+    }
+  | {
+      at: string
+      kind: 'assistant'
+      text: string
+      reasoning?: string
+      toolCalls?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['toolCalls']
+      usage?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['usage']
+      origin: 'user' | 'event'
+      relatedTasks?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['relatedTasks']
+    }
+  | { at: string; kind: 'error'; message: string }
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+export function parseCompressionSpan(value: unknown): CompressionSpan | null {
+  if (!isPlainRecord(value)) return null
+  const { startSeq, endSeq, summary, createdAt } = value
+  if (
+    typeof startSeq !== 'number' ||
+    !Number.isInteger(startSeq) ||
+    startSeq <= 0 ||
+    typeof endSeq !== 'number' ||
+    !Number.isInteger(endSeq) ||
+    endSeq < startSeq ||
+    typeof summary !== 'string' ||
+    typeof createdAt !== 'string' ||
+    createdAt.length === 0
+  ) {
+    return null
+  }
+  return { startSeq, endSeq, summary, createdAt }
+}
+
+export function parseHostAgentMetaRecord(value: unknown): HostAgentMetaRecord | null {
+  if (!isPlainRecord(value)) return null
+  if (
+    typeof value.hostId !== 'string' ||
+    value.hostId.length === 0 ||
+    typeof value.title !== 'string' ||
+    value.title.length === 0 ||
+    typeof value.lastSeq !== 'number' ||
+    !Number.isInteger(value.lastSeq) ||
+    value.lastSeq < 0 ||
+    typeof value.createdAt !== 'string' ||
+    value.createdAt.length === 0 ||
+    typeof value.updatedAt !== 'string' ||
+    value.updatedAt.length === 0
+  ) {
+    return null
+  }
+  const scope = hostAgentScopeSchema.safeParse(value.scope)
+  const modelSelection = hostAgentModelSelectionSchema.safeParse(value.modelSelection)
+  const compression = hostAgentCompressionStatsSchema.safeParse(value.compression)
+  if (!scope.success || !modelSelection.success || !compression.success) return null
+  return {
+    hostId: value.hostId,
+    scope: scope.data,
+    title: value.title,
+    modelSelection: modelSelection.data,
+    lastSeq: value.lastSeq,
+    compression: compression.data,
+    createdAt: value.createdAt,
+    updatedAt: value.updatedAt,
+  }
+}
+
+export function parseArchiveDigestRecord(value: unknown): ArchiveDigestRecord | null {
+  if (!isPlainRecord(value)) return null
+  const { at, kind, refId, line, projectPath } = value
+  if (
+    typeof at !== 'string' ||
+    at.length === 0 ||
+    (kind !== 'task' && kind !== 'proposal' && kind !== 'cron') ||
+    typeof refId !== 'string' ||
+    refId.length === 0 ||
+    typeof line !== 'string'
+  ) {
+    return null
+  }
+  return {
+    at,
+    kind,
+    refId,
+    line,
+    ...(typeof projectPath === 'string' && projectPath.trim().length > 0
+      ? { projectPath: normalizeProjectPath(projectPath) }
+      : {}),
+  }
+}
+
+/** 安全裁剪字符串且不切断末尾 UTF-16 代理对。 */
+export function safeSliceChars(text: string, maxChars: number): string {
+  if (maxChars <= 0) return ''
+  if (text.length <= maxChars) return text
+  const cut = text.slice(0, maxChars)
+  const last = cut.charCodeAt(cut.length - 1)
+  if (last >= 0xd800 && last <= 0xdbff) {
+    return cut.slice(0, -1)
+  }
+  return cut
+}
+
+export function normalizeProjectPath(projectPath: string): string {
+  const resolved = resolve(projectPath)
+  if (resolved === '/' || /^[a-zA-Z]:[\\/]?$/.test(resolved)) {
+    return resolved
+  }
+  return resolved.replace(/[\\/]+$/, '')
+}
+
+export function projectPathHash(projectPath: string): string {
+  const normalized = normalizeProjectPath(projectPath)
+  const hashInput = process.platform === 'win32' ? normalized.toLowerCase() : normalized
+  return createHash('sha256').update(hashInput, 'utf8').digest('hex').slice(0, 16)
+}
+
+export function hostIdForScope(scope: HostAgentScope): string {
+  if (scope.kind === 'device') return DEVICE_HOST_ID
+  return `project:${projectPathHash(scope.projectPath)}`
+}
+
+/** Windows / POSIX 均安全的目录名（不含冒号，拒绝空串）。 */
+export function hostDirNameForId(hostId: string): string {
+  const sanitized = hostId.replace(/[^a-zA-Z0-9_-]/g, '-').replace(/^-+|-+$/g, '')
+  if (sanitized.length === 0) {
+    throw new Error(`invalid hostId for directory name: "${hostId}"`)
+  }
+  return sanitized
+}
+
+export function defaultTitleForScope(scope: HostAgentScope, hostname?: string): string {
+  if (scope.kind === 'device') {
+    return hostname !== undefined && hostname.trim().length > 0
+      ? `${hostname.trim()} · Host Agent`
+      : 'Host Agent'
+  }
+  const base = basename(normalizeProjectPath(scope.projectPath)) || scope.projectPath
+  return `${base} · Host Agent`
+}
+
+export function emptyCompressionStats(): HostAgentCompressionStats {
+  return {
+    estimatedTokens: 0,
+    softBudgetTokens: DEFAULT_SOFT_BUDGET_TOKENS,
+    hardBudgetTokens: DEFAULT_HARD_BUDGET_TOKENS,
+    compressedSpans: 0,
+    prunedToolResults: 0,
+    archiveDigestCount: 0,
+    memoryBytes: 0,
+  }
+}
+
+/** 原子且持久地追加 JSONL 单行；若既有文件尾缺换行先补 `\n` 防止拼坏新行，并 fsync。 */
+export function durableAppendJsonLine(filePath: string, line: string): void {
+  const fd = openSync(filePath, 'a+', 0o600)
+  try {
+    const stat = fstatSync(fd)
+    let prefix = ''
+    if (stat.size > 0) {
+      const tail = Buffer.alloc(1)
+      readSync(fd, tail, 0, 1, stat.size - 1)
+      if (tail[0] !== 0x0a) prefix = '\n'
+    }
+    const payload = Buffer.from(`${prefix}${line}\n`, 'utf8')
+    writeSync(fd, payload)
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+const MAX_TRANSCRIPT_USER_CHARS = 32_000
+const MAX_TRANSCRIPT_SYSTEM_SUMMARY_CHARS = 8_000
+const MAX_TRANSCRIPT_ASSISTANT_CHARS = 64_000
+const MAX_TRANSCRIPT_REASONING_CHARS = 32_000
+const MAX_TRANSCRIPT_TOOL_CALLS = 64
+const MAX_TRANSCRIPT_ERROR_CHARS = 4_000
+
+export function sanitizeTranscriptDraft(draft: TranscriptEntryDraft): TranscriptEntryDraft {
+  if (draft.kind === 'user') {
+    return {
+      ...draft,
+      text: safeSliceChars(draft.text, MAX_TRANSCRIPT_USER_CHARS),
+      ...(draft.attachments !== undefined && draft.attachments.length > 0
+        ? { attachments: draft.attachments }
+        : {}),
+      ...(draft.replyTo !== undefined
+        ? {
+            replyTo: {
+              ...draft.replyTo,
+              quotedExcerpt: safeSliceChars(draft.replyTo.quotedExcerpt.trim(), 240),
+              ...(draft.replyTo.taskRef !== undefined
+                ? {
+                    taskRef: {
+                      ...draft.replyTo.taskRef,
+                      title: safeSliceChars(draft.replyTo.taskRef.title, 200),
+                      projectPath: normalizeProjectPath(draft.replyTo.taskRef.projectPath),
+                    },
+                  }
+                : {}),
+            },
+          }
+        : {}),
+    }
+  }
+  if (draft.kind === 'system_event') {
+    const src = safeSliceChars(draft.source.trim(), 64)
+    return {
+      ...draft,
+      source: src.length > 0 ? src : 'system',
+      summary: safeSliceChars(draft.summary, MAX_TRANSCRIPT_SYSTEM_SUMMARY_CHARS),
+      ...(draft.projectPath !== undefined
+        ? { projectPath: normalizeProjectPath(draft.projectPath) }
+        : {}),
+      ...(draft.chatId !== undefined && draft.chatId.trim().length > 0
+        ? { chatId: safeSliceChars(draft.chatId.trim(), 64) }
+        : {}),
+    }
+  }
+  if (draft.kind === 'error') {
+    return { ...draft, message: safeSliceChars(draft.message, MAX_TRANSCRIPT_ERROR_CHARS) }
+  }
+  const boundedCalls = draft.toolCalls?.slice(0, MAX_TRANSCRIPT_TOOL_CALLS).map(tc => ({
+    ...tc,
+    callId: safeSliceChars(tc.callId.trim(), 128) || 'call',
+    name: safeSliceChars(tc.name.trim(), 64) || 'unknown',
+    inputJson: safeSliceChars(tc.inputJson, 16_000),
+    ...(tc.outputText !== undefined ? { outputText: safeSliceChars(tc.outputText, 16_000) } : {}),
+  }))
+  const boundedReasoning =
+    draft.reasoning !== undefined && draft.reasoning.trim().length > 0
+      ? safeSliceChars(draft.reasoning, MAX_TRANSCRIPT_REASONING_CHARS)
+      : undefined
+  const boundedRelated = draft.relatedTasks?.slice(0, 16).map(ref => ({
+    ...ref,
+    title: safeSliceChars(ref.title, 200),
+    projectPath: normalizeProjectPath(ref.projectPath),
+  }))
+  return {
+    ...draft,
+    text: safeSliceChars(draft.text, MAX_TRANSCRIPT_ASSISTANT_CHARS),
+    ...(boundedReasoning !== undefined ? { reasoning: boundedReasoning } : {}),
+    ...(boundedCalls !== undefined ? { toolCalls: boundedCalls } : {}),
+    ...(boundedRelated !== undefined && boundedRelated.length > 0
+      ? { relatedTasks: boundedRelated }
+      : {}),
+  }
+}

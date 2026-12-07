@@ -1,6 +1,7 @@
 import type { ChatSummary, DeviceSummary, Project } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
+import { chatOwnerProject } from '../state/projects'
 import { StatusDot } from '../ui'
 
 export interface MobileProjectsViewProps {
@@ -59,7 +60,9 @@ export function MobileProjectsView(props: MobileProjectsViewProps): ReactNode {
           visibleProjects.map(project => {
             const dev = devMap.get(project.deviceId)
             const chats = (props.chatsByDevice[project.deviceId] ?? []).filter(
-              c => !c.archived && c.cwd === project.path,
+              c =>
+                !c.archived &&
+                chatOwnerProject(props.projects, project.deviceId, c, dev?.home)?.path === project.path,
             )
             const name = project.path.split(/[\\/]/).filter(Boolean).pop() ?? project.path
             return (

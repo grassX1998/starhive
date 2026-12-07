@@ -1,7 +1,17 @@
 import type { HostAgentUsage } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import { describeError, redact, sanitizeMessage } from '../agentConfig/modelTest.js'
+import { describeError } from '../agentConfig/modelTest.js'
+import {
+  openHostLlmStreamResponse,
+  redactHostLlmMessage,
+  resolveHostLlmSecrets,
+} from './llmTransport.js'
+import {
+  createStreamAbortGuard,
+  iterateSseLines,
+  type StreamAbortGuard,
+} from './sseStream.js'
 import type {
   LlmMessage,
   LlmStreamRequest,
@@ -24,6 +34,14 @@ export class HostLlmError extends Error {
 }
 
 export type HostLlmFetch = typeof fetch
+
+/** Anthropic Messages API 请求体中的 content 块（序列化用，仅内部使用）。 */
+type AnthropicContentBlock = Record<string, unknown>
+
+interface AnthropicMessage {
+  role: 'user' | 'assistant'
+  content: string | AnthropicContentBlock[]
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -70,92 +88,51 @@ function parseToolInputJson(raw: string, toolName: string): Record<string, unkno
   return parsed
 }
 
-async function* iterateSseLines(
-  body: ReadableStream<Uint8Array>,
-): AsyncGenerator<{ event?: string; data: string }> {
-  const reader = body.getReader()
-  const decoder = new TextDecoder('utf-8')
-  let buffer = ''
-  let currentEvent: string | undefined
-  let dataLines: string[] = []
-  let completed = false
-
-  const flush = (): { event?: string; data: string } | null => {
-    if (dataLines.length === 0) {
-      currentEvent = undefined
-      return null
-    }
-    const payload = {
-      ...(currentEvent !== undefined ? { event: currentEvent } : {}),
-      data: dataLines.join('\n'),
-    }
-    currentEvent = undefined
-    dataLines = []
-    return payload
+function appendAnthropicUserContent(
+  out: AnthropicMessage[],
+  content: string | AnthropicContentBlock[],
+): void {
+  const last = out[out.length - 1]
+  if (last === undefined || last.role !== 'user') {
+    out.push({ role: 'user', content })
+    return
   }
-
-  const processLine = (rawLine: string): { event?: string; data: string } | null => {
-    const line = rawLine.replace(/\r$/, '')
-    if (line.length === 0) return flush()
-    if (line.startsWith('event:')) {
-      currentEvent = line.slice(6).trim()
-    } else if (line.startsWith('data:')) {
-      dataLines.push(line.slice(5).trimStart())
-    }
-    return null
-  }
-
-  try {
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) {
-        completed = true
-        break
-      }
-      buffer += decoder.decode(value, { stream: true })
-      let newlineIdx = buffer.indexOf('\n')
-      while (newlineIdx !== -1) {
-        const line = buffer.slice(0, newlineIdx)
-        buffer = buffer.slice(newlineIdx + 1)
-        const item = processLine(line)
-        if (item !== null) yield item
-        newlineIdx = buffer.indexOf('\n')
-      }
-    }
-    buffer += decoder.decode()
-    if (buffer.length > 0) {
-      for (const line of buffer.split('\n')) {
-        const item = processLine(line)
-        if (item !== null) yield item
-      }
-    }
-    const tail = flush()
-    if (tail !== null) yield tail
-  } finally {
-    if (!completed) {
-      await reader.cancel().catch(() => undefined)
-    }
-    reader.releaseLock()
-  }
+  // 相邻 user 消息合并，避免违反 Anthropic 的 user/assistant 交替约束（如 tool_result 后紧跟插话）。
+  const prev: AnthropicContentBlock[] =
+    typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : last.content
+  const next: AnthropicContentBlock[] =
+    typeof content === 'string' ? [{ type: 'text', text: content }] : content
+  last.content = [...prev, ...next]
 }
 
 function buildAnthropicMessages(messages: readonly LlmMessage[]): unknown[] {
-  const out: unknown[] = []
+  const out: AnthropicMessage[] = []
   for (const msg of messages) {
     if (msg.role === 'user') {
-      out.push({ role: 'user', content: msg.content.length > 0 ? msg.content : ' ' })
+      if (msg.images !== undefined && msg.images.length > 0) {
+        const blocks: AnthropicContentBlock[] = msg.images.map(img => ({
+          type: 'image',
+          source: { type: 'base64', media_type: img.mimeType, data: img.base64Data },
+        }))
+        if (msg.content.trim().length > 0) {
+          blocks.push({ type: 'text', text: msg.content })
+        }
+        appendAnthropicUserContent(out, blocks)
+      } else {
+        appendAnthropicUserContent(out, msg.content.length > 0 ? msg.content : ' ')
+      }
     } else if (msg.role === 'user_tool_results') {
-      out.push({
-        role: 'user',
-        content: msg.results.map(result => ({
+      appendAnthropicUserContent(
+        out,
+        msg.results.map(result => ({
           type: 'tool_result',
           tool_use_id: result.callId,
           content: result.content.length > 0 ? result.content : '(empty)',
           ...(result.isError ? { is_error: true } : {}),
         })),
-      })
+      )
     } else {
-      const blocks: unknown[] = []
+      const blocks: AnthropicContentBlock[] = []
       if (msg.text.length > 0) {
         blocks.push({ type: 'text', text: msg.text })
       }
@@ -188,8 +165,10 @@ function buildAnthropicTools(tools: readonly LlmToolDefinition[]): unknown[] {
 async function streamAnthropic(
   route: ResolvedHostLlmRoute,
   req: LlmStreamRequest,
-  fetchImpl: HostLlmFetch,
-  combinedSignal: AbortSignal,
+  fetchImpl: HostLlmFetch | undefined,
+  guard: StreamAbortGuard,
+  timeoutMs: number,
+  secrets: readonly string[],
 ): Promise<LlmStreamResponse> {
   const payload: Record<string, unknown> = {
     model: route.model,
@@ -211,27 +190,31 @@ async function streamAnthropic(
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
   }
 
-  const response = await fetchImpl(route.endpointUrl, {
-    method: 'POST',
-    headers: {
+  const response = await openHostLlmStreamResponse(
+    route,
+    {
       'content-type': 'application/json',
       'x-api-key': route.apiKey,
       'anthropic-version': '2023-06-01',
     },
-    body: JSON.stringify(payload),
-    redirect: 'error',
-    signal: combinedSignal,
-  })
+    JSON.stringify(payload),
+    req,
+    fetchImpl,
+    guard,
+    timeoutMs,
+  )
 
-  if (!response.ok || response.body === null) {
-    const errText = await response.text().catch(() => '')
-    throw new HostLlmError(
-      redact(sanitizeMessage(`HTTP ${response.status}: ${errText.slice(0, 500)}`), [route.apiKey]),
-      response.status,
-    )
-  }
+  try {
+    if (!response.ok || response.body === null) {
+      const errText = await guard.race(response.text()).catch(() => '')
+      throw new HostLlmError(
+        redactHostLlmMessage(`HTTP ${response.status}: ${errText.slice(0, 500)}`, secrets),
+        response.status,
+      )
+    }
 
   let text = ''
+  let reasoning = ''
   let stopReason: LlmStreamResponse['stopReason'] = 'unknown'
   let sawTerminal = false
   const usage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
@@ -257,7 +240,7 @@ async function streamAnthropic(
     })
   }
 
-  for await (const frame of iterateSseLines(response.body)) {
+  for await (const frame of iterateSseLines(response.body, guard)) {
     if (frame.data === '[DONE]') {
       sawTerminal = true
       break
@@ -297,6 +280,13 @@ async function streamAnthropic(
       } else if (block?.type === 'text' && typeof block.text === 'string' && block.text.length > 0) {
         text += block.text
         req.onTextDelta?.(block.text)
+      } else if (
+        block?.type === 'thinking' &&
+        typeof block.thinking === 'string' &&
+        block.thinking.length > 0
+      ) {
+        reasoning += block.thinking
+        req.onReasoningDelta?.(block.thinking)
       }
     } else if (eventType === 'content_block_delta') {
       const index = typeof parsed.index === 'number' ? parsed.index : -1
@@ -304,6 +294,9 @@ async function streamAnthropic(
       if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
         text += delta.text
         req.onTextDelta?.(delta.text)
+      } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+        reasoning += delta.thinking
+        req.onReasoningDelta?.(delta.thinking)
       } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
         const current = activeTools.get(index)
         if (current !== undefined) {
@@ -335,7 +328,7 @@ async function streamAnthropic(
     } else if (eventType === 'error') {
       const errObj = isPlainObject(parsed.error) ? parsed.error : undefined
       const errMsg = typeof errObj?.message === 'string' ? errObj.message : frame.data
-      throw new HostLlmError(redact(sanitizeMessage(errMsg), [route.apiKey]))
+      throw new HostLlmError(redactHostLlmMessage(errMsg, secrets))
     }
   }
 
@@ -348,7 +341,16 @@ async function streamAnthropic(
   if (stopReason === 'unknown') {
     stopReason = finishedTools.length > 0 ? 'tool_use' : 'end_turn'
   }
-  return { text, toolCalls: finishedTools, stopReason, usage }
+  return {
+    text,
+    ...(reasoning.trim().length > 0 ? { reasoning } : {}),
+    toolCalls: finishedTools,
+    stopReason,
+    usage,
+  }
+  } finally {
+    response.dispose()
+  }
 }
 
 function buildOpenAiMessages(systemPrefix: string, messages: readonly LlmMessage[]): unknown[] {
@@ -356,7 +358,21 @@ function buildOpenAiMessages(systemPrefix: string, messages: readonly LlmMessage
     systemPrefix.trim().length > 0 ? [{ role: 'system', content: systemPrefix }] : []
   for (const msg of messages) {
     if (msg.role === 'user') {
-      out.push({ role: 'user', content: msg.content })
+      if (msg.images !== undefined && msg.images.length > 0) {
+        const parts: unknown[] = []
+        if (msg.content.trim().length > 0) {
+          parts.push({ type: 'text', text: msg.content })
+        }
+        for (const img of msg.images) {
+          parts.push({
+            type: 'image_url',
+            image_url: { url: `data:${img.mimeType};base64,${img.base64Data}` },
+          })
+        }
+        out.push({ role: 'user', content: parts })
+      } else {
+        out.push({ role: 'user', content: msg.content })
+      }
     } else if (msg.role === 'user_tool_results') {
       for (const result of msg.results) {
         out.push({
@@ -390,8 +406,10 @@ function buildOpenAiMessages(systemPrefix: string, messages: readonly LlmMessage
 async function streamOpenAiChat(
   route: ResolvedHostLlmRoute,
   req: LlmStreamRequest,
-  fetchImpl: HostLlmFetch,
-  combinedSignal: AbortSignal,
+  fetchImpl: HostLlmFetch | undefined,
+  guard: StreamAbortGuard,
+  timeoutMs: number,
+  secrets: readonly string[],
 ): Promise<LlmStreamResponse> {
   const payload: Record<string, unknown> = {
     model: route.model,
@@ -414,32 +432,36 @@ async function streamOpenAiChat(
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
   }
 
-  const response = await fetchImpl(route.endpointUrl, {
-    method: 'POST',
-    headers: {
+  const response = await openHostLlmStreamResponse(
+    route,
+    {
       'content-type': 'application/json',
       authorization: `Bearer ${route.apiKey}`,
     },
-    body: JSON.stringify(payload),
-    redirect: 'error',
-    signal: combinedSignal,
-  })
+    JSON.stringify(payload),
+    req,
+    fetchImpl,
+    guard,
+    timeoutMs,
+  )
 
-  if (!response.ok || response.body === null) {
-    const errText = await response.text().catch(() => '')
-    throw new HostLlmError(
-      redact(sanitizeMessage(`HTTP ${response.status}: ${errText.slice(0, 500)}`), [route.apiKey]),
-      response.status,
-    )
-  }
+  try {
+    if (!response.ok || response.body === null) {
+      const errText = await guard.race(response.text()).catch(() => '')
+      throw new HostLlmError(
+        redactHostLlmMessage(`HTTP ${response.status}: ${errText.slice(0, 500)}`, secrets),
+        response.status,
+      )
+    }
 
   let text = ''
+  let reasoning = ''
   let stopReason: LlmStreamResponse['stopReason'] = 'unknown'
   let sawTerminal = false
   const usage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
   const toolAcc = new Map<number, { callId: string; name: string; rawJson: string }>()
 
-  for await (const frame of iterateSseLines(response.body)) {
+  for await (const frame of iterateSseLines(response.body, guard)) {
     if (frame.data === '[DONE]') {
       sawTerminal = true
       break
@@ -461,7 +483,7 @@ async function streamOpenAiChat(
           : typeof parsed.error === 'string'
             ? parsed.error
             : frame.data
-      throw new HostLlmError(redact(sanitizeMessage(errMsg), [route.apiKey]))
+      throw new HostLlmError(redactHostLlmMessage(errMsg, secrets))
     }
 
     const u = isPlainObject(parsed.usage) ? parsed.usage : undefined
@@ -484,6 +506,16 @@ async function streamOpenAiChat(
     }
 
     const delta = isPlainObject(choice.delta) ? choice.delta : undefined
+    const reasoningChunk =
+      typeof delta?.reasoning_content === 'string' && delta.reasoning_content.length > 0
+        ? delta.reasoning_content
+        : typeof delta?.reasoning === 'string' && delta.reasoning.length > 0
+          ? delta.reasoning
+          : ''
+    if (reasoningChunk.length > 0) {
+      reasoning += reasoningChunk
+      req.onReasoningDelta?.(reasoningChunk)
+    }
     if (typeof delta?.content === 'string' && delta.content.length > 0) {
       text += delta.content
       req.onTextDelta?.(delta.content)
@@ -531,37 +563,48 @@ async function streamOpenAiChat(
   if (stopReason === 'unknown') {
     stopReason = finishedTools.length > 0 ? 'tool_use' : 'end_turn'
   }
-  return { text, toolCalls: finishedTools, stopReason, usage }
+  return {
+    text,
+    ...(reasoning.trim().length > 0 ? { reasoning } : {}),
+    toolCalls: finishedTools,
+    stopReason,
+    usage,
+  }
+  } finally {
+    response.dispose()
+  }
 }
 
 /**
  * 极简内置流式 LLM 客户端（零重型 SDK 依赖）。
- * 按 `ResolvedHostLlmRoute.protocol` 路由至 `anthropic-messages` 或 `openai-chat`。
+ * 按 `ResolvedHostLlmRoute.protocol` 路由至 `anthropic-messages` 或 `openai-chat`，
+ * 并遵循统一 Provider 代理策略（`direct` / `auto` / `proxy` + HTTP CONNECT / SOCKS5）。
  */
 export async function streamHostLlm(
   route: ResolvedHostLlmRoute,
   req: LlmStreamRequest,
-  fetchImpl: HostLlmFetch = fetch,
+  fetchImpl?: HostLlmFetch,
 ): Promise<LlmStreamResponse> {
   const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const timeoutSignal = AbortSignal.timeout(timeoutMs)
-  const combinedSignal =
-    req.signal !== undefined ? AbortSignal.any([req.signal, timeoutSignal]) : timeoutSignal
+  const guard = createStreamAbortGuard(req.signal, timeoutMs)
+  const secrets = resolveHostLlmSecrets(route, req.proxyEnv)
 
   try {
     assertHttpEndpointUrl(route.endpointUrl)
     if (route.protocol === 'anthropic-messages') {
-      return await streamAnthropic(route, req, fetchImpl, combinedSignal)
+      return await streamAnthropic(route, req, fetchImpl, guard, timeoutMs, secrets)
     }
-    return await streamOpenAiChat(route, req, fetchImpl, combinedSignal)
+    return await streamOpenAiChat(route, req, fetchImpl, guard, timeoutMs, secrets)
   } catch (error) {
-    if (error instanceof HostLlmError) throw error
-    const safeMsg = redact(sanitizeMessage(describeErrorWithCause(error)), [route.apiKey])
+    const safeMsg = redactHostLlmMessage(describeErrorWithCause(error), secrets)
     if (req.signal?.aborted) {
       const abortErr = new Error(safeMsg)
       abortErr.name = 'AbortError'
       throw abortErr
     }
+    if (error instanceof HostLlmError) throw error
     throw new HostLlmError(safeMsg)
+  } finally {
+    guard.dispose()
   }
 }

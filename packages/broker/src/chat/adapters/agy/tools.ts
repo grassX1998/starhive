@@ -105,7 +105,7 @@ export class AgyToolTracker {
         this.tools.delete(id)
         return
       }
-      if (previous === undefined && state.name.toLowerCase() === 'send_message') {
+      if (!state.sentMessageToChild && state.name.toLowerCase() === 'send_message') {
         const recipient = stringField(rawInput.Recipient) ?? stringField(rawInput.recipient)
         if (recipient !== undefined) {
           state.sentMessageToChild = true
