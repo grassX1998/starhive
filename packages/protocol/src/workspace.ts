@@ -8,7 +8,6 @@ import {
   timestampSchema,
   webBindModeSchema,
 } from './common.js'
-import { BROKER_FEATURES } from './features.js'
 import { adminAuthVerifierSchema } from './mesh.js'
 
 /**
@@ -93,7 +92,8 @@ export type DeviceKind = z.infer<typeof deviceKindSchema>
 
 export const workspaceIdSchema = z.string().regex(/^ws_[a-z2-7]{26}$/)
 
-const brokerFeatureEnumSchema = z.enum(BROKER_FEATURES)
+/** 前向兼容特性位名：允许携带未来版本新增的特性，保留原文不破坏签名，消费侧按 isBrokerFeature 过滤。 */
+const peerFeatureNameSchema = nonEmptyStringSchema.max(64)
 
 /** 通用签名信封工厂。 */
 export function signedRecordSchema<T extends z.ZodTypeAny>(dataSchema: T) {
@@ -391,7 +391,7 @@ export const peerPresenceDataSchema = z
     webEnabled: z.boolean(),
     webBind: webBindModeSchema.optional(),
     webPort: portSchema.optional(),
-    features: z.array(brokerFeatureEnumSchema),
+    features: z.array(peerFeatureNameSchema).max(128),
     caps: deviceCapsSchema,
     hlc: hlcSchema,
   })

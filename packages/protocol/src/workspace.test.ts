@@ -7,6 +7,8 @@ import {
   hasWorkspaceV1,
   isZeroHlc,
   ns2BucketOfKey,
+  peerDirectoryEntrySchema,
+  peerPresenceDataSchema,
   workspaceSyncMessageSchema,
 } from './index.js'
 
@@ -53,5 +55,80 @@ describe('workspace.v1 protocol primitives', () => {
       digests: { ns1: sha, ns2: sha, ns3: sha, ns4: sha },
     })
     expect(parsed.type).toBe('sync.hello')
+  })
+
+  it('P0-8: peerPresenceDataSchema 与 peerDirectoryEntrySchema 前向兼容未知特性位并保留原文', () => {
+    const wsId = `ws_${'b'.repeat(26)}`
+    const features = ['mesh.v1', 'workspace.v1', 'agentConfig.v7', 'futureFeature.v99']
+
+    const presence = peerPresenceDataSchema.parse({
+      workspaceId: wsId,
+      deviceId: 'dev_new',
+      peerPort: 8445,
+      hostname: 'node-new',
+      os: 'linux',
+      arch: 'x64',
+      version: '9.9.9',
+      webEnabled: false,
+      features,
+      caps: ['fs', 'git'],
+      hlc: { pt: 1000, lc: 0, nodeId: 'dev_new' },
+    })
+    expect(presence.features).toEqual(features)
+
+    const dirEntry = peerDirectoryEntrySchema.parse({
+      deviceId: 'dev_new',
+      hostname: 'node-new',
+      os: 'linux',
+      arch: 'x64',
+      version: '9.9.9',
+      peerPort: 8445,
+      webEnabled: false,
+      features,
+      caps: ['fs', 'git'],
+      lastSeenAt: null,
+    })
+    expect(dirEntry.features).toEqual(features)
+
+    expect(
+      peerPresenceDataSchema.safeParse({
+        ...presence,
+        features: [''],
+      }).success,
+    ).toBe(false)
+    expect(
+      peerDirectoryEntrySchema.safeParse({
+        ...dirEntry,
+        features: ['x'.repeat(65)],
+      }).success,
+    ).toBe(false)
+  })
+
+  it('P1-11: sync.keyIndexRes 兼容可选 epochs 与旧版无 epochs 帧', () => {
+    const wsId = `ws_${'c'.repeat(26)}`
+    const hlc = { pt: 1000, lc: 0, nodeId: 'dev_a' }
+
+    const withEpochs = workspaceSyncMessageSchema.parse({
+      type: 'sync.keyIndexRes',
+      workspaceId: wsId,
+      namespace: 'ns2',
+      index: { 'agent.config': hlc },
+      epochs: { 'agent.config': 3 },
+    })
+    expect(withEpochs.type).toBe('sync.keyIndexRes')
+    if (withEpochs.type === 'sync.keyIndexRes') {
+      expect(withEpochs.epochs).toEqual({ 'agent.config': 3 })
+    }
+
+    const legacy = workspaceSyncMessageSchema.parse({
+      type: 'sync.keyIndexRes',
+      workspaceId: wsId,
+      namespace: 'ns2',
+      index: { 'agent.config': hlc },
+    })
+    expect(legacy.type).toBe('sync.keyIndexRes')
+    if (legacy.type === 'sync.keyIndexRes') {
+      expect(legacy.epochs).toBeUndefined()
+    }
   })
 })

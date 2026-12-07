@@ -11,6 +11,7 @@ import {
   isHostAgentV1OnlyOp,
   parseBrokerFrame,
   parseUiFrame,
+  projectLegacyUiEventBody,
   uiOps,
 } from './index.js'
 
@@ -100,5 +101,16 @@ describe('hostAgent.v1 protocol', () => {
       updatedAt: '2026-12-02T03:10:00.000Z',
     })
     expect(proposal.status).toBe('pending')
+  })
+
+  it('P3-1: projectLegacyUiEventBody drops hostAgent.event for unnegotiated legacy clients', () => {
+    expect(
+      projectLegacyUiEventBody('hostAgent.event', {
+        deviceId: 'dev-1',
+        hostId: 'device:self',
+        scope: { kind: 'device' },
+        event: { type: 'text_delta', delta: 'hello' },
+      }),
+    ).toBeUndefined()
   })
 })

@@ -233,11 +233,16 @@ function assertForwardedOpFeatures(
   deviceId: string,
   body: Record<string, unknown>,
 ): void {
-  if (
-    (isChatV3OnlyOp(op) || (op === 'chat.list' && 'includeArchived' in body)) &&
-    !conn.features.has('chat.v3')
-  ) {
-    throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate chat.v3 for ${op}`)
+  if (isChatV3OnlyOp(op) || (op === 'chat.list' && 'includeArchived' in body)) {
+    if (!conn.features.has('chat.v3')) {
+      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate chat.v3 for ${op}`)
+    }
+    if (ctx.router.isOnline(deviceId) && !ctx.router.hasFeature(deviceId, 'chat.v3')) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support chat.v3 (broker too old)`,
+      )
+    }
   }
   if (isTasksV1OnlyOp(op) || (op === 'git.diffBase' && isTasksV1DiffBaseBody(body))) {
     if (!hasTasksV1(conn.features)) {

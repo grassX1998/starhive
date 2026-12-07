@@ -186,6 +186,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
           return
         }
         if (error instanceof WebHttpError) {
+          if (error.status === 413) res.setHeader('connection', 'close')
           sendJson(req, res, error.status, { error: { code: error.code, message: error.message } })
           return
         }

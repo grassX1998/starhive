@@ -668,4 +668,186 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       rmSync(tempDir, { recursive: true, force: true })
     }
   })
+
+  it('P0-8: 滚动升级中未知未来特性位在 NS4 Presence 同步与快照重加载时不破坏签名与启动', async () => {
+    const { net, nowMs, mba, glu, res } = await createBaseCluster()
+    nowMs.value += 1_000
+    const futureFeatures = ['mesh.v1', 'workspace.v1', 'agentConfig.v7', 'agentConfig.v99']
+    const { delta } = mba.store.updateSelfPresence({
+      peerPort: 8445,
+      hostname: 'mba-next',
+      os: 'darwin',
+      arch: 'arm64',
+      version: '9.9.9',
+      webEnabled: true,
+      features: futureFeatures,
+      caps: ['fs', 'git', 'chat'],
+    })
+    await mba.broadcastLocalDelta(delta)
+    await net.drain()
+
+    expect(glu.store.getSnapshot().ns4[mba.store.identity.deviceId]?.data.features).toEqual(
+      futureFeatures,
+    )
+    expect(res.store.getSnapshot().ns4[mba.store.identity.deviceId]?.data.features).toEqual(
+      futureFeatures,
+    )
+
+    // 模拟回滚或重启从磁盘快照重加载含未来特性位的 NS4
+    const reloaded = new WorkspaceStore({
+      identity: glu.store.identity,
+      snapshot: glu.store.getSnapshot(),
+      now: () => nowMs.value,
+    })
+    expect(reloaded.getSnapshot().ns4[mba.store.identity.deviceId]?.data.features).toEqual(
+      futureFeatures,
+    )
+  })
+
+  it('P1-11: 时钟偏差下（快时钟旧 epoch vs 正常时钟高 epoch）反熵 KeyIndex 按 (epoch, hlc) 确定性收敛无脑裂无死循环', async () => {
+    const baseMs = 1_760_000_000_000
+    let rootClock = baseMs
+    let fastClock = baseMs + 10_000 // 比 Root 快 10 秒（仍在 60s drift 容差内）
+
+    const net = new SimulatedMeshNetwork()
+    const rootId = generateDeviceIdentity('dev_root')
+    const fastId = generateDeviceIdentity('dev_fast')
+    const doomedId = generateDeviceIdentity('dev_doomed')
+
+    const { store: rootStore } = WorkspaceStore.initRoot({
+      identity: rootId,
+      label: 'Root',
+      webPassphrase: 'pass-v1',
+      now: () => rootClock,
+    })
+    rootStore.approveDevice({
+      deviceId: fastId.deviceId,
+      signPubKey: fastId.sign.pubKey,
+      boxPubKey: fastId.box.pubKey,
+      role: 'trusted',
+      label: 'Fast Trusted',
+    })
+    rootStore.approveDevice({
+      deviceId: doomedId.deviceId,
+      signPubKey: doomedId.sign.pubKey,
+      boxPubKey: doomedId.box.pubKey,
+      role: 'trusted',
+      label: 'Doomed Trusted',
+    })
+
+    const initialSnap = rootStore.getSnapshot()
+    const fastStore = new WorkspaceStore({
+      identity: fastId,
+      snapshot: initialSnap,
+      now: () => fastClock,
+    })
+
+    net.register(rootStore)
+    net.register(fastStore)
+
+    // 离线期间：
+    // 1. fastStore（epoch=1，快时钟 T+10s）修改 shared.cfg
+    fastStore.putConfig('shared.cfg', { from: 'fast-epoch1' })
+
+    // 2. rootStore（正常时钟 T+1s < T+10s！）吊销 doomedId 使 checkpoint 升至 epoch=2，
+    //    并在 epoch=2 下更新 shared.cfg
+    rootClock += 1_000
+    rootStore.revokeDevice({ deviceId: doomedId.deviceId, reason: 'compromised' })
+    expect(rootStore.configEpoch).toBe(2)
+    rootStore.putConfig('shared.cfg', { from: 'root-epoch2' })
+
+    // 验证确实构造出了“低 epoch 高 HLC vs 高 epoch 低 HLC”的时钟偏差条件
+    expect(
+      rootStore.getSnapshot().ns2['shared.cfg']!.data.hlc.pt,
+    ).toBeLessThan(fastStore.getSnapshot().ns2['shared.cfg']!.data.hlc.pt)
+
+    // 重连反熵（新 <-> 新，携带 KeyIndex epochs）：必须收敛到 epoch=2 且无死循环
+    await net.handshakePair(rootId.deviceId, fastId.deviceId)
+    expect(fastStore.configEpoch).toBe(2)
+    expect(fastStore.getConfigValue('shared.cfg')).toEqual({ from: 'root-epoch2' })
+    expect(rootStore.getConfigValue('shared.cfg')).toEqual({ from: 'root-epoch2' })
+    expect(fastStore.getDigests()).toEqual(rootStore.getDigests())
+
+    // 再次验证混合滚动升级（对端为不带 epochs 的旧节点）：通过 supersededDelta 仍能收敛且不向旧节点发 epochs
+    const legacySent: WorkspaceSyncMessage[] = []
+    const rootSeenFromLegacy: WorkspaceSyncMessage[] = []
+    const legacyNode = new WorkspaceSyncEngine({
+      store: new WorkspaceStore({
+        identity: fastId,
+        snapshot: initialSnap,
+        now: () => fastClock,
+      }),
+      transport: {
+        listOnlinePeers: () => [rootId.deviceId],
+        send: (_peerId, msg) => {
+          // 模拟旧版节点：剥离 keyIndexRes.epochs
+          if (msg.type === 'sync.keyIndexRes') {
+            const { epochs: _dropped, ...legacyMsg } = msg
+            rootSeenFromLegacy.push(legacyMsg)
+            return
+          }
+          rootSeenFromLegacy.push(msg)
+        },
+        disconnectPeer: () => {},
+      },
+    })
+    // 在 legacyNode 写入快时钟 epoch=1 条目
+    legacyNode.store.putConfig('shared.cfg', { from: 'legacy-fast-epoch1' })
+
+    const rootCompat = new WorkspaceSyncEngine({
+      store: new WorkspaceStore({
+        identity: rootId,
+        snapshot: rootStore.getSnapshot(),
+        now: () => rootClock,
+      }),
+      transport: {
+        listOnlinePeers: () => [fastId.deviceId],
+        send: (_peerId, msg) => {
+          legacySent.push(msg)
+        },
+        disconnectPeer: () => {},
+      },
+    })
+
+    // 模拟双向投递（首轮收敛 NS1 并识别 legacy 对端，次轮反熵收敛 NS2 并通过 supersededDelta 打破脑裂）
+    const pumpLegacy = async (): Promise<void> => {
+      for (
+        let round = 0;
+        round < 20 && (legacySent.length > 0 || rootSeenFromLegacy.length > 0);
+        round += 1
+      ) {
+        while (legacySent.length > 0) {
+          const msg = legacySent.shift()!
+          if (msg.type === 'sync.keyIndexRes' && msg.epochs !== undefined) continue
+          await legacyNode.handleMessage(rootId.deviceId, msg)
+        }
+        while (rootSeenFromLegacy.length > 0) {
+          const msg = rootSeenFromLegacy.shift()!
+          await rootCompat.handleMessage(fastId.deviceId, msg)
+        }
+      }
+    }
+    await rootCompat.onPeerConnected(fastId.deviceId)
+    await legacyNode.onPeerConnected(rootId.deviceId)
+    await pumpLegacy()
+    expect(legacyNode.store.configEpoch).toBe(2)
+
+    await rootCompat.runAntiEntropyRound()
+    await pumpLegacy()
+    expect(legacyNode.store.getConfigValue('shared.cfg')).toEqual({ from: 'root-epoch2' })
+    expect(legacyNode.store.getDigests()).toEqual(rootCompat.store.getDigests())
+
+    // 一旦 rootCompat 记住了 legacy 对端，后续回应 keyIndexReq 时不再附加 epochs
+    legacySent.length = 0
+    await rootCompat.handleMessage(fastId.deviceId, {
+      type: 'sync.keyIndexReq',
+      workspaceId: rootCompat.store.workspaceId,
+      namespace: 'ns2',
+    })
+    expect(legacySent).toHaveLength(1)
+    expect(legacySent[0]?.type).toBe('sync.keyIndexRes')
+    if (legacySent[0]?.type === 'sync.keyIndexRes') {
+      expect(legacySent[0].epochs).toBeUndefined()
+    }
+  })
 })

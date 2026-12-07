@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  agentConfigSchema,
   collectSecretRefs,
   collectSkillSourceSecretRefs,
   ENGINE_NAMES,
   MAX_AGENT_SKILL_FILE_BYTES,
+  mergePreservedAgentConfigUnknownFields,
   mergeSkillRepoSyncResult,
+  parseStoredAgentConfig,
   recordSkillRepoSyncError,
   resolveAgentConfig,
   syncLegacyModelFromProviders,
@@ -163,11 +164,35 @@ export class WorkspaceAgentConfigService {
     }
   }
 
-  getConfig(): AgentConfig {
+  private readStoredConfigState():
+    | { kind: 'empty'; config: AgentConfig }
+    | { kind: 'ok'; config: AgentConfig; raw: unknown; hasUnknownFields: boolean }
+    | { kind: 'incompatible'; error: string } {
     const raw = this.workspace.getConfig<unknown>(WORKSPACE_AGENT_CONFIG_KEY)
-    if (raw === undefined) return emptyWorkspaceAgentConfig()
-    const parsed = agentConfigSchema.safeParse(raw)
-    return parsed.success ? parsed.data : emptyWorkspaceAgentConfig()
+    if (raw === undefined) return { kind: 'empty', config: emptyWorkspaceAgentConfig() }
+    const parsed = parseStoredAgentConfig(raw)
+    if (!parsed.ok) return { kind: 'incompatible', error: parsed.error }
+    return {
+      kind: 'ok',
+      config: parsed.config,
+      raw,
+      hasUnknownFields: parsed.hasUnknownFields,
+    }
+  }
+
+  private incompatibleConfigError(detail: string): BrokerRequestError {
+    return new BrokerRequestError(
+      'PROTOCOL_UNSUPPORTED',
+      `当前节点版本过旧，无法解析工作区中的 Agent 配置（${detail}），已阻断写入以防覆盖，请先升级本节点`,
+    )
+  }
+
+  getConfig(): AgentConfig {
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      throw this.incompatibleConfigError(state.error)
+    }
+    return state.config
   }
 
   getSecrets(): Record<string, AgentConfigSecretStatus> {
@@ -221,7 +246,11 @@ export class WorkspaceAgentConfigService {
     | { ok: false; conflict: true; rev: number }
   > {
     this.assertCanWrite()
-    const current = this.getConfig()
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      throw this.incompatibleConfigError(state.error)
+    }
+    const current = state.config
     if (req.rev !== current.rev) {
       return { ok: false, conflict: true, rev: current.rev }
     }
@@ -249,7 +278,11 @@ export class WorkspaceAgentConfigService {
       blobs.push(buf)
     }
 
-    const { delta } = this.workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, nextConfig, blobs)
+    const persistedValue =
+      state.kind === 'ok' && state.hasUnknownFields
+        ? mergePreservedAgentConfigUnknownFields(nextConfig, state.raw)
+        : nextConfig
+    const { delta } = this.workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, persistedValue, blobs)
     await this.workspace.syncEngine.broadcastLocalDelta(delta)
     await this.applyLocal().catch(error => {
       this.logger.warn(`workspace agentConfig local apply failed: ${String(error)}`)
@@ -320,7 +353,14 @@ export class WorkspaceAgentConfigService {
   /** 按当前 Workspace NS2 状态自动在本机解封密钥并渲染隔离 Agent 配置目录。 */
   async applyLocal(): Promise<void> {
     if (this.manager === null) return
-    const config = this.getConfig()
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      this.logger.warn(
+        `workspace agentConfig schema incompatible with current node (${state.error}); skipping local apply until upgraded`,
+      )
+      return
+    }
+    const config = state.config
     if (config.rev <= 0) return
 
     const effective = resolveAgentConfig(config, this.workspace.deviceId)
@@ -356,7 +396,14 @@ export class WorkspaceAgentConfigService {
   /** 定时检查到期的 Skill 仓库源（供内部轮询与单测直接驱动）。 */
   async pollDueSkillSources(): Promise<void> {
     if (!this.workspace.isTrusted) return
-    const config = this.getConfig()
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      this.logger.warn(
+        `workspace agentConfig schema incompatible with current node (${state.error}); skipping skill source auto-sync`,
+      )
+      return
+    }
+    const config = state.config
     const nowMs = this.now().getTime()
     const MAX_BACKOFF_MS = 24 * 60 * 60_000
     for (const source of config.skillSources ?? []) {
@@ -394,6 +441,10 @@ export class WorkspaceAgentConfigService {
   }
 
   private async commitConfigUpdate(nextConfig: AgentConfig): Promise<{ rev: number; updatedAt: string }> {
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      throw this.incompatibleConfigError(state.error)
+    }
     const normalized = syncLegacyModelFromProviders(nextConfig)
     const validation = validateAgentConfig(normalized)
     if (!validation.ok) {
@@ -409,7 +460,11 @@ export class WorkspaceAgentConfigService {
       }
       blobs.push(buf)
     }
-    const { delta } = this.workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, normalized, blobs)
+    const persistedValue =
+      state.kind === 'ok' && state.hasUnknownFields
+        ? mergePreservedAgentConfigUnknownFields(normalized, state.raw)
+        : normalized
+    const { delta } = this.workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, persistedValue, blobs)
     await this.workspace.syncEngine.broadcastLocalDelta(delta)
     await this.applyLocal().catch(error => {
       this.logger.warn(`workspace agentConfig local apply failed: ${String(error)}`)

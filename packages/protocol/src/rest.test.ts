@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  chatAttachmentSchema,
+  safeRelativePathSchema,
+} from './index.js'
+import {
   agentConfigConflictResponseSchema,
   agentConfigGetResponseSchema,
   agentConfigImportApplyRequestSchema,
@@ -202,26 +206,79 @@ describe('REST DTO', () => {
 describe('项目 DTO', () => {
   const project = { deviceId: 'dev-1', path: '/home/dev/repo', addedAt: createdAt }
 
-  it('接受合法项目与请求', () => {
+  it('接受合法项目与请求（含 POSIX 与 Windows 盘符绝对路径）', () => {
     expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '/repo' }).success).toBe(true)
     expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '/' }).success).toBe(true)
+    expect(
+      projectRequestSchema.safeParse({ deviceId: 'dev-1', path: 'C:\\Users\\alice\\repo' }).success,
+    ).toBe(true)
+    expect(
+      projectRequestSchema.safeParse({ deviceId: 'dev-1', path: 'D:/work/starhive' }).success,
+    ).toBe(true)
     expect(projectListResponseSchema.safeParse({ projects: [project] }).success).toBe(true)
     expect(createProjectResponseSchema.safeParse({ project }).success).toBe(true)
     expect(deleteProjectResponseSchema.safeParse({ ok: true }).success).toBe(true)
   })
 
-  it('拒绝相对路径与空路径', () => {
+  it('拒绝相对路径、盘符相对路径与空路径', () => {
     expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: 'repo' }).success).toBe(false)
     expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '~/repo' }).success).toBe(false)
+    expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: 'C:repo' }).success).toBe(false)
     expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '' }).success).toBe(false)
     expect(projectRequestSchema.safeParse({ deviceId: '', path: '/repo' }).success).toBe(false)
   })
 
-  it('拒绝 NUL 与 . / .. 段', () => {
+  it('拒绝 NUL 与 POSIX/Windows . / .. 段', () => {
     expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '/re\0po' }).success).toBe(false)
     expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '/a/../b' }).success).toBe(false)
     expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '/a/./b' }).success).toBe(false)
+    expect(
+      projectRequestSchema.safeParse({ deviceId: 'dev-1', path: 'C:\\a\\..\\b' }).success,
+    ).toBe(false)
+    expect(
+      projectRequestSchema.safeParse({ deviceId: 'dev-1', path: 'C:\\a\\.\\b' }).success,
+    ).toBe(false)
+    expect(
+      projectRequestSchema.safeParse({ deviceId: 'dev-1', path: 'C:\\a\0b' }).success,
+    ).toBe(false)
     expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '/a/..b' }).success).toBe(true)
+  })
+
+  it('P2-3: safeRelativePathSchema 拒绝 Windows 盘符前缀；chatAttachmentSchema 接受 Windows 绝对路径', () => {
+    expect(safeRelativePathSchema.safeParse('scripts/run.sh').success).toBe(true)
+    expect(safeRelativePathSchema.safeParse('C:/evil').success).toBe(false)
+    expect(safeRelativePathSchema.safeParse('c:/evil').success).toBe(false)
+    expect(safeRelativePathSchema.safeParse('C:evil').success).toBe(false)
+    expect(safeRelativePathSchema.safeParse('C:').success).toBe(false)
+
+    expect(
+      chatAttachmentSchema.safeParse({
+        kind: 'image',
+        path: 'C:\\Users\\alice\\.starhive\\img.png',
+        mimeType: 'image/png',
+      }).success,
+    ).toBe(true)
+    expect(
+      chatAttachmentSchema.safeParse({
+        kind: 'image',
+        path: 'C:/Users/alice/img.png',
+        mimeType: 'image/png',
+      }).success,
+    ).toBe(true)
+    expect(
+      chatAttachmentSchema.safeParse({
+        kind: 'image',
+        path: '~\\img.png',
+        mimeType: 'image/png',
+      }).success,
+    ).toBe(true)
+    expect(
+      chatAttachmentSchema.safeParse({
+        kind: 'image',
+        path: 'C:img.png',
+        mimeType: 'image/png',
+      }).success,
+    ).toBe(false)
   })
 
   it('拒绝多余字段与非法时间戳', () => {

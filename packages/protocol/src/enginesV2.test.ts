@@ -13,10 +13,18 @@ import {
   isSystemEngineEnabled,
   preserveSystemEnginesOnLegacyPut,
   projectAgentConfigGetResponseWithoutSystemEngines,
+  projectAgentConfigWithoutModels,
+  projectAgentConfigWithoutSystemEngines,
+  projectAgentConfigWithoutV3,
+  projectAgentConfigWithoutV4,
+  projectAgentConfigWithoutV5,
+  projectAgentConfigWithoutV6,
+  projectAgentConfigWithoutV7,
   projectChatListResponseWithoutSystemEngines,
   projectDeviceEnginesResponseWithoutSystemEngines,
   projectDeviceSummaryWithoutSystemEngines,
   projectDeviceToolsWithoutSystemEngines,
+  projectEffectiveAgentConfigForNegotiated,
   projectEffectiveAgentConfigWithoutSystemEngines,
   projectEnginesForNegotiated,
   projectLegacyDeviceSummary,
@@ -512,5 +520,82 @@ describe('gateway 回滚往返（新写 → 旧读/存 → 新读）', () => {
     expect(reread.data.instructions).toEqual({ text: '改过的指令' })
     expect(reread.data.model.models).toEqual(written.model.models)
     expect(reread.data.mcp).toEqual(written.mcp)
+  })
+
+  it('v7 完整配置（含 engines.agy / v3~v7 字段）经兼容投影后可被 v271c0c5 旧端严格解析', () => {
+    const fullV7 = makeConfig({
+      engines: { ...allEngines, agy: { enabled: true } },
+      instructions: {
+        text: 'base',
+        byEngine: { claude: { append: 'c' }, agy: { append: 'a' } },
+      },
+      skills: [
+        {
+          id: 's1',
+          name: 'S1',
+          description: 'desc',
+          body: 'body',
+          files: [],
+          engines: { ...allEngines, agy: { enabled: false } },
+          source: { sourceId: 'src1', relDir: 'skills/s1' },
+        },
+      ],
+      providers: [
+        {
+          id: 'p1',
+          name: 'P1',
+          baseUrl: 'https://api.example.com',
+          keySecret: { secretId: 'k1' },
+          proxyMode: 'direct',
+        },
+      ],
+      engineAuth: { claude: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-4' } },
+      opencode: { permissionMode: 'auto' },
+      builtinSkills: { 'starhive-plan': { enabled: false } },
+      engineAutoUpdate: { enabled: true },
+      hostAgent: { defaultModel: { providerId: 'p1', model: 'claude-4' } },
+      deviceOverrides: {
+        'dev-1': {
+          'engineAuth:claude': { mode: 'custom', fields: { mode: 'subscription' } },
+          'builtinSkill:starhive-plan': { mode: 'off' },
+          'skill:s1': {
+            mode: 'custom',
+            fields: { engines: { codex: { enabled: false }, agy: { enabled: true } } },
+          },
+        },
+      },
+    })
+
+    // 未投影的 v7 配置必然被 v271c0c5 拒绝
+    expect(oldAgentConfigSchema.safeParse(fullV7).success).toBe(false)
+
+    // 经完整 Web 投影链（仅保留 v1+v2）后，v271c0c5 严格 schema 必须通过
+    let projected = projectAgentConfigWithoutSystemEngines(fullV7)
+    projected = projectAgentConfigWithoutV3(projected)
+    projected = projectAgentConfigWithoutV4(projected)
+    projected = projectAgentConfigWithoutV5(projected)
+    projected = projectAgentConfigWithoutV6(projected)
+    projected = projectAgentConfigWithoutV7(projected)
+    expect(oldAgentConfigSchema.safeParse(projected).success).toBe(true)
+
+    // 经 projectAgentConfigWithoutModels 后亦通过
+    expect(oldAgentConfigSchema.safeParse(projectAgentConfigWithoutModels(projected)).success).toBe(
+      true,
+    )
+
+    // Broker 侧 apply 帧经 projectEffectiveAgentConfigForNegotiated 投影后可被 v271c0c5 旧 broker 严格解析
+    const effective = projectEffectiveAgentConfigForNegotiated(
+      resolveAgentConfig(fullV7, 'dev-1'),
+      ['agentConfig.v1', 'agentConfig.v2'],
+    )
+    const frame = buildAgentConfigApplyFrame({
+      id: 'apply-v7-to-old',
+      body: { deliveryId: 'd1', config: effective, secrets: {} },
+      blobify: () => ({ blob: 'a'.repeat(64), size: 1 }),
+    })
+    expect(frame.ok).toBe(true)
+    if (frame.ok) {
+      expect(oldParseBrokerFrame(JSON.stringify(frame.frame)).ok).toBe(true)
+    }
   })
 })

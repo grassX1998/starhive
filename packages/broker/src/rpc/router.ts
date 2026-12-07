@@ -16,8 +16,7 @@ import {
   projectChatSummaryWithoutScm,
   projectChatSummaryWithoutSubtasks,
   projectChatSummaryWithoutTasks,
-  projectEffectiveAgentConfigWithoutModels,
-  projectEffectiveAgentConfigWithoutSystemEngines,
+  projectEffectiveAgentConfigForNegotiated,
   projectEnginesForNegotiated,
   projectSessionsWithoutSystemEngines,
   protocolError,
@@ -486,15 +485,9 @@ export async function dispatchBrokerRequest(
       ctx.requireFeature('agentConfig.v1')
       const agentConfig = ctx.requireAgentConfig()
       const body = frame.body
-      // V7：未协商 agentConfig.v2 的 broker 投影掉模型目录（默认模型不受影响）。
-      const withModels =
-        ctx.hasFeature('agentConfig.v2') || body.config.model === null
-          ? body
-          : { ...body, config: projectEffectiveAgentConfigWithoutModels(body.config) }
-      // A3：systemEngines 只在协商 engines.v2 时生效（防御：未协商的 gateway 不会发）。
-      const appliedBody = hasEnginesV2(ctx.negotiated)
-        ? withModels
-        : { ...withModels, config: projectEffectiveAgentConfigWithoutSystemEngines(withModels.config) }
+      const projectedConfig = projectEffectiveAgentConfigForNegotiated(body.config, ctx.negotiated)
+      const appliedBody =
+        projectedConfig === body.config ? body : { ...body, config: projectedConfig }
       // ACK 先回，实际应用（含 blob 拉取与渲染）在后台完成，结果经 applied 事件上报。
       setImmediate(() => {
         void agentConfig

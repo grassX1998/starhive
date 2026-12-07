@@ -9,7 +9,6 @@ import {
   timestampSchema,
   webBindModeSchema,
 } from './common.js'
-import { BROKER_FEATURES } from './features.js'
 import { usageLedgerRecordSchema } from './usage.js'
 
 /** 分布式 Mesh 节点默认端口。 */
@@ -39,7 +38,8 @@ export const adminAuthVerifierSchema = z
 
 export type AdminAuthVerifier = z.infer<typeof adminAuthVerifierSchema>
 
-const brokerFeatureEnumSchema = z.enum(BROKER_FEATURES)
+/** 前向兼容特性位名：允许携带未来版本新增的特性，保留原文不破坏签名，消费侧按 isBrokerFeature 过滤。 */
+const peerFeatureNameSchema = nonEmptyStringSchema.max(64)
 
 /** 签名 Peer 目录中的单台设备条目。 */
 export const peerDirectoryEntrySchema = z
@@ -57,7 +57,7 @@ export const peerDirectoryEntrySchema = z
     webEnabled: z.boolean(),
     webBind: webBindModeSchema.optional(),
     webPort: portSchema.optional(),
-    features: z.array(brokerFeatureEnumSchema),
+    features: z.array(peerFeatureNameSchema).max(128),
     caps: deviceCapsSchema,
     lastSeenAt: timestampSchema.nullable(),
   })

@@ -35,6 +35,7 @@ import {
   preserveAgentConfigV6OnLegacyPut,
   preserveAgentConfigV7OnLegacyPut,
   preserveSystemEnginesOnLegacyPut,
+  projectAgentConfigModelTestResponseWithoutV6,
   projectAgentConfigWithoutModels,
   projectAgentConfigWithoutSystemEngines,
   projectAgentConfigWithoutV3,
@@ -313,11 +314,17 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
 
     if (pathname === '/api/agent-config/model-test') {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
       const body = parsePayload(agentConfigModelTestRequestSchema, (await readJsonBody(req)) ?? {})
+      const selfDeviceId = router.selfDeviceId
       const targetDeviceId =
         body.deviceId ??
-        router.selfDeviceId ??
-        router.listSummaries().find(device => device.status === 'online')?.deviceId
+        (selfDeviceId !== undefined && router.isOnline(selfDeviceId)
+          ? selfDeviceId
+          : router
+              .listSummaries()
+              .find(device => device.status === 'online' && router.isOnline(device.deviceId))
+              ?.deviceId)
       if (targetDeviceId === undefined) {
         throw new WebHttpError(503, 'BROKER_DISCONNECTED', '没有可用的在线设备执行连通测试')
       }
@@ -325,13 +332,19 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         throw new WebHttpError(503, 'BROKER_DISCONNECTED', '目标设备离线，无法执行连通测试')
       }
       const rpcBody = {
-        ...(body.providerId !== undefined ? { providerId: body.providerId } : {}),
+        ...(body.providerId !== undefined && router.hasFeature(targetDeviceId, 'agentConfig.v3')
+          ? { providerId: body.providerId }
+          : {}),
         ...(body.protocol !== undefined && router.hasFeature(targetDeviceId, 'agentConfig.v6')
           ? { protocol: body.protocol }
           : {}),
       }
-      const result = await router.request(targetDeviceId, 'agentConfig.modelTest', rpcBody, 30_000)
-      sendJson(req, res, 200, agentConfigModelTestResponseSchema.parse(result))
+      const rawResult = await router.request(targetDeviceId, 'agentConfig.modelTest', rpcBody, 30_000)
+      const parsedResult = agentConfigModelTestResponseSchema.parse(rawResult)
+      const responsePayload = hasAgentConfigV6(restFeatures)
+        ? parsedResult
+        : projectAgentConfigModelTestResponseWithoutV6(parsedResult)
+      sendJson(req, res, 200, responsePayload)
       return true
     }
 
