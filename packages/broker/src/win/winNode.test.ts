@@ -194,16 +194,21 @@ describe('M5: Windows native Hub/Broker primitives', () => {
     expect(spawnCalls[1]?.args).toEqual(['--model', 'sonnet'])
     expect(spawnCalls[1]?.env['PATH']?.startsWith(binDir)).toBe(true)
 
+    // agy kind defaults to --model gemini-4-neon-medium when unconfigured
+    await mgr1.create({ kind: 'agy', cwd: root, name: 'agy-1' })
+    expect(spawnCalls[2]?.file).toBe('agy')
+    expect(spawnCalls[2]?.args).toEqual(['--model', 'gemini-4-neon-medium'])
+
     // Internal session hidden from list() and spawned directly with argv
     await mgr1.createInternal({
       name: '__internal_login',
       cwd: root,
       command: ['node.exe', 'main.mjs', 'agent-host', 'chat-1'],
     })
-    expect(spawnCalls[2]?.file).toBe('node.exe')
-    expect(spawnCalls[2]?.args).toEqual(['main.mjs', 'agent-host', 'chat-1'])
+    expect(spawnCalls[3]?.file).toBe('node.exe')
+    expect(spawnCalls[3]?.args).toEqual(['main.mjs', 'agent-host', 'chat-1'])
     const listed = await mgr1.list()
-    expect(listed.map(s => s.name).sort()).toEqual(['claude-1', 'win-sh-1'])
+    expect(listed.map(s => s.name).sort()).toEqual(['agy-1', 'claude-1', 'win-sh-1'])
 
     // Missing session kill maps to TmuxSessionNotFoundError
     await expect(mgr1.kill('does-not-exist')).rejects.toBeInstanceOf(TmuxSessionNotFoundError)

@@ -1,8 +1,9 @@
-import type {
-  ChatCatalogCommand,
-  ChatCatalogModel,
-  ChatMode,
-  ChatToolDetail,
+import {
+  DEFAULT_AGY_MODEL,
+  type ChatCatalogCommand,
+  type ChatCatalogModel,
+  type ChatMode,
+  type ChatToolDetail,
 } from '@starhive/protocol'
 
 import type {
@@ -110,6 +111,7 @@ export async function initializeAgySession(
   const sessionInitTimeoutMs = host.getSessionInitTimeoutMs?.() ?? SESSION_INIT_TIMEOUT_MS
   let result: unknown
   let sessionId: string | undefined
+  let isNewSession = false
   if (options.resumeId !== undefined) {
     try {
       result = await host.request(
@@ -155,6 +157,7 @@ export async function initializeAgySession(
       throw new Error('agy session/new response missing sessionId')
     }
     sessionId = record.sessionId
+    isNewSession = true
   }
   host.setSessionId(sessionId)
   host.tools.seedExistingSubagents(sessionId)
@@ -181,17 +184,22 @@ export async function initializeAgySession(
       },
     )
   }
-  const model = options.model
-  if (model !== undefined && model !== host.getCurrentModel()) {
+  const targetModel =
+    options.model !== undefined
+      ? options.model
+      : isNewSession && parsedModels.models.some(entry => entry.id === DEFAULT_AGY_MODEL)
+        ? DEFAULT_AGY_MODEL
+        : undefined
+  if (targetModel !== undefined && targetModel !== host.getCurrentModel()) {
     try {
-      await setAgyModelWithRetry(host, model)
-      host.updateCurrentModel(model, false)
+      await setAgyModelWithRetry(host, targetModel)
+      host.updateCurrentModel(targetModel, false)
     } catch (error) {
       host.emitEvent({
         type: 'notice',
         level: 'warn',
         code: 'agy_model_restore_failed',
-        message: host.redact(`恢复模型 ${model} 失败：${(error as Error).message}`).slice(0, 2000),
+        message: host.redact(`恢复模型 ${targetModel} 失败：${(error as Error).message}`).slice(0, 2000),
       })
     }
   }

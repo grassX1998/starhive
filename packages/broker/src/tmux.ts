@@ -6,6 +6,7 @@ import { SESSION_KINDS, type ChatEngine, type SessionInfo, type SessionKind } fr
 
 import { silentLogger, type Logger } from './log.js'
 import { AGY_FORCE_FILE_STORAGE_ENV, isMacLaunchdEnv } from './shared/agyAuth.js'
+import { appendDefaultAgyModelArgs } from './shared/agyLaunch.js'
 
 /** tmux 会话不存在（list/kill/has 的调用方可映射成 NOT_FOUND）。 */
 export class TmuxSessionNotFoundError extends Error {
@@ -320,7 +321,10 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
           : kind === 'agy'
             ? (commands.agy ?? env.STARHIVE_BROKER_AGY_CMD ?? 'agy')
             : (commands.claude ?? env.STARHIVE_BROKER_CLAUDE_CMD ?? 'claude')
-    const parts = splitCommand(override)
+    let parts = splitCommand(override)
+    if (kind === 'agy') {
+      parts = appendDefaultAgyModelArgs(parts)
+    }
     if (
       kind === 'agy' &&
       agyConfigDir !== undefined &&

@@ -3,6 +3,10 @@ import { describe, expect, it } from 'vitest'
 import {
   AGENT_PLUGINS,
   BROKER_FEATURES,
+  DEFAULT_AGY_BASE_MODEL,
+  DEFAULT_AGY_EFFORT,
+  DEFAULT_AGY_MODEL,
+  DEFAULT_AGY_MODEL_LABEL,
   ENGINE_NAMES,
   MANAGED_AGENT_PLUGINS,
   STARHIVE_PLAN_SKILL,
@@ -107,6 +111,10 @@ describe('agentPlugins registry', () => {
     expect(getAgentPlugin('agy').capabilities.subagents.supported).toBe(true)
     expect(getAgentPlugin('claude').capabilities.subagents.supportsToolRestriction).toBe(true)
     expect(getAgentPlugin('codex').capabilities.subagents.supportsToolRestriction).toBe(false)
+    expect(DEFAULT_AGY_BASE_MODEL).toBe('gemini-4-neon')
+    expect(DEFAULT_AGY_EFFORT).toBe('medium')
+    expect(DEFAULT_AGY_MODEL).toBe('gemini-4-neon-medium')
+    expect(DEFAULT_AGY_MODEL_LABEL).toBe('Gemini 4 Neon (Medium)')
   })
 
   it('delegates compat checks to each plugin descriptor', () => {
