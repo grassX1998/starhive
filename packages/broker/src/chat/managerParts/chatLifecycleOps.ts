@@ -53,7 +53,11 @@ import {
   replayFrames,
   scheduleReplay,
 } from './replay.js'
-import { archiveLinkedSubtasks, archiveTaskInternal } from './taskArchive.js'
+import {
+  archiveLinkedSubtasks,
+  archiveTaskInternal,
+  persistArchivedSubtaskSnapshots,
+} from './taskArchive.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 const CLOSE_HOST_TIMEOUT_MS = 4_000
@@ -261,7 +265,18 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
               const subChatId =
                 isRecord(subBody) && typeof subBody.chatId === 'string' ? subBody.chatId : ''
               const subForce = isRecord(subBody) && subBody.force === true
-              await ctx.onChatInterrupt?.(subChatId)
+              if (!subForce) {
+                const subMeta = await ctx.requireMeta(subChatId)
+                const { state: subState } = await loadChatState(root, subMeta)
+                if (subState.turnState === 'running') {
+                  throw new ChatOpError(
+                    'CHAT_BUSY',
+                    '关联子任务仍在运行中，请先停止后再归档主会话',
+                  )
+                }
+              } else {
+                await ctx.onChatInterrupt?.(subChatId)
+              }
               return archiveTaskInternal(
                 { ctx, closeChatInternal },
                 { chatId: subChatId, force: subForce, archiveSubtasks: false },
@@ -270,12 +285,28 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
           },
           meta,
           allMetas,
-          true,
+          false,
         )
         archivedSubtaskReasons = cascade.archivedReasons
         if (cascade.failedSubtasks.length > 0) {
+          const summary = cascade.failedSubtasks
+            .map(f => `${f.nodeId}:${f.chatId}(${f.error})`)
+            .join(', ')
           logger.warn(
-            `chat.archive ${meta.chatId}: ${cascade.failedSubtasks.length} linked subtask(s) failed to archive: ${cascade.failedSubtasks.map(f => `${f.nodeId}:${f.chatId}(${f.error})`).join(', ')}`,
+            `chat.archive ${meta.chatId}: ${cascade.failedSubtasks.length} linked subtask(s) failed to archive: ${summary}`,
+          )
+          if (archivedSubtaskReasons.size > 0) {
+            await persistArchivedSubtaskSnapshots(
+              ctx,
+              meta.chatId,
+              archivedSubtaskReasons,
+              now().toISOString(),
+            ).catch(() => undefined)
+            notifyChatsChanged()
+          }
+          throw new ChatOpError(
+            'CONFLICT',
+            `关联子任务存在未合并改动、仍在运行或归档失败，主会话暂未归档：${summary}`,
           )
         }
       }

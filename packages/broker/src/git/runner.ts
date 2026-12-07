@@ -89,6 +89,8 @@ export interface GitManager {
   branchDelete(input: BrokerReqBody<'git.branchDelete'>): Promise<void>
   diffBranch(input: BrokerReqBody<'git.diffBranch'>): Promise<BrokerResBody<'git.diffBranch'>>
   mergeCheck(input: BrokerReqBody<'git.mergeCheck'>): Promise<BrokerResBody<'git.mergeCheck'>>
+  /** 解析单个 git ref（如 `refs/remotes/origin/main`）对应的 commit SHA。 */
+  resolveRefSha?(root: string, ref: string): Promise<string | null>
   /** 仅读取当前分支并触发 onBranchChanged，避免大仓 status -uall 阻塞归档。 */
   syncBranch?(root: string): Promise<string | null>
   remoteInfo(input: BrokerReqBody<'git.remoteInfo'>): Promise<BrokerResBody<'git.remoteInfo'>>
@@ -464,6 +466,34 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     return top.length > 0 ? resolve(top) : root
   }
 
+  /** 将同仓库的所有 worktree 映射到同一共享 .git 公共目录锁键，避免并发写冲突。 */
+  async function resolveRepoLockKey(root: string): Promise<string> {
+    const common = await execGitWithStatus(root, ['rev-parse', '--git-common-dir']).catch(() => null)
+    if (common !== null && common.exitCode === 0) {
+      const raw = common.stdout.toString('utf8').trim()
+      if (raw.length > 0) {
+        return isAbsolute(raw) ? resolve(raw) : resolve(root, raw)
+      }
+    }
+    return resolveRepoTopLevel(root).catch(() => root)
+  }
+
+  async function resolveRefSha(inputRoot: string, ref: string): Promise<string | null> {
+    const root = resolveRoot(inputRoot)
+    if (!isValidGitRefName(ref)) {
+      throw new GitError('BAD_REQUEST', `非法引用名：${ref}`)
+    }
+    const check = await execGitWithStatus(root, [
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      `${ref}^{commit}`,
+    ])
+    if (check.exitCode !== 0) return null
+    const sha = check.stdout.toString('utf8').trim()
+    return sha.length > 0 ? sha : null
+  }
+
   async function branchRename(
     input: BrokerReqBody<'git.branchRename'>,
   ): Promise<BrokerResBody<'git.branchRename'>> {
@@ -471,7 +501,10 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     if (!isValidGitRefName(input.oldBranch) || !isValidGitRefName(input.newBranch)) {
       throw new GitError('BAD_REQUEST', '非法分支名')
     }
-    await runWrite(root, ['branch', '-m', '--', input.oldBranch, input.newBranch])
+    const lockKey = await resolveRepoLockKey(root)
+    await serialize(lockKey, async () => {
+      await execGit(root, ['branch', '-m', '--', input.oldBranch, input.newBranch], { write: true })
+    })
     return { branch: input.newBranch }
   }
 
@@ -480,8 +513,13 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     if (!isValidGitRefName(input.branch)) {
       throw new GitError('BAD_REQUEST', `非法分支名：${input.branch}`)
     }
+    const lockKey = await resolveRepoLockKey(root)
     try {
-      await runWrite(root, ['branch', input.force === true ? '-D' : '-d', '--', input.branch])
+      await serialize(lockKey, async () => {
+        await execGit(root, ['branch', input.force === true ? '-D' : '-d', '--', input.branch], {
+          write: true,
+        })
+      })
     } catch (error) {
       if (error instanceof GitError && /is not fully merged/i.test(error.rawStderr ?? error.message)) {
         throw new GitError('CONFLICT', `分支 ${input.branch} 尚未合并`)
@@ -556,6 +594,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     fetchTimeoutMs,
     resolveRoot,
     resolveRepoTopLevel,
+    resolveRepoLockKey,
     serialize,
     execGit,
     execGitWithStatus,
@@ -567,6 +606,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
   const remoteOps = createGitRemoteOps({
     resolveRoot,
     resolveRepoTopLevel,
+    resolveRepoLockKey,
     serialize,
     execGit,
     execGitWithStatus,
@@ -593,6 +633,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     branchDelete,
     diffBranch,
     mergeCheck,
+    resolveRefSha,
     syncBranch,
     remoteInfo: remoteOps.remoteInfo,
     fetch: remoteOps.fetchRemote,

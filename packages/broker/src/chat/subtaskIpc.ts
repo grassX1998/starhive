@@ -107,6 +107,8 @@ export function createSubtaskIpcServer(options: {
   const socketPath = options.socketPath ?? subtaskIpcSocketPath(options.root)
   const tokenStorePath = join(options.root, 'state', 'subtask-ipc-tokens.json')
   const tokenStore = createPersistedChatTokenStore(tokenStorePath, logger)
+  const activeSockets = new Set<Socket>()
+  const MAX_IPC_BUFFER_BYTES = 1024 * 1024
   let server: Server | null = null
   let startPromise: Promise<void> | null = null
 
@@ -401,9 +403,23 @@ export function createSubtaskIpcServer(options: {
   }
 
   function handleConnection(socket: Socket): void {
+    activeSockets.add(socket)
+    socket.on('close', () => {
+      activeSockets.delete(socket)
+    })
+    socket.on('error', err => {
+      logger.debug(`subtask IPC socket error: ${err.message}`)
+      if (!socket.destroyed) socket.destroy()
+    })
     let buffer = ''
     socket.on('data', chunk => {
       buffer += chunk.toString('utf8')
+      if (Buffer.byteLength(buffer, 'utf8') > MAX_IPC_BUFFER_BYTES) {
+        logger.warn(`subtask IPC line exceeded ${MAX_IPC_BUFFER_BYTES} bytes, closing connection`)
+        buffer = ''
+        socket.destroy()
+        return
+      }
       let newlineIdx = buffer.indexOf('\n')
       while (newlineIdx >= 0) {
         const line = buffer.slice(0, newlineIdx).trim()
@@ -424,7 +440,7 @@ export function createSubtaskIpcServer(options: {
     }
     const id = typeof parsed.id === 'string' ? parsed.id : 'unknown'
     const send = (res: SubtaskIpcResponse): void => {
-      if (!socket.destroyed) socket.write(`${JSON.stringify(res)}\n`)
+      if (!socket.destroyed && socket.writable) socket.write(`${JSON.stringify(res)}\n`)
     }
     if (typeof parsed.token !== 'string' || parsed.token.length === 0) {
       send({ id, ok: false, error: 'missing session token' })
@@ -456,9 +472,14 @@ export function createSubtaskIpcServer(options: {
       }
       await new Promise<void>((resolve, reject) => {
         const srv = createServer(handleConnection)
-        srv.on('error', reject)
+        const onStartError = (err: Error): void => reject(err)
+        srv.once('error', onStartError)
         const listenTarget = isPipe ? { path: socketPath, exclusive: true } : socketPath
         srv.listen(listenTarget, () => {
+          srv.off('error', onStartError)
+          srv.on('error', err => {
+            logger.warn(`subtask IPC server error: ${err.message}`)
+          })
           server = srv
           resolve()
         })
@@ -478,6 +499,10 @@ export function createSubtaskIpcServer(options: {
       await startPromise.catch(() => undefined)
     }
     tokenStore.clearMemory()
+    for (const socket of activeSockets) {
+      if (!socket.destroyed) socket.destroy()
+    }
+    activeSockets.clear()
     const srv = server
     server = null
     if (srv !== null) {

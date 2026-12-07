@@ -39,6 +39,8 @@ export interface ScmFetchStatusInput {
 
 export interface ScmPollStatusInput extends ScmFetchStatusInput {
   etag?: string
+  etagSha?: string
+  etagPipelineId?: number
   previousChecks?: readonly TaskCiCheck[]
   previousPr?: TaskPrInfo
 }
@@ -162,6 +164,26 @@ export function mapScmHttpError(
   return new ScmError('BAD_REQUEST', `${fallback}：${detail}`)
 }
 
+function prioritizeChecksForCap(checks: TaskCiCheck[], cap: number): TaskCiCheck[] {
+  if (checks.length <= cap) return checks
+  const failed: TaskCiCheck[] = []
+  const pending: TaskCiCheck[] = []
+  const cancelled: TaskCiCheck[] = []
+  const passed: TaskCiCheck[] = []
+  for (const check of checks) {
+    if (check.status !== 'completed') {
+      pending.push(check)
+    } else if (check.conclusion === 'failure' || check.conclusion === 'timed_out') {
+      failed.push(check)
+    } else if (check.conclusion === 'cancelled') {
+      cancelled.push(check)
+    } else {
+      passed.push(check)
+    }
+  }
+  return [...failed, ...pending, ...cancelled, ...passed].slice(0, cap)
+}
+
 export function summarizeChecks(checks: TaskCiCheck[], url?: string): TaskCiSummary {
   let passed = 0
   let failed = 0
@@ -195,6 +217,6 @@ export function summarizeChecks(checks: TaskCiCheck[], url?: string): TaskCiSumm
     failed,
     pending,
     ...(url !== undefined ? { url } : {}),
-    checks: checks.slice(0, 100),
+    checks: prioritizeChecksForCap(checks, 100),
   }
 }

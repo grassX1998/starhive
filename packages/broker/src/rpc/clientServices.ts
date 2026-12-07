@@ -428,7 +428,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           sendTaskRemoteStatus: publishTaskRemoteStatus,
           onStatusPolled:
             deliveryAutopilot !== null
-              ? (chatId, status) => deliveryAutopilot.onRemoteStatus(chatId, status)
+              ? (chatId, status, commit) => deliveryAutopilot.onRemoteStatus(chatId, status, commit)
               : undefined,
           onRemoteStatusChanged: chatId => {
             chatRef?.invalidateChatSummary?.(chatId)

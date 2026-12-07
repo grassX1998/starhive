@@ -35,6 +35,7 @@ import { createScmStore, type ScmAccountWithSecret, type ScmStore } from './stor
 
 export interface ResolvedTaskRemoteContext {
   config: ProjectScmConfig | null
+  remoteName?: string
   host: string
   ownerRepo: string
   provider: ScmProvider
@@ -82,7 +83,13 @@ export interface ScmManager {
   }): Promise<ResolvedTaskRemoteContext | null>
   pollTaskRemote(
     ctx: ResolvedTaskRemoteContext,
-    opts?: { headSha?: string; etag?: string; previous?: TaskRemoteStatus },
+    opts?: {
+      headSha?: string
+      etag?: string
+      etagSha?: string
+      etagPipelineId?: number
+      previous?: TaskRemoteStatus
+    },
   ): Promise<ScmPollResult>
   enableAutoMerge(
     ctx: ResolvedTaskRemoteContext,
@@ -423,6 +430,7 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     const proxyEnv = await deps.getProxyEnv?.()
     return {
       config,
+      remoteName: targetRemote.name,
       host: targetRemote.host ?? matched.account.host,
       ownerRepo: targetRemote.ownerRepo,
       provider,
@@ -436,7 +444,13 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
 
   async function pollTaskRemote(
     ctx: ResolvedTaskRemoteContext,
-    opts: { headSha?: string; etag?: string; previous?: TaskRemoteStatus } = {},
+    opts: {
+      headSha?: string
+      etag?: string
+      etagSha?: string
+      etagPipelineId?: number
+      previous?: TaskRemoteStatus
+    } = {},
   ): Promise<ScmPollResult> {
     const input = {
       account: ctx.account,
@@ -446,8 +460,13 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
       baseBranch: ctx.baseBranch,
       ...(opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
       ...(opts.etag !== undefined ? { etag: opts.etag } : {}),
+      ...(opts.etagSha !== undefined ? { etagSha: opts.etagSha } : {}),
+      ...(opts.etagPipelineId !== undefined ? { etagPipelineId: opts.etagPipelineId } : {}),
       ...(opts.previous !== undefined
-        ? { previousChecks: opts.previous.ci.checks, ...(opts.previous.pr !== undefined ? { previousPr: opts.previous.pr } : {}) }
+        ? {
+            previousChecks: opts.previous.ci.checks,
+            ...(opts.previous.pr !== undefined ? { previousPr: opts.previous.pr } : {}),
+          }
         : {}),
       now: now(),
       ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
