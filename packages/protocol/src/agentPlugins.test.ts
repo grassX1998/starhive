@@ -3,14 +3,21 @@ import { describe, expect, it } from 'vitest'
 import {
   AGENT_PLUGINS,
   BROKER_FEATURES,
+  DEFAULT_AGY_BASE_MODEL,
+  DEFAULT_AGY_EFFORT,
+  DEFAULT_AGY_MODEL,
+  DEFAULT_AGY_MODEL_LABEL,
   ENGINE_NAMES,
   MANAGED_AGENT_PLUGINS,
   STARHIVE_PLAN_SKILL,
+  STARHIVE_PROMPT_SLIMMING_SKILL,
+  STARHIVE_PROMPT_SLIMMING_SKILL_ID,
   STARHIVE_TASK_DELIVERY_SKILL,
   SYSTEM_AGENT_PLUGINS,
   SYSTEM_SKILLS,
   agentConfigSchema,
   getAgentPlugin,
+  getSystemSkill,
   hasAgentConfigV4,
   isBuiltinSkillEnabledInEffective,
   isEngineAutoUpdateEnabled,
@@ -104,6 +111,10 @@ describe('agentPlugins registry', () => {
     expect(getAgentPlugin('agy').capabilities.subagents.supported).toBe(true)
     expect(getAgentPlugin('claude').capabilities.subagents.supportsToolRestriction).toBe(true)
     expect(getAgentPlugin('codex').capabilities.subagents.supportsToolRestriction).toBe(false)
+    expect(DEFAULT_AGY_BASE_MODEL).toBe('gemini-4-neon')
+    expect(DEFAULT_AGY_EFFORT).toBe('medium')
+    expect(DEFAULT_AGY_MODEL).toBe('gemini-4-neon-medium')
+    expect(DEFAULT_AGY_MODEL_LABEL).toBe('Gemini 4 Neon (Medium)')
   })
 
   it('delegates compat checks to each plugin descriptor', () => {
@@ -141,8 +152,27 @@ describe('systemSkills pluginized rendering', () => {
     expect(claudeDelivery).toContain('原生问题卡')
     expect(agyDelivery).toContain('`ask_question`')
 
+    expect(getSystemSkill(STARHIVE_PROMPT_SLIMMING_SKILL_ID)).toBe(STARHIVE_PROMPT_SLIMMING_SKILL)
+    for (const engine of ENGINE_NAMES) {
+      const brief = renderSystemSkillBrief(STARHIVE_PROMPT_SLIMMING_SKILL, engine)
+      expect(brief).toContain('内置 skill：`starhive-prompt-slimming`')
+      expect(brief).toContain('全量盘点')
+      expect(brief).toContain('消融验证门禁')
+    }
+    const inlinePlugin = {
+      ...getAgentPlugin('claude'),
+      builtinSkillAdapter: {
+        ...getAgentPlugin('claude').builtinSkillAdapter,
+        referenceSkillFile: false,
+      },
+    }
+    const inlineSlimming = renderSystemSkillBrief(STARHIVE_PROMPT_SLIMMING_SKILL, inlinePlugin)
+    expect(inlineSlimming).toContain('内置 `starhive-prompt-slimming`')
+    expect(inlineSlimming).toContain('四类归因')
+
     const fp = systemSkillsFingerprintData()
     expect(fp).toHaveLength(SYSTEM_SKILLS.length)
+    expect(fp.some(item => item.id === STARHIVE_PROMPT_SLIMMING_SKILL_ID)).toBe(true)
     expect(Object.keys(fp[0]!.briefs).sort()).toEqual([...ENGINE_NAMES].sort())
   })
 })

@@ -17,7 +17,7 @@ import {
 import { withGitAuth, type ResolvedGitAuth } from '../git/gitAuth.js'
 import { silentLogger, type Logger } from '../log.js'
 import { safeName, sha256Hex } from '../shared/naming.js'
-import { redactSecrets } from '../shared/redact.js'
+import { redactSecrets, redactUrlCredentials } from '../shared/redact.js'
 
 /**
  * Broker 侧 Git Skill 仓库同步与目录扫描（供 Zero-Hub `WorkspaceAgentConfigService` 使用）。
@@ -215,7 +215,9 @@ function execGitCommand(
     })
 
     child.on('error', (error: Error) => {
-      const redacted = redactSecrets(error.message || 'git command failed', options.secrets)
+      const redacted = redactUrlCredentials(
+        redactSecrets(error.message || 'git command failed', options.secrets),
+      )
       finish(new Error(redacted.slice(0, 1200)))
     })
 
@@ -232,7 +234,7 @@ function execGitCommand(
       }
       if (code !== 0) {
         const detail = (stderr || `git exited with code ${code ?? signal ?? 'unknown'}`).trim()
-        const redacted = redactSecrets(detail, options.secrets)
+        const redacted = redactUrlCredentials(redactSecrets(detail, options.secrets))
         finish(new Error(redacted.slice(0, 1200)))
         return
       }

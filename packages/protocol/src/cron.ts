@@ -58,6 +58,8 @@ export const cronGateSchema = z
   .object({
     /** 仅当自上次成功运行后默认分支 HEAD 发生变化时才继续，默认 true（项目级有效）。 */
     requireGitChangesSinceLastRun: z.boolean().optional(),
+    /** 非 Git 项目目录文件指纹变更门禁（自上次成功运行后目录内容有变化才触发）。 */
+    requireDirChangesSinceLastRun: z.boolean().optional(),
     /** 可选确定性预检命令；默认退出码非 0 才视为命中异常信号。 */
     command: nonEmptyStringSchema.max(1024).optional(),
     /** 命令判定模式：non_zero（默认，失败/有告警才触发）或 zero（成功才触发）。 */

@@ -11,7 +11,7 @@ import type { ChatManager } from '../chat/manager.js'
 import { runCronGate } from './gateRunner.js'
 import { computeNextRunAt } from './parser.js'
 import { CronScheduler } from './scheduler.js'
-import { readOnlyModeForEngine, runScoutSubtask } from './scoutRunner.js'
+import { buildScoutPrompt, readOnlyModeForEngine, runScoutSubtask } from './scoutRunner.js'
 import { CronStore } from './store.js'
 
 const tempDirs: string[] = []
@@ -72,6 +72,24 @@ describe('Cron parser, scoutRunner, gateRunner, and CronStore regressions', () =
     expect(readOnlyModeForEngine('claude')).toBe('plan')
     expect(readOnlyModeForEngine('opencode')).toBe('plan')
     expect(readOnlyModeForEngine('agy')).toBe('plan')
+    const samplePrompt = buildScoutPrompt({
+      job: {
+        id: 'cron-prompt-sample',
+        scope: { kind: 'project', projectPath: '/workspace/app' },
+        name: 'sample',
+        enabled: true,
+        trigger: { kind: 'schedule', expr: '0 3 * * *' },
+        action: { mode: 'proposal', engine: 'agy', promptTemplate: 'check' },
+        guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 600_000 },
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+        consecutiveFailures: 0,
+      },
+      gate: { pass: true, reason: 'ok' },
+      memory: '',
+      dismissed: [],
+    })
+    expect(samplePrompt).toContain('"suggestedEngine": "agy"')
 
     const root = makeRoot()
     const ops: Array<{ op: string; body: Record<string, unknown> }> = []
@@ -302,5 +320,105 @@ describe('Cron parser, scoutRunner, gateRunner, and CronStore regressions', () =
     await new Promise(resolve => setTimeout(resolve, 40))
     expect(scheduler.store.listActiveScouts()).toEqual([])
     await scheduler.stop()
+  })
+
+  it('Batch 5 P1-15: CronScheduler.runNow 透传 AbortSignal 到执行链路并及时中止', async () => {
+    const root = makeRoot()
+    const scheduler = new CronScheduler({
+      brokerRoot: root,
+      getChat: () => null,
+      getHostAgent: () => null,
+      gateImpl: async (_job, opts) => {
+        await new Promise<void>(resolve => {
+          if (opts?.signal?.aborted) {
+            resolve()
+            return
+          }
+          opts?.signal?.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return { pass: false, reason: '已中止' }
+      },
+    })
+    const job = scheduler.upsert({
+      name: 'Manual Abort Job',
+      scope: { kind: 'device' },
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 3 * * *' },
+      gate: {},
+      action: { mode: 'report_only', engine: 'claude', promptTemplate: 'check' },
+    })
+
+    const ctrl = new AbortController()
+    const runPromise = scheduler.runNow(job.id, { kind: 'device' }, ctrl.signal)
+    setTimeout(() => ctrl.abort(), 30)
+    const startMs = Date.now()
+    const rec = await runPromise
+    expect(rec.status).toBe('skipped')
+    expect(Date.now() - startMs).toBeLessThan(2000)
+    await scheduler.stop()
+  })
+
+  it('Batch 5 P2-8: scoutRunner 在 timeout 边界恰好完成时能提取最终 assistant 文本与提案', async () => {
+    const root = makeRoot()
+    const scoutChatId = 'scoutbound01'
+    writeFakeChatFiles(root, scoutChatId, [
+      {
+        seq: 1,
+        event: {
+          type: 'message',
+          message: { role: 'user', text: 'scout prompt', at: '2026-12-02T00:00:00.000Z' },
+        },
+      },
+      {
+        seq: 2,
+        event: {
+          type: 'message',
+          message: {
+            role: 'assistant',
+            text: '调研完成。\n```json-proposals\n[{"title":"修复边界","summary":"摘要","context":"ctx","proposedPlan":"plan","severity":"medium","category":"bug","fingerprint":"fp-bound-1"}]\n```',
+            at: '2026-12-02T00:00:01.000Z',
+          },
+        },
+      },
+    ])
+
+    const fakeChat: ChatManager = {
+      start: async () => undefined,
+      stop: async () => undefined,
+      onAgentConfigApplied: () => undefined,
+      hasRunningChatInCheckout: async () => false,
+      syncWorktreeBranch: async () => undefined,
+      dispatch: async op => {
+        if (op === 'task.create') return { chatId: scoutChatId }
+        return { ok: true }
+      },
+    }
+
+    const res = await runScoutSubtask({
+      brokerRoot: root,
+      chat: fakeChat,
+      memory: '',
+      dismissed: [],
+      gate: { pass: true, reason: '' },
+      job: {
+        id: 'cron-bound',
+        name: 'Boundary Scout',
+        scope: { kind: 'project', projectPath: root },
+        enabled: true,
+        trigger: { kind: 'schedule', expr: '0 3 * * *' },
+        gate: {},
+        action: { mode: 'proposal', engine: 'claude', promptTemplate: 'inspect' },
+        guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 0 },
+        createdAt: '2026-12-02T00:00:00.000Z',
+        updatedAt: '2026-12-02T00:00:00.000Z',
+        consecutiveFailures: 0,
+      },
+      pollIntervalMs: 50,
+    })
+
+    expect(res.timedOut).toBe(false)
+    expect(res.summary).toContain('调研完成')
+    expect(res.proposals.length).toBe(1)
+    expect(res.proposals[0]?.fingerprint).toBe('fp-bound-1')
   })
 })

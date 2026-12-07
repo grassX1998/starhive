@@ -1,4 +1,4 @@
-import { hasImageAttachment } from '@starhive/protocol'
+import { DEFAULT_ENGINE, hasImageAttachment } from '@starhive/protocol'
 import type { ChatStreamEvent } from '@starhive/protocol'
 
 import { coalesceStreamEvents } from './chat/coalesce'
@@ -457,7 +457,7 @@ function applySingleSequencedEvent(
 /** 将一段按时间正序排列的协议事件流折叠为可渲染的 ChatItem[]（供只读子会话复用主对话渲染逻辑）。 */
 export function foldChatStreamEvents(
   events: readonly ChatStreamEvent[],
-  engine: ChatInit['engine'] = 'claude',
+  engine: ChatInit['engine'] = DEFAULT_ENGINE,
 ): ChatItem[] {
   let state = createChatState({
     deviceId: '',

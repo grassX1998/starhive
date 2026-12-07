@@ -320,4 +320,61 @@ describe('EngineLoginManager', () => {
       mgr.stopAll()
     }
   })
+
+  it('并发调用 start(engine) 与期间 stopAll() 不会泄漏多余 PTY 或 browser shim 目录', async () => {
+    const home = await tempHome()
+    let probeCalls = 0
+    let releaseFirstProbe!: () => void
+    const spawnedPtys: FakePty[] = []
+
+    const mgr = createEngineLoginManager({
+      home,
+      autoKeyDelayMs: 10,
+      authPollIntervalMs: 50,
+      spawnPty: () => {
+        const pty = new FakePty()
+        spawnedPtys.push(pty)
+        return pty
+      },
+      probeAuth: async () => {
+        probeCalls += 1
+        if (probeCalls === 1) {
+          await new Promise<void>(resolve => {
+            releaseFirstProbe = resolve
+          })
+        }
+        return { loggedIn: false }
+      },
+      probeAllAuth: async () => ({
+        claude: { loggedIn: false },
+        codex: { loggedIn: false },
+        opencode: { loggedIn: false },
+        agy: { loggedIn: false },
+      }),
+    })
+
+    try {
+      const firstPromise = mgr.start('codex')
+      const secondSession = await mgr.start('codex')
+      expect(secondSession.engine).toBe('codex')
+      expect(spawnedPtys).toHaveLength(1)
+
+      // 放行先发起但已过期的 firstPromise：必须拒绝且绝不再 spawn 第二个 PTY
+      releaseFirstProbe()
+      await expect(firstPromise).rejects.toThrow(/已启动新的登录会话/)
+      expect(spawnedPtys).toHaveLength(1)
+      expect(spawnedPtys[0]?.killed).toBe(false)
+
+      // 再验证 stopAll() 打断在途 start()：不会 spawn 新 PTY
+      probeCalls = 0
+      const thirdPromise = mgr.start('claude')
+      mgr.stopAll()
+      releaseFirstProbe()
+      await expect(thirdPromise).rejects.toThrow(/登录服务已停止/)
+      expect(spawnedPtys).toHaveLength(1)
+      expect(spawnedPtys[0]?.killed).toBe(true)
+    } finally {
+      mgr.stopAll()
+    }
+  })
 })

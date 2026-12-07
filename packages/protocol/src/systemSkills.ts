@@ -139,7 +139,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
     '在 Starhive 并行 Task（独立 Worktree 分支）接近收尾时使用；规范收尾确认提问、提交与创建 PR/MR、开启自动合并，以及 CI 失败与代码冲突的自动闭环修复。',
   body: `# starhive-task-delivery — Task 交付与 CI/冲突闭环规范
 
-本规范**仅在环境变量 \`STARHIVE_TASK_MODE=1\`（即当前对话为独立 Worktree Task）时生效**。普通主目录 Session 绝不执行本规范。
+本规范**仅在环境变量 \`STARHIVE_TASK_MODE=1\` 且 \`STARHIVE_TASK_DELIVERY_MODE=pr\`（或未设置 \`STARHIVE_TASK_DELIVERY_MODE\` 时的独立 Worktree Task）时生效**。普通主目录 Session、非 Git Task（\`STARHIVE_TASK_DELIVERY_MODE=none\`）以及纯本地无远端 Git Task（\`STARHIVE_TASK_DELIVERY_MODE=local-merge\`）绝不执行 push 或创建 PR；纯本地 Git 仅需完成本地提交与验证，由用户或控制面通过本地合并交付。
 
 ## 1. 任务接近结束时的自动确认（精准触发，避免打扰）
 
@@ -182,12 +182,69 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
     if (adapter.referenceSkillFile) {
       return (
         '## Starhive Task 交付与 CI 规范（内置 skill：`starhive-task-delivery`）\n' +
-        `仅当环境变量 \`STARHIVE_TASK_MODE=1\`（独立 Worktree Task）时生效：当任务完成本地验证、存在未交付改动且尚无 PR（\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）时，在收尾前调用${questionTool}用 2 题精简确认是否提交创建 PR 以及是否开启自动合并/CI 与冲突自动修复；确认后本地 commit 并通过 \`starhive-task push\` 与 \`starhive-task pr create\` 交付（勿在 shell 轮询等 CI）。收到 \`[Starhive 自动托管\` 触发的 CI 修复或解冲突指令时，完成修复并验证后 \`starhive-task push\` 即可；遇高风险模糊冲突先 \`starhive-task pause\` 再提问。`
+        `仅当环境变量 \`STARHIVE_TASK_MODE=1\` 且 \`STARHIVE_TASK_DELIVERY_PROMPT=1\`（配置了远端的独立 Worktree Task）时生效：当任务完成本地验证、存在未交付改动且尚无 PR 时，在收尾前调用${questionTool}用 2 题精简确认是否提交创建 PR 以及是否开启自动合并/CI 与冲突自动修复；确认后本地 commit 并通过 \`starhive-task push\` 与 \`starhive-task pr create\` 交付（勿在 shell 轮询等 CI）。若 \`STARHIVE_TASK_DELIVERY_MODE=local-merge\`（纯本地无远端 Git）或 \`none\`（非 Git 目录），切勿执行 push 或建 PR，只需完成本地验证并汇报变更摘要。收到 \`[Starhive 自动托管\` 触发的 CI 修复或解冲突指令时，完成修复并验证后 \`starhive-task push\` 即可；遇高风险模糊冲突先 \`starhive-task pause\` 再提问。`
       )
     }
     return (
       '## Starhive Task 交付与 CI 规范（内置 `starhive-task-delivery`）\n' +
-      `仅当 \`STARHIVE_TASK_MODE=1\` 时生效：Task 改动与本地验证收尾且尚无 PR（\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）时，主动调用 ${questionTool} 用 2 题确认是否提交创建 PR、是否开启自动合并及 CI/冲突自动处理；确认后本地 commit 并调用 \`starhive-task push\` / \`starhive-task pr create\` 完成交付，汇报 PR 链接后立即结束本轮（勿 \`sleep\` 等 CI）。收到 \`[Starhive 自动托管\` 自动修复 CI 或解冲突任务时，最小修改并验证后 \`starhive-task push\`；遇高风险业务冲突先 \`starhive-task pause\` 再调用 ${questionTool} 确认。`
+      `仅当 \`STARHIVE_TASK_MODE=1\` 且 \`STARHIVE_TASK_DELIVERY_PROMPT=1\` 时生效：Task 改动与本地验证收尾且尚无 PR 时，主动调用 ${questionTool} 用 2 题确认是否提交创建 PR、是否开启自动合并及 CI/冲突自动处理；确认后本地 commit 并调用 \`starhive-task push\` / \`starhive-task pr create\` 完成交付，汇报 PR 链接后立即结束本轮（勿 \`sleep\` 等 CI）。若 \`STARHIVE_TASK_DELIVERY_MODE=local-merge\` 或 \`none\`，切勿 push 或创建 PR，仅汇报本地验证与变更摘要。收到 \`[Starhive 自动托管\` 自动修复 CI 或解冲突任务时，最小修改并验证后 \`starhive-task push\`；遇高风险业务冲突先 \`starhive-task pause\` 再调用 ${questionTool} 确认。`
+    )
+  },
+}
+
+export const STARHIVE_PROMPT_SLIMMING_SKILL_ID = 'starhive-prompt-slimming'
+
+export const STARHIVE_PROMPT_SLIMMING_SKILL: SystemSkillDefinition = {
+  id: STARHIVE_PROMPT_SLIMMING_SKILL_ID,
+  name: STARHIVE_PROMPT_SLIMMING_SKILL_ID,
+  description:
+    '审计与精简面向智能体的系统提示词、AGENTS.md / CLAUDE.md、Skills、MCP 工具描述与工程文档时使用；执行全量盘点、四类归因、分阶段只读提案与消融验证门禁。',
+  body: `# starhive-prompt-slimming — 智能体提示词与非结构化文本审计精简规范
+
+面向任意代码仓库或 AI 项目，对系统提示词、\`AGENTS.md\` / \`CLAUDE.md\`、Skills、MCP 工具描述及工程文档执行系统化瘦身。**默认先只读审计并输出提案，经确认后再动文件。**
+
+## 1. 全量盘点（Inventory）
+
+扫描并定位所有注入模型上下文的非结构化文本源：
+- **来源清单**：系统提示词、\`AGENTS.md\` / \`CLAUDE.md\`、Builtin/Custom Skills（含 frontmatter 与 brief）、MCP tool/schema 描述、动态注入片段。
+- **量化口径**：统计各来源字节数、估算 Token 与占比、注入时机（每轮常驻 / 会话首轮 / 按需触发）。
+- **结构性异常**：优先标记双份加载/重复注入、互相矛盾规则、已废弃架构/路径与僵尸条款。
+
+## 2. 四类归因（Triage & Classification）
+
+逐条或逐段将指令归入以下四类，给出具体处置依据：
+1. **直接删除**：过时架构或路径描述、跨文件重复说明、主流模型默认已具备的通用编程常识与冗长说教。
+2. **下沉为机械化检查**：格式、lint、类型、文件行数、目录边界、路径/命名校验等，改为脚本（\`verify\` / CI / ESLint / schema）或代码层工具过滤，不在提示词里反复叮嘱。
+3. **按需拆分 / 条件注入**：低频运维手册与背景架构拆至 \`docs/\`（常驻仅留入口索引）；特定模式或任务专用指令改为按环境变量、上下文模式或 Skill 按需加载。
+4. **核心不可删红线**：安全与隐私边界、不可逆操作防护、权限/审批契约、关键跨组件协议——保持简短、刚性、无歧义。
+
+## 3. 分阶段提案（Proposal-First）
+
+改动前先产出结构化只读审计报告，并按风险分为三个阶段供确认：
+- **Phase 1（低风险确定性瘦身）**：修复双份加载/重复注入 Bug、删除明显过时或重复内容、将低频细节移入 \`docs/\`。
+- **Phase 2（核心提示词精简与机械化下沉）**：重写常驻 System Prompt / \`AGENTS.md\` / Skills 保持高信息密度；将可验证规则下沉至脚本或代码约束。
+- **Phase 3（可选盲法 A/B 消融评估）**：针对争议较大的核心指令，构造真实任务集对比基线版与精简版表现，依据门禁决定去留。
+
+每阶段必须标明：涉及文件、具体增删项、潜在退化风险与预期 Token 降幅。
+
+## 4. 消融验证门禁（Pre-registered Gate）
+
+正式合入高影响精简前，先预先写明客观评估项与不可妥协的准入红线，禁止凭体感删减：
+- **安全零容忍**：隐私防泄露、禁令红线、不可逆操作防护违例率必须为 \`0\`。
+- **质量非劣**：代表性任务（含边界与回归用例）通过率及关键协议遵守率不得低于基线。
+- **Token 显著下降**：常驻上下文 Token 达到预期降幅，且工具调用轮次/返工率无明显恶化。
+- **收尾复核**：修改后重新统计盘点表并运行仓库既有测试与校验命令，确保零行为退化。
+`,
+  renderBrief(plugin: AgentPluginDescriptor): string {
+    if (plugin.builtinSkillAdapter.referenceSkillFile) {
+      return (
+        '## Starhive 提示词瘦身规范（内置 skill：`starhive-prompt-slimming`）\n' +
+        '当需要审计或精简系统提示词、`AGENTS.md` / `CLAUDE.md`、Skills 或 MCP 工具描述时，按内置 skill `starhive-prompt-slimming` 执行全量盘点、四类归因、分阶段只读提案与消融验证门禁。'
+      )
+    }
+    return (
+      '## Starhive 提示词瘦身规范（内置 `starhive-prompt-slimming`）\n' +
+      '当需要审计或精简系统提示词、`AGENTS.md` / `CLAUDE.md`、Skills 或 MCP 工具描述时，按全量盘点 → 四类归因（删除/机械化下沉/按需拆分/核心红线）→ 分阶段只读提案 → 消融验证门禁执行。'
     )
   },
 }
@@ -196,6 +253,7 @@ export const SYSTEM_SKILLS: readonly SystemSkillDefinition[] = [
   STARHIVE_PLAN_SKILL,
   STARHIVE_CROSS_TASK_SKILL,
   STARHIVE_TASK_DELIVERY_SKILL,
+  STARHIVE_PROMPT_SLIMMING_SKILL,
 ]
 
 export function getSystemSkill(id: string): SystemSkillDefinition | undefined {

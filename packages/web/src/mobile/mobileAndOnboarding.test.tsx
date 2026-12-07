@@ -369,9 +369,10 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     const cards = screen.getAllByRole('button').filter(b => b.className.includes('m-card'))
     expect(cards[0]?.textContent).toContain('待审批部署任务')
 
-    // Open FAB Bottom Sheet -> pressing Android back button MUST close sheet first!
+    // Open FAB Bottom Sheet -> default engine is agy, pressing Android back button MUST close sheet first!
     fireEvent.click(screen.getByTestId('mobile-fab-new'))
     expect(screen.getByRole('dialog', { name: '新建任务 / 对话' })).toBeTruthy()
+    expect((screen.getByLabelText('选择引擎') as HTMLSelectElement).value).toBe('agy')
     expect(registeredBack).not.toBeNull()
     expect(registeredBack!()).toBe(true)
     await waitFor(() => {
@@ -416,7 +417,7 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
       />,
     )
     termView.unmount()
-    expect(removeTerminal).toHaveBeenCalledWith('dev-linux\u0000sh-1', true)
+    expect(removeTerminal).toHaveBeenCalledWith('terminal\u0000dev-linux\u0000sh-1', true)
 
     // Keybar modifier synthesis
     expect(applyTerminalModifiers('c', { ctrl: true, alt: false })).toBe('\x03')

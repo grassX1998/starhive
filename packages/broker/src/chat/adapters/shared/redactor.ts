@@ -1,5 +1,9 @@
 import { delimiter } from 'node:path'
 
+import type { ChatToolDetail } from '@starhive/protocol'
+
+import type { AdapterEvent } from '../../contracts.js'
+
 /** 代理类环境变量名：值可能是局域网 URL，不应作为密钥脱敏目标以免误伤日志。 */
 export const PROXY_ENV_NAMES: ReadonlySet<string> = new Set([
   'http_proxy',
@@ -54,26 +58,71 @@ export function applyExtraPathDirs(
 }
 
 const DEFAULT_MIN_SECRET_LENGTH = 8
+const NO_PROXY_ENV_NAMES: ReadonlySet<string> = new Set(['no_proxy', 'NO_PROXY'])
+
+/** 从含认证信息的 URL（如 `http://user:pass@proxy:8080`）提取整串与内嵌凭据子串。 */
+function extractUrlCredentialSecrets(raw: string, out: Set<string>, minLength: number): void {
+  if (!raw.includes('://') || !raw.includes('@')) return
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return
+  }
+  if (parsed.password.length === 0) return
+  out.add(raw)
+  const rawUserPass = `${parsed.username}:${parsed.password}`
+  out.add(`${rawUserPass}@`)
+  if (rawUserPass.length >= 4) out.add(rawUserPass)
+  if (parsed.password.length >= minLength) out.add(parsed.password)
+  try {
+    const decodedPass = decodeURIComponent(parsed.password)
+    const decodedUser = decodeURIComponent(parsed.username)
+    const decodedUserPass = `${decodedUser}:${decodedPass}`
+    out.add(`${decodedUserPass}@`)
+    if (decodedUserPass.length >= 4) out.add(decodedUserPass)
+    if (decodedPass.length >= minLength) out.add(decodedPass)
+  } catch {
+    // 非法百分号编码时保留原始形式即可。
+  }
+}
 
 /**
- * 统一构造密钥脱敏列表：过滤代理变量、非敏感 Starhive 路径变量与过短值（默认 >= 8 字符），
+ * 统一构造密钥脱敏列表：过滤非敏感 Starhive 路径变量与过短值（默认 >= 8 字符），
+ * 对代理环境变量与代理 URL 始终提取其中的认证密码/凭据子串，
  * 去重并按长度降序排列，避免短值误伤普通报错文本，也避免短串先匹配导致长密钥截断残留。
  */
 export function collectSecretValues(
   env: Readonly<Record<string, string>>,
   extraSecrets: readonly string[] = [],
-  options: { minLength?: number; skipProxyEnv?: boolean } = {},
+  options: {
+    minLength?: number
+    skipProxyEnv?: boolean
+    proxyUrls?: readonly (string | undefined)[]
+  } = {},
 ): string[] {
   const minLength = options.minLength ?? DEFAULT_MIN_SECRET_LENGTH
   const skipProxy = options.skipProxyEnv ?? true
   const unique = new Set<string>()
   for (const [name, value] of Object.entries(env)) {
     if (NON_SECRET_STARHIVE_ENV_NAMES.has(name)) continue
-    if (skipProxy && PROXY_ENV_NAMES.has(name)) continue
+    if (PROXY_ENV_NAMES.has(name)) {
+      if (!NO_PROXY_ENV_NAMES.has(name)) {
+        extractUrlCredentialSecrets(value, unique, minLength)
+      }
+      if (skipProxy) continue
+    }
     if (value.length >= minLength) unique.add(value)
+    extractUrlCredentialSecrets(value, unique, minLength)
   }
   for (const value of extraSecrets) {
     if (value.length >= minLength) unique.add(value)
+    extractUrlCredentialSecrets(value, unique, minLength)
+  }
+  for (const proxyUrl of options.proxyUrls ?? []) {
+    if (proxyUrl !== undefined && proxyUrl.length > 0) {
+      extractUrlCredentialSecrets(proxyUrl, unique, minLength)
+    }
   }
   return [...unique].sort((left, right) => right.length - left.length)
 }
@@ -86,4 +135,39 @@ export function redactSecrets(text: string, secrets: readonly string[]): string 
     result = result.split(secret).join('[REDACTED]')
   }
   return result
+}
+
+/** 脱敏 `ChatToolDetail` 中的全部字符串字段（命令、URL、查询词、描述等）。 */
+export function redactToolDetail(
+  detail: ChatToolDetail,
+  redact: (text: string) => string,
+): ChatToolDetail {
+  const next: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(detail)) {
+    next[key] = typeof value === 'string' ? redact(value) : value
+  }
+  return next as ChatToolDetail
+}
+
+/** 统一脱敏适配器发出的工具调用、工具输出流与错误事件，防止工具输出/入参泄漏密钥与代理凭据。 */
+export function redactAdapterEvent(
+  event: AdapterEvent,
+  redact: (text: string) => string,
+): AdapterEvent {
+  if (event.type === 'tool_call') {
+    return {
+      ...event,
+      summary: redact(event.summary),
+      ...(event.input !== undefined ? { input: redact(event.input) } : {}),
+      ...(event.output !== undefined ? { output: redact(event.output) } : {}),
+      ...(event.detail !== undefined ? { detail: redactToolDetail(event.detail, redact) } : {}),
+    }
+  }
+  if (event.type === 'tool_output') {
+    return { ...event, text: redact(event.text) }
+  }
+  if (event.type === 'error') {
+    return { ...event, message: redact(event.message) }
+  }
+  return event
 }

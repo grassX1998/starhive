@@ -12,13 +12,20 @@ import {
 } from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
-import { hostDirNameForId, hostIdForScope } from './store.js'
+import {
+  DEVICE_HOST_ID,
+  hostDirNameForId,
+  hostIdForScope,
+  normalizeProjectPath,
+} from './storeHelpers.js'
 
-const MAX_PROPOSALS_PER_SCOPE = 200
-const MAX_DISMISSED_FINGERPRINTS = 500
+const MAX_PROPOSALS_GLOBAL = 400
+const MAX_DISMISSED_FINGERPRINTS = 1000
 
 export interface DismissedFingerprintRecord {
   fingerprint: string
+  /** 归属作用域键（hostIdForScope），避免不同项目的相同指纹互相误伤。 */
+  scopeKey?: string
   title: string
   reason?: string
   dismissedAt: string
@@ -47,31 +54,53 @@ function safeCut(text: string, maxChars: number): string {
   return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut
 }
 
+function normalizeScope(scope: HostAgentScope): HostAgentScope {
+  return scope.kind === 'project'
+    ? { kind: 'project', projectPath: normalizeProjectPath(scope.projectPath) }
+    : { kind: 'device' }
+}
+
+function matchesProjectFilter(proposal: HostProposal, projectPath?: string): boolean {
+  if (projectPath === undefined) return true
+  if (proposal.scope.kind !== 'project') return false
+  return normalizeProjectPath(proposal.scope.projectPath) === normalizeProjectPath(projectPath)
+}
+
+function matchesHostFilter(proposal: HostProposal, filterHostId?: string): boolean {
+  if (filterHostId === undefined || filterHostId === DEVICE_HOST_ID) return true
+  return hostIdForScope(proposal.scope) === filterHostId
+}
+
+/**
+ * 单机统一提案池（state/proposals/device-self/）：
+ * - 每条提案仍严格保留原 `scope`（项目路径或设备级），用于按项目筛选、去重与 Worktree 派发；
+ * - 兼容按 `filterHostId` 或 `projectPath` 过滤查询。
+ */
 export class ProposalStore {
-  private readonly baseDir: string
+  readonly baseDir: string
 
   constructor(brokerRoot: string) {
     this.baseDir = join(brokerRoot, 'state', 'proposals')
   }
 
-  private dirFor(hostId: string): string {
-    return join(this.baseDir, hostDirNameForId(hostId))
+  private unifiedDir(): string {
+    return join(this.baseDir, hostDirNameForId(DEVICE_HOST_ID))
   }
 
-  private proposalsPath(hostId: string): string {
-    return join(this.dirFor(hostId), 'proposals.json')
+  private proposalsPath(): string {
+    return join(this.unifiedDir(), 'proposals.json')
   }
 
-  private dismissedPath(hostId: string): string {
-    return join(this.dirFor(hostId), 'dismissed.json')
+  private dismissedPath(): string {
+    return join(this.unifiedDir(), 'dismissed.json')
   }
 
-  private ensureDir(hostId: string): void {
-    mkdirSync(this.dirFor(hostId), { recursive: true, mode: 0o700 })
+  private ensureDir(): void {
+    mkdirSync(this.unifiedDir(), { recursive: true, mode: 0o700 })
   }
 
-  list(hostId: string, status?: ProposalStatus): HostProposal[] {
-    const file = this.proposalsPath(hostId)
+  private readAllRaw(): HostProposal[] {
+    const file = this.proposalsPath()
     if (!existsSync(file)) return []
     let raw: unknown
     try {
@@ -83,19 +112,18 @@ export class ProposalStore {
     const out: HostProposal[] = []
     for (const item of raw) {
       const parsed = hostProposalSchema.safeParse(item)
-      if (!parsed.success) continue
-      if (status !== undefined && parsed.data.status !== status) continue
-      out.push(parsed.data)
+      if (parsed.success) out.push(parsed.data)
     }
     return out
   }
 
-  get(hostId: string, proposalId: string): HostProposal | null {
-    return this.list(hostId).find(item => item.id === proposalId) ?? null
+  private writeAllRaw(list: readonly HostProposal[]): void {
+    this.ensureDir()
+    atomicWriteJsonSync(this.proposalsPath(), list.slice(-MAX_PROPOSALS_GLOBAL))
   }
 
-  listDismissed(hostId: string): DismissedFingerprintRecord[] {
-    const file = this.dismissedPath(hostId)
+  private readAllDismissedRaw(): DismissedFingerprintRecord[] {
+    const file = this.dismissedPath()
     if (!existsSync(file)) return []
     try {
       const raw = JSON.parse(readFileSync(file, 'utf8')) as unknown
@@ -113,22 +141,101 @@ export class ProposalStore {
     }
   }
 
-  isDismissed(hostId: string, fingerprint: string): boolean {
+  private writeAllDismissedRaw(list: readonly DismissedFingerprintRecord[]): void {
+    this.ensureDir()
+    atomicWriteJsonSync(this.dismissedPath(), list.slice(-MAX_DISMISSED_FINGERPRINTS))
+  }
+
+  list(filterHostId?: string, status?: ProposalStatus, projectPath?: string): HostProposal[] {
+    return this.readAllRaw().filter(item => {
+      if (!matchesHostFilter(item, filterHostId)) return false
+      if (!matchesProjectFilter(item, projectPath)) return false
+      if (status !== undefined && item.status !== status) return false
+      return true
+    })
+  }
+
+  get(filterHostId: string, proposalId: string): HostProposal | null {
+    return (
+      this.readAllRaw().find(
+        item => item.id === proposalId && matchesHostFilter(item, filterHostId),
+      ) ?? null
+    )
+  }
+
+  listDismissed(filterHostId?: string): DismissedFingerprintRecord[] {
+    const all = this.readAllDismissedRaw()
+    if (filterHostId === undefined || filterHostId === DEVICE_HOST_ID) return all
+    return all.filter(item => item.scopeKey === undefined || item.scopeKey === filterHostId)
+  }
+
+  isDismissed(scopeOrHostId: string, fingerprint: string): boolean {
     const norm = fingerprint.trim().toLowerCase()
-    return this.listDismissed(hostId).some(item => item.fingerprint.trim().toLowerCase() === norm)
+    return this.readAllDismissedRaw().some(
+      item =>
+        item.fingerprint.trim().toLowerCase() === norm &&
+        (item.scopeKey === undefined || item.scopeKey === scopeOrHostId),
+    )
+  }
+
+  /** 供启动迁移合并存量项目级 proposals 与 dismissed（幂等去重）。 */
+  importLegacy(
+    proposals: readonly HostProposal[],
+    dismissed: readonly DismissedFingerprintRecord[],
+  ): { addedProposals: number; addedDismissed: number } {
+    const current = this.readAllRaw()
+    const seenIds = new Set(current.map(p => p.id))
+    let addedProposals = 0
+    const nextProposals = [...current]
+    for (const item of proposals) {
+      if (seenIds.has(item.id)) continue
+      const parsed = hostProposalSchema.safeParse({
+        ...item,
+        hostId: DEVICE_HOST_ID,
+        scope: normalizeScope(item.scope),
+      })
+      if (!parsed.success) continue
+      seenIds.add(parsed.data.id)
+      nextProposals.push(parsed.data)
+      addedProposals += 1
+    }
+    if (addedProposals > 0) {
+      nextProposals.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      this.writeAllRaw(nextProposals)
+    }
+
+    const curDismissed = this.readAllDismissedRaw()
+    const seenFp = new Set(
+      curDismissed.map(d => `${d.scopeKey ?? '*'}::${d.fingerprint.trim().toLowerCase()}`),
+    )
+    let addedDismissed = 0
+    const nextDismissed = [...curDismissed]
+    for (const item of dismissed) {
+      const key = `${item.scopeKey ?? '*'}::${item.fingerprint.trim().toLowerCase()}`
+      if (seenFp.has(key)) continue
+      seenFp.add(key)
+      nextDismissed.push(item)
+      addedDismissed += 1
+    }
+    if (addedDismissed > 0) {
+      this.writeAllDismissedRaw(nextDismissed)
+    }
+    return { addedProposals, addedDismissed }
   }
 
   /**
-   * 写入新提案：自动过滤已永久驳回（dismissed）或已有同指纹 pending/approved 提案，防重复骚扰。
+   * 写入新提案：按 `(scope, fingerprint)` 自动过滤已永久驳回或已有同指纹 pending/approved 提案。
    */
   create(input: CreateProposalInput, nowIso: string): HostProposal | null {
-    const hostId = hostIdForScope(input.scope)
+    const normScope = normalizeScope(input.scope)
+    const scopeKey = hostIdForScope(normScope)
     const normFp = input.fingerprint.trim().toLowerCase()
-    if (this.isDismissed(hostId, normFp)) return null
+    if (this.isDismissed(scopeKey, normFp)) return null
 
-    const existing = this.list(hostId)
-    const duplicate = existing.find(
+    const all = this.readAllRaw()
+    const duplicate = all.find(
       item =>
+        hostIdForScope(item.scope) === scopeKey &&
         (item.status === 'pending' || item.status === 'approved') &&
         item.fingerprint.trim().toLowerCase() === normFp,
     )
@@ -136,8 +243,8 @@ export class ProposalStore {
 
     const proposal = hostProposalSchema.parse({
       id: `prop-${randomUUID().slice(0, 8)}`,
-      hostId,
-      scope: input.scope,
+      hostId: DEVICE_HOST_ID,
+      scope: normScope,
       status: 'pending',
       title: safeCut(input.title.trim(), 200),
       category: safeCut(input.category.trim(), 64) || 'general',
@@ -157,23 +264,23 @@ export class ProposalStore {
       updatedAt: nowIso,
     })
 
-    const next = [...existing, proposal].slice(-MAX_PROPOSALS_PER_SCOPE)
-    this.ensureDir(hostId)
-    atomicWriteJsonSync(this.proposalsPath(hostId), next)
+    this.writeAllRaw([...all, proposal])
     return proposal
   }
 
   /** 预占提案为 approved 状态，防止并发双击重复派发 Worktree Task。 */
   reserveForDispatch(
-    hostId: string,
+    filterHostId: string,
     proposalId: string,
     nowIso: string,
     userNote?: string,
   ): HostProposal {
-    const existing = this.list(hostId)
-    const idx = existing.findIndex(item => item.id === proposalId)
+    const all = this.readAllRaw()
+    const idx = all.findIndex(
+      item => item.id === proposalId && matchesHostFilter(item, filterHostId),
+    )
     if (idx === -1) throw new Error(`未找到提案：${proposalId}`)
-    const current = existing[idx]!
+    const current = all[idx]!
     if (current.status !== 'pending') {
       throw new Error(`提案 ${current.id} 当前状态为 ${current.status}，无法重复确认`)
     }
@@ -185,40 +292,43 @@ export class ProposalStore {
         : {}),
       updatedAt: nowIso,
     }
-    existing[idx] = updated
-    this.ensureDir(hostId)
-    atomicWriteJsonSync(this.proposalsPath(hostId), existing)
+    all[idx] = updated
+    this.writeAllRaw(all)
     return updated
   }
 
   /** 若派发 Task 失败，将预占中的 approved 提案安全回滚为 pending。 */
-  rollbackToPending(hostId: string, proposalId: string, nowIso: string): HostProposal | null {
-    const existing = this.list(hostId)
-    const idx = existing.findIndex(item => item.id === proposalId)
-    if (idx === -1 || existing[idx]!.status !== 'approved') return null
+  rollbackToPending(filterHostId: string, proposalId: string, nowIso: string): HostProposal | null {
+    const all = this.readAllRaw()
+    const idx = all.findIndex(
+      item => item.id === proposalId && matchesHostFilter(item, filterHostId),
+    )
+    if (idx === -1 || all[idx]!.status !== 'approved') return null
     const updated: HostProposal = {
-      ...existing[idx]!,
+      ...all[idx]!,
       status: 'pending',
       updatedAt: nowIso,
     }
-    existing[idx] = updated
-    this.ensureDir(hostId)
-    atomicWriteJsonSync(this.proposalsPath(hostId), existing)
+    all[idx] = updated
+    this.writeAllRaw(all)
     return updated
   }
 
   markDispatched(
-    hostId: string,
+    filterHostId: string,
     proposalId: string,
     taskChatId: string,
     nowIso: string,
     userNote?: string,
   ): HostProposal | null {
-    const existing = this.list(hostId)
-    const idx = existing.findIndex(item => item.id === proposalId)
+    const all = this.readAllRaw()
+    const idx = all.findIndex(
+      item => item.id === proposalId && matchesHostFilter(item, filterHostId),
+    )
     if (idx === -1) return null
+    if (all[idx]!.status !== 'approved') return null
     const updated: HostProposal = {
-      ...existing[idx]!,
+      ...all[idx]!,
       status: 'dispatched',
       dispatchedTaskChatId: taskChatId,
       ...(userNote !== undefined && userNote.trim().length > 0
@@ -226,22 +336,26 @@ export class ProposalStore {
         : {}),
       updatedAt: nowIso,
     }
-    existing[idx] = updated
-    this.ensureDir(hostId)
-    atomicWriteJsonSync(this.proposalsPath(hostId), existing)
+    all[idx] = updated
+    this.writeAllRaw(all)
     return updated
   }
 
   markRejected(
-    hostId: string,
+    filterHostId: string,
     proposalId: string,
     nowIso: string,
     options: { reason?: string; dismissPermanently?: boolean } = {},
   ): HostProposal | null {
-    const existing = this.list(hostId)
-    const idx = existing.findIndex(item => item.id === proposalId)
+    const all = this.readAllRaw()
+    const idx = all.findIndex(
+      item => item.id === proposalId && matchesHostFilter(item, filterHostId),
+    )
     if (idx === -1) return null
-    const target = existing[idx]!
+    const target = all[idx]!
+    if (target.status !== 'pending') {
+      throw new Error(`提案 ${target.id} 当前状态为 ${target.status}，无法驳回`)
+    }
     const updated: HostProposal = {
       ...target,
       status: 'rejected',
@@ -250,21 +364,27 @@ export class ProposalStore {
         : {}),
       updatedAt: nowIso,
     }
-    existing[idx] = updated
-    this.ensureDir(hostId)
-    atomicWriteJsonSync(this.proposalsPath(hostId), existing)
+    all[idx] = updated
+    this.writeAllRaw(all)
 
     if (options.dismissPermanently !== false) {
-      const dismissed = this.listDismissed(hostId).filter(
-        item => item.fingerprint.trim().toLowerCase() !== target.fingerprint.trim().toLowerCase(),
+      const targetScopeKey = hostIdForScope(target.scope)
+      const normFp = target.fingerprint.trim().toLowerCase()
+      const dismissed = this.readAllDismissedRaw().filter(
+        item =>
+          !(
+            item.fingerprint.trim().toLowerCase() === normFp &&
+            (item.scopeKey === undefined || item.scopeKey === targetScopeKey)
+          ),
       )
       dismissed.push({
         fingerprint: target.fingerprint,
+        scopeKey: targetScopeKey,
         title: target.title,
         ...(updated.rejectedReason !== undefined ? { reason: updated.rejectedReason } : {}),
         dismissedAt: nowIso,
       })
-      atomicWriteJsonSync(this.dismissedPath(hostId), dismissed.slice(-MAX_DISMISSED_FINGERPRINTS))
+      this.writeAllDismissedRaw(dismissed)
     }
     return updated
   }

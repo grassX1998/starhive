@@ -5,6 +5,8 @@ import { redactSecrets } from '../shared/redact.js'
 export interface ScmPollResult {
   status: TaskRemoteStatus
   etag?: string
+  etagSha?: string
+  etagPipelineId?: number
   notModified?: boolean
   rateLimitedUntil?: string
 }
@@ -14,20 +16,31 @@ export interface FailedCheckLogResult {
   excerpt: string
   truncated: boolean
   url?: string
+  /** 为 false 表示远端未提供真实日志（仅返回占位文案），不应用于重复失败指纹熔断。 */
+  hasLog?: boolean
 }
 
 const MIN_RATE_LIMIT_MS = 30_000
 const MAX_RATE_LIMIT_MS = 15 * 60_000
 const MAX_LOG_EXCERPT_CHARS = 8192
+export const MAX_CI_PAGINATION_PAGES = 10
 
 export function computeRateLimitUntil(
   headers: Record<string, string>,
   status: number,
   nowMs: number,
+  bodyText?: string,
 ): string | undefined {
   if (status !== 429 && status !== 403) return undefined
-  const remaining = headers['x-ratelimit-remaining']
-  if (status === 403 && remaining !== '0') return undefined
+  if (status === 403) {
+    const remaining = headers['x-ratelimit-remaining']
+    const hasRetryAfter =
+      headers['retry-after'] !== undefined && headers['retry-after'].trim().length > 0
+    const isSecondaryMsg =
+      bodyText !== undefined &&
+      /secondary rate limit|rate limit exceeded|abuse detection/i.test(bodyText)
+    if (remaining !== '0' && !hasRetryAfter && !isSecondaryMsg) return undefined
+  }
 
   let waitMs = 60_000
   const retryAfter = headers['retry-after']
@@ -72,6 +85,27 @@ export function fallbackPollChecks(
   previousChecks: readonly TaskCiCheck[] | undefined,
 ): TaskCiCheck[] {
   return previousChecks !== undefined ? [...previousChecks] : []
+}
+
+/** 从 RFC 5988 Link 响应头解析 rel="next" 对应的页码。 */
+export function parseNextPageFromLinkHeader(linkHeader: string | undefined): number | null {
+  if (linkHeader === undefined || linkHeader.length === 0) return null
+  for (const part of linkHeader.split(',')) {
+    if (!/;\s*rel="?next"?/i.test(part)) continue
+    const match = /<([^>]+)>/.exec(part)
+    if (match === null) continue
+    try {
+      const url = new URL(match[1]!)
+      const pageRaw = url.searchParams.get('page')
+      if (pageRaw !== null) {
+        const parsed = Number.parseInt(pageRaw, 10)
+        if (Number.isInteger(parsed) && parsed > 1) return parsed
+      }
+    } catch {
+      continue
+    }
+  }
+  return null
 }
 
 /**

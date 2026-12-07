@@ -1,4 +1,5 @@
 import {
+  DEFAULT_AGY_MODEL,
   MAX_CHAT_TEXT_CHARS,
   MAX_PATH_CHARS,
   type ChatApprovalDecision,
@@ -325,8 +326,8 @@ export function usageFromResult(usage: Record<string, unknown>): Pick<ChatUsageS
 }
 
 /**
- * config_option_update 只给基础模型（`gemini-3.8-flash`）与思考档（`low`）；目录里是组合 id
- * （`gemini-3.8-flash-low`）。组合在目录里优先，否则基础 id 在目录里时用基础 id。
+ * config_option_update 只给基础模型（`gemini-4-neon`）与思考档（`medium`）；目录里是组合 id
+ * （`gemini-4-neon-medium`）。组合在目录里优先，否则基础 id 在目录里时用基础 id。
  */
 export function currentModelFromOptions(options: unknown, models: readonly ChatCatalogModel[]): string | undefined {
   if (!Array.isArray(options)) return undefined
@@ -422,7 +423,10 @@ export function parseAgyPermissionRequest(
     locations.map(item => item.path).find((value): value is string => typeof value === 'string') ??
     stringField(rawInput.Path) ??
     fallbackToolPath(String(toolCall.toolCallId))
-  const command = toolKind === 'execute' ? stringField(rawInput.CommandLine) : undefined
+  const command =
+    toolKind === 'execute'
+      ? (stringField(rawInput.CommandLine) ?? stringField(rawInput.command))
+      : undefined
   const choices: ChatApprovalDecision[] = []
   if (allowOptionId !== undefined) choices.push('once')
   if (rejectOptionId !== undefined) choices.push('reject')
@@ -491,6 +495,7 @@ export function buildAgyToolState(
     startedAt: previous?.startedAt ?? Date.now(),
     ...(previous?.parentId !== undefined ? { parentId: previous.parentId } : {}),
     ...(previous?.childConvId !== undefined ? { childConvId: previous.childConvId } : {}),
+    ...(previous?.sentMessageToChild === true ? { sentMessageToChild: true } : {}),
     reported: previous?.reported,
   }
 }
@@ -516,6 +521,7 @@ export function parseAgySessionModels(result: unknown): {
       ...(typeof entry.name === 'string' && entry.name.length > 0
         ? { label: entry.name.slice(0, 200) }
         : {}),
+      ...(id === DEFAULT_AGY_MODEL ? { default: true } : {}),
     })
     if (models.length >= 256) break
   }

@@ -6,12 +6,14 @@ import {
   hasScmV1,
   hasSubtasksV1,
   hasTasksV1,
+  hasTasksV2,
   projectChatEventWithoutLazy,
   projectChatFrameToV2,
   projectChatSummaryToV2,
   projectChatSummaryWithoutScm,
   projectChatSummaryWithoutSubtasks,
   projectChatSummaryWithoutTasks,
+  projectChatSummaryWithoutTasksV2,
   protocolError,
   type AuthPrincipal,
   type ChatStreamEvent,
@@ -86,7 +88,8 @@ export function asProtocolError(error: unknown): ProtocolError {
     typeof (error as { code: unknown }).code === 'string' &&
     typeof (error as { message: unknown }).message === 'string'
   ) {
-    return error as ProtocolError
+    const e = error as { code: ProtocolError['code']; message: string }
+    return protocolError(e.code, e.message)
   }
   return protocolError('INTERNAL', error instanceof Error ? error.message : String(error))
 }
@@ -129,7 +132,14 @@ export function chatKey(deviceId: string, chatId: string): string {
 export function capabilityForOp(op: string): DeviceCap | undefined {
   if (op.startsWith('fs.')) return 'fs'
   if (op.startsWith('git.') || op.startsWith('scm.')) return 'git'
-  if (op.startsWith('chat.') || op.startsWith('task.') || op.startsWith('hostAgent.')) return 'chat'
+  if (
+    op.startsWith('chat.') ||
+    op.startsWith('task.') ||
+    op.startsWith('project.') ||
+    op.startsWith('hostAgent.')
+  ) {
+    return 'chat'
+  }
   return undefined
 }
 
@@ -138,7 +148,11 @@ export function projectChatSummaryForConn(
   summary: ChatSummary,
 ): ChatSummary {
   if (!conn.features.has('chat.v3')) return projectChatSummaryToV2(summary)
-  let next = hasTasksV1(conn.features) ? summary : projectChatSummaryWithoutTasks(summary)
+  let next = hasTasksV1(conn.features)
+    ? hasTasksV2(conn.features)
+      ? summary
+      : projectChatSummaryWithoutTasksV2(summary)
+    : projectChatSummaryWithoutTasks(summary)
   if (!hasScmV1(conn.features)) next = projectChatSummaryWithoutScm(next)
   if (!hasSubtasksV1(conn.features)) next = projectChatSummaryWithoutSubtasks(next)
   return next

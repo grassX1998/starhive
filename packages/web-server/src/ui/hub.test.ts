@@ -167,4 +167,249 @@ describe('MeshUiHub protocol feature gates & events', () => {
     expect(wsOld.sent).toHaveLength(0)
     hub.close()
   })
+
+  it('sends hostAgent queue events only to clients negotiating hostAgent.queue.v1', () => {
+    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
+    const wsNew = new FakeWebSocket()
+    const wsOld = new FakeWebSocket()
+    hub.attach(wsNew as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.queue.v1'])
+    hub.attach(wsOld as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
+
+    hub.hostAgentEvent('dev-1', {
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      event: { type: 'queue', items: [] },
+    })
+
+    expect(wsNew.sent).toHaveLength(1)
+    expect(wsOld.sent).toHaveLength(0)
+    hub.close()
+  })
+
+  it('rejects hostAgent queue requests from UI or devices lacking hostAgent.queue.v1', async () => {
+    const router = makeRouter({
+      hasFeature: (_id, feature) =>
+        feature === 'chat.v3' || feature === 'tasks.v1' || feature === 'hostAgent.v1',
+    })
+    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    const legacyWs = new FakeWebSocket()
+    const modernWs = new FakeWebSocket()
+    hub.attach(legacyWs as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
+    hub.attach(modernWs as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.queue.v1'])
+
+    legacyWs.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'q1',
+        op: 'hostAgent.send',
+        body: { deviceId: 'dev-1', scope: { kind: 'device' }, text: 'hi', delivery: 'queue' },
+      }),
+      false,
+    )
+    modernWs.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'q2',
+        op: 'hostAgent.queueEdit',
+        body: { deviceId: 'dev-1', scope: { kind: 'device' }, clientMessageId: 'c', version: 1, op: 'cancel' },
+      }),
+      false,
+    )
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    const q1 = legacyWs.sent.find(m => (m as { id?: string }).id === 'q1') as {
+      ok: boolean
+      error?: { code: string }
+    }
+    const q2 = modernWs.sent.find(m => (m as { id?: string }).id === 'q2') as {
+      ok: boolean
+      error?: { code: string }
+    }
+    expect(q1?.error?.code).toBe('PROTOCOL_UNSUPPORTED')
+    expect(q2?.error?.code).toBe('UNSUPPORTED_BY_DEVICE')
+    expect(router.request).not.toHaveBeenCalled()
+    hub.close()
+  })
+
+  it('strips hostAgent.v2 task digest fields for hostAgent.v1-only UI clients while preserving them for v2 clients', () => {
+    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
+    const wsV2 = new FakeWebSocket()
+    const wsV1 = new FakeWebSocket()
+    hub.attach(wsV2 as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2'])
+    hub.attach(wsV1 as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
+
+    hub.hostAgentEvent('dev-1', {
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      event: {
+        type: 'state_board',
+        board: {
+          generatedAt: '2026-12-04T06:00:00.000Z',
+          scope: { kind: 'device' },
+          activeTasks: [
+            {
+              chatId: 't-1',
+              title: 'Subagent & AutoMerge Task',
+              engine: 'claude',
+              projectPath: '/workspace/demo',
+              turnState: 'idle',
+              runningSubagents: 2,
+              runningBgTasks: 1,
+              prNumber: 12,
+              prState: 'open',
+              prDraft: false,
+              ciState: 'running',
+              deliveryPhase: 'watching',
+              autoMerge: true,
+              updatedAt: '2026-12-04T06:00:00.000Z',
+            },
+          ],
+          pendingDecisions: [],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        },
+      },
+    })
+
+    const sentV2 = wsV2.sent[0] as { body: { event: { board: { activeTasks: Record<string, unknown>[] } } } }
+    const sentV1 = wsV1.sent[0] as { body: { event: { board: { activeTasks: Record<string, unknown>[] } } } }
+    expect(sentV2.body.event.board.activeTasks[0]).toMatchObject({
+      runningSubagents: 2,
+      runningBgTasks: 1,
+      prDraft: false,
+      autoMerge: true,
+    })
+    expect('runningSubagents' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
+    expect('runningBgTasks' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
+    expect('prDraft' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
+    expect('autoMerge' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
+    expect(sentV1.body.event.board.activeTasks[0]).toMatchObject({
+      chatId: 't-1',
+      prNumber: 12,
+      deliveryPhase: 'watching',
+    })
+    hub.close()
+  })
+
+  it('routes early chat.event replay frames arriving before chat.subscribe RPC resolves', async () => {
+    let hubRef: MeshUiHub | null = null
+    const router = makeRouter({
+      request: vi.fn(async (_deviceId: string, op: string, body: Record<string, unknown>) => {
+        if (op === 'chat.subscribe') {
+          const subId = body.subscriptionId as string
+          // 模拟高速/本地节点在 RPC 返回前先派发定向回放帧：预登记必须确保不丢帧。
+          hubRef?.chatEvent('dev-1', {
+            chatId: body.chatId as string,
+            seq: 1,
+            subscriptionId: subId,
+            event: { type: 'text_delta', text: 'early-replay-frame' },
+          })
+          return {
+            subscriptionId: subId,
+            replayTo: 1,
+            summary: {
+              chatId: body.chatId,
+              engine: 'claude',
+              cwd: '/repo',
+              mode: 'bypassPermissions',
+              turnState: 'idle',
+              pendingApprovals: 0,
+              createdAt: '2026-12-04T06:00:00.000Z',
+              updatedAt: '2026-12-04T06:00:00.000Z',
+              lastSeq: 1,
+            },
+          } as never
+        }
+        return {} as never
+      }) as PeerRouter['request'],
+    })
+    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    hubRef = hub
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, ['chat.v2', 'chat.v3'])
+
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'sub-early-1',
+        op: 'chat.subscribe',
+        body: { deviceId: 'dev-1', chatId: 'chatearly001', fromSeq: 0 },
+      }),
+      false,
+    )
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    const replayEvt = ws.sent.find(
+      m => (m as { t?: string; op?: string }).t === 'evt' && (m as { op?: string }).op === 'chat.event',
+    ) as { body: { seq: number; event: { text: string } } } | undefined
+    expect(replayEvt).toBeDefined()
+    expect(replayEvt?.body.seq).toBe(1)
+    expect(replayEvt?.body.event.text).toBe('early-replay-frame')
+    hub.close()
+  })
+
+  it('P3-1: rejects chat.v3 ops with UNSUPPORTED_BY_DEVICE when target broker lacks chat.v3', async () => {
+    const requestMock = vi.fn(async () => ({}) as never)
+    const router = makeRouter({
+      isOnline: () => true,
+      hasFeature: (_id, feature) => feature === 'chat.v2',
+      request: requestMock,
+    })
+    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, ['chat.v2', 'chat.v3'])
+
+    ws.emit(
+      'message',
+      Buffer.from(
+        JSON.stringify({
+          t: 'req',
+          id: 'req-v3-1',
+          op: 'chat.catalog',
+          body: { deviceId: 'dev-1', chatId: 'aaaaaaaaaaaa' },
+        }),
+      ),
+    )
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(requestMock).not.toHaveBeenCalled()
+    expect(ws.sent).toContainEqual({
+      t: 'res',
+      id: 'req-v3-1',
+      ok: false,
+      error: {
+        code: 'UNSUPPORTED_BY_DEVICE',
+        message: 'device dev-1 does not support chat.v3 (broker too old)',
+      },
+    })
+
+    // chat.list with includeArchived also requires target broker chat.v3
+    ws.emit(
+      'message',
+      Buffer.from(
+        JSON.stringify({
+          t: 'req',
+          id: 'req-v3-2',
+          op: 'chat.list',
+          body: { deviceId: 'dev-1', includeArchived: true },
+        }),
+      ),
+    )
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(requestMock).not.toHaveBeenCalled()
+    expect(ws.sent).toContainEqual({
+      t: 'res',
+      id: 'req-v3-2',
+      ok: false,
+      error: {
+        code: 'UNSUPPORTED_BY_DEVICE',
+        message: 'device dev-1 does not support chat.v3 (broker too old)',
+      },
+    })
+    hub.close()
+  })
 })

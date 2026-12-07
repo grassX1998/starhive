@@ -176,6 +176,7 @@ function Select-LatestArtifact([string]$Dir, [string]$Filter) {
 
 function Install-RuntimeNode([string]$StageNode, [string]$DestNode) {
   $newSha = (Get-FileHash -LiteralPath $StageNode -Algorithm SHA256).Hash.ToLowerInvariant()
+  $oldNode = $null
   if (Test-Path -LiteralPath $DestNode) {
     $curSha = (Get-FileHash -LiteralPath $DestNode -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($curSha -eq $newSha) {
@@ -186,7 +187,17 @@ function Install-RuntimeNode([string]$StageNode, [string]$DestNode) {
     $oldNode = "$DestNode.old." + [guid]::NewGuid().ToString("N").Substring(0, 8)
     Move-Item -LiteralPath $DestNode -Destination $oldNode -Force
   }
-  Copy-Item -LiteralPath $StageNode -Destination $DestNode -Force
+  try {
+    Copy-Item -LiteralPath $StageNode -Destination $DestNode -Force
+  } catch {
+    if (Test-Path -LiteralPath $DestNode) {
+      Remove-Item -LiteralPath $DestNode -Force -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $oldNode -and (Test-Path -LiteralPath $oldNode)) {
+      Move-Item -LiteralPath $oldNode -Destination $DestNode -Force -ErrorAction SilentlyContinue
+    }
+    throw
+  }
   Get-ChildItem -LiteralPath (Split-Path -Parent $DestNode) -Filter "node.exe.old.*" -ErrorAction SilentlyContinue |
     ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
 }
@@ -216,6 +227,12 @@ try {
   $resolvedPubKey = Join-Path $trustDir "release-signing.pub.pem"
 
   if ($ArtifactDir -eq "") {
+    if ($Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -or $Repo.Contains('..')) {
+      throw "Invalid -Repo format: $Repo"
+    }
+    if ($Version -ne "latest" -and ($Version -notmatch '^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$' -or $Version.Contains('..'))) {
+      throw "Invalid -Version format: $Version"
+    }
     $apiUrl = if ($Version -eq "latest") {
       "https://api.github.com/repos/$Repo/releases/latest"
     } else {
@@ -227,15 +244,24 @@ try {
     if ($Proxy -ne "") { $reqParams["Proxy"] = $Proxy }
     $release = Invoke-RestMethod @reqParams
     $assets = $release.assets
+    $tmpRootFull = [System.IO.Path]::GetFullPath($tmpDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
 
     foreach ($asset in $assets) {
+      $assetName = [string]$asset.name
+      if ($assetName.Contains('..') -or $assetName.Contains('/') -or $assetName.Contains('\')) {
+        continue
+      }
       if (
-        $asset.name -match '^starhive-(broker|runtime)-.+-win32-x64\.(tgz|manifest\.json|manifest\.sig)$' -or
-        $asset.name -match '^starhive-launcher-.+-any\.(tgz|manifest\.json|manifest\.sig)$' -or
-        $asset.name -eq 'release-signing.pub.pem'
+        $assetName -match '^starhive-(broker|runtime)-[0-9A-Za-z._+-]+-win32-x64\.(tgz|manifest\.json|manifest\.sig)$' -or
+        $assetName -match '^starhive-launcher-[0-9A-Za-z._+-]+-any\.(tgz|manifest\.json|manifest\.sig)$' -or
+        $assetName -eq 'release-signing.pub.pem'
       ) {
-        Write-Info "Downloading $($asset.name)..."
-        Invoke-WebDownload $asset.browser_download_url (Join-Path $tmpDir $asset.name)
+        $destFile = [System.IO.Path]::GetFullPath((Join-Path $tmpDir $assetName))
+        if (-not $destFile.StartsWith($tmpRootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+          throw "Refusing unsafe asset destination path: $assetName"
+        }
+        Write-Info "Downloading $assetName..."
+        Invoke-WebDownload $asset.browser_download_url $destFile
       }
     }
     $ArtifactDir = $tmpDir
@@ -317,6 +343,7 @@ try {
   Install-RuntimeNode $stageNode $nodeExe
 
   $launcherStage = Join-Path $Root (".launcher.stage-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+  $oldLauncherDir = $null
   try {
     Invoke-TarExtract $launcherTgz.FullName $launcherStage
     if (Test-Path -LiteralPath $launcherDir) {
@@ -328,6 +355,9 @@ try {
     if (Test-Path -LiteralPath $launcherStage) {
       Remove-Item -LiteralPath $launcherStage -Recurse -Force -ErrorAction SilentlyContinue
     }
+    if ($null -ne $oldLauncherDir -and (Test-Path -LiteralPath $oldLauncherDir) -and -not (Test-Path -LiteralPath $launcherDir)) {
+      Move-Item -LiteralPath $oldLauncherDir -Destination $launcherDir -Force -ErrorAction SilentlyContinue
+    }
     throw
   }
   Get-ChildItem -LiteralPath $Root -Filter ".launcher.old-*" -Directory -ErrorAction SilentlyContinue |
@@ -337,8 +367,12 @@ try {
   $brokerManifestPath = $brokerTgz.FullName.Substring(0, $brokerTgz.FullName.Length - 4) + ".manifest.json"
   $brokerManifest = Get-Content -LiteralPath $brokerManifestPath -Raw | ConvertFrom-Json
   $verDirName = "$($brokerManifest.version)"
+  if ($verDirName -notmatch '^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$' -or $verDirName.Contains('..')) {
+    throw "Invalid broker manifest version: $verDirName"
+  }
   $targetReleaseDir = Join-Path $releasesDir $verDirName
   $brokerStageDir = Join-Path $releasesDir (".staging-$verDirName-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+  $oldReleaseDir = $null
   try {
     Invoke-TarExtract $brokerTgz.FullName $brokerStageDir
     Copy-Item -LiteralPath $brokerManifestPath -Destination (Join-Path $brokerStageDir "manifest.json") -Force
@@ -350,6 +384,9 @@ try {
   } catch {
     if (Test-Path -LiteralPath $brokerStageDir) {
       Remove-Item -LiteralPath $brokerStageDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $oldReleaseDir -and (Test-Path -LiteralPath $oldReleaseDir) -and -not (Test-Path -LiteralPath $targetReleaseDir)) {
+      Move-Item -LiteralPath $oldReleaseDir -Destination $targetReleaseDir -Force -ErrorAction SilentlyContinue
     }
     throw
   }

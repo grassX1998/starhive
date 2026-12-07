@@ -43,6 +43,10 @@
     --toast-bg: #2a2a30;
     --toast-tx: #f1f1f4;
     --toast-btn-bd: rgba(255, 255, 255, 0.3);
+    --toast-ok: #5ce09a;
+    --toast-err: #ff7b72;
+    --toast-warn: #f6c453;
+    --toast-info: #79b8ff;
     --scrim: rgba(24, 24, 30, 0.28);
     --scrim-soft: rgba(24, 24, 30, 0.12);
     --r: 8px;
@@ -217,7 +221,8 @@
 
   button,
   input,
-  select {
+  select,
+  textarea {
     font: inherit;
     color: inherit;
   }

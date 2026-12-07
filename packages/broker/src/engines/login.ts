@@ -140,6 +140,8 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
   const forwardLoopback = options.forwardLoopback ?? defaultForwardLoopback
   const sessions = new Map<string, ActiveLoginSession>()
   const sessionByEngine = new Map<EngineName, string>()
+  const startGenByEngine = new Map<EngineName, number>()
+  let stopEpoch = 0
 
   const probeSingle = (engine: EngineName): Promise<EngineAuthStatus> =>
     options.probeAuth !== undefined
@@ -363,24 +365,55 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
 
   return {
     async start(engine: EngineName, method?: EngineLoginMethod): Promise<EngineLoginSessionSnapshot> {
-      const existingId = sessionByEngine.get(engine)
-      if (existingId !== undefined) {
+      const myStopEpoch = stopEpoch
+      const myStartGen = (startGenByEngine.get(engine) ?? 0) + 1
+      startGenByEngine.set(engine, myStartGen)
+
+      const cancelExisting = (): void => {
+        const existingId = sessionByEngine.get(engine)
+        if (existingId === undefined) return
         const existing = sessions.get(existingId)
         if (existing !== undefined && !existing.disposed) {
           finishSession(existing, 'cancelled', { message: '已启动新的登录会话' })
         }
       }
+      cancelExisting()
 
       const spec = resolveLoginSpec(engine, method)
       const beforeAuth = await probeSingle(engine).catch((): EngineAuthStatus => ({ loggedIn: false }))
       const agyMtimeBefore = engine === 'agy' ? await agyCredMtimeMs(options.home) : 0
-      const { shimDir, urlFile } = await createBrowserShim()
-      const env = await buildLoginEnv(shimDir, engine)
+      if (stopEpoch !== myStopEpoch || startGenByEngine.get(engine) !== myStartGen) {
+        throw new EngineLoginError(
+          'CONFLICT',
+          stopEpoch !== myStopEpoch ? '登录服务已停止' : '已启动新的登录会话，当前请求已取消',
+        )
+      }
+
+      let createdShimDir: string | null = null
+      let urlFile: string
+      let env: Record<string, string>
+      try {
+        const shim = await createBrowserShim()
+        createdShimDir = shim.shimDir
+        urlFile = shim.urlFile
+        env = await buildLoginEnv(createdShimDir, engine)
+        await mkdir(options.home, { recursive: true }).catch(() => undefined)
+        if (stopEpoch !== myStopEpoch || startGenByEngine.get(engine) !== myStartGen) {
+          throw new EngineLoginError(
+            'CONFLICT',
+            stopEpoch !== myStopEpoch ? '登录服务已停止' : '已启动新的登录会话，当前请求已取消',
+          )
+        }
+      } catch (error) {
+        if (createdShimDir !== null) {
+          await rm(createdShimDir, { recursive: true, force: true }).catch(() => undefined)
+        }
+        throw error
+      }
+      const shimDir = createdShimDir
       const bin = resolveEngineBinary(engine)
       const now = Date.now()
       const sessionId = randomUUID()
-
-      await mkdir(options.home, { recursive: true }).catch(() => undefined)
 
       const session: ActiveLoginSession = {
         sessionId,
@@ -420,6 +453,7 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
         )
       }
 
+      cancelExisting()
       sessions.set(sessionId, session)
       sessionByEngine.set(engine, sessionId)
 
@@ -567,6 +601,8 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
     },
 
     stopAll(): void {
+      stopEpoch += 1
+      startGenByEngine.clear()
       for (const session of sessions.values()) {
         if (session.cleanupTimer !== null) {
           clearTimeout(session.cleanupTimer)

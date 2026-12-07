@@ -2,6 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { DEFAULT_AGY_MODEL } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
@@ -26,14 +27,24 @@ const readline = require('node:readline')
 
 const logPath = process.env.FAKE_AGY_LOG
 const secret = process.env.STARHIVE_SECRET_TEST || 'missing-secret'
-const models = {
-  availableModels: [
-    { modelId: 'm-high', name: 'M (High)' },
-    { modelId: 'm-low', name: 'M (Low)' },
-    { modelId: 'flash', name: 'Flash' },
-  ],
-  currentModelId: 'm-high',
-}
+const models = process.env.FAKE_AGY_NEON_CATALOG
+  ? {
+      availableModels: [
+        { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+        { modelId: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
+        { modelId: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' },
+        { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
+      ],
+      currentModelId: 'gemini-4-neon-high',
+    }
+  : {
+      availableModels: [
+        { modelId: 'm-high', name: 'M (High)' },
+        { modelId: 'm-low', name: 'M (Low)' },
+        { modelId: 'flash', name: 'Flash' },
+      ],
+      currentModelId: 'm-high',
+    }
 const modes = {
   currentModeId: 'default',
   availableModes: [
@@ -45,6 +56,7 @@ const modes = {
 let sessionId = null
 let held = null
 let waitingPermission = null
+const setModelFailures = {}
 
 function append(value) {
   if (logPath) fs.appendFileSync(logPath, JSON.stringify(value) + '\n')
@@ -127,10 +139,27 @@ rl.on('line', function (line) {
     return
   }
   if (message.method === 'session/set_model') {
-    const parts = /^(.*)-(high|low)$/.exec(params.modelId)
+    // flaky-<N>-<model>：前 N 次返回 Unknown model ID / HTTP 400 抖动；bogus-*：永远抖动；perm-*：永久性鉴权错误。
+    const flaky = /^flaky-(\d+)-(.+)$/.exec(params.modelId)
+    if (flaky) {
+      setModelFailures[params.modelId] = (setModelFailures[params.modelId] || 0) + 1
+      if (setModelFailures[params.modelId] <= Number(flaky[1])) {
+        send({ id: message.id, error: { code: -32603, message: 'session/set_model failed: Unknown model ID ' + params.modelId + ' (HTTP 400)' } })
+        return
+      }
+    }
+    if (/^bogus-/.test(params.modelId)) {
+      send({ id: message.id, error: { code: -32603, message: 'session/set_model failed: Unknown model ID ' + params.modelId + ' (HTTP 400)' } })
+      return
+    }
+    if (/^perm-/.test(params.modelId)) {
+      send({ id: message.id, error: { code: -32000, message: 'Authentication required' } })
+      return
+    }
+    const parts = /^(.*)-(low|medium|high|xhigh)$/.exec(params.modelId)
     update({ sessionUpdate: 'config_option_update', configOptions: [
       { id: 'model', currentValue: parts ? parts[1] : params.modelId },
-      { id: 'thought_level', currentValue: parts ? parts[2] : 'high' },
+      { id: 'thought_level', currentValue: parts ? parts[2] : 'medium' },
     ] })
     send({ id: message.id, result: {} })
     return
@@ -948,6 +977,65 @@ describe('agy 引擎适配器', () => {
     expect(paramsOf(messages, 'session/set_model')).toEqual([{ sessionId: 'ses-1', modelId: 'm-low' }])
   })
 
+  it('setModel 遇 Unknown model ID / HTTP 400 抖动：有界重试后成功并推送重试提示', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, { adapterOptions: { retryDelaysMs: [5, 10] } })
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.setModel!({ model: 'flaky-2-m-low' })
+    const events = await cursor.until('catalog')
+    const notices = filterEvents(events, 'notice').filter(event => event.code === 'agy_set_model_retry')
+    expect(notices.map(event => event.message)).toEqual([
+      expect.stringContaining('正在自动重试 (1/2)'),
+      expect.stringContaining('正在自动重试 (2/2)'),
+    ])
+    expect(notices[0]).toMatchObject({ level: 'info' })
+    expect(findEvent(events, 'catalog')?.catalog.current?.model).toBe('flaky-2-m-low')
+    const messages = await readMessages(context)
+    expect(paramsOf(messages, 'session/set_model')).toHaveLength(3)
+  })
+
+  it('setModel 抖动超出重试上限 / 永久性错误：有界失败，不死循环', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, { adapterOptions: { retryDelaysMs: [5, 10] } })
+    await eventCursor(adapter).until('catalog')
+
+    await expect(adapter.setModel!({ model: 'bogus-x' })).rejects.toThrow(/Unknown model ID bogus-x/)
+    await expect(adapter.setModel!({ model: 'perm-x' })).rejects.toThrow(/Authentication required/)
+    const messages = await readMessages(context)
+    const calls = paramsOf(messages, 'session/set_model').map(params => params.modelId)
+    expect(calls.filter(id => id === 'bogus-x')).toHaveLength(3)
+    expect(calls.filter(id => id === 'perm-x')).toHaveLength(1)
+    expect(await adapter.catalog!()).toMatchObject({ current: { model: 'm-high' } })
+  })
+
+  it('setModel 重试退避期间切换到新模型：立即取消旧切换的后续重试，旧切换以「被取代」失败（上层不记录 model_changed）', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, { adapterOptions: { retryDelaysMs: [200, 200] } })
+    await eventCursor(adapter).until('catalog')
+
+    const stale = adapter.setModel!({ model: 'bogus-old' })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    await adapter.setModel!({ model: 'm-low' })
+    await expect(stale).rejects.toThrow(/已被更新的切换取代/)
+    const messages = await readMessages(context)
+    const calls = paramsOf(messages, 'session/set_model').map(params => params.modelId)
+    expect(calls).toEqual(['bogus-old', 'm-low'])
+    expect(await adapter.catalog!()).toMatchObject({ current: { model: 'm-low' } })
+  })
+
+  it('启动时恢复模型遇抖动：自动重试后恢复成功', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, {
+      model: 'flaky-1-flash',
+      adapterOptions: { retryDelaysMs: [5, 10] },
+    })
+    const events = await eventCursor(adapter).until('catalog')
+    expect(filterEvents(events, 'notice').map(event => event.code)).toEqual(['agy_set_model_retry'])
+    expect(findEvent(events, 'catalog')?.catalog.current?.model).toBe('flaky-1-flash')
+  })
+
   it('⚠ 配额文本：保留为助手消息，error{engine} + notice{agy_quota}；未登录 → error{auth}', async () => {
     const context = await newFakeContext()
     const adapter = await startAdapter(context)
@@ -1231,5 +1319,116 @@ describe('agy 引擎适配器', () => {
     expect(msg).toContain('agy session/new 超时')
     expect(msg).toContain('proxy CONNECT timeout')
     expect(msg).not.toContain(SECRET)
+  })
+
+  it('新建会话且目录包含 Neon Medium 时自动切换至 gemini-4-neon-medium；恢复已有会话或显式指定模型时不覆盖', async () => {
+    // 1. 新建会话：上游返回 gemini-4-neon-high，目录含 gemini-4-neon-medium → 自动 set_model 并标注 default: true
+    const freshCtx = await newFakeContext()
+    const freshAdapter = await startAdapter(freshCtx, {
+      runtime: {
+        env: {
+          FAKE_AGY_LOG: freshCtx.logPath,
+          FAKE_AGY_NEON_CATALOG: '1',
+        },
+      },
+    })
+    const freshEvents = await eventCursor(freshAdapter).until('catalog')
+    const freshCatalog = findEvent(freshEvents, 'catalog')?.catalog
+    expect(freshCatalog?.current).toEqual({ model: DEFAULT_AGY_MODEL, mode: 'default' })
+    expect(freshCatalog?.models?.find(m => m.id === DEFAULT_AGY_MODEL)).toMatchObject({
+      id: DEFAULT_AGY_MODEL,
+      label: 'Gemini 4 Neon (Medium)',
+      default: true,
+    })
+    expect(paramsOf(await readMessages(freshCtx), 'session/set_model')).toEqual([
+      { sessionId: 'ses-1', modelId: DEFAULT_AGY_MODEL },
+    ])
+
+    // 2. 恢复已有会话（未指定 options.model）：尊重原会话的 currentModelId，不强制重置
+    const resumeCtx = await newFakeContext()
+    const resumeAdapter = await startAdapter(resumeCtx, {
+      resumeId: 'ses-prev',
+      runtime: {
+        env: {
+          FAKE_AGY_LOG: resumeCtx.logPath,
+          FAKE_AGY_NEON_CATALOG: '1',
+        },
+      },
+    })
+    const resumeEvents = await eventCursor(resumeAdapter).until('catalog')
+    expect(findEvent(resumeEvents, 'catalog')?.catalog.current).toEqual({
+      model: 'gemini-4-neon-high',
+      mode: 'default',
+    })
+    expect(paramsOf(await readMessages(resumeCtx), 'session/set_model')).toEqual([])
+
+    // 3. 显式指定 options.model：优先采用显式模型
+    const explicitCtx = await newFakeContext()
+    const explicitAdapter = await startAdapter(explicitCtx, {
+      model: 'gemini-4-neon-low',
+      runtime: {
+        env: {
+          FAKE_AGY_LOG: explicitCtx.logPath,
+          FAKE_AGY_NEON_CATALOG: '1',
+        },
+      },
+    })
+    const explicitEvents = await eventCursor(explicitAdapter).until('catalog')
+    expect(findEvent(explicitEvents, 'catalog')?.catalog.current).toEqual({
+      model: 'gemini-4-neon-low',
+      mode: 'default',
+    })
+    expect(paramsOf(await readMessages(explicitCtx), 'session/set_model')).toEqual([
+      { sessionId: 'ses-1', modelId: 'gemini-4-neon-low' },
+    ])
+
+    // 4. session/resume 失败回落新建会话时，同样默认切到 gemini-4-neon-medium
+    const fallbackCtx = await newFakeContext()
+    const fallbackAdapter = await startAdapter(fallbackCtx, {
+      resumeId: 'gone',
+      runtime: {
+        env: {
+          FAKE_AGY_LOG: fallbackCtx.logPath,
+          FAKE_AGY_NEON_CATALOG: '1',
+        },
+      },
+    })
+    const fallbackEvents = await eventCursor(fallbackAdapter).until('catalog')
+    expect(findEvent(fallbackEvents, 'catalog')?.catalog.current).toEqual({
+      model: DEFAULT_AGY_MODEL,
+      mode: 'default',
+    })
+    expect(paramsOf(await readMessages(fallbackCtx), 'session/set_model')).toEqual([
+      { sessionId: 'ses-1', modelId: DEFAULT_AGY_MODEL },
+    ])
+  })
+
+  it('start() 异步前置阶段被 close() 抢占时，绝不继续 spawn 孤儿子进程', async () => {
+    const context = await newFakeContext()
+    const marker = join(context.cwd, 'agy-spawned.txt')
+    const fakeBin = join(context.cwd, 'fake-agy-preclose.sh')
+    await writeFile(fakeBin, `#!/bin/sh\necho spawned > "${marker}"\nsleep 30\n`, 'utf8')
+    await chmod(fakeBin, 0o755)
+
+    const adapter = createAgyAdapter()
+    const controller = new AbortController()
+    const startPromise = adapter.start({
+      chatId: 'agy-preclose',
+      cwd: context.cwd,
+      mode: 'default',
+      runtime: {
+        engine: 'agy',
+        version: '1.0.0',
+        binPath: fakeBin,
+        configDir: context.cwd,
+        configRev: 1,
+        env: {},
+      },
+      signal: controller.signal,
+    })
+    await adapter.close()
+    await expect(startPromise).rejects.toThrow(/closed|aborted/i)
+    await new Promise(resolve => setTimeout(resolve, 60))
+    await expect(readFile(marker, 'utf8')).rejects.toThrow()
   })
 })

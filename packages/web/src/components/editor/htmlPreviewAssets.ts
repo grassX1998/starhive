@@ -15,6 +15,41 @@ export interface HtmlLocalAssetLoaders {
 }
 
 const ASSET_TAG_HINT_RE = /<(?:link|script|img)\b/i
+const ALLOWED_STYLESHEET_EXTS = new Set(['.css'])
+const ALLOWED_SCRIPT_EXTS = new Set(['.js', '.mjs', '.cjs'])
+
+/**
+ * 离线安全 CSP：阻断 HTML 预览沙箱发起任何外联（fetch/XHR/WebSocket/表单/外链资源），
+ * 仅允许已内联的脚本/样式以及 `data:`/`blob:` 媒体资源，同时兼容 PDF 打印桥接内联脚本。
+ */
+export const HTML_PREVIEW_CSP =
+  "default-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:"
+
+function extOfPath(path: string): string {
+  const base = path.split('/').pop() ?? ''
+  const dot = base.lastIndexOf('.')
+  return dot > 0 ? base.slice(dot).toLowerCase() : ''
+}
+
+export function isAllowedStylesheetAsset(path: string): boolean {
+  return ALLOWED_STYLESHEET_EXTS.has(extOfPath(path))
+}
+
+export function isAllowedScriptAsset(path: string): boolean {
+  return ALLOWED_SCRIPT_EXTS.has(extOfPath(path))
+}
+
+/** 在 HTML 文档头部最前位置注入严格 CSP `<meta>` 标签，防止恶意 HTML 外发已内联的本地文件内容。 */
+export function injectHtmlPreviewCsp(html: string): string {
+  const metaTag = `<meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_CSP}">`
+  if (/<head\b[^>]*>/i.test(html)) {
+    return html.replace(/<head\b[^>]*>/i, match => `${match}\n${metaTag}`)
+  }
+  if (/<html\b[^>]*>/i.test(html)) {
+    return html.replace(/<html\b[^>]*>/i, match => `${match}\n<head>${metaTag}</head>`)
+  }
+  return `${metaTag}\n${html}`
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
   const chunkSize = 0x8000
@@ -43,12 +78,14 @@ export function hasLocalHtmlAssets(html: string, baseDir: string): boolean {
   if (parsed === null) return false
 
   for (const link of parsed.querySelectorAll('link[rel~="stylesheet"][href]')) {
-    if (resolveLocalAssetPath(link.getAttribute('href') ?? undefined, baseDir) !== null) {
+    const resolved = resolveLocalAssetPath(link.getAttribute('href') ?? undefined, baseDir)
+    if (resolved !== null && isAllowedStylesheetAsset(resolved)) {
       return true
     }
   }
   for (const script of parsed.querySelectorAll('script[src]')) {
-    if (resolveLocalAssetPath(script.getAttribute('src') ?? undefined, baseDir) !== null) {
+    const resolved = resolveLocalAssetPath(script.getAttribute('src') ?? undefined, baseDir)
+    if (resolved !== null && isAllowedScriptAsset(resolved)) {
       return true
     }
   }
@@ -125,7 +162,7 @@ export async function inlineHtmlLocalAssets(
   for (const link of Array.from(parsed.querySelectorAll('link[rel~="stylesheet"][href]'))) {
     if (assetCount >= MAX_HTML_LOCAL_ASSETS) break
     const resolved = resolveLocalAssetPath(link.getAttribute('href') ?? undefined, baseDir)
-    if (resolved === null) continue
+    if (resolved === null || !isAllowedStylesheetAsset(resolved)) continue
     assetCount += 1
     const css = await loadText(resolved)
     if (css === null) continue
@@ -140,7 +177,7 @@ export async function inlineHtmlLocalAssets(
   for (const script of Array.from(parsed.querySelectorAll('script[src]'))) {
     if (assetCount >= MAX_HTML_LOCAL_ASSETS) break
     const resolved = resolveLocalAssetPath(script.getAttribute('src') ?? undefined, baseDir)
-    if (resolved === null) continue
+    if (resolved === null || !isAllowedScriptAsset(resolved)) continue
     assetCount += 1
     const js = await loadText(resolved)
     if (js === null) continue

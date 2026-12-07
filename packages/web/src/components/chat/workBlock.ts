@@ -1,5 +1,6 @@
 import type { ChatDiffItem, ChatItem, ChatToolItem } from '../../state/chatStore'
 import { isExplicitBackgroundTool } from './BackgroundTasksBar'
+import { isDelegationToolItem, isExplicitTaskDelegationToolName } from './delegationTool'
 import { isSendMessageToolName } from './sendMessageTool'
 import { inferToolKind, protocolToolKind, type ToolCardKind } from './toolKind'
 
@@ -12,12 +13,13 @@ export function isEmptyAssistantItem(item: ChatItem | undefined): boolean {
 
 export function toolKindOf(item: ChatToolItem, v3: boolean): ToolCardKind {
   if (isSendMessageToolName(item.name)) return 'message'
+  if (isExplicitTaskDelegationToolName(item.name)) return 'delegation'
   return (v3 ? protocolToolKind(item.toolKind) : undefined) ?? inferToolKind(item.name, item.summary)
 }
 
 /**
  * 判断工具条目是否归入工作区聚合条：
- * - 带子会话入口（childRef）、子代理父/子项、发送消息工具、显式后台任务、运行中命令、以及正在实时输出流的工具保持独立卡片露出；
+ * - 带子会话入口（childRef）、Subtask/委派类与子代理工具、发送消息工具、显式后台任务、运行中命令、以及正在实时输出流的工具保持独立卡片露出；
  * - 其余命令/读/搜/写改/网页/普通工具全部可聚合。
  */
 export function isGroupableTool(
@@ -29,13 +31,14 @@ export function isGroupableTool(
   if (item === undefined || item.kind !== 'tool') return false
   if (item.childRef !== undefined) return false
   if (isExplicitBackgroundTool(item)) return false
+  if (isDelegationToolItem(item, v3)) return false
   const running = item.status === 'running' || item.status === 'started'
   if (running && showToolOutput && item.streamOutput !== undefined && item.streamOutput !== '') {
     return false
   }
   if (subagents && item.parentId !== undefined) return false
   const kind = toolKindOf(item, v3)
-  if (kind === 'agent' || kind === 'message') return false
+  if (kind === 'agent' || kind === 'delegation' || kind === 'message') return false
   if (running && kind === 'shell') return false
   return true
 }
@@ -114,8 +117,8 @@ export function scanWorkBlockRun(
     }
 
     if (candidate.kind === 'tool') {
-      if (toolKindOf(candidate, v3) === 'message') {
-        // sendmessage 类工具作为自然时序边界独立渲染，既不归入 ToolGroup 也不被后置打乱上下文顺序。
+      if (toolKindOf(candidate, v3) === 'message' || isDelegationToolItem(candidate, v3)) {
+        // sendmessage 与 Subtask/委派类工具作为自然时序边界独立渲染，既不归入思考/工具折叠块，也不被后置打乱上下文顺序。
         break
       }
       if (
@@ -127,7 +130,7 @@ export function scanWorkBlockRun(
         end = next
         continue
       }
-      // 运行中实时命令、后台任务、子代理保持在工作块下方独立可见，但不切碎前后思考与普通工具的聚合。
+      // 运行中实时命令、显式后台任务保持在工作块下方独立可见，但不切碎前后思考与普通工具的聚合。
       standaloneTools.push(candidate)
       lastWriteToolId = null
       end = next

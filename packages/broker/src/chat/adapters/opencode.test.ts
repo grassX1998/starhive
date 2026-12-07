@@ -2954,4 +2954,36 @@ describe('createOpenCodeAdapter', () => {
     )
     shellPoller.clear()
   })
+
+  it('start() 在前置异步阶段被 close() 中止时，绝不继续 spawn 孤儿 OpenCode 服务进程', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-opencode-preclose-'))
+    const marker = join(dir, 'opencode-spawned.txt')
+    const fakeBin = join(dir, 'fake-opencode-preclose.sh')
+    await writeFile(fakeBin, `#!/bin/sh\necho spawned > "${marker}"\nsleep 30\n`, 'utf8')
+    await chmod(fakeBin, 0o755)
+    try {
+      const adapter = createOpenCodeAdapter()
+      const controller = new AbortController()
+      const startPromise = adapter.start({
+        chatId: 'oc-preclose',
+        cwd: dir,
+        mode: 'build',
+        runtime: {
+          engine: 'opencode',
+          version: '2.2.0',
+          binPath: fakeBin,
+          configDir: dir,
+          configRev: 1,
+          env: {},
+        },
+        signal: controller.signal,
+      })
+      await adapter.close()
+      await expect(startPromise).rejects.toThrow(/closed|aborted|取消/i)
+      await new Promise(resolve => setTimeout(resolve, 60))
+      await expect(readFile(marker, 'utf8')).rejects.toThrow()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

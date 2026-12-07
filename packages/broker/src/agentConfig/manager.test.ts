@@ -492,8 +492,11 @@ describe('system engine runtime (agy, A5)', () => {
     expect(runtime.instructions).toContain('starhive-plan')
     expect(runtime.env.https_proxy).toBe('http://proxy:1')
     expect(Object.values(runtime.env)).toEqual(expect.arrayContaining(['WOLAI-SECRET', 'REMOTE-SECRET']))
-    // 指令正文写在 rev 目录根，不含密钥。
+    // 指令正文写在 rev 目录根，不含密钥；agy/ 与 codex/ 目录内不得生成冗余 AGENTS.md（防双份注入）。
     expect(await readState(root, 2, 'agy-instructions.md')).toContain('global instructions')
+    await expect(readState(root, 2, 'agy/AGENTS.md')).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readState(root, 2, 'codex/AGENTS.md')).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readState(root, 2, 'codex/instructions.md')).toContain('global instructions')
   })
 
   it('systemEngines.agy.enabled=false → no-config（已被 Agent 配置停用）', async () => {
