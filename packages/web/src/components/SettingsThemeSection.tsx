@@ -195,7 +195,7 @@ export function SettingsThemeSection(): ReactNode {
         />
       </div>
 
-      <div className="gi">
+      <div className={`gi ${styles.themeRow}`}>
         <div className="l">
           {APPEARANCE_UI.lightTheme}
           <small>{APPEARANCE_UI.lightThemeHint}</small>
@@ -212,7 +212,7 @@ export function SettingsThemeSection(): ReactNode {
         />
       </div>
 
-      <div className="gi">
+      <div className={`gi ${styles.themeRow}`}>
         <div className="l">
           {APPEARANCE_UI.darkTheme}
           <small>{APPEARANCE_UI.darkThemeHint}</small>

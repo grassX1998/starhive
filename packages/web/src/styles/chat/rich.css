@@ -355,9 +355,9 @@ button.creason-h:hover {
 .cwork {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  border: 1px solid var(--line);
+  border: 1px solid var(--work-bd, var(--line));
   border-radius: 8px;
-  background: var(--card);
+  background: var(--work-bg, var(--card));
   overflow: hidden;
   min-width: 0;
   max-width: 100%;

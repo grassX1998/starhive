@@ -92,8 +92,9 @@
   background: var(--card);
 }
 .chip.on {
-  border-color: var(--pri);
-  box-shadow: inset 0 0 0 1px var(--pri);
+  border-color: var(--sel-bd);
+  background: var(--sel-bg);
+  box-shadow: var(--sel-shadow);
 }
 .chip:disabled {
   color: var(--faint);
