@@ -423,7 +423,10 @@ export function parseAgyPermissionRequest(
     locations.map(item => item.path).find((value): value is string => typeof value === 'string') ??
     stringField(rawInput.Path) ??
     fallbackToolPath(String(toolCall.toolCallId))
-  const command = toolKind === 'execute' ? stringField(rawInput.CommandLine) : undefined
+  const command =
+    toolKind === 'execute'
+      ? (stringField(rawInput.CommandLine) ?? stringField(rawInput.command))
+      : undefined
   const choices: ChatApprovalDecision[] = []
   if (allowOptionId !== undefined) choices.push('once')
   if (rejectOptionId !== undefined) choices.push('reject')

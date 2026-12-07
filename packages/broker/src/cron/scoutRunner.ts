@@ -10,6 +10,7 @@ import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { CreateProposalInput, DismissedFingerprintRecord } from '../hostAgent/proposalStore.js'
 import type { Logger } from '../log.js'
+import { evaluateAgyReadonlyApproval, loadAgyPermissions } from './agyReadonlyPolicy.js'
 import type { GateCheckResult } from './gateRunner.js'
 
 export interface ParsedScoutProposal {
@@ -338,6 +339,11 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
       clientProto: 3,
     })
 
+    const agyPermissions =
+      job.action.engine === 'agy' ? loadAgyPermissions(input.homeDir) : null
+    const approvedRequestIds = new Set<string>()
+    const approveFailures = new Map<string, number>()
+
     let timedOut = false
     let aborted = false
     let sawStartedOrMessages = false
@@ -374,6 +380,71 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
         finalAssistantText = assistantMsgs[assistantMsgs.length - 1]!.text
       }
       if (state.pending.size > 0 || state.questions.size > 0) {
+        if (state.questions.size === 0 && agyPermissions !== null) {
+          const blocked: Array<{ tool: string; reason: string }> = []
+          for (const req of state.pending.values()) {
+            const evalRes = evaluateAgyReadonlyApproval(req, agyPermissions, input.homeDir)
+            if (!evalRes.allow) blocked.push({ tool: req.tool, reason: evalRes.reason })
+          }
+          if (blocked.length === 0) {
+            let approvalDispatchFailed: string | null = null
+            for (const [reqId, req] of state.pending) {
+              if (approvedRequestIds.has(reqId)) continue
+              approvedRequestIds.add(reqId)
+              try {
+                await chat.dispatch('chat.approve', {
+                  chatId: scoutChatId,
+                  requestId: reqId,
+                  decision: 'once',
+                  clientProto: 3,
+                })
+                logger?.info(
+                  `cron scout auto-approved readonly agy request (${scoutChatId}, ${req.tool}): ${req.command ?? req.target ?? req.summary}`,
+                )
+              } catch (error) {
+                approvedRequestIds.delete(reqId)
+                const fails = (approveFailures.get(reqId) ?? 0) + 1
+                approveFailures.set(reqId, fails)
+                logger?.warn(
+                  `cron scout auto-approve failed (${scoutChatId}, ${reqId}, attempt=${fails}): ${String(error)}`,
+                )
+                if (fails >= 3) {
+                  approvalDispatchFailed = `自动放行只读审批失败（${req.tool}）：${error instanceof Error ? error.message : String(error)}`
+                  break
+                }
+              }
+            }
+            if (approvalDispatchFailed === null) {
+              sawStartedOrMessages = true
+              continue
+            }
+            for (const [reqId] of state.pending) {
+              await chat
+                .dispatch('chat.approve', {
+                  chatId: scoutChatId,
+                  requestId: reqId,
+                  decision: 'reject',
+                  message: approvalDispatchFailed,
+                  clientProto: 3,
+                })
+                .catch(() => undefined)
+            }
+            throw new Error(`只读调研触发审批阻塞（${approvalDispatchFailed}），已自动拒绝并中止回收`)
+          }
+          for (const [reqId] of state.pending) {
+            await chat
+              .dispatch('chat.approve', {
+                chatId: scoutChatId,
+                requestId: reqId,
+                decision: 'reject',
+                message: `自动化只读调研拦截未放行操作：${blocked.map(b => `${b.tool}(${b.reason})`).join('; ')}`,
+                clientProto: 3,
+              })
+              .catch(() => undefined)
+          }
+          const detail = blocked.map(b => `${b.tool}：${b.reason}`).join('；')
+          throw new Error(`只读调研触发审批阻塞（${detail}），已自动拒绝并中止回收`)
+        }
         for (const [reqId] of state.pending) {
           await chat
             .dispatch('chat.approve', {
