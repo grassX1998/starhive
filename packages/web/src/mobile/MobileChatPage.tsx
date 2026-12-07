@@ -2,6 +2,13 @@ import type { ChatSummary } from '@starhive/protocol'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import {
+  delegationBadgeLabel,
+  delegationCategoryOf,
+  formatCompactId,
+  isDelegationToolItem,
+  parseDelegationPayload,
+} from '../components/chat/delegationTool'
+import {
   formatSendMessageRecipient,
   isSendMessageToolName,
   parseSendMessageTool,
@@ -9,7 +16,7 @@ import {
 } from '../components/chat/sendMessageTool'
 import { useChatSubscription } from '../components/chat/useChatSubscription'
 import type { UiConnection } from '../conn/UiConnection'
-import { SEND_MESSAGE_UI } from '../copy'
+import { DELEGATION_UI, SEND_MESSAGE_UI } from '../copy'
 import { getClientBridge } from '../lib/clientBridge'
 import { chatTitle } from '../state/chatStore'
 import { Button } from '../ui'
@@ -240,6 +247,100 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
                       <div className="muted">{item.summary}</div>
                     ) : null}
                   </div>
+                )
+              }
+              if (isDelegationToolItem(item, true)) {
+                const category = delegationCategoryOf(item)
+                const badge = delegationBadgeLabel(item.name, category)
+                const payload = parseDelegationPayload(item.input, item.output, item.detail)
+                const isFailed = item.status === 'failed'
+                const isRunningTool = item.status === 'running' || item.status === 'started'
+                const accent = isFailed
+                  ? 'var(--err, #ef4444)'
+                  : isRunningTool
+                    ? 'var(--run, #3b82f6)'
+                    : 'var(--automerge, #0f766e)'
+                return (
+                  <details
+                    key={item.id}
+                    data-tool-id={item.toolId}
+                    data-tool-kind="delegation"
+                    open={isFailed}
+                    style={{
+                      marginBottom: 10,
+                      padding: '8px 10px',
+                      borderRadius: 10,
+                      border: `1px solid color-mix(in srgb, ${accent} 35%, transparent)`,
+                      borderLeft: `3px solid ${accent}`,
+                      background: `color-mix(in srgb, ${accent} 8%, transparent)`,
+                      fontSize: 13,
+                    }}
+                  >
+                    <summary
+                      style={{
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        flexWrap: 'wrap',
+                        fontSize: 12,
+                      }}
+                    >
+                      <strong style={{ color: accent }}>{badge}</strong>
+                      <span>{payload.title ?? item.summary ?? item.name}</span>
+                      {payload.projectName !== undefined ? (
+                        <span className="muted">· {payload.projectName}</span>
+                      ) : null}
+                      {payload.targetChatId !== undefined ? (
+                        <span className="muted">#{formatCompactId(payload.targetChatId)}</span>
+                      ) : null}
+                      <span className="muted" style={{ marginLeft: 'auto' }}>
+                        {isFailed
+                          ? DELEGATION_UI.statusFailed
+                          : isRunningTool
+                            ? DELEGATION_UI.statusRunning
+                            : DELEGATION_UI.statusSucceeded}
+                      </span>
+                    </summary>
+                    {payload.instruction ? (
+                      <pre
+                        style={{
+                          margin: '6px 0 0',
+                          padding: '6px 8px',
+                          borderRadius: 6,
+                          background: 'var(--card, #fff)',
+                          border: '1px solid var(--line, rgba(148,163,184,0.25))',
+                          color: 'var(--text)',
+                          fontFamily: 'var(--mono, ui-monospace, monospace)',
+                          fontSize: 12,
+                          lineHeight: 1.5,
+                          whiteSpace: 'pre-wrap',
+                          wordBreak: 'break-word',
+                        }}
+                      >
+                        {payload.instruction}
+                      </pre>
+                    ) : null}
+                    {payload.prettyOutput ? (
+                      <pre
+                        style={{
+                          margin: '6px 0 0',
+                          padding: '6px 8px',
+                          borderRadius: 6,
+                          background: 'var(--card, #fff)',
+                          border: '1px solid var(--line, rgba(148,163,184,0.25))',
+                          color: isFailed ? 'var(--err, #b3362c)' : 'var(--text)',
+                          fontFamily: 'var(--mono, ui-monospace, monospace)',
+                          fontSize: 12,
+                          lineHeight: 1.5,
+                          whiteSpace: 'pre-wrap',
+                          wordBreak: 'break-word',
+                        }}
+                      >
+                        {payload.prettyOutput}
+                      </pre>
+                    ) : null}
+                  </details>
                 )
               }
               return (

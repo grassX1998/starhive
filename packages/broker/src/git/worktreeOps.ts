@@ -140,7 +140,7 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
         .map(line => line.trim())
         .filter(Boolean)
       if (remotes.length === 0) {
-        hooks?.onStage?.('fetch', 'warning', '未配置远端，改用本地引用')
+        hooks?.onStage?.('fetch', 'skipped', '无远端仓库，已改用本地分支')
       } else {
         let remoteName = remotes.includes('origin') ? 'origin' : remotes[0]!
         let remoteBranch = input.baseRef
@@ -413,5 +413,46 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
     })
   }
 
-  return { worktreeList, worktreeCreate, worktreeRemove }
+  async function branchRename(
+    input: BrokerReqBody<'git.branchRename'>,
+  ): Promise<BrokerResBody<'git.branchRename'>> {
+    const root = deps.resolveRoot(input.root)
+    if (!isValidGitRefName(input.oldBranch) || !isValidGitRefName(input.newBranch)) {
+      throw new GitError('BAD_REQUEST', '非法分支名')
+    }
+    const lockKey = await deps.resolveRepoLockKey(root)
+    await deps.serialize(lockKey, async () => {
+      await deps.execGit(root, ['branch', '-m', '--', input.oldBranch, input.newBranch], {
+        write: true,
+      })
+    })
+    return { branch: input.newBranch }
+  }
+
+  async function branchDelete(input: BrokerReqBody<'git.branchDelete'>): Promise<void> {
+    const root = deps.resolveRoot(input.root)
+    if (!isValidGitRefName(input.branch)) {
+      throw new GitError('BAD_REQUEST', `非法分支名：${input.branch}`)
+    }
+    const lockKey = await deps.resolveRepoLockKey(root)
+    try {
+      await deps.serialize(lockKey, async () => {
+        await deps.execGit(
+          root,
+          ['branch', input.force === true ? '-D' : '-d', '--', input.branch],
+          { write: true },
+        )
+      })
+    } catch (error) {
+      if (error instanceof GitError && /is not fully merged/i.test(error.rawStderr ?? error.message)) {
+        throw new GitError('CONFLICT', `分支 ${input.branch} 尚未合并`)
+      }
+      if (error instanceof GitError && /branch .* not found/i.test(error.rawStderr ?? error.message)) {
+        throw new GitError('NOT_FOUND', `找不到分支：${input.branch}`)
+      }
+      throw error
+    }
+  }
+
+  return { worktreeList, worktreeCreate, worktreeRemove, branchRename, branchDelete }
 }

@@ -10,19 +10,18 @@ import {
   type ReactNode,
 } from 'react'
 
+import { readCachedChildChat, writeCachedChildChat } from '../../chatCore'
 import type { UiConnection } from '../../conn/UiConnection'
-import { CHAT_UI, KIND_LABEL } from '../../copy'
-import { extractAgentPlan } from '../../state/chat/agentPlan'
-import type { AgentRuntimeSnapshot, SubagentActivityStats } from '../../state/chat/types'
-import { chatTitle, type ChatItem, type ChatToolItem, type ChatUserItem } from '../../state/chatStore'
-import { isExplicitBackgroundTool, isSubagentTool } from './BackgroundTasksBar'
+import { CHAT_UI } from '../../copy'
+import type { AgentRuntimeSnapshot } from '../../state/chat/types'
+import { chatTitle, type ChatItem, type ChatUserItem } from '../../state/chatStore'
+import { buildAgentRuntimeSnapshot } from './buildAgentRuntimeSnapshot'
 import type { CatalogSheetKind, ChangesDiffData } from './CatalogSheet'
 import { createSessionBlobLoader } from './chatBlobCache'
 import { CHILD_LIVE_REFRESH_MS, describeChildHistoryError, loadChildItems } from './chatCache'
 import { loadChatImagePreview, useChatImages } from './chatImages'
 import { ChatView } from './ChatView'
-import { EFFORT_LABEL, GROUPED_EFFORT_LABEL, groupModelCatalog } from './composerUtils'
-import { summarizeSubagentChildren } from './toolKind'
+import type { DelegationTaskTarget } from './DelegationToolCard'
 import type { BlobLoader } from './ToolBlobOutput'
 import { useChatSessionActions } from './useChatSessionActions'
 import { useChatSubscription } from './useChatSubscription'
@@ -57,6 +56,8 @@ export interface ChatSessionProps {
     title: string
     engine: ChatEngine
   }) => void
+  onOpenTask?: (target: DelegationTaskTarget) => void
+  onOpenProject?: (projectPath: string, nodeId?: string) => void
   onOpenEngineSettings: () => void
   onNotice: (message: string) => void
   mentionFiles?: readonly string[]
@@ -89,6 +90,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     loadCatalog,
     loadingOlderHistory,
     loadOlderHistory,
+    controller,
   } = useChatSubscription({
     connection: props.connection,
     deviceId: props.deviceId,
@@ -97,6 +99,8 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     summary: props.summary,
     connectionOpen: props.connectionOpen,
     deviceOnline: props.deviceOnline,
+    kind: props.subtaskReadOnly !== undefined ? 'subtask' : 'task',
+    interactive: props.subtaskReadOnly === undefined,
     onNotice: props.onNotice,
   })
   const [changesScope, setChangesScope] = useState<'turn' | 'chat'>('chat')
@@ -202,14 +206,16 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     }
     const connection = props.connection
     if (connection === null) return
+    const cached = readCachedChildChat(connection, props.deviceId, props.chatId, childRef)
     setChildView({
       childRef,
       title: summaryText,
-      items: [],
-      loading: true,
+      items: cached ?? [],
+      loading: cached === undefined,
     })
     void loadChildItems(connection, props.deviceId, props.chatId, childRef, props.engine)
       .then(items => {
+        writeCachedChildChat(connection, props.deviceId, props.chatId, childRef, items)
         setChildView({
           childRef,
           title: summaryText,
@@ -218,13 +224,13 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
         })
       })
       .catch((error: unknown) => {
-        setChildView({
+        setChildView(prev => ({
           childRef,
           title: summaryText,
-          items: [],
+          items: prev?.childRef === childRef ? prev.items : [],
           loading: false,
           error: describeChildHistoryError(error),
-        })
+        }))
       })
   }
 
@@ -341,118 +347,37 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     [handleOpenChildSession, handleStopTask],
   )
 
-  const runtimeSnapshot = useMemo<AgentRuntimeSnapshot>(() => {
-    const subagents: ChatToolItem[] = []
-    const bgTasks: ChatToolItem[] = []
-    const childrenByParent = new Map<string, ChatToolItem[]>()
-    let runningSubagents = 0
-    let runningBgTasks = 0
-    for (const item of state.items) {
-      if (item.kind !== 'tool') continue
-      if (item.parentId !== undefined) {
-        const list = childrenByParent.get(item.parentId)
-        if (list === undefined) childrenByParent.set(item.parentId, [item])
-        else list.push(item)
-        continue
-      }
-      const lowerName = item.name.toLowerCase()
-      if (
-        lowerName === 'ask_question' ||
-        lowerName === 'askuserquestion' ||
-        lowerName === 'request_user_input'
-      ) {
-        continue
-      }
-      const isRunning = item.status === 'running' || item.status === 'started'
-      if (isSubagentTool(item, v3Ready)) {
-        subagents.push(item)
-        if (isRunning) runningSubagents += 1
-      } else if (isExplicitBackgroundTool(item) || (isRunning && state.turnState !== 'running')) {
-        bgTasks.push(item)
-        if (isRunning) runningBgTasks += 1
-      }
-    }
-    const subagentStats: Record<string, SubagentActivityStats> = {}
-    for (const [parentId, children] of childrenByParent) {
-      subagentStats[parentId] = summarizeSubagentChildren(children)
-    }
-    const models = catalog?.models ?? []
-    const { byModelId } = groupModelCatalog(models)
-    const activeModelId = state.model?.model ?? catalog?.current.model
-    const modelMeta = activeModelId === undefined ? undefined : models.find(m => m.id === activeModelId)
-    const grouped = activeModelId === undefined ? undefined : byModelId.get(activeModelId)
-    const modelLabel = grouped?.group.label ?? modelMeta?.label ?? activeModelId
-    const effortRaw = grouped?.effort ?? state.model?.effort ?? state.model?.variant
-    const effortLabel =
-      effortRaw === undefined
-        ? undefined
-        : grouped?.effort !== undefined
-          ? (GROUPED_EFFORT_LABEL[effortRaw] ?? effortRaw)
-          : (EFFORT_LABEL[effortRaw] ?? effortRaw)
-    const title = props.summary.title ?? chatTitle(state) ?? KIND_LABEL[props.engine]
-    const pendingApprovals = state.approvals.filter(a => a.status === 'pending')
-    const pendingQuestionsCount = (state.questions ?? []).filter(q => q.status === 'pending').length
-    const contextLimit = modelMeta?.contextWindow
-    const tailOnly = state.historyBeforeSeq !== undefined
-    const effectiveRunningSubagents =
-      synced && !tailOnly
-        ? runningSubagents
-        : Math.max(runningSubagents, props.summary.runningSubagents ?? 0)
-    const effectiveRunningBgTasks =
-      synced && !tailOnly
-        ? runningBgTasks
-        : Math.max(runningBgTasks, props.summary.runningBgTasks ?? 0)
-    const { latestPlan, artifacts: planArtifacts } = extractAgentPlan(state.items, {
-      turnState: state.turnState,
-    })
-    return {
-      deviceId: props.deviceId,
-      chatId: props.chatId,
-      engine: props.engine,
-      title,
-      turnState: state.turnState,
-      mode: state.mode ?? props.summary.mode,
-      ...(modelLabel === undefined ? {} : { modelLabel }),
-      ...(effortLabel === undefined ? {} : { effortLabel }),
-      ...(state.usage === undefined ? {} : { usage: state.usage }),
-      ...(contextLimit === undefined ? {} : { contextLimit }),
-      pendingApprovals,
-      pendingQuestionsCount,
-      ...(state.todo === undefined ? {} : { todo: state.todo }),
-      ...(state.plan === undefined ? {} : { planState: state.plan }),
-      ...(latestPlan === undefined ? {} : { latestPlan }),
-      ...(planArtifacts.length === 0 ? {} : { planArtifacts }),
-      subagents,
-      ...(Object.keys(subagentStats).length === 0 ? {} : { subagentStats }),
-      bgTasks,
-      runningSubagents: effectiveRunningSubagents,
-      runningBgTasks: effectiveRunningBgTasks,
-      canStopTask:
-        v3Ready &&
-        (catalog?.features.includes('stopTask') ?? false) &&
-        props.subtaskReadOnly === undefined &&
-        props.connectionOpen &&
-        props.deviceOnline &&
+  const runtimeSnapshot = useMemo<AgentRuntimeSnapshot>(
+    () =>
+      buildAgentRuntimeSnapshot({
+        deviceId: props.deviceId,
+        chatId: props.chatId,
+        engine: props.engine,
+        summary: props.summary,
+        state,
+        catalog,
+        v3Ready,
         synced,
-      ...(stoppingToolIds.size === 0 ? {} : { stoppingToolIds: [...stoppingToolIds] }),
-    }
-  }, [
-    catalog,
-    props.chatId,
-    props.connectionOpen,
-    props.deviceId,
-    props.deviceOnline,
-    props.engine,
-    props.subtaskReadOnly,
-    props.summary.mode,
-    props.summary.runningBgTasks,
-    props.summary.runningSubagents,
-    props.summary.title,
-    state,
-    stoppingToolIds,
-    synced,
-    v3Ready,
-  ])
+        connectionOpen: props.connectionOpen,
+        deviceOnline: props.deviceOnline,
+        readOnly: props.subtaskReadOnly !== undefined,
+        stoppingToolIds,
+      }),
+    [
+      catalog,
+      props.chatId,
+      props.connectionOpen,
+      props.deviceId,
+      props.deviceOnline,
+      props.engine,
+      props.subtaskReadOnly,
+      props.summary,
+      state,
+      stoppingToolIds,
+      synced,
+      v3Ready,
+    ],
+  )
 
   const onAgentRuntimeRef = useRef(props.onAgentRuntime)
   onAgentRuntimeRef.current = props.onAgentRuntime
@@ -470,6 +395,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
 
   return (
     <ChatView
+      controller={controller}
       state={state}
       cwd={state.summary?.cwd ?? props.summary.cwd}
       {...(props.deviceHome === undefined ? {} : { deviceHome: props.deviceHome })}
@@ -520,6 +446,8 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       childView={childView}
       onOpenChildSession={handleOpenChildSession}
       onCloseChildSession={() => setChildView(null)}
+      {...(props.onOpenTask === undefined ? {} : { onOpenTask: props.onOpenTask })}
+      {...(props.onOpenProject === undefined ? {} : { onOpenProject: props.onOpenProject })}
       onSetModel={actions.setModel}
       onQueueEdit={actions.queueEdit}
       onSetMode={actions.setMode}

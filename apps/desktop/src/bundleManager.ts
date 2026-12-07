@@ -28,9 +28,13 @@ import type { DesktopUpdateState } from './types.js'
 import {
   DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS,
   DEFAULT_MANIFEST_MAX_BYTES,
+  DEFAULT_MANIFEST_MAX_RETRIES,
+  DEFAULT_MANIFEST_RETRY_DELAY_MS,
   DEFAULT_MANIFEST_TIMEOUT_MS,
   compareSemverStrict,
   fetchWithTimeout,
+  fetchWithTimeoutAndRetry,
+  formatDesktopNetworkError,
   readBoundedResponseBytes,
   streamResponseToFile,
 } from './updateUtils.js'
@@ -321,7 +325,11 @@ export interface DesktopBundleUpdaterOptions {
   onStateChange: (state: DesktopUpdateState) => void
   onApplyHotBundle: (runtime: DesktopRuntimePaths) => Promise<void>
   fetchImpl?: typeof fetch
+  /** 返回当前实际出网方式标签（发布源代理 / 系统代理 / 直连），用于中文错误诊断。 */
+  describeRoute?: () => string
   manifestTimeoutMs?: number
+  manifestMaxRetries?: number
+  manifestRetryDelayMs?: number
   downloadIdleTimeoutMs?: number
   manifestMaxBytes?: number
   createWriter?: (filePath: string) => WriteStream
@@ -348,6 +356,9 @@ export function createDesktopBundleUpdater(
   const repo = options.repo ?? DEFAULT_DESKTOP_RELEASE_REPO
   const fetchFn = options.fetchImpl ?? fetch
   const manifestTimeoutMs = options.manifestTimeoutMs ?? DEFAULT_MANIFEST_TIMEOUT_MS
+  const manifestMaxRetries =
+    options.manifestMaxRetries ?? (options.fetchImpl !== undefined && options.describeRoute === undefined ? 0 : DEFAULT_MANIFEST_MAX_RETRIES)
+  const manifestRetryDelayMs = options.manifestRetryDelayMs ?? DEFAULT_MANIFEST_RETRY_DELAY_MS
   const downloadIdleTimeoutMs = options.downloadIdleTimeoutMs ?? DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS
   const manifestMaxBytes = options.manifestMaxBytes ?? DEFAULT_MANIFEST_MAX_BYTES
   const downloadsDir = join(options.userDataDir, 'bundles', 'downloads')
@@ -441,20 +452,27 @@ export function createDesktopBundleUpdater(
       const headers = {
         'user-agent': `Starhive-Desktop/${options.bundleManager.getActiveRuntime().version}`,
       }
+      const retryOpts = {
+        maxRetries: manifestMaxRetries,
+        retryDelayMs: manifestRetryDelayMs,
+        ...(options.describeRoute !== undefined ? { describeRoute: options.describeRoute } : {}),
+      }
       const [manifestRes, sigRes] = await Promise.all([
-        fetchWithTimeout(
+        fetchWithTimeoutAndRetry(
           fetchFn,
           `${base}/latest-desktop-bundle.json`,
           { redirect: 'follow', headers },
           manifestTimeoutMs,
           '获取热更新清单',
+          retryOpts,
         ),
-        fetchWithTimeout(
+        fetchWithTimeoutAndRetry(
           fetchFn,
           `${base}/latest-desktop-bundle.json.sig`,
           { redirect: 'follow', headers },
           manifestTimeoutMs,
           '获取热更新签名',
+          retryOpts,
         ),
       ])
       // 区分清单 404 与签名 404：若清单存在但 .sig 为 404，绝不可返回 unavailable 降级！
@@ -543,7 +561,7 @@ export function createDesktopBundleUpdater(
       })
       return { kind: 'downloaded', version: manifest.version }
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
+      const msg = formatDesktopNetworkError(error, '检查热更新', options.describeRoute?.())
       updateState({ status: 'error', error: msg })
       return { kind: 'error', error: msg }
     }

@@ -21,11 +21,16 @@ interface ChatFrame {
   subscriptionId?: string
 }
 
+/** 同一 lastApplied 上因跳号最多自动重订次数；超过后视为日志永久缺口并收敛到 live。 */
+const MAX_GAP_RESUBSCRIBES = 2
+/** 回放阶段单次无进展看门狗超时（ms）：防止尾帧丢失导致永久卡在 replaying。 */
+const REPLAY_STALL_TIMEOUT_MS = 8_000
+
 /**
  * 单个对话订阅的回放屏障（B3）。
  *
- * 回执前收到的实时帧按 seq 暂存；回放帧（带 subscriptionId）应用到 replayTo 后
- * 合并实时帧。重复/旧 seq 丢弃，跳号触发重新订阅；旧代次（gen）的迟到帧不改状态。
+ * 回执前收到的实时帧与提前到达的回放帧按 seq/subscriptionId 暂存；回放应用到 replayTo 后
+ * 合并实时帧。重复/旧 seq 丢弃，跳号触发有界重订，超时自动兜底；旧代次（gen）的迟到帧不改状态。
  */
 interface ChatSubscriptionEntry {
   deviceId: string
@@ -40,10 +45,16 @@ interface ChatSubscriptionEntry {
   connGen: number
   summary: ChatSummary | null
   buffered: Map<number, ChatFrame>
+  /** RPC 回执到达前提前抵达的带 subscriptionId 回放帧，按 subscriptionId 暂存。 */
+  earlyReplay: Map<string, ChatFrame[]>
   resubscribeTimer: ReturnType<typeof setTimeout> | null
+  replayStallTimer: ReturnType<typeof setTimeout> | null
+  replayStallRetries: number
+  gapResubscribeSeq: number
+  gapResubscribeCount: number
 }
 
-/** 带回放屏障与断线重连恢复的对话订阅状态机。 */
+/** 带回放屏障、提前帧暂存、跳号收敛与断线重连恢复的对话订阅状态机。 */
 export class ChatSubscriptionManager {
   private readonly chatSubs = new Map<string, ChatSubscriptionEntry>()
 
@@ -51,20 +62,20 @@ export class ChatSubscriptionManager {
 
   dispose(): void {
     for (const entry of this.chatSubs.values()) {
-      if (entry.resubscribeTimer !== null) clearTimeout(entry.resubscribeTimer)
+      this.clearTimers(entry)
     }
     this.chatSubs.clear()
   }
 
   resetOnClose(): void {
     for (const entry of this.chatSubs.values()) {
-      if (entry.resubscribeTimer !== null) {
-        clearTimeout(entry.resubscribeTimer)
-        entry.resubscribeTimer = null
-      }
+      this.clearTimers(entry)
       entry.buffered.clear()
+      entry.earlyReplay.clear()
       entry.subscriptionId = null
       entry.replayTo = 0
+      entry.replayStallRetries = 0
+      entry.gapResubscribeCount = 0
       entry.phase = 'idle'
     }
   }
@@ -76,13 +87,13 @@ export class ChatSubscriptionManager {
     const chatGenerations = new Map<string, number>()
     const chats: NonNullable<UiReqBody<'resume'>['chats']> = []
     for (const entry of this.chatSubs.values()) {
-      if (entry.resubscribeTimer !== null) {
-        clearTimeout(entry.resubscribeTimer)
-        entry.resubscribeTimer = null
-      }
+      this.clearTimers(entry)
       entry.buffered.clear()
+      entry.earlyReplay.clear()
       entry.subscriptionId = null
       entry.replayTo = 0
+      entry.replayStallRetries = 0
+      entry.gapResubscribeCount = 0
       entry.phase = 'subscribing'
       entry.connGen = connGen
       const gen = ++entry.gen
@@ -163,7 +174,12 @@ export class ChatSubscriptionManager {
         connGen: this.host.connGen(),
         summary: null,
         buffered: new Map(),
+        earlyReplay: new Map(),
         resubscribeTimer: null,
+        replayStallTimer: null,
+        replayStallRetries: 0,
+        gapResubscribeSeq: -1,
+        gapResubscribeCount: 0,
       }
       this.chatSubs.set(key, entry)
     }
@@ -188,6 +204,10 @@ export class ChatSubscriptionManager {
     if (entry === undefined || entry.connGen !== this.host.connGen()) return
     const frame: ChatFrame = body
     if (body.subscriptionId !== undefined) {
+      if (entry.phase === 'subscribing' && entry.subscriptionId === null) {
+        this.bufferEarlyReplayFrame(entry, body.subscriptionId, frame)
+        return
+      }
       if (entry.subscriptionId === null || entry.subscriptionId !== body.subscriptionId) return
       if (entry.phase === 'subscribing') {
         this.bufferChatFrame(entry, frame)
@@ -203,10 +223,21 @@ export class ChatSubscriptionManager {
     this.applyChatFrame(entry, frame)
   }
 
+  private clearTimers(entry: ChatSubscriptionEntry): void {
+    if (entry.resubscribeTimer !== null) {
+      clearTimeout(entry.resubscribeTimer)
+      entry.resubscribeTimer = null
+    }
+    if (entry.replayStallTimer !== null) {
+      clearTimeout(entry.replayStallTimer)
+      entry.replayStallTimer = null
+    }
+  }
+
   private releaseChatEntry(entry: ChatSubscriptionEntry): void {
-    if (entry.resubscribeTimer !== null) clearTimeout(entry.resubscribeTimer)
-    entry.resubscribeTimer = null
+    this.clearTimers(entry)
     entry.buffered.clear()
+    entry.earlyReplay.clear()
     const key = chatKey(entry.deviceId, entry.chatId)
     if (this.chatSubs.get(key) === entry) this.chatSubs.delete(key)
   }
@@ -219,17 +250,18 @@ export class ChatSubscriptionManager {
     if (!this.host.isOpen()) {
       return Promise.reject(new ConnectionError('INTERNAL', 'connection is not open'))
     }
-    if (entry.resubscribeTimer !== null) {
-      clearTimeout(entry.resubscribeTimer)
-      entry.resubscribeTimer = null
-    }
+    this.clearTimers(entry)
     if (reset) {
       entry.lastApplied = fromSeq
       entry.subscriptionId = null
       entry.replayTo = 0
       entry.summary = null
+      entry.replayStallRetries = 0
+      entry.gapResubscribeSeq = -1
+      entry.gapResubscribeCount = 0
     }
     entry.buffered.clear()
+    entry.earlyReplay.clear()
     const gen = ++entry.gen
     entry.connGen = this.host.connGen()
     entry.phase = 'subscribing'
@@ -246,6 +278,7 @@ export class ChatSubscriptionManager {
       },
       (error: unknown) => {
         if (this.isCurrentChatEntry(entry, gen)) {
+          this.clearTimers(entry)
           entry.phase = 'idle'
           entry.subscriptionId = null
           this.host.emit({
@@ -282,12 +315,45 @@ export class ChatSubscriptionManager {
       summary: response.summary,
       replayTo: response.replayTo,
     })
-    if (entry.phase === 'live') this.markChatLive(entry)
+    const early = entry.earlyReplay.get(response.subscriptionId)
+    entry.earlyReplay.clear()
+    if (early !== undefined && early.length > 0) {
+      for (const frame of early) {
+        this.bufferChatFrame(entry, frame)
+      }
+    }
+    if (entry.phase === 'live') {
+      this.markChatLive(entry)
+    } else {
+      this.armReplayStallWatchdog(entry)
+    }
     this.flushChatBuffer(entry)
   }
 
   private markChatLive(entry: ChatSubscriptionEntry): void {
+    if (entry.replayStallTimer !== null) {
+      clearTimeout(entry.replayStallTimer)
+      entry.replayStallTimer = null
+    }
+    entry.replayStallRetries = 0
     this.host.emit({ type: 'chat-live', deviceId: entry.deviceId, chatId: entry.chatId })
+  }
+
+  private bufferEarlyReplayFrame(
+    entry: ChatSubscriptionEntry,
+    subscriptionId: string,
+    frame: ChatFrame,
+  ): void {
+    let list = entry.earlyReplay.get(subscriptionId)
+    if (list === undefined) {
+      if (entry.earlyReplay.size >= 4) {
+        const oldestKey = entry.earlyReplay.keys().next().value
+        if (oldestKey !== undefined) entry.earlyReplay.delete(oldestKey)
+      }
+      list = []
+      entry.earlyReplay.set(subscriptionId, list)
+    }
+    if (list.length < 2048) list.push(frame)
   }
 
   private bufferChatFrame(entry: ChatSubscriptionEntry, frame: ChatFrame): void {
@@ -302,6 +368,7 @@ export class ChatSubscriptionManager {
     if (frame.event.type === 'snapshot') {
       if (frame.event.baseSeq <= entry.lastApplied && frame.seq <= entry.lastApplied) return
       entry.lastApplied = Math.max(entry.lastApplied, frame.seq, frame.event.baseSeq)
+      entry.gapResubscribeCount = 0
       this.host.emit({
         type: 'chat-event',
         deviceId: entry.deviceId,
@@ -314,10 +381,33 @@ export class ChatSubscriptionManager {
     }
     if (frame.seq <= entry.lastApplied) return
     if (frame.seq !== entry.lastApplied + 1) {
-      this.scheduleChatResubscribe(entry)
-      return
+      if (entry.gapResubscribeSeq === entry.lastApplied) {
+        entry.gapResubscribeCount += 1
+      } else {
+        entry.gapResubscribeSeq = entry.lastApplied
+        entry.gapResubscribeCount = 1
+      }
+      if (entry.gapResubscribeCount <= MAX_GAP_RESUBSCRIBES) {
+        this.scheduleChatResubscribe(entry)
+        return
+      }
+      // 连续重试仍存在 seq 缺口（例如日志坏行被跳过）：提示缺口后继续推进游标，避免永久死循环卡死。
+      entry.gapResubscribeCount = 0
+      this.host.emit({
+        type: 'chat-event',
+        deviceId: entry.deviceId,
+        chatId: entry.chatId,
+        seq: frame.seq - 1,
+        event: {
+          type: 'gap',
+          reason: 'sequence_gap',
+          fromSeq: entry.lastApplied + 1,
+          toSeq: frame.seq - 1,
+        },
+      })
     }
     entry.lastApplied = frame.seq
+    entry.gapResubscribeCount = 0
     this.host.emit({
       type: 'chat-event',
       deviceId: entry.deviceId,
@@ -329,11 +419,35 @@ export class ChatSubscriptionManager {
   }
 
   private finishChatFrame(entry: ChatSubscriptionEntry): void {
-    if (entry.phase === 'replaying' && entry.lastApplied >= entry.replayTo) {
+    if (entry.phase !== 'replaying') return
+    if (entry.lastApplied >= entry.replayTo) {
       entry.phase = 'live'
       this.markChatLive(entry)
       this.flushChatBuffer(entry)
+      return
     }
+    this.armReplayStallWatchdog(entry)
+  }
+
+  private armReplayStallWatchdog(entry: ChatSubscriptionEntry): void {
+    if (entry.replayStallTimer !== null) clearTimeout(entry.replayStallTimer)
+    const gen = entry.gen
+    const connGen = entry.connGen
+    entry.replayStallTimer = setTimeout(() => {
+      entry.replayStallTimer = null
+      if (!this.isCurrentChatEntry(entry, gen) || entry.connGen !== connGen) return
+      if (entry.phase !== 'replaying') return
+      if (entry.replayStallRetries < 1) {
+        entry.replayStallRetries += 1
+        entry.buffered.clear()
+        void this.startChatSubscribe(entry, entry.lastApplied, false).catch(() => undefined)
+        return
+      }
+      // 回放重试后仍未能追平 replayTo：不再无限阻塞 UI，切换至 live 并冲洗后续实时帧。
+      entry.phase = 'live'
+      this.markChatLive(entry)
+      this.flushChatBuffer(entry)
+    }, REPLAY_STALL_TIMEOUT_MS)
   }
 
   private flushChatBuffer(entry: ChatSubscriptionEntry): void {
@@ -357,8 +471,29 @@ export class ChatSubscriptionManager {
         entry.buffered.delete(frame.seq)
         continue
       } else if (frame.seq !== entry.lastApplied + 1) {
-        this.scheduleChatResubscribe(entry)
-        return
+        if (entry.gapResubscribeSeq === entry.lastApplied) {
+          entry.gapResubscribeCount += 1
+        } else {
+          entry.gapResubscribeSeq = entry.lastApplied
+          entry.gapResubscribeCount = 1
+        }
+        if (entry.gapResubscribeCount <= MAX_GAP_RESUBSCRIBES) {
+          this.scheduleChatResubscribe(entry)
+          return
+        }
+        entry.gapResubscribeCount = 0
+        this.host.emit({
+          type: 'chat-event',
+          deviceId: entry.deviceId,
+          chatId: entry.chatId,
+          seq: frame.seq - 1,
+          event: {
+          type: 'gap',
+          reason: 'sequence_gap',
+          fromSeq: entry.lastApplied + 1,
+          toSeq: frame.seq - 1,
+        },
+        })
       }
       entry.buffered.delete(frame.seq)
       this.applyChatFrame(entry, frame)

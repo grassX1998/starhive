@@ -230,8 +230,10 @@ export function createSubtaskIpcServer(options: {
         createdAt: nowIso,
         snapshot: {
           title: created.title ?? title,
-          branch: created.worktree.branch,
-          baseBranch: created.worktree.baseBranch,
+          ...(created.worktree?.branch !== undefined ? { branch: created.worktree.branch } : {}),
+          ...(created.worktree?.baseBranch !== undefined
+            ? { baseBranch: created.worktree.baseBranch }
+            : {}),
           updatedAt: nowIso,
         },
       }
@@ -241,8 +243,11 @@ export function createSubtaskIpcServer(options: {
         nodeId: targetNodeId,
         chatId: created.chatId,
         projectPath,
-        branch: created.worktree.branch,
-        baseBranch: created.worktree.baseBranch,
+        ...(created.worktree?.branch !== undefined ? { branch: created.worktree.branch } : {}),
+        ...(created.worktree?.baseBranch !== undefined
+          ? { baseBranch: created.worktree.baseBranch }
+          : {}),
+        ...(created.workspace !== undefined ? { workspaceMode: created.workspace.mode } : {}),
         reused: created.reused,
       }
     }

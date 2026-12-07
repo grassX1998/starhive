@@ -1,0 +1,891 @@
+@layer features {
+  .hostPane {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+  }
+
+  .actbar {
+    width: 44px;
+    flex: none;
+    background: var(--side);
+    border-right: 1px solid var(--line);
+    padding: 8px 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .actBtn {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    display: grid;
+    place-items: center;
+    position: relative;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  .actBtn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .actBtnOn {
+    background: var(--sel);
+    color: var(--text);
+  }
+
+  .actBtnOn::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 7px;
+    bottom: 7px;
+    width: 2.5px;
+    border-radius: 0 2px 2px 0;
+    background: var(--pri);
+  }
+
+  .actDot {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    border: 1.5px solid var(--side);
+    background: var(--warn-dot);
+  }
+
+  .actBadge {
+    position: absolute;
+    top: 3px;
+    right: 2px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 999px;
+    background: var(--pri);
+    color: var(--on-pri);
+    font-size: 9.5px;
+    font-weight: 600;
+    display: grid;
+    place-items: center;
+    line-height: 1;
+  }
+
+  .actSep {
+    width: 22px;
+    height: 1px;
+    background: var(--line);
+    margin: 4px 0;
+  }
+
+  .sidePane {
+    flex: none;
+    border-right: 1px solid var(--line);
+    background: var(--side);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+  }
+
+  .sideHead {
+    height: 38px;
+    padding: 0 10px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+    flex: none;
+  }
+
+  .sideHead > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sideScroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .kpiGrid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .kpi {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--card);
+    padding: 6px 2px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    min-width: 0;
+    cursor: pointer;
+  }
+
+  .kpi:hover {
+    border-color: var(--line-strong);
+    background: var(--sub);
+  }
+
+  .kpiOn {
+    border-color: var(--pri);
+    box-shadow: inset 0 0 0 1px var(--pri);
+  }
+
+  .kpiNum {
+    font-size: 15px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+    color: var(--text);
+  }
+
+  .kpiWarn {
+    color: var(--warn);
+  }
+
+  .kpiRun {
+    color: var(--run);
+  }
+
+  .kpiOk {
+    color: var(--ok);
+  }
+
+  .kpiLbl {
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .card {
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--card);
+    overflow: hidden;
+  }
+
+  .cardHead {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: var(--sub);
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .cardHead > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cardHint {
+    font-weight: 400;
+    font-size: 10.5px;
+    color: var(--faint);
+    white-space: nowrap;
+    flex: none;
+  }
+
+  .emptyCard {
+    padding: 10px;
+    font-size: 11.5px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+
+  .taskRow {
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+    transition: background 0.12s ease;
+  }
+
+  .taskRow:last-child {
+    border-bottom: 0;
+  }
+
+  .taskRow:hover {
+    background: var(--hover);
+  }
+
+  .taskRowInteractive {
+    cursor: pointer;
+  }
+
+  .taskRowInteractive:focus-visible {
+    outline: 1.5px solid var(--pri);
+    outline-offset: -1.5px;
+  }
+
+  .taskRowSel,
+  .taskRowSel:hover {
+    background: var(--sel);
+    box-shadow: inset 2.5px 0 0 var(--pri);
+  }
+
+  .taskRowUrgent {
+    border-left: 2.5px solid var(--warn-dot);
+    padding-left: 8px;
+  }
+
+  .taskRowErr {
+    border-left: 2.5px solid var(--err);
+    padding-left: 8px;
+  }
+
+  .taskRowUrgent.taskRowSel,
+  .taskRowErr.taskRowSel {
+    box-shadow: none;
+  }
+
+  .rowTop {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .rowTitle {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+    flex: 1 1 0%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .rowBadges {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  .rowBadgesDual {
+    gap: 3px;
+  }
+
+  .rowBadgesDual .pill {
+    font-size: 10px;
+    padding: 1px 5px;
+    line-height: 1.35;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .rowMeta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .branchTag {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: var(--bar);
+    color: var(--muted);
+    max-width: 125px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .blockedBox {
+    font-size: 11.5px;
+    color: var(--warn);
+    background: var(--warnbg);
+    border: 1px solid var(--warnbd);
+    border-radius: 6px;
+    padding: 4px 7px;
+    line-height: 1.4;
+    word-break: break-word;
+  }
+
+  .rowActs {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 1px;
+    flex-wrap: wrap;
+  }
+
+  .pill {
+    font-size: 10.5px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--sub);
+    color: var(--muted);
+    white-space: nowrap;
+    flex: none;
+  }
+
+  .pillWarn {
+    border-color: var(--warnbd);
+    background: var(--warnbg);
+    color: var(--warn);
+  }
+
+  .pillErr {
+    border-color: var(--errbd);
+    background: var(--errbg);
+    color: var(--err);
+  }
+
+  .pillOk {
+    border-color: var(--okbd);
+    background: var(--okbg);
+    color: var(--ok);
+  }
+
+  .pillRun {
+    border-color: color-mix(in srgb, var(--run) 35%, var(--line));
+    background: color-mix(in srgb, var(--run) 10%, var(--card));
+    color: var(--run);
+  }
+
+  .pillSubRun {
+    border-color: color-mix(in srgb, var(--subrun) 35%, var(--line));
+    background: color-mix(in srgb, var(--subrun) 10%, var(--card));
+    color: var(--subrun);
+  }
+
+  .pillAutoMerge {
+    border-color: color-mix(in srgb, var(--automerge) 35%, var(--line));
+    background: color-mix(in srgb, var(--automerge) 10%, var(--card));
+    color: var(--automerge);
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    background: var(--card);
+    color: var(--text);
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .btn:hover:not(:disabled) {
+    background: var(--hover);
+  }
+
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .btnXs {
+    height: 22px;
+    padding: 0 7px;
+    font-size: 11px;
+    border-radius: 5px;
+  }
+
+  .btnPri {
+    background: var(--pri);
+    border-color: var(--pri);
+    color: var(--on-pri);
+  }
+
+  .btnPri:hover:not(:disabled) {
+    background: var(--pri-hover);
+  }
+
+  .btnWarn {
+    background: var(--warnbg);
+    border-color: var(--warnbd);
+    color: var(--warn);
+  }
+
+  .btnOk {
+    background: var(--okbg);
+    border-color: var(--okbd);
+    color: var(--ok);
+  }
+
+  .btnDanger {
+    background: var(--errbg);
+    border-color: var(--errbd);
+    color: var(--err);
+  }
+
+  .btnGhost {
+    border-color: transparent;
+    background: transparent;
+    color: var(--muted);
+  }
+
+  .btnGhost:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .tog {
+    width: 28px;
+    height: 16px;
+    border-radius: 999px;
+    border: 0;
+    background: var(--line-strong);
+    position: relative;
+    padding: 0;
+    flex: none;
+    cursor: pointer;
+  }
+
+  .tog::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #fff;
+    transition: left 0.14s;
+  }
+
+  .togOn {
+    background: var(--pri);
+  }
+
+  .togOn::after {
+    left: 14px;
+  }
+
+  .memPreview {
+    padding: 9px 10px;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 116px;
+    overflow: hidden;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .meterTrack {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--bar);
+    overflow: hidden;
+    margin: 6px 0 4px;
+  }
+
+  .meterFill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--pri);
+  }
+
+  /* 右侧主画布 */
+  .canvas {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    background: var(--panel);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .tabsBar {
+    height: 38px;
+    border-bottom: 1px solid var(--line);
+    background: var(--side);
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    flex: none;
+  }
+
+  .tabsBar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .cTab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 11px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .cTab:hover {
+    color: var(--text);
+    background: var(--hover);
+  }
+
+  .cTabOn {
+    color: var(--text);
+    font-weight: 550;
+    background: var(--panel);
+    border-bottom-color: var(--pri);
+  }
+
+  .canvasBody {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 20px 24px;
+  }
+
+  .canvasBodyFlush {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+  }
+
+  .docShell {
+    max-width: 740px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .docShellWide {
+    max-width: 1080px;
+  }
+
+  .docDivider {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+
+  .memHeadActions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    max-width: 100%;
+  }
+
+  .seg {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--sub);
+    gap: 2px;
+  }
+
+  .segBtn {
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11.5px;
+    padding: 3px 9px;
+    cursor: pointer;
+  }
+
+  .segBtn:hover {
+    color: var(--text);
+  }
+
+  .segBtnOn {
+    background: var(--card);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  }
+
+  .memSplit {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 12px;
+    align-items: stretch;
+  }
+
+  .memMdPane {
+    min-height: 360px;
+    padding: 14px 16px;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    background: var(--sub);
+    font-size: 13px;
+    line-height: 1.62;
+    overflow: auto;
+  }
+
+  .docHead {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .docTitle {
+    font-size: 16px;
+    font-weight: 650;
+    line-height: 1.35;
+    margin: 0;
+    color: var(--text);
+  }
+
+  .docSub {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 5px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+
+  .docSec {
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--sub);
+    padding: 12px 14px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .docSecTitle {
+    margin: 0 0 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  .docText {
+    font-size: 12.5px;
+    line-height: 1.6;
+    color: var(--text);
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+  }
+
+  .fileList {
+    margin: 4px 0 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+  }
+
+  .codeInline {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--bar);
+    color: var(--text);
+  }
+
+  .actionDock {
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    background: var(--card);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .actionRow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .inputSm {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    background: var(--card);
+    color: var(--text);
+    font-size: 12px;
+    flex: 1;
+    min-width: 150px;
+    outline: none;
+  }
+
+  .inputSm:focus {
+    border-color: var(--pri);
+  }
+
+  .selectSm {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    background: var(--card);
+    color: var(--text);
+    font-size: 11.5px;
+  }
+
+  .memEditor {
+    width: 100%;
+    min-height: 360px;
+    padding: 14px;
+    border-radius: 9px;
+    border: 1px solid var(--line-strong);
+    background: var(--sub);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.65;
+    resize: vertical;
+    outline: none;
+    box-sizing: border-box;
+  }
+
+  .memEditor:focus {
+    border-color: var(--pri);
+    background: var(--card);
+  }
+
+  .overviewGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+    gap: 10px;
+  }
+
+  .overviewHint {
+    font-size: 11px;
+    color: var(--faint);
+    line-height: 1.45;
+    margin-top: 4px;
+    white-space: normal;
+    word-break: break-word;
+  }
+
+  .overviewBig {
+    font-size: 22px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    margin-top: 2px;
+  }
+
+  .hiddenPane {
+    display: none;
+  }
+
+  .embeddedEditor {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+}
+
+.remoteDevicePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--pri) 38%, var(--line));
+  background: color-mix(in srgb, var(--pri) 10%, var(--card));
+  color: var(--pri);
+  white-space: nowrap;
+  flex: none;
+}
+
+.remoteDevicePillOffline {
+  border-color: var(--line);
+  background: var(--sub);
+  color: var(--muted);
+  opacity: 0.78;
+}
+
+.remoteDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok, #16a34a);
+}
+
+.remoteDotOffline {
+  background: var(--muted);
+}

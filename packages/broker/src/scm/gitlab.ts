@@ -52,16 +52,25 @@ function mapGitLabMergeState(raw: Record<string, unknown>): {
     typeof raw.detailed_merge_status === 'string' ? raw.detailed_merge_status : undefined
   const simple = typeof raw.merge_status === 'string' ? raw.merge_status : undefined
   if (detailed !== undefined) {
-    mergeable = detailed === 'mergeable'
-    if (detailed === 'mergeable') mergeState = 'clean'
-    else if (detailed === 'conflict') mergeState = 'dirty'
-    else if (detailed === 'ci_still_running' || detailed === 'ci_must_pass') mergeState = 'unstable'
-    else if (detailed === 'need_rebase') mergeState = 'behind'
-    else if (detailed === 'checking' || detailed === 'unchecked') mergeState = 'unknown'
-    else mergeState = 'blocked'
-  } else if (simple !== undefined && simple !== 'unchecked') {
-    mergeable = simple === 'can_be_merged'
-    mergeState = simple === 'can_be_merged' ? 'clean' : 'unknown'
+    if (detailed === 'mergeable') {
+      mergeable = true
+      mergeState = 'clean'
+    } else if (detailed === 'checking' || detailed === 'unchecked') {
+      mergeState = 'unknown'
+    } else {
+      mergeable = false
+      if (detailed === 'conflict') mergeState = 'dirty'
+      else if (detailed === 'ci_still_running' || detailed === 'ci_must_pass') mergeState = 'unstable'
+      else if (detailed === 'need_rebase') mergeState = 'behind'
+      else mergeState = 'blocked'
+    }
+  } else if (simple !== undefined) {
+    if (simple === 'unchecked' || simple === 'checking') {
+      mergeState = 'unknown'
+    } else {
+      mergeable = simple === 'can_be_merged'
+      mergeState = simple === 'can_be_merged' ? 'clean' : 'unknown'
+    }
   }
   const hasConflicts =
     raw.has_conflicts === true || detailed === 'conflict'

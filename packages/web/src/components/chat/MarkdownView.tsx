@@ -127,7 +127,17 @@ function RemoteMarkdownImage({
       alt={alt}
       title={path}
       className={hasOpen ? 'md-img clickable' : 'md-img'}
-      onClick={hasOpen ? () => onOpenFileRef.current?.(path) : undefined}
+      onClick={
+        hasOpen
+          ? event => {
+              // 若图片包裹在已拦截的本地文件链接内，交由外层链接统一打开，避免双触发。
+              if (event.currentTarget.closest('a.md-file-link') !== null) return
+              event.preventDefault()
+              event.stopPropagation()
+              onOpenFileRef.current?.(path)
+            }
+          : undefined
+      }
     />
   )
 }
@@ -207,20 +217,34 @@ export const MarkdownView = memo(function MarkdownView({
     () => ({
       a: ({ children, href }: { children?: ReactNode; href?: string }) => {
         const local = parseFileLinkHref(href, baseDir)
-        if (local !== null && hasOpenFile) {
+        if (local !== null) {
+          if (hasOpenFile) {
+            return (
+              <a
+                href={href}
+                className="md-file-link"
+                title={local.line === undefined ? local.path : `${local.path}:${local.line}`}
+                onClick={event => {
+                  event.preventDefault()
+                  onOpenFileRef.current?.(local.path, local.line)
+                }}
+              >
+                {children}
+              </a>
+            )
+          }
+          // 无文件打开回调时阻止把本地路径当成同源路由跳转（避免 SPA fallback 误跳页面）。
           return (
-            <a
-              href={href}
+            <span
               className="md-file-link"
               title={local.line === undefined ? local.path : `${local.path}:${local.line}`}
-              onClick={event => {
-                event.preventDefault()
-                onOpenFileRef.current?.(local.path, local.line)
-              }}
             >
               {children}
-            </a>
+            </span>
           )
+        }
+        if (href !== undefined && href.trim().startsWith('#')) {
+          return <a href={href}>{children}</a>
         }
         return (
           <a href={href} target="_blank" rel="noreferrer noopener">

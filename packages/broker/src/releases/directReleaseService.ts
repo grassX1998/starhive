@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -14,7 +13,6 @@ import type {
   ReleaseSourceConfig,
   ReleaseSourceUpdateRequest,
   UpdateAvailable,
-  UpdatePhase,
   UpdateRecord,
 } from '@starhive/protocol'
 
@@ -22,17 +20,22 @@ import { silentLogger, type Logger } from '../log.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
+import { AutoUpdateGuardStore } from './autoUpdateState.js'
+import { formatReleaseSyncError, formatReleaseSyncHttpStatusError } from './errorDiagnosis.js'
 import {
+  DEFAULT_GITHUB_RELEASES_TIMEOUT_MS,
+  collectReleaseAssetKeys,
   defaultReleaseSource,
   fetchGitHubReleasesRaw,
   findBrokerDirectUpdateAsset,
   findLatestBrokerUpdate,
   hasIncompleteAssetApiUrls,
   parseGitHubReleasesList,
+  sourceCacheFingerprint,
   type CachedReleasesFile,
   type StoredReleaseSource,
 } from './githubApi.js'
-import { redactProxyPassword, redactSecretText } from './httpClient.js'
+import { DirectUpdateTracker } from './updateTracker.js'
 
 export const WORKSPACE_RELEASE_SOURCE_KEY = 'release.source'
 export const WORKSPACE_RELEASE_TOKEN_SECRET = 'release.github_token'
@@ -40,6 +43,7 @@ export const WORKSPACE_AUTO_UPDATE_KEY = 'release.auto_update'
 
 const SOURCE_FILE = 'release-source.json'
 const CACHE_FILE = 'github-releases.json'
+const DEFAULT_INITIAL_DELAY_MS = 5_000
 
 export interface BrokerDirectReleaseServiceOptions {
   root: string
@@ -47,12 +51,17 @@ export interface BrokerDirectReleaseServiceOptions {
   fetchImpl?: typeof fetch
   logger?: Logger
   now?: () => Date
+  /** 后台首次定时检查延迟（毫秒，默认 5000；测试可注入短值）。 */
+  initialDelayMs?: number
+  /** 是否在构造时自动启动定时轮询（默认 false，由 BrokerClient 按需调用 `start()`）。 */
+  autoStart?: boolean
 }
 
 /**
  * Zero-Hub 节点直连 GitHub Releases 检查与自更新协调服务：
  * - 发布源配置优先读写 Workspace NS2 `release.source`（Token 走 NS2 加密 `secret:release.github_token`）；
- * - 任意节点均可直连 GitHub Releases API 拉取版本清单与 Changelog；
+ * - 支持后台按 `pollIntervalMs` 定时自动检查（带 ETag 节流、并发去重、配置热重载）；
+ * - 持久化防失败循环记录并向自动更新编排器与本地 Web 广播同步/策略变更事件；
  * - 只有 `root` / `trusted` 管理角色允许修改发布源配置或向工作区节点下发直连热更新。
  */
 export class BrokerDirectReleaseService {
@@ -62,11 +71,22 @@ export class BrokerDirectReleaseService {
   private readonly fetchImpl?: typeof fetch
   private readonly logger: Logger
   private readonly now: () => Date
+  private readonly initialDelayMs: number
+  private readonly guard: AutoUpdateGuardStore
+  private readonly tracker: DirectUpdateTracker
   private localSource: StoredReleaseSource
+  private localAutoUpdate: AutoUpdatePolicyState = { gateway: false, devices: {} }
   private cache: CachedReleasesFile
-  private readonly updates = new Map<string, UpdateRecord>()
-  private readonly updateMeta = new Map<string, { phase: UpdatePhase; updatedAtMs: number }>()
+  private lastSourceFingerprint: string
+  private lastEnabled: boolean
+  private lastPollIntervalMs: number
+  private readonly syncListeners = new Set<(res: GitHubSyncResponse) => void>()
+  private readonly autoUpdateListeners = new Set<(policy: AutoUpdatePolicyState) => void>()
   private syncing = false
+  private inflight: Promise<GitHubSyncResponse> | null = null
+  private pollTimer: ReturnType<typeof setTimeout> | null = null
+  private started = false
+  private closing = false
 
   constructor(options: BrokerDirectReleaseServiceOptions) {
     this.sourcePath = join(options.root, 'state', SOURCE_FILE)
@@ -77,14 +97,156 @@ export class BrokerDirectReleaseService {
     }
     this.logger = options.logger ?? silentLogger
     this.now = options.now ?? (() => new Date())
+    this.initialDelayMs = Math.max(0, options.initialDelayMs ?? DEFAULT_INITIAL_DELAY_MS)
+    this.guard = new AutoUpdateGuardStore({ root: options.root, now: this.now })
+    this.tracker = new DirectUpdateTracker({ guard: this.guard, now: this.now })
     this.localSource = this.loadLocalSource()
     this.cache = this.loadCache()
+    const initialSource = this.getEffectiveSource()
+    this.lastSourceFingerprint = sourceCacheFingerprint(initialSource)
+    this.lastEnabled = initialSource.enabled
+    this.lastPollIntervalMs = initialSource.pollIntervalMs
+    if (options.autoStart === true) {
+      this.start()
+    }
+  }
+
+  /** 启动后台定时自动检查（幂等；定时器 unref 避免阻断进程退出）。 */
+  start(): void {
+    if (this.started) return
+    this.closing = false
+    this.started = true
+    this.scheduleNext(true)
+  }
+
+  /** 停止后台定时自动检查。 */
+  stop(): void {
+    this.closing = true
+    this.started = false
+    this.clearPollTimer()
+  }
+
+  addSyncListener(listener: (res: GitHubSyncResponse) => void): () => void {
+    this.syncListeners.add(listener)
+    return () => {
+      this.syncListeners.delete(listener)
+    }
+  }
+
+  addAutoUpdateListener(listener: (policy: AutoUpdatePolicyState) => void): () => void {
+    this.autoUpdateListeners.add(listener)
+    return () => {
+      this.autoUpdateListeners.delete(listener)
+    }
+  }
+
+  /** 当 Workspace NS2 同步到新的 `release.source` 或 GitHub Token 时刷新缓存 ETag 并重调度定时器。 */
+  handleWorkspaceSourceChanged(): void {
+    const next = this.getEffectiveSource()
+    const nextFingerprint = sourceCacheFingerprint(next)
+    const cacheInvalidated = nextFingerprint !== this.lastSourceFingerprint
+    const enabledTurnedOn = !this.lastEnabled && next.enabled
+    const scheduleChanged =
+      next.enabled !== this.lastEnabled || next.pollIntervalMs !== this.lastPollIntervalMs
+    this.lastSourceFingerprint = nextFingerprint
+    this.lastEnabled = next.enabled
+    this.lastPollIntervalMs = next.pollIntervalMs
+
+    if (cacheInvalidated && this.cache.etag !== undefined) {
+      delete this.cache.etag
+      atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
+    }
+    if (this.started && !this.closing) {
+      if (!next.enabled) {
+        this.clearPollTimer()
+      } else if (cacheInvalidated || enabledTurnedOn) {
+        this.scheduleWithDelay(this.initialDelayMs)
+      } else if (scheduleChanged) {
+        this.scheduleNext(true)
+      }
+    }
+  }
+
+  /** 当 Workspace NS2 同步到新的 `release.auto_update` 策略时通知自动更新编排器。 */
+  handleWorkspaceAutoUpdateChanged(): void {
+    this.emitAutoUpdateChanged(this.getAutoUpdateState())
   }
 
   /** 返回当前节点生效的 GitHub 访问令牌（供本机直连下载私有仓库 Release 资产使用）。 */
   getDirectToken(): string | undefined {
     const token = this.getEffectiveSource().token?.trim()
     return token !== undefined && token !== '' ? token : undefined
+  }
+
+  private clearPollTimer(): void {
+    if (this.pollTimer !== null) {
+      clearTimeout(this.pollTimer)
+      this.pollTimer = null
+    }
+  }
+
+  private computeNextDelayMs(src: StoredReleaseSource, respectFreshCache: boolean): number {
+    if (!respectFreshCache) return src.pollIntervalMs
+    if (
+      this.cache.lastSyncedAt !== undefined &&
+      this.cache.lastError === undefined &&
+      this.cache.releases.length > 0 &&
+      !hasIncompleteAssetApiUrls(this.cache.releases)
+    ) {
+      const lastMs = Date.parse(this.cache.lastSyncedAt)
+      if (Number.isFinite(lastMs)) {
+        const elapsed = this.now().getTime() - lastMs
+        if (elapsed >= 0 && elapsed < src.pollIntervalMs) {
+          return Math.max(this.initialDelayMs, src.pollIntervalMs - elapsed)
+        }
+      }
+    }
+    return this.initialDelayMs
+  }
+
+  private scheduleNext(respectFreshCache: boolean): void {
+    this.clearPollTimer()
+    if (this.closing || !this.started) return
+    const src = this.getEffectiveSource()
+    if (!src.enabled) return
+    this.scheduleWithDelay(this.computeNextDelayMs(src, respectFreshCache))
+  }
+
+  private scheduleWithDelay(delayMs: number): void {
+    this.clearPollTimer()
+    if (this.closing || !this.started) return
+    const src = this.getEffectiveSource()
+    if (!src.enabled) return
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null
+      if (this.closing || !this.started) return
+      const latestSrc = this.getEffectiveSource()
+      if (!latestSrc.enabled) return
+      void this.sync().catch(error => {
+        this.logger.warn(`scheduled direct github release sync failed: ${String(error)}`)
+      })
+    }, Math.max(0, delayMs))
+    this.pollTimer.unref()
+  }
+
+  private emitSyncCompleted(res: GitHubSyncResponse): void {
+    for (const listener of this.syncListeners) {
+      try {
+        listener(res)
+      } catch (error) {
+        this.logger.warn(`release sync listener failed: ${String(error)}`)
+      }
+    }
+  }
+
+  private emitAutoUpdateChanged(policy: AutoUpdatePolicyState): void {
+    for (const listener of this.autoUpdateListeners) {
+      try {
+        listener(policy)
+      } catch (error) {
+        this.logger.warn(`auto-update policy listener failed: ${String(error)}`)
+      }
+    }
   }
 
   private loadLocalSource(): StoredReleaseSource {
@@ -161,13 +323,19 @@ export class BrokerDirectReleaseService {
     }
   }
 
-  private getAutoUpdateState(): AutoUpdatePolicyState {
+  getAutoUpdateState(): AutoUpdatePolicyState {
     const fromNs2 = this.workspace?.getConfig<Partial<AutoUpdatePolicyState>>(
       WORKSPACE_AUTO_UPDATE_KEY,
     )
+    if (fromNs2 !== undefined) {
+      return {
+        gateway: false,
+        devices: fromNs2.devices !== undefined ? { ...fromNs2.devices } : {},
+      }
+    }
     return {
-      gateway: false,
-      devices: fromNs2?.devices !== undefined ? { ...fromNs2.devices } : {},
+      gateway: this.localAutoUpdate.gateway,
+      devices: { ...this.localAutoUpdate.devices },
     }
   }
 
@@ -211,9 +379,11 @@ export class BrokerDirectReleaseService {
           ? { ...current.devices }
           : { ...current.devices, [target]: enabled },
     }
+    this.localAutoUpdate = next
     if (this.workspace !== null && this.workspace.isTrusted) {
       await this.workspace.putConfig(WORKSPACE_AUTO_UPDATE_KEY, next)
     }
+    this.emitAutoUpdateChanged(next)
     return next
   }
 
@@ -241,8 +411,15 @@ export class BrokerDirectReleaseService {
             ? { token: cur.token }
             : {}),
     }
+    const invalidateEtag = sourceCacheFingerprint(next) !== sourceCacheFingerprint(cur)
+    const enabledTurnedOn = !cur.enabled && next.enabled
     this.localSource = next
     atomicWriteJsonSync(this.sourcePath, next, 0o600)
+
+    if (invalidateEtag && this.cache.etag !== undefined) {
+      delete this.cache.etag
+      atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
+    }
 
     if (this.workspace !== null && this.workspace.isTrusted) {
       const { token: _secret, ...publicFields } = next
@@ -262,19 +439,48 @@ export class BrokerDirectReleaseService {
         }
       }
     }
+
+    this.lastSourceFingerprint = sourceCacheFingerprint(next)
+    this.lastEnabled = next.enabled
+    this.lastPollIntervalMs = next.pollIntervalMs
+    if (this.started && !this.closing) {
+      if (!next.enabled) {
+        this.clearPollTimer()
+      } else if (invalidateEtag || enabledTurnedOn) {
+        this.scheduleWithDelay(this.initialDelayMs)
+      } else {
+        this.scheduleNext(false)
+      }
+    }
     return this.toPublicSource(next)
   }
 
-  async sync(_req?: GitHubSyncRequest): Promise<GitHubSyncResponse> {
+  sync(req?: GitHubSyncRequest): Promise<GitHubSyncResponse> {
+    if (this.inflight !== null) {
+      if (req?.force !== true && req?.version === undefined) return this.inflight
+      return this.inflight.finally(() => undefined).then(() => this.sync(req))
+    }
+    const task = this.runSync(req).finally(() => {
+      if (this.inflight === task) this.inflight = null
+    })
+    this.inflight = task
+    return task
+  }
+
+  private async runSync(req?: GitHubSyncRequest): Promise<GitHubSyncResponse> {
     const src = this.getEffectiveSource()
     this.syncing = true
+    let response: GitHubSyncResponse
     try {
-      // 若旧缓存缺少 GitHub Asset API URL，则跳过 If-None-Match 强制刷新一次补齐。
-      const ifNoneMatch =
-        this.cache.etag !== undefined && !hasIncompleteAssetApiUrls(this.cache.releases)
-          ? this.cache.etag
-          : undefined
-      const { status, etag, rawList } = await fetchGitHubReleasesRaw({
+      // 强制检查、上次失败或旧缓存缺少 Asset API URL 时跳过 If-None-Match 刷新全量列表。
+      const useEtag =
+        req?.force !== true &&
+        req?.version === undefined &&
+        this.cache.etag !== undefined &&
+        this.cache.lastError === undefined &&
+        !hasIncompleteAssetApiUrls(this.cache.releases)
+      const ifNoneMatch = useEtag ? this.cache.etag : undefined
+      const { status, etag, rawList, route } = await fetchGitHubReleasesRaw({
         source: src,
         ...(ifNoneMatch !== undefined ? { etag: ifNoneMatch } : {}),
         ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
@@ -285,39 +491,53 @@ export class BrokerDirectReleaseService {
         this.cache.lastSyncedAt = syncedAt
         delete this.cache.lastError
         atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
-        return { importedCount: 0, notModified: true, state: this.getState() }
-      }
-      if (status < 200 || status >= 300) {
-        const msg = `GitHub Releases API returned HTTP ${status}`
+        response = { importedCount: 0, notModified: true, state: this.getState() }
+      } else if (status < 200 || status >= 300) {
+        const msg = formatReleaseSyncHttpStatusError(status, route)
         this.cache.lastSyncedAt = syncedAt
         this.cache.lastError = msg
         atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
-        return { importedCount: 0, notModified: false, state: this.getState() }
-      }
-
-      const parsed = parseGitHubReleasesList(rawList, src.includePrerelease, syncedAt)
-      this.cache = {
-        ...(etag !== undefined ? { etag } : {}),
-        lastSyncedAt: syncedAt,
-        releases: parsed,
-      }
-      atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
-      return {
-        importedCount: parsed.reduce((sum, r) => sum + r.assets.length, 0),
-        notModified: false,
-        state: this.getState(),
+        response = { importedCount: 0, notModified: false, state: this.getState() }
+      } else {
+        const prevAssetKeys = collectReleaseAssetKeys(this.cache.releases)
+        const parsed = parseGitHubReleasesList(rawList, src.includePrerelease, syncedAt)
+        const nextAssetKeys = collectReleaseAssetKeys(parsed)
+        let importedCount = 0
+        for (const key of nextAssetKeys) {
+          if (!prevAssetKeys.has(key)) importedCount += 1
+        }
+        this.cache = {
+          ...(etag !== undefined ? { etag } : {}),
+          lastSyncedAt: syncedAt,
+          releases: parsed,
+        }
+        atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
+        response = {
+          importedCount,
+          notModified: false,
+          state: this.getState(),
+        }
       }
     } catch (error) {
-      const rawMsg = error instanceof Error ? error.message : String(error)
-      const msg = redactSecretText(rawMsg, [src.token, redactProxyPassword(src.proxyUrl)])
+      const msg = formatReleaseSyncError(error, {
+        ...(src.token !== undefined ? { token: src.token } : {}),
+        ...(src.proxyUrl !== undefined ? { configuredProxyUrl: src.proxyUrl } : {}),
+        timeoutMs: DEFAULT_GITHUB_RELEASES_TIMEOUT_MS,
+      })
       this.logger.warn(`direct github release sync failed: ${msg}`)
       this.cache.lastSyncedAt = this.now().toISOString()
       this.cache.lastError = msg
       atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
-      return { importedCount: 0, notModified: false, state: this.getState() }
+      response = { importedCount: 0, notModified: false, state: this.getState() }
     } finally {
       this.syncing = false
+      if (this.started && !this.closing) {
+        this.scheduleNext(false)
+      }
     }
+    const finalResponse: GitHubSyncResponse = { ...response, state: this.getState() }
+    this.emitSyncCompleted(finalResponse)
+    return finalResponse
   }
 
   /** 按设备 os/arch 与当前版本判定是否存在可直连更新的更高版本。 */
@@ -340,6 +560,42 @@ export class BrokerDirectReleaseService {
     )
   }
 
+  reconcileStartupGuard(selfDeviceId: string, currentVersion: string): void {
+    this.guard.reconcileStartupLauncherResult(selfDeviceId, currentVersion)
+  }
+
+  recordSelfAttempt(deviceId: string, version: string): void {
+    this.guard.recordSelfAttempt(deviceId, version)
+  }
+
+  clearSelfAttempt(deviceId?: string): void {
+    this.guard.clearSelfAttempt(deviceId)
+  }
+
+  isVersionSkipped(target: string, candidateVersion: string): boolean {
+    return this.guard.isVersionSkipped(target, candidateVersion)
+  }
+
+  markVersionSkipped(target: string, version: string, reason: string): void {
+    this.guard.markVersionSkipped(target, version, reason)
+  }
+
+  clearSkippedVersion(target: string, version?: string): void {
+    this.guard.clearSkippedVersion(target, version)
+  }
+
+  clearSkippedIfReached(target: string, currentVersion: string): void {
+    this.guard.clearIfReached(target, currentVersion)
+  }
+
+  hasActiveUpdate(target: string): boolean {
+    return this.tracker.hasActiveUpdate(target)
+  }
+
+  discardUpdate(updateId: string): void {
+    this.tracker.discardUpdate(updateId)
+  }
+
   recordUpdate(input: {
     target: string
     from: string
@@ -347,22 +603,7 @@ export class BrokerDirectReleaseService {
     status?: UpdateRecord['status']
     detail?: string
   }): UpdateRecord {
-    const nowDate = this.now()
-    const status = input.status ?? 'running'
-    const record: UpdateRecord = {
-      updateId: randomUUID(),
-      target: input.target,
-      from: input.from,
-      to: input.to,
-      status,
-      createdAt: nowDate.toISOString(),
-      ...(input.detail !== undefined ? { detail: input.detail } : {}),
-    }
-    this.updates.set(record.updateId, record)
-    if (status === 'running') {
-      this.updateMeta.set(record.updateId, { phase: 'prepared', updatedAtMs: nowDate.getTime() })
-    }
-    return record
+    return this.tracker.recordUpdate(input)
   }
 
   updateRecordStatus(
@@ -370,115 +611,35 @@ export class BrokerDirectReleaseService {
     status: UpdateRecord['status'],
     detail?: string,
   ): UpdateRecord | undefined {
-    const existing = this.updates.get(updateId)
-    if (existing === undefined) return undefined
-    const nowDate = this.now()
-    const terminal = status === 'succeeded' || status === 'failed' || status === 'rolled_back'
-    const next: UpdateRecord = {
-      ...existing,
-      status,
-      ...(detail !== undefined ? { detail } : {}),
-      ...(terminal ? { finishedAt: nowDate.toISOString() } : {}),
-    }
-    this.updates.set(updateId, next)
-    if (terminal) {
-      this.updateMeta.delete(updateId)
-    } else {
-      const prev = this.updateMeta.get(updateId)
-      this.updateMeta.set(updateId, {
-        phase: prev?.phase ?? 'prepared',
-        updatedAtMs: nowDate.getTime(),
-      })
-    }
-    return next
+    return this.tracker.updateRecordStatus(updateId, status, detail)
   }
 
-  /** 处理目标节点回传的 `update.progress` 事件。 */
+  /** 处理目标节点回传的 `update.progress` 事件（支持接管对端自主发起的更新进度展示）。 */
   handleUpdateProgress(
     deviceId: string,
     body: BrokerEvtBody<'update.progress'>,
+    adopt?: { from: string; to: string },
   ): UpdateRecord | undefined {
-    const existing = this.updates.get(body.updateId)
-    if (existing === undefined || existing.target !== deviceId || existing.status !== 'running') {
-      return undefined
-    }
-    const nowDate = this.now()
-    this.updateMeta.set(body.updateId, { phase: body.phase, updatedAtMs: nowDate.getTime() })
-    const detail = body.detail !== undefined && body.detail !== '' ? body.detail : body.phase
-    const next: UpdateRecord = { ...existing, detail }
-    this.updates.set(body.updateId, next)
-    return next
+    return this.tracker.handleUpdateProgress(deviceId, body, adopt)
   }
 
-  /** 处理目标节点回传的 `update.failed` 事件，立即结束 `running` 状态防止前端卡死。 */
+  /** 处理目标节点回传的 `update.failed` 事件，立即结束 `running` 状态并写入防循环跳过表。 */
   handleUpdateFailed(
     deviceId: string,
     body: BrokerEvtBody<'update.failed'>,
   ): UpdateRecord | undefined {
-    const existing = this.updates.get(body.updateId)
-    if (existing === undefined || existing.target !== deviceId || existing.status !== 'running') {
-      return undefined
-    }
-    return this.updateRecordStatus(body.updateId, 'failed', body.detail)
+    return this.tracker.handleUpdateFailed(deviceId, body)
   }
 
-  /**
-   * 当设备重连或刷新 `/peer/info` 上报当前版本时，自动结算进行中的更新记录：
-   * - 上报版本等于目标版本 → `succeeded`；
-   * - 已进入 `switching` 阶段但重启后仍为旧版本 → `rolled_back`。
-   */
   reconcileDeviceVersion(deviceId: string, reportedVersion: string): UpdateRecord[] {
-    const settled: UpdateRecord[] = []
-    for (const [updateId, record] of this.updates) {
-      if (record.target !== deviceId || record.status !== 'running') continue
-      if (reportedVersion === record.to) {
-        const done = this.updateRecordStatus(updateId, 'succeeded')
-        if (done !== undefined) settled.push(done)
-        continue
-      }
-      const meta = this.updateMeta.get(updateId)
-      if (
-        meta?.phase === 'switching' &&
-        reportedVersion === record.from &&
-        record.from !== record.to
-      ) {
-        const rolled = this.updateRecordStatus(
-          updateId,
-          'rolled_back',
-          `节点重启后仍运行 ${reportedVersion}，已自动回滚`,
-        )
-        if (rolled !== undefined) settled.push(rolled)
-      }
-    }
-    return settled
+    return this.tracker.reconcileDeviceVersion(deviceId, reportedVersion)
   }
 
-  /** 回收超过阈值且无任何进展回传的僵尸 `running` 记录，避免前端永久卡在「正在更新...」。 */
   reapStaleUpdates(maxAgeMs = 10 * 60_000): UpdateRecord[] {
-    const nowMs = this.now().getTime()
-    const expired: UpdateRecord[] = []
-    for (const [updateId, record] of this.updates) {
-      if (record.status !== 'running') continue
-      const meta = this.updateMeta.get(updateId)
-      const lastActivityMs = meta?.updatedAtMs ?? Date.parse(record.createdAt)
-      if (Number.isFinite(lastActivityMs) && nowMs - lastActivityMs > maxAgeMs) {
-        const failed = this.updateRecordStatus(
-          updateId,
-          'failed',
-          '更新超时：未收到目标节点完成或失败回传，请检查节点状态后重试',
-        )
-        if (failed !== undefined) expired.push(failed)
-      }
-    }
-    return expired
+    return this.tracker.reapStaleUpdates(maxAgeMs)
   }
 
   listUpdates(query?: { target?: string; status?: string; limit?: number }): UpdateRecord[] {
-    this.reapStaleUpdates()
-    let all = [...this.updates.values()].reverse()
-    if (query?.target !== undefined) all = all.filter(u => u.target === query.target)
-    if (query?.status !== undefined) all = all.filter(u => u.status === query.status)
-    if (query?.limit !== undefined && query.limit > 0) all = all.slice(0, query.limit)
-    return all
+    return this.tracker.listUpdates(query)
   }
 }

@@ -139,7 +139,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
     '在 Starhive 并行 Task（独立 Worktree 分支）接近收尾时使用；规范收尾确认提问、提交与创建 PR/MR、开启自动合并，以及 CI 失败与代码冲突的自动闭环修复。',
   body: `# starhive-task-delivery — Task 交付与 CI/冲突闭环规范
 
-本规范**仅在环境变量 \`STARHIVE_TASK_MODE=1\`（即当前对话为独立 Worktree Task）时生效**。普通主目录 Session 绝不执行本规范。
+本规范**仅在环境变量 \`STARHIVE_TASK_MODE=1\` 且 \`STARHIVE_TASK_DELIVERY_MODE=pr\`（或未设置 \`STARHIVE_TASK_DELIVERY_MODE\` 时的独立 Worktree Task）时生效**。普通主目录 Session、非 Git Task（\`STARHIVE_TASK_DELIVERY_MODE=none\`）以及纯本地无远端 Git Task（\`STARHIVE_TASK_DELIVERY_MODE=local-merge\`）绝不执行 push 或创建 PR；纯本地 Git 仅需完成本地提交与验证，由用户或控制面通过本地合并交付。
 
 ## 1. 任务接近结束时的自动确认（精准触发，避免打扰）
 
@@ -182,12 +182,12 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
     if (adapter.referenceSkillFile) {
       return (
         '## Starhive Task 交付与 CI 规范（内置 skill：`starhive-task-delivery`）\n' +
-        `仅当环境变量 \`STARHIVE_TASK_MODE=1\`（独立 Worktree Task）时生效：当任务完成本地验证、存在未交付改动且尚无 PR（\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）时，在收尾前调用${questionTool}用 2 题精简确认是否提交创建 PR 以及是否开启自动合并/CI 与冲突自动修复；确认后本地 commit 并通过 \`starhive-task push\` 与 \`starhive-task pr create\` 交付（勿在 shell 轮询等 CI）。收到 \`[Starhive 自动托管\` 触发的 CI 修复或解冲突指令时，完成修复并验证后 \`starhive-task push\` 即可；遇高风险模糊冲突先 \`starhive-task pause\` 再提问。`
+        `仅当环境变量 \`STARHIVE_TASK_MODE=1\` 且 \`STARHIVE_TASK_DELIVERY_PROMPT=1\`（配置了远端的独立 Worktree Task）时生效：当任务完成本地验证、存在未交付改动且尚无 PR 时，在收尾前调用${questionTool}用 2 题精简确认是否提交创建 PR 以及是否开启自动合并/CI 与冲突自动修复；确认后本地 commit 并通过 \`starhive-task push\` 与 \`starhive-task pr create\` 交付（勿在 shell 轮询等 CI）。若 \`STARHIVE_TASK_DELIVERY_MODE=local-merge\`（纯本地无远端 Git）或 \`none\`（非 Git 目录），切勿执行 push 或建 PR，只需完成本地验证并汇报变更摘要。收到 \`[Starhive 自动托管\` 触发的 CI 修复或解冲突指令时，完成修复并验证后 \`starhive-task push\` 即可；遇高风险模糊冲突先 \`starhive-task pause\` 再提问。`
       )
     }
     return (
       '## Starhive Task 交付与 CI 规范（内置 `starhive-task-delivery`）\n' +
-      `仅当 \`STARHIVE_TASK_MODE=1\` 时生效：Task 改动与本地验证收尾且尚无 PR（\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）时，主动调用 ${questionTool} 用 2 题确认是否提交创建 PR、是否开启自动合并及 CI/冲突自动处理；确认后本地 commit 并调用 \`starhive-task push\` / \`starhive-task pr create\` 完成交付，汇报 PR 链接后立即结束本轮（勿 \`sleep\` 等 CI）。收到 \`[Starhive 自动托管\` 自动修复 CI 或解冲突任务时，最小修改并验证后 \`starhive-task push\`；遇高风险业务冲突先 \`starhive-task pause\` 再调用 ${questionTool} 确认。`
+      `仅当 \`STARHIVE_TASK_MODE=1\` 且 \`STARHIVE_TASK_DELIVERY_PROMPT=1\` 时生效：Task 改动与本地验证收尾且尚无 PR 时，主动调用 ${questionTool} 用 2 题确认是否提交创建 PR、是否开启自动合并及 CI/冲突自动处理；确认后本地 commit 并调用 \`starhive-task push\` / \`starhive-task pr create\` 完成交付，汇报 PR 链接后立即结束本轮（勿 \`sleep\` 等 CI）。若 \`STARHIVE_TASK_DELIVERY_MODE=local-merge\` 或 \`none\`，切勿 push 或创建 PR，仅汇报本地验证与变更摘要。收到 \`[Starhive 自动托管\` 自动修复 CI 或解冲突任务时，最小修改并验证后 \`starhive-task push\`；遇高风险业务冲突先 \`starhive-task pause\` 再调用 ${questionTool} 确认。`
     )
   },
 }

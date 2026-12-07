@@ -1,34 +1,114 @@
-import type { TaskDeliveryState, TaskPrInfo, TaskRemoteStatus } from '@starhive/protocol'
+import type {
+  TaskAutoMergeMode,
+  TaskDeliveryState,
+  TaskMergeMethod,
+  TaskPrInfo,
+  TaskRemoteStatus,
+} from '@starhive/protocol'
 
-import type { ChatMeta } from '../chat/log.js'
+import { readChatMeta, type ChatMeta } from '../chat/log.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import {
   DEFAULT_MAX_TRANSIENT_MERGE_RETRIES,
   MAX_FAILED_CHECKS_TO_FETCH,
   consumeTransientMergeRetry,
+  isMergeConflictError,
   isTransientMergeError,
 } from './autopilotPolicy.js'
-import { buildCiFixPrompt, buildConflictPrompt, fingerprintFailure } from './autopilotPrompts.js'
+import {
+  buildCiFixPrompt,
+  buildConflictPrompt,
+  fingerprintFailure,
+} from './autopilotPrompts.js'
 import { writeTaskDeliveryState } from './deliveryStore.js'
 import type { ScmManager } from './manager.js'
+import { readTaskRemoteStatus } from './remoteStatusStore.js'
 
-export interface DeliveryChatBridge {
+export interface AutopilotChatBridge {
   isChatIdleAndReady(chatId: string): Promise<boolean>
   sendAutopilotPrompt(chatId: string, prompt: string): Promise<void>
   invalidateChatSummary?(chatId: string): void
 }
 
-export interface AutopilotActionContext {
+export interface AutopilotActionDeps {
   brokerRoot: string
   scm: ScmManager
   getGit: () => GitManager | undefined
+  getChatBridge: () => AutopilotChatBridge | null
   now: () => Date
   logger: Logger
-  transientMergeRetries: Map<string, { key: string; count: number }>
 }
 
-async function resolveRemoteBaseSha(
+export async function resolveAutoMergeSetup(
+  deps: Pick<AutopilotActionDeps, 'brokerRoot' | 'scm' | 'logger'>,
+  params: {
+    chatId: string
+    wantAutoMerge: boolean
+    mergeMethod: TaskMergeMethod
+    allowFallback: boolean
+    prNumber?: number
+    headSha?: string
+    nodeId?: string
+  },
+): Promise<{ enabled: boolean; mode?: TaskAutoMergeMode; note?: string }> {
+  const meta = await readChatMeta(deps.brokerRoot, params.chatId)
+  if (meta === null) return { enabled: false }
+  const ctx = await deps.scm.resolveTaskRemote(meta).catch(() => null)
+  const cachedRemote = await readTaskRemoteStatus(deps.brokerRoot, params.chatId)
+  const prNumber = params.prNumber ?? cachedRemote?.pr?.number
+  const headSha = params.headSha ?? cachedRemote?.headSha
+
+  if (!params.wantAutoMerge) {
+    if (ctx !== null && prNumber !== undefined) {
+      await deps.scm
+        .disableAutoMerge(ctx, {
+          prNumber,
+          ...(params.nodeId !== undefined ? { nodeId: params.nodeId } : {}),
+        })
+        .catch(() => undefined)
+    }
+    return { enabled: false }
+  }
+
+  if (ctx === null || prNumber === undefined) {
+    return {
+      enabled: params.allowFallback,
+      ...(params.allowFallback ? { mode: 'broker_fallback' as const } : {}),
+    }
+  }
+
+  const attempt = await deps.scm
+    .enableAutoMerge(ctx, {
+      prNumber,
+      mergeMethod: params.mergeMethod,
+      ...(headSha !== undefined ? { headSha } : {}),
+      ...(params.nodeId !== undefined ? { nodeId: params.nodeId } : {}),
+    })
+    .catch((error: unknown) => ({
+      ok: false,
+      fallbackAllowed: true,
+      reason: (error as Error).message,
+    }))
+
+  if (attempt.ok) return { enabled: true, mode: 'native' }
+  if (attempt.fallbackAllowed !== false && params.allowFallback) {
+    deps.logger.info(
+      `native auto-merge unavailable for ${params.chatId} (#${prNumber}), using broker_fallback: ${attempt.reason ?? ''}`,
+    )
+    return {
+      enabled: true,
+      mode: 'broker_fallback',
+      ...(attempt.reason !== undefined ? { note: attempt.reason } : {}),
+    }
+  }
+  return {
+    enabled: false,
+    ...(attempt.reason !== undefined ? { note: attempt.reason } : {}),
+  }
+}
+
+export async function resolveRemoteBaseSha(
   getGit: () => GitManager | undefined,
   workRoot: string,
   baseBranch: string,
@@ -56,118 +136,85 @@ async function resolveRemoteBaseSha(
   return check?.headSha ?? undefined
 }
 
-export async function runBrokerFallbackMerge(params: {
-  actionCtx: AutopilotActionContext
+export async function triggerConflictResolution(params: {
+  deps: AutopilotActionDeps
   chatId: string
   meta: ChatMeta
-  state: TaskDeliveryState
   incoming: TaskRemoteStatus
   pr: TaskPrInfo
-  stamp: string
-}): Promise<{ handled: boolean; result: TaskRemoteStatus }> {
-  const { actionCtx, chatId, meta, incoming, pr, stamp } = params
-  let { state } = params
-  const ctx = await actionCtx.scm.resolveTaskRemote(meta).catch(() => null)
-  if (ctx === null) {
-    return { handled: false, result: { ...incoming, delivery: state } }
-  }
-  const prevUpdatedAt = state.updatedAt
-  const retryKey = `${pr.number}:${incoming.headSha ?? ''}`
-  try {
-    state = { ...state, phase: 'merging', updatedAt: stamp }
-    await writeTaskDeliveryState(actionCtx.brokerRoot, chatId, state)
-    const mergeRes = await actionCtx.scm.mergePr(ctx, {
-      prNumber: pr.number,
-      mergeMethod: state.policy.mergeMethod,
-      ...(incoming.headSha !== undefined ? { headSha: incoming.headSha } : {}),
-    })
-    if (mergeRes.merged) {
-      actionCtx.transientMergeRetries.delete(chatId)
-      const mergedAt = actionCtx.now().toISOString()
-      state = { ...state, phase: 'merged', updatedAt: mergedAt }
-      delete state.pausedReason
-      await writeTaskDeliveryState(actionCtx.brokerRoot, chatId, state)
-      return {
-        handled: true,
-        result: {
-          ...incoming,
-          pr: { ...pr, state: 'merged', mergedAt },
-          mergedIntoBase: true,
-          delivery: state,
-        },
-      }
-    }
-    const retry = consumeTransientMergeRetry(actionCtx.transientMergeRetries, chatId, retryKey)
-    if (retry.canRetry) {
-      state = { ...state, phase: 'watching', updatedAt: prevUpdatedAt }
-      await writeTaskDeliveryState(actionCtx.brokerRoot, chatId, state)
-      return { handled: true, result: { ...incoming, delivery: state } }
-    }
-    state = {
-      ...state,
-      phase: 'paused',
-      pausedReason: `自动合并未生效：${(mergeRes.message ?? '远端返回未合并').slice(0, 300)}`,
-      updatedAt: actionCtx.now().toISOString(),
-    }
-    await writeTaskDeliveryState(actionCtx.brokerRoot, chatId, state)
-    return { handled: true, result: { ...incoming, delivery: state } }
-  } catch (error) {
-    const errMsg = (error as Error).message
-    if (isTransientMergeError(errMsg)) {
-      const retry = consumeTransientMergeRetry(actionCtx.transientMergeRetries, chatId, retryKey)
-      if (retry.canRetry) {
-        actionCtx.logger.warn(
-          `broker fallback merge transient failure for ${chatId} (${retry.count}/${DEFAULT_MAX_TRANSIENT_MERGE_RETRIES}), keeping watching: ${errMsg}`,
-        )
-        state = { ...state, phase: 'watching', updatedAt: prevUpdatedAt }
-        await writeTaskDeliveryState(actionCtx.brokerRoot, chatId, state)
-        return { handled: true, result: { ...incoming, delivery: state } }
-      }
-    }
-    actionCtx.transientMergeRetries.delete(chatId)
-    actionCtx.logger.warn(`broker fallback merge failed for ${chatId}: ${errMsg}`)
-    state = {
-      ...state,
-      phase: 'paused',
-      pausedReason: `自动合并失败：${errMsg.slice(0, 300)}`,
-      updatedAt: actionCtx.now().toISOString(),
-    }
-    await writeTaskDeliveryState(actionCtx.brokerRoot, chatId, state)
-    return { handled: true, result: { ...incoming, delivery: state } }
-  }
-}
-
-export async function runAutoResolveConflict(params: {
-  actionCtx: AutopilotActionContext
-  bridge: DeliveryChatBridge
-  chatId: string
-  meta: ChatMeta
   state: TaskDeliveryState
-  incoming: TaskRemoteStatus
-  pr: TaskPrInfo
-  stamp: string
+  origin: 'pr_status' | 'merge_api'
+  mergeErrorMessage?: string
 }): Promise<TaskRemoteStatus> {
-  const { actionCtx, bridge, chatId, meta, incoming, pr, stamp } = params
-  let { state } = params
+  const { deps, chatId, meta, incoming, pr, state, origin } = params
+  const conflictPr: TaskPrInfo =
+    origin === 'merge_api'
+      ? { ...pr, mergeable: false, hasConflicts: true, mergeState: 'dirty' }
+      : pr
+  const baseResult: TaskRemoteStatus =
+    origin === 'merge_api' ? { ...incoming, pr: conflictPr } : incoming
+
+  const bridge = deps.getChatBridge()
+  if (origin === 'pr_status' && bridge === null) {
+    return { ...baseResult, delivery: state }
+  }
+
   if (state.conflictRounds >= state.policy.maxConflictRounds) {
-    state = {
+    const paused: TaskDeliveryState = {
       ...state,
       phase: 'paused',
       pausedReason: `代码冲突自动解决已达上限（${state.policy.maxConflictRounds} 轮），请人工介入`,
-      updatedAt: stamp,
+      updatedAt: deps.now().toISOString(),
     }
-    await writeTaskDeliveryState(actionCtx.brokerRoot, chatId, state)
-    return { ...incoming, delivery: state }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
+    return { ...baseResult, delivery: paused }
   }
-  if (!(await bridge.isChatIdleAndReady(chatId))) return { ...incoming, delivery: state }
-  const ctx = await actionCtx.scm.resolveTaskRemote(meta).catch(() => null)
+
+  if (bridge === null) {
+    const paused: TaskDeliveryState = {
+      ...state,
+      phase: 'paused',
+      pausedReason: `自动合并失败：${(params.mergeErrorMessage ?? '存在合并冲突').slice(0, 300)}`,
+      updatedAt: deps.now().toISOString(),
+    }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
+    return { ...baseResult, delivery: paused }
+  }
+
+  if (!(await bridge.isChatIdleAndReady(chatId))) {
+    if (origin === 'merge_api') {
+      const watching: TaskDeliveryState = {
+        ...state,
+        phase: 'watching',
+        updatedAt: deps.now().toISOString(),
+      }
+      await writeTaskDeliveryState(deps.brokerRoot, chatId, watching)
+      return { ...baseResult, delivery: watching }
+    }
+    return { ...baseResult, delivery: state }
+  }
+
+  const ctx = await deps.scm.resolveTaskRemote(meta).catch(() => null)
   const remoteName = ctx?.remoteName ?? ctx?.config?.remoteName ?? 'origin'
   const workRoot = meta.worktree?.path ?? meta.cwd
   const remoteBaseSha =
-    (await resolveRemoteBaseSha(actionCtx.getGit, workRoot, incoming.baseBranch, remoteName)) ??
+    (await resolveRemoteBaseSha(deps.getGit, workRoot, incoming.baseBranch, remoteName)) ??
     'unknown'
   const conflictKey = `${incoming.headSha ?? 'head'}:${remoteBaseSha}`
-  if (state.lastHandledConflictKey === conflictKey) return { ...incoming, delivery: state }
+  if (state.lastHandledConflictKey === conflictKey) {
+    if (origin === 'merge_api') {
+      const paused: TaskDeliveryState = {
+        ...state,
+        phase: 'paused',
+        pausedReason: '自动合并仍存在代码冲突（当前提交已尝试过自动解冲突且基线未变化），请人工介入',
+        updatedAt: deps.now().toISOString(),
+      }
+      await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
+      return { ...baseResult, delivery: paused }
+    }
+    return { ...baseResult, delivery: state }
+  }
+
   const nextRound = state.conflictRounds + 1
   const prompt = buildConflictPrompt({
     round: nextRound,
@@ -181,51 +228,166 @@ export async function runAutoResolveConflict(params: {
   })
   try {
     await bridge.sendAutopilotPrompt(chatId, prompt)
-    state = {
+    const resolving: TaskDeliveryState = {
       ...state,
       phase: 'resolving_conflict',
       conflictRounds: nextRound,
       lastHandledConflictKey: conflictKey,
-      updatedAt: actionCtx.now().toISOString(),
+      updatedAt: deps.now().toISOString(),
     }
-    delete state.pausedReason
-    await writeTaskDeliveryState(actionCtx.brokerRoot, chatId, state)
+    delete resolving.pausedReason
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, resolving)
+    return { ...baseResult, delivery: resolving }
   } catch (error) {
-    actionCtx.logger.warn(
+    deps.logger.warn(
       `failed to trigger auto conflict resolution for ${chatId}: ${(error as Error).message}`,
     )
+    if (origin === 'merge_api') {
+      const watching: TaskDeliveryState = {
+        ...state,
+        phase: 'watching',
+        updatedAt: deps.now().toISOString(),
+      }
+      await writeTaskDeliveryState(deps.brokerRoot, chatId, watching)
+      return { ...baseResult, delivery: watching }
+    }
+    return { ...baseResult, delivery: state }
   }
-  return { ...incoming, delivery: state }
 }
 
-export async function runAutoFixCi(params: {
-  actionCtx: AutopilotActionContext
-  bridge: DeliveryChatBridge
+export async function runBrokerFallbackMerge(params: {
+  deps: AutopilotActionDeps
+  transientMergeRetries: Map<string, { key: string; count: number }>
+  clearRetryTrackers: (chatId: string) => void
   chatId: string
   meta: ChatMeta
-  state: TaskDeliveryState
   incoming: TaskRemoteStatus
   pr: TaskPrInfo
+  state: TaskDeliveryState
+  stamp: string
+}): Promise<{ handled: boolean; result: TaskRemoteStatus }> {
+  const { deps, transientMergeRetries, clearRetryTrackers, chatId, meta, incoming, pr, stamp } =
+    params
+  let { state } = params
+  const ctx = await deps.scm.resolveTaskRemote(meta).catch(() => null)
+  if (ctx === null) {
+    return { handled: false, result: { ...incoming, delivery: state } }
+  }
+  const prevUpdatedAt = state.updatedAt
+  const retryKey = `${pr.number}:${incoming.headSha ?? ''}`
+  try {
+    state = { ...state, phase: 'merging', updatedAt: stamp }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+    const mergeRes = await deps.scm.mergePr(ctx, {
+      prNumber: pr.number,
+      mergeMethod: state.policy.mergeMethod,
+      ...(incoming.headSha !== undefined ? { headSha: incoming.headSha } : {}),
+    })
+    if (mergeRes.merged) {
+      clearRetryTrackers(chatId)
+      const mergedAt = deps.now().toISOString()
+      state = { ...state, phase: 'merged', updatedAt: mergedAt }
+      delete state.pausedReason
+      await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+      return {
+        handled: true,
+        result: {
+          ...incoming,
+          pr: { ...pr, state: 'merged', mergedAt },
+          mergedIntoBase: true,
+          delivery: state,
+        },
+      }
+    }
+    const retry = consumeTransientMergeRetry(transientMergeRetries, chatId, retryKey)
+    if (retry.canRetry) {
+      state = { ...state, phase: 'watching', updatedAt: prevUpdatedAt }
+      await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+      return { handled: true, result: { ...incoming, delivery: state } }
+    }
+    clearRetryTrackers(chatId)
+    state = {
+      ...state,
+      phase: 'paused',
+      pausedReason: `自动合并未生效：${(mergeRes.message ?? '远端返回未合并').slice(0, 300)}`,
+      updatedAt: deps.now().toISOString(),
+    }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+    return { handled: true, result: { ...incoming, delivery: state } }
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error)
+    if (isTransientMergeError(errMsg)) {
+      const retry = consumeTransientMergeRetry(transientMergeRetries, chatId, retryKey)
+      if (retry.canRetry) {
+        deps.logger.warn(
+          `broker fallback merge transient failure for ${chatId} (${retry.count}/${DEFAULT_MAX_TRANSIENT_MERGE_RETRIES}), keeping watching: ${errMsg}`,
+        )
+        state = { ...state, phase: 'watching', updatedAt: prevUpdatedAt }
+        await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+        return { handled: true, result: { ...incoming, delivery: state } }
+      }
+    } else if (state.policy.autoResolveConflict && isMergeConflictError(error)) {
+      clearRetryTrackers(chatId)
+      deps.logger.info(
+        `broker fallback merge hit conflict for ${chatId} (#${pr.number}), routing to auto conflict resolution: ${errMsg}`,
+      )
+      return {
+        handled: true,
+        result: await triggerConflictResolution({
+          deps,
+          chatId,
+          meta,
+          incoming,
+          pr,
+          state,
+          origin: 'merge_api',
+          mergeErrorMessage: errMsg,
+        }),
+      }
+    }
+    clearRetryTrackers(chatId)
+    deps.logger.warn(`broker fallback merge failed for ${chatId}: ${errMsg}`)
+    state = {
+      ...state,
+      phase: 'paused',
+      pausedReason: `自动合并失败：${errMsg.slice(0, 300)}`,
+      updatedAt: deps.now().toISOString(),
+    }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+    return { handled: true, result: { ...incoming, delivery: state } }
+  }
+}
+
+export async function triggerCiFix(params: {
+  deps: AutopilotActionDeps
+  chatId: string
+  meta: ChatMeta
+  incoming: TaskRemoteStatus
+  pr: TaskPrInfo
+  state: TaskDeliveryState
   stamp: string
 }): Promise<TaskRemoteStatus> {
-  const { actionCtx, bridge, chatId, meta, incoming, pr, stamp } = params
-  let { state } = params
+  const { deps, chatId, meta, incoming, pr, state, stamp } = params
+  const bridge = deps.getChatBridge()
+  if (bridge === null) return { ...incoming, delivery: state }
+
   if (incoming.headSha !== undefined && state.lastHandledCiSha === incoming.headSha) {
     return { ...incoming, delivery: state }
   }
   if (state.ciFixRounds >= state.policy.maxCiFixRounds) {
-    state = {
+    const paused: TaskDeliveryState = {
       ...state,
       phase: 'paused',
       pausedReason: `CI 自动修复已达上限（${state.policy.maxCiFixRounds} 轮），请人工介入`,
       updatedAt: stamp,
     }
-    await writeTaskDeliveryState(actionCtx.brokerRoot, chatId, state)
-    return { ...incoming, delivery: state }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
+    return { ...incoming, delivery: paused }
   }
   if (!(await bridge.isChatIdleAndReady(chatId))) return { ...incoming, delivery: state }
-  const ctx = await actionCtx.scm.resolveTaskRemote(meta).catch(() => null)
+  const ctx = await deps.scm.resolveTaskRemote(meta).catch(() => null)
   if (ctx === null) return { ...incoming, delivery: state }
+
   const failedChecks = incoming.ci.checks
     .filter(
       check =>
@@ -237,7 +399,7 @@ export async function runAutoFixCi(params: {
   const meaningfulLogs: Array<{ name: string; excerpt: string }> = []
   for (const check of failedChecks) {
     try {
-      const log = await actionCtx.scm.fetchFailedCheckLog(ctx, check.id)
+      const log = await deps.scm.fetchFailedCheckLog(ctx, check.id)
       failedLogs.push({
         name: log.name,
         excerpt: log.excerpt,
@@ -260,17 +422,19 @@ export async function runAutoFixCi(params: {
       excerpt: '远端 CI 报告失败，请运行 `starhive-task ci-logs --failed` 或本地测试排查。',
     })
   }
+
   const fp = meaningfulLogs.length > 0 ? fingerprintFailure(meaningfulLogs) : undefined
   if (fp !== undefined && state.lastFailureFingerprint === fp) {
-    state = {
+    const paused: TaskDeliveryState = {
       ...state,
       phase: 'paused',
       pausedReason: '连续两次 CI 失败日志完全相同，疑似外部环境或非代码问题，已暂停自动修复',
       updatedAt: stamp,
     }
-    await writeTaskDeliveryState(actionCtx.brokerRoot, chatId, state)
-    return { ...incoming, delivery: state }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
+    return { ...incoming, delivery: paused }
   }
+
   const nextRound = state.ciFixRounds + 1
   const prompt = buildCiFixPrompt({
     round: nextRound,
@@ -283,22 +447,20 @@ export async function runAutoFixCi(params: {
   })
   try {
     await bridge.sendAutopilotPrompt(chatId, prompt)
-    const nextState: TaskDeliveryState = {
+    const fixing: TaskDeliveryState = {
       ...state,
       phase: 'fixing_ci',
       ciFixRounds: nextRound,
       ...(incoming.headSha !== undefined ? { lastHandledCiSha: incoming.headSha } : {}),
-      updatedAt: actionCtx.now().toISOString(),
+      updatedAt: deps.now().toISOString(),
     }
-    if (fp !== undefined) nextState.lastFailureFingerprint = fp
-    else delete nextState.lastFailureFingerprint
-    delete nextState.pausedReason
-    state = nextState
-    await writeTaskDeliveryState(actionCtx.brokerRoot, chatId, state)
+    if (fp !== undefined) fixing.lastFailureFingerprint = fp
+    else delete fixing.lastFailureFingerprint
+    delete fixing.pausedReason
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, fixing)
+    return { ...incoming, delivery: fixing }
   } catch (error) {
-    actionCtx.logger.warn(
-      `failed to trigger auto CI fix for ${chatId}: ${(error as Error).message}`,
-    )
+    deps.logger.warn(`failed to trigger auto CI fix for ${chatId}: ${(error as Error).message}`)
+    return { ...incoming, delivery: state }
   }
-  return { ...incoming, delivery: state }
 }

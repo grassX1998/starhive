@@ -1,0 +1,536 @@
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+import type {
+  BrokerEvtBody,
+  EngineName,
+  HostAgentPendingDecision,
+  HostAgentTaskDigest,
+  TaskRemoteStatus,
+} from '@starhive/protocol'
+
+import { silentLogger, type Logger } from '../log.js'
+import { atomicWriteJsonSync } from '../shared/atomicFs.js'
+import type { HostControlEvent } from './eventBus.js'
+import type { HostRemoteCluster, HostRemotePeerPool } from './remoteCluster.js'
+
+const MAX_TRACKED_REMOTE_TASKS = 200
+const KEEP_ALIVE_REASON = 'host-remote-tracker'
+
+export interface TrackedRemoteTask {
+  deviceId: string
+  deviceHostname?: string
+  chatId: string
+  projectPath: string
+  title: string
+  engine?: EngineName
+  relation: 'owner' | 'watched'
+  createdAt: string
+  updatedAt: string
+  lastTurnState?: string
+  lastRemoteSignature?: string
+}
+
+export interface RemoteTaskTrackerDeps {
+  brokerRoot: string
+  cluster: HostRemoteCluster
+  getPeerPool: () => HostRemotePeerPool | null
+  onControlEvent: (event: HostControlEvent) => void
+  onBoardInvalidated?: () => void
+  onRemoteArchived?: (entry: TrackedRemoteTask) => void
+  now?: () => Date
+  logger?: Logger
+}
+
+function trackKey(deviceId: string, chatId: string): string {
+  return `${deviceId}\u0000${chatId}`
+}
+
+/**
+ * 发起方跨设备任务持久化追踪与实时事件回传器：
+ * - 持久化 `<brokerRoot>/state/host-agents/device-self/tracked-remote-tasks.json`；
+ * - 通过 `MtlsPeerPool.addEventListener` 实时接收远端 `chat.event` / `task.remoteStatus` 并按追踪表过滤；
+ * - 仅将高信号事件（completed / decision_needed / pr_merged / ci_failed / delivery_paused / error）
+ *   翻译并投递至本地 Device Host EventBus；
+ * - 在 Peer 重连或启动时自动调用 `hostAgent.remote.board({ chatIds })` 对账补齐断线期间状态变化。
+ */
+export class RemoteTaskTracker {
+  private readonly storePath: string
+  private readonly tracked = new Map<string, TrackedRemoteTask>()
+  private readonly now: () => Date
+  private readonly logger: Logger
+  private attachedPool: HostRemotePeerPool | null = null
+  private unsubscribePool: (() => void) | null = null
+  private keepAliveHeld = false
+  private stopped = false
+
+  constructor(private readonly deps: RemoteTaskTrackerDeps) {
+    this.storePath = join(
+      deps.brokerRoot,
+      'state',
+      'host-agents',
+      'device-self',
+      'tracked-remote-tasks.json',
+    )
+    this.now = deps.now ?? (() => new Date())
+    this.logger = deps.logger ?? silentLogger
+    this.loadFromDisk()
+  }
+
+  private loadFromDisk(): void {
+    if (!existsSync(this.storePath)) return
+    try {
+      const raw = JSON.parse(readFileSync(this.storePath, 'utf8')) as unknown
+      if (!Array.isArray(raw)) return
+      for (const item of raw.slice(0, MAX_TRACKED_REMOTE_TASKS)) {
+        if (item === null || typeof item !== 'object') continue
+        const rec = item as Partial<TrackedRemoteTask>
+        if (
+          typeof rec.deviceId === 'string' &&
+          rec.deviceId.length > 0 &&
+          typeof rec.chatId === 'string' &&
+          rec.chatId.length > 0 &&
+          typeof rec.projectPath === 'string' &&
+          rec.projectPath.length > 0
+        ) {
+          const entry: TrackedRemoteTask = {
+            deviceId: rec.deviceId,
+            ...(typeof rec.deviceHostname === 'string' ? { deviceHostname: rec.deviceHostname } : {}),
+            chatId: rec.chatId,
+            projectPath: rec.projectPath,
+            title: typeof rec.title === 'string' && rec.title.length > 0 ? rec.title : rec.chatId,
+            ...(rec.engine !== undefined ? { engine: rec.engine } : {}),
+            relation: rec.relation === 'watched' ? 'watched' : 'owner',
+            createdAt:
+              typeof rec.createdAt === 'string' ? rec.createdAt : this.now().toISOString(),
+            updatedAt:
+              typeof rec.updatedAt === 'string' ? rec.updatedAt : this.now().toISOString(),
+            ...(typeof rec.lastTurnState === 'string' ? { lastTurnState: rec.lastTurnState } : {}),
+            ...(typeof rec.lastRemoteSignature === 'string'
+              ? { lastRemoteSignature: rec.lastRemoteSignature }
+              : {}),
+          }
+          this.tracked.set(trackKey(entry.deviceId, entry.chatId), entry)
+        }
+      }
+    } catch (error) {
+      this.logger.warn(`failed to load tracked-remote-tasks.json: ${String(error)}`)
+    }
+  }
+
+  private saveToDisk(): void {
+    try {
+      mkdirSync(dirname(this.storePath), { recursive: true, mode: 0o700 })
+      atomicWriteJsonSync(this.storePath, [...this.tracked.values()].slice(0, MAX_TRACKED_REMOTE_TASKS))
+    } catch (error) {
+      this.logger.warn(`failed to save tracked-remote-tasks.json: ${String(error)}`)
+    }
+  }
+
+  /** 将追踪器挂载到当前活跃的 MtlsPeerPool（支持延迟初始化，幂等）。 */
+  ensureAttached(): void {
+    if (this.stopped) return
+    const pool = this.deps.getPeerPool()
+    if (pool === null) return
+    if (this.attachedPool !== pool) {
+      this.detachFromPool()
+      this.attachedPool = pool
+      this.unsubscribePool =
+        pool.addEventListener?.({
+          onChatEvent: (deviceId, body) => this.handleRemoteChatEvent(deviceId, body),
+          onTaskRemoteStatus: (deviceId, body) => this.handleRemoteStatus(deviceId, body),
+          onProjectsChanged: deviceId => {
+            this.deps.cluster.invalidatePeerCache(deviceId)
+          },
+          onPeerConnected: deviceId => {
+            this.deps.cluster.invalidatePeerCache(deviceId)
+            void this.reconcilePeer(deviceId)
+          },
+          onPeerDisconnected: deviceId => {
+            this.deps.cluster.invalidatePeerCache(deviceId)
+            this.deps.onBoardInvalidated?.()
+          },
+        }) ?? null
+    }
+    this.syncKeepAlive()
+  }
+
+  private detachFromPool(): void {
+    if (this.keepAliveHeld && this.attachedPool !== null) {
+      this.attachedPool.releaseKeepAlive?.(KEEP_ALIVE_REASON)
+      this.keepAliveHeld = false
+    }
+    this.unsubscribePool?.()
+    this.unsubscribePool = null
+    this.attachedPool = null
+  }
+
+  private syncKeepAlive(): void {
+    if (this.attachedPool === null) return
+    const shouldHold = this.tracked.size > 0 && !this.stopped
+    if (shouldHold && !this.keepAliveHeld) {
+      this.attachedPool.acquireKeepAlive?.(KEEP_ALIVE_REASON)
+      this.keepAliveHeld = true
+    } else if (!shouldHold && this.keepAliveHeld) {
+      this.attachedPool.releaseKeepAlive?.(KEEP_ALIVE_REASON)
+      this.keepAliveHeld = false
+    }
+  }
+
+  track(input: {
+    deviceId: string
+    deviceHostname?: string
+    chatId: string
+    projectPath: string
+    title?: string
+    engine?: EngineName
+    relation: 'owner' | 'watched'
+  }): void {
+    if (input.deviceId === this.deps.cluster.selfDeviceId) return
+    const key = trackKey(input.deviceId, input.chatId)
+    const existing = this.tracked.get(key)
+    const nowIso = this.now().toISOString()
+    const hostname = input.deviceHostname ?? this.deps.cluster.resolveHostname(input.deviceId)
+    if (existing !== undefined) {
+      existing.deviceHostname = hostname
+      if (input.title !== undefined && input.title.length > 0) existing.title = input.title
+      if (input.engine !== undefined) existing.engine = input.engine
+      if (input.relation === 'owner') existing.relation = 'owner'
+      existing.updatedAt = nowIso
+    } else {
+      if (this.tracked.size >= MAX_TRACKED_REMOTE_TASKS) {
+        const oldestKey = this.tracked.keys().next().value
+        if (oldestKey !== undefined) this.tracked.delete(oldestKey)
+      }
+      this.tracked.set(key, {
+        deviceId: input.deviceId,
+        deviceHostname: hostname,
+        chatId: input.chatId,
+        projectPath: input.projectPath,
+        title: input.title && input.title.length > 0 ? input.title : input.chatId,
+        ...(input.engine !== undefined ? { engine: input.engine } : {}),
+        relation: input.relation,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })
+    }
+    this.saveToDisk()
+    this.ensureAttached()
+  }
+
+  untrack(deviceId: string, chatId: string): boolean {
+    const key = trackKey(deviceId, chatId)
+    const existed = this.tracked.delete(key)
+    if (existed) {
+      this.saveToDisk()
+      this.syncKeepAlive()
+    }
+    return existed
+  }
+
+  list(): TrackedRemoteTask[] {
+    return [...this.tracked.values()]
+  }
+
+  isOwner(deviceId: string, chatId: string): boolean {
+    return this.tracked.get(trackKey(deviceId, chatId))?.relation === 'owner'
+  }
+
+  private handleRemoteChatEvent(deviceId: string, body: BrokerEvtBody<'chat.event'>): void {
+    if (this.stopped || body.subscriptionId !== undefined) return
+    const entry = this.tracked.get(trackKey(deviceId, body.chatId))
+    if (entry === undefined) return
+    const ev = body.event
+    if (
+      ev.type !== 'turn_state' &&
+      ev.type !== 'error' &&
+      ev.type !== 'question_req' &&
+      ev.type !== 'approval_req'
+    ) {
+      return
+    }
+    if (ev.type === 'turn_state' && ev.state !== 'idle' && ev.state !== 'interrupted') {
+      entry.lastTurnState = ev.state
+      return
+    }
+
+    const hostLabel = this.deps.cluster.resolveHostname(deviceId)
+    entry.deviceHostname = hostLabel
+    entry.updatedAt = this.now().toISOString()
+    const at = entry.updatedAt
+    const scope = { kind: 'device' as const }
+    const metaFields = {
+      projectPath: entry.projectPath,
+      chatId: entry.chatId,
+      taskTitle: entry.title,
+      deviceId,
+      deviceHostname: hostLabel,
+    }
+
+    if (ev.type === 'question_req') {
+      const qText = ev.questions[0]?.question ?? '子任务提出了一个问题'
+      this.deps.onControlEvent({
+        scope,
+        ...metaFields,
+        source: 'task.decision_needed',
+        summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 需要你决策（question:${ev.requestId}）：${qText.slice(0, 220)}`,
+        dedupeKey: `rem-q:${deviceId}:${entry.chatId}:${ev.requestId}`,
+        at,
+      })
+      return
+    }
+    if (ev.type === 'approval_req') {
+      this.deps.onControlEvent({
+        scope,
+        ...metaFields,
+        source: 'task.decision_needed',
+        summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 等待审批（approval:${ev.requestId}）：${ev.tool} ${ev.summary ?? ''}`.slice(0, 300),
+        dedupeKey: `rem-ap:${deviceId}:${entry.chatId}:${ev.requestId}`,
+        at,
+      })
+      return
+    }
+    if (ev.type === 'error') {
+      this.deps.onControlEvent({
+        scope,
+        ...metaFields,
+        source: 'task.error',
+        summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 发生错误：${ev.message.slice(0, 220)}`,
+        dedupeKey: `rem-err:${deviceId}:${entry.chatId}:${body.seq}`,
+        at,
+      })
+      return
+    }
+    entry.lastTurnState = ev.state
+    this.saveToDisk()
+    this.deps.onControlEvent({
+      scope,
+      ...metaFields,
+      source: 'task.completed',
+      summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 已进入 ${ev.state}（reason=${ev.reason ?? 'done'}）`,
+      dedupeKey: `rem-end:${deviceId}:${entry.chatId}:${body.seq}`,
+      at,
+    })
+  }
+
+  private handleRemoteStatus(
+    deviceId: string,
+    body: { chatId: string; status: TaskRemoteStatus },
+  ): void {
+    if (this.stopped) return
+    const entry = this.tracked.get(trackKey(deviceId, body.chatId))
+    if (entry === undefined) return
+    const status = body.status
+    const prState = status.pr?.state ?? 'none'
+    const ciState = status.ci?.state ?? 'none'
+    const deliveryPhase = status.delivery?.phase ?? 'none'
+    const signature = `${prState}|${ciState}|${deliveryPhase}`
+    if (entry.lastRemoteSignature === signature) return
+    entry.lastRemoteSignature = signature
+    entry.updatedAt = this.now().toISOString()
+    this.saveToDisk()
+
+    const hostLabel = this.deps.cluster.resolveHostname(deviceId)
+    const scope = { kind: 'device' as const }
+    const at = entry.updatedAt
+    const metaFields = {
+      projectPath: entry.projectPath,
+      chatId: entry.chatId,
+      taskTitle: entry.title,
+      deviceId,
+      deviceHostname: hostLabel,
+    }
+    if (prState === 'merged') {
+      this.deps.onControlEvent({
+        scope,
+        ...metaFields,
+        source: 'task.pr_merged',
+        summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) PR#${status.pr?.number ?? '?'} 已合并，可按规则安全归档回收 Worktree`,
+        dedupeKey: `rem-merged:${deviceId}:${entry.chatId}`,
+        at,
+      })
+    } else if (deliveryPhase === 'paused') {
+      const reason = status.delivery?.pausedReason ?? '需要人工介入'
+      this.deps.onControlEvent({
+        scope,
+        ...metaFields,
+        source: 'task.delivery_paused',
+        summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 自动交付已暂停：${reason}`,
+        dedupeKey: `rem-paused:${deviceId}:${entry.chatId}:${reason}`,
+        at,
+      })
+    } else if (ciState === 'failed') {
+      this.deps.onControlEvent({
+        scope,
+        ...metaFields,
+        source: 'task.ci_failed',
+        summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) PR#${status.pr?.number ?? '?'} CI 检查失败`,
+        dedupeKey: `rem-ci:${deviceId}:${entry.chatId}:${status.headSha ?? status.syncedAt}`,
+        at,
+      })
+    }
+  }
+
+  /** Peer 重连时对账：补发断线期间遗漏的阻塞/合并事件，并清理已归档任务。 */
+  async reconcilePeer(deviceId: string): Promise<void> {
+    if (this.stopped) return
+    const peerEntries = [...this.tracked.values()].filter(item => item.deviceId === deviceId)
+    if (peerEntries.length === 0) return
+    try {
+      const res = await this.deps.cluster.getRemoteBoard(deviceId, {
+        chatIds: peerEntries.map(e => e.chatId),
+      })
+      const activeById = new Map(res.board.activeTasks.map(t => [t.chatId, t]))
+      const hostLabel = res.hostname || this.deps.cluster.resolveHostname(deviceId)
+      const nowIso = this.now().toISOString()
+      let dirty = false
+
+      for (const entry of peerEntries) {
+        const remoteDigest = activeById.get(entry.chatId)
+        if (remoteDigest === undefined) {
+          this.tracked.delete(trackKey(deviceId, entry.chatId))
+          dirty = true
+          this.deps.onRemoteArchived?.(entry)
+          continue
+        }
+        entry.title = remoteDigest.title
+        entry.deviceHostname = hostLabel
+        entry.updatedAt = remoteDigest.updatedAt
+        const sig = `${remoteDigest.prState ?? 'none'}|${remoteDigest.ciState ?? 'none'}|${remoteDigest.deliveryPhase ?? 'none'}`
+        if (remoteDigest.prState === 'merged' && entry.lastRemoteSignature !== sig) {
+          entry.lastRemoteSignature = sig
+          dirty = true
+          this.deps.onControlEvent({
+            scope: { kind: 'device' },
+            projectPath: entry.projectPath,
+            chatId: entry.chatId,
+            taskTitle: entry.title,
+            deviceId,
+            deviceHostname: hostLabel,
+            source: 'task.pr_merged',
+            summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) PR#${remoteDigest.prNumber ?? '?'} 已合并（重连对账发现）`,
+            dedupeKey: `rem-merged:${deviceId}:${entry.chatId}`,
+            at: nowIso,
+          })
+        } else if (entry.lastTurnState !== remoteDigest.turnState) {
+          entry.lastTurnState = remoteDigest.turnState
+          dirty = true
+        }
+      }
+
+      for (const dec of res.board.pendingDecisions) {
+        if (!this.tracked.has(trackKey(deviceId, dec.chatId))) continue
+        this.deps.onControlEvent({
+          scope: { kind: 'device' },
+          projectPath: dec.projectPath,
+          chatId: dec.chatId,
+          taskTitle: dec.taskTitle,
+          ...(dec.branch !== undefined ? { branch: dec.branch } : {}),
+          deviceId,
+          deviceHostname: hostLabel,
+          source: 'task.decision_needed',
+          summary: `[${hostLabel}|${deviceId}] 任务「${dec.taskTitle}」(${dec.chatId}) 等待决策（${dec.kind}:${dec.requestId}）：${dec.summary.slice(0, 200)}`,
+          dedupeKey: `rem-${dec.kind === 'approval' ? 'ap' : 'q'}:${deviceId}:${dec.chatId}:${dec.requestId}`,
+          at: nowIso,
+        })
+      }
+
+      if (dirty) {
+        this.saveToDisk()
+        this.syncKeepAlive()
+      }
+      this.deps.onBoardInvalidated?.()
+    } catch (error) {
+      this.logger.debug(`reconcile remote tasks for ${deviceId} failed: ${String(error)}`)
+    }
+  }
+
+  /** 为 Device Host 状态板拉取所有已追踪远端任务的最新摘要与待决策（带离线兜底）。 */
+  async collectBoardOverlay(): Promise<{
+    activeTasks: HostAgentTaskDigest[]
+    pendingDecisions: HostAgentPendingDecision[]
+  }> {
+    this.ensureAttached()
+    if (this.tracked.size === 0) return { activeTasks: [], pendingDecisions: [] }
+
+    const byDevice = new Map<string, TrackedRemoteTask[]>()
+    for (const item of this.tracked.values()) {
+      const list = byDevice.get(item.deviceId) ?? []
+      list.push(item)
+      byDevice.set(item.deviceId, list)
+    }
+
+    const activeTasks: HostAgentTaskDigest[] = []
+    const pendingDecisions: HostAgentPendingDecision[] = []
+    let removedAny = false
+
+    await Promise.all(
+      [...byDevice.entries()].map(async ([deviceId, items]) => {
+        const fallbackHost = this.deps.cluster.resolveHostname(deviceId)
+        try {
+          const res = await this.deps.cluster.getRemoteBoard(deviceId, {
+            chatIds: items.map(i => i.chatId),
+          })
+          const hostname = res.hostname || fallbackHost
+          const activeIds = new Set<string>()
+          for (const task of res.board.activeTasks) {
+            activeIds.add(task.chatId)
+            const entry = this.tracked.get(trackKey(deviceId, task.chatId))
+            if (entry !== undefined) {
+              entry.title = task.title
+              entry.deviceHostname = hostname
+              entry.engine = task.engine
+              entry.updatedAt = task.updatedAt
+            }
+            activeTasks.push({
+              ...task,
+              deviceId,
+              deviceHostname: hostname,
+              isRemote: true,
+            })
+          }
+          for (const dec of res.board.pendingDecisions) {
+            pendingDecisions.push({
+              ...dec,
+              deviceId,
+              deviceHostname: hostname,
+              isRemote: true,
+            })
+          }
+          for (const item of items) {
+            if (!activeIds.has(item.chatId)) {
+              this.tracked.delete(trackKey(deviceId, item.chatId))
+              removedAny = true
+            }
+          }
+        } catch {
+          // 远端离线时保留缓存条目以便前端置灰显示，不误删追踪记录
+          for (const item of items) {
+            activeTasks.push({
+              chatId: item.chatId,
+              title: item.title,
+              engine: item.engine ?? 'claude',
+              projectPath: item.projectPath,
+              turnState: 'offline',
+              deviceId,
+              deviceHostname: item.deviceHostname ?? fallbackHost,
+              isRemote: true,
+              updatedAt: item.updatedAt,
+            })
+          }
+        }
+      }),
+    )
+
+    if (removedAny) {
+      this.saveToDisk()
+      this.syncKeepAlive()
+    }
+    return { activeTasks, pendingDecisions }
+  }
+
+  stop(): void {
+    this.stopped = true
+    this.detachFromPool()
+  }
+}

@@ -14,6 +14,7 @@ import { safeName, uniqueSafeNames } from '../shared/naming.js'
 import { createClaudeAdapter } from '../chat/adapters/claude.js'
 import {
   collectMcpSecretEnv,
+  collectSkillEnv,
   ensureHostSymlink,
   isRecord,
   mergeBuiltinMcpServers,
@@ -131,6 +132,7 @@ function buildClaudeEnv(
     secrets,
     env,
   )
+  collectSkillEnv(config.skills, 'claude', secrets, env)
   return { env, ...(model !== undefined ? { model } : {}) }
 }
 

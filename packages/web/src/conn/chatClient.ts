@@ -270,7 +270,12 @@ export class ChatRpcClient {
     deviceId: string,
     chatId: string,
     force?: boolean,
-    options?: { archiveSubtasks?: boolean; forceSubtasks?: boolean },
+    options?: {
+      archiveSubtasks?: boolean
+      forceSubtasks?: boolean
+      keepBranch?: boolean
+      rollbackChanges?: boolean
+    },
   ): Promise<TaskArchiveResult> {
     return this.host.request('task.archive', {
       deviceId,
@@ -280,7 +285,53 @@ export class ChatRpcClient {
         ? {}
         : { archiveSubtasks: options.archiveSubtasks }),
       ...(options?.forceSubtasks === undefined ? {} : { forceSubtasks: options.forceSubtasks }),
+      ...(options?.keepBranch === undefined ? {} : { keepBranch: options.keepBranch }),
+      ...(options?.rollbackChanges === undefined
+        ? {}
+        : { rollbackChanges: options.rollbackChanges }),
     })
+  }
+
+  async projectInspect(
+    deviceId: string,
+    projectPath: string,
+  ): Promise<UiResBody<'project.inspect'>> {
+    return this.host.request('project.inspect', { deviceId, projectPath })
+  }
+
+  async projectGitInit(
+    deviceId: string,
+    body: Omit<UiReqBody<'project.gitInit'>, 'deviceId'>,
+  ): Promise<UiResBody<'project.gitInit'>> {
+    return this.host.request('project.gitInit', { deviceId, ...body })
+  }
+
+  async mergeTaskLocal(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.mergeLocal'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.mergeLocal'>> {
+    return this.host.request('task.mergeLocal', { deviceId, ...body })
+  }
+
+  async taskNonGitDiff(
+    deviceId: string,
+    chatId: string,
+  ): Promise<UiResBody<'task.nonGitDiff'>> {
+    return this.host.request('task.nonGitDiff', { deviceId, chatId })
+  }
+
+  async taskRollback(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.rollback'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.rollback'>> {
+    return this.host.request('task.rollback', { deviceId, ...body })
+  }
+
+  async taskApplyCopy(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.applyCopy'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.applyCopy'>> {
+    return this.host.request('task.applyCopy', { deviceId, ...body })
   }
 
   async stopChatTask(

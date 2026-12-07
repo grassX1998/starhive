@@ -59,7 +59,7 @@ export function MobileProjectsView(props: MobileProjectsViewProps): ReactNode {
           visibleProjects.map(project => {
             const dev = devMap.get(project.deviceId)
             const chats = (props.chatsByDevice[project.deviceId] ?? []).filter(
-              c => !c.archived && c.cwd === project.path,
+              c => !c.archived && (c.projectPath ?? c.cwd) === project.path,
             )
             const name = project.path.split(/[\\/]/).filter(Boolean).pop() ?? project.path
             return (

@@ -81,11 +81,18 @@ export function parseGitRemoteVerbose(raw: string): GitRemoteEntry[] {
   return entries
 }
 
+export interface GitInitRepoResult {
+  initialized: boolean
+  createdInitialCommit: boolean
+  branch?: string
+}
+
 export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
   remoteInfo(input: BrokerReqBody<'git.remoteInfo'>): Promise<BrokerResBody<'git.remoteInfo'>>
   fetchRemote(input: BrokerReqBody<'git.fetch'>): Promise<void>
   pushRemote(input: BrokerReqBody<'git.push'>): Promise<BrokerResBody<'git.push'>>
   resolveMainRepoRoot(rootPath: string): Promise<string | null>
+  initRepo(rootPath: string): Promise<GitInitRepoResult>
 } {
   async function resolveMainRepoRoot(rootPath: string): Promise<string | null> {
     const resolved = deps.resolveRoot(rootPath)
@@ -260,10 +267,64 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
     return { remote, branch, headSha }
   }
 
+  async function initRepo(rootPath: string): Promise<GitInitRepoResult> {
+    const resolved = deps.resolveRoot(rootPath)
+    return deps.serialize(resolved, async () => {
+      const inTree = await deps.execGitWithStatus(resolved, ['rev-parse', '--is-inside-work-tree'])
+      const alreadyRepo = inTree.exitCode === 0 && inTree.stdout.toString('utf8').trim() === 'true'
+      let initialized = false
+      if (!alreadyRepo) {
+        const initWithBranch = await deps.execGitWithStatus(resolved, ['init', '-b', 'main'], {
+          write: true,
+        })
+        if (initWithBranch.exitCode !== 0) {
+          await deps.execGit(resolved, ['init'], { write: true })
+        }
+        initialized = true
+      }
+
+      const hasCommit = await deps.execGitWithStatus(resolved, [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        'HEAD^{commit}',
+      ])
+      let createdInitialCommit = false
+      if (hasCommit.exitCode !== 0) {
+        const nameCfg = await deps.execGitWithStatus(resolved, ['config', '--get', 'user.name'])
+        const emailCfg = await deps.execGitWithStatus(resolved, ['config', '--get', 'user.email'])
+        const commitArgs: string[] = ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null']
+        if (nameCfg.exitCode !== 0 || nameCfg.stdout.toString('utf8').trim() === '') {
+          commitArgs.push('-c', 'user.name=Starhive')
+        }
+        if (emailCfg.exitCode !== 0 || emailCfg.stdout.toString('utf8').trim() === '') {
+          commitArgs.push('-c', 'user.email=starhive@local')
+        }
+        commitArgs.push('commit', '--allow-empty', '--no-gpg-sign', '-m', 'chore: initial commit')
+        await deps.execGit(resolved, commitArgs, { write: true })
+        createdInitialCommit = true
+      }
+
+      const branchRes = await deps.execGitWithStatus(resolved, [
+        'symbolic-ref',
+        '--quiet',
+        '--short',
+        'HEAD',
+      ])
+      const branch = branchRes.exitCode === 0 ? branchRes.stdout.toString('utf8').trim() : ''
+      return {
+        initialized,
+        createdInitialCommit,
+        ...(branch.length > 0 ? { branch } : {}),
+      }
+    })
+  }
+
   return {
     remoteInfo,
     fetchRemote,
     pushRemote,
     resolveMainRepoRoot,
+    initRepo,
   }
 }

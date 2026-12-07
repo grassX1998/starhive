@@ -141,27 +141,34 @@ export function mapScmHttpError(
 ): ScmError {
   const detail = extractScmApiError(res, token)
   if (res.status === 401 || res.status === 403) {
-    return new ScmError('UNAUTHORIZED', `${providerLabel} 鉴权或权限不足：${detail || fallback}`)
+    return new ScmError(
+      'UNAUTHORIZED',
+      `${providerLabel} 鉴权或权限不足：${detail || fallback}`,
+      res.status,
+    )
   }
   if (res.status === 404) {
     return new ScmError(
       'NOT_FOUND',
       `${providerLabel} ${resourceLabel}或资源不存在：${detail || fallback}`,
+      res.status,
     )
   }
   if (res.status === 409 || res.status === 422) {
     return new ScmError(
       'CONFLICT',
       `${providerLabel} 请求冲突或校验失败：${detail || fallback}`,
+      res.status,
     )
   }
   if (res.status === 429 || res.status >= 500) {
     return new ScmError(
       'SERVICE_UNAVAILABLE',
       `${providerLabel} 服务暂时不可用：${detail || fallback}`,
+      res.status,
     )
   }
-  return new ScmError('BAD_REQUEST', `${fallback}：${detail}`)
+  return new ScmError('BAD_REQUEST', `${fallback}：${detail}`, res.status)
 }
 
 function prioritizeChecksForCap(checks: TaskCiCheck[], cap: number): TaskCiCheck[] {

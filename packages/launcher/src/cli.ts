@@ -1,7 +1,7 @@
 import path from 'node:path'
 
 export const DEFAULT_CONFIRM_MS = 30_000
-export const DEFAULT_TERM_GRACE_MS = 5_000
+export const DEFAULT_TERM_GRACE_MS = 15_000
 export const DEFAULT_BACKOFF_MS = 1_000
 export const DEFAULT_BACKOFF_MAX_MS = 30_000
 export const DEFAULT_HOOK_TIMEOUT_MS = 30_000

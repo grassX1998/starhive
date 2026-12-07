@@ -73,18 +73,10 @@ describe('工作段聚合（思考上栏 + 工具下栏）', () => {
     expect(screen.getByText('第一阶段结论')).toBeInTheDocument()
   })
 
-  it('思考进行中显示当前轮次；失败工具标红计数；运行中命令与子代理独立露出但不切碎聚合', () => {
+  it('思考进行中显示当前轮次；失败工具标红计数；运行中命令独立露出但不切碎聚合', () => {
     const items: ChatItem[] = [
       { kind: 'reasoning', id: 'r1', text: '先查日志', draft: false, durationMs: 5_000 },
       tool({ id: 't1', toolId: 't1', name: 'Read', toolKind: 'read', status: 'failed', summary: '读取 missing.ts' }),
-      tool({
-        id: 'agent-1',
-        toolId: 'agent-1',
-        name: 'Agent',
-        toolKind: 'task',
-        childRef: 'sess:child1',
-        summary: '子代理排查',
-      }),
       { kind: 'reasoning', id: 'r2', text: '继续分析', draft: true, durationMs: 2_000 },
       tool({ id: 't2', toolId: 't2', name: 'Read', toolKind: 'read', summary: '读取 ok.ts' }),
       tool({
@@ -101,9 +93,34 @@ describe('工作段聚合（思考上栏 + 工具下栏）', () => {
     expect(container.querySelectorAll('.cwork')).toHaveLength(1)
     expect(screen.getByText(/正在思考（第 2 轮 · 已用 7 秒）/)).toBeInTheDocument()
     expect(screen.getByText(CHAT_UI.toolGroupFailed(1))).toHaveClass('ctool-status', 'err')
-    // 子代理与运行中命令保留为独立卡片露出
-    expect(container.querySelector('[data-tool-id="agent-1"]')).not.toBeNull()
+    // 运行中命令保留为独立卡片露出
     expect(container.querySelector('[data-tool-id="cmd-run"]')).not.toBeNull()
+  })
+
+  it('子代理与委派工具作为自然边界拆分独立卡片，不混入思考与普通工具折叠块', () => {
+    const items: ChatItem[] = [
+      { kind: 'reasoning', id: 'r1', text: '先查日志', draft: false, durationMs: 5_000 },
+      tool({ id: 't1', toolId: 't1', name: 'Read', toolKind: 'read', summary: '读取 a.ts' }),
+      tool({
+        id: 'agent-1',
+        toolId: 'agent-1',
+        name: 'Agent',
+        toolKind: 'task',
+        childRef: 'sess:child1',
+        summary: '子代理排查',
+      }),
+      { kind: 'reasoning', id: 'r2', text: '汇总子代理结论', draft: false, durationMs: 2_000 },
+      tool({ id: 't2', toolId: 't2', name: 'Read', toolKind: 'read', summary: '读取 b.ts' }),
+    ]
+
+    expect(computeVisualBlockStarts(items, true, true, true)).toEqual([0, 2, 3])
+    const { container } = render(<MessageList items={items} v3 features={FEATURES_V3} />)
+    const log = container.querySelector('.cmessages')
+    expect(log?.children).toHaveLength(3)
+    expect(log?.children[0]?.classList.contains('cwork')).toBe(true)
+    expect(log?.children[1]?.classList.contains('cdeleg')).toBe(true)
+    expect(log?.children[1]?.getAttribute('data-tool-id')).toBe('agent-1')
+    expect(log?.children[2]?.classList.contains('cwork')).toBe(true)
   })
 
   it('传入 focusTarget 时自动展开包含目标工具的折叠分组，且手动收起后不再因列表刷新强制弹开', () => {

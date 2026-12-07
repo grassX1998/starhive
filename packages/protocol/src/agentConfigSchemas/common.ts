@@ -31,6 +31,89 @@ export const agentConfigValueSchema = z.union([
 
 export type AgentConfigValue = z.infer<typeof agentConfigValueSchema>
 
+/** agentConfig.v6：Skill 配套环境变量值（复用 MCP env 的 `{ literal } | { secret }` 结构）。 */
+export const skillEnvValueSchema = agentConfigValueSchema
+
+export type SkillEnvValue = AgentConfigValue
+
+/** agentConfig.v6：单设备 Skill env 覆写值（`null` 表示在该设备显式屏蔽全局继承键）。 */
+export const skillEnvOverrideValueSchema = z.union([skillEnvValueSchema, z.null()])
+
+export type SkillEnvOverrideValue = z.infer<typeof skillEnvOverrideValueSchema>
+
+/** 标准 POSIX 环境变量名（仅允许大写字母、数字与下划线，不能以数字开头）。 */
+export const SKILL_ENV_KEY_RE = /^[A-Z_][A-Z0-9_]*$/
+
+/** 禁止 Skill 配套环境变量覆写的系统与代理核心保留键名。 */
+export const RESERVED_SKILL_ENV_KEYS = [
+  'PATH',
+  'HOME',
+  'USER',
+  'SHELL',
+  'TERM',
+  'LANG',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+] as const
+
+/** 禁止 Skill 配套环境变量覆写的系统与引擎保留前缀。 */
+export const RESERVED_SKILL_ENV_PREFIXES = [
+  'LC_',
+  'ANTHROPIC_',
+  'CLAUDE_',
+  'CODEX_',
+  'OPENCODE_',
+  'GEMINI_',
+  'AGY_',
+  'STARHIVE_',
+  'NODE_',
+] as const
+
+const RESERVED_SKILL_ENV_KEY_SET = new Set<string>(RESERVED_SKILL_ENV_KEYS)
+
+export function isReservedSkillEnvKey(key: string): boolean {
+  if (RESERVED_SKILL_ENV_KEY_SET.has(key)) return true
+  return RESERVED_SKILL_ENV_PREFIXES.some(prefix => key.startsWith(prefix))
+}
+
+export function validateSkillEnvKey(
+  key: string,
+): { ok: true } | { ok: false; reason: 'format' | 'reserved' } {
+  if (key.length === 0 || key.length > 128 || !SKILL_ENV_KEY_RE.test(key)) {
+    return { ok: false, reason: 'format' }
+  }
+  if (isReservedSkillEnvKey(key)) {
+    return { ok: false, reason: 'reserved' }
+  }
+  return { ok: true }
+}
+
+export function isValidSkillEnvKey(key: string): boolean {
+  return validateSkillEnvKey(key).ok
+}
+
+export const skillEnvKeySchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(SKILL_ENV_KEY_RE, 'env key must match ^[A-Z_][A-Z0-9_]*$')
+  .refine(key => !isReservedSkillEnvKey(key), {
+    message: 'env key is reserved by system or engine runtime',
+  })
+
+export const skillEnvMapSchema = z
+  .record(skillEnvKeySchema, skillEnvValueSchema)
+  .refine(record => Object.keys(record).length <= 128, {
+    message: 'skill env must not exceed 128 entries',
+  })
+
+export const skillEnvOverrideMapSchema = z
+  .record(skillEnvKeySchema, skillEnvOverrideValueSchema)
+  .refine(record => Object.keys(record).length <= 128, {
+    message: 'skill env override must not exceed 128 entries',
+  })
+
 /**
  * 大内容（Skill 正文、子代理 prompt、全局指令）：
  * ≤ 64 KiB（UTF-8）可内联字符串；超过则写 `{blob: sha256, size}`，内容存
