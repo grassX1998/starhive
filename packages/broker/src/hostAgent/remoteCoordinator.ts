@@ -27,6 +27,10 @@ export interface HostRemoteBridgeOptions {
   hasInboundPeer?: (deviceId: string) => boolean
   isPeerRevoked?: (deviceId: string) => boolean
   ownerOfflineGraceMs?: number
+  overviewRpcTimeoutMs?: number
+  overviewFailureCooldownMs?: number
+  overlayRpcTimeoutMs?: number
+  overlayFailureCooldownMs?: number
 }
 
 export interface HostRemoteCoordinatorDeps {
@@ -83,6 +87,13 @@ export class HostRemoteCoordinator {
       listLocalManagedProjects: deps.listManagedProjects,
       getLocalDeviceBoard: () => deps.taskBridge.buildStateBoard({ kind: 'device' }),
       getPeerPool,
+      ...(r?.overviewRpcTimeoutMs !== undefined
+        ? { overviewRpcTimeoutMs: r.overviewRpcTimeoutMs }
+        : {}),
+      ...(r?.overviewFailureCooldownMs !== undefined
+        ? { overviewFailureCooldownMs: r.overviewFailureCooldownMs }
+        : {}),
+      onOverviewUpdated: () => deps.onBoardInvalidated({ kind: 'device' }),
       now: deps.now,
       logger: deps.logger,
     })
@@ -94,6 +105,10 @@ export class HostRemoteCoordinator {
       onControlEvent: ev => deps.publishControlEvent(ev),
       onBoardInvalidated: () => deps.onBoardInvalidated({ kind: 'device' }),
       onRemoteArchived: entry => deps.onRemoteArchived(entry),
+      ...(r?.overlayRpcTimeoutMs !== undefined ? { overlayRpcTimeoutMs: r.overlayRpcTimeoutMs } : {}),
+      ...(r?.overlayFailureCooldownMs !== undefined
+        ? { overlayFailureCooldownMs: r.overlayFailureCooldownMs }
+        : {}),
       now: deps.now,
       logger: deps.logger,
     })
@@ -146,7 +161,7 @@ export class HostRemoteCoordinator {
 
     this.tracker.ensureAttached()
     const [clusterDevices, overlay] = await Promise.all([
-      this.cluster.listDevices(true),
+      this.cluster.listDevices(true, { backgroundRefresh: true }),
       this.tracker.collectBoardOverlay(),
     ])
     const normFilter = projectFilter !== undefined ? normalizeProjectPath(projectFilter) : undefined
