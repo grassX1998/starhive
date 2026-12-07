@@ -90,7 +90,9 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
   const openCanvasView = (tab: HostCanvasTabId): void => {
     props.onCanvasTabChange(tab)
     if (isEditorTab) {
-      props.onSideTabChange(tab === 'memory' || tab === 'crons' ? 'governance' : 'control')
+      props.onSideTabChange(
+        tab === 'memory' || tab === 'crons' || tab.startsWith('cron:') ? 'governance' : 'control',
+      )
     }
   }
 
@@ -225,8 +227,8 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
           role="tab"
           aria-selected={props.sideTab === 'governance' && !props.treeCollapsed}
           className={`${styles.actBtn} ${props.sideTab === 'governance' && !props.treeCollapsed ? styles.actBtnOn : ''}`}
-          title="巡检与记忆（定时巡检 / 分层 memory.md / 上下文压缩）"
-          aria-label="巡检与记忆"
+          title="定时任务与记忆（定时任务 / 分层 memory.md / 上下文压缩）"
+          aria-label="定时任务与记忆"
           onClick={() => clickTab('governance')}
         >
           <Icon name="worktree" />
@@ -306,6 +308,10 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                 ) : (
                   <HostGovernancePanel
                     jobs={state.crons}
+                    tasks={tasks}
+                    proposals={state.proposals}
+                    recentRuns={state.recentRuns}
+                    activeCanvasId={props.canvasTab}
                     memoryDraft={state.memoryDraft}
                     projectMemories={state.projectMemories}
                     {...(props.focusedProjectPath !== undefined
@@ -314,6 +320,7 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                     compression={state.summary?.compression}
                     disabled={actionDisabled}
                     isRunning={isRunning}
+                    onInspectCron={jobId => openCanvasView(`cron:${jobId}`)}
                     onToggleCron={async (jobId, enabled) => {
                       if (!conn) return
                       await state.runAction(async () => {
@@ -326,7 +333,7 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                       await state.runAction(async () => {
                         const res = await conn.hostAgent.runCronNow(props.deviceId, jobId)
                         await state.reloadAll()
-                        props.onToast(`巡检执行完成：${res.run.status}`)
+                        props.onToast(`定时任务执行完成：${res.run.status}`)
                       })
                     }}
                     onManageCrons={() => openCanvasView('crons')}
@@ -436,7 +443,7 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                 if (!conn) return
                 const res = await conn.hostAgent.runCronNow(props.deviceId, jobId)
                 await state.reloadAll()
-                props.onToast(`巡检执行完成：${res.run.status}`)
+                props.onToast(`定时任务执行完成：${res.run.status}`)
               })
             }
           />

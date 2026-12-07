@@ -169,20 +169,20 @@ export function describeHostTool(tool: NormalizedHostTool): ToolPresentation {
       }
     }
     case 'list_crons':
-      return { category: '巡检', summary: '查看定时与事件巡检配置' }
+      return { category: '定时任务', summary: '查看定时与事件任务配置' }
     case 'upsert_cron': {
       const name = pickStr(input, 'name')
-      return { category: '巡检', summary: name ? `配置巡检任务「${name}」` : '配置巡检任务' }
+      return { category: '定时任务', summary: name ? `配置定时任务「${name}」` : '配置定时任务' }
     }
     case 'toggle_cron':
       return {
-        category: '巡检',
-        summary: input?.enabled === false ? '暂停定时巡检' : '启用定时巡检',
+        category: '定时任务',
+        summary: input?.enabled === false ? '暂停定时任务' : '启用定时任务',
       }
     case 'delete_cron':
-      return { category: '巡检', summary: '删除定时巡检' }
+      return { category: '定时任务', summary: '删除定时任务' }
     case 'run_cron_now':
-      return { category: '巡检', summary: '立即执行一次巡检' }
+      return { category: '定时任务', summary: '立即运行一次定时任务' }
     case 'get_memory': {
       const proj = pickStr(input, 'projectPath')
       return {

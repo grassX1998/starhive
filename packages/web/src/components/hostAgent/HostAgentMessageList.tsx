@@ -139,7 +139,7 @@ const PROJECT_QUICK_PROMPTS = [
 const DEVICE_QUICK_PROMPTS = [
   '汇总当前设备全部托管项目态势',
   '检查哪些项目有阻塞待拍板或待审提案',
-  '查看所有启用中的定时巡检任务',
+  '查看所有启用中的定时任务',
 ] as const
 
 export interface HostAgentMessageListProps {
@@ -310,7 +310,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
           <div className={styles.emptyHint}>
             {props.scopeKind === 'device'
               ? '当前设备的 Host Agent，可直接统筹跨项目任务、查看进度或委派指令。'
-              : '当前项目的 Host Agent，可直接派发隔离任务、汇总阻塞决策与巡检提案。'}
+              : '当前项目的 Host Agent，可直接派发隔离任务、汇总阻塞决策与定时任务提案。'}
           </div>
           {props.onQuickPrompt !== undefined ? (
             <div className={styles.quickPrompts}>

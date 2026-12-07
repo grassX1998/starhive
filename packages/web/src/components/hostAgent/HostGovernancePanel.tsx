@@ -1,22 +1,32 @@
 import {
   MAX_HOST_MEMORY_CHARS,
   type CronJob,
+  type CronRunRecord,
   type HostAgentCompressionStats,
+  type HostAgentTaskDigest,
+  type HostProposal,
 } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import { basename } from '../../copy'
 import { MarkdownView } from '../chat/MarkdownView'
+import { resolveCronActiveTasks } from './HostCronDetailView'
+import type { HostCanvasTabId } from './HostOverviewPanel'
 import styles from './HostWorkspace.module.css'
 
 export interface HostGovernancePanelProps {
   jobs: readonly CronJob[]
+  tasks?: readonly HostAgentTaskDigest[]
+  proposals?: readonly HostProposal[]
+  recentRuns?: readonly CronRunRecord[]
+  activeCanvasId?: HostCanvasTabId
   memoryDraft: string
   projectMemories?: Readonly<Record<string, string>>
   focusedProjectPath?: string | null
   compression: HostAgentCompressionStats | undefined
   disabled: boolean
   isRunning: boolean
+  onInspectCron?: (jobId: string) => void
   onToggleCron: (jobId: string, enabled: boolean) => Promise<void>
   onRunCronNow: (jobId: string) => Promise<void>
   onManageCrons: () => void
@@ -49,14 +59,14 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
   return (
     <>
       <div className={styles.sideHead}>
-        <span>巡检与记忆</span>
+        <span>定时任务与记忆</span>
       </div>
 
       <div className={styles.sideScroll} data-testid="host-governance-panel">
         <div className={styles.card}>
           <div className={styles.cardHead}>
             <span>
-              巡检任务（{enabledCount}/{visibleJobs.length}）
+              定时任务（{enabledCount}/{visibleJobs.length}）
             </span>
             <button
               type="button"
@@ -69,7 +79,7 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
           </div>
           {visibleJobs.length === 0 ? (
             <div className={styles.emptyCard}>
-              尚未配置定时或事件触发巡检。点击右上角「管理」可为任意项目或本机创建夜间提案巡检。
+              尚未配置定时或事件触发任务。点击右上角「管理」可为任意项目或本机创建定时任务。
             </div>
           ) : (
             <div>
@@ -78,8 +88,35 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
                   job.trigger.kind === 'schedule'
                     ? job.trigger.expr
                     : `事件: ${job.trigger.on}`
+                const activeCount = resolveCronActiveTasks(
+                  job.id,
+                  props.proposals ?? [],
+                  props.tasks ?? [],
+                  props.recentRuns ?? [],
+                ).length
+                const selected = props.activeCanvasId === `cron:${job.id}`
+                const clickable = props.onInspectCron !== undefined
                 return (
-                  <div key={job.id} className={styles.taskRow}>
+                  <div
+                    key={job.id}
+                    data-testid={`governance-cron-card-${job.id}`}
+                    role={clickable ? 'button' : undefined}
+                    tabIndex={clickable ? 0 : undefined}
+                    className={`${styles.taskRow} ${clickable ? styles.taskRowInteractive : ''} ${
+                      selected ? styles.taskRowSel : ''
+                    }`}
+                    onClick={clickable ? () => props.onInspectCron?.(job.id) : undefined}
+                    onKeyDown={
+                      clickable
+                        ? e => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              props.onInspectCron?.(job.id)
+                            }
+                          }
+                        : undefined
+                    }
+                  >
                     <div className={styles.rowTop}>
                       <span className={styles.rowTitle} title={job.name}>
                         {job.name}
@@ -88,10 +125,13 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
                         type="button"
                         role="switch"
                         aria-checked={job.enabled}
-                        aria-label={`切换巡检 ${job.name}`}
+                        aria-label={`切换定时任务 ${job.name}`}
                         className={`${styles.tog} ${job.enabled ? styles.togOn : ''}`}
                         disabled={props.disabled}
-                        onClick={() => void props.onToggleCron(job.id, !job.enabled)}
+                        onClick={e => {
+                          e.stopPropagation()
+                          void props.onToggleCron(job.id, !job.enabled)
+                        }}
                       />
                     </div>
                     <div className={styles.rowMeta}>
@@ -102,6 +142,11 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
                       <span className={styles.pill}>
                         {job.action.mode === 'proposal' ? '提案先行' : '仅汇报'}
                       </span>
+                      {activeCount > 0 ? (
+                        <span className={`${styles.pill} ${styles.pillRun}`}>
+                          {activeCount} 个未归档任务
+                        </span>
+                      ) : null}
                     </div>
                     <div className={styles.rowActs} style={{ justifyContent: 'space-between' }}>
                       <span className={styles.cardHint}>
@@ -111,9 +156,12 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
                         type="button"
                         className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
                         disabled={props.disabled}
-                        onClick={() => void props.onRunCronNow(job.id)}
+                        onClick={e => {
+                          e.stopPropagation()
+                          void props.onRunCronNow(job.id)
+                        }}
                       >
-                        立即巡检
+                        立即运行
                       </button>
                     </div>
                   </div>
