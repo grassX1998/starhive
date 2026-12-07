@@ -1,10 +1,9 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import type { DeviceSummary, Project, SessionInfo } from '@starhive/protocol'
+import type { DeviceSummary, Project } from '@starhive/protocol'
 
-import { projectMarks } from './ProjectStatusDot'
-import { makeDevice, makeSession } from '../test/fixtures'
+import { makeDevice } from '../test/fixtures'
 import { projectKey } from '../state/projects'
 import {
   createWorkspaceState,
@@ -94,94 +93,42 @@ describe('Sidebar：设备 → 项目', () => {
     expect(disabledPlus).toHaveAttribute('title', '设备离线，恢复后再试')
   })
 
-  it('项目行显示文件夹名、完整路径与单一状态点（快捷键归属 session 行）；点击切换项目', () => {
-    const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git'] })
+  it('全量设备卡片展示托管项目数与在线/离线态，点击进入设备总控并支持设备信息与右键菜单', () => {
+    const online = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git'] })
+    const offline = makeDevice({ deviceId: 'd-2', hostname: 'pi-lab', status: 'offline' })
     const first = makeProject('d-1', '/home/alpha/work/starhive')
     const second = makeProject('d-1', '/home/alpha/work/web')
     const keyFirst = projectKey('d-1', first.path)
     const keySecond = projectKey('d-1', second.path)
-    const groups = [
-      makeGroups(device, {
-        groups: [
-          { project: first, path: first.path, key: keyFirst, sessions: [] },
-          { project: second, path: second.path, key: keySecond, sessions: [] },
-        ],
-      }),
-    ]
-    const props = makeProps(device, {
-      groups,
-      projectOrder: [keyFirst, keySecond],
-      projectMarks: {
-        [keyFirst]: projectMarks({ dirty: true }),
-      },
-      active: { type: 'project', key: keySecond },
+    const onActivateDevice = vi.fn()
+    const props = makeProps(online, {
+      devices: [online, offline],
+      groups: [
+        makeGroups(online, {
+          groups: [
+            { project: first, path: first.path, key: keyFirst, sessions: [] },
+            { project: second, path: second.path, key: keySecond, sessions: [] },
+          ],
+        }),
+        makeGroups(offline),
+      ],
+      active: { type: 'device', deviceId: 'd-1' },
+      onActivateDevice,
     })
     render(<Sidebar {...props} />)
 
-    const row = screen.getByTitle(new RegExp(first.path))
-    expect(row).toHaveTextContent('starhive')
-    expect(row.querySelector('.dot.dirty')).not.toBeNull()
-    expect(row.querySelector('kbd.alt-num')).toBeNull()
-    const secondRow = screen.getByTitle(new RegExp(second.path))
-    expect(secondRow).toHaveClass('sel')
-    expect(secondRow.querySelector('kbd.alt-num')).toBeNull()
+    const alphaCard = screen.getByTestId('host-queue-item-d-1')
+    const offlineCard = screen.getByTestId('host-queue-item-d-2')
+    expect(alphaCard).toHaveClass('sel')
+    expect(within(alphaCard).getByText('2 项目')).toBeInTheDocument()
+    expect(offlineCard).toHaveClass('dis')
 
-    fireEvent.click(row)
-    expect(props.onActivateProject).toHaveBeenCalledWith(keyFirst)
-  })
-
-  it('发现建议可一键加为项目或忽略；已忽略的不再出现', () => {
-    const device = makeDevice({
-      deviceId: 'd-1',
-      hostname: 'alpha',
-      caps: ['fs', 'git'],
-      home: '/home/alpha',
-    })
-    const suggestion = {
-      deviceId: 'd-1',
-      path: '/home/alpha/work/dataset',
-      sessionCount: 3,
-    }
-    const props = makeProps(device, {
-      groups: [makeGroups(device, { suggestions: [suggestion] })],
-      hints: [],
-    })
-    const { unmount } = render(<Sidebar {...props} />)
-    expect(screen.getByText('发现 3 个会话位于 dataset', { exact: false })).toBeInTheDocument()
-    expect(screen.getByText('~/work/dataset')).toBeInTheDocument()
-    expect(screen.getByTitle('/home/alpha/work/dataset')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '加为项目' }))
-    expect(props.onAddProject).toHaveBeenCalledWith('d-1', suggestion.path)
-    fireEvent.click(screen.getByRole('button', { name: '忽略这条建议' }))
-    expect(props.onDismissSuggestion).toHaveBeenCalledWith('d-1', suggestion.path)
-    unmount()
-
-    const hidden = makeProps(device, {
-      groups: [makeGroups(device, { suggestions: [suggestion] })],
-      hints: [`d-1\u0000${suggestion.path}`],
-    })
-    render(<Sidebar {...hidden} />)
-    expect(screen.queryByText(/发现 3 个会话/)).not.toBeInTheDocument()
-  })
-
-  it('其他会话折叠分组，展开后单击进入；无项目时显示「还没有项目」', () => {
-    const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git'] })
-    const session: SessionInfo = makeSession({
-      name: 'shell-mi2p0d-77e1f0',
-      kind: 'shell',
-      cwd: '/home/alpha/workspace',
-    })
-    const props = makeProps(device, {
-      groups: [makeGroups(device, { loose: [session] })],
-    })
-    render(<Sidebar {...props} />)
-    expect(screen.getByText(/还没有项目/)).toBeInTheDocument()
-    const group = screen.getByText('其他会话 (1)').closest('.row') as HTMLElement
-    expect(screen.queryByText('Shell · workspace')).not.toBeInTheDocument()
-    fireEvent.click(group)
-    const item = screen.getByText('Shell · workspace')
-    fireEvent.click(item)
-    expect(props.onActivateLoose).toHaveBeenCalledWith('d-1', session)
+    fireEvent.click(alphaCard)
+    expect(onActivateDevice).toHaveBeenCalledWith('d-1')
+    fireEvent.contextMenu(alphaCard)
+    expect(props.onDeviceMenu).toHaveBeenCalled()
+    fireEvent.click(within(alphaCard).getByRole('button', { name: 'alpha 的设备信息' }))
+    expect(props.onDeviceInfo).toHaveBeenCalledWith('d-1')
   })
 
   it('游离工作区出现在「本地未保存」并可进入', () => {
@@ -199,213 +146,6 @@ describe('Sidebar：设备 → 项目', () => {
     expect(screen.getByText('本地未保存')).toBeInTheDocument()
     fireEvent.click(screen.getByTitle(/项目已从列表移除/))
     expect(props.onActivateProject).toHaveBeenCalledWith(key)
-  })
-
-  it('项目下展示第三层 Session（四态图标与快捷键），不展示终端模式会话，支持按项目折叠与直接切换', () => {
-    const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git', 'chat'] })
-    const key = projectKey('d-1', '/home/alpha/work/starhive')
-    const termSession = makeSession({
-      name: 'claude-term-1',
-      kind: 'claude',
-      cwd: '/home/alpha/work/starhive',
-    })
-    const onActivateProjectChat = vi.fn()
-    const props = makeProps(device, {
-      active: { type: 'project', key },
-      groups: [
-        makeGroups(device, {
-          groups: [
-            {
-              key,
-              path: '/home/alpha/work/starhive',
-              project: makeProject('d-1', '/home/alpha/work/starhive'),
-              sessions: [termSession],
-            },
-          ],
-        }),
-      ],
-      projectMarks: {
-        [key]: projectMarks({ pending: true, running: true }),
-      },
-      sessionOrder: [
-        `chat:${key}\u0000c-run`,
-        `chat:${key}\u0000c-sub`,
-        `chat:${key}\u0000c-wait`,
-        `chat:${key}\u0000c-done`,
-      ],
-      projectChats: {
-        [key]: [
-          {
-            chatId: 'c-run',
-            engine: 'agy',
-            cwd: '/home/alpha/work/starhive',
-            mode: 'default',
-            title: '正在工作的会话',
-            turnState: 'running',
-            pendingApprovals: 0,
-            createdAt: '2026-11-23T06:00:00Z',
-            updatedAt: '2026-11-23T06:10:00Z',
-            lastSeq: 5,
-          },
-          {
-            chatId: 'c-sub',
-            engine: 'agy',
-            cwd: '/home/alpha/work/starhive',
-            mode: 'default',
-            title: '子代理运行中会话',
-            turnState: 'idle',
-            pendingApprovals: 0,
-            runningSubagents: 2,
-            runningBgTasks: 1,
-            createdAt: '2026-11-23T06:00:00Z',
-            updatedAt: '2026-11-23T06:09:00Z',
-            lastSeq: 4,
-          },
-          {
-            chatId: 'c-wait',
-            engine: 'claude',
-            cwd: '/home/alpha/work/starhive',
-            mode: 'default',
-            title: '待人工确认会话',
-            turnState: 'idle',
-            pendingApprovals: 1,
-            createdAt: '2026-11-23T06:00:00Z',
-            updatedAt: '2026-11-23T06:08:00Z',
-            lastSeq: 4,
-          },
-          {
-            chatId: 'c-done',
-            engine: 'codex',
-            cwd: '/home/alpha/work/starhive',
-            mode: 'auto',
-            title: '已完成会话',
-            turnState: 'idle',
-            pendingApprovals: 0,
-            createdAt: '2026-11-23T06:00:00Z',
-            updatedAt: '2026-11-23T06:05:00Z',
-            lastSeq: 3,
-          },
-        ],
-      },
-      workspaces: {
-        [key]: createWorkspaceState({ activeChatId: 'c-run' }),
-      },
-      onActivateProjectChat,
-    })
-
-    render(<Sidebar {...props} />)
-    const deviceTree = screen.getByRole('tree', { name: '设备' })
-
-    // 顶部「任务」Tab 在停留在设备视图时即可看到待处理徽标，点击切换后直接展示任务优先队列。
-    const tasksTab = screen.getByRole('tab', { name: /任务/ })
-    expect(within(tasksTab).getByText('1 待处理')).toBeInTheDocument()
-
-    // 设备项目树完整展示全部会话四态与快捷键，不展示终端模式会话。
-    expect(within(deviceTree).getByText('正在工作的会话')).toBeInTheDocument()
-    expect(within(deviceTree).getByText('子代理运行中会话')).toBeInTheDocument()
-    expect(within(deviceTree).getByText('待人工确认会话')).toBeInTheDocument()
-    expect(within(deviceTree).getByText('已完成会话')).toBeInTheDocument()
-    expect(within(deviceTree).getByLabelText('主 Agent 正在工作')).toBeInTheDocument()
-    expect(within(deviceTree).getByLabelText('2 个子 Agent · 1 个后台任务运行中')).toBeInTheDocument()
-    expect(within(deviceTree).getByLabelText('等待确认或回答问题')).toBeInTheDocument()
-    expect(within(deviceTree).getByLabelText('空闲 · 等待指令')).toBeInTheDocument()
-    expect(screen.queryByText('claude-term-1')).toBeNull()
-
-    const runRow = within(deviceTree).getByText('正在工作的会话').closest('.row') as HTMLElement
-    const subRow = within(deviceTree).getByText('子代理运行中会话').closest('.row') as HTMLElement
-    expect(runRow.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)1$/)
-    expect(subRow.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)2$/)
-
-    // 点击某个图形会话直接切到对应项目+会话。
-    fireEvent.click(within(deviceTree).getByText('待人工确认会话'))
-    expect(onActivateProjectChat).toHaveBeenCalledWith(key, 'c-wait')
-
-    // 点击折叠按钮隐藏该项目下的会话，并在项目行聚合显示最高优先级状态点。
-    fireEvent.click(screen.getByRole('button', { name: '折叠 starhive 会话' }))
-    expect(within(deviceTree).queryByText('正在工作的会话')).toBeNull()
-    expect(within(deviceTree).getByLabelText('有对话等待你的确认')).toBeInTheDocument()
-
-    // 切换到「任务」Tab，待人工确认的普通会话自动浮入「待处理」分区，且不再显示设备树。
-    fireEvent.click(tasksTab)
-    const taskQueue = screen.getByRole('region', { name: '任务优先队列' })
-    expect(within(taskQueue).getByText('待人工确认会话')).toBeInTheDocument()
-    expect(screen.queryByRole('tree', { name: '设备' })).toBeNull()
-  })
-
-  it('打开其他项目不自动折叠已展开项目，且支持项目加号新建与会话行归档', () => {
-    window.localStorage.removeItem('starhive.v2.projectOpen')
-    const device = makeDevice({
-      deviceId: 'd-1',
-      hostname: 'alpha',
-      caps: ['fs', 'git', 'chat'],
-      tools: { claude: true, codex: true, opencode: true, agy: true },
-      engines: {
-        claude: { status: 'ready' },
-        codex: { status: 'ready' },
-        opencode: { status: 'ready' },
-        agy: { status: 'ready', activeVersion: '1.5.14' },
-      },
-    })
-    const k1 = projectKey('d-1', '/home/alpha/work/starhive')
-    const k2 = projectKey('d-1', '/home/alpha/work/glu_exec')
-    const chat1 = {
-      chatId: 'starhive0001',
-      engine: 'agy' as const,
-      cwd: '/home/alpha/work/starhive',
-      mode: 'default',
-      title: '会话一',
-      turnState: 'idle' as const,
-      pendingApprovals: 0,
-      createdAt: '2026-11-23T06:00:00Z',
-      updatedAt: '2026-11-23T06:10:00Z',
-      lastSeq: 2,
-    }
-    const chat2 = {
-      chatId: 'gluexec00001',
-      engine: 'claude' as const,
-      cwd: '/home/alpha/work/glu_exec',
-      mode: 'default',
-      title: '会话二',
-      turnState: 'idle' as const,
-      pendingApprovals: 0,
-      createdAt: '2026-11-23T06:00:00Z',
-      updatedAt: '2026-11-23T06:09:00Z',
-      lastSeq: 1,
-    }
-    const onStartTaskDraft = vi.fn()
-    const onArchiveProjectChat = vi.fn()
-    const baseProps = makeProps(device, {
-      active: { type: 'project', key: k1 },
-      groups: [
-        makeGroups(device, {
-          groups: [
-            { key: k1, path: '/home/alpha/work/starhive', project: makeProject('d-1', '/home/alpha/work/starhive'), sessions: [] },
-            { key: k2, path: '/home/alpha/work/glu_exec', project: makeProject('d-1', '/home/alpha/work/glu_exec'), sessions: [] },
-          ],
-        }),
-      ],
-      projectChats: { [k1]: [chat1], [k2]: [chat2] },
-      onStartTaskDraft,
-      onArchiveProjectChat,
-    })
-
-    const { rerender } = render(<Sidebar {...baseProps} />)
-    expect(screen.getByText('会话一')).toBeInTheDocument()
-
-    // 打开第二个项目后，第一个项目保持展开不自动折叠。
-    fireEvent.click(screen.getByText('glu_exec'))
-    rerender(<Sidebar {...baseProps} active={{ type: 'project', key: k2 }} />)
-    expect(screen.getByText('会话一')).toBeInTheDocument()
-    expect(screen.getByText('会话二')).toBeInTheDocument()
-
-    // 项目行加号直接进入新建草稿页，不再弹出中间下拉菜单。
-    fireEvent.click(screen.getByRole('button', { name: '在 starhive 中新建对话' }))
-    expect(screen.queryByRole('menu')).toBeNull()
-    expect(onStartTaskDraft).toHaveBeenCalledWith(k1)
-
-    // 会话行归档按钮触发归档且不冒泡切换。
-    fireEvent.click(screen.getByRole('button', { name: '归档 会话一' }))
-    expect(onArchiveProjectChat).toHaveBeenCalledWith(k1, chat1)
   })
 
   it('有待更新在线设备时在设备栏右侧显示一键更新按钮，点击批量触发更新', () => {
@@ -444,7 +184,7 @@ describe('Sidebar：设备 → 项目', () => {
     expect(onDeviceUpdate).toHaveBeenCalledWith('d-2', '0.2.0')
   })
 
-  it('顶部 Tab 切换：在设备与任务间互斥切换并持久化，任务 Tab 按优先级排序且支持范围切换与键盘切 Tab', () => {
+  it('顶部 2-Tab 切换：在 Host 与任务间互斥切换并持久化，任务 Tab 按优先级排序且支持范围切换与键盘切 Tab', () => {
     window.localStorage.removeItem('starhive.v2.sidebarTab')
     window.localStorage.removeItem('starhive.v2.sidebarTaskScope')
 
@@ -513,7 +253,6 @@ describe('Sidebar：设备 → 项目', () => {
 
     const props = makeProps(d1, {
       devices: [d1, d2],
-      expanded: { 'd-1': true, 'd-2': true },
       groups: [
         makeGroups(d1, {
           groups: [{ key: k1, path: '/home/a/starhive', project: makeProject('d-1', '/home/a/starhive'), sessions: [] }],
@@ -531,30 +270,25 @@ describe('Sidebar：设备 → 项目', () => {
         `chat:${k1}\u0000t-done`,
         `chat:${k1}\u0000t-run`,
       ],
-      projectOpen: { [k1]: true, [k2]: true },
       onActivateProjectChat,
       onArchiveProjectChat,
     })
 
     const { unmount } = render(<Sidebar {...props} />)
-    const devicesTab = screen.getByRole('tab', { name: '设备' })
+    expect(screen.getAllByRole('tab')).toHaveLength(2)
+    const hostsTab = screen.getByRole('tab', { name: /^Host/ })
     const tasksTab = screen.getByRole('tab', { name: /任务/ })
-    expect(devicesTab).toHaveAttribute('aria-selected', 'true')
+    expect(hostsTab).toHaveAttribute('aria-selected', 'true')
     expect(tasksTab).toHaveAttribute('aria-selected', 'false')
 
-    // 设备 Tab 直接展示项目下的 Tasks · Worktree（无「已置顶」折叠），且不渲染任务队列。
-    const deviceTree = screen.getByRole('tree', { name: '设备' })
-    expect(within(deviceTree).getByText('普通主目录会话')).toBeInTheDocument()
-    expect(within(deviceTree).getByText('进行中任务')).toBeInTheDocument()
-    expect(within(deviceTree).queryByText('已置顶')).toBeNull()
+    const hostList = screen.getByTestId('sidebar-host-queue')
+    expect(within(hostList).getByText('hub-node')).toBeInTheDocument()
+    expect(within(hostList).getByText('dev-box')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '任务优先队列' })).toBeNull()
-    expect(screen.queryByRole('separator', { name: '调整任务区与设备区高度比例' })).toBeNull()
 
-    // 切到「任务」Tab 后持久化并仅展示任务优先队列。
     fireEvent.click(tasksTab)
     expect(window.localStorage.getItem('starhive.v2.sidebarTab')).toBe('tasks')
     expect(tasksTab).toHaveAttribute('aria-selected', 'true')
-    expect(screen.queryByRole('tree', { name: '设备' })).toBeNull()
 
     const queue = screen.getByRole('region', { name: '任务优先队列' })
     const items = within(queue).getAllByRole('listitem')
@@ -563,43 +297,42 @@ describe('Sidebar：设备 → 项目', () => {
     expect(items[1]).toHaveTextContent('已完成任务')
     expect(items[2]).toHaveTextContent('进行中任务')
 
-    // 快捷键 ⌥1..3 标在任务队列项上。
     expect(items[0]?.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)1$/)
     expect(items[1]?.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)2$/)
 
-    // 点击条目直接激活对应项目+Task；归档按钮不冒泡。
     fireEvent.click(items[0]!)
     expect(onActivateProjectChat).toHaveBeenCalledWith(k2, 't-wait')
     fireEvent.click(within(queue).getByRole('button', { name: '归档任务 提问待处理任务' }))
     expect(onArchiveProjectChat).toHaveBeenCalledWith(k2, tWait)
 
-    // 切换到「含会话」后普通主目录会话也纳入优先队列。
     expect(within(queue).queryByText('普通主目录会话')).toBeNull()
     fireEvent.click(within(queue).getByRole('button', { name: '含会话' }))
     expect(within(queue).getByText('普通主目录会话')).toBeInTheDocument()
 
-    // 重新挂载保持上次选中的「任务」Tab，且方向键可依次切经「Host」再回到「设备」Tab。
     unmount()
-    render(<Sidebar {...props} />)
+    const second = render(<Sidebar {...props} />)
     expect(screen.getByRole('tab', { name: /任务/ })).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(screen.getByRole('tablist', { name: '侧栏视图' }), { key: 'ArrowLeft' })
-    expect(screen.getByRole('tab', { name: /Host/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /^Host/ })).toHaveAttribute('aria-selected', 'true')
     expect(window.localStorage.getItem('starhive.v2.sidebarTab')).toBe('hosts')
-    fireEvent.keyDown(screen.getByRole('tablist', { name: '侧栏视图' }), { key: 'ArrowLeft' })
-    expect(screen.getByRole('tab', { name: '设备' })).toHaveAttribute('aria-selected', 'true')
-    expect(window.localStorage.getItem('starhive.v2.sidebarTab')).toBe('devices')
+
+    // 历史 localStorage 值 'devices' 自动兼容映射回 'hosts'
+    window.localStorage.setItem('starhive.v2.sidebarTab', 'devices')
+    second.unmount()
+    render(<Sidebar {...props} />)
+    expect(screen.getByRole('tab', { name: /^Host/ })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('任务 Tab 无任务时展示空态并支持一键跳回设备列表', () => {
+  it('任务 Tab 无任务时展示空态并支持一键跳回 Host 列表', () => {
     window.localStorage.removeItem('starhive.v2.sidebarTab')
     const d1 = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git', 'chat'] })
     render(<Sidebar {...makeProps(d1)} />)
 
     fireEvent.click(screen.getByRole('tab', { name: '任务' }))
     expect(screen.getByText('暂无进行中或待处理任务')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '前往设备列表新建任务' }))
-    expect(screen.getByRole('tab', { name: '设备' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('tree', { name: '设备' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '前往 Host 列表选择设备' }))
+    expect(screen.getByRole('tab', { name: /^Host/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('sidebar-host-queue')).toBeInTheDocument()
   })
 
   it('未读任务在「待查看 / 就绪」组显示亮核待命环并置顶，点击进入后清除未读；仅已合并任务展示绿色对号', () => {
@@ -706,7 +439,7 @@ describe('Sidebar：设备 → 项目', () => {
     expect(within(tasksTab).queryByText('1 新回复')).toBeNull()
   })
 
-  it('项目树中的普通 Session 后台产出新回复时同样展示亮核待命环，点击后切回静止空心环', () => {
+  it('任务队列「含会话」模式下普通 Session 后台产出新回复时展示亮核待命环，点击后切回静止空心环', () => {
     window.localStorage.clear()
     window.localStorage.setItem('starhive.chat.readSeq.s-unread', '2')
     window.localStorage.setItem('starhive.chat.readSeq.s-idle', '5')
@@ -743,6 +476,7 @@ describe('Sidebar：设备 → 项目', () => {
     render(
       <Sidebar
         {...makeProps(d1, {
+          sidebarTab: 'tasks',
           groups: [
             makeGroups(d1, {
               groups: [{ key: k1, path: '/home/a/starhive', project: makeProject('d-1', '/home/a/starhive'), sessions: [] }],
@@ -754,10 +488,10 @@ describe('Sidebar：设备 → 项目', () => {
       />,
     )
 
-    const deviceTree = screen.getByRole('tree', { name: '设备' })
-    fireEvent.click(within(deviceTree).getByRole('button', { name: '展开 starhive 会话' }))
-    const unreadRow = within(deviceTree).getByText('调研刚结束的普通会话').closest('.row') as HTMLElement
-    const idleRow = within(deviceTree).getByText('已读普通会话').closest('.row') as HTMLElement
+    const queue = screen.getByRole('region', { name: '任务优先队列' })
+    fireEvent.click(within(queue).getByRole('button', { name: '含会话' }))
+    const unreadRow = within(queue).getByText('调研刚结束的普通会话').closest('.row') as HTMLElement
+    const idleRow = within(queue).getByText('已读普通会话').closest('.row') as HTMLElement
 
     expect(unreadRow).toHaveClass('unread')
     expect(unreadRow.querySelector('.sst.ready.unread')).not.toBeNull()
@@ -771,7 +505,7 @@ describe('Sidebar：设备 → 项目', () => {
     expect(unreadRow.querySelector('.sst.ready')).not.toBeNull()
   })
 
-  it('设备行按设备类型与连接状态展示线性设备图标及角标', () => {
+  it('Host 设备卡片按设备类型与连接状态展示线性设备图标及角标', () => {
     const mac = makeDevice({
       deviceId: 'd-mac',
       hostname: 'dev-macbook-air.local',
@@ -793,21 +527,20 @@ describe('Sidebar：设备 → 项目', () => {
     const props = makeProps(mac, {
       devices: [mac, server, devBox],
       groups: [makeGroups(mac), makeGroups(server), makeGroups(devBox)],
-      expanded: {},
     })
     const { rerender } = render(<Sidebar {...props} />)
 
-    const macRow = screen.getByText('dev-macbook-air.local').closest('.row.dev') as HTMLElement
-    expect(macRow.querySelector('[data-device-icon="laptop"][data-device-status="online"]')).not.toBeNull()
+    const macCard = screen.getByTestId('host-queue-item-d-mac')
+    expect(macCard.querySelector('[data-device-icon="laptop"][data-device-status="online"]')).not.toBeNull()
 
-    const srvRow = screen.getByText('hub-node').closest('.row.dev') as HTMLElement
-    expect(srvRow.querySelector('[data-device-icon="server"][data-device-status="offline"]')).not.toBeNull()
+    const srvCard = screen.getByTestId('host-queue-item-d-srv')
+    expect(srvCard.querySelector('[data-device-icon="server"][data-device-status="offline"]')).not.toBeNull()
 
-    const devRow = screen.getByText('dev-workstation').closest('.row.dev') as HTMLElement
-    expect(devRow.querySelector('[data-device-icon="monitor"][data-device-status="online"]')).not.toBeNull()
+    const devCard = screen.getByTestId('host-queue-item-d-dev')
+    expect(devCard.querySelector('[data-device-icon="monitor"][data-device-status="online"]')).not.toBeNull()
 
     rerender(<Sidebar {...props} connection="reconnecting" />)
-    expect(macRow.querySelector('[data-device-icon="laptop"][data-device-status="idle"]')).not.toBeNull()
+    expect(macCard.querySelector('[data-device-icon="laptop"][data-device-status="idle"]')).not.toBeNull()
   })
 
   it('任务优先队列支持跨项目 Subtask 分层展示、折叠/展开持久化、点击跳转与归档', () => {
@@ -1145,7 +878,7 @@ describe('Sidebar：设备 → 项目', () => {
     expect(onActivateProjectChat).toHaveBeenCalledWith(kTank, 't-sub-tank')
   })
 
-  it('侧栏设备/任务双面板常驻挂载并用 hidden 切换，保持滚动位置', () => {
+  it('侧栏 Host/任务双面板常驻挂载并用 hidden 切换，保持滚动位置', () => {
     window.localStorage.clear()
     const d1 = makeDevice({ deviceId: 'd-1', hostname: 'hub-node', caps: ['fs', 'git', 'chat'] })
     const k1 = projectKey('d-1', '/work/demo')
@@ -1157,39 +890,41 @@ describe('Sidebar：设备 → 项目', () => {
               groups: [{ key: k1, path: '/work/demo', project: makeProject('d-1', '/work/demo'), sessions: [] }],
             }),
           ],
-          onStartTaskDraft: vi.fn(),
         })}
       />,
     )
 
-    const devicesPanel = container.querySelector('#sidebar-panel-devices') as HTMLDivElement
+    const hostsPanel = container.querySelector('#sidebar-panel-hosts') as HTMLDivElement
     const tasksPanel = container.querySelector('#sidebar-panel-tasks') as HTMLDivElement
-    expect(devicesPanel).not.toBeNull()
+    expect(hostsPanel).not.toBeNull()
     expect(tasksPanel).not.toBeNull()
-    expect(devicesPanel.hidden).toBe(false)
+    expect(hostsPanel.hidden).toBe(false)
     expect(tasksPanel.hidden).toBe(true)
 
-    // 切到任务 Tab 后，设备面板 DOM 实例未被卸载且保持滚动位置
-    devicesPanel.scrollTop = 120
+    hostsPanel.scrollTop = 120
     fireEvent.click(screen.getByRole('tab', { name: '任务' }))
-    expect(devicesPanel.hidden).toBe(true)
+    expect(hostsPanel.hidden).toBe(true)
     expect(tasksPanel.hidden).toBe(false)
-    expect(container.querySelector('#sidebar-panel-devices')).toBe(devicesPanel)
-    expect(devicesPanel.scrollTop).toBe(120)
+    expect(container.querySelector('#sidebar-panel-hosts')).toBe(hostsPanel)
+    expect(hostsPanel.scrollTop).toBe(120)
   })
 
-  it('Host 独立 Tab 按紧急度分组展示，且设备 Tab 移除项目级 Host 子行并支持一键前往本机 Host 聚焦项目', () => {
+  it('Host Tab 按紧急度置顶展示待拍板设备，且全部设备均直接可见并支持一键进入总控', () => {
     window.localStorage.clear()
     const d1 = makeDevice({
       deviceId: 'd-1',
       hostname: 'alpha-box',
       caps: ['fs', 'git', 'chat'],
     })
+    const d2 = makeDevice({
+      deviceId: 'd-2',
+      hostname: 'idle-box',
+      caps: ['fs', 'git', 'chat'],
+    })
     const projA = makeProject('d-1', '/work/starhive')
     const projB = makeProject('d-1', '/work/docs')
     const keyA = projectKey('d-1', projA.path)
     const keyB = projectKey('d-1', projB.path)
-    const onActivateProject = vi.fn()
     const onActivateDevice = vi.fn()
 
     const baseCompression = {
@@ -1226,6 +961,7 @@ describe('Sidebar：设备 → 项目', () => {
     render(
       <Sidebar
         {...makeProps(d1, {
+          devices: [d1, d2],
           groups: [
             makeGroups(d1, {
               groups: [
@@ -1233,34 +969,30 @@ describe('Sidebar：设备 → 项目', () => {
                 { key: keyB, path: projB.path, project: projB, sessions: [] },
               ],
             }),
+            makeGroups(d2),
           ],
           hostAgentsByDevice,
-          onActivateProject,
           onActivateDevice,
           active: { type: 'project', key: keyA },
         })}
       />,
     )
 
-    // 1. 设备 Tab 下不再出现项目级独立 Host Agent 子行，而是在项目行提供「前往本机 Host（聚焦本项目）」入口
-    expect(screen.queryByTestId(`sidebar-project-host-${keyA}`)).toBeNull()
-    const openHostBtnA = screen.getByTestId(`sidebar-project-open-host-${keyA}`)
-    fireEvent.click(openHostBtnA)
-    expect(onActivateDevice).toHaveBeenCalledWith('d-1', '/work/starhive')
-
-    // 2. 切到 Host Tab，应看到单机单卡及待拍板/待确认/提案角标
-    const hostTab = screen.getByRole('tab', { name: /Host/ })
+    const hostTab = screen.getByRole('tab', { name: /^Host/ })
+    expect(hostTab).toHaveAttribute('aria-selected', 'true')
     expect(hostTab).toHaveTextContent('1')
-    fireEvent.click(hostTab)
 
-    const queue = screen.getByRole('region', { name: 'Host Agent 调度队列' })
+    const queue = screen.getByRole('region', { name: 'Host 与设备列表' })
     expect(within(queue).getByText('需拍板与审阅')).toBeInTheDocument()
     expect(within(queue).getByText('2 待拍板')).toBeInTheDocument()
     expect(within(queue).getByText('1 待确认')).toBeInTheDocument()
     expect(within(queue).getByText('1 提案')).toBeInTheDocument()
+    expect(within(queue).getByText('2 项目')).toBeInTheDocument()
     expect(within(queue).getByText('等待你审批「部署变更」与提案「清理过期索引」')).toBeInTheDocument()
 
-    // 点击设备总控卡片触发 onActivateDevice
+    expect(within(queue).getByText('其余设备')).toBeInTheDocument()
+    expect(within(queue).getByText('idle-box')).toBeInTheDocument()
+
     fireEvent.click(within(queue).getByText('alpha-box'))
     expect(onActivateDevice).toHaveBeenCalledWith('d-1')
   })

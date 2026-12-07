@@ -18,6 +18,12 @@ export interface HostQueueItem {
   name: string
   duplicateName: boolean
   summary: HostAgentSummary
+  /** 该条目是否来自 broker 下发的真实 HostAgentSummary（离线或旧版本设备为 false）。 */
+  hasSummary: boolean
+  /** 设备托管项目总数（设备级条目有值）。 */
+  projectCount: number
+  /** 设备游离终端会话数（设备级条目有值）。 */
+  looseCount: number
   bucket: HostQueueBucket
   unread: boolean
   needsDecision: boolean
@@ -143,7 +149,34 @@ const BUCKET_RANK: Record<HostQueueBucket, number> = {
   idle: 3,
 }
 
-/** 汇总所有设备与托管项目的 Host Agent，按紧迫度分区供侧栏 Host Tab 与设备树内联徽标复用。 */
+const FALLBACK_COMPRESSION = {
+  estimatedTokens: 0,
+  softBudgetTokens: 80000,
+  hardBudgetTokens: 120000,
+  compressedSpans: 0,
+  prunedToolResults: 0,
+  archiveDigestCount: 0,
+  memoryBytes: 0,
+} as const
+
+function buildFallbackDeviceSummary(device: DeviceSummary): HostAgentSummary {
+  return {
+    hostId: 'device',
+    scope: { kind: 'device' },
+    title: device.hostname,
+    turnState: 'idle',
+    modelSelection: {},
+    lastSeq: 0,
+    pendingDecisionsCount: 0,
+    pendingProposalsCount: 0,
+    activeTasksCount: 0,
+    enabledCronsCount: 0,
+    compression: FALLBACK_COMPRESSION,
+    updatedAt: device.lastSeenAt ?? '',
+  }
+}
+
+/** 汇总全量设备与 Host Agent 摘要，按紧迫度分区供侧栏 Host Tab 展示（离线/旧版本设备永不丢失）。 */
 export function selectSidebarHostQueue(options: {
   groups: readonly DeviceGroups[]
   hostAgentsByDevice?: Record<string, HostAgentSummary[]>
@@ -161,21 +194,6 @@ export function selectSidebarHostQueue(options: {
 
   const byDeviceId: Record<string, HostQueueItem> = {}
   const byProjectKey: Record<string, HostQueueItem> = {}
-  if (hostAgentsByDevice === undefined) {
-    return {
-      items: [],
-      sections: [],
-      idleItems: [],
-      byDeviceId,
-      byProjectKey,
-      actionCount: 0,
-      respondCount: 0,
-      attentionCount: 0,
-      unreadCount: 0,
-      runningCount: 0,
-      totalCount: 0,
-    }
-  }
 
   const projectNameCounts = new Map<string, number>()
   const managedProjectsByDevice = new Map<string, Set<string>>()
@@ -195,10 +213,17 @@ export function selectSidebarHostQueue(options: {
   for (const group of groups) {
     const device = group.device
     const offline = device.status !== 'online'
-    const agents = hostAgentsByDevice[device.deviceId] ?? []
+    const rawAgents = hostAgentsByDevice?.[device.deviceId] ?? []
     const managedSet = managedProjectsByDevice.get(device.deviceId) ?? new Set<string>()
+    const hasDeviceSummary = rawAgents.some(a => a.scope.kind === 'device')
+    const entries: Array<{ summary: HostAgentSummary; hasSummary: boolean }> = rawAgents.map(
+      summary => ({ summary, hasSummary: true }),
+    )
+    if (!hasDeviceSummary) {
+      entries.push({ summary: buildFallbackDeviceSummary(device), hasSummary: false })
+    }
 
-    for (const summary of agents) {
+    for (const { summary, hasSummary } of entries) {
       let pKey: string | undefined
       let pPath: string | undefined
       let name = device.hostname
@@ -228,6 +253,7 @@ export function selectSidebarHostQueue(options: {
       const unread =
         !offline &&
         !selected &&
+        hasSummary &&
         summary.lastSeq > 0 &&
         seenSeq !== null &&
         summary.lastSeq > seenSeq
@@ -254,7 +280,7 @@ export function selectSidebarHostQueue(options: {
         subRank = isRunning ? 0 : summary.activeTasksCount > 0 ? 1 : 2
       } else {
         bucket = 'idle'
-        subRank = offline ? 2 : summary.lastSeq > 0 ? 0 : 1
+        subRank = offline ? 2 : hasSummary && summary.lastSeq > 0 ? 0 : 1
       }
 
       const item: HostQueueItem = {
@@ -269,6 +295,9 @@ export function selectSidebarHostQueue(options: {
         name,
         duplicateName,
         summary,
+        hasSummary,
+        projectCount: isProject ? 0 : group.groups.length,
+        looseCount: isProject ? 0 : group.loose.length,
         bucket,
         unread,
         needsDecision,

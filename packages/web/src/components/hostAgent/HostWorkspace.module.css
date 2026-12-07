@@ -844,6 +844,227 @@
     margin-top: 2px;
   }
 
+  .overviewNotice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--warnbd);
+    background: var(--warnbg);
+    color: var(--warn);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .projSecHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .projEmpty {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px dashed var(--line-strong);
+    background: var(--card);
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .projMatrix {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 10px;
+  }
+
+  .projCard {
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--card);
+    padding: 10px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+    transition: border-color 0.12s ease;
+  }
+
+  .projCard:hover {
+    border-color: var(--line-strong);
+  }
+
+  .projCardFocused {
+    border-color: var(--pri);
+    box-shadow: inset 0 0 0 1px var(--pri);
+  }
+
+  .projCardTop {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .projCardTitleWrap {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .projCardName {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+    min-width: 0;
+  }
+
+  .projCardName > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .projCardPath {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--faint);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .projCardRight {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+  }
+
+  .projCardStats {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .projCardActs {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+    flex-wrap: wrap;
+  }
+
+  .suggestionList {
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .suggestionRow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px dashed var(--line-strong);
+    background: var(--card);
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .suggestionText {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .looseToggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .looseToggle:hover {
+    color: var(--text);
+  }
+
+  .looseList {
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .looseRow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 9px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--card);
+    color: var(--text);
+    font-size: 12px;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .looseRow:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--hover);
+  }
+
+  .looseRow:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .looseName {
+    font-weight: 550;
+    flex: none;
+  }
+
+  .looseCwd {
+    margin-left: auto;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--faint);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .hiddenPane {
     display: none;
   }

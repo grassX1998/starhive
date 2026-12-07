@@ -160,4 +160,39 @@ describe('selectSidebarHostQueue', () => {
     expect(result.byDeviceId['d-2']?.needsConfirmation).toBe(true)
     expect(result.actionCount).toBe(1)
   })
+
+  it('无 Host 摘要的离线或老版本设备自动生成设备兜底项并保留托管项目数，且在线排在离线之前', () => {
+    const online = makeDevice({ deviceId: 'd-on', hostname: 'box-on', status: 'online' })
+    const offline = makeDevice({ deviceId: 'd-off', hostname: 'box-off', status: 'offline' })
+    const result = selectSidebarHostQueue({
+      groups: [
+        {
+          device: offline,
+          loose: [],
+          suggestions: [],
+          groups: [
+            {
+              key: projectKey('d-off', '/srv/a'),
+              path: '/srv/a',
+              project: { deviceId: 'd-off', path: '/srv/a', addedAt: '2026-12-01T00:00:00.000Z' },
+              sessions: [],
+            },
+          ],
+        },
+        {
+          device: online,
+          loose: [],
+          suggestions: [],
+          groups: [],
+        },
+      ],
+      active: null,
+    })
+
+    expect(result.totalCount).toBe(2)
+    expect(result.idleItems.map(item => item.deviceId)).toEqual(['d-on', 'd-off'])
+    expect(result.byDeviceId['d-off']?.hasSummary).toBe(false)
+    expect(result.byDeviceId['d-off']?.projectCount).toBe(1)
+    expect(result.byDeviceId['d-off']?.offline).toBe(true)
+  })
 })

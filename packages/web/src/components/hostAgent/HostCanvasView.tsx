@@ -5,6 +5,7 @@ import {
   type CronJob,
   type CronJobUpsertInput,
   type CronRunRecord,
+  type DeviceSummary,
   type EngineName,
   type HostAgentPendingDecision,
   type HostAgentProjectOverview,
@@ -22,28 +23,33 @@ import { MarkdownView } from '../chat/MarkdownView'
 import { CronPanel } from './CronPanel'
 import { decisionKeyOf } from './DecisionDeck'
 import { HostCanvasTaskPreview } from './HostCanvasTaskPreview'
+import {
+  HostOverviewPanel,
+  type HostCanvasTabId,
+  type HostDeviceOperations,
+} from './HostOverviewPanel'
 import styles from './HostWorkspace.module.css'
 
-export type HostCanvasTabId =
-  | 'overview'
-  | 'memory'
-  | 'crons'
-  | `proposal:${string}`
-  | `task:${string}`
+export type { HostCanvasTabId }
 
 export interface HostCanvasViewProps {
   projectName: string
   deviceId: string
+  device?: DeviceSummary
   deviceHome?: string
   connection: UiConnection | null
   connectionOpen: boolean
   deviceOnline: boolean
+  unsupported?: boolean
+  deviceOps?: HostDeviceOperations
   deviceChats?: readonly ChatSummary[]
   scope: HostAgentScope
   managedProjects?: readonly string[]
   projectOverviews?: readonly HostAgentProjectOverview[]
   focusedProjectPath?: string | null
   onSelectProjectFilter?: (projectPath: string | null) => void
+  onEnterProject?: (projectPath: string) => void
+  onOpenUpdates?: () => void
   activeTab: HostCanvasTabId
   tasks: readonly HostAgentTaskDigest[]
   decisions: readonly HostAgentPendingDecision[]
@@ -483,108 +489,31 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
     }
 
     // 默认：设备态势总览
-    const overviews = props.projectOverviews ?? []
     return (
-      <div className={styles.docShell} data-testid="host-canvas-overview">
-        <div className={styles.docHead}>
-          <div>
-            <h2 className={styles.docTitle}>{props.projectName} · 设备态势总览</h2>
-            <div className={styles.docSub}>
-              <span>一屏统筹本机全部托管项目、并行子任务、待确认回复与自动化巡检提案</span>
-            </div>
-          </div>
-        </div>
-
-        <div className={styles.overviewGrid}>
-          <div className={styles.docSec}>
-            <h4 className={styles.docSecTitle}>待确认 / 阻塞</h4>
-            <div
-              className={`${styles.overviewBig} ${props.decisions.length + pendingConfirmations.length > 0 ? styles.kpiWarn : ''}`}
-            >
-              {Math.max(props.decisions.length, pendingConfirmations.length)}
-            </div>
-            <div className={styles.overviewHint}>可在左侧锚点条或总控面板一键回复</div>
-          </div>
-          <div className={styles.docSec}>
-            <h4 className={styles.docSecTitle}>待审自动化提案</h4>
-            <div className={styles.overviewBig}>{pendingProposals.length}</div>
-            <div className={styles.overviewHint}>点选提案可在此展开完整 Markdown 方案</div>
-          </div>
-          <div className={styles.docSec}>
-            <h4 className={styles.docSecTitle}>启用中的巡检</h4>
-            <div className={`${styles.overviewBig} ${enabledCrons > 0 ? styles.kpiOk : ''}`}>
-              {enabledCrons}
-            </div>
-            <div className={styles.overviewHint}>覆盖本机与各托管项目，提案先行</div>
-          </div>
-        </div>
-
-        {overviews.length > 0 ? (
-          <div className={styles.docSec}>
-            <h4 className={styles.docSecTitle}>托管项目健康矩阵（{overviews.length}）</h4>
-            <div className={styles.overviewGrid}>
-              {overviews.map(item => {
-                const isFocused =
-                  props.focusedProjectPath !== undefined &&
-                  props.focusedProjectPath !== null &&
-                  props.focusedProjectPath.replace(/[\\/]+$/, '') ===
-                    item.projectPath.replace(/[\\/]+$/, '')
-                return (
-                  <button
-                    key={item.projectPath}
-                    type="button"
-                    className={`${styles.kpi} ${isFocused ? styles.kpiOn : ''}`}
-                    style={{ alignItems: 'flex-start', padding: '10px 12px', textAlign: 'left', minWidth: 0 }}
-                    onClick={() =>
-                      props.onSelectProjectFilter?.(isFocused ? null : item.projectPath)
-                    }
-                  >
-                    <strong style={{ fontSize: 12.5, color: 'var(--text)', wordBreak: 'break-word' }}>
-                      {basename(item.projectPath)}
-                    </strong>
-                    <span className={styles.overviewHint}>
-                      任务 {item.activeTasks} · 待确认 {item.unconfirmedTasks ?? item.blockedDecisions} · 提案{' '}
-                      {item.pendingProposals} · 巡检 {item.enabledCrons}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        ) : null}
-
-        <div className={styles.docSec}>
-          <h4 className={styles.docSecTitle}>快捷入口</h4>
-          <div className={styles.actionRow} style={{ marginTop: 6 }}>
-            {pendingProposals[0] !== undefined ? (
-              <button
-                type="button"
-                className={`${styles.btn} ${styles.btnPri}`}
-                onClick={() => props.onSelectTab(`proposal:${pendingProposals[0]!.id}`)}
-              >
-                审阅最新提案
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className={styles.btn}
-              onClick={() => props.onSelectTab('memory')}
-            >
-              编辑分层长期记忆
-            </button>
-            <button
-              type="button"
-              className={styles.btn}
-              onClick={() => {
-                props.onOpenGovernance()
-                props.onSelectTab('crons')
-              }}
-            >
-              配置定时巡检与上下文压缩
-            </button>
-          </div>
-        </div>
-      </div>
+      <HostOverviewPanel
+        projectName={props.projectName}
+        deviceId={props.deviceId}
+        {...(props.device !== undefined ? { device: props.device } : {})}
+        {...(props.deviceHome !== undefined ? { deviceHome: props.deviceHome } : {})}
+        deviceOnline={props.deviceOnline}
+        {...(props.unsupported !== undefined ? { unsupported: props.unsupported } : {})}
+        scope={props.scope}
+        {...(props.managedProjects !== undefined ? { managedProjects: props.managedProjects } : {})}
+        {...(props.projectOverviews !== undefined ? { projectOverviews: props.projectOverviews } : {})}
+        {...(props.focusedProjectPath !== undefined ? { focusedProjectPath: props.focusedProjectPath } : {})}
+        decisions={props.decisions}
+        pendingConfirmations={pendingConfirmations}
+        pendingProposals={pendingProposals}
+        enabledCrons={enabledCrons}
+        {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
+        {...(props.onSelectProjectFilter !== undefined
+          ? { onSelectProjectFilter: props.onSelectProjectFilter }
+          : {})}
+        {...(props.onEnterProject !== undefined ? { onEnterProject: props.onEnterProject } : {})}
+        onSelectTab={props.onSelectTab}
+        onOpenGovernance={props.onOpenGovernance}
+        {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
+      />
     )
   }
 

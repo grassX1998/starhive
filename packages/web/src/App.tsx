@@ -43,7 +43,6 @@ import { initialAppState, reducer, type ToastTone } from './state/appState'
 import {
   readAckedUpdates,
   readProjectHints,
-  readProjectOpen,
   writeAckedUpdates,
 } from './state/persistence'
 import { collectWorktreePaths, stripWorktreeSessionsFromGroups } from './state/projects'
@@ -256,14 +255,14 @@ export function App(props: AppProps): ReactNode {
     [createLoginTerminalHelper, ops.createSession],
   )
 
-  const toggleDevice = (deviceId: string): void => {
-    const opening = stateRef.current.expanded[deviceId] !== true
-    dispatch({ type: 'toggle-device', deviceId })
-    if (opening) {
+  const handleActivateDevice = useCallback(
+    (deviceId: string, focusProjectPath?: string): void => {
+      activateDevice(deviceId, focusProjectPath)
       const device = wsRef.current.devices.find(item => item.deviceId === deviceId)
       if (device !== undefined) void refreshSessions(device, true)
-    }
-  }
+    },
+    [activateDevice, refreshSessions],
+  )
 
   const gatewayLatest = state.gatewayInfo?.updateAvailable?.version
 
@@ -312,7 +311,6 @@ export function App(props: AppProps): ReactNode {
     showToast,
   })
 
-  const [projectOpen, setProjectOpen] = useState<Record<string, boolean>>(() => readProjectOpen())
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(() => readSidebarTab())
   const [taskQueueScope, setTaskQueueScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
   const {
@@ -336,7 +334,6 @@ export function App(props: AppProps): ReactNode {
     projectChatsByKey,
     chatsByDevice,
     loadedChatDevices,
-    projectOpen,
     sidebarTab,
     taskQueueScope,
     terminalRuntime,
@@ -404,13 +401,21 @@ export function App(props: AppProps): ReactNode {
     onLogout: logout,
   })
   if (gated !== null) return gated
+  const openSettingsGeneral = (): void => openSettings('general')
+  const openSettingsUpdates = (): void => openSettings('updates')
+  const openAgentDefault = (): void => openAgentConfig()
+  const openNetworkDefault = (): void => openNetworkPolicy()
+  const openMoreSessionOptions = (deviceId: string): void =>
+    dispatch({ type: 'modal', modal: { type: 'new-session', deviceId } })
+  const openProjectSettings = (key: string): void =>
+    dispatch({ type: 'modal', modal: { type: 'project-scm', key } })
   const openAddDevice = (): void => {
-    if (!canWrite) {
-      showToast('正在重新连接，稍候…')
-      return
-    }
+    if (!canWrite) { showToast('正在重新连接，稍候…'); return }
     dispatch({ type: 'modal', modal: { type: 'add-device' } })
   }
+  const openDeviceInfo = (deviceId: string): void => dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })
+  const openProject = (key: string): void => { chatActions.dismissTaskDraft(key); activateProject(key) }
+  const openRunCommand = (deviceId: string): void => { dispatch({ type: 'exec-device', deviceId }); dispatch({ type: 'panel', open: true }) }
 
   return (
     <>
@@ -418,7 +423,6 @@ export function App(props: AppProps): ReactNode {
         <Sidebar
           devices={ws.devices}
           groups={groupsCache}
-          expanded={state.expanded}
           newDeviceIds={state.newDeviceIds}
           updates={state.updates}
           ackedUpdates={state.ackedUpdates}
@@ -427,51 +431,35 @@ export function App(props: AppProps): ReactNode {
           now={clock}
           canWrite={canWrite}
           active={ws.active}
-          projectMarks={projectMarksByKey}
           projectChats={projectChatsByKey}
           deviceChats={chatsByDevice}
           hostAgentsByDevice={hostAgentsByDevice}
           loadedChatDevices={loadedChatDevices}
           workspaces={ws.workspaces}
-          projectOrder={projectOrder}
           sessionOrder={sessionOrder}
-          projectOpen={projectOpen}
-          onProjectOpenChange={setProjectOpen}
           sidebarTab={sidebarTab}
           onSidebarTabChange={setSidebarTab}
           taskQueueScope={taskQueueScope}
           onTaskQueueScopeChange={setTaskQueueScope}
-          hints={hints}
           orphans={selectOrphanWorkspaces(ws).map(orphan => ({
             key: orphan.key,
             scene: orphan.workspace,
           }))}
-          onToggleDevice={toggleDevice}
-          onActivateDevice={activateDevice}
-          onActivateProject={key => {
-            chatActions.dismissTaskDraft(key)
-            activateProject(key)
-          }}
+          onActivateDevice={handleActivateDevice}
+          onActivateProject={openProject}
           onActivateProjectChat={chatActions.openProjectChat}
-          onStartTaskDraft={chatActions.handleStartTaskDraft}
           onArchiveProjectChat={chatActions.handleArchiveProjectChat}
-          onActivateLoose={activateLoose}
-          onOpenFolder={deviceId => openFolderDialog(deviceId)}
-          onAddProject={(deviceId, path) => ops.addProject(deviceId, path)}
-          onDismissSuggestion={dismissSuggestion}
-          onProjectMenu={projectMenu}
-          onDeviceInfo={deviceId =>
-            dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })
-          }
+          onOpenFolder={openFolderDialog}
+          onDeviceInfo={openDeviceInfo}
           onDeviceMenu={deviceMenu}
-          onDeviceUpdate={(deviceId, version) => ops.deviceUpdate(deviceId, version)}
+          onDeviceUpdate={ops.deviceUpdate}
           onClearNew={deviceId => dispatch({ type: 'clear-new', deviceId })}
           onAddDevice={openAddDevice}
-          onSettings={() => openSettings('general')}
-          onAgentConfig={() => openAgentConfig()}
-          onNetworkPolicy={() => openNetworkPolicy()}
+          onSettings={openSettingsGeneral}
+          onAgentConfig={openAgentDefault}
+          onNetworkPolicy={openNetworkDefault}
           onPalette={openPalette}
-          onUnsupported={message => showToast(message)}
+          onUnsupported={showToast}
         />
 
         <AppMainContent
@@ -502,35 +490,44 @@ export function App(props: AppProps): ReactNode {
           onDirtyChange={handleDirtyChange}
           onRegisterEditorGuard={registerEditorGuard}
           onToast={showToast}
-          onCreateProjectShell={(deviceId, path, kind, key) => {
-            void ops.createProjectShell(deviceId, path, kind, key)
-          }}
+          onCreateProjectShell={(deviceId, path, kind, key) => { void ops.createProjectShell(deviceId, path, kind, key) }}
           onReconnectTerminal={key => connectionRef.current?.reopenTerminal(key)}
           onShellMenu={shellMenu}
           onShowSidebar={() => dispatch({ type: 'sidebar', visible: true })}
-          onAddProject={(deviceId, path) => ops.addProject(deviceId, path)}
+          onAddProject={ops.addProject}
           onOpenSessionAnywhere={ops.openSessionAnywhere}
           onCreateFromEmpty={createFromEmpty}
           onAddDevice={openAddDevice}
-          onMoreSessionOptions={deviceId =>
-            dispatch({ type: 'modal', modal: { type: 'new-session', deviceId } })
-          }
-          onDeviceUpdate={(deviceId, version) => ops.deviceUpdate(deviceId, version)}
-          onOpenUpdates={() => openSettings('updates')}
+          onMoreSessionOptions={openMoreSessionOptions}
+          onDeviceUpdate={ops.deviceUpdate}
+          onOpenUpdates={openSettingsUpdates}
           onOpenEngineSettings={openAgentConfig}
-          onOpenProjectSettings={key => dispatch({ type: 'modal', modal: { type: 'project-scm', key } })}
+          onOpenProjectSettings={openProjectSettings}
           onOpenLoginTerminal={handleOpenLoginTerminal}
           draftRequests={chatActions.taskDraftRequests}
           onDraftDismiss={chatActions.dismissTaskDraft}
           onArchiveChat={chatActions.handleArchiveProjectChat}
           onOpenProjectChat={chatActions.openProjectChat}
-          onOpenDeviceHost={activateDevice}
+          onOpenDeviceHost={handleActivateDevice}
           onOpenProjectFile={(projectKey, filePath) => {
             activateProject(projectKey, { keepActiveChat: true })
             patchProject(projectKey, { activeFile: filePath })
           }}
-          onActivateProject={activateProject}
+          onActivateProject={openProject}
           onChatListChanged={refreshDeviceChats}
+          now={clock}
+          availableVersionFor={availableVersionFor}
+          projectMarks={projectMarksByKey}
+          hints={hints}
+          onOpenFolder={openFolderDialog}
+          onDismissSuggestion={dismissSuggestion}
+          onStartTaskDraft={chatActions.handleStartTaskDraft}
+          onProjectMenu={projectMenu}
+          onDeviceInfo={openDeviceInfo}
+          onNewSession={ops.newSession}
+          onRunCommand={openRunCommand}
+          onActivateLoose={activateLoose}
+          onUnsupported={showToast}
           onReportChatTasks={reportChatTasks}
           onCloseExecPanel={() => dispatch({ type: 'panel', open: false })}
           onSelectExec={id => dispatch({ type: 'exec-select', id })}
@@ -571,14 +568,14 @@ export function App(props: AppProps): ReactNode {
               onActivateProject={activateProject}
               onOpenSession={ops.openSessionAnywhere}
               onQuickCreate={ops.quickCreate}
-              onOpenFolder={deviceId => openFolderDialog(deviceId)}
+              onOpenFolder={openFolderDialog}
               onRunPanel={togglePanel}
               onAddDevice={openAddDevice}
               onSettings={openSettings}
               onAgentConfig={() => openAgentConfig()}
               onToggleSidebar={() => dispatch({ type: 'sidebar', visible: !state.sidebar })}
               onLogout={logout}
-              onDeviceInfo={deviceId => dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })}
+              onDeviceInfo={openDeviceInfo}
               onRenameDevice={deviceId => dispatch({ type: 'modal', modal: { type: 'rename-device', deviceId } })}
             />
           </Suspense>

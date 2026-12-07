@@ -1,6 +1,7 @@
 import type {
   ChatApprovalDecision,
   ChatSummary,
+  DeviceSummary,
   EngineName,
   HostAgentReplyContext,
   HostAgentScope,
@@ -16,6 +17,7 @@ import { loadChatImagePreview } from '../chat/chatImages'
 import { HostCanvasView, type HostCanvasTabId } from './HostCanvasView'
 import { HostControlPanel } from './HostControlPanel'
 import { HostGovernancePanel } from './HostGovernancePanel'
+import type { HostDeviceOperations } from './HostOverviewPanel'
 import styles from './HostWorkspace.module.css'
 import type { HostAgentSessionState } from './useHostAgentSession'
 
@@ -24,12 +26,16 @@ export type HostSideTab = 'control' | 'governance' | 'files' | 'scm'
 export interface HostWorkspaceRightPaneProps {
   projectName: string
   deviceId: string
+  device?: DeviceSummary
   deviceHome?: string
+  deviceOps?: HostDeviceOperations
   scope: HostAgentScope
   managedProjects?: readonly string[]
   deviceChats?: readonly ChatSummary[]
   focusedProjectPath?: string | null
   onFocusedProjectChange?: (projectPath: string | null) => void
+  onEnterProject?: (projectPath: string) => void
+  onOpenUpdates?: () => void
   connection: UiConnection | null
   connectionOpen?: boolean
   deviceOnline?: boolean
@@ -346,10 +352,13 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
           <HostCanvasView
             projectName={props.projectName}
             deviceId={props.deviceId}
+            {...(props.device !== undefined ? { device: props.device } : {})}
             {...(props.deviceHome !== undefined ? { deviceHome: props.deviceHome } : {})}
             connection={conn}
             connectionOpen={props.connectionOpen ?? props.ready}
             deviceOnline={props.deviceOnline ?? props.ready}
+            unsupported={state.unsupported}
+            {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
             {...(props.deviceChats !== undefined ? { deviceChats: props.deviceChats } : {})}
             scope={props.scope}
             {...(props.managedProjects !== undefined
@@ -364,6 +373,8 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
             {...(props.onFocusedProjectChange !== undefined
               ? { onSelectProjectFilter: props.onFocusedProjectChange }
               : {})}
+            {...(props.onEnterProject !== undefined ? { onEnterProject: props.onEnterProject } : {})}
+            {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
             activeTab={props.canvasTab}
             tasks={tasks}
             decisions={decisions}
