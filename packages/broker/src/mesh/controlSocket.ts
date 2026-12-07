@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 
 import { silentLogger, type Logger } from '../log.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
+import { restrictFileToCurrentUser } from '../shared/winAcl.js'
 
 export type ControlAction =
   | 'peer.status'
@@ -18,6 +19,7 @@ export type ControlAction =
   | 'workspace.members'
   | 'workspace.approve'
   | 'workspace.revoke'
+  | 'workspace.exportMember'
 
 export interface ControlRequest {
   id: string
@@ -112,6 +114,7 @@ export class LocalControlServer {
   private authToken: string | null = null
   private wroteEndpointFile = false
   private server: Server | null = null
+  private readonly sockets = new Set<Socket>()
 
   constructor(options: {
     root: string
@@ -172,6 +175,7 @@ export class LocalControlServer {
             { endpoint: this.socketPath, token: this.authToken },
             0o600,
           )
+          restrictFileToCurrentUser(this.endpointFile)
           this.wroteEndpointFile = true
         }
         this.server = server
@@ -181,6 +185,14 @@ export class LocalControlServer {
   }
 
   async close(): Promise<void> {
+    for (const sock of this.sockets) {
+      try {
+        sock.destroy()
+      } catch {
+        // ignore
+      }
+    }
+    this.sockets.clear()
     const server = this.server
     this.server = null
     if (server !== null) {
@@ -207,6 +219,11 @@ export class LocalControlServer {
   }
 
   private handleConnection(socket: Socket): void {
+    this.sockets.add(socket)
+    const untrack = (): void => {
+      this.sockets.delete(socket)
+    }
+    socket.on('close', untrack)
     let buffer = ''
     socket.setEncoding('utf8')
     socket.on('data', chunk => {
@@ -224,6 +241,7 @@ export class LocalControlServer {
       }
     })
     socket.on('error', error => {
+      this.sockets.delete(socket)
       this.logger.debug(`control socket error: ${String(error)}`)
     })
   }

@@ -10,6 +10,7 @@ vi.mock('node:child_process', () => ({
 
 import {
   isOurChild,
+  killGroup,
   matchesWindowsChildCommandLine,
   readChildIdentity,
   resetProcessControlCacheForTests,
@@ -104,5 +105,28 @@ describe('processControl Windows bootId 缓存、合并查询与路径边界校�
       .mockReturnValueOnce(`"${root}-other\\runtime\\node.exe" "${root}-other\\current\\main.mjs"`)
     expect(isOurChild(100, root)).toBe(true)
     expect(isOurChild(101, root)).toBe(false)
+  })
+
+  it('Windows killGroup ignores SIGHUP, uses non-forced taskkill for SIGTERM, and forces /F only for SIGKILL', () => {
+    process.env.STARHIVE_LAUNCHER_PROC_PLATFORM = 'win32'
+
+    killGroup(4321, 'SIGHUP', execFileSyncMock)
+    expect(execFileSyncMock).not.toHaveBeenCalled()
+
+    killGroup(4321, 'SIGTERM', execFileSyncMock)
+    expect(execFileSyncMock).toHaveBeenCalledTimes(1)
+    expect(execFileSyncMock).toHaveBeenLastCalledWith(
+      'taskkill',
+      ['/PID', '4321', '/T'],
+      expect.objectContaining({ stdio: 'ignore', windowsHide: true }),
+    )
+
+    killGroup(4321, 'SIGKILL', execFileSyncMock)
+    expect(execFileSyncMock).toHaveBeenCalledTimes(2)
+    expect(execFileSyncMock).toHaveBeenLastCalledWith(
+      'taskkill',
+      ['/PID', '4321', '/T', '/F'],
+      expect.objectContaining({ stdio: 'ignore', windowsHide: true }),
+    )
   })
 })

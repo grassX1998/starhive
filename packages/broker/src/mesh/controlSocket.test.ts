@@ -102,4 +102,29 @@ describe('LocalControlServer Named Pipe token authentication', () => {
     await server.close()
     expect(existsSync(endpointFile)).toBe(false)
   })
+
+  it('destroys active idle client sockets during close() instead of hanging shutdown', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-ctrl-close-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+
+    const server = new LocalControlServer({
+      root,
+      handler: async () => ({ ok: true }),
+    })
+    await server.listen()
+    cleanups.push(() => server.close())
+
+    const idleClient = connect(server.path)
+    await new Promise<void>((resolve, reject) => {
+      idleClient.once('connect', resolve)
+      idleClient.once('error', reject)
+    })
+    cleanups.push(() => {
+      if (!idleClient.destroyed) idleClient.destroy()
+    })
+
+    const startedAt = Date.now()
+    await server.close()
+    expect(Date.now() - startedAt).toBeLessThan(1_000)
+  })
 })

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { JOIN_TOKEN_PATTERN, SHA256_PATTERN, assertHttpsOrigin, assertHttpsUrl, shellLogAndCurlHelpers, shq, } from './shell-helpers.mjs';
+import { JOIN_TOKEN_PATTERN, SHA256_PATTERN, assertHttpsOrigin, assertHttpsUrl, assertValidCaPem, shellLogAndCurlHelpers, shq, } from './shell-helpers.mjs';
 /**
  * net-front 分发的 join.sh（architecture.md §8 / Phase A3）。
  *
@@ -106,9 +106,7 @@ export function buildJoinScript(input) {
         }
         return `  ${pkg.platform}) TAILSCALE_URL=${shq(url)}; TAILSCALE_SHA256=${shq(pkg.sha256)} ;;`;
     });
-    if (input.caPem.trim() === '' || !input.caPem.includes('BEGIN CERTIFICATE')) {
-        throw new Error('refusing to render join script: missing CA certificate');
-    }
+    assertValidCaPem(input.caPem, input.allowDryRunCa === true);
     const control = new URL(controlUrl);
     const controlPort = control.port === '' ? '443' : control.port;
     /**
@@ -523,7 +521,7 @@ route -q -n add -inet 100.64.0.0/16 -iface "$IFACE" >/dev/null 2>&1 || true
         ...routeFixScript.trimEnd().split('\n'),
         'STARHIVE_ROUTE_FIX',
         `      cat > "$TMP/tailnet-route.plist" <<'STARHIVE_ROUTE_PLIST'`,
-        ...routeDaemonPlist.trimEnd().split('\n').map(line => `      ${line}`),
+        ...routeDaemonPlist.trimEnd().split('\n'),
         'STARHIVE_ROUTE_PLIST',
         '      sudo install -d -m 755 /usr/local/libexec',
         '      sudo install -m 755 -o root -g wheel "$TMP/tailnet-route.sh" /usr/local/libexec/starhive-tailnet-route.sh',

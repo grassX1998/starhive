@@ -35,10 +35,16 @@ import {
   type CachedReleasesFile,
   type StoredReleaseSource,
 } from './githubApi.js'
+import {
+  hasProxyCredentials,
+  redactProxyUrl,
+  resolveNextReleaseProxyUrl,
+} from './httpClientTypes.js'
 import { DirectUpdateTracker } from './updateTracker.js'
 
 export const WORKSPACE_RELEASE_SOURCE_KEY = 'release.source'
 export const WORKSPACE_RELEASE_TOKEN_SECRET = 'release.github_token'
+export const WORKSPACE_RELEASE_PROXY_SECRET = 'release.proxy_url'
 export const WORKSPACE_AUTO_UPDATE_KEY = 'release.auto_update'
 
 const SOURCE_FILE = 'release-source.json'
@@ -172,10 +178,15 @@ export class BrokerDirectReleaseService {
     this.emitAutoUpdateChanged(this.getAutoUpdateState())
   }
 
-  /** 返回当前节点生效的 GitHub 访问令牌（供本机直连下载私有仓库 Release 资产使用）。 */
+  /** 返回当前节点生效的 GitHub 访问令牌与 API 基址（供本机直连下载私有仓库 Release 资产使用）。 */
   getDirectToken(): string | undefined {
     const token = this.getEffectiveSource().token?.trim()
     return token !== undefined && token !== '' ? token : undefined
+  }
+
+  getDirectApiBaseUrl(): string | undefined {
+    const apiBaseUrl = this.getEffectiveSource().apiBaseUrl.trim()
+    return apiBaseUrl !== '' ? apiBaseUrl : undefined
   }
 
   private clearPollTimer(): void {
@@ -275,41 +286,28 @@ export class BrokerDirectReleaseService {
   }
 
   private getEffectiveSource(): StoredReleaseSource {
-    const fromNs2 = this.workspace?.getConfig<Partial<StoredReleaseSource>>(
-      WORKSPACE_RELEASE_SOURCE_KEY,
-    )
+    const fromNs2 = this.workspace?.getConfig<Partial<StoredReleaseSource>>(WORKSPACE_RELEASE_SOURCE_KEY)
     const tokenFromNs2 = this.workspace?.store.readSecret(WORKSPACE_RELEASE_TOKEN_SECRET)
-    // 当工作区 NS2 已存在权威配置时，严格以 NS2 为准，不再从本地缓存回填已被清空的 proxyUrl / token。
-    if (fromNs2 !== undefined) {
-      const merged: StoredReleaseSource = {
-        ...defaultReleaseSource(),
-        ...fromNs2,
-      }
-      if (tokenFromNs2 !== undefined && tokenFromNs2 !== '') {
-        merged.token = tokenFromNs2
-      } else {
-        delete merged.token
-      }
-      return merged
-    }
-    const merged: StoredReleaseSource = {
-      ...defaultReleaseSource(),
-      ...this.localSource,
-    }
-    if (tokenFromNs2 !== undefined && tokenFromNs2 !== '') {
-      merged.token = tokenFromNs2
-    }
+    const proxyFromNs2 = this.workspace?.store.readSecret(WORKSPACE_RELEASE_PROXY_SECRET)
+    const merged: StoredReleaseSource =
+      fromNs2 !== undefined
+        ? { ...defaultReleaseSource(), ...fromNs2 }
+        : { ...defaultReleaseSource(), ...this.localSource }
+    if (proxyFromNs2 !== undefined && proxyFromNs2.trim() !== '') merged.proxyUrl = proxyFromNs2.trim()
+    if (tokenFromNs2 !== undefined && tokenFromNs2 !== '') merged.token = tokenFromNs2
+    else if (fromNs2 !== undefined) delete merged.token
     return merged
   }
 
   private toPublicSource(src: StoredReleaseSource): ReleaseSourceConfig {
+    const publicProxy = redactProxyUrl(src.proxyUrl)
     return {
       enabled: src.enabled,
       repo: src.repo,
       apiBaseUrl: src.apiBaseUrl,
       pollIntervalMs: src.pollIntervalMs,
       includePrerelease: src.includePrerelease,
-      ...(src.proxyUrl !== undefined && src.proxyUrl !== '' ? { proxyUrl: src.proxyUrl } : {}),
+      ...(publicProxy !== undefined ? { proxyUrl: publicProxy } : {}),
       hasToken: src.token !== undefined && src.token.trim() !== '',
     }
   }
@@ -390,19 +388,14 @@ export class BrokerDirectReleaseService {
   async updateSource(patch: ReleaseSourceUpdateRequest): Promise<ReleaseSourceConfig> {
     this.assertCanWrite()
     const cur = this.getEffectiveSource()
+    const resolvedProxy = resolveNextReleaseProxyUrl(patch.proxyUrl, cur.proxyUrl)
     const next: StoredReleaseSource = {
       enabled: patch.enabled ?? cur.enabled,
       repo: patch.repo ?? cur.repo,
       apiBaseUrl: patch.apiBaseUrl ?? cur.apiBaseUrl,
       pollIntervalMs: patch.pollIntervalMs ?? cur.pollIntervalMs,
       includePrerelease: patch.includePrerelease ?? cur.includePrerelease,
-      ...(patch.proxyUrl === ''
-        ? {}
-        : patch.proxyUrl !== undefined
-          ? { proxyUrl: patch.proxyUrl }
-          : cur.proxyUrl !== undefined
-            ? { proxyUrl: cur.proxyUrl }
-            : {}),
+      ...(resolvedProxy.nextProxyUrl !== undefined ? { proxyUrl: resolvedProxy.nextProxyUrl } : {}),
       ...(patch.token === ''
         ? {}
         : patch.token !== undefined
@@ -422,21 +415,24 @@ export class BrokerDirectReleaseService {
     }
 
     if (this.workspace !== null && this.workspace.isTrusted) {
-      const { token: _secret, ...publicFields } = next
-      await this.workspace.putConfig(WORKSPACE_RELEASE_SOURCE_KEY, publicFields)
+      const { token: _secret, proxyUrl: _rawProxy, ...publicBase } = next
+      const publicProxy = redactProxyUrl(next.proxyUrl)
+      await this.workspace.putConfig(WORKSPACE_RELEASE_SOURCE_KEY, {
+        ...publicBase,
+        ...(publicProxy !== undefined ? { proxyUrl: publicProxy } : {}),
+      })
+      if (resolvedProxy.changed || hasProxyCredentials(next.proxyUrl)) {
+        const { delta } = hasProxyCredentials(next.proxyUrl)
+          ? this.workspace.store.putSecret(WORKSPACE_RELEASE_PROXY_SECRET, next.proxyUrl!)
+          : this.workspace.store.deleteConfig(`secret:${WORKSPACE_RELEASE_PROXY_SECRET}`)
+        await this.workspace.syncEngine.broadcastLocalDelta(delta)
+      }
       if (patch.token !== undefined) {
-        if (patch.token === '') {
-          const { delta } = this.workspace.store.deleteConfig(
-            `secret:${WORKSPACE_RELEASE_TOKEN_SECRET}`,
-          )
-          await this.workspace.syncEngine.broadcastLocalDelta(delta)
-        } else {
-          const { delta } = this.workspace.store.putSecret(
-            WORKSPACE_RELEASE_TOKEN_SECRET,
-            patch.token,
-          )
-          await this.workspace.syncEngine.broadcastLocalDelta(delta)
-        }
+        const { delta } =
+          patch.token === ''
+            ? this.workspace.store.deleteConfig(`secret:${WORKSPACE_RELEASE_TOKEN_SECRET}`)
+            : this.workspace.store.putSecret(WORKSPACE_RELEASE_TOKEN_SECRET, patch.token)
+        await this.workspace.syncEngine.broadcastLocalDelta(delta)
       }
     }
 

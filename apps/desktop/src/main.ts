@@ -221,13 +221,12 @@ async function bootstrap(): Promise<void> {
         bundleManager.confirmActiveBundle()
       }
     },
-    onRollback: (_version, reason) => {
+    onRollback: (version, reason) => {
       void enqueueBackendTransition(async () => {
         if (isQuitting || activeRuntime.source !== 'bundle') return
-        const fallback = bundleManager.rollbackActiveBundle()
-        try {
-          await applyHotBundleUnlocked(fallback)
-        } catch {
+        const fallback = bundleManager.rollbackActiveBundle(version)
+        if (fallback === null) return
+        try { await applyHotBundleUnlocked(fallback) } catch {
           loadSplash('crash', `热更新运行异常（${reason}），已回滚至 v${fallback.version}`)
         }
       })
@@ -390,12 +389,12 @@ async function bootstrap(): Promise<void> {
           if (stabilityMonitor.notifyFailure(`host-crash:${String(info.code)}`)) return
           // 热更新包启动后 30 秒内异常崩溃时自动回滚至安全版本并恢复服务
           if (activeRuntime.source === 'bundle' && Date.now() - lastRuntimeActivatedAt < 30_000) {
+            const failedVersion = activeRuntime.version
             void enqueueBackendTransition(async () => {
               if (isQuitting || activeRuntime.source !== 'bundle') return
-              const fallback = bundleManager.rollbackActiveBundle()
-              try {
-                await applyHotBundleUnlocked(fallback)
-              } catch {
+              const fallback = bundleManager.rollbackActiveBundle(failedVersion)
+              if (fallback === null) return
+              try { await applyHotBundleUnlocked(fallback) } catch {
                 loadSplash('crash', `本地 Host 异常退出（code=${String(info.code)}），已回滚至 v${fallback.version}`)
               }
             })

@@ -88,6 +88,9 @@ async function verifyDetachedDesktopSignatures(destRoot, copiedNames, pubKeyCont
     if (hasSig && !hasData) {
       throw new Error(`Detached signature ${sigFile} is present without target file ${dataFile}`)
     }
+    if (hasData && !hasSig && pubKeyContent !== null) {
+      throw new Error(`Missing detached signature ${sigFile} for ${dataFile} while release-signing.pub.pem is present`)
+    }
     if (hasData && hasSig) {
       pairsToVerify.push({ dataFile, sigFile })
     }

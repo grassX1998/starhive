@@ -10,6 +10,7 @@ import {
   DEFAULT_TAILNET_USER,
   DEFAULT_TAILSCALE_PACKAGE,
   DEFAULT_TUNNEL_USER,
+  DERPER_SHA256,
   DERPER_VERSION,
   TAGS,
 } from './constants.mjs'
@@ -30,6 +31,7 @@ import { hubPaths, isIpv4, netPaths, systemdEscapeInstance, systemdUserDir } fro
 import {
   atomicWrite,
   curlHealth,
+  downloadVerifiedFile,
   log,
   packPayload,
   rerenderJoinScript,
@@ -258,9 +260,11 @@ function installDerper(options, paths) {
   const binary =
     options.derperBin !== undefined
       ? readFileSync(options.derperBin)
-      : execFileSync('curl', ['-fsSL', '--retry', '3', '-o', '-', `https://pkgs.tailscale.com/stable/derper_${DERPER_VERSION}_linux_amd64`], {
-          maxBuffer: 128 * 1024 * 1024,
-        })
+      : downloadVerifiedFile(
+          `https://pkgs.tailscale.com/stable/derper_${DERPER_VERSION}_linux_amd64`,
+          options.derperSha256 ?? DERPER_SHA256,
+          { label: `derper ${DERPER_VERSION}` },
+        )
   const payload = packPayload({
     derper: binary,
     cert: readFileSync(`${certBase}.crt`),

@@ -43,12 +43,12 @@ jobs:
       reason: ${{ steps.resolve.outputs.reason }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22.22.0
 
@@ -105,16 +105,19 @@ jobs:
     needs: plan
     if: ${{ needs.plan.outputs.should_release == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y tmux
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22.22.0
           cache: pnpm
@@ -122,7 +125,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build, typecheck, lint and release tests
+      - name: Build, typecheck, lint and full test suite
         run: |
           pnpm build
           pnpm typecheck
@@ -130,22 +133,7 @@ jobs:
           pnpm check:cycles
           pnpm check:workflows
           pnpm lint
-          pnpm exec vitest run \
-            packages/protocol/src/releases.test.ts \
-            scripts/check-workflows.test.mjs \
-            scripts/resolve-next-version.test.mjs \
-            scripts/generate-changelog.test.mjs \
-            scripts/build-release.test.mjs \
-            scripts/build-desktop.test.mjs \
-            packages/web-server \
-            packages/broker/src/releases/directReleaseUpdate.test.ts \
-            packages/broker/src/win/winNode.test.ts \
-            apps/desktop/src/desktop.test.ts \
-            apps/desktop/src/desktopAutomation.test.ts \
-            apps/desktop/src/bundleManager.test.ts \
-            apps/android/scripts/android.test.mjs \
-            packages/web/src/App.updates.test.tsx \
-            packages/web/src/mobile/mobileAndOnboarding.test.tsx
+          pnpm exec vitest run
 
   build-node-linux:
     name: Build Signed Node Triplets (linux-x64, darwin-arm64, darwin-x64, launcher)
@@ -155,15 +143,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22.22.0
           cache: pnpm
@@ -174,7 +162,10 @@ jobs:
           node -e 'require("./packages/broker/node_modules/node-pty/build/Release/pty.node")'
           objdump -T packages/broker/node_modules/node-pty/build/Release/pty.node | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -u || true
 
-      - name: Build & sign POSIX node artifacts
+      - name: Build workspace packages (isolated from signing secrets)
+        run: pnpm build
+
+      - name: Package & sign POSIX node artifacts
         env:
           STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
@@ -184,13 +175,13 @@ jobs:
             echo "Missing repository secret STARHIVE_RELEASE_SIGNING_KEY" >&2
             exit 1
           fi
-          pnpm build
           node scripts/build-release.mjs \
             --out dist/release-node-posix \
-            --version "$RELEASE_VERSION"
+            --version "$RELEASE_VERSION" \
+            --skip-web-build
 
       - name: Upload POSIX node artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-node-posix
           path: dist/release-node-posix/*
@@ -203,15 +194,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22.22.0
           cache: pnpm
@@ -219,7 +210,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build & sign win32-x64 node artifacts
+      - name: Build workspace packages (isolated from signing secrets)
+        run: pnpm build
+
+      - name: Package & sign win32-x64 node artifacts
         env:
           STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
@@ -228,16 +222,16 @@ jobs:
           if (-not $env:STARHIVE_RELEASE_SIGNING_KEY) {
             throw "Missing repository secret STARHIVE_RELEASE_SIGNING_KEY"
           }
-          pnpm build
           node scripts/build-release.mjs `
             --out dist/release-node-win `
             --version "$env:RELEASE_VERSION" `
             --only broker `
             --only runtime `
-            --platform win32-x64
+            --platform win32-x64 `
+            --skip-web-build
 
       - name: Upload Windows node artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-node-win
           path: dist/release-node-win/*
@@ -250,19 +244,28 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22.22.0
           cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Build workspace & desktop frontend/main bundles (isolated from signing secrets)
+        shell: bash
+        run: |
+          pnpm --filter @starhive/protocol build
+          pnpm --filter @starhive/web-server build
+          pnpm --filter @starhive/broker build
+          pnpm --filter @starhive/web build
+          pnpm --filter @starhive/desktop build:main
 
       - name: Derive release signing public key (fail-closed, never passed as private key to electron-builder)
         env:
@@ -295,10 +298,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         shell: bash
         run: |
-          pnpm --filter @starhive/protocol build
-          pnpm --filter @starhive/web-server build
-          pnpm --filter @starhive/broker build
-          ARGS=(scripts/build-desktop.mjs --target mac --version "$RELEASE_VERSION" --out dist/desktop-mac --signing-pub-key "$RUNNER_TEMP/release-signing.pub.pem")
+          ARGS=(scripts/build-desktop.mjs --target mac --version "$RELEASE_VERSION" --out dist/desktop-mac --signing-pub-key "$RUNNER_TEMP/release-signing.pub.pem" --skip-build)
           if [ -z "$CSC_LINK" ]; then
             unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
             ARGS+=(--unsigned)
@@ -322,7 +322,7 @@ jobs:
             --write-pub-key
 
       - name: Upload macOS Desktop artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-desktop-mac
           path: dist/desktop-mac/*
@@ -335,19 +335,28 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22.22.0
           cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Build workspace & desktop frontend/main bundles (isolated from signing secrets)
+        shell: pwsh
+        run: |
+          pnpm --filter @starhive/protocol build
+          pnpm --filter @starhive/web-server build
+          pnpm --filter @starhive/broker build
+          pnpm --filter @starhive/web build
+          pnpm --filter @starhive/desktop build:main
 
       - name: Derive release signing public key (fail-closed, never passed as private key to electron-builder)
         env:
@@ -377,11 +386,8 @@ jobs:
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         shell: pwsh
         run: |
-          pnpm --filter @starhive/protocol build
-          pnpm --filter @starhive/web-server build
-          pnpm --filter @starhive/broker build
           $pubKeyPath = Join-Path $env:RUNNER_TEMP "release-signing.pub.pem"
-          $argsList = @("scripts/build-desktop.mjs", "--target", "win-x64", "--version", $env:RELEASE_VERSION, "--out", "dist/desktop-win-x64", "--signing-pub-key", $pubKeyPath)
+          $argsList = @("scripts/build-desktop.mjs", "--target", "win-x64", "--version", $env:RELEASE_VERSION, "--out", "dist/desktop-win-x64", "--signing-pub-key", $pubKeyPath, "--skip-build")
           if (-not $env:CSC_LINK) {
             $argsList += "--unsigned"
           }
@@ -401,7 +407,7 @@ jobs:
             --write-pub-key
 
       - name: Upload Windows Desktop artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-desktop-win-x64
           path: dist/desktop-win-x64/*
@@ -414,13 +420,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22.22.0
           cache: pnpm
@@ -428,7 +434,16 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build & sign cross-platform Desktop OTA Bundle
+      - name: Build packages & Web frontend (isolated from signing secrets)
+        shell: bash
+        run: |
+          pnpm --filter @starhive/protocol build
+          pnpm --filter @starhive/release build
+          pnpm --filter @starhive/web-server build
+          pnpm --filter @starhive/broker build
+          pnpm --filter @starhive/web build
+
+      - name: Package & sign cross-platform Desktop OTA Bundle
         env:
           STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
@@ -438,16 +453,13 @@ jobs:
             echo "Missing repository secret STARHIVE_RELEASE_SIGNING_KEY" >&2
             exit 1
           fi
-          pnpm --filter @starhive/protocol build
-          pnpm --filter @starhive/release build
-          pnpm --filter @starhive/web-server build
-          pnpm --filter @starhive/broker build
           node scripts/build-desktop-bundle.mjs \
             --version "$RELEASE_VERSION" \
-            --out dist/desktop-bundle
+            --out dist/desktop-bundle \
+            --skip-web-build
 
       - name: Upload Desktop OTA Bundle artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-desktop-bundle
           path: dist/desktop-bundle/*
@@ -460,19 +472,19 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22.22.0
           cache: pnpm
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
@@ -501,7 +513,7 @@ jobs:
             "build-tools;35.0.0"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: '8.10.2'
 
@@ -511,6 +523,12 @@ jobs:
       - name: Run Android Kotlin JVM unit tests
         working-directory: apps/android/android
         run: gradle test --no-daemon
+
+      - name: Build protocol & Web frontend (isolated from Android keystore secrets)
+        shell: bash
+        run: |
+          pnpm --filter @starhive/protocol build
+          pnpm --filter @starhive/web build
 
       - name: Build Android APK
         env:
@@ -524,8 +542,7 @@ jobs:
           umask 077
           KEYSTORE_TMP="$RUNNER_TEMP/starhive-release.jks"
           trap 'rm -f "$KEYSTORE_TMP"' EXIT
-          pnpm --filter @starhive/protocol build
-          ARGS=(scripts/build-android.mjs --version "$RELEASE_VERSION" --out dist/android)
+          ARGS=(scripts/build-android.mjs --version "$RELEASE_VERSION" --out dist/android --skip-web-build)
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] || [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || [ -n "$ANDROID_KEY_ALIAS" ] || [ -n "$ANDROID_KEY_PASSWORD" ]; then
             if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
               echo "Incomplete Android signing secrets: all 4 ANDROID_KEY* secrets must be configured together" >&2
@@ -540,7 +557,7 @@ jobs:
           node "${ARGS[@]}"
 
       - name: Upload Android APK artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-android-arm64
           path: dist/android/*
@@ -562,17 +579,17 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22.22.0
 
       - name: Download all multi-platform artifacts into isolated subdirs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist/artifacts
 

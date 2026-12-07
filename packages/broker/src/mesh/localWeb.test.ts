@@ -278,4 +278,27 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
     expect(ws.getDeviceCustomName(ws.deviceId)).toBeUndefined()
     expect(ws.toPeerDirectoryDocument().devices[0]?.hostname).toBe('localweb-test')
   })
+
+  it('rolls back and restarts previous local web listener when switching to an occupied port fails', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-localweb-rollback-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const occupiedPort = await occupyLoopbackPort()
+    const probe = createNetServer()
+    await new Promise<void>(r => probe.listen(0, '127.0.0.1', r))
+    const initialPort = (probe.address() as { port: number }).port
+    await new Promise<void>(r => probe.close(() => r()))
+
+    const { svc } = makeService({
+      root,
+      persistedConfig: { enabled: true, bind: 'loopback', port: initialPort },
+    })
+    await svc.startIfEnabled()
+    expect(svc.isRunning).toBe(true)
+    expect(svc.activePort).toBe(initialPort)
+
+    await expect(svc.setConfig({ enabled: true, bind: 'loopback', port: occupiedPort })).rejects.toThrow()
+    expect(svc.isRunning).toBe(true)
+    expect(svc.activePort).toBe(initialPort)
+    expect(svc.getConfig().config.port).toBe(initialPort)
+  })
 })

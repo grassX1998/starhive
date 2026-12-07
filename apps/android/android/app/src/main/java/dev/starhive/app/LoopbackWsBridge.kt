@@ -62,6 +62,8 @@ object LoopbackWsBridge {
         upstreamClient: OkHttpClient,
         onRevoked: (reason: String) -> Unit,
         onSessionExpired: () -> Unit = {},
+        onUpstreamCreated: (WebSocket) -> Unit = {},
+        onUpstreamClosed: (WebSocket) -> Unit = {},
     ): WsConnectOutcome {
         val openLatch = CountDownLatch(1)
         val opened = AtomicBoolean(false)
@@ -115,19 +117,28 @@ object LoopbackWsBridge {
             upstreamReq,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    // Send HTTP 101 BEFORE setting `opened=true` inside OkHttp's serialized onOpen callback,
-                    // guaranteeing no onMessage frame can ever precede the 101 handshake response.
+                    // Atomically negotiate 101 handshake vs connect timeout under `outLock`
+                    // so 101 and 502 can never interleave on `clientOut`.
                     val ok = synchronized(outLock) {
-                        runCatching {
-                            clientOut.write(handshakeBytes)
-                            clientOut.flush()
-                            true
-                        }.getOrDefault(false)
+                        if (closed.get()) {
+                            false
+                        } else {
+                            runCatching {
+                                clientOut.write(handshakeBytes)
+                                clientOut.flush()
+                                opened.set(true)
+                                true
+                            }.getOrElse {
+                                closed.set(true)
+                                false
+                            }
+                        }
                     }
-                    if (ok) {
-                        opened.set(true)
-                    } else {
-                        failureReason.set("failed to write 101 handshake to client")
+                    if (!ok) {
+                        failureReason.compareAndSet(
+                            "upstream websocket failed",
+                            "failed to write 101 handshake to client",
+                        )
                         runCatching { webSocket.cancel() }
                     }
                     openLatch.countDown()
@@ -172,63 +183,87 @@ object LoopbackWsBridge {
             },
         )
 
-        val ready = openLatch.await(CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
-        if (!ready || !opened.get()) {
-            runCatching { upstreamWs.cancel() }
-            if (failureCode.get() == 401) return WsConnectOutcome.Unauthorized401
-            return WsConnectOutcome.Failed(failureReason.get() ?: "upstream websocket timeout")
-        }
-
-        // Pump client frames with full RFC 6455 fragmentation reassembly
-        var fragOpcode = 0
-        val fragBuf = ByteArrayOutputStream()
+        onUpstreamCreated(upstreamWs)
         try {
-            val dis = DataInputStream(clientIn)
-            while (!closed.get()) {
-                val b0 = dis.read()
-                if (b0 == -1) break
-                val b1 = dis.read()
-                if (b1 == -1) break
-
-                val fin = (b0 and 0x80) != 0
-                val opcode = b0 and 0x0F
-                val masked = (b1 and 0x80) != 0
-                var len = (b1 and 0x7F).toLong()
-                if (len == 126L) {
-                    len = dis.readUnsignedShort().toLong()
-                } else if (len == 127L) {
-                    len = dis.readLong()
+            openLatch.await(CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+            val isOpened = synchronized(outLock) {
+                if (!opened.get()) {
+                    closed.set(true)
+                    false
+                } else {
+                    true
                 }
-                if (len < 0 || len > MAX_MESSAGE_BYTES) break
+            }
+            if (!isOpened) {
+                runCatching { upstreamWs.cancel() }
+                if (failureCode.get() == 401) return WsConnectOutcome.Unauthorized401
+                return WsConnectOutcome.Failed(failureReason.get() ?: "upstream websocket timeout")
+            }
 
-                val mask = if (masked) ByteArray(4).also { dis.readFully(it) } else null
-                val payload = ByteArray(len.toInt())
-                dis.readFully(payload)
-                if (mask != null) {
-                    for (i in payload.indices) {
-                        payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
+            // Pump client frames with full RFC 6455 fragmentation reassembly
+            var fragOpcode = 0
+            val fragBuf = ByteArrayOutputStream()
+            try {
+                val dis = DataInputStream(clientIn)
+                while (!closed.get()) {
+                    val b0 = dis.read()
+                    if (b0 == -1) break
+                    val b1 = dis.read()
+                    if (b1 == -1) break
+
+                    val fin = (b0 and 0x80) != 0
+                    val opcode = b0 and 0x0F
+                    val masked = (b1 and 0x80) != 0
+                    var len = (b1 and 0x7F).toLong()
+                    if (len == 126L) {
+                        len = dis.readUnsignedShort().toLong()
+                    } else if (len == 127L) {
+                        len = dis.readLong()
                     }
-                }
+                    if (len < 0 || len > MAX_MESSAGE_BYTES) break
 
-                when (opcode) {
-                    0x8 -> {
-                        val code = if (payload.size >= 2) {
-                            ((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF)
-                        } else {
-                            1000
+                    val mask = if (masked) ByteArray(4).also { dis.readFully(it) } else null
+                    val payload = ByteArray(len.toInt())
+                    dis.readFully(payload)
+                    if (mask != null) {
+                        for (i in payload.indices) {
+                            payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
                         }
-                        upstreamWs.close(code, "")
-                        break
                     }
-                    0x9 -> writeServerFrame(0xA, payload) // Ping -> Pong
-                    0xA -> {} // Pong
-                    0x1, 0x2 -> {
-                        if (fin && fragOpcode == 0) {
-                            if (opcode == 0x1) upstreamWs.send(String(payload, Charsets.UTF_8))
-                            else upstreamWs.send(payload.toByteString())
-                        } else {
-                            fragOpcode = opcode
-                            fragBuf.reset()
+
+                    when (opcode) {
+                        0x8 -> {
+                            val code = if (payload.size >= 2) {
+                                ((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF)
+                            } else {
+                                1000
+                            }
+                            upstreamWs.close(code, "")
+                            break
+                        }
+                        0x9 -> writeServerFrame(0xA, payload) // Ping -> Pong
+                        0xA -> {} // Pong
+                        0x1, 0x2 -> {
+                            if (fin && fragOpcode == 0) {
+                                if (opcode == 0x1) upstreamWs.send(String(payload, Charsets.UTF_8))
+                                else upstreamWs.send(payload.toByteString())
+                            } else {
+                                fragOpcode = opcode
+                                fragBuf.reset()
+                                fragBuf.write(payload)
+                                if (fin) {
+                                    val full = fragBuf.toByteArray()
+                                    fragBuf.reset()
+                                    val op = fragOpcode
+                                    fragOpcode = 0
+                                    if (op == 0x1) upstreamWs.send(String(full, Charsets.UTF_8))
+                                    else upstreamWs.send(full.toByteString())
+                                }
+                            }
+                        }
+                        0x0 -> {
+                            if (fragOpcode == 0) break // Protocol error: continuation without start frame
+                            if (fragBuf.size() + payload.size > MAX_MESSAGE_BYTES) break
                             fragBuf.write(payload)
                             if (fin) {
                                 val full = fragBuf.toByteArray()
@@ -240,29 +275,18 @@ object LoopbackWsBridge {
                             }
                         }
                     }
-                    0x0 -> {
-                        if (fragOpcode == 0) break // Protocol error: continuation without start frame
-                        if (fragBuf.size() + payload.size > MAX_MESSAGE_BYTES) break
-                        fragBuf.write(payload)
-                        if (fin) {
-                            val full = fragBuf.toByteArray()
-                            fragBuf.reset()
-                            val op = fragOpcode
-                            fragOpcode = 0
-                            if (op == 0x1) upstreamWs.send(String(full, Charsets.UTF_8))
-                            else upstreamWs.send(full.toByteString())
-                        }
-                    }
                 }
+            } catch (_: Exception) {
+                // Client socket closed
+            } finally {
+                closed.set(true)
+                runCatching { upstreamWs.close(1000, "client_closed") }
+                runCatching { clientSocket.close() }
             }
-        } catch (_: Exception) {
-            // Client socket closed
+            return WsConnectOutcome.Bridged
         } finally {
-            closed.set(true)
-            runCatching { upstreamWs.close(1000, "client_closed") }
-            runCatching { clientSocket.close() }
+            onUpstreamClosed(upstreamWs)
         }
-        return WsConnectOutcome.Bridged
     }
 
     private fun truncateUtf8(text: String, maxBytes: Int): ByteArray {

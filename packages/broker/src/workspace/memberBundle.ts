@@ -45,19 +45,18 @@ async function readTrustKeysSafe(brokerRoot: string): Promise<string[]> {
   }
 }
 
-/** 从现有 Root/Trusted 节点为指定设备签发自包含成员入域包（便于离线/跨平台一键入域）。 */
-export async function exportMemberBundleFromRoot(options: {
-  brokerRoot: string
-  deviceId: string
-  label: string
-  role: 'trusted' | 'untrusted'
-  outPath: string
-  now?: () => number
-}): Promise<{ workspaceId: string; deviceId: string; role: 'trusted' | 'untrusted'; outPath: string }> {
-  const runtime = WorkspaceRuntime.load({ root: options.brokerRoot })
-  if (runtime === null) {
-    throw new Error(`workspace is not initialized at ${options.brokerRoot}`)
-  }
+/** 在给定的活跃或离线 WorkspaceRuntime 上为指定设备签发自包含成员入域包。 */
+export async function exportMemberBundleFromRuntime(
+  runtime: WorkspaceRuntime,
+  options: {
+    brokerRoot: string
+    deviceId: string
+    label: string
+    role: 'trusted' | 'untrusted'
+    outPath: string
+    now?: () => number
+  },
+): Promise<{ workspaceId: string; deviceId: string; role: 'trusted' | 'untrusted'; outPath: string }> {
   const identity = generateDeviceIdentity(options.deviceId)
   await runtime.approveDevice({
     deviceId: identity.deviceId,
@@ -94,6 +93,22 @@ export async function exportMemberBundleFromRoot(options: {
     role: options.role,
     outPath: options.outPath,
   }
+}
+
+/** 从现有 Root/Trusted 节点为指定设备签发自包含成员入域包（离线回退路径）。 */
+export async function exportMemberBundleFromRoot(options: {
+  brokerRoot: string
+  deviceId: string
+  label: string
+  role: 'trusted' | 'untrusted'
+  outPath: string
+  now?: () => number
+}): Promise<{ workspaceId: string; deviceId: string; role: 'trusted' | 'untrusted'; outPath: string }> {
+  const runtime = WorkspaceRuntime.load({ root: options.brokerRoot })
+  if (runtime === null) {
+    throw new Error(`workspace is not initialized at ${options.brokerRoot}`)
+  }
+  return exportMemberBundleFromRuntime(runtime, options)
 }
 
 /** 在目标设备导入成员入域包（写入 Workspace 身份/快照/Blobs 与发布验签公钥，支持可选开启本地 Web）。 */

@@ -599,7 +599,14 @@ export function createMacSelfUpdater(options: MacSelfUpdaterOptions): MacSelfUpd
         }
 
         await runCmd('xattr', ['-dr', 'com.apple.quarantine', stagedAppPath]).catch(() => undefined)
-        await runCmd('codesign', ['--force', '--deep', '--sign', '-', stagedAppPath])
+        const hasValidDevId =
+          (await isDeveloperIdSignedMacApp(stagedAppPath, runCmd)) &&
+          (await runCmd('codesign', ['--verify', '--deep', '--strict', stagedAppPath])
+            .then(() => true)
+            .catch(() => false))
+        if (!hasValidDevId) {
+          await runCmd('codesign', ['--force', '--deep', '--sign', '-', stagedAppPath])
+        }
 
         const scriptPath = join(updatesDir, `apply-update-${process.pid}-${Date.now()}.sh`)
         const scriptContent = buildMacApplyUpdateScript({

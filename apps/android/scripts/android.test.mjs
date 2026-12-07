@@ -291,6 +291,20 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(bridgeKt).toContain('isNewerSemver(')
     expect(bridgeKt).toContain('_StarhiveNativePort')
     expect(bridgeKt).toContain('installInProgress.compareAndSet(false, true)')
+    expect(bridgeKt).toContain('AtomicReference<PendingUpdate?>')
+    expect(bridgeKt).toContain('isValidLegacyBridgeToken(')
+
+    const proxyKt = readFileSync(join(kotlinDir, 'LocalProxyServer.kt'), 'utf8')
+    const wsKt = readFileSync(join(kotlinDir, 'LoopbackWsBridge.kt'), 'utf8')
+    const pairingKt = readFileSync(join(kotlinDir, 'PairingClient.kt'), 'utf8')
+    const vaultKt = readFileSync(join(kotlinDir, 'IdentityVault.kt'), 'utf8')
+    expect(proxyKt).toContain('sanitizeRequestPath(')
+    expect(proxyKt).toContain('activeSockets')
+    expect(proxyKt).toContain('activeUpstreamWs')
+    expect(wsKt).toContain('onUpstreamCreated(')
+    expect(pairingKt).toContain('cancelPollForSeqLocked(')
+    expect(vaultKt).toContain('catch (_: ProviderException)')
+    expect(vaultKt).toContain('resetCorruptedKeystoreAndIdentity()')
   })
 
   it('all Android Kotlin sources have balanced nested block comments and release CI avoids retired macos-14', () => {

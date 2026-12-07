@@ -78,6 +78,11 @@ function collectResponse(
     chunks.push(buf)
   })
   res.on('error', err => onError(err instanceof Error ? err : new Error(String(err))))
+  res.on('close', () => {
+    if (!res.complete) {
+      onError(new Error('HTTP response stream closed prematurely'))
+    }
+  })
   res.on('end', () => {
     onDone({
       status: res.statusCode ?? 0,
@@ -156,23 +161,36 @@ async function performSingleGet(
         timeoutMs,
       })
     }
-    const transportSocket = isHttps
-      ? tlsConnect({ socket: rawSocket, servername: parsed.hostname })
-      : rawSocket
+    let transportSocket: ReturnType<typeof tlsConnect> | typeof rawSocket
+    try {
+      transportSocket = isHttps
+        ? tlsConnect({ socket: rawSocket, servername: parsed.hostname })
+        : rawSocket
+    } catch (err) {
+      if (!rawSocket.destroyed) rawSocket.destroy()
+      throw err
+    }
     const transportMod = isHttps ? https : http
+    const tunnelAgent = new transportMod.Agent({ keepAlive: false, maxSockets: 1 })
+    tunnelAgent.createConnection = () => transportSocket
 
     return new Promise<BrokerReleaseHttpResponse>((resolvePromise, rejectPromise) => {
       let settled = false
       let request: http.ClientRequest | null = null
       const timers = createRequestTimers()
 
+      const cleanupSockets = (): void => {
+        tunnelAgent.destroy()
+        if (!transportSocket.destroyed) transportSocket.destroy()
+        if (!rawSocket.destroyed) rawSocket.destroy()
+      }
+
       const fail = (err: Error, timedOut = false): void => {
         if (settled) return
         settled = true
         timers.clear()
         if (request !== null && !request.destroyed) request.destroy()
-        if (!transportSocket.destroyed) transportSocket.destroy()
-        if (!rawSocket.destroyed) rawSocket.destroy()
+        cleanupSockets()
         if (err instanceof BrokerReleaseHttpError) {
           rejectPromise(err)
           return
@@ -193,6 +211,7 @@ async function performSingleGet(
         if (settled) return
         settled = true
         timers.clear()
+        cleanupSockets()
         resolvePromise(result)
       }
 
@@ -208,25 +227,36 @@ async function performSingleGet(
         fail(new Error(`HTTP request timed out after ${timeoutMs}ms`), true)
       })
 
+      if (transportSocket !== rawSocket) {
+        rawSocket.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
+      }
       transportSocket.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
-      request = transportMod.request(
-        {
-          hostname: parsed.hostname,
-          port: targetPort,
-          path: `${parsed.pathname}${parsed.search}`,
-          method: 'GET',
-          headers,
-          timeout: timeoutMs,
-          createConnection: () => transportSocket,
-        },
-        res => {
-          resetIdle()
-          collectResponse(res, maxBytes, route, succeed, err => fail(err), resetIdle)
-        },
-      )
-      request.on('timeout', () => fail(new Error(`HTTP request timed out after ${timeoutMs}ms`), true))
-      request.on('error', err => fail(err))
-      request.end()
+      const tunnelHeaders: Record<string, string> = { ...headers }
+      if (!Object.keys(tunnelHeaders).some(k => k.toLowerCase() === 'connection')) {
+        tunnelHeaders.connection = 'close'
+      }
+      try {
+        request = transportMod.request(
+          {
+            hostname: parsed.hostname,
+            port: targetPort,
+            path: `${parsed.pathname}${parsed.search}`,
+            method: 'GET',
+            headers: tunnelHeaders,
+            timeout: timeoutMs,
+            agent: tunnelAgent,
+          },
+          res => {
+            resetIdle()
+            collectResponse(res, maxBytes, route, succeed, err => fail(err), resetIdle)
+          },
+        )
+        request.on('timeout', () => fail(new Error(`HTTP request timed out after ${timeoutMs}ms`), true))
+        request.on('error', err => fail(err))
+        request.end()
+      } catch (err) {
+        fail(err instanceof Error ? err : new Error(String(err)))
+      }
     })
   }
 
