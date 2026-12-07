@@ -8,6 +8,7 @@ import type { ChatApprovalDecision, ChatAttachment, ChatMode } from '@starhive/p
 
 import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
 import { createCodexAdapter } from './codex.js'
+import { CodexInteractionStore } from './codex/interactions.js'
 import { CodexSubagentUsageTracker } from './codex/subagents.js'
 
 /**
@@ -1436,5 +1437,63 @@ describe('codex 引擎适配器', () => {
         output: '引擎已退出，子代理未完成',
       }),
     )
+  })
+
+  it('CodexInteractionStore.answer 写入失败（not-sent）时保留 pendingApprovals，允许后续重试成功', async () => {
+    const written: unknown[] = []
+    let allowWrite = false
+    const store = new CodexInteractionStore({
+      getThreadId: () => 'thr-retry-1',
+      isActive: () => true,
+      writeLine: message => {
+        if (!allowWrite) return false
+        written.push(message)
+        return true
+      },
+      emitEvent: () => undefined,
+    })
+
+    store.handleServerRequest(42, 'item/commandExecution/requestApproval', {
+      command: 'ls -la',
+    })
+    await expect(store.answer('42', 'once')).rejects.toThrow(/failed to answer codex approval/)
+
+    allowWrite = true
+    await store.answer('42', 'once')
+    expect(written).toHaveLength(1)
+    expect(written[0]).toMatchObject({ id: 42 })
+  })
+
+  it('start() 前置异步阶段被 close() 中止时，绝不继续 spawn 孤儿子进程', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-codex-preclose-'))
+    const marker = join(dir, 'spawned.txt')
+    const fakeBin = join(dir, 'fake-codex.sh')
+    await writeFile(fakeBin, `#!/bin/sh\necho spawned > "${marker}"\nsleep 30\n`, 'utf8')
+    await chmod(fakeBin, 0o755)
+    try {
+      const adapter = createCodexAdapter()
+      const controller = new AbortController()
+      const startPromise = adapter.start({
+        chatId: 'codex-preclose',
+        cwd: dir,
+        mode: 'full-access',
+        runtime: {
+          engine: 'codex',
+          version: '0.162.1',
+          binPath: fakeBin,
+          configDir: dir,
+          configRev: 1,
+          model: 'gpt-5',
+          env: {},
+        },
+        signal: controller.signal,
+      })
+      await adapter.close()
+      await expect(startPromise).rejects.toThrow(/closed|aborted/i)
+      await new Promise(resolve => setTimeout(resolve, 60))
+      await expect(readFile(marker, 'utf8')).rejects.toThrow()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

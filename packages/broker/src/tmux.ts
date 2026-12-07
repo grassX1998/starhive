@@ -561,6 +561,10 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     }
     const kind = input.kind ?? INTERNAL_SESSION_KIND
     const command = input.command.map(shellQuote).join(' ')
+    const envArgs =
+      env.STARHIVE_SUPERVISOR !== undefined && env.STARHIVE_SUPERVISOR.length > 0
+        ? ['-e', `STARHIVE_SUPERVISOR=${env.STARHIVE_SUPERVISOR}`]
+        : []
     try {
       await run([
         'new-session',
@@ -569,6 +573,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
         name,
         '-c',
         input.cwd,
+        ...envArgs,
         loginShell(),
         '-lc',
         `exec ${command}`,

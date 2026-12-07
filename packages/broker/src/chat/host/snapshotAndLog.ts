@@ -136,8 +136,9 @@ export async function buildOpSnapshot(
     isRecord(body) && typeof body.fromSeq === 'number' && Number.isFinite(body.fromSeq)
       ? body.fromSeq
       : 0
+  // 在进入写屏障前按需拉取 adapter.catalog()，避免慢外部引擎查询阻塞事件持久化 writeChain。
+  await ctx.ensureAdapterCatalog()
   return ctx.runInWriteBarrier(async () => {
-    await ctx.ensureAdapterCatalog()
     ctx.refreshStateMessageActions()
     const meta = ctx.getMeta()
     const state = ctx.getState()

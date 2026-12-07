@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, readdir, rm, stat, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
@@ -28,9 +29,9 @@ const metaWriteLock = new KeyedLock()
 /** 当前异步调用链已持有的 metaPath 锁集合，支持同链可重入（例如 withChatMetaLock 内调 writeChatMeta）。 */
 const heldMetaLocks = new AsyncLocalStorage<ReadonlySet<string>>()
 
-/** 跨进程 meta 锁文件判定陈旧的阈值与等待超时。 */
-const META_LOCK_STALE_MS = 15_000
-const META_LOCK_TIMEOUT_MS = 10_000
+/** 跨进程 meta 锁文件判定陈旧的阈值与等待超时（等待上限必须大于陈旧阈值，确保可触发陈旧锁回收）。 */
+const META_LOCK_STALE_MS = 10_000
+const META_LOCK_TIMEOUT_MS = 15_000
 
 /** 进程内按 OpenCode fork 家族（`<root>::<familyRoot>`）串行化成员增删与目录清理（V10）。 */
 const familyLock = new KeyedLock()
@@ -48,7 +49,18 @@ const BROKER_OWNED_META_FIELDS = [
   'engineVersion',
   'authMode',
   'providerId',
+  'title',
 ] as const
+
+export interface PersistHostMetaOptions {
+  /**
+   * AgentHost 写回 `title` 的策略：
+   * - `preserve`（默认）：不覆写磁盘已有标题，防止覆盖 Broker 回退重命名；
+   * - `if-unset`：仅当磁盘无标题（或为旧版分支占位标题）时写入（供引擎自动标题使用）；
+   * - `overwrite`：显式覆盖磁盘标题（供 `opRename` 使用）。
+   */
+  readonly titlePolicy?: 'preserve' | 'if-unset' | 'overwrite'
+}
 
 export interface PatchChatMetaOptions {
   /** 显式从磁盘 meta.json 删除的可选键（如 `providerId`、`forkFrom`）。 */
@@ -94,17 +106,56 @@ async function isStaleMetaLock(lockPath: string): Promise<boolean> {
   }
 }
 
+async function tryEvictStaleMetaLock(lockPath: string): Promise<boolean> {
+  const evictPath = `${lockPath}.evict`
+  let acquired = false
+  try {
+    const handle = await open(evictPath, 'wx', 0o600)
+    try {
+      await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }), 'utf8')
+    } finally {
+      await handle.close()
+    }
+    acquired = true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EEXIST' && (await isStaleMetaLock(evictPath))) {
+      await unlink(evictPath).catch(() => undefined)
+    }
+    return false
+  }
+  try {
+    // 在独立 .evict 互斥区内部二次校验陈旧状态，避免双等待者并发删掉他人刚获取的新锁。
+    if (!(await isStaleMetaLock(lockPath))) return false
+    await unlink(lockPath).catch(() => undefined)
+    return true
+  } finally {
+    if (acquired) await unlink(evictPath).catch(() => undefined)
+  }
+}
+
 async function acquireMetaFileLock(lockPath: string): Promise<() => Promise<void>> {
   const deadline = performance.now() + META_LOCK_TIMEOUT_MS
+  const token = randomUUID()
   for (;;) {
     try {
       const handle = await open(lockPath, 'wx', 0o600)
       try {
-        await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }), 'utf8')
+        await handle.writeFile(
+          JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }),
+          'utf8',
+        )
       } finally {
         await handle.close()
       }
       return async () => {
+        try {
+          const raw = await readFile(lockPath, 'utf8')
+          const parsed = JSON.parse(raw) as { token?: unknown }
+          if (parsed.token !== token) return
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+        }
         try {
           await unlink(lockPath)
         } catch (error) {
@@ -118,8 +169,7 @@ async function acquireMetaFileLock(lockPath: string): Promise<() => Promise<void
         continue
       }
       if (code !== 'EEXIST') throw error
-      if (await isStaleMetaLock(lockPath)) {
-        await unlink(lockPath).catch(() => undefined)
+      if ((await isStaleMetaLock(lockPath)) && (await tryEvictStaleMetaLock(lockPath))) {
         continue
       }
       if (performance.now() >= deadline) {
@@ -252,17 +302,17 @@ export function syncBrokerOwnedMeta(target: ChatMeta, latest: ChatMeta): void {
  * 严禁将启动时缓存的旧 Broker 托管字段（`subtasks`、`archived`、`configRev` 等）覆盖回磁盘；
  * 返回落盘后的最新规范化 `ChatMeta` 以便调用方同步 Broker 字段。
  */
-export async function persistHostChatMeta(root: string, hostMeta: ChatMeta): Promise<ChatMeta> {
-  const paths = await ensureChatDir(root, hostMeta.chatId)
+export async function persistHostChatMeta(
+  root: string,
+  hostMeta: ChatMeta,
+  options: PersistHostMetaOptions = {},
+): Promise<ChatMeta> {
+  const paths = chatPaths(root, hostMeta.chatId)
+  // 若对话目录/meta.json 已被 removeChatFiles 删除，禁止退出中的 AgentHost 幽灵重建。
+  if ((await readRawObject(paths.metaPath)) === null) return hostMeta
   return withMetaPathLock(paths.metaPath, async () => {
     const existing = await readRawObject(paths.metaPath)
-    if (existing === null) {
-      const serialized = serializeChatMeta(hostMeta)
-      if (isSystemEngine(hostMeta.engine)) delete serialized.engine
-      else delete serialized.engineExt
-      await writeJsonAtomic(paths.metaPath, serialized)
-      return hostMeta
-    }
+    if (existing === null) return hostMeta
     const merged: Record<string, unknown> = { ...existing }
     const existingBaseSeq = typeof existing.baseSeq === 'number' ? existing.baseSeq : 0
     merged.mode = hostMeta.mode
@@ -273,7 +323,25 @@ export async function persistHostChatMeta(root: string, hostMeta: ChatMeta): Pro
       typeof existing.updatedAt === 'string' && existing.updatedAt > hostMeta.updatedAt
         ? existing.updatedAt
         : hostMeta.updatedAt
-    if (hostMeta.title !== undefined) merged.title = hostMeta.title
+    const titlePolicy = options.titlePolicy ?? 'preserve'
+    if (hostMeta.title !== undefined) {
+      if (titlePolicy === 'overwrite') {
+        merged.title = hostMeta.title
+      } else if (titlePolicy === 'if-unset') {
+        const existingTitle = typeof existing.title === 'string' ? existing.title : undefined
+        const existingBranch =
+          typeof existing.worktree === 'object' &&
+          existing.worktree !== null &&
+          typeof (existing.worktree as Record<string, unknown>).branch === 'string'
+            ? ((existing.worktree as Record<string, unknown>).branch as string)
+            : undefined
+        if (existingTitle === undefined || (existingBranch !== undefined && existingTitle === existingBranch)) {
+          merged.title = hostMeta.title
+        }
+      } else if (typeof existing.title !== 'string') {
+        merged.title = hostMeta.title
+      }
+    }
     if (hostMeta.closedAt !== undefined) merged.closedAt = hostMeta.closedAt
     if (hostMeta.resumeId !== undefined) merged.resumeId = hostMeta.resumeId
     if (hostMeta.familyRoot !== undefined) merged.familyRoot = hostMeta.familyRoot
@@ -456,21 +524,33 @@ export async function removeChatFiles(root: string, chatId: string): Promise<voi
   const familyRoot = meta?.familyRoot ?? chatId
   await withFamilyLock(root, familyRoot, async () => {
     const paths = chatPaths(root, chatId)
-    for (const path of [
-      paths.eventsPath,
-      paths.snapshotPath,
-      paths.metaPath,
-      metaLockPath(paths.metaPath),
-      paths.anchorsPath,
-    ]) {
-      try {
-        await unlink(path)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      }
+    let dirExists = true
+    try {
+      await stat(paths.dir)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') dirExists = false
+      else throw error
     }
-    await rm(paths.blobsDir, { recursive: true, force: true })
-    await rm(paths.planDir, { recursive: true, force: true })
+    const removeFiles = async (): Promise<void> => {
+      for (const path of [
+        paths.eventsPath,
+        paths.snapshotPath,
+        paths.metaPath,
+        paths.anchorsPath,
+        `${metaLockPath(paths.metaPath)}.evict`,
+      ]) {
+        try {
+          await unlink(path)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+      }
+      await rm(paths.blobsDir, { recursive: true, force: true })
+      await rm(paths.planDir, { recursive: true, force: true })
+    }
+    if (dirExists) {
+      await withMetaPathLock(paths.metaPath, removeFiles)
+    }
 
     // OpenCode fork 家族数据：只有当家族内已无任何成员（meta.json）时才清理 <familyRoot>/opencode/。
     const remaining = await listChatMetas(root)

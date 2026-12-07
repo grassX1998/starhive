@@ -11,6 +11,7 @@ import {
 } from '@starhive/protocol'
 
 import {
+  AGY_FORCE_FILE_STORAGE_ENV,
   AGY_MAC_KEYCHAIN_SERVICES,
   hasAgyOauthTokenFile,
   isMacLaunchdEnv,
@@ -111,6 +112,9 @@ function buildAgyEnv(
 ): { env: Record<string, string>; model?: string } {
   const env: Record<string, string> = {}
   collectMcpSecretEnv(resolveAgyMcpServers(config), secrets, env)
+  if (isMacLaunchdEnv() && process.env[AGY_FORCE_FILE_STORAGE_ENV] === undefined) {
+    env[AGY_FORCE_FILE_STORAGE_ENV] = '1'
+  }
   return { env }
 }
 

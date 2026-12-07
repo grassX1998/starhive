@@ -1232,4 +1232,33 @@ describe('agy 引擎适配器', () => {
     expect(msg).toContain('proxy CONNECT timeout')
     expect(msg).not.toContain(SECRET)
   })
+
+  it('start() 异步前置阶段被 close() 抢占时，绝不继续 spawn 孤儿子进程', async () => {
+    const context = await newFakeContext()
+    const marker = join(context.cwd, 'agy-spawned.txt')
+    const fakeBin = join(context.cwd, 'fake-agy-preclose.sh')
+    await writeFile(fakeBin, `#!/bin/sh\necho spawned > "${marker}"\nsleep 30\n`, 'utf8')
+    await chmod(fakeBin, 0o755)
+
+    const adapter = createAgyAdapter()
+    const controller = new AbortController()
+    const startPromise = adapter.start({
+      chatId: 'agy-preclose',
+      cwd: context.cwd,
+      mode: 'default',
+      runtime: {
+        engine: 'agy',
+        version: '1.0.0',
+        binPath: fakeBin,
+        configDir: context.cwd,
+        configRev: 1,
+        env: {},
+      },
+      signal: controller.signal,
+    })
+    await adapter.close()
+    await expect(startPromise).rejects.toThrow(/closed|aborted/i)
+    await new Promise(resolve => setTimeout(resolve, 60))
+    await expect(readFile(marker, 'utf8')).rejects.toThrow()
+  })
 })

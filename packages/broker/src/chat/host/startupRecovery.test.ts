@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { getEventListeners } from 'node:events'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -19,8 +20,19 @@ import type {
   SendPayload,
 } from '../contracts.js'
 import type { AgentHostLaunchInput, AgentHostLauncher } from '../launcher.js'
-import { readChatLog, readChatMeta } from '../log.js'
-import { startErrorKind } from './helpers.js'
+import { createChatManager } from '../manager.js'
+import {
+  appendChatEvent,
+  chatPaths,
+  reconstructChat,
+  readChatLog,
+  readChatMeta,
+  writeChatMeta,
+} from '../log.js'
+import { ADAPTER_INIT_OP_TIMEOUT_MS, resolveHostOpTimeoutMs } from '../wire.js'
+import { delayWithAbort, startErrorKind } from './helpers.js'
+import { connectHostSocketOnce } from './ipcDispatch.js'
+import { buildOpSnapshot } from './snapshotAndLog.js'
 
 const runtimeProvider: AgentRuntimeProvider = {
   async resolve(engine) {
@@ -255,5 +267,253 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     // 主动关闭中断启动不应写入多余的「引擎启动失败」错误。
     const log = await readChatLog(root, chatId)
     expect(log.events.some(entry => entry.event.type === 'error')).toBe(false)
+  })
+
+  it('resolveHostOpTimeoutMs 不钳制显式大超时，默认放宽慢启动类 op，且已超时入队的 send 不会被幽灵执行', async () => {
+    // 1. 纯策略检查：显式 timeoutMs > defaultOpTimeoutMs 不被 Math.min 截断
+    expect(resolveHostOpTimeoutMs('send', 15_000, 95_000, true)).toBe(95_000)
+    expect(resolveHostOpTimeoutMs('send', 15_000, undefined, false)).toBe(ADAPTER_INIT_OP_TIMEOUT_MS)
+    expect(resolveHostOpTimeoutMs('catalog', 15_000, undefined, false)).toBe(
+      ADAPTER_INIT_OP_TIMEOUT_MS,
+    )
+    expect(resolveHostOpTimeoutMs('snapshot', 15_000, undefined, false)).toBe(15_000)
+    expect(resolveHostOpTimeoutMs('send', 200, undefined, true)).toBe(200)
+
+    // 2. 端到端幽灵执行验证：慢启动超过 hostOpTimeoutMs(250ms) 致 chat.send 超时，
+    //    随后启动完成时 agent-host 必须根据 deadlineMs 丢弃已过期的 send，绝不调用 adapter.send。
+    let startEntered!: () => void
+    const startedPromise = new Promise<void>(resolve => {
+      startEntered = resolve
+    })
+    let finishStart!: () => void
+    const sentPayloads: SendPayload[] = []
+
+    const root = await mkdtemp(join(tmpdir(), 'starhive-host-deadline-'))
+    dirs.push(root)
+    const launcher = new CustomLauncher(() => {
+      const queue = new AsyncQueue<AdapterEvent>()
+      return {
+        engine: 'agy',
+        async start() {
+          startEntered()
+          await new Promise<void>(resolve => {
+            finishStart = resolve
+          })
+          queue.push({ type: 'engine_session', resumeId: 'agy-slow-1' })
+        },
+        events: () => queue.iterator(),
+        async send(payload) {
+          sentPayloads.push(payload)
+        },
+        async interrupt() {},
+        async setMode() {},
+        async answer() {},
+        async close() {
+          queue.close()
+        },
+      }
+    })
+    launchers.push(launcher)
+    const manager = createChatManager({
+      root,
+      home: root,
+      runtimeProvider,
+      launcher,
+      sink: { sendEvent: () => true },
+      logger: silentLogger,
+      systemEnginesAllowed: () => true,
+      hostOpTimeoutMs: 250,
+    })
+
+    try {
+      const { chatId } = (await manager.dispatch('chat.create', {
+        engine: 'agy',
+        cwd: root,
+      })) as { chatId: string }
+
+      await startedPromise
+      await expect(
+        manager.dispatch('chat.send', { chatId, text: 'ghost-should-not-run' }),
+      ).rejects.toThrow(/timed out/i)
+
+      // 启动完成后等待一小段时间，确认超时遗留在 opChain 中的 send 被丢弃而未执行。
+      finishStart()
+      await new Promise(resolve => setTimeout(resolve, 150))
+      expect(sentPayloads).toEqual([])
+    } finally {
+      await manager.stop()
+    }
+  })
+
+  it('opClose 会中止正在启动中的 adapter startOptions.signal，且不破坏 close IPC 响应', async () => {
+    let startSignal: AbortSignal | undefined
+    let startEntered!: () => void
+    const startedPromise = new Promise<void>(resolve => {
+      startEntered = resolve
+    })
+
+    const { home, connection } = await setupWithFactory(() => {
+      const queue = new AsyncQueue<AdapterEvent>()
+      return {
+        engine: 'agy',
+        async start(opts: EngineStartOptions) {
+          startSignal = opts.signal
+          startEntered()
+          await new Promise<void>((_, reject) => {
+            opts.signal.addEventListener('abort', () => reject(new Error('signal aborted')), {
+              once: true,
+            })
+          })
+        },
+        events: () => queue.iterator(),
+        async send() {},
+        async interrupt() {},
+        async setMode() {},
+        async answer() {},
+        async close() {
+          queue.close()
+        },
+      }
+    })
+
+    const { chatId } = (await connection.request('chat.create', {
+      engine: 'agy',
+      cwd: home,
+    })) as { chatId: string }
+    await startedPromise
+    expect(startSignal?.aborted).toBe(false)
+
+    await connection.request('chat.close', { chatId })
+    expect(startSignal?.aborted).toBe(true)
+  })
+
+  it('AgentHost 启动恢复在持有 host.lock 后才修复损坏尾行', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-host-repair-'))
+    dirs.push(root)
+    const chatId = 'repair000001'
+    await writeChatMeta(root, {
+      chatId,
+      engine: 'agy',
+      cwd: root,
+      mode: 'default',
+      createdAt: '2026-12-03T00:00:00.000Z',
+      updatedAt: '2026-12-03T00:00:00.000Z',
+      configRev: 1,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+    await appendChatEvent(root, chatId, 1, {
+      type: 'message',
+      message: { role: 'user', text: 'ok', at: '2026-12-03T00:00:00.000Z' },
+    })
+    const eventsPath = chatPaths(root, chatId).eventsPath
+    const valid = await readFile(eventsPath, 'utf8')
+    await writeFile(eventsPath, `${valid}{"seq":2,"event":{"type":"broken`, 'utf8')
+
+    // 只读 readChatLog 不破坏文件
+    expect(await readFile(eventsPath, 'utf8')).toContain('"broken')
+
+    // 启动 AgentHost 并在启动恢复后立即停止，坏尾必须已被原子修复
+    const handle = startAgentHost({
+      root,
+      chatId,
+      socketPath: join(root, 'nonexistent.sock'),
+      connectRetryMs: 50,
+      logger: silentLogger,
+    })
+    try {
+      await waitFor(
+        async () => ((await readFile(eventsPath, 'utf8')) === valid ? true : undefined),
+        3_000,
+        'agent-host repaired corrupt tail under host.lock',
+      )
+    } finally {
+      handle.hardStop()
+      await handle.done.catch(() => undefined)
+    }
+  })
+
+  it('delayWithAbort 与 connectHostSocketOnce 正常结束后移除 AbortSignal 监听器，避免重连循环内存泄漏', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-abort-leak-'))
+    dirs.push(root)
+    const controller = new AbortController()
+    const missingSocket = join(root, 'missing.sock')
+
+    for (let i = 0; i < 10; i += 1) {
+      await delayWithAbort(1, controller.signal)
+      await connectHostSocketOnce({
+        socketPath: missingSocket,
+        signal: controller.signal,
+        logger: silentLogger,
+        setSocket: () => undefined,
+        onConnect: () => undefined,
+        onMessage: () => undefined,
+      })
+    }
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+  })
+
+  it('buildOpSnapshot 在进入 writeBarrier 前拉取 ensureAdapterCatalog，避免慢外部目录查询阻塞事件持久化', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-snap-barrier-'))
+    dirs.push(root)
+    const chatId = 'snap00000001'
+    const meta = {
+      chatId,
+      engine: 'agy' as const,
+      cwd: root,
+      mode: 'default',
+      createdAt: '2026-12-03T00:00:00.000Z',
+      updatedAt: '2026-12-03T00:00:00.000Z',
+      configRev: 1,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    }
+    const state = reconstructChat(meta, [])
+
+    let releaseCatalog!: () => void
+    let catalogStarted!: () => void
+    const catalogStartedPromise = new Promise<void>(resolve => {
+      catalogStarted = resolve
+    })
+    let writeChain: Promise<void> = Promise.resolve()
+    const runInWriteBarrier = <T>(action: () => Promise<T>): Promise<T> => {
+      const next = writeChain.then(action, action)
+      writeChain = next.then(() => undefined, () => undefined)
+      return next
+    }
+
+    const snapPromise = buildOpSnapshot(
+      {
+        root,
+        chatId,
+        getMeta: () => meta,
+        getState: () => state,
+        getLastSeq: () => 0,
+        runInWriteBarrier,
+        ensureAdapterCatalog: async () => {
+          catalogStarted()
+          await new Promise<void>(resolve => {
+            releaseCatalog = resolve
+          })
+        },
+        refreshStateMessageActions: () => undefined,
+        refreshMessageAction: msg => msg,
+      },
+      { fromSeq: 0 },
+    )
+
+    await catalogStartedPromise
+    // ensureAdapterCatalog 仍在等待时，独立的写屏障操作必须立即完成而不被阻塞！
+    let writeDone = false
+    await runInWriteBarrier(async () => {
+      writeDone = true
+    })
+    expect(writeDone).toBe(true)
+
+    releaseCatalog()
+    const result = await snapPromise
+    expect(result.replayTo).toBe(0)
   })
 })
