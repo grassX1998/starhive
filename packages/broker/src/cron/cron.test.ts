@@ -1,19 +1,29 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { CronJob } from '@starhive/protocol'
+
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { chatPaths } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
+import { runCronGate } from './gateRunner.js'
 import { computeNextRunAt, parseCronExpression } from './parser.js'
 import { CronScheduler } from './scheduler.js'
-import { buildScoutPrompt, extractProposalsFromText, runScoutSubtask } from './scoutRunner.js'
+import {
+  buildScoutPrompt,
+  extractProposalsFromText,
+  readOnlyModeForEngine,
+  runScoutSubtask,
+} from './scoutRunner.js'
+import { CronStore } from './store.js'
 
 const tempDirs: string[] = []
 function makeRoot(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'starhive-cron-r4-'))
+  const dir = mkdtempSync(join(tmpdir(), 'starhive-cron-test-'))
   tempDirs.push(dir)
   return dir
 }
@@ -33,8 +43,61 @@ const MOCK_ROUTE: ResolvedHostLlmRoute = {
   apiKey: 'sk-test-magpie',
 }
 
-describe('Cron parser, scoutRunner and CronScheduler (Round 4)', () => {
-  it('parses standard 5-field cron expressions and computes next run accurately in timezone', () => {
+function makeFakeChat(dispatch: ChatManager['dispatch']): ChatManager {
+  return {
+    start: async () => undefined,
+    stop: async () => undefined,
+    onAgentConfigApplied: () => undefined,
+    hasRunningChatInCheckout: async () => false,
+    syncWorktreeBranch: async () => undefined,
+    dispatch,
+  }
+}
+
+function makeCronJob(overrides: Partial<CronJob> = {}): CronJob {
+  return {
+    id: 'cron-1',
+    scope: { kind: 'project', projectPath: '/repo/demo' },
+    name: '凌晨巡检',
+    enabled: true,
+    trigger: { kind: 'schedule', expr: '0 3 * * *' },
+    action: { mode: 'proposal', engine: 'claude', promptTemplate: '检查并发竞态' },
+    guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
+    createdAt: '2026-12-02T00:00:00.000Z',
+    updatedAt: '2026-12-02T00:00:00.000Z',
+    consecutiveFailures: 0,
+    ...overrides,
+  }
+}
+
+function writeFakeChatFiles(
+  brokerRoot: string,
+  chatId: string,
+  events: Array<{ seq: number; event: Record<string, unknown> }>,
+): void {
+  const paths = chatPaths(brokerRoot, chatId)
+  mkdirSync(paths.dir, { recursive: true })
+  writeFileSync(
+    paths.metaPath,
+    JSON.stringify({
+      chatId,
+      engine: 'claude',
+      cwd: '/tmp',
+      mode: 'plan',
+      createdAt: '2026-12-02T00:00:00.000Z',
+      updatedAt: '2026-12-02T00:00:00.000Z',
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    }),
+    'utf8',
+  )
+  const lines = events.map(e => JSON.stringify(e)).join('\n')
+  writeFileSync(paths.eventsPath, lines ? `${lines}\n` : '', 'utf8')
+}
+
+describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', () => {
+  it('parses standard 5-field cron expressions and computes next run accurately across timezones and DST', () => {
     const parsed = parseCronExpression('0 3 * * 1-5')
     expect(parsed.minutes.has(0)).toBe(true)
     expect(parsed.hours.has(3)).toBe(true)
@@ -42,9 +105,9 @@ describe('Cron parser, scoutRunner and CronScheduler (Round 4)', () => {
     expect(parsed.daysOfWeek.has(0)).toBe(false)
 
     // 2026-12-02 02:30 UTC+8 → 2026-12-01T18:30:00Z, next 03:00 Asia/Shanghai is 2026-12-01T19:00:00Z
-    const next = computeNextRunAt('0 3 * * *', new Date('2026-12-01T18:30:00.000Z'), 'Asia/Shanghai')
-    expect(next).toBe('2026-12-01T19:00:00.000Z')
-
+    expect(computeNextRunAt('0 3 * * *', new Date('2026-12-01T18:30:00.000Z'), 'Asia/Shanghai')).toBe(
+      '2026-12-01T19:00:00.000Z',
+    )
     expect(() => parseCronExpression('invalid cron')).toThrow()
     expect(() => parseCronExpression('/5 * * * *')).toThrow()
     expect(() => parseCronExpression('-5 * * * *')).toThrow()
@@ -53,6 +116,17 @@ describe('Cron parser, scoutRunner and CronScheduler (Round 4)', () => {
       '2028-02-29T00:00:00.000Z',
     )
     expect(() => computeNextRunAt('0 3 * * *', new Date(), 'Invalid/Zone')).toThrow()
+
+    // Month jumps and America/New_York 2026-03-08 DST spring-forward (23h day)
+    expect(computeNextRunAt('0 0 1 3 *', new Date('2026-02-01T00:00:00.000Z'), 'UTC')).toBe(
+      '2026-03-01T00:00:00.000Z',
+    )
+    expect(computeNextRunAt('0 1 1 5 *', new Date('2026-04-30T10:00:00.000Z'), 'UTC')).toBe(
+      '2026-05-01T01:00:00.000Z',
+    )
+    expect(
+      computeNextRunAt('30 0 9 3 *', new Date('2026-03-08T05:00:00.000Z'), 'America/New_York'),
+    ).toBe('2026-03-09T04:30:00.000Z')
   })
 
   it('extracts structured proposals from scout fenced JSON and builds prompt with dismissed fingerprints', () => {
@@ -81,18 +155,9 @@ describe('Cron parser, scoutRunner and CronScheduler (Round 4)', () => {
     expect(extracted[0]?.fingerprint).toBe('bug:npe:src/foo.ts')
 
     const prompt = buildScoutPrompt({
-      job: {
-        id: 'cron-1',
-        scope: { kind: 'project', projectPath: '/repo/demo' },
-        name: '凌晨巡检',
-        enabled: true,
-        trigger: { kind: 'schedule', expr: '0 3 * * *' },
-        action: { mode: 'proposal', engine: 'claude', promptTemplate: '检查并发竞态' },
+      job: makeCronJob({
         guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 600_000 },
-        createdAt: '2026-12-02T00:00:00.000Z',
-        updatedAt: '2026-12-02T00:00:00.000Z',
-        consecutiveFailures: 0,
-      },
+      }),
       gate: { pass: true, reason: 'changed', recentChanges: 'abc123 fix auth' },
       memory: '严禁自动合并 PR',
       dismissed: [
@@ -112,35 +177,17 @@ describe('Cron parser, scoutRunner and CronScheduler (Round 4)', () => {
   it('always archives temporary scout Worktree even when scout fails or aborts', async () => {
     const root = makeRoot()
     const ops: Array<{ op: string; body: unknown }> = []
-    const fakeChat: ChatManager = {
-      start: async () => undefined,
-      stop: async () => undefined,
-      onAgentConfigApplied: () => undefined,
-      hasRunningChatInCheckout: async () => false,
-      syncWorktreeBranch: async () => undefined,
-      dispatch: async (op, body) => {
-        ops.push({ op, body })
-        if (op === 'task.create') return { chatId: 'scout-temp-1' }
-        return { ok: true }
-      },
-    }
+    const fakeChat = makeFakeChat(async (op, body) => {
+      ops.push({ op, body })
+      if (op === 'task.create') return { chatId: 'scout-temp-1' }
+      return { ok: true }
+    })
     const ctrl = new AbortController()
     ctrl.abort()
 
     const res = await runScoutSubtask({
       brokerRoot: root,
-      job: {
-        id: 'cron-abort',
-        scope: { kind: 'project', projectPath: '/repo/demo' },
-        name: '中止清理测试',
-        enabled: true,
-        trigger: { kind: 'schedule', expr: '0 3 * * *' },
-        action: { mode: 'proposal', engine: 'claude', promptTemplate: '检查' },
-        guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
-        createdAt: '2026-12-02T00:00:00.000Z',
-        updatedAt: '2026-12-02T00:00:00.000Z',
-        consecutiveFailures: 0,
-      },
+      job: makeCronJob({ id: 'cron-abort', name: '中止清理测试' }),
       gate: { pass: true, reason: 'ok' },
       memory: '',
       dismissed: [],
@@ -161,6 +208,281 @@ describe('Cron parser, scoutRunner and CronScheduler (Round 4)', () => {
     ).toBe(true)
   })
 
+  it('enforces read-only mode per engine and isolates device-scope scout away from $HOME', async () => {
+    expect(readOnlyModeForEngine('codex')).toBe('read-only')
+    expect(readOnlyModeForEngine('claude')).toBe('plan')
+    expect(readOnlyModeForEngine('opencode')).toBe('plan')
+    expect(readOnlyModeForEngine('agy')).toBe('plan')
+
+    const samplePrompt = buildScoutPrompt({
+      job: makeCronJob({
+        id: 'cron-prompt-sample',
+        scope: { kind: 'project', projectPath: '/workspace/app' },
+        action: { mode: 'proposal', engine: 'agy', promptTemplate: 'check' },
+      }),
+      gate: { pass: true, reason: 'ok' },
+      memory: '',
+      dismissed: [],
+    })
+    expect(samplePrompt).toContain('"suggestedEngine": "agy"')
+
+    const root = makeRoot()
+    const ops: Array<{ op: string; body: Record<string, unknown> }> = []
+    const fakeChat = makeFakeChat(async (op, body) => {
+      ops.push({ op, body: (body ?? {}) as Record<string, unknown> })
+      if (op === 'chat.create') return { chatId: 'scoutdev0001' }
+      return { ok: true }
+    })
+
+    const ctrl = new AbortController()
+    ctrl.abort()
+    await runScoutSubtask({
+      brokerRoot: root,
+      job: makeCronJob({
+        id: 'cron-dev',
+        scope: { kind: 'device' },
+        name: '设备巡检',
+        action: { mode: 'report_only', engine: 'codex', promptTemplate: '检查系统健康' },
+      }),
+      gate: { pass: true, reason: 'ok' },
+      memory: '',
+      dismissed: [],
+      chat: fakeChat,
+      pollIntervalMs: 10,
+      signal: ctrl.signal,
+    })
+
+    const createCall = ops.find(o => o.op === 'chat.create')
+    expect(createCall?.body.mode).toBe('read-only')
+    expect(createCall?.body.cwd).not.toBe(homedir())
+    expect(existsSync(String(createCall?.body.cwd))).toBe(false)
+  })
+
+  it('does not exit early without assistant reply, and immediately rejects & aborts on approval_req', async () => {
+    const root = makeRoot()
+    const scoutChatId = 'scoutpoll001'
+    const ops: Array<{ op: string; body: Record<string, unknown> }> = []
+    let sendCalled = false
+
+    const baseEvents = [
+      {
+        seq: 1,
+        event: {
+          type: 'message',
+          message: { role: 'user', text: 'prompt', at: '2026-12-02T00:00:00.000Z' },
+        },
+      },
+      { seq: 2, event: { type: 'mode', mode: 'plan' } },
+    ]
+    const fakeChat = makeFakeChat(async (op, body) => {
+      ops.push({ op, body: (body ?? {}) as Record<string, unknown> })
+      if (op === 'task.create') return { chatId: scoutChatId }
+      if (op === 'chat.send') {
+        sendCalled = true
+        writeFakeChatFiles(root, scoutChatId, baseEvents)
+        setTimeout(() => {
+          writeFakeChatFiles(root, scoutChatId, [
+            ...baseEvents,
+            {
+              seq: 3,
+              event: {
+                type: 'approval_req',
+                requestId: 'abcd1234-1',
+                kind: 'command',
+                tool: 'bash',
+                summary: 'rm -rf /',
+                choices: ['once', 'reject'],
+              },
+            },
+          ])
+        }, 40)
+      }
+      return { ok: true }
+    })
+
+    await expect(
+      runScoutSubtask({
+        brokerRoot: root,
+        job: makeCronJob({
+          id: 'cron-block',
+          scope: { kind: 'project', projectPath: '/workspace/app' },
+          name: '审批阻塞测试',
+          guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 10_000 },
+        }),
+        gate: { pass: true, reason: 'ok' },
+        memory: '',
+        dismissed: [],
+        chat: fakeChat,
+        pollIntervalMs: 15,
+      }),
+    ).rejects.toThrow(/审批阻塞/)
+
+    expect(sendCalled).toBe(true)
+    expect(ops.find(o => o.op === 'chat.approve')?.body.decision).toBe('reject')
+    expect(ops.some(o => o.op === 'task.archive')).toBe(true)
+  })
+
+  it('extracts final assistant reply and proposals when scout finishes right at timeout boundary', async () => {
+    const root = makeRoot()
+    const scoutChatId = 'scoutbound01'
+    writeFakeChatFiles(root, scoutChatId, [
+      {
+        seq: 1,
+        event: {
+          type: 'message',
+          message: { role: 'user', text: 'scout prompt', at: '2026-12-02T00:00:00.000Z' },
+        },
+      },
+      {
+        seq: 2,
+        event: {
+          type: 'message',
+          message: {
+            role: 'assistant',
+            text: '调研完成。\n```json-proposals\n[{"title":"修复边界","summary":"摘要","context":"ctx","proposedPlan":"plan","severity":"medium","category":"bug","fingerprint":"fp-bound-1"}]\n```',
+            at: '2026-12-02T00:00:01.000Z',
+          },
+        },
+      },
+    ])
+
+    const fakeChat = makeFakeChat(async op =>
+      op === 'task.create' ? { chatId: scoutChatId } : { ok: true },
+    )
+    const res = await runScoutSubtask({
+      brokerRoot: root,
+      chat: fakeChat,
+      memory: '',
+      dismissed: [],
+      gate: { pass: true, reason: '' },
+      job: makeCronJob({
+        id: 'cron-bound',
+        name: 'Boundary Scout',
+        scope: { kind: 'project', projectPath: root },
+        gate: {},
+        guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 0 },
+      }),
+      pollIntervalMs: 50,
+    })
+
+    expect(res.timedOut).toBe(false)
+    expect(res.summary).toContain('调研完成')
+    expect(res.proposals).toHaveLength(1)
+    expect(res.proposals[0]?.fingerprint).toBe('fp-bound-1')
+  })
+
+  it('aborts runCronGate subprocess on AbortSignal, rejects unsafe gate.command, and retains failed orphan scout cleanup records', async () => {
+    const root = makeRoot()
+    const store = new CronStore(root, p => p === '/workspace/app')
+
+    expect(() =>
+      store.upsertJob(
+        {
+          scope: { kind: 'project', projectPath: '/workspace/app' },
+          name: 'bad-newline',
+          enabled: true,
+          trigger: { kind: 'schedule', expr: '0 3 * * *' },
+          gate: { command: 'echo ok\nrm -rf /' },
+          action: { mode: 'proposal', engine: 'claude', promptTemplate: 'x' },
+        },
+        new Date('2026-12-02T00:00:00.000Z'),
+      ),
+    ).toThrow(/控制字符/)
+
+    expect(() =>
+      store.upsertJob(
+        {
+          scope: { kind: 'project', projectPath: '/workspace/app' },
+          name: 'agent-gate-cmd',
+          enabled: true,
+          trigger: { kind: 'schedule', expr: '0 3 * * *' },
+          gate: { command: 'echo hi' },
+          action: { mode: 'proposal', engine: 'claude', promptTemplate: 'x' },
+        },
+        new Date('2026-12-02T00:00:00.000Z'),
+        { kind: 'project', projectPath: '/workspace/app' },
+      ),
+    ).toThrow(/权限拒绝/)
+
+    const ctrl = new AbortController()
+    const gateJob = makeCronJob({
+      id: 'cron-gate-abort',
+      scope: { kind: 'device' },
+      name: 'gate abort',
+      gate: { command: 'sleep 10', timeoutMs: 30_000 },
+      action: { mode: 'report_only', engine: 'claude', promptTemplate: 'x' },
+    })
+    setTimeout(() => ctrl.abort(), 50)
+    const startMs = Date.now()
+    const gateRes = await runCronGate(gateJob, { homeDir: root, signal: ctrl.signal })
+    expect(gateRes.pass).toBe(false)
+    expect(gateRes.reason).toContain('中止')
+    expect(Date.now() - startMs).toBeLessThan(3_000)
+
+    store.addActiveScout({
+      chatId: 'orphan123456',
+      jobId: 'cron-1',
+      scope: { kind: 'project', projectPath: '/workspace/app' },
+      startedAt: '2026-12-02T00:00:00.000Z',
+    })
+    let shouldFailArchive = true
+    const fakeChat = makeFakeChat(async op => {
+      if (op === 'task.archive' && shouldFailArchive) throw new Error('git worktree busy')
+      return { ok: true }
+    })
+    const scheduler = new CronScheduler({
+      brokerRoot: root,
+      getChat: () => fakeChat,
+      getHostAgent: () => null,
+    })
+    scheduler.start()
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(scheduler.store.listActiveScouts().map(s => s.chatId)).toEqual(['orphan123456'])
+    await scheduler.stop()
+
+    shouldFailArchive = false
+    scheduler.start()
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(scheduler.store.listActiveScouts()).toEqual([])
+    await scheduler.stop()
+  })
+
+  it('propagates AbortSignal from CronScheduler.runNow to gate execution', async () => {
+    const root = makeRoot()
+    const scheduler = new CronScheduler({
+      brokerRoot: root,
+      getChat: () => null,
+      getHostAgent: () => null,
+      gateImpl: async (_job, opts) => {
+        await new Promise<void>(resolve => {
+          if (opts?.signal?.aborted) {
+            resolve()
+            return
+          }
+          opts?.signal?.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return { pass: false, reason: '已中止' }
+      },
+    })
+    const job = scheduler.upsert({
+      name: 'Manual Abort Job',
+      scope: { kind: 'device' },
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 3 * * *' },
+      gate: {},
+      action: { mode: 'report_only', engine: 'claude', promptTemplate: 'check' },
+    })
+
+    const ctrl = new AbortController()
+    const runPromise = scheduler.runNow(job.id, { kind: 'device' }, ctrl.signal)
+    setTimeout(() => ctrl.abort(), 30)
+    const startMs = Date.now()
+    const rec = await runPromise
+    expect(rec.status).toBe('skipped')
+    expect(Date.now() - startMs).toBeLessThan(2000)
+    await scheduler.stop()
+  })
+
   it('runs end-to-end Cron -> Gate skip -> Scout -> Proposal -> HostAgent -> circuit breaker on failures', async () => {
     const root = makeRoot()
     const projectScope = { kind: 'project' as const, projectPath: '/repo/alpha' }
@@ -168,21 +490,14 @@ describe('Cron parser, scoutRunner and CronScheduler (Round 4)', () => {
     let hostWoken = 0
 
     const dispatchedTasks: string[] = []
-    const fakeChat: ChatManager = {
-      start: async () => undefined,
-      stop: async () => undefined,
-      onAgentConfigApplied: () => undefined,
-      hasRunningChatInCheckout: async () => false,
-      syncWorktreeBranch: async () => undefined,
-      dispatch: async op => {
-        if (op === 'task.create') {
-          const id = `exec-task-${dispatchedTasks.length + 1}`
-          dispatchedTasks.push(id)
-          return { chatId: id, worktree: { path: '/tmp/wt', branch: 'task/fix', baseBranch: 'main' } }
-        }
-        return { ok: true }
-      },
-    }
+    const fakeChat = makeFakeChat(async op => {
+      if (op === 'task.create') {
+        const id = `exec-task-${dispatchedTasks.length + 1}`
+        dispatchedTasks.push(id)
+        return { chatId: id, worktree: { path: '/tmp/wt', branch: 'task/fix', baseBranch: 'main' } }
+      }
+      return { ok: true }
+    })
 
     const hostAgent = new HostAgentManager({
       brokerRoot: root,
@@ -251,12 +566,10 @@ describe('Cron parser, scoutRunner and CronScheduler (Round 4)', () => {
       guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
     })
 
-    // 1. 无变更时确定性跳过（0 Token，不产 Proposal）
     const skipRun = await scheduler.executeJob(job, 'schedule')
     expect(skipRun.status).toBe('skipped')
     expect(hostAgent.listProposals(projectScope).proposals).toHaveLength(0)
 
-    // 2. 有变更时产出 Proposal → 唤醒 HostAgent → 用户确认后派发执行 Task
     gateShouldPass = true
     const scoutRun = await scheduler.executeJob(job, 'schedule')
     expect(scoutRun.status).toBe('scouted')
@@ -278,7 +591,6 @@ describe('Cron parser, scoutRunner and CronScheduler (Round 4)', () => {
     })
     expect(approved.taskChatId).toBe('exec-task-1')
 
-    // 3. 连续失败达到 maxConsecutiveFailures(2) 时自动熔断暂停 Job
     scoutShouldFail = true
     const fail1 = await scheduler.executeJob(scheduler.get(job.id)!, 'schedule')
     expect(fail1.status).toBe('failed')
@@ -289,7 +601,6 @@ describe('Cron parser, scoutRunner and CronScheduler (Round 4)', () => {
     expect(scheduler.get(job.id)?.enabled).toBe(false)
     expect(scheduler.get(job.id)?.pausedReason).toContain('连续失败 2 次')
 
-    // 4. 跨作用域 delete 拒绝且不误杀
     expect(() =>
       scheduler.delete(job.id, { kind: 'project', projectPath: '/repo/other' }),
     ).toThrow(/权限拒绝/)
