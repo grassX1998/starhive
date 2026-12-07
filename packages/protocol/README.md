@@ -843,7 +843,7 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
 - **插件注册表（`src/agentPlugins/`）**：导出 `AgentPluginDescriptor`、`AGENT_PLUGINS`、`MANAGED_AGENT_PLUGINS`、`SYSTEM_AGENT_PLUGINS`、`getAgentPlugin`、`pluginCompat` 等，声明各引擎的运行形态（`managed` / `system`）、npm 包/二进制、指令与 Skill 投递模式、Subagents 能力模型与内置 Skill 适配策略。
 - **`AgentConfig` 新增可选字段**：
   - `instructions.byEngine.agy?: { append?: AgentText }`：扩展至全部已注册插件。
-  - `builtinSkills?: Record<string, { enabled?: boolean; engines?: Partial<Record<EngineName, { enabled: boolean }>> }>`：控制 `starhive-plan` / `starhive-cross-task` / `starhive-task-delivery` 的全局与按插件启停；设备覆盖使用 `deviceOverrides[deviceId]['builtinSkill:<id>']`（`inherit` / `custom` / `off`）。
+  - `builtinSkills?: Record<string, { enabled?: boolean; engines?: Partial<Record<EngineName, { enabled: boolean }>> }>`：控制 `starhive-plan` / `starhive-cross-task` / `starhive-task-delivery` / `starhive-prompt-slimming` 的全局与按插件启停；设备覆盖使用 `deviceOverrides[deviceId]['builtinSkill:<id>']`（`inherit` / `custom` / `off`）。
   - `engineAutoUpdate?: { enabled: boolean; checkIntervalMin?: number; byEngine?: Partial<Record<EngineName, { enabled: boolean }>> }`：Agent 版本自动热更新策略（支持全局开关 + 周期 + 按插件覆盖）。
 - **新增 REST 接口**：
   - `GET /api/agent-config/engines/auto-update` → `EngineAutoUpdateStatusResponse`（返回运行状态、上次/下次检查时间与各插件最近热更结果）。

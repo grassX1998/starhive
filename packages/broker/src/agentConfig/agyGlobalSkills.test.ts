@@ -49,6 +49,7 @@ describe('syncAgyGlobalSkills', () => {
         '^starhive-plan$',
         '^starhive-cross-task$',
         '^starhive-task-delivery$',
+        '^starhive-prompt-slimming$',
         '^starhive-',
       ]),
     )

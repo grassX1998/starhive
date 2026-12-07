@@ -1238,11 +1238,19 @@ describe('AgentConfigView', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Skills/ }))
     const builtinBtn = await screen.findByRole('button', { name: /starhive-plan/ })
     expect(within(builtinBtn).getByText('系统内置')).toBeInTheDocument()
+    const slimmingBtn = await screen.findByRole('button', { name: /starhive-prompt-slimming/ })
+    expect(within(slimmingBtn).getByText('系统内置')).toBeInTheDocument()
 
     fireEvent.click(builtinBtn)
     expect(await screen.findByText('Starhive 全局内置 Skill（只读）')).toBeInTheDocument()
     expect(screen.getByLabelText('名称')).toBeDisabled()
     expect(screen.queryByRole('button', { name: /删除/ })).not.toBeInTheDocument()
+
+    fireEvent.click(slimmingBtn)
+    expect(await screen.findByDisplayValue('starhive-prompt-slimming')).toBeDisabled()
+    expect(document.querySelector('.preview-box')?.textContent ?? '').toContain(
+      'starhive-prompt-slimming',
+    )
   })
 
   it('Antigravity 排在第一位，且可在按设备运行状态表格中一键开关每台机器启用的 Agent', async () => {
