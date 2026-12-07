@@ -214,6 +214,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   })
   const fs = createFsManager({
     home,
+    ...(root !== null ? { deniedRoots: [join(root, 'state')] } : {}),
     send: body => {
       params.sendEvent('fs.changed', body)
     },

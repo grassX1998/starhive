@@ -175,11 +175,13 @@ export function createSubtaskOpHandlers(
     }
 
     const runCreate = async (): Promise<SubtaskCreateResponse> => {
-      // 幂等去重：相同 idempotencyKey 直接返回已有 Subtask，避免重复建 worktree。
+      // 幂等去重：严格按 (parent.nodeId, parent.chatId, idempotencyKey) 作用域隔离，防跨父任务劫持。
       const existingMetas = await listChatMetas(root)
       const existing = existingMetas.find(
         meta =>
           meta.archived !== true &&
+          meta.parentTask?.parent.nodeId === input.parent.nodeId &&
+          meta.parentTask?.parent.chatId === input.parent.chatId &&
           meta.parentTask?.idempotencyKey === input.idempotencyKey &&
           meta.worktree !== undefined,
       )
@@ -497,6 +499,7 @@ export function createSubtaskOpHandlers(
       throw new ChatOpError('BAD_REQUEST', 'invalid subtask.detail body')
     }
     const meta = await ctx.requireMeta(parsed.data.chatId)
+    assertSubtaskOwner(meta, parsed.data.parentNodeId, parsed.data.parentChatId)
     const [{ state }, remoteStatus] = await Promise.all([
       loadChatState(root, meta),
       readTaskRemoteStatus(root, meta.chatId).catch(() => null),

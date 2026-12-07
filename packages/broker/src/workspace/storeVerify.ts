@@ -114,8 +114,22 @@ export function verifyMemberRecord(
   record: SignedMemberRecord,
 ): boolean {
   if (record.data.workspaceId !== ns1.workspaceId) return false
-  // 提升为 root 或 trusted 必须由 WorkspaceRootKey 签发；不可由次级 Trusted 越权授信。
-  if (record.data.role === 'root' || record.data.role === 'trusted') {
+  const deviceId = record.data.deviceId
+  const existingMember = ns1.members[deviceId]
+  const targetIsPrivileged =
+    record.data.role === 'root' ||
+    record.data.role === 'trusted' ||
+    deviceId === ns1.rootDeviceId ||
+    existingMember?.data.role === 'root' ||
+    existingMember?.data.role === 'trusted' ||
+    ns1.delegations[deviceId] !== undefined
+  const keyChanged =
+    existingMember !== undefined &&
+    (record.data.signPubKey !== existingMember.data.signPubKey ||
+      record.data.boxPubKey !== existingMember.data.boxPubKey)
+  // 提升、降级、修改特权成员（含 rootDeviceId 与持有 delegation 的设备），
+  // 或变更既有成员公钥，一律必须由 WorkspaceRootKey 签发，防止次级 Trusted 越权接管。
+  if (targetIsPrivileged || keyChanged) {
     return isSignedByRoot(ns1, WORKSPACE_DOMAIN_SEP.member, record.data, record.signature)
   }
   return isSignedByActiveTrusted(
@@ -132,13 +146,16 @@ export function verifyRevokeRecord(
   record: SignedRevokeRecord,
 ): boolean {
   if (record.data.workspaceId !== ns1.workspaceId) return false
-  const targetMember = ns1.members[record.data.deviceId]
+  const deviceId = record.data.deviceId
+  const targetMember = ns1.members[deviceId]
   const targetIsPrivileged =
+    deviceId === ns1.rootDeviceId ||
     targetMember?.data.role === 'root' ||
     targetMember?.data.role === 'trusted' ||
-    ns1.delegations[record.data.deviceId] !== undefined
-  // 吊销 Root 或次级 Trusted 必须由 WorkspaceRootKey 签发，防止次级 Trusted 反杀。
-  if (targetIsPrivileged) {
+    ns1.delegations[deviceId] !== undefined
+  // 吊销 Root、次级 Trusted 或未知/未入域 deviceId 必须由 WorkspaceRootKey 签发，
+  // 防止次级 Trusted 反杀特权节点，或抢先吊销未同步到的未来 Trusted 成员导致重启变砖。
+  if (targetIsPrivileged || targetMember === undefined) {
     return isSignedByRoot(ns1, WORKSPACE_DOMAIN_SEP.revoke, record.data, record.signature)
   }
   return isSignedByActiveTrusted(

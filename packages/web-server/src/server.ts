@@ -169,6 +169,8 @@ function effectiveWorkspaceInfoForPrincipal(
  */
 export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
   const webDir = resolve(deps.webDir)
+  const loginLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 20 })
+  const ticketLoginLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 20 })
   const deviceLoginLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 30 })
   const wssUi = new WebSocketServer({
     noServer: true,
@@ -270,7 +272,10 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
   ): Promise<void> {
     if (pathname === '/api/login') {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      const body = parsePayload(loginRequestSchema, await readJsonBody(req))
+      if (!loginLimiter.allow(clientIpOf(req))) {
+        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many login requests')
+      }
+      const body = parsePayload(loginRequestSchema, await readJsonBody(req, 4 * 1024))
       const session = await deps.auth.login(body.token)
       if (session === undefined) throw new WebHttpError(401, 'UNAUTHORIZED', 'invalid admin token')
       res.setHeader(
@@ -287,7 +292,10 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
 
     if (pathname === '/api/login/ticket') {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      const body = parsePayload(loginTicketRequestSchema, await readJsonBody(req))
+      if (!ticketLoginLimiter.allow(clientIpOf(req))) {
+        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many login ticket requests')
+      }
+      const body = parsePayload(loginTicketRequestSchema, await readJsonBody(req, 4 * 1024))
       const session = deps.auth.loginWithTicket?.(body.ticket)
       if (session === undefined) {
         throw new WebHttpError(401, 'UNAUTHORIZED', 'invalid or expired login ticket')
@@ -394,6 +402,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         url,
         pathname,
         method,
+        principal,
         router: deps.router,
         uiHub: deps.uiHub,
         ...(effectiveWorkspaceInfo !== undefined ? { workspaceInfo: effectiveWorkspaceInfo } : {}),
@@ -419,6 +428,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         res,
         pathname,
         method,
+        principal,
         router: deps.router,
         workspaceInfo: effectiveWorkspaceInfo,
         onTailnetPolicyPublished: deps.onTailnetPolicyPublished,
@@ -434,6 +444,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         url,
         pathname,
         method,
+        principal,
         controller: deps.zeroHubControl,
         router: deps.router,
         uiHub: deps.uiHub,

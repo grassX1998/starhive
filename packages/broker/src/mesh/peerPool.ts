@@ -28,6 +28,7 @@ import { silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import { pendingKey, rawToBuffer, type PendingRequest } from '../shared/wsFrame.js'
+import { REVOKE_PROOF_HEADER } from '../workspace/tls.js'
 import { createPeerHttpsAgent, fetchPeerInfo } from './peerPoolTransport.js'
 
 export interface PeerPoolCallbacks {
@@ -52,7 +53,9 @@ export interface PeerPoolCallbacks {
   onPeerConnected?(deviceId: string): void
   /** Zero-Hub 模式：收到对端 `workspace.sync` 同步帧。 */
   onWorkspaceSync?(deviceId: string, message: WorkspaceSyncMessage): void
-  /** Zero-Hub 模式：已验证对端明确通知本设备已被吊销（WS close 4002 或握手 403）。 */
+  /** Zero-Hub 模式：收到对端 403 握手头附带的签名自吊销证明时验签并应用（仅验签通过返回 true）。 */
+  onRevokeProof?(byPeerDeviceId: string, proofHeader: string): boolean | Promise<boolean>
+  /** Zero-Hub 模式：已验证本机被吊销后触发（仅在密码学验签确认后调用）。 */
   onSelfRevoked?(byPeerDeviceId: string, reason: string): void
 }
 
@@ -419,9 +422,27 @@ export class MtlsPeerPool {
     ws.on('unexpected-response', (_req, res) => {
       if (link.ws !== ws) return
       if (res.statusCode === 403) {
-        revokedByPeer = true
-        this.logger.warn(`peer ${link.deviceId} rejected our mTLS handshake with 403 (revoked)`)
-        this.callbacks.onSelfRevoked?.(link.deviceId, 'peer rejected handshake with 403')
+        const rawHeader = res.headers[REVOKE_PROOF_HEADER]
+        const proofHeader = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
+        if (typeof proofHeader === 'string' && proofHeader.length > 0 && this.callbacks.onRevokeProof !== undefined) {
+          void Promise.resolve(this.callbacks.onRevokeProof(link.deviceId, proofHeader))
+            .then(verified => {
+              if (verified) {
+                revokedByPeer = true
+                this.logger.warn(`peer ${link.deviceId} provided verified self-revoke proof`)
+                this.callbacks.onSelfRevoked?.(link.deviceId, 'verified_revoke_proof')
+              } else {
+                this.logger.warn(`peer ${link.deviceId} sent invalid 403 revoke proof; ignoring`)
+              }
+            })
+            .catch(() => {
+              this.logger.warn(`peer ${link.deviceId} revoke proof verification failed; ignoring`)
+            })
+        } else {
+          this.logger.warn(
+            `peer ${link.deviceId} rejected handshake with unverified 403; backing off without self-revoking`,
+          )
+        }
       }
       ws.terminate()
     })
@@ -443,14 +464,22 @@ export class MtlsPeerPool {
         this.callbacks.onPeerDisconnected(link.deviceId, oldGen)
         this.callbacks.onDeviceChanged(link.summary)
       }
+      // 严禁仅凭未验签的 WS 4002 触发永久自吊销：仅当本地 WorkspaceStore 已验签确认本机被吊销时才停止重连。
       if (code === 4002 && !revokedByPeer) {
-        revokedByPeer = true
-        const reason = reasonBuf.toString('utf8') || 'device_revoked'
-        this.logger.warn(`peer ${link.deviceId} closed connection with 4002 (${reason})`)
-        this.callbacks.onSelfRevoked?.(link.deviceId, reason)
+        if (this.isRevoked(this.selfDeviceId)) {
+          revokedByPeer = true
+          const reason = reasonBuf.toString('utf8') || 'device_revoked'
+          this.logger.warn(`peer ${link.deviceId} closed connection with verified 4002 (${reason})`)
+          this.callbacks.onSelfRevoked?.(link.deviceId, reason)
+        } else {
+          this.logger.warn(
+            `peer ${link.deviceId} closed connection with unverified 4002; ignoring self-revocation`,
+          )
+        }
       }
       if (
         !revokedByPeer &&
+        !this.isRevoked(this.selfDeviceId) &&
         !this.closed &&
         !link.closing &&
         this.active &&

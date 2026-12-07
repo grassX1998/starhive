@@ -116,11 +116,12 @@ interface UploadRecord {
 /** 分块上传管理器（fs.writeBegin / writeChunk / writeCommit / writeAbort）。 */
 export function createFsUploadController(deps: {
   resolvePath: (input: string) => string
+  assertPathAllowed: (target: string) => Promise<void>
   uploadTtlMs: number
   maxUploads: number
   logger: Logger
 }) {
-  const { resolvePath, uploadTtlMs, maxUploads, logger } = deps
+  const { resolvePath, assertPathAllowed, uploadTtlMs, maxUploads, logger } = deps
   const uploads = new Map<string, UploadRecord>()
 
   function clearUploadTimer(record: UploadRecord): void {
@@ -186,7 +187,9 @@ export function createFsUploadController(deps: {
       throw new FsError('SERVICE_UNAVAILABLE', '同时进行的保存过多，请稍后重试')
     }
     const requested = resolvePath(input.path)
+    await assertPathAllowed(requested)
     const target = await resolveWriteTarget(requested)
+    await assertPathAllowed(target.path)
     if (target.stats !== null && target.stats.isDirectory()) {
       throw new FsError('BAD_REQUEST', `目标是目录：${requested}`)
     }
@@ -349,12 +352,13 @@ interface WatchRecord {
 /** 单路径防抖文件监听控制器（fs.watch / unwatch）。 */
 export function createFsWatchController(deps: {
   resolvePath: (input: string) => string
+  assertPathAllowed: (target: string) => Promise<void>
   send: (body: BrokerEvtBody<'fs.changed'>) => void
   watchDebounceMs: number
   maxWatches: number
   logger: Logger
 }) {
-  const { resolvePath, send, watchDebounceMs, maxWatches, logger } = deps
+  const { resolvePath, assertPathAllowed, send, watchDebounceMs, maxWatches, logger } = deps
   const watches = new Map<string, WatchRecord>()
 
   function closeWatch(record: WatchRecord): void {
@@ -429,6 +433,7 @@ export function createFsWatchController(deps: {
       throw new FsError('BAD_REQUEST', `监听数量已达上限（${maxWatches}）`)
     }
     const target = resolvePath(input.path)
+    await assertPathAllowed(target)
     let stats: Stats
     try {
       stats = await lstat(target)

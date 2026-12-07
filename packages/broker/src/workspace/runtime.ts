@@ -1,6 +1,5 @@
 import type { X509Certificate } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
 
 import {
   buildDeviceLoginSigningPayload,
@@ -18,13 +17,19 @@ import {
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
-import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
+import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
+import { verifyUtf8Ed25519, type DeviceIdentity } from './crypto.js'
 import {
-  generateDeviceIdentity,
-  verifyUtf8Ed25519,
-  type DeviceIdentity,
-} from './crypto.js'
+  ensureLocalDeviceIdentity,
+  readLocalDeviceIdentity,
+  readWorkspaceRootKey,
+  workspaceIdentityPath,
+  workspaceRootKeyPath,
+  workspaceSnapshotPath,
+  workspaceStateDir,
+  writeWorkspaceRootKey,
+} from './runtimePaths.js'
 import {
   WorkspaceStore,
   WorkspaceStoreError,
@@ -32,65 +37,25 @@ import {
   type EffectiveRole,
 } from './store.js'
 import { WorkspaceSyncEngine, type SyncTransport } from './syncEngine.js'
-import { ensureWorkspaceSelfSignedTls, verifyWorkspacePeerCert } from './tls.js'
+import {
+  classifyWorkspacePeerCert,
+  decodeRevokeProofHeader,
+  ensureWorkspaceSelfSignedTls,
+  verifyWorkspacePeerCert,
+  type PeerCertClassification,
+} from './tls.js'
 
 const DEFAULT_ANTI_ENTROPY_MS = 30_000
 
-export function workspaceStateDir(root: string): string {
-  return join(root, 'state', 'workspace')
-}
-
-export function workspaceIdentityPath(root: string): string {
-  return join(workspaceStateDir(root), 'identity.json')
-}
-
-export function workspaceRootKeyPath(root: string): string {
-  return join(workspaceStateDir(root), 'root.key')
-}
-
-export function workspaceSnapshotPath(root: string): string {
-  return join(workspaceStateDir(root), 'snapshot.json')
-}
-
-/** 读取或创建本机永久 Ed25519 + X25519 身份（持久化于 `<root>/state/workspace/identity.json` 0600）。 */
-export function ensureLocalDeviceIdentity(root: string, preferredDeviceId?: string): DeviceIdentity {
-  const filePath = workspaceIdentityPath(root)
-  if (existsSync(filePath)) {
-    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as DeviceIdentity
-    if (
-      typeof parsed?.deviceId === 'string' &&
-      typeof parsed?.sign?.pubKey === 'string' &&
-      typeof parsed?.sign?.privKey === 'string' &&
-      typeof parsed?.box?.pubKey === 'string' &&
-      typeof parsed?.box?.privKey === 'string'
-    ) {
-      return parsed
-    }
-  }
-  const identity = generateDeviceIdentity(preferredDeviceId)
-  atomicWriteJsonSync(filePath, identity, 0o600)
-  return identity
-}
-
-export function readLocalDeviceIdentity(root: string): DeviceIdentity | null {
-  const filePath = workspaceIdentityPath(root)
-  if (!existsSync(filePath)) return null
-  try {
-    return JSON.parse(readFileSync(filePath, 'utf8')) as DeviceIdentity
-  } catch {
-    return null
-  }
-}
-
-export function writeWorkspaceRootKey(root: string, rootPrivKeyB64: string): void {
-  atomicWriteFileSync(workspaceRootKeyPath(root), `${rootPrivKeyB64.trim()}\n`, 0o600)
-}
-
-export function readWorkspaceRootKey(root: string): string | undefined {
-  const filePath = workspaceRootKeyPath(root)
-  if (!existsSync(filePath)) return undefined
-  const text = readFileSync(filePath, 'utf8').trim()
-  return text.length > 0 ? text : undefined
+export {
+  ensureLocalDeviceIdentity,
+  readLocalDeviceIdentity,
+  readWorkspaceRootKey,
+  workspaceIdentityPath,
+  workspaceRootKeyPath,
+  workspaceSnapshotPath,
+  workspaceStateDir,
+  writeWorkspaceRootKey,
 }
 
 export interface WorkspaceStatusSummary {
@@ -405,6 +370,23 @@ export class WorkspaceRuntime {
     return res.ok ? { deviceId: res.deviceId, role: res.role } : undefined
   }
 
+  /** 区分已吊销（附带签名证明）、尚未同步的新成员（可重试）与非法证书。 */
+  classifyPeerCert(cert: string | X509Certificate): PeerCertClassification {
+    return classifyWorkspacePeerCert(cert, this.store)
+  }
+
+  /** 验签并应用对端在 403 握手头中附带的针对本机的 SignedRevokeRecord 证明。 */
+  async applySelfRevokeProofHeader(fromPeerId: string, proofHeader: string): Promise<boolean> {
+    const delta = decodeRevokeProofHeader(proofHeader)
+    if (delta === undefined) return false
+    await this.handleSyncMessage(fromPeerId, {
+      type: 'sync.delta',
+      workspaceId: this.workspaceId,
+      delta,
+    })
+    return this.store.isRevoked(this.deviceId)
+  }
+
   /** 启动周期性反熵对账定时器。 */
   startBackgroundSync(): void {
     if (this.closed || this.antiEntropyMs <= 0 || this.antiEntropyTimer !== null) return
@@ -546,6 +528,16 @@ export class WorkspaceRuntime {
       deviceId,
       ...(reason !== undefined ? { reason } : {}),
     })
+    // 在踢断连接前先向被吊销设备下发签名吊销证明，确保其可通过密码学验签确认自吊销（P1-6）。
+    try {
+      await this.transportProxy.send(deviceId, {
+        type: 'sync.delta',
+        workspaceId: this.workspaceId,
+        delta,
+      })
+    } catch {
+      // 忽略目标离线或发送失败
+    }
     this.transportProxy.disconnectPeer(deviceId, reason ?? 'revoked')
     this.emitDeviceRevoked(deviceId)
     this.emitDirectoryChanged()

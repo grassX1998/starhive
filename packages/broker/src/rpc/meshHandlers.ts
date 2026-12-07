@@ -94,6 +94,7 @@ export async function dispatchMeshRequest(
       return ctrl.getConfig()
     }
     case 'node.webConfig.set': {
+      assertTrustedCaller(ctx, '修改节点 Web 服务配置')
       const ctrl = ctx.webController
       if (ctrl === null || ctrl === undefined) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local web controller unavailable')
@@ -105,20 +106,15 @@ export async function dispatchMeshRequest(
     case 'tailnet.policy.validate':
       return requireTailnetPolicy(ctx).validate(frame.body.model)
     case 'tailnet.policy.publish':
+      assertTrustedCaller(ctx, '发布域内网络策略')
       return requireTailnetPolicy(ctx).publish(frame.body, ctx.peerDeviceId ?? '')
     case 'tailnet.policy.rollback':
+      assertTrustedCaller(ctx, '回滚域内网络策略')
       return requireTailnetPolicy(ctx).rollback(frame.body, ctx.peerDeviceId ?? '')
     case 'tailnet.policy.simulate':
       return requireTailnetPolicy(ctx).simulate(frame.body)
     case 'broker.directUpdate': {
-      const ws = ctx.workspace
-      const caller = ctx.peerDeviceId ?? ''
-      if (ws !== null && ws !== undefined && !ws.isTrustedRole(caller)) {
-        throw new BrokerRequestError(
-          'UNAUTHORIZED',
-          `设备 ${caller} 非管理角色，无权触发节点直连更新`,
-        )
-      }
+      assertTrustedCaller(ctx, '触发节点直连更新')
       if (ctx.updater === null || ctx.updater === undefined) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'broker updater is unavailable')
       }
@@ -137,6 +133,15 @@ export async function dispatchMeshRequest(
     }
     default:
       throw new BrokerRequestError('BAD_REQUEST', `unsupported mesh op: ${frame.op}`)
+  }
+}
+
+function assertTrustedCaller(ctx: MeshRpcContext, actionLabel: string): void {
+  const ws = ctx.workspace
+  if (ws === null || ws === undefined) return
+  const caller = ctx.peerDeviceId ?? ''
+  if (!ws.isTrustedRole(caller)) {
+    throw new BrokerRequestError('UNAUTHORIZED', `设备 ${caller} 非管理角色，无权${actionLabel}`)
   }
 }
 

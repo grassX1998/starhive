@@ -1,6 +1,7 @@
 import {
   MAX_PENDING_JOIN_REQUESTS,
   NS2_BUCKETS,
+  WORKSPACE_DOMAIN_SEP,
   ZERO_HLC,
   compareHlc,
   ns2BucketOfKey,
@@ -23,6 +24,7 @@ import type { WorkspaceBlobStore } from './blobStore.js'
 import { computeStateDigest } from './canonical.js'
 import type { HlcClock } from './hlc.js'
 import {
+  isSignedByRoot,
   verifyCheckpointRecord,
   verifyDelegationRecord,
   verifyGcFloorRecord,
@@ -144,6 +146,19 @@ export function mergeWorkspaceDelta(input: {
         continue
       }
       if (!observeOrReject(del.data.hlc, `ns1.delegation:${del.data.deviceId}`)) continue
+      // Root 签发 delegation 时清除冲突的非 Root 历史吊销记录，避免重启时 NS1 完整性校验变砖。
+      const existingRev = state.ns1.revoked[del.data.deviceId]
+      if (
+        existingRev !== undefined &&
+        !isSignedByRoot(
+          state.ns1,
+          WORKSPACE_DOMAIN_SEP.revoke,
+          existingRev.data,
+          existingRev.signature,
+        )
+      ) {
+        delete state.ns1.revoked[del.data.deviceId]
+      }
       const prev = state.ns1.delegations[del.data.deviceId]
       if (prev === undefined || compareHlc(del.data.hlc, prev.data.hlc) > 0) {
         state.ns1.delegations[del.data.deviceId] = structuredClone(del)
@@ -151,17 +166,24 @@ export function mergeWorkspaceDelta(input: {
       }
     }
 
+    // 先处理 Root 签发的吊销（优先撤权被吊销的次级 Trusted），普通 Trusted 吊销在 members 合并后处理，
+    // 确保同帧到达的 (member + trusted revoke) 可完成目标成员归属核验并保持冷启动完整性。
+    const deferredNonRootRevokes: NonNullable<Ns1Delta['revoked']> = []
     for (const rev of delta.ns1.revoked ?? []) {
-      if (!verifyRevokeRecord(state.ns1, rev)) {
-        rejectedReasons.push(`ns1.revoke:${rev.data.deviceId}:invalid_sig`)
-        continue
-      }
-      if (!observeOrReject(rev.data.hlc, `ns1.revoke:${rev.data.deviceId}`)) continue
-      if (state.ns1.revoked[rev.data.deviceId] === undefined) {
-        state.ns1.revoked[rev.data.deviceId] = structuredClone(rev)
-        ns1Out.revoked = [...(ns1Out.revoked ?? []), structuredClone(rev)]
-        kickedDevices.push(rev.data.deviceId)
-        delete state.ns4[rev.data.deviceId]
+      if (isSignedByRoot(state.ns1, WORKSPACE_DOMAIN_SEP.revoke, rev.data, rev.signature)) {
+        if (!verifyRevokeRecord(state.ns1, rev)) {
+          rejectedReasons.push(`ns1.revoke:${rev.data.deviceId}:invalid_sig`)
+          continue
+        }
+        if (!observeOrReject(rev.data.hlc, `ns1.revoke:${rev.data.deviceId}`)) continue
+        if (state.ns1.revoked[rev.data.deviceId] === undefined) {
+          state.ns1.revoked[rev.data.deviceId] = structuredClone(rev)
+          ns1Out.revoked = [...(ns1Out.revoked ?? []), structuredClone(rev)]
+          kickedDevices.push(rev.data.deviceId)
+          delete state.ns4[rev.data.deviceId]
+        }
+      } else {
+        deferredNonRootRevokes.push(rev)
       }
     }
 
@@ -201,12 +223,33 @@ export function mergeWorkspaceDelta(input: {
       if (!observeOrReject(mem.data.hlc, `ns1.member:${mem.data.deviceId}`)) continue
       if (state.ns1.revoked[mem.data.deviceId] !== undefined) continue
       const prev = state.ns1.members[mem.data.deviceId]
-      if (prev === undefined || compareHlc(mem.data.hlc, prev.data.hlc) > 0) {
+      const delegation = state.ns1.delegations[mem.data.deviceId]
+      const rootSupersedesStale =
+        prev !== undefined &&
+        delegation !== undefined &&
+        prev.data.signPubKey !== delegation.data.signPubKey &&
+        mem.data.signPubKey === delegation.data.signPubKey &&
+        isSignedByRoot(state.ns1, WORKSPACE_DOMAIN_SEP.member, mem.data, mem.signature)
+      if (prev === undefined || rootSupersedesStale || compareHlc(mem.data.hlc, prev.data.hlc) > 0) {
         state.ns1.members[mem.data.deviceId] = structuredClone(mem)
         ns1Out.members = [...(ns1Out.members ?? []), structuredClone(mem)]
         for (const [reqId, req] of Object.entries(state.ns3.requests)) {
           if (req.data.deviceId === mem.data.deviceId) delete state.ns3.requests[reqId]
         }
+      }
+    }
+
+    for (const rev of deferredNonRootRevokes) {
+      if (!verifyRevokeRecord(state.ns1, rev)) {
+        rejectedReasons.push(`ns1.revoke:${rev.data.deviceId}:invalid_sig`)
+        continue
+      }
+      if (!observeOrReject(rev.data.hlc, `ns1.revoke:${rev.data.deviceId}`)) continue
+      if (state.ns1.revoked[rev.data.deviceId] === undefined) {
+        state.ns1.revoked[rev.data.deviceId] = structuredClone(rev)
+        ns1Out.revoked = [...(ns1Out.revoked ?? []), structuredClone(rev)]
+        kickedDevices.push(rev.data.deviceId)
+        delete state.ns4[rev.data.deviceId]
       }
     }
 
@@ -373,15 +416,54 @@ export function applyWorkspaceSnapshotReset(input: {
   const { state, snapshot, blobs, nowMs } = input
   const parsed = workspaceSnapshotSchema.parse(snapshot)
   const workspaceId = state.ns1.workspaceId
+  if (parsed.ns1.rootPubKey !== state.ns1.rootPubKey) {
+    return { ok: false, reason: 'Remote snapshot rootPubKey mismatch' }
+  }
   if (!verifyNs1StateIntegrity(parsed.ns1, workspaceId)) {
     return { ok: false, reason: 'Remote snapshot NS1 integrity failed' }
+  }
+  // 防回滚单调性校验：拒绝历史快照回退 checkpoint epoch、gcFloor 或 webAuth epoch。
+  if (parsed.ns1.checkpoint.data.epoch < state.ns1.checkpoint.data.epoch) {
+    return { ok: false, reason: 'Remote snapshot checkpoint epoch rollback rejected' }
+  }
+  if (compareHlc(parsed.ns1.gcFloor.data.floorHlc, state.ns1.gcFloor.data.floorHlc) < 0) {
+    return { ok: false, reason: 'Remote snapshot gcFloor rollback rejected' }
+  }
+  if (parsed.ns1.webAuth.data.epoch < state.ns1.webAuth.data.epoch) {
+    return { ok: false, reason: 'Remote snapshot webAuth epoch rollback rejected' }
+  }
+
+  // Revoke-Wins 并集保留：合并本地已有合法吊销记录，杜绝历史快照复活已吊销设备。
+  const mergedNs1: Ns1State = structuredClone(parsed.ns1)
+  for (const [id, localRev] of Object.entries(state.ns1.revoked)) {
+    if (mergedNs1.revoked[id] !== undefined) continue
+    if (isSignedByRoot(mergedNs1, WORKSPACE_DOMAIN_SEP.revoke, localRev.data, localRev.signature)) {
+      mergedNs1.revoked[id] = structuredClone(localRev)
+      continue
+    }
+    const localMem = state.ns1.members[id]
+    if (
+      mergedNs1.members[id] === undefined &&
+      localMem !== undefined &&
+      mergedNs1.delegations[id] === undefined &&
+      id !== mergedNs1.rootDeviceId &&
+      verifyMemberRecord(mergedNs1, localMem)
+    ) {
+      mergedNs1.members[id] = structuredClone(localMem)
+    }
+    if (verifyRevokeRecord(mergedNs1, localRev)) {
+      mergedNs1.revoked[id] = structuredClone(localRev)
+    }
+  }
+  if (!verifyNs1StateIntegrity(mergedNs1, workspaceId)) {
+    return { ok: false, reason: 'Merged snapshot NS1 integrity failed' }
   }
 
   const missingBlobs = new Set<string>()
   const validNs2: Record<string, Ns2Entry> = {}
   for (const [key, entry] of Object.entries(parsed.ns2)) {
     if (entry.data.key !== key) continue
-    if (!verifyNs2Entry(parsed.ns1, entry)) continue
+    if (!verifyNs2Entry(mergedNs1, entry)) continue
     if (!entry.data.deleted && entry.data.blobRefs !== undefined) {
       for (const ref of entry.data.blobRefs) {
         if (!blobs.has(ref.sha256)) missingBlobs.add(ref.sha256)
@@ -394,17 +476,17 @@ export function applyWorkspaceSnapshotReset(input: {
   }
 
   const prevRevoked = new Set(Object.keys(state.ns1.revoked))
-  const kickedDevices = Object.keys(parsed.ns1.revoked).filter(id => !prevRevoked.has(id))
+  const kickedDevices = Object.keys(mergedNs1.revoked).filter(id => !prevRevoked.has(id))
 
   const validNs3: Ns3State = { requests: {}, rejected: {} }
   for (const [id, rej] of Object.entries(parsed.ns3.rejected)) {
-    if (verifyJoinReject(parsed.ns1, rej)) validNs3.rejected[id] = structuredClone(rej)
+    if (verifyJoinReject(mergedNs1, rej)) validNs3.rejected[id] = structuredClone(rej)
   }
   for (const [id, req] of Object.entries(parsed.ns3.requests)) {
     if (
       validNs3.rejected[id] === undefined &&
-      parsed.ns1.members[req.data.deviceId] === undefined &&
-      parsed.ns1.revoked[req.data.deviceId] === undefined &&
+      mergedNs1.members[req.data.deviceId] === undefined &&
+      mergedNs1.revoked[req.data.deviceId] === undefined &&
       verifyJoinRequest(workspaceId, req, nowMs)
     ) {
       validNs3.requests[id] = structuredClone(req)
@@ -413,10 +495,10 @@ export function applyWorkspaceSnapshotReset(input: {
 
   const validNs4: Record<string, SignedPeerPresence> = {}
   for (const [id, p] of Object.entries(parsed.ns4)) {
-    if (verifyPeerPresence(parsed.ns1, p)) validNs4[id] = structuredClone(p)
+    if (verifyPeerPresence(mergedNs1, p)) validNs4[id] = structuredClone(p)
   }
 
-  state.ns1 = structuredClone(parsed.ns1)
+  state.ns1 = mergedNs1
   state.ns2 = validNs2
   state.ns3 = validNs3
   state.ns4 = validNs4

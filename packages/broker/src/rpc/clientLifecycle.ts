@@ -35,6 +35,7 @@ import type { BrokerWsTransport } from './wsTransport.js'
 export function createDeviceRuntimeFromServices(input: {
   deviceId: string
   home: string
+  brokerRoot?: string | null
   toolsEnv: NodeJS.ProcessEnv
   timeouts: ClientTimeouts
   logger: Logger
@@ -49,6 +50,7 @@ export function createDeviceRuntimeFromServices(input: {
   return new DeviceRuntime({
     deviceId: input.deviceId,
     home: input.home,
+    ...(input.brokerRoot !== undefined ? { brokerRoot: input.brokerRoot } : {}),
     toolsEnv: input.toolsEnv,
     timeouts: input.timeouts,
     logger: input.logger,

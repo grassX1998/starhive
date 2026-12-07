@@ -150,7 +150,7 @@ export type CertIssueResponse = z.infer<typeof certIssueResponseSchema>
 /** 本机 `starhive web open` 一次性登录票据核销请求（POST /api/login/ticket）。 */
 export const loginTicketRequestSchema = z
   .object({
-    ticket: nonEmptyStringSchema,
+    ticket: nonEmptyStringSchema.max(512),
   })
   .strict()
 

@@ -41,6 +41,9 @@ import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import type { TmuxManager } from '../tmux.js'
 import type { Updater } from '../updater.js'
+import { join } from 'node:path'
+
+import { assertPeerRequestAuthorized } from './peerAuthz.js'
 import type { LocalProjectsStore } from './localProjects.js'
 import type { LocalUsageStore } from './localUsage.js'
 
@@ -63,6 +66,8 @@ export interface PeerSessionOptions {
 export interface DeviceRuntimeDeps {
   deviceId: string
   home: string
+  /** 可选：Broker 根目录（用于屏蔽 `<broker-root>/state` 敏感目录）。 */
+  brokerRoot?: string | null
   toolsEnv: NodeJS.ProcessEnv
   timeouts: ClientTimeouts
   logger: Logger
@@ -140,8 +145,13 @@ export class PeerSession {
       logger: runtime.deps.logger,
     })
 
+    const stateRoots: string[] = []
+    const rootDir = runtime.deps.brokerRoot ?? runtime.deps.workspace?.root ?? null
+    if (rootDir !== null) stateRoots.push(join(rootDir, 'state'))
+
     this.fs = createFsManager({
       home: runtime.deps.home,
+      deniedRoots: stateRoots,
       send: body => this.sink.sendEvent('fs.changed', body),
       logger: runtime.deps.logger,
     })
@@ -184,6 +194,13 @@ export class PeerSession {
     if (this.closed) {
       throw new BrokerRequestError('BROKER_DISCONNECTED', 'peer session is closed')
     }
+
+    assertPeerRequestAuthorized({
+      frame,
+      peerDeviceId: this.peerDeviceId,
+      selfDeviceId: this.runtime.deps.deviceId,
+      workspace: this.runtime.deps.workspace ?? null,
+    })
 
     // mesh.v1 专属 RPC：本地项目、本地用量查询、本地 Web 开关、Tailnet 能力化策略管理。
     if (isMeshRpcOp(frame.op, true)) {

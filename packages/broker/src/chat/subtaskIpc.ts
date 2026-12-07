@@ -255,7 +255,11 @@ export function createSubtaskIpcServer(options: {
             const detail = await callTargetNode<SubtaskDetailResponse>(
               link.target.nodeId,
               'subtask.detail',
-              { chatId: link.target.chatId },
+              {
+                chatId: link.target.chatId,
+                parentNodeId: options.transport.selfNodeId,
+                parentChatId,
+              },
             )
             return {
               linkId: link.linkId,
@@ -320,6 +324,8 @@ export function createSubtaskIpcServer(options: {
     if (req.tool === 'get_subtask_detail') {
       return callTargetNode<SubtaskDetailResponse>(matched.target.nodeId, 'subtask.detail', {
         chatId: matched.target.chatId,
+        parentNodeId: options.transport.selfNodeId,
+        parentChatId,
       })
     }
 

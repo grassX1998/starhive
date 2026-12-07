@@ -204,6 +204,7 @@ export class BrokerClient {
     this.runtime = createDeviceRuntimeFromServices({
       deviceId: this.deviceId,
       home: cfg.home,
+      brokerRoot: cfg.root,
       toolsEnv: cfg.toolsEnv,
       timeouts: cfg.timeouts,
       logger: cfg.logger,

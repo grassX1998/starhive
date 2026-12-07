@@ -98,14 +98,29 @@ export function createPeerHttpsAgent(
   })
 }
 
-/** 通过 mTLS GET `/peer/info` 拉取远端对等节点的实时 DeviceSummary。 */
+const MAX_PEER_INFO_BYTES = 1024 * 1024
+
+/** 通过 mTLS GET `/peer/info` 拉取远端对等节点的实时 DeviceSummary（上限 1 MiB 防内存耗尽）。 */
 export function fetchPeerInfo(
   host: string,
   port: number,
   agent: HttpsAgent,
   timeoutMs = 5_000,
+  maxBytes = MAX_PEER_INFO_BYTES,
 ): Promise<{ device?: DeviceSummary }> {
   return new Promise<{ device?: DeviceSummary }>((resolve, reject) => {
+    let settled = false
+    const settleResolve = (value: { device?: DeviceSummary }): void => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+    const settleReject = (err: unknown): void => {
+      if (settled) return
+      settled = true
+      reject(err instanceof Error ? err : new Error(String(err)))
+    }
+
     const req = httpsRequest(
       {
         hostname: host,
@@ -117,24 +132,46 @@ export function fetchPeerInfo(
       },
       res => {
         const chunks: Buffer[] = []
-        res.on('data', (c: Buffer) => chunks.push(c))
+        let totalBytes = 0
+        res.on('data', (c: Buffer) => {
+          if (settled) return
+          totalBytes += c.byteLength
+          if (totalBytes > maxBytes) {
+            const err = new Error(`/peer/info response exceeded ${maxBytes} bytes`)
+            settleReject(err)
+            res.destroy(err)
+            req.destroy(err)
+            return
+          }
+          chunks.push(c)
+        })
+        res.on('error', settleReject)
+        res.on('aborted', () => settleReject(new Error('/peer/info response aborted')))
+        res.on('close', () => {
+          if (!res.complete) settleReject(new Error('/peer/info response closed early'))
+        })
         res.on('end', () => {
+          if (settled) return
           if ((res.statusCode ?? 500) !== 200) {
-            reject(new Error(`HTTP ${res.statusCode}`))
+            settleReject(new Error(`HTTP ${res.statusCode}`))
             return
           }
           try {
-            resolve(
+            settleResolve(
               JSON.parse(Buffer.concat(chunks).toString('utf8')) as { device?: DeviceSummary },
             )
           } catch (e) {
-            reject(e)
+            settleReject(e)
           }
         })
       },
     )
-    req.on('error', reject)
-    req.on('timeout', () => req.destroy(new Error('timeout')))
+    req.on('error', settleReject)
+    req.on('timeout', () => {
+      const err = new Error('timeout')
+      req.destroy(err)
+      settleReject(err)
+    })
     req.end()
   })
 }

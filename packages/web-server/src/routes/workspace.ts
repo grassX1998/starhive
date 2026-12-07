@@ -57,6 +57,7 @@ import {
   workspaceRevokeMemberRequestSchema,
   workspaceRevokeMemberResponseSchema,
   workspaceStatusResponseSchema,
+  type AuthPrincipal,
   type ErrorCode,
 } from '@starhive/protocol'
 
@@ -82,18 +83,23 @@ export interface ZeroHubRouteContext {
   url: URL
   pathname: string
   method: string
+  principal: AuthPrincipal
   controller: ZeroHubWebController
   router: PeerRouter
   uiHub: MeshUiHub
   workspaceInfo: WorkspaceRuntimeInfo | undefined
 }
 
-function assertCanWrite(info: WorkspaceRuntimeInfo | undefined, actionLabel: string): void {
-  if (info !== undefined && !info.canWrite) {
+function assertCanWrite(
+  principal: AuthPrincipal,
+  info: WorkspaceRuntimeInfo | undefined,
+  actionLabel: string,
+): void {
+  if (principal.role === 'untrusted' || info?.canWrite !== true) {
     throw new WebHttpError(
       403,
       'UNAUTHORIZED',
-      `当前节点为非管理角色（untrusted），无权${actionLabel}；请在 Root / Trusted 管理节点执行`,
+      `当前会话或节点不具备管理写权限，无权${actionLabel}；请在活跃 Root / Trusted 管理节点执行`,
     )
   }
 }
@@ -127,12 +133,13 @@ function mapControllerError(error: unknown): never {
 }
 
 function assertCanRevokeTarget(
+  principal: AuthPrincipal,
   workspaceInfo: WorkspaceRuntimeInfo | undefined,
   controller: ZeroHubWebController,
   targetDeviceId: string,
 ): void {
-  assertCanWrite(workspaceInfo, '吊销工作区成员')
-  if (workspaceInfo === undefined || workspaceInfo.role === 'root') return
+  assertCanWrite(principal, workspaceInfo, '吊销工作区成员')
+  if (workspaceInfo?.role === 'root') return
   const target = controller
     .getWorkspaceStatus()
     .members.find(member => member.deviceId === targetDeviceId)
@@ -150,7 +157,7 @@ function assertCanRevokeTarget(
  * 包括 `/api/workspace/*`、`/api/agent-config*`、`/api/releases/*`、`/api/updates` 与 `DELETE /api/devices/:id`。
  */
 export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<boolean> {
-  const { req, res, url, pathname, method, controller, router, uiHub, workspaceInfo } = ctx
+  const { req, res, url, pathname, method, principal, controller, router, uiHub, workspaceInfo } = ctx
 
   try {
     // 1. Workspace 成员、角色、入域邀请码与待审批队列（/api/workspace/*）
@@ -165,14 +172,19 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
               canWrite: workspaceInfo.canWrite,
               isRoot: workspaceInfo.role === 'root',
             }
-          : raw
+          : {
+              ...raw,
+              role: 'untrusted' as const,
+              canWrite: false,
+              isRoot: false,
+            }
       sendJson(req, res, 200, workspaceStatusResponseSchema.parse(projected))
       return true
     }
 
     if (pathname === '/api/workspace/invites') {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWrite(workspaceInfo, '签发工作区入域邀请码')
+      assertCanWrite(principal, workspaceInfo, '签发工作区入域邀请码')
       const body = parsePayload(workspaceInviteRequestSchema, (await readJsonBody(req)) ?? {})
       const invite = controller.createWorkspaceInvite(body.ttlMs)
       sendJson(req, res, 200, workspaceInviteResponseSchema.parse(invite))
@@ -182,10 +194,10 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
     const approveMatch = /^\/api\/workspace\/join-requests\/([^/]+)\/approve$/.exec(pathname)
     if (approveMatch !== null) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWrite(workspaceInfo, '审批设备入域')
+      assertCanWrite(principal, workspaceInfo, '审批设备入域')
       const requestId = decodeURIComponent(approveMatch[1] as string)
       const body = parsePayload(workspaceApproveJoinRequestSchema, await readJsonBody(req))
-      if (body.role === 'trusted' && workspaceInfo !== undefined && workspaceInfo.role !== 'root') {
+      if (body.role === 'trusted' && workspaceInfo?.role !== 'root') {
         throw new WebHttpError(
           403,
           'UNAUTHORIZED',
@@ -200,7 +212,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
     const rejectMatch = /^\/api\/workspace\/join-requests\/([^/]+)\/reject$/.exec(pathname)
     if (rejectMatch !== null) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWrite(workspaceInfo, '拒绝设备入域申请')
+      assertCanWrite(principal, workspaceInfo, '拒绝设备入域申请')
       const requestId = decodeURIComponent(rejectMatch[1] as string)
       const body = parsePayload(workspaceRejectJoinRequestSchema, (await readJsonBody(req)) ?? {})
       const rejected = await controller.rejectWorkspaceJoin(requestId, body.reason)
@@ -212,7 +224,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
     if (revokeMatch !== null) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
       const deviceId = decodeURIComponent(revokeMatch[1] as string)
-      assertCanRevokeTarget(workspaceInfo, controller, deviceId)
+      assertCanRevokeTarget(principal, workspaceInfo, controller, deviceId)
       const body = parsePayload(workspaceRevokeMemberRequestSchema, (await readJsonBody(req)) ?? {})
       const revoked = await controller.revokeWorkspaceMember(deviceId, body.reason)
       uiHub.disconnectByDeviceId(deviceId, 'device_revoked')
@@ -224,7 +236,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
     const deleteDeviceMatch = /^\/api\/devices\/([^/]+)$/.exec(pathname)
     if (deleteDeviceMatch !== null && method === 'DELETE') {
       const deviceId = decodeURIComponent(deleteDeviceMatch[1] as string)
-      assertCanRevokeTarget(workspaceInfo, controller, deviceId)
+      assertCanRevokeTarget(principal, workspaceInfo, controller, deviceId)
       await controller.revokeWorkspaceMember(deviceId, 'removed_from_web')
       uiHub.disconnectByDeviceId(deviceId, 'device_revoked')
       sendJson(req, res, 200, removeDeviceResponseSchema.parse({ removed: true }))
@@ -256,7 +268,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         return true
       }
       if (method === 'PUT' && controller.putAgentConfig !== undefined) {
-        assertCanWrite(workspaceInfo, '修改 Agent 配置')
+        assertCanWrite(principal, workspaceInfo, '修改 Agent 配置')
         const body = parsePayload(agentConfigPutRequestSchema, await readJsonBody(req))
         const existing = controller.getAgentConfig().config
         if (!supportsModelCatalog && existing.model.models !== undefined) {
@@ -339,14 +351,14 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
     if (secretMatch !== null && controller.putAgentConfigSecret !== undefined) {
       const secretId = decodeURIComponent(secretMatch[1] as string)
       if (method === 'PUT') {
-        assertCanWrite(workspaceInfo, '修改 Agent 密钥')
+        assertCanWrite(principal, workspaceInfo, '修改 Agent 密钥')
         const body = parsePayload(agentConfigSecretPutRequestSchema, await readJsonBody(req))
         const result = await controller.putAgentConfigSecret(secretId, body.value)
         sendJson(req, res, 200, agentConfigSecretPutResponseSchema.parse(result))
         return true
       }
       if (method === 'DELETE' && controller.deleteAgentConfigSecret !== undefined) {
-        assertCanWrite(workspaceInfo, '删除 Agent 密钥')
+        assertCanWrite(principal, workspaceInfo, '删除 Agent 密钥')
         const result = await controller.deleteAgentConfigSecret(secretId)
         sendJson(req, res, 200, agentConfigSecretDeleteResponseSchema.parse(result))
         return true
@@ -357,7 +369,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
     const skillFileMatch = /^\/api\/agent-config\/skills\/([^/]+)\/files$/.exec(pathname)
     if (skillFileMatch !== null && controller.uploadAgentConfigSkillFile !== undefined) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWrite(workspaceInfo, '上传 Skill 附件')
+      assertCanWrite(principal, workspaceInfo, '上传 Skill 附件')
       const skillId = decodeURIComponent(skillFileMatch[1] as string)
       const body = parsePayload(
         agentConfigSkillFileUploadRequestSchema,
@@ -371,7 +383,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
     const skillSourceSyncMatch = /^\/api\/agent-config\/skill-sources\/([^/]+)\/sync$/.exec(pathname)
     if (skillSourceSyncMatch !== null && controller.syncAgentConfigSkillSource !== undefined) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWrite(workspaceInfo, '同步 Skill 仓库源')
+      assertCanWrite(principal, workspaceInfo, '同步 Skill 仓库源')
       const sourceId = decodeURIComponent(skillSourceSyncMatch[1] as string)
       const synced = await controller.syncAgentConfigSkillSource(sourceId)
       if (synced.changed) uiHub.agentConfigChanged(synced.rev)
@@ -388,7 +400,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
 
     if (pathname === '/api/releases/source' && controller.updateReleaseSource !== undefined) {
       if (method !== 'PUT') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWrite(workspaceInfo, '修改 GitHub 发布源配置')
+      assertCanWrite(principal, workspaceInfo, '修改 GitHub 发布源配置')
       const body = parsePayload(releaseSourceUpdateRequestSchema, await readJsonBody(req))
       const source = await controller.updateReleaseSource(body)
       sendJson(req, res, 200, releaseSourceUpdateResponseSchema.parse({ source }))
@@ -397,7 +409,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
 
     if (pathname === '/api/releases/sync' && controller.syncGitHubReleases !== undefined) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWrite(workspaceInfo, '同步 GitHub 发布列表')
+      assertCanWrite(principal, workspaceInfo, '同步 GitHub 发布列表')
       const body = parsePayload(githubSyncRequestSchema, (await readJsonBody(req)) ?? {})
       const synced = await controller.syncGitHubReleases(body)
       sendJson(req, res, 200, githubSyncResponseSchema.parse(synced))
@@ -406,7 +418,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
 
     if (pathname === '/api/releases/auto-update' && controller.setAutoUpdate !== undefined) {
       if (method !== 'PUT') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWrite(workspaceInfo, '修改自动更新开关')
+      assertCanWrite(principal, workspaceInfo, '修改自动更新开关')
       const body = parsePayload(autoUpdateSetRequestSchema, await readJsonBody(req))
       const autoUpdate = await controller.setAutoUpdate(body.target, body.enabled)
       sendJson(req, res, 200, autoUpdateSetResponseSchema.parse({ autoUpdate }))
@@ -429,7 +441,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         return true
       }
       if (method === 'POST' && controller.createDirectUpdate !== undefined) {
-        assertCanWrite(workspaceInfo, '触发设备热更新')
+        assertCanWrite(principal, workspaceInfo, '触发设备热更新')
         const body = parsePayload(createUpdateRequestSchema, await readJsonBody(req))
         const result = await controller.createDirectUpdate(body.target, body.version)
         sendJson(req, res, 200, updateResponseSchema.parse(result))
