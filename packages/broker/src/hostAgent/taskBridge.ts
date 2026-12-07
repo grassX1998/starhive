@@ -1,19 +1,20 @@
 import { randomUUID } from 'node:crypto'
 
-import type {
-  BrokerEvtBody,
-  ChatApprovalDecision,
-  EngineName,
-  HostAgentPendingDecision,
-  HostAgentProjectOverview,
-  HostAgentScope,
-  HostAgentStateBoard,
-  HostAgentTaskConfirmation,
-  HostAgentTaskDigest,
-  HostAgentTaskRef,
-  HostProposal,
-  TaskArchiveResponse,
-  TaskRemoteStatus,
+import {
+  DEFAULT_ENGINE,
+  type BrokerEvtBody,
+  type ChatApprovalDecision,
+  type EngineName,
+  type HostAgentPendingDecision,
+  type HostAgentProjectOverview,
+  type HostAgentScope,
+  type HostAgentStateBoard,
+  type HostAgentTaskConfirmation,
+  type HostAgentTaskDigest,
+  type HostAgentTaskRef,
+  type HostProposal,
+  type TaskArchiveResponse,
+  type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
@@ -392,7 +393,7 @@ export class HostTaskBridge {
         : null
     const isGitReady = inspected === null ? true : inspected.isGitRepo && inspected.hasCommits
     const baseRef = isGitReady ? (input.baseRef ?? (await detectBaseRef(git, normalizedProj))) : undefined
-    const engine: EngineName = input.engine ?? 'claude'
+    const engine: EngineName = input.engine ?? DEFAULT_ENGINE
     const trimmedModel = input.model?.trim()
     const cardGuidance = /\bask_question\b/i.test(input.prompt)
       ? ''
@@ -475,7 +476,7 @@ export class HostTaskBridge {
       projectPath: proposal.scope.projectPath,
       title: proposal.title,
       prompt: promptParts.join('\n\n'),
-      engine: options.engine ?? proposal.suggestedEngine ?? 'claude',
+      engine: options.engine ?? proposal.suggestedEngine ?? DEFAULT_ENGINE,
       ...(options.model !== undefined ? { model: options.model } : {}),
     })
   }

@@ -1,5 +1,6 @@
 import {
   CHAT_ENGINE_MODES,
+  DEFAULT_ENGINE,
   getAgentPlugin,
   type ChatEngine,
   type ChatMode,
@@ -137,7 +138,7 @@ export function readLastEngine(): ChatEngine {
   } catch {
     // 隐私模式下 localStorage 可能不可用。
   }
-  return 'agy'
+  return DEFAULT_ENGINE
 }
 
 export function writeLastEngine(engine: ChatEngine): void {

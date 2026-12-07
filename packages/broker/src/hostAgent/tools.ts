@@ -1,4 +1,6 @@
 import {
+  DEFAULT_ENGINE,
+  ENGINE_NAMES,
   cronTriggerSchema,
   hostAgentScopeSchema,
   type HostAgentScope,
@@ -163,7 +165,7 @@ export function buildHostControlTools(
         '新增或更新定时/事件触发巡检任务（可通过 targetScope 或 projectPath 指定托管项目或设备级，默认 proposal 模式）。',
       inputSchema: {
         type: 'object',
-        required: ['name', 'trigger', 'engine', 'promptTemplate'],
+        required: ['name', 'trigger', 'promptTemplate'],
         properties: {
           id: { type: 'string' },
           targetScope: {
@@ -184,7 +186,11 @@ export function buildHostControlTools(
           },
           requireGitChangesSinceLastRun: { type: 'boolean' },
           mode: { type: 'string', enum: ['proposal', 'report_only'] },
-          engine: { type: 'string', enum: ['claude', 'codex', 'agy', 'opencode'] },
+          engine: {
+            type: 'string',
+            enum: [...ENGINE_NAMES],
+            description: `可选：只读调研引擎（省略时默认 ${DEFAULT_ENGINE}）`,
+          },
           model: { type: 'string' },
           promptTemplate: { type: 'string' },
         },
@@ -197,11 +203,14 @@ export function buildHostControlTools(
           return { text: 'Cron 调度器尚未启用', isError: true }
         }
         const name = asString(input.name)
-        const engine = asEngine(input.engine)
+        const parsedEngine = asEngine(input.engine)
+        if (input.engine !== undefined && parsedEngine === undefined) {
+          return { text: '参数无效：engine 必须为合法引擎名', isError: true }
+        }
         const promptTemplate = asString(input.promptTemplate)
         const parsedTrigger = cronTriggerSchema.safeParse(input.trigger)
-        if (!name || !engine || !promptTemplate || !parsedTrigger.success) {
-          return { text: '参数无效：请提供合法的 name/trigger/engine/promptTemplate', isError: true }
+        if (!name || !promptTemplate || !parsedTrigger.success) {
+          return { text: '参数无效：请提供合法的 name/trigger/promptTemplate', isError: true }
         }
 
         let targetScope: HostAgentScope = scope
@@ -223,6 +232,7 @@ export function buildHostControlTools(
         if (existingJob !== undefined && input.targetScope === undefined && input.projectPath === undefined) {
           targetScope = existingJob.scope
         }
+        const engine = parsedEngine ?? existingJob?.action.engine ?? DEFAULT_ENGINE
         const nextGate = {
           ...(existingJob?.gate ?? {}),
           requireGitChangesSinceLastRun:
