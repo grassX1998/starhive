@@ -15,7 +15,10 @@ import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import { chatTitle, type ChatItem, type ChatUserItem } from '../../state/chatStore'
-import { buildAgentRuntimeSnapshot } from './buildAgentRuntimeSnapshot'
+import {
+  buildAgentRuntimeSnapshot,
+  sameAgentRuntimeSnapshot,
+} from './buildAgentRuntimeSnapshot'
 import type { CatalogSheetKind, ChangesDiffData } from './CatalogSheet'
 import { createSessionBlobLoader } from './chatBlobCache'
 import { CHILD_LIVE_REFRESH_MS, describeChildHistoryError, loadChildItems } from './chatCache'
@@ -381,13 +384,17 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
 
   const onAgentRuntimeRef = useRef(props.onAgentRuntime)
   onAgentRuntimeRef.current = props.onAgentRuntime
+  const lastReportedSnapshotRef = useRef<AgentRuntimeSnapshot | null>(null)
 
   useEffect(() => {
+    if (sameAgentRuntimeSnapshot(lastReportedSnapshotRef.current, runtimeSnapshot)) return
+    lastReportedSnapshotRef.current = runtimeSnapshot
     onAgentRuntimeRef.current?.(runtimeSnapshot)
   }, [runtimeSnapshot])
 
   useEffect(
     () => () => {
+      lastReportedSnapshotRef.current = null
       onAgentRuntimeRef.current?.(null)
     },
     [],
@@ -421,6 +428,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       onRemoveAttachment={props.onRemoveAttachment}
       onSend={actions.send}
       {...(v3Ready ? { onSendV3: actions.sendV3 } : {})}
+      onRetryMessage={actions.retryMessage}
       onInterrupt={actions.interrupt}
       onStopTask={handleStopTask}
       stoppingToolIds={stoppingToolIds}

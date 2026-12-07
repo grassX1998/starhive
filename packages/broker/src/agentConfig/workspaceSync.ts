@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -29,11 +28,9 @@ import {
 
 import { silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
-import { safeName } from '../shared/naming.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import type { AgentConfigManager } from './manager.js'
 import {
-  skillRepoCacheDirName,
   syncSkillRepoFromGit,
   type GitSkillRepoSyncInput,
   type GitSkillRepoSyncOutput,
@@ -48,10 +45,16 @@ import {
 } from './skillSyncRemote.js'
 
 import {
+  buildSkillSyncFailureResponse,
+  buildSkillSyncSuccessResponse,
+  buildStaleSkillSyncResponse,
   emptyWorkspaceAgentConfig,
   incompatibleWorkspaceAgentConfigError,
+  isSkillSourceDueForAutoSync,
   preparePersistedWorkspaceAgentConfig,
   readStoredWorkspaceAgentConfig,
+  reconcileSkillSourcesOnPut,
+  redactSkillSyncErrorMessage,
   REMOTE_PRECONDITION_ERROR_CODES,
   type WorkspaceAgentConfigServiceOptions,
 } from './workspaceSyncHelpers.js'
@@ -79,8 +82,10 @@ export class WorkspaceAgentConfigService {
   private readonly logger: Logger
   private readonly now: () => Date
   private readonly inFlightSyncs = new Map<string, Promise<AgentConfigSkillSourceSyncResponse>>()
+  private readonly sourceGenerations = new Map<string, number>()
   private readonly lastAttemptAtMs = new Map<string, number>()
   private readonly consecutiveFailures = new Map<string, number>()
+  private applyChain: Promise<void> = Promise.resolve()
   private autoSyncTimer: ReturnType<typeof setInterval> | null = null
   private lastAppliedHash = ''
 
@@ -230,21 +235,17 @@ export class WorkspaceAgentConfigService {
       this.logger.warn(`workspace agentConfig local apply failed: ${String(error)}`)
     })
 
-    const nextSourceIds = new Set((nextConfig.skillSources ?? []).map(item => item.id))
-    for (const prevSource of current.skillSources ?? []) {
-      if (nextSourceIds.has(prevSource.id)) continue
-      this.lastAttemptAtMs.delete(prevSource.id)
-      this.consecutiveFailures.delete(prevSource.id)
-      const cacheDirs = new Set([
-        join(this.skillRepoCacheRoot, skillRepoCacheDirName(prevSource.id)),
-        join(this.skillRepoCacheRoot, safeName(prevSource.id)),
-      ])
-      for (const dir of cacheDirs) {
-        void rm(dir, { recursive: true, force: true }).catch(error => {
-          this.logger.warn(`cleanup skill repo cache ${prevSource.id} failed: ${String(error)}`)
-        })
-      }
-    }
+    reconcileSkillSourcesOnPut({
+      prevSources: current.skillSources ?? [],
+      nextSources: nextConfig.skillSources ?? [],
+      sourceGenerations: this.sourceGenerations,
+      lastAttemptAtMs: this.lastAttemptAtMs,
+      consecutiveFailures: this.consecutiveFailures,
+      inFlightSyncs: this.inFlightSyncs,
+      cacheRoot: this.skillRepoCacheRoot,
+      isStillAbsent: id => !(this.getConfig().skillSources ?? []).some(s => s.id === id),
+      logger: this.logger,
+    })
 
     return { ok: true, rev: nextRev, updatedAt }
   }
@@ -304,8 +305,16 @@ export class WorkspaceAgentConfigService {
     }
   }
 
-  /** 按当前 Workspace NS2 状态自动在本机解封密钥并渲染隔离 Agent 配置目录。 */
+  /** 按当前 Workspace NS2 状态自动在本机解封密钥并渲染隔离 Agent 配置目录（串行化防竞态）。 */
   async applyLocal(): Promise<void> {
+    if (this.manager === null) return
+    const run = (): Promise<void> => this.runApplyLocalOnce()
+    const next = this.applyChain.then(run, run)
+    this.applyChain = next.then(() => undefined, () => undefined)
+    return next
+  }
+
+  private async runApplyLocalOnce(): Promise<void> {
     if (this.manager === null) return
     const state = this.readStoredConfigState()
     if (state.kind === 'incompatible') {
@@ -327,7 +336,11 @@ export class WorkspaceAgentConfigService {
     const digest = `${config.rev}:${Object.keys(secrets).sort().join(',')}:${this.workspace.store.getNs2BucketDigests().secret}`
     if (digest === this.lastAppliedHash) return
 
-    await this.manager.apply({ deliveryId: randomUUID(), config: effective, secrets })
+    const applied = await this.manager.apply({ deliveryId: randomUUID(), config: effective, secrets })
+    if (!applied.ok) {
+      this.logger.warn(`workspace agentConfig local apply failed: ${applied.error.message}`)
+      return
+    }
     this.lastAppliedHash = digest
     this.onApplied?.()
   }
@@ -360,7 +373,6 @@ export class WorkspaceAgentConfigService {
     }
     const config = state.config
     const nowMs = this.now().getTime()
-    const MAX_BACKOFF_MS = 24 * 60 * 60_000
     const onlinePeerIds = this.getPeerTransport()?.listOnlinePeerIds() ?? []
     for (const source of config.skillSources ?? []) {
       if (source.autoSyncIntervalMin === undefined) continue
@@ -373,17 +385,16 @@ export class WorkspaceAgentConfigService {
         ...(source.syncDeviceId !== undefined ? { syncDeviceId: source.syncDeviceId } : {}),
       })
       if (!shouldRun) continue
-      const parsedLastSync =
-        source.lastSync?.syncedAt !== undefined ? Date.parse(source.lastSync.syncedAt) : 0
-      const lastSyncedAt = Number.isFinite(parsedLastSync) ? parsedLastSync : 0
-      const lastAt = Math.max(lastSyncedAt, this.lastAttemptAtMs.get(source.id) ?? 0)
-      const baseIntervalMs = source.autoSyncIntervalMin * 60_000
-      const failures = this.consecutiveFailures.get(source.id) ?? 0
-      const intervalMs =
-        failures > 0
-          ? Math.min(baseIntervalMs * 2 ** Math.min(failures, 6), MAX_BACKOFF_MS)
-          : baseIntervalMs
-      if (lastAt > 0 && nowMs - lastAt < intervalMs) continue
+      if (
+        !isSkillSourceDueForAutoSync({
+          source,
+          nowMs,
+          lastAttemptMs: this.lastAttemptAtMs.get(source.id) ?? 0,
+          failures: this.consecutiveFailures.get(source.id) ?? 0,
+        })
+      ) {
+        continue
+      }
       await this.syncSkillSource(source.id).catch(error => {
         this.logger.warn(`auto sync skill source ${source.id} failed: ${String(error)}`)
       })
@@ -455,7 +466,13 @@ export class WorkspaceAgentConfigService {
     return { rev: normalized.rev, updatedAt: normalized.updatedAt }
   }
 
+  private isStaleSkillSync(sourceId: string, startGen: number, latest: AgentConfig): boolean {
+    if ((this.sourceGenerations.get(sourceId) ?? 0) !== startGen) return true
+    return !(latest.skillSources ?? []).some(item => item.id === sourceId)
+  }
+
   private async doSyncSkillSource(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse> {
+    const startGen = this.sourceGenerations.get(sourceId) ?? 0
     const initial = this.getConfig()
     const source = (initial.skillSources ?? []).find(item => item.id === sourceId)
     if (source === undefined) {
@@ -484,6 +501,10 @@ export class WorkspaceAgentConfigService {
           ...(token !== undefined ? { token } : {}),
         })
         if (outcome.kind === 'delegated') {
+          const latest = this.getConfig()
+          if (this.isStaleSkillSync(sourceId, startGen, latest)) {
+            return buildStaleSkillSyncResponse(sourceId, latest)
+          }
           if (outcome.response.ok) this.consecutiveFailures.delete(sourceId)
           else this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
           return outcome.response
@@ -493,9 +514,12 @@ export class WorkspaceAgentConfigService {
         if (error instanceof BrokerRequestError && REMOTE_PRECONDITION_ERROR_CODES.has(error.code)) {
           throw error
         }
-        this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
         const latest = this.getConfig()
-        const message = error instanceof Error ? error.message : String(error)
+        if (this.isStaleSkillSync(sourceId, startGen, latest)) {
+          return buildStaleSkillSyncResponse(sourceId, latest)
+        }
+        this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
+        const message = redactSkillSyncErrorMessage(error instanceof Error ? error.message : String(error), token)
         return await this.persistSyncFailure(latest, sourceId, message, syncedAt, executedByDeviceId)
       }
     } else {
@@ -507,9 +531,12 @@ export class WorkspaceAgentConfigService {
           logger: this.logger,
         })
       } catch (error) {
-        this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
         const latest = this.getConfig()
-        const message = error instanceof Error ? error.message : String(error)
+        if (this.isStaleSkillSync(sourceId, startGen, latest)) {
+          return buildStaleSkillSyncResponse(sourceId, latest)
+        }
+        this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
+        const message = redactSkillSyncErrorMessage(error instanceof Error ? error.message : String(error), token)
         return await this.persistSyncFailure(latest, sourceId, message, syncedAt, executedByDeviceId)
       }
     }
@@ -517,6 +544,9 @@ export class WorkspaceAgentConfigService {
     try {
       // 读取最新配置并先完成合并与 schema 校验，仅在校验通过且确实有变更时再落盘 blobs。
       const latest = this.getConfig()
+      if (this.isStaleSkillSync(sourceId, startGen, latest)) {
+        return buildStaleSkillSyncResponse(sourceId, latest)
+      }
       const merged = mergeSkillRepoSyncResult(latest, sourceId, fetched.skills, {
         commit: fetched.commit,
         syncedAt,
@@ -527,16 +557,15 @@ export class WorkspaceAgentConfigService {
         return await this.persistSyncFailure(
           latest,
           sourceId,
-          merged.error,
+          redactSkillSyncErrorMessage(merged.error, token),
           syncedAt,
           executedByDeviceId,
         )
       }
       if (!merged.changed) {
         this.consecutiveFailures.delete(sourceId)
-        return {
+        return buildSkillSyncSuccessResponse({
           sourceId,
-          ok: true,
           rev: latest.rev,
           updatedAt: latest.updatedAt,
           changed: false,
@@ -545,9 +574,8 @@ export class WorkspaceAgentConfigService {
           added: merged.added,
           updated: merged.updated,
           removed: merged.removed,
-          total: merged.skillIds.length,
           skillIds: merged.skillIds,
-        }
+        })
       }
       const nextRev = latest.rev + 1
       const candidate = syncLegacyModelFromProviders({
@@ -569,9 +597,8 @@ export class WorkspaceAgentConfigService {
       }
       const committed = await this.commitConfigUpdate(candidate)
       this.consecutiveFailures.delete(sourceId)
-      return {
+      return buildSkillSyncSuccessResponse({
         sourceId,
-        ok: true,
         rev: committed.rev,
         updatedAt: committed.updatedAt,
         changed: true,
@@ -580,13 +607,15 @@ export class WorkspaceAgentConfigService {
         added: merged.added,
         updated: merged.updated,
         removed: merged.removed,
-        total: merged.skillIds.length,
         skillIds: merged.skillIds,
-      }
+      })
     } catch (error) {
-      this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
       const latest = this.getConfig()
-      const message = error instanceof Error ? error.message : String(error)
+      if (this.isStaleSkillSync(sourceId, startGen, latest)) {
+        return buildStaleSkillSyncResponse(sourceId, latest)
+      }
+      this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
+      const message = redactSkillSyncErrorMessage(error instanceof Error ? error.message : String(error), token)
       return await this.persistSyncFailure(latest, sourceId, message, syncedAt, executedByDeviceId)
     }
   }
@@ -598,39 +627,24 @@ export class WorkspaceAgentConfigService {
     syncedAt: string,
     syncedByDeviceId?: string,
   ): Promise<AgentConfigSkillSourceSyncResponse> {
-    const recorded = recordSkillRepoSyncError(
-      latest,
-      sourceId,
-      errorMessage,
-      syncedAt,
-      syncedByDeviceId,
-    )
+    const safeError = redactSkillSyncErrorMessage(errorMessage)
+    const recorded = recordSkillRepoSyncError(latest, sourceId, safeError, syncedAt, syncedByDeviceId)
     let rev = latest.rev
     let updatedAt = latest.updatedAt
     if (recorded.changed) {
-      const committed = await this.commitConfigUpdate({
-        ...recorded.nextConfig,
-        rev: latest.rev + 1,
-        updatedAt: syncedAt,
-      })
+      const committed = await this.commitConfigUpdate({ ...recorded.nextConfig, rev: latest.rev + 1, updatedAt: syncedAt })
       rev = committed.rev
       updatedAt = committed.updatedAt
     }
     const source = (recorded.nextConfig.skillSources ?? []).find(item => item.id === sourceId)
-    return {
+    return buildSkillSyncFailureResponse({
       sourceId,
-      ok: false,
       rev,
       updatedAt,
       changed: recorded.changed,
-      ...(source?.lastSync?.commit !== undefined ? { commit: source.lastSync.commit } : {}),
+      source,
       ...(syncedByDeviceId !== undefined ? { syncedByDeviceId } : {}),
-      added: 0,
-      updated: 0,
-      removed: 0,
-      total: source?.lastSync?.skillIds.length ?? 0,
-      skillIds: source?.lastSync?.skillIds ?? [],
-      error: errorMessage.slice(0, 2000),
-    }
+      safeError,
+    })
   }
 }

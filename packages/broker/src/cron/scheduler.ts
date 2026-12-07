@@ -187,11 +187,15 @@ export class CronScheduler implements HostCronBridge {
     return this.store.listJobs(scope).filter(j => j.enabled).length
   }
 
-  async runNow(jobId: string, callerScope?: HostAgentScope): Promise<CronRunRecord> {
+  async runNow(
+    jobId: string,
+    callerScope?: HostAgentScope,
+    signal?: AbortSignal,
+  ): Promise<CronRunRecord> {
     const job = this.store.getJob(jobId)
     if (job === null) throw new Error(`未找到定时任务：${jobId}`)
     assertCronOwnedByScope(job.scope, callerScope)
-    return this.executeJob(job, 'manual')
+    return this.executeJob(job, 'manual', signal)
   }
 
   async triggerByEvent(event: CronEventTrigger, scope: HostAgentScope): Promise<void> {
@@ -245,8 +249,9 @@ export class CronScheduler implements HostCronBridge {
   executeJob(
     job: CronJob,
     triggerSource: 'schedule' | 'event' | 'manual',
+    parentSignal?: AbortSignal,
   ): Promise<CronRunRecord> {
-    const p = this.executeJobInner(job, triggerSource)
+    const p = this.executeJobInner(job, triggerSource, parentSignal)
     this.inFlightPromises.add(p)
     void p.finally(() => this.inFlightPromises.delete(p))
     return p
@@ -255,6 +260,7 @@ export class CronScheduler implements HostCronBridge {
   private async executeJobInner(
     job: CronJob,
     triggerSource: 'schedule' | 'event' | 'manual',
+    parentSignal?: AbortSignal,
   ): Promise<CronRunRecord> {
     const startedDate = this.now()
     const startedAt = startedDate.toISOString()
@@ -292,9 +298,27 @@ export class CronScheduler implements HostCronBridge {
       return skipped
     }
 
+    if (parentSignal?.aborted) {
+      return {
+        runId,
+        jobId: job.id,
+        scope: job.scope,
+        triggerSource,
+        status: 'skipped',
+        startedAt,
+        finishedAt: this.now().toISOString(),
+        durationMs: 0,
+        gateReason: '调用方已中止本次手动触发',
+      }
+    }
+
     this.runningJobs.add(job.id)
     const abortCtrl = new AbortController()
     this.activeAborts.set(job.id, abortCtrl)
+    const onParentAbort = (): void => {
+      abortCtrl.abort()
+    }
+    parentSignal?.addEventListener('abort', onParentAbort, { once: true })
 
     try {
       const gateFn = this.options.gateImpl ?? runCronGate
@@ -486,6 +510,7 @@ export class CronScheduler implements HostCronBridge {
         error: error instanceof Error ? error.message : String(error),
       })
     } finally {
+      parentSignal?.removeEventListener('abort', onParentAbort)
       this.runningJobs.delete(job.id)
       if (this.activeAborts.get(job.id) === abortCtrl) {
         this.activeAborts.delete(job.id)

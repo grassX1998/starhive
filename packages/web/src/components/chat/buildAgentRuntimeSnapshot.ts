@@ -164,3 +164,94 @@ export function extractActivePrimaryTools(
   }
   return active
 }
+
+function sameToolList(a: readonly ChatToolItem[], b: readonly ChatToolItem[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i]!
+    const y = b[i]!
+    if (
+      x.id !== y.id ||
+      x.toolId !== y.toolId ||
+      x.status !== y.status ||
+      x.name !== y.name ||
+      x.summary !== y.summary ||
+      x.childRef !== y.childRef ||
+      x.durationMs !== y.durationMs
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function sameSubagentStats(
+  a: Readonly<Record<string, SubagentActivityStats>> | undefined,
+  b: Readonly<Record<string, SubagentActivityStats>> | undefined,
+): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/** 轻量级快照等价判断：屏蔽流式 text_delta / reasoning_delta 触发的无效父树重渲染。 */
+export function sameAgentRuntimeSnapshot(
+  a: AgentRuntimeSnapshot | null,
+  b: AgentRuntimeSnapshot | null,
+): boolean {
+  if (a === b) return true
+  if (a === null || b === null) return false
+  if (
+    a.deviceId !== b.deviceId ||
+    a.chatId !== b.chatId ||
+    a.engine !== b.engine ||
+    a.title !== b.title ||
+    a.turnState !== b.turnState ||
+    a.mode !== b.mode ||
+    a.modelLabel !== b.modelLabel ||
+    a.effortLabel !== b.effortLabel ||
+    a.contextLimit !== b.contextLimit ||
+    a.pendingQuestionsCount !== b.pendingQuestionsCount ||
+    a.runningSubagents !== b.runningSubagents ||
+    a.runningBgTasks !== b.runningBgTasks ||
+    a.canStopTask !== b.canStopTask
+  ) {
+    return false
+  }
+  if (a.usage !== b.usage && JSON.stringify(a.usage) !== JSON.stringify(b.usage)) {
+    return false
+  }
+  if (a.pendingApprovals.length !== b.pendingApprovals.length) return false
+  for (let i = 0; i < a.pendingApprovals.length; i += 1) {
+    const x = a.pendingApprovals[i]!
+    const y = b.pendingApprovals[i]!
+    if (x.request.requestId !== y.request.requestId || x.status !== y.status) return false
+  }
+  if (
+    (a.stoppingToolIds?.length ?? 0) !== (b.stoppingToolIds?.length ?? 0) ||
+    (a.stoppingToolIds ?? []).some((id, idx) => id !== b.stoppingToolIds?.[idx])
+  ) {
+    return false
+  }
+  if (a.todo !== b.todo && JSON.stringify(a.todo) !== JSON.stringify(b.todo)) return false
+  if (a.planState !== b.planState && JSON.stringify(a.planState) !== JSON.stringify(b.planState)) {
+    return false
+  }
+  if (a.latestPlan !== b.latestPlan && JSON.stringify(a.latestPlan) !== JSON.stringify(b.latestPlan)) {
+    return false
+  }
+  if (
+    a.planArtifacts !== b.planArtifacts &&
+    JSON.stringify(a.planArtifacts) !== JSON.stringify(b.planArtifacts)
+  ) {
+    return false
+  }
+  return (
+    sameToolList(a.subagents, b.subagents) &&
+    sameToolList(a.bgTasks, b.bgTasks) &&
+    sameSubagentStats(a.subagentStats, b.subagentStats)
+  )
+}

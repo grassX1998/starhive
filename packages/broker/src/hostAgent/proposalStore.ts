@@ -326,6 +326,7 @@ export class ProposalStore {
       item => item.id === proposalId && matchesHostFilter(item, filterHostId),
     )
     if (idx === -1) return null
+    if (all[idx]!.status !== 'approved') return null
     const updated: HostProposal = {
       ...all[idx]!,
       status: 'dispatched',
@@ -352,6 +353,9 @@ export class ProposalStore {
     )
     if (idx === -1) return null
     const target = all[idx]!
+    if (target.status !== 'pending') {
+      throw new Error(`提案 ${target.id} 当前状态为 ${target.status}，无法驳回`)
+    }
     const updated: HostProposal = {
       ...target,
       status: 'rejected',

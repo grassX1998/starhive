@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../conn/UiConnection'
 import { readTextFromClipboard } from '../lib/clipboard'
+import { terminalKey } from '../state/terminalKey'
 import { MobileTerminalKeybar, applyTerminalModifiers } from './MobileTerminalKeybar'
 
 export interface MobileTerminalPageProps {
@@ -51,7 +52,7 @@ export function MobileTerminalPage(props: MobileTerminalPageProps): ReactNode {
   }, [activeName, props.sessions])
 
   const termKey = useMemo(
-    () => (activeName ? `${props.deviceId}\u0000${activeName}` : null),
+    () => (activeName ? terminalKey(props.deviceId, activeName) : null),
     [activeName, props.deviceId],
   )
 
@@ -62,8 +63,17 @@ export function MobileTerminalPage(props: MobileTerminalPageProps): ReactNode {
     let term: Terminal | null = null
     let fit: FitAddon | null = null
     let resizeObserver: ResizeObserver | null = null
+    let rafId: number | null = null
     let initialCols = 64
     let initialRows = 24
+
+    const fitIfVisible = (): boolean => {
+      const host = hostRef.current
+      if (!host || !fit || !term) return false
+      if (host.clientWidth <= 0 || host.clientHeight <= 0) return false
+      fit.fit()
+      return term.cols > 0 && term.rows > 0
+    }
 
     if (hostRef.current !== null && typeof window.matchMedia === 'function') {
       try {
@@ -78,9 +88,10 @@ export function MobileTerminalPage(props: MobileTerminalPageProps): ReactNode {
         term.loadAddon(fit)
         hostRef.current.innerHTML = ''
         term.open(hostRef.current)
-        fit.fit()
-        initialCols = Math.max(20, term.cols || 64)
-        initialRows = Math.max(8, term.rows || 24)
+        if (fitIfVisible()) {
+          initialCols = Math.max(20, term.cols)
+          initialRows = Math.max(8, term.rows)
+        }
         termRef.current = term
         fitRef.current = fit
         setXtermReady(true)
@@ -95,8 +106,7 @@ export function MobileTerminalPage(props: MobileTerminalPageProps): ReactNode {
         if (typeof ResizeObserver === 'function') {
           resizeObserver = new ResizeObserver(() => {
             try {
-              fit?.fit()
-              if (term && term.cols > 0 && term.rows > 0) {
+              if (fitIfVisible() && term) {
                 conn.resizeTerminal(termKey, term.cols, term.rows)
               }
             } catch {
@@ -104,6 +114,17 @@ export function MobileTerminalPage(props: MobileTerminalPageProps): ReactNode {
             }
           })
           resizeObserver.observe(hostRef.current)
+        }
+        if (typeof requestAnimationFrame === 'function') {
+          rafId = requestAnimationFrame(() => {
+            try {
+              if (fitIfVisible() && term) {
+                conn.resizeTerminal(termKey, term.cols, term.rows)
+              }
+            } catch {
+              // ignore transient layout errors
+            }
+          })
         }
       } catch {
         term?.dispose()
@@ -122,7 +143,7 @@ export function MobileTerminalPage(props: MobileTerminalPageProps): ReactNode {
       cols: initialCols,
       rows: initialRows,
     })
-    conn.attachTerminal(termKey)
+    // 先订阅数据再 attach，避免早期/同步到达的终端输出帧丢失。
     const unsub = conn.subscribeTerminalData(termKey, bytes => {
       if (term !== null) {
         term.write(bytes)
@@ -131,8 +152,12 @@ export function MobileTerminalPage(props: MobileTerminalPageProps): ReactNode {
         setFallbackOutput(prev => (prev + chunk).slice(-MAX_FALLBACK_CHARS))
       }
     })
+    conn.attachTerminal(termKey)
 
     return () => {
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId)
+      }
       unsub()
       conn.removeTerminal(termKey, true)
       resizeObserver?.disconnect()
@@ -147,12 +172,15 @@ export function MobileTerminalPage(props: MobileTerminalPageProps): ReactNode {
   useEffect(() => {
     const term = termRef.current
     const fit = fitRef.current
-    if (!term || !fit || !termKey || props.connection === null) return
+    const host = hostRef.current
+    if (!term || !fit || !host || !termKey || props.connection === null) return
     term.options.fontSize = fontSize
     try {
-      fit.fit()
-      if (term.cols > 0 && term.rows > 0) {
-        props.connection.resizeTerminal(termKey, term.cols, term.rows)
+      if (host.clientWidth > 0 && host.clientHeight > 0) {
+        fit.fit()
+        if (term.cols > 0 && term.rows > 0) {
+          props.connection.resizeTerminal(termKey, term.cols, term.rows)
+        }
       }
     } catch {
       // ignore
@@ -244,10 +272,15 @@ export function MobileTerminalPage(props: MobileTerminalPageProps): ReactNode {
         }}
         onClick={() => (xtermReady ? termRef.current?.focus() : inputRef.current?.focus())}
       >
-        {/* 独立空 DOM 容器专供 xterm 命令式挂载，与 React 受控 fallback 节点完全隔离，避免 removeChild 冲突 */}
+        {/* 独立空 DOM 容器专供 xterm 命令式挂载；保持真实盒模型尺寸（用 visibility 而非 display:none）避免首次 fit 测得 0×0 */}
         <div
           ref={hostRef}
-          style={{ position: 'absolute', inset: 0, display: xtermReady ? 'block' : 'none' }}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            visibility: xtermReady ? 'visible' : 'hidden',
+            pointerEvents: xtermReady ? 'auto' : 'none',
+          }}
         />
         {!xtermReady ? (
           <pre

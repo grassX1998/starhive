@@ -3,7 +3,7 @@ import type {
   ChatEngine,
   ChatMessageAction,
 } from '@starhive/protocol'
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
@@ -211,11 +211,12 @@ function AnsweredRecord({ item }: { item: ChatAnsweredItem }): ReactNode {
 }
 
 /** 消息流：用户卡片、助手 Markdown、思考、按类型的工具卡、子代理树、压缩线与提示条。 */
-export function MessageList({
+export const MessageList = memo(function MessageList({
   items,
   engine,
   cwd,
   deviceHome,
+  imageCacheScope,
   revertedMessageId,
   initialDimmed = false,
   onOpenDiff,
@@ -236,6 +237,8 @@ export function MessageList({
   cwd?: string
   /** 当前设备 home 目录（项目外路径缩短为 `~/`）。 */
   deviceHome?: string
+  /** 图片缓存隔离作用域（通常为 deviceId）。 */
+  imageCacheScope?: string
   /** chat.v3 第三批：OpenCode 已暂存回退的目标消息 ID；该条及之后的消息变暗。 */
   revertedMessageId?: string
   /** 窗口化截取时，若回退目标位于未展开的更早记录中，本窗口从开头即处于变暗态。 */
@@ -406,6 +409,7 @@ export function MessageList({
               {...(cwd === undefined ? {} : { baseDir: cwd })}
               {...(onOpenFile === undefined ? {} : { onOpenFile })}
               {...(loadImage === undefined ? {} : { loadImage })}
+              {...(imageCacheScope === undefined ? {} : { imageCacheScope })}
             />
             <MessageTime at={item.at} now={now} />
           </div>
@@ -562,4 +566,4 @@ export function MessageList({
       {rendered}
     </div>
   )
-}
+})

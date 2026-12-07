@@ -17,7 +17,7 @@ import {
 
 import type { WorkspaceBlobStore } from './blobStore.js'
 import type { HlcClock } from './hlc.js'
-import type { WorkspaceStateBuckets } from './storeIndex.js'
+import type { WorkspaceStateBuckets } from './storeDigest.js'
 import {
   isSignedByRoot,
   verifyCheckpointRecord,
@@ -40,7 +40,7 @@ export {
   computeWorkspaceDigests,
   exportNamespaceEntries,
   type WorkspaceStateBuckets,
-} from './storeIndex.js'
+} from './storeDigest.js'
 
 export interface MergeResult {
   changedDelta: WorkspaceDelta

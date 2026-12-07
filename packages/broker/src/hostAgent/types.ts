@@ -82,6 +82,8 @@ export interface LlmStreamRequest {
   temperature?: number
   signal?: AbortSignal
   timeoutMs?: number
+  /** 可选代理环境变量覆盖（缺省使用 process.env，供 LaunchDaemon/systemd 注入 shell 代理）。 */
+  proxyEnv?: Readonly<Record<string, string | undefined>>
   onTextDelta?: (delta: string) => void
   onReasoningDelta?: (delta: string) => void
 }
@@ -99,6 +101,8 @@ export interface HostToolExecutionContext {
   scope: HostAgentScope
   origin: HostTurnOrigin
   signal: AbortSignal
+  /** 当前轮的用户消息序号（用于 compress_history 校验 endSeq < currentSeq，防止压缩吞噬当前或未来消息）。 */
+  currentSeq?: number
 }
 
 interface HostToolBase extends LlmToolDefinition {

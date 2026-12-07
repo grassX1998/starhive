@@ -34,6 +34,7 @@ export interface CreateBrokerHostAgentInput {
   sendEvent: (op: 'hostAgent.event', body: BrokerEvtBody<'hostAgent.event'>) => boolean
   onFanoutHostAgentEvent?: (body: BrokerEvtBody<'hostAgent.event'>) => boolean
   remote?: HostRemoteBridgeOptions
+  getProxyEnv?: () => Promise<Record<string, string>>
   logger: Logger
 }
 
@@ -86,6 +87,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
       return hubSent || peerSent
     },
     ...(input.remote !== undefined ? { remote: input.remote } : {}),
+    ...(input.getProxyEnv !== undefined ? { getProxyEnv: input.getProxyEnv } : {}),
     getCronBridge: () => cronRef,
     isIgnoredChat: chatId => cronRef?.isInternalScoutChat(chatId) ?? false,
     onCronEventTrigger: (event, scope) => {

@@ -1,7 +1,12 @@
 import type { HostAgentUsage } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import { describeError, redact, sanitizeMessage } from '../agentConfig/modelTest.js'
+import { describeError } from '../agentConfig/modelTest.js'
+import {
+  openHostLlmStreamResponse,
+  redactHostLlmMessage,
+  resolveHostLlmSecrets,
+} from './llmTransport.js'
 import {
   createStreamAbortGuard,
   iterateSseLines,
@@ -160,8 +165,10 @@ function buildAnthropicTools(tools: readonly LlmToolDefinition[]): unknown[] {
 async function streamAnthropic(
   route: ResolvedHostLlmRoute,
   req: LlmStreamRequest,
-  fetchImpl: HostLlmFetch,
+  fetchImpl: HostLlmFetch | undefined,
   guard: StreamAbortGuard,
+  timeoutMs: number,
+  secrets: readonly string[],
 ): Promise<LlmStreamResponse> {
   const payload: Record<string, unknown> = {
     model: route.model,
@@ -183,27 +190,28 @@ async function streamAnthropic(
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
   }
 
-  const response = await guard.race(
-    fetchImpl(route.endpointUrl, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': route.apiKey,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify(payload),
-      redirect: 'error',
-      signal: guard.signal,
-    }),
+  const response = await openHostLlmStreamResponse(
+    route,
+    {
+      'content-type': 'application/json',
+      'x-api-key': route.apiKey,
+      'anthropic-version': '2023-06-01',
+    },
+    JSON.stringify(payload),
+    req,
+    fetchImpl,
+    guard,
+    timeoutMs,
   )
 
-  if (!response.ok || response.body === null) {
-    const errText = await guard.race(response.text()).catch(() => '')
-    throw new HostLlmError(
-      redact(sanitizeMessage(`HTTP ${response.status}: ${errText.slice(0, 500)}`), [route.apiKey]),
-      response.status,
-    )
-  }
+  try {
+    if (!response.ok || response.body === null) {
+      const errText = await guard.race(response.text()).catch(() => '')
+      throw new HostLlmError(
+        redactHostLlmMessage(`HTTP ${response.status}: ${errText.slice(0, 500)}`, secrets),
+        response.status,
+      )
+    }
 
   let text = ''
   let reasoning = ''
@@ -320,7 +328,7 @@ async function streamAnthropic(
     } else if (eventType === 'error') {
       const errObj = isPlainObject(parsed.error) ? parsed.error : undefined
       const errMsg = typeof errObj?.message === 'string' ? errObj.message : frame.data
-      throw new HostLlmError(redact(sanitizeMessage(errMsg), [route.apiKey]))
+      throw new HostLlmError(redactHostLlmMessage(errMsg, secrets))
     }
   }
 
@@ -339,6 +347,9 @@ async function streamAnthropic(
     toolCalls: finishedTools,
     stopReason,
     usage,
+  }
+  } finally {
+    response.dispose()
   }
 }
 
@@ -395,8 +406,10 @@ function buildOpenAiMessages(systemPrefix: string, messages: readonly LlmMessage
 async function streamOpenAiChat(
   route: ResolvedHostLlmRoute,
   req: LlmStreamRequest,
-  fetchImpl: HostLlmFetch,
+  fetchImpl: HostLlmFetch | undefined,
   guard: StreamAbortGuard,
+  timeoutMs: number,
+  secrets: readonly string[],
 ): Promise<LlmStreamResponse> {
   const payload: Record<string, unknown> = {
     model: route.model,
@@ -419,26 +432,27 @@ async function streamOpenAiChat(
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
   }
 
-  const response = await guard.race(
-    fetchImpl(route.endpointUrl, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${route.apiKey}`,
-      },
-      body: JSON.stringify(payload),
-      redirect: 'error',
-      signal: guard.signal,
-    }),
+  const response = await openHostLlmStreamResponse(
+    route,
+    {
+      'content-type': 'application/json',
+      authorization: `Bearer ${route.apiKey}`,
+    },
+    JSON.stringify(payload),
+    req,
+    fetchImpl,
+    guard,
+    timeoutMs,
   )
 
-  if (!response.ok || response.body === null) {
-    const errText = await guard.race(response.text()).catch(() => '')
-    throw new HostLlmError(
-      redact(sanitizeMessage(`HTTP ${response.status}: ${errText.slice(0, 500)}`), [route.apiKey]),
-      response.status,
-    )
-  }
+  try {
+    if (!response.ok || response.body === null) {
+      const errText = await guard.race(response.text()).catch(() => '')
+      throw new HostLlmError(
+        redactHostLlmMessage(`HTTP ${response.status}: ${errText.slice(0, 500)}`, secrets),
+        response.status,
+      )
+    }
 
   let text = ''
   let reasoning = ''
@@ -469,7 +483,7 @@ async function streamOpenAiChat(
           : typeof parsed.error === 'string'
             ? parsed.error
             : frame.data
-      throw new HostLlmError(redact(sanitizeMessage(errMsg), [route.apiKey]))
+      throw new HostLlmError(redactHostLlmMessage(errMsg, secrets))
     }
 
     const u = isPlainObject(parsed.usage) ? parsed.usage : undefined
@@ -556,28 +570,33 @@ async function streamOpenAiChat(
     stopReason,
     usage,
   }
+  } finally {
+    response.dispose()
+  }
 }
 
 /**
  * 极简内置流式 LLM 客户端（零重型 SDK 依赖）。
- * 按 `ResolvedHostLlmRoute.protocol` 路由至 `anthropic-messages` 或 `openai-chat`。
+ * 按 `ResolvedHostLlmRoute.protocol` 路由至 `anthropic-messages` 或 `openai-chat`，
+ * 并遵循统一 Provider 代理策略（`direct` / `auto` / `proxy` + HTTP CONNECT / SOCKS5）。
  */
 export async function streamHostLlm(
   route: ResolvedHostLlmRoute,
   req: LlmStreamRequest,
-  fetchImpl: HostLlmFetch = fetch,
+  fetchImpl?: HostLlmFetch,
 ): Promise<LlmStreamResponse> {
   const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const guard = createStreamAbortGuard(req.signal, timeoutMs)
+  const secrets = resolveHostLlmSecrets(route, req.proxyEnv)
 
   try {
     assertHttpEndpointUrl(route.endpointUrl)
     if (route.protocol === 'anthropic-messages') {
-      return await streamAnthropic(route, req, fetchImpl, guard)
+      return await streamAnthropic(route, req, fetchImpl, guard, timeoutMs, secrets)
     }
-    return await streamOpenAiChat(route, req, fetchImpl, guard)
+    return await streamOpenAiChat(route, req, fetchImpl, guard, timeoutMs, secrets)
   } catch (error) {
-    const safeMsg = redact(sanitizeMessage(describeErrorWithCause(error)), [route.apiKey])
+    const safeMsg = redactHostLlmMessage(describeErrorWithCause(error), secrets)
     if (req.signal?.aborted) {
       const abortErr = new Error(safeMsg)
       abortErr.name = 'AbortError'

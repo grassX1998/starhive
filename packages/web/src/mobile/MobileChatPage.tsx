@@ -1,4 +1,4 @@
-import type { ChatSummary } from '@starhive/protocol'
+import { isSubtaskSummary, type ChatSummary } from '@starhive/protocol'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import {
@@ -398,42 +398,62 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
         ) : null}
       </div>
 
-      <MobileInteractionDock
-        approvals={state.approvals}
-        {...(state.questions !== undefined ? { questions: state.questions } : {})}
-        busy={busy}
-        onApprove={(id, dec) => void handleApprove(id, dec)}
-        onAnswer={(id, ans) => void handleAnswer(id, ans)}
-      />
+      {(() => {
+        const readOnlySubtask = isSubtaskSummary(props.summary)
+        if (readOnlySubtask) {
+          return (
+            <div
+              className="m-composer muted small"
+              data-testid="mobile-subtask-readonly-banner"
+              style={{ justifyContent: 'center', padding: '10px 12px', textAlign: 'center' }}
+            >
+              跨项目只读子任务（由父任务托管），不支持直接输入或审批操作
+            </div>
+          )
+        }
+        return (
+          <>
+            <MobileInteractionDock
+              approvals={state.approvals}
+              {...(state.questions !== undefined ? { questions: state.questions } : {})}
+              busy={busy || !props.connectionOpen || !props.deviceOnline}
+              onApprove={(id, dec) => void handleApprove(id, dec)}
+              onAnswer={(id, ans) => void handleAnswer(id, ans)}
+            />
 
-      <div className="m-composer">
-        <textarea
-          aria-label="输入消息"
-          rows={1}
-          value={draft}
-          onChange={e => setDraft(e.target.value)}
-          placeholder="给 Agent 发送指令…"
-        />
-        {isRunning ? (
-          <Button
-            size="sm"
-            style={{ minHeight: 40, background: 'var(--err, #ef4444)', color: '#fff' }}
-            onClick={() => void handleStop()}
-          >
-            停止
-          </Button>
-        ) : (
-          <Button
-            variant="primary"
-            size="sm"
-            style={{ minHeight: 40 }}
-            disabled={!draft.trim() || busy || !props.connectionOpen}
-            onClick={() => void handleSend()}
-          >
-            发送
-          </Button>
-        )}
-      </div>
+            <div className="m-composer">
+              <textarea
+                aria-label="输入消息"
+                rows={1}
+                value={draft}
+                disabled={!props.connectionOpen || !props.deviceOnline}
+                onChange={e => setDraft(e.target.value)}
+                placeholder={props.deviceOnline ? '给 Agent 发送指令…' : '目标设备已离线'}
+              />
+              {isRunning ? (
+                <Button
+                  size="sm"
+                  disabled={!props.connectionOpen || !props.deviceOnline}
+                  style={{ minHeight: 40, background: 'var(--err, #ef4444)', color: '#fff' }}
+                  onClick={() => void handleStop()}
+                >
+                  停止
+                </Button>
+              ) : (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  style={{ minHeight: 40 }}
+                  disabled={!draft.trim() || busy || !props.connectionOpen || !props.deviceOnline}
+                  onClick={() => void handleSend()}
+                >
+                  发送
+                </Button>
+              )}
+            </div>
+          </>
+        )
+      })()}
 
       <MobileBottomSheet open={sheet === 'plan'} title="计划进度 (Plan)" onClose={() => setSheet('none')}>
         {planTasks.length > 0 ? (

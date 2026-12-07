@@ -5,7 +5,11 @@ import {
   type ProviderProxyMode,
 } from '@starhive/protocol'
 
-import { readEnvValue } from './httpProxy.js'
+import {
+  formatProxyLabelForDisplay,
+  isSupportedProxyProtocol,
+  readEnvValue,
+} from './httpProxy.js'
 
 const LOOPBACK_NO_PROXY = ['127.0.0.1', 'localhost', '::1'] as const
 
@@ -159,6 +163,24 @@ export interface ResolvedProviderProxyTarget {
   error?: string
 }
 
+function validateResolvedProxyUrl(candidate: string): ResolvedProviderProxyTarget {
+  try {
+    const parsed = new URL(candidate)
+    if (!isSupportedProxyProtocol(parsed.protocol)) {
+      return {
+        bypassProxy: false,
+        error: `不支持的代理协议（${formatProxyLabelForDisplay(candidate)}），仅支持 http / https / socks5 / socks5h`,
+      }
+    }
+    return { bypassProxy: false, proxyUrl: candidate }
+  } catch {
+    return {
+      bypassProxy: false,
+      error: `无效的代理地址（${formatProxyLabelForDisplay(candidate)}）`,
+    }
+  }
+}
+
 /**
  * 解析访问指定 Provider URL 时应采用的代理目标（用于连通性测试与服务端直连请求）：
  * - direct：强制直连，不经代理；
@@ -168,7 +190,12 @@ export interface ResolvedProviderProxyTarget {
 export function resolveProviderProxyTarget(
   input: ResolveProviderProxyInput,
 ): ResolvedProviderProxyTarget {
-  const parsed = new URL(input.targetUrl)
+  let parsed: URL
+  try {
+    parsed = new URL(input.targetUrl)
+  } catch {
+    return { bypassProxy: false, error: '无效的目标服务地址' }
+  }
   const hostname = normalizeHostname(parsed.hostname)
   const mode: ProviderProxyMode = input.proxyMode ?? 'auto'
   const explicitProxy = input.proxyUrl?.trim()
@@ -179,7 +206,7 @@ export function resolveProviderProxyTarget(
 
   if (mode === 'proxy') {
     if (explicitProxy !== undefined && explicitProxy.length > 0) {
-      return { bypassProxy: false, proxyUrl: explicitProxy }
+      return validateResolvedProxyUrl(explicitProxy)
     }
     const envProxy =
       parsed.protocol === 'https:'
@@ -199,7 +226,7 @@ export function resolveProviderProxyTarget(
         error: '代理模式已设置为走代理，但未填写代理地址且设备上未检测到 http_proxy / https_proxy',
       }
     }
-    return { bypassProxy: false, proxyUrl: envProxy }
+    return validateResolvedProxyUrl(envProxy)
   }
 
   // auto 模式：内网 / ZeroTier / Tailnet / 本地地址自动直连，避免被系统代理误拦返回 503。
@@ -223,7 +250,7 @@ export function resolveProviderProxyTarget(
         )
       : readEnvValue(input.env, 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY')
   return envProxy !== undefined
-    ? { bypassProxy: false, proxyUrl: envProxy }
+    ? validateResolvedProxyUrl(envProxy)
     : { bypassProxy: true }
 }
 
