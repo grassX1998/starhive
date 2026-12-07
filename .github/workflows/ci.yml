@@ -53,6 +53,14 @@ jobs:
       - name: Workflow YAML check
         run: pnpm check:workflows
 
+      - name: PR diff size & test ratio summary (soft reminder)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
+          node scripts/check-diff.mjs --base "$PR_BASE_SHA" --range-only
+
       - name: Build packages
         run: pnpm build
 

@@ -7,8 +7,15 @@
 - **严格 6 包 DAG**：`protocol`（纯 schema / compat / domain）/ `launcher`（零依赖常驻启动器）/ `release`（制品打包与签名）/ `web-server`（可复用本地 Mesh Web BFF）/ `broker`（设备代理、Zero-Hub Workspace、Chat 引擎与 `net-front`）/ `web`（浏览器 SPA）。跨包与包内分层边界、单文件行数上限（650 行）由 `eslint.config.mjs` 强制，0 循环依赖由 `pnpm check:cycles` 强制。
 - **状态目录隔离**：长期状态只放 `<root>/state/`，永远不放进 `releases/<ver>/` 版本目录。
 - **本地开发**：`pnpm dev` 启动纯 Zero-Hub 本地 Web（`http://127.0.0.1:18080` + 内嵌 `:18081`，tmux socket `starhive2-dev`，状态目录 `.tmp/dev`）。
-- **提交前验证**：运行 `pnpm verify`（依次执行 `check:privacy`、`check:cycles`、`check:workflows`、`typecheck`、`lint` 与 `test`）。
+- **提交前验证**：运行 `pnpm verify`（依次执行 `check:privacy`、`check:cycles`、`check:workflows`、`typecheck`、`lint` 与 `test`）；大改动前可运行 `pnpm check:diff` 自检体量与测试占比。
 - **UI 变更强制 Playwright 端到端验证**：凡涉及 UI 的 feature 开发或 bugfix（`packages/web`、`apps/desktop`、`apps/android` 及直接影响页面交互/展示的 `broker`/`web-server` 改动），提交前除单元/集成测试外，必须在隔离的本地 `broker` + `web` 实例上通过 Playwright 在真实浏览器中完成交互路径与视觉/状态校验（含截图核查），严禁仅凭单测通过就判定修复完成。
+
+## 变更体量与反过度工程约束
+
+- **变更体量软预算**：单次改动默认目标——普通 bugfix / UI 微调 `≤ 200 行`（源码+测试）、常规 feature `≤ 800 行`、`≤ 15 个文件`。预计超出预算（或需新增独立子系统）时，动手前必须先说明原因或拆分为多个可独立验证的小 PR，禁止把多主题打包进单个 Batch PR。
+- **先复用/删减，再新增**：新增组件、Hook、弹窗、状态机或工具模块前，必须先检索现有实现（如 `components/editor`、`chatCore`、公共 helpers）；能在原模块扩展或重构收敛的，不得另起一套并行实现。改动结束后顺手清理已失效的旧路径与死代码。
+- **禁止在 bugfix 中顺手造通用引擎**：修复单点缺陷时只解决根因与必要边界，不在 `fix(...)` 中顺带引入几百行新解析器、新召回/编排框架或大面积防御性规则；确需新能力时单独立项。
+- **测试聚焦核心契约与复用**：优先使用表驱动（`it.each`）与共享 test fixture 覆盖核心行为契约，不按“修复批次”新建 `*Batch*.test.ts` / `*Fixes*.test.ts` 补丁测试文件，不在单测中复制粘贴大段 mock 模板；常规改动测试行数原则上不超过对应源码净增的 `1.2x`。
 
 ## 运维与安全红线
 
