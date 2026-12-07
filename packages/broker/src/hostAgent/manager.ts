@@ -27,11 +27,6 @@ import type { GitManager } from '../git/runner.js'
 import { silentLogger, type Logger } from '../log.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import {
-  buildDeterministicSpanSummary,
-  buildPrunedLlmMessages,
-  mergeCompressionSpan,
-} from './contextPruner.js'
-import {
   HostEventBus,
   formatEventBatchSummary,
   type HostControlEvent,
@@ -41,10 +36,6 @@ import type { HostLlmFetch } from './llmClient.js'
 import { ProposalStore, type CreateProposalInput } from './proposalStore.js'
 import { dispatchHostAgentRpc, type HostCronBridge } from './rpcDispatch.js'
 import {
-  buildLayer0SystemPrefix,
-  renderLayer2LiveStateBoard,
-} from './stateProjection.js'
-import {
   HostAgentStore,
   hostIdForScope,
   normalizeProjectPath,
@@ -53,7 +44,7 @@ import {
 import { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import { createHostToolsBackend } from './toolsBackend.js'
-import { executeHostTurn } from './turnRunner.js'
+import { executeHostCompressNow, executeHostTurn } from './turnRunner.js'
 import type { HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 export type { HostCronBridge }
@@ -315,47 +306,24 @@ export class HostAgentManager {
 
   async compressNow(scopeInput: HostAgentScope): Promise<HostAgentCompressResponse> {
     const meta = this.ensureMeta(scopeInput)
-    return this.turnLocks.run(meta.hostId, async () => {
-      const entries = this.store.readAllTranscript(meta.hostId)
-      if (entries.length > 4) {
-        const endIdx = Math.max(0, entries.length - 5)
-        const startSeq = entries[0]!.seq
-        const endSeq = entries[endIdx]!.seq
-        const summary = buildDeterministicSpanSummary(entries, startSeq, endSeq)
-        const merged = mergeCompressionSpan(this.store.readCompressions(meta.hostId), {
-          startSeq,
-          endSeq,
-          summary,
-          createdAt: this.now().toISOString(),
-        })
-        this.store.writeCompressions(meta.hostId, merged)
-      }
-      const board = await this.taskBridge.buildStateBoard(meta.scope)
-      const memory = this.store.readMemory(meta.hostId)
-      const digests = this.store.readArchiveDigests(meta.hostId)
-      const pruned = buildPrunedLlmMessages({
-        systemPrefix: buildLayer0SystemPrefix({ scope: meta.scope, memory, archiveDigests: digests }),
-        transcript: entries,
-        compressions: this.store.readCompressions(meta.hostId),
-        liveTailMessage: renderLayer2LiveStateBoard({
-          board,
-          pendingProposals: this.proposals.list(meta.hostId, 'pending'),
-          crons: this.options.getCronBridge?.()?.list(meta.scope).jobs ?? [],
-        }),
-        archiveDigestCount: digests.length,
-        memoryBytes: Buffer.byteLength(memory, 'utf8'),
-        lastCompressedAt: this.now().toISOString(),
-      })
-      const updated = this.store.updateMeta(meta.scope, this.now().toISOString(), cur => ({
-        ...cur,
-        compression: pruned.stats,
-      }))
-      this.emit(updated.hostId, updated.scope, {
-        type: 'summary_updated',
-        summary: await this.buildSummary(updated, board),
-      })
-      return { hostId: updated.hostId, compression: updated.compression }
-    })
+    return this.turnLocks.run(meta.hostId, () =>
+      executeHostCompressNow(
+        {
+          store: this.store,
+          proposals: this.proposals,
+          taskBridge: this.taskBridge,
+          now: this.now,
+          resolveLlmRoute: sel => this.options.resolveLlmRoute(sel),
+          listCrons: s => this.options.getCronBridge?.()?.list(s).jobs ?? [],
+          buildToolsBackend: () => this.buildToolsBackend(),
+          buildSummary: (m, b) => this.buildSummary(m, b),
+          emit: (id, s, ev) => this.emit(id, s, ev),
+          ...(this.options.fetchImpl !== undefined ? { fetchImpl: this.options.fetchImpl } : {}),
+          ...(this.options.streamImpl !== undefined ? { streamImpl: this.options.streamImpl } : {}),
+        },
+        meta,
+      ),
+    )
   }
 
   createProposal(input: CreateProposalInput): HostProposal | null {

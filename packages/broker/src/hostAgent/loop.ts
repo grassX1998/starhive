@@ -5,6 +5,12 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import {
+  computeContextBudgets,
+  estimateLlmMessageTokens,
+  estimateTokens,
+  estimateToolsTokens,
+} from './contextPruner.js'
 import { streamHostLlm, type HostLlmFetch } from './llmClient.js'
 import type {
   HostAgentLoopHooks,
@@ -35,6 +41,10 @@ export interface RunHostAgentLoopOptions {
   maxSteps?: number
   maxTokens?: number
   timeoutMs?: number
+  /** 当前轮次对应的消息 seq，透传给 compress_history 等工具做安全边界校验。 */
+  currentTurnSeq?: number
+  /** 单轮多步循环的硬水位预算保护（默认按 route.contextWindow 动态计算）。 */
+  hardBudgetTokens?: number
   hooks?: HostAgentLoopHooks
   fetchImpl?: HostLlmFetch
   /** 可选注入，供单测直接 mock 流式响应。 */
@@ -86,6 +96,92 @@ function isToolAllowed(def: HostToolDefinition, origin: HostTurnOrigin): boolean
   return def.resultKind !== 'mutation' && def.allowInEventTurn
 }
 
+function totalWorkingTokens(fixedTokens: number, messages: readonly LlmMessage[]): number {
+  let total = fixedTokens
+  for (const msg of messages) {
+    total += estimateLlmMessageTokens(msg)
+  }
+  return total
+}
+
+/**
+ * 多步循环单轮预算保护：
+ * 在追加工具结果后若总 Token 超过 hardBudgetTokens：
+ * 1) 优先压缩同轮更早步骤的大体积 tool_result（不破坏 tool_use/tool_result 成对关系）；
+ * 2) 仍超限时裁剪队首更早的历史消息对（保留本轮用户输入与本轮步骤）；
+ * 3) 极端情况下裁剪最新一步超大 tool_result，防止单轮多步撑爆上下文窗口。
+ */
+function enforceLoopStepBudget(
+  workingMessages: LlmMessage[],
+  fixedTokens: number,
+  hardBudgetTokens: number,
+  protectedTailIdx: number,
+): number {
+  let tailIdx = protectedTailIdx
+  if (totalWorkingTokens(fixedTokens, workingMessages) <= hardBudgetTokens) {
+    return tailIdx
+  }
+
+  // 1. 收缩同轮早期步骤的 user_tool_results（保留最新一步）
+  const lastIdx = workingMessages.length - 1
+  for (let i = tailIdx + 1; i < lastIdx; i += 1) {
+    const msg = workingMessages[i]!
+    if (msg.role !== 'user_tool_results') continue
+    let changed = false
+    const compacted = msg.results.map(block => {
+      if (block.content.length <= 320) return block
+      changed = true
+      return {
+        ...block,
+        content: `${block.content.slice(0, 200)}\n…[同轮早期工具输出已为单轮预算压缩，原长 ${block.content.length} 字符]`,
+      }
+    })
+    if (changed) {
+      workingMessages[i] = { role: 'user_tool_results', results: compacted }
+      if (totalWorkingTokens(fixedTokens, workingMessages) <= hardBudgetTokens) {
+        return tailIdx
+      }
+    }
+  }
+
+  // 2. 从队首裁剪更早的历史消息对，保留本轮用户输入及之后的全部步骤
+  while (tailIdx > 0 && totalWorkingTokens(fixedTokens, workingMessages) > hardBudgetTokens) {
+    workingMessages.shift()
+    tailIdx -= 1
+    while (tailIdx > 0 && workingMessages[0]?.role !== 'user') {
+      workingMessages.shift()
+      tailIdx -= 1
+    }
+  }
+
+  if (totalWorkingTokens(fixedTokens, workingMessages) <= hardBudgetTokens) {
+    return tailIdx
+  }
+
+  // 3. 极端兜底：最新一步工具输出本身超限，按剩余预算压缩该步 tool_result
+  const latest = workingMessages[workingMessages.length - 1]
+  if (latest?.role === 'user_tool_results' && latest.results.length > 0) {
+    const otherTokens = totalWorkingTokens(fixedTokens, workingMessages.slice(0, -1))
+    const availForLatest = Math.max(256, hardBudgetTokens - otherTokens)
+    const perBlockChars = Math.max(
+      120,
+      Math.floor(((availForLatest / latest.results.length) - 24) / 0.75),
+    )
+    workingMessages[workingMessages.length - 1] = {
+      role: 'user_tool_results',
+      results: latest.results.map(block =>
+        block.content.length <= perBlockChars
+          ? block
+          : {
+              ...block,
+              content: `${block.content.slice(0, Math.max(80, perBlockChars - 48))}\n…[工具输出因单轮预算上限已截断]`,
+            },
+      ),
+    }
+  }
+  return tailIdx
+}
+
 /**
  * Broker 内置极简 Host Agent Loop：
  * - 严格按 origin ('user' | 'event') 与 resultKind 强制执行双保险权限门禁；
@@ -115,6 +211,10 @@ export async function runHostAgentLoop(
   const usedCallIds = new Set<string>()
   const totalUsage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
   const finalTextParts: string[] = []
+  const hardBudgetTokens =
+    options.hardBudgetTokens ?? computeContextBudgets(options.route.contextWindow).hardBudgetTokens
+  const fixedTokens = estimateTokens(options.systemPrefix) + estimateToolsTokens(toolSchemas)
+  let protectedTailIdx = Math.max(0, options.initialMessages.length - 1)
   let steps = 0
 
   const buildResult = (aborted: boolean): HostAgentLoopResult => ({
@@ -223,6 +323,9 @@ export async function runHostAgentLoop(
             scope: options.scope,
             origin: options.origin,
             signal: options.signal,
+            ...(options.currentTurnSeq !== undefined
+              ? { currentTurnSeq: options.currentTurnSeq }
+              : {}),
           })
           outputText = truncateToolOutput(execRes.text)
           isError = execRes.isError === true
@@ -260,6 +363,13 @@ export async function runHostAgentLoop(
     if (abortedMidTools || options.signal.aborted) {
       return buildResult(true)
     }
+
+    protectedTailIdx = enforceLoopStepBudget(
+      workingMessages,
+      fixedTokens,
+      hardBudgetTokens,
+      protectedTailIdx,
+    )
   }
 
   return buildResult(false)

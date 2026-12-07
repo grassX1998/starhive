@@ -3,13 +3,17 @@ import type {
   HostAgentTranscriptEntry,
 } from '@starhive/protocol'
 
+import { extractKeyToolArgs } from './historyRecall.js'
 import {
   DEFAULT_HARD_BUDGET_TOKENS,
   DEFAULT_SOFT_BUDGET_TOKENS,
   safeSliceChars,
   type CompressionSpan,
 } from './store.js'
-import type { LlmMessage } from './types.js'
+import type { LlmMessage, LlmToolDefinition } from './types.js'
+
+export { searchTranscriptHistory } from './historyRecall.js'
+export { buildDeterministicSpanSummary, mergeCompressionSpan } from './spanSummarizer.js'
 
 const SNAPSHOT_TOOL_NAMES = new Set([
   'list_tasks',
@@ -22,20 +26,24 @@ const DETAIL_TOOL_NAMES = new Set([
   'get_task_detail',
   'get_proposal',
   'search_history',
+  'read_history',
 ])
 
-const SNAPSHOT_TTL_TURNS = 1
-const DETAIL_TTL_TURNS = 3
-const ACTIVE_WINDOW_TURNS = 8
+export const ACTIVE_WINDOW_TURNS = 8
 const MAX_SINGLE_MESSAGE_CHARS = 8_000
-const MAX_COMPRESSION_SUMMARY_CHARS = 4_000
+const MAX_HISTORY_EVENT_CHARS = 320
 const HARD_DROP_NOTICE_TOKENS_RESERVE = 80
+const MAX_DYNAMIC_HARD_BUDGET_TOKENS = 160_000
+const MIN_DYNAMIC_HARD_BUDGET_TOKENS = 2_000
+const MIN_DYNAMIC_SOFT_BUDGET_TOKENS = 1_200
 
 export interface PruneContextInput {
   systemPrefix: string
   transcript: readonly HostAgentTranscriptEntry[]
   compressions: readonly CompressionSpan[]
   liveTailMessage: string
+  /** 可选：本轮暴露给模型的工具 Schema，用于计入预算估算。 */
+  tools?: readonly LlmToolDefinition[]
   /** 可选：仅包含 seq <= maxHistorySeq 的历史记录，防止并发排队消息提前混入当前轮上下文。 */
   maxHistorySeq?: number
   /** 可选：排除已写入 transcript 的当前轮消息 seq，避免与 liveTailMessage 重复发送。 */
@@ -56,6 +64,33 @@ export interface PruneContextOutput {
   suggestedCompressRange?: { startSeq: number; endSeq: number }
 }
 
+/** 根据模型 contextWindow 动态计算软/硬水位预算；未声明时回退到默认值。 */
+export function computeContextBudgets(contextWindow?: number): {
+  softBudgetTokens: number
+  hardBudgetTokens: number
+} {
+  if (contextWindow === undefined || !Number.isFinite(contextWindow) || contextWindow <= 0) {
+    return {
+      softBudgetTokens: DEFAULT_SOFT_BUDGET_TOKENS,
+      hardBudgetTokens: DEFAULT_HARD_BUDGET_TOKENS,
+    }
+  }
+  const win = Math.floor(contextWindow)
+  const reserveForOutput = Math.min(4_096, Math.max(1_024, Math.floor(win * 0.2)))
+  const rawHard = Math.min(
+    Math.floor(win * 0.65),
+    Math.max(MIN_DYNAMIC_HARD_BUDGET_TOKENS, win - reserveForOutput),
+    MAX_DYNAMIC_HARD_BUDGET_TOKENS,
+  )
+  const hardBudgetTokens = Math.max(MIN_DYNAMIC_HARD_BUDGET_TOKENS, rawHard)
+  const rawSoft = Math.min(Math.floor(win * 0.4), Math.floor(hardBudgetTokens * 0.65))
+  const softBudgetTokens = Math.min(
+    Math.max(MIN_DYNAMIC_SOFT_BUDGET_TOKENS, rawSoft),
+    Math.max(MIN_DYNAMIC_SOFT_BUDGET_TOKENS, hardBudgetTokens - 256),
+  )
+  return { softBudgetTokens, hardBudgetTokens }
+}
+
 /** 快速中英混合 Token 估算器（保守偏高估计，宁早压缩不爆窗）。 */
 export function estimateTokens(text: string): number {
   if (text.length === 0) return 0
@@ -68,7 +103,7 @@ export function estimateTokens(text: string): number {
   return Math.ceil(cjkCount * 0.75 + asciiCount * 0.3) + 4
 }
 
-function estimateLlmMessageTokens(msg: LlmMessage): number {
+export function estimateLlmMessageTokens(msg: LlmMessage): number {
   if (msg.role === 'user') return estimateTokens(msg.content)
   if (msg.role === 'user_tool_results') {
     return msg.results.reduce((sum, item) => sum + estimateTokens(item.content) + 12, 0)
@@ -78,6 +113,20 @@ function estimateLlmMessageTokens(msg: LlmMessage): number {
     0,
   )
   return estimateTokens(msg.text) + toolTokens
+}
+
+/** 估算工具定义 Schema 占用的上下文 Token。 */
+export function estimateToolsTokens(tools?: readonly LlmToolDefinition[]): number {
+  if (tools === undefined || tools.length === 0) return 0
+  let total = 0
+  for (const tool of tools) {
+    total +=
+      estimateTokens(tool.name) +
+      estimateTokens(tool.description) +
+      estimateTokens(JSON.stringify(tool.inputSchema)) +
+      16
+  }
+  return total
 }
 
 function safeSliceTailChars(text: string, maxChars: number): string {
@@ -118,94 +167,6 @@ function clampTextToTokenBudget(text: string, maxTokens: number): string {
   return candidate
 }
 
-/**
- * 合并真正重叠（而非相邻）的 DCP Range Compression 区间：
- * - 先排序保证传递重叠完全闭合；
- * - 相邻区间保持独立分段，既避免摘要滚雪球超限，又支持硬水位按阶段逐段淘汰；
- * - 重叠合并超长时优先保留最新摘要，绝不静默丢弃新摘要。
- */
-export function mergeCompressionSpan(
-  existing: readonly CompressionSpan[],
-  incoming: CompressionSpan,
-): CompressionSpan[] {
-  const startSeq = Math.min(incoming.startSeq, incoming.endSeq)
-  const endSeq = Math.max(incoming.startSeq, incoming.endSeq)
-  const normalized: CompressionSpan = {
-    startSeq,
-    endSeq,
-    summary: incoming.summary.trim().slice(0, MAX_COMPRESSION_SUMMARY_CHARS),
-    createdAt: incoming.createdAt,
-  }
-
-  const allSorted = [
-    ...existing.map(span => ({
-      startSeq: Math.min(span.startSeq, span.endSeq),
-      endSeq: Math.max(span.startSeq, span.endSeq),
-      summary: span.summary.trim(),
-      createdAt: span.createdAt,
-      isIncoming: false,
-    })),
-    { ...normalized, isIncoming: true },
-  ].sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
-
-  const merged: Array<{
-    startSeq: number
-    endSeq: number
-    createdAt: string
-    parts: Array<{ seq: number; text: string; isIncoming: boolean }>
-  }> = []
-
-  for (const item of allSorted) {
-    const prev = merged[merged.length - 1]
-    // 仅合并真正重叠（prev.endSeq >= item.startSeq），相邻段保持独立
-    if (prev !== undefined && prev.endSeq >= item.startSeq) {
-      prev.endSeq = Math.max(prev.endSeq, item.endSeq)
-      if (item.isIncoming || item.createdAt > prev.createdAt) {
-        prev.createdAt = item.createdAt
-      }
-      prev.parts.push({ seq: item.endSeq, text: item.summary, isIncoming: item.isIncoming })
-    } else {
-      merged.push({
-        startSeq: item.startSeq,
-        endSeq: item.endSeq,
-        createdAt: item.createdAt,
-        parts: [{ seq: item.endSeq, text: item.summary, isIncoming: item.isIncoming }],
-      })
-    }
-  }
-
-  return merged.map(group => {
-    // 优先保留最新/新提交摘要：若合并超长，从最旧片段开始裁剪
-    const ordered = [...group.parts].sort((a, b) => a.seq - b.seq)
-    const keptReversed: string[] = []
-    let remaining = MAX_COMPRESSION_SUMMARY_CHARS
-    for (let i = ordered.length - 1; i >= 0 && remaining > 0; i -= 1) {
-      const part = ordered[i]!.text
-      if (part.length === 0) continue
-      const sep = keptReversed.length > 0 ? 1 : 0
-      if (part.length + sep <= remaining) {
-        keptReversed.push(part)
-        remaining -= part.length + sep
-      } else if (keptReversed.length === 0) {
-        keptReversed.push(part.slice(0, remaining))
-        remaining = 0
-      } else {
-        const allow = remaining - sep
-        if (allow > 40) {
-          keptReversed.push(`…${part.slice(part.length - (allow - 1))}`)
-        }
-        remaining = 0
-      }
-    }
-    return {
-      startSeq: group.startSeq,
-      endSeq: group.endSeq,
-      summary: keptReversed.reverse().join('\n'),
-      createdAt: group.createdAt,
-    }
-  })
-}
-
 interface RenderedChunk {
   startSeq: number
   endSeq: number
@@ -229,38 +190,44 @@ function makeChunk(
   }
 }
 
+/**
+ * 稳定化历史工具投影（跨轮次字节恒定以提升 Prompt Cache 命中率），
+ * 同时保留关键业务入参（chatId / proposalId / title 等）。
+ */
 function summarizeAssistantToolHistory(
   entry: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>,
-  turnsAgo: number,
 ): { text: string; prunedCount: number } {
   const calls = entry.toolCalls
   if (calls === undefined || calls.length === 0) {
-    return { text: clampSingleText(entry.text, MAX_SINGLE_MESSAGE_CHARS), prunedCount: 0 }
+    return {
+      text: `[seq:${entry.seq}] ${clampSingleText(entry.text, MAX_SINGLE_MESSAGE_CHARS)}`,
+      prunedCount: 0,
+    }
   }
   let prunedCount = 0
   const notes: string[] = []
   for (const call of calls) {
-    const isSnapshot = SNAPSHOT_TOOL_NAMES.has(call.name)
-    const isDetail = DETAIL_TOOL_NAMES.has(call.name)
-    if (isSnapshot && turnsAgo >= SNAPSHOT_TTL_TURNS) {
+    const keyArgs = extractKeyToolArgs(call.inputJson)
+    const callLabel = keyArgs.length > 0 ? `${call.name}(${keyArgs})` : call.name
+    if (SNAPSHOT_TOOL_NAMES.has(call.name)) {
       prunedCount += 1
-      notes.push(`[工具 ${call.name} 历史快照已过期裁剪，以实时状态板为准]`)
-    } else if (isDetail && turnsAgo >= DETAIL_TTL_TURNS) {
+      notes.push(`[工具 ${callLabel} 历史快照已过期裁剪，以实时状态板为准]`)
+    } else if (call.isError) {
       prunedCount += 1
-      const snippet = (call.outputText ?? '').replace(/[\r\n]+/g, ' ').slice(0, 100)
-      notes.push(`[工具 ${call.name} 详情已折叠: ${snippet}…]`)
-    } else if (call.isError && turnsAgo >= 1) {
+      notes.push(`[工具 ${callLabel} 历史报错已清理]`)
+    } else if (DETAIL_TOOL_NAMES.has(call.name)) {
       prunedCount += 1
-      notes.push(`[工具 ${call.name} 历史报错已清理]`)
+      const snippet = (call.outputText ?? '').replace(/[\r\n]+/g, ' ').slice(0, 200)
+      notes.push(`[工具 ${callLabel} 详情摘要: ${snippet}]`)
     } else {
-      const compactOut = (call.outputText ?? '').replace(/[\r\n]+/g, ' ').slice(0, 320)
-      notes.push(`[调用 ${call.name} -> ${compactOut}]`)
+      const compactOut = (call.outputText ?? '').replace(/[\r\n]+/g, ' ').slice(0, 280)
+      notes.push(`[调用 ${callLabel} -> ${compactOut}]`)
     }
   }
   const combined =
     entry.text.trim().length > 0
-      ? `${notes.join('\n')}\n${entry.text.trim()}`
-      : notes.join('\n')
+      ? `[seq:${entry.seq}] ${notes.join('\n')}\n${entry.text.trim()}`
+      : `[seq:${entry.seq}] ${notes.join('\n')}`
   return { text: clampSingleText(combined, MAX_SINGLE_MESSAGE_CHARS), prunedCount }
 }
 
@@ -299,9 +266,9 @@ function coalesceAlternatingMessages(messages: readonly LlmMessage[]): LlmMessag
  */
 function foldOverflowRunsInPlace(
   chunks: readonly RenderedChunk[],
-  turnIndexBySeq: ReadonlyMap<number, number>,
-  totalTurns: number,
-  activeCutoffTurn: number,
+  userTurnBySeq: ReadonlyMap<number, number>,
+  totalUserTurns: number,
+  activeCutoffUserTurn: number,
 ): { folded: RenderedChunk[]; suggestedRange?: { startSeq: number; endSeq: number } } {
   const folded: RenderedChunk[] = []
   let run: RenderedChunk[] = []
@@ -334,7 +301,7 @@ function foldOverflowRunsInPlace(
           },
           {
             role: 'assistant',
-            text: '已了解早期背景。',
+            text: `已了解早期背景，如需原文可调用 read_history(${startSeq}, ${endSeq})。`,
             toolCalls: [],
           },
         ],
@@ -345,8 +312,8 @@ function foldOverflowRunsInPlace(
   }
 
   for (const chunk of chunks) {
-    const chunkTurn = turnIndexBySeq.get(chunk.endSeq) ?? totalTurns
-    if (!chunk.isCompressed && chunkTurn <= activeCutoffTurn) {
+    const chunkTurn = userTurnBySeq.get(chunk.endSeq) ?? totalUserTurns
+    if (!chunk.isCompressed && chunkTurn <= activeCutoffUserTurn) {
       run.push(chunk)
     } else {
       flushRun()
@@ -358,11 +325,41 @@ function foldOverflowRunsInPlace(
   return { folded, ...(suggestedRange !== undefined ? { suggestedRange } : {}) }
 }
 
+function findFallbackSoftRange(
+  chunks: readonly RenderedChunk[],
+  userTurnBySeq: ReadonlyMap<number, number>,
+  totalUserTurns: number,
+): { startSeq: number; endSeq: number } | undefined {
+  if (totalUserTurns > 2) {
+    const oldCutoff = totalUserTurns - 2
+    const oldUncompressed = chunks.filter(
+      c => !c.isCompressed && (userTurnBySeq.get(c.endSeq) ?? totalUserTurns) <= oldCutoff,
+    )
+    if (oldUncompressed.length > 0) {
+      return {
+        startSeq: oldUncompressed[0]!.startSeq,
+        endSeq: oldUncompressed[oldUncompressed.length - 1]!.endSeq,
+      }
+    }
+  }
+  // 兜底：纯事件堆积或极长单轮超过软水位时，保留末尾 4 条未压缩记录，折叠更早记录
+  const uncompressed = chunks.filter(c => !c.isCompressed)
+  if (uncompressed.length > 4) {
+    const target = uncompressed.slice(0, uncompressed.length - 4)
+    return {
+      startSeq: target[0]!.startSeq,
+      endSeq: target[target.length - 1]!.endSeq,
+    }
+  }
+  return undefined
+}
+
 /**
- * DCP 激进上下文裁剪管线：
- * - 磁盘 transcript.jsonl 永不修改，只在发往 LLM 前动态投影与重写；
- * - Layer 1 应用 Range Compression + 工具结果急速 TTL 衰减 + 原地保序窗口折叠；
- * - 双水位（软/硬）保证活跃上下文永不爆窗，且绝不残留孤立角色。
+ * DCP 上下文裁剪管线：
+ * - 磁盘 transcript.jsonl 永不修改，只在发往 LLM 前动态投影；
+ * - 活跃窗口按用户对话轮次计数，不被高频后台事件顶出；
+ * - 以 Token 软水位为主触发自动压缩，低 token 时保持前缀 append-only 稳定以吃满 Prompt Cache；
+ * - 将 tools Schema 纳入预算，双水位（软/硬）保证永不爆窗。
  */
 export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOutput {
   const softBudget = input.softBudgetTokens ?? DEFAULT_SOFT_BUDGET_TOKENS
@@ -376,13 +373,14 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     return true
   })
 
-  const turnIndexBySeq = new Map<number, number>()
-  let totalTurns = 0
+  // 严格按用户对话轮次（kind === 'user'）计数，避免高频后台 system_event 将用户对话顶出活跃窗口
+  const userTurnBySeq = new Map<number, number>()
+  let totalUserTurns = 0
   for (const entry of filteredTranscript) {
-    if (entry.kind === 'user' || entry.kind === 'system_event') {
-      totalTurns += 1
+    if (entry.kind === 'user') {
+      totalUserTurns += 1
     }
-    turnIndexBySeq.set(entry.seq, totalTurns)
+    userTurnBySeq.set(entry.seq, totalUserTurns)
   }
 
   let prunedToolResults = 0
@@ -413,7 +411,7 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
               },
               {
                 role: 'assistant',
-                text: '已记录该阶段摘要，按需可通过 search_history 检索原始明细。',
+                text: `已记录该阶段摘要，按需可调用 read_history(${candidateSpan.startSeq}, ${candidateSpan.endSeq}) 读取原文或 search_history 检索明细。`,
                 toolCalls: [],
               },
             ],
@@ -424,78 +422,91 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       continue
     }
 
-    // 上一已完成轮次 turnsAgo = 1（当前即将发送的新一轮算第 totalTurns + 1 轮）
-    const turnsAgo = Math.max(1, totalTurns + 1 - (turnIndexBySeq.get(entry.seq) ?? totalTurns))
-
     if (entry.kind === 'user') {
       chunks.push(
         makeChunk(
           entry.seq,
           entry.seq,
-          [{ role: 'user', content: clampSingleText(entry.text, MAX_SINGLE_MESSAGE_CHARS) }],
+          [
+            {
+              role: 'user',
+              content: `[seq:${entry.seq}] ${clampSingleText(entry.text, MAX_SINGLE_MESSAGE_CHARS)}`,
+            },
+          ],
           false,
         ),
       )
     } else if (entry.kind === 'system_event') {
-      const content =
-        turnsAgo >= SNAPSHOT_TTL_TURNS + 1
-          ? `[过期系统事件已精简:${entry.source}] ${entry.summary.slice(0, 120)}`
-          : `[系统事件:${entry.source}] ${clampSingleText(entry.summary, MAX_SINGLE_MESSAGE_CHARS)}`
-      if (turnsAgo >= SNAPSHOT_TTL_TURNS + 1) prunedToolResults += 1
-      chunks.push(makeChunk(entry.seq, entry.seq, [{ role: 'user', content }], false))
-    } else if (entry.kind === 'assistant') {
-      const { text, prunedCount } = summarizeAssistantToolHistory(entry, turnsAgo)
-      prunedToolResults += prunedCount
-      chunks.push(makeChunk(entry.seq, entry.seq, [{ role: 'assistant', text, toolCalls: [] }], false))
-    } else if (entry.kind === 'error' && turnsAgo <= 2) {
+      const compactSummary = clampSingleText(
+        entry.summary.replace(/[\r\n]+/g, ' ').trim(),
+        MAX_HISTORY_EVENT_CHARS,
+      )
+      if (entry.summary.length > MAX_HISTORY_EVENT_CHARS) prunedToolResults += 1
       chunks.push(
         makeChunk(
           entry.seq,
           entry.seq,
-          [{ role: 'user', content: `[上轮异常] ${entry.message.slice(0, 300)}` }],
+          [{ role: 'user', content: `[seq:${entry.seq}][系统事件:${entry.source}] ${compactSummary}` }],
+          false,
+        ),
+      )
+    } else if (entry.kind === 'assistant') {
+      const { text, prunedCount } = summarizeAssistantToolHistory(entry)
+      prunedToolResults += prunedCount
+      chunks.push(makeChunk(entry.seq, entry.seq, [{ role: 'assistant', text, toolCalls: [] }], false))
+    } else if (entry.kind === 'error') {
+      const compactErr = entry.message.replace(/[\r\n]+/g, ' ').slice(0, 200)
+      chunks.push(
+        makeChunk(
+          entry.seq,
+          entry.seq,
+          [{ role: 'user', content: `[seq:${entry.seq}][历史异常] ${compactErr}` }],
           false,
         ),
       )
     }
   }
 
-  const activeCutoffTurn = Math.max(0, totalTurns - ACTIVE_WINDOW_TURNS)
-  const { folded: activeChunks, suggestedRange: suggestedCompressRange } = foldOverflowRunsInPlace(
-    chunks,
-    turnIndexBySeq,
-    totalTurns,
-    activeCutoffTurn,
-  )
-
-  let fallbackSoftRange: { startSeq: number; endSeq: number } | undefined
-  if (suggestedCompressRange === undefined && totalTurns > 2) {
-    const oldCutoff = totalTurns - 2
-    const oldUncompressed = activeChunks.filter(
-      c => !c.isCompressed && (turnIndexBySeq.get(c.endSeq) ?? totalTurns) <= oldCutoff,
-    )
-    if (oldUncompressed.length > 0) {
-      fallbackSoftRange = {
-        startSeq: oldUncompressed[0]!.startSeq,
-        endSeq: oldUncompressed[oldUncompressed.length - 1]!.endSeq,
-      }
-    }
-  }
-
   const systemTokens = estimateTokens(input.systemPrefix)
-  const maxTailTokens = Math.max(512, hardBudget - systemTokens - HARD_DROP_NOTICE_TOKENS_RESERVE)
+  const toolsTokens = estimateToolsTokens(input.tools)
+  const maxTailTokens = Math.max(
+    512,
+    hardBudget - systemTokens - toolsTokens - HARD_DROP_NOTICE_TOKENS_RESERVE,
+  )
   const boundedTailText = clampTextToTokenBudget(input.liveTailMessage, maxTailTokens)
   const tailMessage: LlmMessage = { role: 'user', content: boundedTailText }
   const tailTokens = estimateLlmMessageTokens(tailMessage)
 
+  const rawHistoryTokens = chunks.reduce((sum, c) => sum + c.tokens, 0)
+  const rawEstimatedTokens = systemTokens + toolsTokens + rawHistoryTokens + tailTokens
+
+  // 以 Token 软水位为主触发自动压缩与窗口折叠；低 Token 时不强行永久压缩也不改写前缀
+  let activeChunks: RenderedChunk[] = chunks
+  let effectiveSuggestedRange: { startSeq: number; endSeq: number } | undefined
+  if (rawEstimatedTokens >= softBudget) {
+    const activeCutoffUserTurn = Math.max(0, totalUserTurns - ACTIVE_WINDOW_TURNS)
+    const { folded, suggestedRange } = foldOverflowRunsInPlace(
+      chunks,
+      userTurnBySeq,
+      totalUserTurns,
+      activeCutoffUserTurn,
+    )
+    activeChunks = folded
+    effectiveSuggestedRange =
+      suggestedRange ?? findFallbackSoftRange(activeChunks, userTurnBySeq, totalUserTurns)
+  }
+
   let historyTokens = activeChunks.reduce((sum, c) => sum + c.tokens, 0)
-  const budgetForHistory = Math.max(0, hardBudget - systemTokens - tailTokens - HARD_DROP_NOTICE_TOKENS_RESERVE)
+  const budgetForHistory = Math.max(
+    0,
+    hardBudget - systemTokens - toolsTokens - tailTokens - HARD_DROP_NOTICE_TOKENS_RESERVE,
+  )
 
   let droppedHardCount = 0
   while (activeChunks.length > 0 && historyTokens > budgetForHistory) {
     const removed = activeChunks.shift()!
     historyTokens -= removed.tokens
     droppedHardCount += 1
-    // 清理队首残留的孤立 assistant，避免与后续提示粘连
     while (activeChunks.length > 0 && activeChunks[0]!.messages[0]?.role !== 'user') {
       const orphan = activeChunks.shift()!
       historyTokens -= orphan.tokens
@@ -503,7 +514,10 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     }
   }
 
-  if (droppedHardCount > 0 && systemTokens + tailTokens + HARD_DROP_NOTICE_TOKENS_RESERVE <= hardBudget) {
+  if (
+    droppedHardCount > 0 &&
+    systemTokens + toolsTokens + tailTokens + HARD_DROP_NOTICE_TOKENS_RESERVE <= hardBudget
+  ) {
     activeChunks.unshift(
       makeChunk(
         0,
@@ -511,7 +525,7 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
         [
           {
             role: 'user',
-            content: `[硬水位自动裁剪：已将 ${droppedHardCount} 段更早记录移出活跃窗口，需回溯请调用 search_history]`,
+            content: `[硬水位自动裁剪：已将 ${droppedHardCount} 段更早记录移出活跃窗口，需回溯请调用 search_history 或 read_history]`,
           },
           {
             role: 'assistant',
@@ -533,16 +547,16 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   }
 
   const estimatedTokens =
-    systemTokens + finalMessages.reduce((sum, m) => sum + estimateLlmMessageTokens(m), 0)
-  const effectiveSuggestedRange =
-    suggestedCompressRange ?? (estimatedTokens >= softBudget ? fallbackSoftRange : undefined)
+    systemTokens +
+    toolsTokens +
+    finalMessages.reduce((sum, m) => sum + estimateLlmMessageTokens(m), 0)
   const shouldAutoCompress =
-    estimatedTokens >= softBudget || effectiveSuggestedRange !== undefined
+    rawEstimatedTokens >= softBudget && effectiveSuggestedRange !== undefined
 
   return {
     messages: finalMessages,
     stats: {
-      estimatedTokens: Math.max(estimatedTokens, systemTokens + tailTokens),
+      estimatedTokens: Math.max(estimatedTokens, systemTokens + toolsTokens + tailTokens),
       softBudgetTokens: softBudget,
       hardBudgetTokens: hardBudget,
       compressedSpans: sortedSpans.length,
@@ -552,69 +566,8 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       ...(input.lastCompressedAt !== undefined ? { lastCompressedAt: input.lastCompressedAt } : {}),
     },
     shouldAutoCompress,
-    ...(effectiveSuggestedRange !== undefined ? { suggestedCompressRange: effectiveSuggestedRange } : {}),
+    ...(effectiveSuggestedRange !== undefined
+      ? { suggestedCompressRange: effectiveSuggestedRange }
+      : {}),
   }
-}
-
-/** 确定性离线折叠生成器（不额外消耗 LLM，或作为 LLM 摘要降级方案）。 */
-export function buildDeterministicSpanSummary(
-  entries: readonly HostAgentTranscriptEntry[],
-  startSeq: number,
-  endSeq: number,
-): string {
-  const slice = entries.filter(item => item.seq >= startSeq && item.seq <= endSeq)
-  const points: string[] = []
-  for (const item of slice) {
-    if (item.kind === 'user') {
-      points.push(`用户:${item.text.replace(/[\r\n]+/g, ' ').slice(0, 80)}`)
-    } else if (item.kind === 'system_event') {
-      points.push(`事件(${item.source}):${item.summary.replace(/[\r\n]+/g, ' ').slice(0, 80)}`)
-    } else if (item.kind === 'assistant') {
-      points.push(`Host Agent:${item.text.replace(/[\r\n]+/g, ' ').slice(0, 100)}`)
-    }
-  }
-  const joined = points.slice(-12).join('；')
-  return joined.length > 0 ? joined.slice(0, 1200) : `seq ${startSeq}-${endSeq} 已归档`
-}
-
-/** 按关键词从磁盘完整 transcript 中按需召回被压缩/淘汰的历史细节。 */
-export function searchTranscriptHistory(
-  entries: readonly HostAgentTranscriptEntry[],
-  query: string,
-  limit = 10,
-): HostAgentTranscriptEntry[] {
-  const safeLimit = Number.isFinite(limit) ? Math.floor(limit) : 10
-  if (safeLimit <= 0) return []
-  const cappedLimit = Math.min(safeLimit, 100)
-
-  const tokens = [
-    ...new Set(
-      query
-        .toLowerCase()
-        .split(/\s+/)
-        .map(t => t.trim())
-        .filter(t => t.length > 0),
-    ),
-  ].slice(0, 12)
-  if (tokens.length === 0) return entries.slice(-cappedLimit)
-
-  const matches: HostAgentTranscriptEntry[] = []
-  for (let i = entries.length - 1; i >= 0 && matches.length < cappedLimit; i -= 1) {
-    const entry = entries[i]!
-    const haystack =
-      entry.kind === 'user'
-        ? entry.text
-        : entry.kind === 'system_event'
-          ? `${entry.source} ${entry.summary}`
-          : entry.kind === 'assistant'
-            ? `${entry.text} ${(entry.toolCalls ?? [])
-                .map(c => `${c.name} ${c.inputJson.slice(0, 500)} ${(c.outputText ?? '').slice(0, 800)}`)
-                .join(' ')}`
-            : entry.message
-    const lower = haystack.toLowerCase()
-    if (tokens.every(tok => lower.includes(tok))) {
-      matches.push(entry)
-    }
-  }
-  return matches.reverse()
 }

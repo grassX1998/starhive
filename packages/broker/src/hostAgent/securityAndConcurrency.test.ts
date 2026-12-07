@@ -316,12 +316,24 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       signal: new AbortController().signal,
     }
     const compressTool = tools.find(t => t.name === 'compress_history')!
-    expect((await compressTool.execute({ startSeq: 0, endSeq: 5, summary: 'x' }, ctx)).isError).toBe(
-      true,
-    )
-    expect((await compressTool.execute({ startSeq: 5, endSeq: 3, summary: 'x' }, ctx)).isError).toBe(
-      true,
-    )
+    const validSummary = '阶段一已完成鉴权重构并合入 PR#12，当前无阻塞事项。'
+    expect(
+      (await compressTool.execute({ startSeq: 0, endSeq: 5, summary: validSummary }, ctx)).isError,
+    ).toBe(true)
+    expect(
+      (await compressTool.execute({ startSeq: 5, endSeq: 3, summary: validSummary }, ctx)).isError,
+    ).toBe(true)
+    expect(
+      (await compressTool.execute({ startSeq: 1, endSeq: 2, summary: '太短' }, ctx)).isError,
+    ).toBe(true)
+    expect(
+      (
+        await compressTool.execute(
+          { startSeq: 1, endSeq: 3, summary: validSummary },
+          { ...ctx, currentTurnSeq: 3 },
+        )
+      ).isError,
+    ).toBe(true)
 
     const upsertTool = tools.find(t => t.name === 'upsert_cron')!
     const upsertRes = await upsertTool.execute(
@@ -337,7 +349,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     expect(upsertRes.isError).toBeUndefined()
     expect((upsertedInput as { gate?: { command?: string } }).gate?.command).toBe('pnpm test')
 
-    // 2. turnRunner recalculates memoryBytes & compressedSpans after update_memory & compress_history
+    // 2. turnRunner recalculates memoryBytes, compressedSpans & estimatedTokens after update_memory & compress_history
     let step = 0
     const manager = new HostAgentManager({
       brokerRoot: root,
@@ -361,8 +373,8 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
               {
                 callId: 'c-cmp',
                 name: 'compress_history',
-                input: { startSeq: 1, endSeq: 1, summary: '阶段摘要' },
-                rawInputJson: '{"startSeq":1,"endSeq":1,"summary":"阶段摘要"}',
+                input: { startSeq: 1, endSeq: 2, summary: validSummary },
+                rawInputJson: JSON.stringify({ startSeq: 1, endSeq: 2, summary: validSummary }),
               },
             ],
             stopReason: 'tool_use',
@@ -378,10 +390,25 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       },
     })
 
+    // 预先写入早期历史（seq 1, 2），确保第 3 条用户消息轮次压缩 [1..2] 严格满足 endSeq < currentTurnSeq
+    const initMeta = manager.store.ensureMeta(scope, '2026-12-02T00:00:00.000Z')
+    manager.store.appendTranscriptEntry(initMeta, {
+      at: '2026-12-02T00:00:01.000Z',
+      kind: 'user',
+      text: '第一阶段任务排查：' + '背景说明'.repeat(80),
+    })
+    manager.store.appendTranscriptEntry(initMeta, {
+      at: '2026-12-02T00:00:02.000Z',
+      kind: 'assistant',
+      text: '已完成鉴权重构并合入 PR#12。',
+      origin: 'user',
+    })
+
     await manager.sendUserMessageAndWait(scope, '记住规则并压缩')
     const agent = await manager.getAgent(scope)
     expect(agent.summary.compression.memoryBytes).toBe(Buffer.byteLength('永远保留单元测试', 'utf8'))
     expect(agent.summary.compression.compressedSpans).toBe(1)
+    expect(agent.summary.compression.lastCompressedAt).toBeDefined()
     manager.stop()
   })
 })

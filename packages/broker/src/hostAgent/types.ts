@@ -64,6 +64,8 @@ export interface HostToolExecutionContext {
   scope: HostAgentScope
   origin: HostTurnOrigin
   signal: AbortSignal
+  /** 当前轮次对应的用户/事件消息 seq，用于 compress_history 边界校验。 */
+  currentTurnSeq?: number
 }
 
 interface HostToolBase extends LlmToolDefinition {

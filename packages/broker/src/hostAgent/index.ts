@@ -1,10 +1,19 @@
 export {
   buildDeterministicSpanSummary,
   buildPrunedLlmMessages,
+  computeContextBudgets,
   estimateTokens,
+  estimateToolsTokens,
   mergeCompressionSpan,
   searchTranscriptHistory,
 } from './contextPruner.js'
+export {
+  extractKeyToolArgs,
+  readTranscriptHistory,
+  searchTranscriptHistorySnippets,
+} from './historyRecall.js'
+export type { HistorySearchHit, ReadHistoryEntryView, ReadHistoryResult } from './historyRecall.js'
+export { findUncoveredSeqRanges, summarizeSpanWithLlm } from './spanSummarizer.js'
 export { HostEventBus, formatEventBatchSummary } from './eventBus.js'
 export type { HostControlEvent, HostEventBatch, HostEventBusOptions } from './eventBus.js'
 export { HostLlmError, streamHostLlm } from './llmClient.js'

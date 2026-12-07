@@ -4,7 +4,15 @@ import {
   type ProposalStatus,
 } from '@starhive/protocol'
 
-import { searchTranscriptHistory } from './contextPruner.js'
+import {
+  readTranscriptHistory,
+  searchTranscriptHistorySnippets,
+} from './historyRecall.js'
+import {
+  MIN_COMPRESSION_SUMMARY_CHARS,
+  findCoveringSpan,
+  findOverlappingSpans,
+} from './spanSummarizer.js'
 import type { HostAgentStore } from './store.js'
 import { buildScopedControlTools } from './toolsScoped.js'
 import { asEngine, asNumber, asString, type HostToolsBackend } from './toolsShared.js'
@@ -268,14 +276,15 @@ export function buildHostControlTools(
     },
     {
       name: 'compress_history',
-      description: 'DCP 区间压缩：将已完成阶段的消息区间 [startSeq..endSeq] 折叠为高密度技术摘要。',
+      description:
+        'DCP 区间压缩：将已完成阶段的消息区间 [startSeq..endSeq] 折叠为高密度技术摘要（必须满足 1 <= startSeq <= endSeq < 当前轮次 seq，摘要至少 20 字）。',
       inputSchema: {
         type: 'object',
         required: ['startSeq', 'endSeq', 'summary'],
         properties: {
-          startSeq: { type: 'number' },
-          endSeq: { type: 'number' },
-          summary: { type: 'string' },
+          startSeq: { type: 'number', description: '起始消息序号（见历史消息 [seq:N] 标记）' },
+          endSeq: { type: 'number', description: '结束消息序号（必须小于当前轮次 seq）' },
+          summary: { type: 'string', description: '包含关键结论、决策、ID 与未决事项的高密度摘要' },
         },
         additionalProperties: false,
       },
@@ -292,17 +301,77 @@ export function buildHostControlTools(
         const end = Math.floor(endSeq)
         if (start < 1 || end < start) {
           return {
-            text: `参数无效：要求 startSeq >= 1 且 endSeq >= startSeq（收到 [${start}..${end}]）`,
+            text: `参数无效：要求 1 <= startSeq <= endSeq（收到 [${start}..${end}]）`,
             isError: true,
           }
         }
+        if (ctx.currentTurnSeq !== undefined && end >= ctx.currentTurnSeq) {
+          return {
+            text: `参数无效：不能压缩当前轮次或未来消息，要求 endSeq < ${ctx.currentTurnSeq}（收到 [${start}..${end}]）`,
+            isError: true,
+          }
+        }
+        if (summary.length < MIN_COMPRESSION_SUMMARY_CHARS) {
+          return {
+            text: `摘要过短：至少需要 ${MIN_COMPRESSION_SUMMARY_CHARS} 个字符，请包含关键结论、决策与未决事项（当前 ${summary.length} 字符）`,
+            isError: true,
+          }
+        }
+        const existingSpans = store.readCompressions(ctx.hostId)
+        const covering = findCoveringSpan(existingSpans, start, end)
+        if (covering !== undefined) {
+          return {
+            text: `重复压缩已跳过：区间 [${start}..${end}] 已被现有压缩段 [${covering.startSeq}..${covering.endSeq}] 完全覆盖`,
+            isError: true,
+          }
+        }
+        const overlapping = findOverlappingSpans(existingSpans, start, end)
         const res = backend.compressHistory(ctx.hostId, start, end, summary)
+        if (overlapping.length > 0) {
+          const overlapDesc = overlapping.map(s => `[${s.startSeq}..${s.endSeq}]`).join('、')
+          return {
+            text: `已折叠区间 [${start}..${end}]（注意：与已有压缩段 ${overlapDesc} 存在重叠并已合并），当前共 ${res.spans} 段压缩摘要`,
+          }
+        }
         return { text: `已折叠区间 [${start}..${end}]，当前共 ${res.spans} 段压缩摘要` }
       },
     },
     {
+      name: 'read_history',
+      description: '按消息序号区间 [startSeq..endSeq] 从磁盘完整 transcript 读取被折叠/压缩的原始对话明细。',
+      inputSchema: {
+        type: 'object',
+        required: ['startSeq', 'endSeq'],
+        properties: {
+          startSeq: { type: 'number', description: '起始消息序号（>= 1）' },
+          endSeq: { type: 'number', description: '结束消息序号（>= startSeq）' },
+        },
+        additionalProperties: false,
+      },
+      resultKind: 'detail',
+      allowInEventTurn: true,
+      execute: async (input, ctx) => {
+        const startSeq = asNumber(input.startSeq)
+        const endSeq = asNumber(input.endSeq)
+        if (startSeq === undefined || endSeq === undefined) {
+          return { text: '缺少必填参数 startSeq/endSeq', isError: true }
+        }
+        const start = Math.floor(startSeq)
+        const end = Math.floor(endSeq)
+        if (start < 1 || end < start) {
+          return {
+            text: `参数无效：要求 1 <= startSeq <= endSeq（收到 [${start}..${end}]）`,
+            isError: true,
+          }
+        }
+        const all = store.readAllTranscript(ctx.hostId)
+        const result = readTranscriptHistory(all, start, end)
+        return { text: JSON.stringify(result, null, 2) }
+      },
+    },
+    {
       name: 'search_history',
-      description: '按关键词从完整磁盘 transcript 检索已被裁剪或压缩的早期细节。',
+      description: '按关键词（支持中文子串与多词相关性打分，覆盖正文与工具调用）从磁盘 transcript 检索精简历史片段。',
       inputSchema: {
         type: 'object',
         required: ['query'],
@@ -318,7 +387,7 @@ export function buildHostControlTools(
         const query = asString(input.query) ?? ''
         const limit = asNumber(input.limit) ?? 8
         const all = store.readAllTranscript(ctx.hostId)
-        const hits = searchTranscriptHistory(all, query, limit)
+        const hits = searchTranscriptHistorySnippets(all, query, limit)
         return { text: JSON.stringify(hits, null, 2) }
       },
     },
