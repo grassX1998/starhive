@@ -133,7 +133,7 @@ export function groupModelCatalog(models: readonly CatalogModelItem[]): {
   return { groups, byModelId }
 }
 
-/** 切换到目标模型组时，尽量保留当前 effort；否则优先 high → medium → 默认条目。 */
+/** 切换到目标模型组时，尽量保留当前 effort；否则优先 medium → high → 默认条目。 */
 export function resolveGroupedModelId(
   group: GroupedModelOption,
   preferredEffort: string | undefined,
@@ -143,8 +143,8 @@ export function resolveGroupedModelId(
   if (preferredEffort !== undefined && map[preferredEffort] !== undefined) {
     return map[preferredEffort]
   }
-  if (map.high !== undefined) return map.high
   if (map.medium !== undefined) return map.medium
+  if (map.high !== undefined) return map.high
   const firstKey = group.groupedEfforts?.[0]
   return firstKey !== undefined && map[firstKey] !== undefined ? map[firstKey] : group.defaultModelId
 }
