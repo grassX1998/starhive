@@ -40,7 +40,7 @@ import { createRemoteCoordinatorForManager, type HostRemoteBridgeOptions, type H
 import { dispatchHostAgentRpc, type HostCronBridge } from './rpcDispatch.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore, normalizeProjectPath, type HostAgentMetaRecord } from './store.js'
 import { HostTaskBridge } from './taskBridge.js'
-import type { HostToolsBackend } from './tools.js'
+import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import { FailedHostTurnStore, HostTurnRetryCancels, effectiveModelChanged, requireRetryableFailedTurn } from './turnRetry.js'
 import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
 import type { HostAgentRpcCallerContext, HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
@@ -383,6 +383,10 @@ export class HostAgentManager {
       buildSummary: (m, b, f) => this.buildSummary(m, b, f),
       broadcastDeviceState: () => this.broadcastDeviceState(),
       runWithProposalLock: fn => this.proposalLocks.run(DEVICE_HOST_ID, fn),
+      listToolSchemas: () => buildHostControlTools(DEVICE_HOST_SCOPE, this.store, this.buildToolsBackend()).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+      ...(this.options.getProxyEnv !== undefined ? { getProxyEnv: this.options.getProxyEnv } : {}),
+      ...(this.options.fetchImpl !== undefined ? { fetchImpl: this.options.fetchImpl } : {}),
+      ...(this.options.streamImpl !== undefined ? { streamImpl: this.options.streamImpl } : {}),
     }
   }
 

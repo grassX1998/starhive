@@ -9,10 +9,19 @@ export { TaskConfirmationStore, confirmationIdForChat } from './confirmationStor
 export {
   buildDeterministicSpanSummary,
   buildPrunedLlmMessages,
+  computeContextBudgets,
   estimateTokens,
+  estimateToolsTokens,
   mergeCompressionSpan,
   searchTranscriptHistory,
 } from './contextPruner.js'
+export {
+  extractKeyToolArgs,
+  readTranscriptHistory,
+  searchTranscriptHistorySnippets,
+} from './historyRecall.js'
+export type { HistorySearchHit, ReadHistoryEntryView, ReadHistoryResult } from './historyRecall.js'
+export { findUncoveredSeqRanges, summarizeSpanWithLlm } from './spanSummarizer.js'
 export { runSingleHostMigrationIfNeeded } from './migration.js'
 export type { SingleHostMigrationReport } from './migration.js'
 export { HostEventBus, formatEventBatchSummary } from './eventBus.js'

@@ -429,8 +429,8 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
               {
                 callId: 'c-cmp',
                 name: 'compress_history',
-                input: { startSeq: 1, endSeq: 2, summary: '阶段摘要' },
-                rawInputJson: '{"startSeq":1,"endSeq":2,"summary":"阶段摘要"}',
+                input: { startSeq: 1, endSeq: 2, summary: '阶段一完成：已完成首轮排查并确认所有前置条件就绪。' },
+                rawInputJson: '{"startSeq":1,"endSeq":2,"summary":"阶段一完成：已完成首轮排查并确认所有前置条件就绪。"}',
               },
             ],
             stopReason: 'tool_use',
