@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { analyzeDiffNumstat, formatMarkdownSummary, isPatchStyleTestFile } from './check-diff.mjs'
+import { analyzeDiffNumstat, formatMarkdownSummary, isPatchStyleTestFile, resolveDiffArgs } from './check-diff.mjs'
 
 describe('check-diff', () => {
   it.each([
@@ -33,5 +33,16 @@ describe('check-diff', () => {
     expect(stats.warnings[0]).toContain('变更体量较大')
     expect(stats.warnings[1]).toContain('测试净增偏高')
     expect(stats.warnings[2]).toContain('batch9Fixes.test.ts')
+  })
+
+  it.each([
+    ['origin/master', false, true, ['origin/master'], 'origin/master'],
+    ['abc123', true, true, ['abc123...HEAD'], 'abc123...HEAD'],
+    ['abc123', true, false, ['abc123', 'HEAD'], 'abc123..HEAD'],
+  ])('resolveDiffArgs(%s, rangeOnly=%s, mergeBase=%s)', (base, rangeOnly, hasBase, expectedArgs, expectedLabel) => {
+    expect(resolveDiffArgs(base, rangeOnly, hasBase)).toEqual({
+      diffArgs: expectedArgs,
+      baseLabel: expectedLabel,
+    })
   })
 })

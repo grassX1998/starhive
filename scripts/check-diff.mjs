@@ -100,6 +100,26 @@ function runGit(args) {
   return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 }
 
+function hasMergeBase(baseRef) {
+  try {
+    runGit(['merge-base', baseRef, 'HEAD'])
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function resolveDiffArgs(baseRef, rangeOnly, mergeBaseExists = true) {
+  if (!rangeOnly) {
+    return { diffArgs: [baseRef], baseLabel: baseRef }
+  }
+  if (mergeBaseExists) {
+    return { diffArgs: [`${baseRef}...HEAD`], baseLabel: `${baseRef}...HEAD` }
+  }
+  // 浅克隆（如 GitHub Actions fetch-depth: 1）无共同祖先历史，回退为两点树对比
+  return { diffArgs: [baseRef, 'HEAD'], baseLabel: `${baseRef}..HEAD` }
+}
+
 function resolveDefaultBase() {
   for (const ref of ['origin/master', 'origin/main', 'master', 'main']) {
     try {
@@ -149,7 +169,7 @@ function main() {
   const baseRef = baseIdx !== -1 && args[baseIdx + 1] ? args[baseIdx + 1] : resolveDefaultBase()
   const rangeOnly = args.includes('--range-only')
 
-  const diffArgs = rangeOnly ? [`${baseRef}...HEAD`] : [baseRef]
+  const { diffArgs, baseLabel } = resolveDiffArgs(baseRef, rangeOnly, rangeOnly ? hasMergeBase(baseRef) : true)
   const numstat = runGit(['diff', '--numstat', ...diffArgs])
   const statusOut = runGit(['diff', '--name-status', '--diff-filter=A', ...diffArgs])
   const addedFiles = statusOut
@@ -158,7 +178,7 @@ function main() {
     .filter(Boolean)
 
   const stats = analyzeDiffNumstat(numstat, addedFiles)
-  const summary = formatMarkdownSummary(stats, rangeOnly ? `${baseRef}...HEAD` : baseRef)
+  const summary = formatMarkdownSummary(stats, baseLabel)
   process.stdout.write(summary)
 
   if (process.env.GITHUB_STEP_SUMMARY) {
