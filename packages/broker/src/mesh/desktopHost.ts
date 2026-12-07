@@ -16,8 +16,10 @@ import {
   createMeshWebServer,
   type DesktopPairingController,
   type MeshWebServer,
+  type ZeroHubWebController,
 } from '@starhive/web-server'
 
+import { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import { silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { addTrustKey } from '../trust.js'
@@ -34,7 +36,12 @@ import { WorkspaceRuntime, workspaceSnapshotPath } from '../workspace/runtime.js
 import { ClientOnlyPeerRouter } from './clientOnlyRouter.js'
 import type { MtlsPeerPool } from './peerPool.js'
 import { createWorkspacePeerPool } from './peerPoolFactory.js'
-import { createZeroHubWebController } from './zeroHubWebController.js'
+import {
+  createDelegatingZeroHubWebController,
+  createZeroHubEngineRuntime,
+  createZeroHubWebController,
+  type ZeroHubEngineRuntime,
+} from './zeroHubWebController.js'
 
 const DEFAULT_PAIR_POLL_INTERVAL_MS = 2_500
 
@@ -111,6 +118,8 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
 
   let workspace: WorkspaceRuntime | null = null
   let pool: MtlsPeerPool | null = null
+  let activeEngineRuntime: ZeroHubEngineRuntime | null = null
+  let activeZeroHubController: ZeroHubWebController | undefined
   let clientMode: ClientMode = 'unpaired'
   let pairingState: DesktopPairingState = { phase: 'idle' }
   let activeAttempt: ActivePairAttempt | null = null
@@ -118,6 +127,9 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
   let closing = false
 
   const teardownMesh = (): void => {
+    activeEngineRuntime?.close()
+    activeEngineRuntime = null
+    activeZeroHubController = undefined
     router.detachPool()
     if (pool !== null) {
       pool.close()
@@ -206,6 +218,7 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       disconnectPeer: peerId => {
         nextPool.disconnectPeer(peerId)
       },
+      getPeerFeatures: peerId => nextPool.getPeerFeatures(peerId),
     })
     rt.addListeners({
       onDirectoryChanged: doc => {
@@ -222,6 +235,36 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
     })
     pool = nextPool
     router.attachPool(nextPool, rt.deviceId)
+    const desktopAgentConfig = new WorkspaceAgentConfigService({
+      workspace: rt,
+      agentConfigManager: null,
+      getPeerTransport: () => ({
+        isOnline: id => nextPool.isOnline(id),
+        hasFeature: (id, feature) => nextPool.hasFeature(id, feature),
+        listOnlinePeerIds: () => nextPool.listConnectedPeers(),
+        getHostname: id => nextPool.getSummary(id)?.hostname,
+        request: (id, op, body, timeoutMs) => nextPool.request(id, op, body, timeoutMs),
+      }),
+      logger,
+    })
+    activeEngineRuntime = createZeroHubEngineRuntime({
+      workspace: rt,
+      router,
+      agentConfig: desktopAgentConfig,
+      directReleases: null,
+      uiHub,
+      autoStartAutoUpdater: false,
+      logger,
+    })
+    activeZeroHubController = createZeroHubWebController({
+      workspace: rt,
+      agentConfig: desktopAgentConfig,
+      directReleases: null,
+      router,
+      uiHub,
+      engineRuntime: activeEngineRuntime,
+      logger,
+    })
     nextPool.setActive(true)
     rt.startBackgroundSync()
     clientMode = 'paired'
@@ -514,17 +557,6 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
     },
   })
 
-  const delegatingZeroHub = (): ReturnType<typeof createZeroHubWebController> | undefined => {
-    if (workspace === null) return undefined
-    return createZeroHubWebController({
-      workspace,
-      agentConfig: null,
-      directReleases: null,
-      router,
-      uiHub,
-    })
-  }
-
   const server: MeshWebServer = createMeshWebServer({
     webDir: options.webDir,
     version: options.version,
@@ -545,33 +577,7 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
         canWrite: workspace.isTrusted,
       }
     },
-    zeroHubControl: {
-      getWorkspaceStatus: () => {
-        const ctrl = delegatingZeroHub()
-        if (ctrl === undefined) throw new BrokerRequestError('CONFLICT', 'workspace not paired')
-        return ctrl.getWorkspaceStatus()
-      },
-      createWorkspaceInvite: ttlMs => {
-        const ctrl = delegatingZeroHub()
-        if (ctrl === undefined) throw new BrokerRequestError('CONFLICT', 'workspace not paired')
-        return ctrl.createWorkspaceInvite(ttlMs)
-      },
-      approveWorkspaceJoin: async (requestId, body) => {
-        const ctrl = delegatingZeroHub()
-        if (ctrl === undefined) throw new BrokerRequestError('CONFLICT', 'workspace not paired')
-        return ctrl.approveWorkspaceJoin(requestId, body)
-      },
-      rejectWorkspaceJoin: async (requestId, reason) => {
-        const ctrl = delegatingZeroHub()
-        if (ctrl === undefined) throw new BrokerRequestError('CONFLICT', 'workspace not paired')
-        return ctrl.rejectWorkspaceJoin(requestId, reason)
-      },
-      revokeWorkspaceMember: async (deviceId, reason) => {
-        const ctrl = delegatingZeroHub()
-        if (ctrl === undefined) throw new BrokerRequestError('CONFLICT', 'workspace not paired')
-        return ctrl.revokeWorkspaceMember(deviceId, reason)
-      },
-    },
+    zeroHubControl: createDelegatingZeroHubWebController(() => activeZeroHubController),
     logger,
   })
 

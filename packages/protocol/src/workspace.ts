@@ -92,8 +92,16 @@ export type DeviceKind = z.infer<typeof deviceKindSchema>
 
 export const workspaceIdSchema = z.string().regex(/^ws_[a-z2-7]{26}$/)
 
-/** 前向兼容特性位名：允许携带未来版本新增的特性，保留原文不破坏签名，消费侧按 isBrokerFeature 过滤。 */
-const peerFeatureNameSchema = nonEmptyStringSchema.max(64)
+/**
+ * 节点特性标识（前向兼容）：接受未来版本新增的 feature 名，
+ * 避免旧节点在 workspace.sync / NS4 校验时因未知特性触发 1002 BAD_REQUEST 断链；
+ * 消费侧按 `isBrokerFeature` 过滤已知特性。
+ */
+const brokerFeatureNameSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9._-]+$/)
 
 /** 通用签名信封工厂。 */
 export function signedRecordSchema<T extends z.ZodTypeAny>(dataSchema: T) {
@@ -391,7 +399,7 @@ export const peerPresenceDataSchema = z
     webEnabled: z.boolean(),
     webBind: webBindModeSchema.optional(),
     webPort: portSchema.optional(),
-    features: z.array(peerFeatureNameSchema).max(128),
+    features: z.array(brokerFeatureNameSchema).max(128),
     caps: deviceCapsSchema,
     hlc: hlcSchema,
   })

@@ -50,7 +50,7 @@ export const opaqueIdSchema = z.string().min(1).max(128)
 /** sha256：64 位小写十六进制（fs.stat.sha256、fs.writeCommit.sha256 与制品 sha256 共用）。 */
 export const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/, 'sha256 must be 64 lowercase hex chars')
 
-/** 允许的 HTTP/HTTPS URL（用于 GitHub API 基址、代理地址、制品直连下载等）。 */
+/** 允许的 HTTP/HTTPS URL（用于 GitHub API 基址、制品直连下载等）。 */
 export const httpUrlSchema = z
   .string()
   .trim()
@@ -64,6 +64,27 @@ export const httpUrlSchema = z
       return false
     }
   }, 'must be a valid http(s) URL')
+
+/** 允许的出口代理 URL（支持 http://、https://、socks5://、socks5h://）。 */
+export const proxyUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2048)
+  .refine(value => {
+    try {
+      const parsed = new URL(value)
+      return (
+        (parsed.protocol === 'http:' ||
+          parsed.protocol === 'https:' ||
+          parsed.protocol === 'socks5:' ||
+          parsed.protocol === 'socks5h:') &&
+        parsed.hostname.length > 0
+      )
+    } catch {
+      return false
+    }
+  }, 'must be a valid http(s) or socks5(h) proxy URL')
 
 /** TCP/UDP 端口号（1..65535）。 */
 export const portSchema = z.number().int().min(1).max(65535)

@@ -45,6 +45,20 @@ import {
   taskCreateResponseSchema,
   taskSetupProgressBodySchema,
 } from '../../task.js'
+import {
+  projectGitInitBodySchema,
+  projectGitInitResponseSchema,
+  projectInspectBodySchema,
+  projectInspectResponseSchema,
+  taskApplyCopyBodySchema,
+  taskApplyCopyResponseSchema,
+  taskMergeLocalBodySchema,
+  taskMergeLocalResponseSchema,
+  taskNonGitDiffBodySchema,
+  taskNonGitDiffResponseSchema,
+  taskRollbackBodySchema,
+  taskRollbackResponseSchema,
+} from '../../taskWorkspace.js'
 
 /** broker SCM、并行 Task、跨项目 Subtask 与集群协调 op 定义。 */
 export const brokerTasksScmOps = {
@@ -177,5 +191,41 @@ export const brokerTasksScmOps = {
     kind: 'evt',
     direction: 'broker->gateway',
     body: taskRemoteStatusEventSchema,
+  },
+  'project.inspect': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: projectInspectBodySchema,
+    response: projectInspectResponseSchema,
+  },
+  'project.gitInit': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: projectGitInitBodySchema,
+    response: projectGitInitResponseSchema,
+  },
+  'task.mergeLocal': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskMergeLocalBodySchema,
+    response: taskMergeLocalResponseSchema,
+  },
+  'task.nonGitDiff': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskNonGitDiffBodySchema,
+    response: taskNonGitDiffResponseSchema,
+  },
+  'task.rollback': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskRollbackBodySchema,
+    response: taskRollbackResponseSchema,
+  },
+  'task.applyCopy': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskApplyCopyBodySchema,
+    response: taskApplyCopyResponseSchema,
   },
 } as const

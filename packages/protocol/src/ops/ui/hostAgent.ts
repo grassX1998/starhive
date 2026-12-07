@@ -3,10 +3,14 @@ import type { z } from 'zod'
 import { emptyObjectSchema, nonEmptyStringSchema } from '../../common.js'
 import {
   hostAgentAbortBodySchema,
+  hostAgentRetryBodySchema,
+  hostAgentRetryResponseSchema,
   hostAgentCompressBodySchema,
   hostAgentCompressResponseSchema,
   hostAgentConfigureBodySchema,
   hostAgentConfigureResponseSchema,
+  hostAgentConfirmationDismissBodySchema,
+  hostAgentConfirmationDismissResponseSchema,
   hostAgentCronDeleteBodySchema,
   hostAgentCronListBodySchema,
   hostAgentCronListResponseSchema,
@@ -29,13 +33,17 @@ import {
   hostAgentProposalRejectResponseSchema,
   hostAgentProposalsListBodySchema,
   hostAgentProposalsListResponseSchema,
-  hostAgentSendBodySchema,
+  hostAgentQueueEditBodySchema,
+  hostAgentQueueEditResponseSchema,
+  hostAgentSendBodyObjectSchema,
   hostAgentSendResponseSchema,
   hostAgentSubscribeBodySchema,
   hostAgentSubscribeResponseSchema,
   hostAgentUnsubscribeBodySchema,
+  validateHostAgentSendBody,
   type HostAgentCompressResponse,
   type HostAgentConfigureResponse,
+  type HostAgentConfirmationDismissResponse,
   type HostAgentCronListResponse,
   type HostAgentCronRunNowResponse,
   type HostAgentCronToggleResponse,
@@ -47,6 +55,8 @@ import {
   type HostAgentProposalApproveResponse,
   type HostAgentProposalRejectResponse,
   type HostAgentProposalsListResponse,
+  type HostAgentQueueEditResponse,
+  type HostAgentRetryResponse,
   type HostAgentSendResponse,
   type HostAgentSubscribeResponse,
 } from '../../hostAgent.js'
@@ -58,9 +68,16 @@ export const uiHostAgentConfigureBodySchema = withDeviceId(hostAgentConfigureBod
 export const uiHostAgentSubscribeBodySchema = withDeviceId(hostAgentSubscribeBodySchema)
 export const uiHostAgentUnsubscribeBodySchema = withDeviceId(hostAgentUnsubscribeBodySchema)
 export const uiHostAgentHistoryBodySchema = withDeviceId(hostAgentHistoryBodySchema)
-export const uiHostAgentSendBodySchema = withDeviceId(hostAgentSendBodySchema)
+export const uiHostAgentSendBodySchema = hostAgentSendBodyObjectSchema
+  .extend({ deviceId: nonEmptyStringSchema })
+  .superRefine(validateHostAgentSendBody)
+export const uiHostAgentQueueEditBodySchema = withDeviceId(hostAgentQueueEditBodySchema)
 export const uiHostAgentAbortBodySchema = withDeviceId(hostAgentAbortBodySchema)
+export const uiHostAgentRetryBodySchema = withDeviceId(hostAgentRetryBodySchema)
 export const uiHostAgentCompressBodySchema = withDeviceId(hostAgentCompressBodySchema)
+export const uiHostAgentConfirmationDismissBodySchema = withDeviceId(
+  hostAgentConfirmationDismissBodySchema,
+)
 export const uiHostAgentProposalsListBodySchema = withDeviceId(hostAgentProposalsListBodySchema)
 export const uiHostAgentProposalApproveBodySchema = withDeviceId(hostAgentProposalApproveBodySchema)
 export const uiHostAgentProposalRejectBodySchema = withDeviceId(hostAgentProposalRejectBodySchema)
@@ -109,9 +126,14 @@ export interface UiHostAgentOps {
   >
   readonly 'hostAgent.send': UiReqDef<z.infer<typeof uiHostAgentSendBodySchema>, HostAgentSendResponse>
   readonly 'hostAgent.abort': UiReqDef<z.infer<typeof uiHostAgentAbortBodySchema>, EmptyBody>
+  readonly 'hostAgent.retry': UiReqDef<z.infer<typeof uiHostAgentRetryBodySchema>, HostAgentRetryResponse>
   readonly 'hostAgent.compress': UiReqDef<
     z.infer<typeof uiHostAgentCompressBodySchema>,
     HostAgentCompressResponse
+  >
+  readonly 'hostAgent.confirmations.dismiss': UiReqDef<
+    z.infer<typeof uiHostAgentConfirmationDismissBodySchema>,
+    HostAgentConfirmationDismissResponse
   >
   readonly 'hostAgent.proposals.list': UiReqDef<
     z.infer<typeof uiHostAgentProposalsListBodySchema>,
@@ -141,6 +163,10 @@ export interface UiHostAgentOps {
   readonly 'hostAgent.cron.runNow': UiReqDef<
     z.infer<typeof uiHostAgentCronRunNowBodySchema>,
     HostAgentCronRunNowResponse
+  >
+  readonly 'hostAgent.queueEdit': UiReqDef<
+    z.infer<typeof uiHostAgentQueueEditBodySchema>,
+    HostAgentQueueEditResponse
   >
   readonly 'hostAgent.event': UiEvtDef<HostAgentEventBody & { deviceId: string }>
 }
@@ -195,11 +221,23 @@ export const uiHostAgentOps: UiHostAgentOps = {
     body: uiHostAgentAbortBodySchema,
     response: emptyObjectSchema,
   },
+  'hostAgent.retry': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiHostAgentRetryBodySchema,
+    response: hostAgentRetryResponseSchema,
+  },
   'hostAgent.compress': {
     kind: 'req',
     direction: 'browser->gateway',
     body: uiHostAgentCompressBodySchema,
     response: hostAgentCompressResponseSchema,
+  },
+  'hostAgent.confirmations.dismiss': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiHostAgentConfirmationDismissBodySchema,
+    response: hostAgentConfirmationDismissResponseSchema,
   },
   'hostAgent.proposals.list': {
     kind: 'req',
@@ -248,6 +286,12 @@ export const uiHostAgentOps: UiHostAgentOps = {
     direction: 'browser->gateway',
     body: uiHostAgentCronRunNowBodySchema,
     response: hostAgentCronRunNowResponseSchema,
+  },
+  'hostAgent.queueEdit': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiHostAgentQueueEditBodySchema,
+    response: hostAgentQueueEditResponseSchema,
   },
   'hostAgent.event': {
     kind: 'evt',

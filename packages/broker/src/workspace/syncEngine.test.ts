@@ -27,6 +27,7 @@ class SimulatedMeshNetwork {
   readonly kicked: Array<{ by: string; target: string; reason: string }> = []
   readonly rejected: Array<{ node: string; from: string; reasons: readonly string[] }> = []
   readonly snapshotResets: Array<{ node: string; from: string }> = []
+  readonly peerFeatures = new Map<string, ReadonlySet<string>>()
   dropFilter: ((from: string, to: string, msg: WorkspaceSyncMessage) => boolean) | null = null
   totalMessagesDelivered = 0
 
@@ -43,6 +44,7 @@ class SimulatedMeshNetwork {
         this.kicked.push({ by: id, target: peerId, reason })
         this.disconnect(id, peerId)
       },
+      getPeerFeatures: peerId => this.peerFeatures.get(peerId),
     }
     const engine = new WorkspaceSyncEngine({
       store,
@@ -849,5 +851,72 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
     if (legacySent[0]?.type === 'sync.keyIndexRes') {
       expect(legacySent[0].epochs).toBeUndefined()
     }
+  })
+
+  it('13. 跨版本向后兼容：向未声明 tasks.v2 的旧版 0.39.0 节点同步时自动过滤含 tasks.v2 的 NS4，不中断 NS2 同步', async () => {
+    const { net, nowMs, mba, glu, res } = await createBaseCluster()
+    const legacyFeatures = new Set(['mesh.v1', 'workspace.v1', 'tasks.v1'])
+    const modernFeatures = new Set(['mesh.v1', 'workspace.v1', 'tasks.v1', 'tasks.v2'])
+    net.peerFeatures.set(res.store.identity.deviceId, legacyFeatures)
+    net.peerFeatures.set(glu.store.identity.deviceId, modernFeatures)
+
+    const sentToLegacy: WorkspaceSyncMessage[] = []
+    net.dropFilter = (_from, to, msg) => {
+      if (to === res.store.identity.deviceId) sentToLegacy.push(structuredClone(msg))
+      return false
+    }
+
+    // 新节点写入带 tasks.v2 的 NS4 presence，旧节点写入仅含旧特性的 NS4 presence
+    nowMs.value += 1_000
+    const { delta: mbaNs4 } = mba.store.updateSelfPresence({
+      peerPort: 8445,
+      hostname: 'mba-0.40',
+      os: 'darwin',
+      arch: 'arm64',
+      version: '0.40.1',
+      webEnabled: true,
+      features: ['mesh.v1', 'workspace.v1', 'tasks.v1', 'tasks.v2'],
+      caps: ['fs'],
+    })
+    await mba.broadcastLocalDelta(mbaNs4)
+    const { delta: cfgDelta } = mba.store.putConfig('release.auto_update', {
+      gateway: false,
+      devices: { [res.store.identity.deviceId]: true },
+    })
+    await mba.broadcastLocalDelta(cfgDelta)
+    await net.drain()
+
+    // 反熵全量对账与显式 getEntriesReq / snapshotReq 都不向旧端发送含 tasks.v2 的 NS4
+    await net.handshakePair(mba.store.identity.deviceId, res.store.identity.deviceId)
+    await mba.handleMessage(res.store.identity.deviceId, {
+      type: 'sync.getEntriesReq',
+      workspaceId: mba.store.workspaceId,
+      namespace: 'ns4',
+      keys: [mba.store.identity.deviceId],
+    })
+    await mba.handleMessage(res.store.identity.deviceId, {
+      type: 'sync.snapshotReq',
+      workspaceId: mba.store.workspaceId,
+    })
+    await net.drain()
+
+    for (const msg of sentToLegacy) {
+      if (msg.type === 'sync.delta' || msg.type === 'sync.getEntriesRes') {
+        for (const item of msg.delta.ns4 ?? []) {
+          expect(item.data.features).not.toContain('tasks.v2')
+        }
+      } else if (msg.type === 'sync.snapshotRes') {
+        for (const item of Object.values(msg.snapshot.ns4)) {
+          expect(item.data.features).not.toContain('tasks.v2')
+        }
+      }
+    }
+
+    // 新节点 glu 正常收到带 tasks.v2 的 NS4；旧节点 res 正常收到 NS2 自动更新配置
+    expect(glu.store.getSnapshot().ns4[mba.store.identity.deviceId]?.data.features).toContain('tasks.v2')
+    expect(res.store.getConfigValue('release.auto_update')).toEqual({
+      gateway: false,
+      devices: { [res.store.identity.deviceId]: true },
+    })
   })
 })

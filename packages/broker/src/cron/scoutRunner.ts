@@ -277,13 +277,20 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
   let deviceSandboxDir: string | null = null
   try {
     if (job.scope.kind === 'project') {
-      const baseRef = await detectBaseRef(git, job.scope.projectPath)
+      const inspected =
+        git?.inspectDirectory !== undefined
+          ? await git.inspectDirectory(job.scope.projectPath).catch(() => null)
+          : null
+      const useWorktree = inspected === null ? true : inspected.isGitRepo && inspected.hasCommits
+      const baseRef = useWorktree ? await detectBaseRef(git, job.scope.projectPath) : undefined
       const created = (await chat.dispatch('task.create', {
         opId: createOpId,
         projectPath: job.scope.projectPath,
         engine: job.action.engine,
         mode: readOnlyMode,
-        baseRef,
+        workspaceMode: useWorktree ? 'worktree' : 'inplace',
+        readonly: true,
+        ...(baseRef !== undefined ? { baseRef } : {}),
         clientProto: 3,
       })) as { chatId: string }
       scoutChatId = created.chatId

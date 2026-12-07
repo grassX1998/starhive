@@ -9,7 +9,9 @@ import {
 } from '../common.js'
 import { MAX_CHAT_TEXT_CHARS } from '../constants.js'
 import { ENGINE_NAMES, engineNameSchema, type EngineName } from '../engines.js'
+import { taskOrchestratorRefSchema } from '../hostAgentShared.js'
 import { taskRemoteStatusSchema } from '../scmStatus.js'
+import { chatTaskWorkspaceSchema } from '../taskWorkspacePrimitives.js'
 
 export * from './state.js'
 
@@ -424,7 +426,7 @@ export const chatKindSchema = z.enum(CHAT_KINDS)
 
 export type ChatKind = z.infer<typeof chatKindSchema>
 
-export const CHAT_ARCHIVE_REASONS = ['merged', 'abandoned'] as const
+export const CHAT_ARCHIVE_REASONS = ['merged', 'completed', 'abandoned'] as const
 
 export const chatArchiveReasonSchema = z.enum(CHAT_ARCHIVE_REASONS)
 
@@ -532,7 +534,9 @@ const chatSummaryObjectSchema = z
     projectPath: filePathSchema.optional(),
     /** tasks.v1：Task 关联的隔离 worktree 元数据。 */
     worktree: chatWorktreeSchema.optional(),
-    /** tasks.v1：Task 归档原因（正常合并回收 vs 强制废弃）。 */
+    /** tasks.v2：Task 统一工作区载体（worktree / inplace / copy）。 */
+    workspace: chatTaskWorkspaceSchema.optional(),
+    /** tasks.v1：Task 归档原因（正常合并回收 / 非 Git 完成归档 / 强制废弃）。 */
     archiveReason: chatArchiveReasonSchema.optional(),
     /** scm.v1：最近一次同步的 PR/MR 与分支 CI 状态摘要。 */
     remoteStatus: taskRemoteStatusSchema.optional(),
@@ -540,6 +544,8 @@ const chatSummaryObjectSchema = z
     parentTask: parentTaskLinkSchema.optional(),
     /** subtasks.v1：当前父 Task 派发的跨项目 Subtask 出边引用列表。 */
     subtasks: z.array(linkedSubtaskRefSchema).max(32).optional(),
+    /** hostAgent.remote.v1：跨设备总控归属元信息（Owner Binding）。 */
+    orchestrator: taskOrchestratorRefSchema.optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
     /** 已写入 jsonl 的最后一条事件 seq；新对话为 0 表示尚无事件。 */

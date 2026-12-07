@@ -4,6 +4,9 @@ export {
   MODEL_PROTOCOLS,
   OPENCODE_PERMISSION_MODES,
   PROVIDER_PROXY_MODES,
+  RESERVED_SKILL_ENV_KEYS,
+  RESERVED_SKILL_ENV_PREFIXES,
+  SKILL_ENV_KEY_RE,
   agentConfigItemKeySchema,
   agentConfigSchema,
   agentConfigValueSchema,
@@ -34,6 +37,9 @@ export {
   hostAgentDefaultModelSchema,
   inlineAgentTextSchema,
   instructionsSchema,
+  isReservedSkillEnvKey,
+  isSkillSourceSubscribedOnDevice,
+  isValidSkillEnvKey,
   mcpServerSchema,
   mcpTransportSchema,
   modelCatalogSchema,
@@ -50,6 +56,11 @@ export {
   providerConfigSchema,
   providerProxyModeSchema,
   secretRefSchema,
+  skillEnvKeySchema,
+  skillEnvMapSchema,
+  skillEnvOverrideMapSchema,
+  skillEnvOverrideValueSchema,
+  skillEnvValueSchema,
   skillFileSchema,
   skillRepoAuthSchema,
   skillRepoRefSchema,
@@ -63,6 +74,7 @@ export {
   systemEngineSettingSchema,
   systemEnginesConfigSchema,
   utf8ByteLength,
+  validateSkillEnvKey,
   type AgentConfig,
   type AgentConfigValue,
   type AgentText,
@@ -101,6 +113,8 @@ export {
   type ProviderProxyMode,
   type SecretRef,
   type Skill,
+  type SkillEnvOverrideValue,
+  type SkillEnvValue,
   type SkillFile,
   type SkillRepoAuth,
   type SkillRepoSource,
@@ -113,6 +127,7 @@ export {
 export * from './agentConfigSchemas/derive.js'
 export * from './agentConfigSchemas/effective.js'
 export * from './agentConfigSchemas/project.js'
+export * from './agentConfigSchemas/projectNegotiated.js'
 export * from './agentConfigSchemas/rpc.js'
 export * from './agentConfigSchemas/frontmatter.js'
 export * from './agentConfigSchemas/skillSources.js'

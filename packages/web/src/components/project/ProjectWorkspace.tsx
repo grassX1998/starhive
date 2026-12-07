@@ -1,5 +1,4 @@
 import type {
-  ChatAttachment,
   ChatEngine,
   ChatSummary,
   DeviceSummary,
@@ -21,7 +20,6 @@ import {
 
 import type { UiConnection } from '../../conn/UiConnection'
 import {
-  APP_UI,
   PROJECT_UI,
   TASK_UI,
 } from '../../copy'
@@ -44,15 +42,12 @@ import {
 } from '../../state/workspaceState'
 import { ChatColumn, type ChatColumnHandle } from '../chat/ChatColumn'
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
-import { EditorWorkspace, type EditorGuard, type EditorWorkspaceHandle } from '../editor/EditorWorkspace'
+import type { EditorGuard, EditorWorkspaceHandle } from '../editor/EditorWorkspace'
+import { ProjectUpperEditor } from './ProjectUpperEditor'
 import { ShellPanel } from './ShellPanel'
 import { Splitter } from '../../layout/Splitter'
 import type { TerminalRuntime } from './terminalTab'
-import {
-  editorSceneToScopePartial,
-  projectWorkspaceBanner,
-  scopeSceneToEditorScene,
-} from './workspaceSceneHelpers'
+import { projectWorkspaceBanner } from './workspaceSceneHelpers'
 
 export interface ProjectWorkspaceHandle {
   toggleChat: () => void
@@ -109,6 +104,7 @@ export interface ProjectWorkspaceProps {
   onOpenUpdates: () => void
   onOpenEngineSettings: () => void
   onOpenProjectSettings?: () => void
+  onOpenDeviceHost?: () => void
   onReportChatTasks?: (
     deviceId: string,
     chatId: string,
@@ -187,7 +183,13 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
       activeChat.worktree.cleanedAt === undefined
         ? activeChat.worktree
         : undefined
-    const effectiveRoot = activeWorktree?.path ?? props.path
+    const activeCopyRoot =
+      activeChat?.kind === 'task' &&
+      activeChat.workspace?.mode === 'copy' &&
+      activeChat.workspace.cleanedAt === undefined
+        ? activeChat.workspace.rootPath
+        : undefined
+    const effectiveRoot = activeWorktree?.path ?? activeCopyRoot ?? props.path
     const isTaskScope = effectiveRoot !== props.path
     const knownWorktreePaths = useMemo(
       () => collectWorktreePaths(props.projectChats ?? []),
@@ -419,6 +421,9 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
               })
               if (narrow) setMobile('files')
             }}
+            {...(props.onOpenDeviceHost === undefined
+              ? {}
+              : { onOpenDeviceHost: props.onOpenDeviceHost })}
             onOpenChildSession={info => {
               editorRefs.current.get(effectiveRoot)?.openChildSession(info)
               if (narrow) setMobile('files')
@@ -483,128 +488,92 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                 <span className="ws-scope-path mono" title={effectiveRoot}>
                   {effectiveRoot}
                 </span>
+                {props.onOpenDeviceHost !== undefined ? (
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    style={{ marginLeft: 'auto', flexShrink: 0 }}
+                    data-testid="project-open-device-host-btn"
+                    title="前往本机 Host Agent（聚焦本项目）"
+                    onClick={props.onOpenDeviceHost}
+                  >
+                    <Icon name="agent" />
+                    <span>本机 Host ↗</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : props.onOpenDeviceHost !== undefined ? (
+              <div className="ws-scope-bar" role="status" aria-label="项目快捷栏">
+                <span className="ws-scope-badge">
+                  <Icon name="project" />
+                  {props.name}
+                </span>
+                <span className="ws-scope-path mono" title={effectiveRoot}>
+                  {effectiveRoot}
+                </span>
+                <button
+                  type="button"
+                  className="btn sm ghost"
+                  style={{ marginLeft: 'auto', flexShrink: 0 }}
+                  data-testid="project-open-device-host-btn"
+                  title="前往本机 Host Agent（聚焦本项目）"
+                  onClick={props.onOpenDeviceHost}
+                >
+                  <Icon name="agent" />
+                  <span>前往本机 Host（聚焦本项目）↗</span>
+                </button>
               </div>
             ) : null}
             <div className="ws-upper">
-              {mountedRoots.map(root => {
-                const scopeScene = readWorkspaceScope(workspace, root, props.path)
-                const isRootActive = root === effectiveRoot
-                const rootTabKey =
-                  root === props.path ? props.projectKey : `${props.projectKey}\u0000wt:${root}`
-                const rootBaseBranch =
-                  isRootActive && activeWorktree !== undefined
-                    ? activeWorktree.baseBranch
-                    : undefined
-                return (
-                  <EditorWorkspace
-                    key={root}
-                    ref={handle => {
-                      if (handle === null) editorRefs.current.delete(root)
-                      else editorRefs.current.set(root, handle)
-                    }}
-                    tab={{
-                      type: 'editor',
-                      key: rootTabKey,
-                      deviceId: props.deviceId,
-                      rootPath: root,
-                      label:
-                        root === props.path
-                          ? props.name
-                          : `${props.name} · ${activeWorktree?.branch ?? 'worktree'}`,
-                    }}
-                    active={props.active && isRootActive}
-                    connection={props.connection}
-                    connectionOpen={props.connectionOpen}
-                    device={device}
-                    canWrite={props.canWrite}
-                    treeCollapsed={treeCollapsed}
-                    treeWidth={treeWidth}
-                    onTreeWidth={width => setLayout({ treeWidth: width })}
-                    onShowTree={() => setLayout({ treeCollapsed: false })}
-                    onToggleTree={() => setLayout({ treeCollapsed: !treeCollapsed })}
-                    agentRuntime={isRootActive ? agentRuntime : null}
-                    activeChat={isRootActive ? (activeChat ?? null) : null}
-                    {...(props.allDevices === undefined ? {} : { allDevices: props.allDevices })}
-                    {...(props.allProjectChats === undefined
-                      ? {}
-                      : { allProjectChats: props.allProjectChats })}
-                    {...(props.allDeviceChats === undefined
-                      ? {}
-                      : { allDeviceChats: props.allDeviceChats })}
-                    {...(props.loadedChatDevices === undefined
-                      ? {}
-                      : { loadedChatDevices: props.loadedChatDevices })}
-                    {...(props.onOpenProjectChat === undefined
-                      ? {}
-                      : { onOpenProjectChat: props.onOpenProjectChat })}
-                    onSyncSubtaskSummary={text => {
-                      chatRef.current?.prefillInput(text)
-                      if (narrow) setMobile('chat')
-                    }}
-                    {...(props.onArchiveChat === undefined
-                      ? {}
-                      : { onRequestArchiveChat: props.onArchiveChat })}
-                    {...(props.onArchiveProjectChat === undefined
-                      ? {}
-                      : { onRequestArchiveProjectChat: props.onArchiveProjectChat })}
-                    {...(rootBaseBranch === undefined ? {} : { baseBranch: rootBaseBranch })}
-                    {...(isRootActive && activeChat !== undefined
-                      ? {
-                          chatId: activeChat.chatId,
-                          ...(activeChat.title !== undefined ? { chatTitle: activeChat.title } : {}),
-                          ...(activeChat.remoteStatus !== undefined
-                            ? { remoteStatus: activeChat.remoteStatus }
-                            : {}),
-                        }
-                      : {})}
-                    {...(props.onOpenProjectSettings !== undefined
-                      ? { onOpenProjectSettings: props.onOpenProjectSettings }
-                      : {})}
-                    onOpenChildSession={(childRef, title) => {
-                      if (agentRuntime !== null && isRootActive) {
-                        editorRefs.current.get(root)?.openChildSession({
-                          chatId: agentRuntime.chatId,
-                          childRef,
-                          title,
-                          engine: agentRuntime.engine,
-                        })
-                        if (narrow) setMobile('files')
-                        return
-                      }
-                      chatRef.current?.openChildSession(childRef, title)
-                      if (narrow) setMobile('chat')
-                    }}
-                    onFocusTool={toolId => {
-                      chatRef.current?.focusTool(toolId)
-                      if (narrow) setMobile('chat')
-                    }}
-                    onStopTask={(toolId, childRef) => {
-                      chatRef.current?.stopTask(toolId, childRef)
-                    }}
-                    initialScene={scopeSceneToEditorScene(scopeScene)}
-                    onSceneChange={scene =>
-                      props.onPatch(
-                        buildWorkspaceScopePatch(
-                          latest.current.props.scene,
-                          root,
-                          props.path,
-                          editorSceneToScopePartial(scene),
-                        ),
-                      )
-                    }
-                    onDirtyChange={(_key, dirty) => handleScopeDirty(root, dirty)}
-                    registerGuard={(_key, guard) => handleScopeGuard(root, guard)}
-                    onToast={props.onToast}
-                    onReferenceFile={(attachment: ChatAttachment | null) => {
-                      if (attachment === null) {
-                        props.onToast(APP_UI.referenceUnavailable)
-                        return
-                      }
-                      chatRef.current?.attach(attachment)
-                    }}
-                  />
-                )
-              })}
+              <ProjectUpperEditor
+                projectKey={props.projectKey}
+                projectName={props.name}
+                projectPath={props.path}
+                deviceId={props.deviceId}
+                device={device}
+                active={props.active}
+                connection={props.connection}
+                connectionOpen={props.connectionOpen}
+                canWrite={props.canWrite}
+                narrow={narrow}
+                treeCollapsed={treeCollapsed}
+                treeWidth={treeWidth}
+                workspace={workspace}
+                mountedRoots={mountedRoots}
+                effectiveRoot={effectiveRoot}
+                activeChat={activeChat}
+                activeWorktree={activeWorktree}
+                agentRuntime={agentRuntime}
+                {...(props.allDevices === undefined ? {} : { allDevices: props.allDevices })}
+                {...(props.allProjectChats === undefined
+                  ? {}
+                  : { allProjectChats: props.allProjectChats })}
+                {...(props.allDeviceChats === undefined
+                  ? {}
+                  : { allDeviceChats: props.allDeviceChats })}
+                {...(props.loadedChatDevices === undefined
+                  ? {}
+                  : { loadedChatDevices: props.loadedChatDevices })}
+                editorRefs={editorRefs}
+                chatRef={chatRef}
+                getLatestScene={() => latest.current.props.scene}
+                onPatch={props.onPatch}
+                onSetLayout={setLayout}
+                onSetMobile={setMobile}
+                {...(props.onOpenProjectChat === undefined
+                  ? {}
+                  : { onOpenProjectChat: props.onOpenProjectChat })}
+                {...(props.onOpenProjectSettings === undefined
+                  ? {}
+                  : { onOpenProjectSettings: props.onOpenProjectSettings })}
+                {...(props.onArchiveChat === undefined ? {} : { onArchiveChat: props.onArchiveChat })}
+                {...(props.onArchiveProjectChat === undefined
+                  ? {}
+                  : { onArchiveProjectChat: props.onArchiveProjectChat })}
+                onScopeDirty={handleScopeDirty}
+                onScopeGuard={handleScopeGuard}
+                onToast={props.onToast}
+              />
             </div>
             {narrow ? null : (
               <Splitter

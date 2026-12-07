@@ -535,4 +535,75 @@ describe('UiConnection chat 订阅屏障', () => {
     expect(chatEvents(events).map(event => event.seq)).toEqual([1, 2])
     connection.dispose()
   })
+
+  it('RPC 回执到达前提前抵达的带 subscriptionId 回放帧不丢弃，回执后立即追平并进入 live', async () => {
+    const { connection, socket } = await connect()
+    const events: ConnectionEvent[] = []
+    connection.subscribe(event => events.push(event))
+
+    const promise = connection.subscribeChat('d-1', CHAT_ID, 0)
+    await tick()
+
+    // 在 chat.subscribe 响应之前就先收到带 subscriptionId 的回放帧。
+    socket.event('chat.event', chatFrame(1, '早到1', 'sub-early'))
+    socket.event('chat.event', chatFrame(2, '早到2', 'sub-early'))
+    expect(chatEvents(events)).toHaveLength(0)
+
+    socket.respond('chat.subscribe', {
+      subscriptionId: 'sub-early',
+      summary: summary({ lastSeq: 2 }),
+      replayTo: 2,
+    })
+    await promise
+    await tick()
+
+    expect(chatEvents(events).map(event => event.seq)).toEqual([1, 2])
+    expect(events.some(event => event.type === 'chat-live')).toBe(true)
+    connection.dispose()
+  })
+
+  it('遇到永久性日志 seq 断号时有界重订后发出 gap 并收敛到 live，不陷入无限重订', async () => {
+    const { connection, socket } = await connect()
+    const events: ConnectionEvent[] = []
+    connection.subscribe(event => events.push(event))
+
+    const p1 = connection.subscribeChat('d-1', CHAT_ID, 0)
+    await tick()
+    socket.respond('chat.subscribe', {
+      subscriptionId: 'sub-gap',
+      summary: summary({ lastSeq: 3 }),
+      replayTo: 3,
+    })
+    await p1
+
+    // seq=1 正常，seq=2 永久缺失，seq=3 触发 2 次有界重订，第 3 次直接发 gap 并推进至 seq=3 收敛 live。
+    socket.event('chat.event', chatFrame(1, '一', 'sub-gap'))
+    socket.event('chat.event', chatFrame(3, '三', 'sub-gap'))
+    await tick()
+    await tick()
+    // 第 1 次重订
+    socket.respond('chat.subscribe', {
+      subscriptionId: 'sub-gap',
+      summary: summary({ lastSeq: 3 }),
+      replayTo: 3,
+    })
+    await tick()
+    socket.event('chat.event', chatFrame(3, '三', 'sub-gap'))
+    await tick()
+    await tick()
+    // 第 2 次重订
+    socket.respond('chat.subscribe', {
+      subscriptionId: 'sub-gap',
+      summary: summary({ lastSeq: 3 }),
+      replayTo: 3,
+    })
+    await tick()
+    socket.event('chat.event', chatFrame(3, '三', 'sub-gap'))
+    await tick()
+
+    expect(chatEvents(events).some(e => e.event.type === 'gap')).toBe(true)
+    expect(chatEvents(events).map(e => e.seq)).toContain(3)
+    expect(events.some(event => event.type === 'chat-live')).toBe(true)
+    connection.dispose()
+  })
 })

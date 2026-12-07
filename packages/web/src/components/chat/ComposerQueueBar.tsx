@@ -24,14 +24,24 @@ export function ComposerQueueBar({
 }: ComposerQueueBarProps): ReactNode {
   const [editingQueueId, setEditingQueueId] = useState<string | null>(null)
   const [editingQueueText, setEditingQueueText] = useState('')
+  /** 进入编辑时冻结的 version：期间即使队列项被其它窗口改写，提交仍基于进入编辑时的版本。 */
+  const [editingQueueBaseVersion, setEditingQueueBaseVersion] = useState<number | null>(null)
 
   if (queue.length === 0) return null
+
+  // 全是插话项时标题用插话语义；混合队列沿用「排队 N 条」。
+  const allSteer = queue.every(item => item.delivery === 'steer')
 
   const commitEdit = (item: ChatQueueItem): void => {
     const nextText = editingQueueText.trim()
     if (nextText === '' || onQueueEdit === undefined) return
-    void onQueueEdit(item.clientMessageId, item.version, 'replace', nextText).then(ok => {
-      if (ok) setEditingQueueId(null)
+    const version = editingQueueBaseVersion ?? item.version
+    void onQueueEdit(item.clientMessageId, version, 'replace', nextText).then(ok => {
+      // 失败时保留草稿与编辑态，由用户决定是否重试，不静默覆盖远端改动。
+      if (ok) {
+        setEditingQueueId(null)
+        setEditingQueueBaseVersion(null)
+      }
     })
   }
 
@@ -40,7 +50,11 @@ export function ComposerQueueBar({
       <div className="cqueue-h">
         <Icon name="clock" />
         <span className="grow">
-          {busy ? CHAT_UI.queueTitle(queue.length) : CHAT_UI.queueStopped(queue.length)}
+          {busy
+            ? allSteer
+              ? CHAT_UI.queueSteerTitle(queue.length)
+              : CHAT_UI.queueTitle(queue.length)
+            : CHAT_UI.queueStopped(queue.length)}
         </span>
       </div>
       {queue.map(item => (
@@ -67,9 +81,13 @@ export function ComposerQueueBar({
                   } else if (event.key === 'Escape') {
                     event.preventDefault()
                     setEditingQueueId(null)
+                    setEditingQueueBaseVersion(null)
                   }
                 }}
               />
+              {editingQueueBaseVersion !== null && item.version !== editingQueueBaseVersion ? (
+                <span className="faint small">{CHAT_UI.queueStaleHint}</span>
+              ) : null}
               <button
                 type="button"
                 className="btn sm pri"
@@ -81,7 +99,10 @@ export function ComposerQueueBar({
               <button
                 type="button"
                 className="btn sm ghost"
-                onClick={() => setEditingQueueId(null)}
+                onClick={() => {
+                  setEditingQueueId(null)
+                  setEditingQueueBaseVersion(null)
+                }}
               >
                 {CHAT_UI.queueEditCancel}
               </button>
@@ -91,7 +112,9 @@ export function ComposerQueueBar({
               <span className="t" title={item.preview}>
                 {item.preview === '' ? CHAT_UI.queueEmptyPreview : item.preview}
               </span>
-              <span className="faint small">{CHAT_UI.queueState[item.state]}</span>
+              <span className="faint small">
+                {busy ? CHAT_UI.queueState[item.state] : CHAT_UI.queueStatePaused}
+              </span>
               {!offline && item.actions.includes('replace') && onQueueEdit !== undefined ? (
                 <button
                   type="button"
@@ -99,6 +122,7 @@ export function ComposerQueueBar({
                   onClick={() => {
                     setEditingQueueId(item.clientMessageId)
                     setEditingQueueText(item.preview)
+                    setEditingQueueBaseVersion(item.version)
                   }}
                 >
                   {CHAT_UI.queueEdit}

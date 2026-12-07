@@ -12,7 +12,7 @@ import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import { assertCronOwnedByScope, type HostCronBridge } from '../hostAgent/rpcDispatch.js'
-import { hostIdForScope } from '../hostAgent/store.js'
+import { DEVICE_HOST_SCOPE, hostIdForScope } from '../hostAgent/store.js'
 import { silentLogger, type Logger } from '../log.js'
 import { runCronGate, type GateCheckResult } from './gateRunner.js'
 import { computeNextRunAt } from './parser.js'
@@ -76,8 +76,8 @@ export class CronScheduler implements HostCronBridge {
     return this.scoutChatIds.has(chatId)
   }
 
-  private notifyChanged(scope: HostAgentScope): void {
-    this.options.onCronsChanged?.(scope, this.store.listJobs(scope))
+  private notifyChanged(_scope: HostAgentScope): void {
+    this.options.onCronsChanged?.(DEVICE_HOST_SCOPE, this.store.listJobs(DEVICE_HOST_SCOPE))
   }
 
   /** 启动调度器：仅对缺失或已过期的 Job 重算 nextRunAt，隔离单坏 Job，并反熵回收崩溃残留孤儿调研 Worktree。 */
@@ -183,7 +183,7 @@ export class CronScheduler implements HostCronBridge {
     return deletedScope
   }
 
-  countEnabled(scope: HostAgentScope): number {
+  countEnabled(scope?: HostAgentScope): number {
     return this.store.listJobs(scope).filter(j => j.enabled).length
   }
 
@@ -349,9 +349,12 @@ export class CronScheduler implements HostCronBridge {
       }
 
       const hostAgent = this.options.getHostAgent()
-      const hostId = hostIdForScope(job.scope)
-      const memory = hostAgent?.store.readMemory(hostId) ?? ''
-      const dismissed = hostAgent?.proposals.listDismissed(hostId) ?? []
+      const scopeKey = hostIdForScope(job.scope)
+      const memory =
+        hostAgent?.store.readCombinedMemory(
+          job.scope.kind === 'project' ? job.scope.projectPath : undefined,
+        ) ?? ''
+      const dismissed = hostAgent?.proposals.listDismissed(scopeKey) ?? []
 
       const scoutFn = this.options.scoutImpl ?? runScoutSubtask
       const scoutRes = await scoutFn({

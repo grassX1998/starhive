@@ -61,15 +61,26 @@
   flex: 1;
 }
 .ccard textarea {
+  display: block;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 52px;
+  margin: 0;
   resize: vertical;
   border: 1px solid var(--line-strong);
   border-radius: 7px;
   padding: 6px 8px;
   background: var(--card);
   color: var(--text);
+  font-family: inherit;
   font-size: 12.5px;
+  line-height: 1.5;
+  overflow-x: hidden;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .ccard .ccard-note {
   padding: 0;

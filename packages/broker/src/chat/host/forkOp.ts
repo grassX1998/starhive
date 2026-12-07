@@ -233,6 +233,7 @@ export async function executeHostForkOp(
       ...(meta.kind !== undefined ? { kind: meta.kind } : {}),
       ...(meta.projectPath !== undefined ? { projectPath: meta.projectPath } : {}),
       ...(meta.worktree !== undefined ? { worktree: { ...meta.worktree } } : {}),
+      ...(meta.workspace !== undefined ? { workspace: { ...meta.workspace } } : {}),
       ...(baseTitle !== undefined && baseTitle.length > 0
         ? { title: `${baseTitle} (分支)`.slice(0, 200) }
         : {}),
