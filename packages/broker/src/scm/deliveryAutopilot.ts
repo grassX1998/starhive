@@ -17,13 +17,14 @@ import { silentLogger, type Logger } from '../log.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import {
   resolveAutoMergeSetup,
+  runBrokerFallbackMerge,
   triggerCiFix,
   triggerConflictResolution,
   type AutopilotActionDeps,
   type AutopilotChatBridge,
 } from './autopilotActions.js'
 import {
-  DEFAULT_MAX_TRANSIENT_MERGE_RETRIES,
+  DEFAULT_CI_NONE_SETTLE_MS,
   DEFAULT_MAX_UNKNOWN_MERGE_STATE_RETRIES,
   DEFAULT_MAX_UNKNOWN_MERGE_STATE_WAIT_MS,
   DEFAULT_STALE_WATCH_MS,
@@ -31,12 +32,12 @@ import {
   buildDisabledDeliveryState,
   buildPausedDeliveryState,
   computeUnknownMergeBackoffMs,
+  createCiNoneSettleTracker,
   isBrokerFallbackMergeEligible,
   isBrokerFallbackMergeReady,
-  isMergeConflictError,
   isPrClosedOrDraftPauseReason,
   isPrMergeabilityUnknown,
-  isTransientMergeError,
+  resolveConfiguredDeliveryPhase,
   resolveDefaultPolicy,
   resolveMergedPolicyInputs,
   shouldResetFixPhaseToWatching,
@@ -61,6 +62,7 @@ export interface DeliveryAutopilotDeps {
   scheduleRefresh?: (chatId: string, delayMs: number) => void
   now?: () => Date
   staleWatchMs?: number
+  ciSettleMs?: number
   maxUnknownMergeStateRetries?: number
   maxUnknownMergeStateWaitMs?: number
   unknownMergeBackoffMs?: readonly number[]
@@ -86,7 +88,11 @@ export interface DeliveryAutopilot {
   configureAfterPr(chatId: string, input: ConfigureDeliveryInput): Promise<TaskDeliveryState>
   handleUpdate(body: TaskDeliveryUpdateBody): Promise<TaskDeliveryUpdateResponse>
   pause(chatId: string, reason: string): Promise<TaskDeliveryState>
-  onRemoteStatus(chatId: string, status: TaskRemoteStatus): Promise<TaskRemoteStatus>
+  onRemoteStatus(
+    chatId: string,
+    status: TaskRemoteStatus,
+    onCommitted?: (finalStatus: TaskRemoteStatus) => Promise<void>,
+  ): Promise<TaskRemoteStatus>
   onUserInterrupt(chatId: string): Promise<void>
 }
 
@@ -110,6 +116,8 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
     string,
     { key: string; count: number; firstSeenAt: number }
   >()
+  const ciNoneTracker = createCiNoneSettleTracker(deps.ciSettleMs ?? DEFAULT_CI_NONE_SETTLE_MS)
+  const seededCiChats = new Set<string>()
 
   const actionDeps: AutopilotActionDeps = {
     brokerRoot: deps.brokerRoot,
@@ -184,6 +192,7 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
       })
 
       clearRetryTrackers(chatId)
+      ciNoneTracker.reset(chatId)
       const active = autoMergeSetup.enabled || merged.autoFixCi || merged.autoResolveConflict
       const policy: TaskDeliveryPolicy = {
         autoMerge: autoMergeSetup.enabled,
@@ -277,9 +286,18 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
 
       const active = autoMergeEnabled || merged.autoFixCi || merged.autoResolveConflict
       const resetCounters = body.action === 'resume'
-      if (resetCounters) clearRetryTrackers(body.chatId)
+      if (resetCounters) {
+        clearRetryTrackers(body.chatId)
+        ciNoneTracker.reset(body.chatId)
+      }
+      const { phase, preservePausedReason } = resolveConfiguredDeliveryPhase(
+        body.action,
+        prev,
+        active,
+        merged,
+      )
       const next: TaskDeliveryState = {
-        phase: active ? 'watching' : 'off',
+        phase,
         policy: {
           autoMerge: autoMergeEnabled,
           ...(autoMergeMode !== undefined ? { autoMergeMode } : {}),
@@ -298,7 +316,13 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
         ...(!resetCounters && prev?.lastHandledConflictKey !== undefined
           ? { lastHandledConflictKey: prev.lastHandledConflictKey }
           : {}),
-        startedAt: stamp,
+        ...(!resetCounters && prev?.lastFailureFingerprint !== undefined
+          ? { lastFailureFingerprint: prev.lastFailureFingerprint }
+          : {}),
+        ...(preservePausedReason && prev?.pausedReason !== undefined
+          ? { pausedReason: prev.pausedReason }
+          : {}),
+        startedAt: resetCounters ? stamp : (prev?.startedAt ?? stamp),
         updatedAt: stamp,
       }
       const remoteStatus = await saveAndPublish(body.chatId, next)
@@ -313,12 +337,21 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
   async function onRemoteStatus(
     chatId: string,
     incoming: TaskRemoteStatus,
+    onCommitted?: (finalStatus: TaskRemoteStatus) => Promise<void>,
   ): Promise<TaskRemoteStatus> {
     return locks.run(chatId, async () => {
+      const finish = async (result: TaskRemoteStatus): Promise<TaskRemoteStatus> => {
+        await onCommitted?.(result)
+        return result
+      }
+      if (!seededCiChats.has(chatId)) {
+        seededCiChats.add(chatId)
+        ciNoneTracker.seedFromCached(chatId, await readTaskRemoteStatus(deps.brokerRoot, chatId))
+      }
       let state = await readTaskDeliveryState(deps.brokerRoot, chatId)
       if (state === null || state.phase === 'off') {
         clearRetryTrackers(chatId)
-        return state !== null ? { ...incoming, delivery: state } : incoming
+        return finish(state !== null ? { ...incoming, delivery: state } : incoming)
       }
 
       const stamp = now().toISOString()
@@ -332,12 +365,12 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
           delete state.pausedReason
           await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
         }
-        return { ...incoming, delivery: state }
+        return finish({ ...incoming, delivery: state })
       }
 
       if (state.phase === 'paused' || state.phase === 'merged') {
         clearRetryTrackers(chatId)
-        return { ...incoming, delivery: state }
+        return finish({ ...incoming, delivery: state })
       }
 
       const closedReason = isPrClosedOrDraftPauseReason(pr)
@@ -350,7 +383,13 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
           updatedAt: stamp,
         }
         await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
-        return { ...incoming, delivery: state }
+        return finish({ ...incoming, delivery: state })
+      }
+
+      // 进程重启前若中断在 merging 阶段，因锁内无在途 mergePr，直接恢复为 watching 避免死锁 2h。
+      if (state.phase === 'merging') {
+        state = { ...state, phase: 'watching', updatedAt: stamp }
+        await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
       }
 
       if (shouldResetFixPhaseToWatching(state, incoming.headSha)) {
@@ -368,20 +407,26 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
           updatedAt: stamp,
         }
         await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
-        return { ...incoming, delivery: state }
+        return finish({ ...incoming, delivery: state })
       }
 
-      if (state.phase !== 'watching') return { ...incoming, delivery: state }
+      const ciNoneSettled = ciNoneTracker.observe(chatId, incoming, pr, nowMs)
+      if (state.phase !== 'watching') return finish({ ...incoming, delivery: state })
 
       const meta = await readChatMeta(deps.brokerRoot, chatId)
       if (meta === null || meta.closedAt !== undefined || meta.archived === true) {
-        return { ...incoming, delivery: state }
+        return finish({ ...incoming, delivery: state })
       }
 
       // PR 刚推送更新后远端可能尚在后台计算可合并性（mergeState=unknown）：
       // 先在有限次数与超时预算内退避刷新远端状态，避免直接调 Merge API 误触发失败/暂停。
       const mergeableUnknown = isPrMergeabilityUnknown(pr)
-      const fallbackMergeEligible = isBrokerFallbackMergeEligible(state, incoming, pr)
+      const fallbackMergeEligible = isBrokerFallbackMergeEligible(
+        state,
+        incoming,
+        pr,
+        ciNoneSettled,
+      )
       let allowUnknownFallbackMerge = false
 
       if (!mergeableUnknown) {
@@ -413,7 +458,7 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
             logger.info(
               `PR #${pr.number} mergeState=unknown for ${chatId}, deferring broker_fallback merge (${nextCount}/${maxUnknownMergeStateRetries}, backoff=${delayMs}ms)`,
             )
-            return { ...incoming, delivery: state }
+            return finish({ ...incoming, delivery: state })
           }
         } else if (fallbackMergeEligible) {
           logger.info(
@@ -423,99 +468,14 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
         }
       }
 
-      // Broker 兜底自动合并（当仓库不支持平台原生 Auto-merge 时）
       if (
-        isBrokerFallbackMergeReady(state, incoming, pr) ||
+        isBrokerFallbackMergeReady(state, incoming, pr, ciNoneSettled) ||
         (allowUnknownFallbackMerge && fallbackMergeEligible)
       ) {
-        const ctx = await deps.scm.resolveTaskRemote(meta).catch(() => null)
-        if (ctx !== null) {
-          try {
-            state = { ...state, phase: 'merging', updatedAt: stamp }
-            await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
-            const mergeRes = await deps.scm.mergePr(ctx, {
-              prNumber: pr.number,
-              mergeMethod: state.policy.mergeMethod,
-              ...(incoming.headSha !== undefined ? { headSha: incoming.headSha } : {}),
-            })
-            if (mergeRes.merged) {
-              clearRetryTrackers(chatId)
-              const mergedAt = now().toISOString()
-              state = { ...state, phase: 'merged', updatedAt: mergedAt }
-              delete state.pausedReason
-              await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
-              return {
-                ...incoming,
-                pr: { ...pr, state: 'merged', mergedAt },
-                mergedIntoBase: true,
-                delivery: state,
-              }
-            }
-            state = { ...state, phase: 'watching', updatedAt: now().toISOString() }
-            await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
-          } catch (error) {
-            const errMsg = error instanceof Error ? error.message : String(error)
-            if (isTransientMergeError(errMsg)) {
-              const retryKey = `${pr.number}:${incoming.headSha ?? ''}`
-              const prevRetry = transientMergeRetries.get(chatId)
-              const nextCount = prevRetry?.key === retryKey ? prevRetry.count + 1 : 1
-              transientMergeRetries.set(chatId, { key: retryKey, count: nextCount })
-              if (nextCount < DEFAULT_MAX_TRANSIENT_MERGE_RETRIES) {
-                logger.warn(
-                  `broker fallback merge transient failure for ${chatId} (${nextCount}/${DEFAULT_MAX_TRANSIENT_MERGE_RETRIES}), keeping watching: ${errMsg}`,
-                )
-                state = { ...state, phase: 'watching', updatedAt: now().toISOString() }
-                await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
-                return { ...incoming, delivery: state }
-              }
-            } else if (state.policy.autoResolveConflict && isMergeConflictError(error)) {
-              clearRetryTrackers(chatId)
-              logger.info(
-                `broker fallback merge hit conflict for ${chatId} (#${pr.number}), routing to auto conflict resolution: ${errMsg}`,
-              )
-              return triggerConflictResolution({
-                deps: actionDeps,
-                chatId,
-                meta,
-                incoming,
-                pr,
-                state,
-                origin: 'merge_api',
-                mergeErrorMessage: errMsg,
-              })
-            }
-            clearRetryTrackers(chatId)
-            logger.warn(`broker fallback merge failed for ${chatId}: ${errMsg}`)
-            state = {
-              ...state,
-              phase: 'paused',
-              pausedReason: `自动合并失败：${errMsg.slice(0, 300)}`,
-              updatedAt: now().toISOString(),
-            }
-            await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
-            return { ...incoming, delivery: state }
-          }
-        }
-      }
-
-      // 代码冲突自动解决
-      if (state.policy.autoResolveConflict && pr.hasConflicts === true) {
-        clearRetryTrackers(chatId)
-        return triggerConflictResolution({
+        const mergeOutcome = await runBrokerFallbackMerge({
           deps: actionDeps,
-          chatId,
-          meta,
-          incoming,
-          pr,
-          state,
-          origin: 'pr_status',
-        })
-      }
-
-      // CI 失败自动修复
-      if (state.policy.autoFixCi && incoming.ci.state === 'failed') {
-        return triggerCiFix({
-          deps: actionDeps,
+          transientMergeRetries,
+          clearRetryTrackers,
           chatId,
           meta,
           incoming,
@@ -523,9 +483,39 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
           state,
           stamp,
         })
+        if (mergeOutcome.handled) return finish(mergeOutcome.result)
       }
 
-      return { ...incoming, delivery: state }
+      if (state.policy.autoResolveConflict && pr.hasConflicts === true) {
+        clearRetryTrackers(chatId)
+        return finish(
+          await triggerConflictResolution({
+            deps: actionDeps,
+            chatId,
+            meta,
+            incoming,
+            pr,
+            state,
+            origin: 'pr_status',
+          }),
+        )
+      }
+
+      if (state.policy.autoFixCi && incoming.ci.state === 'failed') {
+        return finish(
+          await triggerCiFix({
+            deps: actionDeps,
+            chatId,
+            meta,
+            incoming,
+            pr,
+            state,
+            stamp,
+          }),
+        )
+      }
+
+      return finish({ ...incoming, delivery: state })
     })
   }
 

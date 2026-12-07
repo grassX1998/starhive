@@ -17,6 +17,7 @@ export interface GitRemoteExecOptions {
 export interface GitRemoteOpsDeps {
   resolveRoot(input: string): string
   resolveRepoTopLevel(root: string): Promise<string>
+  resolveRepoLockKey(root: string): Promise<string>
   serialize<T>(root: string, task: () => Promise<T>): Promise<T>
   execGit(
     root: string,
@@ -182,20 +183,23 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
     if (remotes.length === 0) {
       throw deps.createError('BAD_REQUEST', '当前仓库未配置远端（remote）')
     }
-    return remotes.includes('origin') ? 'origin' : remotes[0]!
+    const selected = remotes.includes('origin') ? 'origin' : remotes[0]!
+    assertSafeRemoteName(deps.createError, selected)
+    return selected
   }
 
   async function fetchRemote(input: BrokerReqBody<'git.fetch'>): Promise<void> {
     const root = deps.resolveRoot(input.root)
     const repoRoot = await deps.resolveRepoTopLevel(root)
+    const lockKey = await deps.resolveRepoLockKey(repoRoot)
     const remote = await pickTargetRemote(repoRoot, input.remote)
     if (input.ref !== undefined && !isValidGitRefName(input.ref)) {
       throw deps.createError('BAD_REQUEST', `非法引用名：${input.ref}`)
     }
     const auth = (await deps.resolveGitAuth?.(root, remote)) ?? null
-    await deps.serialize(repoRoot, async () => {
+    await deps.serialize(lockKey, async () => {
       await withGitAuth(auth, deps.getBaseEnv(), async gitAuth => {
-        const args = [...gitAuth.extraArgs, 'fetch', '--prune', '--no-tags', remote]
+        const args = [...gitAuth.extraArgs, 'fetch', '--prune', '--no-tags', '--', remote]
         if (input.ref !== undefined) args.push(input.ref)
         await deps.execGit(repoRoot, args, {
           write: true,
@@ -243,13 +247,14 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
 
     const headSha = (await deps.runRead(root, ['rev-parse', 'HEAD'])).trim()
     const auth = (await deps.resolveGitAuth?.(root, remote)) ?? null
+    const lockKey = await deps.resolveRepoLockKey(repoRoot)
 
-    await deps.serialize(repoRoot, async () => {
+    await deps.serialize(lockKey, async () => {
       await withGitAuth(auth, deps.getBaseEnv(), async gitAuth => {
         const args = [...gitAuth.extraArgs, 'push']
         if (input.setUpstream === true) args.push('--set-upstream')
         if (input.forceWithLease === true) args.push('--force-with-lease')
-        args.push(remote, branch)
+        args.push('--', remote, branch)
         await deps.execGit(root, args, {
           write: true,
           timeoutMs: deps.fetchTimeoutMs,

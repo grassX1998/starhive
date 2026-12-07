@@ -171,6 +171,43 @@ export async function archiveLinkedSubtasks(
   return { archivedReasons, failedSubtasks }
 }
 
+export async function persistArchivedSubtaskSnapshots(
+  ctx: ChatManagerOpsContext,
+  parentChatId: string,
+  archivedSubtaskReasons: ReadonlyMap<string, ChatArchiveReason>,
+  stamp: string,
+): Promise<void> {
+  if (archivedSubtaskReasons.size === 0) return
+  await withChatMetaLock(ctx.root, parentChatId, async () => {
+    const current = await readChatMeta(ctx.root, parentChatId)
+    if (current?.subtasks === undefined || current.subtasks.length === 0) return
+    let changed = false
+    const nextSubtasks = current.subtasks.map(edge => {
+      const subReason = archivedSubtaskReasons.get(
+        `${edge.target.nodeId}\u0000${edge.target.chatId}`,
+      )
+      if (subReason === undefined) return edge
+      changed = true
+      return {
+        ...edge,
+        snapshot: {
+          ...edge.snapshot,
+          archived: true,
+          ...(subReason === 'merged' || subReason === 'completed' ? { merged: true } : {}),
+          updatedAt: stamp,
+        },
+      }
+    })
+    if (changed) {
+      await patchChatMeta(ctx.root, parentChatId, {
+        subtasks: nextSubtasks,
+        updatedAt: stamp,
+      })
+      ctx.listSummaryCache.delete(parentChatId)
+    }
+  })
+}
+
 async function syncArchivedSubtaskToParent(
   ctx: ChatManagerOpsContext,
   afterClose: ChatMeta,
@@ -357,65 +394,103 @@ export async function archiveTaskInternal(
         : { archivedReasons: new Map<string, ChatArchiveReason>(), failedSubtasks: [] }
     const archivedSubtaskReasons = subtaskArchiveResult.archivedReasons
     if (subtaskArchiveResult.failedSubtasks.length > 0) {
+      const summary = subtaskArchiveResult.failedSubtasks
+        .map(f => `${f.nodeId}:${f.chatId}(${f.error})`)
+        .join(', ')
       logger.warn(
-        `task.archive ${activeLatest.chatId}: ${subtaskArchiveResult.failedSubtasks.length} linked subtask(s) failed to archive: ${subtaskArchiveResult.failedSubtasks.map(f => `${f.nodeId}:${f.chatId}(${f.error})`).join(', ')}`,
+        `task.archive ${activeLatest.chatId}: ${subtaskArchiveResult.failedSubtasks.length} linked subtask(s) failed to archive: ${summary}`,
       )
+      const hasBlockedFailure = subtaskArchiveResult.failedSubtasks.some(f =>
+        f.error.startsWith('blocked:'),
+      )
+      if (input.force !== true || hasBlockedFailure) {
+        if (archivedSubtaskReasons.size > 0) {
+          await persistArchivedSubtaskSnapshots(
+            ctx,
+            latest.chatId,
+            archivedSubtaskReasons,
+            now().toISOString(),
+          ).catch(() => undefined)
+          notifyChatsChanged()
+        }
+        throw new ChatOpError(
+          'CONFLICT',
+          `关联子任务归档失败或存在未合并改动，父任务暂未归档：${summary}`,
+        )
+      }
     }
-
-    await closeChatInternal(activeLatest.chatId)
 
     let terminalsKilled = 0
     let worktreeRemoved = false
     let branchDeleted = false
     let branchKept = false
 
-    if (!sharedByOthers && activeWt.managed && activeWt.cleanedAt === undefined) {
-      if (ctx.tmux !== undefined) {
-        const sessions = await ctx.tmux.list().catch(() => [])
-        for (const session of sessions) {
-          if (!isPathWithin(session.cwd, normalizedWtPath)) continue
-          try {
-            await ctx.tmux.kill(session.name)
-            terminalsKilled += 1
-          } catch (error) {
-            if (!(error instanceof TmuxSessionNotFoundError)) {
-              logger.warn(`failed to kill worktree terminal ${session.name}: ${(error as Error).message}`)
+    try {
+      await closeChatInternal(activeLatest.chatId)
+
+      if (!sharedByOthers && activeWt.managed && activeWt.cleanedAt === undefined) {
+        if (ctx.tmux !== undefined) {
+          const sessions = await ctx.tmux.list().catch(() => [])
+          for (const session of sessions) {
+            if (!isPathWithin(session.cwd, normalizedWtPath)) continue
+            try {
+              await ctx.tmux.kill(session.name)
+              terminalsKilled += 1
+            } catch (error) {
+              if (!(error instanceof TmuxSessionNotFoundError)) {
+                logger.warn(
+                  `failed to kill worktree terminal ${session.name}: ${(error as Error).message}`,
+                )
+              }
             }
           }
         }
-      }
 
-      const forceCleanup = input.force === true || remoteMerged
-      await git.worktreeRemove({
-        root: projectRoot,
-        path: activeWt.path,
-        force: forceCleanup,
-      })
-      worktreeRemoved = true
+        const forceCleanup = input.force === true || remoteMerged
+        await git.worktreeRemove({
+          root: projectRoot,
+          path: activeWt.path,
+          force: forceCleanup,
+        })
+        worktreeRemoved = true
 
-      if (activeWt.branch !== activeWt.baseBranch) {
-        if (input.keepBranch === true) {
-          branchKept = true
-        } else {
-          try {
-            await git.branchDelete({
-              root: projectRoot,
-              branch: activeWt.branch,
-              force: true,
-            })
-            branchDeleted = true
-          } catch (error) {
-            if (
-              error instanceof ChatOpError ||
-              (typeof error === 'object' && error !== null && (error as { code?: string }).code === 'NOT_FOUND')
-            ) {
+        if (activeWt.branch !== activeWt.baseBranch) {
+          if (input.keepBranch === true) {
+            branchKept = true
+          } else {
+            try {
+              await git.branchDelete({
+                root: projectRoot,
+                branch: activeWt.branch,
+                force: true,
+              })
+              branchDeleted = true
+            } catch (error) {
               branchDeleted = false
-            } else {
-              throw error
+              const code =
+                typeof error === 'object' && error !== null
+                  ? (error as { code?: string }).code
+                  : undefined
+              if (!(error instanceof ChatOpError) && code !== 'NOT_FOUND') {
+                logger.warn(
+                  `task.archive ${activeLatest.chatId}: worktree removed but branch delete failed (${activeWt.branch}): ${(error as Error).message}`,
+                )
+              }
             }
           }
         }
       }
+    } catch (error) {
+      if (archivedSubtaskReasons.size > 0) {
+        await persistArchivedSubtaskSnapshots(
+          ctx,
+          latest.chatId,
+          archivedSubtaskReasons,
+          now().toISOString(),
+        ).catch(() => undefined)
+        notifyChatsChanged()
+      }
+      throw error
     }
 
     const stamp = now().toISOString()

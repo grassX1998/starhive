@@ -421,8 +421,14 @@ describe('DeliveryAutopilot mergeState=unknown & Merge API 冲突恢复', () => 
     expect(round1.delivery?.phase).toBe('resolving_conflict')
     expect(prompts3).toHaveLength(1)
 
-    // 模拟未重置计数器的 configure 将 phase 切回 watching，但 headSha 与 baseSha 均未变化
-    await autopilot3.handleUpdate({ chatId: chat3, action: 'configure' })
+    // 模拟重新进入 watching 但未重置 lastHandledConflictKey，且 headSha 与 baseSha 均未变化
+    await autopilot3.configureAfterPr(chat3, {
+      autoMerge: true,
+      autoResolveConflict: true,
+      maxConflictRounds: 5,
+      prNumber: 42,
+      headSha: 'sha-same',
+    })
     const dupConflict = await autopilot3.onRemoteStatus(
       chat3,
       makeRemoteStatus({ headSha: 'sha-same' }),
@@ -569,7 +575,6 @@ describe('DeliveryAutopilot mergeState=unknown & Merge API 冲突恢复', () => 
     const unknownOld = makeRemoteStatus({
       headSha: 'sha-old',
       pr: makeUnknownPr(),
-      ci: { state: 'none', total: 0, passed: 0, failed: 0, pending: 0, checks: [] },
     })
     expect((await autopilot.onRemoteStatus(chatId, unknownOld)).delivery?.phase).toBe('watching')
     expect(mergePr).not.toHaveBeenCalled()

@@ -18,7 +18,11 @@ import {
 import { silentLogger, type Logger } from '../log.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { expandHome } from '../shared/paths.js'
-import { resolveEffectiveBaseRef, runBranchMergeCheck } from './baseRef.js'
+import {
+  resolveEffectiveBaseRef,
+  resolveRefSha as resolveCommitRefSha,
+  runBranchMergeCheck,
+} from './baseRef.js'
 import {
   GitError,
   buildGitEnv,
@@ -102,6 +106,8 @@ export interface GitManager {
   branchDelete(input: BrokerReqBody<'git.branchDelete'>): Promise<void>
   diffBranch(input: BrokerReqBody<'git.diffBranch'>): Promise<BrokerResBody<'git.diffBranch'>>
   mergeCheck(input: BrokerReqBody<'git.mergeCheck'>): Promise<BrokerResBody<'git.mergeCheck'>>
+  /** 解析单个 git ref（如 `refs/remotes/origin/main`）对应的 commit SHA。 */
+  resolveRefSha?(root: string, ref: string): Promise<string | null>
   /** 仅读取当前分支并触发 onBranchChanged，避免大仓 status -uall 阻塞归档。 */
   syncBranch?(root: string): Promise<string | null>
   remoteInfo(input: BrokerReqBody<'git.remoteInfo'>): Promise<BrokerResBody<'git.remoteInfo'>>
@@ -481,33 +487,24 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     return top.length > 0 ? resolve(top) : root
   }
 
-  async function branchRename(
-    input: BrokerReqBody<'git.branchRename'>,
-  ): Promise<BrokerResBody<'git.branchRename'>> {
-    const root = resolveRoot(input.root)
-    if (!isValidGitRefName(input.oldBranch) || !isValidGitRefName(input.newBranch)) {
-      throw new GitError('BAD_REQUEST', '非法分支名')
+  /** 将同仓库的所有 worktree 映射到同一共享 .git 公共目录锁键，避免并发写冲突。 */
+  async function resolveRepoLockKey(root: string): Promise<string> {
+    const common = await execGitWithStatus(root, ['rev-parse', '--git-common-dir']).catch(() => null)
+    if (common !== null && common.exitCode === 0) {
+      const raw = common.stdout.toString('utf8').trim()
+      if (raw.length > 0) {
+        return isAbsolute(raw) ? resolve(raw) : resolve(root, raw)
+      }
     }
-    await runWrite(root, ['branch', '-m', '--', input.oldBranch, input.newBranch])
-    return { branch: input.newBranch }
+    return resolveRepoTopLevel(root).catch(() => root)
   }
 
-  async function branchDelete(input: BrokerReqBody<'git.branchDelete'>): Promise<void> {
-    const root = resolveRoot(input.root)
-    if (!isValidGitRefName(input.branch)) {
-      throw new GitError('BAD_REQUEST', `非法分支名：${input.branch}`)
+  async function resolveRefSha(inputRoot: string, ref: string): Promise<string | null> {
+    const root = resolveRoot(inputRoot)
+    if (!isValidGitRefName(ref)) {
+      throw new GitError('BAD_REQUEST', `非法引用名：${ref}`)
     }
-    try {
-      await runWrite(root, ['branch', input.force === true ? '-D' : '-d', '--', input.branch])
-    } catch (error) {
-      if (error instanceof GitError && /is not fully merged/i.test(error.rawStderr ?? error.message)) {
-        throw new GitError('CONFLICT', `分支 ${input.branch} 尚未合并`)
-      }
-      if (error instanceof GitError && /branch .* not found/i.test(error.rawStderr ?? error.message)) {
-        throw new GitError('NOT_FOUND', `找不到分支：${input.branch}`)
-      }
-      throw error
-    }
+    return resolveCommitRefSha(execGitWithStatus, root, ref)
   }
 
   async function diffBranch(
@@ -573,6 +570,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     fetchTimeoutMs,
     resolveRoot,
     resolveRepoTopLevel,
+    resolveRepoLockKey,
     serialize,
     execGit,
     execGitWithStatus,
@@ -584,6 +582,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
   const remoteOps = createGitRemoteOps({
     resolveRoot,
     resolveRepoTopLevel,
+    resolveRepoLockKey,
     serialize,
     execGit,
     execGitWithStatus,
@@ -626,10 +625,11 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     worktreeList: worktreeOps.worktreeList,
     worktreeCreate: worktreeOps.worktreeCreate,
     worktreeRemove: worktreeOps.worktreeRemove,
-    branchRename,
-    branchDelete,
+    branchRename: worktreeOps.branchRename,
+    branchDelete: worktreeOps.branchDelete,
     diffBranch,
     mergeCheck,
+    resolveRefSha,
     syncBranch,
     remoteInfo: remoteOps.remoteInfo,
     fetch: remoteOps.fetchRemote,

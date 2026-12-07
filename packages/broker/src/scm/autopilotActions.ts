@@ -9,7 +9,13 @@ import type {
 import { readChatMeta, type ChatMeta } from '../chat/log.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
-import { MAX_FAILED_CHECKS_TO_FETCH } from './autopilotPolicy.js'
+import {
+  DEFAULT_MAX_TRANSIENT_MERGE_RETRIES,
+  MAX_FAILED_CHECKS_TO_FETCH,
+  consumeTransientMergeRetry,
+  isMergeConflictError,
+  isTransientMergeError,
+} from './autopilotPolicy.js'
 import {
   buildCiFixPrompt,
   buildConflictPrompt,
@@ -106,12 +112,26 @@ export async function resolveRemoteBaseSha(
   getGit: () => GitManager | undefined,
   workRoot: string,
   baseBranch: string,
+  remoteName?: string,
 ): Promise<string | undefined> {
   const git = getGit()
   if (git === undefined) return undefined
-  await git.fetch({ root: workRoot, ref: baseBranch }).catch(() => undefined)
+  const effectiveRemote = remoteName ?? 'origin'
+  await git
+    .fetch({
+      root: workRoot,
+      ...(remoteName !== undefined ? { remote: remoteName } : {}),
+      ref: baseBranch,
+    })
+    .catch(() => undefined)
+  if (git.resolveRefSha !== undefined) {
+    const sha = await git
+      .resolveRefSha(workRoot, `refs/remotes/${effectiveRemote}/${baseBranch}`)
+      .catch(() => null)
+    return sha ?? undefined
+  }
   const check = await git
-    .mergeCheck({ root: workRoot, branch: `origin/${baseBranch}`, baseRef: baseBranch })
+    .mergeCheck({ root: workRoot, branch: `${effectiveRemote}/${baseBranch}`, baseRef: baseBranch })
     .catch(() => null)
   return check?.headSha ?? undefined
 }
@@ -174,8 +194,12 @@ export async function triggerConflictResolution(params: {
     return { ...baseResult, delivery: state }
   }
 
+  const ctx = await deps.scm.resolveTaskRemote(meta).catch(() => null)
+  const remoteName = ctx?.remoteName ?? ctx?.config?.remoteName ?? 'origin'
   const workRoot = meta.worktree?.path ?? meta.cwd
-  const remoteBaseSha = (await resolveRemoteBaseSha(deps.getGit, workRoot, incoming.baseBranch)) ?? 'unknown'
+  const remoteBaseSha =
+    (await resolveRemoteBaseSha(deps.getGit, workRoot, incoming.baseBranch, remoteName)) ??
+    'unknown'
   const conflictKey = `${incoming.headSha ?? 'head'}:${remoteBaseSha}`
   if (state.lastHandledConflictKey === conflictKey) {
     if (origin === 'merge_api') {
@@ -197,6 +221,7 @@ export async function triggerConflictResolution(params: {
     maxRounds: state.policy.maxConflictRounds,
     branch: incoming.branch,
     baseBranch: incoming.baseBranch,
+    remoteName,
     strategy: state.policy.conflictStrategy,
     prNumber: pr.number,
     prUrl: pr.url,
@@ -227,6 +252,109 @@ export async function triggerConflictResolution(params: {
       return { ...baseResult, delivery: watching }
     }
     return { ...baseResult, delivery: state }
+  }
+}
+
+export async function runBrokerFallbackMerge(params: {
+  deps: AutopilotActionDeps
+  transientMergeRetries: Map<string, { key: string; count: number }>
+  clearRetryTrackers: (chatId: string) => void
+  chatId: string
+  meta: ChatMeta
+  incoming: TaskRemoteStatus
+  pr: TaskPrInfo
+  state: TaskDeliveryState
+  stamp: string
+}): Promise<{ handled: boolean; result: TaskRemoteStatus }> {
+  const { deps, transientMergeRetries, clearRetryTrackers, chatId, meta, incoming, pr, stamp } =
+    params
+  let { state } = params
+  const ctx = await deps.scm.resolveTaskRemote(meta).catch(() => null)
+  if (ctx === null) {
+    return { handled: false, result: { ...incoming, delivery: state } }
+  }
+  const prevUpdatedAt = state.updatedAt
+  const retryKey = `${pr.number}:${incoming.headSha ?? ''}`
+  try {
+    state = { ...state, phase: 'merging', updatedAt: stamp }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+    const mergeRes = await deps.scm.mergePr(ctx, {
+      prNumber: pr.number,
+      mergeMethod: state.policy.mergeMethod,
+      ...(incoming.headSha !== undefined ? { headSha: incoming.headSha } : {}),
+    })
+    if (mergeRes.merged) {
+      clearRetryTrackers(chatId)
+      const mergedAt = deps.now().toISOString()
+      state = { ...state, phase: 'merged', updatedAt: mergedAt }
+      delete state.pausedReason
+      await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+      return {
+        handled: true,
+        result: {
+          ...incoming,
+          pr: { ...pr, state: 'merged', mergedAt },
+          mergedIntoBase: true,
+          delivery: state,
+        },
+      }
+    }
+    const retry = consumeTransientMergeRetry(transientMergeRetries, chatId, retryKey)
+    if (retry.canRetry) {
+      state = { ...state, phase: 'watching', updatedAt: prevUpdatedAt }
+      await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+      return { handled: true, result: { ...incoming, delivery: state } }
+    }
+    clearRetryTrackers(chatId)
+    state = {
+      ...state,
+      phase: 'paused',
+      pausedReason: `自动合并未生效：${(mergeRes.message ?? '远端返回未合并').slice(0, 300)}`,
+      updatedAt: deps.now().toISOString(),
+    }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+    return { handled: true, result: { ...incoming, delivery: state } }
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error)
+    if (isTransientMergeError(errMsg)) {
+      const retry = consumeTransientMergeRetry(transientMergeRetries, chatId, retryKey)
+      if (retry.canRetry) {
+        deps.logger.warn(
+          `broker fallback merge transient failure for ${chatId} (${retry.count}/${DEFAULT_MAX_TRANSIENT_MERGE_RETRIES}), keeping watching: ${errMsg}`,
+        )
+        state = { ...state, phase: 'watching', updatedAt: prevUpdatedAt }
+        await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+        return { handled: true, result: { ...incoming, delivery: state } }
+      }
+    } else if (state.policy.autoResolveConflict && isMergeConflictError(error)) {
+      clearRetryTrackers(chatId)
+      deps.logger.info(
+        `broker fallback merge hit conflict for ${chatId} (#${pr.number}), routing to auto conflict resolution: ${errMsg}`,
+      )
+      return {
+        handled: true,
+        result: await triggerConflictResolution({
+          deps,
+          chatId,
+          meta,
+          incoming,
+          pr,
+          state,
+          origin: 'merge_api',
+          mergeErrorMessage: errMsg,
+        }),
+      }
+    }
+    clearRetryTrackers(chatId)
+    deps.logger.warn(`broker fallback merge failed for ${chatId}: ${errMsg}`)
+    state = {
+      ...state,
+      phase: 'paused',
+      pausedReason: `自动合并失败：${errMsg.slice(0, 300)}`,
+      updatedAt: deps.now().toISOString(),
+    }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+    return { handled: true, result: { ...incoming, delivery: state } }
   }
 }
 
@@ -268,6 +396,7 @@ export async function triggerCiFix(params: {
     )
     .slice(0, MAX_FAILED_CHECKS_TO_FETCH)
   const failedLogs: Array<{ name: string; excerpt: string; url?: string }> = []
+  const meaningfulLogs: Array<{ name: string; excerpt: string }> = []
   for (const check of failedChecks) {
     try {
       const log = await deps.scm.fetchFailedCheckLog(ctx, check.id)
@@ -276,6 +405,9 @@ export async function triggerCiFix(params: {
         excerpt: log.excerpt,
         ...(log.url !== undefined ? { url: log.url } : {}),
       })
+      if (log.hasLog !== false) {
+        meaningfulLogs.push({ name: log.name, excerpt: log.excerpt })
+      }
     } catch (error) {
       failedLogs.push({
         name: check.name,
@@ -291,8 +423,8 @@ export async function triggerCiFix(params: {
     })
   }
 
-  const fp = fingerprintFailure(failedLogs)
-  if (state.lastFailureFingerprint !== undefined && state.lastFailureFingerprint === fp) {
+  const fp = meaningfulLogs.length > 0 ? fingerprintFailure(meaningfulLogs) : undefined
+  if (fp !== undefined && state.lastFailureFingerprint === fp) {
     const paused: TaskDeliveryState = {
       ...state,
       phase: 'paused',
@@ -320,9 +452,10 @@ export async function triggerCiFix(params: {
       phase: 'fixing_ci',
       ciFixRounds: nextRound,
       ...(incoming.headSha !== undefined ? { lastHandledCiSha: incoming.headSha } : {}),
-      lastFailureFingerprint: fp,
       updatedAt: deps.now().toISOString(),
     }
+    if (fp !== undefined) fixing.lastFailureFingerprint = fp
+    else delete fixing.lastFailureFingerprint
     delete fixing.pausedReason
     await writeTaskDeliveryState(deps.brokerRoot, chatId, fixing)
     return { ...incoming, delivery: fixing }

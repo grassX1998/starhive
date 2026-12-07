@@ -192,6 +192,7 @@ export function createChatOpDispatcher(
     hostOp: 'setModel',
     requireV3: true,
     hostCap: HOST_CAP_INTERACTIONS2,
+    rejectReadOnlySubtask: true,
     pickKeys: ['model', 'variant', 'effort', 'thinking', 'clientProto'],
     notifyChatsChanged: true,
     emptyResponse: true,
@@ -202,6 +203,7 @@ export function createChatOpDispatcher(
     hostOp: 'queueEdit',
     requireV3: true,
     hostCap: HOST_CAP_INTERACTIONS2,
+    rejectReadOnlySubtask: true,
     pickKeys: ['clientMessageId', 'version', 'op', 'text', 'clientProto'],
     emptyResponse: true,
   })
@@ -237,6 +239,7 @@ export function createChatOpDispatcher(
     requireV3: true,
     hostCap: HOST_CAP_SESSION_OPS3,
     schema: chatCompactBodySchema,
+    rejectReadOnlySubtask: true,
     emptyResponse: true,
   })
 
@@ -326,7 +329,8 @@ export function createChatOpDispatcher(
     if (!isRecord(body) || typeof body.chatId !== 'string') {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.interrupt body')
     }
-    await ctx.requireMeta(body.chatId)
+    const meta = await ctx.requireMeta(body.chatId)
+    assertNotReadOnlySubtask(meta)
     const runtime = runtimes.get(body.chatId)
     if (runtime?.connected === true) {
       await ctx.requestHost(runtime, 'interrupt', { chatId: body.chatId })
@@ -401,6 +405,7 @@ export function createChatOpDispatcher(
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.setMode body')
     }
     const meta = await ctx.requireMeta(body.chatId)
+    assertNotReadOnlySubtask(meta)
     const mode = typeof body.mode === 'string' ? body.mode : ''
     if (!isChatModeFor(meta.engine, mode)) {
       throw new ChatOpError('BAD_REQUEST', `mode ${mode} is not supported by ${meta.engine}`)

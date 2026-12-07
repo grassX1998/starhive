@@ -10,13 +10,16 @@ import type {
 
 import { redactSecrets } from '../shared/redact.js'
 import { ScmError } from './errors.js'
+import {
+  fetchGitLabFailedJobLog,
+  pollGitLabPipelineJobsPaginated,
+  type GitLabRequestOptions,
+} from './gitlabJobs.js'
 import { scmHttpRequest, type ScmHttpClient, type ScmHttpResponse } from './httpClient.js'
 import {
   computeRateLimitUntil,
   fallbackPollChecks,
-  formatTailLogExcerpt,
   normalizeIsoUtcTimestamp,
-  type FailedCheckLogResult,
   type ScmPollResult,
 } from './monitorUtils.js'
 import {
@@ -120,56 +123,6 @@ function mapGitLabMr(
   return { pr, ...(headSha !== undefined ? { headSha } : {}) }
 }
 
-function mapGitLabJob(raw: Record<string, unknown>, fallbackIdx: number): TaskCiCheck {
-  const id = String(raw.id ?? raw.name ?? fallbackIdx).slice(0, 128)
-  const name = typeof raw.name === 'string' && raw.name.length > 0 ? raw.name.slice(0, 256) : 'job'
-  const rawStatus = typeof raw.status === 'string' ? raw.status : ''
-  let status: TaskCiCheck['status'] = 'queued'
-  let conclusion: TaskCiCheck['conclusion']
-  switch (rawStatus) {
-    case 'running':
-      status = 'in_progress'
-      break
-    case 'success':
-      status = 'completed'
-      conclusion = 'success'
-      break
-    case 'failed':
-      status = 'completed'
-      conclusion = 'failure'
-      break
-    case 'canceled':
-    case 'canceling':
-      status = 'completed'
-      conclusion = 'cancelled'
-      break
-    case 'skipped':
-      status = 'completed'
-      conclusion = 'skipped'
-      break
-    case 'manual':
-      status = 'completed'
-      conclusion = 'neutral'
-      break
-    default:
-      status = 'queued'
-      break
-  }
-  const url = safeUrl(raw.web_url)
-  const durationSec =
-    typeof raw.duration === 'number' && Number.isFinite(raw.duration) && raw.duration >= 0
-      ? Math.round(raw.duration)
-      : undefined
-  return {
-    id,
-    name,
-    status,
-    ...(conclusion !== undefined ? { conclusion } : {}),
-    ...(url !== undefined ? { url } : {}),
-    ...(durationSec !== undefined ? { durationSec } : {}),
-  }
-}
-
 export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest): GitLabAdapter {
   async function request(
     account: ScmAccountSummary,
@@ -179,6 +132,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     proxyEnv?: Readonly<Record<string, string | undefined>>,
     body?: unknown,
     extraHeaders?: Record<string, string>,
+    reqOpts?: GitLabRequestOptions,
   ): Promise<ScmHttpResponse> {
     const url = `${trimBaseUrl(account.apiBaseUrl)}${path}`
     try {
@@ -194,6 +148,10 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         ...(body !== undefined ? { body } : {}),
         proxyMode: account.proxyMode,
         ...(proxyEnv !== undefined ? { proxyEnv } : {}),
+        ...(reqOpts?.responseMode !== undefined ? { responseMode: reqOpts.responseMode } : {}),
+        ...(reqOpts?.maxResponseBytes !== undefined
+          ? { maxResponseBytes: reqOpts.maxResponseBytes }
+          : {}),
       })
     } catch (error) {
       throw new ScmError(
@@ -386,7 +344,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
       `/projects/${projectId}/merge_requests?source_branch=${encodeURIComponent(input.branch)}&state=all&order_by=updated_at&sort=desc&per_page=10`,
       input.proxyEnv,
     )
-    const mrRateLimit = computeRateLimitUntil(mrRes.headers, mrRes.status, nowMs)
+    const mrRateLimit = computeRateLimitUntil(mrRes.headers, mrRes.status, nowMs, mrRes.text)
     if (mrRateLimit !== undefined) {
       return {
         status: {
@@ -404,9 +362,12 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
           error: extractScmApiError(mrRes, input.token),
         },
         ...(nextEtag !== undefined ? { etag: nextEtag } : {}),
+        ...(input.etagSha !== undefined ? { etagSha: input.etagSha } : {}),
+        ...(input.etagPipelineId !== undefined ? { etagPipelineId: input.etagPipelineId } : {}),
         rateLimitedUntil: mrRateLimit,
       }
     }
+    let checkError: string | undefined
     if (mrRes.status >= 200 && mrRes.status < 300 && Array.isArray(mrRes.json)) {
       const items = mrRes.json.filter(
         (x): x is Record<string, unknown> => typeof x === 'object' && x !== null,
@@ -422,65 +383,83 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
       } else {
         pr = undefined
       }
+    } else {
+      checkError = extractScmApiError(mrRes, input.token)
     }
 
     let pipelineId: number | undefined
     let pipelineUrl: string | undefined
+    let rateLimitedUntil: string | undefined
+    let checks: TaskCiCheck[] = checkError !== undefined ? fallbackPollChecks(input.previousChecks) : []
     const pipeQuery =
       resolvedSha !== undefined && resolvedSha.length > 0
         ? `ref=${encodeURIComponent(input.branch)}&sha=${encodeURIComponent(resolvedSha)}&per_page=1`
         : `ref=${encodeURIComponent(input.branch)}&per_page=1`
-    const pipeRes = await request(
-      input.account,
-      input.token,
-      'GET',
-      `/projects/${projectId}/pipelines?${pipeQuery}`,
-      input.proxyEnv,
-    ).catch(() => null)
-    if (pipeRes !== null && pipeRes.status >= 200 && pipeRes.status < 300 && Array.isArray(pipeRes.json)) {
-      const first = pipeRes.json[0]
-      if (typeof first === 'object' && first !== null) {
-        const p = first as Record<string, unknown>
-        if (typeof p.id === 'number' && Number.isInteger(p.id)) pipelineId = p.id
-        pipelineUrl = safeUrl(p.web_url)
-        if (resolvedSha === undefined && typeof p.sha === 'string' && p.sha.length > 0) {
-          resolvedSha = p.sha
-        }
-      }
-    }
-
-    let checks: TaskCiCheck[] = []
-    let rateLimitedUntil: string | undefined
-    let checkError: string | undefined
-    if (pipelineId !== undefined) {
-      const jobsRes = await request(
+    let pipeRes: ScmHttpResponse | null = null
+    try {
+      pipeRes = await request(
         input.account,
         input.token,
         'GET',
-        `/projects/${projectId}/pipelines/${pipelineId}/jobs?per_page=100`,
+        `/projects/${projectId}/pipelines?${pipeQuery}`,
         input.proxyEnv,
-        undefined,
-        input.etag !== undefined ? { 'If-None-Match': input.etag } : undefined,
-      ).catch(() => null)
-      if (jobsRes !== null) {
-        const jobLimit = computeRateLimitUntil(jobsRes.headers, jobsRes.status, nowMs)
-        if (jobLimit !== undefined) {
-          rateLimitedUntil = jobLimit
-          checkError = extractScmApiError(jobsRes, input.token)
-          checks = fallbackPollChecks(input.previousChecks)
-        } else if (jobsRes.status === 304) {
-          notModified = true
-          checks = fallbackPollChecks(input.previousChecks)
-          nextEtag = jobsRes.headers.etag ?? input.etag
-        } else if (jobsRes.status >= 200 && jobsRes.status < 300 && Array.isArray(jobsRes.json)) {
-          nextEtag = jobsRes.headers.etag
-          for (let idx = 0; idx < jobsRes.json.length && checks.length < 100; idx += 1) {
-            const item = jobsRes.json[idx]
-            if (typeof item !== 'object' || item === null) continue
-            checks.push(mapGitLabJob(item as Record<string, unknown>, idx))
+      )
+    } catch (error) {
+      checkError = redactSecrets((error as Error).message, [input.token]).slice(0, 500)
+      checks = fallbackPollChecks(input.previousChecks)
+    }
+    if (pipeRes !== null) {
+      const pipeLimit = computeRateLimitUntil(pipeRes.headers, pipeRes.status, nowMs, pipeRes.text)
+      if (pipeLimit !== undefined) {
+        rateLimitedUntil = pipeLimit
+        checkError = extractScmApiError(pipeRes, input.token)
+        checks = fallbackPollChecks(input.previousChecks)
+      } else if (pipeRes.status >= 200 && pipeRes.status < 300 && Array.isArray(pipeRes.json)) {
+        const first = pipeRes.json[0]
+        if (typeof first === 'object' && first !== null) {
+          const p = first as Record<string, unknown>
+          if (typeof p.id === 'number' && Number.isInteger(p.id)) pipelineId = p.id
+          pipelineUrl = safeUrl(p.web_url)
+          if (resolvedSha === undefined && typeof p.sha === 'string' && p.sha.length > 0) {
+            resolvedSha = p.sha
           }
         }
+      } else {
+        checkError = extractScmApiError(pipeRes, input.token)
+        checks = fallbackPollChecks(input.previousChecks)
       }
+    }
+
+    let etagPipelineId: number | undefined
+    let etagSha: string | undefined
+    if (pipelineId !== undefined && rateLimitedUntil === undefined) {
+      const canUseEtag =
+        input.etag !== undefined &&
+        input.etagPipelineId !== undefined &&
+        input.etagPipelineId === pipelineId &&
+        (input.etagSha === undefined || input.etagSha === resolvedSha)
+      const polled = await pollGitLabPipelineJobsPaginated({
+        request,
+        account: input.account,
+        token: input.token,
+        projectId,
+        pipelineId,
+        ...(resolvedSha !== undefined ? { resolvedSha } : {}),
+        ...(input.etag !== undefined ? { etag: input.etag } : {}),
+        canUseEtag,
+        ...(input.previousChecks !== undefined ? { previousChecks: input.previousChecks } : {}),
+        ...(input.proxyEnv !== undefined ? { proxyEnv: input.proxyEnv } : {}),
+        nowMs,
+      })
+      checks = polled.checks
+      nextEtag = polled.etag
+      etagSha = polled.etagSha
+      etagPipelineId = polled.etagPipelineId
+      if (polled.notModified === true) notModified = true
+      if (polled.rateLimitedUntil !== undefined) rateLimitedUntil = polled.rateLimitedUntil
+      if (polled.error !== undefined) checkError = polled.error
+    } else if (pipelineId === undefined) {
+      nextEtag = undefined
     }
 
     const status: TaskRemoteStatus = {
@@ -500,6 +479,8 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     return {
       status,
       ...(nextEtag !== undefined ? { etag: nextEtag } : {}),
+      ...(nextEtag !== undefined && etagSha !== undefined ? { etagSha } : {}),
+      ...(nextEtag !== undefined && etagPipelineId !== undefined ? { etagPipelineId } : {}),
       ...(notModified ? { notModified: true } : {}),
       ...(rateLimitedUntil !== undefined ? { rateLimitedUntil } : {}),
     }
@@ -510,65 +491,6 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     return res.status
   }
 
-  async function fetchFailedCheckLog(input: {
-    account: ScmAccountSummary
-    token: string
-    ownerRepo: string
-    checkId: string
-    proxyEnv?: Readonly<Record<string, string | undefined>>
-  }): Promise<FailedCheckLogResult> {
-    const projectId = encodeURIComponent(input.ownerRepo)
-    const encodedJob = encodeURIComponent(input.checkId)
-    const jobRes = await request(
-      input.account,
-      input.token,
-      'GET',
-      `/projects/${projectId}/jobs/${encodedJob}`,
-      input.proxyEnv,
-    ).catch(() => null)
-    let name = `Job #${input.checkId}`
-    let url: string | undefined
-    if (
-      jobRes !== null &&
-      jobRes.status >= 200 &&
-      jobRes.status < 300 &&
-      typeof jobRes.json === 'object' &&
-      jobRes.json !== null
-    ) {
-      const json = jobRes.json as Record<string, unknown>
-      if (typeof json.name === 'string' && json.name.length > 0) name = json.name.slice(0, 256)
-      url = safeUrl(json.web_url)
-    }
-
-    const traceRes = await request(
-      input.account,
-      input.token,
-      'GET',
-      `/projects/${projectId}/jobs/${encodedJob}/trace`,
-      input.proxyEnv,
-      undefined,
-      { Accept: 'text/plain' },
-    ).catch(() => null)
-    if (traceRes !== null && traceRes.status >= 200 && traceRes.status < 300) {
-      const formatted = formatTailLogExcerpt(traceRes.text, [input.token])
-      return {
-        name,
-        excerpt: formatted.excerpt.length > 0 ? formatted.excerpt : '该 Job 日志为空。',
-        truncated: formatted.truncated,
-        ...(url !== undefined ? { url } : {}),
-      }
-    }
-    if (traceRes !== null && traceRes.status >= 400) {
-      throw mapScmHttpError('GitLab', '项目', traceRes, input.token, '读取 GitLab Job 日志失败')
-    }
-    return {
-      name,
-      excerpt: '暂未获取到该 Job 的失败日志，请打开链接查看详情。',
-      truncated: false,
-      ...(url !== undefined ? { url } : {}),
-    }
-  }
-
   return {
     testAccount,
     createPr,
@@ -577,6 +499,6 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     enableAutoMerge,
     disableAutoMerge,
     mergePr,
-    fetchFailedCheckLog,
+    fetchFailedCheckLog: input => fetchGitLabFailedJobLog(request, input),
   }
 }
