@@ -240,6 +240,10 @@ export class DesktopBundleManager {
 
   /** 将目标版本标记为激活且待健康确认（pendingVersion），返回新的运行时路径。 */
   beginActivateBundle(version: string): DesktopRuntimePaths {
+    const nextRuntime = this.resolveBundleRuntimeIfValid(version)
+    if (nextRuntime === null) {
+      throw new Error(`热更新版本 v${version} 不可激活或已损坏`)
+    }
     const prev = this.getActiveRuntime()
     const nextState: BundleStateFile = {
       schemaVersion: 1,
@@ -251,10 +255,6 @@ export class DesktopBundleManager {
       badVersions: this.state.badVersions.filter(v => v !== version),
     }
     this.state = nextState
-    const nextRuntime = this.resolveBundleRuntimeIfValid(version)
-    if (nextRuntime === null) {
-      throw new Error(`热更新版本 v${version} 不可激活或已损坏`)
-    }
     this.saveState()
     return nextRuntime
   }
@@ -268,9 +268,21 @@ export class DesktopBundleManager {
     this.pruneOldVersions()
   }
 
-  /** 当前激活热更包启动失败或短时间崩溃时调用：拉黑坏版本并回滚到上一健康版本或内置基线。 */
-  rollbackActiveBundle(): DesktopRuntimePaths {
+  /**
+   * 当前激活热更包启动失败或短时间崩溃时调用：拉黑坏版本并回滚到上一健康版本或内置基线。
+   * 当传入 `expectedVersion` 且该版本已非当前激活/待确认版本时幂等返回 `null`，防止并发双重回滚误拉黑健康旧版。
+   */
+  rollbackActiveBundle(): DesktopRuntimePaths
+  rollbackActiveBundle(expectedVersion: string): DesktopRuntimePaths | null
+  rollbackActiveBundle(expectedVersion?: string): DesktopRuntimePaths | null {
     const bad = this.state.activeVersion ?? this.state.pendingVersion
+    if (
+      expectedVersion !== undefined &&
+      this.state.activeVersion !== expectedVersion &&
+      this.state.pendingVersion !== expectedVersion
+    ) {
+      return null
+    }
     if (bad !== undefined && !this.state.badVersions.includes(bad)) {
       this.state.badVersions.push(bad)
     }
@@ -599,9 +611,12 @@ export function createDesktopBundleUpdater(
         pendingManifest = null
         updateState({ status: 'idle' })
       } catch (error) {
-        const fallback = options.bundleManager.rollbackActiveBundle()
+        const rolledBack = options.bundleManager.rollbackActiveBundle(target.version)
+        const fallback = rolledBack ?? options.bundleManager.getActiveRuntime()
         pendingManifest = null
-        await options.onApplyHotBundle(fallback).catch(() => undefined)
+        if (rolledBack !== null) {
+          await options.onApplyHotBundle(fallback).catch(() => undefined)
+        }
         updateState({
           status: 'error',
           error: `热更新激活失败，已自动回滚至 v${fallback.version}：${error instanceof Error ? error.message : String(error)}`,

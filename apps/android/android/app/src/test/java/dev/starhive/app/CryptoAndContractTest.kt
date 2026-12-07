@@ -11,6 +11,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
+import java.security.ProviderException
 import java.util.Base64
 
 /**
@@ -176,5 +177,57 @@ class CryptoAndContractTest {
         assertEquals(ns4Pin, IdentityVault.resolveNodeSpkiPin(ns4Pin, hintPin, pair.pubKey))
         assertEquals(hintPin, IdentityVault.resolveNodeSpkiPin("invalid-pin", hintPin, pair.pubKey))
         assertEquals(ns1Fallback, IdentityVault.resolveNodeSpkiPin("", null, pair.pubKey))
+    }
+
+    @Test
+    fun localProxySanitizeRequestPathBlocksDotSegmentsAndEncodedTraversal() {
+        assertEquals("/", LocalProxyServer.sanitizeRequestPath("/"))
+        assertEquals("/api/devices", LocalProxyServer.sanitizeRequestPath("/api/devices"))
+        assertEquals("/api/desktop/status", LocalProxyServer.sanitizeRequestPath("/api/desktop/status"))
+
+        val rejected = listOf(
+            "",
+            "api/devices",
+            "/api/../../secret",
+            "/api/foo/../desktop/status",
+            "/api/./devices",
+            "/api/%2e%2e/secret",
+            "/api/%2E%2E/secret",
+            "/api/foo%2fbar",
+            "/api/foo%5cbar",
+            "/api/foo\\bar",
+            "/api/foo%00bar",
+            "/api//devices",
+        )
+        for (bad in rejected) {
+            assertNull("Expected path to be rejected: $bad", LocalProxyServer.sanitizeRequestPath(bad))
+        }
+    }
+
+    @Test
+    fun identityVaultStrongBoxFallbackHandlesProviderException() {
+        var cleanedUp = false
+        val attempts = ArrayList<Boolean>()
+        val result = IdentityVault.generateWithStrongBoxFallback(
+            tryStrongBox = true,
+            onBeforeFallback = { cleanedUp = true },
+        ) { strongBox ->
+            attempts.add(strongBox)
+            if (strongBox) throw ProviderException("OEM Keymaster StrongBox failure")
+            "tee-key"
+        }
+        assertEquals("tee-key", result)
+        assertTrue(cleanedUp)
+        assertEquals(listOf(true, false), attempts)
+    }
+
+    @Test
+    fun legacyBridgeTokenValidationRejectsMissingOrMismatchedTokens() {
+        val expected = CryptoUtils.randomTokenHex(24)
+        assertTrue(StarhiveBridgePlugin.isValidLegacyBridgeToken(expected, expected))
+        assertFalse(StarhiveBridgePlugin.isValidLegacyBridgeToken("", expected))
+        assertFalse(StarhiveBridgePlugin.isValidLegacyBridgeToken(null, expected))
+        assertFalse(StarhiveBridgePlugin.isValidLegacyBridgeToken("wrong-token", expected))
+        assertFalse(StarhiveBridgePlugin.isValidLegacyBridgeToken(expected, ""))
     }
 }

@@ -177,12 +177,30 @@ export function captureChildIdentity(pid: number): ChildIdentity | null {
   return null
 }
 
-/** Signal the whole process group (POSIX) or kill the full process tree via taskkill (Windows). */
-export function killGroup(pid: number, signal: NodeJS.Signals): void {
+/** Signal the whole process group (POSIX) or deliver graceful/force termination on Windows. */
+export function killGroup(
+  pid: number,
+  signal: NodeJS.Signals,
+  execSyncImpl: typeof execFileSync = execFileSync,
+): void {
   if (!Number.isInteger(pid) || pid <= 0) return
-  if (process.platform === 'win32') {
+  if (isWindowsProcessModel()) {
+    // Windows 无原生 SIGHUP 重载语义，切勿误触发 taskkill /F 强杀健康子进程。
+    if (signal === 'SIGHUP') return
+    if (signal === 'SIGTERM' || signal === 'SIGINT') {
+      try {
+        execSyncImpl('taskkill', ['/PID', String(pid), '/T'], {
+          stdio: 'ignore',
+          timeout: 3_000,
+          windowsHide: true,
+        })
+      } catch {
+        // 无窗口控制台进程拒绝非强制 WM_CLOSE 时不立刻硬杀，交由 stopChild 在 termGraceMs 后发 SIGKILL。
+      }
+      return
+    }
     try {
-      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+      execSyncImpl('taskkill', ['/PID', String(pid), '/T', '/F'], {
         stdio: 'ignore',
         timeout: 3_000,
         windowsHide: true,

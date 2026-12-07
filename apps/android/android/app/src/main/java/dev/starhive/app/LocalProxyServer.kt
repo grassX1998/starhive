@@ -5,6 +5,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.WebSocket
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.EOFException
@@ -14,6 +15,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.time.Instant
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -49,6 +51,27 @@ class LocalProxyServer(
         private const val MAX_CONCURRENT_WS = 16
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
+        private val FORBIDDEN_ENCODED_PATH_SEQ = Regex("%(?:00|2e|2f|5c)", RegexOption.IGNORE_CASE)
+
+        /**
+         * Validates and normalizes the request path before routing or proxying upstream.
+         * Rejects dot segments (`.` / `..`), backslashes, NUL/control chars, and encoded equivalents
+         * (`%2e`, `%2f`, `%5c`, `%00`) so `/api/../../` can never bypass `/api/` prefix routing.
+         */
+        internal fun sanitizeRequestPath(rawPath: String): String? {
+            if (rawPath.isEmpty() || !rawPath.startsWith('/')) return null
+            if (rawPath.contains('\\') || rawPath.contains('\u0000')) return null
+            if (rawPath.any { it.code < 0x20 || it.code == 0x7f }) return null
+            if (FORBIDDEN_ENCODED_PATH_SEQ.containsMatchIn(rawPath)) return null
+            val segments = rawPath.split('/')
+            for (i in 1 until segments.size) {
+                val seg = segments[i]
+                if (seg == "." || seg == "..") return null
+                if (seg.isEmpty() && i < segments.size - 1) return null
+            }
+            return rawPath
+        }
+
         /**
          * Returns true ONLY when the upstream auth rejection explicitly denotes permanent device
          * revocation/removal (never on generic `unauthorized` / expired nonce / transient 401).
@@ -72,6 +95,8 @@ class LocalProxyServer(
     private val wsExecutor: ExecutorService = Executors.newFixedThreadPool(MAX_CONCURRENT_WS)
     private val activeWsCount = AtomicInteger(0)
     private val upstreamCookies = ConcurrentHashMap<String, String>()
+    private val activeSockets: MutableSet<Socket> = Collections.newSetFromMap(ConcurrentHashMap())
+    private val activeUpstreamWs: MutableSet<WebSocket> = Collections.newSetFromMap(ConcurrentHashMap())
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -103,7 +128,18 @@ class LocalProxyServer(
                 try {
                     val sock = ss.accept()
                     sock.soTimeout = HTTP_HEADER_TIMEOUT_MS
-                    httpExecutor.execute { handleConnection(sock) }
+                    activeSockets.add(sock)
+                    if (!running.get()) {
+                        activeSockets.remove(sock)
+                        runCatching { sock.close() }
+                        break
+                    }
+                    try {
+                        httpExecutor.execute { handleConnection(sock) }
+                    } catch (_: Exception) {
+                        activeSockets.remove(sock)
+                        runCatching { sock.close() }
+                    }
                 } catch (_: Exception) {
                     if (!running.get()) break
                 }
@@ -117,6 +153,18 @@ class LocalProxyServer(
         upstreamCookies.clear()
         runCatching { serverSocket?.close() }
         serverSocket = null
+        // Proactively cancel active upstream WebSockets and close all client sockets so
+        // blocked InputStream.read() calls unblock immediately instead of leaking threads.
+        val wsSnapshot = activeUpstreamWs.toList()
+        activeUpstreamWs.clear()
+        for (ws in wsSnapshot) {
+            runCatching { ws.cancel() }
+        }
+        val sockSnapshot = activeSockets.toList()
+        activeSockets.clear()
+        for (sock in sockSnapshot) {
+            runCatching { sock.close() }
+        }
         CryptoUtils.clearClientCache()
         acceptExecutor.shutdownNow()
         httpExecutor.shutdownNow()
@@ -172,8 +220,14 @@ class LocalProxyServer(
             }
 
             val qIdx = fullTarget.indexOf('?')
-            val pathOnly = if (qIdx >= 0) fullTarget.substring(0, qIdx) else fullTarget
+            val rawPathOnly = if (qIdx >= 0) fullTarget.substring(0, qIdx) else fullTarget
             val query = if (qIdx >= 0) fullTarget.substring(qIdx + 1) else ""
+            val pathOnly = sanitizeRequestPath(rawPathOnly)
+            if (pathOnly == null) {
+                LoopbackHttpIo.writeApiError(output, 400, "BAD_REQUEST", "invalid request path")
+                return
+            }
+            val safeTarget = if (query.isEmpty()) pathOnly else "$pathOnly?$query"
 
             // One-time bootstrap token exchange -> HttpOnly SameSite=Strict cookie
             if (method == "GET" && pathOnly == "/" && query.startsWith("__sh_boot=")) {
@@ -216,11 +270,12 @@ class LocalProxyServer(
                 try {
                     wsExecutor.execute {
                         try {
-                            handleWebSocketUpgrade(socket, input, output, fullTarget, secKey)
+                            handleWebSocketUpgrade(socket, input, output, safeTarget, secKey)
                         } catch (_: Exception) {
                             // WebSocket closed or failed
                         } finally {
                             activeWsCount.decrementAndGet()
+                            activeSockets.remove(socket)
                             runCatching { socket.close() }
                         }
                     }
@@ -258,7 +313,7 @@ class LocalProxyServer(
                 if (pathOnly.startsWith("/api/desktop/")) {
                     handleLocalDesktopApi(method, pathOnly, bodyBytes, output)
                 } else {
-                    handleUpstreamApiProxy(method, fullTarget, pathOnly, headers, bodyBytes, output)
+                    handleUpstreamApiProxy(method, safeTarget, pathOnly, headers, bodyBytes, output)
                 }
                 return
             }
@@ -268,6 +323,7 @@ class LocalProxyServer(
             // Connection closed or malformed
         } finally {
             if (!handedOffToWs) {
+                activeSockets.remove(socket)
                 runCatching { socket.close() }
             }
         }
@@ -453,6 +509,14 @@ class LocalProxyServer(
                         upstreamClient = client,
                         onRevoked = { reason -> handleRevocation(reason) },
                         onSessionExpired = { upstreamCookies.remove(node.deviceId) },
+                        onUpstreamCreated = { ws ->
+                            activeUpstreamWs.add(ws)
+                            if (!running.get()) {
+                                activeUpstreamWs.remove(ws)
+                                runCatching { ws.cancel() }
+                            }
+                        },
+                        onUpstreamClosed = { ws -> activeUpstreamWs.remove(ws) },
                     )
                     when (outcome) {
                         is WsConnectOutcome.Bridged -> {

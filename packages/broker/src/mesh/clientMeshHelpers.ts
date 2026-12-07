@@ -16,6 +16,7 @@ import {
   BrokerAutoUpdateController,
   BrokerDirectReleaseService,
   WORKSPACE_AUTO_UPDATE_KEY,
+  WORKSPACE_RELEASE_PROXY_SECRET,
   WORKSPACE_RELEASE_SOURCE_KEY,
   WORKSPACE_RELEASE_TOKEN_SECRET,
   type PeerAutoUpdateTransport,
@@ -34,6 +35,7 @@ import {
 } from '../agentConfig/workspaceSync.js'
 import type { SkillSourcePeerTransport } from '../agentConfig/skillSyncRemote.js'
 import { readTrustKeys } from '../trust.js'
+import { exportMemberBundleFromRuntime } from '../workspace/memberBundle.js'
 import { PairSessionRegistry } from '../workspace/pairing.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
 import type { ControlAction } from './controlSocket.js'
@@ -162,7 +164,8 @@ export function createBrokerZeroHubServices(input: {
           const releaseSourceTouched = delta.ns2?.some(
             e =>
               e.data.key === WORKSPACE_RELEASE_SOURCE_KEY ||
-              e.data.key === `secret:${WORKSPACE_RELEASE_TOKEN_SECRET}`,
+              e.data.key === `secret:${WORKSPACE_RELEASE_TOKEN_SECRET}` ||
+              e.data.key === `secret:${WORKSPACE_RELEASE_PROXY_SECRET}`,
           )
           if (releaseSourceTouched === true) {
             directReleases.handleWorkspaceSourceChanged()
@@ -374,6 +377,22 @@ export async function dispatchBrokerControlAction(
       if (deviceId === '') throw new Error('workspace.revoke requires deviceId')
       await ctx.workspace.revokeDevice(deviceId, reason)
       return { ok: true, deviceId }
+    }
+    if (action === 'workspace.exportMember') {
+      const deviceId = typeof params.deviceId === 'string' ? params.deviceId.trim() : ''
+      const outPath = typeof params.outPath === 'string' ? params.outPath.trim() : ''
+      const role = params.role === 'trusted' ? 'trusted' : 'untrusted'
+      const label = typeof params.label === 'string' && params.label !== '' ? params.label : deviceId
+      if (deviceId === '' || outPath === '') {
+        throw new Error('workspace.exportMember requires deviceId and outPath')
+      }
+      return exportMemberBundleFromRuntime(ctx.workspace, {
+        brokerRoot: ctx.workspace.root,
+        deviceId,
+        label,
+        role,
+        outPath,
+      })
     }
   }
   if (ctx.webController === null) {

@@ -62,6 +62,15 @@ export function parseDesktopBuildArgs(argv) {
       opts.skipWebBuild = true
       continue
     }
+    if (arg === '--skip-main-build') {
+      opts.skipMainBuild = true
+      continue
+    }
+    if (arg === '--skip-build') {
+      opts.skipWebBuild = true
+      opts.skipMainBuild = true
+      continue
+    }
     const eq = arg.indexOf('=')
     const flag = eq >= 0 ? arg.slice(0, eq) : arg
     const val = eq >= 0 ? arg.slice(eq + 1) : argv[++i]
@@ -221,10 +230,12 @@ export async function runDesktopBuild(options) {
     signingKeyPath: options.signingKey,
   })
   // 3. 编译 Electron main (ESM) 与 preload (CJS)
-  runPnpm(['--filter', '@starhive/desktop', 'build:main'], {
-    cwd: repoRoot,
-    stdio: 'inherit',
-  })
+  if (!options.skipMainBuild) {
+    runPnpm(['--filter', '@starhive/desktop', 'build:main'], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+    })
+  }
 
   await rm(builderOutDir, { recursive: true, force: true })
   const builderArgs = resolveElectronBuilderArgs(options.target, version)

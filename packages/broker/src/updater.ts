@@ -32,6 +32,7 @@ import {
   redactSecretText,
   stripAuthHeaders,
 } from './releases/httpClient.js'
+import { isTrustedDirectReleaseTokenUrl } from './releases/httpClientTypes.js'
 import type { TerminalManager } from './terminal.js'
 import { readTrustKeys } from './trust.js'
 import { brokerArtifactUrls } from './url.js'
@@ -109,6 +110,8 @@ export interface UpdaterOptions {
   ca?: string
   platform?: string
   getDirectReleaseToken?: () => string | undefined
+  getDirectReleaseApiBaseUrl?: () => string | undefined
+  allowInsecureLoopbackDirectToken?: boolean
   timeouts?: Partial<UpdaterTimeouts>
   logger?: Logger
   fetchImpl?: typeof fetch
@@ -150,17 +153,11 @@ function sleep(ms: number): Promise<void> {
 }
 
 function describeError(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return String(error)
+  return error instanceof Error ? error.message : String(error)
 }
 
 async function exists(path: string): Promise<boolean> {
-  try {
-    await access(path)
-    return true
-  } catch {
-    return false
-  }
+  try { await access(path); return true } catch { return false }
 }
 
 /**
@@ -251,7 +248,12 @@ export function createUpdater(options: UpdaterOptions): Updater {
         'user-agent': 'starhive-broker',
         accept: 'application/octet-stream',
       }
-      if (token !== undefined && token !== '') {
+      const allowLoopbackHttp = options.allowInsecureLoopbackDirectToken === true
+      if (
+        token !== undefined &&
+        token !== '' &&
+        isTrustedDirectReleaseTokenUrl(url, options.getDirectReleaseApiBaseUrl?.(), { allowLoopbackHttp })
+      ) {
         headers.authorization = `Bearer ${token}`
       }
       const proxyUrl = opts.direct.proxyUrl

@@ -23,6 +23,7 @@ import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Narrow native Android JS bridge exposing `window.__STARHIVE_ANDROID__` with 100% parity
@@ -60,12 +61,23 @@ class StarhiveBridgePlugin(
         )
         private const val MAX_APK_BYTES = 250L * 1024 * 1024
 
+        internal data class PendingUpdate(
+            val version: String,
+            val apkUrl: String,
+            val shaUrl: String,
+        )
+
         internal data class ParsedBridgeMessage(
             val type: String,
             val id: Int = 0,
             val method: String = "",
             val argJson: String = "",
         )
+
+        internal fun isValidLegacyBridgeToken(provided: String?, expected: String?): Boolean {
+            if (provided.isNullOrBlank() || expected.isNullOrBlank()) return false
+            return CryptoUtils.constantTimeEquals(provided, expected)
+        }
 
         internal fun isAllowedWebMessageOrigin(
             isMainFrame: Boolean,
@@ -112,14 +124,8 @@ class StarhiveBridgePlugin(
         }
         .build()
 
-    @Volatile
-    private var pendingApkUrl: String? = null
-
-    @Volatile
-    private var pendingShaUrl: String? = null
-
-    @Volatile
-    private var pendingVersion: String? = null
+    private val pendingUpdate = AtomicReference<PendingUpdate?>(null)
+    private val legacyBridgeToken = AtomicReference<String>(CryptoUtils.randomTokenHex(24))
 
     @Volatile
     private var currentWebViewUrl: String? = null
@@ -135,13 +141,19 @@ class StarhiveBridgePlugin(
 
     fun onWebViewUrlChanged(url: String?) {
         currentWebViewUrl = url
+        if (!isTrustedLoopbackPage()) {
+            legacyBridgeToken.set(CryptoUtils.randomTokenHex(24))
+        }
     }
 
     /** JS bootstrap snippet injected at document start to define `window.__STARHIVE_ANDROID__`. */
-    fun buildInjectedJs(): String = """
+    fun buildInjectedJs(): String {
+        val bridgeTokenLiteral = if (webMessageListenerEnabled) "" else legacyBridgeToken.get()
+        return """
         (function() {
           if (window.self !== window.top) return;
           if (window.__STARHIVE_ANDROID__) return;
+          const legacyToken = ${JSONObject.quote(bridgeTokenLiteral)};
           const pending = new Map();
           const backListeners = new Set();
           const resumeListeners = new Set();
@@ -189,7 +201,7 @@ class StarhiveBridgePlugin(
                   argJson: argJson
                 }));
               } else if (window._StarhiveNative && typeof window._StarhiveNative.invokeAsync === 'function') {
-                window._StarhiveNative.invokeAsync(id, method, argJson);
+                window._StarhiveNative.invokeAsync(legacyToken, id, method, argJson);
               } else {
                 pending.delete(id);
                 reject(new Error('native bridge unavailable'));
@@ -224,12 +236,13 @@ class StarhiveBridgePlugin(
               if (window._StarhiveNativePort && typeof window._StarhiveNativePort.postMessage === 'function') {
                 window._StarhiveNativePort.postMessage(JSON.stringify({ type: 'exitApp' }));
               } else if (window._StarhiveNative && typeof window._StarhiveNative.exitApp === 'function') {
-                window._StarhiveNative.exitApp();
+                window._StarhiveNative.exitApp(legacyToken);
               }
             }
           };
         })();
     """.trimIndent()
+    }
 
     private fun isTrustedLoopbackPage(): Boolean {
         val url = currentWebViewUrl ?: return false
@@ -258,8 +271,11 @@ class StarhiveBridgePlugin(
     }
 
     @JavascriptInterface
-    fun invokeAsync(callId: Int, method: String, argJson: String) {
-        if (webMessageListenerEnabled || !isTrustedLoopbackPage()) {
+    fun invokeAsync(token: String, callId: Int, method: String, argJson: String) {
+        if (webMessageListenerEnabled ||
+            !isTrustedLoopbackPage() ||
+            !isValidLegacyBridgeToken(token, legacyBridgeToken.get())
+        ) {
             resolveJs(callId, false, JSONObject().put("error", "untrusted origin").toString())
             return
         }
@@ -360,8 +376,13 @@ class StarhiveBridgePlugin(
     }
 
     @JavascriptInterface
-    fun exitApp() {
-        if (webMessageListenerEnabled || !isTrustedLoopbackPage()) return
+    fun exitApp(token: String) {
+        if (webMessageListenerEnabled ||
+            !isTrustedLoopbackPage() ||
+            !isValidLegacyBridgeToken(token, legacyBridgeToken.get())
+        ) {
+            return
+        }
         activity.runOnUiThread { activity.finish() }
     }
 
@@ -500,11 +521,10 @@ class StarhiveBridgePlugin(
                     apkUrl != null &&
                     shaUrl != null
                 ) {
-                    pendingVersion = tag
-                    pendingApkUrl = apkUrl
-                    pendingShaUrl = shaUrl
+                    pendingUpdate.set(PendingUpdate(version = tag, apkUrl = apkUrl, shaUrl = shaUrl))
                     JSONObject().put("status", "available").put("version", tag)
                 } else {
+                    pendingUpdate.set(null)
                     JSONObject().put("status", "idle").put("version", BuildConfig.VERSION_NAME)
                 }
             }
@@ -518,9 +538,10 @@ class StarhiveBridgePlugin(
             throw IllegalStateException("APK update already in progress")
         }
         try {
-            val apkUrl = pendingApkUrl ?: throw IllegalStateException("no pending APK update")
-            val shaUrl = pendingShaUrl ?: throw IllegalStateException("missing APK .sha256 checksum asset")
-            val ver = pendingVersion?.takeIf { SEMVER_STRICT.matches(it) }
+            val pending = pendingUpdate.get() ?: throw IllegalStateException("no pending APK update")
+            val apkUrl = pending.apkUrl
+            val shaUrl = pending.shaUrl
+            val ver = pending.version.takeIf { SEMVER_STRICT.matches(it) }
                 ?: throw IllegalStateException("invalid release version format")
             require(isAllowedGithubAssetUrl(apkUrl) && isAllowedGithubAssetUrl(shaUrl)) {
                 "untrusted APK download URL"

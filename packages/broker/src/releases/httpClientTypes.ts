@@ -95,6 +95,121 @@ export function redactProxyPassword(proxyUrl: string | undefined): string | unde
   }
 }
 
+const DEFAULT_TRUSTED_GITHUB_TOKEN_ORIGINS = new Set([
+  'https://api.github.com',
+  'https://github.com',
+  'https://uploads.github.com',
+])
+
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase()
+  return lower === '127.0.0.1' || lower === 'localhost' || lower === '[::1]' || lower === '::1'
+}
+
+/**
+ * 判定直连更新下载目标 URL 是否允许附带 GitHub Bearer Token：
+ * - 生产默认严格要求 `https:` 协议；
+ * - 目标 origin 必须匹配已配置的 HTTPS `apiBaseUrl` origin，或（未自定义 GHE 时）匹配默认 GitHub HTTPS origin；
+ * - 仅当测试显式开启 `allowLoopbackHttp: true` 且配置了同源回环 `apiBaseUrl` 时才放行 `http://127.0.0.1` 等本地回环地址。
+ */
+export function isTrustedDirectReleaseTokenUrl(
+  targetUrl: string,
+  configuredApiBaseUrl?: string,
+  options?: { allowLoopbackHttp?: boolean },
+): boolean {
+  let target: URL
+  try {
+    target = new URL(targetUrl)
+  } catch {
+    return false
+  }
+  const allowLoopback = options?.allowLoopbackHttp === true
+  if (target.protocol !== 'https:') {
+    if (!allowLoopback || target.protocol !== 'http:' || !isLoopbackHost(target.hostname)) {
+      return false
+    }
+  }
+  const trimmedApiBase = configuredApiBaseUrl?.trim()
+  if (trimmedApiBase !== undefined && trimmedApiBase !== '') {
+    try {
+      const configured = new URL(trimmedApiBase)
+      if (configured.protocol === 'https:') {
+        if (target.origin === configured.origin) return true
+        return (
+          configured.origin === 'https://api.github.com' &&
+          DEFAULT_TRUSTED_GITHUB_TOKEN_ORIGINS.has(target.origin)
+        )
+      }
+      if (
+        allowLoopback &&
+        configured.protocol === 'http:' &&
+        isLoopbackHost(configured.hostname) &&
+        target.origin === configured.origin
+      ) {
+        return true
+      }
+      return false
+    } catch {
+      return false
+    }
+  }
+  return target.protocol === 'https:' && DEFAULT_TRUSTED_GITHUB_TOKEN_ORIGINS.has(target.origin)
+}
+
+export function hasProxyCredentials(proxyUrl: string | undefined): boolean {
+  if (proxyUrl === undefined || proxyUrl.trim() === '') return false
+  try {
+    const parsed = new URL(proxyUrl)
+    return parsed.username !== '' || parsed.password !== ''
+  } catch {
+    return false
+  }
+}
+
+/** 将代理 URL 中的密码/用户名凭据脱敏为合法 proxyUrl（用于 NS2 公共配置与 API 展示）。 */
+export function redactProxyUrl(proxyUrl: string | undefined): string | undefined {
+  if (proxyUrl === undefined) return undefined
+  const trimmed = proxyUrl.trim()
+  if (trimmed === '') return undefined
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.username === '' && parsed.password === '') return trimmed
+    if (parsed.password !== '') {
+      parsed.password = '***'
+    } else {
+      parsed.username = '***'
+    }
+    const serialized = parsed.toString()
+    if (parsed.pathname === '/' && parsed.search === '' && parsed.hash === '' && !trimmed.endsWith('/')) {
+      return serialized.slice(0, -1)
+    }
+    return serialized
+  } catch {
+    return trimmed
+  }
+}
+
+export function resolveNextReleaseProxyUrl(
+  patchProxyUrl: string | undefined,
+  currentProxyUrl: string | undefined,
+): { nextProxyUrl?: string; changed: boolean } {
+  if (patchProxyUrl === '') return { changed: true }
+  if (patchProxyUrl === undefined) {
+    return {
+      ...(currentProxyUrl !== undefined ? { nextProxyUrl: currentProxyUrl } : {}),
+      changed: false,
+    }
+  }
+  if (
+    currentProxyUrl !== undefined &&
+    hasProxyCredentials(currentProxyUrl) &&
+    patchProxyUrl === redactProxyUrl(currentProxyUrl)
+  ) {
+    return { nextProxyUrl: currentProxyUrl, changed: false }
+  }
+  return { nextProxyUrl: patchProxyUrl, changed: patchProxyUrl !== currentProxyUrl }
+}
+
 function readProxyFromEnvMap(
   parsedTarget: URL,
   proxyEnv: Readonly<Record<string, string | undefined>> | undefined,

@@ -194,6 +194,8 @@ describe('Zero-Hub direct release download, proxy & status feedback', () => {
         credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
         platform: hostPlatform,
         getDirectReleaseToken: () => svc.getDirectToken(),
+        getDirectReleaseApiBaseUrl: () => svc.getDirectApiBaseUrl(),
+        allowInsecureLoopbackDirectToken: true,
         send: {
           progress: b => phases.push(b.phase),
           failed: b => {

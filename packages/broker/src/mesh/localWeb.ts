@@ -365,14 +365,16 @@ export class LocalWebService implements WebConfigController {
     patch: Partial<NodeWebConfig>,
   ): Promise<{ config: NodeWebConfig; urls: string[] }> {
     const prevConfig = this.config
+    const prevRunning = this.server !== null
+    const prevEphemeralFallback = this.ephemeralFallback
     const next: NodeWebConfig = {
       enabled: patch.enabled ?? this.config.enabled,
       bind: patch.bind ?? this.config.bind,
       port: patch.port ?? this.config.port,
     }
     const needRestart =
-      this.server !== null &&
-      (this.ephemeralFallback || next.bind !== this.config.bind || next.port !== this.config.port)
+      prevRunning &&
+      (prevEphemeralFallback || next.bind !== this.config.bind || next.port !== this.config.port)
     this.config = next
 
     try {
@@ -386,6 +388,19 @@ export class LocalWebService implements WebConfigController {
       }
     } catch (error) {
       this.config = prevConfig
+      if (prevRunning && this.server === null && !this.closing) {
+        try {
+          if (prevEphemeralFallback) {
+            await this.startServer({ bind: 'loopback', port: 0 })
+          } else {
+            await this.startServer()
+          }
+        } catch (rollbackError) {
+          this.logger.warn(
+            `failed to rollback previous local web listener after switch error: ${String(rollbackError)}`,
+          )
+        }
+      }
       throw error
     }
     const effective = this.getConfig().config
