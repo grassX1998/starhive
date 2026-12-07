@@ -216,10 +216,12 @@ export const subtaskArchiveResponseSchema = taskArchiveResponseSchema
 
 export type SubtaskArchiveResponse = TaskArchiveResponse
 
-/** subtask.detail：父 Task 按需拉取 Subtask 摘要详情（防塞爆上下文）。 */
+/** subtask.detail：父 Task 按需拉取 Subtask 摘要详情（防塞爆上下文，强校验来源父任务归属）。 */
 export const subtaskDetailBodySchema = z
   .object({
     chatId: chatIdSchema,
+    parentNodeId: opaqueIdSchema,
+    parentChatId: chatIdSchema,
   })
   .strict()
 

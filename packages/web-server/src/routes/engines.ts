@@ -37,6 +37,7 @@ import {
   projectDeviceEnginesResponseWithoutSystemEngines,
   projectEngineStatusMapWithoutAuth,
   projectEngineStatusMapWithoutSystemEngines,
+  type AuthPrincipal,
   type EngineEnsureResponse,
   type EngineName,
   type EngineStatusMap,
@@ -59,8 +60,10 @@ export interface DeviceEngineRouteContext {
   res: ServerResponse
   pathname: string
   method: string
+  principal: AuthPrincipal
   router: PeerRouter
   workspaceInfo?: WorkspaceRuntimeInfo
+  requireWorkspaceWrite?: boolean
   controller?: ZeroHubWebController
 }
 
@@ -69,6 +72,7 @@ export interface AgentConfigEngineRouteContext {
   res: ServerResponse
   pathname: string
   method: string
+  principal: AuthPrincipal
   controller: ZeroHubWebController
   uiHub: MeshUiHub
   workspaceInfo: WorkspaceRuntimeInfo | undefined
@@ -84,14 +88,19 @@ function missingEngines(): EngineStatusMap {
 }
 
 function assertCanWriteEngine(
+  principal: AuthPrincipal,
   info: WorkspaceRuntimeInfo | undefined,
+  requireWorkspaceWrite: boolean,
   actionLabel: string,
 ): void {
-  if (info !== undefined && !info.canWrite) {
+  if (
+    principal.role === 'untrusted' ||
+    (requireWorkspaceWrite ? info?.canWrite !== true : info !== undefined && !info.canWrite)
+  ) {
     throw new WebHttpError(
       403,
       'UNAUTHORIZED',
-      `当前节点为非管理角色（untrusted），无权${actionLabel}；请在 Root / Trusted 管理节点执行`,
+      `当前会话或节点不具备管理写权限，无权${actionLabel}；请在活跃 Root / Trusted 管理节点执行`,
     )
   }
 }
@@ -213,7 +222,8 @@ async function fallbackUpdateDeviceSystemEngine(
 
 /** 处理 `/api/devices/:id/engines*` 全部设备级引擎管理、登录与登录态探测路由。 */
 export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): Promise<boolean> {
-  const { req, res, pathname, method, router, workspaceInfo, controller } = ctx
+  const { req, res, pathname, method, principal, router, workspaceInfo, controller } = ctx
+  const requireWorkspaceWrite = ctx.requireWorkspaceWrite ?? controller !== undefined
 
   try {
     const deviceEnginesMatch = /^\/api\/devices\/([^/]+)\/engines$/.exec(pathname)
@@ -247,7 +257,7 @@ export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): P
     const enginePolicyMatch = /^\/api\/devices\/([^/]+)\/engines\/policy$/.exec(pathname)
     if (enginePolicyMatch !== null) {
       if (method !== 'PUT') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWriteEngine(workspaceInfo, '修改设备引擎安装策略')
+      assertCanWriteEngine(principal, workspaceInfo, requireWorkspaceWrite, '修改设备引擎安装策略')
       const deviceId = decodeURIComponent(enginePolicyMatch[1] as string)
       const body = parsePayload(enginePolicyUpdateRequestSchema, await readJsonBody(req))
       if (controller?.updateDeviceEnginePolicy === undefined) {
@@ -268,7 +278,7 @@ export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): P
     const engineEnsureMatch = /^\/api\/devices\/([^/]+)\/engines\/([^/]+)\/ensure$/.exec(pathname)
     if (engineEnsureMatch !== null) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWriteEngine(workspaceInfo, '下发安装或同步 Agent 引擎')
+      assertCanWriteEngine(principal, workspaceInfo, requireWorkspaceWrite, '下发安装或同步 Agent 引擎')
       const deviceId = decodeURIComponent(engineEnsureMatch[1] as string)
       const engine = assertEngineName(decodeURIComponent(engineEnsureMatch[2] as string))
       parsePayload(engineEnsureRequestSchema, (await readJsonBody(req)) ?? {})
@@ -283,7 +293,7 @@ export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): P
     const engineUpdateMatch = /^\/api\/devices\/([^/]+)\/engines\/([^/]+)\/update$/.exec(pathname)
     if (engineUpdateMatch !== null) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWriteEngine(workspaceInfo, '触发系统引擎更新')
+      assertCanWriteEngine(principal, workspaceInfo, requireWorkspaceWrite, '触发系统引擎更新')
       const deviceId = decodeURIComponent(engineUpdateMatch[1] as string)
       const engine = assertEngineName(decodeURIComponent(engineUpdateMatch[2] as string))
       parsePayload(engineSystemUpdateRequestSchema, (await readJsonBody(req)) ?? {})
@@ -396,12 +406,12 @@ export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): P
 export async function handleAgentConfigEngineRoutes(
   ctx: AgentConfigEngineRouteContext,
 ): Promise<boolean> {
-  const { req, res, pathname, method, controller, uiHub, workspaceInfo } = ctx
+  const { req, res, pathname, method, principal, controller, uiHub, workspaceInfo } = ctx
 
   try {
     if (pathname === '/api/agent-config/engines/system-update') {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWriteEngine(workspaceInfo, '批量下发 Agent 引擎安装/同步')
+      assertCanWriteEngine(principal, workspaceInfo, true, '批量下发 Agent 引擎安装/同步')
       const body = parsePayload(
         agentConfigSystemEngineUpdateRequestSchema,
         (await readJsonBody(req)) ?? { engine: 'agy' },
@@ -434,7 +444,7 @@ export async function handleAgentConfigEngineRoutes(
 
     if (pathname === '/api/agent-config/engines/versions') {
       if (method !== 'PUT') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWriteEngine(workspaceInfo, '修改 Agent 引擎目标版本')
+      assertCanWriteEngine(principal, workspaceInfo, true, '修改 Agent 引擎目标版本')
       const body = parsePayload(engineVersionsPutRequestSchema, await readJsonBody(req))
       if (controller.updateEngineVersions === undefined) {
         throw new WebHttpError(
@@ -458,7 +468,7 @@ export async function handleAgentConfigEngineRoutes(
 
     if (pathname === '/api/agent-config/engines/auto-update/run') {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      assertCanWriteEngine(workspaceInfo, '手动触发 Agent 引擎自动热更新')
+      assertCanWriteEngine(principal, workspaceInfo, true, '手动触发 Agent 引擎自动热更新')
       const body = parsePayload(engineAutoUpdateRunRequestSchema, (await readJsonBody(req)) ?? {})
       const payload =
         controller.runEngineAutoUpdate !== undefined

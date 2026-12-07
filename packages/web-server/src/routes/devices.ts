@@ -27,6 +27,7 @@ import {
   projectListResponseSchema,
   projectRequestSchema,
   projectSessionsWithoutSystemEngines,
+  type AuthPrincipal,
   type DeviceSummary,
 } from '@starhive/protocol'
 
@@ -48,9 +49,11 @@ export interface DeviceRouteContext {
   url: URL
   pathname: string
   method: string
+  principal: AuthPrincipal
   router: PeerRouter
   uiHub: MeshUiHub
   workspaceInfo?: WorkspaceRuntimeInfo
+  requireWorkspaceWrite?: boolean
   controller?: ZeroHubWebController
 }
 
@@ -196,11 +199,11 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
       return true
     }
     if (method === 'PUT') {
-      if (ctx.workspaceInfo !== undefined && !ctx.workspaceInfo.canWrite) {
+      if (ctx.principal.role === 'untrusted' || ctx.workspaceInfo?.canWrite !== true) {
         throw new WebHttpError(
           403,
           'UNAUTHORIZED',
-          '当前会话为非管理角色（untrusted），无权修改节点 Web 服务配置',
+          '当前会话或节点不具备管理写权限，无权修改节点 Web 服务配置',
         )
       }
       const body = parsePayload(nodeWebConfigSetBodySchema, await readJsonBody(req))
@@ -216,8 +219,12 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
     res,
     pathname,
     method,
+    principal: ctx.principal,
     router,
     ...(ctx.workspaceInfo !== undefined ? { workspaceInfo: ctx.workspaceInfo } : {}),
+    ...(ctx.requireWorkspaceWrite !== undefined
+      ? { requireWorkspaceWrite: ctx.requireWorkspaceWrite }
+      : {}),
     ...(ctx.controller !== undefined ? { controller: ctx.controller } : {}),
   })
 }

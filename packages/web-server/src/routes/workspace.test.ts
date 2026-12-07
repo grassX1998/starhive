@@ -421,6 +421,12 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
       auth,
       router,
       uiHub,
+      getWorkspaceInfo: () => ({
+        workspaceId: 'ws-1',
+        deviceId: 'dev-1',
+        role: 'root',
+        canWrite: true,
+      }),
       zeroHubControl: {
         getWorkspaceStatus: () => ({
           workspaceId: 'ws-1',

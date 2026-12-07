@@ -210,10 +210,10 @@ export class BrokerClient {
     })
 
     this.runtime = createDeviceRuntimeFromServices({
-      deviceId: this.deviceId, home: cfg.home, toolsEnv: cfg.toolsEnv, timeouts: cfg.timeouts,
-      logger: cfg.logger, chatSupported: cfg.chatSupported, services: this.services,
-      projects: this.localProjects, localUsage: this.localUsage, workspace: this.workspace,
-      webController: this.webController,
+      deviceId: this.deviceId, home: cfg.home, brokerRoot: cfg.root, toolsEnv: cfg.toolsEnv,
+      timeouts: cfg.timeouts, logger: cfg.logger, chatSupported: cfg.chatSupported,
+      services: this.services, projects: this.localProjects, localUsage: this.localUsage,
+      workspace: this.workspace, webController: this.webController,
     })
     runtimeRef = this.runtime
 

@@ -91,9 +91,8 @@ export class UiTerminalManager {
     }
     if (channel.owner !== conn) {
       this.deps.logger.warn(
-        `ui binary frame for channel ${decoded.channelId} owned by another connection; dropping and closing`,
+        `dropping unauthorized ui binary frame for channel ${decoded.channelId} owned by another connection`,
       )
-      this.closeChannel(channel, 'error', true, true)
       return
     }
     const gen = this.deps.router.currentGen(channel.deviceId)
@@ -121,7 +120,6 @@ export class UiTerminalManager {
     }
     if (existing.deviceId !== deviceId || existing.gen !== gen) {
       this.deps.logger.warn(`dropping peer terminal frame for mismatched channel ${channel}`)
-      this.closeChannel(existing, 'error', true, false)
       return
     }
     const owner = existing.owner

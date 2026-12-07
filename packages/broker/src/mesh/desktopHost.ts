@@ -193,7 +193,6 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       reason: Parameters<MeshUiHub['termClosed']>[2],
       gen: number,
     ) => uiHub.termClosed(deviceId, channel, reason, gen),
-    onSelfRevoked: (_byPeerId: string, reason: string) => handleSelfRevoked(reason),
   }
 
   const activateWorkspace = (rt: WorkspaceRuntime): void => {

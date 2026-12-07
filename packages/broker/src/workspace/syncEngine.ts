@@ -63,6 +63,10 @@ export class WorkspaceSyncEngine {
   private readonly pendingNs2ByPeer = new Map<string, Ns2Entry[]>()
   /** 等待缺失 Blob 拉齐后再应用的 Snapshot Reset。 */
   private readonly pendingSnapshotByPeer = new Map<string, WorkspaceSnapshot>()
+  /** 本机主动向对端发出过 `sync.snapshotReq` 的 peer 集合（拒绝未经请求的 `sync.snapshotRes`）。 */
+  private readonly pendingSnapshotRequests = new Set<string>()
+  /** 本机主动向对端请求拉取的 Blob sha256 集合（拒绝未经请求的 `sync.getBlobsRes` 洪泛 DoS）。 */
+  private readonly requestedBlobsByPeer = new Map<string, Set<string>>()
   /** 记录已确认超长离线的对端，拒绝接收其陈旧增量直到其完成 Snapshot Reset。 */
   private readonly stalePeers = new Set<string>()
   /** 记录不发 epochs 的旧版对端，向其回发 keyIndexRes 时省略 epochs 以兼容旧版 strict 校验。 */
@@ -237,6 +241,7 @@ export class WorkspaceSyncEngine {
 
     // 1. 若本机超长离线（落后于对端 GC 基准线），强制执行全量 Snapshot Reset，杜绝僵尸配置复活。
     if (!isZeroHlc(msg.gcFloorHlc) && compareHlc(localLast, msg.gcFloorHlc) < 0) {
+      this.pendingSnapshotRequests.add(fromPeerId)
       await this.transport.send(fromPeerId, {
         type: 'sync.snapshotReq',
         workspaceId: this.store.workspaceId,
@@ -462,6 +467,7 @@ export class WorkspaceSyncEngine {
       for (const e of existing) mergedMap.set(e.data.key, e)
       for (const e of res.pendingNs2Entries) mergedMap.set(e.data.key, e)
       this.pendingNs2ByPeer.set(fromPeerId, [...mergedMap.values()])
+      this.recordRequestedBlobs(fromPeerId, res.missingBlobs)
 
       await this.transport.send(fromPeerId, {
         type: 'sync.getBlobsReq',
@@ -520,23 +526,50 @@ export class WorkspaceSyncEngine {
     fromPeerId: string,
     blobs: Record<string, string>,
   ): Promise<void> {
+    const requested = this.requestedBlobsByPeer.get(fromPeerId)
+    if (requested === undefined || requested.size === 0) {
+      if (Object.keys(blobs).length > 0) {
+        this.callbacks.onRejected?.(fromPeerId, ['blobs:unsolicited'])
+      }
+      return
+    }
+    let rejectedUnsolicited = false
     for (const [sha, b64] of Object.entries(blobs)) {
+      if (!requested.has(sha)) {
+        rejectedUnsolicited = true
+        continue
+      }
       const bytes = Buffer.from(b64, 'base64')
       // 强制哈希核验，不匹配的恶意伪造 Blob 一律丢弃。
-      this.store.blobs.putVerified(sha, bytes)
+      if (this.store.blobs.putVerified(sha, bytes)) {
+        requested.delete(sha)
+      }
+    }
+    if (requested.size === 0) {
+      this.requestedBlobsByPeer.delete(fromPeerId)
+    }
+    if (rejectedUnsolicited) {
+      this.callbacks.onRejected?.(fromPeerId, ['blobs:unsolicited'])
     }
 
     // 1. 优先重试等待中的 Snapshot Reset。
     const pendingSnap = this.pendingSnapshotByPeer.get(fromPeerId)
     if (pendingSnap !== undefined) {
-      const snapRes = this.store.applySnapshotReset(pendingSnap)
-      if (snapRes.applied) {
-        this.pendingSnapshotByPeer.delete(fromPeerId)
-        for (const kicked of snapRes.kickedDevices) {
-          this.transport.disconnectPeer(kicked, 'device_revoked')
-          this.callbacks.onDeviceRevoked?.(kicked)
+      try {
+        const snapRes = this.store.applySnapshotReset(pendingSnap)
+        if (snapRes.applied) {
+          this.pendingSnapshotByPeer.delete(fromPeerId)
+          this.pendingSnapshotRequests.delete(fromPeerId)
+          for (const kicked of snapRes.kickedDevices) {
+            this.transport.disconnectPeer(kicked, 'device_revoked')
+            this.callbacks.onDeviceRevoked?.(kicked)
+          }
+          this.callbacks.onSnapshotReset?.(fromPeerId)
         }
-        this.callbacks.onSnapshotReset?.(fromPeerId)
+      } catch {
+        this.pendingSnapshotByPeer.delete(fromPeerId)
+        this.pendingSnapshotRequests.delete(fromPeerId)
+        this.callbacks.onRejected?.(fromPeerId, ['snapshot_reset:invalid_integrity'])
       }
     }
 
@@ -560,10 +593,15 @@ export class WorkspaceSyncEngine {
     fromPeerId: string,
     snapshot: WorkspaceSnapshot,
   ): Promise<void> {
+    if (!this.pendingSnapshotRequests.has(fromPeerId)) {
+      this.callbacks.onRejected?.(fromPeerId, ['snapshot_reset:unsolicited'])
+      return
+    }
     try {
       const res = this.store.applySnapshotReset(snapshot)
       if (!res.applied && res.missingBlobs.length > 0) {
         this.pendingSnapshotByPeer.set(fromPeerId, snapshot)
+        this.recordRequestedBlobs(fromPeerId, res.missingBlobs)
         await this.transport.send(fromPeerId, {
           type: 'sync.getBlobsReq',
           workspaceId: this.store.workspaceId,
@@ -572,6 +610,8 @@ export class WorkspaceSyncEngine {
         return
       }
       if (res.applied) {
+        this.pendingSnapshotRequests.delete(fromPeerId)
+        this.pendingSnapshotByPeer.delete(fromPeerId)
         for (const kicked of res.kickedDevices) {
           this.transport.disconnectPeer(kicked, 'device_revoked')
           this.callbacks.onDeviceRevoked?.(kicked)
@@ -579,7 +619,21 @@ export class WorkspaceSyncEngine {
         this.callbacks.onSnapshotReset?.(fromPeerId)
       }
     } catch {
+      this.pendingSnapshotRequests.delete(fromPeerId)
+      this.pendingSnapshotByPeer.delete(fromPeerId)
       this.callbacks.onRejected?.(fromPeerId, ['snapshot_reset:invalid_integrity'])
+    }
+  }
+
+  private recordRequestedBlobs(peerId: string, sha256s: readonly string[]): void {
+    let set = this.requestedBlobsByPeer.get(peerId)
+    if (set === undefined) {
+      set = new Set<string>()
+      this.requestedBlobsByPeer.set(peerId, set)
+    }
+    for (const sha of sha256s) {
+      if (set.size >= 512) break
+      set.add(sha)
     }
   }
 
