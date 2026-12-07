@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import type { ChatManager } from '../chat/manager.js'
@@ -262,8 +262,12 @@ describe('Cron parser, scoutRunner and CronScheduler (Round 4)', () => {
     expect(scoutRun.status).toBe('scouted')
     expect(scoutRun.proposalIds).toHaveLength(1)
 
-    await new Promise(resolve => setTimeout(resolve, 100))
-    expect(hostWoken).toBeGreaterThanOrEqual(1)
+    await vi.waitFor(
+      () => {
+        expect(hostWoken).toBeGreaterThanOrEqual(1)
+      },
+      { timeout: 5_000, interval: 20 },
+    )
 
     const proposals = hostAgent.listProposals(projectScope, 'pending').proposals
     expect(proposals).toHaveLength(1)
