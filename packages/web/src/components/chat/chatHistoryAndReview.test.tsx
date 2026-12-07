@@ -1,8 +1,4 @@
-import type {
-  ChatCatalogFeature,
-  ChatCatalogResponse,
-  ChatStreamEvent,
-} from '@starhive/protocol'
+import type { ChatCatalogResponse, ChatStreamEvent } from '@starhive/protocol'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -10,10 +6,9 @@ import { CHAT_UI } from '../../copy'
 import { chatReducer, createChatState } from '../../state/chatStore'
 import { CatalogSheet } from './CatalogSheet'
 import { ChatComposer } from './ChatComposer'
+import { featureSet as features, makeChatViewProps, makeComposerProps } from './chatTestHarness'
 import { ChatView } from './ChatView'
 import { PlanCard } from './PlanCard'
-
-const features = (...names: ChatCatalogFeature[]): ReadonlySet<ChatCatalogFeature> => new Set(names)
 
 const catalog: ChatCatalogResponse = {
   configRev: 1,
@@ -154,24 +149,13 @@ describe('chat.v3 第三批：消息操作菜单、暂存回退横幅与子会�
 
     render(
       <ChatView
-        state={state}
-        connectionOpen
-        deviceOnline
-        synced
-        v3
-        catalog={catalog}
-        catalogStatus="ready"
-        attachments={[]}
-        submittingApproval={null}
-        onAttach={vi.fn()}
-        onRemoveAttachment={vi.fn()}
-        onSend={vi.fn()}
-        onInterrupt={vi.fn()}
-        onDecide={vi.fn()}
-        onUserAction={onUserAction}
-        onRevertClear={onRevertClear}
-        onSetMode={vi.fn()}
-        onOpenDiff={vi.fn()}
+        {...makeChatViewProps(state, {
+          v3: true,
+          catalog,
+          catalogStatus: 'ready',
+          onUserAction,
+          onRevertClear,
+        })}
       />,
     )
 
@@ -243,57 +227,26 @@ describe('chat.v3 第三批：消息操作菜单、暂存回退横幅与子会�
       },
     })
 
-    const { rerender } = render(
-      <ChatView
-        state={state}
-        connectionOpen
-        deviceOnline
-        synced
-        v3
-        catalog={catalog}
-        catalogStatus="ready"
-        attachments={[]}
-        submittingApproval={null}
-        onAttach={vi.fn()}
-        onRemoveAttachment={vi.fn()}
-        onSend={vi.fn()}
-        onInterrupt={vi.fn()}
-        onDecide={vi.fn()}
-        onOpenChildSession={onOpenChildSession}
-        onCloseChildSession={onCloseChildSession}
-        onSetMode={vi.fn()}
-        onOpenDiff={vi.fn()}
-      />,
-    )
+    const baseProps = makeChatViewProps(state, {
+      v3: true,
+      catalog,
+      catalogStatus: 'ready',
+      onOpenChildSession,
+      onCloseChildSession,
+    })
+    const { rerender } = render(<ChatView {...baseProps} />)
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.childEnter }))
     expect(onOpenChildSession).toHaveBeenCalledWith('ses_child_1', '子代理：查代码')
 
     rerender(
       <ChatView
-        state={state}
-        connectionOpen
-        deviceOnline
-        synced
-        v3
-        catalog={catalog}
-        catalogStatus="ready"
-        attachments={[]}
-        submittingApproval={null}
+        {...baseProps}
         childView={{
           childRef: 'ses_child_1',
           title: '子代理：查代码',
           items: [{ kind: 'assistant', id: 'ca-1', text: '子会话结论', draft: false }],
           loading: false,
         }}
-        onAttach={vi.fn()}
-        onRemoveAttachment={vi.fn()}
-        onSend={vi.fn()}
-        onInterrupt={vi.fn()}
-        onDecide={vi.fn()}
-        onOpenChildSession={onOpenChildSession}
-        onCloseChildSession={onCloseChildSession}
-        onSetMode={vi.fn()}
-        onOpenDiff={vi.fn()}
       />,
     )
     expect(screen.getByText(CHAT_UI.childBanner('子代理：查代码'))).toBeInTheDocument()
@@ -338,24 +291,13 @@ describe('chat.v3 第三批：消息操作菜单、暂存回退横幅与子会�
 
     render(
       <ChatView
-        state={state}
-        connectionOpen
-        deviceOnline
-        synced
-        v3={false}
-        catalog={null}
-        catalogStatus="device-unsupported"
-        attachments={[]}
-        submittingApproval={null}
-        onAttach={vi.fn()}
-        onRemoveAttachment={vi.fn()}
-        onSend={vi.fn()}
-        onInterrupt={vi.fn()}
-        onDecide={vi.fn()}
-        onOpenChildSession={onOpenChildSession}
-        onCloseChildSession={vi.fn()}
-        onSetMode={vi.fn()}
-        onOpenDiff={vi.fn()}
+        {...makeChatViewProps(state, {
+          v3: false,
+          catalog: null,
+          catalogStatus: 'device-unsupported',
+          onOpenChildSession,
+          onCloseChildSession: vi.fn(),
+        })}
       />,
     )
 
@@ -373,37 +315,29 @@ describe('chat.v3 第三批：排队项 replace、主动压缩、MCP 控制与�
     const onCompact = vi.fn()
     render(
       <ChatComposer
-        engine="opencode"
-        mode="build"
-        modes={['build', 'plan']}
-        busy
-        connectionOpen
-        deviceOnline
-        attachments={[]}
-        onAttach={vi.fn()}
-        onRemoveAttachment={vi.fn()}
-        onSend={vi.fn()}
-        onSendV3={vi.fn(async () => true)}
-        onInterrupt={vi.fn()}
-        onSetMode={vi.fn()}
-        features={features('queue', 'queueCancel', 'steer', 'compact', 'usage')}
-        catalog={catalog}
-        usage={{
-          turn: { inputTokens: 1000, outputTokens: 500, totalTokens: 1500 },
-          context: { usedTokens: 120000, limitTokens: 200000 },
-        }}
-        queue={[
-          {
-            clientMessageId: 'q-1',
-            preview: '原排队内容',
-            delivery: 'queue',
-            state: 'queued',
-            version: 1,
-            actions: ['cancel', 'steer', 'replace'],
+        {...makeComposerProps(catalog, {
+          engine: 'opencode',
+          mode: 'build',
+          modes: ['build', 'plan'],
+          busy: true,
+          features: features('queue', 'queueCancel', 'steer', 'compact', 'usage'),
+          usage: {
+            turn: { inputTokens: 1000, outputTokens: 500, totalTokens: 1500 },
+            context: { usedTokens: 120000, limitTokens: 200000 },
           },
-        ]}
-        onQueueEdit={onQueueEdit}
-        onCompact={onCompact}
+          queue: [
+            {
+              clientMessageId: 'q-1',
+              preview: '原排队内容',
+              delivery: 'queue',
+              state: 'queued',
+              version: 1,
+              actions: ['cancel', 'steer', 'replace'],
+            },
+          ],
+          onQueueEdit,
+          onCompact,
+        })}
       />,
     )
 

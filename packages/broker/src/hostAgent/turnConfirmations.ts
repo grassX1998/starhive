@@ -14,7 +14,7 @@ import type { HostTurnOrigin } from './types.js'
  * `task.completed` 采用显式登记制（Opt-in）：子任务阶段性完成不再自动挂「待验收」，
  * 仅当 Host 判断确需用户介入时主动登记；其余高信号异常事件保留自动兜底。
  */
-export function confirmationCategoryForEvent(
+function confirmationCategoryForEvent(
   source: HostControlEvent['source'],
 ): TaskConfirmationCategory | null {
   switch (source) {

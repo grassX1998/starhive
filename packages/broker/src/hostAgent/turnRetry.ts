@@ -53,11 +53,6 @@ export function effectiveModelChanged(
   return key(prev) !== key(next)
 }
 
-/** 后台聚合事件轮的 LLM 载荷模板（事件轮首跑与手动重试共用，确保重放语义一致）。 */
-export function buildEventTurnPrompt(summaryText: string): string {
-  return `【后台聚合事件通知】\n${summaryText}\n\n请基于实时状态板给出简洁精炼的状态同步或待用户拍板提醒；如有已合并隔离任务可安全回收。`
-}
-
 /** 失败轮次持久化记录（host 目录下 `failed-turn.json`）：broker 重启后手动重试依旧可用。 */
 export interface FailedHostTurnRecord {
   origin: HostTurnOrigin
@@ -117,18 +112,18 @@ export class FailedHostTurnStore {
   }
 }
 
-export function sideEffectRetryError(): BrokerRequestError {
+function sideEffectRetryError(): BrokerRequestError {
   return new BrokerRequestError(
     'BAD_REQUEST',
     '失败轮次中已执行过写操作工具，为避免重复执行不支持直接重试，请确认现状后重新发送指令',
   )
 }
 
-export function noRetryableTurnError(): BrokerRequestError {
+function noRetryableTurnError(): BrokerRequestError {
   return new BrokerRequestError('NOT_FOUND', '没有可重试的失败轮次')
 }
 
-export function hostBusyError(): BrokerRequestError {
+function hostBusyError(): BrokerRequestError {
   return new BrokerRequestError('CONFLICT', '当前仍有进行中或排队的轮次，请稍后再重试')
 }
 

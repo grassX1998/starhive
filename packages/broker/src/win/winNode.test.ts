@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream'
 
 import { currentPointerPath, getCurrentRef, sameRelease, switchCurrent } from '@starhive/launcher/txn'
 import { decodeTerminalFrame } from '@starhive/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { chatSocketPath } from '../chat/socket-path.js'
 import { subtaskIpcSocketPath } from '../chat/subtaskIpc.js'
@@ -18,6 +18,7 @@ import { controlSocketPath } from '../mesh/controlSocket.js'
 import { parseReleaseAssets } from '../releases/githubApi.js'
 import { taskBridgeSocketPath } from '../scm/taskBridge.js'
 import { resolveWindowsDefaultShell } from '../sessionBackend.js'
+import { restrictFileToCurrentUser } from '../shared/winAcl.js'
 import { createTerminalManager } from '../terminal.js'
 import { TmuxServerUnavailableError, TmuxSessionNotFoundError } from '../tmux.js'
 import { WindowsConPtySessionManager } from './conptySessionManager.js'
@@ -441,5 +442,81 @@ describe('M5: Windows native Hub/Broker primitives', () => {
     const leaf2 = new X509Certificate(readFileSync(join(outDir, 'derp.crt'), 'utf8'))
     expect(leaf2.verify(caCert.publicKey)).toBe(true)
     expect(leaf2.subjectAltName).toContain('IP Address:198.51.100.20')
+  })
+
+  it('PtyHostServer disposes PTY listeners and clears ring buffer on exit, and restrictFileToCurrentUser invokes icacls on win32', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-pty-dispose-'))
+    const cwd = join(root, 'work')
+    mkdirSync(cwd, { recursive: true })
+
+    let dataDisposed = 0
+    let exitDisposed = 0
+    const callbacks: { data?: (d: string) => void; exit?: (e: { exitCode: number }) => void } = {}
+    const fakePty: PtyProcessLike = {
+      pid: 9001,
+      write: () => {},
+      resize: () => {},
+      kill: () => {},
+      onData: cb => {
+        callbacks.data = cb
+        return { dispose: () => { dataDisposed += 1 } }
+      },
+      onExit: cb => {
+        callbacks.exit = cb
+        return { dispose: () => { exitDisposed += 1 } }
+      },
+    }
+
+    const host = new WindowsPtyHostServer({
+      endpoint: join(root, 'state', 'pty-host.sock'),
+      platform: 'linux',
+      spawnPty: () => fakePty,
+    })
+    await host.listen()
+    try {
+      const sessionsMap = (host as unknown as { sessions: Map<string, { ring: Buffer }> }).sessions
+      const handleAction = (
+        host as unknown as { handleAction: (s: unknown, a: string, p: Record<string, unknown>) => unknown }
+      ).handleAction.bind(host)
+      handleAction(null, 'create', { name: 's1', cwd })
+      const entry = sessionsMap.get('s1')!
+      callbacks.data?.('hello world')
+      expect(entry.ring.byteLength).toBeGreaterThan(0)
+
+      callbacks.exit?.({ exitCode: 0 })
+      expect(dataDisposed).toBe(1)
+      expect(exitDisposed).toBe(1)
+      expect(entry.ring.byteLength).toBe(0)
+      expect(sessionsMap.has('s1')).toBe(false)
+    } finally {
+      await host.close(true)
+      rmSync(root, { recursive: true, force: true })
+    }
+
+    const execMock = vi.fn()
+    expect(restrictFileToCurrentUser('C:\\starhive\\state\\pty-host.endpoint.json', { platform: 'linux', execFile: execMock })).toBe(false)
+    expect(execMock).not.toHaveBeenCalled()
+
+    expect(
+      restrictFileToCurrentUser('C:\\starhive\\state\\pty-host.endpoint.json', {
+        platform: 'win32',
+        username: 'alice',
+        execFile: execMock,
+      }),
+    ).toBe(true)
+    expect(execMock).toHaveBeenCalledWith(
+      'icacls',
+      [
+        'C:\\starhive\\state\\pty-host.endpoint.json',
+        '/inheritance:r',
+        '/grant:r',
+        'alice:(R,W)',
+        '/grant:r',
+        '*S-1-5-18:(F)',
+        '/grant:r',
+        '*S-1-5-32-544:(F)',
+      ],
+      expect.objectContaining({ stdio: 'ignore', windowsHide: true }),
+    )
   })
 })

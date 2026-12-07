@@ -3,7 +3,7 @@ import type { TaskOrchestratorRef } from '@starhive/protocol'
 import type { ChatMeta } from '../chat/log.js'
 import type { HostControlEvent } from './eventBus.js'
 
-export const DEFAULT_OWNER_OFFLINE_GRACE_MS = 120_000
+const DEFAULT_OWNER_OFFLINE_GRACE_MS = 120_000
 
 const BLOCKING_EVENT_SOURCES = new Set<HostControlEvent['source']>([
   'task.decision_needed',

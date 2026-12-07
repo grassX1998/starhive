@@ -2,16 +2,19 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import type { ChatSummary, DeviceSummary, Project, WorkspaceStatusResponse } from '@starhive/protocol'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ApiClient } from '../api/client'
 import type { UiConnection } from '../conn/UiConnection'
+import { SubtaskViewer } from '../components/editor/SubtaskViewer'
 import { ClientOnboarding } from '../components/onboarding/ClientOnboarding'
 import { SettingsWorkspacePane } from '../components/settings/SettingsWorkspacePane'
 import { initDesktopPlatformAttr } from '../lib/clientBridge'
 import { buildQrSvgData, encodeQrMatrix } from '../lib/qrSvg'
+import { MobileChatPage } from './MobileChatPage'
 import { computeSimpleUnifiedDiff } from './MobileDiffSheet'
+import { MobileInboxView } from './MobileInboxView'
 import { MobileShell } from './MobileShell'
 import { applyTerminalModifiers, MobileTerminalKeybar } from './MobileTerminalKeybar'
 import { MobileTerminalPage } from './MobileTerminalPage'
@@ -497,5 +500,137 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     expect(alert.textContent).toContain('端口已被占用')
     expect(alert.textContent).toContain('EADDRINUSE')
     expect(alert.textContent).not.toContain('无法连接 starhive 服务')
+  })
+
+  it('SubtaskViewer 忽略过期文件 Diff 响应；MobileChatPage 禁用只读 Subtask 编辑与离线输入；MobileInboxView 选中设备离线后回退', async () => {
+    let resolveSlowDiff!: (val: string) => void
+    const slowDiff = new Promise<string>(resolve => {
+      resolveSlowDiff = resolve
+    })
+    const conn = {
+      subscribe: () => () => undefined,
+      gitDiffBranch: vi.fn(async () => ({
+        files: [
+          { path: 'a.ts', status: 'M' },
+          { path: 'b.ts', status: 'M' },
+        ],
+      })),
+      gitStatus: vi.fn(async () => ({ changes: [] })),
+      gitDiffBase: vi.fn((_dev: string, _wt: string, filePath: string) =>
+        filePath === 'a.ts' ? slowDiff : Promise.resolve('base-b'),
+      ),
+      readFile: vi.fn(async (_dev: string, fullPath: string) => ({
+        content: fullPath.endsWith('b.ts') ? 'modified-b' : 'modified-a',
+      })),
+    }
+
+    render(
+      <SubtaskViewer
+        doc={{
+          id: 'sub:1',
+          kind: 'subtask',
+          name: 'Sub 1',
+          path: 'sub:1',
+          targetNodeId: 'dev-1',
+          targetChatId: 'chat-sub-1',
+          targetProjectKey: 'dev-1:/repo',
+          targetProjectName: 'repo',
+          targetProjectPath: '/repo',
+          engine: 'claude',
+          worktreePath: '/wt',
+          baseBranch: 'main',
+          viewTab: 'diff',
+        }}
+        connection={conn as never}
+        connectionOpen
+        online
+        refreshSeq={0}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('b.ts')).toBeTruthy())
+    fireEvent.click(screen.getByText('b.ts'))
+    await waitFor(() => expect(screen.getByText(/modified-b/)).toBeTruthy())
+
+    await act(async () => {
+      resolveSlowDiff('base-a')
+      await Promise.resolve()
+    })
+    expect(screen.getByText(/modified-b/)).toBeTruthy()
+    expect(screen.queryByText(/modified-a/)).toBeNull()
+
+    const roSummary: ChatSummary = {
+      chatId: 'sub-ro',
+      engine: 'claude',
+      cwd: '/repo',
+      kind: 'task',
+      mode: 'default',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      lastSeq: 1,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      parentTask: {
+        linkId: 'link-1',
+        idempotencyKey: 'idem-1',
+        parent: { nodeId: 'dev-p', chatId: 'chat-p', projectPath: '/parent' },
+        ancestors: [],
+        relation: 'subtask',
+        depth: 1,
+        goal: 'fix bug',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    }
+    const mobileRo = render(
+      <MobileChatPage
+        connection={null}
+        deviceId="dev-1"
+        deviceHostname="box-1"
+        projectPath="/repo"
+        summary={roSummary}
+        connectionOpen
+        deviceOnline
+        onBack={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+    expect(mobileRo.getByTestId('mobile-subtask-readonly-banner')).toBeTruthy()
+    expect(mobileRo.queryByLabelText('输入消息')).toBeNull()
+
+    const onlineDev: DeviceSummary = {
+      deviceId: 'dev-1',
+      hostname: 'box-1',
+      status: 'online',
+      os: 'linux',
+      arch: 'x64',
+      version: '0.45.0',
+      lastSeenAt: '2026-01-01T00:00:00.000Z',
+    }
+    const inbox = render(
+      <MobileInboxView
+        devices={[onlineDev]}
+        projects={[]}
+        chatsByDevice={{}}
+        now={Date.now()}
+        connectionPhase="open"
+        onOpenChat={vi.fn()}
+        onCreateChat={vi.fn(async () => undefined)}
+      />,
+    )
+    fireEvent.click(inbox.getByTestId('mobile-fab-new'))
+    fireEvent.change(inbox.getByLabelText('选择设备'), { target: { value: 'dev-1' } })
+    inbox.rerender(
+      <MobileInboxView
+        devices={[{ ...onlineDev, status: 'offline' }]}
+        projects={[]}
+        chatsByDevice={{}}
+        now={Date.now()}
+        connectionPhase="open"
+        onOpenChat={vi.fn()}
+        onCreateChat={vi.fn(async () => undefined)}
+      />,
+    )
+    expect((inbox.getByRole('button', { name: '创建并进入对话' }) as HTMLButtonElement).disabled).toBe(true)
   })
 })

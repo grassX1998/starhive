@@ -1,17 +1,20 @@
 import type {
   ChatAttachment,
   DeviceSummary,
+  HostAgentModelOption,
   HostAgentQueueItem,
   HostAgentReplyContext,
   HostAgentScope,
+  HostAgentSummary,
   HostProposal,
 } from '@starhive/protocol'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ConnectionEvent } from '../../conn/types'
 import type { UiConnection } from '../../conn/UiConnection'
 import { HostAgentView } from './HostAgentView'
+import { useHostAgentSession } from './useHostAgentSession'
 
 const ONLINE_DEVICE: DeviceSummary = {
   deviceId: 'dev-1',
@@ -571,5 +574,96 @@ describe('HostAgentView queue & steer (hostAgent.queue.v1)', () => {
     await waitFor(() => expect(screen.queryByTestId('host-agent-streaming')).toBeNull())
     expect(screen.getByRole('button', { name: '发送' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: '插话' })).toBeNull()
+  })
+
+  it('useHostAgentSession 切设备与卸载时调用 unsubscribe，切到离线设备不卡死 loading 且不污染 SWR 缓存', async () => {
+    const unsubscribe = vi.fn(async () => undefined)
+    let resolveSubA!: (val: unknown) => void
+    const subAPromise = new Promise(resolve => {
+      resolveSubA = resolve
+    })
+    const makeSummary = (hostId: string): HostAgentSummary => ({
+      hostId,
+      scope: { kind: 'device' },
+      title: 'Host',
+      turnState: 'idle',
+      lastSeq: 0,
+      activeTasksCount: 0,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      compression: {
+        estimatedTokens: 0,
+        softBudgetTokens: 10000,
+        hardBudgetTokens: 20000,
+        memoryBytes: 0,
+        compressedSpans: 0,
+        prunedToolResults: 0,
+        archiveDigestCount: 0,
+      },
+      pendingProposalsCount: 0,
+      pendingDecisionsCount: 0,
+      enabledCronsCount: 0,
+      modelSelection: {},
+    })
+    const modelsA: HostAgentModelOption[] = [
+      { providerId: 'p1', providerName: 'P1', model: 'm-a', protocol: 'openai-chat' },
+    ]
+    const conn = {
+      subscribe: () => () => undefined,
+      hostAgent: {
+        subscribe: vi.fn((deviceId: string) =>
+          deviceId === 'dev-a'
+            ? subAPromise
+            : Promise.resolve({
+                summary: makeSummary(`host-${deviceId}`),
+                board: { activeTasks: [], pendingDecisions: [], updatedAt: '2026-01-01T00:00:00.000Z' },
+                entries: [],
+                hasMore: false,
+              }),
+        ),
+        get: vi.fn(async (deviceId: string) => ({
+          summary: makeSummary(`host-${deviceId}`),
+          board: { activeTasks: [], pendingDecisions: [], updatedAt: '2026-01-01T00:00:00.000Z' },
+          memory: '',
+          models: deviceId === 'dev-a' ? modelsA : [],
+        })),
+        listProposals: vi.fn(async () => ({ proposals: [] })),
+        listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
+        unsubscribe,
+      },
+    }
+
+    const { result, rerender, unmount } = renderHook(
+      ({ deviceId, enabled }) =>
+        useHostAgentSession({
+          enabled,
+          connection: conn as never,
+          deviceId,
+          scope: { kind: 'device' },
+          onToast: vi.fn(),
+        }),
+      { initialProps: { deviceId: 'dev-a', enabled: true } },
+    )
+
+    await waitFor(() => expect(result.current.loading).toBe(true))
+    rerender({ deviceId: 'dev-b', enabled: false })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.models).toEqual([])
+
+    await act(async () => {
+      resolveSubA({
+        summary: makeSummary('host-dev-a'),
+        board: { activeTasks: [], pendingDecisions: [], updatedAt: '2026-01-01T00:00:00.000Z' },
+        entries: [{ seq: 1, kind: 'assistant', text: 'from A', at: '2026-01-01T00:00:00.000Z' }],
+        hasMore: false,
+      })
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(unsubscribe).toHaveBeenCalledWith('dev-a', 'host-dev-a'))
+    expect(result.current.entries).toEqual([])
+
+    rerender({ deviceId: 'dev-c', enabled: true })
+    await waitFor(() => expect(result.current.summary?.hostId).toBe('host-dev-c'))
+    unmount()
+    expect(unsubscribe).toHaveBeenCalledWith('dev-c', 'host-dev-c')
   })
 })

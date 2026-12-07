@@ -11,6 +11,7 @@ import {
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import type { HostControlEvent } from './eventBus.js'
 import { hostDirNameForId, safeSliceChars } from './store.js'
+import { isPlainRecord } from './storeHelpers.js'
 import type { HostTurnOrigin } from './types.js'
 
 export type HostTurnInterruptReason = 'broker_updating' | 'broker_restarting' | 'unexpected_exit'
@@ -74,10 +75,6 @@ const VALID_INTERRUPT_REASONS = new Set<HostTurnInterruptReason>([
   'broker_restarting',
   'unexpected_exit',
 ])
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
 
 function sanitizeToolCalls(raw: readonly HostAgentToolCallInfo[]): HostAgentToolCallInfo[] {
   return raw.slice(0, MAX_TOOL_CALLS).map(tc => ({

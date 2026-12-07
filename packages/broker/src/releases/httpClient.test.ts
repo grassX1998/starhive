@@ -1,6 +1,10 @@
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import http from 'node:http'
 import net, { type AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
+import { switchCurrent } from '@starhive/launcher/txn'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
@@ -8,12 +12,18 @@ import {
   parseWindowsRegProxyOutput,
   resolveSystemProxyForUrl,
 } from '../shared/systemProxy.js'
+import { createUpdater } from '../updater.js'
 import { formatReleaseSyncError } from './errorDiagnosis.js'
 import {
   BrokerReleaseHttpError,
   fetchBrokerReleaseHttp,
   resolveBrokerReleaseProxy,
 } from './httpClient.js'
+import {
+  isTrustedDirectReleaseTokenUrl,
+  redactProxyUrl,
+  resolveNextReleaseProxyUrl,
+} from './httpClientTypes.js'
 
 /** 最小可运行的本地 RFC 1928 SOCKS5 代理服务器（支持无认证或用户名密码认证）。 */
 async function startMockSocks5Proxy(options?: {
@@ -335,5 +345,66 @@ describe('fetchBrokerReleaseHttp timeout, proxy, retry & diagnosis', () => {
     expect(resolveSystemProxyForUrl('https://api.github.com/repos/a/b', win)).toBe(
       'http://127.0.0.1:7890',
     )
+  })
+
+  it('only attaches GitHub release token on trusted HTTPS origins and redacts proxy credentials', async () => {
+    expect(isTrustedDirectReleaseTokenUrl('https://api.github.com/repos/org/repo/releases/assets/1')).toBe(true)
+    expect(isTrustedDirectReleaseTokenUrl('https://github.com/org/repo/releases/download/v1/a.tgz')).toBe(true)
+    expect(isTrustedDirectReleaseTokenUrl('http://api.github.com/repos/org/repo/releases/assets/1')).toBe(false)
+    expect(isTrustedDirectReleaseTokenUrl('https://evil.example/assets/1')).toBe(false)
+    expect(
+      isTrustedDirectReleaseTokenUrl(
+        'https://ghe.corp.internal/api/v3/repos/org/repo/releases/assets/1',
+        'https://ghe.corp.internal/api/v3',
+      ),
+    ).toBe(true)
+    expect(
+      isTrustedDirectReleaseTokenUrl(
+        'https://api.github.com/repos/org/repo/releases/assets/1',
+        'https://ghe.corp.internal/api/v3',
+      ),
+    ).toBe(false)
+
+    expect(redactProxyUrl('http://alice:s3cr3t@127.0.0.1:8888')).toBe('http://alice:***@127.0.0.1:8888')
+    expect(redactProxyUrl('socks5://tokenonly@127.0.0.1:1080')).toBe('socks5://***@127.0.0.1:1080')
+    expect(redactProxyUrl('http://127.0.0.1:8888')).toBe('http://127.0.0.1:8888')
+    expect(
+      resolveNextReleaseProxyUrl('http://alice:***@127.0.0.1:8888', 'http://alice:s3cr3t@127.0.0.1:8888'),
+    ).toEqual({ nextProxyUrl: 'http://alice:s3cr3t@127.0.0.1:8888', changed: false })
+
+    const root = mkdtempSync(join(tmpdir(), 'starhive-upd-tok-'))
+    try {
+      mkdirSync(join(root, 'releases', 'broker-0.1.0'), { recursive: true })
+      switchCurrent({ root, to: 'releases/broker-0.1.0', txnId: 'init-1' })
+      const seenAuthHeaders: Array<{ url: string; auth: string | undefined }> = []
+      const failed = new Promise<void>(resolve => {
+        const updater = createUpdater({
+          root,
+          gatewayUrl: '',
+          credentials: { deviceId: 'd1', deviceSecret: 's1' },
+          getDirectReleaseToken: () => 'ghp_top_secret_token',
+          fetchImpl: async (input, init) => {
+            const h = new Headers(init?.headers)
+            seenAuthHeaders.push({ url: String(input), auth: h.get('authorization') ?? undefined })
+            return new Response('nope', { status: 404 })
+          },
+          send: { progress: () => {}, failed: () => resolve() },
+          exec: { activeCount: () => 0, killAll: () => {} },
+          terminal: { closeAll: () => {} },
+        })
+        updater.startDirect({
+          updateId: 'u-sec-1',
+          version: '0.99.0',
+          tgzUrl: 'http://127.0.0.1:9999/a.tgz',
+          manifestUrl: 'https://evil.example/a.manifest.json',
+          sigUrl: 'https://evil.example/a.manifest.sig',
+        })
+      })
+      await failed
+      expect(seenAuthHeaders.length).toBeGreaterThan(0)
+      for (const item of seenAuthHeaders) expect(item.auth).toBeUndefined()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

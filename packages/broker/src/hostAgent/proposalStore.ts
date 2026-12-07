@@ -17,6 +17,7 @@ import {
   hostDirNameForId,
   hostIdForScope,
   normalizeProjectPath,
+  safeSliceChars,
 } from './storeHelpers.js'
 
 const MAX_PROPOSALS_GLOBAL = 400
@@ -45,13 +46,6 @@ export interface CreateProposalInput {
   suggestedEngine?: EngineName
   sourceCronJobId?: string
   sourceScoutChatId?: string
-}
-
-function safeCut(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text
-  const cut = text.slice(0, maxChars)
-  const last = cut.charCodeAt(cut.length - 1)
-  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut
 }
 
 function normalizeScope(scope: HostAgentScope): HostAgentScope {
@@ -246,16 +240,16 @@ export class ProposalStore {
       hostId: DEVICE_HOST_ID,
       scope: normScope,
       status: 'pending',
-      title: safeCut(input.title.trim(), 200),
-      category: safeCut(input.category.trim(), 64) || 'general',
+      title: safeSliceChars(input.title.trim(), 200),
+      category: safeSliceChars(input.category.trim(), 64) || 'general',
       severity: input.severity,
-      fingerprint: safeCut(input.fingerprint.trim(), 256),
-      summary: safeCut(input.summary.trim(), 2000),
-      context: safeCut(input.context.trim(), 16_000),
-      proposedPlan: safeCut(input.proposedPlan.trim(), 16_000),
-      affectedFiles: input.affectedFiles.slice(0, 100).map(f => safeCut(f.trim(), 512)),
+      fingerprint: safeSliceChars(input.fingerprint.trim(), 256),
+      summary: safeSliceChars(input.summary.trim(), 2000),
+      context: safeSliceChars(input.context.trim(), 16_000),
+      proposedPlan: safeSliceChars(input.proposedPlan.trim(), 16_000),
+      affectedFiles: input.affectedFiles.slice(0, 100).map(f => safeSliceChars(f.trim(), 512)),
       ...(input.verificationPlan !== undefined
-        ? { verificationPlan: safeCut(input.verificationPlan.trim(), 4000) }
+        ? { verificationPlan: safeSliceChars(input.verificationPlan.trim(), 4000) }
         : {}),
       ...(input.suggestedEngine !== undefined ? { suggestedEngine: input.suggestedEngine } : {}),
       ...(input.sourceCronJobId !== undefined ? { sourceCronJobId: input.sourceCronJobId } : {}),
@@ -288,7 +282,7 @@ export class ProposalStore {
       ...current,
       status: 'approved',
       ...(userNote !== undefined && userNote.trim().length > 0
-        ? { userNote: safeCut(userNote.trim(), 4000) }
+        ? { userNote: safeSliceChars(userNote.trim(), 4000) }
         : {}),
       updatedAt: nowIso,
     }
@@ -332,7 +326,7 @@ export class ProposalStore {
       status: 'dispatched',
       dispatchedTaskChatId: taskChatId,
       ...(userNote !== undefined && userNote.trim().length > 0
-        ? { userNote: safeCut(userNote.trim(), 4000) }
+        ? { userNote: safeSliceChars(userNote.trim(), 4000) }
         : {}),
       updatedAt: nowIso,
     }
@@ -360,7 +354,7 @@ export class ProposalStore {
       ...target,
       status: 'rejected',
       ...(options.reason !== undefined && options.reason.trim().length > 0
-        ? { rejectedReason: safeCut(options.reason.trim(), 2000) }
+        ? { rejectedReason: safeSliceChars(options.reason.trim(), 2000) }
         : {}),
       updatedAt: nowIso,
     }

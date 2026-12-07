@@ -1,20 +1,38 @@
 import type {
-  ChatCatalogFeature,
   ChatCatalogResponse,
   ChatQuestionRequestEvent,
   ChatStreamEvent,
+  ChatSummary,
 } from '@starhive/protocol'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { CHAT_UI } from '../../copy'
-import { chatReducer, createChatState } from '../../state/chatStore'
+import { chatReducer, createChatState, type ChatState, type ChatUserItem } from '../../state/chatStore'
+import { buildAgentRuntimeSnapshot, sameAgentRuntimeSnapshot } from './buildAgentRuntimeSnapshot'
+import {
+  MAX_CHAT_IMAGE_PREVIEW_CACHE,
+  loadChatImagePreview,
+  rememberChatImagePreview,
+  resetChatImagePreviews,
+} from './chatImages'
 import { ChatComposer, type ChatComposerProps } from './ChatComposer'
+import {
+  featureSet as features,
+  makeChatViewProps,
+  makeComposerProps,
+} from './chatTestHarness'
 import { ChatView } from './ChatView'
+import { MarkdownView, resetMarkdownImageCache } from './MarkdownView'
 import { ProposalCard } from './ProposalCard'
 import { QuestionCard } from './QuestionCard'
 
-const features = (...names: ChatCatalogFeature[]): ReadonlySet<ChatCatalogFeature> => new Set(names)
+afterEach(() => {
+  cleanup()
+  resetChatImagePreviews()
+  resetMarkdownImageCache()
+  vi.restoreAllMocks()
+})
 
 const catalog: ChatCatalogResponse = {
   configRev: 1,
@@ -33,31 +51,8 @@ const catalog: ChatCatalogResponse = {
   mcp: [],
 }
 
-function composerProps(overrides: Partial<ChatComposerProps> = {}): ChatComposerProps {
-  return {
-    engine: 'claude',
-    mode: 'default',
-    modes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'],
-    busy: false,
-    connectionOpen: true,
-    deviceOnline: true,
-    attachments: [],
-    onAttach: vi.fn(),
-    onRemoveAttachment: vi.fn(),
-    onSend: vi.fn(),
-    onSendV3: vi.fn(async () => true),
-    onInterrupt: vi.fn(),
-    onSetMode: vi.fn(),
-    features: features('commands', 'mentions', 'setModel', 'queue', 'queueCancel', 'steer'),
-    catalog,
-    model: { model: 'group/main', effort: 'high' },
-    mentionFiles: ['/r/src/App.tsx', '/r/src/session.ts'],
-    queue: [],
-    onQueueEdit: vi.fn(async () => true),
-    onSetModel: vi.fn(async () => true),
-    ...overrides,
-  }
-}
+const composerProps = (overrides: Partial<ChatComposerProps> = {}): ChatComposerProps =>
+  makeComposerProps(catalog, overrides)
 
 function questionRequest(): ChatQuestionRequestEvent {
   return {
@@ -645,5 +640,148 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
         expect.objectContaining({ delivery: 'interrupt' }),
       ),
     )
+  })
+
+  it('重试纯图消息保留原附件，不清空输入框附件，且仅在重试成功后隐藏错误横幅', async () => {
+    const imageOnlyUser: ChatUserItem = {
+      id: 'u-img',
+      kind: 'user',
+      text: '',
+      attachments: [{ kind: 'image', path: '/tmp/shot.png', mimeType: 'image/png' }],
+    }
+    const state: ChatState = {
+      ...createChatState({ deviceId: 'dev-1', chatId: 'chat-1', engine: 'claude', mode: 'default' }),
+      lastSeq: 1,
+      nextItemId: 2,
+      items: [imageOnlyUser],
+      error: { kind: 'network', message: '网络断开' },
+    }
+    let nextOk = false
+    const onRetryMessage = vi.fn(async () => nextOk)
+    const onSend = vi.fn()
+    const onRemoveAttachment = vi.fn()
+
+    render(
+      <ChatView
+        {...makeChatViewProps(state, {
+          attachments: [{ kind: 'file', path: '/tmp/draft-file.ts' }],
+          onRemoveAttachment,
+          onSend,
+          onRetryMessage,
+        })}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '重试上一条' }))
+    await waitFor(() => expect(onRetryMessage).toHaveBeenCalledWith(imageOnlyUser))
+    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(onSend).not.toHaveBeenCalled()
+    expect(onRemoveAttachment).not.toHaveBeenCalled()
+
+    nextOk = true
+    fireEvent.click(screen.getByRole('button', { name: '重试上一条' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  })
+
+  it('sameAgentRuntimeSnapshot 在流式文本增量时保持等价，避免触发 ProjectWorkspace 重渲染风暴', () => {
+    const summary: ChatSummary = {
+      chatId: 'c1',
+      engine: 'claude',
+      cwd: '/repo',
+      mode: 'default',
+      turnState: 'running',
+      pendingApprovals: 0,
+      lastSeq: 1,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    const baseState: ChatState = {
+      ...createChatState({ deviceId: 'd1', chatId: 'c1', engine: 'claude', mode: 'default' }),
+      turnState: 'running',
+      lastSeq: 1,
+      nextItemId: 2,
+      items: [{ id: 'a1', kind: 'assistant', text: 'hello', draft: true }],
+    }
+    const base = {
+      deviceId: 'd1',
+      chatId: 'c1',
+      engine: 'claude' as const,
+      summary,
+      catalog: null,
+      v3Ready: true,
+      synced: true,
+      connectionOpen: true,
+      deviceOnline: true,
+    }
+    const snap1 = buildAgentRuntimeSnapshot({ ...base, state: baseState })
+    const snap2 = buildAgentRuntimeSnapshot({
+      ...base,
+      state: {
+        ...baseState,
+        items: [{ id: 'a1', kind: 'assistant', text: 'hello world streaming delta', draft: true }],
+      },
+    })
+    expect(sameAgentRuntimeSnapshot(snap1, snap2)).toBe(true)
+
+    const snap3 = buildAgentRuntimeSnapshot({
+      ...base,
+      state: { ...baseState, turnState: 'idle' },
+    })
+    expect(sameAgentRuntimeSnapshot(snap1, snap3)).toBe(false)
+  })
+
+  it('MarkdownView 按 imageCacheScope 隔离跨设备同路径图片、离线失败后更新 loadImage 自动重试、chatImages LRU 自动 revoke', async () => {
+    const loaderA = vi.fn(async () => 'blob:dev-a-img')
+    const loaderB = vi.fn(async () => 'blob:dev-b-img')
+    const { rerender, container } = render(
+      <MarkdownView text="![img](/home/u/demo.png)" loadImage={loaderA} imageCacheScope="dev-a" />,
+    )
+    await waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toBe('blob:dev-a-img'))
+
+    rerender(<MarkdownView text="![img](/home/u/demo.png)" loadImage={loaderB} imageCacheScope="dev-b" />)
+    await waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toBe('blob:dev-b-img'))
+    expect(loaderB).toHaveBeenCalledTimes(1)
+
+    const failingLoader = vi.fn(async () => {
+      throw new Error('offline')
+    })
+    const recoveredLoader = vi.fn(async () => 'blob:recovered-img')
+    const view2 = render(
+      <MarkdownView text="![retry](/home/u/retry.png)" loadImage={failingLoader} imageCacheScope="dev-c" />,
+    )
+    await waitFor(() => expect(view2.container.querySelector('.md-img-state.err')).not.toBeNull())
+    view2.rerender(
+      <MarkdownView text="![retry](/home/u/retry.png)" loadImage={recoveredLoader} imageCacheScope="dev-c" />,
+    )
+    await waitFor(() =>
+      expect(view2.container.querySelector('img')?.getAttribute('src')).toBe('blob:recovered-img'),
+    )
+
+    const revoked: string[] = []
+    const origRevoke = URL.revokeObjectURL
+    const origCreate = URL.createObjectURL
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: (url: string) => revoked.push(url),
+    })
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: () => `blob:lru-${Math.random()}`,
+    })
+    try {
+      for (let i = 0; i < MAX_CHAT_IMAGE_PREVIEW_CACHE + 2; i += 1) {
+        rememberChatImagePreview('dev-lru', `/img/${i}.png`, `blob:img-${i}`)
+      }
+      expect(revoked).toContain('blob:img-0')
+      expect(revoked).toContain('blob:img-1')
+      const readFileBytes = vi.fn(async () => new Uint8Array([1, 2]))
+      await loadChatImagePreview({ readFileBytes } as never, 'dev-lru', '/img/0.png', 'image/png')
+      expect(readFileBytes).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: origRevoke })
+      Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: origCreate })
+    }
   })
 })

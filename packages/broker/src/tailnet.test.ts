@@ -2,14 +2,16 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { enrollDevice } from './enroll.js'
 import { FakeGateway } from './fake-gateway.js'
 import { createBroker, type Broker } from './index.js'
 import { silentLogger } from './log.js'
-import { disposeTmuxServer, uniqueTmuxSocket } from './test-helpers.js'
+import { BrokerTailnetPolicyService, type BrokerHeadscaleClient } from './tailnet/index.js'
 import { detectTailnet } from './tailnet.js'
+import { disposeTmuxServer, uniqueTmuxSocket } from './test-helpers.js'
+import { WorkspaceRuntime } from './workspace/runtime.js'
 
 const dirs: string[] = []
 const gateways: FakeGateway[] = []
@@ -124,5 +126,48 @@ esac
     const connection = await gateway.waitForConnection(0, 5_000)
     const hello = await connection.waitForHello(5_000)
     expect(hello.tailnet).toEqual({ ip: '100.64.0.9', name: 'device-nine' })
+  })
+
+  it('BrokerTailnetPolicyService serializes concurrent publish calls without duplicate revisions', async () => {
+    const root = await newDir('starhive-policy-serial-')
+    const { runtime } = WorkspaceRuntime.initRoot({
+      root,
+      label: 'root-node',
+      webPassphrase: 'passphrase-strong-1234',
+    })
+
+    let storedPolicy = JSON.stringify({ groups: {}, acls: [] })
+    const setPolicy = vi.fn(async (policy: string) => {
+      await new Promise(r => setTimeout(r, 25))
+      storedPolicy = policy
+    })
+    const fakeClient = {
+      user: 'starhive',
+      getPolicy: vi.fn(async () => ({ policy: storedPolicy, updatedAt: new Date().toISOString() })),
+      checkPolicy: vi.fn(async () => ({ ok: true })),
+      setPolicy,
+      listNodes: vi.fn(async () => []),
+      setNodeTags: vi.fn(async () => undefined),
+      approveNodeRoutes: vi.fn(async () => undefined),
+    } as unknown as BrokerHeadscaleClient
+
+    const svc = new BrokerTailnetPolicyService({
+      root,
+      selfDeviceId: runtime.deviceId,
+      hostname: 'root-node',
+      client: fakeClient,
+      listDevices: () => [],
+      workspace: runtime,
+      logger: silentLogger,
+    })
+
+    const initial = await svc.getState()
+    const [r1, r2] = await Promise.all([
+      svc.publish({ model: initial.model, message: 'first', forceOverrideDrift: true }, runtime.deviceId),
+      svc.publish({ model: initial.model, message: 'second', forceOverrideDrift: true }, runtime.deviceId),
+    ])
+
+    expect([r1.revision, r2.revision]).toEqual([1, 2])
+    expect(r2.state.history.map(r => r.revision)).toEqual([2, 1])
   })
 })

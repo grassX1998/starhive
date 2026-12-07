@@ -1,7 +1,3 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-
 import type {
   BrokerEvtBody,
   BrokerFeature,
@@ -11,7 +7,7 @@ import type {
   TaskDeliveryState,
   TaskRemoteStatus,
 } from '@starhive/protocol'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { appendChatEvents, ensureChatDir, writeChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
@@ -19,20 +15,9 @@ import { dispatchBrokerRequest, type BrokerDispatchContext } from '../rpc/router
 import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
 import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { HostAgentManager } from './manager.js'
+import { useTempRoots } from './testFixtures.js'
 
-const tempDirs: string[] = []
-
-function makeTempRoot(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'starhive-host-board-'))
-  tempDirs.push(dir)
-  return dir
-}
-
-afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+const makeTempRoot = useTempRoots('starhive-host-board-')
 
 async function seedTaskChat(root: string, chatId: string, projectPath: string, title: string): Promise<void> {
   await ensureChatDir(root, chatId)
