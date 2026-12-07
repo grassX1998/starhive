@@ -589,10 +589,7 @@ export class WorkspaceSyncEngine {
     }
   }
 
-  private async handleSnapshotRes(
-    fromPeerId: string,
-    snapshot: WorkspaceSnapshot,
-  ): Promise<void> {
+  private async handleSnapshotRes(fromPeerId: string, snapshot: WorkspaceSnapshot): Promise<void> {
     if (!this.pendingSnapshotRequests.has(fromPeerId)) {
       this.callbacks.onRejected?.(fromPeerId, ['snapshot_reset:unsolicited'])
       return
@@ -637,20 +634,12 @@ export class WorkspaceSyncEngine {
     }
   }
 
-  private async forwardDeltaExcept(
-    sourcePeerId: string,
-    delta: WorkspaceDelta,
-  ): Promise<void> {
+  private async forwardDeltaExcept(sourcePeerId: string, delta: WorkspaceDelta): Promise<void> {
     for (const peerId of this.transport.listOnlinePeers()) {
-      if (peerId === sourcePeerId) continue
-      if (this.store.isRevoked(peerId)) continue
+      if (peerId === sourcePeerId || this.store.isRevoked(peerId)) continue
       const filtered = this.filterDeltaForPeer(peerId, delta)
       if (filtered === null) continue
-      await this.transport.send(peerId, {
-        type: 'sync.delta',
-        workspaceId: this.store.workspaceId,
-        delta: filtered,
-      })
+      await this.transport.send(peerId, { type: 'sync.delta', workspaceId: this.store.workspaceId, delta: filtered })
     }
   }
 }
