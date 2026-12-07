@@ -1,64 +1,20 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { CronJob, HostAgentScope } from '@starhive/protocol'
 
-import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import { silentLogger } from '../log.js'
 import { HostAgentManager } from './manager.js'
 import { ProposalStore } from './proposalStore.js'
-import { HostAgentStore } from './store.js'
+import { HostRemoteCluster } from './remoteCluster.js'
+import { DEVICE_HOST_ID, HostAgentStore } from './store.js'
 import { HostTaskBridge, normalizeApprovalDecision } from './taskBridge.js'
+import { MOCK_HOST_ROUTE as MOCK_ROUTE, makeFakeHostChat as makeFakeChat, useTempRoots } from './testFixtures.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type { LlmStreamResponse } from './types.js'
 import { createBrokerHostAgentAndCron } from './wireBroker.js'
 
-const tempDirs: string[] = []
-function makeRoot(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'starhive-host-sec-'))
-  tempDirs.push(dir)
-  return dir
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
-})
-
-const MOCK_ROUTE: ResolvedHostLlmRoute = {
-  providerId: 'magpie',
-  providerName: 'magpie',
-  model: 'group/main',
-  protocol: 'anthropic-messages',
-  endpointUrl: 'https://magpie.example/v1/messages',
-  apiKey: 'sk-test-magpie',
-}
-
-function makeFakeChat(ops: Array<{ op: string; body: unknown }>): ChatManager {
-  return {
-    start: async () => undefined,
-    stop: async () => undefined,
-    onAgentConfigApplied: () => undefined,
-    hasRunningChatInCheckout: async () => false,
-    syncWorktreeBranch: async () => undefined,
-    dispatch: async (op, body) => {
-      ops.push({ op, body })
-      if (op === 'task.create') {
-        return {
-          chatId: `task-${ops.length}`,
-          worktree: { path: '/tmp/wt', branch: 'task/auto', baseBranch: 'main' },
-        }
-      }
-      return { ok: true }
-    },
-  }
-}
+const makeRoot = useTempRoots('starhive-host-sec-')
 
 describe('HostAgent security, concurrency, and tool validation regressions', () => {
   it('enforces fail-closed approval & question validation in tools and taskBridge', async () => {
@@ -453,5 +409,77 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     expect(agent.summary.compression.compressedSpans).toBe(1)
     expect(toolErrors.filter(e => e.includes('严格小于当前轮序号')).length).toBe(2)
     manager.stop()
+  })
+
+  it('ProposalStore 阻止已进入 approved/dispatched 态的提案被驳回并污染 dismissed，阻止非 approved 态 markDispatched', () => {
+    const store = new ProposalStore(makeRoot())
+    const created = store.create(
+      {
+        scope: { kind: 'device' },
+        title: '清理死代码',
+        summary: '摘要',
+        context: '上下文',
+        proposedPlan: '计划',
+        affectedFiles: [],
+        severity: 'medium',
+        category: 'refactor',
+        fingerprint: 'fp-race-1',
+      },
+      '2026-01-01T00:00:00.000Z',
+    )
+    expect(created).not.toBeNull()
+    const propId = created!.id
+
+    store.reserveForDispatch(DEVICE_HOST_ID, propId, '2026-01-01T00:00:01.000Z')
+    expect(() =>
+      store.markRejected(DEVICE_HOST_ID, propId, '2026-01-01T00:00:02.000Z', {
+        reason: '并发驳回',
+        dismissPermanently: true,
+      }),
+    ).toThrow(/无法驳回/)
+    expect(store.isDismissed(DEVICE_HOST_ID, 'fp-race-1')).toBe(false)
+
+    const dispatched = store.markDispatched(DEVICE_HOST_ID, propId, 'chat-100', '2026-01-01T00:00:03.000Z')
+    expect(dispatched?.status).toBe('dispatched')
+    expect(store.markDispatched(DEVICE_HOST_ID, propId, 'chat-200', '2026-01-01T00:00:04.000Z')).toBeNull()
+    expect(() => store.markRejected(DEVICE_HOST_ID, propId, '2026-01-01T00:00:05.000Z')).toThrow(/无法驳回/)
+  })
+
+  it('HostRemoteCluster.delegateToRemoteHost 在 pool.request 挂起时响应 AbortSignal 立即中止', async () => {
+    const cluster = new HostRemoteCluster({
+      selfDeviceId: 'dev-a',
+      getSelfHostname: () => 'box-a',
+      getSelfRole: () => 'trusted',
+      listLocalManagedProjects: () => [],
+      getLocalDeviceBoard: async () => ({
+        scope: { kind: 'device' },
+        activeTasks: [],
+        pendingDecisions: [],
+        generatedAt: '2026-01-01T00:00:00.000Z',
+        pendingProposalsCount: 0,
+        enabledCronsCount: 0,
+      }),
+      getPeerPool: () =>
+        ({
+          isOnline: () => true,
+          hasFeature: () => true,
+          getSummary: () => ({
+            deviceId: 'dev-b',
+            hostname: 'box-b',
+            status: 'online',
+            os: 'linux',
+            arch: 'x64',
+            version: '0.45.0',
+            features: ['hostAgent.remote.v1'],
+            capabilities: { chat: true, fs: true, git: true, term: true },
+          }),
+          request: () => new Promise(() => undefined),
+        }) as never,
+    })
+
+    const ctrl = new AbortController()
+    const p = cluster.delegateToRemoteHost('dev-b', { instruction: 'do work' }, ctrl.signal)
+    ctrl.abort()
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' })
   })
 })

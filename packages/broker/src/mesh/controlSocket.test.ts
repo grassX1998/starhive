@@ -5,6 +5,8 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { WorkspaceRuntime } from '../workspace/runtime.js'
+import { dispatchBrokerControlAction } from './clientMeshHelpers.js'
 import {
   controlEndpointFilePath,
   createRandomControlPipePath,
@@ -126,5 +128,46 @@ describe('LocalControlServer Named Pipe token authentication', () => {
     const startedAt = Date.now()
     await server.close()
     expect(Date.now() - startedAt).toBeLessThan(1_000)
+  })
+
+  it('workspace.exportMember over LocalControlServer mutates live WorkspaceRuntime so later writes do not drop the member', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-export-live-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const { runtime } = WorkspaceRuntime.initRoot({
+      root,
+      label: 'root-node',
+      webPassphrase: 'passphrase-strong-1234',
+    })
+    const outPath = join(root, 'member-bundle.json')
+    const control = new LocalControlServer({
+      root,
+      handler: (action, params) =>
+        dispatchBrokerControlAction(action, params, {
+          deviceId: runtime.deviceId,
+          zeroHub: true,
+          peerPort: 8445,
+          activePeers: 0,
+          directoryEpoch: 1,
+          hasCert: true,
+          hasTailnetAdmin: false,
+          workspace: runtime,
+          webController: null,
+          localWebService: null,
+        }),
+    })
+    await control.listen()
+    cleanups.push(() => control.close())
+
+    const res = await sendControlCommand<{ deviceId: string; outPath: string }>(
+      root,
+      'workspace.exportMember',
+      { deviceId: 'dev-live-member', label: 'Live Member', role: 'untrusted', outPath },
+    )
+    expect(res.deviceId).toBe('dev-live-member')
+    expect(existsSync(outPath)).toBe(true)
+
+    await runtime.putConfig('test.after_export', { ok: true })
+    const reloaded = WorkspaceRuntime.load({ root })
+    expect(reloaded?.store.getSnapshot().ns1.members['dev-live-member']).toBeDefined()
   })
 })

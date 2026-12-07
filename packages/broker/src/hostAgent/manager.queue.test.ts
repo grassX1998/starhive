@@ -1,37 +1,12 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import type { HostAgentScope } from '@starhive/protocol'
 
-import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { HostAgentManager } from './manager.js'
+import { MOCK_HOST_ROUTE as MOCK_ROUTE, createDeferred as deferred, useTempRoots } from './testFixtures.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
 
-const tempDirs: string[] = []
-function makeRoot(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'starhive-host-queue-'))
-  tempDirs.push(dir)
-  return dir
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
-})
-
-const MOCK_ROUTE: ResolvedHostLlmRoute = {
-  providerId: 'magpie',
-  providerName: 'magpie',
-  model: 'group/main',
-  protocol: 'anthropic-messages',
-  endpointUrl: 'https://magpie.example/v1/messages',
-  apiKey: 'sk-test-magpie',
-}
-
+const makeRoot = useTempRoots('starhive-host-queue-')
 const PROJECT: HostAgentScope = { kind: 'project', projectPath: '/workspace/app-a' }
 const USAGE = { inputTokens: 10, outputTokens: 5 }
 
@@ -46,14 +21,6 @@ function toolTurn(name: string): LlmStreamResponse {
     stopReason: 'tool_use',
     usage: USAGE,
   }
-}
-
-function deferred(): { promise: Promise<void>; resolve: () => void } {
-  let resolve!: () => void
-  const promise = new Promise<void>(r => {
-    resolve = r
-  })
-  return { promise, resolve }
 }
 
 async function waitFor(cond: () => boolean, timeoutMs = 3000): Promise<void> {

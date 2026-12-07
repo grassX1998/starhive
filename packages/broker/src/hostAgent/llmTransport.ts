@@ -172,7 +172,7 @@ export function resolveHostLlmSecrets(
  * 遵循统一 Provider 代理策略（direct / auto / proxy + HTTP CONNECT / SOCKS5(h)）的流式 POST 传输层。
  * 拒绝 3xx 重定向，并在 AbortSignal 触发或流结束时释放全部底层隧道 socket。
  */
-export async function postHostLlmStream(input: {
+async function postHostLlmStream(input: {
   route: ResolvedHostLlmRoute
   headers: Record<string, string>
   body: string

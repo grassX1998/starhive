@@ -39,7 +39,7 @@ export interface SubtaskDecisionSyncResult {
  * 捕获子任务会话中的实时交互结果（审批批复 / 提问作答 / 用户直接介入 / 状态变更），
  * 让单机 Host Agent 0 延迟感知（不消耗 LLM token），并自动消解待确认状态。
  */
-export async function inspectSubtaskSyncEvent(
+async function inspectSubtaskSyncEvent(
   brokerRoot: string,
   body: BrokerEvtBody<'chat.event'>,
   isIgnoredChat?: (chatId: string) => boolean,

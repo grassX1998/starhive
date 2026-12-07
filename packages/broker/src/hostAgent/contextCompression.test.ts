@@ -1,8 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { HostAgentScope, HostAgentTranscriptEntry } from '@starhive/protocol'
 
@@ -33,21 +29,11 @@ import {
   DEVICE_HOST_SCOPE,
   HostAgentStore,
 } from './store.js'
+import { useTempRoots } from './testFixtures.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type { HostToolDefinition, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
-const tempDirs: string[] = []
-function makeRoot(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'starhive-host-comp-'))
-  tempDirs.push(dir)
-  return dir
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
-})
+const makeRoot = useTempRoots('starhive-host-comp-')
 
 const BASE_ROUTE: ResolvedHostLlmRoute = {
   providerId: 'magpie',

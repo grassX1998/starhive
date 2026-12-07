@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import path from 'node:path'
 
 import type { EffectiveAgentConfig, McpServer, Skill, Subagent } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
@@ -10,6 +11,7 @@ import {
   renderEngine,
   renderOpencode,
   renderSystemInstructions,
+  safeSegmentPath,
   secretEnvName,
   type RenderContext,
 } from './render.js'
@@ -666,5 +668,63 @@ describe('render OpenCode config', () => {
     const codexFiles = fileMap(codexRendered.files)
     expect(codexFiles.get('instructions.md')).toContain('Blob global instructions.')
     expect(codexFiles.has('AGENTS.md')).toBe(false)
+  })
+
+  it('safeSegmentPath 在 Windows path.win32 下正常工作并阻止盘符与路径穿越', () => {
+    const winRoot = 'C:\\Users\\dev\\.starhive\\config\\1\\claude'
+    expect(safeSegmentPath(winRoot, 'settings.json', path.win32)).toBe(
+      'C:\\Users\\dev\\.starhive\\config\\1\\claude\\settings.json',
+    )
+    expect(safeSegmentPath(winRoot, 'skills/demo/SKILL.md', path.win32)).toBe(
+      'C:\\Users\\dev\\.starhive\\config\\1\\claude\\skills\\demo\\SKILL.md',
+    )
+    expect(() => safeSegmentPath(winRoot, '../escape.txt', path.win32)).toThrow(/unsafe rendered path/)
+    expect(() => safeSegmentPath(winRoot, 'D:evil.txt', path.win32)).toThrow(/unsafe rendered path/)
+    expect(() => safeSegmentPath('/srv/config', '/etc/passwd', path.posix)).toThrow(/unsafe rendered path/)
+  })
+
+  it('claude/codex/opencode 优先使用引擎专属入口且 codex 不拼接 /v1/v1', () => {
+    const config: EffectiveAgentConfig = {
+      deviceId: 'dev-1',
+      rev: 1,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      model: {
+        name: 'Default',
+        baseUrl: 'https://generic.example.com/v1',
+        keySecret: { secretId: 'p1-key' },
+        defaultModels: { claude: 'claude-sonnet', codex: 'gpt-5', opencode: 'claude-sonnet' },
+      },
+      providers: [
+        {
+          id: 'p1',
+          name: 'P1',
+          baseUrl: 'https://generic.example.com/v1',
+          anthropicBaseUrl: 'https://anthropic.example.com',
+          openaiBaseUrl: 'https://openai.example.com/v1/',
+          keySecret: { secretId: 'p1-key' },
+        },
+      ],
+      engineAuth: {
+        claude: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-sonnet' },
+        codex: { mode: 'provider', providerId: 'p1', defaultModel: 'gpt-5' },
+        opencode: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-sonnet' },
+      },
+      instructions: { text: '' },
+      skills: [],
+      mcp: [],
+      agents: [],
+      engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+    }
+    const ctx: RenderContext = { config, blobs: new Map(), secrets: () => 'sk-test', configDir: '/tmp/cfg' }
+    expect(renderEngine(ctx, 'claude').env.ANTHROPIC_BASE_URL).toBe('https://anthropic.example.com')
+
+    const codexToml = renderEngine(ctx, 'codex').files.find(f => f.path === 'config.toml')?.data.toString('utf8') ?? ''
+    expect(codexToml).toContain('base_url = "https://openai.example.com/v1"')
+    expect(codexToml).not.toContain('/v1/v1')
+
+    const opencodeJson = JSON.parse(
+      renderEngine(ctx, 'opencode').files.find(f => f.path === 'opencode.json')?.data.toString('utf8') ?? '{}',
+    ) as { providers?: { p1?: { settings?: { baseURL?: string } } } }
+    expect(opencodeJson.providers?.p1?.settings?.baseURL).toBe('https://anthropic.example.com')
   })
 })

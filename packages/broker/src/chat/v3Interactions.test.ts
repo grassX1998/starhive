@@ -1,218 +1,49 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { connect, type Socket } from 'node:net'
-import { tmpdir } from 'node:os'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
-import type {
-  ChatApprovalProposal,
-  ChatEngine,
-  ChatStreamEvent,
-  ModelEntry,
-} from '@starhive/protocol'
+import type { ChatApprovalProposal, ChatEngine, ChatStreamEvent, ModelEntry } from '@starhive/protocol'
 
-import { silentLogger } from '../log.js'
 import { waitFor } from '../test-helpers.js'
-import { startAgentHost, type AgentHostHandle } from './agent-host.js'
 import { AsyncQueue } from './async-queue.js'
 import {
   AdapterConfirmError,
   type AdapterCatalog,
   type AdapterEvent,
   type AdapterQuestionAnswer,
-  type AgentRuntimeProvider,
   type EngineAdapter,
   type EngineAdapterFactory,
   type EngineStartOptions,
   type SendPayload,
   type SetModelRequest,
 } from './contracts.js'
-import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
 import {
   buildChatSnapshot,
   readChatLog,
   readChatMeta,
   reconstructChat,
   writeChatMeta,
-  type ChatMeta,
 } from './log.js'
-import { createChatManager, type ChatManager, type ChatManagerSink } from './manager.js'
-import { chatSocketPath } from './socket-path.js'
 import { createStubAdapter } from './stub-adapter.js'
+import {
+  CHAT_ID,
+  NoopLauncher,
+  baseMeta,
+  createChat,
+  runtimeProvider,
+  startServerWithoutHost,
+  useChatV3Harness,
+  type ChatV3Frame as Frame,
+} from './v3TestHarness.js'
 
-const CHAT_ID = 'abcdef012345'
-const AT = '2026-11-22T00:00:00.000Z'
-
-function runtimeProvider(models?: ModelEntry[]): AgentRuntimeProvider {
-  return {
-    async resolve(engine) {
-      return {
-        engine,
-        version: 'test-1',
-        binPath: '/bin/true',
-        configDir: '/tmp',
-        configRev: 7,
-        env: {},
-        model: 'group/main',
-        ...(models !== undefined ? { models } : {}),
-      }
-    },
-  }
-}
-
-function baseMeta(overrides: Partial<ChatMeta> = {}): ChatMeta {
-  return {
-    chatId: CHAT_ID,
-    engine: 'claude',
-    cwd: '/tmp',
-    mode: 'default',
-    createdAt: AT,
-    updatedAt: AT,
-    configRev: 7,
-    baseSeq: 0,
-    hostInstances: [],
-    pendingNativeConfirms: [],
-    ...overrides,
-  }
-}
-
-interface Frame {
-  chatId: string
-  seq: number
-  event: ChatStreamEvent
-  subscriptionId?: string
-}
-
-class NoopLauncher implements AgentHostLauncher {
-  async ensure(_input: AgentHostLaunchInput): Promise<void> {}
-  async stop(_chatId: string): Promise<void> {}
-  async isAlive(_chatId: string): Promise<boolean> {
-    return false
-  }
-}
-
-class RealLauncher implements AgentHostLauncher {
-  readonly hosts = new Map<string, AgentHostHandle>()
-
-  constructor(private readonly factory: EngineAdapterFactory) {}
-
-  async ensure(input: AgentHostLaunchInput): Promise<void> {
-    if (this.hosts.has(input.chatId)) return
-    const host = startAgentHost({
-      chatId: input.chatId,
-      root: input.root,
-      adapterFactory: this.factory,
-      logger: silentLogger,
-      checkLock: false,
-      connectRetryMs: 20,
-    })
-    this.hosts.set(input.chatId, host)
-    activeHosts.push(host)
-  }
-
-  async stop(chatId: string): Promise<void> {
-    this.hosts.get(chatId)?.hardStop()
-    this.hosts.delete(chatId)
-  }
-
-  async isAlive(chatId: string): Promise<boolean> {
-    return this.hosts.has(chatId)
-  }
-}
-
-const activeHosts: AgentHostHandle[] = []
-const managers: ChatManager[] = []
-const roots: string[] = []
-const sockets: Socket[] = []
-
-async function newRoot(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), 'starhive-v3b2-'))
-  roots.push(root)
-  return root
-}
-
-function makeManager(
-  root: string,
-  launcher: AgentHostLauncher,
-  frames: Frame[],
-  provider: AgentRuntimeProvider = runtimeProvider(),
-): ChatManager {
-  const sink: ChatManagerSink = {
-    sendEvent(body) {
-      frames.push(body as unknown as Frame)
-      return true
-    },
-  }
-  const manager = createChatManager({
-    root,
-    home: root,
-    runtimeProvider: provider,
-    launcher,
-    sink,
-    logger: silentLogger,
-    hostConnectTimeoutMs: 500,
-    hostOpTimeoutMs: 5_000,
-  })
-  managers.push(manager)
-  return manager
-}
-
-async function createChat(
-  manager: ChatManager,
-  root: string,
-  engine: 'claude' | 'opencode' = 'claude',
-): Promise<string> {
-  const { chatId } = (await manager.dispatch('chat.create', {
-    engine,
-    cwd: root,
-  })) as { chatId: string }
-  return chatId
-}
+const { RealLauncher, newRoot, makeManager, connectFakeHost } = useChatV3Harness('starhive-v3b2-')
 
 function findQuestion(frames: Frame[], chatId: string) {
   return frames.find(
     frame => frame.chatId === chatId && frame.event.type === 'question_req',
   )?.event as Extract<ChatStreamEvent, { type: 'question_req' }> | undefined
 }
-
-async function startServerWithoutHost(manager: ChatManager, chatId: string): Promise<void> {
-  await manager.dispatch('chat.send', { chatId, text: 'warmup' }).catch(() => undefined)
-}
-
-async function connectFakeHost(
-  root: string,
-  chatId: string,
-  hello: Record<string, unknown>,
-): Promise<Socket> {
-  const socket = connect(chatSocketPath(root, chatId))
-  sockets.push(socket)
-  await new Promise<void>((resolve, reject) => {
-    socket.once('connect', resolve)
-    socket.once('error', reject)
-  })
-  await new Promise<void>(resolve => {
-    let buffer = ''
-    socket.on('data', chunk => {
-      buffer += chunk.toString('utf8')
-      if (buffer.includes('"t":"welcome"')) resolve()
-    })
-    socket.write(`${JSON.stringify(hello)}\n`)
-  })
-  return socket
-}
-
-afterEach(async () => {
-  for (const host of activeHosts.splice(0)) {
-    host.hardStop()
-    await host.done.catch(() => undefined)
-  }
-  for (const manager of managers.splice(0)) await manager.stop().catch(() => undefined)
-  for (const socket of sockets.splice(0)) socket.destroy()
-  for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
-  }
-})
 
 // ---------------------------------------------------------------------------
 // 测试适配器

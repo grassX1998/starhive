@@ -1,39 +1,17 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import type { BrokerEvtBody } from '@starhive/protocol'
 
-import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import type { ChatManager } from '../chat/manager.js'
 import { HostAgentManager } from './manager.js'
 import { ProposalStore } from './proposalStore.js'
 import { HostTaskBridge } from './taskBridge.js'
+import { MOCK_HOST_ROUTE as MOCK_ROUTE, makeFakeHostChat, useTempRoots } from './testFixtures.js'
 import type { LlmStreamResponse } from './types.js'
 
-const tempDirs: string[] = []
-function makeRoot(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'starhive-host-r3-'))
-  tempDirs.push(dir)
-  return dir
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
-})
-
-const MOCK_ROUTE: ResolvedHostLlmRoute = {
-  providerId: 'magpie',
-  providerName: 'magpie',
-  model: 'group/main',
-  protocol: 'anthropic-messages',
-  endpointUrl: 'https://magpie.example/v1/messages',
-  apiKey: 'sk-test-magpie',
-}
+const makeRoot = useTempRoots('starhive-host-r3-')
 
 describe('HostAgentManager integration (Round 3)', () => {
   it('manages Project & Device scopes, creates tasks, approves/rejects proposals with dedupe, and delegates', async () => {
@@ -41,23 +19,7 @@ describe('HostAgentManager integration (Round 3)', () => {
     const dispatchedOps: Array<{ op: string; body: unknown }> = []
     const events: BrokerEvtBody<'hostAgent.event'>[] = []
 
-    const fakeChat: ChatManager = {
-      start: async () => undefined,
-      stop: async () => undefined,
-      onAgentConfigApplied: () => undefined,
-      hasRunningChatInCheckout: async () => false,
-      syncWorktreeBranch: async () => undefined,
-      dispatch: async (op, body) => {
-        dispatchedOps.push({ op, body })
-        if (op === 'task.create') {
-          return {
-            chatId: `task-${dispatchedOps.length}`,
-            worktree: { path: '/tmp/wt', branch: 'task/auto', baseBranch: 'main' },
-          }
-        }
-        return { ok: true }
-      },
-    }
+    const fakeChat = makeFakeHostChat(dispatchedOps)
 
     let callCount = 0
     const manager = new HostAgentManager({

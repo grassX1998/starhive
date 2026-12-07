@@ -1,16 +1,13 @@
 import { execFile } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { BrokerEvtBody, HostAgentScope } from '@starhive/protocol'
 
-import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
-import type { ChatManager } from '../chat/manager.js'
 import { createGitManager } from '../git/runner.js'
 import { silentLogger } from '../log.js'
 import { LocalProjectsStore } from '../mesh/localProjects.js'
@@ -19,53 +16,13 @@ import { runHostAgentLoop } from './loop.js'
 import { HostAgentManager } from './manager.js'
 import { validateRegisterProjectPath } from './projectAdmin.js'
 import { HostAgentStore, hostIdForScope } from './store.js'
+import { MOCK_HOST_ROUTE as MOCK_ROUTE, makeFakeHostChat as makeFakeChat, useTempRoots } from './testFixtures.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type { LlmStreamResponse } from './types.js'
 import { createBrokerHostAgentAndCron } from './wireBroker.js'
 
 const execFileAsync = promisify(execFile)
-const tempDirs: string[] = []
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
-})
-
-const MOCK_ROUTE: ResolvedHostLlmRoute = {
-  providerId: 'magpie',
-  providerName: 'magpie',
-  model: 'group/main',
-  protocol: 'anthropic-messages',
-  endpointUrl: 'https://magpie.example/v1/messages',
-  apiKey: 'sk-test-magpie',
-}
-
-function makeFakeChat(ops: Array<{ op: string; body: unknown }>): ChatManager {
-  return {
-    start: async () => undefined,
-    stop: async () => undefined,
-    onAgentConfigApplied: () => undefined,
-    hasRunningChatInCheckout: async () => false,
-    syncWorktreeBranch: async () => undefined,
-    dispatch: async (op, body) => {
-      ops.push({ op, body })
-      if (op === 'task.create') {
-        return {
-          chatId: `task-${ops.length}`,
-          worktree: { path: '/tmp/wt', branch: 'task/auto', baseBranch: 'main' },
-        }
-      }
-      return { ok: true }
-    },
-  }
-}
+const makeTempDir = useTempRoots('starhive-proj-sec-')
 
 describe('HostAgent admin control tools (projects & skill sources)', () => {
   it('enforces directory existence, realpath symlink confinement, $HOME whitelist, and sensitive directory blacklist', () => {

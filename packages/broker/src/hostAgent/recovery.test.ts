@@ -1,8 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { BrokerEvtBody, HostAgentScope } from '@starhive/protocol'
 
@@ -11,64 +10,16 @@ import type { ChatManager } from '../chat/manager.js'
 import { silentLogger } from '../log.js'
 import { HostAgentManager } from './manager.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostDirNameForId } from './store.js'
+import {
+  MOCK_HOST_ROUTE as MOCK_ROUTE,
+  createDeferred,
+  makeFakeHostChat as makeFakeChat,
+  useTempRoots,
+} from './testFixtures.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
 
-const tempDirs: string[] = []
-function makeRoot(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'starhive-host-recovery-'))
-  tempDirs.push(dir)
-  return dir
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
-})
-
+const makeRoot = useTempRoots('starhive-host-recovery-')
 const PROJECT_SCOPE: HostAgentScope = { kind: 'project', projectPath: '/workspace/demo' }
-const MOCK_ROUTE: ResolvedHostLlmRoute = {
-  providerId: 'magpie',
-  providerName: 'magpie',
-  model: 'group/main',
-  protocol: 'anthropic-messages',
-  endpointUrl: 'https://magpie.example/v1/messages',
-  apiKey: 'sk-test-recovery',
-}
-
-function makeFakeChat(createdTasks: Array<{ op: string; body: unknown }> = []): ChatManager {
-  return {
-    start: async () => undefined,
-    stop: async () => undefined,
-    onAgentConfigApplied: () => undefined,
-    hasRunningChatInCheckout: async () => false,
-    syncWorktreeBranch: async () => undefined,
-    dispatch: async (op, body) => {
-      createdTasks.push({ op, body })
-      if (op === 'task.create') {
-        return {
-          chatId: `task-${createdTasks.length}`,
-          worktree: { path: '/tmp/wt', branch: 'task/auto', baseBranch: 'main' },
-        }
-      }
-      return { ok: true }
-    },
-  }
-}
-
-function createDeferred<T = void>(): {
-  promise: Promise<T>
-  resolve: (val: T) => void
-  reject: (err: unknown) => void
-} {
-  let resolve!: (val: T) => void
-  let reject!: (err: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
-}
 
 function createManager(
   root: string,

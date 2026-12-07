@@ -80,7 +80,7 @@ export type TranscriptEntryDraft =
     }
   | { at: string; kind: 'error'; message: string }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 

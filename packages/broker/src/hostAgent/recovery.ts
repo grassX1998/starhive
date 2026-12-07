@@ -28,7 +28,7 @@ export const DEFAULT_HOST_ABORT_GRACE_MS = 800
 const EMPTY_SEQ_SET: ReadonlySet<number> = new Set<number>()
 
 /** 管理各 hostId 的待执行 seq 集合与尚未获取 turnLock 的排队 Turn 记录。 */
-export class HostTurnQueueTracker {
+class HostTurnQueueTracker {
   private readonly pendingSeqs = new Map<string, Set<number>>()
   private readonly queuedTurns = new Map<string, Map<number, HostPendingTurnRecord>>()
 
@@ -211,7 +211,7 @@ function sleepMs(ms: number): Promise<void> {
 }
 
 /** 等待当前所有活跃 Promise 在指定超时内完成，并在超时前定期回调排空进度。 */
-export async function waitForActiveTurns(input: {
+async function waitForActiveTurns(input: {
   getActivePromises: () => readonly Promise<unknown>[]
   timeoutMs: number
   pollMs?: number
@@ -240,7 +240,7 @@ export async function waitForActiveTurns(input: {
   }
 }
 
-export async function executeHostDrain(
+async function executeHostDrain(
   opts: HostAgentDrainOptions,
   hooks: {
     beginDrain: (reason: 'broker_updating' | 'broker_restarting') => void
@@ -497,7 +497,7 @@ export class HostAgentLifecycle {
  * - 不同 hostId 并发恢复；同一 hostId 内严格串行：interruptedTurn → pendingTurns → pendingEvents。
  * - 若恢复期间再次触发停机/排空，安全退出并保留尚未完成的磁盘记录供下次继续。
  */
-export async function recoverAllHostAgents(deps: RecoverHostAgentsDeps): Promise<number> {
+async function recoverAllHostAgents(deps: RecoverHostAgentsDeps): Promise<number> {
   const states = deps.checkpoints.listAll()
   if (states.length === 0) return 0
 

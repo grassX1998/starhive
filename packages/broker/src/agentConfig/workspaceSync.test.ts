@@ -1,13 +1,14 @@
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { SkillRepoSource } from '@starhive/protocol'
+import type { AgentConfig, SkillRepoSource } from '@starhive/protocol'
 
+import { replaceDirectorySafely } from '../shared/atomicFs.js'
 import { sha256Hex } from '../shared/naming.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
 import {
@@ -463,5 +464,113 @@ describe('skillRepoSync & WorkspaceAgentConfigService security and reliability',
     await expect(service.applyLocal()).resolves.toBeUndefined()
     await expect(service.pollDueSkillSources()).resolves.toBeUndefined()
     expect(warnMock).toHaveBeenCalled()
+  })
+
+  it('replaceDirectorySafely 在指针发布回调抛错时自动回滚恢复旧目录', async () => {
+    const root = await makeTempDir('starhive-swap-')
+    const finalDir = join(root, '1')
+    const tmpDir = join(root, '1.tmp-1')
+    const bakDir = join(root, '1.bak-1')
+    await mkdir(finalDir, { recursive: true })
+    await writeFile(join(finalDir, 'marker.txt'), 'old-good', 'utf8')
+    await mkdir(tmpDir, { recursive: true })
+    await writeFile(join(tmpDir, 'marker.txt'), 'new-candidate', 'utf8')
+
+    await expect(
+      replaceDirectorySafely(tmpDir, finalDir, bakDir, async () => {
+        throw new Error('pointer write failed')
+      }),
+    ).rejects.toThrow('pointer write failed')
+    expect(await readFile(join(finalDir, 'marker.txt'), 'utf8')).toBe('old-good')
+  })
+
+  it('applyLocal 失败不污染 lastAppliedHash 且串行化；删除同步中的 Skill 源丢弃过期结果', async () => {
+    const cacheRoot = await makeTempDir('starhive-skill-race-')
+    const source: SkillRepoSource = {
+      id: 'src-1',
+      name: 'Demo',
+      url: 'https://github.com/org/skills.git',
+      defaultEngines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+    }
+    let storedConfig: AgentConfig = {
+      rev: 1,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      model: {
+        name: 'Default',
+        baseUrl: 'https://api.anthropic.com',
+        keySecret: { secretId: 'model' },
+        defaultModels: {},
+      },
+      instructions: { text: '' },
+      skills: [],
+      skillSources: [source],
+      mcp: [],
+      agents: [],
+      engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+      deviceOverrides: {},
+    }
+    const workspace = {
+      deviceId: 'dev-root',
+      isTrusted: true,
+      getRoleOf: () => 'root' as const,
+      isRevoked: () => false,
+      getConfig: () => storedConfig,
+      store: {
+        readConfig: () => storedConfig,
+        putConfig: (_k: string, val: AgentConfig) => {
+          storedConfig = val
+          return { delta: {} }
+        },
+        readSecret: () => undefined,
+        getNs2BucketDigests: () => ({ secret: 's0' }),
+        blobs: { get: () => undefined, has: () => false, putVerified: () => undefined },
+      },
+      syncEngine: { broadcastLocalDelta: vi.fn(async () => undefined) },
+    }
+
+    let applyAttempt = 0
+    let activeApplies = 0
+    let maxConcurrentApplies = 0
+    const onApplied = vi.fn()
+    const manager = {
+      apply: vi.fn(async () => {
+        applyAttempt += 1
+        activeApplies += 1
+        maxConcurrentApplies = Math.max(maxConcurrentApplies, activeApplies)
+        await new Promise(resolve => setTimeout(resolve, 15))
+        activeApplies -= 1
+        return applyAttempt === 1
+          ? { deliveryId: 'd1', rev: 1, ok: false as const, error: { kind: 'network' as const, message: 'blob pending' } }
+          : { deliveryId: 'd2', rev: 1, ok: true as const }
+      }),
+    }
+
+    let releaseSync!: () => void
+    const syncGate = new Promise<void>(resolve => {
+      releaseSync = resolve
+    })
+    const service = new WorkspaceAgentConfigService({
+      workspace: workspace as never,
+      agentConfigManager: manager as never,
+      skillRepoCacheRoot: cacheRoot,
+      onApplied,
+      syncSkillRepo: async () => {
+        await syncGate
+        throw new Error('git failed: https://u:leakToken@github.com/org/skills.git')
+      },
+    })
+
+    await Promise.all([service.applyLocal(), service.applyLocal()])
+    expect(maxConcurrentApplies).toBe(1)
+    expect(manager.apply).toHaveBeenCalledTimes(2)
+    expect(onApplied).toHaveBeenCalledTimes(1)
+
+    const syncPromise = service.syncSkillSource('src-1')
+    await service.put({ rev: storedConfig.rev, config: { ...storedConfig, skillSources: [] } })
+    releaseSync()
+    const syncRes = await syncPromise
+    expect(syncRes.ok).toBe(false)
+    expect(syncRes.error).toContain('已变更或已删除')
+    expect(storedConfig.skillSources).toEqual([])
   })
 })

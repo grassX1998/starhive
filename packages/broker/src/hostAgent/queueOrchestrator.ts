@@ -21,7 +21,7 @@ import type { HostSteerDrainResult, HostSteerSegment, HostTurnOrigin } from './t
 export const HOST_STEER_PREFIX = '【用户插话】'
 
 /** 单次 drain 注入的插话总字符预算（至少注入 1 条，超出部分留在队列）。 */
-export const MAX_STEER_INJECT_CHARS = 48_000
+const MAX_STEER_INJECT_CHARS = 48_000
 
 /** 每 host 保留的已受理 clientMessageId 记录上限。 */
 const MAX_ACCEPTED_SEND_RECORDS = 128
