@@ -23,6 +23,7 @@ import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtra
 import { HostAgentFilePreviewModal, useHostAgentFilePreview } from './HostAgentFilePreviewModal'
 import { HostAgentHeader } from './HostAgentHeader'
 import { HostAgentMessageList } from './HostAgentMessageList'
+import type { HostDeviceOperations } from './HostOverviewPanel'
 import styles from './HostAgentView.module.css'
 import { PendingConfirmationsStrip } from './PendingConfirmationsStrip'
 import { useHostAgentReply } from './useHostAgentReply'
@@ -52,6 +53,7 @@ export interface HostAgentViewProps {
   onInspectTask?: (chatId: string) => void
   onInspectProposal?: (proposalId: string) => void
   onOpenGovernance?: (target: 'crons' | 'memory') => void
+  deviceOps?: HostDeviceOperations
   onToast: (message: string) => void
 }
 
@@ -369,6 +371,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         <HostAgentHeader
           variant={props.variant}
           title={props.title}
+          {...(props.device !== undefined ? { device: props.device } : {})}
+          {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
           {...(props.sidebarVisible === undefined ? {} : { sidebarVisible: props.sidebarVisible })}
           {...(props.onShowSidebar === undefined ? {} : { onShowSidebar: props.onShowSidebar })}
           isRunning={isRunning}

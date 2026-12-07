@@ -18,6 +18,7 @@ import {
 } from './HostAgentFilePreviewModal'
 import { HostAgentView } from './HostAgentView'
 import type { HostCanvasTabId } from './HostCanvasView'
+import type { HostDeviceOperations } from './HostOverviewPanel'
 import { HostWorkspaceRightPane, type HostSideTab } from './HostWorkspaceRightPane'
 import { useHostAgentSession } from './useHostAgentSession'
 
@@ -37,6 +38,7 @@ export interface DeviceHostWorkspaceProps {
   onOpenProject?: (projectPath: string, nodeId?: string) => void
   onOpenProjectFile?: (projectKey: string, filePath: string, line?: number) => void
   onArchiveProjectChat?: (projectKey: string, chat: ChatSummary) => void
+  deviceOps?: HostDeviceOperations
   onToast: (message: string) => void
 }
 
@@ -291,6 +293,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
                 setCanvasTab(target)
                 if (narrow) setMobilePane('panel')
               }}
+              {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
               onToast={onToast}
             />
           </div>
@@ -312,12 +315,18 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
             <HostWorkspaceRightPane
               projectName={device.hostname}
               deviceId={device.deviceId}
+              device={device}
               {...(device.home !== undefined ? { deviceHome: device.home } : {})}
+              {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
               scope={DEVICE_HOST_SCOPE}
               managedProjects={managedPaths}
               {...(props.deviceChats !== undefined ? { deviceChats: props.deviceChats } : {})}
               focusedProjectPath={focusedProjectPath}
               onFocusedProjectChange={setFocusedProjectPath}
+              {...(props.onOpenProject !== undefined
+                ? { onEnterProject: (path: string) => props.onOpenProject?.(path, device.deviceId) }
+                : {})}
+              onOpenUpdates={props.onOpenUpdates}
               connection={connection}
               connectionOpen={connectionOpen}
               deviceOnline={device.status === 'online'}

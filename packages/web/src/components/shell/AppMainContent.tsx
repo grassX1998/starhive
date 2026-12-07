@@ -13,7 +13,10 @@ import type { EditorGuard } from '../editor/EditorWorkspace'
 import { EmptyState } from '../EmptyState'
 import { ErrorBoundary } from '../ErrorBoundary'
 import { DeviceHostWorkspace } from '../hostAgent/DeviceHostWorkspace'
+import type { HostDeviceOperations } from '../hostAgent/HostOverviewPanel'
 import { ProjectWorkspace, type ProjectWorkspaceHandle } from '../project/ProjectWorkspace'
+import type { ProjectMark } from '../ProjectStatusDot'
+import { latestUpdateFor } from '../sidebar/SidebarDeviceMarker'
 
 const AgentConfigView = lazyWithRecovery(() =>
   import('../agent/AgentConfigView').then(module => ({ default: module.AgentConfigView })),
@@ -91,6 +94,19 @@ export interface AppMainContentProps {
   onOpenProjectFile?: (projectKey: string, filePath: string, line?: number) => void
   onActivateProject?: (key: string) => void
   onChatListChanged?: (deviceId: string) => void
+  now?: number
+  availableVersionFor?: (device: DeviceSummary) => string | undefined
+  projectMarks?: Record<string, ProjectMark[]>
+  hints?: readonly string[]
+  onOpenFolder?: (deviceId: string) => void
+  onDismissSuggestion?: (deviceId: string, path: string) => void
+  onStartTaskDraft?: (key: string) => void
+  onProjectMenu?: (event: ReactMouseEvent, key: string) => void
+  onDeviceInfo?: (deviceId: string) => void
+  onNewSession?: (deviceId: string) => void
+  onRunCommand?: (deviceId: string) => void
+  onActivateLoose?: (deviceId: string, session: SessionInfo) => void
+  onUnsupported?: (message: string) => void
   onReportChatTasks?: (
     deviceId: string,
     chatId: string,
@@ -202,6 +218,50 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
     return ws.devices.find(item => item.deviceId === targetId)
   })()
 
+  const activeDeviceOps: HostDeviceOperations | undefined = (() => {
+    if (activeDeviceTarget === undefined) return undefined
+    const devId = activeDeviceTarget.deviceId
+    const group = selectDeviceGroups(ws, devId)
+    const update = latestUpdateFor(state.updates, devId)
+    const ackedUpdate = update !== undefined && state.ackedUpdates.includes(update.updateId)
+    const rawAvailable = props.availableVersionFor?.(activeDeviceTarget)
+    const availableVersion =
+      update !== undefined &&
+      (update.status === 'succeeded'
+        ? update.to === rawAvailable
+        : update.status === 'pending' || update.status === 'running')
+        ? undefined
+        : rawAvailable
+    return {
+      connectionPhase: props.connectionPhase,
+      canWrite: props.canWrite,
+      now: props.now ?? Date.now(),
+      ...(availableVersion !== undefined ? { availableVersion } : {}),
+      ...(update !== undefined ? { update } : {}),
+      ackedUpdate,
+      gatewayUpdating: state.gatewayUpdating,
+      ...(props.projectMarks !== undefined ? { projectMarks: props.projectMarks } : {}),
+      suggestions: group.suggestions,
+      ...(props.hints !== undefined ? { dismissedHints: props.hints } : {}),
+      looseSessions: group.loose,
+      ...(props.onOpenFolder !== undefined ? { onOpenFolder: () => props.onOpenFolder?.(devId) } : {}),
+      onAddProject: path => props.onAddProject(devId, path),
+      ...(props.onDismissSuggestion !== undefined
+        ? { onDismissSuggestion: path => props.onDismissSuggestion?.(devId, path) }
+        : {}),
+      ...(props.onStartTaskDraft !== undefined ? { onStartTaskDraft: props.onStartTaskDraft } : {}),
+      ...(props.onProjectMenu !== undefined ? { onProjectMenu: props.onProjectMenu } : {}),
+      ...(props.onDeviceInfo !== undefined ? { onDeviceInfo: () => props.onDeviceInfo?.(devId) } : {}),
+      onDeviceUpdate: version => props.onDeviceUpdate(devId, version),
+      ...(props.onNewSession !== undefined ? { onNewSession: () => props.onNewSession?.(devId) } : {}),
+      ...(props.onRunCommand !== undefined ? { onRunCommand: () => props.onRunCommand?.(devId) } : {}),
+      ...(props.onActivateLoose !== undefined
+        ? { onActivateLoose: session => props.onActivateLoose?.(devId, session) }
+        : {}),
+      ...(props.onUnsupported !== undefined ? { onUnsupported: props.onUnsupported } : {}),
+    }
+  })()
+
   return (
     <main className="main">
       <div className="work">
@@ -230,6 +290,7 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                 {...(props.onArchiveChat !== undefined
                   ? { onArchiveProjectChat: props.onArchiveChat }
                   : {})}
+                {...(activeDeviceOps !== undefined ? { deviceOps: activeDeviceOps } : {})}
                 onOpenProject={(projectPath, nodeId) => {
                   const targetDeviceId = nodeId ?? activeDeviceTarget.deviceId
                   const targetKey = keyForProject({ deviceId: targetDeviceId, path: projectPath })

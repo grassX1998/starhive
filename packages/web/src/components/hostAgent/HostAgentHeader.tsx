@@ -1,13 +1,17 @@
-import type { HostAgentDeviceOverview } from '@starhive/protocol'
+import type { DeviceSummary, HostAgentDeviceOverview } from '@starhive/protocol'
 import type { ReactNode, Ref } from 'react'
 
+import { APP_UI, DEVICE_NEEDS_UPDATE_TEXT, PROJECT_UI, folderEntryUnavailableText } from '../../copy'
 import { Icon } from '../../icons'
 import { ClusterDevicesPopover } from './ClusterDevicesPopover'
+import type { HostDeviceOperations } from './HostOverviewPanel'
 import styles from './HostAgentView.module.css'
 
 export interface HostAgentHeaderProps {
   variant: 'column' | 'page'
   title: string
+  device?: DeviceSummary
+  deviceOps?: HostDeviceOperations
   sidebarVisible?: boolean
   onShowSidebar?: () => void
   isRunning: boolean
@@ -40,6 +44,8 @@ function formatCompactTokens(tokens: number): string {
 export function HostAgentHeader({
   variant,
   title,
+  device,
+  deviceOps,
   sidebarVisible,
   onShowSidebar,
   isRunning,
@@ -62,6 +68,23 @@ export function HostAgentHeader({
   onOpenProposals,
   onCompress,
 }: HostAgentHeaderProps): ReactNode {
+  const online = device?.status === 'online'
+  const folderReason =
+    device !== undefined && deviceOps !== undefined
+      ? folderEntryUnavailableText(device, deviceOps.connectionPhase)
+      : undefined
+  const handleOpenFolder = (): void => {
+    if (folderReason !== undefined && device !== undefined) {
+      deviceOps?.onUnsupported?.(
+        folderReason === DEVICE_NEEDS_UPDATE_TEXT
+          ? APP_UI.deviceOutdatedFolder(device.hostname)
+          : folderReason,
+      )
+      return
+    }
+    deviceOps?.onOpenFolder?.()
+  }
+
   return (
     <div
       className={`${styles.header} ${variant === 'column' && sidebarVisible !== false ? styles.headerColumn : ''}`}
@@ -87,6 +110,44 @@ export function HostAgentHeader({
 
       <div className={styles.headerActions}>
         <ClusterDevicesPopover devices={clusterDevices ?? []} />
+        {online &&
+        deviceOps?.availableVersion !== undefined &&
+        deviceOps.onDeviceUpdate !== undefined ? (
+          <button
+            type="button"
+            className={styles.menuTrigger}
+            title={`更新到 ${deviceOps.availableVersion}`}
+            aria-label={`更新到 ${deviceOps.availableVersion}`}
+            disabled={!deviceOps.canWrite || deviceOps.gatewayUpdating === true}
+            onClick={() => deviceOps.onDeviceUpdate?.(deviceOps.availableVersion!)}
+          >
+            <Icon name="up" />
+            <span>{deviceOps.availableVersion}</span>
+          </button>
+        ) : null}
+        {deviceOps?.onOpenFolder !== undefined ? (
+          <button
+            type="button"
+            className={styles.menuTrigger}
+            title={folderReason ?? PROJECT_UI.folderTooltip}
+            aria-label={`添加项目到 ${title}`}
+            disabled={!online}
+            onClick={handleOpenFolder}
+          >
+            <Icon name="plus" />
+          </button>
+        ) : null}
+        {deviceOps?.onDeviceInfo !== undefined ? (
+          <button
+            type="button"
+            className={styles.menuTrigger}
+            title="设备信息与运维"
+            aria-label={`查看 ${title} 设备信息`}
+            onClick={deviceOps.onDeviceInfo}
+          >
+            <Icon name="info" />
+          </button>
+        ) : null}
         <div className={styles.menuAnchor} ref={menuRef}>
         <button
           type="button"
@@ -161,6 +222,40 @@ export function HostAgentHeader({
                 {formatCompactTokens(estimatedTokens)} / {formatCompactTokens(hardBudgetTokens)}
               </span>
             </button>
+            {deviceOps !== undefined &&
+            (deviceOps.onNewSession !== undefined || deviceOps.onRunCommand !== undefined) ? (
+              <>
+                <div className={styles.popoverDivider} />
+                {deviceOps.onNewSession !== undefined ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={styles.popoverItem}
+                    disabled={!online || !deviceOps.canWrite}
+                    onClick={() => {
+                      onCloseMenu()
+                      deviceOps.onNewSession?.()
+                    }}
+                  >
+                    <span>新建独立终端…</span>
+                  </button>
+                ) : null}
+                {deviceOps.onRunCommand !== undefined ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={styles.popoverItem}
+                    disabled={!online || !deviceOps.canWrite}
+                    onClick={() => {
+                      onCloseMenu()
+                      deviceOps.onRunCommand?.()
+                    }}
+                  >
+                    <span>运行命令…</span>
+                  </button>
+                ) : null}
+              </>
+            ) : null}
           </div>
         ) : null}
         </div>
