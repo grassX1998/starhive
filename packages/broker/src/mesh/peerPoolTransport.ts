@@ -2,7 +2,7 @@ import type { X509Certificate } from 'node:crypto'
 import { Agent as HttpsAgent, request as httpsRequest, type AgentOptions } from 'node:https'
 import type { TLSSocket } from 'node:tls'
 
-import type { DeviceSummary } from '@starhive/protocol'
+import type { DeviceSummary, PeerDirectoryEntry } from '@starhive/protocol'
 
 import { extractDeviceIdFromCert, type DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 
@@ -96,6 +96,38 @@ export function createPeerHttpsAgent(
       return undefined
     },
   })
+}
+
+export function defaultResolveEndpoint(
+  entry: PeerDirectoryEntry,
+): { host: string; port: number } | null {
+  if (entry.peerPort <= 0) return null
+  if (entry.tailnetIp !== undefined && entry.tailnetIp.trim().length > 0) {
+    return { host: entry.tailnetIp.trim(), port: entry.peerPort }
+  }
+  return null
+}
+
+export function summaryFromEntry(entry: PeerDirectoryEntry, online: boolean): DeviceSummary {
+  return {
+    deviceId: entry.deviceId,
+    hostname: entry.hostname,
+    os: entry.os,
+    arch: entry.arch,
+    version: entry.version,
+    status: online ? 'online' : 'offline',
+    lastSeenAt: entry.lastSeenAt,
+    ...(entry.home !== undefined ? { home: entry.home } : {}),
+    ...(entry.caps.length > 0 ? { caps: [...entry.caps] } : {}),
+    ...(entry.tailnetIp !== undefined && entry.tailnetName !== undefined
+      ? { tailnet: { ip: entry.tailnetIp, name: entry.tailnetName } }
+      : {}),
+    ...(entry.peerPort > 0 ? { peerPort: entry.peerPort } : {}),
+    webEnabled: entry.webEnabled,
+    ...(entry.webBind !== undefined ? { webBind: entry.webBind } : {}),
+    ...(entry.webPort !== undefined ? { webPort: entry.webPort } : {}),
+    ...(online ? { linkMode: 'direct' as const } : {}),
+  }
 }
 
 const MAX_PEER_INFO_BYTES = 1024 * 1024

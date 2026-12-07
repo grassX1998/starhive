@@ -35,6 +35,7 @@ import { createChatLifecycleOps } from './chatLifecycleOps.js'
 import { createSubtaskOpHandlers, type SubtaskOpHandlers } from './subtasks.js'
 import { archiveTaskInternal } from './taskArchive.js'
 import { createTaskOpHandlers } from './tasks.js'
+import { createTaskWorkspaceOpHandlers } from './taskWorkspaceOps.js'
 import type { ChatManagerOpsContext, ChatRuntime } from './types.js'
 
 const SUBTASK_READ_ONLY_MESSAGE =
@@ -455,7 +456,7 @@ export function createChatOpDispatcher(
       archiveTask: input =>
         archiveTaskInternal({ ctx, closeChatInternal: lifecycleOps.closeChatInternal }, input),
     })
-  const taskHandlers = createTaskOpHandlers(ctx, input =>
+  const archiveTaskFn = (input: Parameters<typeof archiveTaskInternal>[1]) =>
     archiveTaskInternal(
       {
         ctx,
@@ -463,8 +464,9 @@ export function createChatOpDispatcher(
         archiveSubtaskLocal: subBody => subtaskHandlers.handleSubtaskArchive(subBody),
       },
       input,
-    ),
-  )
+    )
+  const taskHandlers = createTaskOpHandlers(ctx, archiveTaskFn)
+  const taskWorkspaceHandlers = createTaskWorkspaceOpHandlers(ctx, archiveTaskFn)
 
   const opTable: Record<string, (body: unknown) => Promise<unknown>> = {
     'chat.create': lifecycleOps.handleCreate,
@@ -496,6 +498,12 @@ export function createChatOpDispatcher(
     'task.create': body => taskHandlers.handleTaskCreate(body),
     'task.cancelSetup': body => taskHandlers.handleTaskCancelSetup(body),
     'task.archive': body => taskHandlers.handleTaskArchive(body),
+    'project.inspect': body => taskWorkspaceHandlers.handleProjectInspect(body),
+    'project.gitInit': body => taskWorkspaceHandlers.handleProjectGitInit(body),
+    'task.mergeLocal': body => taskWorkspaceHandlers.handleTaskMergeLocal(body),
+    'task.nonGitDiff': body => taskWorkspaceHandlers.handleTaskNonGitDiff(body),
+    'task.rollback': body => taskWorkspaceHandlers.handleTaskRollback(body),
+    'task.applyCopy': body => taskWorkspaceHandlers.handleTaskApplyCopy(body),
     'subtask.create': body => subtaskHandlers.handleSubtaskCreate(body),
     'subtask.dispatch': body => subtaskHandlers.handleSubtaskDispatch(body),
     'subtask.detail': body => subtaskHandlers.handleSubtaskDetail(body),

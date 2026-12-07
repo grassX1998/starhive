@@ -5,9 +5,11 @@ import { dirname, join } from 'node:path'
 import {
   CHAT_ENGINES,
   chatWorktreeSchema,
+  chatTaskWorkspaceSchema,
   isSystemEngine,
   linkedSubtaskRefSchema,
   parentTaskLinkSchema,
+  taskOrchestratorRefSchema,
   type ChatEngine,
   type LinkedSubtaskRef,
 } from '@starhive/protocol'
@@ -41,7 +43,10 @@ const BROKER_OWNED_META_FIELDS = [
   'archived',
   'archiveReason',
   'worktree',
+  'workspace',
   'parentTask',
+  'orchestrator',
+  'remoteIdempotencyKey',
   'kind',
   'projectPath',
   'configRev',
@@ -348,7 +353,15 @@ function normalizeMeta(value: unknown): ChatMeta | null {
     const parsedWorktree = chatWorktreeSchema.safeParse(record.worktree)
     if (parsedWorktree.success) meta.worktree = parsedWorktree.data
   }
-  if (record.archiveReason === 'merged' || record.archiveReason === 'abandoned') {
+  if (record.workspace !== undefined) {
+    const parsedWorkspace = chatTaskWorkspaceSchema.safeParse(record.workspace)
+    if (parsedWorkspace.success) meta.workspace = parsedWorkspace.data
+  }
+  if (
+    record.archiveReason === 'merged' ||
+    record.archiveReason === 'completed' ||
+    record.archiveReason === 'abandoned'
+  ) {
     meta.archiveReason = record.archiveReason
   }
   if (record.parentTask !== undefined) {
@@ -362,6 +375,13 @@ function normalizeMeta(value: unknown): ChatMeta | null {
       if (parsedItem.success) parsedSubtasks.push(parsedItem.data)
     }
     if (parsedSubtasks.length > 0) meta.subtasks = parsedSubtasks
+  }
+  if (record.orchestrator !== undefined) {
+    const parsedOrch = taskOrchestratorRefSchema.safeParse(record.orchestrator)
+    if (parsedOrch.success) meta.orchestrator = parsedOrch.data
+  }
+  if (typeof record.remoteIdempotencyKey === 'string' && record.remoteIdempotencyKey.length > 0) {
+    meta.remoteIdempotencyKey = record.remoteIdempotencyKey
   }
   if (typeof record.resumeId === 'string') meta.resumeId = record.resumeId
   if (typeof record.engineVersion === 'string') meta.engineVersion = record.engineVersion

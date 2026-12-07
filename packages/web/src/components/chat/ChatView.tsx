@@ -1,19 +1,16 @@
-import {
-  CHAT_CATALOG_FEATURES,
-  CHAT_ENGINE_MODES,
-  type ChatApprovalDecision,
-  type ChatAttachment,
-  type ChatCatalogFeature,
-  type ChatCatalogResponse,
-  type ChatEngine,
-  type ChatErrorKind,
-  type ChatMessageAction,
-  type ChatMode,
-  type ChatModelState,
-  type ChatSendV3Input,
+import type {
+  ChatApprovalDecision,
+  ChatAttachment,
+  ChatCatalogResponse,
+  ChatErrorKind,
+  ChatMessageAction,
+  ChatMode,
+  ChatModelState,
+  ChatSendV3Input,
 } from '@starhive/protocol'
-import { Suspense, useCallback, useState, type ReactNode } from 'react'
+import { Suspense, useCallback, useMemo, useState, type ReactNode } from 'react'
 
+import type { UnifiedChatController } from '../../chatCore'
 import { CHAT_UI, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
 import {
@@ -36,10 +33,18 @@ import type { CatalogSheetKind, ChangesDiffData } from './CatalogSheet'
 const CatalogSheet = lazyWithRecovery(() =>
   import('./CatalogSheet').then(module => ({ default: module.CatalogSheet })),
 )
+import { UnifiedChatSurface } from '../chatSurface'
 import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
 import { ChatInteractionDock } from './ChatInteractionDock'
 import type { PendingChatImage } from './chatImages'
 import { ChatViewBanners, chatErrorText, type ChatCatalogStatus } from './ChatViewBanners'
+import {
+  CLOSED_REPLAY_FEATURES,
+  buildFallbackChatController,
+  catalogFeatureSet,
+  resolveChatModes,
+} from './chatViewHelpers'
+import type { DelegationTaskTarget } from './DelegationToolCard'
 import { MessageList } from './MessageList'
 import type { PlanDecision } from './PlanCard'
 import type { ProposalDecision } from './ProposalCard'
@@ -48,28 +53,9 @@ import { useChatScrollWindow } from './useChatScrollWindow'
 
 export { chatErrorText, type ChatCatalogStatus }
 
-const KNOWN_CATALOG_FEATURES = new Set<string>(CHAT_CATALOG_FEATURES)
-const CLOSED_REPLAY_FEATURES: ReadonlySet<ChatCatalogFeature> = new Set([
-  'subagents',
-  'toolOutput',
-  'childHistory',
-  'reasoningEnd',
-  'compaction',
-])
-
-function catalogFeatureSet(
-  catalog: ChatCatalogResponse | null | undefined,
-  enabled: boolean,
-): ReadonlySet<ChatCatalogFeature> {
-  if (!enabled || catalog === null || catalog === undefined) return new Set()
-  return new Set(
-    catalog.features.filter((feature): feature is ChatCatalogFeature =>
-      KNOWN_CATALOG_FEATURES.has(feature),
-    ),
-  )
-}
-
 export interface ChatViewProps {
+  /** 公共会话控制器（由 ChatSession 传入；缺省时由 props 自动合成兜底对象）。 */
+  controller?: UnifiedChatController
   state: ChatState
   /** 当前会话/项目工作目录（缺省时取 `state.summary?.cwd`）。 */
   cwd?: string
@@ -154,6 +140,8 @@ export interface ChatViewProps {
   } | null
   onOpenChildSession?: (childRef: string, summary: string) => void
   onCloseChildSession?: () => void
+  onOpenTask?: (target: DelegationTaskTarget) => void
+  onOpenProject?: (projectPath: string, nodeId?: string) => void
   /** chat.v3：切换模型。 */
   onSetModel?: (patch: {
     model: string
@@ -255,25 +243,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
   const unsupportedPlan = !features.has('planReview') && allPlans.length > 0
   const expiredPlan = features.has('planReview') ? recentlyExpiredPlan(state) : undefined
   const busy = state.turnState === 'running'
-  const baseModes = CHAT_ENGINE_MODES[state.engine as ChatEngine]?.modes ?? []
-  const modes: readonly ChatMode[] =
-    state.engine === 'opencode'
-      ? (() => {
-          const catalogModes = new Set(
-            (props.catalog?.agents ?? [])
-              .map(agent => agent.mode)
-              .filter((mode): mode is ChatMode => mode !== undefined),
-          )
-          if (catalogModes.size > 0) {
-            const filtered = baseModes.filter(
-              mode => catalogModes.has(mode) || mode === state.mode,
-            )
-            if (filtered.length > 0) return filtered
-          }
-          if (state.mode === 'orchestrator') return baseModes
-          return baseModes.filter(mode => mode !== 'orchestrator')
-        })()
-      : baseModes
+  const modes = resolveChatModes(state, props.catalog)
   const empty = displayItems.length === 0
   const reconcile = props.connectionOpen && props.deviceOnline && !props.synced
   const catalogModel = props.catalog?.models.find(model => model.id === (state.model?.model ?? props.catalog?.current.model))
@@ -339,30 +309,25 @@ export function ChatView(props: ChatViewProps): ReactNode {
     }
   }
 
-  return (
-    <div className="chat-view">
-      <ChatViewBanners
-        connectionOpen={props.connectionOpen}
-        deviceOnline={props.deviceOnline}
-        reconcile={reconcile}
-        offline={offline}
-        {...(props.catalogStatus === undefined ? {} : { catalogStatus: props.catalogStatus })}
-        inChildView={inChildView}
-        {...(props.childView === null || props.childView === undefined
-          ? {}
-          : { childTitle: props.childView.title })}
-        {...(state.revert === undefined ? {} : { revert: state.revert })}
-        {...(visibleError === undefined ? {} : { error: visibleError })}
-        canRetryLast={canRetryLast}
-        onRetryLast={handleRetryLast}
-        onDismissError={() => {
-          if (errorKey !== undefined) setDismissedErrorKey(errorKey)
-        }}
-        {...(props.onCloseChildSession === undefined
-          ? {}
-          : { onCloseChildSession: props.onCloseChildSession })}
-        {...(props.onRevertClear === undefined ? {} : { onRevertClear: props.onRevertClear })}
-      />
+  const fallbackController = useMemo<UnifiedChatController>(
+    () =>
+      buildFallbackChatController({
+        state,
+        connectionOpen: props.connectionOpen,
+        deviceOnline: props.deviceOnline,
+        synced: props.synced,
+        reconnected: props.reconnected === true,
+        readOnly: props.subtaskReadOnly !== undefined,
+        hasMoreHistory: props.hasMoreHistory === true,
+        loadingOlderHistory: props.loadingOlderHistory === true,
+        ...(props.onLoadOlderHistory === undefined ? {} : { onLoadOlderHistory: props.onLoadOlderHistory }),
+      }),
+    [props.connectionOpen, props.deviceOnline, props.hasMoreHistory, props.loadingOlderHistory, props.onLoadOlderHistory, props.reconnected, props.subtaskReadOnly, props.synced, state],
+  )
+  const effectiveController = props.controller ?? fallbackController
+  const syncError = !inChildView ? effectiveController.error : undefined
+
+  const timelineNode = (
       <div className="cscroll-wrap">
         <div className="cscroll" ref={listRef} onScroll={handleScroll}>
           {inChildView && props.childView!.loading ? (
@@ -377,6 +342,20 @@ export function ChatView(props: ChatViewProps): ReactNode {
               {typeof props.childView!.error === 'string'
                 ? props.childView!.error
                 : CHAT_UI.childFailed}
+            </div>
+          ) : !inChildView && empty && syncError !== undefined ? (
+            <div className="cnotice error" role="status">
+              <span>{syncError.message}</span>
+              {syncError.retryable !== false && effectiveController.retrySync !== undefined ? (
+                <button
+                  type="button"
+                  className="btn sm"
+                  style={{ marginLeft: 8 }}
+                  onClick={effectiveController.retrySync}
+                >
+                  重试
+                </button>
+              ) : null}
             </div>
           ) : !inChildView && empty && reconcile ? (
             <div className="cthinking">
@@ -428,6 +407,10 @@ export function ChatView(props: ChatViewProps): ReactNode {
                   : {})}
                 {...(props.onOpenChildSession !== undefined
                   ? { onOpenChildSession: props.onOpenChildSession }
+                  : {})}
+                {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
+                {...(props.onOpenProject !== undefined
+                  ? { onOpenProject: props.onOpenProject }
                   : {})}
                 loadImage={props.loadImage}
                 {...(listV3 && props.loadBlob !== undefined ? { loadBlob: props.loadBlob } : {})}
@@ -491,7 +474,41 @@ export function ChatView(props: ChatViewProps): ReactNode {
           </button>
         ) : null}
       </div>
-      <ChatInteractionDock
+  )
+
+  return (
+    <UnifiedChatSurface
+      variant="workspace"
+      className="chat-view"
+      controller={effectiveController}
+      showBuiltInStatusBanner={false}
+      banners={
+        <ChatViewBanners
+          connectionOpen={props.connectionOpen}
+          deviceOnline={props.deviceOnline}
+          reconcile={reconcile && syncError === undefined}
+          offline={offline}
+          {...(props.catalogStatus === undefined ? {} : { catalogStatus: props.catalogStatus })}
+          inChildView={inChildView}
+          {...(props.childView === null || props.childView === undefined
+            ? {}
+            : { childTitle: props.childView.title })}
+          {...(state.revert === undefined ? {} : { revert: state.revert })}
+          {...(visibleError === undefined ? {} : { error: visibleError })}
+          canRetryLast={canRetryLast}
+          onRetryLast={handleRetryLast}
+          onDismissError={() => {
+            if (errorKey !== undefined) setDismissedErrorKey(errorKey)
+          }}
+          {...(props.onCloseChildSession === undefined
+            ? {}
+            : { onCloseChildSession: props.onCloseChildSession })}
+          {...(props.onRevertClear === undefined ? {} : { onRevertClear: props.onRevertClear })}
+        />
+      }
+      timeline={timelineNode}
+      interactionDock={
+        <ChatInteractionDock
         visible={!inChildView}
         engine={state.engine}
         v3={v3}
@@ -545,83 +562,83 @@ export function ChatView(props: ChatViewProps): ReactNode {
         {...(props.onDecidePlan === undefined ? {} : { onDecidePlan: props.onDecidePlan })}
         onDecide={props.onDecide}
         onOpenDiff={props.onOpenDiff}
-      />
-      {props.subtaskReadOnly !== undefined ? (
-        <div className="subtask-ro-bar" role="status" aria-label="严格只读跨项目 Subtask">
-          <Icon name="worktree" />
-          <div className="subtask-ro-copy">
-            <strong>严格只读 Subtask（由 {props.subtaskReadOnly.parentProjectName} 托管）</strong>
-            <span className="muted small">
-              仅用于追踪进展与审阅变更；如需调整，请回到父 Task 对话下达指令。
-            </span>
+      />}
+      footer={
+        props.subtaskReadOnly !== undefined ? (
+          <div className="subtask-ro-bar" role="status" aria-label="严格只读跨项目 Subtask">
+            <Icon name="worktree" />
+            <div className="subtask-ro-copy">
+              <strong>严格只读 Subtask（由 {props.subtaskReadOnly.parentProjectName} 托管）</strong>
+              <span className="muted small">
+                仅用于追踪进展与审阅变更；如需调整，请回到父 Task 对话下达指令。
+              </span>
+            </div>
+            {props.subtaskReadOnly.onOpenParent !== undefined ? (
+              <button type="button" className="btn sm" onClick={props.subtaskReadOnly.onOpenParent}>
+                返回父 Task
+              </button>
+            ) : null}
           </div>
-          {props.subtaskReadOnly.onOpenParent !== undefined ? (
-            <button
-              type="button"
-              className="btn sm"
-              onClick={props.subtaskReadOnly.onOpenParent}
-            >
-              返回父 Task
-            </button>
-          ) : null}
-        </div>
-      ) : (
-        <ChatComposer
-          engine={state.engine}
-          mode={state.mode}
-          modes={modes}
-          busy={busy}
-          connectionOpen={props.connectionOpen}
-          deviceOnline={props.deviceOnline}
-          readonly={inChildView}
-          {...(inChildView ? {} : { draftKey: `${state.deviceId}:${state.chatId}` })}
-          {...(props.prefill === undefined ? {} : { prefill: props.prefill })}
-          {...(props.compacting === undefined ? {} : { compacting: props.compacting })}
-          {...(props.onCompact === undefined ? {} : { onCompact: props.onCompact })}
-          attachments={props.attachments}
-          onAttach={props.onAttach}
-          onRemoveAttachment={props.onRemoveAttachment}
-          images={props.images}
-          onPasteImages={props.onPasteImages}
-          onRemoveImage={props.onRemoveImage}
-          onSend={handleSend}
-          {...(props.onSendV3 === undefined ? {} : { onSendV3: handleSendV3 })}
-          onInterrupt={props.onInterrupt}
-          onSetMode={props.onSetMode}
-          features={features}
-          {...(props.catalog === undefined ? {} : { catalog: props.catalog })}
-          {...(modelState === undefined ? {} : { model: modelState })}
-          {...(props.mentionFiles === undefined ? {} : { mentionFiles: props.mentionFiles })}
-          allowRuntimeMode={v3}
-          {...(state.queue === undefined ? {} : { queue: state.queue })}
-          {...(props.onQueueEdit === undefined ? {} : { onQueueEdit: props.onQueueEdit })}
-          {...(props.onSetModel === undefined ? {} : { onSetModel: props.onSetModel })}
-          {...(modelLabel === undefined ? {} : { modelLabel })}
-          {...(features.has('usage') && state.usage !== undefined ? { usage: state.usage } : {})}
-          {...(contextLimit === undefined ? {} : { contextLimit })}
-          {...(sheetKinds.length > 0
-            ? {
-                onOpenSheet: (kind: CatalogSheetKind) => setSheet(kind),
-                sheetKinds,
-              }
-            : {})}
-        />
-      )}
-      {props.catalog !== null && props.catalog !== undefined && activeSheet !== null ? (
-        <Suspense fallback={null}>
-          <CatalogSheet
-            kind={activeSheet}
-            catalog={props.catalog}
+        ) : (
+          <ChatComposer
+            engine={state.engine}
+            mode={state.mode}
+            modes={modes}
+            busy={busy}
+            connectionOpen={props.connectionOpen}
+            deviceOnline={props.deviceOnline}
+            readonly={inChildView}
+            {...(inChildView ? {} : { draftKey: `${state.deviceId}:${state.chatId}` })}
+            {...(props.prefill === undefined ? {} : { prefill: props.prefill })}
+            {...(props.compacting === undefined ? {} : { compacting: props.compacting })}
+            {...(props.onCompact === undefined ? {} : { onCompact: props.onCompact })}
+            attachments={props.attachments}
+            onAttach={props.onAttach}
+            onRemoveAttachment={props.onRemoveAttachment}
+            images={props.images}
+            onPasteImages={props.onPasteImages}
+            onRemoveImage={props.onRemoveImage}
+            onSend={handleSend}
+            {...(props.onSendV3 === undefined ? {} : { onSendV3: handleSendV3 })}
+            onInterrupt={props.onInterrupt}
+            onSetMode={props.onSetMode}
             features={features}
-            {...(props.onMcpAction === undefined ? {} : { onMcpAction: props.onMcpAction })}
-            {...(props.changesScope === undefined ? {} : { changesScope: props.changesScope })}
-            {...(props.changesDiff === undefined ? {} : { changesDiff: props.changesDiff })}
-            {...(props.onChangesScope === undefined ? {} : { onChangesScope: props.onChangesScope })}
-            {...(props.onExport === undefined ? {} : { onExport: props.onExport })}
-            onClose={() => setSheet(null)}
+            {...(props.catalog === undefined ? {} : { catalog: props.catalog })}
+            {...(modelState === undefined ? {} : { model: modelState })}
+            {...(props.mentionFiles === undefined ? {} : { mentionFiles: props.mentionFiles })}
+            allowRuntimeMode={v3}
+            {...(state.queue === undefined ? {} : { queue: state.queue })}
+            {...(props.onQueueEdit === undefined ? {} : { onQueueEdit: props.onQueueEdit })}
+            {...(props.onSetModel === undefined ? {} : { onSetModel: props.onSetModel })}
+            {...(modelLabel === undefined ? {} : { modelLabel })}
+            {...(features.has('usage') && state.usage !== undefined ? { usage: state.usage } : {})}
+            {...(contextLimit === undefined ? {} : { contextLimit })}
+            {...(sheetKinds.length > 0
+              ? {
+                  onOpenSheet: (kind: CatalogSheetKind) => setSheet(kind),
+                  sheetKinds,
+                }
+              : {})}
           />
-        </Suspense>
-      ) : null}
-    </div>
+        )
+      }
+      overlays={
+        props.catalog !== null && props.catalog !== undefined && activeSheet !== null ? (
+          <Suspense fallback={null}>
+            <CatalogSheet
+              kind={activeSheet}
+              catalog={props.catalog}
+              features={features}
+              {...(props.onMcpAction === undefined ? {} : { onMcpAction: props.onMcpAction })}
+              {...(props.changesScope === undefined ? {} : { changesScope: props.changesScope })}
+              {...(props.changesDiff === undefined ? {} : { changesDiff: props.changesDiff })}
+              {...(props.onChangesScope === undefined ? {} : { onChangesScope: props.onChangesScope })}
+              {...(props.onExport === undefined ? {} : { onExport: props.onExport })}
+              onClose={() => setSheet(null)}
+            />
+          </Suspense>
+        ) : null
+      }
+    />
   )
 }

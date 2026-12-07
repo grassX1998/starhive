@@ -26,6 +26,10 @@ import {
   type TaskRef,
 } from './chatSchemas/primitives.js'
 import { taskArchiveResponseSchema, taskCreateWorktreeSchema, type TaskArchiveResponse } from './task.js'
+import {
+  chatTaskWorkspaceSchema,
+  taskCreateWorkspaceModeSchema,
+} from './taskWorkspacePrimitives.js'
 
 export {
   linkedSubtaskRefSchema,
@@ -112,6 +116,9 @@ export const subtaskCreateBodyObjectSchema = z
     baseRef: nonEmptyStringSchema.optional(),
     branch: nonEmptyStringSchema.optional(),
     fetchRemote: z.boolean().optional(),
+    workspaceMode: taskCreateWorkspaceModeSchema.optional(),
+    readonly: z.boolean().optional(),
+    allowSharedInplace: z.boolean().optional(),
     title: nonEmptyStringSchema.max(200),
     goal: z.string().min(1).max(2000),
     prompt: z.string().min(1).max(MAX_CHAT_TEXT_CHARS),
@@ -133,7 +140,8 @@ export const subtaskCreateResponseSchema = z
   .object({
     linkId: opaqueIdSchema,
     chatId: chatIdSchema,
-    worktree: taskCreateWorktreeSchema,
+    worktree: taskCreateWorktreeSchema.optional(),
+    workspace: chatTaskWorkspaceSchema.optional(),
     title: z.string().max(200).optional(),
     reused: z.boolean(),
   })

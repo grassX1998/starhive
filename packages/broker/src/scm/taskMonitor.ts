@@ -43,6 +43,7 @@ export interface TaskMonitor {
   checkRemoteMerged(meta: ChatMeta): Promise<RemoteMergeStatus | null>
   triggerForRepo(repoRoot: string): void
   triggerForChat(chatId: string): void
+  scheduleRefresh(chatId: string, delayMs: number): void
   triggerAll(): void
 }
 
@@ -113,8 +114,17 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
 
   const entries = new Map<string, PollEntry>()
   const inFlight = new Map<string, Promise<TaskRefreshRemoteResponse>>()
+  const scheduledRefreshes = new Map<string, ReturnType<typeof setTimeout>>()
   let timer: ReturnType<typeof setInterval> | null = null
   let polling = false
+
+  function clearScheduledRefresh(chatId: string): void {
+    const existing = scheduledRefreshes.get(chatId)
+    if (existing !== undefined) {
+      clearTimeout(existing)
+      scheduledRefreshes.delete(chatId)
+    }
+  }
 
   async function resolveLocalHeadSha(
     ctx: ResolvedTaskRemoteContext,
@@ -129,13 +139,16 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
         baseRef: ctx.baseBranch,
       })
       .catch(() => null)
-    return check?.headSha ?? undefined
+    // 刚切分支且尚无新提交时 headSha 等于基线 commit，不传给无 PR 的 CI 轮询以避免误报历史基线 CI 失败
+    if (check === null || check.headSha === null || !check.hasCommits) return undefined
+    return check.headSha
   }
 
   async function pollMeta(
     meta: ChatMeta,
     opts: { force?: boolean; respectConfigDisabled?: boolean },
   ): Promise<TaskRefreshRemoteResponse | null> {
+    clearScheduledRefresh(meta.chatId)
     const ctx = await deps.scm.resolveTaskRemote(meta)
     if (ctx === null) {
       if (opts.force === true) {
@@ -253,7 +266,10 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
       )
       const activeIds = new Set(activeTasks.map(item => item.chatId))
       for (const id of entries.keys()) {
-        if (!activeIds.has(id)) entries.delete(id)
+        if (!activeIds.has(id)) {
+          entries.delete(id)
+          clearScheduledRefresh(id)
+        }
       }
 
       const nowMs = now().getTime()
@@ -349,7 +365,25 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
   }
 
   function triggerForChat(chatId: string): void {
+    clearScheduledRefresh(chatId)
     void refreshTask(chatId, { force: true }).catch(() => undefined)
+  }
+
+  function scheduleRefresh(chatId: string, delayMs: number): void {
+    clearScheduledRefresh(chatId)
+    const entry = entries.get(chatId)
+    const nowMs = now().getTime()
+    if (entry?.status?.rateLimitedUntil !== undefined) {
+      const untilMs = Date.parse(entry.status.rateLimitedUntil)
+      if (Number.isFinite(untilMs) && untilMs > nowMs) return
+    }
+    const clampedDelayMs = Math.max(20, Math.min(60_000, Math.trunc(delayMs)))
+    const handle = setTimeout(() => {
+      scheduledRefreshes.delete(chatId)
+      triggerForChat(chatId)
+    }, clampedDelayMs)
+    handle.unref?.()
+    scheduledRefreshes.set(chatId, handle)
   }
 
   function triggerForRepo(repoRoot: string): void {
@@ -392,6 +426,10 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
       clearInterval(timer)
       timer = null
     }
+    for (const handle of scheduledRefreshes.values()) {
+      clearTimeout(handle)
+    }
+    scheduledRefreshes.clear()
   }
 
   return {
@@ -403,6 +441,7 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
     checkRemoteMerged,
     triggerForRepo,
     triggerForChat,
+    scheduleRefresh,
     triggerAll,
   }
 }

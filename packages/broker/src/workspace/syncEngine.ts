@@ -5,6 +5,7 @@ import {
   workspaceSyncMessageSchema,
   type Ns2BucketName,
   type Ns2Entry,
+  type SignedPeerPresence,
   type SyncNamespace,
   type WorkspaceDelta,
   type WorkspaceSnapshot,
@@ -17,6 +18,8 @@ export interface SyncTransport {
   listOnlinePeers(): string[]
   send(peerId: string, message: WorkspaceSyncMessage): void | Promise<void>
   disconnectPeer(peerId: string, reason: string): void
+  /** 可选：返回已建连对端在握手头协商出的特性集合，用于兼容旧版严格枚举 NS4 校验节点。 */
+  getPeerFeatures?(peerId: string): ReadonlySet<string> | undefined
 }
 
 export interface SyncEngineCallbacks {
@@ -83,17 +86,62 @@ export class WorkspaceSyncEngine {
     await this.transport.send(peerId, this.buildHello())
   }
 
+  /**
+   * 兼容存量严格校验 `z.enum(BROKER_FEATURES)` 的旧版节点（未声明 `tasks.v2`）：
+   * 仅当对端声明的特性集合已知、缺少 `tasks.v2`，且 NS4 presence 含对端未声明特性时返回 false，
+   * 避免发送该 NS4 触发旧端 `1002 BAD_REQUEST` 断链死循环。
+   */
+  private isNs4CompatibleWithPeer(peerId: string, presence: SignedPeerPresence): boolean {
+    const peerFeatures = this.transport.getPeerFeatures?.(peerId)
+    if (peerFeatures === undefined || peerFeatures.size === 0) return true
+    if (peerFeatures.has('tasks.v2')) return true
+    return presence.data.features.every(feature => peerFeatures.has(feature))
+  }
+
+  private filterDeltaForPeer(peerId: string, delta: WorkspaceDelta): WorkspaceDelta | null {
+    if (delta.ns4 === undefined) return delta
+    const compatibleNs4 = delta.ns4.filter(item => this.isNs4CompatibleWithPeer(peerId, item))
+    if (compatibleNs4.length === delta.ns4.length) return delta
+    const { ns4: _dropped, ...rest } = delta
+    const next: WorkspaceDelta =
+      compatibleNs4.length > 0 ? { ...rest, ns4: compatibleNs4 } : rest
+    if (
+      next.ns1 === undefined &&
+      next.ns2 === undefined &&
+      next.ns3 === undefined &&
+      next.ns4 === undefined
+    ) {
+      return null
+    }
+    return next
+  }
+
+  private filterSnapshotForPeer(peerId: string, snapshot: WorkspaceSnapshot): WorkspaceSnapshot {
+    const peerFeatures = this.transport.getPeerFeatures?.(peerId)
+    if (peerFeatures === undefined || peerFeatures.size === 0 || peerFeatures.has('tasks.v2')) {
+      return snapshot
+    }
+    const filteredNs4: Record<string, SignedPeerPresence> = {}
+    for (const [deviceId, presence] of Object.entries(snapshot.ns4)) {
+      if (this.isNs4CompatibleWithPeer(peerId, presence)) {
+        filteredNs4[deviceId] = presence
+      }
+    }
+    return { ...snapshot, ns4: filteredNs4 }
+  }
+
   /** 本地产生新变更后触发 Eager Push，推送给当前所有在线直连 Peer。 */
   async broadcastLocalDelta(delta: WorkspaceDelta): Promise<void> {
     const peers = this.transport.listOnlinePeers()
-    const msg: WorkspaceSyncMessage = {
-      type: 'sync.delta',
-      workspaceId: this.store.workspaceId,
-      delta,
-    }
     for (const peerId of peers) {
       if (this.store.isRevoked(peerId)) continue
-      await this.transport.send(peerId, msg)
+      const filtered = this.filterDeltaForPeer(peerId, delta)
+      if (filtered === null) continue
+      await this.transport.send(peerId, {
+        type: 'sync.delta',
+        workspaceId: this.store.workspaceId,
+        delta: filtered,
+      })
     }
   }
 
@@ -161,7 +209,7 @@ export class WorkspaceSyncEngine {
         await this.transport.send(fromPeerId, {
           type: 'sync.snapshotRes',
           workspaceId: this.store.workspaceId,
-          snapshot: this.store.getSnapshot(),
+          snapshot: this.filterSnapshotForPeer(fromPeerId, this.store.getSnapshot()),
         })
         return
       case 'sync.snapshotRes':
@@ -269,6 +317,15 @@ export class WorkspaceSyncEngine {
     buckets?: readonly Ns2BucketName[],
   ): Promise<void> {
     const index = this.store.getKeyIndex(namespace, buckets)
+    if (namespace === 'ns4') {
+      const ns4Map = this.store.getSnapshot().ns4
+      for (const key of Object.keys(index)) {
+        const presence = ns4Map[key]
+        if (presence !== undefined && !this.isNs4CompatibleWithPeer(fromPeerId, presence)) {
+          delete index[key]
+        }
+      }
+    }
     await this.transport.send(fromPeerId, {
       type: 'sync.keyIndexRes',
       workspaceId: this.store.workspaceId,
@@ -313,12 +370,17 @@ export class WorkspaceSyncEngine {
 
     // 双向收敛：把本机更新的条目主动推给对端（仅在对方非超长离线态时）。
     if (pushToRemote.length > 0 && !this.stalePeers.has(fromPeerId)) {
-      const delta = this.store.exportEntriesByKeys(namespace, pushToRemote)
-      await this.transport.send(fromPeerId, {
-        type: 'sync.delta',
-        workspaceId: this.store.workspaceId,
-        delta,
-      })
+      const delta = this.filterDeltaForPeer(
+        fromPeerId,
+        this.store.exportEntriesByKeys(namespace, pushToRemote),
+      )
+      if (delta !== null) {
+        await this.transport.send(fromPeerId, {
+          type: 'sync.delta',
+          workspaceId: this.store.workspaceId,
+          delta,
+        })
+      }
     }
   }
 
@@ -327,7 +389,8 @@ export class WorkspaceSyncEngine {
     namespace: SyncNamespace,
     keys: readonly string[],
   ): Promise<void> {
-    const delta = this.store.exportEntriesByKeys(namespace, keys)
+    const raw = this.store.exportEntriesByKeys(namespace, keys)
+    const delta = this.filterDeltaForPeer(fromPeerId, raw) ?? {}
     await this.transport.send(fromPeerId, {
       type: 'sync.getEntriesRes',
       workspaceId: this.store.workspaceId,
@@ -527,15 +590,16 @@ export class WorkspaceSyncEngine {
     sourcePeerId: string,
     delta: WorkspaceDelta,
   ): Promise<void> {
-    const msg: WorkspaceSyncMessage = {
-      type: 'sync.delta',
-      workspaceId: this.store.workspaceId,
-      delta,
-    }
     for (const peerId of this.transport.listOnlinePeers()) {
       if (peerId === sourcePeerId) continue
       if (this.store.isRevoked(peerId)) continue
-      await this.transport.send(peerId, msg)
+      const filtered = this.filterDeltaForPeer(peerId, delta)
+      if (filtered === null) continue
+      await this.transport.send(peerId, {
+        type: 'sync.delta',
+        workspaceId: this.store.workspaceId,
+        delta: filtered,
+      })
     }
   }
 }

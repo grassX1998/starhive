@@ -307,6 +307,20 @@ jobs:
           cp scripts/install-desktop-mac.sh dist/desktop-mac/install-desktop-mac.sh
           chmod +x dist/desktop-mac/install-desktop-mac.sh
 
+      - name: Sign macOS desktop update metadata (Ed25519)
+        env:
+          STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}
+        shell: bash
+        run: |
+          if [ -z "$STARHIVE_RELEASE_SIGNING_KEY" ]; then
+            echo "Missing repository secret STARHIVE_RELEASE_SIGNING_KEY" >&2
+            exit 1
+          fi
+          node scripts/sign-desktop-metadata.mjs \
+            --dir dist/desktop-mac \
+            --file latest-mac.yml \
+            --write-pub-key
+
       - name: Upload macOS Desktop artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -372,6 +386,19 @@ jobs:
             $argsList += "--unsigned"
           }
           node @argsList
+
+      - name: Sign Windows desktop update metadata (Ed25519)
+        env:
+          STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}
+        shell: pwsh
+        run: |
+          if (-not $env:STARHIVE_RELEASE_SIGNING_KEY) {
+            throw "Missing repository secret STARHIVE_RELEASE_SIGNING_KEY"
+          }
+          node scripts/sign-desktop-metadata.mjs `
+            --dir dist/desktop-win-x64 `
+            --file latest.yml `
+            --write-pub-key
 
       - name: Upload Windows Desktop artifacts
         uses: actions/upload-artifact@v4

@@ -13,6 +13,7 @@ import {
 } from '@starhive/protocol'
 import type { WebSocket } from 'ws'
 
+import { DEFAULT_HOST_ABORT_GRACE_MS, DEFAULT_HOST_STOP_DRAIN_MS } from '../hostAgent/recovery.js'
 import type { Logger } from '../log.js'
 import type { LocalControlServer } from '../mesh/controlSocket.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
@@ -161,8 +162,14 @@ export function startBrokerBackgroundServices(
   void services.subtaskIpc?.start().catch(error => {
     logger.warn(`subtask IPC start failed: ${(error as Error).message}`)
   })
-  void services.chat?.start().catch(error => {
-    logger.warn(`chat manager start failed: ${(error as Error).message}`)
+  const chatStart =
+    services.chat !== null
+      ? services.chat.start().catch(error => {
+          logger.warn(`chat manager start failed: ${(error as Error).message}`)
+        })
+      : Promise.resolve()
+  void chatStart.finally(() => {
+    services.hostAgent?.start()
   })
   if (tmuxManaged) void tmuxProbe.probe()
 }
@@ -189,8 +196,19 @@ export async function stopBrokerRuntime(ctx: StopBrokerRuntimeContext): Promise<
   s.systemEngines?.stop()
   s.engineLogin.stopAll()
   s.authProbe?.stop()
-  await s.cron?.stop().catch(() => undefined)
-  s.hostAgent?.stop()
+  s.hostAgent?.beginDrain('broker_restarting')
+  await Promise.all([
+    s.cron?.stop().catch(() => undefined),
+    s.hostAgent
+      ?.drainAndStop({
+        timeoutMs: DEFAULT_HOST_STOP_DRAIN_MS,
+        abortGraceMs: DEFAULT_HOST_ABORT_GRACE_MS,
+        reason: 'broker_restarting',
+      })
+      .catch(error => {
+        logger.warn(`host agent drain failed: ${(error as Error).message}`)
+      }),
+  ])
   s.taskMonitor?.stop()
   await s.taskBridge?.stop().catch(error => {
     logger.warn(`task bridge stop failed: ${(error as Error).message}`)

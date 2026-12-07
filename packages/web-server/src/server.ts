@@ -406,6 +406,8 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         router: deps.router,
         uiHub: deps.uiHub,
         ...(effectiveWorkspaceInfo !== undefined ? { workspaceInfo: effectiveWorkspaceInfo } : {}),
+        requireWorkspaceWrite: deps.getWorkspaceInfo !== undefined || deps.zeroHubControl !== undefined,
+        ...(deps.zeroHubControl !== undefined ? { controller: deps.zeroHubControl } : {}),
       })
     ) {
       return

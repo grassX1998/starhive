@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import {
   DEFAULT_GITHUB_API_BASE_URL,
   DEFAULT_GITHUB_RELEASE_REPO,
@@ -8,7 +10,10 @@ import {
   type UpdateAvailable,
 } from '@starhive/protocol'
 
-import { fetchBrokerReleaseHttp } from './httpClient.js'
+import { fetchBrokerReleaseHttp, type ResolvedProxyRoute } from './httpClient.js'
+
+export const DEFAULT_GITHUB_RELEASES_TIMEOUT_MS = 25_000
+export const DEFAULT_GITHUB_RELEASES_MAX_RETRIES = 2
 
 const ASSET_PATTERN =
   /^starhive-(gateway|broker|runtime|launcher)-(.+)-(linux-x64|darwin-arm64|darwin-x64|win32-x64|any)\.(tgz|manifest\.json|manifest\.sig)$/
@@ -201,6 +206,24 @@ export function parseGitHubReleasesList(
   return parsed
 }
 
+export function sourceCacheFingerprint(src: StoredReleaseSource): string {
+  const tokenDigest =
+    src.token !== undefined && src.token.trim() !== ''
+      ? createHash('sha256').update(src.token.trim()).digest('hex')
+      : ''
+  return JSON.stringify([src.repo, src.apiBaseUrl, src.includePrerelease, tokenDigest])
+}
+
+export function collectReleaseAssetKeys(releases: readonly CachedGitHubRelease[]): Set<string> {
+  const keys = new Set<string>()
+  for (const rel of releases) {
+    for (const asset of rel.assets) {
+      keys.add(`${asset.kind}:${asset.platform}:${asset.version}`)
+    }
+  }
+  return keys
+}
+
 export function hasIncompleteAssetApiUrls(releases: readonly CachedGitHubRelease[]): boolean {
   return releases.some(rel =>
     rel.assets.some(
@@ -216,8 +239,12 @@ export async function fetchGitHubReleasesRaw(input: {
   source: StoredReleaseSource
   etag?: string
   fetchImpl?: typeof fetch
-}): Promise<{ status: number; etag?: string; rawList?: unknown }> {
+  timeoutMs?: number
+  maxRetries?: number
+}): Promise<{ status: number; etag?: string; rawList?: unknown; route?: ResolvedProxyRoute }> {
   const { source, etag: ifNoneMatch, fetchImpl } = input
+  const timeoutMs = input.timeoutMs ?? DEFAULT_GITHUB_RELEASES_TIMEOUT_MS
+  const maxRetries = input.maxRetries ?? DEFAULT_GITHUB_RELEASES_MAX_RETRIES
   const base = source.apiBaseUrl.replace(/\/+$/, '')
   const url = `${base}/repos/${source.repo}/releases?per_page=15`
   const headers: Record<string, string> = {
@@ -231,7 +258,7 @@ export async function fetchGitHubReleasesRaw(input: {
     headers['if-none-match'] = ifNoneMatch
   }
   if (fetchImpl !== undefined) {
-    const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(15_000) })
+    const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timeoutMs) })
     const nextEtag = res.headers.get('etag') ?? undefined
     const rawList =
       res.status >= 200 && res.status < 300 ? ((await res.json()) as unknown) : undefined
@@ -244,8 +271,9 @@ export async function fetchGitHubReleasesRaw(input: {
   const res = await fetchBrokerReleaseHttp({
     url,
     headers,
-    timeoutMs: 15_000,
+    timeoutMs,
     maxBytes: 16 * 1024 * 1024,
+    maxRetries,
     ...(source.proxyUrl !== undefined && source.proxyUrl !== '' ? { proxyUrl: source.proxyUrl } : {}),
   })
   const rawList =
@@ -256,6 +284,7 @@ export async function fetchGitHubReleasesRaw(input: {
     status: res.status,
     ...(res.headers.etag !== undefined ? { etag: res.headers.etag } : {}),
     ...(rawList !== undefined ? { rawList } : {}),
+    route: res.route,
   }
 }
 

@@ -46,4 +46,30 @@ describe('BrokerDirectReleaseService NS2 authoritative clearing', () => {
     expect(svc2.getState().source.hasToken).toBe(false)
     expect(svc2.getDirectToken()).toBeUndefined()
   })
+
+  it('records Chinese diagnostic error with route hint and secret redaction on sync timeout', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-rel-diag-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+
+    const svc = new BrokerDirectReleaseService({
+      root,
+      fetchImpl: async () => {
+        const err = new Error('The operation timed out after 25000ms')
+        err.name = 'TimeoutError'
+        throw err
+      },
+    })
+    await svc.updateSource({
+      token: 'ghp_super_secret_token_999',
+      proxyUrl: 'socks5://alice:MyProxyPass88@127.0.0.1:7891',
+    })
+
+    const res = await svc.sync({ force: true })
+    expect(res.importedCount).toBe(0)
+    expect(res.state.syncing).toBe(false)
+    expect(res.state.lastError).toContain('请求 GitHub 发布源超时')
+    expect(res.state.lastError).toContain('发布源代理 socks5://127.0.0.1:7891')
+    expect(res.state.lastError).not.toContain('ghp_super_secret_token_999')
+    expect(res.state.lastError).not.toContain('MyProxyPass88')
+  })
 })

@@ -1,0 +1,400 @@
+import {
+  hasHostAgentRemoteV1,
+  isHostAgentRemoteWriteOp,
+  TASK_CONFIRMATION_CATEGORIES,
+  type EngineName,
+  type HostAgentRemoteBoardResponse,
+  type HostAgentRemoteDelegateResponse,
+  type HostAgentRemoteTaskConfirmationResponse,
+  type HostAgentRemoteTaskCreateResponse,
+  type HostAgentRemoteTaskDetailResponse,
+  type HostAgentRemoteTaskOkResponse,
+  type HostAgentScope,
+  type HostAgentStateBoard,
+  type TaskConfirmationCategory,
+} from '@starhive/protocol'
+
+import { listChatMetas, patchChatMeta, readChatMeta } from '../chat/log.js'
+import { BrokerRequestError } from '../shared/errors.js'
+import { KeyedLock } from '../shared/keyedLock.js'
+import type { TaskConfirmationStore } from './confirmationStore.js'
+import type { HostOwnerGuard } from './ownerGuard.js'
+import { normalizeProjectPath } from './store.js'
+import type { HostTaskBridge } from './taskBridge.js'
+import type { HostAgentRpcCallerContext } from './types.js'
+
+const MAX_REMOTE_DELEGATION_DEPTH = 1
+const VALID_CONF_CATEGORIES = new Set<string>(TASK_CONFIRMATION_CATEGORIES)
+
+export interface HostRemoteRpcDeps {
+  brokerRoot: string
+  selfDeviceId: string
+  hostname: string
+  taskBridge: HostTaskBridge
+  confirmations: TaskConfirmationStore
+  ownerGuard: HostOwnerGuard
+  listManagedProjects: () => string[]
+  delegateLocalHost: (
+    scope: HostAgentScope,
+    instruction: string,
+    opts: { delegatedFromDeviceId: string; delegationChain: string[] },
+  ) => Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }>
+  onBoardMutated?: (projectPath?: string) => void
+  now?: () => Date
+}
+
+function assertTrustedPeerForWrite(caller: HostAgentRpcCallerContext | undefined, op: string): string {
+  const peer = caller?.peer
+  if (peer === undefined) {
+    throw new BrokerRequestError('UNAUTHORIZED', `拒绝执行 ${op}：缺少可信 mTLS 调用方身份`)
+  }
+  if (peer.role === 'revoked' || peer.role === 'unknown') {
+    throw new BrokerRequestError('UNAUTHORIZED', `拒绝执行 ${op}：调用方设备已吊销或未授权`)
+  }
+  if (peer.role !== 'root' && peer.role !== 'trusted') {
+    throw new BrokerRequestError(
+      'UNAUTHORIZED',
+      `权限拒绝：节点 "${peer.deviceId}" 角色为 "${peer.role}"，仅 root / trusted 节点允许发起跨设备写操作（FORBIDDEN_UNTRUSTED_PEER）`,
+    )
+  }
+  return peer.deviceId
+}
+
+function assertAuthorizedPeerForRead(caller: HostAgentRpcCallerContext | undefined, op: string): string {
+  const peer = caller?.peer
+  if (peer === undefined) {
+    throw new BrokerRequestError('UNAUTHORIZED', `拒绝执行 ${op}：缺少可信 mTLS 调用方身份`)
+  }
+  if (peer.role === 'revoked' || peer.role === 'unknown') {
+    throw new BrokerRequestError('UNAUTHORIZED', `拒绝执行 ${op}：调用方设备已吊销或未授权`)
+  }
+  return peer.deviceId
+}
+
+/**
+ * 目标节点入站 `hostAgent.remote.*` RPC 统一处理器：
+ * - 基于 mTLS `PeerSession.peer` 与 NS1 有效角色强制执行读写分离鉴权；
+ * - 所有写操作校验目标机托管项目白名单、写入防伪造的 `meta.orchestrator` 与幂等键；
+ * - 远程委托强校验 `delegationChain` 防环与 `MAX_REMOTE_DELEGATION_DEPTH = 1`。
+ */
+export class HostRemoteRpcHandler {
+  private readonly createLocks = new KeyedLock()
+  private readonly now: () => Date
+
+  constructor(private readonly deps: HostRemoteRpcDeps) {
+    this.now = deps.now ?? (() => new Date())
+  }
+
+  private assertManagedProject(projectPath: string): string {
+    const norm = normalizeProjectPath(projectPath)
+    const managed = this.deps.listManagedProjects().map(normalizeProjectPath)
+    if (!managed.includes(norm)) {
+      throw new BrokerRequestError(
+        'UNAUTHORIZED',
+        `拒绝操作：项目路径 "${norm}" 不在目标节点已托管项目白名单中`,
+      )
+    }
+    return norm
+  }
+
+  private async assertTaskInManagedProject(chatId: string): Promise<string> {
+    const meta = await readChatMeta(this.deps.brokerRoot, chatId)
+    if (meta === null) {
+      throw new BrokerRequestError('NOT_FOUND', `目标节点未找到任务：${chatId}`)
+    }
+    const proj = normalizeProjectPath(meta.projectPath ?? meta.cwd)
+    return this.assertManagedProject(proj)
+  }
+
+  async dispatch(
+    op: string,
+    body: Record<string, unknown>,
+    caller?: HostAgentRpcCallerContext,
+  ): Promise<unknown> {
+    if (caller?.negotiated !== undefined && !hasHostAgentRemoteV1(caller.negotiated)) {
+      throw new BrokerRequestError(
+        'UNSUPPORTED_BY_DEVICE',
+        `${op} requires hostAgent.remote.v1 negotiation`,
+      )
+    }
+    const peerDeviceId = isHostAgentRemoteWriteOp(op)
+      ? assertTrustedPeerForWrite(caller, op)
+      : assertAuthorizedPeerForRead(caller, op)
+
+    this.deps.ownerGuard.markOwnerSeen(peerDeviceId)
+
+    switch (op) {
+      case 'hostAgent.remote.board':
+        return this.handleBoard(body)
+      case 'hostAgent.remote.taskDetail':
+        return this.handleTaskDetail(body)
+      case 'hostAgent.remote.taskCreate':
+        return this.handleTaskCreate(body, peerDeviceId)
+      case 'hostAgent.remote.taskSend':
+        return this.handleTaskSend(body)
+      case 'hostAgent.remote.taskStop':
+        return this.handleTaskStop(body)
+      case 'hostAgent.remote.taskArchive':
+        return this.handleTaskArchive(body, peerDeviceId)
+      case 'hostAgent.remote.taskAnswer':
+        return this.handleTaskAnswer(body)
+      case 'hostAgent.remote.taskConfirmation':
+        return this.handleTaskConfirmation(body)
+      case 'hostAgent.remote.delegate':
+        return this.handleDelegate(body, peerDeviceId)
+      default:
+        throw new BrokerRequestError('BAD_REQUEST', `unsupported remote hostAgent op: ${op}`)
+    }
+  }
+
+  private async handleBoard(body: Record<string, unknown>): Promise<HostAgentRemoteBoardResponse> {
+    const projectPath =
+      typeof body.projectPath === 'string' && body.projectPath.length > 0
+        ? this.assertManagedProject(body.projectPath)
+        : undefined
+    const chatIds = Array.isArray(body.chatIds)
+      ? new Set(body.chatIds.filter((x): x is string => typeof x === 'string'))
+      : undefined
+    const scope: HostAgentScope =
+      projectPath !== undefined ? { kind: 'project', projectPath } : { kind: 'device' }
+    const rawBoard = await this.deps.taskBridge.buildStateBoard(scope)
+    const managedProjects = this.deps.listManagedProjects().map(normalizeProjectPath)
+    const board: HostAgentStateBoard =
+      chatIds === undefined
+        ? rawBoard
+        : {
+            ...rawBoard,
+            activeTasks: rawBoard.activeTasks.filter(t => chatIds.has(t.chatId)),
+            pendingDecisions: rawBoard.pendingDecisions.filter(d => chatIds.has(d.chatId)),
+          }
+    return {
+      deviceId: this.deps.selfDeviceId,
+      hostname: this.deps.hostname,
+      board,
+      managedProjects,
+    }
+  }
+
+  private async handleTaskDetail(
+    body: Record<string, unknown>,
+  ): Promise<HostAgentRemoteTaskDetailResponse> {
+    const chatId = String(body.chatId ?? '')
+    await this.assertTaskInManagedProject(chatId)
+    const detail = await this.deps.taskBridge.getTaskDetail(chatId, { kind: 'device' })
+    return { detail }
+  }
+
+  private async handleTaskCreate(
+    body: Record<string, unknown>,
+    peerDeviceId: string,
+  ): Promise<HostAgentRemoteTaskCreateResponse> {
+    const projectPath = this.assertManagedProject(String(body.projectPath ?? ''))
+    const title = String(body.title ?? '').trim()
+    const prompt = String(body.prompt ?? '').trim()
+    const idempotencyKey =
+      typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim().length > 0
+        ? body.idempotencyKey.trim()
+        : undefined
+    const lockKey = idempotencyKey !== undefined ? `${peerDeviceId}:${idempotencyKey}` : `new:${Date.now()}`
+
+    return this.createLocks.run(lockKey, async () => {
+      if (idempotencyKey !== undefined) {
+        const metas = await listChatMetas(this.deps.brokerRoot)
+        const existing = metas.find(
+          m =>
+            m.archived !== true &&
+            m.closedAt === undefined &&
+            m.remoteIdempotencyKey === idempotencyKey &&
+            m.orchestrator?.deviceId === peerDeviceId,
+        )
+        if (existing !== undefined) {
+          return {
+            chatId: existing.chatId,
+            ...(existing.worktree?.branch !== undefined ? { branch: existing.worktree.branch } : {}),
+            projectPath: normalizeProjectPath(existing.projectPath ?? projectPath),
+          }
+        }
+      }
+
+      const wsMode =
+        body.workspaceMode === 'auto' ||
+        body.workspaceMode === 'worktree' ||
+        body.workspaceMode === 'inplace' ||
+        body.workspaceMode === 'copy'
+          ? body.workspaceMode
+          : undefined
+      const created = await this.deps.taskBridge.createTask({
+        projectPath,
+        title,
+        prompt,
+        ...(typeof body.engine === 'string' ? { engine: body.engine as EngineName } : {}),
+        ...(typeof body.model === 'string' ? { model: body.model } : {}),
+        ...(typeof body.branch === 'string' ? { branch: body.branch } : {}),
+        ...(typeof body.baseRef === 'string' ? { baseRef: body.baseRef } : {}),
+        ...(wsMode !== undefined ? { workspaceMode: wsMode } : {}),
+        ...(body.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      })
+
+      await patchChatMeta(this.deps.brokerRoot, created.chatId, {
+        orchestrator: {
+          deviceId: peerDeviceId,
+          hostId: typeof body.callerHostId === 'string' ? body.callerHostId : 'device:self',
+          ...(typeof body.callerHostname === 'string' && body.callerHostname.trim().length > 0
+            ? { hostname: body.callerHostname.trim() }
+            : {}),
+          boundAt: this.now().toISOString(),
+        },
+        ...(idempotencyKey !== undefined ? { remoteIdempotencyKey: idempotencyKey } : {}),
+      })
+      this.deps.onBoardMutated?.(projectPath)
+      return {
+        chatId: created.chatId,
+        ...(created.branch !== undefined ? { branch: created.branch } : {}),
+        projectPath,
+        ...(created.workspaceMode !== undefined ? { workspaceMode: created.workspaceMode } : {}),
+      }
+    })
+  }
+
+  private async handleTaskSend(
+    body: Record<string, unknown>,
+  ): Promise<HostAgentRemoteTaskOkResponse> {
+    const chatId = String(body.chatId ?? '')
+    const projectPath = await this.assertTaskInManagedProject(chatId)
+    const delivery =
+      body.delivery === 'steer' || body.delivery === 'interrupt' || body.delivery === 'queue'
+        ? body.delivery
+        : undefined
+    const res = await this.deps.taskBridge.sendToTask({
+      chatId,
+      scope: { kind: 'device' },
+      text: String(body.text ?? ''),
+      ...(delivery !== undefined ? { delivery } : {}),
+    })
+    this.deps.onBoardMutated?.(projectPath)
+    return res
+  }
+
+  private async handleTaskStop(
+    body: Record<string, unknown>,
+  ): Promise<HostAgentRemoteTaskOkResponse> {
+    const chatId = String(body.chatId ?? '')
+    const projectPath = await this.assertTaskInManagedProject(chatId)
+    const res = await this.deps.taskBridge.stopTask(chatId, { kind: 'device' })
+    this.deps.onBoardMutated?.(projectPath)
+    return res
+  }
+
+  private async handleTaskArchive(
+    body: Record<string, unknown>,
+    peerDeviceId: string,
+  ): Promise<HostAgentRemoteTaskOkResponse> {
+    const chatId = String(body.chatId ?? '')
+    const projectPath = await this.assertTaskInManagedProject(chatId)
+    const force = body.force === true
+    const origin: 'user' | 'event' = body.origin === 'event' ? 'event' : 'user'
+    if (force && origin === 'event') {
+      throw new BrokerRequestError(
+        'UNAUTHORIZED',
+        '权限拒绝：后台事件 Turn 不允许强制归档远端任务（force=true）',
+      )
+    }
+    const meta = await readChatMeta(this.deps.brokerRoot, chatId)
+    if (meta !== null) {
+      const check = this.deps.ownerGuard.checkArchiveOwnership(meta, origin, peerDeviceId)
+      if (!check.allowed) {
+        return { ok: false, reason: check.reason }
+      }
+    }
+    const res = await this.deps.taskBridge.archiveTask(chatId, { kind: 'device' }, force, origin)
+    if (res.ok) this.deps.onBoardMutated?.(projectPath)
+    return res
+  }
+
+  private async handleTaskAnswer(
+    body: Record<string, unknown>,
+  ): Promise<HostAgentRemoteTaskOkResponse> {
+    const chatId = String(body.chatId ?? '')
+    const projectPath = await this.assertTaskInManagedProject(chatId)
+    const kind = body.kind === 'approval' ? 'approval' : 'question'
+    const res = await this.deps.taskBridge.answerDecision({
+      chatId,
+      scope: { kind: 'device' },
+      kind,
+      requestId: String(body.requestId ?? ''),
+      ...(typeof body.decision === 'string' ? { decision: body.decision } : {}),
+      ...(body.answers !== undefined
+        ? { answers: body.answers as Record<string, string | string[]> }
+        : {}),
+      ...(typeof body.note === 'string' ? { note: body.note } : {}),
+    })
+    this.deps.onBoardMutated?.(projectPath)
+    return res
+  }
+
+  private async handleTaskConfirmation(
+    body: Record<string, unknown>,
+  ): Promise<HostAgentRemoteTaskConfirmationResponse> {
+    const chatId = String(body.chatId ?? '')
+    const projectPath = await this.assertTaskInManagedProject(chatId)
+    const state =
+      body.state === 'awaiting_confirmation' || body.state === 'resolved'
+        ? body.state
+        : 'resolved'
+    const nowIso = this.now().toISOString()
+    if (state === 'resolved') {
+      this.deps.confirmations.resolve(chatId, nowIso)
+      this.deps.onBoardMutated?.(projectPath)
+      return { ok: true, chatId, state: 'resolved' }
+    }
+    const ref = await this.deps.taskBridge.resolveTaskRef(chatId)
+    if (ref === null) {
+      throw new BrokerRequestError('NOT_FOUND', `目标节点未找到任务：${chatId}`)
+    }
+    const rawCat = typeof body.category === 'string' ? body.category : undefined
+    const category: TaskConfirmationCategory =
+      rawCat !== undefined && VALID_CONF_CATEGORIES.has(rawCat)
+        ? (rawCat as TaskConfirmationCategory)
+        : 'review_result'
+    const summary =
+      typeof body.summary === 'string' && body.summary.trim().length > 0
+        ? body.summary.trim()
+        : `任务「${ref.title}」等待你确认`
+    this.deps.confirmations.upsertPending({ taskRef: ref, category, summary }, nowIso)
+    this.deps.onBoardMutated?.(projectPath)
+    return { ok: true, chatId, state: 'pending' }
+  }
+
+  private async handleDelegate(
+    body: Record<string, unknown>,
+    peerDeviceId: string,
+  ): Promise<HostAgentRemoteDelegateResponse> {
+    const incomingChain = Array.isArray(body.delegationChain)
+      ? body.delegationChain.filter((x): x is string => typeof x === 'string' && x.length > 0)
+      : []
+    // 以 mTLS peerDeviceId 构造真实上游链，防客户端伪造空链绕过限深
+    const effectiveChain = incomingChain.includes(peerDeviceId)
+      ? incomingChain
+      : [...incomingChain, peerDeviceId]
+    if (
+      effectiveChain.length > MAX_REMOTE_DELEGATION_DEPTH ||
+      effectiveChain.includes(this.deps.selfDeviceId)
+    ) {
+      throw new BrokerRequestError(
+        'UNAUTHORIZED',
+        `拒绝跨设备委托：已超过最大委托深度（${MAX_REMOTE_DELEGATION_DEPTH}）或检测到环形委托（REMOTE_DELEGATION_DEPTH_EXCEEDED）`,
+      )
+    }
+
+    const scope: HostAgentScope =
+      typeof body.projectPath === 'string' && body.projectPath.length > 0
+        ? { kind: 'project', projectPath: this.assertManagedProject(body.projectPath) }
+        : { kind: 'device' }
+    const instruction = String(body.instruction ?? '').trim()
+    const res = await this.deps.delegateLocalHost(scope, instruction, {
+      delegatedFromDeviceId: peerDeviceId,
+      delegationChain: [...effectiveChain, this.deps.selfDeviceId],
+    })
+    return res
+  }
+}

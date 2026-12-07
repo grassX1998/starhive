@@ -3,11 +3,16 @@ import { randomUUID } from 'node:crypto'
 import {
   ChatSummaryChangeTracker,
   hasEnginesV2,
+  hasHostAgentQueueV1,
+  hasHostAgentRemoteV1,
   hasHostAgentV1,
+  hasHostAgentV2,
   hasMeshV1,
   hasScmV1,
   hasTasksV1,
   projectEnginesForNegotiated,
+  projectHostAgentEventWithoutRemoteV1,
+  projectHostAgentEventWithoutV2,
   type BrokerEvtBody,
   type BrokerEvtOp,
   type BrokerFeature,
@@ -17,6 +22,7 @@ import {
 } from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
 import type { EngineLoginManager, EngineManager } from '../engines/index.js'
 import type { SystemEngineProbe } from '../engines/system.js'
@@ -57,6 +63,7 @@ export interface PeerSessionSink {
 
 export interface PeerSessionOptions {
   peerDeviceId: string
+  isLocal?: boolean
   negotiated: readonly BrokerFeature[]
   sink: PeerSessionSink
   /** 可选：配置更新回调（通常只有控制面/主会话触发）。 */
@@ -89,6 +96,7 @@ export interface DeviceRuntimeDeps {
   webController?: WebConfigController | null
   tailnetPolicy?: BrokerTailnetPolicyService | null
   workspace?: WorkspaceRuntime | null
+  workspaceAgentConfig?: WorkspaceAgentConfigService | null
 }
 
 /**
@@ -100,6 +108,7 @@ export interface DeviceRuntimeDeps {
 export class PeerSession {
   readonly sessionId: string
   readonly peerDeviceId: string
+  readonly isLocal: boolean
   readonly negotiated: readonly BrokerFeature[]
   readonly terminal: TerminalManager
   readonly exec: ExecManager
@@ -117,6 +126,7 @@ export class PeerSession {
     this.sessionId = randomUUID()
     this.runtime = runtime
     this.peerDeviceId = options.peerDeviceId
+    this.isLocal = options.isLocal === true
     this.negotiated = [...options.negotiated]
     this.featureSet = new Set(options.negotiated)
     this.sink = options.sink
@@ -212,64 +222,102 @@ export class PeerSession {
         peerDeviceId: this.peerDeviceId,
         tailnetPolicy: this.runtime.deps.tailnetPolicy ?? null,
         workspace: this.runtime.deps.workspace ?? null,
+        workspaceAgentConfig: this.runtime.deps.workspaceAgentConfig ?? null,
         updater: this.runtime.deps.updater,
       })
     }
 
-    const result = await dispatchBrokerRequest(frame, {
-      home: this.runtime.deps.home,
-      toolsEnv: this.runtime.deps.toolsEnv,
-      logger: this.runtime.deps.logger,
-      negotiated: this.negotiated,
-      chatCapable: this.chatCapable,
-      exec: this.exec,
-      tmux: this.runtime.deps.tmux,
-      terminal: this.terminal,
-      fs: this.fs,
-      git: this.runtime.deps.git,
-      updater: this.runtime.deps.updater,
-      chat: this.runtime.deps.chat,
-      ...(this.runtime.deps.hostAgent !== undefined ? { hostAgent: this.runtime.deps.hostAgent } : {}),
-      scm: this.runtime.deps.scm,
-      taskMonitor: this.runtime.deps.taskMonitor,
-      ...(this.runtime.deps.deliveryAutopilot !== undefined
-        ? { deliveryAutopilot: this.runtime.deps.deliveryAutopilot }
-        : {}),
-      systemEngines: this.runtime.deps.systemEngines,
-      ...(this.runtime.deps.engineLogin !== undefined
-        ? { engineLogin: this.runtime.deps.engineLogin }
-        : {}),
-      hasFeature: feature => this.hasFeature(feature),
-      requireFeature: feature => {
-        if (!this.hasFeature(feature)) {
-          throw new BrokerRequestError(
-            'BAD_REQUEST',
-            `op requires negotiated feature ${feature}`,
-          )
+    // chat.subscribe 必须在 dispatch 前预登记 chatId 与 subscriptionId，
+    // 避免 scheduleReplay 在 RPC 回执发出前触发扇出时因 ownsSubscriptionId=false 而丢帧。
+    let preRegChatId: string | null = null
+    let preRegHadChat = false
+    let preRegSubId: string | null = null
+    if (frame.op === 'chat.subscribe') {
+      preRegChatId = frame.body.chatId
+      preRegHadChat = this.chatIds.has(preRegChatId)
+      this.chatIds.add(preRegChatId)
+      if (typeof frame.body.subscriptionId === 'string' && frame.body.subscriptionId.length > 0) {
+        preRegSubId = frame.body.subscriptionId
+        let ids = this.chatSubscriptionIds.get(preRegChatId)
+        if (ids === undefined) {
+          ids = new Set()
+          this.chatSubscriptionIds.set(preRegChatId, ids)
         }
-      },
-      requireEngines: () => {
-        if (this.runtime.deps.engines === null) {
-          throw new BrokerRequestError('INTERNAL', 'engine management requires a broker root')
+        ids.add(preRegSubId)
+      }
+    }
+
+    const ws = this.runtime.deps.workspace ?? null
+    const peerRole =
+      ws !== null ? ws.getRoleOf(this.peerDeviceId) : this.isLocal ? 'root' : 'trusted'
+    let result: unknown
+    try {
+      result = await dispatchBrokerRequest(frame, {
+        home: this.runtime.deps.home,
+        toolsEnv: this.runtime.deps.toolsEnv,
+        logger: this.runtime.deps.logger,
+        negotiated: this.negotiated,
+        peer: { deviceId: this.peerDeviceId, role: peerRole, isLocal: this.isLocal },
+        chatCapable: this.chatCapable,
+        exec: this.exec,
+        tmux: this.runtime.deps.tmux,
+        terminal: this.terminal,
+        fs: this.fs,
+        git: this.runtime.deps.git,
+        updater: this.runtime.deps.updater,
+        chat: this.runtime.deps.chat,
+        ...(this.runtime.deps.hostAgent !== undefined ? { hostAgent: this.runtime.deps.hostAgent } : {}),
+        scm: this.runtime.deps.scm,
+        taskMonitor: this.runtime.deps.taskMonitor,
+        ...(this.runtime.deps.deliveryAutopilot !== undefined
+          ? { deliveryAutopilot: this.runtime.deps.deliveryAutopilot }
+          : {}),
+        systemEngines: this.runtime.deps.systemEngines,
+        ...(this.runtime.deps.engineLogin !== undefined
+          ? { engineLogin: this.runtime.deps.engineLogin }
+          : {}),
+        hasFeature: feature => this.hasFeature(feature),
+        requireFeature: feature => {
+          if (!this.hasFeature(feature)) {
+            throw new BrokerRequestError(
+              'BAD_REQUEST',
+              `op requires negotiated feature ${feature}`,
+            )
+          }
+        },
+        requireEngines: () => {
+          if (this.runtime.deps.engines === null) {
+            throw new BrokerRequestError('INTERNAL', 'engine management requires a broker root')
+          }
+          return this.runtime.deps.engines
+        },
+        requireAgentConfig: () => {
+          if (this.runtime.deps.agentConfig === null) {
+            throw new BrokerRequestError('INTERNAL', 'agent config requires a broker root')
+          }
+          return this.runtime.deps.agentConfig
+        },
+        resolveCwd: cwd => resolveSessionCwd(cwd, this.runtime.deps.home),
+        applyConfigUpdate: (rev, params) => {
+          if (params.maxWsBufferedBytes !== undefined) {
+            this.terminal.setMaxBufferedBytes(params.maxWsBufferedBytes)
+          }
+          this.onConfigUpdate?.(rev, params)
+          this.sink.sendEvent('config.applied', { rev })
+        },
+        sendEvent: (op, body) => this.sink.sendEvent(op, body),
+      })
+    } catch (error) {
+      if (preRegChatId !== null) {
+        if (preRegSubId !== null) {
+          const ids = this.chatSubscriptionIds.get(preRegChatId)
+          ids?.delete(preRegSubId)
+          if (ids !== undefined && ids.size === 0) this.chatSubscriptionIds.delete(preRegChatId)
         }
-        return this.runtime.deps.engines
-      },
-      requireAgentConfig: () => {
-        if (this.runtime.deps.agentConfig === null) {
-          throw new BrokerRequestError('INTERNAL', 'agent config requires a broker root')
-        }
-        return this.runtime.deps.agentConfig
-      },
-      resolveCwd: cwd => resolveSessionCwd(cwd, this.runtime.deps.home),
-      applyConfigUpdate: (rev, params) => {
-        if (params.maxWsBufferedBytes !== undefined) {
-          this.terminal.setMaxBufferedBytes(params.maxWsBufferedBytes)
-        }
-        this.onConfigUpdate?.(rev, params)
-        this.sink.sendEvent('config.applied', { rev })
-      },
-      sendEvent: (op, body) => this.sink.sendEvent(op, body),
-    })
+        if (!preRegHadChat) this.chatIds.delete(preRegChatId)
+      }
+      throw error
+    }
 
     if (frame.op === 'chat.subscribe') {
       const chatId = frame.body.chatId
@@ -327,6 +375,10 @@ export class DeviceRuntime {
     this.deps.tailnetPolicy = service
   }
 
+  setWorkspaceAgentConfig(service: WorkspaceAgentConfigService | null): void {
+    this.deps.workspaceAgentConfig = service
+  }
+
   createSession(options: PeerSessionOptions): PeerSession {
     const session = new PeerSession(this, options)
     this.sessions.add(session)
@@ -339,6 +391,14 @@ export class DeviceRuntime {
 
   getActiveSessions(): readonly PeerSession[] {
     return [...this.sessions]
+  }
+
+  /** 检查指定远端设备当前是否存在活跃的入站 PeerSession（供 Owner Binding 判定在线性）。 */
+  hasInboundPeer(deviceId: string): boolean {
+    for (const session of this.sessions) {
+      if (!session.isClosed && !session.isLocal && session.peerDeviceId === deviceId) return true
+    }
+    return false
   }
 
   /**
@@ -390,7 +450,14 @@ export class DeviceRuntime {
     let delivered = false
     for (const session of this.sessions) {
       if (session.isClosed || !hasHostAgentV1(session.negotiated)) continue
-      if (session.sendEvent('hostAgent.event', body)) delivered = true
+      if (body.event.type === 'queue' && !hasHostAgentQueueV1(session.negotiated)) continue
+      let projected = hasHostAgentV2(session.negotiated)
+        ? body
+        : projectHostAgentEventWithoutV2(body)
+      if (!hasHostAgentRemoteV1(session.negotiated)) {
+        projected = projectHostAgentEventWithoutRemoteV1(projected)
+      }
+      if (session.sendEvent('hostAgent.event', projected)) delivered = true
     }
     return delivered
   }
