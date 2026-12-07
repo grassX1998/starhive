@@ -122,7 +122,7 @@ export interface HostToolsBackend {
   upsertCron?(input: CronJobUpsertInput, callerScope: HostAgentScope): CronJob
   toggleCron?(jobId: string, enabled: boolean, callerScope: HostAgentScope): CronJob
   deleteCron?(jobId: string, callerScope: HostAgentScope): void
-  runCronNow?(jobId: string, callerScope: HostAgentScope): Promise<CronRunRecord>
+  runCronNow?(jobId: string, callerScope: HostAgentScope, signal?: AbortSignal): Promise<CronRunRecord>
   getMemory(projectPath?: string): string
   updateMemory(scope: HostAgentScope, content: string, projectPath?: string): Promise<string>
   compressHistory(hostId: string, startSeq: number, endSeq: number, summary: string): { spans: number }

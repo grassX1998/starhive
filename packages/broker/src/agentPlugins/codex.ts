@@ -19,10 +19,12 @@ import {
   extractJwtEmail,
   isRecord,
   mergeBuiltinMcpServers,
+  normalizeOpenAiV1BaseUrl,
   providerEnvKey,
   readJsonObject,
   removeSymlinkIfPresent,
   resolveEngineProvider,
+  resolveProviderBaseUrl,
   secretEnvName,
 } from './shared/helpers.js'
 import {
@@ -210,7 +212,9 @@ function renderCodexConfig(context: RenderContext): RenderedEngine {
     lines.push('')
     lines.push(`[model_providers.${providerKey}]`)
     lines.push(`name = ${tomlString(resolved.provider.id)}`)
-    lines.push(`base_url = ${tomlString(`${resolved.provider.baseUrl.replace(/\/+$/, '')}/v1`)}`)
+    lines.push(
+      `base_url = ${tomlString(normalizeOpenAiV1BaseUrl(resolveProviderBaseUrl(resolved.provider, 'codex')))}`,
+    )
     lines.push(`env_key = ${tomlString(providerEnvKey(resolved.provider.id, 'codex'))}`)
     lines.push('wire_api = "responses"')
     lines.push('requires_openai_auth = false')

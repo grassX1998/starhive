@@ -171,9 +171,22 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
   const [diffFiles, setDiffFiles] = useState<DiffFileEntry[]>([])
   const [fallbackPatch, setFallbackPatch] = useState<string | null>(null)
   const [selectedFile, setSelectedFile] = useState<SelectedDiffState | null>(null)
+  const mountedRef = useRef(true)
+  const overviewReqGenRef = useRef(0)
+  const fileReqGenRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      overviewReqGenRef.current += 1
+      fileReqGenRef.current += 1
+    }
+  }, [])
 
   const loadFileDiff = useCallback(
     async (file: DiffFileEntry): Promise<void> => {
+      const reqGen = ++fileReqGenRef.current
       if (connection === null || !connectionOpen || !online || worktreePath === undefined) return
       setSelectedFile({ path: file.path, loading: true, patch: null, error: null })
       try {
@@ -190,14 +203,17 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
                 )
                 .catch(() => '')
             : ''
+        if (!mountedRef.current || fileReqGenRef.current !== reqGen) return
         const fullPath = joinRemotePath(worktreePath, file.path)
         const modifiedRes =
           file.status === 'deleted' || typeof connection.readFile !== 'function'
             ? { content: '' }
             : await connection.readFile(doc.targetNodeId, fullPath).catch(() => ({ content: '' }))
+        if (!mountedRef.current || fileReqGenRef.current !== reqGen) return
         const patch = buildLineDiffPatch(baseContent, modifiedRes.content, file.path)
         setSelectedFile({ path: file.path, loading: false, patch, error: null })
       } catch (err: unknown) {
+        if (!mountedRef.current || fileReqGenRef.current !== reqGen) return
         setSelectedFile({
           path: file.path,
           loading: false,
@@ -211,6 +227,8 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
   )
 
   const loadDiffOverview = useCallback(async (): Promise<void> => {
+    const reqGen = ++overviewReqGenRef.current
+    fileReqGenRef.current += 1
     if (connection === null || !connectionOpen || !online) {
       setDiffLoading(false)
       setDiffError(online ? '连接已断开，重连后可刷新查看改动' : '目标设备离线，暂无法读取子任务改动')
@@ -229,12 +247,14 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
         const branchDiff = await connection
           .gitDiffBranch(doc.targetNodeId, worktreePath, baseBranch)
           .catch(() => null)
+        if (!mountedRef.current || overviewReqGenRef.current !== reqGen) return
         if (branchDiff !== null) {
           for (const file of branchDiff.files) mergedByPath.set(file.path, mapBranchFile(file))
         }
       }
       if (worktreePath !== undefined && typeof connection.gitStatus === 'function') {
         const status = await connection.gitStatus(doc.targetNodeId, worktreePath).catch(() => null)
+        if (!mountedRef.current || overviewReqGenRef.current !== reqGen) return
         if (status !== null) {
           for (const change of status.changes) {
             if (!mergedByPath.has(change.path)) {
@@ -260,11 +280,13 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
         const chatDiff = await connection
           .chatDiff(doc.targetNodeId, doc.targetChatId, { scope: 'chat' })
           .catch(() => null)
+        if (!mountedRef.current || overviewReqGenRef.current !== reqGen) return
         if (chatDiff !== null && chatDiff.patch.trim().length > 0) setFallbackPatch(chatDiff.patch)
       }
       setSelectedFile(null)
       setDiffLoading(false)
     } catch (err: unknown) {
+      if (!mountedRef.current || overviewReqGenRef.current !== reqGen) return
       setDiffLoading(false)
       setDiffError(
         err instanceof Error && err.message.trim().length > 0 ? err.message : '读取子任务改动失败',

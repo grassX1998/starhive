@@ -45,11 +45,13 @@ export {
 }
 export type { HostAgentConfirmationDismissResponse } from './hostAgentConfirmations.js'
 
+export const MAX_HOST_AGENT_MODELS = 512
+
 export const hostAgentListBodySchema = z.object({}).strict()
 export const hostAgentListResponseSchema = z
   .object({
     agents: z.array(hostAgentSummarySchema).max(256),
-    models: z.array(hostAgentModelOptionSchema).max(512),
+    models: z.array(hostAgentModelOptionSchema).max(MAX_HOST_AGENT_MODELS),
   })
   .strict()
 export type HostAgentListResponse = z.infer<typeof hostAgentListResponseSchema>
@@ -67,7 +69,7 @@ export const hostAgentGetResponseSchema = z
     memory: z.string().max(MAX_HOST_MEMORY_CHARS),
     /** 单机分层记忆：按项目路径映射该项目专属记忆（向后兼容可选）。 */
     projectMemories: hostAgentProjectMemoriesSchema.optional(),
-    models: z.array(hostAgentModelOptionSchema).max(512),
+    models: z.array(hostAgentModelOptionSchema).max(MAX_HOST_AGENT_MODELS),
   })
   .strict()
 export type HostAgentGetResponse = z.infer<typeof hostAgentGetResponseSchema>

@@ -72,6 +72,7 @@ export interface HostAgentManagerOptions {
   logger?: Logger
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
+  getProxyEnv?: () => Promise<Record<string, string>>
   /** 测试注入：轮次级自动重试退避与等待实现。 */
   turnRetry?: Pick<ExecuteHostTurnDeps, 'retryDelaysMs' | 'retrySleep'>
   /** hostAgent.remote.v1：跨设备集群调度、Owner Binding 与远端事件回传桥接。 */
@@ -320,6 +321,7 @@ export class HostAgentManager {
     opts?: { isRemoteDelegatedTurn?: boolean },
   ): Promise<{ ok: boolean; text: string }> {
     if (this.stopped) return { ok: false, text: 'HostAgentManager 已停止' }
+    if (parentSignal?.aborted) return { ok: false, text: '（已中止）' }
     const { seq, validated } = await this.enqueueUserEntry(scopeInput, text, attachments, replyTo, false)
     if (this.lifecycle.draining && parentSignal === undefined) {
       this.pendingSeqs.remove(DEVICE_HOST_ID, seq)
@@ -329,21 +331,12 @@ export class HostAgentManager {
     return this.runTurn({ origin: 'user', payloadText: text, currentSeq: seq, ...(parentSignal !== undefined ? { parentSignal } : {}), ...(validated !== undefined ? { attachments: validated } : {}), ...(replyTo !== undefined ? { replyTo } : {}), ...(opts?.isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}) })
   }
 
-  private fireUserTurn(
-    text: string,
-    seq: number,
-    attachments?: readonly ChatAttachment[],
-    replyTo?: HostAgentReplyContext,
-  ): void {
+  private fireUserTurn(text: string, seq: number, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext): void {
     void this.runTurn({
-      origin: 'user',
-      payloadText: text,
-      currentSeq: seq,
+      origin: 'user', payloadText: text, currentSeq: seq,
       ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
       ...(replyTo !== undefined ? { replyTo } : {}),
-    }).catch(error =>
-      this.logger.warn(`hostAgent user turn failed (${DEVICE_HOST_ID}): ${String(error)}`),
-    )
+    }).catch(error => this.logger.warn(`hostAgent user turn failed (${DEVICE_HOST_ID}): ${String(error)}`))
   }
 
   async sendUserMessageWithDelivery(scopeInput: HostAgentScope, input: HostSendQueueInput): Promise<HostAgentSendResponse> {
@@ -552,7 +545,7 @@ export class HostAgentManager {
     try {
       const res = await this.turnLocks.run(DEVICE_HOST_ID, async () => {
         this.lifecycle.untrackQueued(DEVICE_HOST_ID, input.currentSeq)
-        if (this.stopped || this.abortGeneration !== turnGen) {
+        if (this.stopped || this.abortGeneration !== turnGen || input.parentSignal?.aborted) {
           aborted = true
           return { ok: false, text: '（已中止）', aborted: true }
         }
@@ -584,6 +577,7 @@ export class HostAgentManager {
             clearAbort: (id, ctrl) => { if (this.activeAborts.get(id) === ctrl) this.activeAborts.delete(id) },
             ...(this.options.fetchImpl !== undefined ? { fetchImpl: this.options.fetchImpl } : {}),
             ...(this.options.streamImpl !== undefined ? { streamImpl: this.options.streamImpl } : {}),
+            ...(this.options.getProxyEnv !== undefined ? { getProxyEnv: this.options.getProxyEnv } : {}),
             ...this.options.turnRetry,
             registerRetryCancel: (id, ctrl) => this.retryCancels.register(id, ctrl),
             clearRetryCancel: (id, ctrl) => this.retryCancels.clear(id, ctrl),
@@ -610,9 +604,14 @@ export class HostAgentManager {
           this.queues.turnExited(DEVICE_HOST_SCOPE, token)
           if (this.activeTurnPromise === turnPromise) this.activeTurnPromise = null
         }
-      })
+      }, input.parentSignal !== undefined ? { signal: input.parentSignal } : undefined)
       ok = res.ok
       return { ok: res.ok, text: res.text }
+    } catch (error) {
+      if (input.parentSignal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        aborted = true; return { ok: false, text: '（已中止）' }
+      }
+      throw error
     } finally {
       this.lifecycle.untrackQueued(DEVICE_HOST_ID, input.currentSeq)
       this.pendingSeqs.remove(DEVICE_HOST_ID, input.currentSeq)

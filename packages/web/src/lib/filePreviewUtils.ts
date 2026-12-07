@@ -174,22 +174,35 @@ export function resolveLocalImagePath(src: string | undefined, baseDir?: string)
 }
 
 /**
- * 解析 HTML 文档里引用的本地相对 / `file://` 资源路径（CSS / JS / 图片等）。
- * 跳过外链协议（`http(s):` / `data:` / `blob:` / `javascript:`）、协议相对地址（`//...`）与纯锚点（`#...`）。
+ * 安全解析 HTML 文档内引用的同目录（或子目录）相对资源路径（CSS / JS / 图片等）。
+ *
+ * 安全约束（防任意本地文件读取与外泄）：
+ * - 拒绝 `file://` 及任意外链协议（`http(s):` / `data:` / `blob:` / `javascript:`）、协议相对地址（`//...`）、锚点（`#...`）；
+ * - 拒绝绝对路径（前导 `/`）、波浪线主目录（`~`）、反斜杠与 NUL 字符；
+ * - 强制要求 `baseDir` 非空，且规范化后的目标路径严格落在 `baseDir` 目录边界内（拒绝任何 `../` 越界穿越）。
  */
 export function resolveLocalAssetPath(raw: string | undefined, baseDir?: string): string | null {
-  if (raw === undefined) return null
+  if (raw === undefined || baseDir === undefined) return null
+  const trimmedBase = baseDir.trim()
+  if (trimmedBase === '' || trimmedBase.includes('\0')) return null
   const trimmed = raw.trim()
   if (trimmed === '' || trimmed.startsWith('#') || trimmed.startsWith('//')) return null
-  if (/^file:\/\//i.test(trimmed)) {
-    return parseFileLinkHref(trimmed)?.path ?? null
-  }
   if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null
   const clean = safeDecode(trimmed.split(/[?#]/)[0] ?? trimmed)
-  if (clean === '') return null
-  if (clean.startsWith('/')) return normalizePosixPath(clean)
-  if (baseDir !== undefined) {
-    return normalizePosixPath(`${baseDir.replace(/\/+$/, '')}/${clean}`)
+  if (
+    clean === '' ||
+    clean.startsWith('/') ||
+    clean === '~' ||
+    clean.startsWith('~/') ||
+    clean.includes('\\') ||
+    clean.includes('\0')
+  ) {
+    return null
   }
-  return null
+  const normBase = normalizePosixPath(trimmedBase)
+  if (normBase === '' || !normBase.startsWith('/')) return null
+  const prefix = normBase === '/' ? '/' : `${normBase}/`
+  const resolved = normalizePosixPath(`${prefix}${clean}`)
+  if (resolved === normBase || !resolved.startsWith(prefix)) return null
+  return resolved
 }
