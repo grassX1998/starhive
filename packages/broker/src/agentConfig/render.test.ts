@@ -210,7 +210,8 @@ describe('render Codex config', () => {
     expect(toml).toContain(`bearer_token_env_var = "${secretEnvName('remote-token')}"`)
     expect(toml).toContain('http_headers = { "X-Trace" = "trace" }')
     expect(files.get('instructions.md')).toContain('Blob global instructions.')
-    expect(files.get('AGENTS.md')).toContain('Blob global instructions.')
+    // 回归：CODEX_HOME 下不得同时输出 AGENTS.md，避免与 model_instructions_file 导致双份提示词注入。
+    expect(files.has('AGENTS.md')).toBe(false)
     // 模型目录由 Codex 适配器启动时用锁定版本的 `codex debug models` 生成，渲染阶段不写手工条目。
     expect(files.has('model-catalog.json')).toBe(false)
     expect(files.get('agents/oracle.toml')).toContain('developer_instructions = "You are the oracle.')
@@ -632,5 +633,38 @@ describe('render OpenCode config', () => {
     expect(md).toContain('name: "commit-zh"')
     expect(md).toContain('description: "Use when: triage #prod \\"alerts\\"\\nline2"')
     expect(agyFiles.get('.agents/skills/commit-zh/scripts/run.sh')).toBe(fileContent)
+    // 回归：agy 配置目录通过 --add-dir 挂载，不得写入 AGENTS.md 避免与 ACP systemPrompt.append 双份注入。
+    expect(agyFiles.has('AGENTS.md')).toBe(false)
+  })
+
+  it('AGY 与 Codex 单通道注入回归：配置目录不生成冗余 AGENTS.md，agy 运行期指令保留 subagent 路径', () => {
+    const agyConfigDir = '/root/agent-config/14/agy'
+    const withAgyAgent: EffectiveAgentConfig = {
+      ...config,
+      agents: [
+        {
+          ...agent,
+          engines: { ...agent.engines, agy: { enabled: true } },
+        },
+      ],
+    }
+    const agyRendered = renderEngine({ ...context(agyConfigDir), config: withAgyAgent }, 'agy')
+    const agyFiles = fileMap(agyRendered.files)
+    expect(agyFiles.has('AGENTS.md')).toBe(false)
+    expect(agyFiles.get('agents/oracle.md')).toContain('name: oracle')
+
+    const runtimeInstructions = renderSystemInstructions(
+      withAgyAgent,
+      context(agyConfigDir).blobs,
+      agyConfigDir,
+    )
+    expect(runtimeInstructions).toContain('Blob global instructions.')
+    expect(runtimeInstructions).toContain(`${agyConfigDir}/agents/oracle.md`)
+
+    const codexConfigDir = '/root/agent-config/14/codex'
+    const codexRendered = renderCodex({ ...context(codexConfigDir), config: withAgyAgent })
+    const codexFiles = fileMap(codexRendered.files)
+    expect(codexFiles.get('instructions.md')).toContain('Blob global instructions.')
+    expect(codexFiles.has('AGENTS.md')).toBe(false)
   })
 })
