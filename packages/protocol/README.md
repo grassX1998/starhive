@@ -1,6 +1,6 @@
 # @starhive/protocol
 
-starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编解码、REST DTO 与常量。
+starhive broker、PeerRouter / 本地 Web BFF（`@starhive/web-server`）与 Web UI 共用的协议定义：zod schema、帧编解码、REST DTO 与常量（历史中心化 `packages/gateway` 已于 Zero-Hub 重构退役；个别 REST 路径与枚举仍保留兼容命名并注明）。
 纯函数包，不碰 IO，不 import 其他 `@starhive/*`（eslint 包边界强制）。
 
 架构事实源：仓库根 `docs/architecture.md` §2（协议、生命周期与鉴权）、§3（升级与热加载）。
@@ -12,7 +12,7 @@ Phase C W1.1 的权威规格是本文件的「Phase C W1.1（评审修订）」�
 | 名称 | 值 | 说明 |
 |---|---|---|
 | `PROTOCOL_VERSION` | `2` | 当前协议版本 |
-| `PROTOCOL_MIN_SUPPORTED` | `1` | gateway 接受的版本区间下界：`[MIN, VERSION]` |
+| `PROTOCOL_MIN_SUPPORTED` | `1` | 对端接受的版本区间下界：`[MIN, VERSION]` |
 | `MAX_TEXT_FRAME_BYTES` | `1048576` | 单个文本帧（JSON 编码后）上限；ws `maxPayload` 用它 |
 | `FS_CHUNK_BYTES` | `524288` | fs/git 原始字节分块上限 |
 | `MAX_BASE64_CHUNK_CHARS` | `699052` | base64 分块编码后的字符上限（含 padding） |
@@ -38,32 +38,33 @@ Phase C W1.1 的权威规格是本文件的「Phase C W1.1（评审修订）」�
 - `parseBrokerFrame` / `parseUiFrame` 返回 `{ok:true,frame}` 或 `{ok:false,error}`；
   非 JSON、未知 op、kind 与 op 不匹配、字段类型错误、多余字段都以 `BAD_REQUEST` 拒绝。
 
-## broker ⇄ gateway op 表
+## broker ⇄ peer op 表
 
 `brokerOps` 是运行期映射（含 `kind` / `direction` / `body` / `response` schema），
 `BrokerReqOp` / `BrokerEvtOp` 与 `BrokerReqBody<T>` / `BrokerResBody<T>` / `BrokerEvtBody<T>`
 提供按 op 的类型收窄；`BrokerRequestFrame<'exec.start'>` 可直接取得 body 类型。
+在 Zero-Hub Mesh 架构下，下表 `peer` 指代经 `:8445` mTLS PeerServer 或本机零拷贝 `LocalPeerSession` 发起调用的对等节点 / 本地 Web BFF（`@starhive/web-server`）。
 
 | op | kind | 方向 | body | 响应 | 用途 |
 |---|---|---|---|---|---|
-| `hello` | req | broker→gateway | `{protocol,version,hostname,os,arch,home?,tools?,caps?,tailnet?,engines?,update?{updateId,phase,result}}` | `{connGen,config{rev,params}}` | 建连、版本判定、能力协商、升级对账 |
-| `heartbeat` | req | broker→gateway | `{metrics{cpuLoad{load1,load5,load15},mem{totalBytes,usedBytes},disk{totalBytes,usedBytes},uptimeSec},engines?}` | `{}` | 5s 心跳与 metrics |
-| `exec.start` | req | gateway→broker | `{execId,cmd,cwd?,timeoutMs?,env?}` | `{execId}` | 启动 exec |
-| `exec.kill` | req | gateway→broker | `{execId}` | `{}` | 杀 exec 进程组 |
-| `session.list` | req | gateway→broker | `{}` | `{sessions:SessionInfo[]}` | 会话对账 |
-| `session.create` | req | gateway→broker | `{kind:'shell'\|'codex'\|'claude'\|'opencode',cwd,name?}` | `{session}` | 新建 tmux 会话（`cwd` 支持 `~` 展开） |
-| `session.kill` | req | gateway→broker | `{name}` | `{}` | 删除 tmux 会话 |
-| `term.open` | req | gateway→broker | `{channel,session,cols,rows}` | `{}` | 打开 pty attach |
-| `term.resize` | req | gateway→broker | `{channel,cols,rows}` | `{}` | 调整 pty 尺寸 |
-| `term.close` | req | gateway→broker | `{channel}` | `{}` | 关闭 pty attach（不杀 tmux） |
-| `broker.update` | req | gateway→broker | `{updateId,version}` | `{}` | 触发 broker 升级 |
-| `config.update` | req | gateway→broker | `{rev,params{heartbeatIntervalMs?,onlineTimeoutMs?,maxWsBufferedBytes?}}` | `{}` | 推送可调参数 |
-| `exec.output` | evt | broker→gateway | `{execId,stream:'stdout'\|'stderr',data,truncated?}` | — | 流式输出 |
-| `exec.exit` | evt | broker→gateway | `{execId,code:number|null,signal:string|null,reason}` | — | exec 结束 |
-| `term.closed` | evt | broker→gateway | `{channel,reason}` | — | channel 关闭 |
-| `update.progress` | evt | broker→gateway | `{updateId,phase,detail?}` | — | 升级进度 |
-| `update.failed` | evt | broker→gateway | `{updateId,phase,detail?}` | — | 升级失败 |
-| `config.applied` | evt | broker→gateway | `{rev}` | — | 配置生效确认 |
+| `hello` | req | broker→peer | `{protocol,version,hostname,os,arch,home?,tools?,caps?,tailnet?,engines?,update?{updateId,phase,result}}` | `{connGen,config{rev,params}}` | 建连、版本判定、能力协商、升级对账 |
+| `heartbeat` | req | broker→peer | `{metrics{cpuLoad{load1,load5,load15},mem{totalBytes,usedBytes},disk{totalBytes,usedBytes},uptimeSec},engines?}` | `{}` | 5s 心跳与 metrics |
+| `exec.start` | req | peer→broker | `{execId,cmd,cwd?,timeoutMs?,env?}` | `{execId}` | 启动 exec |
+| `exec.kill` | req | peer→broker | `{execId}` | `{}` | 杀 exec 进程组 |
+| `session.list` | req | peer→broker | `{}` | `{sessions:SessionInfo[]}` | 会话对账 |
+| `session.create` | req | peer→broker | `{kind:'shell'\|'codex'\|'claude'\|'opencode',cwd,name?}` | `{session}` | 新建 tmux 会话（`cwd` 支持 `~` 展开） |
+| `session.kill` | req | peer→broker | `{name}` | `{}` | 删除 tmux 会话 |
+| `term.open` | req | peer→broker | `{channel,session,cols,rows}` | `{}` | 打开 pty attach |
+| `term.resize` | req | peer→broker | `{channel,cols,rows}` | `{}` | 调整 pty 尺寸 |
+| `term.close` | req | peer→broker | `{channel}` | `{}` | 关闭 pty attach（不杀 tmux） |
+| `broker.update` | req | peer→broker | `{updateId,version}` | `{}` | 触发 broker 升级 |
+| `config.update` | req | peer→broker | `{rev,params{heartbeatIntervalMs?,onlineTimeoutMs?,maxWsBufferedBytes?}}` | `{}` | 推送可调参数 |
+| `exec.output` | evt | broker→peer | `{execId,stream:'stdout'\|'stderr',data,truncated?}` | — | 流式输出 |
+| `exec.exit` | evt | broker→peer | `{execId,code:number|null,signal:string|null,reason}` | — | exec 结束 |
+| `term.closed` | evt | broker→peer | `{channel,reason}` | — | channel 关闭 |
+| `update.progress` | evt | broker→peer | `{updateId,phase,detail?}` | — | 升级进度 |
+| `update.failed` | evt | broker→peer | `{updateId,phase,detail?}` | — | 升级失败 |
+| `config.applied` | evt | broker→peer | `{rev}` | — | 配置生效确认 |
 
 枚举：
 
@@ -81,7 +82,7 @@ Phase C W1.1 的权威规格是本文件的「Phase C W1.1（评审修订）」�
   `deviceHasCap(caps, cap)` 对 `undefined` 返回 false。
 - `deviceToolsSchema` 新增可选 `opencode: boolean`；旧 `{codex,claude}` 仍可解析。
 - `SESSION_KINDS` 新增 `opencode`（与 codex/claude 并列的 tmux TUI 会话）。
-- `ERROR_CODES` 新增 `UNSUPPORTED_BY_DEVICE`（gateway 在转发前按 caps 拒绝；REST 映射 501）。
+- `ERROR_CODES` 新增 `UNSUPPORTED_BY_DEVICE`（`PeerRouter` / `web-server` 在转发前按 caps 拒绝；REST 映射 501）。
 
 ## v2：fs / git / chat op
 
@@ -90,37 +91,37 @@ Phase C W1.1 的权威规格是本文件的「Phase C W1.1（评审修订）」�
 
 | op | kind | 方向 | body | 响应 | 用途 |
 |---|---|---|---|---|---|
-| `fs.list` | req | gateway→broker | `{path}` | `{entries:[{name,type:file\|dir\|symlink,size,mtimeMs}]}` | 目录列表 |
-| `fs.stat` | req | gateway→broker | `{path}` | `{type,size,mtimeMs,mode,isBinary,sha256?}` | 文件元信息；sha256 仅 ≤8 MiB |
-| `fs.read` | req | gateway→broker | `{path,offset?,length?}` | `{data,eof,totalSize}` | 分块读取（base64） |
-| `fs.writeBegin` | req | gateway→broker | `{path,baseSha256:string\|null,size}` | `{uploadId}` | baseSha256=null 表示新建 |
-| `fs.writeChunk` | req | gateway→broker | `{uploadId,offset,data}` | `{}` | 分块上传（非空 base64） |
-| `fs.writeCommit` | req | gateway→broker | `{uploadId}` | `{sha256,mtimeMs}` | 复核 base sha256 后原子替换；冲突回 `CONFLICT` |
-| `fs.writeAbort` | req | gateway→broker | `{uploadId}` | `{}` | 丢弃临时块 |
-| `fs.mkdir` | req | gateway→broker | `{path,recursive?}` | `{}` | 新建目录 |
-| `fs.rename` | req | gateway→broker | `{from,to}` | `{}` | 重命名 |
-| `fs.delete` | req | gateway→broker | `{path,recursive?}` | `{}` | 删除 |
-| `fs.watch` | req | gateway→broker | `{path}` | `{watchId}` | 监听已打开文件；每设备 ≤64 |
-| `fs.unwatch` | req | gateway→broker | `{watchId}` | `{}` | 取消监听 |
-| `fs.changed` | evt | broker→gateway | `{watchId,path,kind:modified\|created\|deleted\|renamed}` | — | 文件变化（150ms 防抖） |
-| `git.status` | req | gateway→broker | `{root}` | `{branch:string\|null,ahead,behind,upstream?,changes:[{path,origPath?,index,workingTree,kind}]}` | 工作区状态 |
-| `git.diffBase` | req | gateway→broker | `{root,path,ref:HEAD\|INDEX,offset?,length?}` | `{data,eof,totalSize}` | 分块 diff（base64） |
-| `git.stage` | req | gateway→broker | `{root,paths:string[]}` | `{}` | 暂存 |
-| `git.unstage` | req | gateway→broker | 同上 | `{}` | 取消暂存 |
-| `git.discard` | req | gateway→broker | 同上 | `{}` | 放弃修改 |
-| `git.commit` | req | gateway→broker | `{root,message}` | `{}` | 提交 |
-| `git.branches` | req | gateway→broker | `{root}` | `{current:string\|null,branches:[{name,current,remote?}]}` | 分支列表 |
-| `git.checkout` | req | gateway→broker | `{root,branch}` | `{}` | 切换分支 |
-| `chat.create` | req | gateway→broker | `{engine,cwd,mode?}`（mode 取该引擎原生模式；缺省用默认值） | `{chatId}` | 新建对话 |
-| `chat.list` | req | gateway→broker | `{includeClosed?,cursor?}` | `{chats:ChatSummary[≤200],nextCursor?}` | 对话列表分页 |
-| `chat.send` | req | gateway→broker | `{chatId,text,attachments?[{kind:file\|selection,path,startLine?,endLine?,text?}]}` | `{}` | 发消息 |
-| `chat.interrupt` | req | gateway→broker | `{chatId}` | `{}` | 中断生成 |
-| `chat.approve` | req | gateway→broker | `{chatId,requestId,decision:once\|session\|reject}` | `{}` | 审批（单写者，见下） |
-| `chat.setMode` | req | gateway→broker | `{chatId,mode}` | `{}` | 仅 idle 可调用，否则 `CHAT_BUSY` |
-| `chat.subscribe` | req | gateway→broker | `{chatId,fromSeq,subscriptionId?}` | `{subscriptionId,summary,replayTo}` | 回放屏障 |
-| `chat.unsubscribe` | req | gateway→broker | `{chatId}` | `{}` | 只停止推送，不影响 host |
-| `chat.close` | req | gateway→broker | `{chatId}` | `{}` | 中断本轮、pending 置 expired、停止 host；幂等 |
-| `chat.event` | evt | broker→gateway | `{chatId,seq,event:ChatEvent,subscriptionId?}` | — | 对话事件流（回放帧带 id，实时帧不带） |
+| `fs.list` | req | peer→broker | `{path}` | `{entries:[{name,type:file\|dir\|symlink,size,mtimeMs}]}` | 目录列表 |
+| `fs.stat` | req | peer→broker | `{path}` | `{type,size,mtimeMs,mode,isBinary,sha256?}` | 文件元信息；sha256 仅 ≤8 MiB |
+| `fs.read` | req | peer→broker | `{path,offset?,length?}` | `{data,eof,totalSize}` | 分块读取（base64） |
+| `fs.writeBegin` | req | peer→broker | `{path,baseSha256:string\|null,size}` | `{uploadId}` | baseSha256=null 表示新建 |
+| `fs.writeChunk` | req | peer→broker | `{uploadId,offset,data}` | `{}` | 分块上传（非空 base64） |
+| `fs.writeCommit` | req | peer→broker | `{uploadId}` | `{sha256,mtimeMs}` | 复核 base sha256 后原子替换；冲突回 `CONFLICT` |
+| `fs.writeAbort` | req | peer→broker | `{uploadId}` | `{}` | 丢弃临时块 |
+| `fs.mkdir` | req | peer→broker | `{path,recursive?}` | `{}` | 新建目录 |
+| `fs.rename` | req | peer→broker | `{from,to}` | `{}` | 重命名 |
+| `fs.delete` | req | peer→broker | `{path,recursive?}` | `{}` | 删除 |
+| `fs.watch` | req | peer→broker | `{path}` | `{watchId}` | 监听已打开文件；每设备 ≤64 |
+| `fs.unwatch` | req | peer→broker | `{watchId}` | `{}` | 取消监听 |
+| `fs.changed` | evt | broker→peer | `{watchId,path,kind:modified\|created\|deleted\|renamed}` | — | 文件变化（150ms 防抖） |
+| `git.status` | req | peer→broker | `{root}` | `{branch:string\|null,ahead,behind,upstream?,changes:[{path,origPath?,index,workingTree,kind}]}` | 工作区状态 |
+| `git.diffBase` | req | peer→broker | `{root,path,ref:HEAD\|INDEX,offset?,length?}` | `{data,eof,totalSize}` | 分块 diff（base64） |
+| `git.stage` | req | peer→broker | `{root,paths:string[]}` | `{}` | 暂存 |
+| `git.unstage` | req | peer→broker | 同上 | `{}` | 取消暂存 |
+| `git.discard` | req | peer→broker | 同上 | `{}` | 放弃修改 |
+| `git.commit` | req | peer→broker | `{root,message}` | `{}` | 提交 |
+| `git.branches` | req | peer→broker | `{root}` | `{current:string\|null,branches:[{name,current,remote?}]}` | 分支列表 |
+| `git.checkout` | req | peer→broker | `{root,branch}` | `{}` | 切换分支 |
+| `chat.create` | req | peer→broker | `{engine,cwd,mode?}`（mode 取该引擎原生模式；缺省用默认值） | `{chatId}` | 新建对话 |
+| `chat.list` | req | peer→broker | `{includeClosed?,cursor?}` | `{chats:ChatSummary[≤200],nextCursor?}` | 对话列表分页 |
+| `chat.send` | req | peer→broker | `{chatId,text,attachments?[{kind:file\|selection,path,startLine?,endLine?,text?}]}` | `{}` | 发消息 |
+| `chat.interrupt` | req | peer→broker | `{chatId}` | `{}` | 中断生成 |
+| `chat.approve` | req | peer→broker | `{chatId,requestId,decision:once\|session\|reject}` | `{}` | 审批（单写者，见下） |
+| `chat.setMode` | req | peer→broker | `{chatId,mode}` | `{}` | 仅 idle 可调用，否则 `CHAT_BUSY` |
+| `chat.subscribe` | req | peer→broker | `{chatId,fromSeq,subscriptionId?}` | `{subscriptionId,summary,replayTo}` | 回放屏障 |
+| `chat.unsubscribe` | req | peer→broker | `{chatId}` | `{}` | 只停止推送，不影响 host |
+| `chat.close` | req | peer→broker | `{chatId}` | `{}` | 中断本轮、pending 置 expired、停止 host；幂等 |
+| `chat.event` | evt | broker→peer | `{chatId,seq,event:ChatEvent,subscriptionId?}` | — | 对话事件流（回放帧带 id，实时帧不带） |
 
 `ChatEvent` 为 `type` 判别联合，`approval_res` 的条件校验由联合级 `superRefine` 统一处理。
 引擎模式见 `CHAT_ENGINE_MODES`（Claude `default/acceptEdits/plan/bypassPermissions`，
@@ -144,25 +145,25 @@ UI 侧对应 op 名相同，body 在 broker 侧 schema 上追加 `deviceId`；`f
 - 解码：长度 `<4` 或 `> MAX_BINARY_FRAME_BYTES` 返回 `BAD_REQUEST`；payload 是输入数组上的
   `subarray` 视图（不拷贝）。
 - 编码：channelId 必须为 u32，超上限抛 `RangeError`（程序错误，不做静默截断）。
-- channelId 由 gateway 分配并登记归属，同一 ws 上的二进制帧按 channelId 分发。
+- channelId 由本地 Web BFF（`UiHub`）分配并登记归属，同一 ws 上的二进制帧按 channelId 分发。
 
-## browser ⇄ gateway（`/ws/ui`）op 表
+## browser ⇄ web-server（`/ws/ui`）op 表
 
 `uiOps` / `UiReqBody<T>` / `UiResBody<T>` / `UiEvtBody<T>` 与 broker 侧同构。
 
 | op | kind | 方向 | body | 响应 | 用途 |
 |---|---|---|---|---|---|
-| `devices.subscribe` | req | browser→gateway | `{deviceIds?:string[]}` | `{devices:DeviceSummary[]}` | 订阅设备状态（省略/空 = 全部，整体替换订阅集） |
-| `resume` | req | browser→gateway | `{deviceIds?,updateIds?,terminals?[{deviceId,session,cols,rows}],watches?[{deviceId,path}],chats?[{deviceId,chatId,fromSeq}]}` | `{devices,updates,terminals[{deviceId,session,channel}],failedTerminals?,watches?,failedWatches?,chats?,failedChats?}` | 重连后恢复订阅并重开终端/watch/对话订阅 |
-| `term.open` | req | browser→gateway | `{deviceId,session,cols,rows}` | `{channel}` | 打开终端，返回 gateway 分配的 u32 channel |
-| `term.resize` | req | browser→gateway | `{channel,cols,rows}` | `{}` | 终端 resize |
-| `term.close` | req | browser→gateway | `{channel}` | `{}` | 主动关终端 |
-| `device.status` | evt | gateway→browser | `{device:DeviceSummary}` | — | 在线状态/metrics/版本变化 |
-| `device.removed` | evt | gateway→browser | `{deviceId:string}` | — | 设备已被移除（凭据吊销、列表删除） |
-| `exec.output` | evt | gateway→browser | `{deviceId,execId,stream,data,truncated?}` | — | exec 输出转发 |
-| `exec.exit` | evt | gateway→browser | `{deviceId,execId,code,signal,reason}` | — | exec 结束转发 |
-| `term.closed` | evt | gateway→browser | `{channel,reason}` | — | 终端 channel 被关闭 |
-| `update.status` | evt | gateway→browser | `{update:UpdateRecord}` | — | 升级状态变化 |
+| `devices.subscribe` | req | browser→web | `{deviceIds?:string[]}` | `{devices:DeviceSummary[]}` | 订阅设备状态（省略/空 = 全部，整体替换订阅集） |
+| `resume` | req | browser→web | `{deviceIds?,updateIds?,terminals?[{deviceId,session,cols,rows}],watches?[{deviceId,path}],chats?[{deviceId,chatId,fromSeq}]}` | `{devices,updates,terminals[{deviceId,session,channel}],failedTerminals?,watches?,failedWatches?,chats?,failedChats?}` | 重连后恢复订阅并重开终端/watch/对话订阅 |
+| `term.open` | req | browser→web | `{deviceId,session,cols,rows}` | `{channel}` | 打开终端，返回 `UiHub` 分配的 u32 channel |
+| `term.resize` | req | browser→web | `{channel,cols,rows}` | `{}` | 终端 resize |
+| `term.close` | req | browser→web | `{channel}` | `{}` | 主动关终端 |
+| `device.status` | evt | web→browser | `{device:DeviceSummary}` | — | 在线状态/metrics/版本变化 |
+| `device.removed` | evt | web→browser | `{deviceId:string}` | — | 设备已被移除（凭据吊销、列表删除） |
+| `exec.output` | evt | web→browser | `{deviceId,execId,stream,data,truncated?}` | — | exec 输出转发 |
+| `exec.exit` | evt | web→browser | `{deviceId,execId,code,signal,reason}` | — | exec 结束转发 |
+| `term.closed` | evt | web→browser | `{channel,reason}` | — | 终端 channel 被关闭 |
+| `update.status` | evt | web→browser | `{update:UpdateRecord}` | — | 升级状态变化 |
 
 终端数据收发仍走同一 ws 的二进制帧（browser 侧也是 `[u32 channelId][bytes]`）。
 
@@ -174,7 +175,7 @@ UI 侧对应 op 名相同，body 在 broker 侧 schema 上追加 `deviceId`；`f
 |---|---|
 | 登录 | `loginRequestSchema` / `loginResponseSchema` |
 | 登出 | `logoutResponseSchema`（`{ok:true}`） |
-| gateway 信息 | `gatewayInfoResponseSchema`（`GET /api/gateway`：`{version,protocol,startedAt,updateAvailable?}`） |
+| 节点与本地 Web 信息（兼容路径） | `gatewayInfoResponseSchema`（`GET /api/gateway`：`{version,protocol,startedAt,updateAvailable?,workspace?}`，沿用历史兼容路由名） |
 | 通用 REST 错误 | `apiErrorResponseSchema`（`{error:{code,message}}`） |
 | 运行期配置 | `configResponseSchema` / `configReloadResponseSchema` / `configUpdateRequestSchema`（`{params}`） |
 | 入域令牌 | `createJoinTokenRequestSchema` / `createJoinTokenResponseSchema` |
@@ -185,8 +186,8 @@ UI 侧对应 op 名相同，body 在 broker 侧 schema 上追加 `deviceId`；`f
 | updates 查询/发起 | `updatesQuerySchema` / `createUpdateRequestSchema` / `updateRecordSchema`（公共）/ `updateListResponseSchema` / `updateResponseSchema` |
 | 制品仓库 | `artifactInfoSchema` / `artifactUploadRequestSchema`（tgz/manifest/sig 三个 base64 字段）/ `artifactUploadResponseSchema` / `artifactListResponseSchema` |
 
-`ArtifactKind` 为 `gateway` | `broker` | `runtime` | `launcher`。四类制品都通过
-`/api/artifacts` 上传与列出；`updateAvailable` 仍只对 gateway 与 broker 计算。
+`ArtifactKind` 为 `gateway`（历史兼容保留） | `broker` | `runtime` | `launcher`。四类制品均可通过
+`/api/artifacts` 上传与列出；Zero-Hub 下 `updateAvailable` 按节点运行中的 `broker` 版本计算。
 
 `POST /api/artifacts` 的三段内容都用 base64：签名对象是 manifest 的**原始字节**，不能由 JSON 重新编码。
 
@@ -199,7 +200,7 @@ UI 侧对应 op 名相同，body 在 broker 侧 schema 上追加 `deviceId`；`f
 `BROKER_DISCONNECTED`、`BROKER_UPDATING`、`PROTOCOL_UNSUPPORTED`、`UNAUTHORIZED`、
 `NOT_FOUND`、`BAD_REQUEST`、`TIMEOUT`、`CONFLICT`、`SERVICE_UNAVAILABLE`、`INTERNAL`、
 `UNSUPPORTED_BY_DEVICE`、`CHAT_BUSY`、`APPROVAL_STALE`、`AGENT_CONFIG_TOO_LARGE`
-（`ERROR_CODES` / `errorCodeSchema`）。`SERVICE_UNAVAILABLE` 对应 REST 503（gateway 维护态），
+（`ERROR_CODES` / `errorCodeSchema`）。`SERVICE_UNAVAILABLE` 对应 REST 503（服务端维护或暂不可用），
 `UNSUPPORTED_BY_DEVICE` 对应 REST 501（设备缺少 fs/git/chat 能力）；
 `CHAT_BUSY` 表示对话非 idle，`APPROVAL_STALE` 表示审批已失效/被消费，
 `AGENT_CONFIG_TOO_LARGE` 表示清单 blob 化后仍超单帧预算（调用方不得发送该帧）。
@@ -222,25 +223,23 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
 6. `config.update.params` 收敛为三个可调参数：`heartbeatIntervalMs`、
    `onlineTimeoutMs`、`maxWsBufferedBytes`，全部可选（支持部分更新），strict。
 7. `SessionInfo.createdAt` 用 ISO 8601；`pid` 允许 `null`（会话存在但取不到 pid）。
-8. UI 的 `term.open` 由 gateway 分配并返回 u32 `channel`；`resume` 允许浏览器带上
-   之前打开的 `{deviceId,session}` 让 gateway 直接重开并回传 channel。
+8. UI 的 `term.open` 由本地 Web BFF（`UiHub`）分配并返回 u32 `channel`；`resume` 允许浏览器带上
+   之前打开的 `{deviceId,session}` 让 BFF 直接重开并回传 channel。
 9. `UpdateRecord.status` 补为 `pending|running|succeeded|failed|rolled_back|halted|unknown`，
-   `target` 为 `'gateway'` 或 deviceId。
+   `target` 为 deviceId（或历史兼容值 `'gateway'`）。
 10. updates 对账以**最后一次 hello 回执**为准：broker 新版本可能在 launcher 确认前先报
     `succeeded`，候选回滚后旧版本会用同一 updateId 再报 `rolled_back`/`halted`，允许覆盖。
-11. `hello.home` 为设备用户 home 目录（可选，旧 broker 不传）。gateway 持久化后经
+11. `hello.home` 为设备用户 home 目录（可选，旧 broker 不传）。对端节点 / BFF 同步后经
     `DeviceSummary.home` 下发；broker 收到 `session.create.cwd` 为 `~` 或 `~/...` 时展开为 home，
     `cwd` 不存在回 `BAD_REQUEST`，message 为面向人的「目录不存在：<path>」。
-12. `DeviceSummary.updateAvailable` 由服务端判定：对 kind=broker 的每台设备（按 `device.version`）
-    与 gateway 自身（按当前运行版本），在制品仓库中筛选协议区间包含当前 `PROTOCOL_VERSION`、
-    版本号不同于当前版本、且上传时间严格晚于当前版本对应制品的制品（当前版本不在仓库中则视为
-    最早，无上传时间下界）；满足条件的制品中取**最近上传**的一个，没有则省略该字段。
-    判定按上传时间而非版本号大小；制品上传、设备 hello（版本变化）与升级完成后重算，
-    变化经 `/ws/ui` `device.status` 下发。`GET /api/gateway` 的 `updateAvailable` 用于 gateway 自身。
+12. `DeviceSummary.updateAvailable` 由服务端/节点判定：对 kind=broker 的每台设备（按 `device.version`），
+    在发布源或制品仓库中筛选协议区间包含当前 `PROTOCOL_VERSION`、版本号不同于当前版本、
+    且新于当前版本的制品（同核心版本按上传时间）；变化经 `/ws/ui` `device.status` 下发。
+    兼容端点 `GET /api/gateway` 的 `updateAvailable` 用于当前承载本地 Web 的节点自身。
 13. `resume.failedTerminals` 只在有终端未能重开时出现，每项为
     `{deviceId,session,error:{code,message}}`（如设备离线 `BROKER_DISCONNECTED`、
     会话不存在 `NOT_FOUND`），不再静默丢弃。
-14. `GET /api/gateway`（管理员）返回 `{version,protocol,startedAt,updateAvailable?}`；
+14. `GET /api/gateway`（管理员，历史兼容路由）返回 `{version,protocol,startedAt,updateAvailable?,workspace?}`；
     `version` 在 launcher 管理下读 `current/manifest.json`，裸进程优先构建注入、否则包版本。
 
 ## Phase C W1.1（评审修订，权威规格）
@@ -250,11 +249,11 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
 
 ### B1 broker 能力协商（WS 升级握手）
 
-- broker 连接 `/ws/broker` 时在 HTTP 升级请求带 `x-starhive-features`（`FEATURE_HEADER`），
-  值为 `chat.v2,agentConfig.v1,engines.v1`；新 gateway 在 101 响应头回双方交集。
+- broker 连接对端时在 HTTP 升级请求带 `x-starhive-features`（`FEATURE_HEADER`），
+  值为 `chat.v2,agentConfig.v1,engines.v1` 等；对端在 101 响应头回双方交集。
 - 旧端忽略未知头，因此协商不改变 hello 回执形状（回执里的 `features` 字段已作废）。
 - broker 只有在响应头拿到协商结果后，才在首个 hello 声明 `caps:'chat'`、上报 `engines`，
-  之后才允许发新 op / 新事件；gateway 只有请求头拿到协商结果才使用新形状。
+  之后才允许发新 op / 新事件；对端只有请求头拿到协商结果才使用新形状。
 - 协商结果绑定当前 `connGen`，重连重新协商。
 - 工具：`FEATURE_HEADER`、`FEATURE_QUERY`、`BROKER_FEATURES`、`parseFeatureHeader`、
   `formatFeatureHeader`、`negotiateFeatures`、`isBrokerFeature`；发送端用
@@ -264,7 +263,7 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
 ### B2 UI 能力协商（查询参数 opt-in）
 
 - 新 Web 连接 `/ws/ui?features=chat.v2,agentConfig.v1,engines.v1`（浏览器不能自定义头）。
-- 未协商连接：gateway 一律投影成旧形状，包括设备列表、`resume`、`chat.subscribe` 回执与
+- 未协商连接：`@starhive/web-server` 一律投影成旧形状，包括设备列表、`resume`、`chat.subscribe` 回执与
   `device.status`；`chats.changed` / `engines.status` / `agentConfig.changed` 不发送；
   带 `subscriptionId` 的 v2 `chat.event` 直接丢弃，也**不建立 v2 聊天订阅**（回 `{}`，
   broker 收不到 subscribe）；`resume.chats` 的项返回 `PROTOCOL_UNSUPPORTED`。
@@ -274,15 +273,15 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
 
 ### B3 回放屏障（按订阅路由）
 
-- `chat.subscribe` 请求可带 `subscriptionId`（gateway 为本窗口分配），响应为
+- `chat.subscribe` 请求可带 `subscriptionId`（`UiHub` 为本窗口分配），响应为
   `{subscriptionId, summary, replayTo}`；`resume.chats` 成功项同形。
-- gateway → UI 的 `chat.event` 可带 `subscriptionId`：带 id 表示定向回放帧，只发给发起该订阅
+- `web-server` → UI 的 `chat.event` 可带 `subscriptionId`：带 id 表示定向回放帧，只发给发起该订阅
   的窗口连接；不带表示实时帧，按 `(deviceId, chatId)` 广播给所有订阅者。
-- broker 回放帧（seq ≤ replayTo）必须原样带回 gateway 下发的 `subscriptionId`；实时帧不带。
+- broker 回放帧（seq ≤ replayTo）必须原样带回 `UiHub` 下发的 `subscriptionId`；实时帧不带。
 - 交付顺序（host 保证）：订阅回执 → snapshot（如有）→ 连续回放直到 `replayTo` →
   实时帧（seq > `replayTo`）。订阅窗口在回执前收到的实时帧按 seq 暂存，回放完成后合并。
 - 同一窗口再次订阅时用新的 `fromSeq` 重新取屏障，不直接返回空。
-- gateway 在 W1 只做最小适配（生成/路由 id）；暂停/合并等完整实现属 W2。
+- `UiHub` 负责生成/路由 `subscriptionId` 并按窗口投递。
 
 ### B4 设备覆盖（按条目类型严格校验）
 
@@ -290,7 +289,7 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
   model 的 `keySecret` 只能是 `SecretRef`；env/header 只能是 literal 或 secret 联合；
   禁止 `null`、禁止未知键；`engines` 允许按引擎做局部 patch。
 - `validateAgentConfig(config) → {ok} | {ok:false, errors[]}` 对全局配置和每台有覆盖的设备
-  各跑一遍 resolve，再用最终 schema 校验；gateway 写库前调用。
+  各跑一遍 resolve，再用最终 schema 校验；写入 Workspace / 持久化前调用。
 - 负测用真实字段（`keySecret`、env、header）注入明文，必须被拒绝。
 
 ### B5 / B6 大内容与帧预算
@@ -298,7 +297,7 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
 - Skill 正文/附件、子代理 prompt、全局指令超过 64 KiB 一律存 `{blob:sha256,size}`；blob 以
   sha256 内容寻址，hub 存 `state/agent-blobs/<sha256>`。不带正文的配置帧只带引用。
 - `agentConfig.blobGet{sha256,offset,length}`（broker 拉取）与
-  `agentConfig.scanBlobGet{scanId,sha256,offset,length}`（gateway 拉扫描内容）单块原始数据
+  `agentConfig.scanBlobGet{scanId,sha256,offset,length}`（对端拉取扫描内容）单块原始数据
   ≤512 KiB，base64 传输。
 - 有效配置去重：不按引擎复制内容，改为条目列表 + 每条目 `engines` 标志。
 - 帧预算工具 `encodedFrameBytes(frame)` 按完整 JSON 信封的 UTF-8 字节数计算。
@@ -311,7 +310,7 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
   5 MiB+1）；附件路径共用安全相对路径 schema。
 - 待审批上限 `MAX_PENDING_APPROVALS = 32`；单个 `approval_req` 编码 ≤8 KiB；超限时 host 直接以
   `reject`（`by:'host'`，note「待确认请求过多」）拒绝，snapshot.pending 永不截断。
-- 上传请求体预算在 W2 的 gateway 实现。
+- 上传请求体预算由 `@starhive/web-server` 路由层校验。
 
 ### M1 审批（单写者、原生映射）
 
@@ -343,7 +342,7 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
 
 ### M4 引擎锁定与安装
 
-- `ENGINE_LOCK` 是 protocol 常量，编进已签名 broker；gateway 只下发
+- `ENGINE_LOCK` 是 protocol 常量，编进已签名 broker；控制端只下发
   `engines.ensure{engine,version}`，broker 只接受与自身锁表一致的版本，其余 `BAD_REQUEST`。
 - `engines.ensure` 的 ACK 与 REST ensure 响应都只表示「已受理」：不代表安装完成或可用；
   同一目标的在途请求应合并；只有 `engines.status` 中该引擎为 `ready` 才代表可用。
@@ -395,7 +394,7 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
 - 兼容测试用新端**实际构造的完整帧**（含上述 build 函数）覆盖未协商、已协商、UI 投影；
   门控测试证明未协商的 v2 chat.event 被丢弃。
 - 根 `vitest.config.ts`（及 web）把 `@starhive/protocol` 别名到 `packages/protocol/src/index.ts`，
-  避免测试跑过期 `lib`；改协议后同步修复 gateway 等现有测试（最小适配）。
+  避免测试跑过期 `lib`；改协议后同步修复 `broker` / `web-server` 等现有测试（最小适配）。
 - 事件联合恢复为 `discriminatedUnion`（基于基础对象构建）；`approval_res` 的条件校验放在
   联合之外用 `superRefine`，同时保留单独导出的 schema 与错误路径。
 - 引擎集合、平台集合、按引擎模型 schema 各只保留一份定义，避免循环引用。
@@ -407,7 +406,7 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
 **不是一个开关整包放行**：按 V11 分批，每批各自通过失败路径验收后才对外公布对应能力。
 
 ### V0 前提与分层
-- **回滚下限**：P1a 上线后才允许写入任何 v3 事件。P1a 读到未知事件时保留原行，并投影为同 seq 的 `gap{reason:'unsupported_event'}`。gateway 的 `agent-config.json` 同样要先有兼容读者：未知字段保留，绝不退化成空配置；这一条随 P1a 一起发布，之后才允许写 `models`。
+- **回滚下限**：P1a 上线后才允许写入任何 v3 事件。P1a 读到未知事件时保留原行，并投影为同 seq 的 `gap{reason:'unsupported_event'}`。`AgentConfig` 同样使用兼容读者：未知字段保留，绝不退化成空配置；这一条随 P1a 一起发布，之后才允许写 `models`。
 - v3 只追加新事件类型和新的可选字段，不改既有字段的语义。
 - **三层能力**：
   1. 连接层：feature `chat.v3`，只表示「能解析 v3 形状」。
@@ -423,12 +422,12 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
   - 结果事件**自带持久分类**：`approval_res.requestKind?`、`question_res`。投影不依赖「这个连接见过 req」。edit/plan/question 的结果投影为 gap，普通审批结果照常下发，这样能清掉旧窗口的 pending。
   - `snapshot` 递归投影：messages 去字段；pending 只保留普通审批；新字段删掉。只从快照进入的旧窗口不保证能看到升级提示。
 - **职责**：
-  - broker 按本次 broker↔gateway 连接投影；
-  - gateway 在 B3 路由**之后**按每个 Web 连接分别投影；
+  - broker 按本次 peer 连接投影；
+  - `web-server`（`UiHub`）在 B3 路由**之后**按每个 Web 连接分别投影；
   - 两处都不改日志、不改共享广播对象，也不按最老窗口取全局交集。
   - 无 `chat.v2` 时仍按 B2 处理；图片仍按 `chat.images.v1`。
 - **上行约束**（隐藏按钮不算授权检查）：
-  - gateway 转发 op 时附 `clientProto: 2|3`（由本 Web 连接的协商结果决定），host 据此校验：
+  - `web-server` 转发 op 时附 `clientProto: 2|3`（由本 Web 连接的协商结果决定），host 据此校验：
   - `clientProto:2` 的 `chat.approve` 命中 edit/plan 请求 → `UNSUPPORTED`，不消费；问题请求只能经 `chat.answer` 处理。
   - OpenCode 有暂存回退时，`clientProto:2` 的 `chat.send` 被拒（`REVERT_STAGED`）。v3 的 send 必须带 `revertVersion` 等于当前暂存版本，否则同样被拒，防止拿过期横幅提交别人暂存的回退。
   - 目标 broker 或活 host 不支持的 v3 字段（queue、mentions、command、shell）一律拒绝，不静默降级成普通 prompt。v2 形状的 `chat.send{chatId,text,attachments}` 继续接受。
@@ -533,8 +532,8 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
 ### V7 模型目录（`agentConfig.v2`）
 - `ModelService.models?: {claude?, codex?, opencode?: ModelEntry[]}`，`ModelEntry{id, label?, variants?, efforts?, thinking?}`。**默认模型仍只由 `defaultModels` 决定**，只保留这一个真值。
 - 未协商 `agentConfig.v2` 的 broker：收到的配置投影掉 `models`，catalog 只列默认模型。
-- 未协商的 Web：GET 时投影掉 `models`；PUT 时 gateway **保留**磁盘上已有的 `models`，旧页面保存不会删掉目录。
-- gateway 读 `agent-config.json` 用兼容读者（见 V0）。
+- 未协商的 Web：GET 时投影掉 `models`；PUT 时服务端**保留**持久化存储中已有的 `models`，旧页面保存不会删掉目录。
+- 服务端读 `AgentConfig` 使用兼容读者（见 V0）。
 - 设备覆盖只能改默认模型。
 
 ### V8 状态事件
@@ -589,7 +588,7 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
 
 ### V11 分批放行（已全部完成）
 - **前置底座（P1a/P1b/P1c）**：
-  - P1a/P1b 加上 gateway 配置兼容读者，用真实制品验证发布和回滚；
+  - P1a/P1b 加上配置兼容读者，用真实制品验证发布和回滚；
   - 不需要新协议的展示改进；
   - 混版和预算测试夹具；
   - 锁定版本真实二进制探针（见 V12）。
@@ -622,13 +621,13 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
   `MANAGED_ENGINES = ['claude','codex','opencode']`（锁表、安装器、Agent 配置按引擎 map 的键集合）与
   `SYSTEM_ENGINES = ['agy']`，以及 `managedEngineNameSchema`。
 - `ENGINE_LOCK` 改为 `satisfies Record<ManagedEngine, …>`；`enginesEnsureBodySchema.engine` 用
-  `managedEngineNameSchema`；安装器、gateway `engineService`（缺失统计、自动安装）、REST ensure 只遍历
+  `managedEngineNameSchema`；安装器、引擎自动安装与 REST ensure 只遍历
   `MANAGED_ENGINES`。
 - broker 用登录 shell 解析 `agy` 路径（同 `tools.ts` 的 `commandExists`），`agy --version` 取版本：
   找到即 `{status:'ready', activeVersion}`，否则 `{status:'missing'}`；探测失败写 `error`。启动时探测，
   之后在 `resolveRuntime('agy')` 时与每 10 分钟各重探一次，变化经 `engines.status` 上报。
 - 界面把系统引擎显示为「系统安装 · v<版本>」，不给安装/更新按钮；缺失时提示「在设备上安装 agy 并登录」。
-- gateway 回滚到旧版时，设备行里带 `agy` 的 `engines` 被旧 `asEngines` 严格解析判为 null，直到下次 hello
+- 节点回滚到旧版时，带 `agy` 的 `engines` 被旧 `asEngines` 严格解析判为 null，直到下次 hello
   （旧 broker 协商不到 `engines.v2` 不会再带 agy）——无害，记录在此。
 
 ### A2 凭据与网络（覆盖 M5「绝不回退本机凭据」与 V6 末句「也不回落到本机凭据」）
@@ -644,16 +643,16 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
 ### A3 Agent 配置（不改按引擎 map）
 - **agy 的开关不进入 `engines` / 条目 `engines` / `deviceOverrides`**：这些 map 的键集合固定为
   `MANAGED_ENGINES`（`engineUseMapSchema` 不变；所有「遍历 `CHAT_ENGINES` 生成按引擎 map」的代码改为遍历
-  `MANAGED_ENGINES`）。原因：旧 gateway 的兼容读者对设备覆盖里的未知键报 `custom` 错误会整体退化为空配置，
+  `MANAGED_ENGINES`）。原因：旧版配置兼容读者对设备覆盖里的未知键报 `custom` 错误会整体退化为空配置，
   `mergePreservedFields` 也只保留顶层与 `model` 下的未知键。
 - 新增**顶层**可选键 `systemEngines?: { agy?: { enabled: boolean, devices?: Record<deviceId, {enabled: boolean}> } }`
-  （旧 gateway 读时剥离、存时保留）。缺省 = 启用。effective config 增加可选
+  （旧版读时剥离、存时保留）。缺省 = 启用。effective config 增加可选
   `systemEngines?: { agy?: { enabled: boolean } }`（已按设备解析）。
 - agy 的 MCP 集合**派生**而非单独存储：条目对任一托管引擎启用，且 `engineCompat` 对 agy 不为 off
   （SSE → 新理由 `agy.mcp.sse-unsupported`）。Skills / Subagents 本期不下发（理由 `agy.unsupported`，仅展示）。
   指令只用全局正文（不进 `instructions.byEngine`）。agy 不进 `defaultModels` / `models`。
 - 未协商 `engines.v2` 的 broker：`agentConfig.apply` 投影掉 effective 的 `systemEngines`。
-  未协商的 Web：`GET /api/agent-config` 投影掉 `systemEngines`；`PUT` 时 gateway 从磁盘**保留**
+  未协商的 Web：`GET /api/agent-config` 投影掉 `systemEngines`；`PUT` 时服务端从持久化存储**保留**
   `systemEngines`，并删掉已不存在的设备键。
 
 ### A4 协商与混版（feature `engines.v2`）
@@ -662,25 +661,25 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
   这是一条**独立于** `chat.v2`/`engines.v1` 旧形状投影的新投影轴：当前线上的 Web（chat.v3 + engines.v1）
   就是「未协商 `engines.v2`」的旧端。
 - `engineStatusMapSchema.agy` 可选；缺失 = `missing`。`agy` 在 `engines.v2` 协商端可进入 `deviceToolsSchema` 与 `SESSION_KINDS`；未协商端通过 A4 投影剔除。
-- **broker → 未协商 gateway**：hello/heartbeat/`engines.status` 不带 `agy` 键；`chat.list` 过滤 agy 对话；
+- **broker → 未协商对端**：hello/heartbeat/`engines.status` 不带 `agy` 键；`chat.list` 过滤 agy 对话；
   agy 对话的 `chat.subscribe` 在登记订阅前回 `PROTOCOL_UNSUPPORTED`；agy `chat.create` 回 `PROTOCOL_UNSUPPORTED`。
-- **gateway → 未协商 broker**：A3 的 apply 投影；agy `chat.create` 回 `UNSUPPORTED_BY_DEVICE`（同图片附件门控）。
-- **gateway → 未协商 Web**（WS 与 REST，REST 以请求头含 `engines.v2` 为准）：
+- **peer → 未协商 broker**：A3 的 apply 投影；agy `chat.create` 回 `UNSUPPORTED_BY_DEVICE`（同图片附件门控）。
+- **`web-server` → 未协商 Web**（WS 与 REST，REST 以请求头含 `engines.v2` 为准）：
   - 设备摘要（`GET /api/devices`、`/ws/ui` 设备事件、`resume`）与 `engines.status` 去掉 `agy`；
-  - `GET /api/devices/:id/engines` 去掉 `agy`（目前完全没有投影，需新增）；
+  - `GET /api/devices/:id/engines` 去掉 `agy`；
   - `chat.list` 过滤 agy 对话；`chat.subscribe` 命中 agy 对话回 `PROTOCOL_UNSUPPORTED` 并向 broker 退订；
     `resume.chats` 中的 agy 对话列入 `failedChats{code:'PROTOCOL_UNSUPPORTED'}`，不静默丢弃；
   - `GET/PUT /api/agent-config` 见 A3。（`chats.changed` 只有 `{deviceId}`，无需处理。）
-- 新 Web 不知道 gateway 协商结果，agy 入口一律以 `device.engines?.agy` 存在为门控（两跳都协商才会出现）。
+- 新 Web 不依赖显式能力探测，agy 入口一律以 `device.engines?.agy` 存在为门控（两跳都协商才会出现）。
 - **broker 回滚**：agy 对话 meta 经 `serializeChatMeta` 落盘：系统引擎**不写** `engine` 键，改写
   `engineExt:'agy'`，并显式删除磁盘上已有的 `engine` 键（`writeChatMeta` 的 `{...existing, ...meta}` 合并
   不得把它带回）。旧 broker 的 `normalizeMeta` 因缺 `engine` 跳过该对话，不会在 `isChatModeFor` 上崩溃；
   新 broker 读 `engine ?? engineExt` 并校验属于 `CHAT_ENGINES`。三个托管引擎的 meta 形状不变。
   测试断言：agy 对话在 create、bind、engine_session、setMode、rename、close 之后 meta.json 都不含 `engine`。
 - 回滚后仍在 tmux 里运行的 agy agent-host 连不上 broker 时，10 分钟后自行退出（同时结束 `agy acp`）。
-- **兼容测试**：新增 `__fixtures__/v271c0c5/`（当前 HEAD 协议原样复制）与当前 gateway
+- **兼容测试**：新增 `__fixtures__/v271c0c5/`（历史基准协议原样复制）与旧版
   `lenientParseAgentConfig`/`mergePreservedFields` 副本；用新端实际构造的 UI/REST/broker 帧验证投影后可被旧解析器接受，
-  并验证「新 gateway 写的配置 → 旧 gateway 读、存 → 新 gateway 读」往返不丢 `systemEngines`、不退化为空配置。
+  并验证「新版写的配置 → 旧版读、存 → 新版读」往返不丢 `systemEngines`、不退化为空配置。
 
 ### A5 运行时与传输（ACP）
 - `resolveRuntime('agy')` 顺序：系统探测（非 ready → `not-installed`）→ 配置可选（无配置时 `configRev=0`、
@@ -742,7 +741,7 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
   - `tasks.v1`（依赖 `chat.v3`，提供纯函数 `hasTasksV1(features)` 判断）：表示支持 Task 建模、Draft 延迟创建、`git.worktree*` / `git.diffBranch` / `git.mergeCheck`、`task.*` op 与 `task.setupProgress` 事件。
   - `scm.v1`（独立协商，提供 `hasScmV1(features)` 判断）：表示支持 Broker 侧远端凭据配置（`scm.*`）、`git.remoteInfo` / `git.fetch` / `git.push` 与分支 CI 监控（`task.remoteStatus`、`task.refreshRemote`、`task.failedCheckLog`）。
 - **下行混版投影**：
-  - 未协商 `tasks.v1` 的 broker / Web：gateway 按连接投影，从 `ChatSummary` 剥离 `kind`、`projectPath`、`worktree`、`archiveReason`、`remoteStatus`；屏蔽 `task.setupProgress` 与 `task.remoteStatus` 事件；拒绝 `task.*` 与新增 `git.worktree*`/`git.branch*`/`git.diffBranch`/`git.mergeCheck` op（`PROTOCOL_UNSUPPORTED`）。
+  - 未协商 `tasks.v1` 的 broker / Web：`web-server` / `PeerRouter` 按连接投影，从 `ChatSummary` 剥离 `kind`、`projectPath`、`worktree`、`archiveReason`、`remoteStatus`；屏蔽 `task.setupProgress` 与 `task.remoteStatus` 事件；拒绝 `task.*` 与新增 `git.worktree*`/`git.branch*`/`git.diffBranch`/`git.mergeCheck` op（`PROTOCOL_UNSUPPORTED`）。
   - 仅协商 `tasks.v1`、未协商 `scm.v1` 的对端：从 `ChatSummary` 剥离 `remoteStatus`；屏蔽 `task.remoteStatus`；拒绝 `scm.*`、`git.remoteInfo`、`git.fetch`、`git.push`、`task.refreshRemote`、`task.failedCheckLog`。
 - **Broker 回滚兼容**：
   - `ChatMeta` 新增的 `kind`、`projectPath`、`worktree`、`archiveReason` 均为可选字段；旧 broker 忽略未知字段且仍以 `meta.cwd` 启动引擎，不会崩溃。
@@ -777,20 +776,20 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
     `{ archived: true, reason: 'merged' | 'abandoned', cleanup: { worktreeRemoved: boolean, branchDeleted: boolean, terminalsKilled: number, sharedByOthers: boolean } }`。
   - 回收动作顺序：检查共享引用计数 → 若无其他活跃引用：停止 `agent-host` → 结束所有 `cwd` 位于 `worktree.path`（含子目录）的 tmux 终端会话 → `git -C <projectPath> -c status.showUntrackedFiles=normal worktree remove [--force] -- <worktree.path>` + `git worktree prune` → 删除本地任务分支（普通合并用 `-d`；远端 Squash/Rebase 合并或 `force: true` 用 `-D`）→ 写入 `archived: true`、`closedAt`、`archiveReason`、`worktree.cleanedAt`（保留 `events.jsonl`、PR 链接与最终 `remoteStatus` 供只读回看）。
 
-### T4 新增 `git.*` op（broker ⇄ gateway，UI 侧追加 `deviceId`）
+### T4 新增 `git.*` op（broker ⇄ peer，UI 侧追加 `deviceId`）
 
 | op | kind | 方向 | body | 响应 | 说明 |
 |---|---|---|---|---|---|
-| `git.remoteInfo` | req | gateway→broker | `{root}` | `{remotes:[{name,url,transport:'ssh'\|'https'\|'other',host?,ownerRepo?,provider?:'github'\|'gitlab'}],defaultBranch?}` | 探测仓库 remote 与默认分支（`scm.v1`） |
-| `git.worktreeList` | req | gateway→broker | `{root}` | `{worktrees:[{path,branch:string\|null,headSha?,isMain,locked,prunable}]}` | 解析 `git worktree list --porcelain -z`（`tasks.v1`） |
-| `git.worktreeCreate` | req | gateway→broker | `{root,baseRef,branch?,fetchRemote?,copyPatterns?}` | `{path,branch,baseBranch,copiedFiles:string[]}` | 在托管目录新建 worktree（`tasks.v1`） |
-| `git.worktreeRemove` | req | gateway→broker | `{root,path,force?}` | `{}` | 安全移除 worktree 并 prune（`tasks.v1`） |
-| `git.branchRename` | req | gateway→broker | `{root,oldBranch,newBranch}` | `{branch}` | 重命名本地分支（`tasks.v1`） |
-| `git.branchDelete` | req | gateway→broker | `{root,branch,force?}` | `{}` | 删除本地分支（`tasks.v1`） |
-| `git.fetch` | req | gateway→broker | `{root,remote?,ref?}` | `{}` | 拉取远端引用（含认证与代理注入，`scm.v1`） |
-| `git.push` | req | gateway→broker | `{root,remote?,branch?,setUpstream?,forceWithLease?}` | `{remote,branch,headSha}` | 推送分支，禁止强推默认主分支（`scm.v1`） |
-| `git.diffBranch` | req | gateway→broker | `{root,baseRef}` | `{baseRef,aheadCommits:[{sha,subject,at}],files:[{path,origPath?,status,additions,deletions}]}` | 对比 `merge-base(HEAD, baseRef)..HEAD` 整分支改动（`tasks.v1`） |
-| `git.mergeCheck` | req | gateway→broker | `{root,branch,baseRef}` | `{isAncestor:boolean,hasCommits?:boolean,dirtyFiles:number,unpushedCommits:number,headSha:string\|null}` | 本地合并与脏状态校验（`tasks.v1`） |
+| `git.remoteInfo` | req | peer→broker | `{root}` | `{remotes:[{name,url,transport:'ssh'\|'https'\|'other',host?,ownerRepo?,provider?:'github'\|'gitlab'}],defaultBranch?}` | 探测仓库 remote 与默认分支（`scm.v1`） |
+| `git.worktreeList` | req | peer→broker | `{root}` | `{worktrees:[{path,branch:string\|null,headSha?,isMain,locked,prunable}]}` | 解析 `git worktree list --porcelain -z`（`tasks.v1`） |
+| `git.worktreeCreate` | req | peer→broker | `{root,baseRef,branch?,fetchRemote?,copyPatterns?}` | `{path,branch,baseBranch,copiedFiles:string[]}` | 在托管目录新建 worktree（`tasks.v1`） |
+| `git.worktreeRemove` | req | peer→broker | `{root,path,force?}` | `{}` | 安全移除 worktree 并 prune（`tasks.v1`） |
+| `git.branchRename` | req | peer→broker | `{root,oldBranch,newBranch}` | `{branch}` | 重命名本地分支（`tasks.v1`） |
+| `git.branchDelete` | req | peer→broker | `{root,branch,force?}` | `{}` | 删除本地分支（`tasks.v1`） |
+| `git.fetch` | req | peer→broker | `{root,remote?,ref?}` | `{}` | 拉取远端引用（含认证与代理注入，`scm.v1`） |
+| `git.push` | req | peer→broker | `{root,remote?,branch?,setUpstream?,forceWithLease?}` | `{remote,branch,headSha}` | 推送分支，禁止强推默认主分支（`scm.v1`） |
+| `git.diffBranch` | req | peer→broker | `{root,baseRef}` | `{baseRef,aheadCommits:[{sha,subject,at}],files:[{path,origPath?,status,additions,deletions}]}` | 对比 `merge-base(HEAD, baseRef)..HEAD` 整分支改动（`tasks.v1`） |
+| `git.mergeCheck` | req | peer→broker | `{root,branch,baseRef}` | `{isAncestor:boolean,hasCommits?:boolean,dirtyFiles:number,unpushedCommits:number,headSha:string\|null}` | 本地合并与脏状态校验（`tasks.v1`） |
 
 - `git.diffBase.ref` 在 `tasks.v1` 下扩展为 `'HEAD' | 'INDEX' | 'MERGE_BASE'`（当 `ref === 'MERGE_BASE'` 时可传可选 `baseRef`），用于查看分支总改动单文件对比。
 - **共享 Checkout 切分支保护**：`git.checkout` 执行前由 broker 查询 `ChatManager`，若目标 checkout（同一 `root` 或主目录）下存在 `turnState === 'running'` 的对话，拒绝切换并返回 `CONFLICT`。
@@ -800,13 +799,13 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
 
 | op / evt | kind | 方向 | body | 响应 | 说明 |
 |---|---|---|---|---|---|
-| `task.create` | req | gateway→broker | `{opId,projectPath,engine,mode?,baseRef,branch?,fetchRemote?,initialInput?:{clientMessageId,text,attachments?,mentions?},clientProto?}` | `{chatId,worktree:{path,branch,baseBranch}}` | Draft 延迟创建流水线，按 `opId` 幂等（`tasks.v1`） |
-| `task.cancelSetup` | req | gateway→broker | `{opId}` | `{cancelled:boolean}` | 取消准备中的 Task，关闭 setup 终端并回滚 worktree 与临时分支（`tasks.v1`） |
-| `task.archive` | req | gateway→broker | `{chatId,force?,clientProto?}` | `{archived:true,reason,cleanup} \| {archived:false,blocked}` | 带合并门禁校验与自动回收（`tasks.v1`） |
-| `task.refreshRemote` | req | gateway→broker | `{chatId}` | `{remoteStatus:TaskRemoteStatus}` | 立即刷新 PR/MR 与 CI 状态（`scm.v1`） |
-| `task.failedCheckLog` | req | gateway→broker | `{chatId,checkId}` | `{name,excerpt,truncated,url?}` | 获取失败 CI Job 尾部日志（≤8 KiB，供「让 Agent 修复 CI」，`scm.v1`） |
-| `task.setupProgress` | evt | broker→gateway | `{opId,chatId?,phase:'running'\|'done'\|'failed'\|'cancelled',stages:[{id:'fetch'\|'checkout'\|'files'\|'setup-script'\|'agent',status:'pending'\|'running'\|'done'\|'skipped'\|'warning'\|'failed',detail?,tail?:string[]}],branch?,worktreePath?,error?}` | — | 创建流水线实时进度（`tasks.v1`） |
-| `task.remoteStatus` | evt | broker→gateway | `{chatId,status:TaskRemoteStatus}` | — | PR/MR 与分支 CI 状态变化推送（`scm.v1`） |
+| `task.create` | req | peer→broker | `{opId,projectPath,engine,mode?,baseRef,branch?,fetchRemote?,initialInput?:{clientMessageId,text,attachments?,mentions?},clientProto?}` | `{chatId,worktree:{path,branch,baseBranch}}` | Draft 延迟创建流水线，按 `opId` 幂等（`tasks.v1`） |
+| `task.cancelSetup` | req | peer→broker | `{opId}` | `{cancelled:boolean}` | 取消准备中的 Task，关闭 setup 终端并回滚 worktree 与临时分支（`tasks.v1`） |
+| `task.archive` | req | peer→broker | `{chatId,force?,clientProto?}` | `{archived:true,reason,cleanup} \| {archived:false,blocked}` | 带合并门禁校验与自动回收（`tasks.v1`） |
+| `task.refreshRemote` | req | peer→broker | `{chatId}` | `{remoteStatus:TaskRemoteStatus}` | 立即刷新 PR/MR 与 CI 状态（`scm.v1`） |
+| `task.failedCheckLog` | req | peer→broker | `{chatId,checkId}` | `{name,excerpt,truncated,url?}` | 获取失败 CI Job 尾部日志（≤8 KiB，供「让 Agent 修复 CI」，`scm.v1`） |
+| `task.setupProgress` | evt | broker→peer | `{opId,chatId?,phase:'running'\|'done'\|'failed'\|'cancelled',stages:[{id:'fetch'\|'checkout'\|'files'\|'setup-script'\|'agent',status:'pending'\|'running'\|'done'\|'skipped'\|'warning'\|'failed',detail?,tail?:string[]}],branch?,worktreePath?,error?}` | — | 创建流水线实时进度（`tasks.v1`） |
+| `task.remoteStatus` | evt | broker→peer | `{chatId,status:TaskRemoteStatus}` | — | PR/MR 与分支 CI 状态变化推送（`scm.v1`） |
 
 - `task.create` 5 阶段流水线顺序：`fetch`（勾选从远端拉起时 fetch 并从远端 commit SHA 创建分支，避免误设 upstream）→ `checkout`（托管路径 `<brokerRoot>/worktrees/<repo>/<slug>-<sha256[:12]>`，加 `--lock --reason starhive-create-<opId>` 防中断残留，完成后解锁）→ `files`（读取主项目 `.worktreeinclude` 与项目设置复制 `.env*` 等未跟踪文件，拒绝路径穿越与符号链接逃逸）→ `setup-script`（可选项目初始化命令，流式回传最后 4 行日志）→ `agent`（写入 `ChatMeta`、拉起 `agent-host` 并投递 `initialInput`）。
 - `TaskRemoteStatus` 结构：
@@ -819,9 +818,9 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
 
 - **存储位置与密钥隔离**：
   - 账号元数据：`<brokerRoot>/state/scm-accounts.json`（含 `accountId`、`provider`、`name`、`host`、`apiBaseUrl`、`username?`、`proxyMode: 'auto'|'direct'|'proxy'`、`updatedAt`）。
-  - 凭据明文：`<brokerRoot>/state/scm-secrets.json`（`0600`，`accountId -> { token, updatedAt }`），**仅本机 Broker 读写，绝不下发/上传 Gateway，绝不写入 `.git/config`，API 响应只带 `tokenSet: boolean` 与脱敏尾号/无明文，gateway 日志强制过滤 `token` 字段**。
+  - 凭据明文：`<brokerRoot>/state/scm-secrets.json`（`0600`，`accountId -> { token, updatedAt }`），**仅本机 Broker 读写，绝不跨节点上传或暴露给 Web，绝不写入 `.git/config`，API 响应只带 `tokenSet: boolean` 与脱敏尾号/无明文，Web BFF / 日志层强制过滤 `token` 字段**。
   - 项目绑定与初始化规则：`<brokerRoot>/state/scm-projects.json`（按规范化 `projectPath` 索引：`{ remoteName, accountId?, preferHttpsWithToken?, defaultBranch?, worktreeInclude?, setupCommand?, ciMonitorEnabled }`）。
-- **新增 `scm.*` op**（broker ⇄ gateway，UI 追加 `deviceId`）：
+- **新增 `scm.*` op**（broker ⇄ peer，UI 追加 `deviceId`）：
   - `scm.accountList{}` → `{ accounts: ScmAccountSummary[] }`
   - `scm.accountPut{ accountId?, provider: 'github'|'gitlab', name, host, apiBaseUrl?, token?, proxyMode? }` → `{ account: ScmAccountSummary }`（新建必传 `token`，编辑不传 `token` 时保留原密钥）
   - `scm.accountDelete{ accountId }` → `{}`
@@ -839,7 +838,7 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
 
 ## agentConfig.v4：Agent 插件化、内置 Skill 启停与版本自动热更新
 
-- **特性位**：`BROKER_FEATURES` / `REST_FEATURES` 新增 `'agentConfig.v4'`（`hasAgentConfigV4`）。对未声明 `agentConfig.v4` 的旧客户端或旧 broker，Gateway 通过 `projectAgentConfigWithoutV4` / `projectEffectiveAgentConfigWithoutV4` 剥离 v4 字段，并在旧 Web `PUT /api/agent-config` 时经 `preserveAgentConfigV4OnLegacyPut` 保留既有 v4 配置不误覆盖。
+- **特性位**：`BROKER_FEATURES` / `REST_FEATURES` 新增 `'agentConfig.v4'`（`hasAgentConfigV4`）。对未声明 `agentConfig.v4` 的旧客户端或旧 broker，`@starhive/web-server` 通过 `projectAgentConfigWithoutV4` / `projectEffectiveAgentConfigWithoutV4` 剥离 v4 字段，并在旧 Web `PUT /api/agent-config` 时经 `preserveAgentConfigV4OnLegacyPut` 保留既有 v4 配置不误覆盖。
 - **插件注册表（`src/agentPlugins/`）**：导出 `AgentPluginDescriptor`、`AGENT_PLUGINS`、`MANAGED_AGENT_PLUGINS`、`SYSTEM_AGENT_PLUGINS`、`getAgentPlugin`、`pluginCompat` 等，声明各引擎的运行形态（`managed` / `system`）、npm 包/二进制、指令与 Skill 投递模式、Subagents 能力模型与内置 Skill 适配策略。
 - **`AgentConfig` 新增可选字段**：
   - `instructions.byEngine.agy?: { append?: AgentText }`：扩展至全部已注册插件。

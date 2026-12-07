@@ -192,13 +192,9 @@ function renderCodexConfig(context: RenderContext): RenderedEngine {
       data: Buffer.from(`${instructions}\n`, 'utf8'),
       executable: false,
     })
+    // 仅通过 model_instructions_file 单通道注入；不得在 CODEX_HOME 下同时写入 AGENTS.md，
+    // 否则 Codex CLI 会自动再加载一份全局指令导致双份重复注入。
     lines.push(`model_instructions_file = ${tomlString(`${configDir}/instructions.md`)}`)
-    // 实测 model_instructions_file 生效（0.162.1）；AGENTS.md 作为兼容副本，不依赖它。
-    files.push({
-      path: 'AGENTS.md',
-      data: Buffer.from(`${instructions}\n`, 'utf8'),
-      executable: false,
-    })
   }
 
   if (codexModel !== undefined) {

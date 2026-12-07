@@ -299,7 +299,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
           await getBrokerAgentPlugin(engine).syncSubscriptionSymlinks?.(resolved.mode, targetDir, home)
         }
       }
-      const systemInstructions = renderSystemInstructions(config, blobs)
+      const systemInstructions = renderSystemInstructions(config, blobs, engineDir(rev, 'agy'))
       if (systemInstructions.length > 0) {
         await writeFile(join(tmpDir, SYSTEM_INSTRUCTIONS_FILE), systemInstructions, { mode: 0o600 })
       }
@@ -374,7 +374,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       return await readFile(join(revDir(rev), SYSTEM_INSTRUCTIONS_FILE), 'utf8')
     } catch {
       try {
-        return renderSystemInstructions(config, new Map())
+        return renderSystemInstructions(config, new Map(), engineDir(rev, 'agy'))
       } catch {
         return ''
       }
