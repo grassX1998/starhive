@@ -20,7 +20,13 @@ import {
 import { readSingleSubagentDescriptorSync } from '../adapters/agy/subagentDisk.js'
 import type { EngineAdapter } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
-import { readChatLog, type ChatAnchorEntry, type ChatMeta, type ReconstructedChat } from '../log.js'
+import {
+  readChatLog,
+  type ChatAnchorEntry,
+  type ChatMeta,
+  type PersistHostMetaOptions,
+  type ReconstructedChat,
+} from '../log.js'
 import { isValidAgyConversationId } from '../shared/planEnv.js'
 import { isRecord } from '../wire.js'
 import type { HostAdapterEventHandler } from './adapterEvents.js'
@@ -35,7 +41,7 @@ export interface HostSessionOpsContext {
   getState: () => ReconstructedChat | null
   getAdapter: () => EngineAdapter | null
   touchMeta: () => void
-  persistMetaInBarrier: () => Promise<void>
+  persistMetaInBarrier: (options?: PersistHostMetaOptions) => Promise<void>
   record: (event: ChatStreamEvent | ((seq: number) => ChatStreamEvent)) => Promise<void>
   putBlobToChat: (
     bytes: Uint8Array,
@@ -261,7 +267,7 @@ export class HostSessionOps {
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.rename body')
     meta.title = parsed.data.title
     this.ctx.touchMeta()
-    await this.ctx.persistMetaInBarrier()
+    await this.ctx.persistMetaInBarrier({ titlePolicy: 'overwrite' })
   }
 
   /** V6/V9 `chat.mcp`：会话内 MCP 状态查询、临时启停与重连。 */

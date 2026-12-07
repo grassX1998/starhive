@@ -53,7 +53,7 @@ import { CodexTitleGenerator } from './codex/title.js'
 import { NdjsonRpcTransport } from './shared/jsonRpcTransport.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
 import { appendTail, terminateChildProcess, waitForExit } from './shared/process.js'
-import { applyExtraPathDirs, collectSecretValues, redactSecrets } from './shared/redactor.js'
+import { applyExtraPathDirs, collectSecretValues, redactAdapterEvent, redactSecrets } from './shared/redactor.js'
 
 /**
  * Codex 引擎适配器：把 `codex app-server` 的 v2 JSON-RPC 协议映射成归一化 AdapterEvent。
@@ -84,13 +84,13 @@ class CodexEngineAdapter implements EngineAdapter {
     isActive: () => !this.closed && !this.exitEmitted,
     requestThreadRead: childThreadId =>
       this.request('thread/read', { threadId: childThreadId, includeTurns: false }, 5_000),
-    emitEvent: event => this.queue.push(event),
+    emitEvent: event => this.pushEvent(event),
   })
   private readonly interactions = new CodexInteractionStore({
     getThreadId: () => this.threadId,
     isActive: () => !this.closed && !this.exitEmitted,
     writeLine: message => this.rpc.writeLine(message),
-    emitEvent: event => this.queue.push(event),
+    emitEvent: event => this.pushEvent(event),
   })
   private readonly catalogManager = new CodexCatalogManager({
     getCwd: () => this.cwd,
@@ -139,6 +139,7 @@ class CodexEngineAdapter implements EngineAdapter {
   private pendingTurnUsage: CodexTokenUsageParsed | null = null
   private closing = false
   private closed = false
+  private closePromise: Promise<void> | null = null
   private exitEmitted = false
   private spawnError: Error | null = null
   private abortCleanup: (() => void) | null = null
@@ -161,26 +162,16 @@ class CodexEngineAdapter implements EngineAdapter {
     this.sessionHost = {
       isClosed: () => this.closed,
       getThreadId: () => this.threadId,
-      setThreadId: threadId => {
-        this.threadId = threadId
-      },
+      setThreadId: threadId => { this.threadId = threadId },
       getCwd: () => this.cwd,
-      setCwd: cwd => {
-        this.cwd = cwd
-      },
+      setCwd: cwd => { this.cwd = cwd },
       getMode: () => this.mode,
       getModel: () => this.model,
-      setModelLocal: model => {
-        this.model = model
-      },
+      setModelLocal: model => { this.model = model },
       getEffort: () => this.effort,
-      setEffortLocal: effort => {
-        this.effort = effort
-      },
+      setEffortLocal: effort => { this.effort = effort },
       getActiveTurnId: () => this.activeTurnId,
-      setActiveTurnId: turnId => {
-        this.activeTurnId = turnId
-      },
+      setActiveTurnId: turnId => { this.activeTurnId = turnId },
       hasFinishedTurn: turnId => this.finishedTurnIds.has(turnId),
       markTurnStarted: turnId => this.markTurnStarted(turnId),
       resetTurnBuffers: () => {
@@ -188,12 +179,10 @@ class CodexEngineAdapter implements EngineAdapter {
         this.deltaText = ''
         this.lastError = undefined
       },
-      setInterruptingForSend: value => {
-        this.interruptingForSend = value
-      },
+      setInterruptingForSend: value => { this.interruptingForSend = value },
       request: (method, params, timeoutMs) => this.request(method, params, timeoutMs),
       notify: (method, params) => this.rpc.notify(method, params),
-      emitEvent: event => this.queue.push(event),
+      emitEvent: event => this.pushEvent(event),
       emitQueue: () => this.emitQueue(),
       compact: () => this.compact(),
       close: () => this.close(),
@@ -205,7 +194,12 @@ class CodexEngineAdapter implements EngineAdapter {
 
   async start(options: EngineStartOptions): Promise<void> {
     if (this.child !== null) throw new Error('codex adapter already started')
-    if (options.signal.aborted) throw new Error('codex adapter aborted before start')
+    if (this.closed || this.closing || options.signal.aborted) {
+      throw new Error('codex adapter aborted before start')
+    }
+    const onAbort = (): void => { void this.close() }
+    options.signal.addEventListener('abort', onAbort, { once: true })
+    this.abortCleanup = () => options.signal.removeEventListener('abort', onAbort)
 
     this.mode = options.mode
     this.model = options.model ?? options.runtime.model
@@ -224,10 +218,7 @@ class CodexEngineAdapter implements EngineAdapter {
     this.secretValues = collectSecretValues(
       options.runtime.env,
       options.runtime.providerProxyUrl !== undefined ? [options.runtime.providerProxyUrl] : [],
-      {
-        minLength: SECRET_MIN_LENGTH,
-        skipProxyEnv: false,
-      },
+      { minLength: SECRET_MIN_LENGTH, skipProxyEnv: false },
     )
 
     // config.toml 引用了 model_catalog_json 时，用锁定版本自己的内置目录生成匹配条目。
@@ -241,6 +232,11 @@ class CodexEngineAdapter implements EngineAdapter {
         model: options.runtime.model,
       })
       if (!catalog.ok) throw new Error(this.redact(catalog.message))
+    }
+    if (this.closed || this.closing || options.signal.aborted) {
+      this.abortCleanup?.()
+      this.abortCleanup = null
+      throw new Error('codex adapter closed before spawn')
     }
 
     const childEnv: NodeJS.ProcessEnv = {
@@ -265,18 +261,13 @@ class CodexEngineAdapter implements EngineAdapter {
     })
     this.child = child
     this.rpc.attach(child.stdin)
+    child.stdin.on('error', () => undefined)
     child.stdout.on('data', (chunk: Buffer) => this.rpc.onStdout(chunk))
     child.stderr.on('data', (chunk: Buffer) => {
       this.stderrTail = appendTail(this.stderrTail, chunk.toString('utf8'), STDERR_TAIL_CHARS)
     })
     child.on('error', (error: Error) => this.onProcessError(error))
     child.on('close', (code: number | null) => this.onProcessClose(code))
-
-    const onAbort = (): void => {
-      void this.close()
-    }
-    options.signal.addEventListener('abort', onAbort, { once: true })
-    this.abortCleanup = () => options.signal.removeEventListener('abort', onAbort)
 
     await initializeCodexSession(this.sessionHost, options)
   }
@@ -421,28 +412,31 @@ class CodexEngineAdapter implements EngineAdapter {
     )
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return
-    if (!this.exitEmitted) {
-      await this.subagents.interruptTargets(
-        this.subagents.activeChildTurns(),
-        (threadId, turnId, ms) => this.request('turn/interrupt', { threadId, turnId }, ms),
-        800,
-      )
-    }
-    this.closed = true
+  close(): Promise<void> {
+    if (this.closePromise !== null) return this.closePromise
     this.closing = true
-    this.abortCleanup?.()
-    this.abortCleanup = null
-    const child = this.child
-    if (child !== null && !this.exitEmitted) {
-      await terminateChildProcess(child, {
-        waitForExit: ms => (this.exitEmitted ? Promise.resolve(true) : waitForExit(child, ms)),
-        graceMs: CLOSE_GRACE_MS,
-        sigtermMs: SIGTERM_GRACE_MS,
-      })
-    }
-    this.emitExit(child?.exitCode ?? null)
+    this.closePromise = (async () => {
+      if (!this.exitEmitted && this.child !== null) {
+        await this.subagents.interruptTargets(
+          this.subagents.activeChildTurns(),
+          (threadId, turnId, ms) => this.request('turn/interrupt', { threadId, turnId }, ms),
+          800,
+        )
+      }
+      this.closed = true
+      this.abortCleanup?.()
+      this.abortCleanup = null
+      const child = this.child
+      if (child !== null && !this.exitEmitted) {
+        await terminateChildProcess(child, {
+          waitForExit: ms => (this.exitEmitted ? Promise.resolve(true) : waitForExit(child, ms)),
+          graceMs: CLOSE_GRACE_MS,
+          sigtermMs: SIGTERM_GRACE_MS,
+        })
+      }
+      this.emitExit(child?.exitCode ?? null)
+    })()
+    return this.closePromise
   }
 
   private emitQueue(): void {
@@ -616,9 +610,13 @@ class CodexEngineAdapter implements EngineAdapter {
       emitCompactionStarted: () => this.emitCompactionStarted(),
       emitCompactionCompleted: () => this.emitCompactionCompleted(),
       drainNextQueued: () => this.drainNextQueued(),
-      emitEvent: event => this.queue.push(event),
+      emitEvent: event => this.pushEvent(event),
       redact: text => this.redact(text),
     }
+  }
+
+  private pushEvent(event: AdapterEvent): void {
+    this.queue.push(redactAdapterEvent(event, text => this.redact(text)))
   }
 
   private emitCompactionStarted(): void {

@@ -154,8 +154,9 @@ export async function buildOpSnapshot(
     isRecord(body) && typeof body.fromSeq === 'number' && Number.isFinite(body.fromSeq)
       ? body.fromSeq
       : 0
+  // 在进入写屏障前带软超时按需拉取 adapter.catalog()，既避免阻塞事件持久化 writeChain，又防止慢引擎卡住首屏。
+  await waitForCatalogSoft(ctx.ensureAdapterCatalog)
   return ctx.runInWriteBarrier(async () => {
-    await waitForCatalogSoft(ctx.ensureAdapterCatalog)
     ctx.refreshStateMessageActions()
     const meta = ctx.getMeta()
     const state = ctx.getState()

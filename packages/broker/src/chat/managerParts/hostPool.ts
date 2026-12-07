@@ -37,6 +37,7 @@ import {
   decodeHostLines,
   encodeHostLine,
   isRecord,
+  resolveHostOpTimeoutMs,
   type BrokerToHostMessage,
   type ChatHostOp,
 } from '../wire.js'
@@ -510,7 +511,8 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
       throw new ChatOpError('SERVICE_UNAVAILABLE', '对话服务未连接')
     }
     const id = `b${++runtime.opCounter}`
-    const effectiveTimeoutMs = Math.max(50, Math.min(opTimeoutMs, timeoutMs ?? opTimeoutMs))
+    const effectiveTimeoutMs = resolveHostOpTimeoutMs(op, opTimeoutMs, timeoutMs, options.hostOpTimeoutMs !== undefined)
+    const deadlineMs = Date.now() + effectiveTimeoutMs
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (runtime.pendingOps.delete(id)) {
@@ -518,7 +520,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
         }
       }, effectiveTimeoutMs)
       runtime.pendingOps.set(id, { resolve, reject, timer })
-      if (!sendHostMessage(runtime, { t: 'op', id, op, body })) {
+      if (!sendHostMessage(runtime, { t: 'op', id, op, body, deadlineMs })) {
         runtime.pendingOps.delete(id)
         clearTimeout(timer)
         reject(new ChatOpError('SERVICE_UNAVAILABLE', '对话服务未连接'))

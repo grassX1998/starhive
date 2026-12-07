@@ -16,6 +16,7 @@ import {
   chatPaths,
   type ChatAnchorEntry,
   type ChatMeta,
+  type PersistHostMetaOptions,
   type ReconstructedChat,
 } from '../log.js'
 import { HostAnchorStore } from './anchors.js'
@@ -33,7 +34,7 @@ export interface HostAdapterEventContext {
   getAdapter: () => EngineAdapter | null
   getRuntime: () => EngineRuntime | null
   touchMeta: () => void
-  persistMetaInBarrier: () => Promise<void>
+  persistMetaInBarrier: (options?: PersistHostMetaOptions) => Promise<void>
   record: (event: ChatStreamEvent | ((seq: number) => ChatStreamEvent)) => Promise<void>
   runInWriteBarrier: <T>(action: () => Promise<T>) => Promise<T>
   maybeCompact: () => Promise<void>
@@ -396,7 +397,7 @@ export class HostAdapterEventHandler {
     if (trimmed.length === 0) return
     meta.title = trimmed
     this.ctx.touchMeta()
-    await this.ctx.persistMetaInBarrier()
+    await this.ctx.persistMetaInBarrier({ titlePolicy: 'if-unset' })
     this.ctx.notifyMetaChanged?.()
   }
 

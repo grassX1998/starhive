@@ -587,29 +587,13 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     }
     const kind = input.kind ?? INTERNAL_SESSION_KIND
     const command = input.command.map(shellQuote).join(' ')
+    const envArgs = env.STARHIVE_SUPERVISOR ? ['-e', `STARHIVE_SUPERVISOR=${env.STARHIVE_SUPERVISOR}`] : []
     try {
       await run([
-        'new-session',
-        '-d',
-        '-s',
-        name,
-        '-c',
-        input.cwd,
-        loginShell(),
-        '-lc',
-        `exec ${command}`,
-        ';',
-        'set-option',
-        '-t',
-        name,
-        '@starhive_kind',
-        kind,
-        ';',
-        'set-option',
-        '-t',
-        name,
-        '@starhive_cwd',
-        input.cwd,
+        'new-session', '-d', '-s', name, '-c', input.cwd, ...envArgs,
+        loginShell(), '-lc', `exec ${command}`, ';',
+        'set-option', '-t', name, '@starhive_kind', kind, ';',
+        'set-option', '-t', name, '@starhive_cwd', input.cwd,
       ])
     } catch (error) {
       if (isNoServerError(error)) {
