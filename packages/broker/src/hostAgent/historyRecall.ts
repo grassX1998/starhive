@@ -6,6 +6,7 @@ const KEY_TOOL_ARG_FIELDS = [
   'jobId',
   'title',
   'projectPath',
+  'deviceId',
   'requestId',
   'kind',
   'decision',
@@ -243,7 +244,8 @@ function scoreText(lowerText: string, terms: SearchTerms): { score: number; firs
         if (firstTerm.length === 0) firstTerm = bg
       }
     }
-    const minNeeded = terms.cjkBigrams.length === 1 ? 1 : Math.max(2, Math.ceil(terms.cjkBigrams.length * 0.4))
+    const minNeeded =
+      terms.cjkBigrams.length === 1 ? 1 : Math.max(2, Math.ceil(terms.cjkBigrams.length * 0.4))
     if (matchedBigrams >= minNeeded) {
       score += matchedBigrams * 2
     }
@@ -266,16 +268,35 @@ function buildFocusedSnippet(text: string, term: string, maxChars = MAX_SNIPPET_
   return `${prefix}${flat.slice(start, end)}${suffix}`
 }
 
-function scoreEntry(entry: HostAgentTranscriptEntry, terms: SearchTerms): ScoredMatch | null {
-  const mainText =
-    entry.kind === 'user'
-      ? entry.text
-      : entry.kind === 'system_event'
-        ? `[${entry.source}] ${entry.summary}`
-        : entry.kind === 'assistant'
-          ? entry.text
-          : entry.message
+function filterByProjectPath(
+  entries: readonly HostAgentTranscriptEntry[],
+  projectPath?: string,
+): readonly HostAgentTranscriptEntry[] {
+  const projLower = projectPath?.trim().toLowerCase()
+  if (projLower === undefined || projLower.length === 0) return entries
+  return entries.filter(
+    e =>
+      (e.kind === 'system_event' && e.projectPath?.toLowerCase() === projLower) ||
+      (e.kind === 'user' && e.replyTo?.taskRef?.projectPath.toLowerCase() === projLower) ||
+      (e.kind === 'assistant' &&
+        (e.relatedTasks?.some(t => t.projectPath.toLowerCase() === projLower) ?? false)) ||
+      JSON.stringify(e).toLowerCase().includes(projLower),
+  )
+}
 
+function entryMainText(entry: HostAgentTranscriptEntry): string {
+  if (entry.kind === 'user') {
+    return `${entry.text} ${entry.replyTo?.quotedExcerpt ?? ''} ${entry.replyTo?.taskRef?.title ?? ''}`.trim()
+  }
+  if (entry.kind === 'system_event') {
+    return `[${entry.source}${entry.projectPath ? ` ${entry.projectPath}` : ''}] ${entry.summary}`
+  }
+  if (entry.kind === 'assistant') return entry.text
+  return entry.message
+}
+
+function scoreEntry(entry: HostAgentTranscriptEntry, terms: SearchTerms): ScoredMatch | null {
+  const mainText = entryMainText(entry)
   const mainRes = scoreText(mainText.toLowerCase(), terms)
   let totalScore = mainRes.score
   let firstMatchTerm = mainRes.firstTerm
@@ -315,31 +336,26 @@ function rankMatches(
   entries: readonly HostAgentTranscriptEntry[],
   query: string,
   limit: number,
+  projectPath?: string,
 ): ScoredMatch[] {
   const safeLimit = Number.isFinite(limit) ? Math.floor(limit) : 10
   if (safeLimit <= 0) return []
   const cappedLimit = Math.min(safeLimit, 100)
+  const filtered = filterByProjectPath(entries, projectPath)
 
   const terms = parseSearchTerms(query)
   if (terms.tokens.length === 0) {
-    return entries.slice(-cappedLimit).map(entry => ({
+    return filtered.slice(-cappedLimit).map(entry => ({
       entry,
       score: 1,
-      primaryText:
-        entry.kind === 'user'
-          ? entry.text
-          : entry.kind === 'system_event'
-            ? `[${entry.source}] ${entry.summary}`
-            : entry.kind === 'assistant'
-              ? entry.text
-              : entry.message,
+      primaryText: entryMainText(entry),
       matchedTools: [],
       firstMatchTerm: '',
     }))
   }
 
   const scored: ScoredMatch[] = []
-  for (const entry of entries) {
+  for (const entry of filtered) {
     const m = scoreEntry(entry, terms)
     if (m !== null) scored.push(m)
   }
@@ -362,8 +378,9 @@ export function searchTranscriptHistorySnippets(
   entries: readonly HostAgentTranscriptEntry[],
   query: string,
   limit = 8,
+  projectPath?: string,
 ): HistorySearchHit[] {
-  return rankMatches(entries, query, limit).map(m => ({
+  return rankMatches(entries, query, limit, projectPath).map(m => ({
     seq: m.entry.seq,
     at: m.entry.at,
     kind: m.entry.kind,
@@ -373,13 +390,14 @@ export function searchTranscriptHistorySnippets(
   }))
 }
 
-/** 按关键词（支持中文子串/OR 打分与 toolCalls 扫描）从磁盘完整 transcript 召回历史条目。 */
+/** 按关键词（支持中文子串/OR 打分、toolCalls 扫描与可选 projectPath 过滤）从磁盘完整 transcript 召回历史条目。 */
 export function searchTranscriptHistory(
   entries: readonly HostAgentTranscriptEntry[],
   query: string,
   limit = 10,
+  projectPath?: string,
 ): HostAgentTranscriptEntry[] {
-  return rankMatches(entries, query, limit)
+  return rankMatches(entries, query, limit, projectPath)
     .map(m => m.entry)
     .sort((a, b) => a.seq - b.seq)
 }

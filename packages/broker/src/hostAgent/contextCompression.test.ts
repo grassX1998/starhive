@@ -27,7 +27,12 @@ import {
   findUncoveredSeqRanges,
   summarizeSpanWithLlm,
 } from './spanSummarizer.js'
-import { HostAgentStore } from './store.js'
+import {
+  DEFAULT_HARD_BUDGET_TOKENS,
+  DEFAULT_SOFT_BUDGET_TOKENS,
+  DEVICE_HOST_SCOPE,
+  HostAgentStore,
+} from './store.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type { HostToolDefinition, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
@@ -131,7 +136,7 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
       },
     })
 
-    const meta = manager.store.ensureMeta(scope, '2026-12-07T01:00:00.000Z')
+    const meta = manager.store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-07T01:00:00.000Z')
     for (let i = 1; i <= 10; i += 1) {
       const at = `2026-12-07T01:00:${String(i).padStart(2, '0')}.000Z`
       if (i % 2 === 1) {
@@ -220,7 +225,7 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
       },
     })
 
-    const meta = manager.store.ensureMeta(scope, '2026-12-07T01:00:00.000Z')
+    const meta = manager.store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-07T01:00:00.000Z')
     for (let i = 1; i <= 6; i += 1) {
       const at = `2026-12-07T01:00:${String(i).padStart(2, '0')}.000Z`
       const text = `超长历史背景第 ${i} 条：` + '中文内容细节说明'.repeat(220)
@@ -409,8 +414,8 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
 
   it('computes dynamic soft/hard budgets from contextWindow and protects multi-step loop budget', async () => {
     expect(computeContextBudgets(undefined)).toEqual({
-      softBudgetTokens: 14_000,
-      hardBudgetTokens: 24_000,
+      softBudgetTokens: DEFAULT_SOFT_BUDGET_TOKENS,
+      hardBudgetTokens: DEFAULT_HARD_BUDGET_TOKENS,
     })
     const b32k = computeContextBudgets(32_000)
     const b200k = computeContextBudgets(200_000)
@@ -546,7 +551,7 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
       scope,
       origin: 'user' as const,
       signal: new AbortController().signal,
-      currentTurnSeq: 4,
+      currentSeq: 4,
     }
 
     const readTool = tools.find(t => t.name === 'read_history')!

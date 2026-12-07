@@ -10,6 +10,7 @@ import type { GatewayTailnetEntry } from '../api/types'
 import { apiErrorText } from '../copy'
 import { Icon } from '../icons'
 import { isMac } from '../hooks/useHotkeys'
+import { copyTextToClipboard } from '../lib/clipboard'
 import { Modal } from './Modal'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
@@ -72,7 +73,9 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
       .catch((cause: unknown) => {
         if (seq !== reqSeqRef.current) return
         setError(
-          isApiError(cause) ? apiErrorText(cause.status, cause.code) : apiErrorText(0, undefined),
+          isApiError(cause)
+            ? apiErrorText(cause.status, cause.code, cause.serverMessage)
+            : apiErrorText(0, undefined),
         )
       })
       .finally(() => {
@@ -126,12 +129,10 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
       selection?.addRange(range)
       setLabel(`已选中，请按 ${MOD}C`)
     }
-    const write = navigator.clipboard?.writeText(text)
-    if (write === undefined) {
-      select()
-      return
-    }
-    void write.then(() => setLabel('已复制'), select)
+    void copyTextToClipboard(text).then(ok => {
+      if (ok) setLabel('已复制')
+      else select()
+    })
   }
 
   const expired = token !== null && token.expiresAt !== undefined && left <= 0

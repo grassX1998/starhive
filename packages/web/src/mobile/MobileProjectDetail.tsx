@@ -97,8 +97,13 @@ export function MobileProjectDetail(props: MobileProjectDetailProps): ReactNode 
           )
         ) : segment === 'terminal' ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <Button variant="primary" style={{ minHeight: 44 }} onClick={props.onCreateShell}>
-              + 在此项目新建终端
+            <Button
+              variant="primary"
+              style={{ minHeight: 44 }}
+              disabled={props.device?.status !== 'online'}
+              onClick={props.onCreateShell}
+            >
+              {props.device?.status === 'online' ? '+ 在此项目新建终端' : '设备已离线，无法新建终端'}
             </Button>
             {props.sessions.map(s => (
               <button

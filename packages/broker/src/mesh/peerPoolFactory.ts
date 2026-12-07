@@ -31,6 +31,8 @@ export function createWorkspacePeerPool(options: CreateWorkspacePeerPoolOptions)
             options.callbacks.onWorkspaceSync?.(peerId, msg)
             void workspace.handleSyncMessage(peerId, msg).catch(() => undefined)
           },
+          onRevokeProof: (peerId, proofHeader) =>
+            workspace.applySelfRevokeProofHeader(peerId, proofHeader),
         }
       : options.callbacks
 

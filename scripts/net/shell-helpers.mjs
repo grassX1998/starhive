@@ -5,6 +5,8 @@ import { shellQuote } from '../lib/common.mjs';
 
 export const JOIN_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,256}$/;
 export const VERSION_PATTERN = /^[A-Za-z0-9._+-]{1,128}$/;
+import { X509Certificate } from 'node:crypto';
+
 export const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 export const shq = shellQuote;
 export function isSafeJoinToken(token) {
@@ -102,4 +104,31 @@ export function shellLogAndCurlHelpers(stepTotal, dnsFailureLabel) {
         '  esac',
         '}',
     ];
+}
+
+/** 严格校验嵌入 join.sh 的 CA PEM 证书（阻断 heredoc 逃逸与非法内容）。 */
+export function assertValidCaPem(rawPem, allowDryRunCa = false) {
+    const caPem = typeof rawPem === 'string' ? rawPem.trim() : '';
+    if (allowDryRunCa && caPem === '-----BEGIN CERTIFICATE-----\nDRY RUN\n-----END CERTIFICATE-----') {
+        return caPem;
+    }
+    if (
+        caPem === '' ||
+        caPem.includes('STARHIVE_NET_CA') ||
+        !/^(?:-----BEGIN CERTIFICATE-----\r?\n(?:[A-Za-z0-9+/]{1,76}={0,2}\r?\n)+-----END CERTIFICATE-----(?:\r?\n)*)+$/.test(caPem)
+    ) {
+        throw new Error('refusing to render join script: invalid CA certificate PEM');
+    }
+    const blocks = caPem.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+    if (blocks.length === 0) {
+        throw new Error('refusing to render join script: missing CA certificate');
+    }
+    for (const block of blocks) {
+        try {
+            new X509Certificate(block);
+        } catch {
+            throw new Error('refusing to render join script: invalid X.509 CA certificate');
+        }
+    }
+    return caPem;
 }

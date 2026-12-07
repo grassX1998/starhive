@@ -10,12 +10,14 @@ import {
   safeSliceChars,
   type CompressionSpan,
 } from './store.js'
-import type { LlmMessage, LlmToolDefinition } from './types.js'
+import type { LlmImageBlock, LlmMessage, LlmToolDefinition } from './types.js'
 
 export { searchTranscriptHistory } from './historyRecall.js'
 export { buildDeterministicSpanSummary, mergeCompressionSpan } from './spanSummarizer.js'
 
 const SNAPSHOT_TOOL_NAMES = new Set([
+  'list_devices',
+  'list_projects',
   'list_tasks',
   'list_pending_decisions',
   'list_proposals',
@@ -25,6 +27,7 @@ const SNAPSHOT_TOOL_NAMES = new Set([
 const DETAIL_TOOL_NAMES = new Set([
   'get_task_detail',
   'get_proposal',
+  'get_memory',
   'search_history',
   'read_history',
 ])
@@ -36,12 +39,14 @@ const HARD_DROP_NOTICE_TOKENS_RESERVE = 80
 const MAX_DYNAMIC_HARD_BUDGET_TOKENS = 160_000
 const MIN_DYNAMIC_HARD_BUDGET_TOKENS = 2_000
 const MIN_DYNAMIC_SOFT_BUDGET_TOKENS = 1_200
+const IMAGE_TOKENS_ESTIMATE = 256
 
 export interface PruneContextInput {
   systemPrefix: string
   transcript: readonly HostAgentTranscriptEntry[]
   compressions: readonly CompressionSpan[]
   liveTailMessage: string
+  liveTailImages?: readonly LlmImageBlock[]
   /** 可选：本轮暴露给模型的工具 Schema，用于计入预算估算。 */
   tools?: readonly LlmToolDefinition[]
   /** 可选：仅包含 seq <= maxHistorySeq 的历史记录，防止并发排队消息提前混入当前轮上下文。 */
@@ -104,7 +109,10 @@ export function estimateTokens(text: string): number {
 }
 
 export function estimateLlmMessageTokens(msg: LlmMessage): number {
-  if (msg.role === 'user') return estimateTokens(msg.content)
+  if (msg.role === 'user') {
+    const imgTokens = (msg.images?.length ?? 0) * IMAGE_TOKENS_ESTIMATE
+    return estimateTokens(msg.content) + imgTokens
+  }
   if (msg.role === 'user_tool_results') {
     return msg.results.reduce((sum, item) => sum + estimateTokens(item.content) + 12, 0)
   }
@@ -192,7 +200,7 @@ function makeChunk(
 
 /**
  * 稳定化历史工具投影（跨轮次字节恒定以提升 Prompt Cache 命中率），
- * 同时保留关键业务入参（chatId / proposalId / title 等）。
+ * 同时保留关键业务入参（chatId / proposalId / title / deviceId 等）。
  */
 function summarizeAssistantToolHistory(
   entry: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>,
@@ -238,6 +246,8 @@ function coalesceAlternatingMessages(messages: readonly LlmMessage[]): LlmMessag
     const prev = out[out.length - 1]
     if (prev !== undefined && prev.role === 'user' && msg.role === 'user') {
       prev.content = `${prev.content}\n\n${msg.content}`
+      const mergedImages = [...(prev.images ?? []), ...(msg.images ?? [])]
+      if (mergedImages.length > 0) prev.images = mergedImages
       continue
     }
     if (
@@ -342,7 +352,6 @@ function findFallbackSoftRange(
       }
     }
   }
-  // 兜底：纯事件堆积或极长单轮超过软水位时，保留末尾 4 条未压缩记录，折叠更早记录
   const uncompressed = chunks.filter(c => !c.isCompressed)
   if (uncompressed.length > 4) {
     const target = uncompressed.slice(0, uncompressed.length - 4)
@@ -423,19 +432,14 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     }
 
     if (entry.kind === 'user') {
-      chunks.push(
-        makeChunk(
-          entry.seq,
-          entry.seq,
-          [
-            {
-              role: 'user',
-              content: `[seq:${entry.seq}] ${clampSingleText(entry.text, MAX_SINGLE_MESSAGE_CHARS)}`,
-            },
-          ],
-          false,
-        ),
-      )
+      const imgCount = entry.attachments?.filter(a => a.kind === 'image').length ?? 0
+      const imgPrefix = imgCount > 0 ? `[用户附带 ${imgCount} 张图片]\n` : ''
+      const replyPrefix =
+        entry.replyTo !== undefined
+          ? `[回复 #${entry.replyTo.replyToSeq}${entry.replyTo.taskRef ? ` · Task:${entry.replyTo.taskRef.chatId}(${entry.replyTo.taskRef.title})` : ''}] `
+          : ''
+      const content = `[seq:${entry.seq}] ${imgPrefix}${replyPrefix}${clampSingleText(entry.text, MAX_SINGLE_MESSAGE_CHARS)}`.trim()
+      chunks.push(makeChunk(entry.seq, entry.seq, [{ role: 'user', content }], false))
     } else if (entry.kind === 'system_event') {
       const compactSummary = clampSingleText(
         entry.summary.replace(/[\r\n]+/g, ' ').trim(),
@@ -469,12 +473,19 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
 
   const systemTokens = estimateTokens(input.systemPrefix)
   const toolsTokens = estimateToolsTokens(input.tools)
+  const tailImageTokens = (input.liveTailImages?.length ?? 0) * IMAGE_TOKENS_ESTIMATE
   const maxTailTokens = Math.max(
     512,
-    hardBudget - systemTokens - toolsTokens - HARD_DROP_NOTICE_TOKENS_RESERVE,
+    hardBudget - systemTokens - toolsTokens - tailImageTokens - HARD_DROP_NOTICE_TOKENS_RESERVE,
   )
   const boundedTailText = clampTextToTokenBudget(input.liveTailMessage, maxTailTokens)
-  const tailMessage: LlmMessage = { role: 'user', content: boundedTailText }
+  const tailMessage: LlmMessage = {
+    role: 'user',
+    content: boundedTailText,
+    ...(input.liveTailImages !== undefined && input.liveTailImages.length > 0
+      ? { images: input.liveTailImages }
+      : {}),
+  }
   const tailTokens = estimateLlmMessageTokens(tailMessage)
 
   const rawHistoryTokens = chunks.reduce((sum, c) => sum + c.tokens, 0)

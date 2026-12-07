@@ -273,6 +273,7 @@ export interface SummarizeSpanOptions {
   route?: ResolvedHostLlmRoute
   signal?: AbortSignal
   timeoutMs?: number
+  proxyEnv?: Readonly<Record<string, string | undefined>>
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
 }
@@ -302,7 +303,11 @@ export async function summarizeSpanWithLlm(
   const callStream =
     options.streamImpl ??
     ((route: ResolvedHostLlmRoute, req: LlmStreamRequest) =>
-      streamHostLlm(route, req, options.fetchImpl))
+      streamHostLlm(
+        route,
+        options.proxyEnv !== undefined ? { ...req, proxyEnv: options.proxyEnv } : req,
+        options.fetchImpl,
+      ))
 
   const timeoutSignal = AbortSignal.timeout(timeoutMs)
   const combinedSignal =

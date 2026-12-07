@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 
 import type { ApiClient } from '../../api/client'
 import { Icon } from '../../icons'
+import { copyTextToClipboard } from '../../lib/clipboard'
 import { humanError } from '../../lib/errors'
 import { DeviceExposuresPane } from './DeviceExposuresPane'
 import {
@@ -301,8 +302,9 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
             type="button"
             className="btn sm"
             onClick={() => {
-              void navigator.clipboard?.writeText(MIGRATE_CMD)
-              props.onToast('已复制迁移命令')
+              void copyTextToClipboard(MIGRATE_CMD).then(ok => {
+                props.onToast(ok ? '已复制迁移命令' : '复制失败，请手动复制')
+              })
             }}
           >
             复制迁移命令

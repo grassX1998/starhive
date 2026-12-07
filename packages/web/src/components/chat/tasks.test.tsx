@@ -1117,20 +1117,18 @@ describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {
       />,
     )
 
-    const deviceTree = screen.getByRole('tree', { name: '设备' })
-    expect(within(deviceTree).getByText('Tasks · Worktree')).toBeInTheDocument()
-    expect(within(deviceTree).getByText('Sessions · 主目录')).toBeInTheDocument()
-    expect(within(deviceTree).getByText('feat/worktree')).toBeInTheDocument()
+    // 默认落在「Host」Tab 展示全量设备卡片与项目数，隐藏任务队列面板
+    const hostQueue = screen.getByTestId('sidebar-host-queue')
+    expect(within(hostQueue).getByText('alpha')).toBeInTheDocument()
+    expect(within(hostQueue).getByText('1 项目')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '任务优先队列' })).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: '在 starhive 中新建对话' }))
-    expect(screen.queryByRole('menu')).toBeNull()
-    expect(onStartTaskDraft).toHaveBeenCalledWith(key)
-
-    // 切到「任务」Tab 直接展示任务优先队列且隐藏设备树
+    // 切到「任务」Tab 展示任务优先队列并支持仅 Task / 含会话切换
     fireEvent.click(screen.getByRole('tab', { name: /任务/ }))
     const taskQueue = screen.getByRole('region', { name: '任务优先队列' })
     expect(within(taskQueue).getByText('feat/worktree')).toBeInTheDocument()
-    expect(screen.queryByRole('tree', { name: '设备' })).toBeNull()
+    expect(within(taskQueue).queryByText('主目录排查')).toBeNull()
+    fireEvent.click(within(taskQueue).getByRole('button', { name: '含会话' }))
+    expect(within(taskQueue).getByText('主目录排查')).toBeInTheDocument()
   })
 })

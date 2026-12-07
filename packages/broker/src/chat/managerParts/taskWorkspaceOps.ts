@@ -1,0 +1,306 @@
+import { stat } from 'node:fs/promises'
+import { resolve } from 'node:path'
+
+import {
+  projectGitInitBodySchema,
+  projectInspectBodySchema,
+  taskApplyCopyBodySchema,
+  taskMergeLocalBodySchema,
+  taskNonGitDiffBodySchema,
+  taskRollbackBodySchema,
+  type ProjectGitInitResponse,
+  type ProjectInspectResponse,
+  type TaskApplyCopyResponse,
+  type TaskArchiveResponse,
+  type TaskMergeLocalResponse,
+  type TaskNonGitDiffResponse,
+  type TaskRollbackResponse,
+  type TaskWorkspaceMode,
+} from '@starhive/protocol'
+
+import { ChatOpError } from '../errors.js'
+import { patchChatMeta, readChatLog, readChatMeta, withChatMetaLock } from '../log.js'
+import {
+  applyCopyWorkspaceToProject,
+  computeCopyWorkspaceDiff,
+  evaluateCopyEligibility,
+} from '../storage/copyWorkspace.js'
+import {
+  computeInplaceNonGitDiff,
+  rollbackNonGitInplaceChanges,
+} from '../storage/nonGitSnapshot.js'
+import { listActiveInplaceHolders } from '../storage/workspaceLease.js'
+import type { TaskArchiveInternalInput } from './taskArchive.js'
+import type { ChatManagerOpsContext } from './types.js'
+
+export interface TaskWorkspaceOpHandlers {
+  handleProjectInspect(body: unknown): Promise<ProjectInspectResponse>
+  handleProjectGitInit(body: unknown): Promise<ProjectGitInitResponse>
+  handleTaskMergeLocal(body: unknown): Promise<TaskMergeLocalResponse>
+  handleTaskNonGitDiff(body: unknown): Promise<TaskNonGitDiffResponse>
+  handleTaskRollback(body: unknown): Promise<TaskRollbackResponse>
+  handleTaskApplyCopy(body: unknown): Promise<TaskApplyCopyResponse>
+}
+
+export function createTaskWorkspaceOpHandlers(
+  ctx: ChatManagerOpsContext,
+  archiveTask: (input: TaskArchiveInternalInput) => Promise<TaskArchiveResponse>,
+): TaskWorkspaceOpHandlers {
+  const { root, now, listSummaryCache, notifyChatsChanged } = ctx
+
+  async function handleProjectInspect(body: unknown): Promise<ProjectInspectResponse> {
+    const parsed = projectInspectBodySchema.safeParse(body)
+    if (!parsed.success) {
+      throw new ChatOpError('BAD_REQUEST', 'invalid project.inspect body')
+    }
+    const projectPath = await ctx.resolveChatCwd(parsed.data.projectPath).catch(() =>
+      resolve(parsed.data.projectPath),
+    )
+    const dirInfo = await stat(projectPath).catch(() => null)
+    const exists = dirInfo !== null && dirInfo.isDirectory()
+
+    const git = ctx.git
+    const gitInspect =
+      git !== undefined && git.inspectDirectory !== undefined
+        ? await git.inspectDirectory(projectPath)
+        : {
+            projectPath,
+            exists,
+            gitInstalled: git !== undefined,
+            isGitRepo: false,
+            vcsKind: 'non-git' as const,
+            hasCommits: false,
+            hasRemotes: false,
+            remotes: [],
+          }
+
+    const [activeInplaceTasks, scmBound, copyEval] = await Promise.all([
+      exists ? listActiveInplaceHolders(root, projectPath) : Promise.resolve([]),
+      gitInspect.hasRemotes && ctx.isProjectScmBound !== undefined
+        ? ctx.isProjectScmBound(projectPath).catch(() => false)
+        : Promise.resolve(false),
+      exists && gitInspect.vcsKind === 'non-git'
+        ? evaluateCopyEligibility(projectPath).catch(() => ({
+            eligible: false,
+            reason: '无法评估目录体积',
+            fileCount: 0,
+            totalBytes: 0,
+          }))
+        : Promise.resolve(null),
+    ])
+
+    let supportedTaskModes: TaskWorkspaceMode[]
+    let defaultTaskMode: TaskWorkspaceMode
+    if (gitInspect.vcsKind === 'git-remote' || gitInspect.vcsKind === 'git-local') {
+      supportedTaskModes = ['worktree']
+      defaultTaskMode = 'worktree'
+    } else if (gitInspect.vcsKind === 'git-empty') {
+      supportedTaskModes = ['worktree', 'inplace']
+      defaultTaskMode = 'inplace'
+    } else {
+      supportedTaskModes = copyEval?.eligible === true ? ['inplace', 'copy'] : ['inplace']
+      defaultTaskMode = 'inplace'
+    }
+
+    return {
+      projectPath: gitInspect.projectPath,
+      exists: gitInspect.exists,
+      vcsKind: gitInspect.vcsKind,
+      gitInstalled: gitInspect.gitInstalled,
+      isGitRepo: gitInspect.isGitRepo,
+      ...(gitInspect.repoRoot !== undefined ? { repoRoot: gitInspect.repoRoot } : {}),
+      ...(gitInspect.isSubdirOfRepo === true ? { isSubdirOfRepo: true } : {}),
+      hasCommits: gitInspect.hasCommits,
+      hasRemotes: gitInspect.hasRemotes,
+      remotes: gitInspect.remotes,
+      ...(gitInspect.defaultBranch !== undefined ? { defaultBranch: gitInspect.defaultBranch } : {}),
+      scmBound,
+      supportedTaskModes,
+      defaultTaskMode,
+      activeInplaceTasks,
+      ...(copyEval !== null ? { copyEligible: copyEval.eligible } : {}),
+      ...(copyEval?.reason !== undefined ? { copyIneligibleReason: copyEval.reason } : {}),
+    }
+  }
+
+  async function handleProjectGitInit(body: unknown): Promise<ProjectGitInitResponse> {
+    const parsed = projectGitInitBodySchema.safeParse(body)
+    if (!parsed.success) {
+      throw new ChatOpError('BAD_REQUEST', 'invalid project.gitInit body')
+    }
+    if (ctx.git === undefined || ctx.git.initProject === undefined) {
+      throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用，无法初始化仓库')
+    }
+    const projectPath = await ctx.resolveChatCwd(parsed.data.projectPath)
+    return ctx.git.initProject({
+      projectPath,
+      ...(parsed.data.initialBranch !== undefined
+        ? { initialBranch: parsed.data.initialBranch }
+        : {}),
+      ...(parsed.data.createInitialCommit !== undefined
+        ? { createInitialCommit: parsed.data.createInitialCommit }
+        : {}),
+    })
+  }
+
+  async function handleTaskMergeLocal(body: unknown): Promise<TaskMergeLocalResponse> {
+    const parsed = taskMergeLocalBodySchema.safeParse(body)
+    if (!parsed.success) {
+      throw new ChatOpError('BAD_REQUEST', 'invalid task.mergeLocal body')
+    }
+    const meta = await ctx.requireMeta(parsed.data.chatId)
+    if (meta.kind !== 'task' || meta.worktree === undefined) {
+      return {
+        merged: false,
+        reason: 'not_worktree',
+        message: '仅 Git Worktree Task 支持本地分支合并。',
+      }
+    }
+    if (ctx.git === undefined || ctx.git.mergeLocal === undefined) {
+      throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
+    }
+    const repoRoot = meta.projectPath ?? resolve(meta.worktree.path)
+    const res = await ctx.git.mergeLocal({
+      repoRoot,
+      worktreePath: meta.worktree.path,
+      branch: meta.worktree.branch,
+      baseBranch: meta.worktree.baseBranch,
+      ...(parsed.data.strategy !== undefined ? { strategy: parsed.data.strategy } : {}),
+      ...(parsed.data.commitMessage !== undefined
+        ? { commitMessage: parsed.data.commitMessage }
+        : {}),
+    })
+    if (!res.merged) return res
+
+    const stamp = now().toISOString()
+    await withChatMetaLock(root, meta.chatId, async () => {
+      const current = (await readChatMeta(root, meta.chatId)) ?? meta
+      const existingWs = current.workspace ?? {
+        mode: 'worktree' as const,
+        rootPath: current.worktree?.path ?? current.cwd,
+        vcsKind: 'git-local' as const,
+      }
+      await patchChatMeta(root, meta.chatId, {
+        workspace: { ...existingWs, mergedLocallyAt: stamp },
+        updatedAt: stamp,
+      })
+    })
+    listSummaryCache.delete(meta.chatId)
+    notifyChatsChanged()
+
+    if (parsed.data.autoArchive === true) {
+      const archivedRes = await archiveTask({
+        chatId: meta.chatId,
+        force: false,
+      })
+      return {
+        ...res,
+        archived: archivedRes.archived,
+      }
+    }
+    return res
+  }
+
+  async function handleTaskNonGitDiff(body: unknown): Promise<TaskNonGitDiffResponse> {
+    const parsed = taskNonGitDiffBodySchema.safeParse(body)
+    if (!parsed.success) {
+      throw new ChatOpError('BAD_REQUEST', 'invalid task.nonGitDiff body')
+    }
+    const meta = await ctx.requireMeta(parsed.data.chatId)
+    const wsMode = meta.workspace?.mode
+    if (wsMode === 'copy') {
+      return computeCopyWorkspaceDiff(root, meta.chatId, meta.workspace?.rootPath ?? meta.cwd)
+    }
+    const log = await readChatLog(root, meta.chatId).catch(() => null)
+    const chatDiffPatches: string[] = []
+    if (log !== null) {
+      for (const entry of log.events) {
+        if (
+          entry.event.type === 'file_diff' &&
+          typeof entry.event.patch === 'string' &&
+          entry.event.patch.length > 0
+        ) {
+          chatDiffPatches.push(entry.event.patch)
+        }
+      }
+    }
+    const projectPath = meta.projectPath ?? meta.cwd
+    return computeInplaceNonGitDiff(
+      root,
+      meta.chatId,
+      projectPath,
+      chatDiffPatches.length > 0 ? chatDiffPatches.join('\n') : undefined,
+    )
+  }
+
+  async function handleTaskRollback(body: unknown): Promise<TaskRollbackResponse> {
+    const parsed = taskRollbackBodySchema.safeParse(body)
+    if (!parsed.success) {
+      throw new ChatOpError('BAD_REQUEST', 'invalid task.rollback body')
+    }
+    const meta = await ctx.requireMeta(parsed.data.chatId)
+    if (meta.kind !== 'task' || meta.workspace?.mode !== 'inplace') {
+      throw new ChatOpError('BAD_REQUEST', '仅非 Git 原地模式 Task 支持快照回滚')
+    }
+    const projectPath = meta.projectPath ?? meta.cwd
+    return ctx.withCwdLock(projectPath, () =>
+      rollbackNonGitInplaceChanges(root, meta.chatId, projectPath, parsed.data.paths),
+    )
+  }
+
+  async function handleTaskApplyCopy(body: unknown): Promise<TaskApplyCopyResponse> {
+    const parsed = taskApplyCopyBodySchema.safeParse(body)
+    if (!parsed.success) {
+      throw new ChatOpError('BAD_REQUEST', 'invalid task.applyCopy body')
+    }
+    const meta = await ctx.requireMeta(parsed.data.chatId)
+    if (meta.kind !== 'task' || meta.workspace?.mode !== 'copy') {
+      throw new ChatOpError('BAD_REQUEST', '仅副本隔离模式 Task 支持回写主目录')
+    }
+    const projectPath = meta.projectPath ?? meta.cwd
+    const copyPath = meta.workspace.rootPath
+    const res = await ctx.withCwdLock(projectPath, () =>
+      applyCopyWorkspaceToProject(root, meta.chatId, copyPath, {
+        ...(parsed.data.overwriteConflicts !== undefined
+          ? { overwriteConflicts: parsed.data.overwriteConflicts }
+          : {}),
+        ...(parsed.data.paths !== undefined ? { paths: parsed.data.paths } : {}),
+      }),
+    )
+    if (!res.applied) return res
+
+    const stamp = now().toISOString()
+    await withChatMetaLock(root, meta.chatId, async () => {
+      const current = (await readChatMeta(root, meta.chatId)) ?? meta
+      if (current.workspace !== undefined) {
+        await patchChatMeta(root, meta.chatId, {
+          workspace: { ...current.workspace, appliedCopyAt: stamp },
+          updatedAt: stamp,
+        })
+      }
+    })
+    listSummaryCache.delete(meta.chatId)
+    notifyChatsChanged()
+
+    if (parsed.data.autoArchive === true) {
+      const archivedRes = await archiveTask({
+        chatId: meta.chatId,
+        force: false,
+      })
+      return {
+        ...res,
+        archived: archivedRes.archived,
+      }
+    }
+    return res
+  }
+
+  return {
+    handleProjectInspect,
+    handleProjectGitInit,
+    handleTaskMergeLocal,
+    handleTaskNonGitDiff,
+    handleTaskRollback,
+    handleTaskApplyCopy,
+  }
+}

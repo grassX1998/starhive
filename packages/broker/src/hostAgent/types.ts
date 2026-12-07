@@ -1,10 +1,42 @@
 import type {
+  BrokerFeature,
+  ChatImageMimeType,
   HostAgentScope,
   HostAgentToolCallInfo,
   HostAgentUsage,
 } from '@starhive/protocol'
 
+export type PeerEffectiveRole = 'root' | 'trusted' | 'untrusted' | 'revoked' | 'unknown'
+
+export interface HostAgentRpcCallerContext {
+  peer?: {
+    deviceId: string
+    role: PeerEffectiveRole
+    isLocal?: boolean
+  }
+  negotiated?: readonly BrokerFeature[]
+}
+
 export type HostTurnOrigin = 'user' | 'event'
+
+/** 插话注入边界处的当前输出段（自上次分段以来的助手文本、思考与工具调用）。 */
+export interface HostSteerSegment {
+  text: string
+  reasoning?: string
+  toolCalls: readonly HostAgentToolCallInfo[]
+}
+
+/** 单次插话排水的返回：注入文本 + 可选按索引附加的图片块 + 是否已落分段 assistant 条目。 */
+export interface HostSteerDrainResult {
+  texts: string[]
+  imagesByIndex?: ReadonlyMap<number, readonly LlmImageBlock[]>
+  segmented: boolean
+}
+
+export interface LlmImageBlock {
+  mimeType: ChatImageMimeType
+  base64Data: string
+}
 
 export interface LlmToolDefinition {
   name: string
@@ -30,6 +62,7 @@ export type LlmMessage =
   | {
       role: 'user'
       content: string
+      images?: readonly LlmImageBlock[]
     }
   | {
       role: 'user_tool_results'
@@ -49,11 +82,15 @@ export interface LlmStreamRequest {
   temperature?: number
   signal?: AbortSignal
   timeoutMs?: number
+  /** 可选代理环境变量覆盖（缺省使用 process.env，供 LaunchDaemon/systemd 注入 shell 代理）。 */
+  proxyEnv?: Readonly<Record<string, string | undefined>>
   onTextDelta?: (delta: string) => void
+  onReasoningDelta?: (delta: string) => void
 }
 
 export interface LlmStreamResponse {
   text: string
+  reasoning?: string
   toolCalls: LlmToolCall[]
   stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | 'unknown'
   usage: HostAgentUsage
@@ -64,8 +101,8 @@ export interface HostToolExecutionContext {
   scope: HostAgentScope
   origin: HostTurnOrigin
   signal: AbortSignal
-  /** 当前轮次对应的用户/事件消息 seq，用于 compress_history 边界校验。 */
-  currentTurnSeq?: number
+  /** 当前轮的用户消息序号（用于 compress_history 校验 endSeq < currentSeq，防止压缩吞噬当前或未来消息）。 */
+  currentSeq?: number
 }
 
 interface HostToolBase extends LlmToolDefinition {
@@ -90,17 +127,36 @@ export type HostToolDefinition =
       allowInEventTurn: boolean
     })
 
+export interface HostAgentLoopSnapshot {
+  stepsCompleted: number
+  partialText: string
+  toolCalls: HostAgentToolCallInfo[]
+  hasExecutedMutation: boolean
+}
+
 export interface HostAgentLoopHooks {
   onTextDelta?: (delta: string) => void
+  onReasoningDelta?: (delta: string) => void
   onToolStart?: (callId: string, name: string, inputJson: string) => void
   onToolEnd?: (callId: string, name: string, outputText: string, isError: boolean) => void
+  onSnapshot?: (snapshot: HostAgentLoopSnapshot) => void
 }
 
 export interface HostAgentLoopResult {
+  /** 全轮完整文本（含插话分段之前的内容）。 */
   text: string
+  /** 全轮完整思考文本。 */
+  reasoning?: string
+  /** 自最后一次插话分段以来的尾段文本（用于落最后一条 assistant 条目）。 */
+  tailText: string
+  /** 尾段的思考文本。 */
+  tailReasoning?: string
+  /** 尾段的工具调用记录。 */
+  tailToolCalls: HostAgentToolCallInfo[]
   toolCalls: HostAgentToolCallInfo[]
   usage: HostAgentUsage
   steps: number
   aborted: boolean
+  hasExecutedMutation: boolean
   newMessages: LlmMessage[]
 }

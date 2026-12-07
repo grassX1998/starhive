@@ -5,6 +5,7 @@ import {
   applyProviderProxyEnv,
   isPrivateOrLocalHost,
   noProxyEntryMatchesHost,
+  overlayLiveProviderProxy,
   resolveProviderProxyTarget,
 } from './providerProxy.js'
 
@@ -130,6 +131,67 @@ describe('providerProxy', () => {
     expect(env.https_proxy).toBe('http://explicit:8080')
     expect(env.http_proxy).toBe('http://shell:7890')
     expect(env.HTTP_PROXY).toBe('http://shell:7890')
+  })
+
+  it('strips blank uppercase proxy vars so lowercase proxy/no_proxy are not shadowed', () => {
+    const env: NodeJS.ProcessEnv = {
+      HTTP_PROXY: '   ',
+      http_proxy: 'http://127.0.0.1:7890',
+      NO_PROXY: '',
+      no_proxy: '.corp.internal',
+    }
+    applyProviderProxyEnv(env, {
+      providerBaseUrl: 'http://10.0.0.40:3425',
+      proxyMode: 'auto',
+    })
+    expect(env.HTTP_PROXY).toBeUndefined()
+    expect(env.http_proxy).toBe('http://127.0.0.1:7890')
+    expect(env.NO_PROXY?.split(',')).toContain('10.0.0.40')
+    expect(env.NO_PROXY?.split(',')).toContain('.corp.internal')
+    expect(env.no_proxy).toBe(env.NO_PROXY)
+  })
+
+  it('overlayLiveProviderProxy overlays live proxyMode and proxyUrl onto pinned rev provider', () => {
+    const pinned = {
+      id: 'magpie',
+      name: 'magpie',
+      baseUrl: 'http://10.0.0.40:3425',
+      keySecret: { secretId: 'magpie-key' },
+    }
+    const overlaid = overlayLiveProviderProxy(pinned, {
+      deviceId: 'dev-1',
+      rev: 26,
+      updatedAt: '2026-12-03T07:00:00Z',
+      model: {
+        name: 'magpie',
+        baseUrl: 'http://10.0.0.40:3425',
+        keySecret: { secretId: 'magpie-key' },
+        defaultModels: {},
+      },
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: 'http://10.0.0.40:3425',
+          keySecret: { secretId: 'magpie-key' },
+          proxyMode: 'proxy',
+          proxyUrl: 'http://100.64.0.2:10808',
+        },
+      ],
+      instructions: { text: '' },
+      skills: [],
+      mcp: [],
+      agents: [],
+      engines: {
+        claude: { enabled: true },
+        codex: { enabled: true },
+        opencode: { enabled: true },
+      },
+    })
+    expect(overlaid).toEqual({
+      proxyMode: 'proxy',
+      proxyUrl: 'http://100.64.0.2:10808',
+    })
   })
 
   it('classifies HTTP 503/502/504/429 upstream errors as network instead of engine crash', () => {

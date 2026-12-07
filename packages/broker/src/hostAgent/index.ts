@@ -1,3 +1,11 @@
+export { HostCheckpointStore } from './checkpointStore.js'
+export type {
+  HostPendingTurnRecord,
+  HostRecoveryState,
+  HostTurnCheckpoint,
+  HostTurnInterruptReason,
+} from './checkpointStore.js'
+export { TaskConfirmationStore, confirmationIdForChat } from './confirmationStore.js'
 export {
   buildDeterministicSpanSummary,
   buildPrunedLlmMessages,
@@ -14,6 +22,8 @@ export {
 } from './historyRecall.js'
 export type { HistorySearchHit, ReadHistoryEntryView, ReadHistoryResult } from './historyRecall.js'
 export { findUncoveredSeqRanges, summarizeSpanWithLlm } from './spanSummarizer.js'
+export { runSingleHostMigrationIfNeeded } from './migration.js'
+export type { SingleHostMigrationReport } from './migration.js'
 export { HostEventBus, formatEventBatchSummary } from './eventBus.js'
 export type { HostControlEvent, HostEventBatch, HostEventBusOptions } from './eventBus.js'
 export { HostLlmError, streamHostLlm } from './llmClient.js'
@@ -21,9 +31,18 @@ export type { HostLlmFetch } from './llmClient.js'
 export { runHostAgentLoop } from './loop.js'
 export type { RunHostAgentLoopOptions } from './loop.js'
 export { HostAgentManager } from './manager.js'
-export type { HostAgentManagerOptions, HostCronBridge } from './manager.js'
+export type { HostAgentDrainOptions, HostAgentManagerOptions, HostCronBridge } from './manager.js'
 export { ProposalStore } from './proposalStore.js'
 export type { CreateProposalInput, DismissedFingerprintRecord } from './proposalStore.js'
+export {
+  DEFAULT_HOST_ABORT_GRACE_MS,
+  DEFAULT_HOST_STOP_DRAIN_MS,
+  MAX_HOST_RECOVERY_AGE_MS,
+  MAX_HOST_TURN_RESUME_ATTEMPTS,
+  buildExhaustedRecoveryMessage,
+  buildRecoveryTailPayload,
+  isTurnSeqAlreadyAnswered,
+} from './recovery.js'
 export {
   attachLiveBoardToPayload,
   buildLayer0SystemPrefix,
@@ -41,6 +60,34 @@ export {
 } from './store.js'
 export type { ArchiveDigestRecord, CompressionSpan, HostAgentMetaRecord } from './store.js'
 export { HostTaskBridge } from './taskBridge.js'
+export {
+  extractProjectDisplayName,
+  listManagedProjectDetails,
+  parseEnvAllowedProjectRoots,
+  registerManagedProject,
+  validateRegisterProjectPath,
+} from './projectAdmin.js'
+export type {
+  ManagedProjectDetail,
+  RegisterProjectInput,
+  RegisterProjectResult,
+  ValidateProjectPathOptions,
+  ValidateProjectPathResult,
+} from './projectAdmin.js'
+export {
+  deleteSkillSourceAdmin,
+  listSkillSourcesAdmin,
+  syncSkillSourceAdmin,
+  upsertSkillSourceAdmin,
+} from './skillSourcesAdmin.js'
+export type {
+  DeleteSkillSourceResult,
+  ListSkillSourcesResult,
+  SkillSourceView,
+  SkillSourcesAdminDeps,
+  UpsertSkillSourceInput,
+  UpsertSkillSourceResult,
+} from './skillSourcesAdmin.js'
 export { buildHostControlTools } from './tools.js'
 export type { HostToolsBackend } from './tools.js'
 export type {

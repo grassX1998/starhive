@@ -10,6 +10,7 @@ import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { CreateProposalInput, DismissedFingerprintRecord } from '../hostAgent/proposalStore.js'
 import type { Logger } from '../log.js'
+import { evaluateAgyReadonlyApproval, loadAgyPermissions } from './agyReadonlyPolicy.js'
 import type { GateCheckResult } from './gateRunner.js'
 
 export interface ParsedScoutProposal {
@@ -277,13 +278,20 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
   let deviceSandboxDir: string | null = null
   try {
     if (job.scope.kind === 'project') {
-      const baseRef = await detectBaseRef(git, job.scope.projectPath)
+      const inspected =
+        git?.inspectDirectory !== undefined
+          ? await git.inspectDirectory(job.scope.projectPath).catch(() => null)
+          : null
+      const useWorktree = inspected === null ? true : inspected.isGitRepo && inspected.hasCommits
+      const baseRef = useWorktree ? await detectBaseRef(git, job.scope.projectPath) : undefined
       const created = (await chat.dispatch('task.create', {
         opId: createOpId,
         projectPath: job.scope.projectPath,
         engine: job.action.engine,
         mode: readOnlyMode,
-        baseRef,
+        workspaceMode: useWorktree ? 'worktree' : 'inplace',
+        readonly: true,
+        ...(baseRef !== undefined ? { baseRef } : {}),
         clientProto: 3,
       })) as { chatId: string }
       scoutChatId = created.chatId
@@ -331,6 +339,11 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
       clientProto: 3,
     })
 
+    const agyPermissions =
+      job.action.engine === 'agy' ? loadAgyPermissions(input.homeDir) : null
+    const approvedRequestIds = new Set<string>()
+    const approveFailures = new Map<string, number>()
+
     let timedOut = false
     let aborted = false
     let sawStartedOrMessages = false
@@ -367,6 +380,71 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
         finalAssistantText = assistantMsgs[assistantMsgs.length - 1]!.text
       }
       if (state.pending.size > 0 || state.questions.size > 0) {
+        if (state.questions.size === 0 && agyPermissions !== null) {
+          const blocked: Array<{ tool: string; reason: string }> = []
+          for (const req of state.pending.values()) {
+            const evalRes = evaluateAgyReadonlyApproval(req, agyPermissions, input.homeDir)
+            if (!evalRes.allow) blocked.push({ tool: req.tool, reason: evalRes.reason })
+          }
+          if (blocked.length === 0) {
+            let approvalDispatchFailed: string | null = null
+            for (const [reqId, req] of state.pending) {
+              if (approvedRequestIds.has(reqId)) continue
+              approvedRequestIds.add(reqId)
+              try {
+                await chat.dispatch('chat.approve', {
+                  chatId: scoutChatId,
+                  requestId: reqId,
+                  decision: 'once',
+                  clientProto: 3,
+                })
+                logger?.info(
+                  `cron scout auto-approved readonly agy request (${scoutChatId}, ${req.tool}): ${req.command ?? req.target ?? req.summary}`,
+                )
+              } catch (error) {
+                approvedRequestIds.delete(reqId)
+                const fails = (approveFailures.get(reqId) ?? 0) + 1
+                approveFailures.set(reqId, fails)
+                logger?.warn(
+                  `cron scout auto-approve failed (${scoutChatId}, ${reqId}, attempt=${fails}): ${String(error)}`,
+                )
+                if (fails >= 3) {
+                  approvalDispatchFailed = `自动放行只读审批失败（${req.tool}）：${error instanceof Error ? error.message : String(error)}`
+                  break
+                }
+              }
+            }
+            if (approvalDispatchFailed === null) {
+              sawStartedOrMessages = true
+              continue
+            }
+            for (const [reqId] of state.pending) {
+              await chat
+                .dispatch('chat.approve', {
+                  chatId: scoutChatId,
+                  requestId: reqId,
+                  decision: 'reject',
+                  message: approvalDispatchFailed,
+                  clientProto: 3,
+                })
+                .catch(() => undefined)
+            }
+            throw new Error(`只读调研触发审批阻塞（${approvalDispatchFailed}），已自动拒绝并中止回收`)
+          }
+          for (const [reqId] of state.pending) {
+            await chat
+              .dispatch('chat.approve', {
+                chatId: scoutChatId,
+                requestId: reqId,
+                decision: 'reject',
+                message: `自动化只读调研拦截未放行操作：${blocked.map(b => `${b.tool}(${b.reason})`).join('; ')}`,
+                clientProto: 3,
+              })
+              .catch(() => undefined)
+          }
+          const detail = blocked.map(b => `${b.tool}：${b.reason}`).join('；')
+          throw new Error(`只读调研触发审批阻塞（${detail}），已自动拒绝并中止回收`)
+        }
         for (const [reqId] of state.pending) {
           await chat
             .dispatch('chat.approve', {
@@ -398,8 +476,29 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
     if (!aborted && Date.now() >= deadline) {
       const meta = await readChatMeta(brokerRoot, scoutChatId).catch(() => null)
       const loaded = meta !== null ? await loadChatState(brokerRoot, meta).catch(() => null) : null
-      if (!sawStartedOrMessages || loaded?.state.turnState === 'running') {
+      if (loaded === null) {
         timedOut = true
+      } else {
+        const assistantMsgs = loaded.state.messages.filter(m => m.role === 'assistant')
+        const hasErrorEvent = loaded.log.events.some(e => e.event.type === 'error')
+        if (
+          loaded.state.turnState === 'running' ||
+          assistantMsgs.length > 0 ||
+          hasErrorEvent ||
+          meta?.closedAt !== undefined
+        ) {
+          sawStartedOrMessages = true
+        }
+        if (assistantMsgs.length > 0) {
+          finalAssistantText = assistantMsgs[assistantMsgs.length - 1]!.text
+        }
+        if (loaded.state.turnState === 'running' || (!sawStartedOrMessages && meta?.closedAt === undefined)) {
+          timedOut = true
+        } else if (hasErrorEvent && assistantMsgs.length === 0) {
+          const lastErr = [...loaded.log.events].reverse().find(e => e.event.type === 'error')
+          const errMsg = lastErr?.event.type === 'error' ? lastErr.event.message : '未知错误'
+          throw new Error(`只读调研会话发生错误：${errMsg}`)
+        }
       }
     }
 

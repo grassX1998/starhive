@@ -1238,11 +1238,19 @@ describe('AgentConfigView', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Skills/ }))
     const builtinBtn = await screen.findByRole('button', { name: /starhive-plan/ })
     expect(within(builtinBtn).getByText('系统内置')).toBeInTheDocument()
+    const slimmingBtn = await screen.findByRole('button', { name: /starhive-prompt-slimming/ })
+    expect(within(slimmingBtn).getByText('系统内置')).toBeInTheDocument()
 
     fireEvent.click(builtinBtn)
     expect(await screen.findByText('Starhive 全局内置 Skill（只读）')).toBeInTheDocument()
     expect(screen.getByLabelText('名称')).toBeDisabled()
     expect(screen.queryByRole('button', { name: /删除/ })).not.toBeInTheDocument()
+
+    fireEvent.click(slimmingBtn)
+    expect(await screen.findByDisplayValue('starhive-prompt-slimming')).toBeDisabled()
+    expect(document.querySelector('.preview-box')?.textContent ?? '').toContain(
+      'starhive-prompt-slimming',
+    )
   })
 
   it('Antigravity 排在第一位，且可在按设备运行状态表格中一键开关每台机器启用的 Agent', async () => {
@@ -1462,5 +1470,201 @@ describe('AgentConfigView', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(2))
     expect(api.lastPut?.hostAgent).toBeUndefined()
+  })
+
+  it('4 节点集群（1 Root + 1 管理 + 2 成员）新增指定成员设备的 skills-repo 在全局与单设备视角均保存成功，后端报错透传错误详情与 error 级 Toast', async () => {
+    const fourDevices = [
+      makeDevice({ deviceId: 'dev-root', hostname: 'root-node', status: 'online' }),
+      makeDevice({ deviceId: 'dev-trusted', hostname: 'trusted-node', status: 'online' }),
+      makeDevice({ deviceId: 'dev-member-1', hostname: 'member-one', status: 'online' }),
+      makeDevice({ deviceId: 'dev-member-2', hostname: 'member-two', status: 'online' }),
+    ]
+    const api = makeFakeApi(makeConfig())
+    api.getWorkspaceStatus = vi.fn(async () => ({
+      workspaceId: 'ws-4',
+      deviceId: 'dev-root',
+      role: 'root' as const,
+      canWrite: true,
+      isRoot: true,
+      configEpoch: 1,
+      memberCount: 4,
+      revokedCount: 0,
+      pendingJoinCount: 0,
+      members: [
+        { deviceId: 'dev-root', label: 'root-node', role: 'root' as const, revoked: false, approvedAt: NOW, approvedBy: 'dev-root' },
+        { deviceId: 'dev-trusted', label: 'trusted-node', role: 'trusted' as const, revoked: false, approvedAt: NOW, approvedBy: 'dev-root' },
+        { deviceId: 'dev-member-1', label: 'member-one', role: 'untrusted' as const, revoked: false, approvedAt: NOW, approvedBy: 'dev-root' },
+        { deviceId: 'dev-member-2', label: 'member-two', role: 'untrusted' as const, revoked: false, approvedAt: NOW, approvedBy: 'dev-root' },
+      ],
+      pendingRequests: [],
+    }))
+
+    const onToast = vi.fn()
+    render(
+      <AgentConfigView
+        api={api}
+        devices={fourDevices}
+        connection={null}
+        connectionPhase="open"
+        canWrite
+        onToast={onToast}
+      />,
+    )
+    await waitForView()
+
+    // 1. 全局视角新增 Git 仓库源并填写完整表单
+    fireEvent.click(screen.getByRole('button', { name: /^Skills/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Git 仓库源/ }))
+    fireEvent.click(screen.getAllByRole('button', { name: '新增仓库源' })[0]!)
+
+    fireEvent.change(screen.getByLabelText('仓库地址 skills-repo'), {
+      target: { value: '  git@example.com:team/skills.git  ' },
+    })
+    fireEvent.click(
+      within(screen.getByRole('group', { name: '订阅设备 skills-repo' })).getByRole('button', {
+        name: '指定设备',
+      }),
+    )
+    fireEvent.click(
+      within(screen.getByRole('group', { name: '订阅设备选择 skills-repo' })).getByRole('button', {
+        name: /member-one/,
+      }),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(1))
+    expect(api.lastPut?.skillSources?.[0]).toEqual({
+      id: 'skills-repo',
+      name: 'skills-repo',
+      url: 'git@example.com:team/skills.git',
+      subdir: 'skills',
+      auth: { type: 'ssh' },
+      defaultEngines: {
+        claude: { enabled: true },
+        codex: { enabled: true },
+        opencode: { enabled: true },
+        agy: { enabled: true },
+      },
+      devices: ['dev-member-1'],
+    })
+
+    // 2. 切到成员设备视角新增专属仓库源并保存
+    fireEvent.click(screen.getByRole('button', { name: /范围/ }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /member-one/ }))
+    fireEvent.click(screen.getAllByRole('button', { name: '新增仓库源' })[0]!)
+    fireEvent.change(screen.getByLabelText('仓库地址 skills-repo-2'), {
+      target: { value: 'git@example.com:team/member-skills.git' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(2))
+    expect(api.lastPut?.skillSources?.[1]).toMatchObject({
+      id: 'skills-repo-2',
+      url: 'git@example.com:team/member-skills.git',
+      devices: ['dev-member-1'],
+      syncDeviceId: 'dev-member-1',
+    })
+
+    // 3. 模拟旧节点 400 Unrecognized key 报错：toast 必须带 error tone 且提示升级节点
+    api.putAgentConfig = vi.fn(async () => {
+      throw new ApiError(
+        400,
+        'BAD_REQUEST',
+        "config.skillSources.0: Unrecognized key(s) in object: 'devices'",
+        "config.skillSources.0: Unrecognized key(s) in object: 'devices'",
+      )
+    })
+    fireEvent.change(screen.getByLabelText('名称 skills-repo-2'), {
+      target: { value: 'skills-repo-renamed' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith(
+        expect.stringContaining('当前连接的节点服务版本较旧'),
+        undefined,
+        undefined,
+        'error',
+      ),
+    )
+
+    // 4. 模拟 403 非管理节点报错：透传后端具体权限说明 + error tone
+    api.putAgentConfig = vi.fn(async () => {
+      throw new ApiError(
+        403,
+        'UNAUTHORIZED',
+        '当前节点为非管理角色（untrusted），无权修改 Agent 配置；请在 Root / Trusted 管理节点执行',
+        '当前节点为非管理角色（untrusted），无权修改 Agent 配置；请在 Root / Trusted 管理节点执行',
+      )
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith(
+        expect.stringContaining('当前节点为非管理角色（untrusted），无权修改 Agent 配置'),
+        undefined,
+        undefined,
+        'error',
+      ),
+    )
+  })
+
+  it('surfaces backend error message and HTTP status in toast when ensure or bulk engine install fails', async () => {
+    const api = makeFakeApi(makeConfig())
+    api.ensureDeviceEngine = vi.fn(async () => {
+      throw new ApiError(
+        409,
+        'BROKER_DISCONNECTED',
+        'device d-1 is offline',
+        'device d-1 is offline',
+      )
+    })
+    api.updateSystemEngineAll = vi.fn(async () => {
+      throw new ApiError(501, 'UNSUPPORTED_BY_DEVICE', 'bulk engine update unavailable')
+    })
+
+    const onToast = vi.fn()
+    render(
+      <AgentConfigView
+        api={api}
+        devices={[
+          makeDevice({
+            deviceId: 'd-1',
+            hostname: 'VM-0-5-ubuntu',
+            status: 'online',
+            engines: {
+              claude: { status: 'missing' },
+              codex: { status: 'missing' },
+              opencode: { status: 'missing' },
+              agy: { status: 'missing' },
+            },
+          }),
+        ]}
+        connection={null}
+        connectionPhase="open"
+        canWrite
+        onToast={onToast}
+      />,
+    )
+    await waitForView()
+
+    // 切换到 Agents 面板，展开 Antigravity 插件卡片，点击单设备安装与批量全部同步
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '全部同步 Antigravity' }))
+    await waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith(
+        '批量下发 Antigravity 安装/同步失败：HTTP 501 UNSUPPORTED_BY_DEVICE',
+      ),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Antigravity.*目标 v/ }))
+    const agyCard = screen
+      .getByRole('button', { name: /Antigravity.*目标 v/ })
+      .closest('.rt-card') as HTMLElement
+    fireEvent.click(
+      within(agyCard).getByRole('button', { name: '安装 VM-0-5-ubuntu 上的 Antigravity' }),
+    )
+    await waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith(
+        '向 VM-0-5-ubuntu 下发安装 Antigravity 失败：device d-1 is offline (HTTP 409)',
+      ),
+    )
   })
 })

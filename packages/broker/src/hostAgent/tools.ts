@@ -1,5 +1,6 @@
 import {
   cronTriggerSchema,
+  hostAgentScopeSchema,
   type HostAgentScope,
   type ProposalStatus,
 } from '@starhive/protocol'
@@ -7,6 +8,7 @@ import {
 import {
   readTranscriptHistory,
   searchTranscriptHistorySnippets,
+  type HistorySearchHit,
 } from './historyRecall.js'
 import {
   MIN_COMPRESSION_SUMMARY_CHARS,
@@ -14,6 +16,9 @@ import {
   findOverlappingSpans,
 } from './spanSummarizer.js'
 import type { HostAgentStore } from './store.js'
+import { DEVICE_HOST_ID, normalizeProjectPath } from './storeHelpers.js'
+import { buildAdminControlTools } from './toolsAdmin.js'
+import { buildDeviceRemoteControlTools } from './toolsDeviceRemote.js'
 import { buildScopedControlTools } from './toolsScoped.js'
 import { asEngine, asNumber, asString, type HostToolsBackend } from './toolsShared.js'
 import type { HostToolDefinition } from './types.js'
@@ -21,60 +26,86 @@ import type { HostToolDefinition } from './types.js'
 export type { HostToolsBackend } from './toolsShared.js'
 
 /**
- * 构建物理隔离的控制面工具集（零文件读写、零 Shell）。
+ * 构建物理隔离的单机 Host Agent 控制面工具集（零文件读写、零 Shell）。
  */
 export function buildHostControlTools(
   scope: HostAgentScope,
   store: HostAgentStore,
   backend: HostToolsBackend,
+  options: { isRemoteDelegatedTurn?: boolean } = {},
 ): HostToolDefinition[] {
   const tools: HostToolDefinition[] = [
     {
       name: 'list_tasks',
-      description: '列出当前作用域下的活跃任务与待决策状态（通常直接看实时状态板即可）。',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      description:
+        '列出本机（含已追踪远端任务）或指定远端设备的活跃任务与待决策状态（可按 deviceId / projectPath 筛选）。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机（含已追踪远端任务）' },
+          projectPath: { type: 'string', description: '可选：按项目路径过滤' },
+        },
+        additionalProperties: false,
+      },
       resultKind: 'snapshot',
       allowInEventTurn: true,
-      execute: async () => {
-        const board = await backend.getStateBoard(scope)
+      execute: async input => {
+        const deviceId = asString(input.deviceId)
+        const projectPath = asString(input.projectPath)
+        const board = await backend.getStateBoard(scope, projectPath, deviceId)
         return { text: JSON.stringify(board.activeTasks, null, 2) }
       },
     },
     {
       name: 'get_task_detail',
-      description: '按需获取单个任务的最新结论、Plan 进度、变更文件与失败 CI 检查。',
+      description: '按需获取本机或指定远端设备单个任务的最新结论、Plan 进度、变更文件与失败 CI 检查。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
-        properties: { chatId: { type: 'string', description: '任务 chatId' } },
+        properties: {
+          deviceId: { type: 'string', description: '可选：目标远端设备 ID，省略表示本机' },
+          chatId: { type: 'string', description: '任务 chatId' },
+        },
         additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
       execute: async input => {
+        const deviceId = asString(input.deviceId)
         const chatId = asString(input.chatId)
         if (chatId === undefined) return { text: '缺少必填参数 chatId', isError: true }
-        const detail = await backend.getTaskDetail(chatId, scope)
+        const detail = await backend.getTaskDetail(chatId, scope, deviceId)
         return { text: JSON.stringify(detail, null, 2) }
       },
     },
     {
       name: 'list_pending_decisions',
-      description: '列出当前阻塞在 ask_question 或 approval 的子任务问题与可选项。',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      description:
+        '列出本机（含已追踪远端任务）或指定远端设备当前阻塞在 ask_question 或 approval 的子任务问题与可选项。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机' },
+          projectPath: { type: 'string', description: '可选：按项目路径过滤' },
+        },
+        additionalProperties: false,
+      },
       resultKind: 'snapshot',
       allowInEventTurn: true,
-      execute: async () => {
-        const board = await backend.getStateBoard(scope)
+      execute: async input => {
+        const deviceId = asString(input.deviceId)
+        const projectPath = asString(input.projectPath)
+        const board = await backend.getStateBoard(scope, projectPath, deviceId)
         return { text: JSON.stringify(board.pendingDecisions, null, 2) }
       },
     },
     {
       name: 'list_proposals',
-      description: '列出当前作用域的自动化提案（Proposal），可按 status 过滤。',
+      description: '列出本机自动化提案（Proposal），可按 projectPath 与 status 过滤。',
       inputSchema: {
         type: 'object',
         properties: {
+          projectPath: { type: 'string', description: '可选：按项目路径过滤' },
           status: { type: 'string', enum: ['pending', 'approved', 'rejected', 'dispatched'] },
         },
         additionalProperties: false,
@@ -83,9 +114,11 @@ export function buildHostControlTools(
       allowInEventTurn: true,
       execute: async input => {
         const st = asString(input.status) as ProposalStatus | undefined
-        const list = backend.listProposals(scope, st)
+        const projectPath = asString(input.projectPath)
+        const list = backend.listProposals(scope, st, projectPath)
         const compact = list.map(p => ({
           id: p.id,
+          scope: p.scope,
           status: p.status,
           severity: p.severity,
           category: p.category,
@@ -117,23 +150,39 @@ export function buildHostControlTools(
     },
     {
       name: 'list_crons',
-      description: '查看当前作用域的定时/事件触发任务与最近触发记录。',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      description: '查看本机全部或指定项目的定时/事件触发巡检任务与最近触发记录。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          projectPath: { type: 'string', description: '可选：按项目路径过滤' },
+        },
+        additionalProperties: false,
+      },
       resultKind: 'snapshot',
       allowInEventTurn: true,
-      execute: async () => {
-        const data = backend.listCrons(scope)
+      execute: async input => {
+        const projectPath = asString(input.projectPath)
+        const data = backend.listCrons(scope, projectPath)
         return { text: JSON.stringify(data, null, 2) }
       },
     },
     {
       name: 'upsert_cron',
-      description: '新增或更新当前作用域的定时/事件触发巡检任务（默认 proposal 模式，调研出方案后等你确认）。',
+      description:
+        '新增或更新定时/事件触发巡检任务（可通过 targetScope 或 projectPath 指定托管项目或设备级，默认 proposal 模式）。',
       inputSchema: {
         type: 'object',
         required: ['name', 'trigger', 'engine', 'promptTemplate'],
         properties: {
           id: { type: 'string' },
+          targetScope: {
+            type: 'object',
+            description: '{ kind:"project", projectPath } 或 { kind:"device" }',
+          },
+          projectPath: {
+            type: 'string',
+            description: '快捷参数：指定项目级巡检的目标托管项目绝对路径（与 targetScope 二选一）',
+          },
           name: { type: 'string' },
           description: { type: 'string' },
           enabled: { type: 'boolean' },
@@ -163,11 +212,26 @@ export function buildHostControlTools(
         if (!name || !engine || !promptTemplate || !parsedTrigger.success) {
           return { text: '参数无效：请提供合法的 name/trigger/engine/promptTemplate', isError: true }
         }
+
+        let targetScope: HostAgentScope = scope
+        if (input.targetScope !== undefined) {
+          const parsedScope = hostAgentScopeSchema.safeParse(input.targetScope)
+          if (!parsedScope.success) {
+            return { text: '参数无效：targetScope 必须为 device 或合法 project scope', isError: true }
+          }
+          targetScope = parsedScope.data
+        } else if (asString(input.projectPath) !== undefined) {
+          targetScope = { kind: 'project', projectPath: normalizeProjectPath(asString(input.projectPath)!) }
+        }
+
         const existingId = asString(input.id)
         const existingJob =
           existingId !== undefined
             ? backend.listCrons(scope).jobs.find(item => item.id === existingId)
             : undefined
+        if (existingJob !== undefined && input.targetScope === undefined && input.projectPath === undefined) {
+          targetScope = existingJob.scope
+        }
         const nextGate = {
           ...(existingJob?.gate ?? {}),
           requireGitChangesSinceLastRun:
@@ -178,7 +242,7 @@ export function buildHostControlTools(
         const job = backend.upsertCron(
           {
             ...(existingId !== undefined ? { id: existingId } : {}),
-            scope,
+            scope: targetScope,
             name,
             ...(asString(input.description) !== undefined
               ? { description: asString(input.description) }
@@ -200,7 +264,7 @@ export function buildHostControlTools(
     },
     {
       name: 'toggle_cron',
-      description: '启用或暂停当前作用域内的指定定时任务。',
+      description: '启用或暂停本机指定定时任务。',
       inputSchema: {
         type: 'object',
         required: ['jobId', 'enabled'],
@@ -221,7 +285,7 @@ export function buildHostControlTools(
     },
     {
       name: 'delete_cron',
-      description: '删除当前作用域内的指定定时任务。',
+      description: '删除本机指定定时任务。',
       inputSchema: {
         type: 'object',
         required: ['jobId'],
@@ -240,7 +304,7 @@ export function buildHostControlTools(
     },
     {
       name: 'run_cron_now',
-      description: '手动立即触发一次当前作用域内的指定定时任务。',
+      description: '手动立即触发一次本机指定定时任务。',
       inputSchema: {
         type: 'object',
         required: ['jobId'],
@@ -249,29 +313,60 @@ export function buildHostControlTools(
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
-      execute: async input => {
+      execute: async (input, ctx) => {
         if (backend.runCronNow === undefined) return { text: 'Cron 调度器尚未启用', isError: true }
         const jobId = asString(input.jobId)
         if (!jobId) return { text: '缺少必填参数 jobId', isError: true }
-        const run = await backend.runCronNow(jobId, scope)
+        const run = await backend.runCronNow(jobId, scope, ctx.signal)
         return { text: JSON.stringify(run, null, 2) }
       },
     },
     {
+      name: 'get_memory',
+      description: '读取设备全局长期记忆（省略 projectPath）或指定托管项目的专属记忆。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          projectPath: { type: 'string', description: '可选：要读取的项目路径；省略读设备全局 memory.md' },
+        },
+        additionalProperties: false,
+      },
+      resultKind: 'detail',
+      allowInEventTurn: true,
+      execute: async input => {
+        const projectPath = asString(input.projectPath)
+        const content = backend.getMemory(projectPath)
+        return {
+          text:
+            content.length > 0
+              ? content
+              : projectPath !== undefined
+                ? `项目 ${projectPath} 尚未配置专属长期记忆`
+                : '设备全局 memory.md 当前为空',
+        }
+      },
+    },
+    {
       name: 'update_memory',
-      description: '更新长期记忆 memory.md（≤2KB，仅记录用户明确偏好、架构红线与协作约定）。',
+      description:
+        '更新长期记忆（≤2KB）：省略 projectPath 更新设备全局 memory.md，传入 projectPath 更新该项目专属记忆。',
       inputSchema: {
         type: 'object',
         required: ['content'],
-        properties: { content: { type: 'string' } },
+        properties: {
+          projectPath: { type: 'string', description: '可选：目标托管项目路径；省略更新设备全局记忆' },
+          content: { type: 'string' },
+        },
         additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
       execute: async input => {
         const content = typeof input.content === 'string' ? input.content : ''
-        const saved = await backend.updateMemory(scope, content)
-        return { text: `已更新 memory.md（${saved.length} 字符）` }
+        const projectPath = asString(input.projectPath)
+        const saved = await backend.updateMemory(scope, content, projectPath)
+        const label = projectPath !== undefined ? `项目记忆 (${projectPath})` : '设备全局 memory.md'
+        return { text: `已更新${label}（${saved.length} 字符）` }
       },
     },
     {
@@ -283,7 +378,7 @@ export function buildHostControlTools(
         required: ['startSeq', 'endSeq', 'summary'],
         properties: {
           startSeq: { type: 'number', description: '起始消息序号（见历史消息 [seq:N] 标记）' },
-          endSeq: { type: 'number', description: '结束消息序号（必须小于当前轮次 seq）' },
+          endSeq: { type: 'number', description: '结束消息序号（必须严格小于当前轮次 seq）' },
           summary: { type: 'string', description: '包含关键结论、决策、ID 与未决事项的高密度摘要' },
         },
         additionalProperties: false,
@@ -301,14 +396,23 @@ export function buildHostControlTools(
         const end = Math.floor(endSeq)
         if (start < 1 || end < start) {
           return {
-            text: `参数无效：要求 1 <= startSeq <= endSeq（收到 [${start}..${end}]）`,
+            text: `参数无效：要求 startSeq >= 1 且 endSeq >= startSeq（收到 [${start}..${end}]）`,
             isError: true,
           }
         }
-        if (ctx.currentTurnSeq !== undefined && end >= ctx.currentTurnSeq) {
+        if (ctx.currentSeq !== undefined && end >= ctx.currentSeq) {
           return {
-            text: `参数无效：不能压缩当前轮次或未来消息，要求 endSeq < ${ctx.currentTurnSeq}（收到 [${start}..${end}]）`,
+            text: `参数无效：endSeq (${end}) 必须严格小于当前轮序号 (${ctx.currentSeq})，禁止压缩当前或未来消息`,
             isError: true,
+          }
+        }
+        if (ctx.currentSeq === undefined) {
+          const meta = store.readMeta(ctx.hostId)
+          if (meta !== null && end > meta.lastSeq) {
+            return {
+              text: `参数无效：endSeq (${end}) 超过已有最大消息序号 (${meta.lastSeq})`,
+              isError: true,
+            }
           }
         }
         if (summary.length < MIN_COMPRESSION_SUMMARY_CHARS) {
@@ -371,12 +475,14 @@ export function buildHostControlTools(
     },
     {
       name: 'search_history',
-      description: '按关键词（支持中文子串与多词相关性打分，覆盖正文与工具调用）从磁盘 transcript 检索精简历史片段。',
+      description:
+        '按关键词（支持中文子串与多词相关性打分，覆盖正文与工具调用，及可选 projectPath）从磁盘 transcript 与迁移归档检索精简命中片段。',
       inputSchema: {
         type: 'object',
         required: ['query'],
         properties: {
           query: { type: 'string' },
+          projectPath: { type: 'string', description: '可选：限定按项目路径过滤' },
           limit: { type: 'number' },
         },
         additionalProperties: false,
@@ -385,14 +491,37 @@ export function buildHostControlTools(
       allowInEventTurn: true,
       execute: async (input, ctx) => {
         const query = asString(input.query) ?? ''
+        const projectPath = asString(input.projectPath)
         const limit = asNumber(input.limit) ?? 8
         const all = store.readAllTranscript(ctx.hostId)
-        const hits = searchTranscriptHistorySnippets(all, query, limit)
-        return { text: JSON.stringify(hits, null, 2) }
+        const hits = searchTranscriptHistorySnippets(all, query, limit, projectPath)
+        if (hits.length >= limit || ctx.hostId !== DEVICE_HOST_ID) {
+          return { text: JSON.stringify(hits, null, 2) }
+        }
+        const remaining = Math.max(0, limit - hits.length)
+        const legacyHits: Array<{ legacyProject?: string; hit: HistorySearchHit }> = []
+        for (const arch of store.readLegacyProjectTranscripts(projectPath)) {
+          if (legacyHits.length >= remaining) break
+          const found = searchTranscriptHistorySnippets(
+            arch.entries,
+            query,
+            remaining - legacyHits.length,
+          )
+          for (const hit of found) {
+            legacyHits.push({
+              ...(arch.projectPath !== undefined ? { legacyProject: arch.projectPath } : {}),
+              hit,
+            })
+          }
+        }
+        if (legacyHits.length === 0) return { text: JSON.stringify(hits, null, 2) }
+        return { text: JSON.stringify({ hits, legacyArchiveHits: legacyHits }, null, 2) }
       },
     },
   ]
 
-  tools.push(...buildScopedControlTools(scope, backend))
+  tools.push(...buildAdminControlTools(backend))
+  tools.push(...buildScopedControlTools(scope, backend, options))
+  tools.push(...buildDeviceRemoteControlTools(backend, options))
   return tools
 }

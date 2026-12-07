@@ -30,15 +30,24 @@ import {
   importScanSchema,
   instructionsSchema,
   mcpServerSchema,
+  mergePreservedAgentConfigUnknownFields,
   modelEntrySchema,
   modelServiceSchema,
+  parseStoredAgentConfig,
   preserveAgentConfigV3OnLegacyPut,
+  preserveAgentConfigV4OnLegacyPut,
   preserveAgentConfigV6OnLegacyPut,
   preserveAgentConfigV7OnLegacyPut,
+  preserveSystemEnginesOnLegacyPut,
+  projectAgentConfigModelTestResponseWithoutV6,
   projectAgentConfigWithoutModels,
+  projectAgentConfigWithoutSystemEngines,
   projectAgentConfigWithoutV3,
+  projectAgentConfigWithoutV4,
+  projectAgentConfigWithoutV5,
   projectAgentConfigWithoutV6,
   projectAgentConfigWithoutV7,
+  projectEffectiveAgentConfigForNegotiated,
   projectEffectiveAgentConfigWithoutModels,
   projectEffectiveAgentConfigWithoutV3,
   projectEffectiveAgentConfigWithoutV6,
@@ -1222,5 +1231,220 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
 
     const projectedBroker = projectEffectiveAgentConfigWithoutV7(effective)
     expect(projectedBroker.hostAgent).toBeUndefined()
+  })
+
+  it('P0-9: parseStoredAgentConfig 前向兼容未知扩展字段且 mergePreservedAgentConfigUnknownFields 按 id 保留不复活已删字段', () => {
+    const base = makeConfig({
+      rev: 5,
+      providers: [
+        {
+          id: 'p1',
+          name: 'P1',
+          baseUrl: 'https://p1.example.com',
+          keySecret: { secretId: 'k1' },
+        },
+        {
+          id: 'p2',
+          name: 'P2',
+          baseUrl: 'https://p2.example.com',
+          keySecret: { secretId: 'k2' },
+        },
+      ],
+      skills: [
+        {
+          id: 's1',
+          name: 'Skill 1',
+          description: 'desc',
+          body: 'body',
+          files: [],
+          engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+        },
+      ],
+      hostAgent: { defaultModel: { providerId: 'p1', model: 'm1' } },
+      deviceOverrides: {
+        'dev-1': {
+          'skill:s1': { mode: 'custom', fields: { name: 'Override S1' } },
+        },
+      },
+    })
+
+    const futureRaw = {
+      ...base,
+      futureTopLevel: { enabled: true, version: 8 },
+      hostAgent: { ...base.hostAgent, futureHostFlag: 'beta' },
+      providers: [
+        { ...base.providers![0]!, futureTimeoutMs: 12_000 },
+        { ...base.providers![1]!, futureRegion: 'ap-east' },
+      ],
+      deviceOverrides: {
+        'dev-1': {
+          'skill:s1': {
+            mode: 'custom',
+            fields: { name: 'Override S1', futureField: 42 },
+          },
+          'futureKind:item1': { mode: 'off', futureExtra: true },
+        },
+      },
+    }
+
+    // 严格 schema 拒绝未知键，持久层前向兼容解析器接受并标记 hasUnknownFields=true
+    expect(agentConfigSchema.safeParse(futureRaw).success).toBe(false)
+    const parsed = parseStoredAgentConfig(futureRaw)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.hasUnknownFields).toBe(true)
+    expect(parsed.config.rev).toBe(5)
+    expect(parsed.config.providers?.map(p => p.id)).toEqual(['p1', 'p2'])
+    expect(agentConfigSchema.safeParse(parsed.config).success).toBe(true)
+
+    // 写回合并：重排 providers、删除 hostAgent（已知可选字段），验证 p1/p2 各自保留未来字段且不复活已删 hostAgent
+    const { hostAgent: _deletedHostAgent, ...withoutHostAgent } = parsed.config
+    const updated: AgentConfig = {
+      ...withoutHostAgent,
+      rev: 6,
+      providers: [parsed.config.providers![1]!, parsed.config.providers![0]!],
+    }
+    const merged = mergePreservedAgentConfigUnknownFields(updated, futureRaw)
+    expect(merged['futureTopLevel']).toEqual({ enabled: true, version: 8 })
+    expect(merged['hostAgent']).toBeUndefined()
+    const mergedProviders = merged['providers'] as Array<Record<string, unknown>>
+    expect(mergedProviders[0]?.['id']).toBe('p2')
+    expect(mergedProviders[0]?.['futureRegion']).toBe('ap-east')
+    expect(mergedProviders[1]?.['id']).toBe('p1')
+    expect(mergedProviders[1]?.['futureTimeoutMs']).toBe(12_000)
+    const mergedOverrides = (merged['deviceOverrides'] as Record<string, Record<string, unknown>>)[
+      'dev-1'
+    ]
+    expect(mergedOverrides?.['futureKind:item1']).toEqual({ mode: 'off', futureExtra: true })
+    expect((mergedOverrides?.['skill:s1'] as { fields?: Record<string, unknown> })?.fields?.['futureField']).toBe(
+      42,
+    )
+
+    // 真正损坏 / 破坏性 schema 变更返回 ok=false
+    expect(parseStoredAgentConfig({ ...base, rev: 'broken' }).ok).toBe(false)
+    expect(parseStoredAgentConfig(null).ok).toBe(false)
+  })
+
+  it('P2-2: preserveAgentConfigV3OnLegacyPut 保留 engineAuth:*，engines.agy 完整投影/保留，broker v2~v7 全链投影', () => {
+    const stored = makeConfig({
+      engines: {
+        claude: { enabled: true },
+        codex: { enabled: true },
+        opencode: { enabled: true },
+        agy: { enabled: false },
+      },
+      providers: [
+        {
+          id: 'p1',
+          name: 'P1',
+          baseUrl: 'https://p1.example.com',
+          keySecret: { secretId: 'k1' },
+          proxyMode: 'proxy',
+          proxyUrl: 'http://127.0.0.1:7890',
+        },
+      ],
+      engineAuth: { claude: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-4' } },
+      opencode: { permissionMode: 'auto' },
+      systemEngines: { agy: { enabled: true } },
+      builtinSkills: { 'starhive-plan': { enabled: false } },
+      hostAgent: { defaultModel: { providerId: 'p1', model: 'claude-4' } },
+      skills: [
+        {
+          id: 's1',
+          name: 'S1',
+          description: 'd',
+          body: 'b',
+          files: [],
+          engines: {
+            claude: { enabled: true },
+            codex: { enabled: true },
+            opencode: { enabled: true },
+            agy: { enabled: true },
+          },
+          source: { sourceId: 'repo1', relDir: 'skills/s1' },
+        },
+      ],
+      deviceOverrides: {
+        'dev-1': {
+          'engineAuth:claude': { mode: 'custom', fields: { mode: 'subscription' } },
+          'skill:s1': {
+            mode: 'custom',
+            fields: { engines: { codex: { enabled: false }, agy: { enabled: false } } },
+          },
+        },
+      },
+    })
+
+    // 1. projectAgentConfigWithoutV3 + preserveAgentConfigV3OnLegacyPut 对称保留 engineAuth:*
+    const withoutV3 = projectAgentConfigWithoutV3(stored)
+    expect(withoutV3.deviceOverrides['dev-1']?.['engineAuth:claude']).toBeUndefined()
+    const restoredV3 = preserveAgentConfigV3OnLegacyPut(withoutV3, stored)
+    expect(restoredV3.deviceOverrides['dev-1']?.['engineAuth:claude']).toEqual({
+      mode: 'custom',
+      fields: { mode: 'subscription' },
+    })
+
+    // 2. projectAgentConfigWithoutV4 / WithoutSystemEngines 剥离各处 engines.agy，legacy PUT 保留回磁盘
+    const withoutV4 = projectAgentConfigWithoutV4(stored)
+    expect(withoutV4.engines.agy).toBeUndefined()
+    expect(withoutV4.skills[0]?.engines.agy).toBeUndefined()
+    expect(
+      (withoutV4.deviceOverrides['dev-1']?.['skill:s1']?.fields?.['engines'] as Record<string, unknown>)?.[
+        'agy'
+      ],
+    ).toBeUndefined()
+
+    const restoredV4 = preserveAgentConfigV4OnLegacyPut(withoutV4, stored)
+    expect(restoredV4.engines.agy).toEqual({ enabled: false })
+    expect(restoredV4.skills[0]?.engines.agy).toEqual({ enabled: true })
+    expect(
+      (restoredV4.deviceOverrides['dev-1']?.['skill:s1']?.fields?.['engines'] as Record<string, unknown>)?.[
+        'agy'
+      ],
+    ).toEqual({ enabled: false })
+
+    const withoutSys = projectAgentConfigWithoutSystemEngines(stored)
+    expect(withoutSys.engines.agy).toBeUndefined()
+    expect(withoutSys.skills[0]?.engines.agy).toBeUndefined()
+    const restoredSys = preserveSystemEnginesOnLegacyPut(withoutSys, stored, ['dev-1'])
+    expect(restoredSys.engines.agy).toEqual({ enabled: false })
+    expect(restoredSys.skills[0]?.engines.agy).toEqual({ enabled: true })
+
+    // 3. 经全链投影（仅保留 v1）后不含任何 v3~v7 或 agy 字段
+    let legacyWeb = projectAgentConfigWithoutModels(stored)
+    legacyWeb = projectAgentConfigWithoutSystemEngines(legacyWeb)
+    legacyWeb = projectAgentConfigWithoutV3(legacyWeb)
+    legacyWeb = projectAgentConfigWithoutV4(legacyWeb)
+    legacyWeb = projectAgentConfigWithoutV5(legacyWeb)
+    legacyWeb = projectAgentConfigWithoutV6(legacyWeb)
+    legacyWeb = projectAgentConfigWithoutV7(legacyWeb)
+    expect(legacyWeb.engines.agy).toBeUndefined()
+    expect(legacyWeb.skills[0]?.engines.agy).toBeUndefined()
+    expect(legacyWeb.skills[0]?.source).toBeUndefined()
+    expect(legacyWeb.hostAgent).toBeUndefined()
+
+    // 4. Broker 侧 projectEffectiveAgentConfigForNegotiated 全链投影
+    const effective = resolveAgentConfig(stored, 'dev-1')
+    const projV2Only = projectEffectiveAgentConfigForNegotiated(effective, [
+      'agentConfig.v1',
+      'agentConfig.v2',
+    ])
+    expect(projV2Only.providers).toBeUndefined()
+    expect(projV2Only.engineAuth).toBeUndefined()
+    expect(projV2Only.opencode).toBeUndefined()
+    expect(projV2Only.systemEngines).toBeUndefined()
+    expect(projV2Only.builtinSkills).toBeUndefined()
+    expect(projV2Only.hostAgent).toBeUndefined()
+    expect(projV2Only.engines.agy).toBeUndefined()
+    expect(projV2Only.skills[0]?.engines.agy).toBeUndefined()
+    expect(projV2Only.skills[0]?.source).toBeUndefined()
+
+    // 5. modelTest 响应 v6 checks 投影
+    const strippedModelTest = projectAgentConfigModelTestResponseWithoutV6({
+      ok: true,
+      latencyMs: 50,
+      checks: [{ protocol: 'anthropic-messages', model: 'm1', ok: true, status: 200, latencyMs: 50 }],
+    })
+    expect(strippedModelTest.checks).toBeUndefined()
   })
 })

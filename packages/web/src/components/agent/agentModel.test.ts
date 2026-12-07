@@ -1,4 +1,10 @@
-import type { AgentConfig, McpServer, Skill, Subagent } from '@starhive/protocol'
+import {
+  SYSTEM_SKILLS,
+  type AgentConfig,
+  type McpServer,
+  type Skill,
+  type Subagent,
+} from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -447,7 +453,8 @@ describe('Agent 配置纯数据', () => {
     expect(agyPreview.text).toContain('AGY_ONLY_RULE')
     expect(agyPreview.text).not.toContain('starhive-plan')
     expect(agyPreview.text).toContain('starhive-cross-task')
-    expect(agyPreview.activeBuiltinCount).toBe(2)
+    expect(agyPreview.text).toContain('starhive-prompt-slimming')
+    expect(agyPreview.activeBuiltinCount).toBe(SYSTEM_SKILLS.length - 1)
 
     const { config: withCodexSub, id: codexId } = withNewPluginSubagent(
       base,

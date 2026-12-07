@@ -12,7 +12,7 @@ import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import { assertCronOwnedByScope, type HostCronBridge } from '../hostAgent/rpcDispatch.js'
-import { hostIdForScope } from '../hostAgent/store.js'
+import { DEVICE_HOST_SCOPE, hostIdForScope } from '../hostAgent/store.js'
 import { silentLogger, type Logger } from '../log.js'
 import { runCronGate, type GateCheckResult } from './gateRunner.js'
 import { computeNextRunAt } from './parser.js'
@@ -76,8 +76,8 @@ export class CronScheduler implements HostCronBridge {
     return this.scoutChatIds.has(chatId)
   }
 
-  private notifyChanged(scope: HostAgentScope): void {
-    this.options.onCronsChanged?.(scope, this.store.listJobs(scope))
+  private notifyChanged(_scope: HostAgentScope): void {
+    this.options.onCronsChanged?.(DEVICE_HOST_SCOPE, this.store.listJobs(DEVICE_HOST_SCOPE))
   }
 
   /** 启动调度器：仅对缺失或已过期的 Job 重算 nextRunAt，隔离单坏 Job，并反熵回收崩溃残留孤儿调研 Worktree。 */
@@ -183,15 +183,19 @@ export class CronScheduler implements HostCronBridge {
     return deletedScope
   }
 
-  countEnabled(scope: HostAgentScope): number {
+  countEnabled(scope?: HostAgentScope): number {
     return this.store.listJobs(scope).filter(j => j.enabled).length
   }
 
-  async runNow(jobId: string, callerScope?: HostAgentScope): Promise<CronRunRecord> {
+  async runNow(
+    jobId: string,
+    callerScope?: HostAgentScope,
+    signal?: AbortSignal,
+  ): Promise<CronRunRecord> {
     const job = this.store.getJob(jobId)
     if (job === null) throw new Error(`未找到定时任务：${jobId}`)
     assertCronOwnedByScope(job.scope, callerScope)
-    return this.executeJob(job, 'manual')
+    return this.executeJob(job, 'manual', signal)
   }
 
   async triggerByEvent(event: CronEventTrigger, scope: HostAgentScope): Promise<void> {
@@ -245,8 +249,9 @@ export class CronScheduler implements HostCronBridge {
   executeJob(
     job: CronJob,
     triggerSource: 'schedule' | 'event' | 'manual',
+    parentSignal?: AbortSignal,
   ): Promise<CronRunRecord> {
-    const p = this.executeJobInner(job, triggerSource)
+    const p = this.executeJobInner(job, triggerSource, parentSignal)
     this.inFlightPromises.add(p)
     void p.finally(() => this.inFlightPromises.delete(p))
     return p
@@ -255,6 +260,7 @@ export class CronScheduler implements HostCronBridge {
   private async executeJobInner(
     job: CronJob,
     triggerSource: 'schedule' | 'event' | 'manual',
+    parentSignal?: AbortSignal,
   ): Promise<CronRunRecord> {
     const startedDate = this.now()
     const startedAt = startedDate.toISOString()
@@ -292,9 +298,27 @@ export class CronScheduler implements HostCronBridge {
       return skipped
     }
 
+    if (parentSignal?.aborted) {
+      return {
+        runId,
+        jobId: job.id,
+        scope: job.scope,
+        triggerSource,
+        status: 'skipped',
+        startedAt,
+        finishedAt: this.now().toISOString(),
+        durationMs: 0,
+        gateReason: '调用方已中止本次手动触发',
+      }
+    }
+
     this.runningJobs.add(job.id)
     const abortCtrl = new AbortController()
     this.activeAborts.set(job.id, abortCtrl)
+    const onParentAbort = (): void => {
+      abortCtrl.abort()
+    }
+    parentSignal?.addEventListener('abort', onParentAbort, { once: true })
 
     try {
       const gateFn = this.options.gateImpl ?? runCronGate
@@ -349,9 +373,12 @@ export class CronScheduler implements HostCronBridge {
       }
 
       const hostAgent = this.options.getHostAgent()
-      const hostId = hostIdForScope(job.scope)
-      const memory = hostAgent?.store.readMemory(hostId) ?? ''
-      const dismissed = hostAgent?.proposals.listDismissed(hostId) ?? []
+      const scopeKey = hostIdForScope(job.scope)
+      const memory =
+        hostAgent?.store.readCombinedMemory(
+          job.scope.kind === 'project' ? job.scope.projectPath : undefined,
+        ) ?? ''
+      const dismissed = hostAgent?.proposals.listDismissed(scopeKey) ?? []
 
       const scoutFn = this.options.scoutImpl ?? runScoutSubtask
       const scoutRes = await scoutFn({
@@ -483,6 +510,7 @@ export class CronScheduler implements HostCronBridge {
         error: error instanceof Error ? error.message : String(error),
       })
     } finally {
+      parentSignal?.removeEventListener('abort', onParentAbort)
       this.runningJobs.delete(job.id)
       if (this.activeAborts.get(job.id) === abortCtrl) {
         this.activeAborts.delete(job.id)

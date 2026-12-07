@@ -14,9 +14,13 @@ import type { OpencodeHttpClient } from './httpClient.js'
 import type { OpencodeInteractionManager } from './interactions.js'
 import { API_PREFIX, BACKGROUND_CHILD_RECONCILE_MS, type ActiveTurn } from './types.js'
 
+const SSE_HANDSHAKE_TIMEOUT_MS = 15_000
+
 export interface OpencodeSseContext {
   http: OpencodeHttpClient
   interactions: OpencodeInteractionManager
+  /** 可选：SSE 握手超时毫秒数（测试注入，默认 15s）。 */
+  handshakeTimeoutMs?: number
   isClosing: () => boolean
   isChildExited: () => boolean
   getSessionId: () => string | null
@@ -49,7 +53,33 @@ export class OpencodeSseController {
   constructor(private readonly ctx: OpencodeSseContext) {}
 
   async openEventStream(): Promise<void> {
+    const timeoutMs = this.ctx.handshakeTimeoutMs ?? SSE_HANDSHAKE_TIMEOUT_MS
     await new Promise<void>((resolve, reject) => {
+      if (this.ctx.isClosing()) {
+        reject(new Error('OpenCode 事件流已取消'))
+        return
+      }
+      let settled = false
+      let handshakeTimer: NodeJS.Timeout | null = null
+      const clearHandshakeTimer = (): void => {
+        if (handshakeTimer !== null) {
+          clearTimeout(handshakeTimer)
+          handshakeTimer = null
+        }
+      }
+      const finishResolve = (): void => {
+        if (settled) return
+        settled = true
+        clearHandshakeTimer()
+        resolve()
+      }
+      const finishReject = (error: unknown): void => {
+        if (settled) return
+        settled = true
+        clearHandshakeTimer()
+        reject(this.ctx.http.redactError(error))
+      }
+
       const request = httpRequest(
         {
           host: '127.0.0.1',
@@ -62,10 +92,16 @@ export class OpencodeSseController {
           },
         },
         response => {
+          clearHandshakeTimer()
+          if (settled || this.ctx.isClosing()) {
+            response.destroy()
+            finishReject(new Error('OpenCode 事件流已取消'))
+            return
+          }
           this.sseRes = response
           if (response.statusCode !== 200) {
             response.resume()
-            reject(new Error(`OpenCode 事件流连接失败（HTTP ${response.statusCode ?? 0}）`))
+            finishReject(new Error(`OpenCode 事件流连接失败（HTTP ${response.statusCode ?? 0}）`))
             return
           }
           response.setEncoding('utf8')
@@ -104,10 +140,16 @@ export class OpencodeSseController {
               void this.recoverEventStream('OpenCode 事件流已断开')
             }
           })
-          resolve()
+          finishResolve()
         },
       )
-      request.on('error', error => reject(this.ctx.http.redactError(error)))
+      handshakeTimer = setTimeout(() => {
+        const timeoutError = new Error('OpenCode 事件流握手超时')
+        request.destroy(timeoutError)
+        finishReject(timeoutError)
+      }, timeoutMs)
+      handshakeTimer.unref?.()
+      request.on('error', error => finishReject(error))
       request.end()
       this.sseReq = request
     })

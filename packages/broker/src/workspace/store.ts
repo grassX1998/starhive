@@ -52,6 +52,7 @@ import {
 } from './storeGovernance.js'
 import {
   applyWorkspaceSnapshotReset,
+  buildNamespaceKeyEpochs,
   buildNamespaceKeyIndex,
   compactExpiredTombstones,
   computeNs2BucketDigests,
@@ -607,6 +608,10 @@ export class WorkspaceStore {
 
   getKeyIndex(namespace: SyncNamespace, buckets?: readonly Ns2BucketName[]): Record<string, Hlc> {
     return buildNamespaceKeyIndex(this.buckets, namespace, buckets)
+  }
+
+  getKeyEpochs(namespace: SyncNamespace, buckets?: readonly Ns2BucketName[]): Record<string, number> {
+    return buildNamespaceKeyEpochs(this.buckets, namespace, buckets)
   }
 
   exportEntriesByKeys(namespace: SyncNamespace, keys: readonly string[]): WorkspaceDelta {

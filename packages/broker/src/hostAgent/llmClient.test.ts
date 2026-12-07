@@ -330,4 +330,188 @@ describe('streamHostLlm', () => {
       ),
     ).rejects.toThrow(HostLlmError)
   })
+
+  it('sends multimodal image blocks and captures streaming reasoning for Anthropic and OpenAI', async () => {
+    const capturedBodies: Record<string, unknown>[] = []
+    const anthropicRoute: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'claude-sonnet',
+      protocol: 'anthropic-messages',
+      endpointUrl: 'https://magpie.example/v1/messages',
+      apiKey: 'sk-test-anthropic',
+    }
+    const anthropicReasoning: string[] = []
+    const anthropicRes = await streamHostLlm(
+      anthropicRoute,
+      {
+        systemPrefix: 'SYS',
+        messages: [
+          {
+            role: 'user',
+            content: '请看截图中的报错',
+            images: [{ mimeType: 'image/png', base64Data: 'iVBORw0KGgo=' }],
+          },
+        ],
+        tools: [],
+        onReasoningDelta: d => anthropicReasoning.push(d),
+      },
+      async (_url, init) => {
+        capturedBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        return sseResponse([
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"先分析截图中"}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"的堆栈信息"}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"已定位问题"}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":12}}\n\n',
+        ])
+      },
+    )
+
+    expect(anthropicReasoning).toEqual(['先分析截图中', '的堆栈信息'])
+    expect(anthropicRes.reasoning).toBe('先分析截图中的堆栈信息')
+    expect(anthropicRes.text).toBe('已定位问题')
+    const anthropicUserContent = (
+      capturedBodies[0]?.messages as Array<{ content: unknown }>
+    )[0]?.content as Array<Record<string, unknown>>
+    expect(anthropicUserContent).toEqual([
+      {
+        type: 'image',
+        source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' },
+      },
+      { type: 'text', text: '请看截图中的报错' },
+    ])
+
+    const openaiRoute: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'o3-mini',
+      protocol: 'openai-chat',
+      endpointUrl: 'https://magpie.example/v1/chat/completions',
+      apiKey: 'sk-test-openai',
+    }
+    const openaiReasoning: string[] = []
+    const openaiRes = await streamHostLlm(
+      openaiRoute,
+      {
+        systemPrefix: 'SYS',
+        messages: [
+          {
+            role: 'user',
+            content: '',
+            images: [{ mimeType: 'image/jpeg', base64Data: '/9j/4AAQ' }],
+          },
+        ],
+        tools: [],
+        onReasoningDelta: d => openaiReasoning.push(d),
+      },
+      async (_url, init) => {
+        capturedBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        return sseResponse([
+          'data: {"choices":[{"delta":{"reasoning_content":"识别图片内容"}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":"这是一张 UI 截图"},"finish_reason":"stop"}]}\n\n',
+          'data: [DONE]\n\n',
+        ])
+      },
+    )
+
+    expect(openaiReasoning).toEqual(['识别图片内容'])
+    expect(openaiRes.reasoning).toBe('识别图片内容')
+    expect(openaiRes.text).toBe('这是一张 UI 截图')
+    const openaiUserContent = (
+      capturedBodies[1]?.messages as Array<{ role: string; content: unknown }>
+    ).find(m => m.role === 'user')?.content as Array<Record<string, unknown>>
+    expect(openaiUserContent).toEqual([
+      {
+        type: 'image_url',
+        image_url: { url: 'data:image/jpeg;base64,/9j/4AAQ' },
+      },
+    ])
+  })
+
+  it('aborts hanging SSE stream immediately even when underlying fetch/stream ignores AbortSignal', async () => {
+    let streamCancelled = false
+    const hangingFetch: typeof fetch = async () => {
+      const encoder = new TextEncoder()
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":10}}}\n\n',
+            ),
+          )
+          // 刻意不关闭且不监听 signal，模拟上游 SSE 长连接卡死
+        },
+        cancel() {
+          streamCancelled = true
+        },
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }
+
+    const route: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/neon',
+      protocol: 'anthropic-messages',
+      endpointUrl: 'https://magpie.example/v1/messages',
+      apiKey: 'sk-test-abort',
+    }
+    const ctrl = new AbortController()
+    const startedAt = Date.now()
+    const timer = setTimeout(() => ctrl.abort(), 40)
+    try {
+      await expect(
+        streamHostLlm(
+          route,
+          {
+            systemPrefix: 'SYS',
+            messages: [{ role: 'user', content: 'hi' }],
+            tools: [],
+            signal: ctrl.signal,
+            timeoutMs: 30_000,
+          },
+          hangingFetch,
+        ),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+    } finally {
+      clearTimeout(timer)
+    }
+    expect(Date.now() - startedAt).toBeLessThan(1500)
+    expect(streamCancelled).toBe(true)
+  })
+
+  it('enforces timeoutMs immediately even when fetch never resolves headers', async () => {
+    const neverResolvingFetch: typeof fetch = () => new Promise<Response>(() => undefined)
+    const route: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/neon',
+      protocol: 'anthropic-messages',
+      endpointUrl: 'https://magpie.example/v1/messages',
+      apiKey: 'sk-test-timeout',
+    }
+    const ctrl = new AbortController()
+    const startedAt = Date.now()
+    await expect(
+      streamHostLlm(
+        route,
+        {
+          systemPrefix: 'SYS',
+          messages: [{ role: 'user', content: 'hi' }],
+          tools: [],
+          signal: ctrl.signal,
+          timeoutMs: 60,
+        },
+        neverResolvingFetch,
+      ),
+    ).rejects.toThrow(/超时/)
+    expect(Date.now() - startedAt).toBeLessThan(1500)
+  })
 })

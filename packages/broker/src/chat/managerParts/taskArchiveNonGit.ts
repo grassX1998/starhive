@@ -1,0 +1,238 @@
+import { join, resolve } from 'node:path'
+
+import type { ChatArchiveReason, TaskArchiveResponse } from '@starhive/protocol'
+
+import { isPathWithin } from '../../git/worktree.js'
+import { TmuxSessionNotFoundError } from '../../tmux.js'
+import {
+  listChatMetas,
+  loadChatState,
+  patchChatMeta,
+  readChatMeta,
+  withChatMetaLock,
+  type ChatMeta,
+} from '../log.js'
+import { computeCopyWorkspaceDiff, removeCopyWorkspace } from '../storage/copyWorkspace.js'
+import {
+  cleanupNonGitSnapshot,
+  rollbackNonGitInplaceChanges,
+} from '../storage/nonGitSnapshot.js'
+import { releaseInplaceLease } from '../storage/workspaceLease.js'
+import type { ChatManagerOpsContext } from './types.js'
+
+export interface TaskArchiveNonGitInput {
+  chatId: string
+  force?: boolean
+  archiveSubtasks?: boolean
+  forceSubtasks?: boolean
+  keepBranch?: boolean
+  rollbackChanges?: boolean
+}
+
+export interface TaskArchiveNonGitDeps {
+  ctx: ChatManagerOpsContext
+  closeChatInternal: (chatId: string) => Promise<void>
+  archiveSubtaskLocal?: (body: unknown) => Promise<TaskArchiveResponse>
+  subtaskArchiveTimeoutMs?: number
+}
+
+/**
+ * 归档非 Worktree Task（`inplace` 原地目录模式 / `copy` 受控副本隔离模式）。
+ * - `inplace` 模式严禁删除项目主目录；仅检查运行态门禁、可选回滚快照、释放目录写租约、清理临时备份。
+ * - `copy` 模式检查未回写改动门禁，归档时安全清理托管副本目录与关联终端。
+ */
+export async function archiveNonWorktreeTask(
+  deps: TaskArchiveNonGitDeps,
+  input: TaskArchiveNonGitInput,
+  archiveSubtasksFn: (
+    deps: TaskArchiveNonGitDeps,
+    activeLatest: ChatMeta,
+    allMetas: ChatMeta[],
+    forceSubtasks: boolean,
+  ) => Promise<{
+    archivedReasons: Map<string, ChatArchiveReason>
+    failedSubtasks: Array<{ nodeId: string; chatId: string; error: string }>
+  }>,
+  syncSubtaskParentFn: (
+    ctx: ChatManagerOpsContext,
+    meta: ChatMeta,
+    reason: ChatArchiveReason,
+    stamp: string,
+  ) => Promise<void>,
+): Promise<TaskArchiveResponse> {
+  const { ctx, closeChatInternal } = deps
+  const { root, logger, now, notifyChatsChanged, listSummaryCache } = ctx
+  const initialMeta = await ctx.requireMeta(input.chatId)
+  const wsMode = initialMeta.workspace?.mode === 'copy' ? 'copy' : 'inplace'
+  const lockPath = initialMeta.workspace?.rootPath ?? initialMeta.cwd
+
+  return ctx.withCwdLock(lockPath, async (): Promise<TaskArchiveResponse> => {
+    const latest = await ctx.requireMeta(input.chatId)
+    const ws = latest.workspace
+    const projectPath = latest.projectPath ?? latest.cwd
+
+    if (latest.archived === true) {
+      return {
+        archived: true,
+        reason: latest.archiveReason ?? 'completed',
+        cleanup: {
+          worktreeRemoved: false,
+          branchDeleted: false,
+          terminalsKilled: 0,
+          sharedByOthers: false,
+          ...(wsMode === 'inplace' ? { leaseReleased: true } : { copyRemoved: true }),
+        },
+      }
+    }
+
+    // 1. 非强制归档门禁
+    if (input.force !== true) {
+      const loaded = await loadChatState(root, latest)
+      const pendingApprovals = loaded.state.pending.size + loaded.state.questions.size
+      if (loaded.state.turnState === 'running' || pendingApprovals > 0) {
+        return {
+          archived: false,
+          blocked: {
+            reason: 'active_running',
+            turnState: loaded.state.turnState,
+            pendingApprovals,
+          },
+        }
+      }
+      if (wsMode === 'copy' && ws?.appliedCopyAt === undefined) {
+        const diff = await computeCopyWorkspaceDiff(root, latest.chatId, lockPath)
+        if (diff.files.length > 0) {
+          return {
+            archived: false,
+            blocked: {
+              reason: 'unapplied_copy',
+              changedFiles: diff.files.length,
+            },
+          }
+        }
+      }
+    }
+
+    // 2. 级联归档关联 Subtask
+    const allMetas = await listChatMetas(root)
+    const subtaskArchiveResult =
+      input.archiveSubtasks !== false
+        ? await archiveSubtasksFn(
+            deps,
+            latest,
+            allMetas,
+            input.force === true || input.forceSubtasks === true,
+          )
+        : { archivedReasons: new Map<string, ChatArchiveReason>(), failedSubtasks: [] }
+    if (subtaskArchiveResult.failedSubtasks.length > 0) {
+      logger.warn(
+        `task.archive ${latest.chatId}: ${subtaskArchiveResult.failedSubtasks.length} linked subtask(s) failed to archive`,
+      )
+    }
+
+    // 3. 关闭会话
+    await closeChatInternal(latest.chatId)
+
+    let terminalsKilled = 0
+    let leaseReleased = false
+    let copyRemoved = false
+    let rolledBackFiles: number | undefined
+
+    if (wsMode === 'copy') {
+      const normCopyPath = resolve(lockPath)
+      const sharedByOthers = allMetas.some(
+        other =>
+          other.chatId !== latest.chatId &&
+          other.archived !== true &&
+          other.workspace?.mode === 'copy' &&
+          other.workspace.cleanedAt === undefined &&
+          resolve(other.workspace.rootPath) === normCopyPath,
+      )
+      if (!sharedByOthers) {
+        if (ctx.tmux !== undefined) {
+          const sessions = await ctx.tmux.list().catch(() => [])
+          for (const session of sessions) {
+            if (!isPathWithin(session.cwd, normCopyPath)) continue
+            try {
+              await ctx.tmux.kill(session.name)
+              terminalsKilled += 1
+            } catch (err) {
+              if (!(err instanceof TmuxSessionNotFoundError)) {
+                logger.warn(`failed to kill copy terminal ${session.name}: ${(err as Error).message}`)
+              }
+            }
+          }
+        }
+        const worktreesDir = ctx.worktreesDir ?? join(root, 'worktrees')
+        copyRemoved = await removeCopyWorkspace(root, latest.chatId, worktreesDir, normCopyPath)
+      }
+    } else {
+      // inplace 模式：绝不删主目录；可选回滚本次改动；释放写租约并清理临时备份
+      if (input.rollbackChanges === true) {
+        const rb = await rollbackNonGitInplaceChanges(root, latest.chatId, projectPath)
+        rolledBackFiles = rb.restored.length + rb.removed.length
+      }
+      leaseReleased = await releaseInplaceLease(root, projectPath, latest.chatId)
+      await cleanupNonGitSnapshot(root, latest.chatId)
+    }
+
+    const stamp = now().toISOString()
+    const reason: ChatArchiveReason =
+      input.rollbackChanges === true || input.force === true ? 'abandoned' : 'completed'
+
+    const afterClose = await withChatMetaLock(root, latest.chatId, async () => {
+      const current = (await readChatMeta(root, latest.chatId)) ?? latest
+      const nextWs =
+        current.workspace !== undefined
+          ? { ...current.workspace, cleanedAt: current.workspace.cleanedAt ?? stamp }
+          : undefined
+      const patch: Partial<Omit<ChatMeta, 'chatId' | 'engine'>> = {
+        archived: true,
+        archiveReason: reason,
+        updatedAt: stamp,
+        ...(current.closedAt === undefined ? { closedAt: stamp } : {}),
+        ...(nextWs !== undefined ? { workspace: nextWs } : {}),
+      }
+      if (
+        subtaskArchiveResult.archivedReasons.size > 0 &&
+        current.subtasks !== undefined &&
+        current.subtasks.length > 0
+      ) {
+        patch.subtasks = current.subtasks.map(edge => {
+          const subReason = subtaskArchiveResult.archivedReasons.get(
+            `${edge.target.nodeId}\u0000${edge.target.chatId}`,
+          )
+          if (subReason === undefined) return edge
+          return {
+            ...edge,
+            snapshot: {
+              ...edge.snapshot,
+              archived: true,
+              ...(subReason === 'merged' || subReason === 'completed' ? { merged: true } : {}),
+              updatedAt: stamp,
+            },
+          }
+        })
+      }
+      return (await patchChatMeta(root, current.chatId, patch)) ?? { ...current, ...patch }
+    })
+
+    listSummaryCache.delete(latest.chatId)
+    await syncSubtaskParentFn(ctx, afterClose, reason, stamp)
+    notifyChatsChanged()
+
+    return {
+      archived: true,
+      reason,
+      cleanup: {
+        worktreeRemoved: false,
+        branchDeleted: false,
+        terminalsKilled,
+        sharedByOthers: false,
+        ...(leaseReleased ? { leaseReleased: true } : {}),
+        ...(copyRemoved ? { copyRemoved: true } : {}),
+        ...(rolledBackFiles !== undefined ? { rolledBackFiles } : {}),
+      },
+    }
+  })
+}

@@ -13,11 +13,13 @@ import { createOpenCodeAdapter } from '../chat/adapters/opencode.js'
 import type { EngineRuntime } from '../chat/contracts.js'
 import {
   collectMcpSecretEnv,
+  collectSkillEnv,
   isRecord,
   mergeBuiltinMcpServers,
   providerEnvKey,
   readJsonObject,
   resolveEngineProvider,
+  resolveProviderBaseUrl,
   secretEnvName,
 } from './shared/helpers.js'
 import {
@@ -160,6 +162,7 @@ function buildOpencodeEnv(
     secrets,
     env,
   )
+  collectSkillEnv(config.skills, 'opencode', secrets, env)
   return { env, ...(model !== undefined ? { model } : {}) }
 }
 
@@ -239,7 +242,7 @@ function renderOpencodeConfig(context: RenderContext): RenderedEngine {
       [resolved.provider.id]: {
         package: '@opencode/ai/providers/anthropic-compatible',
         env: [providerEnvKey(resolved.provider.id, 'opencode')],
-        settings: { baseURL: resolved.provider.baseUrl },
+        settings: { baseURL: resolveProviderBaseUrl(resolved.provider, 'opencode') },
         ...(Object.keys(models).length > 0 ? { models } : {}),
       },
     }
@@ -437,9 +440,8 @@ function resolveOpencodeExtraRuntime(ctx: PluginExtraRuntimeContext): Partial<En
   const hasPlugins = Boolean(omoSlimEnabled || ctx.config.opencode?.dcp?.enabled)
   return {
     sharedCacheDir: join(ctx.root, 'state', 'opencode-cache'),
-    ...(ctx.resolvedProvider.mode === 'provider' &&
-    ctx.resolvedProvider.provider?.baseUrl !== undefined
-      ? { providerBaseUrl: ctx.resolvedProvider.provider.baseUrl }
+    ...(ctx.resolvedProvider.mode === 'provider' && ctx.resolvedProvider.provider !== undefined
+      ? { providerBaseUrl: resolveProviderBaseUrl(ctx.resolvedProvider.provider, 'opencode') }
       : {}),
     ...(hasPlugins ? { hasPlugins: true } : {}),
     ...(omoSlimEnabled ? { omoSlimEnabled: true } : {}),
