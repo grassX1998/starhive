@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  agentConfigSchema,
   collectAllAgentConfigSecretRefs,
   collectSecretRefs,
   MAX_AGENT_SKILL_FILE_BYTES,
@@ -48,57 +47,18 @@ import {
   type SkillSourcePeerTransport,
 } from './skillSyncRemote.js'
 
+import {
+  emptyWorkspaceAgentConfig,
+  incompatibleWorkspaceAgentConfigError,
+  preparePersistedWorkspaceAgentConfig,
+  readStoredWorkspaceAgentConfig,
+  REMOTE_PRECONDITION_ERROR_CODES,
+  type WorkspaceAgentConfigServiceOptions,
+} from './workspaceSyncHelpers.js'
+
+export { emptyWorkspaceAgentConfig, type WorkspaceAgentConfigServiceOptions }
+
 export const WORKSPACE_AGENT_CONFIG_KEY = 'agent.config'
-
-const EMPTY_UPDATED_AT = '1970-01-01T00:00:00.000Z'
-
-export function emptyWorkspaceAgentConfig(): AgentConfig {
-  return {
-    rev: 0,
-    updatedAt: EMPTY_UPDATED_AT,
-    model: {
-      name: 'Default',
-      baseUrl: 'https://api.anthropic.com',
-      keySecret: { secretId: 'model' },
-      defaultModels: {},
-    },
-    instructions: { text: '' },
-    skills: [],
-    mcp: [],
-    agents: [],
-    engines: {
-      claude: { enabled: true },
-      codex: { enabled: true },
-      opencode: { enabled: true },
-    },
-    deviceOverrides: {},
-  }
-}
-
-const REMOTE_PRECONDITION_ERROR_CODES = new Set([
-  'BROKER_DISCONNECTED',
-  'CONFLICT',
-  'UNSUPPORTED_BY_DEVICE',
-  'UNAUTHORIZED',
-  'NOT_FOUND',
-])
-
-export interface WorkspaceAgentConfigServiceOptions {
-  workspace: WorkspaceRuntime
-  agentConfigManager: AgentConfigManager | null
-  /** Git Skill 仓库本地浅克隆缓存目录（默认 `<root>/state/skill-repos`）。 */
-  skillRepoCacheRoot?: string
-  /** 可选注入：自定义 Git Skill 同步执行器（测试用）。 */
-  syncSkillRepo?: (input: GitSkillRepoSyncInput) => Promise<GitSkillRepoSyncOutput>
-  /** 可选注入：跨节点 Skill 仓库同步与在线节点探测传输层。 */
-  getPeerTransport?: () => SkillSourcePeerTransport | null
-  /** 自动同步轮询检查周期（毫秒，默认 60s）。 */
-  autoSyncPollMs?: number
-  /** 本地 apply 成功后回调（通知 ChatManager 刷新运行时或按需热重启空闲 host）。 */
-  onApplied?: () => void
-  logger?: Logger
-  now?: () => Date
-}
 
 /**
  * Zero-Hub AgentConfig 与加密密钥同步服务：
@@ -155,11 +115,20 @@ export class WorkspaceAgentConfigService {
     }
   }
 
+  private readStoredConfigState() {
+    return readStoredWorkspaceAgentConfig(this.workspace.getConfig<unknown>(WORKSPACE_AGENT_CONFIG_KEY))
+  }
+
+  private incompatibleConfigError(detail: string): BrokerRequestError {
+    return incompatibleWorkspaceAgentConfigError(detail)
+  }
+
   getConfig(): AgentConfig {
-    const raw = this.workspace.getConfig<unknown>(WORKSPACE_AGENT_CONFIG_KEY)
-    if (raw === undefined) return emptyWorkspaceAgentConfig()
-    const parsed = agentConfigSchema.safeParse(raw)
-    return parsed.success ? parsed.data : emptyWorkspaceAgentConfig()
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      throw this.incompatibleConfigError(state.error)
+    }
+    return state.config
   }
 
   getSecrets(): Record<string, AgentConfigSecretStatus> {
@@ -222,7 +191,11 @@ export class WorkspaceAgentConfigService {
     | { ok: false; conflict: true; rev: number }
   > {
     this.assertCanWrite()
-    const current = this.getConfig()
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      throw this.incompatibleConfigError(state.error)
+    }
+    const current = state.config
     if (req.rev !== current.rev) {
       return { ok: false, conflict: true, rev: current.rev }
     }
@@ -250,7 +223,8 @@ export class WorkspaceAgentConfigService {
       blobs.push(buf)
     }
 
-    const { delta } = this.workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, nextConfig, blobs)
+    const persistedValue = preparePersistedWorkspaceAgentConfig(nextConfig, state)
+    const { delta } = this.workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, persistedValue, blobs)
     await this.workspace.syncEngine.broadcastLocalDelta(delta)
     await this.applyLocal().catch(error => {
       this.logger.warn(`workspace agentConfig local apply failed: ${String(error)}`)
@@ -333,7 +307,14 @@ export class WorkspaceAgentConfigService {
   /** 按当前 Workspace NS2 状态自动在本机解封密钥并渲染隔离 Agent 配置目录。 */
   async applyLocal(): Promise<void> {
     if (this.manager === null) return
-    const config = this.getConfig()
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      this.logger.warn(
+        `workspace agentConfig schema incompatible with current node (${state.error}); skipping local apply until upgraded`,
+      )
+      return
+    }
+    const config = state.config
     if (config.rev <= 0) return
 
     const effective = resolveAgentConfig(config, this.workspace.deviceId)
@@ -370,7 +351,14 @@ export class WorkspaceAgentConfigService {
   /** 定时检查到期的 Skill 仓库源（供内部轮询与单测直接驱动；按确定性选主避免多节点重复拉取）。 */
   async pollDueSkillSources(): Promise<void> {
     if (!this.workspace.isTrusted) return
-    const config = this.getConfig()
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      this.logger.warn(
+        `workspace agentConfig schema incompatible with current node (${state.error}); skipping skill source auto-sync`,
+      )
+      return
+    }
+    const config = state.config
     const nowMs = this.now().getTime()
     const MAX_BACKOFF_MS = 24 * 60 * 60_000
     const onlinePeerIds = this.getPeerTransport()?.listOnlinePeerIds() ?? []
@@ -439,6 +427,10 @@ export class WorkspaceAgentConfigService {
   }
 
   private async commitConfigUpdate(nextConfig: AgentConfig): Promise<{ rev: number; updatedAt: string }> {
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      throw this.incompatibleConfigError(state.error)
+    }
     const normalized = syncLegacyModelFromProviders(nextConfig)
     const validation = validateAgentConfig(normalized)
     if (!validation.ok) {
@@ -454,7 +446,8 @@ export class WorkspaceAgentConfigService {
       }
       blobs.push(buf)
     }
-    const { delta } = this.workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, normalized, blobs)
+    const persistedValue = preparePersistedWorkspaceAgentConfig(normalized, state)
+    const { delta } = this.workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, persistedValue, blobs)
     await this.workspace.syncEngine.broadcastLocalDelta(delta)
     await this.applyLocal().catch(error => {
       this.logger.warn(`workspace agentConfig local apply failed: ${String(error)}`)

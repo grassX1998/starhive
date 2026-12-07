@@ -224,7 +224,12 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
 
     const res = await fetch(`${origin}/api/agent-config/model-test`, {
       method: 'POST',
-      headers: { origin, cookie: cookieHeader, 'content-type': 'application/json' },
+      headers: {
+        origin,
+        cookie: cookieHeader,
+        'content-type': 'application/json',
+        'x-starhive-features': 'agentConfig.v6',
+      },
       body: JSON.stringify({ deviceId: 'dev-mac', providerId: 'magpie', protocol: 'openai-responses' }),
     })
     expect(res.status).toBe(200)
@@ -237,6 +242,114 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
       { providerId: 'magpie', protocol: 'openai-responses' },
       30_000,
     )
+
+    // P2-1: 非 v6 客户端请求时剥离 checks 字段
+    const legacyClientRes = await fetch(`${origin}/api/agent-config/model-test`, {
+      method: 'POST',
+      headers: {
+        origin,
+        cookie: cookieHeader,
+        'content-type': 'application/json',
+        'x-starhive-features': 'agentConfig.v3',
+      },
+      body: JSON.stringify({ deviceId: 'dev-mac', providerId: 'magpie' }),
+    })
+    expect(legacyClientRes.status).toBe(200)
+    const legacyPayload = (await legacyClientRes.json()) as { ok: boolean; checks?: unknown[] }
+    expect(legacyPayload.ok).toBe(true)
+    expect(legacyPayload.checks).toBeUndefined()
+  })
+
+  it('P2-1: Desktop client-only mode falls back to online compute node and gates providerId on agentConfig.v3', async () => {
+    const webDir = mkdtempSync(join(tmpdir(), 'starhive-web-server-'))
+    temps.push(webDir)
+    writeFileSync(join(webDir, 'index.html'), '<html><body>ok</body></html>')
+
+    const requestMock = vi.fn(async () => ({ ok: true, latencyMs: 42 }))
+    const router: PeerRouter = {
+      ...makeRouter(),
+      // Desktop ClientOnlyPeerRouter: selfDeviceId 非空，但自身不是在线 broker 节点
+      selfDeviceId: 'desktop-client-1',
+      isOnline: deviceId => deviceId === 'compute-old',
+      hasFeature: (_deviceId, feature) => feature === 'agentConfig.v1' || feature === 'agentConfig.v2',
+      listSummaries: () => [
+        {
+          deviceId: 'compute-old',
+          hostname: 'compute-old',
+          status: 'online',
+          os: 'linux',
+          arch: 'x64',
+          version: '0.25.0',
+          lastSeenAt: null,
+          caps: ['fs', 'git'],
+        },
+      ],
+      request: requestMock as unknown as PeerRouter['request'],
+    }
+
+    const auth = new LocalWebAuth({ getVerifier: () => undefined })
+    const { ticket } = auth.issueTicket()
+    const uiHub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    const server = createMeshWebServer({
+      webDir,
+      version: '0.29.1',
+      startedAt: new Date().toISOString(),
+      auth,
+      router,
+      uiHub,
+      zeroHubControl: {
+        getWorkspaceStatus: () => ({
+          workspaceId: 'ws-1',
+          deviceId: 'desktop-client-1',
+          role: 'root',
+          canWrite: true,
+          isRoot: true,
+          configEpoch: 1,
+          memberCount: 2,
+          revokedCount: 0,
+          pendingJoinCount: 0,
+          members: [],
+          pendingRequests: [],
+        }),
+        createWorkspaceInvite: () => ({
+          workspaceId: 'ws-1',
+          inviteCode: 'code',
+          inviteHash: 'hash',
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        }),
+        approveWorkspaceJoin: async () => ({ approved: true, deviceId: 'dev-2', role: 'untrusted' }),
+        rejectWorkspaceJoin: async () => ({ rejected: true, requestId: 'req-1' }),
+        revokeWorkspaceMember: async () => ({ revoked: true, deviceId: 'dev-2' }),
+      },
+      logger: silentLogger,
+    })
+    closers.push(async () => {
+      uiHub.close()
+      await server.close()
+    })
+
+    const { port } = await server.listen(['127.0.0.1'], 0)
+    const origin = `http://127.0.0.1:${port}`
+    const loginRes = await fetch(`${origin}/api/login/ticket`, {
+      method: 'POST',
+      headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ ticket }),
+    })
+    const cookieHeader = (loginRes.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+
+    // 省略 deviceId 时自动回落到在线计算节点 compute-old，且对 pre-v3 broker 门控 providerId 与 protocol
+    const res = await fetch(`${origin}/api/agent-config/model-test`, {
+      method: 'POST',
+      headers: {
+        origin,
+        cookie: cookieHeader,
+        'content-type': 'application/json',
+        'x-starhive-features': 'agentConfig.v6',
+      },
+      body: JSON.stringify({ providerId: 'magpie', protocol: 'anthropic-messages' }),
+    })
+    expect(res.status).toBe(200)
+    expect(requestMock).toHaveBeenCalledWith('compute-old', 'agentConfig.modelTest', {}, 30_000)
   })
 
   it('projects/preserves agentConfig.v6 skill fields on GET/PUT and maps UNSUPPORTED_BY_DEVICE on sync to 409', async () => {

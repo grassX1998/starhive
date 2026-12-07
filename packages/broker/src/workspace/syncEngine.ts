@@ -14,6 +14,18 @@ import {
 
 import type { WorkspaceStore } from './store.js'
 
+function compareEpochAndHlc(
+  aEpoch: number | undefined,
+  aHlc: { pt: number; lc: number; nodeId: string },
+  bEpoch: number | undefined,
+  bHlc: { pt: number; lc: number; nodeId: string },
+): number {
+  if (aEpoch !== undefined && bEpoch !== undefined && aEpoch !== bEpoch) {
+    return aEpoch > bEpoch ? 1 : -1
+  }
+  return compareHlc(aHlc, bHlc)
+}
+
 export interface SyncTransport {
   listOnlinePeers(): string[]
   send(peerId: string, message: WorkspaceSyncMessage): void | Promise<void>
@@ -53,6 +65,8 @@ export class WorkspaceSyncEngine {
   private readonly pendingSnapshotByPeer = new Map<string, WorkspaceSnapshot>()
   /** 记录已确认超长离线的对端，拒绝接收其陈旧增量直到其完成 Snapshot Reset。 */
   private readonly stalePeers = new Set<string>()
+  /** 记录不发 epochs 的旧版对端，向其回发 keyIndexRes 时省略 epochs 以兼容旧版 strict 校验。 */
+  private readonly legacyKeyIndexPeers = new Set<string>()
 
   constructor(options: SyncEngineOptions) {
     this.store = options.store
@@ -187,7 +201,7 @@ export class WorkspaceSyncEngine {
         await this.handleKeyIndexReq(fromPeerId, msg.namespace, msg.buckets)
         return
       case 'sync.keyIndexRes':
-        await this.handleKeyIndexRes(fromPeerId, msg.namespace, msg.index, msg.buckets)
+        await this.handleKeyIndexRes(fromPeerId, msg.namespace, msg.index, msg.buckets, msg.epochs)
         return
       case 'sync.getEntriesReq':
         await this.handleGetEntriesReq(fromPeerId, msg.namespace, msg.keys)
@@ -312,6 +326,9 @@ export class WorkspaceSyncEngine {
     buckets?: readonly Ns2BucketName[],
   ): Promise<void> {
     const index = this.store.getKeyIndex(namespace, buckets)
+    const epochs = this.store.getKeyEpochs(namespace, buckets)
+    const includeEpochs =
+      !this.legacyKeyIndexPeers.has(fromPeerId) && Object.keys(epochs).length > 0
     if (namespace === 'ns4') {
       const ns4Map = this.store.getSnapshot().ns4
       for (const key of Object.keys(index)) {
@@ -327,6 +344,7 @@ export class WorkspaceSyncEngine {
       namespace,
       ...(buckets !== undefined ? { buckets: [...buckets] } : {}),
       index,
+      ...(includeEpochs ? { epochs } : {}),
     })
   }
 
@@ -335,8 +353,17 @@ export class WorkspaceSyncEngine {
     namespace: SyncNamespace,
     remoteIndex: Record<string, { pt: number; lc: number; nodeId: string }>,
     buckets?: readonly Ns2BucketName[],
+    remoteEpochs?: Record<string, number>,
   ): Promise<void> {
+    if (namespace === 'ns1' || namespace === 'ns2') {
+      if (remoteEpochs === undefined && Object.keys(remoteIndex).length > 0) {
+        this.legacyKeyIndexPeers.add(fromPeerId)
+      } else if (remoteEpochs !== undefined) {
+        this.legacyKeyIndexPeers.delete(fromPeerId)
+      }
+    }
     const localIndex = this.store.getKeyIndex(namespace, buckets)
+    const localEpochs = this.store.getKeyEpochs(namespace, buckets)
     const needFromRemote: string[] = []
     const pushToRemote: string[] = []
 
@@ -344,12 +371,24 @@ export class WorkspaceSyncEngine {
     for (const key of allKeys) {
       const localHlc = localIndex[key]
       const remoteHlc = remoteIndex[key]
-      if (remoteHlc !== undefined && (localHlc === undefined || compareHlc(remoteHlc, localHlc) > 0)) {
+      if (remoteHlc !== undefined && localHlc === undefined) {
         needFromRemote.push(key)
-      } else if (
-        localHlc !== undefined &&
-        (remoteHlc === undefined || compareHlc(localHlc, remoteHlc) > 0)
-      ) {
+        continue
+      }
+      if (localHlc !== undefined && remoteHlc === undefined) {
+        pushToRemote.push(key)
+        continue
+      }
+      if (localHlc === undefined || remoteHlc === undefined) continue
+      const cmp = compareEpochAndHlc(
+        remoteEpochs?.[key],
+        remoteHlc,
+        localEpochs[key],
+        localHlc,
+      )
+      if (cmp > 0) {
+        needFromRemote.push(key)
+      } else if (cmp < 0) {
         pushToRemote.push(key)
       }
     }
@@ -435,6 +474,18 @@ export class WorkspaceSyncEngine {
       this.callbacks.onStateChanged?.(res.changedDelta, fromPeerId)
       // Anti-Loop 转发：仅转发实际引发本地状态跃迁的 delta 给除来源外的在线 Peer。
       await this.forwardDeltaExcept(fromPeerId, res.changedDelta)
+    }
+
+    if (
+      res.supersededDelta !== undefined &&
+      !this.stalePeers.has(fromPeerId) &&
+      !this.store.isRevoked(fromPeerId)
+    ) {
+      await this.transport.send(fromPeerId, {
+        type: 'sync.delta',
+        workspaceId: this.store.workspaceId,
+        delta: res.supersededDelta,
+      })
     }
 
     // 若刚完成 NS1 收敛，立即重发 hello 继续追齐 NS2/NS3/NS4。

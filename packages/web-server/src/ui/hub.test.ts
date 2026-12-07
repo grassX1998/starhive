@@ -350,4 +350,66 @@ describe('MeshUiHub protocol feature gates & events', () => {
     expect(replayEvt?.body.event.text).toBe('early-replay-frame')
     hub.close()
   })
+
+  it('P3-1: rejects chat.v3 ops with UNSUPPORTED_BY_DEVICE when target broker lacks chat.v3', async () => {
+    const requestMock = vi.fn(async () => ({}) as never)
+    const router = makeRouter({
+      isOnline: () => true,
+      hasFeature: (_id, feature) => feature === 'chat.v2',
+      request: requestMock,
+    })
+    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, ['chat.v2', 'chat.v3'])
+
+    ws.emit(
+      'message',
+      Buffer.from(
+        JSON.stringify({
+          t: 'req',
+          id: 'req-v3-1',
+          op: 'chat.catalog',
+          body: { deviceId: 'dev-1', chatId: 'aaaaaaaaaaaa' },
+        }),
+      ),
+    )
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(requestMock).not.toHaveBeenCalled()
+    expect(ws.sent).toContainEqual({
+      t: 'res',
+      id: 'req-v3-1',
+      ok: false,
+      error: {
+        code: 'UNSUPPORTED_BY_DEVICE',
+        message: 'device dev-1 does not support chat.v3 (broker too old)',
+      },
+    })
+
+    // chat.list with includeArchived also requires target broker chat.v3
+    ws.emit(
+      'message',
+      Buffer.from(
+        JSON.stringify({
+          t: 'req',
+          id: 'req-v3-2',
+          op: 'chat.list',
+          body: { deviceId: 'dev-1', includeArchived: true },
+        }),
+      ),
+    )
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(requestMock).not.toHaveBeenCalled()
+    expect(ws.sent).toContainEqual({
+      t: 'res',
+      id: 'req-v3-2',
+      ok: false,
+      error: {
+        code: 'UNSUPPORTED_BY_DEVICE',
+        message: 'device dev-1 does not support chat.v3 (broker too old)',
+      },
+    })
+    hub.close()
+  })
 })

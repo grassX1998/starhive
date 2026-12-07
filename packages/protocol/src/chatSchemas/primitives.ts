@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   filePathSchema,
+  isAbsolutePath,
   nonEmptyStringSchema,
   opaqueIdSchema,
   sha256HexSchema,
@@ -248,8 +249,16 @@ export const chatAttachmentSchema = z
       if (attachment.mimeType === undefined) {
         ctx.addIssue({ code: 'custom', path: ['mimeType'], message: 'image attachment requires mimeType' })
       }
-      if (!attachment.path.startsWith('/') && !attachment.path.startsWith('~/')) {
-        ctx.addIssue({ code: 'custom', path: ['path'], message: 'image path must be absolute or start with ~/' })
+      if (
+        !isAbsolutePath(attachment.path) &&
+        !attachment.path.startsWith('~/') &&
+        !attachment.path.startsWith('~\\')
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['path'],
+          message: 'image path must be absolute or start with ~/',
+        })
       }
       if (
         attachment.startLine !== undefined ||

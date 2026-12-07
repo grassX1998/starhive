@@ -10,6 +10,11 @@ import type {
   SystemEngineSetting,
   SystemEnginesConfig,
 } from './model.js'
+import {
+  preserveAgyEnginesOnLegacyPut,
+  stripAgyFromAgentConfig,
+  stripAgyFromEffectiveAgentConfig,
+} from './projectAgy.js'
 
 type SystemEngineKey = keyof SystemEnginesConfig
 
@@ -37,12 +42,13 @@ export function projectEffectiveAgentConfigWithoutModels(
   return { ...config, model: projectModelServiceWithoutModels(config.model) }
 }
 
-/** 未协商 engines.v2 的 Web GET：配置里去掉顶层 systemEngines 与 engineVersions.agy（A3）。 */
+/** 未协商 engines.v2 的 Web GET：配置里去掉顶层 systemEngines、engineVersions.agy 与条目 engines.agy（A3）。 */
 export function projectAgentConfigWithoutSystemEngines(config: AgentConfig): AgentConfig {
-  const hasSystem = config.systemEngines !== undefined
-  const hasAgyVersion = config.engineVersions?.agy !== undefined
-  if (!hasSystem && !hasAgyVersion) return config
-  const { systemEngines: _systemEngines, ...rest } = config
+  const withoutAgy = stripAgyFromAgentConfig(config)
+  const hasSystem = withoutAgy.systemEngines !== undefined
+  const hasAgyVersion = withoutAgy.engineVersions?.agy !== undefined
+  if (!hasSystem && !hasAgyVersion) return withoutAgy
+  const { systemEngines: _systemEngines, ...rest } = withoutAgy
   if (!hasAgyVersion || rest.engineVersions === undefined) return rest
   const { agy: _agy, ...otherVersions } = rest.engineVersions
   if (Object.keys(otherVersions).length === 0) {
@@ -52,12 +58,13 @@ export function projectAgentConfigWithoutSystemEngines(config: AgentConfig): Age
   return { ...rest, engineVersions: otherVersions }
 }
 
-/** 未协商 engines.v2 的 broker：apply 的有效配置去掉 systemEngines（A3/A4）。 */
+/** 未协商 engines.v2 的 broker：apply 的有效配置去掉 systemEngines 与条目 engines.agy（A3/A4）。 */
 export function projectEffectiveAgentConfigWithoutSystemEngines(
   config: EffectiveAgentConfig,
 ): EffectiveAgentConfig {
-  if (config.systemEngines === undefined) return config
-  const { systemEngines: _systemEngines, ...rest } = config
+  const withoutAgy = stripAgyFromEffectiveAgentConfig(config)
+  if (withoutAgy.systemEngines === undefined) return withoutAgy
+  const { systemEngines: _systemEngines, ...rest } = withoutAgy
   return rest
 }
 
@@ -89,14 +96,15 @@ export function pruneSystemEngineDevices(
   return result
 }
 
-/** 未协商 engines.v2 的 Web PUT（A3）：保留磁盘上的 systemEngines 与 engineVersions.agy 并清理已不存在设备键。 */
+/** 未协商 engines.v2 的 Web PUT（A3）：保留磁盘上的 systemEngines、engineVersions.agy 与条目 engines.agy 并清理已不存在设备键。 */
 export function preserveSystemEnginesOnLegacyPut(
   incoming: AgentConfig,
-  stored: Pick<AgentConfig, 'systemEngines' | 'engineVersions'>,
+  stored: Pick<AgentConfig, 'systemEngines' | 'engineVersions'> &
+    Partial<Pick<AgentConfig, 'engines' | 'skills' | 'mcp' | 'agents' | 'deviceOverrides'>>,
   knownDeviceIds: Iterable<string>,
 ): AgentConfig {
   const { systemEngines: _dropped, ...rest } = incoming
-  let next: AgentConfig = rest
+  let next: AgentConfig = preserveAgyEnginesOnLegacyPut(rest, stored)
   if (stored.systemEngines !== undefined) {
     next = { ...next, systemEngines: pruneSystemEngineDevices(stored.systemEngines, knownDeviceIds) }
   }
@@ -216,23 +224,37 @@ export function preserveAgentConfigV3OnLegacyPut(
     }
     next = { ...next, model: { ...next.model, models: updatedCatalog } }
   }
+  // 保留磁盘设备级的 engineAuth:* 覆盖（与 projectAgentConfigWithoutV3 严格对称）。
+  const mergedOverrides: AgentConfig['deviceOverrides'] = { ...next.deviceOverrides }
+  let overridesChanged = false
+  for (const [deviceId, storedMap] of Object.entries(stored.deviceOverrides)) {
+    const preserved = Object.entries(storedMap).filter(([key]) => key.startsWith('engineAuth:'))
+    if (preserved.length === 0) continue
+    mergedOverrides[deviceId] = {
+      ...(mergedOverrides[deviceId] ?? {}),
+      ...Object.fromEntries(preserved),
+    }
+    overridesChanged = true
+  }
+  if (overridesChanged) next = { ...next, deviceOverrides: mergedOverrides }
   return next
 }
 
-/** 未协商 agentConfig.v4 的 Web GET：剥离 builtinSkills、engineAutoUpdate、instructions.byEngine.agy 与 builtinSkill:* 设备覆盖。 */
+/** 未协商 agentConfig.v4 的 Web GET：剥离 builtinSkills、engineAutoUpdate、instructions.byEngine.agy、engines.agy 与 builtinSkill:* 设备覆盖。 */
 export function projectAgentConfigWithoutV4(config: AgentConfig): AgentConfig {
-  const hasAgyAppend = config.instructions.byEngine?.agy !== undefined
-  const hasV4Top = config.builtinSkills !== undefined || config.engineAutoUpdate !== undefined
-  const hasBuiltinOverride = Object.values(config.deviceOverrides).some(map =>
+  const base = stripAgyFromAgentConfig(config)
+  const hasAgyAppend = base.instructions.byEngine?.agy !== undefined
+  const hasV4Top = base.builtinSkills !== undefined || base.engineAutoUpdate !== undefined
+  const hasBuiltinOverride = Object.values(base.deviceOverrides).some(map =>
     Object.keys(map).some(key => key.startsWith('builtinSkill:')),
   )
-  if (!hasAgyAppend && !hasV4Top && !hasBuiltinOverride) return config
+  if (!hasAgyAppend && !hasV4Top && !hasBuiltinOverride) return base
 
   const {
     builtinSkills: _builtinSkills,
     engineAutoUpdate: _engineAutoUpdate,
     ...rest
-  } = config
+  } = base
 
   let instructions = rest.instructions
   if (hasAgyAppend && instructions.byEngine !== undefined) {
@@ -258,14 +280,15 @@ export function projectAgentConfigWithoutV4(config: AgentConfig): AgentConfig {
   return { ...rest, instructions, deviceOverrides }
 }
 
-/** 未协商 agentConfig.v4 的 broker：剥离 effective.builtinSkills 与 instructions.byEngine.agy。 */
+/** 未协商 agentConfig.v4 的 broker：剥离 effective.builtinSkills、instructions.byEngine.agy 与 engines.agy。 */
 export function projectEffectiveAgentConfigWithoutV4(
   config: EffectiveAgentConfig,
 ): EffectiveAgentConfig {
-  const hasAgyAppend = config.instructions.byEngine?.agy !== undefined
-  const hasBuiltinSkills = config.builtinSkills !== undefined
-  if (!hasAgyAppend && !hasBuiltinSkills) return config
-  const { builtinSkills: _builtinSkills, ...rest } = config
+  const base = stripAgyFromEffectiveAgentConfig(config)
+  const hasAgyAppend = base.instructions.byEngine?.agy !== undefined
+  const hasBuiltinSkills = base.builtinSkills !== undefined
+  if (!hasAgyAppend && !hasBuiltinSkills) return base
+  const { builtinSkills: _builtinSkills, ...rest } = base
   let instructions = rest.instructions
   if (hasAgyAppend && instructions.byEngine !== undefined) {
     const { agy: _agy, ...otherEngines } = instructions.byEngine
@@ -278,12 +301,12 @@ export function projectEffectiveAgentConfigWithoutV4(
   return { ...rest, instructions }
 }
 
-/** 未协商 agentConfig.v4 的 Web PUT：从磁盘保留 builtinSkills、engineAutoUpdate、byEngine.agy 与 builtinSkill:* 覆盖。 */
+/** 未协商 agentConfig.v4 的 Web PUT：从磁盘保留 builtinSkills、engineAutoUpdate、byEngine.agy、engines.agy 与 builtinSkill:* 覆盖。 */
 export function preserveAgentConfigV4OnLegacyPut(
   incoming: AgentConfig,
   stored: AgentConfig,
 ): AgentConfig {
-  let next: AgentConfig = { ...incoming }
+  let next: AgentConfig = preserveAgyEnginesOnLegacyPut({ ...incoming }, stored)
   if (stored.builtinSkills !== undefined) next = { ...next, builtinSkills: stored.builtinSkills }
   if (stored.engineAutoUpdate !== undefined) {
     next = { ...next, engineAutoUpdate: stored.engineAutoUpdate }

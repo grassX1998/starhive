@@ -50,6 +50,8 @@ export interface MergeResult {
   missingBlobs: string[]
   rejectedReasons: string[]
   pendingNs2Entries: Ns2Entry[]
+  /** 兼容旧节点（不带 keyIndex.epochs）：当入站低 epoch 条目被本机更高 epoch 覆盖时，回推本机高 epoch 条目打破脑裂。 */
+  supersededDelta?: WorkspaceDelta
 }
 
 export function isDeltaEmpty(delta: WorkspaceDelta): boolean {
@@ -123,6 +125,8 @@ export function mergeWorkspaceDelta(input: {
   const missingBlobs = new Set<string>()
   const rejectedReasons: string[] = []
   const pendingNs2Entries: Ns2Entry[] = []
+  const supersededNs1: Ns1Delta = {}
+  const supersededNs2: Ns2Entry[] = []
 
   const observeOrReject = (hlc: Hlc, label: string): boolean => {
     const res = clock.observe(hlc)
@@ -176,6 +180,8 @@ export function mergeWorkspaceDelta(input: {
         state.ns1.checkpoint = structuredClone(cp)
         ns1Out.checkpoint = structuredClone(cp)
         checkpointAdvanced = true
+      } else if (cp.data.epoch < state.ns1.checkpoint.data.epoch) {
+        supersededNs1.checkpoint = structuredClone(state.ns1.checkpoint)
       }
     }
 
@@ -222,6 +228,8 @@ export function mergeWorkspaceDelta(input: {
       ) {
         state.ns1.webAuth = structuredClone(wa)
         ns1Out.webAuth = structuredClone(wa)
+      } else if (wa.data.epoch < state.ns1.webAuth.data.epoch) {
+        supersededNs1.webAuth = structuredClone(state.ns1.webAuth)
       }
     }
 
@@ -252,6 +260,10 @@ export function mergeWorkspaceDelta(input: {
     for (const entry of delta.ns2) {
       if (!verifyNs2Entry(state.ns1, entry)) {
         rejectedReasons.push(`ns2:${entry.data.key}:invalid_sig_or_epoch`)
+        const prev = state.ns2[entry.data.key]
+        if (prev !== undefined && entry.data.epoch < prev.data.epoch) {
+          supersededNs2.push(structuredClone(prev))
+        }
         continue
       }
       if (!observeOrReject(entry.data.hlc, `ns2:${entry.data.key}`)) continue
@@ -266,7 +278,12 @@ export function mergeWorkspaceDelta(input: {
         prev === undefined ||
         entry.data.epoch > prev.data.epoch ||
         (entry.data.epoch === prev.data.epoch && compareHlc(entry.data.hlc, prev.data.hlc) > 0)
-      if (!wins) continue
+      if (!wins) {
+        if (prev !== undefined && entry.data.epoch < prev.data.epoch) {
+          supersededNs2.push(structuredClone(prev))
+        }
+        continue
+      }
 
       const entryMissing: string[] = []
       if (!entry.data.deleted && entry.data.blobRefs !== undefined) {
@@ -350,6 +367,12 @@ export function mergeWorkspaceDelta(input: {
     if (ns4Out.length > 0) changed.ns4 = ns4Out
   }
 
+  const supersededDelta: WorkspaceDelta = {}
+  if (supersededNs1.checkpoint !== undefined || supersededNs1.webAuth !== undefined) {
+    supersededDelta.ns1 = supersededNs1
+  }
+  if (supersededNs2.length > 0) supersededDelta.ns2 = supersededNs2
+
   return {
     changedDelta: changed,
     hasChanges: !isDeltaEmpty(changed),
@@ -357,6 +380,7 @@ export function mergeWorkspaceDelta(input: {
     missingBlobs: [...missingBlobs],
     rejectedReasons,
     pendingNs2Entries,
+    ...(isDeltaEmpty(supersededDelta) ? {} : { supersededDelta }),
   }
 }
 
@@ -505,6 +529,28 @@ export function buildNamespaceKeyIndex(
     index[id] = p.data.hlc
   }
   return index
+}
+
+/** 构造与 buildNamespaceKeyIndex 对齐的 key -> epoch 映射（仅 NS1 checkpoint/webAuth 与 NS2 携带 epoch）。 */
+export function buildNamespaceKeyEpochs(
+  state: WorkspaceStateBuckets,
+  namespace: SyncNamespace,
+  buckets?: readonly Ns2BucketName[],
+): Record<string, number> {
+  const epochs: Record<string, number> = {}
+  if (namespace === 'ns1') {
+    epochs['checkpoint'] = state.ns1.checkpoint.data.epoch
+    epochs['webAuth'] = state.ns1.webAuth.data.epoch
+    return epochs
+  }
+  if (namespace === 'ns2') {
+    const allowed = buckets === undefined ? null : new Set(buckets)
+    for (const [key, entry] of Object.entries(state.ns2)) {
+      if (allowed !== null && !allowed.has(ns2BucketOfKey(key))) continue
+      epochs[key] = entry.data.epoch
+    }
+  }
+  return epochs
 }
 
 export function exportNamespaceEntries(

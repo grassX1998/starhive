@@ -16,7 +16,10 @@ import {
   skillRepoCacheDirName,
   syncSkillRepoFromGit,
 } from './skillRepoSync.js'
-import { WorkspaceAgentConfigService } from './workspaceSync.js'
+import {
+  WORKSPACE_AGENT_CONFIG_KEY,
+  WorkspaceAgentConfigService,
+} from './workspaceSync.js'
 
 const execFileAsync = promisify(execFile)
 const tempDirs: string[] = []
@@ -369,5 +372,96 @@ describe('skillRepoSync & WorkspaceAgentConfigService security and reliability',
     await vi.waitFor(async () => {
       await expect(stat(cacheDir)).rejects.toThrow()
     })
+  })
+
+  it('P0-9: forward-compatibly reads/preserves unknown future NS2 AgentConfig fields and blocks overwrite on incompatible payloads', async () => {
+    const sandbox = await makeTempDir('starhive-ws-compat-')
+    const brokerRoot = join(sandbox, 'broker')
+    const { runtime: workspace } = WorkspaceRuntime.initRoot({
+      root: brokerRoot,
+      label: 'root-host',
+      deviceId: 'root-node',
+      webPassphrase: 'test-passphrase-for-unit-test',
+    })
+
+    const applyMock = vi.fn(async () => ({ ok: true as const, rev: 3 }))
+    const warnMock = vi.fn()
+    const service = new WorkspaceAgentConfigService({
+      workspace,
+      agentConfigManager: {
+        apply: applyMock,
+        currentRev: () => 0,
+      } as unknown as ConstructorParameters<typeof WorkspaceAgentConfigService>[0]['agentConfigManager'],
+      logger: { debug: () => {}, info: () => {}, warn: warnMock, error: () => {} },
+    })
+
+    // 1. 写入含高版本未知扩展字段的 NS2 AgentConfig（模拟 v8+ 节点写入）
+    const baseCfg = service.getConfig()
+    const futurePayload = {
+      ...baseCfg,
+      rev: 3,
+      updatedAt: '2026-06-01T00:00:00.000Z',
+      providers: [
+        {
+          id: 'magpie',
+          name: 'Magpie',
+          baseUrl: 'https://api.example.com',
+          keySecret: { secretId: 'magpie-key' },
+          proxyMode: 'auto',
+          futureProxyOpt: { retries: 3 },
+        },
+      ],
+      futureTopLevelV8: { enabled: true },
+      deviceOverrides: {
+        'root-node': {
+          'futureKind:item': { mode: 'off' },
+        },
+      },
+    }
+    workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, futurePayload)
+
+    // 不退化为 rev: 0 空配置，而是正常读出 rev=3 与已知字段并成功 applyLocal
+    const readCfg = service.getConfig()
+    expect(readCfg.rev).toBe(3)
+    expect(readCfg.providers?.[0]?.id).toBe('magpie')
+    await service.applyLocal()
+    expect(applyMock).toHaveBeenCalledTimes(1)
+
+    // 在旧节点上保存局部修改时，NS2 中的未知未来字段被完整保留
+    const putRes = await service.put({
+      rev: readCfg.rev,
+      config: { ...readCfg, instructions: { text: 'updated by older node' } },
+    })
+    expect(putRes.ok).toBe(true)
+    const storedAfterPut = workspace.getConfig<Record<string, unknown>>(WORKSPACE_AGENT_CONFIG_KEY)
+    expect(storedAfterPut?.['rev']).toBe(4)
+    expect(storedAfterPut?.['futureTopLevelV8']).toEqual({ enabled: true })
+    expect(
+      (storedAfterPut?.['providers'] as Array<Record<string, unknown>>)?.[0]?.['futureProxyOpt'],
+    ).toEqual({ retries: 3 })
+    expect(
+      (storedAfterPut?.['deviceOverrides'] as Record<string, Record<string, unknown>>)?.[
+        'root-node'
+      ]?.['futureKind:item'],
+    ).toEqual({ mode: 'off' })
+
+    // 2. 当 NS2 中是彻底无法解析的破坏性高版本结构时，严禁静默返回 rev: 0 或允许覆盖写入
+    const brokenPayload = { rev: 'v99-breaking', updatedAt: 12345 }
+    workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, brokenPayload)
+
+    expect(() => service.getConfig()).toThrow(/版本过旧|升级/)
+    await expect(
+      service.put({
+        rev: 0,
+        config: baseCfg,
+      }),
+    ).rejects.toThrow(/版本过旧|升级/)
+    // NS2 原值未被覆盖清空
+    expect(workspace.getConfig<unknown>(WORKSPACE_AGENT_CONFIG_KEY)).toEqual(brokenPayload)
+
+    // applyLocal 与 pollDueSkillSources 仅告警跳过，不抛出未捕获异常
+    await expect(service.applyLocal()).resolves.toBeUndefined()
+    await expect(service.pollDueSkillSources()).resolves.toBeUndefined()
+    expect(warnMock).toHaveBeenCalled()
   })
 })
