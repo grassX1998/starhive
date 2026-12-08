@@ -126,7 +126,13 @@ export class LocalWebService implements WebConfigController {
 
     const callbacks = {
       onDeviceChanged: (summary: DeviceSummary) => {
-        if (summary.status === 'online' && options.directReleases != null) {
+        // 远端节点的 ws.open 会先用重启前缓存的旧版本触发 onDeviceChanged；
+        // 仅本机在此对账，远端节点统一等 /peer/info 刷新后由 onPeerInfoRefreshed 对账，避免把 switching 误判为 rolled_back。
+        if (
+          summary.deviceId === options.selfDeviceId &&
+          summary.status === 'online' &&
+          options.directReleases != null
+        ) {
           const settled = options.directReleases.reconcileDeviceVersion(
             summary.deviceId,
             summary.version,
