@@ -43,6 +43,7 @@ const MAX_BODY_BYTES = 256 * 1024
 function renderCliScript(nodeExecPath: string): string {
   return `#!${nodeExecPath}
 'use strict'
+const fs = require('node:fs')
 const http = require('node:http')
 
 const socketPath = process.env.STARHIVE_TASK_BRIDGE_SOCKET
@@ -83,6 +84,32 @@ function boolFlag(val) {
   if (val === undefined) return undefined
   if (val === true || val === 'true' || val === 'on' || val === '1') return true
   if (val === false || val === 'false' || val === 'off' || val === '0') return false
+  return undefined
+}
+
+function readBodyFromFlags(flags) {
+  const hasBody = flags.body !== undefined
+  const hasBodyFile = flags['body-file'] !== undefined
+  if (hasBody && hasBodyFile) {
+    throw new Error('--body 与 --body-file 不能同时使用')
+  }
+  if (hasBody) {
+    if (typeof flags.body !== 'string') {
+      throw new Error('--body 缺少参数值')
+    }
+    return flags.body
+  }
+  if (hasBodyFile) {
+    if (typeof flags['body-file'] !== 'string' || !flags['body-file'].trim()) {
+      throw new Error('--body-file 缺少文件路径')
+    }
+    const target = flags['body-file']
+    try {
+      return target === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(target, 'utf8')
+    } catch (err) {
+      throw new Error('无法读取 --body-file (' + target + '): ' + (err instanceof Error ? err.message : String(err)))
+    }
+  }
   return undefined
 }
 
@@ -134,8 +161,8 @@ async function main() {
       '  status                               查看分支、PR、CI 与托管状态',
       '  fetch                                拉取远端引用（复用 Broker 凭据）',
       '  push [--force-with-lease]            推送当前 Task 分支',
-      '  pr create --title <t> [--body <b>] [--base <b>] [--draft] [--auto-merge] [--merge-method squash|merge|rebase] [--auto-fix-ci] [--auto-resolve-conflict]',
-      '  pr update [--auto-merge on|off] [--merge-method ...] [--auto-fix-ci on|off] [--auto-resolve-conflict on|off]',
+      '  pr create --title <t> [--body <b> | --body-file <path|->] [--base <b>] [--draft] [--auto-merge] [--merge-method squash|merge|rebase] [--auto-fix-ci] [--auto-resolve-conflict]',
+      '  pr update [--title <t>] [--body <b> | --body-file <path|->] [--auto-merge on|off] [--merge-method ...] [--auto-fix-ci on|off] [--auto-resolve-conflict on|off]',
       '  ci-logs [--failed]                   获取失败 CI 脱敏日志',
       '  pause [--reason <text>]              暂停当前 Task 自动托管',
     ].join('\\n'))
@@ -180,9 +207,10 @@ async function main() {
       if (typeof flags.title !== 'string' || !flags.title.trim()) {
         throw new Error('缺少必需参数 --title')
       }
+      const body = readBodyFromFlags(flags)
       const data = await callBridge('pr.create', {
         title: flags.title,
-        ...(typeof flags.body === 'string' ? { body: flags.body } : {}),
+        ...(body !== undefined ? { body } : {}),
         ...(typeof flags.base === 'string' ? { baseBranch: flags.base } : {}),
         ...(boolFlag(flags.draft) !== undefined ? { draft: boolFlag(flags.draft) } : {}),
         ...(boolFlag(flags['auto-merge']) !== undefined ? { autoMerge: boolFlag(flags['auto-merge']) } : {}),
@@ -196,14 +224,24 @@ async function main() {
       return
     }
     if (sub === 'update') {
-      const data = await callBridge('pr.update', {
+      if (flags.title !== undefined && (typeof flags.title !== 'string' || !flags.title.trim())) {
+        throw new Error('--title 不能为空')
+      }
+      const body = readBodyFromFlags(flags)
+      const payload = {
+        ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
+        ...(body !== undefined ? { body } : {}),
         ...(boolFlag(flags['auto-merge']) !== undefined ? { autoMerge: boolFlag(flags['auto-merge']) } : {}),
         ...(typeof flags['merge-method'] === 'string' ? { mergeMethod: flags['merge-method'] } : {}),
         ...(boolFlag(flags['auto-fix-ci']) !== undefined ? { autoFixCi: boolFlag(flags['auto-fix-ci']) } : {}),
         ...(boolFlag(flags['auto-resolve-conflict']) !== undefined
           ? { autoResolveConflict: boolFlag(flags['auto-resolve-conflict']) }
           : {}),
-      })
+      }
+      if (Object.keys(payload).length === 0) {
+        throw new Error('pr update 至少需要指定一个更新参数（--title / --body / --body-file / --auto-merge / --merge-method / --auto-fix-ci / --auto-resolve-conflict）')
+      }
+      const data = await callBridge('pr.update', payload)
       console.log(JSON.stringify(data, null, 2))
       return
     }
@@ -348,19 +386,55 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
         return { pr: created.pr, delivery }
       }
       case 'pr.update': {
-        const autopilot = deps.getDeliveryAutopilot()
-        if (autopilot === null) throw new ScmError('SERVICE_UNAVAILABLE', '交付托管服务未就绪')
-        const res = await autopilot.handleUpdate({
-          chatId,
-          action: 'configure',
-          ...(typeof payload.autoMerge === 'boolean' ? { autoMerge: payload.autoMerge } : {}),
-          ...(isValidMergeMethod(payload.mergeMethod) ? { mergeMethod: payload.mergeMethod } : {}),
-          ...(typeof payload.autoFixCi === 'boolean' ? { autoFixCi: payload.autoFixCi } : {}),
-          ...(typeof payload.autoResolveConflict === 'boolean'
-            ? { autoResolveConflict: payload.autoResolveConflict }
-            : {}),
-        })
-        return { delivery: res.delivery }
+        const hasTitle = payload.title !== undefined
+        const hasBody = payload.body !== undefined
+        if (hasTitle && typeof payload.title !== 'string') {
+          throw new ScmError('BAD_REQUEST', 'PR 标题必须为字符串')
+        }
+        if (hasBody && typeof payload.body !== 'string') {
+          throw new ScmError('BAD_REQUEST', 'PR 描述必须为字符串')
+        }
+        const hasDelivery =
+          typeof payload.autoMerge === 'boolean' ||
+          isValidMergeMethod(payload.mergeMethod) ||
+          typeof payload.autoFixCi === 'boolean' ||
+          typeof payload.autoResolveConflict === 'boolean'
+        if (!hasTitle && !hasBody && !hasDelivery) {
+          throw new ScmError('BAD_REQUEST', 'pr.update 至少需要提供 title、body 或托管策略参数')
+        }
+
+        let pr
+        if (hasTitle || hasBody) {
+          const updated = await deps.scm.prUpdate({
+            chatId,
+            ...(typeof payload.title === 'string' ? { title: payload.title } : {}),
+            ...(typeof payload.body === 'string' ? { body: payload.body } : {}),
+          })
+          pr = updated.pr
+          deps.getTaskMonitor()?.triggerForChat(chatId)
+        }
+
+        let delivery
+        if (hasDelivery) {
+          const autopilot = deps.getDeliveryAutopilot()
+          if (autopilot === null) throw new ScmError('SERVICE_UNAVAILABLE', '交付托管服务未就绪')
+          const res = await autopilot.handleUpdate({
+            chatId,
+            action: 'configure',
+            ...(typeof payload.autoMerge === 'boolean' ? { autoMerge: payload.autoMerge } : {}),
+            ...(isValidMergeMethod(payload.mergeMethod) ? { mergeMethod: payload.mergeMethod } : {}),
+            ...(typeof payload.autoFixCi === 'boolean' ? { autoFixCi: payload.autoFixCi } : {}),
+            ...(typeof payload.autoResolveConflict === 'boolean'
+              ? { autoResolveConflict: payload.autoResolveConflict }
+              : {}),
+          })
+          delivery = res.delivery
+        }
+
+        return {
+          ...(pr !== undefined ? { pr } : {}),
+          ...(delivery !== undefined ? { delivery } : {}),
+        }
       }
       case 'ci-logs': {
         const monitor = deps.getTaskMonitor()

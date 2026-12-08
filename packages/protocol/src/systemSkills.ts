@@ -164,9 +164,11 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
 1. 本地检查 \`git status\` / \`git diff\`，使用清晰的提交信息执行 \`git add\` 与 \`git commit\`；
 2. 使用 Starhive 受限桥接命令推送当前分支（自动复用 Broker 托管的凭据与代理，切勿索要 PAT，禁止强推保护分支）：
    - \`starhive-task push\`
-3. 如用户选择创建 PR，使用桥接命令创建 PR 并写入托管策略：
-   - \`starhive-task pr create --title "<简洁清晰的标题>" --body "<改动摘要与验证结果>" [--draft] [--auto-merge] [--auto-fix-ci] [--auto-resolve-conflict]\`
-4. 成功后直接向用户汇报 PR 链接、自动合并与托管状态，**立即结束本轮进入空闲**。绝不要在 shell 中用 \`sleep\` 循环等待 CI——后续 CI 监控、自动合并及失败唤醒由 Broker 后台自动完成。
+3. 如用户选择创建 PR，使用桥接命令创建 PR 并写入托管策略（多行 Markdown 描述推荐使用 \`--body-file <path>\` 或 \`--body-file -\` 从 stdin 读取，避免 shell 转义问题）：
+   - \`starhive-task pr create --title "<简洁清晰的标题>" [--body "<改动摘要与验证结果>" | --body-file <path|->] [--draft] [--auto-merge] [--auto-fix-ci] [--auto-resolve-conflict]\`
+4. 如需更新已创建 PR/MR 的标题、描述或托管策略，使用：
+   - \`starhive-task pr update [--title "<新标题>"] [--body "<新描述>" | --body-file <path|->] [--auto-merge on|off] [--merge-method squash|merge|rebase] [--auto-fix-ci on|off] [--auto-resolve-conflict on|off]\`
+5. 成功后直接向用户汇报 PR 链接、自动合并与托管状态，**立即结束本轮进入空闲**。绝不要在 shell 中用 \`sleep\` 循环等待 CI——后续 CI 监控、自动合并及失败唤醒由 Broker 后台自动完成。
 
 ## 3. 自动修复 CI 与解决代码冲突规范
 
