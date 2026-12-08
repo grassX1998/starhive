@@ -289,6 +289,7 @@ export async function runHostAgentLoop(
 
   /** 把待注入插话追加为 user 消息；返回是否实际追加了内容。 */
   const appendSteerMessages = async (): Promise<boolean> => {
+    if (disallowMutation) return false
     const drain = options.drainSteerMessages
     if (drain === undefined) return false
     const segReasoning = reasoningParts.slice(segmentReasoningStart).join('\n\n').trim()
