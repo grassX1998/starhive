@@ -9,7 +9,7 @@ import {
   sessionKindMissingText,
 } from '../copy'
 import { Icon } from '../icons'
-import { DeviceIcon } from './DeviceIcon'
+import { DeviceSelect } from './DeviceSelect'
 import { Modal } from './Modal'
 
 export interface NewSessionDialogProps {
@@ -80,31 +80,12 @@ export function NewSessionDialog(props: NewSessionDialogProps): ReactNode {
         </button>
       </div>
       <div className="db">
-        <div className="chips" role="radiogroup" aria-label="设备">
-          {props.devices.map(item => {
-            const available = item.status === 'online'
-            return (
-              <button
-                key={item.deviceId}
-                type="button"
-                className={`chip${item.deviceId === deviceId ? ' on' : ''}`}
-                role="radio"
-                aria-checked={item.deviceId === deviceId}
-                disabled={!available}
-                title={available ? undefined : '离线'}
-                onClick={() => selectDevice(item.deviceId)}
-              >
-                <DeviceIcon
-                  device={item}
-                  status={available ? 'online' : 'offline'}
-                  surface="card"
-                  size="sm"
-                />
-                {item.hostname}
-              </button>
-            )
-          })}
-        </div>
+        <DeviceSelect
+          devices={props.devices}
+          value={deviceId}
+          label="目标设备"
+          onChange={selectDevice}
+        />
         <label className="field">
           <span>工作目录 · 默认为上次使用的目录</span>
           <input
