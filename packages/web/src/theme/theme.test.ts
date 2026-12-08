@@ -16,8 +16,6 @@ import {
   DEFAULT_LIGHT_THEME_ID,
   STARHIVE_DARK,
   STARHIVE_LIGHT,
-  STARHIVE_SOFT_TAUPE,
-  STARHIVE_WARM_AMBER,
   THEME_SELECTION_KEY,
   clampMonacoDiffAlpha,
   exportThemeJson,
@@ -44,7 +42,7 @@ describe('主题插件引擎（L0）', () => {
       'diffEditorGutter.removedLineBackground',
     ] as const
 
-    expect(BUILTIN_THEMES.length).toBe(6)
+    expect(BUILTIN_THEMES.length).toBe(4)
     for (const theme of BUILTIN_THEMES) {
       const monaco = toMonacoTheme(theme)
       for (const [key, value] of Object.entries(monaco.colors)) {
@@ -197,7 +195,7 @@ describe('主题插件引擎（L0）', () => {
     expect(document.documentElement.dataset.theme).toBe(DEFAULT_DARK_THEME_ID)
   })
 
-  it('三套护眼暖暗灰主题插件均可独立切换，且对比度处于舒适护眼区间', () => {
+  it('默认深色主题对齐 VS Code Dark Modern 层级、对比度达标且旧暖暗灰 ID 自动回落', () => {
     const luminance = (hex: string): number => {
       const channels = [hex.slice(1, 3), hex.slice(3, 5), hex.slice(5, 7)].map(part => {
         const value = parseInt(part, 16) / 255
@@ -211,31 +209,25 @@ describe('主题插件引擎（L0）', () => {
       return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
     }
 
-    const warmThemes = [STARHIVE_DARK, STARHIVE_WARM_AMBER, STARHIVE_SOFT_TAUPE]
-    for (const theme of warmThemes) {
-      const { surface, ink } = theme.palette
-      const bodyCr = contrast(ink.text, surface.chatBg)
-      const mutedCr = contrast(ink.muted, surface.card)
-      const faintCr = contrast(ink.faint, surface.card)
-      expect(bodyCr, `${theme.meta.id} 正文对比度`).toBeGreaterThanOrEqual(9)
-      expect(bodyCr, `${theme.meta.id} 正文对比度`).toBeLessThanOrEqual(12)
-      expect(mutedCr, `${theme.meta.id} 次要文字对比度`).toBeGreaterThanOrEqual(4.5)
-      expect(faintCr, `${theme.meta.id} 辅助文字对比度`).toBeGreaterThanOrEqual(4.5)
-      // Surface 梯度严格递增：bg < side < chatBg < panel < card
-      expect(luminance(surface.bg)).toBeLessThan(luminance(surface.side))
-      expect(luminance(surface.side)).toBeLessThan(luminance(surface.chatBg))
-      expect(luminance(surface.chatBg)).toBeLessThan(luminance(surface.panel))
-      expect(luminance(surface.panel)).toBeLessThan(luminance(surface.card))
-    }
+    const { surface, ink, interaction, border } = STARHIVE_DARK.palette
+    expect(surface.bg).toBe('#181818')
+    expect(surface.side).toBe('#181818')
+    expect(surface.bar).toBe('#181818')
+    expect(surface.chatBg).toBe('#1f1f1f')
+    expect(surface.panel).toBe('#1f1f1f')
+    expect(border.line).toBe('#2b2b2b')
+    expect(interaction.pri).toBe('#0078d4')
+    expect(contrast(ink.text, surface.chatBg)).toBeGreaterThanOrEqual(9)
+    expect(contrast(ink.muted, surface.card)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(ink.faint, surface.chatBg)).toBeGreaterThanOrEqual(4.5)
+    expect(luminance(surface.bg)).toBeLessThan(luminance(surface.chatBg))
+    expect(luminance(surface.chatBg)).toBeLessThan(luminance(surface.card))
 
+    // 已清理的暖暗灰预设 ID 会安全回落至默认深色主题
     initAppearance()
     setSchemePref('dark')
     setThemeForScheme('dark', 'starhive-warm-amber')
-    expect(document.documentElement.dataset.theme).toBe('starhive-warm-amber')
-    expect(document.documentElement.style.getPropertyValue('--pri')).toBe('#d8b480')
-
-    setThemeForScheme('dark', 'starhive-soft-taupe')
-    expect(document.documentElement.dataset.theme).toBe('starhive-soft-taupe')
-    expect(document.documentElement.style.getPropertyValue('--pri')).toBe('#9db8d4')
+    expect(document.documentElement.dataset.theme).toBe(DEFAULT_DARK_THEME_ID)
+    expect(document.documentElement.style.getPropertyValue('--pri')).toBe('#0078d4')
   })
 })
