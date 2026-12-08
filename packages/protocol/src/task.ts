@@ -18,6 +18,7 @@ import {
   chatTaskWorkspaceSchema,
   taskCreateWorkspaceModeSchema,
   taskEmptyRepoStrategySchema,
+  taskLocalMergeStrategySchema,
 } from './taskWorkspacePrimitives.js'
 
 export const TASK_SETUP_STAGE_IDS = ['fetch', 'checkout', 'files', 'setup-script', 'agent'] as const
@@ -102,6 +103,10 @@ export const taskCreateBodyObjectSchema = z
     allowSharedInplace: z.boolean().optional(),
     /** tasks.v2：只读任务标记（不申请独占写租约）。 */
     readonly: z.boolean().optional(),
+    /** 纯本地 Git Worktree 任务是否开启受控自动本地合并（允许后台事件 Turn 合入并归档）。 */
+    autoMergeLocal: z.boolean().optional(),
+    /** 受控自动本地合并策略（默认 ff-only）。 */
+    autoMergeLocalStrategy: taskLocalMergeStrategySchema.optional(),
     initialInput: taskInitialInputSchema.optional(),
     clientProto: chatClientProtoSchema.optional(),
   })

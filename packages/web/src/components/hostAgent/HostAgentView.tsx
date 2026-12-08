@@ -7,6 +7,7 @@ import type {
   HostAgentReplyContext,
   HostAgentScope,
   HostAgentUsage,
+  TaskLocalMergeStrategy,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
@@ -228,6 +229,32 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     return undefined
   }, [state.entries])
 
+  const handleMergeLocalAndArchive = useCallback(
+    async (chatId: string, strategy?: TaskLocalMergeStrategy, targetDeviceId?: string): Promise<void> => {
+      if (props.connection === null) return
+      try {
+        const res = await props.connection.mergeTaskLocal(targetDeviceId ?? props.deviceId, {
+          chatId,
+          strategy: strategy ?? 'ff-only',
+          autoArchive: true,
+        })
+        if (!res.merged) {
+          props.onToast(res.message ?? '本地合并失败')
+          return
+        }
+        props.onToast(res.archived === true ? '已合入基准分支并归档' : '已合入基准分支')
+        if (res.archived === true) {
+          void props.connection.hostAgent
+            .dismissConfirmation(props.deviceId, chatId, targetDeviceId)
+            .catch(() => undefined)
+        }
+      } catch (err) {
+        props.onToast(`本地合并失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [props.connection, props.deviceId, props.onToast],
+  )
+
   const sendPayload = async (
     text: string,
     attachments: typeof images.attachments,
@@ -407,6 +434,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           <PendingConfirmationsStrip
             confirmations={pendingConfirmations}
             decisions={pendingDecisions}
+            tasks={state.board?.activeTasks ?? []}
             {...(props.focusedProjectPath !== undefined
               ? { focusedProjectPath: props.focusedProjectPath }
               : {})}
@@ -415,6 +443,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             onLocateReport={seq => void reply.jumpToSeq(seq)}
             onQuickReply={reply.startReply}
             onDismiss={(chatId, targetDeviceId) => void state.dismissConfirmation(chatId, targetDeviceId)}
+            onMergeLocalAndArchive={handleMergeLocalAndArchive}
             {...(props.onOpenTask !== undefined ? { onEnterTask: props.onOpenTask } : {})}
           />
         ) : undefined

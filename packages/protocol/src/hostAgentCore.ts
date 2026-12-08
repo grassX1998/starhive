@@ -25,6 +25,7 @@ import {
   hostAgentDeviceOverviewSchema,
   taskOrchestratorRefSchema,
 } from './hostAgentShared.js'
+import { taskLocalMergeStrategySchema } from './taskWorkspacePrimitives.js'
 
 export const hostAgentScopeSchema = z.discriminatedUnion('kind', [
   z
@@ -94,6 +95,10 @@ export const hostAgentTaskDigestSchema = z
     deliveryPhase: z.string().max(64).optional(),
     /** 是否启用了自动合并（hostAgent.v2，未协商旧端按需剥离）。 */
     autoMerge: z.boolean().optional(),
+    /** 纯本地 Git Worktree 任务是否启用受控自动本地合并（hostAgent.v2，未协商旧端按需剥离）。 */
+    autoMergeLocal: z.boolean().optional(),
+    /** 纯本地 Git 受控自动合并策略（hostAgent.v2，未协商旧端按需剥离）。 */
+    autoMergeLocalStrategy: taskLocalMergeStrategySchema.optional(),
     blockedKind: z.enum(['question', 'approval']).optional(),
     blockedSummary: z.string().max(500).optional(),
     /** hostAgent.remote.v1：任务所在设备 ID（本机任务可省略，远端任务必填）。 */
@@ -118,7 +123,9 @@ export function projectHostAgentTaskDigestWithoutV2(
     digest.runningSubagents === undefined &&
     digest.runningBgTasks === undefined &&
     digest.prDraft === undefined &&
-    digest.autoMerge === undefined
+    digest.autoMerge === undefined &&
+    digest.autoMergeLocal === undefined &&
+    digest.autoMergeLocalStrategy === undefined
   ) {
     return digest
   }
@@ -127,6 +134,8 @@ export function projectHostAgentTaskDigestWithoutV2(
     runningBgTasks: _runningBgTasks,
     prDraft: _prDraft,
     autoMerge: _autoMerge,
+    autoMergeLocal: _autoMergeLocal,
+    autoMergeLocalStrategy: _autoMergeLocalStrategy,
     ...rest
   } = digest
   return rest

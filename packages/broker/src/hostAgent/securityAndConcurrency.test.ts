@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import type { CronJob, HostAgentScope } from '@starhive/protocol'
+import type { CronJob, HostAgentScope, TaskLocalMergeStrategy } from '@starhive/protocol'
 
+import { writeChatMeta, type ChatMeta } from '../chat/log.js'
 import type { GitManager } from '../git/runner.js'
 import { silentLogger } from '../log.js'
 import { HostAgentManager } from './manager.js'
@@ -9,6 +10,7 @@ import { ProposalStore } from './proposalStore.js'
 import { HostRemoteCluster } from './remoteCluster.js'
 import { DEVICE_HOST_ID, HostAgentStore } from './store.js'
 import { HostTaskBridge, normalizeApprovalDecision } from './taskBridge.js'
+import { evaluateEventTurnLocalMergeGate } from './taskBridgeHelpers.js'
 import { MOCK_HOST_ROUTE as MOCK_ROUTE, makeFakeHostChat as makeFakeChat, useTempRoots } from './testFixtures.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type { LlmStreamResponse } from './types.js'
@@ -481,5 +483,189 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     const p = cluster.delegateToRemoteHost('dev-b', { instruction: 'do work' }, ctrl.signal)
     ctrl.abort()
     await expect(p).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it.each<{
+    name: string
+    origin: 'user' | 'event'
+    workspace: ChatMeta['workspace']
+    requestedStrategy?: TaskLocalMergeStrategy
+    ownerCheck?: { allowed: boolean; reason?: string }
+    expectedAllowed: boolean
+    expectedStrategy?: TaskLocalMergeStrategy
+  }>([
+    {
+      name: 'user Turn 放行未开启 autoMergeLocal 的本地任务',
+      origin: 'user',
+      workspace: { mode: 'worktree', rootPath: '/wt/1', vcsKind: 'git-local' },
+      requestedStrategy: 'merge',
+      expectedAllowed: true,
+      expectedStrategy: 'merge',
+    },
+    {
+      name: 'event Turn 拒绝未开启 autoMergeLocal 的任务',
+      origin: 'event',
+      workspace: { mode: 'worktree', rootPath: '/wt/1', vcsKind: 'git-local' },
+      expectedAllowed: false,
+    },
+    {
+      name: 'event Turn 拒绝 git-remote 任务',
+      origin: 'event',
+      workspace: { mode: 'worktree', rootPath: '/wt/1', vcsKind: 'git-remote', autoMergeLocal: true },
+      expectedAllowed: false,
+    },
+    {
+      name: 'event Turn 拒绝非 Owner 节点',
+      origin: 'event',
+      workspace: { mode: 'worktree', rootPath: '/wt/1', vcsKind: 'git-local', autoMergeLocal: true },
+      ownerCheck: { allowed: false, reason: 'OWNED_BY_REMOTE_HOST' },
+      expectedAllowed: false,
+    },
+    {
+      name: 'event Turn 拒绝策略覆写',
+      origin: 'event',
+      workspace: {
+        mode: 'worktree',
+        rootPath: '/wt/1',
+        vcsKind: 'git-local',
+        autoMergeLocal: true,
+        autoMergeLocalStrategy: 'ff-only',
+      },
+      requestedStrategy: 'squash',
+      expectedAllowed: false,
+    },
+    {
+      name: 'event Turn 放行显式开启的纯本地任务并收敛策略',
+      origin: 'event',
+      workspace: {
+        mode: 'worktree',
+        rootPath: '/wt/1',
+        vcsKind: 'git-local',
+        autoMergeLocal: true,
+        autoMergeLocalStrategy: 'squash',
+      },
+      expectedAllowed: true,
+      expectedStrategy: 'squash',
+    },
+  ])('evaluateEventTurnLocalMergeGate: $name', tc => {
+    const meta: ChatMeta = {
+      chatId: 'local-1',
+      kind: 'task',
+      engine: 'claude',
+      mode: 'default',
+      cwd: '/wt/1',
+      projectPath: '/workspace/local',
+      worktree: { path: '/wt/1', branch: 'task/local-1', baseBranch: 'main', managed: true },
+      ...(tc.workspace !== undefined ? { workspace: tc.workspace } : {}),
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    const res = evaluateEventTurnLocalMergeGate({
+      meta,
+      origin: tc.origin,
+      ...(tc.requestedStrategy !== undefined ? { requestedStrategy: tc.requestedStrategy } : {}),
+      ...(tc.ownerCheck !== undefined ? { ownerCheck: tc.ownerCheck } : {}),
+    })
+    expect(res.allowed).toBe(tc.expectedAllowed)
+    if (res.allowed && tc.expectedStrategy !== undefined) expect(res.strategy).toBe(tc.expectedStrategy)
+  })
+
+  it('allows merge_task_local in event Turn only for tasks with autoMergeLocal=true and blocks opt-out tasks', async () => {
+    const root = makeRoot()
+    const proj = '/workspace/local-only'
+    const nowIso = '2026-12-08T01:00:00.000Z'
+    const makeLocalMeta = (
+      chatId: string,
+      title: string,
+      extra?: { autoMergeLocal: true; autoMergeLocalStrategy: TaskLocalMergeStrategy },
+    ): ChatMeta => ({
+      chatId,
+      kind: 'task',
+      title,
+      engine: 'claude',
+      mode: 'default',
+      cwd: `${root}/${chatId}`,
+      projectPath: proj,
+      worktree: { path: `${root}/${chatId}`, branch: `task/${chatId}`, baseBranch: 'main', managed: true },
+      workspace: { mode: 'worktree', rootPath: `${root}/${chatId}`, vcsKind: 'git-local', ...extra },
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    })
+    await writeChatMeta(root, makeLocalMeta('t-auto-ok', '自动本地合并', { autoMergeLocal: true, autoMergeLocalStrategy: 'merge' }))
+    await writeChatMeta(root, makeLocalMeta('t-no-auto', '未开启自动合并'))
+
+    const dispatched: Array<{ op: string; body: Record<string, unknown> }> = []
+    const fakeChat = {
+      dispatch: async (op: string, body: Record<string, unknown>) => {
+        dispatched.push({ op, body })
+        return { merged: true, archived: true, mergeCommitSha: 'abc1234' }
+      },
+    }
+
+    let step = 0
+    const toolErrors: string[] = []
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => fakeChat as never,
+      listManagedProjects: () => [proj],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: body => {
+        if (body.event.type === 'tool_end' && body.event.isError && body.event.outputText) {
+          toolErrors.push(body.event.outputText)
+        }
+        return true
+      },
+      eventCoalesceWindowMs: 20,
+      streamImpl: async (_route, req) => {
+        step += 1
+        if (step === 1) {
+          expect(req.tools.map(t => t.name)).toContain('merge_task_local')
+          return {
+            text: '',
+            toolCalls: [
+              {
+                callId: 'c1',
+                name: 'merge_task_local',
+                input: { chatId: 't-auto-ok', autoArchive: true },
+                rawInputJson: JSON.stringify({ chatId: 't-auto-ok', autoArchive: true }),
+              },
+              {
+                callId: 'c2',
+                name: 'merge_task_local',
+                input: { chatId: 't-no-auto', autoArchive: true },
+                rawInputJson: JSON.stringify({ chatId: 't-no-auto', autoArchive: true }),
+              },
+            ],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 120, outputTokens: 20 },
+          }
+        }
+        return { text: '验证完成。', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 120, outputTokens: 20 } }
+      },
+    })
+
+    manager.publishControlEvent({
+      scope: { kind: 'project', projectPath: proj },
+      source: 'task.completed',
+      chatId: 't-auto-ok',
+      projectPath: proj,
+      summary: '纯本地任务已完成',
+      dedupeKey: 'done:t-auto-ok',
+      at: nowIso,
+    })
+
+    await new Promise(resolve => setTimeout(resolve, 120))
+    expect(dispatched).toEqual([{ op: 'task.mergeLocal', body: { chatId: 't-auto-ok', strategy: 'merge', autoArchive: true } }])
+    expect(toolErrors.some(err => err.includes('policy_denied') && err.includes('autoMergeLocal'))).toBe(true)
+    manager.stop()
   })
 })

@@ -36,9 +36,13 @@ import {
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
   detectBaseRef,
+  evaluateEventTurnLocalMergeGate,
+  formatDecisionAnswers,
   matchesScope,
   normalizeApprovalDecision,
   taskProjectOf,
+  type HostCreateTaskInput,
+  type HostMergeTaskLocalInput,
 } from './taskBridgeHelpers.js'
 
 export { normalizeApprovalDecision }
@@ -250,6 +254,10 @@ export class HostTaskBridge {
         ...(meta.workspace?.mode !== undefined ? { workspaceMode: meta.workspace.mode } : {}),
         ...(meta.workspace?.vcsKind !== undefined ? { vcsKind: meta.workspace.vcsKind } : {}),
         ...(meta.workspace?.mergedLocallyAt !== undefined ? { mergedLocally: true } : {}),
+        ...(meta.workspace?.autoMergeLocal === true ? { autoMergeLocal: true } : {}),
+        ...(meta.workspace?.autoMergeLocalStrategy !== undefined
+          ? { autoMergeLocalStrategy: meta.workspace.autoMergeLocalStrategy }
+          : {}),
         ...(pr !== undefined ? { prNumber: pr.number, prState: pr.state } : {}),
         ...(pr?.draft === true ? { prDraft: true } : {}),
         ...(prCiState !== undefined ? { ciState: prCiState } : {}),
@@ -366,17 +374,9 @@ export class HostTaskBridge {
     }
   }
 
-  async createTask(input: {
-    projectPath: string
-    title: string
-    prompt: string
-    engine?: EngineName
-    model?: string
-    branch?: string
-    baseRef?: string
-    workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
-    allowSharedInplace?: boolean
-  }): Promise<{ chatId: string; branch?: string; projectPath: string; workspaceMode?: string }> {
+  async createTask(
+    input: HostCreateTaskInput,
+  ): Promise<{ chatId: string; branch?: string; projectPath: string; workspaceMode?: string }> {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const normalizedProj = normalizeProjectPath(input.projectPath)
@@ -407,6 +407,10 @@ export class HostTaskBridge {
       ...(baseRef !== undefined ? { baseRef } : {}),
       ...(input.branch !== undefined && isGitReady ? { branch: input.branch } : {}),
       ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      ...(input.autoMergeLocal === true ? { autoMergeLocal: true } : {}),
+      ...(input.autoMergeLocal === true && input.autoMergeLocalStrategy !== undefined
+        ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy }
+        : {}),
       clientProto: 3 as const,
     }
     const hasModel = trimmedModel !== undefined && trimmedModel.length > 0
@@ -433,23 +437,31 @@ export class HostTaskBridge {
     }
   }
 
-  async mergeTaskLocal(input: {
-    chatId: string
-    scope: HostAgentScope
-    strategy?: 'ff-only' | 'merge' | 'squash'
-    autoArchive?: boolean
-  }): Promise<Record<string, unknown>> {
+  async mergeTaskLocal(input: HostMergeTaskLocalInput): Promise<Record<string, unknown>> {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, input.chatId)
     if (meta === null || !matchesScope(meta, input.scope, this.deps.listManagedProjects())) {
       throw new Error(`任务不存在或越界：${input.chatId}`)
     }
-    return (await chat.dispatch('task.mergeLocal', {
+    const origin = input.origin ?? 'user'
+    const ownerCheck = this.deps.checkArchiveOwnership?.(meta, origin)
+    const gate = evaluateEventTurnLocalMergeGate({
+      meta,
+      origin,
+      ...(input.strategy !== undefined ? { requestedStrategy: input.strategy } : {}),
+      ...(ownerCheck !== undefined ? { ownerCheck } : {}),
+    })
+    if (!gate.allowed) {
+      return { merged: false, reason: 'policy_denied', message: gate.reason }
+    }
+    const res = (await chat.dispatch('task.mergeLocal', {
       chatId: input.chatId,
-      ...(input.strategy !== undefined ? { strategy: input.strategy } : {}),
+      ...(gate.strategy !== undefined ? { strategy: gate.strategy } : {}),
       ...(input.autoArchive === true ? { autoArchive: true } : {}),
     })) as Record<string, unknown>
+    if (res.archived === true) this.events.clearTask(input.chatId)
+    return res
   }
 
   async dispatchApprovedProposal(
@@ -593,32 +605,7 @@ export class HostTaskBridge {
       this.events.clearDecisionPending(input.chatId, input.requestId)
       return { ok: true }
     }
-    const formattedAnswers: Record<string, string[]> = {}
-    if (
-      input.answers === undefined ||
-      input.answers === null ||
-      typeof input.answers !== 'object' ||
-      Array.isArray(input.answers)
-    ) {
-      throw new Error('回答问题时 answers 必须为非空对象')
-    }
-    const entries = Object.entries(input.answers)
-    if (entries.length === 0) {
-      throw new Error('回答问题时 answers 不能为空对象')
-    }
-    for (const [key, value] of entries) {
-      if (typeof value === 'string') {
-        formattedAnswers[key] = [value]
-      } else if (
-        Array.isArray(value) &&
-        value.length > 0 &&
-        value.every(item => typeof item === 'string')
-      ) {
-        formattedAnswers[key] = value
-      } else {
-        throw new Error(`问题答案 "${key}" 必须为字符串或非空字符串数组`)
-      }
-    }
+    const formattedAnswers = formatDecisionAnswers(input.answers)
     await chat.dispatch('chat.answer', {
       chatId: input.chatId,
       requestId: input.requestId,

@@ -67,6 +67,16 @@ export function buildScopedControlTools(
             type: 'boolean',
             description: '仅非 Git 原地模式生效：显式跳过独占写锁并发运行',
           },
+          autoMergeLocal: {
+            type: 'boolean',
+            description:
+              '仅纯本地 Git Worktree 任务生效：显式开启受控自动本地合并（允许 task.completed 后台事件自动合入基准分支并归档）',
+          },
+          autoMergeLocalStrategy: {
+            type: 'string',
+            enum: ['ff-only', 'merge', 'squash'],
+            description: '仅开启 autoMergeLocal 时生效：受控自动本地合并策略（默认 ff-only）',
+          },
           idempotencyKey: {
             type: 'string',
             description: '可选幂等键（跨设备创建防重入重复建 Worktree）',
@@ -98,6 +108,12 @@ export function buildScopedControlTools(
           input.workspaceMode === 'copy'
             ? input.workspaceMode
             : undefined
+        const autoMergeLocalStrategy =
+          input.autoMergeLocalStrategy === 'ff-only' ||
+          input.autoMergeLocalStrategy === 'merge' ||
+          input.autoMergeLocalStrategy === 'squash'
+            ? input.autoMergeLocalStrategy
+            : undefined
         const res = await backend.createTask({
           ...(deviceId !== undefined ? { deviceId } : {}),
           projectPath,
@@ -109,6 +125,10 @@ export function buildScopedControlTools(
           ...(asString(input.baseRef) !== undefined ? { baseRef: asString(input.baseRef) } : {}),
           ...(wsMode !== undefined ? { workspaceMode: wsMode } : {}),
           ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+          ...(input.autoMergeLocal === true ? { autoMergeLocal: true } : {}),
+          ...(input.autoMergeLocal === true && autoMergeLocalStrategy !== undefined
+            ? { autoMergeLocalStrategy }
+            : {}),
           ...(asString(input.idempotencyKey) !== undefined
             ? { idempotencyKey: asString(input.idempotencyKey) }
             : {}),
@@ -208,13 +228,13 @@ export function buildScopedControlTools(
       },
     },
     ...(backend.mergeTaskLocal !== undefined
-      ? [
+      ? ([
           {
             name: 'merge_task_local',
             description:
-              '将纯本地 Git 或 Worktree Task 的分支本地合并回基准分支（默认 ff-only，可选 merge/squash 与合并后自动归档）。',
+              '将纯本地 Git 或 Worktree Task 的分支本地合并回基准分支（默认 ff-only，可选 merge/squash 与合并后自动归档；后台事件 Turn 仅允许对显式开启 autoMergeLocal=true 的纯本地 Git Worktree 任务按配置策略执行）。',
             inputSchema: {
-              type: 'object' as const,
+              type: 'object',
               required: ['chatId'],
               properties: {
                 chatId: { type: 'string' },
@@ -223,9 +243,9 @@ export function buildScopedControlTools(
               },
               additionalProperties: false,
             },
-            resultKind: 'mutation' as const,
-            allowInEventTurn: false as const,
-            execute: async (input: Record<string, unknown>) => {
+            resultKind: 'safe_mutation',
+            allowInEventTurn: true,
+            execute: async (input, ctx) => {
               const chatId = asString(input.chatId)
               if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
               const strategy =
@@ -237,13 +257,17 @@ export function buildScopedControlTools(
               const res = await backend.mergeTaskLocal!({
                 chatId,
                 scope,
+                origin: ctx.origin,
                 ...(strategy !== undefined ? { strategy } : {}),
                 ...(input.autoArchive === true ? { autoArchive: true } : {}),
               })
-              return { text: JSON.stringify(res, null, 2) }
+              return {
+                text: JSON.stringify(res, null, 2),
+                ...(res.merged === false && res.reason === 'policy_denied' ? { isError: true } : {}),
+              }
             },
           },
-        ]
+        ] satisfies HostToolDefinition[])
       : []),
     {
       name: 'answer_task_decision',

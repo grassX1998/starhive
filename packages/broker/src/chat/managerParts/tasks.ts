@@ -246,6 +246,14 @@ export function createTaskOpHandlers(
             mode: 'worktree',
             rootPath: wt.path,
             vcsKind,
+            ...(vcsKind === 'git-local' && input.autoMergeLocal === true
+              ? {
+                  autoMergeLocal: true,
+                  ...(input.autoMergeLocalStrategy !== undefined
+                    ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy }
+                    : {}),
+                }
+              : {}),
           }
         } else if (resolvedMode === 'copy') {
           stages = updateStageList(stages, 'fetch', 'skipped', { detail: '非 Git 目录' })
