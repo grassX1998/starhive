@@ -413,6 +413,8 @@ export const hostAgentTranscriptEntrySchema = z.discriminatedUnion('kind', [
       at: timestampSchema,
       kind: z.literal('error'),
       message: z.string().max(4000),
+      /** 本轮失败前是否已执行过写操作工具；为 true 时前端隐藏直接重试按钮，避免重复副作用。 */
+      sideEffects: z.boolean().optional(),
     })
     .strict(),
 ])

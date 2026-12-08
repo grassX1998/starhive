@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { abortableSleep, isTransientErrorMessage, retryWithBackoff } from './retry.js'
+import { abortableSleep, isTransientError, isTransientErrorMessage, retryWithBackoff } from './retry.js'
 
 const instantSleep = (): Promise<void> => Promise.resolve()
 
@@ -117,5 +117,18 @@ describe('isTransientErrorMessage', () => {
     'HTTP 429: insufficient_quota',
   ])('永久性错误：%s', message => {
     expect(isTransientErrorMessage(message)).toBe(false)
+  })
+})
+
+describe('isTransientError', () => {
+  it.each([
+    ['Node.js HTTP 断流纯 aborted + ECONNRESET', Object.assign(new Error('aborted'), { code: 'ECONNRESET' }), true],
+    ['Node.js HTTP 断流纯 aborted（无 code）', new Error('aborted'), true],
+    ['error.code 命中 ECONNRESET', Object.assign(new Error('socket closed'), { code: 'ECONNRESET' }), true],
+    ['error.cause.code 命中 UND_ERR_SOCKET', Object.assign(new Error('request failed'), { cause: { code: 'UND_ERR_SOCKET' } }), true],
+    ['主动中止 AbortError 不重试', Object.assign(new Error('aborted'), { name: 'AbortError' }), false],
+    ['永久性错误即使带网络码也不重试', Object.assign(new Error('HTTP 401: unauthorized'), { code: 'ECONNRESET' }), false],
+  ])('%s', (_label, error, expected) => {
+    expect(isTransientError(error)).toBe(expected)
   })
 })

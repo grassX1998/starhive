@@ -1078,6 +1078,34 @@ describe('HostAgentView', () => {
     )
   })
 
+  it('末条错误带 sideEffects=true 时隐藏重试按钮并展示不可重试提示', async () => {
+    const errorEntry: HostAgentTranscriptEntry = {
+      seq: 2,
+      at: '2026-04-20T00:00:01.000Z',
+      kind: 'error',
+      message: 'aborted',
+      sideEffects: true,
+    }
+    const mock = createMockConnection({ entries: [errorEntry] })
+
+    render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={DEVICE_SCOPE}
+        title="macbook-pro"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId('host-agent-error-2')).toBeTruthy())
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
+    expect(screen.getByText(/本轮已执行过写操作工具.*不支持直接重试/)).toBeTruthy()
+  })
+
   it('非末条错误或轮次运行中不显示重试按钮', async () => {
     const userEntry: HostAgentTranscriptEntry = {
       seq: 1,

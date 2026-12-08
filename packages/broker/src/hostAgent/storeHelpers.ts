@@ -78,7 +78,7 @@ export type TranscriptEntryDraft =
       origin: 'user' | 'event'
       relatedTasks?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['relatedTasks']
     }
-  | { at: string; kind: 'error'; message: string }
+  | { at: string; kind: 'error'; message: string; sideEffects?: boolean }
 
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -290,7 +290,12 @@ export function sanitizeTranscriptDraft(draft: TranscriptEntryDraft): Transcript
     }
   }
   if (draft.kind === 'error') {
-    return { ...draft, message: safeSliceChars(draft.message, MAX_TRANSCRIPT_ERROR_CHARS) }
+    return {
+      at: draft.at,
+      kind: 'error',
+      message: safeSliceChars(draft.message, MAX_TRANSCRIPT_ERROR_CHARS),
+      ...(draft.sideEffects === true ? { sideEffects: true } : {}),
+    }
   }
   const boundedCalls = draft.toolCalls?.slice(0, MAX_TRANSCRIPT_TOOL_CALLS).map(tc => ({
     ...tc,
