@@ -95,6 +95,8 @@ export function useHostAgentFilePreview(options: UseHostAgentFilePreviewOptions)
 }
 
 export interface HostAgentFilePreviewModalProps {
+  /** 呈现形态：`embedded` 内嵌于右侧 HostCanvasView；`drawer` 为独立视图无遮罩右侧抽屉。 */
+  presentation?: 'embedded' | 'drawer'
   connection: UiConnection | null
   connectionOpen: boolean
   deviceId: string
@@ -121,14 +123,30 @@ function parentDirOf(path: string): string | undefined {
   return remoteDirname(trimmed)
 }
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  return target.isContentEditable || target.closest('[contenteditable="true"]') !== null
+}
+
 /**
- * Host Agent 设备总控内建文件/图片预览弹窗：
- * 当视图无右侧 EditorWorkspace（如设备总控 page 模式）时，原地预览远端设备上的图片、
- * Markdown、Mermaid、HTML 与代码/文本文档，避免链接退化为浏览器导航误跳其他页面。
+ * Host Agent 设备总控内建非阻塞文件/图片预览面板：
+ * - `embedded`：复用右侧 HostCanvasView 内嵌展示，保留左侧 Chat 与输入框全程可交互；
+ * - `drawer`：独立 HostAgentView（无右侧画布）下的无遮罩右侧抽屉兜底。
  */
 export function HostAgentFilePreviewModal(props: HostAgentFilePreviewModalProps): ReactNode {
-  const { connection, connectionOpen, deviceId, target, loadImage, onOpenFile, onClose, onToast } =
-    props
+  const {
+    presentation = 'drawer',
+    connection,
+    connectionOpen,
+    deviceId,
+    target,
+    loadImage,
+    onOpenFile,
+    onClose,
+    onToast,
+  } = props
   const { path, line } = target
   const name = remoteBasename(path)
   const isMd = isMarkdownPath(path)
@@ -161,8 +179,9 @@ export function HostAgentFilePreviewModal(props: HostAgentFilePreviewModalProps)
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.defaultPrevented) return
       if (htmlFullscreen) return
+      if (isEditableElement(event.target) || isEditableElement(document.activeElement)) return
       onClose()
     }
     window.addEventListener('keydown', onKeyDown)
@@ -288,19 +307,9 @@ export function HostAgentFilePreviewModal(props: HostAgentFilePreviewModalProps)
 
   const docBaseDir = parentDirOf(path)
 
-  return (
-    <div
-      className={styles.overlay}
-      role="dialog"
-      aria-modal="true"
-      aria-label={`预览 ${name}`}
-      data-testid="host-agent-file-preview-modal"
-      onClick={event => {
-        if (event.target === event.currentTarget) onClose()
-      }}
-    >
-      <div className={styles.dialog}>
-        <div className={styles.header}>
+  const content = (
+    <>
+      <div className={styles.header}>
           {props.canGoBack ? (
             <Button size="sm" onClick={props.onGoBack} title="返回上一份预览文件">
               ← 返回
@@ -500,7 +509,31 @@ export function HostAgentFilePreviewModal(props: HostAgentFilePreviewModalProps)
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </>
+  )
+
+  if (presentation === 'embedded') {
+    return (
+      <section
+        className={styles.embedded}
+        aria-label={`预览 ${name}`}
+        data-testid="host-agent-file-preview"
+        data-presentation="embedded"
+      >
+        {content}
+      </section>
+    )
+  }
+
+  return (
+    <aside
+      className={styles.drawer}
+      role="region"
+      aria-label={`预览 ${name}`}
+      data-testid="host-agent-file-preview"
+      data-presentation="drawer"
+    >
+      {content}
+    </aside>
   )
 }

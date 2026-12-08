@@ -281,76 +281,94 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
         />,
       )
 
-      // 1. 点击用户上传的图片缩略图 -> 原地弹出图片预览弹窗，绝不调用 onOpenProjectFile
+      // 1. 点击用户上传的图片缩略图 -> 复用右侧 HostCanvasView 非阻塞内嵌预览，绝不调用 onOpenProjectFile
       const userImg = await waitFor(() => screen.getByRole('img', { name: 'user-shot.png' }))
       fireEvent.click(userImg.closest('button')!)
-      const userImgModal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
-      expect(within(userImgModal).getByRole('img', { name: 'user-shot.png' })).toHaveAttribute(
+      const canvas = screen.getByTestId('host-canvas-view')
+      const userImgPreview = await waitFor(() => within(canvas).getByTestId('host-agent-file-preview'))
+      expect(userImgPreview).toHaveAttribute('data-presentation', 'embedded')
+      expect(userImgPreview.getAttribute('aria-modal')).toBeNull()
+      expect(within(userImgPreview).getByRole('img', { name: 'user-shot.png' })).toHaveAttribute(
         'src',
         'blob:device-host-preview',
       )
-      fireEvent.click(within(userImgModal).getByRole('button', { name: '原始尺寸' }))
-      expect(within(userImgModal).getByRole('button', { name: '适应窗口' })).toBeTruthy()
-      fireEvent.click(within(userImgModal).getByRole('button', { name: '关闭' }))
-      expect(screen.queryByTestId('host-agent-file-preview-modal')).toBeNull()
+      fireEvent.click(within(userImgPreview).getByRole('button', { name: '原始尺寸' }))
+      expect(within(userImgPreview).getByRole('button', { name: '适应窗口' })).toBeTruthy()
+      fireEvent.click(within(userImgPreview).getByRole('button', { name: '关闭' }))
+      expect(screen.queryByTestId('host-agent-file-preview')).toBeNull()
 
-      // 2. 点击助手消息中的 Markdown 图片与外层链接包裹图片 -> 均原地预览
+      // 2. 点击助手消息中的 Markdown 图片与外层链接包裹图片 -> 均右侧内嵌预览
       const archImg = await waitFor(() => screen.getByRole('img', { name: '架构截图' }))
       fireEvent.click(archImg)
-      const archModal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
-      expect(within(archModal).getByRole('img', { name: 'arch.png' })).toBeTruthy()
-      fireEvent.click(within(archModal).getByRole('button', { name: '关闭' }))
+      const archPreview = await waitFor(() => screen.getByTestId('host-agent-file-preview'))
+      expect(within(archPreview).getByRole('img', { name: 'arch.png' })).toBeTruthy()
+      fireEvent.click(within(archPreview).getByRole('button', { name: '关闭' }))
 
       const covImg = await waitFor(() => screen.getByRole('img', { name: '外链包图' }))
       fireEvent.click(covImg)
-      const covModal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
-      expect(within(covModal).getByRole('img', { name: 'cov.png' })).toBeTruthy()
-      fireEvent.click(within(covModal).getByRole('button', { name: '关闭' }))
+      const covPreview = await waitFor(() => screen.getByTestId('host-agent-file-preview'))
+      expect(within(covPreview).getByRole('img', { name: 'cov.png' })).toBeTruthy()
+      fireEvent.click(within(covPreview).getByRole('button', { name: '关闭' }))
 
-      // 3. 点击 Markdown 文档链接 -> 原地预览并支持文档内链跳转与返回、切源码
+      // 3. 点击 Markdown 文档链接 -> 右侧内嵌预览，支持文档内链跳转与返回、切源码，且不阻塞左侧输入框与 Esc
       fireEvent.click(screen.getByRole('link', { name: '设计方案' }))
-      const mdModal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
-      await waitFor(() => expect(within(mdModal).getByRole('heading', { name: '总体架构' })).toBeTruthy())
-      fireEvent.click(within(mdModal).getByRole('link', { name: '子文档' }))
-      await waitFor(() => expect(within(mdModal).getByRole('heading', { name: '子文档标题' })).toBeTruthy())
-      fireEvent.click(within(mdModal).getByRole('button', { name: '← 返回' }))
-      await waitFor(() => expect(within(mdModal).getByRole('heading', { name: '总体架构' })).toBeTruthy())
-      fireEvent.click(within(mdModal).getByRole('button', { name: '源码' }))
-      expect(within(mdModal).getByText('# 总体架构')).toBeTruthy()
-      fireEvent.click(within(mdModal).getByRole('button', { name: '关闭' }))
+      const mdPreview = await waitFor(() => screen.getByTestId('host-agent-file-preview'))
+      await waitFor(() => expect(within(mdPreview).getByRole('heading', { name: '总体架构' })).toBeTruthy())
+
+      // 预览开启期间左侧 Chat 输入框保持可编辑、可发送，且输入框内按 Esc 不会误关闭预览
+      const composer = screen.getByRole('textbox')
+      composer.focus()
+      fireEvent.change(composer, { target: { value: '顺便看下这份设计文档' } })
+      expect(composer).toHaveValue('顺便看下这份设计文档')
+      fireEvent.keyDown(composer, { key: 'Escape' })
+      expect(screen.getByTestId('host-agent-file-preview')).toBeTruthy()
+
+      fireEvent.click(within(mdPreview).getByRole('link', { name: '子文档' }))
+      await waitFor(() => expect(within(mdPreview).getByRole('heading', { name: '子文档标题' })).toBeTruthy())
+      fireEvent.click(within(mdPreview).getByRole('button', { name: '← 返回' }))
+      await waitFor(() => expect(within(mdPreview).getByRole('heading', { name: '总体架构' })).toBeTruthy())
+      fireEvent.click(within(mdPreview).getByRole('button', { name: '源码' }))
+      expect(within(mdPreview).getByText('# 总体架构')).toBeTruthy()
+
+      // 非输入框聚焦时按 Esc 关闭预览
+      ;(document.activeElement as HTMLElement | null)?.blur?.()
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(screen.queryByTestId('host-agent-file-preview')).toBeNull()
 
       // 4. 点击聚焦项目的相对路径文档 -> 解析为 /workspace/starhive/README.md 原地预览
       fireEvent.click(screen.getByRole('link', { name: '项目说明' }))
-      const readmeModal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
+      const readmePreview = await waitFor(() => screen.getByTestId('host-agent-file-preview'))
       await waitFor(() =>
-        expect(within(readmeModal).getByRole('heading', { name: 'Starhive README' })).toBeTruthy(),
+        expect(within(readmePreview).getByRole('heading', { name: 'Starhive README' })).toBeTruthy(),
       )
-      fireEvent.click(within(readmeModal).getByRole('button', { name: '关闭' }))
+      fireEvent.click(within(readmePreview).getByRole('button', { name: '关闭' }))
 
       // 5. 点击带行号代码链接 -> 高亮目标行
       fireEvent.click(screen.getByRole('link', { name: '核心代码' }))
-      const codeModal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
-      await waitFor(() => expect(within(codeModal).getByText('const targetLine = 2')).toBeTruthy())
-      expect(codeModal.querySelector('tr[data-line="2"]')?.className).toContain('codeRowActive')
-      fireEvent.click(within(codeModal).getByRole('button', { name: '关闭' }))
+      const codePreview = await waitFor(() => screen.getByTestId('host-agent-file-preview'))
+      await waitFor(() => expect(within(codePreview).getByText('const targetLine = 2')).toBeTruthy())
+      expect(codePreview.querySelector('tr[data-line="2"]')?.className).toContain('codeRowActive')
+      fireEvent.click(within(codePreview).getByRole('button', { name: '关闭' }))
 
       // 6. 点击二进制附件 -> 只读下载提示
       fireEvent.click(screen.getByRole('link', { name: '归档包' }))
-      const zipModal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
+      const zipPreview = await waitFor(() => screen.getByTestId('host-agent-file-preview'))
       await waitFor(() =>
-        expect(within(zipModal).getAllByRole('button', { name: '下载' }).length).toBeGreaterThan(0),
+        expect(within(zipPreview).getAllByRole('button', { name: '下载' }).length).toBeGreaterThan(0),
       )
-      fireEvent.click(within(zipModal).getByRole('button', { name: '关闭' }))
+      fireEvent.click(within(zipPreview).getByRole('button', { name: '关闭' }))
 
-      // 7. 右侧提案涉及文件点击 -> 同样原地预览而不切项目
+      // 7. 右侧提案涉及文件点击 -> 同样内嵌预览，且关闭后恢复回原提案视图
       fireEvent.click(screen.getByRole('button', { name: '审阅最新提案' }))
       const propFileBtn = await waitFor(() =>
         screen.getByRole('button', { name: 'packages/web/src/App.tsx' }),
       )
       fireEvent.click(propFileBtn)
-      const propFileModal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
-      await waitFor(() => expect(within(propFileModal).getByText('export function App() {')).toBeTruthy())
-      fireEvent.click(within(propFileModal).getByRole('button', { name: '关闭' }))
+      const propFilePreview = await waitFor(() => screen.getByTestId('host-agent-file-preview'))
+      await waitFor(() => expect(within(propFilePreview).getByText('export function App() {')).toBeTruthy())
+      fireEvent.click(within(propFilePreview).getByRole('button', { name: '关闭' }))
+      expect(screen.queryByTestId('host-agent-file-preview')).toBeNull()
+      expect(await waitFor(() => screen.getByTestId('host-canvas-proposal-prop-1'))).toBeTruthy()
 
       // 8. 外部 https 链接仍保持新标签打开，且全程未触发任何跳出设备总控的回调
       expect(screen.getByRole('link', { name: '官网' })).toHaveAttribute('target', '_blank')
@@ -362,7 +380,7 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
     }
   })
 
-  it('独立渲染 HostAgentView 且未传 onOpenFile 时，同样原地弹窗预览；传入 onOpenFile 时委托外部处理', async () => {
+  it('独立渲染 HostAgentView 且未传 onOpenFile 时以无遮罩右侧抽屉预览；传入 onOpenFile 时委托外部处理', async () => {
     const restoreObjectUrl = mockObjectUrl('blob:standalone-host-img')
     try {
       const mock = createMockConnection({
@@ -391,8 +409,10 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
       )
 
       fireEvent.click(await waitFor(() => screen.getByRole('link', { name: '说明' })))
-      const modal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
-      await waitFor(() => expect(within(modal).getByRole('heading', { name: '总体架构' })).toBeTruthy())
+      const drawer = await waitFor(() => screen.getByTestId('host-agent-file-preview'))
+      expect(drawer).toHaveAttribute('data-presentation', 'drawer')
+      expect(drawer.getAttribute('aria-modal')).toBeNull()
+      await waitFor(() => expect(within(drawer).getByRole('heading', { name: '总体架构' })).toBeTruthy())
       unmount()
 
       const externalOpenFile = vi.fn()
@@ -412,9 +432,59 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
 
       fireEvent.click(await waitFor(() => screen.getByRole('link', { name: '说明' })))
       expect(externalOpenFile).toHaveBeenCalledWith('/Users/demo/docs/design.md', undefined)
-      expect(screen.queryByTestId('host-agent-file-preview-modal')).toBeNull()
+      expect(screen.queryByTestId('host-agent-file-preview')).toBeNull()
     } finally {
       restoreObjectUrl()
+    }
+  })
+
+  it('窄屏下点击文件链接自动切至右侧画布预览，关闭后自动回到对话 Tab', async () => {
+    const originalWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 720 })
+    try {
+      const mock = createMockConnection({
+        entries: [
+          {
+            seq: 1,
+            at: '2026-12-04T08:00:01.000Z',
+            kind: 'assistant',
+            origin: 'user',
+            text: '[设计方案](/Users/demo/docs/design.md)',
+          },
+        ],
+      })
+
+      render(
+        <DeviceHostWorkspace
+          device={DEVICE}
+          projects={PROJECTS}
+          connection={mock.connection}
+          connectionOpen
+          sidebarVisible
+          onShowSidebar={vi.fn()}
+          onOpenUpdates={vi.fn()}
+          onToast={vi.fn()}
+        />,
+      )
+
+      const chatTab = screen.getByRole('tab', { name: '对话与待确认' })
+      const panelTab = screen.getByRole('tab', { name: '总控与画布' })
+      expect(chatTab).toHaveAttribute('aria-selected', 'true')
+
+      fireEvent.click(await waitFor(() => screen.getByRole('link', { name: '设计方案' })))
+      expect(panelTab).toHaveAttribute('aria-selected', 'true')
+      const preview = await waitFor(() => screen.getByTestId('host-agent-file-preview'))
+      await waitFor(() => expect(within(preview).getByRole('heading', { name: '总体架构' })).toBeTruthy())
+
+      fireEvent.click(within(preview).getByRole('button', { name: '关闭' }))
+      expect(screen.queryByTestId('host-agent-file-preview')).toBeNull()
+      expect(chatTab).toHaveAttribute('aria-selected', 'true')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: originalWidth,
+      })
     }
   })
 
