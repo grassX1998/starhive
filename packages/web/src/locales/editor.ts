@@ -127,7 +127,9 @@ export const SCM_UI = {
 
 export const FOLDER_UI = {
   title: '打开文件夹',
-  device: '设备',
+  device: '目标设备',
+  deviceOffline: '离线',
+  deviceOutdated: '需更新',
   pathLabel: '文件夹路径 · 默认为上次使用的目录',
   pathAria: '文件夹路径',
   submit: '打开文件夹',
