@@ -25,15 +25,13 @@ describe('SettingsThemeSection 外观与主题插件界面', () => {
     expect(document.documentElement.dataset.theme).toBe('github-light')
     expect(document.documentElement.style.getPropertyValue('--pri')).toBe('#0969da')
 
-    // 切换到深色并依次验证护眼暖暗灰内置主题插件（暖琥珀纸墨 / 柔和暖烟灰）与 Catppuccin Mocha
+    // 切换到深色并验证默认深色主题（VS Code Dark Modern）与 Catppuccin Mocha
     fireEvent.click(screen.getByRole('button', { name: APPEARANCE_UI.dark }))
-    fireEvent.click(screen.getByRole('button', { name: '暖琥珀纸墨' }))
-    expect(document.documentElement.dataset.theme).toBe('starhive-warm-amber')
-    expect(document.documentElement.style.getPropertyValue('--bg')).toBe('#1f1c18')
-
-    fireEvent.click(screen.getByRole('button', { name: '柔和暖烟灰' }))
-    expect(document.documentElement.dataset.theme).toBe('starhive-soft-taupe')
-    expect(document.documentElement.style.getPropertyValue('--bg')).toBe('#1d1c1b')
+    expect(document.documentElement.dataset.theme).toBe('starhive-dark')
+    expect(document.documentElement.style.getPropertyValue('--bg')).toBe('#181818')
+    expect(document.documentElement.style.getPropertyValue('--pri')).toBe('#0078d4')
+    expect(screen.queryByRole('button', { name: '暖琥珀纸墨' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '柔和暖烟灰' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Catppuccin Mocha' }))
     expect(document.documentElement.dataset.scheme).toBe('dark')

@@ -28,7 +28,6 @@ export {
   STARHIVE_DARK,
   STARHIVE_LIGHT,
 } from './presets'
-export { STARHIVE_SOFT_TAUPE, STARHIVE_WARM_AMBER } from './warmDarkPresets'
 export {
   CUSTOM_THEMES_KEY,
   THEME_SELECTION_KEY,
