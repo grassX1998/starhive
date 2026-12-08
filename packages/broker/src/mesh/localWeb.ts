@@ -126,11 +126,7 @@ export class LocalWebService implements WebConfigController {
 
     const callbacks = {
       onDeviceChanged: (summary: DeviceSummary) => {
-        if (
-          summary.deviceId === options.selfDeviceId &&
-          summary.status === 'online' &&
-          options.directReleases != null
-        ) {
+        if (summary.status === 'online' && options.directReleases != null) {
           const settled = options.directReleases.reconcileDeviceVersion(
             summary.deviceId,
             summary.version,

@@ -13,6 +13,7 @@ import {
   deviceStatusText,
   formatDateTime,
   formatGigabytes,
+  isUpdateStaleForDevice,
   updateDetail,
   updateHeadline,
   type ConnectionPhase,
@@ -152,7 +153,8 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
     }
   }, [props.api, device.deviceId])
   const online = device.status === 'online' && connection === 'open'
-  const update = updates.find(item => item.target === device.deviceId)
+  const rawUpdate = updates.find(item => item.target === device.deviceId)
+  const update = isUpdateStaleForDevice(rawUpdate, device.version) ? undefined : rawUpdate
   const acked = update !== undefined && ackedUpdates.includes(update.updateId)
   const metrics = online ? device.metrics : undefined
   const autoEnabled = githubState?.autoUpdate.devices[device.deviceId] ?? false
@@ -346,7 +348,13 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
           {deviceStatusText(device, connection, now)} · 版本 {device.version}
         </div>
         {metrics === undefined ? (
-          <p className="muted small">离线时不显示资源占用。</p>
+          <p className="muted small">
+            {online
+              ? '暂未收到资源占用数据。'
+              : connection !== 'open'
+                ? '连接恢复后显示资源占用。'
+                : '离线时不显示资源占用。'}
+          </p>
         ) : (
           <>
             <Meter label="CPU 负载" value={metrics.cpuLoad.load1.toFixed(2)} />

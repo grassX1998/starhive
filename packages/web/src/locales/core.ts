@@ -307,6 +307,50 @@ export function updateTone(status: UpdateStatus): UpdateTone {
   return 'idle'
 }
 
+function parseSemverCore(ver: string): [number, number, number] | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(ver.trim())
+  if (m === null) return null
+  return [Number(m[1]), Number(m[2]), Number(m[3])]
+}
+
+function isVersionAtLeast(current: string, target: string): boolean {
+  if (current === target) return true
+  const a = parseSemverCore(current)
+  const b = parseSemverCore(target)
+  if (a === null || b === null) return current >= target
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i]! !== b[i]!) return a[i]! > b[i]!
+  }
+  return true
+}
+
+/**
+ * 判断一条更新记录是否已因设备当前运行版本而过期：
+ * - 失败/回滚/中断/未知告警：设备版本已不再停留在 `update.from`（例如已升级到目标或更高版本）时视为过期；
+ * - 进行中记录：设备版本已离开 `update.from` 且达到/超过 `update.to` 时视为已完成。
+ */
+export function isUpdateStaleForDevice(
+  update: UpdateRecord | undefined,
+  deviceVersion: string | undefined,
+): boolean {
+  if (update === undefined || deviceVersion === undefined || deviceVersion.trim() === '') {
+    return false
+  }
+  const current = deviceVersion.trim()
+  if (
+    update.status === 'failed' ||
+    update.status === 'rolled_back' ||
+    update.status === 'halted' ||
+    update.status === 'unknown'
+  ) {
+    return current !== update.from
+  }
+  if (update.status === 'pending' || update.status === 'running') {
+    return current !== update.from && isVersionAtLeast(current, update.to)
+  }
+  return false
+}
+
 /** 设备行/提示条的更新文案；hostname 缺省时用「设备」。 */
 export function updateHeadline(update: UpdateRecord, hostname?: string): string {
   const target = hostname ?? '设备'

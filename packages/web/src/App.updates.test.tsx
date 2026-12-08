@@ -606,4 +606,59 @@ describe('设备更新', () => {
     expect(updateBtn).toBeDisabled()
     expect(updateBtn).toHaveAttribute('title', '设备当前离线，上线后可更新')
   })
+
+  it('设备已升级到新版本时清除残留的更新失败告警，且在线无 metrics 不误显离线文案', async () => {
+    const upgradedDevice = makeDevice({
+      deviceId: 'd-upgraded',
+      hostname: 'studio-node',
+      version: '0.54.1',
+      status: 'online',
+      metrics: undefined,
+    })
+    const staleFailed = makeUpdate({
+      updateId: 'u-stale-fail',
+      target: 'd-upgraded',
+      from: '0.54.0',
+      to: '0.54.1',
+      status: 'failed',
+      detail: '更新超时：未收到目标节点完成或失败回传',
+    })
+    const api = createFakeApi({
+      devices: [upgradedDevice],
+      updates: [staleFailed],
+    })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [upgradedDevice])
+
+    fireEvent.doubleClick(
+      within(screen.getByRole('complementary', { name: '设备与会话' })).getByText('studio-node'),
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'studio-node 的设备信息' })
+    expect(within(dialog).getByText('在线 · 版本 0.54.1')).toBeInTheDocument()
+    expect(within(dialog).queryByText(/更新没有成功/)).not.toBeInTheDocument()
+    expect(within(dialog).getByText('已是最新版本')).toBeInTheDocument()
+    expect(within(dialog).queryByText('离线时不显示资源占用。')).not.toBeInTheDocument()
+    expect(within(dialog).getByText('暂未收到资源占用数据。')).toBeInTheDocument()
+  })
+
+  it('设备真正离线时在设备信息弹窗显示离线资源提示', async () => {
+    const offlineDevice = makeDevice({
+      deviceId: 'd-off',
+      hostname: 'offline-node',
+      version: '0.54.1',
+      status: 'offline',
+      metrics: undefined,
+    })
+    const api = createFakeApi({ devices: [offlineDevice] })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [offlineDevice])
+
+    fireEvent.doubleClick(
+      within(screen.getByRole('complementary', { name: '设备与会话' })).getByText('offline-node'),
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'offline-node 的设备信息' })
+    expect(within(dialog).getByText('离线时不显示资源占用。')).toBeInTheDocument()
+  })
 })
