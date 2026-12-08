@@ -64,6 +64,8 @@ interface HostQueueRuntime {
   inflight: number
   /** 真正持有 turnLock 的活动 turn 的 origin；等待锁期间为 null。 */
   activeOrigin: HostTurnOrigin | null
+  /** 活动轮是否处于重启恢复只读锁定（disallowMutationTools），期间禁止 steer 注入。 */
+  activeSteerLocked: boolean
   /** activeOrigin 对应的令牌，避免上一轮在锁外清理掉下一轮。 */
   activeToken: number | null
   /** 已受理 clientMessageId → 首次结果（有界）。 */
@@ -119,6 +121,7 @@ export class HostAgentQueueOrchestrator {
         queue: new HostAgentMessageQueue(),
         inflight: 0,
         activeOrigin: null,
+        activeSteerLocked: false,
         activeToken: null,
         accepted: new Map(),
       }
@@ -134,7 +137,7 @@ export class HostAgentQueueOrchestrator {
   private emitQueue(rt: HostQueueRuntime): void {
     this.deps.emit(hostIdForScope(rt.scope), rt.scope, {
       type: 'queue',
-      items: rt.queue.snapshot({ allowSteer: rt.activeOrigin !== 'event' }),
+      items: rt.queue.snapshot({ allowSteer: rt.activeOrigin !== 'event' && !rt.activeSteerLocked }),
     })
   }
 
@@ -197,7 +200,7 @@ export class HostAgentQueueOrchestrator {
 
   snapshot(scope: HostAgentScope): HostAgentQueueItem[] {
     const rt = this.runtimeOf(scope)
-    return rt.queue.snapshot({ allowSteer: rt.activeOrigin !== 'event' })
+    return rt.queue.snapshot({ allowSteer: rt.activeOrigin !== 'event' && !rt.activeSteerLocked })
   }
 
   isBusy(scope: HostAgentScope): boolean {
@@ -210,9 +213,14 @@ export class HostAgentQueueOrchestrator {
   }
 
   /** 真正获得 turnLock、开始执行时调用；返回用于锁内退出的令牌。 */
-  turnEntered(scope: HostAgentScope, origin: HostTurnOrigin): number {
+  turnEntered(
+    scope: HostAgentScope,
+    origin: HostTurnOrigin,
+    options?: { disallowSteer?: boolean },
+  ): number {
     const rt = this.runtimeOf(scope)
     rt.activeOrigin = origin
+    rt.activeSteerLocked = options?.disallowSteer === true
     rt.activeToken = ++this.nextTurnToken
     if (rt.queue.size > 0) this.emitQueue(rt)
     return rt.activeToken
@@ -223,6 +231,7 @@ export class HostAgentQueueOrchestrator {
     const rt = this.runtimeOf(scope)
     if (rt.activeToken !== token) return
     rt.activeOrigin = null
+    rt.activeSteerLocked = false
     rt.activeToken = null
     if (rt.queue.size > 0) this.emitQueue(rt)
   }
@@ -267,7 +276,7 @@ export class HostAgentQueueOrchestrator {
       this.rememberAccepted(rt, clientMessageId, 'started', seq)
       return { hostId, clientMessageId, outcome: 'started', acceptedSeq: seq }
     }
-    const steer = input.delivery === 'steer' && rt.activeOrigin === 'user'
+    const steer = input.delivery === 'steer' && rt.activeOrigin === 'user' && !rt.activeSteerLocked
     rt.queue.enqueue({
       clientMessageId,
       text: input.text,
@@ -391,7 +400,7 @@ export class HostAgentQueueOrchestrator {
       }
       return
     }
-    if (rt.activeOrigin === 'user') {
+    if (rt.activeOrigin === 'user' && !rt.activeSteerLocked) {
       rt.queue.markSteer(clientMessageId)
       return
     }
@@ -399,7 +408,9 @@ export class HostAgentQueueOrchestrator {
       'CONFLICT',
       rt.activeOrigin === 'event'
         ? '后台事件轮运行中暂不支持插话，消息将保持排队'
-        : '当前轮尚未开始，插话暂不可用，消息将保持排队',
+        : rt.activeSteerLocked
+          ? '重启恢复收尾中暂不支持插话，消息将保持排队并在恢复后立即执行'
+          : '当前轮尚未开始，插话暂不可用，消息将保持排队',
     )
   }
 

@@ -367,7 +367,7 @@ export async function executeHostTurn(
       ...(priorMutation ? { disallowMutationTools: true } : {}),
       ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
       ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
-      ...(origin === 'user' && drainSteer !== undefined
+      ...(origin === 'user' && !priorMutation && drainSteer !== undefined
         ? { drainSteerMessages: (segment: HostSteerSegment) => drainSteer(hostId, segment) }
         : {}),
       retry: {

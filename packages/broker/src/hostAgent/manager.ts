@@ -557,7 +557,9 @@ export class HostAgentManager {
           this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: input.origin, currentSeq: input.currentSeq, payloadText: input.payloadText, enqueuedAt: this.now().toISOString() })
           return { ok: false, text: 'Broker 正在重启/更新，消息已持久化并将在重启后自动执行', aborted: true }
         }
-        const token = this.queues.turnEntered(DEVICE_HOST_SCOPE, input.origin)
+        const token = this.queues.turnEntered(DEVICE_HOST_SCOPE, input.origin, {
+          disallowSteer: input.resumeFrom?.hasExecutedMutation === true,
+        })
         let payloadText = input.payloadText
         if (input.origin === 'user') {
           const deferred = this.eventBus.drainDeferred(DEVICE_HOST_ID)
