@@ -1,0 +1,145 @@
+import type { SystemSkillDefinition } from './types.js'
+
+export const STARHIVE_TAILNET_OPS_SKILL_ID = 'starhive-tailnet-ops'
+
+export const STARHIVE_TAILNET_OPS_SKILL: SystemSkillDefinition = {
+  id: STARHIVE_TAILNET_OPS_SKILL_ID,
+  name: STARHIVE_TAILNET_OPS_SKILL_ID,
+  description:
+    '排查或调整 Starhive Tailnet / Headscale 网络配置时使用；覆盖 ACL/PacketFilter 端口放行、policy.mode=database 迁移、系统标签基线、DERP 中继与节点入网连通性排障。',
+  body: `# starhive-tailnet-ops — Tailnet / Headscale 组网与 ACL 运维规范
+
+用于排查 Starhive 组网连通性、调整 Headscale ACL/端口暴露、管理 DERP 中继与节点入网。默认先只读诊断，**任何 ACL/路由/DERP 写变更必须先通过原生问题卡让用户确认差异与回滚方案**。
+
+## 1. 核心路径、服务与控制面接口
+
+- **控制面根目录**：\`~/.local/share/starhive-net/\`（\`config.yaml\`、\`derp.yaml\`、\`acl.json\`）
+- **Broker 策略配置**：\`<root>/state/tailnet-provider.json\`、\`tailnet-policy-history.json\`（保留最近 50 版）
+- **Linux 服务**：\`starhive-headscale.service\`（回环 API，如 \`127.0.0.1:18080\`）、\`starhive-net-front.service\`（\`127.0.0.1:18443\`，TLS \`control.hive.internal\`）、\`starhive-net-tunnel@<relay>.service\`、中继 \`starhive-derper.service\`
+- **策略控制面 API / RPC**（写操作仅 \`root\` / \`trusted\` 节点）：
+  - \`GET /api/tailnet/policy\`（\`tailnet.policy.get\`）
+  - \`POST /api/tailnet/policy/validate\`（\`tailnet.policy.validate\`）
+  - \`POST /api/tailnet/policy/simulate\`（\`tailnet.policy.simulate\`）
+  - \`POST /api/tailnet/policy/publish\` / \`PUT /api/tailnet/policy\`（须带 \`expectedRevision\`；遇外部漂移 \`driftDetected\` 时不可盲目传 \`forceOverrideDrift: true\`）
+  - \`POST /api/tailnet/policy/rollback\`（回滚历史版本）
+- **运维脚本**：\`node scripts/install-net.mjs {init | relay add <alias> ... | policy migrate-db | macos}\`（幂等，支持 \`--dry-run\`）
+
+## 2. ACL / 端口放行标准流程
+
+1. **检查策略模式**：确认 Headscale 为 \`policy.mode=database\`；若仍为 \`file\`，先用 \`node scripts/install-net.mjs policy migrate-db --dry-run\` 演练再迁移。
+2. **只读校验与模拟**：通过 \`GET /api/tailnet/policy\` 读取当前基线，使用 \`validate\` 与 \`simulate\` 验证目标 \`nodePolicies.exposures\` / \`globalRules\` / \`routes\`。
+3. **5 条不可覆盖系统基线**：
+   - \`mesh-p2p\`：\`tag:starhive-device -> tag:starhive-device:8445, tag:starhive-hub:8445\`
+   - \`admin-guard\`：\`tag:starhive-admin -> *:*\`（防管理员自锁）
+   - \`relay-minimal\`：\`tag:starhive-relay -> icmp\`（严禁放宽中继横向 TCP/UDP）
+   - \`device-hub\` / \`hub-manage\`（兼容基线）
+4. **先拍板后发布**：通过原生问题卡列出增删规则、受影响节点/端口与回滚方式，用户确认后再调用 \`publish\`。
+
+## 3. 连通性、DERP 与入网排障
+
+- **代理隔离**：宿主机存在代理环境变量时，访问内网或 Tailnet（\`100.64.0.0/10\`）\`curl\` 必须加 \`--noproxy '*'\`。
+- **\`net-front\` 边界**：仅放行 \`GET /key\`、\`GET /health\`、\`HEAD /machine/ping-response\`、\`GET /bootstrap/*\` 与 \`POST /ts2021\`（Upgrade），其余路径（含 \`/api/*\`）一律 404；改动 \`controlFront.ts\` 须重启 \`starhive-net-front.service\`。
+- **DERP 修改**：一律通过 \`scripts/install-net.mjs\` 维护 \`derp.yaml\`（键名全小写，IP 自签证书带 \`certname: sha256-raw:<DER sha256>\`）。
+- **新设备入网**：优先通过 Web「工作区与角色」配对码（\`starhive-pair-v1\`）或 \`/bootstrap/join.sh\`（接入码 \`sh1.<base64>\`）；macOS 升级 \`TAILSCALE_VERSION\` 后须重跑 \`node scripts/install-net.mjs macos\`。
+
+## 4. 安全红线
+
+- 严禁读取或回显 \`~/.local/share/starhive-net/headscale-api-key\`、CA 私钥或中继 SSH 私钥。
+- 严禁审批前缀 \`< /8\` 或与 \`100.64.0.0/10\`、\`127.0.0.0/8\`、\`169.254.0.0/16\`、\`fd7a:115c:a1e0::/48\` 重叠的危险子网路由。
+- 严禁手写 HuJSON 注释进 \`acl.json\` 或覆盖系统保留标签（\`tag:starhive-{hub,device,admin,relay}\`）。
+`,
+  renderBrief(): string {
+    return ''
+  },
+}
+
+export const STARHIVE_NODE_GOVERNANCE_SKILL_ID = 'starhive-node-governance'
+
+export const STARHIVE_NODE_GOVERNANCE_SKILL: SystemSkillDefinition = {
+  id: STARHIVE_NODE_GOVERNANCE_SKILL_ID,
+  name: STARHIVE_NODE_GOVERNANCE_SKILL_ID,
+  description:
+    '管理 Starhive Zero-Hub 设备权限与节点运维时使用；覆盖 root/trusted/untrusted 角色边界、成员审批与吊销、export-member/apply-bundle、本地 Web 启停、项目注册与自更新排障。',
+  body: `# starhive-node-governance — 设备角色治理与节点运维规范
+
+用于排查或调整 Zero-Hub 成员角色、设备入域审批、节点本地 Web、托管项目注册、发布自更新及 Broker/tmux 服务状态。
+
+## 1. Zero-Hub 角色权限边界（\`root\` / \`trusted\` / \`untrusted\`）
+
+| 能力 | \`root\` | \`trusted\` | \`untrusted\` |
+|---|---|---|---|
+| 写 NS2 全局配置（AgentConfig / SkillSource / Release源 / Tailnet策略） | 允许 | 允许 | 拒绝（仅只读） |
+| 审批新设备为 \`untrusted\` / 吊销 \`untrusted\` | 允许 | 允许 | 拒绝 |
+| 审批为 \`trusted\` / 吊销特权成员 / 推进 \`ConfigEpoch\` / 恢复短语重建 | 允许 | 拒绝（403） | 拒绝 |
+| 14 个管理面跨节点 RPC（\`node.webConfig.set\` / \`broker.directUpdate\` / \`agentConfig.apply\` / \`tailnet.policy.publish\` 等） | 允许 | 允许 | 拒绝 |
+| 跨节点访问特权节点（\`root\`/\`trusted\`） | 全量 | 全量 | 仅放行 7 个只读 op |
+
+Web BFF 有效写权限取 \`min(principal.role, node.role)\`；低权限会话在 Root 节点上亦不可越权写入。
+
+## 2. 高频 CLI 与控制面入口
+
+- **成员与入域（\`starhive-broker\` CLI）**：
+  - \`workspace status\` / \`workspace members\` / \`workspace invite\` / \`workspace revoke <deviceId>\`
+  - 离线成员包：\`workspace export-member <deviceId> --out <bundle.json> [--role trusted|untrusted]\` 与 \`workspace apply-bundle <bundle.json> [--force] [--enable-web]\`
+  - Web API：\`/api/workspace/{status,invites,join-requests/:id/approve|reject,members/:id/revoke}\`
+- **节点本地 Web 热启停（不中断 tmux 会话）**：
+  - \`node ~/.local/share/starhive-broker2/current/main.mjs web {enable [--bind loopback|tailnet] [--port 8443] | disable | status | open}\`
+- **托管项目注册**：Host Agent \`register_project(projectPath, name?, initGit?)\` 或 \`POST /api/projects\`；路径须真实存在且位于 \`$HOME\` 或 \`STARHIVE_ALLOWED_PROJECT_ROOTS\` 下，禁止 \`/\`、\`$HOME\` 自身、系统目录、\`.ssh\`/\`.config\` 与 \`<brokerRoot>\`。
+- **诊断与自更新**：\`GET /api/gateway\`（版本/角色/写权限）、\`GET /api/releases/github\`、\`PUT /api/releases/{source,auto-update}\`、\`POST /api/releases/sync\`、\`GET/POST /api/updates\`。
+
+## 3. 服务托管与安全红线
+
+- **高危操作必须先经原生问题卡确认**：审批为 \`trusted\`、吊销成员、\`apply-bundle --force\`、或停止 \`starhive-tmux.service\`。
+- **进程与 tmux 红线**：严禁 \`pkill -f\` 模糊杀进程；生产 tmux 固定 \`-L starhive2\`（开发 \`starhive2-dev\`），重启 \`starhive-broker.service\` 不影响会话，停止 \`starhive-tmux.service\` 会结束该设备全部会话。
+- **凭据禁区**：\`<root>/state/\` 为文件 API \`deniedRoots\`；严禁读取或回显 \`workspace/root.key\`、\`workspace/recovery-phrase.txt\`、\`workspace/identity.json\` 与 \`release-signing.key\`。
+`,
+  renderBrief(): string {
+    return ''
+  },
+}
+
+export const STARHIVE_AGENT_CRON_CONFIG_SKILL_ID = 'starhive-agent-cron-config'
+
+export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
+  id: STARHIVE_AGENT_CRON_CONFIG_SKILL_ID,
+  name: STARHIVE_AGENT_CRON_CONFIG_SKILL_ID,
+  description:
+    '配置或排查 Starhive Agent 引擎/模型、Skills 订阅源、MCP、定时巡检（Cron）及 agy 只读巡检权限白名单（settings.json permissions.allow）时使用。',
+  body: `# starhive-agent-cron-config — Agent 引擎、Skills 与 Cron 巡检配置规范
+
+用于排查或调整默认引擎与 Provider/模型、Skills Git 订阅源、MCP 凭据、定时巡检（Cron）策略，以及 \`agy\` 只读巡检命令被拒问题。
+
+## 1. 引擎、AgentConfig 与渲染边界
+
+- **引擎分类**：系统默认引擎 \`agy\`（设备自管二进制与登录态）；托管引擎 \`claude\` / \`codex\` / \`opencode\`（受版本锁与 Provider 托管）。
+- **核心配置域**（NS2 \`agent.config\`，仅 \`root\`/\`trusted\` 可写）：\`providers\`（凭据仅存 \`SecretRef\`）、\`engineAuth\`（\`provider\` / \`subscription\`）、\`instructions\`、\`skills\`、\`skillSources\`、\`mcp\`、\`builtinSkills\`、\`opencode.permissionMode\`（\`auto\`/\`ask\`）、\`hostAgent.defaultModel\`、\`deviceOverrides\`。
+- **关键接口**：\`GET/PUT /api/agent-config\`、\`POST /api/agent-config/model-test\`（连通性测试）、\`POST /api/agent-config/skill-sources/:id/sync\`、\`/api/devices/:id/engines*\`；Host Agent 控制面 \`list_skill_sources\` / \`upsert_skill_source\`。
+- **渲染目录与防双份注入**：渲染产物位于 \`<root>/state/agent-config/<rev>/<engine>/\`；**严禁**在 \`CODEX_HOME\` 或 \`<rev>/agy/\` 下手写 \`AGENTS.md\`（Codex 走 \`model_instructions_file\`、Agy 走 ACP \`systemPrompt.append\`，重复写入会导致全局指令双份加载）。
+- **Skills 订阅源红线**：URL 仅允许 \`https://\`、\`ssh://\` 或 \`user@host:path\`（禁 \`file://\`、\`http://\`、\`ext::\`、内嵌密码）；拉取强制禁 symlinks/hooks/submodules；外部 Skill 名称禁止与内置 \`SYSTEM_SKILLS\` 冲突。
+
+## 2. 定时任务（Cron）模型与执行策略
+
+- **接口**：Host Agent 工具 \`hostAgent.cron.{list,upsert,toggle,delete,runNow}\` 与 \`approve_proposal\` / \`reject_proposal\`。
+- **核心参数**：
+  - \`scope\`：\`{ kind: 'project', projectPath }\` 或 \`{ kind: 'device' }\`
+  - \`trigger\`：\`schedule\`（5 段 cron + 可选 IANA \`timezone\`）或 \`event\`（\`git_push\` / \`ci_failed\` / \`task_merged\`）
+  - \`gate\`（零 Token 预检）：\`requireGitChangesSinceLastRun\` / \`requireDirChangesSinceLastRun\` / 预检 \`command\`
+  - \`action.mode\`：\`proposal\`（默认，只读巡检产出 \`json-proposals\`，经用户确认后 \`approve_proposal\` 才派发写任务）vs \`report_only\`（仅汇报摘要）
+  - \`guardrails\`：单 Job 互斥、全局并发默认 2、\`maxConsecutiveFailures\`（默认 2）触发自动熔断暂停、硬超时默认 15 分钟。
+
+## 3. \`agy\` 只读巡检权限与 \`settings.json\` 排障
+
+Cron 巡检强制只读模式（\`codex: read-only\`，\`claude/opencode/agy: plan\`）。当 \`agy\` 巡检中 \`run_command\` 或 \`read_file\` 被拒绝时，按以下顺序排查：
+1. **写工具/写参数硬拦截（不可绕过）**：\`write_file\`/\`edit_file\` 等写工具，以及输出重定向（\`>\`/\`>>\`）、后台符 \`&\`、脚本解释器（\`python\`/\`node\` 等）、\`git\`/\`gh\`/\`curl\`/\`sed -i\`/\`find -exec\` 等写操作均被 \`readonlyCommandGuard\` 硬拦截。
+2. **权限评估优先级**：解析 \`~/.gemini/antigravity-cli/settings.json\` 的 \`permissions.{allow,ask,deny}\`，严格按 **\`deny > ask > allow\`** 评估（覆盖管道每段与命令替换）。
+3. **白名单放行条件**：\`run_command\` 须通过只读安全护栏且命中内置标准只读命令集 **或** \`settings.json\` \`permissions.allow\`（未知二进制/自定义只读脚本必须显式配置 \`command(...)\`）；\`read_file\` 须显式命中 \`permissions.allow\` 的 \`read_file(...)\`。
+
+## 4. 安全红线
+
+- 修改 \`~/.gemini/antigravity-cli/settings.json\` 的 \`permissions.allow\`、启用宽泛通配符或修改全局 \`agentConfig\` 前，**必须先通过原生问题卡向用户确认最小权限范围**。
+- 严禁将 API Key / Token 明文写入配置、URL 或日志，一律使用 \`SecretRef\`。
+`,
+  renderBrief(): string {
+    return ''
+  },
+}

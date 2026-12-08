@@ -22,6 +22,7 @@
 ## 组网与新设备接入
 
 - **组网安装**：`node scripts/install-net.mjs init …` 与 `relay add <alias> --public-ip <ip> --derp-port <port> --region-id <id> --label <label>`（幂等，支持 `--dry-run`）。
+- **Headscale 策略数据库迁移**：`node scripts/install-net.mjs policy migrate-db [--dry-run]`（将 `policy.mode` 从 `file` 迁至 `database` 并自动收敛旧中继规则为 `icmp`）；迁移后经 `/api/tailnet/policy/{validate,simulate,publish,rollback}` 维护 ACL，系统强制保护 5 条基线（`mesh-p2p` `:8445`、`admin-guard` `tag:starhive-admin -> *:*`、`relay-minimal` 仅 `icmp` 等）。
 - **修改 `derp.yaml`**：一律走 `scripts/install-net.mjs`；键名全小写，IP 自签 DERP 证书必须带 `certname: sha256-raw:<证书 DER 的 sha256>`。
 - **新设备接入**：在 Web「设置 → 工作区与角色」生成一次性入域邀请码或配对令牌/二维码（`starhive-pair-v1`），或导出成员包（`workspace apply-bundle <member-bundle.json> [--enable-web]`），或使用「添加设备」复制入网命令。仅浏览器入网可勾选「只加入网络」。
 - **macOS 接入（Apple Silicon / Intel）**：支持「只加入网络」与完整设备接入（需 `brew install tmux`，版本 ≥ 3.2）。设备服务由系统级 LaunchDaemon 托管（`/Library/LaunchDaemons/com.starhive.{tmux,broker}.plist`，日志位于 `~/Library/Logs/starhive/`，修复安装只重载 broker 不动 tmux）。运行 `node scripts/install-net.mjs macos` 交叉编译 `tailscaled` 并写入 bootstrap 目录；升级 `TAILSCALE_VERSION` 后需重跑。
@@ -53,3 +54,5 @@
   ```
 - **服务重启影响**：重启 `starhive-broker.service` 不影响会话（会话由 `starhive-tmux.service` 托管）；停止 `starhive-tmux.service` 会结束该设备的全部会话。
 - **排障访问**：访问内网或 Tailnet（`100.64.0.0/10`）地址时，若宿主机配置了代理环境变量，`curl` 必须加 `--noproxy '*'`。
+- **Zero-Hub 角色边界**：`root`（持 `root.key`，唯一可批/吊销 `trusted` 与推进 `ConfigEpoch`）、`trusted`（可写 NS2 配置、批/吊销 `untrusted`、调用管理面 RPC）、`untrusted`（只读 NS2，访问特权节点仅放行 7 个只读 op）。常用 CLI：`workspace {status,members,invite,revoke,export-member,apply-bundle}`。
+- **Cron `agy` 只读巡检白名单排障**：巡检强制只读模式，先经不可绕过的 `readonlyCommandGuard` 写命令拦截，再按 `deny > ask > allow` 评估 `~/.gemini/antigravity-cli/settings.json`；未知只读脚本或 `read_file` 需在 `permissions.allow` 最小化显式放行。
