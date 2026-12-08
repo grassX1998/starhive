@@ -11,7 +11,12 @@ import type { GitManager } from '../git/runner.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { mergeCompressionSpan } from './contextPruner.js'
-import { listManagedProjectDetails, registerManagedProject } from './projectAdmin.js'
+import { ensureDeviceWorkspace } from './deviceWorkspace.js'
+import {
+  listManagedProjectDetails,
+  registerManagedProject,
+  resolveAllowedProjectRoots,
+} from './projectAdmin.js'
 import type { ProposalStore } from './proposalStore.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
 import type { HostCronBridge } from './rpcDispatch.js'
@@ -398,6 +403,27 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         },
         input,
       ),
+    createDeviceTask: async input => {
+      const workspacePath = await ensureDeviceWorkspace(deps.brokerRoot, deps.getGit?.())
+      return deps.taskBridge.createTask({
+        projectPath: workspacePath,
+        title: input.title,
+        prompt: input.prompt,
+        ...(input.engine !== undefined ? { engine: input.engine } : {}),
+        ...(input.model !== undefined ? { model: input.model } : {}),
+        ...(input.branch !== undefined ? { branch: input.branch } : {}),
+        ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+      })
+    },
+    getDeviceWorkspaceView: () => ({
+      allowedRoots: resolveAllowedProjectRoots({
+        ...(deps.homeDir !== undefined ? { homeDir: deps.homeDir } : {}),
+        ...(deps.extraAllowedProjectRoots !== undefined
+          ? { extraAllowedRoots: deps.extraAllowedProjectRoots }
+          : {}),
+      }),
+      deviceWorkspaceReady: true,
+    }),
     listSkillSources: () => listSkillSourcesAdmin(skillDeps),
     upsertSkillSource: input => upsertSkillSourceAdmin(skillDeps, input),
     syncSkillSource: sourceId => syncSkillSourceAdmin(skillDeps, sourceId),

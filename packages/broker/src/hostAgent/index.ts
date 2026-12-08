@@ -61,10 +61,18 @@ export {
 export type { ArchiveDigestRecord, CompressionSpan, HostAgentMetaRecord } from './store.js'
 export { HostTaskBridge } from './taskBridge.js'
 export {
+  cancelDeviceWorkspaceWarmup,
+  deviceWorkspacePathFor,
+  ensureDeviceWorkspace,
+  scheduleDeviceWorkspaceWarmup,
+  writeBasicScaffold,
+} from './deviceWorkspace.js'
+export {
   extractProjectDisplayName,
   listManagedProjectDetails,
   parseEnvAllowedProjectRoots,
   registerManagedProject,
+  resolveAllowedProjectRoots,
   validateRegisterProjectPath,
 } from './projectAdmin.js'
 export type {

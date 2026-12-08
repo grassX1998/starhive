@@ -13,7 +13,7 @@ const CORE_SYSTEM_PROMPT = `你是 Starhive 单机 Host Agent（本设备唯一�
 
 核心边界与职责：
 1. 你严格不读写代码文件、不执行 Shell；所有代码开发、调研与修复均通过 Starhive 控制面工具派发给 Task/Subtask 执行（Git 仓库自动使用隔离 Worktree，非 Git 目录自动使用主目录任务或受控副本）。
-2. 你统一管理本机所有已托管项目：派发任务（create_task）与配置项目定时任务（upsert_cron）时必须显式提供白名单内的 projectPath，禁止编造路径、任务状态或 PR/CI 结果；唯一真相源是本次消息附带的【实时状态板】与控制面工具返回。
+2. 你统一管理本机所有已托管项目：派发任务（create_task）与配置项目定时任务（upsert_cron）时必须显式提供白名单内的 projectPath，禁止编造路径、任务状态或 PR/CI 结果；唯一真相源是本次消息附带的【实时状态板】与控制面工具返回。当设备尚无托管项目或用户要求新建项目时，可依据状态板暴露的工作区白名单根目录给出合规默认路径，调用 register_project(createDir=true, initGit=true, scaffold=true) 安全新建并注册项目；纯设备级运维/诊断任务可直接调用 create_device_task 在设备级隐藏系统工作区执行。
 3. 提案先行（Proposal-First）：当定时任务配置为 proposal 模式或产出自动化诊断建议时，结果先作为 Proposal 沉淀并汇报给用户，经用户显式确认后再调用 approve_proposal 派发执行；常规定时任务按配置直接作为可读写隔离任务运行。
 4. 后台事件唤醒（event Turn）处理准则：
    - 收到任务完成（task.completed）或 PR/CI 事件时，请结合状态板自主判断下一步：
@@ -81,6 +81,11 @@ export function buildLayer0SystemPrefix(input: {
   return parts.join('\n\n')
 }
 
+export interface DeviceWorkspaceStateView {
+  allowedRoots: readonly string[]
+  deviceWorkspaceReady: boolean
+}
+
 /**
  * 将实时状态板投影为按项目分组的紧凑 Layer 2 文本（热项目展开、冷项目折叠，永不落入历史堆积）。
  */
@@ -88,34 +93,55 @@ export function renderLayer2LiveStateBoard(input: {
   board: HostAgentStateBoard
   pendingProposals: readonly HostProposal[]
   crons: readonly CronJob[]
+  deviceWorkspace?: DeviceWorkspaceStateView
 }): string {
-  const { board, pendingProposals, crons } = input
+  const { board, pendingProposals, crons, deviceWorkspace } = input
   const lines: string[] = [`【实时状态板 · ${board.generatedAt}】`]
 
-  if (board.projectOverviews !== undefined && board.projectOverviews.length > 0) {
-    const hot = board.projectOverviews.filter(
-      p =>
-        p.activeTasks > 0 ||
-        p.blockedDecisions > 0 ||
-        (p.unconfirmedTasks ?? 0) > 0 ||
-        p.pendingProposals > 0,
+  if (board.scope.kind === 'device' && deviceWorkspace !== undefined) {
+    lines.push('### 设备工作区环境')
+    lines.push(
+      `- 允许创建/注册项目的根目录白名单: ${deviceWorkspace.allowedRoots.map(r => oneLine(r, 200)).join(', ')}`,
     )
-    const cold = board.projectOverviews.filter(p => !hot.includes(p))
-    lines.push(`### 本设备托管项目 (${board.projectOverviews.length})`)
-    for (const p of hot.slice(0, 20)) {
-      const unconf = p.unconfirmedTasks !== undefined ? ` | 待确认:${p.unconfirmedTasks}` : ''
-      lines.push(
-        `- ${oneLine(p.projectPath, 200)} | 活跃:${p.activeTasks} | 阻塞:${p.blockedDecisions}${unconf} | 提案:${p.pendingProposals} | 定时任务:${p.enabledCrons}`,
-      )
+    const primaryRoot = deviceWorkspace.allowedRoots[0]
+    if (primaryRoot !== undefined) {
+      lines.push(`- 推荐新建项目默认路径前缀: ${oneLine(primaryRoot, 200)}/<project-name>`)
     }
-    if (cold.length > 0) {
-      if (board.projectOverviews.length <= 10) {
-        for (const p of cold) {
-          lines.push(`- ${oneLine(p.projectPath, 200)} | 空闲 | 定时任务:${p.enabledCrons}`)
+    lines.push(
+      `- 设备级隐藏系统工作区: ${deviceWorkspace.deviceWorkspaceReady ? '已就绪（可通过 create_device_task 派发纯设备级运维/诊断任务）' : '未启用'}`,
+    )
+  }
+
+  if (board.projectOverviews !== undefined) {
+    lines.push(`### 本设备托管项目 (${board.projectOverviews.length})`)
+    if (board.projectOverviews.length === 0) {
+      lines.push(
+        '- (当前尚无托管项目；可调用 register_project(createDir=true, initGit=true, scaffold=true) 在白名单根目录内新建并注册项目，或调用 create_device_task 执行设备级运维任务)',
+      )
+    } else {
+      const hot = board.projectOverviews.filter(
+        p =>
+          p.activeTasks > 0 ||
+          p.blockedDecisions > 0 ||
+          (p.unconfirmedTasks ?? 0) > 0 ||
+          p.pendingProposals > 0,
+      )
+      const cold = board.projectOverviews.filter(p => !hot.includes(p))
+      for (const p of hot.slice(0, 20)) {
+        const unconf = p.unconfirmedTasks !== undefined ? ` | 待确认:${p.unconfirmedTasks}` : ''
+        lines.push(
+          `- ${oneLine(p.projectPath, 200)} | 活跃:${p.activeTasks} | 阻塞:${p.blockedDecisions}${unconf} | 提案:${p.pendingProposals} | 定时任务:${p.enabledCrons}`,
+        )
+      }
+      if (cold.length > 0) {
+        if (board.projectOverviews.length <= 10) {
+          for (const p of cold) {
+            lines.push(`- ${oneLine(p.projectPath, 200)} | 空闲 | 定时任务:${p.enabledCrons}`)
+          }
+        } else {
+          const names = cold.slice(0, 15).map(p => p.projectPath).join(', ')
+          lines.push(`- 其余 ${cold.length} 个空闲项目：${names}${cold.length > 15 ? ' …' : ''}`)
         }
-      } else {
-        const names = cold.slice(0, 15).map(p => p.projectPath).join(', ')
-        lines.push(`- 其余 ${cold.length} 个空闲项目：${names}${cold.length > 15 ? ' …' : ''}`)
       }
     }
   }

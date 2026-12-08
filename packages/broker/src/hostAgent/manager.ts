@@ -1,6 +1,5 @@
 import {
-  ChatSummaryChangeTracker,
-  isHostAgentRemoteOp,
+  ChatSummaryChangeTracker, isHostAgentRemoteOp,
   type BrokerEvtBody, type ChatAttachment, type CronJob,
   type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentConfirmationDismissResponse,
   type HostAgentGetResponse, type HostAgentHistoryResponse, type HostAgentListResponse,
@@ -22,6 +21,7 @@ import { KeyedLock } from '../shared/keyedLock.js'
 import { validateHostAttachments } from './attachments.js'
 import type { HostCheckpointStore, HostTurnCheckpoint } from './checkpointStore.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
+import { cancelDeviceWorkspaceWarmup } from './deviceWorkspace.js'
 import { HostEventBus, formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import {
@@ -646,5 +646,5 @@ export class HostAgentManager {
     )
   }
 
-  stop(): void { this.remote.stop(); this.lifecycle.stopSync() }
+  stop(): void { cancelDeviceWorkspaceWarmup(this.options.brokerRoot); this.remote.stop(); this.lifecycle.stopSync() }
 }

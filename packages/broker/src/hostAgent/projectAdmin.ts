@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, isAbsolute, join, relative, resolve } from 'node:path'
 
@@ -7,6 +7,7 @@ import type { HostAgentStateBoard } from '@starhive/protocol'
 import type { GitManager } from '../git/runner.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import { expandHome } from '../shared/paths.js'
+import { writeBasicScaffold } from './deviceWorkspace.js'
 import {
   hostIdForScope,
   normalizeProjectPath,
@@ -54,10 +55,11 @@ export interface ValidateProjectPathOptions {
   homeDir?: string
   brokerRoot: string
   extraAllowedRoots?: readonly string[]
+  allowMissing?: boolean
 }
 
 export type ValidateProjectPathResult =
-  | { ok: true; realPath: string }
+  | { ok: true; realPath: string; exists: boolean }
   | { ok: false; error: string }
 
 export interface ManagedProjectDetail {
@@ -74,7 +76,10 @@ export interface ManagedProjectDetail {
 export interface RegisterProjectInput {
   projectPath: string
   name?: string
+  createDir?: boolean
   initGit?: boolean
+  scaffold?: boolean
+  description?: string
 }
 
 export interface RegisterProjectResult {
@@ -84,6 +89,8 @@ export interface RegisterProjectResult {
     name: string
     addedAt: string
     alreadyRegistered: boolean
+    createdDir: boolean
+    createdFiles: string[]
     isGitRepo: boolean
     gitInitialized: boolean
     createdInitialCommit: boolean
@@ -126,6 +133,42 @@ export function parseEnvAllowedProjectRoots(raw = process.env.STARHIVE_ALLOWED_P
     .filter(item => item.length > 0 && isAbsolute(item))
 }
 
+/** 解析当前设备允许创建/注册托管项目的根目录白名单（去重、已归一化）。 */
+export function resolveAllowedProjectRoots(options: {
+  homeDir?: string
+  extraAllowedRoots?: readonly string[]
+} = {}): string[] {
+  const effectiveHome =
+    options.homeDir && options.homeDir.trim().length > 0 ? options.homeDir.trim() : homedir()
+  const realHome = tryRealpath(effectiveHome)
+  const out: string[] = []
+  const seen = new Set<string>()
+  const add = (candidate: string): void => {
+    const canon = tryRealpath(candidate)
+    if (isRootPath(canon)) return
+    const key = normalizeForCompare(canon)
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push(canon)
+  }
+  add(realHome)
+  const extra = options.extraAllowedRoots ?? parseEnvAllowedProjectRoots()
+  for (const candidate of extra) {
+    add(candidate)
+  }
+  return out
+}
+
+function findNearestExistingAncestor(target: string): string {
+  let cur = target
+  while (!existsSync(cur)) {
+    const parent = resolve(cur, '..')
+    if (parent === cur) break
+    cur = parent
+  }
+  return cur
+}
+
 /**
  * 校验 `register_project` 目标目录是否满足安全与白名单边界：
  * - 支持展开 `~/...`，拒绝相对路径、NUL/控制字符、`.`/`..` 穿越段；
@@ -157,21 +200,44 @@ export function validateRegisterProjectPath(
     return { ok: false, error: `项目路径必须为绝对路径或以 "~/" 开头：${trimmed}` }
   }
 
-  let stats
-  try {
-    stats = statSync(expanded)
-  } catch {
-    return { ok: false, error: `目标目录不存在或无法访问：${expanded}` }
-  }
-  if (!stats.isDirectory()) {
-    return { ok: false, error: `目标路径不是目录：${expanded}` }
-  }
-
+  let exists = false
   let realTarget: string
-  try {
-    realTarget = normalizeProjectPath(realpathSync(expanded))
-  } catch {
-    return { ok: false, error: `无法解析目标目录真实路径：${expanded}` }
+  if (existsSync(expanded)) {
+    let stats
+    try {
+      stats = statSync(expanded)
+    } catch {
+      return { ok: false, error: `目标目录无法访问：${expanded}` }
+    }
+    if (!stats.isDirectory()) {
+      return { ok: false, error: `目标路径不是目录：${expanded}` }
+    }
+    try {
+      realTarget = normalizeProjectPath(realpathSync(expanded))
+    } catch {
+      return { ok: false, error: `无法解析目标目录真实路径：${expanded}` }
+    }
+    exists = true
+  } else {
+    if (options.allowMissing !== true) {
+      return {
+        ok: false,
+        error: `目标目录不存在或无法访问：${expanded}（如需在工作区白名单内自动新建目录，请显式传入 createDir=true）`,
+      }
+    }
+    const resolved = resolve(expanded)
+    const ancestor = findNearestExistingAncestor(resolved)
+    if (!existsSync(ancestor)) {
+      return { ok: false, error: `无法解析目标路径的父目录：${resolved}` }
+    }
+    let realAncestor: string
+    try {
+      realAncestor = normalizeProjectPath(realpathSync(ancestor))
+    } catch {
+      return { ok: false, error: `无法解析目标父目录真实路径：${ancestor}` }
+    }
+    const tail = relative(ancestor, resolved)
+    realTarget = normalizeProjectPath(tail === '' ? realAncestor : resolve(realAncestor, tail))
   }
 
   if (isRootPath(realTarget)) {
@@ -183,21 +249,18 @@ export function validateRegisterProjectPath(
     return { ok: false, error: '拒绝注册：不允许直接注册用户主目录本身，请指定具体项目子目录' }
   }
 
-  const allowedRoots: string[] = []
-  if (!isRootPath(realHome)) {
-    allowedRoots.push(realHome)
-  }
-  const extra = options.extraAllowedRoots ?? parseEnvAllowedProjectRoots()
-  for (const candidate of extra) {
-    const canon = tryRealpath(candidate)
-    if (!isRootPath(canon)) allowedRoots.push(canon)
-  }
+  const allowedRoots = resolveAllowedProjectRoots({
+    homeDir: effectiveHome,
+    ...(options.extraAllowedRoots !== undefined
+      ? { extraAllowedRoots: options.extraAllowedRoots }
+      : {}),
+  })
 
   const inAllowedRoot = allowedRoots.some(root => isStrictSubpath(root, realTarget))
   if (!inAllowedRoot) {
     return {
       ok: false,
-      error: `拒绝注册：路径 "${realTarget}" 不在允许的工作区白名单内（仅允许当前用户主目录或已配置的允许根目录下的项目子目录）`,
+      error: `拒绝注册：路径 "${realTarget}" 不在允许的工作区白名单内（允许根目录：${allowedRoots.join(', ') || realHome}）`,
     }
   }
 
@@ -227,7 +290,7 @@ export function validateRegisterProjectPath(
     }
   }
 
-  return { ok: true, realPath: realTarget }
+  return { ok: true, realPath: realTarget, exists }
 }
 
 export function extractProjectDisplayName(store: HostAgentStore, projectPath: string): string {
@@ -330,12 +393,32 @@ export async function registerManagedProject(
     brokerRoot: deps.brokerRoot,
     ...(deps.homeDir !== undefined ? { homeDir: deps.homeDir } : {}),
     ...(deps.extraAllowedRoots !== undefined ? { extraAllowedRoots: deps.extraAllowedRoots } : {}),
+    allowMissing: input.createDir === true,
   })
   if (!validation.ok) {
     throw new Error(validation.error)
   }
 
   const realPath = validation.realPath
+  let createdDir = false
+  if (!validation.exists) {
+    mkdirSync(realPath, { recursive: true })
+    createdDir = true
+  }
+
+  const cleanName =
+    input.name !== undefined
+      ? safeSliceChars(input.name.replace(/[\r\n]+/g, ' ').trim(), 120)
+      : ''
+
+  const createdFiles =
+    input.scaffold === true
+      ? await writeBasicScaffold(realPath, {
+          ...(cleanName.length > 0 ? { title: cleanName } : {}),
+          ...(input.description !== undefined ? { description: input.description } : {}),
+        })
+      : []
+
   let gitInitialized = false
   let createdInitialCommit = false
   let branch: string | undefined
@@ -355,10 +438,6 @@ export async function registerManagedProject(
   const { project, changed } = deps.localProjects.add(realPath, nowIso)
 
   const projectScope = { kind: 'project' as const, projectPath: realPath }
-  const cleanName =
-    input.name !== undefined
-      ? safeSliceChars(input.name.replace(/[\r\n]+/g, ' ').trim(), 120)
-      : ''
 
   if (cleanName.length > 0) {
     deps.store.updateMeta(projectScope, nowIso, cur => ({
@@ -378,6 +457,8 @@ export async function registerManagedProject(
       name: cleanName.length > 0 ? cleanName : extractProjectDisplayName(deps.store, realPath),
       addedAt: project.addedAt,
       alreadyRegistered: !changed,
+      createdDir,
+      createdFiles,
       isGitRepo,
       gitInitialized,
       createdInitialCommit,

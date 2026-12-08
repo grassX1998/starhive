@@ -280,10 +280,17 @@ export async function executeHostTurn(
       projectMemories,
       archiveDigests: digests,
     })
+    const toolsBackend = deps.buildToolsBackend({
+      onTaskConfirmationTouched: (chatId, st) => touchedConfirmations.set(chatId, st),
+      onTaskArchived: chatId => archivedChats.add(chatId),
+      onTaskSent: chatId => wokenChats.add(chatId),
+    })
+    const deviceWorkspace = toolsBackend.getDeviceWorkspaceView?.()
     const boardText = renderLayer2LiveStateBoard({
       board,
       pendingProposals: deps.proposals.list(DEVICE_HOST_ID, 'pending') as HostProposal[],
       crons: deps.listCrons(scope),
+      ...(deviceWorkspace !== undefined ? { deviceWorkspace } : {}),
     })
     const { blocks: liveTailImages, missingNotes } = await loadHostImageBlocks(attachments)
     const replyInjection =
@@ -306,11 +313,7 @@ export async function executeHostTurn(
     const tools = buildHostControlTools(
       scope,
       deps.store,
-      deps.buildToolsBackend({
-        onTaskConfirmationTouched: (chatId, st) => touchedConfirmations.set(chatId, st),
-        onTaskArchived: chatId => archivedChats.add(chatId),
-        onTaskSent: chatId => wokenChats.add(chatId),
-      }),
+      toolsBackend,
       { ...(isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}) },
     )
     const exposedToolSchemas = tools

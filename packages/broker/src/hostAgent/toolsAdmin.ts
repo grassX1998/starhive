@@ -61,19 +61,31 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
     {
       name: 'register_project',
       description:
-        '将本机指定目录注册为 Starhive 托管项目（校验路径存在且满足工作区白名单安全边界，支持可选自定义 name 与 initGit 自动初始化仓库及初始提交，注册后立即生效并刷新状态板）。',
+        '将本机指定目录注册为 Starhive 托管项目（校验路径满足工作区白名单安全边界；支持 createDir=true 在白名单内安全新建不存在的目录、scaffold=true 非破坏性生成 README.md/.gitignore、initGit=true 自动初始化 Git 仓库及初始提交，注册后立即生效并刷新状态板）。',
       inputSchema: {
         type: 'object',
         required: ['projectPath'],
         properties: {
           projectPath: {
             type: 'string',
-            description: '本机项目绝对路径（或 ~/...），必须存在且位于允许的工作区目录内',
+            description: '本机项目绝对路径（或 ~/...），必须位于允许的工作区白名单子目录内',
           },
           name: { type: 'string', description: '可选自定义项目显示名称' },
+          createDir: {
+            type: 'boolean',
+            description: '可选：目录不存在时是否在白名单内自动创建（默认 false）',
+          },
           initGit: {
             type: 'boolean',
-            description: '可选：若目录尚非 Git 仓库或无初始 commit，自动初始化 Git 并创建初始空提交',
+            description: '可选：若目录尚非 Git 仓库或无初始 commit，自动初始化 Git 并创建初始提交',
+          },
+          scaffold: {
+            type: 'boolean',
+            description: '可选：是否生成基础 README.md 与 .gitignore（绝不覆盖已有文件，默认 false）',
+          },
+          description: {
+            type: 'string',
+            description: '可选：写入 README.md 的项目简介（配合 scaffold=true 使用）',
           },
         },
         additionalProperties: false,
@@ -88,14 +100,24 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
         if (projectPath === undefined) {
           return { text: '缺少必填参数 projectPath', isError: true }
         }
+        if (input.createDir !== undefined && typeof input.createDir !== 'boolean') {
+          return { text: '参数无效：createDir 必须为布尔值', isError: true }
+        }
         if (input.initGit !== undefined && typeof input.initGit !== 'boolean') {
           return { text: '参数无效：initGit 必须为布尔值', isError: true }
         }
+        if (input.scaffold !== undefined && typeof input.scaffold !== 'boolean') {
+          return { text: '参数无效：scaffold 必须为布尔值', isError: true }
+        }
         const name = asString(input.name)
+        const description = asString(input.description)
         const res = await backend.registerProject({
           projectPath,
           ...(name !== undefined ? { name } : {}),
+          ...(input.createDir !== undefined ? { createDir: input.createDir } : {}),
           ...(input.initGit !== undefined ? { initGit: input.initGit } : {}),
+          ...(input.scaffold !== undefined ? { scaffold: input.scaffold } : {}),
+          ...(description !== undefined ? { description } : {}),
         })
         return { text: JSON.stringify(res, null, 2) }
       },
