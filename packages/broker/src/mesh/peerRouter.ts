@@ -36,6 +36,7 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
   if (base < 5_000) return base
   switch (op) {
     case 'task.create':
+    case 'hostAgent.compress':
     case 'hostAgent.proposals.approve':
     case 'hostAgent.cron.runNow':
     case 'hostAgent.remote.taskCreate':
