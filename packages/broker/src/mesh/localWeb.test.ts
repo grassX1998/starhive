@@ -4,9 +4,10 @@ import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { silentLogger } from '../log.js'
+import type { BrokerDirectReleaseService } from '../releases/index.js'
 import { DEFAULT_TIMEOUTS } from '../rpc/clientTypes.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
 import { LocalWebService } from './localWeb.js'
@@ -25,6 +26,7 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
     root: string
     initialConfig?: { enabled?: boolean; bind?: 'loopback' | 'tailnet'; port?: number }
     persistedConfig?: { enabled: boolean; bind: 'loopback' | 'tailnet'; port: number }
+    directReleases?: BrokerDirectReleaseService
   }) {
     const webDir = join(opts.root, 'web')
     mkdirSync(webDir, { recursive: true })
@@ -83,6 +85,7 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
         lastSeenAt: new Date().toISOString(),
       }),
       ...(opts.initialConfig !== undefined ? { initialConfig: opts.initialConfig } : {}),
+      ...(opts.directReleases !== undefined ? { directReleases: opts.directReleases } : {}),
       logger: silentLogger,
     })
     cleanups.push(() => svc.close())
@@ -300,5 +303,68 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
     expect(svc.isRunning).toBe(true)
     expect(svc.activePort).toBe(initialPort)
     expect(svc.getConfig().config.port).toBe(initialPort)
+  })
+
+  it('only reconciles remote peer versions on onPeerInfoRefreshed, not on stale ws.open onDeviceChanged', () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-localweb-reconcile-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const reconcileDeviceVersion = vi.fn().mockReturnValue([])
+    const directReleases = {
+      reconcileDeviceVersion,
+      addSyncListener: () => () => undefined,
+      listUpdates: () => [],
+      getUpdateAvailable: () => undefined,
+    } as unknown as BrokerDirectReleaseService
+
+    const { svc, ws } = makeService({ root, directReleases })
+    const poolCallbacks = (
+      svc.peerPool as unknown as {
+        callbacks: {
+          onDeviceChanged: (summary: {
+            deviceId: string
+            hostname: string
+            os: 'linux'
+            arch: 'x64'
+            version: string
+            status: 'online'
+            lastSeenAt: string
+          }) => void
+          onPeerInfoRefreshed?: (summary: {
+            deviceId: string
+            hostname: string
+            os: 'linux'
+            arch: 'x64'
+            version: string
+            status: 'online'
+            lastSeenAt: string
+          }) => void
+        }
+      }
+    ).callbacks
+
+    const remoteStale = {
+      deviceId: 'remote-peer-1',
+      hostname: 'peer-1',
+      os: 'linux' as const,
+      arch: 'x64' as const,
+      version: '0.54.3',
+      status: 'online' as const,
+      lastSeenAt: new Date().toISOString(),
+    }
+    poolCallbacks.onDeviceChanged(remoteStale)
+    expect(reconcileDeviceVersion).not.toHaveBeenCalled()
+
+    const remoteRefreshed = { ...remoteStale, version: '0.55.0' }
+    poolCallbacks.onPeerInfoRefreshed?.(remoteRefreshed)
+    expect(reconcileDeviceVersion).toHaveBeenCalledTimes(1)
+    expect(reconcileDeviceVersion).toHaveBeenCalledWith('remote-peer-1', '0.55.0')
+
+    poolCallbacks.onDeviceChanged({
+      ...remoteStale,
+      deviceId: ws.deviceId,
+      version: '0.55.0',
+    })
+    expect(reconcileDeviceVersion).toHaveBeenCalledTimes(2)
+    expect(reconcileDeviceVersion).toHaveBeenLastCalledWith(ws.deviceId, '0.55.0')
   })
 })
