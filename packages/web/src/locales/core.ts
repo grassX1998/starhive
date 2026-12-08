@@ -307,10 +307,45 @@ export function updateTone(status: UpdateStatus): UpdateTone {
   return 'idle'
 }
 
+const STRICT_SEMVER_RE =
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/i
+
 function parseSemverCore(ver: string): [number, number, number] | null {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(ver.trim())
   if (m === null) return null
   return [Number(m[1]), Number(m[2]), Number(m[3])]
+}
+
+/** 严格 SemVer 2.0.0 大小比较：仅当 `candidate` 严格大于 `current` 且两者均合法时返回 `true`。 */
+export function isNewerSemver(candidate: string | undefined, current: string | undefined): boolean {
+  if (candidate === undefined || current === undefined) return false
+  const ma = STRICT_SEMVER_RE.exec(candidate.trim())
+  const mb = STRICT_SEMVER_RE.exec(current.trim())
+  if (ma === null || mb === null) return false
+  for (let i = 1; i <= 3; i += 1) {
+    const diff = Number(ma[i]) - Number(mb[i])
+    if (diff !== 0) return diff > 0
+  }
+  const preA = ma[4] ? ma[4].split('.') : []
+  const preB = mb[4] ? mb[4].split('.') : []
+  if (preA.length === 0 && preB.length === 0) return false
+  if (preA.length === 0) return true
+  if (preB.length === 0) return false
+  const len = Math.max(preA.length, preB.length)
+  for (let i = 0; i < len; i += 1) {
+    const ai = preA[i]
+    const bi = preB[i]
+    if (ai === undefined) return false
+    if (bi === undefined) return true
+    if (ai === bi) continue
+    const an = /^\d+$/.test(ai) ? Number(ai) : null
+    const bn = /^\d+$/.test(bi) ? Number(bi) : null
+    if (an !== null && bn !== null) return an > bn
+    if (an !== null) return false
+    if (bn !== null) return true
+    return ai > bi
+  }
+  return false
 }
 
 function isVersionAtLeast(current: string, target: string): boolean {

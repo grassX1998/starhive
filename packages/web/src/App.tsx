@@ -542,6 +542,7 @@ export function App(props: AppProps): ReactNode {
           deviceId={activeDeviceId} devices={ws.devices}
           projectPath={ws.active?.type === 'project' ? activePath : looseSession?.cwd}
           {...(desktopClientUpdate.isDesktop ? {
+            ...(desktopClientUpdate.appVersion !== undefined ? { desktopVersion: desktopClientUpdate.appVersion } : {}),
             desktopUpdate: desktopClientUpdate.updateState,
             onInstallDesktopUpdate: () => void desktopClientUpdate.installUpdate(),
           } : {})}
