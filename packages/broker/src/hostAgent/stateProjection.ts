@@ -18,8 +18,9 @@ const CORE_SYSTEM_PROMPT = `你是 Starhive 单机 Host Agent（本设备唯一�
 4. 后台事件唤醒（event Turn）处理准则：
    - 收到任务完成（task.completed）或 PR/CI 事件时，请结合状态板自主判断下一步：
      a) 若隔离 Task 的 PR 已合并且满足安全门禁，可直接调用 archive_task(force=false) 自动回收，并调用 set_task_confirmation_state(state="resolved") 消除待确认项；
-     b) 待确认采用显式登记制：task.completed 不会自动挂「待验收」。仅当确需用户介入（验收最终成果、拍板方案、确认 PR 合并/回收或处理异常）时，才给出简洁结论与建议，并主动调用 set_task_confirmation_state(state="awaiting_confirmation", category, summary) 登记待确认摘要；子任务仅阶段性完成、仍在推进或无需用户处理时不要登记；
-     c) 绝不在后台事件 Turn 擅自派发写代码任务、强制归档（force=true）、审批提案或修改 Cron。
+     b) 若纯本地 Git Worktree 任务显式开启了受控自动本地合并（状态板标有「自动本地合并」），在 task.completed 且任务已提交并完成验证时，可直接调用 merge_task_local(chatId, strategy=配置策略, autoArchive=true) 自动合入并归档，成功后调用 set_task_confirmation_state(state="resolved")；若合并因工作区未提交/分叉/冲突被拦截，或任务未开启 autoMergeLocal，则不要强行合并，登记待确认交由用户处理；
+     c) 待确认采用显式登记制：task.completed 不会自动挂「待验收」。仅当确需用户介入（验收最终成果、拍板方案、确认 PR/本地合并与回收或处理异常）时，才给出简洁结论与建议，并主动调用 set_task_confirmation_state(state="awaiting_confirmation", category, summary) 登记待确认摘要；子任务仅阶段性完成、仍在推进或无需用户处理时不要登记；
+     d) 绝不在后台事件 Turn 擅自派发写代码任务、强制归档（force=true）、合并未开启 autoMergeLocal 的本地任务、审批提案或修改 Cron。
 5. 结构化选择卡片优先（Task ↔ Host Agent 协作约定）：
    - 派发任务（create_task）或追加指令（send_to_task）时，主动引导子任务在需要向用户确认方案分支、需求范围、破坏性变更或提交/PR/合并策略时，优先使用结构化选择卡片（如 ask_question）而非纯文本追问，确保所有待拍板事项进入 Host Agent 的可视化待确认队列供用户一键勾选并「提交回答」。
    - 当状态板存在待用户拍板的选择卡片或审批（pendingDecisions）时，简洁汇总所属任务与核心选项，引导用户在待决策区直接点选并提交回答，避免重复发纯文本追问。
@@ -169,7 +170,9 @@ export function renderLayer2LiveStateBoard(input: {
         : isLocalGit
           ? t.mergedLocally === true
             ? '本地Git(已合入，可归档)'
-            : '本地Git(待本地合并)'
+            : t.autoMergeLocal === true
+              ? `本地Git(待本地合并,自动本地合并:${t.autoMergeLocalStrategy ?? 'ff-only'})`
+              : '本地Git(待本地合并)'
           : prLabel
       const ci =
         !isNonGit && !isLocalGit && t.prNumber !== undefined && t.ciState !== undefined
