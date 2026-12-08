@@ -130,13 +130,30 @@ describe('LocalControlServer Named Pipe token authentication', () => {
     expect(Date.now() - startedAt).toBeLessThan(1_000)
   })
 
-  it('workspace.exportMember over LocalControlServer mutates live WorkspaceRuntime so later writes do not drop the member', async () => {
+  it('workspace.exportMember over LocalControlServer mutates live WorkspaceRuntime and broadcasts ns1 delta to online peers', async () => {
     const root = mkdtempSync(join(tmpdir(), 'starhive-export-live-'))
     cleanups.push(() => rmSync(root, { recursive: true, force: true }))
     const { runtime } = WorkspaceRuntime.initRoot({
       root,
       label: 'root-node',
       webPassphrase: 'passphrase-strong-1234',
+    })
+    const sent: Array<{ peerId: string; type: string; hasNewMember: boolean }> = []
+    let directoryChanges = 0
+    runtime.addListeners({
+      onDirectoryChanged: () => {
+        directoryChanges += 1
+      },
+    })
+    runtime.attachTransport({
+      listOnlinePeers: () => ['peer-slave-1'],
+      send: (peerId, msg) => {
+        const hasNewMember =
+          msg.type === 'sync.delta' &&
+          Boolean(msg.delta.ns1?.members?.some(m => m.data.deviceId === 'dev-live-member'))
+        sent.push({ peerId, type: msg.type, hasNewMember })
+      },
+      disconnectPeer: () => {},
     })
     const outPath = join(root, 'member-bundle.json')
     const control = new LocalControlServer({
@@ -146,7 +163,7 @@ describe('LocalControlServer Named Pipe token authentication', () => {
           deviceId: runtime.deviceId,
           zeroHub: true,
           peerPort: 8445,
-          activePeers: 0,
+          activePeers: 1,
           directoryEpoch: 1,
           hasCert: true,
           hasTailnetAdmin: false,
@@ -165,6 +182,12 @@ describe('LocalControlServer Named Pipe token authentication', () => {
     )
     expect(res.deviceId).toBe('dev-live-member')
     expect(existsSync(outPath)).toBe(true)
+    expect(directoryChanges).toBeGreaterThanOrEqual(1)
+    expect(sent).toContainEqual({
+      peerId: 'peer-slave-1',
+      type: 'sync.delta',
+      hasNewMember: true,
+    })
 
     await runtime.putConfig('test.after_export', { ok: true })
     const reloaded = WorkspaceRuntime.load({ root })
