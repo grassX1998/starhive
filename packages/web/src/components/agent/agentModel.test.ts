@@ -453,7 +453,9 @@ describe('Agent 配置纯数据', () => {
     expect(agyPreview.text).toContain('AGY_ONLY_RULE')
     expect(agyPreview.text).not.toContain('starhive-plan')
     expect(agyPreview.text).toContain('starhive-cross-task')
-    expect(agyPreview.text).toContain('starhive-prompt-slimming')
+    expect(agyPreview.text).not.toContain('starhive-prompt-slimming')
+    expect(agyPreview.text).not.toContain('starhive-tailnet-ops')
+    expect(agyPreview.text).not.toContain('\n\n\n')
     expect(agyPreview.activeBuiltinCount).toBe(SYSTEM_SKILLS.length - 1)
 
     const { config: withCodexSub, id: codexId } = withNewPluginSubagent(

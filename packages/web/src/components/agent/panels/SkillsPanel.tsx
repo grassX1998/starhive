@@ -368,7 +368,10 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
                 ))}
               </select>
             </div>
-            <pre className="preview-box">{renderSystemSkillBrief(builtinSkill, briefPlugin)}</pre>
+            <pre className="preview-box">
+              {renderSystemSkillBrief(builtinSkill, briefPlugin) ||
+                '（按需静默挂载：不注入常驻指令，仅通过 SKILL.md 按需触发）'}
+            </pre>
 
             <div className="sect">
               基本信息
