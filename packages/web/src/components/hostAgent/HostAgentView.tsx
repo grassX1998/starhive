@@ -593,6 +593,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           ) : null}
           {preview.active !== undefined ? (
             <HostAgentFilePreviewModal
+              presentation="drawer"
               connection={conn}
               connectionOpen={props.connectionOpen}
               deviceId={props.deviceId}

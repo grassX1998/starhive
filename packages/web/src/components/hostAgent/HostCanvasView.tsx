@@ -106,6 +106,8 @@ export interface HostCanvasViewProps {
   onToggleCron: (jobId: string, enabled: boolean) => Promise<boolean>
   onDeleteCron: (jobId: string) => Promise<boolean>
   onRunCronNow: (jobId: string) => Promise<boolean>
+  /** 可选：非阻塞文件预览内嵌画布内容（activeTab === 'file' 时渲染）。 */
+  filePreviewSlot?: ReactNode
 }
 
 const ENGINES: readonly EngineName[] = ENGINE_NAMES
@@ -119,6 +121,7 @@ function viewTitleOf(
   if (tab === 'overview') return '态势总览'
   if (tab === 'memory') return '长期记忆 · memory.md'
   if (tab === 'crons') return '定时任务配置'
+  if (tab === 'file') return '文件预览'
   if (tab.startsWith('cron:')) {
     const id = tab.slice('cron:'.length)
     const j = jobs.find(item => item.id === id)
@@ -156,7 +159,13 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
   const pendingConfirmations = (props.confirmations ?? []).filter(c => c.state === 'pending')
   const enabledCrons = props.jobs.filter(j => j.enabled).length
 
+  const isEmbeddedFilePreview = props.activeTab === 'file' && props.filePreviewSlot !== undefined
+
   const renderContent = (): ReactNode => {
+    if (isEmbeddedFilePreview) {
+      return props.filePreviewSlot
+    }
+
     if (props.activeTab.startsWith('proposal:')) {
       const id = props.activeTab.slice('proposal:'.length)
       const prop = props.proposals.find(p => p.id === id)
@@ -558,7 +567,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
 
   return (
     <main className={styles.canvas} data-testid="host-canvas-view">
-      {props.activeTab !== 'overview' ? (
+      {props.activeTab !== 'overview' && !isEmbeddedFilePreview ? (
         <div className={styles.tabsBar} data-testid="host-canvas-nav-bar">
           <button
             type="button"
@@ -594,8 +603,9 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
       ) : null}
       <div
         className={
-          props.activeTab.startsWith('task:') &&
-          props.tasks.some(t => t.chatId === props.activeTab.slice('task:'.length))
+          isEmbeddedFilePreview ||
+          (props.activeTab.startsWith('task:') &&
+            props.tasks.some(t => t.chatId === props.activeTab.slice('task:'.length)))
             ? styles.canvasBodyFlush
             : styles.canvasBody
         }
