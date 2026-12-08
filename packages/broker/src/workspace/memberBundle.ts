@@ -54,9 +54,23 @@ export async function exportMemberBundleFromRuntime(
     label: string
     role: 'trusted' | 'untrusted'
     outPath: string
+    force?: boolean
     now?: () => number
   },
 ): Promise<{ workspaceId: string; deviceId: string; role: 'trusted' | 'untrusted'; outPath: string }> {
+  const ns1 = runtime.store.getNs1()
+  if (ns1.members[options.deviceId] !== undefined && ns1.revoked[options.deviceId] === undefined) {
+    if (options.deviceId === ns1.rootDeviceId) {
+      throw new Error(
+        `cannot export member bundle for root deviceId ${options.deviceId}; choose a new deviceId instead`,
+      )
+    }
+    if (options.force !== true) {
+      throw new Error(
+        `deviceId ${options.deviceId} already exists in workspace; choose a new deviceId or pass --force on the Root device to rotate its key`,
+      )
+    }
+  }
   const identity = generateDeviceIdentity(options.deviceId)
   await runtime.approveDevice({
     deviceId: identity.deviceId,
@@ -102,6 +116,7 @@ export async function exportMemberBundleFromRoot(options: {
   label: string
   role: 'trusted' | 'untrusted'
   outPath: string
+  force?: boolean
   now?: () => number
 }): Promise<{ workspaceId: string; deviceId: string; role: 'trusted' | 'untrusted'; outPath: string }> {
   const runtime = WorkspaceRuntime.load({ root: options.brokerRoot })

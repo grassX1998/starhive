@@ -55,5 +55,5 @@
   ```
 - **服务重启影响**：重启 `starhive-broker.service` 不影响会话（会话由 `starhive-tmux.service` 托管）；停止 `starhive-tmux.service` 会结束该设备的全部会话。
 - **排障访问**：访问内网或 Tailnet（`100.64.0.0/10`）地址时，若宿主机配置了代理环境变量，`curl` 必须加 `--noproxy '*'`。
-- **Zero-Hub 角色边界**：`root`（持 `root.key`，唯一可批/吊销 `trusted` 与推进 `ConfigEpoch`）、`trusted`（可写 NS2 配置、批/吊销 `untrusted`、调用管理面 RPC）、`untrusted`（只读 NS2，访问特权节点仅放行 7 个只读 op）。常用 CLI：`workspace {status,members,invite,revoke,export-member,apply-bundle}`。
+- **Zero-Hub 角色边界**：`root`（持 `root.key`，唯一可批/吊销 `trusted`、轮换既有成员公钥与推进 `ConfigEpoch`）、`trusted`（可写 NS2 配置、批/吊销 `untrusted`、调用管理面 RPC）、`untrusted`（只读 NS2，访问特权节点仅放行 7 个只读 op）。常用 CLI：`workspace {status,members,invite,revoke,export-member [--force],apply-bundle}`。
 - **定时任务（Cron）执行模型**：定时/事件触发任务统一按引擎默认可读写权限作为常规任务运行（项目级使用隔离 Worktree 或非 Git 主目录，设备级使用可写工作目录），支持 `task` / `proposal` / `report_only` 三种模式；触发后进入活跃任务列表，审批与 `ask_question` 交由 Host Agent 待决策区处理，执行结束后不强制自动归档回收。
