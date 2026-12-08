@@ -392,6 +392,7 @@ export async function dispatchBrokerControlAction(
         label,
         role,
         outPath,
+        ...(params.force === true ? { force: true } : {}),
       })
     }
   }

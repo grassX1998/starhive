@@ -330,4 +330,57 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
       /exceeded 4096 bytes/i,
     )
   })
+
+  it('signs ns1 member key rotation and privilege downgrade with WorkspaceRootKey so replicas converge', () => {
+    const { rootStore, trustedStore, untrustedId, trustedId } = setupCluster()
+    const rotatedWorkerId = generateDeviceIdentity(untrustedId.deviceId)
+
+    // Non-root Trusted cannot rotate an existing member's pubkey or downgrade a trusted member
+    expect(() =>
+      trustedStore.approveDevice({
+        deviceId: rotatedWorkerId.deviceId,
+        signPubKey: rotatedWorkerId.sign.pubKey,
+        boxPubKey: rotatedWorkerId.box.pubKey,
+        role: 'untrusted',
+        label: 'Rotated Worker',
+      }),
+    ).toThrow(/WorkspaceRootKey/)
+    expect(() =>
+      trustedStore.approveDevice({
+        deviceId: trustedId.deviceId,
+        signPubKey: trustedId.sign.pubKey,
+        boxPubKey: trustedId.box.pubKey,
+        role: 'untrusted',
+        label: 'Downgraded Trusted',
+      }),
+    ).toThrow(/WorkspaceRootKey/)
+
+    // Root rotating an existing untrusted member's pubkey signs with WorkspaceRootKey -> replica accepts
+    const { delta: rotateDelta } = rootStore.approveDevice({
+      deviceId: rotatedWorkerId.deviceId,
+      signPubKey: rotatedWorkerId.sign.pubKey,
+      boxPubKey: rotatedWorkerId.box.pubKey,
+      role: 'untrusted',
+      label: 'Rotated Worker',
+    })
+    const mergedRotate = trustedStore.mergeDelta(rotateDelta)
+    expect(mergedRotate.rejectedReasons).toEqual([])
+    expect(mergedRotate.hasChanges).toBe(true)
+    expect(trustedStore.getSnapshot().ns1.members[untrustedId.deviceId]?.data.signPubKey).toBe(
+      rotatedWorkerId.sign.pubKey,
+    )
+
+    // Root downgrading a trusted member to untrusted also signs with WorkspaceRootKey -> replica accepts
+    const { delta: downgradeDelta } = rootStore.approveDevice({
+      deviceId: trustedId.deviceId,
+      signPubKey: trustedId.sign.pubKey,
+      boxPubKey: trustedId.box.pubKey,
+      role: 'untrusted',
+      label: 'Downgraded Trusted',
+    })
+    const mergedDowngrade = trustedStore.mergeDelta(downgradeDelta)
+    expect(mergedDowngrade.rejectedReasons).toEqual([])
+    expect(mergedDowngrade.hasChanges).toBe(true)
+    expect(trustedStore.getSnapshot().ns1.members[trustedId.deviceId]?.data.role).toBe('untrusted')
+  })
 })

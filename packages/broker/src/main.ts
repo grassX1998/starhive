@@ -464,10 +464,9 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
         const target = command.workspaceTargetDeviceId ?? ''
         const rawOutPath = command.workspaceBundleFile ?? ''
         const opts = {
-          deviceId: target,
-          label: command.workspaceLabel ?? target,
-          role: command.workspaceRole ?? 'untrusted',
+          deviceId: target, label: command.workspaceLabel ?? target, role: command.workspaceRole ?? 'untrusted',
           outPath: rawOutPath !== '' ? resolve(rawOutPath) : '',
+          ...(command.workspaceForce === true ? { force: true } : {}),
         } as const
         let res: unknown
         try {
