@@ -12,7 +12,7 @@ import { parseArgs as parseReleaseArgs } from './build-release.mjs'
 import { parseDesktopBuildArgs } from './build-desktop.mjs'
 import { SIGNING_SECRET_ENV_KEYS, stripSigningEnv } from './lib/common.mjs'
 import { parseRelayArgs } from './net/args.mjs'
-import { HEADSCALE_SHA256, TAILSCALE_SHA256 } from './net/constants.mjs'
+import { HEADSCALE_SHA256, TAILSCALE_SHA256, TAILSCALE_VERSION } from './net/constants.mjs'
 import { downloadVerifiedFile, sshArgs, verifySha256Hex } from './net/exec.mjs'
 import {
   renderJoinScript,
@@ -157,6 +157,8 @@ describe('Batch 6 CI, release & net script hardening fixes', () => {
     })
     expect(renderedDryRun).toContain("<<'STARHIVE_ROUTE_PLIST'\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
     expect(renderedDryRun).not.toContain('      <?xml version="1.0"')
+    expect(renderedDryRun).toContain('sudo systemctl restart tailscaled.service')
+    expect(renderedDryRun).toContain(`PINNED_TAILSCALE_VERSION='${TAILSCALE_VERSION}'`)
   })
 
   it('P2-21: install scripts enforce strict version/filename validation & rollback, and workflows run Android + full Vitest', () => {
@@ -185,6 +187,12 @@ describe('Batch 6 CI, release & net script hardening fixes', () => {
     expect(winScript).toContain('Move-Item -LiteralPath $oldNode -Destination $DestNode')
     expect(winScript).toContain('Move-Item -LiteralPath $oldLauncherDir -Destination $launcherDir')
     expect(winScript).toContain('Move-Item -LiteralPath $oldReleaseDir -Destination $targetReleaseDir')
+    // PS 5.1 验签脚本须落盘 .cjs 避免双引号被剥离，计划任务主体须使用 WindowsIdentity，且钉扎 Tailscale 版本与 constants.mjs 一致
+    expect(winScript).not.toContain('& $NodeExe -e $verifyJs')
+    expect(winScript).toContain('process.argv.slice(2)')
+    expect(winScript).toContain('& $NodeExe $verifyScriptPath')
+    expect(winScript).toContain('[System.Security.Principal.WindowsIdentity]::GetCurrent().Name')
+    expect(winScript).toContain(`$ExpectedTailscaleVersion = "${TAILSCALE_VERSION}"`)
 
     const ciYml = readFileSync(join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8')
     expect(ciYml).toContain('android-test:')

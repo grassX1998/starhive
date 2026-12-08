@@ -2,7 +2,9 @@ import type {
   HostAgentPendingDecision,
   HostAgentReplyContext,
   HostAgentTaskConfirmation,
+  HostAgentTaskDigest,
   TaskConfirmationCategory,
+  TaskLocalMergeStrategy,
 } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
@@ -26,12 +28,18 @@ function normalizePath(p: string): string {
 export interface PendingConfirmationsStripProps {
   confirmations: readonly HostAgentTaskConfirmation[]
   decisions?: readonly HostAgentPendingDecision[]
+  tasks?: readonly HostAgentTaskDigest[]
   focusedProjectPath?: string | null
   disabled?: boolean
   onFocusDecision?: (decisionKey: string) => void
   onLocateReport: (seq: number) => void
   onQuickReply: (replyTo: HostAgentReplyContext) => void
   onDismiss: (chatId: string, targetDeviceId?: string) => void
+  onMergeLocalAndArchive?: (
+    chatId: string,
+    strategy?: TaskLocalMergeStrategy,
+    targetDeviceId?: string,
+  ) => Promise<void>
   onEnterTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
 }
 
@@ -42,6 +50,21 @@ export interface PendingConfirmationsStripProps {
  */
 export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps): ReactNode {
   const [expanded, setExpanded] = useState(false)
+  const [mergingChatId, setMergingChatId] = useState<string | null>(null)
+
+  const localMergeableByChat = useMemo(() => {
+    const map = new Map<string, HostAgentTaskDigest>()
+    for (const t of props.tasks ?? []) {
+      if (
+        t.vcsKind === 'git-local' &&
+        t.mergedLocally !== true &&
+        (t.workspaceMode === undefined || t.workspaceMode === 'worktree')
+      ) {
+        map.set(t.chatId, t)
+      }
+    }
+    return map
+  }, [props.tasks])
 
   const activeDecisions = useMemo(() => {
     const list = props.decisions ?? []
@@ -242,6 +265,8 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
           })}
           {items.map(item => {
             const projName = basename(item.taskRef.projectPath)
+            const mergeableTask = localMergeableByChat.get(item.taskRef.chatId)
+            const isMerging = mergingChatId === item.taskRef.chatId
             return (
               <div
                 key={item.id}
@@ -264,9 +289,33 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
                 </div>
                 <div className={styles.pendingRowSummary}>{item.summary}</div>
                 <div className={styles.pendingRowActs}>
+                  {mergeableTask !== undefined && props.onMergeLocalAndArchive !== undefined ? (
+                    <button
+                      type="button"
+                      className={`${styles.btn} ${styles.btnPrimary}`}
+                      data-testid={`host-pending-merge-local-${item.taskRef.chatId}`}
+                      disabled={props.disabled === true || mergingChatId !== null}
+                      onClick={() => {
+                        setMergingChatId(item.taskRef.chatId)
+                        void props
+                          .onMergeLocalAndArchive!(
+                            item.taskRef.chatId,
+                            mergeableTask.autoMergeLocalStrategy,
+                            item.taskRef.deviceId,
+                          )
+                          .finally(() => setMergingChatId(prev => (prev === item.taskRef.chatId ? null : prev)))
+                      }}
+                    >
+                      {isMerging ? '合并中…' : '合并并归档'}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
-                    className={`${styles.btn} ${styles.btnPrimary}`}
+                    className={
+                      mergeableTask !== undefined && props.onMergeLocalAndArchive !== undefined
+                        ? styles.btn
+                        : `${styles.btn} ${styles.btnPrimary}`
+                    }
                     disabled={props.disabled}
                     onClick={() => triggerQuickReply(item)}
                   >

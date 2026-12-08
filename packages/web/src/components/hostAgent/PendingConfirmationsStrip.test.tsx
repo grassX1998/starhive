@@ -1,5 +1,9 @@
-import type { HostAgentPendingDecision, HostAgentTaskConfirmation } from '@starhive/protocol'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type {
+  HostAgentPendingDecision,
+  HostAgentTaskConfirmation,
+  HostAgentTaskDigest,
+} from '@starhive/protocol'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PendingConfirmationsStrip } from './PendingConfirmationsStrip'
@@ -78,5 +82,50 @@ describe('PendingConfirmationsStrip「已阅」一键关闭', () => {
     expect(dismiss.disabled).toBe(true)
     fireEvent.click(dismiss)
     expect(props.onDismiss).not.toHaveBeenCalled()
+  })
+
+  it('纯本地 Git 未合并任务展开后展示「合并并归档」按钮，点击触发回调；非纯本地或已合并任务不展示', async () => {
+    const onMergeLocalAndArchive = vi.fn(async () => undefined)
+    const localTask: HostAgentTaskDigest = {
+      chatId: 'task-auth',
+      title: '修复鉴权超时',
+      engine: 'claude',
+      projectPath: '/workspace/starhive',
+      turnState: 'idle',
+      workspaceMode: 'worktree',
+      vcsKind: 'git-local',
+      autoMergeLocalStrategy: 'squash',
+      updatedAt: '2026-12-03T08:05:00.000Z',
+    }
+    renderStrip({
+      decisions: [],
+      tasks: [localTask],
+      onMergeLocalAndArchive,
+    })
+    fireEvent.click(screen.getByRole('button', { expanded: false }))
+    const mergeBtn = screen.getByTestId('host-pending-merge-local-task-auth')
+    expect(mergeBtn.textContent).toBe('合并并归档')
+    fireEvent.click(mergeBtn)
+    await waitFor(() => {
+      expect(onMergeLocalAndArchive).toHaveBeenCalledWith('task-auth', 'squash', undefined)
+    })
+
+    cleanup()
+    renderStrip({
+      decisions: [],
+      tasks: [{ ...localTask, mergedLocally: true }],
+      onMergeLocalAndArchive,
+    })
+    fireEvent.click(screen.getByRole('button', { expanded: false }))
+    expect(screen.queryByTestId('host-pending-merge-local-task-auth')).toBeNull()
+
+    cleanup()
+    renderStrip({
+      decisions: [],
+      tasks: [{ ...localTask, vcsKind: 'git-remote' }],
+      onMergeLocalAndArchive,
+    })
+    fireEvent.click(screen.getByRole('button', { expanded: false }))
+    expect(screen.queryByTestId('host-pending-merge-local-task-auth')).toBeNull()
   })
 })

@@ -403,16 +403,17 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
           )
         }
         if (entry.kind === 'error') {
-          const showRetry =
-            entry.seq === lastEntrySeq && !props.isRunning && props.onRetryFailedTurn !== undefined
+          const isLatest = entry.seq === lastEntrySeq && !props.isRunning
+          const blocked = entry.sideEffects === true
+          const showRetry = isLatest && !blocked && props.onRetryFailedTurn !== undefined
           return (
-            <div
-              key={entry.seq}
-              className={styles.msgError}
-              data-testid={`host-agent-error-${entry.seq}`}
-            >
+            <div key={entry.seq} className={styles.msgError} data-testid={`host-agent-error-${entry.seq}`}>
               <div className={styles.msgErrorBody}>{entry.message}</div>
-              {showRetry ? (
+              {isLatest && blocked ? (
+                <div className={styles.errorActions}>
+                  <span className={styles.errorHint}>本轮已执行过写操作工具，为避免重复执行不支持直接重试，请确认上方已执行结果后重新发送指令</span>
+                </div>
+              ) : showRetry ? (
                 <div className={styles.errorActions}>
                   <button
                     type="button"
@@ -422,9 +423,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
                   >
                     {props.retryingFailedTurn ? '重试中…' : '重试'}
                   </button>
-                  {props.retryFailedTurnError ? (
-                    <span className={styles.errorHint}>{props.retryFailedTurnError}</span>
-                  ) : null}
+                  {props.retryFailedTurnError ? <span className={styles.errorHint}>{props.retryFailedTurnError}</span> : null}
                 </div>
               ) : null}
             </div>

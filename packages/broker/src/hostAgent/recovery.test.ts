@@ -522,4 +522,110 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
     expect(mgr2.checkpoints.read(DEVICE_HOST_ID)).toBeNull()
     mgr2.stop()
   })
+
+  it('queues steer messages during mutation-locked recovery and restores full write tools for user turns', async () => {
+    const root = makeRoot()
+    const hostId = DEVICE_HOST_ID
+    const recoveryStarted = createDeferred<void>()
+    const allowRecoveryFinish = createDeferred<void>()
+    const seenToolsByTurn: string[][] = []
+    const seenPayloads: string[] = []
+
+    const mgr = createManager(root, async (_route, req) => {
+      seenToolsByTurn.push(req.tools.map(t => t.name))
+      const tail = req.messages[req.messages.length - 1]
+      seenPayloads.push(tail?.role === 'user' ? tail.content : '')
+      if (seenToolsByTurn.length === 1) {
+        recoveryStarted.resolve()
+        await allowRecoveryFinish.promise
+        return {
+          text: '重启前的任务已创建完毕。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 100, outputTokens: 20 },
+        }
+      }
+      return {
+        text: '已收到，可以立即触发定时任务或派发新任务。',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 110, outputTokens: 20 },
+      }
+    })
+
+    const meta = mgr.store.ensureMeta(DEVICE_HOST_SCOPE, '2026-05-01T00:00:00.000Z')
+    const userEntry = mgr.store.appendTranscriptEntry(meta, {
+      at: '2026-05-01T00:00:01.000Z',
+      kind: 'user',
+      text: '帮我新建任务',
+    })
+    mgr.checkpoints.setInterruptedTurn(
+      {
+        hostId,
+        scope: DEVICE_HOST_SCOPE,
+        origin: 'user',
+        currentSeq: userEntry.seq,
+        payloadText: '帮我新建任务',
+        startedAt: '2026-05-01T00:00:01.000Z',
+        interruptedAt: '2026-05-01T00:00:04.000Z',
+        reason: 'unexpected_exit',
+        stepsCompleted: 1,
+        partialText: '',
+        toolCalls: [
+          {
+            callId: 'call_prev_1',
+            name: 'create_task',
+            inputJson: '{"projectPath":"/workspace/demo","title":"t","prompt":"p"}',
+            outputText: '{"chatId":"task-1"}',
+          },
+        ],
+        hasExecutedMutation: true,
+        resumeAttempt: 0,
+      },
+      new Date().toISOString(),
+    )
+
+    const recoveryPromise = mgr.recoverPending()
+    await recoveryStarted.promise
+
+    // 恢复续跑锁定只读期间，用户发送 steer 指令必须降级排队，避免被注入只读循环
+    const sentDuringRecovery = await mgr.sendUserMessageWithDelivery(PROJECT_SCOPE, {
+      text: '帮我立刻触发巡检定时任务',
+      delivery: 'steer',
+      clientMessageId: 'steer-during-recovery',
+    })
+    expect(sentDuringRecovery.outcome).toBe('queued')
+    await expect(
+      mgr.dispatch('hostAgent.queueEdit', {
+        scope: PROJECT_SCOPE,
+        clientMessageId: 'steer-during-recovery',
+        version: 1,
+        op: 'steer',
+      }),
+    ).rejects.toThrow(/重启恢复收尾中暂不支持插话/)
+
+    allowRecoveryFinish.resolve()
+    await recoveryPromise
+
+    // 恢复轮结束后，排队的用户消息自动出队执行，且恢复完整读写工具集
+    await vi.waitFor(() => {
+      expect(seenToolsByTurn).toHaveLength(2)
+    })
+    expect(seenToolsByTurn[0]).not.toContain('create_task')
+    expect(seenToolsByTurn[0]).not.toContain('run_cron_now')
+    expect(seenToolsByTurn[0]).toContain('list_tasks')
+
+    expect(seenPayloads[1]).toContain('帮我立刻触发巡检定时任务')
+    expect(seenToolsByTurn[1]).toContain('create_task')
+    expect(seenToolsByTurn[1]).toContain('run_cron_now')
+    expect(seenToolsByTurn[1]).toContain('upsert_cron')
+
+    // 恢复完成后的后续正常用户指令同样挂载完整写操作工具
+    const nextRes = await mgr.sendUserMessageAndWait(PROJECT_SCOPE, '再帮我派发一个修复任务')
+    expect(nextRes.ok).toBe(true)
+    expect(seenToolsByTurn).toHaveLength(3)
+    expect(seenToolsByTurn[2]).toContain('create_task')
+    expect(seenToolsByTurn[2]).toContain('run_cron_now')
+    mgr.stop()
+  })
 })

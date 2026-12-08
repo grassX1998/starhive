@@ -26,6 +26,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# 与 scripts/net/constants.mjs 中的 TAILSCALE_VERSION 保持一致，避免跨版本 WireGuard 握手不兼容
+$ExpectedTailscaleVersion = "1.104.4"
+
 $Root = $Root.TrimEnd('\', '/')
 if ([string]::IsNullOrWhiteSpace($Root)) {
   throw "Invalid -Root directory"
@@ -71,7 +74,7 @@ function Verify-SignedArtifact(
   $verifyJs = @'
 const crypto = require("node:crypto");
 const fs = require("node:fs");
-const [tgzPath, manifestPath, sigPath, pubKeyPath, expectedName, expectedPlatform] = process.argv.slice(1);
+const [tgzPath, manifestPath, sigPath, pubKeyPath, expectedName, expectedPlatform] = process.argv.slice(2);
 const manifestBytes = fs.readFileSync(manifestPath);
 const sig = Buffer.from(fs.readFileSync(sigPath, "utf8").trim(), "base64");
 const pubKey = fs.readFileSync(pubKeyPath, "utf8");
@@ -95,9 +98,43 @@ if (actualHash !== manifest.sha256) {
 }
 console.log("VERIFIED:" + manifest.name + ":" + manifest.version + ":" + manifest.platform);
 '@
-  & $NodeExe -e $verifyJs $TgzPath $ManifestPath $SigPath $PubKeyPath $ExpectedName $ExpectedPlatform
-  if ($LASTEXITCODE -ne 0) {
-    throw "Artifact signature/manifest verification failed for $TgzPath (exit $LASTEXITCODE)"
+  # Windows PowerShell 5.1 向原生进程传参时会剥离内联字符串中的双引号，改为落盘临时 .cjs 脚本执行。
+  $verifyScriptPath = Join-Path ([System.IO.Path]::GetTempPath()) ("starhive-verify-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".cjs")
+  try {
+    Write-Utf8NoBom $verifyScriptPath $verifyJs
+    & $NodeExe $verifyScriptPath $TgzPath $ManifestPath $SigPath $PubKeyPath $ExpectedName $ExpectedPlatform
+    if ($LASTEXITCODE -ne 0) {
+      throw "Artifact signature/manifest verification failed for $TgzPath (exit $LASTEXITCODE)"
+    }
+  } finally {
+    if (Test-Path -LiteralPath $verifyScriptPath) {
+      Remove-Item -LiteralPath $verifyScriptPath -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
+function Check-TailscaleVersionCompatibility {
+  $tsExe = $null
+  $tsCmd = Get-Command tailscale -ErrorAction SilentlyContinue
+  if ($null -ne $tsCmd) {
+    $tsExe = $tsCmd.Source
+  } elseif ($env:ProgramFiles) {
+    $defaultTs = Join-Path $env:ProgramFiles "Tailscale\tailscale.exe"
+    if (Test-Path -LiteralPath $defaultTs) { $tsExe = $defaultTs }
+  }
+  if (-not $tsExe) { return }
+  try {
+    $verLine = (& $tsExe version 2>$null | Select-Object -First 1)
+    if ($verLine -and ($verLine -match '(\d+\.\d+\.\d+)')) {
+      $actualVer = $Matches[1]
+      if ($actualVer -ne $ExpectedTailscaleVersion) {
+        Write-Warn "Detected Tailscale $actualVer, which differs from this Starhive release's pinned version $ExpectedTailscaleVersion. Mixed versions (e.g. 1.106.x post-quantum hybrid WireGuard handshake vs 1.104.4) cause data-plane packet drops (Received invalid initiation message). Install the pinned MSI: https://pkgs.tailscale.com/stable/tailscale-setup-$ExpectedTailscaleVersion-amd64.msi"
+      } else {
+        Write-Info "Tailscale version $actualVer matches pinned cluster baseline $ExpectedTailscaleVersion."
+      }
+    }
+  } catch {
+    # 探测失败不阻断安装
   }
 }
 
@@ -403,7 +440,11 @@ try {
   Write-Utf8NoBom (Join-Path $stateDir "current-release.txt") "releases/$verDirName`n"
 
   # 6. 幂等注册两个当前用户登录自启计划任务（无需管理员权限，继承用户环境变量与 Agent 登录态）
-  $userId = if ($env:USERDOMAIN) { "$($env:USERDOMAIN)\$($env:USERNAME)" } else { $env:USERNAME }
+  # OpenSSH 登录 Microsoft 账号场景下 $env:USERDOMAIN 可能为 WORKGROUP 导致 0x80070534，优先使用 WindowsIdentity 解析。
+  $userId = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+  if ([string]::IsNullOrWhiteSpace($userId)) {
+    $userId = if ($env:USERDOMAIN) { "$($env:USERDOMAIN)\$($env:USERNAME)" } else { $env:USERNAME }
+  }
   $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
@@ -437,6 +478,7 @@ try {
     Start-ScheduledTask -TaskName $brokerTaskName
     Write-Info "Started Starhive Windows Hub node (existing pty-host sessions preserved)."
   }
+  Check-TailscaleVersionCompatibility
 } finally {
   if (Test-Path -LiteralPath $tmpDir) {
     Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue

@@ -35,10 +35,12 @@ import {
   type ScmFetchStatusInput,
   type ScmPollStatusInput,
   type ScmProviderAdapter,
+  type ScmUpdatePrInput,
 } from './providerShared.js'
 
 export type { AutoMergeAttemptResult, MergePrResult } from './providerShared.js'
 export type GitHubCreatePrInput = ScmCreatePrInput
+export type GitHubUpdatePrInput = ScmUpdatePrInput
 export type GitHubFetchStatusInput = ScmFetchStatusInput
 export type GitHubPollStatusInput = ScmPollStatusInput
 export type GitHubAdapter = ScmProviderAdapter
@@ -146,7 +148,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
   async function request(
     account: ScmAccountSummary,
     token: string,
-    method: 'GET' | 'POST' | 'PUT',
+    method: 'GET' | 'POST' | 'PATCH' | 'PUT',
     path: string,
     proxyEnv?: Readonly<Record<string, string | undefined>>,
     body?: unknown,
@@ -242,6 +244,32 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     )
     if (res.status < 200 || res.status >= 300 || typeof res.json !== 'object' || res.json === null) {
       throw mapScmHttpError('GitHub', '仓库', res, input.token, '创建 GitHub Pull Request 失败')
+    }
+    return mapGitHubPr(res.json as Record<string, unknown>)
+  }
+
+  async function updatePr(
+    input: GitHubUpdatePrInput,
+  ): Promise<{ pr: TaskPrInfo; headSha?: string; nodeId?: string }> {
+    const payload: Record<string, string> = {}
+    if (input.title !== undefined) payload.title = input.title
+    if (input.body !== undefined) payload.body = input.body
+    const res = await request(
+      input.account,
+      input.token,
+      'PATCH',
+      `/repos/${encodeOwnerRepo(input.ownerRepo)}/pulls/${input.prNumber}`,
+      input.proxyEnv,
+      payload,
+    )
+    if (res.status < 200 || res.status >= 300 || typeof res.json !== 'object' || res.json === null) {
+      throw mapScmHttpError(
+        'GitHub',
+        'Pull Request',
+        res,
+        input.token,
+        '更新 GitHub Pull Request 失败',
+      )
     }
     return mapGitHubPr(res.json as Record<string, unknown>)
   }
@@ -576,6 +604,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
   return {
     testAccount,
     createPr,
+    updatePr,
     fetchBranchRemoteStatus,
     pollBranchRemoteStatus,
     enableAutoMerge,

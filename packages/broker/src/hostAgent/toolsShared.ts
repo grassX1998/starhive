@@ -52,6 +52,8 @@ export interface HostToolsBackend {
     baseRef?: string
     workspaceMode?: TaskCreateWorkspaceMode
     allowSharedInplace?: boolean
+    autoMergeLocal?: boolean
+    autoMergeLocalStrategy?: TaskLocalMergeStrategy
     idempotencyKey?: string
   }): Promise<{
     deviceId?: string
@@ -66,6 +68,7 @@ export interface HostToolsBackend {
     scope: HostAgentScope
     strategy?: TaskLocalMergeStrategy
     autoArchive?: boolean
+    origin?: 'user' | 'event'
   }): Promise<Record<string, unknown>>
   sendToTask(input: {
     deviceId?: string

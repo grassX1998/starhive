@@ -173,6 +173,12 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       if (res.archived === true) {
         deps.confirmations.resolve(input.chatId, deps.now().toISOString())
         deps.onTaskArchived?.(input.chatId)
+        deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
+          at: deps.now().toISOString(),
+          kind: 'task',
+          refId: input.chatId,
+          line: `已本地合并并归档任务 ${input.chatId}`,
+        })
       }
       return res
     },

@@ -53,6 +53,10 @@ export const chatTaskWorkspaceSchema = z
     sharedInplace: z.boolean().optional(),
     /** 纯本地 Git 通过 `task.mergeLocal` 合入基准分支的时间戳。 */
     mergedLocallyAt: timestampSchema.optional(),
+    /** 纯本地 Git Worktree 任务是否开启受控自动本地合并（由后台 event Turn 执行）。 */
+    autoMergeLocal: z.boolean().optional(),
+    /** 受控自动本地合并的策略（默认 ff-only）。 */
+    autoMergeLocalStrategy: taskLocalMergeStrategySchema.optional(),
     /** copy 隔离模式回写主目录的时间戳。 */
     appliedCopyAt: timestampSchema.optional(),
     /** 归档清理完成时间戳。 */

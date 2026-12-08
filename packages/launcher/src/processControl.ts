@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { execFileSync, type StdioOptions } from 'node:child_process'
+import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
 export interface ChildIdentity {
@@ -252,6 +252,43 @@ export function matchesWindowsChildCommandLine(cmdline: string, root: string): b
     fromIndex = idx + 1
   }
   return false
+}
+
+/**
+ * 为 launcher 子进程准备 stdio 配置：
+ * - POSIX（systemd / launchd）：保持 `['ignore', 'inherit', 'inherit', 'ipc']` 由宿主服务管理器接管日志；
+ * - Windows（计划任务无控制台句柄）：`detached: true` + `inherit` 会导致 `main.mjs` 启动即退出 1，
+ *   改为追加写入 `<root>/state/broker.log`，打开失败时安全降级为 `'ignore'`。
+ */
+export function openChildStdio(
+  root: string,
+  onError?: (error: unknown) => void,
+): { stdio: StdioOptions; close: () => void } {
+  if (!isWindowsProcessModel()) {
+    return { stdio: ['ignore', 'inherit', 'inherit', 'ipc'], close: () => {} }
+  }
+  const statePath = path.join(path.resolve(root), 'state')
+  let fd: number | null = null
+  try {
+    mkdirSync(statePath, { recursive: true })
+    fd = openSync(path.join(statePath, 'broker.log'), 'a')
+    return {
+      stdio: ['ignore', fd, fd, 'ipc'],
+      close: () => {
+        if (fd === null) return
+        const toClose = fd
+        fd = null
+        try {
+          closeSync(toClose)
+        } catch {
+          // ignore
+        }
+      },
+    }
+  } catch (error) {
+    onError?.(error)
+    return { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], close: () => {} }
+  }
 }
 
 /** Best effort: check the stale pid really belongs to this root's main.mjs. */

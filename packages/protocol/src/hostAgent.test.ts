@@ -260,16 +260,22 @@ describe('hostAgent.v1 protocol', () => {
       ciState: 'running',
       deliveryPhase: 'watching',
       autoMerge: true,
+      autoMergeLocal: true,
+      autoMergeLocalStrategy: 'squash',
       updatedAt: '2026-12-04T06:00:00.000Z',
     })
     expect(digestV2.runningSubagents).toBe(2)
     expect(digestV2.autoMerge).toBe(true)
+    expect(digestV2.autoMergeLocal).toBe(true)
+    expect(digestV2.autoMergeLocalStrategy).toBe('squash')
 
     const strippedDigest = projectHostAgentTaskDigestWithoutV2(digestV2)
     expect('runningSubagents' in strippedDigest).toBe(false)
     expect('runningBgTasks' in strippedDigest).toBe(false)
     expect('prDraft' in strippedDigest).toBe(false)
     expect('autoMerge' in strippedDigest).toBe(false)
+    expect('autoMergeLocal' in strippedDigest).toBe(false)
+    expect('autoMergeLocalStrategy' in strippedDigest).toBe(false)
     expect(strippedDigest.prNumber).toBe(88)
     expect(strippedDigest.deliveryPhase).toBe('watching')
     // 无 v2 字段时原样返回避免冗余拷贝

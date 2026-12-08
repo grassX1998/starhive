@@ -5,7 +5,7 @@ import type { HostAgentModelSelection } from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
-import { errorMessageOf, isPermanentErrorMessage, isTransientErrorMessage } from '../shared/retry.js'
+import { errorMessageOf, isPermanentErrorMessage, isTransientError } from '../shared/retry.js'
 import type { HostTurnOrigin } from './types.js'
 
 /** Host Agent 轮次级兜底：整轮共享最多 2 次自动重试，退避 1.5s → 4s。 */
@@ -32,7 +32,7 @@ export function isRetryableHostTurnError(error: unknown): boolean {
     return !isPermanentErrorMessage(message)
   }
   if (MODEL_SYNC_FLAKY_PATTERN.test(message) && !isPermanentErrorMessage(message)) return true
-  return isTransientErrorMessage(message)
+  return isTransientError(error)
 }
 
 type RouteResolver = (

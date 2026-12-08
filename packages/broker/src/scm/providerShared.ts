@@ -26,6 +26,16 @@ export interface ScmCreatePrInput {
   proxyEnv?: Readonly<Record<string, string | undefined>>
 }
 
+export interface ScmUpdatePrInput {
+  account: ScmAccountSummary
+  token: string
+  ownerRepo: string
+  prNumber: number
+  title?: string
+  body?: string
+  proxyEnv?: Readonly<Record<string, string | undefined>>
+}
+
 export interface ScmFetchStatusInput {
   account: ScmAccountSummary
   token: string
@@ -65,6 +75,7 @@ export interface ScmProviderAdapter {
     proxyEnv?: Readonly<Record<string, string | undefined>>
   }): Promise<ScmAccountTestResponse>
   createPr(input: ScmCreatePrInput): Promise<{ pr: TaskPrInfo; headSha?: string; nodeId?: string }>
+  updatePr(input: ScmUpdatePrInput): Promise<{ pr: TaskPrInfo; headSha?: string; nodeId?: string }>
   fetchBranchRemoteStatus(input: ScmFetchStatusInput): Promise<TaskRemoteStatus>
   pollBranchRemoteStatus(input: ScmPollStatusInput): Promise<ScmPollResult>
   enableAutoMerge(input: {

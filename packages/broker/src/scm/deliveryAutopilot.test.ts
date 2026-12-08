@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { execFile, spawn } from 'node:child_process'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -125,6 +125,10 @@ function makeMockScm(overrides: Partial<ScmManager> = {}): ScmManager {
     projectPut: vi.fn(),
     prCreate: vi.fn(async () => ({
       pr: makeRemoteStatus().pr!,
+      remoteStatus: makeRemoteStatus(),
+    })),
+    prUpdate: vi.fn(async input => ({
+      pr: { ...makeRemoteStatus().pr!, ...(input.title !== undefined ? { title: input.title } : {}) },
       remoteStatus: makeRemoteStatus(),
     })),
     resolveGitAuth: vi.fn(async () => null),
@@ -408,6 +412,57 @@ describe('DeliveryAutopilot & TaskBridge', () => {
       const prJson = JSON.parse(prOut.stdout) as { pr: { number: number }; delivery: { phase: string } }
       expect(prJson.pr.number).toBe(18)
       expect(prJson.delivery.phase).toBe('watching')
+
+      const bodyFile = join(root, 'pr-body.md')
+      await writeFile(bodyFile, '## 摘要\n- 支持 `pr update --body-file`\n', 'utf8')
+      const updOut = await execFileAsync(
+        cli,
+        ['pr', 'update', '--title', 'feat: updated title', '--body-file', bodyFile, '--auto-merge', 'off'],
+        { env },
+      )
+      const updJson = JSON.parse(updOut.stdout) as {
+        pr: { number: number; title: string }
+        delivery: { policy: { autoMerge: boolean } }
+      }
+      expect(updJson.pr.title).toBe('feat: updated title')
+      expect(updJson.delivery.policy.autoMerge).toBe(false)
+      expect(scm.prUpdate).toHaveBeenCalledWith({
+        chatId,
+        title: 'feat: updated title',
+        body: '## 摘要\n- 支持 `pr update --body-file`\n',
+      })
+
+      // 支持 --body-file - 从 stdin 读取多行正文
+      const stdinOut = await new Promise<string>((resolvePromise, rejectPromise) => {
+        const child = spawn(cli, ['pr', 'update', '--body-file', '-'], { env })
+        let stdout = ''
+        let stderr = ''
+        child.stdout.on('data', chunk => {
+          stdout += String(chunk)
+        })
+        child.stderr.on('data', chunk => {
+          stderr += String(chunk)
+        })
+        child.on('error', rejectPromise)
+        child.on('close', code => {
+          if (code === 0) resolvePromise(stdout)
+          else rejectPromise(new Error(stderr || `exit ${code}`))
+        })
+        child.stdin.end('## Stdin Body\nline 2')
+      })
+      expect(JSON.parse(stdinOut).pr.number).toBe(18)
+      expect(scm.prUpdate).toHaveBeenLastCalledWith({
+        chatId,
+        body: '## Stdin Body\nline 2',
+      })
+
+      await expect(
+        execFileAsync(cli, ['pr', 'update', '--body', 'a', '--body-file', bodyFile], { env }),
+      ).rejects.toThrow(/不能同时使用/)
+      await expect(execFileAsync(cli, ['pr', 'update'], { env })).rejects.toThrow(/至少需要指定一个更新参数/)
+      await expect(execFileAsync(cli, ['pr', 'update', '--title', '   '], { env })).rejects.toThrow(
+        /--title 不能为空/,
+      )
 
       const pauseOut = await execFileAsync(cli, ['pause', '--reason', '需要人工确认业务冲突'], { env })
       expect(JSON.parse(pauseOut.stdout).delivery.phase).toBe('paused')
