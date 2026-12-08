@@ -17,7 +17,7 @@ import {
 
 import type { ApiClient } from '../../api/client'
 import type { GatewayInfoResponse } from '../../api/types'
-import { relativeTime, updateHeadline } from '../../copy'
+import { isUpdateStaleForDevice, relativeTime, updateHeadline } from '../../copy'
 import { Icon } from '../../icons'
 import { Button, StatusDot } from '../../ui'
 import { humanError } from '../../lib/errors'
@@ -425,7 +425,8 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
 
       <div className="grp">
         {props.devices.map(device => {
-          const update = props.updates.find(item => item.target === device.deviceId)
+          const rawUpdate = props.updates.find(item => item.target === device.deviceId)
+          const update = isUpdateStaleForDevice(rawUpdate, device.version) ? undefined : rawUpdate
           const running =
             update !== undefined && (update.status === 'pending' || update.status === 'running')
           const available = running ? undefined : props.availableVersionFor(device)

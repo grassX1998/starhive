@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { BrokerEvtBody, UpdatePhase, UpdateRecord } from '@starhive/protocol'
 
 import type { AutoUpdateGuardStore } from './autoUpdateState.js'
+import { isNewerVersion } from './githubApi.js'
 
 /**
  * 直连热更新记录状态机：
@@ -72,8 +73,12 @@ export class DirectUpdateTracker {
     const next: UpdateRecord = {
       ...existing,
       status,
-      ...(detail !== undefined ? { detail } : {}),
       ...(terminal ? { finishedAt: nowDate.toISOString() } : {}),
+    }
+    if (detail !== undefined) {
+      next.detail = detail
+    } else if (status === 'succeeded') {
+      delete next.detail
     }
     this.updates.set(updateId, next)
     if (terminal) {
@@ -131,20 +136,25 @@ export class DirectUpdateTracker {
   }
 
   /**
-   * 当设备重连或刷新 `/peer/info` 上报当前版本时，自动结算进行中的更新记录：
-   * - 上报版本等于目标版本 → `succeeded`；
-   * - 已进入 `switching` 阶段但重启后仍为旧版本 → `rolled_back` 并写入防循环跳过表。
+   * 当设备重连或刷新 `/peer/info` 上报当前版本时，自动结算进行中或残留异常态的更新记录：
+   * - 上报版本已达到或超过目标版本 → `succeeded`（同时清理旧失败 detail）；
+   * - 进行中且已进入 `switching` 阶段但重启后仍为旧版本 → `rolled_back` 并写入防循环跳过表。
    */
   reconcileDeviceVersion(deviceId: string, reportedVersion: string): UpdateRecord[] {
     this.guard.clearIfReached(deviceId, reportedVersion)
     const settled: UpdateRecord[] = []
     for (const [updateId, record] of this.updates) {
-      if (record.target !== deviceId || record.status !== 'running') continue
-      if (reportedVersion === record.to) {
+      if (record.target !== deviceId || record.status === 'succeeded') continue
+      const reachedTarget =
+        reportedVersion === record.to ||
+        (record.from !== record.to && isNewerVersion(reportedVersion, record.to))
+      const inProgress = record.status === 'running' || record.status === 'pending'
+      if (reachedTarget && (inProgress || reportedVersion !== record.from)) {
         const done = this.updateRecordStatus(updateId, 'succeeded')
         if (done !== undefined) settled.push(done)
         continue
       }
+      if (record.status !== 'running') continue
       const meta = this.updateMeta.get(updateId)
       if (
         meta?.phase === 'switching' &&
