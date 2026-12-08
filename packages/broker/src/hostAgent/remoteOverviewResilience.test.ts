@@ -455,4 +455,10 @@ describe('HostAgent remote overview & overlay resilience', () => {
     expect(defaultTimeoutForMeshOp('hostAgent.list')).toBeGreaterThanOrEqual(20_000)
     expect(defaultTimeoutForMeshOp('hostAgent.remote.board')).toBeGreaterThanOrEqual(20_000)
   })
+
+  it('gives hostAgent.compress a long mesh timeout to cover LLM summarization and turn lock queueing', () => {
+    expect(defaultTimeoutForMeshOp('hostAgent.compress')).toBe(180_000)
+    expect(defaultTimeoutForMeshOp('hostAgent.compress', 240_000)).toBe(240_000)
+    expect(defaultTimeoutForMeshOp('hostAgent.compress', 2_000)).toBe(2_000)
+  })
 })
