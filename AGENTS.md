@@ -9,6 +9,8 @@
 - **本地开发**：`pnpm dev` 启动纯 Zero-Hub 本地 Web（`http://127.0.0.1:18080` + 内嵌 `:18081`，tmux socket `starhive2-dev`，状态目录 `.tmp/dev`）。
 - **提交前验证**：运行 `pnpm verify`（依次执行 `check:privacy`、`check:cycles`、`check:workflows`、`typecheck`、`lint` 与 `test`）；大改动前可运行 `pnpm check:diff` 自检体量与测试占比。
 - **UI 变更强制 Playwright 端到端验证**：凡涉及 UI 的 feature 开发或 bugfix（`packages/web`、`apps/desktop`、`apps/android` 及直接影响页面交互/展示的 `broker`/`web-server` 改动），提交前除单元/集成测试外，必须在隔离的本地 `broker` + `web` 实例上通过 Playwright 在真实浏览器中完成交互路径与视觉/状态校验（含截图核查），严禁仅凭单测通过就判定修复完成。
+- **用户侧能力与内置 Skill 同步契约**：新增或变更开放给用户/Agent 的控制面接口、CLI 子命令、安全门禁或运维配置（Tailnet/ACL、Zero-Hub Role、AgentConfig/SkillSources、Cron/只读白名单、Task/Subtask 编排），必须同步更新对应内置 Skill（`packages/protocol/src/systemSkills/`）与 `docs/ops.md` 索引。
+- **内置 Skill 编写与瘦身规范**：遵循 `starhive-prompt-slimming`——低频/领域运维类 Skill 默认零常驻 Brief（`renderBrief: () => ''`），单 Skill 正文 `≤ 120 行`、仅保留接口契约与安全红线（细则下沉 `docs/`），且涉及高危变更必须先通过原生问题卡（如 `ask_question`）让用户确认。
 
 ## 变更体量与反过度工程约束
 
@@ -23,4 +25,6 @@
 - **tmux 隔离**：生产使用 `-L starhive2`（`starhive-tmux.service` 托管），开发使用 `starhive2-dev`，测试使用唯一 socket 名，绝不触碰用户默认 tmux server。重启 `starhive-broker.service` 不影响会话；停止 `starhive-tmux.service` 会结束该设备全部会话。
 - **Tailnet 直连**：访问内网或 Tailnet（`100.64.0.0/10`）地址时，若宿主机配置了代理环境变量，`curl` 必须加 `--noproxy '*'`。
 - **DERP 配置**：修改 Headscale 的 `derp.yaml` 一律通过 `scripts/install-net.mjs`（键名全小写，IP 自签证书带 `certname: sha256-raw:<DER sha256>`）。
+- **Zero-Hub Role 与 `<root>/state` 隔离**：`untrusted` 节点严禁写 NS2 配置或调用管理面 RPC；`<root>/state/` 为文件 API 禁区，任何接口或工具不得透出凭据与密钥文件。
+- **Headscale ACL 与 Cron 只读护栏**：ACL 变更须在 `policy.mode=database` 下经 `validate`/`simulate` 校验且不得破坏系统基线（`tag:starhive-admin` 防自锁、`tag:starhive-relay` 仅 `icmp`）；Cron `agy` 只读巡检严格遵循 `deny > ask > allow` 与不可绕过的 `readonlyCommandGuard` 写命令拦截，严禁放宽宽泛通配符。
 - **零秘密泄露**：密钥（管理员令牌、deviceSecret、CA 与 release 私钥、Headscale API key、恢复短语、个人主机名/内网 IP）严禁入库、严禁回显。

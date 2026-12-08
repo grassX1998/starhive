@@ -9,9 +9,15 @@ import {
   DEFAULT_AGY_MODEL_LABEL,
   ENGINE_NAMES,
   MANAGED_AGENT_PLUGINS,
+  STARHIVE_AGENT_CRON_CONFIG_SKILL,
+  STARHIVE_AGENT_CRON_CONFIG_SKILL_ID,
+  STARHIVE_NODE_GOVERNANCE_SKILL,
+  STARHIVE_NODE_GOVERNANCE_SKILL_ID,
   STARHIVE_PLAN_SKILL,
   STARHIVE_PROMPT_SLIMMING_SKILL,
   STARHIVE_PROMPT_SLIMMING_SKILL_ID,
+  STARHIVE_TAILNET_OPS_SKILL,
+  STARHIVE_TAILNET_OPS_SKILL_ID,
   STARHIVE_TASK_DELIVERY_SKILL,
   SYSTEM_AGENT_PLUGINS,
   SYSTEM_SKILLS,
@@ -153,11 +159,18 @@ describe('systemSkills pluginized rendering', () => {
     expect(agyDelivery).toContain('`ask_question`')
 
     expect(getSystemSkill(STARHIVE_PROMPT_SLIMMING_SKILL_ID)).toBe(STARHIVE_PROMPT_SLIMMING_SKILL)
-    for (const engine of ENGINE_NAMES) {
-      const brief = renderSystemSkillBrief(STARHIVE_PROMPT_SLIMMING_SKILL, engine)
-      expect(brief).toContain('内置 skill：`starhive-prompt-slimming`')
-      expect(brief).toContain('全量盘点')
-      expect(brief).toContain('消融验证门禁')
+    const onDemandSkills = [
+      STARHIVE_PROMPT_SLIMMING_SKILL,
+      STARHIVE_TAILNET_OPS_SKILL,
+      STARHIVE_NODE_GOVERNANCE_SKILL,
+      STARHIVE_AGENT_CRON_CONFIG_SKILL,
+    ]
+    for (const skill of onDemandSkills) {
+      expect(getSystemSkill(skill.id)).toBe(skill)
+      expect(skill.body.trim().split('\n').length).toBeLessThanOrEqual(120)
+      for (const engine of ENGINE_NAMES) {
+        expect(renderSystemSkillBrief(skill, engine)).toBe('')
+      }
     }
     const inlinePlugin = {
       ...getAgentPlugin('claude'),
@@ -166,13 +179,18 @@ describe('systemSkills pluginized rendering', () => {
         referenceSkillFile: false,
       },
     }
-    const inlineSlimming = renderSystemSkillBrief(STARHIVE_PROMPT_SLIMMING_SKILL, inlinePlugin)
-    expect(inlineSlimming).toContain('内置 `starhive-prompt-slimming`')
-    expect(inlineSlimming).toContain('四类归因')
+    expect(renderSystemSkillBrief(STARHIVE_PROMPT_SLIMMING_SKILL, inlinePlugin)).toBe('')
 
     const fp = systemSkillsFingerprintData()
     expect(fp).toHaveLength(SYSTEM_SKILLS.length)
-    expect(fp.some(item => item.id === STARHIVE_PROMPT_SLIMMING_SKILL_ID)).toBe(true)
+    for (const id of [
+      STARHIVE_PROMPT_SLIMMING_SKILL_ID,
+      STARHIVE_TAILNET_OPS_SKILL_ID,
+      STARHIVE_NODE_GOVERNANCE_SKILL_ID,
+      STARHIVE_AGENT_CRON_CONFIG_SKILL_ID,
+    ]) {
+      expect(fp.some(item => item.id === id)).toBe(true)
+    }
     expect(Object.keys(fp[0]!.briefs).sort()).toEqual([...ENGINE_NAMES].sort())
   })
 })

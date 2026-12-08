@@ -576,8 +576,12 @@ describe('render OpenCode config', () => {
     expect(claudeFiles.get('skills/starhive-prompt-slimming/SKILL.md')).toContain(
       'name: "starhive-prompt-slimming"',
     )
+    expect(claudeFiles.get('skills/starhive-tailnet-ops/SKILL.md')).toContain(
+      'name: "starhive-tailnet-ops"',
+    )
     expect(claudeFiles.get('CLAUDE.md')).toContain('STARHIVE_PLAN_DIR')
-    expect(claudeFiles.get('CLAUDE.md')).toContain('starhive-prompt-slimming')
+    expect(claudeFiles.get('CLAUDE.md')).not.toContain('starhive-prompt-slimming')
+    expect(claudeFiles.get('CLAUDE.md')).not.toContain('starhive-tailnet-ops')
 
     const codexFiles = fileMap(
       renderCodex({ ...baseCtx, configDir: '/root/agent-config/12/codex' }).files,
@@ -586,8 +590,11 @@ describe('render OpenCode config', () => {
     expect(codexFiles.get('skills/starhive-prompt-slimming/SKILL.md')).toContain(
       'name: "starhive-prompt-slimming"',
     )
+    expect(codexFiles.get('skills/starhive-node-governance/SKILL.md')).toContain(
+      'name: "starhive-node-governance"',
+    )
     expect(codexFiles.get('instructions.md')).toContain('STARHIVE_PLAN_DIR')
-    expect(codexFiles.get('instructions.md')).toContain('starhive-prompt-slimming')
+    expect(codexFiles.get('instructions.md')).not.toContain('starhive-prompt-slimming')
 
     const opencodeDir = '/root/agent-config/12/opencode'
     const opencodeFiles = fileMap(
@@ -597,8 +604,11 @@ describe('render OpenCode config', () => {
     expect(opencodeFiles.get('skills/starhive-prompt-slimming/SKILL.md')).toContain(
       'name: "starhive-prompt-slimming"',
     )
+    expect(opencodeFiles.get('skills/starhive-agent-cron-config/SKILL.md')).toContain(
+      'name: "starhive-agent-cron-config"',
+    )
     expect(opencodeFiles.get('AGENTS.md')).toContain('STARHIVE_PLAN_DIR')
-    expect(opencodeFiles.get('AGENTS.md')).toContain('starhive-prompt-slimming')
+    expect(opencodeFiles.get('AGENTS.md')).not.toContain('starhive-prompt-slimming')
     const opencodeJson = JSON.parse(opencodeFiles.get('opencode.json') ?? '{}') as {
       skills?: { paths: string[] }
     }
@@ -606,7 +616,8 @@ describe('render OpenCode config', () => {
 
     const agyInstructions = renderSystemInstructions(emptySkillsConfig, new Map())
     expect(agyInstructions).toContain('starhive-plan')
-    expect(agyInstructions).toContain('starhive-prompt-slimming')
+    expect(agyInstructions).not.toContain('starhive-prompt-slimming')
+    expect(agyInstructions).not.toContain('starhive-tailnet-ops')
     expect(agyInstructions).toContain('brain/<conversation-id>/')
   })
 

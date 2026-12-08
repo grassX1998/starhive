@@ -1248,9 +1248,8 @@ describe('AgentConfigView', () => {
 
     fireEvent.click(slimmingBtn)
     expect(await screen.findByDisplayValue('starhive-prompt-slimming')).toBeDisabled()
-    expect(document.querySelector('.preview-box')?.textContent ?? '').toContain(
-      'starhive-prompt-slimming',
-    )
+    expect(document.querySelector('.preview-box')?.textContent ?? '').toContain('按需静默挂载')
+    expect(await screen.findByRole('button', { name: /starhive-tailnet-ops/ })).toBeInTheDocument()
   })
 
   it('Antigravity 排在第一位，且可在按设备运行状态表格中一键开关每台机器启用的 Agent', async () => {
