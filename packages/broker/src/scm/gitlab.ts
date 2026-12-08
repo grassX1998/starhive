@@ -34,9 +34,11 @@ import {
   type ScmFetchStatusInput,
   type ScmPollStatusInput,
   type ScmProviderAdapter,
+  type ScmUpdatePrInput,
 } from './providerShared.js'
 
 export type GitLabCreateMrInput = ScmCreatePrInput
+export type GitLabUpdateMrInput = ScmUpdatePrInput
 export type GitLabFetchStatusInput = ScmFetchStatusInput
 export type GitLabPollStatusInput = ScmPollStatusInput
 export type GitLabAdapter = ScmProviderAdapter
@@ -241,6 +243,33 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     )
     if (res.status < 200 || res.status >= 300 || typeof res.json !== 'object' || res.json === null) {
       throw mapScmHttpError('GitLab', '项目', res, input.token, '创建 GitLab Merge Request 失败')
+    }
+    return mapGitLabMr(res.json as Record<string, unknown>, input.account.host)
+  }
+
+  async function updatePr(
+    input: GitLabUpdateMrInput,
+  ): Promise<{ pr: TaskPrInfo; headSha?: string }> {
+    const projectId = encodeURIComponent(input.ownerRepo)
+    const payload: Record<string, string> = {}
+    if (input.title !== undefined) payload.title = input.title
+    if (input.body !== undefined) payload.description = input.body
+    const res = await request(
+      input.account,
+      input.token,
+      'PUT',
+      `/projects/${projectId}/merge_requests/${input.prNumber}`,
+      input.proxyEnv,
+      payload,
+    )
+    if (res.status < 200 || res.status >= 300 || typeof res.json !== 'object' || res.json === null) {
+      throw mapScmHttpError(
+        'GitLab',
+        'Merge Request',
+        res,
+        input.token,
+        '更新 GitLab Merge Request 失败',
+      )
     }
     return mapGitLabMr(res.json as Record<string, unknown>, input.account.host)
   }
@@ -494,6 +523,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
   return {
     testAccount,
     createPr,
+    updatePr,
     fetchBranchRemoteStatus,
     pollBranchRemoteStatus,
     enableAutoMerge,
