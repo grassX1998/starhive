@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -15,8 +15,8 @@ import { computeNextRunAt, parseCronExpression } from './parser.js'
 import { CronScheduler } from './scheduler.js'
 import {
   buildScoutPrompt,
+  defaultModeForEngine,
   extractProposalsFromText,
-  readOnlyModeForEngine,
   runScoutSubtask,
 } from './scoutRunner.js'
 import { CronStore } from './store.js'
@@ -169,17 +169,18 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
         },
       ],
     })
-    expect(prompt).toContain('严禁修改任何代码')
+    expect(prompt).toContain('常规可读写任务权限')
+    expect(prompt).not.toContain('严禁修改任何代码')
     expect(prompt).toContain('refactor:old')
     expect(prompt).toContain('严禁自动合并 PR')
   })
 
-  it('always archives temporary scout Worktree even when scout fails or aborts', async () => {
+  it('interrupts without force-archiving worktree when scheduled task aborts', async () => {
     const root = makeRoot()
     const ops: Array<{ op: string; body: unknown }> = []
     const fakeChat = makeFakeChat(async (op, body) => {
       ops.push({ op, body })
-      if (op === 'task.create') return { chatId: 'scout-temp-1' }
+      if (op === 'task.create') return { chatId: 'cron-task-1' }
       return { ok: true }
     })
     const ctrl = new AbortController()
@@ -198,21 +199,18 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
 
     expect(res.aborted).toBe(true)
     expect(res.timedOut).toBe(false)
-    expect(
-      ops.some(
-        item =>
-          item.op === 'task.archive' &&
-          (item.body as { chatId?: string; force?: boolean }).chatId === 'scout-temp-1' &&
-          (item.body as { force?: boolean }).force === true,
-      ),
-    ).toBe(true)
+    const createBody = ops.find(item => item.op === 'task.create')?.body as Record<string, unknown>
+    expect(createBody?.readonly).toBeUndefined()
+    expect(createBody?.mode).toBe('bypassPermissions')
+    expect(ops.some(item => item.op === 'chat.interrupt')).toBe(true)
+    expect(ops.some(item => item.op === 'task.archive')).toBe(false)
   })
 
-  it('enforces read-only mode per engine and isolates device-scope scout away from $HOME', async () => {
-    expect(readOnlyModeForEngine('codex')).toBe('read-only')
-    expect(readOnlyModeForEngine('claude')).toBe('plan')
-    expect(readOnlyModeForEngine('opencode')).toBe('plan')
-    expect(readOnlyModeForEngine('agy')).toBe('plan')
+  it('uses default read-write mode per engine and writable homeDir for device-scope scheduled task', async () => {
+    expect(defaultModeForEngine('codex')).toBe('full-access')
+    expect(defaultModeForEngine('claude')).toBe('bypassPermissions')
+    expect(defaultModeForEngine('opencode')).toBe('build')
+    expect(defaultModeForEngine('agy')).toBe('bypassPermissions')
 
     const samplePrompt = buildScoutPrompt({
       job: makeCronJob({
@@ -230,7 +228,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     const ops: Array<{ op: string; body: Record<string, unknown> }> = []
     const fakeChat = makeFakeChat(async (op, body) => {
       ops.push({ op, body: (body ?? {}) as Record<string, unknown> })
-      if (op === 'chat.create') return { chatId: 'scoutdev0001' }
+      if (op === 'chat.create') return { chatId: 'crondev00001' }
       return { ok: true }
     })
 
@@ -241,7 +239,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       job: makeCronJob({
         id: 'cron-dev',
         scope: { kind: 'device' },
-        name: '设备巡检',
+        name: '设备定时任务',
         action: { mode: 'report_only', engine: 'codex', promptTemplate: '检查系统健康' },
       }),
       gate: { pass: true, reason: 'ok' },
@@ -253,14 +251,14 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     })
 
     const createCall = ops.find(o => o.op === 'chat.create')
-    expect(createCall?.body.mode).toBe('read-only')
-    expect(createCall?.body.cwd).not.toBe(homedir())
-    expect(existsSync(String(createCall?.body.cwd))).toBe(false)
+    expect(createCall?.body.mode).toBe('full-access')
+    expect(createCall?.body.cwd).toBe(homedir())
+    expect(createCall?.body.title).toBe('[定时任务] 设备定时任务')
   })
 
-  it('does not exit early without assistant reply, and immediately rejects & aborts on approval_req', async () => {
+  it('waits for pending approval_req/questions without auto-rejecting and completes once answered', async () => {
     const root = makeRoot()
-    const scoutChatId = 'scoutpoll001'
+    const taskChatId = 'cronpoll0001'
     const ops: Array<{ op: string; body: Record<string, unknown> }> = []
     let sendCalled = false
 
@@ -272,16 +270,29 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
           message: { role: 'user', text: 'prompt', at: '2026-12-02T00:00:00.000Z' },
         },
       },
-      { seq: 2, event: { type: 'mode', mode: 'plan' } },
+      { seq: 2, event: { type: 'mode', mode: 'bypassPermissions' } },
     ]
     const fakeChat = makeFakeChat(async (op, body) => {
       ops.push({ op, body: (body ?? {}) as Record<string, unknown> })
-      if (op === 'task.create') return { chatId: scoutChatId }
+      if (op === 'task.create') return { chatId: taskChatId }
       if (op === 'chat.send') {
         sendCalled = true
-        writeFakeChatFiles(root, scoutChatId, baseEvents)
+        writeFakeChatFiles(root, taskChatId, [
+          ...baseEvents,
+          {
+            seq: 3,
+            event: {
+              type: 'approval_req',
+              requestId: 'abcd1234-1',
+              kind: 'command',
+              tool: 'bash',
+              summary: 'pnpm test',
+              choices: ['once', 'reject'],
+            },
+          },
+        ])
         setTimeout(() => {
-          writeFakeChatFiles(root, scoutChatId, [
+          writeFakeChatFiles(root, taskChatId, [
             ...baseEvents,
             {
               seq: 3,
@@ -290,36 +301,58 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
                 requestId: 'abcd1234-1',
                 kind: 'command',
                 tool: 'bash',
-                summary: 'rm -rf /',
+                summary: 'pnpm test',
                 choices: ['once', 'reject'],
               },
             },
+            {
+              seq: 4,
+              event: {
+                type: 'approval_res',
+                requestId: 'abcd1234-1',
+                status: 'decided',
+                decision: 'once',
+                by: 'user',
+              },
+            },
+            {
+              seq: 5,
+              event: {
+                type: 'message',
+                message: {
+                  role: 'assistant',
+                  text: '定时任务已完成并提交修复。',
+                  at: '2026-12-02T00:00:02.000Z',
+                },
+              },
+            },
           ])
-        }, 40)
+        }, 50)
       }
       return { ok: true }
     })
 
-    await expect(
-      runScoutSubtask({
-        brokerRoot: root,
-        job: makeCronJob({
-          id: 'cron-block',
-          scope: { kind: 'project', projectPath: '/workspace/app' },
-          name: '审批阻塞测试',
-          guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 10_000 },
-        }),
-        gate: { pass: true, reason: 'ok' },
-        memory: '',
-        dismissed: [],
-        chat: fakeChat,
-        pollIntervalMs: 15,
+    const res = await runScoutSubtask({
+      brokerRoot: root,
+      job: makeCronJob({
+        id: 'cron-wait-approval',
+        scope: { kind: 'project', projectPath: '/workspace/app' },
+        name: '可交互定时任务',
+        action: { mode: 'task', engine: 'claude', promptTemplate: '运行测试并修复' },
+        guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 10_000 },
       }),
-    ).rejects.toThrow(/审批阻塞/)
+      gate: { pass: true, reason: 'ok' },
+      memory: '',
+      dismissed: [],
+      chat: fakeChat,
+      pollIntervalMs: 15,
+    })
 
     expect(sendCalled).toBe(true)
-    expect(ops.find(o => o.op === 'chat.approve')?.body.decision).toBe('reject')
-    expect(ops.some(o => o.op === 'task.archive')).toBe(true)
+    expect(res.timedOut).toBe(false)
+    expect(res.summary).toContain('定时任务已完成')
+    expect(ops.some(o => o.op === 'chat.approve')).toBe(false)
+    expect(ops.some(o => o.op === 'task.archive')).toBe(false)
   })
 
   it('extracts final assistant reply and proposals when scout finishes right at timeout boundary', async () => {
@@ -371,7 +404,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     expect(res.proposals[0]?.fingerprint).toBe('fp-bound-1')
   })
 
-  it('aborts runCronGate subprocess on AbortSignal, rejects unsafe gate.command, and retains failed orphan scout cleanup records', async () => {
+  it('aborts runCronGate subprocess on AbortSignal, rejects unsafe gate.command, and executes task mode as completed', async () => {
     const root = makeRoot()
     const store = new CronStore(root, p => p === '/workspace/app')
 
@@ -419,31 +452,31 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     expect(gateRes.reason).toContain('中止')
     expect(Date.now() - startMs).toBeLessThan(3_000)
 
-    store.addActiveScout({
-      chatId: 'orphan123456',
-      jobId: 'cron-1',
-      scope: { kind: 'project', projectPath: '/workspace/app' },
-      startedAt: '2026-12-02T00:00:00.000Z',
-    })
-    let shouldFailArchive = true
-    const fakeChat = makeFakeChat(async op => {
-      if (op === 'task.archive' && shouldFailArchive) throw new Error('git worktree busy')
-      return { ok: true }
-    })
     const scheduler = new CronScheduler({
       brokerRoot: root,
-      getChat: () => fakeChat,
+      getChat: () => null,
       getHostAgent: () => null,
+      gateImpl: async () => ({ pass: true, reason: 'ok' }),
+      scoutImpl: async () => ({
+        scoutChatId: 'task-run-1',
+        summary: '已完成依赖升级并跑通测试',
+        proposals: [],
+        timedOut: false,
+        aborted: false,
+      }),
     })
-    scheduler.start()
-    await new Promise(resolve => setTimeout(resolve, 40))
-    expect(scheduler.store.listActiveScouts().map(s => s.chatId)).toEqual(['orphan123456'])
-    await scheduler.stop()
-
-    shouldFailArchive = false
-    scheduler.start()
-    await new Promise(resolve => setTimeout(resolve, 40))
-    expect(scheduler.store.listActiveScouts()).toEqual([])
+    const taskJob = scheduler.upsert({
+      name: '依赖自动升级',
+      scope: { kind: 'device' },
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 4 * * *' },
+      gate: {},
+      action: { mode: 'task', engine: 'agy', promptTemplate: '升级依赖并验证' },
+    })
+    const taskRec = await scheduler.executeJob(taskJob, 'manual')
+    expect(taskRec.status).toBe('completed')
+    expect(taskRec.scoutChatId).toBe('task-run-1')
+    expect(scheduler.isInternalScoutChat('task-run-1')).toBe(false)
     await scheduler.stop()
   })
 

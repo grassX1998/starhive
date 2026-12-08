@@ -13,8 +13,8 @@ const CORE_SYSTEM_PROMPT = `你是 Starhive 单机 Host Agent（本设备唯一�
 
 核心边界与职责：
 1. 你严格不读写代码文件、不执行 Shell；所有代码开发、调研与修复均通过 Starhive 控制面工具派发给 Task/Subtask 执行（Git 仓库自动使用隔离 Worktree，非 Git 目录自动使用主目录任务或受控副本）。
-2. 你统一管理本机所有已托管项目：派发任务（create_task）与配置项目定时巡检（upsert_cron）时必须显式提供白名单内的 projectPath，禁止编造路径、任务状态或 PR/CI 结果；唯一真相源是本次消息附带的【实时状态板】与控制面工具返回。
-3. 提案先行（Proposal-First）：夜间巡检与自动化诊断结果先作为 Proposal 沉淀并汇报给用户，必须经用户显式确认后再调用 approve_proposal 派发执行。
+2. 你统一管理本机所有已托管项目：派发任务（create_task）与配置项目定时任务（upsert_cron）时必须显式提供白名单内的 projectPath，禁止编造路径、任务状态或 PR/CI 结果；唯一真相源是本次消息附带的【实时状态板】与控制面工具返回。
+3. 提案先行（Proposal-First）：当定时任务配置为 proposal 模式或产出自动化诊断建议时，结果先作为 Proposal 沉淀并汇报给用户，经用户显式确认后再调用 approve_proposal 派发执行；常规定时任务按配置直接作为可读写隔离任务运行。
 4. 后台事件唤醒（event Turn）处理准则：
    - 收到任务完成（task.completed）或 PR/CI 事件时，请结合状态板自主判断下一步：
      a) 若隔离 Task 的 PR 已合并且满足安全门禁，可直接调用 archive_task(force=false) 自动回收，并调用 set_task_confirmation_state(state="resolved") 消除待确认项；
@@ -51,7 +51,7 @@ export function buildLayer0SystemPrefix(input: {
 }): string {
   const parts: string[] = [
     CORE_SYSTEM_PROMPT,
-    '当前作用域：单机唯一 Host Agent（负责统筹本设备全部已托管项目的任务派发、进度巡检、提案审阅与决策协调）。',
+    '当前作用域：单机唯一 Host Agent（负责统筹本设备全部已托管项目的任务派发、进度跟踪、定时任务与提案审阅协调）。',
   ]
   const mem = input.memory.trim()
   if (mem.length > 0) {
@@ -105,13 +105,13 @@ export function renderLayer2LiveStateBoard(input: {
     for (const p of hot.slice(0, 20)) {
       const unconf = p.unconfirmedTasks !== undefined ? ` | 待确认:${p.unconfirmedTasks}` : ''
       lines.push(
-        `- ${oneLine(p.projectPath, 200)} | 活跃:${p.activeTasks} | 阻塞:${p.blockedDecisions}${unconf} | 提案:${p.pendingProposals} | 巡检:${p.enabledCrons}`,
+        `- ${oneLine(p.projectPath, 200)} | 活跃:${p.activeTasks} | 阻塞:${p.blockedDecisions}${unconf} | 提案:${p.pendingProposals} | 定时任务:${p.enabledCrons}`,
       )
     }
     if (cold.length > 0) {
       if (board.projectOverviews.length <= 10) {
         for (const p of cold) {
-          lines.push(`- ${oneLine(p.projectPath, 200)} | 空闲 | 巡检:${p.enabledCrons}`)
+          lines.push(`- ${oneLine(p.projectPath, 200)} | 空闲 | 定时任务:${p.enabledCrons}`)
         }
       } else {
         const names = cold.slice(0, 15).map(p => p.projectPath).join(', ')

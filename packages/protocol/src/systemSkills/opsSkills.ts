@@ -104,10 +104,10 @@ export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
   id: STARHIVE_AGENT_CRON_CONFIG_SKILL_ID,
   name: STARHIVE_AGENT_CRON_CONFIG_SKILL_ID,
   description:
-    '配置或排查 Starhive Agent 引擎/模型、Skills 订阅源、MCP、定时巡检（Cron）及 agy 只读巡检权限白名单（settings.json permissions.allow）时使用。',
-  body: `# starhive-agent-cron-config — Agent 引擎、Skills 与 Cron 巡检配置规范
+    '配置或排查 Starhive Agent 引擎/模型、Skills 订阅源、MCP 及定时任务（Cron）策略时使用。',
+  body: `# starhive-agent-cron-config — Agent 引擎、Skills 与定时任务（Cron）配置规范
 
-用于排查或调整默认引擎与 Provider/模型、Skills Git 订阅源、MCP 凭据、定时巡检（Cron）策略，以及 \`agy\` 只读巡检命令被拒问题。
+用于排查或调整默认引擎与 Provider/模型、Skills Git 订阅源、MCP 凭据以及定时任务（Cron）执行策略。
 
 ## 1. 引擎、AgentConfig 与渲染边界
 
@@ -124,19 +124,13 @@ export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
   - \`scope\`：\`{ kind: 'project', projectPath }\` 或 \`{ kind: 'device' }\`
   - \`trigger\`：\`schedule\`（5 段 cron + 可选 IANA \`timezone\`）或 \`event\`（\`git_push\` / \`ci_failed\` / \`task_merged\`）
   - \`gate\`（零 Token 预检）：\`requireGitChangesSinceLastRun\` / \`requireDirChangesSinceLastRun\` / 预检 \`command\`
-  - \`action.mode\`：\`proposal\`（默认，只读巡检产出 \`json-proposals\`，经用户确认后 \`approve_proposal\` 才派发写任务）vs \`report_only\`（仅汇报摘要）
-  - \`guardrails\`：单 Job 互斥、全局并发默认 2、\`maxConsecutiveFailures\`（默认 2）触发自动熔断暂停、硬超时默认 15 分钟。
+  - \`action.mode\`：\`task\`（按常规可读写 Task 直接执行）、\`proposal\`（默认，执行并按需产出 \`json-proposals\` 提案待确认）或 \`report_only\`（执行并汇报摘要）
+  - **执行形态与生命周期**：所有模式均按引擎默认可读写权限运行（\`claude/agy: bypassPermissions\`、\`codex: full-access\`、\`opencode: build\`）；项目级走标准隔离 Worktree（非 Git 走主目录），设备级走可写工作目录；触发后作为常规活跃任务展示，审批与 \`ask_question\` 自然进入 Host Agent 待决策区，执行完成后不强制自动归档回收。
+  - \`guardrails\`：单 Job 互斥、全局并发默认 2、\`maxConsecutiveFailures\`（默认 2）触发自动熔断暂停、硬超时默认 15 分钟（超时仅中断轮次，不强制销毁 Worktree）。
 
-## 3. \`agy\` 只读巡检权限与 \`settings.json\` 排障
+## 3. 安全红线
 
-Cron 巡检强制只读模式（\`codex: read-only\`，\`claude/opencode/agy: plan\`）。当 \`agy\` 巡检中 \`run_command\` 或 \`read_file\` 被拒绝时，按以下顺序排查：
-1. **写工具/写参数硬拦截（不可绕过）**：\`write_file\`/\`edit_file\` 等写工具，以及输出重定向（\`>\`/\`>>\`）、后台符 \`&\`、脚本解释器（\`python\`/\`node\` 等）、\`git\`/\`gh\`/\`curl\`/\`sed -i\`/\`find -exec\` 等写操作均被 \`readonlyCommandGuard\` 硬拦截。
-2. **权限评估优先级**：解析 \`~/.gemini/antigravity-cli/settings.json\` 的 \`permissions.{allow,ask,deny}\`，严格按 **\`deny > ask > allow\`** 评估（覆盖管道每段与命令替换）。
-3. **白名单放行条件**：\`run_command\` 须通过只读安全护栏且命中内置标准只读命令集 **或** \`settings.json\` \`permissions.allow\`（未知二进制/自定义只读脚本必须显式配置 \`command(...)\`）；\`read_file\` 须显式命中 \`permissions.allow\` 的 \`read_file(...)\`。
-
-## 4. 安全红线
-
-- 修改 \`~/.gemini/antigravity-cli/settings.json\` 的 \`permissions.allow\`、启用宽泛通配符或修改全局 \`agentConfig\` 前，**必须先通过原生问题卡向用户确认最小权限范围**。
+- 修改全局 \`agentConfig\`（默认引擎、Provider、MCP 或 Skills 订阅源）前，**必须先通过原生问题卡向用户确认变更范围**。
 - 严禁将 API Key / Token 明文写入配置、URL 或日志，一律使用 \`SecretRef\`。
 `,
   renderBrief(): string {

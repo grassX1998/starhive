@@ -69,8 +69,9 @@ export function resolveCronActiveTasks(
 const RUN_STATUS_LABEL: Record<CronRunStatus, string> = {
   running: '运行中',
   skipped: '已跳过',
-  scouted: '已完成调研',
+  scouted: '已产出提案',
   reported: '已汇报',
+  completed: '已完成',
   failed: '执行失败',
   timed_out: '已超时',
 }
@@ -203,7 +204,11 @@ export function HostCronDetailView(props: HostCronDetailViewProps): ReactNode {
             <span className={styles.branchTag}>{triggerText}</span>
             <span className={styles.pill}>{engineText}</span>
             <span className={styles.pill}>
-              {job.action.mode === 'proposal' ? '提案先行' : '仅汇报'}
+              {job.action.mode === 'task'
+                ? '直接执行'
+                : job.action.mode === 'proposal'
+                  ? '提案先行'
+                  : '仅汇报'}
             </span>
           </div>
         </div>

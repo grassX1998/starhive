@@ -45,8 +45,8 @@ export interface DeviceHostWorkspaceProps {
 /**
  * 单机唯一 Host Agent 三栏联动工作区：
  * - 左栏：HostAgentView（对话流 + 顶部待确认任务锚点条 + 引用回复 + DecisionDeck）
- * - 中栏：HostControlPanel / HostGovernancePanel（跨项目筛选、待确认 KPI、任务快捷操作、全机巡检与分层记忆）
- * - 右栏：HostCanvasView（单预览画布：设备态势总览 / 当前选中任务进展 / 提案审阅 / 分层 memory.md / 巡检配置）
+ * - 中栏：HostControlPanel / HostGovernancePanel（跨项目筛选、待确认 KPI、任务快捷操作、全机定时任务与分层记忆）
+ * - 右栏：HostCanvasView（单预览画布：设备态势总览 / 当前选中任务进展 / 提案审阅 / 分层 memory.md / 定时任务配置）
  */
 export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode {
   const { device, connection, connectionOpen, onToast } = props

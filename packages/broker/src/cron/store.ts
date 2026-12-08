@@ -81,7 +81,7 @@ export class CronStore {
       return []
     }
     if (!Array.isArray(raw)) return []
-    // 单机模式：scope 为 undefined 或 device 时返回本机全部（设备级 + 所有托管项目）巡检任务
+    // 单机模式：scope 为 undefined 或 device 时返回本机全部（设备级 + 所有托管项目）定时任务
     const filterHostId =
       scope !== undefined && scope.kind === 'project' ? hostIdForScope(normalizeScope(scope)) : null
     const out: CronJob[] = []

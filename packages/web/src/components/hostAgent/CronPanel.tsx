@@ -1,5 +1,6 @@
 import {
   DEFAULT_ENGINE,
+  type CronActionMode,
   type CronEventTrigger,
   type CronJob,
   type CronJobUpsertInput,
@@ -38,7 +39,7 @@ export function CronPanel(props: CronPanelProps): ReactNode {
   const [expr, setExpr] = useState('0 3 * * *')
   const [eventOn, setEventOn] = useState<CronEventTrigger>('ci_failed')
   const [engine, setEngine] = useState<EngineName>(DEFAULT_ENGINE)
-  const [mode, setMode] = useState<'proposal' | 'report_only'>('proposal')
+  const [mode, setMode] = useState<CronActionMode>('task')
   const [requireGitChanges, setRequireGitChanges] = useState(true)
   const [promptTemplate, setPromptTemplate] = useState(
     '检查最近代码变更中的架构合理性、边界 Bug 与潜在并发风险，定好修复方案与验证计划供确认。',
@@ -157,24 +158,25 @@ export function CronPanel(props: CronPanelProps): ReactNode {
               </select>
             )}
             <select
-              aria-label="调研引擎"
+              aria-label="执行引擎"
               className={styles.select}
               style={{ maxWidth: 'none' }}
               value={engine}
               onChange={e => setEngine(e.target.value as EngineName)}
             >
-              <option value="agy">只读调研引擎: agy (plan)</option>
-              <option value="claude">只读调研引擎: claude (plan)</option>
-              <option value="codex">只读调研引擎: codex (read-only)</option>
-              <option value="opencode">只读调研引擎: opencode (plan)</option>
+              <option value="agy">执行引擎: agy</option>
+              <option value="claude">执行引擎: claude</option>
+              <option value="codex">执行引擎: codex</option>
+              <option value="opencode">执行引擎: opencode</option>
             </select>
             <select
               aria-label="产出模式"
               className={styles.select}
               style={{ maxWidth: 'none' }}
               value={mode}
-              onChange={e => setMode(e.target.value as 'proposal' | 'report_only')}
+              onChange={e => setMode(e.target.value as CronActionMode)}
             >
+              <option value="task">直接执行任务（可读写隔离任务）</option>
               <option value="proposal">提案模式（定方案待你确认）</option>
               <option value="report_only">仅汇报</option>
             </select>
@@ -188,7 +190,7 @@ export function CronPanel(props: CronPanelProps): ReactNode {
             </label>
           </div>
           <textarea
-            aria-label="调研提示词"
+            aria-label="任务提示词"
             className={styles.input}
             value={promptTemplate}
             onChange={e => setPromptTemplate(e.target.value)}
