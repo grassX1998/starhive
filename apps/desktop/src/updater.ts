@@ -8,6 +8,7 @@ import {
   type MacSelfUpdaterController,
 } from './macSelfUpdater.js'
 import type { DesktopUpdateState } from './types.js'
+import { compareSemverStrict } from './updateUtils.js'
 
 const DEFAULT_INITIAL_CHECK_DELAY_MS = 15_000
 const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
@@ -156,9 +157,19 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
         updaterInstance = autoUpdater
         autoUpdater.autoDownload = true
         autoUpdater.autoInstallOnAppQuit = true
+        const isNewerThanCurrent = (version: string | undefined): boolean => {
+          if (options.currentVersion === undefined) return true
+          if (version === undefined) return false
+          const cmp = compareSemverStrict(version, options.currentVersion)
+          return cmp !== null && cmp > 0
+        }
         autoUpdater.on('checking-for-update', () => updateState({ status: 'checking' }))
         autoUpdater.on('update-available', (info: unknown) => {
           const version = (info as { version?: string })?.version
+          if (!isNewerThanCurrent(version)) {
+            updateState({ status: 'idle' })
+            return
+          }
           updateState({
             status: 'available',
             ...(version !== undefined ? { version } : {}),
@@ -166,6 +177,7 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
         })
         autoUpdater.on('update-not-available', () => updateState({ status: 'idle' }))
         autoUpdater.on('download-progress', (p: unknown) => {
+          if (state.status !== 'available' && state.status !== 'downloading') return
           const percent = Number((p as { percent?: number })?.percent ?? 0)
           updateState({
             status: 'downloading',
@@ -175,6 +187,10 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
         })
         autoUpdater.on('update-downloaded', (info: unknown) => {
           const version = (info as { version?: string })?.version
+          if (!isNewerThanCurrent(version)) {
+            updateState({ status: 'idle' })
+            return
+          }
           updateState({
             status: 'downloaded',
             ...(version !== undefined ? { version } : {}),

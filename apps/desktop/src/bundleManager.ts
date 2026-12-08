@@ -245,6 +245,10 @@ export class DesktopBundleManager {
       throw new Error(`热更新版本 v${version} 不可激活或已损坏`)
     }
     const prev = this.getActiveRuntime()
+    const cmp = compareSemverStrict(version, prev.version)
+    if (cmp === null || cmp <= 0) {
+      throw new Error(`热更新版本 v${version} 不高于当前运行版本 v${prev.version}，已拒绝降级激活`)
+    }
     const nextState: BundleStateFile = {
       schemaVersion: 1,
       activeVersion: version,
@@ -579,21 +583,25 @@ export function createDesktopBundleUpdater(
     }
   }
 
+  const isPendingManifestNewer = (): boolean => {
+    if (pendingManifest === null) return false
+    const cmp = compareSemverStrict(pendingManifest.version, options.bundleManager.getActiveRuntime().version)
+    return cmp !== null && cmp > 0
+  }
+
   return {
     trustedPublicKeys: options.trustedPublicKeys,
-    getState: () => state,
-    hasDownloadedUpdate: () => state.status === 'downloaded' && pendingManifest !== null,
+    getState: () => (state.status === 'downloaded' && !isPendingManifestNewer() ? { status: 'idle' } : state),
+    hasDownloadedUpdate: () => state.status === 'downloaded' && isPendingManifestNewer(),
     async checkAndDownload(): Promise<BundleCheckOutcome> {
       if (inFlightCheck !== null) return inFlightCheck
-      if (
-        state.status === 'downloaded' &&
-        pendingManifest !== null &&
-        options.bundleManager.hasVerifiedStagedBundle(
-          pendingManifest.version,
-          pendingManifest.sha256,
-        )
-      ) {
-        return { kind: 'downloaded', version: pendingManifest.version }
+      if (state.status === 'downloaded' && pendingManifest !== null) {
+        if (!isPendingManifestNewer()) {
+          pendingManifest = null
+          updateState({ status: 'idle' })
+        } else if (options.bundleManager.hasVerifiedStagedBundle(pendingManifest.version, pendingManifest.sha256)) {
+          return { kind: 'downloaded', version: pendingManifest.version }
+        }
       }
       inFlightCheck = runCheck().finally(() => {
         inFlightCheck = null
@@ -602,6 +610,11 @@ export function createDesktopBundleUpdater(
     },
     async applyDownloadedBundle(): Promise<void> {
       if (applying || state.status !== 'downloaded' || pendingManifest === null) return
+      if (!isPendingManifestNewer()) {
+        pendingManifest = null
+        updateState({ status: 'idle' })
+        return
+      }
       applying = true
       const target = pendingManifest
       try {
