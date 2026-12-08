@@ -3,7 +3,11 @@ import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 
 import type { ChatApprovalRequestEvent } from '../chat/log.js'
-import { inspectShellCommandSafety, parseShellCommand } from './readonlyCommandGuard.js'
+import {
+  inspectShellCommandSafety,
+  parseShellCommand,
+  unwrapPrefixCommand,
+} from './readonlyCommandGuard.js'
 
 export interface AgyPermissionRule {
   raw: string
@@ -47,6 +51,33 @@ const WRITE_TOOL_NAMES = new Set([
 
 const READ_FILE_TOOL_NAMES = new Set(['read_file', 'view_file', 'read'])
 const COMMAND_TOOL_NAMES = new Set(['run_command', 'bash', 'shell', 'execute', 'command'])
+const MAX_BUILTIN_RECURSION_DEPTH = 4
+const STANDARD_BIN_PREFIXES = ['/usr/bin/', '/bin/', '/usr/local/bin/', '/opt/homebrew/bin/']
+
+/**
+ * Cron 只读巡检内置标准只读命令白名单（fail-closed）：
+ * - 仅包含常见只读检索/阅读/文本过滤/版本控制/诊断命令，所有写参数与危险子命令由 readonlyCommandGuard 强制拦截；
+ * - 未知二进制或自定义脚本（含相对/非标准路径）不在此名单中，仍须在 agy settings.json permissions.allow 中显式放行。
+ */
+const BUILTIN_READONLY_COMMANDS = new Set([
+  // 目录与文件检索/读取
+  'ls', 'dir', 'tree', 'find', 'fd', 'rg', 'grep', 'egrep', 'fgrep', 'ag', 'ack',
+  'cat', 'head', 'tail', 'nl', 'tac', 'rev', 'less', 'more', 'bat',
+  'stat', 'file', 'wc', 'du', 'df', 'realpath', 'readlink', 'dirname', 'basename',
+  'pwd', 'which', 'whereis', 'type',
+  // 纯文本处理、格式化与对比
+  'sort', 'uniq', 'cut', 'tr', 'sed', 'awk', 'gawk', 'mawk', 'diff', 'comm', 'cmp',
+  'fmt', 'fold', 'column', 'expand', 'unexpand', 'paste', 'join', 'strings',
+  'hexdump', 'xxd', 'od', 'jq', 'yq', 'echo', 'printf', 'true', 'false', 'test', '[', 'xargs',
+  // 版本控制与只读代码托管查询
+  'git', 'gh',
+  // 系统、哈希与只读诊断信息
+  'date', 'uname', 'hostname', 'uptime', 'whoami', 'id', 'ps', 'free', 'nproc',
+  'lscpu', 'lsblk', 'env', 'printenv', 'md5sum', 'sha1sum', 'sha256sum', 'sha512sum',
+  'shasum', 'cksum', 'journalctl', 'systemctl',
+  // 归档只读查看
+  'tar', 'unzip',
+])
 
 /** 解析单条 Antigravity 权限规则（形如 `command(...)` / `read_file(...)`）。 */
 export function parseAgyPermissionRule(raw: unknown): AgyPermissionRule | null {
@@ -199,10 +230,81 @@ export function matchAgyReadFilePermission(
   return 'unmatched'
 }
 
+function extractBuiltinCommandName(rawCmd: string): string | null {
+  if (rawCmd.includes('\\')) return null
+  if (!rawCmd.includes('/')) return rawCmd.toLowerCase()
+  for (const prefix of STANDARD_BIN_PREFIXES) {
+    if (rawCmd.startsWith(prefix)) {
+      const rest = rawCmd.slice(prefix.length)
+      if (rest.length > 0 && !rest.includes('/')) return rest.toLowerCase()
+      return null
+    }
+  }
+  return null
+}
+
+function isBuiltinReadonlySegment(tokens: readonly string[], depth = 0): boolean {
+  if (depth > MAX_BUILTIN_RECURSION_DEPTH) return false
+  const effective = unwrapPrefixCommand(tokens)
+  if (effective.length === 0) return true
+  const cmd = extractBuiltinCommandName(effective[0]!)
+  if (cmd === null || !BUILTIN_READONLY_COMMANDS.has(cmd)) return false
+  if (cmd === 'xargs') {
+    const args = effective.slice(1)
+    let j = 0
+    while (j < args.length) {
+      const tok = args[j]!
+      if (tok === '--') { j += 1; break }
+      if (['-n', '-P', '-I', '-L', '-d', '-E', '-s'].includes(tok)) { j += 2; continue }
+      if (tok.startsWith('-')) { j += 1; continue }
+      break
+    }
+    return j < args.length ? isBuiltinReadonlySegment(args.slice(j), depth + 1) : true
+  }
+  return true
+}
+
+/**
+ * 判断命令是否可通过「settings.json permissions.allow 与内置标准只读白名单」的组合校验（fail-closed）：
+ * - 任一命令段或命令替换体若命中 deny / ask，均由调用方（及递归校验）拒绝；
+ * - 管道/组合命令的每一段均须命中 settings.json permissions.allow 或内置只读白名单；
+ * - 所有命令替换体 $() / `...` 也须递归满足相同要求。
+ */
+export function isCommandAllowedByPolicyOrBuiltin(
+  command: string,
+  permissions: AgyPermissionsConfig,
+  depth = 0,
+): boolean {
+  if (depth > MAX_BUILTIN_RECURSION_DEPTH) return false
+  const trimmed = command.trim()
+  if (trimmed.length === 0) return false
+  const parsed = parseShellCommand(trimmed)
+  if (parsed.unsafeReason !== undefined || parsed.segments.length === 0) return false
+
+  for (const sub of parsed.substitutions) {
+    const subDecision = matchAgyCommandPermission(sub, permissions)
+    if (subDecision === 'deny' || subDecision === 'ask') return false
+    if (subDecision !== 'allow' && !isCommandAllowedByPolicyOrBuiltin(sub, permissions, depth + 1)) {
+      return false
+    }
+  }
+
+  for (let i = 0; i < parsed.segments.length; i += 1) {
+    const segTokens = parsed.segments[i]!
+    const segText = parsed.segmentTexts[i] ?? ''
+    const allowedBySettings =
+      segText.length > 0 && permissions.allow.some(rule => matchesCommandRule(rule, segText))
+    if (!allowedBySettings && !isBuiltinReadonlySegment(segTokens, depth)) {
+      return false
+    }
+  }
+  return true
+}
+
 /**
  * 评估 Cron 只读巡检（agy 引擎）收到的单条审批请求是否可安全自动放行：
  * 1. 所有文件写入/修改/删除/计划确认类审批一律拒绝；
- * 2. run_command 须同时通过：① 命中本机 settings.json permissions.allow（且未命中 deny/ask）；② 通过只读安全护栏；
+ * 2. run_command 须同时通过：① 未命中 settings.json permissions.deny/ask；② 命中 settings.json permissions.allow 或内置标准只读巡检白名单；③ 通过只读安全护栏；
  * 3. read_file 须命中 settings.json read_file permissions.allow（且未命中 deny/ask）；
  * 4. 其余未知工具一律拒绝（fail-closed）。
  */
@@ -232,14 +334,22 @@ export function evaluateAgyReadonlyApproval(
     if (permDecision === 'ask') {
       return { allow: false, reason: '命令命中 agy settings.json permissions.ask，需人工审批' }
     }
-    if (permDecision !== 'allow') {
-      return { allow: false, reason: '命令未在 agy settings.json permissions.allow 中放行' }
-    }
     const unsafeReason = inspectShellCommandSafety(command)
     if (unsafeReason !== undefined) {
       return { allow: false, reason: `命令未通过只读安全护栏：${unsafeReason}` }
     }
-    return { allow: true, reason: '命中 agy settings.json permissions.allow 且通过只读安全护栏' }
+    const allowedByBuiltinOrMixed =
+      permDecision === 'allow' ? false : isCommandAllowedByPolicyOrBuiltin(command, permissions)
+    if (permDecision !== 'allow' && !allowedByBuiltinOrMixed) {
+      return { allow: false, reason: '命令未在 agy settings.json permissions.allow 或内置只读白名单中放行' }
+    }
+    return {
+      allow: true,
+      reason:
+        permDecision === 'allow'
+          ? '命中 agy settings.json permissions.allow 且通过只读安全护栏'
+          : '命中内置标准只读巡检白名单且通过只读安全护栏',
+    }
   }
 
   if (req.kind === 'tool' && READ_FILE_TOOL_NAMES.has(lowerTool)) {

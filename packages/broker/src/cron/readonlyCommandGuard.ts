@@ -22,9 +22,9 @@ const SCRIPT_INTERPRETERS = new Set([
   'python', 'python3', 'node', 'deno', 'bun', 'perl', 'ruby', 'php', 'lua', 'pwsh', 'powershell',
 ])
 const GIT_WRITE_SUBCOMMANDS = new Set([
-  'add', 'am', 'apply', 'bisect', 'checkout', 'cherry-pick', 'clean', 'clone', 'commit',
-  'fetch', 'gc', 'init', 'merge', 'mv', 'notes', 'prune', 'pull', 'push', 'rebase',
-  'repack', 'replace', 'reset', 'restore', 'revert', 'rm', 'switch',
+  'add', 'am', 'apply', 'archive', 'bisect', 'bundle', 'checkout', 'cherry-pick', 'clean', 'clone',
+  'commit', 'fetch', 'format-patch', 'gc', 'init', 'merge', 'mv', 'notes', 'prune', 'pull', 'push',
+  'rebase', 'repack', 'replace', 'reset', 'restore', 'revert', 'rm', 'switch',
   'update-ref', 'update-index', 'write-tree', 'commit-tree', 'mktree', 'hash-object',
 ])
 const GIT_GLOBAL_VALUE_FLAGS = new Set([
@@ -420,7 +420,7 @@ function checkCurlOrWget(cmd: string, args: readonly string[]): string | undefin
   return hasReadonlyOutput ? undefined : '禁止 wget 默认写盘下载'
 }
 
-function unwrapPrefixCommand(tokens: readonly string[]): readonly string[] {
+export function unwrapPrefixCommand(tokens: readonly string[]): readonly string[] {
   let idx = 0
   while (idx < tokens.length && isEnvAssignment(tokens[idx]!)) idx += 1
   if (idx >= tokens.length) return []
@@ -495,6 +495,20 @@ function inspectSimpleSegment(tokens: readonly string[], depth: number): string 
   if (cmd === 'sed') {
     return args.some(a => a === '--in-place' || a.startsWith('--in-place=') || /^-[a-zA-Z]*i/.test(a))
       ? '禁止执行 sed 原地写文件（-i）'
+      : undefined
+  }
+  if (cmd === 'sort') {
+    return args.some(
+      a => a === '-o' || a === '--output' || a.startsWith('--output=') || (/^-[a-zA-Z]*o/.test(a) && !a.startsWith('--')),
+    )
+      ? '禁止 sort 输出写文件（-o/--output）'
+      : undefined
+  }
+  if (cmd === 'yq') {
+    return args.some(
+      a => a === '-i' || a === '--inplace' || (/^-[a-zA-Z]*i/.test(a) && !a.startsWith('--')),
+    )
+      ? '禁止执行 yq 原地写文件（-i/--inplace）'
       : undefined
   }
   if (cmd === 'awk' || cmd === 'gawk' || cmd === 'mawk') {
