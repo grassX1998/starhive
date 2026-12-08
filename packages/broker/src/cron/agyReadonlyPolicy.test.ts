@@ -201,6 +201,10 @@ describe('agyReadonlyPolicy & readonlyCommandGuard', () => {
       'ls &',
       'sed -i "s/a/b/g" file.ts',
       'sed -Ei "s/a/b/" file.ts',
+      'sort -o out.txt a.txt',
+      'sort --output=out.txt a.txt',
+      'yq -i ".a = 1" config.yaml',
+      'git format-patch -1',
       'find . -name "*.tmp" -delete',
       'find . -exec rm {} ;',
       'ls | xargs rm',
@@ -284,6 +288,97 @@ describe('agyReadonlyPolicy & readonlyCommandGuard', () => {
         home,
       ).allow,
     ).toBe(false)
+  })
+
+  it('allows built-in read-only inspection commands & mixed pipelines while staying fail-closed on unknown/path-spoofed/denied commands', () => {
+    const home = makeTempDir()
+    writeAgySettings(home, {
+      permissions: {
+        allow: ['command(git log)', 'command(pnpm --filter @starhive/broker test)'],
+        ask: ['command(git show)'],
+        deny: ['command(cat /etc/*)'],
+      },
+    })
+    const perms = loadAgyPermissions(home)
+    const emptyPerms = loadAgyPermissions(makeTempDir())
+
+    // 真实回归场景：settings.json 未配 head / find / sort，但均属于标准只读巡检命令
+    expect(
+      evaluateAgyReadonlyApproval(
+        makeApproval({ command: 'git log -n 40 --oneline --stat --summary | head -n 120' }),
+        perms,
+        home,
+      ).allow,
+    ).toBe(true)
+    expect(
+      evaluateAgyReadonlyApproval(
+        makeApproval({ command: "find packages/broker/src/tasks -type f -name '*.ts' | sort" }),
+        perms,
+        home,
+      ).allow,
+    ).toBe(true)
+    // 空 settings.json 下标准只读检索、管道、xargs 只读命令与命令替换均自动放行
+    expect(
+      evaluateAgyReadonlyApproval(
+        makeApproval({ command: "find packages -name '*.ts' | xargs wc -l | sort -nr | head -n 20" }),
+        emptyPerms,
+        home,
+      ).allow,
+    ).toBe(true)
+    expect(
+      evaluateAgyReadonlyApproval(
+        makeApproval({ command: 'echo $(git rev-parse --short HEAD) && /usr/bin/rg -n "TODO" packages/' }),
+        emptyPerms,
+        home,
+      ).allow,
+    ).toBe(true)
+    // 混合管道：前段命中 settings.json allow，后段命中内置只读白名单
+    expect(
+      evaluateAgyReadonlyApproval(
+        makeApproval({ command: 'pnpm --filter @starhive/broker test | tail -n 30' }),
+        perms,
+        home,
+      ).allow,
+    ).toBe(true)
+
+    // settings.json deny / ask 优先级始终高于内置只读白名单
+    expect(
+      evaluateAgyReadonlyApproval(makeApproval({ command: 'cat /etc/hosts' }), perms, home),
+    ).toMatchObject({ allow: false, reason: expect.stringContaining('permissions.deny') })
+    expect(
+      evaluateAgyReadonlyApproval(makeApproval({ command: 'git show HEAD' }), perms, home),
+    ).toMatchObject({ allow: false, reason: expect.stringContaining('permissions.ask') })
+
+    // fail-closed：未知命令、相对/非标准路径伪装、xargs 未知命令、命令替换含未知命令一律拦截
+    for (const blockedCmd of [
+      'custom-audit-tool --scan',
+      './scripts/check.sh',
+      './ls -la',
+      '/tmp/evil/ls -la',
+      '/usr/bin/../tmp/ls -la',
+      'find . -type f | xargs ./custom-script.sh',
+      'echo $(./custom-script.sh)',
+      'git log -n 5 | custom-formatter',
+    ]) {
+      expect(
+        evaluateAgyReadonlyApproval(makeApproval({ command: blockedCmd }), emptyPerms, home).allow,
+        `expected blocked: ${blockedCmd}`,
+      ).toBe(false)
+    }
+
+    // 写参数与重定向即使主命令在内置白名单中，也一律被只读安全护栏拦截
+    for (const unsafeBuiltinCmd of [
+      'find . -name "*.tmp" -delete',
+      'sort -o out.txt file.txt',
+      'yq -i ".a = 1" a.yaml',
+      'git push origin master',
+      'git log -n 5 > out.txt',
+    ]) {
+      expect(
+        evaluateAgyReadonlyApproval(makeApproval({ command: unsafeBuiltinCmd }), emptyPerms, home),
+        `expected guardrail block: ${unsafeBuiltinCmd}`,
+      ).toMatchObject({ allow: false, reason: expect.stringContaining('只读安全护栏') })
+    }
   })
 
   it('extracts lowercase rawInput.command fallback in parseAgyPermissionRequest', () => {
@@ -486,15 +581,15 @@ describe('scoutRunner agy readonly approval integration', () => {
         expectedError: /审批阻塞.*禁止写文件/,
       },
       {
-        name: 'read-only command not listed in settings.json allow is still blocked',
+        name: 'unknown command not listed in settings.json allow or built-in readonly whitelist is blocked',
         allowRules: ['command(ls)'],
         approval: {
           type: 'approval_req',
           requestId: 'abcd1234-11',
           kind: 'command',
           tool: 'run_command',
-          summary: '运行命令 date',
-          command: 'date',
+          summary: '运行命令 custom-audit-tool --check',
+          command: 'custom-audit-tool --check',
           choices: ['once', 'reject'],
         },
         expectedError: /审批阻塞.*permissions\.allow/,
