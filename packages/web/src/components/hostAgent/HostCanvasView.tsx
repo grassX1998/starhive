@@ -513,7 +513,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
             <div>
               <h2 className={styles.docTitle}>定时任务配置 · {props.projectName}</h2>
               <div className={styles.docSub}>
-                <span>统一管理本设备与所有托管项目的定时/事件触发只读调研任务，结果以 Proposal 沉淀待确认</span>
+                <span>统一管理本设备与所有托管项目的定时/事件触发任务，按引擎默认可读写权限作为常规任务运行</span>
               </div>
             </div>
           </div>

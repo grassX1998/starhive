@@ -434,7 +434,7 @@ export function buildScopedControlTools(
     },
     {
       name: 'reject_proposal',
-      description: '驳回提案，默认将指纹写入项目忽略清单防止后续夜间巡检重复提出。',
+      description: '驳回提案，默认将指纹写入项目忽略清单防止后续定时任务重复提出。',
       inputSchema: {
         type: 'object',
         required: ['proposalId'],

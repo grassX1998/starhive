@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { chmodSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir } from 'node:os'
 
 import {
+  CHAT_ENGINE_MODES,
   DEFAULT_ENGINE,
   ENGINE_NAMES,
   type ChatMode,
@@ -17,7 +16,6 @@ import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { CreateProposalInput, DismissedFingerprintRecord } from '../hostAgent/proposalStore.js'
 import type { Logger } from '../log.js'
-import { evaluateAgyReadonlyApproval, loadAgyPermissions } from './agyReadonlyPolicy.js'
 import type { GateCheckResult } from './gateRunner.js'
 
 export interface ParsedScoutProposal {
@@ -60,10 +58,12 @@ export interface RunScoutSubtaskInput {
 const VALID_SEVERITIES = new Set<ProposalSeverity>(['low', 'medium', 'high', 'critical'])
 const VALID_ENGINES = new Set<EngineName>(ENGINE_NAMES)
 
-export function readOnlyModeForEngine(engine: EngineName): ChatMode {
-  if (engine === 'codex') return 'read-only'
-  if (engine === 'claude' || engine === 'opencode' || engine === 'agy') return 'plan'
-  throw new Error(`引擎 "${String(engine)}" 不支持强制只读调研模式，已拒绝启动自动 Scout`)
+export function defaultModeForEngine(engine: EngineName): ChatMode {
+  const entry = CHAT_ENGINE_MODES[engine]
+  if (entry === undefined) {
+    throw new Error(`引擎 "${String(engine)}" 未配置默认执行模式，已拒绝启动定时任务`)
+  }
+  return entry.default
 }
 
 export function buildScoutPrompt(input: {
@@ -74,17 +74,16 @@ export function buildScoutPrompt(input: {
 }): string {
   const { job, gate, memory, dismissed } = input
   const sections: string[] = [
-    `# Starhive 自动化只读调研任务：${job.name}`,
-    `## 严格行为红线（必须遵守）`,
-    `1. 本次任务为**纯只读调研与方案规划**，严禁修改任何代码、严禁 git commit、严禁 push、严禁创建 PR。`,
-    `2. 仅针对确凿的问题、架构缺陷或高价值改进提出可执行方案；若当前无值得提出的问题，返回空数组 []，切勿凑数。`,
-    `3. 严禁重复提出下方「已忽略指纹清单」中已被用户驳回的同类问题。`,
-    ...(job.scope.kind === 'device'
+    `# Starhive 定时任务：${job.name}`,
+    `## 执行约定`,
+    `1. 本次任务以常规可读写任务权限在独立工作区运行；如在执行过程中需要向用户确认方案分支、需求范围、破坏性变更或提交/PR/合并策略，请优先调用结构化提问工具（\`ask_question\`）给出清晰选项卡片。`,
+    ...(job.action.mode === 'proposal'
       ? [
-          `4. 当前为设备级只读调研（运行于隔离空只读临时目录），严禁修改 $HOME、系统配置或任何业务仓库文件。`,
+          `2. 仅针对确凿的问题、架构缺陷或高价值改进提出可执行方案；若当前无值得提出的问题，返回空数组 []，切勿凑数。`,
+          `3. 严禁重复提出下方「已忽略指纹清单」中已被用户驳回的同类问题。`,
         ]
       : []),
-    `## 调研目标\n${job.action.promptTemplate}`,
+    `## 任务目标\n${job.action.promptTemplate}`,
   ]
 
   if (memory.trim().length > 0) {
@@ -123,8 +122,10 @@ export function buildScoutPrompt(input: {
       ']',
       '```',
     )
+  } else if (job.action.mode === 'task') {
+    sections.push(`## 输出要求\n请直接完成任务目标并给出精简清晰的执行摘要与验证结果。`)
   } else {
-    sections.push(`## 输出要求\n请给出精简清晰的巡检结论摘要，无需输出提案 JSON。`)
+    sections.push(`## 输出要求\n请给出精简清晰的执行结论摘要，无需输出提案 JSON。`)
   }
   return sections.join('\n\n')
 }
@@ -236,43 +237,16 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
-export async function cleanupScoutSession(
-  chat: ChatManager,
-  chatId: string,
-  isProjectTask: boolean,
-  logger?: Logger,
-): Promise<boolean> {
-  await chat.dispatch('chat.interrupt', { chatId }).catch(() => undefined)
-  if (isProjectTask) {
-    try {
-      await chat.dispatch('task.archive', { chatId, force: true, clientProto: 3 })
-      return true
-    } catch (error) {
-      logger?.warn(`cron scout task.archive failed (${chatId}): ${String(error)}`)
-      await chat.dispatch('chat.close', { chatId }).catch(() => undefined)
-      return false
-    }
-  }
-  await chat.dispatch('chat.close', { chatId }).catch(() => undefined)
-  try {
-    await chat.dispatch('chat.archive', { chatId, archived: true, clientProto: 3 })
-    return true
-  } catch (error) {
-    logger?.warn(`cron scout chat.archive failed (${chatId}): ${String(error)}`)
-    return false
-  }
-}
-
 /**
- * 复用现有 Coding 引擎派发只读调研 Subtask → 先设模型再发提示词 → 等待完成 → 解析 Proposal → 强制回收。
+ * 复用现有 Coding 引擎按默认可读写权限派发定时任务 → 先设模型再发提示词 → 等待完成 → 按模式解析结果（不强制自动归档回收）。
  */
 export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<ScoutExecutionResult> {
   const { brokerRoot, job, gate, memory, dismissed, chat, git, signal, logger } = input
   const pollIntervalMs = input.pollIntervalMs ?? 2_000
   const prompt = buildScoutPrompt({ job, gate, memory, dismissed })
   const deadline = Date.now() + job.guardrails.timeoutMs
-  const readOnlyMode = readOnlyModeForEngine(job.action.engine)
-  const createOpId = `cron-scout-${randomUUID().slice(0, 12)}`
+  const engineMode = defaultModeForEngine(job.action.engine)
+  const createOpId = `cron-task-${randomUUID().slice(0, 12)}`
 
   const onAbortDuringCreate = (): void => {
     if (job.scope.kind === 'project') {
@@ -282,7 +256,8 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
   signal?.addEventListener('abort', onAbortDuringCreate, { once: true })
 
   let scoutChatId: string | null = null
-  let deviceSandboxDir: string | null = null
+  let timedOut = false
+  let aborted = false
   try {
     if (job.scope.kind === 'project') {
       const inspected =
@@ -295,27 +270,18 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
         opId: createOpId,
         projectPath: job.scope.projectPath,
         engine: job.action.engine,
-        mode: readOnlyMode,
+        mode: engineMode,
         workspaceMode: useWorktree ? 'worktree' : 'inplace',
-        readonly: true,
         ...(baseRef !== undefined ? { baseRef } : {}),
         clientProto: 3,
       })) as { chatId: string }
       scoutChatId = created.chatId
     } else {
-      deviceSandboxDir = mkdtempSync(join(tmpdir(), 'starhive-scout-device-'))
-      if (process.platform !== 'win32') {
-        try {
-          chmodSync(deviceSandboxDir, 0o500)
-        } catch {
-          // ignore chmod error on restricted filesystems
-        }
-      }
       const created = (await chat.dispatch('chat.create', {
         engine: job.action.engine,
-        mode: readOnlyMode,
-        cwd: deviceSandboxDir,
-        title: `[Cron调研] ${job.name}`,
+        mode: engineMode,
+        cwd: input.homeDir ?? homedir(),
+        title: `[定时任务] ${job.name}`,
         clientProto: 3,
       })) as { chatId: string }
       scoutChatId = created.chatId
@@ -324,6 +290,7 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
     input.onScoutRegistered?.(scoutChatId)
 
     if (signal?.aborted) {
+      aborted = true
       return { scoutChatId, summary: '', proposals: [], timedOut: false, aborted: true }
     }
 
@@ -335,7 +302,7 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
           clientProto: 3,
         })
         .catch(error => {
-          logger?.warn(`cron scout setModel failed (${scoutChatId}): ${String(error)}`)
+          logger?.warn(`cron task setModel failed (${scoutChatId}): ${String(error)}`)
         })
     }
 
@@ -346,13 +313,6 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
       clientProto: 3,
     })
 
-    const agyPermissions =
-      job.action.engine === 'agy' ? loadAgyPermissions(input.homeDir) : null
-    const approvedRequestIds = new Set<string>()
-    const approveFailures = new Map<string, number>()
-
-    let timedOut = false
-    let aborted = false
     let sawStartedOrMessages = false
     let finalAssistantText = ''
 
@@ -368,7 +328,7 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
       }
       const meta = await readChatMeta(brokerRoot, scoutChatId).catch(() => null)
       if (meta === null) {
-        throw new Error(`只读调研会话元数据意外丢失：${scoutChatId}`)
+        throw new Error(`定时任务会话元数据意外丢失：${scoutChatId}`)
       }
       const loaded = await loadChatState(brokerRoot, meta).catch(() => null)
       const state = loaded?.state
@@ -386,95 +346,17 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
       if (assistantMsgs.length > 0) {
         finalAssistantText = assistantMsgs[assistantMsgs.length - 1]!.text
       }
+      // 审批与结构化提问自然进入 Host Agent 待决策队列，由用户或 Host Agent 响应后继续执行
       if (state.pending.size > 0 || state.questions.size > 0) {
-        if (state.questions.size === 0 && agyPermissions !== null) {
-          const blocked: Array<{ tool: string; reason: string }> = []
-          for (const req of state.pending.values()) {
-            const evalRes = evaluateAgyReadonlyApproval(req, agyPermissions, input.homeDir)
-            if (!evalRes.allow) blocked.push({ tool: req.tool, reason: evalRes.reason })
-          }
-          if (blocked.length === 0) {
-            let approvalDispatchFailed: string | null = null
-            for (const [reqId, req] of state.pending) {
-              if (approvedRequestIds.has(reqId)) continue
-              approvedRequestIds.add(reqId)
-              try {
-                await chat.dispatch('chat.approve', {
-                  chatId: scoutChatId,
-                  requestId: reqId,
-                  decision: 'once',
-                  clientProto: 3,
-                })
-                logger?.info(
-                  `cron scout auto-approved readonly agy request (${scoutChatId}, ${req.tool}): ${req.command ?? req.target ?? req.summary}`,
-                )
-              } catch (error) {
-                approvedRequestIds.delete(reqId)
-                const fails = (approveFailures.get(reqId) ?? 0) + 1
-                approveFailures.set(reqId, fails)
-                logger?.warn(
-                  `cron scout auto-approve failed (${scoutChatId}, ${reqId}, attempt=${fails}): ${String(error)}`,
-                )
-                if (fails >= 3) {
-                  approvalDispatchFailed = `自动放行只读审批失败（${req.tool}）：${error instanceof Error ? error.message : String(error)}`
-                  break
-                }
-              }
-            }
-            if (approvalDispatchFailed === null) {
-              sawStartedOrMessages = true
-              continue
-            }
-            for (const [reqId] of state.pending) {
-              await chat
-                .dispatch('chat.approve', {
-                  chatId: scoutChatId,
-                  requestId: reqId,
-                  decision: 'reject',
-                  message: approvalDispatchFailed,
-                  clientProto: 3,
-                })
-                .catch(() => undefined)
-            }
-            throw new Error(`只读调研触发审批阻塞（${approvalDispatchFailed}），已自动拒绝并中止回收`)
-          }
-          for (const [reqId] of state.pending) {
-            await chat
-              .dispatch('chat.approve', {
-                chatId: scoutChatId,
-                requestId: reqId,
-                decision: 'reject',
-                message: `自动化只读调研拦截未放行操作：${blocked.map(b => `${b.tool}(${b.reason})`).join('; ')}`,
-                clientProto: 3,
-              })
-              .catch(() => undefined)
-          }
-          const detail = blocked.map(b => `${b.tool}：${b.reason}`).join('；')
-          throw new Error(`只读调研触发审批阻塞（${detail}），已自动拒绝并中止回收`)
-        }
-        for (const [reqId] of state.pending) {
-          await chat
-            .dispatch('chat.approve', {
-              chatId: scoutChatId,
-              requestId: reqId,
-              decision: 'reject',
-              message: '自动化只读调研任务不支持交互审批，已自动拒绝并中止',
-              clientProto: 3,
-            })
-            .catch(() => undefined)
-        }
-        const reason =
-          state.pending.size > 0
-            ? `只读调研触发审批阻塞（${[...state.pending.values()].map(p => p.tool).join(', ')}），已自动拒绝并中止回收`
-            : '只读调研触发交互式提问阻塞，已自动中止回收'
-        throw new Error(reason)
+        sawStartedOrMessages = true
+        continue
       }
       if (meta.closedAt !== undefined) break
       if (sawStartedOrMessages && state.turnState !== 'running') {
         if (hasErrorEvent && assistantMsgs.length === 0) {
           const lastErr = [...loaded.log.events].reverse().find(e => e.event.type === 'error')
           const errMsg = lastErr?.event.type === 'error' ? lastErr.event.message : '未知错误'
-          throw new Error(`只读调研会话发生错误：${errMsg}`)
+          throw new Error(`定时任务会话发生错误：${errMsg}`)
         }
         break
       }
@@ -499,12 +381,17 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
         if (assistantMsgs.length > 0) {
           finalAssistantText = assistantMsgs[assistantMsgs.length - 1]!.text
         }
-        if (loaded.state.turnState === 'running' || (!sawStartedOrMessages && meta?.closedAt === undefined)) {
+        if (
+          loaded.state.turnState === 'running' ||
+          loaded.state.pending.size > 0 ||
+          loaded.state.questions.size > 0 ||
+          (!sawStartedOrMessages && meta?.closedAt === undefined)
+        ) {
           timedOut = true
         } else if (hasErrorEvent && assistantMsgs.length === 0) {
           const lastErr = [...loaded.log.events].reverse().find(e => e.event.type === 'error')
           const errMsg = lastErr?.event.type === 'error' ? lastErr.event.message : '未知错误'
-          throw new Error(`只读调研会话发生错误：${errMsg}`)
+          throw new Error(`定时任务会话发生错误：${errMsg}`)
         }
       }
     }
@@ -523,28 +410,8 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
     }
   } finally {
     signal?.removeEventListener('abort', onAbortDuringCreate)
-    if (scoutChatId !== null) {
-      const cleaned = await cleanupScoutSession(
-        chat,
-        scoutChatId,
-        job.scope.kind === 'project',
-        logger,
-      )
-      input.onScoutCleaned?.(scoutChatId, cleaned)
-    }
-    if (deviceSandboxDir !== null) {
-      if (process.platform !== 'win32') {
-        try {
-          chmodSync(deviceSandboxDir, 0o700)
-        } catch {
-          // ignore
-        }
-      }
-      try {
-        rmSync(deviceSandboxDir, { recursive: true, force: true })
-      } catch {
-        // ignore
-      }
+    if (scoutChatId !== null && (aborted || timedOut)) {
+      await chat.dispatch('chat.interrupt', { chatId: scoutChatId }).catch(() => undefined)
     }
   }
 }

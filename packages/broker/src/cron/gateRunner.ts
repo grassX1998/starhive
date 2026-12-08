@@ -167,7 +167,7 @@ export async function runCronGate(
       if (!options.isManual && job.lastHeadSha !== undefined && headSha === job.lastHeadSha) {
         return {
           pass: false,
-          reason: `自上次成功巡检以来目录文件无变化（${fp.slice(0, 8)}），跳过（0 Token）`,
+          reason: `自上次成功运行以来目录文件无变化（${fp.slice(0, 8)}），跳过（0 Token）`,
           headSha,
         }
       }
@@ -184,7 +184,7 @@ export async function runCronGate(
   ) {
     return {
       pass: false,
-      reason: `自上次成功巡检以来仓库无新提交（HEAD=${headSha.slice(0, 8)}），跳过（0 Token）`,
+      reason: `自上次成功运行以来仓库无新提交（HEAD=${headSha.slice(0, 8)}），跳过（0 Token）`,
       headSha,
     }
   }

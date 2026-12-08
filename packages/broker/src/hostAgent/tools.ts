@@ -151,7 +151,7 @@ export function buildHostControlTools(
     },
     {
       name: 'list_crons',
-      description: '查看本机全部或指定项目的定时/事件触发巡检任务与最近触发记录。',
+      description: '查看本机全部或指定项目的定时/事件触发任务与最近触发记录。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -170,7 +170,7 @@ export function buildHostControlTools(
     {
       name: 'upsert_cron',
       description:
-        '新增或更新定时/事件触发巡检任务（可通过 targetScope 或 projectPath 指定托管项目或设备级，默认 proposal 模式）。',
+        '新增或更新定时/事件触发任务（可通过 targetScope 或 projectPath 指定托管项目或设备级，按引擎默认可读写权限执行，支持 task / proposal / report_only 模式）。',
       inputSchema: {
         type: 'object',
         required: ['name', 'trigger', 'promptTemplate'],
@@ -182,7 +182,7 @@ export function buildHostControlTools(
           },
           projectPath: {
             type: 'string',
-            description: '快捷参数：指定项目级巡检的目标托管项目绝对路径（与 targetScope 二选一）',
+            description: '快捷参数：指定项目级定时任务的目标托管项目绝对路径（与 targetScope 二选一）',
           },
           name: { type: 'string' },
           description: { type: 'string' },
@@ -193,11 +193,15 @@ export function buildHostControlTools(
               '{ kind:"schedule", expr:"0 3 * * *", timezone? } 或 { kind:"event", on:"ci_failed"|"task_merged" }',
           },
           requireGitChangesSinceLastRun: { type: 'boolean' },
-          mode: { type: 'string', enum: ['proposal', 'report_only'] },
+          mode: {
+            type: 'string',
+            enum: ['task', 'proposal', 'report_only'],
+            description: '产出模式：task（直接执行任务）、proposal（沉淀提案待确认，默认）、report_only（仅汇报摘要）',
+          },
           engine: {
             type: 'string',
             enum: [...ENGINE_NAMES],
-            description: `可选：只读调研引擎（省略时默认 ${DEFAULT_ENGINE}）`,
+            description: `可选：执行引擎（省略时默认 ${DEFAULT_ENGINE}）`,
           },
           model: { type: 'string' },
           promptTemplate: { type: 'string' },
@@ -260,7 +264,10 @@ export function buildHostControlTools(
             trigger: parsedTrigger.data,
             gate: nextGate,
             action: {
-              mode: input.mode === 'report_only' ? 'report_only' : 'proposal',
+              mode:
+                input.mode === 'report_only' || input.mode === 'task' || input.mode === 'proposal'
+                  ? input.mode
+                  : (existingJob?.action.mode ?? 'proposal'),
               engine,
               ...(asString(input.model) !== undefined ? { model: asString(input.model) } : {}),
               promptTemplate,

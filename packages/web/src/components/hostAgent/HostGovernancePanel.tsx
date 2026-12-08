@@ -140,7 +140,11 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
                       </span>
                       <span className={styles.branchTag}>{triggerText}</span>
                       <span className={styles.pill}>
-                        {job.action.mode === 'proposal' ? '提案先行' : '仅汇报'}
+                        {job.action.mode === 'task'
+                          ? '直接执行'
+                          : job.action.mode === 'proposal'
+                            ? '提案先行'
+                            : '仅汇报'}
                       </span>
                       {activeCount > 0 ? (
                         <span className={`${styles.pill} ${styles.pillRun}`}>

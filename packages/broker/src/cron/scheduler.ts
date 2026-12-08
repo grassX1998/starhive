@@ -17,7 +17,6 @@ import { silentLogger, type Logger } from '../log.js'
 import { runCronGate, type GateCheckResult } from './gateRunner.js'
 import { computeNextRunAt } from './parser.js'
 import {
-  cleanupScoutSession,
   runScoutSubtask,
   toCreateProposalInput,
   type RunScoutSubtaskInput,
@@ -58,8 +57,6 @@ export class CronScheduler implements HostCronBridge {
   private readonly runningJobs = new Set<string>()
   private readonly activeAborts = new Map<string, AbortController>()
   private readonly inFlightPromises = new Set<Promise<unknown>>()
-  /** 屏蔽集合：内部只读调研 Subtask 不应触发 HostEventBus 唤醒或计入活跃用户任务。 */
-  private readonly scoutChatIds = new Set<string>()
   private timer: NodeJS.Timeout | null = null
   private stopped = false
 
@@ -71,45 +68,20 @@ export class CronScheduler implements HostCronBridge {
     this.maxGlobalConcurrent = Math.max(1, options.maxGlobalConcurrent ?? DEFAULT_MAX_GLOBAL_CONCURRENT)
   }
 
-  /** 判断指定 chatId 是否属于内部只读调研会话（用于屏蔽事件洪泛）。 */
-  isInternalScoutChat(chatId: string): boolean {
-    return this.scoutChatIds.has(chatId)
+  /** 定时任务已按常规 Task 生命周期运行，不再屏蔽 HostEventBus 事件。 */
+  isInternalScoutChat(_chatId: string): boolean {
+    return false
   }
 
   private notifyChanged(_scope: HostAgentScope): void {
     this.options.onCronsChanged?.(DEVICE_HOST_SCOPE, this.store.listJobs(DEVICE_HOST_SCOPE))
   }
 
-  /** 启动调度器：仅对缺失或已过期的 Job 重算 nextRunAt，隔离单坏 Job，并反熵回收崩溃残留孤儿调研 Worktree。 */
+  /** 启动调度器：仅对缺失或已过期的 Job 重算 nextRunAt，隔离单坏 Job。 */
   start(): void {
     this.stopped = false
     const now = this.now()
     const nowMs = now.getTime()
-
-    // 反熵清理上次崩溃遗留的孤儿调研 Worktree（仅在清理成功后移除 activeScout 记录）
-    const orphanScouts = this.store.listActiveScouts()
-    if (orphanScouts.length > 0) {
-      const chat = this.options.getChat()
-      if (chat !== null) {
-        for (const scout of orphanScouts) {
-          this.scoutChatIds.add(scout.chatId)
-          void cleanupScoutSession(chat, scout.chatId, scout.scope.kind === 'project', this.logger)
-            .then(cleaned => {
-              if (cleaned) {
-                this.store.removeActiveScout(scout.chatId)
-              }
-            })
-            .catch(error => {
-              this.logger.warn(
-                `cron orphan scout cleanup failed (${scout.chatId}): ${String(error)}`,
-              )
-            })
-            .finally(() => {
-              this.scoutChatIds.delete(scout.chatId)
-            })
-        }
-      }
-    }
 
     for (const job of this.store.listJobs()) {
       if (!job.enabled || job.trigger.kind !== 'schedule') continue
@@ -292,7 +264,7 @@ export class CronScheduler implements HostCronBridge {
         startedAt,
         finishedAt: this.now().toISOString(),
         durationMs: 0,
-        gateReason: `达到全局并发调研上限（${this.maxGlobalConcurrent}），本次跳过`,
+        gateReason: `达到全局并发定时任务上限（${this.maxGlobalConcurrent}），本次跳过`,
       }
       this.store.appendRun(skipped)
       return skipped
@@ -369,7 +341,7 @@ export class CronScheduler implements HostCronBridge {
 
       const chat = this.options.getChat()
       if (chat === null && this.options.scoutImpl === undefined) {
-        throw new Error('ChatManager 未就绪，无法启动只读调研 Subtask')
+        throw new Error('ChatManager 未就绪，无法启动定时任务')
       }
 
       const hostAgent = this.options.getHostAgent()
@@ -392,16 +364,6 @@ export class CronScheduler implements HostCronBridge {
         ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}),
         signal: abortCtrl.signal,
         logger: this.logger,
-        onScoutRegistered: chatId => {
-          this.scoutChatIds.add(chatId)
-          this.store.addActiveScout({ chatId, jobId: job.id, scope: job.scope, startedAt })
-        },
-        onScoutCleaned: (chatId, cleaned) => {
-          if (cleaned !== false) {
-            this.store.removeActiveScout(chatId)
-          }
-          setTimeout(() => this.scoutChatIds.delete(chatId), 5_000).unref?.()
-        },
       })
 
       const finishedAt = this.now().toISOString()
@@ -426,7 +388,7 @@ export class CronScheduler implements HostCronBridge {
       if (scoutRes.timedOut) {
         return this.recordFailure(job, runId, triggerSource, startedAt, finishedAt, durationMs, {
           status: 'timed_out',
-          error: `只读调研超过硬超时上限（${job.guardrails.timeoutMs}ms）已自动中止并回收`,
+          error: `定时任务超过硬超时上限（${job.guardrails.timeoutMs}ms）已自动中断`,
           scoutChatId: scoutRes.scoutChatId,
         })
       }
@@ -441,13 +403,20 @@ export class CronScheduler implements HostCronBridge {
         }
       }
 
-      const status = job.action.mode === 'proposal' ? 'scouted' : 'reported'
+      const status =
+        job.action.mode === 'proposal'
+          ? 'scouted'
+          : job.action.mode === 'task'
+            ? 'completed'
+            : 'reported'
       const summary =
         job.action.mode === 'proposal'
           ? createdProposalIds.length > 0
-            ? `调研完成，产出 ${createdProposalIds.length} 条待确认提案（${createdProposalIds.join(', ')}）`
-            : '调研完成，未发现需要人工确认的新增问题'
-          : scoutRes.summary || '巡检报告已完成'
+            ? `执行完成，产出 ${createdProposalIds.length} 条待确认提案（${createdProposalIds.join(', ')}）`
+            : '执行完成，未发现需要人工确认的新增问题'
+          : job.action.mode === 'task'
+            ? scoutRes.summary || '定时任务已执行完成'
+            : scoutRes.summary || '定时任务报告已完成'
 
       const rec: CronRunRecord = {
         runId,
@@ -483,7 +452,7 @@ export class CronScheduler implements HostCronBridge {
         hostAgent.publishControlEvent({
           scope: job.scope,
           source: 'cron.reported',
-          summary: `定时任务「${job.name}」巡检完成：${summary}`,
+          summary: `定时任务「${job.name}」执行完成：${summary}`,
           dedupeKey: `cron:${job.id}:${runId}`,
           at: finishedAt,
         })
