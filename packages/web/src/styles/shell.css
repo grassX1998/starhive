@@ -82,17 +82,15 @@
 .shead {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   padding: 12px 12px 8px 16px;
 }
-.shead .mark {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  font-size: 12px;
-}
 .brand {
-  font-weight: 650;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  transform: translateY(-0.5px);
   flex: 1;
 }
 .search {
