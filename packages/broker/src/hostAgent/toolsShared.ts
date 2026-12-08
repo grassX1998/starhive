@@ -19,6 +19,7 @@ import type {
   RegisterProjectInput,
   RegisterProjectResult,
 } from './projectAdmin.js'
+import type { DeviceWorkspaceStateView } from './stateProjection.js'
 import type { ClusterProjectItem } from './remoteCluster.js'
 import type {
   DeleteSkillSourceResult,
@@ -131,6 +132,15 @@ export interface HostToolsBackend {
   compressHistory(hostId: string, startSeq: number, endSeq: number, summary: string): { spans: number }
   listProjects?(): Promise<ManagedProjectDetail[]>
   registerProject?(input: RegisterProjectInput): Promise<RegisterProjectResult>
+  createDeviceTask?(input: {
+    title: string
+    prompt: string
+    engine?: EngineName
+    model?: string
+    branch?: string
+    baseRef?: string
+  }): Promise<{ chatId: string; branch?: string; projectPath: string; workspaceMode?: string }>
+  getDeviceWorkspaceView?(): DeviceWorkspaceStateView
   listSkillSources?(): Promise<ListSkillSourcesResult> | ListSkillSourcesResult
   upsertSkillSource?(input: UpsertSkillSourceInput): Promise<UpsertSkillSourceResult>
   syncSkillSource?(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse>

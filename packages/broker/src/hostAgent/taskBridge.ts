@@ -24,6 +24,7 @@ import type { GitManager } from '../git/runner.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
+import { deviceWorkspacePathFor } from './deviceWorkspace.js'
 import type { HostControlEvent } from './eventBus.js'
 import type { ProposalStore } from './proposalStore.js'
 import {
@@ -63,10 +64,12 @@ export interface HostTaskBridgeDeps {
 
 export class HostTaskBridge {
   private readonly now: () => Date
+  private readonly deviceWorkspacePath: string
   private readonly events: TaskBridgeEventTranslator
 
   constructor(private readonly deps: HostTaskBridgeDeps) {
     this.now = deps.now ?? (() => new Date())
+    this.deviceWorkspacePath = deviceWorkspacePathFor(deps.brokerRoot)
     this.events = new TaskBridgeEventTranslator({
       brokerRoot: deps.brokerRoot,
       ...(deps.isIgnoredChat !== undefined ? { isIgnoredChat: deps.isIgnoredChat } : {}),
@@ -142,7 +145,7 @@ export class HostTaskBridge {
       if (meta.archived === true || meta.closedAt !== undefined) continue
       if (this.deps.isIgnoredChat?.(meta.chatId) === true) continue
       const proj = taskProjectOf(meta)
-      if (managedSet.size > 0 && !managedSet.has(proj)) continue
+      if (managedSet.size > 0 && !managedSet.has(proj) && proj !== this.deviceWorkspacePath) continue
       allActiveChatIds.add(meta.chatId)
 
       const bucket = perProject.get(proj) ?? {
@@ -308,6 +311,7 @@ export class HostTaskBridge {
     let projectOverviews: HostAgentProjectOverview[] | undefined
     if (scope.kind === 'device' && effectiveFilter === undefined) {
       projectOverviews = [...perProject.entries()]
+        .filter(([projectPath]) => projectPath !== this.deviceWorkspacePath)
         .sort((a, b) => a[0].localeCompare(b[0]))
         .map(([projectPath, stats]) => {
           const pScope: HostAgentScope = { kind: 'project', projectPath }
@@ -337,7 +341,7 @@ export class HostTaskBridge {
 
   async getTaskDetail(chatId: string, scope: HostAgentScope): Promise<Record<string, unknown>> {
     const meta = await readChatMeta(this.deps.brokerRoot, chatId)
-    if (meta === null || !matchesScope(meta, scope, this.deps.listManagedProjects())) {
+    if (meta === null || !matchesScope(meta, scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
       throw new Error(`任务不存在或不属于当前设备已托管项目：${chatId}`)
     }
     const loaded = await loadChatState(this.deps.brokerRoot, meta).catch(() => null)
@@ -381,7 +385,7 @@ export class HostTaskBridge {
     if (chat === null) throw new Error('ChatManager 未初始化')
     const normalizedProj = normalizeProjectPath(input.projectPath)
     const managed = this.deps.listManagedProjects().map(normalizeProjectPath)
-    if (!managed.includes(normalizedProj)) {
+    if (!managed.includes(normalizedProj) && normalizedProj !== this.deviceWorkspacePath) {
       throw new Error(
         `项目路径 "${input.projectPath}" 不在当前设备已托管项目白名单中（可用项目：${managed.join(', ') || '无'}）`,
       )
@@ -441,7 +445,7 @@ export class HostTaskBridge {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, input.chatId)
-    if (meta === null || !matchesScope(meta, input.scope, this.deps.listManagedProjects())) {
+    if (meta === null || !matchesScope(meta, input.scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
       throw new Error(`任务不存在或越界：${input.chatId}`)
     }
     const origin = input.origin ?? 'user'
@@ -502,7 +506,7 @@ export class HostTaskBridge {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, input.chatId)
-    if (meta === null || !matchesScope(meta, input.scope, this.deps.listManagedProjects())) {
+    if (meta === null || !matchesScope(meta, input.scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
       throw new Error(`任务不存在或越界：${input.chatId}`)
     }
     if (input.delivery === 'interrupt') {
@@ -524,7 +528,7 @@ export class HostTaskBridge {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, chatId)
-    if (meta === null || !matchesScope(meta, scope, this.deps.listManagedProjects())) {
+    if (meta === null || !matchesScope(meta, scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
       throw new Error(`任务不存在或越界：${chatId}`)
     }
     await chat.dispatch('chat.interrupt', { chatId })
@@ -540,7 +544,7 @@ export class HostTaskBridge {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, chatId)
-    if (meta === null || !matchesScope(meta, scope, this.deps.listManagedProjects())) {
+    if (meta === null || !matchesScope(meta, scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
       throw new Error(`任务不存在或越界：${chatId}`)
     }
     const ownerCheck = this.deps.checkArchiveOwnership?.(meta, origin)
@@ -591,7 +595,7 @@ export class HostTaskBridge {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, input.chatId)
-    if (meta === null || !matchesScope(meta, input.scope, this.deps.listManagedProjects())) {
+    if (meta === null || !matchesScope(meta, input.scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
       throw new Error(`任务不存在或越界：${input.chatId}`)
     }
     if (input.kind === 'approval') {

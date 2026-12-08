@@ -137,6 +137,47 @@ export function buildScopedControlTools(
       },
     },
     {
+      name: 'create_device_task',
+      description:
+        '在本机隐藏系统工作区中创建隔离 Worktree Task 并派发给指定 Coding 引擎执行；适用于不归属具体业务项目的纯设备级运维、系统配置排查与环境管理任务（不污染常规项目列表）。',
+      inputSchema: {
+        type: 'object',
+        required: ['title', 'prompt'],
+        properties: {
+          title: { type: 'string' },
+          prompt: { type: 'string', description: '自包含的设备级任务目标、约束、验证与完成标准' },
+          engine: {
+            type: 'string',
+            enum: [...ENGINE_NAMES],
+            description: `可选：执行引擎（默认 ${DEFAULT_ENGINE}）`,
+          },
+          model: { type: 'string' },
+          branch: { type: 'string' },
+          baseRef: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      resultKind: 'mutation',
+      allowInEventTurn: false,
+      execute: async input => {
+        if (backend.createDeviceTask === undefined) {
+          return { text: '当前设备未启用设备级隐藏系统工作区', isError: true }
+        }
+        const title = asString(input.title)
+        const prompt = asString(input.prompt)
+        if (!title || !prompt) return { text: '缺少必填参数 title/prompt', isError: true }
+        const res = await backend.createDeviceTask({
+          title,
+          prompt,
+          ...(asEngine(input.engine) !== undefined ? { engine: asEngine(input.engine) } : {}),
+          ...(asString(input.model) !== undefined ? { model: asString(input.model) } : {}),
+          ...(asString(input.branch) !== undefined ? { branch: asString(input.branch) } : {}),
+          ...(asString(input.baseRef) !== undefined ? { baseRef: asString(input.baseRef) } : {}),
+        })
+        return { text: JSON.stringify(res, null, 2) }
+      },
+    },
+    {
       name: 'send_to_task',
       description: '向本机或指定远端设备的指定任务发送补充指令或纠偏。',
       inputSchema: {

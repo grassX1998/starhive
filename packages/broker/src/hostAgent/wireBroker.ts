@@ -16,6 +16,7 @@ import { CronScheduler } from '../cron/scheduler.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import { scheduleDeviceWorkspaceWarmup } from './deviceWorkspace.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from './manager.js'
 import { normalizeProjectPath } from './store.js'
 
@@ -107,5 +108,6 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     logger: input.logger,
   })
   cronRef = cron
+  scheduleDeviceWorkspaceWarmup(input.root, input.git, input.logger)
   return { hostAgent, cron }
 }
