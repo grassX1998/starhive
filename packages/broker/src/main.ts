@@ -462,7 +462,13 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
       }
       if (action === 'export-member') {
         const target = command.workspaceTargetDeviceId ?? ''
-        const opts = { deviceId: target, label: command.workspaceLabel ?? target, role: command.workspaceRole ?? 'untrusted', outPath: command.workspaceBundleFile ?? '' } as const
+        const rawOutPath = command.workspaceBundleFile ?? ''
+        const opts = {
+          deviceId: target,
+          label: command.workspaceLabel ?? target,
+          role: command.workspaceRole ?? 'untrusted',
+          outPath: rawOutPath !== '' ? resolve(rawOutPath) : '',
+        } as const
         let res: unknown
         try {
           res = await sendControlCommand(command.root, 'workspace.exportMember', opts)

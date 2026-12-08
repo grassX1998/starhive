@@ -25,6 +25,7 @@
 - **修改 `derp.yaml`**：一律走 `scripts/install-net.mjs`；键名全小写，IP 自签 DERP 证书必须带 `certname: sha256-raw:<证书 DER 的 sha256>`。
 - **新设备接入**：在 Web「设置 → 工作区与角色」生成一次性入域邀请码或配对令牌/二维码（`starhive-pair-v1`），或导出成员包（`workspace apply-bundle <member-bundle.json> [--enable-web]`），或使用「添加设备」复制入网命令。仅浏览器入网可勾选「只加入网络」。
 - **macOS 接入（Apple Silicon / Intel）**：支持「只加入网络」与完整设备接入（需 `brew install tmux`，版本 ≥ 3.2）。设备服务由系统级 LaunchDaemon 托管（`/Library/LaunchDaemons/com.starhive.{tmux,broker}.plist`，日志位于 `~/Library/Logs/starhive/`，修复安装只重载 broker 不动 tmux）。运行 `node scripts/install-net.mjs macos` 交叉编译 `tailscaled` 并写入 bootstrap 目录；升级 `TAILSCALE_VERSION` 后需重跑。
+- **Tailscale 版本强对齐**：每个 Starhive 发行版在 `scripts/net/constants.mjs`（`TAILSCALE_VERSION`，当前钉扎 `1.104.4`）与 `scripts/install-win.ps1`（`$ExpectedTailscaleVersion`）统一钉扎同一 Tailscale 版本。切勿在集群中混用 `1.106.x`（默认发起后量子 `hybrid` WireGuard 握手）与 `1.104.4`，否则数据面会因 `Received invalid initiation message` 全量丢包。Linux 由 `join.sh` 自动安装并重启到钉扎版 `/usr/local/bin/tailscaled`；Windows 请安装对应版本的官方 MSI（`https://pkgs.tailscale.com/stable/tailscale-setup-1.104.4-amd64.msi`）。
 - **修改 `net-front` 代码**（`packages/broker/src/tailnet/controlFront.ts`）：需升级 broker 并重启 `starhive-net-front.service`。
 
 ## 多端产品形态与打包

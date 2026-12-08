@@ -1,3 +1,7 @@
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { execFileSyncMock } = vi.hoisted(() => ({
@@ -12,6 +16,7 @@ import {
   isOurChild,
   killGroup,
   matchesWindowsChildCommandLine,
+  openChildStdio,
   readChildIdentity,
   resetProcessControlCacheForTests,
 } from './processControl.js'
@@ -128,5 +133,36 @@ describe('processControl Windows bootId 缓存、合并查询与路径边界校�
       ['/PID', '4321', '/T', '/F'],
       expect.objectContaining({ stdio: 'ignore', windowsHide: true }),
     )
+  })
+
+  it('openChildStdio redirects stdout/stderr to state/broker.log on Windows and falls back to ignore on open error', () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'starhive-launcher-stdio-'))
+    try {
+      process.env.STARHIVE_LAUNCHER_PROC_PLATFORM = 'linux'
+      const posix = openChildStdio(tmp)
+      expect(posix.stdio).toEqual(['ignore', 'inherit', 'inherit', 'ipc'])
+      posix.close()
+
+      process.env.STARHIVE_LAUNCHER_PROC_PLATFORM = 'win32'
+      const win = openChildStdio(tmp)
+      expect(Array.isArray(win.stdio)).toBe(true)
+      const tuple = win.stdio as unknown[]
+      expect(tuple[0]).toBe('ignore')
+      expect(typeof tuple[1]).toBe('number')
+      expect(tuple[2]).toBe(tuple[1])
+      expect(tuple[3]).toBe('ipc')
+      expect(existsSync(path.join(tmp, 'state', 'broker.log'))).toBe(true)
+      win.close()
+
+      const blockedRoot = path.join(tmp, 'blocked')
+      writeFileSync(blockedRoot, 'not-a-dir')
+      const onError = vi.fn()
+      const fallback = openChildStdio(blockedRoot, onError)
+      expect(fallback.stdio).toEqual(['ignore', 'ignore', 'ignore', 'ipc'])
+      expect(onError).toHaveBeenCalledTimes(1)
+      fallback.close()
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
   })
 })
