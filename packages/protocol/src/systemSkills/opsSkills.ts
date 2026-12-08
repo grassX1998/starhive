@@ -80,7 +80,7 @@ Web BFF 有效写权限取 \`min(principal.role, node.role)\`；低权限会话�
 
 - **成员与入域（\`starhive-broker\` CLI）**：
   - \`workspace status\` / \`workspace members\` / \`workspace invite\` / \`workspace revoke <deviceId>\`
-  - 离线成员包：\`workspace export-member <deviceId> --out <bundle.json> [--role trusted|untrusted]\` 与 \`workspace apply-bundle <bundle.json> [--force] [--enable-web]\`
+  - 离线成员包：\`workspace export-member <deviceId> --out <bundle.json> [--role trusted|untrusted] [--force]\`（既有 \`deviceId\` 默认拒绝覆写，传 \`--force\` 须在 Root 节点走 \`WorkspaceRootKey\` 轮换公钥）与 \`workspace apply-bundle <bundle.json> [--force] [--enable-web]\`
   - Web API：\`/api/workspace/{status,invites,join-requests/:id/approve|reject,members/:id/revoke}\`
 - **节点本地 Web 热启停（不中断 tmux 会话）**：
   - \`node ~/.local/share/starhive-broker2/current/main.mjs web {enable [--bind loopback|tailnet] [--port 8443] | disable | status | open}\`
@@ -89,7 +89,7 @@ Web BFF 有效写权限取 \`min(principal.role, node.role)\`；低权限会话�
 
 ## 3. 服务托管与安全红线
 
-- **高危操作必须先经原生问题卡确认**：审批为 \`trusted\`、吊销成员、\`apply-bundle --force\`、或停止 \`starhive-tmux.service\`。
+- **高危操作必须先经原生问题卡确认**：审批为 \`trusted\`、吊销成员、\`export-member --force\`、\`apply-bundle --force\`、或停止 \`starhive-tmux.service\`。
 - **进程与 tmux 红线**：严禁 \`pkill -f\` 模糊杀进程；生产 tmux 固定 \`-L starhive2\`（开发 \`starhive2-dev\`），重启 \`starhive-broker.service\` 不影响会话，停止 \`starhive-tmux.service\` 会结束该设备全部会话。
 - **凭据禁区**：\`<root>/state/\` 为文件 API \`deniedRoots\`；严禁读取或回显 \`workspace/root.key\`、\`workspace/recovery-phrase.txt\`、\`workspace/identity.json\` 与 \`release-signing.key\`。
 `,

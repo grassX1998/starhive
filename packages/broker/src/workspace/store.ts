@@ -416,8 +416,19 @@ export class WorkspaceStore {
         `Cannot approve revoked deviceId ${input.deviceId}; generate a fresh device identity instead`,
       )
     }
+    const existingMember = this.ns1.members[input.deviceId]
+    const targetIsPrivileged =
+      input.role === 'trusted' ||
+      input.deviceId === this.ns1.rootDeviceId ||
+      existingMember?.data.role === 'root' ||
+      existingMember?.data.role === 'trusted' ||
+      this.ns1.delegations[input.deviceId] !== undefined
+    const keyChanged =
+      existingMember !== undefined &&
+      (input.signPubKey !== existingMember.data.signPubKey ||
+        input.boxPubKey !== existingMember.data.boxPubKey)
     const signingKey =
-      input.role === 'trusted' ? this.assertRootSigner() : this.assertTrustedSigner()
+      targetIsPrivileged || keyChanged ? this.assertRootSigner() : this.assertTrustedSigner()
     const result = executeApproveDevice(this.governanceContext(), input, signingKey)
     this.touchSyncedHlc(result.member.data.hlc)
     this.persistIfEnabled()

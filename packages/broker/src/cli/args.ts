@@ -253,7 +253,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
         workspaceBundleFile === undefined
       ) {
         throw new Error(
-          'usage: workspace export-member <deviceId> --out <bundle.json> [--role trusted|untrusted] [--label <name>] [--root <dir>]',
+          'usage: workspace export-member <deviceId> --out <bundle.json> [--role trusted|untrusted] [--label <name>] [--force] [--root <dir>]',
         )
       }
       const roleRaw = values.get('role')
