@@ -331,7 +331,39 @@ describe('HostAgentManager 轮次级重试', () => {
     expect(streamEvents().some(e => e.type === 'tool_start' && e.name === 'update_memory')).toBe(true)
     await waitFor(() => streamEvents().some(e => e.type === 'summary_updated' && e.summary.turnState === 'error'))
     await new Promise(resolve => setTimeout(resolve, 20))
+    const hist = await manager.getHistory(scope)
+    expect(hist.entries.map(e => e.kind)).toEqual(['user', 'assistant', 'error'])
+    const partialAssistant = hist.entries[1]
+    expect(partialAssistant?.kind === 'assistant' && partialAssistant.toolCalls?.[0]?.name).toBe('update_memory')
+    expect(hist.entries[2]).toMatchObject({ kind: 'error', sideEffects: true })
     await expect(manager.retryLastFailedTurn(scope)).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+    manager.stop()
+  })
+
+  it('已执行工具后汇报步骤遇 Node.js 断流（Error("aborted") + ECONNRESET）：自动重试并完成汇总', async () => {
+    let calls = 0
+    const { manager, streamEvents } = makeManager(async () => {
+      calls += 1
+      if (calls === 1) {
+        return {
+          ...OK,
+          text: '',
+          toolCalls: [{ callId: 'c1', name: 'update_memory', input: { content: 'x' }, rawInputJson: '{"content":"x"}' }],
+          stopReason: 'tool_use',
+        }
+      }
+      if (calls === 2) {
+        throw Object.assign(new Error('aborted'), { code: 'ECONNRESET' })
+      }
+      return { ...OK, text: '已为你记下' }
+    })
+    await manager.sendUserMessage(scope, '帮我记一下')
+    await waitFor(() => streamEvents().some(e => e.type === 'turn_end'))
+    expect(calls).toBe(3)
+    expect(streamEvents().filter(e => e.type === 'turn_retrying')).toHaveLength(1)
+    const hist = await manager.getHistory(scope)
+    expect(hist.entries.some(e => e.kind === 'error')).toBe(false)
+    expect(hist.entries.at(-1)).toMatchObject({ kind: 'assistant', text: '已为你记下' })
     manager.stop()
   })
 

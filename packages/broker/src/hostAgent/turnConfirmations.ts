@@ -1,5 +1,7 @@
 import type {
   HostAgentReplyContext,
+  HostAgentStateBoard,
+  HostAgentTaskRef,
   HostAgentToolCallInfo,
   TaskConfirmationCategory,
 } from '@starhive/protocol'
@@ -183,4 +185,69 @@ export function extractChatIdsFromToolCalls(toolCalls: readonly HostAgentToolCal
     }
   }
   return ids
+}
+
+/** 确定性提取本轮活跃关联 Task 列表（排除本轮归档及已归档/关闭的历史任务），供正常收尾与中途报错复用。 */
+export async function collectTurnRelatedTasks(input: {
+  board?: HostAgentStateBoard
+  taskBridge: HostTaskBridge
+  resolveTrackedTaskRef?: (chatId: string) => HostAgentTaskRef | null
+  archivedChats: ReadonlySet<string>
+  toolCalls: readonly HostAgentToolCallInfo[]
+  extraToolCalls?: readonly HostAgentToolCallInfo[]
+  replyTo?: HostAgentReplyContext
+  triggerEvents?: readonly HostControlEvent[]
+  touchedConfirmations: ReadonlyMap<string, 'awaiting_confirmation' | 'resolved'>
+}): Promise<HostAgentTaskRef[]> {
+  const effectiveArchivedChats = new Set<string>([
+    ...input.archivedChats,
+    ...extractArchivedChatIdsFromToolCalls(input.toolCalls),
+    ...(input.extraToolCalls !== undefined ? extractArchivedChatIdsFromToolCalls(input.extraToolCalls) : []),
+  ])
+  const activeBoardById = new Map((input.board?.activeTasks ?? []).map(t => [t.chatId, t]))
+  const relatedById = new Map<string, HostAgentTaskRef>()
+  const tryAddRelated = async (cid: string, fallbackRef?: HostAgentTaskRef): Promise<void> => {
+    if (effectiveArchivedChats.has(cid) || relatedById.has(cid)) return
+    const digest = activeBoardById.get(cid)
+    if (digest !== undefined) {
+      relatedById.set(cid, {
+        chatId: digest.chatId,
+        title: digest.title,
+        projectPath: digest.projectPath,
+        ...(digest.branch !== undefined ? { branch: digest.branch } : {}),
+        ...(digest.deviceId !== undefined ? { deviceId: digest.deviceId } : {}),
+        ...(digest.deviceHostname !== undefined ? { deviceHostname: digest.deviceHostname } : {}),
+      })
+      return
+    }
+    const ref =
+      (await input.taskBridge.resolveTaskRef(cid, { activeOnly: true })) ??
+      input.resolveTrackedTaskRef?.(cid) ??
+      null
+    if (ref !== null) relatedById.set(cid, fallbackRef ?? ref)
+  }
+  if (input.replyTo?.taskRef !== undefined) {
+    await tryAddRelated(input.replyTo.taskRef.chatId, input.replyTo.taskRef)
+  }
+  for (const ev of input.triggerEvents ?? []) {
+    if (ev.chatId !== undefined && ev.projectPath !== undefined) {
+      await tryAddRelated(ev.chatId, {
+        chatId: ev.chatId,
+        title: ev.taskTitle ?? ev.chatId,
+        projectPath: ev.projectPath,
+        ...(ev.branch !== undefined ? { branch: ev.branch } : {}),
+        ...(ev.deviceId !== undefined ? { deviceId: ev.deviceId } : {}),
+        ...(ev.deviceHostname !== undefined ? { deviceHostname: ev.deviceHostname } : {}),
+      })
+    }
+  }
+  const candidateIds = new Set<string>([
+    ...extractChatIdsFromToolCalls(input.toolCalls),
+    ...(input.extraToolCalls !== undefined ? extractChatIdsFromToolCalls(input.extraToolCalls) : []),
+    ...input.touchedConfirmations.keys(),
+  ])
+  for (const cid of candidateIds) {
+    await tryAddRelated(cid)
+  }
+  return [...relatedById.values()].slice(0, 16)
 }

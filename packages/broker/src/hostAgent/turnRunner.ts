@@ -39,8 +39,7 @@ import {
   type FailedHostTurnRecord,
 } from './turnRetry.js'
 import {
-  extractArchivedChatIdsFromToolCalls,
-  extractChatIdsFromToolCalls,
+  collectTurnRelatedTasks,
   reconcileTurnConfirmations,
 } from './turnConfirmations.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
@@ -255,6 +254,7 @@ export async function executeHostTurn(
   const touchedConfirmations = new Map<string, 'awaiting_confirmation' | 'resolved'>()
   const archivedChats = new Set<string>()
   const wokenChats = new Set<string>()
+  let latestBoardSnapshot: HostAgentStateBoard | undefined
 
   try {
     deps.registerAbort(hostId, abortController)
@@ -266,6 +266,7 @@ export async function executeHostTurn(
     const board = await (deps.buildStateBoard
       ? deps.buildStateBoard(scope)
       : deps.taskBridge.buildStateBoard(scope))
+    latestBoardSnapshot = board
     deps.emit(hostId, scope, { type: 'state_board', board })
 
     const memory = deps.store.readMemory(hostId)
@@ -439,51 +440,17 @@ export async function executeHostTurn(
         : [...loopRes.tailToolCalls]
 
     // 确定性提取本轮活跃关联 Task 列表（排除本轮归档及已归档/关闭的历史任务）
-    const effectiveArchivedChats = new Set<string>([
-      ...archivedChats,
-      ...extractArchivedChatIdsFromToolCalls(loopRes.toolCalls),
-      ...extractArchivedChatIdsFromToolCalls(finalToolCalls),
-    ])
-    const activeBoardById = new Map(board.activeTasks.map(t => [t.chatId, t]))
-    const relatedById = new Map<string, HostAgentTaskRef>()
-    const tryAddRelated = async (cid: string, fallbackRef?: HostAgentTaskRef): Promise<void> => {
-      if (effectiveArchivedChats.has(cid) || relatedById.has(cid)) return
-      const digest = activeBoardById.get(cid)
-      if (digest !== undefined) {
-        relatedById.set(cid, {
-          chatId: digest.chatId,
-          title: digest.title,
-          projectPath: digest.projectPath,
-          ...(digest.branch !== undefined ? { branch: digest.branch } : {}),
-          ...(digest.deviceId !== undefined ? { deviceId: digest.deviceId } : {}),
-          ...(digest.deviceHostname !== undefined ? { deviceHostname: digest.deviceHostname } : {}),
-        })
-        return
-      }
-      const ref = (await deps.taskBridge.resolveTaskRef(cid, { activeOnly: true })) ?? deps.resolveTrackedTaskRef?.(cid) ?? null
-      if (ref !== null) relatedById.set(cid, fallbackRef ?? ref)
-    }
-    if (replyTo?.taskRef !== undefined) await tryAddRelated(replyTo.taskRef.chatId, replyTo.taskRef)
-    for (const ev of triggerEvents ?? []) {
-      if (ev.chatId !== undefined && ev.projectPath !== undefined) {
-        await tryAddRelated(ev.chatId, {
-          chatId: ev.chatId,
-          title: ev.taskTitle ?? ev.chatId,
-          projectPath: ev.projectPath,
-          ...(ev.branch !== undefined ? { branch: ev.branch } : {}),
-          ...(ev.deviceId !== undefined ? { deviceId: ev.deviceId } : {}),
-          ...(ev.deviceHostname !== undefined ? { deviceHostname: ev.deviceHostname } : {}),
-        })
-      }
-    }
-    const candidateIds = new Set<string>([
-      ...extractChatIdsFromToolCalls(loopRes.toolCalls),
-      ...touchedConfirmations.keys(),
-    ])
-    for (const cid of candidateIds) {
-      await tryAddRelated(cid)
-    }
-    const relatedTasks = [...relatedById.values()].slice(0, 16)
+    const relatedTasks = await collectTurnRelatedTasks({
+      board,
+      taskBridge: deps.taskBridge,
+      ...(deps.resolveTrackedTaskRef !== undefined ? { resolveTrackedTaskRef: deps.resolveTrackedTaskRef } : {}),
+      archivedChats,
+      toolCalls: loopRes.toolCalls,
+      extraToolCalls: finalToolCalls,
+      ...(replyTo !== undefined ? { replyTo } : {}),
+      ...(triggerEvents !== undefined ? { triggerEvents } : {}),
+      touchedConfirmations,
+    })
     const nowIso = deps.now().toISOString()
     const assistantEntry = deps.store.appendTranscriptEntry(meta, {
       at: nowIso,
@@ -583,10 +550,37 @@ export async function executeHostTurn(
       })
     }
     const message = error instanceof Error ? error.message : String(error)
+    const nowIso = deps.now().toISOString()
+    // 若失败前已成功执行过工具调用，先落盘部分 assistant 记录以免已执行操作（如 create_task）在界面与后续上下文中隐身。
+    if (latestToolCalls.length > 0) {
+      const partialRelated = await collectTurnRelatedTasks({
+        ...(latestBoardSnapshot !== undefined ? { board: latestBoardSnapshot } : {}),
+        taskBridge: deps.taskBridge,
+        ...(deps.resolveTrackedTaskRef !== undefined ? { resolveTrackedTaskRef: deps.resolveTrackedTaskRef } : {}),
+        archivedChats,
+        toolCalls: latestToolCalls,
+        ...(replyTo !== undefined ? { replyTo } : {}),
+        ...(triggerEvents !== undefined ? { triggerEvents } : {}),
+        touchedConfirmations,
+      }).catch(() => [])
+      const partialEntry = deps.store.appendTranscriptEntry(meta, {
+        at: nowIso,
+        kind: 'assistant',
+        text:
+          latestPartialText.trim().length > 0
+            ? latestPartialText
+            : '（本轮中途出错，以上为已执行的操作）',
+        toolCalls: latestToolCalls,
+        origin,
+        ...(partialRelated.length > 0 ? { relatedTasks: partialRelated } : {}),
+      })
+      deps.emit(hostId, scope, { type: 'entry_appended', entry: partialEntry })
+    }
     const errEntry = deps.store.appendTranscriptEntry(meta, {
-      at: deps.now().toISOString(),
+      at: nowIso,
       kind: 'error',
       message: message.slice(0, 4000),
+      ...(sideEffects ? { sideEffects: true } : {}),
     })
     deps.clearCheckpoint?.(hostId, currentSeq)
     deps.setTurnState(hostId, 'error')

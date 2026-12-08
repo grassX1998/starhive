@@ -85,6 +85,23 @@ const PERMANENT_ERROR_PATTERNS: readonly RegExp[] = [
   /invalid[_ ]request|invalid params|not supported|unsupported/i,
 ]
 
+/** 典型的瞬时网络错误码（含 Node.js / undici 底层 error.code 与 error.cause.code）。 */
+const TRANSIENT_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+  'EPIPE',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ERR_SOCKET_CLOSED',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+])
+
 /** 典型的瞬时错误：连接抖动、超时、限流、服务端 5xx / 过载。 */
 const TRANSIENT_ERROR_PATTERNS: readonly RegExp[] = [
   /\b(?:HTTP|status)[\s:]*(?:408|425|429|5\d\d)\b/i,
@@ -103,6 +120,19 @@ export function errorMessageOf(error: unknown): string {
   return typeof error === 'string' ? error : String(error ?? '')
 }
 
+/** 提取错误或其 cause 上的底层错误码（如 Node.js `ECONNRESET`）。 */
+export function errorCodeOf(error: unknown): string | undefined {
+  if (error === null || typeof error !== 'object') return undefined
+  const direct = (error as { code?: unknown }).code
+  if (typeof direct === 'string' && direct.length > 0) return direct
+  const cause = (error as { cause?: unknown }).cause
+  if (cause !== null && typeof cause === 'object') {
+    const causeCode = (cause as { code?: unknown }).code
+    if (typeof causeCode === 'string' && causeCode.length > 0) return causeCode
+  }
+  return undefined
+}
+
 /** 明确的永久性错误文本（鉴权、权限、配额、非法请求等）。 */
 export function isPermanentErrorMessage(message: string): boolean {
   return PERMANENT_ERROR_PATTERNS.some(pattern => pattern.test(message))
@@ -112,4 +142,20 @@ export function isPermanentErrorMessage(message: string): boolean {
 export function isTransientErrorMessage(message: string): boolean {
   if (isPermanentErrorMessage(message)) return false
   return TRANSIENT_ERROR_PATTERNS.some(pattern => pattern.test(message))
+}
+
+/**
+ * 基于完整错误对象的瞬时错误判定：
+ * - 主动中断（`AbortError`）与永久性错误一律不重试；
+ * - 支持匹配 `error.code` / `error.cause.code`（如 `ECONNRESET`）；
+ * - 识别 Node.js HTTP 响应流中途对端断流抛出的纯 `"aborted"`（非 `AbortError`）。
+ */
+export function isTransientError(error: unknown): boolean {
+  if (error instanceof Error && error.name === 'AbortError') return false
+  const message = errorMessageOf(error)
+  if (isPermanentErrorMessage(message)) return false
+  const code = errorCodeOf(error)
+  if (code !== undefined && TRANSIENT_ERROR_CODES.has(code)) return true
+  if (isTransientErrorMessage(message)) return true
+  return /^aborted$/i.test(message.trim())
 }
