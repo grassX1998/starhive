@@ -61,8 +61,8 @@ describe('CelestialIcons 两套天体图标主题', () => {
     const orbitalDark = buildFaviconSvg('orbital', 'dark')
     const luminousDark = buildFaviconSvg('luminous', 'dark')
 
-    expect(orbitalLight).toContain('fill="#26262c"')
-    expect(orbitalDark).toContain('fill="#e6e6ea"')
+    expect(orbitalLight).toContain('fill="#27272c"')
+    expect(orbitalDark).toContain('fill="#332e29"')
     expect(luminousDark).toContain('#2b2152')
     expect(buildFaviconDataUrl('orbital', 'light').startsWith('data:image/svg+xml,')).toBe(true)
   })

@@ -5,9 +5,16 @@ import type {
   ModelCatalog,
   ModelService,
   ProviderConfig,
+  Skill,
+  SkillRepoSource,
   SystemEngineSetting,
   SystemEnginesConfig,
 } from './model.js'
+import {
+  preserveAgyEnginesOnLegacyPut,
+  stripAgyFromAgentConfig,
+  stripAgyFromEffectiveAgentConfig,
+} from './projectAgy.js'
 
 type SystemEngineKey = keyof SystemEnginesConfig
 
@@ -35,12 +42,13 @@ export function projectEffectiveAgentConfigWithoutModels(
   return { ...config, model: projectModelServiceWithoutModels(config.model) }
 }
 
-/** 未协商 engines.v2 的 Web GET：配置里去掉顶层 systemEngines 与 engineVersions.agy（A3）。 */
+/** 未协商 engines.v2 的 Web GET：配置里去掉顶层 systemEngines、engineVersions.agy 与条目 engines.agy（A3）。 */
 export function projectAgentConfigWithoutSystemEngines(config: AgentConfig): AgentConfig {
-  const hasSystem = config.systemEngines !== undefined
-  const hasAgyVersion = config.engineVersions?.agy !== undefined
-  if (!hasSystem && !hasAgyVersion) return config
-  const { systemEngines: _systemEngines, ...rest } = config
+  const withoutAgy = stripAgyFromAgentConfig(config)
+  const hasSystem = withoutAgy.systemEngines !== undefined
+  const hasAgyVersion = withoutAgy.engineVersions?.agy !== undefined
+  if (!hasSystem && !hasAgyVersion) return withoutAgy
+  const { systemEngines: _systemEngines, ...rest } = withoutAgy
   if (!hasAgyVersion || rest.engineVersions === undefined) return rest
   const { agy: _agy, ...otherVersions } = rest.engineVersions
   if (Object.keys(otherVersions).length === 0) {
@@ -50,12 +58,13 @@ export function projectAgentConfigWithoutSystemEngines(config: AgentConfig): Age
   return { ...rest, engineVersions: otherVersions }
 }
 
-/** 未协商 engines.v2 的 broker：apply 的有效配置去掉 systemEngines（A3/A4）。 */
+/** 未协商 engines.v2 的 broker：apply 的有效配置去掉 systemEngines 与条目 engines.agy（A3/A4）。 */
 export function projectEffectiveAgentConfigWithoutSystemEngines(
   config: EffectiveAgentConfig,
 ): EffectiveAgentConfig {
-  if (config.systemEngines === undefined) return config
-  const { systemEngines: _systemEngines, ...rest } = config
+  const withoutAgy = stripAgyFromEffectiveAgentConfig(config)
+  if (withoutAgy.systemEngines === undefined) return withoutAgy
+  const { systemEngines: _systemEngines, ...rest } = withoutAgy
   return rest
 }
 
@@ -87,14 +96,15 @@ export function pruneSystemEngineDevices(
   return result
 }
 
-/** 未协商 engines.v2 的 Web PUT（A3）：保留磁盘上的 systemEngines 与 engineVersions.agy 并清理已不存在设备键。 */
+/** 未协商 engines.v2 的 Web PUT（A3）：保留磁盘上的 systemEngines、engineVersions.agy 与条目 engines.agy 并清理已不存在设备键。 */
 export function preserveSystemEnginesOnLegacyPut(
   incoming: AgentConfig,
-  stored: Pick<AgentConfig, 'systemEngines' | 'engineVersions'>,
+  stored: Pick<AgentConfig, 'systemEngines' | 'engineVersions'> &
+    Partial<Pick<AgentConfig, 'engines' | 'skills' | 'mcp' | 'agents' | 'deviceOverrides'>>,
   knownDeviceIds: Iterable<string>,
 ): AgentConfig {
   const { systemEngines: _dropped, ...rest } = incoming
-  let next: AgentConfig = rest
+  let next: AgentConfig = preserveAgyEnginesOnLegacyPut(rest, stored)
   if (stored.systemEngines !== undefined) {
     next = { ...next, systemEngines: pruneSystemEngineDevices(stored.systemEngines, knownDeviceIds) }
   }
@@ -178,7 +188,7 @@ export function projectEffectiveAgentConfigWithoutV3(
   return { ...rest, model }
 }
 
-/** 未协商 agentConfig.v3 的 Web PUT：从磁盘保留 providers / engineAuth / engineVersions / opencode、pricing 及 engineAuth:* 设备覆盖。 */
+/** 未协商 agentConfig.v3 的 Web PUT：从磁盘保留 providers / engineAuth / engineVersions / opencode 及 pricing。 */
 export function preserveAgentConfigV3OnLegacyPut(
   incoming: AgentConfig,
   stored: AgentConfig,
@@ -214,8 +224,9 @@ export function preserveAgentConfigV3OnLegacyPut(
     }
     next = { ...next, model: { ...next.model, models: updatedCatalog } }
   }
-  // 保留磁盘上按设备的 engineAuth:* 认证覆盖，避免旧客户端 GET→PUT 静默清空。
+  // 保留磁盘设备级的 engineAuth:* 覆盖（与 projectAgentConfigWithoutV3 严格对称）。
   const mergedOverrides: AgentConfig['deviceOverrides'] = { ...next.deviceOverrides }
+  let overridesChanged = false
   for (const [deviceId, storedMap] of Object.entries(stored.deviceOverrides)) {
     const preserved = Object.entries(storedMap).filter(([key]) => key.startsWith('engineAuth:'))
     if (preserved.length === 0) continue
@@ -223,24 +234,27 @@ export function preserveAgentConfigV3OnLegacyPut(
       ...(mergedOverrides[deviceId] ?? {}),
       ...Object.fromEntries(preserved),
     }
+    overridesChanged = true
   }
-  return { ...next, deviceOverrides: mergedOverrides }
+  if (overridesChanged) next = { ...next, deviceOverrides: mergedOverrides }
+  return next
 }
 
-/** 未协商 agentConfig.v4 的 Web GET：剥离 builtinSkills、engineAutoUpdate、instructions.byEngine.agy 与 builtinSkill:* 设备覆盖。 */
+/** 未协商 agentConfig.v4 的 Web GET：剥离 builtinSkills、engineAutoUpdate、instructions.byEngine.agy、engines.agy 与 builtinSkill:* 设备覆盖。 */
 export function projectAgentConfigWithoutV4(config: AgentConfig): AgentConfig {
-  const hasAgyAppend = config.instructions.byEngine?.agy !== undefined
-  const hasV4Top = config.builtinSkills !== undefined || config.engineAutoUpdate !== undefined
-  const hasBuiltinOverride = Object.values(config.deviceOverrides).some(map =>
+  const base = stripAgyFromAgentConfig(config)
+  const hasAgyAppend = base.instructions.byEngine?.agy !== undefined
+  const hasV4Top = base.builtinSkills !== undefined || base.engineAutoUpdate !== undefined
+  const hasBuiltinOverride = Object.values(base.deviceOverrides).some(map =>
     Object.keys(map).some(key => key.startsWith('builtinSkill:')),
   )
-  if (!hasAgyAppend && !hasV4Top && !hasBuiltinOverride) return config
+  if (!hasAgyAppend && !hasV4Top && !hasBuiltinOverride) return base
 
   const {
     builtinSkills: _builtinSkills,
     engineAutoUpdate: _engineAutoUpdate,
     ...rest
-  } = config
+  } = base
 
   let instructions = rest.instructions
   if (hasAgyAppend && instructions.byEngine !== undefined) {
@@ -266,14 +280,15 @@ export function projectAgentConfigWithoutV4(config: AgentConfig): AgentConfig {
   return { ...rest, instructions, deviceOverrides }
 }
 
-/** 未协商 agentConfig.v4 的 broker：剥离 effective.builtinSkills 与 instructions.byEngine.agy。 */
+/** 未协商 agentConfig.v4 的 broker：剥离 effective.builtinSkills、instructions.byEngine.agy 与 engines.agy。 */
 export function projectEffectiveAgentConfigWithoutV4(
   config: EffectiveAgentConfig,
 ): EffectiveAgentConfig {
-  const hasAgyAppend = config.instructions.byEngine?.agy !== undefined
-  const hasBuiltinSkills = config.builtinSkills !== undefined
-  if (!hasAgyAppend && !hasBuiltinSkills) return config
-  const { builtinSkills: _builtinSkills, ...rest } = config
+  const base = stripAgyFromEffectiveAgentConfig(config)
+  const hasAgyAppend = base.instructions.byEngine?.agy !== undefined
+  const hasBuiltinSkills = base.builtinSkills !== undefined
+  if (!hasAgyAppend && !hasBuiltinSkills) return base
+  const { builtinSkills: _builtinSkills, ...rest } = base
   let instructions = rest.instructions
   if (hasAgyAppend && instructions.byEngine !== undefined) {
     const { agy: _agy, ...otherEngines } = instructions.byEngine
@@ -286,12 +301,12 @@ export function projectEffectiveAgentConfigWithoutV4(
   return { ...rest, instructions }
 }
 
-/** 未协商 agentConfig.v4 的 Web PUT：从磁盘保留 builtinSkills、engineAutoUpdate、byEngine.agy 与 builtinSkill:* 覆盖。 */
+/** 未协商 agentConfig.v4 的 Web PUT：从磁盘保留 builtinSkills、engineAutoUpdate、byEngine.agy、engines.agy 与 builtinSkill:* 覆盖。 */
 export function preserveAgentConfigV4OnLegacyPut(
   incoming: AgentConfig,
   stored: AgentConfig,
 ): AgentConfig {
-  let next: AgentConfig = { ...incoming }
+  let next: AgentConfig = preserveAgyEnginesOnLegacyPut({ ...incoming }, stored)
   if (stored.builtinSkills !== undefined) next = { ...next, builtinSkills: stored.builtinSkills }
   if (stored.engineAutoUpdate !== undefined) {
     next = { ...next, engineAutoUpdate: stored.engineAutoUpdate }
@@ -334,6 +349,62 @@ function projectProvidersWithoutV6(
   return changed ? next : undefined
 }
 
+function projectSkillsWithoutV8(skills: readonly Skill[]): Skill[] | undefined {
+  let changed = false
+  const next = skills.map(skill => {
+    if (skill.onlyDevices === undefined && skill.env === undefined) return skill
+    changed = true
+    const { onlyDevices: _onlyDevices, env: _env, ...rest } = skill
+    return rest
+  })
+  return changed ? next : undefined
+}
+
+function projectSkillSourcesWithoutV8(
+  sources: readonly SkillRepoSource[] | undefined,
+): SkillRepoSource[] | undefined {
+  if (sources === undefined) return undefined
+  let changed = false
+  const next = sources.map(source => {
+    const hasTop = source.devices !== undefined || source.syncDeviceId !== undefined
+    const hasSyncedBy = source.lastSync?.syncedByDeviceId !== undefined
+    if (!hasTop && !hasSyncedBy) return source
+    changed = true
+    const { devices: _devices, syncDeviceId: _syncDeviceId, ...rest } = source
+    if (!hasSyncedBy || rest.lastSync === undefined) return rest
+    const { syncedByDeviceId: _syncedBy, ...lastSyncRest } = rest.lastSync
+    return { ...rest, lastSync: lastSyncRest }
+  })
+  return changed ? next : undefined
+}
+
+function projectDeviceOverridesWithoutV8(
+  deviceOverrides: AgentConfig['deviceOverrides'],
+): AgentConfig['deviceOverrides'] | undefined {
+  let changed = false
+  const next: AgentConfig['deviceOverrides'] = {}
+  for (const [deviceId, overrides] of Object.entries(deviceOverrides)) {
+    let deviceChanged = false
+    const nextOverrides: Record<string, (typeof overrides)[string]> = {}
+    for (const [itemKey, override] of Object.entries(overrides)) {
+      if (
+        itemKey.startsWith('skill:') &&
+        override.fields !== undefined &&
+        'env' in override.fields
+      ) {
+        deviceChanged = true
+        changed = true
+        const { env: _env, ...fieldsRest } = override.fields
+        nextOverrides[itemKey] = { ...override, fields: fieldsRest }
+      } else {
+        nextOverrides[itemKey] = override
+      }
+    }
+    next[deviceId] = deviceChanged ? nextOverrides : overrides
+  }
+  return changed ? next : undefined
+}
+
 /** 未协商 agentConfig.v6 的 Web GET：剥离 providers[*].proxyMode 与 proxyUrl。 */
 export function projectAgentConfigWithoutV6(config: AgentConfig): AgentConfig {
   const providers = projectProvidersWithoutV6(config.providers)
@@ -348,7 +419,7 @@ export function projectEffectiveAgentConfigWithoutV6(
   return providers === undefined ? config : { ...config, providers }
 }
 
-/** 未协商 agentConfig.v6 的 Web PUT：从磁盘保留已有同 id Provider 的 proxyMode 与 proxyUrl。 */
+/** 未协商 agentConfig.v6 的 Web PUT：从磁盘保留已有同 id Provider 的 proxyMode/proxyUrl。 */
 export function preserveAgentConfigV6OnLegacyPut(
   incoming: AgentConfig,
   stored: AgentConfig,
@@ -360,21 +431,21 @@ export function preserveAgentConfigV6OnLegacyPut(
       .map(item => [item.id, item]),
   )
   if (storedById.size === 0) return incoming
-  let changed = false
+  let providersChanged = false
   const providers = incoming.providers.map(provider => {
     const prev = storedById.get(provider.id)
     if (prev === undefined) return provider
     const proxyMode = provider.proxyMode ?? prev.proxyMode
     const proxyUrl = provider.proxyUrl ?? prev.proxyUrl
     if (proxyMode === provider.proxyMode && proxyUrl === provider.proxyUrl) return provider
-    changed = true
+    providersChanged = true
     return {
       ...provider,
       ...(proxyMode !== undefined ? { proxyMode } : {}),
       ...(proxyUrl !== undefined ? { proxyUrl } : {}),
     }
   })
-  return changed ? { ...incoming, providers } : incoming
+  return providersChanged ? { ...incoming, providers } : incoming
 }
 
 /** 未协商 agentConfig.v7 的 Web GET：剥离顶层 hostAgent。 */
@@ -400,4 +471,135 @@ export function preserveAgentConfigV7OnLegacyPut(
 ): AgentConfig {
   if (stored.hostAgent === undefined || incoming.hostAgent !== undefined) return incoming
   return { ...incoming, hostAgent: stored.hostAgent }
+}
+
+/**
+ * 未协商 agentConfig.v8 的 Web GET：
+ * 剥离 skillSources[*].devices/syncDeviceId/lastSync.syncedByDeviceId、
+ * skills[*].onlyDevices/env 与 deviceOverrides[*]['skill:*'].fields.env。
+ */
+export function projectAgentConfigWithoutV8(config: AgentConfig): AgentConfig {
+  const skills = projectSkillsWithoutV8(config.skills)
+  const skillSources = projectSkillSourcesWithoutV8(config.skillSources)
+  const deviceOverrides = projectDeviceOverridesWithoutV8(config.deviceOverrides)
+  if (skills === undefined && skillSources === undefined && deviceOverrides === undefined) {
+    return config
+  }
+  return {
+    ...config,
+    ...(skills !== undefined ? { skills } : {}),
+    ...(skillSources !== undefined ? { skillSources } : {}),
+    ...(deviceOverrides !== undefined ? { deviceOverrides } : {}),
+  }
+}
+
+/** 未协商 agentConfig.v8 的 broker：剥离 effective.skills[*].onlyDevices/env。 */
+export function projectEffectiveAgentConfigWithoutV8(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  const skills = projectSkillsWithoutV8(config.skills)
+  return skills === undefined ? config : { ...config, skills }
+}
+
+/**
+ * 未协商 agentConfig.v8 的 Web PUT：
+ * 从磁盘保留已有同 id SkillRepoSource 的 devices/syncDeviceId/syncedByDeviceId、
+ * 同 id Skill 的 onlyDevices/env 以及 deviceOverrides[*]['skill:*'].fields.env。
+ */
+export function preserveAgentConfigV8OnLegacyPut(
+  incoming: AgentConfig,
+  stored: AgentConfig,
+): AgentConfig {
+  let next = incoming
+  let changed = false
+
+  if (next.skillSources !== undefined && stored.skillSources !== undefined) {
+    const storedSourceById = new Map(stored.skillSources.map(item => [item.id, item]))
+    let sourcesChanged = false
+    const skillSources = next.skillSources.map(source => {
+      const prev = storedSourceById.get(source.id)
+      if (prev === undefined) return source
+      const devices = source.devices ?? prev.devices
+      const syncDeviceId = source.syncDeviceId ?? prev.syncDeviceId
+      const syncedByDeviceId =
+        source.lastSync !== undefined
+          ? (source.lastSync.syncedByDeviceId ?? prev.lastSync?.syncedByDeviceId)
+          : undefined
+      const lastSyncChanged =
+        source.lastSync !== undefined &&
+        syncedByDeviceId !== undefined &&
+        source.lastSync.syncedByDeviceId === undefined
+      if (devices === source.devices && syncDeviceId === source.syncDeviceId && !lastSyncChanged) {
+        return source
+      }
+      sourcesChanged = true
+      return {
+        ...source,
+        ...(devices !== undefined ? { devices } : {}),
+        ...(syncDeviceId !== undefined ? { syncDeviceId } : {}),
+        ...(lastSyncChanged && source.lastSync !== undefined
+          ? { lastSync: { ...source.lastSync, syncedByDeviceId } }
+          : {}),
+      }
+    })
+    if (sourcesChanged) {
+      next = { ...next, skillSources }
+      changed = true
+    }
+  }
+
+  if (stored.skills.some(item => item.onlyDevices !== undefined || item.env !== undefined)) {
+    const storedSkillById = new Map(stored.skills.map(item => [item.id, item]))
+    let skillsChanged = false
+    const skills = next.skills.map(skill => {
+      const prev = storedSkillById.get(skill.id)
+      if (prev === undefined) return skill
+      const onlyDevices = skill.onlyDevices ?? prev.onlyDevices
+      const env = skill.env ?? prev.env
+      if (onlyDevices === skill.onlyDevices && env === skill.env) return skill
+      skillsChanged = true
+      return {
+        ...skill,
+        ...(onlyDevices !== undefined ? { onlyDevices } : {}),
+        ...(env !== undefined ? { env } : {}),
+      }
+    })
+    if (skillsChanged) {
+      next = { ...next, skills }
+      changed = true
+    }
+  }
+
+  let overridesChanged = false
+  const mergedOverrides: AgentConfig['deviceOverrides'] = { ...next.deviceOverrides }
+  for (const [deviceId, storedMap] of Object.entries(stored.deviceOverrides)) {
+    const incomingMap = mergedOverrides[deviceId]
+    if (incomingMap === undefined) continue
+    let deviceUpdated = false
+    const nextDeviceMap = { ...incomingMap }
+    for (const [itemKey, storedOverride] of Object.entries(storedMap)) {
+      if (!itemKey.startsWith('skill:')) continue
+      const storedEnv = storedOverride.fields?.env
+      if (storedEnv === undefined) continue
+      const incomingOverride = nextDeviceMap[itemKey]
+      if (incomingOverride?.mode !== 'custom') continue
+      if (incomingOverride.fields !== undefined && 'env' in incomingOverride.fields) continue
+      deviceUpdated = true
+      overridesChanged = true
+      nextDeviceMap[itemKey] = {
+        ...incomingOverride,
+        fields: {
+          ...(incomingOverride.fields ?? {}),
+          env: storedEnv,
+        },
+      }
+    }
+    if (deviceUpdated) mergedOverrides[deviceId] = nextDeviceMap
+  }
+  if (overridesChanged) {
+    next = { ...next, deviceOverrides: mergedOverrides }
+    changed = true
+  }
+
+  return changed ? next : incoming
 }

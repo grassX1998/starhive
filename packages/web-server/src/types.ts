@@ -11,7 +11,6 @@ import type {
   AgentConfigSkillSourceSyncResponse,
   AgentConfigSyncProviderModelsRequest,
   AgentConfigSyncProviderModelsResponse,
-  AgentConfigSystemEngineUpdateRequest,
   AgentConfigSystemEngineUpdateResponse,
   AuthPrincipal,
   AutoUpdatePolicyState,
@@ -25,13 +24,16 @@ import type {
   DesktopPairStartRequest,
   DesktopStatusResponse,
   DeviceCap,
+  DeviceEnginesResponse,
   DeviceLoginChallengeResponse,
   DeviceSummary,
-  EngineAutoUpdateRunRequest,
   EngineAutoUpdateRunResponse,
   EngineAutoUpdateStatusResponse,
+  EngineEnsureResponse,
   EngineInstallPolicy,
+  EngineName,
   EnginePolicyUpdateResponse,
+  EngineSystemUpdateResponse,
   EngineVersionsCheckResponse,
   EngineVersionsPutRequest,
   EngineVersionsPutResponse,
@@ -184,12 +186,6 @@ export interface ZeroHubWebController {
   revokeWorkspaceMember(deviceId: string, reason?: string): Promise<WorkspaceRevokeMemberResponse>
   renameDevice?(deviceId: string, name: string | null): Promise<RenameDeviceResponse>
 
-  getDeviceEnginePolicy?(deviceId: string): EngineInstallPolicy
-  setDeviceEnginePolicy?(
-    deviceId: string,
-    policy: EngineInstallPolicy,
-  ): Promise<EnginePolicyUpdateResponse>
-
   getAgentConfig?(): AgentConfigGetResponse
   putAgentConfig?(
     body: AgentConfigPutRequest,
@@ -208,13 +204,22 @@ export interface ZeroHubWebController {
   applyAgentConfigImport?(
     body: AgentConfigImportApplyRequest,
   ): Promise<AgentConfigImportApplyResponse>
-  updateSystemEngineAll?(
-    body: AgentConfigSystemEngineUpdateRequest,
-  ): Promise<AgentConfigSystemEngineUpdateResponse>
+
+  getDeviceEngines?(deviceId: string): DeviceEnginesResponse
+  updateDeviceEnginePolicy?(
+    deviceId: string,
+    policy: EngineInstallPolicy,
+  ): Promise<EnginePolicyUpdateResponse>
+  ensureDeviceEngine?(deviceId: string, engine: EngineName): Promise<EngineEnsureResponse>
+  updateDeviceSystemEngine?(
+    deviceId: string,
+    engine: EngineName,
+  ): Promise<EngineSystemUpdateResponse>
+  updateSystemEngineAll?(engine: EngineName): Promise<AgentConfigSystemEngineUpdateResponse>
   checkEngineUpdates?(): Promise<EngineVersionsCheckResponse>
   updateEngineVersions?(body: EngineVersionsPutRequest): Promise<EngineVersionsPutResponse>
   getEngineAutoUpdateStatus?(): EngineAutoUpdateStatusResponse
-  runEngineAutoUpdate?(body?: EngineAutoUpdateRunRequest): Promise<EngineAutoUpdateRunResponse>
+  runEngineAutoUpdate?(engine?: EngineName): Promise<EngineAutoUpdateRunResponse>
 
   getGitHubReleases?(): GitHubReleasesResponse
   updateReleaseSource?(patch: ReleaseSourceUpdateRequest): Promise<ReleaseSourceConfig>

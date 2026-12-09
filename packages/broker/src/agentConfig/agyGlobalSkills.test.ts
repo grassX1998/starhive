@@ -49,6 +49,10 @@ describe('syncAgyGlobalSkills', () => {
         '^starhive-plan$',
         '^starhive-cross-task$',
         '^starhive-task-delivery$',
+        '^starhive-prompt-slimming$',
+        '^starhive-tailnet-ops$',
+        '^starhive-node-governance$',
+        '^starhive-agent-cron-config$',
         '^starhive-',
       ]),
     )

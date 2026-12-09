@@ -155,7 +155,9 @@ export function useComposerModel({
       next.efforts !== undefined && next.efforts.length > 0
         ? next.efforts.includes(activeEffort ?? '')
           ? activeEffort
-          : next.efforts[next.efforts.length - 2] ?? next.efforts[0]
+          : next.efforts.includes('medium')
+            ? 'medium'
+            : next.efforts[next.efforts.length - 2] ?? next.efforts[0]
         : undefined
     switchModel({
       model: id,

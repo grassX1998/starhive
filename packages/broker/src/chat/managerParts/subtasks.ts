@@ -26,7 +26,6 @@ import {
 } from '@starhive/protocol'
 
 import { readTaskRemoteStatus } from '../../scm/remoteStatusStore.js'
-import type { EngineRuntime } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
 import {
   buildChatSummary,
@@ -41,33 +40,15 @@ import {
   writeChatMeta,
   type ChatMeta,
 } from '../log.js'
-import type { ChatManagerOpsContext, ChatManagerOptions } from './types.js'
+import {
+  enrichRuntimeWithSubtaskIpc,
+  resolveDefaultSubtaskBaseRef,
+} from './subtaskHelpers.js'
+import type { ChatManagerOpsContext } from './types.js'
 
 const MAX_LAST_ASSISTANT_CHARS = 8_000
 
-export { withChatMetaLock }
-
-/** 为单个对话合并受限 Subtask IPC 环境变量与 AGY 内置 MCP 定义。 */
-export function enrichRuntimeWithSubtaskIpc(
-  result: EngineRuntime,
-  meta: ChatMeta,
-  subtaskRuntimeFor: ChatManagerOptions['subtaskRuntimeFor'],
-): EngineRuntime {
-  const extra = subtaskRuntimeFor?.(meta.chatId, meta) ?? null
-  if (extra === null) return result
-  return {
-    ...result,
-    env: { ...result.env, ...extra.env },
-    ...(extra.acpMcpServer !== undefined && meta.engine === 'agy'
-      ? {
-          mcpServers: [
-            ...(result.mcpServers ?? []).filter(item => item.name !== extra.acpMcpServer?.name),
-            extra.acpMcpServer,
-          ],
-        }
-      : {}),
-  }
-}
+export { enrichRuntimeWithSubtaskIpc, withChatMetaLock }
 
 export interface SubtaskOpHandlers {
   handleSubtaskCreate(body: unknown): Promise<SubtaskCreateResponse>
@@ -114,28 +95,8 @@ export function createSubtaskOpHandlers(
     }
   }
 
-  async function resolveDefaultBaseRef(projectPath: string, explicit?: string): Promise<string> {
-    if (explicit !== undefined && explicit.trim().length > 0) return explicit.trim()
-    if (ctx.git === undefined) return 'main'
-    try {
-      if (typeof ctx.git.remoteInfo === 'function') {
-        const info = await ctx.git.remoteInfo({ root: projectPath }).catch(() => null)
-        const detected = info?.defaultBranch?.trim()
-        if (detected !== undefined && detected.length > 0) return detected
-      }
-      const branches = await ctx.git.branches({ root: projectPath })
-      const local = branches.branches.filter(b => b.remote !== true)
-      const preferred =
-        local.find(b => b.name === 'main') ??
-        local.find(b => b.name === 'master') ??
-        branches.branches.find(b => b.current) ??
-        branches.branches[0]
-      if (preferred !== undefined) return preferred.name
-    } catch {
-      // 忽略探测异常，回退 main
-    }
-    return 'main'
-  }
+  const resolveDefaultBaseRef = (projectPath: string, explicit?: string) =>
+    resolveDefaultSubtaskBaseRef(ctx.git, projectPath, explicit)
 
   async function handleSubtaskCreate(body: unknown): Promise<SubtaskCreateResponse> {
     const parsed = subtaskCreateBodySchema.safeParse(body)
@@ -149,7 +110,7 @@ export function createSubtaskOpHandlers(
     if (isSystemEngine(input.engine) && !ctx.systemEnginesAllowed()) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${input.engine} 需要协商 engines.v2`)
     }
-    if (ctx.git === undefined) {
+    if (ctx.git === undefined && input.workspaceMode === 'worktree') {
       throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
     }
 
@@ -175,23 +136,30 @@ export function createSubtaskOpHandlers(
     }
 
     const runCreate = async (): Promise<SubtaskCreateResponse> => {
-      // 幂等去重：相同 idempotencyKey 直接返回已有 Subtask，避免重复建 worktree。
+      // 幂等去重：严格按 (parent.nodeId, parent.chatId, idempotencyKey) 作用域隔离，防跨父任务劫持。
       const existingMetas = await listChatMetas(root)
       const existing = existingMetas.find(
         meta =>
           meta.archived !== true &&
+          meta.parentTask?.parent.nodeId === input.parent.nodeId &&
+          meta.parentTask?.parent.chatId === input.parent.chatId &&
           meta.parentTask?.idempotencyKey === input.idempotencyKey &&
-          meta.worktree !== undefined,
+          (meta.worktree !== undefined || meta.workspace !== undefined),
       )
-      if (existing !== undefined && existing.worktree !== undefined) {
+      if (existing !== undefined) {
         return {
           linkId: existing.parentTask?.linkId ?? input.linkId,
           chatId: existing.chatId,
-          worktree: {
-            path: existing.worktree.path,
-            branch: existing.worktree.branch,
-            baseBranch: existing.worktree.baseBranch,
-          },
+          ...(existing.worktree !== undefined
+            ? {
+                worktree: {
+                  path: existing.worktree.path,
+                  branch: existing.worktree.branch,
+                  baseBranch: existing.worktree.baseBranch,
+                },
+              }
+            : {}),
+          ...(existing.workspace !== undefined ? { workspace: existing.workspace } : {}),
           ...(existing.title !== undefined ? { title: existing.title } : {}),
           reused: true,
         }
@@ -203,39 +171,75 @@ export function createSubtaskOpHandlers(
       }
 
       const projectDefaults = await ctx.getProjectTaskDefaults?.(projectPath).catch(() => null)
-      const baseRef = await resolveDefaultBaseRef(projectPath, input.baseRef)
+      const inspected =
+        ctx.git?.inspectDirectory !== undefined
+          ? await ctx.git.inspectDirectory(projectPath)
+          : null
+      const useInplace =
+        input.workspaceMode === 'inplace' ||
+        ctx.git === undefined ||
+        (inspected !== null && (!inspected.isGitRepo || !inspected.hasCommits))
+      const vcsKind = inspected?.vcsKind ?? (useInplace ? 'non-git' : 'git-remote')
+
       let createdWorktree: { path: string; branch: string; baseBranch: string } | null = null
       let createdChatId: string | null = null
 
       try {
-        const wt = await ctx.git!.worktreeCreate({
-          root: projectPath,
-          baseRef,
-          ...(input.branch !== undefined ? { branch: input.branch } : {}),
-          ...(input.fetchRemote !== undefined ? { fetchRemote: input.fetchRemote } : {}),
-          ...(projectDefaults?.copyPatterns !== undefined
-            ? { copyPatterns: projectDefaults.copyPatterns }
-            : {}),
-        })
-        createdWorktree = { path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch }
+        let taskCwd = projectPath
+        if (!useInplace) {
+          const baseRef = await resolveDefaultBaseRef(projectPath, input.baseRef)
+          const wt = await ctx.git!.worktreeCreate({
+            root: projectPath,
+            baseRef,
+            ...(input.branch !== undefined ? { branch: input.branch } : {}),
+            ...(vcsKind === 'git-local'
+              ? { fetchRemote: false }
+              : input.fetchRemote !== undefined
+                ? { fetchRemote: input.fetchRemote }
+                : {}),
+            ...(projectDefaults?.copyPatterns !== undefined
+              ? { copyPatterns: projectDefaults.copyPatterns }
+              : {}),
+          })
+          createdWorktree = { path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch }
+          taskCwd = wt.path
+        }
 
         const chatId = await ctx.allocateChatId()
         createdChatId = chatId
         const stamp = now().toISOString()
+        const workspace = useInplace
+          ? {
+              mode: 'inplace' as const,
+              rootPath: projectPath,
+              vcsKind,
+              readonly: input.readonly ?? true,
+              ...(input.allowSharedInplace === true ? { sharedInplace: true } : {}),
+            }
+          : {
+              mode: 'worktree' as const,
+              rootPath: taskCwd,
+              vcsKind,
+            }
         const meta: ChatMeta = {
           chatId,
           engine: input.engine,
-          cwd: wt.path,
+          cwd: taskCwd,
           mode,
           title: input.title,
           kind: 'task',
           projectPath,
-          worktree: {
-            path: wt.path,
-            branch: wt.branch,
-            baseBranch: wt.baseBranch,
-            managed: true,
-          },
+          ...(createdWorktree !== null
+            ? {
+                worktree: {
+                  path: createdWorktree.path,
+                  branch: createdWorktree.branch,
+                  baseBranch: createdWorktree.baseBranch,
+                  managed: true,
+                },
+              }
+            : {}),
+          workspace,
           parentTask: {
             linkId: input.linkId,
             parent: input.parent,
@@ -280,18 +284,20 @@ export function createSubtaskOpHandlers(
         return {
           linkId: input.linkId,
           chatId,
-          worktree: {
-            path: wt.path,
-            branch: wt.branch,
-            baseBranch: wt.baseBranch,
-          },
+          ...(createdWorktree !== null ? { worktree: createdWorktree } : {}),
+          workspace,
           title: input.title,
           reused: false,
         }
       } catch (error) {
         if (createdChatId !== null) {
+          const runtime = ctx.runtimes.get(createdChatId)
+          if (runtime !== undefined) runtime.stopping = true
           await ctx.launcher.stop(createdChatId).catch(() => undefined)
-          await ctx.closeServer(ctx.runtimeFor(createdChatId), true).catch(() => undefined)
+          if (runtime !== undefined) {
+            await ctx.closeServer(runtime, true).catch(() => undefined)
+            ctx.runtimes.delete(createdChatId)
+          }
           await removeChatFiles(root, createdChatId).catch(() => undefined)
         }
         if (createdWorktree !== null) {
@@ -497,6 +503,7 @@ export function createSubtaskOpHandlers(
       throw new ChatOpError('BAD_REQUEST', 'invalid subtask.detail body')
     }
     const meta = await ctx.requireMeta(parsed.data.chatId)
+    assertSubtaskOwner(meta, parsed.data.parentNodeId, parsed.data.parentChatId)
     const [{ state }, remoteStatus] = await Promise.all([
       loadChatState(root, meta),
       readTaskRemoteStatus(root, meta.chatId).catch(() => null),

@@ -28,6 +28,7 @@ import {
   normalizeEd25519PublicKeyPem,
 } from './build-desktop-bundle.mjs'
 import { runPnpm } from './lib/common.mjs'
+import { signDesktopMetadataFile } from './sign-desktop-metadata.mjs'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(scriptDir, '..')
@@ -61,6 +62,15 @@ export function parseDesktopBuildArgs(argv) {
       opts.skipWebBuild = true
       continue
     }
+    if (arg === '--skip-main-build') {
+      opts.skipMainBuild = true
+      continue
+    }
+    if (arg === '--skip-build') {
+      opts.skipWebBuild = true
+      opts.skipMainBuild = true
+      continue
+    }
     const eq = arg.indexOf('=')
     const flag = eq >= 0 ? arg.slice(0, eq) : arg
     const val = eq >= 0 ? arg.slice(eq + 1) : argv[++i]
@@ -90,6 +100,8 @@ export function parseDesktopBuildArgs(argv) {
       opts.out = val
     } else if (flag === '--signing-pub-key') {
       opts.signingPubKey = val
+    } else if (flag === '--signing-key') {
+      opts.signingKey = val
     } else {
       throw new Error(`unknown option: ${arg}`)
     }
@@ -159,6 +171,7 @@ export function resolveElectronBuilderArgs(target, version) {
 export async function stageDesktopBundleTrust({
   targetDir = join(desktopDir, 'resources'),
   signingPubKeyPath,
+  signingKeyPath,
   signingKeyEnv = process.env.STARHIVE_RELEASE_SIGNING_KEY,
   shellApiVersion = DESKTOP_SHELL_API_VERSION,
 } = {}) {
@@ -166,6 +179,9 @@ export async function stageDesktopBundleTrust({
   if (typeof signingPubKeyPath === 'string' && signingPubKeyPath.trim().length > 0) {
     const rawPub = await readFile(resolve(repoRoot, signingPubKeyPath), 'utf8')
     trustedPublicKeys.push(normalizeEd25519PublicKeyPem(rawPub))
+  } else if (typeof signingKeyPath === 'string' && signingKeyPath.trim().length > 0) {
+    const rawPriv = await readFile(resolve(repoRoot, signingKeyPath), 'utf8')
+    trustedPublicKeys.push(derivePublicKeyPemFromPrivate(rawPriv))
   } else {
     const privPem = decodeSigningKeyPem(signingKeyEnv)
     if (privPem !== undefined) {
@@ -211,12 +227,15 @@ export async function runDesktopBuild(options) {
   // 2.5 写入热更新受信 Ed25519 公钥清单（绝不写入私钥）
   await stageDesktopBundleTrust({
     signingPubKeyPath: options.signingPubKey,
+    signingKeyPath: options.signingKey,
   })
   // 3. 编译 Electron main (ESM) 与 preload (CJS)
-  runPnpm(['--filter', '@starhive/desktop', 'build:main'], {
-    cwd: repoRoot,
-    stdio: 'inherit',
-  })
+  if (!options.skipMainBuild) {
+    runPnpm(['--filter', '@starhive/desktop', 'build:main'], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+    })
+  }
 
   await rm(builderOutDir, { recursive: true, force: true })
   const builderArgs = resolveElectronBuilderArgs(options.target, version)
@@ -235,6 +254,7 @@ export async function runDesktopBuild(options) {
   await mkdir(outDir, { recursive: true })
   const entries = await readdir(builderOutDir)
   const produced = []
+  const metadataFiles = []
   for (const name of entries) {
     if (!isAllowedDesktopReleaseFile(name)) continue
     const src = join(builderOutDir, name)
@@ -243,9 +263,29 @@ export async function runDesktopBuild(options) {
     const dest = join(outDir, name)
     await copyFile(src, dest)
     produced.push(dest)
+    if (ALLOWED_METADATA_YML_PATTERN.test(name)) {
+      metadataFiles.push(dest)
+    }
     if (/\.(dmg|zip|exe)$/i.test(name)) {
       const sha = createHash('sha256').update(await readFile(dest)).digest('hex')
       await writeFile(join(outDir, `${name}.sha256`), `${sha}  ${name}\n`, 'utf8')
+    }
+  }
+
+  // 在 electron-builder 完全退出后，若本地显式提供签名私钥则同步生成 latest-mac.yml.sig / latest.yml.sig
+  // （CI 流水线在 build-desktop 步骤不传入私钥，改为在紧随其后的独立 step 中执行 sign-desktop-metadata.mjs）
+  if (metadataFiles.length > 0) {
+    let privateKeyPem
+    if (typeof options.signingKey === 'string' && options.signingKey.trim().length > 0) {
+      privateKeyPem = await readFile(resolve(repoRoot, options.signingKey), 'utf8')
+    } else {
+      privateKeyPem = decodeSigningKeyPem(process.env.STARHIVE_RELEASE_SIGNING_KEY)
+    }
+    if (privateKeyPem !== undefined) {
+      for (const metadataPath of metadataFiles) {
+        const signed = await signDesktopMetadataFile({ filePath: metadataPath, privateKeyPem })
+        produced.push(signed.sigPath)
+      }
     }
   }
 

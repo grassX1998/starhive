@@ -4,17 +4,49 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+export const SIGNING_SECRET_ENV_KEYS = [
+  'STARHIVE_RELEASE_SIGNING_KEY',
+  'CSC_LINK',
+  'CSC_KEY_PASSWORD',
+  'WIN_CSC_LINK',
+  'WIN_CSC_KEY_PASSWORD',
+  'APPLE_ID',
+  'APPLE_APP_SPECIFIC_PASSWORD',
+  'APPLE_TEAM_ID',
+  'ANDROID_KEYSTORE_BASE64',
+  'ANDROID_KEYSTORE_PATH',
+  'ANDROID_KEYSTORE_PASSWORD',
+  'ANDROID_KEY_ALIAS',
+  'ANDROID_KEY_PASSWORD',
+]
+
+/**
+ * 返回剥离全部发布/代码签名私钥环境变量的干净 env 副本，
+ * 避免 `pnpm build` / Vite / Rollup / esbuild 等传递依赖子进程接触签名 Secret。
+ */
+export function stripSigningEnv(baseEnv = process.env) {
+  const env = { ...baseEnv }
+  for (const key of SIGNING_SECRET_ENV_KEYS) {
+    delete env[key]
+  }
+  return env
+}
+
 /**
  * 跨平台执行 pnpm 命令：
  * - POSIX 直接 `execFileSync('pnpm', args, ...)`；
  * - Windows（Node 22 CVE-2024-27980 后禁直接 exec `.cmd`）走 `cmd.exe /d /s /c pnpm ...`，无字符串拼接注入风险。
  */
 export function runPnpm(args, options = {}) {
+  const effectiveOptions = {
+    ...options,
+    env: options.env ?? stripSigningEnv(process.env),
+  }
   if (process.platform === 'win32') {
     const comspec = process.env['ComSpec'] || 'cmd.exe'
-    return execFileSync(comspec, ['/d', '/s', '/c', 'pnpm', ...args], options)
+    return execFileSync(comspec, ['/d', '/s', '/c', 'pnpm', ...args], effectiveOptions)
   }
-  return execFileSync('pnpm', args, options)
+  return execFileSync('pnpm', args, effectiveOptions)
 }
 
 /** 将前导 `~` 或 `~/` 展开为当前用户主目录。 */

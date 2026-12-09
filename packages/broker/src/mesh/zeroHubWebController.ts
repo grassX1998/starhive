@@ -1,16 +1,13 @@
-import {
-  DEFAULT_ENGINE_INSTALL_POLICY,
-  engineInstallPolicySchema,
-  type EngineInstallPolicy,
-  type PairingEndpoint,
-  type RenameDeviceResponse,
-  type UpdateRecord,
-} from '@starhive/protocol'
+import type { PairingEndpoint, UpdateRecord } from '@starhive/protocol'
 import type { MeshUiHub, PeerRouter, ZeroHubWebController } from '@starhive/web-server'
 
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import { ZeroHubEngineAutoUpdater } from '../engines/autoUpdater.js'
+import { ZeroHubEngineOrchestrator } from '../engines/orchestrator.js'
+import type { EngineRegistryService } from '../engines/registry.js'
+import type { Logger } from '../log.js'
 import type { BrokerDirectReleaseService } from '../releases/directReleaseService.js'
 import { BrokerRequestError } from '../shared/errors.js'
-import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import { encodePairingToken } from '../workspace/pairing.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { createZeroHubAgentOps } from './zeroHubAgentOps.js'
@@ -21,25 +18,84 @@ export interface PairingAdvertiseInfo {
   webServerPin?: string
 }
 
+export interface ZeroHubEngineRuntime {
+  orchestrator: ZeroHubEngineOrchestrator
+  autoUpdater: ZeroHubEngineAutoUpdater | null
+  close(): void
+}
+
+/** 创建长生命周期的 Zero-Hub 引擎编排器与自动热更新器（供 LocalWebService 持有并在关闭时清理）。 */
+export function createZeroHubEngineRuntime(params: {
+  workspace: WorkspaceRuntime
+  router: PeerRouter
+  agentConfig: WorkspaceAgentConfigService | null
+  directReleases: BrokerDirectReleaseService | null
+  uiHub: MeshUiHub
+  autoStartAutoUpdater?: boolean
+  registry?: EngineRegistryService
+  logger?: Logger
+}): ZeroHubEngineRuntime {
+  const { workspace, router, agentConfig, directReleases, uiHub } = params
+  const orchestrator = new ZeroHubEngineOrchestrator({
+    workspace,
+    router,
+    agentConfig,
+    ...(params.registry !== undefined ? { registry: params.registry } : {}),
+    getProxyUrl: () => directReleases?.getState().source.proxyUrl,
+    ...(params.logger !== undefined ? { logger: params.logger } : {}),
+  })
+  const autoUpdater =
+    agentConfig !== null
+      ? new ZeroHubEngineAutoUpdater({
+          getConfig: () => agentConfig.getConfig(),
+          canWrite: () => workspace.isTrusted,
+          checkEngineUpdates: () => orchestrator.checkEngineUpdates(),
+          updateEngineVersions: req => orchestrator.updateEngineVersions(req),
+          onUpdated: rev => uiHub.agentConfigChanged(rev),
+          autoStart: params.autoStartAutoUpdater === true,
+          ...(params.logger !== undefined ? { logger: params.logger } : {}),
+        })
+      : null
+  return {
+    orchestrator,
+    autoUpdater,
+    close: () => autoUpdater?.close(),
+  }
+}
+
 export interface CreateZeroHubWebControllerParams {
   workspace: WorkspaceRuntime
   agentConfig: WorkspaceAgentConfigService | null
   directReleases: BrokerDirectReleaseService | null
   router: PeerRouter
   uiHub: MeshUiHub
+  engineRuntime?: ZeroHubEngineRuntime | null
+  engineRegistry?: EngineRegistryService
+  logger?: Logger
   getPairingAdvertiseInfo?: () => PairingAdvertiseInfo | undefined
 }
 
 /**
  * 组装注入到 `@starhive/web-server` 的 `ZeroHubWebController`：
- * 统一封装 Workspace 成员/角色/审批、NS2 AgentConfig 与直连 GitHub Release 热更新。
+ * 统一封装 Workspace 成员/角色/审批、NS2 AgentConfig、四引擎编排与直连 GitHub Release 热更新。
  */
 export function createZeroHubWebController(
   params: CreateZeroHubWebControllerParams,
 ): ZeroHubWebController {
   const { workspace, agentConfig, directReleases, router, uiHub } = params
-  const agentOps =
-    agentConfig !== null ? createZeroHubAgentOps({ workspace, agentConfig, router }) : null
+  const engineRuntime =
+    params.engineRuntime ??
+    createZeroHubEngineRuntime({
+      workspace,
+      router,
+      agentConfig,
+      directReleases,
+      uiHub,
+      autoStartAutoUpdater: false,
+      ...(params.engineRegistry !== undefined ? { registry: params.engineRegistry } : {}),
+      ...(params.logger !== undefined ? { logger: params.logger } : {}),
+    })
+  const { orchestrator, autoUpdater } = engineRuntime
 
   return {
     getWorkspaceStatus() {
@@ -124,35 +180,20 @@ export function createZeroHubWebController(
       return { revoked: true, deviceId }
     },
 
-    async renameDevice(deviceId, name): Promise<RenameDeviceResponse> {
-      if (!workspace.isTrusted) {
-        throw new BrokerRequestError(
-          'UNAUTHORIZED',
-          '当前节点为非管理角色（untrusted），无权重命名工作区设备',
-        )
-      }
-      const existing = router.getSummary(deviceId)
-      if (existing === undefined) {
+    async renameDevice(deviceId, name) {
+      if (router.getSummary(deviceId) === undefined) {
         throw new BrokerRequestError('NOT_FOUND', `未找到目标设备：${deviceId}`)
       }
-      const snap = workspace.store.getSnapshot()
-      const presence = snap.ns4[deviceId]?.data
-      const member = snap.ns1.members[deviceId]?.data
-      const systemHostname = presence?.hostname ?? member?.label ?? existing.hostname
-      const normalized = name === null ? null : name.trim()
-      const customName = normalized === null || normalized.length === 0 ? null : normalized
-      const prevMap = workspace.getConfig<Record<string, string>>('device.names') ?? {}
-      const nextMap: Record<string, string> = { ...prevMap }
-      if (customName === null) {
-        delete nextMap[deviceId]
-      } else {
-        nextMap[deviceId] = customName
+      const { systemHostname, customName } = await workspace.setDeviceCustomName(deviceId, name)
+      const latest = router.getSummary(deviceId)
+      if (latest === undefined) {
+        throw new BrokerRequestError('NOT_FOUND', `未找到目标设备：${deviceId}`)
       }
-      await workspace.putConfig('device.names', nextMap)
-      const updated = router.getSummary(deviceId) ?? {
-        ...existing,
+      const updated = {
+        ...latest,
         hostname: customName ?? systemHostname,
       }
+      uiHub.deviceStatus(updated)
       return {
         device: updated,
         systemHostname,
@@ -160,45 +201,43 @@ export function createZeroHubWebController(
       }
     },
 
-    getDeviceEnginePolicy(deviceId): EngineInstallPolicy {
-      const map = workspace.getConfig<Record<string, unknown>>('engine.policies')
-      const parsed = engineInstallPolicySchema.safeParse(map?.[deviceId])
-      return parsed.success ? parsed.data : DEFAULT_ENGINE_INSTALL_POLICY
-    },
+    getDeviceEngines: deviceId => orchestrator.getDeviceEngines(deviceId),
+    updateDeviceEnginePolicy: (deviceId, policy) => orchestrator.setDevicePolicy(deviceId, policy),
+    ensureDeviceEngine: (deviceId, engine) => orchestrator.ensure(deviceId, engine),
+    updateDeviceSystemEngine: (deviceId, engine) => orchestrator.updateSystem(deviceId, engine),
+    updateSystemEngineAll: engine => orchestrator.updateSystemAllOnline(engine),
+    checkEngineUpdates: () => orchestrator.checkEngineUpdates(),
 
-    async setDeviceEnginePolicy(deviceId, policy) {
-      if (!workspace.isTrusted) {
-        throw new BrokerRequestError(
-          'UNAUTHORIZED',
-          '当前节点为非管理角色（untrusted），无权修改设备引擎安装策略',
-        )
-      }
-      if (router.getSummary(deviceId) === undefined) {
-        throw new BrokerRequestError('NOT_FOUND', `未找到目标设备：${deviceId}`)
-      }
-      const prevMap = workspace.getConfig<Record<string, EngineInstallPolicy>>('engine.policies') ?? {}
-      await workspace.putConfig('engine.policies', { ...prevMap, [deviceId]: policy })
-      return { policy }
-    },
-
-    ...(agentConfig !== null && agentOps !== null
-      ? {
-          getAgentConfig: () => agentConfig.getResponse(),
-          putAgentConfig: body => agentConfig.put(body),
-          putAgentConfigSecret: (secretId, value) => agentConfig.setSecret(secretId, value),
-          deleteAgentConfigSecret: secretId => agentConfig.deleteSecret(secretId),
-          uploadAgentConfigSkillFile: (skillId, body) =>
-            agentConfig.uploadSkillFile(skillId, body),
-          syncAgentConfigSkillSource: sourceId => agentConfig.syncSkillSource(sourceId),
-          syncAgentConfigProviderModels: body => agentOps.syncAgentConfigProviderModels(body),
-          scanAgentConfigImport: deviceId => agentOps.scanAgentConfigImport(deviceId),
-          applyAgentConfigImport: body => agentOps.applyAgentConfigImport(body),
-          updateSystemEngineAll: body => agentOps.updateSystemEngineAll(body),
-          checkEngineUpdates: () => agentOps.checkEngineUpdates(),
-          updateEngineVersions: body => agentOps.updateEngineVersions(body),
-          getEngineAutoUpdateStatus: () => agentOps.getEngineAutoUpdateStatus(),
-          runEngineAutoUpdate: body => agentOps.runEngineAutoUpdate(body),
-        }
+    ...(agentConfig !== null
+      ? (() => {
+          const agentOps = createZeroHubAgentOps({ workspace, agentConfig, router })
+          return {
+            getAgentConfig: () => agentConfig.getResponse(),
+            putAgentConfig: async body => {
+              const res = await agentConfig.put(body)
+              if (res.ok) {
+                orchestrator.autoEnsureAllOnline()
+                autoUpdater?.onConfigChanged()
+              }
+              return res
+            },
+            putAgentConfigSecret: (secretId, value) => agentConfig.setSecret(secretId, value),
+            deleteAgentConfigSecret: secretId => agentConfig.deleteSecret(secretId),
+            uploadAgentConfigSkillFile: (skillId, body) =>
+              agentConfig.uploadSkillFile(skillId, body),
+            syncAgentConfigSkillSource: sourceId => agentConfig.syncSkillSource(sourceId),
+            syncAgentConfigProviderModels: body => agentOps.syncAgentConfigProviderModels(body),
+            scanAgentConfigImport: deviceId => agentOps.scanAgentConfigImport(deviceId),
+            applyAgentConfigImport: body => agentOps.applyAgentConfigImport(body),
+            updateEngineVersions: body => orchestrator.updateEngineVersions(body),
+            ...(autoUpdater !== null
+              ? {
+                  getEngineAutoUpdateStatus: () => autoUpdater.getStatus(),
+                  runEngineAutoUpdate: engine => autoUpdater.runNow(engine),
+                }
+              : {}),
+          }
+        })()
       : {}),
 
     ...(directReleases !== null
@@ -248,6 +287,7 @@ export function createZeroHubWebController(
             for (const expired of directReleases.reapStaleUpdates()) {
               uiHub.updateStatus(expired)
             }
+            directReleases.clearSkippedVersion(target, resolved.version)
             const record = directReleases.recordUpdate({
               target,
               from: summary.version,
@@ -272,5 +312,52 @@ export function createZeroHubWebController(
           },
         }
       : {}),
+  }
+}
+
+/** 为支持运行时配对/解绑热切换的宿主（如 DesktopHost）构建延迟委托控制器。 */
+export function createDelegatingZeroHubWebController(
+  getController: () => ZeroHubWebController | undefined,
+): ZeroHubWebController {
+  const requireCtrl = (): ZeroHubWebController => {
+    const ctrl = getController()
+    if (ctrl === undefined) throw new BrokerRequestError('CONFLICT', 'workspace not paired')
+    return ctrl
+  }
+  const requireMethod = <K extends keyof ZeroHubWebController>(
+    key: K,
+  ): NonNullable<ZeroHubWebController[K]> => {
+    const ctrl = requireCtrl()
+    const fn = ctrl[key]
+    if (fn === undefined) {
+      throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `controller method ${String(key)} unavailable`)
+    }
+    return fn as NonNullable<ZeroHubWebController[K]>
+  }
+
+  return {
+    getWorkspaceStatus: () => requireCtrl().getWorkspaceStatus(),
+    createWorkspaceInvite: ttlMs => requireCtrl().createWorkspaceInvite(ttlMs),
+    approveWorkspaceJoin: (requestId, body) => requireCtrl().approveWorkspaceJoin(requestId, body),
+    rejectWorkspaceJoin: (requestId, reason) => requireCtrl().rejectWorkspaceJoin(requestId, reason),
+    revokeWorkspaceMember: (deviceId, reason) => requireCtrl().revokeWorkspaceMember(deviceId, reason),
+    renameDevice: (deviceId, name) => requireMethod('renameDevice')(deviceId, name),
+    getAgentConfig: () => requireMethod('getAgentConfig')(),
+    putAgentConfig: body => requireMethod('putAgentConfig')(body),
+    putAgentConfigSecret: (secretId, value) => requireMethod('putAgentConfigSecret')(secretId, value),
+    deleteAgentConfigSecret: secretId => requireMethod('deleteAgentConfigSecret')(secretId),
+    uploadAgentConfigSkillFile: (skillId, body) => requireMethod('uploadAgentConfigSkillFile')(skillId, body),
+    syncAgentConfigSkillSource: sourceId => requireMethod('syncAgentConfigSkillSource')(sourceId),
+    getDeviceEngines: deviceId => requireMethod('getDeviceEngines')(deviceId),
+    updateDeviceEnginePolicy: (deviceId, policy) =>
+      requireMethod('updateDeviceEnginePolicy')(deviceId, policy),
+    ensureDeviceEngine: (deviceId, engine) => requireMethod('ensureDeviceEngine')(deviceId, engine),
+    updateDeviceSystemEngine: (deviceId, engine) =>
+      requireMethod('updateDeviceSystemEngine')(deviceId, engine),
+    updateSystemEngineAll: engine => requireMethod('updateSystemEngineAll')(engine),
+    checkEngineUpdates: () => requireMethod('checkEngineUpdates')(),
+    updateEngineVersions: body => requireMethod('updateEngineVersions')(body),
+    getEngineAutoUpdateStatus: () => requireMethod('getEngineAutoUpdateStatus')(),
+    runEngineAutoUpdate: engine => requireMethod('runEngineAutoUpdate')(engine),
   }
 }

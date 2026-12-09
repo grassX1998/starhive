@@ -1,13 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  agentConfigSchema,
+  collectAllAgentConfigSecretRefs,
   collectSecretRefs,
-  collectSkillSourceSecretRefs,
-  ENGINE_NAMES,
   MAX_AGENT_SKILL_FILE_BYTES,
   mergeSkillRepoSyncResult,
   recordSkillRepoSyncError,
@@ -16,6 +13,9 @@ import {
   validateAgentConfig,
   type AgentConfig,
   type AgentConfigDeviceStatus,
+  type AgentConfigFetchSkillBlobBody,
+  type AgentConfigFetchSkillSourceBody,
+  type AgentConfigFetchSkillSourceResponse,
   type AgentConfigGetResponse,
   type AgentConfigPutRequest,
   type AgentConfigSecretDeleteResponse,
@@ -28,99 +28,40 @@ import {
 
 import { silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
-import { safeName } from '../shared/naming.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import type { AgentConfigManager } from './manager.js'
 import {
-  skillRepoCacheDirName,
   syncSkillRepoFromGit,
   type GitSkillRepoSyncInput,
   type GitSkillRepoSyncOutput,
 } from './skillRepoSync.js'
+import {
+  buildReadOnlyFetchSource,
+  collectConfigBlobSha256s,
+  executeRemoteSkillSourceSync,
+  shouldRunScheduledSkillSync,
+  SkillFetchSessionStore,
+  type SkillSourcePeerTransport,
+} from './skillSyncRemote.js'
+
+import {
+  buildSkillSyncFailureResponse,
+  buildSkillSyncSuccessResponse,
+  buildStaleSkillSyncResponse,
+  emptyWorkspaceAgentConfig,
+  incompatibleWorkspaceAgentConfigError,
+  isSkillSourceDueForAutoSync,
+  preparePersistedWorkspaceAgentConfig,
+  readStoredWorkspaceAgentConfig,
+  reconcileSkillSourcesOnPut,
+  redactSkillSyncErrorMessage,
+  REMOTE_PRECONDITION_ERROR_CODES,
+  type WorkspaceAgentConfigServiceOptions,
+} from './workspaceSyncHelpers.js'
+
+export { emptyWorkspaceAgentConfig, type WorkspaceAgentConfigServiceOptions }
 
 export const WORKSPACE_AGENT_CONFIG_KEY = 'agent.config'
-
-const EMPTY_UPDATED_AT = '1970-01-01T00:00:00.000Z'
-
-export function emptyWorkspaceAgentConfig(): AgentConfig {
-  return {
-    rev: 0,
-    updatedAt: EMPTY_UPDATED_AT,
-    model: {
-      name: 'Default',
-      baseUrl: 'https://api.anthropic.com',
-      keySecret: { secretId: 'model' },
-      defaultModels: {},
-    },
-    instructions: { text: '' },
-    skills: [],
-    mcp: [],
-    agents: [],
-    engines: {
-      claude: { enabled: true },
-      codex: { enabled: true },
-      opencode: { enabled: true },
-    },
-    deviceOverrides: {},
-  }
-}
-
-function collectConfigBlobSha256s(config: AgentConfig): string[] {
-  const hashes = new Set<string>()
-  const visitText = (text: unknown): void => {
-    if (text !== null && typeof text === 'object' && 'blob' in text && typeof (text as { blob?: unknown }).blob === 'string') {
-      hashes.add((text as { blob: string }).blob)
-    }
-  }
-  visitText(config.instructions.text)
-  for (const engine of ENGINE_NAMES) {
-    visitText(config.instructions.byEngine?.[engine]?.append)
-  }
-  for (const skill of config.skills) {
-    visitText(skill.body)
-    for (const file of skill.files) {
-      hashes.add(file.sha256)
-    }
-  }
-  for (const agent of config.agents) {
-    visitText(agent.prompt)
-  }
-  visitText(config.opencode?.omoSlim?.orchestratorAppend)
-  for (const deviceMap of Object.values(config.deviceOverrides)) {
-    for (const override of Object.values(deviceMap)) {
-      if (override.fields === undefined) continue
-      visitText(override.fields.text)
-      visitText(override.fields.body)
-      visitText(override.fields.prompt)
-      if (Array.isArray(override.fields.files)) {
-        for (const file of override.fields.files) {
-          if (
-            file !== null &&
-            typeof file === 'object' &&
-            'sha256' in file &&
-            typeof (file as { sha256?: unknown }).sha256 === 'string'
-          ) {
-            hashes.add((file as { sha256: string }).sha256)
-          }
-        }
-      }
-    }
-  }
-  return [...hashes]
-}
-
-export interface WorkspaceAgentConfigServiceOptions {
-  workspace: WorkspaceRuntime
-  agentConfigManager: AgentConfigManager | null
-  /** Git Skill 仓库本地浅克隆缓存目录（默认 `<root>/state/skill-repos`）。 */
-  skillRepoCacheRoot?: string
-  /** 可选注入：自定义 Git Skill 同步执行器（测试用）。 */
-  syncSkillRepo?: (input: GitSkillRepoSyncInput) => Promise<GitSkillRepoSyncOutput>
-  /** 自动同步轮询检查周期（毫秒，默认 60s）。 */
-  autoSyncPollMs?: number
-  logger?: Logger
-  now?: () => Date
-}
 
 /**
  * Zero-Hub AgentConfig 与加密密钥同步服务：
@@ -132,26 +73,42 @@ export interface WorkspaceAgentConfigServiceOptions {
 export class WorkspaceAgentConfigService {
   private readonly workspace: WorkspaceRuntime
   private readonly manager: AgentConfigManager | null
+  private readonly onApplied: (() => void) | undefined
   private readonly skillRepoCacheRoot: string
   private readonly syncSkillRepo: (input: GitSkillRepoSyncInput) => Promise<GitSkillRepoSyncOutput>
+  private readonly getPeerTransport: () => SkillSourcePeerTransport | null
+  private readonly fetchSessions: SkillFetchSessionStore
   private readonly autoSyncPollMs: number
   private readonly logger: Logger
   private readonly now: () => Date
   private readonly inFlightSyncs = new Map<string, Promise<AgentConfigSkillSourceSyncResponse>>()
+  private readonly sourceGenerations = new Map<string, number>()
   private readonly lastAttemptAtMs = new Map<string, number>()
   private readonly consecutiveFailures = new Map<string, number>()
+  private applyChain: Promise<void> = Promise.resolve()
   private autoSyncTimer: ReturnType<typeof setInterval> | null = null
   private lastAppliedHash = ''
 
   constructor(options: WorkspaceAgentConfigServiceOptions) {
     this.workspace = options.workspace
     this.manager = options.agentConfigManager
+    this.onApplied = options.onApplied
     this.skillRepoCacheRoot =
       options.skillRepoCacheRoot ?? join(tmpdir(), `starhive-skill-repos-${options.workspace.deviceId}`)
     this.syncSkillRepo = options.syncSkillRepo ?? syncSkillRepoFromGit
+    this.getPeerTransport = options.getPeerTransport ?? (() => null)
     this.autoSyncPollMs = Math.max(1000, options.autoSyncPollMs ?? 60_000)
     this.logger = options.logger ?? silentLogger
     this.now = options.now ?? (() => new Date())
+    this.fetchSessions = new SkillFetchSessionStore({ now: () => this.now().getTime() })
+  }
+
+  canWrite(): boolean {
+    return this.workspace.isTrusted
+  }
+
+  get deviceId(): string {
+    return this.workspace.deviceId
   }
 
   private assertCanWrite(): void {
@@ -163,23 +120,27 @@ export class WorkspaceAgentConfigService {
     }
   }
 
+  private readStoredConfigState() {
+    return readStoredWorkspaceAgentConfig(this.workspace.getConfig<unknown>(WORKSPACE_AGENT_CONFIG_KEY))
+  }
+
+  private incompatibleConfigError(detail: string): BrokerRequestError {
+    return incompatibleWorkspaceAgentConfigError(detail)
+  }
+
   getConfig(): AgentConfig {
-    const raw = this.workspace.getConfig<unknown>(WORKSPACE_AGENT_CONFIG_KEY)
-    if (raw === undefined) return emptyWorkspaceAgentConfig()
-    const parsed = agentConfigSchema.safeParse(raw)
-    return parsed.success ? parsed.data : emptyWorkspaceAgentConfig()
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      throw this.incompatibleConfigError(state.error)
+    }
+    return state.config
   }
 
   getSecrets(): Record<string, AgentConfigSecretStatus> {
     const config = this.getConfig()
-    const ids = new Set<string>()
+    const ids = new Set<string>(collectAllAgentConfigSecretRefs(config))
     for (const key of this.workspace.store.listActiveNs2Keys()) {
       if (key.startsWith('secret:')) ids.add(key.slice('secret:'.length))
-    }
-    for (const ref of collectSecretRefs(resolveAgentConfig(config, '__global__'))) ids.add(ref)
-    for (const ref of collectSkillSourceSecretRefs(config)) ids.add(ref)
-    for (const deviceId of Object.keys(config.deviceOverrides)) {
-      for (const ref of collectSecretRefs(resolveAgentConfig(config, deviceId))) ids.add(ref)
     }
     const result: Record<string, AgentConfigSecretStatus> = {}
     for (const id of [...ids].sort()) {
@@ -196,12 +157,26 @@ export class WorkspaceAgentConfigService {
   getDeviceStatuses(): Record<string, AgentConfigDeviceStatus> {
     const result: Record<string, AgentConfigDeviceStatus> = {}
     const localRev = this.manager?.currentRev() ?? null
+    const peerTransport = this.getPeerTransport()
+    const ns4 = this.workspace.store.getSnapshot().ns4
     for (const member of this.workspace.listMembers()) {
       if (member.revoked) continue
-      result[member.deviceId] =
-        member.deviceId === this.workspace.deviceId && localRev !== null && localRev > 0
-          ? { appliedRev: localRev }
-          : {}
+      const isSelf = member.deviceId === this.workspace.deviceId
+      let supportsV8: boolean | undefined
+      if (isSelf) {
+        supportsV8 = true
+      } else if (peerTransport !== null && peerTransport.isOnline(member.deviceId)) {
+        supportsV8 = peerTransport.hasFeature(member.deviceId, 'agentConfig.v8')
+      } else {
+        const features = ns4[member.deviceId]?.data.features
+        if (features !== undefined) {
+          supportsV8 = features.includes('agentConfig.v8')
+        }
+      }
+      result[member.deviceId] = {
+        ...(isSelf && localRev !== null && localRev > 0 ? { appliedRev: localRev } : {}),
+        ...(supportsV8 !== undefined ? { supportsV6: supportsV8, supportsV8 } : {}),
+      }
     }
     return result
   }
@@ -221,7 +196,11 @@ export class WorkspaceAgentConfigService {
     | { ok: false; conflict: true; rev: number }
   > {
     this.assertCanWrite()
-    const current = this.getConfig()
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      throw this.incompatibleConfigError(state.error)
+    }
+    const current = state.config
     if (req.rev !== current.rev) {
       return { ok: false, conflict: true, rev: current.rev }
     }
@@ -249,29 +228,38 @@ export class WorkspaceAgentConfigService {
       blobs.push(buf)
     }
 
-    const { delta } = this.workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, nextConfig, blobs)
+    const persistedValue = preparePersistedWorkspaceAgentConfig(nextConfig, state)
+    const { delta } = this.workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, persistedValue, blobs)
     await this.workspace.syncEngine.broadcastLocalDelta(delta)
     await this.applyLocal().catch(error => {
       this.logger.warn(`workspace agentConfig local apply failed: ${String(error)}`)
     })
 
-    const nextSourceIds = new Set((nextConfig.skillSources ?? []).map(item => item.id))
-    for (const prevSource of current.skillSources ?? []) {
-      if (nextSourceIds.has(prevSource.id)) continue
-      this.lastAttemptAtMs.delete(prevSource.id)
-      this.consecutiveFailures.delete(prevSource.id)
-      const cacheDirs = new Set([
-        join(this.skillRepoCacheRoot, skillRepoCacheDirName(prevSource.id)),
-        join(this.skillRepoCacheRoot, safeName(prevSource.id)),
-      ])
-      for (const dir of cacheDirs) {
-        void rm(dir, { recursive: true, force: true }).catch(error => {
-          this.logger.warn(`cleanup skill repo cache ${prevSource.id} failed: ${String(error)}`)
-        })
-      }
-    }
+    reconcileSkillSourcesOnPut({
+      prevSources: current.skillSources ?? [],
+      nextSources: nextConfig.skillSources ?? [],
+      sourceGenerations: this.sourceGenerations,
+      lastAttemptAtMs: this.lastAttemptAtMs,
+      consecutiveFailures: this.consecutiveFailures,
+      inFlightSyncs: this.inFlightSyncs,
+      cacheRoot: this.skillRepoCacheRoot,
+      isStillAbsent: id => !(this.getConfig().skillSources ?? []).some(s => s.id === id),
+      logger: this.logger,
+    })
 
     return { ok: true, rev: nextRev, updatedAt }
+  }
+
+  /** 由领域编排服务原子更新 AgentConfig（校验、落盘 NS2、广播 Delta 并触发本机渲染）。 */
+  async updateConfigAtomically(
+    updater: (current: AgentConfig, updatedAt: string) => AgentConfig,
+  ): Promise<{ rev: number; updatedAt: string; config: AgentConfig }> {
+    this.assertCanWrite()
+    const current = this.getConfig()
+    const updatedAt = this.now().toISOString()
+    const nextConfig = updater(current, updatedAt)
+    const committed = await this.commitConfigUpdate(nextConfig)
+    return { ...committed, config: nextConfig }
   }
 
   async setSecret(secretId: string, value: string): Promise<AgentConfigSecretPutResponse> {
@@ -317,10 +305,25 @@ export class WorkspaceAgentConfigService {
     }
   }
 
-  /** 按当前 Workspace NS2 状态自动在本机解封密钥并渲染隔离 Agent 配置目录。 */
+  /** 按当前 Workspace NS2 状态自动在本机解封密钥并渲染隔离 Agent 配置目录（串行化防竞态）。 */
   async applyLocal(): Promise<void> {
     if (this.manager === null) return
-    const config = this.getConfig()
+    const run = (): Promise<void> => this.runApplyLocalOnce()
+    const next = this.applyChain.then(run, run)
+    this.applyChain = next.then(() => undefined, () => undefined)
+    return next
+  }
+
+  private async runApplyLocalOnce(): Promise<void> {
+    if (this.manager === null) return
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      this.logger.warn(
+        `workspace agentConfig schema incompatible with current node (${state.error}); skipping local apply until upgraded`,
+      )
+      return
+    }
+    const config = state.config
     if (config.rev <= 0) return
 
     const effective = resolveAgentConfig(config, this.workspace.deviceId)
@@ -333,8 +336,13 @@ export class WorkspaceAgentConfigService {
     const digest = `${config.rev}:${Object.keys(secrets).sort().join(',')}:${this.workspace.store.getNs2BucketDigests().secret}`
     if (digest === this.lastAppliedHash) return
 
-    await this.manager.apply({ deliveryId: randomUUID(), config: effective, secrets })
+    const applied = await this.manager.apply({ deliveryId: randomUUID(), config: effective, secrets })
+    if (!applied.ok) {
+      this.logger.warn(`workspace agentConfig local apply failed: ${applied.error.message}`)
+      return
+    }
     this.lastAppliedHash = digest
+    this.onApplied?.()
   }
 
   /** 启动 Skill 仓库源定时轮询（仅 Root/Trusted 节点执行，unref 避免阻断进程退出）。 */
@@ -353,30 +361,66 @@ export class WorkspaceAgentConfigService {
     }
   }
 
-  /** 定时检查到期的 Skill 仓库源（供内部轮询与单测直接驱动）。 */
+  /** 定时检查到期的 Skill 仓库源（供内部轮询与单测直接驱动；按确定性选主避免多节点重复拉取）。 */
   async pollDueSkillSources(): Promise<void> {
     if (!this.workspace.isTrusted) return
-    const config = this.getConfig()
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      this.logger.warn(
+        `workspace agentConfig schema incompatible with current node (${state.error}); skipping skill source auto-sync`,
+      )
+      return
+    }
+    const config = state.config
     const nowMs = this.now().getTime()
-    const MAX_BACKOFF_MS = 24 * 60 * 60_000
+    const onlinePeerIds = this.getPeerTransport()?.listOnlinePeerIds() ?? []
     for (const source of config.skillSources ?? []) {
       if (source.autoSyncIntervalMin === undefined) continue
       if (this.inFlightSyncs.has(source.id)) continue
-      const parsedLastSync =
-        source.lastSync?.syncedAt !== undefined ? Date.parse(source.lastSync.syncedAt) : 0
-      const lastSyncedAt = Number.isFinite(parsedLastSync) ? parsedLastSync : 0
-      const lastAt = Math.max(lastSyncedAt, this.lastAttemptAtMs.get(source.id) ?? 0)
-      const baseIntervalMs = source.autoSyncIntervalMin * 60_000
-      const failures = this.consecutiveFailures.get(source.id) ?? 0
-      const intervalMs =
-        failures > 0
-          ? Math.min(baseIntervalMs * 2 ** Math.min(failures, 6), MAX_BACKOFF_MS)
-          : baseIntervalMs
-      if (lastAt > 0 && nowMs - lastAt < intervalMs) continue
+      const shouldRun = shouldRunScheduledSkillSync({
+        selfDeviceId: this.workspace.deviceId,
+        getRoleOf: id => this.workspace.getRoleOf(id),
+        isRevoked: id => this.workspace.isRevoked(id),
+        onlinePeerIds,
+        ...(source.syncDeviceId !== undefined ? { syncDeviceId: source.syncDeviceId } : {}),
+      })
+      if (!shouldRun) continue
+      if (
+        !isSkillSourceDueForAutoSync({
+          source,
+          nowMs,
+          lastAttemptMs: this.lastAttemptAtMs.get(source.id) ?? 0,
+          failures: this.consecutiveFailures.get(source.id) ?? 0,
+        })
+      ) {
+        continue
+      }
       await this.syncSkillSource(source.id).catch(error => {
         this.logger.warn(`auto sync skill source ${source.id} failed: ${String(error)}`)
       })
     }
+  }
+
+  /** 两段式代理拉取目标端（可由 untrusted 节点执行只读 Git 拉取并回传扫描结果与内容寻址 blobs）。 */
+  async fetchSkillSourceReadOnly(
+    body: AgentConfigFetchSkillSourceBody,
+  ): Promise<AgentConfigFetchSkillSourceResponse> {
+    const fetched = await this.syncSkillRepo({
+      cacheRoot: this.skillRepoCacheRoot,
+      source: buildReadOnlyFetchSource(body),
+      ...(body.token !== undefined ? { token: body.token } : {}),
+      logger: this.logger,
+    })
+    return this.fetchSessions.packResponse(fetched)
+  }
+
+  /** 分块读取两段式代理拉取暂存的大体积 blob。 */
+  fetchSkillBlob(body: AgentConfigFetchSkillBlobBody): {
+    data: string
+    eof: boolean
+    totalSize: number
+  } {
+    return this.fetchSessions.readChunk(body)
   }
 
   /** 手动或定时同步指定 Git Skill 仓库源，同 sourceId 并发请求共享一次执行。 */
@@ -394,6 +438,10 @@ export class WorkspaceAgentConfigService {
   }
 
   private async commitConfigUpdate(nextConfig: AgentConfig): Promise<{ rev: number; updatedAt: string }> {
+    const state = this.readStoredConfigState()
+    if (state.kind === 'incompatible') {
+      throw this.incompatibleConfigError(state.error)
+    }
     const normalized = syncLegacyModelFromProviders(nextConfig)
     const validation = validateAgentConfig(normalized)
     if (!validation.ok) {
@@ -409,7 +457,8 @@ export class WorkspaceAgentConfigService {
       }
       blobs.push(buf)
     }
-    const { delta } = this.workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, normalized, blobs)
+    const persistedValue = preparePersistedWorkspaceAgentConfig(normalized, state)
+    const { delta } = this.workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, persistedValue, blobs)
     await this.workspace.syncEngine.broadcastLocalDelta(delta)
     await this.applyLocal().catch(error => {
       this.logger.warn(`workspace agentConfig local apply failed: ${String(error)}`)
@@ -417,7 +466,13 @@ export class WorkspaceAgentConfigService {
     return { rev: normalized.rev, updatedAt: normalized.updatedAt }
   }
 
+  private isStaleSkillSync(sourceId: string, startGen: number, latest: AgentConfig): boolean {
+    if ((this.sourceGenerations.get(sourceId) ?? 0) !== startGen) return true
+    return !(latest.skillSources ?? []).some(item => item.id === sourceId)
+  }
+
   private async doSyncSkillSource(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse> {
+    const startGen = this.sourceGenerations.get(sourceId) ?? 0
     const initial = this.getConfig()
     const source = (initial.skillSources ?? []).find(item => item.id === sourceId)
     if (source === undefined) {
@@ -427,42 +482,100 @@ export class WorkspaceAgentConfigService {
       source.auth?.type === 'token'
         ? this.workspace.store.readSecret(source.auth.secret.secretId)
         : undefined
+    const targetDeviceId = source.syncDeviceId
+    const isRemote = targetDeviceId !== undefined && targetDeviceId !== this.workspace.deviceId
+    const executedByDeviceId = isRemote ? targetDeviceId : this.workspace.deviceId
     const attemptDate = this.now()
     const syncedAt = attemptDate.toISOString()
     this.lastAttemptAtMs.set(sourceId, attemptDate.getTime())
 
+    let fetched: GitSkillRepoSyncOutput
+    if (isRemote) {
+      try {
+        // 跨节点前置校验（离线/已吊销/未升级 v6）直接抛错，严禁回退本地节点。
+        const outcome = await executeRemoteSkillSourceSync({
+          workspace: this.workspace,
+          peerTransport: this.getPeerTransport(),
+          source,
+          targetDeviceId,
+          ...(token !== undefined ? { token } : {}),
+        })
+        if (outcome.kind === 'delegated') {
+          const latest = this.getConfig()
+          if (this.isStaleSkillSync(sourceId, startGen, latest)) {
+            return buildStaleSkillSyncResponse(sourceId, latest)
+          }
+          if (outcome.response.ok) this.consecutiveFailures.delete(sourceId)
+          else this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
+          return outcome.response
+        }
+        fetched = outcome.fetched
+      } catch (error) {
+        if (error instanceof BrokerRequestError && REMOTE_PRECONDITION_ERROR_CODES.has(error.code)) {
+          throw error
+        }
+        const latest = this.getConfig()
+        if (this.isStaleSkillSync(sourceId, startGen, latest)) {
+          return buildStaleSkillSyncResponse(sourceId, latest)
+        }
+        this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
+        const message = redactSkillSyncErrorMessage(error instanceof Error ? error.message : String(error), token)
+        return await this.persistSyncFailure(latest, sourceId, message, syncedAt, executedByDeviceId)
+      }
+    } else {
+      try {
+        fetched = await this.syncSkillRepo({
+          cacheRoot: this.skillRepoCacheRoot,
+          source,
+          ...(token !== undefined ? { token } : {}),
+          logger: this.logger,
+        })
+      } catch (error) {
+        const latest = this.getConfig()
+        if (this.isStaleSkillSync(sourceId, startGen, latest)) {
+          return buildStaleSkillSyncResponse(sourceId, latest)
+        }
+        this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
+        const message = redactSkillSyncErrorMessage(error instanceof Error ? error.message : String(error), token)
+        return await this.persistSyncFailure(latest, sourceId, message, syncedAt, executedByDeviceId)
+      }
+    }
+
     try {
-      const fetched = await this.syncSkillRepo({
-        cacheRoot: this.skillRepoCacheRoot,
-        source,
-        ...(token !== undefined ? { token } : {}),
-        logger: this.logger,
-      })
       // 读取最新配置并先完成合并与 schema 校验，仅在校验通过且确实有变更时再落盘 blobs。
       const latest = this.getConfig()
+      if (this.isStaleSkillSync(sourceId, startGen, latest)) {
+        return buildStaleSkillSyncResponse(sourceId, latest)
+      }
       const merged = mergeSkillRepoSyncResult(latest, sourceId, fetched.skills, {
         commit: fetched.commit,
         syncedAt,
+        syncedByDeviceId: executedByDeviceId,
       })
       if (!merged.ok) {
         this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
-        return await this.persistSyncFailure(latest, sourceId, merged.error, syncedAt)
+        return await this.persistSyncFailure(
+          latest,
+          sourceId,
+          redactSkillSyncErrorMessage(merged.error, token),
+          syncedAt,
+          executedByDeviceId,
+        )
       }
       if (!merged.changed) {
         this.consecutiveFailures.delete(sourceId)
-        return {
+        return buildSkillSyncSuccessResponse({
           sourceId,
-          ok: true,
           rev: latest.rev,
           updatedAt: latest.updatedAt,
           changed: false,
           commit: fetched.commit,
+          syncedByDeviceId: executedByDeviceId,
           added: merged.added,
           updated: merged.updated,
           removed: merged.removed,
-          total: merged.skillIds.length,
           skillIds: merged.skillIds,
-        }
+        })
       }
       const nextRev = latest.rev + 1
       const candidate = syncLegacyModelFromProviders({
@@ -484,24 +597,26 @@ export class WorkspaceAgentConfigService {
       }
       const committed = await this.commitConfigUpdate(candidate)
       this.consecutiveFailures.delete(sourceId)
-      return {
+      return buildSkillSyncSuccessResponse({
         sourceId,
-        ok: true,
         rev: committed.rev,
         updatedAt: committed.updatedAt,
         changed: true,
         commit: fetched.commit,
+        syncedByDeviceId: executedByDeviceId,
         added: merged.added,
         updated: merged.updated,
         removed: merged.removed,
-        total: merged.skillIds.length,
         skillIds: merged.skillIds,
-      }
+      })
     } catch (error) {
-      this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
       const latest = this.getConfig()
-      const message = error instanceof Error ? error.message : String(error)
-      return await this.persistSyncFailure(latest, sourceId, message, syncedAt)
+      if (this.isStaleSkillSync(sourceId, startGen, latest)) {
+        return buildStaleSkillSyncResponse(sourceId, latest)
+      }
+      this.consecutiveFailures.set(sourceId, (this.consecutiveFailures.get(sourceId) ?? 0) + 1)
+      const message = redactSkillSyncErrorMessage(error instanceof Error ? error.message : String(error), token)
+      return await this.persistSyncFailure(latest, sourceId, message, syncedAt, executedByDeviceId)
     }
   }
 
@@ -510,33 +625,26 @@ export class WorkspaceAgentConfigService {
     sourceId: string,
     errorMessage: string,
     syncedAt: string,
+    syncedByDeviceId?: string,
   ): Promise<AgentConfigSkillSourceSyncResponse> {
-    const recorded = recordSkillRepoSyncError(latest, sourceId, errorMessage, syncedAt)
+    const safeError = redactSkillSyncErrorMessage(errorMessage)
+    const recorded = recordSkillRepoSyncError(latest, sourceId, safeError, syncedAt, syncedByDeviceId)
     let rev = latest.rev
     let updatedAt = latest.updatedAt
     if (recorded.changed) {
-      const committed = await this.commitConfigUpdate({
-        ...recorded.nextConfig,
-        rev: latest.rev + 1,
-        updatedAt: syncedAt,
-      })
+      const committed = await this.commitConfigUpdate({ ...recorded.nextConfig, rev: latest.rev + 1, updatedAt: syncedAt })
       rev = committed.rev
       updatedAt = committed.updatedAt
     }
     const source = (recorded.nextConfig.skillSources ?? []).find(item => item.id === sourceId)
-    return {
+    return buildSkillSyncFailureResponse({
       sourceId,
-      ok: false,
       rev,
       updatedAt,
       changed: recorded.changed,
-      ...(source?.lastSync?.commit !== undefined ? { commit: source.lastSync.commit } : {}),
-      added: 0,
-      updated: 0,
-      removed: 0,
-      total: source?.lastSync?.skillIds.length ?? 0,
-      skillIds: source?.lastSync?.skillIds ?? [],
-      error: errorMessage.slice(0, 2000),
-    }
+      source,
+      ...(syncedByDeviceId !== undefined ? { syncedByDeviceId } : {}),
+      safeError,
+    })
   }
 }

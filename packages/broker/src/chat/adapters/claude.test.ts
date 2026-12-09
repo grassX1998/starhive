@@ -3134,4 +3134,211 @@ describe('claude adapter：子代理', () => {
       await stopFakeSession(session)
     }
   })
+
+  it('Turn 1 等待 fetchContextUsage 期间收到 Turn 2 的 command_lifecycle: started 时按序串行，不清空 Turn 2 的 activeTurn', async () => {
+    const fake = createFakeChild()
+    const adapter = createClaudeAdapter({ env: process.env, spawn: () => fake.child, contextUsageTimeoutMs: 250 })
+    const controller = new AbortController()
+    await adapter.start({
+      chatId: 'abcdefghijkl',
+      cwd: process.cwd(),
+      mode: 'default',
+      runtime: fakeRuntime(join(tmpdir(), 'claude-adapter-missing-config')),
+      signal: controller.signal,
+    })
+    const session: FakeSession = { fake, adapter, controller, iterator: adapter.events()[Symbol.asyncIterator]() }
+    try {
+      await session.adapter.send({ text: 'turn 1', attachments: [], clientMessageId: 'cm-1' })
+      session.fake.emitFrame({
+        type: 'system',
+        subtype: 'init',
+        session_id: BG.session,
+        model: 'group/main',
+      })
+      // Turn 1 发送期间排队 Turn 2
+      await session.adapter.send({
+        text: 'turn 2',
+        attachments: [],
+        delivery: 'queue',
+        clientMessageId: 'cm-2',
+      })
+      const turn2Frame = session.fake.frames.find(
+        frame =>
+          frame['type'] === 'user' &&
+          typeof frame['uuid'] === 'string' &&
+          JSON.stringify(frame['message']).includes('turn 2'),
+      )
+      const turn2Uuid = turn2Frame?.['uuid'] as string
+      expect(turn2Uuid).toBeTruthy()
+
+      // Turn 1 result 到达（触发异步 get_context_usage），紧接着在 control_response 返回前
+      // 同步收到 Turn 2 的 command_lifecycle: started 与 stream_event！
+      session.fake.emitFrame({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        result: 'reply-1',
+        session_id: BG.session,
+      })
+      session.fake.emitFrame({
+        type: 'command_lifecycle',
+        command_uuid: turn2Uuid,
+        state: 'started',
+      })
+      session.fake.emitFrame({
+        type: 'stream_event',
+        event: {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'text_delta', text: 'reply-2-chunk' },
+        },
+      })
+
+      // 等待 get_context_usage 请求发出并回复
+      let ctxReq: Record<string, unknown> | undefined
+      const deadline = Date.now() + 2_000
+      while (Date.now() < deadline && ctxReq === undefined) {
+        ctxReq = session.fake.frames.find(
+          frame =>
+            frame['type'] === 'control_request' &&
+            (frame['request'] as Record<string, unknown> | undefined)?.['subtype'] ===
+              'get_context_usage',
+        )
+        if (ctxReq === undefined) await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      expect(ctxReq).toBeDefined()
+      session.fake.emitFrame({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: ctxReq?.['request_id'],
+          response: { model: 'group/main', totalTokens: 120, maxTokens: 200_000 },
+        },
+      })
+
+      const collected = await collectUntil(
+        session.iterator,
+        event => event.type === 'text_delta' && event.text === 'reply-2-chunk',
+      )
+      // 事件顺序必须是：Turn 1 turn_finished → Turn 2 turn_started → Turn 2 text_delta，且无重复 turn_finished
+      const t1FinishIdx = collected.findIndex(e => e.type === 'turn_finished')
+      const t2StartIdx = collected.findIndex((e, idx) => idx > t1FinishIdx && e.type === 'turn_started')
+      const t2DeltaIdx = collected.findIndex(
+        e => e.type === 'text_delta' && e.text === 'reply-2-chunk',
+      )
+      expect(t1FinishIdx).toBeGreaterThanOrEqual(0)
+      expect(t2StartIdx).toBeGreaterThan(t1FinishIdx)
+      expect(t2DeltaIdx).toBeGreaterThan(t2StartIdx)
+      expect(collected.filter(e => e.type === 'turn_finished')).toHaveLength(1)
+
+      // Turn 2 的 activeTurn 仍然有效，interrupt() 仍能发出中断控制请求
+      await session.adapter.interrupt()
+      expect(
+        session.fake.frames.some(
+          frame =>
+            frame['type'] === 'control_request' &&
+            (frame['request'] as Record<string, unknown> | undefined)?.['subtype'] === 'interrupt',
+        ),
+      ).toBe(true)
+    } finally {
+      await stopFakeSession(session)
+    }
+  })
+
+  it('child.stdin 发生 EPIPE 错误时不抛出未捕获异常，且 tool_call 输出中的密钥/代理密码会被自动脱敏', async () => {
+    const fake = createFakeChild()
+    const adapter = createClaudeAdapter({ env: process.env, spawn: () => fake.child, contextUsageTimeoutMs: 20 })
+    const controller = new AbortController()
+    await adapter.start({
+      chatId: 'abcdefghijkl',
+      cwd: process.cwd(),
+      mode: 'default',
+      runtime: {
+        ...fakeRuntime(join(tmpdir(), 'claude-adapter-missing-config')),
+        env: {
+          ANTHROPIC_API_KEY: 'sk-ant-secret-key-999',
+          HTTPS_PROXY: 'http://user:ClaudeProxyPass88@proxy.local:8080',
+        },
+      },
+      signal: controller.signal,
+    })
+    const session: FakeSession = { fake, adapter, controller, iterator: adapter.events()[Symbol.asyncIterator]() }
+    try {
+      // 模拟引擎崩溃瞬间向 stdin 写发生 EPIPE：不得产生未捕获异常
+      expect(() => {
+        session.fake.child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))
+      }).not.toThrow()
+
+      await session.adapter.send({ text: 'check', attachments: [] })
+      emitAll(session.fake, [
+        { type: 'system', subtype: 'init', session_id: BG.session, model: 'group/main' },
+        {
+          type: 'assistant',
+          uuid: 'u-asst-1',
+          message: {
+            content: [
+              {
+                type: 'tool_use',
+                id: 'toolu_secret',
+                name: 'Bash',
+                input: { command: 'curl -H sk-ant-secret-key-999 http://user:ClaudeProxyPass88@proxy.local:8080' },
+              },
+            ],
+          },
+        },
+        {
+          type: 'user',
+          uuid: 'u-res-1',
+          message: {
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'toolu_secret',
+                content: 'key=sk-ant-secret-key-999 proxy=ClaudeProxyPass88',
+              },
+            ],
+          },
+        },
+        { type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: BG.session },
+      ])
+      const events = await collectUntil(session.iterator, event => event.type === 'turn_finished')
+      const toolEvents = toolCallsOf(events, 'toolu_secret')
+      expect(toolEvents.length).toBeGreaterThanOrEqual(2)
+      for (const ev of toolEvents) {
+        expect(JSON.stringify(ev)).not.toContain('sk-ant-secret-key-999')
+        expect(JSON.stringify(ev)).not.toContain('ClaudeProxyPass88')
+      }
+    } finally {
+      await stopFakeSession(session)
+    }
+  })
+
+  it('start() 在异步前置阶段被 close() 中止时，绝不继续 spawn 孤儿子进程', async () => {
+    let spawnedCount = 0
+    const adapter = createClaudeAdapter({
+      spawn: (() => {
+        spawnedCount += 1
+        throw new Error('should never spawn after close')
+      }) as unknown as NonNullable<Parameters<typeof createClaudeAdapter>[0]>['spawn'],
+    })
+    const controller = new AbortController()
+    const startPromise = adapter.start({
+      chatId: 'claude-pre-close',
+      cwd: process.cwd(),
+      mode: 'default',
+      runtime: {
+        engine: 'claude',
+        version: '2.1.0',
+        binPath: '/bin/false',
+        configDir: '/tmp/nonexistent-claude-cfg',
+        configRev: 1,
+        env: {},
+      },
+      signal: controller.signal,
+    })
+    // 在 loadClaudeMcpServers 尚未完成前立刻关闭
+    await adapter.close()
+    await startPromise
+    expect(spawnedCount).toBe(0)
+  })
 })

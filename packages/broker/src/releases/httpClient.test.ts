@@ -1,17 +1,144 @@
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import http from 'node:http'
-import type { AddressInfo } from 'node:net'
+import net, { type AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
+import { switchCurrent } from '@starhive/launcher/txn'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { fetchBrokerReleaseHttp } from './httpClient.js'
+import {
+  parseMacScutilProxyOutput,
+  parseWindowsRegProxyOutput,
+  resolveSystemProxyForUrl,
+} from '../shared/systemProxy.js'
+import { createUpdater } from '../updater.js'
+import { formatReleaseSyncError } from './errorDiagnosis.js'
+import {
+  BrokerReleaseHttpError,
+  fetchBrokerReleaseHttp,
+  resolveBrokerReleaseProxy,
+} from './httpClient.js'
+import {
+  isTrustedDirectReleaseTokenUrl,
+  redactProxyUrl,
+  resolveNextReleaseProxyUrl,
+} from './httpClientTypes.js'
 
-describe('fetchBrokerReleaseHttp timeout enforcement', () => {
-  const servers: http.Server[] = []
+/** 最小可运行的本地 RFC 1928 SOCKS5 代理服务器（支持无认证或用户名密码认证）。 */
+async function startMockSocks5Proxy(options?: {
+  username?: string
+  password?: string
+}): Promise<{ server: net.Server; port: number; hitCount: () => number }> {
+  let hits = 0
+  const requireAuth = options?.username !== undefined
+  const server = net.createServer(clientSocket => {
+    let stage: 'greeting' | 'auth' | 'request' | 'tunnel' = 'greeting'
+    let buf: Buffer = Buffer.alloc(0)
+    let upstream: net.Socket | null = null
+
+    const onData = (chunk: Buffer): void => {
+      if (stage === 'tunnel') return
+      buf = buf.byteLength === 0 ? chunk : Buffer.concat([buf, chunk])
+
+      while (true) {
+        if (stage === 'greeting') {
+          if (buf.byteLength < 2) return
+          const nmethods = buf[1] ?? 0
+          if (buf.byteLength < 2 + nmethods) return
+          const methods = buf.subarray(2, 2 + nmethods)
+          buf = buf.subarray(2 + nmethods)
+          if (requireAuth && methods.includes(0x02)) {
+            stage = 'auth'
+            clientSocket.write(Buffer.from([0x05, 0x02]))
+          } else if (!requireAuth && methods.includes(0x00)) {
+            stage = 'request'
+            clientSocket.write(Buffer.from([0x05, 0x00]))
+          } else {
+            clientSocket.end(Buffer.from([0x05, 0xff]))
+            return
+          }
+          continue
+        }
+
+        if (stage === 'auth') {
+          if (buf.byteLength < 2) return
+          const uLen = buf[1] ?? 0
+          if (buf.byteLength < 2 + uLen + 1) return
+          const pLen = buf[2 + uLen] ?? 0
+          if (buf.byteLength < 2 + uLen + 1 + pLen) return
+          const user = buf.subarray(2, 2 + uLen).toString('utf8')
+          const pass = buf.subarray(3 + uLen, 3 + uLen + pLen).toString('utf8')
+          buf = buf.subarray(3 + uLen + pLen)
+          if (user === options?.username && pass === options?.password) {
+            stage = 'request'
+            clientSocket.write(Buffer.from([0x01, 0x00]))
+          } else {
+            clientSocket.end(Buffer.from([0x01, 0x01]))
+            return
+          }
+          continue
+        }
+
+        if (stage === 'request') {
+          if (buf.byteLength < 4) return
+          const atyp = buf[3]
+          let host = ''
+          let addrEnd = 0
+          if (atyp === 0x01) {
+            if (buf.byteLength < 10) return
+            host = `${buf[4]}.${buf[5]}.${buf[6]}.${buf[7]}`
+            addrEnd = 8
+          } else if (atyp === 0x03) {
+            if (buf.byteLength < 5) return
+            const len = buf[4] ?? 0
+            if (buf.byteLength < 5 + len + 2) return
+            host = buf.subarray(5, 5 + len).toString('utf8')
+            addrEnd = 5 + len
+          } else {
+            clientSocket.end(Buffer.from([0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+            return
+          }
+          const port = buf.readUInt16BE(addrEnd)
+          const leftover = buf.subarray(addrEnd + 2)
+          buf = Buffer.alloc(0)
+          stage = 'tunnel'
+          hits += 1
+          clientSocket.off('data', onData)
+
+          upstream = net.connect({ host, port }, () => {
+            clientSocket.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]))
+            if (leftover.byteLength > 0) upstream?.write(leftover)
+            clientSocket.pipe(upstream!)
+            upstream!.pipe(clientSocket)
+          })
+          upstream.on('error', () => {
+            if (!clientSocket.destroyed) {
+              clientSocket.end(Buffer.from([0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+            }
+          })
+          return
+        }
+      }
+    }
+
+    clientSocket.on('data', onData)
+    clientSocket.on('close', () => upstream?.destroy())
+    clientSocket.on('error', () => upstream?.destroy())
+  })
+
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+  const port = (server.address() as AddressInfo).port
+  return { server, port, hitCount: () => hits }
+}
+
+describe('fetchBrokerReleaseHttp timeout, proxy, retry & diagnosis', () => {
+  const servers: Array<http.Server | net.Server> = []
 
   afterEach(async () => {
     while (servers.length > 0) {
       const srv = servers.pop()!
-      srv.closeAllConnections?.()
+      if ('closeAllConnections' in srv) srv.closeAllConnections?.()
       await new Promise<void>(resolve => srv.close(() => resolve()))
     }
   })
@@ -20,7 +147,6 @@ describe('fetchBrokerReleaseHttp timeout enforcement', () => {
     let clientSocketEnded = false
     const proxyServer = http.createServer()
     proxyServer.on('connect', (_req, clientSocket) => {
-      // Respond 200 Connection Established, drain incoming TLS ClientHello, then stall ServerHello forever.
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       clientSocket.resume()
       clientSocket.on('end', () => {
@@ -48,7 +174,6 @@ describe('fetchBrokerReleaseHttp timeout enforcement', () => {
     const elapsed = Date.now() - startedAt
     expect(elapsed).toBeLessThan(2_000)
 
-    // Give socket FIN/RST a brief tick to propagate
     const deadline = Date.now() + 1_000
     while (!clientSocketEnded && Date.now() < deadline) {
       await new Promise(r => setTimeout(r, 15))
@@ -60,7 +185,6 @@ describe('fetchBrokerReleaseHttp timeout enforcement', () => {
     const slowServer = http.createServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'application/octet-stream' })
       res.write('partial-chunk')
-      // Never end response
     })
     servers.push(slowServer)
 
@@ -76,5 +200,211 @@ describe('fetchBrokerReleaseHttp timeout enforcement', () => {
       }),
     ).rejects.toThrow(/timed out/i)
     expect(Date.now() - startedAt).toBeLessThan(2_000)
+  })
+
+  it('supports SOCKS5 proxy with username/password authentication and ALL_PROXY env fallback', async () => {
+    const targetServer = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, via: 'socks5' }))
+    })
+    servers.push(targetServer)
+    await new Promise<void>(resolve => targetServer.listen(0, '127.0.0.1', () => resolve()))
+    const targetPort = (targetServer.address() as AddressInfo).port
+
+    const socks = await startMockSocks5Proxy({ username: 'alice', password: 'secret-password' })
+    servers.push(socks.server)
+
+    const viaExplicit = await fetchBrokerReleaseHttp({
+      url: `http://127.0.0.1:${targetPort}/releases`,
+      proxyUrl: `socks5://alice:secret-password@127.0.0.1:${socks.port}`,
+      proxyEnv: {},
+      timeoutMs: 3_000,
+    })
+    expect(viaExplicit.status).toBe(200)
+    expect(JSON.parse(viaExplicit.body.toString('utf8'))).toEqual({ ok: true, via: 'socks5' })
+    expect(viaExplicit.route.source).toBe('source_config')
+    expect(socks.hitCount()).toBe(1)
+
+    const viaAllProxyEnv = await fetchBrokerReleaseHttp({
+      url: `http://127.0.0.1:${targetPort}/releases`,
+      proxyEnv: { ALL_PROXY: `socks5h://alice:secret-password@127.0.0.1:${socks.port}` },
+      timeoutMs: 3_000,
+    })
+    expect(viaAllProxyEnv.status).toBe(200)
+    expect(viaAllProxyEnv.route.source).toBe('env')
+    expect(socks.hitCount()).toBe(2)
+
+    expect(
+      resolveBrokerReleaseProxy('https://api.github.com/repos/a/b', undefined, {
+        ALL_PROXY: 'socks5://127.0.0.1:7891',
+      }),
+    ).toBe('socks5://127.0.0.1:7891')
+  })
+
+  it('retries transient 503 responses and succeeds on subsequent attempt', async () => {
+    let count = 0
+    const flakyServer = http.createServer((_req, res) => {
+      count += 1
+      if (count < 3) {
+        res.writeHead(503)
+        res.end('temporary overload')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('[]')
+    })
+    servers.push(flakyServer)
+    await new Promise<void>(resolve => flakyServer.listen(0, '127.0.0.1', () => resolve()))
+    const port = (flakyServer.address() as AddressInfo).port
+
+    const res = await fetchBrokerReleaseHttp({
+      url: `http://127.0.0.1:${port}/releases`,
+      proxyEnv: {},
+      timeoutMs: 2_000,
+      maxRetries: 2,
+      retryDelayMs: 20,
+    })
+    expect(res.status).toBe(200)
+    expect(count).toBe(3)
+  })
+
+  it('preserves failed proxy diagnostics when fallback direct request also times out', async () => {
+    const blackhole = http.createServer(() => {
+      // Never respond so fallback direct request times out
+    })
+    servers.push(blackhole)
+    await new Promise<void>(resolve => blackhole.listen(0, '127.0.0.1', () => resolve()))
+    const targetPort = (blackhole.address() as AddressInfo).port
+
+    // Find an unused port to trigger immediate ECONNREFUSED on explicit proxy
+    const probe = net.createServer()
+    await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', () => resolve()))
+    const deadProxyPort = (probe.address() as AddressInfo).port
+    await new Promise<void>(resolve => probe.close(() => resolve()))
+
+    let caught: unknown
+    try {
+      await fetchBrokerReleaseHttp({
+        url: `http://127.0.0.1:${targetPort}/releases`,
+        proxyUrl: `http://user:TopSecret99@127.0.0.1:${deadProxyPort}`,
+        proxyEnv: {},
+        timeoutMs: 250,
+      })
+    } catch (err) {
+      caught = err
+    }
+
+    expect(caught).toBeInstanceOf(BrokerReleaseHttpError)
+    const err = caught as BrokerReleaseHttpError
+    expect(err.timedOut).toBe(true)
+    expect(err.failedProxyUrl).toContain(`127.0.0.1:${deadProxyPort}`)
+    expect(err.proxyErrorMessage).toBeDefined()
+
+    const chinese = formatReleaseSyncError(err, {
+      configuredProxyUrl: `http://user:TopSecret99@127.0.0.1:${deadProxyPort}`,
+      timeoutMs: 250,
+    })
+    expect(chinese).toContain(`发布源代理 http://127.0.0.1:${deadProxyPort}`)
+    expect(chinese).toContain('回退直连后仍请求超时（250ms）')
+    expect(chinese).not.toContain('TopSecret99')
+  })
+
+  it('parses macOS scutil and Windows registry system proxy outputs accurately', () => {
+    const mac = parseMacScutilProxyOutput(`
+      <dictionary> {
+        ExceptionsList : <array> {
+          0 : 127.0.0.1
+          1 : *.local
+        }
+        HTTPEnable : 1
+        HTTPPort : 7890
+        HTTPProxy : 127.0.0.1
+        HTTPSEnable : 1
+        HTTPSPort : 7890
+        HTTPSProxy : 127.0.0.1
+        SOCKSEnable : 1
+        SOCKSPort : 7891
+        SOCKSProxy : 127.0.0.1
+      }
+    `)
+    expect(mac.httpsProxy).toBe('http://127.0.0.1:7890')
+    expect(mac.socksProxy).toBe('socks5h://127.0.0.1:7891')
+    expect(resolveSystemProxyForUrl('https://api.github.com/repos/a/b', mac)).toBe(
+      'http://127.0.0.1:7890',
+    )
+    expect(resolveSystemProxyForUrl('http://127.0.0.1:8080/health', mac)).toBeUndefined()
+
+    const win = parseWindowsRegProxyOutput(`
+      HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings
+          ProxyEnable    REG_DWORD    0x1
+          ProxyServer    REG_SZ    http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7891
+          ProxyOverride    REG_SZ    localhost;127.*;<local>
+    `)
+    expect(win.httpsProxy).toBe('http://127.0.0.1:7890')
+    expect(win.socksProxy).toBe('socks5h://127.0.0.1:7891')
+    expect(resolveSystemProxyForUrl('https://api.github.com/repos/a/b', win)).toBe(
+      'http://127.0.0.1:7890',
+    )
+  })
+
+  it('only attaches GitHub release token on trusted HTTPS origins and redacts proxy credentials', async () => {
+    expect(isTrustedDirectReleaseTokenUrl('https://api.github.com/repos/org/repo/releases/assets/1')).toBe(true)
+    expect(isTrustedDirectReleaseTokenUrl('https://github.com/org/repo/releases/download/v1/a.tgz')).toBe(true)
+    expect(isTrustedDirectReleaseTokenUrl('http://api.github.com/repos/org/repo/releases/assets/1')).toBe(false)
+    expect(isTrustedDirectReleaseTokenUrl('https://evil.example/assets/1')).toBe(false)
+    expect(
+      isTrustedDirectReleaseTokenUrl(
+        'https://ghe.corp.internal/api/v3/repos/org/repo/releases/assets/1',
+        'https://ghe.corp.internal/api/v3',
+      ),
+    ).toBe(true)
+    expect(
+      isTrustedDirectReleaseTokenUrl(
+        'https://api.github.com/repos/org/repo/releases/assets/1',
+        'https://ghe.corp.internal/api/v3',
+      ),
+    ).toBe(false)
+
+    expect(redactProxyUrl('http://alice:s3cr3t@127.0.0.1:8888')).toBe('http://alice:***@127.0.0.1:8888')
+    expect(redactProxyUrl('socks5://tokenonly@127.0.0.1:1080')).toBe('socks5://***@127.0.0.1:1080')
+    expect(redactProxyUrl('http://127.0.0.1:8888')).toBe('http://127.0.0.1:8888')
+    expect(
+      resolveNextReleaseProxyUrl('http://alice:***@127.0.0.1:8888', 'http://alice:s3cr3t@127.0.0.1:8888'),
+    ).toEqual({ nextProxyUrl: 'http://alice:s3cr3t@127.0.0.1:8888', changed: false })
+
+    const root = mkdtempSync(join(tmpdir(), 'starhive-upd-tok-'))
+    try {
+      mkdirSync(join(root, 'releases', 'broker-0.1.0'), { recursive: true })
+      switchCurrent({ root, to: 'releases/broker-0.1.0', txnId: 'init-1' })
+      const seenAuthHeaders: Array<{ url: string; auth: string | undefined }> = []
+      const failed = new Promise<void>(resolve => {
+        const updater = createUpdater({
+          root,
+          gatewayUrl: '',
+          credentials: { deviceId: 'd1', deviceSecret: 's1' },
+          getDirectReleaseToken: () => 'ghp_top_secret_token',
+          fetchImpl: async (input, init) => {
+            const h = new Headers(init?.headers)
+            seenAuthHeaders.push({ url: String(input), auth: h.get('authorization') ?? undefined })
+            return new Response('nope', { status: 404 })
+          },
+          send: { progress: () => {}, failed: () => resolve() },
+          exec: { activeCount: () => 0, killAll: () => {} },
+          terminal: { closeAll: () => {} },
+        })
+        updater.startDirect({
+          updateId: 'u-sec-1',
+          version: '0.99.0',
+          tgzUrl: 'http://127.0.0.1:9999/a.tgz',
+          manifestUrl: 'https://evil.example/a.manifest.json',
+          sigUrl: 'https://evil.example/a.manifest.sig',
+        })
+      })
+      await failed
+      expect(seenAuthHeaders.length).toBeGreaterThan(0)
+      for (const item of seenAuthHeaders) expect(item.auth).toBeUndefined()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

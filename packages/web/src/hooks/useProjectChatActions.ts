@@ -154,7 +154,7 @@ export function useProjectChatActions({
       const ref = parseProjectKey(key)
       if (ref === undefined) return
       const needsCascadeDialog =
-        (chat.kind === 'task' && chat.worktree !== undefined) ||
+        chat.kind === 'task' ||
         hasUnarchivedSubtasksForChat({
           deviceId: ref.deviceId,
           chat,

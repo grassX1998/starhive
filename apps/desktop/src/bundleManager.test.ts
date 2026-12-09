@@ -684,4 +684,72 @@ describe('Desktop OTA Bundle crypto, strict extraction, hot-apply, rollback & sh
     expect(shellCheckSpy).toHaveBeenCalledTimes(1)
     expect(shellEmitted).toEqual([{ status: 'downloaded', version: '0.31.0', progress: 100 }])
   })
+
+  it('rejects downgrade/same-version bundle activation and suppresses stale or downgraded updates', async () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString()
+    const env = makeEnv('0.54.0')
+    const manager = new DesktopBundleManager({
+      resourcesDir: env.resourcesDir,
+      userDataDir: env.userDataDir,
+      shellVersion: '0.54.0',
+    })
+
+    // 先激活 0.56.0，再尝试激活 0.55.0 必须拒绝降级
+    const fx56 = createSignedBundleFixture({ version: '0.56.0', privateKeyPem: privPem })
+    const fx55 = createSignedBundleFixture({ version: '0.55.0', privateKeyPem: privPem })
+    const tgz56 = join(env.userDataDir, 'v56.tgz')
+    const tgz55 = join(env.userDataDir, 'v55.tgz')
+    writeFileSync(tgz56, fx56.tgz)
+    writeFileSync(tgz55, fx55.tgz)
+    await manager.stageVerifiedBundle('0.56.0', tgz56, { sha256: fx56.sha256, signerFingerprint: 'fp' })
+    manager.beginActivateBundle('0.56.0')
+    manager.confirmActiveBundle()
+    await manager.stageVerifiedBundle('0.55.0', tgz55, { sha256: fx55.sha256, signerFingerprint: 'fp' })
+    expect(() => manager.beginActivateBundle('0.55.0')).toThrow(/拒绝降级激活/)
+    expect(() => manager.beginActivateBundle('0.56.0')).toThrow(/拒绝降级激活/)
+
+    // 远端返回降级/同版本清单时返回 up-to-date 且状态归零 idle
+    for (const fx of [fx55, fx56]) {
+      const updater = createDesktopBundleUpdater({
+        bundleManager: manager,
+        trustedPublicKeys: [pubPem],
+        shellApiVersion: DESKTOP_SHELL_API_VERSION,
+        userDataDir: env.userDataDir,
+        onStateChange: () => undefined,
+        onApplyHotBundle: async () => undefined,
+        fetchImpl: async input => {
+          const url = String(input)
+          if (url.endsWith('/latest-desktop-bundle.json')) return new Response(fx.manifestBytes, { status: 200 })
+          if (url.endsWith('/latest-desktop-bundle.json.sig')) return new Response(fx.sig, { status: 200 })
+          return new Response('not found', { status: 404 })
+        },
+      })
+      expect(await updater.checkAndDownload()).toEqual({ kind: 'up-to-date' })
+      expect(updater.getState()).toEqual({ status: 'idle' })
+    }
+
+    // electron-updater 推送降级/同版本时被拦截为 idle
+    const listeners = new Map<string, (...args: unknown[]) => void>()
+    const shellUpdater = createDesktopUpdater({
+      isPackaged: true,
+      currentVersion: '0.56.0',
+      onStateChange: () => undefined,
+      loadAutoUpdater: async () => ({
+        autoDownload: true,
+        autoInstallOnAppQuit: true,
+        on: (ev, fn) => {
+          listeners.set(ev, fn)
+        },
+        checkForUpdates: async () => {
+          listeners.get('update-available')?.({ version: '0.55.0' })
+          listeners.get('update-downloaded')?.({ version: '0.55.0' })
+          return null
+        },
+        quitAndInstall: vi.fn(),
+      }),
+    })
+    expect(await shellUpdater.checkForUpdates()).toEqual({ status: 'idle' })
+  })
 })

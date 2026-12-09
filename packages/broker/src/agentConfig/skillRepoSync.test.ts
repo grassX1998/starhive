@@ -6,9 +6,10 @@ import { promisify } from 'node:util'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import type { SkillRepoSource } from '@starhive/protocol'
+import { isAllowedSkillRepoUrl, type SkillRepoSource } from '@starhive/protocol'
 
 import { scanAgyDirectorySkills } from '../chat/adapters/agy/helpers.js'
+import { redactUrlCredentials } from '../shared/redact.js'
 import { createAgentConfigManager } from './manager.js'
 import { syncSkillRepoFromGit } from './skillRepoSync.js'
 import { WorkspaceAgentConfigService } from './workspaceSync.js'
@@ -252,5 +253,18 @@ describe('Broker skillRepoSync & Zero-Hub WorkspaceAgentConfigService integratio
     expect(
       await readFile(join(agyDir2, '.agents', 'skills', 'cluster-v2', 'SKILL.md'), 'utf8'),
     ).toContain('name: "cluster-v2"')
+  })
+
+  it('isAllowedSkillRepoUrl 拒绝 URL 内嵌明文凭据并保留 ssh://git@host', () => {
+    expect(isAllowedSkillRepoUrl('https://github.com/org/skills.git')).toBe(true)
+    expect(isAllowedSkillRepoUrl('ssh://git@github.com/org/skills.git')).toBe(true)
+    expect(isAllowedSkillRepoUrl('https://user:token@github.com/org/skills.git')).toBe(false)
+    expect(isAllowedSkillRepoUrl('https://ghp_secret@github.com/org/skills.git')).toBe(false)
+    expect(isAllowedSkillRepoUrl('https://:@github.com/org/skills.git')).toBe(false)
+    expect(isAllowedSkillRepoUrl('ssh://git:secret@github.com/org/skills.git')).toBe(false)
+    expect(isAllowedSkillRepoUrl('ssh://git:@github.com/org/skills.git')).toBe(false)
+    expect(
+      redactUrlCredentials('fatal: unable to access https://alice:ghp_12345@github.com/org/repo.git'),
+    ).toBe('fatal: unable to access https://***@github.com/org/repo.git')
   })
 })

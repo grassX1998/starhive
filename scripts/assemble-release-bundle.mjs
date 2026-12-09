@@ -7,6 +7,7 @@
  * 4. 其余任意同名文件碰撞立即报错中止（彻底杜绝 `latest-mac.yml` 等静默覆盖）；
  * 5. 开启 `--require-full-matrix` 时强校验四端核心资产齐全。
  */
+import { createPublicKey, verify as cryptoVerify } from 'node:crypto'
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -58,6 +59,74 @@ async function listFilesRecursive(dir) {
 
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+const SIGNED_DESKTOP_METADATA_FILES = [
+  'latest-mac.yml',
+  'latest.yml',
+  'latest-desktop-bundle.json',
+]
+
+function decodeEd25519SigBase64(rawText, sigFile) {
+  const trimmed = rawText.trim()
+  if (trimmed.length === 0 || trimmed.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed)) {
+    throw new Error(`Invalid Ed25519 base64 signature format in ${sigFile}`)
+  }
+  const sigBytes = Buffer.from(trimmed, 'base64')
+  if (sigBytes.byteLength !== 64 || sigBytes.toString('base64') !== trimmed) {
+    throw new Error(`Invalid Ed25519 signature length in ${sigFile} (expected 64 bytes)`)
+  }
+  return sigBytes
+}
+
+async function verifyDetachedDesktopSignatures(destRoot, copiedNames, pubKeyContent) {
+  const pairsToVerify = []
+  for (const dataFile of SIGNED_DESKTOP_METADATA_FILES) {
+    const sigFile = `${dataFile}.sig`
+    const hasData = copiedNames.has(dataFile)
+    const hasSig = copiedNames.has(sigFile)
+    if (hasSig && !hasData) {
+      throw new Error(`Detached signature ${sigFile} is present without target file ${dataFile}`)
+    }
+    if (hasData && !hasSig && pubKeyContent !== null) {
+      throw new Error(`Missing detached signature ${sigFile} for ${dataFile} while release-signing.pub.pem is present`)
+    }
+    if (hasData && hasSig) {
+      pairsToVerify.push({ dataFile, sigFile })
+    }
+  }
+  if (pairsToVerify.length === 0) return
+
+  if (pubKeyContent === null) {
+    throw new Error(
+      `Cannot verify detached signatures (${pairsToVerify.map(p => p.sigFile).join(', ')}): missing release-signing.pub.pem`,
+    )
+  }
+
+  let publicKey
+  try {
+    publicKey = createPublicKey(pubKeyContent)
+  } catch (err) {
+    throw new Error(
+      `Invalid release-signing.pub.pem: ${err instanceof Error ? err.message : String(err)}`,
+    )
+  }
+  if (publicKey.asymmetricKeyType !== 'ed25519') {
+    throw new Error(
+      `release-signing.pub.pem must be an ed25519 key, got ${String(publicKey.asymmetricKeyType)}`,
+    )
+  }
+
+  for (const { dataFile, sigFile } of pairsToVerify) {
+    const payloadBytes = await readFile(join(destRoot, dataFile))
+    const sigText = await readFile(join(destRoot, sigFile), 'utf8')
+    const sigBytes = decodeEd25519SigBase64(sigText, sigFile)
+    if (!cryptoVerify(null, payloadBytes, publicKey, sigBytes)) {
+      throw new Error(
+        `Ed25519 signature verification failed for ${dataFile} against ${sigFile} and release-signing.pub.pem`,
+      )
+    }
+  }
 }
 
 export async function assembleReleaseBundle({
@@ -234,12 +303,14 @@ export async function assembleReleaseBundle({
       { label: 'mac arm64 dmg', match: n => new RegExp(`^Starhive-${verPat}-mac-arm64\\.dmg$`).test(n) },
       { label: 'mac x64 dmg', match: n => new RegExp(`^Starhive-${verPat}-mac-x64\\.dmg$`).test(n) },
       { label: 'latest-mac.yml', match: n => n === 'latest-mac.yml' },
+      { label: 'latest-mac.yml.sig', match: n => n === 'latest-mac.yml.sig' },
       { label: 'install-desktop-mac.sh', match: n => n === 'install-desktop-mac.sh' },
       {
         label: 'win x64 setup exe',
         match: n => new RegExp(`^Starhive-Setup-${verPat}-win-x64\\.exe$`).test(n),
       },
       { label: 'latest.yml', match: n => n === 'latest.yml' },
+      { label: 'latest.yml.sig', match: n => n === 'latest.yml.sig' },
       {
         label: 'desktop OTA bundle tgz',
         match: n => new RegExp(`^starhive-desktop-bundle-${verPat}-any\\.tgz$`).test(n),
@@ -268,6 +339,8 @@ export async function assembleReleaseBundle({
       )
     }
   }
+
+  await verifyDetachedDesktopSignatures(destRoot, copiedNames, pubKeyContent)
 
   let totalBytes = 0
   for (const name of names) {

@@ -1,0 +1,166 @@
+import type { TaskDeliveryState, TaskRemoteStatus } from '@starhive/protocol'
+import { describe, expect, it } from 'vitest'
+
+import {
+  computeUnknownMergeBackoffMs,
+  isBrokerFallbackMergeReady,
+  isMergeConflictError,
+  isPrMergeabilityUnknown,
+  isTransientMergeError,
+  shouldResetFixPhaseToWatching,
+} from './autopilotPolicy.js'
+import { ScmError } from './errors.js'
+
+function makeBaseState(overrides: Partial<TaskDeliveryState> = {}): TaskDeliveryState {
+  return {
+    phase: 'watching',
+    policy: {
+      autoMerge: true,
+      autoMergeMode: 'broker_fallback',
+      mergeMethod: 'squash',
+      autoFixCi: true,
+      autoResolveConflict: true,
+      conflictStrategy: 'merge',
+      maxCiFixRounds: 6,
+      maxConflictRounds: 5,
+    },
+    ciFixRounds: 0,
+    conflictRounds: 0,
+    updatedAt: '2026-12-04T08:00:00.000Z',
+    ...overrides,
+  }
+}
+
+function makeStatus(pr: NonNullable<TaskRemoteStatus['pr']>): TaskRemoteStatus {
+  return {
+    provider: 'github',
+    host: 'github.com',
+    ownerRepo: 'org/repo',
+    branch: 'feat/test',
+    baseBranch: 'main',
+    headSha: 'sha-1',
+    pr,
+    ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+    mergedIntoBase: false,
+    syncedAt: '2026-12-04T08:00:00.000Z',
+  }
+}
+
+describe('autopilotPolicy', () => {
+  it('isMergeConflictError 准确区分合并冲突、瞬时错误与权限/规则阻塞错误', () => {
+    expect(
+      isMergeConflictError(
+        new ScmError('BAD_REQUEST', '合并 GitHub Pull Request 失败：Pull Request has merge conflicts', 405),
+      ),
+    ).toBe(true)
+    expect(isMergeConflictError(new Error('Pull Request is not mergeable'))).toBe(true)
+    expect(
+      isMergeConflictError(new ScmError('CONFLICT', 'GitHub 请求冲突或校验失败：Merge conflict', 409)),
+    ).toBe(true)
+    expect(
+      isMergeConflictError(
+        new ScmError('BAD_REQUEST', '合并 GitLab Merge Request 失败：Branch cannot be merged', 406),
+      ),
+    ).toBe(true)
+    expect(
+      isMergeConflictError(new ScmError('CONFLICT', 'GitHub 请求冲突或校验失败：HTTP 409', 409)),
+    ).toBe(true)
+    expect(
+      isMergeConflictError(new ScmError('BAD_REQUEST', '合并 GitHub Pull Request 失败：HTTP 405', 405)),
+    ).toBe(true)
+
+    // 权限、规则、非冲突错误不得误判为合并冲突
+    expect(
+      isMergeConflictError(
+        new ScmError('UNAUTHORIZED', 'GitHub 鉴权或权限不足：Resource not accessible by integration', 403),
+      ),
+    ).toBe(false)
+    expect(
+      isMergeConflictError(
+        new ScmError('BAD_REQUEST', '合并 GitHub Pull Request 失败：Required status check "ci" is expected.', 405),
+      ),
+    ).toBe(false)
+    expect(
+      isMergeConflictError(
+        new ScmError('BAD_REQUEST', '合并 GitHub Pull Request 失败：At least 1 approving review is required', 405),
+      ),
+    ).toBe(false)
+    expect(
+      isMergeConflictError(
+        new ScmError('BAD_REQUEST', '合并 GitHub Pull Request 失败：Squash merges are not allowed on this repository', 405),
+      ),
+    ).toBe(false)
+    expect(
+      isMergeConflictError(
+        new ScmError(
+          'BAD_REQUEST',
+          '合并 GitLab Merge Request 失败：Branch cannot be merged because pipeline must succeed',
+          405,
+        ),
+      ),
+    ).toBe(false)
+    expect(isMergeConflictError(new ScmError('NOT_FOUND', 'PR not found', 404))).toBe(false)
+
+    // 瞬时合并错误归入 transient
+    expect(
+      isTransientMergeError('Base branch was modified. Review and try the merge again.'),
+    ).toBe(true)
+    expect(isTransientMergeError('SHA does not match HEAD of source branch')).toBe(true)
+    expect(
+      isMergeConflictError(
+        new ScmError(
+          'CONFLICT',
+          'GitHub 请求冲突或校验失败：Base branch was modified. Review and try the merge again.',
+          409,
+        ),
+      ),
+    ).toBe(false)
+  })
+
+  it('mergeState=unknown 与缺省可合并字段不视为立即就绪，且退避计算与阶段重置符合预期', () => {
+    const unknownPr = {
+      number: 42,
+      title: 'PR',
+      url: 'https://github.com/org/repo/pull/42',
+      state: 'open' as const,
+      draft: false,
+      mergeState: 'unknown' as const,
+    }
+    expect(isPrMergeabilityUnknown(unknownPr)).toBe(true)
+    expect(isBrokerFallbackMergeReady(makeBaseState(), makeStatus(unknownPr), unknownPr)).toBe(false)
+
+    const missingFieldsPr = {
+      number: 42,
+      title: 'PR',
+      url: 'https://github.com/org/repo/pull/42',
+      state: 'open' as const,
+      draft: false,
+    }
+    expect(isPrMergeabilityUnknown(missingFieldsPr)).toBe(true)
+    expect(
+      isBrokerFallbackMergeReady(makeBaseState(), makeStatus(missingFieldsPr), missingFieldsPr),
+    ).toBe(false)
+
+    const cleanPr = {
+      ...missingFieldsPr,
+      mergeable: true,
+      hasConflicts: false,
+      mergeState: 'clean' as const,
+    }
+    expect(isPrMergeabilityUnknown(cleanPr)).toBe(false)
+    expect(isBrokerFallbackMergeReady(makeBaseState(), makeStatus(cleanPr), cleanPr)).toBe(true)
+
+    expect(computeUnknownMergeBackoffMs(1)).toBe(3_000)
+    expect(computeUnknownMergeBackoffMs(2)).toBe(6_000)
+    expect(computeUnknownMergeBackoffMs(3)).toBe(12_000)
+    expect(computeUnknownMergeBackoffMs(9)).toBe(12_000)
+
+    const resolvingState = makeBaseState({
+      phase: 'resolving_conflict',
+      lastHandledConflictKey: 'sha-1:base-1',
+    })
+    expect(shouldResetFixPhaseToWatching(resolvingState, 'sha-1')).toBe(false)
+    expect(shouldResetFixPhaseToWatching(resolvingState, 'sha-2')).toBe(true)
+    expect(shouldResetFixPhaseToWatching(resolvingState, undefined)).toBe(false)
+  })
+})

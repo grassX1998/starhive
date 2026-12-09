@@ -11,13 +11,14 @@ import {
 } from '@starhive/protocol'
 
 import {
+  AGY_FORCE_FILE_STORAGE_ENV,
   AGY_MAC_KEYCHAIN_SERVICES,
   hasAgyOauthTokenFile,
   isMacLaunchdEnv,
 } from '../shared/agyAuth.js'
 import { safeName, uniqueSafeNames } from '../shared/naming.js'
 import { createAgyAdapter } from '../chat/adapters/agy.js'
-import { collectMcpSecretEnv, readJsonObject } from './shared/helpers.js'
+import { collectMcpSecretEnv, collectSkillEnv, readJsonObject } from './shared/helpers.js'
 import {
   engineInstructionsFromBlobs,
   joinInstructions,
@@ -111,6 +112,10 @@ function buildAgyEnv(
 ): { env: Record<string, string>; model?: string } {
   const env: Record<string, string> = {}
   collectMcpSecretEnv(resolveAgyMcpServers(config), secrets, env)
+  collectSkillEnv(config.skills, 'agy', secrets, env)
+  if (isMacLaunchdEnv() && process.env[AGY_FORCE_FILE_STORAGE_ENV] === undefined) {
+    env[AGY_FORCE_FILE_STORAGE_ENV] = '1'
+  }
   return { env }
 }
 
@@ -136,10 +141,13 @@ function renderAgyInstructions(
  * 渲染 Antigravity 隔离配置目录（`<rev>/agy/`）：
  * - `.agents/skills/<name>/SKILL.md`（用户自定义 Skills + 附件 + 已启用内置 Skills，通过 `--add-dir` 原生发现）
  * - `agents/<name>.md`（已启用的自定义 Subagents 规范文档）
- * - `AGENTS.md`（完整合成指令参考副本；运行期仍优先走 ACP `systemPrompt.append` 注入避免规则预算截断）
+ *
+ * 注意：不在 `<rev>/agy/` 下写入 `AGENTS.md`——该目录会通过 `--add-dir` 挂载给 `agy acp`，
+ * 若同时存在 `AGENTS.md` 与 rev 根 `agy-instructions.md`（ACP `systemPrompt.append` 通道），
+ * 会导致同一份全局指令被注入两次。
  */
 function renderAgyConfig(context: RenderContext): RenderedEngine {
-  const { config, blobs, secrets, configDir } = context
+  const { config, blobs, secrets } = context
   const base = buildAgyEnv(config, secrets)
   const files: RenderedFile[] = []
 
@@ -155,15 +163,6 @@ function renderAgyConfig(context: RenderContext): RenderedEngine {
       executable: false,
     })
   })
-
-  const instructions = renderAgyInstructions(config, blobs, configDir)
-  if (instructions.length > 0) {
-    files.push({
-      path: 'AGENTS.md',
-      data: Buffer.from(`${instructions}\n`, 'utf8'),
-      executable: false,
-    })
-  }
 
   return {
     engine: 'agy',

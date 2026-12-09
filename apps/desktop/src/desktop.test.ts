@@ -29,6 +29,7 @@ import {
   DESKTOP_SESSION_COOKIE,
   DESKTOP_SPLASH_PATH,
   handleDesktopProtocolRequest,
+  isAllowedDesktopPermission,
   isAllowedNavigationUrl,
   resolveSafeStaticPath,
   rewriteDesktopBackendHeaders,
@@ -111,6 +112,13 @@ describe('M3 apps/desktop unit, security & integration tests', () => {
     expect(isAllowedNavigationUrl(`${DESKTOP_APP_ORIGIN}${DESKTOP_SPLASH_PATH}?mode=crash`)).toBe(true)
     expect(isAllowedNavigationUrl('file:///etc/passwd')).toBe(false)
     expect(isAllowedNavigationUrl('https://example.com')).toBe(false)
+
+    // Permission whitelist allows clipboard only for starhive-app://app and denies sensitive permissions
+    expect(isAllowedDesktopPermission('clipboard-sanitized-write', `${DESKTOP_APP_ORIGIN}/`)).toBe(true)
+    expect(isAllowedDesktopPermission('clipboard-read', DESKTOP_APP_ORIGIN)).toBe(true)
+    expect(isAllowedDesktopPermission('media', `${DESKTOP_APP_ORIGIN}/`)).toBe(false)
+    expect(isAllowedDesktopPermission('geolocation', `${DESKTOP_APP_ORIGIN}/`)).toBe(false)
+    expect(isAllowedDesktopPermission('clipboard-sanitized-write', 'https://evil.example/')).toBe(false)
 
     // Static path & symlink traversal protection
     expect(resolveSafeStaticPath(webDir, '/assets/app.js')).toContain('app.js')
@@ -208,38 +216,63 @@ describe('M3 apps/desktop unit, security & integration tests', () => {
     expect(seenFeatures).toBe('chat.v3,task.v1')
     expect(apiRes.headers.get('set-cookie')).toBeNull()
 
-    // Non-GET/HEAD /api/* requires Origin === DESKTOP_APP_ORIGIN or Sec-Fetch-Site === 'same-origin'
-    const csrfBlocked = await handleDesktopProtocolRequest(
+    // Non-GET/HEAD /api/* 校验：拒绝裸请求、跨源 Origin/Sec-Fetch-Site/Referer 与 OPTIONS 预检
+    for (const req of [
       new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, { method: 'DELETE' }),
-      { webDir, getTarget: () => target },
-    )
-    expect(csrfBlocked.status).toBe(403)
-    const crossOriginBlocked = await handleDesktopProtocolRequest(
+      new Request(`${DESKTOP_APP_ORIGIN}/api/devices/dev-1`, { method: 'PATCH' }),
       new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, {
         method: 'POST',
-        headers: { origin: 'https://evil.example' },
+        headers: { origin: 'https://evil.example', 'x-starhive-features': 'chat.v3' },
       }),
-      { webDir, getTarget: () => target },
-    )
-    expect(crossOriginBlocked.status).toBe(403)
-
-    const res204 = await handleDesktopProtocolRequest(
+      new Request(`${DESKTOP_APP_ORIGIN}/api/devices/dev-1`, {
+        method: 'PATCH',
+        headers: { origin: 'https://evil.example', 'x-starhive-features': 'chat.v3' },
+      }),
       new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, {
-        method: 'DELETE',
-        headers: { origin: DESKTOP_APP_ORIGIN },
+        method: 'POST',
+        headers: { origin: 'null', 'x-starhive-features': 'chat.v3' },
       }),
-      { webDir, getTarget: () => target },
-    )
-    expect(res204.status).toBe(204)
-
-    const resSameOriginFetch = await handleDesktopProtocolRequest(
       new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, {
-        method: 'DELETE',
-        headers: { 'sec-fetch-site': 'same-origin' },
+        method: 'POST',
+        headers: { 'sec-fetch-site': 'cross-site', 'x-starhive-features': 'chat.v3' },
       }),
-      { webDir, getTarget: () => target },
-    )
-    expect(resSameOriginFetch.status).toBe(204)
+      new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, {
+        method: 'POST',
+        headers: { referer: 'https://evil.example/attack', 'x-starhive-features': 'chat.v3' },
+      }),
+      new Request(`${DESKTOP_APP_ORIGIN}/api/releases/sync`, {
+        method: 'OPTIONS',
+        headers: { origin: DESKTOP_APP_ORIGIN, 'x-starhive-features': 'chat.v3' },
+      }),
+    ]) {
+      const blocked = await handleDesktopProtocolRequest(req, { webDir, getTarget: () => target })
+      expect(blocked.status).toBe(403)
+    }
+
+    // Electron 自定义协议同源 fetch（含 PATCH/PUT/POST/DELETE，无 Origin/Sec-Fetch-Site）凭 Referer 或自定义头放行
+    for (const method of ['DELETE', 'PATCH', 'PUT', 'POST'] as const) {
+      for (const headers of [
+        { origin: DESKTOP_APP_ORIGIN },
+        { origin: 'STARHIVE-APP://APP' },
+        { 'sec-fetch-site': 'same-origin' },
+        { referer: `${DESKTOP_APP_ORIGIN}/` },
+        { 'x-starhive-features': 'chat.v3,task.v1' },
+        { 'x-requested-with': 'starhive-web' },
+      ] as Array<Record<string, string>>) {
+        const allowed = await handleDesktopProtocolRequest(
+          new Request(`${DESKTOP_APP_ORIGIN}/api/empty`, {
+            method,
+            headers:
+              method === 'PATCH'
+                ? { ...headers, 'content-type': 'application/json' }
+                : headers,
+            ...(method === 'PATCH' ? { body: JSON.stringify({ name: '生产节点' }) } : {}),
+          }),
+          { webDir, getTarget: () => target },
+        )
+        expect(allowed.status).toBe(204)
+      }
+    }
 
     const resHead = await handleDesktopProtocolRequest(
       new Request(`${DESKTOP_APP_ORIGIN}/api/info`, { method: 'HEAD' }),

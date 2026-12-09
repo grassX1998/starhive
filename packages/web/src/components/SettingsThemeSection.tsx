@@ -9,6 +9,7 @@ import {
   useThemeSelection,
 } from '../hooks/useScheme'
 import { Icon } from '../icons'
+import { copyTextToClipboard } from '../lib/clipboard'
 import {
   exportCurrentThemeJson,
   importThemeJson,
@@ -148,9 +149,7 @@ export function SettingsThemeSection(): ReactNode {
   const handleExport = (): void => {
     const content = exportCurrentThemeJson()
     downloadJsonFile(`${activeTheme.meta.id}.starhive-theme.json`, content)
-    if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
-      void navigator.clipboard.writeText(content).catch(() => undefined)
-    }
+    void copyTextToClipboard(content)
     setErrors([])
     setStatusMessage(APPEARANCE_UI.exportedHint(activeTheme.meta.name))
   }
@@ -195,7 +194,7 @@ export function SettingsThemeSection(): ReactNode {
         />
       </div>
 
-      <div className="gi">
+      <div className={`gi ${styles.themeRow}`}>
         <div className="l">
           {APPEARANCE_UI.lightTheme}
           <small>{APPEARANCE_UI.lightThemeHint}</small>
@@ -212,7 +211,7 @@ export function SettingsThemeSection(): ReactNode {
         />
       </div>
 
-      <div className="gi">
+      <div className={`gi ${styles.themeRow}`}>
         <div className="l">
           {APPEARANCE_UI.darkTheme}
           <small>{APPEARANCE_UI.darkThemeHint}</small>

@@ -1,5 +1,5 @@
 import { rm } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import {
   CHAT_ENGINES,
@@ -12,8 +12,11 @@ import {
   type BrokerEvtBody,
   type ChatEngine,
   type ChatMode,
+  type ChatTaskWorkspace,
+  type ProjectVcsKind,
   type TaskArchiveResponse,
   type TaskCreateResponse,
+  type TaskWorkspaceMode,
 } from '@starhive/protocol'
 
 import { isPathWithin } from '../../git/worktree.js'
@@ -30,6 +33,17 @@ import {
   writeChatMeta,
   type ChatMeta,
 } from '../log.js'
+import {
+  createCopyWorkspace,
+  removeCopyWorkspace,
+  saveCopyBaseManifest,
+} from '../storage/copyWorkspace.js'
+import { captureNonGitBaseline, cleanupNonGitSnapshot } from '../storage/nonGitSnapshot.js'
+import {
+  acquireInplaceLease,
+  checkInplaceWriteConflict,
+  releaseInplaceLease,
+} from '../storage/workspaceLease.js'
 import { isRecord } from '../wire.js'
 import type { TaskArchiveInternalInput } from './taskArchive.js'
 import {
@@ -90,7 +104,7 @@ export function createTaskOpHandlers(
     if (isSystemEngine(input.engine) && !ctx.systemEnginesAllowed()) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${input.engine} 需要协商 engines.v2`)
     }
-    if (ctx.git === undefined) {
+    if (ctx.git === undefined && input.workspaceMode === 'worktree') {
       throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
     }
 
@@ -100,6 +114,7 @@ export function createTaskOpHandlers(
     if (existing !== undefined) return existing.promise
 
     const git = ctx.git
+    const worktreesDir = ctx.worktreesDir ?? join(root, 'worktrees')
     const controller = new AbortController()
     const entry: InFlightCreate = {
       promise: Promise.resolve() as unknown as Promise<TaskCreateResponse>,
@@ -121,10 +136,63 @@ export function createTaskOpHandlers(
         throw new ChatOpError('BAD_REQUEST', `mode ${mode} is not supported by ${input.engine}`)
       }
 
+      // 1. 探测项目 VCS 画像并推导工作区隔离模式（保持对无 inspectDirectory 旧 mock 的向后兼容）
+      let vcsKind: ProjectVcsKind = 'git-remote'
+      let inspectedDefaultBranch: string | undefined
+      if (git?.inspectDirectory !== undefined) {
+        const inspected = await git.inspectDirectory(projectPath)
+        vcsKind = inspected.vcsKind
+        inspectedDefaultBranch = inspected.defaultBranch
+      } else if (git === undefined || input.workspaceMode === 'inplace' || input.workspaceMode === 'copy') {
+        vcsKind = 'non-git'
+      }
+
+      const requestedMode = input.workspaceMode ?? 'auto'
+      let resolvedMode: TaskWorkspaceMode = 'worktree'
+      if (vcsKind === 'git-remote' || vcsKind === 'git-local') {
+        resolvedMode = requestedMode === 'inplace' ? 'inplace' : 'worktree'
+      } else if (vcsKind === 'git-empty') {
+        if (input.emptyRepoStrategy === 'fail') {
+          throw new ChatOpError(
+            'BAD_REQUEST',
+            '当前 Git 仓库尚无任何提交，请先创建初始提交或改用原地主目录模式',
+          )
+        }
+        if (input.emptyRepoStrategy === 'init-commit' || requestedMode === 'worktree') {
+          if (git?.initProject === undefined) {
+            throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 初始化服务不可用')
+          }
+          const initRes = await git.initProject({ projectPath, createInitialCommit: true })
+          vcsKind = 'git-local'
+          inspectedDefaultBranch = initRes.defaultBranch
+          resolvedMode = 'worktree'
+        } else {
+          resolvedMode = 'inplace'
+        }
+      } else {
+        // non-git
+        if (requestedMode === 'worktree') {
+          throw new ChatOpError(
+            'BAD_REQUEST',
+            '当前目录不是 Git 仓库，请使用原地模式、副本隔离模式或先初始化 Git 仓库',
+          )
+        }
+        const preferred =
+          requestedMode === 'copy' ||
+          (requestedMode === 'auto' && projectDefaults?.defaultTaskMode === 'copy')
+        resolvedMode = preferred ? 'copy' : 'inplace'
+      }
+
+      if (resolvedMode === 'worktree' && git === undefined) {
+        throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
+      }
+
       let stages = makeInitialStages(setupCommand.length > 0)
       let currentBranch = input.branch
       let currentWorktreePath: string | undefined
       let createdWorktree: { path: string; branch: string; baseBranch: string } | null = null
+      let createdCopyPath: string | null = null
+      let acquiredLeaseChatId: string | null = null
       let createdChatId: string | null = null
 
       const pushProgress = (
@@ -145,26 +213,94 @@ export function createTaskOpHandlers(
       pushProgress('running')
 
       try {
-        const wt = await git.worktreeCreate(
-          {
-            root: projectPath,
-            baseRef: input.baseRef,
-            ...(input.branch !== undefined ? { branch: input.branch } : {}),
-            ...(input.fetchRemote !== undefined ? { fetchRemote: input.fetchRemote } : {}),
-            ...(copyPatterns !== undefined ? { copyPatterns } : {}),
-          },
-          {
-            signal: controller.signal,
-            onStage: (id, status, detail) => {
-              if (id === 'checkout' && detail !== undefined) currentBranch = detail
-              stages = updateStageList(stages, id, status, detail === undefined ? {} : { detail })
-              pushProgress('running')
+        let taskCwd = projectPath
+        let workspace: ChatTaskWorkspace
+        let copyManifestToSave: Awaited<ReturnType<typeof createCopyWorkspace>>['manifest'] | null =
+          null
+
+        if (resolvedMode === 'worktree') {
+          const baseRef = input.baseRef ?? inspectedDefaultBranch ?? 'HEAD'
+          const fetchRemote = vcsKind === 'git-local' ? false : input.fetchRemote
+          const wt = await git!.worktreeCreate(
+            {
+              root: projectPath,
+              baseRef,
+              ...(input.branch !== undefined ? { branch: input.branch } : {}),
+              ...(fetchRemote !== undefined ? { fetchRemote } : {}),
+              ...(copyPatterns !== undefined ? { copyPatterns } : {}),
             },
-          },
-        )
-        createdWorktree = { path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch }
-        currentBranch = wt.branch
-        currentWorktreePath = wt.path
+            {
+              signal: controller.signal,
+              onStage: (id, status, detail) => {
+                if (id === 'checkout' && detail !== undefined) currentBranch = detail
+                stages = updateStageList(stages, id, status, detail === undefined ? {} : { detail })
+                pushProgress('running')
+              },
+            },
+          )
+          createdWorktree = { path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch }
+          currentBranch = wt.branch
+          currentWorktreePath = wt.path
+          taskCwd = wt.path
+          workspace = {
+            mode: 'worktree',
+            rootPath: wt.path,
+            vcsKind,
+            ...(vcsKind === 'git-local' && input.autoMergeLocal === true
+              ? {
+                  autoMergeLocal: true,
+                  ...(input.autoMergeLocalStrategy !== undefined
+                    ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy }
+                    : {}),
+                }
+              : {}),
+          }
+        } else if (resolvedMode === 'copy') {
+          stages = updateStageList(stages, 'fetch', 'skipped', { detail: '非 Git 目录' })
+          stages = updateStageList(stages, 'checkout', 'skipped', { detail: '副本隔离模式' })
+          stages = updateStageList(stages, 'files', 'running', { detail: '正在创建受控目录副本' })
+          pushProgress('running')
+          const created = await createCopyWorkspace(worktreesDir, projectPath)
+          createdCopyPath = created.copyPath
+          copyManifestToSave = created.manifest
+          currentWorktreePath = created.copyPath
+          taskCwd = created.copyPath
+          stages = updateStageList(stages, 'files', 'done', {
+            detail: `已复制 ${Object.keys(created.manifest.files).length} 个文件`,
+          })
+          pushProgress('running')
+          workspace = {
+            mode: 'copy',
+            rootPath: created.copyPath,
+            vcsKind,
+          }
+        } else {
+          // inplace 原地主目录执行（带目录写租约冲突防护）
+          stages = updateStageList(stages, 'fetch', 'skipped', { detail: '原地目录模式' })
+          stages = updateStageList(stages, 'checkout', 'skipped', { detail: '原地目录模式' })
+          stages = updateStageList(stages, 'files', 'running', { detail: '检查目录写租约' })
+          pushProgress('running')
+          if (input.readonly !== true && input.allowSharedInplace !== true) {
+            const conflicts = await checkInplaceWriteConflict(root, projectPath)
+            if (conflicts.length > 0) {
+              const holder = conflicts[0]!
+              throw new ChatOpError(
+                'CONFLICT',
+                `INPLACE_LOCKED:${holder.chatId}:${holder.title ?? holder.chatId}`,
+              )
+            }
+          }
+          stages = updateStageList(stages, 'files', 'done', { detail: '使用项目主目录' })
+          pushProgress('running')
+          taskCwd = projectPath
+          workspace = {
+            mode: 'inplace',
+            rootPath: projectPath,
+            vcsKind,
+            ...(input.readonly === true ? { readonly: true } : {}),
+            ...(input.allowSharedInplace === true ? { sharedInplace: true } : {}),
+          }
+        }
 
         if (setupCommand.length > 0) {
           if (controller.signal.aborted) {
@@ -174,7 +310,7 @@ export function createTaskOpHandlers(
           pushProgress('running')
           const scriptResult = await runSetupScript({
             command: setupCommand,
-            cwd: wt.path,
+            cwd: taskCwd,
             env: ctx.env,
             timeoutMs: ctx.setupScriptTimeoutMs,
             signal: controller.signal,
@@ -218,20 +354,43 @@ export function createTaskOpHandlers(
 
         const chatId = await ctx.allocateChatId()
         createdChatId = chatId
+
+        if (resolvedMode === 'inplace') {
+          const leaseRes = await acquireInplaceLease(root, projectPath, chatId, {
+            ...(input.readonly !== undefined ? { readonly: input.readonly } : {}),
+            ...(input.allowSharedInplace !== undefined
+              ? { allowShared: input.allowSharedInplace }
+              : {}),
+          })
+          if (!leaseRes.acquired) {
+            const holder = leaseRes.holders[0]
+            throw new ChatOpError(
+              'CONFLICT',
+              `INPLACE_LOCKED:${holder?.chatId ?? 'unknown'}:${holder?.title ?? holder?.chatId ?? '活跃任务'}`,
+            )
+          }
+          acquiredLeaseChatId = chatId
+        }
+
         const stamp = now().toISOString()
         const meta: ChatMeta = {
           chatId,
           engine: input.engine,
-          cwd: wt.path,
+          cwd: taskCwd,
           mode,
           kind: 'task',
           projectPath,
-          worktree: {
-            path: wt.path,
-            branch: wt.branch,
-            baseBranch: wt.baseBranch,
-            managed: true,
-          },
+          ...(createdWorktree !== null
+            ? {
+                worktree: {
+                  path: createdWorktree.path,
+                  branch: createdWorktree.branch,
+                  baseBranch: createdWorktree.baseBranch,
+                  managed: true,
+                },
+              }
+            : {}),
+          workspace,
           createdAt: stamp,
           updatedAt: stamp,
           configRev: 0,
@@ -243,6 +402,13 @@ export function createTaskOpHandlers(
         await ensureChatDir(root, chatId)
         if (input.engine === 'opencode') {
           await ensureOpencodeFamilyDir(root, chatId)
+        }
+        if (resolvedMode === 'inplace' && input.readonly !== true) {
+          await captureNonGitBaseline(root, chatId, projectPath).catch(err => {
+            logger.warn(`failed to capture non-git baseline for ${chatId}: ${(err as Error).message}`)
+          })
+        } else if (resolvedMode === 'copy' && copyManifestToSave !== null) {
+          await saveCopyBaseManifest(root, chatId, copyManifestToSave)
         }
         await writeChatMeta(root, meta)
         await ctx.ensureHost(chatId)
@@ -279,22 +445,36 @@ export function createTaskOpHandlers(
 
         const result: TaskCreateResponse = {
           chatId,
-          worktree: {
-            path: wt.path,
-            branch: wt.branch,
-            baseBranch: wt.baseBranch,
-          },
+          ...(createdWorktree !== null
+            ? {
+                worktree: {
+                  path: createdWorktree.path,
+                  branch: createdWorktree.branch,
+                  baseBranch: createdWorktree.baseBranch,
+                },
+              }
+            : {}),
+          workspace,
         }
         rememberCompleted(input.opId, result)
         return result
       } catch (error) {
+        if (acquiredLeaseChatId !== null) {
+          await releaseInplaceLease(root, projectPath, acquiredLeaseChatId).catch(() => undefined)
+          await cleanupNonGitSnapshot(root, acquiredLeaseChatId).catch(() => undefined)
+        }
         if (createdChatId !== null) {
+          const runtime = ctx.runtimes.get(createdChatId)
+          if (runtime !== undefined) runtime.stopping = true
           await ctx.launcher.stop(createdChatId).catch(() => undefined)
-          await ctx.closeServer(ctx.runtimeFor(createdChatId), true).catch(() => undefined)
+          if (runtime !== undefined) {
+            await ctx.closeServer(runtime, true).catch(() => undefined)
+            ctx.runtimes.delete(createdChatId)
+          }
           await removeChatFiles(root, createdChatId).catch(() => undefined)
           createdChatId = null
         }
-        if (createdWorktree !== null) {
+        if (createdWorktree !== null && git !== undefined) {
           await git
             .worktreeRemove({ root: projectPath, path: createdWorktree.path, force: true })
             .catch(() => undefined)
@@ -302,6 +482,11 @@ export function createTaskOpHandlers(
           await git
             .branchDelete({ root: projectPath, branch: createdWorktree.branch, force: true })
             .catch(() => undefined)
+        }
+        if (createdCopyPath !== null) {
+          await removeCopyWorkspace(root, input.opId, worktreesDir, createdCopyPath).catch(
+            () => undefined,
+          )
         }
         stages = stages.map(stage =>
           stage.status === 'running' ? { ...stage, status: 'failed' } : stage,
@@ -314,7 +499,7 @@ export function createTaskOpHandlers(
           stages,
           ...(currentBranch !== undefined ? { branch: currentBranch } : {}),
           ...(currentWorktreePath !== undefined ? { worktreePath: currentWorktreePath } : {}),
-          error: cancelled ? '已取消创建并回滚 Worktree' : msg,
+          error: cancelled ? '已取消创建并回滚工作区' : msg,
         })
         throw error
       } finally {
@@ -362,6 +547,10 @@ export function createTaskOpHandlers(
         : {}),
       ...(parsed.data.forceSubtasks !== undefined
         ? { forceSubtasks: parsed.data.forceSubtasks }
+        : {}),
+      ...(parsed.data.keepBranch !== undefined ? { keepBranch: parsed.data.keepBranch } : {}),
+      ...(parsed.data.rollbackChanges !== undefined
+        ? { rollbackChanges: parsed.data.rollbackChanges }
         : {}),
     })
   }

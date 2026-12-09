@@ -191,6 +191,7 @@ export function parseInitArgs(argv) {
     '--headscale-bin',
     '--tailscale-tgz',
     '--derper-bin',
+    '--derper-sha256',
     '--tunnel-key',
     '--rotate-api-key',
     '--dry-run',
@@ -257,6 +258,7 @@ export function parseRelayArgs(argv) {
     '--headscale-bin',
     '--tailscale-tgz',
     '--derper-bin',
+    '--derper-sha256',
     '--tunnel-key',
     '--net-root',
     '--broker-root',
@@ -266,16 +268,26 @@ export function parseRelayArgs(argv) {
     '--control-url',
     '--dry-run',
   ])
+  const sshTarget = flagValue(flags, '--ssh-target') ?? alias
+  if (alias.startsWith('-') || /[\s\r\n\0]/.test(alias)) {
+    throw new Error(`invalid relay alias: ${alias}`)
+  }
+  if (sshTarget.startsWith('-') || /[\s\r\n\0]/.test(sshTarget)) {
+    throw new Error(`invalid --ssh-target: ${sshTarget}`)
+  }
   const options = {
     ...baseOptions(),
     alias,
-    sshTarget: flagValue(flags, '--ssh-target') ?? alias,
+    sshTarget,
     publicIp: flagValue(flags, '--public-ip'),
     derpPort: DEFAULT_DERP_PORT,
     stunPort: DEFAULT_STUN_PORT,
     regionId: DEFAULT_REGION_ID,
     label: flagValue(flags, '--label') ?? alias,
     hubTailnetUrl: flagValue(flags, '--hub-tailnet-url'),
+    ...(flagValue(flags, '--derper-sha256') !== undefined
+      ? { derperSha256: flagValue(flags, '--derper-sha256') }
+      : {}),
   }
   applyCommonOptions(options, flags)
   if (options.publicIp === undefined) throw new Error('relay add requires --public-ip <ipv4>')

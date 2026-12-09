@@ -15,6 +15,7 @@ import {
 } from '@starhive/protocol'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 
+import { isApiError } from '../../../api/transport'
 import { AGENT_UI } from '../../../copy'
 import { Icon } from '../../../icons'
 import {
@@ -40,6 +41,29 @@ const POLICY_LABELS: Record<EngineInstallPolicy, string> = {
   auto: AGENT_UI.enginesV2.policyAuto,
   manual: AGENT_UI.enginesV2.policyManual,
   off: AGENT_UI.enginesV2.policyOff,
+}
+
+function formatEngineActionError(error: unknown): string | undefined {
+  if (isApiError(error)) {
+    const serverMsg = error.serverMessage?.trim()
+    if (serverMsg !== undefined && serverMsg !== '') {
+      return error.status > 0 ? `${serverMsg} (HTTP ${error.status})` : serverMsg
+    }
+    if (error.status > 0) {
+      return error.code !== undefined ? `HTTP ${error.status} ${error.code}` : `HTTP ${error.status}`
+    }
+    const msg = error.message.trim()
+    return msg !== '' ? msg : undefined
+  }
+  if (error instanceof Error && error.message.trim() !== '') {
+    return error.message.trim()
+  }
+  return undefined
+}
+
+function appendActionError(base: string, error: unknown): string {
+  const detail = formatEngineActionError(error)
+  return detail !== undefined ? `${base}：${detail}` : base
 }
 
 export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
@@ -156,8 +180,8 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
       } else {
         ctx.onToast('检查完成，当前所有引擎均已是最新官方版本')
       }
-    } catch {
-      ctx.onToast(AGENT_UI.enginesV2.checkError)
+    } catch (error) {
+      ctx.onToast(appendActionError(AGENT_UI.enginesV2.checkError, error))
     } finally {
       setCheckingUpdates(false)
     }
@@ -184,10 +208,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
           : AGENT_UI.enginesV2.applyDone(plugin.label, finalVersion),
       )
     } catch (error) {
-      const message = error instanceof Error && error.message !== '' ? error.message : undefined
-      ctx.onToast(
-        message !== undefined ? `${AGENT_UI.enginesV2.applyFailed}：${message}` : AGENT_UI.enginesV2.applyFailed,
-      )
+      ctx.onToast(appendActionError(AGENT_UI.enginesV2.applyFailed, error))
     } finally {
       setApplyingVersion(false)
     }
@@ -214,8 +235,8 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
       } else {
         ctx.onToast('自动热更新检查完成，当前均已是最新')
       }
-    } catch {
-      ctx.onToast('触发自动热更新失败')
+    } catch (error) {
+      ctx.onToast(appendActionError('触发自动热更新失败', error))
     } finally {
       setRunningAutoUpdate(false)
     }
@@ -235,8 +256,8 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
       } else {
         ctx.onToast(AGENT_UI.enginesV2.updateAllDone(res.dispatched.length, plugin.label))
       }
-    } catch {
-      ctx.onToast(`批量下发 ${plugin.label} 安装/同步失败`)
+    } catch (error) {
+      ctx.onToast(appendActionError(`批量下发 ${plugin.label} 安装/同步失败`, error))
     } finally {
       setUpdatingAll(prev => ({ ...prev, [engine]: false }))
     }
@@ -253,8 +274,10 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     try {
       const res = await ctx.api.ensureDeviceEngine(device.deviceId, engine)
       ctx.onToast(AGENT_UI.engines.updateSystemToast(device.hostname, plugin.label, res.version))
-    } catch {
-      ctx.onToast(AGENT_UI.engines.installFailedToast(device.hostname, plugin.label))
+    } catch (error) {
+      ctx.onToast(
+        appendActionError(AGENT_UI.engines.installFailedToast(device.hostname, plugin.label), error),
+      )
     } finally {
       setPending(current => ({ ...current, [key]: false }))
     }
@@ -270,14 +293,14 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
       const res = await ctx.api.updateDeviceEnginePolicy(device.deviceId, policy)
       setDevicePolicies(current => ({ ...current, [device.deviceId]: res.policy }))
       ctx.onToast(AGENT_UI.enginesV2.policyUpdated(device.hostname, POLICY_LABELS[res.policy]))
-    } catch {
+    } catch (error) {
       setDevicePolicies(current => {
         const next = { ...current }
         if (prev === undefined) delete next[device.deviceId]
         else next[device.deviceId] = prev
         return next
       })
-      ctx.onToast(AGENT_UI.enginesV2.policyUpdateFailed)
+      ctx.onToast(appendActionError(AGENT_UI.enginesV2.policyUpdateFailed, error))
     }
   }
 

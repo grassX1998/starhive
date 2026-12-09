@@ -177,4 +177,33 @@ describe('TmuxManager', () => {
     await manager.kill(second.name)
     expect(await manager.list()).toHaveLength(0)
   })
+
+  it('createInternal 将 STARHIVE_SUPERVISOR 透传进 agent-host tmux 会话环境', async () => {
+    const cwd = await newDir()
+    const socket = uniqueTmuxSocket()
+    sockets.push(socket)
+    const outFile = join(cwd, 'supervisor.txt')
+    const manager = createTmuxManager({
+      socket,
+      logger: silentLogger,
+      env: { ...process.env, STARHIVE_SUPERVISOR: 'launchd' },
+    })
+
+    await manager.createInternal({
+      name: 'chat-launchd-env',
+      cwd,
+      command: ['/bin/sh', '-c', `printf '%s' "$STARHIVE_SUPERVISOR" > "${outFile}"; sleep 30`],
+    })
+
+    const { readFile } = await import('node:fs/promises')
+    const deadline = Date.now() + 3_000
+    let captured = ''
+    while (Date.now() < deadline) {
+      captured = await readFile(outFile, 'utf8').catch(() => '')
+      if (captured.length > 0) break
+      await new Promise(resolve => setTimeout(resolve, 30))
+    }
+    expect(captured).toBe('launchd')
+    await manager.kill('chat-launchd-env')
+  })
 })

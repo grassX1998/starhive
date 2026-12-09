@@ -67,6 +67,7 @@ export interface BrokerAgentPlugin<TId extends EngineName = EngineName> {
   renderRuntimeInstructions?(
     config: EffectiveAgentConfig,
     blobs: ReadonlyMap<string, Buffer>,
+    configDir?: string,
   ): string
   syncSubscriptionSymlinks?(
     mode: EngineAuthMode,

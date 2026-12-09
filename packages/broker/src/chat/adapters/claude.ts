@@ -52,7 +52,7 @@ import {
   type SpawnLike,
 } from './claude/types.js'
 import { appendTail, cleanupExitedProcessGroup, killChildOrGroup, waitForExit } from './shared/process.js'
-import { collectSecretValues, redactSecrets } from './shared/redactor.js'
+import { collectSecretValues, redactAdapterEvent, redactSecrets } from './shared/redactor.js'
 
 export type { ClaudeAdapterOptions }
 
@@ -85,6 +85,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private abortSignal: AbortSignal | undefined
   private closed = false
   private closing = false
+  private closePromise: Promise<void> | null = null
   private exitedSent = false
   private receivedInit = false
   private resumeFallbackUsed = false
@@ -223,20 +224,30 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.cwd = options.cwd
     this.configDir = options.runtime.configDir
     this.abortSignal = options.signal
-    this.redactValues = collectSecretValues(options.runtime.env, [], { skipProxyEnv: false })
-    if (options.signal.aborted) {
+    this.redactValues = collectSecretValues(options.runtime.env, [], {
+      skipProxyEnv: false,
+      proxyUrls: [options.runtime.providerProxyUrl],
+    })
+    if (this.closed || this.closing || options.signal.aborted) {
       this.closed = true
       this.queue.close()
       return
     }
+    options.signal.addEventListener('abort', this.onAbort, { once: true })
 
     const mcpServers = await loadClaudeMcpServers(options.runtime)
+    if (this.closed || this.closing || options.signal.aborted) {
+      options.signal.removeEventListener('abort', this.onAbort)
+      this.abortSignal = undefined
+      this.closed = true
+      this.queue.close()
+      return
+    }
     const env = buildClaudeSpawnEnv(this.baseEnv, options)
     this.spawnContext = { options, env, mcpServers }
     this.receivedInit = false
     this.resumeFallbackUsed = false
     this.stream.resetUsageBaseline(options.resumeId !== undefined || options.forkFrom !== undefined)
-    options.signal.addEventListener('abort', this.onAbort, { once: true })
     this.spawnChild(options, env, mcpServers)
   }
 
@@ -390,51 +401,55 @@ class ClaudeEngineAdapter implements EngineAdapter {
     return false
   }
 
-  async close(): Promise<void> {
-    if (this.closed && this.child === null) return
+  close(): Promise<void> {
+    if (this.closePromise !== null) return this.closePromise
+    if (this.closed && this.child === null) return Promise.resolve()
     this.closing = true
-    const child = this.child
-    if (
-      child !== null &&
-      this.subagents.hasRunningBackground() &&
-      child.exitCode === null &&
-      child.signalCode === null &&
-      !child.stdin.destroyed &&
-      child.stdin.writable
-    ) {
-      await Promise.all(
-        this.subagents
-          .runningBackgroundTaskIds()
-          .map(id => this.control.stopTask(id, CLOSE_INTERRUPT_TIMEOUT_MS).catch(() => false)),
-      )
-      if (this.subagents.hasRunningBackground() && !child.stdin.destroyed && child.stdin.writable) {
-        try {
-          const reqId = this.control.writeRequest({ subtype: 'interrupt' })
-          this.control.registerRequest('interrupt', reqId)
-          await this.control.awaitResponse(reqId, CLOSE_INTERRUPT_TIMEOUT_MS)
-        } catch {
-          // stdin 已不可写：照常关闭。
+    this.closePromise = (async () => {
+      const child = this.child
+      if (
+        child !== null &&
+        this.subagents.hasRunningBackground() &&
+        child.exitCode === null &&
+        child.signalCode === null &&
+        !child.stdin.destroyed &&
+        child.stdin.writable
+      ) {
+        await Promise.all(
+          this.subagents
+            .runningBackgroundTaskIds()
+            .map(id => this.control.stopTask(id, CLOSE_INTERRUPT_TIMEOUT_MS).catch(() => false)),
+        )
+        if (this.subagents.hasRunningBackground() && !child.stdin.destroyed && child.stdin.writable) {
+          try {
+            const reqId = this.control.writeRequest({ subtype: 'interrupt' })
+            this.control.registerRequest('interrupt', reqId)
+            await this.control.awaitResponse(reqId, CLOSE_INTERRUPT_TIMEOUT_MS)
+          } catch {
+            // stdin 已不可写：照常关闭。
+          }
         }
       }
-    }
-    this.closed = true
-    this.clearInterruptTimer()
-    this.control.resolveAllWaiters()
-    this.abortSignal?.removeEventListener('abort', this.onAbort)
-    this.abortSignal = undefined
-    if (child !== null) {
-      if (!child.stdin.destroyed) child.stdin.end()
-      if (child.exitCode === null && child.signalCode === null) {
-        if (!(await waitForExit(child, CLOSE_TIMEOUT_MS))) {
-          this.killQuietly('SIGTERM')
-          if (!(await waitForExit(child, CLOSE_TIMEOUT_MS))) this.killQuietly('SIGKILL')
+      this.closed = true
+      this.clearInterruptTimer()
+      this.control.resolveAllWaiters()
+      this.abortSignal?.removeEventListener('abort', this.onAbort)
+      this.abortSignal = undefined
+      if (child !== null) {
+        if (!child.stdin.destroyed) child.stdin.end()
+        if (child.exitCode === null && child.signalCode === null) {
+          if (!(await waitForExit(child, CLOSE_TIMEOUT_MS))) {
+            this.killQuietly('SIGTERM')
+            if (!(await waitForExit(child, CLOSE_TIMEOUT_MS))) this.killQuietly('SIGKILL')
+          }
         }
+        await cleanupExitedProcessGroup(child, this.usesDetachedGroup, 200)
+        this.child = null
       }
-      await cleanupExitedProcessGroup(child, this.usesDetachedGroup, 200)
-      this.child = null
-    }
-    this.subagents.failRunning('对话已关闭，子代理未完成', '对话已关闭，后台任务未完成')
-    this.queue.close()
+      this.subagents.failRunning('对话已关闭，子代理未完成', '对话已关闭，后台任务未完成')
+      this.queue.close()
+    })()
+    return this.closePromise
   }
 
   private attachChild(child: ChildProcessWithoutNullStreams): void {
@@ -511,6 +526,15 @@ class ClaudeEngineAdapter implements EngineAdapter {
         this.resultChain = this.resultChain.then(run).finally(() => {
           this.resultsInFlight -= 1
         })
+      },
+      runAfterResults: run => {
+        if (this.resultsInFlight > 0) {
+          this.resultChain = this.resultChain.then(() => {
+            if (!this.closed && !this.exitedSent) run()
+          })
+          return
+        }
+        run()
       },
       getCompactionActive: () => this.compactionActive,
       setCompactionActive: value => {
@@ -597,7 +621,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   private emit(event: AdapterEvent): void {
-    this.queue.push(event)
+    this.queue.push(redactAdapterEvent(event, text => this.redact(text)))
   }
 
   private redact(text: string): string {

@@ -27,7 +27,6 @@ import type { PeerRouter } from '@starhive/web-server'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
-import { createZeroHubEngineOps } from './zeroHubEngineOps.js'
 
 const IMPORT_SCAN_TTL_MS = 10 * 60 * 1000
 const MODEL_SYNC_TIMEOUT_MS = 15_000
@@ -199,7 +198,6 @@ function collectBlobRefsFromText(text: AgentText | undefined, out: Set<string>):
  */
 export function createZeroHubAgentOps(params: CreateZeroHubAgentOpsParams) {
   const { workspace, agentConfig, router } = params
-  const engineOps = createZeroHubEngineOps({ agentConfig, router })
   const scanCache = new Map<string, CachedImportScan>()
 
   function pruneExpiredScans(nowMs: number): void {
@@ -481,6 +479,5 @@ export function createZeroHubAgentOps(params: CreateZeroHubAgentOpsParams) {
     syncAgentConfigProviderModels,
     scanAgentConfigImport,
     applyAgentConfigImport,
-    ...engineOps,
   }
 }

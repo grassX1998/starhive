@@ -194,4 +194,40 @@ describe('主题插件引擎（L0）', () => {
     expect(getThemeSelection().darkThemeId).toBe(DEFAULT_DARK_THEME_ID)
     expect(document.documentElement.dataset.theme).toBe(DEFAULT_DARK_THEME_ID)
   })
+
+  it('默认深色主题对齐 VS Code Dark Modern 层级、对比度达标且旧暖暗灰 ID 自动回落', () => {
+    const luminance = (hex: string): number => {
+      const channels = [hex.slice(1, 3), hex.slice(3, 5), hex.slice(5, 7)].map(part => {
+        const value = parseInt(part, 16) / 255
+        return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+      })
+      return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!
+    }
+    const contrast = (a: string, b: string): number => {
+      const l1 = luminance(a)
+      const l2 = luminance(b)
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+    }
+
+    const { surface, ink, interaction, border } = STARHIVE_DARK.palette
+    expect(surface.bg).toBe('#181818')
+    expect(surface.side).toBe('#181818')
+    expect(surface.bar).toBe('#181818')
+    expect(surface.chatBg).toBe('#1f1f1f')
+    expect(surface.panel).toBe('#1f1f1f')
+    expect(border.line).toBe('#2b2b2b')
+    expect(interaction.pri).toBe('#0078d4')
+    expect(contrast(ink.text, surface.chatBg)).toBeGreaterThanOrEqual(9)
+    expect(contrast(ink.muted, surface.card)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(ink.faint, surface.chatBg)).toBeGreaterThanOrEqual(4.5)
+    expect(luminance(surface.bg)).toBeLessThan(luminance(surface.chatBg))
+    expect(luminance(surface.chatBg)).toBeLessThan(luminance(surface.card))
+
+    // 已清理的暖暗灰预设 ID 会安全回落至默认深色主题
+    initAppearance()
+    setSchemePref('dark')
+    setThemeForScheme('dark', 'starhive-warm-amber')
+    expect(document.documentElement.dataset.theme).toBe(DEFAULT_DARK_THEME_ID)
+    expect(document.documentElement.style.getPropertyValue('--pri')).toBe('#0078d4')
+  })
 })

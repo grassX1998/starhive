@@ -83,6 +83,9 @@ export async function spawnOpencodeServer(
     planEnv: buildPlanEnv(options.chatId, options.planDir),
   })
 
+  if (host.isClosing() || options.signal.aborted) {
+    throw new Error('opencode adapter closed before spawn')
+  }
   const child = spawn(
     runtime.binPath,
     ['serve', '--hostname', '127.0.0.1', '--port', String(host.http.port)],
@@ -108,6 +111,9 @@ export async function waitOpencodeReady(host: OpencodeLifecycleHost): Promise<vo
     host.getRuntime()?.hasPlugins === true ? READY_TIMEOUT_WITH_PLUGINS_MS : READY_TIMEOUT_MS
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
+    if (host.isClosing()) {
+      throw new Error('OpenCode 启动已取消')
+    }
     if (host.isChildExited()) {
       throw new Error(`OpenCode 启动失败：${host.getStderrTail().trim() || '进程已退出'}`)
     }

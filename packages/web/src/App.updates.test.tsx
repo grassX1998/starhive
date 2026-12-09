@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { initialAppState, reducer } from './state/appState'
 import { makeArtifact, makeDevice, makeUpdate } from './test/fixtures'
@@ -329,14 +329,20 @@ describe('设备更新', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '检查更新' }))
     await waitFor(() => expect(api.syncGitHubReleases).toHaveBeenCalledWith({ force: true }))
 
-    // 展开并保存发布源配置
+    // 展开并保存发布源配置（出口代理支持 http/socks5，高级选项支持 API 镜像地址）
     fireEvent.click(within(dialog).getByRole('button', { name: '配置' }))
-    const proxyInput = within(dialog).getByRole('textbox', { name: 'HTTP 代理' })
-    fireEvent.change(proxyInput, { target: { value: 'http://100.64.0.2:10808' } })
+    const proxyInput = within(dialog).getByRole('textbox', { name: '出口代理' })
+    fireEvent.change(proxyInput, { target: { value: 'socks5://100.64.0.2:10808' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: /高级选项/ }))
+    const apiBaseInput = within(dialog).getByRole('textbox', { name: 'GitHub API 镜像地址' })
+    fireEvent.change(apiBaseInput, { target: { value: 'https://gh-mirror.example.com/api' } })
     fireEvent.click(within(dialog).getByRole('button', { name: '保存配置' }))
     await waitFor(() =>
       expect(api.updateReleaseSource).toHaveBeenCalledWith(
-        expect.objectContaining({ proxyUrl: 'http://100.64.0.2:10808' }),
+        expect.objectContaining({
+          proxyUrl: 'socks5://100.64.0.2:10808',
+          apiBaseUrl: 'https://gh-mirror.example.com/api',
+        }),
       ),
     )
   })
@@ -383,5 +389,197 @@ describe('设备更新', () => {
 
     fireEvent.click(toggle)
     await waitFor(() => expect(api.setAutoUpdate).toHaveBeenCalledWith('d-1', true))
+  })
+
+  it('设置「版本与更新」在后台自动检查完成后自动刷新同步时间并解除检查中状态', async () => {
+    const devA = makeDevice({ deviceId: 'd-1', hostname: 'alpha', version: '0.1.1' })
+    let pollCalls = 0
+    const api = createFakeApi({
+      devices: [devA],
+      githubReleases: {
+        source: {
+          enabled: true,
+          repo: 'grassX1998/starhive',
+          apiBaseUrl: 'https://api.github.com',
+          pollIntervalMs: 900_000,
+          includePrerelease: false,
+          hasToken: false,
+        },
+        syncing: true,
+        lastSyncedAt: '2026-11-24T07:00:00.000Z',
+        releases: [],
+        autoUpdate: { gateway: false, devices: { 'd-1': false } },
+      },
+    })
+    const originalGet = api.getGitHubReleases
+    api.getGitHubReleases = vi.fn(async () => {
+      pollCalls += 1
+      const base = (await originalGet())!
+      if (pollCalls === 1) return base
+      return {
+        ...base,
+        syncing: false,
+        lastSyncedAt: new Date().toISOString(),
+        releases: [
+          {
+            tagName: 'v0.1.3',
+            version: '0.1.3',
+            name: 'v0.1.3',
+            body: '自动检查拉取的新版本说明',
+            htmlUrl: 'https://github.com/grassX1998/starhive/releases/tag/v0.1.3',
+            publishedAt: new Date().toISOString(),
+            prerelease: false,
+            assets: [],
+          },
+        ],
+      }
+    })
+
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [devA])
+
+    const dialog = await openUpdatesPane()
+    expect(await within(dialog).findByText(/GitHub 发布源 · grassX1998\/starhive/)).toBeInTheDocument()
+    // syncing: true 时前端每 2 秒自动轮询一次，无需手动点击即可看到新版本日志与最新检查时间
+    expect(await within(dialog).findByText('自动检查拉取的新版本说明', {}, { timeout: 5_000 })).toBeInTheDocument()
+    expect(within(dialog).getByText(/刚刚检查 · 每 15 分钟自动检查/)).toBeInTheDocument()
+  })
+
+  it('点击检查更新遭遇 403 错误时，弹出带明确原因的错误级 Toast（role=alert，非成功对勾）', async () => {
+    const devA = makeDevice({ deviceId: 'd-1', hostname: 'alpha', version: '0.1.1' })
+    const api = createFakeApi({
+      devices: [devA],
+      githubReleases: {
+        source: {
+          enabled: true,
+          repo: 'grassX1998/starhive',
+          apiBaseUrl: 'https://api.github.com',
+          pollIntervalMs: 900_000,
+          includePrerelease: false,
+          hasToken: false,
+        },
+        syncing: false,
+        lastSyncedAt: '2026-11-24T07:00:00.000Z',
+        releases: [],
+        autoUpdate: { gateway: false, devices: { 'd-1': false } },
+      },
+    })
+    const { ApiError } = await import('./api/client')
+    api.syncGitHubReleases = vi.fn(async () => {
+      throw new ApiError(
+        403,
+        'FORBIDDEN',
+        'cross-origin API request rejected',
+        'cross-origin API request rejected',
+      )
+    })
+
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [devA])
+
+    const dialog = await openUpdatesPane()
+    expect(await within(dialog).findByText(/GitHub 发布源 · grassX1998\/starhive/)).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: '检查更新' }))
+
+    const alertToast = await screen.findByRole('alert')
+    expect(alertToast).toHaveAttribute('data-tone', 'error')
+    expect(alertToast).toHaveTextContent('请求被拒绝：cross-origin API request rejected')
+    expect(alertToast.textContent).not.toContain('✓')
+  })
+
+  it('更新设置页展示离线设备的具体失败原因，并为禁用的更新按钮提供离线提示', async () => {
+    const offlineMac = makeDevice({
+      deviceId: 'd-mac',
+      hostname: 'MacBook-Air.local',
+      os: 'darwin',
+      arch: 'arm64',
+      version: '0.39.0',
+      status: 'offline',
+      updateAvailable: { version: '0.40.0' },
+    })
+    const failedUpdate = makeUpdate({
+      updateId: 'u-mac-timeout',
+      target: 'd-mac',
+      from: '0.39.0',
+      to: '0.40.0',
+      status: 'failed',
+      detail: '更新超时：未收到目标节点完成或失败回传，请检查节点状态后重试',
+    })
+    const api = createFakeApi({
+      devices: [offlineMac],
+      updates: [failedUpdate],
+    })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [offlineMac])
+
+    const dialog = await openUpdatesPane()
+    const row = (await within(dialog).findByText(/MacBook-Air\.local · 0\.39\.0/)).closest('.gi')
+    expect(row).not.toBeNull()
+    expect(
+      within(row as HTMLElement).getByText(
+        '设备离线 · 上次更新没有成功 · 更新超时：未收到目标节点完成或失败回传，请检查节点状态后重试',
+      ),
+    ).toBeInTheDocument()
+    const updateBtn = within(row as HTMLElement).getByRole('button', { name: '更新' })
+    expect(updateBtn).toBeDisabled()
+    expect(updateBtn).toHaveAttribute('title', '设备当前离线，上线后可更新')
+  })
+
+  it('设备已升级到新版本时清除残留的更新失败告警，且在线无 metrics 不误显离线文案', async () => {
+    const upgradedDevice = makeDevice({
+      deviceId: 'd-upgraded',
+      hostname: 'studio-node',
+      version: '0.54.1',
+      status: 'online',
+      metrics: undefined,
+    })
+    const staleFailed = makeUpdate({
+      updateId: 'u-stale-fail',
+      target: 'd-upgraded',
+      from: '0.54.0',
+      to: '0.54.1',
+      status: 'failed',
+      detail: '更新超时：未收到目标节点完成或失败回传',
+    })
+    const api = createFakeApi({
+      devices: [upgradedDevice],
+      updates: [staleFailed],
+    })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [upgradedDevice])
+
+    fireEvent.doubleClick(
+      within(screen.getByRole('complementary', { name: '设备与会话' })).getByText('studio-node'),
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'studio-node 的设备信息' })
+    expect(within(dialog).getByText('在线 · 版本 0.54.1')).toBeInTheDocument()
+    expect(within(dialog).queryByText(/更新没有成功/)).not.toBeInTheDocument()
+    expect(within(dialog).getByText('已是最新版本')).toBeInTheDocument()
+    expect(within(dialog).queryByText('离线时不显示资源占用。')).not.toBeInTheDocument()
+    expect(within(dialog).getByText('暂未收到资源占用数据。')).toBeInTheDocument()
+  })
+
+  it('设备真正离线时在设备信息弹窗显示离线资源提示', async () => {
+    const offlineDevice = makeDevice({
+      deviceId: 'd-off',
+      hostname: 'offline-node',
+      version: '0.54.1',
+      status: 'offline',
+      metrics: undefined,
+    })
+    const api = createFakeApi({ devices: [offlineDevice] })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [offlineDevice])
+
+    fireEvent.doubleClick(
+      within(screen.getByRole('complementary', { name: '设备与会话' })).getByText('offline-node'),
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'offline-node 的设备信息' })
+    expect(within(dialog).getByText('离线时不显示资源占用。')).toBeInTheDocument()
   })
 })

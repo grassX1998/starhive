@@ -311,11 +311,16 @@ describe('web-server REST 路由契约测试', () => {
         device = { ...device, hostname: customName ?? 'node-alpha' }
         return { device, systemHostname: 'node-alpha', customName }
       },
-      getDeviceEnginePolicy: () => enginePolicy,
-      setDeviceEnginePolicy: async (_deviceId, policy) => {
+      getDeviceEngines: () => ({ policy: enginePolicy, engines: makeEngineStatusMap() }),
+      updateDeviceEnginePolicy: async (_deviceId, policy) => {
         enginePolicy = policy
         return { policy }
       },
+      ensureDeviceEngine: async (_deviceId, engine) => ({
+        engine,
+        version: ENGINE_LOCK[engine]['linux-x64'].version,
+      }),
+      updateDeviceSystemEngine: async (_deviceId, engine) => ({ engine, accepted: true }),
       getAgentConfig: () => ({
         config,
         secrets: {},
@@ -359,7 +364,7 @@ describe('web-server REST 路由契约测试', () => {
         hooks: [],
       }),
       applyAgentConfigImport: async () => ({ ok: true }),
-      updateSystemEngineAll: async ({ engine }) => ({
+      updateSystemEngineAll: async engine => ({
         engine,
         dispatched: ['dev-1'],
         results: [{ deviceId: 'dev-1', hostname: device.hostname, status: 'accepted' }],

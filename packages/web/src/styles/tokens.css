@@ -43,6 +43,10 @@
     --toast-bg: #2a2a30;
     --toast-tx: #f1f1f4;
     --toast-btn-bd: rgba(255, 255, 255, 0.3);
+    --toast-ok: #5ce09a;
+    --toast-err: #ff7b72;
+    --toast-warn: #f6c453;
+    --toast-info: #79b8ff;
     --scrim: rgba(24, 24, 30, 0.28);
     --scrim-soft: rgba(24, 24, 30, 0.12);
     --r: 8px;
@@ -87,85 +91,109 @@
     --hl-attr: #2f4f9a;
     --hl-meta: #6c6c74;
     --hl-tag: #b3362c;
+
+    /* 选中态与 Markdown / 思考工具块语义柔化 token（浅色保持清晰细框，深色自动柔和降噪） */
+    --sel-bd: var(--pri);
+    --sel-bg: var(--card);
+    --sel-shadow: inset 0 0 0 1px var(--pri);
+    --md-strong-weight: 600;
+    --md-strong-color: inherit;
+    --md-code-bg: var(--hover);
+    --md-code-bd: transparent;
+    --md-code-tx: inherit;
+    --work-bg: var(--card);
+    --work-bd: var(--line);
   }
 
-  /* 深色外观静态回落：运行期同时由主题引擎注入完整变量。 */
+  /* 深色外观静态回落：对齐 VS Code Dark Modern，运行期同时由主题引擎注入完整变量。 */
   html[data-scheme='dark'] {
     color-scheme: dark;
-    --bg: #19191d;
-    --panel: #26262c;
-    --card: #26262c;
-    --side: #1f1f24;
-    --text: #e6e6ea;
-    --muted: #9a9aa4;
-    --faint: #74747e;
-    --line: #303038;
-    --line-strong: #3a3a44;
-    --bar: #232328;
-    --bar-tx: #b9b9c2;
-    --hover: rgba(255, 255, 255, 0.06);
-    --sel: rgba(255, 255, 255, 0.1);
-    --focus-ring: rgba(230, 230, 234, 0.18);
-    --pri: #e6e6ea;
-    --pri-hover: #fff;
-    --on-pri: #1b1b1f;
-    --on-accent: #fff;
-    --run: #60a5fa;
-    --subrun: #a78bfa;
-    --automerge: #2dd4bf;
-    --ok: #4fbb7e;
-    --okbg: #1d2e24;
-    --okbd: #2f5a40;
-    --warn: #e3ad5c;
-    --warnbg: #3a301e;
-    --warnbd: #6b5428;
-    --warn-tx: #f0dbb4;
-    --warn-dot: #d39a35;
-    --err: #f28a80;
-    --errbg: #3a2422;
-    --errbd: #6b3a35;
-    --err-dot: #d0574c;
-    --sub: #1f1f24;
-    --anno: #9fb4ea;
-    --annobd: #3e4c70;
-    --term: #1b1b1f;
-    --termtx: #d9d9de;
-    --menu-bg: rgba(42, 42, 49, 0.98);
-    --toast-bg: #2e2e36;
-    --toast-tx: #f1f1f4;
-    --toast-btn-bd: rgba(255, 255, 255, 0.3);
-    --scrim: rgba(24, 24, 30, 0.28);
-    --scrim-soft: rgba(24, 24, 30, 0.12);
-    --sh: 0 12px 32px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.35);
+    --bg: #181818;
+    --panel: #1f1f1f;
+    --card: #252526;
+    --side: #181818;
+    --text: #cccccc;
+    --muted: #9d9d9d;
+    --faint: #868686;
+    --line: #2b2b2b;
+    --line-strong: #3c3c3c;
+    --bar: #181818;
+    --bar-tx: #cccccc;
+    --hover: #2a2d2e;
+    --sel: #37373d;
+    --focus-ring: rgba(0, 120, 212, 0.38);
+    --pri: #0078d4;
+    --pri-hover: #026ec1;
+    --on-pri: #ffffff;
+    --on-accent: #ffffff;
+    --run: #3794ff;
+    --subrun: #c586c0;
+    --automerge: #4ec9b0;
+    --ok: #73c991;
+    --okbg: #1b2c22;
+    --okbd: #2f543d;
+    --warn: #cca700;
+    --warnbg: #2e2918;
+    --warnbd: #594c22;
+    --warn-tx: #e8d07a;
+    --warn-dot: #cca700;
+    --err: #f14c4c;
+    --errbg: #331d1d;
+    --errbd: #663030;
+    --err-dot: #f14c4c;
+    --sub: #1b1b1b;
+    --anno: #3794ff;
+    --annobd: #264f78;
+    --term: #1f1f1f;
+    --termtx: #cccccc;
+    --menu-bg: rgba(37, 37, 38, 0.98);
+    --toast-bg: #252526;
+    --toast-tx: #e4e4e4;
+    --toast-btn-bd: rgba(255, 255, 255, 0.24);
+    --scrim: rgba(0, 0, 0, 0.45);
+    --scrim-soft: rgba(0, 0, 0, 0.22);
+    --sh: 0 10px 28px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
 
     --ed-bg: var(--term);
-    --ed-bar: #232328;
-    --ed-subbar: #1f1f24;
-    --ed-line: #303038;
-    --ed-muted: #9a9aa4;
-    --tree-bg: #1f1f24;
-    --diff-add-bg: rgba(46, 160, 67, 0.15);
-    --diff-add-tx: #8dd9a0;
-    --diff-del-bg: rgba(248, 81, 73, 0.15);
-    --diff-del-tx: #f49892;
+    --ed-bar: #181818;
+    --ed-subbar: #1b1b1b;
+    --ed-line: #2b2b2b;
+    --ed-muted: #9d9d9d;
+    --tree-bg: #181818;
+    --diff-add-bg: rgba(155, 185, 85, 0.16);
+    --diff-add-tx: #a7d18c;
+    --diff-del-bg: rgba(241, 76, 76, 0.15);
+    --diff-del-tx: #f48771;
     --git-modified: #e2c08d;
     --git-added: #81b88b;
     --git-untracked: #73c991;
     --git-deleted: #c74e39;
     --git-conflict: #e4676b;
     --git-ignored: #8c8c8c;
-    --chat-bg: #1b1b1f;
-    --chat-user: #2a2a31;
+    --chat-bg: #1f1f1f;
+    --chat-user: #26292e;
 
-    --hl-keyword: #c9a1f0;
-    --hl-string: #7ee2a8;
-    --hl-comment: #8c8c98;
-    --hl-func: #9fb4ea;
-    --hl-number: #e3ad5c;
-    --hl-type: #e3ad5c;
-    --hl-attr: #9fb4ea;
-    --hl-meta: #9a9aa4;
-    --hl-tag: #f28a80;
+    --hl-keyword: #569cd6;
+    --hl-string: #ce9178;
+    --hl-comment: #6a9955;
+    --hl-func: #dcdcaa;
+    --hl-number: #b5cea8;
+    --hl-type: #4ec9b0;
+    --hl-attr: #9cdcfe;
+    --hl-meta: #c586c0;
+    --hl-tag: #569cd6;
+
+    /* 深色柔化：对齐 VS Code Dark Modern 选中态、加粗与行内代码层级，退后思考/工具块 */
+    --sel-bd: color-mix(in srgb, var(--pri) 82%, var(--line-strong));
+    --sel-bg: color-mix(in srgb, var(--pri) 14%, var(--card));
+    --sel-shadow: none;
+    --md-strong-weight: 600;
+    --md-strong-color: color-mix(in srgb, var(--text) 88%, #ffffff);
+    --md-code-bg: color-mix(in srgb, var(--text) 8%, transparent);
+    --md-code-bd: color-mix(in srgb, var(--text) 12%, transparent);
+    --md-code-tx: color-mix(in srgb, var(--text) 92%, #ffffff);
+    --work-bg: var(--sub);
+    --work-bd: var(--line);
   }
 }
 
@@ -193,7 +221,8 @@
 
   button,
   input,
-  select {
+  select,
+  textarea {
     font: inherit;
     color: inherit;
   }

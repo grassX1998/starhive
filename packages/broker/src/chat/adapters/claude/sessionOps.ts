@@ -298,12 +298,18 @@ export async function handleClaudeResultFrame(
   const usages = host.stream.buildUsageEvents(frame, context)
   for (const usage of usages) host.emit({ type: 'usage', ...usage })
 
-  host.setActiveTurn(null)
-  host.deliveryQueue.markFinished(turn?.commandUuid)
-  host.setInterruptRequested(false)
-  host.setManualCompactionPending(false)
-  host.clearInterruptTimer()
+  // 防御性按 turn.id 校验，避免在异步 fetchContextUsage 期间已切换的新轮次被误清空。
+  if (turn !== null && host.getActiveTurn()?.id === turn.id) {
+    host.setActiveTurn(null)
+    host.setInterruptRequested(false)
+    host.setManualCompactionPending(false)
+    host.clearInterruptTimer()
+  }
   if (turn === null) return
+  const record =
+    turn.commandUuid !== undefined ? host.deliveryQueue.get(turn.commandUuid) : undefined
+  if (record?.finished === true) return
+  host.deliveryQueue.markFinished(turn.commandUuid)
   host.emit({
     type: 'turn_finished',
     turnId: turn.id,
