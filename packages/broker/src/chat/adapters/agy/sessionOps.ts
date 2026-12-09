@@ -6,6 +6,7 @@ import {
   type ChatToolDetail,
 } from '@starhive/protocol'
 
+import { abortableSleep } from '../../../shared/retry.js'
 import type {
   AdapterCatalog,
   AdapterEvent,
@@ -32,13 +33,21 @@ import type { AgyInteractionStore } from './interactions.js'
 import {
   contentText,
   currentModelFromOptions,
+  extractTrailingAgyWarning,
   parseAgyPlanEntries,
   parseAgySessionModels,
   parseAvailableCommands,
   resolveAgyTurnOutcome,
   usageFromResult,
 } from './protocol.js'
-import { formatAgyRetryNotice, requestAgyWithRetry } from './retry.js'
+import {
+  AGY_AUTO_CONTINUE_PROMPT,
+  AGY_TURN_RETRY_DELAYS_MS,
+  formatAgyRetryNotice,
+  formatAgyTurnRetryNotice,
+  isAgyTransientTurnWarning,
+  requestAgyWithRetry,
+} from './retry.js'
 import type { AgyToolTracker } from './tools.js'
 
 export interface AgySessionOpsHost {
@@ -74,7 +83,10 @@ export interface AgySessionOpsHost {
   getSessionInitTimeoutMs?(): number
   /** 测试注入：bridge 层细粒度重试退避（缺省 1s → 3s）。 */
   getRetryDelaysMs?(): readonly number[] | undefined
+  /** 测试注入：单轮中途上游瞬时错误自动续跑退避（缺省 2s → 5s）。 */
+  getTurnRetryDelaysMs?(): readonly number[] | undefined
   startTurn(payload: SendPayload): Promise<void>
+  continueActiveTurn(turn: ActiveTurn, promptGen: number, text: string): Promise<void>
   steerActiveTurn(payload: SendPayload): Promise<void>
   drainNextQueued(): Promise<void>
   emitResultUsage(result: unknown): void
@@ -406,14 +418,39 @@ export function finishAgyTurn(
     host.emitResultUsage(result)
     return
   }
-  host.setActiveTurn(null)
-  host.flushReasoning()
-  host.interactions.cancelPermissions()
-  if (host.isExitEmitted()) return
+  if (host.isExitEmitted()) {
+    host.setActiveTurn(null)
+    host.flushReasoning()
+    host.interactions.cancelPermissions()
+    return
+  }
 
   const record = isRecord(result) ? result : {}
   const stopReason = typeof record.stopReason === 'string' ? record.stopReason : undefined
   const usage = isRecord(record.usage) ? usageFromResult(record.usage) : undefined
+
+  if (
+    error === undefined &&
+    stopReason !== 'cancelled' &&
+    stopReason !== 'refusal' &&
+    !host.isClosed() &&
+    !host.getInterruptingForSend()
+  ) {
+    const trailing = extractTrailingAgyWarning(turn.text, usage !== undefined)
+    const delaysMs = host.getTurnRetryDelaysMs?.() ?? AGY_TURN_RETRY_DELAYS_MS
+    if (
+      trailing !== null &&
+      isAgyTransientTurnWarning(trailing.warning) &&
+      turn.autoRetryCount < delaysMs.length
+    ) {
+      scheduleAgyTurnAutoRetry(host, turn, trailing, usage, delaysMs)
+      return
+    }
+  }
+
+  host.setActiveTurn(null)
+  host.flushReasoning()
+  host.interactions.cancelPermissions()
   if (usage !== undefined) {
     const currentModel = host.getCurrentModel()
     host.emitEvent({
@@ -460,4 +497,66 @@ export function finishAgyTurn(
     host.setInterruptingForSend(false)
     host.setAutoDrainPaused(true)
   }
+}
+
+/** 在同一 sessionId 上对上游瞬时传输错误执行有界退避自动续跑（可被 interrupt/steer/close 立即取消）。 */
+function scheduleAgyTurnAutoRetry(
+  host: AgySessionOpsHost,
+  turn: ActiveTurn,
+  trailing: { warning: string; prefix: string },
+  usage: ReturnType<typeof usageFromResult>,
+  delaysMs: readonly number[],
+): void {
+  host.flushReasoning()
+  host.interactions.cancelPermissions()
+  if (usage !== undefined) {
+    const currentModel = host.getCurrentModel()
+    host.emitEvent({
+      type: 'usage',
+      ...usage,
+      ...(currentModel !== undefined ? { model: currentModel } : {}),
+    })
+  }
+  if (trailing.prefix.length > 0) {
+    host.emitEvent({ type: 'assistant_message', text: trailing.prefix })
+  }
+  turn.text = ''
+  const delayMs = Math.max(0, delaysMs[turn.autoRetryCount] ?? 0)
+  const attempt = turn.autoRetryCount + 1
+  turn.autoRetryCount = attempt
+  const retryGen = ++turn.promptGen
+  const retryAbort = new AbortController()
+  turn.retryAbort = retryAbort
+  host.emitEvent({
+    type: 'notice',
+    level: 'warn',
+    code: 'agy_turn_retry',
+    message: host
+      .redact(formatAgyTurnRetryNotice(trailing.warning, { attempt, maxRetries: delaysMs.length, delayMs }))
+      .slice(0, 2000),
+  })
+  void (async () => {
+    await abortableSleep(delayMs, retryAbort.signal)
+    if (
+      retryAbort.signal.aborted ||
+      host.isClosed() ||
+      host.isExitEmitted() ||
+      host.getActiveTurn() !== turn ||
+      turn.promptGen !== retryGen
+    ) {
+      return
+    }
+    if (turn.retryAbort === retryAbort) delete turn.retryAbort
+    try {
+      await host.continueActiveTurn(turn, retryGen, AGY_AUTO_CONTINUE_PROMPT)
+    } catch (error) {
+      finishAgyTurn(
+        host,
+        turn,
+        retryGen,
+        undefined,
+        error instanceof Error ? error : new Error(String(error)),
+      )
+    }
+  })()
 }

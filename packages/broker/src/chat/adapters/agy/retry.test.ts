@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { isAgyRetryableError } from './retry.js'
+import { extractTrailingAgyWarning, resolveAgyTurnOutcome } from './protocol.js'
+import { isAgyRetryableError, isAgyTransientTurnWarning } from './retry.js'
 
 describe('isAgyRetryableError', () => {
   it('set_model 的 Unknown model ID / HTTP 400 抖动可重试；普通 HTTP 400 / 外层 -32603 包裹的永久原因不重试', () => {
@@ -34,5 +35,90 @@ describe('isAgyRetryableError', () => {
     // 单次 RPC 已等满超时：不再叠加重试拖慢启动。
     expect(isAgyRetryableError(new Error('agy session/set_model 超时'), 'session/set_model')).toBe(false)
     expect(isAgyRetryableError(new Error('agy session/set_model 超时：stderr tail'), 'session/set_model')).toBe(false)
+  })
+})
+
+describe('agy 尾部告警识别与分类', () => {
+  it.each([
+    ['⚠ NOT_FOUND (code 404): Requested entity was not found.', true],
+    ['⚠ There was a network issue connecting to the server, please try again.', true],
+    ['⚠ Individual quota reached. Resets in 1h.', false],
+    ['⚠ Please sign in again', false],
+    ['⚠ 注意：请勿删除配置文件', false],
+  ])('isAgyTransientTurnWarning(%s) => %s', (text, expected) => {
+    expect(isAgyTransientTurnWarning(text)).toBe(expected)
+  })
+
+  it.each([
+    {
+      name: '带 usage 的纯 404 告警',
+      text: '\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n',
+      hasUsage: true,
+      state: 'failed',
+      errorKind: 'network',
+      prefix: '',
+    },
+    {
+      name: '带 usage 且正文后追加 404 告警',
+      text: '正在等待类型检查完成。\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n',
+      hasUsage: true,
+      state: 'failed',
+      errorKind: 'network',
+      prefix: '正在等待类型检查完成。',
+    },
+    {
+      name: '带 usage 的网络断连告警',
+      text: '\n⚠ There was a network issue connecting to the server, please try again.\n',
+      hasUsage: true,
+      state: 'failed',
+      errorKind: 'network',
+      prefix: '',
+    },
+    {
+      name: '带 usage 的配额告警',
+      text: '已完成前半段\n⚠ Individual quota reached. Resets in 2h.',
+      hasUsage: true,
+      state: 'failed',
+      errorKind: 'engine',
+      prefix: '已完成前半段',
+    },
+    {
+      name: '带 usage 的鉴权告警',
+      text: '\n⚠ Token expired, please sign in again.',
+      hasUsage: true,
+      state: 'failed',
+      errorKind: 'auth',
+      prefix: '',
+    },
+    {
+      name: '带 usage 的 503 告警',
+      text: '\n⚠ UNAVAILABLE (code 503): Service unavailable',
+      hasUsage: true,
+      state: 'failed',
+      errorKind: 'network',
+      prefix: '',
+    },
+    {
+      name: '带 usage 但正文末尾是助手普通 ⚠ 提示时不误判',
+      text: '已完成修改。\n⚠ 注意：请勿提交本地 .env 文件。',
+      hasUsage: true,
+      state: 'completed',
+      errorKind: undefined,
+      prefix: undefined,
+    },
+  ])('resolveAgyTurnOutcome: $name', ({ text, hasUsage, state, errorKind, prefix }) => {
+    const trailing = extractTrailingAgyWarning(text, hasUsage)
+    expect(trailing?.prefix).toBe(prefix)
+    const outcome = resolveAgyTurnOutcome({
+      text,
+      stopReason: 'end_turn',
+      hasUsage,
+      error: undefined,
+      interruptingForSend: false,
+      redact: v => v,
+    })
+    expect(outcome.state).toBe(state)
+    const err = outcome.events.find(e => e.type === 'error')
+    expect(err?.kind).toBe(errorKind)
   })
 })

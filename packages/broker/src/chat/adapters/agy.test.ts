@@ -57,6 +57,7 @@ let sessionId = null
 let held = null
 let waitingPermission = null
 const setModelFailures = {}
+let transientFailuresLeft = Number(process.env.FAKE_AGY_FAIL_TURNS || '0')
 
 function append(value) {
   if (logPath) fs.appendFileSync(logPath, JSON.stringify(value) + '\n')
@@ -288,6 +289,23 @@ rl.on('line', function (line) {
     if (text.indexOf('login') >= 0) {
       chunk('agent_message_chunk', '⚠ You are not logged in. Run agy and sign in again.')
       endTurn(message.id, false)
+      return
+    }
+    if (text.indexOf('mid-quota') >= 0) {
+      chunk('agent_message_chunk', '已完成第一步。\n⚠ Individual quota reached. Resets in 1h.\n')
+      endTurn(message.id, true)
+      return
+    }
+    if (transientFailuresLeft > 0) {
+      transientFailuresLeft -= 1
+      const kind = process.env.FAKE_AGY_FAIL_KIND || '404'
+      const prefix = process.env.FAKE_AGY_FAIL_PREFIX || ''
+      const warning = kind === 'network'
+        ? '\n⚠ There was a network issue connecting to the server, please try again.\n'
+        : '\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n'
+      if (prefix) chunk('agent_message_chunk', prefix)
+      chunk('agent_message_chunk', warning)
+      endTurn(message.id, true)
       return
     }
     chunk('agent_message_chunk', 'ok')
@@ -1430,5 +1448,118 @@ describe('agy 引擎适配器', () => {
     await expect(startPromise).rejects.toThrow(/closed|aborted/i)
     await new Promise(resolve => setTimeout(resolve, 60))
     await expect(readFile(marker, 'utf8')).rejects.toThrow()
+  })
+
+  it('上游瞬时 404（带 usage 与前置正文）自动续跑恢复，不重放写操作且保留前置正文', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, {
+      runtime: {
+        env: {
+          FAKE_AGY_LOG: context.logPath,
+          FAKE_AGY_FAIL_TURNS: '1',
+          FAKE_AGY_FAIL_PREFIX: '已完成前半段。',
+        },
+      },
+      adapterOptions: { turnRetryDelaysMs: [10, 20] },
+    })
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'work' })
+    const events = await cursor.until('turn_finished')
+    expect(findEvent(events, 'turn_finished')).toMatchObject({ state: 'completed' })
+    expect(filterEvents(events, 'error')).toEqual([])
+    expect(filterEvents(events, 'notice').some(n => n.code === 'agy_turn_retry' && n.message.includes('(1/2)'))).toBe(true)
+    expect(filterEvents(events, 'assistant_message').map(m => m.text)).toEqual(['已完成前半段。', 'ok'])
+
+    const prompts = paramsOf(await readMessages(context), 'session/prompt')
+    expect(prompts).toHaveLength(2)
+    expect(prompts[0]?.sessionId).toBe('ses-1')
+    expect(prompts[1]?.sessionId).toBe('ses-1')
+  })
+
+  it('上游瞬时 404 连续超过 2 次续跑仍失败：彻底标 failed、上报 network error 并暂停队列 drain', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, {
+      runtime: {
+        env: {
+          FAKE_AGY_LOG: context.logPath,
+          FAKE_AGY_FAIL_TURNS: '5',
+        },
+      },
+      adapterOptions: { turnRetryDelaysMs: [10, 10] },
+    })
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'work' })
+    await adapter.send({ text: 'queued-after', delivery: 'queue', clientMessageId: 'q-404' })
+    const events = await cursor.until('turn_finished')
+    expect(findEvent(events, 'turn_finished')).toMatchObject({ state: 'failed' })
+    expect(filterEvents(events, 'notice').filter(n => n.code === 'agy_turn_retry')).toHaveLength(2)
+    expect(filterEvents(events, 'error').at(-1)).toMatchObject({
+      kind: 'network',
+      message: expect.stringContaining('NOT_FOUND (code 404)'),
+    })
+    // 初始 1 次 + 最多 2 次自动续跑 = 共 3 次，且排队消息未被自动 drain
+    expect(paramsOf(await readMessages(context), 'session/prompt')).toHaveLength(3)
+  })
+
+  it('退避等待期间 interrupt 立即取消自动续跑并结束为 interrupted；不可恢复 mid-quota 绝不续跑', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, {
+      runtime: {
+        env: {
+          FAKE_AGY_LOG: context.logPath,
+          FAKE_AGY_FAIL_TURNS: '1',
+          FAKE_AGY_FAIL_KIND: 'network',
+        },
+      },
+      adapterOptions: { turnRetryDelaysMs: [5_000, 5_000] },
+    })
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'work' })
+    await cursor.until('notice')
+    await adapter.interrupt()
+    const interrupted = await cursor.until('turn_finished')
+    expect(findEvent(interrupted, 'turn_finished')).toMatchObject({
+      state: 'interrupted',
+      reason: 'user_interrupt',
+    })
+    expect(paramsOf(await readMessages(context), 'session/prompt')).toHaveLength(1)
+
+    // 不可恢复的带 usage 配额告警：不触发自动续跑，直接 failed + error
+    await adapter.send({ text: 'mid-quota' })
+    const quotaEvents = await cursor.until('turn_finished')
+    expect(findEvent(quotaEvents, 'turn_finished')).toMatchObject({ state: 'failed' })
+    expect(filterEvents(quotaEvents, 'notice').some(n => n.code === 'agy_turn_retry')).toBe(false)
+    expect(filterEvents(quotaEvents, 'notice').some(n => n.code === 'agy_quota')).toBe(true)
+    expect(filterEvents(quotaEvents, 'error').at(-1)?.message).toContain('quota')
+  })
+
+  it('退避等待期间 steer 立即取消自动续跑并由用户插话接管本轮', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, {
+      runtime: {
+        env: {
+          FAKE_AGY_LOG: context.logPath,
+          FAKE_AGY_FAIL_TURNS: '1',
+        },
+      },
+      adapterOptions: { turnRetryDelaysMs: [5_000, 5_000] },
+    })
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'work' })
+    await cursor.until('notice')
+    await adapter.send({ text: 'user-steer', delivery: 'steer', clientMessageId: 's-1' })
+    const events = await cursor.until('turn_finished')
+    expect(findEvent(events, 'turn_finished')).toMatchObject({ state: 'completed' })
+    const prompts = paramsOf(await readMessages(context), 'session/prompt')
+    expect(prompts).toHaveLength(2)
+    expect(JSON.stringify(prompts[1]?.prompt)).toContain('user-steer')
   })
 })
