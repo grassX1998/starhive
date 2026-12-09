@@ -47,9 +47,14 @@ export function useChildChatController({
   itemsCountRef.current = items.length
   const wasRunningRef = useRef(false)
   const prevKeyRef = useRef(sessionKey)
+  const activeKeyRef = useRef(sessionKey)
+  activeKeyRef.current = sessionKey
+  const reqSeqRef = useRef(0)
 
   const fetchHistory = useCallback(
     async (silent: boolean): Promise<boolean> => {
+      const reqSeq = ++reqSeqRef.current
+      const reqKey = sessionKey
       if (connection === null || !connectionOpen) {
         if (!silent) {
           setLoading(false)
@@ -63,6 +68,7 @@ export function useChildChatController({
       }
       try {
         const next = await loadChildItems(connection, deviceId, chatId, childRef, engine)
+        if (reqSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return false
         writeCachedChildChat(connection, deviceId, chatId, childRef, next)
         setItems(next)
         setLoading(false)
@@ -70,6 +76,7 @@ export function useChildChatController({
         setSynced(true)
         return true
       } catch (err: unknown) {
+        if (reqSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return false
         if (!silent) {
           setLoading(false)
           setError(describeChildHistoryError(err))
@@ -77,11 +84,13 @@ export function useChildChatController({
         return false
       }
     },
-    [chatId, childRef, connection, connectionOpen, deviceId, engine],
+    [chatId, childRef, connection, connectionOpen, deviceId, engine, sessionKey],
   )
 
   useEffect(() => {
     let active = true
+    const reqSeq = ++reqSeqRef.current
+    const reqKey = sessionKey
     const keyChanged = prevKeyRef.current !== sessionKey
     const cached = readCachedChildChat(connection, deviceId, chatId, childRef)
     if (keyChanged) {
@@ -94,6 +103,7 @@ export function useChildChatController({
       setError('连接已断开，重连后可刷新查看子会话')
       return () => {
         active = false
+        reqSeqRef.current += 1
       }
     }
     const hasSeed = (keyChanged ? (cached?.length ?? 0) : itemsCountRef.current) > 0
@@ -101,7 +111,7 @@ export function useChildChatController({
     setError(null)
     void loadChildItems(connection, deviceId, chatId, childRef, engine)
       .then(next => {
-        if (!active) return
+        if (!active || reqSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return
         writeCachedChildChat(connection, deviceId, chatId, childRef, next)
         setItems(next)
         setLoading(false)
@@ -109,13 +119,14 @@ export function useChildChatController({
         setSynced(true)
       })
       .catch((err: unknown) => {
-        if (!active) return
+        if (!active || reqSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return
         if (keyChanged && !hasSeed) setItems([])
         setLoading(false)
         setError(describeChildHistoryError(err))
       })
     return () => {
       active = false
+      reqSeqRef.current += 1
     }
   }, [chatId, childRef, connection, connectionOpen, deviceId, engine, refreshSeq, sessionKey])
 

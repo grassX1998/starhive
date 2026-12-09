@@ -376,9 +376,10 @@ describe('UiConnection chat 订阅屏障', () => {
     connection.dispose()
   })
 
-  it('跳号触发重新订阅，fromSeq 为已连续应用的 seq', async () => {
+  it('跳号触发重新订阅，fromSeq 为已连续应用的 seq 且清空旧 subscriptionId', async () => {
     const { connection, socket } = await connect()
-    connection.subscribe(() => undefined)
+    const events: ConnectionEvent[] = []
+    connection.subscribe(event => events.push(event))
     const promise = connection.subscribeChat('d-1', CHAT_ID, 0)
     await tick()
     socket.respond('chat.subscribe', { subscriptionId: 'sub-1', summary: summary(), replayTo: 0 })
@@ -390,7 +391,62 @@ describe('UiConnection chat 订阅屏障', () => {
     await tick()
     const resubscribe = socket.pending('chat.subscribe')
     expect(resubscribe?.body.fromSeq).toBe(1)
-    expect(resubscribe?.body.subscriptionId).toBe('sub-1')
+    expect(resubscribe?.body.subscriptionId).toBeUndefined()
+    // 重新订阅期间收到旧 subscriptionId 的回放帧不得污染新订阅
+    socket.event('chat.event', chatFrame(2, '旧回放', 'sub-1'))
+    socket.respond('chat.subscribe', { subscriptionId: 'sub-2', summary: summary({ lastSeq: 3 }), replayTo: 3 })
+    await tick()
+    socket.event('chat.event', chatFrame(2, '二', 'sub-2'))
+    socket.event('chat.event', chatFrame(3, '三', 'sub-2'))
+    await tick()
+    expect(chatEvents(events).map(event => [event.seq, (event.event as { text?: string }).text])).toEqual([
+      [1, '一'],
+      [2, '二'],
+      [3, '三'],
+    ])
+    connection.dispose()
+  })
+
+  it('subscribing 期间收到 seq <= replayTo 的跳号实时帧后再收 ack 和回放帧，不触发重订阅', async () => {
+    const { connection, socket } = await connect()
+    const events: ConnectionEvent[] = []
+    connection.subscribe(event => events.push(event))
+
+    const promise = connection.subscribeChat('d-1', CHAT_ID, 0)
+    await tick()
+    expect(socket.requests('chat.subscribe')).toHaveLength(1)
+
+    // 服务端在 chat.subscribe 返回前即注册 owner，期间推送了 lastApplied+1 < seq <= replayTo 及 > replayTo 的实时帧
+    socket.event('chat.event', chatFrame(3, '实时三'))
+    socket.event('chat.event', chatFrame(5, '实时五'))
+    expect(chatEvents(events)).toHaveLength(0)
+
+    // ack 置 phase='replaying'，flushChatBuffer 应丢弃 seq <= replayTo 的实时帧而非误判缺口触发重订阅
+    socket.respond('chat.subscribe', {
+      subscriptionId: 'sub-1',
+      summary: summary({ lastSeq: 4 }),
+      replayTo: 4,
+    })
+    await promise
+    await tick()
+    await tick()
+    expect(socket.requests('chat.subscribe')).toHaveLength(1)
+
+    socket.event('chat.event', chatFrame(1, '一', 'sub-1'))
+    socket.event('chat.event', chatFrame(2, '二', 'sub-1'))
+    socket.event('chat.event', chatFrame(3, '三', 'sub-1'))
+    socket.event('chat.event', chatFrame(4, '四', 'sub-1'))
+    await tick()
+    await tick()
+
+    expect(socket.requests('chat.subscribe')).toHaveLength(1)
+    expect(chatEvents(events).map(event => [event.seq, (event.event as { text?: string }).text])).toEqual([
+      [1, '一'],
+      [2, '二'],
+      [3, '三'],
+      [4, '四'],
+      [5, '实时五'],
+    ])
     connection.dispose()
   })
 
