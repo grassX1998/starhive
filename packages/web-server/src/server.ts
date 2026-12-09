@@ -220,6 +220,8 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         principal: authResult.principal,
         ...(authResult.sessionKey !== undefined ? { sessionKey: authResult.sessionKey } : {}),
         verifyAuth: authResult.verifyAuth,
+        getWorkspaceInfo: () =>
+          effectiveWorkspaceInfoForPrincipal(deps.getWorkspaceInfo?.(), authResult.principal),
       }),
     )
   }
@@ -396,6 +398,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         method,
         router: deps.router,
         uiHub: deps.uiHub,
+        principal,
         ...(effectiveWorkspaceInfo !== undefined ? { workspaceInfo: effectiveWorkspaceInfo } : {}),
       })
     ) {

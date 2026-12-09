@@ -54,6 +54,18 @@ export interface UiDispatchContext {
   ) => Promise<unknown>
 }
 
+function isUntrustedUiConnection(conn: UiConnection): boolean {
+  if (conn.principal?.role === 'untrusted') return true
+  const wsInfo = conn.getWorkspaceInfo?.()
+  return wsInfo !== undefined && !wsInfo.canWrite
+}
+
+function assertUiWriteAllowed(conn: UiConnection, op: string): void {
+  if (isUntrustedUiConnection(conn)) {
+    throw protocolError('UNAUTHORIZED', `当前会话为非管理角色（untrusted），无权执行 ${op}`)
+  }
+}
+
 export async function dispatchUiRequest(
   ctx: UiDispatchContext,
   conn: UiConnection,
@@ -68,6 +80,7 @@ export async function dispatchUiRequest(
       return handleResume(ctx, conn, frame)
     }
     case 'term.open': {
+      assertUiWriteAllowed(conn, frame.op)
       const channel = await ctx.terminals.openTerminal(
         conn,
         frame.body.deviceId,
@@ -78,6 +91,7 @@ export async function dispatchUiRequest(
       return { channel }
     }
     case 'term.resize': {
+      assertUiWriteAllowed(conn, frame.op)
       const channel = ctx.terminals.requireOwnedChannel(conn, frame.body.channel)
       if (!ctx.router.isOnline(channel.deviceId)) {
         throw protocolError('BROKER_DISCONNECTED', `device ${channel.deviceId} is not online`)
@@ -90,21 +104,25 @@ export async function dispatchUiRequest(
       return {}
     }
     case 'term.close': {
+      assertUiWriteAllowed(conn, frame.op)
       const channel = ctx.terminals.requireOwnedChannel(conn, frame.body.channel)
       ctx.terminals.closeChannel(channel, 'client_closed', false, true)
       return {}
     }
     case 'fs.watch': {
+      assertUiWriteAllowed(conn, frame.op)
       const body = frame.body as unknown as { deviceId: string; path: string }
       const watchId = await ctx.subscriptions.openWatch(conn, body.deviceId, body.path)
       return { watchId }
     }
     case 'fs.unwatch': {
+      assertUiWriteAllowed(conn, frame.op)
       const body = frame.body as unknown as { deviceId: string; watchId: string }
       ctx.subscriptions.releaseWatch(conn, watchKey(body.deviceId, body.watchId), true)
       return {}
     }
     case 'chat.subscribe': {
+      assertUiWriteAllowed(conn, frame.op)
       const body = frame.body as unknown as {
         deviceId: string
         chatId: string
@@ -123,6 +141,7 @@ export async function dispatchUiRequest(
       } as UiResBody<'chat.subscribe'>
     }
     case 'chat.unsubscribe': {
+      assertUiWriteAllowed(conn, frame.op)
       const body = frame.body as unknown as { deviceId: string; chatId: string }
       ctx.subscriptions.unsubscribeChat(conn, body.deviceId, body.chatId)
       return {}
@@ -140,11 +159,20 @@ async function handleResume(
 ): Promise<UiResBody<'resume'>> {
   ctx.updateSubscription(conn, frame.body.deviceIds)
 
+  const untrusted = isUntrustedUiConnection(conn)
   const wantsWatches = frame.body.watches !== undefined
   const wantsChats = frame.body.chats !== undefined
   const watches: { deviceId: string; path: string; watchId: string }[] = []
   const failedWatches: { deviceId: string; path: string; error: ProtocolError }[] = []
   for (const watch of frame.body.watches ?? []) {
+    if (untrusted) {
+      failedWatches.push({
+        deviceId: watch.deviceId,
+        path: watch.path,
+        error: protocolError('UNAUTHORIZED', '当前会话为非管理角色（untrusted），无权执行 fs.watch'),
+      })
+      continue
+    }
     try {
       const existing = ctx.subscriptions.findWatch(conn, watch.deviceId, watch.path)
       const watchId = existing ?? (await ctx.subscriptions.openWatch(conn, watch.deviceId, watch.path))
@@ -165,6 +193,14 @@ async function handleResume(
   }[] = []
   const failedChats: { deviceId: string; chatId: string; error: ProtocolError }[] = []
   for (const chat of frame.body.chats ?? []) {
+    if (untrusted) {
+      failedChats.push({
+        deviceId: chat.deviceId,
+        chatId: chat.chatId,
+        error: protocolError('UNAUTHORIZED', '当前会话为非管理角色（untrusted），无权执行 chat.subscribe'),
+      })
+      continue
+    }
     if (!conn.features.has('chat.v2')) {
       failedChats.push({
         deviceId: chat.deviceId,
@@ -197,6 +233,14 @@ async function handleResume(
   const terminals: { deviceId: string; session: string; channel: number }[] = []
   const failedTerminals: { deviceId: string; session: string; error: ProtocolError }[] = []
   for (const terminal of frame.body.terminals ?? []) {
+    if (untrusted) {
+      failedTerminals.push({
+        deviceId: terminal.deviceId,
+        session: terminal.session,
+        error: protocolError('UNAUTHORIZED', '当前会话为非管理角色（untrusted），无权执行 term.open'),
+      })
+      continue
+    }
     try {
       const channel = await ctx.terminals.openTerminal(
         conn,
@@ -328,6 +372,7 @@ async function handleForwardedOp(
   conn: UiConnection,
   frame: UiRequestFrame,
 ): Promise<UiResBody<typeof frame.op>> {
+  assertUiWriteAllowed(conn, frame.op)
   if (capabilityForOp(frame.op) === undefined) {
     throw protocolError('BAD_REQUEST', `ui op ${frame.op} is not implemented yet`)
   }

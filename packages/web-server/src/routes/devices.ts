@@ -37,6 +37,7 @@ import {
   projectListResponseSchema,
   projectRequestSchema,
   projectSessionsWithoutSystemEngines,
+  type AuthPrincipal,
   type DeviceSummary,
   type EngineName,
 } from '@starhive/protocol'
@@ -60,7 +61,20 @@ export interface DeviceRouteContext {
   method: string
   router: PeerRouter
   uiHub: MeshUiHub
+  principal?: AuthPrincipal
   workspaceInfo?: WorkspaceRuntimeInfo
+}
+
+function assertCanWriteDevice(ctx: DeviceRouteContext, actionLabel: string): void {
+  const isUntrustedPrincipal = ctx.principal?.role === 'untrusted'
+  const cannotWriteWorkspace = ctx.workspaceInfo !== undefined && !ctx.workspaceInfo.canWrite
+  if (isUntrustedPrincipal || cannotWriteWorkspace) {
+    throw new WebHttpError(
+      403,
+      'UNAUTHORIZED',
+      `当前会话为非管理角色（untrusted），无权${actionLabel}`,
+    )
+  }
 }
 
 /** 处理 `/api/devices*`、`/api/projects` 与设备级 `sessions`/`exec`/`web-config`/`engines/*` 路由。 */
@@ -103,6 +117,7 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
       return true
     }
     if (method === 'POST') {
+      assertCanWriteDevice(ctx, '添加项目')
       const body = parsePayload(projectRequestSchema, await readJsonBody(req))
       const project = await router.addProject(body.deviceId, body.path)
       const all = await router.listProjects()
@@ -111,6 +126,7 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
       return true
     }
     if (method === 'DELETE') {
+      assertCanWriteDevice(ctx, '移除项目')
       const body = parsePayload(projectRequestSchema, await readJsonBody(req))
       await router.deleteProject(body.deviceId, body.path)
       const all = await router.listProjects()
@@ -134,6 +150,7 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
       return true
     }
     if (method === 'POST') {
+      assertCanWriteDevice(ctx, '创建终端会话')
       const body = parsePayload(createSessionRequestSchema, await readJsonBody(req))
       if (
         body.kind === 'agy' &&
@@ -151,6 +168,7 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
   const sessionKillMatch = /^\/api\/devices\/([^/]+)\/sessions\/([^/]+)$/.exec(pathname)
   if (sessionKillMatch !== null) {
     if (method !== 'DELETE') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+    assertCanWriteDevice(ctx, '终止终端会话')
     const deviceId = decodeURIComponent(sessionKillMatch[1] as string)
     const name = decodeURIComponent(sessionKillMatch[2] as string)
     await router.request(deviceId, 'session.kill', { name })
@@ -161,6 +179,7 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
   const execMatch = /^\/api\/devices\/([^/]+)\/exec$/.exec(pathname)
   if (execMatch !== null) {
     if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+    assertCanWriteDevice(ctx, '执行远端命令')
     const deviceId = decodeURIComponent(execMatch[1] as string)
     const body = parsePayload(execRequestSchema, await readJsonBody(req))
     const execId = randomUUID()
@@ -172,6 +191,7 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
   const execKillMatch = /^\/api\/devices\/([^/]+)\/exec\/([^/]+)\/kill$/.exec(pathname)
   if (execKillMatch !== null) {
     if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+    assertCanWriteDevice(ctx, '终止远端命令')
     const deviceId = decodeURIComponent(execKillMatch[1] as string)
     const execId = decodeURIComponent(execKillMatch[2] as string)
     if (!router.hasActiveExec(deviceId, execId)) {
@@ -191,13 +211,7 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
       return true
     }
     if (method === 'PUT') {
-      if (ctx.workspaceInfo !== undefined && !ctx.workspaceInfo.canWrite) {
-        throw new WebHttpError(
-          403,
-          'UNAUTHORIZED',
-          '当前会话为非管理角色（untrusted），无权修改节点 Web 服务配置',
-        )
-      }
+      assertCanWriteDevice(ctx, '修改节点 Web 服务配置')
       const body = parsePayload(nodeWebConfigSetBodySchema, await readJsonBody(req))
       const resBody = await router.request(deviceId, 'node.webConfig.set', body)
       sendJson(req, res, 200, nodeWebConfigResponseSchema.parse(resBody))
@@ -215,6 +229,7 @@ async function handleDeviceEngineRoutes(ctx: DeviceRouteContext): Promise<boolea
   const engineProbeAuthMatch = /^\/api\/devices\/([^/]+)\/engines\/probe-auth$/.exec(pathname)
   if (engineProbeAuthMatch !== null) {
     if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+    assertCanWriteDevice(ctx, '探测引擎认证状态')
     const deviceId = decodeURIComponent(engineProbeAuthMatch[1] as string)
     const probed = await router.request(deviceId, 'engines.probeAuth', {})
     const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
@@ -233,6 +248,7 @@ async function handleDeviceEngineRoutes(ctx: DeviceRouteContext): Promise<boolea
   )
   if (engineLoginStartMatch !== null) {
     if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+    assertCanWriteDevice(ctx, '启动引擎登录')
     const deviceId = decodeURIComponent(engineLoginStartMatch[1] as string)
     const engine = decodeURIComponent(engineLoginStartMatch[2] as string)
     if (!(ENGINE_NAMES as readonly string[]).includes(engine)) {
@@ -252,6 +268,7 @@ async function handleDeviceEngineRoutes(ctx: DeviceRouteContext): Promise<boolea
   )
   if (engineLoginSubmitMatch !== null) {
     if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+    assertCanWriteDevice(ctx, '提交引擎登录凭证')
     const deviceId = decodeURIComponent(engineLoginSubmitMatch[1] as string)
     const sessionId = decodeURIComponent(engineLoginSubmitMatch[2] as string)
     const body = parsePayload(deviceEngineLoginSubmitRequestSchema, (await readJsonBody(req)) ?? {})
@@ -268,6 +285,7 @@ async function handleDeviceEngineRoutes(ctx: DeviceRouteContext): Promise<boolea
   )
   if (engineLoginCancelMatch !== null) {
     if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+    assertCanWriteDevice(ctx, '取消引擎登录')
     const deviceId = decodeURIComponent(engineLoginCancelMatch[1] as string)
     const sessionId = decodeURIComponent(engineLoginCancelMatch[2] as string)
     await router.request(deviceId, 'engines.loginCancel', { sessionId })
@@ -278,6 +296,7 @@ async function handleDeviceEngineRoutes(ctx: DeviceRouteContext): Promise<boolea
   const engineLoginPollMatch = /^\/api\/devices\/([^/]+)\/engines\/login\/([^/]+)$/.exec(pathname)
   if (engineLoginPollMatch !== null) {
     if (method !== 'GET') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+    assertCanWriteDevice(ctx, '查看引擎登录状态')
     const deviceId = decodeURIComponent(engineLoginPollMatch[1] as string)
     const sessionId = decodeURIComponent(engineLoginPollMatch[2] as string)
     const polled = await router.request(deviceId, 'engines.loginPoll', { sessionId })

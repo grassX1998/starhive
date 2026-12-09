@@ -38,6 +38,7 @@ import type { ScmManager } from '../scm/manager.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
 import type { BrokerTailnetPolicyService } from '../tailnet/index.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
+import type { EffectiveRole } from '../workspace/store.js'
 import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import type { TmuxManager } from '../tmux.js'
 import type { Updater } from '../updater.js'
@@ -56,9 +57,26 @@ export interface PeerSessionOptions {
   peerDeviceId: string
   negotiated: readonly BrokerFeature[]
   sink: PeerSessionSink
+  /** 可选：实时解析调用方在工作区中的有效角色；未提供时回退至 `runtime.deps.workspace.getRoleOf(peerDeviceId)`。 */
+  resolveCallerRole?: () => EffectiveRole | undefined
   /** 可选：配置更新回调（通常只有控制面/主会话触发）。 */
   onConfigUpdate?: (rev: number, params: { heartbeatIntervalMs?: number; onlineTimeoutMs?: number; maxWsBufferedBytes?: number }) => void
 }
+
+/**
+ * untrusted（非管理角色）入站 Peer 仅允许调用的显式只读查询 RPC 白名单。
+ * 采用默认拒绝策略，防止低权限成员经 `:8445` 读取敏感文件（如 root.key / recovery-phrase.txt）
+ * 或执行命令/终端/写配置等越权操作。
+ */
+const UNTRUSTED_ALLOWED_PEER_OPS: ReadonlySet<string> = new Set([
+  'projects.list',
+  'usage.query',
+  'node.webConfig.get',
+  'tailnet.policy.get',
+  'tailnet.policy.validate',
+  'tailnet.policy.simulate',
+  'session.list',
+])
 
 export interface DeviceRuntimeDeps {
   deviceId: string
@@ -103,6 +121,7 @@ export class PeerSession {
   private readonly featureSet: ReadonlySet<BrokerFeature>
   private readonly sink: PeerSessionSink
   private readonly runtime: DeviceRuntime
+  private readonly resolveCallerRole?: () => EffectiveRole | undefined
   private readonly onConfigUpdate?: PeerSessionOptions['onConfigUpdate']
   private readonly chatIds = new Set<string>()
   private readonly chatSubscriptionIds = new Map<string, Set<string>>()
@@ -115,6 +134,7 @@ export class PeerSession {
     this.negotiated = [...options.negotiated]
     this.featureSet = new Set(options.negotiated)
     this.sink = options.sink
+    this.resolveCallerRole = options.resolveCallerRole
     this.onConfigUpdate = options.onConfigUpdate
 
     this.exec = createExecManager({
@@ -159,8 +179,24 @@ export class PeerSession {
     return this.runtime.deps.chat !== null && this.hasFeature('chat.v2')
   }
 
+  private getCallerRole(): EffectiveRole | undefined {
+    if (this.resolveCallerRole !== undefined) {
+      return this.resolveCallerRole()
+    }
+    const ws = this.runtime.deps.workspace
+    if (ws !== null && ws !== undefined) {
+      return ws.getRoleOf(this.peerDeviceId)
+    }
+    return undefined
+  }
+
+  private isRestrictedCaller(): boolean {
+    const role = this.getCallerRole()
+    return role !== undefined && role !== 'root' && role !== 'trusted'
+  }
+
   writeTerminal(channelId: number, payload: Uint8Array): boolean {
-    if (this.closed) return false
+    if (this.closed || this.isRestrictedCaller()) return false
     return this.terminal.write(channelId, payload)
   }
 
@@ -183,6 +219,19 @@ export class PeerSession {
   async dispatch(frame: BrokerRequestFrame): Promise<unknown> {
     if (this.closed) {
       throw new BrokerRequestError('BROKER_DISCONNECTED', 'peer session is closed')
+    }
+
+    const callerRole = this.getCallerRole()
+    if (
+      callerRole !== undefined &&
+      callerRole !== 'root' &&
+      callerRole !== 'trusted' &&
+      !UNTRUSTED_ALLOWED_PEER_OPS.has(frame.op)
+    ) {
+      throw new BrokerRequestError(
+        'UNAUTHORIZED',
+        `设备 ${this.peerDeviceId} 当前角色为 ${callerRole}，无权调用 ${frame.op}`,
+      )
     }
 
     // mesh.v1 专属 RPC：本地项目、本地用量查询、本地 Web 开关、Tailnet 能力化策略管理。

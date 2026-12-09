@@ -384,7 +384,8 @@ export async function bootstrapBrokerPeerServer(ctx: {
     runtime: ctx.runtime,
     tls: material,
     isRevoked: id => ctx.workspace!.isRevoked(id),
-    verifyPeerCert: cert => ctx.workspace!.verifyPeerCert(cert)?.deviceId,
+    verifyPeerCert: cert => ctx.workspace!.verifyPeerCert(cert),
+    resolvePeerRole: id => ctx.workspace!.getRoleOf(id),
     onPeerConnected: peerId => {
       void ctx.workspace!.onPeerConnected(peerId).catch(() => undefined)
     },

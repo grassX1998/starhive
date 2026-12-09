@@ -68,6 +68,7 @@ export async function dispatchMeshRequest(
     case 'projects.list':
       return { projects: ctx.projects?.list() ?? [] }
     case 'projects.add': {
+      assertTrustedCaller(ctx, '添加节点项目')
       if (ctx.projects === null) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local projects store unavailable')
       }
@@ -75,6 +76,7 @@ export async function dispatchMeshRequest(
       return { project }
     }
     case 'projects.remove': {
+      assertTrustedCaller(ctx, '移除节点项目')
       if (ctx.projects === null) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local projects store unavailable')
       }
@@ -94,6 +96,7 @@ export async function dispatchMeshRequest(
       return ctrl.getConfig()
     }
     case 'node.webConfig.set': {
+      assertTrustedCaller(ctx, '修改节点 Web 服务配置')
       const ctrl = ctx.webController
       if (ctrl === null || ctrl === undefined) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local web controller unavailable')
@@ -111,14 +114,7 @@ export async function dispatchMeshRequest(
     case 'tailnet.policy.simulate':
       return requireTailnetPolicy(ctx).simulate(frame.body)
     case 'broker.directUpdate': {
-      const ws = ctx.workspace
-      const caller = ctx.peerDeviceId ?? ''
-      if (ws !== null && ws !== undefined && !ws.isTrustedRole(caller)) {
-        throw new BrokerRequestError(
-          'UNAUTHORIZED',
-          `设备 ${caller} 非管理角色，无权触发节点直连更新`,
-        )
-      }
+      assertTrustedCaller(ctx, '触发节点直连更新')
       if (ctx.updater === null || ctx.updater === undefined) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'broker updater is unavailable')
       }
@@ -137,6 +133,17 @@ export async function dispatchMeshRequest(
     }
     default:
       throw new BrokerRequestError('BAD_REQUEST', `unsupported mesh op: ${frame.op}`)
+  }
+}
+
+function assertTrustedCaller(ctx: MeshRpcContext, actionLabel: string): void {
+  const ws = ctx.workspace
+  const caller = ctx.peerDeviceId ?? ''
+  if (ws !== null && ws !== undefined && !ws.isTrustedRole(caller)) {
+    throw new BrokerRequestError(
+      'UNAUTHORIZED',
+      `设备 ${caller} 非管理角色，无权${actionLabel}`,
+    )
   }
 }
 
