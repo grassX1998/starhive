@@ -130,6 +130,8 @@ export interface HostIdleCompressorDeps extends CompressDeviceHostDeps {
   isStopped: () => boolean
   isDraining: () => boolean
   isBusy: () => boolean
+  /** 空闲窗口内静默触发的可选回调（用于 SessionReviewer 自进化复盘）。 */
+  onIdleReview?: () => void | Promise<void>
   logger?: Logger
 }
 
@@ -257,6 +259,7 @@ export class HostIdleCompressor {
     })
     if (!selection.eligible) {
       this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
+      await this.deps.onIdleReview?.()
       return false
     }
 
@@ -357,6 +360,7 @@ export class HostIdleCompressor {
         type: 'summary_updated',
         summary: await this.deps.buildSummary(updated, board),
       })
+      await this.deps.onIdleReview?.()
       return true
     } finally {
       if (this.activeAbort === abortCtrl) this.activeAbort = null

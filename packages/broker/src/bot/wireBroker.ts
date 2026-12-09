@@ -1,8 +1,10 @@
-import type { BrokerEvtBody, HostAgentStreamEvent } from '@starhive/protocol'
+import type { BrokerEvtBody, FlowRemoteCheckResponse, HostAgentStreamEvent } from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
+import { ScenarioFlowEngine } from '../flow/engine.js'
+import { ScenarioFlowStore } from '../flow/store.js'
 import type { GitManager } from '../git/runner.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
@@ -12,6 +14,7 @@ import type { ScmManager } from '../scm/manager.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { BotManager } from './manager.js'
 import { WorkspaceBotRegistryService } from './registry.js'
+import { StarhiveOnboardingService } from './starhiveTools.js'
 
 export interface CreateBrokerBotBundleInput {
   root: string
@@ -38,6 +41,9 @@ export interface CreateBrokerBotBundleInput {
 export interface BrokerBotBundle {
   registry: WorkspaceBotRegistryService
   manager: BotManager
+  flowStore: ScenarioFlowStore
+  flowEngine: ScenarioFlowEngine
+  onboarding: StarhiveOnboardingService
 }
 
 /**
@@ -100,11 +106,51 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
       }),
   })
 
+  const flowStore = new ScenarioFlowStore({
+    brokerRoot: input.root,
+    getBotStateDir: botId => manager.store.dirFor(botId),
+    workspace: input.workspace,
+  })
+  const flowEngine = new ScenarioFlowEngine({
+    selfDeviceId: input.selfDeviceId,
+    store: flowStore,
+    listHostedBots: () => manager.listHostedBots(),
+    getBot: botId => registry.getBot(botId),
+    getTags: () => registry.readTagsRecord(),
+    listKnownDeviceIds: () =>
+      input.workspace
+        .listMembers()
+        .filter(m => !m.revoked)
+        .map(m => m.deviceId),
+    listDeviceProjects: deviceId =>
+      deviceId === input.selfDeviceId ? listManaged() : [],
+    dispatchTask: taskInput => manager.dispatchTask(taskInput),
+    runRemoteCheck: async (deviceId, payload) => {
+      const pool = input.getPeerPool()
+      if (pool === null) throw new Error('peer pool is unavailable for flow.remoteCheck')
+      const res = await pool.request(deviceId, 'flow.remoteCheck', payload)
+      return res as FlowRemoteCheckResponse
+    },
+    logger: input.logger,
+  })
+  manager.attachFlowRuntime(flowStore, flowEngine)
+  void flowStore.migrateLegacyCronJobs(input.selfDeviceId).catch(err => {
+    input.logger.warn(`legacy cron migration skipped: ${String(err)}`)
+  })
+  flowEngine.start()
+
+  const onboarding = new StarhiveOnboardingService({
+    brokerRoot: input.root,
+    workspace: input.workspace,
+    registry,
+    flowStore,
+  })
+
   input.workspace.addListeners({
     onStateChanged: () => {
       manager.reconcileRuntimes()
     },
   })
 
-  return { registry, manager }
+  return { registry, manager, flowStore, flowEngine, onboarding }
 }

@@ -8,6 +8,10 @@ import {
   type DeviceSummary,
   type HostAgentStateBoard,
   type Project,
+  type ScenarioFlow,
+  type ScenarioFlowRunRecord,
+  type ScenarioFlowUpsertInput,
+  type SessionReviewSuggestion,
 } from '@starhive/protocol'
 import { useMemo, type ReactNode } from 'react'
 
@@ -15,6 +19,7 @@ import { basename } from '../../copy'
 import { Icon } from '../../icons'
 import { Button } from '../../ui'
 import { CronPanel } from '../hostAgent/CronPanel'
+import { FlowPanel } from './FlowPanel'
 
 export type BotDrawerTab = 'tasks' | 'flow' | 'scope'
 
@@ -31,6 +36,8 @@ export interface BotRightDrawerProps {
   board: HostAgentStateBoard | null
   crons: readonly CronJob[]
   recentRuns: readonly CronRunRecord[]
+  flows?: readonly ScenarioFlow[]
+  flowRuns?: readonly ScenarioFlowRunRecord[]
   memoryDraft: string
   onMemoryDraftChange: (next: string) => void
   onSaveMemory: (content: string) => Promise<boolean>
@@ -41,6 +48,11 @@ export interface BotRightDrawerProps {
   onToggleCron: (jobId: string, enabled: boolean) => Promise<boolean>
   onDeleteCron: (jobId: string) => Promise<boolean>
   onRunCronNow: (jobId: string) => Promise<boolean>
+  onUpsertFlow?: (flow: ScenarioFlowUpsertInput) => Promise<boolean>
+  onToggleFlow?: (flowId: string, enabled: boolean) => Promise<boolean>
+  onDeleteFlow?: (flowId: string) => Promise<boolean>
+  onRunFlowNow?: (flowId: string) => Promise<boolean>
+  onReviewSessionNow?: () => Promise<SessionReviewSuggestion[]>
   busyAction: boolean
 }
 
@@ -123,7 +135,7 @@ export function BotRightDrawer(props: BotRightDrawerProps): ReactNode {
             onClick={() => onTabChange('flow')}
             data-testid="bot-drawer-tab-flow"
           >
-            Flow ({props.crons.length})
+            Flow ({(props.flows?.length ?? 0) + props.crons.length})
           </Button>
           <Button
             role="tab"
@@ -218,16 +230,42 @@ export function BotRightDrawer(props: BotRightDrawerProps): ReactNode {
         ) : null}
 
         {activeTab === 'flow' ? (
-          <CronPanel
-            scope={{ kind: 'device' }}
-            jobs={props.crons}
-            recentRuns={props.recentRuns}
-            disabled={hostOffline || props.busyAction}
-            onUpsert={props.onUpsertCron}
-            onToggle={props.onToggleCron}
-            onDelete={props.onDeleteCron}
-            onRunNow={props.onRunCronNow}
-          />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {props.onUpsertFlow !== undefined ? (
+              <FlowPanel
+                hostDeviceId={bot.hostDeviceId}
+                flows={props.flows ?? []}
+                recentRuns={props.flowRuns ?? []}
+                disabled={hostOffline || props.busyAction}
+                onUpsertFlow={props.onUpsertFlow}
+                onToggleFlow={props.onToggleFlow ?? (async () => false)}
+                onDeleteFlow={props.onDeleteFlow ?? (async () => false)}
+                onRunFlowNow={props.onRunFlowNow ?? (async () => false)}
+                {...(props.onReviewSessionNow !== undefined
+                  ? { onReviewSessionNow: props.onReviewSessionNow }
+                  : {})}
+                onApplyMemoryAddition={addition =>
+                  props.onSaveMemory(
+                    props.memoryDraft.trim().length > 0
+                      ? `${props.memoryDraft.trimEnd()}\n${addition}\n`
+                      : `${addition}\n`,
+                  )
+                }
+              />
+            ) : null}
+            {props.crons.length > 0 || props.onUpsertFlow === undefined ? (
+              <CronPanel
+                scope={{ kind: 'device' }}
+                jobs={props.crons}
+                recentRuns={props.recentRuns}
+                disabled={hostOffline || props.busyAction}
+                onUpsert={props.onUpsertCron}
+                onToggle={props.onToggleCron}
+                onDelete={props.onDeleteCron}
+                onRunNow={props.onRunCronNow}
+              />
+            ) : null}
+          </div>
         ) : null}
 
         {activeTab === 'scope' ? (

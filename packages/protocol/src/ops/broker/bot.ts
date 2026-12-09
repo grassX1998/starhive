@@ -3,6 +3,12 @@ import { z } from 'zod'
 import { botIdSchema, botRpcActionSchema } from '../../bot.js'
 import { emptyObjectSchema } from '../../common.js'
 import {
+  flowRemoteCheckBodySchema,
+  flowRemoteCheckResponseSchema,
+  type FlowRemoteCheckBody,
+  type FlowRemoteCheckResponse,
+} from '../../flow.js'
+import {
   hostAgentStreamEventSchema,
   hostAgentSummarySchema,
   type HostAgentStreamEvent,
@@ -56,6 +62,7 @@ export interface BrokerBotOps {
   readonly 'bot.rpc': BrokerBotReqDef<z.infer<typeof brokerBotRpcBodySchema>, unknown>
   readonly 'bot.summaries': BrokerBotReqDef<Record<string, never>, BrokerBotSummariesResponse>
   readonly 'bot.event': BrokerBotEvtDef<BrokerBotEventBody>
+  readonly 'flow.remoteCheck': BrokerBotReqDef<FlowRemoteCheckBody, FlowRemoteCheckResponse>
 }
 
 export const brokerBotOps: BrokerBotOps = {
@@ -75,5 +82,11 @@ export const brokerBotOps: BrokerBotOps = {
     kind: 'evt',
     direction: 'broker->gateway',
     body: brokerBotEventBodySchema,
+  },
+  'flow.remoteCheck': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: flowRemoteCheckBodySchema,
+    response: flowRemoteCheckResponseSchema,
   },
 }

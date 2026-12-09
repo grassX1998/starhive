@@ -119,14 +119,13 @@ export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
 
 ## 2. 定时任务（Cron）模型与执行策略
 
-- **接口**：Host Agent 工具 \`hostAgent.cron.{list,upsert,toggle,delete,runNow}\` 与 \`approve_proposal\` / \`reject_proposal\`。
-- **核心参数**：
-  - \`scope\`：\`{ kind: 'project', projectPath }\` 或 \`{ kind: 'device' }\`
-  - \`trigger\`：\`schedule\`（5 段 cron + 可选 IANA \`timezone\`）或 \`event\`（\`git_push\` / \`ci_failed\` / \`task_merged\`）
-  - \`gate\`（零 Token 预检）：\`requireGitChangesSinceLastRun\` / \`requireDirChangesSinceLastRun\` / 预检 \`command\`
-  - \`action.mode\`：\`task\`（按常规可读写 Task 直接执行）、\`proposal\`（默认，执行并按需产出 \`json-proposals\` 提案待确认）或 \`report_only\`（执行并汇报摘要）
-  - **执行形态与生命周期**：所有模式均按引擎默认可读写权限运行（\`claude/agy: bypassPermissions\`、\`codex: full-access\`、\`opencode: build\`）；项目级走标准隔离 Worktree（非 Git 走主目录），设备级走可写工作目录；触发后作为常规活跃任务展示，审批与 \`ask_question\` 自然进入 Host Agent 待决策区，执行完成后不强制自动归档回收。
-  - \`guardrails\`：单 Job 互斥、全局并发默认 2、\`maxConsecutiveFailures\`（默认 2）触发自动熔断暂停、硬超时默认 15 分钟（超时仅中断轮次，不强制销毁 Worktree）。
+- **定时任务（Cron）与 Scenario Flow（Vibe Flow）**：
+  - 接口：\`bot.rpc\` 支持 \`flow.{list,upsert,toggle,delete,runNow,runs}\` 与 \`session.reviewNow\`（向下兼容既有 \`cron.*\`，旧 \`state/cron/jobs.json\` 自动无损映射为 \`bot:host:<deviceId>\` 单步 Flow）；跨机探查经 \`flow.remoteCheck\`（受控 Bot 白名单）。
+  - 核心能力：支持 \`schedule\` / \`event\` / \`metric_threshold\` 触发、零 Token \`preflight\`、跨机 \`remote_check\` / \`dispatch_task\`（支持并行扇出）/ \`bot_synthesize\` 与 \`AttentionGate\`（默认 \`on_anomaly_or_proposal\` 正常零打扰 + 同指纹冷却防刷屏 + 静默期推迟）。
+  - 自进化：空闲窗口或手动 \`session.reviewNow\` 触发 \`SessionReviewer\`，产出 \`memory_update\` 与 \`flow_proposal\`（去重并尊重驳回）。
+  - 安全门禁：后台事件轮次严禁直接启用含 Shell 命令的 Flow，须经 \`draft_flow\` 预览卡由 \`root\`/\`trusted\` 显式确认后写入 NS2 \`bots.flows.<botId>\`。
+- **Vibe Onboarding（创世 \`Starhive Bot\` 纳管）**：
+  - 仅 \`root\`/\`trusted\` 开放 \`/api/onboarding/{ssh-credential,probe,deploy,discover,incubate}\`；临时 SSH 密码/私钥严禁落盘、严禁进 \`transcript.jsonl\` 或日志，仅通过内存态一次性 \`SSH_ASKPASS\` 消费即毁；Root 签发 \`0600\` 一次性 Member Bundle 入域后立即清理远端与本地临时包。
 
 ## 3. 安全红线
 

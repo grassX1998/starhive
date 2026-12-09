@@ -79,6 +79,7 @@ import type { MeshUiHub } from '../ui/hub.js'
 import { projectDeviceSummaryForRest } from './devices.js'
 import { handleAgentConfigExtraRoutes } from './agentConfigExtras.js'
 import { handleBotRoutes } from './bots.js'
+import { handleOnboardingRoutes } from './onboarding.js'
 import { handleAgentConfigEngineRoutes } from './engines.js'
 
 /**
@@ -186,6 +187,20 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         controller,
         uiHub,
         workspaceInfo,
+        assertCanWrite: label => assertCanWrite(principal, workspaceInfo, label),
+      })
+      if (handled) return true
+    }
+
+    // 0.5 Vibe Onboarding 冷启动纳管与孵化路由（/api/onboarding/*）
+    if (pathname.startsWith('/api/onboarding/')) {
+      const handled = await handleOnboardingRoutes({
+        req,
+        res,
+        pathname,
+        method,
+        controller,
+        uiHub,
         assertCanWrite: label => assertCanWrite(principal, workspaceInfo, label),
       })
       if (handled) return true

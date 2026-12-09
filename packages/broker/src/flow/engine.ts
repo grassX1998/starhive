@@ -1,0 +1,447 @@
+import { randomBytes } from 'node:crypto'
+
+import {
+  isTargetInBotScope,
+  type BotDefinition,
+  type BotTagsRecord,
+  type FlowEventTrigger,
+  type FlowRemoteCheckResponse,
+  type FlowStepResult,
+  type ScenarioFlow,
+  type ScenarioFlowRunRecord,
+} from '@starhive/protocol'
+
+import { computeNextRunAt } from '../cron/parser.js'
+import { silentLogger, type Logger } from '../log.js'
+import { AttentionGateEvaluator } from './attentionGate.js'
+import {
+  defaultSynthesizeFlow,
+  runFlowPreflight,
+  runFlowStep,
+  type FlowDispatchTaskInput,
+  type FlowStepRunnerDeps,
+  type FlowSynthesizeResult,
+} from './stepRunner.js'
+import type { ScenarioFlowStore } from './store.js'
+
+export type { FlowDispatchTaskInput, FlowSynthesizeResult } from './stepRunner.js'
+
+export interface ScenarioFlowEngineDeps {
+  selfDeviceId: string
+  store: ScenarioFlowStore
+  listHostedBots: () => BotDefinition[]
+  getBot: (botId: string) => BotDefinition | undefined
+  getTags: () => BotTagsRecord
+  listKnownDeviceIds: () => string[]
+  listDeviceProjects?: (deviceId: string) => string[]
+  dispatchTask: (input: FlowDispatchTaskInput) => Promise<{ chatId: string; branch?: string }>
+  runRemoteCheck?: (
+    deviceId: string,
+    payload: { command: string; cwd?: string; timeoutMs?: number; callerBotId: string },
+  ) => Promise<FlowRemoteCheckResponse>
+  synthesize?: (input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    prompt: string
+    outputSchema: 'report' | 'proposals' | 'decision_request'
+    stepResults: readonly FlowStepResult[]
+  }) => Promise<FlowSynthesizeResult>
+  onNotify?: (input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    run: ScenarioFlowRunRecord
+    proposals?: FlowSynthesizeResult['proposals']
+  }) => Promise<string[] | void> | string[] | void
+  onSilentDigest?: (input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    run: ScenarioFlowRunRecord
+  }) => void
+  attentionGate?: AttentionGateEvaluator
+  now?: () => number
+  logger?: Logger
+}
+
+/**
+ * 跨机 ScenarioFlowEngine：
+ * - 统一调度 `schedule`（5 段 Cron）、`event`（跨机事件）与 `metric_threshold`（指标阈值）；
+ * - 经由 `stepRunner` 执行 `preflight` / `remote_check` / 并行 `dispatch_task` / `bot_synthesize`；
+ * - 经由 `AttentionGateEvaluator` 实现「正常零打扰、异常防刷屏」闭环；
+ * - 强制并发锁、连续失败熔断与超时中止。
+ */
+export class ScenarioFlowEngine {
+  private readonly attentionGate: AttentionGateEvaluator
+  private readonly now: () => number
+  private readonly logger: Logger
+  private readonly activeRuns = new Map<string, number>()
+  private readonly nextRunCache = new Map<string, number>()
+  private readonly metricHighSince = new Map<string, number>()
+  private timer: NodeJS.Timeout | null = null
+  private started = false
+
+  constructor(private readonly deps: ScenarioFlowEngineDeps) {
+    this.attentionGate = deps.attentionGate ?? new AttentionGateEvaluator()
+    this.now = deps.now ?? (() => Date.now())
+    this.logger = deps.logger ?? silentLogger
+  }
+
+  private stepRunnerDeps(): FlowStepRunnerDeps {
+    return {
+      selfDeviceId: this.deps.selfDeviceId,
+      getTags: this.deps.getTags,
+      listKnownDeviceIds: this.deps.listKnownDeviceIds,
+      ...(this.deps.listDeviceProjects !== undefined
+        ? { listDeviceProjects: this.deps.listDeviceProjects }
+        : {}),
+      dispatchTask: this.deps.dispatchTask,
+      ...(this.deps.runRemoteCheck !== undefined ? { runRemoteCheck: this.deps.runRemoteCheck } : {}),
+      ...(this.deps.synthesize !== undefined ? { synthesize: this.deps.synthesize } : {}),
+      now: this.now,
+    }
+  }
+
+  start(tickIntervalMs = 30_000): void {
+    if (this.started) return
+    this.started = true
+    this.timer = setInterval(() => {
+      void this.tickSchedule()
+    }, Math.max(1_000, tickIntervalMs))
+    if (typeof this.timer.unref === 'function') this.timer.unref()
+  }
+
+  stop(): void {
+    this.started = false
+    if (this.timer !== null) {
+      clearInterval(this.timer)
+      this.timer = null
+    }
+  }
+
+  async tickSchedule(): Promise<number> {
+    const nowMs = this.now()
+    let triggered = 0
+    for (const bot of this.deps.listHostedBots()) {
+      for (const flow of this.deps.store.listFlows(bot.id)) {
+        if (!flow.enabled || flow.trigger.kind !== 'schedule') continue
+        const key = `${bot.id}::${flow.id}`
+        let nextDue = this.nextRunCache.get(key)
+        if (nextDue === undefined) {
+          const base = new Date(flow.lastRunAt ?? nowMs - 60_000)
+          const nextIso = computeNextRunAt(flow.trigger.expr, base, flow.trigger.timezone)
+          nextDue = nextIso !== null ? Date.parse(nextIso) : Number.POSITIVE_INFINITY
+          this.nextRunCache.set(key, nextDue)
+        }
+        if (nowMs >= nextDue) {
+          const nextIso = computeNextRunAt(flow.trigger.expr, new Date(nowMs), flow.trigger.timezone)
+          this.nextRunCache.set(
+            key,
+            nextIso !== null ? Date.parse(nextIso) : Number.POSITIVE_INFINITY,
+          )
+          triggered += 1
+          void this.executeFlow(bot.id, flow.id, 'schedule').catch(err => {
+            this.logger.warn(`flow schedule run failed (${bot.id}/${flow.id}): ${String(err)}`)
+          })
+        }
+      }
+    }
+    return triggered
+  }
+
+  async emitEvent(
+    eventType: FlowEventTrigger,
+    context?: { deviceId?: string; projectPath?: string },
+  ): Promise<ScenarioFlowRunRecord[]> {
+    const tags = this.deps.getTags()
+    const runs: ScenarioFlowRunRecord[] = []
+    for (const bot of this.deps.listHostedBots()) {
+      if (
+        context?.deviceId !== undefined &&
+        !isTargetInBotScope(
+          bot,
+          {
+            deviceId: context.deviceId,
+            ...(context.projectPath !== undefined ? { projectPath: context.projectPath } : {}),
+          },
+          tags,
+        )
+      ) {
+        continue
+      }
+      for (const flow of this.deps.store.listFlows(bot.id)) {
+        if (!flow.enabled || flow.trigger.kind !== 'event' || flow.trigger.on !== eventType) {
+          continue
+        }
+        runs.push(await this.executeFlow(bot.id, flow.id, 'event'))
+      }
+    }
+    return runs
+  }
+
+  async reportMetric(
+    deviceId: string,
+    metric: 'cpu' | 'mem' | 'disk',
+    value: number,
+  ): Promise<ScenarioFlowRunRecord[]> {
+    const nowMs = this.now()
+    const tags = this.deps.getTags()
+    const runs: ScenarioFlowRunRecord[] = []
+
+    for (const bot of this.deps.listHostedBots()) {
+      if (!isTargetInBotScope(bot, { deviceId }, tags)) continue
+      for (const flow of this.deps.store.listFlows(bot.id)) {
+        if (
+          !flow.enabled ||
+          flow.trigger.kind !== 'metric_threshold' ||
+          flow.trigger.metric !== metric
+        ) {
+          continue
+        }
+        const hit =
+          flow.trigger.op === '>' ? value > flow.trigger.value : value >= flow.trigger.value
+        const key = `${bot.id}::${flow.id}::${deviceId}`
+        if (!hit) {
+          this.metricHighSince.delete(key)
+          continue
+        }
+        const since = this.metricHighSince.get(key)
+        if (since === undefined) {
+          this.metricHighSince.set(key, nowMs)
+          continue
+        }
+        if (nowMs - since >= flow.trigger.durationSec * 1_000) {
+          this.metricHighSince.delete(key)
+          runs.push(await this.executeFlow(bot.id, flow.id, 'metric'))
+        }
+      }
+    }
+    return runs
+  }
+
+  async runFlowNow(botId: string, flowId: string): Promise<ScenarioFlowRunRecord> {
+    return this.executeFlow(botId, flowId, 'manual')
+  }
+
+  async executeFlow(
+    botId: string,
+    flowId: string,
+    triggerSource: ScenarioFlowRunRecord['triggerSource'],
+  ): Promise<ScenarioFlowRunRecord> {
+    const bot = this.deps.getBot(botId)
+    if (bot === undefined) throw new Error(`bot not found: ${botId}`)
+    const flow = this.deps.store.getFlow(botId, flowId)
+    if (flow === undefined) throw new Error(`flow not found: ${flowId}`)
+
+    const lockKey = `${botId}::${flowId}`
+    const runningCount = this.activeRuns.get(lockKey) ?? 0
+    const startedMs = this.now()
+    const runId = `run_${randomBytes(6).toString('hex')}`
+
+    if (runningCount >= flow.guardrails.maxConcurrent) {
+      const skipped: ScenarioFlowRunRecord = {
+        runId,
+        flowId,
+        botId,
+        triggerSource,
+        status: 'skipped',
+        startedAt: new Date(startedMs).toISOString(),
+        finishedAt: new Date(startedMs).toISOString(),
+        durationMs: 0,
+        preflightReason: `已达到并发上限 (${flow.guardrails.maxConcurrent})，跳过本次触发`,
+        stepResults: [],
+      }
+      this.deps.store.appendRun(botId, skipped)
+      return skipped
+    }
+
+    this.activeRuns.set(lockKey, runningCount + 1)
+    const abortCtrl = new AbortController()
+    const timeoutTimer = setTimeout(() => abortCtrl.abort(), flow.guardrails.timeoutMs)
+    const runnerDeps = this.stepRunnerDeps()
+
+    try {
+      if (flow.preflight?.command !== undefined && triggerSource !== 'manual') {
+        const preflightRes = await runFlowPreflight(runnerDeps, bot, flow, abortCtrl.signal)
+        if (!preflightRes.pass) {
+          const finishedMs = this.now()
+          const skipped: ScenarioFlowRunRecord = {
+            runId,
+            flowId,
+            botId,
+            triggerSource,
+            status: 'skipped',
+            startedAt: new Date(startedMs).toISOString(),
+            finishedAt: new Date(finishedMs).toISOString(),
+            durationMs: Math.max(0, finishedMs - startedMs),
+            preflightReason: preflightRes.reason,
+            stepResults: [],
+            attentionOutcome: 'silent',
+            summary: preflightRes.reason,
+          }
+          this.deps.store.recordRunStats(botId, flowId, {
+            status: 'skipped',
+            summary: preflightRes.reason,
+            failed: false,
+            silent: true,
+          })
+          this.deps.store.appendRun(botId, skipped)
+          return skipped
+        }
+      }
+
+      const stepResults: FlowStepResult[] = []
+      const prevById = new Map<string, FlowStepResult>()
+      let synthesized: FlowSynthesizeResult | undefined
+      let anyFailed = false
+
+      for (const step of flow.steps) {
+        if (abortCtrl.signal.aborted) {
+          throw new Error(`flow timed out after ${flow.guardrails.timeoutMs}ms`)
+        }
+        const { result, synth } = await runFlowStep(
+          runnerDeps,
+          bot,
+          flow,
+          step,
+          runId,
+          prevById,
+          stepResults,
+          abortCtrl.signal,
+        )
+        stepResults.push(result)
+        prevById.set(step.id, result)
+        if (result.status === 'failed') anyFailed = true
+        if (synth !== undefined) synthesized = synth
+      }
+
+      const finalSynth = synthesized ?? defaultSynthesizeFlow(flow, stepResults)
+      const hasProposals = (finalSynth.proposals?.length ?? 0) > 0
+      const gateDecision = this.attentionGate.evaluate({
+        flowId: flow.id,
+        botId: bot.id,
+        gate: flow.attentionGate,
+        botPolicy: bot.attentionPolicy,
+        failed: anyFailed,
+        anomalyDetected: finalSynth.anomalyDetected,
+        hasProposals,
+        severity: finalSynth.severity,
+        ...(finalSynth.fingerprint !== undefined ? { fingerprint: finalSynth.fingerprint } : {}),
+        nowMs: this.now(),
+      })
+
+      const finishedMs = this.now()
+      const status: ScenarioFlowRunRecord['status'] = anyFailed
+        ? 'failed'
+        : gateDecision.shouldNotify
+          ? 'notified'
+          : 'silent'
+
+      const record: ScenarioFlowRunRecord = {
+        runId,
+        flowId,
+        botId,
+        triggerSource,
+        status,
+        startedAt: new Date(startedMs).toISOString(),
+        finishedAt: new Date(finishedMs).toISOString(),
+        durationMs: Math.max(0, finishedMs - startedMs),
+        stepResults,
+        severity: finalSynth.severity,
+        anomalyDetected: finalSynth.anomalyDetected,
+        fingerprint: gateDecision.fingerprint,
+        attentionOutcome: gateDecision.outcome,
+        summary: finalSynth.summary,
+      }
+
+      if (gateDecision.shouldNotify && this.deps.onNotify !== undefined) {
+        const proposalIds = await this.deps.onNotify({
+          bot,
+          flow,
+          run: record,
+          ...(finalSynth.proposals !== undefined ? { proposals: finalSynth.proposals } : {}),
+        })
+        if (Array.isArray(proposalIds) && proposalIds.length > 0) {
+          record.proposalIds = proposalIds
+        }
+      } else if (!gateDecision.shouldNotify && flow.attentionGate.recordDigestOnSilent !== false) {
+        this.deps.onSilentDigest?.({ bot, flow, run: record })
+      }
+
+      const nextFailures = anyFailed ? flow.consecutiveFailures + 1 : 0
+      let pausedReason: string | undefined
+      if (anyFailed && nextFailures >= flow.guardrails.maxConsecutiveFailures) {
+        pausedReason = `连续失败 ${nextFailures} 次，已自动熔断暂停`
+        await this.deps.store.toggleFlow(botId, flowId, false).catch(() => undefined)
+      }
+
+      this.deps.store.recordRunStats(botId, flowId, {
+        status,
+        summary: finalSynth.summary,
+        failed: anyFailed,
+        silent: !gateDecision.shouldNotify,
+        ...(pausedReason !== undefined ? { pausedReason } : {}),
+      })
+      this.deps.store.appendRun(botId, record)
+      return record
+    } catch (error) {
+      const finishedMs = this.now()
+      const errMsg = error instanceof Error ? error.message : String(error)
+      const timedOut = abortCtrl.signal.aborted
+      const status: ScenarioFlowRunRecord['status'] = timedOut ? 'timed_out' : 'failed'
+      const record: ScenarioFlowRunRecord = {
+        runId,
+        flowId,
+        botId,
+        triggerSource,
+        status,
+        startedAt: new Date(startedMs).toISOString(),
+        finishedAt: new Date(finishedMs).toISOString(),
+        durationMs: Math.max(0, finishedMs - startedMs),
+        stepResults: [],
+        severity: 'high',
+        anomalyDetected: true,
+        error: errMsg.slice(0, 2000),
+        summary: `Flow 执行异常：${errMsg.slice(0, 500)}`,
+      }
+
+      const gateDecision = this.attentionGate.evaluate({
+        flowId: flow.id,
+        botId: bot.id,
+        gate: flow.attentionGate,
+        botPolicy: bot.attentionPolicy,
+        failed: true,
+        anomalyDetected: true,
+        hasProposals: false,
+        severity: 'high',
+        nowMs: finishedMs,
+      })
+      record.attentionOutcome = gateDecision.outcome
+      record.fingerprint = gateDecision.fingerprint
+
+      if (gateDecision.shouldNotify && this.deps.onNotify !== undefined) {
+        await this.deps.onNotify({ bot, flow, run: record })
+      }
+
+      const nextFailures = flow.consecutiveFailures + 1
+      let pausedReason: string | undefined
+      if (nextFailures >= flow.guardrails.maxConsecutiveFailures) {
+        pausedReason = `连续失败 ${nextFailures} 次，已自动熔断暂停`
+        await this.deps.store.toggleFlow(botId, flowId, false).catch(() => undefined)
+      }
+
+      this.deps.store.recordRunStats(botId, flowId, {
+        status,
+        summary: record.summary,
+        failed: true,
+        silent: !gateDecision.shouldNotify,
+        ...(pausedReason !== undefined ? { pausedReason } : {}),
+      })
+      this.deps.store.appendRun(botId, record)
+      return record
+    } finally {
+      clearTimeout(timeoutTimer)
+      const cur = this.activeRuns.get(lockKey) ?? 1
+      if (cur <= 1) this.activeRuns.delete(lockKey)
+      else this.activeRuns.set(lockKey, cur - 1)
+    }
+  }
+}

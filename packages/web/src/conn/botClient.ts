@@ -22,6 +22,10 @@ import type {
   HostAgentSendResponse,
   HostAgentSubscribeResponse,
   HostProposal,
+  ScenarioFlow,
+  ScenarioFlowRunRecord,
+  ScenarioFlowUpsertInput,
+  SessionReviewSuggestion,
   UiResBody,
 } from '@starhive/protocol'
 
@@ -177,5 +181,38 @@ export class BotRpcClient {
 
   runCronNow(botId: string, jobId: string): Promise<HostAgentCronRunNowResponse> {
     return this.rpc<HostAgentCronRunNowResponse>(botId, 'cron.runNow', { jobId })
+  }
+
+  listFlows(botId: string): Promise<{ flows: ScenarioFlow[]; recentRuns: ScenarioFlowRunRecord[] }> {
+    return this.rpc<{ flows: ScenarioFlow[]; recentRuns: ScenarioFlowRunRecord[] }>(
+      botId,
+      'flow.list',
+    )
+  }
+
+  upsertFlow(botId: string, flow: ScenarioFlowUpsertInput): Promise<{ flow: ScenarioFlow }> {
+    return this.rpc<{ flow: ScenarioFlow }>(botId, 'flow.upsert', { flow })
+  }
+
+  toggleFlow(botId: string, flowId: string, enabled: boolean): Promise<{ flow: ScenarioFlow }> {
+    return this.rpc<{ flow: ScenarioFlow }>(botId, 'flow.toggle', { flowId, enabled })
+  }
+
+  deleteFlow(botId: string, flowId: string): Promise<{ deleted: boolean }> {
+    return this.rpc<{ deleted: boolean }>(botId, 'flow.delete', { flowId })
+  }
+
+  runFlowNow(botId: string, flowId: string): Promise<{ run: ScenarioFlowRunRecord }> {
+    return this.rpc<{ run: ScenarioFlowRunRecord }>(botId, 'flow.runNow', { flowId })
+  }
+
+  reviewSessionNow(botId: string): Promise<{
+    reviewedUpToSeq: number
+    suggestions: SessionReviewSuggestion[]
+  }> {
+    return this.rpc<{
+      reviewedUpToSeq: number
+      suggestions: SessionReviewSuggestion[]
+    }>(botId, 'session.reviewNow')
   }
 }

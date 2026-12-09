@@ -259,3 +259,33 @@ export async function runCronGate(
     ...(recentChanges !== undefined ? { recentChanges } : {}),
   }
 }
+
+/**
+ * 复用于 ScenarioFlow `preflight` / `remote_check` 的零 Token 脱敏命令执行器：
+ * 剔除敏感环境变量，在独立进程组中执行并在超时或中止时回收整棵进程树。
+ */
+export async function runSanitizedShellCheck(options: {
+  command: string
+  cwd?: string
+  timeoutMs?: number
+  signal?: AbortSignal
+}): Promise<{ exitCode: number; stdout: string; stderr: string; durationMs: number }> {
+  const started = Date.now()
+  const cwd = options.cwd !== undefined && existsSync(options.cwd) ? options.cwd : homedir()
+  const timeoutMs = Math.max(1_000, Math.min(options.timeoutMs ?? 60_000, 300_000))
+  const safeEnv = buildSanitizedGateEnv()
+  const res = await runProcessGroupCmd(
+    process.platform === 'win32' ? 'cmd.exe' : '/bin/sh',
+    process.platform === 'win32' ? ['/c', options.command] : ['-c', options.command],
+    cwd,
+    timeoutMs,
+    safeEnv,
+    options.signal,
+  )
+  return {
+    exitCode: res.exitCode,
+    stdout: res.stdout.slice(0, 8000),
+    stderr: res.stderr.slice(0, 4000),
+    durationMs: Math.max(0, Date.now() - started),
+  }
+}
