@@ -66,6 +66,7 @@ export const BROKER_FEATURES = [
   'hostAgent.remote.v1',
   'hostAgent.queue.v1',
   'hostAgent.retry.v1',
+  'bot.v1',
 ] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
@@ -83,6 +84,7 @@ export type HandshakeOnlyFeature =
   | 'hostAgent.remote.v1'
   | 'hostAgent.queue.v1'
   | 'hostAgent.retry.v1'
+  | 'bot.v1'
 
 export const HANDSHAKE_ONLY_FEATURES: readonly BrokerFeature[] = [
   'hostAgent.v2',
@@ -90,6 +92,7 @@ export const HANDSHAKE_ONLY_FEATURES: readonly BrokerFeature[] = [
   'hostAgent.remote.v1',
   'hostAgent.queue.v1',
   'hostAgent.retry.v1',
+  'bot.v1',
 ]
 
 const HANDSHAKE_ONLY_FEATURE_SET: ReadonlySet<string> = new Set(HANDSHAKE_ONLY_FEATURES)
@@ -240,6 +243,12 @@ export function hasHostAgentRemoteV1(features: Iterable<string>): boolean {
 export function hasHostAgentQueueV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return hasHostAgentV1(set) && set.has('hostAgent.queue.v1')
+}
+
+/** 是否协商 bot.v1（统一 Scenario Bot 多实例运行时、跨宿主透明路由与 bot.event 订阅）。 */
+export function hasBotV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return hasHostAgentV1(set) && set.has('bot.v1')
 }
 
 /** 已知 feature 名。 */

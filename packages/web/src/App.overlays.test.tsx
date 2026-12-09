@@ -204,20 +204,10 @@ describe('快捷键与浮层', () => {
       }
     })
 
-    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    fireEvent.click(within(sidebar).getByRole('tab', { name: /任务/ }))
-    fireEvent.click(within(sidebar).getByRole('button', { name: '含会话' }))
-    await within(sidebar).findByText('第二个对话')
-
-    press(document.body, '2', 'Digit2', { altKey: true })
-    await waitFor(() => {
-      const second = within(sidebar).getByText('第二个对话').closest('.row')
-      expect(second).toHaveClass('sel')
-    })
-
     press(document.body, 'b', 'KeyB', { altKey: true })
     expect(document.querySelector('.app')).toHaveClass('noside')
     press(document.body, 'b', 'KeyB', { altKey: true })
+    expect(document.querySelector('.app')).not.toHaveClass('noside')
     expect(document.querySelector('.app')).not.toHaveClass('noside')
   })
 

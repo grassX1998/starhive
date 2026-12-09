@@ -77,6 +77,7 @@ import type {
 } from '@starhive/protocol'
 
 import { AgentConfigApi } from './agentConfig'
+import { BotsApi } from './bots'
 import { DevicesApi } from './devices'
 import { ProjectsApi, type ProjectListResult } from './projects'
 import { ApiError, ApiTransport, isApiError, type ApiClientOptions } from './transport'
@@ -92,6 +93,7 @@ export class ApiClient {
   readonly devices: DevicesApi
   readonly agentConfig: AgentConfigApi
   readonly workspace: WorkspaceApi
+  readonly bots: BotsApi
 
   constructor(options: ApiClientOptions = {}) {
     this.transport = new ApiTransport(options)
@@ -99,6 +101,7 @@ export class ApiClient {
     this.devices = new DevicesApi(this.transport.request)
     this.agentConfig = new AgentConfigApi(this.transport.request)
     this.workspace = new WorkspaceApi(this.transport.request)
+    this.bots = new BotsApi(this.transport.request)
   }
 
   setUnauthorizedHandler(handler: (() => void) | undefined): void {

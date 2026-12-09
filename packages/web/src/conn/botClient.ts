@@ -1,0 +1,181 @@
+import type {
+  BotRpcAction,
+  ChatAttachment,
+  CronJobUpsertInput,
+  HostAgentCompressResponse,
+  HostAgentConfigureResponse,
+  HostAgentConfirmationDismissResponse,
+  HostAgentCronListResponse,
+  HostAgentCronRunNowResponse,
+  HostAgentCronToggleResponse,
+  HostAgentCronUpsertResponse,
+  HostAgentDelivery,
+  HostAgentGetResponse,
+  HostAgentHistoryResponse,
+  HostAgentModelSelection,
+  HostAgentProposalApproveResponse,
+  HostAgentProposalRejectResponse,
+  HostAgentProposalsListResponse,
+  HostAgentQueueEditResponse,
+  HostAgentReplyContext,
+  HostAgentRetryResponse,
+  HostAgentSendResponse,
+  HostAgentSubscribeResponse,
+  HostProposal,
+  UiResBody,
+} from '@starhive/protocol'
+
+import type { ConnChannelHost } from './types'
+
+/** `bot.*` 浏览器 WS RPC 客户端（bot.v1，由 web-server 按 NS2 hostDeviceId 透明路由至对应宿主）。 */
+export class BotRpcClient {
+  constructor(private readonly host: ConnChannelHost) {}
+
+  listSummaries(): Promise<UiResBody<'bot.listSummaries'>> {
+    return this.host.request('bot.listSummaries', {})
+  }
+
+  private rpc<T>(botId: string, action: BotRpcAction, payload?: Record<string, unknown>): Promise<T> {
+    return this.host.request('bot.rpc', {
+      botId,
+      action,
+      ...(payload !== undefined ? { payload } : {}),
+    }) as Promise<T>
+  }
+
+  get(botId: string): Promise<HostAgentGetResponse> {
+    return this.rpc<HostAgentGetResponse>(botId, 'get')
+  }
+
+  configure(
+    botId: string,
+    input: { modelSelection?: HostAgentModelSelection; memory?: string },
+  ): Promise<HostAgentConfigureResponse> {
+    return this.rpc<HostAgentConfigureResponse>(botId, 'configure', input)
+  }
+
+  subscribe(botId: string, fromSeq?: number): Promise<HostAgentSubscribeResponse> {
+    return this.rpc<HostAgentSubscribeResponse>(
+      botId,
+      'subscribe',
+      fromSeq !== undefined ? { fromSeq } : undefined,
+    )
+  }
+
+  unsubscribe(botId: string): Promise<Record<string, never>> {
+    return this.rpc<Record<string, never>>(botId, 'unsubscribe')
+  }
+
+  history(
+    botId: string,
+    options?: { beforeSeq?: number; aroundSeq?: number; limit?: number },
+  ): Promise<HostAgentHistoryResponse> {
+    return this.rpc<HostAgentHistoryResponse>(botId, 'history', options as Record<string, unknown> | undefined)
+  }
+
+  send(
+    botId: string,
+    text: string,
+    attachments?: readonly ChatAttachment[],
+    replyTo?: HostAgentReplyContext,
+    options?: { delivery?: HostAgentDelivery; clientMessageId?: string },
+  ): Promise<HostAgentSendResponse> {
+    return this.rpc<HostAgentSendResponse>(botId, 'send', {
+      text,
+      ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
+      ...(replyTo !== undefined ? { replyTo } : {}),
+      ...(options?.delivery !== undefined ? { delivery: options.delivery } : {}),
+      ...(options?.clientMessageId !== undefined ? { clientMessageId: options.clientMessageId } : {}),
+    })
+  }
+
+  queueEdit(
+    botId: string,
+    input: {
+      clientMessageId: string
+      version: number
+      op: 'cancel' | 'steer' | 'replace'
+      text?: string
+    },
+  ): Promise<HostAgentQueueEditResponse> {
+    return this.rpc<HostAgentQueueEditResponse>(botId, 'queueEdit', input)
+  }
+
+  abort(botId: string): Promise<Record<string, never>> {
+    return this.rpc<Record<string, never>>(botId, 'abort')
+  }
+
+  retry(botId: string): Promise<HostAgentRetryResponse> {
+    return this.rpc<HostAgentRetryResponse>(botId, 'retry')
+  }
+
+  compress(botId: string): Promise<HostAgentCompressResponse> {
+    return this.rpc<HostAgentCompressResponse>(botId, 'compress')
+  }
+
+  dismissConfirmation(
+    botId: string,
+    chatId: string,
+    targetDeviceId?: string,
+  ): Promise<HostAgentConfirmationDismissResponse> {
+    return this.rpc<HostAgentConfirmationDismissResponse>(botId, 'confirmations.dismiss', {
+      chatId,
+      ...(targetDeviceId !== undefined ? { targetDeviceId } : {}),
+    })
+  }
+
+  listProposals(
+    botId: string,
+    status?: HostProposal['status'],
+    projectPath?: string,
+  ): Promise<HostAgentProposalsListResponse> {
+    return this.rpc<HostAgentProposalsListResponse>(botId, 'proposals.list', {
+      ...(status !== undefined ? { status } : {}),
+      ...(projectPath !== undefined ? { projectPath } : {}),
+    })
+  }
+
+  approveProposal(
+    botId: string,
+    input: {
+      proposalId: string
+      userNote?: string
+      engine?: HostProposal['suggestedEngine']
+      model?: string
+      allowSharedInplace?: boolean
+    },
+  ): Promise<HostAgentProposalApproveResponse> {
+    return this.rpc<HostAgentProposalApproveResponse>(botId, 'proposals.approve', input)
+  }
+
+  rejectProposal(
+    botId: string,
+    input: { proposalId: string; reason?: string; dismissPermanently?: boolean },
+  ): Promise<HostAgentProposalRejectResponse> {
+    return this.rpc<HostAgentProposalRejectResponse>(botId, 'proposals.reject', input)
+  }
+
+  listCrons(botId: string, projectPath?: string): Promise<HostAgentCronListResponse> {
+    return this.rpc<HostAgentCronListResponse>(
+      botId,
+      'cron.list',
+      projectPath !== undefined ? { projectPath } : undefined,
+    )
+  }
+
+  upsertCron(botId: string, job: CronJobUpsertInput): Promise<HostAgentCronUpsertResponse> {
+    return this.rpc<HostAgentCronUpsertResponse>(botId, 'cron.upsert', { job })
+  }
+
+  toggleCron(botId: string, jobId: string, enabled: boolean): Promise<HostAgentCronToggleResponse> {
+    return this.rpc<HostAgentCronToggleResponse>(botId, 'cron.toggle', { jobId, enabled })
+  }
+
+  deleteCron(botId: string, jobId: string): Promise<Record<string, never>> {
+    return this.rpc<Record<string, never>>(botId, 'cron.delete', { jobId })
+  }
+
+  runCronNow(botId: string, jobId: string): Promise<HostAgentCronRunNowResponse> {
+    return this.rpc<HostAgentCronRunNowResponse>(botId, 'cron.runNow', { jobId })
+  }
+}

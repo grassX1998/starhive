@@ -4,14 +4,20 @@ import { join } from 'node:path'
 
 import {
   MAX_HOST_MEMORY_CHARS,
+  hostBotIdForDevice,
   isTargetInBotScope,
   type BotDefinition,
+  type BotRpcAction,
   type EngineName,
   type HostAgentRemoteTaskCreateResponse,
+  type HostAgentStreamEvent,
+  type HostAgentSummary,
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
+import type { HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
+import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
@@ -47,6 +53,16 @@ export interface BotManagerDeps {
   registry: WorkspaceBotRegistryService
   getLocalTaskBridge: () => HostTaskBridge | null
   getPeerPool: () => HostRemotePeerPool | null
+  /** 本机单机内置 Host Bot 复用的 HostAgentManager。 */
+  getDeviceHostAgent?: () => HostAgentManager | null
+  /** 为承载在本节点的 `starhive` / `scenario` Bot 创建隔离的 HostAgentManager 实例。 */
+  createBotHostAgent?: (
+    bot: BotDefinition,
+    stateDir: string,
+    publishBotEvent: (event: HostAgentStreamEvent) => boolean,
+  ) => HostAgentManager
+  /** 广播托管 Bot 的实时事件（同时推送给本地 UI Hub 与已连接管理端 Peer）。 */
+  publishBotEvent?: (botId: string, event: HostAgentStreamEvent) => boolean
   now?: () => Date
 }
 
@@ -141,10 +157,104 @@ const INPLACE_CONFLICT_RE = /INPLACE_LOCKED:([^:]+):(.+)$/
 export class BotManager {
   readonly store: BotInstanceStore
   private readonly now: () => Date
+  private readonly runtimes = new Map<string, HostAgentManager>()
 
   constructor(private readonly deps: BotManagerDeps) {
     this.store = new BotInstanceStore(deps.brokerRoot)
     this.now = deps.now ?? (() => new Date())
+  }
+
+  /** 获取或懒创建指定 Bot 的隔离 HostAgentManager 运行时。 */
+  getOrCreateRuntime(botId: string): HostAgentManager {
+    const bot = this.requireHostedBot(botId)
+    if (bot.id === hostBotIdForDevice(this.deps.selfDeviceId)) {
+      const deviceHost = this.deps.getDeviceHostAgent?.() ?? null
+      if (deviceHost === null) {
+        throw new BrokerRequestError('INTERNAL', 'local hostAgent runtime is not ready')
+      }
+      return deviceHost
+    }
+    const existing = this.runtimes.get(bot.id)
+    if (existing !== undefined) return existing
+    if (this.deps.createBotHostAgent === undefined) {
+      throw new BrokerRequestError('INTERNAL', `bot runtime factory is not configured for ${bot.id}`)
+    }
+    const stateDir = this.store.dirFor(bot.id)
+    const runtime = this.deps.createBotHostAgent(bot, stateDir, event =>
+      this.deps.publishBotEvent?.(bot.id, event) ?? false,
+    )
+    // 若本地尚无 memory.md 但 NS2 有迁移记忆快照，自动预热到本地存储
+    if (runtime.store.readMemory('device:self').length === 0) {
+      const snap = this.deps.registry.readMemorySnapshot(bot.id)
+      if (snap !== undefined && snap.memory.length > 0) {
+        runtime.store.writeMemory('device:self', snap.memory)
+      }
+    }
+    this.runtimes.set(bot.id, runtime)
+    return runtime
+  }
+
+  /** 卸载并停止指定 Bot 的缓存运行时（Bot 被归档或迁移出本机时调用）。 */
+  evictRuntime(botId: string): void {
+    const rt = this.runtimes.get(botId)
+    if (rt === undefined) return
+    this.runtimes.delete(botId)
+    rt.stop()
+  }
+
+  /** 按 NS2 最新注册表对账，清理已归档或已迁移出本机的 Bot 运行时。 */
+  reconcileRuntimes(): void {
+    const activeIds = new Set(this.listHostedBots().map(b => b.id))
+    for (const botId of [...this.runtimes.keys()]) {
+      if (!activeIds.has(botId)) this.evictRuntime(botId)
+    }
+  }
+
+  /** 执行发往指定托管 Bot 的控制面 RPC（复刻并隔离 HostAgentManager 全套能力）。 */
+  async dispatchBotRpc(
+    botId: string,
+    action: BotRpcAction,
+    payload: Record<string, unknown> = {},
+  ): Promise<unknown> {
+    const bot = this.requireHostedBot(botId)
+    const runtime = this.getOrCreateRuntime(bot.id)
+    const body = { scope: DEVICE_HOST_SCOPE, ...payload }
+    const result = await runtime.dispatch(`hostAgent.${action}`, body)
+    if (action === 'send') {
+      this.store.touchInteraction(bot.id, this.now().getTime())
+    }
+    if (action === 'configure' && typeof payload.memory === 'string' && this.deps.registry.canWrite()) {
+      await this.deps.registry.writeMemorySnapshot(bot.id, payload.memory).catch(() => undefined)
+    }
+    return result
+  }
+
+  /** 汇总当前节点托管的全部活跃 Bot 摘要（供侧栏 IM 倒序排序与未读/徽标展示）。 */
+  async listHostedSummaries(): Promise<Record<string, HostAgentSummary>> {
+    const summaries: Record<string, HostAgentSummary> = {}
+    for (const bot of this.listHostedBots()) {
+      try {
+        const runtime = this.getOrCreateRuntime(bot.id)
+        const agents = await runtime.listAgents()
+        const first = agents.agents[0]
+        if (first !== undefined) {
+          summaries[bot.id] = {
+            ...first,
+            hostId: bot.id,
+            title: bot.name,
+          }
+        }
+      } catch {
+        // 单个 Bot 运行时暂不可用时跳过，不阻塞其余 Bot 摘要
+      }
+    }
+    return summaries
+  }
+
+  /** 关闭并释放所有托管 Bot 的运行时资源。 */
+  dispose(): void {
+    for (const rt of this.runtimes.values()) rt.stop()
+    this.runtimes.clear()
   }
 
   /** 列出当前节点作为宿主承载的所有活跃 Bot。 */

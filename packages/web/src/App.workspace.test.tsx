@@ -81,22 +81,10 @@ describe('项目布局持久化', () => {
       }
     })
 
-    // 初始位于项目本身时展示新建任务草稿与前往本机 Host 入口；切到任务 Tab 点击「旧会话」切入该会话。
+    // 初始位于项目本身时展示新建任务草稿与前往本机 Host 入口；点击设备进入设备总控，再点 starhive 项目卡片的「+ 任务」直接进入新建草稿页，切换为 Session 并发送创建。
     expect(screen.queryByTestId('project-host-agent-view')).toBeNull()
     expect(screen.getByTestId('chat-column-open-device-host')).toBeInTheDocument()
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    fireEvent.click(within(sidebar).getByRole('tab', { name: /任务/ }))
-    fireEvent.click(within(sidebar).getByRole('button', { name: '含会话' }))
-    fireEvent.click(within(sidebar).getByText('旧会话'))
-    await waitFor(() =>
-      expect(
-        socket.requests().some(
-          frame => frame.op === 'chat.subscribe' && frame.body.chatId === existingChat.chatId,
-        ),
-      ).toBe(true),
-    )
-
-    // 切回 Host Tab 点击设备进入设备总控，再点 starhive 项目卡片的「+ 任务」直接进入新建草稿页，切换为 Session 并发送创建。
     fireEvent.click(within(sidebar).getByRole('tab', { name: /^Host/ }))
     fireEvent.click(within(sidebar).getByTestId('host-queue-item-d-1'))
     const overview = await screen.findByTestId('host-canvas-overview')

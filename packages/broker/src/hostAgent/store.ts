@@ -62,8 +62,8 @@ export class HostAgentStore {
   /** 内存缓存各 hostId 的单调 lastSeq，避免每次 ensureMeta/append 都全量同步读盘和 Zod 解析。 */
   private readonly lastSeqCache = new Map<string, number>()
 
-  constructor(brokerRoot: string) {
-    this.baseDir = join(brokerRoot, 'state', 'host-agents')
+  constructor(brokerRoot: string, baseDirOverride?: string) {
+    this.baseDir = baseDirOverride ?? join(brokerRoot, 'state', 'host-agents')
   }
 
   dirFor(hostId: string): string {

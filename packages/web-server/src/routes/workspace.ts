@@ -78,6 +78,7 @@ import type { PeerRouter, WorkspaceRuntimeInfo, ZeroHubWebController } from '../
 import type { MeshUiHub } from '../ui/hub.js'
 import { projectDeviceSummaryForRest } from './devices.js'
 import { handleAgentConfigExtraRoutes } from './agentConfigExtras.js'
+import { handleBotRoutes } from './bots.js'
 import { handleAgentConfigEngineRoutes } from './engines.js'
 
 /**
@@ -174,6 +175,22 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
   const { req, res, url, pathname, method, principal, controller, router, uiHub, workspaceInfo } = ctx
 
   try {
+    // 0. Scenario Bot 注册表与领地标签路由（/api/bots*）
+    if (pathname === '/api/bots' || pathname.startsWith('/api/bots/')) {
+      const handled = await handleBotRoutes({
+        req,
+        res,
+        pathname,
+        method,
+        principal,
+        controller,
+        uiHub,
+        workspaceInfo,
+        assertCanWrite: label => assertCanWrite(principal, workspaceInfo, label),
+      })
+      if (handled) return true
+    }
+
     // 1. Workspace 成员、角色、入域邀请码与待审批队列（/api/workspace/*）
     if (pathname === '/api/workspace/status') {
       if (method !== 'GET') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')

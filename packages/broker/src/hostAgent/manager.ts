@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import {
   ChatSummaryChangeTracker, isHostAgentRemoteOp,
   type BrokerEvtBody, type ChatAttachment, type CronJob,
@@ -40,6 +41,7 @@ import { HostAgentQueueOrchestrator, type HostSendQueueInput } from './queueOrch
 import { HostAgentLifecycle, type HostAgentDrainOptions } from './recovery.js'
 import { createRemoteCoordinatorForManager, type HostRemoteBridgeOptions, type HostRemoteCoordinator } from './remoteCoordinator.js'
 import { dispatchHostAgentRpc, type HostCronBridge } from './rpcDispatch.js'
+import type { HostAgentBotContext } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore, normalizeProjectPath, type HostAgentMetaRecord } from './store.js'
 import { HostTaskBridge } from './taskBridge.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
@@ -81,6 +83,8 @@ export interface HostAgentManagerOptions {
   remote?: HostRemoteBridgeOptions
   /** 空闲上下文静默压缩策略（默认空闲 6 分钟后触发，避开 5 分钟 Prompt Cache TTL）。 */
   idleCompression?: HostIdleCompressionOptions
+  stateDir?: string
+  botContext?: HostAgentBotContext
 }
 
 export class HostAgentManager {
@@ -111,19 +115,15 @@ export class HostAgentManager {
   constructor(private readonly options: HostAgentManagerOptions) {
     this.now = options.now ?? (() => new Date())
     this.logger = options.logger ?? silentLogger
-    this.store = new HostAgentStore(options.brokerRoot)
-    this.proposals = new ProposalStore(options.brokerRoot)
+    const sd = options.stateDir
+    this.store = new HostAgentStore(options.brokerRoot, sd ? join(sd, 'agent') : undefined)
+    this.proposals = new ProposalStore(options.brokerRoot, sd ? join(sd, 'proposals') : undefined)
     this.failedTurns = new FailedHostTurnStore(hostId => this.store.dirFor(hostId))
-    this.confirmations = new TaskConfirmationStore(options.brokerRoot)
-
-    try {
+    this.confirmations = new TaskConfirmationStore(options.brokerRoot, sd ? join(sd, 'confirmations') : undefined)
+    if (!sd) try {
       const r = runSingleHostMigrationIfNeeded({ store: this.store, proposals: this.proposals, nowIso: this.now().toISOString() })
-      if (!r.alreadyMigrated && (r.migratedProposals > 0 || r.migratedProjectMemories > 0 || r.migratedArchiveDigests > 0)) {
-        this.logger.info(`hostAgent migrated: memories=${r.migratedProjectMemories}, proposals=${r.migratedProposals}, digests=${r.migratedArchiveDigests}`)
-      }
-    } catch (error) {
-      this.logger.warn(`hostAgent single-host migration failed: ${String(error)}`)
-    }
+      if (!r.alreadyMigrated && (r.migratedProposals > 0 || r.migratedProjectMemories > 0 || r.migratedArchiveDigests > 0)) this.logger.info(`hostAgent migrated: memories=${r.migratedProjectMemories}, proposals=${r.migratedProposals}, digests=${r.migratedArchiveDigests}`)
+    } catch (error) { this.logger.warn(`hostAgent single-host migration failed: ${String(error)}`) }
     let remoteRef: HostRemoteCoordinator | null = null
     this.taskBridge = new HostTaskBridge({
       brokerRoot: options.brokerRoot, getChat: options.getChat,
@@ -579,6 +579,7 @@ export class HostAgentManager {
             ...(this.options.fetchImpl !== undefined ? { fetchImpl: this.options.fetchImpl } : {}),
             ...(this.options.streamImpl !== undefined ? { streamImpl: this.options.streamImpl } : {}),
             ...(this.options.getProxyEnv !== undefined ? { getProxyEnv: this.options.getProxyEnv } : {}),
+            ...(this.options.botContext !== undefined ? { botContext: this.options.botContext } : {}),
             ...this.options.turnRetry,
             registerRetryCancel: (id, ctrl) => this.retryCancels.register(id, ctrl),
             clearRetryCancel: (id, ctrl) => this.retryCancels.clear(id, ctrl),

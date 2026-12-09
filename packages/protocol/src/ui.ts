@@ -3,6 +3,7 @@ import type { z } from 'zod'
 import type { ProtocolError } from './errors.js'
 import type { FrameId, ParseResult } from './frames.js'
 import { parseChannelFrame, parseChannelResponse } from './opChannel.js'
+import { uiBotOps } from './ops/ui/bot.js'
 import { uiChatOps } from './ops/ui/chat.js'
 import { uiCoreOps } from './ops/ui/core.js'
 import { uiFsGitOps } from './ops/ui/fsGit.js'
@@ -117,6 +118,7 @@ export const uiOps = {
   ...uiTasksScmOps,
   ...uiChatOps,
   ...uiHostAgentOps,
+  ...uiBotOps,
 } as const satisfies Record<string, UiOpDef>
 
 export type UiOp = keyof typeof uiOps

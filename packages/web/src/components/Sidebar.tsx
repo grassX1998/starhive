@@ -1,4 +1,5 @@
 import type {
+  BotDefinition,
   ChatSummary,
   DeviceSummary,
   HostAgentSummary,
@@ -17,10 +18,16 @@ import { StarhiveBrandMark } from './CelestialIcons'
 import {
   readChatSeenSeqRecord,
   seedChatSeenBaseline,
-  subscribeChatSeenSeq,
   writeChatSeenSeq,
 } from './chat/chatCache'
 import type { ProjectMark } from './ProjectStatusDot'
+import {
+  readBotSeenSeq,
+  seedBotSeenBaseline,
+  selectSidebarBotQueue,
+  subscribeBotSeenSeq,
+  writeBotSeenSeq,
+} from './sidebar/botQueue'
 import {
   isHostItemSelected,
   readHostSeenSeq,
@@ -29,21 +36,17 @@ import {
   subscribeHostSeenSeq,
   writeHostSeenSeq,
 } from './sidebar/hostAgentQueue'
+import { SidebarBotQueue } from './sidebar/SidebarBotQueue'
 import { latestUpdateFor } from './sidebar/SidebarDeviceMarker'
 import { SidebarHostQueue } from './sidebar/SidebarHostQueue'
-import { SidebarTaskQueue } from './sidebar/SidebarTaskQueue'
 import {
   readSidebarTab,
-  readSidebarTaskScope,
-  selectSidebarTaskQueue,
   writeSidebarTab,
-  writeSidebarTaskScope,
   type SidebarTab,
   type TaskQueueScope,
 } from './sidebar/taskQueue'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
-const ALT = isMac() ? '⌥' : 'Alt+'
 const AGENT_SIDEBAR_LABEL = AGENT_UI.viewLabel
 
 export interface OrphanWorkspace {
@@ -67,6 +70,9 @@ export interface SidebarProps {
   projectChats?: Record<string, ChatSummary[]>
   deviceChats?: Record<string, ChatSummary[]>
   hostAgentsByDevice?: Record<string, HostAgentSummary[]>
+  bots?: readonly BotDefinition[]
+  botSummaries?: Readonly<Record<string, HostAgentSummary>>
+  offlineBotIds?: ReadonlySet<string>
   loadedChatDevices?: ReadonlySet<string>
   workspaces?: Record<string, WorkspaceState>
   projectOrder?: string[]
@@ -80,6 +86,9 @@ export interface SidebarProps {
   hints?: string[]
   orphans: OrphanWorkspace[]
   onToggleDevice?: (deviceId: string) => void
+  onActivateBot?: (botId: string) => void
+  onCreateBot?: () => void
+  onEditBot?: (bot: BotDefinition) => void
   onActivateDevice?: (deviceId: string, focusProjectPath?: string) => void
   onActivateProject: (key: string) => void
   onActivateProjectChat?: (key: string, chatId: string) => void
@@ -104,14 +113,12 @@ export interface SidebarProps {
 
 export function Sidebar(props: SidebarProps): ReactNode {
   const [localSidebarTab, setLocalSidebarTab] = useState<SidebarTab>(() => readSidebarTab())
-  const [localTaskScope, setLocalTaskScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
-  const [seenVersion, setSeenVersion] = useState(0)
   const [hostSeenVersion, setHostSeenVersion] = useState(0)
+  const [botSeenVersion, setBotSeenVersion] = useState(0)
   const sidebarTab = props.sidebarTab ?? localSidebarTab
-  const taskScope = props.taskQueueScope ?? localTaskScope
 
-  useEffect(() => subscribeChatSeenSeq(() => setSeenVersion(version => version + 1)), [])
   useEffect(() => subscribeHostSeenSeq(() => setHostSeenVersion(version => version + 1)), [])
+  useEffect(() => subscribeBotSeenSeq(() => setBotSeenVersion(version => version + 1)), [])
 
   const activeChatKey = useMemo(() => {
     if (props.active?.type !== 'project') return null
@@ -130,7 +137,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
           continue
         }
         if (readChatSeenSeqRecord(chat.chatId) === null) {
-          // 首次发现该对话时写入当前 seq 基线：历史空闲任务不误报未读，运行中任务后续产出新 seq 转空闲时自动点亮未读。
           seedChatSeenBaseline(chat.chatId, chat.lastSeq)
         }
       }
@@ -141,12 +147,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
     writeSidebarTab(next)
     if (props.onSidebarTabChange !== undefined) props.onSidebarTabChange(next)
     else setLocalSidebarTab(next)
-  }
-
-  const setTaskScope = (next: TaskQueueScope): void => {
-    writeSidebarTaskScope(next)
-    if (props.onTaskQueueScopeChange !== undefined) props.onTaskQueueScopeChange(next)
-    else setLocalTaskScope(next)
   }
 
   // 合并 groups 与 devices，确保即使部分测试仅传 devices 而未传对应 groups 也不会丢失设备
@@ -189,28 +189,30 @@ export function Sidebar(props: SidebarProps): ReactNode {
     }
   }, [hostQueue.items, props.active, props.workspaces])
 
-  const taskQueue = useMemo(
+  const botQueue = useMemo(
     () =>
-      selectSidebarTaskQueue({
-        groups: effectiveGroups,
-        ...(props.projectChats === undefined ? {} : { projectChats: props.projectChats }),
-        ...(props.deviceChats === undefined ? {} : { deviceChats: props.deviceChats }),
-        ...(props.loadedChatDevices === undefined
-          ? {}
-          : { loadedChatDevices: props.loadedChatDevices }),
-        scope: taskScope,
-        activeChatKey,
+      selectSidebarBotQueue({
+        bots: props.bots ?? [],
+        devices: props.devices,
+        ...(props.botSummaries !== undefined ? { summaries: props.botSummaries } : {}),
+        ...(props.offlineBotIds !== undefined ? { offlineBotIds: props.offlineBotIds } : {}),
+        active: props.active,
       }),
-    [
-      activeChatKey,
-      props.deviceChats,
-      effectiveGroups,
-      props.loadedChatDevices,
-      props.projectChats,
-      seenVersion,
-      taskScope,
-    ],
+    [botSeenVersion, props.active, props.bots, props.botSummaries, props.devices, props.offlineBotIds],
   )
+
+  useEffect(() => {
+    for (const item of botQueue.items) {
+      if (item.lastSeq <= 0) continue
+      if (props.active?.type === 'bot' && props.active.botId === item.bot.id) {
+        writeBotSeenSeq(item.bot.id, item.lastSeq)
+        continue
+      }
+      if (readBotSeenSeq(item.bot.id) === null) {
+        seedBotSeenBaseline(item.bot.id, item.lastSeq)
+      }
+    }
+  }, [botQueue.items, props.active])
 
   const availableFor = (device: DeviceSummary): string | undefined => {
     const update = latestUpdateFor(props.updates, device.deviceId)
@@ -252,13 +254,38 @@ export function Sidebar(props: SidebarProps): ReactNode {
         onKeyDown={event => {
           if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
           event.preventDefault()
-          const next: SidebarTab = sidebarTab === 'hosts' ? 'tasks' : 'hosts'
+          const next: SidebarTab = sidebarTab === 'scenarios' ? 'hosts' : 'scenarios'
           setSidebarTab(next)
           event.currentTarget
             .querySelector<HTMLButtonElement>(`#sidebar-tab-${next}`)
             ?.focus()
         }}
       >
+        <button
+          type="button"
+          role="tab"
+          id="sidebar-tab-scenarios"
+          aria-selected={sidebarTab === 'scenarios'}
+          aria-controls="sidebar-panel-scenarios"
+          tabIndex={sidebarTab === 'scenarios' ? 0 : -1}
+          className={`side-tab${sidebarTab === 'scenarios' ? ' on' : ''}`}
+          onClick={() => setSidebarTab('scenarios')}
+        >
+          <span>Scenario</span>
+          {botQueue.actionCount > 0 ? (
+            <span className="tq-badge warn" title={`${botQueue.actionCount} 个 Bot 待拍板`}>
+              {botQueue.actionCount}
+            </span>
+          ) : botQueue.unreadCount > 0 ? (
+            <span className="tq-badge unread" title={`${botQueue.unreadCount} 个 Bot 有新回复`}>
+              {botQueue.unreadCount}
+            </span>
+          ) : botQueue.runningCount > 0 ? (
+            <span className="tq-cnt" title={`${botQueue.runningCount} 个 Bot 运行中`}>
+              {botQueue.runningCount}
+            </span>
+          ) : null}
+        </button>
         <button
           type="button"
           role="tab"
@@ -291,31 +318,25 @@ export function Sidebar(props: SidebarProps): ReactNode {
             />
           ) : null}
         </button>
-        <button
-          type="button"
-          role="tab"
-          id="sidebar-tab-tasks"
-          aria-selected={sidebarTab === 'tasks'}
-          aria-controls="sidebar-panel-tasks"
-          tabIndex={sidebarTab === 'tasks' ? 0 : -1}
-          className={`side-tab${sidebarTab === 'tasks' ? ' on' : ''}`}
-          onClick={() => setSidebarTab('tasks')}
-        >
-          <span>任务</span>
-          {taskQueue.attentionCount > 0 ? (
-            <span className="tq-badge warn" title={`${taskQueue.attentionCount} 个任务等待处理`}>
-              {taskQueue.attentionCount} 待处理
-            </span>
-          ) : taskQueue.unreadCount > 0 ? (
-            <span className="tq-badge unread" title={`${taskQueue.unreadCount} 个任务有新回复`}>
-              {taskQueue.unreadCount} 新回复
-            </span>
-          ) : taskQueue.totalCount > 0 ? (
-            <span className="tq-cnt">{taskQueue.totalCount}</span>
-          ) : null}
-        </button>
       </div>
       <div className="side-body">
+        <div
+          id="sidebar-panel-scenarios"
+          role="tabpanel"
+          aria-labelledby="sidebar-tab-scenarios"
+          className="side-panel"
+          hidden={sidebarTab !== 'scenarios'}
+        >
+          <SidebarBotQueue
+            queue={botQueue}
+            active={props.active}
+            now={props.now}
+            canWrite={props.canWrite}
+            onActivateBot={botId => props.onActivateBot?.(botId)}
+            {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
+            {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
+          />
+        </div>
         <div
           id="sidebar-panel-hosts"
           role="tabpanel"
@@ -347,31 +368,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
             onDeviceUpdate={props.onDeviceUpdate}
             onAddDevice={props.onAddDevice}
             onUnsupported={props.onUnsupported}
-          />
-        </div>
-        <div
-          id="sidebar-panel-tasks"
-          role="tabpanel"
-          aria-labelledby="sidebar-tab-tasks"
-          className="side-panel"
-          hidden={sidebarTab !== 'tasks'}
-        >
-          <SidebarTaskQueue
-            queue={taskQueue}
-            scope={taskScope}
-            active={props.active}
-            {...(props.workspaces === undefined ? {} : { workspaces: props.workspaces })}
-            altPrefix={ALT}
-            {...(props.sessionOrder === undefined ? {} : { sessionOrder: props.sessionOrder })}
-            onScopeChange={setTaskScope}
-            onActivateProject={props.onActivateProject}
-            {...(props.onActivateProjectChat === undefined
-              ? {}
-              : { onActivateProjectChat: props.onActivateProjectChat })}
-            {...(props.onArchiveProjectChat === undefined
-              ? {}
-              : { onArchiveProjectChat: props.onArchiveProjectChat })}
-            onSwitchToDevices={() => setSidebarTab('hosts')}
           />
         </div>
       </div>

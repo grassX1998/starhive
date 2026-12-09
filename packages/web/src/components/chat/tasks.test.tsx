@@ -1114,21 +1114,14 @@ describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {
         onSettings={vi.fn()}
         onPalette={vi.fn()}
         onUnsupported={vi.fn()}
+        sidebarTab="hosts"
       />,
     )
 
-    // 默认落在「Host」Tab 展示全量设备卡片与项目数，隐藏任务队列面板
+    // 切到「Host」Tab 展示全量设备卡片与项目数，顶栏不再暴露底层「任务」Tab
     const hostQueue = screen.getByTestId('sidebar-host-queue')
     expect(within(hostQueue).getByText('alpha')).toBeInTheDocument()
     expect(within(hostQueue).getByText('1 项目')).toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: '任务优先队列' })).toBeNull()
-
-    // 切到「任务」Tab 展示任务优先队列并支持仅 Task / 含会话切换
-    fireEvent.click(screen.getByRole('tab', { name: /任务/ }))
-    const taskQueue = screen.getByRole('region', { name: '任务优先队列' })
-    expect(within(taskQueue).getByText('feat/worktree')).toBeInTheDocument()
-    expect(within(taskQueue).queryByText('主目录排查')).toBeNull()
-    fireEvent.click(within(taskQueue).getByRole('button', { name: '含会话' }))
-    expect(within(taskQueue).getByText('主目录排查')).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /任务/ })).toBeNull()
   })
 })

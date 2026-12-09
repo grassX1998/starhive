@@ -73,8 +73,8 @@ function matchesHostFilter(proposal: HostProposal, filterHostId?: string): boole
 export class ProposalStore {
   readonly baseDir: string
 
-  constructor(brokerRoot: string) {
-    this.baseDir = join(brokerRoot, 'state', 'proposals')
+  constructor(brokerRoot: string, baseDirOverride?: string) {
+    this.baseDir = baseDirOverride ?? join(brokerRoot, 'state', 'proposals')
   }
 
   private unifiedDir(): string {

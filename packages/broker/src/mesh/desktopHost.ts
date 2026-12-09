@@ -20,6 +20,7 @@ import {
 } from '@starhive/web-server'
 
 import { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import { WorkspaceBotRegistryService } from '../bot/registry.js'
 import { silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { addTrustKey } from '../trust.js'
@@ -114,7 +115,15 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
   const startedAt = new Date().toISOString()
   const pollIntervalMs = Math.max(100, options.pairPollIntervalMs ?? DEFAULT_PAIR_POLL_INTERVAL_MS)
   const router = new ClientOnlyPeerRouter()
-  const uiHub = new MeshUiHub({ router, logger })
+  const uiHub = new MeshUiHub({
+    router,
+    resolveBot: id => (workspace !== null ? new WorkspaceBotRegistryService(workspace).getBot(id) : undefined),
+    listBots: () =>
+      workspace !== null
+        ? new WorkspaceBotRegistryService(workspace).listBots({ includeBuiltinHosts: false, includeArchived: false })
+        : [],
+    logger,
+  })
 
   let workspace: WorkspaceRuntime | null = null
   let pool: MtlsPeerPool | null = null
@@ -174,6 +183,8 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       uiHub.taskRemoteStatus(deviceId, body),
     onHostAgentEvent: (deviceId: string, body: Parameters<MeshUiHub['hostAgentEvent']>[1]) =>
       uiHub.hostAgentEvent(deviceId, body),
+    onBotEvent: (deviceId: string, body: Parameters<MeshUiHub['botEvent']>[1]) =>
+      uiHub.botEvent(deviceId, body),
     onEnginesStatus: (
       deviceId: string,
       body: { engines: Parameters<MeshUiHub['enginesStatus']>[1] },

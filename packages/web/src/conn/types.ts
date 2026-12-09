@@ -170,6 +170,10 @@ export type ConnectionEvent =
   | { type: 'task-remote-status'; deviceId: string; chatId: string; status: TaskRemoteStatus }
   /** Host Agent 流式事件与状态板推送（hostAgent.v1）。 */
   | ({ type: 'host-agent-event' } & UiEvtBody<'hostAgent.event'>)
+  /** Scenario Bot 流式事件与状态板推送（bot.v1）。 */
+  | ({ type: 'bot-event' } & UiEvtBody<'bot.event'>)
+  /** Scenario Bot 注册表与标签同步推送（bot.v1）。 */
+  | ({ type: 'bots-changed' } & UiEvtBody<'bots.changed'>)
 
 export class ConnectionError extends Error {
   readonly code: ErrorCode

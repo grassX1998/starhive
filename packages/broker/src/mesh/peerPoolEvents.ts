@@ -12,6 +12,7 @@ export interface PeerPoolEventListener {
   onChatEvent?(deviceId: string, body: BrokerEvtBody<'chat.event'>): void
   onTaskRemoteStatus?(deviceId: string, body: BrokerEvtBody<'task.remoteStatus'>): void
   onHostAgentEvent?(deviceId: string, body: BrokerEvtBody<'hostAgent.event'>): void
+  onBotEvent?(deviceId: string, body: BrokerEvtBody<'bot.event'>): void
   onProjectsChanged?(deviceId: string, body: BrokerEvtBody<'projects.changed'>): void
 }
 

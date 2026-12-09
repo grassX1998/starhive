@@ -88,6 +88,7 @@ export interface WorkspacePatch {
 }
 
 export type ActiveSelection =
+  | { type: 'bot'; botId: string }
   | { type: 'device'; deviceId: string; focusProjectPath?: string }
   | { type: 'project'; key: string }
   | { type: 'loose'; deviceId: string; session: string }
@@ -158,6 +159,7 @@ export type WorkspaceV2Action =
   | { type: 'device-removed'; deviceId: string }
   | { type: 'sessions'; deviceId: string; sessions: SessionInfo[] }
   | { type: 'sessions-stale'; deviceId?: string }
+  | { type: 'activate-bot'; botId: string }
   | { type: 'activate-device'; deviceId: string; focusProjectPath?: string }
   | { type: 'activate-project'; key: string }
   | { type: 'activate-loose'; deviceId: string; session: string }

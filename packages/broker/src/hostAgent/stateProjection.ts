@@ -1,6 +1,7 @@
 import { basename } from 'node:path'
 
 import type {
+  BotKind,
   CronJob,
   HostAgentScope,
   HostAgentStateBoard,
@@ -55,6 +56,14 @@ function formatProjectVcsTag(p: NonNullable<HostAgentStateBoard['projectOverview
   return ''
 }
 
+export interface HostAgentBotContext {
+  id: string
+  kind: BotKind
+  name: string
+  description: string
+  personaPrompt: string
+}
+
 /**
  * 构建 Layer 0 固定高命中 Cache 前缀：
  * 包含 System Prompt + 设备全局 memory.md + 稳定项目记忆目录索引 + 最近 30 条归档里程碑。
@@ -65,11 +74,16 @@ export function buildLayer0SystemPrefix(input: {
   memory: string
   projectMemories?: Readonly<Record<string, string>>
   archiveDigests: readonly ArchiveDigestRecord[]
+  botContext?: HostAgentBotContext
 }): string {
-  const parts: string[] = [
-    CORE_SYSTEM_PROMPT,
-    '当前作用域：单机唯一 Host Agent（负责统筹本设备全部已托管项目的任务派发、进度跟踪、定时任务与提案审阅协调）。',
-  ]
+  const scopeIntro =
+    input.botContext !== undefined
+      ? `当前身份：${input.botContext.kind === 'starhive' ? 'Starhive 创世总控 Meta-Bot' : 'Scenario Bot'}「${input.botContext.name}」(${input.botContext.id})。${input.botContext.description ? `职责：${input.botContext.description}` : ''}`
+      : '当前作用域：单机唯一 Host Agent（负责统筹本设备全部已托管项目的任务派发、进度跟踪、定时任务与提案审阅协调）。'
+  const parts: string[] = [CORE_SYSTEM_PROMPT, scopeIntro]
+  if (input.botContext?.personaPrompt && input.botContext.personaPrompt.trim().length > 0) {
+    parts.push(`## 场景专属指令\n${input.botContext.personaPrompt.trim()}`)
+  }
   const mem = input.memory.trim()
   if (mem.length > 0) {
     parts.push(`## 设备全局长期记忆 (memory.md)\n${mem}`)

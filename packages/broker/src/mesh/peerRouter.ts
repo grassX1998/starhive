@@ -41,6 +41,7 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
     case 'hostAgent.cron.runNow':
     case 'hostAgent.remote.taskCreate':
     case 'hostAgent.remote.delegate':
+    case 'bot.rpc':
       return Math.max(base, 180_000)
     case 'task.archive':
     case 'task.mergeLocal':
@@ -57,6 +58,8 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
     case 'hostAgent.get':
     case 'hostAgent.subscribe':
     case 'hostAgent.remote.board':
+    case 'bot.summaries':
+      return Math.max(base, 35_000)
     case 'project.inspect':
     case 'project.gitInit':
     case 'task.nonGitDiff':
@@ -455,6 +458,9 @@ export class MeshPeerRouter implements PeerRouter {
         return
       case 'hostAgent.event':
         this.callbacks.onHostAgentEvent?.(this.selfDeviceId, body as BrokerEvtBody<'hostAgent.event'>)
+        return
+      case 'bot.event':
+        this.callbacks.onBotEvent?.(this.selfDeviceId, body as BrokerEvtBody<'bot.event'>)
         return
       case 'engines.status':
         this.callbacks.onEnginesStatus(this.selfDeviceId, body as BrokerEvtBody<'engines.status'>)

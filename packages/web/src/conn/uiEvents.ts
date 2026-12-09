@@ -139,6 +139,22 @@ export function dispatchUiEvent(op: UiEvtOp, body: unknown, deps: UiEventDispatc
       })
       break
     }
+    case 'bot.event': {
+      const ev = body as UiEvtBody<'bot.event'>
+      deps.emit({
+        type: 'bot-event',
+        ...ev,
+      })
+      break
+    }
+    case 'bots.changed': {
+      const ev = body as UiEvtBody<'bots.changed'>
+      deps.emit({
+        type: 'bots-changed',
+        ...ev,
+      })
+      break
+    }
     default:
       break
   }

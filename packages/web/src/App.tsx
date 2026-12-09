@@ -2,6 +2,8 @@ import type { SessionKind } from '@starhive/protocol'
 import { Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 
 import { ApiClient } from './api/client'
+import { BotEditorModal } from './components/bot/BotEditorModal'
+import { useBotShellController } from './components/bot/useBotShellController'
 import { ContextMenu, type MenuState } from './components/ContextMenu'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { lazyWithRecovery } from './lazy'
@@ -372,49 +374,28 @@ export function App(props: AppProps): ReactNode {
     [],
   )
 
+  const openProject = (key: string): void => { chatActions.dismissTaskDraft(key); activateProject(key) }
+  const botShell = useBotShellController({ api, auth: state.auth, connection, connectionOpen: state.connection === 'open', active: ws.active, projects: ws.projects, wsDispatch, openProjectChat: chatActions.openProjectChat, openProject, addProject: ops.addProject, onToast: showToast })
   const connectionPhase: ConnectionPhase = state.connection
   const gated = renderAppEntryGate({
-    auth: state.auth,
-    viewportMode,
-    loginExpired: state.loginExpired,
-    loginBusy,
-    loginError,
-    onLogin: login,
-    api,
-    connection,
-    connectionPhase,
-    gatewayInfo: state.gatewayInfo,
-    devices: ws.devices,
-    projects: ws.projects,
-    chatsByDevice,
-    sessionsByDevice: sessionsMap,
-    canWrite,
-    clock,
-    toasts: state.toasts,
+    auth: state.auth, viewportMode, loginExpired: state.loginExpired, loginBusy, loginError,
+    onLogin: login, api, connection, connectionPhase, gatewayInfo: state.gatewayInfo,
+    devices: ws.devices, projects: ws.projects, chatsByDevice, sessionsByDevice: sessionsMap,
+    canWrite, clock, toasts: state.toasts,
     onDismissToast: id => dispatch({ type: 'dismiss-toast', id }),
     onRefreshGatewayInfo: refreshGatewayInfo,
-    onCreateShell: (deviceId, cwd) => {
-      void ops.createSession(deviceId, 'shell', cwd, undefined, false)
-    },
-    onRefreshChats: refreshDeviceChats,
-    onToast: showToast,
-    onLogout: logout,
+    onCreateShell: (deviceId, cwd) => { void ops.createSession(deviceId, 'shell', cwd, undefined, false) },
+    onRefreshChats: refreshDeviceChats, onToast: showToast, onLogout: logout,
   })
   if (gated !== null) return gated
   const openSettingsGeneral = (): void => openSettings('general')
   const openSettingsUpdates = (): void => openSettings('updates')
   const openAgentDefault = (): void => openAgentConfig()
   const openNetworkDefault = (): void => openNetworkPolicy()
-  const openMoreSessionOptions = (deviceId: string): void =>
-    dispatch({ type: 'modal', modal: { type: 'new-session', deviceId } })
-  const openProjectSettings = (key: string): void =>
-    dispatch({ type: 'modal', modal: { type: 'project-scm', key } })
-  const openAddDevice = (): void => {
-    if (!canWrite) { showToast('正在重新连接，稍候…'); return }
-    dispatch({ type: 'modal', modal: { type: 'prefs', pane: 'workspace' } })
-  }
+  const openMoreSessionOptions = (deviceId: string): void => dispatch({ type: 'modal', modal: { type: 'new-session', deviceId } })
+  const openProjectSettings = (key: string): void => dispatch({ type: 'modal', modal: { type: 'project-scm', key } })
+  const openAddDevice = (): void => { if (!canWrite) { showToast('正在重新连接，稍候…'); return }; dispatch({ type: 'modal', modal: { type: 'prefs', pane: 'workspace' } }) }
   const openDeviceInfo = (deviceId: string): void => dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })
-  const openProject = (key: string): void => { chatActions.dismissTaskDraft(key); activateProject(key) }
   const openRunCommand = (deviceId: string): void => { dispatch({ type: 'exec-device', deviceId }); dispatch({ type: 'panel', open: true }) }
 
   return (
@@ -434,6 +415,12 @@ export function App(props: AppProps): ReactNode {
           projectChats={projectChatsByKey}
           deviceChats={chatsByDevice}
           hostAgentsByDevice={hostAgentsByDevice}
+          bots={botShell.bots}
+          botSummaries={botShell.summaries}
+          offlineBotIds={botShell.offlineBotIds}
+          onActivateBot={botShell.activateBot}
+          onCreateBot={botShell.openCreateModal}
+          onEditBot={botShell.openEditModal}
           loadedChatDevices={loadedChatDevices}
           workspaces={ws.workspaces}
           sessionOrder={sessionOrder}
@@ -534,6 +521,13 @@ export function App(props: AppProps): ReactNode {
           onExecDeviceChange={deviceId => dispatch({ type: 'exec-device', deviceId })}
           onRunExec={ops.runExec}
           onKillExec={ops.killExec}
+          bots={botShell.bots}
+          botTags={botShell.tags}
+          returnToBot={botShell.returnToBot}
+          onActivateBot={botShell.activateBot}
+          onEditBot={botShell.openEditModal}
+          onOpenBotProjectChat={botShell.openBotProjectChat}
+          onOpenBotProject={botShell.openBotProject}
         />
 
         <StatusBar
@@ -637,6 +631,9 @@ export function App(props: AppProps): ReactNode {
         onTaskArchived={chatActions.handleTaskArchived}
       />
 
+      {botShell.editor.open ? (
+        <BotEditorModal {...(botShell.editor.editing !== undefined ? { editing: botShell.editor.editing } : {})} allBots={botShell.bots} tags={botShell.tags} devices={ws.devices} projects={ws.projects} onSubmit={botShell.handleSubmitBot} onArchive={botShell.handleArchiveBot} onClose={botShell.closeModal} />
+      ) : null}
       <ToastList toasts={state.toasts} onDismiss={id => dispatch({ type: 'dismiss-toast', id })} />
     </>
   )

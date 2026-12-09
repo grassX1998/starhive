@@ -1,4 +1,5 @@
 import {
+  hasBotV1,
   hasChatChildEventsV1,
   hasChatLazyV1,
   hasEnginesV2,
@@ -24,10 +25,12 @@ import {
   projectHostAgentRpcResultWithoutV2,
   protocolError,
   stripHostAgentSubscribeQueue,
+  type BotDefinition,
   type BrokerReqOp,
   type BrokerResBody,
   type ChatAttachment,
   type DeviceSummary,
+  type HostAgentSummary,
   type ProtocolError,
   type ResumeResponse,
   type UiRequestFrame,
@@ -50,6 +53,8 @@ import {
 export interface UiDispatchContext {
   router: PeerRouter
   listUpdates: (ids?: readonly string[]) => UpdateRecord[]
+  resolveBot?: (botId: string) => BotDefinition | undefined
+  listBots?: () => BotDefinition[]
   logger: WebLogger
   terminals: UiTerminalManager
   subscriptions: UiSubscriptionManager
@@ -155,6 +160,63 @@ export async function dispatchUiRequest(
       const body = frame.body as unknown as { deviceId: string; chatId: string }
       ctx.subscriptions.unsubscribeChat(conn, body.deviceId, body.chatId)
       return {}
+    }
+    case 'bot.rpc': {
+      assertUiWriteAllowed(conn, frame.op)
+      if (!hasBotV1(conn.features)) {
+        throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate bot.v1 for bot.rpc')
+      }
+      const { botId, action, payload } = frame.body
+      const bot = ctx.resolveBot?.(botId)
+      if (bot === undefined || bot.archived === true) {
+        throw protocolError('NOT_FOUND', `未找到活跃 Bot "${botId}"`)
+      }
+      const hostDeviceId = bot.hostDeviceId
+      if (!ctx.router.isOnline(hostDeviceId)) {
+        throw protocolError('BROKER_DISCONNECTED', `Bot "${bot.name}" 的宿主设备 (${hostDeviceId}) 当前离线`)
+      }
+      if (!ctx.router.hasFeature(hostDeviceId, 'bot.v1')) {
+        throw protocolError('UNSUPPORTED_BY_DEVICE', `宿主设备 ${hostDeviceId} 尚未支持 bot.v1`)
+      }
+      const res = await ctx.router.request(hostDeviceId, 'bot.rpc', {
+        botId,
+        action,
+        ...(payload !== undefined ? { payload } : {}),
+      })
+      if (action === 'proposals.approve') ctx.chatsChanged(hostDeviceId)
+      return res
+    }
+    case 'bot.listSummaries': {
+      if (!hasBotV1(conn.features)) {
+        throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate bot.v1 for bot.listSummaries')
+      }
+      const bots = (ctx.listBots?.() ?? []).filter(b => b.archived !== true)
+      const byHost = new Map<string, BotDefinition[]>()
+      for (const bot of bots) {
+        const list = byHost.get(bot.hostDeviceId) ?? []
+        list.push(bot)
+        byHost.set(bot.hostDeviceId, list)
+      }
+      const summaries: Record<string, HostAgentSummary> = {}
+      const offlineBotIds: string[] = []
+      await Promise.all(
+        [...byHost.entries()].map(async ([hostId, hostBots]) => {
+          if (!ctx.router.isOnline(hostId) || !ctx.router.hasFeature(hostId, 'bot.v1')) {
+            for (const b of hostBots) offlineBotIds.push(b.id)
+            return
+          }
+          try {
+            const res = await ctx.router.request(hostId, 'bot.summaries', {})
+            for (const [id, summary] of Object.entries(res.summaries)) {
+              summaries[id] = summary
+            }
+          } catch (error) {
+            ctx.logger.warn(`bot.summaries failed on ${hostId}: ${String(error)}`)
+            for (const b of hostBots) offlineBotIds.push(b.id)
+          }
+        }),
+      )
+      return { summaries, offlineBotIds }
     }
     default: {
       return handleForwardedOp(ctx, conn, frame)
