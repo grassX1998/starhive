@@ -1,11 +1,18 @@
 import type {
   AgentConfigGetResponse,
+  AgentConfigImportApplyRequest,
+  AgentConfigImportApplyResponse,
+  AgentConfigImportScanResponse,
   AgentConfigPutRequest,
   AgentConfigSecretDeleteResponse,
   AgentConfigSecretPutResponse,
   AgentConfigSkillFileUploadRequest,
   AgentConfigSkillFileUploadResponse,
   AgentConfigSkillSourceSyncResponse,
+  AgentConfigSyncProviderModelsRequest,
+  AgentConfigSyncProviderModelsResponse,
+  AgentConfigSystemEngineUpdateRequest,
+  AgentConfigSystemEngineUpdateResponse,
   AuthPrincipal,
   AutoUpdatePolicyState,
   BrokerFeature,
@@ -20,6 +27,14 @@ import type {
   DeviceCap,
   DeviceLoginChallengeResponse,
   DeviceSummary,
+  EngineAutoUpdateRunRequest,
+  EngineAutoUpdateRunResponse,
+  EngineAutoUpdateStatusResponse,
+  EngineInstallPolicy,
+  EnginePolicyUpdateResponse,
+  EngineVersionsCheckResponse,
+  EngineVersionsPutRequest,
+  EngineVersionsPutResponse,
   GitHubReleasesResponse,
   GitHubSyncRequest,
   GitHubSyncResponse,
@@ -27,6 +42,7 @@ import type {
   Project,
   ReleaseSourceConfig,
   ReleaseSourceUpdateRequest,
+  RenameDeviceResponse,
   TailnetPolicyPublishResponse,
   UpdateRecord,
   UsageQueryResponse,
@@ -166,6 +182,13 @@ export interface ZeroHubWebController {
   ): Promise<WorkspaceApproveJoinResponse>
   rejectWorkspaceJoin(requestId: string, reason?: string): Promise<WorkspaceRejectJoinResponse>
   revokeWorkspaceMember(deviceId: string, reason?: string): Promise<WorkspaceRevokeMemberResponse>
+  renameDevice?(deviceId: string, name: string | null): Promise<RenameDeviceResponse>
+
+  getDeviceEnginePolicy?(deviceId: string): EngineInstallPolicy
+  setDeviceEnginePolicy?(
+    deviceId: string,
+    policy: EngineInstallPolicy,
+  ): Promise<EnginePolicyUpdateResponse>
 
   getAgentConfig?(): AgentConfigGetResponse
   putAgentConfig?(
@@ -178,6 +201,20 @@ export interface ZeroHubWebController {
     body: AgentConfigSkillFileUploadRequest,
   ): AgentConfigSkillFileUploadResponse
   syncAgentConfigSkillSource?(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse>
+  syncAgentConfigProviderModels?(
+    body: AgentConfigSyncProviderModelsRequest,
+  ): Promise<AgentConfigSyncProviderModelsResponse>
+  scanAgentConfigImport?(deviceId: string): Promise<AgentConfigImportScanResponse>
+  applyAgentConfigImport?(
+    body: AgentConfigImportApplyRequest,
+  ): Promise<AgentConfigImportApplyResponse>
+  updateSystemEngineAll?(
+    body: AgentConfigSystemEngineUpdateRequest,
+  ): Promise<AgentConfigSystemEngineUpdateResponse>
+  checkEngineUpdates?(): Promise<EngineVersionsCheckResponse>
+  updateEngineVersions?(body: EngineVersionsPutRequest): Promise<EngineVersionsPutResponse>
+  getEngineAutoUpdateStatus?(): EngineAutoUpdateStatusResponse
+  runEngineAutoUpdate?(body?: EngineAutoUpdateRunRequest): Promise<EngineAutoUpdateRunResponse>
 
   getGitHubReleases?(): GitHubReleasesResponse
   updateReleaseSource?(patch: ReleaseSourceUpdateRequest): Promise<ReleaseSourceConfig>

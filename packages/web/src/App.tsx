@@ -403,7 +403,7 @@ export function App(props: AppProps): ReactNode {
       showToast('正在重新连接，稍候…')
       return
     }
-    dispatch({ type: 'modal', modal: { type: 'add-device' } })
+    dispatch({ type: 'modal', modal: { type: 'prefs', pane: 'workspace' } })
   }
 
   return (
@@ -601,9 +601,6 @@ export function App(props: AppProps): ReactNode {
         onRenameDevice={ops.renameDevice}
         onDeviceUpdate={ops.deviceUpdate}
         onGatewayUpdate={ops.gatewayUpdate}
-        onApplyConfig={ops.applyConfig}
-        onReloadConfig={ops.reloadConfig}
-        onUploadArtifact={ops.uploadArtifact}
         onLogout={logout}
         onOpenAgentConfig={() => openAgentConfig()}
         onOpenNetworkPolicy={deviceId => openNetworkPolicy(deviceId)}

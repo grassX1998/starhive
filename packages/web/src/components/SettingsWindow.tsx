@@ -40,11 +40,11 @@ export interface SettingsWindowProps {
   availableVersionFor: (device: DeviceSummary) => string | undefined
   onClose: () => void
   onPane: (pane: PrefsPane) => void
-  onApplyConfig: (params: BrokerConfigParams) => Promise<void>
-  onReloadConfig: () => Promise<void>
+  onApplyConfig?: (params: BrokerConfigParams) => Promise<void>
+  onReloadConfig?: () => Promise<void>
   onGatewayUpdate: (version: string) => void
   onDeviceUpdate: (deviceId: string, version: string) => void
-  onUpload: (files: UploadFiles) => Promise<void>
+  onUpload?: (files: UploadFiles) => Promise<void>
   onArtifactsSynced?: () => void
   onLogout: () => void
   onOpenAgentConfig: () => void
@@ -86,7 +86,13 @@ function GeneralPane(props: SettingsWindowProps): ReactNode {
 
   const synced = props.devices.filter(device => device.configRev === props.config?.rev).length
 
+  const hasLegacyGatewayConfig =
+    props.gatewayInfo?.workspace === undefined &&
+    props.onApplyConfig !== undefined &&
+    props.onReloadConfig !== undefined
+
   const apply = (): void => {
+    if (props.onApplyConfig === undefined) return
     const next: BrokerConfigParams = {}
     const hb = Number(heartbeat)
     const off = Number(offline)
@@ -112,97 +118,102 @@ function GeneralPane(props: SettingsWindowProps): ReactNode {
       <h3>通用</h3>
       <p className="muted small">修改后立即生效，无需重启。</p>
       <SettingsThemeSection />
-      <div className="grp">
-        <div className="gi">
-          <div className="l">
-            设备报到间隔
-            <small>设备多久向 starhive 报告一次状态</small>
+      {hasLegacyGatewayConfig ? (
+        <>
+          <div className="grp">
+            <div className="gi">
+              <div className="l">
+                设备报到间隔
+                <small>设备多久向 starhive 报告一次状态</small>
+              </div>
+              <input
+                className="num"
+                type="number"
+                min="1"
+                value={heartbeat}
+                aria-label="设备报到间隔（秒）"
+                onChange={event => setHeartbeat(event.target.value)}
+              />{' '}
+              秒
+            </div>
+            <div className="gi">
+              <div className="l">
+                离线判定
+                <small>超过这个时间没有报到，就显示为离线</small>
+              </div>
+              <input
+                className="num"
+                type="number"
+                min="1"
+                value={offline}
+                aria-label="离线判定（秒）"
+                onChange={event => setOffline(event.target.value)}
+              />{' '}
+              秒
+            </div>
+            <div className="gi">
+              <div className="l">
+                终端输出缓冲上限
+                <small>输出太快超过上限时会断开，避免页面卡死</small>
+              </div>
+              <input
+                className="num"
+                type="number"
+                min="1"
+                value={buffer}
+                aria-label="终端输出缓冲上限（MB）"
+                onChange={event => setBuffer(event.target.value)}
+              />{' '}
+              MB
+            </div>
           </div>
-          <input
-            className="num"
-            type="number"
-            min="1"
-            value={heartbeat}
-            aria-label="设备报到间隔（秒）"
-            onChange={event => setHeartbeat(event.target.value)}
-          />{' '}
-          秒
-        </div>
-        <div className="gi">
-          <div className="l">
-            离线判定
-            <small>超过这个时间没有报到，就显示为离线</small>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 14 }}>
+            <Button
+              variant="primary"
+              loading={applying}
+              onClick={apply}
+              disabled={!props.canWrite || props.config === undefined}
+            >
+              应用
+            </Button>
+            <Button
+              loading={reloading}
+              disabled={!props.canWrite}
+              onClick={() => {
+                if (props.onReloadConfig === undefined) return
+                setReloading(true)
+                props
+                  .onReloadConfig()
+                  .catch(() => undefined)
+                  .finally(() => setReloading(false))
+              }}
+            >
+              {reloading ? null : <Icon name="refresh" />}
+              从配置文件重新载入
+            </Button>
+            <span className="muted small" style={{ marginLeft: 'auto' }}>
+              {props.config === undefined
+                ? '设置暂时无法读取'
+                : synced === props.devices.length
+                  ? '所有设备已同步'
+                  : `已同步 ${synced}/${props.devices.length} 台 · 离线设备上线后自动同步`}
+            </span>
           </div>
-          <input
-            className="num"
-            type="number"
-            min="1"
-            value={offline}
-            aria-label="离线判定（秒）"
-            onChange={event => setOffline(event.target.value)}
-          />{' '}
-          秒
-        </div>
-        <div className="gi">
-          <div className="l">
-            终端输出缓冲上限
-            <small>输出太快超过上限时会断开，避免页面卡死</small>
-          </div>
-          <input
-            className="num"
-            type="number"
-            min="1"
-            value={buffer}
-            aria-label="终端输出缓冲上限（MB）"
-            onChange={event => setBuffer(event.target.value)}
-          />{' '}
-          MB
-        </div>
-      </div>
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 14 }}>
-        <Button
-          variant="primary"
-          loading={applying}
-          onClick={apply}
-          disabled={!props.canWrite || props.config === undefined}
-        >
-          应用
-        </Button>
-        <Button
-          loading={reloading}
-          disabled={!props.canWrite}
-          onClick={() => {
-            setReloading(true)
-            props
-              .onReloadConfig()
-              .catch(() => undefined)
-              .finally(() => setReloading(false))
-          }}
-        >
-          {reloading ? null : <Icon name="refresh" />}
-          从配置文件重新载入
-        </Button>
-        <span className="muted small" style={{ marginLeft: 'auto' }}>
-          {props.config === undefined
-            ? '设置暂时无法读取'
-            : synced === props.devices.length
-              ? '所有设备已同步'
-              : `已同步 ${synced}/${props.devices.length} 台 · 离线设备上线后自动同步`}
-        </span>
-      </div>
-      <p className="muted small" style={{ marginTop: 18 }}>
-        监听地址和端口需要在服务器上修改，并重启 starhive。
-      </p>
-      {props.config === undefined ? (
-        <p className="muted small">
-          当前值：报到间隔与超时由服务端决定。设备报到后即可看到同步进度。
-        </p>
-      ) : (
-        <p className="muted small">
-          当前生效：报到间隔 {formatSeconds(props.config.params.heartbeatIntervalMs ?? 0)} · 缓冲上限{' '}
-          {formatMegabytes(props.config.params.maxWsBufferedBytes ?? 0)}
-        </p>
-      )}
+          <p className="muted small" style={{ marginTop: 18 }}>
+            监听地址和端口需要在服务器上修改，并重启 starhive。
+          </p>
+          {props.config === undefined ? (
+            <p className="muted small">
+              当前值：报到间隔与超时由服务端决定。设备报到后即可看到同步进度。
+            </p>
+          ) : (
+            <p className="muted small">
+              当前生效：报到间隔 {formatSeconds(props.config.params.heartbeatIntervalMs ?? 0)} · 缓冲上限{' '}
+              {formatMegabytes(props.config.params.maxWsBufferedBytes ?? 0)}
+            </p>
+          )}
+        </>
+      ) : null}
     </>
   )
 }

@@ -1,4 +1,11 @@
-import type { PairingEndpoint, UpdateRecord } from '@starhive/protocol'
+import {
+  DEFAULT_ENGINE_INSTALL_POLICY,
+  engineInstallPolicySchema,
+  type EngineInstallPolicy,
+  type PairingEndpoint,
+  type RenameDeviceResponse,
+  type UpdateRecord,
+} from '@starhive/protocol'
 import type { MeshUiHub, PeerRouter, ZeroHubWebController } from '@starhive/web-server'
 
 import type { BrokerDirectReleaseService } from '../releases/directReleaseService.js'
@@ -6,6 +13,7 @@ import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import { encodePairingToken } from '../workspace/pairing.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
+import { createZeroHubAgentOps } from './zeroHubAgentOps.js'
 
 export interface PairingAdvertiseInfo {
   endpoints: PairingEndpoint[]
@@ -30,6 +38,8 @@ export function createZeroHubWebController(
   params: CreateZeroHubWebControllerParams,
 ): ZeroHubWebController {
   const { workspace, agentConfig, directReleases, router, uiHub } = params
+  const agentOps =
+    agentConfig !== null ? createZeroHubAgentOps({ workspace, agentConfig, router }) : null
 
   return {
     getWorkspaceStatus() {
@@ -114,7 +124,64 @@ export function createZeroHubWebController(
       return { revoked: true, deviceId }
     },
 
-    ...(agentConfig !== null
+    async renameDevice(deviceId, name): Promise<RenameDeviceResponse> {
+      if (!workspace.isTrusted) {
+        throw new BrokerRequestError(
+          'UNAUTHORIZED',
+          '当前节点为非管理角色（untrusted），无权重命名工作区设备',
+        )
+      }
+      const existing = router.getSummary(deviceId)
+      if (existing === undefined) {
+        throw new BrokerRequestError('NOT_FOUND', `未找到目标设备：${deviceId}`)
+      }
+      const snap = workspace.store.getSnapshot()
+      const presence = snap.ns4[deviceId]?.data
+      const member = snap.ns1.members[deviceId]?.data
+      const systemHostname = presence?.hostname ?? member?.label ?? existing.hostname
+      const normalized = name === null ? null : name.trim()
+      const customName = normalized === null || normalized.length === 0 ? null : normalized
+      const prevMap = workspace.getConfig<Record<string, string>>('device.names') ?? {}
+      const nextMap: Record<string, string> = { ...prevMap }
+      if (customName === null) {
+        delete nextMap[deviceId]
+      } else {
+        nextMap[deviceId] = customName
+      }
+      await workspace.putConfig('device.names', nextMap)
+      const updated = router.getSummary(deviceId) ?? {
+        ...existing,
+        hostname: customName ?? systemHostname,
+      }
+      return {
+        device: updated,
+        systemHostname,
+        customName,
+      }
+    },
+
+    getDeviceEnginePolicy(deviceId): EngineInstallPolicy {
+      const map = workspace.getConfig<Record<string, unknown>>('engine.policies')
+      const parsed = engineInstallPolicySchema.safeParse(map?.[deviceId])
+      return parsed.success ? parsed.data : DEFAULT_ENGINE_INSTALL_POLICY
+    },
+
+    async setDeviceEnginePolicy(deviceId, policy) {
+      if (!workspace.isTrusted) {
+        throw new BrokerRequestError(
+          'UNAUTHORIZED',
+          '当前节点为非管理角色（untrusted），无权修改设备引擎安装策略',
+        )
+      }
+      if (router.getSummary(deviceId) === undefined) {
+        throw new BrokerRequestError('NOT_FOUND', `未找到目标设备：${deviceId}`)
+      }
+      const prevMap = workspace.getConfig<Record<string, EngineInstallPolicy>>('engine.policies') ?? {}
+      await workspace.putConfig('engine.policies', { ...prevMap, [deviceId]: policy })
+      return { policy }
+    },
+
+    ...(agentConfig !== null && agentOps !== null
       ? {
           getAgentConfig: () => agentConfig.getResponse(),
           putAgentConfig: body => agentConfig.put(body),
@@ -123,6 +190,14 @@ export function createZeroHubWebController(
           uploadAgentConfigSkillFile: (skillId, body) =>
             agentConfig.uploadSkillFile(skillId, body),
           syncAgentConfigSkillSource: sourceId => agentConfig.syncSkillSource(sourceId),
+          syncAgentConfigProviderModels: body => agentOps.syncAgentConfigProviderModels(body),
+          scanAgentConfigImport: deviceId => agentOps.scanAgentConfigImport(deviceId),
+          applyAgentConfigImport: body => agentOps.applyAgentConfigImport(body),
+          updateSystemEngineAll: body => agentOps.updateSystemEngineAll(body),
+          checkEngineUpdates: () => agentOps.checkEngineUpdates(),
+          updateEngineVersions: body => agentOps.updateEngineVersions(body),
+          getEngineAutoUpdateStatus: () => agentOps.getEngineAutoUpdateStatus(),
+          runEngineAutoUpdate: body => agentOps.runEngineAutoUpdate(body),
         }
       : {}),
 

@@ -447,6 +447,7 @@ export class WorkspaceRuntime {
   /** 将 NS1 成员表 + NS4 Presence + NS1 webAuth 投影为标准 `PeerDirectoryDocument`。 */
   toPeerDirectoryDocument(): PeerDirectoryDocument {
     const snap = this.store.getSnapshot()
+    const deviceNames = this.store.getConfigValue<Record<string, string>>('device.names')
     const nowMs = Date.now()
     const devices: PeerDirectoryEntry[] = []
 
@@ -456,9 +457,13 @@ export class WorkspaceRuntime {
       // 纯桌面/移动客户端不作为被拨号的计算节点出现在 PeerDirectory 列表。
       if (member.data.deviceKind === 'client') continue
       const presence = snap.ns4[deviceId]?.data
+      const customName = deviceNames?.[deviceId]
       devices.push({
         deviceId,
-        hostname: presence?.hostname ?? member.data.label,
+        hostname:
+          typeof customName === 'string' && customName.trim().length > 0
+            ? customName.trim()
+            : (presence?.hostname ?? member.data.label),
         os: presence?.os ?? 'linux',
         arch: presence?.arch ?? 'x64',
         version: presence?.version ?? '0.0.0',
@@ -507,6 +512,7 @@ export class WorkspaceRuntime {
   async putConfig(key: string, value: unknown): Promise<void> {
     const { delta } = this.store.putConfig(key, value)
     this.emitStateChanged(delta, null)
+    if (key === 'device.names') this.emitDirectoryChanged()
     await this.syncEngine.broadcastLocalDelta(delta)
   }
 

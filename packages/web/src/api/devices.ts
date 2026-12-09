@@ -1,10 +1,6 @@
 import {
   artifactListResponseSchema,
-  artifactUploadResponseSchema,
   autoUpdateSetResponseSchema,
-  configReloadResponseSchema,
-  configResponseSchema,
-  createJoinTokenResponseSchema,
   createSessionResponseSchema,
   deviceListResponseSchema,
   execResponseSchema,
@@ -23,11 +19,7 @@ import {
   updateListResponseSchema,
   updateResponseSchema,
   type ArtifactInfo,
-  type ArtifactUploadRequest,
   type AutoUpdateSetResponse,
-  type ConfigResponse,
-  type CreateJoinTokenRequest,
-  type CreateJoinTokenResponse,
   type DeviceSummary,
   type ExecRequest,
   type GitHubReleasesResponse,
@@ -45,7 +37,7 @@ import {
 } from '@starhive/protocol'
 
 import { isApiError, type ApiRequestFn } from './transport'
-import type { BrokerConfigParams, GatewayInfoResponse } from './types'
+import type { GatewayInfoResponse } from './types'
 
 /** 认证、设备管理、会话/命令执行、配置与版本更新 REST 域客户端。 */
 export class DevicesApi {
@@ -163,18 +155,6 @@ export class DevicesApi {
     }
   }
 
-  getConfig(): Promise<ConfigResponse> {
-    return this.request('GET', '/api/config', configResponseSchema)
-  }
-
-  updateConfig(params: BrokerConfigParams): Promise<ConfigResponse> {
-    return this.request('PUT', '/api/config', configResponseSchema, { params })
-  }
-
-  reloadConfig(): Promise<ConfigResponse> {
-    return this.request('POST', '/api/config/reload', configReloadResponseSchema)
-  }
-
   listUpdates(query: { target?: string; status?: string; limit?: number } = {}): Promise<{
     updates: UpdateRecord[]
   }> {
@@ -192,10 +172,6 @@ export class DevicesApi {
 
   listArtifacts(): Promise<{ artifacts: ArtifactInfo[] }> {
     return this.request('GET', '/api/artifacts', artifactListResponseSchema)
-  }
-
-  uploadArtifact(body: ArtifactUploadRequest): Promise<{ artifact: ArtifactInfo }> {
-    return this.request('POST', '/api/artifacts', artifactUploadResponseSchema, body)
   }
 
   /** GitHub Release 同步状态、Changelog 列表与自动更新开关；旧后端 404 时返回 undefined。 */
@@ -221,15 +197,5 @@ export class DevicesApi {
       target,
       enabled,
     })
-  }
-
-  createJoinToken(options?: CreateJoinTokenRequest | number): Promise<CreateJoinTokenResponse> {
-    const body =
-      options === undefined
-        ? {}
-        : typeof options === 'number'
-          ? { ttlMs: options }
-          : options
-    return this.request('POST', '/api/join-tokens', createJoinTokenResponseSchema, body)
   }
 }

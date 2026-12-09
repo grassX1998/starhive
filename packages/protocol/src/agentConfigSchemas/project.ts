@@ -178,7 +178,7 @@ export function projectEffectiveAgentConfigWithoutV3(
   return { ...rest, model }
 }
 
-/** 未协商 agentConfig.v3 的 Web PUT：从磁盘保留 providers / engineAuth / engineVersions / opencode 及 pricing。 */
+/** 未协商 agentConfig.v3 的 Web PUT：从磁盘保留 providers / engineAuth / engineVersions / opencode、pricing 及 engineAuth:* 设备覆盖。 */
 export function preserveAgentConfigV3OnLegacyPut(
   incoming: AgentConfig,
   stored: AgentConfig,
@@ -214,7 +214,17 @@ export function preserveAgentConfigV3OnLegacyPut(
     }
     next = { ...next, model: { ...next.model, models: updatedCatalog } }
   }
-  return next
+  // 保留磁盘上按设备的 engineAuth:* 认证覆盖，避免旧客户端 GET→PUT 静默清空。
+  const mergedOverrides: AgentConfig['deviceOverrides'] = { ...next.deviceOverrides }
+  for (const [deviceId, storedMap] of Object.entries(stored.deviceOverrides)) {
+    const preserved = Object.entries(storedMap).filter(([key]) => key.startsWith('engineAuth:'))
+    if (preserved.length === 0) continue
+    mergedOverrides[deviceId] = {
+      ...(mergedOverrides[deviceId] ?? {}),
+      ...Object.fromEntries(preserved),
+    }
+  }
+  return { ...next, deviceOverrides: mergedOverrides }
 }
 
 /** 未协商 agentConfig.v4 的 Web GET：剥离 builtinSkills、engineAutoUpdate、instructions.byEngine.agy 与 builtinSkill:* 设备覆盖。 */

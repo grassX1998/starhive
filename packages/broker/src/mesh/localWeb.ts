@@ -223,6 +223,12 @@ export class LocalWebService implements WebConfigController {
                 : undefined,
           }
         : {}),
+      ...(options.workspace != null
+        ? {
+            getCustomDeviceName: (deviceId: string) =>
+              options.workspace?.getConfig<Record<string, string>>('device.names')?.[deviceId],
+          }
+        : {}),
     })
     routerRef = this.router
 

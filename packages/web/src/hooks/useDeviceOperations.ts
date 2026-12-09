@@ -2,7 +2,6 @@ import type { RenameDeviceResponse, SessionInfo, SessionKind, UpdateRecord } fro
 import { useCallback, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 
 import { isApiError, type ApiClient } from '../api/client'
-import type { BrokerConfigParams } from '../api/types'
 import type { TerminalRuntime } from '../components/project/terminalTab'
 import { ConnectionError } from '../conn/types'
 import type { UiConnection } from '../conn/UiConnection'
@@ -13,7 +12,6 @@ import {
   sessionKindMissingText,
 } from '../copy'
 import { humanError } from '../lib/errors'
-import { fileToBase64, fileToText } from '../lib/fileEncoding'
 import type { Action, AppState, ExecRun } from '../state/appState'
 import { readWorkspace, writeActive, writeCwd } from '../state/persistence'
 import { normalizeProjectPath, parseProjectKey, projectForCwd } from '../state/projects'
@@ -202,7 +200,7 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
         target === undefined &&
         !wsRef.current.devices.some(device => device.status === 'online')
       ) {
-        dispatch({ type: 'modal', modal: { type: 'add-device' } })
+        dispatch({ type: 'modal', modal: { type: 'prefs', pane: 'workspace' } })
         return
       }
       dispatch({ type: 'modal', modal: { type: 'new-session', deviceId: target } })
@@ -408,51 +406,6 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
     [api, dispatch, showToast],
   )
 
-  const applyConfig = useCallback(
-    async (configParams: BrokerConfigParams): Promise<void> => {
-      try {
-        const config = await api.updateConfig(configParams)
-        dispatch({ type: 'config', config })
-        showToast('设置已应用')
-      } catch (error) {
-        showToast(humanError(error))
-        throw error
-      }
-    },
-    [api, dispatch, showToast],
-  )
-
-  const reloadConfig = useCallback(async (): Promise<void> => {
-    try {
-      const config = await api.reloadConfig()
-      dispatch({ type: 'config', config })
-      showToast('已从配置文件重新载入')
-    } catch (error) {
-      showToast(humanError(error))
-      throw error
-    }
-  }, [api, dispatch, showToast])
-
-  const uploadArtifact = useCallback(
-    async (files: { tgz: File; manifest: File; signature: File }): Promise<void> => {
-      try {
-        const result = await api.uploadArtifact({
-          tgzBase64: await fileToBase64(files.tgz),
-          manifestBase64: await fileToBase64(files.manifest),
-          signature: await fileToText(files.signature),
-        })
-        dispatch({ type: 'artifact', artifact: result.artifact })
-        showToast(
-          `已上传 ${result.artifact.kind === 'gateway' ? 'starhive 服务' : '设备端'} ${result.artifact.version}`,
-        )
-      } catch (error) {
-        showToast(humanError(error))
-        throw error
-      }
-    },
-    [api, dispatch, showToast],
-  )
-
   const addProject = useCallback(
     (deviceId: string, path: string): void => {
       const device = wsRef.current.devices.find(item => item.deviceId === deviceId)
@@ -577,9 +530,6 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
     gatewayUpdate,
     runExec,
     killExec,
-    applyConfig,
-    reloadConfig,
-    uploadArtifact,
     addProject,
     performRemoveProject,
     openSessionAnywhere,

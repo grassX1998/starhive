@@ -133,32 +133,16 @@ describe('设备更新', () => {
     expect(screen.getByRole('button', { name: '刷新页面' })).toBeInTheDocument()
   })
 
-  it('已上传的版本对运行环境和启动器用人话标签，且不提供更新操作', async () => {
-    const artifacts = [
-      makeArtifact({
-        name: '@starhive/runtime',
-        kind: 'runtime',
-        version: 'node-v22.22.0-linux-x64',
-      }),
-      makeArtifact({ name: '@starhive/launcher', kind: 'launcher', version: '0.1.1' }),
-    ]
-    const api = createFakeApi({ devices: [makeDevice()], artifacts })
+  it('Zero-Hub 模式下隐藏已退役的手动制品上传区域，仅保留 GitHub Releases 直连更新', async () => {
+    const api = createFakeApi({ devices: [makeDevice()] })
     const { sockets } = renderApp(api)
     await waitForMain()
     await subscribe(sockets, [makeDevice()])
 
     const dialog = await openUpdatesPane()
-    const runtimeRow = (await within(dialog).findByText(/运行环境 Node v22\.22\.0/)).closest('.gi')
-    expect(runtimeRow).not.toBeNull()
-    expect(
-      within(runtimeRow as HTMLElement).queryByRole('button', { name: '更新' }),
-    ).not.toBeInTheDocument()
-
-    const launcherRow = within(dialog).getByText('启动器 0.1.1').closest('.gi')
-    expect(launcherRow).not.toBeNull()
-    expect(
-      within(launcherRow as HTMLElement).queryByRole('button', { name: '更新' }),
-    ).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('group', { name: '上传新版本' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByText('已上传的版本')).not.toBeInTheDocument()
+    expect(within(dialog).getByText(/更新日志（GitHub Releases）/)).toBeInTheDocument()
   })
 
   it('同一核心版本的不同后缀直接信任服务端 updateAvailable', async () => {
@@ -206,69 +190,6 @@ describe('设备更新', () => {
         name: `更新到 ${version}`,
       }),
     ).toBeInTheDocument()
-  })
-
-  it('上传区多选三个文件，自动识别并显示摘要后上传', async () => {
-    const api = createFakeApi({ devices: [makeDevice()] })
-    const { sockets } = renderApp(api)
-    await waitForMain()
-    await subscribe(sockets, [makeDevice()])
-    const dialog = await openUpdatesPane()
-    const input = dialog.querySelector<HTMLInputElement>('input[type="file"]')
-    expect(input).not.toBeNull()
-    expect(input).toHaveAttribute('multiple')
-    expect(input).toHaveAttribute('accept', '.tgz,.json,.sig')
-
-    const version = '0.1.0-3b14e756.dirty.cab9cf41-v2'
-    fireEvent.change(input as HTMLInputElement, {
-      target: {
-        files: [
-          new File(['tgz'], `starhive-broker-${version}.tgz`, { type: 'application/gzip' }),
-          new File(['{}'], `starhive-broker-${version}.manifest.json`, {
-            type: 'application/json',
-          }),
-          new File(['sig'], `starhive-broker-${version}.manifest.sig`, { type: 'text/plain' }),
-        ],
-      },
-    })
-
-    expect(
-      within(dialog).getByText(`设备端 ${version} · 3 个文件已就绪`),
-    ).toBeInTheDocument()
-    expect(within(dialog).getByText('三个文件齐全，可以上传')).toBeInTheDocument()
-
-    fireEvent.click(within(dialog).getByRole('button', { name: '上传' }))
-    await waitFor(() => expect(api.uploadArtifact).toHaveBeenCalledTimes(1))
-    expect(await within(dialog).findByText('签名有效，已保存')).toBeInTheDocument()
-  })
-
-  it('拖放文件同样可识别，并提示还缺哪些文件', async () => {
-    const api = createFakeApi({ devices: [makeDevice()] })
-    const { sockets } = renderApp(api)
-    await waitForMain()
-    await subscribe(sockets, [makeDevice()])
-    const dialog = await openUpdatesPane()
-    const dropZone = within(dialog).getByRole('group', { name: '上传新版本' })
-    const version = '0.1.0-3b14e756.dirty.cab9cf41-v2'
-    const tgz = new File(['tgz'], `starhive-broker-${version}.tgz`, { type: 'application/gzip' })
-    const manifest = new File(['{}'], `starhive-broker-${version}.manifest.json`, {
-      type: 'application/json',
-    })
-    const signature = new File(['sig'], `starhive-broker-${version}.manifest.sig`, {
-      type: 'text/plain',
-    })
-
-    fireEvent.drop(dropZone, { dataTransfer: { files: [tgz] } })
-    expect(
-      within(dialog).getByText(`设备端 ${version} · 1 个文件已就绪`),
-    ).toBeInTheDocument()
-    expect(within(dialog).getByText('还缺清单、签名')).toBeInTheDocument()
-
-    fireEvent.drop(dropZone, { dataTransfer: { files: [manifest, signature] } })
-    expect(
-      within(dialog).getByText(`设备端 ${version} · 3 个文件已就绪`),
-    ).toBeInTheDocument()
-    expect(within(dialog).getByText('三个文件齐全，可以上传')).toBeInTheDocument()
   })
 
   it('断线重连 resume 回填历史更新记录时，不重复弹出历史 toast，只提示新完成的更新', async () => {

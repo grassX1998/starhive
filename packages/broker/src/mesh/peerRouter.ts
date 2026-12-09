@@ -67,6 +67,7 @@ export interface MeshPeerRouterOptions {
     currentVersion: string,
     summary?: DeviceSummary,
   ) => UpdateAvailable | undefined
+  getCustomDeviceName?: (deviceId: string) => string | undefined
 }
 
 /**
@@ -85,6 +86,7 @@ export class MeshPeerRouter implements PeerRouter {
     currentVersion: string,
     summary?: DeviceSummary,
   ) => UpdateAvailable | undefined
+  private readonly getCustomDeviceName?: (deviceId: string) => string | undefined
   private readonly localSession: PeerSession
   private readonly localGen = 1
   private readonly activeExecs = new Map<string, Set<string>>()
@@ -97,6 +99,7 @@ export class MeshPeerRouter implements PeerRouter {
     this.pool = options.pool
     this.callbacks = options.callbacks
     this.getUpdateAvailable = options.getUpdateAvailable
+    this.getCustomDeviceName = options.getCustomDeviceName
 
     this.localSession = this.runtime.createSession({
       peerDeviceId: this.selfDeviceId,
@@ -154,13 +157,18 @@ export class MeshPeerRouter implements PeerRouter {
   }
 
   enrichSummary(summary: DeviceSummary): DeviceSummary {
-    const updateAvailable = this.getUpdateAvailable?.(summary.deviceId, summary.version, summary)
+    const customName = this.getCustomDeviceName?.(summary.deviceId)
+    const named =
+      customName !== undefined && customName.trim().length > 0 && summary.hostname !== customName.trim()
+        ? { ...summary, hostname: customName.trim() }
+        : summary
+    const updateAvailable = this.getUpdateAvailable?.(named.deviceId, named.version, named)
     if (updateAvailable === undefined) {
-      if (summary.updateAvailable === undefined) return summary
-      const { updateAvailable: _ignored, ...rest } = summary
+      if (named.updateAvailable === undefined) return named
+      const { updateAvailable: _ignored, ...rest } = named
       return rest
     }
-    return { ...summary, updateAvailable }
+    return { ...named, updateAvailable }
   }
 
   getSummary(deviceId: string): DeviceSummary | undefined {

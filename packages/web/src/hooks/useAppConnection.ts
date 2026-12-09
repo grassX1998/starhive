@@ -201,7 +201,6 @@ export function useAppConnection(params: UseAppConnectionParams) {
       })
       .catch(() => undefined)
     void api.listArtifacts().then(result => dispatch({ type: 'artifacts', artifacts: result.artifacts })).catch(() => undefined)
-    void api.getConfig().then(config => dispatch({ type: 'config', config })).catch(() => undefined)
   }, [api, dispatch])
 
   const handleUnauthorized = useCallback(() => {

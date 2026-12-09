@@ -46,6 +46,8 @@ import {
   releaseSourceUpdateRequestSchema,
   releaseSourceUpdateResponseSchema,
   removeDeviceResponseSchema,
+  renameDeviceRequestSchema,
+  renameDeviceResponseSchema,
   updateListResponseSchema,
   updateResponseSchema,
   workspaceApproveJoinRequestSchema,
@@ -69,6 +71,7 @@ import {
 } from '../http/helpers.js'
 import type { PeerRouter, WorkspaceRuntimeInfo, ZeroHubWebController } from '../types.js'
 import type { MeshUiHub } from '../ui/hub.js'
+import { handleAgentConfigExtraRoutes } from './agentConfigExtras.js'
 
 /**
  * Skill 附件上传的专属请求体预算：只放宽这一条路由，不改全站 1 MiB 默认上限。
@@ -220,15 +223,25 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       return true
     }
 
-    // 2. Zero-Hub 模式下的设备移除（映射为 Workspace 成员吊销）
-    const deleteDeviceMatch = /^\/api\/devices\/([^/]+)$/.exec(pathname)
-    if (deleteDeviceMatch !== null && method === 'DELETE') {
-      const deviceId = decodeURIComponent(deleteDeviceMatch[1] as string)
-      assertCanRevokeTarget(workspaceInfo, controller, deviceId)
-      await controller.revokeWorkspaceMember(deviceId, 'removed_from_web')
-      uiHub.disconnectByDeviceId(deviceId, 'device_revoked')
-      sendJson(req, res, 200, removeDeviceResponseSchema.parse({ removed: true }))
-      return true
+    // 2. Zero-Hub 模式下的设备移除与重命名（映射为 Workspace 成员吊销与设备别名）
+    const deviceItemMatch = /^\/api\/devices\/([^/]+)$/.exec(pathname)
+    if (deviceItemMatch !== null) {
+      const deviceId = decodeURIComponent(deviceItemMatch[1] as string)
+      if (method === 'DELETE') {
+        assertCanRevokeTarget(workspaceInfo, controller, deviceId)
+        await controller.revokeWorkspaceMember(deviceId, 'removed_from_web')
+        uiHub.disconnectByDeviceId(deviceId, 'device_revoked')
+        sendJson(req, res, 200, removeDeviceResponseSchema.parse({ removed: true }))
+        return true
+      }
+      if (method === 'PATCH' && controller.renameDevice !== undefined) {
+        assertCanWrite(workspaceInfo, '重命名设备')
+        const body = parsePayload(renameDeviceRequestSchema, await readJsonBody(req))
+        const renamed = await controller.renameDevice(deviceId, body.name)
+        uiHub.deviceStatus(renamed.device)
+        sendJson(req, res, 200, renameDeviceResponseSchema.parse(renamed))
+        return true
+      }
     }
 
     // 3. Zero-Hub AgentConfig & Encrypted Secrets（NS2 CRDT）
@@ -376,6 +389,10 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       const synced = await controller.syncAgentConfigSkillSource(sourceId)
       if (synced.changed) uiHub.agentConfigChanged(synced.rev)
       sendJson(req, res, 200, agentConfigSkillSourceSyncResponseSchema.parse(synced))
+      return true
+    }
+
+    if (await handleAgentConfigExtraRoutes(ctx)) {
       return true
     }
 
