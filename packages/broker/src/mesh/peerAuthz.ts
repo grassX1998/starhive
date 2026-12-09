@@ -21,6 +21,8 @@ const ADMIN_ONLY_OPS = new Set<string>([
   'scm.accountDelete',
   'engines.ensure',
   'engines.updateSystem',
+  'sudo.exec',
+  'sudo.audit',
 ])
 
 /**
@@ -35,6 +37,7 @@ const UNTRUSTED_READONLY_ON_PRIVILEGED_OPS = new Set<string>([
   'tailnet.policy.validate',
   'tailnet.policy.simulate',
   'session.list',
+  'sudo.status',
 ])
 
 /**

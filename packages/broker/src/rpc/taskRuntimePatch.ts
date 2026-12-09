@@ -1,9 +1,11 @@
 import type { ChatMeta } from '../chat/log.js'
 import type { ScmManager } from '../scm/manager.js'
 import type { TaskBridgeServer } from '../scm/taskBridge.js'
+import type { SudoBridgeServer } from '../sudo/bridge.js'
 
 /**
- * 为 Task 会话解析精准的运行时环境变量与受限桥接 CLI PATH：
+ * 为 Agent 会话解析精准的运行时环境变量与受限桥接 CLI PATH：
+ * - 所有会话（含普通 session 与 task）：注入 `starhive-sudo` 受限桥接 CLI 与会话 Token；
  * - `git-remote`（且绑定 SCM）：`STARHIVE_TASK_DELIVERY_MODE=pr`、`STARHIVE_TASK_SCM_BOUND=1`，按项目策略开启 `STARHIVE_TASK_DELIVERY_PROMPT=1`；
  * - `git-remote`（已配置远端但未绑定 SCM 账号）：`STARHIVE_TASK_DELIVERY_MODE=pr`、`STARHIVE_TASK_SCM_BOUND=0`、`STARHIVE_TASK_DELIVERY_PROMPT=0`，不误导为纯本地无远端；
  * - `git-local`（无远端）：`STARHIVE_TASK_DELIVERY_MODE=local-merge`，关闭 PR 弹窗并仍提供 `starhive-task status`；
@@ -12,21 +14,43 @@ import type { TaskBridgeServer } from '../scm/taskBridge.js'
 export function createTaskRuntimePatchResolver(deps: {
   scm: ScmManager | null
   taskBridge: TaskBridgeServer | null
+  sudoBridge?: SudoBridgeServer | null
 }): (meta: ChatMeta) => Promise<{ env: Record<string, string>; extraPathDirs?: string[] } | null> {
   return async meta => {
-    if (meta.kind !== 'task') return null
+    const sudoCtx =
+      deps.sudoBridge !== null && deps.sudoBridge !== undefined
+        ? await deps.sudoBridge
+            .issueForChat(meta.chatId, meta.parentTask !== undefined)
+            .catch(() => null)
+        : null
+    const baseEnv: Record<string, string> =
+      sudoCtx !== null
+        ? {
+            STARHIVE_SUDO_BRIDGE_SOCKET: sudoCtx.socketPath,
+            STARHIVE_SUDO_BRIDGE_TOKEN: sudoCtx.token,
+          }
+        : {}
+    const basePathDirs: string[] = sudoCtx !== null ? [sudoCtx.binDir] : []
+
+    if (meta.kind !== 'task') {
+      if (sudoCtx === null) return null
+      return { env: baseEnv, extraPathDirs: basePathDirs }
+    }
     const wsMode = meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace')
-    const vcsKind = meta.workspace?.vcsKind ?? (meta.worktree !== undefined ? 'git-remote' : 'non-git')
+    const vcsKind =
+      meta.workspace?.vcsKind ?? (meta.worktree !== undefined ? 'git-remote' : 'non-git')
 
     if (wsMode !== 'worktree' || meta.worktree === undefined) {
       return {
         env: {
+          ...baseEnv,
           STARHIVE_TASK_MODE: '1',
           STARHIVE_TASK_WORKSPACE_MODE: wsMode,
           STARHIVE_TASK_VCS: vcsKind,
           STARHIVE_TASK_DELIVERY_MODE: 'none',
           STARHIVE_TASK_DELIVERY_PROMPT: '0',
         },
+        ...(basePathDirs.length > 0 ? { extraPathDirs: basePathDirs } : {}),
       }
     }
 
@@ -54,9 +78,11 @@ export function createTaskRuntimePatchResolver(deps: {
 
     const bridgeCtx =
       deps.taskBridge !== null ? await deps.taskBridge.issueForChat(meta.chatId) : null
+    const extraPathDirs = [...basePathDirs, ...(bridgeCtx !== null ? [bridgeCtx.binDir] : [])]
 
     return {
       env: {
+        ...baseEnv,
         STARHIVE_TASK_MODE: '1',
         STARHIVE_TASK_WORKSPACE_MODE: 'worktree',
         STARHIVE_TASK_VCS: hasRemote ? 'git-remote' : vcsKind,
@@ -72,7 +98,7 @@ export function createTaskRuntimePatchResolver(deps: {
             }
           : {}),
       },
-      ...(bridgeCtx !== null ? { extraPathDirs: [bridgeCtx.binDir] } : {}),
+      ...(extraPathDirs.length > 0 ? { extraPathDirs } : {}),
     }
   }
 }

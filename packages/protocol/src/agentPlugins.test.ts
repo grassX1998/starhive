@@ -11,6 +11,8 @@ import {
   MANAGED_AGENT_PLUGINS,
   STARHIVE_AGENT_CRON_CONFIG_SKILL,
   STARHIVE_AGENT_CRON_CONFIG_SKILL_ID,
+  STARHIVE_SUDO_OPS_SKILL,
+  STARHIVE_SUDO_OPS_SKILL_ID,
   STARHIVE_NODE_GOVERNANCE_SKILL,
   STARHIVE_NODE_GOVERNANCE_SKILL_ID,
   STARHIVE_PLAN_SKILL,
@@ -164,6 +166,7 @@ describe('systemSkills pluginized rendering', () => {
       STARHIVE_TAILNET_OPS_SKILL,
       STARHIVE_NODE_GOVERNANCE_SKILL,
       STARHIVE_AGENT_CRON_CONFIG_SKILL,
+      STARHIVE_SUDO_OPS_SKILL,
     ]
     for (const skill of onDemandSkills) {
       expect(getSystemSkill(skill.id)).toBe(skill)
@@ -188,6 +191,7 @@ describe('systemSkills pluginized rendering', () => {
       STARHIVE_TAILNET_OPS_SKILL_ID,
       STARHIVE_NODE_GOVERNANCE_SKILL_ID,
       STARHIVE_AGENT_CRON_CONFIG_SKILL_ID,
+      STARHIVE_SUDO_OPS_SKILL_ID,
     ]) {
       expect(fp.some(item => item.id === id)).toBe(true)
     }

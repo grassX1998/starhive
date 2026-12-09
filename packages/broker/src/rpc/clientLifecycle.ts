@@ -72,6 +72,7 @@ export function createDeviceRuntimeFromServices(input: {
     localUsage: input.localUsage,
     workspace: input.workspace,
     webController: input.webController,
+    sudoService: s.sudo?.sudoService ?? null,
   })
 }
 
@@ -212,6 +213,9 @@ export async function stopBrokerRuntime(ctx: StopBrokerRuntimeContext): Promise<
   s.taskMonitor?.stop()
   await s.taskBridge?.stop().catch(error => {
     logger.warn(`task bridge stop failed: ${(error as Error).message}`)
+  })
+  await s.sudo?.sudoBridge.close().catch(error => {
+    logger.warn(`sudo bridge close failed: ${(error as Error).message}`)
   })
   ctx.transport.clearReconnectTimer()
   ctx.heartbeat.clear()

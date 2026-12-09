@@ -20,6 +20,10 @@ export type ControlAction =
   | 'workspace.approve'
   | 'workspace.revoke'
   | 'workspace.exportMember'
+  | 'sudo.status'
+  | 'sudo.nodes'
+  | 'sudo.exec'
+  | 'sudo.audit'
 
 export interface ControlRequest {
   id: string

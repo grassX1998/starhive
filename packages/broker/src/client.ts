@@ -169,7 +169,7 @@ export class BrokerClient {
       getWorkspaceAgentConfig: () => this.zh?.workspaceAgentConfig ?? null,
       onAgentConfigChanged: rev => this.localWebService?.notifyAgentConfigChanged(rev),
       getMeshPeerPool: () => this.localWebService?.peerPool ?? this.subtaskPeerPool,
-      hostAgentRemote: { selfDeviceId: this.deviceId, getSelfHostname: () => cfg.hostname, getSelfSummary: () => this.buildLocalSummary(), getSelfRole: () => this.workspace?.getRoleOf(this.deviceId) ?? 'root', getPeerRole: id => this.workspace?.getRoleOf(id) ?? 'trusted', getPeerPool: () => this.localWebService?.peerPool ?? this.subtaskPeerPool, hasInboundPeer: id => runtimeRef?.hasInboundPeer(id) ?? false, isPeerRevoked: id => this.workspace?.isRevoked(id) ?? false },
+      getWorkspace: () => this.workspace, hostAgentRemote: { selfDeviceId: this.deviceId, getSelfHostname: () => cfg.hostname, getSelfSummary: () => this.buildLocalSummary(), getSelfRole: () => this.workspace?.getRoleOf(this.deviceId) ?? 'root', getPeerRole: id => this.workspace?.getRoleOf(id) ?? 'trusted', getPeerPool: () => this.localWebService?.peerPool ?? this.subtaskPeerPool, hasInboundPeer: id => runtimeRef?.hasInboundPeer(id) ?? false, isPeerRevoked: id => this.workspace?.isRevoked(id) ?? false },
       getWorkspaceBlob: sha => this.workspace?.store.blobs.get(sha),
       tmuxManaged: cfg.tmuxManaged,
       ca: cfg.ca,
@@ -510,7 +510,7 @@ export class BrokerClient {
       hasTailnetAdmin: this.tailnetPolicy !== null,
       workspace: this.workspace,
       webController: this.webController,
-      localWebService: this.localWebService,
+      localWebService: this.localWebService, sudoDispatcher: this.services.sudo?.sudoDispatcher ?? null,
     })
   }
 

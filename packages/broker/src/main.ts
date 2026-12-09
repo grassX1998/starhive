@@ -29,6 +29,7 @@ import { createBroker } from './index.js'
 import { createConsoleLogger, type Logger } from './log.js'
 import { sendControlCommand } from './mesh/controlSocket.js'
 import { atomicWriteFileSync } from './shared/atomicFs.js'
+import { runSudoCommand, runSudodCommand } from './cli/sudoCli.js'
 import { runNetFrontCommand } from './tailnet/netFrontCli.js'
 import { addTrustKeyFile } from './trust.js'
 import { loadPendingUpdateReceipt, markUpdateReceiptReported } from './update-receipt.js'
@@ -266,14 +267,12 @@ async function readTokenFromStdin(stream: NodeJS.ReadableStream): Promise<string
 
 /** CLI 入口；返回进程退出码。run 模式启动后由信号处理退出。 */
 export async function main(argv: string[], io: CliIo = {}): Promise<number> {
-  if (argv[0] === 'net-front') {
-    return runNetFrontCommand(argv)
-  }
+  if (argv[0] === 'net-front') return runNetFrontCommand(argv)
   const stdout = io.stdout ?? process.stdout
   const logger = io.logger ?? createConsoleLogger()
-  if (argv[0] === 'tls') {
-    return runTlsIssueCommand(argv, logger, stdout)
-  }
+  if (argv[0] === 'tls') return runTlsIssueCommand(argv, logger, stdout)
+  if (argv[0] === 'sudod') return runSudodCommand(argv, logger)
+  if (argv[0] === 'sudo') return runSudoCommand(argv, logger, stdout)
 
   let command: CliCommand
   try {

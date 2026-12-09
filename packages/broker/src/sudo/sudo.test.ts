@@ -1,0 +1,360 @@
+import { execFile } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { assertPeerRequestAuthorized } from '../mesh/peerAuthz.js'
+import {
+  createSudoClusterDispatcher,
+  evaluateSudoPolicy,
+  renderSudodLaunchdPlist,
+  renderSudodSystemdUnit,
+  runSudoSetup,
+  saveSudoPolicy,
+  startSudodServer,
+  SudoBridgeServer,
+  SudoService,
+  type SudodServerHandle,
+} from './index.js'
+
+const execFileAsync = promisify(execFile)
+
+describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
+  const dirs: string[] = []
+  const servers: SudodServerHandle[] = []
+  const bridges: SudoBridgeServer[] = []
+
+  const makeTempRoot = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-sudo-test-'))
+    dirs.push(dir)
+    return dir
+  }
+
+  afterEach(async () => {
+    while (bridges.length > 0) {
+      await bridges.pop()?.close()
+    }
+    while (servers.length > 0) {
+      await servers.pop()?.close()
+    }
+    while (dirs.length > 0) {
+      rmSync(dirs.pop()!, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    {
+      name: '默认关闭时拒绝本机与远程',
+      policy: { enabled: false, allowRemote: true },
+      req: { argv: ['id'] },
+      isRemote: false,
+      expected: false,
+    },
+    {
+      name: 'allowRemote=false 时放行本机、拒绝远程',
+      policy: { enabled: true, allowRemote: false },
+      req: { argv: ['id'] },
+      isRemote: true,
+      expected: false,
+    },
+    {
+      name: 'allowRemote=false 时本机放行',
+      policy: { enabled: true, allowRemote: false },
+      req: { argv: ['id'] },
+      isRemote: false,
+      expected: true,
+    },
+    {
+      name: '白名单放行匹配命令',
+      policy: { enabled: true, allowRemote: true, allowedCommands: ['systemctl', 'id'] },
+      req: { argv: ['/usr/bin/id', '-u'] },
+      isRemote: true,
+      expected: true,
+    },
+    {
+      name: '白名单拒绝未授权命令',
+      policy: { enabled: true, allowRemote: true, allowedCommands: ['systemctl'] },
+      req: { argv: ['rm', '-rf', '/tmp/x'] },
+      isRemote: false,
+      expected: false,
+    },
+    {
+      name: '白名单开启时拒绝 --shell',
+      policy: { enabled: true, allowRemote: true, allowedCommands: ['id'] },
+      req: { shell: 'id' },
+      isRemote: false,
+      expected: false,
+    },
+    {
+      name: '拒绝模式命中正则',
+      policy: { enabled: true, allowRemote: true, deniedPatterns: ['/rm\\s+-rf\\s+\\//'] },
+      req: { shell: 'rm -rf /' },
+      isRemote: false,
+      expected: false,
+    },
+  ])('evaluateSudoPolicy: $name', ({ policy, req, isRemote, expected }) => {
+    const root = makeTempRoot()
+    const res = evaluateSudoPolicy(policy, req, isRemote, root)
+    expect(res.allowed).toBe(expected)
+  })
+
+  it('rejects accessing <brokerRoot>/state directory via sudo', () => {
+    const root = makeTempRoot()
+    const secretPath = join(root, 'state', 'workspace', 'root.key')
+    const res = evaluateSudoPolicy(
+      { enabled: true, allowRemote: true },
+      { argv: ['cat', secretPath] },
+      false,
+      root,
+    )
+    expect(res.allowed).toBe(false)
+    expect(res.reason).toContain('state')
+  })
+
+  it('executes via real UDS sudod, redacts secrets, and writes audit log', async () => {
+    const root = makeTempRoot()
+    const sockPath = join(root, 'sudod.sock')
+    const srv = await startSudodServer({ socketPath: sockPath })
+    servers.push(srv)
+
+    saveSudoPolicy(root, { enabled: true, allowRemote: true })
+    const service = new SudoService({
+      root,
+      socketPath: sockPath,
+      detectNoNewPrivs: () => true,
+      probeSudoNonInteractive: () => false,
+    })
+
+    const status = await service.getStatus()
+    expect(status.supported).toBe(true)
+    expect(status.enabled).toBe(true)
+    expect(status.backend).toBe('sudod')
+    expect(status.daemonConnected).toBe(true)
+    expect(status.noNewPrivilegesBlocked).toBe(true)
+
+    const result = await service.exec(
+      {
+        argv: [
+          process.execPath,
+          '-e',
+          'process.stdout.write("ok token=supersecret123 https://u:p@example.com")',
+        ],
+        reason: 'unit-test',
+      },
+      { deviceId: 'dev-trusted', role: 'trusted', isRemote: true },
+    )
+    expect(result.backend).toBe('sudod')
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout).toContain('token=***')
+    expect(result.stdout).toContain('https://***@example.com')
+    expect(result.stdout).not.toContain('supersecret123')
+
+    const audit = service.listAudit(5)
+    expect(audit.entries).toHaveLength(1)
+    expect(audit.entries[0]?.decision).toBe('allowed')
+    expect(audit.entries[0]?.source).toBe('remote')
+    expect(audit.entries[0]?.callerDeviceId).toBe('dev-trusted')
+    expect(audit.entries[0]?.backend).toBe('sudod')
+  })
+
+  it('falls back to sudo-n when sudod unavailable and diagnoses NoNewPrivileges', async () => {
+    const root = makeTempRoot()
+    saveSudoPolicy(root, { enabled: true, allowRemote: true })
+
+    const fallbackSvc = new SudoService({
+      root,
+      socketPath: join(root, 'missing.sock'),
+      detectNoNewPrivs: () => false,
+      probeSudoNonInteractive: () => true,
+      runSudoNonInteractive: async () => ({
+        exitCode: 0,
+        signal: null,
+        stdout: 'from-sudo-n',
+        stderr: '',
+        truncated: false,
+        durationMs: 5,
+      }),
+    })
+    const ok = await fallbackSvc.exec(
+      { argv: ['whoami'] },
+      { deviceId: 'self', role: 'root', isRemote: false },
+    )
+    expect(ok.backend).toBe('sudo-n')
+    expect(ok.stdout).toBe('from-sudo-n')
+
+    const blockedSvc = new SudoService({
+      root,
+      socketPath: join(root, 'missing.sock'),
+      detectNoNewPrivs: () => true,
+      probeSudoNonInteractive: () => true,
+    })
+    await expect(
+      blockedSvc.exec({ argv: ['whoami'] }, { deviceId: 'self', role: 'root', isRemote: false }),
+    ).rejects.toThrow(/NoNewPrivileges=true/)
+
+    const winSvc = new SudoService({ root, platform: 'win32' })
+    expect((await winSvc.getStatus()).supported).toBe(false)
+    await expect(
+      winSvc.exec({ argv: ['whoami'] }, { deviceId: 'self', role: 'root', isRemote: false }),
+    ).rejects.toThrow(/Windows/)
+  })
+
+  it('enforces role and subtask isolation across cluster dispatcher and starhive-sudo bridge CLI', async () => {
+    const root = makeTempRoot()
+    const sockPath = join(root, 'sudod.sock')
+    const srv = await startSudodServer({ socketPath: sockPath })
+    servers.push(srv)
+    saveSudoPolicy(root, { enabled: true, allowRemote: true })
+
+    const localService = new SudoService({ root, socketPath: sockPath })
+    const remoteCalls: Array<{ deviceId: string; op: string; body: unknown }> = []
+
+    let selfTrusted = true
+    const dispatcher = createSudoClusterDispatcher({
+      selfDeviceId: 'dev-root',
+      selfHostname: 'node-root',
+      sudoService: localService,
+      getSelfRole: () => (selfTrusted ? 'root' : 'untrusted'),
+      isSelfTrusted: () => selfTrusted,
+      listMembers: () => [
+        { deviceId: 'dev-root', hostname: 'node-root', role: 'root' },
+        { deviceId: 'dev-edge', hostname: 'edge-box', role: 'untrusted' },
+      ],
+      isPeerOnline: id => id === 'dev-edge',
+      requestPeer: async (deviceId, op, body) => {
+        remoteCalls.push({ deviceId, op, body })
+        return {
+          auditId: 'remote-audit-1',
+          exitCode: 0,
+          signal: null,
+          stdout: 'remote-ok\n',
+          stderr: '',
+          truncated: false,
+          durationMs: 12,
+          backend: 'sudod',
+        }
+      },
+    })
+
+    const bridge = new SudoBridgeServer({ root, dispatcher })
+    bridges.push(bridge)
+    const normalSession = await bridge.issueForChat('chat-main', false)
+    const subtaskSession = await bridge.issueForChat('chat-sub', true)
+    expect(normalSession).not.toBeNull()
+    expect(subtaskSession).not.toBeNull()
+
+    const cliBin = join(normalSession!.binDir, 'starhive-sudo')
+    const baseEnv = {
+      ...process.env,
+      STARHIVE_SUDO_BRIDGE_SOCKET: normalSession!.socketPath,
+      STARHIVE_SUDO_BRIDGE_TOKEN: normalSession!.token,
+    }
+
+    // 1. 通过真实 starhive-sudo CLI 远程调用（root 节点放行）
+    const remoteOut = await execFileAsync(
+      cliBin,
+      ['exec', '--node', 'edge-box', '--', 'echo', 'hi'],
+      { env: baseEnv },
+    )
+    expect(remoteOut.stdout).toBe('remote-ok\n')
+    expect(remoteCalls).toHaveLength(1)
+    expect(remoteCalls[0]?.deviceId).toBe('dev-edge')
+    expect(remoteCalls[0]?.op).toBe('sudo.exec')
+
+    // 2. Subtask 会话禁止远程 sudo.exec
+    await expect(
+      execFileAsync(cliBin, ['exec', '--node', 'edge-box', '--', 'echo', 'hi'], {
+        env: {
+          ...process.env,
+          STARHIVE_SUDO_BRIDGE_SOCKET: subtaskSession!.socketPath,
+          STARHIVE_SUDO_BRIDGE_TOKEN: subtaskSession!.token,
+        },
+      }),
+    ).rejects.toThrow(/Subtask/)
+
+    // 3. Untrusted 节点禁止远程 sudo.exec
+    selfTrusted = false
+    await expect(
+      execFileAsync(cliBin, ['exec', '--node', 'edge-box', '--', 'echo', 'hi'], { env: baseEnv }),
+    ).rejects.toThrow(/root\/trusted/)
+  })
+
+  it('blocks untrusted peers from sudo.exec and sudo.audit in peerAuthz while allowing trusted peers', () => {
+    const fakeWorkspace = {
+      isTrusted: true,
+      isTrustedRole: (id: string) => id === 'dev-root' || id === 'dev-trusted',
+    } as never
+
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: { t: 'req', id: '1', op: 'sudo.exec', body: { argv: ['id'] } },
+        peerDeviceId: 'dev-untrusted',
+        selfDeviceId: 'dev-root',
+        workspace: fakeWorkspace,
+      }),
+    ).toThrow(/非管理角色/)
+
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: { t: 'req', id: '2', op: 'sudo.audit', body: { limit: 10 } },
+        peerDeviceId: 'dev-untrusted',
+        selfDeviceId: 'dev-root',
+        workspace: fakeWorkspace,
+      }),
+    ).toThrow(/非管理角色/)
+
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: { t: 'req', id: '3', op: 'sudo.status', body: {} },
+        peerDeviceId: 'dev-untrusted',
+        selfDeviceId: 'dev-root',
+        workspace: fakeWorkspace,
+      }),
+    ).not.toThrow()
+
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: { t: 'req', id: '4', op: 'sudo.exec', body: { argv: ['id'] } },
+        peerDeviceId: 'dev-trusted',
+        selfDeviceId: 'dev-root',
+        workspace: fakeWorkspace,
+      }),
+    ).not.toThrow()
+  })
+
+  it('renders sudod templates and supports dryRun setup', () => {
+    const unit = renderSudodSystemdUnit({
+      nodePath: '/usr/bin/node',
+      entryPath: '/opt/starhive/main.mjs',
+      socketPath: '/run/starhive-sudod/sudod.sock',
+      allowedUid: 1000,
+      allowedGid: 1000,
+    })
+    expect(unit).toContain('ExecStart=/usr/bin/node /opt/starhive/main.mjs sudod')
+    expect(unit).toContain('--uid 1000 --gid 1000')
+
+    const plist = renderSudodLaunchdPlist({
+      nodePath: '/usr/local/bin/node',
+      entryPath: '/opt/starhive/main.mjs',
+      socketPath: '/var/run/starhive-sudod.sock',
+      allowedUid: 501,
+      allowedGid: 20,
+    })
+    expect(plist).toContain('com.starhive.sudod')
+    expect(plist).toContain('<string>sudod</string>')
+
+    const root = makeTempRoot()
+    const dry = runSudoSetup({
+      root,
+      entryPath: '/opt/starhive/main.mjs',
+      dryRun: true,
+      localOnly: true,
+    })
+    expect(dry.dryRun).toBe(true)
+    expect(dry.backend).toBe('sudod')
+    expect(dry.actions.length).toBeGreaterThan(0)
+  })
+})

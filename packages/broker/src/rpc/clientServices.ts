@@ -56,6 +56,7 @@ import {
 } from '../scm/deliveryAutopilot.js'
 import { createTaskBridgeServer, type TaskBridgeServer } from '../scm/taskBridge.js'
 import { createTaskMonitor, type TaskMonitor } from '../scm/taskMonitor.js'
+import { createBrokerSudoBundle, type BrokerSudoBundle } from '../sudo/wireBroker.js'
 import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import { createTmuxManager, type TmuxManager } from '../tmux.js'
 import { createUpdater, type Updater } from '../updater.js'
@@ -95,6 +96,7 @@ export interface BrokerServices {
   taskBridge: TaskBridgeServer | null
   hostAgent: HostAgentManager | null
   cron: CronScheduler | null
+  sudo: BrokerSudoBundle | null
 }
 
 export interface CreateBrokerServicesParams {
@@ -112,6 +114,7 @@ export interface CreateBrokerServicesParams {
   getWorkspaceAgentConfig?: () => import('../agentConfig/workspaceSync.js').WorkspaceAgentConfigService | null
   onAgentConfigChanged?: (rev: number) => void
   getMeshPeerPool?: () => MeshSubtaskPeerPool | null
+  getWorkspace?: () => import('../workspace/runtime.js').WorkspaceRuntime | null
   hostAgentRemote?: HostRemoteBridgeOptions
   /** Zero-Hub：优先从本机 WorkspaceBlobStore 读取内容寻址 blob，脱离 Hub blobGet。 */
   getWorkspaceBlob?: (sha256: string) => Buffer | undefined
@@ -454,6 +457,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           logger,
         })
   taskMonitorRef = taskMonitor
+  const sudo: BrokerSudoBundle | null = root === null ? null : createBrokerSudoBundle({ root, selfDeviceId: credentials.deviceId, selfHostname: params.hostname ?? credentials.deviceId, getWorkspaceView: () => { const ws = params.getWorkspace?.() ?? null; return ws === null ? { selfRole: 'root', isTrusted: true, members: [] } : { selfRole: ws.getRoleOf(credentials.deviceId), isTrusted: ws.isTrusted, members: ws.listMembers().map(m => ({ deviceId: m.deviceId, hostname: m.label || m.deviceId, role: m.role })) } }, getPeerPool: () => params.getMeshPeerPool?.() ?? null, logger })
   let subtaskIpcRef: SubtaskIpcServer | null = null
   let clusterTransportRef: ClusterTransport | null = null
   const mcpNodePath = options.chat?.nodePath ?? process.execPath
@@ -556,14 +560,11 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
               }
             : {}),
           worktreesDir: join(root, 'worktrees'),
-          resolveTaskRuntimePatch: createTaskRuntimePatchResolver({ scm, taskBridge }),
+          resolveTaskRuntimePatch: createTaskRuntimePatchResolver({ scm, taskBridge, sudoBridge: sudo?.sudoBridge ?? null }),
           ...(deliveryAutopilot !== null
             ? { onChatInterrupt: chatId => deliveryAutopilot.onUserInterrupt(chatId) }
             : {}),
-          onChatClosed: chatId => {
-            taskBridge?.revokeForChat(chatId)
-            subtaskIpcRef?.revokeToken(chatId)
-          },
+          onChatClosed: chatId => { taskBridge?.revokeForChat(chatId); subtaskIpcRef?.revokeToken(chatId); sudo?.sudoBridge.revokeForChat(chatId) },
           ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
             ? { brokerVersion: version }
             : {}),
@@ -639,6 +640,6 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
 
   return {
     tmux, exec, terminal, fs, git, updater, engines, systemEngines, engineLogin, authProbe,
-    usage, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, taskBridge, hostAgent, cron,
+    usage, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, taskBridge, hostAgent, cron, sudo,
   }
 }

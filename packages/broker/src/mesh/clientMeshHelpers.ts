@@ -2,6 +2,7 @@ import { join } from 'node:path'
 
 import {
   DEFAULT_PEER_PORT,
+  sudoExecRequestSchema,
   toAnnouncedFeatures,
   type BrokerFeature,
   type DeviceSummary,
@@ -22,6 +23,7 @@ import {
   type PeerAutoUpdateTransport,
 } from '../releases/index.js'
 import type { BrokerClientOptions } from '../rpc/clientTypes.js'
+import type { SudoBridgeDispatcher } from '../sudo/bridge.js'
 import type { Updater } from '../updater.js'
 import { detectTailnet } from '../tailnet.js'
 import {
@@ -340,8 +342,39 @@ export async function dispatchBrokerControlAction(
     workspace: WorkspaceRuntime | null
     webController: WebConfigController | null
     localWebService: LocalWebService | null
+    sudoDispatcher?: SudoBridgeDispatcher | null
   },
 ): Promise<unknown> {
+  if (action.startsWith('sudo.')) {
+    const dispatcher = ctx.sudoDispatcher
+    if (dispatcher === null || dispatcher === undefined) {
+      throw new Error('sudo service is not initialized on this node')
+    }
+    const targetNode =
+      typeof params.targetNode === 'string' && params.targetNode.trim().length > 0
+        ? params.targetNode.trim()
+        : undefined
+    if (action === 'sudo.status') return dispatcher.getStatus(targetNode)
+    if (action === 'sudo.nodes') return { nodes: await dispatcher.listNodes() }
+    if (action === 'sudo.audit') {
+      const limit = typeof params.limit === 'number' ? params.limit : undefined
+      return dispatcher.audit({
+        ...(targetNode !== undefined ? { targetNode } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        isSubtask: false,
+      })
+    }
+    if (action === 'sudo.exec') {
+      const checked = sudoExecRequestSchema.safeParse(params.request)
+      if (!checked.success) {
+        throw new Error(checked.error.issues[0]?.message ?? 'invalid sudo.exec request')
+      }
+      return dispatcher.exec(checked.data, {
+        ...(targetNode !== undefined ? { targetNode } : {}),
+        isSubtask: false,
+      })
+    }
+  }
   if (action === 'peer.status') {
     return {
       deviceId: ctx.deviceId,

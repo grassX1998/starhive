@@ -614,7 +614,7 @@ export async function applyTaskRuntimePatch(
   resolver: ChatManagerOptions['resolveTaskRuntimePatch'],
   logger: Logger,
 ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable } | null> {
-  if (resolved === null || 'unavailable' in resolved || meta.kind !== 'task' || resolver === undefined) {
+  if (resolved === null || 'unavailable' in resolved || resolver === undefined) {
     return resolved
   }
   const patch = await resolver(meta).catch(error => {

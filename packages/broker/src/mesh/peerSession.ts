@@ -43,6 +43,7 @@ import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
 import type { BrokerTailnetPolicyService } from '../tailnet/index.js'
+import type { SudoService } from '../sudo/service.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import type { TmuxManager } from '../tmux.js'
@@ -97,6 +98,7 @@ export interface DeviceRuntimeDeps {
   tailnetPolicy?: BrokerTailnetPolicyService | null
   workspace?: WorkspaceRuntime | null
   workspaceAgentConfig?: WorkspaceAgentConfigService | null
+  sudoService?: SudoService | null
 }
 
 /**
@@ -212,18 +214,24 @@ export class PeerSession {
       workspace: this.runtime.deps.workspace ?? null,
     })
 
-    // mesh.v1 专属 RPC：本地项目、本地用量查询、本地 Web 开关、Tailnet 能力化策略管理。
+    // mesh.v1 专属 RPC：本地项目、本地用量查询、本地 Web 开关、Tailnet 能力化策略管理、受控 sudo。
     if (isMeshRpcOp(frame.op, true)) {
+      const ws = this.runtime.deps.workspace ?? null
+      const peerRole =
+        ws !== null ? ws.getRoleOf(this.peerDeviceId) : this.isLocal ? 'root' : 'trusted'
       return dispatchMeshRequest(frame, {
         negotiated: this.negotiated,
         projects: this.runtime.deps.projects,
         localUsage: this.runtime.deps.localUsage,
         webController: this.runtime.deps.webController ?? null,
         peerDeviceId: this.peerDeviceId,
+        peerRole,
+        isRemote: !this.isLocal,
         tailnetPolicy: this.runtime.deps.tailnetPolicy ?? null,
-        workspace: this.runtime.deps.workspace ?? null,
+        workspace: ws,
         workspaceAgentConfig: this.runtime.deps.workspaceAgentConfig ?? null,
         updater: this.runtime.deps.updater,
+        sudoService: this.runtime.deps.sudoService ?? null,
       })
     }
 

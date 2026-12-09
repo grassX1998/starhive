@@ -19,6 +19,13 @@ import {
   projectsListResponseSchema,
 } from './mesh.js'
 import {
+  sudoAuditRequestSchema,
+  sudoAuditResponseSchema,
+  sudoExecRequestSchema,
+  sudoExecResponseSchema,
+  sudoStatusResponseSchema,
+} from './sudo.js'
+import {
   tailnetPolicyPublishRequestSchema,
   tailnetPolicyPublishResponseSchema,
   tailnetPolicyRollbackRequestSchema,
@@ -143,5 +150,23 @@ export const brokerMeshOps = {
     direction: 'gateway->broker',
     body: agentConfigFetchSkillBlobBodySchema,
     response: chunkedDataResponseSchema,
+  },
+  'sudo.status': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: emptyObjectSchema,
+    response: sudoStatusResponseSchema,
+  },
+  'sudo.exec': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: sudoExecRequestSchema,
+    response: sudoExecResponseSchema,
+  },
+  'sudo.audit': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: sudoAuditRequestSchema,
+    response: sudoAuditResponseSchema,
   },
 } as const
