@@ -128,7 +128,7 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
       ...(patterns.length > 0 ? { worktreeInclude: patterns } : {}),
       ...(trimmedSetup !== '' ? { setupCommand: trimmedSetup } : {}),
       ...(!isGitRepo ? { defaultTaskMode } : {}),
-      ciMonitorEnabled: isGitRepo && detected.remotes.length > 0 ? ciMonitorEnabled : false,
+      ciMonitorEnabled: isGitRepo && detected.remotes.length > 0 ? ciMonitorEnabled : true,
       deliveryDefaults: {
         deliveryPromptEnabled,
         defaultMergeMethod,

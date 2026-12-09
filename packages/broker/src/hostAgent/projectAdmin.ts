@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, isAbsolute, join, relative, resolve } from 'node:path'
 
-import type { HostAgentStateBoard } from '@starhive/protocol'
+import type { HostAgentStateBoard, ProjectVcsKind } from '@starhive/protocol'
+import { deriveProjectDeliveryMode, type ProjectDeliveryMode } from './taskBridgeHelpers.js'
 
 import type { GitManager } from '../git/runner.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
@@ -67,6 +68,12 @@ export interface ManagedProjectDetail {
   name: string
   addedAt?: string
   isGitRepo: boolean
+  vcsKind?: ProjectVcsKind
+  hasRemotes?: boolean
+  remoteProvider?: 'github' | 'gitlab'
+  remoteRepo?: string
+  scmBound?: boolean
+  deliveryMode?: ProjectDeliveryMode
   activeTasks: number
   blockedDecisions: number
   pendingProposals: number
@@ -356,13 +363,24 @@ export async function listManagedProjectDetails(deps: {
   const results: ManagedProjectDetail[] = []
   for (const projectPath of orderedPaths) {
     const stats = overviewByPath.get(projectPath)
-    const isGitRepo = await detectIsGitRepo(deps.git, projectPath)
+    const vcsKind = stats?.vcsKind
+    const isGitRepo =
+      vcsKind !== undefined
+        ? vcsKind !== 'non-git'
+        : await detectIsGitRepo(deps.git, projectPath)
     const addedAt = addedAtByPath.get(projectPath)
+    const deliveryMode =
+      vcsKind !== undefined ? deriveProjectDeliveryMode(vcsKind, stats?.scmBound) : undefined
     results.push({
       path: projectPath,
       name: extractProjectDisplayName(deps.store, projectPath),
       ...(addedAt !== undefined ? { addedAt } : {}),
       isGitRepo,
+      ...(vcsKind !== undefined ? { vcsKind, hasRemotes: vcsKind === 'git-remote' } : {}),
+      ...(stats?.remoteProvider !== undefined ? { remoteProvider: stats.remoteProvider } : {}),
+      ...(stats?.remoteRepo !== undefined ? { remoteRepo: stats.remoteRepo } : {}),
+      ...(stats?.scmBound !== undefined ? { scmBound: stats.scmBound } : {}),
+      ...(deliveryMode !== undefined ? { deliveryMode } : {}),
       activeTasks: stats?.activeTasks ?? 0,
       blockedDecisions: stats?.blockedDecisions ?? 0,
       pendingProposals: stats?.pendingProposals ?? 0,

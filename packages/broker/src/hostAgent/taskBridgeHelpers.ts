@@ -1,12 +1,16 @@
 import type {
   ChatApprovalDecision,
+  HostAgentPendingDecision,
   HostAgentScope,
+  ProjectVcsKind,
   TaskLocalMergeStrategy,
 } from '@starhive/protocol'
 
-import type { ChatMeta } from '../chat/log.js'
+import { patchChatMeta, readChatMeta, withChatMetaLock, type ChatMeta } from '../chat/log.js'
+import type { ReconstructedChat } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'
-import { normalizeProjectPath } from './storeHelpers.js'
+import type { ScmManager } from '../scm/manager.js'
+import { normalizeProjectPath, safeSliceChars } from './storeHelpers.js'
 
 export function taskProjectOf(meta: ChatMeta): string {
   return normalizeProjectPath(meta.projectPath ?? meta.cwd)
@@ -107,13 +111,170 @@ export function formatDecisionAnswers(
   return formatted
 }
 
+export interface LiveProjectVcsStatus {
+  vcsKind: ProjectVcsKind
+  remoteProvider?: 'github' | 'gitlab'
+  remoteRepo?: string
+  scmBound: boolean
+  defaultBranch?: string
+}
+
+/** 实时探测托管项目的 VCS 形态、主远端仓库与 SCM 账号绑定状态（无过期缓存）。 */
+export async function inspectProjectVcsStatus(
+  projectPath: string,
+  git: GitManager | undefined,
+  scm: ScmManager | null | undefined,
+): Promise<LiveProjectVcsStatus | null> {
+  if (git?.inspectDirectory === undefined) return null
+  const inspected = await git.inspectDirectory(projectPath).catch(() => null)
+  if (inspected === null) return null
+  const primaryRemote =
+    inspected.remotes.find(item => item.name === 'origin') ?? inspected.remotes[0]
+  const scmBound =
+    inspected.hasRemotes && scm !== null && scm !== undefined
+      ? await scm.isProjectScmBound(projectPath).catch(() => false)
+      : false
+  return {
+    vcsKind: inspected.vcsKind,
+    ...(primaryRemote?.provider !== undefined ? { remoteProvider: primaryRemote.provider } : {}),
+    ...(primaryRemote?.ownerRepo !== undefined ? { remoteRepo: primaryRemote.ownerRepo } : {}),
+    scmBound,
+    ...(inspected.defaultBranch !== undefined ? { defaultBranch: inspected.defaultBranch } : {}),
+  }
+}
+
+export async function inspectProjectsVcsMap(
+  projectPaths: readonly string[],
+  git: GitManager | undefined,
+  scm: ScmManager | null | undefined,
+): Promise<Map<string, LiveProjectVcsStatus>> {
+  const result = new Map<string, LiveProjectVcsStatus>()
+  if (git?.inspectDirectory === undefined || projectPaths.length === 0) return result
+  await Promise.all(
+    projectPaths.map(async proj => {
+      const status = await inspectProjectVcsStatus(proj, git, scm)
+      if (status !== null) result.set(proj, status)
+    }),
+  )
+  return result
+}
+
+export type ProjectDeliveryMode = 'pr' | 'pr-unbound' | 'local-merge' | 'none'
+
+export function deriveProjectDeliveryMode(
+  vcsKind: ProjectVcsKind | undefined,
+  scmBound: boolean | undefined,
+  workspaceMode?: string,
+): ProjectDeliveryMode {
+  if (workspaceMode !== undefined && workspaceMode !== 'worktree') return 'none'
+  if (vcsKind === 'git-remote') return scmBound === true ? 'pr' : 'pr-unbound'
+  if (vcsKind === 'git-local') return 'local-merge'
+  return 'none'
+}
+
+export function collectTaskPendingDecisions(
+  meta: ChatMeta,
+  proj: string,
+  state: ReconstructedChat | null,
+): {
+  taskDecisions: HostAgentPendingDecision[]
+  blockedKind?: 'question' | 'approval'
+  blockedSummary?: string
+} {
+  let blockedKind: 'question' | 'approval' | undefined
+  let blockedSummary: string | undefined
+  const taskDecisions: HostAgentPendingDecision[] = []
+  if (state === null) return { taskDecisions }
+  for (const [reqId, q] of state.questions) {
+    const firstQ = q.questions[0]
+    const summary = firstQ?.question ?? '等待回答提问'
+    const options = firstQ?.options.map(o => o.label)
+    const questionOptions = firstQ?.options.map(o => ({ label: o.label, value: o.value }))
+    if (blockedKind === undefined) {
+      blockedKind = 'question'
+      blockedSummary = summary.slice(0, 500)
+    }
+    taskDecisions.push({
+      chatId: meta.chatId,
+      taskTitle: safeSliceChars(meta.title ?? meta.chatId, 200),
+      projectPath: proj,
+      ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
+      kind: 'question',
+      requestId: reqId,
+      summary: summary.slice(0, 2000),
+      ...(options !== undefined && options.length > 0 ? { options: options.slice(0, 16) } : {}),
+      ...(firstQ?.key !== undefined ? { questionKey: firstQ.key } : {}),
+      ...(questionOptions !== undefined && questionOptions.length > 0
+        ? { questionOptions: questionOptions.slice(0, 16) }
+        : {}),
+      ...(firstQ?.allowOther !== undefined ? { allowOther: firstQ.allowOther } : {}),
+      ...(q.questions.length > 1 ? { multiQuestion: true } : {}),
+      ...(q.questions.length > 0 ? { questions: q.questions.slice(0, 4) } : {}),
+      createdAt: meta.updatedAt,
+    })
+  }
+  for (const [reqId, ap] of state.pending) {
+    const summary = `${ap.tool}: ${ap.summary ?? '等待审批'}`
+    if (blockedKind === undefined) {
+      blockedKind = 'approval'
+      blockedSummary = summary.slice(0, 500)
+    }
+    taskDecisions.push({
+      chatId: meta.chatId,
+      taskTitle: safeSliceChars(meta.title ?? meta.chatId, 200),
+      projectPath: proj,
+      ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
+      kind: 'approval',
+      requestId: reqId,
+      summary: summary.slice(0, 2000),
+      options: [...ap.choices],
+      approvalKind: ap.kind,
+      tool: ap.tool,
+      ...(ap.command !== undefined ? { command: ap.command.slice(0, 4000) } : {}),
+      ...(ap.target !== undefined ? { target: ap.target } : {}),
+      choices: [...ap.choices],
+      createdAt: meta.updatedAt,
+    })
+  }
+  return {
+    taskDecisions,
+    ...(blockedKind !== undefined ? { blockedKind } : {}),
+    ...(blockedSummary !== undefined ? { blockedSummary } : {}),
+  }
+}
+
+/** 当纯本地项目升级为远端仓库后，自动将既有活跃 Worktree Task 的元信息升级为 git-remote。 */
+export async function upgradeLocalTaskToRemoteIfNeeded(
+  brokerRoot: string,
+  chatId: string,
+  nowIso: string,
+): Promise<boolean> {
+  let upgraded = false
+  await withChatMetaLock(brokerRoot, chatId, async () => {
+    const latest = await readChatMeta(brokerRoot, chatId)
+    if (latest?.workspace?.vcsKind !== 'git-local') return
+    const {
+      autoMergeLocal: _autoMergeLocal,
+      autoMergeLocalStrategy: _autoMergeLocalStrategy,
+      ...restWs
+    } = latest.workspace
+    await patchChatMeta(brokerRoot, chatId, {
+      workspace: { ...restWs, vcsKind: 'git-remote' },
+      updatedAt: nowIso,
+    })
+    upgraded = true
+  }).catch(() => undefined)
+  return upgraded
+}
+
 export function evaluateEventTurnLocalMergeGate(input: {
   meta: ChatMeta
   origin: 'user' | 'event'
   requestedStrategy?: TaskLocalMergeStrategy
   ownerCheck?: { allowed: boolean; reason?: string }
+  liveVcsKind?: ProjectVcsKind
 }): LocalMergeGateResult {
-  const { meta, origin, requestedStrategy, ownerCheck } = input
+  const { meta, origin, requestedStrategy, ownerCheck, liveVcsKind } = input
   if (origin !== 'event') {
     return requestedStrategy !== undefined
       ? { allowed: true, strategy: requestedStrategy }
@@ -131,14 +292,15 @@ export function evaluateEventTurnLocalMergeGate(input: {
       reason: '权限拒绝：后台事件 Turn 仅允许自动合并隔离 Git Worktree Task',
     }
   }
-  if (meta.workspace?.vcsKind !== 'git-local') {
+  const effectiveVcsKind = liveVcsKind ?? meta.workspace?.vcsKind
+  if (effectiveVcsKind !== 'git-local') {
     return {
       allowed: false,
       reason:
         '权限拒绝：后台事件 Turn 仅允许对纯本地 Git 仓库（vcsKind=git-local）任务执行本地自动合并；含远端仓库的任务请走 PR 交付闭环',
     }
   }
-  if (meta.workspace.autoMergeLocal !== true) {
+  if (meta.workspace?.autoMergeLocal !== true) {
     return {
       allowed: false,
       reason:

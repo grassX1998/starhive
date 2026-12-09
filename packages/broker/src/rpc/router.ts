@@ -340,8 +340,11 @@ export async function dispatchBrokerRequest(
       return {}
     case 'scm.accountTest':
       return requireScm(ctx, frame.op).accountTest(frame.body.accountId)
-    case 'scm.projectGet':
-      return requireScm(ctx, frame.op).projectGet(frame.body.projectPath)
+    case 'scm.projectGet': {
+      const proj = await requireScm(ctx, frame.op).projectGet(frame.body.projectPath)
+      if (proj.detected.remotes.length > 0) ctx.taskMonitor?.triggerForRepo(frame.body.projectPath)
+      return proj
+    }
     case 'scm.projectPut': {
       const saved = await requireScm(ctx, frame.op).projectPut(frame.body.projectPath, frame.body.config)
       ctx.taskMonitor?.triggerForRepo(frame.body.projectPath)

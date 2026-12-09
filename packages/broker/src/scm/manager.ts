@@ -152,11 +152,12 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
   }> {
     const git = requireGit()
     const detected = await git.remoteInfo({ root: rootPath })
-    let config = await store.getProjectConfig(rootPath)
+    const hasRemotes = detected.remotes.length > 0
+    let config = await store.getProjectConfig(rootPath, { hasRemotes })
     if (config === null && git.resolveMainRepoRoot !== undefined) {
       const mainRoot = await git.resolveMainRepoRoot(rootPath).catch(() => null)
       if (mainRoot !== null && mainRoot !== rootPath) {
-        config = await store.getProjectConfig(mainRoot)
+        config = await store.getProjectConfig(mainRoot, { hasRemotes })
       }
     }
     return { config, detected }
@@ -208,9 +209,9 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
 
   async function projectGet(projectPath: string): Promise<ScmProjectGetResponse> {
     const git = deps.getGit()
-    const saved = await store.getProjectConfig(projectPath)
     if (git !== undefined && git.inspectDirectory !== undefined) {
       const inspected = await git.inspectDirectory(projectPath)
+      const saved = await store.getProjectConfig(projectPath, { hasRemotes: inspected.hasRemotes })
       const detected: GitRemoteInfoResponse = {
         remotes: inspected.remotes,
         ...(inspected.defaultBranch !== undefined ? { defaultBranch: inspected.defaultBranch } : {}),
@@ -236,26 +237,26 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     } catch {
       isGitRepo = false
     }
+    const hasRemotes = isGitRepo && detected.remotes.length > 0
+    const saved = await store.getProjectConfig(projectPath, { hasRemotes })
     const fallbackRemote = pickRemote(detected)?.name ?? 'origin'
     const config: ProjectScmConfig = saved ?? {
       remoteName: fallbackRemote,
       ...(detected.defaultBranch !== undefined ? { defaultBranch: detected.defaultBranch } : {}),
-      ciMonitorEnabled: isGitRepo && detected.remotes.length > 0,
+      ciMonitorEnabled: hasRemotes,
     }
     return {
       detected,
       config,
-      vcsKind: !isGitRepo ? 'non-git' : detected.remotes.length > 0 ? 'git-remote' : 'git-local',
+      vcsKind: !isGitRepo ? 'non-git' : hasRemotes ? 'git-remote' : 'git-local',
       isGitRepo,
     }
   }
 
-  async function projectPut(
-    projectPath: string,
-    config: ProjectScmConfig,
-  ): Promise<ScmProjectPutResponse> {
-    const saved = await store.putProjectConfig(projectPath, config)
-    return { config: saved }
+  async function projectPut(projectPath: string, config: ProjectScmConfig): Promise<ScmProjectPutResponse> {
+    const git = deps.getGit()
+    const hasRemotes = git !== undefined ? await git.remoteInfo({ root: projectPath }).then(i => i.remotes.length > 0).catch(() => false) : undefined
+    return { config: await store.putProjectConfig(projectPath, config, hasRemotes !== undefined ? { hasRemotes } : undefined) }
   }
 
   async function resolveGitAuth(

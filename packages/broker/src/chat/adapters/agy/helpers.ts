@@ -271,6 +271,10 @@ export function composeAgyInstructions(
       parts.push(
         `当前为 Starhive 纯本地 Git Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，无远端仓库；请完成本地提交与验证，由用户或控制面本地合并交付，切勿执行 push 或创建 PR）。`,
       )
+    } else if (taskEnv.STARHIVE_TASK_SCM_BOUND === '0') {
+      parts.push(
+        `当前为 Starhive Task Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，已检测到远端仓库但尚未在 Starhive 绑定对应 SCM 账号/令牌；请勿按纯本地无远端仓库处理，在「设置 → 远端仓库」绑定账号后即可使用 \`starhive-task\` 推送/建 PR 与自动合并）。`,
+      )
     } else {
       const promptFlag = taskEnv.STARHIVE_TASK_DELIVERY_PROMPT === '1' ? '开启' : '关闭'
       parts.push(

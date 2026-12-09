@@ -1,20 +1,28 @@
-import type {
-  BrokerEvtBody,
-  BrokerFeature,
-  BrokerRequestFrame,
-  HostAgentGetResponse,
-  HostAgentStateBoard,
-  TaskDeliveryState,
-  TaskRemoteStatus,
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+
+import {
+  projectHostAgentStateBoardWithoutV2,
+  type BrokerEvtBody,
+  type BrokerFeature,
+  type BrokerRequestFrame,
+  type HostAgentGetResponse,
+  type HostAgentStateBoard,
+  type TaskDeliveryState,
+  type TaskRemoteStatus,
 } from '@starhive/protocol'
 import { describe, expect, it, vi } from 'vitest'
 
-import { appendChatEvents, ensureChatDir, writeChatMeta } from '../chat/log.js'
+import { appendChatEvents, ensureChatDir, readChatMeta, writeChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
+import type { GitManager } from '../git/runner.js'
 import { dispatchBrokerRequest, type BrokerDispatchContext } from '../rpc/router.js'
+import type { ScmManager } from '../scm/manager.js'
 import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
 import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { HostAgentManager } from './manager.js'
+import { renderLayer2LiveStateBoard } from './stateProjection.js'
+import { HostTaskBridge } from './taskBridge.js'
 import { useTempRoots } from './testFixtures.js'
 
 const makeTempRoot = useTempRoots('starhive-host-board-')
@@ -392,5 +400,136 @@ describe('HostAgent state board: subagents/bg tasks, autoMerge/prDraft, no-PR CI
     })
 
     manager.stop()
+  })
+
+  it('refreshes project remote status in state board, upgrades existing git-local task, and prevents autoMergeLocal on remote repos', async () => {
+    const root = makeTempRoot()
+    const proj = join(root, 'repo-switch')
+    mkdirSync(proj, { recursive: true })
+    await writeChatMeta(root, {
+      chatId: 't-local-old',
+      engine: 'claude',
+      cwd: proj,
+      mode: 'default',
+      kind: 'task',
+      title: 'Existing local task',
+      projectPath: proj,
+      worktree: { path: proj, branch: 'task/old', baseBranch: 'main', managed: true },
+      workspace: {
+        mode: 'worktree',
+        rootPath: proj,
+        vcsKind: 'git-local',
+        autoMergeLocal: true,
+        autoMergeLocalStrategy: 'ff-only',
+      },
+      createdAt: '2026-12-09T01:00:00.000Z',
+      updatedAt: '2026-12-09T01:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+
+    let hasRemote = false
+    let scmBound = false
+    const triggeredRepos: string[] = []
+    const dispatchedBodies: Array<{ op: string; body: Record<string, unknown> }> = []
+    const mockGit = {
+      inspectDirectory: async (p: string) => ({
+        projectPath: p,
+        exists: true,
+        gitInstalled: true,
+        isGitRepo: true,
+        vcsKind: hasRemote ? ('git-remote' as const) : ('git-local' as const),
+        hasCommits: true,
+        hasRemotes: hasRemote,
+        remotes: hasRemote
+          ? [{ name: 'origin', url: 'https://github.com/org/switch.git', transport: 'https' as const, host: 'github.com', ownerRepo: 'org/switch', provider: 'github' as const }]
+          : [],
+        defaultBranch: 'main',
+      }),
+      branches: async () => ({ current: 'main', branches: [{ name: 'main', current: true }] }),
+    } as unknown as GitManager
+    const mockScm = {
+      isProjectScmBound: async () => scmBound,
+      projectGet: async () => ({
+        detected: { remotes: [] },
+        config: { remoteName: 'origin', defaultBranch: 'main', ciMonitorEnabled: true },
+      }),
+    } as unknown as ScmManager
+    const mockChat = {
+      dispatch: async (op: string, body: Record<string, unknown>) => {
+        dispatchedBodies.push({ op, body })
+        return { chatId: 't-new-remote', worktree: { branch: 'task/new' }, workspace: { mode: 'worktree' } }
+      },
+      invalidateChatSummary: vi.fn(),
+    } as unknown as ChatManager
+
+    const bridge = new HostTaskBridge({
+      brokerRoot: root,
+      getChat: () => mockChat,
+      getGit: () => mockGit,
+      getScm: () => mockScm,
+      onTriggerTaskMonitorRepo: repo => triggeredRepos.push(repo),
+      listManagedProjects: () => [proj],
+      proposals: { list: () => [] } as unknown as ConstructorParameters<typeof HostTaskBridge>[0]['proposals'],
+      countEnabledCrons: () => 0,
+    })
+
+    // 1) 纯本地阶段：状态板展示纯本地Git
+    const localBoard = await bridge.buildStateBoard({ kind: 'device' })
+    expect(localBoard.projectOverviews?.[0]?.vcsKind).toBe('git-local')
+    expect(renderLayer2LiveStateBoard({ board: localBoard, pendingProposals: [], crons: [] })).toContain('纯本地Git')
+
+    // 2) 运行期添加 GitHub remote 并绑定 SCM：状态板立即刷新，既有 git-local 任务自动升级并唤醒 monitor
+    hasRemote = true
+    scmBound = true
+    const remoteBoard = await bridge.buildStateBoard({ kind: 'device' })
+    expect(remoteBoard.projectOverviews?.[0]).toMatchObject({
+      vcsKind: 'git-remote',
+      remoteProvider: 'github',
+      remoteRepo: 'org/switch',
+      scmBound: true,
+    })
+    const v1Projected = projectHostAgentStateBoardWithoutV2(remoteBoard)
+    expect('vcsKind' in (v1Projected.projectOverviews?.[0] ?? {})).toBe(false)
+    expect('scmBound' in (v1Projected.projectOverviews?.[0] ?? {})).toBe(false)
+
+    expect(remoteBoard.activeTasks[0]?.vcsKind).toBe('git-remote')
+    expect(remoteBoard.activeTasks[0]?.autoMergeLocal).toBeUndefined()
+    const rendered = renderLayer2LiveStateBoard({ board: remoteBoard, pendingProposals: [], crons: [] })
+    expect(rendered).toContain('Git远端(github:org/switch, PR/CI自动合并可用)')
+
+    await new Promise(resolve => setTimeout(resolve, 30))
+    const upgradedMeta = await readChatMeta(root, 't-local-old')
+    expect(upgradedMeta?.workspace?.vcsKind).toBe('git-remote')
+    expect(upgradedMeta?.workspace?.autoMergeLocal).toBeUndefined()
+    expect(triggeredRepos).toContain(proj)
+
+    // 3) 即使 Host Agent 误传 autoMergeLocal=true，对已切换 GitHub 的项目也自动忽略并返回 PR 交付模式
+    const created = await bridge.createTask({
+      projectPath: proj,
+      title: 'New feature',
+      prompt: 'do work',
+      autoMergeLocal: true,
+      autoMergeLocalStrategy: 'ff-only',
+    })
+    expect(created).toMatchObject({
+      chatId: 't-new-remote',
+      vcsKind: 'git-remote',
+      deliveryMode: 'pr',
+      scmBound: true,
+      remoteRepo: 'org/switch',
+    })
+    const createCall = dispatchedBodies.find(c => c.op === 'task.create')
+    expect(createCall?.body.autoMergeLocal).toBeUndefined()
+
+    // 4) 后台事件 Turn 尝试本地自动合并被拒绝
+    const mergeDenied = await bridge.mergeTaskLocal({
+      chatId: 't-local-old',
+      scope: { kind: 'device' },
+      origin: 'event',
+    })
+    expect(mergeDenied).toMatchObject({ merged: false, reason: 'policy_denied' })
   })
 })

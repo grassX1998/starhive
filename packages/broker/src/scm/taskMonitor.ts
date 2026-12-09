@@ -7,7 +7,13 @@ import type {
   TaskRemoteStatus,
 } from '@starhive/protocol'
 
-import { listChatMetas, readChatMeta, type ChatMeta } from '../chat/log.js'
+import {
+  listChatMetas,
+  patchChatMeta,
+  readChatMeta,
+  withChatMetaLock,
+  type ChatMeta,
+} from '../chat/log.js'
 import type { RemoteMergeStatus } from '../chat/managerParts/types.js'
 import type { GitManager } from '../git/runner.js'
 import { silentLogger, type Logger } from '../log.js'
@@ -175,6 +181,26 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
             nextDueAt: nowMs + intervals.idleMs,
           })
           return null
+        }
+        if (meta.workspace?.vcsKind === 'git-local') {
+          let upgraded = false
+          await withChatMetaLock(deps.brokerRoot, meta.chatId, async () => {
+            const latest = await readChatMeta(deps.brokerRoot, meta.chatId)
+            if (latest?.workspace?.vcsKind !== 'git-local') return
+            const {
+              autoMergeLocal: _autoMergeLocal,
+              autoMergeLocalStrategy: _autoMergeLocalStrategy,
+              ...restWs
+            } = latest.workspace
+            await patchChatMeta(deps.brokerRoot, meta.chatId, {
+              workspace: { ...restWs, vcsKind: 'git-remote' },
+              updatedAt: now().toISOString(),
+            })
+            upgraded = true
+          }).catch(() => undefined)
+          if (upgraded) {
+            await deps.onRemoteStatusChanged?.(meta.chatId)
+          }
         }
         if (opts.respectConfigDisabled === true && ctx.config?.ciMonitorEnabled === false) {
           const nowMs = now().getTime()

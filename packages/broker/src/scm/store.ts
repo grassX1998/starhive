@@ -34,6 +34,22 @@ export interface ScmAccountWithSecret {
   token: string
 }
 
+interface StoredProjectScmConfig extends ProjectScmConfig {
+  /** 内部标记：用户是否在已检测到远端仓库时显式保存过 ciMonitorEnabled。 */
+  ciMonitorExplicit?: boolean
+}
+
+function stripStoredProjectConfig(
+  raw: StoredProjectScmConfig,
+  hasRemotes?: boolean,
+): ProjectScmConfig {
+  const { ciMonitorExplicit, ...rest } = raw
+  if (hasRemotes === true && rest.ciMonitorEnabled === false && ciMonitorExplicit !== true) {
+    return { ...rest, ciMonitorEnabled: true }
+  }
+  return rest
+}
+
 export interface ScmStore {
   listAccounts(): Promise<ScmAccountSummary[]>
   putAccount(input: ScmAccountPutBody): Promise<ScmAccountSummary>
@@ -41,8 +57,15 @@ export interface ScmStore {
   deleteAccount(accountId: string): Promise<void>
   getAccountWithSecret(accountId: string): Promise<ScmAccountWithSecret | null>
   findAccountByHost(host: string, provider?: ScmProvider): Promise<ScmAccountWithSecret | null>
-  getProjectConfig(projectPath: string): Promise<ProjectScmConfig | null>
-  putProjectConfig(projectPath: string, config: ProjectScmConfig): Promise<ProjectScmConfig>
+  getProjectConfig(
+    projectPath: string,
+    opts?: { hasRemotes?: boolean },
+  ): Promise<ProjectScmConfig | null>
+  putProjectConfig(
+    projectPath: string,
+    config: ProjectScmConfig,
+    opts?: { hasRemotes?: boolean },
+  ): Promise<ProjectScmConfig>
 }
 
 export function formatTokenHint(token: string | undefined): string | undefined {
@@ -264,51 +287,66 @@ export function createScmStore(root: string, now: () => Date = () => new Date())
     })
   }
 
-  async function getProjectConfig(projectPath: string): Promise<ProjectScmConfig | null> {
+  async function getProjectConfig(
+    projectPath: string,
+    opts?: { hasRemotes?: boolean },
+  ): Promise<ProjectScmConfig | null> {
     const key = resolve(projectPath)
     return serialized(async () => {
-      const doc = await readJsonFile<{ projects?: Record<string, ProjectScmConfig> }>(
+      const doc = await readJsonFile<{ projects?: Record<string, StoredProjectScmConfig> }>(
         projectsFile,
         {},
       )
-      return doc.projects?.[key] ?? null
+      const raw = doc.projects?.[key]
+      return raw === undefined ? null : stripStoredProjectConfig(raw, opts?.hasRemotes)
     })
   }
 
   async function putProjectConfig(
     projectPath: string,
     config: ProjectScmConfig,
+    opts?: { hasRemotes?: boolean },
   ): Promise<ProjectScmConfig> {
     const key = resolve(projectPath)
     return serialized(async () => {
-      const doc = await readJsonFile<{ projects?: Record<string, ProjectScmConfig> }>(
+      const doc = await readJsonFile<{ projects?: Record<string, StoredProjectScmConfig> }>(
         projectsFile,
         {},
       )
-      const nextProjects: Record<string, ProjectScmConfig> = {
+      const existing = doc.projects?.[key]
+      const hasRemotes = opts?.hasRemotes
+      const ciMonitorExplicit =
+        hasRemotes === true ? true : hasRemotes === false ? (existing?.ciMonitorExplicit ?? false) : true
+      const ciMonitorEnabled =
+        hasRemotes === false && existing?.ciMonitorExplicit !== true
+          ? true
+          : config.ciMonitorEnabled
+      const stored: StoredProjectScmConfig = {
+        remoteName: config.remoteName,
+        ...(config.accountId !== undefined ? { accountId: config.accountId } : {}),
+        ...(config.preferHttpsWithToken !== undefined
+          ? { preferHttpsWithToken: config.preferHttpsWithToken }
+          : {}),
+        ...(config.defaultBranch !== undefined ? { defaultBranch: config.defaultBranch } : {}),
+        ...(config.worktreeInclude !== undefined
+          ? { worktreeInclude: config.worktreeInclude }
+          : {}),
+        ...(config.setupCommand !== undefined ? { setupCommand: config.setupCommand } : {}),
+        ...(config.defaultTaskMode !== undefined
+          ? { defaultTaskMode: config.defaultTaskMode }
+          : {}),
+        ciMonitorEnabled,
+        ciMonitorExplicit,
+        ...(config.deliveryDefaults !== undefined
+          ? { deliveryDefaults: config.deliveryDefaults }
+          : {}),
+      }
+      const nextProjects: Record<string, StoredProjectScmConfig> = {
         ...(doc.projects ?? {}),
-        [key]: {
-          remoteName: config.remoteName,
-          ...(config.accountId !== undefined ? { accountId: config.accountId } : {}),
-          ...(config.preferHttpsWithToken !== undefined
-            ? { preferHttpsWithToken: config.preferHttpsWithToken }
-            : {}),
-          ...(config.defaultBranch !== undefined ? { defaultBranch: config.defaultBranch } : {}),
-          ...(config.worktreeInclude !== undefined
-            ? { worktreeInclude: config.worktreeInclude }
-            : {}),
-          ...(config.setupCommand !== undefined ? { setupCommand: config.setupCommand } : {}),
-          ...(config.defaultTaskMode !== undefined
-            ? { defaultTaskMode: config.defaultTaskMode }
-            : {}),
-          ciMonitorEnabled: config.ciMonitorEnabled,
-          ...(config.deliveryDefaults !== undefined
-            ? { deliveryDefaults: config.deliveryDefaults }
-            : {}),
-        },
+        [key]: stored,
       }
       await writeAtomicPrivateJson(projectsFile, { projects: nextProjects })
-      return nextProjects[key]!
+      return stripStoredProjectConfig(stored, hasRemotes)
     })
   }
 
