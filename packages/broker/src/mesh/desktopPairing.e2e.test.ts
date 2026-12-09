@@ -342,13 +342,13 @@ describe('M2 Zero-Hub pairing over :8445 + ClientOnlyDesktopHost e2e', () => {
     expect(await unauthHttpsGet(peerListen.port, '/peer/info')).toBe(403)
     expect(await unauthWssStatus(peerListen.port, '/ws/peer')).toBe(403)
 
-    // DesktopHost must NOT allow password login to bypass memory-only desktopSecret
+    // DesktopHost (untrusted) rejects password login (403)
     const pwLoginRes = await fetch(`${desktopHost.origin}/api/login`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: desktopHost.origin },
       body: JSON.stringify({ token: 'root-admin-password-123' }),
     })
-    expect(pwLoginRes.status).toBe(401)
+    expect(pwLoginRes.status).toBe(403)
 
     // Verify client member is hidden from Root's dialable PeerDirectory but visible in listMembers()
     expect(
@@ -361,17 +361,13 @@ describe('M2 Zero-Hub pairing over :8445 + ClientOnlyDesktopHost e2e', () => {
     // Wait for DesktopHost's MtlsPeerPool to connect to Root PeerServer
     await waitUntil(() => peerServer.listConnectedPeers().includes(persistedIdentity!.deviceId), 6_000)
 
-    // DesktopHost sees Root device online via /api/devices
+    // Untrusted DesktopHost is blocked from Web management REST (/api/devices & PATCH -> 403),
+    // while underlying mTLS NS2 sync still converges custom device name
     const devListRes = await fetch(`${desktopHost.origin}/api/devices`, {
       headers: { cookie: desktopHeaders.cookie },
     })
-    expect(devListRes.status).toBe(200)
-    const devList = (await devListRes.json()) as { devices: DeviceSummary[] }
-    expect(devList.devices.some(d => d.deviceId === rootWs.deviceId && d.status === 'online')).toBe(
-      true,
-    )
+    expect(devListRes.status).toBe(403)
 
-    // Untrusted desktop client cannot rename devices (403); Root rename syncs via NS2 to DesktopHost
     const untrustedRenameRes = await fetch(
       `${desktopHost.origin}/api/devices/${encodeURIComponent(rootWs.deviceId)}`,
       {
@@ -387,14 +383,6 @@ describe('M2 Zero-Hub pairing over :8445 + ClientOnlyDesktopHost e2e', () => {
       () => desktopHost.getWorkspaceRuntime()?.getDeviceCustomName(rootWs.deviceId) === '主控节点 Alpha',
       5_000,
     )
-    const renamedListRes = await fetch(`${desktopHost.origin}/api/devices`, {
-      headers: { cookie: desktopHeaders.cookie },
-    })
-    expect(renamedListRes.status).toBe(200)
-    const renamedList = (await renamedListRes.json()) as { devices: DeviceSummary[] }
-    expect(
-      renamedList.devices.some(d => d.deviceId === rootWs.deviceId && d.hostname === '主控节点 Alpha'),
-    ).toBe(true)
 
     // 7. Verify Ed25519 device login signature verification helper on Root
     const nonce = 'test-login-nonce-xyz'

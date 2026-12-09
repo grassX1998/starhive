@@ -40,10 +40,22 @@ export interface HostRemoteRpcDeps {
     opts: { delegatedFromDeviceId: string; delegationChain: string[] },
   ) => Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }>
   onBoardMutated?: (projectPath?: string) => void
+  /** 校验宿主在 untrusted 设备上的受控 Bot 横向调用是否已获 NS2 签名与领地授权。 */
+  isAuthorizedBotCaller?: (input: {
+    peerDeviceId: string
+    callerBotId: string
+    op: string
+    projectPath?: string
+  }) => boolean
   now?: () => Date
 }
 
-function assertTrustedPeerForWrite(caller: HostAgentRpcCallerContext | undefined, op: string): string {
+function assertPeerForOp(
+  caller: HostAgentRpcCallerContext | undefined,
+  op: string,
+  body: Record<string, unknown>,
+  isAuthorizedBotCaller?: HostRemoteRpcDeps['isAuthorizedBotCaller'],
+): { peerDeviceId: string; untrustedBotId?: string } {
   const peer = caller?.peer
   if (peer === undefined) {
     throw new BrokerRequestError('UNAUTHORIZED', `拒绝执行 ${op}：缺少可信 mTLS 调用方身份`)
@@ -51,24 +63,38 @@ function assertTrustedPeerForWrite(caller: HostAgentRpcCallerContext | undefined
   if (peer.role === 'revoked' || peer.role === 'unknown') {
     throw new BrokerRequestError('UNAUTHORIZED', `拒绝执行 ${op}：调用方设备已吊销或未授权`)
   }
-  if (peer.role !== 'root' && peer.role !== 'trusted') {
+  if (peer.role === 'root' || peer.role === 'trusted') {
+    return { peerDeviceId: peer.deviceId }
+  }
+  const callerBotId =
+    typeof body.callerBotId === 'string' && body.callerBotId.trim().length > 0
+      ? body.callerBotId.trim()
+      : undefined
+  const projectPath =
+    typeof body.projectPath === 'string' && body.projectPath.trim().length > 0
+      ? body.projectPath.trim()
+      : undefined
+  if (
+    callerBotId !== undefined &&
+    isAuthorizedBotCaller?.({
+      peerDeviceId: peer.deviceId,
+      callerBotId,
+      op,
+      ...(projectPath !== undefined ? { projectPath } : {}),
+    }) === true
+  ) {
+    return { peerDeviceId: peer.deviceId, untrustedBotId: callerBotId }
+  }
+  if (isHostAgentRemoteWriteOp(op)) {
     throw new BrokerRequestError(
       'UNAUTHORIZED',
-      `权限拒绝：节点 "${peer.deviceId}" 角色为 "${peer.role}"，仅 root / trusted 节点允许发起跨设备写操作（FORBIDDEN_UNTRUSTED_PEER）`,
+      `权限拒绝：节点 "${peer.deviceId}" 角色为 "${peer.role}"，仅 root / trusted 节点或已授权 Scenario Bot 允许发起跨设备写操作（FORBIDDEN_UNTRUSTED_PEER）`,
     )
   }
-  return peer.deviceId
-}
-
-function assertAuthorizedPeerForRead(caller: HostAgentRpcCallerContext | undefined, op: string): string {
-  const peer = caller?.peer
-  if (peer === undefined) {
-    throw new BrokerRequestError('UNAUTHORIZED', `拒绝执行 ${op}：缺少可信 mTLS 调用方身份`)
-  }
-  if (peer.role === 'revoked' || peer.role === 'unknown') {
-    throw new BrokerRequestError('UNAUTHORIZED', `拒绝执行 ${op}：调用方设备已吊销或未授权`)
-  }
-  return peer.deviceId
+  throw new BrokerRequestError(
+    'UNAUTHORIZED',
+    `权限拒绝：节点 "${peer.deviceId}" 角色为 "${peer.role}"，无 Bot 领地授权禁止调用 ${op}`,
+  )
 }
 
 /**
@@ -97,13 +123,31 @@ export class HostRemoteRpcHandler {
     return norm
   }
 
-  private async assertTaskInManagedProject(chatId: string): Promise<string> {
+  private async assertTaskInManagedProject(
+    chatId: string,
+    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
+  ): Promise<string> {
     const meta = await readChatMeta(this.deps.brokerRoot, chatId)
     if (meta === null) {
       throw new BrokerRequestError('NOT_FOUND', `目标节点未找到任务：${chatId}`)
     }
     const proj = normalizeProjectPath(meta.projectPath ?? meta.cwd)
-    return this.assertManagedProject(proj)
+    const managed = this.assertManagedProject(proj)
+    if (
+      botCheck !== undefined &&
+      this.deps.isAuthorizedBotCaller?.({
+        peerDeviceId: botCheck.peerDeviceId,
+        callerBotId: botCheck.untrustedBotId,
+        op: botCheck.op,
+        projectPath: managed,
+      }) !== true
+    ) {
+      throw new BrokerRequestError(
+        'UNAUTHORIZED',
+        `受控 Bot "${botCheck.untrustedBotId}" 无权访问任务 "${chatId}" 所属项目 "${managed}"`,
+      )
+    }
+    return managed
   }
 
   async dispatch(
@@ -117,9 +161,14 @@ export class HostRemoteRpcHandler {
         `${op} requires hostAgent.remote.v1 negotiation`,
       )
     }
-    const peerDeviceId = isHostAgentRemoteWriteOp(op)
-      ? assertTrustedPeerForWrite(caller, op)
-      : assertAuthorizedPeerForRead(caller, op)
+    const { peerDeviceId, untrustedBotId } = assertPeerForOp(
+      caller,
+      op,
+      body,
+      this.deps.isAuthorizedBotCaller,
+    )
+    const botCheck =
+      untrustedBotId !== undefined ? { peerDeviceId, untrustedBotId, op } : undefined
 
     this.deps.ownerGuard.markOwnerSeen(peerDeviceId)
 
@@ -127,19 +176,19 @@ export class HostRemoteRpcHandler {
       case 'hostAgent.remote.board':
         return this.handleBoard(body)
       case 'hostAgent.remote.taskDetail':
-        return this.handleTaskDetail(body)
+        return this.handleTaskDetail(body, botCheck)
       case 'hostAgent.remote.taskCreate':
         return this.handleTaskCreate(body, peerDeviceId)
       case 'hostAgent.remote.taskSend':
-        return this.handleTaskSend(body)
+        return this.handleTaskSend(body, botCheck)
       case 'hostAgent.remote.taskStop':
-        return this.handleTaskStop(body)
+        return this.handleTaskStop(body, botCheck)
       case 'hostAgent.remote.taskArchive':
-        return this.handleTaskArchive(body, peerDeviceId)
+        return this.handleTaskArchive(body, peerDeviceId, botCheck)
       case 'hostAgent.remote.taskAnswer':
-        return this.handleTaskAnswer(body)
+        return this.handleTaskAnswer(body, botCheck)
       case 'hostAgent.remote.taskConfirmation':
-        return this.handleTaskConfirmation(body)
+        return this.handleTaskConfirmation(body, botCheck)
       case 'hostAgent.remote.delegate':
         return this.handleDelegate(body, peerDeviceId)
       default:
@@ -177,9 +226,10 @@ export class HostRemoteRpcHandler {
 
   private async handleTaskDetail(
     body: Record<string, unknown>,
+    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
   ): Promise<HostAgentRemoteTaskDetailResponse> {
     const chatId = String(body.chatId ?? '')
-    await this.assertTaskInManagedProject(chatId)
+    await this.assertTaskInManagedProject(chatId, botCheck)
     const detail = await this.deps.taskBridge.getTaskDetail(chatId, { kind: 'device' })
     return { detail }
   }
@@ -239,6 +289,15 @@ export class HostRemoteRpcHandler {
         orchestrator: {
           deviceId: peerDeviceId,
           hostId: typeof body.callerHostId === 'string' ? body.callerHostId : 'device:self',
+          ...(typeof body.callerBotId === 'string' && body.callerBotId.trim().length > 0
+            ? { botId: body.callerBotId.trim() }
+            : {}),
+          ...(typeof body.callerBotName === 'string' && body.callerBotName.trim().length > 0
+            ? { botName: body.callerBotName.trim() }
+            : {}),
+          ...(typeof body.flowRunId === 'string' && body.flowRunId.trim().length > 0
+            ? { flowRunId: body.flowRunId.trim() }
+            : {}),
           ...(typeof body.callerHostname === 'string' && body.callerHostname.trim().length > 0
             ? { hostname: body.callerHostname.trim() }
             : {}),
@@ -258,9 +317,10 @@ export class HostRemoteRpcHandler {
 
   private async handleTaskSend(
     body: Record<string, unknown>,
+    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
   ): Promise<HostAgentRemoteTaskOkResponse> {
     const chatId = String(body.chatId ?? '')
-    const projectPath = await this.assertTaskInManagedProject(chatId)
+    const projectPath = await this.assertTaskInManagedProject(chatId, botCheck)
     const delivery =
       body.delivery === 'steer' || body.delivery === 'interrupt' || body.delivery === 'queue'
         ? body.delivery
@@ -277,9 +337,10 @@ export class HostRemoteRpcHandler {
 
   private async handleTaskStop(
     body: Record<string, unknown>,
+    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
   ): Promise<HostAgentRemoteTaskOkResponse> {
     const chatId = String(body.chatId ?? '')
-    const projectPath = await this.assertTaskInManagedProject(chatId)
+    const projectPath = await this.assertTaskInManagedProject(chatId, botCheck)
     const res = await this.deps.taskBridge.stopTask(chatId, { kind: 'device' })
     this.deps.onBoardMutated?.(projectPath)
     return res
@@ -288,9 +349,10 @@ export class HostRemoteRpcHandler {
   private async handleTaskArchive(
     body: Record<string, unknown>,
     peerDeviceId: string,
+    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
   ): Promise<HostAgentRemoteTaskOkResponse> {
     const chatId = String(body.chatId ?? '')
-    const projectPath = await this.assertTaskInManagedProject(chatId)
+    const projectPath = await this.assertTaskInManagedProject(chatId, botCheck)
     const force = body.force === true
     const origin: 'user' | 'event' = body.origin === 'event' ? 'event' : 'user'
     if (force && origin === 'event') {
@@ -313,9 +375,10 @@ export class HostRemoteRpcHandler {
 
   private async handleTaskAnswer(
     body: Record<string, unknown>,
+    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
   ): Promise<HostAgentRemoteTaskOkResponse> {
     const chatId = String(body.chatId ?? '')
-    const projectPath = await this.assertTaskInManagedProject(chatId)
+    const projectPath = await this.assertTaskInManagedProject(chatId, botCheck)
     const kind = body.kind === 'approval' ? 'approval' : 'question'
     const res = await this.deps.taskBridge.answerDecision({
       chatId,
@@ -334,9 +397,10 @@ export class HostRemoteRpcHandler {
 
   private async handleTaskConfirmation(
     body: Record<string, unknown>,
+    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
   ): Promise<HostAgentRemoteTaskConfirmationResponse> {
     const chatId = String(body.chatId ?? '')
-    const projectPath = await this.assertTaskInManagedProject(chatId)
+    const projectPath = await this.assertTaskInManagedProject(chatId, botCheck)
     const state =
       body.state === 'awaiting_confirmation' || body.state === 'resolved'
         ? body.state

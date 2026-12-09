@@ -206,7 +206,7 @@ describe('Web BFF untrusted RBAC for device REST routes & /ws/ui', () => {
     expect(router.addProjectMock).not.toHaveBeenCalled()
     expect(router.deleteProjectMock).not.toHaveBeenCalled()
 
-    // Untrusted principal: read-only REST routes still succeed
+    // Untrusted principal: Web UI / management API is completely forbidden (403)
     for (const path of [
       '/api/devices',
       '/api/projects',
@@ -214,41 +214,14 @@ describe('Web BFF untrusted RBAC for device REST routes & /ws/ui', () => {
       '/api/devices/dev-root/web-config',
     ]) {
       const res = await fetch(`${origin}${path}`, { headers: { cookie: untrustedCookie } })
-      expect(res.status).toBe(200)
+      expect(res.status).toBe(403)
     }
 
-    // 2. Untrusted principal over /ws/ui: devices.subscribe allowed; control/fs/git/chat/term blocked
+    // 2. Untrusted principal over /ws/ui: upgrade rejected with 403 Forbidden
     router.requestMock.mockClear()
     const wsUrl = `ws://127.0.0.1:${port}/ws/ui?features=chat.v2,chat.v3,tasks.v1,scm.v1,engines.v1,engines.v2`
-    const untrustedWs = await openUiWs(wsUrl, untrustedCookie, origin)
-    cleanups.push(() => untrustedWs.close())
-
-    const subRes = await sendUiReq(untrustedWs, 'u-sub', 'devices.subscribe', {})
-    expect(subRes.ok).toBe(true)
-
-    for (const [id, op, body] of [
-      ['u-term', 'term.open', { deviceId: 'dev-root', session: 'main', cols: 80, rows: 24 }],
-      ['u-fs', 'fs.read', { deviceId: 'dev-root', path: '/tmp/secret' }],
-      ['u-watch', 'fs.watch', { deviceId: 'dev-root', path: '/tmp/secret' }],
-      ['u-git', 'git.status', { deviceId: 'dev-root', root: '/tmp/repo' }],
-      ['u-chat', 'chat.list', { deviceId: 'dev-root' }],
-      ['u-csub', 'chat.subscribe', { deviceId: 'dev-root', chatId: 'chat12345678', fromSeq: 0 }],
-    ] as const) {
-      const res = await sendUiReq(untrustedWs, id, op, body as Record<string, unknown>)
-      expect(res.ok).toBe(false)
-      expect(res.error?.code).toBe('UNAUTHORIZED')
-    }
+    await expect(openUiWs(wsUrl, untrustedCookie, origin)).rejects.toThrow(/403/)
     expect(router.requestMock).not.toHaveBeenCalled()
-
-    const resumeRes = await sendUiReq(untrustedWs, 'u-resume', 'resume', {
-      terminals: [{ deviceId: 'dev-root', session: 'main', cols: 80, rows: 24 }],
-      watches: [{ deviceId: 'dev-root', path: '/tmp/secret' }],
-      chats: [{ deviceId: 'dev-root', chatId: 'chat12345678', fromSeq: 0 }],
-    })
-    expect(resumeRes.ok).toBe(true)
-    expect(resumeRes.body?.failedTerminals).toMatchObject([{ error: { code: 'UNAUTHORIZED' } }])
-    expect(resumeRes.body?.failedWatches).toMatchObject([{ error: { code: 'UNAUTHORIZED' } }])
-    expect(resumeRes.body?.failedChats).toMatchObject([{ error: { code: 'UNAUTHORIZED' } }])
 
     // 3. Trusted principal succeeds on both REST and /ws/ui
     const execRes = await fetch(`${origin}/api/devices/dev-root/exec`, {

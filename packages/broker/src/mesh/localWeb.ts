@@ -16,6 +16,7 @@ import {
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import { silentLogger, type Logger } from '../log.js'
+import { BrokerRequestError } from '../shared/errors.js'
 import type {
   BrokerDirectReleaseService,
   PeerAutoUpdateTransport,
@@ -120,6 +121,13 @@ export class LocalWebService implements WebConfigController {
       wsRuntime.addListeners({
         onDeviceRevoked: deviceId => {
           this.server?.disconnectDeviceSessions(deviceId, 'device_revoked')
+          if (deviceId === options.selfDeviceId && this.server !== null) void this.enqueueOp(() => this.stopServer())
+        },
+        onStateChanged: () => {
+          if (this.isUntrustedNode() && this.server !== null) {
+            this.logger.warn('node role is untrusted; shutting down local web server')
+            void this.enqueueOp(() => this.stopServer())
+          }
         },
       })
     }
@@ -340,32 +348,34 @@ export class LocalWebService implements WebConfigController {
     return run
   }
 
-  /** 启动时按持久化配置决定是否开启本地 Web（端口冲突时仅运行时回退临时回环端口，不覆写持久化配置）。 */
+  private isUntrustedNode(): boolean {
+    return this.options.workspace != null && !this.options.workspace.isTrusted
+  }
+
+  /** 启动时按持久化配置决定是否开启本地 Web（untrusted 节点禁止；端口冲突回退临时回环端口）。 */
   startIfEnabled(): Promise<void> {
     return this.enqueueOp(async () => {
       if (!this.config.enabled || this.closing) return
+      if (this.isUntrustedNode()) {
+        this.logger.warn('local web service disabled on untrusted node')
+        return
+      }
       try {
         await this.startServer()
       } catch (error) {
         if (!isAddrInUseError(error) || this.config.port === 0) throw error
-        this.logger.warn(
-          `local web port ${String(this.config.port)} is in use on startup; falling back to runtime ephemeral loopback port without modifying node-config.json`,
-        )
+        this.logger.warn(`local web port ${String(this.config.port)} in use; falling back to ephemeral loopback port`)
         await this.startServer({ bind: 'loopback', port: 0 })
       }
     })
   }
 
   /** 运行时热修改并切换本地 Web 开关/绑定模式/端口（串行互斥）。 */
-  setConfig(
-    patch: Partial<NodeWebConfig>,
-  ): Promise<{ config: NodeWebConfig; urls: string[] }> {
+  setConfig(patch: Partial<NodeWebConfig>): Promise<{ config: NodeWebConfig; urls: string[] }> {
     return this.enqueueOp(() => this.setConfigUnlocked(patch))
   }
 
-  private async setConfigUnlocked(
-    patch: Partial<NodeWebConfig>,
-  ): Promise<{ config: NodeWebConfig; urls: string[] }> {
+  private async setConfigUnlocked(patch: Partial<NodeWebConfig>): Promise<{ config: NodeWebConfig; urls: string[] }> {
     const prevConfig = this.config
     const prevRunning = this.server !== null
     const prevEphemeralFallback = this.ephemeralFallback
@@ -373,6 +383,9 @@ export class LocalWebService implements WebConfigController {
       enabled: patch.enabled ?? this.config.enabled,
       bind: patch.bind ?? this.config.bind,
       port: patch.port ?? this.config.port,
+    }
+    if (next.enabled && this.isUntrustedNode()) {
+      throw new BrokerRequestError('UNAUTHORIZED', 'UNTRUSTED_WEB_FORBIDDEN: untrusted 节点禁止开启本地 Web UI')
     }
     const needRestart =
       prevRunning &&
@@ -596,9 +609,7 @@ export class LocalWebService implements WebConfigController {
                   revision: res.revision,
                   updatedAt: res.updatedAt,
                   message: res.changes[0] ?? `网络策略 v${res.revision}`,
-                  ...(res.state.livePolicySha256 !== undefined
-                    ? { compiledSha256: res.state.livePolicySha256 }
-                    : {}),
+                  ...(res.state.livePolicySha256 !== undefined ? { compiledSha256: res.state.livePolicySha256 } : {}),
                 } satisfies WorkspaceTailnetPolicyRecord)
               } catch (error) {
                 this.logger.warn(`failed to persist tailnet policy into workspace NS2: ${String(error)}`)
@@ -609,10 +620,7 @@ export class LocalWebService implements WebConfigController {
       logger: this.logger,
     })
     const listenRes = await server.listen(hosts, effectivePort)
-    if (this.closing) {
-      await server.close()
-      return
-    }
+    if (this.closing) { await server.close(); return }
     this.server = server
     this.boundPort = listenRes.port
     this.boundHosts = listenRes.bound
@@ -624,18 +632,12 @@ export class LocalWebService implements WebConfigController {
   private async stopServer(): Promise<void> {
     this.pool.releaseKeepAlive('local-web')
     const srv = this.server
-    this.server = null
-    this.boundPort = 0
-    this.boundHosts = []
-    this.ephemeralFallback = false
+    this.server = null; this.boundPort = 0; this.boundHosts = []; this.ephemeralFallback = false
     if (srv !== null) await srv.close()
   }
 
   private currentUrls(): string[] {
     if (this.server === null || this.boundPort === 0) return []
-    return this.boundHosts.map(h => {
-      const host = h.includes(':') ? `[${h}]` : h
-      return `https://${host}:${this.boundPort}`
-    })
+    return this.boundHosts.map(h => `https://${h.includes(':') ? `[${h}]` : h}:${this.boundPort}`)
   }
 }

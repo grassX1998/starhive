@@ -313,7 +313,7 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
         selfDeviceId: 'dev-root',
         workspace: fakeWorkspace,
       }),
-    ).not.toThrow()
+    ).toThrow(/裸横向调用/)
 
     expect(() =>
       assertPeerRequestAuthorized({

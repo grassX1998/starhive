@@ -14,8 +14,14 @@ export const taskOrchestratorRefSchema = z
   .object({
     /** 发起并主控该任务的设备 ID（由目标节点根据 mTLS peerDeviceId 写入，防伪造）。 */
     deviceId: nonEmptyStringSchema.max(128),
-    /** 发起方 Host Agent ID（通常为 device:self）。 */
+    /** 发起方 Host Agent ID（通常为 device:self 或 bot:*）。 */
     hostId: nonEmptyStringSchema.max(128),
+    /** 发起并归属该任务的统一 Bot ID（如 bot:starhive / bot:scn_* / bot:host:*）。 */
+    botId: nonEmptyStringSchema.max(128).optional(),
+    /** 发起方 Bot 名称快照（用于 UI 卡片与并发锁冲突提示）。 */
+    botName: nonEmptyStringSchema.max(200).optional(),
+    /** 若由 Scenario Flow 触发，记录对应的 Flow Run ID。 */
+    flowRunId: nonEmptyStringSchema.max(128).optional(),
     /** 发起方设备名快照（仅用于 UI 兜底展示）。 */
     hostname: nonEmptyStringSchema.max(200).optional(),
     /** 建立归属时间 ISO8601。 */

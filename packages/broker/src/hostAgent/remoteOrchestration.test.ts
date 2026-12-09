@@ -437,14 +437,14 @@ describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
       }),
     })
 
-    // untrusted 允许只读 board
-    const boardRes = (await managerB.dispatch(
-      'hostAgent.remote.board',
-      {},
-      { peer: { deviceId: 'dev-u', role: 'untrusted', isLocal: false }, negotiated: BROKER_FEATURES },
-    )) as { deviceId: string; managedProjects: string[] }
-    expect(boardRes.deviceId).toBe('dev-b')
-    expect(boardRes.managedProjects).toEqual(['/srv/app'])
+    // untrusted 无 Bot 领地授权时禁止裸调 board
+    await expect(
+      managerB.dispatch(
+        'hostAgent.remote.board',
+        {},
+        { peer: { deviceId: 'dev-u', role: 'untrusted', isLocal: false }, negotiated: BROKER_FEATURES },
+      ),
+    ).rejects.toThrow(/无 Bot 领地授权/)
 
     // untrusted 禁止任意写操作
     await expect(

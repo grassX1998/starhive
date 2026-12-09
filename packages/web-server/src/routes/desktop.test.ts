@@ -337,38 +337,27 @@ describe('MeshWebServer desktop IPC auth, device challenge login, RBAC & WS revo
       ).status,
     ).toBe(403)
 
-    // 3. Untrusted Android device session: clamped on /api/workspace/status, blocked on writes & web-config
-    const untrustedCookie = await loginDevice('android-untrusted')
-    expect(
-      (await fetch(`${origin}/api/desktop/status`, { headers: { cookie: untrustedCookie } })).status,
-    ).toBe(403)
-
-    const wsStatus = (await (
-      await fetch(`${origin}/api/workspace/status`, { headers: { cookie: untrustedCookie } })
-    ).json()) as { role: string; canWrite: boolean; isRoot: boolean }
-    expect(wsStatus.role).toBe('untrusted')
-    expect(wsStatus.canWrite).toBe(false)
-    expect(wsStatus.isRoot).toBe(false)
-
-    expect(
-      (
-        await fetch(`${origin}/api/releases/sync`, {
-          method: 'POST',
-          headers: { cookie: untrustedCookie, origin, 'content-type': 'application/json' },
-          body: JSON.stringify({}),
-        })
-      ).status,
-    ).toBe(403)
-
-    expect(
-      (
-        await fetch(`${origin}/api/devices/dev-root/web-config`, {
-          method: 'PUT',
-          headers: { cookie: untrustedCookie, origin, 'content-type': 'application/json' },
-          body: JSON.stringify({ enabled: true, bind: 'tailnet', port: 8443 }),
-        })
-      ).status,
-    ).toBe(403)
+    // 3. Untrusted Android device login is rejected with 403 (Web UI / management is Root/Trusted only)
+    const untrustedChallengeRes = await fetch(`${origin}/api/login/device/challenge`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'android-untrusted' }),
+    })
+    expect(untrustedChallengeRes.status).toBe(200)
+    const untrustedCh = (await untrustedChallengeRes.json()) as {
+      challengeId: string
+      nonce: string
+    }
+    const untrustedVerifyRes = await fetch(`${origin}/api/login/device/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        challengeId: untrustedCh.challengeId,
+        deviceId: 'android-untrusted',
+        signature: `ok:${untrustedCh.nonce}`,
+      }),
+    })
+    expect(untrustedVerifyRes.status).toBe(403)
 
     // 4. Trusted client on root node cannot approve trusted or revoke trusted/root, but can revoke untrusted
     const trustedCookie = await loginDevice('trusted-client')
@@ -401,18 +390,13 @@ describe('MeshWebServer desktop IPC auth, device challenge login, RBAC & WS revo
       ).status,
     ).toBe(403)
 
-    // 5. Open WS for android-untrusted, then revoke via trusted-client -> WS closed immediately with 4001
-    const androidWs = await openWs(wsUrl, { cookie: untrustedCookie, origin })
-    const androidClose = waitWsClose(androidWs)
+    // 5. Revoke android-untrusted via trusted-client -> 200; and open WS for trusted-client -> revoke closes with 4001
     const revokeRes = await fetch(`${origin}/api/workspace/members/android-untrusted/revoke`, {
       method: 'POST',
       headers: { cookie: trustedCookie, origin, 'content-type': 'application/json' },
       body: JSON.stringify({ reason: 'lost phone' }),
     })
     expect(revokeRes.status).toBe(200)
-    const closedInfo = await androidClose
-    expect(closedInfo.code).toBe(4001)
-    expect(closedInfo.reason).toBe('device_revoked')
 
     // 6. Open WS for trusted-client, then call /api/logout -> WS closed immediately with 4001
     const trustedWs = await openWs(wsUrl, { cookie: trustedCookie, origin })

@@ -117,6 +117,15 @@ export type { MeshPeerRouterOptions } from './mesh/peerRouter.js'
 export { LocalWebService } from './mesh/localWeb.js'
 export type { LocalWebServiceOptions } from './mesh/localWeb.js'
 export {
+  BotInstanceStore,
+  BotManager,
+  WorkspaceBotRegistryService,
+  type BotDispatchTaskInput,
+  type BotInstanceMeta,
+  type BotManagerDeps,
+  type ListBotsOptions,
+} from './bot/index.js'
+export {
   LocalControlServer,
   controlSocketPath,
   sendControlCommand,

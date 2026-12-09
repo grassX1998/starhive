@@ -18,6 +18,7 @@ export const hostAgentRemoteBoardBodySchema = z
   .object({
     projectPath: filePathSchema.optional(),
     chatIds: z.array(nonEmptyStringSchema.max(64)).max(200).optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
 
@@ -34,6 +35,8 @@ export type HostAgentRemoteBoardResponse = z.infer<typeof hostAgentRemoteBoardRe
 export const hostAgentRemoteTaskDetailBodySchema = z
   .object({
     chatId: nonEmptyStringSchema.max(64),
+    projectPath: filePathSchema.optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
 
@@ -60,6 +63,9 @@ export const hostAgentRemoteTaskCreateBodySchema = z
     idempotencyKey: nonEmptyStringSchema.max(128).optional(),
     callerHostId: hostAgentIdSchema.optional(),
     callerHostname: nonEmptyStringSchema.max(200).optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
+    callerBotName: nonEmptyStringSchema.max(200).optional(),
+    flowRunId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
 
@@ -80,6 +86,8 @@ export const hostAgentRemoteTaskSendBodySchema = z
     chatId: nonEmptyStringSchema.max(64),
     text: nonEmptyStringSchema.max(32_000),
     delivery: z.enum(['queue', 'steer', 'interrupt']).optional(),
+    projectPath: filePathSchema.optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
 
@@ -94,6 +102,8 @@ export type HostAgentRemoteTaskOkResponse = z.infer<typeof hostAgentRemoteTaskOk
 export const hostAgentRemoteTaskStopBodySchema = z
   .object({
     chatId: nonEmptyStringSchema.max(64),
+    projectPath: filePathSchema.optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
 
@@ -102,6 +112,8 @@ export const hostAgentRemoteTaskArchiveBodySchema = z
     chatId: nonEmptyStringSchema.max(64),
     force: z.boolean().default(false),
     origin: z.enum(['user', 'event']).default('user'),
+    projectPath: filePathSchema.optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
 
@@ -118,6 +130,8 @@ export const hostAgentRemoteTaskAnswerBodySchema = z
       )
       .optional(),
     note: z.string().max(2000).optional(),
+    projectPath: filePathSchema.optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
 
@@ -127,6 +141,8 @@ export const hostAgentRemoteTaskConfirmationBodySchema = z
     state: z.enum(['awaiting_confirmation', 'resolved']),
     category: taskConfirmationCategorySchema.optional(),
     summary: z.string().max(400).optional(),
+    projectPath: filePathSchema.optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
 
@@ -147,6 +163,7 @@ export const hostAgentRemoteDelegateBodySchema = z
     instruction: nonEmptyStringSchema.max(32_000),
     /** 委托防环链（由各跳目标节点核验并基于 mTLS peerDeviceId 追加，限深 <= 1）。 */
     delegationChain: z.array(nonEmptyStringSchema.max(128)).max(8).optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
 
