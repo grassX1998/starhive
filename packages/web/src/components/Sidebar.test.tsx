@@ -956,6 +956,24 @@ describe('Sidebar：设备 → 项目', () => {
           updatedAt: '2026-12-03T10:00:00.000Z',
         },
       ],
+      'd-2': [
+        {
+          hostId: 'device:self',
+          scope: { kind: 'device' as const },
+          singleHostMode: true,
+          title: 'idle-box Host Agent',
+          turnState: 'idle' as const,
+          modelSelection: {},
+          lastSeq: 3,
+          pendingDecisionsCount: 0,
+          pendingProposalsCount: 0,
+          activeTasksCount: 0,
+          enabledCronsCount: 0,
+          compression: baseCompression,
+          previewText: '刚完成状态同步',
+          updatedAt: '2026-12-03T11:00:00.000Z',
+        },
+      ],
     }
 
     render(
@@ -983,15 +1001,20 @@ describe('Sidebar：设备 → 项目', () => {
     expect(hostTab).toHaveTextContent('1')
 
     const queue = screen.getByRole('region', { name: 'Host 与设备列表' })
-    expect(within(queue).getByText('需拍板与审阅')).toBeInTheDocument()
+    expect(within(queue).queryByText('需拍板与审阅')).not.toBeInTheDocument()
+    expect(within(queue).queryByText('其余设备')).not.toBeInTheDocument()
     expect(within(queue).getByText('2 待拍板')).toBeInTheDocument()
     expect(within(queue).getByText('1 待确认')).toBeInTheDocument()
     expect(within(queue).getByText('1 提案')).toBeInTheDocument()
     expect(within(queue).getByText('2 项目')).toBeInTheDocument()
     expect(within(queue).getByText('等待你审批「部署变更」与提案「清理过期索引」')).toBeInTheDocument()
 
-    expect(within(queue).getByText('其余设备')).toBeInTheDocument()
-    expect(within(queue).getByText('idle-box')).toBeInTheDocument()
+    // 按最后交互时间倒序：idle-box (11:00) 排在 alpha-box (10:00) 之前，即使 alpha-box 有待拍板项
+    const cards = within(queue).getAllByRole('listitem')
+    expect(cards.map(c => c.getAttribute('data-testid'))).toEqual([
+      'host-queue-item-d-2',
+      'host-queue-item-d-1',
+    ])
 
     fireEvent.click(within(queue).getByText('alpha-box'))
     expect(onActivateDevice).toHaveBeenCalledWith('d-1')

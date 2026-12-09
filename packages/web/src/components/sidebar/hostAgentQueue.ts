@@ -33,16 +33,8 @@ export interface HostQueueItem {
   isRunning: boolean
 }
 
-export interface HostQueueSection {
-  bucket: HostQueueBucket
-  label: string
-  items: HostQueueItem[]
-}
-
 export interface HostQueueResult {
   items: HostQueueItem[]
-  sections: HostQueueSection[]
-  idleItems: HostQueueItem[]
   byDeviceId: Record<string, HostQueueItem>
   byProjectKey: Record<string, HostQueueItem>
   actionCount: number
@@ -135,18 +127,10 @@ export function isHostItemSelected(
   )
 }
 
-const BUCKET_LABELS: Record<HostQueueBucket, string> = {
-  action: '需拍板与审阅',
-  respond: '新回复与异常',
-  active: '托管中',
-  idle: '空闲',
-}
-
-const BUCKET_RANK: Record<HostQueueBucket, number> = {
-  action: 0,
-  respond: 1,
-  active: 2,
-  idle: 3,
+function parseInteractionTimeMs(value: string): number | null {
+  if (!value) return null
+  const ms = Date.parse(value)
+  return Number.isFinite(ms) ? ms : null
 }
 
 const FALLBACK_COMPRESSION = {
@@ -176,7 +160,7 @@ function buildFallbackDeviceSummary(device: DeviceSummary): HostAgentSummary {
   }
 }
 
-/** 汇总全量设备与 Host Agent 摘要，按紧迫度分区供侧栏 Host Tab 展示（离线/旧版本设备永不丢失）。 */
+/** 汇总全量设备与 Host Agent 摘要，按最后交互时间倒序排列供侧栏 Host Tab 展示（离线/旧版本设备永不丢失）。 */
 export function selectSidebarHostQueue(options: {
   groups: readonly DeviceGroups[]
   hostAgentsByDevice?: Record<string, HostAgentSummary[]>
@@ -208,7 +192,7 @@ export function selectSidebarHostQueue(options: {
     managedProjectsByDevice.set(group.device.deviceId, set)
   }
 
-  const ranked: Array<{ item: HostQueueItem; subRank: number }> = []
+  const entriesWithTime: Array<{ item: HostQueueItem; lastInteractionMs: number | null }> = []
 
   for (const group of groups) {
     const device = group.device
@@ -265,22 +249,15 @@ export function selectSidebarHostQueue(options: {
       const isRunning = !offline && summary.turnState === 'running'
 
       let bucket: HostQueueBucket = 'idle'
-      let subRank = 3
       if (needsDecision || needsConfirmation || needsProposal) {
         bucket = 'action'
-        subRank = needsDecision ? 0 : needsConfirmation ? 1 : 2
       } else if (hasError || unread) {
         bucket = 'respond'
-        subRank = hasError ? 0 : 1
       } else if (
         !offline &&
         (isRunning || summary.activeTasksCount > 0 || summary.enabledCronsCount > 0)
       ) {
         bucket = 'active'
-        subRank = isRunning ? 0 : summary.activeTasksCount > 0 ? 1 : 2
-      } else {
-        bucket = 'idle'
-        subRank = offline ? 2 : hasSummary && summary.lastSeq > 0 ? 0 : 1
       }
 
       const item: HostQueueItem = {
@@ -312,28 +289,32 @@ export function selectSidebarHostQueue(options: {
       } else if (!isProject) {
         byDeviceId[device.deviceId] = item
       }
-      ranked.push({ item, subRank })
+      entriesWithTime.push({
+        item,
+        lastInteractionMs: parseInteractionTimeMs(summary.updatedAt),
+      })
     }
   }
 
-  ranked.sort((a, b) => {
-    const bDiff = BUCKET_RANK[a.item.bucket] - BUCKET_RANK[b.item.bucket]
-    if (bDiff !== 0) return bDiff
-    if (a.subRank !== b.subRank) return a.subRank - b.subRank
-    const timeDiff = b.item.summary.updatedAt.localeCompare(a.item.summary.updatedAt)
-    if (timeDiff !== 0) return timeDiff
-    return a.item.name.localeCompare(b.item.name)
+  entriesWithTime.sort((a, b) => {
+    if (a.lastInteractionMs !== null && b.lastInteractionMs !== null) {
+      if (a.lastInteractionMs !== b.lastInteractionMs) {
+        return b.lastInteractionMs - a.lastInteractionMs
+      }
+    } else if (a.lastInteractionMs !== null) {
+      return -1
+    } else if (b.lastInteractionMs !== null) {
+      return 1
+    }
+    if (a.item.offline !== b.item.offline) {
+      return a.item.offline ? 1 : -1
+    }
+    const nameDiff = a.item.name.localeCompare(b.item.name)
+    if (nameDiff !== 0) return nameDiff
+    return a.item.key.localeCompare(b.item.key)
   })
 
-  const items = ranked.map(r => r.item)
-  const sections: HostQueueSection[] = []
-  for (const bucket of ['action', 'respond', 'active'] as const) {
-    const bucketItems = items.filter(item => item.bucket === bucket)
-    if (bucketItems.length > 0) {
-      sections.push({ bucket, label: BUCKET_LABELS[bucket], items: bucketItems })
-    }
-  }
-  const idleItems = items.filter(item => item.bucket === 'idle')
+  const items = entriesWithTime.map(entry => entry.item)
 
   const actionCount = items.filter(i => i.bucket === 'action').length
   const respondCount = items.filter(i => i.bucket === 'respond').length
@@ -342,8 +323,6 @@ export function selectSidebarHostQueue(options: {
 
   return {
     items,
-    sections,
-    idleItems,
     byDeviceId,
     byProjectKey,
     actionCount,

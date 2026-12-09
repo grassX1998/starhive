@@ -1384,25 +1384,6 @@ button.row {
   flex-direction: column;
   gap: 5px;
 }
-.hq-gdot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-}
-.hq-gdot.action {
-  background: var(--warn-dot);
-  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--warn-dot) 22%, transparent);
-}
-.hq-gdot.respond {
-  background: var(--run);
-}
-.hq-gdot.active {
-  background: var(--ok);
-}
-.hq-gdot.idle {
-  background: var(--faint);
-}
 .hq-card {
   border: 1px solid var(--line);
   border-radius: 8px;

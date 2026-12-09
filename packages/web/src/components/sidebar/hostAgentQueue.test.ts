@@ -42,7 +42,7 @@ describe('selectSidebarHostQueue', () => {
     window.localStorage.clear()
   })
 
-  it('按紧急度准确划入 action / respond / active / idle 四组并构建索引', () => {
+  it('按最后交互时间倒序排列，同时保留 bucket 标记与各类待处理统计', () => {
     const dev = makeDevice({
       deviceId: 'd-1',
       hostname: 'node-1',
@@ -84,23 +84,27 @@ describe('selectSidebarHostQueue', () => {
             scope: { kind: 'project', projectPath: pAction },
             pendingDecisionsCount: 1,
             lastSeq: 6,
+            updatedAt: '2026-12-03T08:00:00.000Z',
           }),
           makeSummary({
             hostId: 'project:respond',
             scope: { kind: 'project', projectPath: pRespond },
             lastSeq: 10,
             previewText: '巡检完成，发现 2 处优化点',
+            updatedAt: '2026-12-03T11:00:00.000Z',
           }),
           makeSummary({
             hostId: 'project:active',
             scope: { kind: 'project', projectPath: pActive },
             turnState: 'running',
             lastSeq: 3,
+            updatedAt: '2026-12-03T09:00:00.000Z',
           }),
           makeSummary({
             hostId: 'project:idle',
             scope: { kind: 'project', projectPath: pIdle },
             lastSeq: 2,
+            updatedAt: '2026-12-03T12:00:00.000Z',
           }),
           makeSummary({
             hostId: 'device',
@@ -108,10 +112,20 @@ describe('selectSidebarHostQueue', () => {
             turnState: 'error',
             previewText: '模型鉴权失败',
             lastSeq: 8,
+            updatedAt: '2026-12-03T10:00:00.000Z',
           }),
         ],
       },
     })
+
+    // 严格按最后交互时间倒序：idle (12:00) > respond (11:00) > device (10:00) > active (09:00) > action (08:00)
+    expect(result.items.map(i => i.summary.hostId)).toEqual([
+      'project:idle',
+      'project:respond',
+      'device',
+      'project:active',
+      'project:action',
+    ])
 
     expect(result.byProjectKey[kAction]?.bucket).toBe('action')
     expect(result.byProjectKey[kRespond]?.bucket).toBe('respond')
@@ -125,7 +139,6 @@ describe('selectSidebarHostQueue', () => {
     expect(result.respondCount).toBe(2)
     expect(result.attentionCount).toBe(3)
     expect(result.runningCount).toBe(1)
-    expect(result.idleItems.map(i => i.projectKey)).toEqual([kIdle])
   })
 
   it('writeHostSeenSeq 单调递增并在达到 lastSeq 后清除未读状态', () => {
@@ -161,38 +174,87 @@ describe('selectSidebarHostQueue', () => {
     expect(result.actionCount).toBe(1)
   })
 
-  it('无 Host 摘要的离线或老版本设备自动生成设备兜底项并保留托管项目数，且在线排在离线之前', () => {
-    const online = makeDevice({ deviceId: 'd-on', hostname: 'box-on', status: 'online' })
-    const offline = makeDevice({ deviceId: 'd-off', hostname: 'box-off', status: 'offline' })
+  it('在线与离线设备统一按最后交互时间倒序排列，无时间记录的兜底沉底并保持稳定顺序', () => {
+    const onlineOlder = makeDevice({
+      deviceId: 'd-on-old',
+      hostname: 'box-on-old',
+      status: 'online',
+      lastSeenAt: '2026-12-01T00:00:00.000Z',
+    })
+    const offlineNewer = makeDevice({
+      deviceId: 'd-off-new',
+      hostname: 'box-off-new',
+      status: 'offline',
+      lastSeenAt: '2026-12-05T12:00:00.000Z',
+    })
+    const onlineNoTime = makeDevice({
+      deviceId: 'd-on-empty',
+      hostname: 'box-on-empty',
+      status: 'online',
+      lastSeenAt: '',
+    })
+    const offlineNoTime = makeDevice({
+      deviceId: 'd-off-empty',
+      hostname: 'box-off-empty',
+      status: 'offline',
+      lastSeenAt: '',
+    })
     const result = selectSidebarHostQueue({
       groups: [
         {
-          device: offline,
+          device: offlineNoTime,
+          loose: [],
+          suggestions: [],
+          groups: [],
+        },
+        {
+          device: offlineNewer,
           loose: [],
           suggestions: [],
           groups: [
             {
-              key: projectKey('d-off', '/srv/a'),
+              key: projectKey('d-off-new', '/srv/a'),
               path: '/srv/a',
-              project: { deviceId: 'd-off', path: '/srv/a', addedAt: '2026-12-01T00:00:00.000Z' },
+              project: { deviceId: 'd-off-new', path: '/srv/a', addedAt: '2026-12-01T00:00:00.000Z' },
               sessions: [],
             },
           ],
         },
         {
-          device: online,
+          device: onlineNoTime,
+          loose: [],
+          suggestions: [],
+          groups: [],
+        },
+        {
+          device: onlineOlder,
           loose: [],
           suggestions: [],
           groups: [],
         },
       ],
+      hostAgentsByDevice: {
+        'd-on-old': [
+          makeSummary({
+            hostId: 'device:self',
+            scope: { kind: 'device' },
+            updatedAt: '2026-12-04T08:00:00.000Z',
+          }),
+        ],
+      },
       active: null,
     })
 
-    expect(result.totalCount).toBe(2)
-    expect(result.idleItems.map(item => item.deviceId)).toEqual(['d-on', 'd-off'])
-    expect(result.byDeviceId['d-off']?.hasSummary).toBe(false)
-    expect(result.byDeviceId['d-off']?.projectCount).toBe(1)
-    expect(result.byDeviceId['d-off']?.offline).toBe(true)
+    expect(result.totalCount).toBe(4)
+    // 离线但最后活跃更晚的排在更早交互的在线设备之前；无交互时间的统一沉底（在线优先于离线）
+    expect(result.items.map(item => item.deviceId)).toEqual([
+      'd-off-new',
+      'd-on-old',
+      'd-on-empty',
+      'd-off-empty',
+    ])
+    expect(result.byDeviceId['d-off-new']?.hasSummary).toBe(false)
+    expect(result.byDeviceId['d-off-new']?.projectCount).toBe(1)
+    expect(result.byDeviceId['d-off-new']?.offline).toBe(true)
   })
 })
