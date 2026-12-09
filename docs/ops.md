@@ -55,5 +55,13 @@
   ```
 - **服务重启影响**：重启 `starhive-broker.service` 不影响会话（会话由 `starhive-tmux.service` 托管）；停止 `starhive-tmux.service` 会结束该设备的全部会话。
 - **排障访问**：访问内网或 Tailnet（`100.64.0.0/10`）地址时，若宿主机配置了代理环境变量，`curl` 必须加 `--noproxy '*'`。
-- **Zero-Hub 角色边界**：`root`（持 `root.key`，唯一可批/吊销 `trusted`、轮换既有成员公钥与推进 `ConfigEpoch`）、`trusted`（可写 NS2 配置、批/吊销 `untrusted`、调用管理面 RPC）、`untrusted`（只读 NS2，访问特权节点仅放行 7 个只读 op）。常用 CLI：`workspace {status,members,invite,revoke,export-member [--force],apply-bundle}`。
+- **Zero-Hub 角色边界**：`root`（持 `root.key`，唯一可批/吊销 `trusted`、轮换既有成员公钥与推进 `ConfigEpoch`）、`trusted`（可写 NS2 配置、批/吊销 `untrusted`、调用管理面 RPC）、`untrusted`（只读 NS2，访问特权节点仅放行 8 个只读 op）。常用 CLI：`workspace {status,members,invite,revoke,export-member [--force],apply-bundle}`。
+- **受控免密 Sudo（本地与跨节点，对应内置 Skill `starhive-sudo-ops`）**：
+  - 节点管理员一次性初始化（推荐默认 `starhive-sudod` 系统级 Helper Daemon，绕开 Linux `starhive-broker.service` 的 `NoNewPrivileges=true`；未安装时自动回退原生 `sudo -n`）：
+    ```bash
+    sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo setup [--local-only] [--backend auto|sudod|sudoers]
+    sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo uninstall
+    ```
+  - 策略与审计：节点独立策略位于 `<root>/state/sudo-policy.json`（默认 `enabled: false`、`allowRemote: true`，支持可选 `allowedCommands`/`deniedPatterns`），所有允许与拒绝的执行均脱敏写入 `<root>/state/sudo-audit.jsonl`。
+  - 权限边界与调用：远程 `sudo.exec` / `sudo.audit` 仅限 `root`/`trusted` 节点发起（`untrusted` 节点与跨项目 Subtask 拒绝）；Agent 会话自动注入受限桥接命令 `starhive-sudo {status|nodes|exec|audit}`，本机运维亦可运行 `node ~/.local/share/starhive-broker2/current/main.mjs sudo ...`。
 - **定时任务（Cron）执行模型**：定时/事件触发任务统一按引擎默认可读写权限作为常规任务运行（项目级使用隔离 Worktree 或非 Git 主目录，设备级使用可写工作目录），支持 `task` / `proposal` / `report_only` 三种模式；触发后进入活跃任务列表，审批与 `ask_question` 交由 Host Agent 待决策区处理，执行结束后不强制自动归档回收。

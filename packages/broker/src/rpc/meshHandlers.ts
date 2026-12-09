@@ -11,6 +11,7 @@ import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.j
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { LocalUsageStore } from '../mesh/localUsage.js'
 import type { BrokerTailnetPolicyService } from '../tailnet/index.js'
+import type { SudoService } from '../sudo/service.js'
 import { UpdateInProgressError, UpdateInvalidError, type Updater } from '../updater.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { BrokerRequestError } from './router.js'
@@ -27,10 +28,13 @@ export interface MeshRpcContext {
   webController?: WebConfigController | null
   /** 仅 PeerSession（具备远端对等设备身份）启用 tailnet.policy.* 与 broker.directUpdate。 */
   peerDeviceId?: string
+  peerRole?: string
+  isRemote?: boolean
   tailnetPolicy?: BrokerTailnetPolicyService | null
   workspace?: WorkspaceRuntime | null
   workspaceAgentConfig?: WorkspaceAgentConfigService | null
   updater?: Updater | null
+  sudoService?: SudoService | null
 }
 
 const CORE_MESH_OPS = new Set<string>([
@@ -52,6 +56,9 @@ const PEER_EXTENDED_MESH_OPS = new Set<string>([
   'agentConfig.syncSkillSource',
   'agentConfig.fetchSkillSource',
   'agentConfig.fetchSkillBlob',
+  'sudo.status',
+  'sudo.exec',
+  'sudo.audit',
 ])
 
 /** 判断请求 op 是否属于 mesh.v1 RPC 族（含或不含 Peer 专属控制 op）。 */
@@ -150,6 +157,28 @@ export async function dispatchMeshRequest(
       const svc = requireTrustedSkillSyncPeer(ctx, frame.op)
       return svc.fetchSkillBlob(frame.body)
     }
+    case 'sudo.status': {
+      const svc = requireSudoService(ctx)
+      return svc.getStatus()
+    }
+    case 'sudo.exec': {
+      if (ctx.isRemote !== false) {
+        assertTrustedCaller(ctx, '远程执行免密 sudo 命令')
+      }
+      const svc = requireSudoService(ctx)
+      return svc.exec(frame.body, {
+        deviceId: ctx.peerDeviceId ?? 'local',
+        role: ctx.peerRole ?? 'root',
+        isRemote: ctx.isRemote !== false,
+      })
+    }
+    case 'sudo.audit': {
+      if (ctx.isRemote !== false) {
+        assertTrustedCaller(ctx, '查询远端 sudo 审计日志')
+      }
+      const svc = requireSudoService(ctx)
+      return svc.listAudit(frame.body.limit)
+    }
     default:
       throw new BrokerRequestError('BAD_REQUEST', `unsupported mesh op: ${frame.op}`)
   }
@@ -199,6 +228,14 @@ function requireTailnetPolicy(ctx: MeshRpcContext): BrokerTailnetPolicyService {
       'UNSUPPORTED_BY_DEVICE',
       'tailnet-admin capability unavailable on this node',
     )
+  }
+  return svc
+}
+
+function requireSudoService(ctx: MeshRpcContext): SudoService {
+  const svc = ctx.sudoService
+  if (svc === null || svc === undefined) {
+    throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'sudo capability unavailable on this node')
   }
   return svc
 }

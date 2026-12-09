@@ -322,6 +322,8 @@ export function printUsage(): void {
       '  starhive-broker enroll --gateway <url> (--token-stdin | --token <join-token>) [--ca <ca.pem>] [--root <dir>] [--trust <pubkey.pem>]',
       '  starhive-broker run [--root <dir>] [--tmux-socket <name>] [--tmux-managed] [--drain-ms <ms>] [--peer-port <port>] [--web-dir <dir>]',
       '  starhive-broker web enable|disable|status|open [--bind loopback|tailnet] [--port <port>] [--root <dir>]',
+      '  starhive-broker sudo status|nodes|exec|audit|setup|uninstall [options]',
+      '  starhive-broker sudod [--socket <path>] [--uid <n>] [--gid <n>]',
       '  starhive-broker trust add <pubkey.pem> [--root <dir>]',
       '  starhive-broker set-gateway <url> [--root <dir>]',
       '  starhive-broker agent-host <chatId> --root <dir>   (由 broker 内部拉起)',

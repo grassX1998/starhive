@@ -137,3 +137,50 @@ export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
     return ''
   },
 }
+
+export const STARHIVE_SUDO_OPS_SKILL_ID = 'starhive-sudo-ops'
+
+export const STARHIVE_SUDO_OPS_SKILL: SystemSkillDefinition = {
+  id: STARHIVE_SUDO_OPS_SKILL_ID,
+  name: STARHIVE_SUDO_OPS_SKILL_ID,
+  description:
+    '在本机或从 Root/Trusted 节点向域内其他节点执行受控免密 sudo 特权运维命令、查询节点提权状态与审计日志时使用。',
+  body: `# starhive-sudo-ops — 受控本地与远程免密 Sudo 运维规范
+
+用于在本机或从 \`root\` / \`trusted\` 管理节点向域内其他在线节点执行受控特权命令，替代手工 SSH 密码或到处分发公钥。默认先只读诊断，**任何系统级写变更（重启系统服务、修改防火墙/网络/内核参数、安装卸载系统包、编辑 \`/etc\`）必须先通过原生问题卡向用户确认目标节点、命令与回滚方案**。
+
+## 1. 接口契约（\`starhive-sudo\` 会话桥接 CLI & \`starhive-broker sudo\` 主 CLI）
+
+Agent 会话中 \`PATH\` 已自动注入受限桥接命令 \`starhive-sudo\`（经本机 UDS + 会话 Token 与 Broker 通信，不暴露任何底层凭据）：
+
+- **探测状态（只读）**：
+  - \`starhive-sudo status [--node <deviceId|hostname>] [--json]\`
+  - \`starhive-sudo nodes [--json]\`（列出本机与域内在线节点、角色与在线态）
+- **本机受控特权执行**（优先 \`-- <argv...>\` 无 shell 注入）：
+  - \`starhive-sudo exec [--cwd <dir>] [--timeout <sec>] [--reason "<why>"] [--json] -- <cmd> [args...]\`
+  - 需管道/重定向时显式使用：\`starhive-sudo exec --shell "<script>" [--cwd <dir>] [--timeout <sec>] [--json]\`
+- **远程特权执行（仅 \`root\` / \`trusted\` 节点且非 Subtask）**：
+  - \`starhive-sudo exec --node <deviceId|hostname> [--cwd <dir>] [--timeout <sec>] [--reason "<why>"] [--json] -- <cmd> [args...]\`
+- **审计日志查询（只读）**：
+  - \`starhive-sudo audit [--node <deviceId|hostname>] [--limit 20] [--json]\`
+- **节点管理员一次性初始化 / 卸载**（须在目标节点交互终端由管理员以 \`sudo\` 运行）：
+  - \`sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo setup [--local-only] [--backend auto|sudod|sudoers]\`
+  - \`sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo uninstall\`
+
+## 2. 权限边界与诊断排查
+
+- **角色硬门禁**：远程 \`sudo.exec\` / \`sudo.audit\` 属于 \`ADMIN_ONLY_OPS\`，仅 \`root\` / \`trusted\` 节点可发起；\`untrusted\` 节点与跨项目 Subtask 一律被拒绝（403）。
+- **节点自治 Opt-in**：每台节点通过 \`<root>/state/sudo-policy.json\` 独立控制 \`enabled\`（默认 \`false\`）与 \`allowRemote\`（可切为仅本机）；未开启时提示管理员在目标节点执行 \`sudo setup\`。
+- **Linux \`NoNewPrivileges=true\` 兼容**：优先走独立系统级 Helper Daemon（\`starhive-sudod\`，UDS 通信），未安装时自动回退 \`sudo -n\`；若 \`status\` 显示 \`noNewPrivilegesBlocked: true\`，须安装 \`starhive-sudod\`。
+- **不可跳过审计**：所有允许与被拒绝的 \`sudo\` 调用均脱敏落盘至目标节点 \`<root>/state/sudo-audit.jsonl\`。
+
+## 3. 安全红线
+
+- **高危操作先确认**：执行破坏性或系统级变更前，必须先通过原生问题卡列出目标节点、精确命令与影响范围，获得确认后再执行。
+- **严禁读取或回显敏感凭据**：禁止借 \`sudo\` 读取 \`<root>/state/\`、\`/etc/shadow\`、SSH 私钥、Headscale API key 或 release 签名私钥。
+- **优先无 shell 直传**：非必要不使用 \`--shell\`，避免命令拼接注入；严禁使用 \`pkill -f\` 等模糊杀进程命令。
+`,
+  renderBrief(): string {
+    return ''
+  },
+}
