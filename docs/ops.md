@@ -64,4 +64,5 @@
     ```
   - 策略与审计：节点独立策略位于 `<root>/state/sudo-policy.json`（默认 `enabled: false`、`allowRemote: true`，支持可选 `allowedCommands`/`deniedPatterns`），所有允许与拒绝的执行均脱敏写入 `<root>/state/sudo-audit.jsonl`。
   - 权限边界与调用：远程 `sudo.exec` / `sudo.audit` 仅限 `root`/`trusted` 节点发起（`untrusted` 节点与跨项目 Subtask 拒绝）；Agent 会话自动注入受限桥接命令 `starhive-sudo {status|nodes|exec|audit}`，本机运维亦可运行 `node ~/.local/share/starhive-broker2/current/main.mjs sudo ...`。
-- **定时任务（Cron）执行模型**：定时/事件触发任务统一按引擎默认可读写权限作为常规任务运行（项目级使用隔离 Worktree 或非 Git 主目录，设备级使用可写工作目录），支持 `task` / `proposal` / `report_only` 三种模式；触发后进入活跃任务列表，审批与 `ask_question` 交由 Host Agent 待决策区处理，执行结束后不强制自动归档回收。
+- **定时任务（Cron）与 Scenario Flow（Vibe Flow）**：既有 `state/cron/jobs.json` 自动无损迁移为对应 `bot:host:<deviceId>` 单步 Flow；`ScenarioFlowEngine` 支持跨机 `remote_check` / `dispatch_task`（含并行扇出）/ `bot_synthesize` 与 `AttentionGate`（正常巡检零未读打扰、异常/提案防刷屏冷却），并支持空闲 `SessionReviewer` 沉淀 `memory.md` 与重复操作 Flow 提案。
+- **Scenario Bot 与 Vibe Onboarding**：Root 初始化自动创世 `bot:starhive`（`✦ Starhive`）；仅 `root`/`trusted` 开放管理端 Web UI 与 `/api/onboarding/{ssh-credential,probe,deploy,discover,incubate}`，临时 SSH 凭据仅通过内存态一次性 `SSH_ASKPASS` 传递（绝不落盘、绝不进 `transcript.jsonl` 或日志），自动签发一次性 `Member Bundle` 入域并立即清理临时文件，`untrusted` 节点默认关闭本地 Web 与本地跨机控制入口。

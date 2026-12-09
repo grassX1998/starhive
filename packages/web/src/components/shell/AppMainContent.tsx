@@ -321,6 +321,7 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
               tags={props.botTags ?? { version: 1, deviceTags: {}, projectTags: {} }}
               devices={ws.devices}
               projects={ws.projects}
+              api={props.api}
               connection={props.connection}
               connectionOpen={state.connection === 'open'}
               canWrite={props.canWrite}

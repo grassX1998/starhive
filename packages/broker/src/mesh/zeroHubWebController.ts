@@ -2,7 +2,10 @@ import type { PairingEndpoint, UpdateRecord } from '@starhive/protocol'
 import type { MeshUiHub, PeerRouter, ZeroHubWebController } from '@starhive/web-server'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import { BotInstanceStore } from '../bot/manager.js'
 import { WorkspaceBotRegistryService } from '../bot/registry.js'
+import { StarhiveOnboardingService } from '../bot/starhiveTools.js'
+import { ScenarioFlowStore } from '../flow/store.js'
 import { ZeroHubEngineAutoUpdater } from '../engines/autoUpdater.js'
 import { ZeroHubEngineOrchestrator } from '../engines/orchestrator.js'
 import type { EngineRegistryService } from '../engines/registry.js'
@@ -98,6 +101,24 @@ export function createZeroHubWebController(
     })
   const { orchestrator, autoUpdater } = engineRuntime
   const botRegistry = new WorkspaceBotRegistryService(workspace)
+  const botInstanceStore = new BotInstanceStore(workspace.root)
+  const flowStore = new ScenarioFlowStore({
+    brokerRoot: workspace.root,
+    getBotStateDir: botId => botInstanceStore.dirFor(botId),
+    workspace,
+  })
+  const onboarding = new StarhiveOnboardingService({
+    brokerRoot: workspace.root,
+    workspace,
+    registry: botRegistry,
+    flowStore,
+    listOnlineDeviceProjects: async deviceId => {
+      const res = (await router.request(deviceId, 'projects.list', {})) as {
+        projects?: Array<{ path: string; name?: string }>
+      }
+      return Array.isArray(res?.projects) ? res.projects : []
+    },
+  })
 
   return {
     getWorkspaceStatus() {
@@ -325,6 +346,11 @@ export function createZeroHubWebController(
       input.target === 'device'
         ? botRegistry.setDeviceTags(input.deviceId, input.tags)
         : botRegistry.setProjectTags(input.deviceId, input.projectPath, input.tags),
+    issueOnboardingSshCredential: input => onboarding.credentialStore.issue(input),
+    probeOnboardingNode: target => onboarding.probeRemoteNode(target),
+    onboardRemoteNode: req => onboarding.onboardRemoteNode(req),
+    discoverOnboardingProjects: req => onboarding.discoverNodeProjects(req),
+    incubateOnboardingBots: req => onboarding.incubateScenarioBots(req),
   }
 }
 
@@ -377,5 +403,10 @@ export function createDelegatingZeroHubWebController(
     upsertBot: input => requireMethod('upsertBot')(input),
     archiveBot: botId => requireMethod('archiveBot')(botId),
     putBotTags: input => requireMethod('putBotTags')(input),
+    issueOnboardingSshCredential: input => requireMethod('issueOnboardingSshCredential')(input),
+    probeOnboardingNode: target => requireMethod('probeOnboardingNode')(target),
+    onboardRemoteNode: req => requireMethod('onboardRemoteNode')(req),
+    discoverOnboardingProjects: req => requireMethod('discoverOnboardingProjects')(req),
+    incubateOnboardingBots: req => requireMethod('incubateOnboardingBots')(req),
   }
 }

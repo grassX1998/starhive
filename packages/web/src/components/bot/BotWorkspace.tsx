@@ -6,9 +6,14 @@ import {
   type DeviceSummary,
   type HostAgentScope,
   type Project,
+  type ScenarioFlow,
+  type ScenarioFlowRunRecord,
+  type ScenarioFlowUpsertInput,
+  type SessionReviewSuggestion,
 } from '@starhive/protocol'
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
+import type { ApiClient } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
 import { keyForProject } from '../../state/workspaceState'
@@ -17,6 +22,7 @@ import { HostAgentView } from '../hostAgent/HostAgentView'
 import { useHostAgentSession } from '../hostAgent/useHostAgentSession'
 import { createBotConnectionAdapter } from './botConnectionAdapter'
 import { BotRightDrawer, type BotDrawerTab } from './BotRightDrawer'
+import { StarhiveOnboardingCards } from './OnboardingCards'
 
 const BOT_DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 
@@ -26,6 +32,7 @@ export interface BotWorkspaceProps {
   tags: BotTagsRecord
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
+  api?: ApiClient
   connection: UiConnection | null
   connectionOpen: boolean
   canWrite: boolean
@@ -55,6 +62,23 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [drawerTab, setDrawerTab] = useState<BotDrawerTab>('tasks')
+  const [flows, setFlows] = useState<ScenarioFlow[]>([])
+  const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
+
+  const reloadFlows = useCallback(async () => {
+    if (connection === null || !ready || connection.bot?.listFlows === undefined) return
+    try {
+      const res = await connection.bot.listFlows(bot.id)
+      setFlows(res.flows)
+      setFlowRuns(res.recentRuns)
+    } catch {
+      // 忽略旧节点或离线场景
+    }
+  }, [bot.id, connection, ready])
+
+  useEffect(() => {
+    void reloadFlows()
+  }, [reloadFlows])
 
   const adaptedConn = useMemo(
     () => createBotConnectionAdapter(connection, bot.id, bot.hostDeviceId),
@@ -184,6 +208,59 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     [adaptedConn, bot.hostDeviceId, ready, session],
   )
 
+  const handleUpsertFlow = useCallback(
+    async (flow: ScenarioFlowUpsertInput): Promise<boolean> => {
+      if (connection === null || !ready || connection.bot?.upsertFlow === undefined) return false
+      return session.runAction(async () => {
+        await connection.bot.upsertFlow(bot.id, flow)
+        await reloadFlows()
+      }, '已保存 Scenario Flow')
+    },
+    [bot.id, connection, ready, reloadFlows, session],
+  )
+
+  const handleToggleFlow = useCallback(
+    async (flowId: string, enabled: boolean): Promise<boolean> => {
+      if (connection === null || !ready || connection.bot?.toggleFlow === undefined) return false
+      return session.runAction(async () => {
+        await connection.bot.toggleFlow(bot.id, flowId, enabled)
+        await reloadFlows()
+      })
+    },
+    [bot.id, connection, ready, reloadFlows, session],
+  )
+
+  const handleDeleteFlow = useCallback(
+    async (flowId: string): Promise<boolean> => {
+      if (connection === null || !ready || connection.bot?.deleteFlow === undefined) return false
+      return session.runAction(async () => {
+        await connection.bot.deleteFlow(bot.id, flowId)
+        await reloadFlows()
+      }, '已删除 Scenario Flow')
+    },
+    [bot.id, connection, ready, reloadFlows, session],
+  )
+
+  const handleRunFlowNow = useCallback(
+    async (flowId: string): Promise<boolean> => {
+      if (connection === null || !ready || connection.bot?.runFlowNow === undefined) return false
+      return session.runAction(async () => {
+        await connection.bot.runFlowNow(bot.id, flowId)
+        await reloadFlows()
+      }, '已触发 Flow 立即执行')
+    },
+    [bot.id, connection, ready, reloadFlows, session],
+  )
+
+  const handleReviewSessionNow = useCallback(async (): Promise<SessionReviewSuggestion[]> => {
+    if (connection === null || !ready || connection.bot?.reviewSessionNow === undefined) return []
+    const res = await connection.bot.reviewSessionNow(bot.id)
+    if (res.suggestions.length === 0) {
+      onToast('近期对话暂无新的可沉淀建议')
+    }
+    return res.suggestions
+  }, [bot.id, connection, onToast, ready])
+
   const openDrawerTab = (tab: BotDrawerTab): void => {
     if (drawerOpen && drawerTab === tab) {
       setDrawerOpen(false)
@@ -280,7 +357,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
             onClick={() => openDrawerTab('flow')}
             data-testid="bot-toggle-drawer-flow"
           >
-            Flow ({session.crons.length})
+            Flow ({flows.length + session.crons.length})
           </Button>
           <Button
             onClick={() => openDrawerTab('scope')}
@@ -322,6 +399,16 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
 
       <div style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
         <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+          {bot.kind === 'starhive' && props.api !== undefined ? (
+            <StarhiveOnboardingCards
+              botsApi={props.api.bots}
+              rootDeviceId={bot.hostDeviceId}
+              devices={devices}
+              projects={projects}
+              canWrite={props.canWrite}
+              onToast={onToast}
+            />
+          ) : null}
           <HostAgentView
             variant="page"
             deviceId={bot.hostDeviceId}
@@ -363,6 +450,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
             board={session.board}
             crons={session.crons}
             recentRuns={session.recentRuns}
+            flows={flows}
+            flowRuns={flowRuns}
             memoryDraft={session.memoryDraft}
             onMemoryDraftChange={session.setMemoryDraft}
             onSaveMemory={handleSaveMemory}
@@ -373,6 +462,11 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
             onToggleCron={handleToggleCron}
             onDeleteCron={handleDeleteCron}
             onRunCronNow={handleRunCronNow}
+            onUpsertFlow={handleUpsertFlow}
+            onToggleFlow={handleToggleFlow}
+            onDeleteFlow={handleDeleteFlow}
+            onRunFlowNow={handleRunFlowNow}
+            onReviewSessionNow={handleReviewSessionNow}
             busyAction={session.busyAction}
           />
         ) : null}

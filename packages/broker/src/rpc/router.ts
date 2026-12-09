@@ -41,6 +41,7 @@ import {
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { BotManager } from '../bot/manager.js'
+import { runSanitizedShellCheck } from '../cron/gateRunner.js'
 import type { ChatManager } from '../chat/manager.js'
 import { probeAllLocalEngineAuth } from '../engines/auth.js'
 import type { EngineLoginManager, EngineManager, SystemEngineProbe } from '../engines/index.js'
@@ -630,6 +631,7 @@ export async function dispatchBrokerRequest(
         if (!ctx.botManager || !hasBotV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'bot.summaries requires bot.v1')
         return { summaries: await ctx.botManager.listHostedSummaries() }
       }
+      if (frame.op === 'flow.remoteCheck') return runSanitizedShellCheck(frame.body)
       if (frame.op.startsWith('hostAgent.')) {
         if (!ctx.hostAgent || !hasHostAgentV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.v1 negotiation`)
         if (isHostAgentRemoteOp(frame.op) && !hasHostAgentRemoteV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.remote.v1 negotiation`)

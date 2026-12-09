@@ -19,6 +19,16 @@ import type {
   BotTagsPutRequest,
   BotTagsRecord,
   BotUpsertInput,
+  DiscoverNodeProjectsRequest,
+  DiscoverNodeProjectsResult,
+  IncubateScenarioBotsRequest,
+  IncubateScenarioBotsResult,
+  OnboardRemoteNodeRequest,
+  OnboardRemoteNodeResult,
+  RemoteNodeProbeResult,
+  SshCredentialSubmitInput,
+  SshCredentialTicketResponse,
+  SshTargetInput,
   BrokerFeature,
   BrokerReqBody,
   BrokerReqOp,
@@ -238,4 +248,10 @@ export interface ZeroHubWebController {
   upsertBot?(input: BotUpsertInput): Promise<BotDefinition>
   archiveBot?(botId: string): Promise<BotDefinition>
   putBotTags?(input: BotTagsPutRequest): Promise<BotTagsRecord>
+
+  issueOnboardingSshCredential?(input: SshCredentialSubmitInput): SshCredentialTicketResponse
+  probeOnboardingNode?(target: SshTargetInput): Promise<RemoteNodeProbeResult>
+  onboardRemoteNode?(req: OnboardRemoteNodeRequest): Promise<OnboardRemoteNodeResult>
+  discoverOnboardingProjects?(req: DiscoverNodeProjectsRequest): Promise<DiscoverNodeProjectsResult>
+  incubateOnboardingBots?(req: IncubateScenarioBotsRequest): Promise<IncubateScenarioBotsResult>
 }

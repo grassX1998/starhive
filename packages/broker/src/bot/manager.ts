@@ -6,6 +6,7 @@ import {
   MAX_HOST_MEMORY_CHARS,
   hostBotIdForDevice,
   isTargetInBotScope,
+  scenarioFlowUpsertInputSchema,
   type BotDefinition,
   type BotRpcAction,
   type EngineName,
@@ -15,6 +16,9 @@ import {
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
+import type { ScenarioFlowEngine } from '../flow/engine.js'
+import { reviewSessionTranscript } from '../flow/sessionReviewer.js'
+import type { ScenarioFlowStore } from '../flow/store.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
@@ -63,6 +67,8 @@ export interface BotManagerDeps {
   ) => HostAgentManager
   /** 广播托管 Bot 的实时事件（同时推送给本地 UI Hub 与已连接管理端 Peer）。 */
   publishBotEvent?: (botId: string, event: HostAgentStreamEvent) => boolean
+  flowStore?: ScenarioFlowStore
+  flowEngine?: ScenarioFlowEngine
   now?: () => Date
 }
 
@@ -158,10 +164,20 @@ export class BotManager {
   readonly store: BotInstanceStore
   private readonly now: () => Date
   private readonly runtimes = new Map<string, HostAgentManager>()
+  private readonly lastReviewedSeq = new Map<string, number>()
+  private flowStore: ScenarioFlowStore | undefined
+  private flowEngine: ScenarioFlowEngine | undefined
 
   constructor(private readonly deps: BotManagerDeps) {
     this.store = new BotInstanceStore(deps.brokerRoot)
     this.now = deps.now ?? (() => new Date())
+    this.flowStore = deps.flowStore
+    this.flowEngine = deps.flowEngine
+  }
+
+  attachFlowRuntime(flowStore: ScenarioFlowStore, flowEngine: ScenarioFlowEngine): void {
+    this.flowStore = flowStore
+    this.flowEngine = flowEngine
   }
 
   /** 获取或懒创建指定 Bot 的隔离 HostAgentManager 运行时。 */
@@ -217,6 +233,12 @@ export class BotManager {
     payload: Record<string, unknown> = {},
   ): Promise<unknown> {
     const bot = this.requireHostedBot(botId)
+    if (action.startsWith('flow.')) {
+      return this.dispatchFlowRpc(bot, action, payload)
+    }
+    if (action === 'session.reviewNow') {
+      return this.runSessionReview(bot)
+    }
     const runtime = this.getOrCreateRuntime(bot.id)
     const body = { scope: DEVICE_HOST_SCOPE, ...payload }
     const result = await runtime.dispatch(`hostAgent.${action}`, body)
@@ -227,6 +249,70 @@ export class BotManager {
       await this.deps.registry.writeMemorySnapshot(bot.id, payload.memory).catch(() => undefined)
     }
     return result
+  }
+
+  private async dispatchFlowRpc(
+    bot: BotDefinition,
+    action: BotRpcAction,
+    payload: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (this.flowStore === undefined || this.flowEngine === undefined) {
+      throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'ScenarioFlow runtime is not initialized')
+    }
+    if (action === 'flow.list') {
+      return {
+        flows: this.flowStore.listFlows(bot.id),
+        recentRuns: this.flowStore.listRecentRuns(bot.id, 30),
+      }
+    }
+    if (action === 'flow.runs') {
+      const flowId = typeof payload.flowId === 'string' ? payload.flowId : undefined
+      const limit = typeof payload.limit === 'number' ? Math.min(100, Math.max(1, payload.limit)) : 30
+      return { runs: this.flowStore.listRecentRuns(bot.id, limit, flowId) }
+    }
+    if (action === 'flow.upsert') {
+      const input = scenarioFlowUpsertInputSchema.parse(payload.flow ?? payload)
+      const flow = await this.flowStore.upsertFlow(bot.id, input)
+      return { flow }
+    }
+    if (action === 'flow.toggle') {
+      const flowId = String(payload.flowId ?? '')
+      const enabled = Boolean(payload.enabled)
+      const flow = await this.flowStore.toggleFlow(bot.id, flowId, enabled)
+      return { flow }
+    }
+    if (action === 'flow.delete') {
+      const flowId = String(payload.flowId ?? '')
+      const deleted = await this.flowStore.deleteFlow(bot.id, flowId)
+      return { deleted }
+    }
+    if (action === 'flow.runNow') {
+      const flowId = String(payload.flowId ?? '')
+      const run = await this.flowEngine.runFlowNow(bot.id, flowId)
+      return { run }
+    }
+    throw new BrokerRequestError('BAD_REQUEST', `unsupported flow action: ${action}`)
+  }
+
+  /** 执行一次 Session Review（复盘近期对话并沉淀 memory/Flow 提案）。 */
+  async runSessionReview(bot: BotDefinition): Promise<{
+    reviewedUpToSeq: number
+    suggestions: ReturnType<typeof reviewSessionTranscript>['suggestions']
+  }> {
+    const runtime = this.getOrCreateRuntime(bot.id)
+    const entries = runtime.store.readAllTranscript('device:self')
+    const currentMemory = runtime.store.readMemory('device:self')
+    const existingFlowNames = this.flowStore?.listFlows(bot.id).map(f => f.name) ?? []
+    const res = reviewSessionTranscript({
+      botId: bot.id,
+      hostDeviceId: bot.hostDeviceId,
+      entries,
+      currentMemory,
+      sinceSeq: this.lastReviewedSeq.get(bot.id) ?? 0,
+      existingFlowNames,
+    })
+    this.lastReviewedSeq.set(bot.id, res.reviewedUpToSeq)
+    return res
   }
 
   /** 汇总当前节点托管的全部活跃 Bot 摘要（供侧栏 IM 倒序排序与未读/徽标展示）。 */
@@ -253,6 +339,7 @@ export class BotManager {
 
   /** 关闭并释放所有托管 Bot 的运行时资源。 */
   dispose(): void {
+    this.flowEngine?.stop()
     for (const rt of this.runtimes.values()) rt.stop()
     this.runtimes.clear()
   }

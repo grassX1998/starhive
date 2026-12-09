@@ -208,6 +208,7 @@ export const BOT_LATERAL_ALLOWED_OPS: ReadonlySet<string> = new Set<string>([
   'subtask.detail',
   'subtask.interrupt',
   'subtask.archive',
+  'flow.remoteCheck',
 ])
 
 /** 规范化路径用于跨平台领地匹配（移除末尾冗余斜杠，统一 `/` 分隔）。 */
@@ -361,6 +362,13 @@ export const BOT_RPC_ACTIONS = [
   'cron.toggle',
   'cron.delete',
   'cron.runNow',
+  'flow.list',
+  'flow.upsert',
+  'flow.toggle',
+  'flow.delete',
+  'flow.runNow',
+  'flow.runs',
+  'session.reviewNow',
 ] as const
 export type BotRpcAction = (typeof BOT_RPC_ACTIONS)[number]
 export const botRpcActionSchema = z.enum(BOT_RPC_ACTIONS)

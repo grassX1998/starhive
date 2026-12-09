@@ -1,0 +1,382 @@
+import {
+  isTargetInBotScope,
+  type BotDefinition,
+  type BotTagsRecord,
+  type EngineName,
+  type FlowRemoteCheckResponse,
+  type FlowSeverity,
+  type FlowStep,
+  type FlowStepResult,
+  type ScenarioFlow,
+} from '@starhive/protocol'
+
+import { runSanitizedShellCheck } from '../cron/gateRunner.js'
+import { computeFlowFingerprint } from './attentionGate.js'
+
+export interface FlowDispatchTaskInput {
+  botId: string
+  targetDeviceId: string
+  projectPath: string
+  title: string
+  prompt: string
+  engine?: EngineName
+  model?: string
+  workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
+  flowRunId?: string
+}
+
+export interface FlowSynthesizeResult {
+  summary: string
+  anomalyDetected: boolean
+  severity: FlowSeverity
+  fingerprint?: string
+  proposals?: Array<{
+    title: string
+    summary: string
+    rationale?: string
+    prompt?: string
+    projectPath?: string
+  }>
+}
+
+export interface FlowStepRunnerDeps {
+  selfDeviceId: string
+  getTags: () => BotTagsRecord
+  listKnownDeviceIds: () => string[]
+  listDeviceProjects?: (deviceId: string) => string[]
+  dispatchTask: (input: FlowDispatchTaskInput) => Promise<{ chatId: string; branch?: string }>
+  runRemoteCheck?: (
+    deviceId: string,
+    payload: { command: string; cwd?: string; timeoutMs?: number; callerBotId: string },
+  ) => Promise<FlowRemoteCheckResponse>
+  synthesize?: (input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    prompt: string
+    outputSchema: 'report' | 'proposals' | 'decision_request'
+    stepResults: readonly FlowStepResult[]
+  }) => Promise<FlowSynthesizeResult>
+  now: () => number
+}
+
+export function interpolateFlowTemplate(
+  template: string,
+  prevById: ReadonlyMap<string, FlowStepResult>,
+): string {
+  return template.replace(/\{\{\s*prev\.([a-zA-Z0-9_-]+)\.summary\s*\}\}/g, (_m, stepId: string) => {
+    const found = prevById.get(stepId)
+    return found !== undefined ? found.summary : `(missing step ${stepId})`
+  })
+}
+
+export function defaultSynthesizeFlow(
+  flow: ScenarioFlow,
+  stepResults: readonly FlowStepResult[],
+): FlowSynthesizeResult {
+  const failedSteps = stepResults.filter(s => s.status === 'failed')
+  const nonZeroOutputs = stepResults.flatMap(s =>
+    (s.outputs ?? []).filter(o => typeof o.exitCode === 'number' && o.exitCode !== 0),
+  )
+  const anomalyDetected = failedSteps.length > 0 || nonZeroOutputs.length > 0
+  const severity: FlowSeverity = failedSteps.length > 0 ? 'high' : anomalyDetected ? 'medium' : 'low'
+  const lines = stepResults.map(s => `[${s.stepId}/${s.kind}] ${s.status}: ${s.summary}`)
+  const summary =
+    lines.length > 0
+      ? `Flow「${flow.name}」执行完毕：\n${lines.join('\n')}`
+      : `Flow「${flow.name}」执行完毕（无步骤输出）`
+  const fpParts = [
+    flow.id,
+    severity,
+    ...failedSteps.map(s => `${s.stepId}:failed`),
+    ...nonZeroOutputs.map(o => `${o.deviceId ?? 'local'}:${String(o.exitCode)}`),
+  ]
+  return {
+    summary: summary.slice(0, 2000),
+    anomalyDetected,
+    severity,
+    fingerprint: computeFlowFingerprint(fpParts),
+  }
+}
+
+function resolveScopedDevices(
+  deps: FlowStepRunnerDeps,
+  bot: BotDefinition,
+  filterTag?: string,
+): string[] {
+  const tags = deps.getTags()
+  const known = deps.listKnownDeviceIds()
+  const candidates = known.length > 0 ? known : [deps.selfDeviceId]
+  return candidates.filter(deviceId => {
+    if (!isTargetInBotScope(bot, { deviceId }, tags)) return false
+    if (filterTag !== undefined) {
+      const devTags = tags.deviceTags[deviceId] ?? []
+      return devTags.includes(filterTag)
+    }
+    return true
+  })
+}
+
+async function execCheckOnDevice(
+  deps: FlowStepRunnerDeps,
+  bot: BotDefinition,
+  deviceId: string,
+  command: string,
+  timeoutMs: number | undefined,
+  signal: AbortSignal,
+): Promise<FlowRemoteCheckResponse> {
+  const tags = deps.getTags()
+  if (!isTargetInBotScope(bot, { deviceId }, tags)) {
+    throw new Error(`device ${deviceId} is outside bot ${bot.id} scope`)
+  }
+  if (deviceId === deps.selfDeviceId) {
+    return runSanitizedShellCheck({
+      command,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      signal,
+    })
+  }
+  if (deps.runRemoteCheck === undefined) {
+    throw new Error(`remote check runner is unavailable for device ${deviceId}`)
+  }
+  return deps.runRemoteCheck(deviceId, {
+    command,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    callerBotId: bot.id,
+  })
+}
+
+export async function runFlowPreflight(
+  deps: FlowStepRunnerDeps,
+  bot: BotDefinition,
+  flow: ScenarioFlow,
+  signal: AbortSignal,
+): Promise<{ pass: boolean; reason: string }> {
+  const preflight = flow.preflight
+  if (preflight?.command === undefined) return { pass: true, reason: '无预检命令' }
+  const triggerOn = preflight.commandTriggerOn ?? 'non_zero'
+
+  const targetDevices =
+    typeof preflight.target === 'object'
+      ? [preflight.target.deviceId]
+      : resolveScopedDevices(deps, bot)
+
+  if (targetDevices.length === 0) {
+    return { pass: false, reason: '领地内无匹配设备，跳过预检' }
+  }
+
+  let matchedCount = 0
+  const details: string[] = []
+  for (const deviceId of targetDevices) {
+    const res = await execCheckOnDevice(
+      deps,
+      bot,
+      deviceId,
+      preflight.command,
+      preflight.timeoutMs,
+      signal,
+    )
+    const matched = triggerOn === 'non_zero' ? res.exitCode !== 0 : res.exitCode === 0
+    if (matched) matchedCount += 1
+    details.push(`${deviceId}:exit=${res.exitCode}`)
+  }
+
+  const pass =
+    preflight.target === 'all_scoped_devices'
+      ? matchedCount === targetDevices.length
+      : matchedCount > 0
+
+  return {
+    pass,
+    reason: pass
+      ? `预检命中（${details.join(', ')}）`
+      : `预检未命中信号，零 Token 跳过（${details.join(', ')}）`,
+  }
+}
+
+export async function runFlowStep(
+  deps: FlowStepRunnerDeps,
+  bot: BotDefinition,
+  flow: ScenarioFlow,
+  step: FlowStep,
+  runId: string,
+  prevById: ReadonlyMap<string, FlowStepResult>,
+  allPrev: readonly FlowStepResult[],
+  signal: AbortSignal,
+): Promise<{ result: FlowStepResult; synth?: FlowSynthesizeResult }> {
+  const started = deps.now()
+
+  if (step.kind === 'remote_check') {
+    const devices =
+      'deviceId' in step.target
+        ? [step.target.deviceId]
+        : resolveScopedDevices(deps, bot, step.target.tag)
+
+    if (devices.length === 0) {
+      return {
+        result: {
+          stepId: step.id,
+          kind: 'remote_check',
+          status: 'skipped',
+          summary: '无匹配目标设备',
+          durationMs: Math.max(0, deps.now() - started),
+        },
+      }
+    }
+
+    const outputs = await Promise.all(
+      devices.map(async deviceId => {
+        try {
+          const res = await execCheckOnDevice(
+            deps,
+            bot,
+            deviceId,
+            step.command,
+            step.timeoutMs,
+            signal,
+          )
+          return {
+            deviceId,
+            exitCode: res.exitCode,
+            stdout: res.stdout.slice(0, 2000),
+            stderr: res.stderr.slice(0, 1000),
+          }
+        } catch (err) {
+          return {
+            deviceId,
+            exitCode: 1,
+            error: err instanceof Error ? err.message : String(err),
+          }
+        }
+      }),
+    )
+
+    const anyError = outputs.some(o => o.error !== undefined || o.exitCode !== 0)
+    const summary = outputs
+      .map(o =>
+        o.error !== undefined
+          ? `${o.deviceId}: error(${o.error})`
+          : `${o.deviceId}: exit=${String(o.exitCode)} ${(o.stdout ?? '').trim().slice(0, 160)}`.trim(),
+      )
+      .join(' | ')
+
+    return {
+      result: {
+        stepId: step.id,
+        kind: 'remote_check',
+        status: anyError ? 'failed' : 'ok',
+        summary: summary.slice(0, 4000),
+        outputs,
+        durationMs: Math.max(0, deps.now() - started),
+      },
+    }
+  }
+
+  if (step.kind === 'dispatch_task') {
+    const prompt = interpolateFlowTemplate(step.promptTemplate, prevById)
+    const targets: Array<{ deviceId: string; projectPath: string }> = []
+    if ('deviceId' in step.target) {
+      const projects =
+        step.target.projectPath !== undefined
+          ? [step.target.projectPath]
+          : deps.listDeviceProjects?.(step.target.deviceId) ?? []
+      for (const p of projects) targets.push({ deviceId: step.target.deviceId, projectPath: p })
+    } else {
+      const devices = resolveScopedDevices(deps, bot, step.target.tag)
+      for (const d of devices) {
+        for (const p of deps.listDeviceProjects?.(d) ?? []) {
+          targets.push({ deviceId: d, projectPath: p })
+        }
+      }
+    }
+
+    if (targets.length === 0) {
+      return {
+        result: {
+          stepId: step.id,
+          kind: 'dispatch_task',
+          status: 'skipped',
+          summary: '无匹配目标项目，跳过任务派发',
+          durationMs: Math.max(0, deps.now() - started),
+        },
+      }
+    }
+
+    const runOne = async (t: { deviceId: string; projectPath: string }) => {
+      try {
+        const created = await deps.dispatchTask({
+          botId: bot.id,
+          targetDeviceId: t.deviceId,
+          projectPath: t.projectPath,
+          title: `[Flow] ${flow.name} · ${step.id}`,
+          prompt,
+          engine: step.engine,
+          ...(step.model !== undefined ? { model: step.model } : {}),
+          workspaceMode: step.mode === 'worktree_task' ? 'worktree' : 'auto',
+          flowRunId: runId,
+        })
+        return { deviceId: t.deviceId, projectPath: t.projectPath, chatId: created.chatId }
+      } catch (err) {
+        return {
+          deviceId: t.deviceId,
+          projectPath: t.projectPath,
+          error: err instanceof Error ? err.message : String(err),
+        }
+      }
+    }
+
+    const outputs =
+      step.parallel === true
+        ? await Promise.all(targets.map(runOne))
+        : await targets.reduce<Promise<Array<Awaited<ReturnType<typeof runOne>>>>>(
+            async (accP, t) => {
+              const acc = await accP
+              acc.push(await runOne(t))
+              return acc
+            },
+            Promise.resolve([]),
+          )
+
+    const anyFailed = outputs.some(o => o.error !== undefined)
+    const summary = outputs
+      .map(o =>
+        o.error !== undefined
+          ? `${o.deviceId}:${o.projectPath} 失败(${o.error})`
+          : `${o.deviceId}:${o.projectPath} -> chat:${o.chatId}`,
+      )
+      .join(' | ')
+
+    return {
+      result: {
+        stepId: step.id,
+        kind: 'dispatch_task',
+        status: anyFailed ? 'failed' : 'ok',
+        summary: summary.slice(0, 4000),
+        outputs,
+        durationMs: Math.max(0, deps.now() - started),
+      },
+    }
+  }
+
+  const prompt = interpolateFlowTemplate(step.promptTemplate, prevById)
+  const synth =
+    deps.synthesize !== undefined
+      ? await deps.synthesize({
+          bot,
+          flow,
+          prompt,
+          outputSchema: step.outputSchema,
+          stepResults: allPrev,
+        })
+      : defaultSynthesizeFlow(flow, allPrev)
+
+  return {
+    result: {
+      stepId: step.id,
+      kind: 'bot_synthesize',
+      status: 'ok',
+      summary: synth.summary,
+      durationMs: Math.max(0, deps.now() - started),
+    },
+    synth,
+  }
+}
