@@ -4,6 +4,7 @@ import {
   ChatSummaryChangeTracker,
   MAX_WS_BUFFERED_BYTES,
   hasEnginesV2,
+  hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
   hasHostAgentV1,
   hasHostAgentV2,
@@ -15,6 +16,7 @@ import {
   projectDeviceSummaryWithoutEngineAuth,
   projectDeviceSummaryWithoutMesh,
   projectDeviceSummaryWithoutSystemEngines,
+  projectHostAgentEventWithoutProjectVcsV1,
   projectHostAgentEventWithoutV2,
   projectLegacyDeviceStatusBody,
   projectLegacyDeviceSummary,
@@ -328,9 +330,12 @@ export class MeshUiHub {
     for (const conn of this.connections) {
       if (!hasHostAgentV1(conn.features) || !this.subscribes(conn, deviceId)) continue
       if (body.event.type === 'queue' && !hasHostAgentQueueV1(conn.features)) continue
-      const projected = hasHostAgentV2(conn.features)
+      let projected = hasHostAgentV2(conn.features)
         ? body
         : projectHostAgentEventWithoutV2(body)
+      if (!hasHostAgentProjectVcsV1(conn.features)) {
+        projected = projectHostAgentEventWithoutProjectVcsV1(projected)
+      }
       this.sendEvent(conn, 'hostAgent.event', { deviceId, ...projected })
     }
   }

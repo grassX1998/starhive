@@ -7,6 +7,7 @@ import {
   HOST_AGENT_V1_OPS,
   brokerOps,
   cronJobUpsertInputSchema,
+  hasHostAgentProjectVcsV1,
   hasHostAgentRemoteV1,
   hasHostAgentRetryV1,
   hasHostAgentV1,
@@ -18,12 +19,17 @@ import {
   isHostAgentRemoteWriteOp,
   isHostAgentV1OnlyOp,
   parseBrokerFrame,
+  parseBrokerResponse,
   parseUiFrame,
+  parseUiResponse,
   presenceSafeFeatures,
+  projectHostAgentEventWithoutProjectVcsV1,
   projectHostAgentEventWithoutRemoteV1,
   projectHostAgentEventWithoutV2,
+  projectHostAgentRpcResultWithoutProjectVcsV1,
   projectHostAgentRpcResultWithoutRemoteV1,
   projectHostAgentRpcResultWithoutV2,
+  projectHostAgentStateBoardWithoutProjectVcsV1,
   projectHostAgentStateBoardWithoutRemoteV1,
   projectHostAgentStateBoardWithoutV2,
   projectHostAgentTaskDigestWithoutV2,
@@ -451,5 +457,190 @@ describe('hostAgent.remote.v1 protocol', () => {
       memory: '',
     }) as { board: typeof board }
     expect('clusterDevices' in rpcRes.board).toBe(false)
+  })
+})
+
+describe('hostAgent.projectVcs.v1 & forward compatibility', () => {
+  it('registers hostAgent.projectVcs.v1 as handshake-only and strips projectVcs fields for legacy 0.62.2 peers', () => {
+    expect(BROKER_FEATURES).toContain('hostAgent.projectVcs.v1')
+    expect(HANDSHAKE_ONLY_FEATURES).toContain('hostAgent.projectVcs.v1')
+    expect(presenceSafeFeatures([...BROKER_FEATURES])).not.toContain('hostAgent.projectVcs.v1')
+    expect(hasHostAgentProjectVcsV1(['hostAgent.projectVcs.v1'])).toBe(false)
+    expect(
+      hasHostAgentProjectVcsV1(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2']),
+    ).toBe(false)
+    expect(
+      hasHostAgentProjectVcsV1(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.projectVcs.v1']),
+    ).toBe(true)
+
+    const board = {
+      generatedAt: '2026-12-09T03:00:00.000Z',
+      scope: { kind: 'device' as const },
+      activeTasks: [
+        {
+          chatId: 't-1',
+          title: 'v2 task',
+          engine: 'claude' as const,
+          projectPath: '/workspace/demo',
+          turnState: 'idle',
+          autoMerge: true,
+          updatedAt: '2026-12-09T03:00:00.000Z',
+        },
+      ],
+      pendingDecisions: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+      projectOverviews: [
+        {
+          projectPath: '/workspace/demo',
+          hostId: 'project:/workspace/demo',
+          activeTasks: 1,
+          blockedDecisions: 0,
+          pendingProposals: 0,
+          enabledCrons: 0,
+          vcsKind: 'git-remote' as const,
+          remoteProvider: 'github' as const,
+          remoteRepo: 'org/demo',
+          scmBound: true,
+        },
+      ],
+    }
+
+    const strippedBoard = projectHostAgentStateBoardWithoutProjectVcsV1(board)
+    expect(strippedBoard.activeTasks[0]?.autoMerge).toBe(true)
+    const strippedProj = strippedBoard.projectOverviews?.[0]
+    expect(strippedProj).toBeDefined()
+    expect('vcsKind' in strippedProj!).toBe(false)
+    expect('remoteProvider' in strippedProj!).toBe(false)
+    expect('remoteRepo' in strippedProj!).toBe(false)
+    expect('scmBound' in strippedProj!).toBe(false)
+    expect(projectHostAgentStateBoardWithoutProjectVcsV1(strippedBoard)).toBe(strippedBoard)
+
+    for (const op of ['hostAgent.get', 'hostAgent.subscribe', 'hostAgent.remote.board'] as const) {
+      const rpcProjected = projectHostAgentRpcResultWithoutProjectVcsV1(op, {
+        board,
+        managedProjects: ['/workspace/demo'],
+      }) as { board: typeof board }
+      expect('vcsKind' in (rpcProjected.board.projectOverviews?.[0] ?? {})).toBe(false)
+      expect(rpcProjected.board.activeTasks[0]?.autoMerge).toBe(true)
+    }
+
+    const evtProjected = projectHostAgentEventWithoutProjectVcsV1({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      event: { type: 'state_board', board },
+    })
+    expect(
+      evtProjected.event.type === 'state_board' &&
+        'vcsKind' in (evtProjected.event.board.projectOverviews?.[0] ?? {}),
+    ).toBe(false)
+  })
+
+  it('strips future unknown keys in hostAgent responses/events while keeping sensitive ScmAccountSummary strict', () => {
+    const boardWithFutureField = {
+      generatedAt: '2026-12-09T03:00:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [],
+      pendingDecisions: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+      projectOverviews: [
+        {
+          projectPath: '/workspace/demo',
+          hostId: 'project:/workspace/demo',
+          activeTasks: 0,
+          blockedDecisions: 0,
+          pendingProposals: 0,
+          enabledCrons: 0,
+          vcsKind: 'git-local',
+          futureProjectFlag: true,
+        },
+      ],
+      futureBoardFlag: 'v99',
+    }
+    const getResPayload = JSON.stringify({
+      t: 'res',
+      id: 1,
+      ok: true,
+      body: {
+        summary: {
+          hostId: 'device:self',
+          scope: { kind: 'device' },
+          title: 'Device Host',
+          turnState: 'idle',
+          modelSelection: {},
+          activeTasksCount: 0,
+          pendingDecisionsCount: 0,
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+          compression: {
+            estimatedTokens: 0,
+            softBudgetTokens: 64_000,
+            hardBudgetTokens: 128_000,
+            compressedSpans: 0,
+            prunedToolResults: 0,
+            archiveDigestCount: 0,
+            memoryBytes: 0,
+          },
+          lastSeq: 0,
+          updatedAt: '2026-12-09T03:00:00.000Z',
+        },
+        board: boardWithFutureField,
+        memory: '',
+        models: [],
+        futureTopLevel: 123,
+      },
+    })
+    const brokerParsed = parseBrokerResponse('hostAgent.get', getResPayload)
+    expect(brokerParsed.ok).toBe(true)
+    if (brokerParsed.ok && brokerParsed.frame.ok) {
+      expect('futureTopLevel' in brokerParsed.frame.body).toBe(false)
+      expect('futureProjectFlag' in (brokerParsed.frame.body.board.projectOverviews?.[0] ?? {})).toBe(false)
+    }
+    const uiParsed = parseUiResponse('hostAgent.get', getResPayload)
+    expect(uiParsed.ok).toBe(true)
+
+    const remoteBoardParsed = parseBrokerResponse(
+      'hostAgent.remote.board',
+      JSON.stringify({
+        t: 'res',
+        id: 2,
+        ok: true,
+        body: {
+          deviceId: 'dev-nas',
+          hostname: 'nas',
+          board: boardWithFutureField,
+          managedProjects: ['/workspace/demo'],
+          futureRemoteFlag: true,
+        },
+      }),
+    )
+    expect(remoteBoardParsed.ok).toBe(true)
+
+    // 敏感响应 DTO（ScmAccountSummary）仍严格拒绝未声明字段（防止 token 泄漏）
+    const leakedScmRes = parseBrokerResponse(
+      'scm.accountList',
+      JSON.stringify({
+        t: 'res',
+        id: 3,
+        ok: true,
+        body: {
+          accounts: [
+            {
+              accountId: 'scm_1',
+              provider: 'github',
+              name: 'GH',
+              host: 'github.com',
+              apiBaseUrl: 'https://api.github.com',
+              tokenSet: true,
+              proxyMode: 'auto',
+              updatedAt: '2026-12-09T03:00:00.000Z',
+              token: 'ghp_secret_leaked',
+            },
+          ],
+        },
+      }),
+    )
+    expect(leakedScmRes.ok).toBe(false)
   })
 })

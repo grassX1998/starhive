@@ -225,13 +225,13 @@ export const hostAgentProjectOverviewSchema = z
     unconfirmedTasks: z.number().int().nonnegative().optional(),
     pendingProposals: z.number().int().nonnegative(),
     enabledCrons: z.number().int().nonnegative(),
-    /** 项目实时 VCS 形态（hostAgent.v2，未协商旧端按需剥离）。 */
+    /** 项目实时 VCS 形态（hostAgent.projectVcs.v1，未协商旧端按需剥离）。 */
     vcsKind: z.enum(['git-remote', 'git-local', 'git-empty', 'non-git']).optional(),
-    /** 项目主远端托管平台（hostAgent.v2，未协商旧端按需剥离）。 */
+    /** 项目主远端托管平台（hostAgent.projectVcs.v1，未协商旧端按需剥离）。 */
     remoteProvider: z.enum(['github', 'gitlab']).optional(),
-    /** 项目主远端仓库标识（owner/repo，hostAgent.v2，未协商旧端按需剥离）。 */
+    /** 项目主远端仓库标识（owner/repo，hostAgent.projectVcs.v1，未协商旧端按需剥离）。 */
     remoteRepo: z.string().max(200).optional(),
-    /** 项目远端是否已绑定可用 SCM 账号（hostAgent.v2，未协商旧端按需剥离）。 */
+    /** 项目远端是否已绑定可用 SCM 账号（hostAgent.projectVcs.v1，未协商旧端按需剥离）。 */
     scmBound: z.boolean().optional(),
   })
   .strict()
@@ -255,17 +255,13 @@ export const hostAgentStateBoardSchema = z
 
 export type HostAgentStateBoard = z.infer<typeof hostAgentStateBoardSchema>
 
-/** 对未协商 `hostAgent.v2` 的旧端剥离状态板中的 v2 任务摘要与项目远端字段。 */
-export function projectHostAgentStateBoardWithoutV2(
+/** 对未协商 `hostAgent.projectVcs.v1` 的旧端剥离状态板 projectOverviews 中的 VCS/远端探测字段。 */
+export function projectHostAgentStateBoardWithoutProjectVcsV1(
   board: HostAgentStateBoard,
 ): HostAgentStateBoard {
+  if (!Array.isArray(board.projectOverviews)) return board
   let changed = false
-  const activeTasks = board.activeTasks.map(task => {
-    const projected = projectHostAgentTaskDigestWithoutV2(task)
-    if (projected !== task) changed = true
-    return projected
-  })
-  const projectOverviews = board.projectOverviews?.map(proj => {
+  const projectOverviews = board.projectOverviews.map(proj => {
     if (
       proj.vcsKind === undefined &&
       proj.remoteProvider === undefined &&
@@ -284,12 +280,21 @@ export function projectHostAgentStateBoardWithoutV2(
     } = proj
     return rest
   })
-  if (!changed) return board
-  return {
-    ...board,
-    activeTasks,
-    ...(projectOverviews !== undefined ? { projectOverviews } : {}),
-  }
+  return changed ? { ...board, projectOverviews } : board
+}
+
+/** 对未协商 `hostAgent.v2` 的旧端剥离状态板中的 v2 任务摘要与项目远端字段。 */
+export function projectHostAgentStateBoardWithoutV2(
+  board: HostAgentStateBoard,
+): HostAgentStateBoard {
+  let changed = false
+  const activeTasks = board.activeTasks.map(task => {
+    const projected = projectHostAgentTaskDigestWithoutV2(task)
+    if (projected !== task) changed = true
+    return projected
+  })
+  const baseBoard = changed ? { ...board, activeTasks } : board
+  return projectHostAgentStateBoardWithoutProjectVcsV1(baseBoard)
 }
 
 /** 对未协商 `hostAgent.remote.v1` 的旧端剥离状态板中的跨设备字段，兼容严格 `.strict()` 校验。 */

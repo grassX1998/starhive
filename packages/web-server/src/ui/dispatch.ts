@@ -2,6 +2,7 @@ import {
   hasChatChildEventsV1,
   hasChatLazyV1,
   hasEnginesV2,
+  hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
   hasHostAgentRetryV1,
   hasHostAgentV1,
@@ -19,6 +20,7 @@ import {
   isTasksV1OnlyOp,
   isTasksV2OnlyOp,
   projectChatListResponseWithoutSystemEngines,
+  projectHostAgentRpcResultWithoutProjectVcsV1,
   projectHostAgentRpcResultWithoutV2,
   protocolError,
   stripHostAgentSubscribeQueue,
@@ -458,6 +460,12 @@ async function handleForwardedOp(
     !hasHostAgentV2(conn.features)
   ) {
     projected = projectHostAgentRpcResultWithoutV2(frame.op, projected)
+  }
+  if (
+    (frame.op === 'hostAgent.get' || frame.op === 'hostAgent.subscribe') &&
+    !hasHostAgentProjectVcsV1(conn.features)
+  ) {
+    projected = projectHostAgentRpcResultWithoutProjectVcsV1(frame.op, projected)
   }
   if (frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(conn.features)) {
     projected = stripHostAgentSubscribeQueue(projected as { queue?: unknown })

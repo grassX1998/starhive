@@ -235,8 +235,16 @@ describe('MeshUiHub protocol feature gates & events', () => {
 
   it('strips hostAgent.v2 task digest fields for hostAgent.v1-only UI clients while preserving them for v2 clients', () => {
     const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
+    const wsProjectVcs = new FakeWebSocket()
     const wsV2 = new FakeWebSocket()
     const wsV1 = new FakeWebSocket()
+    hub.attach(wsProjectVcs as unknown as WebSocket, [
+      'chat.v3',
+      'tasks.v1',
+      'hostAgent.v1',
+      'hostAgent.v2',
+      'hostAgent.projectVcs.v1',
+    ])
     hub.attach(wsV2 as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2'])
     hub.attach(wsV1 as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
 
@@ -269,12 +277,63 @@ describe('MeshUiHub protocol feature gates & events', () => {
           pendingDecisions: [],
           pendingProposalsCount: 0,
           enabledCronsCount: 0,
+          projectOverviews: [
+            {
+              projectPath: '/workspace/demo',
+              hostId: 'project:/workspace/demo',
+              activeTasks: 1,
+              blockedDecisions: 0,
+              pendingProposals: 0,
+              enabledCrons: 0,
+              vcsKind: 'git-remote',
+              remoteProvider: 'github',
+              remoteRepo: 'org/demo',
+              scmBound: true,
+            },
+          ],
         },
       },
     })
 
-    const sentV2 = wsV2.sent[0] as { body: { event: { board: { activeTasks: Record<string, unknown>[] } } } }
-    const sentV1 = wsV1.sent[0] as { body: { event: { board: { activeTasks: Record<string, unknown>[] } } } }
+    const sentProjectVcs = wsProjectVcs.sent[0] as {
+      body: {
+        event: {
+          board: {
+            activeTasks: Record<string, unknown>[]
+            projectOverviews: Record<string, unknown>[]
+          }
+        }
+      }
+    }
+    const sentV2 = wsV2.sent[0] as {
+      body: {
+        event: {
+          board: {
+            activeTasks: Record<string, unknown>[]
+            projectOverviews: Record<string, unknown>[]
+          }
+        }
+      }
+    }
+    const sentV1 = wsV1.sent[0] as {
+      body: {
+        event: {
+          board: {
+            activeTasks: Record<string, unknown>[]
+            projectOverviews: Record<string, unknown>[]
+          }
+        }
+      }
+    }
+    expect(sentProjectVcs.body.event.board.projectOverviews[0]).toMatchObject({
+      vcsKind: 'git-remote',
+      remoteProvider: 'github',
+      remoteRepo: 'org/demo',
+      scmBound: true,
+    })
+    expect('vcsKind' in sentV2.body.event.board.projectOverviews[0]!).toBe(false)
+    expect('scmBound' in sentV2.body.event.board.projectOverviews[0]!).toBe(false)
+    expect('vcsKind' in sentV1.body.event.board.projectOverviews[0]!).toBe(false)
     expect(sentV2.body.event.board.activeTasks[0]).toMatchObject({
       runningSubagents: 2,
       runningBgTasks: 1,

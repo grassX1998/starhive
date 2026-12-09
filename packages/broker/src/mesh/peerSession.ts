@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import {
   ChatSummaryChangeTracker,
   hasEnginesV2,
+  hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
   hasHostAgentRemoteV1,
   hasHostAgentV1,
@@ -11,6 +12,7 @@ import {
   hasScmV1,
   hasTasksV1,
   projectEnginesForNegotiated,
+  projectHostAgentEventWithoutProjectVcsV1,
   projectHostAgentEventWithoutRemoteV1,
   projectHostAgentEventWithoutV2,
   type BrokerEvtBody,
@@ -462,6 +464,9 @@ export class DeviceRuntime {
       let projected = hasHostAgentV2(session.negotiated)
         ? body
         : projectHostAgentEventWithoutV2(body)
+      if (!hasHostAgentProjectVcsV1(session.negotiated)) {
+        projected = projectHostAgentEventWithoutProjectVcsV1(projected)
+      }
       if (!hasHostAgentRemoteV1(session.negotiated)) {
         projected = projectHostAgentEventWithoutRemoteV1(projected)
       }

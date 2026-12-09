@@ -1,8 +1,10 @@
 import {
+  hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
   hasHostAgentRemoteV1,
   hasHostAgentV1,
   hasHostAgentV2,
+  projectHostAgentEventWithoutProjectVcsV1,
   projectHostAgentEventWithoutRemoteV1,
   projectHostAgentEventWithoutV2,
   type BrokerEvtBody,
@@ -84,6 +86,9 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
       const negotiated = input.getNegotiated()
       const queueGated = body.event.type === 'queue' && !hasHostAgentQueueV1(negotiated)
       let projected = hasHostAgentV2(negotiated) ? body : projectHostAgentEventWithoutV2(body)
+      if (!hasHostAgentProjectVcsV1(negotiated)) {
+        projected = projectHostAgentEventWithoutProjectVcsV1(projected)
+      }
       if (!hasHostAgentRemoteV1(negotiated)) {
         projected = projectHostAgentEventWithoutRemoteV1(projected)
       }
