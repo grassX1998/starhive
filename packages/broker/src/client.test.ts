@@ -70,7 +70,9 @@ afterEach(async () => {
   for (const broker of brokers.splice(0)) await broker.stop().catch(() => undefined)
   for (const gateway of gateways.splice(0)) await gateway.stop().catch(() => undefined)
   for (const socket of sockets.splice(0)) await disposeTmuxServer(socket)
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+  for (const root of roots.splice(0)) {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
 })
 
 describe('session cwd expansion', () => {
