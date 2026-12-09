@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -18,7 +18,7 @@ import { dispatchBrokerControlAction } from '../mesh/clientMeshHelpers.js'
 import { assertPeerRequestAuthorized, verifyAuthorizedBotLateralCaller } from '../mesh/peerAuthz.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { generateDeviceIdentity } from '../workspace/crypto.js'
-import { WorkspaceRuntime } from '../workspace/runtime.js'
+import { WorkspaceRuntime, workspaceSnapshotPath } from '../workspace/runtime.js'
 import { WorkspaceStore } from '../workspace/store.js'
 import { BotManager } from './manager.js'
 import { WorkspaceBotRegistryService } from './registry.js'
@@ -128,6 +128,78 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     expect(wslReg.getBot('bot:scn_ivo_dev')?.hostDeviceId).toBe('ivo-wsl')
     expect(new WorkspaceBotRegistryService(nasWs).getBot('bot:scn_ivo_dev')?.name).toBe('Ivo Dev Bot')
     await expect(rootReg.archiveBot(STARHIVE_BOT_ID)).rejects.toThrow(/不可归档/)
+  })
+
+  it('auto-migrates genesis bot:starhive on Root WorkspaceRuntime.load for legacy snapshots and syncs to peers', async () => {
+    const rootDir = makeTempDir('sh-bot-legacy-root-')
+    const wslDir = makeTempDir('sh-bot-legacy-wsl-')
+
+    const { runtime: initialRoot } = WorkspaceRuntime.initRoot({
+      root: rootDir,
+      label: 'root-box',
+      deviceId: 'dev-root',
+      webPassphrase: 'test-passphrase-1234',
+    })
+    const wslId = generateDeviceIdentity('ivo-wsl')
+    await initialRoot.approveDevice({
+      deviceId: wslId.deviceId,
+      signPubKey: wslId.sign.pubKey,
+      boxPubKey: wslId.box.pubKey,
+      role: 'untrusted',
+      label: 'ivo-wsl',
+    })
+    WorkspaceRuntime.importSnapshot({
+      root: wslDir,
+      identity: wslId,
+      snapshot: initialRoot.store.getSnapshot(),
+    })
+
+    // 模拟升级前存量集群：移除磁盘快照中的 bots.registry
+    for (const dir of [rootDir, wslDir]) {
+      const snapFile = workspaceSnapshotPath(dir)
+      const snap = JSON.parse(readFileSync(snapFile, 'utf8')) as { ns2: Record<string, unknown> }
+      delete snap.ns2[WORKSPACE_BOTS_REGISTRY_KEY]
+      writeFileSync(snapFile, JSON.stringify(snap))
+    }
+
+    // 1. 非 Root 节点加载存量快照时不会擅自创建 bot:starhive
+    const wslLoaded = WorkspaceRuntime.load({ root: wslDir })!
+    const wslReg = new WorkspaceBotRegistryService(wslLoaded)
+    expect(wslReg.getBot(STARHIVE_BOT_ID)).toBeUndefined()
+
+    // 2. Root 节点加载存量快照时同步幂等补齐 bot:starhive 并落盘
+    const rootLoaded = WorkspaceRuntime.load({ root: rootDir })!
+    const rootReg = new WorkspaceBotRegistryService(rootLoaded)
+    const migrated = rootReg.getBot(STARHIVE_BOT_ID)
+    expect(migrated?.kind).toBe('starhive')
+    expect(migrated?.hostDeviceId).toBe('dev-root')
+
+    // 再次重启加载保持幂等，不重复改写时间戳
+    const rootReloaded = WorkspaceRuntime.load({ root: rootDir })!
+    expect(new WorkspaceBotRegistryService(rootReloaded).getBot(STARHIVE_BOT_ID)?.createdAt).toBe(
+      migrated?.createdAt,
+    )
+
+    // 3. 通过正常 NS2 握手同步广播到集群其他节点
+    rootLoaded.attachTransport({
+      listOnlinePeers: () => ['ivo-wsl'],
+      send: async (_peerId, msg) => {
+        await wslLoaded.handleSyncMessage('dev-root', msg)
+      },
+      disconnectPeer: () => {},
+    })
+    wslLoaded.attachTransport({
+      listOnlinePeers: () => ['dev-root'],
+      send: async (_peerId, msg) => {
+        await rootLoaded.handleSyncMessage('ivo-wsl', msg)
+      },
+      disconnectPeer: () => {},
+    })
+
+    await rootLoaded.onPeerConnected('ivo-wsl')
+    const syncedOnWsl = wslReg.getBot(STARHIVE_BOT_ID)
+    expect(syncedOnWsl?.kind).toBe('starhive')
+    expect(syncedOnWsl?.hostDeviceId).toBe('dev-root')
   })
 
   it('enforces 4-step controlled Bot lateral authz on untrusted hosts and blocks bare/spoofed/out-of-scope/admin calls', async () => {
