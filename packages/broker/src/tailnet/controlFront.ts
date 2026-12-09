@@ -1,4 +1,4 @@
-import { createServer as createHttpServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
+import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import { createConnection } from 'node:net'
 import { createReadStream, lstatSync, realpathSync } from 'node:fs'
@@ -53,6 +53,23 @@ const BOOTSTRAP_TYPES: Record<string, string> = {
   '.gz': 'application/gzip',
 }
 
+/**
+ * 安全解析请求目标（仅允许 origin-form 且不含 `..`）：
+ * 拒绝非 `/` 开头、含 `..`、协议相对（`//` 或 `/\`）及任意畸形 URL，防止异常崩溃与路径穿越走私。
+ */
+export function safeParseRequestUrl(rawUrl: string | undefined): URL | undefined {
+  if (rawUrl === undefined || !rawUrl.startsWith('/') || rawUrl.includes('..')) {
+    return undefined
+  }
+  try {
+    const parsed = new URL(rawUrl, 'http://localhost')
+    if (parsed.origin !== 'http://localhost') return undefined
+    return parsed
+  } catch {
+    return undefined
+  }
+}
+
 /** 普通请求白名单：只有这些 method+path 会被代理到上游。 */
 export function isAllowedRequest(method: string, pathname: string): boolean {
   if (method === 'GET' && pathname === '/key') return true
@@ -98,14 +115,20 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
   /** 已升级的客户端连接；server.close() 不等待它们，需要显式销毁。 */
   const upgraded = new Set<NodeJS.ReadWriteStream & { destroy(): void }>()
 
-  const proxyRequest = (req: IncomingMessage, res: ServerResponse): void => {
+  const proxyRequest = (req: IncomingMessage, res: ServerResponse, upstreamPath: string): void => {
+    const isBodyless = req.method === 'GET' || req.method === 'HEAD'
+    const headers: Record<string, string | string[] | undefined> = { ...req.headers }
+    if (isBodyless) {
+      delete headers['content-length']
+      delete headers['transfer-encoding']
+    }
     const upstream = httpRequest(
       {
         host: options.upstream.host,
         port: options.upstream.port,
         method: req.method,
-        path: req.url,
-        headers: req.headers,
+        path: upstreamPath,
+        headers,
       },
       upstreamRes => {
         const chunks: Buffer[] = []
@@ -145,8 +168,13 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
       else res.destroy()
     })
     req.on('aborted', () => upstream.destroy())
-    // 白名单内只有 GET/HEAD，不应有请求体；直接排空以免上游等待。
-    req.pipe(upstream)
+    if (isBodyless) {
+      // GET/HEAD 不透传请求体，直接结束上游请求并排空客户端残留流。
+      req.resume()
+      upstream.end()
+    } else {
+      req.pipe(upstream)
+    }
   }
 
   const serveBootstrap = (req: IncomingMessage, res: ServerResponse, pathname: string): void => {
@@ -216,8 +244,12 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
     socket: NodeJS.ReadWriteStream & { destroy(): void },
     head: Buffer,
   ): void => {
-    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
-    if (!isAllowedUpgrade(req, pathname)) {
+    const parsed = safeParseRequestUrl(req.url)
+    if (parsed === undefined) {
+      reject(socket, 400, 'Bad Request')
+      return
+    }
+    if (!isAllowedUpgrade(req, parsed.pathname)) {
       reject(socket, 404, 'Not Found')
       return
     }
@@ -236,9 +268,10 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
     upstream.once('connect', () => {
       connected = true
       clearTimeout(timer)
-      // 原样重建请求行与头（含 Upgrade/Connection/X-Tailscale-Handshake），
+      // 使用规范化后的 pathname + search 重建请求行与头（含 Upgrade/Connection/X-Tailscale-Handshake），
       // 再补上已经读出的 head 字节。
-      const lines: string[] = [`${req.method ?? 'POST'} ${req.url ?? '/ts2021'} HTTP/1.1`]
+      const normalizedTarget = `${parsed.pathname}${parsed.search}`
+      const lines: string[] = [`${req.method ?? 'POST'} ${normalizedTarget} HTTP/1.1`]
       for (let index = 0; index < req.rawHeaders.length; index += 2) {
         lines.push(`${req.rawHeaders[index]}: ${req.rawHeaders[index + 1]}`)
       }
@@ -276,7 +309,12 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
       honorCipherOrder: true,
     },
     (req, res) => {
-      const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
+      const parsed = safeParseRequestUrl(req.url)
+      if (parsed === undefined) {
+        sendText(res, 400, 'bad request')
+        return
+      }
+      const pathname = parsed.pathname
       const method = req.method ?? 'GET'
       if (pathname.startsWith('/bootstrap/')) {
         if (method !== 'GET') {
@@ -290,7 +328,7 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
         sendText(res, 404, 'not found')
         return
       }
-      proxyRequest(req, res)
+      proxyRequest(req, res, `${parsed.pathname}${parsed.search}`)
     },
   )
   server.keepAliveTimeout = 65_000

@@ -37,6 +37,7 @@ import {
   readJsonBody,
   rejectUpgrade,
   requireSameOrigin,
+  safeParseRequestUrl,
   sameOrigin,
   sendJson,
   statusForCode,
@@ -169,6 +170,7 @@ function effectiveWorkspaceInfoForPrincipal(
  */
 export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
   const webDir = resolve(deps.webDir)
+  const loginLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 })
   const deviceLoginLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 30 })
   const wssUi = new WebSocketServer({
     noServer: true,
@@ -200,12 +202,16 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
   })
 
   function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
-    const url = new URL(req.url ?? '/', 'http://localhost')
+    const url = safeParseRequestUrl(req.url)
+    if (url === undefined) {
+      rejectUpgrade(socket, 400, 'Bad Request')
+      return
+    }
     if (url.pathname !== '/ws/ui') {
       rejectUpgrade(socket, 404, 'Not Found')
       return
     }
-    if (!sameOrigin(req)) {
+    if (!sameOrigin(req, listener.tls !== undefined)) {
       rejectUpgrade(socket, 403, 'Forbidden')
       return
     }
@@ -225,7 +231,10 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
   }
 
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const url = new URL(req.url ?? '/', 'http://localhost')
+    const url = safeParseRequestUrl(req.url)
+    if (url === undefined) {
+      throw new WebHttpError(400, 'BAD_REQUEST', 'malformed request target')
+    }
     const pathname = url.pathname
     const method = req.method ?? 'GET'
 
@@ -251,7 +260,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         // 原生设备挑战-响应登录不依赖 Cookie 且需支持 Android/原生代理无 Origin 调用；
         // 若请求携带了 Origin 头仍强校验同源。
         if (!isNativeDeviceLogin || req.headers.origin !== undefined) {
-          requireSameOrigin(req)
+          requireSameOrigin(req, listener.tls !== undefined)
         }
       }
       await handleApi(req, res, url, pathname, method)
@@ -270,6 +279,9 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
   ): Promise<void> {
     if (pathname === '/api/login') {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      if (!loginLimiter.allow(clientIpOf(req))) {
+        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many login requests')
+      }
       const body = parsePayload(loginRequestSchema, await readJsonBody(req))
       const session = await deps.auth.login(body.token)
       if (session === undefined) throw new WebHttpError(401, 'UNAUTHORIZED', 'invalid admin token')
@@ -287,6 +299,9 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
 
     if (pathname === '/api/login/ticket') {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      if (!loginLimiter.allow(clientIpOf(req))) {
+        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many login requests')
+      }
       const body = parsePayload(loginTicketRequestSchema, await readJsonBody(req))
       const session = deps.auth.loginWithTicket?.(body.ticket)
       if (session === undefined) {

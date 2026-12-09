@@ -111,7 +111,19 @@ export function sendJson(
   res.end(req.method === 'HEAD' ? undefined : raw)
 }
 
-export function requireSameOrigin(req: IncomingMessage): void {
+export function safeParseRequestUrl(rawUrl: string | undefined): URL | undefined {
+  const raw = rawUrl ?? '/'
+  if (!raw.startsWith('/')) return undefined
+  try {
+    const parsed = new URL(raw, 'http://localhost')
+    if (parsed.origin !== 'http://localhost') return undefined
+    return parsed
+  } catch {
+    return undefined
+  }
+}
+
+export function requireSameOrigin(req: IncomingMessage, isTls?: boolean): void {
   const origin = req.headers.origin
   const host = req.headers.host
   if (!origin || !host) {
@@ -123,14 +135,22 @@ export function requireSameOrigin(req: IncomingMessage): void {
   } catch {
     throw new WebHttpError(403, 'UNAUTHORIZED', 'invalid origin header')
   }
+  if (isTls !== undefined) {
+    const expectedProtocol = isTls ? 'https:' : 'http:'
+    if (parsed.protocol !== expectedProtocol) {
+      throw new WebHttpError(403, 'UNAUTHORIZED', 'origin protocol does not match server protocol')
+    }
+  } else if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new WebHttpError(403, 'UNAUTHORIZED', 'invalid origin protocol')
+  }
   if (parsed.host !== host) {
     throw new WebHttpError(403, 'UNAUTHORIZED', 'origin does not match host')
   }
 }
 
-export function sameOrigin(req: IncomingMessage): boolean {
+export function sameOrigin(req: IncomingMessage, isTls?: boolean): boolean {
   try {
-    requireSameOrigin(req)
+    requireSameOrigin(req, isTls)
     return true
   } catch {
     return false
