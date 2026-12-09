@@ -2,8 +2,10 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
+  STARHIVE_TASK_DELIVERY_SKILL,
   metaString,
   parseFrontmatter,
+  renderSystemSkillBrief,
   type ChatCatalogMcp,
   type ChatCatalogSkill,
   type ChatMention,
@@ -251,6 +253,7 @@ export function composeAgyInstructions(
   base: string | undefined,
   planDir: string | undefined,
   taskEnv?: Readonly<Record<string, string>>,
+  taskDeliveryBrief?: string,
 ): string {
   const parts: string[] = []
   if (base !== undefined && base.length > 0) parts.push(base)
@@ -271,11 +274,18 @@ export function composeAgyInstructions(
       parts.push(
         `当前为 Starhive 纯本地 Git Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，无远端仓库；请完成本地提交与验证，由用户或控制面本地合并交付，切勿执行 push 或创建 PR）。`,
       )
+    } else if (taskEnv.STARHIVE_TASK_SCM_BOUND === '0') {
+      parts.push(
+        `当前为 Starhive Task Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，已检测到远端仓库但尚未在 Starhive 绑定对应 SCM 账号/令牌；请勿按纯本地无远端仓库处理，在「设置 → 远端仓库」绑定账号后即可使用 \`starhive-task\` 推送/建 PR 与自动合并）。`,
+      )
     } else {
       const promptFlag = taskEnv.STARHIVE_TASK_DELIVERY_PROMPT === '1' ? '开启' : '关闭'
       parts.push(
         `当前为 Starhive Task Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，收尾交付确认：${promptFlag}；可使用 \`starhive-task\` 执行安全推送/建 PR/查 CI 日志）。`,
       )
+      const deliveryBrief =
+        taskDeliveryBrief ?? renderSystemSkillBrief(STARHIVE_TASK_DELIVERY_SKILL, 'agy')
+      if (deliveryBrief.length > 0) parts.push(deliveryBrief)
     }
   }
   return parts.join('\n\n')

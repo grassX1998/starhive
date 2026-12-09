@@ -1,11 +1,16 @@
 import type {
   AgentConfigGetResponse,
+  AgentConfigImportApplyRequest,
+  AgentConfigImportApplyResponse,
+  AgentConfigImportScanResponse,
   AgentConfigPutRequest,
   AgentConfigSecretDeleteResponse,
   AgentConfigSecretPutResponse,
   AgentConfigSkillFileUploadRequest,
   AgentConfigSkillFileUploadResponse,
   AgentConfigSkillSourceSyncResponse,
+  AgentConfigSyncProviderModelsRequest,
+  AgentConfigSyncProviderModelsResponse,
   AgentConfigSystemEngineUpdateResponse,
   AuthPrincipal,
   AutoUpdatePolicyState,
@@ -192,6 +197,13 @@ export interface ZeroHubWebController {
     body: AgentConfigSkillFileUploadRequest,
   ): AgentConfigSkillFileUploadResponse
   syncAgentConfigSkillSource?(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse>
+  syncAgentConfigProviderModels?(
+    body: AgentConfigSyncProviderModelsRequest,
+  ): Promise<AgentConfigSyncProviderModelsResponse>
+  scanAgentConfigImport?(deviceId: string): Promise<AgentConfigImportScanResponse>
+  applyAgentConfigImport?(
+    body: AgentConfigImportApplyRequest,
+  ): Promise<AgentConfigImportApplyResponse>
 
   getDeviceEngines?(deviceId: string): DeviceEnginesResponse
   updateDeviceEnginePolicy?(

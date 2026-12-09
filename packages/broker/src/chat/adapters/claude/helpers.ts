@@ -104,6 +104,15 @@ export function buildArgs(options: EngineStartOptions, runtime: EngineRuntime): 
     '--await-initialize',
   ]
   if (runtime.model !== undefined) args.push('--model', runtime.model)
+  if (
+    runtime.env.STARHIVE_TASK_MODE === '1' &&
+    runtime.env.STARHIVE_TASK_DELIVERY_MODE !== 'none' &&
+    runtime.env.STARHIVE_TASK_DELIVERY_MODE !== 'local-merge' &&
+    runtime.taskDeliveryBrief !== undefined &&
+    runtime.taskDeliveryBrief.length > 0
+  ) {
+    args.push('--append-system-prompt', runtime.taskDeliveryBrief)
+  }
   if (options.forkFrom !== undefined) {
     args.push('--resume', options.forkFrom.resumeId, '--fork-session')
     if (options.forkFrom.prevUuid !== undefined && options.forkFrom.prevUuid.length > 0) {

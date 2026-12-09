@@ -61,6 +61,7 @@ export function resolveHostEndpoint(params: {
 
 /** 单次连接 broker Unix socket 并按行解码入站消息，断连时返回供外层重试。 */
 export function connectHostSocketOnce(params: HostSocketConnectParams): Promise<void> {
+  if (params.signal.aborted) return Promise.resolve()
   return new Promise<void>(resolve => {
     if (params.signal.aborted) {
       resolve()

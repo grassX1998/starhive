@@ -411,7 +411,7 @@ export function App(props: AppProps): ReactNode {
     dispatch({ type: 'modal', modal: { type: 'project-scm', key } })
   const openAddDevice = (): void => {
     if (!canWrite) { showToast('正在重新连接，稍候…'); return }
-    dispatch({ type: 'modal', modal: { type: 'add-device' } })
+    dispatch({ type: 'modal', modal: { type: 'prefs', pane: 'workspace' } })
   }
   const openDeviceInfo = (deviceId: string): void => dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })
   const openProject = (key: string): void => { chatActions.dismissTaskDraft(key); activateProject(key) }
@@ -612,9 +612,6 @@ export function App(props: AppProps): ReactNode {
         onRenameDevice={ops.renameDevice}
         onDeviceUpdate={ops.deviceUpdate}
         onGatewayUpdate={ops.gatewayUpdate}
-        onApplyConfig={ops.applyConfig}
-        onReloadConfig={ops.reloadConfig}
-        onUploadArtifact={ops.uploadArtifact}
         onLogout={logout}
         onOpenAgentConfig={() => openAgentConfig()}
         onOpenNetworkPolicy={deviceId => openNetworkPolicy(deviceId)}

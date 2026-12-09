@@ -82,7 +82,6 @@ function agyAgentMarkdown(agent: Subagent, prompt: string): string {
 
 function buildAgySubagentInstructions(
   config: EffectiveAgentConfig,
-  blobs: ReadonlyMap<string, Buffer>,
   configDir?: string,
 ): string {
   const enabledAgents = config.agents.filter(agent => agent.engines.agy?.enabled === true)
@@ -90,18 +89,16 @@ function buildAgySubagentInstructions(
   const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
   const lines: string[] = [
     '## Starhive 自定义 Subagents',
-    '以下子代理角色已在 Starhive Agent 配置中为当前会话启用。委派对应任务时，请先通过 `define_subagent` 按下列角色说明与工具限制定义，再通过 `invoke_subagent` 调用：',
+    '委派下列已启用角色时，先按需读取对应规范文件，再通过 `define_subagent` + `invoke_subagent` 调用：',
   ]
   enabledAgents.forEach((agent, index) => {
     const safe = agentNames[index] ?? safeName(agent.name)
-    const toolsText = agent.tools === 'all' ? '全部工具' : `仅允许工具：${agent.tools.join(', ')}`
-    const prompt = textOf(agent.prompt, blobs).trim()
+    const toolsText = agent.tools === 'all' ? '全部工具' : `仅允许：${agent.tools.join(', ')}`
     const fileRef =
-      configDir !== undefined && configDir.length > 0 ? `（规范文件：\`${configDir}/agents/${safe}.md\`）` : ''
-    lines.push(`- **${agent.name}**${fileRef}：${agent.description}（${toolsText}）`)
-    if (prompt.length > 0 && prompt.length <= 1500) {
-      lines.push(`  - 系统提示：${prompt.replace(/\r?\n/g, ' ')}`)
-    }
+      configDir !== undefined && configDir.length > 0
+        ? `\`${configDir}/agents/${safe}.md\``
+        : `\`agents/${safe}.md\``
+    lines.push(`- **${agent.name}**（${toolsText}，规范：${fileRef}）：${agent.description}`)
   })
   return lines.join('\n')
 }
@@ -133,7 +130,7 @@ function renderAgyInstructions(
     'agy',
     config,
   )
-  const subagentsBlock = buildAgySubagentInstructions(config, blobs, configDir)
+  const subagentsBlock = buildAgySubagentInstructions(config, configDir)
   return joinInstructions([withSkills, subagentsBlock])
 }
 

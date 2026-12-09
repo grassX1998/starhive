@@ -90,4 +90,86 @@ describe('broker agentPlugins', () => {
     expect(agyInstructions).not.toContain('starhive-tailnet-ops')
     expect(agyInstructions).not.toContain('starhive-task-delivery')
   })
+
+  it('avoids inlining agy subagent prompts and gates starhive-task-delivery brief to PR-capable Task sessions', async () => {
+    const { composeAgyInstructions } = await import('../chat/adapters/agy/helpers.js')
+    const { renderTaskScopedSkillBriefs } = await import('./shared/instructionsAndSkills.js')
+
+    const config = makeEffectiveConfig({
+      agents: [
+        {
+          id: 'agent-1',
+          name: 'reviewer',
+          description: 'Code review specialist',
+          tools: ['read_file', 'grep_search'],
+          prompt: 'SECRET_SUBAGENT_SYSTEM_PROMPT_SHOULD_NOT_INLINE',
+          engines: {
+            claude: { enabled: true },
+            codex: { enabled: true },
+            opencode: { enabled: true },
+            agy: { enabled: true },
+          },
+        },
+      ],
+    })
+
+    const agyConfigDir = '/tmp/rev/agy'
+    const agyRuntimeMd = getBrokerAgentPlugin('agy').renderRuntimeInstructions!(
+      config,
+      new Map(),
+      agyConfigDir,
+    )
+    expect(agyRuntimeMd).toContain('**reviewer**')
+    expect(agyRuntimeMd).toContain('Code review specialist')
+    expect(agyRuntimeMd).toContain('read_file, grep_search')
+    expect(agyRuntimeMd).toContain(`${agyConfigDir}/agents/reviewer.md`)
+    expect(agyRuntimeMd).not.toContain('SECRET_SUBAGENT_SYSTEM_PROMPT_SHOULD_NOT_INLINE')
+    expect(agyRuntimeMd).not.toContain('starhive-task-delivery')
+
+    const codex = getBrokerAgentPlugin('codex').renderConfig!({
+      config,
+      blobs: new Map(),
+      secrets: () => 'sk-test',
+      configDir: '/tmp/codex',
+    })
+    const codexMd = codex.files.find(f => f.path === 'instructions.md')?.data.toString('utf8') ?? ''
+    expect(codexMd).not.toContain('starhive-task-delivery')
+
+    const taskBrief = renderTaskScopedSkillBriefs('agy', config)
+    expect(taskBrief).toContain('starhive-task-delivery')
+    // 非 Task 会话与 local-merge / none Task 均不注入 PR delivery brief
+    expect(composeAgyInstructions(agyRuntimeMd, undefined, {}, taskBrief)).not.toContain(
+      'starhive-task-delivery',
+    )
+    expect(
+      composeAgyInstructions(
+        agyRuntimeMd,
+        undefined,
+        { STARHIVE_TASK_MODE: '1', STARHIVE_TASK_DELIVERY_MODE: 'local-merge' },
+        taskBrief,
+      ),
+    ).not.toContain('starhive-task-delivery')
+    // 远端 Worktree Task 会话按条件注入
+    expect(
+      composeAgyInstructions(
+        agyRuntimeMd,
+        undefined,
+        { STARHIVE_TASK_MODE: '1', STARHIVE_TASK_BRANCH: 'feat/x', STARHIVE_TASK_BASE_BRANCH: 'main' },
+        taskBrief,
+      ),
+    ).toContain('starhive-task-delivery')
+    // 配置停用时返回空串且不注入
+    const disabledBrief = renderTaskScopedSkillBriefs('agy', {
+      builtinSkills: { 'starhive-task-delivery': { enabled: false, engines: {} } },
+    })
+    expect(disabledBrief).toBe('')
+    expect(
+      composeAgyInstructions(
+        agyRuntimeMd,
+        undefined,
+        { STARHIVE_TASK_MODE: '1', STARHIVE_TASK_BRANCH: 'feat/x', STARHIVE_TASK_BASE_BRANCH: 'main' },
+        disabledBrief,
+      ),
+    ).not.toContain('starhive-task-delivery')
+  })
 })

@@ -722,4 +722,83 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
     expect(refreshed.remoteStatus.pr).toBeUndefined()
     expect(refreshed.remoteStatus.ci.state).toBe('none')
   })
+
+  it('automatically upgrades existing git-local worktree task metadata to git-remote once remote and SCM are bound', async () => {
+    const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-monitor-upgrade-'))
+    const repoDir = join(brokerRoot, 'repo')
+    dirs.push(brokerRoot)
+    await mkdir(repoDir, { recursive: true })
+    await gitCmd(repoDir, ['init', '-b', 'main'])
+    await gitCmd(repoDir, ['config', 'user.email', 'test@example.com'])
+    await gitCmd(repoDir, ['config', 'user.name', 'Test'])
+    await writeFile(join(repoDir, 'a.txt'), 'init\n', 'utf8')
+    await gitCmd(repoDir, ['add', 'a.txt'])
+    await gitCmd(repoDir, ['commit', '-m', 'init'])
+    await gitCmd(repoDir, ['remote', 'add', 'origin', 'https://github.com/org/upgrade-demo.git'])
+    await gitCmd(repoDir, ['checkout', '-b', 'task/existing-local'])
+
+    const ghServer = await startServer((req, res) => {
+      if (req.url?.startsWith('/repos/org/upgrade-demo/pulls?')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end('[]')
+        return
+      }
+      res.writeHead(404).end()
+    })
+    closers.push(ghServer.close)
+
+    const chatId = 'task-upgrade-local'
+    await writeChatMeta(brokerRoot, {
+      chatId,
+      engine: 'claude',
+      cwd: repoDir,
+      mode: 'default',
+      kind: 'task',
+      projectPath: repoDir,
+      worktree: { path: repoDir, branch: 'task/existing-local', baseBranch: 'main', managed: true },
+      workspace: {
+        mode: 'worktree',
+        rootPath: repoDir,
+        vcsKind: 'git-local',
+        autoMergeLocal: true,
+        autoMergeLocalStrategy: 'ff-only',
+      },
+      createdAt: '2026-12-09T00:00:00.000Z',
+      updatedAt: '2026-12-09T00:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+
+    const git = createGitManager({ home: brokerRoot })
+    const scm = createScmManager({ brokerRoot, getGit: () => git })
+    await scm.accountPut({
+      provider: 'github',
+      name: 'GH',
+      host: 'github.com',
+      apiBaseUrl: ghServer.url,
+      token: 'ghp_upgrade_tok',
+      proxyMode: 'direct',
+    })
+
+    const changed: string[] = []
+    const monitor = createTaskMonitor({
+      brokerRoot,
+      scm,
+      getGit: () => git,
+      sendTaskRemoteStatus: () => true,
+      onRemoteStatusChanged: id => {
+        changed.push(id)
+      },
+    })
+
+    await monitor.pollOnce()
+
+    const updatedMeta = await readChatMeta(brokerRoot, chatId)
+    expect(updatedMeta?.workspace?.vcsKind).toBe('git-remote')
+    expect(updatedMeta?.workspace?.autoMergeLocal).toBeUndefined()
+    expect(updatedMeta?.workspace?.autoMergeLocalStrategy).toBeUndefined()
+    expect(changed).toContain(chatId)
+  })
 })

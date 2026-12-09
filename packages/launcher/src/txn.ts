@@ -466,8 +466,20 @@ export function switchCurrent(options: SwitchCurrentOptions): UpdateTxn {
   const meta = options.meta ?? existing?.meta
   if (meta !== undefined) txn.meta = meta
 
+  const prevRef = getCurrentRef(options.root) ?? from
   setCurrentLink(options.root, options.to)
-  return writeTxn(options.root, txn)
+  try {
+    return writeTxn(options.root, txn)
+  } catch (error) {
+    if (prevRef !== null) {
+      try {
+        setCurrentLink(options.root, prevRef)
+      } catch {
+        // best effort rollback
+      }
+    }
+    throw error
+  }
 }
 
 /**

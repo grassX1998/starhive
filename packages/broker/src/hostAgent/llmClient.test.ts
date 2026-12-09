@@ -558,4 +558,54 @@ describe('streamHostLlm', () => {
       ],
     })
   })
+
+  it('adds Anthropic ephemeral cache_control breakpoint on penultimate message for multi-turn history only', async () => {
+    const captured: Array<{ messages: Array<{ role: string; content: unknown }> }> = []
+    const mockFetch: typeof fetch = async (_url, init) => {
+      captured.push(JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: unknown }> })
+      return sseResponse([
+        'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":10}}}\n\n',
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}\n\n',
+      ])
+    }
+    const route: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/main',
+      protocol: 'anthropic-messages',
+      endpointUrl: 'https://magpie.example/v1/messages',
+      apiKey: 'sk-test-anthropic-key',
+    }
+
+    // 1. 单条消息（如独立摘要）不加消息级 cache_control
+    await streamHostLlm(
+      route,
+      { systemPrefix: 'SYS', messages: [{ role: 'user', content: '单轮摘要' }], tools: [] },
+      mockFetch,
+    )
+    expect(captured[0]!.messages).toEqual([{ role: 'user', content: '单轮摘要' }])
+
+    // 2. 多轮历史：倒数第二条（稳定历史末尾）自动打 cache_control 断点，最后一条（动态 live tail）不打
+    await streamHostLlm(
+      route,
+      {
+        systemPrefix: 'SYS',
+        messages: [
+          { role: 'user', content: '历史问题' },
+          { role: 'assistant', text: '历史回复', toolCalls: [] },
+          { role: 'user', content: '本轮动态状态板与新提问' },
+        ],
+        tools: [],
+      },
+      mockFetch,
+    )
+    expect(captured[1]!.messages).toEqual([
+      { role: 'user', content: '历史问题' },
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: '历史回复', cache_control: { type: 'ephemeral' } }],
+      },
+      { role: 'user', content: '本轮动态状态板与新提问' },
+    ])
+  })
 })

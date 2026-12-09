@@ -14,6 +14,8 @@ export interface SystemSkillDefinition {
   readonly name: string
   readonly description: string
   readonly body: string
+  /** 可选作用域：`'task'` 表示仅在 `STARHIVE_TASK_MODE=1` 会话按条件注入引导，不常驻普通会话。 */
+  readonly sessionScope?: 'task'
   /**
    * 按目标 Agent 插件声明的能力与适配提示，动态合成该插件的精简指令引导。
    * 返回空字符串表示按需静默挂载，不注入常驻系统指令。

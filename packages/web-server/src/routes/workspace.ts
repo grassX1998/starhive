@@ -77,6 +77,7 @@ import {
 import type { PeerRouter, WorkspaceRuntimeInfo, ZeroHubWebController } from '../types.js'
 import type { MeshUiHub } from '../ui/hub.js'
 import { projectDeviceSummaryForRest } from './devices.js'
+import { handleAgentConfigExtraRoutes } from './agentConfigExtras.js'
 import { handleAgentConfigEngineRoutes } from './engines.js'
 
 /**
@@ -455,6 +456,21 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
 
     if (
       await handleAgentConfigEngineRoutes({
+        req,
+        res,
+        pathname,
+        method,
+        principal,
+        controller,
+        uiHub,
+        workspaceInfo,
+      })
+    ) {
+      return true
+    }
+
+    if (
+      await handleAgentConfigExtraRoutes({
         req,
         res,
         pathname,

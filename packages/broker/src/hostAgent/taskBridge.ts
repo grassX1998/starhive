@@ -21,6 +21,7 @@ import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../ch
 import type { ChatManager } from '../chat/manager.js'
 import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'
+import type { ScmManager } from '../scm/manager.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
@@ -36,12 +37,17 @@ import {
 } from './storeHelpers.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
+  collectTaskPendingDecisions,
+  deriveProjectDeliveryMode,
   detectBaseRef,
   evaluateEventTurnLocalMergeGate,
   formatDecisionAnswers,
+  inspectProjectsVcsMap,
+  inspectProjectVcsStatus,
   matchesScope,
   normalizeApprovalDecision,
   taskProjectOf,
+  upgradeLocalTaskToRemoteIfNeeded,
   type HostCreateTaskInput,
   type HostMergeTaskLocalInput,
 } from './taskBridgeHelpers.js'
@@ -52,6 +58,8 @@ export interface HostTaskBridgeDeps {
   brokerRoot: string
   getChat: () => ChatManager | null
   getGit?: () => GitManager | undefined
+  getScm?: () => ScmManager | null
+  onTriggerTaskMonitorRepo?: (repoRoot: string) => void
   listManagedProjects: () => string[]
   proposals: ProposalStore
   confirmations?: TaskConfirmationStore
@@ -118,6 +126,11 @@ export class HostTaskBridge {
     const nowIso = this.now().toISOString()
     const managedProjects = this.deps.listManagedProjects().map(normalizeProjectPath)
     const managedSet = new Set(managedProjects)
+    const projectVcsMap = await inspectProjectsVcsMap(
+      managedProjects.filter(p => p !== this.deviceWorkspacePath),
+      this.deps.getGit?.(),
+      this.deps.getScm?.(),
+    )
     const metas = await listChatMetas(this.deps.brokerRoot)
     const allActiveChatIds = new Set<string>()
     const allPendingDecisions: HostAgentPendingDecision[] = []
@@ -161,65 +174,12 @@ export class HostTaskBridge {
       const remote = await readTaskRemoteStatus(this.deps.brokerRoot, meta.chatId).catch(() => null)
       const delivery = await readTaskDeliveryState(this.deps.brokerRoot, meta.chatId).catch(() => null)
 
-      let blockedKind: 'question' | 'approval' | undefined
-      let blockedSummary: string | undefined
-      const taskDecisions: HostAgentPendingDecision[] = []
-
-      if (state !== null) {
-        for (const [reqId, q] of state.questions) {
-          bucket.blockedDecisions += 1
-          const firstQ = q.questions[0]
-          const summary = firstQ?.question ?? '等待回答提问'
-          const options = firstQ?.options.map(o => o.label)
-          const questionOptions = firstQ?.options.map(o => ({ label: o.label, value: o.value }))
-          if (blockedKind === undefined) {
-            blockedKind = 'question'
-            blockedSummary = summary.slice(0, 500)
-          }
-          taskDecisions.push({
-            chatId: meta.chatId,
-            taskTitle: safeSliceChars(meta.title ?? meta.chatId, 200),
-            projectPath: proj,
-            ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
-            kind: 'question',
-            requestId: reqId,
-            summary: summary.slice(0, 2000),
-            ...(options !== undefined && options.length > 0 ? { options: options.slice(0, 16) } : {}),
-            ...(firstQ?.key !== undefined ? { questionKey: firstQ.key } : {}),
-            ...(questionOptions !== undefined && questionOptions.length > 0
-              ? { questionOptions: questionOptions.slice(0, 16) }
-              : {}),
-            ...(firstQ?.allowOther !== undefined ? { allowOther: firstQ.allowOther } : {}),
-            ...(q.questions.length > 1 ? { multiQuestion: true } : {}),
-            ...(q.questions.length > 0 ? { questions: q.questions.slice(0, 4) } : {}),
-            createdAt: meta.updatedAt,
-          })
-        }
-        for (const [reqId, ap] of state.pending) {
-          bucket.blockedDecisions += 1
-          const summary = `${ap.tool}: ${ap.summary ?? '等待审批'}`
-          if (blockedKind === undefined) {
-            blockedKind = 'approval'
-            blockedSummary = summary.slice(0, 500)
-          }
-          taskDecisions.push({
-            chatId: meta.chatId,
-            taskTitle: safeSliceChars(meta.title ?? meta.chatId, 200),
-            projectPath: proj,
-            ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
-            kind: 'approval',
-            requestId: reqId,
-            summary: summary.slice(0, 2000),
-            options: [...ap.choices],
-            approvalKind: ap.kind,
-            tool: ap.tool,
-            ...(ap.command !== undefined ? { command: ap.command.slice(0, 4000) } : {}),
-            ...(ap.target !== undefined ? { target: ap.target } : {}),
-            choices: [...ap.choices],
-            createdAt: meta.updatedAt,
-          })
-        }
-      }
+      const { taskDecisions, blockedKind, blockedSummary } = collectTaskPendingDecisions(
+        meta,
+        proj,
+        state,
+      )
+      bucket.blockedDecisions += taskDecisions.length
 
       allPendingDecisions.push(...taskDecisions)
       if (effectiveFilter !== undefined && proj !== effectiveFilter) continue
@@ -245,6 +205,24 @@ export class HostTaskBridge {
           ? remote.ci.state
           : undefined
 
+      const liveProjVcs = projectVcsMap.get(proj)
+      let effectiveVcsKind = meta.workspace?.vcsKind
+      let effectiveAutoMergeLocal = meta.workspace?.autoMergeLocal === true
+      if (
+        meta.worktree !== undefined &&
+        effectiveVcsKind === 'git-local' &&
+        liveProjVcs?.vcsKind === 'git-remote'
+      ) {
+        effectiveVcsKind = 'git-remote'
+        effectiveAutoMergeLocal = false
+        void upgradeLocalTaskToRemoteIfNeeded(this.deps.brokerRoot, meta.chatId, nowIso).then(up => {
+          if (up) {
+            chatMgr?.invalidateChatSummary?.(meta.chatId)
+            this.deps.onTriggerTaskMonitorRepo?.(proj)
+          }
+        })
+      }
+
       activeTasks.push({
         chatId: meta.chatId,
         title: safeSliceChars(meta.title ?? meta.chatId, 200),
@@ -255,10 +233,10 @@ export class HostTaskBridge {
         ...(bgCounts.runningBgTasks > 0 ? { runningBgTasks: bgCounts.runningBgTasks } : {}),
         ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
         ...(meta.workspace?.mode !== undefined ? { workspaceMode: meta.workspace.mode } : {}),
-        ...(meta.workspace?.vcsKind !== undefined ? { vcsKind: meta.workspace.vcsKind } : {}),
+        ...(effectiveVcsKind !== undefined ? { vcsKind: effectiveVcsKind } : {}),
         ...(meta.workspace?.mergedLocallyAt !== undefined ? { mergedLocally: true } : {}),
-        ...(meta.workspace?.autoMergeLocal === true ? { autoMergeLocal: true } : {}),
-        ...(meta.workspace?.autoMergeLocalStrategy !== undefined
+        ...(effectiveAutoMergeLocal ? { autoMergeLocal: true } : {}),
+        ...(effectiveAutoMergeLocal && meta.workspace?.autoMergeLocalStrategy !== undefined
           ? { autoMergeLocalStrategy: meta.workspace.autoMergeLocalStrategy }
           : {}),
         ...(pr !== undefined ? { prNumber: pr.number, prState: pr.state } : {}),
@@ -315,6 +293,7 @@ export class HostTaskBridge {
         .sort((a, b) => a[0].localeCompare(b[0]))
         .map(([projectPath, stats]) => {
           const pScope: HostAgentScope = { kind: 'project', projectPath }
+          const vcs = projectVcsMap.get(projectPath)
           return {
             projectPath,
             hostId: DEVICE_HOST_ID,
@@ -323,6 +302,14 @@ export class HostTaskBridge {
             unconfirmedTasks: stats.unconfirmedTasks,
             pendingProposals: this.deps.proposals.list(hostIdForScope(pScope), 'pending').length,
             enabledCrons: this.deps.countEnabledCrons(pScope),
+            ...(vcs !== undefined
+              ? {
+                  vcsKind: vcs.vcsKind,
+                  ...(vcs.remoteProvider !== undefined ? { remoteProvider: vcs.remoteProvider } : {}),
+                  ...(vcs.remoteRepo !== undefined ? { remoteRepo: vcs.remoteRepo } : {}),
+                  ...(vcs.vcsKind === 'git-remote' ? { scmBound: vcs.scmBound } : {}),
+                }
+              : {}),
           }
         })
     }
@@ -391,12 +378,18 @@ export class HostTaskBridge {
       )
     }
     const git = this.deps.getGit?.()
-    const inspected =
-      git?.inspectDirectory !== undefined
-        ? await git.inspectDirectory(normalizedProj).catch(() => null)
-        : null
-    const isGitReady = inspected === null ? true : inspected.isGitRepo && inspected.hasCommits
-    const baseRef = isGitReady ? (input.baseRef ?? (await detectBaseRef(git, normalizedProj))) : undefined
+    const scm = this.deps.getScm?.()
+    const liveVcs = await inspectProjectVcsStatus(normalizedProj, git, scm)
+    const isGitReady = liveVcs === null ? true : liveVcs.vcsKind === 'git-remote' || liveVcs.vcsKind === 'git-local'
+    const isRemoteRepo = liveVcs?.vcsKind === 'git-remote'
+    const scmDefaultBranch =
+      isRemoteRepo && scm !== null && scm !== undefined
+        ? (await scm.projectGet(normalizedProj).catch(() => null))?.config.defaultBranch
+        : undefined
+    const baseRef = isGitReady
+      ? (input.baseRef ?? scmDefaultBranch ?? liveVcs?.defaultBranch ?? (await detectBaseRef(git, normalizedProj)))
+      : undefined
+    const allowAutoMergeLocal = !isRemoteRepo && input.autoMergeLocal === true
     const engine: EngineName = input.engine ?? DEFAULT_ENGINE
     const trimmedModel = input.model?.trim()
     const cardGuidance = /\bask_question\b/i.test(input.prompt)
@@ -411,8 +404,8 @@ export class HostTaskBridge {
       ...(baseRef !== undefined ? { baseRef } : {}),
       ...(input.branch !== undefined && isGitReady ? { branch: input.branch } : {}),
       ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
-      ...(input.autoMergeLocal === true ? { autoMergeLocal: true } : {}),
-      ...(input.autoMergeLocal === true && input.autoMergeLocalStrategy !== undefined
+      ...(allowAutoMergeLocal ? { autoMergeLocal: true } : {}),
+      ...(allowAutoMergeLocal && input.autoMergeLocalStrategy !== undefined
         ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy }
         : {}),
       clientProto: 3 as const,
@@ -433,11 +426,15 @@ export class HostTaskBridge {
         clientProto: 3,
       })
     }
+    const deliveryMode = deriveProjectDeliveryMode(liveVcs?.vcsKind, liveVcs?.scmBound, res.workspace?.mode)
     return {
       chatId: res.chatId,
       projectPath: normalizedProj,
       ...(res.worktree?.branch !== undefined ? { branch: res.worktree.branch } : {}),
       ...(res.workspace?.mode !== undefined ? { workspaceMode: res.workspace.mode } : {}),
+      ...(liveVcs !== null ? { vcsKind: liveVcs.vcsKind, deliveryMode } : {}),
+      ...(liveVcs?.vcsKind === 'git-remote' ? { scmBound: liveVcs.scmBound } : {}),
+      ...(liveVcs?.remoteRepo !== undefined ? { remoteRepo: liveVcs.remoteRepo } : {}),
     }
   }
 
@@ -450,11 +447,16 @@ export class HostTaskBridge {
     }
     const origin = input.origin ?? 'user'
     const ownerCheck = this.deps.checkArchiveOwnership?.(meta, origin)
+    const liveVcs =
+      origin === 'event'
+        ? await inspectProjectVcsStatus(taskProjectOf(meta), this.deps.getGit?.(), this.deps.getScm?.())
+        : null
     const gate = evaluateEventTurnLocalMergeGate({
       meta,
       origin,
       ...(input.strategy !== undefined ? { requestedStrategy: input.strategy } : {}),
       ...(ownerCheck !== undefined ? { ownerCheck } : {}),
+      ...(liveVcs !== null ? { liveVcsKind: liveVcs.vcsKind } : {}),
     })
     if (!gate.allowed) {
       return { merged: false, reason: 'policy_denied', message: gate.reason }

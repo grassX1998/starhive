@@ -625,7 +625,8 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   subtaskIpcRef = subtaskIpc
 
   const hostBundle = root === null ? null : createBrokerHostAgentAndCron({
-    root, homeDir: params.home, getChat: () => chatRef, git, agentConfig, logger, getProxyEnv: () => systemEngines?.proxyEnv() ?? Promise.resolve({}),
+    root, homeDir: params.home, getChat: () => chatRef, git, getScm: () => scmRef,
+    onTriggerTaskMonitorRepo: repo => taskMonitorRef?.triggerForRepo(repo), agentConfig, logger, getProxyEnv: () => systemEngines?.proxyEnv() ?? Promise.resolve({}),
     localProjects: params.localProjects ?? null, getNegotiated: params.getNegotiated, sendEvent: params.sendEvent,
     ...(params.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: params.getWorkspaceAgentConfig } : {}),
     ...(params.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: params.onAgentConfigChanged } : {}),

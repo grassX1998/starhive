@@ -100,36 +100,16 @@ describe('终端入口', () => {
   })
 })
 
-describe('添加设备安装命令', () => {
-  it('优先显示服务端生成的一行安装命令与所需工具说明', async () => {
-    const api = createFakeApi({ installCommand: INSTALL_COMMAND })
-    const { sockets } = renderApp(api)
-    await waitForMain()
-    await subscribe(sockets, [makeDevice()])
-
-    fireEvent.click(screen.getByRole('button', { name: '添加设备' }))
-    const dialog = await screen.findByRole('dialog', { name: '添加设备' })
-
-    expect(await within(dialog).findByText(INSTALL_COMMAND)).toBeInTheDocument()
-    expect(
-      within(dialog).getByText(
-        '在要接入的机器上运行这条命令（需要 curl、openssl、tmux），会自动安装并保持后台运行',
-      ),
-    ).toBeInTheDocument()
-    expect(within(dialog).getByText(/命令只能使用一次/)).toBeInTheDocument()
-  })
-
-  it('没有安装命令时回退到 enroll 命令', async () => {
+describe('添加设备（Zero-Hub 工作区入口）', () => {
+  it('点击添加设备打开设置中的工作区与角色面板，不再调用已退役 join-tokens', async () => {
     const api = createFakeApi()
     const { sockets } = renderApp(api)
     await waitForMain()
     await subscribe(sockets, [makeDevice()])
 
     fireEvent.click(screen.getByRole('button', { name: '添加设备' }))
-    const dialog = await screen.findByRole('dialog', { name: '添加设备' })
-
-    expect(await within(dialog).findByText(/starhive-broker enroll --gateway/)).toBeInTheDocument()
-    expect(within(dialog).getByText('在要接入的机器上运行这条命令：')).toBeInTheDocument()
+    const dialog = await screen.findByRole('dialog', { name: '设置' })
+    expect(within(dialog).getByRole('heading', { name: '工作区与角色' })).toBeInTheDocument()
   })
 })
 
@@ -262,7 +242,7 @@ describe('新增界面的文案', () => {
     expectNoInternalWords()
 
     fireEvent.click(screen.getByRole('button', { name: '添加设备' }))
-    expect(await screen.findByRole('dialog', { name: '添加设备' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: '设置' })).toBeInTheDocument()
     expectNoInternalWords()
 
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))

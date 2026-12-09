@@ -44,6 +44,7 @@ import {
   buildEngineEnv,
   renderEngine,
   renderSystemInstructions,
+  renderTaskScopedSkillBriefs,
   resolveEngineProvider,
   writeRenderedFiles,
 } from './render.js'
@@ -484,6 +485,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       authMode: 'subscription',
       mcpServers,
       ...(instructions.length > 0 ? { instructions } : {}),
+      ...(config !== null ? { taskDeliveryBrief: renderTaskScopedSkillBriefs(engine, config) } : {}),
     }
   }
 
@@ -542,6 +544,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       ...extraRuntime,
       ...(base.model !== undefined ? { model: base.model } : {}),
       ...(models !== undefined ? { models } : {}),
+      taskDeliveryBrief: renderTaskScopedSkillBriefs(engine, config),
     }
   }
 

@@ -1,0 +1,422 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import type { BrokerEvtBody, HostAgentScope, HostAgentTranscriptEntry } from '@starhive/protocol'
+
+import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { HostIdleCompressor, selectIdleCompressionRanges } from './idleCompression.js'
+import { HostAgentManager } from './manager.js'
+import { DEVICE_HOST_ID, HostAgentStore } from './store.js'
+import { useTempRoots } from './testFixtures.js'
+import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
+
+const makeRoot = useTempRoots('starhive-host-idle-comp-')
+
+const BASE_ROUTE: ResolvedHostLlmRoute = {
+  providerId: 'magpie',
+  providerName: 'magpie',
+  model: 'group/main',
+  protocol: 'anthropic-messages',
+  endpointUrl: 'https://magpie.example/v1/messages',
+  apiKey: 'sk-test-magpie',
+  contextWindow: 128_000,
+}
+
+function makeTurnEntries(userTurns: number, bodyLen = 200): HostAgentTranscriptEntry[] {
+  const entries: HostAgentTranscriptEntry[] = []
+  const pad = '技术上下文细节'.repeat(Math.ceil(bodyLen / 7)).slice(0, bodyLen)
+  let seq = 1
+  for (let i = 1; i <= userTurns; i += 1) {
+    entries.push({
+      seq: seq++,
+      at: `2026-12-09T01:0${i}:00.000Z`,
+      kind: 'user',
+      text: `第 ${i} 轮需求：${pad}`,
+    })
+    entries.push({
+      seq: seq++,
+      at: `2026-12-09T01:0${i}:05.000Z`,
+      kind: 'assistant',
+      text: `第 ${i} 轮结论：${pad}`,
+      origin: 'user',
+    })
+  }
+  return entries
+}
+
+async function waitForCondition(predicate: () => boolean, timeoutMs = 1500): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  throw new Error('Timed out waiting for condition')
+}
+
+describe('selectIdleCompressionRanges', () => {
+  it.each([
+    {
+      name: 'skips when entries <= keepTailEntries',
+      entries: makeTurnEntries(2, 100),
+      spans: [],
+      opts: { minEntries: 4, minTokens: 100, keepTailEntries: 4, keepTailUserTurns: 2 },
+      eligible: false,
+      expectedRanges: [],
+    },
+    {
+      name: 'skips when uncovered entries below minEntries',
+      entries: makeTurnEntries(4, 300),
+      spans: [],
+      opts: { minEntries: 6, minTokens: 100, keepTailEntries: 4, keepTailUserTurns: 2 },
+      eligible: false,
+      expectedRanges: [],
+    },
+    {
+      name: 'skips when estimated tokens below minTokens',
+      entries: makeTurnEntries(6, 20),
+      spans: [],
+      opts: { minEntries: 6, minTokens: 5_000, keepTailEntries: 4, keepTailUserTurns: 2 },
+      eligible: false,
+      expectedRanges: [],
+    },
+    {
+      name: 'selects uncovered prefix while preserving last 2 user turns and tail entries',
+      entries: makeTurnEntries(6, 400),
+      spans: [],
+      opts: { minEntries: 6, minTokens: 1_000, keepTailEntries: 4, keepTailUserTurns: 2 },
+      eligible: true,
+      expectedRanges: [{ startSeq: 1, endSeq: 8 }],
+    },
+    {
+      name: 'skips already covered spans and only returns uncovered gaps',
+      entries: makeTurnEntries(7, 400),
+      spans: [{ startSeq: 1, endSeq: 4, summary: '旧阶段摘要', createdAt: '2026-12-09T01:00:00.000Z' }],
+      opts: { minEntries: 6, minTokens: 1_000, keepTailEntries: 4, keepTailUserTurns: 2 },
+      eligible: true,
+      expectedRanges: [{ startSeq: 5, endSeq: 10 }],
+    },
+  ])('$name', ({ entries, spans, opts, eligible, expectedRanges }) => {
+    const res = selectIdleCompressionRanges(entries, spans, opts)
+    expect(res.eligible).toBe(eligible)
+    expect(res.ranges).toEqual(expectedRanges)
+  })
+})
+
+describe('HostAgentManager idle post-TTL context compression', () => {
+  it('silently compresses uncovered history after idle window without changing turnState or re-spinning', async () => {
+    const root = makeRoot()
+    const scope: HostAgentScope = { kind: 'project', projectPath: '/workspace/app-idle' }
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-09T01:00:00.000Z')
+    // 预置 5 轮较长历史（seq 1..10），再执行 1 轮真实对话（seq 11..12）触发 idle 调度
+    for (const entry of makeTurnEntries(5, 350)) {
+      store.appendTranscriptEntry(meta, entry)
+    }
+
+    const events: BrokerEvtBody<'hostAgent.event'>[] = []
+    let summarizeCalls = 0
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app-idle'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
+      publishEvent: body => {
+        events.push(body)
+        return true
+      },
+      idleCompression: {
+        idleAfterMs: 40,
+        minEntries: 6,
+        minTokens: 500,
+        keepTailEntries: 4,
+        keepTailUserTurns: 2,
+      },
+      streamImpl: async (_route, req: LlmStreamRequest): Promise<LlmStreamResponse> => {
+        if (req.systemPrefix.includes('历史上下文压缩器')) {
+          summarizeCalls += 1
+          return {
+            text: '空闲压缩摘要：前四轮已完成接口联调与配置核对，无未决阻塞。',
+            toolCalls: [],
+            stopReason: 'end_turn',
+            usage: { inputTokens: 200, outputTokens: 30 },
+          }
+        }
+        return {
+          text: '收到，继续跟进最新任务。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 300, outputTokens: 20 },
+        }
+      },
+    })
+
+    try {
+      const turnRes = await manager.sendUserMessageAndWait(scope, '看一下当前最新状态')
+      expect(turnRes.ok).toBe(true)
+
+      const eventsBeforeIdle = events.length
+      await waitForCondition(() =>
+        events.slice(eventsBeforeIdle).some(e => e.event.type === 'summary_updated'),
+      )
+
+      const spans = store.readCompressions(DEVICE_HOST_ID)
+      expect(spans).toHaveLength(1)
+      expect(spans[0]!.startSeq).toBe(1)
+      expect(spans[0]!.endSeq).toBe(8)
+      expect(spans[0]!.summary).toContain('空闲压缩摘要')
+
+      // 空闲压缩期间绝不发出 turn_start / turn_end，仅静默发出 summary_updated 且保持 idle
+      const idleEvents = events.slice(eventsBeforeIdle).map(e => e.event.type)
+      expect(idleEvents).toContain('summary_updated')
+      expect(idleEvents).not.toContain('turn_start')
+      expect(idleEvents).not.toContain('turn_end')
+      const agent = await manager.getAgent(scope)
+      expect(agent.summary.turnState).toBe('idle')
+      expect(agent.summary.compression.compressedSpans).toBe(1)
+
+      // 防空转：无新消息时再等待多个窗口也不会重复触发
+      await new Promise(resolve => setTimeout(resolve, 120))
+      expect(summarizeCalls).toBe(1)
+    } finally {
+      manager.stop()
+    }
+  })
+
+  it('aborts in-flight idle compression immediately when a new user message arrives without blocking the turn', async () => {
+    const root = makeRoot()
+    const scope: HostAgentScope = { kind: 'project', projectPath: '/workspace/app-race' }
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-09T01:00:00.000Z')
+    for (const entry of makeTurnEntries(5, 350)) {
+      store.appendTranscriptEntry(meta, entry)
+    }
+
+    let idleSummarizeStarted = false
+    let idleSummarizeAborted = false
+    const onSummarize = vi.fn()
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app-race'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
+      publishEvent: () => true,
+      idleCompression: {
+        idleAfterMs: 30,
+        minEntries: 6,
+        minTokens: 500,
+        keepTailEntries: 4,
+        keepTailUserTurns: 2,
+      },
+      streamImpl: async (_route, req: LlmStreamRequest): Promise<LlmStreamResponse> => {
+        if (req.systemPrefix.includes('历史上下文压缩器')) {
+          onSummarize()
+          idleSummarizeStarted = true
+          return await new Promise<LlmStreamResponse>((resolve, reject) => {
+            const onAbort = (): void => {
+              idleSummarizeAborted = true
+              const err = new Error('aborted')
+              err.name = 'AbortError'
+              reject(err)
+            }
+            if (req.signal?.aborted) {
+              onAbort()
+              return
+            }
+            req.signal?.addEventListener('abort', onAbort, { once: true })
+            setTimeout(
+              () =>
+                resolve({
+                  text: '这条过期的空闲摘要绝不应被落盘',
+                  toolCalls: [],
+                  stopReason: 'end_turn',
+                  usage: { inputTokens: 100, outputTokens: 20 },
+                }),
+              500,
+            )
+          })
+        }
+        return {
+          text: '快速回复用户新消息',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 200, outputTokens: 15 },
+        }
+      },
+    })
+
+    try {
+      await manager.sendUserMessageAndWait(scope, '第一轮触发空闲定时')
+      await waitForCondition(() => idleSummarizeStarted)
+
+      // 在空闲压缩网络请求尚未完成时，用户立即发来新消息：应瞬间取消空闲压缩且零阻塞完成本轮
+      const startedAt = Date.now()
+      const res = await manager.sendUserMessageAndWait(scope, '立刻中断空闲压缩的新消息')
+      const elapsedMs = Date.now() - startedAt
+
+      expect(res.ok).toBe(true)
+      expect(res.text).toBe('快速回复用户新消息')
+      expect(idleSummarizeAborted).toBe(true)
+      expect(elapsedMs).toBeLessThan(350)
+      // 被中断的空闲压缩不得写入过期 span
+      expect(store.readCompressions(DEVICE_HOST_ID)).toHaveLength(0)
+    } finally {
+      manager.stop()
+    }
+  })
+
+  it('cancels pending idle timer when new user message arrives before TTL window elapses', async () => {
+    const root = makeRoot()
+    const scope: HostAgentScope = { kind: 'project', projectPath: '/workspace/app-debounce' }
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-09T01:00:00.000Z')
+    for (const entry of makeTurnEntries(5, 350)) {
+      store.appendTranscriptEntry(meta, entry)
+    }
+
+    let summarizeCalls = 0
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app-debounce'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
+      publishEvent: () => true,
+      idleCompression: {
+        idleAfterMs: 120,
+        minEntries: 6,
+        minTokens: 500,
+        keepTailEntries: 4,
+        keepTailUserTurns: 2,
+      },
+      streamImpl: async (_route, req: LlmStreamRequest): Promise<LlmStreamResponse> => {
+        if (req.systemPrefix.includes('历史上下文压缩器')) {
+          summarizeCalls += 1
+          return {
+            text: '防抖后触发的空闲压缩摘要：已完成全部历史阶段收敛。',
+            toolCalls: [],
+            stopReason: 'end_turn',
+            usage: { inputTokens: 120, outputTokens: 25 },
+          }
+        }
+        return {
+          text: '活跃交互回复',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 200, outputTokens: 15 },
+        }
+      },
+    })
+
+    try {
+      await manager.sendUserMessageAndWait(scope, '活跃交互 1')
+      await new Promise(resolve => setTimeout(resolve, 60))
+      // 未满 120ms 再次发消息：应取消上一次定时器，不破坏活跃期缓存
+      await manager.sendUserMessageAndWait(scope, '活跃交互 2')
+      expect(summarizeCalls).toBe(0)
+
+      await new Promise(resolve => setTimeout(resolve, 60))
+      expect(summarizeCalls).toBe(0)
+
+      // 持续空闲超过 120ms 后才触发一次
+      await waitForCondition(() => summarizeCalls === 1)
+      expect(store.readCompressions(DEVICE_HOST_ID)).toHaveLength(1)
+    } finally {
+      manager.stop()
+    }
+  })
+
+  it('never re-arms timer or re-invokes LLM after idle compression when no new interaction arrives (including after restart)', async () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-09T01:00:00.000Z')
+    for (const entry of makeTurnEntries(6, 350)) {
+      store.appendTranscriptEntry(meta, entry)
+    }
+
+    let llmCalls = 0
+    const makeCompressor = (): HostIdleCompressor =>
+      new HostIdleCompressor(
+        {
+          store,
+          proposals: { list: () => [] } as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['proposals'],
+          taskBridge: {} as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['taskBridge'],
+          buildStateBoard: async () => ({
+            scope: { kind: 'device' },
+            generatedAt: '2026-12-09T01:10:00.000Z',
+            activeTasks: [],
+            pendingDecisions: [],
+            pendingProposalsCount: 0,
+            enabledCronsCount: 0,
+          }),
+          ensureMeta: () => store.ensureMeta({ kind: 'device' }, '2026-12-09T01:00:00.000Z'),
+          listManagedProjects: () => [],
+          listCrons: () => [],
+          resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
+          now: () => new Date('2026-12-09T01:10:00.000Z'),
+          emit: () => undefined,
+          buildSummary: async m =>
+            ({
+              hostId: m.hostId,
+              scope: { kind: 'device' },
+              title: m.title,
+              turnState: 'idle',
+              modelSelection: m.modelSelection,
+              activeTasksCount: 0,
+              pendingDecisionsCount: 0,
+              pendingProposalsCount: 0,
+              enabledCronsCount: 0,
+              compression: m.compression,
+              lastSeq: m.lastSeq,
+              updatedAt: m.updatedAt,
+            }),
+          isStopped: () => false,
+          isDraining: () => false,
+          isBusy: () => false,
+          streamImpl: async () => {
+            llmCalls += 1
+            return {
+              text: '空闲压缩摘要：已完成全部历史阶段收敛，无未决事项。',
+              toolCalls: [],
+              stopReason: 'end_turn',
+              usage: { inputTokens: 150, outputTokens: 25 },
+            }
+          },
+        },
+        { idleAfterMs: 25, minEntries: 6, minTokens: 500, keepTailEntries: 4, keepTailUserTurns: 2 },
+      )
+
+    const c1 = makeCompressor()
+    try {
+      // 1. 首次空闲触发一次压缩
+      c1.schedule()
+      expect(c1.hasPendingTimer()).toBe(true)
+      await waitForCondition(() => llmCalls === 1)
+      await waitForCondition(() => store.readCompressions(DEVICE_HOST_ID).length === 1)
+
+      // 2. 无新交互时反复调用 schedule()：直接短路，绝不挂载新定时器、绝不重复调用 LLM
+      c1.schedule()
+      c1.schedule()
+      expect(c1.hasPendingTimer()).toBe(false)
+      await new Promise(resolve => setTimeout(resolve, 80))
+      expect(llmCalls).toBe(1)
+    } finally {
+      c1.stop()
+    }
+
+    // 3. 模拟进程重启后新建调度器（内存水位清零），无新消息时即使触发检查也基于已覆盖 seq/门槛短路跳过
+    const c2 = makeCompressor()
+    try {
+      c2.schedule()
+      expect(c2.hasPendingTimer()).toBe(true)
+      await new Promise(resolve => setTimeout(resolve, 80))
+      expect(llmCalls).toBe(1)
+      // 评估完毕后再次 schedule 也不会再挂载定时器
+      c2.schedule()
+      expect(c2.hasPendingTimer()).toBe(false)
+    } finally {
+      c2.stop()
+    }
+  })
+})

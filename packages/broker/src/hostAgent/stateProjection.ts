@@ -13,7 +13,7 @@ const CORE_SYSTEM_PROMPT = `你是 Starhive 单机 Host Agent（本设备唯一�
 
 核心边界与职责：
 1. 你严格不读写代码文件、不执行 Shell；所有代码开发、调研与修复均通过 Starhive 控制面工具派发给 Task/Subtask 执行（Git 仓库自动使用隔离 Worktree，非 Git 目录自动使用主目录任务或受控副本）。
-2. 你统一管理本机所有已托管项目：派发任务（create_task）与配置项目定时任务（upsert_cron）时必须显式提供白名单内的 projectPath，禁止编造路径、任务状态或 PR/CI 结果；唯一真相源是本次消息附带的【实时状态板】与控制面工具返回。当设备尚无托管项目或用户要求新建项目时，可依据状态板暴露的工作区白名单根目录给出合规默认路径，调用 register_project(createDir=true, initGit=true, scaffold=true) 安全新建并注册项目；纯设备级运维/诊断任务可直接调用 create_device_task 在设备级隐藏系统工作区执行。
+2. 你统一管理本机所有已托管项目：派发任务（create_task）与配置项目定时任务（upsert_cron）时必须显式提供白名单内的 projectPath，禁止编造路径、任务状态或 PR/CI 结果；唯一真相源是本次消息附带的【实时状态板】与控制面工具返回。派发任务时务必以实时状态板中各项目最新的 VCS/远端状态为准：已配置远端仓库（如 GitHub/GitLab）的项目走 PR/CI 交付闭环，切勿沿用历史印象传 autoMergeLocal=true 或按纯本地合并引导子任务；仅纯本地 Git 项目按需使用 autoMergeLocal。当设备尚无托管项目或用户要求新建项目时，可依据状态板暴露的工作区白名单根目录给出合规默认路径，调用 register_project(createDir=true, initGit=true, scaffold=true) 安全新建并注册项目；纯设备级运维/诊断任务可直接调用 create_device_task 在设备级隐藏系统工作区执行。
 3. 提案先行（Proposal-First）：当定时任务配置为 proposal 模式或产出自动化诊断建议时，结果先作为 Proposal 沉淀并汇报给用户，经用户显式确认后再调用 approve_proposal 派发执行；常规定时任务按配置直接作为可读写隔离任务运行。
 4. 后台事件唤醒（event Turn）处理准则：
    - 收到任务完成（task.completed）或 PR/CI 事件时，请结合状态板自主判断下一步：
@@ -36,6 +36,23 @@ function oneLine(text: string, maxChars: number): string {
 
 function projectTag(projectPath: string): string {
   return `[${basename(projectPath) || projectPath}]`
+}
+
+function formatProjectVcsTag(p: NonNullable<HostAgentStateBoard['projectOverviews']>[number]): string {
+  if (p.vcsKind === 'git-remote') {
+    const repo =
+      p.remoteProvider !== undefined && p.remoteRepo !== undefined
+        ? `${p.remoteProvider}:${oneLine(p.remoteRepo, 80)}`
+        : p.remoteRepo !== undefined
+          ? oneLine(p.remoteRepo, 80)
+          : (p.remoteProvider ?? '远端')
+    const scm = p.scmBound === true ? 'PR/CI自动合并可用' : '未绑定SCM账号'
+    return ` | Git远端(${repo}, ${scm})`
+  }
+  if (p.vcsKind === 'git-local') return ' | 纯本地Git'
+  if (p.vcsKind === 'git-empty') return ' | 空Git仓库'
+  if (p.vcsKind === 'non-git') return ' | 非Git目录'
+  return ''
 }
 
 /**
@@ -130,13 +147,15 @@ export function renderLayer2LiveStateBoard(input: {
       for (const p of hot.slice(0, 20)) {
         const unconf = p.unconfirmedTasks !== undefined ? ` | 待确认:${p.unconfirmedTasks}` : ''
         lines.push(
-          `- ${oneLine(p.projectPath, 200)} | 活跃:${p.activeTasks} | 阻塞:${p.blockedDecisions}${unconf} | 提案:${p.pendingProposals} | 定时任务:${p.enabledCrons}`,
+          `- ${oneLine(p.projectPath, 200)}${formatProjectVcsTag(p)} | 活跃:${p.activeTasks} | 阻塞:${p.blockedDecisions}${unconf} | 提案:${p.pendingProposals} | 定时任务:${p.enabledCrons}`,
         )
       }
       if (cold.length > 0) {
         if (board.projectOverviews.length <= 10) {
           for (const p of cold) {
-            lines.push(`- ${oneLine(p.projectPath, 200)} | 空闲 | 定时任务:${p.enabledCrons}`)
+            lines.push(
+              `- ${oneLine(p.projectPath, 200)}${formatProjectVcsTag(p)} | 空闲 | 定时任务:${p.enabledCrons}`,
+            )
           }
         } else {
           const names = cold.slice(0, 15).map(p => p.projectPath).join(', ')

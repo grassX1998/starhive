@@ -9,7 +9,7 @@ const PROTOCOL_VERSION = '2024-11-05'
 const TOOLS = [
   {
     name: 'list_projects',
-    description: '列出当前 Starhive 集群中全部已托管项目（含 nodeId、hostname、online 与路径），用于定位跨项目 Subtask 的目标项目。',
+    description: '列出集群已托管项目（nodeId/hostname/online/path）。',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -18,79 +18,70 @@ const TOOLS = [
   },
   {
     name: 'create_subtask',
-    description:
-      '在指定目标项目创建严格只读的跨项目 Subtask（独立 Git worktree 与分支）并启动执行。同一 idempotencyKey 保证幂等不重复创建。',
+    description: '在目标项目创建并启动只读跨项目 Subtask（独立 worktree/分支）；同 idempotencyKey 幂等。',
     inputSchema: {
       type: 'object',
       required: ['projectPath', 'title', 'prompt'],
       properties: {
-        nodeId: { type: 'string', description: '目标节点 ID（省略时默认当前本机节点）' },
+        nodeId: { type: 'string', description: '目标节点 ID（默认本机）' },
         projectPath: { type: 'string', description: '目标项目根目录绝对路径' },
-        title: { type: 'string', description: '子任务简短标题' },
-        goal: { type: 'string', description: '子任务委派目标摘要（省略时沿用 title）' },
-        prompt: {
-          type: 'string',
-          description: '发送给目标项目 Agent 的自包含任务说明（背景、契约边界、验证要求、完成标准）',
-        },
-        baseRef: { type: 'string', description: '可选：目标仓库基准分支（省略自动探测主分支）' },
-        branch: { type: 'string', description: '可选：目标分支名' },
+        title: { type: 'string', description: '简短标题' },
+        goal: { type: 'string', description: '目标摘要（默认同 title）' },
+        prompt: { type: 'string', description: '自包含任务说明（背景、范围、契约、验证与完成标准）' },
+        baseRef: { type: 'string', description: '基准分支（默认自动探测主分支）' },
+        branch: { type: 'string', description: '目标分支名' },
         engine: {
           type: 'string',
           enum: ['agy', 'claude', 'codex', 'opencode'],
-          description: '可选：执行引擎（默认继承父任务引擎）',
+          description: '执行引擎（默认继承父任务）',
         },
         relation: {
           type: 'string',
           enum: ['subtask', 'blocks'],
           description: '关联类型（默认 subtask）',
         },
-        idempotencyKey: { type: 'string', description: '可选：幂等键，避免重试创建重复 worktree' },
+        idempotencyKey: { type: 'string', description: '幂等键' },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'list_subtasks',
-    description: '查看当前父 Task 下属全部跨项目 Subtask 的实时运行状态、分支、PR、CI 与合并状态。',
+    description: '查看当前父任务下属 Subtask 的运行态、分支、PR、CI 与合并状态。',
     inputSchema: {
       type: 'object',
       properties: {
-        includeArchived: {
-          type: 'boolean',
-          description: '可选：是否包含已归档的 Subtask（默认 true；传 false 仅看未归档子任务）',
-        },
+        includeArchived: { type: 'boolean', description: '是否含已归档（默认 true）' },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'get_subtask_detail',
-    description: '按需获取指定 Subtask 的精简详情（最新助手结论、Plan 进度、变更文件与失败检查），避免上下文膨胀。',
+    description: '获取指定 Subtask 的精简详情（最新结论、Plan、变更文件与失败检查）。',
     inputSchema: {
       type: 'object',
       properties: {
-        linkId: { type: 'string', description: 'Subtask 关联 ID（linkId 与 chatId 至少填一个）' },
-        chatId: { type: 'string', description: 'Subtask 对话 ID' },
+        linkId: { type: 'string', description: '关联 ID（与 chatId 任选其一）' },
+        chatId: { type: 'string', description: '对话 ID' },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'send_to_subtask',
-    description:
-      '向归属于当前父任务的严格只读 Subtask 转发纠偏或补充指令。支持在子任务运行中（running）直接投递，不再因生成中而拒绝。',
+    description: '向指定 Subtask 转发纠偏或补充指令（支持运行中投递）。',
     inputSchema: {
       type: 'object',
       required: ['instruction'],
       properties: {
-        linkId: { type: 'string', description: 'Subtask 关联 ID（linkId 与 chatId 至少填一个）' },
-        chatId: { type: 'string', description: 'Subtask 对话 ID' },
-        instruction: { type: 'string', description: '转发给 Subtask 的具体调整或补充说明' },
+        linkId: { type: 'string', description: '关联 ID（与 chatId 任选其一）' },
+        chatId: { type: 'string', description: '对话 ID' },
+        instruction: { type: 'string', description: '纠偏或补充指令' },
         delivery: {
           type: 'string',
           enum: ['queue', 'steer', 'interrupt'],
-          description:
-            '可选：子任务运行中时的投递方式。queue=排队等当前轮完成后执行（默认，全引擎支持）；steer=当前轮中原地插话纠偏（不支持 steer 的引擎自动回退为 queue）；interrupt=立即打断当前轮并执行新指令。空闲时直接发送。',
+          description: '运行中投递方式：queue(默认排队)|steer(插话，不支持则退化为 queue)|interrupt(打断)',
         },
       },
       additionalProperties: false,
@@ -98,29 +89,27 @@ const TOOLS = [
   },
   {
     name: 'stop_subtask',
-    description: '停止/中断归属于当前父任务且正在运行的跨项目 Subtask（若已空闲或已归档则幂等返回）。',
+    description: '中断运行中的指定 Subtask（空闲或已归档时幂等返回）。',
     inputSchema: {
       type: 'object',
       properties: {
-        linkId: { type: 'string', description: 'Subtask 关联 ID（linkId 与 chatId 至少填一个）' },
-        chatId: { type: 'string', description: 'Subtask 对话 ID' },
+        linkId: { type: 'string', description: '关联 ID（与 chatId 任选其一）' },
+        chatId: { type: 'string', description: '对话 ID' },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'archive_subtask',
-    description:
-      '归档并回收归属于当前父任务的跨项目 Subtask（关闭会话、清理关联终端与隔离 Worktree/分支）。默认 force=false 会校验合并门禁且拒绝归档运行中的子任务；传 force=true 可直接停止运行中的子任务并强制放弃未合并改动完成归档。',
+    description: '归档指定 Subtask 并清理其会话与 Worktree/分支。',
     inputSchema: {
       type: 'object',
       properties: {
-        linkId: { type: 'string', description: 'Subtask 关联 ID（linkId 与 chatId 至少填一个）' },
-        chatId: { type: 'string', description: 'Subtask 对话 ID' },
+        linkId: { type: 'string', description: '关联 ID（与 chatId 任选其一）' },
+        chatId: { type: 'string', description: '对话 ID' },
         force: {
           type: 'boolean',
-          description:
-            '可选：默认 false（走安全合并门禁）；传 true 将停止运行中的子任务并强制删除未合并 Worktree 与分支（不可恢复）。',
+          description: '默认 false（校验合并门禁且拒绝归档运行中）；true 强制停止并删除未合并改动',
         },
       },
       additionalProperties: false,
