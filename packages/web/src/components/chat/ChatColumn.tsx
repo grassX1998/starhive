@@ -399,6 +399,11 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               setDraftOpen(false)
               props.onDraftDismiss?.()
             }}
+            onOpenTask={chatId => {
+              setDraftOpen(false)
+              props.onDraftDismiss?.()
+              props.onPatch({ activeChatId: chatId })
+            }}
             onCreated={(chatId, engine) => {
               setDraftOpen(false)
               props.onDraftDismiss?.()

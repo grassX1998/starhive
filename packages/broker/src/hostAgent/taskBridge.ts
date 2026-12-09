@@ -472,7 +472,7 @@ export class HostTaskBridge {
 
   async dispatchApprovedProposal(
     proposal: HostProposal,
-    options: { userNote?: string; engine?: EngineName; model?: string } = {},
+    options: { userNote?: string; engine?: EngineName; model?: string; allowSharedInplace?: boolean } = {},
   ): Promise<{ chatId: string; branch?: string; projectPath: string }> {
     if (proposal.scope.kind !== 'project') {
       throw new Error('仅项目级提案支持派发隔离 Worktree Task')
@@ -496,6 +496,7 @@ export class HostTaskBridge {
       prompt: promptParts.join('\n\n'),
       engine: options.engine ?? proposal.suggestedEngine ?? DEFAULT_ENGINE,
       ...(options.model !== undefined ? { model: options.model } : {}),
+      ...(options.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
     })
   }
 

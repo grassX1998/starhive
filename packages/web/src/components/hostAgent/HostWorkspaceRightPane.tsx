@@ -18,6 +18,7 @@ import { HostCanvasView, type HostCanvasTabId } from './HostCanvasView'
 import { HostControlPanel } from './HostControlPanel'
 import { HostGovernancePanel } from './HostGovernancePanel'
 import type { HostDeviceOperations } from './HostOverviewPanel'
+import { useProposalApproveFlow } from './InplaceLockConflictDialog'
 import styles from './HostWorkspace.module.css'
 import type { HostAgentSessionState } from './useHostAgentSession'
 
@@ -98,21 +99,17 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
     }
   }
 
-  const handleApproveProposal = async (
-    proposalId: string,
-    opts: { userNote?: string; engine?: EngineName },
-  ): Promise<void> => {
-    if (!conn) return
-    await state.runAction(async () => {
-      const res = await conn.hostAgent.approveProposal(props.deviceId, {
-        scope: props.scope,
-        proposalId,
-        ...opts,
-      })
-      await state.reloadAll()
-      props.onToast(`已派发执行任务 ${res.taskChatId}`)
-    })
-  }
+  const { handleApproveProposal, conflictDialog } = useProposalApproveFlow({
+    connection: conn,
+    deviceId: props.deviceId,
+    scope: props.scope,
+    proposals: state.proposals,
+    activeTasks: state.board?.activeTasks ?? [],
+    runAction: state.runAction,
+    reloadAll: state.reloadAll,
+    onToast: props.onToast,
+    onOpenTask: props.onEnterTask,
+  })
 
   const handleRejectProposal = async (
     proposalId: string,
@@ -460,6 +457,7 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
           {props.editorSlot}
         </div>
       ) : null}
+      {conflictDialog}
     </div>
   )
 }

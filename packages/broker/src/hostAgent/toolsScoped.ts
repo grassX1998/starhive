@@ -455,6 +455,10 @@ export function buildScopedControlTools(
             description: `可选：执行引擎（默认 ${DEFAULT_ENGINE}）`,
           },
           model: { type: 'string' },
+          allowSharedInplace: {
+            type: 'boolean',
+            description: '仅当用户明确知晓非 Git 目录并发写风险后置 true，绕过原地目录写锁并行派发',
+          },
         },
         additionalProperties: false,
       },
@@ -469,6 +473,7 @@ export function buildScopedControlTools(
           ...(asString(input.userNote) !== undefined ? { userNote: asString(input.userNote) } : {}),
           ...(asEngine(input.engine) !== undefined ? { engine: asEngine(input.engine) } : {}),
           ...(asString(input.model) !== undefined ? { model: asString(input.model) } : {}),
+          ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
         })
         return { text: JSON.stringify({ proposalId: res.proposal.id, taskChatId: res.taskChatId }) }
       },

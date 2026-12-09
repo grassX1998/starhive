@@ -65,3 +65,55 @@ export const chatTaskWorkspaceSchema = z
   .strict()
 
 export type ChatTaskWorkspace = z.infer<typeof chatTaskWorkspaceSchema>
+
+/** `INPLACE_LOCKED:<chatId>:<title>` 结构化解析结果。 */
+export interface InplaceLockedErrorInfo {
+  holderChatId: string
+  holderTitle: string
+}
+
+const INPLACE_LOCKED_PREFIX = 'INPLACE_LOCKED:'
+
+/**
+ * 解析非 Git 原地工作区写锁冲突错误码（`INPLACE_LOCKED:<chatId>:<title>`）。
+ * 兼容错误消息带有前缀（如 `操作失败：INPLACE_LOCKED:...`）以及任务标题中包含冒号 `:` 的情况。
+ */
+export function parseInplaceLockedError(message: string): InplaceLockedErrorInfo | null {
+  const idx = message.indexOf(INPLACE_LOCKED_PREFIX)
+  if (idx < 0) return null
+  const rest = message.slice(idx + INPLACE_LOCKED_PREFIX.length)
+  const sep = rest.indexOf(':')
+  if (sep < 0) {
+    const holderChatId = rest.trim()
+    if (holderChatId.length === 0) return null
+    return { holderChatId, holderTitle: holderChatId }
+  }
+  const holderChatId = rest.slice(0, sep).trim()
+  if (holderChatId.length === 0) return null
+  const rawTitle = rest.slice(sep + 1).trim()
+  return {
+    holderChatId,
+    holderTitle: rawTitle.length > 0 ? rawTitle : holderChatId,
+  }
+}
+
+/** 将 `INPLACE_LOCKED` 冲突信息格式化为清晰友好的中文提示。 */
+export function formatInplaceLockedMessage(
+  info: InplaceLockedErrorInfo,
+  options: { concise?: boolean } = {},
+): string {
+  const label = info.holderTitle || info.holderChatId
+  if (options.concise === true) {
+    return `非 Git 原地工作区被任务「${label}」占用，请先归档该任务或初始化 Git 启用 Worktree`
+  }
+  return `非 Git 原地工作区写锁被任务「${label}」占用。请先归档该任务以释放写锁，或初始化 Git 仓库开启隔离 Worktree。`
+}
+
+/** 若消息包含 `INPLACE_LOCKED:<chatId>:<title>`，则转换为友好中文提示，否则原样返回。 */
+export function humanizeInplaceLockedError(
+  message: string,
+  options: { concise?: boolean } = {},
+): string {
+  const parsed = parseInplaceLockedError(message)
+  return parsed === null ? message : formatInplaceLockedMessage(parsed, options)
+}

@@ -185,6 +185,7 @@ function createMockConnection(overrides?: {
       return () => listeners.delete(fn)
     }),
     approveChat: vi.fn(async () => ({})),
+    archiveTask: vi.fn(async () => ({ archived: true, chatId: '23igs0b8sago' })),
     chatAnswer: vi.fn(async () => ({})),
     makeDirectory: vi.fn(async () => ({})),
     writeFileBytes: vi.fn(async () => ({})),
@@ -1254,5 +1255,92 @@ describe('HostAgentView', () => {
       expect(screen.getByTestId('host-agent-streaming').textContent).not.toContain('旧进程半截流式输出'),
     )
     expect(screen.getByTestId('host-agent-streaming')).toBeTruthy()
+  })
+
+  it('提案派发遇 INPLACE_LOCKED 时弹出友好解除弹窗，支持归档并重试、查看占用任务与共享主目录并行派发', async () => {
+    const proposal: HostProposal = {
+      id: 'prop-lock',
+      hostId: 'project:nas',
+      scope: PROJECT_SCOPE,
+      status: 'pending',
+      title: '更新 NAS 影视推荐脚本',
+      category: 'maintenance',
+      severity: 'medium',
+      fingerprint: 'nas:anime-sync',
+      summary: '同步本周影视推荐清单',
+      context: '非 Git 原地项目',
+      proposedPlan: '更新推荐列表脚本',
+      affectedFiles: ['scripts/recommend.sh'],
+      createdAt: '2026-12-09T10:00:00.000Z',
+      updatedAt: '2026-12-09T10:00:00.000Z',
+    }
+    const mock = createMockConnection({
+      proposals: [proposal],
+    })
+    mock.hostAgent.approveProposal
+      .mockRejectedValueOnce(new Error('INPLACE_LOCKED:23igs0b8sago:Starhive 周五影视动漫推荐任务'))
+      .mockResolvedValueOnce({
+        proposal: { ...proposal, status: 'dispatched' as const, dispatchedTaskChatId: 'task-retry-1' },
+        taskChatId: 'task-retry-1',
+      })
+      .mockRejectedValueOnce(new Error('INPLACE_LOCKED:23igs0b8sago:Starhive 周五影视动漫推荐任务'))
+      .mockResolvedValueOnce({
+        proposal: { ...proposal, status: 'dispatched' as const, dispatchedTaskChatId: 'task-shared-2' },
+        taskChatId: 'task-shared-2',
+      })
+
+    const onToast = vi.fn()
+    const onOpenTask = vi.fn()
+
+    render(
+      <HostAgentView
+        variant="column"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={PROJECT_SCOPE}
+        title="nas-config"
+        connection={mock.connection}
+        connectionOpen
+        onToast={onToast}
+        onOpenTask={onOpenTask}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId('proposal-card-prop-lock')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: '确认派发执行' }))
+
+    // 应弹出友好解除弹窗，而不是弹出原始 INPLACE_LOCKED 错误 Toast
+    const dialog = await screen.findByTestId('inplace-lock-conflict-dialog')
+    expect(dialog.textContent).toContain('Starhive 周五影视动漫推荐任务')
+    expect(dialog.textContent).toContain('初始化 Git')
+    expect(onToast).not.toHaveBeenCalledWith(expect.stringContaining('INPLACE_LOCKED:'))
+
+    // 点击「归档占用任务并派发」应先归档再重试派发
+    fireEvent.click(screen.getByTestId('inplace-lock-archive-retry'))
+    await waitFor(() =>
+      expect((mock.connection as unknown as { archiveTask: ReturnType<typeof vi.fn> }).archiveTask).toHaveBeenCalledWith(
+        'dev-1',
+        '23igs0b8sago',
+        false,
+      ),
+    )
+    await waitFor(() => expect(mock.hostAgent.approveProposal).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(onToast).toHaveBeenCalledWith('已归档旧任务并派发执行任务 task-retry-1'))
+
+    // 再次触发锁冲突：测试「查看占用任务」与「共享主目录并行派发」
+    fireEvent.click(screen.getByRole('button', { name: '确认派发执行' }))
+    await screen.findByTestId('inplace-lock-conflict-dialog')
+    const sharedBtn = screen.getByTestId('inplace-lock-proceed-shared') as HTMLButtonElement
+    expect(sharedBtn.disabled).toBe(true)
+    fireEvent.click(screen.getByTestId('inplace-lock-confirm-shared'))
+    expect(sharedBtn.disabled).toBe(false)
+    fireEvent.click(sharedBtn)
+    await waitFor(() =>
+      expect(mock.hostAgent.approveProposal).toHaveBeenLastCalledWith(
+        'dev-1',
+        expect.objectContaining({ proposalId: 'prop-lock', allowSharedInplace: true }),
+      ),
+    )
+    await waitFor(() => expect(onToast).toHaveBeenCalledWith('已共享主目录并派发执行任务 task-shared-2'))
   })
 })

@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest'
 import {
   BROKER_FEATURES,
   hasTasksV2,
+  humanizeInplaceLockedError,
   isTasksV2OnlyOp,
+  parseInplaceLockedError,
   projectChatSummaryWithoutTasks,
   projectChatSummaryWithoutTasksV2,
   projectGitInitBodySchema,
@@ -191,5 +193,31 @@ describe('tasks.v2 protocol schemas & projections', () => {
     expect(legacy.workspace).toBeUndefined()
     expect(legacy.kind).toBeUndefined()
     expect(legacy.archiveReason).toBeUndefined()
+  })
+
+  it.each([
+    [
+      'INPLACE_LOCKED:23igs0b8sago:Starhive 周五影视动漫推荐任务',
+      { holderChatId: '23igs0b8sago', holderTitle: 'Starhive 周五影视动漫推荐任务' },
+    ],
+    [
+      '操作失败：INPLACE_LOCKED:chat-1:Cron: 每日巡检: 报告',
+      { holderChatId: 'chat-1', holderTitle: 'Cron: 每日巡检: 报告' },
+    ],
+    ['INPLACE_LOCKED:chat-2:', { holderChatId: 'chat-2', holderTitle: 'chat-2' }],
+    ['INPLACE_LOCKED:chat-3', { holderChatId: 'chat-3', holderTitle: 'chat-3' }],
+    ['INPLACE_LOCKED:', null],
+    ['普通错误信息', null],
+  ])('parses INPLACE_LOCKED payload (%s)', (raw, expected) => {
+    expect(parseInplaceLockedError(raw)).toEqual(expected)
+  })
+
+  it('humanizes INPLACE_LOCKED into actionable Chinese copy and leaves other errors untouched', () => {
+    const raw = 'INPLACE_LOCKED:23igs0b8sago:Starhive 周五影视动漫推荐任务'
+    expect(humanizeInplaceLockedError(raw)).toContain('非 Git 原地工作区写锁被任务「Starhive 周五影视动漫推荐任务」占用')
+    expect(humanizeInplaceLockedError(raw)).toContain('归档该任务')
+    expect(humanizeInplaceLockedError(raw)).toContain('初始化 Git')
+    expect(humanizeInplaceLockedError(raw, { concise: true })).toContain('非 Git 原地工作区被任务「Starhive 周五影视动漫推荐任务」占用')
+    expect(humanizeInplaceLockedError('网络连接失败')).toBe('网络连接失败')
   })
 })
