@@ -441,7 +441,7 @@ export class HostAgentManager {
   }
 
   /** 带独立锁 + 状态预占（pending → approved → dispatched）防止并发双击重复派发。 */
-  async approveProposal(input: { scope: HostAgentScope; proposalId: string; userNote?: string; engine?: HostProposal['suggestedEngine']; model?: string }): Promise<HostAgentProposalApproveResponse> {
+  async approveProposal(input: { scope: HostAgentScope; proposalId: string; userNote?: string; engine?: HostProposal['suggestedEngine']; model?: string; allowSharedInplace?: boolean }): Promise<HostAgentProposalApproveResponse> {
     this.assertManagedScope(input.scope)
     return approveDeviceProposal(this.helperDeps(), input)
   }

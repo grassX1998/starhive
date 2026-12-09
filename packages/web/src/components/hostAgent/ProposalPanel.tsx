@@ -11,7 +11,7 @@ export interface ProposalPanelProps {
   baseDir?: string
   onOpenFile?: (path: string, line?: number) => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
-  onApprove: (proposalId: string, options: { userNote?: string; engine?: EngineName }) => Promise<void>
+  onApprove: (proposalId: string, options: { userNote?: string; engine?: EngineName }) => Promise<boolean | void>
   onReject: (proposalId: string, options: { reason?: string; dismissPermanently: boolean }) => Promise<void>
 }
 

@@ -229,6 +229,7 @@ export const hostAgentProposalApproveBodySchema = z
     userNote: z.string().max(4000).optional(),
     engine: engineNameSchema.optional(),
     model: nonEmptyStringSchema.max(200).optional(),
+    allowSharedInplace: z.boolean().optional(),
   })
   .strict()
 export const hostAgentProposalApproveResponseSchema = z

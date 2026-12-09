@@ -1,10 +1,12 @@
-import type {
-  ChatEngine,
-  DeviceSummary,
-  ProjectInspectResponse,
-  TaskEmptyRepoStrategy,
-  TaskSetupStage,
-  TaskWorkspaceMode,
+import {
+  formatInplaceLockedMessage,
+  parseInplaceLockedError,
+  type ChatEngine,
+  type DeviceSummary,
+  type ProjectInspectResponse,
+  type TaskEmptyRepoStrategy,
+  type TaskSetupStage,
+  type TaskWorkspaceMode,
 } from '@starhive/protocol'
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react'
 
@@ -29,6 +31,7 @@ export interface TaskDraftViewProps {
   onOpenEngineSettings?: () => void
   onDismiss: () => void
   onCreated: (chatId: string, engine: ChatEngine) => void
+  onOpenTask?: (chatId: string) => void
   onNotice: (message: string) => void
 }
 
@@ -42,6 +45,7 @@ export function TaskDraftView({
   onOpenEngineSettings,
   onDismiss,
   onCreated,
+  onOpenTask,
   onNotice,
 }: TaskDraftViewProps): ReactNode {
   const engines = useMemo(() => pickerEngines(device, enabledEngines), [device, enabledEngines])
@@ -324,15 +328,13 @@ export function TaskDraftView({
       } else if (
         error instanceof ConnectionError &&
         error.code === 'CONFLICT' &&
-        error.message.startsWith('INPLACE_LOCKED:')
+        parseInplaceLockedError(error.message) !== null
       ) {
-        const [, holderId, holderTitle] = error.message.split(':')
+        const lockInfo = parseInplaceLockedError(error.message)!
         setActiveOpId(null)
         setProgress(null)
         setInspectRev(v => v + 1)
-        setErrorMsg(
-          `主目录写锁被任务「${holderTitle || holderId}」占用。请先归档该任务，或勾选「仍要共享主目录并行执行」后重试。`,
-        )
+        setErrorMsg(`${formatInplaceLockedMessage(lockInfo)} 也可勾选「仍要共享主目录并行执行」后重试。`)
       } else if (
         error instanceof ConnectionError &&
         (error.code === 'UNSUPPORTED_BY_DEVICE' || error.code === 'PROTOCOL_UNSUPPORTED')
@@ -538,6 +540,7 @@ export function TaskDraftView({
               allowSharedInplace={allowSharedInplace}
               onAllowSharedInplaceChange={setAllowSharedInplace}
               formLocked={formLocked}
+              {...(onOpenTask !== undefined ? { onOpenTask } : {})}
               onGitInit={async createInitialCommit => {
                 if (connection === null) return
                 await connection.projectGitInit(deviceId, {

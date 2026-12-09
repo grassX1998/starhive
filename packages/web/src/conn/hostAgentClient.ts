@@ -171,6 +171,7 @@ export class HostAgentRpcClient {
       userNote?: string
       engine?: EngineName
       model?: string
+      allowSharedInplace?: boolean
     },
   ): Promise<HostAgentProposalApproveResponse> {
     return this.host.request('hostAgent.proposals.approve', { deviceId, ...input })

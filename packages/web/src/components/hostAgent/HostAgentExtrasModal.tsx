@@ -37,7 +37,7 @@ export interface HostAgentExtrasModalProps {
   onApproveProposal: (
     proposalId: string,
     options: { userNote?: string; engine?: EngineName },
-  ) => Promise<void>
+  ) => Promise<boolean | void>
   onRejectProposal: (
     proposalId: string,
     options: { reason?: string; dismissPermanently: boolean },

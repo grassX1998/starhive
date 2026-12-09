@@ -95,7 +95,7 @@ export interface HostCanvasViewProps {
   onApproveProposal: (
     proposalId: string,
     opts: { userNote?: string; engine?: EngineName },
-  ) => Promise<void>
+  ) => Promise<boolean | void>
   onRejectProposal: (
     proposalId: string,
     opts: { reason?: string; dismissPermanently: boolean },

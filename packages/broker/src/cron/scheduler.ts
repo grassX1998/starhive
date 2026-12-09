@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 
-import type {
-  CronEventTrigger,
-  CronJob,
-  CronJobUpsertInput,
-  CronRunRecord,
-  HostAgentScope,
+import {
+  humanizeInplaceLockedError,
+  type CronEventTrigger,
+  type CronJob,
+  type CronJobUpsertInput,
+  type CronRunRecord,
+  type HostAgentScope,
 } from '@starhive/protocol'
 
 import type { ChatManager } from '../chat/manager.js'
@@ -496,6 +497,7 @@ export class CronScheduler implements HostCronBridge {
     durationMs: number,
     info: { status: 'failed' | 'timed_out'; error: string; scoutChatId?: string },
   ): CronRunRecord {
+    const formattedError = humanizeInplaceLockedError(info.error)
     const rec: CronRunRecord = {
       runId,
       jobId: job.id,
@@ -506,7 +508,7 @@ export class CronScheduler implements HostCronBridge {
       finishedAt,
       durationMs,
       ...(info.scoutChatId !== undefined ? { scoutChatId: info.scoutChatId } : {}),
-      error: info.error.slice(0, 2000),
+      error: formattedError.slice(0, 2000),
     }
     this.store.appendRun(rec)
 
@@ -517,7 +519,7 @@ export class CronScheduler implements HostCronBridge {
         ...prev,
         lastRunAt: finishedAt,
         lastStatus: info.status,
-        lastSummary: info.error.slice(0, 1000),
+        lastSummary: formattedError.slice(0, 1000),
         consecutiveFailures: failures,
         enabled: shouldPause ? false : prev.enabled,
         updatedAt: finishedAt,

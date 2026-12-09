@@ -1,5 +1,6 @@
 import {
   DEFAULT_ENGINE,
+  humanizeInplaceLockedError,
   type CronActionMode,
   type CronEventTrigger,
   type CronJob,
@@ -310,7 +311,7 @@ export function CronPanel(props: CronPanelProps): ReactNode {
             .map(run => (
               <div key={run.runId} className={styles.muted}>
                 [{run.status}] {run.startedAt.slice(0, 19).replace('T', ' ')} ({run.triggerSource}) —{' '}
-                {run.summary ?? run.gateReason ?? run.error ?? '-'}
+                {run.summary ?? run.gateReason ?? (run.error !== undefined ? humanizeInplaceLockedError(run.error) : undefined) ?? '-'}
               </div>
             ))}
         </div>

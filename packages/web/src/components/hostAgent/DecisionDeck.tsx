@@ -44,11 +44,11 @@ export interface DecisionDeckProps {
   onApproveProposal: (
     proposalId: string,
     options: { userNote?: string; engine?: EngineName },
-  ) => Promise<void>
+  ) => Promise<boolean | void>
   onRejectProposal: (
     proposalId: string,
     options: { reason?: string; dismissPermanently: boolean },
-  ) => Promise<void>
+  ) => Promise<boolean | void>
   onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onInspectTask?: (chatId: string) => void
   onInspectProposal?: (proposalId: string) => void
@@ -359,7 +359,8 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
         onApprove={async engine => {
           setBusyId(cardId)
           try {
-            await props.onApproveProposal(prop.id, { engine })
+            const ok = await props.onApproveProposal(prop.id, { engine })
+            if (ok === false) return
             appendResolved({
               id: cardId,
               kind: 'proposal',

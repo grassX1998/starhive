@@ -197,6 +197,7 @@ export async function approveDeviceProposal(
     userNote?: string
     engine?: HostProposal['suggestedEngine']
     model?: string
+    allowSharedInplace?: boolean
   },
 ): Promise<HostAgentProposalApproveResponse> {
   const reserved = await deps.runWithProposalLock(async () =>
@@ -214,6 +215,7 @@ export async function approveDeviceProposal(
       ...(input.userNote !== undefined ? { userNote: input.userNote } : {}),
       ...(input.engine !== undefined ? { engine: input.engine } : {}),
       ...(input.model !== undefined ? { model: input.model } : {}),
+      ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
     })
   } catch (error) {
     await deps.runWithProposalLock(async () => {
@@ -554,6 +556,7 @@ export function buildDeviceToolsBackend(
       userNote?: string
       engine?: HostProposal['suggestedEngine']
       model?: string
+      allowSharedInplace?: boolean
     }) => Promise<HostAgentProposalApproveResponse>
     rejectProposal: (input: {
       scope: HostAgentScope

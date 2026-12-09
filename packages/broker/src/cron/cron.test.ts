@@ -553,7 +553,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     })
 
     let gateShouldPass = false
-    let scoutShouldFail = false
+    let scoutErrorMessage: string | null = null
 
     const scheduler = new CronScheduler({
       brokerRoot: root,
@@ -564,7 +564,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
           ? { pass: true, reason: 'HEAD changed', headSha: 'sha-2' }
           : { pass: false, reason: '无代码变更，跳过（0 Token）', headSha: 'sha-1' },
       scoutImpl: async () => {
-        if (scoutShouldFail) throw new Error('模拟上游引擎崩溃')
+        if (scoutErrorMessage !== null) throw new Error(scoutErrorMessage)
         return {
           scoutChatId: 'scout-1',
           summary: '发现 1 条架构问题',
@@ -624,11 +624,15 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     })
     expect(approved.taskChatId).toBe('exec-task-1')
 
-    scoutShouldFail = true
+    scoutErrorMessage = 'INPLACE_LOCKED:23igs0b8sago:Starhive 周五影视动漫推荐任务'
     const fail1 = await scheduler.executeJob(scheduler.get(job.id)!, 'schedule')
     expect(fail1.status).toBe('failed')
+    expect(fail1.error).toContain('非 Git 原地工作区写锁被任务「Starhive 周五影视动漫推荐任务」占用')
+    expect(fail1.error).toContain('初始化 Git')
+    expect(scheduler.get(job.id)?.lastSummary).toContain('Starhive 周五影视动漫推荐任务')
     expect(scheduler.get(job.id)?.enabled).toBe(true)
 
+    scoutErrorMessage = '模拟上游引擎崩溃'
     const fail2 = await scheduler.executeJob(scheduler.get(job.id)!, 'schedule')
     expect(fail2.status).toBe('failed')
     expect(scheduler.get(job.id)?.enabled).toBe(false)

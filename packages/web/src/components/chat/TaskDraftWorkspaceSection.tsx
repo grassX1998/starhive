@@ -28,6 +28,7 @@ export interface TaskDraftWorkspaceSectionProps {
   allowSharedInplace: boolean
   onAllowSharedInplaceChange: (value: boolean) => void
   formLocked: boolean
+  onOpenTask?: (chatId: string) => void
   onGitInit: (createInitialCommit: boolean) => Promise<void>
 }
 
@@ -50,6 +51,7 @@ export function TaskDraftWorkspaceSection({
   allowSharedInplace,
   onAllowSharedInplaceChange,
   formLocked,
+  onOpenTask,
   onGitInit,
 }: TaskDraftWorkspaceSectionProps): ReactNode {
   const [gitInitConfirmOpen, setGitInitConfirmOpen] = useState(false)
@@ -219,6 +221,18 @@ export function TaskDraftWorkspaceSection({
                 <strong>{activeWriters[0]!.title ?? activeWriters[0]!.chatId}</strong>
                 {activeWriters.length > 1 ? ` 等 ${activeWriters.length} 个任务` : ''}。
                 建议先归档现有任务、改用副本隔离或初始化 Git 仓库。
+                {onOpenTask !== undefined ? (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    style={{ marginLeft: 8 }}
+                    disabled={formLocked}
+                    data-testid="inplace-lock-view-holder"
+                    onClick={() => onOpenTask(activeWriters[0]!.chatId)}
+                  >
+                    查看占用任务
+                  </button>
+                ) : null}
               </div>
               <label className="task-draft-check" style={{ marginTop: 6 }}>
                 <input

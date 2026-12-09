@@ -1,13 +1,14 @@
-import type {
-  CronJob,
-  CronRunRecord,
-  HostAgentModelOption,
-  HostAgentQueueItem,
-  HostAgentScope,
-  HostAgentStateBoard,
-  HostAgentSummary,
-  HostAgentTranscriptEntry,
-  HostProposal,
+import {
+  humanizeInplaceLockedError,
+  type CronJob,
+  type CronRunRecord,
+  type HostAgentModelOption,
+  type HostAgentQueueItem,
+  type HostAgentScope,
+  type HostAgentStateBoard,
+  type HostAgentSummary,
+  type HostAgentTranscriptEntry,
+  type HostProposal,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -440,6 +441,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     async (
       fn: (isStillCurrent: () => boolean) => Promise<void>,
       successToast?: string,
+      options?: { onError?: (err: unknown) => boolean },
     ): Promise<boolean> => {
       const originKey = activeKeyRef.current
       const isStillCurrent = (): boolean => activeKeyRef.current === originKey
@@ -451,10 +453,12 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         if (successToast && isStillCurrent()) onToast(successToast)
         return true
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
         if (isStillCurrent()) {
-          setErrorMsg(msg)
-          onToast(`操作失败：${msg}`)
+          if (options?.onError?.(err) === true) return false
+          const rawMsg = err instanceof Error ? err.message : String(err)
+          const friendly = humanizeInplaceLockedError(rawMsg, { concise: true })
+          setErrorMsg(friendly)
+          onToast(friendly === rawMsg ? `操作失败：${friendly}` : friendly)
         }
         return false
       } finally {

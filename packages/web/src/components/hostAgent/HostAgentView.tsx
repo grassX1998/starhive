@@ -25,6 +25,7 @@ import { HostAgentFilePreviewModal, useHostAgentFilePreview } from './HostAgentF
 import { HostAgentHeader } from './HostAgentHeader'
 import { HostAgentMessageList } from './HostAgentMessageList'
 import type { HostDeviceOperations } from './HostOverviewPanel'
+import { useProposalApproveFlow } from './InplaceLockConflictDialog'
 import styles from './HostAgentView.module.css'
 import { PendingConfirmationsStrip } from './PendingConfirmationsStrip'
 import { useHostAgentReply } from './useHostAgentReply'
@@ -335,15 +336,12 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     })
   }
 
-  const handleApproveProposal = async (proposalId: string, opts: { userNote?: string; engine?: EngineName }): Promise<void> => {
-    if (!conn) return
-    await state.runAction(async isStillCurrent => {
-      const res = await conn.hostAgent.approveProposal(props.deviceId, { scope: props.scope, proposalId, ...opts })
-      if (!isStillCurrent()) return
-      await state.reloadAll()
-      if (isStillCurrent()) props.onToast(`已派发执行任务 ${res.taskChatId}`)
-    })
-  }
+  const { handleApproveProposal, conflictDialog } = useProposalApproveFlow({
+    connection: conn, deviceId: props.deviceId, scope: props.scope, proposals: state.proposals,
+    activeTasks: state.board?.activeTasks ?? [], runAction: state.runAction,
+    reloadAll: state.reloadAll, onToast: props.onToast,
+    ...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {}),
+  })
 
   const handleRejectProposal = async (proposalId: string, opts: { reason?: string; dismissPermanently: boolean }): Promise<void> => {
     if (!conn) return
@@ -635,6 +633,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               onToast={props.onToast}
             />
           ) : null}
+          {conflictDialog}
         </>
       }
     />

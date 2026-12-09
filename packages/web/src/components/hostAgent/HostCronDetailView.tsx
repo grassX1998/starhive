@@ -1,10 +1,11 @@
-import type {
-  CronJob,
-  CronRunRecord,
-  CronRunStatus,
-  HostAgentTaskConfirmation,
-  HostAgentTaskDigest,
-  HostProposal,
+import {
+  humanizeInplaceLockedError,
+  type CronJob,
+  type CronRunRecord,
+  type CronRunStatus,
+  type HostAgentTaskConfirmation,
+  type HostAgentTaskDigest,
+  type HostProposal,
 } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
@@ -475,7 +476,9 @@ export function HostCronDetailView(props: HostCronDetailViewProps): ReactNode {
                 </div>
                 {run.summary || run.gateReason || run.error ? (
                   <div className={styles.cardHint} style={{ whiteSpace: 'normal' }}>
-                    {run.error ?? run.summary ?? run.gateReason}
+                    {run.error !== undefined
+                      ? humanizeInplaceLockedError(run.error)
+                      : (run.summary ?? run.gateReason)}
                   </div>
                 ) : null}
               </div>
