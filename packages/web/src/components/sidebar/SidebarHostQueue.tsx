@@ -77,7 +77,7 @@ function defaultSnippet(item: HostQueueItem): string | undefined {
   return undefined
 }
 
-/** 侧栏「Host」Tab 统一列表：融合全量设备状态、设备运维快捷入口与 Host Agent 紧迫度分区。 */
+/** 侧栏「Host」Tab 统一列表：融合全量设备状态、设备运维快捷入口与按最后交互时间倒序排列的扁平列表。 */
 export function SidebarHostQueue({
   queue,
   active,
@@ -324,26 +324,8 @@ export function SidebarHostQueue({
           </div>
         ) : (
           <>
-            {queue.sections.map(section => (
-              <div key={section.bucket} className={`hq-sec ${section.bucket}`}>
-                <div className="tq-grp">
-                  <span className={`hq-gdot ${section.bucket}`} aria-hidden="true" />
-                  <span>{section.label}</span>
-                  <span className="tq-gcnt">{section.items.length}</span>
-                </div>
-                <div className="hq-cards">{section.items.map(renderCard)}</div>
-              </div>
-            ))}
-
-            {queue.idleItems.length > 0 ? (
-              <div className="hq-sec idle">
-                <div className="tq-grp">
-                  <span className="hq-gdot idle" aria-hidden="true" />
-                  <span>{queue.sections.length > 0 ? '其余设备' : '全部设备'}</span>
-                  <span className="tq-gcnt">{queue.idleItems.length}</span>
-                </div>
-                <div className="hq-cards">{queue.idleItems.map(renderCard)}</div>
-              </div>
+            {queue.items.length > 0 ? (
+              <div className="hq-cards">{queue.items.map(renderCard)}</div>
             ) : null}
 
             {orphans.length > 0 ? (
