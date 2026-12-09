@@ -30,11 +30,12 @@ import { ScmError } from './errors.js'
 import type { ScmHttpClient } from './httpClient.js'
 import type { FailedCheckLogResult, ScmPollResult } from './monitorUtils.js'
 import { inferProviderFromHost } from '../git/remoteUrl.js'
-import { writeTaskRemoteStatus } from './remoteStatusStore.js'
+import { readTaskRemoteStatus, writeTaskRemoteStatus } from './remoteStatusStore.js'
 import { createScmStore, type ScmAccountWithSecret, type ScmStore } from './store.js'
 
 export interface ResolvedTaskRemoteContext {
   config: ProjectScmConfig | null
+  remoteName?: string
   host: string
   ownerRepo: string
   provider: ScmProvider
@@ -59,6 +60,12 @@ export interface ScmManagerDeps {
   gitlab?: GitLabAdapter
 }
 
+export interface ScmPrUpdateInput {
+  chatId: string
+  title?: string
+  body?: string
+}
+
 export interface ScmManager {
   accountList(): Promise<ScmAccountSummary[]>
   accountPut(input: ScmAccountPutBody): Promise<ScmAccountSummary>
@@ -67,22 +74,32 @@ export interface ScmManager {
   projectGet(projectPath: string): Promise<ScmProjectGetResponse>
   projectPut(projectPath: string, config: ProjectScmConfig): Promise<ScmProjectPutResponse>
   prCreate(input: ScmPrCreateBody): Promise<ScmPrCreateResponse>
+  prUpdate(input: ScmPrUpdateInput): Promise<ScmPrCreateResponse>
   resolveGitAuth(repoRoot: string, remoteName?: string): Promise<ResolvedGitAuth | null>
   getProjectTaskDefaults(
     projectPath: string,
   ): Promise<{
     copyPatterns?: string[]
     setupCommand?: string
+    defaultTaskMode?: ProjectScmConfig['defaultTaskMode']
     deliveryDefaults?: ProjectDeliveryDefaults
   } | null>
+  isProjectScmBound(projectPath: string): Promise<boolean>
   resolveTaskRemote(meta: {
     cwd: string
     projectPath?: string
     worktree?: { path: string; branch: string; baseBranch: string }
+    workspace?: { mode: 'worktree' | 'inplace' | 'copy' }
   }): Promise<ResolvedTaskRemoteContext | null>
   pollTaskRemote(
     ctx: ResolvedTaskRemoteContext,
-    opts?: { headSha?: string; etag?: string; previous?: TaskRemoteStatus },
+    opts?: {
+      headSha?: string
+      etag?: string
+      etagSha?: string
+      etagPipelineId?: number
+      previous?: TaskRemoteStatus
+    },
   ): Promise<ScmPollResult>
   enableAutoMerge(
     ctx: ResolvedTaskRemoteContext,
@@ -100,14 +117,7 @@ export interface ScmManager {
 }
 
 function emptyCiSummary(): TaskCiSummary {
-  return {
-    state: 'none',
-    total: 0,
-    passed: 0,
-    failed: 0,
-    pending: 0,
-    checks: [],
-  }
+  return { state: 'none', total: 0, passed: 0, failed: 0, pending: 0, checks: [] }
 }
 
 export function createScmManager(deps: ScmManagerDeps): ScmManager {
@@ -115,6 +125,18 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
   const store = deps.store ?? createScmStore(deps.brokerRoot, now)
   const github = deps.github ?? createGitHubAdapter(deps.httpClient)
   const gitlab = deps.gitlab ?? createGitLabAdapter(deps.httpClient)
+  const adapterFor = (provider: ScmProvider) => (provider === 'github' ? github : gitlab)
+  const baseAdapterArgs = (ctx: {
+    account: ScmAccountSummary
+    token: string
+    ownerRepo: string
+    proxyEnv?: Readonly<Record<string, string | undefined>>
+  }) => ({
+    account: ctx.account,
+    token: ctx.token,
+    ownerRepo: ctx.ownerRepo,
+    ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
+  })
 
   function requireGit(): GitManager {
     const git = deps.getGit()
@@ -167,36 +189,17 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     return null
   }
 
-  async function accountList(): Promise<ScmAccountSummary[]> {
-    return store.listAccounts()
-  }
-
-  async function accountPut(input: ScmAccountPutBody): Promise<ScmAccountSummary> {
-    return store.putAccount(input)
-  }
-
-  async function accountDelete(accountId: string): Promise<void> {
-    await store.deleteAccount(accountId)
-  }
-
   async function accountTest(accountId: string): Promise<ScmAccountTestResponse> {
     const found = await store.getAccountWithSecret(accountId)
     if (found === null) {
       throw new ScmError('NOT_FOUND', `未找到远端账号：${accountId}`)
     }
     const proxyEnv = await deps.getProxyEnv?.()
-    const result =
-      found.account.provider === 'github'
-        ? await github.testAccount({
-            account: found.account,
-            token: found.token,
-            ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-          })
-        : await gitlab.testAccount({
-            account: found.account,
-            token: found.token,
-            ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-          })
+    const result = await adapterFor(found.account.provider).testAccount({
+      account: found.account,
+      token: found.token,
+      ...(proxyEnv !== undefined ? { proxyEnv } : {}),
+    })
     if (result.ok && result.username !== undefined) {
       await store.updateUsername(accountId, result.username).catch(() => undefined)
     }
@@ -204,16 +207,47 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
   }
 
   async function projectGet(projectPath: string): Promise<ScmProjectGetResponse> {
-    const git = requireGit()
-    const detected = await git.remoteInfo({ root: projectPath })
+    const git = deps.getGit()
     const saved = await store.getProjectConfig(projectPath)
+    if (git !== undefined && git.inspectDirectory !== undefined) {
+      const inspected = await git.inspectDirectory(projectPath)
+      const detected: GitRemoteInfoResponse = {
+        remotes: inspected.remotes,
+        ...(inspected.defaultBranch !== undefined ? { defaultBranch: inspected.defaultBranch } : {}),
+      }
+      const fallbackRemote = pickRemote(detected)?.name ?? 'origin'
+      const config: ProjectScmConfig = saved ?? {
+        remoteName: fallbackRemote,
+        ...(detected.defaultBranch !== undefined ? { defaultBranch: detected.defaultBranch } : {}),
+        ciMonitorEnabled: inspected.hasRemotes,
+      }
+      return {
+        detected,
+        config,
+        vcsKind: inspected.vcsKind,
+        isGitRepo: inspected.isGitRepo,
+      }
+    }
+    const reqGit = requireGit()
+    let detected: GitRemoteInfoResponse = { remotes: [] }
+    let isGitRepo = true
+    try {
+      detected = await reqGit.remoteInfo({ root: projectPath })
+    } catch {
+      isGitRepo = false
+    }
     const fallbackRemote = pickRemote(detected)?.name ?? 'origin'
     const config: ProjectScmConfig = saved ?? {
       remoteName: fallbackRemote,
       ...(detected.defaultBranch !== undefined ? { defaultBranch: detected.defaultBranch } : {}),
-      ciMonitorEnabled: true,
+      ciMonitorEnabled: isGitRepo && detected.remotes.length > 0,
     }
-    return { detected, config }
+    return {
+      detected,
+      config,
+      vcsKind: !isGitRepo ? 'non-git' : detected.remotes.length > 0 ? 'git-remote' : 'git-local',
+      isGitRepo,
+    }
   }
 
   async function projectPut(
@@ -261,6 +295,7 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
   ): Promise<{
     copyPatterns?: string[]
     setupCommand?: string
+    defaultTaskMode?: ProjectScmConfig['defaultTaskMode']
     deliveryDefaults?: ProjectDeliveryDefaults
   } | null> {
     const saved = await store.getProjectConfig(projectPath)
@@ -268,17 +303,30 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     return {
       ...(saved.worktreeInclude !== undefined ? { copyPatterns: saved.worktreeInclude } : {}),
       ...(saved.setupCommand !== undefined ? { setupCommand: saved.setupCommand } : {}),
+      ...(saved.defaultTaskMode !== undefined ? { defaultTaskMode: saved.defaultTaskMode } : {}),
       ...(saved.deliveryDefaults !== undefined
         ? { deliveryDefaults: saved.deliveryDefaults }
         : {}),
     }
   }
 
-  async function prCreate(input: ScmPrCreateBody): Promise<ScmPrCreateResponse> {
+  async function isProjectScmBound(projectPath: string): Promise<boolean> {
+    try {
+      const { config, detected } = await resolveProjectConfigForRoot(projectPath)
+      const targetRemote = pickRemote(detected, config?.remoteName)
+      if (targetRemote === undefined || targetRemote.ownerRepo === undefined) return false
+      const matched = await resolveAccountForRemote(targetRemote, config?.accountId)
+      return matched !== null
+    } catch {
+      return false
+    }
+  }
+
+  async function resolveChatPrContext(chatId: string, baseBranchOverride?: string) {
     const git = requireGit()
-    const meta = await readChatMeta(deps.brokerRoot, input.chatId)
+    const meta = await readChatMeta(deps.brokerRoot, chatId)
     if (meta === null) {
-      throw new ScmError('NOT_FOUND', `对话不存在：${input.chatId}`)
+      throw new ScmError('NOT_FOUND', `对话不存在：${chatId}`)
     }
     const workRoot = meta.worktree?.path ?? meta.cwd
     const projectRoot = meta.projectPath ?? meta.cwd
@@ -286,7 +334,7 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     const status = await git.status({ root: workRoot })
     const branch = meta.worktree?.branch ?? status.branch
     if (branch === undefined || branch === null || branch.length === 0 || branch === 'HEAD') {
-      throw new ScmError('BAD_REQUEST', '当前处于游离 HEAD 状态，无法创建 PR/MR')
+      throw new ScmError('BAD_REQUEST', '当前处于游离 HEAD 状态，无法操作 PR/MR')
     }
 
     const { config, detected } = await resolveProjectConfigForRoot(projectRoot)
@@ -309,73 +357,58 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
       inferProviderFromHost(targetRemote.host) ??
       'github'
     const baseBranch =
-      input.baseBranch ??
+      baseBranchOverride ??
       config?.defaultBranch ??
       meta.worktree?.baseBranch ??
       detected.defaultBranch ??
       'main'
     const proxyEnv = await deps.getProxyEnv?.()
+    return {
+      branch,
+      baseBranch,
+      provider,
+      host: targetRemote.host ?? matched.account.host,
+      ownerRepo: targetRemote.ownerRepo,
+      account: matched.account,
+      token: matched.token,
+      ...(proxyEnv !== undefined ? { proxyEnv } : {}),
+    }
+  }
 
-    const created =
-      provider === 'github'
-        ? await github.createPr({
-            account: matched.account,
-            token: matched.token,
-            ownerRepo: targetRemote.ownerRepo,
-            head: branch,
-            base: baseBranch,
-            title: input.title,
-            ...(input.body !== undefined ? { body: input.body } : {}),
-            ...(input.draft !== undefined ? { draft: input.draft } : {}),
-            ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-          })
-        : await gitlab.createPr({
-            account: matched.account,
-            token: matched.token,
-            ownerRepo: targetRemote.ownerRepo,
-            head: branch,
-            base: baseBranch,
-            title: input.title,
-            ...(input.body !== undefined ? { body: input.body } : {}),
-            ...(input.draft !== undefined ? { draft: input.draft } : {}),
-            ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-          })
+  async function prCreate(input: ScmPrCreateBody): Promise<ScmPrCreateResponse> {
+    const ctx = await resolveChatPrContext(input.chatId, input.baseBranch)
+    const adapter = adapterFor(ctx.provider)
+    const baseArgs = baseAdapterArgs(ctx)
+
+    const created = await adapter.createPr({
+      ...baseArgs,
+      head: ctx.branch,
+      base: ctx.baseBranch,
+      title: input.title,
+      ...(input.body !== undefined ? { body: input.body } : {}),
+      ...(input.draft !== undefined ? { draft: input.draft } : {}),
+    })
 
     let ci = emptyCiSummary()
     try {
-      const latest =
-        provider === 'github'
-          ? await github.fetchBranchRemoteStatus({
-              account: matched.account,
-              token: matched.token,
-              ownerRepo: targetRemote.ownerRepo,
-              branch,
-              baseBranch,
-              ...(created.headSha !== undefined ? { headSha: created.headSha } : {}),
-              now: now(),
-              ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-            })
-          : await gitlab.fetchBranchRemoteStatus({
-              account: matched.account,
-              token: matched.token,
-              ownerRepo: targetRemote.ownerRepo,
-              branch,
-              baseBranch,
-              ...(created.headSha !== undefined ? { headSha: created.headSha } : {}),
-              now: now(),
-              ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-            })
+      const latest = await adapter.fetchBranchRemoteStatus({
+        ...baseArgs,
+        branch: ctx.branch,
+        baseBranch: ctx.baseBranch,
+        ...(created.headSha !== undefined ? { headSha: created.headSha } : {}),
+        now: now(),
+      })
       ci = latest.ci
     } catch {
       // ignore non-fatal CI lookup error right after PR/MR creation
     }
 
     const remoteStatus: TaskRemoteStatus = {
-      provider,
-      host: targetRemote.host ?? matched.account.host,
-      ownerRepo: targetRemote.ownerRepo,
-      branch,
-      baseBranch,
+      provider: ctx.provider,
+      host: ctx.host,
+      ownerRepo: ctx.ownerRepo,
+      branch: ctx.branch,
+      baseBranch: ctx.baseBranch,
       ...(created.headSha !== undefined ? { headSha: created.headSha } : {}),
       pr: created.pr,
       ci,
@@ -389,12 +422,80 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     return { pr: created.pr, remoteStatus }
   }
 
+  async function prUpdate(input: ScmPrUpdateInput): Promise<ScmPrCreateResponse> {
+    if (input.title === undefined && input.body === undefined) {
+      throw new ScmError('BAD_REQUEST', '更新 PR/MR 至少需要提供 title 或 body')
+    }
+    let trimmedTitle: string | undefined
+    if (input.title !== undefined) {
+      trimmedTitle = input.title.trim()
+      if (trimmedTitle.length === 0) throw new ScmError('BAD_REQUEST', 'PR 标题不能为空')
+      if (trimmedTitle.length > 256) throw new ScmError('BAD_REQUEST', 'PR 标题长度不能超过 256 个字符')
+    }
+    if (input.body !== undefined && input.body.length > 65536) {
+      throw new ScmError('BAD_REQUEST', 'PR 描述长度不能超过 65536 个字符')
+    }
+
+    const ctx = await resolveChatPrContext(input.chatId)
+    const adapter = adapterFor(ctx.provider)
+    const baseArgs = baseAdapterArgs(ctx)
+    const cached = await readTaskRemoteStatus(deps.brokerRoot, input.chatId)
+    let baseStatus =
+      cached !== null && cached.ownerRepo === ctx.ownerRepo && cached.branch === ctx.branch
+        ? cached
+        : null
+    let prNumber = baseStatus?.pr?.number
+    if (prNumber === undefined) {
+      const polled = await adapter.pollBranchRemoteStatus({
+        ...baseArgs,
+        branch: ctx.branch,
+        baseBranch: ctx.baseBranch,
+        now: now(),
+      })
+      baseStatus = polled.status
+      prNumber = polled.status.pr?.number
+    }
+    if (prNumber === undefined) {
+      throw new ScmError('NOT_FOUND', '当前分支尚未创建 PR/MR，请先使用 starhive-task pr create 创建')
+    }
+
+    const updated = await adapter.updatePr({
+      ...baseArgs,
+      prNumber,
+      ...(trimmedTitle !== undefined ? { title: trimmedTitle } : {}),
+      ...(input.body !== undefined ? { body: input.body } : {}),
+    })
+
+    const headSha = updated.headSha ?? baseStatus?.headSha
+    const remoteStatus: TaskRemoteStatus = {
+      provider: ctx.provider,
+      host: ctx.host,
+      ownerRepo: ctx.ownerRepo,
+      branch: ctx.branch,
+      baseBranch: baseStatus?.baseBranch ?? ctx.baseBranch,
+      ...(headSha !== undefined ? { headSha } : {}),
+      pr: updated.pr,
+      ci: baseStatus?.ci ?? emptyCiSummary(),
+      mergedIntoBase: updated.pr.state === 'merged',
+      syncedAt: now().toISOString(),
+      ...(baseStatus?.delivery !== undefined ? { delivery: baseStatus.delivery } : {}),
+    }
+
+    await writeTaskRemoteStatus(deps.brokerRoot, input.chatId, remoteStatus)
+    await deps.onRemoteStatusUpdated?.(input.chatId, remoteStatus)
+
+    return { pr: updated.pr, remoteStatus }
+  }
+
   async function resolveTaskRemote(meta: {
     cwd: string
     projectPath?: string
     worktree?: { path: string; branch: string; baseBranch: string }
+    workspace?: { mode: 'worktree' | 'inplace' | 'copy' }
   }): Promise<ResolvedTaskRemoteContext | null> {
-    const git = requireGit()
+    if (meta.workspace !== undefined && meta.workspace.mode !== 'worktree') return null
+    const git = deps.getGit()
+    if (git === undefined) return null
     const workRoot = meta.worktree?.path ?? meta.cwd
     const projectRoot = meta.projectPath ?? meta.cwd
     let branch = meta.worktree?.branch
@@ -406,7 +507,9 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     }
     if (branch === undefined || branch.length === 0 || branch === 'HEAD') return null
 
-    const { config, detected } = await resolveProjectConfigForRoot(projectRoot)
+    const resolved = await resolveProjectConfigForRoot(projectRoot).catch(() => null)
+    if (resolved === null) return null
+    const { config, detected } = resolved
     const targetRemote = pickRemote(detected, config?.remoteName)
     if (targetRemote === undefined || targetRemote.ownerRepo === undefined) return null
 
@@ -423,6 +526,7 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     const proxyEnv = await deps.getProxyEnv?.()
     return {
       config,
+      remoteName: targetRemote.name,
       host: targetRemote.host ?? matched.account.host,
       ownerRepo: targetRemote.ownerRepo,
       provider,
@@ -436,26 +540,30 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
 
   async function pollTaskRemote(
     ctx: ResolvedTaskRemoteContext,
-    opts: { headSha?: string; etag?: string; previous?: TaskRemoteStatus } = {},
+    opts: {
+      headSha?: string
+      etag?: string
+      etagSha?: string
+      etagPipelineId?: number
+      previous?: TaskRemoteStatus
+    } = {},
   ): Promise<ScmPollResult> {
-    const input = {
-      account: ctx.account,
-      token: ctx.token,
-      ownerRepo: ctx.ownerRepo,
+    const result = await adapterFor(ctx.provider).pollBranchRemoteStatus({
+      ...baseAdapterArgs(ctx),
       branch: ctx.branch,
       baseBranch: ctx.baseBranch,
       ...(opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
       ...(opts.etag !== undefined ? { etag: opts.etag } : {}),
+      ...(opts.etagSha !== undefined ? { etagSha: opts.etagSha } : {}),
+      ...(opts.etagPipelineId !== undefined ? { etagPipelineId: opts.etagPipelineId } : {}),
       ...(opts.previous !== undefined
-        ? { previousChecks: opts.previous.ci.checks, ...(opts.previous.pr !== undefined ? { previousPr: opts.previous.pr } : {}) }
+        ? {
+            previousChecks: opts.previous.ci.checks,
+            ...(opts.previous.pr !== undefined ? { previousPr: opts.previous.pr } : {}),
+          }
         : {}),
       now: now(),
-      ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
-    }
-    const result =
-      ctx.provider === 'github'
-        ? await github.pollBranchRemoteStatus(input)
-        : await gitlab.pollBranchRemoteStatus(input)
+    })
     if (ctx.host !== result.status.host) {
       return { ...result, status: { ...result.status, host: ctx.host } }
     }
@@ -466,25 +574,12 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     ctx: ResolvedTaskRemoteContext,
     opts: { prNumber: number; headSha?: string; nodeId?: string; mergeMethod: TaskMergeMethod },
   ): Promise<AutoMergeAttemptResult> {
-    if (ctx.provider === 'github') {
-      return github.enableAutoMerge({
-        account: ctx.account,
-        token: ctx.token,
-        ownerRepo: ctx.ownerRepo,
-        prNumber: opts.prNumber,
-        ...(opts.nodeId !== undefined ? { nodeId: opts.nodeId } : {}),
-        mergeMethod: opts.mergeMethod,
-        ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
-      })
-    }
-    return gitlab.enableAutoMerge({
-      account: ctx.account,
-      token: ctx.token,
-      ownerRepo: ctx.ownerRepo,
+    return adapterFor(ctx.provider).enableAutoMerge({
+      ...baseAdapterArgs(ctx),
       prNumber: opts.prNumber,
+      ...(opts.nodeId !== undefined ? { nodeId: opts.nodeId } : {}),
       ...(opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
       mergeMethod: opts.mergeMethod,
-      ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
     })
   }
 
@@ -492,22 +587,10 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     ctx: ResolvedTaskRemoteContext,
     opts: { prNumber: number; nodeId?: string },
   ): Promise<{ ok: boolean; reason?: string }> {
-    if (ctx.provider === 'github') {
-      return github.disableAutoMerge({
-        account: ctx.account,
-        token: ctx.token,
-        ownerRepo: ctx.ownerRepo,
-        prNumber: opts.prNumber,
-        ...(opts.nodeId !== undefined ? { nodeId: opts.nodeId } : {}),
-        ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
-      })
-    }
-    return gitlab.disableAutoMerge({
-      account: ctx.account,
-      token: ctx.token,
-      ownerRepo: ctx.ownerRepo,
+    return adapterFor(ctx.provider).disableAutoMerge({
+      ...baseAdapterArgs(ctx),
       prNumber: opts.prNumber,
-      ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
+      ...(opts.nodeId !== undefined ? { nodeId: opts.nodeId } : {}),
     })
   }
 
@@ -515,25 +598,11 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     ctx: ResolvedTaskRemoteContext,
     opts: { prNumber: number; headSha?: string; mergeMethod: TaskMergeMethod },
   ): Promise<MergePrResult> {
-    if (ctx.provider === 'github') {
-      return github.mergePr({
-        account: ctx.account,
-        token: ctx.token,
-        ownerRepo: ctx.ownerRepo,
-        prNumber: opts.prNumber,
-        ...(opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
-        mergeMethod: opts.mergeMethod,
-        ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
-      })
-    }
-    return gitlab.mergePr({
-      account: ctx.account,
-      token: ctx.token,
-      ownerRepo: ctx.ownerRepo,
+    return adapterFor(ctx.provider).mergePr({
+      ...baseAdapterArgs(ctx),
       prNumber: opts.prNumber,
       ...(opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
       mergeMethod: opts.mergeMethod,
-      ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
     })
   }
 
@@ -541,28 +610,24 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     ctx: ResolvedTaskRemoteContext,
     checkId: string,
   ): Promise<FailedCheckLogResult> {
-    const input = {
-      account: ctx.account,
-      token: ctx.token,
-      ownerRepo: ctx.ownerRepo,
+    return adapterFor(ctx.provider).fetchFailedCheckLog({
+      ...baseAdapterArgs(ctx),
       checkId,
-      ...(ctx.proxyEnv !== undefined ? { proxyEnv: ctx.proxyEnv } : {}),
-    }
-    return ctx.provider === 'github'
-      ? github.fetchFailedCheckLog(input)
-      : gitlab.fetchFailedCheckLog(input)
+    })
   }
 
   return {
-    accountList,
-    accountPut,
-    accountDelete,
+    accountList: () => store.listAccounts(),
+    accountPut: input => store.putAccount(input),
+    accountDelete: accountId => store.deleteAccount(accountId),
     accountTest,
     projectGet,
     projectPut,
     prCreate,
+    prUpdate,
     resolveGitAuth,
     getProjectTaskDefaults,
+    isProjectScmBound,
     resolveTaskRemote,
     pollTaskRemote,
     enableAutoMerge,

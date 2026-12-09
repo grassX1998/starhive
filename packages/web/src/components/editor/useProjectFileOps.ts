@@ -261,6 +261,11 @@ export function useProjectFileOps(options: UseProjectFileOpsOptions) {
         try {
           base = await connection.gitDiffBase(deviceId, rootPath, relativePath, ref, baseRef)
         } catch (error) {
+          if (error instanceof ConnectionError && error.code === 'BAD_REQUEST') {
+            // 非 Git 目录优雅退化为直接打开原文件，不弹泛化报错。
+            await openFile(path)
+            return
+          }
           if (!(error instanceof ConnectionError && error.code === 'NOT_FOUND')) throw error
           // 新增/未跟踪文件在 HEAD / INDEX / MERGE_BASE 中尚无基准内容：按空基线对比。
           base = ''

@@ -119,6 +119,16 @@ const TOOLS = [
 
 const TOOL_NAMES: ReadonlySet<SubtaskIpcRequest['tool']> = new Set(TOOLS.map(tool => tool.name))
 
+/** 判断当前 MCP 进程是否运行在跨项目 Subtask 上下文中。 */
+export function isSubtaskContext(env: NodeJS.ProcessEnv): boolean {
+  return typeof env.STARHIVE_SUBTASK_PARENT === 'string' && env.STARHIVE_SUBTASK_PARENT.trim().length > 0
+}
+
+/** 根据会话上下文过滤暴露给模型的 MCP 工具列表：Subtask 隐藏全部跨项目编排工具。 */
+export function visibleTaskMcpTools(env: NodeJS.ProcessEnv): readonly (typeof TOOLS)[number][] {
+  return isSubtaskContext(env) ? [] : TOOLS
+}
+
 function isSubtaskIpcTool(name: string): name is SubtaskIpcRequest['tool'] {
   return TOOL_NAMES.has(name as SubtaskIpcRequest['tool'])
 }
@@ -193,6 +203,8 @@ export async function runTaskMcpServer(
 ): Promise<number> {
   const stdin = io.stdin ?? process.stdin
   const stdout = io.stdout ?? process.stdout
+  const subtaskContext = isSubtaskContext(env)
+  const visibleTools = visibleTaskMcpTools(env)
 
   const writeResponse = (msg: Record<string, unknown>): void => {
     stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`)
@@ -225,16 +237,13 @@ export async function runTaskMcpServer(
       return
     }
 
-    const isSubtaskSession =
-      typeof env.STARHIVE_SUBTASK_PARENT === 'string' && env.STARHIVE_SUBTASK_PARENT.trim().length > 0
-
     if (method === 'tools/list') {
-      writeResponse({ id: req.id, result: { tools: isSubtaskSession ? [] : TOOLS } })
+      writeResponse({ id: req.id, result: { tools: visibleTools } })
       return
     }
 
     if (method === 'tools/call') {
-      if (isSubtaskSession) {
+      if (subtaskContext) {
         writeResponse({
           id: req.id,
           result: {

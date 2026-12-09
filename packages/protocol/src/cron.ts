@@ -11,7 +11,7 @@ import { engineNameSchema } from './engines.js'
  * Broker 原生 Cron / 事件触发定时任务协议（hostAgent.v1）。
  *
  * 定位：由 Broker 确定性调度（0 Token），支持前置脚本/Git 变更门控、
- * 复用现有 Coding 引擎派发只读调研 Subtask 产出 Proposal，带并发锁与失败熔断。
+ * 复用现有 Coding 引擎按默认可读写权限派发常规隔离任务（支持直接执行、沉淀 Proposal 或仅汇报），带并发锁与失败熔断。
  */
 
 export const cronScopeSchema = z.discriminatedUnion('kind', [
@@ -58,6 +58,8 @@ export const cronGateSchema = z
   .object({
     /** 仅当自上次成功运行后默认分支 HEAD 发生变化时才继续，默认 true（项目级有效）。 */
     requireGitChangesSinceLastRun: z.boolean().optional(),
+    /** 非 Git 项目目录文件指纹变更门禁（自上次成功运行后目录内容有变化才触发）。 */
+    requireDirChangesSinceLastRun: z.boolean().optional(),
     /** 可选确定性预检命令；默认退出码非 0 才视为命中异常信号。 */
     command: nonEmptyStringSchema.max(1024).optional(),
     /** 命令判定模式：non_zero（默认，失败/有告警才触发）或 zero（成功才触发）。 */
@@ -68,7 +70,7 @@ export const cronGateSchema = z
 
 export type CronGate = z.infer<typeof cronGateSchema>
 
-export const CRON_ACTION_MODES = ['proposal', 'report_only'] as const
+export const CRON_ACTION_MODES = ['proposal', 'report_only', 'task'] as const
 export const cronActionModeSchema = z.enum(CRON_ACTION_MODES)
 export type CronActionMode = z.infer<typeof cronActionModeSchema>
 
@@ -89,7 +91,7 @@ export const cronGuardrailsSchema = z
     maxConcurrent: z.literal(1).default(1),
     /** 连续失败达到阈值后自动暂停并通知 Host Agent。 */
     maxConsecutiveFailures: z.number().int().min(1).max(10).default(2),
-    /** 单次只读调研 Subtask 硬超时（毫秒），默认 15 分钟。 */
+    /** 单次定时任务硬超时（毫秒），默认 15 分钟。 */
     timeoutMs: z.number().int().min(10_000).max(3_600_000).default(900_000),
   })
   .strict()
@@ -101,6 +103,7 @@ export const CRON_RUN_STATUSES = [
   'skipped',
   'scouted',
   'reported',
+  'completed',
   'failed',
   'timed_out',
 ] as const

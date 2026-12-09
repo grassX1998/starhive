@@ -2,9 +2,11 @@ import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
   Children,
+  createContext,
   isValidElement,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -20,6 +22,7 @@ import {
   resolveLocalImagePath,
 } from '../../lib/filePreviewUtils'
 import { CarouselBlock } from './CarouselBlock'
+import { onChatImagePreviewEvicted } from './chatImages'
 import { CodeBlock } from './CodeBlock'
 import { MermaidBlock } from './MermaidBlock'
 
@@ -61,59 +64,127 @@ function textOf(node: ReactNode): string {
   return ''
 }
 
-/** 同步缓存已解析的本地图片 object URL，避免重渲染时退回「加载中」导致页面闪烁跳动。 */
+const MAX_MARKDOWN_IMAGE_CACHE = 128
+
+/** 按 (imageCacheScope, path) 隔离的有界 LRU 本地图片缓存，避免跨设备串图与无上限 Blob URL 泄漏。 */
 const resolvedMarkdownImages = new Map<string, string>()
+
+onChatImagePreviewEvicted(evictedUrl => {
+  for (const [key, url] of resolvedMarkdownImages) {
+    if (url === evictedUrl) resolvedMarkdownImages.delete(key)
+  }
+})
+
+function markdownImageCacheKey(scope: string | undefined, path: string): string {
+  return `${scope ?? 'default'}\n${path}`
+}
+
+function peekMarkdownImage(key: string): string | undefined {
+  const hit = resolvedMarkdownImages.get(key)
+  if (hit === undefined) return undefined
+  resolvedMarkdownImages.delete(key)
+  resolvedMarkdownImages.set(key, hit)
+  return hit
+}
+
+function rememberMarkdownImage(key: string, url: string): void {
+  resolvedMarkdownImages.delete(key)
+  resolvedMarkdownImages.set(key, url)
+  while (resolvedMarkdownImages.size > MAX_MARKDOWN_IMAGE_CACHE) {
+    const oldestKey = resolvedMarkdownImages.keys().next().value
+    if (oldestKey === undefined) break
+    resolvedMarkdownImages.delete(oldestKey)
+  }
+}
+
+/** 测试用：清空 Markdown 图片预览缓存。 */
+export function resetMarkdownImageCache(): void {
+  resolvedMarkdownImages.clear()
+}
+
+interface MarkdownImageRuntimeContextValue {
+  loadImage: ((path: string, mimeType: string) => Promise<string>) | undefined
+  imageCacheScope: string | undefined
+}
+
+const MarkdownImageRuntimeContext = createContext<MarkdownImageRuntimeContextValue>({
+  loadImage: undefined,
+  imageCacheScope: undefined,
+})
 
 /** 加载远程设备上的 Markdown 内嵌本地图片；点击可在编辑器以原图打开。 */
 function RemoteMarkdownImage({
   path,
   alt,
-  loadImageRef,
   onOpenFileRef,
 }: {
   path: string
   alt: string
-  loadImageRef: MutableRefObject<((path: string, mimeType: string) => Promise<string>) | undefined>
   onOpenFileRef: MutableRefObject<((path: string, line?: number) => void) | undefined>
 }): ReactNode {
-  const [url, setUrl] = useState<string | null>(() => resolvedMarkdownImages.get(path) ?? null)
-  const [failed, setFailed] = useState(false)
+  const { loadImage, imageCacheScope } = useContext(MarkdownImageRuntimeContext)
+  const cacheKey = markdownImageCacheKey(imageCacheScope, path)
+  const [state, setState] = useState<{
+    key: string
+    url: string | null
+    failed: boolean
+  }>(() => {
+    const cached = peekMarkdownImage(cacheKey)
+    return { key: cacheKey, url: cached ?? null, failed: false }
+  })
+  const lastAttemptedRef = useRef<{ key: string; loader: typeof loadImage } | null>(null)
 
   useEffect(() => {
-    const cached = resolvedMarkdownImages.get(path)
+    const cached = peekMarkdownImage(cacheKey)
     if (cached !== undefined) {
-      setUrl(cached)
-      setFailed(false)
+      lastAttemptedRef.current = { key: cacheKey, loader: loadImage }
+      setState(prev =>
+        prev.key === cacheKey && prev.url === cached && !prev.failed
+          ? prev
+          : { key: cacheKey, url: cached, failed: false },
+      )
       return
     }
-    const loader = loadImageRef.current
-    if (loader === undefined) return
+    if (loadImage === undefined) return
+    if (
+      lastAttemptedRef.current?.key === cacheKey &&
+      lastAttemptedRef.current.loader === loadImage
+    ) {
+      return
+    }
+    lastAttemptedRef.current = { key: cacheKey, loader: loadImage }
     let alive = true
-    setUrl(null)
-    setFailed(false)
+    setState(prev =>
+      prev.key === cacheKey && prev.url === null && !prev.failed
+        ? prev
+        : { key: cacheKey, url: null, failed: false },
+    )
     const mime = imageMimeForPath(path) ?? 'image/png'
-    loader(path, mime).then(
+    loadImage(path, mime).then(
       loaded => {
-        resolvedMarkdownImages.set(path, loaded)
-        if (alive) setUrl(loaded)
+        rememberMarkdownImage(cacheKey, loaded)
+        if (alive) setState({ key: cacheKey, url: loaded, failed: false })
       },
       () => {
-        if (alive) setFailed(true)
+        if (alive) setState({ key: cacheKey, url: null, failed: true })
       },
     )
     return () => {
       alive = false
     }
-  }, [path, loadImageRef])
+  }, [cacheKey, path, loadImage])
 
-  if (failed) {
+  const effectiveUrl = state.key === cacheKey ? state.url : (peekMarkdownImage(cacheKey) ?? null)
+  const effectiveFailed = state.key === cacheKey ? state.failed : false
+
+  if (effectiveFailed) {
     return (
       <span className="md-img-state err" title={path}>
         {EDITOR_UI.imageFailed}：{alt || path.split('/').pop() || path}
       </span>
     )
   }
-  if (url === null) {
+  if (effectiveUrl === null) {
     return (
       <span className="md-img-state" title={path}>
         {EDITOR_UI.imageLoading}
@@ -123,11 +194,21 @@ function RemoteMarkdownImage({
   const hasOpen = onOpenFileRef.current !== undefined
   return (
     <img
-      src={url}
+      src={effectiveUrl}
       alt={alt}
       title={path}
       className={hasOpen ? 'md-img clickable' : 'md-img'}
-      onClick={hasOpen ? () => onOpenFileRef.current?.(path) : undefined}
+      onClick={
+        hasOpen
+          ? event => {
+              // 若图片包裹在已拦截的本地文件链接内，交由外层链接统一打开，避免双触发。
+              if (event.currentTarget.closest('a.md-file-link') !== null) return
+              event.preventDefault()
+              event.stopPropagation()
+              onOpenFileRef.current?.(path)
+            }
+          : undefined
+      }
     />
   )
 }
@@ -156,12 +237,15 @@ export const MarkdownView = memo(function MarkdownView({
   baseDir,
   onOpenFile,
   loadImage,
+  imageCacheScope,
   disableCarousel = false,
 }: {
   text: string
   baseDir?: string
   onOpenFile?: (path: string, line?: number) => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
+  /** 图片缓存隔离作用域（通常传 deviceId），防止多设备同路径图片串图。 */
+  imageCacheScope?: string
   disableCarousel?: boolean
 }): ReactNode {
   const [math, setMath] = useState<MathModules | null>(null)
@@ -172,6 +256,10 @@ export const MarkdownView = memo(function MarkdownView({
   loadImageRef.current = loadImage
   const hasOpenFile = onOpenFile !== undefined
   const hasLoadImage = loadImage !== undefined
+  const imageRuntimeValue = useMemo<MarkdownImageRuntimeContextValue>(
+    () => ({ loadImage, imageCacheScope }),
+    [loadImage, imageCacheScope],
+  )
 
   const stableOpenFile = useCallback((path: string, line?: number) => {
     if (line === undefined) onOpenFileRef.current?.(path)
@@ -207,20 +295,34 @@ export const MarkdownView = memo(function MarkdownView({
     () => ({
       a: ({ children, href }: { children?: ReactNode; href?: string }) => {
         const local = parseFileLinkHref(href, baseDir)
-        if (local !== null && hasOpenFile) {
+        if (local !== null) {
+          if (hasOpenFile) {
+            return (
+              <a
+                href={href}
+                className="md-file-link"
+                title={local.line === undefined ? local.path : `${local.path}:${local.line}`}
+                onClick={event => {
+                  event.preventDefault()
+                  onOpenFileRef.current?.(local.path, local.line)
+                }}
+              >
+                {children}
+              </a>
+            )
+          }
+          // 无文件打开回调时阻止把本地路径当成同源路由跳转（避免 SPA fallback 误跳页面）。
           return (
-            <a
-              href={href}
+            <span
               className="md-file-link"
               title={local.line === undefined ? local.path : `${local.path}:${local.line}`}
-              onClick={event => {
-                event.preventDefault()
-                onOpenFileRef.current?.(local.path, local.line)
-              }}
             >
               {children}
-            </a>
+            </span>
           )
+        }
+        if (href !== undefined && href.trim().startsWith('#')) {
+          return <a href={href}>{children}</a>
         }
         return (
           <a href={href} target="_blank" rel="noreferrer noopener">
@@ -235,7 +337,6 @@ export const MarkdownView = memo(function MarkdownView({
             <RemoteMarkdownImage
               path={localPath}
               alt={alt ?? ''}
-              loadImageRef={loadImageRef}
               onOpenFileRef={onOpenFileRef}
             />
           )
@@ -269,6 +370,7 @@ export const MarkdownView = memo(function MarkdownView({
                   {...(baseDir === undefined ? {} : { baseDir })}
                   {...(hasOpenFile ? { onOpenFile: stableOpenFile } : {})}
                   {...(hasLoadImage ? { loadImage: stableLoadImage } : {})}
+                  {...(imageCacheScope === undefined ? {} : { imageCacheScope })}
                   disableCarousel
                 />
               )}
@@ -278,20 +380,22 @@ export const MarkdownView = memo(function MarkdownView({
         return <CodeBlock code={code} language={language} />
       },
     }),
-    [baseDir, hasOpenFile, hasLoadImage, disableCarousel, stableOpenFile, stableLoadImage],
+    [baseDir, hasOpenFile, hasLoadImage, disableCarousel, imageCacheScope, stableOpenFile, stableLoadImage],
   )
 
   return (
-    <div className="md">
-      <ReactMarkdown
-        remarkPlugins={remarkPlugins}
-        rehypePlugins={rehypePlugins}
-        urlTransform={markdownUrlTransform}
-        skipHtml
-        components={components}
-      >
-        {text}
-      </ReactMarkdown>
-    </div>
+    <MarkdownImageRuntimeContext.Provider value={imageRuntimeValue}>
+      <div className="md">
+        <ReactMarkdown
+          remarkPlugins={remarkPlugins}
+          rehypePlugins={rehypePlugins}
+          urlTransform={markdownUrlTransform}
+          skipHtml
+          components={components}
+        >
+          {text}
+        </ReactMarkdown>
+      </div>
+    </MarkdownImageRuntimeContext.Provider>
   )
 })

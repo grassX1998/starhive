@@ -18,7 +18,9 @@
     "lint": "eslint .",
     "check:privacy": "node scripts/check-privacy.mjs",
     "check:cycles": "node scripts/check-cycles.mjs",
-    "check:workflows": "node scripts/check-workflows.mjs"
+    "check:workflows": "node scripts/check-workflows.mjs",
+    "check:diff": "node scripts/check-diff.mjs",
+    "verify": "pnpm check:privacy && pnpm check:cycles && pnpm check:workflows && pnpm typecheck && pnpm lint && pnpm test"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

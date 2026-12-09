@@ -40,6 +40,7 @@ import {
   type ComposerPop,
   type ComposerSendOptions,
 } from './composerUtils'
+import { useAutoResizeTextarea } from './useAutoResizeTextarea'
 import { useComposerModel } from './useComposerModel'
 
 export { buildInput, newClientMessageId, type ComposerModeOption, type ComposerSendOptions }
@@ -201,12 +202,7 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     textareaRef.current?.focus()
   }, [props.prefill])
 
-  useEffect(() => {
-    const node = textareaRef.current
-    if (node === null) return
-    node.style.height = 'auto'
-    node.style.height = `${Math.min(node.scrollHeight, 132)}px`
-  }, [text])
+  useAutoResizeTextarea(textareaRef, text, { minHeight: 22, maxHeight: 132 })
 
   useEffect(() => {
     if (pop === null) return undefined

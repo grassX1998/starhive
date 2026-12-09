@@ -2,16 +2,22 @@ import {
   createWriteStream,
   lstatSync,
   readdirSync,
-  readFileSync,
   readlinkSync,
   realpathSync,
   rmSync,
 } from 'node:fs'
-import { dirname, join, posix, resolve, sep } from 'node:path'
-import { inflateRawSync } from 'node:zlib'
+import { dirname, join, resolve, sep } from 'node:path'
+
+export {
+  inspectZipArchiveSecurity,
+  isSafeZipEntryPath,
+  validateZipEntryListing,
+} from './zipSecurity.js'
 
 export const DEFAULT_MANIFEST_MAX_BYTES = 1 * 1024 * 1024 // 1 MiB
-export const DEFAULT_MANIFEST_TIMEOUT_MS = 15_000 // 15s
+export const DEFAULT_MANIFEST_TIMEOUT_MS = 25_000 // 25s
+export const DEFAULT_MANIFEST_MAX_RETRIES = 2
+export const DEFAULT_MANIFEST_RETRY_DELAY_MS = 800
 export const DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS = 45_000 // 45s
 export const DEFAULT_MAC_UPDATE_MAX_BYTES = 512 * 1024 * 1024 // 512 MiB
 
@@ -139,6 +145,115 @@ export async function fetchWithTimeout(
     `${label}请求超时（${String(timeoutMs)}ms）`,
     () => controller.abort(new Error(`${label} timed out`)),
   )
+}
+
+const RETRYABLE_HTTP_STATUS = new Set([502, 503, 504])
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise(resolveSleep => {
+    const timer = setTimeout(resolveSleep, ms)
+    timer.unref()
+  })
+}
+
+/** 将桌面端更新请求的网络/超时异常统一格式化为中文诊断文案，并附带当前实际出网方式。 */
+export function formatDesktopNetworkError(
+  error: unknown,
+  label: string,
+  routeDescription?: string,
+): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  if (raw.includes('当前为') || raw.includes('当前经') || raw.includes('回退')) {
+    return raw
+  }
+  const route = routeDescription?.trim() || '直连'
+  const directHint =
+    route === '直连' ? '；若需经代理访问请在「版本与更新 → 配置」中填写出口代理' : ''
+
+  const timeoutMatch = /请求超时（(\d+)ms）/.exec(raw)
+  if (timeoutMatch?.[1] !== undefined) {
+    return `${label}请求超时（${timeoutMatch[1]}ms，当前为${route}${directHint}）`
+  }
+
+  const lower = raw.toLowerCase()
+  if (lower.includes('err_timed_out') || lower.includes('timed out') || lower.includes('timeout')) {
+    return `${label}请求超时（当前为${route}${directHint}）`
+  }
+  if (lower.includes('err_proxy_connection_failed') || lower.includes('proxy')) {
+    return `${label}代理连接失败（当前经${route}，请检查出口代理状态）`
+  }
+  if (lower.includes('err_name_not_resolved') || lower.includes('enotfound')) {
+    return `${label} DNS 解析失败（当前为${route}${directHint}）`
+  }
+  if (lower.includes('err_connection_refused') || lower.includes('econnrefused')) {
+    return `${label}连接被拒绝（当前为${route}）`
+  }
+  if (
+    lower.includes('err_connection_reset') ||
+    lower.includes('err_connection_closed') ||
+    lower.includes('econnreset')
+  ) {
+    return `${label}连接被中断（当前为${route}${directHint}）`
+  }
+  if (lower.includes('err_internet_disconnected') || lower.includes('err_network_changed')) {
+    return `${label}网络未连接或网络已切换（当前为${route}）`
+  }
+  if (lower.includes('err_cert') || lower.includes('certificate')) {
+    return `${label} TLS 证书校验失败（当前为${route}）`
+  }
+  if (lower.includes('fetch failed') || lower.includes('net::err_')) {
+    return `${label}网络请求失败（当前为${route}${directHint}）：${raw}`
+  }
+  return raw
+}
+
+export interface FetchWithRetryOptions {
+  maxRetries?: number
+  retryDelayMs?: number
+  describeRoute?: () => string
+}
+
+/**
+ * 面向幂等清单/签名 GET 请求的超时 + 短退避重试封装：
+ * - 仅在超时、瞬态网络异常或 502/503/504 时重试；
+ * - 404 / 401 / 403 等确定性状态立即返回，不重试；
+ * - 最终异常统一格式化为带当前出网方式的中文诊断信息。
+ */
+export async function fetchWithTimeoutAndRetry(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  label: string,
+  options: FetchWithRetryOptions = {},
+): Promise<Response> {
+  const maxRetries = Math.max(0, Math.trunc(options.maxRetries ?? DEFAULT_MANIFEST_MAX_RETRIES))
+  const retryDelayMs = Math.max(
+    10,
+    Math.trunc(options.retryDelayMs ?? DEFAULT_MANIFEST_RETRY_DELAY_MS),
+  )
+  let attempt = 0
+
+  for (;;) {
+    try {
+      const res = await fetchWithTimeout(fetchFn, url, init, timeoutMs, label)
+      if (attempt < maxRetries && RETRYABLE_HTTP_STATUS.has(res.status)) {
+        await res.body?.cancel().catch(() => undefined)
+        attempt += 1
+        await sleepMs(retryDelayMs * 2 ** (attempt - 1))
+        continue
+      }
+      return res
+    } catch (error) {
+      if (attempt < maxRetries) {
+        attempt += 1
+        await sleepMs(retryDelayMs * 2 ** (attempt - 1))
+        continue
+      }
+      const route = options.describeRoute?.()
+      throw new Error(formatDesktopNetworkError(error, label, route))
+    }
+  }
 }
 
 /** 有界限、带空闲超时的响应体读取（用于清单与签名文件，防止超大响应 OOM）。 */
@@ -321,155 +436,6 @@ export async function streamResponseToFile(options: StreamDownloadOptions): Prom
       // ignore cleanup error
     }
     throw error
-  }
-}
-
-/** 校验 ZIP 条目路径合法性：拒绝绝对路径、`..` 遍历、反斜杠与 NUL。 */
-export function isSafeZipEntryPath(rawPath: string): boolean {
-  if (rawPath.length === 0) return false
-  if (rawPath.includes('\0') || rawPath.includes('\\')) return false
-  if (rawPath.startsWith('/') || /^[A-Za-z]:/.test(rawPath)) return false
-  const stripped = rawPath.endsWith('/') ? rawPath.slice(0, -1) : rawPath
-  if (stripped.length === 0) return false
-  const segments = stripped.split('/')
-  for (const seg of segments) {
-    if (seg === '' || seg === '..') return false
-  }
-  return true
-}
-
-/**
- * 校验 `unzip -Z1` 输出的所有 ZIP 条目路径（在调用 `ditto -xk` 之前拦截路径穿越）。
- */
-export function validateZipEntryListing(listingStdout: string): void {
-  const lines = listingStdout
-    .split(/\r?\n/)
-    .map(l => l.trim())
-    .filter(l => l.length > 0)
-  for (const entryPath of lines) {
-    if (!isSafeZipEntryPath(entryPath)) {
-      throw new Error(`更新压缩包包含非法路径条目：${entryPath}`)
-    }
-  }
-}
-
-function findZipEocdOffset(buf: Buffer): number {
-  const minOffset = Math.max(0, buf.byteLength - 65_557)
-  for (let pos = buf.byteLength - 22; pos >= minOffset; pos -= 1) {
-    if (buf.readUInt32LE(pos) === 0x06054b50) {
-      const commentLen = buf.readUInt16LE(pos + 20)
-      if (pos + 22 + commentLen === buf.byteLength) return pos
-    }
-  }
-  return -1
-}
-
-function readZipSymlinkTarget(buf: Buffer, localHeaderOffset: number, compSize: number, method: number): string {
-  if (localHeaderOffset + 30 > buf.byteLength || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
-    throw new Error('更新压缩包符号链接条目头部损坏')
-  }
-  const localNameLen = buf.readUInt16LE(localHeaderOffset + 26)
-  const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28)
-  const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen
-  const dataEnd = dataStart + compSize
-  if (dataEnd > buf.byteLength) {
-    throw new Error('更新压缩包符号链接条目数据截断')
-  }
-  const raw = buf.subarray(dataStart, dataEnd)
-  const payload = method === 0 ? raw : method === 8 ? inflateRawSync(raw, { maxOutputLength: 4096 }) : null
-  if (payload === null) {
-    throw new Error(`更新压缩包符号链接使用了不支持的压缩方式：${String(method)}`)
-  }
-  return payload.toString('utf8')
-}
-
-function assertSafeSymlinkTarget(entryPath: string, target: string): void {
-  if (target.length === 0 || target.includes('\0') || target.startsWith('/') || target.includes('\\')) {
-    throw new Error(`更新压缩包包含危险绝对符号链接：${entryPath} -> ${target}`)
-  }
-  const normalizedEntry = entryPath.replace(/\/+$/, '')
-  const entryDir = posix.dirname(normalizedEntry)
-  const resolved = posix.normalize(entryDir === '.' ? target : `${entryDir}/${target}`)
-  if (resolved === '..' || resolved.startsWith('../') || resolved.startsWith('/')) {
-    throw new Error(`更新压缩包符号链接越界：${entryPath} -> ${target}`)
-  }
-  // 禁止顶层（`.app` 外部或 `.app` 本身）作为符号链接。
-  const topSegment = normalizedEntry.split('/')[0] ?? ''
-  if (!topSegment.endsWith('.app') || !normalizedEntry.includes('/')) {
-    throw new Error(`更新压缩包包含可疑顶层符号链接：${entryPath}`)
-  }
-  const resolvedTop = resolved.split('/')[0] ?? ''
-  if (resolvedTop !== topSegment) {
-    throw new Error(`更新压缩包符号链接逃逸 .app 目录：${entryPath} -> ${target}`)
-  }
-}
-
-/**
- * Node 侧 ZIP 中央目录预检（仅当文件为真实 ZIP 归档时生效）：
- * - 在 `ditto -xk` 解压之前拒绝路径穿越、绝对路径、越界/绝对符号链接及经由符号链接写入的条目。
- */
-export function inspectZipArchiveSecurity(zipPath: string): void {
-  const buf = readFileSync(zipPath)
-  if (buf.byteLength < 22 || buf.readUInt32LE(0) !== 0x04034b50) {
-    return
-  }
-  const eocdOffset = findZipEocdOffset(buf)
-  if (eocdOffset === -1) return
-
-  const totalEntries = buf.readUInt16LE(eocdOffset + 10)
-  const cdSize = buf.readUInt32LE(eocdOffset + 12)
-  const cdOffset = buf.readUInt32LE(eocdOffset + 16)
-  if (cdOffset + cdSize > buf.byteLength) {
-    throw new Error('更新压缩包中央目录越界')
-  }
-
-  const symlinkPaths = new Set<string>()
-  const allEntries: string[] = []
-  let cursor = cdOffset
-  for (let i = 0; i < totalEntries && cursor < cdOffset + cdSize; i += 1) {
-    if (cursor + 46 > buf.byteLength || buf.readUInt32LE(cursor) !== 0x02014b50) {
-      throw new Error('更新压缩包中央目录签名非法')
-    }
-    const method = buf.readUInt16LE(cursor + 10)
-    const compSize = buf.readUInt32LE(cursor + 20)
-    const nameLen = buf.readUInt16LE(cursor + 28)
-    const extraLen = buf.readUInt16LE(cursor + 30)
-    const commentLen = buf.readUInt16LE(cursor + 32)
-    const extAttr = buf.readUInt32LE(cursor + 38)
-    const localOffset = buf.readUInt32LE(cursor + 42)
-    const nameStart = cursor + 46
-    const nameEnd = nameStart + nameLen
-    if (nameEnd > buf.byteLength) {
-      throw new Error('更新压缩包文件名越界')
-    }
-    const entryPath = buf.subarray(nameStart, nameEnd).toString('utf8')
-    if (!isSafeZipEntryPath(entryPath)) {
-      throw new Error(`更新压缩包包含非法路径条目：${entryPath}`)
-    }
-    allEntries.push(entryPath)
-
-    const unixMode = (extAttr >>> 16) & 0o170000
-    if (unixMode === 0o120000) {
-      const target = readZipSymlinkTarget(buf, localOffset, compSize, method)
-      assertSafeSymlinkTarget(entryPath, target)
-      symlinkPaths.add(entryPath.replace(/\/+$/, ''))
-    }
-    cursor = nameEnd + extraLen + commentLen
-  }
-
-  // 拒绝任意后续条目穿透先前声明的符号链接路径。
-  if (symlinkPaths.size > 0) {
-    for (const entry of allEntries) {
-      const normalized = entry.replace(/\/+$/, '')
-      const parts = normalized.split('/')
-      let prefix = ''
-      for (let i = 0; i < parts.length - 1; i += 1) {
-        prefix = prefix.length === 0 ? parts[i]! : `${prefix}/${parts[i]!}`
-        if (symlinkPaths.has(prefix)) {
-          throw new Error(`更新压缩包存在经由符号链接写入的危险条目：${entry}`)
-        }
-      }
-    }
   }
 }
 

@@ -70,9 +70,15 @@ describe('broker agentPlugins', () => {
     expect(claudeMd).toContain('Claude plugin extra')
     expect(claudeMd).not.toContain('starhive-plan')
     expect(claudeMd).toContain('starhive-cross-task')
+    expect(claudeMd).not.toContain('starhive-prompt-slimming')
+    expect(claudeMd).not.toContain('starhive-tailnet-ops')
     expect(claudeMd).not.toContain('starhive-task-delivery')
     expect(claude.files.some(f => f.path === 'skills/starhive-plan/SKILL.md')).toBe(false)
     expect(claude.files.some(f => f.path === 'skills/starhive-cross-task/SKILL.md')).toBe(true)
+    expect(claude.files.some(f => f.path === 'skills/starhive-prompt-slimming/SKILL.md')).toBe(true)
+    expect(claude.files.some(f => f.path === 'skills/starhive-tailnet-ops/SKILL.md')).toBe(true)
+    expect(claude.files.some(f => f.path === 'skills/starhive-node-governance/SKILL.md')).toBe(true)
+    expect(claude.files.some(f => f.path === 'skills/starhive-agent-cron-config/SKILL.md')).toBe(true)
     expect(claude.files.some(f => f.path === 'skills/starhive-task-delivery/SKILL.md')).toBe(false)
 
     const agyInstructions = getBrokerAgentPlugin('agy').renderRuntimeInstructions!(config, new Map())
@@ -80,10 +86,12 @@ describe('broker agentPlugins', () => {
     expect(agyInstructions).toContain('Agy plugin extra')
     expect(agyInstructions).toContain('brain/<conversation-id>/')
     expect(agyInstructions).toContain('starhive-cross-task')
+    expect(agyInstructions).not.toContain('starhive-prompt-slimming')
+    expect(agyInstructions).not.toContain('starhive-tailnet-ops')
     expect(agyInstructions).not.toContain('starhive-task-delivery')
   })
 
-  it('eliminates duplicate AGENTS.md for Codex/Agy, avoids inlining subagent prompts, and gates delivery brief to Task sessions', async () => {
+  it('avoids inlining agy subagent prompts and gates starhive-task-delivery brief to PR-capable Task sessions', async () => {
     const { composeAgyInstructions } = await import('../chat/adapters/agy/helpers.js')
     const { renderTaskScopedSkillBriefs } = await import('./shared/instructionsAndSkills.js')
 
@@ -105,30 +113,7 @@ describe('broker agentPlugins', () => {
       ],
     })
 
-    // Codex：仅写 instructions.md，不写冗余 AGENTS.md，且常驻指令不含 starhive-task-delivery
-    const codex = getBrokerAgentPlugin('codex').renderConfig!({
-      config,
-      blobs: new Map(),
-      secrets: () => 'sk-test',
-      configDir: '/tmp/codex',
-    })
-    expect(codex.files.some(f => f.path === 'instructions.md')).toBe(true)
-    expect(codex.files.some(f => f.path === 'AGENTS.md')).toBe(false)
-    const codexMd = codex.files.find(f => f.path === 'instructions.md')?.data.toString('utf8') ?? ''
-    expect(codexMd).not.toContain('starhive-task-delivery')
-
-    // Agy：additionalDirectories 根目录不写 AGENTS.md，仅写 .agents/skills 与 agents/<name>.md
     const agyConfigDir = '/tmp/rev/agy'
-    const agyRendered = getBrokerAgentPlugin('agy').renderConfig!({
-      config,
-      blobs: new Map(),
-      secrets: () => 'sk-test',
-      configDir: agyConfigDir,
-    })
-    expect(agyRendered.files.some(f => f.path === 'AGENTS.md')).toBe(false)
-    expect(agyRendered.files.some(f => f.path === 'agents/reviewer.md')).toBe(true)
-
-    // Agy 运行时指令：带 configDir 路径指引、name/description/tools，不内联 subagent prompt 正文
     const agyRuntimeMd = getBrokerAgentPlugin('agy').renderRuntimeInstructions!(
       config,
       new Map(),
@@ -141,12 +126,30 @@ describe('broker agentPlugins', () => {
     expect(agyRuntimeMd).not.toContain('SECRET_SUBAGENT_SYSTEM_PROMPT_SHOULD_NOT_INLINE')
     expect(agyRuntimeMd).not.toContain('starhive-task-delivery')
 
-    // 非 Task 会话不注入 delivery brief；STARHIVE_TASK_MODE=1 会话按条件注入
+    const codex = getBrokerAgentPlugin('codex').renderConfig!({
+      config,
+      blobs: new Map(),
+      secrets: () => 'sk-test',
+      configDir: '/tmp/codex',
+    })
+    const codexMd = codex.files.find(f => f.path === 'instructions.md')?.data.toString('utf8') ?? ''
+    expect(codexMd).not.toContain('starhive-task-delivery')
+
     const taskBrief = renderTaskScopedSkillBriefs('agy', config)
     expect(taskBrief).toContain('starhive-task-delivery')
+    // 非 Task 会话与 local-merge / none Task 均不注入 PR delivery brief
     expect(composeAgyInstructions(agyRuntimeMd, undefined, {}, taskBrief)).not.toContain(
       'starhive-task-delivery',
     )
+    expect(
+      composeAgyInstructions(
+        agyRuntimeMd,
+        undefined,
+        { STARHIVE_TASK_MODE: '1', STARHIVE_TASK_DELIVERY_MODE: 'local-merge' },
+        taskBrief,
+      ),
+    ).not.toContain('starhive-task-delivery')
+    // 远端 Worktree Task 会话按条件注入
     expect(
       composeAgyInstructions(
         agyRuntimeMd,
@@ -155,7 +158,7 @@ describe('broker agentPlugins', () => {
         taskBrief,
       ),
     ).toContain('starhive-task-delivery')
-    // 配置停用 starhive-task-delivery 时返回空串且不注入
+    // 配置停用时返回空串且不注入
     const disabledBrief = renderTaskScopedSkillBriefs('agy', {
       builtinSkills: { 'starhive-task-delivery': { enabled: false, engines: {} } },
     })

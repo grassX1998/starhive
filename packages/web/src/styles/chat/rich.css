@@ -11,12 +11,17 @@
   border: 1px solid var(--line);
   border-radius: 8px;
   overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
   margin: 0 0 8px;
   background: var(--term);
 }
 .ccode-h {
   display: flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   height: 26px;
   padding: 0 4px 0 10px;
   background: var(--ed-subbar, var(--sub));
@@ -25,6 +30,10 @@
   color: var(--muted);
 }
 .ccode-lang {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--mono);
   letter-spacing: 0.02em;
 }
@@ -53,6 +62,8 @@
   padding: 8px 10px;
   border: 0;
   border-radius: 0;
+  min-width: 0;
+  max-width: 100%;
   max-height: 360px;
   overflow: auto;
   background: var(--term);
@@ -67,6 +78,8 @@
   font-size: 12px;
   line-height: 1.55;
   white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 .hljs-keyword,
 .hljs-selector-tag,
@@ -297,12 +310,17 @@
 /* 思考块：一行标签；有正文才可展开。 */
 .creason {
   padding: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .creason-h {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 30px;
   padding: 0 10px;
   border: 0;
@@ -310,6 +328,13 @@
   color: inherit;
   font: inherit;
   text-align: left;
+  overflow: hidden;
+}
+.creason-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 button.creason-h {
   cursor: pointer;
@@ -323,8 +348,14 @@ button.creason-h:hover {
   padding: 7px 10px;
   font-family: var(--mono);
   font-size: 12px;
+  min-width: 0;
+  max-width: 100%;
   max-height: 200px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .creason-rounds {
   display: grid;
@@ -355,9 +386,9 @@ button.creason-h:hover {
 .cwork {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  border: 1px solid var(--line);
+  border: 1px solid var(--work-bd, var(--line));
   border-radius: 8px;
-  background: var(--card);
+  background: var(--work-bg, var(--card));
   overflow: hidden;
   min-width: 0;
   max-width: 100%;
@@ -393,8 +424,10 @@ button.creason-h:hover {
 .ctool .cterm,
 .ctool-body .cterm {
   margin: 0;
+  max-width: 100%;
   max-height: 220px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: var(--chat-bg);
   border-radius: 6px;
   padding: 7px 9px;
@@ -403,6 +436,7 @@ button.creason-h:hover {
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .cterm-cmd {
   color: var(--text);
@@ -426,6 +460,7 @@ button.creason-h:hover {
   gap: 6px;
   min-width: 0;
   max-width: 100%;
+  overflow: hidden;
   min-height: 22px;
   color: var(--text);
 }

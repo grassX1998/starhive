@@ -53,10 +53,12 @@ export function buildConflictPrompt(params: {
   maxRounds: number
   branch: string
   baseBranch: string
+  remoteName?: string
   strategy: TaskConflictStrategy
   prNumber?: number
   prUrl?: string
 }): string {
+  const remote = params.remoteName ?? 'origin'
   const header = `${AUTOPILOT_MESSAGE_PREFIX} · 代码冲突解决 第 ${params.round}/${params.maxRounds} 轮]`
   const prLine =
     params.prNumber !== undefined
@@ -64,8 +66,8 @@ export function buildConflictPrompt(params: {
       : `分支：${params.branch} → ${params.baseBranch}`
   const cmdHint =
     params.strategy === 'rebase'
-      ? `执行 \`git rebase origin/${params.baseBranch}\` 解冲突，验证后 \`starhive-task push --force-with-lease\`。`
-      : `执行 \`git merge origin/${params.baseBranch}\` 解冲突，提交并验证后 \`starhive-task push\`。`
+      ? `执行 \`git rebase ${remote}/${params.baseBranch}\` 解冲突，验证后 \`starhive-task push --force-with-lease\`。`
+      : `执行 \`git merge ${remote}/${params.baseBranch}\` 解冲突，提交并验证后 \`starhive-task push\`。`
   return [
     header,
     prLine,

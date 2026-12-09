@@ -11,10 +11,12 @@ import {
   DEFAULT_REGION_ID,
   DEFAULT_TAILSCALE_PACKAGE,
   DNS_NAME_PATTERN,
+  HEADSCALE_SHA256,
   HEADSCALE_VERSION,
   PIN_PATTERN,
   PORT_PROBE_BASE,
   TAGS,
+  TAILSCALE_SHA256,
   TAILSCALE_VERSION,
 } from './constants.mjs'
 import {
@@ -38,6 +40,7 @@ import { findFreePort, hubPaths, isIpv4, netPaths, systemdUserDir } from './args
 import {
   atomicWrite,
   curlHealth,
+  downloadVerifiedFile,
   log,
   rerenderJoinScript,
   run,
@@ -101,14 +104,14 @@ function installHeadscaleBinary(options, paths) {
   const target = join(options.netRoot, 'headscale')
   const url = `https://github.com/juanfont/headscale/releases/download/v${HEADSCALE_VERSION}/headscale_${HEADSCALE_VERSION}_linux_amd64`
   if (options.dryRun) {
-    log(`[dry-run] download headscale ${HEADSCALE_VERSION} -> ${target}`)
+    log(`[dry-run] download headscale ${HEADSCALE_VERSION} (sha256:${HEADSCALE_SHA256.slice(0, 12)}...) -> ${target}`)
     return target
   }
-  atomicWrite(
-    target,
-    execFileSync('curl', ['-fsSL', '--retry', '3', '-o', '-', url], { maxBuffer: 64 * 1024 * 1024 }),
-    0o755,
-  )
+  downloadVerifiedFile(url, HEADSCALE_SHA256, {
+    label: `headscale ${HEADSCALE_VERSION}`,
+    destPath: target,
+    mode: 0o755,
+  })
   log(`headscale installed: ${target}`)
   return target
 }
@@ -119,12 +122,16 @@ function ensureTailscalePackage(options, hub) {
   if (source === undefined) {
     const url = `https://pkgs.tailscale.com/stable/tailscale_${TAILSCALE_VERSION}_amd64.tgz`
     if (options.dryRun) {
-      log(`[dry-run] download tailscale ${TAILSCALE_VERSION} -> ${target}`)
+      log(`[dry-run] download tailscale ${TAILSCALE_VERSION} (sha256:${TAILSCALE_SHA256.slice(0, 12)}...) -> ${target}`)
       return target
     }
     mkdirSync(hub.bootstrapDir, { recursive: true, mode: 0o700 })
-    // 下载失败必须直接抛错，不能留下半截包继续签 join.sh。
-    execFileSync('curl', ['-fsSL', '--retry', '3', '-o', target, url], { stdio: 'inherit' })
+    // 先下载到临时文件并校验固定 SHA-256，校验通过后再原子写入目标文件。
+    downloadVerifiedFile(url, TAILSCALE_SHA256, {
+      label: `tailscale ${TAILSCALE_VERSION}`,
+      destPath: target,
+      mode: 0o644,
+    })
   } else if (!options.dryRun) {
     mkdirSync(hub.bootstrapDir, { recursive: true, mode: 0o700 })
     copyFileSync(source, target)
@@ -377,6 +384,7 @@ export async function runInit(options) {
     caPem: options.dryRun
       ? '-----BEGIN CERTIFICATE-----\nDRY RUN\n-----END CERTIFICATE-----'
       : readFileSync(caCertPath, 'utf8'),
+    ...(options.dryRun ? { allowDryRunCa: true } : {}),
     hubTailnetUrl,
     hubPin,
   })

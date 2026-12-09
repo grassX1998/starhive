@@ -116,12 +116,14 @@ interface UploadRecord {
 /** 分块上传管理器（fs.writeBegin / writeChunk / writeCommit / writeAbort）。 */
 export function createFsUploadController(deps: {
   resolvePath: (input: string) => string
+  assertPathAllowed: (target: string) => Promise<void>
   uploadTtlMs: number
   maxUploads: number
   logger: Logger
 }) {
-  const { resolvePath, uploadTtlMs, maxUploads, logger } = deps
+  const { resolvePath, assertPathAllowed, uploadTtlMs, maxUploads, logger } = deps
   const uploads = new Map<string, UploadRecord>()
+  let resetEpoch = 0
 
   function clearUploadTimer(record: UploadRecord): void {
     if (record.timer !== null) {
@@ -182,11 +184,16 @@ export function createFsUploadController(deps: {
   async function writeBegin(
     input: BrokerReqBody<'fs.writeBegin'>,
   ): Promise<BrokerResBody<'fs.writeBegin'>> {
+    const epoch = resetEpoch
     if (uploads.size >= maxUploads) {
       throw new FsError('SERVICE_UNAVAILABLE', '同时进行的保存过多，请稍后重试')
     }
     const requested = resolvePath(input.path)
+    await assertPathAllowed(requested)
+    if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
     const target = await resolveWriteTarget(requested)
+    await assertPathAllowed(target.path)
+    if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
     if (target.stats !== null && target.stats.isDirectory()) {
       throw new FsError('BAD_REQUEST', `目标是目录：${requested}`)
     }
@@ -198,6 +205,12 @@ export function createFsUploadController(deps: {
       handle = await open(tempPath, 'wx', 0o600)
     } catch (error) {
       throw mapFsError(error, dirname(target.path))
+    }
+
+    if (epoch !== resetEpoch) {
+      await handle.close().catch(() => undefined)
+      await unlink(tempPath).catch(() => undefined)
+      throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
     }
 
     const record: UploadRecord = {
@@ -313,6 +326,7 @@ export function createFsUploadController(deps: {
   }
 
   async function reset(): Promise<void> {
+    resetEpoch += 1
     await Promise.all(
       [...uploads.values()].map(record =>
         discardUpload(record).catch(error => {
@@ -349,13 +363,15 @@ interface WatchRecord {
 /** 单路径防抖文件监听控制器（fs.watch / unwatch）。 */
 export function createFsWatchController(deps: {
   resolvePath: (input: string) => string
+  assertPathAllowed: (target: string) => Promise<void>
   send: (body: BrokerEvtBody<'fs.changed'>) => void
   watchDebounceMs: number
   maxWatches: number
   logger: Logger
 }) {
-  const { resolvePath, send, watchDebounceMs, maxWatches, logger } = deps
+  const { resolvePath, assertPathAllowed, send, watchDebounceMs, maxWatches, logger } = deps
   const watches = new Map<string, WatchRecord>()
+  let resetEpoch = 0
 
   function closeWatch(record: WatchRecord): void {
     if (record.timer !== null) {
@@ -425,16 +441,20 @@ export function createFsWatchController(deps: {
   }
 
   async function watchPath(input: BrokerReqBody<'fs.watch'>): Promise<BrokerResBody<'fs.watch'>> {
+    const epoch = resetEpoch
     if (watches.size >= maxWatches) {
       throw new FsError('BAD_REQUEST', `监听数量已达上限（${maxWatches}）`)
     }
     const target = resolvePath(input.path)
+    await assertPathAllowed(target)
+    if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
     let stats: Stats
     try {
       stats = await lstat(target)
     } catch (error) {
       throw mapFsError(error, target)
     }
+    if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
 
     const isDirectory = stats.isDirectory()
     const watchTarget = isDirectory ? target : dirname(target)
@@ -465,6 +485,14 @@ export function createFsWatchController(deps: {
     } else {
       record.known.add(target)
     }
+    if (epoch !== resetEpoch) {
+      try {
+        watcher.close()
+      } catch {
+        // ignore
+      }
+      throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
+    }
 
     watcher.on('change', (eventType, filename) => {
       queueChange(record, eventType, filename === null ? null : filename.toString())
@@ -486,6 +514,7 @@ export function createFsWatchController(deps: {
   }
 
   function reset(): void {
+    resetEpoch += 1
     for (const record of [...watches.values()]) closeWatch(record)
     watches.clear()
   }

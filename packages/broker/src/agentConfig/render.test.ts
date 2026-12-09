@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import path from 'node:path'
 
 import type { EffectiveAgentConfig, McpServer, Skill, Subagent } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
@@ -10,6 +11,7 @@ import {
   renderEngine,
   renderOpencode,
   renderSystemInstructions,
+  safeSegmentPath,
   secretEnvName,
   type RenderContext,
 } from './render.js'
@@ -210,6 +212,7 @@ describe('render Codex config', () => {
     expect(toml).toContain(`bearer_token_env_var = "${secretEnvName('remote-token')}"`)
     expect(toml).toContain('http_headers = { "X-Trace" = "trace" }')
     expect(files.get('instructions.md')).toContain('Blob global instructions.')
+    // 回归：CODEX_HOME 下不得同时输出 AGENTS.md，避免与 model_instructions_file 导致双份提示词注入。
     expect(files.has('AGENTS.md')).toBe(false)
     // 模型目录由 Codex 适配器启动时用锁定版本的 `codex debug models` 生成，渲染阶段不写手工条目。
     expect(files.has('model-catalog.json')).toBe(false)
@@ -570,20 +573,42 @@ describe('render OpenCode config', () => {
 
     const claudeFiles = fileMap(renderClaude(baseCtx).files)
     expect(claudeFiles.get('skills/starhive-plan/SKILL.md')).toContain('name: "starhive-plan"')
+    expect(claudeFiles.get('skills/starhive-prompt-slimming/SKILL.md')).toContain(
+      'name: "starhive-prompt-slimming"',
+    )
+    expect(claudeFiles.get('skills/starhive-tailnet-ops/SKILL.md')).toContain(
+      'name: "starhive-tailnet-ops"',
+    )
     expect(claudeFiles.get('CLAUDE.md')).toContain('STARHIVE_PLAN_DIR')
+    expect(claudeFiles.get('CLAUDE.md')).not.toContain('starhive-prompt-slimming')
+    expect(claudeFiles.get('CLAUDE.md')).not.toContain('starhive-tailnet-ops')
 
     const codexFiles = fileMap(
       renderCodex({ ...baseCtx, configDir: '/root/agent-config/12/codex' }).files,
     )
     expect(codexFiles.get('skills/starhive-plan/SKILL.md')).toContain('name: "starhive-plan"')
+    expect(codexFiles.get('skills/starhive-prompt-slimming/SKILL.md')).toContain(
+      'name: "starhive-prompt-slimming"',
+    )
+    expect(codexFiles.get('skills/starhive-node-governance/SKILL.md')).toContain(
+      'name: "starhive-node-governance"',
+    )
     expect(codexFiles.get('instructions.md')).toContain('STARHIVE_PLAN_DIR')
+    expect(codexFiles.get('instructions.md')).not.toContain('starhive-prompt-slimming')
 
     const opencodeDir = '/root/agent-config/12/opencode'
     const opencodeFiles = fileMap(
       renderOpencode({ ...baseCtx, configDir: opencodeDir }).files,
     )
     expect(opencodeFiles.get('skills/starhive-plan/SKILL.md')).toContain('name: "starhive-plan"')
+    expect(opencodeFiles.get('skills/starhive-prompt-slimming/SKILL.md')).toContain(
+      'name: "starhive-prompt-slimming"',
+    )
+    expect(opencodeFiles.get('skills/starhive-agent-cron-config/SKILL.md')).toContain(
+      'name: "starhive-agent-cron-config"',
+    )
     expect(opencodeFiles.get('AGENTS.md')).toContain('STARHIVE_PLAN_DIR')
+    expect(opencodeFiles.get('AGENTS.md')).not.toContain('starhive-prompt-slimming')
     const opencodeJson = JSON.parse(opencodeFiles.get('opencode.json') ?? '{}') as {
       skills?: { paths: string[] }
     }
@@ -591,6 +616,8 @@ describe('render OpenCode config', () => {
 
     const agyInstructions = renderSystemInstructions(emptySkillsConfig, new Map())
     expect(agyInstructions).toContain('starhive-plan')
+    expect(agyInstructions).not.toContain('starhive-prompt-slimming')
+    expect(agyInstructions).not.toContain('starhive-tailnet-ops')
     expect(agyInstructions).toContain('brain/<conversation-id>/')
   })
 
@@ -619,5 +646,96 @@ describe('render OpenCode config', () => {
     expect(md).toContain('name: "commit-zh"')
     expect(md).toContain('description: "Use when: triage #prod \\"alerts\\"\\nline2"')
     expect(agyFiles.get('.agents/skills/commit-zh/scripts/run.sh')).toBe(fileContent)
+    // 回归：agy 配置目录通过 --add-dir 挂载，不得写入 AGENTS.md 避免与 ACP systemPrompt.append 双份注入。
+    expect(agyFiles.has('AGENTS.md')).toBe(false)
+  })
+
+  it('AGY 与 Codex 单通道注入回归：配置目录不生成冗余 AGENTS.md，agy 运行期指令保留 subagent 路径', () => {
+    const agyConfigDir = '/root/agent-config/14/agy'
+    const withAgyAgent: EffectiveAgentConfig = {
+      ...config,
+      agents: [
+        {
+          ...agent,
+          engines: { ...agent.engines, agy: { enabled: true } },
+        },
+      ],
+    }
+    const agyRendered = renderEngine({ ...context(agyConfigDir), config: withAgyAgent }, 'agy')
+    const agyFiles = fileMap(agyRendered.files)
+    expect(agyFiles.has('AGENTS.md')).toBe(false)
+    expect(agyFiles.get('agents/oracle.md')).toContain('name: oracle')
+
+    const runtimeInstructions = renderSystemInstructions(
+      withAgyAgent,
+      context(agyConfigDir).blobs,
+      agyConfigDir,
+    )
+    expect(runtimeInstructions).toContain('Blob global instructions.')
+    expect(runtimeInstructions).toContain(`${agyConfigDir}/agents/oracle.md`)
+
+    const codexConfigDir = '/root/agent-config/14/codex'
+    const codexRendered = renderCodex({ ...context(codexConfigDir), config: withAgyAgent })
+    const codexFiles = fileMap(codexRendered.files)
+    expect(codexFiles.get('instructions.md')).toContain('Blob global instructions.')
+    expect(codexFiles.has('AGENTS.md')).toBe(false)
+  })
+
+  it('safeSegmentPath 在 Windows path.win32 下正常工作并阻止盘符与路径穿越', () => {
+    const winRoot = 'C:\\Users\\dev\\.starhive\\config\\1\\claude'
+    expect(safeSegmentPath(winRoot, 'settings.json', path.win32)).toBe(
+      'C:\\Users\\dev\\.starhive\\config\\1\\claude\\settings.json',
+    )
+    expect(safeSegmentPath(winRoot, 'skills/demo/SKILL.md', path.win32)).toBe(
+      'C:\\Users\\dev\\.starhive\\config\\1\\claude\\skills\\demo\\SKILL.md',
+    )
+    expect(() => safeSegmentPath(winRoot, '../escape.txt', path.win32)).toThrow(/unsafe rendered path/)
+    expect(() => safeSegmentPath(winRoot, 'D:evil.txt', path.win32)).toThrow(/unsafe rendered path/)
+    expect(() => safeSegmentPath('/srv/config', '/etc/passwd', path.posix)).toThrow(/unsafe rendered path/)
+  })
+
+  it('claude/codex/opencode 优先使用引擎专属入口且 codex 不拼接 /v1/v1', () => {
+    const config: EffectiveAgentConfig = {
+      deviceId: 'dev-1',
+      rev: 1,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      model: {
+        name: 'Default',
+        baseUrl: 'https://generic.example.com/v1',
+        keySecret: { secretId: 'p1-key' },
+        defaultModels: { claude: 'claude-sonnet', codex: 'gpt-5', opencode: 'claude-sonnet' },
+      },
+      providers: [
+        {
+          id: 'p1',
+          name: 'P1',
+          baseUrl: 'https://generic.example.com/v1',
+          anthropicBaseUrl: 'https://anthropic.example.com',
+          openaiBaseUrl: 'https://openai.example.com/v1/',
+          keySecret: { secretId: 'p1-key' },
+        },
+      ],
+      engineAuth: {
+        claude: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-sonnet' },
+        codex: { mode: 'provider', providerId: 'p1', defaultModel: 'gpt-5' },
+        opencode: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-sonnet' },
+      },
+      instructions: { text: '' },
+      skills: [],
+      mcp: [],
+      agents: [],
+      engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+    }
+    const ctx: RenderContext = { config, blobs: new Map(), secrets: () => 'sk-test', configDir: '/tmp/cfg' }
+    expect(renderEngine(ctx, 'claude').env.ANTHROPIC_BASE_URL).toBe('https://anthropic.example.com')
+
+    const codexToml = renderEngine(ctx, 'codex').files.find(f => f.path === 'config.toml')?.data.toString('utf8') ?? ''
+    expect(codexToml).toContain('base_url = "https://openai.example.com/v1"')
+    expect(codexToml).not.toContain('/v1/v1')
+
+    const opencodeJson = JSON.parse(
+      renderEngine(ctx, 'opencode').files.find(f => f.path === 'opencode.json')?.data.toString('utf8') ?? '{}',
+    ) as { providers?: { p1?: { settings?: { baseURL?: string } } } }
+    expect(opencodeJson.providers?.p1?.settings?.baseURL).toBe('https://anthropic.example.com')
   })
 })

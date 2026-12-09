@@ -145,8 +145,9 @@ export async function runAndroidBuild(options) {
     STARHIVE_VERSION: version,
     STARHIVE_VERSION_CODE: String(versionCode),
   }
+  delete gradleEnv.STARHIVE_RELEASE_SIGNING_KEY
   if (options.unsigned) {
-    for (const key of ANDROID_SIGNING_ENV_KEYS) {
+    for (const key of [...ANDROID_SIGNING_ENV_KEYS, 'ANDROID_KEYSTORE_BASE64']) {
       delete gradleEnv[key]
     }
   }

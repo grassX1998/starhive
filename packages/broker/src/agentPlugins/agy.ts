@@ -11,13 +11,14 @@ import {
 } from '@starhive/protocol'
 
 import {
+  AGY_FORCE_FILE_STORAGE_ENV,
   AGY_MAC_KEYCHAIN_SERVICES,
   hasAgyOauthTokenFile,
   isMacLaunchdEnv,
 } from '../shared/agyAuth.js'
 import { safeName, uniqueSafeNames } from '../shared/naming.js'
 import { createAgyAdapter } from '../chat/adapters/agy.js'
-import { collectMcpSecretEnv, readJsonObject } from './shared/helpers.js'
+import { collectMcpSecretEnv, collectSkillEnv, readJsonObject } from './shared/helpers.js'
 import {
   engineInstructionsFromBlobs,
   joinInstructions,
@@ -108,6 +109,10 @@ function buildAgyEnv(
 ): { env: Record<string, string>; model?: string } {
   const env: Record<string, string> = {}
   collectMcpSecretEnv(resolveAgyMcpServers(config), secrets, env)
+  collectSkillEnv(config.skills, 'agy', secrets, env)
+  if (isMacLaunchdEnv() && process.env[AGY_FORCE_FILE_STORAGE_ENV] === undefined) {
+    env[AGY_FORCE_FILE_STORAGE_ENV] = '1'
+  }
   return { env }
 }
 
@@ -134,7 +139,9 @@ function renderAgyInstructions(
  * - `.agents/skills/<name>/SKILL.md`（用户自定义 Skills + 附件 + 已启用内置 Skills，通过 `--add-dir` 原生发现）
  * - `agents/<name>.md`（已启用的自定义 Subagents 规范文档）
  *
- * 注：不在此目录根部写入 `AGENTS.md`，避免被 `additionalDirectories` 自动加载而与 ACP `systemPrompt.append` 双份重复。
+ * 注意：不在 `<rev>/agy/` 下写入 `AGENTS.md`——该目录会通过 `--add-dir` 挂载给 `agy acp`，
+ * 若同时存在 `AGENTS.md` 与 rev 根 `agy-instructions.md`（ACP `systemPrompt.append` 通道），
+ * 会导致同一份全局指令被注入两次。
  */
 function renderAgyConfig(context: RenderContext): RenderedEngine {
   const { config, blobs, secrets } = context

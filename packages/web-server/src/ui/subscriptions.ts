@@ -87,8 +87,20 @@ export class UiSubscriptionManager {
   }
 
   async openWatch(conn: UiConnection, deviceId: string, path: string): Promise<string> {
+    if (conn.closed) {
+      throw protocolError('BROKER_DISCONNECTED', 'ui connection closed')
+    }
     this.deps.requireCapability(deviceId, 'fs')
     const { watchId } = await this.deps.router.request(deviceId, 'fs.watch', { path })
+    if (conn.closed) {
+      const key = watchKey(deviceId, watchId)
+      if (!this.watches.has(key) && this.deps.router.isOnline(deviceId)) {
+        void this.deps.router.request(deviceId, 'fs.unwatch', { watchId }).catch(() => {
+          // 补偿清理失败时忽略（peer 可能已离线）。
+        })
+      }
+      throw protocolError('BROKER_DISCONNECTED', 'ui connection closed during fs.watch')
+    }
     this.registerWatch(conn, deviceId, watchId, path)
     return watchId
   }
@@ -136,10 +148,16 @@ export class UiSubscriptionManager {
     chatId: string,
     fromSeq: number,
   ): Promise<BrokerResBody<'chat.subscribe'>> {
+    if (conn.closed) {
+      throw protocolError('BROKER_DISCONNECTED', 'ui connection closed')
+    }
     this.deps.requireCapability(deviceId, 'chat')
     const key = chatKey(deviceId, chatId)
+    const hadChat = conn.chats.has(key)
     this.addChatOwner(conn, key)
     const subscriptionId = randomUUID()
+    // 必须在发起 RPC 前登记 subscriptionId，避免本地/高速节点回放帧先于 RPC 回执到达而被静默丢弃。
+    this.registerSubscription(conn, key, subscriptionId)
     try {
       const response = await this.deps.router.request(
         deviceId,
@@ -150,6 +168,23 @@ export class UiSubscriptionManager {
           subscriptionId,
         }) as BrokerReqBody<'chat.subscribe'>,
       )
+      if (conn.closed || !conn.chats.has(key)) {
+        this.unregisterSubscription(conn, key, subscriptionId)
+        if (!this.chatSubscriptions.has(key) && this.deps.router.isOnline(deviceId)) {
+          void this.deps.router
+            .request(
+              deviceId,
+              'chat.unsubscribe',
+              this.deps.withClientProto(conn, deviceId, 'chat.unsubscribe', {
+                chatId,
+              }) as BrokerReqBody<'chat.unsubscribe'>,
+            )
+            .catch(() => {
+              // 补偿退订失败时忽略。
+            })
+        }
+        throw protocolError('BROKER_DISCONNECTED', 'ui connection closed during chat.subscribe')
+      }
       if (isSystemEngine(response.summary.engine) && !hasEnginesV2(conn.features)) {
         this.removeChatOwner(conn, key, true)
         throw protocolError(
@@ -157,10 +192,14 @@ export class UiSubscriptionManager {
           `UI did not negotiate engines.v2 (chat engine ${response.summary.engine})`,
         )
       }
-      this.registerSubscription(conn, key, response.subscriptionId)
+      if (response.subscriptionId !== subscriptionId) {
+        this.unregisterSubscription(conn, key, subscriptionId)
+        this.registerSubscription(conn, key, response.subscriptionId)
+      }
       return response
     } catch (error) {
-      if (conn.chats.has(key)) this.removeChatOwner(conn, key, false)
+      this.unregisterSubscription(conn, key, subscriptionId)
+      if (!hadChat && conn.chats.has(key)) this.removeChatOwner(conn, key, false)
       throw error
     }
   }
@@ -177,6 +216,21 @@ export class UiSubscriptionManager {
     }
     ids.add(subscriptionId)
     this.subscriptionOwners.set(subscriptionId, conn)
+  }
+
+  private unregisterSubscription(
+    conn: UiConnection,
+    key: string,
+    subscriptionId: string,
+  ): void {
+    const ids = conn.chatSubscriptionIds.get(key)
+    if (ids !== undefined) {
+      ids.delete(subscriptionId)
+      if (ids.size === 0) conn.chatSubscriptionIds.delete(key)
+    }
+    if (this.subscriptionOwners.get(subscriptionId) === conn) {
+      this.subscriptionOwners.delete(subscriptionId)
+    }
   }
 
   private clearSubscriptions(conn: UiConnection, key: string): void {

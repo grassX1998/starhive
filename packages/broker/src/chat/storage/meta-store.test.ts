@@ -11,6 +11,7 @@ import {
   patchChatMeta,
   persistHostChatMeta,
   readChatMeta,
+  removeChatFiles,
   syncBrokerOwnedMeta,
   withChatMetaLock,
   writeChatMeta,
@@ -259,5 +260,78 @@ describe('meta-store 字段所有权与跨进程锁', () => {
     await mkdir(join(root, 'state', 'chats'), { recursive: true })
     await writeChatMeta(root, brandNew)
     expect((await readChatMeta(root, brandNew.chatId))?.chatId).toBe('brandnew0001')
+  })
+
+  it('removeChatFiles 删除后退出中的 AgentHost 调用 persistHostChatMeta 不会幽灵重建 meta.json', async () => {
+    const root = await makeRoot()
+    const initial = baseMeta({ chatId: 'deletedchat1' })
+    await writeChatMeta(root, initial)
+    const hostCached = (await readChatMeta(root, initial.chatId))!
+
+    await removeChatFiles(root, initial.chatId)
+    expect(await readChatMeta(root, initial.chatId)).toBeNull()
+
+    // 模拟退出中的 AgentHost 尝试落盘：不得重建已删除的 meta.json
+    hostCached.closedAt = '2026-12-03T07:00:00.000Z'
+    await persistHostChatMeta(root, hostCached)
+    expect(await readChatMeta(root, initial.chatId)).toBeNull()
+
+    const entries = await readdir(chatPaths(root, initial.chatId).dir)
+    expect(entries.filter(name => name.endsWith('.lock') || name.endsWith('.evict'))).toEqual([])
+  })
+
+  it('Broker 回退 patchChatMeta 改名不被旧 hostMeta.title 覆写，titlePolicy 按策略生效', async () => {
+    const root = await makeRoot()
+    const initial = baseMeta({ chatId: 'renametest01', title: '原始标题' })
+    await writeChatMeta(root, initial)
+    const hostCached = (await readChatMeta(root, initial.chatId))!
+
+    // Broker 侧回退路径通过 patchChatMeta 改名
+    await patchChatMeta(root, initial.chatId, {
+      title: 'Broker回退新标题',
+      updatedAt: '2026-12-03T06:30:00.000Z',
+    })
+
+    // AgentHost 持旧 title 缓存常规落盘（默认 preserve）：绝不覆盖磁盘新标题，并同步回内存
+    hostCached.mode = 'default'
+    const latest = await persistHostChatMeta(root, hostCached)
+    expect((await readChatMeta(root, initial.chatId))?.title).toBe('Broker回退新标题')
+    syncBrokerOwnedMeta(hostCached, latest)
+    expect(hostCached.title).toBe('Broker回退新标题')
+
+    // 引擎自动标题（if-unset）也不得覆盖已有用户标题
+    hostCached.title = '引擎自动标题'
+    await persistHostChatMeta(root, hostCached, { titlePolicy: 'if-unset' })
+    expect((await readChatMeta(root, initial.chatId))?.title).toBe('Broker回退新标题')
+
+    // 显式 opRename（overwrite）才允许覆盖磁盘标题
+    hostCached.title = 'Host显式重命名'
+    await persistHostChatMeta(root, hostCached, { titlePolicy: 'overwrite' })
+    expect((await readChatMeta(root, initial.chatId))?.title).toBe('Host显式重命名')
+  })
+
+  it('陈旧锁并发驱逐与锁释放 token 校验不误删他人新锁', async () => {
+    const root = await makeRoot()
+    const initial = baseMeta({ chatId: 'lockrace0001' })
+    await writeChatMeta(root, initial)
+    const lockPath = `${chatPaths(root, initial.chatId).metaPath}.lock`
+
+    // 放入一个死亡 PID 的陈旧锁，并发发起多个更新竞争驱逐与写入
+    await writeFile(lockPath, JSON.stringify({ pid: 999_999, token: 'dead', createdAt: Date.now() }), 'utf8')
+    await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        withChatMetaLock(root, initial.chatId, async () => {
+          const cur = (await readChatMeta(root, initial.chatId))!
+          await patchChatMeta(root, initial.chatId, {
+            configRev: cur.configRev + 1,
+            updatedAt: new Date(Date.parse('2026-12-03T06:40:00.000Z') + i * 10).toISOString(),
+          })
+        }),
+      ),
+    )
+
+    expect((await readChatMeta(root, initial.chatId))?.configRev).toBe(6)
+    const entries = await readdir(chatPaths(root, initial.chatId).dir)
+    expect(entries.filter(name => name.endsWith('.lock') || name.endsWith('.evict'))).toEqual([])
   })
 })

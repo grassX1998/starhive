@@ -12,14 +12,14 @@ function useResolvedIconTheme(override?: IconThemeId): IconThemeId {
 }
 
 export interface StarhiveBrandMarkProps {
-  /** `sm`: 16px 预览/标签；`md`: 22px 侧边栏；`lg`: 36px 登录徽章。 */
+  /** `sm`: 16px 预览/标签（无底框）；`md`: 20px 侧边栏（无底框）；`lg`: 36px 登录徽章（柔和底座）。 */
   size?: 'sm' | 'md' | 'lg'
   /** 显式覆盖图标主题（供设置页双主题并排预览）。 */
   theme?: IconThemeId
   className?: string
 }
 
-/** Starhive 星系品牌徽章（精密星盘 A1 倾斜星盘星系 / 星曜微光 B 星云旋涡）。 */
+/** Starhive 品牌星芒（无底框纯净星芒，lg 登录态保留柔和圆角底座）。 */
 export function StarhiveBrandMark({
   size = 'md',
   theme: themeOverride,
@@ -27,8 +27,8 @@ export function StarhiveBrandMark({
 }: StarhiveBrandMarkProps): ReactElement {
   const theme = useResolvedIconTheme(themeOverride)
   const uid = useId()
-  const bgId = `${uid}-gal-bg`
   const armId = `${uid}-gal-arm`
+  const starId = `${uid}-gal-star`
 
   const sizeClass =
     size === 'sm' ? styles.brandSm : size === 'lg' ? styles.brandLg : styles.brandMd
@@ -43,119 +43,90 @@ export function StarhiveBrandMark({
 
   return (
     <span className={rootClass} data-brand-theme={theme} aria-hidden="true">
-      <svg className={styles.brandSvg} viewBox="0 0 32 32" focusable="false">
+      <svg className={styles.brandSvg} viewBox="0 0 24 24" focusable="false">
         {theme === 'luminous' ? (
           <>
             <defs>
-              <linearGradient id={bgId} x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#1e2444" />
-                <stop offset="55%" stopColor="#2b2152" />
-                <stop offset="100%" stopColor="#172f42" />
-              </linearGradient>
               <linearGradient id={armId} x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#93c5fd" />
-                <stop offset="50%" stopColor="#c4b5fd" />
+                <stop offset="0%" stopColor="#60a5fa" />
+                <stop offset="55%" stopColor="#a78bfa" />
                 <stop offset="100%" stopColor="#5eead4" />
               </linearGradient>
+              <linearGradient id={starId} x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="var(--brand-lum-star-a, #3b82f6)" />
+                <stop offset="100%" stopColor="var(--brand-lum-star-b, #6366f1)" />
+              </linearGradient>
             </defs>
-            <rect x="0" y="0" width="32" height="32" rx="8" fill={`url(#${bgId})`} stroke="none" />
-            <g transform="translate(16,16)">
-              <g className={styles.luminousSpinSlow}>
+            <g transform="translate(12,12)">
+              <g transform="rotate(-32)">
                 <path
-                  d="M -0.5 -2 C 3.8 -7.8 11 -5.6 10.6 1.2 C 10.2 6.2 6.2 9.4 1.5 10.4"
+                  d="M -10.2 -0.6 A 10.2 4.8 0 0 1 8.4 -2.7"
+                  fill="none"
+                  stroke={`url(#${armId})`}
+                  strokeWidth="2.1"
+                  strokeLinecap="round"
+                  opacity="0.76"
+                />
+                <path
+                  d="M 10.2 0.6 A 10.2 4.8 0 0 1 -8.4 2.7"
                   fill="none"
                   stroke={`url(#${armId})`}
                   strokeWidth="2.1"
                   strokeLinecap="round"
                 />
+              </g>
+              <g className={styles.orbitalPulse}>
                 <path
-                  d="M 0.5 2 C -3.8 7.8 -11 5.6 -10.6 -1.2 C -10.2 -6.2 -6.2 -9.4 -1.5 -10.4"
-                  fill="none"
-                  stroke={`url(#${armId})`}
-                  strokeWidth="2.1"
-                  strokeLinecap="round"
-                  opacity="0.88"
+                  d="M 0 -6.4 C 0.85 -1.6 1.6 -0.85 6.4 0 C 1.6 0.85 0.85 1.6 0 6.4 C -0.85 1.6 -1.6 0.85 -6.4 0 C -1.6 -0.85 -0.85 -1.6 0 -6.4 Z"
+                  fill={size === 'lg' ? '#ffffff' : `url(#${starId})`}
+                  stroke="none"
                 />
               </g>
-              <path
-                d="M 0 -5.2 Q 0.7 -0.7 5.2 0 Q 0.7 0.7 0 5.2 Q -0.7 0.7 -5.2 0 Q -0.7 -0.7 0 -5.2 Z"
-                fill="#ffffff"
-                stroke="none"
-              />
-              <g transform="translate(8.8, -7.8)">
-                <circle r="1.2" fill="#93c5fd" stroke="none" className={styles.luminousTwinkleA} />
-              </g>
-              <g transform="translate(-8.6, 8.2)">
-                <circle r="1.1" fill="#5eead4" stroke="none" className={styles.luminousTwinkleB} />
+              <g transform="translate(7.4, -6.6)">
+                <circle
+                  r="1.5"
+                  fill="#5eead4"
+                  stroke="none"
+                  className={styles.luminousTwinkleA}
+                />
               </g>
             </g>
           </>
         ) : (
-          <g transform="translate(16,16)">
-            <g transform="rotate(-28)">
-              <ellipse
-                cx="0"
-                cy="0"
-                rx="12"
-                ry="4.8"
+          <g transform="translate(12,12)">
+            <g transform="rotate(-32)">
+              <path
+                d="M -10.2 -0.6 A 10.2 4.8 0 0 1 8.4 -2.7"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.45"
-                opacity="0.88"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                className={styles.brandOrbitBack}
               />
               <path
-                d="M -8.6 0.6 C -6.8 -3.4 2.4 -4.6 8.2 -1.2"
+                d="M 10.2 0.6 A 10.2 4.8 0 0 1 -8.4 2.7"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.25"
+                strokeWidth="2.1"
                 strokeLinecap="round"
-                opacity="0.45"
-              />
-              <path
-                d="M 8.6 -0.6 C 6.8 3.4 -2.4 4.6 -8.2 1.2"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.25"
-                strokeLinecap="round"
-                opacity="0.45"
-              />
-              <ellipse
-                cx="0"
-                cy="0"
-                rx="12"
-                ry="4.8"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeDasharray="9 51"
-                className={styles.orbitalArcFlow}
+                className={styles.brandOrbitFront}
               />
             </g>
             <g className={styles.orbitalPulse}>
               <path
-                d="M 0 -6.4 Q 1 -1 6.4 0 Q 1 1 0 6.4 Q -1 1 -6.4 0 Q -1 -1 0 -6.4 Z"
+                d="M 0 -6.4 C 0.85 -1.6 1.6 -0.85 6.4 0 C 1.6 0.85 0.85 1.6 0 6.4 C -0.85 1.6 -1.6 0.85 -6.4 0 C -1.6 -0.85 -0.85 -1.6 0 -6.4 Z"
                 fill="currentColor"
                 stroke="none"
               />
             </g>
             <circle
-              cx="8.6"
-              cy="-8.6"
-              r="1.3"
+              cx="7.4"
+              cy="-6.6"
+              r="1.5"
               fill="currentColor"
               stroke="none"
               className={styles.orbitalTwinkleA}
             />
-            <circle
-              cx="-9.2"
-              cy="8.4"
-              r="1.15"
-              fill="currentColor"
-              stroke="none"
-              className={styles.orbitalTwinkleB}
-            />
-            <circle cx="-8.2" cy="-7.4" r="0.85" fill="currentColor" stroke="none" opacity="0.55" />
           </g>
         )}
       </svg>

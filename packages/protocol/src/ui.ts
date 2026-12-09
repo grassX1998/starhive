@@ -56,9 +56,15 @@ export {
   uiTaskCreateBodySchema,
   uiTaskDeliveryUpdateBodySchema,
   uiTaskFailedCheckLogBodySchema,
+  uiTaskMergeLocalBodySchema,
+  uiTaskNonGitDiffBodySchema,
   uiTaskRefreshRemoteBodySchema,
   uiTaskRemoteStatusBodySchema,
+  uiTaskRollbackBodySchema,
   uiTaskSetupProgressBodySchema,
+  uiProjectGitInitBodySchema,
+  uiProjectInspectBodySchema,
+  uiTaskApplyCopyBodySchema,
 } from './ops/ui/tasksScm.js'
 export {
   uiChatAnswerBodySchema,

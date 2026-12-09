@@ -106,6 +106,8 @@ export function buildArgs(options: EngineStartOptions, runtime: EngineRuntime): 
   if (runtime.model !== undefined) args.push('--model', runtime.model)
   if (
     runtime.env.STARHIVE_TASK_MODE === '1' &&
+    runtime.env.STARHIVE_TASK_DELIVERY_MODE !== 'none' &&
+    runtime.env.STARHIVE_TASK_DELIVERY_MODE !== 'local-merge' &&
     runtime.taskDeliveryBrief !== undefined &&
     runtime.taskDeliveryBrief.length > 0
   ) {

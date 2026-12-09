@@ -394,7 +394,7 @@ export function SidebarTaskQueue({
                 className="linkbtn tq-empty-link"
                 onClick={onSwitchToDevices}
               >
-                前往设备列表新建任务
+                前往 Host 列表选择设备
               </button>
             ) : null}
           </div>

@@ -13,7 +13,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { parseArgs, USAGE, type LauncherOptions } from './cli'
-import { killGroup, sleep } from './processControl'
+import { killGroup, openChildStdio, sleep } from './processControl'
 import { runRollbackHook } from './rollbackHook'
 import {
   allocateGen,
@@ -305,6 +305,9 @@ export class Launcher {
       STARHIVE_ROOT: this.root,
       STARHIVE_LAUNCH_GEN: String(gen),
     }
+    const childStdio = openChildStdio(this.root, error => {
+      this.log('child_log_open_failed', { error: String(error) })
+    })
     let child: ChildProcess
     try {
       child = spawn(process.execPath, [entry, ...this.options.childArgs], {
@@ -312,10 +315,12 @@ export class Launcher {
         env,
         detached: true,
         windowsHide: true,
-        stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+        stdio: childStdio.stdio,
       })
     } catch (error) {
       this.halt(`spawn_failed: ${String(error)}`, txn)
+    } finally {
+      childStdio.close()
     }
     const pid = child.pid ?? -1
     const state: ChildState = {

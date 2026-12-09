@@ -8,6 +8,7 @@ import type { SessionInfo, SessionKind } from '@starhive/protocol'
 
 import { resolveWindowsDefaultShell } from '../sessionBackend.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
+import { restrictFileToCurrentUser } from '../shared/winAcl.js'
 
 export const PTY_HOST_RING_BYTES = 256 * 1024
 export const PTY_HOST_MAX_SESSIONS = 128
@@ -77,6 +78,7 @@ interface HostedSession {
   pty: PtyProcessLike
   ring: Buffer
   subscribers: Set<Socket>
+  disposables: { dispose(): void }[]
   internal: boolean
   exited: boolean
 }
@@ -281,6 +283,7 @@ export class WindowsPtyHostServer {
             { endpoint: this.endpoint, token: this.authToken },
             0o600,
           )
+          restrictFileToCurrentUser(this.endpointFile, { platform: this.platform })
           this.wroteEndpointFile = true
         }
         this.server = server
@@ -297,6 +300,7 @@ export class WindowsPtyHostServer {
         } catch {
           // ignore
         }
+        this.disposeSessionResources(s)
       }
       this.sessions.clear()
     }
@@ -407,6 +411,20 @@ export class WindowsPtyHostServer {
     }
   }
 
+  private disposeSessionResources(entry: HostedSession): void {
+    for (const d of entry.disposables) {
+      try {
+        d.dispose()
+      } catch {
+        // ignore
+      }
+    }
+    entry.disposables.length = 0
+    entry.ring = Buffer.alloc(0)
+    entry.subscribers.clear()
+    entry.info.attachedClients = 0
+  }
+
   private broadcastExit(entry: HostedSession, name: string, exitCode: number): void {
     if (entry.exited) return
     entry.exited = true
@@ -414,8 +432,7 @@ export class WindowsPtyHostServer {
     for (const sub of [...entry.subscribers]) {
       sendLine(sub, { type: 'exit', name, exitCode }, this.maxSubscriberBacklogBytes)
     }
-    entry.subscribers.clear()
-    entry.info.attachedClients = 0
+    this.disposeSessionResources(entry)
   }
 
   private handleAction(
@@ -507,12 +524,14 @@ export class WindowsPtyHostServer {
           pty,
           ring: Buffer.alloc(0),
           subscribers: new Set(),
+          disposables: [],
           internal,
           exited: false,
         }
         this.sessions.set(name, entry)
 
-        pty.onData(data => {
+        const dataSub = pty.onData(data => {
+          if (entry.exited) return
           const buf = Buffer.from(data, 'utf8')
           entry.ring = appendRing(entry.ring, buf, this.ringLimit)
           const b64 = buf.toString('base64')
@@ -528,9 +547,11 @@ export class WindowsPtyHostServer {
             }
           }
         })
-        pty.onExit(({ exitCode }) => {
+        const exitSub = pty.onExit(({ exitCode }) => {
           this.broadcastExit(entry, name, exitCode)
         })
+        if (dataSub !== undefined) entry.disposables.push(dataSub)
+        if (exitSub !== undefined) entry.disposables.push(exitSub)
         return { session: info }
       }
       case 'kill': {

@@ -50,8 +50,6 @@ export function useWorkspaceViewModel({
   projectChatsByKey,
   chatsByDevice,
   loadedChatDevices,
-  projectOpen,
-  sidebarTab = 'devices',
   taskQueueScope = 'tasks',
   terminalRuntime,
 }: UseWorkspaceViewModelParams) {
@@ -148,51 +146,28 @@ export function useWorkspaceViewModel({
   }, [ws.active, ws.workspaces])
 
   const sessionEntries = useMemo<SessionHotkeyEntry[]>(() => {
-    if (sidebarTab === 'tasks') {
-      const queue = selectSidebarTaskQueue({
-        groups: groupsCache,
-        ...(projectChatsByKey === undefined ? {} : { projectChats: projectChatsByKey }),
-        ...(chatsByDevice === undefined ? {} : { deviceChats: chatsByDevice }),
-        ...(loadedChatDevices === undefined ? {} : { loadedChatDevices }),
-        scope: taskQueueScope,
-        activeChatKey,
-      })
-      return queue.items
-        .filter(item => !item.offline)
-        .map(item => ({
-          hotkeyId: item.hotkeyId,
-          projectKey: item.projectKey,
-          chatId: item.chat.chatId,
-        }))
-    }
-    const groups = groupsCache.filter(
-      group => group.device.status === 'online' && state.expanded[group.device.deviceId] === true,
-    )
-    const entries: SessionHotkeyEntry[] = []
-    for (const group of groups) {
-      for (const item of group.groups) {
-        if (projectOpen !== undefined && projectOpen[item.key] !== true) continue
-        const chats = projectChatsByKey?.[item.key] ?? []
-        for (const chat of chats) {
-          entries.push({
-            hotkeyId: hotkeyIdForChat(item.key, chat.chatId),
-            projectKey: item.key,
-            chatId: chat.chatId,
-          })
-        }
-      }
-    }
-    return entries
+    const queue = selectSidebarTaskQueue({
+      groups: groupsCache,
+      ...(projectChatsByKey === undefined ? {} : { projectChats: projectChatsByKey }),
+      ...(chatsByDevice === undefined ? {} : { deviceChats: chatsByDevice }),
+      ...(loadedChatDevices === undefined ? {} : { loadedChatDevices }),
+      scope: taskQueueScope,
+      activeChatKey,
+    })
+    return queue.items
+      .filter(item => !item.offline)
+      .map(item => ({
+        hotkeyId: item.hotkeyId,
+        projectKey: item.projectKey,
+        chatId: item.chat.chatId,
+      }))
   }, [
     activeChatKey,
     chatsByDevice,
     groupsCache,
     loadedChatDevices,
     projectChatsByKey,
-    projectOpen,
     seenVersion,
-    sidebarTab,
-    state.expanded,
     taskQueueScope,
   ])
 

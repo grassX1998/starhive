@@ -12,6 +12,10 @@ import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
 
 const WORKFLOW_EXT_RE = /\.ya?ml$/i
+const PINNED_ACTION_RE = /^[^/\s]+\/[^@\s]+@[0-9a-f]{40}$/
+const SIGNING_ENV_KEY_RE =
+  /^(?:STARHIVE_RELEASE_SIGNING_KEY|CSC_LINK|CSC_KEY_PASSWORD|WIN_CSC_LINK|WIN_CSC_KEY_PASSWORD|APPLE_APP_SPECIFIC_PASSWORD|ANDROID_KEYSTORE_BASE64|ANDROID_KEYSTORE_PASSWORD|ANDROID_KEY_PASSWORD)$/
+const PNPM_BUILD_CMD_RE = /(?:^|\s)pnpm\s+(?:--filter\s+\S+\s+)?build(?::\S+)?(?:\s|$)/m
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -98,6 +102,26 @@ export function validateWorkflowContent(relPath, text) {
           const hasStepUses = typeof step.uses === 'string' && step.uses.trim().length > 0
           if (!hasStepRun && !hasStepUses) {
             errors.push(`${relPath}: job "${jobId}" step #${idx + 1} must define "run" or "uses"`)
+          }
+          if (hasStepUses) {
+            const usesRef = step.uses.trim()
+            if (
+              !usesRef.startsWith('./') &&
+              !usesRef.startsWith('docker://') &&
+              !PINNED_ACTION_RE.test(usesRef)
+            ) {
+              errors.push(
+                `${relPath}: job "${jobId}" step #${idx + 1} action "${usesRef}" must be pinned to a full 40-char commit SHA`,
+              )
+            }
+          }
+          if (hasStepRun && isPlainObject(step.env)) {
+            const signingKeys = Object.keys(step.env).filter(k => SIGNING_ENV_KEY_RE.test(k))
+            if (signingKeys.length > 0 && PNPM_BUILD_CMD_RE.test(step.run)) {
+              errors.push(
+                `${relPath}: job "${jobId}" step #${idx + 1} mixes pnpm build with signing secret(s) (${signingKeys.join(', ')}); isolate build into an earlier secret-free step`,
+              )
+            }
           }
         })
       }

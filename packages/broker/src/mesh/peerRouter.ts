@@ -32,20 +32,34 @@ import type { DeviceRuntime, PeerSession } from './peerSession.js'
 
 const DEFAULT_LOCAL_REQUEST_TIMEOUT_MS = 10_000
 
-function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_REQUEST_TIMEOUT_MS): number {
+export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_REQUEST_TIMEOUT_MS): number {
   if (base < 5_000) return base
   switch (op) {
     case 'task.create':
+    case 'hostAgent.compress':
     case 'hostAgent.proposals.approve':
     case 'hostAgent.cron.runNow':
+    case 'hostAgent.remote.taskCreate':
+    case 'hostAgent.remote.delegate':
       return Math.max(base, 180_000)
     case 'task.archive':
+    case 'task.mergeLocal':
+    case 'task.applyCopy':
+    case 'task.rollback':
     case 'subtask.archive':
+    case 'hostAgent.remote.taskArchive':
     case 'git.worktreeRemove':
     case 'git.worktreeCreate':
     case 'git.fetch':
     case 'git.push':
       return Math.max(base, 65_000)
+    case 'hostAgent.list':
+    case 'hostAgent.get':
+    case 'hostAgent.subscribe':
+    case 'hostAgent.remote.board':
+    case 'project.inspect':
+    case 'project.gitInit':
+    case 'task.nonGitDiff':
     case 'git.mergeCheck':
     case 'git.status':
     case 'git.diffBranch':
@@ -67,6 +81,7 @@ export interface MeshPeerRouterOptions {
     currentVersion: string,
     summary?: DeviceSummary,
   ) => UpdateAvailable | undefined
+  getDeviceCustomName?: (deviceId: string) => string | undefined
 }
 
 /**
@@ -85,6 +100,7 @@ export class MeshPeerRouter implements PeerRouter {
     currentVersion: string,
     summary?: DeviceSummary,
   ) => UpdateAvailable | undefined
+  private readonly getDeviceCustomName?: (deviceId: string) => string | undefined
   private readonly localSession: PeerSession
   private readonly localGen = 1
   private readonly activeExecs = new Map<string, Set<string>>()
@@ -97,9 +113,11 @@ export class MeshPeerRouter implements PeerRouter {
     this.pool = options.pool
     this.callbacks = options.callbacks
     this.getUpdateAvailable = options.getUpdateAvailable
+    this.getDeviceCustomName = options.getDeviceCustomName
 
     this.localSession = this.runtime.createSession({
       peerDeviceId: this.selfDeviceId,
+      isLocal: true,
       negotiated: BROKER_FEATURES,
       sink: {
         sendEvent: <Op extends BrokerEvtOp>(op: Op, body: BrokerEvtBody<Op>): boolean => {
@@ -154,13 +172,22 @@ export class MeshPeerRouter implements PeerRouter {
   }
 
   enrichSummary(summary: DeviceSummary): DeviceSummary {
-    const updateAvailable = this.getUpdateAvailable?.(summary.deviceId, summary.version, summary)
+    const customName = this.getDeviceCustomName?.(summary.deviceId)
+    const namedSummary =
+      customName !== undefined && customName !== summary.hostname
+        ? { ...summary, hostname: customName }
+        : summary
+    const updateAvailable = this.getUpdateAvailable?.(
+      namedSummary.deviceId,
+      namedSummary.version,
+      namedSummary,
+    )
     if (updateAvailable === undefined) {
-      if (summary.updateAvailable === undefined) return summary
-      const { updateAvailable: _ignored, ...rest } = summary
+      if (namedSummary.updateAvailable === undefined) return namedSummary
+      const { updateAvailable: _ignored, ...rest } = namedSummary
       return rest
     }
-    return { ...summary, updateAvailable }
+    return { ...namedSummary, updateAvailable }
   }
 
   getSummary(deviceId: string): DeviceSummary | undefined {

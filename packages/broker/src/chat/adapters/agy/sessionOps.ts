@@ -1,8 +1,9 @@
-import type {
-  ChatCatalogCommand,
-  ChatCatalogModel,
-  ChatMode,
-  ChatToolDetail,
+import {
+  DEFAULT_AGY_MODEL,
+  type ChatCatalogCommand,
+  type ChatCatalogModel,
+  type ChatMode,
+  type ChatToolDetail,
 } from '@starhive/protocol'
 
 import type {
@@ -37,6 +38,7 @@ import {
   resolveAgyTurnOutcome,
   usageFromResult,
 } from './protocol.js'
+import { formatAgyRetryNotice, requestAgyWithRetry } from './retry.js'
 import type { AgyToolTracker } from './tools.js'
 
 export interface AgySessionOpsHost {
@@ -70,6 +72,8 @@ export interface AgySessionOpsHost {
 
   request(method: string, params: unknown, timeoutMs?: number): Promise<unknown>
   getSessionInitTimeoutMs?(): number
+  /** 测试注入：bridge 层细粒度重试退避（缺省 1s → 3s）。 */
+  getRetryDelaysMs?(): readonly number[] | undefined
   startTurn(payload: SendPayload): Promise<void>
   steerActiveTurn(payload: SendPayload): Promise<void>
   drainNextQueued(): Promise<void>
@@ -108,6 +112,7 @@ export async function initializeAgySession(
   const sessionInitTimeoutMs = host.getSessionInitTimeoutMs?.() ?? SESSION_INIT_TIMEOUT_MS
   let result: unknown
   let sessionId: string | undefined
+  let isNewSession = false
   if (options.resumeId !== undefined) {
     try {
       result = await host.request(
@@ -153,6 +158,7 @@ export async function initializeAgySession(
       throw new Error('agy session/new response missing sessionId')
     }
     sessionId = record.sessionId
+    isNewSession = true
   }
   host.setSessionId(sessionId)
   host.tools.seedExistingSubagents(sessionId)
@@ -179,22 +185,73 @@ export async function initializeAgySession(
       },
     )
   }
-  const model = options.model
-  if (model !== undefined && model !== host.getCurrentModel()) {
+  const targetModel =
+    options.model !== undefined
+      ? options.model
+      : isNewSession && parsedModels.models.some(entry => entry.id === DEFAULT_AGY_MODEL)
+        ? DEFAULT_AGY_MODEL
+        : undefined
+  if (targetModel !== undefined && targetModel !== host.getCurrentModel()) {
     try {
-      await host.request('session/set_model', { sessionId, modelId: model })
-      host.updateCurrentModel(model, false)
+      await setAgyModelWithRetry(host, targetModel)
+      host.updateCurrentModel(targetModel, false)
     } catch (error) {
       host.emitEvent({
         type: 'notice',
         level: 'warn',
         code: 'agy_model_restore_failed',
-        message: host.redact(`恢复模型 ${model} 失败：${(error as Error).message}`).slice(0, 2000),
+        message: host.redact(`恢复模型 ${targetModel} 失败：${(error as Error).message}`).slice(0, 2000),
       })
     }
   }
   host.setReady(true)
   host.emitEvent({ type: 'catalog', catalog: host.catalogSnapshot() })
+}
+
+/**
+ * 以有界退避调用 `session/set_model`：仅对 Unknown model ID / HTTP 400 抖动与瞬时错误重试（最多 2 次），
+ * 适配器关闭、引擎退出或 `isCurrent()` 返回 false（被更新的模型切换取代）时立即停止重试。
+ */
+export async function setAgyModelWithRetry(
+  host: AgySessionOpsHost,
+  model: string,
+  isCurrent: () => boolean = () => true,
+): Promise<void> {
+  const delaysMs = host.getRetryDelaysMs?.()
+  await requestAgyWithRetry({
+    method: 'session/set_model',
+    params: { sessionId: host.getSessionId(), modelId: model },
+    request: (method, params) => host.request(method, params),
+    ...(delaysMs !== undefined ? { delaysMs } : {}),
+    shouldContinue: () => !host.isClosed() && !host.isExitEmitted() && isCurrent(),
+    onRetry: info => {
+      host.emitEvent({
+        type: 'notice',
+        level: 'info',
+        code: 'agy_set_model_retry',
+        message: host.redact(formatAgyRetryNotice(`切换模型 ${model} `, info)).slice(0, 2000),
+      })
+    },
+  })
+}
+
+/**
+ * 用户发起的模型切换：带有界重试；被更新的切换取代时抛出明确错误（而非静默成功），
+ * 防止上层把未生效的旧切换记录为 `model_changed`。
+ */
+export async function switchAgyModel(
+  host: AgySessionOpsHost,
+  model: string,
+  isCurrent: () => boolean,
+): Promise<void> {
+  try {
+    await setAgyModelWithRetry(host, model, isCurrent)
+  } catch (error) {
+    if (!isCurrent()) throw new Error(`agy 模型切换 ${model} 已被更新的切换取代`)
+    throw error
+  }
+  if (!isCurrent()) throw new Error(`agy 模型切换 ${model} 已被更新的切换取代`)
+  host.updateCurrentModel(model)
 }
 
 /** 处理 agy 排队消息编辑（cancel / replace / steer）。 */

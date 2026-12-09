@@ -111,7 +111,19 @@ export function sendJson(
   res.end(req.method === 'HEAD' ? undefined : raw)
 }
 
-export function requireSameOrigin(req: IncomingMessage): void {
+export function safeParseRequestUrl(rawUrl: string | undefined): URL | undefined {
+  const raw = rawUrl ?? '/'
+  if (!raw.startsWith('/')) return undefined
+  try {
+    const parsed = new URL(raw, 'http://localhost')
+    if (parsed.origin !== 'http://localhost') return undefined
+    return parsed
+  } catch {
+    return undefined
+  }
+}
+
+export function requireSameOrigin(req: IncomingMessage, isTls?: boolean): void {
   const origin = req.headers.origin
   const host = req.headers.host
   if (!origin || !host) {
@@ -123,14 +135,22 @@ export function requireSameOrigin(req: IncomingMessage): void {
   } catch {
     throw new WebHttpError(403, 'UNAUTHORIZED', 'invalid origin header')
   }
+  if (isTls !== undefined) {
+    const expectedProtocol = isTls ? 'https:' : 'http:'
+    if (parsed.protocol !== expectedProtocol) {
+      throw new WebHttpError(403, 'UNAUTHORIZED', 'origin protocol does not match server protocol')
+    }
+  } else if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new WebHttpError(403, 'UNAUTHORIZED', 'invalid origin protocol')
+  }
   if (parsed.host !== host) {
     throw new WebHttpError(403, 'UNAUTHORIZED', 'origin does not match host')
   }
 }
 
-export function sameOrigin(req: IncomingMessage): boolean {
+export function sameOrigin(req: IncomingMessage, isTls?: boolean): boolean {
   try {
-    requireSameOrigin(req)
+    requireSameOrigin(req, isTls)
     return true
   } catch {
     return false
@@ -147,36 +167,87 @@ export async function readJsonBody(
   req: IncomingMessage,
   maxBytes = DEFAULT_MAX_BODY_BYTES,
 ): Promise<unknown> {
+  const rawContentLength = headerValue(req, 'content-length')
+  if (rawContentLength !== undefined) {
+    const declared = Number(rawContentLength)
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      req.pause()
+      throw new WebHttpError(413, 'BAD_REQUEST', 'request body too large')
+    }
+  }
+
   return new Promise((resolveBody, rejectBody) => {
     const chunks: Buffer[] = []
     let size = 0
-    let tooLarge = false
-    req.on('data', (chunk: Buffer) => {
-      if (tooLarge) return
-      size += chunk.length
+    let settled = false
+
+    const cleanup = (): void => {
+      req.off('data', onData)
+      req.off('end', onEnd)
+      req.off('error', onError)
+      req.off('aborted', onAborted)
+      req.off('close', onClose)
+    }
+
+    const succeed = (value: unknown): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolveBody(value)
+    }
+
+    const fail = (error: unknown): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      rejectBody(error)
+    }
+
+    const onData = (chunk: Buffer | string): void => {
+      if (settled) return
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+      size += buf.byteLength
       if (size > maxBytes) {
-        tooLarge = true
         chunks.length = 0
+        req.pause()
+        fail(new WebHttpError(413, 'BAD_REQUEST', 'request body too large'))
         return
       }
-      chunks.push(chunk)
-    })
-    req.on('end', () => {
-      if (tooLarge) {
-        rejectBody(new WebHttpError(413, 'BAD_REQUEST', 'request body too large'))
-        return
-      }
+      chunks.push(buf)
+    }
+
+    const onEnd = (): void => {
       if (size === 0) {
-        resolveBody(undefined)
+        succeed(undefined)
         return
       }
       try {
-        resolveBody(JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown)
+        succeed(JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown)
       } catch {
-        rejectBody(new WebHttpError(400, 'BAD_REQUEST', 'request body is not valid JSON'))
+        fail(new WebHttpError(400, 'BAD_REQUEST', 'request body is not valid JSON'))
       }
-    })
-    req.on('error', rejectBody)
+    }
+
+    const onError = (error: Error): void => {
+      fail(error)
+    }
+
+    const onAborted = (): void => {
+      chunks.length = 0
+      fail(new WebHttpError(400, 'BAD_REQUEST', 'request aborted'))
+    }
+
+    const onClose = (): void => {
+      if (settled) return
+      chunks.length = 0
+      fail(new WebHttpError(400, 'BAD_REQUEST', 'request closed early'))
+    }
+
+    req.on('data', onData)
+    req.on('end', onEnd)
+    req.on('error', onError)
+    req.on('aborted', onAborted)
+    req.on('close', onClose)
   })
 }
 
