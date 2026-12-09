@@ -167,3 +167,10 @@ export function cancelDeviceWorkspaceWarmup(brokerRoot: string): void {
     warmupTimers.delete(key)
   }
 }
+
+/** 等待已在执行中的设备级隐藏工作区预热完成（避免 stop 后目录清理与后台 git init 竞态）。 */
+export async function waitForDeviceWorkspaceWarmup(brokerRoot: string): Promise<void> {
+  cancelDeviceWorkspaceWarmup(brokerRoot)
+  const pending = inFlightInits.get(deviceWorkspacePathFor(brokerRoot))
+  if (pending !== undefined) await pending.catch(() => undefined)
+}

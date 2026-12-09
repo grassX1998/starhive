@@ -85,6 +85,8 @@ export interface AgyAdapterOptions {
   sessionInitTimeoutMs?: number
   /** 测试注入：bridge 层 `session/set_model` 重试退避（默认 1s → 3s）。 */
   retryDelaysMs?: readonly number[]
+  /** 测试注入：单轮中途上游瞬时错误自动续跑退避（默认 2s → 5s）。 */
+  turnRetryDelaysMs?: readonly number[]
 }
 
 class AgyEngineAdapter implements EngineAdapter {
@@ -208,9 +210,7 @@ class AgyEngineAdapter implements EngineAdapter {
     }
   }
 
-  events(): AsyncIterable<AdapterEvent> {
-    return this.queue.iterator()
-  }
+  events(): AsyncIterable<AdapterEvent> { return this.queue.iterator() }
 
   async send(payload: SendPayload): Promise<void> {
     if (this.closed) throw new Error('agy adapter is closed')
@@ -263,9 +263,7 @@ class AgyEngineAdapter implements EngineAdapter {
     this.cancelActiveTurn()
   }
 
-  async queueEdit(req: QueueEditRequest): Promise<void> {
-    return editAgyQueue(this.sessionOpsHost(), req)
-  }
+  async queueEdit(req: QueueEditRequest): Promise<void> { return editAgyQueue(this.sessionOpsHost(), req) }
 
   async setMode(mode: ChatMode): Promise<void> {
     if (!isAgyMode(mode)) throw new Error(`mode ${mode} is not supported by agy`)
@@ -286,17 +284,11 @@ class AgyEngineAdapter implements EngineAdapter {
     await switchAgyModel(this.sessionOpsHost(), req.model, () => gen === this.setModelGen)
   }
 
-  async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
-    return this.interactions.answer(nativeRef, decision)
-  }
+  async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> { return this.interactions.answer(nativeRef, decision) }
 
-  async catalog(): Promise<AdapterCatalog> {
-    return this.catalogSnapshot()
-  }
+  async catalog(): Promise<AdapterCatalog> { return this.catalogSnapshot() }
 
-  async compact(): Promise<void> {
-    await this.send({ text: '', command: { name: 'compact' } })
-  }
+  async compact(): Promise<void> { await this.send({ text: '', command: { name: 'compact' } }) }
 
   async mcp(req: {
     op: 'status' | 'toggle' | 'reconnect'
@@ -320,6 +312,7 @@ class AgyEngineAdapter implements EngineAdapter {
     if (this.closePromise !== null) return this.closePromise
     this.closed = true
     this.closing = true
+    this.active?.retryAbort?.abort()
     this.abortCleanup?.()
     this.abortCleanup = null
     const child = this.child
@@ -339,6 +332,12 @@ class AgyEngineAdapter implements EngineAdapter {
   private cancelActiveTurn(): void {
     if (this.sessionId === undefined || this.active === null) return
     this.interactions.cancelPermissions()
+    if (this.active.retryAbort !== undefined) {
+      this.active.retryAbort.abort()
+      delete this.active.retryAbort
+      this.finishTurn(this.active, this.active.promptGen, { stopReason: 'cancelled' }, undefined)
+      return
+    }
     if (!this.rpc.writeLine({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.sessionId } })) {
       throw new Error('agy session/cancel 写入失败')
     }
@@ -355,7 +354,7 @@ class AgyEngineAdapter implements EngineAdapter {
 
     const turnId = `turn-${++this.turnCounter}`
     const promptGen = 1
-    const turn: ActiveTurn = { turnId, text: '', promptGen }
+    const turn: ActiveTurn = { turnId, text: '', promptGen, autoRetryCount: 0 }
     this.active = turn
     let finished: Promise<unknown>
     try {
@@ -368,6 +367,19 @@ class AgyEngineAdapter implements EngineAdapter {
       this.queue.push({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
     }
     this.queue.push({ type: 'turn_started', turnId })
+    finished.then(
+      result => this.finishTurn(turn, promptGen, result, undefined),
+      (error: Error) => this.finishTurn(turn, promptGen, undefined, error),
+    )
+  }
+
+  private async continueActiveTurn(turn: ActiveTurn, promptGen: number, text: string): Promise<void> {
+    if (this.closed || this.exitEmitted || this.sessionId === undefined) throw new Error('agy adapter is closed')
+    if (this.active !== turn || turn.promptGen !== promptGen) return
+    const { result: finished } = await this.requestDelivered('session/prompt', {
+      sessionId: this.sessionId,
+      prompt: [{ type: 'text', text }],
+    })
     finished.then(
       result => this.finishTurn(turn, promptGen, result, undefined),
       (error: Error) => this.finishTurn(turn, promptGen, undefined, error),
@@ -387,6 +399,10 @@ class AgyEngineAdapter implements EngineAdapter {
     }
 
     const turn = this.active
+    if (turn.retryAbort !== undefined) {
+      turn.retryAbort.abort()
+      delete turn.retryAbort
+    }
     const prevGen = turn.promptGen
     const nextGen = prevGen + 1
     const steerWindow: NonNullable<ActiveTurn['steerWindow']> = { prevGen }
@@ -436,9 +452,7 @@ class AgyEngineAdapter implements EngineAdapter {
     }
   }
 
-  private emitQueue(): void {
-    this.queue.push({ type: 'queue', items: this.pendingQueue.toProtocolItems() })
-  }
+  private emitQueue(): void { this.queue.push({ type: 'queue', items: this.pendingQueue.toProtocolItems() }) }
 
   private async drainNextQueued(): Promise<void> {
     if (this.closed || this.exitEmitted || this.active !== null) return
@@ -464,9 +478,7 @@ class AgyEngineAdapter implements EngineAdapter {
     this.emitQueue()
   }
 
-  private initializeSession(options: EngineStartOptions): Promise<void> {
-    return initializeAgySession(this.sessionOpsHost(), options)
-  }
+  private initializeSession(options: EngineStartOptions): Promise<void> { return initializeAgySession(this.sessionOpsHost(), options) }
 
   private catalogSnapshot(): AdapterCatalog {
     return {
@@ -516,6 +528,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private emitExit(code: number | null): void {
     if (this.exitEmitted) return
     this.exitEmitted = true
+    this.active?.retryAbort?.abort()
     this.rpc.markClosed()
     this.rpc.rejectAll(new Error('agy engine exited'))
     this.interactions.clear()
@@ -541,9 +554,7 @@ class AgyEngineAdapter implements EngineAdapter {
     this.queue.close()
   }
 
-  private handleNotification(method: string, params: unknown): void {
-    handleAgyNotification(this.sessionOpsHost(), method, params)
-  }
+  private handleNotification(method: string, params: unknown): void { handleAgyNotification(this.sessionOpsHost(), method, params) }
 
   private sessionOpsHost(): AgySessionOpsHost {
     return {
@@ -551,50 +562,34 @@ class AgyEngineAdapter implements EngineAdapter {
       interactions: this.interactions,
       pendingQueue: this.pendingQueue,
       getSessionId: () => this.sessionId,
-      setSessionId: sessionId => {
-        this.sessionId = sessionId
-      },
+      setSessionId: sessionId => { this.sessionId = sessionId },
       getMode: () => this.mode,
-      setModeValue: mode => {
-        this.mode = mode
-      },
+      setModeValue: mode => { this.mode = mode },
       getEngineMode: () => this.engineMode,
-      setEngineMode: mode => {
-        this.engineMode = mode
-      },
+      setEngineMode: mode => { this.engineMode = mode },
       getModels: () => this.models,
-      setModels: models => {
-        this.models = models
-      },
+      setModels: models => { this.models = models },
       getCurrentModel: () => this.currentModel,
-      setCurrentModelValue: model => {
-        this.currentModel = model
-      },
+      setCurrentModelValue: model => { this.currentModel = model },
       updateCurrentModel: (model, publish) => this.updateCurrentModel(model, publish),
       getCommands: () => this.commands,
-      setCommands: commands => {
-        this.commands = commands
-      },
+      setCommands: commands => { this.commands = commands },
       isReady: () => this.ready,
-      setReady: ready => {
-        this.ready = ready
-      },
+      setReady: ready => { this.ready = ready },
       isClosed: () => this.closed,
       isExitEmitted: () => this.exitEmitted,
       getActiveTurn: () => this.active,
-      setActiveTurn: turn => {
-        this.active = turn
-      },
+      setActiveTurn: turn => { this.active = turn },
       getAutoDrainPaused: () => this.autoDrainPaused,
-      setAutoDrainPaused: paused => {
-        this.autoDrainPaused = paused
-      },
+      setAutoDrainPaused: paused => { this.autoDrainPaused = paused },
       getInterruptingForSend: () => this.interruptingForSend,
       setInterruptingForSend: value => { this.interruptingForSend = value },
       request: (method, params, timeoutMs) => this.request(method, params, timeoutMs),
       getSessionInitTimeoutMs: () => this.sessionInitTimeoutMs,
       getRetryDelaysMs: () => this.options.retryDelaysMs,
+      getTurnRetryDelaysMs: () => this.options.turnRetryDelaysMs,
       startTurn: payload => this.startTurn(payload),
+      continueActiveTurn: (turn, promptGen, text) => this.continueActiveTurn(turn, promptGen, text),
       steerActiveTurn: payload => this.steerActiveTurn(payload),
       drainNextQueued: () => this.drainNextQueued(),
       emitResultUsage: result => this.emitResultUsage(result),
@@ -632,9 +627,7 @@ class AgyEngineAdapter implements EngineAdapter {
     this.queue.push({ type: 'todo', items })
   }
 
-  private redact(text: string): string {
-    return redactSecrets(text, this.secretValues)
-  }
+  private redact(text: string): string { return redactSecrets(text, this.secretValues) }
 }
 
 export function createAgyAdapter(options?: AgyAdapterOptions): EngineAdapter {

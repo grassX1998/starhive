@@ -9,6 +9,34 @@ import {
 /** agy bridge 细粒度重试退避：最多 2 次（1s → 3s）。 */
 export const AGY_RETRY_DELAYS_MS: readonly number[] = [1_000, 3_000]
 
+/** agy 单轮中途上游瞬时错误自动续跑退避：最多 2 次（2s → 5s）。 */
+export const AGY_TURN_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000]
+
+/** 自动续跑发给 agy 同一会话的轻量提示词（上下文已保留已完成工具结果，不重放写操作）。 */
+export const AGY_AUTO_CONTINUE_PROMPT = '上一轮因上游瞬时错误中断，请从中断处继续未完成的工作。'
+
+/** 明确可安全在原 sessionId 自动续跑的上游瞬时传输错误告警（排除 auth/quota/永久错误）。 */
+const AGY_TRANSIENT_TURN_WARNING_PATTERNS: readonly RegExp[] = [
+  /^⚠\s*NOT_FOUND\s*\(code\s*404\)\s*:\s*Requested entity was not found\.?$/i,
+  /^⚠\s*There was a network issue connecting to the server\b/i,
+]
+
+/** 判定 agy 尾部 `⚠` 告警是否属于可安全自动续跑的上游瞬时传输错误。 */
+export function isAgyTransientTurnWarning(warning: string): boolean {
+  const trimmed = warning.trim()
+  return AGY_TRANSIENT_TURN_WARNING_PATTERNS.some(pattern => pattern.test(trimmed))
+}
+
+/** 将自动续跑信息格式化为面向用户的提示文本。 */
+export function formatAgyTurnRetryNotice(
+  warning: string,
+  info: { attempt: number; maxRetries: number; delayMs: number },
+): string {
+  const seconds = Math.round(info.delayMs / 100) / 10
+  const clean = warning.trim().replace(/^⚠\s*/, '').slice(0, 300)
+  return `检测到上游瞬时错误（${clean}），${seconds}s 后正在自动续跑 (${info.attempt}/${info.maxRetries})`
+}
+
 /** 引擎/通道已不可用或鉴权失败：重试不可能成功，必须立即失败。 */
 const AGY_FATAL_PATTERNS: readonly RegExp[] = [
   /engine is not running/i,
