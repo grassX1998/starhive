@@ -134,6 +134,9 @@ export class MeshUiHub {
       ...(authContext?.principal !== undefined ? { principal: authContext.principal } : {}),
       ...(authContext?.sessionKey !== undefined ? { sessionKey: authContext.sessionKey } : {}),
       ...(authContext?.verifyAuth !== undefined ? { verifyAuth: authContext.verifyAuth } : {}),
+      ...(authContext?.getWorkspaceInfo !== undefined
+        ? { getWorkspaceInfo: authContext.getWorkspaceInfo }
+        : {}),
     }
     this.connections.add(conn)
     this.onActivityChange?.(this.connections.size)
@@ -148,8 +151,14 @@ export class MeshUiHub {
         return
       }
       conn.alive = true
-      if (isBinary) this.terminals.handleBinary(conn, rawDataToBytes(data))
-      else this.handleText(conn, data.toString())
+      if (isBinary) {
+        if (conn.principal?.role === 'untrusted' || conn.getWorkspaceInfo?.()?.canWrite === false) {
+          return
+        }
+        this.terminals.handleBinary(conn, rawDataToBytes(data))
+      } else {
+        this.handleText(conn, data.toString())
+      }
     })
     ws.on('close', () => this.dropConnection(conn))
     ws.on('error', error => {

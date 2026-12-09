@@ -308,6 +308,7 @@ export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): P
     const engineProbeAuthMatch = /^\/api\/devices\/([^/]+)\/engines\/probe-auth$/.exec(pathname)
     if (engineProbeAuthMatch !== null) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      assertCanWriteEngine(principal, workspaceInfo, requireWorkspaceWrite, '探测引擎认证状态')
       const deviceId = decodeURIComponent(engineProbeAuthMatch[1] as string)
       const probed = await router.request(deviceId, 'engines.probeAuth', {})
       const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
@@ -326,6 +327,7 @@ export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): P
     )
     if (engineLoginStartMatch !== null) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      assertCanWriteEngine(principal, workspaceInfo, requireWorkspaceWrite, '启动引擎登录')
       const deviceId = decodeURIComponent(engineLoginStartMatch[1] as string)
       const engine = assertEngineName(decodeURIComponent(engineLoginStartMatch[2] as string))
       const body = parsePayload(deviceEngineLoginStartRequestSchema, (await readJsonBody(req)) ?? {})
@@ -342,6 +344,7 @@ export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): P
     )
     if (engineLoginSubmitMatch !== null) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      assertCanWriteEngine(principal, workspaceInfo, requireWorkspaceWrite, '提交引擎登录凭证')
       const deviceId = decodeURIComponent(engineLoginSubmitMatch[1] as string)
       const sessionId = decodeURIComponent(engineLoginSubmitMatch[2] as string)
       const body = parsePayload(
@@ -361,6 +364,7 @@ export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): P
     )
     if (engineLoginCancelMatch !== null) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      assertCanWriteEngine(principal, workspaceInfo, requireWorkspaceWrite, '取消引擎登录')
       const deviceId = decodeURIComponent(engineLoginCancelMatch[1] as string)
       const sessionId = decodeURIComponent(engineLoginCancelMatch[2] as string)
       await router.request(deviceId, 'engines.loginCancel', { sessionId })
@@ -371,6 +375,7 @@ export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): P
     const engineLoginPollMatch = /^\/api\/devices\/([^/]+)\/engines\/login\/([^/]+)$/.exec(pathname)
     if (engineLoginPollMatch !== null) {
       if (method !== 'GET') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+      assertCanWriteEngine(principal, workspaceInfo, requireWorkspaceWrite, '查看引擎登录状态')
       const deviceId = decodeURIComponent(engineLoginPollMatch[1] as string)
       const sessionId = decodeURIComponent(engineLoginPollMatch[2] as string)
       const polled = await router.request(deviceId, 'engines.loginPoll', { sessionId })

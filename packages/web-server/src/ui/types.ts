@@ -23,7 +23,7 @@ import {
   type UpdateRecord,
 } from '@starhive/protocol'
 
-import type { PeerRouter, WebLogger } from '../types.js'
+import type { PeerRouter, WebLogger, WorkspaceRuntimeInfo } from '../types.js'
 
 export const WS_OPEN = 1
 export const MAX_CHANNEL_ID = 0xffffffff
@@ -48,6 +48,7 @@ export interface UiConnectionAuthContext {
   principal: AuthPrincipal
   sessionKey?: string
   verifyAuth?: () => boolean
+  getWorkspaceInfo?: () => WorkspaceRuntimeInfo | undefined
 }
 
 export interface UiConnection {
@@ -65,6 +66,7 @@ export interface UiConnection {
   principal?: AuthPrincipal
   sessionKey?: string
   verifyAuth?: () => boolean
+  getWorkspaceInfo?: () => WorkspaceRuntimeInfo | undefined
 }
 
 export interface WatchEntry extends WatchedFile {
