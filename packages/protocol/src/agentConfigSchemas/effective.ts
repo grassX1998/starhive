@@ -14,6 +14,7 @@ import {
   engineUseMapSchema,
   hostAgentConfigSchema,
   instructionsObjectSchema,
+  isSkillSourceSubscribedOnDevice,
   mcpServerSchema,
   modelServiceSchema,
   opencodePluginConfigSchema,
@@ -36,6 +37,9 @@ import {
   type McpServer,
   type ModelService,
   type Skill,
+  type SkillEnvOverrideValue,
+  type SkillEnvValue,
+  type SkillRepoSource,
   type Subagent,
   type SystemEnginesConfig,
 } from './model.js'
@@ -80,7 +84,7 @@ export const effectiveAgentConfigSchema = effectiveAgentConfigObjectSchema
 export type EffectiveAgentConfig = z.infer<typeof effectiveAgentConfigSchema>
 
 const ITEM_FIELD_KEYS: Record<AgentConfigItemKind, readonly string[]> = {
-  skill: ['name', 'description', 'body', 'files', 'engines'],
+  skill: ['name', 'description', 'body', 'files', 'engines', 'env'],
   mcp: ['name', 'transport', 'startupTimeoutSec', 'toolTimeoutSec', 'engines'],
   agent: [
     'name',
@@ -91,6 +95,60 @@ const ITEM_FIELD_KEYS: Record<AgentConfigItemKind, readonly string[]> = {
     'tools',
     'engines',
   ],
+}
+
+/** 归一 Skill 自身声明的目标设备集（融合兼容字段 onlyDevice 与 v6 onlyDevices；空集表示不限制）。 */
+export function skillTargetDevices(
+  skill: Pick<Skill, 'onlyDevice' | 'onlyDevices'>,
+): string[] | undefined {
+  const set = new Set<string>()
+  if (skill.onlyDevice !== undefined) set.add(skill.onlyDevice)
+  if (skill.onlyDevices !== undefined) {
+    for (const id of skill.onlyDevices) set.add(id)
+  }
+  return set.size > 0 ? [...set] : undefined
+}
+
+/**
+ * 判断某 Skill 是否被指定设备订阅（不含单设备 off 覆写）：
+ * 1. 仓库托管 Skill 若所属仓库源设置了 `devices`（非 undefined）且不含该设备 → 未订阅；
+ * 2. Skill 自身 `onlyDevice` / `onlyDevices` 非空且不含该设备 → 未订阅。
+ */
+export function isSkillSubscribedOnDevice(
+  config: Pick<AgentConfig, 'skillSources'>,
+  skill: Pick<Skill, 'source' | 'onlyDevice' | 'onlyDevices'>,
+  deviceId: string,
+): boolean {
+  if (skill.source !== undefined) {
+    const source = config.skillSources?.find(item => item.id === skill.source!.sourceId)
+    if (source !== undefined && !isSkillSourceSubscribedOnDevice(source, deviceId)) {
+      return false
+    }
+  }
+  const targets = skillTargetDevices(skill)
+  if (targets !== undefined && !targets.includes(deviceId)) {
+    return false
+  }
+  return true
+}
+
+/** 按键级合并 Skill 全局 env 与单设备覆写 env（null 表示屏蔽继承键；无剩余键时返回 undefined）。 */
+export function mergeSkillEnv(
+  base: Record<string, SkillEnvValue> | undefined,
+  patch: Record<string, SkillEnvOverrideValue> | undefined,
+): Record<string, SkillEnvValue> | undefined {
+  if (patch === undefined) {
+    return base !== undefined && Object.keys(base).length > 0 ? base : undefined
+  }
+  const merged: Record<string, SkillEnvValue> = { ...(base ?? {}) }
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) {
+      delete merged[key]
+    } else {
+      merged[key] = value
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined
 }
 
 function mergeEngineModelMap(
@@ -128,6 +186,15 @@ function mergeItemFields<T extends Skill | McpServer | Subagent>(
     if (!allowed.includes(key)) continue
     if (key === 'engines') {
       copy.engines = mergeEngineUseMap((item as { engines: EngineUseMap }).engines, value)
+      continue
+    }
+    if (key === 'env' && kind === 'skill') {
+      const mergedEnv = mergeSkillEnv(
+        (item as Skill).env,
+        value as Record<string, SkillEnvOverrideValue> | undefined,
+      )
+      if (mergedEnv === undefined) delete copy.env
+      else copy.env = mergedEnv
       continue
     }
     if (key === 'modelByEngine' || key === 'defaultModels') {
@@ -170,10 +237,21 @@ function resolveItemList<T extends Skill | McpServer | Subagent>(
   items: readonly T[],
   deviceId: string,
   overrides: Record<string, DeviceOverride>,
+  skillSourceById?: ReadonlyMap<string, SkillRepoSource>,
 ): ResolvedItem<T>[] {
   const resolved: ResolvedItem<T>[] = []
   for (const item of items) {
-    if (item.onlyDevice !== undefined && item.onlyDevice !== deviceId) continue
+    if (kind === 'skill') {
+      const skill = item as Skill
+      if (skill.source !== undefined) {
+        const source = skillSourceById?.get(skill.source.sourceId)
+        if (source !== undefined && !isSkillSourceSubscribedOnDevice(source, deviceId)) continue
+      }
+      const targets = skillTargetDevices(skill)
+      if (targets !== undefined && !targets.includes(deviceId)) continue
+    } else if (item.onlyDevice !== undefined && item.onlyDevice !== deviceId) {
+      continue
+    }
     const override = overrides[`${kind}:${item.id}`]
     if (override?.mode === 'off') continue
     if (override?.mode === 'custom' && override.fields !== undefined) {
@@ -234,10 +312,10 @@ function resolveEffectiveItems<T extends Skill | McpServer | Subagent>(
     }
     if (!anyEnabled) continue
     const effective = { ...merged, engines: engines as EngineUseMap } as T
-    if (kind === 'agent') {
-      const agent = effective as Subagent
-      if (agent.modelByEngine !== undefined) {
-        // 保留 modelByEngine 供 broker 按引擎取值；model 仍是通用值。
+    if (kind === 'skill') {
+      const skill = effective as Skill
+      if (skill.env !== undefined && Object.keys(skill.env).length === 0) {
+        delete (effective as { env?: unknown }).env
       }
     }
     items.push(effective)
@@ -306,7 +384,8 @@ export function resolveAgentConfig(config: AgentConfig, deviceId: string): Effec
 
   const instructions = resolveInstructions(config, overrides.instructions)
 
-  const skills = resolveItemList('skill', config.skills, deviceId, overrides)
+  const skillSourceById = new Map((config.skillSources ?? []).map(source => [source.id, source]))
+  const skills = resolveItemList('skill', config.skills, deviceId, overrides, skillSourceById)
   const mcp = resolveItemList('mcp', config.mcp, deviceId, overrides)
   const agents = resolveItemList('agent', config.agents, deviceId, overrides)
   const systemEngines = resolveEffectiveSystemEngines(config, deviceId)

@@ -9,7 +9,9 @@ import androidx.core.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
@@ -74,6 +76,27 @@ class IdentityVault(private val context: Context) {
             if (fromHint != null) return fromHint
             return CryptoUtils.spkiPinFromPubKeyB64(signPubKey)
         }
+
+        /**
+         * Attempts StrongBox-backed key generation when requested, falling back to TEE on both
+         * `StrongBoxUnavailableException` and OEM `ProviderException` / Keymaster failures.
+         */
+        internal fun <T> generateWithStrongBoxFallback(
+            tryStrongBox: Boolean,
+            onBeforeFallback: () -> Unit = {},
+            generate: (strongBox: Boolean) -> T,
+        ): T {
+            if (!tryStrongBox) return generate(false)
+            return try {
+                generate(true)
+            } catch (_: StrongBoxUnavailableException) {
+                onBeforeFallback()
+                generate(false)
+            } catch (_: ProviderException) {
+                onBeforeFallback()
+                generate(false)
+            }
+        }
     }
 
     private val lock = Any()
@@ -86,9 +109,15 @@ class IdentityVault(private val context: Context) {
     fun getOrCreateIdentity(): DeviceIdentityRecord = synchronized(lock) {
         cachedIdentity?.let { return it }
         if (identityFile.exists()) {
-            val loaded = decryptIdentity(AtomicFile(identityFile).readFully())
-            cachedIdentity = loaded
-            return loaded
+            try {
+                val loaded = decryptIdentity(AtomicFile(identityFile).readFully())
+                cachedIdentity = loaded
+                return loaded
+            } catch (_: Exception) {
+                // Keystore key invalidated (OS upgrade / security reset) or corrupted identity.enc:
+                // self-heal by clearing broken keystore alias + stale files and rotating a fresh identity.
+                resetCorruptedKeystoreAndIdentity()
+            }
         }
         val sign = CryptoUtils.generateEd25519KeyPair()
         val box = CryptoUtils.generateX25519KeyPair()
@@ -364,9 +393,34 @@ class IdentityVault(private val context: Context) {
         }
     }
 
+    private fun deleteMasterKeyQuietly() {
+        runCatching {
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            if (ks.containsAlias(KEY_ALIAS)) {
+                ks.deleteEntry(KEY_ALIAS)
+            }
+        }
+    }
+
+    private fun resetCorruptedKeystoreAndIdentity() {
+        cachedIdentity = null
+        deleteMasterKeyQuietly()
+        runCatching { identityFile.delete() }
+        runCatching { snapshotFile.delete() }
+        runCatching { hintsFile.delete() }
+    }
+
     private fun getOrCreateMasterKey(): SecretKey {
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+        val existing = try {
+            ks.getKey(KEY_ALIAS, null) as? SecretKey
+        } catch (_: GeneralSecurityException) {
+            deleteMasterKeyQuietly()
+            null
+        } catch (_: ProviderException) {
+            deleteMasterKeyQuietly()
+            null
+        }
         if (existing != null) return existing
 
         fun generate(strongBox: Boolean): SecretKey {
@@ -386,15 +440,11 @@ class IdentityVault(private val context: Context) {
             return gen.generateKey()
         }
 
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                generate(strongBox = true)
-            } catch (_: StrongBoxUnavailableException) {
-                generate(strongBox = false)
-            }
-        } else {
-            generate(strongBox = false)
-        }
+        return generateWithStrongBoxFallback(
+            tryStrongBox = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P,
+            onBeforeFallback = { deleteMasterKeyQuietly() },
+            generate = ::generate,
+        )
     }
 
     private fun persistIdentity(record: DeviceIdentityRecord) {
@@ -407,11 +457,23 @@ class IdentityVault(private val context: Context) {
             put("boxPrivKey", record.boxPrivKey)
         }.toString().toByteArray(Charsets.UTF_8)
 
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateMasterKey())
-        val iv = cipher.iv
-        require(iv.size == GCM_IV_BYTES) { "unexpected GCM IV length" }
-        val ciphertext = cipher.doFinal(plain)
+        fun encryptOnce(): Pair<ByteArray, ByteArray> {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateMasterKey())
+            val iv = cipher.iv
+            require(iv.size == GCM_IV_BYTES) { "unexpected GCM IV length" }
+            return iv to cipher.doFinal(plain)
+        }
+
+        val (iv, ciphertext) = try {
+            encryptOnce()
+        } catch (_: GeneralSecurityException) {
+            deleteMasterKeyQuietly()
+            encryptOnce()
+        } catch (_: ProviderException) {
+            deleteMasterKeyQuietly()
+            encryptOnce()
+        }
         val blob = JSONObject().apply {
             put("v", VAULT_VERSION)
             put("iv", Base64.getEncoder().encodeToString(iv))

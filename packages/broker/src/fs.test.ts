@@ -22,6 +22,7 @@ import {
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { FsError, createFsManager, type FsManager, type FsManagerOptions } from './fs.js'
+import { createFsUploadController, createFsWatchController } from './fsWatcherAndUploads.js'
 import { silentLogger } from './log.js'
 import { delay, waitFor } from './test-helpers.js'
 
@@ -379,5 +380,60 @@ describe('fs.reset 清理未提交上传', () => {
     expect(manager.activeUploads()).toBe(0)
     await expect(manager.writeCommit({ uploadId })).rejects.toBeInstanceOf(FsError)
     await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('aborts in-flight watch/writeBegin on concurrent reset without leaking handles or temp files', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-fs-race-'))
+    try {
+      const targetFile = join(dir, 'sample.txt')
+      await writeFile(targetFile, 'hello', 'utf8')
+
+      let releaseWatchGate!: () => void
+      const watchGate = new Promise<void>(resolve => {
+        releaseWatchGate = resolve
+      })
+      const watchCtrl = createFsWatchController({
+        resolvePath: p => p,
+        assertPathAllowed: async () => {
+          await watchGate
+        },
+        send: () => {},
+        watchDebounceMs: 20,
+        maxWatches: 8,
+        logger: silentLogger,
+      })
+
+      const watchPromise = watchCtrl.watch({ path: targetFile })
+      watchCtrl.reset()
+      releaseWatchGate()
+      await expect(watchPromise).rejects.toThrow(/会话已关闭/)
+      expect(watchCtrl.activeCount()).toBe(0)
+
+      let releaseUploadGate!: () => void
+      const uploadGate = new Promise<void>(resolve => {
+        releaseUploadGate = resolve
+      })
+      const uploadCtrl = createFsUploadController({
+        resolvePath: p => p,
+        assertPathAllowed: async () => {
+          await uploadGate
+        },
+        uploadTtlMs: 5_000,
+        maxUploads: 4,
+        logger: silentLogger,
+      })
+      const uploadPromise = uploadCtrl.writeBegin({
+        path: join(dir, 'new.txt'),
+        size: 5,
+        baseSha256: null,
+      })
+      await uploadCtrl.reset()
+      releaseUploadGate()
+      await expect(uploadPromise).rejects.toThrow(/会话已关闭/)
+      expect(uploadCtrl.activeCount()).toBe(0)
+      expect((await readdir(dir)).filter(f => f.startsWith('.starhive-upload-'))).toEqual([])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

@@ -1,0 +1,339 @@
+import type { HostAgentTranscriptEntry } from '@starhive/protocol'
+
+import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { extractKeyToolArgs } from './historyRecall.js'
+import { streamHostLlm, type HostLlmFetch } from './llmClient.js'
+import type { CompressionSpan } from './store.js'
+import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
+
+export const MIN_COMPRESSION_SUMMARY_CHARS = 20
+const MAX_COMPRESSION_SUMMARY_CHARS = 4_000
+const MAX_DETERMINISTIC_SUMMARY_CHARS = 1_800
+const MAX_LLM_SUMMARY_INPUT_CHARS = 18_000
+const MAX_LLM_SUMMARY_OUTPUT_CHARS = 2_400
+const DEFAULT_SUMMARIZE_TIMEOUT_MS = 15_000
+
+const SUMMARIZE_SYSTEM_PROMPT = `你是 Starhive Host Agent 的历史上下文压缩器。
+请将给定的对话历史区间提炼为高密度中文技术摘要，严格遵守：
+1. 必须保留：已完成的任务/PR/CI 结论、用户的明确拍板与决策、关键标识（chatId、proposalId、PR 编号、分支名）、以及尚未解决的阻塞或待办事项。
+2. 忽略寒暄、重复状态快照与已过期的中间报错细节。
+3. 直接输出结构化要点（纯文本/简洁列表），不要寒暄或添加多余前缀，控制在 600 字以内。`
+
+export interface SeqRange {
+  startSeq: number
+  endSeq: number
+}
+
+/**
+ * 找出 entries 中 seq <= maxEndSeq 且尚未被任何现有 CompressionSpan 覆盖的连续 seq 区间。
+ * 保证 compressNow 与自动压缩只处理未覆盖区间，绝不重头覆盖已有高质量分段。
+ */
+export function findUncoveredSeqRanges(
+  entries: readonly HostAgentTranscriptEntry[],
+  existingSpans: readonly CompressionSpan[],
+  maxEndSeq: number,
+  minStartSeq = 1,
+): SeqRange[] {
+  const sortedSpans = [...existingSpans].sort((a, b) => a.startSeq - b.startSeq)
+  const ranges: SeqRange[] = []
+  let current: SeqRange | null = null
+  let spanIdx = 0
+
+  for (const entry of entries) {
+    if (entry.seq < minStartSeq || entry.seq > maxEndSeq) continue
+    while (spanIdx < sortedSpans.length && sortedSpans[spanIdx]!.endSeq < entry.seq) {
+      spanIdx += 1
+    }
+    const span = sortedSpans[spanIdx]
+    const covered = span !== undefined && entry.seq >= span.startSeq && entry.seq <= span.endSeq
+    if (covered) {
+      if (current !== null) {
+        ranges.push(current)
+        current = null
+      }
+    } else if (current === null) {
+      current = { startSeq: entry.seq, endSeq: entry.seq }
+    } else {
+      current.endSeq = entry.seq
+    }
+  }
+  if (current !== null) ranges.push(current)
+  return ranges
+}
+
+/** 判断目标区间是否已被现有某个压缩段完全覆盖。 */
+export function findCoveringSpan(
+  existingSpans: readonly CompressionSpan[],
+  startSeq: number,
+  endSeq: number,
+): CompressionSpan | undefined {
+  return existingSpans.find(span => span.startSeq <= startSeq && span.endSeq >= endSeq)
+}
+
+/** 返回与目标区间存在交集的全部现有压缩段。 */
+export function findOverlappingSpans(
+  existingSpans: readonly CompressionSpan[],
+  startSeq: number,
+  endSeq: number,
+): CompressionSpan[] {
+  return existingSpans.filter(span => span.startSeq <= endSeq && span.endSeq >= startSeq)
+}
+
+/**
+ * 合并真正重叠（而非相邻）的 DCP Range Compression 区间：
+ * - 先排序保证传递重叠完全闭合；
+ * - 相邻区间保持独立分段，既避免摘要滚雪球超限，又支持硬水位按阶段逐段淘汰；
+ * - 重叠合并超长时优先保留最新摘要，绝不静默丢弃新摘要。
+ */
+export function mergeCompressionSpan(
+  existing: readonly CompressionSpan[],
+  incoming: CompressionSpan,
+): CompressionSpan[] {
+  const startSeq = Math.min(incoming.startSeq, incoming.endSeq)
+  const endSeq = Math.max(incoming.startSeq, incoming.endSeq)
+  const normalized: CompressionSpan = {
+    startSeq,
+    endSeq,
+    summary: incoming.summary.trim().slice(0, MAX_COMPRESSION_SUMMARY_CHARS),
+    createdAt: incoming.createdAt,
+  }
+
+  const allSorted = [
+    ...existing.map(span => ({
+      startSeq: Math.min(span.startSeq, span.endSeq),
+      endSeq: Math.max(span.startSeq, span.endSeq),
+      summary: span.summary.trim(),
+      createdAt: span.createdAt,
+      isIncoming: false,
+    })),
+    { ...normalized, isIncoming: true },
+  ].sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
+
+  const merged: Array<{
+    startSeq: number
+    endSeq: number
+    createdAt: string
+    parts: Array<{ seq: number; text: string; isIncoming: boolean }>
+  }> = []
+
+  for (const item of allSorted) {
+    const prev = merged[merged.length - 1]
+    if (prev !== undefined && prev.endSeq >= item.startSeq) {
+      prev.endSeq = Math.max(prev.endSeq, item.endSeq)
+      if (item.isIncoming || item.createdAt > prev.createdAt) {
+        prev.createdAt = item.createdAt
+      }
+      prev.parts.push({ seq: item.endSeq, text: item.summary, isIncoming: item.isIncoming })
+    } else {
+      merged.push({
+        startSeq: item.startSeq,
+        endSeq: item.endSeq,
+        createdAt: item.createdAt,
+        parts: [{ seq: item.endSeq, text: item.summary, isIncoming: item.isIncoming }],
+      })
+    }
+  }
+
+  return merged.map(group => {
+    const ordered = [...group.parts].sort((a, b) => a.seq - b.seq)
+    const keptReversed: string[] = []
+    let remaining = MAX_COMPRESSION_SUMMARY_CHARS
+    for (let i = ordered.length - 1; i >= 0 && remaining > 0; i -= 1) {
+      const part = ordered[i]!.text
+      if (part.length === 0) continue
+      const sep = keptReversed.length > 0 ? 1 : 0
+      if (part.length + sep <= remaining) {
+        keptReversed.push(part)
+        remaining -= part.length + sep
+      } else if (keptReversed.length === 0) {
+        keptReversed.push(part.slice(0, remaining))
+        remaining = 0
+      } else {
+        const allow = remaining - sep
+        if (allow > 40) {
+          keptReversed.push(`…${part.slice(part.length - (allow - 1))}`)
+        }
+        remaining = 0
+      }
+    }
+    return {
+      startSeq: group.startSeq,
+      endSeq: group.endSeq,
+      summary: keptReversed.reverse().join('\n'),
+      createdAt: group.createdAt,
+    }
+  })
+}
+
+function compactOneLine(text: string, maxChars: number): string {
+  const flat = text.replace(/[\r\n]+/g, ' ').trim()
+  if (flat.length <= maxChars) return flat
+  return `${flat.slice(0, maxChars - 1)}…`
+}
+
+function summarizeToolCallsBrief(
+  entry: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>,
+): string {
+  const calls = entry.toolCalls
+  if (calls === undefined || calls.length === 0) return ''
+  const items = calls.slice(0, 6).map(call => {
+    const args = extractKeyToolArgs(call.inputJson)
+    const status = call.isError ? '(失败)' : ''
+    return args.length > 0 ? `${call.name}(${args})${status}` : `${call.name}${status}`
+  })
+  return `[工具: ${items.join(', ')}]`
+}
+
+/**
+ * 改进版确定性离线摘要生成器（作为 LLM 摘要降级方案或无路由时的离线压缩方案）：
+ * 保留首尾代表性用户诉求/决策、助手关键结论与工具动作、以及关键系统事件。
+ */
+export function buildDeterministicSpanSummary(
+  entries: readonly HostAgentTranscriptEntry[],
+  startSeq: number,
+  endSeq: number,
+): string {
+  const slice = entries.filter(item => item.seq >= startSeq && item.seq <= endSeq)
+  if (slice.length === 0) return `seq ${startSeq}-${endSeq} 已归档`
+
+  const userLines: string[] = []
+  const assistantLines: string[] = []
+  const eventLines: string[] = []
+
+  for (const item of slice) {
+    if (item.kind === 'user') {
+      const line = compactOneLine(item.text, 120)
+      if (line.length > 0) userLines.push(`[#${item.seq}] ${line}`)
+    } else if (item.kind === 'assistant') {
+      const toolBrief = summarizeToolCallsBrief(item)
+      const body = compactOneLine(item.text, 150)
+      const merged = [toolBrief, body].filter(s => s.length > 0).join(' ')
+      if (merged.length > 0) assistantLines.push(`[#${item.seq}] ${merged}`)
+    } else if (item.kind === 'system_event') {
+      const line = compactOneLine(item.summary, 110)
+      if (line.length > 0) eventLines.push(`[#${item.seq} ${item.source}] ${line}`)
+    }
+  }
+
+  const pickHeadTail = (lines: string[], maxCount: number): string[] => {
+    if (lines.length <= maxCount) return lines
+    const headCount = Math.max(1, Math.floor(maxCount / 2))
+    const tailCount = maxCount - headCount
+    return [...lines.slice(0, headCount), '…', ...lines.slice(-tailCount)]
+  }
+
+  const sections: string[] = []
+  if (userLines.length > 0) {
+    sections.push(`用户诉求/决策：${pickHeadTail(userLines, 6).join('；')}`)
+  }
+  if (assistantLines.length > 0) {
+    sections.push(`执行与结论：${pickHeadTail(assistantLines, 6).join('；')}`)
+  }
+  if (eventLines.length > 0) {
+    sections.push(`关键事件：${pickHeadTail(eventLines, 4).join('；')}`)
+  }
+
+  const joined = sections.join('\n')
+  return joined.length > 0
+    ? joined.slice(0, MAX_DETERMINISTIC_SUMMARY_CHARS)
+    : `seq ${startSeq}-${endSeq} 已归档`
+}
+
+function formatEntriesForLlmSummary(
+  entries: readonly HostAgentTranscriptEntry[],
+  startSeq: number,
+  endSeq: number,
+): string {
+  const slice = entries.filter(item => item.seq >= startSeq && item.seq <= endSeq)
+  const lines: string[] = []
+  for (const item of slice) {
+    if (item.kind === 'user') {
+      lines.push(`[seq:${item.seq}] 用户: ${compactOneLine(item.text, 600)}`)
+    } else if (item.kind === 'system_event') {
+      lines.push(`[seq:${item.seq}] 系统事件(${item.source}): ${compactOneLine(item.summary, 400)}`)
+    } else if (item.kind === 'assistant') {
+      const toolBrief = summarizeToolCallsBrief(item)
+      const body = compactOneLine(item.text, 800)
+      lines.push(`[seq:${item.seq}] 助手: ${[toolBrief, body].filter(Boolean).join(' ')}`)
+    } else if (item.kind === 'error') {
+      lines.push(`[seq:${item.seq}] 异常: ${compactOneLine(item.message, 200)}`)
+    }
+  }
+  const full = lines.join('\n')
+  if (full.length <= MAX_LLM_SUMMARY_INPUT_CHARS) return full
+  const head = full.slice(0, Math.floor(MAX_LLM_SUMMARY_INPUT_CHARS * 0.45))
+  const tail = full.slice(full.length - Math.floor(MAX_LLM_SUMMARY_INPUT_CHARS * 0.5))
+  return `${head}\n…[中间记录已省略]…\n${tail}`
+}
+
+export interface SummarizeSpanOptions {
+  entries: readonly HostAgentTranscriptEntry[]
+  startSeq: number
+  endSeq: number
+  route?: ResolvedHostLlmRoute
+  signal?: AbortSignal
+  timeoutMs?: number
+  proxyEnv?: Readonly<Record<string, string | undefined>>
+  fetchImpl?: HostLlmFetch
+  streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
+}
+
+/**
+ * 优先使用 LLM 生成高密度语义摘要；若无可用路由、调用失败、超时或返回无效摘要，
+ * 自动降级到改进版确定性摘要。
+ */
+export async function summarizeSpanWithLlm(
+  options: SummarizeSpanOptions,
+): Promise<{ summary: string; source: 'llm' | 'deterministic' }> {
+  const fallback = (): { summary: string; source: 'deterministic' } => ({
+    summary: buildDeterministicSpanSummary(options.entries, options.startSeq, options.endSeq),
+    source: 'deterministic',
+  })
+
+  if (options.route === undefined || options.signal?.aborted) {
+    return fallback()
+  }
+
+  const transcriptText = formatEntriesForLlmSummary(options.entries, options.startSeq, options.endSeq)
+  if (transcriptText.trim().length === 0) {
+    return fallback()
+  }
+
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SUMMARIZE_TIMEOUT_MS
+  const callStream =
+    options.streamImpl ??
+    ((route: ResolvedHostLlmRoute, req: LlmStreamRequest) =>
+      streamHostLlm(
+        route,
+        options.proxyEnv !== undefined ? { ...req, proxyEnv: options.proxyEnv } : req,
+        options.fetchImpl,
+      ))
+
+  const timeoutSignal = AbortSignal.timeout(timeoutMs)
+  const combinedSignal =
+    options.signal !== undefined ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal
+
+  try {
+    const res = await callStream(options.route, {
+      systemPrefix: SUMMARIZE_SYSTEM_PROMPT,
+      messages: [
+        {
+          role: 'user',
+          content: `请压缩以下对话区间 [seq:${options.startSeq}-${options.endSeq}]：\n\n${transcriptText}`,
+        },
+      ],
+      tools: [],
+      maxTokens: 1024,
+      temperature: 0.2,
+      signal: combinedSignal,
+      timeoutMs,
+    })
+    const cleaned = res.text.trim().slice(0, MAX_LLM_SUMMARY_OUTPUT_CHARS)
+    if (cleaned.length >= MIN_COMPRESSION_SUMMARY_CHARS) {
+      return { summary: cleaned, source: 'llm' }
+    }
+    return fallback()
+  } catch {
+    return fallback()
+  }
+}

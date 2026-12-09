@@ -8,6 +8,7 @@ import {
   type MacSelfUpdaterController,
 } from './macSelfUpdater.js'
 import type { DesktopUpdateState } from './types.js'
+import { compareSemverStrict } from './updateUtils.js'
 
 const DEFAULT_INITIAL_CHECK_DELAY_MS = 15_000
 const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
@@ -46,8 +47,10 @@ export interface DesktopUpdaterOptions {
   bundleUpdater?: DesktopBundleUpdaterController
   /** 受信 Ed25519 公钥：非空时整包自更新器也强制验签（防止 404 降级至未签名更新）。 */
   trustedPublicKeys?: readonly string[]
-  /** 可选 fetch 实现（主进程注入 Electron `net.fetch` 以遵循系统代理/PAC）。 */
+  /** 可选 fetch 实现（主进程注入隔离 updater partition + 代理共享 fetch）。 */
   fetchImpl?: typeof fetch
+  /** 返回当前更新实际出网方式标签（发布源代理 / 系统代理 / 直连）。 */
+  describeRoute?: () => string
 }
 
 async function defaultLoadAutoUpdater(): Promise<AutoUpdater | null> {
@@ -67,7 +70,7 @@ async function defaultLoadAutoUpdater(): Promise<AutoUpdater | null> {
 export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpdaterController {
   let state: DesktopUpdateState = { status: 'idle' }
   let activeSource: 'bundle' | 'shell' = 'shell'
-  let initialized = false
+  let initPromise: Promise<'electron' | 'mac-self' | 'none'> | null = null
   let updaterInstance: AutoUpdater | null = null
   let macSelfUpdater: MacSelfUpdaterController | null = null
   let initialTimer: NodeJS.Timeout | null = null
@@ -102,90 +105,118 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
 
   const ensureInit = async (): Promise<'electron' | 'mac-self' | 'none'> => {
     if (!options.isPackaged) return 'none'
-    if (initialized) {
-      if (macSelfUpdater !== null) return 'mac-self'
-      if (updaterInstance !== null) return 'electron'
-      return 'none'
-    }
-    initialized = true
+    if (macSelfUpdater !== null) return 'mac-self'
+    if (updaterInstance !== null) return 'electron'
+    if (initPromise !== null) return initPromise
 
-    if (canUseMacSelfUpdater()) {
-      const bundlePath = resolveMacAppBundlePath(options.execPath!)
-      const checkSigned = options.isDeveloperIdSigned ?? isDeveloperIdSignedMacApp
-      const developerSigned = bundlePath !== null ? await checkSigned(bundlePath) : false
-      if (!developerSigned) {
-        const factory = options.macSelfUpdaterFactory ?? createMacSelfUpdater
-        macSelfUpdater = factory({
-          currentVersion: options.currentVersion!,
-          arch: options.arch ?? process.arch,
-          userDataDir: options.userDataDir!,
-          execPath: options.execPath!,
-          ...(options.owner !== undefined ? { owner: options.owner } : {}),
-          ...(options.repo !== undefined ? { repo: options.repo } : {}),
-          ...(effectiveTrustedKeys.length > 0 ? { trustedPublicKeys: effectiveTrustedKeys } : {}),
-          ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
-          onStateChange: next => {
-            state = next
-            options.onStateChange(next)
-          },
-          ...(options.onBeforeInstall !== undefined
-            ? { onBeforeInstall: options.onBeforeInstall }
-            : {}),
-          exitApp: options.exitApp!,
-        })
-        return 'mac-self'
+    const runInit = async (): Promise<'electron' | 'mac-self' | 'none'> => {
+      if (canUseMacSelfUpdater()) {
+        try {
+          const bundlePath = resolveMacAppBundlePath(options.execPath!)
+          const checkSigned = options.isDeveloperIdSigned ?? isDeveloperIdSignedMacApp
+          const developerSigned = bundlePath !== null ? await checkSigned(bundlePath) : false
+          if (!developerSigned) {
+            const factory = options.macSelfUpdaterFactory ?? createMacSelfUpdater
+            macSelfUpdater = factory({
+              currentVersion: options.currentVersion!,
+              arch: options.arch ?? process.arch,
+              userDataDir: options.userDataDir!,
+              execPath: options.execPath!,
+              ...(options.owner !== undefined ? { owner: options.owner } : {}),
+              ...(options.repo !== undefined ? { repo: options.repo } : {}),
+              ...(effectiveTrustedKeys.length > 0 ? { trustedPublicKeys: effectiveTrustedKeys } : {}),
+              ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+              ...(options.describeRoute !== undefined ? { describeRoute: options.describeRoute } : {}),
+              onStateChange: next => {
+                state = next
+                options.onStateChange(next)
+              },
+              ...(options.onBeforeInstall !== undefined
+                ? { onBeforeInstall: options.onBeforeInstall }
+                : {}),
+              exitApp: options.exitApp!,
+            })
+            return 'mac-self'
+          }
+        } catch (error) {
+          updateState({
+            status: 'error',
+            error: error instanceof Error ? error.message : String(error),
+          })
+          return 'none'
+        }
       }
-    }
 
-    try {
-      const loader = options.loadAutoUpdater ?? defaultLoadAutoUpdater
-      const autoUpdater = await loader()
-      if (autoUpdater === null) {
-        updateState({ status: 'error', error: 'electron-updater autoUpdater export unavailable' })
-        return 'none'
-      }
-      updaterInstance = autoUpdater
-      autoUpdater.autoDownload = true
-      autoUpdater.autoInstallOnAppQuit = true
-      autoUpdater.on('checking-for-update', () => updateState({ status: 'checking' }))
-      autoUpdater.on('update-available', (info: unknown) => {
-        const version = (info as { version?: string })?.version
-        updateState({
-          status: 'available',
-          ...(version !== undefined ? { version } : {}),
+      try {
+        const loader = options.loadAutoUpdater ?? defaultLoadAutoUpdater
+        const autoUpdater = await loader()
+        if (autoUpdater === null) {
+          updateState({ status: 'error', error: 'electron-updater autoUpdater export unavailable' })
+          return 'none'
+        }
+        updaterInstance = autoUpdater
+        autoUpdater.autoDownload = true
+        autoUpdater.autoInstallOnAppQuit = true
+        const isNewerThanCurrent = (version: string | undefined): boolean => {
+          if (options.currentVersion === undefined) return true
+          if (version === undefined) return false
+          const cmp = compareSemverStrict(version, options.currentVersion)
+          return cmp !== null && cmp > 0
+        }
+        autoUpdater.on('checking-for-update', () => updateState({ status: 'checking' }))
+        autoUpdater.on('update-available', (info: unknown) => {
+          const version = (info as { version?: string })?.version
+          if (!isNewerThanCurrent(version)) {
+            updateState({ status: 'idle' })
+            return
+          }
+          updateState({
+            status: 'available',
+            ...(version !== undefined ? { version } : {}),
+          })
         })
-      })
-      autoUpdater.on('update-not-available', () => updateState({ status: 'idle' }))
-      autoUpdater.on('download-progress', (p: unknown) => {
-        const percent = Number((p as { percent?: number })?.percent ?? 0)
-        updateState({
-          status: 'downloading',
-          ...(state.version !== undefined ? { version: state.version } : {}),
-          progress: Math.round(percent),
+        autoUpdater.on('update-not-available', () => updateState({ status: 'idle' }))
+        autoUpdater.on('download-progress', (p: unknown) => {
+          if (state.status !== 'available' && state.status !== 'downloading') return
+          const percent = Number((p as { percent?: number })?.percent ?? 0)
+          updateState({
+            status: 'downloading',
+            ...(state.version !== undefined ? { version: state.version } : {}),
+            progress: Math.round(percent),
+          })
         })
-      })
-      autoUpdater.on('update-downloaded', (info: unknown) => {
-        const version = (info as { version?: string })?.version
-        updateState({
-          status: 'downloaded',
-          ...(version !== undefined ? { version } : {}),
-          progress: 100,
+        autoUpdater.on('update-downloaded', (info: unknown) => {
+          const version = (info as { version?: string })?.version
+          if (!isNewerThanCurrent(version)) {
+            updateState({ status: 'idle' })
+            return
+          }
+          updateState({
+            status: 'downloaded',
+            ...(version !== undefined ? { version } : {}),
+            progress: 100,
+          })
         })
-      })
-      autoUpdater.on('error', (err: unknown) => {
+        autoUpdater.on('error', (err: unknown) => {
+          updateState({
+            status: 'error',
+            error: err instanceof Error ? err.message : String(err),
+          })
+        })
+        return 'electron'
+      } catch (error) {
         updateState({
           status: 'error',
-          error: err instanceof Error ? err.message : String(err),
+          error: error instanceof Error ? error.message : String(error),
         })
-      })
-      return 'electron'
-    } catch (error) {
-      updateState({
-        status: 'error',
-        error: error instanceof Error ? error.message : String(error),
-      })
-      return 'none'
+        return 'none'
+      }
     }
+
+    initPromise = runInit().finally(() => {
+      initPromise = null
+    })
+    return initPromise
   }
 
   const checkForUpdates = async (): Promise<DesktopUpdateState> => {

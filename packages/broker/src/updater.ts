@@ -33,6 +33,7 @@ import {
   redactSecretText,
   stripAuthHeaders,
 } from './releases/httpClient.js'
+import { isTrustedDirectReleaseTokenUrl } from './releases/httpClientTypes.js'
 import type { TerminalManager } from './terminal.js'
 import { readTrustKeys } from './trust.js'
 import { brokerArtifactUrls } from './url.js'
@@ -93,6 +94,11 @@ export interface UpdaterSink {
   failed(body: BrokerEvtBody<'update.failed'>): void
 }
 
+export interface UpdaterHostAgentDrain {
+  activeCount(): number
+  drainAndFreeze(input: { timeoutMs: number; reason: 'broker_updating'; onProgress?: (detail: string) => void }): Promise<void>
+}
+
 export interface UpdaterOptions {
   root: string
   gatewayUrl: string
@@ -100,16 +106,16 @@ export interface UpdaterOptions {
   send: UpdaterSink
   exec: Pick<ExecManager, 'activeCount' | 'killAll'>
   terminal: Pick<TerminalManager, 'closeAll'>
-  /** 钉扎的 gateway CA PEM（state/gateway-ca.pem）；https 制品下载严格校验。 */
+  /** 可选：Host Agent 排空与断点冻结钩子（与 exec 共享 drainMs 预算）。 */
+  hostAgent?: UpdaterHostAgentDrain
   ca?: string
-  /** 本机平台；由 client 按 hello 的 os/arch 传出。缺省由 process.os/arch 推出。 */
   platform?: string
-  /** Zero-Hub 直连下载私有仓库 Release 资产时读取当前节点的 GitHub 访问令牌。 */
   getDirectReleaseToken?: () => string | undefined
+  getDirectReleaseApiBaseUrl?: () => string | undefined
+  allowInsecureLoopbackDirectToken?: boolean
   timeouts?: Partial<UpdaterTimeouts>
   logger?: Logger
   fetchImpl?: typeof fetch
-  /** 完成切换后的退出函数；默认 process.exit(75)，测试可注入。 */
   exit?: (code: number) => void
 }
 
@@ -148,17 +154,11 @@ function sleep(ms: number): Promise<void> {
 }
 
 function describeError(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return String(error)
+  return error instanceof Error ? error.message : String(error)
 }
 
 async function exists(path: string): Promise<boolean> {
-  try {
-    await access(path)
-    return true
-  } catch {
-    return false
-  }
+  try { await access(path); return true } catch { return false }
 }
 
 /**
@@ -207,16 +207,11 @@ export function createUpdater(options: UpdaterOptions): Updater {
     }
   }
 
-  /**
-   * 失败回退：事务停在 prepared、current 仍指向 from 时，直接删除事务文件。
-   * 不写 committed（会被 hello 误报为 succeeded），也不写 rolled_back（会把
-   * 「从未切换」误报成回滚）。launcher 重启看到无事务即正常拉起 current。
-   */
+  /** 失败回退：事务停在 prepared 且 current 未切向目标时删除事务文件，避免误报成功或回滚。 */
   function clearPreparedTxn(state: UpdateState): void {
     try {
       const txn = readTxn(options.root)
-      if (txn === null) return
-      if (txn.txnId !== state.updateId || txn.phase !== 'prepared') return
+      if (txn === null || txn.txnId !== state.updateId || txn.phase !== 'prepared') return
       const currentRef = getCurrentRef(options.root)
       if (currentRef !== null && sameRelease(options.root, currentRef, state.to)) {
         logger.warn(`keeping prepared txn ${state.updateId}: current already points to ${state.to}`)
@@ -254,7 +249,12 @@ export function createUpdater(options: UpdaterOptions): Updater {
         'user-agent': 'starhive-broker',
         accept: 'application/octet-stream',
       }
-      if (token !== undefined && token !== '') {
+      const allowLoopbackHttp = options.allowInsecureLoopbackDirectToken === true
+      if (
+        token !== undefined &&
+        token !== '' &&
+        isTrustedDirectReleaseTokenUrl(url, options.getDirectReleaseApiBaseUrl?.(), { allowLoopbackHttp })
+      ) {
         headers.authorization = `Bearer ${token}`
       }
       const proxyUrl = opts.direct.proxyUrl
@@ -266,6 +266,8 @@ export function createUpdater(options: UpdaterOptions): Updater {
           redactProxyPassword(process.env.HTTPS_PROXY),
           redactProxyPassword(process.env.http_proxy),
           redactProxyPassword(process.env.HTTP_PROXY),
+          redactProxyPassword(process.env.all_proxy),
+          redactProxyPassword(process.env.ALL_PROXY),
         ])
       try {
         if (fetchImpl !== undefined) {
@@ -382,11 +384,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
         },
       }
       try {
-        await Promise.all([
-          downloadOne(state.direct.manifestUrl, manifestPath, directOpts),
-          downloadOne(state.direct.tgzUrl, tgzPath, directOpts),
-          downloadOne(state.direct.sigUrl, sigPath, directOpts),
-        ])
+        await Promise.all([downloadOne(state.direct.manifestUrl, manifestPath, directOpts), downloadOne(state.direct.tgzUrl, tgzPath, directOpts), downloadOne(state.direct.sigUrl, sigPath, directOpts)])
       } catch (error) {
         throw new UpdateStepError('downloading', `direct download failed: ${describeError(error)}`)
       }
@@ -417,10 +415,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
         throw new UpdateStepError('downloading', 'manifest is not a valid artifact manifest')
       }
       const urls = brokerArtifactUrls(options.gatewayUrl, parsed.data.version, localPlatform)
-      await Promise.all([
-        downloadOne(urls.tgz, tgzPath),
-        downloadOne(urls.sig, sigPath),
-      ])
+      await Promise.all([downloadOne(urls.tgz, tgzPath), downloadOne(urls.sig, sigPath)])
     } catch (error) {
       if (error instanceof UpdateStepError) throw error
       throw new UpdateStepError('downloading', `download failed: ${describeError(error)}`)
@@ -544,19 +539,22 @@ export function createUpdater(options: UpdaterOptions): Updater {
   async function drain(state: UpdateState): Promise<void> {
     state.phase = 'draining'
     progress(state, 'draining')
-
+    const hostDrain = options.hostAgent
+      ?.drainAndFreeze({
+        timeoutMs: timeouts.drainMs,
+        reason: 'broker_updating',
+        onProgress: detail => progress(state, 'draining', detail),
+      })
+      .catch(error => { logger.warn(`hostAgent drain failed: ${describeError(error)}`) })
     const deadline = Date.now() + timeouts.drainMs
-    while (options.exec.activeCount() > 0 && Date.now() < deadline) {
-      await sleep(timeouts.pollMs)
+    while (options.exec.activeCount() > 0 && Date.now() < deadline) await sleep(timeouts.pollMs)
+    if (options.exec.activeCount() > 0) {
+      logger.info(`drain timeout (${timeouts.drainMs}ms), killing active execs`)
+      options.exec.killAll('killed')
+      const killDeadline = Date.now() + timeouts.killWaitMs
+      while (options.exec.activeCount() > 0 && Date.now() < killDeadline) await sleep(timeouts.pollMs)
     }
-    if (options.exec.activeCount() === 0) return
-
-    logger.info(`drain timeout (${timeouts.drainMs}ms), killing active execs`)
-    options.exec.killAll('killed')
-    const killDeadline = Date.now() + timeouts.killWaitMs
-    while (options.exec.activeCount() > 0 && Date.now() < killDeadline) {
-      await sleep(timeouts.pollMs)
-    }
+    await hostDrain
   }
 
   async function run(state: UpdateState): Promise<void> {

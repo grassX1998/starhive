@@ -781,4 +781,206 @@ describe('broker scm.v1 模块', () => {
     expect(recovered?.pr?.mergedAt).toBe('2026-11-26T05:12:00.123Z')
     expect(recovered?.pr?.updatedAt).toBe('2026-11-26T05:12:05.456Z')
   })
+
+  it('GitHub/GitLab updatePr 与 ScmManager.prUpdate 支持标题/正文更新、远端回查与参数校验', async () => {
+    const ghRequests: Array<{ method?: string; url?: string; body: Record<string, unknown> }> = []
+    let ghPolled = false
+    const ghServer = await startServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk as Buffer)
+      const parsed = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>) : {}
+      if (req.method === 'PATCH' && req.url === '/repos/org/starhive-test/pulls/88') {
+        ghRequests.push({ method: req.method, url: req.url, body: parsed })
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            number: 88,
+            title: typeof parsed.title === 'string' ? parsed.title : 'Old Title',
+            html_url: 'https://github.com/org/starhive-test/pull/88',
+            state: 'open',
+            draft: false,
+            head: { sha: 'sha-gh-88' },
+            updated_at: '2026-12-08T06:00:00Z',
+          }),
+        )
+        return
+      }
+      if (req.method === 'GET' && req.url?.startsWith('/repos/org/starhive-test/pulls?')) {
+        ghPolled = true
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify([
+            {
+              number: 88,
+              title: 'Polled Title',
+              html_url: 'https://github.com/org/starhive-test/pull/88',
+              state: 'open',
+              draft: false,
+              head: { sha: 'sha-gh-88' },
+            },
+          ]),
+        )
+        return
+      }
+      if (req.method === 'GET' && req.url === '/repos/org/starhive-test/pulls/88') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            number: 88,
+            title: 'Polled Title',
+            html_url: 'https://github.com/org/starhive-test/pull/88',
+            state: 'open',
+            draft: false,
+            mergeable: true,
+            head: { sha: 'sha-gh-88' },
+          }),
+        )
+        return
+      }
+      if (req.url?.includes('/check-runs')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ check_runs: [] }))
+        return
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ message: 'Not Found' }))
+    })
+    cleanupClosers.push(ghServer.close)
+
+    const glRequests: Array<{ method?: string; url?: string; body: Record<string, unknown> }> = []
+    const glServer = await startServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk as Buffer)
+      const parsed = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>) : {}
+      if (req.method === 'PUT' && req.url === '/projects/team%2Fapp/merge_requests/12') {
+        glRequests.push({ method: req.method, url: req.url, body: parsed })
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            iid: 12,
+            title: typeof parsed.title === 'string' ? parsed.title : 'GL Title',
+            web_url: 'https://gitlab.example.com/team/app/-/merge_requests/12',
+            state: 'opened',
+            draft: false,
+            sha: 'sha-gl-12',
+            updated_at: '2026-12-08T14:00:00+08:00',
+          }),
+        )
+        return
+      }
+      res.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify({ message: 'Forbidden' }))
+    })
+    cleanupClosers.push(glServer.close)
+
+    const gitlab = createGitLabAdapter()
+    const glAccount = {
+      accountId: 'acc-gl',
+      provider: 'gitlab' as const,
+      name: 'GL',
+      host: 'gitlab.example.com',
+      apiBaseUrl: glServer.url,
+      tokenSet: true,
+      proxyMode: 'direct' as const,
+      updatedAt: '2026-12-08T00:00:00.000Z',
+    }
+    const glUpdated = await gitlab.updatePr({
+      account: glAccount,
+      token: 'glpat-secret',
+      ownerRepo: 'team/app',
+      prNumber: 12,
+      title: 'fix: update mr title',
+      body: '## 变更\n- 更新描述',
+    })
+    expect(glUpdated.pr.number).toBe(12)
+    expect(glUpdated.pr.title).toBe('fix: update mr title')
+    expect(glRequests).toEqual([
+      {
+        method: 'PUT',
+        url: '/projects/team%2Fapp/merge_requests/12',
+        body: { title: 'fix: update mr title', description: '## 变更\n- 更新描述' },
+      },
+    ])
+    await expect(
+      gitlab.updatePr({
+        account: glAccount,
+        token: 'glpat-secret',
+        ownerRepo: 'team/app',
+        prNumber: 999,
+        title: 'denied',
+      }),
+    ).rejects.toThrow(/鉴权或权限不足/)
+
+    const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-scm-update-'))
+    const repoDir = join(brokerRoot, 'repo')
+    cleanupDirs.push(brokerRoot)
+    await mkdir(repoDir, { recursive: true })
+    await gitCmd(repoDir, ['init', '--initial-branch=main'])
+    await gitCmd(repoDir, ['config', 'user.name', 'Test'])
+    await gitCmd(repoDir, ['config', 'user.email', 'test@example.com'])
+    await gitCmd(repoDir, ['remote', 'add', 'origin', 'git@github.com:org/starhive-test.git'])
+    await writeFile(join(repoDir, 'a.txt'), 'a\n')
+    await gitCmd(repoDir, ['add', '.'])
+    await gitCmd(repoDir, ['commit', '-m', 'init'])
+    await gitCmd(repoDir, ['checkout', '-b', 'feat/update-pr'])
+
+    const git = createGitManager({ home: brokerRoot })
+    const callbacks: string[] = []
+    const scm = createScmManager({
+      brokerRoot,
+      getGit: () => git,
+      onRemoteStatusUpdated: chatId => {
+        callbacks.push(chatId)
+      },
+    })
+    const acc = await scm.accountPut({
+      provider: 'github',
+      name: 'Mock GH',
+      host: 'github.com',
+      apiBaseUrl: ghServer.url,
+      token: 'ghp_test_update_1234',
+      proxyMode: 'direct',
+    })
+    await scm.projectPut(repoDir, {
+      remoteName: 'origin',
+      accountId: acc.accountId,
+      defaultBranch: 'main',
+      ciMonitorEnabled: true,
+    })
+    await writeChatMeta(brokerRoot, {
+      chatId: 'taskupdate01',
+      engine: 'codex',
+      cwd: repoDir,
+      mode: 'agent',
+      kind: 'task',
+      projectPath: repoDir,
+      worktree: { path: repoDir, branch: 'feat/update-pr', baseBranch: 'main', managed: true },
+      createdAt: '2026-12-08T00:00:00.000Z',
+      updatedAt: '2026-12-08T00:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+
+    await expect(scm.prUpdate({ chatId: 'taskupdate01' })).rejects.toThrow(/至少需要提供 title 或 body/)
+    await expect(scm.prUpdate({ chatId: 'taskupdate01', title: '   ' })).rejects.toThrow(/PR 标题不能为空/)
+
+    // 未缓存 remote-status.json 时，自动回查远端 PR 后再 PATCH
+    const updated = await scm.prUpdate({
+      chatId: 'taskupdate01',
+      title: 'feat: refined PR title',
+      body: '## Summary\n- updated via manager',
+    })
+    expect(ghPolled).toBe(true)
+    expect(updated.pr.number).toBe(88)
+    expect(updated.pr.title).toBe('feat: refined PR title')
+    expect(callbacks).toEqual(['taskupdate01'])
+    expect((await readTaskRemoteStatus(brokerRoot, 'taskupdate01'))?.pr?.title).toBe('feat: refined PR title')
+    expect(ghRequests).toEqual([
+      {
+        method: 'PATCH',
+        url: '/repos/org/starhive-test/pulls/88',
+        body: { title: 'feat: refined PR title', body: '## Summary\n- updated via manager' },
+      },
+    ])
+  })
 })

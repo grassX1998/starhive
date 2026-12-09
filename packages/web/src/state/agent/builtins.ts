@@ -277,7 +277,8 @@ export function composeEffectiveInstructionsPreview(
     const st = builtinSkillStateInScope(config, scope, skill.id)
     if (st.enabled && st.engines[engine]) {
       activeBuiltinCount += 1
-      parts.push(renderSystemSkillBrief(skill, engine))
+      const brief = renderSystemSkillBrief(skill, engine).trim()
+      if (brief !== '') parts.push(brief)
     }
   }
 

@@ -24,7 +24,6 @@ import { CHAT_COLUMN_UI, CHAT_UI, KIND_LABEL, TASK_UI, basename, deviceCapAvaila
 import { Icon } from '../../icons'
 import { chatOwnerProject } from '../../state/projects'
 import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
-import { HostAgentView } from '../hostAgent/HostAgentView'
 import type { CatalogSheetKind } from './CatalogSheet'
 import { ChatCollapsedRail, ChatOldDeviceEmpty } from './ChatColumnViews'
 import {
@@ -115,6 +114,8 @@ export interface ChatColumnProps {
   onArchiveChat?: (chat: ChatSummary) => void
   onActiveChatChange?: (chat: ChatSummary | undefined) => void
   onChatListChanged?: (deviceId: string) => void
+  /** 前往本机唯一 Host Agent（并预聚焦本项目）。 */
+  onOpenDeviceHost?: () => void
 }
 
 /**
@@ -133,10 +134,6 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const [sheet, setSheet] = useState<CatalogSheetKind | null>(null)
     const [prefill, setPrefill] = useState<{ seq: number; text: string } | null>(null)
     const [draftOpen, setDraftOpen] = useState(() => (props.draftRequest?.seq ?? 0) > 0)
-    const projectScope = useMemo(
-      () => ({ kind: 'project' as const, projectPath: props.projectPath }),
-      [props.projectPath],
-    )
     const lastDraftSeq = useRef(props.draftRequest?.seq ?? 0)
     const prevActiveChatId = useRef<string | null>(props.activeChatId)
     const prefillSeq = useRef(0)
@@ -369,49 +366,69 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           onDeviceUpdate={props.onDeviceUpdate}
         />
       )
-    } else if (draftOpen && ready) {
+    } else if (ready && (draftOpen || active === undefined)) {
       body = (
-        <TaskDraftView
-          connection={props.connection}
-          connectionOpen={props.connectionOpen}
-          deviceId={props.deviceId}
-          projectPath={props.projectPath}
-          device={props.device}
-          {...(props.enabledEngines === undefined ? {} : { enabledEngines: props.enabledEngines })}
-          onOpenEngineSettings={props.onOpenEngineSettings}
-          onDismiss={() => {
-            setDraftOpen(false)
-            props.onDraftDismiss?.()
-          }}
-          onCreated={(chatId, engine) => {
-            setDraftOpen(false)
-            props.onDraftDismiss?.()
-            pendingActive.current = chatId
-            const nowIso = new Date().toISOString()
-            setChats(current =>
-              current.some(item => item.chatId === chatId)
-                ? current
-                : [
-                    {
-                      chatId,
-                      engine,
-                      cwd: props.projectPath,
-                      mode: modesForEngine(engine)[0] ?? 'default',
-                      turnState: 'idle',
-                      pendingApprovals: 0,
-                      createdAt: nowIso,
-                      updatedAt: nowIso,
-                      lastSeq: 0,
-                    },
-                    ...current,
-                  ],
-            )
-            props.onPatch({ activeChatId: chatId })
-            void refreshList()
-            props.onChatListChanged?.(props.deviceId)
-          }}
-          onNotice={props.onNotice}
-        />
+        <>
+          {!draftOpen && props.onOpenDeviceHost !== undefined ? (
+            <div
+              className="cbreak"
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+            >
+              <span className="grow" style={{ fontSize: 12 }}>
+                统筹多任务、定时任务与待确认请前往本机 Host Agent
+              </span>
+              <button
+                type="button"
+                className="btn sm"
+                data-testid="chat-column-open-device-host"
+                onClick={props.onOpenDeviceHost}
+              >
+                前往本机 Host（聚焦本项目）↗
+              </button>
+            </div>
+          ) : null}
+          <TaskDraftView
+            connection={props.connection}
+            connectionOpen={props.connectionOpen}
+            deviceId={props.deviceId}
+            projectPath={props.projectPath}
+            device={props.device}
+            {...(props.enabledEngines === undefined ? {} : { enabledEngines: props.enabledEngines })}
+            onOpenEngineSettings={props.onOpenEngineSettings}
+            onDismiss={() => {
+              setDraftOpen(false)
+              props.onDraftDismiss?.()
+            }}
+            onCreated={(chatId, engine) => {
+              setDraftOpen(false)
+              props.onDraftDismiss?.()
+              pendingActive.current = chatId
+              const nowIso = new Date().toISOString()
+              setChats(current =>
+                current.some(item => item.chatId === chatId)
+                  ? current
+                  : [
+                      {
+                        chatId,
+                        engine,
+                        cwd: props.projectPath,
+                        mode: modesForEngine(engine)[0] ?? 'default',
+                        turnState: 'idle',
+                        pendingApprovals: 0,
+                        createdAt: nowIso,
+                        updatedAt: nowIso,
+                        lastSeq: 0,
+                      },
+                      ...current,
+                    ],
+              )
+              props.onPatch({ activeChatId: chatId })
+              void refreshList()
+              props.onChatListChanged?.(props.deviceId)
+            }}
+            onNotice={props.onNotice}
+          />
+        </>
       )
     } else if (active !== undefined) {
       const activeState = engineState(props.device, active.engine)
@@ -445,7 +462,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               )
           : undefined
       const showTaskContextBar =
-        (active.kind === 'task' && active.worktree !== undefined) ||
+        active.kind === 'task' ||
         (subtaskRollup !== undefined && subtaskRollup.total > 0)
       body = (
         <>
@@ -525,6 +542,16 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             {...(props.onOpenChildSession === undefined
               ? {}
               : { onOpenChildSession: props.onOpenChildSession })}
+            onOpenTask={target => {
+              const targetKey =
+                target.projectPath !== undefined
+                  ? keyForProject({ deviceId: target.nodeId ?? props.deviceId, path: target.projectPath })
+                  : Object.entries(props.allProjectChats ?? {}).find(([, list]) =>
+                      list.some(entry => entry.chatId === target.chatId),
+                    )?.[0] ?? keyForProject({ deviceId: props.deviceId, path: props.projectPath })
+              if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, target.chatId)
+              else props.onPatch({ activeChatId: target.chatId })
+            }}
             {...(props.onAgentRuntime === undefined ? {} : { onAgentRuntime: props.onAgentRuntime })}
             onOpenEngineSettings={props.onOpenEngineSettings}
             onNotice={props.onNotice}
@@ -550,19 +577,21 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       )
     } else {
       body = (
-        <HostAgentView
-          variant="column"
-          deviceId={props.deviceId}
-          device={props.device}
-          scope={projectScope}
-          title={basename(props.projectPath)}
-          connection={props.connection}
-          connectionOpen={props.connectionOpen}
-          sidebarVisible={props.sidebarVisible}
-          onOpenUpdates={props.onOpenUpdates}
-          {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
-          onToast={props.onNotice}
-        />
+        <div className="cempty">
+          <Icon name="agent" />
+          <div className="cempty-t">{basename(props.projectPath)}</div>
+          <div className="cempty-s">设备当前离线，连接恢复后即可新建任务或切换已有会话。</div>
+          {props.onOpenDeviceHost !== undefined ? (
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="chat-column-open-device-host"
+              onClick={props.onOpenDeviceHost}
+            >
+              前往本机 Host（聚焦本项目）↗
+            </button>
+          ) : null}
+        </div>
       )
     }
 
@@ -571,7 +600,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       draftOpen && ready
         ? TASK_UI.draftBadge
         : current === undefined
-          ? `${basename(props.projectPath)} · Host Agent`
+          ? `${basename(props.projectPath)} · ${TASK_UI.draftBadge}`
           : titles[current.chatId] ?? current.title ?? KIND_LABEL[current.engine]
     return (
       <aside

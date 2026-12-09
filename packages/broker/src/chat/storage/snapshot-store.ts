@@ -24,7 +24,7 @@ import {
   type ChatSummary,
 } from '@starhive/protocol'
 
-import { readChatLog, type ChatLogReadResult } from './event-log.js'
+import { readChatLog, type ChatLogReadResult, type ReadChatLogOptions } from './event-log.js'
 import { patchChatMeta, writeChatMeta } from './meta-store.js'
 import {
   CHAT_SNAPSHOT_MAX_MESSAGES,
@@ -197,6 +197,7 @@ export async function writeChatSnapshot(
 export async function loadChatState(
   root: string,
   meta: ChatMeta,
+  options: ReadChatLogOptions = {},
 ): Promise<{
   state: ReconstructedChat
   log: ChatLogReadResult
@@ -204,7 +205,7 @@ export async function loadChatState(
   /** 实际生效的压缩点 max(meta.baseSeq, 可用快照的 baseSeq)。 */
   baseSeq: number
 }> {
-  const log = await readChatLog(root, meta.chatId)
+  const log = await readChatLog(root, meta.chatId, options)
   const base = await readChatSnapshot(root, meta.chatId)
   // 快照领先于 meta（压缩中途崩溃）时以快照为准；快照落后于 meta 则说明快照不可用。
   let snapshot =
@@ -350,9 +351,11 @@ export function buildChatSummary(
   if (meta.kind !== undefined) summary.kind = meta.kind
   if (meta.projectPath !== undefined) summary.projectPath = meta.projectPath
   if (meta.worktree !== undefined) summary.worktree = meta.worktree
+  if (meta.workspace !== undefined) summary.workspace = meta.workspace
   if (meta.archiveReason !== undefined) summary.archiveReason = meta.archiveReason
   if (meta.parentTask !== undefined) summary.parentTask = meta.parentTask
   if (meta.subtasks !== undefined && meta.subtasks.length > 0) summary.subtasks = meta.subtasks
+  if (meta.orchestrator !== undefined) summary.orchestrator = meta.orchestrator
   if (options.hostAlive && meta.closedAt === undefined) {
     const { runningSubagents, runningBgTasks } = countRunningTasks(state.runningTools, turnState)
     if (runningSubagents > 0) summary.runningSubagents = runningSubagents

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import type { EffectiveAgentConfig } from '@starhive/protocol'
+import {
+  MAX_HOST_AGENT_MODELS,
+  hostAgentListResponseSchema,
+  type EffectiveAgentConfig,
+} from '@starhive/protocol'
 
 import { listHostLlmModels, resolveHostLlmRoute } from './hostLlmRoute.js'
 
@@ -252,6 +256,58 @@ describe('hostLlmRoute', () => {
     if (fallbackResolved.ok) {
       expect(fallbackResolved.route.providerId).toBe('magpie')
       expect(fallbackResolved.route.model).toBe('group/main')
+    }
+  })
+
+  it('listHostLlmModels 截断至 512 以通过协议校验，默认路由自动跳过仅支持 openai-responses 的 Provider', () => {
+    const manyModels = Array.from({ length: 600 }, (_, i) => ({
+      id: `model-${i}`,
+      protocols: ['openai-chat' as const],
+    }))
+    const cfg = baseConfig({
+      model: {
+        name: 'CodexOnly',
+        baseUrl: 'https://codex-only.example.com',
+        keySecret: { secretId: 'k-codex' },
+        defaultModels: { codex: 'gpt-5-codex' },
+      },
+      providers: [
+        {
+          id: 'codex-only',
+          name: 'CodexOnly',
+          baseUrl: 'https://codex-only.example.com',
+          protocols: ['openai-responses'],
+          models: { codex: [{ id: 'gpt-5-codex', protocols: ['openai-responses'] }] },
+          keySecret: { secretId: 'k-codex' },
+        },
+        {
+          id: 'fallback-chat',
+          name: 'FallbackChat',
+          baseUrl: 'https://chat.example.com',
+          protocols: ['openai-chat'],
+          models: { opencode: manyModels },
+          keySecret: { secretId: 'k-chat' },
+        },
+      ],
+      engineAuth: {
+        claude: { mode: 'subscription' },
+        codex: { mode: 'provider', providerId: 'codex-only', defaultModel: 'gpt-5-codex' },
+        opencode: { mode: 'provider', providerId: 'fallback-chat', defaultModel: 'model-0' },
+      },
+    })
+    const secrets = new Map([
+      ['k-codex', 'sk-codex'],
+      ['k-chat', 'sk-chat'],
+    ])
+    const listed = listHostLlmModels(cfg, secrets)
+    expect(listed.length).toBe(MAX_HOST_AGENT_MODELS)
+    expect(hostAgentListResponseSchema.safeParse({ agents: [], models: listed }).success).toBe(true)
+
+    const resolved = resolveHostLlmRoute(cfg, secrets)
+    expect(resolved.ok).toBe(true)
+    if (resolved.ok) {
+      expect(resolved.route.providerId).toBe('fallback-chat')
+      expect(resolved.route.model).toBe('model-0')
     }
   })
 })

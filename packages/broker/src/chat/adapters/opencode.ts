@@ -56,7 +56,7 @@ import {
   type OpencodeTurnControlHost,
 } from './opencode/turnControl.js'
 import { CATALOG_REFRESH_DEBOUNCE_MS, describe, type ActiveTurn } from './opencode/types.js'
-import { collectSecretValues } from './shared/redactor.js'
+import { collectSecretValues, redactAdapterEvent } from './shared/redactor.js'
 
 export { OpencodeStartError } from './opencode/types.js'
 
@@ -88,6 +88,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
   private childExited = false
   private exitedEmitted = false
   private closing = false
+  private closePromise: Promise<void> | null = null
   private networkErrorEmitted = false
   private stderrTail = ''
   private signal: AbortSignal | null = null
@@ -106,7 +107,8 @@ class OpencodeEngineAdapter implements EngineAdapter {
 
   constructor() {
     this.abortListener = () => void this.close()
-    const emit = (event: AdapterEvent): void => this.queue.push(event)
+    const emit = (event: AdapterEvent): void =>
+      this.queue.push(redactAdapterEvent(event, text => this.http.redactText(text)))
     const setCurrentAgent = (agent: string): void => {
       this.currentAgent = agent
     }
@@ -237,33 +239,38 @@ class OpencodeEngineAdapter implements EngineAdapter {
 
   async start(options: EngineStartOptions): Promise<void> {
     if (this.runtime !== null) throw new Error('opencode adapter already started')
-    if (options.signal.aborted) throw new Error('opencode adapter start aborted')
+    if (this.closing || options.signal.aborted) throw new Error('opencode adapter start aborted')
     this.runtime = options.runtime
     this.cwd = options.cwd
     this.mode = options.mode
     this.familyDir = options.familyDir ?? null
     this.serverPassword = randomBytes(24).toString('hex')
-    const secrets = collectSecretValues(options.runtime.env, [this.serverPassword])
+    const secrets = collectSecretValues(options.runtime.env, [this.serverPassword], {
+      proxyUrls: [options.runtime.providerProxyUrl],
+    })
     this.http.configure({ serverPassword: this.serverPassword, cwd: this.cwd, secrets })
-
-    this.tempDir = await mkdtemp(join(tmpdir(), `starhive-opencode-${options.chatId}-`))
-    const storageDir = this.familyDir ?? this.tempDir
-    await Promise.all([
-      mkdir(join(this.tempDir, 'home'), { recursive: true, mode: 0o700 }),
-      mkdir(join(this.tempDir, 'tmp'), { recursive: true, mode: 0o700 }),
-      ...['config', 'data', 'state', 'cache'].map(name =>
-        mkdir(join(storageDir, name), { recursive: true, mode: 0o700 }),
-      ),
-    ])
 
     options.signal.addEventListener('abort', this.abortListener, { once: true })
     this.signal = options.signal
     try {
+      this.tempDir = await mkdtemp(join(tmpdir(), `starhive-opencode-${options.chatId}-`))
+      const storageDir = this.familyDir ?? this.tempDir
+      await Promise.all([
+        mkdir(join(this.tempDir, 'home'), { recursive: true, mode: 0o700 }),
+        mkdir(join(this.tempDir, 'tmp'), { recursive: true, mode: 0o700 }),
+        ...['config', 'data', 'state', 'cache'].map(name =>
+          mkdir(join(storageDir, name), { recursive: true, mode: 0o700 }),
+        ),
+      ])
+      if (this.closing || options.signal.aborted) throw new Error('opencode adapter start aborted')
       const port = await findFreePort()
+      if (this.closing || options.signal.aborted) throw new Error('opencode adapter start aborted')
       this.http.configure({ port })
       await spawnOpencodeServer(this.lifecycleHost, options)
       await waitOpencodeReady(this.lifecycleHost)
+      if (this.closing || options.signal.aborted) throw new Error('opencode adapter start aborted')
       await detectOpencodePrimaryAgents(this.lifecycleHost)
+      if (this.closing || options.signal.aborted) throw new Error('opencode adapter start aborted')
       let syncedMode: ChatMode | null = null
       if (
         options.resumeId === undefined &&
@@ -278,6 +285,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
         syncedMode = 'build'
       }
       await this.sse.openEventStream()
+      if (this.closing || options.signal.aborted) throw new Error('opencode adapter start aborted')
       this.sessionId = await resolveOpencodeSession(this.lifecycleHost, options.resumeId)
       if (options.resumeId !== undefined) {
         await this.applyMode(this.mode)
@@ -290,6 +298,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
       void this.refreshCatalogAndEmit()
     } catch (error) {
       options.signal.removeEventListener('abort', this.abortListener)
+      this.sse.destroyEventStream()
       await terminateOpencodeChild(this.lifecycleHost)
       await removeOpencodeTempDir(this.lifecycleHost)
       throw this.http.redactError(error)
@@ -417,24 +426,29 @@ class OpencodeEngineAdapter implements EngineAdapter {
     return !this.closing && !this.childExited && this.eventRouter.stopBackgroundTask(req)
   }
 
-  async close(): Promise<void> {
-    if (this.closing) return
-    if (!this.childExited) await this.eventRouter.interruptActiveBackgroundSubagents()
+  close(): Promise<void> {
+    if (this.closePromise !== null) return this.closePromise
     this.closing = true
-    this.signal?.removeEventListener('abort', this.abortListener)
-    this.activeTurn = null
-    this.resolveIdleWaiters()
-    this.interactions.clear()
-    this.eventRouter.finishReasoning()
-    this.eventRouter.failActiveBackgroundSubagents('对话已关闭，子代理未完成')
-    this.shellPoller.failAllExplicitShells('对话已关闭，后台任务未完成')
-    this.eventRouter.clear()
-    this.shellPoller.clear()
-    this.clearCatalogTimer()
-    await terminateOpencodeChild(this.lifecycleHost)
-    if (!this.exitedEmitted) this.emitExited(this.child?.exitCode ?? null)
-    this.queue.close()
-    await removeOpencodeTempDir(this.lifecycleHost)
+    this.closePromise = (async () => {
+      if (!this.childExited && this.child !== null) {
+        await this.eventRouter.interruptActiveBackgroundSubagents()
+      }
+      this.signal?.removeEventListener('abort', this.abortListener)
+      this.activeTurn = null
+      this.resolveIdleWaiters()
+      this.interactions.clear()
+      this.eventRouter.finishReasoning()
+      this.eventRouter.failActiveBackgroundSubagents('对话已关闭，子代理未完成')
+      this.shellPoller.failAllExplicitShells('对话已关闭，后台任务未完成')
+      this.eventRouter.clear()
+      this.shellPoller.clear()
+      this.clearCatalogTimer()
+      await terminateOpencodeChild(this.lifecycleHost)
+      if (!this.exitedEmitted) this.emitExited(this.child?.exitCode ?? null)
+      this.queue.close()
+      await removeOpencodeTempDir(this.lifecycleHost)
+    })()
+    return this.closePromise
   }
 
   private beginTurn(): ActiveTurn {

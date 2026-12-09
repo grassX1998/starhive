@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { execFileSync, type StdioOptions } from 'node:child_process'
+import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
 export interface ChildIdentity {
@@ -177,12 +177,30 @@ export function captureChildIdentity(pid: number): ChildIdentity | null {
   return null
 }
 
-/** Signal the whole process group (POSIX) or kill the full process tree via taskkill (Windows). */
-export function killGroup(pid: number, signal: NodeJS.Signals): void {
+/** Signal the whole process group (POSIX) or deliver graceful/force termination on Windows. */
+export function killGroup(
+  pid: number,
+  signal: NodeJS.Signals,
+  execSyncImpl: typeof execFileSync = execFileSync,
+): void {
   if (!Number.isInteger(pid) || pid <= 0) return
-  if (process.platform === 'win32') {
+  if (isWindowsProcessModel()) {
+    // Windows 无原生 SIGHUP 重载语义，切勿误触发 taskkill /F 强杀健康子进程。
+    if (signal === 'SIGHUP') return
+    if (signal === 'SIGTERM' || signal === 'SIGINT') {
+      try {
+        execSyncImpl('taskkill', ['/PID', String(pid), '/T'], {
+          stdio: 'ignore',
+          timeout: 3_000,
+          windowsHide: true,
+        })
+      } catch {
+        // 无窗口控制台进程拒绝非强制 WM_CLOSE 时不立刻硬杀，交由 stopChild 在 termGraceMs 后发 SIGKILL。
+      }
+      return
+    }
     try {
-      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+      execSyncImpl('taskkill', ['/PID', String(pid), '/T', '/F'], {
         stdio: 'ignore',
         timeout: 3_000,
         windowsHide: true,
@@ -234,6 +252,43 @@ export function matchesWindowsChildCommandLine(cmdline: string, root: string): b
     fromIndex = idx + 1
   }
   return false
+}
+
+/**
+ * 为 launcher 子进程准备 stdio 配置：
+ * - POSIX（systemd / launchd）：保持 `['ignore', 'inherit', 'inherit', 'ipc']` 由宿主服务管理器接管日志；
+ * - Windows（计划任务无控制台句柄）：`detached: true` + `inherit` 会导致 `main.mjs` 启动即退出 1，
+ *   改为追加写入 `<root>/state/broker.log`，打开失败时安全降级为 `'ignore'`。
+ */
+export function openChildStdio(
+  root: string,
+  onError?: (error: unknown) => void,
+): { stdio: StdioOptions; close: () => void } {
+  if (!isWindowsProcessModel()) {
+    return { stdio: ['ignore', 'inherit', 'inherit', 'ipc'], close: () => {} }
+  }
+  const statePath = path.join(path.resolve(root), 'state')
+  let fd: number | null = null
+  try {
+    mkdirSync(statePath, { recursive: true })
+    fd = openSync(path.join(statePath, 'broker.log'), 'a')
+    return {
+      stdio: ['ignore', fd, fd, 'ipc'],
+      close: () => {
+        if (fd === null) return
+        const toClose = fd
+        fd = null
+        try {
+          closeSync(toClose)
+        } catch {
+          // ignore
+        }
+      },
+    }
+  } catch (error) {
+    onError?.(error)
+    return { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], close: () => {} }
+  }
 }
 
 /** Best effort: check the stale pid really belongs to this root's main.mjs. */

@@ -57,6 +57,14 @@ export function TaskArchiveDialog({
   const {
     worktree,
     isWorktreeTask,
+    isNonWorktreeTask,
+    nonGitMode,
+    nonGitChangedCount,
+    nonGitHasBackup,
+    rollbackChanges,
+    setRollbackChanges,
+    keepBranch,
+    setKeepBranch,
     cleaned,
     remoteMerged,
     checking,
@@ -85,13 +93,21 @@ export function TaskArchiveDialog({
   const runningBgTasks = chat.runningBgTasks ?? 0
   const hasRunningBackground = runningSubagents > 0 || runningBgTasks > 0
   const isBlocked = blocked !== null
-  const title = !isWorktreeTask
-    ? '归档主目录会话'
-    : cleaned
-      ? TASK_UI.archiveModalTitleCleaned
-      : isBlocked
-        ? TASK_UI.archiveModalTitleBlocked
-        : TASK_UI.archiveModalTitleMerged
+  const isLocalGitBlocked =
+    blocked !== null &&
+    blocked.reason === 'not_merged' &&
+    (blocked.hasRemote === false || chat.workspace?.vcsKind === 'git-local')
+  const title = isNonWorktreeTask
+    ? nonGitMode === 'copy'
+      ? '归档副本隔离任务'
+      : '归档主目录任务'
+    : !isWorktreeTask
+      ? '归档主目录会话'
+      : cleaned
+        ? TASK_UI.archiveModalTitleCleaned
+        : isBlocked
+          ? TASK_UI.archiveModalTitleBlocked
+          : TASK_UI.archiveModalTitleMerged
 
   return (
     <Modal
@@ -114,7 +130,79 @@ export function TaskArchiveDialog({
       </div>
 
       <div className="db">
-        {!isWorktreeTask ? (
+        {isNonWorktreeTask ? (
+          <>
+            {blocked?.reason === 'unapplied_copy' ? (
+              <>
+                <div className="note warn" role="alert">
+                  <Icon name="warn" />
+                  <div>
+                    受控副本中有 <strong>{blocked.changedFiles}</strong> 个文件改动尚未回写到主目录。
+                  </div>
+                </div>
+                <label className="task-arch-confirm">
+                  <input
+                    type="checkbox"
+                    checked={confirmedForce}
+                    disabled={submitting}
+                    onChange={event => flow.setConfirmedForce(event.target.checked)}
+                  />
+                  <span>确认放弃副本中的未回写改动并删除副本目录</span>
+                </label>
+              </>
+            ) : blocked?.reason === 'active_running' ? (
+              <>
+                <div className="note warn" role="alert">
+                  <Icon name="warn" />
+                  <div>
+                    任务仍在运行中（{blocked.turnState}，待处理审批 {blocked.pendingApprovals} 项）。
+                  </div>
+                </div>
+                <label className="task-arch-confirm">
+                  <input
+                    type="checkbox"
+                    checked={confirmedForce}
+                    disabled={submitting}
+                    onChange={event => flow.setConfirmedForce(event.target.checked)}
+                  />
+                  <span>确认强制停止并归档当前任务</span>
+                </label>
+              </>
+            ) : (
+              <>
+                <div className="note info" role="status">
+                  <Icon name="check" />
+                  <div>
+                    <strong>{label}</strong> ·{' '}
+                    {nonGitMode === 'copy'
+                      ? '将关闭对话并删除受控副本目录（主目录不受影响）。'
+                      : '将关闭对话、释放目录写锁并保留主目录当前文件改动。'}
+                  </div>
+                </div>
+                <ul className="task-arch-list">
+                  {nonGitChangedCount !== null ? (
+                    <li>本次任务检测到 {nonGitChangedCount} 个文件变更</li>
+                  ) : null}
+                  <li>不会删除项目主目录</li>
+                </ul>
+                {nonGitMode === 'inplace' &&
+                nonGitHasBackup &&
+                (nonGitChangedCount ?? 0) > 0 ? (
+                  <label className="task-arch-confirm">
+                    <input
+                      type="checkbox"
+                      checked={rollbackChanges}
+                      disabled={submitting}
+                      data-testid="archive-rollback-checkbox"
+                      onChange={event => setRollbackChanges(event.target.checked)}
+                    />
+                    <span>归档前按 Pre-edit Backup 回滚本次 Task 的全部文件改动（放弃归档）</span>
+                  </label>
+                ) : null}
+              </>
+            )}
+          </>
+        ) : !isWorktreeTask ? (
           <div className="note info" role="status">
             <Icon name="check" />
             <div>
@@ -128,7 +216,7 @@ export function TaskArchiveDialog({
           </div>
         ) : cleaned ? (
           <p style={{ margin: 0 }}>{TASK_UI.archiveCleanedNotice}</p>
-        ) : isBlocked ? (
+        ) : isBlocked && blocked.reason === 'not_merged' ? (
           <>
             <div className="note warn" role="alert">
               <Icon name="warn" />
@@ -139,8 +227,12 @@ export function TaskArchiveDialog({
                 目标分支：<code>{blocked.branch}</code> → <code>{blocked.baseBranch}</code>
               </li>
               <li>{TASK_UI.dirtyFilesCount(blocked.dirtyFiles)}</li>
-              <li>{TASK_UI.unpushedCommitsCount(blocked.unpushedCommits)}</li>
-              {blocked.prState !== undefined ? (
+              <li>
+                {isLocalGitBlocked
+                  ? `${blocked.aheadOfBase ?? blocked.unpushedCommits} 个尚未合入 ${blocked.baseBranch} 的本地提交`
+                  : TASK_UI.unpushedCommitsCount(blocked.unpushedCommits)}
+              </li>
+              {!isLocalGitBlocked && blocked.prState !== undefined ? (
                 <li>
                   PR 状态：
                   {blocked.prUrl !== undefined ? (
@@ -152,7 +244,9 @@ export function TaskArchiveDialog({
                   )}
                 </li>
               ) : null}
-              {blocked.ciState !== undefined ? <li>CI 状态：{blocked.ciState}</li> : null}
+              {!isLocalGitBlocked && blocked.ciState !== undefined ? (
+                <li>CI 状态：{blocked.ciState}</li>
+              ) : null}
               {hasRunningBackground ? (
                 <li>{TASK_UI.archiveCheckStopBgTasks(runningSubagents, runningBgTasks)}</li>
               ) : null}
@@ -160,6 +254,18 @@ export function TaskArchiveDialog({
                 <li>{TASK_UI.archiveCheckSharedForks(sharedForkCount)}</li>
               ) : null}
             </ul>
+            {isLocalGitBlocked ? (
+              <label className="task-arch-confirm">
+                <input
+                  type="checkbox"
+                  checked={keepBranch}
+                  disabled={submitting}
+                  data-testid="archive-keep-branch-checkbox"
+                  onChange={event => setKeepBranch(event.target.checked)}
+                />
+                <span>仅清理 Worktree 并归档对话，保留本地分支 <code>{blocked.branch}</code></span>
+              </label>
+            ) : null}
             <label className="task-arch-confirm">
               <input
                 type="checkbox"
@@ -168,7 +274,9 @@ export function TaskArchiveDialog({
                 onChange={event => flow.setConfirmedForce(event.target.checked)}
               />
               <span>
-                {TASK_UI.archiveConfirmRiskLabel}
+                {keepBranch
+                  ? `我确认仅清理 Worktree 并保留本地分支 ${blocked.branch}`
+                  : TASK_UI.archiveConfirmRiskLabel}
                 {willArchiveSubtasks && riskyOnlineSubtasks.length > 0
                   ? '（含所选未合并子任务）'
                   : ''}
@@ -359,33 +467,61 @@ export function TaskArchiveDialog({
         <button type="button" className="btn" disabled={submitting} onClick={onCancel}>
           取消
         </button>
+        {isLocalGitBlocked && blocked?.reason === 'not_merged' && blocked.dirtyFiles === 0 ? (
+          <button
+            type="button"
+            className="btn pri"
+            disabled={checking || submitting}
+            data-testid="archive-merge-local-btn"
+            onClick={() => void flow.mergeLocalAndArchive()}
+          >
+            合并到 {blocked.baseBranch} 并归档
+          </button>
+        ) : null}
+        {blocked?.reason === 'unapplied_copy' ? (
+          <button
+            type="button"
+            className="btn pri"
+            disabled={submitting}
+            data-testid="archive-apply-copy-btn"
+            onClick={() => void flow.applyCopyAndArchive()}
+          >
+            回写主目录并归档
+          </button>
+        ) : null}
         {isBlocked ? (
           <button
             type="button"
             className="btn danger"
             disabled={checking || submitting || !confirmedForce}
+            data-testid="archive-force-btn"
             onClick={() => void flow.submitArchive(true)}
           >
             {submitting ? <span className="spin" aria-hidden="true" /> : null}
-            {TASK_UI.archiveSubmitForce}
+            {keepBranch ? '保留分支并归档' : TASK_UI.archiveSubmitForce}
           </button>
         ) : (
           <button
             type="button"
-            className="btn pri"
+            className={rollbackChanges ? 'btn danger' : 'btn pri'}
             disabled={
               checking ||
               submitting ||
               (riskySubtasks.length > 0 && !confirmedSubtaskRisk)
             }
+            data-testid="archive-confirm-btn"
             onClick={() => void flow.submitArchive(false)}
           >
             {submitting ? <span className="spin" aria-hidden="true" /> : null}
-            {!isWorktreeTask
-              ? '归档会话'
-              : cleaned
-                ? TASK_UI.archiveSubmitCleaned
-                : TASK_UI.archiveSubmitMerged}
+            {isNonWorktreeTask
+              ? rollbackChanges
+                ? '回滚改动并归档'
+                : '确认完成并归档'
+              : !isWorktreeTask
+                ? '归档会话'
+                : cleaned
+                  ? TASK_UI.archiveSubmitCleaned
+                  : TASK_UI.archiveSubmitMerged}
           </button>
         )}
       </div>

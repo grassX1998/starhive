@@ -81,12 +81,14 @@ export class CronStore {
       return []
     }
     if (!Array.isArray(raw)) return []
-    const targetHostId = scope !== undefined ? hostIdForScope(normalizeScope(scope)) : null
+    // 单机模式：scope 为 undefined 或 device 时返回本机全部（设备级 + 所有托管项目）定时任务
+    const filterHostId =
+      scope !== undefined && scope.kind === 'project' ? hostIdForScope(normalizeScope(scope)) : null
     const out: CronJob[] = []
     for (const item of raw) {
       const parsed = cronJobSchema.safeParse(item)
       if (!parsed.success) continue
-      if (targetHostId !== null && hostIdForScope(parsed.data.scope) !== targetHostId) continue
+      if (filterHostId !== null && hostIdForScope(parsed.data.scope) !== filterHostId) continue
       out.push(parsed.data)
     }
     return out
@@ -288,11 +290,12 @@ export class CronStore {
 
   listRuns(scope?: HostAgentScope, limit = 50): CronRunRecord[] {
     const all = this.readAllRuns()
-    const targetHostId = scope !== undefined ? hostIdForScope(normalizeScope(scope)) : null
+    const filterHostId =
+      scope !== undefined && scope.kind === 'project' ? hostIdForScope(normalizeScope(scope)) : null
     const filtered =
-      targetHostId === null
+      filterHostId === null
         ? all
-        : all.filter(item => hostIdForScope(item.scope) === targetHostId)
+        : all.filter(item => hostIdForScope(item.scope) === filterHostId)
     const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(Math.floor(limit), MAX_RUN_RECORDS)) : 50
     return filtered.slice(-safeLimit)
   }

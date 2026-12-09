@@ -4,9 +4,13 @@ import { dirname } from 'node:path'
 import {
   effectiveEngineAuthOf,
   effectiveProvidersOf,
+  isValidSkillEnvKey,
+  type ChatEngine,
   type EffectiveAgentConfig,
   type ManagedEngine,
   type McpServer,
+  type ProviderConfig,
+  type Skill,
 } from '@starhive/protocol'
 
 import { sha256Hex } from '../../shared/naming.js'
@@ -97,6 +101,44 @@ export function collectMcpSecretEnv(
   }
 }
 
+/**
+ * agentConfig.v6：收集对指定引擎启用的全部生效 Skill 配套环境变量（明文直写、密钥经 SecretValueLookup 内存注入）。
+ * 多 Skill 同名键按数组顺序确定性合并，并做保留键二次防御。
+ */
+export function collectSkillEnv(
+  skills: readonly Skill[],
+  engine: ChatEngine,
+  secrets: SecretValueLookup,
+  env: Record<string, string>,
+): void {
+  for (const skill of skills) {
+    if (skill.engines[engine]?.enabled !== true) continue
+    if (skill.env === undefined) continue
+    for (const [key, value] of Object.entries(skill.env)) {
+      if (!isValidSkillEnvKey(key)) continue
+      if ('literal' in value) {
+        env[key] = value.literal
+      } else {
+        const secret = secrets(value.secret.secretId)
+        if (secret !== undefined) env[key] = secret
+      }
+    }
+  }
+}
+
+/** agentConfig.v6：提取指定引擎启用的全部生效 Skill 声明的合法环境变量名（排序去重，供 Codex 白名单放行）。 */
+export function collectSkillEnvKeys(skills: readonly Skill[], engine: ChatEngine): string[] {
+  const keys = new Set<string>()
+  for (const skill of skills) {
+    if (skill.engines[engine]?.enabled !== true) continue
+    if (skill.env === undefined) continue
+    for (const key of Object.keys(skill.env)) {
+      if (isValidSkillEnvKey(key)) keys.add(key)
+    }
+  }
+  return [...keys].sort()
+}
+
 export async function ensureHostSymlink(hostFile: string, linkPath: string): Promise<void> {
   const isFile = await stat(hostFile).then(
     stats => stats.isFile(),
@@ -163,5 +205,31 @@ export function extractJwtEmail(idToken: unknown): string | undefined {
     return typeof email === 'string' && email.trim().length > 0 ? email.trim().slice(0, 120) : undefined
   } catch {
     return undefined
+  }
+}
+
+/** 按目标引擎返回 Provider 的有效协议入口地址（优先引擎专属入口，缺省回退通用 baseUrl）。 */
+export function resolveProviderBaseUrl(provider: ProviderConfig, engine: ManagedEngine): string {
+  if (engine === 'codex') {
+    return provider.openaiBaseUrl ?? provider.baseUrl
+  }
+  return provider.anthropicBaseUrl ?? provider.baseUrl
+}
+
+/**
+ * 规范化 OpenAI / Codex 的 `/v1` 根地址：
+ * 仅在 pathname 尚未以 `/v1` 结尾时补齐 `/v1`，避免生成 `/v1/v1` 或破坏查询参数。
+ */
+export function normalizeOpenAiV1BaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  try {
+    const url = new URL(trimmed)
+    url.hash = ''
+    const cleanPath = url.pathname.replace(/\/+$/, '')
+    url.pathname = cleanPath.endsWith('/v1') ? cleanPath : `${cleanPath}/v1`
+    return url.toString()
+  } catch {
+    const clean = trimmed.replace(/\/+$/, '')
+    return clean.endsWith('/v1') ? clean : `${clean}/v1`
   }
 }

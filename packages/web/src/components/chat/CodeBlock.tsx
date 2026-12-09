@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
+import { copyTextToClipboard } from '../../lib/clipboard'
 
 type HljsCore = typeof import('highlight.js/lib/core').default
 type LanguageFn = import('highlight.js').LanguageFn
@@ -141,18 +142,6 @@ function highlightWithCache(body: string, language: string): string | null {
 
 type CopyState = 'idle' | 'copied' | 'failed'
 
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText !== undefined) {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    // 回退到下面的失败态；不弹窗、不中断渲染。
-  }
-  return false
-}
-
 /** 带语言标签与一键复制的代码块；core 与具体语言语法按需动态分块加载，未加载完前先显示纯文本。 */
 export function CodeBlock({ code, language }: { code: string; language?: string }): ReactNode {
   const [copyState, setCopyState] = useState<CopyState>('idle')
@@ -192,7 +181,7 @@ export function CodeBlock({ code, language }: { code: string; language?: string 
   const html = syncHtml ?? (asyncHighlight?.key === cacheKey ? asyncHighlight.html : null)
 
   async function onCopy(): Promise<void> {
-    const ok = await copyText(body)
+    const ok = await copyTextToClipboard(body)
     setCopyState(ok ? 'copied' : 'failed')
     if (timer.current !== undefined) window.clearTimeout(timer.current)
     timer.current = window.setTimeout(() => setCopyState('idle'), 1500)

@@ -194,6 +194,8 @@ describe('Zero-Hub direct release download, proxy & status feedback', () => {
         credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
         platform: hostPlatform,
         getDirectReleaseToken: () => svc.getDirectToken(),
+        getDirectReleaseApiBaseUrl: () => svc.getDirectApiBaseUrl(),
+        allowInsecureLoopbackDirectToken: true,
         send: {
           progress: b => phases.push(b.phase),
           failed: b => {
@@ -394,6 +396,36 @@ describe('Zero-Hub direct release download, proxy & status feedback', () => {
     expect(listed[0]?.updateId).toBe(recStale.updateId)
     expect(listed[0]?.status).toBe('failed')
     expect(listed[0]?.detail).toContain('超时')
+
+    // 5. 超时标为 failed 后，设备重连上报目标版本（或更高版本）自动对账为 succeeded 并清除残留 detail
+    const reconciledAfterTimeout = svc.reconcileDeviceVersion('dev-4', '0.24.1')
+    expect(reconciledAfterTimeout).toHaveLength(1)
+    expect(reconciledAfterTimeout[0]?.status).toBe('succeeded')
+    expect(reconciledAfterTimeout[0]?.detail).toBeUndefined()
+
+    const recHigher = svc.recordUpdate({
+      target: 'dev-5',
+      from: '0.54.0',
+      to: '0.54.1',
+      status: 'failed',
+      detail: '网络超时',
+    })
+    const reconciledHigher = svc.reconcileDeviceVersion('dev-5', '0.54.2')
+    expect(reconciledHigher).toHaveLength(1)
+    expect(reconciledHigher[0]?.updateId).toBe(recHigher.updateId)
+    expect(reconciledHigher[0]?.status).toBe('succeeded')
+    expect(reconciledHigher[0]?.detail).toBeUndefined()
+
+    // 6. 同版本重装失败时，上报原版本不误清失败态
+    svc.recordUpdate({
+      target: 'dev-6',
+      from: '0.54.1',
+      to: '0.54.1',
+      status: 'failed',
+      detail: '校验失败',
+    })
+    expect(svc.reconcileDeviceVersion('dev-6', '0.54.1')).toHaveLength(0)
+    expect(svc.listUpdates({ target: 'dev-6' })[0]?.status).toBe('failed')
   })
 
   it('M7: checkNow handles mixed 4-platform GitHub Release assets (.dmg/.exe/.apk/latest*.yml/win32-x64) with zero interference', async () => {
@@ -418,7 +450,9 @@ describe('Zero-Hub direct release download, proxy & status feedback', () => {
           'Starhive-Setup-0.27.0-win-x64.exe',
           'Starhive-Setup-0.27.0-win-x64.exe.blockmap',
           'latest.yml',
+          'latest.yml.sig',
           'latest-mac.yml',
+          'latest-mac.yml.sig',
           'Starhive-0.27.0-android-arm64.apk',
           'Starhive-0.27.0-android-arm64.apk.sha256',
           'release-signing.pub.pem',

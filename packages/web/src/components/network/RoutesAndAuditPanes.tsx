@@ -8,6 +8,7 @@ import {
 import { useState, type ReactNode } from 'react'
 
 import { formatDateTime } from '../../copy'
+import { copyTextToClipboard } from '../../lib/clipboard'
 import {
   formatSourceLabel,
   getNodePolicy,
@@ -415,8 +416,9 @@ export function PreviewPane(props: {
           type="button"
           className="btn sm"
           onClick={() => {
-            void navigator.clipboard?.writeText(compiledPolicy)
-            props.onToast('已复制编译后的 Headscale Policy JSON')
+            void copyTextToClipboard(compiledPolicy).then(ok => {
+              props.onToast(ok ? '已复制编译后的 Headscale Policy JSON' : '复制失败，请手动复制')
+            })
           }}
         >
           复制完整 JSON

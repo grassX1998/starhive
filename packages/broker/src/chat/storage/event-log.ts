@@ -1,4 +1,4 @@
-import { open, readFile, stat, writeFile } from 'node:fs/promises'
+import { open, readFile, rename, stat, writeFile } from 'node:fs/promises'
 
 import {
   MAX_TEXT_FRAME_BYTES,
@@ -321,14 +321,25 @@ function corruptBackupPath(eventsPath: string): string {
   return `${eventsPath}.corrupt-${stamp}`
 }
 
+export interface ReadChatLogOptions {
+  /**
+   * 是否允许在检测到尾部坏行时备份并原子重写 `events.jsonl`。
+   * 默认 `false`（只读容错）；仅允许持有 `host.lock` 的 AgentHost 启动恢复时开启，
+   * 避免 Broker 并发只读路径在写入窗口内截断正在追加的事件。
+   */
+  repairTail?: boolean
+}
+
 /**
- * 读取 jsonl，容忍未来格式并修复真正的坏尾巴。
+ * 读取 jsonl，容忍未来格式并按需修复真正的坏尾巴。
  *
- * 除尾部坏行截断（截断前备份为 `events.jsonl.corrupt-<时间戳>`）外，任何读取路径都不重写 events.jsonl。
+ * 默认只读绝不重写 `events.jsonl`；仅当 `options.repairTail === true` 时才先备份
+ * `events.jsonl.corrupt-<时间戳>` 并通过临时文件 + `fsync` + 原子 `rename` 截断坏尾。
  */
 export async function readChatLog(
   root: string,
   chatId: string,
+  options: ReadChatLogOptions = {},
 ): Promise<ChatLogReadResult> {
   const paths = await ensureChatDir(root, chatId)
   let buffer: Buffer
@@ -366,12 +377,19 @@ export async function readChatLog(
     lastAccepted = index
   }
   const truncated = lastBad > lastAccepted
-  if (truncated) {
-    // 先备份原始字节（含中间坏行），再只保留合法前缀。
+  if (truncated && options.repairTail === true) {
+    // 先备份原始字节（含中间坏行），再经临时文件 + fsync + 原子 rename 保留合法前缀。
     await writeFile(corruptBackupPath(paths.eventsPath), buffer, { mode: 0o600 })
-    await writeFile(paths.eventsPath, keptLines.length > 0 ? `${keptLines.join('\n')}\n` : '', {
-      mode: 0o600,
-    })
+    const repaired = keptLines.length > 0 ? `${keptLines.join('\n')}\n` : ''
+    const tempPath = `${paths.eventsPath}.tmp-${process.pid}-${Date.now()}`
+    const handle = await open(tempPath, 'w', 0o600)
+    try {
+      await handle.writeFile(repaired, 'utf8')
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await rename(tempPath, paths.eventsPath)
   }
   return {
     events,

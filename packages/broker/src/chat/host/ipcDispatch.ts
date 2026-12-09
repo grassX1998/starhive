@@ -63,6 +63,10 @@ export function resolveHostEndpoint(params: {
 export function connectHostSocketOnce(params: HostSocketConnectParams): Promise<void> {
   if (params.signal.aborted) return Promise.resolve()
   return new Promise<void>(resolve => {
+    if (params.signal.aborted) {
+      resolve()
+      return
+    }
     const socket = connect(params.socketPath)
     params.setSocket(socket)
     socket.setNoDelay(true)
@@ -162,10 +166,21 @@ export async function dispatchHostOp(
   id: string,
   op: ChatHostOp,
   body: unknown,
+  deadlineMs?: number,
 ): Promise<void> {
+  const isExpired = (): boolean =>
+    op !== 'close' && deadlineMs !== undefined && Number.isFinite(deadlineMs) && Date.now() >= deadlineMs
   try {
+    if (isExpired()) {
+      ctx.respondError(id, 'TIMEOUT', `chat host op ${op} expired before execution`)
+      return
+    }
     if (!OPS_WITHOUT_ADAPTER_WAIT.has(op)) {
       await ctx.ensureAdapterReady(OPS_ALLOW_ADAPTER_RESTART.has(op))
+      if (isExpired()) {
+        ctx.respondError(id, 'TIMEOUT', `chat host op ${op} expired while waiting for adapter`)
+        return
+      }
     }
     switch (op) {
       case 'send': {
@@ -279,6 +294,7 @@ export interface HostCloseContext {
   getState: () => ReconstructedChat | null
   isClosed: () => boolean
   setClosed: (closed: boolean) => void
+  abortAdapterStart?: () => void
   closePlanWatcher: () => void
   takeAdapter: () => EngineAdapter | null
   interactions: HostInteractionController
@@ -297,6 +313,7 @@ export async function executeHostClose(ctx: HostCloseContext): Promise<void> {
     return
   }
   ctx.setClosed(true)
+  ctx.abortAdapterStart?.()
   ctx.closePlanWatcher()
   const state = ctx.getState()
   const turnWasRunning = state?.turnState === 'running'

@@ -329,7 +329,16 @@ export function workspaceV2Reducer(
       return { ...state, sessions: markSessionsStale(state.sessions, action.deviceId) }
     case 'activate-device':
       if (!state.devices.some(device => device.deviceId === action.deviceId)) return state
-      return { ...state, active: { type: 'device', deviceId: action.deviceId } }
+      return {
+        ...state,
+        active: {
+          type: 'device',
+          deviceId: action.deviceId,
+          ...(action.focusProjectPath !== undefined
+            ? { focusProjectPath: action.focusProjectPath }
+            : {}),
+        },
+      }
     case 'activate-project': {
       const known =
         state.projects.some(project => keyForProject(project) === action.key) ||

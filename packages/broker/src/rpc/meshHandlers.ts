@@ -1,10 +1,13 @@
 import {
+  hasAgentConfigV6,
+  hasAgentConfigV8,
   hasMeshV1,
   type BrokerFeature,
   type BrokerRequestFrame,
   type NodeWebConfig,
 } from '@starhive/protocol'
 
+import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { LocalUsageStore } from '../mesh/localUsage.js'
 import type { BrokerTailnetPolicyService } from '../tailnet/index.js'
@@ -26,6 +29,7 @@ export interface MeshRpcContext {
   peerDeviceId?: string
   tailnetPolicy?: BrokerTailnetPolicyService | null
   workspace?: WorkspaceRuntime | null
+  workspaceAgentConfig?: WorkspaceAgentConfigService | null
   updater?: Updater | null
 }
 
@@ -45,6 +49,9 @@ const PEER_EXTENDED_MESH_OPS = new Set<string>([
   'tailnet.policy.rollback',
   'tailnet.policy.simulate',
   'broker.directUpdate',
+  'agentConfig.syncSkillSource',
+  'agentConfig.fetchSkillSource',
+  'agentConfig.fetchSkillBlob',
 ])
 
 /** 判断请求 op 是否属于 mesh.v1 RPC 族（含或不含 Peer 专属控制 op）。 */
@@ -94,6 +101,7 @@ export async function dispatchMeshRequest(
       return ctrl.getConfig()
     }
     case 'node.webConfig.set': {
+      assertTrustedCaller(ctx, '修改节点 Web 服务配置')
       const ctrl = ctx.webController
       if (ctrl === null || ctrl === undefined) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local web controller unavailable')
@@ -105,20 +113,15 @@ export async function dispatchMeshRequest(
     case 'tailnet.policy.validate':
       return requireTailnetPolicy(ctx).validate(frame.body.model)
     case 'tailnet.policy.publish':
+      assertTrustedCaller(ctx, '发布域内网络策略')
       return requireTailnetPolicy(ctx).publish(frame.body, ctx.peerDeviceId ?? '')
     case 'tailnet.policy.rollback':
+      assertTrustedCaller(ctx, '回滚域内网络策略')
       return requireTailnetPolicy(ctx).rollback(frame.body, ctx.peerDeviceId ?? '')
     case 'tailnet.policy.simulate':
       return requireTailnetPolicy(ctx).simulate(frame.body)
     case 'broker.directUpdate': {
-      const ws = ctx.workspace
-      const caller = ctx.peerDeviceId ?? ''
-      if (ws !== null && ws !== undefined && !ws.isTrustedRole(caller)) {
-        throw new BrokerRequestError(
-          'UNAUTHORIZED',
-          `设备 ${caller} 非管理角色，无权触发节点直连更新`,
-        )
-      }
+      assertTrustedCaller(ctx, '触发节点直连更新')
       if (ctx.updater === null || ctx.updater === undefined) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'broker updater is unavailable')
       }
@@ -135,9 +138,58 @@ export async function dispatchMeshRequest(
       }
       return {}
     }
+    case 'agentConfig.syncSkillSource': {
+      const svc = requireTrustedSkillSyncPeer(ctx, frame.op)
+      return svc.syncSkillSource(frame.body.sourceId)
+    }
+    case 'agentConfig.fetchSkillSource': {
+      const svc = requireTrustedSkillSyncPeer(ctx, frame.op)
+      return svc.fetchSkillSourceReadOnly(frame.body)
+    }
+    case 'agentConfig.fetchSkillBlob': {
+      const svc = requireTrustedSkillSyncPeer(ctx, frame.op)
+      return svc.fetchSkillBlob(frame.body)
+    }
     default:
       throw new BrokerRequestError('BAD_REQUEST', `unsupported mesh op: ${frame.op}`)
   }
+}
+
+function assertTrustedCaller(ctx: MeshRpcContext, actionLabel: string): void {
+  const ws = ctx.workspace
+  if (ws === null || ws === undefined) return
+  const caller = ctx.peerDeviceId ?? ''
+  if (!ws.isTrustedRole(caller)) {
+    throw new BrokerRequestError('UNAUTHORIZED', `设备 ${caller} 非管理角色，无权${actionLabel}`)
+  }
+}
+
+function requireTrustedSkillSyncPeer(
+  ctx: MeshRpcContext,
+  op: string,
+): WorkspaceAgentConfigService {
+  if (!hasAgentConfigV8(ctx.negotiated) && !hasAgentConfigV6(ctx.negotiated)) {
+    throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${op} requires agentConfig.v8`)
+  }
+  const ws = ctx.workspace
+  const caller = ctx.peerDeviceId ?? ''
+  if (ws === null || ws === undefined) {
+    throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'workspace runtime unavailable')
+  }
+  if (!ws.isTrustedRole(caller)) {
+    throw new BrokerRequestError(
+      'UNAUTHORIZED',
+      `设备 ${caller} 非管理角色，无权调用 ${op}`,
+    )
+  }
+  const svc = ctx.workspaceAgentConfig
+  if (svc === null || svc === undefined) {
+    throw new BrokerRequestError(
+      'UNSUPPORTED_BY_DEVICE',
+      'workspace agentConfig service unavailable on this node',
+    )
+  }
+  return svc
 }
 
 function requireTailnetPolicy(ctx: MeshRpcContext): BrokerTailnetPolicyService {

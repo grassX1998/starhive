@@ -59,10 +59,12 @@ import {
   persistHostChatMeta,
   putChatBlob,
   readChatAnchors,
+  readChatLog,
   readChatMeta,
   syncBrokerOwnedMeta,
   type ChatMeta,
   type LoggedChatEvent,
+  type PersistHostMetaOptions,
   type ReconstructedChat,
 } from './log.js'
 import { chatSocketPath } from './socket-path.js'
@@ -94,6 +96,7 @@ class AgentHostRuntime {
   private instance = ''
   private adapter: EngineAdapter | null = null
   private adapterStarting: EngineAdapter | null = null
+  private adapterAbort: AbortController | null = null
   private adapterStarted = false
   private adapterReady: Promise<void> | null = null
   private runtimeUnavailableReported = false
@@ -130,7 +133,7 @@ class AgentHostRuntime {
       getAdapter: () => this.adapter,
       getRuntime: () => this.runtime,
       touchMeta: () => this.touchMeta(),
-      persistMetaInBarrier: () => this.persistMetaInBarrier(),
+      persistMetaInBarrier: opts => this.persistMetaInBarrier(opts),
       record: event => this.record(event),
       runInWriteBarrier: action => this.runInWriteBarrier(action),
       maybeCompact: () => this.maybeCompact(),
@@ -165,7 +168,7 @@ class AgentHostRuntime {
       getState: () => this.state,
       getAdapter: () => this.adapter,
       touchMeta: () => this.touchMeta(),
-      persistMetaInBarrier: () => this.persistMetaInBarrier(),
+      persistMetaInBarrier: opts => this.persistMetaInBarrier(opts),
       record: event => this.record(event),
       putBlobToChat: (bytes, mime, source) => this.putBlobToChat(bytes, mime, source),
     })
@@ -181,6 +184,8 @@ class AgentHostRuntime {
     this.planWatcher?.close()
     this.planWatcher = null
     this.abort.abort()
+    this.adapterAbort?.abort()
+    this.adapterAbort = null
     void this.adapter?.close().catch(() => undefined)
     void this.adapterStarting?.close().catch(() => undefined)
     this.adapter = null
@@ -193,6 +198,12 @@ class AgentHostRuntime {
     if (!chatIdSchema.safeParse(this.options.chatId).success) {
       throw new Error(`invalid chatId: ${this.options.chatId}`)
     }
+    await checkHostLock(
+      this.options.root,
+      this.options.chatId,
+      this.options.freshLockMs ?? 10_000,
+      this.options.checkLock !== false,
+    )
     const meta = await readChatMeta(this.options.root, this.options.chatId)
     if (meta === null) throw new Error(`chat meta not found: ${this.options.chatId}`)
     this.meta = meta
@@ -207,14 +218,10 @@ class AgentHostRuntime {
       [...this.state.approvalPrefixes, ...meta.hostInstances.map(item => item.instance)],
       this.options.random,
     )
-
-    await checkHostLock(
-      this.options.root,
-      this.options.chatId,
-      this.options.freshLockMs ?? 10_000,
-      this.options.checkLock !== false,
-    )
     await writeHostLock(this.options.root, this.options.chatId, this.instance)
+    if (loaded.log.truncated) {
+      await readChatLog(this.options.root, meta.chatId, { repairTail: true })
+    }
 
     const recovery = planRecoveryExpirations({
       startSeq: this.lastSeq,
@@ -264,21 +271,18 @@ class AgentHostRuntime {
     this.meta.updatedAt = new Date().toISOString()
   }
 
-  private async persistMeta(): Promise<void> {
+  private async persistMeta(options?: PersistHostMetaOptions): Promise<void> {
     if (this.meta === null) return
-    syncBrokerOwnedMeta(this.meta, await persistHostChatMeta(this.options.root, this.meta))
+    syncBrokerOwnedMeta(this.meta, await persistHostChatMeta(this.options.root, this.meta, options))
   }
 
-  private persistMetaInBarrier(): Promise<void> {
-    return this.runInWriteBarrier(() => this.persistMeta())
+  private persistMetaInBarrier(options?: PersistHostMetaOptions): Promise<void> {
+    return this.runInWriteBarrier(() => this.persistMeta(options))
   }
 
   private runInWriteBarrier<T>(action: () => Promise<T>): Promise<T> {
     const run = this.writeChain.then(action, action)
-    this.writeChain = run.then(
-      () => undefined,
-      () => undefined,
-    )
+    this.writeChain = run.then(() => undefined, () => undefined)
     return run
   }
 
@@ -419,14 +423,15 @@ class AgentHostRuntime {
       const op = value.op
       if (typeof op !== 'string') return
       const hostOp = op as ChatHostOp
+      const deadlineMs = typeof value.deadlineMs === 'number' ? value.deadlineMs : undefined
       // 只读查询与关闭操作不排队等 opChain，避免慢引擎启动或发送阻塞 snapshot/state/close。
       if (isImmediateHostOp(hostOp)) {
-        void this.handleOp(id, hostOp, value.body)
+        void this.handleOp(id, hostOp, value.body, deadlineMs)
         return
       }
       this.opChain = this.opChain.then(
-        () => this.handleOp(id, hostOp, value.body),
-        () => this.handleOp(id, hostOp, value.body),
+        () => this.handleOp(id, hostOp, value.body, deadlineMs),
+        () => this.handleOp(id, hostOp, value.body, deadlineMs),
       )
     }
   }
@@ -479,20 +484,24 @@ class AgentHostRuntime {
     this.adapterStarted = true
     const factory = this.options.adapterFactory ?? createEngineAdapter
     const adapter = factory(this.meta.engine)
+    const adapterAbort = new AbortController()
     this.adapterStarting = adapter
+    this.adapterAbort = adapterAbort
     try {
       const startOptions = await prepareAdapterStartOptions({
         root: this.options.root,
         meta: this.meta,
         state: this.state,
         runtime,
-        signal: this.abort.signal,
+        signal: adapterAbort.signal,
         host: this.adapterHostApi(),
         persistMetaInBarrier: () => this.persistMetaInBarrier(),
       })
+      if (this.closed || this.hardStopped || adapterAbort.signal.aborted) return
       await adapter.start(startOptions)
     } catch (error) {
       if (this.adapterStarting === adapter) this.adapterStarting = null
+      if (this.adapterAbort === adapterAbort) this.adapterAbort = null
       this.adapter = null
       this.adapterStarted = false
       if (!this.closed && !this.hardStopped) {
@@ -505,7 +514,8 @@ class AgentHostRuntime {
       return
     }
     if (this.adapterStarting === adapter) this.adapterStarting = null
-    if (this.closed || this.hardStopped) {
+    if (this.closed || this.hardStopped || adapterAbort.signal.aborted) {
+      if (this.adapterAbort === adapterAbort) this.adapterAbort = null
       this.adapterStarted = false
       await adapter.close().catch(() => undefined)
       return
@@ -549,7 +559,7 @@ class AgentHostRuntime {
     return adapter
   }
 
-  private handleOp(id: string, op: ChatHostOp, body: unknown): Promise<void> {
+  private handleOp(id: string, op: ChatHostOp, body: unknown, deadlineMs?: number): Promise<void> {
     return dispatchHostOp(
       {
         root: this.options.root,
@@ -573,6 +583,7 @@ class AgentHostRuntime {
       id,
       op,
       body,
+      deadlineMs,
     )
   }
 
@@ -581,13 +592,9 @@ class AgentHostRuntime {
       getMeta: () => this.meta,
       getState: () => this.state,
       isClosed: () => this.closed,
-      setClosed: closed => {
-        this.closed = closed
-      },
-      closePlanWatcher: () => {
-        this.planWatcher?.close()
-        this.planWatcher = null
-      },
+      setClosed: closed => { this.closed = closed },
+      abortAdapterStart: () => { this.adapterAbort?.abort(); this.adapterAbort = null },
+      closePlanWatcher: () => { this.planWatcher?.close(); this.planWatcher = null },
       takeAdapter: () => this.takeActiveAdapter(),
       interactions: this.interactions,
       record: event => this.record(event),
@@ -598,25 +605,17 @@ class AgentHostRuntime {
   }
 
   private summary(hostAlive: boolean): ChatSummary {
-    if (this.meta === null || this.state === null) {
-      throw new ChatOpError('INTERNAL', 'chat state missing')
-    }
+    if (this.meta === null || this.state === null) throw new ChatOpError('INTERNAL', 'chat state missing')
     return buildChatSummary(this.meta, this.state, { hostAlive })
   }
 
   private async finishGracefully(): Promise<void> {
     await executeHostGracefulFinish({
       instance: this.instance,
-      closePlanWatcher: () => {
-        this.planWatcher?.close()
-        this.planWatcher = null
-      },
+      closePlanWatcher: () => { this.planWatcher?.close(); this.planWatcher = null },
       getMeta: () => this.meta,
       persistMetaInBarrier: () => this.persistMetaInBarrier(),
-      destroySocket: () => {
-        this.socket?.destroy()
-        this.socket = null
-      },
+      destroySocket: () => { this.socket?.destroy(); this.socket = null },
       removeLock: () => removeHostLock(this.options.root, this.options.chatId, this.logger),
       nowIso,
     })

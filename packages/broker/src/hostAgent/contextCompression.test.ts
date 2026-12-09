@@ -1,0 +1,601 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import type { HostAgentScope, HostAgentTranscriptEntry } from '@starhive/protocol'
+
+import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import {
+  buildPrunedLlmMessages,
+  computeContextBudgets,
+  estimateLlmMessageTokens,
+  estimateTokens,
+  estimateToolsTokens,
+} from './contextPruner.js'
+import {
+  extractKeyToolArgs,
+  readTranscriptHistory,
+  searchTranscriptHistory,
+  searchTranscriptHistorySnippets,
+} from './historyRecall.js'
+import { runHostAgentLoop } from './loop.js'
+import { HostAgentManager } from './manager.js'
+import {
+  buildDeterministicSpanSummary,
+  findUncoveredSeqRanges,
+  summarizeSpanWithLlm,
+} from './spanSummarizer.js'
+import {
+  DEFAULT_HARD_BUDGET_TOKENS,
+  DEFAULT_SOFT_BUDGET_TOKENS,
+  DEVICE_HOST_SCOPE,
+  HostAgentStore,
+} from './store.js'
+import { useTempRoots } from './testFixtures.js'
+import { buildHostControlTools, type HostToolsBackend } from './tools.js'
+import type { HostToolDefinition, LlmStreamRequest, LlmStreamResponse } from './types.js'
+
+const makeRoot = useTempRoots('starhive-host-comp-')
+
+const BASE_ROUTE: ResolvedHostLlmRoute = {
+  providerId: 'magpie',
+  providerName: 'magpie',
+  model: 'group/main',
+  protocol: 'anthropic-messages',
+  endpointUrl: 'https://magpie.example/v1/messages',
+  apiKey: 'sk-test-magpie',
+  contextWindow: 128_000,
+}
+
+describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
+  it('uses LLM semantic summary first and falls back to improved deterministic summary on failure', async () => {
+    const entries: HostAgentTranscriptEntry[] = [
+      { seq: 1, at: '2026-12-07T01:00:00.000Z', kind: 'user', text: '请帮我跟进支付超时修复 PR#88' },
+      {
+        seq: 2,
+        at: '2026-12-07T01:00:05.000Z',
+        kind: 'assistant',
+        text: '已查看任务详情，CI 全部通过，等待合并。',
+        origin: 'user',
+        toolCalls: [
+          {
+            callId: 'c1',
+            name: 'get_task_detail',
+            inputJson: '{"chatId":"task-pay-88"}',
+            outputText: '{"ci":"passed"}',
+          },
+        ],
+      },
+    ]
+
+    // 1. LLM 语义摘要成功
+    const llmRes = await summarizeSpanWithLlm({
+      entries,
+      startSeq: 1,
+      endSeq: 2,
+      route: BASE_ROUTE,
+      streamImpl: async () => ({
+        text: '任务 task-pay-88（PR#88 支付超时修复）CI 已通过，待最终合并。',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 80, outputTokens: 25 },
+      }),
+    })
+    expect(llmRes.source).toBe('llm')
+    expect(llmRes.summary).toContain('PR#88')
+
+    // 2. LLM 抛错时自动降级到改进版确定性摘要
+    const fallbackRes = await summarizeSpanWithLlm({
+      entries,
+      startSeq: 1,
+      endSeq: 2,
+      route: BASE_ROUTE,
+      streamImpl: async () => {
+        throw new Error('upstream timeout')
+      },
+    })
+    expect(fallbackRes.source).toBe('deterministic')
+    expect(fallbackRes.summary).toContain('用户诉求/决策')
+    expect(fallbackRes.summary).toContain('get_task_detail(chatId=task-pay-88)')
+    expect(fallbackRes.summary).toBe(buildDeterministicSpanSummary(entries, 1, 2))
+  })
+
+  it('compressNow only compresses uncovered ranges without overwriting existing high-quality spans', async () => {
+    const root = makeRoot()
+    const scope: HostAgentScope = { kind: 'project', projectPath: '/workspace/app-a' }
+    const llmPrompts: string[] = []
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app-a'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
+      publishEvent: () => true,
+      streamImpl: async (_route, req) => {
+        const msg = req.messages[0]?.role === 'user' ? req.messages[0].content : ''
+        llmPrompts.push(msg)
+        return {
+          text: 'LLM语义摘要：已完成阶段二联调并确认发布窗口，无未决阻塞。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 100, outputTokens: 30 },
+        }
+      },
+    })
+
+    const meta = manager.store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-07T01:00:00.000Z')
+    for (let i = 1; i <= 10; i += 1) {
+      const at = `2026-12-07T01:00:${String(i).padStart(2, '0')}.000Z`
+      if (i % 2 === 1) {
+        manager.store.appendTranscriptEntry(meta, { at, kind: 'user', text: `第 ${i} 条历史消息内容` })
+      } else {
+        manager.store.appendTranscriptEntry(meta, {
+          at,
+          kind: 'assistant',
+          text: `第 ${i} 条历史消息内容`,
+          origin: 'user',
+        })
+      }
+    }
+    // 已有高质量分段 [1..3]
+    manager.store.writeCompressions(meta.hostId, [
+      {
+        startSeq: 1,
+        endSeq: 3,
+        summary: '高质量已有分段一：已锁定架构边界与 PR#10 结论。',
+        createdAt: '2026-12-07T01:00:03.000Z',
+      },
+    ])
+
+    const res = await manager.compressNow(scope)
+    const spans = manager.store.readCompressions(meta.hostId)
+    expect(spans).toHaveLength(2)
+    expect(spans[0]).toMatchObject({
+      startSeq: 1,
+      endSeq: 3,
+      summary: '高质量已有分段一：已锁定架构边界与 PR#10 结论。',
+    })
+    expect(spans[1]?.startSeq).toBe(4)
+    expect(spans[1]?.endSeq).toBe(6)
+    expect(spans[1]?.summary).toContain('LLM语义摘要')
+    expect(llmPrompts).toHaveLength(1)
+    expect(llmPrompts[0]).toContain('[seq:4-6]')
+    expect(res.compression.compressedSpans).toBe(2)
+
+    // 再次调用 compressNow，目标区间均已覆盖，不再重复调用 LLM
+    await manager.compressNow(scope)
+    expect(llmPrompts).toHaveLength(1)
+    manager.stop()
+  })
+
+  it('skips duplicate auto-compression when compress_history succeeded in the same turn and recomputes estimatedTokens', async () => {
+    const root = makeRoot()
+    const scope: HostAgentScope = { kind: 'project', projectPath: '/workspace/app-a' }
+    const smallRoute: ResolvedHostLlmRoute = { ...BASE_ROUTE, contextWindow: 8_000 }
+    let llmCalls = 0
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app-a'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: smallRoute }),
+      publishEvent: () => true,
+      streamImpl: async () => {
+        llmCalls += 1
+        if (llmCalls === 1) {
+          return {
+            text: '',
+            toolCalls: [
+              {
+                callId: 'cmp-1',
+                name: 'compress_history',
+                input: {
+                  startSeq: 1,
+                  endSeq: 4,
+                  summary: '主动压缩摘要：前两轮已完成需求澄清与任务派发，PR#7 已创建。',
+                },
+                rawInputJson:
+                  '{"startSeq":1,"endSeq":4,"summary":"主动压缩摘要：前两轮已完成需求澄清与任务派发，PR#7 已创建。"}',
+              },
+            ],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 500, outputTokens: 40 },
+          }
+        }
+        return {
+          text: '已完成主动压缩并同步进展。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 400, outputTokens: 20 },
+        }
+      },
+    })
+
+    const meta = manager.store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-07T01:00:00.000Z')
+    for (let i = 1; i <= 6; i += 1) {
+      const at = `2026-12-07T01:00:${String(i).padStart(2, '0')}.000Z`
+      const text = `超长历史背景第 ${i} 条：` + '中文内容细节说明'.repeat(220)
+      if (i % 2 === 1) {
+        manager.store.appendTranscriptEntry(meta, { at, kind: 'user', text })
+      } else {
+        manager.store.appendTranscriptEntry(meta, { at, kind: 'assistant', text, origin: 'user' })
+      }
+    }
+
+    await manager.sendUserMessageAndWait(scope, '请压缩早期历史并总结')
+    // 只调用了 2 次 LLM（step 1 + step 2），没有额外触发第 3 次自动压缩摘要 LLM 调用
+    expect(llmCalls).toBe(2)
+    const spans = manager.store.readCompressions(meta.hostId)
+    expect(spans).toHaveLength(1)
+    expect(spans[0]?.summary).toContain('主动压缩摘要')
+    const agent = await manager.getAgent(scope)
+    // 动态水位按 8000 contextWindow 计算，而不是硬编码 14000/24000
+    expect(agent.summary.compression.hardBudgetTokens).toBeLessThan(8_000)
+    expect(agent.summary.compression.softBudgetTokens).toBeLessThan(
+      agent.summary.compression.hardBudgetTokens,
+    )
+    manager.stop()
+  })
+
+  it('counts ACTIVE_WINDOW_TURNS by user turns only, triggers auto-compress by soft token budget, and keeps prefix cache-stable', () => {
+    // 1. 高频 system_event 不会把正常用户对话顶出活跃窗口
+    const transcriptWithEvents: HostAgentTranscriptEntry[] = []
+    let seq = 0
+    for (let i = 1; i <= 3; i += 1) {
+      transcriptWithEvents.push({
+        seq: ++seq,
+        at: '2026-12-07T01:00:00.000Z',
+        kind: 'user',
+        text: `用户关键决策 #${i}：` + '详细方案说明'.repeat(120),
+      })
+      transcriptWithEvents.push({
+        seq: ++seq,
+        at: '2026-12-07T01:00:02.000Z',
+        kind: 'assistant',
+        text: `已记录决策 #${i}`,
+        origin: 'user',
+      })
+    }
+    for (let e = 1; e <= 20; e += 1) {
+      transcriptWithEvents.push({
+        seq: ++seq,
+        at: '2026-12-07T01:01:00.000Z',
+        kind: 'system_event',
+        source: 'task.status',
+        summary: `后台状态事件 #${e}`,
+      })
+    }
+
+    const lowTokenPruned = buildPrunedLlmMessages({
+      systemPrefix: 'SYSTEM',
+      transcript: transcriptWithEvents,
+      compressions: [],
+      liveTailMessage: '现在状态如何？',
+      softBudgetTokens: 20_000,
+      hardBudgetTokens: 32_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    // 未达 Token 软水位，绝不强行永久压缩
+    expect(lowTokenPruned.shouldAutoCompress).toBe(false)
+    const serialized = JSON.stringify(lowTokenPruned.messages)
+    expect(serialized).toContain('用户关键决策 #1')
+    expect(serialized).toContain('[seq:1]')
+
+    // 2. 超过 12 轮极短对话但远低于软水位时，不触发自动压缩
+    const shortManyTurns: HostAgentTranscriptEntry[] = []
+    for (let t = 1; t <= 12; t += 1) {
+      shortManyTurns.push({ seq: t * 2 - 1, at: '2026-12-07T01:00:00.000Z', kind: 'user', text: `hi ${t}` })
+      shortManyTurns.push({
+        seq: t * 2,
+        at: '2026-12-07T01:00:01.000Z',
+        kind: 'assistant',
+        text: `ok ${t}`,
+        origin: 'user',
+      })
+    }
+    const shortPruned = buildPrunedLlmMessages({
+      systemPrefix: 'SYSTEM',
+      transcript: shortManyTurns,
+      compressions: [],
+      liveTailMessage: 'next',
+      softBudgetTokens: 14_000,
+      hardBudgetTokens: 24_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(shortPruned.shouldAutoCompress).toBe(false)
+
+    // 3. 历史投影保真度（保留关键入参）+ 跨轮前缀字节级稳定（提升 Prompt Cache 命中率）
+    const baseHistory: HostAgentTranscriptEntry[] = [
+      { seq: 1, at: '2026-12-07T01:00:00.000Z', kind: 'user', text: '查一下任务和提案' },
+      {
+        seq: 2,
+        at: '2026-12-07T01:00:05.000Z',
+        kind: 'assistant',
+        text: '查询完成。',
+        origin: 'user',
+        toolCalls: [
+          {
+            callId: 'c1',
+            name: 'get_task_detail',
+            inputJson: '{"chatId":"task-abc-9"}',
+            outputText: '{"status":"running","branch":"feat/cache"}',
+          },
+          {
+            callId: 'c2',
+            name: 'approve_proposal',
+            inputJson: '{"proposalId":"prop-42","title":"优化缓存"}',
+            outputText: '{"ok":true}',
+          },
+        ],
+      },
+      { seq: 3, at: '2026-12-07T01:01:00.000Z', kind: 'system_event', source: 'ci', summary: 'CI 通过' },
+    ]
+    const turnA = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: baseHistory,
+      compressions: [],
+      liveTailMessage: '第4轮输入',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    const turnB = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: [
+        ...baseHistory,
+        { seq: 4, at: '2026-12-07T01:02:00.000Z', kind: 'user', text: '第4轮输入' },
+        { seq: 5, at: '2026-12-07T01:02:02.000Z', kind: 'assistant', text: '第4轮回复', origin: 'user' },
+        { seq: 6, at: '2026-12-07T01:03:00.000Z', kind: 'user', text: '第5轮输入' },
+        { seq: 7, at: '2026-12-07T01:03:02.000Z', kind: 'assistant', text: '第5轮回复', origin: 'user' },
+      ],
+      compressions: [],
+      liveTailMessage: '第6轮输入',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    // 验证保留关键入参
+    const assistantMsgA = turnA.messages[1]
+    expect(assistantMsgA?.role).toBe('assistant')
+    if (assistantMsgA?.role === 'assistant') {
+      expect(assistantMsgA.text).toContain('get_task_detail(chatId=task-abc-9)')
+      expect(assistantMsgA.text).toContain('approve_proposal(proposalId=prop-42, title=优化缓存)')
+    }
+    // 验证前两段历史消息跨 3 轮后字节级恒定
+    expect(turnB.messages[0]).toEqual(turnA.messages[0])
+    expect(turnB.messages[1]).toEqual(turnA.messages[1])
+
+    // 4. tools Schema 纳入预算与 estimatedTokens
+    const sampleTools = [
+      {
+        name: 'create_task',
+        description: '创建隔离 Worktree 任务并派发给引擎执行',
+        inputSchema: {
+          type: 'object',
+          properties: { title: { type: 'string' }, prompt: { type: 'string' } },
+        },
+      },
+    ]
+    const withTools = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: baseHistory,
+      compressions: [],
+      liveTailMessage: 'hello',
+      tools: sampleTools,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    const withoutTools = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: baseHistory,
+      compressions: [],
+      liveTailMessage: 'hello',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(withTools.stats.estimatedTokens).toBe(
+      withoutTools.stats.estimatedTokens + estimateToolsTokens(sampleTools),
+    )
+  })
+
+  it('computes dynamic soft/hard budgets from contextWindow and protects multi-step loop budget', async () => {
+    expect(computeContextBudgets(undefined)).toEqual({
+      softBudgetTokens: DEFAULT_SOFT_BUDGET_TOKENS,
+      hardBudgetTokens: DEFAULT_HARD_BUDGET_TOKENS,
+    })
+    const b32k = computeContextBudgets(32_000)
+    const b200k = computeContextBudgets(200_000)
+    expect(b32k.softBudgetTokens).toBeLessThan(b32k.hardBudgetTokens)
+    expect(b32k.hardBudgetTokens).toBeLessThan(32_000)
+    expect(b200k.hardBudgetTokens).toBeGreaterThan(b32k.hardBudgetTokens)
+
+    // 单轮多步循环预算保护：连续 3 步返回超大工具结果时，后续步骤自动收缩早期 tool_result 且保持配对
+    let step = 0
+    const seenTokenTotals: number[] = []
+    const hardBudgetTokens = 1_600
+    const tools: HostToolDefinition[] = [
+      {
+        name: 'get_task_detail',
+        description: 'detail',
+        inputSchema: { type: 'object' },
+        resultKind: 'detail',
+        allowInEventTurn: true,
+        execute: async () => ({ text: '详细日志输出内容_'.repeat(350) }),
+      },
+    ]
+
+    const result = await runHostAgentLoop({
+      hostId: 'project:demo',
+      scope: { kind: 'project', projectPath: '/repo/demo' },
+      origin: 'user',
+      route: BASE_ROUTE,
+      systemPrefix: 'SYS',
+      initialMessages: [
+        { role: 'user', content: '早期历史消息：' + '背景'.repeat(120) },
+        { role: 'assistant', text: '收到早期背景', toolCalls: [] },
+        { role: 'user', content: '请连续检查 2 个任务详情' },
+      ],
+      tools,
+      hardBudgetTokens,
+      signal: new AbortController().signal,
+      streamImpl: async (_route, req: LlmStreamRequest): Promise<LlmStreamResponse> => {
+        step += 1
+        const totalTokens =
+          estimateTokens(req.systemPrefix) +
+          estimateToolsTokens(req.tools) +
+          req.messages.reduce((sum, m) => sum + estimateLlmMessageTokens(m), 0)
+        seenTokenTotals.push(totalTokens)
+        if (step <= 2) {
+          return {
+            text: `第 ${step} 步查询`,
+            toolCalls: [
+              { callId: `c-${step}`, name: 'get_task_detail', input: {}, rawInputJson: '{}' },
+            ],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 100, outputTokens: 15 },
+          }
+        }
+        return {
+          text: '全部检查完毕。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 100, outputTokens: 15 },
+        }
+      },
+    })
+
+    expect(result.aborted).toBe(false)
+    expect(result.steps).toBe(3)
+    expect(seenTokenTotals[1]!).toBeLessThanOrEqual(hardBudgetTokens + 80)
+    expect(seenTokenTotals[2]!).toBeLessThanOrEqual(hardBudgetTokens + 80)
+  })
+
+  it('supports read_history, Chinese/OR scored search_history with toolCalls snippets, and duplicate/overlap compress_history checks', async () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const scope: HostAgentScope = { kind: 'project', projectPath: '/workspace/app-a' }
+    const meta = store.ensureMeta(scope, '2026-12-07T01:00:00.000Z')
+
+    store.appendTranscriptEntry(meta, {
+      at: '2026-12-07T01:00:01.000Z',
+      kind: 'user',
+      text: '我们需要排查数据库连接池耗尽的问题',
+    })
+    store.appendTranscriptEntry(meta, {
+      at: '2026-12-07T01:00:02.000Z',
+      kind: 'assistant',
+      text: '已创建诊断任务，稍后同步结果。',
+      origin: 'user',
+      toolCalls: [
+        {
+          callId: 't1',
+          name: 'create_task',
+          inputJson: '{"title":"修复连接池泄漏","chatId":"task-pool-7"}',
+          outputText: '已创建 worktree task-pool-7，错误码 ERR_POOL_EXHAUSTED ' + '填充'.repeat(800),
+        },
+      ],
+    })
+    store.appendTranscriptEntry(meta, {
+      at: '2026-12-07T01:00:03.000Z',
+      kind: 'user',
+      text: '另外顺便看一下前端样式打包速度',
+    })
+
+    const all = store.readAllTranscript(meta.hostId)
+
+    // 1. 中文子串 + OR 打分 + toolCalls 扫描 + 精简片段
+    const cnHits = searchTranscriptHistorySnippets(all, '连接池耗尽', 5)
+    expect(cnHits.length).toBeGreaterThanOrEqual(1)
+    expect(cnHits[0]?.seq).toBe(1)
+    expect(cnHits[0]?.snippet.length).toBeLessThanOrEqual(260)
+
+    const toolHits = searchTranscriptHistorySnippets(all, 'ERR_POOL_EXHAUSTED 不存在的词', 5)
+    expect(toolHits).toHaveLength(1)
+    expect(toolHits[0]?.seq).toBe(2)
+    expect(toolHits[0]?.matchedTools?.[0]).toContain('create_task')
+    expect(toolHits[0]?.snippet).toContain('ERR_POOL_EXHAUSTED')
+    // 兼容接口 searchTranscriptHistory 也支持 OR 打分
+    expect(searchTranscriptHistory(all, '连接池 样式打包', 5).map(e => e.seq)).toEqual([1, 2, 3])
+
+    // 2. read_history 工具直连按区间读取原文 + 截断提示
+    const readRes = readTranscriptHistory(all, 1, 3, { maxEntries: 2 })
+    expect(readRes.entries.map(e => e.seq)).toEqual([1, 2])
+    expect(readRes.truncated).toBe(true)
+    expect(readRes.nextStartSeq).toBe(3)
+
+    // 3. compress_history 重复覆盖拒绝 & 部分重叠明确提示 & read_history/search_history 工具调用
+    const compressHistory = vi.fn((hostId: string, startSeq: number, endSeq: number, summary: string) => {
+      const existing = store.readCompressions(hostId)
+      const next = [...existing, { startSeq, endSeq, summary, createdAt: '2026-12-07T01:05:00.000Z' }]
+      store.writeCompressions(hostId, next)
+      return { spans: next.length }
+    })
+    const backend = { compressHistory } as unknown as HostToolsBackend
+    const tools = buildHostControlTools(scope, store, backend)
+    const ctx = {
+      hostId: meta.hostId,
+      scope,
+      origin: 'user' as const,
+      signal: new AbortController().signal,
+      currentSeq: 4,
+    }
+
+    const readTool = tools.find(t => t.name === 'read_history')!
+    const readToolOut = await readTool.execute({ startSeq: 1, endSeq: 2 }, ctx)
+    expect(readToolOut.isError).toBeUndefined()
+    expect(readToolOut.text).toContain('数据库连接池耗尽')
+
+    const searchTool = tools.find(t => t.name === 'search_history')!
+    const searchToolOut = await searchTool.execute({ query: 'ERR_POOL_EXHAUSTED' }, ctx)
+    expect(searchToolOut.isError).toBeUndefined()
+    expect(searchToolOut.text).toContain('ERR_POOL_EXHAUSTED')
+    expect(searchToolOut.text.length).toBeLessThan(1_000)
+
+    const compressTool = tools.find(t => t.name === 'compress_history')!
+    const firstOk = await compressTool.execute(
+      {
+        startSeq: 1,
+        endSeq: 2,
+        summary: '已完成数据库连接池耗尽排查并创建诊断任务 task-pool-7。',
+      },
+      ctx,
+    )
+    expect(firstOk.isError).toBeUndefined()
+
+    // 完全覆盖 -> 拒绝重复压缩
+    const dupErr = await compressTool.execute(
+      {
+        startSeq: 1,
+        endSeq: 2,
+        summary: '重复压缩同一区间，应该被拒绝并返回明确提示。',
+      },
+      ctx,
+    )
+    expect(dupErr.isError).toBe(true)
+    expect(dupErr.text).toContain('完全覆盖')
+
+    // 部分重叠 -> 返回明确重叠提示
+    const overlapRes = await compressTool.execute(
+      {
+        startSeq: 2,
+        endSeq: 3,
+        summary: '包含连接池诊断任务 task-pool-7 与前端打包排查需求。',
+      },
+      ctx,
+    )
+    expect(overlapRes.isError).toBeUndefined()
+    expect(overlapRes.text).toContain('重叠')
+
+    // 工具参数提取 & 未覆盖区间辅助函数 sanity check
+    expect(extractKeyToolArgs('{"chatId":"c1","proposalId":"p2","extra":{}}')).toBe(
+      'chatId=c1, proposalId=p2',
+    )
+    expect(
+      findUncoveredSeqRanges(
+        all,
+        [{ startSeq: 1, endSeq: 1, summary: 's1', createdAt: '2026-12-07T01:00:00.000Z' }],
+        3,
+      ),
+    ).toEqual([{ startSeq: 2, endSeq: 3 }])
+  })
+})

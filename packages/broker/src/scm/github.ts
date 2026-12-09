@@ -13,8 +13,8 @@ import { ScmError } from './errors.js'
 import {
   encodeOwnerRepo,
   fetchGitHubFailedCheckLog,
-  parseGitHubCheckRuns,
-  pollGitHubActionsFallbackChecks,
+  pollGitHubCheckRunsPaginated,
+  type GitHubRequestOptions,
 } from './githubChecks.js'
 import { scmHttpRequest, type ScmHttpClient, type ScmHttpResponse } from './httpClient.js'
 import {
@@ -35,10 +35,12 @@ import {
   type ScmFetchStatusInput,
   type ScmPollStatusInput,
   type ScmProviderAdapter,
+  type ScmUpdatePrInput,
 } from './providerShared.js'
 
 export type { AutoMergeAttemptResult, MergePrResult } from './providerShared.js'
 export type GitHubCreatePrInput = ScmCreatePrInput
+export type GitHubUpdatePrInput = ScmUpdatePrInput
 export type GitHubFetchStatusInput = ScmFetchStatusInput
 export type GitHubPollStatusInput = ScmPollStatusInput
 export type GitHubAdapter = ScmProviderAdapter
@@ -146,11 +148,12 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
   async function request(
     account: ScmAccountSummary,
     token: string,
-    method: 'GET' | 'POST' | 'PUT',
+    method: 'GET' | 'POST' | 'PATCH' | 'PUT',
     path: string,
     proxyEnv?: Readonly<Record<string, string | undefined>>,
     body?: unknown,
     extraHeaders?: Record<string, string>,
+    reqOpts?: GitHubRequestOptions,
   ): Promise<ScmHttpResponse> {
     const url = `${trimBaseUrl(account.apiBaseUrl)}${path}`
     try {
@@ -164,6 +167,10 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         ...(body !== undefined ? { body } : {}),
         proxyMode: account.proxyMode,
         ...(proxyEnv !== undefined ? { proxyEnv } : {}),
+        ...(reqOpts?.responseMode !== undefined ? { responseMode: reqOpts.responseMode } : {}),
+        ...(reqOpts?.maxResponseBytes !== undefined
+          ? { maxResponseBytes: reqOpts.maxResponseBytes }
+          : {}),
       })
     } catch (error) {
       throw new ScmError(
@@ -237,6 +244,32 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     )
     if (res.status < 200 || res.status >= 300 || typeof res.json !== 'object' || res.json === null) {
       throw mapScmHttpError('GitHub', '仓库', res, input.token, '创建 GitHub Pull Request 失败')
+    }
+    return mapGitHubPr(res.json as Record<string, unknown>)
+  }
+
+  async function updatePr(
+    input: GitHubUpdatePrInput,
+  ): Promise<{ pr: TaskPrInfo; headSha?: string; nodeId?: string }> {
+    const payload: Record<string, string> = {}
+    if (input.title !== undefined) payload.title = input.title
+    if (input.body !== undefined) payload.body = input.body
+    const res = await request(
+      input.account,
+      input.token,
+      'PATCH',
+      `/repos/${encodeOwnerRepo(input.ownerRepo)}/pulls/${input.prNumber}`,
+      input.proxyEnv,
+      payload,
+    )
+    if (res.status < 200 || res.status >= 300 || typeof res.json !== 'object' || res.json === null) {
+      throw mapScmHttpError(
+        'GitHub',
+        'Pull Request',
+        res,
+        input.token,
+        '更新 GitHub Pull Request 失败',
+      )
     }
     return mapGitHubPr(res.json as Record<string, unknown>)
   }
@@ -433,7 +466,12 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
       `/repos/${repoPath}/pulls?head=${encodeURIComponent(headQuery)}&state=all&per_page=10`,
       input.proxyEnv,
     )
-    const pullsRateLimit = computeRateLimitUntil(pullsRes.headers, pullsRes.status, nowMs)
+    const pullsRateLimit = computeRateLimitUntil(
+      pullsRes.headers,
+      pullsRes.status,
+      nowMs,
+      pullsRes.text,
+    )
     if (pullsRateLimit !== undefined) {
       const prevChecks = fallbackPollChecks(input.previousChecks)
       return {
@@ -452,10 +490,12 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
           error: extractScmApiError(pullsRes, input.token),
         },
         ...(nextEtag !== undefined ? { etag: nextEtag } : {}),
+        ...(input.etagSha !== undefined ? { etagSha: input.etagSha } : {}),
         rateLimitedUntil: pullsRateLimit,
       }
     }
 
+    let pollError: string | undefined
     if (pullsRes.status >= 200 && pullsRes.status < 300 && Array.isArray(pullsRes.json)) {
       const items = pullsRes.json.filter(
         (x): x is Record<string, unknown> => typeof x === 'object' && x !== null,
@@ -491,56 +531,42 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
       } else {
         pr = undefined
       }
+    } else {
+      pollError = extractScmApiError(pullsRes, input.token)
     }
 
-    let checks: TaskCiCheck[] = []
+    let checks: TaskCiCheck[] = pollError !== undefined ? fallbackPollChecks(input.previousChecks) : []
     let rateLimitedUntil: string | undefined
-    let checkError: string | undefined
+    let checkError: string | undefined = pollError
     let fallbackCiUrl: string | undefined
+    let etagSha: string | undefined
     if (resolvedSha !== undefined && resolvedSha.length > 0) {
       const canUseEtag =
-        input.etag !== undefined && (input.headSha === undefined || resolvedSha === input.headSha)
-      const runsRes = await request(
-        input.account,
-        input.token,
-        'GET',
-        `/repos/${repoPath}/commits/${encodeURIComponent(resolvedSha)}/check-runs?per_page=100`,
-        input.proxyEnv,
-        undefined,
-        canUseEtag ? { 'If-None-Match': input.etag! } : undefined,
-      ).catch(() => null)
-      if (runsRes !== null) {
-        const runsRateLimit = computeRateLimitUntil(runsRes.headers, runsRes.status, nowMs)
-        if (runsRateLimit !== undefined) {
-          rateLimitedUntil = runsRateLimit
-          checkError = extractScmApiError(runsRes, input.token)
-          checks = fallbackPollChecks(input.previousChecks)
-        } else if (runsRes.status === 304) {
-          notModified = true
-          checks = fallbackPollChecks(input.previousChecks)
-          nextEtag = runsRes.headers.etag ?? input.etag
-        } else if (
-          runsRes.status >= 200 &&
-          runsRes.status < 300 &&
-          typeof runsRes.json === 'object' &&
-          runsRes.json !== null
-        ) {
-          nextEtag = runsRes.headers.etag
-          checks = parseGitHubCheckRuns((runsRes.json as Record<string, unknown>).check_runs)
-        } else if (runsRes.status === 403 || runsRes.status === 404) {
-          nextEtag = undefined
-          const actionsResult = await pollGitHubActionsFallbackChecks(
-            request,
-            input.account,
-            input.token,
-            repoPath,
-            resolvedSha,
-            input.proxyEnv,
-          )
-          checks = actionsResult.checks
-          fallbackCiUrl = actionsResult.ciUrl
-        }
-      }
+        input.etag !== undefined &&
+        (input.etagSha !== undefined
+          ? input.etagSha === resolvedSha
+          : input.headSha !== undefined && input.headSha === resolvedSha)
+      const polled = await pollGitHubCheckRunsPaginated({
+        request,
+        account: input.account,
+        token: input.token,
+        repoPath,
+        resolvedSha,
+        ...(input.etag !== undefined ? { etag: input.etag } : {}),
+        canUseEtag,
+        ...(input.previousChecks !== undefined ? { previousChecks: input.previousChecks } : {}),
+        ...(input.proxyEnv !== undefined ? { proxyEnv: input.proxyEnv } : {}),
+        nowMs,
+      })
+      checks = polled.checks
+      nextEtag = polled.etag
+      if (polled.etag !== undefined) etagSha = resolvedSha
+      if (polled.notModified === true) notModified = true
+      if (polled.rateLimitedUntil !== undefined) rateLimitedUntil = polled.rateLimitedUntil
+      if (polled.error !== undefined) checkError = polled.error
+      if (polled.fallbackCiUrl !== undefined) fallbackCiUrl = polled.fallbackCiUrl
+    } else {
+      nextEtag = undefined
     }
 
     const ciUrl =
@@ -564,6 +590,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     return {
       status,
       ...(nextEtag !== undefined ? { etag: nextEtag } : {}),
+      ...(nextEtag !== undefined && etagSha !== undefined ? { etagSha } : {}),
       ...(notModified ? { notModified: true } : {}),
       ...(rateLimitedUntil !== undefined ? { rateLimitedUntil } : {}),
     }
@@ -577,6 +604,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
   return {
     testAccount,
     createPr,
+    updatePr,
     fetchBranchRemoteStatus,
     pollBranchRemoteStatus,
     enableAutoMerge,

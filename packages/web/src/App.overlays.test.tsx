@@ -110,8 +110,10 @@ describe('快捷键与浮层', () => {
     const socket = await subscribe(sockets, [DEVICE])
 
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    fireEvent.click(await within(sidebar).findByText('其他会话 (1)'))
-    fireEvent.click(within(sidebar).getByText('shell-loose1'))
+    fireEvent.click(within(sidebar).getByTestId('host-queue-item-d-1'))
+    const overview = await screen.findByTestId('host-canvas-overview')
+    fireEvent.click(await within(overview).findByText('其他会话 (1)'))
+    fireEvent.click(within(overview).getByText('shell-loose1'))
     await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
     await act(async () => {
       socket.respond('term.open', { channel: 1 })
@@ -145,8 +147,10 @@ describe('快捷键与浮层', () => {
     await waitForMain()
     const socket = await subscribe(sockets, [DEVICE])
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    fireEvent.click(await within(sidebar).findByText('其他会话 (1)'))
-    fireEvent.click(within(sidebar).getByText('shell-loose1'))
+    fireEvent.click(within(sidebar).getByTestId('host-queue-item-d-1'))
+    const overview = await screen.findByTestId('host-canvas-overview')
+    fireEvent.click(await within(overview).findByText('其他会话 (1)'))
+    fireEvent.click(within(overview).getByText('shell-loose1'))
     await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
     await act(async () => {
       socket.respond('term.open', { channel: 1 })
@@ -201,6 +205,8 @@ describe('快捷键与浮层', () => {
     })
 
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+    fireEvent.click(within(sidebar).getByRole('tab', { name: /任务/ }))
+    fireEvent.click(within(sidebar).getByRole('button', { name: '含会话' }))
     await within(sidebar).findByText('第二个对话')
 
     press(document.body, '2', 'Digit2', { altKey: true })
