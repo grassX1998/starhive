@@ -166,7 +166,7 @@ export function redactAdapterEvent(
   if (event.type === 'tool_output') {
     return { ...event, text: redact(event.text) }
   }
-  if (event.type === 'error') {
+  if (event.type === 'error' || event.type === 'notice') {
     return { ...event, message: redact(event.message) }
   }
   return event

@@ -79,6 +79,12 @@ describe('redactor: proxy credential extraction & tool event redaction', () => {
     )
     expect(errEv.type === 'error' && errEv.message).toBe('proxy failed: [REDACTED]')
 
+    const noticeEv = redactAdapterEvent(
+      { type: 'notice', level: 'warn', code: 'codex_retrying', message: 'retrying: myProxySecret99' },
+      redact,
+    )
+    expect(noticeEv.type === 'notice' && noticeEv.message).toBe('retrying: [REDACTED]')
+
     const webDetail = redactToolDetail(
       { url: 'https://example.com?token=tok-super-secret-value' },
       redact,

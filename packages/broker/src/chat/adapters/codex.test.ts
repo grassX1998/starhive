@@ -240,6 +240,35 @@ rl.on('line', function (line) {
       process.stderr.write('crash ' + secret + '\n')
       process.exit(3)
     }
+    if (text.indexOf('retry-capacity') >= 0) {
+      send({
+        method: 'error',
+        params: {
+          threadId,
+          turnId,
+          error: { message: 'Selected model is at capacity. Please try a different model. ' + secret },
+          willRetry: true,
+        },
+      })
+      send({
+        method: 'turn/completed',
+        params: { threadId, turn: { id: turnId, status: 'failed', items: [] } },
+      })
+      return
+    }
+    if (text.indexOf('retry-transient') >= 0) {
+      send({
+        method: 'error',
+        params: {
+          threadId,
+          turnId,
+          error: { message: 'stream disconnected: ' + secret },
+          willRetry: true,
+        },
+      })
+      complete(turnId)
+      return
+    }
     if (text.indexOf('fail') >= 0) {
       send({ method: 'error', params: { error: { message: 'unauthorized: ' + secret }, willRetry: false } })
       send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'failed', items: [], error: { message: 'unauthorized: ' + secret } } } })
@@ -855,6 +884,32 @@ describe('codex 引擎适配器', () => {
     expect(crashError?.message).toContain('[REDACTED]')
     expect(JSON.stringify(crashEvents)).not.toContain(SECRET)
     expect(findEvent(crashEvents, 'exited')).toEqual({ type: 'exited', code: 3 })
+  })
+
+  it('willRetry=true 的 error 立即透出脱敏 notice，且满载错误归类为 network', async () => {
+    const capCtx = await newFakeContext()
+    const capAdapter = await startAdapter(capCtx, 'full-access')
+    await capAdapter.send({ text: 'retry-capacity', attachments: [] })
+    const capEvents = await eventCursor(capAdapter).until('turn_finished')
+    const capNotice = findEvent(capEvents, 'notice')
+    expect(capNotice).toMatchObject({ level: 'warn', code: 'codex_capacity_retrying' })
+    expect(capNotice?.message).toContain('Selected model is at capacity')
+    expect(capNotice?.message).toContain('切换其他模型')
+    expect(capNotice?.message).toContain('[REDACTED]')
+    expect(findEvent(capEvents, 'error')).toMatchObject({ kind: 'network' })
+    expect(JSON.stringify(capEvents)).not.toContain(SECRET)
+
+    const okCtx = await newFakeContext()
+    const okAdapter = await startAdapter(okCtx, 'full-access')
+    await okAdapter.send({ text: 'retry-transient', attachments: [] })
+    const okEvents = await eventCursor(okAdapter).until('turn_finished')
+    const okNotice = findEvent(okEvents, 'notice')
+    expect(okNotice).toMatchObject({ level: 'warn', code: 'codex_retrying' })
+    expect(okNotice?.message).toContain('stream disconnected')
+    expect(okNotice?.message).toContain('[REDACTED]')
+    expect(findEvent(okEvents, 'error')).toBeUndefined()
+    expect(findEvent(okEvents, 'turn_finished')?.state).toBe('completed')
+    expect(JSON.stringify(okEvents)).not.toContain(SECRET)
   })
 
   it('close 后事件流结束且幂等', async () => {

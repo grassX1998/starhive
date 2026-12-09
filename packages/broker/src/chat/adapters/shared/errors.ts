@@ -11,7 +11,7 @@ export function classifyAdapterError(message: string): 'auth' | 'network' | 'eng
     return 'auth'
   }
   if (
-    /(econnrefused|econnreset|econn|etimedout|enotfound|eai_again|network|socket|connection|fetch failed|stream disconnected|timed? ?out|timeout|超时|\bdns\b|\b(429|500|502|503|504|52[0-9])\b|service unavailable|bad gateway|gateway timeout|too many requests|rate[ _-]?limit|overloaded|upstream|proxy error|unexpected status 5\d\d)/i.test(
+    /(econnrefused|econnreset|econn|etimedout|enotfound|eai_again|network|socket|connection|fetch failed|stream disconnected|timed? ?out|timeout|超时|\bdns\b|\b(429|500|502|503|504|52[0-9])\b|service unavailable|bad gateway|gateway timeout|too many requests|rate[ _-]?limit|overloaded|at capacity|upstream|proxy error|unexpected status 5\d\d)/i.test(
       message,
     )
   ) {

@@ -196,9 +196,26 @@ export function handleCodexNotification(
     case 'serverRequest/resolved':
       host.interactions.onServerRequestResolved(record)
       return
-    case 'error':
-      host.setLastError(extractErrorMessage(record))
+    case 'error': {
+      const rawMessage = extractErrorMessage(record)
+      host.setLastError(rawMessage)
+      if (record.willRetry === true) {
+        const redacted = rawMessage !== undefined ? host.redact(rawMessage).trim() : ''
+        const detail = redacted.length > 0 ? `：${redacted}` : ''
+        const isCapacity =
+          /at capacity|overloaded|rate[ _-]?limit|too many requests|\b429\b|\b503\b|\b529\b/i.test(
+            redacted,
+          )
+        const hint = isCapacity ? '（上游模型满载，若持续等待可中断并切换其他模型）' : ''
+        host.emitEvent({
+          type: 'notice',
+          level: 'warn',
+          code: isCapacity ? 'codex_capacity_retrying' : 'codex_retrying',
+          message: `Codex 正在重试请求${detail}${hint}`,
+        })
+      }
       return
+    }
     default:
       return
   }
