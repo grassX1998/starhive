@@ -315,6 +315,15 @@ export function createFakeApi(options: FakeApiOptions = {}) {
           .request,
       ).removeProject(deviceId, path),
     ),
+    bots: {
+      listBots: vi.fn(async () => ({
+        bots: [],
+        tags: { version: 1 as const, deviceTags: {}, projectTags: {} },
+      })),
+      upsertBot: vi.fn(),
+      archiveBot: vi.fn(),
+      putBotTags: vi.fn(),
+    },
     setUnauthorizedHandler: vi.fn(),
   }
   return { ...api, projectServer }
@@ -328,6 +337,9 @@ export interface RenderAppResult {
 }
 
 export function renderApp(api: FakeApi, now = NOW): RenderAppResult {
+  if (typeof window !== 'undefined' && window.localStorage.getItem('starhive.v2.sidebarTab') === null) {
+    window.localStorage.setItem('starhive.v2.sidebarTab', 'hosts')
+  }
   const sockets: FakeSocket[] = []
   render(
     <App

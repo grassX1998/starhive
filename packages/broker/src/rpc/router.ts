@@ -1,5 +1,6 @@
 import {
   downgradeChatEventImages,
+  hasBotV1,
   hasChatChildEventsV1,
   hasChatLazyV1,
   hasEnginesV2,
@@ -39,6 +40,7 @@ import {
 } from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
+import type { BotManager } from '../bot/manager.js'
 import type { ChatManager } from '../chat/manager.js'
 import { probeAllLocalEngineAuth } from '../engines/auth.js'
 import type { EngineLoginManager, EngineManager, SystemEngineProbe } from '../engines/index.js'
@@ -106,6 +108,7 @@ export interface BrokerDispatchContext {
   updater: Updater | null
   chat: ChatManager | null
   hostAgent?: HostAgentManager | null
+  botManager?: BotManager | null
   scm?: ScmManager | null
   taskMonitor?: TaskMonitor | null
   deliveryAutopilot?: DeliveryAutopilot | null
@@ -616,33 +619,28 @@ export async function dispatchBrokerRequest(
         return ctx.chat.dispatch(frame.op, frame.body)
       }
       if (frame.op.startsWith('subtask.')) {
-        if (!ctx.chatCapable || ctx.chat === null || !hasSubtasksV1(ctx.negotiated)) {
-          throw new BrokerRequestError(
-            'UNSUPPORTED_BY_DEVICE',
-            `${frame.op} requires subtasks.v1 negotiation`,
-          )
-        }
+        if (!ctx.chatCapable || ctx.chat === null || !hasSubtasksV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires subtasks.v1 negotiation`)
         return ctx.chat.dispatch(frame.op, frame.body)
       }
+      if (frame.op === 'bot.rpc') {
+        if (!ctx.botManager || !hasBotV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'bot.rpc requires bot.v1')
+        return ctx.botManager.dispatchBotRpc(frame.body.botId, frame.body.action, frame.body.payload)
+      }
+      if (frame.op === 'bot.summaries') {
+        if (!ctx.botManager || !hasBotV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'bot.summaries requires bot.v1')
+        return { summaries: await ctx.botManager.listHostedSummaries() }
+      }
       if (frame.op.startsWith('hostAgent.')) {
-        if (ctx.hostAgent === null || ctx.hostAgent === undefined || !hasHostAgentV1(ctx.negotiated)) {
-          throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.v1 negotiation`)
-        }
+        if (!ctx.hostAgent || !hasHostAgentV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.v1 negotiation`)
         if (isHostAgentRemoteOp(frame.op) && !hasHostAgentRemoteV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.remote.v1 negotiation`)
         if (isHostAgentQueueV1Request(frame.op, frame.body) && !hasHostAgentQueueV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.queue.v1 negotiation`)
         const res = isHostAgentRemoteOp(frame.op)
-          ? await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>, {
-              ...(ctx.peer !== undefined ? { peer: ctx.peer } : {}),
-              negotiated: ctx.negotiated,
-            })
+          ? await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>, { ...(ctx.peer !== undefined ? { peer: ctx.peer } : {}), negotiated: ctx.negotiated })
           : await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
         let projected: unknown = hasHostAgentV2(ctx.negotiated) ? res : projectHostAgentRpcResultWithoutV2(frame.op, res)
         if (!hasHostAgentProjectVcsV1(ctx.negotiated)) projected = projectHostAgentRpcResultWithoutProjectVcsV1(frame.op, projected)
         if (!hasHostAgentRemoteV1(ctx.negotiated)) projected = projectHostAgentRpcResultWithoutRemoteV1(frame.op, projected)
-        if (frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(ctx.negotiated)) {
-          projected = stripHostAgentSubscribeQueue(projected as { queue?: unknown })
-        }
-        return projected
+        return frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(ctx.negotiated) ? stripHostAgentSubscribeQueue(projected as { queue?: unknown }) : projected
       }
       throw new BrokerRequestError('BAD_REQUEST', `unsupported broker op: ${frame.op}`)
   }

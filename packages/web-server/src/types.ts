@@ -14,6 +14,11 @@ import type {
   AgentConfigSystemEngineUpdateResponse,
   AuthPrincipal,
   AutoUpdatePolicyState,
+  BotDefinition,
+  BotListResponse,
+  BotTagsPutRequest,
+  BotTagsRecord,
+  BotUpsertInput,
   BrokerFeature,
   BrokerReqBody,
   BrokerReqOp,
@@ -227,4 +232,10 @@ export interface ZeroHubWebController {
   setAutoUpdate?(target: string, enabled: boolean): Promise<AutoUpdatePolicyState>
   listUpdates?(query?: { target?: string; status?: string; limit?: number }): UpdateRecord[]
   createDirectUpdate?(target: string, version: string): Promise<{ update: UpdateRecord }>
+
+  listBots?(): BotListResponse
+  getBot?(botId: string): BotDefinition | undefined
+  upsertBot?(input: BotUpsertInput): Promise<BotDefinition>
+  archiveBot?(botId: string): Promise<BotDefinition>
+  putBotTags?(input: BotTagsPutRequest): Promise<BotTagsRecord>
 }

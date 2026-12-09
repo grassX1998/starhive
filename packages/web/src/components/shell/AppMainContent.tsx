@@ -1,4 +1,12 @@
-import type { ChatEngine, ChatSummary, DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
+import type {
+  BotDefinition,
+  BotTagsRecord,
+  ChatEngine,
+  ChatSummary,
+  DeviceSummary,
+  SessionInfo,
+  SessionKind,
+} from '@starhive/protocol'
 import {
   Suspense,
   type MouseEvent as ReactMouseEvent,
@@ -9,6 +17,8 @@ import {
 import type { ApiClient } from '../../api/client'
 import { lazyWithRecovery } from '../../lazy'
 import type { AgentSection } from '../../state/agent'
+import { BotWorkspace } from '../bot/BotWorkspace'
+import type { BotReturnTarget } from '../bot/useBotShellController'
 import type { EditorGuard } from '../editor/EditorWorkspace'
 import { EmptyState } from '../EmptyState'
 import { ErrorBoundary } from '../ErrorBoundary'
@@ -118,6 +128,13 @@ export interface AppMainContentProps {
   onExecDeviceChange: (deviceId: string | null) => void
   onRunExec: (cmd: string) => void
   onKillExec: (run: ExecRun) => void
+  bots?: readonly BotDefinition[]
+  botTags?: BotTagsRecord
+  returnToBot?: BotReturnTarget | null
+  onActivateBot?: (botId: string) => void
+  onEditBot?: (bot: BotDefinition) => void
+  onOpenBotProjectChat?: (projectKey: string, chatId: string, fromBot: BotReturnTarget) => void
+  onOpenBotProject?: (projectPath: string, deviceId: string, fromBot: BotReturnTarget) => void
 }
 
 export function AppMainContent(props: AppMainContentProps): ReactNode {
@@ -262,9 +279,65 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
     }
   })()
 
+  const activeBotTarget = (() => {
+    if (ws.active?.type !== 'bot') return undefined
+    const targetId = ws.active.botId
+    return props.bots?.find(b => b.id === targetId)
+  })()
+
   return (
     <main className="main">
+      {ws.active?.type === 'project' && props.returnToBot != null ? (
+        <div
+          data-testid="bot-return-breadcrumb"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '6px 12px',
+            borderBottom: '1px solid var(--border-subtle, rgba(255,255,255,0.08))',
+            fontSize: 12,
+            flexShrink: 0,
+          }}
+        >
+          <button
+            type="button"
+            className="btn"
+            data-testid="bot-return-breadcrumb-btn"
+            onClick={() => props.onActivateBot?.(props.returnToBot!.botId)}
+          >
+            ← 返回 {props.returnToBot.botName}
+          </button>
+          <span style={{ opacity: 0.7 }}>正在深度项目工作区排查底层任务细节</span>
+        </div>
+      ) : null}
       <div className="work">
+        {ws.active?.type === 'bot' && activeBotTarget !== undefined ? (
+          <ErrorBoundary variant="panel" resetKey={`bot:${activeBotTarget.id}`}>
+            <BotWorkspace
+              key={activeBotTarget.id}
+              bot={activeBotTarget}
+              allBots={props.bots ?? []}
+              tags={props.botTags ?? { version: 1, deviceTags: {}, projectTags: {} }}
+              devices={ws.devices}
+              projects={ws.projects}
+              connection={props.connection}
+              connectionOpen={state.connection === 'open'}
+              canWrite={props.canWrite}
+              sidebarVisible={state.sidebar}
+              onShowSidebar={props.onShowSidebar}
+              onOpenUpdates={props.onOpenUpdates}
+              {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
+              {...(props.onOpenBotProjectChat !== undefined
+                ? { onOpenProjectChat: props.onOpenBotProjectChat }
+                : {})}
+              {...(props.onOpenBotProject !== undefined
+                ? { onOpenProject: props.onOpenBotProject }
+                : {})}
+              onToast={message => props.onToast(message)}
+            />
+          </ErrorBoundary>
+        ) : null}
         {ws.active?.type === 'device' && activeDeviceTarget !== undefined ? (
           <ErrorBoundary variant="panel" resetKey={`device-host:${activeDeviceTarget.deviceId}`}>
             <Suspense fallback={null}>
@@ -377,6 +450,7 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
           </ErrorBoundary>
         ) : null}
         {ws.active?.type === 'project' ||
+        (ws.active?.type === 'bot' && activeBotTarget !== undefined) ||
         (ws.active?.type === 'device' && activeDeviceTarget !== undefined) ||
         props.showAgentConfig ||
         props.showNetworkPolicy === true ||

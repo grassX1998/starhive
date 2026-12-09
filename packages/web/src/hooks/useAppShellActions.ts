@@ -89,6 +89,10 @@ export function useAppShellActions({
         })
         return true
       }
+      if (selection.type === 'bot') {
+        wsDispatch({ type: 'activate-bot', botId: selection.botId })
+        return true
+      }
       if (selection.type === 'device') {
         if (!wsRef.current.devices.some(device => device.deviceId === selection.deviceId)) return false
         wsDispatch({ type: 'activate-device', deviceId: selection.deviceId })

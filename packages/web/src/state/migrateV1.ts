@@ -106,7 +106,7 @@ function isValidActive(
   deviceById: ReadonlyMap<string, DeviceSummary>,
 ): boolean {
   if (active === null) return false
-  if (active.type === 'agent-config' || active.type === 'network-policy') return true
+  if (active.type === 'agent-config' || active.type === 'network-policy' || active.type === 'bot') return true
   if (active.type === 'project') {
     return projectKeys.has(active.key) || existingWorkspaces[active.key] !== undefined
   }

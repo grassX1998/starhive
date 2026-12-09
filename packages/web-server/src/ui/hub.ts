@@ -3,6 +3,7 @@ import type { WebSocket } from 'ws'
 import {
   ChatSummaryChangeTracker,
   MAX_WS_BUFFERED_BYTES,
+  hasBotV1,
   hasEnginesV2,
   hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
@@ -23,6 +24,7 @@ import {
   projectUiEnginesStatusBodyWithoutAuth,
   projectUiEnginesStatusBodyWithoutSystemEngines,
   protocolError,
+  type BotDefinition,
   type BrokerEvtBody,
   type BrokerReqBody,
   type BrokerReqOp,
@@ -67,6 +69,8 @@ const CHATS_CHANGED_DEBOUNCE_MS = 80
 export class MeshUiHub {
   private readonly router: PeerRouter
   private readonly listUpdates: (ids?: readonly string[]) => UpdateRecord[]
+  private readonly resolveBot?: (botId: string) => BotDefinition | undefined
+  private readonly listBots?: () => BotDefinition[]
   private readonly maxBufferedBytes: () => number
   private readonly onActivityChange?: (activeClients: number) => void
   private readonly logger: WebLogger
@@ -81,6 +85,8 @@ export class MeshUiHub {
   constructor(options: MeshUiHubOptions) {
     this.router = options.router
     this.listUpdates = options.listUpdates ?? (() => [])
+    if (options.resolveBot !== undefined) this.resolveBot = options.resolveBot
+    if (options.listBots !== undefined) this.listBots = options.listBots
     this.maxBufferedBytes = options.maxBufferedBytes ?? (() => MAX_WS_BUFFERED_BYTES)
     this.onActivityChange = options.onActivityChange
     this.logger = options.logger
@@ -349,6 +355,20 @@ export class MeshUiHub {
     }
   }
 
+  botEvent(hostDeviceId: string, body: BrokerEvtBody<'bot.event'>): void {
+    for (const conn of this.connections) {
+      if (!hasBotV1(conn.features)) continue
+      this.sendEvent(conn, 'bot.event', { botId: body.botId, hostDeviceId, event: body.event })
+    }
+  }
+
+  botsChanged(body: UiEvtBody<'bots.changed'>): void {
+    for (const conn of this.connections) {
+      if (!hasBotV1(conn.features)) continue
+      this.sendEvent(conn, 'bots.changed', body)
+    }
+  }
+
   termClosed(deviceId: string, channel: number, reason: TermClosedReason, gen: number): void {
     this.terminals.termClosed(deviceId, channel, reason, gen)
   }
@@ -464,6 +484,8 @@ export class MeshUiHub {
         {
           router: this.router,
           listUpdates: this.listUpdates,
+          ...(this.resolveBot !== undefined ? { resolveBot: this.resolveBot } : {}),
+          ...(this.listBots !== undefined ? { listBots: this.listBots } : {}),
           logger: this.logger,
           terminals: this.terminals,
           subscriptions: this.subscriptions,

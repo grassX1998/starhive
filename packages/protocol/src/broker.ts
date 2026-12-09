@@ -4,6 +4,7 @@ import { brokerMeshOps } from './brokerMeshOps.js'
 import type { ProtocolError } from './errors.js'
 import type { FrameId, ParseResult } from './frames.js'
 import { parseChannelFrame, parseChannelResponse } from './opChannel.js'
+import { brokerBotOps, type BrokerBotOps } from './ops/broker/bot.js'
 import { brokerChatOps } from './ops/broker/chat.js'
 import { brokerCoreOps } from './ops/broker/core.js'
 import { brokerFsGitOps } from './ops/broker/fsGit.js'
@@ -29,14 +30,23 @@ export interface BrokerOpDef {
  * broker⇄gateway op 全集。direction 表示发起方向：
  * req 的发起方即 direction 左侧；evt 只由 direction 左侧发出。
  */
-export const brokerOps = {
+export type BrokerOpsMap = typeof brokerCoreOps &
+  typeof brokerFsGitOps &
+  typeof brokerTasksScmOps &
+  typeof brokerChatOps &
+  typeof brokerHostAgentOps &
+  BrokerBotOps &
+  typeof brokerMeshOps
+
+export const brokerOps: BrokerOpsMap = {
   ...brokerCoreOps,
   ...brokerFsGitOps,
   ...brokerTasksScmOps,
   ...brokerChatOps,
   ...brokerHostAgentOps,
+  ...brokerBotOps,
   ...brokerMeshOps,
-} as const satisfies Record<string, BrokerOpDef>
+}
 
 export type BrokerOp = keyof typeof brokerOps
 
@@ -88,7 +98,11 @@ export type BrokerFrame = BrokerRequestFrame | BrokerResponseFrame | BrokerEvent
  * - 未知 op、信封/body 多余字段、类型错误一律拒绝（error.code = BAD_REQUEST）。
  */
 export function parseBrokerFrame(text: string): ParseResult<BrokerFrame> {
-  return parseChannelFrame<BrokerFrame>('broker', brokerOps, text)
+  return parseChannelFrame<BrokerFrame>(
+    'broker',
+    brokerOps as unknown as Record<string, BrokerOpDef>,
+    text,
+  )
 }
 
 /**

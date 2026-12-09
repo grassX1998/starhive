@@ -339,3 +339,81 @@ export function createBuiltinHostBot(
     updatedAt: nowMs,
   }
 }
+
+/** Bot 控制面 RPC 动作枚举（由 web-server 透明路由至 `bot.hostDeviceId` 执行）。 */
+export const BOT_RPC_ACTIONS = [
+  'get',
+  'configure',
+  'subscribe',
+  'unsubscribe',
+  'history',
+  'send',
+  'queueEdit',
+  'abort',
+  'retry',
+  'compress',
+  'confirmations.dismiss',
+  'proposals.list',
+  'proposals.approve',
+  'proposals.reject',
+  'cron.list',
+  'cron.upsert',
+  'cron.toggle',
+  'cron.delete',
+  'cron.runNow',
+] as const
+export type BotRpcAction = (typeof BOT_RPC_ACTIONS)[number]
+export const botRpcActionSchema = z.enum(BOT_RPC_ACTIONS)
+
+/** REST `/api/bots` 列表响应。 */
+export const botListResponseSchema = z
+  .object({
+    bots: z.array(botDefinitionSchema),
+    tags: botTagsRecordSchema,
+  })
+  .strict()
+export type BotListResponse = z.infer<typeof botListResponseSchema>
+
+/** REST `POST /api/bots` 创建/更新响应。 */
+export const botUpsertResponseSchema = z
+  .object({
+    bot: botDefinitionSchema,
+  })
+  .strict()
+export type BotUpsertResponse = z.infer<typeof botUpsertResponseSchema>
+
+/** REST `DELETE /api/bots/:botId` 归档响应。 */
+export const botArchiveResponseSchema = z
+  .object({
+    bot: botDefinitionSchema,
+  })
+  .strict()
+export type BotArchiveResponse = z.infer<typeof botArchiveResponseSchema>
+
+/** REST `PUT /api/bots/tags` 更新设备或项目标签请求。 */
+export const botTagsPutRequestSchema = z.discriminatedUnion('target', [
+  z
+    .object({
+      target: z.literal('device'),
+      deviceId: nonEmptyStringSchema.max(128),
+      tags: z.array(botTagSchema).max(32),
+    })
+    .strict(),
+  z
+    .object({
+      target: z.literal('project'),
+      deviceId: nonEmptyStringSchema.max(128),
+      projectPath: filePathSchema,
+      tags: z.array(botTagSchema).max(32),
+    })
+    .strict(),
+])
+export type BotTagsPutRequest = z.infer<typeof botTagsPutRequestSchema>
+
+/** REST `PUT /api/bots/tags` 响应。 */
+export const botTagsPutResponseSchema = z
+  .object({
+    tags: botTagsRecordSchema,
+  })
+  .strict()
+export type BotTagsPutResponse = z.infer<typeof botTagsPutResponseSchema>

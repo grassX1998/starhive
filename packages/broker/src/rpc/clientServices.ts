@@ -20,6 +20,8 @@ import {
 import { createAgentConfigManager, type AgentConfigManager } from '../agentConfig/index.js'
 import { createTmuxAgentHostLauncher } from '../chat/launcher.js'
 import { listChatMetas } from '../chat/log.js'
+import { createBrokerBotBundle } from '../bot/wireBroker.js'
+import type { BotManager } from '../bot/manager.js'
 import { createChatManager, type ChatManager } from '../chat/manager.js'
 import {
   createSubtaskIpcServer,
@@ -96,6 +98,7 @@ export interface BrokerServices {
   deliveryAutopilot: DeliveryAutopilot | null
   taskBridge: TaskBridgeServer | null
   hostAgent: HostAgentManager | null
+  botManager: BotManager | null
   cron: CronScheduler | null
   sudo: BrokerSudoBundle | null
 }
@@ -138,6 +141,7 @@ export interface CreateBrokerServicesParams {
   onFanoutTaskSetupProgress?: (body: BrokerEvtBody<'task.setupProgress'>) => boolean
   onFanoutTaskRemoteStatus?: (body: BrokerEvtBody<'task.remoteStatus'>) => boolean
   onFanoutHostAgentEvent?: (body: BrokerEvtBody<'hostAgent.event'>) => boolean
+  onFanoutBotEvent?: (body: BrokerEvtBody<'bot.event'>) => boolean
   onFanoutEnginesStatus?: (engines: import('@starhive/protocol').EngineStatusMap) => void
   onFanoutUpdateProgress?: (body: BrokerEvtBody<'update.progress'>) => boolean
   onFanoutUpdateFailed?: (body: BrokerEvtBody<'update.failed'>) => boolean
@@ -635,12 +639,9 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     ...(params.hostAgentRemote !== undefined ? { remote: { ...params.hostAgentRemote, isAuthorizedBotCaller: input => { const ws = params.getWorkspace?.() ?? null; return ws !== null && verifyAuthorizedBotLateralCaller({ workspace: ws, selfDeviceId: params.hostAgentRemote!.selfDeviceId, ...input }).allowed } } } : {}),
     ...(params.onFanoutHostAgentEvent !== undefined ? { onFanoutHostAgentEvent: params.onFanoutHostAgentEvent } : {}),
   })
-  const hostAgent = hostBundle?.hostAgent ?? null
-  const cron = hostBundle?.cron ?? null
+  const hostAgent = hostBundle?.hostAgent ?? null, cron = hostBundle?.cron ?? null
   hostAgentRef = hostAgent
-
-  return {
-    tmux, exec, terminal, fs, git, updater, engines, systemEngines, engineLogin, authProbe,
-    usage, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, taskBridge, hostAgent, cron, sudo,
-  }
+  const wsForBots = params.getWorkspace?.() ?? null
+  const botManager = root !== null && wsForBots !== null ? createBrokerBotBundle({ root, selfDeviceId: credentials.deviceId, hostname: params.hostname ?? credentials.deviceId, homeDir: params.home, workspace: wsForBots, getChat: () => chatRef, git, getScm: () => scmRef, onTriggerTaskMonitorRepo: repo => taskMonitorRef?.triggerForRepo(repo), agentConfig, localProjects: params.localProjects ?? null, ...(params.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: params.getWorkspaceAgentConfig } : {}), ...(params.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: params.onAgentConfigChanged } : {}), getDeviceHostAgent: () => hostAgentRef, getPeerPool: () => params.getMeshPeerPool?.() ?? null, ...(params.hostAgentRemote !== undefined ? { remote: params.hostAgentRemote } : {}), getProxyEnv: () => systemEngines?.proxyEnv() ?? Promise.resolve({}), ...(params.onFanoutBotEvent !== undefined ? { onFanoutBotEvent: params.onFanoutBotEvent } : {}), logger }).manager : null
+  return { tmux, exec, terminal, fs, git, updater, engines, systemEngines, engineLogin, authProbe, usage, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, taskBridge, hostAgent, botManager, cron, sudo }
 }

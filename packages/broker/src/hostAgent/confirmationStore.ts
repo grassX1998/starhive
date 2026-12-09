@@ -33,8 +33,8 @@ export class TaskConfirmationStore {
   private readonly dir: string
   private readonly filePath: string
 
-  constructor(brokerRoot: string) {
-    this.dir = join(brokerRoot, 'state', 'host-agents', hostDirNameForId(DEVICE_HOST_ID))
+  constructor(brokerRoot: string, dirOverride?: string) {
+    this.dir = dirOverride ?? join(brokerRoot, 'state', 'host-agents', hostDirNameForId(DEVICE_HOST_ID))
     this.filePath = join(this.dir, 'task-confirmations.json')
   }
 

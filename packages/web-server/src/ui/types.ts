@@ -16,6 +16,7 @@ import {
   projectChatSummaryWithoutTasksV2,
   protocolError,
   type AuthPrincipal,
+  type BotDefinition,
   type ChatStreamEvent,
   type ChatSummary,
   type DeviceCap,
@@ -32,6 +33,8 @@ export const MAX_CHANNEL_SCAN = 100_000
 export interface MeshUiHubOptions {
   router: PeerRouter
   listUpdates?: (ids?: readonly string[]) => UpdateRecord[]
+  resolveBot?: (botId: string) => BotDefinition | undefined
+  listBots?: () => BotDefinition[]
   maxBufferedBytes?: () => number
   pingIntervalMs?: number
   onActivityChange?: (activeClients: number) => void

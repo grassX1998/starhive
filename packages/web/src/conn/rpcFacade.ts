@@ -10,6 +10,7 @@ import type {
   UiResBody,
 } from '@starhive/protocol'
 
+import { BotRpcClient } from './botClient'
 import { ChatRpcClient } from './chatClient'
 import { FsGitClient } from './fsGitClient'
 import { HostAgentRpcClient } from './hostAgentClient'
@@ -38,6 +39,7 @@ export class UiRpcFacade {
   protected readonly chatClient: ChatRpcClient
   readonly scm: ScmRpcClient
   readonly hostAgent: HostAgentRpcClient
+  readonly bot: BotRpcClient
 
   constructor(
     host: ConnChannelHost,
@@ -50,6 +52,7 @@ export class UiRpcFacade {
     this.chatClient = new ChatRpcClient(host)
     this.scm = new ScmRpcClient(host)
     this.hostAgent = new HostAgentRpcClient(host)
+    this.bot = new BotRpcClient(host)
     this.terminalMgr = new TerminalChannelManager({
       ...host,
       ...terminalDeps,

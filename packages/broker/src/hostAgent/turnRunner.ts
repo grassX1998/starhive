@@ -29,6 +29,7 @@ import {
   attachLiveBoardToPayload,
   buildLayer0SystemPrefix,
   renderLayer2LiveStateBoard,
+  type HostAgentBotContext,
 } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, safeSliceChars } from './storeHelpers.js'
@@ -93,6 +94,7 @@ export interface ExecuteHostTurnDeps {
   registerAbort: (hostId: string, ctrl: AbortController) => void
   clearAbort: (hostId: string, ctrl: AbortController) => void
   fetchImpl?: HostLlmFetch
+  botContext?: HostAgentBotContext
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
   getProxyEnv?: () => Promise<Record<string, string>>
   /** 本轮「自动重试取消」控制器登记（用户切换模型时由 manager 触发）。 */
@@ -279,6 +281,7 @@ export async function executeHostTurn(
       memory,
       projectMemories,
       archiveDigests: digests,
+      ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     })
     const toolsBackend = deps.buildToolsBackend({
       onTaskConfirmationTouched: (chatId, st) => touchedConfirmations.set(chatId, st),

@@ -15,6 +15,7 @@ import {
 } from '@starhive/web-server'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import { WorkspaceBotRegistryService } from '../bot/registry.js'
 import { silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type {
@@ -179,6 +180,7 @@ export class LocalWebService implements WebConfigController {
         uiHubRef?.taskRemoteStatus(deviceId, body),
       onHostAgentEvent: (deviceId: string, body: Parameters<MeshUiHub['hostAgentEvent']>[1]) =>
         uiHubRef?.hostAgentEvent(deviceId, body),
+      onBotEvent: (deviceId: string, body: Parameters<MeshUiHub['botEvent']>[1]) => uiHubRef?.botEvent(deviceId, body),
       onEnginesStatus: (deviceId: string, body: { engines: Parameters<MeshUiHub['enginesStatus']>[1] }) =>
         uiHubRef?.enginesStatus(deviceId, body.engines),
       onProjectsChanged: (
@@ -249,8 +251,13 @@ export class LocalWebService implements WebConfigController {
     })
     routerRef = this.router
 
+    const botReg = wsRuntime !== null ? new WorkspaceBotRegistryService(wsRuntime) : null
+    if (wsRuntime !== null && botReg !== null) {
+      wsRuntime.addListeners({ onStateChanged: () => { uiHubRef?.botsChanged({ bots: botReg.listBots({ includeBuiltinHosts: false, includeArchived: false }), tags: botReg.readTagsRecord() }) } })
+    }
     this.uiHub = new MeshUiHub({
       router: this.router,
+      ...(botReg !== null ? { resolveBot: id => botReg.getBot(id), listBots: () => botReg.listBots({ includeBuiltinHosts: false, includeArchived: false }) } : {}),
       listUpdates: ids => {
         const list = options.directReleases?.listUpdates() ?? []
         return ids === undefined ? list : list.filter(u => ids.includes(u.updateId))

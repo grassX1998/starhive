@@ -327,6 +327,8 @@ export function workspaceV2Reducer(
     }
     case 'sessions-stale':
       return { ...state, sessions: markSessionsStale(state.sessions, action.deviceId) }
+    case 'activate-bot':
+      return { ...state, active: { type: 'bot', botId: action.botId } }
     case 'activate-device':
       if (!state.devices.some(device => device.deviceId === action.deviceId)) return state
       return {

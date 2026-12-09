@@ -192,7 +192,7 @@ export class BrokerClient {
       onFanoutChatEvent: body => runtimeRef?.fanoutChatEvent(body) ?? false,
       onFanoutTaskSetupProgress: body => runtimeRef?.fanoutTaskSetupProgress(body) ?? false,
       onFanoutTaskRemoteStatus: body => runtimeRef?.fanoutTaskRemoteStatus(body) ?? false,
-      onFanoutHostAgentEvent: body => runtimeRef?.fanoutHostAgentEvent(body) ?? false,
+      onFanoutHostAgentEvent: body => runtimeRef?.fanoutHostAgentEvent(body) ?? false, onFanoutBotEvent: body => runtimeRef?.fanoutBotEvent(body) ?? false,
       onFanoutEnginesStatus: map => runtimeRef?.fanoutEnginesStatus(map),
       onFanoutUpdateProgress: body => {
         if (this.localWebService === null) this.zh.directReleases?.handleUpdateProgress(this.deviceId, body)

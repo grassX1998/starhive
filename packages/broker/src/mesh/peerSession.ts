@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import {
   ChatSummaryChangeTracker,
   hasEnginesV2,
+  hasBotV1,
   hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
   hasHostAgentRemoteV1,
@@ -31,6 +32,7 @@ import type { SystemEngineProbe } from '../engines/system.js'
 import { createExecManager, type ExecManager } from '../exec.js'
 import { createFsManager, type FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'
+import type { BotManager } from '../bot/manager.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import type { Logger } from '../log.js'
 import { resolveSessionCwd, type ClientTimeouts } from '../rpc/clientTypes.js'
@@ -86,6 +88,7 @@ export interface DeviceRuntimeDeps {
   git: GitManager
   chat: ChatManager | null
   hostAgent?: HostAgentManager | null
+  botManager?: BotManager | null
   scm: ScmManager | null
   taskMonitor: TaskMonitor | null
   deliveryAutopilot?: DeliveryAutopilot | null
@@ -277,6 +280,7 @@ export class PeerSession {
         updater: this.runtime.deps.updater,
         chat: this.runtime.deps.chat,
         ...(this.runtime.deps.hostAgent !== undefined ? { hostAgent: this.runtime.deps.hostAgent } : {}),
+        ...(this.runtime.deps.botManager !== undefined ? { botManager: this.runtime.deps.botManager } : {}),
         scm: this.runtime.deps.scm,
         taskMonitor: this.runtime.deps.taskMonitor,
         ...(this.runtime.deps.deliveryAutopilot !== undefined
@@ -452,6 +456,15 @@ export class DeviceRuntime {
     for (const session of this.sessions) {
       if (session.isClosed || !hasScmV1(session.negotiated)) continue
       if (session.sendEvent('task.remoteStatus', body)) delivered = true
+    }
+    return delivered
+  }
+
+  fanoutBotEvent(body: BrokerEvtBody<'bot.event'>): boolean {
+    let delivered = false
+    for (const session of this.sessions) {
+      if (session.isClosed || !hasBotV1(session.negotiated)) continue
+      if (session.sendEvent('bot.event', body)) delivered = true
     }
     return delivered
   }

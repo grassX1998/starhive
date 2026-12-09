@@ -2,6 +2,7 @@ import type { PairingEndpoint, UpdateRecord } from '@starhive/protocol'
 import type { MeshUiHub, PeerRouter, ZeroHubWebController } from '@starhive/web-server'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import { WorkspaceBotRegistryService } from '../bot/registry.js'
 import { ZeroHubEngineAutoUpdater } from '../engines/autoUpdater.js'
 import { ZeroHubEngineOrchestrator } from '../engines/orchestrator.js'
 import type { EngineRegistryService } from '../engines/registry.js'
@@ -96,6 +97,7 @@ export function createZeroHubWebController(
       ...(params.logger !== undefined ? { logger: params.logger } : {}),
     })
   const { orchestrator, autoUpdater } = engineRuntime
+  const botRegistry = new WorkspaceBotRegistryService(workspace)
 
   return {
     getWorkspaceStatus() {
@@ -312,6 +314,17 @@ export function createZeroHubWebController(
           },
         }
       : {}),
+    listBots: () => ({
+      bots: botRegistry.listBots({ includeBuiltinHosts: false, includeArchived: false }),
+      tags: botRegistry.readTagsRecord(),
+    }),
+    getBot: botId => botRegistry.getBot(botId),
+    upsertBot: input => botRegistry.upsertBot(input),
+    archiveBot: botId => botRegistry.archiveBot(botId),
+    putBotTags: input =>
+      input.target === 'device'
+        ? botRegistry.setDeviceTags(input.deviceId, input.tags)
+        : botRegistry.setProjectTags(input.deviceId, input.projectPath, input.tags),
   }
 }
 
@@ -359,5 +372,10 @@ export function createDelegatingZeroHubWebController(
     updateEngineVersions: body => requireMethod('updateEngineVersions')(body),
     getEngineAutoUpdateStatus: () => requireMethod('getEngineAutoUpdateStatus')(),
     runEngineAutoUpdate: engine => requireMethod('runEngineAutoUpdate')(engine),
+    listBots: () => requireMethod('listBots')(),
+    getBot: botId => requireMethod('getBot')(botId),
+    upsertBot: input => requireMethod('upsertBot')(input),
+    archiveBot: botId => requireMethod('archiveBot')(botId),
+    putBotTags: input => requireMethod('putBotTags')(input),
   }
 }
