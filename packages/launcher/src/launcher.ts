@@ -63,6 +63,7 @@ export class Launcher {
   private readonly options: LauncherOptions
   private child: ChildState | null = null
   private mode: RunMode = 'normal'
+  private confirmTxn: UpdateTxn | null = null
   private confirmTimer: NodeJS.Timeout | undefined
   private restartTimer: NodeJS.Timeout | undefined
   private stableTimer: NodeJS.Timeout | undefined
@@ -74,17 +75,8 @@ export class Launcher {
     this.options = options
   }
 
-  // ---------------------------------------------------------------------------
-  // logging
-  // ---------------------------------------------------------------------------
-
   private log(event: string, fields: Record<string, unknown> = {}): void {
-    const line = `${JSON.stringify({
-      ts: new Date().toISOString(),
-      event,
-      launcherPid: process.pid,
-      ...fields,
-    })}\n`
+    const line = `${JSON.stringify({ ts: new Date().toISOString(), event, launcherPid: process.pid, ...fields })}\n`
     try {
       mkdirSync(stateDir(this.root), { recursive: true })
       appendFileSync(updateLogPath(this.root), line)
@@ -102,10 +94,6 @@ export class Launcher {
     this.log('launcher_error', { error: String(error) })
     this.warn(`fatal: ${String(error)}`)
   }
-
-  // ---------------------------------------------------------------------------
-  // transaction reads
-  // ---------------------------------------------------------------------------
 
   /** Read the transaction, quarantining and halting on corruption. */
   private readTxnOrHalt(context: string): UpdateTxn | null {
@@ -131,22 +119,14 @@ export class Launcher {
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // lifecycle
-  // ---------------------------------------------------------------------------
-
   async start(): Promise<void> {
     mkdirSync(stateDir(this.root), { recursive: true })
     this.log('launcher_start', {
-      root: this.root,
-      confirmMs: this.options.confirmMs,
-      termGraceMs: this.options.termGraceMs,
-      backoffMs: this.options.backoffMs,
-      backoffMaxMs: this.options.backoffMaxMs,
+      root: this.root, confirmMs: this.options.confirmMs, termGraceMs: this.options.termGraceMs,
+      backoffMs: this.options.backoffMs, backoffMaxMs: this.options.backoffMaxMs,
     })
     await killStaleChild({
-      root: this.root,
-      termGraceMs: this.options.termGraceMs,
+      root: this.root, termGraceMs: this.options.termGraceMs,
       isShuttingDown: () => this.shuttingDown,
       log: (event, fields) => this.log(event, fields),
       warn: msg => this.warn(msg),
@@ -241,6 +221,7 @@ export class Launcher {
     if (!existsSync(releasePath(this.root, txn.to))) this.halt('candidate_missing', txn)
     const gen = allocateGen(this.root, txn.gen)
     const next = writeTxn(this.root, { ...txn, phase: 'confirming', gen })
+    this.confirmTxn = next
     this.spawnCurrent('confirming', { gen, txn: next })
     this.armConfirmTimer()
   }
@@ -253,24 +234,15 @@ export class Launcher {
   }
 
   private clearConfirmTimer(): void {
-    if (this.confirmTimer !== undefined) {
-      clearTimeout(this.confirmTimer)
-      this.confirmTimer = undefined
-    }
+    if (this.confirmTimer !== undefined) { clearTimeout(this.confirmTimer); this.confirmTimer = undefined }
   }
 
   private clearRestartTimer(): void {
-    if (this.restartTimer !== undefined) {
-      clearTimeout(this.restartTimer)
-      this.restartTimer = undefined
-    }
+    if (this.restartTimer !== undefined) { clearTimeout(this.restartTimer); this.restartTimer = undefined }
   }
 
   private clearStableTimer(): void {
-    if (this.stableTimer !== undefined) {
-      clearTimeout(this.stableTimer)
-      this.stableTimer = undefined
-    }
+    if (this.stableTimer !== undefined) { clearTimeout(this.stableTimer); this.stableTimer = undefined }
   }
 
   /**
@@ -284,10 +256,6 @@ export class Launcher {
       if (this.child === state && !state.exited) this.crashCount = 0
     }, this.options.backoffMaxMs)
   }
-
-  // ---------------------------------------------------------------------------
-  // child process
-  // ---------------------------------------------------------------------------
 
   private spawnCurrent(
     mode: 'normal' | 'confirming' | 'post_rollback',
@@ -383,13 +351,31 @@ export class Launcher {
       this.clearConfirmTimer()
       const txn = this.readTxnOrHalt('ready')
       if (txn === null) this.halt('txn_missing_on_ready', null)
+      let commitBase = txn
       if (txn.phase !== 'confirming' && txn.phase !== 'switched') {
-        this.halt(`ready_bad_phase:${txn.phase}`, txn)
+        const expected = this.confirmTxn
+        const current = currentReleasePath(this.root)
+        const canRecoverPrepared =
+          txn.phase === 'prepared' &&
+          expected?.to !== null &&
+          expected?.to !== undefined &&
+          current !== null &&
+          sameRelease(this.root, current, expected.to)
+        if (canRecoverPrepared) {
+          this.log('ready_recovered_prepared', {
+            confirmTxnId: expected.txnId, overwrittenTxnId: txn.txnId, gen: state.gen,
+          })
+          this.warn(`recovered confirming txn ${expected.txnId} overwritten as prepared (${txn.txnId}) before ready`)
+          commitBase = expected
+        } else {
+          this.halt(`ready_bad_phase:${txn.phase}`, txn)
+        }
       }
-      writeTxn(this.root, { ...txn, phase: 'committed', gen: state.gen })
+      writeTxn(this.root, { ...commitBase, phase: 'committed', gen: state.gen })
+      this.confirmTxn = null
       this.mode = 'normal'
       this.crashCount = 0
-      this.log('committed', { txnId: txn.txnId, gen: state.gen })
+      this.log('committed', { txnId: commitBase.txnId, gen: state.gen })
       return
     }
     if (this.mode === 'post_rollback') {
@@ -495,10 +481,6 @@ export class Launcher {
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // confirm timeout / rollback / halt / shutdown
-  // ---------------------------------------------------------------------------
-
   private async onConfirmTimeout(): Promise<void> {
     if (this.mode !== 'confirming') return
     const state = this.child
@@ -513,7 +495,16 @@ export class Launcher {
   private async rollback(reason: string, exitCode: number | null): Promise<void> {
     this.clearConfirmTimer()
     this.mode = 'rolling_back'
-    const txn = this.readTxnOrHalt('rollback')
+    const confirmSnapshot = this.confirmTxn
+    this.confirmTxn = null
+    const diskTxn = this.readTxnOrHalt('rollback')
+    const txn =
+      diskTxn !== null &&
+      diskTxn.phase === 'prepared' &&
+      confirmSnapshot !== null &&
+      diskTxn.txnId !== confirmSnapshot.txnId
+        ? confirmSnapshot
+        : diskTxn
     if (txn === null) this.halt('rollback_without_txn', null)
     const from = txn.from
     if (from === null) this.halt('from_missing', txn)
@@ -547,6 +538,7 @@ export class Launcher {
 
   private halt(reason: string, txn: UpdateTxn | null): never {
     this.mode = 'halted'
+    this.confirmTxn = null
     this.clearConfirmTimer()
     this.clearRestartTimer()
     this.clearStableTimer()
