@@ -22,6 +22,19 @@ export {
 } from './historyRecall.js'
 export type { HistorySearchHit, ReadHistoryEntryView, ReadHistoryResult } from './historyRecall.js'
 export { findUncoveredSeqRanges, summarizeSpanWithLlm } from './spanSummarizer.js'
+export {
+  DEFAULT_IDLE_COMPRESS_AFTER_MS,
+  DEFAULT_IDLE_COMPRESS_KEEP_TAIL_ENTRIES,
+  DEFAULT_IDLE_COMPRESS_KEEP_TAIL_USER_TURNS,
+  DEFAULT_IDLE_COMPRESS_MIN_ENTRIES,
+  DEFAULT_IDLE_COMPRESS_MIN_TOKENS,
+  HostIdleCompressor,
+  selectIdleCompressionRanges,
+} from './idleCompression.js'
+export type {
+  HostIdleCompressionOptions,
+  IdleCompressionSelection,
+} from './idleCompression.js'
 export { runSingleHostMigrationIfNeeded } from './migration.js'
 export type { SingleHostMigrationReport } from './migration.js'
 export { HostEventBus, formatEventBatchSummary } from './eventBus.js'
