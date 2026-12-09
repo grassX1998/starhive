@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { BrokerEvtBody } from '@starhive/protocol'
 
@@ -526,20 +526,19 @@ describe('HostAgentManager integration (Round 3)', () => {
         by: 'user',
       },
     })
-    await new Promise(resolve => setTimeout(resolve, 60))
-
+    await vi.waitFor(
+      () => {
+        const newEvents = events.slice(beforeEvtCount)
+        expect(
+          newEvents.some(e => e.scope.kind === 'device' && e.event.type === 'state_board'),
+        ).toBe(true)
+        expect(
+          newEvents.some(e => e.scope.kind === 'device' && e.event.type === 'summary_updated'),
+        ).toBe(true)
+      },
+      { timeout: 2000 },
+    )
     expect(llmCalls).toBe(beforeLlmCalls)
-    const newEvents = events.slice(beforeEvtCount)
-    expect(
-      newEvents.some(
-        e => e.scope.kind === 'device' && e.event.type === 'state_board',
-      ),
-    ).toBe(true)
-    expect(
-      newEvents.some(
-        e => e.scope.kind === 'device' && e.event.type === 'summary_updated',
-      ),
-    ).toBe(true)
 
     const hist = await manager.getHistory(scope)
     const resolvedEvt = hist.entries.find(
