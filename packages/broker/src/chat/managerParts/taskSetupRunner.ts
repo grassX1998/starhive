@@ -56,26 +56,54 @@ export function appendTailLines(current: string[], chunk: string): string[] {
 
 const cleanedSetupGroups = new WeakSet<ChildProcess>()
 
-export function killChildGroup(child: ChildProcess | null): void {
+export function killChildGroup(
+  child: ChildProcess | null,
+  options?: { forceExitedGroup?: boolean },
+): void {
   if (child === null || child.pid === undefined || cleanedSetupGroups.has(child)) return
-  if (child.exitCode !== null || child.signalCode !== null) {
+  const exited = child.exitCode !== null || child.signalCode !== null
+  if (exited && options?.forceExitedGroup !== true) {
     // 主进程已被 waitpid 回收：禁止再向可能已复用的 PID 发组信号。
     cleanedSetupGroups.add(child)
     return
   }
   cleanedSetupGroups.add(child)
-  if (process.platform !== 'win32' && child.pid > 0 && child.pid !== process.pid) {
+  if (process.platform === 'win32') {
+    if (child.pid > 0) {
+      try {
+        const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        })
+        killer.on('error', () => undefined)
+        killer.unref?.()
+      } catch {
+        // fall back to direct child.kill
+      }
+    }
+    if (!exited) {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
+    }
+    return
+  }
+  if (child.pid > 0 && child.pid !== process.pid) {
     try {
       process.kill(-child.pid, 'SIGKILL')
       return
     } catch {
-      // fall back to direct child.kill
+      // fall back to direct child.kill when process group is already gone
     }
   }
-  try {
-    child.kill('SIGKILL')
-  } catch {
-    // ignore
+  if (!exited) {
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -95,6 +123,11 @@ export async function runSetupScript(options: {
     let timedOut = false
     let aborted = false
     let settled = false
+
+    if (options.signal.aborted) {
+      resolvePromise({ ok: false, code: null, timedOut: false, aborted: true, tail: [] })
+      return
+    }
 
     const child = spawn(shell, ['-lc', options.command], {
       cwd: options.cwd,
@@ -119,19 +152,22 @@ export async function runSetupScript(options: {
       })
     }
 
+    const forceStop = (): void => {
+      killChildGroup(child, { forceExitedGroup: true })
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+      finish(null)
+    }
+
     const onAbort = (): void => {
       aborted = true
-      killChildGroup(child)
+      forceStop()
     }
-    if (options.signal.aborted) {
-      onAbort()
-    } else {
-      options.signal.addEventListener('abort', onAbort, { once: true })
-    }
+    options.signal.addEventListener('abort', onAbort, { once: true })
 
     const timer = setTimeout(() => {
       timedOut = true
-      killChildGroup(child)
+      forceStop()
     }, Math.max(100, options.timeoutMs))
     timer.unref?.()
 

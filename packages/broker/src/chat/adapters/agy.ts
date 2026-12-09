@@ -126,6 +126,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private ready = false
   private closing = false
   private closed = false
+  private closePromise: Promise<void> | null = null
   private exitEmitted = false
   private spawnError: Error | null = null
   private abortCleanup: (() => void) | null = null
@@ -165,11 +166,11 @@ class AgyEngineAdapter implements EngineAdapter {
     if (await shouldForceAgyFileStorage(agyEnv.HOME ?? homedir(), agyEnv)) {
       agyEnv[AGY_FORCE_FILE_STORAGE_ENV] = '1'
     }
+    if (options.signal.aborted || this.closed || this.closing) {
+      throw new Error('agy adapter aborted before start')
+    }
     applyExtraPathDirs(agyEnv, options.runtime.extraPathDirs)
-    const args =
-      options.runtime.configDir.length > 0
-        ? [...AGY_ARGS, '--add-dir', options.runtime.configDir]
-        : [...AGY_ARGS]
+    const args = options.runtime.configDir.length > 0 ? [...AGY_ARGS, '--add-dir', options.runtime.configDir] : [...AGY_ARGS]
     const child = spawn(options.runtime.binPath, args, {
       cwd: options.cwd,
       env: agyEnv,
@@ -207,12 +208,8 @@ class AgyEngineAdapter implements EngineAdapter {
   async send(payload: SendPayload): Promise<void> {
     if (this.closed) throw new Error('agy adapter is closed')
     if (this.sessionId === undefined) throw new Error('agy adapter is not started')
-    if (payload.shell !== undefined) {
-      throw new Error('agy adapter does not accept shell input')
-    }
-    if (payload.delivery === 'next') {
-      throw new Error(`agy adapter does not support delivery ${payload.delivery}`)
-    }
+    if (payload.shell !== undefined) throw new Error('agy adapter does not accept shell input')
+    if (payload.delivery === 'next') throw new Error(`agy adapter does not support delivery ${payload.delivery}`)
 
     const attachments = payload.attachments ?? []
     const text = buildAgySendText(payload)
@@ -312,8 +309,14 @@ class AgyEngineAdapter implements EngineAdapter {
     return readAgyChildHistory(req)
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return
+  close(): Promise<void> {
+    if (this.closePromise !== null) return this.closePromise
+    if (this.closed) return Promise.resolve()
+    this.closePromise = this.doClose()
+    return this.closePromise
+  }
+
+  private async doClose(): Promise<void> {
     this.closed = true
     this.closing = true
     this.abortCleanup?.()

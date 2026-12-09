@@ -61,15 +61,21 @@ export function resolveHostEndpoint(params: {
 
 /** 单次连接 broker Unix socket 并按行解码入站消息，断连时返回供外层重试。 */
 export function connectHostSocketOnce(params: HostSocketConnectParams): Promise<void> {
+  if (params.signal.aborted) return Promise.resolve()
   return new Promise<void>(resolve => {
     const socket = connect(params.socketPath)
     params.setSocket(socket)
     socket.setNoDelay(true)
     let buffer: Buffer = Buffer.alloc(0)
     let done = false
+    const onAbort = (): void => {
+      socket.destroy()
+      finish()
+    }
     const finish = (): void => {
       if (done) return
       done = true
+      params.signal.removeEventListener('abort', onAbort)
       params.setSocket(null)
       resolve()
     }
@@ -92,14 +98,7 @@ export function connectHostSocketOnce(params: HostSocketConnectParams): Promise<
     socket.on('close', () => {
       finish()
     })
-    params.signal.addEventListener(
-      'abort',
-      () => {
-        socket.destroy()
-        finish()
-      },
-      { once: true },
-    )
+    params.signal.addEventListener('abort', onAbort, { once: true })
   })
 }
 

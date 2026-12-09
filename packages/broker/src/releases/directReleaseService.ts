@@ -67,6 +67,7 @@ export class BrokerDirectReleaseService {
   private readonly updates = new Map<string, UpdateRecord>()
   private readonly updateMeta = new Map<string, { phase: UpdatePhase; updatedAtMs: number }>()
   private syncing = false
+  private syncPromise: Promise<GitHubSyncResponse> | null = null
 
   constructor(options: BrokerDirectReleaseServiceOptions) {
     this.sourcePath = join(options.root, 'state', SOURCE_FILE)
@@ -265,7 +266,16 @@ export class BrokerDirectReleaseService {
     return this.toPublicSource(next)
   }
 
-  async sync(_req?: GitHubSyncRequest): Promise<GitHubSyncResponse> {
+  sync(_req?: GitHubSyncRequest): Promise<GitHubSyncResponse> {
+    if (this.syncPromise !== null) return this.syncPromise
+    const run = this.doSync().finally(() => {
+      if (this.syncPromise === run) this.syncPromise = null
+    })
+    this.syncPromise = run
+    return run
+  }
+
+  private async doSync(): Promise<GitHubSyncResponse> {
     const src = this.getEffectiveSource()
     this.syncing = true
     try {

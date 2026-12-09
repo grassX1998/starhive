@@ -11,6 +11,7 @@ import { listChatMetas, readChatMeta, type ChatMeta } from '../chat/log.js'
 import type { RemoteMergeStatus } from '../chat/managerParts/types.js'
 import type { GitManager } from '../git/runner.js'
 import { silentLogger, type Logger } from '../log.js'
+import { KeyedLock } from '../shared/keyedLock.js'
 import { ScmError } from './errors.js'
 import type { ResolvedTaskRemoteContext, ScmManager } from './manager.js'
 import { readTaskRemoteStatus, writeTaskRemoteStatus } from './remoteStatusStore.js'
@@ -113,6 +114,7 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
 
   const entries = new Map<string, PollEntry>()
   const inFlight = new Map<string, Promise<TaskRefreshRemoteResponse>>()
+  const statusLocks = new KeyedLock()
   let timer: ReturnType<typeof setInterval> | null = null
   let polling = false
 
@@ -177,36 +179,40 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
       ...(previous !== undefined ? { previous } : {}),
     })
 
-    const finalStatus =
-      deps.onStatusPolled !== undefined
-        ? await deps.onStatusPolled(meta.chatId, result.status).catch(error => {
-            logger.warn(
-              `delivery autopilot hook failed for ${meta.chatId}: ${(error as Error).message}`,
-            )
-            return result.status
-          })
-        : result.status
+    const finalStatus = await statusLocks.run(meta.chatId, async () => {
+      const nextStatus =
+        deps.onStatusPolled !== undefined
+          ? await deps.onStatusPolled(meta.chatId, result.status).catch(error => {
+              logger.warn(
+                `delivery autopilot hook failed for ${meta.chatId}: ${(error as Error).message}`,
+              )
+              return result.status
+            })
+          : result.status
 
-    const nowMs = now().getTime()
-    const connected = deps.isConnected?.() ?? true
-    const nextInterval = computeAdaptiveIntervalMs(finalStatus, connected, intervals, nowMs)
-    const fp = statusFingerprint(finalStatus)
-    const changed = fp !== prevFingerprint
+      const nowMs = now().getTime()
+      const connected = deps.isConnected?.() ?? true
+      const nextInterval = computeAdaptiveIntervalMs(nextStatus, connected, intervals, nowMs)
+      const latestEntry = entries.get(meta.chatId)
+      const latestPrevFingerprint = latestEntry?.fingerprint ?? prevFingerprint
+      const fp = statusFingerprint(nextStatus)
+      const changed = fp !== latestPrevFingerprint
 
-    entry = {
-      lastPolledAt: nowMs,
-      nextDueAt: nowMs + nextInterval,
-      ...(result.etag !== undefined ? { etag: result.etag } : {}),
-      status: finalStatus,
-      fingerprint: fp,
-    }
-    entries.set(meta.chatId, entry)
+      entries.set(meta.chatId, {
+        lastPolledAt: nowMs,
+        nextDueAt: nowMs + nextInterval,
+        ...(result.etag !== undefined ? { etag: result.etag } : {}),
+        status: nextStatus,
+        fingerprint: fp,
+      })
 
-    if (changed || opts.force === true || previous === undefined) {
-      await writeTaskRemoteStatus(deps.brokerRoot, meta.chatId, finalStatus)
-      deps.sendTaskRemoteStatus({ chatId: meta.chatId, status: finalStatus })
-      await deps.onRemoteStatusChanged?.(meta.chatId)
-    }
+      if (changed || opts.force === true || (previous === undefined && latestEntry === undefined)) {
+        await writeTaskRemoteStatus(deps.brokerRoot, meta.chatId, nextStatus)
+        deps.sendTaskRemoteStatus({ chatId: meta.chatId, status: nextStatus })
+        await deps.onRemoteStatusChanged?.(meta.chatId)
+      }
+      return nextStatus
+    })
 
     return { remoteStatus: finalStatus }
   }

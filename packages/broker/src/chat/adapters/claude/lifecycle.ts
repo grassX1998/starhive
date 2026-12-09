@@ -73,6 +73,7 @@ export function attachClaudeChild(
   child: ChildProcessWithoutNullStreams,
 ): void {
   let buffer = ''
+  child.stdin.on('error', () => undefined)
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', (chunk: string) => {
     buffer += chunk

@@ -46,4 +46,45 @@ describe('BrokerDirectReleaseService NS2 authoritative clearing', () => {
     expect(svc2.getState().source.hasToken).toBe(false)
     expect(svc2.getDirectToken()).toBeUndefined()
   })
+
+  it('deduplicates concurrent sync() calls via single-flight syncPromise', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-rel-sf-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+
+    let fetchCount = 0
+    let releaseFetch!: () => void
+    const fetchGate = new Promise<void>(resolve => {
+      releaseFetch = resolve
+    })
+
+    const svc = new BrokerDirectReleaseService({
+      root,
+      fetchImpl: async () => {
+        fetchCount += 1
+        await fetchGate
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'content-type': 'application/json', etag: '"v1"' },
+        })
+      },
+    })
+
+    const p1 = svc.sync()
+    const p2 = svc.sync()
+    const p3 = svc.sync()
+    expect(p1).toBe(p2)
+    expect(p2).toBe(p3)
+    expect(svc.getState().syncing).toBe(true)
+
+    releaseFetch()
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3])
+    expect(fetchCount).toBe(1)
+    expect(r1).toBe(r2)
+    expect(r2).toBe(r3)
+    expect(svc.getState().syncing).toBe(false)
+
+    // 完成后再次 sync 应发起新一轮请求
+    await svc.sync()
+    expect(fetchCount).toBe(2)
+  })
 })

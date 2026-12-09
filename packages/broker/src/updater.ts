@@ -8,6 +8,7 @@ import {
   prepareSwitch,
   readTxn,
   releasesDir,
+  sameRelease,
   switchCurrent,
   txnPath,
 } from '@starhive/launcher/txn'
@@ -216,6 +217,11 @@ export function createUpdater(options: UpdaterOptions): Updater {
       const txn = readTxn(options.root)
       if (txn === null) return
       if (txn.txnId !== state.updateId || txn.phase !== 'prepared') return
+      const currentRef = getCurrentRef(options.root)
+      if (currentRef !== null && sameRelease(options.root, currentRef, state.to)) {
+        logger.warn(`keeping prepared txn ${state.updateId}: current already points to ${state.to}`)
+        return
+      }
       unlinkSync(txnPath(options.root))
       logger.info(`cleared prepared update txn ${state.updateId}`)
     } catch (error) {

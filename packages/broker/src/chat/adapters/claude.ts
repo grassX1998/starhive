@@ -85,6 +85,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private abortSignal: AbortSignal | undefined
   private closed = false
   private closing = false
+  private closePromise: Promise<void> | null = null
   private exitedSent = false
   private receivedInit = false
   private resumeFallbackUsed = false
@@ -231,6 +232,11 @@ class ClaudeEngineAdapter implements EngineAdapter {
     }
 
     const mcpServers = await loadClaudeMcpServers(options.runtime)
+    if (options.signal.aborted || this.closed || this.closing) {
+      this.closed = true
+      this.queue.close()
+      return
+    }
     const env = buildClaudeSpawnEnv(this.baseEnv, options)
     this.spawnContext = { options, env, mcpServers }
     this.receivedInit = false
@@ -390,8 +396,14 @@ class ClaudeEngineAdapter implements EngineAdapter {
     return false
   }
 
-  async close(): Promise<void> {
-    if (this.closed && this.child === null) return
+  close(): Promise<void> {
+    if (this.closePromise !== null) return this.closePromise
+    if (this.closed && this.child === null) return Promise.resolve()
+    this.closePromise = this.doClose()
+    return this.closePromise
+  }
+
+  private async doClose(): Promise<void> {
     this.closing = true
     const child = this.child
     if (

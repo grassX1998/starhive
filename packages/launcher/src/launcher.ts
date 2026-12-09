@@ -430,6 +430,19 @@ export class Launcher {
         this.readTxnOrHalt('rollback_target_failed'),
       )
     }
+    if (mode === 'normal') {
+      const txn = this.readTxnOrHalt('normal_exit')
+      const switched =
+        txn?.phase === 'switched' ||
+        (txn?.phase === 'prepared' &&
+          txn.to !== null &&
+          sameRelease(this.root, currentReleasePath(this.root), txn.to))
+      if (txn !== null && switched) {
+        this.log('switched_non75_exit', { pid: state.pid, gen: state.gen, code, signal, txnId: txn.txnId })
+        this.resumeConfirm(txn)
+        return
+      }
+    }
     this.scheduleRestart(state)
   }
 

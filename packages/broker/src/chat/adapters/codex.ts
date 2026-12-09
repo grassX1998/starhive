@@ -139,6 +139,7 @@ class CodexEngineAdapter implements EngineAdapter {
   private pendingTurnUsage: CodexTokenUsageParsed | null = null
   private closing = false
   private closed = false
+  private closePromise: Promise<void> | null = null
   private exitEmitted = false
   private spawnError: Error | null = null
   private abortCleanup: (() => void) | null = null
@@ -151,12 +152,8 @@ class CodexEngineAdapter implements EngineAdapter {
       isActive: () => !this.closed && !this.exitEmitted,
       request: (method, params, timeoutMs) => this.request(method, params, timeoutMs),
       emitEvent: event => this.queue.push(event),
-      ...(options.titleFallbackDelayMs !== undefined
-        ? { fallbackDelayMs: options.titleFallbackDelayMs }
-        : {}),
-      ...(options.titleGenerateTimeoutMs !== undefined
-        ? { generateTimeoutMs: options.titleGenerateTimeoutMs }
-        : {}),
+      ...(options.titleFallbackDelayMs !== undefined ? { fallbackDelayMs: options.titleFallbackDelayMs } : {}),
+      ...(options.titleGenerateTimeoutMs !== undefined ? { generateTimeoutMs: options.titleGenerateTimeoutMs } : {}),
     })
     this.sessionHost = {
       isClosed: () => this.closed,
@@ -224,10 +221,7 @@ class CodexEngineAdapter implements EngineAdapter {
     this.secretValues = collectSecretValues(
       options.runtime.env,
       options.runtime.providerProxyUrl !== undefined ? [options.runtime.providerProxyUrl] : [],
-      {
-        minLength: SECRET_MIN_LENGTH,
-        skipProxyEnv: false,
-      },
+      { minLength: SECRET_MIN_LENGTH, skipProxyEnv: false },
     )
 
     // config.toml 引用了 model_catalog_json 时，用锁定版本自己的内置目录生成匹配条目。
@@ -242,6 +236,7 @@ class CodexEngineAdapter implements EngineAdapter {
       })
       if (!catalog.ok) throw new Error(this.redact(catalog.message))
     }
+    if (options.signal.aborted || this.closed || this.closing) throw new Error('codex adapter aborted before start')
 
     const childEnv: NodeJS.ProcessEnv = {
       ...process.env,
@@ -265,6 +260,7 @@ class CodexEngineAdapter implements EngineAdapter {
     })
     this.child = child
     this.rpc.attach(child.stdin)
+    child.stdin.on('error', () => undefined)
     child.stdout.on('data', (chunk: Buffer) => this.rpc.onStdout(chunk))
     child.stderr.on('data', (chunk: Buffer) => {
       this.stderrTail = appendTail(this.stderrTail, chunk.toString('utf8'), STDERR_TAIL_CHARS)
@@ -272,9 +268,7 @@ class CodexEngineAdapter implements EngineAdapter {
     child.on('error', (error: Error) => this.onProcessError(error))
     child.on('close', (code: number | null) => this.onProcessClose(code))
 
-    const onAbort = (): void => {
-      void this.close()
-    }
+    const onAbort = (): void => void this.close()
     options.signal.addEventListener('abort', onAbort, { once: true })
     this.abortCleanup = () => options.signal.removeEventListener('abort', onAbort)
 
@@ -421,8 +415,14 @@ class CodexEngineAdapter implements EngineAdapter {
     )
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return
+  close(): Promise<void> {
+    if (this.closePromise !== null) return this.closePromise
+    if (this.closed) return Promise.resolve()
+    this.closePromise = this.doClose()
+    return this.closePromise
+  }
+
+  private async doClose(): Promise<void> {
     if (!this.exitEmitted) {
       await this.subagents.interruptTargets(
         this.subagents.activeChildTurns(),
@@ -523,9 +523,7 @@ class CodexEngineAdapter implements EngineAdapter {
     this.subagents.reset()
     this.interruptingForSend = false
     this.flushReasoning()
-    if (this.pendingQueue.clear()) {
-      this.emitQueue()
-    }
+    if (this.pendingQueue.clear()) this.emitQueue()
     if (!this.closing && (code === null || code !== 0)) {
       const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
       const suffix = detail.length > 0 ? `：${detail.slice(-2000)}` : ''
