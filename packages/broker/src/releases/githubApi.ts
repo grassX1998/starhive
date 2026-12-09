@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
 
 import {
   DEFAULT_GITHUB_API_BASE_URL,
@@ -85,6 +86,31 @@ export function defaultReleaseSource(): StoredReleaseSource {
     apiBaseUrl: DEFAULT_GITHUB_API_BASE_URL,
     pollIntervalMs: DEFAULT_RELEASE_POLL_INTERVAL_MS,
     includePrerelease: false,
+  }
+}
+
+export function loadStoredReleaseSource(sourcePath: string): StoredReleaseSource {
+  if (!existsSync(sourcePath)) return defaultReleaseSource()
+  try {
+    const parsed = JSON.parse(readFileSync(sourcePath, 'utf8')) as Partial<StoredReleaseSource>
+    return { ...defaultReleaseSource(), ...parsed }
+  } catch {
+    return defaultReleaseSource()
+  }
+}
+
+export function loadCachedReleasesFile(cachePath: string): CachedReleasesFile {
+  if (!existsSync(cachePath)) return { releases: [] }
+  try {
+    const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as Partial<CachedReleasesFile>
+    return {
+      ...(parsed.etag !== undefined ? { etag: parsed.etag } : {}),
+      ...(parsed.lastSyncedAt !== undefined ? { lastSyncedAt: parsed.lastSyncedAt } : {}),
+      ...(parsed.lastError !== undefined ? { lastError: parsed.lastError } : {}),
+      releases: Array.isArray(parsed.releases) ? parsed.releases : [],
+    }
+  } catch {
+    return { releases: [] }
   }
 }
 
@@ -235,13 +261,70 @@ export function hasIncompleteAssetApiUrls(releases: readonly CachedGitHubRelease
   )
 }
 
+export interface GitHubRateLimitInfo {
+  limit?: number
+  remaining?: number
+  /** Unix epoch 秒数（来自 X-RateLimit-Reset） */
+  resetEpochSec?: number
+}
+
+export interface GitHubHttpErrorDetail {
+  rateLimit?: GitHubRateLimitInfo
+  apiMessage?: string
+}
+
+function parseNonNegInt(raw: string | null | undefined): number | undefined {
+  if (raw === undefined || raw === null) return undefined
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) return undefined
+  const n = Number.parseInt(trimmed, 10)
+  return Number.isSafeInteger(n) && n >= 0 ? n : undefined
+}
+
+function extractRateLimitFromLookup(
+  getHeader: (name: string) => string | null | undefined,
+): GitHubRateLimitInfo | undefined {
+  const limit = parseNonNegInt(getHeader('x-ratelimit-limit'))
+  const remaining = parseNonNegInt(getHeader('x-ratelimit-remaining'))
+  const resetEpochSec = parseNonNegInt(getHeader('x-ratelimit-reset'))
+  if (limit === undefined && remaining === undefined && resetEpochSec === undefined) {
+    return undefined
+  }
+  return {
+    ...(limit !== undefined ? { limit } : {}),
+    ...(remaining !== undefined ? { remaining } : {}),
+    ...(resetEpochSec !== undefined ? { resetEpochSec } : {}),
+  }
+}
+
+function extractGitHubApiMessage(rawText: string): string | undefined {
+  const trimmed = rawText.trim()
+  if (trimmed === '') return undefined
+  try {
+    const parsed = JSON.parse(trimmed) as { message?: unknown }
+    if (typeof parsed?.message === 'string') {
+      const msg = parsed.message.trim()
+      if (msg !== '') return msg.length > 200 ? `${msg.slice(0, 200)}…` : msg
+    }
+  } catch {
+    // 非 JSON 响应体忽略
+  }
+  return undefined
+}
+
 export async function fetchGitHubReleasesRaw(input: {
   source: StoredReleaseSource
   etag?: string
   fetchImpl?: typeof fetch
   timeoutMs?: number
   maxRetries?: number
-}): Promise<{ status: number; etag?: string; rawList?: unknown; route?: ResolvedProxyRoute }> {
+}): Promise<{
+  status: number
+  etag?: string
+  rawList?: unknown
+  route?: ResolvedProxyRoute
+  errorDetail?: GitHubHttpErrorDetail
+}> {
   const { source, etag: ifNoneMatch, fetchImpl } = input
   const timeoutMs = input.timeoutMs ?? DEFAULT_GITHUB_RELEASES_TIMEOUT_MS
   const maxRetries = input.maxRetries ?? DEFAULT_GITHUB_RELEASES_MAX_RETRIES
@@ -260,12 +343,25 @@ export async function fetchGitHubReleasesRaw(input: {
   if (fetchImpl !== undefined) {
     const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timeoutMs) })
     const nextEtag = res.headers.get('etag') ?? undefined
-    const rawList =
-      res.status >= 200 && res.status < 300 ? ((await res.json()) as unknown) : undefined
+    const isOk = res.status >= 200 && res.status < 300
+    const rawList = isOk ? ((await res.json()) as unknown) : undefined
+    let errorDetail: GitHubHttpErrorDetail | undefined
+    if (!isOk && res.status !== 304) {
+      const rateLimit = extractRateLimitFromLookup(name => res.headers.get(name))
+      const rawBody = await res.text().catch(() => '')
+      const apiMessage = extractGitHubApiMessage(rawBody)
+      if (rateLimit !== undefined || apiMessage !== undefined) {
+        errorDetail = {
+          ...(rateLimit !== undefined ? { rateLimit } : {}),
+          ...(apiMessage !== undefined ? { apiMessage } : {}),
+        }
+      }
+    }
     return {
       status: res.status,
       ...(nextEtag !== undefined ? { etag: nextEtag } : {}),
       ...(rawList !== undefined ? { rawList } : {}),
+      ...(errorDetail !== undefined ? { errorDetail } : {}),
     }
   }
   const res = await fetchBrokerReleaseHttp({
@@ -276,14 +372,24 @@ export async function fetchGitHubReleasesRaw(input: {
     maxRetries,
     ...(source.proxyUrl !== undefined && source.proxyUrl !== '' ? { proxyUrl: source.proxyUrl } : {}),
   })
-  const rawList =
-    res.status >= 200 && res.status < 300
-      ? (JSON.parse(res.body.toString('utf8')) as unknown)
-      : undefined
+  const isOk = res.status >= 200 && res.status < 300
+  const rawList = isOk ? (JSON.parse(res.body.toString('utf8')) as unknown) : undefined
+  let errorDetail: GitHubHttpErrorDetail | undefined
+  if (!isOk && res.status !== 304) {
+    const rateLimit = extractRateLimitFromLookup(name => res.headers[name])
+    const apiMessage = extractGitHubApiMessage(res.body.toString('utf8'))
+    if (rateLimit !== undefined || apiMessage !== undefined) {
+      errorDetail = {
+        ...(rateLimit !== undefined ? { rateLimit } : {}),
+        ...(apiMessage !== undefined ? { apiMessage } : {}),
+      }
+    }
+  }
   return {
     status: res.status,
     ...(res.headers.etag !== undefined ? { etag: res.headers.etag } : {}),
     ...(rawList !== undefined ? { rawList } : {}),
+    ...(errorDetail !== undefined ? { errorDetail } : {}),
     route: res.route,
   }
 }

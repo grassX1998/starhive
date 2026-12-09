@@ -1,4 +1,3 @@
-import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type {
@@ -21,7 +20,11 @@ import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { AutoUpdateGuardStore } from './autoUpdateState.js'
-import { formatReleaseSyncError, formatReleaseSyncHttpStatusError } from './errorDiagnosis.js'
+import {
+  diagnoseReleaseSyncHttpFailure,
+  formatReleaseSyncError,
+} from './errorDiagnosis.js'
+import { resolveReleaseAuth, type ResolvedReleaseAuth } from './scmTokenFallback.js'
 import {
   DEFAULT_GITHUB_RELEASES_TIMEOUT_MS,
   collectReleaseAssetKeys,
@@ -30,6 +33,8 @@ import {
   findBrokerDirectUpdateAsset,
   findLatestBrokerUpdate,
   hasIncompleteAssetApiUrls,
+  loadCachedReleasesFile,
+  loadStoredReleaseSource,
   parseGitHubReleasesList,
   sourceCacheFingerprint,
   type CachedReleasesFile,
@@ -71,6 +76,7 @@ export interface BrokerDirectReleaseServiceOptions {
  * - 只有 `root` / `trusted` 管理角色允许修改发布源配置或向工作区节点下发直连热更新。
  */
 export class BrokerDirectReleaseService {
+  private readonly root: string
   private readonly sourcePath: string
   private readonly cachePath: string
   private readonly workspace: WorkspaceRuntime | null
@@ -95,6 +101,7 @@ export class BrokerDirectReleaseService {
   private closing = false
 
   constructor(options: BrokerDirectReleaseServiceOptions) {
+    this.root = options.root
     this.sourcePath = join(options.root, 'state', SOURCE_FILE)
     this.cachePath = join(options.root, 'state', CACHE_FILE)
     this.workspace = options.workspace ?? null
@@ -106,8 +113,8 @@ export class BrokerDirectReleaseService {
     this.initialDelayMs = Math.max(0, options.initialDelayMs ?? DEFAULT_INITIAL_DELAY_MS)
     this.guard = new AutoUpdateGuardStore({ root: options.root, now: this.now })
     this.tracker = new DirectUpdateTracker({ guard: this.guard, now: this.now })
-    this.localSource = this.loadLocalSource()
-    this.cache = this.loadCache()
+    this.localSource = loadStoredReleaseSource(this.sourcePath)
+    this.cache = loadCachedReleasesFile(this.cachePath)
     const initialSource = this.getEffectiveSource()
     this.lastSourceFingerprint = sourceCacheFingerprint(initialSource)
     this.lastEnabled = initialSource.enabled
@@ -178,10 +185,13 @@ export class BrokerDirectReleaseService {
     this.emitAutoUpdateChanged(this.getAutoUpdateState())
   }
 
-  /** 返回当前节点生效的 GitHub 访问令牌与 API 基址（供本机直连下载私有仓库 Release 资产使用）。 */
+  /** 返回当前节点生效的 GitHub 访问令牌与 API 基址（含同源 SCM GitHub Token 自动回退）。 */
   getDirectToken(): string | undefined {
-    const token = this.getEffectiveSource().token?.trim()
-    return token !== undefined && token !== '' ? token : undefined
+    return this.resolveAuth(this.getEffectiveSource()).token
+  }
+
+  private resolveAuth(src: StoredReleaseSource): ResolvedReleaseAuth {
+    return resolveReleaseAuth(this.root, src)
   }
 
   getDirectApiBaseUrl(): string | undefined {
@@ -257,31 +267,6 @@ export class BrokerDirectReleaseService {
       } catch (error) {
         this.logger.warn(`auto-update policy listener failed: ${String(error)}`)
       }
-    }
-  }
-
-  private loadLocalSource(): StoredReleaseSource {
-    if (!existsSync(this.sourcePath)) return defaultReleaseSource()
-    try {
-      const parsed = JSON.parse(readFileSync(this.sourcePath, 'utf8')) as Partial<StoredReleaseSource>
-      return { ...defaultReleaseSource(), ...parsed }
-    } catch {
-      return defaultReleaseSource()
-    }
-  }
-
-  private loadCache(): CachedReleasesFile {
-    if (!existsSync(this.cachePath)) return { releases: [] }
-    try {
-      const parsed = JSON.parse(readFileSync(this.cachePath, 'utf8')) as Partial<CachedReleasesFile>
-      return {
-        ...(parsed.etag !== undefined ? { etag: parsed.etag } : {}),
-        ...(parsed.lastSyncedAt !== undefined ? { lastSyncedAt: parsed.lastSyncedAt } : {}),
-        ...(parsed.lastError !== undefined ? { lastError: parsed.lastError } : {}),
-        releases: Array.isArray(parsed.releases) ? parsed.releases : [],
-      }
-    } catch {
-      return { releases: [] }
     }
   }
 
@@ -465,6 +450,9 @@ export class BrokerDirectReleaseService {
 
   private async runSync(req?: GitHubSyncRequest): Promise<GitHubSyncResponse> {
     const src = this.getEffectiveSource()
+    const auth = this.resolveAuth(src)
+    const requestSource: StoredReleaseSource =
+      auth.token !== undefined ? { ...src, token: auth.token } : src
     this.syncing = true
     let response: GitHubSyncResponse
     try {
@@ -476,12 +464,13 @@ export class BrokerDirectReleaseService {
         this.cache.lastError === undefined &&
         !hasIncompleteAssetApiUrls(this.cache.releases)
       const ifNoneMatch = useEtag ? this.cache.etag : undefined
-      const { status, etag, rawList, route } = await fetchGitHubReleasesRaw({
-        source: src,
+      const { status, etag, rawList, route, errorDetail } = await fetchGitHubReleasesRaw({
+        source: requestSource,
         ...(ifNoneMatch !== undefined ? { etag: ifNoneMatch } : {}),
         ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
       })
-      const syncedAt = this.now().toISOString()
+      const nowDate = this.now()
+      const syncedAt = nowDate.toISOString()
 
       if (status === 304) {
         this.cache.lastSyncedAt = syncedAt
@@ -489,7 +478,18 @@ export class BrokerDirectReleaseService {
         atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
         response = { importedCount: 0, notModified: true, state: this.getState() }
       } else if (status < 200 || status >= 300) {
-        const msg = formatReleaseSyncHttpStatusError(status, route)
+        const { message: msg, warnContext } = diagnoseReleaseSyncHttpFailure({
+          status,
+          repo: src.repo,
+          apiBaseUrl: src.apiBaseUrl,
+          authSource: auth.tokenSource,
+          now: nowDate,
+          ...(route !== undefined ? { route } : {}),
+          ...(errorDetail?.rateLimit !== undefined ? { rateLimit: errorDetail.rateLimit } : {}),
+          ...(errorDetail?.apiMessage !== undefined ? { apiMessage: errorDetail.apiMessage } : {}),
+          ...(auth.token !== undefined ? { token: auth.token } : {}),
+        })
+        this.logger.warn(`direct github release sync returned HTTP ${String(status)}`, warnContext)
         this.cache.lastSyncedAt = syncedAt
         this.cache.lastError = msg
         atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
@@ -516,7 +516,7 @@ export class BrokerDirectReleaseService {
       }
     } catch (error) {
       const msg = formatReleaseSyncError(error, {
-        ...(src.token !== undefined ? { token: src.token } : {}),
+        ...(auth.token !== undefined ? { token: auth.token } : {}),
         ...(src.proxyUrl !== undefined ? { configuredProxyUrl: src.proxyUrl } : {}),
         timeoutMs: DEFAULT_GITHUB_RELEASES_TIMEOUT_MS,
       })
@@ -541,19 +541,16 @@ export class BrokerDirectReleaseService {
     return findLatestBrokerUpdate(this.cache.releases, os, arch, currentVersion)
   }
 
-  /** 解析指定目标版本与平台的签名三件套直连 URL（私有仓库配置 Token 时优先使用 GitHub Asset API URL）。 */
+  /** 解析指定目标版本与平台的签名三件套直连 URL（私有仓库配置或回退 SCM Token 时优先使用 GitHub Asset API URL）。 */
   resolveBrokerDirectUpdate(
     version: string,
     os: string,
     arch: string,
   ): Omit<BrokerDirectUpdateBody, 'updateId'> | undefined {
-    return findBrokerDirectUpdateAsset(
-      this.cache.releases,
-      this.getEffectiveSource(),
-      version,
-      os,
-      arch,
-    )
+    const src = this.getEffectiveSource()
+    const auth = this.resolveAuth(src)
+    const effective = auth.token !== undefined ? { ...src, token: auth.token } : src
+    return findBrokerDirectUpdateAsset(this.cache.releases, effective, version, os, arch)
   }
 
   reconcileStartupGuard(selfDeviceId: string, currentVersion: string): void {
