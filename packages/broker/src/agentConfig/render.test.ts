@@ -210,7 +210,7 @@ describe('render Codex config', () => {
     expect(toml).toContain(`bearer_token_env_var = "${secretEnvName('remote-token')}"`)
     expect(toml).toContain('http_headers = { "X-Trace" = "trace" }')
     expect(files.get('instructions.md')).toContain('Blob global instructions.')
-    expect(files.get('AGENTS.md')).toContain('Blob global instructions.')
+    expect(files.has('AGENTS.md')).toBe(false)
     // 模型目录由 Codex 适配器启动时用锁定版本的 `codex debug models` 生成，渲染阶段不写手工条目。
     expect(files.has('model-catalog.json')).toBe(false)
     expect(files.get('agents/oracle.toml')).toContain('developer_instructions = "You are the oracle.')

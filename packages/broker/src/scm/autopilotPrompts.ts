@@ -39,11 +39,10 @@ export function buildCiFixPrompt(params: {
     header,
     prLine,
     '',
-    '远端 CI 检查失败，请按以下步骤自动修复：',
-    '1. 根据下方失败日志定位根因，做最小必要修改；',
-    '2. 在本地复现并运行必要的校验（如 typecheck / test / lint）确保通过；',
-    '3. 提交修改并执行 `starhive-task push` 推送到当前分支后直接结束本轮（无需重复询问是否建 PR，也不要在终端轮询等待 CI）；',
-    '4. 如遇无法自行解决的环境/权限/高风险业务问题，请执行 `starhive-task pause --reason "<原因>"` 并向用户说明。',
+    'CI 失败，请按日志定位根因并最小修改：',
+    '1. 本地复现并跑通必要校验（typecheck / test / lint）；',
+    '2. commit 后执行 `starhive-task push` 并结束本轮（勿询问建 PR、勿轮询等 CI）；',
+    '3. 若无法自决（环境/权限/高风险业务），执行 `starhive-task pause --reason "<原因>"` 并说明。',
     '',
     logsBlock,
   ].join('\n')
@@ -65,16 +64,15 @@ export function buildConflictPrompt(params: {
       : `分支：${params.branch} → ${params.baseBranch}`
   const cmdHint =
     params.strategy === 'rebase'
-      ? `执行 \`git rebase origin/${params.baseBranch}\` 解决冲突，验证通过后使用 \`starhive-task push --force-with-lease\` 推送。`
-      : `执行 \`git merge origin/${params.baseBranch}\` 解决冲突，提交合并结果并验证通过后使用 \`starhive-task push\` 推送。`
+      ? `执行 \`git rebase origin/${params.baseBranch}\` 解冲突，验证后 \`starhive-task push --force-with-lease\`。`
+      : `执行 \`git merge origin/${params.baseBranch}\` 解冲突，提交并验证后 \`starhive-task push\`。`
   return [
     header,
     prLine,
     '',
-    `检测到当前分支与目标基线 \`${params.baseBranch}\` 存在代码冲突（已预先拉取最新远端引用）。请按以下步骤处理：`,
+    `当前分支与 \`${params.baseBranch}\` 存在冲突（远端已预拉取）：`,
     `1. ${cmdHint}`,
-    '2. 解决冲突时保留当前 Task 的核心改动与基线最新变更，并运行本地校验确认构建与测试通过；',
-    '3. 推送完成后直接结束本轮（无需重复询问建 PR，也不要在终端等待 CI）；',
-    '4. 如果冲突涉及高风险业务逻辑难以自动裁决，切勿盲目覆盖——请立即执行 `starhive-task pause --reason "存在需人工裁决的业务冲突"` 并通过问题卡向用户确认。',
+    '2. 保留当前 Task 意图与基线变更，跑通本地校验后直接结束本轮（勿询问建 PR、勿等待 CI）；',
+    '3. 遇高风险业务冲突切勿覆盖，先 `starhive-task pause --reason "存在需人工裁决的业务冲突"` 再向用户确认。',
   ].join('\n')
 }

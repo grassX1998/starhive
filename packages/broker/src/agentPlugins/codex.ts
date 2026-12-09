@@ -173,12 +173,6 @@ function renderCodexConfig(context: RenderContext): RenderedEngine {
       executable: false,
     })
     lines.push(`model_instructions_file = ${tomlString(`${configDir}/instructions.md`)}`)
-    // 实测 model_instructions_file 生效（0.162.1）；AGENTS.md 作为兼容副本，不依赖它。
-    files.push({
-      path: 'AGENTS.md',
-      data: Buffer.from(`${instructions}\n`, 'utf8'),
-      executable: false,
-    })
   }
 
   if (codexModel !== undefined) {

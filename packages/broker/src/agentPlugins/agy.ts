@@ -81,7 +81,6 @@ function agyAgentMarkdown(agent: Subagent, prompt: string): string {
 
 function buildAgySubagentInstructions(
   config: EffectiveAgentConfig,
-  blobs: ReadonlyMap<string, Buffer>,
   configDir?: string,
 ): string {
   const enabledAgents = config.agents.filter(agent => agent.engines.agy?.enabled === true)
@@ -89,18 +88,16 @@ function buildAgySubagentInstructions(
   const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
   const lines: string[] = [
     '## Starhive 自定义 Subagents',
-    '以下子代理角色已在 Starhive Agent 配置中为当前会话启用。委派对应任务时，请先通过 `define_subagent` 按下列角色说明与工具限制定义，再通过 `invoke_subagent` 调用：',
+    '委派下列已启用角色时，先按需读取对应规范文件，再通过 `define_subagent` + `invoke_subagent` 调用：',
   ]
   enabledAgents.forEach((agent, index) => {
     const safe = agentNames[index] ?? safeName(agent.name)
-    const toolsText = agent.tools === 'all' ? '全部工具' : `仅允许工具：${agent.tools.join(', ')}`
-    const prompt = textOf(agent.prompt, blobs).trim()
+    const toolsText = agent.tools === 'all' ? '全部工具' : `仅允许：${agent.tools.join(', ')}`
     const fileRef =
-      configDir !== undefined && configDir.length > 0 ? `（规范文件：\`${configDir}/agents/${safe}.md\`）` : ''
-    lines.push(`- **${agent.name}**${fileRef}：${agent.description}（${toolsText}）`)
-    if (prompt.length > 0 && prompt.length <= 1500) {
-      lines.push(`  - 系统提示：${prompt.replace(/\r?\n/g, ' ')}`)
-    }
+      configDir !== undefined && configDir.length > 0
+        ? `\`${configDir}/agents/${safe}.md\``
+        : `\`agents/${safe}.md\``
+    lines.push(`- **${agent.name}**（${toolsText}，规范：${fileRef}）：${agent.description}`)
   })
   return lines.join('\n')
 }
@@ -128,7 +125,7 @@ function renderAgyInstructions(
     'agy',
     config,
   )
-  const subagentsBlock = buildAgySubagentInstructions(config, blobs, configDir)
+  const subagentsBlock = buildAgySubagentInstructions(config, configDir)
   return joinInstructions([withSkills, subagentsBlock])
 }
 
@@ -136,10 +133,11 @@ function renderAgyInstructions(
  * 渲染 Antigravity 隔离配置目录（`<rev>/agy/`）：
  * - `.agents/skills/<name>/SKILL.md`（用户自定义 Skills + 附件 + 已启用内置 Skills，通过 `--add-dir` 原生发现）
  * - `agents/<name>.md`（已启用的自定义 Subagents 规范文档）
- * - `AGENTS.md`（完整合成指令参考副本；运行期仍优先走 ACP `systemPrompt.append` 注入避免规则预算截断）
+ *
+ * 注：不在此目录根部写入 `AGENTS.md`，避免被 `additionalDirectories` 自动加载而与 ACP `systemPrompt.append` 双份重复。
  */
 function renderAgyConfig(context: RenderContext): RenderedEngine {
-  const { config, blobs, secrets, configDir } = context
+  const { config, blobs, secrets } = context
   const base = buildAgyEnv(config, secrets)
   const files: RenderedFile[] = []
 
@@ -155,15 +153,6 @@ function renderAgyConfig(context: RenderContext): RenderedEngine {
       executable: false,
     })
   })
-
-  const instructions = renderAgyInstructions(config, blobs, configDir)
-  if (instructions.length > 0) {
-    files.push({
-      path: 'AGENTS.md',
-      data: Buffer.from(`${instructions}\n`, 'utf8'),
-      executable: false,
-    })
-  }
 
   return {
     engine: 'agy',

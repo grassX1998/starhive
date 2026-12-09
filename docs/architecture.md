@@ -54,47 +54,36 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
   - 会话：`session.list`/`session.create{kind,cwd,name}`/`session.kill`
   - 终端：`term.open{session,cols,rows}`/`term.resize`/`term.close`，事件 `term.closed{channel,reason}`
   - 升级：`broker.update{version,sha256}`，事件 `update.progress`/`update.failed`
-- 协议版本：gateway 接受一个区间，`hello.protocol` 超出区间时以 `PROTOCOL_UNSUPPORTED` 拒绝，broker 的 launcher 据此判定新版本不可用并回滚。
-  升级顺序约定：先升 gateway，再升 broker；gateway 同时兼容 N 和 N-1。
+- 协议版本与能力协商：对等节点通过 `hello.protocol` 与 `features` 协商能力区间，超出兼容区间时以 `PROTOCOL_UNSUPPORTED` 拒绝；`broker` 的 launcher 据此判定候选版本不可用并回滚。
 
 ### 连接与 channel 生命周期
-- **连接代际**：broker 每次连上分配新的 `connGen`，req、exec、channel 都绑定在当前 gen 上，旧 gen 来的帧直接丢弃。同一 deviceId 新连接到来时踢掉旧连接。
-- **channel**：由 gateway 分配 u32 并登记归属（浏览器连接 + 设备 + 会话），每帧都校验归属，不匹配就丢弃并关闭该 channel。
-- **浏览器断开**：通知 broker `term.close`，杀掉 pty 里的 attach 客户端，**不杀 tmux session**。
-- **broker 断线**：
-  - gateway 侧：该 gen 下挂起的 req 以 `BROKER_DISCONNECTED` 失败；exec 标记为 `lost`；channel 以 `term.closed{reason:'broker_offline'}` 关闭。**不做自动重放**。
-  - broker 侧：WS 一断就按 pgid 杀掉自己启动的 exec，并关闭全部 pty。
-- **Web 自动恢复**：`/ws/ui` 断开后用退避重连。之前打开的终端标签记住 `{deviceId, session}`，在设备重新 online 或 gateway 恢复后自动 `term.open`，并显示「重连中」。
-  tmux 自身保留历史，重新 attach 后屏幕可恢复。
+- **连接代际**：每次建立节点间连接（`PeerServer` `:8445` mTLS）分配新的 `connGen`，req、exec、channel 均绑定当前 gen，旧 gen 的帧直接丢弃；同一 nodeId 新连接到来时替换旧连接。
+- **channel**：由发起侧（本地 `@starhive/web-server` PeerRouter）分配 u32 并登记归属（浏览器连接 + 目标节点 + 会话），每帧校验归属，不匹配则丢弃并关闭该 channel。
+- **浏览器断开**：通知目标 `broker` `term.close`，杀掉 pty 里的 attach 客户端，**不杀 tmux session**。
+- **节点断线**：
+  - 本地 Web BFF 侧：该 gen 下挂起的 req 以 `BROKER_DISCONNECTED` 失败；exec 标记为 `lost`；channel 以 `term.closed{reason:'broker_offline'}` 关闭，**不做自动重放**。
+  - `broker` 侧：连接断开后按 pgid 杀掉自己启动的 exec，并关闭全部 pty。
+- **Web 自动恢复**：`/ws/ui` 断开后退避重连。之前打开的终端标签记住 `{deviceId, session}`，在设备恢复 online 后自动 `term.open`，并显示「重连中」；tmux 自身保留历史，重新 attach 后屏幕可恢复。
 - **背压**：
-  - ws 的 `bufferedAmount` 上限暂定 4MiB。终端超限时以 `slow_consumer` 关闭；exec 输出超限时截断并标记 truncated。
-  - broker 侧 pty 在输出积压时 `pause()`，回落后 `resume()`。
+  - ws 的 `bufferedAmount` 上限 4MiB。终端超限时以 `slow_consumer` 关闭；exec 输出超限时截断并标记 truncated。
+  - `broker` 侧 pty 在输出积压时 `pause()`，回落后 `resume()`。
 - **在线判定**：超过 15s 没心跳即 offline；重连后用 `session.list` 对账。
 
-### 鉴权
-- join token：
-  - 32 字节随机数，一次性使用，TTL 1h，库里只存 sha256。
-  - 用单条条件 UPDATE 原子消费，影响行数为 0 即拒绝。
-  - enroll 成功后返回 `deviceId` + `deviceSecret`，broker 存到 `<root>/state/credentials.json`（0600）。
-  - MVP 不做人工审批。
-- deviceSecret：库里只存 sha256，比对用 `timingSafeEqual`。broker 连接时带 `Authorization: Bearer <deviceId>.<secret>`。
-- 管理员：
-  - 令牌来自环境变量或首次启动时生成的 0600 文件。
-  - 登录后换成 HttpOnly + SameSite=Strict 的 cookie，12h 过期，服务端保存 session。
-  - `/ws/ui` 和所有浏览器发起的写类 API 都校验 Origin 与 Host 一致。设备侧调用的 `/api/enroll`（凭 join token）与 `/ws/broker`（凭 Bearer）没有浏览器 Origin，豁免此项校验。
-- 监听：默认 `127.0.0.1:18080`，避开生产端口。非 loopback 地址又没配 TLS 时拒绝启动。下一期加 TLS 只改 listener 层。
+### 鉴权（Zero-Hub 详见 §8）
+- **节点间通信**：基于工作区 CA 签发设备证书，`:8445` PeerServer 强制双向 mTLS 校验成员身份与角色（`root` / `trusted` / `untrusted`）。
+- **本地 Web 登录**：本地 `@starhive/web-server` 使用 HttpOnly + SameSite=Strict cookie 会话；`/ws/ui` 与所有浏览器写类 API 校验 Origin 与 Host 一致。
+- **监听**：开发态默认 `127.0.0.1:18080`；生产态按需启用本地 Web（默认 loopback `:8443` 或 Tailnet 绑定，非 loopback 无 TLS 时拒绝启动）。
 
 ## 3. 热加载与热更新（保状态快速重启）
 
-### 目录布局（gateway 和 broker 相同，root 不同）
+### 目录布局
 ```
 <root>/launcher.mjs            常驻启动器（不随业务版本更新）
-<root>/releases/<ver>/         解压后的版本目录（<ver> 本身已含 git 短 sha，如 0.1.0-9952a8a）：main.mjs + node_modules/node-pty（仅 broker）+ web/ 与 rollback-hook.mjs（仅 gateway）+ manifest.json（解包后由外置 manifest 原样写入）
+<root>/releases/<ver>/         解压后的版本目录（含 git 短 sha，如 0.1.0-9952a8a）：main.mjs + node_modules/node-pty + web/（内嵌 SPA 静态资源）+ manifest.json
 <root>/current  -> releases/…  唯一的符号链接（上一版本记在 state/update-txn.json）
-<root>/state/                  sqlite / credentials / trust.json / 管理员令牌 / 制品缓存 / 事务文件 / 升级日志 —— 永远不放进版本目录
+<root>/state/                  workspace / credentials / trust.json / 制品缓存 / 事务文件 / 升级日志 —— 永远不放进版本目录
 ```
-- gateway 默认 root 为 `~/.local/share/starhive-hub`，broker 为 `~/.local/share/starhive-broker2`，都不与旧部署目录冲突。
-- 开发和测试时用隔离的 root。
+- `broker` 默认 root 为 `~/.local/share/starhive-broker2`；开发和测试使用隔离 root（如 `.tmp/dev`）。
 
 ### 切换事务（oracle 二审 BLOCKER 修订）
 - 只保留**一条** `current` 符号链接。上一版本记在事务文件里，不再维护 `previous` 链接，避免两条链接无法整体原子切换。

@@ -22,6 +22,7 @@ import {
   type SecretValueLookup,
 } from '../agentPlugins/index.js'
 
+export { renderTaskScopedSkillBriefs } from '../agentPlugins/shared/instructionsAndSkills.js'
 export { safeName, uniqueSafeNames } from '../shared/naming.js'
 export {
   buildAcpMcpServers,
@@ -53,8 +54,9 @@ export function buildEngineEnv(
 export function renderSystemInstructions(
   config: EffectiveAgentConfig,
   blobs: ReadonlyMap<string, Buffer>,
+  configDir?: string,
 ): string {
-  return agyBrokerPlugin.renderRuntimeInstructions!(config, blobs)
+  return agyBrokerPlugin.renderRuntimeInstructions!(config, blobs, configDir)
 }
 
 export function renderClaude(context: RenderContext): RenderedEngine {

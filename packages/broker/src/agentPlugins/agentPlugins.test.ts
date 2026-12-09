@@ -82,4 +82,91 @@ describe('broker agentPlugins', () => {
     expect(agyInstructions).toContain('starhive-cross-task')
     expect(agyInstructions).not.toContain('starhive-task-delivery')
   })
+
+  it('eliminates duplicate AGENTS.md for Codex/Agy, avoids inlining subagent prompts, and gates delivery brief to Task sessions', async () => {
+    const { composeAgyInstructions } = await import('../chat/adapters/agy/helpers.js')
+    const { renderTaskScopedSkillBriefs } = await import('./shared/instructionsAndSkills.js')
+
+    const config = makeEffectiveConfig({
+      agents: [
+        {
+          id: 'agent-1',
+          name: 'reviewer',
+          description: 'Code review specialist',
+          tools: ['read_file', 'grep_search'],
+          prompt: 'SECRET_SUBAGENT_SYSTEM_PROMPT_SHOULD_NOT_INLINE',
+          engines: {
+            claude: { enabled: true },
+            codex: { enabled: true },
+            opencode: { enabled: true },
+            agy: { enabled: true },
+          },
+        },
+      ],
+    })
+
+    // Codex：仅写 instructions.md，不写冗余 AGENTS.md，且常驻指令不含 starhive-task-delivery
+    const codex = getBrokerAgentPlugin('codex').renderConfig!({
+      config,
+      blobs: new Map(),
+      secrets: () => 'sk-test',
+      configDir: '/tmp/codex',
+    })
+    expect(codex.files.some(f => f.path === 'instructions.md')).toBe(true)
+    expect(codex.files.some(f => f.path === 'AGENTS.md')).toBe(false)
+    const codexMd = codex.files.find(f => f.path === 'instructions.md')?.data.toString('utf8') ?? ''
+    expect(codexMd).not.toContain('starhive-task-delivery')
+
+    // Agy：additionalDirectories 根目录不写 AGENTS.md，仅写 .agents/skills 与 agents/<name>.md
+    const agyConfigDir = '/tmp/rev/agy'
+    const agyRendered = getBrokerAgentPlugin('agy').renderConfig!({
+      config,
+      blobs: new Map(),
+      secrets: () => 'sk-test',
+      configDir: agyConfigDir,
+    })
+    expect(agyRendered.files.some(f => f.path === 'AGENTS.md')).toBe(false)
+    expect(agyRendered.files.some(f => f.path === 'agents/reviewer.md')).toBe(true)
+
+    // Agy 运行时指令：带 configDir 路径指引、name/description/tools，不内联 subagent prompt 正文
+    const agyRuntimeMd = getBrokerAgentPlugin('agy').renderRuntimeInstructions!(
+      config,
+      new Map(),
+      agyConfigDir,
+    )
+    expect(agyRuntimeMd).toContain('**reviewer**')
+    expect(agyRuntimeMd).toContain('Code review specialist')
+    expect(agyRuntimeMd).toContain('read_file, grep_search')
+    expect(agyRuntimeMd).toContain(`${agyConfigDir}/agents/reviewer.md`)
+    expect(agyRuntimeMd).not.toContain('SECRET_SUBAGENT_SYSTEM_PROMPT_SHOULD_NOT_INLINE')
+    expect(agyRuntimeMd).not.toContain('starhive-task-delivery')
+
+    // 非 Task 会话不注入 delivery brief；STARHIVE_TASK_MODE=1 会话按条件注入
+    const taskBrief = renderTaskScopedSkillBriefs('agy', config)
+    expect(taskBrief).toContain('starhive-task-delivery')
+    expect(composeAgyInstructions(agyRuntimeMd, undefined, {}, taskBrief)).not.toContain(
+      'starhive-task-delivery',
+    )
+    expect(
+      composeAgyInstructions(
+        agyRuntimeMd,
+        undefined,
+        { STARHIVE_TASK_MODE: '1', STARHIVE_TASK_BRANCH: 'feat/x', STARHIVE_TASK_BASE_BRANCH: 'main' },
+        taskBrief,
+      ),
+    ).toContain('starhive-task-delivery')
+    // 配置停用 starhive-task-delivery 时返回空串且不注入
+    const disabledBrief = renderTaskScopedSkillBriefs('agy', {
+      builtinSkills: { 'starhive-task-delivery': { enabled: false, engines: {} } },
+    })
+    expect(disabledBrief).toBe('')
+    expect(
+      composeAgyInstructions(
+        agyRuntimeMd,
+        undefined,
+        { STARHIVE_TASK_MODE: '1', STARHIVE_TASK_BRANCH: 'feat/x', STARHIVE_TASK_BASE_BRANCH: 'main' },
+        disabledBrief,
+      ),
+    ).not.toContain('starhive-task-delivery')
+  })
 })

@@ -78,6 +78,8 @@ export interface EngineRuntime {
   mcpServers?: AcpMcpServer[]
   /** agy（A5）：全局指令正文（绑定 rev）；空/缺省不注入。 */
   instructions?: string
+  /** 仅在 STARHIVE_TASK_MODE=1 会话按条件注入的 Task 交付引导（空串表示配置已停用）。 */
+  taskDeliveryBrief?: string
   /** agentConfig.v3：本会话启用的鉴权通道与 Provider Id（用于用量归属）。 */
   authMode?: 'provider' | 'subscription'
   providerId?: string

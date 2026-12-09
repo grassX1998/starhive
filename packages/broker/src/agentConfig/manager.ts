@@ -41,6 +41,7 @@ import {
   buildEngineEnv,
   renderEngine,
   renderSystemInstructions,
+  renderTaskScopedSkillBriefs,
   resolveEngineProvider,
   writeRenderedFiles,
 } from './render.js'
@@ -292,7 +293,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
           await getBrokerAgentPlugin(engine).syncSubscriptionSymlinks?.(resolved.mode, targetDir, home)
         }
       }
-      const systemInstructions = renderSystemInstructions(config, blobs)
+      const systemInstructions = renderSystemInstructions(config, blobs, engineDir(rev, 'agy'))
       if (systemInstructions.length > 0) {
         await writeFile(join(tmpDir, SYSTEM_INSTRUCTIONS_FILE), systemInstructions, { mode: 0o600 })
       }
@@ -375,7 +376,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       return await readFile(join(revDir(rev), SYSTEM_INSTRUCTIONS_FILE), 'utf8')
     } catch {
       try {
-        return renderSystemInstructions(config, new Map())
+        return renderSystemInstructions(config, new Map(), rev > 0 ? engineDir(rev, 'agy') : undefined)
       } catch {
         return ''
       }
@@ -485,6 +486,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       authMode: 'subscription',
       mcpServers,
       ...(instructions.length > 0 ? { instructions } : {}),
+      ...(config !== null ? { taskDeliveryBrief: renderTaskScopedSkillBriefs(engine, config) } : {}),
     }
   }
 
@@ -544,6 +546,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       ...extraRuntime,
       ...(base.model !== undefined ? { model: base.model } : {}),
       ...(models !== undefined ? { models } : {}),
+      taskDeliveryBrief: renderTaskScopedSkillBriefs(engine, config),
     }
   }
 

@@ -1002,4 +1002,46 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
       await rm(tmpBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }
   })
+
+  it('taskMcpServer returns empty tools and blocks tools/call when STARHIVE_SUBTASK_PARENT is set', async () => {
+    const stdin = new PassThrough()
+    const outputs: string[] = []
+    const serverDone = runTaskMcpServer(
+      {
+        STARHIVE_SUBTASK_PARENT: 'node-a:parent-chat-1',
+        STARHIVE_TASK_IPC: '/tmp/nonexistent-ipc.sock',
+        STARHIVE_TASK_TOKEN: 'dummy-token',
+      },
+      {
+        stdin,
+        stdout: {
+          write(chunk: string) {
+            outputs.push(chunk)
+            return true
+          },
+        },
+      },
+    )
+
+    stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })}\n`)
+    stdin.write(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'list_projects', arguments: {} },
+      })}\n`,
+    )
+    stdin.end()
+    await serverDone
+
+    const responses = outputs.map(line => JSON.parse(line) as { id: number; result: Record<string, unknown> })
+    const listRes = responses.find(r => r.id === 1)
+    expect(listRes?.result.tools).toEqual([])
+
+    const callRes = responses.find(r => r.id === 2)
+    expect(callRes?.result.isError).toBe(true)
+    const content = callRes?.result.content as Array<{ text: string }>
+    expect(content[0]?.text).toContain('STARHIVE_SUBTASK_PARENT')
+  })
 })
