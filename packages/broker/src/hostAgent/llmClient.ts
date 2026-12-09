@@ -150,6 +150,20 @@ function buildAnthropicMessages(messages: readonly LlmMessage[]): unknown[] {
       out.push({ role: 'assistant', content: blocks })
     }
   }
+  // 在倒数第二条稳定消息末尾加 Anthropic 缓存断点（配合 system + tools 共 3 个断点，上限 4 个），
+  // 使高频多轮交互与单轮多步工具循环的历史前缀可完整命中 Prompt Cache；单条消息请求（如独立摘要）不加。
+  if (out.length >= 2) {
+    const target = out[out.length - 2]!
+    if (typeof target.content === 'string') {
+      target.content = [{ type: 'text', text: target.content, cache_control: { type: 'ephemeral' } }]
+    } else if (target.content.length > 0) {
+      const lastIdx = target.content.length - 1
+      target.content = [
+        ...target.content.slice(0, lastIdx),
+        { ...target.content[lastIdx]!, cache_control: { type: 'ephemeral' } },
+      ]
+    }
+  }
   return out
 }
 
