@@ -183,10 +183,7 @@ class AgyEngineAdapter implements EngineAdapter {
       throw new Error('agy adapter closed before spawn')
     }
     applyExtraPathDirs(agyEnv, options.runtime.extraPathDirs)
-    const args =
-      options.runtime.configDir.length > 0
-        ? [...AGY_ARGS, '--add-dir', options.runtime.configDir]
-        : [...AGY_ARGS]
+    const args = options.runtime.configDir.length > 0 ? [...AGY_ARGS, '--add-dir', options.runtime.configDir] : [...AGY_ARGS]
     const child = spawn(options.runtime.binPath, args, {
       cwd: options.cwd,
       env: agyEnv,
@@ -218,12 +215,8 @@ class AgyEngineAdapter implements EngineAdapter {
   async send(payload: SendPayload): Promise<void> {
     if (this.closed) throw new Error('agy adapter is closed')
     if (this.sessionId === undefined) throw new Error('agy adapter is not started')
-    if (payload.shell !== undefined) {
-      throw new Error('agy adapter does not accept shell input')
-    }
-    if (payload.delivery === 'next') {
-      throw new Error(`agy adapter does not support delivery ${payload.delivery}`)
-    }
+    if (payload.shell !== undefined) throw new Error('agy adapter does not accept shell input')
+    if (payload.delivery === 'next') throw new Error(`agy adapter does not support delivery ${payload.delivery}`)
 
     const attachments = payload.attachments ?? []
     const text = buildAgySendText(payload)

@@ -186,29 +186,32 @@ export function createTerminalManager(options: TerminalManagerOptions): Terminal
     if (terminals.has(input.channel)) {
       throw new TerminalChannelBusyError(input.channel)
     }
-    // 已有会话（例如 broker 重启前创建）也在这里关掉 tmux 状态栏。
+    const record: TerminalRecord = {
+      channel: input.channel,
+      session: input.session,
+      paused: false,
+      closed: false,
+      closedByUs: false,
+      pollTimer: null,
+    }
+    // 入口同步占位，防止并发 open 或期间 close/closeAll 产生 TOCTOU 泄漏孤儿 pty。
+    terminals.set(input.channel, record)
     try {
-      await options.tmux.configure()
-    } catch {
-      // 状态栏配置失败不应阻止用户打开终端。
-      logger.debug(`tmux configure failed before attach: session=${input.session}`)
-    }
-    if (!(await options.tmux.has(input.session))) {
-      throw new TerminalSessionGoneError(input.session)
-    }
-
-    if (typeof options.tmux.attachStream === 'function') {
-      const record: TerminalRecord = {
-        channel: input.channel,
-        session: input.session,
-        paused: false,
-        closed: false,
-        closedByUs: false,
-        pollTimer: null,
-      }
-      // 先占位登记 channel，确保同包触发的 onReplay/onData/onExit 严格有序且不会留下僵尸 channel。
-      terminals.set(input.channel, record)
+      // 已有会话（例如 broker 重启前创建）也在这里关掉 tmux 状态栏。
       try {
+        await options.tmux.configure()
+      } catch {
+        // 状态栏配置失败不应阻止用户打开终端。
+        logger.debug(`tmux configure failed before attach: session=${input.session}`)
+      }
+      if (record.closed) return
+
+      if (!(await options.tmux.has(input.session))) {
+        throw new TerminalSessionGoneError(input.session)
+      }
+      if (record.closed) return
+
+      if (typeof options.tmux.attachStream === 'function') {
         const stream = await options.tmux.attachStream(input.session, {
           onReplay: replay => handleBytes(record, replay),
           onData: chunk => handleBytes(record, chunk),
@@ -224,34 +227,34 @@ export function createTerminalManager(options: TerminalManagerOptions): Terminal
           `terminal opened (conpty stream): channel=${input.channel} session=${input.session}`,
         )
         return
-      } catch (err) {
-        clearPoll(record)
-        terminals.delete(input.channel)
-        throw err
       }
-    }
 
-    const child = pty.spawn('tmux', options.tmux.attachArgs(input.session), {
-      name: 'xterm-256color',
-      cols: input.cols,
-      rows: input.rows,
-      cwd: homedir(),
-      env: { ...stringEnv(process.env), TERM: 'xterm-256color' },
-    })
-
-    const record: TerminalRecord = {
-      channel: input.channel,
-      session: input.session,
-      pty: child,
-      paused: false,
-      closed: false,
-      closedByUs: false,
-      pollTimer: null,
+      const child = pty.spawn('tmux', options.tmux.attachArgs(input.session), {
+        name: 'xterm-256color',
+        cols: input.cols,
+        rows: input.rows,
+        cwd: homedir(),
+        env: { ...stringEnv(process.env), TERM: 'xterm-256color' },
+      })
+      if (record.closed) {
+        try {
+          child.kill()
+        } catch {
+          // ignore
+        }
+        return
+      }
+      record.pty = child
+      child.onData(data => handleData(record, data))
+      child.onExit(() => handleExit(record))
+      logger.debug(`terminal opened: channel=${input.channel} session=${input.session}`)
+    } catch (err) {
+      clearPoll(record)
+      if (terminals.get(input.channel) === record) {
+        terminals.delete(input.channel)
+      }
+      throw err
     }
-    terminals.set(input.channel, record)
-    child.onData(data => handleData(record, data))
-    child.onExit(() => handleExit(record))
-    logger.debug(`terminal opened: channel=${input.channel} session=${input.session}`)
   }
 
   function write(channel: number, data: Uint8Array): boolean {

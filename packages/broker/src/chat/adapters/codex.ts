@@ -152,12 +152,8 @@ class CodexEngineAdapter implements EngineAdapter {
       isActive: () => !this.closed && !this.exitEmitted,
       request: (method, params, timeoutMs) => this.request(method, params, timeoutMs),
       emitEvent: event => this.queue.push(event),
-      ...(options.titleFallbackDelayMs !== undefined
-        ? { fallbackDelayMs: options.titleFallbackDelayMs }
-        : {}),
-      ...(options.titleGenerateTimeoutMs !== undefined
-        ? { generateTimeoutMs: options.titleGenerateTimeoutMs }
-        : {}),
+      ...(options.titleFallbackDelayMs !== undefined ? { fallbackDelayMs: options.titleFallbackDelayMs } : {}),
+      ...(options.titleGenerateTimeoutMs !== undefined ? { generateTimeoutMs: options.titleGenerateTimeoutMs } : {}),
     })
     this.sessionHost = {
       isClosed: () => this.closed,
@@ -517,9 +513,7 @@ class CodexEngineAdapter implements EngineAdapter {
     this.subagents.reset()
     this.interruptingForSend = false
     this.flushReasoning()
-    if (this.pendingQueue.clear()) {
-      this.emitQueue()
-    }
+    if (this.pendingQueue.clear()) this.emitQueue()
     if (!this.closing && (code === null || code !== 0)) {
       const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
       const suffix = detail.length > 0 ? `：${detail.slice(-2000)}` : ''

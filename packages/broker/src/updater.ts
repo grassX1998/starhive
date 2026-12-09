@@ -8,6 +8,7 @@ import {
   prepareSwitch,
   readTxn,
   releasesDir,
+  sameRelease,
   switchCurrent,
   txnPath,
 } from '@starhive/launcher/txn'
@@ -206,16 +207,16 @@ export function createUpdater(options: UpdaterOptions): Updater {
     }
   }
 
-  /**
-   * 失败回退：事务停在 prepared、current 仍指向 from 时，直接删除事务文件。
-   * 不写 committed（会被 hello 误报为 succeeded），也不写 rolled_back（会把
-   * 「从未切换」误报成回滚）。launcher 重启看到无事务即正常拉起 current。
-   */
+  /** 失败回退：事务停在 prepared 且 current 未切向目标时删除事务文件，避免误报成功或回滚。 */
   function clearPreparedTxn(state: UpdateState): void {
     try {
       const txn = readTxn(options.root)
-      if (txn === null) return
-      if (txn.txnId !== state.updateId || txn.phase !== 'prepared') return
+      if (txn === null || txn.txnId !== state.updateId || txn.phase !== 'prepared') return
+      const currentRef = getCurrentRef(options.root)
+      if (currentRef !== null && sameRelease(options.root, currentRef, state.to)) {
+        logger.warn(`keeping prepared txn ${state.updateId}: current already points to ${state.to}`)
+        return
+      }
       unlinkSync(txnPath(options.root))
       logger.info(`cleared prepared update txn ${state.updateId}`)
     } catch (error) {
