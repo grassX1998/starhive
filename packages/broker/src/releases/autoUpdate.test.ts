@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { writeTxn } from '@starhive/launcher/txn'
+import { readTxn, writeTxn } from '@starhive/launcher/txn'
 import { PROTOCOL_VERSION, normalizePlatform, type DeviceSummary } from '@starhive/protocol'
 import { packTarGz, sha256Hex } from '@starhive/release'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -936,4 +936,136 @@ describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () =>
     await waitFor(() => workerExitCode === 75, 10_000)
     expect(readlinkSync(join(rootWorker, 'current'))).toBe('releases/0.32.0')
   }, 20_000)
+
+  it('defers startup self-update while update-txn.json is confirming and resumes after commit without skipping', async () => {
+    const hostPlatform = normalizePlatform(process.platform, process.arch)!
+    const root = mkdtempSync(join(tmpdir(), 'starhive-confirm-race-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    await addTrustKey(root, publicKey.export({ type: 'spki', format: 'pem' }).toString())
+    mkdirSync(join(root, 'releases', '0.29.0'), { recursive: true })
+    writeFileSync(join(root, 'releases', '0.29.0', 'main.mjs'), 'export {}\n')
+    mkdirSync(join(root, 'releases', '0.30.0'), { recursive: true })
+    writeFileSync(join(root, 'releases', '0.30.0', 'main.mjs'), 'export {}\n')
+    symlinkSync('releases/0.30.0', join(root, 'current'))
+
+    // 模拟 launcher 刚切到 0.30.0，事务仍在 confirming 尚未 commit
+    writeTxn(root, {
+      txnId: 'txn-confirming-030',
+      from: 'releases/0.29.0',
+      to: 'releases/0.30.0',
+      phase: 'confirming',
+      gen: 5,
+      startedAt: '2026-12-09T00:00:00.000Z',
+    })
+
+    const rel = await createSignedBrokerRelease({
+      version: '0.31.0',
+      platform: hostPlatform,
+      privateKey,
+    })
+
+    const server = await startServer((req, res) => {
+      if (req.url?.startsWith('/repos/org/starhive/releases?')) {
+        res.setHeader('content-type', 'application/json')
+        res.end(
+          JSON.stringify([
+            {
+              tag_name: 'v0.31.0',
+              name: 'v0.31.0',
+              body: 'next version',
+              html_url: 'https://github.com/org/starhive/releases/tag/v0.31.0',
+              published_at: '2026-12-09T01:00:00Z',
+              draft: false,
+              prerelease: false,
+              assets: [
+                {
+                  name: `starhive-broker-0.31.0-${hostPlatform}.tgz`,
+                  size: rel.tgzBuf.byteLength,
+                  url: `${server.url}/dl/broker.tgz`,
+                  browser_download_url: `${server.url}/dl/broker.tgz`,
+                },
+                {
+                  name: `starhive-broker-0.31.0-${hostPlatform}.manifest.json`,
+                  size: rel.manifestBytes.byteLength,
+                  url: `${server.url}/dl/broker.manifest.json`,
+                  browser_download_url: `${server.url}/dl/broker.manifest.json`,
+                },
+                {
+                  name: `starhive-broker-0.31.0-${hostPlatform}.manifest.sig`,
+                  size: rel.sigBase64.length,
+                  url: `${server.url}/dl/broker.manifest.sig`,
+                  browser_download_url: `${server.url}/dl/broker.manifest.sig`,
+                },
+              ],
+            },
+          ]),
+        )
+        return
+      }
+      if (req.url === '/dl/broker.tgz') return res.end(rel.tgzBuf)
+      if (req.url === '/dl/broker.manifest.json') return res.end(rel.manifestBytes)
+      if (req.url === '/dl/broker.manifest.sig') return res.end(rel.sigBase64)
+      res.statusCode = 404
+      res.end()
+    })
+
+    const svc = new BrokerDirectReleaseService({ root, logger: silentLogger })
+    cleanups.push(() => svc.stop())
+    await svc.updateSource({ repo: 'org/starhive', apiBaseUrl: server.url, enabled: true })
+    await svc.setAutoUpdate('dev-confirm', true)
+    await svc.sync()
+
+    let exitCode: number | null = null
+    const updater = createUpdater({
+      root,
+      gatewayUrl: '',
+      credentials: { deviceId: 'dev-confirm', deviceSecret: 'sec' },
+      platform: hostPlatform,
+      send: {
+        progress: body => svc.handleUpdateProgress('dev-confirm', body),
+        failed: body => svc.handleUpdateFailed('dev-confirm', body),
+      },
+      exec: { activeCount: () => 0, killAll: () => {} },
+      terminal: { closeAll: () => {} },
+      timeouts: { flushMs: 1 },
+      exit: code => {
+        exitCode = code
+      },
+      logger: silentLogger,
+    })
+
+    const controller = new BrokerAutoUpdateController({
+      selfDeviceId: 'dev-confirm',
+      getSelfSummary: () => makeSummary({ deviceId: 'dev-confirm', version: '0.30.0' }),
+      directReleases: svc,
+      updater,
+      confirmRetryDelayMs: 60,
+      maxConfirmRetries: 5,
+      logger: silentLogger,
+    })
+    cleanups.push(() => controller.close())
+
+    await controller.evaluate('startup')
+    // confirming 期间严禁覆写 update-txn.json，也不得将 0.31.0 记入跳过表
+    expect(readTxn(root)?.txnId).toBe('txn-confirming-030')
+    expect(readTxn(root)?.phase).toBe('confirming')
+    expect(svc.isVersionSkipped('dev-confirm', '0.31.0')).toBe(false)
+    expect(exitCode).toBeNull()
+
+    // 模拟 launcher 收到 ready 后将事务落盘为 committed
+    writeTxn(root, {
+      txnId: 'txn-confirming-030',
+      from: 'releases/0.29.0',
+      to: 'releases/0.30.0',
+      phase: 'committed',
+      gen: 5,
+      startedAt: '2026-12-09T00:00:00.000Z',
+    })
+
+    // 延迟重试自动接续完成 0.30.0 -> 0.31.0 升级
+    await waitFor(() => exitCode === 75, 5_000)
+    expect(readlinkSync(join(root, 'current'))).toBe('releases/0.31.0')
+  })
 })

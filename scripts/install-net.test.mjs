@@ -352,6 +352,13 @@ describe('systemd and sshd renderers', () => {
     expect(tunnel).toContain('-R 0.0.0.0:${TUNNEL_PORT}:127.0.0.1:${FRONT_PORT}')
     expect(tunnel).toContain('ExitOnForwardFailure=yes')
     expect(tunnel).toContain('Restart=always')
+
+    // 所有 user unit 均使用 WantedBy=default.target，严禁同时声明 After=default.target 形成开机依赖环
+    const headscale = unitHeadscale({ binPath: '/n/headscale', configPath: '/n/config.yaml' })
+    for (const unit of [headscale, front, tunnel]) {
+      expect(unit).toContain('WantedBy=default.target')
+      expect(unit).not.toMatch(/^\s*After=.*\bdefault\.target\b/m)
+    }
   })
 
   it('escapes systemd instance names the way systemd-escape does', () => {
