@@ -38,8 +38,8 @@ describe('LocalWebAuth & cookies', () => {
   it('verifies scrypt-v1 passwords and enforces single-use tickets & session TTL', async () => {
     let now = 1_000_000
     const verifier = makeVerifier('super-secret-pass')
-    expect(verifyScryptAdminPassword('super-secret-pass', verifier)).toBe(true)
-    expect(verifyScryptAdminPassword('wrong-pass', verifier)).toBe(false)
+    expect(await verifyScryptAdminPassword('super-secret-pass', verifier)).toBe(true)
+    expect(await verifyScryptAdminPassword('wrong-pass', verifier)).toBe(false)
 
     const auth = new LocalWebAuth({
       getVerifier: () => verifier,
@@ -203,5 +203,19 @@ describe('LocalWebAuth & cookies', () => {
         signature: `sig:${expCh.nonce}`,
       }),
     ).toBeUndefined()
+  })
+
+  it('enforces async scrypt concurrency cap and recovers slots after completion', async () => {
+    const verifier = makeVerifier('concurrency-secret')
+    const results = await Promise.all([
+      verifyScryptAdminPassword('concurrency-secret', verifier, { maxConcurrent: 1, maxQueued: 0 }),
+      verifyScryptAdminPassword('concurrency-secret', verifier, { maxConcurrent: 1, maxQueued: 0 }),
+      verifyScryptAdminPassword('concurrency-secret', verifier, { maxConcurrent: 1, maxQueued: 0 }),
+    ])
+    expect(results.filter(Boolean)).toHaveLength(1)
+    expect(results.filter(v => !v)).toHaveLength(2)
+
+    // After in-flight verification completes, subsequent calls succeed normally
+    expect(await verifyScryptAdminPassword('concurrency-secret', verifier)).toBe(true)
   })
 })

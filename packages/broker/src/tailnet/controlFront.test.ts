@@ -10,7 +10,7 @@ import { connect as tlsConnect } from 'node:tls'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { silentLogger } from '../log.js'
-import { createControlFront } from './controlFront.js'
+import { createControlFront, safeParseRequestUrl } from './controlFront.js'
 
 function createSelfSignedCert(dir: string): { certPem: string; keyPem: string } {
   const keyPath = join(dir, 'server.key')
@@ -257,5 +257,66 @@ describe('controlFront (net-front)', () => {
     expect(getWithBody).toContain('HTTP/1.1 200')
     expect(receivedBody).toBe('')
     expect(await httpsGet(`${origin}/health`, certPem)).toEqual({ status: 200, body: 'ok' })
+  })
+
+  it('rejects non-origin-form, dot-dot, and malformed Upgrade targets with 400', async () => {
+    expect(safeParseRequestUrl('/health?v=1')?.pathname).toBe('/health')
+    expect(safeParseRequestUrl('http://[::1')).toBeUndefined()
+    expect(safeParseRequestUrl('http://evil.com/health')).toBeUndefined()
+    expect(safeParseRequestUrl('//evil.com/health')).toBeUndefined()
+    expect(safeParseRequestUrl('/foo/../health')).toBeUndefined()
+    expect(safeParseRequestUrl(undefined)).toBeUndefined()
+
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-front-dotdot-'))
+    temps.push(dir)
+    const { certPem, keyPem } = createSelfSignedCert(dir)
+
+    let upstreamHits = 0
+    const upstream = createServer((_req, res) => {
+      upstreamHits += 1
+      res.writeHead(200)
+      res.end('ok')
+    })
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', () => resolve()))
+    closers.push(() => new Promise<void>(resolve => upstream.close(() => resolve())))
+    const upAddr = upstream.address() as { port: number }
+
+    const front = createControlFront({
+      certPem,
+      keyPem,
+      listen: { host: '127.0.0.1', port: 0 },
+      upstream: { host: '127.0.0.1', port: upAddr.port },
+      logger: silentLogger,
+    })
+    const addr = await front.listen()
+    closers.push(() => front.close())
+
+    const sendRaw = (raw: string): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const sock = tlsConnect({ host: '127.0.0.1', port: addr.port, ca: certPem })
+        const chunks: Buffer[] = []
+        sock.once('secureConnect', () => sock.write(raw))
+        sock.on('data', c => chunks.push(c))
+        sock.on('close', () => resolve(Buffer.concat(chunks).toString('utf8')))
+        sock.on('error', reject)
+      })
+
+    expect(
+      await sendRaw('GET /foo/../health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n'),
+    ).toContain('HTTP/1.1 400')
+    expect(
+      await sendRaw('GET http://example.com/health HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n'),
+    ).toContain('HTTP/1.1 400')
+    expect(
+      await sendRaw(
+        'POST /foo/../ts2021 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: tailscale-control-protocol\r\n\r\n',
+      ),
+    ).toContain('HTTP/1.1 400')
+    expect(
+      await sendRaw(
+        'POST http://[::1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: tailscale-control-protocol\r\n\r\n',
+      ),
+    ).toContain('HTTP/1.1 400')
+    expect(upstreamHits).toBe(0)
   })
 })

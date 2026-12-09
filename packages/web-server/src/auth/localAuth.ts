@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 
 import type {
   AdminAuthVerifier,
@@ -50,32 +50,49 @@ function sha256Bytes(value: string): Buffer {
   return createHash('sha256').update(value).digest()
 }
 
-export function verifyScryptAdminPassword(
-  candidate: string,
-  verifier: AdminAuthVerifier,
-): boolean {
-  if (verifier.scheme !== 'scrypt-v1') return false
-  if (Buffer.byteLength(candidate, 'utf8') > MAX_LOGIN_PASSWORD_BYTES) return false
-  try {
-    const salt = Buffer.from(verifier.salt, 'base64url')
-    const expected = Buffer.from(verifier.hash, 'base64url')
-    const actual = scryptSync(candidate, salt, expected.byteLength, { N: 16384, r: 8, p: 1 })
-    if (actual.byteLength !== expected.byteLength) return false
-    return timingSafeEqual(actual, expected)
-  } catch {
-    return false
+const DEFAULT_MAX_CONCURRENT_SCRYPT = 4
+const DEFAULT_MAX_QUEUED_SCRYPT = 8
+
+let activeScryptCount = 0
+const scryptWaitQueue: Array<() => void> = []
+
+function acquireScryptSlot(maxConcurrent: number, maxQueued: number): Promise<boolean> {
+  if (activeScryptCount < maxConcurrent) {
+    activeScryptCount += 1
+    return Promise.resolve(true)
   }
+  if (scryptWaitQueue.length >= maxQueued) {
+    return Promise.resolve(false)
+  }
+  return new Promise<boolean>(resolve => {
+    scryptWaitQueue.push(() => {
+      activeScryptCount += 1
+      resolve(true)
+    })
+  })
 }
 
-export async function verifyScryptAdminPasswordAsync(
+function releaseScryptSlot(): void {
+  activeScryptCount = Math.max(0, activeScryptCount - 1)
+  const next = scryptWaitQueue.shift()
+  if (next !== undefined) next()
+}
+
+export async function verifyScryptAdminPassword(
   candidate: string,
   verifier: AdminAuthVerifier,
+  options?: { maxConcurrent?: number; maxQueued?: number },
 ): Promise<boolean> {
   if (verifier.scheme !== 'scrypt-v1') return false
   if (Buffer.byteLength(candidate, 'utf8') > MAX_LOGIN_PASSWORD_BYTES) return false
+  const maxConcurrent = Math.max(1, options?.maxConcurrent ?? DEFAULT_MAX_CONCURRENT_SCRYPT)
+  const maxQueued = Math.max(0, options?.maxQueued ?? DEFAULT_MAX_QUEUED_SCRYPT)
+  const acquired = await acquireScryptSlot(maxConcurrent, maxQueued)
+  if (!acquired) return false
   try {
     const salt = Buffer.from(verifier.salt, 'base64url')
     const expected = Buffer.from(verifier.hash, 'base64url')
+    if (expected.byteLength === 0) return false
     const actual = await new Promise<Buffer>((resolve, reject) => {
       scrypt(candidate, salt, expected.byteLength, { N: 16384, r: 8, p: 1 }, (err, derived) => {
         if (err !== null) reject(err)
@@ -86,8 +103,12 @@ export async function verifyScryptAdminPasswordAsync(
     return timingSafeEqual(actual, expected)
   } catch {
     return false
+  } finally {
+    releaseScryptSlot()
   }
 }
+
+export const verifyScryptAdminPasswordAsync = verifyScryptAdminPassword
 
 export interface LocalWebAuthOptions {
   /** 从 Workspace NS1 读取域级 scrypt-v1 校验器。 */

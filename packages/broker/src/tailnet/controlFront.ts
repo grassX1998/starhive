@@ -78,12 +78,21 @@ export function isAllowedUpgrade(req: IncomingMessage, pathname: string): boolea
   return typeof upgrade === 'string' && upgrade.toLowerCase() === TAILSCALE_UPGRADE
 }
 
-function safeParseUrl(rawUrl: string | undefined): URL | undefined {
+export function safeParseRequestUrl(rawUrl: string | undefined): URL | undefined {
+  if (rawUrl === undefined || !rawUrl.startsWith('/') || rawUrl.includes('..')) {
+    return undefined
+  }
   try {
-    return new URL(rawUrl ?? '/', 'http://localhost')
+    const parsed = new URL(rawUrl, 'http://localhost')
+    if (parsed.origin !== 'http://localhost') return undefined
+    return parsed
   } catch {
     return undefined
   }
+}
+
+function safeParseUrl(rawUrl: string | undefined): URL | undefined {
+  return safeParseRequestUrl(rawUrl)
 }
 
 function sanitizeProxyHeaders(
