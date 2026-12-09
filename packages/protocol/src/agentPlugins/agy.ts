@@ -45,6 +45,11 @@ export const AGY_AGENT_PLUGIN: SystemAgentPluginDescriptor<'agy'> = {
           bin: 'antigravity',
           estimatedUnpackedSize: 320_000_000,
         },
+        'win32-x64': {
+          path: '/manifests/windows_amd64.json',
+          bin: 'antigravity.exe',
+          estimatedUnpackedSize: 320_000_000,
+        },
       },
     },
     defaultLock: ENGINE_LOCK.agy,

@@ -423,9 +423,12 @@ describe('MeshWebServer engine management routes', () => {
       (await fetch(`${origin}/api/devices/dev-legacy/engines/agy/ensure`, { method: 'POST', headers, body: '{}' })).status,
     ).toBe(501)
 
-    // Unsupported platform win32/x64 -> 400
+    // Supported win32/x64 for agy -> 200; unsupported win32/x64 for claude -> 400
     expect(
       (await fetch(`${origin}/api/devices/dev-win/engines/agy/ensure`, { method: 'POST', headers, body: '{}' })).status,
+    ).toBe(200)
+    expect(
+      (await fetch(`${origin}/api/devices/dev-win/engines/claude/ensure`, { method: 'POST', headers, body: '{}' })).status,
     ).toBe(400)
 
     // Invalid body -> 400

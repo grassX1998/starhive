@@ -56,16 +56,20 @@ export const engineModelMapSchema = z
 
 export type EngineModelMap = z.infer<typeof engineModelMapSchema>
 
-/** 托管引擎安装锁表覆盖的平台（`DevicePlatform` 子集；Windows 节点当前走系统引擎探测）。 */
+/** 托管引擎安装锁表覆盖的平台（与 `DevicePlatform` 对齐；各引擎按平台提供条目，如 `agy` 支持 `win32-x64`）。 */
 export const ENGINE_PLATFORMS = [
   'linux-x64',
   'darwin-arm64',
   'darwin-x64',
+  'win32-x64',
 ] as const satisfies readonly DevicePlatform[]
 
 export const enginePlatformSchema = z.enum(ENGINE_PLATFORMS)
 
 export type EnginePlatform = (typeof ENGINE_PLATFORMS)[number]
+
+/** 所有引擎必选的基础 POSIX 平台集合。 */
+export type BaseEnginePlatform = 'linux-x64' | 'darwin-arm64' | 'darwin-x64'
 
 export function isEnginePlatform(value: string | undefined): value is EnginePlatform {
   return value !== undefined && (ENGINE_PLATFORMS as readonly string[]).includes(value)
@@ -222,9 +226,13 @@ export const engineLockEntrySchema = z
 
 export type EngineLock = EngineLockEntry
 
+/** 单个引擎按平台索引的锁表（三 POSIX 平台必填，win32-x64 等按引擎按需补齐）。 */
+export type EngineLockByPlatform = Record<BaseEnginePlatform, EngineLockEntry> &
+  Partial<Record<EnginePlatform, EngineLockEntry>>
+
 /**
- * 引擎锁定清单：四个引擎 × 三个平台（claude / codex / opencode 来自 npm registry，agy 来自官方 manifest）。
- * 数值现场核对（2026-11-27）。本常量编进已签名的 broker 制品；gateway 下发
+ * 引擎锁定清单：四个引擎 × 对应平台（claude / codex / opencode 来自 npm registry，agy 来自官方 manifest）。
+ * 数值现场核对（2026-11-27；agy win32-x64 核对 2026-12-09）。本常量编进已签名的 broker 制品；gateway 下发
  * `engines.ensure{engine, version, lockEntry?}`，broker 严格校验白名单与 sha512 后原子安装。
  */
 export const ENGINE_LOCK = {
@@ -255,6 +263,15 @@ export const ENGINE_LOCK = {
         'sha512-xqs5tBUR7glRIjtsF44FcegxBYAHAQQdmrxSAWHvA4FyRCXsbpJz+8YJQRlByJhu2ar9cRsaP4aFfHBe/jrCoA==',
       bin: 'antigravity',
       unpackedSize: 320000000,
+    },
+    'win32-x64': {
+      version: '1.5.18',
+      tarballUrl:
+        'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.18-6386224290725888/windows-x64/cli_windows_x64.exe',
+      integrity:
+        'sha512-U2BdtwE9/tUejEFtUeDBejta0HUME9pWaZVLpKKBMYdGvgz4zeKyVs/bS/va3kutrRoFA5MfhFhBYYRUmvoGtg==',
+      bin: 'antigravity.exe',
+      unpackedSize: 245461240,
     },
   },
   claude: {
@@ -339,7 +356,17 @@ export const ENGINE_LOCK = {
       unpackedSize: 242912717,
     },
   },
-} as const satisfies Record<EngineName, Record<EnginePlatform, EngineLockEntry>>
+} as const satisfies Record<EngineName, EngineLockByPlatform>
+
+/** 查询指定引擎在指定平台上的内置锁定条目；不支持该平台时返回 undefined。 */
+export function getEngineLockEntry(
+  engine: EngineName,
+  platform: DevicePlatform | undefined,
+): EngineLockEntry | undefined {
+  if (!isEnginePlatform(platform)) return undefined
+  const table: EngineLockByPlatform = ENGINE_LOCK[engine]
+  return table[platform]
+}
 
 /**
  * `engines.ensure`：gateway → broker。

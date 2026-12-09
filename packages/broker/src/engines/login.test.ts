@@ -1,9 +1,12 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { EngineAuthStatus, EngineName } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { createBrowserShim, readLastShimUrl } from './login/browserShim.js'
 
 import {
   createEngineLoginManager,
@@ -373,6 +376,50 @@ describe('EngineLoginManager', () => {
       await expect(thirdPromise).rejects.toThrow(/登录服务已停止/)
       expect(spawnedPtys).toHaveLength(1)
       expect(spawnedPtys[0]?.killed).toBe(true)
+    } finally {
+      mgr.stopAll()
+    }
+  })
+
+  it('win32 下 createBrowserShim 生成 .cmd + .cjs 包装并安全保留含 & 参数的 OAuth URL，登录 env 正确设置 BROWSER/PATH/USERPROFILE', async () => {
+    const shim = await createBrowserShim({ platform: 'win32' })
+    temps.push(shim.shimDir)
+    expect(shim.browserBin).toBe(join(shim.shimDir, 'browser-shim.cmd'))
+    const cmdContent = await readFile(shim.browserBin, 'utf8')
+    expect(cmdContent).toContain('browser-shim.cjs')
+    expect(await readFile(join(shim.shimDir, 'xdg-open.cmd'), 'utf8')).toContain('browser-shim.cjs')
+    expect(await readFile(join(shim.shimDir, 'open.cmd'), 'utf8')).toContain('browser-shim.cjs')
+
+    const oauthUrl =
+      'https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=demo&state=a%26b'
+    execFileSync(process.execPath, [join(shim.shimDir, 'browser-shim.cjs'), '--new-tab', oauthUrl])
+    expect(await readLastShimUrl(shim.urlFile)).toBe(oauthUrl)
+
+    const home = await tempHome()
+    let capturedEnv: Record<string, string> | undefined
+    const mgr = createEngineLoginManager({
+      home,
+      platform: 'win32',
+      toolsEnv: { Path: 'C:\\Windows\\System32' },
+      spawnPty: (_file, _args, options) => {
+        capturedEnv = options.env
+        return new FakePty()
+      },
+      probeAuth: async () => ({ loggedIn: false }),
+      probeAllAuth: async () => ({
+        claude: { loggedIn: false },
+        codex: { loggedIn: false },
+        opencode: { loggedIn: false },
+        agy: { loggedIn: false },
+      }),
+    })
+    try {
+      await mgr.start('agy')
+      expect(capturedEnv?.BROWSER).toMatch(/browser-shim\.cmd$/)
+      expect(capturedEnv?.USERPROFILE).toBe(home)
+      expect(capturedEnv?.PATH).toContain(';')
+      expect(capturedEnv?.PATH).toContain('C:\\Windows\\System32')
+      expect(capturedEnv?.Path).toBeUndefined()
     } finally {
       mgr.stopAll()
     }

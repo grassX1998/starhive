@@ -464,4 +464,54 @@ describe('系统引擎探测（A1）', () => {
     expect(failed.error).toContain('npm config set prefix ~/.local')
     expect(failed.error).toContain('EACCES')
   })
+
+  it('win32 平台通过 where.exe 优先解析 .exe/.cmd 并直接从 env 读取代理，不调用 /bin/sh', async () => {
+    const calls: Call[] = []
+    const exec: SystemExec = async (file, args) => {
+      calls.push({ file, args })
+      if (file === 'where.exe' && args[0] === 'agy') {
+        return {
+          code: 0,
+          stdout: 'C:\\Users\\alice\\AppData\\Roaming\\npm\\agy\r\nC:\\Users\\alice\\AppData\\Roaming\\npm\\agy.exe\r\n',
+        }
+      }
+      if (file === 'C:\\Users\\alice\\AppData\\Roaming\\npm\\agy.exe' && args[0] === '--version') {
+        return { code: 0, stdout: 'antigravity 1.5.18\r\n' }
+      }
+      return { code: 1, stdout: '' }
+    }
+
+    const probe = createSystemEngineProbe({
+      platform: 'win32',
+      env: { Path: 'C:\\Users\\alice\\AppData\\Roaming\\npm', HTTPS_PROXY: 'http://127.0.0.1:7890' },
+      exec,
+    })
+
+    const res = await probe.probe('agy')
+    expect(res).toEqual({
+      status: { status: 'ready', activeVersion: '1.5.18' },
+      binPath: 'C:\\Users\\alice\\AppData\\Roaming\\npm\\agy.exe',
+    })
+    expect(calls.some(c => c.file.includes('/bin/sh'))).toBe(false)
+    expect(await probe.proxyEnv()).toEqual({ HTTPS_PROXY: 'http://127.0.0.1:7890' })
+    expect(calls).toHaveLength(2)
+
+    // where.exe 失败时回退按 PATH/PATHEXT 查找
+    const winBin = await newDir('starhive-sys-win-')
+    const agyExe = join(winBin, 'agy.exe')
+    await writeFile(agyExe, 'MZ', 'utf8')
+    const fallbackProbe = createSystemEngineProbe({
+      platform: 'win32',
+      env: { Path: winBin, PATHEXT: '.EXE;.CMD' },
+      exec: async (file, args) => {
+        if (file === 'where.exe') return { code: null, stdout: '', error: 'ENOENT' }
+        if (file === agyExe && args[0] === '--version') return { code: 0, stdout: 'agy 1.5.27\r\n' }
+        return { code: 1, stdout: '' }
+      },
+    })
+    expect(await fallbackProbe.probe('agy')).toEqual({
+      status: { status: 'ready', activeVersion: '1.5.27' },
+      binPath: agyExe,
+    })
+  })
 })

@@ -2,7 +2,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import {
   DEFAULT_ENGINE_INSTALL_POLICY,
-  ENGINE_LOCK,
   ENGINE_NAMES,
   FEATURE_HEADER,
   agentConfigSystemEngineUpdateRequestSchema,
@@ -27,9 +26,9 @@ import {
   engineVersionsCheckResponseSchema,
   engineVersionsPutRequestSchema,
   engineVersionsPutResponseSchema,
+  getEngineLockEntry,
   hasAgentConfigV3,
   hasEnginesV2,
-  isEnginePlatform,
   isSystemEngine,
   normalizePlatform,
   parseFeatureHeader,
@@ -178,14 +177,15 @@ async function fallbackEnsureDeviceEngine(
     )
   }
   const platform = normalizePlatform(summary.os, summary.arch)
-  if (!isEnginePlatform(platform)) {
+  const lockEntry = getEngineLockEntry(engine, platform)
+  if (lockEntry === undefined) {
     throw new WebHttpError(
       400,
       'BAD_REQUEST',
       `device ${deviceId} platform ${summary.os}/${summary.arch} has no engine lock`,
     )
   }
-  const version = ENGINE_LOCK[engine][platform].version
+  const version = lockEntry.version
   await router.request(deviceId, 'engines.ensure', { engine, version })
   return { engine, version }
 }

@@ -68,11 +68,14 @@ describe('createEngineRegistry', () => {
     expect(resolved.entries['linux-x64']?.integrity).toBe(VALID_SRI)
     expect(resolved.entries['darwin-arm64']?.integrity).toBe(VALID_SRI)
     expect(resolved.entries['darwin-x64']?.integrity).toBe(VALID_SRI)
+    expect(resolved.entries['win32-x64']?.integrity).toBe(VALID_SRI)
+    expect(resolved.entries['win32-x64']?.bin).toBe('antigravity.exe')
 
     // Requesting builtin locked version succeeds via builtin fallback even when upstream moved on
     const builtinVer = ENGINE_LOCK.agy['linux-x64'].version
     const fallback = await registry.resolveEngineVersionTarget('agy', builtinVer)
     expect(fallback.entries['linux-x64']).toEqual(ENGINE_LOCK.agy['linux-x64'])
+    expect(fallback.entries['win32-x64']).toEqual(ENGINE_LOCK.agy['win32-x64'])
 
     // Unknown older non-builtin version is rejected with clear message
     await expect(registry.resolveEngineVersionTarget('agy', '1.0.0')).rejects.toThrow('1.6.2')

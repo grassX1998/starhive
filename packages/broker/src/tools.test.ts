@@ -75,6 +75,22 @@ describe('detectTools', () => {
       agy: false,
     })
   })
+
+  it('win32 平台不依赖 /bin/sh，按 PATH + PATHEXT 探测 .exe/.cmd 工具', async () => {
+    const winBin = await newDir('starhive-broker-tools-win-')
+    await writeFile(join(winBin, 'agy.exe'), 'MZ', 'utf8')
+    await writeFile(join(winBin, 'codex.cmd'), '@echo off\r\n', 'utf8')
+    const env: NodeJS.ProcessEnv = {
+      Path: winBin,
+      PATHEXT: '.EXE;.CMD',
+    }
+    expect(await detectTools({ env, platform: 'win32' })).toEqual({
+      codex: true,
+      claude: false,
+      opencode: false,
+      agy: true,
+    })
+  })
 })
 
 describe('hello.tools', () => {

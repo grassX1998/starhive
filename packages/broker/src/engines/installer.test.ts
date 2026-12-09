@@ -263,4 +263,56 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
     expect(await isExecutable(bin)).toBe(true)
     expect(await isExecutable(join(root, 'missing'))).toBe(false)
   })
+
+  it('win32-x64 支持直下 .exe 单文件、校验 sha512、写入 agy.cmd 包装并在重启 scan 后恢复', async () => {
+    const root = await tempDir()
+    const exeBytes = Buffer.from('MZ-fake-antigravity-win32-exe-binary')
+    const integrity = `sha512-${createHash('sha512').update(exeBytes).digest('base64')}`
+    const { baseUrl, hits } = await serveTarballs({
+      '/cli_windows_x64.exe': exeBytes,
+    })
+
+    const lock = {
+      agy: {
+        'win32-x64': {
+          version: '1.5.18',
+          tarballUrl: `${baseUrl}/cli_windows_x64.exe`,
+          integrity,
+          bin: 'antigravity.exe',
+          unpackedSize: exeBytes.byteLength,
+        },
+      },
+    }
+
+    const manager = createEngineManager({
+      root,
+      platform: 'win32-x64',
+      lock,
+      allowTestUrls: true,
+      logger: silentLogger,
+    })
+
+    await manager.ensure('agy', '1.5.18')
+    await manager.waitForIdle()
+
+    expect(hits['/cli_windows_x64.exe']).toBe(1)
+    expect(manager.statusOf('agy')).toEqual({ status: 'ready', activeVersion: '1.5.18' })
+    const installed = manager.installed('agy')
+    expect(installed?.binPath).toBe(join(root, 'engines', 'agy', '1.5.18', 'antigravity.exe'))
+    expect(await readFile(installed!.binPath)).toEqual(exeBytes)
+    const cmdShim = await readFile(join(manager.managedBinDir(), 'agy.cmd'), 'utf8')
+    expect(cmdShim).toContain(installed!.binPath)
+
+    // 重启后 scan() 无需 POSIX +x 位即可识别 .exe 并恢复 ready
+    const reloaded = createEngineManager({
+      root,
+      platform: 'win32-x64',
+      lock,
+      allowTestUrls: true,
+      logger: silentLogger,
+    })
+    await reloaded.scan()
+    expect(reloaded.statusOf('agy')).toEqual({ status: 'ready', activeVersion: '1.5.18' })
+    expect(reloaded.installed('agy')?.binPath).toBe(installed!.binPath)
+  })
 })

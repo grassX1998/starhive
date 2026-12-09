@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, rm } from 'node:fs/promises'
-import { delimiter, join } from 'node:path'
+import { delimiter } from 'node:path'
 
 import {
   getAgentPlugin,
@@ -72,6 +72,8 @@ export interface EngineLoginManagerOptions {
   autoKeyDelayMs?: number
   /** 测试可注入认证轮询间隔（默认 1200ms）。 */
   authPollIntervalMs?: number
+  /** 运行平台；默认 process.platform（测试可注入）。 */
+  platform?: NodeJS.Platform
 }
 
 export interface EngineLoginPollResult {
@@ -133,6 +135,7 @@ interface ActiveLoginSession {
 
 export function createEngineLoginManager(options: EngineLoginManagerOptions): EngineLoginManager {
   const logger = options.logger ?? silentLogger
+  const platform = options.platform ?? process.platform
   const sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS
   const autoKeyDelayMs = options.autoKeyDelayMs ?? DEFAULT_AUTO_KEY_DELAY_MS
   const authPollIntervalMs = options.authPollIntervalMs ?? DEFAULT_AUTH_POLL_INTERVAL_MS
@@ -339,6 +342,7 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
 
   const buildLoginEnv = async (
     shimDir: string,
+    browserBin: string,
     engine: EngineName,
   ): Promise<Record<string, string>> => {
     const proxyEnv: Record<string, string> =
@@ -347,16 +351,28 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
     for (const [k, v] of Object.entries({ ...process.env, ...options.toolsEnv, ...proxyEnv })) {
       if (typeof v === 'string') base[k] = v
     }
+    const pathSep = platform === 'win32' ? ';' : delimiter
     const pathParts = [shimDir]
     const managedBin = options.engines?.managedBinDir()
     if (managedBin !== undefined) pathParts.push(managedBin)
-    if (base.PATH) pathParts.push(base.PATH)
-    base.PATH = pathParts.join(delimiter)
+    const toolsPath = options.toolsEnv?.PATH ?? options.toolsEnv?.Path
+    const existingPath =
+      platform === 'win32'
+        ? (toolsPath ?? base.PATH ?? base.Path)
+        : (base.PATH ?? base.Path)
+    if (existingPath) pathParts.push(existingPath)
+    base.PATH = pathParts.join(pathSep)
+    if (platform === 'win32' && 'Path' in base) {
+      delete base.Path
+    }
     base.HOME = options.home
-    base.BROWSER = join(shimDir, 'xdg-open')
+    if (platform === 'win32') {
+      base.USERPROFILE = options.home
+    }
+    base.BROWSER = browserBin
     base.TERM = 'xterm-256color'
     // Antigravity 通过网页登录时强制写入文件凭据（~/.gemini/antigravity-cli/antigravity-oauth-token），
-    // 避免 macOS LaunchDaemon 无法写入用户登录钥匙串导致登录超时或 agy acp 无法读取凭据。
+    // 避免 macOS LaunchDaemon / Windows 凭据库导致登录超时或 agy acp 无法读取凭据。
     if (engine === 'agy' && base[AGY_FORCE_FILE_STORAGE_ENV] === undefined) {
       base[AGY_FORCE_FILE_STORAGE_ENV] = '1'
     }
@@ -393,10 +409,10 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
       let urlFile: string
       let env: Record<string, string>
       try {
-        const shim = await createBrowserShim()
+        const shim = await createBrowserShim({ platform })
         createdShimDir = shim.shimDir
         urlFile = shim.urlFile
-        env = await buildLoginEnv(createdShimDir, engine)
+        env = await buildLoginEnv(createdShimDir, shim.browserBin, engine)
         await mkdir(options.home, { recursive: true }).catch(() => undefined)
         if (stopEpoch !== myStopEpoch || startGenByEngine.get(engine) !== myStartGen) {
           throw new EngineLoginError(
