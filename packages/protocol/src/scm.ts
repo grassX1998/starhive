@@ -6,6 +6,7 @@ import {
   opaqueIdSchema,
   timestampSchema,
 } from './common.js'
+import { markStrictResponseSchema } from './opChannel.js'
 import { chatIdSchema, type ChatSummary } from './chatSchemas/primitives.js'
 import { projectVcsKindSchema, taskWorkspaceModeSchema } from './taskWorkspacePrimitives.js'
 import {
@@ -169,20 +170,22 @@ export type GitPushResponse = z.infer<typeof gitPushResponseSchema>
 // ---------------------------------------------------------------------------
 
 /** 返回给前端的账号摘要（strict：严禁携带明文 token）。 */
-export const scmAccountSummarySchema = z
-  .object({
-    accountId: opaqueIdSchema,
-    provider: scmProviderSchema,
-    name: nonEmptyStringSchema.max(128),
-    host: nonEmptyStringSchema.max(255),
-    apiBaseUrl: z.string().url().max(512),
-    username: nonEmptyStringSchema.max(128).optional(),
-    tokenSet: z.boolean(),
-    tokenHint: z.string().max(32).optional(),
-    proxyMode: scmProxyModeSchema,
-    updatedAt: timestampSchema,
-  })
-  .strict()
+export const scmAccountSummarySchema = markStrictResponseSchema(
+  z
+    .object({
+      accountId: opaqueIdSchema,
+      provider: scmProviderSchema,
+      name: nonEmptyStringSchema.max(128),
+      host: nonEmptyStringSchema.max(255),
+      apiBaseUrl: z.string().url().max(512),
+      username: nonEmptyStringSchema.max(128).optional(),
+      tokenSet: z.boolean(),
+      tokenHint: z.string().max(32).optional(),
+      proxyMode: scmProxyModeSchema,
+      updatedAt: timestampSchema,
+    })
+    .strict(),
+)
 
 export type ScmAccountSummary = z.infer<typeof scmAccountSummarySchema>
 

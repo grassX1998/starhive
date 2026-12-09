@@ -360,6 +360,33 @@ describe('HostAgent state board: subagents/bg tasks, autoMerge/prDraft, no-PR CI
     const manager = new HostAgentManager({
       brokerRoot: root,
       getChat: () => null,
+      getGit: () =>
+        ({
+          inspectDirectory: async (p: string) => ({
+            projectPath: p,
+            exists: true,
+            gitInstalled: true,
+            isGitRepo: true,
+            vcsKind: 'git-remote' as const,
+            hasCommits: true,
+            hasRemotes: true,
+            remotes: [
+              {
+                name: 'origin',
+                url: 'https://github.com/org/starhive.git',
+                transport: 'https' as const,
+                host: 'github.com',
+                ownerRepo: 'org/starhive',
+                provider: 'github' as const,
+              },
+            ],
+            defaultBranch: 'main',
+          }),
+        }) as unknown as GitManager,
+      getScm: () =>
+        ({
+          isProjectScmBound: async () => true,
+        }) as unknown as ScmManager,
       listManagedProjects: () => [projectPath],
       listLlmModels: () => [],
       resolveLlmRoute: () => ({ ok: false, reason: 'none' }),
@@ -387,16 +414,36 @@ describe('HostAgent state board: subagents/bg tasks, autoMerge/prDraft, no-PR CI
     expect('prDraft' in taskV1).toBe(false)
     expect('autoMerge' in taskV1).toBe(false)
     expect(taskV1.prNumber).toBe(5)
+    expect('vcsKind' in (resV1.board.projectOverviews?.[0] ?? {})).toBe(false)
 
-    const resV2 = (await dispatchBrokerRequest(
+    // 模拟已发布 0.62.2 旧端（已协商 hostAgent.v2，未协商 hostAgent.projectVcs.v1）
+    const resV2Legacy = (await dispatchBrokerRequest(
       frame,
       makeCtx(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2']),
     )) as HostAgentGetResponse
-    const taskV2 = resV2.board.activeTasks[0]!
+    const taskV2 = resV2Legacy.board.activeTasks[0]!
     expect(taskV2).toMatchObject({
       runningSubagents: 1,
       prDraft: true,
       autoMerge: true,
+    })
+    const overviewLegacy = resV2Legacy.board.projectOverviews?.[0]
+    expect(overviewLegacy).toBeDefined()
+    expect('vcsKind' in overviewLegacy!).toBe(false)
+    expect('remoteProvider' in overviewLegacy!).toBe(false)
+    expect('remoteRepo' in overviewLegacy!).toBe(false)
+    expect('scmBound' in overviewLegacy!).toBe(false)
+
+    // 协商了 hostAgent.projectVcs.v1 的新端完整保留 4 个字段
+    const resProjectVcs = (await dispatchBrokerRequest(
+      frame,
+      makeCtx(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2', 'hostAgent.projectVcs.v1']),
+    )) as HostAgentGetResponse
+    expect(resProjectVcs.board.projectOverviews?.[0]).toMatchObject({
+      vcsKind: 'git-remote',
+      remoteProvider: 'github',
+      remoteRepo: 'org/starhive',
+      scmBound: true,
     })
 
     manager.stop()

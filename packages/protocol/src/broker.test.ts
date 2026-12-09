@@ -342,6 +342,19 @@ describe.each(brokerReqCases)('broker req $op', testCase => {
     const typed = parseBrokerResponse(testCase.op, JSON.stringify(resFrame(9, { garbage: true })))
     expect(typed.ok).toBe(false)
   })
+
+  it('前向兼容：非空响应体自动剥离未知字段', () => {
+    const base = testCase.response as Record<string, unknown>
+    if (Object.keys(base).length === 0) return
+    const typed = parseBrokerResponse(
+      testCase.op,
+      JSON.stringify(resFrame(9, { ...base, __futureField: 'v99' })),
+    )
+    expect(typed.ok).toBe(true)
+    if (typed.ok && typed.frame.ok) {
+      expect(typed.frame.body).toEqual(testCase.response)
+    }
+  })
 })
 
 describe.each(brokerEvtCases)('broker evt $op', testCase => {
@@ -358,10 +371,13 @@ describe.each(brokerEvtCases)('broker evt $op', testCase => {
     expect(result.ok).toBe(false)
   })
 
-  it('拒绝 body 多余字段（strict）', () => {
+  it('前向兼容：忽略并剥离事件 body 未知字段（strip）', () => {
     const body = { ...(testCase.body as Record<string, unknown>), __extra: true }
     const result = parseBrokerFrame(JSON.stringify(evtFrame(testCase.op, body)))
-    expect(result.ok).toBe(false)
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.frame).toEqual(evtFrame(testCase.op, testCase.body))
+    }
   })
 })
 

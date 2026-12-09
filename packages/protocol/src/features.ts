@@ -62,6 +62,7 @@ export const BROKER_FEATURES = [
   'workspace.v1',
   'hostAgent.v1',
   'hostAgent.v2',
+  'hostAgent.projectVcs.v1',
   'hostAgent.remote.v1',
   'hostAgent.queue.v1',
   'hostAgent.retry.v1',
@@ -78,12 +79,14 @@ export type BrokerFeature = (typeof BROKER_FEATURES)[number]
  */
 export type HandshakeOnlyFeature =
   | 'hostAgent.v2'
+  | 'hostAgent.projectVcs.v1'
   | 'hostAgent.remote.v1'
   | 'hostAgent.queue.v1'
   | 'hostAgent.retry.v1'
 
 export const HANDSHAKE_ONLY_FEATURES: readonly BrokerFeature[] = [
   'hostAgent.v2',
+  'hostAgent.projectVcs.v1',
   'hostAgent.remote.v1',
   'hostAgent.queue.v1',
   'hostAgent.retry.v1',
@@ -219,6 +222,12 @@ export function hasHostAgentV1(features: Iterable<string>): boolean {
 export function hasHostAgentV2(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return hasHostAgentV1(set) && set.has('hostAgent.v2')
+}
+
+/** 是否协商 hostAgent.projectVcs.v1（状态板 projectOverviews 透出 vcsKind/remoteProvider/remoteRepo/scmBound，依赖 hostAgent.v1）。 */
+export function hasHostAgentProjectVcsV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return hasHostAgentV1(set) && set.has('hostAgent.projectVcs.v1')
 }
 
 /** 是否协商 hostAgent.remote.v1（Host Agent 跨设备态势感知、1 跳直连任务调度与远端委托，依赖 hostAgent.v1）。 */

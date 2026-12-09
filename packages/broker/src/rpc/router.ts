@@ -3,6 +3,7 @@ import {
   hasChatChildEventsV1,
   hasChatLazyV1,
   hasEnginesV2,
+  hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
   hasHostAgentRemoteV1,
   hasHostAgentV1,
@@ -18,6 +19,7 @@ import {
   projectChatEventWithoutLazy,
   projectChatFrameToV2,
   projectEnginesForNegotiated,
+  projectHostAgentRpcResultWithoutProjectVcsV1,
   projectHostAgentRpcResultWithoutRemoteV1,
   projectHostAgentRpcResultWithoutV2,
   projectSessionsWithoutSystemEngines,
@@ -635,6 +637,7 @@ export async function dispatchBrokerRequest(
             })
           : await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
         let projected: unknown = hasHostAgentV2(ctx.negotiated) ? res : projectHostAgentRpcResultWithoutV2(frame.op, res)
+        if (!hasHostAgentProjectVcsV1(ctx.negotiated)) projected = projectHostAgentRpcResultWithoutProjectVcsV1(frame.op, projected)
         if (!hasHostAgentRemoteV1(ctx.negotiated)) projected = projectHostAgentRpcResultWithoutRemoteV1(frame.op, projected)
         if (frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(ctx.negotiated)) {
           projected = stripHostAgentSubscribeQueue(projected as { queue?: unknown })
