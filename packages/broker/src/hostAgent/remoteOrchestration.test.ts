@@ -381,12 +381,15 @@ describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
     }
     managerB.onChatEvent(questionEvent)
     wiredPool.hub.emit('onChatEvent', 'dev-b', questionEvent)
-    await new Promise(resolve => setTimeout(resolve, 60))
-
-    expect(nodeBTurns.length).toBe(0)
-    expect(nodeATurns.some(t => t.prompt.includes('VM-0-5-ubuntu') && t.prompt.includes('q-99'))).toBe(
-      true,
+    await vi.waitFor(
+      () => {
+        expect(
+          nodeATurns.some(t => t.prompt.includes('VM-0-5-ubuntu') && t.prompt.includes('q-99')),
+        ).toBe(true)
+      },
+      { timeout: 2_000, interval: 10 },
     )
+    expect(nodeBTurns.length).toBe(0)
 
     // 4. 目标节点后台 event Turn 禁止非 Owner 自动归档
     const localAutoArchive = await managerB.remote.rpcHandler
@@ -407,8 +410,12 @@ describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
       event: { type: 'error', kind: 'engine', message: '构建失败' },
     }
     managerB.onChatEvent(errorEvent)
-    await new Promise(resolve => setTimeout(resolve, 60))
-    expect(nodeBTurns.length).toBe(1)
+    await vi.waitFor(
+      () => {
+        expect(nodeBTurns.length).toBe(1)
+      },
+      { timeout: 2_000, interval: 10 },
+    )
     expect(nodeBTurns[0]!.payload).toContain('降级接管提醒')
 
     managerA.stop()
