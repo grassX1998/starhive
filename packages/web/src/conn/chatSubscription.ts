@@ -253,13 +253,13 @@ export class ChatSubscriptionManager {
     this.clearTimers(entry)
     if (reset) {
       entry.lastApplied = fromSeq
-      entry.subscriptionId = null
       entry.replayTo = 0
       entry.summary = null
       entry.replayStallRetries = 0
       entry.gapResubscribeSeq = -1
       entry.gapResubscribeCount = 0
     }
+    entry.subscriptionId = null
     entry.buffered.clear()
     entry.earlyReplay.clear()
     const gen = ++entry.gen
@@ -270,7 +270,6 @@ export class ChatSubscriptionManager {
       chatId: entry.chatId,
       fromSeq: entry.lastApplied,
     }
-    if (entry.subscriptionId !== null) body.subscriptionId = entry.subscriptionId
     return this.host.request('chat.subscribe', body).then(
       response => {
         if (this.isCurrentChatEntry(entry, gen)) this.acceptChatAck(entry, response)
@@ -455,6 +454,14 @@ export class ChatSubscriptionManager {
     const frames = [...entry.buffered.values()].sort((left, right) => left.seq - right.seq)
     for (const frame of frames) {
       if (entry.buffered.get(frame.seq) !== frame) continue
+      if (entry.phase === 'replaying' && frame.subscriptionId === undefined) {
+        if (frame.seq <= entry.replayTo) {
+          // 回放阶段会由带 subscriptionId 的回放帧覆盖 <= replayTo，避免将早到实时帧误判为缺口。
+          entry.buffered.delete(frame.seq)
+          continue
+        }
+        break
+      }
       if (
         entry.phase === 'replaying' &&
         frame.seq > entry.replayTo &&

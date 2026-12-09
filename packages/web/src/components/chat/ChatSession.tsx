@@ -157,10 +157,24 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     ...(props.onSelectChat === undefined ? {} : { onSelectChat: props.onSelectChat }),
   })
 
+  const activeChatKey = `${props.deviceId}:${props.chatId}`
+  const activeChatKeyRef = useRef(activeChatKey)
+  activeChatKeyRef.current = activeChatKey
+  const changesDiffReqSeqRef = useRef(0)
+  const childViewReqSeqRef = useRef(0)
+
+  useEffect(() => {
+    changesDiffReqSeqRef.current += 1
+    childViewReqSeqRef.current += 1
+    setChildView(null)
+  }, [activeChatKey])
+
   const loadChangesDiff = useCallback(
     (scope: 'turn' | 'chat'): void => {
       const connection = props.connection
       if (connection === null || typeof connection.chatDiff !== 'function') return
+      const reqSeq = ++changesDiffReqSeqRef.current
+      const reqKey = activeChatKey
       const lastUser = [...state.items]
         .reverse()
         .find((it): it is ChatUserItem => it.kind === 'user')
@@ -171,6 +185,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
           ...(scope === 'turn' && lastUser !== undefined ? { messageId: lastUser.id } : {}),
         })
         .then(result => {
+          if (changesDiffReqSeqRef.current !== reqSeq || activeChatKeyRef.current !== reqKey) return
           setChangesDiff({
             patch: result.patch,
             added: result.added,
@@ -179,6 +194,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
           })
         })
         .catch(() => {
+          if (changesDiffReqSeqRef.current !== reqSeq || activeChatKeyRef.current !== reqKey) return
           setChangesDiff({
             patch: '',
             added: 0,
@@ -188,7 +204,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
           })
         })
     },
-    [props.connection, props.deviceId, props.chatId, state.items],
+    [activeChatKey, props.connection, props.deviceId, props.chatId, state.items],
   )
 
   useEffect(() => {
@@ -209,6 +225,8 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     }
     const connection = props.connection
     if (connection === null) return
+    const reqSeq = ++childViewReqSeqRef.current
+    const reqKey = activeChatKey
     const cached = readCachedChildChat(connection, props.deviceId, props.chatId, childRef)
     setChildView({
       childRef,
@@ -218,6 +236,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     })
     void loadChildItems(connection, props.deviceId, props.chatId, childRef, props.engine)
       .then(items => {
+        if (childViewReqSeqRef.current !== reqSeq || activeChatKeyRef.current !== reqKey) return
         writeCachedChildChat(connection, props.deviceId, props.chatId, childRef, items)
         setChildView({
           childRef,
@@ -227,6 +246,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
         })
       })
       .catch((error: unknown) => {
+        if (childViewReqSeqRef.current !== reqSeq || activeChatKeyRef.current !== reqKey) return
         setChildView(prev => ({
           childRef,
           title: summaryText,
@@ -342,6 +362,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     () => ({
       openChildSession: (targetRef, title) => handleOpenChildSession(targetRef, title),
       focusTool: toolId => {
+        childViewReqSeqRef.current += 1
         setChildView(null)
         setExternalFocusTool(prev => ({ toolId, seq: (prev?.seq ?? 0) + 1 }))
       },
@@ -453,7 +474,10 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       onExport={actions.handleExport}
       childView={childView}
       onOpenChildSession={handleOpenChildSession}
-      onCloseChildSession={() => setChildView(null)}
+      onCloseChildSession={() => {
+        childViewReqSeqRef.current += 1
+        setChildView(null)
+      }}
       {...(props.onOpenTask === undefined ? {} : { onOpenTask: props.onOpenTask })}
       {...(props.onOpenProject === undefined ? {} : { onOpenProject: props.onOpenProject })}
       onSetModel={actions.setModel}
