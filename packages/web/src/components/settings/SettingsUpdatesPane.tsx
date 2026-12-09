@@ -86,7 +86,7 @@ export interface SettingsUpdatesPaneProps {
   availableVersionFor: (device: DeviceSummary) => string | undefined
   onGatewayUpdate: (version: string) => void
   onDeviceUpdate: (deviceId: string, version: string) => void
-  onUpload: (files: UploadFiles) => Promise<void>
+  onUpload?: (files: UploadFiles) => Promise<void>
   onArtifactsSynced?: () => void
   onToast?: (message: string) => void
 }
@@ -285,9 +285,7 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
   }
 
   const upload = (): void => {
-    if (files.tgz === undefined || files.manifest === undefined || files.signature === undefined) {
-      return
-    }
+    if (!props.onUpload || !files.tgz || !files.manifest || !files.signature) return
     const selected = { tgz: files.tgz, manifest: files.manifest, signature: files.signature }
     setUploading(true)
     setUploadMessage('正在上传并验证签名…')
@@ -502,7 +500,7 @@ export function SettingsUpdatesPane(props: SettingsUpdatesPaneProps): ReactNode 
         />
       ) : null}
 
-      {isZeroHub ? null : (
+      {isZeroHub || props.onUpload === undefined ? null : (
         <>
           <div style={{ display: 'flex', alignItems: 'center', marginTop: 20 }}>
             <b style={{ flex: 1 }}>已上传的版本</b>

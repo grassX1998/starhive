@@ -126,10 +126,10 @@ export class WorkspaceApi {
   }
 
   importDesktopBundle(body: DesktopPairImportBundleRequest): Promise<DesktopStatusResponse> {
-    return this.request('POST', '/api/desktop/import-bundle', desktopStatusResponseSchema, body)
+    return this.request('POST', '/api/desktop/pair/import-bundle', desktopStatusResponseSchema, body)
   }
 
   attachDesktopLocalBroker(body: DesktopAttachLocalRequest = {}): Promise<DesktopStatusResponse> {
-    return this.request('POST', '/api/desktop/attach-local', desktopStatusResponseSchema, body)
+    return this.request('POST', '/api/desktop/local-broker/attach', desktopStatusResponseSchema, body)
   }
 }

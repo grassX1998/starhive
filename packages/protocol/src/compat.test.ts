@@ -172,6 +172,12 @@ describe('旧解析器解析 UI 旧形状投影', () => {
     expect(projectLegacyUiEventBody('chats.changed', { deviceId: 'dev-1' })).toBeUndefined()
     expect(projectLegacyUiEventBody('engines.status', { deviceId: 'dev-1', engines })).toBeUndefined()
     expect(projectLegacyUiEventBody('agentConfig.changed', { rev: 4 })).toBeUndefined()
+    expect(
+      projectLegacyUiEventBody('hostAgent.event', {
+        deviceId: 'dev-1',
+        event: { type: 'status', status: 'idle' },
+      }),
+    ).toBeUndefined()
     // B2：带 subscriptionId 的 v2 chat.event 对未协商窗口必须丢弃，不能透传。
     const event = {
       deviceId: 'dev-1',

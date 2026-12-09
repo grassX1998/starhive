@@ -1085,6 +1085,50 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
     expect(preserved.opencode).toEqual(cfg.opencode)
   })
 
+  it('preserveAgentConfigV3OnLegacyPut 保留 stored.deviceOverrides 中的 engineAuth:* 覆盖并合并旧端新改动', () => {
+    const stored = makeConfig({
+      deviceOverrides: {
+        'dev-1': {
+          'engineAuth:claude': { mode: 'custom', fields: { mode: 'official' } },
+          'engineAuth:codex': { mode: 'custom', fields: { mode: 'provider', providerId: 'p1' } },
+          'mcp:fs': { mode: 'off' },
+        },
+        'dev-2': {
+          'engineAuth:opencode': { mode: 'custom', fields: { mode: 'official' } },
+        },
+      },
+    })
+
+    // 未协商 v3 的旧客户端 GET 后拿到剥离了 engineAuth:* 的配置
+    const projected = projectAgentConfigWithoutV3(stored)
+    expect(projected.deviceOverrides['dev-1']?.['engineAuth:claude']).toBeUndefined()
+    expect(projected.deviceOverrides['dev-1']?.['mcp:fs']).toEqual({ mode: 'off' })
+    expect(projected.deviceOverrides['dev-2']).toBeUndefined()
+
+    // 旧客户端新增/修改了一条非 engineAuth 覆盖后 PUT 回写
+    const incoming = {
+      ...projected,
+      deviceOverrides: {
+        ...projected.deviceOverrides,
+        'dev-1': {
+          ...(projected.deviceOverrides['dev-1'] ?? {}),
+          'skill:demo': { mode: 'off' as const },
+        },
+      },
+    }
+
+    const preserved = preserveAgentConfigV3OnLegacyPut(incoming, stored)
+    expect(preserved.deviceOverrides['dev-1']).toEqual({
+      'mcp:fs': { mode: 'off' },
+      'skill:demo': { mode: 'off' },
+      'engineAuth:claude': { mode: 'custom', fields: { mode: 'official' } },
+      'engineAuth:codex': { mode: 'custom', fields: { mode: 'provider', providerId: 'p1' } },
+    })
+    expect(preserved.deviceOverrides['dev-2']).toEqual({
+      'engineAuth:opencode': { mode: 'custom', fields: { mode: 'official' } },
+    })
+  })
+
   it('buildAgentConfigApplyFrame 超出单帧预算时可将 omoSlim.orchestratorAppend 降级为 blob', () => {
     const hugeAppend = 'O'.repeat(64 * 1024)
     const fillerSkills = Array.from({ length: 18 }, (_, idx) => ({

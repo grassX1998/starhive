@@ -10,6 +10,7 @@ import type { BrokerDirectReleaseService } from '../releases/directReleaseServic
 import { BrokerRequestError } from '../shared/errors.js'
 import { encodePairingToken } from '../workspace/pairing.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
+import { createZeroHubAgentOps } from './zeroHubAgentOps.js'
 
 export interface PairingAdvertiseInfo {
   endpoints: PairingEndpoint[]
@@ -208,29 +209,35 @@ export function createZeroHubWebController(
     checkEngineUpdates: () => orchestrator.checkEngineUpdates(),
 
     ...(agentConfig !== null
-      ? {
-          getAgentConfig: () => agentConfig.getResponse(),
-          putAgentConfig: async body => {
-            const res = await agentConfig.put(body)
-            if (res.ok) {
-              orchestrator.autoEnsureAllOnline()
-              autoUpdater?.onConfigChanged()
-            }
-            return res
-          },
-          putAgentConfigSecret: (secretId, value) => agentConfig.setSecret(secretId, value),
-          deleteAgentConfigSecret: secretId => agentConfig.deleteSecret(secretId),
-          uploadAgentConfigSkillFile: (skillId, body) =>
-            agentConfig.uploadSkillFile(skillId, body),
-          syncAgentConfigSkillSource: sourceId => agentConfig.syncSkillSource(sourceId),
-          updateEngineVersions: body => orchestrator.updateEngineVersions(body),
-          ...(autoUpdater !== null
-            ? {
-                getEngineAutoUpdateStatus: () => autoUpdater.getStatus(),
-                runEngineAutoUpdate: engine => autoUpdater.runNow(engine),
+      ? (() => {
+          const agentOps = createZeroHubAgentOps({ workspace, agentConfig, router })
+          return {
+            getAgentConfig: () => agentConfig.getResponse(),
+            putAgentConfig: async body => {
+              const res = await agentConfig.put(body)
+              if (res.ok) {
+                orchestrator.autoEnsureAllOnline()
+                autoUpdater?.onConfigChanged()
               }
-            : {}),
-        }
+              return res
+            },
+            putAgentConfigSecret: (secretId, value) => agentConfig.setSecret(secretId, value),
+            deleteAgentConfigSecret: secretId => agentConfig.deleteSecret(secretId),
+            uploadAgentConfigSkillFile: (skillId, body) =>
+              agentConfig.uploadSkillFile(skillId, body),
+            syncAgentConfigSkillSource: sourceId => agentConfig.syncSkillSource(sourceId),
+            syncAgentConfigProviderModels: body => agentOps.syncAgentConfigProviderModels(body),
+            scanAgentConfigImport: deviceId => agentOps.scanAgentConfigImport(deviceId),
+            applyAgentConfigImport: body => agentOps.applyAgentConfigImport(body),
+            updateEngineVersions: body => orchestrator.updateEngineVersions(body),
+            ...(autoUpdater !== null
+              ? {
+                  getEngineAutoUpdateStatus: () => autoUpdater.getStatus(),
+                  runEngineAutoUpdate: engine => autoUpdater.runNow(engine),
+                }
+              : {}),
+          }
+        })()
       : {}),
 
     ...(directReleases !== null

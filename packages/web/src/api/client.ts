@@ -18,11 +18,7 @@ import type {
   AgentConfigSystemEngineUpdateRequest,
   AgentConfigSystemEngineUpdateResponse,
   ArtifactInfo,
-  ArtifactUploadRequest,
   AutoUpdateSetResponse,
-  ConfigResponse,
-  CreateJoinTokenRequest,
-  CreateJoinTokenResponse,
   DesktopAttachLocalRequest,
   DesktopPairImportBundleRequest,
   DesktopPairStartRequest,
@@ -84,7 +80,7 @@ import { AgentConfigApi } from './agentConfig'
 import { DevicesApi } from './devices'
 import { ProjectsApi, type ProjectListResult } from './projects'
 import { ApiError, ApiTransport, isApiError, type ApiClientOptions } from './transport'
-import type { BrokerConfigParams, GatewayInfoResponse } from './types'
+import type { GatewayInfoResponse } from './types'
 import { WorkspaceApi } from './workspace'
 
 export { ApiError, isApiError, type ApiClientOptions, type ProjectListResult }
@@ -166,15 +162,6 @@ export class ApiClient {
   getGatewayInfo(): Promise<GatewayInfoResponse | undefined> {
     return this.devices.getGatewayInfo()
   }
-  getConfig(): Promise<ConfigResponse> {
-    return this.devices.getConfig()
-  }
-  updateConfig(params: BrokerConfigParams): Promise<ConfigResponse> {
-    return this.devices.updateConfig(params)
-  }
-  reloadConfig(): Promise<ConfigResponse> {
-    return this.devices.reloadConfig()
-  }
   listUpdates(query?: { target?: string; status?: string; limit?: number }): Promise<{
     updates: UpdateRecord[]
   }> {
@@ -185,9 +172,6 @@ export class ApiClient {
   }
   listArtifacts(): Promise<{ artifacts: ArtifactInfo[] }> {
     return this.devices.listArtifacts()
-  }
-  uploadArtifact(body: ArtifactUploadRequest): Promise<{ artifact: ArtifactInfo }> {
-    return this.devices.uploadArtifact(body)
   }
   getGitHubReleases(): Promise<GitHubReleasesResponse | undefined> {
     return this.devices.getGitHubReleases()
@@ -200,9 +184,6 @@ export class ApiClient {
   }
   setAutoUpdate(target: string, enabled: boolean): Promise<AutoUpdateSetResponse> {
     return this.devices.setAutoUpdate(target, enabled)
-  }
-  createJoinToken(options?: CreateJoinTokenRequest | number): Promise<CreateJoinTokenResponse> {
-    return this.devices.createJoinToken(options)
   }
 
   // Agent Config / Engines / Usage
