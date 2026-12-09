@@ -1,4 +1,5 @@
-import { open, readFile, stat, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 
 import {
   MAX_TEXT_FRAME_BYTES,
@@ -8,6 +9,16 @@ import {
 
 import { chatPaths, ensureChatDir, type LoggedChatEvent } from './paths.js'
 import { compactLoggedEventsForLazy } from './lazy-compact.js'
+
+export interface ReadChatLogOptions {
+  /**
+   * 发现尾部坏行时是否写盘修复并备份原始文件。
+   * 默认 `false`（严格只读）：仅在内存跳过未完整尾行，绝不修改磁盘文件，
+   * 避免 Broker 只读路径在 agent-host 活跃写入期间覆写 events.jsonl。
+   * 仅持有 `host.lock` 的 agent-host 启动恢复阶段应传 `true`。
+   */
+  repair?: boolean
+}
 
 export interface ChatLogReadResult {
   events: LoggedChatEvent[]
@@ -322,15 +333,17 @@ function corruptBackupPath(eventsPath: string): string {
 }
 
 /**
- * 读取 jsonl，容忍未来格式并修复真正的坏尾巴。
+ * 读取 jsonl，容忍未来格式；默认严格只读（绝不修改磁盘文件）。
  *
- * 除尾部坏行截断（截断前备份为 `events.jsonl.corrupt-<时间戳>`）外，任何读取路径都不重写 events.jsonl。
+ * 仅当 `options.repair === true` 且存在尾部坏行时，先备份原始字节为
+ * `events.jsonl.corrupt-<时间戳>`，再通过 `temp -> fsync -> rename` 原子替换。
  */
 export async function readChatLog(
   root: string,
   chatId: string,
+  options: ReadChatLogOptions = {},
 ): Promise<ChatLogReadResult> {
-  const paths = await ensureChatDir(root, chatId)
+  const paths = chatPaths(root, chatId)
   let buffer: Buffer
   try {
     buffer = await readFile(paths.eventsPath)
@@ -366,12 +379,29 @@ export async function readChatLog(
     lastAccepted = index
   }
   const truncated = lastBad > lastAccepted
-  if (truncated) {
-    // 先备份原始字节（含中间坏行），再只保留合法前缀。
+  if (truncated && options.repair === true) {
+    // 先备份原始字节（含中间坏行），再通过 temp -> fsync -> rename 原子替换为合法前缀。
     await writeFile(corruptBackupPath(paths.eventsPath), buffer, { mode: 0o600 })
-    await writeFile(paths.eventsPath, keptLines.length > 0 ? `${keptLines.join('\n')}\n` : '', {
-      mode: 0o600,
-    })
+    const repaired = keptLines.length > 0 ? `${keptLines.join('\n')}\n` : ''
+    const tempPath = `${paths.eventsPath}.repair-${process.pid}-${randomUUID()}`
+    const handle = await open(tempPath, 'w', 0o600)
+    try {
+      if (repaired.length > 0) {
+        await handle.writeFile(repaired, 'utf8')
+      }
+      await handle.sync()
+    } catch (error) {
+      await handle.close().catch(() => undefined)
+      await unlink(tempPath).catch(() => undefined)
+      throw error
+    }
+    await handle.close()
+    try {
+      await rename(tempPath, paths.eventsPath)
+    } catch (error) {
+      await unlink(tempPath).catch(() => undefined)
+      throw error
+    }
   }
   return {
     events,

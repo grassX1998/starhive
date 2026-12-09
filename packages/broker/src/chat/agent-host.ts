@@ -38,17 +38,8 @@ import {
 import { SessionPlanWatcher } from './host/planWatcher.js'
 import { HostSendAndControlOps } from './host/sendAndControl.js'
 import { HostSessionOps } from './host/sessionOps.js'
-import {
-  checkHostLock,
-  maybeCompactChatLog,
-  removeHostLock,
-  writeHostLock,
-} from './host/snapshotAndLog.js'
-import {
-  HOST_RECOVERY_NOTE,
-  type AgentHostHandle,
-  type AgentHostOptions,
-} from './host/types.js'
+import { acquireHostLock, maybeCompactChatLog, removeHostLock } from './host/snapshotAndLog.js'
+import { HOST_RECOVERY_NOTE, type AgentHostHandle, type AgentHostOptions } from './host/types.js'
 import {
   appendChatEvent,
   appendChatEvents,
@@ -196,25 +187,28 @@ class AgentHostRuntime {
     const meta = await readChatMeta(this.options.root, this.options.chatId)
     if (meta === null) throw new Error(`chat meta not found: ${this.options.chatId}`)
     this.meta = meta
-    const loaded = await loadChatState(this.options.root, meta)
+    // 抢锁前仅做只读预扫以避开历史 requestId 前缀，绝不修改磁盘日志。
+    const preLockState = await loadChatState(this.options.root, meta)
+    this.instance = generateHostInstance(
+      [...preLockState.state.approvalPrefixes, ...meta.hostInstances.map(item => item.instance)],
+      this.options.random,
+    )
+
+    await acquireHostLock(
+      this.options.root,
+      this.options.chatId,
+      this.instance,
+      this.options.freshLockMs ?? 10_000,
+      this.options.checkLock !== false,
+    )
+
+    // 仅在持有 host.lock 后才允许执行尾部坏行原子修复并加载权威状态。
+    const loaded = await loadChatState(this.options.root, meta, { repair: true })
     this.state = loaded.state
     this.lastSeq = loaded.state.lastSeq
     const loadedAnchors = await readChatAnchors(this.options.root, meta.chatId)
     this.events.initAnchors(loadedAnchors.anchors, loadedAnchors.generation)
     this.interactions.seedPendingFromState(this.state.pending)
-
-    this.instance = generateHostInstance(
-      [...this.state.approvalPrefixes, ...meta.hostInstances.map(item => item.instance)],
-      this.options.random,
-    )
-
-    await checkHostLock(
-      this.options.root,
-      this.options.chatId,
-      this.options.freshLockMs ?? 10_000,
-      this.options.checkLock !== false,
-    )
-    await writeHostLock(this.options.root, this.options.chatId, this.instance)
 
     const recovery = planRecoveryExpirations({
       startSeq: this.lastSeq,
@@ -617,7 +611,7 @@ class AgentHostRuntime {
         this.socket?.destroy()
         this.socket = null
       },
-      removeLock: () => removeHostLock(this.options.root, this.options.chatId, this.logger),
+      removeLock: () => removeHostLock(this.options.root, this.options.chatId, this.logger, this.instance),
       nowIso,
     })
   }

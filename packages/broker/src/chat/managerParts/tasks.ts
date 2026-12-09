@@ -289,8 +289,13 @@ export function createTaskOpHandlers(
         return result
       } catch (error) {
         if (createdChatId !== null) {
+          const runtime = ctx.runtimes.get(createdChatId)
+          if (runtime !== undefined) runtime.stopping = true
           await ctx.launcher.stop(createdChatId).catch(() => undefined)
-          await ctx.closeServer(ctx.runtimeFor(createdChatId), true).catch(() => undefined)
+          if (runtime !== undefined) {
+            await ctx.closeServer(runtime, true).catch(() => undefined)
+            ctx.runtimes.delete(createdChatId)
+          }
           await removeChatFiles(root, createdChatId).catch(() => undefined)
           createdChatId = null
         }

@@ -24,7 +24,7 @@ import {
   type ChatSummary,
 } from '@starhive/protocol'
 
-import { readChatLog, type ChatLogReadResult } from './event-log.js'
+import { readChatLog, type ChatLogReadResult, type ReadChatLogOptions } from './event-log.js'
 import { patchChatMeta, writeChatMeta } from './meta-store.js'
 import {
   CHAT_SNAPSHOT_MAX_MESSAGES,
@@ -197,6 +197,7 @@ export async function writeChatSnapshot(
 export async function loadChatState(
   root: string,
   meta: ChatMeta,
+  options?: ReadChatLogOptions,
 ): Promise<{
   state: ReconstructedChat
   log: ChatLogReadResult
@@ -204,7 +205,7 @@ export async function loadChatState(
   /** 实际生效的压缩点 max(meta.baseSeq, 可用快照的 baseSeq)。 */
   baseSeq: number
 }> {
-  const log = await readChatLog(root, meta.chatId)
+  const log = await readChatLog(root, meta.chatId, options)
   const base = await readChatSnapshot(root, meta.chatId)
   // 快照领先于 meta（压缩中途崩溃）时以快照为准；快照落后于 meta 则说明快照不可用。
   let snapshot =

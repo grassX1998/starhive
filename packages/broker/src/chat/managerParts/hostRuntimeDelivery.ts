@@ -2,6 +2,7 @@ import { isSystemEngine, type ChatStreamEvent, type ChatSummary } from '@starhiv
 
 import type { Logger } from '../../log.js'
 import { planRecoveryExpirations } from '../approvals.js'
+import { isHostLockAlive } from '../host/snapshotAndLog.js'
 import {
   appendChatEvents,
   loadChatState,
@@ -223,14 +224,32 @@ async function markHostInstancesEnded(
   })
 }
 
+async function isHostStillActive(
+  deps: HostRuntimeDeliveryDeps,
+  runtime: ChatRuntime,
+): Promise<boolean> {
+  if (runtime.stopping || runtime.connected) return true
+  if (await deps.options.launcher.isAlive(runtime.chatId).catch(() => false)) return true
+  if (await isHostLockAlive(deps.options.root, runtime.chatId).catch(() => false)) return true
+  return false
+}
+
 export async function recoverAfterHostDeathInternal(
   deps: HostRuntimeDeliveryDeps,
   runtime: ChatRuntime,
 ): Promise<void> {
   const root = deps.options.root
+  if (await isHostStillActive(deps, runtime)) {
+    deps.logger.debug(`skip recovery for ${runtime.chatId}: agent-host is still alive or stopping`)
+    return
+  }
   const meta = await readChatMeta(root, runtime.chatId)
   if (meta === null || meta.closedAt !== undefined) return
   const { state } = await loadChatState(root, meta)
+  if (await isHostStillActive(deps, runtime)) {
+    deps.logger.debug(`skip recovery write for ${runtime.chatId}: agent-host became active`)
+    return
+  }
   if (
     state.pending.size === 0 &&
     meta.pendingNativeConfirms.length === 0 &&

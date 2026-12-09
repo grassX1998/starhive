@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { mkdir, open, readFile, readdir, rm, stat, unlink } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { link, mkdir, open, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import {
@@ -69,11 +70,23 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
-async function isStaleMetaLock(lockPath: string): Promise<boolean> {
+interface InspectedMetaLock {
+  stale: boolean
+  ownerToken?: string
+}
+
+async function inspectMetaLock(
+  lockPath: string,
+  staleMs: number,
+): Promise<InspectedMetaLock | null> {
   try {
     const [info, raw] = await Promise.all([stat(lockPath), readFile(lockPath, 'utf8')])
+    let ownerToken: string | undefined
     try {
-      const parsed = JSON.parse(raw) as { pid?: unknown }
+      const parsed = JSON.parse(raw) as { pid?: unknown; ownerToken?: unknown }
+      if (typeof parsed.ownerToken === 'string' && parsed.ownerToken.length > 0) {
+        ownerToken = parsed.ownerToken
+      }
       if (
         typeof parsed.pid === 'number' &&
         Number.isSafeInteger(parsed.pid) &&
@@ -81,30 +94,74 @@ async function isStaleMetaLock(lockPath: string): Promise<boolean> {
         parsed.pid !== process.pid &&
         !isPidAlive(parsed.pid)
       ) {
-        return true
+        return { stale: true, ...(ownerToken !== undefined ? { ownerToken } : {}) }
       }
     } catch {
       // 刚创建还未写完内容的锁文件不立刻判陈旧，交由 mtime 兜底。
     }
-    return Date.now() - info.mtimeMs >= META_LOCK_STALE_MS
+    return {
+      stale: Date.now() - info.mtimeMs >= staleMs,
+      ...(ownerToken !== undefined ? { ownerToken } : {}),
+    }
   } catch (error) {
     // 锁文件已被持有者释放，立刻重试获取。
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
-    return false
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    return null
   }
 }
 
-async function acquireMetaFileLock(lockPath: string): Promise<() => Promise<void>> {
-  const deadline = performance.now() + META_LOCK_TIMEOUT_MS
+async function reclaimStaleMetaLock(
+  lockPath: string,
+  expectedOwnerToken: string | undefined,
+  staleMs: number,
+): Promise<void> {
+  const stalePath = `${lockPath}.stale-${process.pid}-${randomUUID()}`
+  try {
+    await rename(lockPath, stalePath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    return
+  }
+  const isolated = await inspectMetaLock(stalePath, staleMs)
+  if (
+    isolated !== null &&
+    !isolated.stale &&
+    (expectedOwnerToken === undefined || isolated.ownerToken !== expectedOwnerToken)
+  ) {
+    // 极端调度下 rename 碰巧移走了新持有者刚建的活锁：尝试原位无覆盖恢复后再清理隔离名。
+    await link(stalePath, lockPath).catch(() => undefined)
+  }
+  await unlink(stalePath).catch(() => undefined)
+}
+
+export async function acquireMetaFileLock(
+  lockPath: string,
+  options: { staleMs?: number; timeoutMs?: number } = {},
+): Promise<() => Promise<void>> {
+  const staleMs = options.staleMs ?? META_LOCK_STALE_MS
+  const timeoutMs = options.timeoutMs ?? META_LOCK_TIMEOUT_MS
+  const deadline = performance.now() + timeoutMs
   for (;;) {
     try {
+      const ownerToken = `${process.pid}:${randomUUID()}`
       const handle = await open(lockPath, 'wx', 0o600)
       try {
-        await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }), 'utf8')
+        await handle.writeFile(
+          JSON.stringify({ pid: process.pid, ownerToken, createdAt: Date.now() }),
+          'utf8',
+        )
       } finally {
         await handle.close()
       }
       return async () => {
+        try {
+          const raw = await readFile(lockPath, 'utf8')
+          const parsed = JSON.parse(raw) as { ownerToken?: unknown }
+          if (parsed.ownerToken !== ownerToken) return
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+          return
+        }
         try {
           await unlink(lockPath)
         } catch (error) {
@@ -118,8 +175,10 @@ async function acquireMetaFileLock(lockPath: string): Promise<() => Promise<void
         continue
       }
       if (code !== 'EEXIST') throw error
-      if (await isStaleMetaLock(lockPath)) {
-        await unlink(lockPath).catch(() => undefined)
+      const inspected = await inspectMetaLock(lockPath, staleMs)
+      if (inspected === null) continue
+      if (inspected.stale) {
+        await reclaimStaleMetaLock(lockPath, inspected.ownerToken, staleMs)
         continue
       }
       if (performance.now() >= deadline) {

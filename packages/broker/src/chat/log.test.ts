@@ -60,7 +60,15 @@ describe('chat log', () => {
       const original = await readFile(paths.eventsPath, 'utf8')
       await writeFile(paths.eventsPath, `${original}{"seq":2,"event":{"type":"te`, 'utf8')
 
-      const result = await readChatLog(root, CHAT_ID)
+      // 默认只读模式：跳过坏尾但不修改磁盘文件。
+      const readOnly = await readChatLog(root, CHAT_ID)
+      expect(readOnly.truncated).toBe(true)
+      expect(readOnly.lastSeq).toBe(1)
+      expect(readOnly.events).toHaveLength(1)
+      expect(await readFile(paths.eventsPath, 'utf8')).toBe(`${original}{"seq":2,"event":{"type":"te`)
+
+      // repair: true 模式：原子修复截断到最后一条合法记录。
+      const result = await readChatLog(root, CHAT_ID, { repair: true })
       expect(result.truncated).toBe(true)
       expect(result.lastSeq).toBe(1)
       expect(result.events).toHaveLength(1)
@@ -219,7 +227,14 @@ describe('chat log 兼容与 seq 不变量', () => {
       const original = `${valid}{"seq":2,"event":{"type":"mess`
       const path = await writeRawLog(root, original)
 
-      const log = await readChatLog(root, CHAT_ID)
+      const readOnly = await readChatLog(root, CHAT_ID)
+      expect(readOnly.truncated).toBe(true)
+      expect(await readFile(path, 'utf8')).toBe(original)
+      expect((await readdir(chatPaths(root, CHAT_ID).dir)).some(n => n.startsWith('events.jsonl.corrupt-'))).toBe(
+        false,
+      )
+
+      const log = await readChatLog(root, CHAT_ID, { repair: true })
       expect(log.truncated).toBe(true)
       expect(log.lastSeq).toBe(1)
       expect(log.events.map(entry => entry.seq)).toEqual([1])
