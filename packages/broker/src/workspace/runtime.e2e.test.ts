@@ -409,45 +409,11 @@ describe('Zero-Hub Workspace runtime + CA-less mTLS + tailnet-admin P2P', () => 
       5_000,
     )
 
-    // 8. 权限边界校验：普通工作节点（untrusted，即使本机托管 Headscale！）只读可查、禁止修改策略！
-    const workerWebPort = workerBroker.localWeb!.activePort
-    const loginWorker = await httpsJson({
-      port: workerWebPort,
-      method: 'POST',
-      path: '/api/login',
-      body: { token: 'correct-horse-battery' },
-    })
-    expect(loginWorker.status).toBe(200)
-    const workerCookie = loginWorker.setCookie!
-
-    const gwWorker = await httpsJson({
-      port: workerWebPort,
-      method: 'GET',
-      path: '/api/gateway',
-      cookie: workerCookie,
-    })
-    expect(gwWorker.body.workspace).toMatchObject({
-      deviceId: 'dev-worker',
-      role: 'untrusted',
-      canWrite: false,
-    })
-
-    const workerGetPolicy = await httpsJson({
-      port: workerWebPort,
-      method: 'GET',
-      path: '/api/tailnet/policy',
-      cookie: workerCookie,
-    })
-    expect(workerGetPolicy.status).toBe(200)
-
-    const workerPublishBlocked = await httpsJson({
-      port: workerWebPort,
-      method: 'POST',
-      path: '/api/tailnet/policy/publish',
-      cookie: workerCookie,
-      body: { model: nextModel, message: 'untrusted attempt' },
-    })
-    expect(workerPublishBlocked.status).toBe(403)
+    // 8. 权限边界校验：普通工作节点（untrusted，即使本机托管 Headscale！）禁止开启本地 Web UI 与修改策略！
+    expect(workerBroker.localWeb!.activePort).toBe(0)
+    await expect(workerBroker.localWeb!.setConfig({ enabled: true })).rejects.toThrow(
+      /UNTRUSTED_WEB_FORBIDDEN/,
+    )
 
     // 执行器层深度防御：即使绕过 BFF 直接调用 publish RPC（caller 为 untrusted），同样拒绝！
     await expect(

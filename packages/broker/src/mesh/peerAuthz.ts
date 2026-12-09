@@ -1,10 +1,21 @@
-import type { BrokerRequestFrame } from '@starhive/protocol'
+import {
+  BOT_LATERAL_ALLOWED_OPS,
+  WORKSPACE_BOTS_REGISTRY_KEY,
+  WORKSPACE_BOTS_TAGS_KEY,
+  botRegistryRecordSchema,
+  botTagsRecordSchema,
+  isTargetInBotScope,
+  type BotDefinition,
+  type BotTagsRecord,
+  type BrokerRequestFrame,
+} from '@starhive/protocol'
 
 import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 
 /**
  * 无论目标节点角色为何，均强制要求调用方为 Root / Trusted 管理角色的 RPC 集合。
+ * 宿主在 `untrusted` 设备上的 Scenario Bot 绝对禁止调用其中任何一项。
  */
 const ADMIN_ONLY_OPS = new Set<string>([
   'node.webConfig.set',
@@ -25,26 +36,111 @@ const ADMIN_ONLY_OPS = new Set<string>([
   'sudo.audit',
 ])
 
-/**
- * 在特权节点（root / trusted）上，允许远端 untrusted 对端访问的最小只读发现/状态 RPC 白名单。
- * 其余执行、终端、文件系统、Git、对话、任务、HostAgent 与项目写操作一律拒绝，杜绝跨权限级提权。
- */
-const UNTRUSTED_READONLY_ON_PRIVILEGED_OPS = new Set<string>([
-  'projects.list',
-  'usage.query',
-  'node.webConfig.get',
-  'tailnet.policy.get',
-  'tailnet.policy.validate',
-  'tailnet.policy.simulate',
-  'session.list',
-  'sudo.status',
-])
+export interface BotLateralAuthzResult {
+  allowed: boolean
+  bot?: BotDefinition
+  reason?: string
+}
+
+function readSignedBotRegistry(workspace: WorkspaceRuntime): Record<string, BotDefinition> | null {
+  const raw = workspace.getConfig<unknown>(WORKSPACE_BOTS_REGISTRY_KEY)
+  if (raw === undefined) return null
+  const parsed = botRegistryRecordSchema.safeParse(raw)
+  return parsed.success ? parsed.data.bots : null
+}
+
+function readSignedBotTags(workspace: WorkspaceRuntime): BotTagsRecord | undefined {
+  const raw = workspace.getConfig<unknown>(WORKSPACE_BOTS_TAGS_KEY)
+  if (raw === undefined) return undefined
+  const parsed = botTagsRecordSchema.safeParse(raw)
+  return parsed.success ? parsed.data : undefined
+}
+
+function extractCallerBotId(body: unknown): string | undefined {
+  if (body === null || typeof body !== 'object') return undefined
+  const raw = (body as { callerBotId?: unknown }).callerBotId
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+function extractTargetProjectPath(body: unknown): string | undefined {
+  if (body === null || typeof body !== 'object') return undefined
+  const record = body as { projectPath?: unknown; cwd?: unknown }
+  if (typeof record.projectPath === 'string' && record.projectPath.trim().length > 0) {
+    return record.projectPath.trim()
+  }
+  if (typeof record.cwd === 'string' && record.cwd.trim().length > 0) {
+    return record.cwd.trim()
+  }
+  return undefined
+}
 
 /**
- * PeerServer / PeerSession 服务端纵深授权检查（P0-1 & P1-5）：
- * 1. 管理面 RPC 强制要求调用方为活跃 Root / Trusted；
- * 2. 特权节点（Root / Trusted）对远端 untrusted 对端实施严格权限隔离，拦截执行/文件/终端/对话等提权面；
- * 3. `subtask.*` RPC 强制校验请求体声明的 `parentNodeId` 严格等于已认证的 mTLS `peerDeviceId`。
+ * 基于 NS2 签名注册表的受控 Bot 横向 RPC 四步强校验：
+ * 1. 操作必须属于 `BOT_LATERAL_ALLOWED_OPS` 工作面白名单（严禁 `ADMIN_ONLY_OPS` 与裸系统操作）；
+ * 2. `bots.registry[callerBotId]` 存在且未归档（由 Root/Trusted 签名写入 NS2）；
+ * 3. `bot.hostDeviceId === peerDeviceId`（mTLS 证书已认证的对端身份绑定，防止冒充其他 Bot）；
+ * 4. 目标 `(selfDeviceId, projectPath?)` 严格命中 `bot.scope` 声明的领地。
+ */
+export function verifyAuthorizedBotLateralCaller(input: {
+  workspace: WorkspaceRuntime
+  peerDeviceId: string
+  selfDeviceId: string
+  callerBotId: string
+  op: string
+  projectPath?: string
+}): BotLateralAuthzResult {
+  const { workspace, peerDeviceId, selfDeviceId, callerBotId, op, projectPath } = input
+
+  if (ADMIN_ONLY_OPS.has(op) || !BOT_LATERAL_ALLOWED_OPS.has(op)) {
+    return {
+      allowed: false,
+      reason: `Bot 横向通道不允许调用 ${op}`,
+    }
+  }
+
+  const registry = readSignedBotRegistry(workspace)
+  const bot = registry?.[callerBotId]
+  if (bot === undefined || bot.archived === true) {
+    return {
+      allowed: false,
+      reason: `未在 NS2 注册表中找到活跃 Bot "${callerBotId}"`,
+    }
+  }
+
+  if (bot.hostDeviceId !== peerDeviceId) {
+    return {
+      allowed: false,
+      reason: `Bot "${callerBotId}" 宿主绑定为 "${bot.hostDeviceId}"，与 mTLS 对端 "${peerDeviceId}" 不匹配`,
+    }
+  }
+
+  const tags = readSignedBotTags(workspace)
+  const inScope = isTargetInBotScope(
+    bot,
+    {
+      deviceId: selfDeviceId,
+      ...(projectPath !== undefined ? { projectPath } : {}),
+    },
+    tags,
+  )
+  if (!inScope) {
+    return {
+      allowed: false,
+      reason: `目标 (${selfDeviceId}${projectPath !== undefined ? `:${projectPath}` : ''}) 不在 Bot "${callerBotId}" 领地范围内`,
+    }
+  }
+
+  return { allowed: true, bot }
+}
+
+/**
+ * PeerServer / PeerSession 服务端纵深授权检查：
+ * 1. 管理面 RPC（`ADMIN_ONLY_OPS`）强制要求调用方为活跃 Root / Trusted；
+ * 2. 远端 `untrusted` 节点禁止一切无 `callerBotId` 的裸横向调用（无论目标节点角色为何）；
+ * 3. 远端 `untrusted` 宿主上的 Scenario Bot 携带 `callerBotId` 时，经 NS2 签名注册表四步校验放行领地内工作面 RPC；
+ * 4. `subtask.*` RPC 强制校验请求体声明的 `parentNodeId` 严格等于已认证的 mTLS `peerDeviceId`。
  */
 export function assertPeerRequestAuthorized(input: {
   frame: BrokerRequestFrame
@@ -62,21 +158,35 @@ export function assertPeerRequestAuthorized(input: {
         `设备 ${peerDeviceId} 非管理角色，无权调用 ${frame.op}`,
       )
     }
+
     const isRemote = peerDeviceId !== selfDeviceId
-    if (
-      isRemote &&
-      workspace.isTrusted &&
-      !callerTrusted &&
-      !UNTRUSTED_READONLY_ON_PRIVILEGED_OPS.has(frame.op)
-    ) {
-      throw new BrokerRequestError(
-        'UNAUTHORIZED',
-        `非管理角色设备 ${peerDeviceId} 无权在特权管理节点上调用 ${frame.op}`,
-      )
+    if (isRemote && !callerTrusted) {
+      const callerBotId = extractCallerBotId(frame.body)
+      if (callerBotId === undefined) {
+        throw new BrokerRequestError(
+          'UNAUTHORIZED',
+          `非管理角色设备 ${peerDeviceId} 禁止无 Bot 归属的裸横向调用 ${frame.op}`,
+        )
+      }
+      const targetProjectPath = extractTargetProjectPath(frame.body)
+      const verdict = verifyAuthorizedBotLateralCaller({
+        workspace,
+        peerDeviceId,
+        selfDeviceId,
+        callerBotId,
+        op: frame.op,
+        ...(targetProjectPath !== undefined ? { projectPath: targetProjectPath } : {}),
+      })
+      if (!verdict.allowed) {
+        throw new BrokerRequestError(
+          'UNAUTHORIZED',
+          `受控 Bot 横向鉴权拒绝：${verdict.reason ?? frame.op}`,
+        )
+      }
     }
   }
 
-  // P1-5: 校验 Mesh 层 subtask.* 请求中的 parentNodeId 必须等于 mTLS 已认证的对端 deviceId。
+  // 校验 Mesh 层 subtask.* 请求中的 parentNodeId 必须等于 mTLS 已认证的对端 deviceId。
   if (frame.op === 'subtask.create') {
     const claimed = (frame.body as { parent?: { nodeId?: string } }).parent?.nodeId
     if (claimed !== peerDeviceId) {

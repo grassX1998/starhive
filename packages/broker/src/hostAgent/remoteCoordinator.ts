@@ -26,6 +26,13 @@ export interface HostRemoteBridgeOptions {
   getPeerPool?: () => HostRemotePeerPool | null
   hasInboundPeer?: (deviceId: string) => boolean
   isPeerRevoked?: (deviceId: string) => boolean
+  /** 校验宿主在 untrusted 设备上的受控 Bot 横向调用是否已获 NS2 签名与领地授权。 */
+  isAuthorizedBotCaller?: (input: {
+    peerDeviceId: string
+    callerBotId: string
+    op: string
+    projectPath?: string
+  }) => boolean
   ownerOfflineGraceMs?: number
   overviewRpcTimeoutMs?: number
   overviewFailureCooldownMs?: number
@@ -125,6 +132,9 @@ export class HostRemoteCoordinator {
       onBoardMutated: () => {
         deps.onBoardInvalidated({ kind: 'device' })
       },
+      ...(r?.isAuthorizedBotCaller !== undefined
+        ? { isAuthorizedBotCaller: r.isAuthorizedBotCaller }
+        : {}),
       now: deps.now,
     })
 

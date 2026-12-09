@@ -303,48 +303,20 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
     await waitFor(
       () =>
         (adminBroker.localWeb?.activePort ?? 0) > 0 &&
-        (workerBroker.localWeb?.activePort ?? 0) > 0 &&
         adminBroker.localWeb!.peerPool.isOnline('dev-worker'),
     )
 
     const adminWebPort = adminBroker.localWeb!.activePort
-    const workerWebPort = workerBroker.localWeb!.activePort
     const adminCookie = await loginLocalWeb(adminWebPort, passphrase)
-    const workerCookie = await loginLocalWeb(workerWebPort, passphrase)
 
     // =========================================================================
     // 场景 1：Zero-Hub AgentConfig + Encrypted Secrets + Skill Blob + 角色鉴权
     // =========================================================================
-    // 1a. 普通工作节点无权修改 AgentConfig 或密钥（403 UNAUTHORIZED）
-    const workerPutSecretDenied = await httpsJson({
-      port: workerWebPort,
-      method: 'PUT',
-      path: '/api/agent-config/secrets/model',
-      cookie: workerCookie,
-      body: { value: 'sk-should-fail' },
-    })
-    expect(workerPutSecretDenied.status).toBe(403)
-
-    const workerPutCfgDenied = await httpsJson({
-      port: workerWebPort,
-      method: 'PUT',
-      path: '/api/agent-config',
-      cookie: workerCookie,
-      body: {
-        rev: 0,
-        config: {
-          rev: 0,
-          updatedAt: '1970-01-01T00:00:00.000Z',
-          instructions: { text: 'hijack' },
-          skills: [],
-          mcp: [],
-          agents: [],
-          engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
-          deviceOverrides: {},
-        },
-      },
-    })
-    expect(workerPutCfgDenied.status).toBe(403)
+    // 1a. 普通工作节点（untrusted）禁止开启本地 Web UI 与管理入口
+    expect(workerBroker.localWeb?.activePort ?? 0).toBe(0)
+    await expect(workerBroker.localWeb!.setConfig({ enabled: true })).rejects.toThrow(
+      /UNTRUSTED_WEB_FORBIDDEN/,
+    )
 
     // 1b. Root 管理节点上传 Skill 附件、写入加密密钥并保存 AgentConfig
     const attachmentContent = '#!/bin/sh\necho hello-zero-hub\n'
@@ -423,29 +395,10 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
     expect(workerBroker.workspaceRuntime!.store.readSecret('model')).toBe(
       'sk-ant-zero-hub-top-secret',
     )
-    const workerGetCfg = await httpsJson({
-      port: workerWebPort,
-      method: 'GET',
-      path: '/api/agent-config',
-      cookie: workerCookie,
-    })
-    expect(workerGetCfg.status).toBe(200)
-    expect((workerGetCfg.body.config as { rev: number }).rev).toBe(1)
-    expect(
-      (workerGetCfg.body.secrets as Record<string, { set: boolean }>).model?.set,
-    ).toBe(true)
 
     // =========================================================================
     // 场景 2：Workspace 邀请码、待审批入域（SAS）、角色审批与吊销
     // =========================================================================
-    const workerInviteDenied = await httpsJson({
-      port: workerWebPort,
-      method: 'POST',
-      path: '/api/workspace/invites',
-      cookie: workerCookie,
-      body: {},
-    })
-    expect(workerInviteDenied.status).toBe(403)
 
     const inviteRes = await httpsJson({
       port: adminWebPort,
@@ -484,16 +437,6 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
     expect(pendingList).toHaveLength(1)
     expect(pendingList[0]!.sasCode).toMatch(/^\d{6}$/)
 
-    // Untrusted 节点无权审批入域
-    const workerApproveDenied = await httpsJson({
-      port: workerWebPort,
-      method: 'POST',
-      path: `/api/workspace/join-requests/${joinReq.data.requestId}/approve`,
-      cookie: workerCookie,
-      body: { role: 'untrusted' },
-    })
-    expect(workerApproveDenied.status).toBe(403)
-
     // Root 节点批准入域
     const approveRes = await httpsJson({
       port: adminWebPort,
@@ -505,15 +448,7 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
     expect(approveRes.status).toBe(200)
     expect(approveRes.body.approved).toBe(true)
 
-    // Untrusted 节点无权移除设备；Root 通过 DELETE /api/devices/:id 吊销新设备
-    const workerDeleteDenied = await httpsJson({
-      port: workerWebPort,
-      method: 'DELETE',
-      path: '/api/devices/dev-candidate',
-      cookie: workerCookie,
-    })
-    expect(workerDeleteDenied.status).toBe(403)
-
+    // Root 通过 DELETE /api/devices/:id 吊销新设备
     const deleteRes = await httpsJson({
       port: adminWebPort,
       method: 'DELETE',
@@ -534,15 +469,6 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
     // =========================================================================
     // 场景 3：Zero-Hub 直连 GitHub Releases 检查与签名直连热更新（broker.directUpdate）
     // =========================================================================
-    const workerSourceDenied = await httpsJson({
-      port: workerWebPort,
-      method: 'PUT',
-      path: '/api/releases/source',
-      cookie: workerCookie,
-      body: { apiBaseUrl: `http://127.0.0.1:${mockGhPort}` },
-    })
-    expect(workerSourceDenied.status).toBe(403)
-
     const putSourceRes = await httpsJson({
       port: adminWebPort,
       method: 'PUT',
@@ -579,16 +505,6 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
       }>
     ).find(d => d.deviceId === 'dev-worker')
     expect(workerSummary?.updateAvailable?.version).toBe('9.9.9')
-
-    // Untrusted 节点无权触发设备更新
-    const workerUpdateDenied = await httpsJson({
-      port: workerWebPort,
-      method: 'POST',
-      path: '/api/updates',
-      cookie: workerCookie,
-      body: { target: 'dev-worker', version: '9.9.9' },
-    })
-    expect(workerUpdateDenied.status).toBe(403)
 
     // Root 管理节点经 P2P RPC 触发 worker 直连热更新（下载 + Ed25519 验签 + 解压 + 切链 + exit(75)）
     const triggerRes = await httpsJson({

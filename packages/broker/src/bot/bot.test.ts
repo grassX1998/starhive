@@ -1,0 +1,363 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import {
+  STARHIVE_BOT_ID,
+  WORKSPACE_BOTS_REGISTRY_KEY,
+  type BrokerRequestFrame,
+} from '@starhive/protocol'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { writeChatMeta } from '../chat/log.js'
+import { TaskConfirmationStore } from '../hostAgent/confirmationStore.js'
+import { HostOwnerGuard } from '../hostAgent/ownerGuard.js'
+import { HostRemoteRpcHandler } from '../hostAgent/remoteRpcHandler.js'
+import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
+import { dispatchBrokerControlAction } from '../mesh/clientMeshHelpers.js'
+import { assertPeerRequestAuthorized, verifyAuthorizedBotLateralCaller } from '../mesh/peerAuthz.js'
+import { BrokerRequestError } from '../shared/errors.js'
+import { generateDeviceIdentity } from '../workspace/crypto.js'
+import { WorkspaceRuntime } from '../workspace/runtime.js'
+import { WorkspaceStore } from '../workspace/store.js'
+import { BotManager } from './manager.js'
+import { WorkspaceBotRegistryService } from './registry.js'
+
+const tempDirs: string[] = []
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function setupThreeNodeCluster() {
+  const rootDir = makeTempDir('sh-bot-root-')
+  const wslDir = makeTempDir('sh-bot-wsl-')
+  const nasDir = makeTempDir('sh-bot-nas-')
+
+  const { runtime: rootWs } = WorkspaceRuntime.initRoot({
+    root: rootDir,
+    label: 'root-box',
+    deviceId: 'dev-root',
+    webPassphrase: 'test-passphrase-1234',
+  })
+
+  const wslId = generateDeviceIdentity('ivo-wsl')
+  const nasId = generateDeviceIdentity('nas-box')
+
+  rootWs.approveDevice({
+    deviceId: wslId.deviceId,
+    signPubKey: wslId.sign.pubKey,
+    boxPubKey: wslId.box.pubKey,
+    role: 'untrusted',
+    label: 'ivo-wsl',
+  })
+  rootWs.approveDevice({
+    deviceId: nasId.deviceId,
+    signPubKey: nasId.sign.pubKey,
+    boxPubKey: nasId.box.pubKey,
+    role: 'untrusted',
+    label: 'nas-box',
+  })
+
+  const wslStore = new WorkspaceStore({
+    identity: wslId,
+    snapshot: rootWs.store.getSnapshot(),
+  })
+  const nasStore = new WorkspaceStore({
+    identity: nasId,
+    snapshot: rootWs.store.getSnapshot(),
+  })
+
+  const wslWs = new WorkspaceRuntime({ root: wslDir, store: wslStore })
+  const nasWs = new WorkspaceRuntime({ root: nasDir, store: nasStore })
+
+  const syncAll = () => {
+    const snap = rootWs.store.getSnapshot()
+    wslWs.store.applySnapshotReset(snap)
+    nasWs.store.applySnapshotReset(snap)
+  }
+
+  return { rootDir, wslDir, nasDir, rootWs, wslWs, nasWs, syncAll }
+}
+
+describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lockdown', () => {
+  it('auto-creates genesis bot:starhive on initRoot and syncs scenario bots hosted on untrusted device', async () => {
+    const { rootWs, wslWs, nasWs, syncAll } = setupThreeNodeCluster()
+    const rootReg = new WorkspaceBotRegistryService(rootWs)
+    const wslReg = new WorkspaceBotRegistryService(wslWs)
+
+    // 1. 创世 Starhive Bot 在 initRoot 后自动存在
+    const genesis = rootReg.getBot(STARHIVE_BOT_ID)
+    expect(genesis?.kind).toBe('starhive')
+    expect(genesis?.hostDeviceId).toBe('dev-root')
+    expect(rootWs.getConfig(WORKSPACE_BOTS_REGISTRY_KEY)).toBeDefined()
+
+    // 2. Root 创建宿主在 untrusted 设备 ivo-wsl 上的 Scenario Bot
+    const ivoBot = await rootReg.upsertBot({
+      id: 'bot:scn_ivo_dev',
+      kind: 'scenario',
+      name: 'Ivo Dev Bot',
+      hostDeviceId: 'ivo-wsl',
+      scope: {
+        mode: 'scoped',
+        projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }],
+      },
+    })
+    expect(ivoBot.hostDeviceId).toBe('ivo-wsl')
+
+    // 3. untrusted 节点禁止写入 NS2 注册表
+    await expect(
+      wslReg.upsertBot({
+        kind: 'scenario',
+        name: 'Rogue Bot',
+        hostDeviceId: 'ivo-wsl',
+        scope: { mode: 'cluster' },
+      }),
+    ).rejects.toThrow(/untrusted/i)
+
+    // 4. 同步后 nas-box 与 ivo-wsl 均可见签名注册表，且 bot:starhive 不可归档
+    syncAll()
+    expect(wslReg.getBot('bot:scn_ivo_dev')?.hostDeviceId).toBe('ivo-wsl')
+    expect(new WorkspaceBotRegistryService(nasWs).getBot('bot:scn_ivo_dev')?.name).toBe('Ivo Dev Bot')
+    await expect(rootReg.archiveBot(STARHIVE_BOT_ID)).rejects.toThrow(/不可归档/)
+  })
+
+  it('enforces 4-step controlled Bot lateral authz on untrusted hosts and blocks bare/spoofed/out-of-scope/admin calls', async () => {
+    const { rootWs, nasWs, syncAll } = setupThreeNodeCluster()
+    const rootReg = new WorkspaceBotRegistryService(rootWs)
+    await rootReg.upsertBot({
+      id: 'bot:scn_ivo_dev',
+      kind: 'scenario',
+      name: 'Ivo Dev Bot',
+      hostDeviceId: 'ivo-wsl',
+      scope: {
+        mode: 'scoped',
+        projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }],
+        excludeProjects: [{ deviceId: 'nas-box', projectPath: '/srv/secret' }],
+      },
+    })
+    syncAll()
+
+    const makeFrame = (op: string, body: Record<string, unknown>): BrokerRequestFrame =>
+      ({ t: 'req', id: 'req-1', op, body }) as unknown as BrokerRequestFrame
+
+    // A. 无 callerBotId 的裸横向调用（即使目标也是 untrusted nas-box）全部拒绝
+    for (const op of ['exec.start', 'fs.read', 'projects.list', 'hostAgent.remote.board', 'task.create']) {
+      expect(() =>
+        assertPeerRequestAuthorized({
+          frame: makeFrame(op, { projectPath: '/srv/infra' }),
+          peerDeviceId: 'ivo-wsl',
+          selfDeviceId: 'nas-box',
+          workspace: nasWs,
+        }),
+      ).toThrow(/裸横向调用/)
+    }
+
+    // B. 合法 callerBotId + 宿主绑定匹配 + 领地内 + 工作面 RPC → 放行
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: makeFrame('hostAgent.remote.taskCreate', {
+          callerBotId: 'bot:scn_ivo_dev',
+          projectPath: '/srv/infra',
+          title: 'sync',
+          prompt: 'run',
+        }),
+        peerDeviceId: 'ivo-wsl',
+        selfDeviceId: 'nas-box',
+        workspace: nasWs,
+      }),
+    ).not.toThrow()
+
+    // C. 越界项目（领地外 / 排除列表）→ 拒绝
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: makeFrame('hostAgent.remote.taskCreate', {
+          callerBotId: 'bot:scn_ivo_dev',
+          projectPath: '/srv/other',
+        }),
+        peerDeviceId: 'ivo-wsl',
+        selfDeviceId: 'nas-box',
+        workspace: nasWs,
+      }),
+    ).toThrow(/领地范围/)
+
+    // D. 冒充其他宿主上的 Bot（nas-box 冒充 ivo-wsl 的 Bot 访问 root）→ 拒绝
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: makeFrame('hostAgent.remote.board', {
+          callerBotId: 'bot:scn_ivo_dev',
+        }),
+        peerDeviceId: 'nas-box',
+        selfDeviceId: 'dev-root',
+        workspace: rootWs,
+      }),
+    ).toThrow(/宿主绑定/)
+
+    // E. ADMIN_ONLY_OPS 或非白名单操作（即使带合法 callerBotId）→ 拒绝
+    for (const op of ['broker.directUpdate', 'node.webConfig.set', 'sudo.exec', 'exec.start', 'projects.add']) {
+      expect(() =>
+        assertPeerRequestAuthorized({
+          frame: makeFrame(op, { callerBotId: 'bot:scn_ivo_dev', projectPath: '/srv/infra' }),
+          peerDeviceId: 'ivo-wsl',
+          selfDeviceId: 'nas-box',
+          workspace: nasWs,
+        }),
+      ).toThrow(/无权调用|受控 Bot 横向鉴权拒绝/)
+    }
+  })
+
+  it('blocks local control/management actions on untrusted nodes via control.sock dispatcher', async () => {
+    const { wslWs } = setupThreeNodeCluster()
+    const baseCtx = {
+      deviceId: 'ivo-wsl',
+      zeroHub: true,
+      peerPort: 8445,
+      activePeers: 1,
+      directoryEpoch: 1,
+      hasCert: true,
+      hasTailnetAdmin: false,
+      workspace: wslWs,
+      webController: null,
+      localWebService: null,
+      sudoDispatcher: null,
+    }
+
+    for (const action of [
+      'web.enable',
+      'web.open',
+      'workspace.invite',
+      'workspace.approve',
+      'workspace.revoke',
+      'workspace.exportMember',
+      'sudo.exec',
+      'sudo.audit',
+      'sudo.nodes',
+    ] as const) {
+      await expect(dispatchBrokerControlAction(action, {}, baseCtx)).rejects.toThrow(/untrusted/i)
+    }
+
+    // 本机只读状态诊断仍允许
+    const status = await dispatchBrokerControlAction('peer.status', {}, baseCtx)
+    expect((status as { deviceId: string }).deviceId).toBe('ivo-wsl')
+  })
+
+  it('allows authorized untrusted Scenario Bot to create remote tasks with botId attribution and enriches inplace lock conflicts', async () => {
+    const { rootWs, nasDir, nasWs, wslDir, wslWs, syncAll } = setupThreeNodeCluster()
+    const rootReg = new WorkspaceBotRegistryService(rootWs)
+    await rootReg.upsertBot({
+      id: 'bot:scn_nas',
+      kind: 'scenario',
+      name: 'NAS 管家',
+      hostDeviceId: 'nas-box',
+      scope: { mode: 'scoped', projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }] },
+    })
+    await rootReg.upsertBot({
+      id: 'bot:scn_proxy',
+      kind: 'scenario',
+      name: 'Proxy Ops',
+      hostDeviceId: 'ivo-wsl',
+      scope: { mode: 'scoped', projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }] },
+    })
+    syncAll()
+
+    // 1. 远端 HostRemoteRpcHandler 放行合法 untrusted Bot 并写入 orchestrator.botId
+    const createdMetaDir = nasDir
+    const fakeTaskBridge = {
+      createTask: vi.fn(async () => ({ chatId: 'chat-remote-1', workspaceMode: 'worktree' })),
+    } as unknown as HostTaskBridge
+    const handler = new HostRemoteRpcHandler({
+      brokerRoot: createdMetaDir,
+      selfDeviceId: 'nas-box',
+      hostname: 'nas-box',
+      taskBridge: fakeTaskBridge,
+      confirmations: new TaskConfirmationStore(createdMetaDir),
+      ownerGuard: new HostOwnerGuard({ selfDeviceId: 'nas-box', hasActivePeer: () => true }),
+      listManagedProjects: () => ['/srv/infra'],
+      delegateLocalHost: async () => ({ ok: true, text: 'ok' }),
+      isAuthorizedBotCaller: input =>
+        verifyAuthorizedBotLateralCaller({
+          workspace: nasWs,
+          selfDeviceId: 'nas-box',
+          ...input,
+        }).allowed,
+    })
+
+    const created = (await handler.dispatch(
+      'hostAgent.remote.taskCreate',
+      {
+        projectPath: '/srv/infra',
+        title: 'Reload caddy',
+        prompt: 'reload caddy config',
+        callerBotId: 'bot:scn_proxy',
+        callerBotName: 'Proxy Ops',
+      },
+      { peer: { deviceId: 'ivo-wsl', role: 'untrusted' } },
+    )) as { chatId: string }
+    expect(created.chatId).toBe('chat-remote-1')
+
+    // 2. 重叠领地本机 inplace 锁冲突时，BotManager 附带占用方 Bot 名称
+    await writeChatMeta(nasDir, {
+      chatId: 'chat-holder',
+      engine: 'claude',
+      mode: 'default',
+      title: 'Backup NAS',
+      cwd: '/srv/infra',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      orchestrator: {
+        deviceId: 'nas-box',
+        hostId: 'bot:scn_nas',
+        botId: 'bot:scn_nas',
+        botName: 'NAS 管家',
+        boundAt: new Date().toISOString(),
+      },
+    } as never)
+
+    const conflictBridge = {
+      createTask: vi.fn(async () => {
+        throw new BrokerRequestError('CONFLICT', 'CONFLICT: INPLACE_LOCKED:chat-holder:Backup NAS')
+      }),
+    } as unknown as HostTaskBridge
+
+    const nasManager = new BotManager({
+      brokerRoot: nasDir,
+      selfDeviceId: 'nas-box',
+      hostname: 'nas-box',
+      registry: new WorkspaceBotRegistryService(nasWs),
+      getLocalTaskBridge: () => conflictBridge,
+      getPeerPool: () => null,
+    })
+
+    await expect(
+      nasManager.dispatchTask({
+        botId: 'bot:scn_nas',
+        targetDeviceId: 'nas-box',
+        projectPath: '/srv/infra',
+        title: 'Concurrent edit',
+        prompt: 'edit nginx',
+      }),
+    ).rejects.toThrow(/NAS 管家/)
+
+    // 3. wsl 宿主只列出托管在 ivo-wsl 上的 Bot（bot:scn_proxy + bot:host:ivo-wsl）
+    const wslManager = new BotManager({
+      brokerRoot: wslDir,
+      selfDeviceId: 'ivo-wsl',
+      hostname: 'ivo-wsl',
+      registry: new WorkspaceBotRegistryService(wslWs),
+      getLocalTaskBridge: () => null,
+      getPeerPool: () => null,
+    })
+    const wslBots = wslManager.listHostedBots().map(b => b.id)
+    expect(wslBots).toContain('bot:scn_proxy')
+    expect(wslBots).toContain('bot:host:ivo-wsl')
+    expect(wslBots).not.toContain('bot:scn_nas')
+  })
+})

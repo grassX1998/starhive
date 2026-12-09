@@ -345,6 +345,31 @@ export async function dispatchBrokerControlAction(
     sudoDispatcher?: SudoBridgeDispatcher | null
   },
 ): Promise<unknown> {
+  const isUntrustedNode = ctx.workspace !== null && !ctx.workspace.isTrusted
+
+  if (isUntrustedNode) {
+    const remoteTarget =
+      typeof params.targetNode === 'string' &&
+      params.targetNode.trim().length > 0 &&
+      params.targetNode.trim() !== ctx.deviceId
+    const forbiddenOnUntrusted =
+      action === 'web.enable' ||
+      action === 'web.open' ||
+      action === 'workspace.invite' ||
+      action === 'workspace.approve' ||
+      action === 'workspace.revoke' ||
+      action === 'workspace.exportMember' ||
+      action === 'sudo.exec' ||
+      action === 'sudo.audit' ||
+      action === 'sudo.nodes' ||
+      (action === 'sudo.status' && remoteTarget)
+    if (forbiddenOnUntrusted) {
+      throw new Error(
+        `UNAUTHORIZED: untrusted 节点禁止本地控制与跨机管理操作 (${action})，请通过 Root / Trusted 管理端操作`,
+      )
+    }
+  }
+
   if (action.startsWith('sudo.')) {
     const dispatcher = ctx.sudoDispatcher
     if (dispatcher === null || dispatcher === undefined) {

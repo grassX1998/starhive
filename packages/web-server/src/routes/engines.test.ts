@@ -342,7 +342,7 @@ describe('MeshWebServer engine management routes', () => {
     })
     expect(trustedEnsure.status).toBe(200)
 
-    // 11. Untrusted role is rejected with 403 on all write routes, while read routes still succeed
+    // 11. Untrusted role is rejected with 403 on all management Web UI / API routes (read and write)
     role = 'untrusted'
     for (const [method, path, body] of [
       ['PUT', '/api/devices/dev-linux/engines/policy', { policy: 'auto' }],
@@ -360,9 +360,9 @@ describe('MeshWebServer engine management routes', () => {
       expect(blocked.status, `${method} ${path} should return 403 for untrusted`).toBe(403)
     }
 
-    expect((await fetch(`${origin}/api/devices/dev-linux/engines`, { headers: { cookie } })).status).toBe(200)
-    expect((await fetch(`${origin}/api/agent-config/engines/check-updates`, { headers: { cookie } })).status).toBe(200)
-    expect((await fetch(`${origin}/api/agent-config/engines/auto-update`, { headers: { cookie } })).status).toBe(200)
+    expect((await fetch(`${origin}/api/devices/dev-linux/engines`, { headers: { cookie } })).status).toBe(403)
+    expect((await fetch(`${origin}/api/agent-config/engines/check-updates`, { headers: { cookie } })).status).toBe(403)
+    expect((await fetch(`${origin}/api/agent-config/engines/auto-update`, { headers: { cookie } })).status).toBe(403)
   })
 
   it('handles unknown engine/device, offline, unsupported feature/platform, invalid body and preserves probe-auth/login routes', async () => {

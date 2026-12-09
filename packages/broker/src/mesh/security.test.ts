@@ -167,15 +167,15 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
     for (const frame of blockedOps) {
       await expect(untrustedOnRoot.dispatch(frame)).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
     }
-    // Read-only discovery remains allowed
+    // Bare untrusted lateral RPCs without callerBotId are blocked on Root as well
     await expect(
       untrustedOnRoot.dispatch({ t: 'req', id: 'r1', op: 'projects.list', body: {} }),
-    ).resolves.toEqual({ projects: [] })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
     await expect(
       untrustedOnRoot.dispatch({ t: 'req', id: 'r2', op: 'node.webConfig.get', body: {} }),
-    ).resolves.toMatchObject({ config: { enabled: true } })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
 
-    // 2. On Untrusted worker node, remote untrusted peer is blocked from admin RPCs but allowed normal fs.read
+    // 2. On Untrusted worker node, remote untrusted peer is also blocked from bare lateral RPCs (including fs.read)
     const workerRuntime = makeDeviceRuntime({
       deviceId: workerWs.deviceId,
       home: homeDir,
@@ -204,13 +204,14 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
         body: { rev: 2, params: {} },
       }),
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
-    const readRes = (await untrustedOnWorker.dispatch({
-      t: 'req',
-      id: 'f1',
-      op: 'fs.read',
-      body: { path: join(homeDir, 'hello.txt') },
-    })) as { data: string }
-    expect(Buffer.from(readRes.data, 'base64').toString('utf8')).toBe('hello-world')
+    await expect(
+      untrustedOnWorker.dispatch({
+        t: 'req',
+        id: 'f1',
+        op: 'fs.read',
+        body: { path: join(homeDir, 'hello.txt') },
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
   })
 
   it('P0-1: blocks fs.* access (including symlink traversal) to broker state and starhive-net directories', async () => {

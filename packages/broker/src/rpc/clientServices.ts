@@ -42,6 +42,7 @@ import type { HostAgentManager, HostRemoteBridgeOptions } from '../hostAgent/man
 import { createBrokerHostAgentAndCron } from '../hostAgent/wireBroker.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import { verifyAuthorizedBotLateralCaller } from '../mesh/peerAuthz.js'
 import { createTaskRuntimePatchResolver } from './taskRuntimePatch.js'
 import {
   createMeshClusterTransport,
@@ -631,7 +632,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     ...(params.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: params.getWorkspaceAgentConfig } : {}),
     ...(params.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: params.onAgentConfigChanged } : {}),
     ...(params.hostname !== undefined ? { hostname: params.hostname } : {}),
-    ...(params.hostAgentRemote !== undefined ? { remote: params.hostAgentRemote } : {}),
+    ...(params.hostAgentRemote !== undefined ? { remote: { ...params.hostAgentRemote, isAuthorizedBotCaller: input => { const ws = params.getWorkspace?.() ?? null; return ws !== null && verifyAuthorizedBotLateralCaller({ workspace: ws, selfDeviceId: params.hostAgentRemote!.selfDeviceId, ...input }).allowed } } } : {}),
     ...(params.onFanoutHostAgentEvent !== undefined ? { onFanoutHostAgentEvent: params.onFanoutHostAgentEvent } : {}),
   })
   const hostAgent = hostBundle?.hostAgent ?? null

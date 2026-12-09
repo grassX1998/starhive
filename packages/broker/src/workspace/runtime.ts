@@ -2,9 +2,9 @@ import type { X509Certificate } from 'node:crypto'
 import { existsSync } from 'node:fs'
 
 import {
-  buildDeviceLoginSigningPayload,
-  toAnnouncedFeatures,
-  type AdminAuthVerifier,
+  STARHIVE_BOT_ID, WORKSPACE_BOTS_REGISTRY_KEY,
+  buildDeviceLoginSigningPayload, createGenesisStarhiveBot, toAnnouncedFeatures,
+  type AdminAuthVerifier, type BotRegistryRecord,
   type DeviceKind,
   type PeerDirectoryDocument,
   type PeerDirectoryEntry,
@@ -234,6 +234,8 @@ export class WorkspaceRuntime {
       ...(input.now !== undefined ? { now: input.now } : {}),
     })
     writeWorkspaceRootKey(input.root, rootKey.privKey)
+    const genesisBot = createGenesisStarhiveBot(identity.deviceId, input.now?.() ?? Date.now())
+    store.putConfig(WORKSPACE_BOTS_REGISTRY_KEY, { version: 1, bots: { [STARHIVE_BOT_ID]: genesisBot } } satisfies BotRegistryRecord)
     const runtime = new WorkspaceRuntime({
       root: input.root,
       store,
