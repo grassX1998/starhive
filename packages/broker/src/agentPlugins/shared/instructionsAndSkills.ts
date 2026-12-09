@@ -96,17 +96,31 @@ export function enabledSystemSkillsFor(
   return systemSkills.filter(skill => isBuiltinSkillEnabledInEffective(config, skill.id, engine))
 }
 
-/** 统一拼接已启用内置 Skills 的插件适配指令引导。 */
+/** 统一拼接已启用内置 Skills 的插件适配指令引导（默认跳过仅限 Task 会话的内置 Skill）。 */
 export function withSystemSkillInstructions(
   base: string,
   engine: ChatEngine,
   config?: Pick<EffectiveAgentConfig, 'builtinSkills'>,
   systemSkills: readonly SystemSkillDefinition[] = SYSTEM_SKILLS,
+  options?: { includeTaskScoped?: boolean },
 ): string {
-  const activeSkills =
+  const activeSkills = (
     config === undefined ? systemSkills : enabledSystemSkillsFor(config, engine, systemSkills)
+  ).filter(skill => options?.includeTaskScoped === true || skill.sessionScope !== 'task')
   const briefs = activeSkills.map(skill => renderSystemSkillBrief(skill, engine))
   return joinInstructions([base, ...briefs])
+}
+
+/** 渲染仅在 STARHIVE_TASK_MODE=1 会话条件注入的内置 Skill 引导（被配置停用时返回空串）。 */
+export function renderTaskScopedSkillBriefs(
+  engine: ChatEngine,
+  config: Pick<EffectiveAgentConfig, 'builtinSkills'> | null,
+  systemSkills: readonly SystemSkillDefinition[] = SYSTEM_SKILLS,
+): string {
+  const taskSkills = systemSkills.filter(skill => skill.sessionScope === 'task')
+  const active =
+    config === null ? taskSkills : enabledSystemSkillsFor(config, engine, taskSkills)
+  return joinInstructions(active.map(skill => renderSystemSkillBrief(skill, engine)))
 }
 
 /** 渲染某目录型插件的用户 Skills 与已启用内置 Skills，返回写入的内置 Skill 数量。 */

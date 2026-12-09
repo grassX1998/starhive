@@ -28,6 +28,7 @@ import {
   type SecretValueLookup,
 } from '../agentPlugins/index.js'
 
+export { renderTaskScopedSkillBriefs } from '../agentPlugins/shared/instructionsAndSkills.js'
 export { safeName, uniqueSafeNames } from '../shared/naming.js'
 export {
   buildAcpMcpServers,

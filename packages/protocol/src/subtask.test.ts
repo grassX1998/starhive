@@ -203,10 +203,11 @@ describe('subtasks.v1 protocol', () => {
   it('registers starhive-cross-task in SYSTEM_SKILLS', () => {
     const skill = SYSTEM_SKILLS.find(item => item.id === STARHIVE_CROSS_TASK_SKILL_ID)
     expect(skill).toBeDefined()
+    expect(skill!.body).toContain('stop_subtask')
+    expect(skill!.body).toContain('archive_subtask')
     expect(renderSystemSkillBrief(skill!, 'claude')).toContain('starhive-cross-task')
     expect(renderSystemSkillBrief(skill!, 'agy')).toContain('starhive-tasks')
-    expect(renderSystemSkillBrief(skill!, 'agy')).toContain('stop_subtask')
-    expect(renderSystemSkillBrief(skill!, 'agy')).toContain('archive_subtask')
+    expect(renderSystemSkillBrief(skill!, 'agy')).toContain('$STARHIVE_SUBTASK_PARENT')
   })
 
   it('registers subtask.archive in brokerOps and SUBTASK_NODE_OPS', async () => {

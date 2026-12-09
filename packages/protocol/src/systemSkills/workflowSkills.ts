@@ -42,17 +42,11 @@ OpenCode、Codex，以及未处于原生 Plan 模式的对话，在需要定方�
   renderBrief(plugin: AgentPluginDescriptor): string {
     const adapter = plugin.builtinSkillAdapter
     if (adapter.nativePlanHint !== undefined) {
-      return `## Starhive Plan 规范（内置 \`starhive-plan\`）\n需要制定方案或拆解多步骤执行计划时：${adapter.nativePlanHint}`
+      return `## Starhive Plan（内置 skill：\`starhive-plan\`）\n定方案/拆步骤时：${adapter.nativePlanHint}`
     }
-    const header = adapter.referenceSkillFile
-      ? '## Starhive Plan 规范（内置 skill：`starhive-plan`）'
-      : '## Starhive Plan 规范（内置 `starhive-plan`）'
-    const lead = adapter.referenceSkillFile
-      ? '需要制定方案、设计文档或拆解多步骤执行计划时，按内置 skill `starhive-plan` 执行：'
-      : '需要制定方案、设计文档或拆解多步骤执行计划时：'
     return (
-      `${header}\n${lead}` +
-      '如当前模式有原生计划目录则沿用原生位置，否则写入当前会话专属目录 `$STARHIVE_PLAN_DIR`（方案写 `$STARHIVE_PLAN_FILE`，执行进度 checklist 写 `$STARHIVE_TASKS_FILE`，使用 `- [ ]` / `- [/]` / `- [x]` 并随每一步推进实时更新），勿在业务仓库遗留临时计划文件。'
+      '## Starhive Plan（内置 skill：`starhive-plan`）\n' +
+      '定方案/拆步骤时沿用原生计划目录，否则写 `$STARHIVE_PLAN_DIR`（方案 `$STARHIVE_PLAN_FILE`，进度 `$STARHIVE_TASKS_FILE` 用 `- [ ]`/`- [/]`/`- [x]`），勿在仓库遗留临时计划文件；详见 `starhive-plan`。'
     )
   },
 }
@@ -100,17 +94,10 @@ export const STARHIVE_CROSS_TASK_SKILL: SystemSkillDefinition = {
 - **工作区载体与归档门禁**：Git 仓库使用独立 \`worktree\`；非 Git 目录支持 \`inplace\`（写租约，回收严禁删项目目录）或 \`copy\`（受控副本，需回写 \`applyCopy\` 后才允许 \`force: false\` 归档）。
 - **结构化决策卡**：需要用户拍板方案分支、破坏性变更或交付策略时，优先调用引擎原生问题卡（总字节 \`<= 8 KiB\`），让待决项进入 Host Agent 待决策队列一键提交。
 `,
-  renderBrief(plugin: AgentPluginDescriptor): string {
-    const refSkill = plugin.builtinSkillAdapter.referenceSkillFile
-    if (refSkill) {
-      return (
-        '## Starhive 跨项目 Subtask 规范（内置 skill：`starhive-cross-task`）\n' +
-        '当任务需要修改当前仓库以外的其他 Starhive 托管项目时，不要直接越界改其他目录，按内置 skill `starhive-cross-task` 调用 `starhive-tasks` MCP（`list_projects` / `create_subtask` / `list_subtasks` / `get_subtask_detail` / `send_to_subtask` / `stop_subtask` / `archive_subtask`）在目标项目创建、纠偏、停止与归档只读 Subtask；若当前环境存在 `$STARHIVE_SUBTASK_PARENT`，禁止再创建 Subtask，遇歧义直接输出给父任务裁决。'
-      )
-    }
+  renderBrief(): string {
     return (
-      '## Starhive 跨项目 Subtask 规范（内置 `starhive-cross-task`）\n' +
-      '当改动涉及其他 Starhive 托管项目时，勿直接越界修改目标仓库，请使用内置 `starhive-tasks` MCP 的 `list_projects`、`create_subtask`、`list_subtasks`、`get_subtask_detail`、`send_to_subtask`、`stop_subtask`、`archive_subtask` 在目标项目创建、跟踪、运行中纠偏、停止与归档严格只读 Subtask；若处于 Subtask 上下文（存在 `$STARHIVE_SUBTASK_PARENT`），禁止再创建下级 Subtask，遇需求歧义直接写入结论交由父任务裁决。'
+      '## Starhive 跨项目 Subtask（内置 skill：`starhive-cross-task`）\n' +
+      '涉及修改其他托管项目时勿越界编辑，按 `starhive-cross-task` 走 `starhive-tasks` MCP 编排；存在 `$STARHIVE_SUBTASK_PARENT` 时禁递归创建，遇歧义直接输出给父任务裁决。'
     )
   },
 }
@@ -120,6 +107,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL_ID = 'starhive-task-delivery'
 export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
   id: STARHIVE_TASK_DELIVERY_SKILL_ID,
   name: STARHIVE_TASK_DELIVERY_SKILL_ID,
+  sessionScope: 'task',
   description:
     '在 Starhive 并行 Task（独立 Worktree 分支）接近收尾时使用；规范收尾确认提问、提交与创建 PR/MR、开启自动合并，以及 CI 失败与代码冲突的自动闭环修复。',
   body: `# starhive-task-delivery — Task 交付与 CI/冲突闭环规范
@@ -166,15 +154,9 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
     const adapter = plugin.builtinSkillAdapter
     const questionTool =
       adapter.questionToolName !== undefined ? `\`${adapter.questionToolName}\`` : '原生问题卡'
-    if (adapter.referenceSkillFile) {
-      return (
-        '## Starhive Task 交付与 CI 规范（内置 skill：`starhive-task-delivery`）\n' +
-        `仅当环境变量 \`STARHIVE_TASK_MODE=1\` 且 \`STARHIVE_TASK_DELIVERY_PROMPT=1\`（配置了远端的独立 Worktree Task）时生效：当任务完成本地验证、存在未交付改动且尚无 PR 时，在收尾前调用${questionTool}用 2 题精简确认是否提交创建 PR 以及是否开启自动合并/CI 与冲突自动修复；确认后本地 commit 并通过 \`starhive-task push\` 与 \`starhive-task pr create\` 交付（勿在 shell 轮询等 CI）。若 \`STARHIVE_TASK_DELIVERY_MODE=local-merge\`（纯本地无远端 Git）或 \`none\`（非 Git 目录），切勿执行 push 或建 PR，只需完成本地验证并汇报变更摘要。收到 \`[Starhive 自动托管\` 触发的 CI 修复或解冲突指令时，完成修复并验证后 \`starhive-task push\` 即可；遇高风险模糊冲突先 \`starhive-task pause\` 再提问。`
-      )
-    }
     return (
-      '## Starhive Task 交付与 CI 规范（内置 `starhive-task-delivery`）\n' +
-      `仅当 \`STARHIVE_TASK_MODE=1\` 且 \`STARHIVE_TASK_DELIVERY_PROMPT=1\` 时生效：Task 改动与本地验证收尾且尚无 PR 时，主动调用 ${questionTool} 用 2 题确认是否提交创建 PR、是否开启自动合并及 CI/冲突自动处理；确认后本地 commit 并调用 \`starhive-task push\` / \`starhive-task pr create\` 完成交付，汇报 PR 链接后立即结束本轮（勿 \`sleep\` 等 CI）。若 \`STARHIVE_TASK_DELIVERY_MODE=local-merge\` 或 \`none\`，切勿 push 或创建 PR，仅汇报本地验证与变更摘要。收到 \`[Starhive 自动托管\` 自动修复 CI 或解冲突任务时，最小修改并验证后 \`starhive-task push\`；遇高风险业务冲突先 \`starhive-task pause\` 再调用 ${questionTool} 确认。`
+      '## Starhive Task 交付（内置 skill：`starhive-task-delivery`）\n' +
+      `验证收尾且尚无 PR（\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）时，用${questionTool}以 2 题确认提交/PR 与托管策略，确认后 commit + \`starhive-task push\` / \`pr create\`（禁轮询等 CI；\`local-merge\`/\`none\` 禁 push 建 PR）；收到 \`[Starhive 自动托管\` 时修复验证后 \`starhive-task push\`，高风险冲突先 \`starhive-task pause\`。详见 \`starhive-task-delivery\`。`
     )
   },
 }

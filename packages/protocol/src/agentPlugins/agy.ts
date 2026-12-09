@@ -86,7 +86,7 @@ export const AGY_AGENT_PLUGIN: SystemAgentPluginDescriptor<'agy'> = {
   },
   builtinSkillAdapter: {
     nativePlanHint:
-      '优先将方案文档（如 `implementation_plan.md`）与任务清单（`task.md`，使用 `- [ ]` / `- [/]` / `- [x]`）写入当前会话的原生 artifact 目录（`brain/<conversation-id>/`），或在执行每一步前后持续调用 `update_steps` 更新状态，Starhive 会实时读取并在「PLAN / 计划进度」面板展示计划文档与当前执行步骤；若需写入共享目录可使用 `$STARHIVE_PLAN_DIR`。',
+      '优先写入原生 artifact 目录（`brain/<conversation-id>/`）或持续调用 `update_steps`；共享目录用 `$STARHIVE_PLAN_DIR`。',
     questionToolName: 'ask_question',
     referenceSkillFile: true,
   },
