@@ -85,16 +85,57 @@ export async function agyCredMtimeMs(home: string): Promise<number> {
   return latest
 }
 
-export async function createBrowserShim(): Promise<{ shimDir: string; urlFile: string }> {
+export interface BrowserShimOptions {
+  /** 运行平台；默认 process.platform（测试可注入）。 */
+  platform?: NodeJS.Platform
+  /** Windows shim 调用的 Node 可执行路径；默认 process.execPath。 */
+  nodeExecPath?: string
+}
+
+export interface BrowserShimResult {
+  shimDir: string
+  urlFile: string
+  /** 注入到子进程 BROWSER 环境变量的可执行脚本路径。 */
+  browserBin: string
+}
+
+const WIN_SHIM_NAMES = ['browser-shim.cmd', 'xdg-open.cmd', 'open.cmd'] as const
+const POSIX_SHIM_NAMES = ['xdg-open', 'open', 'sensible-browser', 'x-www-browser'] as const
+
+export async function createBrowserShim(
+  options: BrowserShimOptions = {},
+): Promise<BrowserShimResult> {
+  const platform = options.platform ?? process.platform
   const shimDir = await mkdtemp(join(tmpdir(), 'starhive-login-'))
   const urlFile = join(shimDir, 'browser-url.txt')
+  if (platform === 'win32') {
+    const nodeExec = (options.nodeExecPath ?? process.execPath).replace(/"/g, '""')
+    const helperPath = join(shimDir, 'browser-shim.cjs')
+    const helperCode = [
+      "'use strict'",
+      "const fs = require('node:fs')",
+      `const urlFile = ${JSON.stringify(urlFile)}`,
+      'const args = process.argv.slice(2)',
+      'const candidate = args.find(arg => /^https?:\\/\\//i.test(arg)) ?? args[0]',
+      'if (candidate) fs.appendFileSync(urlFile, `${candidate}\\n`, "utf8")',
+      '',
+    ].join('\n')
+    await writeFile(helperPath, helperCode, 'utf8')
+    const safeHelper = helperPath.replace(/"/g, '""')
+    const cmdScript = `@echo off\r\n"${nodeExec}" "${safeHelper}" %*\r\nexit /b 0\r\n`
+    for (const name of WIN_SHIM_NAMES) {
+      await writeFile(join(shimDir, name), cmdScript, 'utf8')
+    }
+    return { shimDir, urlFile, browserBin: join(shimDir, 'browser-shim.cmd') }
+  }
+
   const script = `#!/bin/sh\nprintf '%s\\n' "$1" >> "${urlFile}"\nexit 0\n`
-  for (const name of ['xdg-open', 'open', 'sensible-browser', 'x-www-browser']) {
+  for (const name of POSIX_SHIM_NAMES) {
     const target = join(shimDir, name)
     await writeFile(target, script, { mode: 0o755 })
     await chmod(target, 0o755)
   }
-  return { shimDir, urlFile }
+  return { shimDir, urlFile, browserBin: join(shimDir, 'xdg-open') }
 }
 
 export async function readLastShimUrl(urlFile: string): Promise<string | undefined> {

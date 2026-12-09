@@ -65,6 +65,8 @@ export interface SystemEngineProbeOptions {
   /** 探测用环境；默认 process.env（SHELL/HOME/PATH 取自这里）。 */
   env?: NodeJS.ProcessEnv
   exec?: SystemExec
+  /** 运行平台；默认 process.platform（测试可注入）。 */
+  platform?: NodeJS.Platform
   /** 单条命令超时，默认 5 s。 */
   timeoutMs?: number
   /** 系统引擎自更新命令超时，默认 5 分钟。 */
@@ -140,11 +142,14 @@ export const defaultSystemExec: SystemExec = (file, args, options) =>
       resolve(result)
     }
     let child: ReturnType<typeof spawn>
+    const isWin = process.platform === 'win32'
     try {
       child = spawn(file, [...args], {
         env: options.env,
         stdio: captureStderr ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'ignore'],
-        detached: true,
+        ...(isWin
+          ? { windowsHide: true, ...(/\.(cmd|bat)$/i.test(file) ? { shell: true } : {}) }
+          : { detached: true }),
       })
     } catch (error) {
       resolve({ code: null, stdout: '', error: (error as Error).message })
@@ -152,7 +157,11 @@ export const defaultSystemExec: SystemExec = (file, args, options) =>
     }
     const killGroup = (): void => {
       try {
-        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL')
+        if (isWin) {
+          child.kill()
+        } else if (child.pid !== undefined) {
+          process.kill(-child.pid, 'SIGKILL')
+        }
       } catch {
         // 已经退出。
       }
@@ -219,50 +228,76 @@ function parseShellEnv(block: string): CapturedShellEnv {
 }
 
 /** 合并两段 PATH，去重并保留前者优先级。 */
-function mergePath(primary?: string, fallback?: string): string | undefined {
+function mergePath(primary?: string, fallback?: string, sep = delimiter): string | undefined {
   const parts: string[] = []
   const seen = new Set<string>()
   for (const raw of [primary, fallback]) {
     if (raw === undefined || raw.length === 0) continue
-    for (const seg of raw.split(delimiter)) {
+    for (const seg of raw.split(sep)) {
       if (seg.length === 0 || seen.has(seg)) continue
       seen.add(seg)
       parts.push(seg)
     }
   }
-  return parts.length > 0 ? parts.join(delimiter) : undefined
+  return parts.length > 0 ? parts.join(sep) : undefined
 }
 
-/**
- * 若可执行文件真实路径位于 `<prefix>/lib/node_modules/...`（如 `~/.local/lib/node_modules/@openai/codex/...`
- * 或 `~/.nvm/versions/node/v22/lib/node_modules/...`），推断其所属 npm 全局前缀。
- */
+const WIN_ABS_PATH_RE = /^(?:[A-Za-z]:[\\/]|\\\\)/
+const WIN_EXEC_EXT_RE = /\.(?:exe|cmd|bat|com)$/i
+
+function pickWindowsWhereCandidate(stdout: string): string | undefined {
+  const lines = stdout
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => WIN_ABS_PATH_RE.test(line))
+  return lines.find(line => WIN_EXEC_EXT_RE.test(line)) ?? lines[0]
+}
+
+function parseWindowsPathext(raw: string | undefined): string[] {
+  const exts = (raw ?? '.COM;.EXE;.BAT;.CMD')
+    .split(';')
+    .map(ext => ext.trim())
+    .filter(ext => ext.length > 0)
+    .map(ext => (ext.startsWith('.') ? ext : `.${ext}`))
+  return exts.length > 0 ? exts : ['.COM', '.EXE', '.BAT', '.CMD']
+}
+
+/** 推断 npm 全局前缀（如 `~/.local/lib/node_modules/...`）。 */
 export function inferNpmPrefixFromBinPath(resolvedPath: string): string | undefined {
-  const match = /^(.+?)\/lib\/node_modules\/.+$/.exec(resolvedPath)
-  const prefix = match?.[1]
-  if (prefix === undefined || prefix.length === 0) return undefined
-  return prefix
+  const prefix = /^(.+?)\/lib\/node_modules\/.+$/.exec(resolvedPath)?.[1]
+  return prefix !== undefined && prefix.length > 0 ? prefix : undefined
 }
 
-async function isExecutableFile(filePath: string): Promise<boolean> {
+async function isExecutableFile(filePath: string, isWin = process.platform === 'win32'): Promise<boolean> {
   try {
     const info = await stat(filePath)
     if (!info.isFile()) return false
-    await access(filePath, fsConstants.X_OK)
+    await access(filePath, isWin ? fsConstants.F_OK : fsConstants.X_OK)
     return true
   } catch {
     return false
   }
 }
 
-async function findExecutableInPath(name: string, pathValue: string | undefined): Promise<string | undefined> {
+async function findExecutableInPath(
+  name: string,
+  pathValue: string | undefined,
+  isWin = process.platform === 'win32',
+  pathext?: string,
+): Promise<string | undefined> {
   if (pathValue === undefined || pathValue.length === 0) return undefined
+  const sep = isWin ? ';' : delimiter
   const seen = new Set<string>()
-  for (const dir of pathValue.split(delimiter)) {
+  const suffixes = isWin
+    ? [...new Set([...parseWindowsPathext(pathext), ...parseWindowsPathext(pathext).map(e => e.toLowerCase()), ''])]
+    : ['']
+  for (const dir of pathValue.split(sep)) {
     if (dir.length === 0 || seen.has(dir)) continue
     seen.add(dir)
-    const candidate = join(dir, name)
-    if (await isExecutableFile(candidate)) return candidate
+    for (const suffix of suffixes) {
+      const candidate = join(dir, `${name}${suffix}`)
+      if (await isExecutableFile(candidate, isWin)) return candidate
+    }
   }
   return undefined
 }
@@ -333,6 +368,8 @@ function formatUpdateError(engine: EngineName, res: SystemExecResult, readonlyDi
 export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}): SystemEngineProbe {
   const env = options.env ?? process.env
   const exec = options.exec ?? defaultSystemExec
+  const isWin = (options.platform ?? process.platform) === 'win32'
+  const pathSep = isWin ? ';' : delimiter
   const timeoutMs = options.timeoutMs ?? SYSTEM_PROBE_TIMEOUT_MS
   const updateTimeoutMs = options.updateTimeoutMs ?? SYSTEM_UPDATE_TIMEOUT_MS
   const intervalMs = options.intervalMs ?? SYSTEM_PROBE_INTERVAL_MS
@@ -355,21 +392,32 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
 
   async function resolveBinary(engine: EngineName): Promise<SystemProbeResult> {
     const name = binaryNameFor(engine)
-    const shell = loginShell(env)
-    const located = await exec(shell, ['-lc', sentinelScript(`command -v ${name}`)], { env, timeoutMs })
-    if (located.error !== undefined) {
-      return { status: { status: 'missing', error: `登录 shell 探测 ${name} 失败：${located.error}` } }
-    }
-    const block = betweenSentinels(located.stdout)
-    let binPath = block
-      ?.split('\n')
-      .map(line => line.trim())
-      .find(line => line.startsWith('/'))
+    let binPath: string | undefined
     let resolvedShellEnv: CapturedShellEnv | undefined
-    if (binPath === undefined) {
-      // macOS ~/.zshrc 与 Ubuntu ~/.bashrc 中的 PATH 不会在非交互 -lc 中生效，回退到缓存的交互登录 shell PATH。
-      resolvedShellEnv = await capturedShellEnv()
-      binPath = await findExecutableInPath(name, resolvedShellEnv.path)
+    if (isWin) {
+      const located = await exec('where.exe', [name], { env, timeoutMs })
+      if (located.error === undefined && located.code === 0) {
+        binPath = pickWindowsWhereCandidate(located.stdout)
+      }
+      if (binPath === undefined) {
+        binPath = await findExecutableInPath(name, env.PATH ?? env.Path, true, env.PATHEXT ?? env.Pathext)
+      }
+    } else {
+      const shell = loginShell(env)
+      const located = await exec(shell, ['-lc', sentinelScript(`command -v ${name}`)], { env, timeoutMs })
+      if (located.error !== undefined) {
+        return { status: { status: 'missing', error: `登录 shell 探测 ${name} 失败：${located.error}` } }
+      }
+      const block = betweenSentinels(located.stdout)
+      binPath = block
+        ?.split('\n')
+        .map(line => line.trim())
+        .find(line => line.startsWith('/'))
+      if (binPath === undefined) {
+        // macOS ~/.zshrc 与 Ubuntu ~/.bashrc 中的 PATH 不会在非交互 -lc 中生效，回退到缓存的交互登录 shell PATH。
+        resolvedShellEnv = await capturedShellEnv()
+        binPath = await findExecutableInPath(name, resolvedShellEnv.path, false)
+      }
     }
     if (binPath === undefined) return { status: { status: 'missing' } }
 
@@ -379,17 +427,18 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
       return { ...(version !== undefined ? { version } : {}), result: reported }
     }
 
+    const basePath = env.PATH ?? env.Path
     const baseVersionEnv: NodeJS.ProcessEnv =
       resolvedShellEnv?.path !== undefined
-        ? { ...env, PATH: mergePath(dirname(binPath), mergePath(resolvedShellEnv.path, env.PATH)) }
+        ? { ...env, PATH: mergePath(dirname(binPath), mergePath(resolvedShellEnv.path, basePath, pathSep), pathSep) }
         : env
     let attempt = await runVersion(baseVersionEnv)
-    if (attempt.version === undefined && resolvedShellEnv === undefined) {
+    if (!isWin && attempt.version === undefined && resolvedShellEnv === undefined) {
       // systemd / LaunchDaemon 默认 PATH 可能缺少 node（如 Homebrew / nvm），补齐交互登录 shell PATH 重试一次。
       resolvedShellEnv = await capturedShellEnv()
       if (resolvedShellEnv.path !== undefined) {
-        const enrichedPath = mergePath(dirname(binPath), mergePath(resolvedShellEnv.path, env.PATH))
-        if (enrichedPath !== env.PATH) {
+        const enrichedPath = mergePath(dirname(binPath), mergePath(resolvedShellEnv.path, basePath, pathSep), pathSep)
+        if (enrichedPath !== basePath) {
           attempt = await runVersion({ ...env, PATH: enrichedPath })
         }
       }
@@ -533,6 +582,20 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
   }
 
   async function captureShellEnv(): Promise<CapturedShellEnv> {
+    if (isWin) {
+      const proxy: Record<string, string> = {}
+      for (const name of PROXY_ENV_NAMES) {
+        const value = env[name]
+        if (value !== undefined && value.length > 0) proxy[name] = value
+      }
+      const pathValue = env.PATH ?? env.Path
+      const npmConfigPrefix = env.npm_config_prefix ?? env.NPM_CONFIG_PREFIX
+      return {
+        proxy,
+        ...(pathValue !== undefined && pathValue.length > 0 ? { path: pathValue } : {}),
+        ...(npmConfigPrefix !== undefined && npmConfigPrefix.length > 0 ? { npmConfigPrefix } : {}),
+      }
+    }
     const shell = loginShell(env)
     const captured = await exec(shell, ['-lic', sentinelScript('env -0')], { env, timeoutMs })
     if (captured.error !== undefined) {

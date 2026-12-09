@@ -1,9 +1,9 @@
 import {
   DEFAULT_ENGINE_INSTALL_POLICY,
-  ENGINE_LOCK,
   ENGINE_NAMES,
   engineInstallPolicySchema,
   engineStatusOf,
+  getEngineLockEntry,
   isEnginePlatform,
   isManagedEngine,
   isSystemEngine,
@@ -129,10 +129,11 @@ export class ZeroHubEngineOrchestrator {
   private targetLockFor(
     engine: EngineName,
     platform: EnginePlatform,
-  ): { lock: EngineLockEntry; custom: boolean } {
+  ): { lock: EngineLockEntry; custom: boolean } | undefined {
     const customEntry = this.currentEngineVersions()?.[engine]?.entries[platform]
     if (customEntry !== undefined) return { lock: customEntry, custom: true }
-    return { lock: ENGINE_LOCK[engine][platform], custom: false }
+    const builtin = getEngineLockEntry(engine, platform)
+    return builtin !== undefined ? { lock: builtin, custom: false } : undefined
   }
 
   getDevicePolicy(deviceId: string): EngineInstallPolicy {
@@ -201,7 +202,8 @@ export class ZeroHubEngineOrchestrator {
       )
     }
     const platform = normalizePlatform(summary.os, summary.arch)
-    if (!isEnginePlatform(platform)) {
+    const target = isEnginePlatform(platform) ? this.targetLockFor(engine, platform) : undefined
+    if (target === undefined) {
       return Promise.reject(
         new BrokerRequestError(
           'BAD_REQUEST',
@@ -209,7 +211,7 @@ export class ZeroHubEngineOrchestrator {
         ),
       )
     }
-    const { lock, custom } = this.targetLockFor(engine, platform)
+    const { lock, custom } = target
     if (custom && !this.router.hasFeature(deviceId, 'agentConfig.v3')) {
       return Promise.reject(
         new BrokerRequestError(
@@ -348,7 +350,8 @@ export class ZeroHubEngineOrchestrator {
         continue
       }
       const platform = normalizePlatform(summary.os, summary.arch)
-      if (!isEnginePlatform(platform)) {
+      const target = isEnginePlatform(platform) ? this.targetLockFor(engine, platform) : undefined
+      if (target === undefined) {
         tasks.push(
           Promise.resolve({
             deviceId,
@@ -359,7 +362,7 @@ export class ZeroHubEngineOrchestrator {
         )
         continue
       }
-      const { lock } = this.targetLockFor(engine, platform)
+      const { lock } = target
       const status = engineStatusOf(summary.engines ?? missingEngines(), engine)
       if (status?.status === 'ready' && status.activeVersion === lock.version) {
         tasks.push(
@@ -416,7 +419,9 @@ export class ZeroHubEngineOrchestrator {
       for (const engine of enginesFilter) {
         if (isSystemEngine(engine) && !this.router.hasEnginesV2(deviceId)) continue
         if (!this.isEngineEnabledForDevice(deviceId, engine)) continue
-        const { lock, custom } = this.targetLockFor(engine, platform)
+        const target = this.targetLockFor(engine, platform)
+        if (target === undefined) continue
+        const { lock, custom } = target
         if (custom && !this.router.hasFeature(deviceId, 'agentConfig.v3')) continue
         const status = engineStatusOf(engines, engine)
         if (status?.activeVersion === lock.version || status?.targetVersion === lock.version) {
@@ -448,7 +453,9 @@ export class ZeroHubEngineOrchestrator {
     for (const engine of ENGINE_NAMES) {
       if (isSystemEngine(engine) && !this.router.hasEnginesV2(deviceId)) continue
       if (!this.isEngineEnabledForDevice(deviceId, engine)) continue
-      const { lock, custom } = this.targetLockFor(engine, platform)
+      const target = this.targetLockFor(engine, platform)
+      if (target === undefined) continue
+      const { lock, custom } = target
       if (custom && !this.router.hasFeature(deviceId, 'agentConfig.v3')) continue
       const status = engineStatusOf(engines, engine)
       if (status?.status === 'installing' || status?.status === 'failed') continue

@@ -255,14 +255,19 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
     await orch.setDevicePolicy('dev-policy-off', 'off')
 
     const bulk = await orch.updateSystemAllOnline('agy')
-    expect(bulk.dispatched).toEqual(['dev-ok'])
+    expect(bulk.dispatched).toEqual(['dev-ok', 'dev-win'])
     const byId = new Map(bulk.results.map(item => [item.deviceId, item]))
     expect(byId.get('dev-ok')?.status).toBe('accepted')
     expect(byId.get('dev-off')?.status).toBe('skipped')
     expect(byId.get('dev-policy-off')?.status).toBe('skipped')
-    expect(byId.get('dev-win')?.status).toBe('skipped')
+    expect(byId.get('dev-win')?.status).toBe('accepted')
     expect(byId.get('dev-aligned')?.status).toBe('skipped')
     expect(byId.get('dev-fail')).toMatchObject({ status: 'failed', reason: 'disk full' })
+
+    // claude 尚未配置 win32-x64 锁表时仍跳过 Windows 节点
+    const claudeBulk = await orch.updateSystemAllOnline('claude')
+    const claudeById = new Map(claudeBulk.results.map(item => [item.deviceId, item]))
+    expect(claudeById.get('dev-win')?.status).toBe('skipped')
 
     // Untrusted workspace cannot write
     const untrustedWs = createWorkspace('untrusted')

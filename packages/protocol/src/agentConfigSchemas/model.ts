@@ -136,7 +136,7 @@ export const engineAuthMapSchema = z
 
 export type EngineAuthMap = z.infer<typeof engineAuthMapSchema>
 
-/** agentConfig.v3：动态引擎版本锁定清单（按三平台存储 npm 校验条目）。 */
+/** agentConfig.v3：动态引擎版本锁定清单（按平台存储官方校验条目）。 */
 export const engineVersionTargetSchema = z
   .object({
     version: z.string().min(1).max(64),
@@ -145,6 +145,7 @@ export const engineVersionTargetSchema = z
         'linux-x64': engineLockEntrySchema.optional(),
         'darwin-arm64': engineLockEntrySchema.optional(),
         'darwin-x64': engineLockEntrySchema.optional(),
+        'win32-x64': engineLockEntrySchema.optional(),
       })
       .strict(),
   })

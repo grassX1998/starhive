@@ -210,11 +210,12 @@ export function createEngineRegistry(options: EngineRegistryOptions = {}): Engin
     if (npmPackages === undefined) {
       throw new Error(`${engine} does not have npm package configuration`)
     }
-    const entries = {} as Record<EnginePlatform, EngineLockEntry>
+    const entries: Partial<Record<EnginePlatform, EngineLockEntry>> = {}
     const docCache = new Map<string, NpmRegistryDoc>()
 
     for (const platform of ENGINE_PLATFORMS) {
       const spec = npmPackages[platform]
+      if (spec === undefined) continue
       let doc = docCache.get(spec.pkg)
       if (doc === undefined) {
         doc = await fetchRegistryDoc(spec.pkg)
@@ -258,9 +259,12 @@ export function createEngineRegistry(options: EngineRegistryOptions = {}): Engin
       throw new Error(`${engine} does not have an official manifest source`)
     }
     const manifestBase = manifest.baseUrl.replace(/\/+$/, '')
+    const manifestPlatforms = ENGINE_PLATFORMS.flatMap(platform => {
+      const spec = manifest.platforms[platform]
+      return spec !== undefined ? [{ platform, spec }] : []
+    })
     const docs = await Promise.all(
-      ENGINE_PLATFORMS.map(async platform => {
-        const spec = manifest.platforms[platform]
+      manifestPlatforms.map(async ({ platform, spec }) => {
         const doc = await fetchManifestDoc(`${manifestBase}${spec.path}`)
         return { platform, spec, doc }
       }),
@@ -278,13 +282,15 @@ export function createEngineRegistry(options: EngineRegistryOptions = {}): Engin
 
     if (trimmed !== latestManifestVersion) {
       if (trimmed === ENGINE_LOCK[engine]['linux-x64'].version) {
+        const builtinEntries: Partial<Record<EnginePlatform, EngineLockEntry>> = {}
+        const builtinTable: Partial<Record<EnginePlatform, EngineLockEntry>> = ENGINE_LOCK[engine]
+        for (const platform of ENGINE_PLATFORMS) {
+          const entry = builtinTable[platform]
+          if (entry !== undefined) builtinEntries[platform] = entry
+        }
         return {
           version: trimmed,
-          entries: {
-            'linux-x64': ENGINE_LOCK[engine]['linux-x64'],
-            'darwin-arm64': ENGINE_LOCK[engine]['darwin-arm64'],
-            'darwin-x64': ENGINE_LOCK[engine]['darwin-x64'],
-          },
+          entries: builtinEntries,
         }
       }
       throw new Error(
@@ -292,7 +298,7 @@ export function createEngineRegistry(options: EngineRegistryOptions = {}): Engin
       )
     }
 
-    const entries = {} as Record<EnginePlatform, EngineLockEntry>
+    const entries: Partial<Record<EnginePlatform, EngineLockEntry>> = {}
     for (const { platform, spec, doc } of docs) {
       const docVersion =
         typeof doc.version === 'string' ? normalizeVersionString(doc.version) : ''

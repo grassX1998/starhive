@@ -8,6 +8,7 @@ import {
   ENGINE_NAMES,
   ENGINE_PLATFORMS,
   engineStatusOf,
+  getEngineLockEntry,
   isAllowedEngineTarballUrl,
   isManagedEngine,
   isSystemEngine,
@@ -25,7 +26,7 @@ import {
   type EnginePlatform,
 } from './index.js'
 
-const expectedBins: Record<string, Record<EnginePlatform, string>> = {
+const expectedBins: Record<string, Partial<Record<EnginePlatform, string>>> = {
   claude: {
     'linux-x64': 'package/claude',
     'darwin-arm64': 'package/claude',
@@ -45,20 +46,24 @@ const expectedBins: Record<string, Record<EnginePlatform, string>> = {
     'linux-x64': 'antigravity',
     'darwin-arm64': 'antigravity',
     'darwin-x64': 'antigravity',
+    'win32-x64': 'antigravity.exe',
   },
 }
 
 describe('ENGINE_LOCK（随签名 broker 制品发布）', () => {
-  it('覆盖全部四个引擎 × 三个平台（claude / codex / opencode / agy）', () => {
+  it('覆盖全部四个引擎 × 对应平台（agy 含 win32-x64）', () => {
     expect(ENGINE_NAMES).toEqual(['agy', 'claude', 'codex', 'opencode'])
     expect(DEFAULT_ENGINE).toBe('agy')
     expect(MANAGED_ENGINES).toEqual(['claude', 'codex', 'opencode'])
     expect(SYSTEM_ENGINES).toEqual(['agy'])
-    expect(ENGINE_PLATFORMS).toEqual(['linux-x64', 'darwin-arm64', 'darwin-x64'])
+    expect(ENGINE_PLATFORMS).toEqual(['linux-x64', 'darwin-arm64', 'darwin-x64', 'win32-x64'])
     expect(Object.keys(ENGINE_LOCK)).toEqual([...ENGINE_NAMES])
-    for (const engine of ENGINE_NAMES) {
-      expect(Object.keys(ENGINE_LOCK[engine])).toEqual([...ENGINE_PLATFORMS])
+    expect(Object.keys(ENGINE_LOCK.agy)).toEqual([...ENGINE_PLATFORMS])
+    for (const engine of MANAGED_ENGINES) {
+      expect(Object.keys(ENGINE_LOCK[engine])).toEqual(['linux-x64', 'darwin-arm64', 'darwin-x64'])
+      expect(getEngineLockEntry(engine, 'win32-x64')).toBeUndefined()
     }
+    expect(getEngineLockEntry('agy', 'win32-x64')).toEqual(ENGINE_LOCK.agy['win32-x64'])
   })
 
   it('托管/系统引擎判定与 schema', () => {
@@ -70,18 +75,21 @@ describe('ENGINE_LOCK（随签名 broker 制品发布）', () => {
     expect(managedEngineNameSchema.safeParse('opencode').success).toBe(true)
   })
 
-  it.each(ENGINE_NAMES.flatMap(engine => ENGINE_PLATFORMS.map(platform => [engine, platform] as const)))(
-    '%s@%s 字段齐全且可被 schema 校验',
-    (engine, platform) => {
-      const entry = ENGINE_LOCK[engine][platform]
-      expect(engineLockEntrySchema.safeParse(entry).success).toBe(true)
-      expect(entry.bin).toBe(expectedBins[engine]![platform])
-      expect(entry.version).toMatch(/^\d+\.\d+\.\d+$/)
-      expect(entry.unpackedSize).toBeGreaterThan(0)
-      expect(entry.integrity).toMatch(/^sha512-[A-Za-z0-9+/]+={0,2}$/)
-      expect(isAllowedEngineTarballUrl(engine, entry.tarballUrl)).toBe(true)
-    },
-  )
+  it.each(
+    ENGINE_NAMES.flatMap(engine =>
+      ENGINE_PLATFORMS.flatMap(platform =>
+        getEngineLockEntry(engine, platform) !== undefined ? ([[engine, platform] as const]) : [],
+      ),
+    ),
+  )('%s@%s 字段齐全且可被 schema 校验', (engine, platform) => {
+    const entry = getEngineLockEntry(engine, platform)!
+    expect(engineLockEntrySchema.safeParse(entry).success).toBe(true)
+    expect(entry.bin).toBe(expectedBins[engine]![platform])
+    expect(entry.version).toMatch(/^\d+\.\d+\.\d+$/)
+    expect(entry.unpackedSize).toBeGreaterThan(0)
+    expect(entry.integrity).toMatch(/^sha512-[A-Za-z0-9+/]+={0,2}$/)
+    expect(isAllowedEngineTarballUrl(engine, entry.tarballUrl)).toBe(true)
+  })
 
   it('按引擎隔离官方 tarball 白名单', () => {
     expect(isAllowedEngineTarballUrl('claude', ENGINE_LOCK.agy['linux-x64'].tarballUrl)).toBe(false)

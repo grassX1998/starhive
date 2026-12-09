@@ -1,4 +1,11 @@
-import type { EngineLockEntry, EngineName, EnginePlatform, ManagedEngine, SystemEngine } from '../engines.js'
+import type {
+  BaseEnginePlatform,
+  EngineLockByPlatform,
+  EngineName,
+  EnginePlatform,
+  ManagedEngine,
+  SystemEngine,
+} from '../engines.js'
 
 /** 模型通信协议（供 Provider 同步与插件匹配共用）。 */
 export const AGENT_MODEL_PROTOCOLS = [
@@ -78,8 +85,9 @@ export interface ManifestPlatformSpec {
 export interface OfficialManifestSpec {
   /** 官方版本清单服务基础 URL。 */
   baseUrl: string
-  /** 平台清单映射。 */
-  platforms: Record<EnginePlatform, ManifestPlatformSpec>
+  /** 平台清单映射（三 POSIX 平台必填，win32-x64 按需提供）。 */
+  platforms: Record<BaseEnginePlatform, ManifestPlatformSpec> &
+    Partial<Record<EnginePlatform, ManifestPlatformSpec>>
 }
 
 export interface AgentPluginManagedLifecycle {
@@ -88,11 +96,12 @@ export interface AgentPluginManagedLifecycle {
   updateArgs: readonly string[]
   updateCommandDisplay: string
   /** npm registry 分发规格（claude / codex / opencode）。 */
-  npmPackages?: Record<EnginePlatform, NpmPackageSpec>
+  npmPackages?: Record<BaseEnginePlatform, NpmPackageSpec> &
+    Partial<Record<EnginePlatform, NpmPackageSpec>>
   /** 官方 JSON manifest 分发规格（agy）。 */
   manifest?: OfficialManifestSpec
-  /** 内置三平台默认锁定清单。 */
-  defaultLock: Record<EnginePlatform, EngineLockEntry>
+  /** 内置默认锁定清单。 */
+  defaultLock: EngineLockByPlatform
   /** 是否支持用户输入任意历史版本号（manifest 源仅提供当前官方最新版）。 */
   supportsArbitraryVersion: boolean
 }

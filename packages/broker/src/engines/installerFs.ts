@@ -51,6 +51,15 @@ export function isSafeRelativeBin(bin: string): boolean {
   return bin.split('/').every(part => part.length > 0 && part !== '.' && part !== '..')
 }
 
+/** 判断下载地址是否为单文件可执行程序（如 Windows 的 `.exe`），而非 `.tar.gz`/`.tgz` 归档。 */
+export function isStandaloneExecutableUrl(rawUrl: string): boolean {
+  try {
+    return /\.exe$/i.test(new URL(rawUrl).pathname)
+  } catch {
+    return /\.exe(?:$|\?)/i.test(rawUrl)
+  }
+}
+
 export function decodeIntegrity(integrity: string): Buffer {
   if (!integrity.startsWith(INTEGRITY_PREFIX)) {
     throw new EngineError('INTERNAL', 'engine lock integrity is not sha512')
@@ -84,10 +93,17 @@ export async function isExecutable(filePath: string): Promise<boolean> {
   }
 }
 
-export async function isExecutableFile(path: string): Promise<boolean> {
+export async function isExecutableFile(
+  path: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
   try {
     const stats = await stat(path)
     if (!stats.isFile()) return false
+    if (platform === 'win32') {
+      await access(path, fsConstants.F_OK)
+      return true
+    }
     await access(path, fsConstants.X_OK)
     return (stats.mode & 0o111) !== 0
   } catch {

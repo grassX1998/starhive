@@ -213,6 +213,7 @@ describe('probeLocalEngineAuth', () => {
     expect(await shouldForceAgyFileStorage(home, {}, 'linux')).toBe(false)
     expect(await shouldForceAgyFileStorage(home, { STARHIVE_SUPERVISOR: 'launchd' }, 'linux')).toBe(false)
     expect(await shouldForceAgyFileStorage(home, {}, 'darwin')).toBe(false)
+    expect(await shouldForceAgyFileStorage(home, {}, 'win32')).toBe(false)
     expect(await shouldForceAgyFileStorage(home, { STARHIVE_SUPERVISOR: 'launchd' }, 'darwin')).toBe(true)
     expect(
       await shouldForceAgyFileStorage(
@@ -225,5 +226,6 @@ describe('probeLocalEngineAuth', () => {
     await mkdir(join(home, '.gemini', 'antigravity-cli'), { recursive: true })
     await writeFile(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'tok')
     expect(await shouldForceAgyFileStorage(home, {}, 'darwin')).toBe(true)
+    expect(await shouldForceAgyFileStorage(home, {}, 'win32')).toBe(true)
   })
 })

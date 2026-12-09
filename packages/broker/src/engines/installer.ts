@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, readdir, rename, rm, symlink } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { mkdir, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 
 import {
   DEFAULT_ARTIFACT_PLATFORM,
@@ -34,6 +34,7 @@ import {
   isExecutable,
   isExecutableFile,
   isSafeRelativeBin,
+  isStandaloneExecutableUrl,
   readJsonSafe,
   sanitizeError,
   validateCustomEngineLockEntry,
@@ -107,6 +108,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
         ? detectedPlatform
         : undefined
   const platformLabel = detectedPlatform ?? DEFAULT_ARTIFACT_PLATFORM
+  const targetOs: NodeJS.Platform = platform === 'win32-x64' ? 'win32' : process.platform
   const downloadTimeoutMs = options.downloadTimeoutMs ?? 10 * 60 * 1000
   const maxDownloadFactor = options.maxDownloadFactor ?? 2
   const allowTestUrls = options.allowTestUrls === true
@@ -214,11 +216,25 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
   async function syncManagedBinSymlink(engine: EngineName, targetBinPath: string | null): Promise<void> {
     const binaryName = getAgentPlugin(engine).lifecycle.binary
     const linkPath = join(binRoot, binaryName)
+    const cmdShimPath = join(binRoot, `${binaryName}.cmd`)
     if (targetBinPath === null) {
       await rm(linkPath, { force: true }).catch(() => undefined)
+      await rm(cmdShimPath, { force: true }).catch(() => undefined)
       return
     }
     await mkdir(binRoot, { recursive: true, mode: 0o700 })
+    if (targetOs === 'win32') {
+      const tmpCmd = `${cmdShimPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
+      const safeTarget = targetBinPath.replace(/"/g, '""')
+      try {
+        await writeFile(tmpCmd, `@echo off\r\n"${safeTarget}" %*\r\n`, 'utf8')
+        await rename(tmpCmd, cmdShimPath)
+      } catch (error) {
+        await rm(tmpCmd, { force: true }).catch(() => undefined)
+        logger.warn(`failed to update managed bin cmd shim for ${engine}: ${describeError(error)}`)
+      }
+      return
+    }
     const tmpLink = `${linkPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
     try {
       await symlink(targetBinPath, tmpLink)
@@ -281,7 +297,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
           : undefined)
     if (relBin === undefined || !isSafeRelativeBin(relBin)) return null
     const binPath = join(versionDir(engine, version), ...relBin.split('/'))
-    return (await isExecutableFile(binPath)) ? binPath : null
+    return (await isExecutableFile(binPath, targetOs)) ? binPath : null
   }
 
   async function listInstalledVersions(
@@ -396,19 +412,24 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
         progress: 0.95,
       })
 
-      await extractTarGzStrict({
-        archive: tmpTgz,
-        destDir: tmpDir,
-        limits: {
-          maxTotalBytes: Math.max(entry.unpackedSize * 2, MIN_DOWNLOAD_LIMIT),
-          maxEntries: 100_000,
-          maxFileBytes: Math.max(entry.unpackedSize * 2, MIN_DOWNLOAD_LIMIT),
-        },
-      })
-
       const tmpBinPath = join(tmpDir, ...entry.bin.split('/'))
+      if (isStandaloneExecutableUrl(entry.tarballUrl)) {
+        await mkdir(dirname(tmpBinPath), { recursive: true, mode: 0o700 })
+        await rename(tmpTgz, tmpBinPath)
+      } else {
+        await extractTarGzStrict({
+          archive: tmpTgz,
+          destDir: tmpDir,
+          limits: {
+            maxTotalBytes: Math.max(entry.unpackedSize * 2, MIN_DOWNLOAD_LIMIT),
+            maxEntries: 100_000,
+            maxFileBytes: Math.max(entry.unpackedSize * 2, MIN_DOWNLOAD_LIMIT),
+          },
+        })
+      }
+
       await clearMacosQuarantine(tmpBinPath)
-      if (!(await isExecutableFile(tmpBinPath))) {
+      if (!(await isExecutableFile(tmpBinPath, targetOs))) {
         throw new EngineError(
           'INTERNAL',
           `engine archive does not contain an executable ${entry.bin}`,
@@ -421,7 +442,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
 
       const finalBinPath = binPathFor(engine, version, entry)
       await clearMacosQuarantine(finalBinPath)
-      if (!(await isExecutableFile(finalBinPath))) {
+      if (!(await isExecutableFile(finalBinPath, targetOs))) {
         await rm(finalDir, { recursive: true, force: true })
         throw new EngineError('INTERNAL', `published engine ${engine} ${version} is not executable`)
       }
