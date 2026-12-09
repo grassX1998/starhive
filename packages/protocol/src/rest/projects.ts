@@ -1,16 +1,23 @@
 import { z } from 'zod'
 
-import { nonEmptyStringSchema, okResponseSchema, projectSchema } from '../common.js'
+import {
+  isAbsolutePath,
+  nonEmptyStringSchema,
+  okResponseSchema,
+  projectSchema,
+} from '../common.js'
 import { MAX_PATH_CHARS } from '../constants.js'
 
-/** 项目路径：必须是绝对路径（以 `/` 开头），不含 NUL 与 `.`/`..` 段。不展开 `~`，不访问设备文件系统。 */
+/** 项目路径：必须是绝对路径（POSIX `/` 开头或 Windows 盘符 `C:\` / `C:/`），不含 NUL 与 `.`/`..` 段。不展开 `~`，不访问设备文件系统。 */
 export const projectPathSchema = z
   .string()
   .min(1)
   .max(MAX_PATH_CHARS)
-  .refine(path => path.startsWith('/'), { message: 'project path must be absolute (start with /)' })
+  .refine(path => isAbsolutePath(path), {
+    message: 'project path must be absolute (POSIX /... or Windows drive path)',
+  })
   .refine(path => !path.includes('\0'), { message: 'project path must not contain NUL' })
-  .refine(path => path.split('/').every(segment => segment !== '.' && segment !== '..'), {
+  .refine(path => path.split(/[\\/]/).every(segment => segment !== '.' && segment !== '..'), {
     message: 'project path must not contain . or .. segments',
   })
 

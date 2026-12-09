@@ -29,6 +29,7 @@
     height: 22px;
   }
 
+  .themeRow,
   .pluginRow {
     align-items: flex-start;
     flex-direction: column;
@@ -71,9 +72,9 @@
   }
 
   .iconThemeCardOn {
-    border-color: var(--pri);
-    background: var(--card);
-    box-shadow: 0 0 0 1px var(--pri);
+    border-color: var(--sel-bd);
+    background: var(--sel-bg);
+    box-shadow: var(--sel-shadow);
   }
 
   .iconThemePreview {

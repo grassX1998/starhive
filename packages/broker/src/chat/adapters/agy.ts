@@ -10,7 +10,6 @@ import type {
   ChatChildHistoryResponse,
   ChatEngine,
   ChatMode,
-  ChatToolDetail,
 } from '@starhive/protocol'
 
 import { AGY_FORCE_FILE_STORAGE_ENV, shouldForceAgyFileStorage } from '../../shared/agyAuth.js'
@@ -59,6 +58,7 @@ import {
   finishAgyTurn,
   handleAgyNotification,
   initializeAgySession,
+  switchAgyModel,
   type AgySessionOpsHost,
 } from './agy/sessionOps.js'
 import { AgyToolTracker } from './agy/tools.js'
@@ -66,7 +66,13 @@ import { NdjsonRpcTransport } from './shared/jsonRpcTransport.js'
 import { isRecord } from './shared/parse.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
 import { appendTail, terminateChildProcess, waitForExit } from './shared/process.js'
-import { applyExtraPathDirs, collectSecretValues, redactSecrets } from './shared/redactor.js'
+import {
+  applyExtraPathDirs,
+  collectSecretValues,
+  redactAdapterEvent,
+  redactSecrets,
+  redactToolDetail,
+} from './shared/redactor.js'
 
 export { AGY_SLASH_ESCAPE, AgyStartError, classifyWarning, escapeLeadingSlash }
 
@@ -77,6 +83,8 @@ export interface AgyAdapterOptions {
   requestTimeoutMs?: number
   /** 测试注入：`session/new` / `session/resume` 初始化超时（毫秒，默认 90s）。 */
   sessionInitTimeoutMs?: number
+  /** 测试注入：bridge 层 `session/set_model` 重试退避（默认 1s → 3s）。 */
+  retryDelaysMs?: readonly number[]
 }
 
 class AgyEngineAdapter implements EngineAdapter {
@@ -107,6 +115,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private stderrTail = ''
   private secretValues: string[] = []
   private turnCounter = 0
+  private setModelGen = 0 // 模型切换代次：新切换取消旧切换的后续自动重试
   private sessionId: string | undefined
   /** 逻辑模式（对外公布，可为适配层 `bypassPermissions`）。 */
   private mode: ChatMode = 'default'
@@ -126,11 +135,12 @@ class AgyEngineAdapter implements EngineAdapter {
   private ready = false
   private closing = false
   private closed = false
+  private closePromise: Promise<void> | null = null
   private exitEmitted = false
   private spawnError: Error | null = null
   private abortCleanup: (() => void) | null = null
 
-  constructor(options: AgyAdapterOptions = {}) {
+  constructor(private readonly options: AgyAdapterOptions = {}) {
     this.rpc = new NdjsonRpcTransport(
       {
         onServerRequest: (id, method, params) =>
@@ -150,20 +160,27 @@ class AgyEngineAdapter implements EngineAdapter {
 
   async start(options: EngineStartOptions): Promise<void> {
     if (this.child !== null) throw new Error('agy adapter already started')
-    if (options.signal.aborted) throw new Error('agy adapter aborted before start')
+    if (this.closed || this.closing || options.signal.aborted) {
+      throw new Error('agy adapter aborted before start')
+    }
+
+    const onAbort = (): void => { void this.close() }
+    options.signal.addEventListener('abort', onAbort, { once: true })
+    this.abortCleanup = () => options.signal.removeEventListener('abort', onAbort)
 
     this.mode = options.mode
-    this.secretValues = collectSecretValues(options.runtime.env)
+    this.secretValues = collectSecretValues(options.runtime.env, [], { proxyUrls: [options.runtime.providerProxyUrl] })
     this.mcpServers = buildAgyMcpCatalog(options.runtime.mcpServers)
     this.skills = await scanAgyDirectorySkills(options.runtime.configDir)
 
-    const agyEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      ...options.runtime.env,
-      ...buildPlanEnv(options.chatId, options.planDir),
-    }
+    const agyEnv: NodeJS.ProcessEnv = { ...process.env, ...options.runtime.env, ...buildPlanEnv(options.chatId, options.planDir) }
     if (await shouldForceAgyFileStorage(agyEnv.HOME ?? homedir(), agyEnv)) {
       agyEnv[AGY_FORCE_FILE_STORAGE_ENV] = '1'
+    }
+    if (this.closed || this.closing || options.signal.aborted) {
+      this.abortCleanup?.()
+      this.abortCleanup = null
+      throw new Error('agy adapter closed before spawn')
     }
     applyExtraPathDirs(agyEnv, options.runtime.extraPathDirs)
     const args =
@@ -185,12 +202,6 @@ class AgyEngineAdapter implements EngineAdapter {
     child.stdin.on('error', () => undefined)
     child.on('error', (error: Error) => this.onProcessError(error))
     child.on('close', (code: number | null) => this.onProcessClose(code))
-
-    const onAbort = (): void => {
-      void this.close()
-    }
-    options.signal.addEventListener('abort', onAbort, { once: true })
-    this.abortCleanup = () => options.signal.removeEventListener('abort', onAbort)
 
     try {
       await this.initializeSession(options)
@@ -278,8 +289,8 @@ class AgyEngineAdapter implements EngineAdapter {
 
   async setModel(req: SetModelRequest): Promise<void> {
     if (this.sessionId === undefined) throw new Error('agy adapter is not started')
-    await this.request('session/set_model', { sessionId: this.sessionId, modelId: req.model })
-    this.updateCurrentModel(req.model)
+    const gen = ++this.setModelGen
+    await switchAgyModel(this.sessionOpsHost(), req.model, () => gen === this.setModelGen)
   }
 
   async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
@@ -312,21 +323,24 @@ class AgyEngineAdapter implements EngineAdapter {
     return readAgyChildHistory(req)
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return
+  close(): Promise<void> {
+    if (this.closePromise !== null) return this.closePromise
     this.closed = true
     this.closing = true
     this.abortCleanup?.()
     this.abortCleanup = null
     const child = this.child
-    if (child !== null && !this.exitEmitted) {
-      await terminateChildProcess(child, {
-        waitForExit: ms => (this.exitEmitted ? Promise.resolve(true) : waitForExit(child, ms)),
-        graceMs: CLOSE_GRACE_MS,
-        sigtermMs: SIGTERM_GRACE_MS,
-      })
-    }
-    this.emitExit(child?.exitCode ?? null)
+    this.closePromise = (async () => {
+      if (child !== null && !this.exitEmitted) {
+        await terminateChildProcess(child, {
+          waitForExit: ms => (this.exitEmitted ? Promise.resolve(true) : waitForExit(child, ms)),
+          graceMs: CLOSE_GRACE_MS,
+          sigtermMs: SIGTERM_GRACE_MS,
+        })
+      }
+      this.emitExit(child?.exitCode ?? null)
+    })()
+    return this.closePromise
   }
 
   private cancelActiveTurn(): void {
@@ -516,8 +530,8 @@ class AgyEngineAdapter implements EngineAdapter {
     this.flushReasoning()
     this.tools.failAllRunning(
       text => this.redact(text),
-      detail => this.redactDetail(detail),
-      event => this.queue.push(event),
+      detail => redactToolDetail(detail, text => this.redact(text)),
+      event => this.queue.push(redactAdapterEvent(event, text => this.redact(text))),
     )
     if (this.pendingQueue.clear()) this.emitQueue()
     if (!this.closing && (code === null || code !== 0)) {
@@ -583,11 +597,10 @@ class AgyEngineAdapter implements EngineAdapter {
         this.autoDrainPaused = paused
       },
       getInterruptingForSend: () => this.interruptingForSend,
-      setInterruptingForSend: value => {
-        this.interruptingForSend = value
-      },
+      setInterruptingForSend: value => { this.interruptingForSend = value },
       request: (method, params, timeoutMs) => this.request(method, params, timeoutMs),
       getSessionInitTimeoutMs: () => this.sessionInitTimeoutMs,
+      getRetryDelaysMs: () => this.options.retryDelaysMs,
       startTurn: payload => this.startTurn(payload),
       steerActiveTurn: payload => this.steerActiveTurn(payload),
       drainNextQueued: () => this.drainNextQueued(),
@@ -602,9 +615,9 @@ class AgyEngineAdapter implements EngineAdapter {
       flushReasoning: () => this.flushReasoning(),
       emitTodo: items => this.emitTodo(items),
       emitQueue: () => this.emitQueue(),
-      emitEvent: event => this.queue.push(event),
+      emitEvent: event => this.queue.push(redactAdapterEvent(event, text => this.redact(text))),
       redact: text => this.redact(text),
-      redactDetail: detail => this.redactDetail(detail),
+      redactDetail: detail => redactToolDetail(detail, text => this.redact(text)),
     }
   }
 
@@ -612,11 +625,7 @@ class AgyEngineAdapter implements EngineAdapter {
     const active = this.activeReasoning
     if (active === null) return
     this.activeReasoning = null
-    this.queue.push({
-      type: 'reasoning_end',
-      blockId: active.blockId,
-      durationMs: Math.max(0, Date.now() - active.startedAt),
-    })
+    this.queue.push({ type: 'reasoning_end', blockId: active.blockId, durationMs: Math.max(0, Date.now() - active.startedAt) })
   }
 
   private finishTurn(turn: ActiveTurn, promptGen: number, result: unknown, error: Error | undefined): void {
@@ -628,10 +637,6 @@ class AgyEngineAdapter implements EngineAdapter {
     if (sig === this.lastTodoSig) return
     this.lastTodoSig = sig
     this.queue.push({ type: 'todo', items })
-  }
-
-  private redactDetail(detail: ChatToolDetail): ChatToolDetail {
-    return 'command' in detail ? { ...detail, command: this.redact(detail.command) } : detail
   }
 
   private redact(text: string): string {

@@ -7,6 +7,7 @@ import {
   timestampSchema,
 } from './common.js'
 import { chatIdSchema, type ChatSummary } from './chatSchemas/primitives.js'
+import { projectVcsKindSchema, taskWorkspaceModeSchema } from './taskWorkspacePrimitives.js'
 import {
   GIT_REMOTE_TRANSPORTS,
   SCM_PROVIDERS,
@@ -263,6 +264,7 @@ export const projectScmConfigSchema = z
     defaultBranch: nonEmptyStringSchema.max(255).optional(),
     worktreeInclude: z.array(nonEmptyStringSchema.max(256)).max(64).optional(),
     setupCommand: z.string().max(1024).optional(),
+    defaultTaskMode: taskWorkspaceModeSchema.optional(),
     ciMonitorEnabled: z.boolean(),
     deliveryDefaults: projectDeliveryDefaultsSchema.optional(),
   })
@@ -280,6 +282,8 @@ export const scmProjectGetResponseSchema = z
   .object({
     detected: gitRemoteInfoResponseSchema,
     config: projectScmConfigSchema,
+    vcsKind: projectVcsKindSchema.optional(),
+    isGitRepo: z.boolean().optional(),
   })
   .strict()
 

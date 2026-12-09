@@ -1,8 +1,7 @@
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { appendFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import {
   MAX_HOST_MEMORY_CHARS,
@@ -22,19 +21,9 @@ import {
   renderLayer2LiveStateBoard,
 } from './stateProjection.js'
 import { HostAgentStore, hostIdForScope } from './store.js'
+import { useTempRoots } from './testFixtures.js'
 
-const tempDirs: string[] = []
-function makeRoot(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'starhive-host-agent-r2-'))
-  tempDirs.push(dir)
-  return dir
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
-})
+const makeRoot = useTempRoots('starhive-host-agent-r2-')
 
 describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
   it('persists meta, memory, archive digest, transcript and compressions atomically and recovers seq monotonically', () => {

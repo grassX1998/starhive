@@ -1,64 +1,22 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { CronJob, HostAgentScope, TaskLocalMergeStrategy } from '@starhive/protocol'
 
-import type { CronJob, HostAgentScope } from '@starhive/protocol'
-
-import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import type { ChatManager } from '../chat/manager.js'
+import { writeChatMeta, type ChatMeta } from '../chat/log.js'
 import type { GitManager } from '../git/runner.js'
 import { silentLogger } from '../log.js'
 import { HostAgentManager } from './manager.js'
 import { ProposalStore } from './proposalStore.js'
-import { HostAgentStore } from './store.js'
+import { HostRemoteCluster } from './remoteCluster.js'
+import { DEVICE_HOST_ID, HostAgentStore } from './store.js'
 import { HostTaskBridge, normalizeApprovalDecision } from './taskBridge.js'
+import { evaluateEventTurnLocalMergeGate } from './taskBridgeHelpers.js'
+import { MOCK_HOST_ROUTE as MOCK_ROUTE, makeFakeHostChat as makeFakeChat, useTempRoots } from './testFixtures.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type { LlmStreamResponse } from './types.js'
 import { createBrokerHostAgentAndCron } from './wireBroker.js'
 
-const tempDirs: string[] = []
-function makeRoot(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'starhive-host-sec-'))
-  tempDirs.push(dir)
-  return dir
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
-})
-
-const MOCK_ROUTE: ResolvedHostLlmRoute = {
-  providerId: 'magpie',
-  providerName: 'magpie',
-  model: 'group/main',
-  protocol: 'anthropic-messages',
-  endpointUrl: 'https://magpie.example/v1/messages',
-  apiKey: 'sk-test-magpie',
-}
-
-function makeFakeChat(ops: Array<{ op: string; body: unknown }>): ChatManager {
-  return {
-    start: async () => undefined,
-    stop: async () => undefined,
-    onAgentConfigApplied: () => undefined,
-    hasRunningChatInCheckout: async () => false,
-    syncWorktreeBranch: async () => undefined,
-    dispatch: async (op, body) => {
-      ops.push({ op, body })
-      if (op === 'task.create') {
-        return {
-          chatId: `task-${ops.length}`,
-          worktree: { path: '/tmp/wt', branch: 'task/auto', baseBranch: 'main' },
-        }
-      }
-      return { ok: true }
-    },
-  }
-}
+const makeRoot = useTempRoots('starhive-host-sec-')
 
 describe('HostAgent security, concurrency, and tool validation regressions', () => {
   it('enforces fail-closed approval & question validation in tools and taskBridge', async () => {
@@ -272,6 +230,34 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     expect((ops[0]?.body as { initialInput?: unknown }).initialInput).toBeUndefined()
     expect((ops[1]?.body as { model?: string }).model).toBe('claude-sonnet-4')
     expect((ops[2]?.body as { input?: { text?: string } }).input?.text).toContain('Fix bug')
+
+    // 省略 engine 时默认使用系统默认引擎 agy（createTask & dispatchApprovedProposal）
+    ops.length = 0
+    await bridge.createTask({
+      projectPath: '/workspace/app-a',
+      title: 'Default engine task',
+      prompt: 'Use system default engine',
+    })
+    expect((ops[0]?.body as { engine?: string }).engine).toBe('agy')
+
+    ops.length = 0
+    const propStore = new ProposalStore(root)
+    const prop = propStore.create(
+      {
+        scope: { kind: 'project', projectPath: '/workspace/app-a' },
+        title: '无建议引擎的提案',
+        category: 'bug',
+        severity: 'medium',
+        fingerprint: 'bug:default-engine',
+        summary: '验证默认派发引擎',
+        context: 'context',
+        proposedPlan: 'plan',
+        affectedFiles: [],
+      },
+      '2026-12-07T00:00:00.000Z',
+    )
+    await bridge.dispatchApprovedProposal(prop!)
+    expect((ops[0]?.body as { engine?: string }).engine).toBe('agy')
   })
 
   it('recomputes memoryBytes and compressedSpans after turn tools mutate them, and validates compress_history & preserves gate.command on upsert_cron', async () => {
@@ -337,16 +323,44 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     expect(upsertRes.isError).toBeUndefined()
     expect((upsertedInput as { gate?: { command?: string } }).gate?.command).toBe('pnpm test')
 
+    // 新建 Cron 省略 engine 时默认使用 agy
+    const defaultCronRes = await upsertTool.execute(
+      {
+        name: 'default engine cron',
+        trigger: { kind: 'schedule', expr: '0 5 * * *' },
+        promptTemplate: 'inspect default',
+      },
+      ctx,
+    )
+    expect(defaultCronRes.isError).toBeUndefined()
+    expect((upsertedInput as { action?: { engine?: string } }).action?.engine).toBe('agy')
+
     // 2. turnRunner recalculates memoryBytes & compressedSpans after update_memory & compress_history
     let step = 0
+    const toolErrors: string[] = []
+    let turnIndex = 0
     const manager = new HostAgentManager({
       brokerRoot: root,
       getChat: () => null,
       listManagedProjects: () => ['/workspace/app-a'],
       listLlmModels: () => [],
       resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
-      publishEvent: () => true,
+      publishEvent: body => {
+        if (body.event.type === 'tool_end' && body.event.isError) {
+          toolErrors.push(body.event.outputText)
+        }
+        return true
+      },
       streamImpl: async () => {
+        if (turnIndex === 0) {
+          turnIndex = 1
+          return {
+            text: '首轮完成。',
+            toolCalls: [],
+            stopReason: 'end_turn',
+            usage: { inputTokens: 50, outputTokens: 10 },
+          }
+        }
         step += 1
         if (step === 1) {
           return {
@@ -359,10 +373,22 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
                 rawInputJson: '{"content":"永远保留单元测试"}',
               },
               {
+                callId: 'c-cmp-future',
+                name: 'compress_history',
+                input: { startSeq: 1, endSeq: 999, summary: '非法未来区间' },
+                rawInputJson: '{"startSeq":1,"endSeq":999,"summary":"非法未来区间"}',
+              },
+              {
+                callId: 'c-cmp-self',
+                name: 'compress_history',
+                input: { startSeq: 1, endSeq: 3, summary: '非法包含当前轮' },
+                rawInputJson: '{"startSeq":1,"endSeq":3,"summary":"非法包含当前轮"}',
+              },
+              {
                 callId: 'c-cmp',
                 name: 'compress_history',
-                input: { startSeq: 1, endSeq: 1, summary: '阶段摘要' },
-                rawInputJson: '{"startSeq":1,"endSeq":1,"summary":"阶段摘要"}',
+                input: { startSeq: 1, endSeq: 2, summary: '阶段一完成：已完成首轮排查并确认所有前置条件就绪。' },
+                rawInputJson: '{"startSeq":1,"endSeq":2,"summary":"阶段一完成：已完成首轮排查并确认所有前置条件就绪。"}',
               },
             ],
             stopReason: 'tool_use',
@@ -378,10 +404,268 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       },
     })
 
+    await manager.sendUserMessageAndWait(scope, '第一轮历史消息')
     await manager.sendUserMessageAndWait(scope, '记住规则并压缩')
     const agent = await manager.getAgent(scope)
     expect(agent.summary.compression.memoryBytes).toBe(Buffer.byteLength('永远保留单元测试', 'utf8'))
     expect(agent.summary.compression.compressedSpans).toBe(1)
+    expect(toolErrors.filter(e => e.includes('严格小于当前轮序号')).length).toBe(2)
+    manager.stop()
+  })
+
+  it('ProposalStore 阻止已进入 approved/dispatched 态的提案被驳回并污染 dismissed，阻止非 approved 态 markDispatched', () => {
+    const store = new ProposalStore(makeRoot())
+    const created = store.create(
+      {
+        scope: { kind: 'device' },
+        title: '清理死代码',
+        summary: '摘要',
+        context: '上下文',
+        proposedPlan: '计划',
+        affectedFiles: [],
+        severity: 'medium',
+        category: 'refactor',
+        fingerprint: 'fp-race-1',
+      },
+      '2026-01-01T00:00:00.000Z',
+    )
+    expect(created).not.toBeNull()
+    const propId = created!.id
+
+    store.reserveForDispatch(DEVICE_HOST_ID, propId, '2026-01-01T00:00:01.000Z')
+    expect(() =>
+      store.markRejected(DEVICE_HOST_ID, propId, '2026-01-01T00:00:02.000Z', {
+        reason: '并发驳回',
+        dismissPermanently: true,
+      }),
+    ).toThrow(/无法驳回/)
+    expect(store.isDismissed(DEVICE_HOST_ID, 'fp-race-1')).toBe(false)
+
+    const dispatched = store.markDispatched(DEVICE_HOST_ID, propId, 'chat-100', '2026-01-01T00:00:03.000Z')
+    expect(dispatched?.status).toBe('dispatched')
+    expect(store.markDispatched(DEVICE_HOST_ID, propId, 'chat-200', '2026-01-01T00:00:04.000Z')).toBeNull()
+    expect(() => store.markRejected(DEVICE_HOST_ID, propId, '2026-01-01T00:00:05.000Z')).toThrow(/无法驳回/)
+  })
+
+  it('HostRemoteCluster.delegateToRemoteHost 在 pool.request 挂起时响应 AbortSignal 立即中止', async () => {
+    const cluster = new HostRemoteCluster({
+      selfDeviceId: 'dev-a',
+      getSelfHostname: () => 'box-a',
+      getSelfRole: () => 'trusted',
+      listLocalManagedProjects: () => [],
+      getLocalDeviceBoard: async () => ({
+        scope: { kind: 'device' },
+        activeTasks: [],
+        pendingDecisions: [],
+        generatedAt: '2026-01-01T00:00:00.000Z',
+        pendingProposalsCount: 0,
+        enabledCronsCount: 0,
+      }),
+      getPeerPool: () =>
+        ({
+          isOnline: () => true,
+          hasFeature: () => true,
+          getSummary: () => ({
+            deviceId: 'dev-b',
+            hostname: 'box-b',
+            status: 'online',
+            os: 'linux',
+            arch: 'x64',
+            version: '0.45.0',
+            features: ['hostAgent.remote.v1'],
+            capabilities: { chat: true, fs: true, git: true, term: true },
+          }),
+          request: () => new Promise(() => undefined),
+        }) as never,
+    })
+
+    const ctrl = new AbortController()
+    const p = cluster.delegateToRemoteHost('dev-b', { instruction: 'do work' }, ctrl.signal)
+    ctrl.abort()
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it.each<{
+    name: string
+    origin: 'user' | 'event'
+    workspace: ChatMeta['workspace']
+    requestedStrategy?: TaskLocalMergeStrategy
+    ownerCheck?: { allowed: boolean; reason?: string }
+    expectedAllowed: boolean
+    expectedStrategy?: TaskLocalMergeStrategy
+  }>([
+    {
+      name: 'user Turn 放行未开启 autoMergeLocal 的本地任务',
+      origin: 'user',
+      workspace: { mode: 'worktree', rootPath: '/wt/1', vcsKind: 'git-local' },
+      requestedStrategy: 'merge',
+      expectedAllowed: true,
+      expectedStrategy: 'merge',
+    },
+    {
+      name: 'event Turn 拒绝未开启 autoMergeLocal 的任务',
+      origin: 'event',
+      workspace: { mode: 'worktree', rootPath: '/wt/1', vcsKind: 'git-local' },
+      expectedAllowed: false,
+    },
+    {
+      name: 'event Turn 拒绝 git-remote 任务',
+      origin: 'event',
+      workspace: { mode: 'worktree', rootPath: '/wt/1', vcsKind: 'git-remote', autoMergeLocal: true },
+      expectedAllowed: false,
+    },
+    {
+      name: 'event Turn 拒绝非 Owner 节点',
+      origin: 'event',
+      workspace: { mode: 'worktree', rootPath: '/wt/1', vcsKind: 'git-local', autoMergeLocal: true },
+      ownerCheck: { allowed: false, reason: 'OWNED_BY_REMOTE_HOST' },
+      expectedAllowed: false,
+    },
+    {
+      name: 'event Turn 拒绝策略覆写',
+      origin: 'event',
+      workspace: {
+        mode: 'worktree',
+        rootPath: '/wt/1',
+        vcsKind: 'git-local',
+        autoMergeLocal: true,
+        autoMergeLocalStrategy: 'ff-only',
+      },
+      requestedStrategy: 'squash',
+      expectedAllowed: false,
+    },
+    {
+      name: 'event Turn 放行显式开启的纯本地任务并收敛策略',
+      origin: 'event',
+      workspace: {
+        mode: 'worktree',
+        rootPath: '/wt/1',
+        vcsKind: 'git-local',
+        autoMergeLocal: true,
+        autoMergeLocalStrategy: 'squash',
+      },
+      expectedAllowed: true,
+      expectedStrategy: 'squash',
+    },
+  ])('evaluateEventTurnLocalMergeGate: $name', tc => {
+    const meta: ChatMeta = {
+      chatId: 'local-1',
+      kind: 'task',
+      engine: 'claude',
+      mode: 'default',
+      cwd: '/wt/1',
+      projectPath: '/workspace/local',
+      worktree: { path: '/wt/1', branch: 'task/local-1', baseBranch: 'main', managed: true },
+      ...(tc.workspace !== undefined ? { workspace: tc.workspace } : {}),
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    const res = evaluateEventTurnLocalMergeGate({
+      meta,
+      origin: tc.origin,
+      ...(tc.requestedStrategy !== undefined ? { requestedStrategy: tc.requestedStrategy } : {}),
+      ...(tc.ownerCheck !== undefined ? { ownerCheck: tc.ownerCheck } : {}),
+    })
+    expect(res.allowed).toBe(tc.expectedAllowed)
+    if (res.allowed && tc.expectedStrategy !== undefined) expect(res.strategy).toBe(tc.expectedStrategy)
+  })
+
+  it('allows merge_task_local in event Turn only for tasks with autoMergeLocal=true and blocks opt-out tasks', async () => {
+    const root = makeRoot()
+    const proj = '/workspace/local-only'
+    const nowIso = '2026-12-08T01:00:00.000Z'
+    const makeLocalMeta = (
+      chatId: string,
+      title: string,
+      extra?: { autoMergeLocal: true; autoMergeLocalStrategy: TaskLocalMergeStrategy },
+    ): ChatMeta => ({
+      chatId,
+      kind: 'task',
+      title,
+      engine: 'claude',
+      mode: 'default',
+      cwd: `${root}/${chatId}`,
+      projectPath: proj,
+      worktree: { path: `${root}/${chatId}`, branch: `task/${chatId}`, baseBranch: 'main', managed: true },
+      workspace: { mode: 'worktree', rootPath: `${root}/${chatId}`, vcsKind: 'git-local', ...extra },
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    })
+    await writeChatMeta(root, makeLocalMeta('t-auto-ok', '自动本地合并', { autoMergeLocal: true, autoMergeLocalStrategy: 'merge' }))
+    await writeChatMeta(root, makeLocalMeta('t-no-auto', '未开启自动合并'))
+
+    const dispatched: Array<{ op: string; body: Record<string, unknown> }> = []
+    const fakeChat = {
+      dispatch: async (op: string, body: Record<string, unknown>) => {
+        dispatched.push({ op, body })
+        return { merged: true, archived: true, mergeCommitSha: 'abc1234' }
+      },
+    }
+
+    let step = 0
+    const toolErrors: string[] = []
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => fakeChat as never,
+      listManagedProjects: () => [proj],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: body => {
+        if (body.event.type === 'tool_end' && body.event.isError && body.event.outputText) {
+          toolErrors.push(body.event.outputText)
+        }
+        return true
+      },
+      eventCoalesceWindowMs: 20,
+      streamImpl: async (_route, req) => {
+        step += 1
+        if (step === 1) {
+          expect(req.tools.map(t => t.name)).toContain('merge_task_local')
+          return {
+            text: '',
+            toolCalls: [
+              {
+                callId: 'c1',
+                name: 'merge_task_local',
+                input: { chatId: 't-auto-ok', autoArchive: true },
+                rawInputJson: JSON.stringify({ chatId: 't-auto-ok', autoArchive: true }),
+              },
+              {
+                callId: 'c2',
+                name: 'merge_task_local',
+                input: { chatId: 't-no-auto', autoArchive: true },
+                rawInputJson: JSON.stringify({ chatId: 't-no-auto', autoArchive: true }),
+              },
+            ],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 120, outputTokens: 20 },
+          }
+        }
+        return { text: '验证完成。', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 120, outputTokens: 20 } }
+      },
+    })
+
+    manager.publishControlEvent({
+      scope: { kind: 'project', projectPath: proj },
+      source: 'task.completed',
+      chatId: 't-auto-ok',
+      projectPath: proj,
+      summary: '纯本地任务已完成',
+      dedupeKey: 'done:t-auto-ok',
+      at: nowIso,
+    })
+
+    await new Promise(resolve => setTimeout(resolve, 120))
+    expect(dispatched).toEqual([{ op: 'task.mergeLocal', body: { chatId: 't-auto-ok', strategy: 'merge', autoArchive: true } }])
+    expect(toolErrors.some(err => err.includes('policy_denied') && err.includes('autoMergeLocal'))).toBe(true)
     manager.stop()
   })
 })

@@ -105,6 +105,7 @@ function parseTomlValue(raw: string): unknown {
       const index = pair.indexOf('=')
       if (index === -1) continue
       const key = unquoteKey(eq.trim())
+      if (key === '' || isForbiddenTomlKey(key)) continue
       result[key] = parseTomlValue(pair.slice(index + 1))
     }
     return result
@@ -114,14 +115,25 @@ function parseTomlValue(raw: string): unknown {
   return text
 }
 
+const FORBIDDEN_TOML_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function isForbiddenTomlKey(key: string): boolean {
+  return FORBIDDEN_TOML_KEYS.has(key)
+}
+
+function getOwnProperty(target: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(target, key) ? target[key] : undefined
+}
+
 function parseTomlKeyPath(raw: string): string[] {
   return splitTopLevel(raw, '.').map(part => unquoteKey(part.trim()))
 }
 
-function ensureTable(root: Record<string, unknown>, path: string[]): Record<string, unknown> {
+function ensureTable(root: Record<string, unknown>, path: string[]): Record<string, unknown> | null {
   let current = root
   for (const key of path) {
-    const next = current[key]
+    if (key === '' || isForbiddenTomlKey(key)) return null
+    const next = getOwnProperty(current, key)
     if (isRecord(next)) current = next
     else {
       const created: Record<string, unknown> = {}
@@ -134,15 +146,24 @@ function ensureTable(root: Record<string, unknown>, path: string[]): Record<stri
 
 export function parseToml(text: string): Record<string, unknown> {
   const root: Record<string, unknown> = {}
-  let current = root
+  let current: Record<string, unknown> | null = root
   for (const rawLine of text.split(/\r?\n/)) {
     const line = stripComment(rawLine).trim()
     if (line === '') continue
     if (line.startsWith('[[') && line.endsWith(']]')) {
       const path = parseTomlKeyPath(line.slice(2, -2))
-      const parent = ensureTable(root, path.slice(0, -1))
       const last = path[path.length - 1] ?? ''
-      const list = Array.isArray(parent[last]) ? (parent[last] as unknown[]) : []
+      if (last === '' || isForbiddenTomlKey(last)) {
+        current = null
+        continue
+      }
+      const parent = ensureTable(root, path.slice(0, -1))
+      if (parent === null) {
+        current = null
+        continue
+      }
+      const existing = getOwnProperty(parent, last)
+      const list = Array.isArray(existing) ? (existing as unknown[]) : []
       const entry: Record<string, unknown> = {}
       list.push(entry)
       parent[last] = list
@@ -153,13 +174,15 @@ export function parseToml(text: string): Record<string, unknown> {
       current = ensureTable(root, parseTomlKeyPath(line.slice(1, -1)))
       continue
     }
+    if (current === null) continue
     const index = splitTopLevel(line, '=')[0]?.length ?? -1
     if (index <= 0) continue
     const keyPath = parseTomlKeyPath(line.slice(0, index))
+    if (keyPath.some(key => key === '' || isForbiddenTomlKey(key))) continue
     const value = parseTomlValue(line.slice(index + 1))
     let target = current
     for (const key of keyPath.slice(0, -1)) {
-      const next = target[key]
+      const next = getOwnProperty(target, key)
       if (isRecord(next)) target = next
       else {
         const created: Record<string, unknown> = {}

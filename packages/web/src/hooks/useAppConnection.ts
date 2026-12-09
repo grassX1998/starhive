@@ -15,6 +15,7 @@ import { findSessionByKey } from '../components/shell/appHelpers'
 import type { ConnectionEvent, SocketFactory } from '../conn/types'
 import { UiConnection, defaultSocketFactory } from '../conn/UiConnection'
 import {
+  isUpdateStaleForDevice,
   networkErrorText,
   terminalClosedText,
   terminalFailureText,
@@ -346,10 +347,9 @@ export function useAppConnection(params: UseAppConnectionParams) {
         }
         return
       }
-      const hostname = wsRef.current.devices.find(
-        device => device.deviceId === update.target,
-      )?.hostname
-      showToast(updateHeadline(update, hostname))
+      const device = wsRef.current.devices.find(item => item.deviceId === update.target)
+      if (device !== undefined && isUpdateStaleForDevice(update, device.version)) return
+      showToast(updateHeadline(update, device?.hostname))
     },
     [dispatch, showToast, wsRef],
   )

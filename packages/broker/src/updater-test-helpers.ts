@@ -30,7 +30,9 @@ export const BROKER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.u
 export const REPO_ROOT = path.resolve(BROKER_ROOT, '..', '..')
 export const LAUNCHER_BIN = path.join(REPO_ROOT, 'packages', 'launcher', 'lib', 'launcher.mjs')
 const BROKER_MAIN = path.join(BROKER_ROOT, 'lib', 'main.js')
+const PROTOCOL_LIB = path.join(REPO_ROOT, 'packages', 'protocol', 'lib', 'index.js')
 const RELEASE_LIB = path.join(REPO_ROOT, 'packages', 'release', 'lib', 'index.js')
+const WEB_SERVER_LIB = path.join(REPO_ROOT, 'packages', 'web-server', 'lib', 'index.js')
 const TXN_LIB = path.join(REPO_ROOT, 'packages', 'launcher', 'lib', 'txn.mjs')
 
 let ensured = false
@@ -51,11 +53,25 @@ function runBuild(filter: string): void {
   execFileSync('pnpm', ['--filter', filter, 'build'], { cwd: REPO_ROOT, stdio: 'inherit' })
 }
 
-/** 真实子进程需要 lib/ 产物：launcher(txn)、release、broker 都按需构建一次。 */
+/** 真实子进程需要 lib/ 产物：protocol、launcher(txn)、release、web-server、broker 都按需构建一次。 */
 export function ensureUpdateBuild(): void {
   if (ensured) return
+  if (
+    !existsSync(PROTOCOL_LIB) ||
+    newestSourceMtime(path.join(REPO_ROOT, 'packages', 'protocol', 'src')) >
+      statSync(PROTOCOL_LIB).mtimeMs
+  ) {
+    runBuild('@starhive/protocol')
+  }
   if (!existsSync(TXN_LIB) || !existsSync(LAUNCHER_BIN)) runBuild('@starhive/launcher')
   if (!existsSync(RELEASE_LIB)) runBuild('@starhive/release')
+  if (
+    !existsSync(WEB_SERVER_LIB) ||
+    newestSourceMtime(path.join(REPO_ROOT, 'packages', 'web-server', 'src')) >
+      statSync(WEB_SERVER_LIB).mtimeMs
+  ) {
+    runBuild('@starhive/web-server')
+  }
   const brokerStale =
     !existsSync(BROKER_MAIN) ||
     newestSourceMtime(path.join(BROKER_ROOT, 'src')) > statSync(BROKER_MAIN).mtimeMs

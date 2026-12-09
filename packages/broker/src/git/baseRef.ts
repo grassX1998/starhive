@@ -13,7 +13,7 @@ export interface BaseRefCandidate {
   remote: boolean
 }
 
-async function resolveRefSha(
+export async function resolveRefSha(
   execGitWithStatus: GitExecWithStatus,
   root: string,
   ref: string,

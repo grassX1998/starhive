@@ -10,16 +10,6 @@ import {
 import { chatPaths, ensureChatDir, type LoggedChatEvent } from './paths.js'
 import { compactLoggedEventsForLazy } from './lazy-compact.js'
 
-export interface ReadChatLogOptions {
-  /**
-   * 发现尾部坏行时是否写盘修复并备份原始文件。
-   * 默认 `false`（严格只读）：仅在内存跳过未完整尾行，绝不修改磁盘文件，
-   * 避免 Broker 只读路径在 agent-host 活跃写入期间覆写 events.jsonl。
-   * 仅持有 `host.lock` 的 agent-host 启动恢复阶段应传 `true`。
-   */
-  repair?: boolean
-}
-
 export interface ChatLogReadResult {
   events: LoggedChatEvent[]
   lastSeq: number
@@ -332,11 +322,22 @@ function corruptBackupPath(eventsPath: string): string {
   return `${eventsPath}.corrupt-${stamp}`
 }
 
+export interface ReadChatLogOptions {
+  /**
+   * 是否允许在检测到尾部坏行时备份并原子重写 `events.jsonl`。
+   * 默认 `false`（严格只读）；仅允许持有 `host.lock` 的 AgentHost 启动恢复时开启，
+   * 避免 Broker 并发只读路径在写入窗口内截断正在追加的事件。
+   */
+  repair?: boolean
+  /** `repair` 的兼容别名（与 `repair` 等价）。 */
+  repairTail?: boolean
+}
+
 /**
  * 读取 jsonl，容忍未来格式；默认严格只读（绝不修改磁盘文件）。
  *
- * 仅当 `options.repair === true` 且存在尾部坏行时，先备份原始字节为
- * `events.jsonl.corrupt-<时间戳>`，再通过 `temp -> fsync -> rename` 原子替换。
+ * 仅当 `options.repair === true` 或 `options.repairTail === true` 且存在尾部坏行时，
+ * 先备份原始字节为 `events.jsonl.corrupt-<时间戳>`，再通过 `temp -> fsync -> rename` 原子替换。
  */
 export async function readChatLog(
   root: string,
@@ -379,7 +380,7 @@ export async function readChatLog(
     lastAccepted = index
   }
   const truncated = lastBad > lastAccepted
-  if (truncated && options.repair === true) {
+  if (truncated && (options.repair === true || options.repairTail === true)) {
     // 先备份原始字节（含中间坏行），再通过 temp -> fsync -> rename 原子替换为合法前缀。
     await writeFile(corruptBackupPath(paths.eventsPath), buffer, { mode: 0o600 })
     const repaired = keptLines.length > 0 ? `${keptLines.join('\n')}\n` : ''

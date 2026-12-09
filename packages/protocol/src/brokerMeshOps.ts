@@ -1,4 +1,11 @@
-import { emptyObjectSchema } from './common.js'
+import {
+  agentConfigFetchSkillBlobBodySchema,
+  agentConfigFetchSkillSourceBodySchema,
+  agentConfigFetchSkillSourceResponseSchema,
+  agentConfigSkillSourceSyncResponseSchema,
+  agentConfigSyncSkillSourceBodySchema,
+} from './agentConfig.js'
+import { chunkedDataResponseSchema, emptyObjectSchema } from './common.js'
 import {
   brokerDirectUpdateBodySchema,
   directorySyncBodySchema,
@@ -118,5 +125,23 @@ export const brokerMeshOps = {
     direction: 'gateway->broker',
     body: brokerDirectUpdateBodySchema,
     response: emptyObjectSchema,
+  },
+  'agentConfig.syncSkillSource': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: agentConfigSyncSkillSourceBodySchema,
+    response: agentConfigSkillSourceSyncResponseSchema,
+  },
+  'agentConfig.fetchSkillSource': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: agentConfigFetchSkillSourceBodySchema,
+    response: agentConfigFetchSkillSourceResponseSchema,
+  },
+  'agentConfig.fetchSkillBlob': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: agentConfigFetchSkillBlobBodySchema,
+    response: chunkedDataResponseSchema,
   },
 } as const

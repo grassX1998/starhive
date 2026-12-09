@@ -51,4 +51,18 @@ describe('computeFloatingPosition 视口定位与自动翻转', () => {
     expect(pos.left).toBe(8)
     expect(pos.top).toBe(8)
   })
+
+  it('兼容同时含 x/y 与 left/top/right/bottom 的 DOMRect 锚点', () => {
+    const domRectLike = { x: 40, y: 80, left: 40, top: 80, right: 460, bottom: 114 }
+    const pos = computeFloatingPosition({
+      anchor: domRectLike,
+      menuSize: { width: 420, height: 240 },
+      viewport: { width: 1280, height: 800 },
+    })
+    expect(pos).toEqual({
+      left: 40,
+      top: 118,
+      placement: 'bottom-start',
+    })
+  })
 })

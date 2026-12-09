@@ -30,6 +30,27 @@ const MESSAGE_TOOL_NAMES = new Set([
   'sendsubagentmessage',
   'messageagent',
 ])
+const DELEGATION_TOOL_NAMES = new Set([
+  'delegatetoprojecthost',
+  'delegateprojecthost',
+  'createsubtask',
+  'spawnsubtask',
+  'dispatchsubtask',
+  'createtask',
+  'dispatchtask',
+  'spawntask',
+  'sendtotask',
+  'steertask',
+  'steersubtask',
+  'approveproposal',
+  'delegate',
+  'delegatetask',
+  'delegatesubtask',
+  'invokesubagent',
+  'dispatchagent',
+  'spawnagent',
+  'runsubagent',
+])
 const EDIT_TOOL_NAMES = new Set([
   'edit',
   'write',
@@ -41,25 +62,33 @@ const EDIT_TOOL_NAMES = new Set([
   'multi_replace_file_content',
 ])
 
-function isMessageToolName(toolName: string): boolean {
+function matchesCompactTailToolName(toolName: string, names: ReadonlySet<string>): boolean {
   const trimmed = toolName.trim()
   if (trimmed === '') return false
   const compact = (raw: string): string => raw.toLowerCase().replace(/[^a-z0-9]/g, '')
-  if (MESSAGE_TOOL_NAMES.has(compact(trimmed))) return true
+  if (names.has(compact(trimmed))) return true
   const sep = Math.max(trimmed.lastIndexOf('__'), trimmed.lastIndexOf(':'), trimmed.lastIndexOf('/'))
   if (sep >= 0) {
     const tail = trimmed.slice(trimmed[sep] === '_' ? sep + 2 : sep + 1)
-    if (MESSAGE_TOOL_NAMES.has(compact(tail))) return true
+    if (names.has(compact(tail))) return true
   }
   const agyMcp = /^mcp_[^_]+_(.+)$/i.exec(trimmed)
-  return agyMcp?.[1] !== undefined && MESSAGE_TOOL_NAMES.has(compact(agyMcp[1]))
+  return agyMcp?.[1] !== undefined && names.has(compact(agyMcp[1]))
+}
+
+function isMessageToolName(toolName: string): boolean {
+  return matchesCompactTailToolName(toolName, MESSAGE_TOOL_NAMES)
+}
+
+function isDelegationToolName(toolName: string): boolean {
+  return matchesCompactTailToolName(toolName, DELEGATION_TOOL_NAMES)
 }
 
 /**
  * 判断 tool_call.input 是否应内联下发；返回 false 时由调用方转为 content-addressed blob（inputRef）。
  *
  * - plan 工具与短小文档 ArtifactMetadata 工具保留内联，保证计划栏零等待即可抽出；
- * - Agent 发送消息类工具在 4 KiB 内保留内联，保证独立消息卡片直接渲染正文；
+ * - Agent 发送消息类与 Subtask/委派类工具在 4 KiB 内保留内联，保证独立卡片直接展示目标与指令正文；
  * - 所有 edit/write 工具及超过 1 KiB 的入参一律走 inputRef，避免事件流带入大文件源码/替换文本。
  */
 export function shouldInlineToolInput(
@@ -72,7 +101,13 @@ export function shouldInlineToolInput(
   if (PLAN_TOOL_NAMES.has(normalized)) {
     return bytes <= CHAT_TOOL_PLAN_INLINE_BYTES
   }
-  if (toolKind === 'message' || isMessageToolName(toolName)) {
+  if (
+    toolKind === 'message' ||
+    toolKind === 'task' ||
+    toolKind === 'agent' ||
+    isMessageToolName(toolName) ||
+    isDelegationToolName(toolName)
+  ) {
     return bytes <= CHAT_TOOL_MESSAGE_INLINE_BYTES
   }
   if (

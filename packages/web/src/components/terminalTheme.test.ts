@@ -19,15 +19,15 @@ describe('终端主题', () => {
 
   it('深色档使用深底浅字，black 不与背景相同', () => {
     const theme = terminalThemeFor('dark')
-    expect(theme.background).toBe('#1b1b1f')
-    expect(theme.foreground).toBe('#d9d9de')
+    expect(theme.background).toBe('#1f1f1f')
+    expect(theme.foreground).toBe('#cccccc')
     expect(theme.black).not.toBe(theme.background)
     expect(theme).toMatchObject({
-      red: '#f28a80',
-      green: '#4fbb7e',
-      blue: '#8fb7e8',
-      white: '#d9d9de',
-      brightWhite: '#f4f4f6',
+      red: '#cd3131',
+      green: '#0dbc79',
+      blue: '#3b8eea',
+      white: '#e5e5e5',
+      brightWhite: '#ffffff',
     })
   })
 })

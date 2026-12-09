@@ -220,7 +220,34 @@ describe('Desktop auto-attach local broker & macOS unsigned self-updater', () =>
     const dir = mkdtempSync(join(tmpdir(), 'starhive-mac-upd-'))
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
 
-    const zipBytes = Buffer.from('PK-FAKE-STARHIVE-MAC-ZIP-PAYLOAD-0.27.0')
+    const makeValidMacZip = (): Buffer => {
+      const nameBuf = Buffer.from('Starhive.app/Contents/Info.plist', 'utf8')
+      const body = Buffer.from('<plist/>', 'utf8')
+      const local = Buffer.alloc(30)
+      local.writeUInt32LE(0x04034b50, 0)
+      local.writeUInt16LE(20, 4)
+      local.writeUInt32LE(body.byteLength, 18)
+      local.writeUInt32LE(body.byteLength, 22)
+      local.writeUInt16LE(nameBuf.byteLength, 26)
+      const localRec = Buffer.concat([local, nameBuf, body])
+      const cd = Buffer.alloc(46)
+      cd.writeUInt32LE(0x02014b50, 0)
+      cd.writeUInt16LE((3 << 8) | 20, 4)
+      cd.writeUInt16LE(20, 6)
+      cd.writeUInt32LE(body.byteLength, 20)
+      cd.writeUInt32LE(body.byteLength, 24)
+      cd.writeUInt16LE(nameBuf.byteLength, 28)
+      cd.writeUInt32LE((0o100644 << 16) >>> 0, 38)
+      const cdRec = Buffer.concat([cd, nameBuf])
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(1, 8)
+      eocd.writeUInt16LE(1, 10)
+      eocd.writeUInt32LE(cdRec.byteLength, 12)
+      eocd.writeUInt32LE(localRec.byteLength, 16)
+      return Buffer.concat([localRec, cdRec, eocd])
+    }
+    const zipBytes = makeValidMacZip()
     const validSha512 = createHash('sha512').update(zipBytes).digest('base64')
     const yml = [
       'version: 0.27.0',
@@ -241,7 +268,7 @@ describe('Desktop auto-attach local broker & macOS unsigned self-updater', () =>
       if (url.endsWith('latest-mac.yml')) {
         return new Response(yml, { status: 200 })
       }
-      return new Response(zipBytes, {
+      return new Response(new Uint8Array(zipBytes), {
         status: 200,
         headers: { 'content-length': String(zipBytes.byteLength) },
       })
@@ -288,7 +315,9 @@ describe('Desktop auto-attach local broker & macOS unsigned self-updater', () =>
 
     await updater.installAndRestart()
     expect(exited).toBe(true)
-    expect(commands.map(c => c.file)).toEqual(['unzip', 'ditto', 'plutil', 'xattr', 'codesign'])
+    expect(commands.map(c => c.file)).toEqual(['unzip', 'ditto', 'plutil', 'xattr', 'codesign', 'codesign'])
+    expect(commands[4]?.args[0]).toBe('-dv')
+    expect(commands[5]?.args).toContain('--sign')
     expect(existsSync(spawnedScript)).toBe(true)
     const scriptText = readFileSync(spawnedScript, 'utf8')
     expect(scriptText).toContain('/Applications/Starhive.app')
@@ -409,7 +438,31 @@ describe('Desktop auto-attach local broker & macOS unsigned self-updater', () =>
     const privPem = kp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
     const pubPem = kp.publicKey.export({ type: 'spki', format: 'pem' }).toString()
 
-    const zipBytes = Buffer.from('PK-SIGNED-MAC-PAYLOAD')
+    const nameBuf = Buffer.from('Starhive.app/Contents/Info.plist', 'utf8')
+    const body = Buffer.from('<plist/>', 'utf8')
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt32LE(body.byteLength, 18)
+    local.writeUInt32LE(body.byteLength, 22)
+    local.writeUInt16LE(nameBuf.byteLength, 26)
+    const localRec = Buffer.concat([local, nameBuf, body])
+    const cd = Buffer.alloc(46)
+    cd.writeUInt32LE(0x02014b50, 0)
+    cd.writeUInt16LE((3 << 8) | 20, 4)
+    cd.writeUInt16LE(20, 6)
+    cd.writeUInt32LE(body.byteLength, 20)
+    cd.writeUInt32LE(body.byteLength, 24)
+    cd.writeUInt16LE(nameBuf.byteLength, 28)
+    cd.writeUInt32LE((0o100644 << 16) >>> 0, 38)
+    const cdRec = Buffer.concat([cd, nameBuf])
+    const eocd = Buffer.alloc(22)
+    eocd.writeUInt32LE(0x06054b50, 0)
+    eocd.writeUInt16LE(1, 8)
+    eocd.writeUInt16LE(1, 10)
+    eocd.writeUInt32LE(cdRec.byteLength, 12)
+    eocd.writeUInt32LE(localRec.byteLength, 16)
+    const zipBytes = Buffer.concat([localRec, cdRec, eocd])
     const sha512 = createHash('sha512').update(zipBytes).digest('base64')
     const yml = [
       'version: 0.29.0',

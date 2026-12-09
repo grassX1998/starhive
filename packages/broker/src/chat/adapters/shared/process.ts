@@ -96,7 +96,8 @@ export function killChildOrGroup(
     (child.exitCode !== undefined && child.exitCode !== null) ||
     (child.signalCode !== undefined && child.signalCode !== null)
   if (reaped) {
-    cleanedProcessGroups.add(child)
+    // 不在此提前加入 cleanedProcessGroups：主进程刚退出时仍需后续 cleanupExitedProcessGroup
+    // 向独立进程组执行一次性清理并由其标记，避免后台孙进程清理空转。
     return false
   }
   if (

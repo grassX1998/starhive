@@ -1,13 +1,19 @@
 @layer primitives {
   .brand {
     --celestial-speed: 1;
+    --brand-orbit-color: var(--muted);
+    --brand-lum-star-a: #2563eb;
+    --brand-lum-star-b: #4f46e5;
     display: inline-grid;
     place-items: center;
     flex: none;
-    border-radius: 9px;
-    background: var(--pri);
-    color: var(--on-pri);
-    overflow: hidden;
+    background: transparent;
+    color: var(--text);
+  }
+
+  :global(html[data-scheme='dark']) .brand {
+    --brand-lum-star-a: #f4f7ff;
+    --brand-lum-star-b: #93c5fd;
   }
 
   .brand:hover {
@@ -17,35 +23,61 @@
   .brandSm {
     width: 16px;
     height: 16px;
-    border-radius: 4px;
   }
 
   .brandMd {
-    width: 22px;
-    height: 22px;
-    border-radius: 6px;
+    width: 20px;
+    height: 20px;
   }
 
   .brandLg {
     width: 36px;
     height: 36px;
-    border-radius: 9px;
+    border-radius: 10px;
+    background: #27272c;
+    color: #fafafa;
+    --brand-orbit-color: #d4d4d8;
+    box-shadow: inset 0 0 0 0.75px rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+
+  :global(html[data-scheme='dark']) .brandLg {
+    background: #332e29;
+    color: #eee7dd;
+    --brand-orbit-color: #c4b8a8;
+    box-shadow: inset 0 0 0 1px rgba(235, 224, 208, 0.14);
   }
 
   .brandLuminous {
     background: transparent;
   }
 
+  .brandLg.brandLuminous {
+    background: linear-gradient(135deg, #21283d 0%, #2b2152 55%, #1d2e3d 100%);
+    color: #ffffff;
+    box-shadow: inset 0 0 0 0.75px rgba(186, 210, 255, 0.18);
+  }
+
   .brandSvg {
-    width: 82%;
-    height: 82%;
+    width: 100%;
+    height: 100%;
     display: block;
     fill: none;
   }
 
-  .brandLuminous .brandSvg {
-    width: 100%;
-    height: 100%;
+  .brandLg .brandSvg {
+    width: 82%;
+    height: 82%;
+  }
+
+  .brandOrbitBack {
+    stroke: var(--brand-orbit-color);
+    opacity: 0.72;
+  }
+
+  .brandOrbitFront {
+    stroke: var(--brand-orbit-color);
+    opacity: 0.94;
   }
 
   .glyph {
@@ -81,20 +113,12 @@
   }
 
   /* ===== 方案 A（精密星盘 Orbital Linework）动效 ===== */
-  .orbitalArcFlow {
-    animation: celestial-a-flow calc(4.2s * var(--celestial-speed)) linear infinite;
-  }
-
   .orbitalPulse {
     animation: celestial-pulse-soft calc(3.2s * var(--celestial-speed)) ease-in-out infinite;
   }
 
   .orbitalTwinkleA {
     animation: celestial-twinkle calc(2.6s * var(--celestial-speed)) ease-in-out infinite;
-  }
-
-  .orbitalTwinkleB {
-    animation: celestial-twinkle calc(2.6s * var(--celestial-speed)) ease-in-out infinite 1.3s;
   }
 
   .orbitalOrbit {
@@ -120,10 +144,6 @@
   }
 
   /* ===== 方案 B（星曜微光 Luminous Duotone）动效 ===== */
-  .luminousSpinSlow {
-    animation: celestial-spin calc(16s * var(--celestial-speed)) linear infinite;
-  }
-
   .luminousSpinRays {
     animation: celestial-spin calc(20s * var(--celestial-speed)) linear infinite;
   }
@@ -134,10 +154,6 @@
 
   .luminousTwinkleA {
     animation: celestial-twinkle-scale calc(2.4s * var(--celestial-speed)) ease-in-out infinite;
-  }
-
-  .luminousTwinkleB {
-    animation: celestial-twinkle-scale calc(3.1s * var(--celestial-speed)) ease-in-out infinite 0.9s;
   }
 
   .luminousRingGlint {
@@ -163,15 +179,6 @@
     }
     to {
       transform: rotate(360deg);
-    }
-  }
-
-  @keyframes celestial-a-flow {
-    from {
-      stroke-dashoffset: 60;
-    }
-    to {
-      stroke-dashoffset: 0;
     }
   }
 

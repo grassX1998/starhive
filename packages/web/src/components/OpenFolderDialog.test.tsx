@@ -170,7 +170,8 @@ describe('OpenFolderDialog：逐级目录选择', () => {
     render(<OpenFolderDialog {...props} />)
     await screen.findByRole('button', { name: 'src' })
 
-    fireEvent.click(screen.getByRole('radio', { name: /beta/ }))
+    fireEvent.click(screen.getByRole('combobox', { name: FOLDER_UI.device }))
+    fireEvent.click(screen.getByRole('option', { name: /beta/ }))
     await waitFor(() => expect(props.listDirectory).toHaveBeenLastCalledWith('d-2', '/srv/b'))
     expect(pathInput()).toHaveValue('/srv/b')
     expect(await screen.findByRole('button', { name: 'project' })).toBeInTheDocument()

@@ -13,14 +13,18 @@ import { safeName, uniqueSafeNames } from '../shared/naming.js'
 import { createCodexAdapter } from '../chat/adapters/codex.js'
 import {
   collectMcpSecretEnv,
+  collectSkillEnv,
+  collectSkillEnvKeys,
   ensureHostSymlink,
   extractJwtEmail,
   isRecord,
   mergeBuiltinMcpServers,
+  normalizeOpenAiV1BaseUrl,
   providerEnvKey,
   readJsonObject,
   removeSymlinkIfPresent,
   resolveEngineProvider,
+  resolveProviderBaseUrl,
   secretEnvName,
 } from './shared/helpers.js'
 import {
@@ -123,6 +127,21 @@ function renderCodexMcp(
   return entries
 }
 
+const CODEX_SHELL_CORE_ENV_KEYS = [
+  'HOME',
+  'LOGNAME',
+  'PATH',
+  'SHELL',
+  'USER',
+  'USERNAME',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'LANG',
+  'LC_*',
+  'TERM',
+] as const
+
 function buildCodexEnv(
   config: EffectiveAgentConfig,
   secrets: SecretValueLookup,
@@ -141,6 +160,7 @@ function buildCodexEnv(
     secrets,
     env,
   )
+  collectSkillEnv(config.skills, 'codex', secrets, env)
   return { env, ...(model !== undefined ? { model } : {}) }
 }
 
@@ -172,13 +192,9 @@ function renderCodexConfig(context: RenderContext): RenderedEngine {
       data: Buffer.from(`${instructions}\n`, 'utf8'),
       executable: false,
     })
+    // 仅通过 model_instructions_file 单通道注入；不得在 CODEX_HOME 下同时写入 AGENTS.md，
+    // 否则 Codex CLI 会自动再加载一份全局指令导致双份重复注入。
     lines.push(`model_instructions_file = ${tomlString(`${configDir}/instructions.md`)}`)
-    // 实测 model_instructions_file 生效（0.162.1）；AGENTS.md 作为兼容副本，不依赖它。
-    files.push({
-      path: 'AGENTS.md',
-      data: Buffer.from(`${instructions}\n`, 'utf8'),
-      executable: false,
-    })
   }
 
   if (codexModel !== undefined) {
@@ -192,7 +208,9 @@ function renderCodexConfig(context: RenderContext): RenderedEngine {
     lines.push('')
     lines.push(`[model_providers.${providerKey}]`)
     lines.push(`name = ${tomlString(resolved.provider.id)}`)
-    lines.push(`base_url = ${tomlString(`${resolved.provider.baseUrl.replace(/\/+$/, '')}/v1`)}`)
+    lines.push(
+      `base_url = ${tomlString(normalizeOpenAiV1BaseUrl(resolveProviderBaseUrl(resolved.provider, 'codex')))}`,
+    )
     lines.push(`env_key = ${tomlString(providerEnvKey(resolved.provider.id, 'codex'))}`)
     lines.push('wire_api = "responses"')
     lines.push('requires_openai_auth = false')
@@ -200,10 +218,17 @@ function renderCodexConfig(context: RenderContext): RenderedEngine {
     lines.push('stream_max_retries = 1')
   }
 
+  const skillEnvKeys = collectSkillEnvKeys(config.skills, 'codex')
   lines.push('')
   lines.push('[shell_environment_policy]')
-  lines.push('inherit = "core"')
-  lines.push('ignore_default_excludes = false')
+  if (skillEnvKeys.length > 0) {
+    lines.push('inherit = "all"')
+    lines.push('ignore_default_excludes = true')
+    lines.push(`include_only = ${tomlArray([...CODEX_SHELL_CORE_ENV_KEYS, ...skillEnvKeys])}`)
+  } else {
+    lines.push('inherit = "core"')
+    lines.push('ignore_default_excludes = false')
+  }
 
   const enabledMcp = mergeBuiltinMcpServers(
     config.mcp.filter(server => server.engines.codex.enabled),

@@ -30,15 +30,21 @@ export interface FloatingPositionResult {
 }
 
 function normalizeAnchor(anchor: FloatingAnchor): FloatingRectAnchor {
-  if ('x' in anchor) {
+  // DOMRect 同时带有 x/y 与 left/top/right/bottom，需优先按矩形锚点处理。
+  if ('bottom' in anchor && 'right' in anchor) {
     return {
-      left: anchor.x,
-      top: anchor.y,
-      right: anchor.x,
-      bottom: anchor.y,
+      left: anchor.left,
+      top: anchor.top,
+      right: anchor.right,
+      bottom: anchor.bottom,
     }
   }
-  return anchor
+  return {
+    left: anchor.x,
+    top: anchor.y,
+    right: anchor.x,
+    bottom: anchor.y,
+  }
 }
 
 /**

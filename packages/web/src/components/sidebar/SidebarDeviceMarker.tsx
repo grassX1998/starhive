@@ -1,7 +1,7 @@
 import type { DeviceSummary, UpdateRecord } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
-import { relativeTime, type ConnectionPhase } from '../../copy'
+import { isUpdateStaleForDevice, relativeTime, type ConnectionPhase } from '../../copy'
 import { Icon } from '../../icons'
 import { IconButton, Spinner } from '../../ui'
 
@@ -34,7 +34,11 @@ export function SidebarDeviceMarker({
   onUpdate,
 }: SidebarDeviceMarkerProps): ReactNode {
   if (connection !== 'open') return null
-  if (update !== undefined && (update.status === 'pending' || update.status === 'running')) {
+  const activeUpdate = isUpdateStaleForDevice(update, device.version) ? undefined : update
+  if (
+    activeUpdate !== undefined &&
+    (activeUpdate.status === 'pending' || activeUpdate.status === 'running')
+  ) {
     return (
       <span className="meta">
         <Spinner size="sm" />
@@ -42,8 +46,8 @@ export function SidebarDeviceMarker({
       </span>
     )
   }
-  if (update !== undefined && !acked) {
-    if (update.status === 'halted') {
+  if (activeUpdate !== undefined && !acked) {
+    if (activeUpdate.status === 'halted') {
       return (
         <span className="meta mark-err hide" title="更新没有完成，需要处理">
           <Icon name="alert" />
@@ -51,14 +55,14 @@ export function SidebarDeviceMarker({
         </span>
       )
     }
-    if (update.status === 'rolled_back' || update.status === 'failed') {
+    if (activeUpdate.status === 'rolled_back' || activeUpdate.status === 'failed') {
       return (
-        <span className="meta mark-warn hide" title={`更新失败，已自动恢复到 ${update.from}`}>
+        <span className="meta mark-warn hide" title={`更新失败，已自动恢复到 ${activeUpdate.from}`}>
           <Icon name="warn" />
         </span>
       )
     }
-    if (update.status === 'unknown') {
+    if (activeUpdate.status === 'unknown') {
       return (
         <span className="meta hide" title="更新结果暂时无法确认">
           <Icon name="q" />
