@@ -200,7 +200,7 @@ describe('web-server HTTP/Upgrade hardening & login rate limit', () => {
     const origin = `http://127.0.0.1:${port}`
 
     let login429 = false
-    for (let i = 0; i < 15; i += 1) {
+    for (let i = 0; i < 25; i += 1) {
       const res = await fetch(`${origin}/api/login`, {
         method: 'POST',
         headers: {
@@ -217,15 +217,22 @@ describe('web-server HTTP/Upgrade hardening & login rate limit', () => {
     }
     expect(login429).toBe(true)
 
-    // /api/login/ticket shares the login rate limiter and also returns 429 when exhausted
-    const ticketRes = await fetch(`${origin}/api/login/ticket`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        origin,
-      },
-      body: JSON.stringify({ ticket: 'invalid-ticket' }),
-    })
-    expect(ticketRes.status).toBe(429)
+    let ticket429 = false
+    for (let i = 0; i < 25; i += 1) {
+      const ticketRes = await fetch(`${origin}/api/login/ticket`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin,
+        },
+        body: JSON.stringify({ ticket: 'invalid-ticket' }),
+      })
+      if (ticketRes.status === 429) {
+        ticket429 = true
+        break
+      }
+      expect(ticketRes.status).toBe(401)
+    }
+    expect(ticket429).toBe(true)
   })
 })

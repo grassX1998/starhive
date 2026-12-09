@@ -90,6 +90,11 @@ export const syncKeyIndexResSchema = z
     buckets: z.array(ns2BucketNameSchema).optional(),
     /** key -> hlc（NS1/NS3 含合成键，如 member:<id>、revoke:<id>、req:<id>）。 */
     index: z.record(nonEmptyStringSchema, hlcSchema),
+    /**
+     * 可选：key -> epoch（用于 NS1 checkpoint/webAuth 与 NS2 条目的 (epoch, hlc) 确定性对齐，
+     * 避免时钟偏差下低 epoch 高 HLC 与高 epoch 低 HLC 永久脑裂）。旧节点不发该字段。
+     */
+    epochs: z.record(nonEmptyStringSchema, z.number().int().nonnegative()).optional(),
   })
   .strict()
 

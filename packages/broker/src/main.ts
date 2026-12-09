@@ -462,13 +462,19 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
       }
       if (action === 'export-member') {
         const target = command.workspaceTargetDeviceId ?? ''
-        const res = await exportMemberBundleFromRoot({
-          brokerRoot: command.root,
-          deviceId: target,
-          label: command.workspaceLabel ?? target,
-          role: command.workspaceRole ?? 'untrusted',
-          outPath: command.workspaceBundleFile ?? '',
-        })
+        const rawOutPath = command.workspaceBundleFile ?? ''
+        const opts = {
+          deviceId: target, label: command.workspaceLabel ?? target, role: command.workspaceRole ?? 'untrusted',
+          outPath: rawOutPath !== '' ? resolve(rawOutPath) : '',
+          ...(command.workspaceForce === true ? { force: true } : {}),
+        } as const
+        let res: unknown
+        try {
+          res = await sendControlCommand(command.root, 'workspace.exportMember', opts)
+        } catch (err) {
+          if (!/ENOENT|ECONNREFUSED|not found|connect/i.test((err as Error).message)) throw err
+          res = await exportMemberBundleFromRoot({ brokerRoot: command.root, ...opts })
+        }
         stdout.write(`${JSON.stringify(res, null, 2)}\n`)
         return 0
       }
@@ -567,6 +573,7 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
       webSupported: true,
       controlSocket: true,
       autoDetectTailnetProvider: true,
+      releaseAutoCheck: true,
       ...(command.zeroHub === true ? { zeroHub: true } : {}),
       ...(command.peerPort !== undefined ? { peerPort: command.peerPort } : {}),
       ...(command.webDir !== undefined ? { webDir: command.webDir } : {}),

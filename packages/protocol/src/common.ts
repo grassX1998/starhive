@@ -9,11 +9,21 @@ export { base64DecodedBytes, isStandardBase64 }
 /** 非空字符串。 */
 export const nonEmptyStringSchema = z.string().min(1)
 
+/** 是否为 Windows 盘符绝对路径（如 `C:\repo` 或 `C:/repo`）。 */
+export function isWindowsAbsolutePath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value)
+}
+
+/** 是否为跨平台绝对路径（POSIX `/...` 或 Windows 盘符 `C:\...` / `C:/...`）。 */
+export function isAbsolutePath(value: string): boolean {
+  return value.startsWith('/') || isWindowsAbsolutePath(value)
+}
+
 /** 文件系统路径：非空、长度受限（不在此处判断绝对/相对，由 broker 结合 root 解析）。 */
 export const filePathSchema = z.string().min(1).max(MAX_PATH_CHARS)
 
 /**
- * 安全相对路径（Skill 附件等）：不得绝对、不得含 NUL/反斜杠/空段、
+ * 安全相对路径（Skill 附件等）：不得绝对（含 Windows 盘符前缀）、不得含 NUL/反斜杠/空段、
  * 不得含 `.` 或 `..` 段。是否为符号链接由 broker 写入时另做 lstat 拒绝。
  * 放在 common 供 rest 与 agentConfig 共用，避免两者互相引用。
  */
@@ -22,6 +32,9 @@ export const safeRelativePathSchema = z
   .min(1)
   .max(MAX_PATH_CHARS)
   .refine(path => !path.startsWith('/'), { message: 'path must be relative' })
+  .refine(path => !/^[A-Za-z]:/.test(path), {
+    message: 'path must not start with a Windows drive prefix',
+  })
   .refine(path => !path.includes('\0'), { message: 'path must not contain NUL' })
   .refine(path => !path.includes('\\'), { message: 'path must use POSIX separators' })
   .refine(path => path.split('/').every(segment => segment.length > 0), {
@@ -37,7 +50,7 @@ export const opaqueIdSchema = z.string().min(1).max(128)
 /** sha256：64 位小写十六进制（fs.stat.sha256、fs.writeCommit.sha256 与制品 sha256 共用）。 */
 export const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/, 'sha256 must be 64 lowercase hex chars')
 
-/** 允许的 HTTP/HTTPS URL（用于 GitHub API 基址、代理地址、制品直连下载等）。 */
+/** 允许的 HTTP/HTTPS URL（用于 GitHub API 基址、制品直连下载等）。 */
 export const httpUrlSchema = z
   .string()
   .trim()
@@ -51,6 +64,27 @@ export const httpUrlSchema = z
       return false
     }
   }, 'must be a valid http(s) URL')
+
+/** 允许的出口代理 URL（支持 http://、https://、socks5://、socks5h://）。 */
+export const proxyUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2048)
+  .refine(value => {
+    try {
+      const parsed = new URL(value)
+      return (
+        (parsed.protocol === 'http:' ||
+          parsed.protocol === 'https:' ||
+          parsed.protocol === 'socks5:' ||
+          parsed.protocol === 'socks5h:') &&
+        parsed.hostname.length > 0
+      )
+    } catch {
+      return false
+    }
+  }, 'must be a valid http(s) or socks5(h) proxy URL')
 
 /** TCP/UDP 端口号（1..65535）。 */
 export const portSchema = z.number().int().min(1).max(65535)

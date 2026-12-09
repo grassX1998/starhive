@@ -37,16 +37,19 @@ import {
   decodeHostLines,
   encodeHostLine,
   isRecord,
+  resolveHostOpTimeoutMs,
   type BrokerToHostMessage,
   type ChatHostOp,
 } from '../wire.js'
 import {
   populateHostRuntime,
   recoverAfterHostDeathInternal,
+  recycleHostOnProxyConfigChange,
   recycleStaleHost,
   reportHostUsageEvent,
   sendHostRuntime,
   type HostRuntimeDeliveryDeps,
+  type StaleHostRecycleDeps,
 } from './hostRuntimeDelivery.js'
 import { createChatRuntime } from './replay.js'
 import type {
@@ -409,16 +412,12 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
       listSummaryCache.delete(runtime.chatId)
       notifyChatsChanged()
     }
-    if (
-      event.type === 'turn_state' &&
-      (event.state === 'idle' || event.state === 'interrupted') &&
-      brokerVersion !== undefined &&
-      runtime.hostVersion !== brokerVersion &&
-      !runtime.recycleAttempted
-    ) {
-      setTimeout(() => {
-        void recycleIfStale(runtime)
-      }, 300)
+    if (event.type === 'turn_state' && (event.state === 'idle' || event.state === 'interrupted')) {
+      if (brokerVersion !== undefined && runtime.hostVersion !== brokerVersion && !runtime.recycleAttempted) {
+        setTimeout(() => void recycleIfStale(runtime), 300)
+      } else if (runtime.configRecyclePending) {
+        setTimeout(() => void recycleIfProxyConfigChanged(runtime), 300)
+      }
     }
   }
 
@@ -482,19 +481,24 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     return meta
   }
 
+  function makeRecycleDeps(): StaleHostRecycleDeps {
+    return {
+      options,
+      logger,
+      ...(brokerVersion !== undefined ? { brokerVersion } : {}),
+      isStopping,
+      requestHost,
+      ensureHost,
+      notifyChatsChanged,
+    }
+  }
+
   function recycleIfStale(runtime: ChatRuntime): Promise<void> {
-    return recycleStaleHost(
-      {
-        options,
-        logger,
-        brokerVersion,
-        isStopping,
-        requestHost,
-        ensureHost,
-        notifyChatsChanged,
-      },
-      runtime,
-    )
+    return recycleStaleHost(makeRecycleDeps(), runtime)
+  }
+
+  function recycleIfProxyConfigChanged(runtime: ChatRuntime): Promise<void> {
+    return recycleHostOnProxyConfigChange(deliveryDeps, makeRecycleDeps(), runtime)
   }
 
   async function requestHost(
@@ -507,7 +511,8 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
       throw new ChatOpError('SERVICE_UNAVAILABLE', '对话服务未连接')
     }
     const id = `b${++runtime.opCounter}`
-    const effectiveTimeoutMs = Math.max(50, Math.min(opTimeoutMs, timeoutMs ?? opTimeoutMs))
+    const effectiveTimeoutMs = resolveHostOpTimeoutMs(op, opTimeoutMs, timeoutMs, options.hostOpTimeoutMs !== undefined)
+    const deadlineMs = Date.now() + effectiveTimeoutMs
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (runtime.pendingOps.delete(id)) {
@@ -515,7 +520,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
         }
       }, effectiveTimeoutMs)
       runtime.pendingOps.set(id, { resolve, reject, timer })
-      if (!sendHostMessage(runtime, { t: 'op', id, op, body })) {
+      if (!sendHostMessage(runtime, { t: 'op', id, op, body, deadlineMs })) {
         runtime.pendingOps.delete(id)
         clearTimeout(timer)
         reject(new ChatOpError('SERVICE_UNAVAILABLE', '对话服务未连接'))
@@ -609,6 +614,8 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
         void sendHostRuntime(deliveryDeps, runtime).catch(error => {
           logger.warn(`failed to refresh runtime after config apply: ${(error as Error).message}`)
         })
+      } else {
+        void recycleIfProxyConfigChanged(runtime)
       }
       if (
         brokerVersion !== undefined &&

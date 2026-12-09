@@ -11,6 +11,7 @@ import { listChatMetas, readChatMeta, type ChatMeta } from '../chat/log.js'
 import type { RemoteMergeStatus } from '../chat/managerParts/types.js'
 import type { GitManager } from '../git/runner.js'
 import { silentLogger, type Logger } from '../log.js'
+import { KeyedLock } from '../shared/keyedLock.js'
 import { ScmError } from './errors.js'
 import type { ResolvedTaskRemoteContext, ScmManager } from './manager.js'
 import { readTaskRemoteStatus, writeTaskRemoteStatus } from './remoteStatusStore.js'
@@ -22,7 +23,11 @@ export interface TaskMonitorDeps {
   sendTaskRemoteStatus: (body: BrokerEvtBody<'task.remoteStatus'>) => boolean
   onRemoteStatusChanged?: (chatId: string) => void | Promise<void>
   /** 拉取到远端状态后的交付托管钩子（附加 delivery 状态并执行自动合并/自动修复/解冲突判定）。 */
-  onStatusPolled?: (chatId: string, status: TaskRemoteStatus) => Promise<TaskRemoteStatus>
+  onStatusPolled?: (
+    chatId: string,
+    status: TaskRemoteStatus,
+    commit?: (finalStatus: TaskRemoteStatus) => Promise<void>,
+  ) => Promise<TaskRemoteStatus>
   isConnected?: () => boolean
   now?: () => Date
   tickIntervalMs?: number
@@ -43,6 +48,7 @@ export interface TaskMonitor {
   checkRemoteMerged(meta: ChatMeta): Promise<RemoteMergeStatus | null>
   triggerForRepo(repoRoot: string): void
   triggerForChat(chatId: string): void
+  scheduleRefresh(chatId: string, delayMs: number): void
   triggerAll(): void
 }
 
@@ -50,6 +56,8 @@ interface PollEntry {
   lastPolledAt: number
   nextDueAt: number
   etag?: string
+  etagSha?: string
+  etagPipelineId?: number
   status?: TaskRemoteStatus
   fingerprint?: string
 }
@@ -113,8 +121,19 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
 
   const entries = new Map<string, PollEntry>()
   const inFlight = new Map<string, Promise<TaskRefreshRemoteResponse>>()
+  const activePolls = new Set<string>()
+  const chatLocks = new KeyedLock()
+  const scheduledRefreshes = new Map<string, ReturnType<typeof setTimeout>>()
   let timer: ReturnType<typeof setInterval> | null = null
   let polling = false
+
+  function clearScheduledRefresh(chatId: string): void {
+    const existing = scheduledRefreshes.get(chatId)
+    if (existing !== undefined) {
+      clearTimeout(existing)
+      scheduledRefreshes.delete(chatId)
+    }
+  }
 
   async function resolveLocalHeadSha(
     ctx: ResolvedTaskRemoteContext,
@@ -129,86 +148,114 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
         baseRef: ctx.baseBranch,
       })
       .catch(() => null)
-    return check?.headSha ?? undefined
+    // 刚切分支且尚无新提交时 headSha 等于基线 commit，不传给无 PR 的 CI 轮询以避免误报历史基线 CI 失败
+    if (check === null || check.headSha === null || !check.hasCommits) return undefined
+    return check.headSha
   }
 
   async function pollMeta(
     meta: ChatMeta,
     opts: { force?: boolean; respectConfigDisabled?: boolean },
   ): Promise<TaskRefreshRemoteResponse | null> {
-    const ctx = await deps.scm.resolveTaskRemote(meta)
-    if (ctx === null) {
-      if (opts.force === true) {
-        throw new ScmError(
-          'BAD_REQUEST',
-          '当前 Task 未绑定有效远端或访问令牌，请先在「设置 → 远端仓库」或「项目设置」配置',
-        )
-      }
-      const nowMs = now().getTime()
-      entries.set(meta.chatId, {
-        lastPolledAt: nowMs,
-        nextDueAt: nowMs + intervals.idleMs,
-      })
-      return null
-    }
-    if (opts.respectConfigDisabled === true && ctx.config?.ciMonitorEnabled === false) {
-      const nowMs = now().getTime()
-      entries.set(meta.chatId, {
-        ...(entries.get(meta.chatId) ?? {}),
-        lastPolledAt: nowMs,
-        nextDueAt: nowMs + intervals.idleMs,
-      })
-      return null
-    }
-
-    const workRoot = meta.worktree?.path ?? meta.cwd
-    const headSha = await resolveLocalHeadSha(ctx, workRoot)
-    let entry = entries.get(meta.chatId)
-    let previous = entry?.status
-    if (previous === undefined) {
-      previous = (await readTaskRemoteStatus(deps.brokerRoot, meta.chatId)) ?? undefined
-    }
-    const prevFingerprint =
-      entry?.fingerprint ?? (previous !== undefined ? statusFingerprint(previous) : undefined)
-
-    const result = await deps.scm.pollTaskRemote(ctx, {
-      ...(headSha !== undefined ? { headSha } : {}),
-      ...(opts.force !== true && entry?.etag !== undefined ? { etag: entry.etag } : {}),
-      ...(previous !== undefined ? { previous } : {}),
-    })
-
-    const finalStatus =
-      deps.onStatusPolled !== undefined
-        ? await deps.onStatusPolled(meta.chatId, result.status).catch(error => {
-            logger.warn(
-              `delivery autopilot hook failed for ${meta.chatId}: ${(error as Error).message}`,
+    activePolls.add(meta.chatId)
+    try {
+      return await chatLocks.run(meta.chatId, async () => {
+        clearScheduledRefresh(meta.chatId)
+        const ctx = await deps.scm.resolveTaskRemote(meta)
+        if (ctx === null) {
+          if (opts.force === true) {
+            throw new ScmError(
+              'BAD_REQUEST',
+              '当前 Task 未绑定有效远端或访问令牌，请先在「设置 → 远端仓库」或「项目设置」配置',
             )
-            return result.status
+          }
+          const nowMs = now().getTime()
+          entries.set(meta.chatId, {
+            lastPolledAt: nowMs,
+            nextDueAt: nowMs + intervals.idleMs,
           })
-        : result.status
+          return null
+        }
+        if (opts.respectConfigDisabled === true && ctx.config?.ciMonitorEnabled === false) {
+          const nowMs = now().getTime()
+          entries.set(meta.chatId, {
+            ...(entries.get(meta.chatId) ?? {}),
+            lastPolledAt: nowMs,
+            nextDueAt: nowMs + intervals.idleMs,
+          })
+          return null
+        }
 
-    const nowMs = now().getTime()
-    const connected = deps.isConnected?.() ?? true
-    const nextInterval = computeAdaptiveIntervalMs(finalStatus, connected, intervals, nowMs)
-    const fp = statusFingerprint(finalStatus)
-    const changed = fp !== prevFingerprint
+        const workRoot = meta.worktree?.path ?? meta.cwd
+        const headSha = await resolveLocalHeadSha(ctx, workRoot)
+        let entry = entries.get(meta.chatId)
+        let previous = entry?.status
+        if (previous === undefined) {
+          previous = (await readTaskRemoteStatus(deps.brokerRoot, meta.chatId)) ?? undefined
+        }
+        const prevFingerprint =
+          entry?.fingerprint ?? (previous !== undefined ? statusFingerprint(previous) : undefined)
 
-    entry = {
-      lastPolledAt: nowMs,
-      nextDueAt: nowMs + nextInterval,
-      ...(result.etag !== undefined ? { etag: result.etag } : {}),
-      status: finalStatus,
-      fingerprint: fp,
+        const result = await deps.scm.pollTaskRemote(ctx, {
+          ...(headSha !== undefined ? { headSha } : {}),
+          ...(opts.force !== true && entry?.etag !== undefined ? { etag: entry.etag } : {}),
+          ...(opts.force !== true && entry?.etagSha !== undefined
+            ? { etagSha: entry.etagSha }
+            : {}),
+          ...(opts.force !== true && entry?.etagPipelineId !== undefined
+            ? { etagPipelineId: entry.etagPipelineId }
+            : {}),
+          ...(previous !== undefined ? { previous } : {}),
+        })
+
+        let committed = false
+        const commitFinalStatus = async (committedStatus: TaskRemoteStatus): Promise<void> => {
+          committed = true
+          const nowMs = now().getTime()
+          const connected = deps.isConnected?.() ?? true
+          const nextInterval = computeAdaptiveIntervalMs(committedStatus, connected, intervals, nowMs)
+          const fp = statusFingerprint(committedStatus)
+          const changed = fp !== prevFingerprint
+
+          entry = {
+            lastPolledAt: nowMs,
+            nextDueAt: nowMs + nextInterval,
+            ...(result.etag !== undefined ? { etag: result.etag } : {}),
+            ...(result.etagSha !== undefined ? { etagSha: result.etagSha } : {}),
+            ...(result.etagPipelineId !== undefined
+              ? { etagPipelineId: result.etagPipelineId }
+              : {}),
+            status: committedStatus,
+            fingerprint: fp,
+          }
+          entries.set(meta.chatId, entry)
+
+          if (changed || opts.force === true || previous === undefined) {
+            await writeTaskRemoteStatus(deps.brokerRoot, meta.chatId, committedStatus)
+            deps.sendTaskRemoteStatus({ chatId: meta.chatId, status: committedStatus })
+            await deps.onRemoteStatusChanged?.(meta.chatId)
+          }
+        }
+
+        const finalStatus =
+          deps.onStatusPolled !== undefined
+            ? await deps.onStatusPolled(meta.chatId, result.status, commitFinalStatus).catch(error => {
+                logger.warn(
+                  `delivery autopilot hook failed for ${meta.chatId}: ${(error as Error).message}`,
+                )
+                return result.status
+              })
+            : result.status
+
+        if (!committed) {
+          await commitFinalStatus(finalStatus)
+        }
+
+        return { remoteStatus: finalStatus }
+      })
+    } finally {
+      activePolls.delete(meta.chatId)
     }
-    entries.set(meta.chatId, entry)
-
-    if (changed || opts.force === true || previous === undefined) {
-      await writeTaskRemoteStatus(deps.brokerRoot, meta.chatId, finalStatus)
-      deps.sendTaskRemoteStatus({ chatId: meta.chatId, status: finalStatus })
-      await deps.onRemoteStatusChanged?.(meta.chatId)
-    }
-
-    return { remoteStatus: finalStatus }
   }
 
   async function refreshTask(
@@ -253,12 +300,15 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
       )
       const activeIds = new Set(activeTasks.map(item => item.chatId))
       for (const id of entries.keys()) {
-        if (!activeIds.has(id)) entries.delete(id)
+        if (!activeIds.has(id)) {
+          entries.delete(id)
+          clearScheduledRefresh(id)
+        }
       }
 
       const nowMs = now().getTime()
       const due = activeTasks.filter(meta => {
-        if (inFlight.has(meta.chatId)) return false
+        if (inFlight.has(meta.chatId) || activePolls.has(meta.chatId)) return false
         const entry = entries.get(meta.chatId)
         if (entry === undefined) return true
         if (entry.status?.rateLimitedUntil !== undefined) {
@@ -340,7 +390,11 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
     }
 
     try {
-      const fresh = await pollMeta(meta, { force: false, respectConfigDisabled: false })
+      const existing = inFlight.get(meta.chatId)
+      const fresh =
+        existing !== undefined
+          ? await existing
+          : await pollMeta(meta, { force: false, respectConfigDisabled: false })
       if (fresh !== null) return toMergeStatus(fresh.remoteStatus)
     } catch {
       // 静默降级为最近缓存，避免网络异常阻塞归档检查
@@ -349,7 +403,25 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
   }
 
   function triggerForChat(chatId: string): void {
+    clearScheduledRefresh(chatId)
     void refreshTask(chatId, { force: true }).catch(() => undefined)
+  }
+
+  function scheduleRefresh(chatId: string, delayMs: number): void {
+    clearScheduledRefresh(chatId)
+    const entry = entries.get(chatId)
+    const nowMs = now().getTime()
+    if (entry?.status?.rateLimitedUntil !== undefined) {
+      const untilMs = Date.parse(entry.status.rateLimitedUntil)
+      if (Number.isFinite(untilMs) && untilMs > nowMs) return
+    }
+    const clampedDelayMs = Math.max(20, Math.min(60_000, Math.trunc(delayMs)))
+    const handle = setTimeout(() => {
+      scheduledRefreshes.delete(chatId)
+      triggerForChat(chatId)
+    }, clampedDelayMs)
+    handle.unref?.()
+    scheduledRefreshes.set(chatId, handle)
   }
 
   function triggerForRepo(repoRoot: string): void {
@@ -392,6 +464,10 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
       clearInterval(timer)
       timer = null
     }
+    for (const handle of scheduledRefreshes.values()) {
+      clearTimeout(handle)
+    }
+    scheduledRefreshes.clear()
   }
 
   return {
@@ -403,6 +479,7 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
     checkRemoteMerged,
     triggerForRepo,
     triggerForChat,
+    scheduleRefresh,
     triggerAll,
   }
 }

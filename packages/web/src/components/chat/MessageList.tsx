@@ -3,7 +3,7 @@ import type {
   ChatEngine,
   ChatMessageAction,
 } from '@starhive/protocol'
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
@@ -13,6 +13,8 @@ import type {
   ChatToolItem,
   ChatUserItem,
 } from '../../state/chatStore'
+import { DelegationToolCard, type DelegationTaskTarget } from './DelegationToolCard'
+import { isDelegationToolItem } from './delegationTool'
 import { DiffPreviewCard } from './DiffPreviewCard'
 import { formatTokenCount } from './formatTokens'
 import { MarkdownView } from './MarkdownView'
@@ -209,17 +211,20 @@ function AnsweredRecord({ item }: { item: ChatAnsweredItem }): ReactNode {
 }
 
 /** 消息流：用户卡片、助手 Markdown、思考、按类型的工具卡、子代理树、压缩线与提示条。 */
-export function MessageList({
+export const MessageList = memo(function MessageList({
   items,
   engine,
   cwd,
   deviceHome,
+  imageCacheScope,
   revertedMessageId,
   initialDimmed = false,
   onOpenDiff,
   onOpenFile,
   onUserAction,
   onOpenChildSession,
+  onOpenTask,
+  onOpenProject,
   loadImage,
   loadBlob,
   focusTarget,
@@ -232,6 +237,8 @@ export function MessageList({
   cwd?: string
   /** 当前设备 home 目录（项目外路径缩短为 `~/`）。 */
   deviceHome?: string
+  /** 图片缓存隔离作用域（通常为 deviceId）。 */
+  imageCacheScope?: string
   /** chat.v3 第三批：OpenCode 已暂存回退的目标消息 ID；该条及之后的消息变暗。 */
   revertedMessageId?: string
   /** 窗口化截取时，若回退目标位于未展开的更早记录中，本窗口从开头即处于变暗态。 */
@@ -240,6 +247,8 @@ export function MessageList({
   onOpenFile?: (path: string, line?: number) => void
   onUserAction?: (item: ChatUserItem, action: ChatMessageAction) => void
   onOpenChildSession?: (childRef: string, summary: string) => void
+  onOpenTask?: (target: DelegationTaskTarget) => void
+  onOpenProject?: (projectPath: string, nodeId?: string) => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
   loadBlob?: BlobLoader
   /** 后台任务「定位」目标；命中折叠组内工具时自动展开。 */
@@ -334,6 +343,25 @@ export function MessageList({
       )
     }
     const childStats = children.length === 0 ? undefined : summarizeSubagentChildren(children)
+    if (isDelegationToolItem(item, v3)) {
+      return (
+        <DelegationToolCard
+          item={item}
+          {...(v3 && item.durationMs !== undefined ? { durationMs: item.durationMs } : {})}
+          {...(nested === undefined ? {} : { children: nested })}
+          {...(childStats === undefined ? {} : { childStats })}
+          {...(loadBlob === undefined ? {} : { loadBlob })}
+          {...(loadImage === undefined ? {} : { loadImage })}
+          {...(onOpenFile === undefined ? {} : { onOpenFile })}
+          {...(showChildHistory && onOpenChildSession !== undefined
+            ? { onOpenChildSession }
+            : {})}
+          {...(onOpenTask === undefined ? {} : { onOpenTask })}
+          {...(onOpenProject === undefined ? {} : { onOpenProject })}
+          v3={v3}
+        />
+      )
+    }
     return (
       <ToolCard
         item={item}
@@ -350,6 +378,8 @@ export function MessageList({
         {...(showChildHistory && onOpenChildSession !== undefined
           ? { onOpenChildSession }
           : {})}
+        {...(onOpenTask === undefined ? {} : { onOpenTask })}
+        {...(onOpenProject === undefined ? {} : { onOpenProject })}
         v3={v3}
       />
     )
@@ -376,8 +406,10 @@ export function MessageList({
           <div className={`cmsg assistant${item.draft ? ' draft' : ''}`}>
             <MarkdownView
               text={item.text}
+              {...(cwd === undefined ? {} : { baseDir: cwd })}
               {...(onOpenFile === undefined ? {} : { onOpenFile })}
               {...(loadImage === undefined ? {} : { loadImage })}
+              {...(imageCacheScope === undefined ? {} : { imageCacheScope })}
             />
             <MessageTime at={item.at} now={now} />
           </div>
@@ -534,4 +566,4 @@ export function MessageList({
       {rendered}
     </div>
   )
-}
+})

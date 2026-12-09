@@ -92,4 +92,52 @@ describe('process group termination safety & orphan cleanup', () => {
       }
     },
   )
+
+  it.skipIf(process.platform === 'win32')(
+    'still cleans detached process group when leader exits before killChildOrGroup(SIGTERM)',
+    async () => {
+      // Leader spawns a background grandchild sleep and exits immediately (endStdin: false triggers killChildOrGroup first).
+      const child = spawn('/bin/sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo $!; exit 0'], {
+        detached: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+
+      const grandChildPid = await new Promise<number>((resolve, reject) => {
+        let out = ''
+        const timer = setTimeout(() => reject(new Error('timed out waiting for grandchild pid')), 3_000)
+        child.stdout.on('data', chunk => {
+          out += chunk.toString('utf8')
+          const line = out.trim().split('\n')[0]
+          if (line && /^\d+$/.test(line)) {
+            clearTimeout(timer)
+            resolve(Number(line))
+          }
+        })
+        child.once('error', err => {
+          clearTimeout(timer)
+          reject(err)
+        })
+      })
+
+      // Wait for leader to be reaped BEFORE calling terminateChildProcess(..., { endStdin: false })
+      await new Promise<void>(resolve => {
+        if (child.exitCode !== null || child.signalCode !== null) resolve()
+        else child.once('exit', () => resolve())
+      })
+      expect(isPidAlive(grandChildPid)).toBe(true)
+
+      await terminateChildProcess(child, {
+        endStdin: false,
+        graceMs: 500,
+        sigtermMs: 300,
+        killGroup: true,
+      })
+
+      const deadline = Date.now() + 2_000
+      while (isPidAlive(grandChildPid) && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 25))
+      }
+      expect(isPidAlive(grandChildPid)).toBe(false)
+    },
+  )
 })

@@ -11,6 +11,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 data class PairingEndpoint(val host: String, val port: Int, val webPort: Int?)
 
@@ -84,12 +85,13 @@ class PairingClient(
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private val pairSeq = AtomicInteger(0)
+    private val pollLock = Any()
 
     @Volatile
     private var state: DesktopPairingState = DesktopPairingState.Idle
 
-    @Volatile
     private var pollTask: ScheduledFuture<*>? = null
+    private var pollTaskSeq: Int = 0
 
     fun currentState(): DesktopPairingState = state
 
@@ -173,8 +175,15 @@ class PairingClient(
                         workspaceId = parsed.workspaceId,
                         expiresAt = expiresAt,
                     )
-                    if (pairSeq.get() == seq) {
-                        state = nextState
+                    val shouldSchedule = synchronized(pollLock) {
+                        if (pairSeq.get() == seq) {
+                            state = nextState
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldSchedule) {
                         val webHints = parsed.endpoints.mapNotNull { candidate ->
                             val wp = candidate.webPort ?: return@mapNotNull null
                             PairingWebHint(
@@ -192,24 +201,32 @@ class PairingClient(
             }
         }
         val errMsg = lastError?.message ?: "无法连接到配对节点，请确认已开启 Tailscale 并处于同一 Tailnet"
-        state = DesktopPairingState.Failed(errMsg)
+        synchronized(pollLock) {
+            if (pairSeq.get() == seq) {
+                state = DesktopPairingState.Failed(errMsg)
+            }
+        }
         throw IllegalStateException(errMsg, lastError)
     }
 
     fun cancelPairing() {
-        pairSeq.incrementAndGet()
-        cancelPollOnly()
-        state = DesktopPairingState.Idle
+        synchronized(pollLock) {
+            pairSeq.incrementAndGet()
+            cancelPollOnlyLocked()
+            state = DesktopPairingState.Idle
+        }
     }
 
     fun markApprovedFromBundle(workspaceId: String, role: String) {
-        pairSeq.incrementAndGet()
-        cancelPollOnly()
-        state = DesktopPairingState.Approved(
-            workspaceId = workspaceId,
-            deviceId = vault.getDeviceId(),
-            role = role,
-        )
+        synchronized(pollLock) {
+            pairSeq.incrementAndGet()
+            cancelPollOnlyLocked()
+            state = DesktopPairingState.Approved(
+                workspaceId = workspaceId,
+                deviceId = vault.getDeviceId(),
+                role = role,
+            )
+        }
     }
 
     fun shutdown() {
@@ -218,8 +235,25 @@ class PairingClient(
     }
 
     private fun cancelPollOnly() {
+        synchronized(pollLock) {
+            cancelPollOnlyLocked()
+        }
+    }
+
+    private fun cancelPollOnlyLocked() {
         pollTask?.cancel(true)
         pollTask = null
+        pollTaskSeq = 0
+    }
+
+    private fun cancelPollForSeqLocked(seq: Int, selfFuture: ScheduledFuture<*>?) {
+        if (pollTaskSeq == seq) {
+            pollTask?.cancel(false)
+            pollTask = null
+            pollTaskSeq = 0
+        } else {
+            selfFuture?.cancel(false)
+        }
     }
 
     private fun schedulePolling(
@@ -234,10 +268,13 @@ class PairingClient(
         val client = CryptoUtils.getPinnedOkHttpClient(serverPin)
         val encodedId = URLEncoder.encode(requestId, "UTF-8")
         val statusUrl = "https://${formatHost(endpoint.host)}:${endpoint.port}/peer/pair/status/$encodedId"
+        val selfFutureRef = AtomicReference<ScheduledFuture<*>?>(null)
 
-        pollTask = scheduler.scheduleWithFixedDelay({
+        val future = scheduler.scheduleWithFixedDelay({
             if (pairSeq.get() != seq) {
-                cancelPollOnly()
+                synchronized(pollLock) {
+                    cancelPollForSeqLocked(seq, selfFutureRef.get())
+                }
                 return@scheduleWithFixedDelay
             }
             try {
@@ -251,9 +288,13 @@ class PairingClient(
                     val text = res.body?.string().orEmpty()
                     if (res.code == 401 || res.code == 403 || res.code == 404 || res.code == 410) {
                         val errMsg = extractBrokerErrorMessage(text) ?: "配对会话已失效 (HTTP ${res.code})"
-                        if (pairSeq.get() == seq) {
-                            state = DesktopPairingState.Failed(errMsg)
-                            cancelPollOnly()
+                        synchronized(pollLock) {
+                            if (pairSeq.get() == seq) {
+                                state = DesktopPairingState.Failed(errMsg)
+                                cancelPollForSeqLocked(seq, selfFutureRef.get())
+                            } else {
+                                selfFutureRef.get()?.cancel(false)
+                            }
                         }
                         return@scheduleWithFixedDelay
                     }
@@ -267,23 +308,45 @@ class PairingClient(
                             val snapshot = json.optJSONObject("snapshot")
                                 ?: throw IllegalStateException("approved response missing snapshot")
                             val role = json.optString("role", "untrusted")
-                            vault.saveSnapshot(snapshot, webHints)
-                            state = DesktopPairingState.Approved(
-                                workspaceId = workspaceId,
-                                deviceId = vault.getDeviceId(),
-                                role = role,
-                            )
-                            cancelPollOnly()
-                            onApproved(workspaceId)
+                            val notifyApproved = synchronized(pollLock) {
+                                if (pairSeq.get() != seq) {
+                                    selfFutureRef.get()?.cancel(false)
+                                    false
+                                } else {
+                                    vault.saveSnapshot(snapshot, webHints)
+                                    state = DesktopPairingState.Approved(
+                                        workspaceId = workspaceId,
+                                        deviceId = vault.getDeviceId(),
+                                        role = role,
+                                    )
+                                    cancelPollForSeqLocked(seq, selfFutureRef.get())
+                                    true
+                                }
+                            }
+                            if (notifyApproved) {
+                                onApproved(workspaceId)
+                            }
                         }
                         "rejected" -> {
                             val reason = json.optString("reason").takeIf { it.isNotBlank() } ?: "配对请求已被主节点拒绝"
-                            state = DesktopPairingState.Failed(reason)
-                            cancelPollOnly()
+                            synchronized(pollLock) {
+                                if (pairSeq.get() == seq) {
+                                    state = DesktopPairingState.Failed(reason)
+                                    cancelPollForSeqLocked(seq, selfFutureRef.get())
+                                } else {
+                                    selfFutureRef.get()?.cancel(false)
+                                }
+                            }
                         }
                         "expired" -> {
-                            state = DesktopPairingState.Failed("配对请求已过期，请重新生成配对码")
-                            cancelPollOnly()
+                            synchronized(pollLock) {
+                                if (pairSeq.get() == seq) {
+                                    state = DesktopPairingState.Failed("配对请求已过期，请重新生成配对码")
+                                    cancelPollForSeqLocked(seq, selfFutureRef.get())
+                                } else {
+                                    selfFutureRef.get()?.cancel(false)
+                                }
+                            }
                         }
                     }
                 }
@@ -291,6 +354,17 @@ class PairingClient(
                 // Transient network jitter while waiting for approval: retry on next tick
             }
         }, 2, 2, TimeUnit.SECONDS)
+
+        selfFutureRef.set(future)
+        synchronized(pollLock) {
+            if (pairSeq.get() == seq) {
+                pollTask?.cancel(true)
+                pollTask = future
+                pollTaskSeq = seq
+            } else {
+                future.cancel(false)
+            }
+        }
     }
 
     private fun extractBrokerErrorMessage(raw: String): String? {

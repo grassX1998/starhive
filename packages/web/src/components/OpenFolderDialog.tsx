@@ -10,7 +10,7 @@ import {
   folderEntryUnavailableText,
 } from '../copy'
 import { Icon } from '../icons'
-import { DeviceIcon } from './DeviceIcon'
+import { DeviceSelect } from './DeviceSelect'
 import { Modal } from './Modal'
 
 export interface OpenFolderDialogProps {
@@ -359,6 +359,12 @@ export function OpenFolderDialog(props: OpenFolderDialogProps): ReactNode {
         ? FOLDER_UI.submitRoot
         : FOLDER_UI.submitNamed(basename(openPath))
 
+  const deviceDisabledReason = useCallback((item: DeviceSummary): string | undefined => {
+    if (item.status !== 'online') return FOLDER_UI.deviceOffline
+    if (!deviceCapAvailable(item, 'fs')) return FOLDER_UI.deviceOutdated
+    return undefined
+  }, [])
+
   const submit = (): void => {
     if (!canOpen || deviceId === undefined) return
     props.onOpen(deviceId, openPath)
@@ -373,31 +379,14 @@ export function OpenFolderDialog(props: OpenFolderDialogProps): ReactNode {
         </button>
       </div>
       <div className="db">
-        <div className="chips" role="radiogroup" aria-label={FOLDER_UI.device}>
-          {props.devices.map(item => {
-            const disabled = item.status !== 'online' || !deviceCapAvailable(item, 'fs')
-            return (
-              <button
-                key={item.deviceId}
-                type="button"
-                className={`chip${item.deviceId === deviceId ? ' on' : ''}`}
-                role="radio"
-                aria-checked={item.deviceId === deviceId}
-                disabled={disabled}
-                title={disabled ? (item.status !== 'online' ? FOLDER_UI.noDevice : FOLDER_UI.outdated) : undefined}
-                onClick={() => changeDevice(item.deviceId)}
-              >
-                <DeviceIcon
-                  device={item}
-                  status={disabled ? 'offline' : 'online'}
-                  surface="card"
-                  size="sm"
-                />
-                {item.hostname}
-              </button>
-            )
-          })}
-        </div>
+        <DeviceSelect
+          devices={props.devices}
+          value={deviceId}
+          label={FOLDER_UI.device}
+          placeholder={FOLDER_UI.noDevice}
+          disabledReason={deviceDisabledReason}
+          onChange={changeDevice}
+        />
         <label className="field">
           <span>{FOLDER_UI.pathLabel}</span>
           <input

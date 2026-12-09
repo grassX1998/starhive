@@ -57,6 +57,7 @@ export interface ClaudeLifecycleHost {
   noteSession(value: unknown): void
   maybeStartEngineTurn(): void
   enqueueResultFrame(run: () => Promise<void>): void
+  runAfterResults(run: () => void): void
   getCompactionActive(): boolean
   setCompactionActive(value: boolean): void
   getCompactionTrigger(): 'auto' | 'manual'
@@ -73,6 +74,7 @@ export function attachClaudeChild(
   child: ChildProcessWithoutNullStreams,
 ): void {
   let buffer = ''
+  child.stdin.on('error', () => undefined)
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', (chunk: string) => {
     buffer += chunk
@@ -174,16 +176,16 @@ export function handleClaudeStdoutLine(host: ClaudeLifecycleHost, line: string):
       handleClaudeCompactProgress(host, frame['event'])
       return
     case 'command_lifecycle':
-      handleClaudeCommandLifecycle(host.sessionHost, frame)
+      host.runAfterResults(() => handleClaudeCommandLifecycle(host.sessionHost, frame))
       return
     case 'stream_event':
-      host.stream.handleStreamEvent(frame['event'])
+      host.runAfterResults(() => host.stream.handleStreamEvent(frame['event']))
       return
     case 'assistant':
-      host.stream.handleAssistant(frame)
+      host.runAfterResults(() => host.stream.handleAssistant(frame))
       return
     case 'user':
-      host.stream.handleToolResults(frame)
+      host.runAfterResults(() => host.stream.handleToolResults(frame))
       return
     case 'result':
       host.enqueueResultFrame(async () => {

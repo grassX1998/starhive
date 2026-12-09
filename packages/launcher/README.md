@@ -1,6 +1,6 @@
 # @starhive/launcher
 
-starhive 的常驻启动器（gateway 与 broker 共用）。它不随业务版本更新：构建产物
+starhive broker 的常驻启动器。它不随业务版本更新：构建产物
 `lib/launcher.mjs` 是单文件、零外部依赖的 ESM 包，拷贝为 `<root>/launcher.mjs` 即可独立运行。
 同包的 `@starhive/launcher/txn` 是给业务进程用的小库（切换事务、原子写、ready 通知）。
 
@@ -13,7 +13,7 @@ node launcher.mjs --root <root> [options] [-- <child args...>]
 
   --root <path>            starhive root（必填）
   --confirm-ms <ms>        切换后的待确认期，默认 30000
-  --term-grace-ms <ms>     SIGTERM 后等待多久再 SIGKILL，默认 5000
+  --term-grace-ms <ms>     SIGTERM 后等待多久再 SIGKILL，默认 15000
   --backoff-ms <ms>        committed 版本崩溃后的初始重启退避，默认 1000
   --backoff-max-ms <ms>    退避上限，默认 30000
   --hook-timeout-ms <ms>   回滚钩子超时，默认 30000
@@ -124,7 +124,7 @@ notifyReady(Number(process.env.STARHIVE_LAUNCH_GEN))
 - 回滚后拉起旧版本，旧版本 ready 前再次失败 → `halted`（不再回滚）。
 
 旧版本启动后可调用 `readLastResult(root)` 读取上次事务结果（`committed` /
-`rolled_back` / `halted` 及 `meta`），用于向 gateway 上报。
+`rolled_back` / `halted` 及 `meta`），用于向对等节点与本地 Web BFF 上报升级对账结果。
 
 ## 回滚钩子约定
 
@@ -141,9 +141,9 @@ launcher 在写 `phase=rolling_back` 后执行钩子，然后切回 `from`、写
 ```js
 export default async function onRollback({ root, txn, from, to, log }) {
   // txn.phase === 'rolling_back'
-  // gateway 示例：删除 -wal/-shm，把 state/db.pre-<txnId>.sqlite rename 覆盖 DB
+  // 钩子示例：按需恢复 state/ 中的升级前快照
   // 钩子必须幂等：launcher 可能在钩子执行中被 SIGKILL，重启后会再次执行
-  log('db_restored', { txnId: txn.txnId })
+  log('state_restored', { txnId: txn.txnId })
 }
 ```
 
@@ -154,7 +154,7 @@ export default async function onRollback({ root, txn, from, to, log }) {
 
 - launcher 收到 SIGTERM/SIGINT：终止子进程组并优雅退出（不触发回滚）。
 - launcher 收到 SIGHUP：原样转发给当前子进程（进程组），自身继续运行。
-  gateway 据此重新加载配置与 TLS 证书，broker 可据此重载配置。
+  broker 据此重新加载配置与 TLS 证书。
 - launcher 自身被 SIGKILL：子进程成为孤儿。下次启动时读取
   `state/launcher-child.json`，校验 `/proc/<pid>/cmdline` 确实属于本 root 后，先清理
   旧进程组，再按事务文件续做。

@@ -170,7 +170,8 @@ function effectiveWorkspaceInfoForPrincipal(
  */
 export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
   const webDir = resolve(deps.webDir)
-  const loginLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 })
+  const loginLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 20 })
+  const ticketLoginLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 20 })
   const deviceLoginLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 30 })
   const wssUi = new WebSocketServer({
     noServer: true,
@@ -188,6 +189,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
           return
         }
         if (error instanceof WebHttpError) {
+          if (error.status === 413) res.setHeader('connection', 'close')
           sendJson(req, res, error.status, { error: { code: error.code, message: error.message } })
           return
         }
@@ -282,7 +284,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
       if (!loginLimiter.allow(clientIpOf(req))) {
         throw new WebHttpError(429, 'UNAUTHORIZED', 'too many login requests')
       }
-      const body = parsePayload(loginRequestSchema, await readJsonBody(req))
+      const body = parsePayload(loginRequestSchema, await readJsonBody(req, 4 * 1024))
       const session = await deps.auth.login(body.token)
       if (session === undefined) throw new WebHttpError(401, 'UNAUTHORIZED', 'invalid admin token')
       res.setHeader(
@@ -299,10 +301,10 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
 
     if (pathname === '/api/login/ticket') {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      if (!loginLimiter.allow(clientIpOf(req))) {
-        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many login requests')
+      if (!ticketLoginLimiter.allow(clientIpOf(req))) {
+        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many login ticket requests')
       }
-      const body = parsePayload(loginTicketRequestSchema, await readJsonBody(req))
+      const body = parsePayload(loginTicketRequestSchema, await readJsonBody(req, 4 * 1024))
       const session = deps.auth.loginWithTicket?.(body.ticket)
       if (session === undefined) {
         throw new WebHttpError(401, 'UNAUTHORIZED', 'invalid or expired login ticket')
@@ -409,9 +411,12 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         url,
         pathname,
         method,
+        principal,
         router: deps.router,
         uiHub: deps.uiHub,
         ...(effectiveWorkspaceInfo !== undefined ? { workspaceInfo: effectiveWorkspaceInfo } : {}),
+        requireWorkspaceWrite: deps.getWorkspaceInfo !== undefined || deps.zeroHubControl !== undefined,
+        ...(deps.zeroHubControl !== undefined ? { controller: deps.zeroHubControl } : {}),
       })
     ) {
       return
@@ -434,6 +439,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         res,
         pathname,
         method,
+        principal,
         router: deps.router,
         workspaceInfo: effectiveWorkspaceInfo,
         onTailnetPolicyPublished: deps.onTailnetPolicyPublished,
@@ -449,6 +455,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         url,
         pathname,
         method,
+        principal,
         controller: deps.zeroHubControl,
         router: deps.router,
         uiHub: deps.uiHub,

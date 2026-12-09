@@ -1,17 +1,22 @@
-import type {
-  CronEventTrigger,
-  CronJob,
-  CronJobUpsertInput,
-  CronRunRecord,
-  EngineName,
-  HostAgentScope,
+import {
+  DEFAULT_ENGINE,
+  type CronActionMode,
+  type CronEventTrigger,
+  type CronJob,
+  type CronJobUpsertInput,
+  type CronRunRecord,
+  type EngineName,
+  type HostAgentScope,
 } from '@starhive/protocol'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
+import { basename } from '../../copy'
 import styles from './HostAgentView.module.css'
 
 export interface CronPanelProps {
   scope: HostAgentScope
+  managedProjects?: readonly string[]
+  focusedProjectPath?: string | null
   jobs: readonly CronJob[]
   recentRuns: readonly CronRunRecord[]
   disabled: boolean
@@ -19,28 +24,44 @@ export interface CronPanelProps {
   onToggle: (jobId: string, enabled: boolean) => Promise<boolean>
   onDelete: (jobId: string) => Promise<boolean>
   onRunNow: (jobId: string) => Promise<boolean>
+  onInspect?: (jobId: string) => void
 }
 
 export function CronPanel(props: CronPanelProps): ReactNode {
   const [showForm, setShowForm] = useState(false)
-  const [name, setName] = useState('每日凌晨架构与 Bug 巡检')
+  const [targetProject, setTargetProject] = useState<string>(() =>
+    props.scope.kind === 'project'
+      ? props.scope.projectPath
+      : (props.focusedProjectPath ?? props.managedProjects?.[0] ?? ''),
+  )
+  const [name, setName] = useState('每日凌晨架构与 Bug 定时检查')
   const [triggerKind, setTriggerKind] = useState<'schedule' | 'event'>('schedule')
   const [expr, setExpr] = useState('0 3 * * *')
   const [eventOn, setEventOn] = useState<CronEventTrigger>('ci_failed')
-  const [engine, setEngine] = useState<EngineName>('claude')
-  const [mode, setMode] = useState<'proposal' | 'report_only'>('proposal')
+  const [engine, setEngine] = useState<EngineName>(DEFAULT_ENGINE)
+  const [mode, setMode] = useState<CronActionMode>('task')
   const [requireGitChanges, setRequireGitChanges] = useState(true)
   const [promptTemplate, setPromptTemplate] = useState(
     '检查最近代码变更中的架构合理性、边界 Bug 与潜在并发风险，定好修复方案与验证计划供确认。',
   )
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
+  useEffect(() => {
+    if (props.focusedProjectPath) setTargetProject(props.focusedProjectPath)
+  }, [props.focusedProjectPath])
+
   const handleSubmit = async (): Promise<void> => {
     if (!name.trim() || !promptTemplate.trim()) return
+    const effectiveScope: HostAgentScope =
+      props.scope.kind === 'project'
+        ? props.scope
+        : targetProject.trim().length > 0
+          ? { kind: 'project', projectPath: targetProject.trim() }
+          : { kind: 'device' }
     setBusyKey('create')
     try {
       const ok = await props.onUpsert({
-        scope: props.scope,
+        scope: effectiveScope,
         name: name.trim(),
         enabled: true,
         trigger:
@@ -81,6 +102,22 @@ export function CronPanel(props: CronPanelProps): ReactNode {
       {showForm ? (
         <div className={styles.card} data-testid="cron-create-form">
           <div className={styles.formGrid}>
+            {props.scope.kind === 'device' ? (
+              <select
+                aria-label="任务作用范围"
+                className={styles.select}
+                style={{ maxWidth: 'none' }}
+                value={targetProject}
+                onChange={e => setTargetProject(e.target.value)}
+              >
+                <option value="">设备全局（无代码仓库）</option>
+                {(props.managedProjects ?? []).map(proj => (
+                  <option key={proj} value={proj}>
+                    项目：{basename(proj)}（{proj}）
+                  </option>
+                ))}
+              </select>
+            ) : null}
             <input
               aria-label="任务名称"
               className={styles.select}
@@ -121,26 +158,27 @@ export function CronPanel(props: CronPanelProps): ReactNode {
               </select>
             )}
             <select
-              aria-label="调研引擎"
+              aria-label="执行引擎"
               className={styles.select}
               style={{ maxWidth: 'none' }}
               value={engine}
               onChange={e => setEngine(e.target.value as EngineName)}
             >
-              <option value="claude">只读调研引擎: claude (plan)</option>
-              <option value="codex">只读调研引擎: codex (read-only)</option>
-              <option value="opencode">只读调研引擎: opencode (plan)</option>
-              <option value="agy">只读调研引擎: agy (plan)</option>
+              <option value="agy">执行引擎: agy</option>
+              <option value="claude">执行引擎: claude</option>
+              <option value="codex">执行引擎: codex</option>
+              <option value="opencode">执行引擎: opencode</option>
             </select>
             <select
               aria-label="产出模式"
               className={styles.select}
               style={{ maxWidth: 'none' }}
               value={mode}
-              onChange={e => setMode(e.target.value as 'proposal' | 'report_only')}
+              onChange={e => setMode(e.target.value as CronActionMode)}
             >
+              <option value="task">直接执行任务（可读写隔离任务）</option>
               <option value="proposal">提案模式（定方案待你确认）</option>
-              <option value="report_only">仅巡检汇报</option>
+              <option value="report_only">仅汇报</option>
             </select>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
               <input
@@ -152,7 +190,7 @@ export function CronPanel(props: CronPanelProps): ReactNode {
             </label>
           </div>
           <textarea
-            aria-label="调研提示词"
+            aria-label="任务提示词"
             className={styles.input}
             value={promptTemplate}
             onChange={e => setPromptTemplate(e.target.value)}
@@ -173,7 +211,7 @@ export function CronPanel(props: CronPanelProps): ReactNode {
 
       {props.jobs.length === 0 ? (
         <div className={styles.card}>
-          <span className={styles.muted}>暂无定时任务。可点击上方新建，或直接对 Host Agent 说“每天凌晨 3 点巡检架构和 Bug”。</span>
+          <span className={styles.muted}>暂无定时任务。可点击上方新建，或直接对 Host Agent 说“每天凌晨 3 点检查架构和 Bug”。</span>
         </div>
       ) : (
         props.jobs.map(job => {
@@ -184,6 +222,9 @@ export function CronPanel(props: CronPanelProps): ReactNode {
               <div className={styles.cardRow}>
                 <div>
                   <strong>{job.name}</strong>{' '}
+                  <span className={styles.badge}>
+                    {job.scope.kind === 'project' ? basename(job.scope.projectPath) : '设备全局'}
+                  </span>{' '}
                   <span className={styles.badge}>{trig}</span>{' '}
                   <span className={styles.badge}>{job.action.engine}</span>{' '}
                   <span className={`${styles.badge} ${job.pausedReason ? styles.badgeWarn : ''}`}>
@@ -191,6 +232,15 @@ export function CronPanel(props: CronPanelProps): ReactNode {
                   </span>
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
+                  {props.onInspect !== undefined ? (
+                    <button
+                      type="button"
+                      className={styles.btn}
+                      onClick={() => props.onInspect?.(job.id)}
+                    >
+                      查看详情
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className={styles.btn}
@@ -204,7 +254,7 @@ export function CronPanel(props: CronPanelProps): ReactNode {
                       }
                     }}
                   >
-                    立即试跑
+                    立即运行
                   </button>
                   <button
                     type="button"

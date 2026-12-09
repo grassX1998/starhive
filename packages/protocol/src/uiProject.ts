@@ -77,6 +77,7 @@ export function projectLegacyUiEventBody(op: string, body: unknown): unknown | n
   if (op === 'chats.changed' || op === 'engines.status') return undefined
   if (op === 'agentConfig.changed' || op === 'agentConfig.deviceStatus') return undefined
   if (op === 'task.setupProgress' || op === 'task.remoteStatus') return undefined
+  if (op === 'hostAgent.event') return undefined
   if (op === 'device.status') {
     return projectLegacyDeviceStatusBody(body as { device: DeviceSummary })
   }

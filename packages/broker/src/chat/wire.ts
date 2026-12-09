@@ -118,7 +118,7 @@ export type BrokerToHostMessage =
   | { t: 'welcome'; hostProto: number; lastSeq: number }
   | { t: 'runtime'; runtime: EngineRuntime }
   | { t: 'runtime_unavailable'; unavailable: EngineRuntimeUnavailable }
-  | { t: 'op'; id: string; op: ChatHostOp; body: unknown }
+  | { t: 'op'; id: string; op: ChatHostOp; body: unknown; deadlineMs?: number }
 
 /**
  * 行解码器：按 `\n` 切分、丢弃空行，单行超过 8 MiB 视为协议错误。
@@ -155,6 +155,36 @@ export function decodeHostLines(
 
 export function encodeHostLine(message: HostToBrokerMessage | BrokerToHostMessage): string {
   return `${JSON.stringify(message)}\n`
+}
+
+/** 可能等待慢引擎冷启动/会话初始化的 host op 默认超时（覆盖 agy 90s / opencode 插件 90s）。 */
+export const ADAPTER_INIT_OP_TIMEOUT_MS = 105_000
+
+const ADAPTER_INIT_BLOCKING_OPS: ReadonlySet<ChatHostOp> = new Set([
+  'send',
+  'setMode',
+  'setModel',
+  'catalog',
+  'compact',
+  'mcp',
+  'fork',
+  'rewindFiles',
+  'revert',
+])
+
+/** 计算单次 broker → host 请求的超时：尊重显式 timeoutMs，未显式覆盖 hostOpTimeoutMs 时放宽慢启动类 op。 */
+export function resolveHostOpTimeoutMs(
+  op: ChatHostOp,
+  defaultOpTimeoutMs: number,
+  explicitTimeoutMs: number | undefined,
+  hasCustomDefaultOpTimeout: boolean,
+): number {
+  const base =
+    explicitTimeoutMs ??
+    (!hasCustomDefaultOpTimeout && ADAPTER_INIT_BLOCKING_OPS.has(op)
+      ? Math.max(defaultOpTimeoutMs, ADAPTER_INIT_OP_TIMEOUT_MS)
+      : defaultOpTimeoutMs)
+  return Math.max(50, base)
 }
 
 /** 宽松判断 host 消息形状；严格字段由消费方按 op 再校验。 */

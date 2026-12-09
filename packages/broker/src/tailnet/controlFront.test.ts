@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { request as httpsRequest } from 'node:https'
+import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { connect as tlsConnect } from 'node:tls'
@@ -50,25 +51,6 @@ function httpsGet(url: string, ca: string): Promise<{ status: number; body: stri
     })
     req.on('error', reject)
     req.end()
-  })
-}
-
-function rawTlsExchange(port: number, ca: string, rawRequest: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const socket = tlsConnect({ host: '127.0.0.1', port, ca }, () => {
-      socket.write(rawRequest)
-    })
-    const chunks: Buffer[] = []
-    socket.on('data', (chunk: Buffer) => {
-      chunks.push(chunk)
-      const text = Buffer.concat(chunks).toString('utf8')
-      if (text.includes('\r\n\r\n')) {
-        socket.end()
-      }
-    })
-    socket.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
-    socket.on('close', () => resolve(Buffer.concat(chunks).toString('utf8')))
-    socket.on('error', reject)
   })
 }
 
@@ -123,35 +105,116 @@ describe('controlFront (net-front)', () => {
     expect((await httpsGet(`${origin}/`, certPem)).status).toBe(404)
   })
 
-  it('rejects malformed, non-origin-form, and dot-dot request targets with 400 without crashing, and drops GET bodies', async () => {
-    expect(safeParseRequestUrl('/health?v=1')?.pathname).toBe('/health')
-    expect(safeParseRequestUrl('http://[::1')).toBeUndefined()
-    expect(safeParseRequestUrl('http://evil.com/health')).toBeUndefined()
-    expect(safeParseRequestUrl('//evil.com/health')).toBeUndefined()
-    expect(safeParseRequestUrl('/foo/../health')).toBeUndefined()
-    expect(safeParseRequestUrl(undefined)).toBeUndefined()
-
-    const dir = mkdtempSync(join(tmpdir(), 'starhive-front-hardening-'))
+  it('P0-4: blocks POST /ts2021 pipelined HTTP smuggling when upstream does not return 101, and tunnels cleanly on 101', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-front-p04-'))
     temps.push(dir)
     const { certPem, keyPem } = createSelfSignedCert(dir)
 
-    const seenUpstream: Array<{ method: string; url: string; body: string; contentLength?: string }> = []
+    const upstreamReceivedPaths: string[] = []
+    let allowUpgrade = false
+    const upstream = createNetServer(socket => {
+      let buf = ''
+      let upgraded = false
+      socket.on('data', chunk => {
+        if (upgraded) {
+          socket.write(`echo:${chunk.toString('utf8')}`)
+          return
+        }
+        buf += chunk.toString('utf8')
+        const idx = buf.indexOf('\r\n\r\n')
+        if (idx === -1) return
+        const head = buf.slice(0, idx)
+        const rest = buf.slice(idx + 4)
+        const firstLine = head.split('\r\n')[0] ?? ''
+        upstreamReceivedPaths.push(firstLine)
+        if (!allowUpgrade) {
+          // Simulate Headscale returning 400 Bad Request with HTTP/1.1 keep-alive
+          socket.write('HTTP/1.1 400 Bad Request\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\nbad')
+          buf = rest
+          if (rest.includes('/api/v1/secret')) {
+            upstreamReceivedPaths.push('SMUGGLED:/api/v1/secret')
+          }
+          return
+        }
+        upgraded = true
+        socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: tailscale-control-protocol\r\nConnection: Upgrade\r\n\r\n')
+        if (rest.length > 0) socket.write(`echo:${rest}`)
+      })
+    })
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', () => resolve()))
+    closers.push(() => new Promise<void>(resolve => upstream.close(() => resolve())))
+    const upAddr = upstream.address() as { port: number }
+
+    const front = createControlFront({
+      certPem,
+      keyPem,
+      listen: { host: '127.0.0.1', port: 0 },
+      upstream: { host: '127.0.0.1', port: upAddr.port },
+      logger: silentLogger,
+    })
+    const addr = await front.listen()
+    closers.push(() => front.close())
+
+    // 1. Non-101 response must reject & close without ever delivering pipelined GET /api/v1/secret
+    const smuggleRes = await new Promise<string>((resolve, reject) => {
+      const sock = tlsConnect({ host: '127.0.0.1', port: addr.port, ca: certPem })
+      const chunks: Buffer[] = []
+      sock.once('secureConnect', () => {
+        sock.write(
+          'POST /ts2021 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade, keep-alive\r\nUpgrade: tailscale-control-protocol\r\n\r\n' +
+            'GET /api/v1/secret HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n',
+        )
+      })
+      sock.on('data', c => chunks.push(c))
+      sock.on('close', () => resolve(Buffer.concat(chunks).toString('utf8')))
+      sock.on('error', reject)
+    })
+    expect(smuggleRes).toContain('HTTP/1.1 400')
+    expect(upstreamReceivedPaths).not.toContain('SMUGGLED:/api/v1/secret')
+    expect(upstreamReceivedPaths.some(line => line.includes('/api/v1/secret'))).toBe(false)
+
+    // 2. Valid 101 response establishes bidirectional tunnel and delivers buffered head
+    allowUpgrade = true
+    const tunnelRes = await new Promise<string>((resolve, reject) => {
+      const sock = tlsConnect({ host: '127.0.0.1', port: addr.port, ca: certPem })
+      let collected = ''
+      sock.once('secureConnect', () => {
+        sock.write(
+          'POST /ts2021 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: tailscale-control-protocol\r\n\r\nnoise-hello',
+        )
+      })
+      sock.on('data', c => {
+        collected += c.toString('utf8')
+        if (collected.includes('echo:noise-hello')) {
+          sock.destroy()
+          resolve(collected)
+        }
+      })
+      sock.on('error', err => {
+        if (!collected.includes('echo:noise-hello')) reject(err)
+      })
+    })
+    expect(tunnelRes).toContain('HTTP/1.1 101 Switching Protocols')
+    expect(tunnelRes).toContain('echo:noise-hello')
+  })
+
+  it('P1-4: returns 400 on malformed URL without crashing and does not forward GET request bodies', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-front-p14-'))
+    temps.push(dir)
+    const { certPem, keyPem } = createSelfSignedCert(dir)
+
+    let receivedBody = ''
     const upstream = createServer((req, res) => {
       const chunks: Buffer[] = []
       req.on('data', (c: Buffer) => chunks.push(c))
       req.on('end', () => {
-        seenUpstream.push({
-          method: req.method ?? '',
-          url: req.url ?? '',
-          body: Buffer.concat(chunks).toString('utf8'),
-          contentLength: req.headers['content-length'],
-        })
+        receivedBody = Buffer.concat(chunks).toString('utf8')
         res.writeHead(200, { 'content-type': 'text/plain' })
         res.end('ok')
       })
     })
     await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', () => resolve()))
-    closers.push(() => new Promise(resolve => upstream.close(() => resolve())))
+    closers.push(() => new Promise<void>(resolve => upstream.close(() => resolve())))
     const upAddr = upstream.address() as { port: number }
 
     const front = createControlFront({
@@ -165,64 +228,95 @@ describe('controlFront (net-front)', () => {
     closers.push(() => front.close())
     const origin = `https://127.0.0.1:${addr.port}`
 
-    // Malformed absolute URL on normal request -> 400, process stays healthy
-    const badReqRes = await rawTlsExchange(
-      addr.port,
-      certPem,
-      'GET http://[::1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n',
-    )
-    expect(badReqRes).toContain('HTTP/1.1 400 ')
-
-    // Malformed URL on Upgrade request -> 400, process stays healthy
-    const badUpgradeRes = await rawTlsExchange(
-      addr.port,
-      certPem,
-      'POST http://[::1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: tailscale-control-protocol\r\n\r\n',
-    )
-    expect(badUpgradeRes).toContain('HTTP/1.1 400 ')
-
-    // Path containing '..' -> 400, never reaches upstream
-    const dotDotRes = await rawTlsExchange(
-      addr.port,
-      certPem,
-      'GET /foo/../health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n',
-    )
-    expect(dotDotRes).toContain('HTTP/1.1 400 ')
-
-    // Dot-dot on Upgrade request -> 400
-    const dotDotUpgradeRes = await rawTlsExchange(
-      addr.port,
-      certPem,
-      'POST /foo/../ts2021 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: tailscale-control-protocol\r\n\r\n',
-    )
-    expect(dotDotUpgradeRes).toContain('HTTP/1.1 400 ')
-
-    // Non-'/' origin-form request -> 400
-    const absFormRes = await rawTlsExchange(
-      addr.port,
-      certPem,
-      'GET http://example.com/health HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n',
-    )
-    expect(absFormRes).toContain('HTTP/1.1 400 ')
-
-    expect(seenUpstream).toHaveLength(0)
-
-    // GET request carrying a body must NOT pipe body to upstream
-    const getWithBodyRes = await rawTlsExchange(
-      addr.port,
-      certPem,
-      'GET /health?probe=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 12\r\nConnection: close\r\n\r\nsmuggledbody',
-    )
-    expect(getWithBodyRes).toContain('HTTP/1.1 200 ')
-    expect(seenUpstream).toHaveLength(1)
-    expect(seenUpstream[0]).toEqual({
-      method: 'GET',
-      url: '/health?probe=1',
-      body: '',
-      contentLength: undefined,
+    // 1. Malformed URL (`GET //[::1`) must return 400 and NOT crash server
+    const malformedRes = await new Promise<string>((resolve, reject) => {
+      const sock = tlsConnect({ host: '127.0.0.1', port: addr.port, ca: certPem })
+      const chunks: Buffer[] = []
+      sock.once('secureConnect', () => {
+        sock.write('GET //[::1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n')
+      })
+      sock.on('data', c => chunks.push(c))
+      sock.on('close', () => resolve(Buffer.concat(chunks).toString('utf8')))
+      sock.on('error', reject)
     })
+    expect(malformedRes).toContain('HTTP/1.1 400')
 
-    // Server still responds normally after all malformed requests
+    // 2. Server still healthy afterwards, and GET with body does not forward body upstream
+    const getWithBody = await new Promise<string>((resolve, reject) => {
+      const sock = tlsConnect({ host: '127.0.0.1', port: addr.port, ca: certPem })
+      const chunks: Buffer[] = []
+      sock.once('secureConnect', () => {
+        sock.write(
+          'GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789',
+        )
+      })
+      sock.on('data', c => chunks.push(c))
+      sock.on('close', () => resolve(Buffer.concat(chunks).toString('utf8')))
+      sock.on('error', reject)
+    })
+    expect(getWithBody).toContain('HTTP/1.1 200')
+    expect(receivedBody).toBe('')
     expect(await httpsGet(`${origin}/health`, certPem)).toEqual({ status: 200, body: 'ok' })
+  })
+
+  it('rejects non-origin-form, dot-dot, and malformed Upgrade targets with 400', async () => {
+    expect(safeParseRequestUrl('/health?v=1')?.pathname).toBe('/health')
+    expect(safeParseRequestUrl('http://[::1')).toBeUndefined()
+    expect(safeParseRequestUrl('http://evil.com/health')).toBeUndefined()
+    expect(safeParseRequestUrl('//evil.com/health')).toBeUndefined()
+    expect(safeParseRequestUrl('/foo/../health')).toBeUndefined()
+    expect(safeParseRequestUrl(undefined)).toBeUndefined()
+
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-front-dotdot-'))
+    temps.push(dir)
+    const { certPem, keyPem } = createSelfSignedCert(dir)
+
+    let upstreamHits = 0
+    const upstream = createServer((_req, res) => {
+      upstreamHits += 1
+      res.writeHead(200)
+      res.end('ok')
+    })
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', () => resolve()))
+    closers.push(() => new Promise<void>(resolve => upstream.close(() => resolve())))
+    const upAddr = upstream.address() as { port: number }
+
+    const front = createControlFront({
+      certPem,
+      keyPem,
+      listen: { host: '127.0.0.1', port: 0 },
+      upstream: { host: '127.0.0.1', port: upAddr.port },
+      logger: silentLogger,
+    })
+    const addr = await front.listen()
+    closers.push(() => front.close())
+
+    const sendRaw = (raw: string): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const sock = tlsConnect({ host: '127.0.0.1', port: addr.port, ca: certPem })
+        const chunks: Buffer[] = []
+        sock.once('secureConnect', () => sock.write(raw))
+        sock.on('data', c => chunks.push(c))
+        sock.on('close', () => resolve(Buffer.concat(chunks).toString('utf8')))
+        sock.on('error', reject)
+      })
+
+    expect(
+      await sendRaw('GET /foo/../health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n'),
+    ).toContain('HTTP/1.1 400')
+    expect(
+      await sendRaw('GET http://example.com/health HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n'),
+    ).toContain('HTTP/1.1 400')
+    expect(
+      await sendRaw(
+        'POST /foo/../ts2021 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: tailscale-control-protocol\r\n\r\n',
+      ),
+    ).toContain('HTTP/1.1 400')
+    expect(
+      await sendRaw(
+        'POST http://[::1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: tailscale-control-protocol\r\n\r\n',
+      ),
+    ).toContain('HTTP/1.1 400')
+    expect(upstreamHits).toBe(0)
   })
 })

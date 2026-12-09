@@ -62,14 +62,23 @@ export function resolveHostEndpoint(params: {
 /** 单次连接 broker Unix socket 并按行解码入站消息，断连时返回供外层重试。 */
 export function connectHostSocketOnce(params: HostSocketConnectParams): Promise<void> {
   return new Promise<void>(resolve => {
+    if (params.signal.aborted) {
+      resolve()
+      return
+    }
     const socket = connect(params.socketPath)
     params.setSocket(socket)
     socket.setNoDelay(true)
     let buffer: Buffer = Buffer.alloc(0)
     let done = false
+    const onAbort = (): void => {
+      socket.destroy()
+      finish()
+    }
     const finish = (): void => {
       if (done) return
       done = true
+      params.signal.removeEventListener('abort', onAbort)
       params.setSocket(null)
       resolve()
     }
@@ -92,14 +101,7 @@ export function connectHostSocketOnce(params: HostSocketConnectParams): Promise<
     socket.on('close', () => {
       finish()
     })
-    params.signal.addEventListener(
-      'abort',
-      () => {
-        socket.destroy()
-        finish()
-      },
-      { once: true },
-    )
+    params.signal.addEventListener('abort', onAbort, { once: true })
   })
 }
 
@@ -163,10 +165,21 @@ export async function dispatchHostOp(
   id: string,
   op: ChatHostOp,
   body: unknown,
+  deadlineMs?: number,
 ): Promise<void> {
+  const isExpired = (): boolean =>
+    op !== 'close' && deadlineMs !== undefined && Number.isFinite(deadlineMs) && Date.now() >= deadlineMs
   try {
+    if (isExpired()) {
+      ctx.respondError(id, 'TIMEOUT', `chat host op ${op} expired before execution`)
+      return
+    }
     if (!OPS_WITHOUT_ADAPTER_WAIT.has(op)) {
       await ctx.ensureAdapterReady(OPS_ALLOW_ADAPTER_RESTART.has(op))
+      if (isExpired()) {
+        ctx.respondError(id, 'TIMEOUT', `chat host op ${op} expired while waiting for adapter`)
+        return
+      }
     }
     switch (op) {
       case 'send': {
@@ -280,6 +293,7 @@ export interface HostCloseContext {
   getState: () => ReconstructedChat | null
   isClosed: () => boolean
   setClosed: (closed: boolean) => void
+  abortAdapterStart?: () => void
   closePlanWatcher: () => void
   takeAdapter: () => EngineAdapter | null
   interactions: HostInteractionController
@@ -298,6 +312,7 @@ export async function executeHostClose(ctx: HostCloseContext): Promise<void> {
     return
   }
   ctx.setClosed(true)
+  ctx.abortAdapterStart?.()
   ctx.closePlanWatcher()
   const state = ctx.getState()
   const turnWasRunning = state?.turnState === 'running'

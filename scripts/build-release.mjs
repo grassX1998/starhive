@@ -138,11 +138,16 @@ export function parseArgs(argv) {
     suffix: undefined,
     only: [],
     platforms: [],
+    skipWebBuild: false,
     cacheDir: process.env.STARHIVE_RELEASE_CACHE ?? DEFAULT_CACHE_DIR,
   }
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
     if (arg === '--help' || arg === '-h') return undefined
+    if (arg === '--skip-web-build') {
+      options.skipWebBuild = true
+      continue
+    }
     const equals = arg.indexOf('=')
     const name = equals === -1 ? arg : arg.slice(0, equals)
     let value = equals === -1 ? undefined : arg.slice(equals + 1)
@@ -199,6 +204,9 @@ async function main() {
   if (parsed === undefined) {
     process.stdout.write(USAGE)
     return
+  }
+  if (parsed.skipWebBuild) {
+    process.env.STARHIVE_SKIP_WEB_BUILD = '1'
   }
   const outDir = resolve(repoRoot, parsed.out)
   await mkdir(outDir, { recursive: true })

@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ChatCatalogFeature, ChatCatalogResponse } from '@starhive/protocol'
 import { describe, expect, it, vi } from 'vitest'
 
+import { groupModelCatalog, resolveGroupedModelId } from './composerUtils'
 import { useComposerModel } from './useComposerModel'
 
 const FEATURES = new Set<ChatCatalogFeature>(['setModel'])
@@ -110,5 +111,59 @@ describe('useComposerModel', () => {
     rerender({ model: { model: 'gpt-5-low' } })
     expect(result.current.activeGroupKey).toBe('group:GPT-5')
     expect(result.current.activeEffortValue).toBe('low')
+  })
+
+  it('resolveGroupedModelId 与分组/多档模型切换在无当前档位时优先默认回退到 medium', () => {
+    const { groups } = groupModelCatalog([
+      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+      { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
+      { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+      { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+    ])
+    const neonGroup = groups[0]!
+    expect(neonGroup.label).toBe('Gemini 4 Neon')
+    expect(resolveGroupedModelId(neonGroup, undefined)).toBe('gemini-4-neon-medium')
+    expect(resolveGroupedModelId(neonGroup, 'nonexistent')).toBe('gemini-4-neon-medium')
+    expect(resolveGroupedModelId(neonGroup, 'high')).toBe('gemini-4-neon-high')
+
+    const onSetModel = vi.fn(async () => true)
+    const catalog: ChatCatalogResponse = {
+      configRev: 1,
+      features: ['setModel'],
+      commands: [],
+      skills: [],
+      agents: [],
+      mcp: [],
+      current: { model: 'gemini-pro-orchestrator-neon' },
+      models: [
+        { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+        { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+        { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+        { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+        { id: 'custom-4tier', label: 'Custom 4-Tier', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      ],
+    }
+    const { result } = renderHook(() =>
+      useComposerModel({
+        features: FEATURES,
+        catalog,
+        model: { model: 'gemini-pro-orchestrator-neon' },
+        modelLabel: undefined,
+        busy: false,
+        onSetModel,
+      }),
+    )
+
+    const neon = result.current.modelGroups.find(g => g.label === 'Gemini 4 Neon')!
+    act(() => {
+      result.current.pickModelGroup(neon)
+    })
+    expect(onSetModel).toHaveBeenLastCalledWith({ model: 'gemini-4-neon-medium' })
+
+    const custom = result.current.modelGroups.find(g => g.key === 'custom-4tier')!
+    act(() => {
+      result.current.pickModelGroup(custom)
+    })
+    expect(onSetModel).toHaveBeenLastCalledWith({ model: 'custom-4tier', effort: 'medium' })
   })
 })

@@ -621,4 +621,105 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
     expect(logRes.url).toBe('https://github.com/org/repo/actions/runs/901/job/7002')
     expect(logRes.excerpt).toBe('FAIL exec.test.ts token=***')
   })
+
+  it('刚切分支尚无新提交且无 PR 时，不查询基线 commit 历史 CI 以免误报 CI 失败', async () => {
+    const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-task-monitor-fresh-'))
+    const repoDir = join(brokerRoot, 'repo')
+    const worktreesDir = join(brokerRoot, 'worktrees')
+    dirs.push(brokerRoot)
+
+    await mkdir(repoDir, { recursive: true })
+    await gitCmd(repoDir, ['init', '--initial-branch=main'])
+    await gitCmd(repoDir, ['config', 'user.name', 'Test'])
+    await gitCmd(repoDir, ['config', 'user.email', 'test@example.com'])
+    await gitCmd(repoDir, ['remote', 'add', 'origin', 'git@github.com:org/fresh-repo.git'])
+    await writeFile(join(repoDir, 'base.txt'), 'base\n')
+    await gitCmd(repoDir, ['add', '.'])
+    await gitCmd(repoDir, ['commit', '-m', 'base commit with failed ci'])
+
+    let checkRunsCalled = 0
+    const ghServer = await startServer((req, res) => {
+      if (req.url?.includes('/pulls?')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify([]))
+        return
+      }
+      if (req.url?.includes('/check-runs')) {
+        checkRunsCalled += 1
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            check_runs: [
+              {
+                id: 999,
+                name: 'base-ci',
+                status: 'completed',
+                conclusion: 'failure',
+              },
+            ],
+          }),
+        )
+        return
+      }
+      res.writeHead(404).end()
+    })
+    closers.push(ghServer.close)
+
+    const git = createGitManager({ home: brokerRoot, worktreesDir, logger: silentLogger })
+    const wt = await git.worktreeCreate({
+      root: repoDir,
+      baseRef: 'main',
+      branch: 'task/fresh-no-commits',
+    })
+
+    const chatId = 'taskfresh001'
+    await writeChatMeta(brokerRoot, {
+      chatId,
+      engine: 'claude',
+      cwd: wt.path,
+      mode: 'bypassPermissions',
+      kind: 'task',
+      projectPath: repoDir,
+      worktree: {
+        path: wt.path,
+        branch: wt.branch,
+        baseBranch: wt.baseBranch,
+        managed: true,
+      },
+      createdAt: '2026-12-04T06:00:00.000Z',
+      updatedAt: '2026-12-04T06:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+
+    const scm = createScmManager({ brokerRoot, getGit: () => git })
+    const acc = await scm.accountPut({
+      provider: 'github',
+      name: 'GH',
+      host: 'github.com',
+      apiBaseUrl: ghServer.url,
+      token: 'ghp_fresh_test',
+      proxyMode: 'direct',
+    })
+    await scm.projectPut(repoDir, {
+      remoteName: 'origin',
+      accountId: acc.accountId,
+      defaultBranch: 'main',
+      ciMonitorEnabled: true,
+    })
+
+    const monitor = createTaskMonitor({
+      brokerRoot,
+      scm,
+      getGit: () => git,
+      sendTaskRemoteStatus: () => true,
+    })
+
+    const refreshed = await monitor.refreshTask(chatId, { force: true })
+    expect(checkRunsCalled).toBe(0)
+    expect(refreshed.remoteStatus.pr).toBeUndefined()
+    expect(refreshed.remoteStatus.ci.state).toBe('none')
+  })
 })

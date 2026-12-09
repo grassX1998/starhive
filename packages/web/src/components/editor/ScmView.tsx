@@ -1,4 +1,4 @@
-import type { ProtocolError } from '@starhive/protocol'
+import type { ProjectInspectResponse, ProtocolError } from '@starhive/protocol'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 
 import {
@@ -15,6 +15,7 @@ import type { GitBranch, GitChange, GitDiffBranchResult, GitStatusResult, TaskPr
 import type { UiConnection } from '../../conn/UiConnection'
 import { CreatePrDialog } from './CreatePrDialog'
 import { ScmBranchDiffView, ScmRemoteBar } from './ScmBranchDiffView'
+import { ScmNonGitView } from './ScmNonGitView'
 
 export interface ScmViewProps {
   connection: UiConnection | null
@@ -77,21 +78,13 @@ export function compareGitChangePath(
 }
 
 function errorText(error: unknown): string {
-  if (typeof error === 'object' && error !== null && 'code' in error) {
-    const code = (error as { code: unknown }).code
-    if (typeof code === 'string') {
-      return gitErrorText({ code, message: '' } as ProtocolError)
-    }
-  }
-  return SCM_UI.failed
+  const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code: unknown }).code : null
+  return typeof code === 'string' ? gitErrorText({ code, message: '' } as ProtocolError) : SCM_UI.failed
 }
 
 function remoteErrorText(error: unknown): string {
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    const msg = String((error as { message: unknown }).message).trim()
-    if (msg.length > 0) return msg
-  }
-  return errorText(error)
+  const msg = typeof error === 'object' && error !== null && 'message' in error ? String((error as { message: unknown }).message).trim() : ''
+  return msg.length > 0 ? msg : errorText(error)
 }
 
 function StatusLetter({ kind }: { kind: GitChange['kind'] }): ReactNode {
@@ -153,8 +146,27 @@ export function ScmView(props: ScmViewProps): ReactNode {
     }
   }, [props.baseBranch, props.connection, props.connectionOpen, props.deviceId, props.rootPath])
 
+  const [inspectInfo, setInspectInfo] = useState<ProjectInspectResponse | null>(null)
+
   const load = useCallback(async (): Promise<void> => {
     if (props.connection === null || !props.connectionOpen) return
+    const inspectPromise =
+      typeof props.connection.projectInspect === 'function'
+        ? props.connection
+            .projectInspect(props.deviceId, props.rootPath)
+            .then(inspected => {
+              setInspectInfo(inspected)
+              if (!inspected.isGitRepo) {
+                setStatus(null)
+                setError(null)
+                props.onChangeCount?.(0)
+                props.onStatus?.([])
+              }
+              return inspected
+            })
+            .catch(() => null)
+        : Promise.resolve(null)
+
     try {
       const next = await props.connection.gitStatus(props.deviceId, props.rootPath)
       setStatus(next)
@@ -162,7 +174,14 @@ export function ScmView(props: ScmViewProps): ReactNode {
       props.onStatus?.(next.changes)
       setError(null)
     } catch (failure) {
-      setError(errorText(failure))
+      const inspected = await inspectPromise
+      if (inspected !== null && !inspected.isGitRepo) {
+        setStatus(null)
+        setError(null)
+      } else {
+        setStatus(null)
+        setError(errorText(failure))
+      }
     }
     if (scopeMode === 'branch' && props.baseBranch !== undefined) {
       await loadBranchDiff()
@@ -182,6 +201,12 @@ export function ScmView(props: ScmViewProps): ReactNode {
   useEffect(() => {
     void load()
   }, [load, props.refreshToken])
+
+  useEffect(() => {
+    const onGitInit = (): void => void load()
+    window.addEventListener('starhive:project-git-init', onGitInit)
+    return () => window.removeEventListener('starhive:project-git-init', onGitInit)
+  }, [load])
 
   useEffect(() => {
     if (!branchOpen || props.connection === null || !props.connectionOpen) return
@@ -268,8 +293,11 @@ export function ScmView(props: ScmViewProps): ReactNode {
   )
   const effectivePr = createdPr ?? props.remoteStatus?.pr
   const hasScmClient = props.connection?.scm !== undefined
+  const hasRemotes = inspectInfo === null ? true : inspectInfo.hasRemotes
   const showRemoteBar =
-    hasScmClient || props.chatId !== undefined || props.onOpenProjectSettings !== undefined
+    (hasScmClient && hasRemotes) ||
+    effectivePr !== undefined ||
+    props.onOpenProjectSettings !== undefined
 
   const handleFetch = async (): Promise<void> => {
     const scm = props.connection?.scm
@@ -416,6 +444,20 @@ export function ScmView(props: ScmViewProps): ReactNode {
     )
   }
 
+  if (inspectInfo !== null && !inspectInfo.isGitRepo) {
+    const handleInit = async (createInitialCommit: boolean): Promise<void> => {
+      if (props.connection === null) return
+      await props.connection.projectGitInit(props.deviceId, { projectPath: props.rootPath, createInitialCommit })
+      props.onToast?.(createInitialCommit ? '已初始化 Git 仓库并创建初始提交' : '已初始化 Git 仓库')
+      await load()
+    }
+    return (
+      <div className="scm" aria-label={SCM_UI.label}>
+        <ScmNonGitView projectPath={props.rootPath} gitInstalled={inspectInfo.gitInstalled} onGitInit={handleInit} />
+      </div>
+    )
+  }
+
   return (
     <div className="scm" aria-label={SCM_UI.label}>
       {props.baseBranch === undefined ? null : (
@@ -500,11 +542,11 @@ export function ScmView(props: ScmViewProps): ReactNode {
       </div>
       {showRemoteBar ? (
         <ScmRemoteBar
-          hasScmClient={hasScmClient}
+          hasScmClient={hasScmClient && hasRemotes}
           mayWrite={mayWrite}
           remoteBusy={remoteBusy}
           effectivePr={effectivePr}
-          chatId={props.chatId}
+          chatId={hasRemotes ? props.chatId : undefined}
           onFetch={() => void handleFetch()}
           onPush={() => void handlePush()}
           onOpenCreatePr={() => setPrDialogOpen(true)}

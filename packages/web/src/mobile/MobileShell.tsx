@@ -5,6 +5,7 @@ import type { ApiClient } from '../api/client'
 import type { GatewayInfoResponse } from '../api/types'
 import type { UiConnection } from '../conn/UiConnection'
 import { getClientBridge } from '../lib/clientBridge'
+import { chatOwnerProject, projectForCwd } from '../state/projects'
 import { MobileBackStackProvider } from './mobileBackStack'
 import { MobileChatPage } from './MobileChatPage'
 import { MobileDevicesView } from './MobileDevicesView'
@@ -211,33 +212,48 @@ export function MobileShell(props: MobileShellProps): ReactNode {
             onToast={props.onToast}
           />
         ) : currentRoute.kind === 'project' ? (
-          <MobileProjectDetail
-            key={`proj:${currentRoute.project.deviceId}:${currentRoute.project.path}`}
-            project={currentRoute.project}
-            device={devMap.get(currentRoute.project.deviceId)}
-            chats={(props.chatsByDevice[currentRoute.project.deviceId] ?? []).filter(
-              c => !c.archived && c.cwd === currentRoute.project.path,
-            )}
-            sessions={(props.sessionsByDevice[currentRoute.project.deviceId] ?? []).filter(
-              s => s.cwd === currentRoute.project.path,
-            )}
-            connection={props.connection}
-            now={props.now}
-            onBack={popRoute}
-            onOpenChat={chat =>
-              pushRoute({ kind: 'chat', deviceId: currentRoute.project.deviceId, chat })
-            }
-            onOpenTerminal={sessionName =>
-              pushRoute({
-                kind: 'terminal',
-                deviceId: currentRoute.project.deviceId,
-                ...(sessionName !== undefined ? { sessionName } : {}),
-              })
-            }
-            onCreateShell={() =>
-              props.onCreateShell(currentRoute.project.deviceId, currentRoute.project.path)
-            }
-          />
+          (() => {
+            const projDev = devMap.get(currentRoute.project.deviceId)
+            const projChats = (props.chatsByDevice[currentRoute.project.deviceId] ?? []).filter(
+              c =>
+                !c.archived &&
+                chatOwnerProject(props.projects, currentRoute.project.deviceId, c, projDev?.home)?.path ===
+                  currentRoute.project.path,
+            )
+            const taskWorktreePaths = new Set(
+              projChats.filter(c => c.kind === 'task').map(c => c.cwd),
+            )
+            const projSessions = (props.sessionsByDevice[currentRoute.project.deviceId] ?? []).filter(
+              s =>
+                projectForCwd(props.projects, currentRoute.project.deviceId, s.cwd, projDev?.home)?.path ===
+                  currentRoute.project.path || taskWorktreePaths.has(s.cwd),
+            )
+            return (
+              <MobileProjectDetail
+                key={`proj:${currentRoute.project.deviceId}:${currentRoute.project.path}`}
+                project={currentRoute.project}
+                device={projDev}
+                chats={projChats}
+                sessions={projSessions}
+                connection={props.connection}
+                now={props.now}
+                onBack={popRoute}
+                onOpenChat={chat =>
+                  pushRoute({ kind: 'chat', deviceId: currentRoute.project.deviceId, chat })
+                }
+                onOpenTerminal={sessionName =>
+                  pushRoute({
+                    kind: 'terminal',
+                    deviceId: currentRoute.project.deviceId,
+                    ...(sessionName !== undefined ? { sessionName } : {}),
+                  })
+                }
+                onCreateShell={() =>
+                  props.onCreateShell(currentRoute.project.deviceId, currentRoute.project.path)
+                }
+              />
+            )
+          })()
         ) : (
           <>
             {tab === 'inbox' ? (

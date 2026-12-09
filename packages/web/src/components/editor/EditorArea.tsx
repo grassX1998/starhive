@@ -571,7 +571,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
                 text={doc.content}
                 baseDir={remoteDirname(doc.path)}
                 {...(props.loadImage === undefined ? {} : { loadImage: props.loadImage })}
-                {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+                {...(props.deviceId === undefined ? {} : { imageCacheScope: props.deviceId })} {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
               />
             )}
           </div>

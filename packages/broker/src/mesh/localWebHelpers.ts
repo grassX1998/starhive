@@ -2,9 +2,17 @@ import { createHash, X509Certificate } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { DEFAULT_WEB_PORT, type NodeWebConfig } from '@starhive/protocol'
+import { DEFAULT_WEB_PORT, nodeWebConfigSchema, type NodeWebConfig } from '@starhive/protocol'
 
+import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
+
+const NODE_CONFIG_VERSION = 1
+
+interface StoredNodeConfig {
+  version: number
+  web: NodeWebConfig
+}
 
 export function isAddrInUseError(error: unknown): boolean {
   if (
@@ -24,6 +32,33 @@ export function defaultWebConfig(overrides?: Partial<NodeWebConfig>): NodeWebCon
     bind: overrides?.bind ?? 'loopback',
     port: overrides?.port ?? DEFAULT_WEB_PORT,
   }
+}
+
+export function loadStoredNodeConfig(
+  configPath: string,
+  overrides?: Partial<NodeWebConfig>,
+): NodeWebConfig {
+  if (existsSync(configPath)) {
+    try {
+      const raw = JSON.parse(readFileSync(configPath, 'utf8')) as Partial<StoredNodeConfig>
+      const parsed = nodeWebConfigSchema.safeParse(raw.web)
+      if (parsed.success) {
+        return {
+          enabled: overrides?.enabled ?? parsed.data.enabled,
+          bind: overrides?.bind ?? parsed.data.bind,
+          port: overrides?.port ?? parsed.data.port,
+        }
+      }
+    } catch {
+      // ignore corrupted config
+    }
+  }
+  return defaultWebConfig(overrides)
+}
+
+export function persistStoredNodeConfig(configPath: string, web: NodeWebConfig): void {
+  const payload: StoredNodeConfig = { version: NODE_CONFIG_VERSION, web }
+  atomicWriteJsonSync(configPath, payload, 0o600)
 }
 
 export function tlsPublicInfoOf(material: DeviceTlsMaterial): {

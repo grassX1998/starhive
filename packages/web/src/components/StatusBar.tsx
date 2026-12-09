@@ -5,6 +5,7 @@ import { StarDeviceGlyph } from './CelestialIcons'
 import { resolveDeviceIconStatus } from './DeviceIcon'
 import { shortRemotePath } from './project/shortRemotePath'
 import type { ConnectionPhase } from '../copy'
+import { filterDesktopUpdateState } from '../hooks/useDesktopClientUpdate'
 import { Icon } from '../icons'
 import type { DesktopUpdateState } from '../lib/clientBridge'
 
@@ -16,6 +17,7 @@ export interface StatusBarProps {
   deviceId: string | undefined
   projectPath: string | undefined
   devices: DeviceSummary[]
+  desktopVersion?: string
   desktopUpdate?: DesktopUpdateState
   onInstallDesktopUpdate?: () => void
   onOpenUpdates: () => void
@@ -29,6 +31,14 @@ export function StatusBar(props: StatusBarProps): ReactNode {
     props.gatewayVersion === undefined
       ? 'starhive'
       : `starhive ${props.gatewayVersion}${props.gatewayUpdateAvailable === undefined ? '' : ' · 可更新'}`
+  const desktopUpdate =
+    props.desktopUpdate !== undefined
+      ? filterDesktopUpdateState(props.desktopUpdate, props.desktopVersion)
+      : undefined
+  const desktopVersionHint =
+    props.desktopVersion !== undefined && desktopUpdate?.version !== undefined
+      ? `当前客户端 v${props.desktopVersion} → v${desktopUpdate.version}，`
+      : ''
   return (
     <footer className="status" aria-label="状态栏">
       {props.gatewayUpdating ? (
@@ -60,27 +70,27 @@ export function StatusBar(props: StatusBarProps): ReactNode {
         </span>
       )}
       <span className="grow" />
-      {props.desktopUpdate?.status === 'downloading' ? (
+      {desktopUpdate?.status === 'downloading' ? (
         <span className="sb warn" role="status" data-testid="desktop-update-status">
           <span className="spin" aria-hidden="true" />
-          {props.desktopUpdate.mode === 'hot' ? '客户端热更新下载中' : '客户端下载中'}{' '}
-          {props.desktopUpdate.progress ?? 0}%
+          {desktopUpdate.mode === 'hot' ? '客户端热更新下载中' : '客户端下载中'}{' '}
+          {desktopUpdate.progress ?? 0}%
         </span>
-      ) : props.desktopUpdate?.status === 'downloaded' ? (
+      ) : desktopUpdate?.status === 'downloaded' ? (
         <button
           type="button"
           className="sb warn"
           data-testid="desktop-update-restart-btn"
           onClick={props.onInstallDesktopUpdate ?? props.onOpenUpdates}
           title={
-            props.desktopUpdate.mode === 'hot'
-              ? '点击立即原地热更新桌面客户端（无需重装）'
-              : '点击立即重启并安装新版桌面客户端'
+            desktopUpdate.mode === 'hot'
+              ? `${desktopVersionHint}点击立即原地热更新桌面客户端（无需重装）`
+              : `${desktopVersionHint}点击立即重启并安装新版桌面客户端`
           }
         >
           <Icon name="up" />
-          {props.desktopUpdate.mode === 'hot' ? '热更新客户端' : '重启更新客户端'} v
-          {props.desktopUpdate.version ?? ''}
+          {desktopUpdate.mode === 'hot' ? '热更新客户端' : '重启更新客户端'} v
+          {desktopUpdate.version ?? ''}
         </button>
       ) : null}
       <button

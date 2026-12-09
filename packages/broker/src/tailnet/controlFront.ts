@@ -1,4 +1,4 @@
-import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createServer as createHttpServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import { createConnection } from 'node:net'
 import { createReadStream, lstatSync, realpathSync } from 'node:fs'
@@ -40,7 +40,17 @@ export interface ControlFront {
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000
 const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 const DEFAULT_MAX_BOOTSTRAP_BYTES = 128 * 1024 * 1024
+const MAX_UPGRADE_HEADER_BYTES = 16 * 1024
 const TAILSCALE_UPGRADE = 'tailscale-control-protocol'
+const STRIPPED_PROXY_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-connection',
+  'upgrade',
+  'content-length',
+  'transfer-encoding',
+])
+const HEADER_END_MARKER = Buffer.from('\r\n\r\n', 'ascii')
 
 const BOOTSTRAP_TYPES: Record<string, string> = {
   '.sh': 'text/x-shellscript; charset=utf-8',
@@ -51,23 +61,6 @@ const BOOTSTRAP_TYPES: Record<string, string> = {
   '.tgz': 'application/gzip',
   '.tar': 'application/x-tar',
   '.gz': 'application/gzip',
-}
-
-/**
- * 安全解析请求目标（仅允许 origin-form 且不含 `..`）：
- * 拒绝非 `/` 开头、含 `..`、协议相对（`//` 或 `/\`）及任意畸形 URL，防止异常崩溃与路径穿越走私。
- */
-export function safeParseRequestUrl(rawUrl: string | undefined): URL | undefined {
-  if (rawUrl === undefined || !rawUrl.startsWith('/') || rawUrl.includes('..')) {
-    return undefined
-  }
-  try {
-    const parsed = new URL(rawUrl, 'http://localhost')
-    if (parsed.origin !== 'http://localhost') return undefined
-    return parsed
-  } catch {
-    return undefined
-  }
 }
 
 /** 普通请求白名单：只有这些 method+path 会被代理到上游。 */
@@ -83,6 +76,35 @@ export function isAllowedUpgrade(req: IncomingMessage, pathname: string): boolea
   if (req.method !== 'POST' || pathname !== '/ts2021') return false
   const upgrade = req.headers.upgrade
   return typeof upgrade === 'string' && upgrade.toLowerCase() === TAILSCALE_UPGRADE
+}
+
+export function safeParseRequestUrl(rawUrl: string | undefined): URL | undefined {
+  if (rawUrl === undefined || !rawUrl.startsWith('/') || rawUrl.includes('..')) {
+    return undefined
+  }
+  try {
+    const parsed = new URL(rawUrl, 'http://localhost')
+    if (parsed.origin !== 'http://localhost') return undefined
+    return parsed
+  } catch {
+    return undefined
+  }
+}
+
+function safeParseUrl(rawUrl: string | undefined): URL | undefined {
+  return safeParseRequestUrl(rawUrl)
+}
+
+function sanitizeProxyHeaders(
+  headers: IncomingMessage['headers'],
+): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {}
+  for (const [key, value] of Object.entries(headers)) {
+    if (value === undefined) continue
+    if (STRIPPED_PROXY_HEADERS.has(key.toLowerCase())) continue
+    out[key] = value
+  }
+  return out
 }
 
 function reject(socket: NodeJS.WritableStream & { destroy(): void }, status: number, message: string): void {
@@ -115,20 +137,14 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
   /** 已升级的客户端连接；server.close() 不等待它们，需要显式销毁。 */
   const upgraded = new Set<NodeJS.ReadWriteStream & { destroy(): void }>()
 
-  const proxyRequest = (req: IncomingMessage, res: ServerResponse, upstreamPath: string): void => {
-    const isBodyless = req.method === 'GET' || req.method === 'HEAD'
-    const headers: Record<string, string | string[] | undefined> = { ...req.headers }
-    if (isBodyless) {
-      delete headers['content-length']
-      delete headers['transfer-encoding']
-    }
+  const proxyRequest = (req: IncomingMessage, res: ServerResponse, parsedUrl: URL): void => {
     const upstream = httpRequest(
       {
         host: options.upstream.host,
         port: options.upstream.port,
         method: req.method,
-        path: upstreamPath,
-        headers,
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        headers: sanitizeProxyHeaders(req.headers),
       },
       upstreamRes => {
         const chunks: Buffer[] = []
@@ -145,9 +161,22 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
         })
         upstreamRes.on('end', () => {
           if (res.headersSent) return
-          res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers)
+          const payload = Buffer.concat(chunks)
+          const cleanHeaders: Record<string, string | string[]> = {}
+          for (const [k, v] of Object.entries(upstreamRes.headers)) {
+            if (v === undefined) continue
+            const lower = k.toLowerCase()
+            if (lower === 'connection' || lower === 'keep-alive' || lower === 'transfer-encoding') {
+              continue
+            }
+            cleanHeaders[k] = v
+          }
+          if (req.method !== 'HEAD') {
+            cleanHeaders['content-length'] = String(payload.byteLength)
+          }
+          res.writeHead(upstreamRes.statusCode ?? 502, cleanHeaders)
           if (req.method === 'HEAD') res.end()
-          else res.end(Buffer.concat(chunks))
+          else res.end(payload)
         })
         upstreamRes.on('error', error => {
           logger.warn(`control front: upstream response error: ${error.message}`)
@@ -168,13 +197,9 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
       else res.destroy()
     })
     req.on('aborted', () => upstream.destroy())
-    if (isBodyless) {
-      // GET/HEAD 不透传请求体，直接结束上游请求并排空客户端残留流。
-      req.resume()
-      upstream.end()
-    } else {
-      req.pipe(upstream)
-    }
+    // 白名单内仅放行 GET/HEAD，绝不转发未受限请求体到上游，直接排空并结束上游请求。
+    req.resume()
+    upstream.end()
   }
 
   const serveBootstrap = (req: IncomingMessage, res: ServerResponse, pathname: string): void => {
@@ -241,46 +266,27 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
 
   const handleUpgrade = (
     req: IncomingMessage,
-    socket: NodeJS.ReadWriteStream & { destroy(): void },
+    socket: NodeJS.ReadWriteStream & { destroy(): void; pause(): void; resume(): void },
     head: Buffer,
   ): void => {
-    const parsed = safeParseRequestUrl(req.url)
-    if (parsed === undefined) {
+    const parsedUrl = safeParseUrl(req.url)
+    if (parsedUrl === undefined) {
       reject(socket, 400, 'Bad Request')
       return
     }
-    if (!isAllowedUpgrade(req, parsed.pathname)) {
+    if (!isAllowedUpgrade(req, parsedUrl.pathname)) {
       reject(socket, 404, 'Not Found')
       return
     }
     upgraded.add(socket)
+    // 在确认上游返回 HTTP/1.1 101 之前暂停读取客户端数据，阻断 HTTP/1.1 流水线走私绕过白名单。
+    socket.pause()
 
     const upstream = createConnection({
       host: options.upstream.host,
       port: options.upstream.port,
     })
-    let connected = false
-    const timer = setTimeout(() => {
-      if (!connected) upstream.destroy(new Error('upstream connect timeout'))
-    }, requestTimeoutMs)
-    timer.unref()
-
-    upstream.once('connect', () => {
-      connected = true
-      clearTimeout(timer)
-      // 使用规范化后的 pathname + search 重建请求行与头（含 Upgrade/Connection/X-Tailscale-Handshake），
-      // 再补上已经读出的 head 字节。
-      const normalizedTarget = `${parsed.pathname}${parsed.search}`
-      const lines: string[] = [`${req.method ?? 'POST'} ${normalizedTarget} HTTP/1.1`]
-      for (let index = 0; index < req.rawHeaders.length; index += 2) {
-        lines.push(`${req.rawHeaders[index]}: ${req.rawHeaders[index + 1]}`)
-      }
-      upstream.write(`${lines.join('\r\n')}\r\n\r\n`)
-      if (head.length > 0) upstream.write(head)
-      upstream.pipe(socket)
-      socket.pipe(upstream)
-    })
-
+    let handshakeDone = false
     let closed = false
     const closeBoth = (): void => {
       if (closed) return
@@ -289,8 +295,91 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
       upstream.destroy()
       socket.destroy()
     }
+    const failHandshake = (status: number, reason: string): void => {
+      if (closed) return
+      closed = true
+      clearTimeout(timer)
+      upstream.destroy()
+      reject(socket, status, reason)
+    }
+
+    const timer = setTimeout(() => {
+      if (!handshakeDone) {
+        logger.warn('control front: ts2021 upgrade handshake timeout')
+        failHandshake(502, 'Bad Gateway')
+      }
+    }, requestTimeoutMs)
+    timer.unref()
+
+    const headerChunks: Buffer[] = []
+    let headerBytes = 0
+
+    const onHandshakeData = (chunk: Buffer): void => {
+      if (closed || handshakeDone) return
+      headerBytes += chunk.byteLength
+      headerChunks.push(chunk)
+      const combined = Buffer.concat(headerChunks)
+      const markerIdx = combined.indexOf(HEADER_END_MARKER)
+      if (markerIdx === -1) {
+        if (headerBytes > MAX_UPGRADE_HEADER_BYTES) {
+          logger.warn('control front: ts2021 upstream response headers exceeded 16 KiB')
+          failHandshake(502, 'Bad Gateway')
+        }
+        return
+      }
+      if (markerIdx > MAX_UPGRADE_HEADER_BYTES) {
+        logger.warn('control front: ts2021 upstream response headers exceeded 16 KiB')
+        failHandshake(502, 'Bad Gateway')
+        return
+      }
+      const headerText = combined.subarray(0, markerIdx).toString('latin1')
+      const statusLine = headerText.split('\r\n', 1)[0] ?? ''
+      const statusMatch = /^HTTP\/1\.1\s+(\d{3})(?:\s|$)/i.exec(statusLine)
+      const statusCode = statusMatch !== null ? Number(statusMatch[1]) : 0
+      if (statusCode !== 101) {
+        logger.warn(`control front: ts2021 upstream refused upgrade (${statusLine || 'malformed'})`)
+        failHandshake(statusCode >= 400 && statusCode <= 599 ? statusCode : 502, 'Upgrade Rejected')
+        return
+      }
+
+      // 确认 HTTP/1.1 101 Switching Protocols 后才转发 101 响应、head 并建立双向裸 TCP 隧道。
+      handshakeDone = true
+      clearTimeout(timer)
+      upstream.off('data', onHandshakeData)
+      socket.write(combined)
+      if (head.length > 0) upstream.write(head)
+      socket.resume()
+      upstream.pipe(socket)
+      socket.pipe(upstream)
+    }
+
+    upstream.on('data', onHandshakeData)
+
+    upstream.once('connect', () => {
+      if (closed) return
+      // 标准化目标路径为 /ts2021，剥离 keep-alive / content-length / transfer-encoding 等走私头。
+      const lines: string[] = ['POST /ts2021 HTTP/1.1']
+      for (let index = 0; index < req.rawHeaders.length; index += 2) {
+        const name = req.rawHeaders[index] ?? ''
+        const value = req.rawHeaders[index + 1] ?? ''
+        if (/[\r\n]/.test(name) || /[\r\n]/.test(value)) continue
+        if (STRIPPED_PROXY_HEADERS.has(name.toLowerCase())) continue
+        lines.push(`${name}: ${value}`)
+      }
+      lines.push('Connection: Upgrade')
+      lines.push(`Upgrade: ${TAILSCALE_UPGRADE}`)
+      upstream.write(`${lines.join('\r\n')}\r\n\r\n`)
+    })
+
+    upstream.on('end', () => {
+      if (!handshakeDone) failHandshake(502, 'Bad Gateway')
+    })
     upstream.on('error', error => {
-      if (!connected) logger.warn(`control front: ts2021 upstream failed: ${error.message}`)
+      if (!handshakeDone) {
+        logger.warn(`control front: ts2021 upstream failed: ${error.message}`)
+        failHandshake(502, 'Bad Gateway')
+        return
+      }
       closeBoth()
     })
     upstream.on('close', closeBoth)
@@ -309,12 +398,12 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
       honorCipherOrder: true,
     },
     (req, res) => {
-      const parsed = safeParseRequestUrl(req.url)
-      if (parsed === undefined) {
+      const parsedUrl = safeParseUrl(req.url)
+      if (parsedUrl === undefined) {
         sendText(res, 400, 'bad request')
         return
       }
-      const pathname = parsed.pathname
+      const pathname = parsedUrl.pathname
       const method = req.method ?? 'GET'
       if (pathname.startsWith('/bootstrap/')) {
         if (method !== 'GET') {
@@ -328,7 +417,7 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
         sendText(res, 404, 'not found')
         return
       }
-      proxyRequest(req, res, `${parsed.pathname}${parsed.search}`)
+      proxyRequest(req, res, parsedUrl)
     },
   )
   server.keepAliveTimeout = 65_000
