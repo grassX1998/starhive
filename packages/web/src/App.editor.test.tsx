@@ -47,8 +47,7 @@ describe('App：打开文件夹与编辑器', () => {
       socket.respond('git.status', { branch: 'main', ahead: 0, behind: 0, changes: [] })
     })
 
-    const project = await within(sidebar).findByText('app', { selector: '.lbl' })
-    expect(project).toBeInTheDocument()
+    expect(await within(sidebar).findByText('1 项目')).toBeInTheDocument()
 
     fireEvent.click(await screen.findByText('a.ts'))
     await waitFor(() => expect(socket.pending('fs.stat')).toBeDefined())

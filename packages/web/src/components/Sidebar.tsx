@@ -1,17 +1,16 @@
 import type {
   ChatSummary,
   DeviceSummary,
+  HostAgentSummary,
   SessionInfo,
   UpdateRecord,
 } from '@starhive/protocol'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { useEffect, useMemo, useState } from 'react'
 
-import { AGENT_UI, PROJECT_UI, basename, type ConnectionPhase } from '../copy'
+import { AGENT_UI, type ConnectionPhase } from '../copy'
 import { isMac } from '../hooks/useHotkeys'
 import { Icon } from '../icons'
-import { readProjectOpen, writeProjectOpen } from '../state/persistence'
-import { parseProjectKey } from '../state/projects'
 import type { ActiveSelection, DeviceGroups, WorkspaceState } from '../state/workspaceState'
 import { Button, IconButton } from '../ui'
 import { StarhiveBrandMark } from './CelestialIcons'
@@ -22,8 +21,16 @@ import {
   writeChatSeenSeq,
 } from './chat/chatCache'
 import type { ProjectMark } from './ProjectStatusDot'
+import {
+  isHostItemSelected,
+  readHostSeenSeq,
+  seedHostSeenBaseline,
+  selectSidebarHostQueue,
+  subscribeHostSeenSeq,
+  writeHostSeenSeq,
+} from './sidebar/hostAgentQueue'
 import { latestUpdateFor } from './sidebar/SidebarDeviceMarker'
-import { SidebarDeviceNode } from './sidebar/SidebarDeviceNode'
+import { SidebarHostQueue } from './sidebar/SidebarHostQueue'
 import { SidebarTaskQueue } from './sidebar/SidebarTaskQueue'
 import {
   readSidebarTab,
@@ -47,7 +54,7 @@ export interface OrphanWorkspace {
 export interface SidebarProps {
   devices: DeviceSummary[]
   groups: DeviceGroups[]
-  expanded: Record<string, boolean>
+  expanded?: Record<string, boolean>
   newDeviceIds: string[]
   updates: UpdateRecord[]
   ackedUpdates: string[]
@@ -56,12 +63,13 @@ export interface SidebarProps {
   now: number
   canWrite: boolean
   active: ActiveSelection
-  projectMarks: Record<string, ProjectMark[]>
+  projectMarks?: Record<string, ProjectMark[]>
   projectChats?: Record<string, ChatSummary[]>
   deviceChats?: Record<string, ChatSummary[]>
+  hostAgentsByDevice?: Record<string, HostAgentSummary[]>
   loadedChatDevices?: ReadonlySet<string>
   workspaces?: Record<string, WorkspaceState>
-  projectOrder: string[]
+  projectOrder?: string[]
   sessionOrder?: readonly string[]
   projectOpen?: Record<string, boolean>
   onProjectOpenChange?: (next: Record<string, boolean>) => void
@@ -69,19 +77,19 @@ export interface SidebarProps {
   onSidebarTabChange?: (tab: SidebarTab) => void
   taskQueueScope?: TaskQueueScope
   onTaskQueueScopeChange?: (scope: TaskQueueScope) => void
-  hints: string[]
+  hints?: string[]
   orphans: OrphanWorkspace[]
-  onToggleDevice: (deviceId: string) => void
-  onActivateDevice?: (deviceId: string) => void
+  onToggleDevice?: (deviceId: string) => void
+  onActivateDevice?: (deviceId: string, focusProjectPath?: string) => void
   onActivateProject: (key: string) => void
   onActivateProjectChat?: (key: string, chatId: string) => void
   onStartTaskDraft?: (key: string) => void
   onArchiveProjectChat?: (key: string, chat: ChatSummary) => void
-  onActivateLoose: (deviceId: string, session: SessionInfo) => void
+  onActivateLoose?: (deviceId: string, session: SessionInfo) => void
   onOpenFolder: (deviceId: string) => void
-  onAddProject: (deviceId: string, path: string) => void
-  onDismissSuggestion: (deviceId: string, path: string) => void
-  onProjectMenu: (event: ReactMouseEvent, key: string) => void
+  onAddProject?: (deviceId: string, path: string) => void
+  onDismissSuggestion?: (deviceId: string, path: string) => void
+  onProjectMenu?: (event: ReactMouseEvent, key: string) => void
   onDeviceInfo: (deviceId: string) => void
   onDeviceMenu: (event: ReactMouseEvent, deviceId: string) => void
   onDeviceUpdate: (deviceId: string, version: string) => void
@@ -95,22 +103,15 @@ export interface SidebarProps {
 }
 
 export function Sidebar(props: SidebarProps): ReactNode {
-  const [looseOpen, setLooseOpen] = useState<Record<string, boolean>>({})
-  const [localProjectOpen, setLocalProjectOpen] = useState<Record<string, boolean>>(() => {
-    const saved = readProjectOpen()
-    if (props.active?.type === 'project' && saved[props.active.key] === undefined) {
-      saved[props.active.key] = true
-    }
-    return saved
-  })
-  const projectOpen = props.projectOpen ?? localProjectOpen
   const [localSidebarTab, setLocalSidebarTab] = useState<SidebarTab>(() => readSidebarTab())
   const [localTaskScope, setLocalTaskScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
   const [seenVersion, setSeenVersion] = useState(0)
+  const [hostSeenVersion, setHostSeenVersion] = useState(0)
   const sidebarTab = props.sidebarTab ?? localSidebarTab
   const taskScope = props.taskQueueScope ?? localTaskScope
 
   useEffect(() => subscribeChatSeenSeq(() => setSeenVersion(version => version + 1)), [])
+  useEffect(() => subscribeHostSeenSeq(() => setHostSeenVersion(version => version + 1)), [])
 
   const activeChatKey = useMemo(() => {
     if (props.active?.type !== 'project') return null
@@ -148,10 +149,50 @@ export function Sidebar(props: SidebarProps): ReactNode {
     else setLocalTaskScope(next)
   }
 
+  // 合并 groups 与 devices，确保即使部分测试仅传 devices 而未传对应 groups 也不会丢失设备
+  const effectiveGroups = useMemo<DeviceGroups[]>(() => {
+    const byId = new Map(props.groups.map(group => [group.device.deviceId, group]))
+    return props.devices.map(
+      device =>
+        byId.get(device.deviceId) ?? {
+          device,
+          groups: [],
+          loose: [],
+          suggestions: [],
+        },
+    )
+  }, [props.devices, props.groups])
+
+  const hostQueue = useMemo(
+    () =>
+      selectSidebarHostQueue({
+        groups: effectiveGroups,
+        ...(props.hostAgentsByDevice === undefined
+          ? {}
+          : { hostAgentsByDevice: props.hostAgentsByDevice }),
+        active: props.active,
+        ...(props.workspaces === undefined ? {} : { workspaces: props.workspaces }),
+      }),
+    [hostSeenVersion, props.active, effectiveGroups, props.hostAgentsByDevice, props.workspaces],
+  )
+
+  useEffect(() => {
+    for (const item of hostQueue.items) {
+      if (!item.hasSummary) continue
+      if (isHostItemSelected(item, props.active, props.workspaces)) {
+        if (item.summary.lastSeq > 0) writeHostSeenSeq(item.seenKey, item.summary.lastSeq)
+        continue
+      }
+      if (readHostSeenSeq(item.seenKey) === null) {
+        seedHostSeenBaseline(item.seenKey, item.summary.lastSeq)
+      }
+    }
+  }, [hostQueue.items, props.active, props.workspaces])
+
   const taskQueue = useMemo(
     () =>
       selectSidebarTaskQueue({
-        groups: props.groups,
+        groups: effectiveGroups,
         ...(props.projectChats === undefined ? {} : { projectChats: props.projectChats }),
         ...(props.deviceChats === undefined ? {} : { deviceChats: props.deviceChats }),
         ...(props.loadedChatDevices === undefined
@@ -163,7 +204,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
     [
       activeChatKey,
       props.deviceChats,
-      props.groups,
+      effectiveGroups,
       props.loadedChatDevices,
       props.projectChats,
       seenVersion,
@@ -171,33 +212,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
     ],
   )
 
-  const setProjectExpanded = (key: string, open: boolean): void => {
-    if (projectOpen[key] === open) return
-    const next = { ...projectOpen, [key]: open }
-    writeProjectOpen(next)
-    if (props.onProjectOpenChange !== undefined) props.onProjectOpenChange(next)
-    else setLocalProjectOpen(next)
-  }
-
-  useEffect(() => {
-    if (props.active?.type !== 'project') return
-    const activeKey = props.active.key
-    if (props.projectOpen !== undefined) {
-      if (props.projectOpen[activeKey] !== undefined) return
-      const next = { ...props.projectOpen, [activeKey]: true }
-      writeProjectOpen(next)
-      props.onProjectOpenChange?.(next)
-      return
-    }
-    setLocalProjectOpen(current => {
-      if (current[activeKey] !== undefined) return current
-      const next = { ...current, [activeKey]: true }
-      writeProjectOpen(next)
-      return next
-    })
-  }, [props.active, props.projectOpen, props.onProjectOpenChange])
-
-  const byDevice = new Map(props.groups.map(group => [group.device.deviceId, group]))
   const availableFor = (device: DeviceSummary): string | undefined => {
     const update = latestUpdateFor(props.updates, device.deviceId)
     const availableVersion = props.availableVersionFor(device)
@@ -238,7 +252,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
         onKeyDown={event => {
           if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
           event.preventDefault()
-          const next: SidebarTab = sidebarTab === 'devices' ? 'tasks' : 'devices'
+          const next: SidebarTab = sidebarTab === 'hosts' ? 'tasks' : 'hosts'
           setSidebarTab(next)
           event.currentTarget
             .querySelector<HTMLButtonElement>(`#sidebar-tab-${next}`)
@@ -248,14 +262,27 @@ export function Sidebar(props: SidebarProps): ReactNode {
         <button
           type="button"
           role="tab"
-          id="sidebar-tab-devices"
-          aria-selected={sidebarTab === 'devices'}
-          aria-controls="sidebar-panel-devices"
-          tabIndex={sidebarTab === 'devices' ? 0 : -1}
-          className={`side-tab${sidebarTab === 'devices' ? ' on' : ''}`}
-          onClick={() => setSidebarTab('devices')}
+          id="sidebar-tab-hosts"
+          aria-selected={sidebarTab === 'hosts'}
+          aria-controls="sidebar-panel-hosts"
+          tabIndex={sidebarTab === 'hosts' ? 0 : -1}
+          className={`side-tab${sidebarTab === 'hosts' ? ' on' : ''}`}
+          onClick={() => setSidebarTab('hosts')}
         >
-          <span>{PROJECT_UI.deviceTreeLabel}</span>
+          <span>Host</span>
+          {hostQueue.actionCount > 0 ? (
+            <span className="tq-badge warn" title={`${hostQueue.actionCount} 个 Host Agent 待拍板或审阅`}>
+              {hostQueue.actionCount}
+            </span>
+          ) : hostQueue.respondCount > 0 ? (
+            <span className="tq-badge unread" title={`${hostQueue.respondCount} 个 Host Agent 有新回复或异常`}>
+              {hostQueue.respondCount}
+            </span>
+          ) : hostQueue.runningCount > 0 ? (
+            <span className="tq-cnt" title={`${hostQueue.runningCount} 个 Host Agent 思考中`}>
+              {hostQueue.runningCount}
+            </span>
+          ) : null}
           {updatableDevices.length > 0 ? (
             <span
               className="side-tab-dot"
@@ -290,6 +317,39 @@ export function Sidebar(props: SidebarProps): ReactNode {
       </div>
       <div className="side-body">
         <div
+          id="sidebar-panel-hosts"
+          role="tabpanel"
+          aria-labelledby="sidebar-tab-hosts"
+          className="side-panel"
+          hidden={sidebarTab !== 'hosts'}
+        >
+          <SidebarHostQueue
+            queue={hostQueue}
+            active={props.active}
+            {...(props.workspaces === undefined ? {} : { workspaces: props.workspaces })}
+            connection={props.connection}
+            now={props.now}
+            canWrite={props.canWrite}
+            newDeviceIds={props.newDeviceIds}
+            updates={props.updates}
+            ackedUpdates={props.ackedUpdates}
+            availableVersionFor={availableFor}
+            updatableDevices={updatableDevices}
+            orphans={props.orphans}
+            {...(props.onActivateDevice === undefined
+              ? {}
+              : { onActivateDevice: props.onActivateDevice })}
+            onActivateProject={props.onActivateProject}
+            onClearNew={props.onClearNew}
+            onOpenFolder={props.onOpenFolder}
+            onDeviceInfo={props.onDeviceInfo}
+            onDeviceMenu={props.onDeviceMenu}
+            onDeviceUpdate={props.onDeviceUpdate}
+            onAddDevice={props.onAddDevice}
+            onUnsupported={props.onUnsupported}
+          />
+        </div>
+        <div
           id="sidebar-panel-tasks"
           role="tabpanel"
           aria-labelledby="sidebar-tab-tasks"
@@ -311,144 +371,8 @@ export function Sidebar(props: SidebarProps): ReactNode {
             {...(props.onArchiveProjectChat === undefined
               ? {}
               : { onArchiveProjectChat: props.onArchiveProjectChat })}
-            onSwitchToDevices={() => setSidebarTab('devices')}
+            onSwitchToDevices={() => setSidebarTab('hosts')}
           />
-        </div>
-        <div
-          id="sidebar-panel-devices"
-          role="tabpanel"
-          aria-labelledby="sidebar-tab-devices"
-          className="side-panel dev-pane"
-          hidden={sidebarTab !== 'devices'}
-        >
-          {updatableDevices.length > 0 ? (
-            <div className="dev-bar">
-              <span className="dev-bar-lbl">
-                有 {updatableDevices.length} 台设备可更新
-              </span>
-              <button
-                type="button"
-                className="slabel-up"
-                disabled={!props.canWrite}
-                title={`一键更新全部 ${updatableDevices.length} 台待更新设备`}
-                aria-label={`一键更新 ${updatableDevices.length} 台设备`}
-                onClick={() => {
-                  for (const item of updatableDevices) {
-                    props.onDeviceUpdate(item.deviceId, item.version)
-                  }
-                }}
-              >
-                <Icon name="up" />
-                <span>
-                  一键更新{updatableDevices.length > 1 ? ` (${updatableDevices.length})` : ''}
-                </span>
-              </button>
-            </div>
-          ) : null}
-          <div className="tree" role="tree" aria-label={PROJECT_UI.deviceTreeLabel}>
-            {props.devices.map(device => {
-              const update = latestUpdateFor(props.updates, device.deviceId)
-              const acked = update !== undefined && props.ackedUpdates.includes(update.updateId)
-              const looseExpanded = looseOpen[device.deviceId] ?? false
-              return (
-                <SidebarDeviceNode
-                  key={device.deviceId}
-                  device={device}
-                  group={byDevice.get(device.deviceId)}
-                  isOpen={props.expanded[device.deviceId] ?? false}
-                  isNew={props.newDeviceIds.includes(device.deviceId)}
-                  update={update}
-                  acked={acked}
-                  availableVersion={availableFor(device)}
-                  connection={props.connection}
-                  now={props.now}
-                  canWrite={props.canWrite}
-                  active={props.active}
-                  projectMarks={props.projectMarks}
-                  {...(props.projectChats === undefined
-                    ? {}
-                    : { projectChats: props.projectChats })}
-                  {...(props.workspaces === undefined ? {} : { workspaces: props.workspaces })}
-                  projectOpen={projectOpen}
-                  looseExpanded={looseExpanded}
-                  hints={props.hints}
-                  altPrefix={ALT}
-                  {...(props.sessionOrder === undefined
-                    ? {}
-                    : { sessionOrder: props.sessionOrder })}
-                  onToggleDevice={() => props.onToggleDevice(device.deviceId)}
-                  {...(props.onActivateDevice === undefined
-                    ? {}
-                    : { onActivateDevice: () => props.onActivateDevice?.(device.deviceId) })}
-                  onClearNew={() => props.onClearNew(device.deviceId)}
-                  onDeviceInfo={() => props.onDeviceInfo(device.deviceId)}
-                  onDeviceMenu={event => props.onDeviceMenu(event, device.deviceId)}
-                  onDeviceUpdate={version => props.onDeviceUpdate(device.deviceId, version)}
-                  onOpenFolder={() => props.onOpenFolder(device.deviceId)}
-                  onUnsupported={props.onUnsupported}
-                  onSetProjectExpanded={setProjectExpanded}
-                  onActivateProject={props.onActivateProject}
-                  {...(props.onActivateProjectChat === undefined
-                    ? {}
-                    : { onActivateProjectChat: props.onActivateProjectChat })}
-                  {...(props.onArchiveProjectChat === undefined
-                    ? {}
-                    : { onArchiveProjectChat: props.onArchiveProjectChat })}
-                  onProjectMenu={props.onProjectMenu}
-                  {...(props.onStartTaskDraft === undefined
-                    ? {}
-                    : {
-                        onStartTaskDraft: (key: string) => {
-                          setProjectExpanded(key, true)
-                          props.onStartTaskDraft?.(key)
-                        },
-                      })}
-                  onAddProject={path => props.onAddProject(device.deviceId, path)}
-                  onDismissSuggestion={path => props.onDismissSuggestion(device.deviceId, path)}
-                  onToggleLoose={() =>
-                    setLooseOpen(current => ({ ...current, [device.deviceId]: !looseExpanded }))
-                  }
-                  onActivateLoose={session => props.onActivateLoose(device.deviceId, session)}
-                />
-              )
-            })}
-            {props.orphans.length > 0 ? (
-              <>
-                <div className="slabel">{PROJECT_UI.orphanGroup}</div>
-                {props.orphans.map(orphan => {
-                  const ref = parseProjectKey(orphan.key)
-                  const path = ref?.path ?? orphan.key
-                  const deleted = orphan.scene.localReason === 'device-deleted'
-                  const selected =
-                    props.active?.type === 'project' && props.active.key === orphan.key
-                  return (
-                    <div
-                      key={orphan.key}
-                      className={`row prj orphan${selected ? ' sel' : ''}`}
-                      role="treeitem"
-                      aria-selected={selected}
-                      tabIndex={0}
-                      title={
-                        deleted
-                          ? PROJECT_UI.orphanDeletedHint(path)
-                          : PROJECT_UI.orphanHint(path)
-                      }
-                      onClick={() => props.onActivateProject(orphan.key)}
-                      onKeyDown={event => {
-                        if (event.key === 'Enter') props.onActivateProject(orphan.key)
-                      }}
-                    >
-                      <Icon name="warn" />
-                      <span className="lbl">{basename(path)}</span>
-                      <span className="meta">
-                        <span className="dot dirty" aria-hidden="true" />
-                      </span>
-                    </div>
-                  )
-                })}
-              </>
-            ) : null}
-          </div>
         </div>
       </div>
       <div className="sfoot">

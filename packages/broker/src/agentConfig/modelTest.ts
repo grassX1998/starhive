@@ -1,4 +1,4 @@
-import { request as httpRequest } from 'node:http'
+import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { connect as tlsConnect } from 'node:tls'
 
@@ -17,10 +17,12 @@ import {
   type ProviderConfig,
 } from '@starhive/protocol'
 
-import { connectViaHttpProxy } from '../shared/httpProxy.js'
+import { connectViaProxy, isSocks5ProxyUrl } from '../shared/httpProxy.js'
 import { resolveProviderProxyTarget } from '../shared/providerProxy.js'
+import { extractUrlSecrets, redactUrlCredentials } from '../shared/redact.js'
 
 const ERROR_MAX_CHARS = 4000
+const MAX_MODEL_TEST_BODY_BYTES = 64 * 1024
 
 const PROTOCOL_LABELS: Record<ModelProtocol, string> = {
   'anthropic-messages': 'Anthropic Messages',
@@ -47,6 +49,48 @@ export function redact(message: string, secrets: Iterable<string>): string {
   return result
 }
 
+/** 有界读取 HTTP 响应体，超过上限立即截断并关闭流，防止异常大响应导致 OOM。 */
+function readBoundedIncomingBody(
+  response: IncomingMessage,
+  onDone: (result: { status: number; body: string }) => void,
+  onError: (error: Error) => void,
+): void {
+  const chunks: Buffer[] = []
+  let totalBytes = 0
+  let finished = false
+  const complete = (): void => {
+    if (finished) return
+    finished = true
+    onDone({
+      status: response.statusCode ?? 0,
+      body: Buffer.concat(chunks).toString('utf8'),
+    })
+  }
+  response.on('data', (chunk: Buffer) => {
+    if (finished) return
+    const remaining = MAX_MODEL_TEST_BODY_BYTES - totalBytes
+    if (remaining <= 0) return
+    if (chunk.byteLength >= remaining) {
+      chunks.push(chunk.subarray(0, remaining))
+      totalBytes = MAX_MODEL_TEST_BODY_BYTES
+      complete()
+      response.destroy()
+      return
+    }
+    chunks.push(chunk)
+    totalBytes += chunk.byteLength
+  })
+  response.on('end', complete)
+  response.on('error', error => {
+    if (!finished) onError(error)
+  })
+  response.on('close', () => {
+    if (!finished && !response.complete) {
+      onError(new Error('model test response closed prematurely'))
+    }
+  })
+}
+
 async function postWithFetch(
   fetchImpl: typeof fetch,
   url: string,
@@ -60,7 +104,8 @@ async function postWithFetch(
     body,
     signal: AbortSignal.timeout(timeoutMs),
   })
-  return { status: response.status, body: await response.text() }
+  const text = await response.text()
+  return { status: response.status, body: text.slice(0, MAX_MODEL_TEST_BODY_BYTES) }
 }
 
 function buildProxyAuthHeader(proxy: URL): string | undefined {
@@ -69,7 +114,7 @@ function buildProxyAuthHeader(proxy: URL): string | undefined {
   return `Basic ${Buffer.from(raw).toString('base64')}`
 }
 
-/** 支持直连、HTTP 代理与 HTTPS CONNECT 隧道的 JSON POST；模型连通测试用。 */
+/** 支持直连、HTTP(S) 代理、HTTPS CONNECT 与 SOCKS5(h) 隧道的有界 JSON POST；模型连通测试用。 */
 async function postJson(
   url: string,
   headers: Record<string, string>,
@@ -91,43 +136,46 @@ async function postJson(
   const isHttps = parsed.protocol === 'https:'
   const targetPort = parsed.port !== '' ? Number(parsed.port) : isHttps ? 443 : 80
 
-  if (proxyUrl !== undefined && isHttps) {
-    const rawSocket = await connectViaHttpProxy(proxyUrl, parsed.hostname, targetPort, timeoutMs)
-    const tlsSocket = tlsConnect({
-      socket: rawSocket,
-      servername: parsed.hostname,
-    })
+  if (proxyUrl !== undefined && (isHttps || isSocks5ProxyUrl(proxyUrl))) {
+    const rawSocket = await connectViaProxy(proxyUrl, parsed.hostname, targetPort, timeoutMs)
+    const tlsSocket = isHttps
+      ? tlsConnect({ socket: rawSocket, servername: parsed.hostname })
+      : null
+    const requestFn = isHttps ? httpsRequest : httpRequest
     return new Promise((resolvePromise, rejectPromise) => {
       let settled = false
+      const cleanup = (): void => {
+        tlsSocket?.destroy()
+        rawSocket.destroy()
+      }
       const fail = (error: Error): void => {
         if (settled) return
         settled = true
-        tlsSocket.destroy()
-        rawSocket.destroy()
+        cleanup()
         rejectPromise(error)
       }
-      tlsSocket.on('error', fail)
-      const req = httpsRequest(
+      if (tlsSocket !== null) tlsSocket.on('error', fail)
+      else rawSocket.on('error', fail)
+      const req = requestFn(
         {
           hostname: parsed.hostname,
           port: targetPort,
           path: `${parsed.pathname}${parsed.search}`,
           method: 'POST',
           headers: { ...headers, Host: parsed.host, 'content-length': contentLength },
-          createConnection: () => tlsSocket,
+          createConnection: () => (tlsSocket ?? rawSocket) as never,
         },
         response => {
-          const chunks: Buffer[] = []
-          response.on('data', (chunk: Buffer) => chunks.push(chunk))
-          response.on('end', () => {
-            if (settled) return
-            settled = true
-            resolvePromise({
-              status: response.statusCode ?? 0,
-              body: Buffer.concat(chunks).toString('utf8'),
-            })
-          })
-          response.on('error', fail)
+          readBoundedIncomingBody(
+            response,
+            result => {
+              if (settled) return
+              settled = true
+              cleanup()
+              resolvePromise(result)
+            },
+            fail,
+          )
         },
       )
       req.on('error', fail)
@@ -167,17 +215,15 @@ async function postJson(
           },
         },
         response => {
-          const chunks: Buffer[] = []
-          response.on('data', (chunk: Buffer) => chunks.push(chunk))
-          response.on('end', () => {
-            if (settled) return
-            settled = true
-            resolvePromise({
-              status: response.statusCode ?? 0,
-              body: Buffer.concat(chunks).toString('utf8'),
-            })
-          })
-          response.on('error', fail)
+          readBoundedIncomingBody(
+            response,
+            result => {
+              if (settled) return
+              settled = true
+              resolvePromise(result)
+            },
+            fail,
+          )
         },
       )
       req.on('error', fail)
@@ -205,17 +251,15 @@ async function postJson(
         headers: { ...headers, 'content-length': contentLength },
       },
       response => {
-        const chunks: Buffer[] = []
-        response.on('data', (chunk: Buffer) => chunks.push(chunk))
-        response.on('end', () => {
-          if (settled) return
-          settled = true
-          resolvePromise({
-            status: response.statusCode ?? 0,
-            body: Buffer.concat(chunks).toString('utf8'),
-          })
-        })
-        response.on('error', error => fail(error))
+        readBoundedIncomingBody(
+          response,
+          result => {
+            if (settled) return
+            settled = true
+            resolvePromise(result)
+          },
+          fail,
+        )
       },
     )
     request.on('error', error => fail(error))
@@ -312,20 +356,54 @@ function protocolsToTest(
   return protocols
 }
 
+function buildProtocolEndpointUrl(rawBase: string, protocol: ModelProtocol): string {
+  const url = new URL(rawBase.trim())
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`unsupported model service protocol: ${url.protocol}`)
+  }
+  url.hash = ''
+  const basePath = url.pathname.replace(/\/+$/, '')
+  if (protocol === 'anthropic-messages') {
+    if (!basePath.endsWith('/v1/messages')) {
+      url.pathname = basePath.endsWith('/v1') ? `${basePath}/messages` : `${basePath}/v1/messages`
+    } else {
+      url.pathname = basePath
+    }
+    return url.toString()
+  }
+  if (protocol === 'openai-responses') {
+    if (!basePath.endsWith('/v1/responses')) {
+      url.pathname = basePath.endsWith('/v1') ? `${basePath}/responses` : `${basePath}/v1/responses`
+    } else {
+      url.pathname = basePath
+    }
+    return url.toString()
+  }
+  if (!basePath.endsWith('/v1/chat/completions')) {
+    url.pathname = basePath.endsWith('/v1')
+      ? `${basePath}/chat/completions`
+      : `${basePath}/v1/chat/completions`
+  } else {
+    url.pathname = basePath
+  }
+  return url.toString()
+}
+
 function buildProtocolProbe(
   protocol: ModelProtocol,
   provider: ProviderConfig,
   model: string,
   key: string,
 ): { url: string; headers: Record<string, string>; body: string } {
-  const base =
+  const rawBase =
     protocol === 'anthropic-messages'
-      ? (provider.anthropicBaseUrl ?? provider.baseUrl).replace(/\/+$/, '')
-      : (provider.openaiBaseUrl ?? provider.baseUrl).replace(/\/+$/, '')
+      ? (provider.anthropicBaseUrl ?? provider.baseUrl)
+      : (provider.openaiBaseUrl ?? provider.baseUrl)
+  const url = buildProtocolEndpointUrl(rawBase, protocol)
 
   if (protocol === 'anthropic-messages') {
     return {
-      url: base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`,
+      url,
       headers: {
         'content-type': 'application/json',
         'x-api-key': key,
@@ -341,7 +419,7 @@ function buildProtocolProbe(
 
   if (protocol === 'openai-responses') {
     return {
-      url: base.endsWith('/v1') ? `${base}/responses` : `${base}/v1/responses`,
+      url,
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${key}`,
@@ -355,7 +433,7 @@ function buildProtocolProbe(
   }
 
   return {
-    url: base.endsWith('/v1') ? `${base}/chat/completions` : `${base}/v1/chat/completions`,
+    url,
     headers: {
       'content-type': 'application/json',
       authorization: `Bearer ${key}`,
@@ -419,7 +497,7 @@ export async function runModelConnectivityTest(
   }
 
   const authMap = effectiveEngineAuthOf(resolveInput)
-  const secretValues = [key, ...(targetProvider.proxyUrl !== undefined ? [targetProvider.proxyUrl] : [])]
+  const baseSecretValues = [key, ...extractUrlSecrets(targetProvider.proxyUrl)]
   const targetProtocols = protocolsToTest(targetProvider, authMap, protocol)
   const plan: Array<{ protocol: ModelProtocol; model: string }> = []
   for (const proto of targetProtocols) {
@@ -448,20 +526,34 @@ export async function runModelConnectivityTest(
     protocol: ModelProtocol
     model: string
   }): Promise<AgentConfigModelTestCheck> => {
-    const probe = buildProtocolProbe(item.protocol, targetProvider, item.model, key)
+    const sanitizeAndRedact = (raw: string, extraSecrets: readonly string[] = []): string =>
+      redactUrlCredentials(redact(sanitizeMessage(raw), [...baseSecretValues, ...extraSecrets]))
+    let probe: { url: string; headers: Record<string, string>; body: string }
+    try {
+      probe = buildProtocolProbe(item.protocol, targetProvider, item.model, key)
+    } catch (error) {
+      return {
+        protocol: item.protocol,
+        model: item.model,
+        ok: false,
+        kind: 'internal',
+        message: sanitizeAndRedact(describeError(error)),
+      }
+    }
     const proxyResolution = resolveProviderProxyTarget({
       targetUrl: probe.url,
       ...(targetProvider.proxyMode !== undefined ? { proxyMode: targetProvider.proxyMode } : {}),
       ...(targetProvider.proxyUrl !== undefined ? { proxyUrl: targetProvider.proxyUrl } : {}),
       ...(env !== undefined ? { env } : {}),
     })
+    const proxySecrets = extractUrlSecrets(proxyResolution.proxyUrl)
     if (proxyResolution.error !== undefined) {
       return {
         protocol: item.protocol,
         model: item.model,
         ok: false,
         kind: 'network',
-        message: proxyResolution.error,
+        message: sanitizeAndRedact(proxyResolution.error, proxySecrets),
       }
     }
     const started = now()
@@ -493,9 +585,9 @@ export async function runModelConnectivityTest(
         status: response.status,
         latencyMs,
         kind: classifyHttpStatus(response.status),
-        message: redact(
-          sanitizeMessage(`HTTP ${response.status}: ${response.body.slice(0, 400)}`),
-          secretValues,
+        message: sanitizeAndRedact(
+          `HTTP ${response.status}: ${response.body.slice(0, 400)}`,
+          proxySecrets,
         ),
       }
     } catch (error) {
@@ -506,7 +598,7 @@ export async function runModelConnectivityTest(
         ok: false,
         latencyMs,
         kind: 'network',
-        message: redact(sanitizeMessage(describeError(error)), secretValues),
+        message: sanitizeAndRedact(describeError(error), proxySecrets),
       }
     }
   }

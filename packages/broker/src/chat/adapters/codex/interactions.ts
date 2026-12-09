@@ -54,6 +54,7 @@ export class CodexInteractionStore {
     }
     this.pendingApprovals.delete(nativeRef)
     if (!this.host.writeLine({ id: entry.id, result: approvalResult(entry.method, decision) })) {
+      if (this.host.isActive()) this.pendingApprovals.set(nativeRef, entry)
       throw new AdapterConfirmError('not-sent', 'failed to answer codex approval')
     }
   }

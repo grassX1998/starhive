@@ -49,6 +49,9 @@ export class UiTerminalManager {
     cols: number,
     rows: number,
   ): Promise<number> {
+    if (conn.closed) {
+      throw protocolError('BROKER_DISCONNECTED', 'ui connection closed')
+    }
     const gen = this.deps.router.currentGen(deviceId)
     if (gen === undefined) {
       throw protocolError('BROKER_DISCONNECTED', `device ${deviceId} is not online`)
@@ -60,9 +63,23 @@ export class UiTerminalManager {
     try {
       await this.deps.router.request(deviceId, 'term.open', { channel: channelId, session, cols, rows })
     } catch (error) {
-      this.channels.delete(channelId)
-      conn.channels.delete(channelId)
+      if (this.channels.get(channelId) === channel) {
+        this.channels.delete(channelId)
+        conn.channels.delete(channelId)
+      }
       throw error
+    }
+    if (conn.closed || this.channels.get(channelId) !== channel) {
+      if (this.channels.get(channelId) === channel) {
+        this.channels.delete(channelId)
+        conn.channels.delete(channelId)
+      }
+      if (this.deps.router.currentGen(deviceId) === gen) {
+        void this.deps.router.request(deviceId, 'term.close', { channel: channelId }).catch(() => {
+          // 补偿关闭失败时忽略。
+        })
+      }
+      throw protocolError('BROKER_DISCONNECTED', 'ui connection closed during term.open')
     }
     return channelId
   }
@@ -91,9 +108,8 @@ export class UiTerminalManager {
     }
     if (channel.owner !== conn) {
       this.deps.logger.warn(
-        `ui binary frame for channel ${decoded.channelId} owned by another connection; dropping and closing`,
+        `dropping unauthorized ui binary frame for channel ${decoded.channelId} owned by another connection`,
       )
-      this.closeChannel(channel, 'error', true, true)
       return
     }
     const gen = this.deps.router.currentGen(channel.deviceId)
@@ -121,12 +137,11 @@ export class UiTerminalManager {
     }
     if (existing.deviceId !== deviceId || existing.gen !== gen) {
       this.deps.logger.warn(`dropping peer terminal frame for mismatched channel ${channel}`)
-      this.closeChannel(existing, 'error', true, false)
       return
     }
     const owner = existing.owner
     if (owner.closed || owner.ws.readyState !== WS_OPEN) {
-      this.closeChannel(existing, 'client_closed', false, false)
+      this.closeChannel(existing, 'client_closed', false, this.deps.router.isOnline(existing.deviceId))
       return
     }
     if (owner.ws.bufferedAmount > this.deps.maxBufferedBytes()) {

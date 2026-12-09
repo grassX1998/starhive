@@ -28,9 +28,13 @@ import type { DesktopUpdateState } from './types.js'
 import {
   DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS,
   DEFAULT_MANIFEST_MAX_BYTES,
+  DEFAULT_MANIFEST_MAX_RETRIES,
+  DEFAULT_MANIFEST_RETRY_DELAY_MS,
   DEFAULT_MANIFEST_TIMEOUT_MS,
   compareSemverStrict,
   fetchWithTimeout,
+  fetchWithTimeoutAndRetry,
+  formatDesktopNetworkError,
   readBoundedResponseBytes,
   streamResponseToFile,
 } from './updateUtils.js'
@@ -236,7 +240,15 @@ export class DesktopBundleManager {
 
   /** 将目标版本标记为激活且待健康确认（pendingVersion），返回新的运行时路径。 */
   beginActivateBundle(version: string): DesktopRuntimePaths {
+    const nextRuntime = this.resolveBundleRuntimeIfValid(version)
+    if (nextRuntime === null) {
+      throw new Error(`热更新版本 v${version} 不可激活或已损坏`)
+    }
     const prev = this.getActiveRuntime()
+    const cmp = compareSemverStrict(version, prev.version)
+    if (cmp === null || cmp <= 0) {
+      throw new Error(`热更新版本 v${version} 不高于当前运行版本 v${prev.version}，已拒绝降级激活`)
+    }
     const nextState: BundleStateFile = {
       schemaVersion: 1,
       activeVersion: version,
@@ -247,10 +259,6 @@ export class DesktopBundleManager {
       badVersions: this.state.badVersions.filter(v => v !== version),
     }
     this.state = nextState
-    const nextRuntime = this.resolveBundleRuntimeIfValid(version)
-    if (nextRuntime === null) {
-      throw new Error(`热更新版本 v${version} 不可激活或已损坏`)
-    }
     this.saveState()
     return nextRuntime
   }
@@ -264,9 +272,21 @@ export class DesktopBundleManager {
     this.pruneOldVersions()
   }
 
-  /** 当前激活热更包启动失败或短时间崩溃时调用：拉黑坏版本并回滚到上一健康版本或内置基线。 */
-  rollbackActiveBundle(): DesktopRuntimePaths {
+  /**
+   * 当前激活热更包启动失败或短时间崩溃时调用：拉黑坏版本并回滚到上一健康版本或内置基线。
+   * 当传入 `expectedVersion` 且该版本已非当前激活/待确认版本时幂等返回 `null`，防止并发双重回滚误拉黑健康旧版。
+   */
+  rollbackActiveBundle(): DesktopRuntimePaths
+  rollbackActiveBundle(expectedVersion: string): DesktopRuntimePaths | null
+  rollbackActiveBundle(expectedVersion?: string): DesktopRuntimePaths | null {
     const bad = this.state.activeVersion ?? this.state.pendingVersion
+    if (
+      expectedVersion !== undefined &&
+      this.state.activeVersion !== expectedVersion &&
+      this.state.pendingVersion !== expectedVersion
+    ) {
+      return null
+    }
     if (bad !== undefined && !this.state.badVersions.includes(bad)) {
       this.state.badVersions.push(bad)
     }
@@ -321,7 +341,11 @@ export interface DesktopBundleUpdaterOptions {
   onStateChange: (state: DesktopUpdateState) => void
   onApplyHotBundle: (runtime: DesktopRuntimePaths) => Promise<void>
   fetchImpl?: typeof fetch
+  /** 返回当前实际出网方式标签（发布源代理 / 系统代理 / 直连），用于中文错误诊断。 */
+  describeRoute?: () => string
   manifestTimeoutMs?: number
+  manifestMaxRetries?: number
+  manifestRetryDelayMs?: number
   downloadIdleTimeoutMs?: number
   manifestMaxBytes?: number
   createWriter?: (filePath: string) => WriteStream
@@ -348,6 +372,9 @@ export function createDesktopBundleUpdater(
   const repo = options.repo ?? DEFAULT_DESKTOP_RELEASE_REPO
   const fetchFn = options.fetchImpl ?? fetch
   const manifestTimeoutMs = options.manifestTimeoutMs ?? DEFAULT_MANIFEST_TIMEOUT_MS
+  const manifestMaxRetries =
+    options.manifestMaxRetries ?? (options.fetchImpl !== undefined && options.describeRoute === undefined ? 0 : DEFAULT_MANIFEST_MAX_RETRIES)
+  const manifestRetryDelayMs = options.manifestRetryDelayMs ?? DEFAULT_MANIFEST_RETRY_DELAY_MS
   const downloadIdleTimeoutMs = options.downloadIdleTimeoutMs ?? DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS
   const manifestMaxBytes = options.manifestMaxBytes ?? DEFAULT_MANIFEST_MAX_BYTES
   const downloadsDir = join(options.userDataDir, 'bundles', 'downloads')
@@ -441,20 +468,27 @@ export function createDesktopBundleUpdater(
       const headers = {
         'user-agent': `Starhive-Desktop/${options.bundleManager.getActiveRuntime().version}`,
       }
+      const retryOpts = {
+        maxRetries: manifestMaxRetries,
+        retryDelayMs: manifestRetryDelayMs,
+        ...(options.describeRoute !== undefined ? { describeRoute: options.describeRoute } : {}),
+      }
       const [manifestRes, sigRes] = await Promise.all([
-        fetchWithTimeout(
+        fetchWithTimeoutAndRetry(
           fetchFn,
           `${base}/latest-desktop-bundle.json`,
           { redirect: 'follow', headers },
           manifestTimeoutMs,
           '获取热更新清单',
+          retryOpts,
         ),
-        fetchWithTimeout(
+        fetchWithTimeoutAndRetry(
           fetchFn,
           `${base}/latest-desktop-bundle.json.sig`,
           { redirect: 'follow', headers },
           manifestTimeoutMs,
           '获取热更新签名',
+          retryOpts,
         ),
       ])
       // 区分清单 404 与签名 404：若清单存在但 .sig 为 404，绝不可返回 unavailable 降级！
@@ -543,27 +577,31 @@ export function createDesktopBundleUpdater(
       })
       return { kind: 'downloaded', version: manifest.version }
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
+      const msg = formatDesktopNetworkError(error, '检查热更新', options.describeRoute?.())
       updateState({ status: 'error', error: msg })
       return { kind: 'error', error: msg }
     }
   }
 
+  const isPendingManifestNewer = (): boolean => {
+    if (pendingManifest === null) return false
+    const cmp = compareSemverStrict(pendingManifest.version, options.bundleManager.getActiveRuntime().version)
+    return cmp !== null && cmp > 0
+  }
+
   return {
     trustedPublicKeys: options.trustedPublicKeys,
-    getState: () => state,
-    hasDownloadedUpdate: () => state.status === 'downloaded' && pendingManifest !== null,
+    getState: () => (state.status === 'downloaded' && !isPendingManifestNewer() ? { status: 'idle' } : state),
+    hasDownloadedUpdate: () => state.status === 'downloaded' && isPendingManifestNewer(),
     async checkAndDownload(): Promise<BundleCheckOutcome> {
       if (inFlightCheck !== null) return inFlightCheck
-      if (
-        state.status === 'downloaded' &&
-        pendingManifest !== null &&
-        options.bundleManager.hasVerifiedStagedBundle(
-          pendingManifest.version,
-          pendingManifest.sha256,
-        )
-      ) {
-        return { kind: 'downloaded', version: pendingManifest.version }
+      if (state.status === 'downloaded' && pendingManifest !== null) {
+        if (!isPendingManifestNewer()) {
+          pendingManifest = null
+          updateState({ status: 'idle' })
+        } else if (options.bundleManager.hasVerifiedStagedBundle(pendingManifest.version, pendingManifest.sha256)) {
+          return { kind: 'downloaded', version: pendingManifest.version }
+        }
       }
       inFlightCheck = runCheck().finally(() => {
         inFlightCheck = null
@@ -572,6 +610,11 @@ export function createDesktopBundleUpdater(
     },
     async applyDownloadedBundle(): Promise<void> {
       if (applying || state.status !== 'downloaded' || pendingManifest === null) return
+      if (!isPendingManifestNewer()) {
+        pendingManifest = null
+        updateState({ status: 'idle' })
+        return
+      }
       applying = true
       const target = pendingManifest
       try {
@@ -581,9 +624,12 @@ export function createDesktopBundleUpdater(
         pendingManifest = null
         updateState({ status: 'idle' })
       } catch (error) {
-        const fallback = options.bundleManager.rollbackActiveBundle()
+        const rolledBack = options.bundleManager.rollbackActiveBundle(target.version)
+        const fallback = rolledBack ?? options.bundleManager.getActiveRuntime()
         pendingManifest = null
-        await options.onApplyHotBundle(fallback).catch(() => undefined)
+        if (rolledBack !== null) {
+          await options.onApplyHotBundle(fallback).catch(() => undefined)
+        }
         updateState({
           status: 'error',
           error: `热更新激活失败，已自动回滚至 v${fallback.version}：${error instanceof Error ? error.message : String(error)}`,

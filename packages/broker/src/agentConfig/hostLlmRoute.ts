@@ -2,12 +2,14 @@ import {
   effectiveEngineAuthOf,
   effectiveProvidersOf,
   MANAGED_ENGINES,
+  MAX_HOST_AGENT_MODELS,
   type EffectiveAgentConfig,
   type HostAgentModelOption,
   type HostAgentModelSelection,
   type ModelEntry,
   type ModelProtocol,
   type ProviderConfig,
+  type ProviderProxyMode,
 } from '@starhive/protocol'
 
 export type SupportedHostLlmProtocol = 'anthropic-messages' | 'openai-chat'
@@ -20,6 +22,8 @@ export interface ResolvedHostLlmRoute {
   endpointUrl: string
   apiKey: string
   contextWindow?: number
+  proxyMode?: ProviderProxyMode
+  proxyUrl?: string
 }
 
 const UNCONFIGURED_FALLBACK_MODEL = {
@@ -159,11 +163,13 @@ export function listHostLlmModels(
   })
   const result: HostAgentModelOption[] = []
   for (const provider of ordered) {
+    if (result.length >= MAX_HOST_AGENT_MODELS) break
     const key = secrets.get(provider.keySecret.secretId)
     if (key === undefined || key.length === 0) continue
     const entries = collectProviderModelEntries(provider)
     if (entries.length > 0) {
       for (const entry of entries) {
+        if (result.length >= MAX_HOST_AGENT_MODELS) break
         const protocol = pickSupportedProtocol(provider, entry)
         if (protocol === null || buildEndpointUrl(provider, protocol) === null) continue
         result.push({
@@ -180,7 +186,7 @@ export function listHostLlmModels(
     const protocol = pickSupportedProtocol(provider)
     if (protocol === null || buildEndpointUrl(provider, protocol) === null) continue
     const fallback = defaultModelForProvider(config, provider, entries)
-    if (fallback !== null) {
+    if (fallback !== null && result.length < MAX_HOST_AGENT_MODELS) {
       result.push({
         providerId: provider.id,
         providerName: provider.name,
@@ -192,41 +198,12 @@ export function listHostLlmModels(
   return result
 }
 
-function resolveRouteInternal(
+function resolveForProvider(
   config: EffectiveAgentConfig,
+  provider: ProviderConfig,
   secrets: ReadonlyMap<string, string>,
-  selection?: HostAgentModelSelection,
+  requestedModel?: string,
 ): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string } {
-  const providers = effectiveProvidersOf(toResolveInput(config))
-  if (providers.length === 0) {
-    return { ok: false, reason: '未配置任何可用的模型 Provider' }
-  }
-  const requestedModel = selection?.model?.trim()
-  let provider: ProviderConfig | undefined
-  if (selection?.providerId !== undefined) {
-    provider = providers.find(item => item.id === selection.providerId)
-  } else if (requestedModel !== undefined && requestedModel.length > 0) {
-    provider =
-      providers.find(
-        item =>
-          Boolean(secrets.get(item.keySecret.secretId)) &&
-          collectProviderModelEntries(item).some(entry => entry.id === requestedModel),
-      ) ??
-      providers.find(item => item.id === 'magpie' && Boolean(secrets.get(item.keySecret.secretId))) ??
-      providers.find(item => Boolean(secrets.get(item.keySecret.secretId))) ??
-      providers[0]
-  } else {
-    provider =
-      providers.find(item => item.id === 'magpie' && Boolean(secrets.get(item.keySecret.secretId))) ??
-      providers.find(item => Boolean(secrets.get(item.keySecret.secretId))) ??
-      providers[0]
-  }
-  if (provider === undefined) {
-    return {
-      ok: false,
-      reason: `未找到指定的 Provider：${selection?.providerId ?? 'default'}`,
-    }
-  }
   const apiKey = secrets.get(provider.keySecret.secretId)
   if (apiKey === undefined || apiKey.length === 0) {
     return {
@@ -273,8 +250,63 @@ function resolveRouteInternal(
       endpointUrl,
       apiKey,
       ...(entry?.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
+      ...(provider.proxyMode !== undefined ? { proxyMode: provider.proxyMode } : {}),
+      ...(provider.proxyUrl !== undefined ? { proxyUrl: provider.proxyUrl } : {}),
     },
   }
+}
+
+function resolveRouteInternal(
+  config: EffectiveAgentConfig,
+  secrets: ReadonlyMap<string, string>,
+  selection?: HostAgentModelSelection,
+): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string } {
+  const providers = effectiveProvidersOf(toResolveInput(config))
+  if (providers.length === 0) {
+    return { ok: false, reason: '未配置任何可用的模型 Provider' }
+  }
+  const requestedModel = selection?.model?.trim()
+  if (selection?.providerId !== undefined) {
+    const provider = providers.find(item => item.id === selection.providerId)
+    if (provider === undefined) {
+      return { ok: false, reason: `未找到指定的 Provider：${selection.providerId}` }
+    }
+    return resolveForProvider(config, provider, secrets, requestedModel)
+  }
+
+  const hasSecret = (item: ProviderConfig): boolean => Boolean(secrets.get(item.keySecret.secretId))
+  const ordered: ProviderConfig[] = []
+  const seen = new Set<string>()
+  const addCandidate = (item: ProviderConfig): void => {
+    if (seen.has(item.id)) return
+    seen.add(item.id)
+    ordered.push(item)
+  }
+
+  if (requestedModel !== undefined && requestedModel.length > 0) {
+    for (const item of providers) {
+      if (hasSecret(item) && collectProviderModelEntries(item).some(e => e.id === requestedModel)) {
+        addCandidate(item)
+      }
+    }
+  }
+  for (const item of providers) {
+    if (item.id === 'magpie' && hasSecret(item)) addCandidate(item)
+  }
+  for (const item of providers) {
+    if (hasSecret(item)) addCandidate(item)
+  }
+  for (const item of providers) {
+    addCandidate(item)
+  }
+
+  let firstFailure: { ok: false; reason: string } | null = null
+  for (const candidate of ordered) {
+    const resolved = resolveForProvider(config, candidate, secrets, requestedModel)
+    if (resolved.ok) return resolved
+    if (firstFailure === null) firstFailure = resolved
+  }
+  return firstFailure ?? { ok: false, reason: '未找到可用的模型 Provider' }
 }
 
 /**

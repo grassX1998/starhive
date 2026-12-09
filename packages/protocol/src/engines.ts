@@ -20,6 +20,9 @@ export const engineNameSchema = z.enum(ENGINE_NAMES)
 
 export type EngineName = z.infer<typeof engineNameSchema>
 
+/** 系统默认执行引擎（新建任务 / Host Agent 派发 / 提案审批 / Cron 等的唯一默认值）。 */
+export const DEFAULT_ENGINE: EngineName = 'agy'
+
 /** 托管引擎：锁表、安装器与 Agent 配置按引擎 map 的键集合（A1/A3）。 */
 export const MANAGED_ENGINES = ['claude', 'codex', 'opencode'] as const satisfies readonly EngineName[]
 

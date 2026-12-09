@@ -88,7 +88,7 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
     expect(warnings.some(w => w.includes('remchild0001'))).toBe(true)
   })
 
-  it('main-directory chat.archive cascades to linked subtasks and updates parent subtask snapshots', async () => {
+  it('main-directory chat.archive safely cascades merged subtasks and blocks on unmerged subtasks without force-deleting them', async () => {
     const tmpBase = await mkdtemp(join(tmpdir(), 'starhive-chat-cascade-'))
     dirs.push(tmpBase)
     const root = join(tmpBase, 'broker')
@@ -163,7 +163,9 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
       pendingNativeConfirms: [],
     })
 
+    let localMerged = false
     const remoteArchived: unknown[] = []
+    const worktreeRemoveMock = vi.fn(async () => undefined)
     const ctx = {
       root,
       selfNodeId: 'node-a',
@@ -172,8 +174,12 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
       sink: { sendEvent: () => true },
       launcher: { ensure: vi.fn(), stop: vi.fn(async () => undefined), isAlive: vi.fn(async () => false) },
       git: {
-        mergeCheck: vi.fn(async () => ({ isAncestor: false, dirtyFiles: 1, unpushedCommits: 1, headSha: 'abc' })),
-        worktreeRemove: vi.fn(async () => undefined),
+        mergeCheck: vi.fn(async () =>
+          localMerged
+            ? { isAncestor: true, dirtyFiles: 0, unpushedCommits: 0, headSha: 'abc' }
+            : { isAncestor: false, dirtyFiles: 1, unpushedCommits: 1, headSha: 'abc' },
+        ),
+        worktreeRemove: worktreeRemoveMock,
         branchDelete: vi.fn(async () => undefined),
       },
       env: {},
@@ -187,7 +193,7 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
         remoteArchived.push({ nodeId, op, body })
         return {
           archived: true,
-          reason: 'abandoned',
+          reason: 'merged',
           cleanup: { worktreeRemoved: true, branchDeleted: true, terminalsKilled: 0, sharedByOthers: false },
         }
       }),
@@ -216,6 +222,20 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
     } as unknown as ChatManagerOpsContext
 
     const lifecycle = createChatLifecycleOps(ctx)
+    // 1) 未合并子任务禁止被 chat.archive 无条件强删，抛出 CONFLICT 且保留已归档远端子任务快照
+    await expect(
+      lifecycle.handleArchive({ chatId: mainChatId, archived: true, clientProto: 3 }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' })
+
+    expect(worktreeRemoveMock).not.toHaveBeenCalled()
+    expect((await readChatMeta(root, localChildId))?.archived).not.toBe(true)
+    const mainBlocked = await readChatMeta(root, mainChatId)
+    expect(mainBlocked?.archived).not.toBe(true)
+    expect(mainBlocked?.subtasks?.find(e => e.linkId === 'sub_r1')?.snapshot?.archived).toBe(true)
+    expect(mainBlocked?.subtasks?.find(e => e.linkId === 'sub_l1')?.snapshot?.archived).not.toBe(true)
+
+    // 2) 本地子任务合并后，再次 chat.archive 安全归档子任务与主会话
+    localMerged = true
     await lifecycle.handleArchive({ chatId: mainChatId, archived: true, clientProto: 3 })
 
     const localChildAfter = await readChatMeta(root, localChildId)
@@ -225,5 +245,171 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
     const mainAfter = await readChatMeta(root, mainChatId)
     expect(mainAfter?.archived).toBe(true)
     expect(mainAfter?.subtasks?.every(edge => edge.snapshot?.archived === true)).toBe(true)
+  })
+
+  it('task.archive blocks non-force parent archive on failed subtask, completes archive if branchDelete fails after worktreeRemove, and ops.ts blocks read-only subtask mutations', async () => {
+    const tmpBase = await mkdtemp(join(tmpdir(), 'starhive-archive-safety-'))
+    dirs.push(tmpBase)
+    const root = join(tmpBase, 'broker')
+    await mkdir(root, { recursive: true })
+
+    const parentId = 'parentsafe01'
+    const childId = 'childsafe001'
+    const wtParent = join(tmpBase, 'wt-parent')
+    const wtChild = join(tmpBase, 'wt-child')
+    await mkdir(wtParent, { recursive: true })
+    await mkdir(wtChild, { recursive: true })
+    await ensureChatDir(root, parentId)
+    await ensureChatDir(root, childId)
+
+    await writeChatMeta(root, {
+      chatId: parentId,
+      engine: 'claude',
+      cwd: wtParent,
+      mode: 'default',
+      kind: 'task',
+      projectPath: join(tmpBase, 'repo'),
+      worktree: { path: wtParent, branch: 'task/parent', baseBranch: 'main', managed: true },
+      subtasks: [
+        {
+          linkId: 'sub_1',
+          target: { nodeId: 'node-a', chatId: childId, projectPath: join(tmpBase, 'repo-b') },
+          relation: 'subtask',
+          goal: 'child',
+          idempotencyKey: 'k1',
+          createdAt: '2026-11-25T00:00:00.000Z',
+        },
+      ],
+      createdAt: '2026-11-25T00:00:00.000Z',
+      updatedAt: '2026-11-25T00:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+    await writeChatMeta(root, {
+      chatId: childId,
+      engine: 'claude',
+      cwd: wtChild,
+      mode: 'default',
+      kind: 'task',
+      projectPath: join(tmpBase, 'repo-b'),
+      worktree: { path: wtChild, branch: 'task/child', baseBranch: 'main', managed: true },
+      parentTask: {
+        linkId: 'sub_1',
+        parent: { nodeId: 'node-a', chatId: parentId, projectPath: join(tmpBase, 'repo') },
+        ancestors: [],
+        depth: 1,
+        relation: 'subtask',
+        goal: 'child',
+        idempotencyKey: 'k1',
+        createdAt: '2026-11-25T00:00:00.000Z',
+      },
+      createdAt: '2026-11-25T00:00:00.000Z',
+      updatedAt: '2026-11-25T00:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+
+    const closeChatInternal = vi.fn(async () => undefined)
+    let childMerged = false
+    const ctx = {
+      root,
+      selfNodeId: 'node-a',
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      now: () => new Date('2026-11-25T01:00:00.000Z'),
+      sink: { sendEvent: () => true },
+      launcher: { ensure: vi.fn(), stop: vi.fn(async () => undefined), isAlive: vi.fn(async () => false) },
+      git: {
+        mergeCheck: vi.fn(async (input: { branch: string }) =>
+          input.branch === 'task/parent' || childMerged
+            ? { isAncestor: true, dirtyFiles: 0, unpushedCommits: 0, headSha: 'abc' }
+            : { isAncestor: false, dirtyFiles: 1, unpushedCommits: 0, headSha: 'def' },
+        ),
+        worktreeRemove: vi.fn(async () => undefined),
+        branchDelete: vi.fn(async () => {
+          throw new Error('git branch lock error')
+        }),
+        syncBranch: vi.fn(async () => null),
+      },
+      env: {},
+      setupScriptTimeoutMs: 5_000,
+      archiveRemoteCheckTimeoutMs: 1_000,
+      isStopping: () => false,
+      systemEnginesAllowed: () => true,
+      lazyEventsAllowed: () => true,
+      tasksAllowed: () => true,
+      notifyChatsChanged: vi.fn(),
+      runtimes: new Map(),
+      listSummaryCache: new Map(),
+      withCwdLock: async <T>(_cwd: string, fn: () => Promise<T>) => fn(),
+      runtimeFor: (chatId: string) => ({ chatId, connected: false, stopping: false }) as never,
+      resolveChatCwd: async (cwd: string) => cwd,
+      allocateChatId: async () => 'unused000002',
+      requireMeta: async (chatId: string) => {
+        const meta = await readChatMeta(root, chatId)
+        if (meta === null) throw new Error(`missing ${chatId}`)
+        return meta
+      },
+      closeServer: vi.fn(async () => undefined),
+      ensureServer: vi.fn(async () => undefined),
+      waitForConnection: vi.fn(async () => undefined),
+      waitForAttach: vi.fn(async () => undefined),
+      recoverAfterHostDeath: vi.fn(async () => undefined),
+      ensureHost: vi.fn(),
+      recycleIfStale: vi.fn(async () => undefined),
+      requestHost: vi.fn(async () => ({})),
+      emit: vi.fn(),
+      handleLiveEvent: vi.fn(),
+    } as unknown as ChatManagerOpsContext
+
+    const { archiveTaskInternal } = await import('./taskArchive.js')
+    const { createChatOpDispatcher } = await import('./ops.js')
+    const dispatcher = createChatOpDispatcher(ctx)
+
+    // 1) ops.ts 阻断对只读 Subtask 的 queueEdit / setMode / interrupt / setModel / compact 绕过
+    for (const [op, body] of [
+      ['chat.queueEdit', { chatId: childId, clientProto: 3, clientMessageId: 'm1', op: 'delete', version: 1 }],
+      ['chat.setMode', { chatId: childId, mode: 'default' }],
+      ['chat.interrupt', { chatId: childId }],
+      ['chat.setModel', { chatId: childId, clientProto: 3, model: 'claude-sonnet-4' }],
+      ['chat.compact', { chatId: childId, clientProto: 3 }],
+    ] as const) {
+      await expect(dispatcher.dispatch(op, body)).rejects.toMatchObject({ code: 'SUBTASK_READ_ONLY' })
+    }
+
+    // 2) 非 force 归档父 Task 时若子任务未合并，阻断父归档且不关闭父会话
+    await expect(
+      archiveTaskInternal(
+        {
+          ctx,
+          closeChatInternal,
+          archiveSubtaskLocal: subBody => dispatcher.subtaskHandlers.handleSubtaskArchive(subBody),
+        },
+        { chatId: parentId, force: false },
+      ),
+    ).rejects.toMatchObject({ code: 'CONFLICT' })
+    expect(closeChatInternal).not.toHaveBeenCalled()
+    expect((await readChatMeta(root, parentId))?.archived).not.toBe(true)
+
+    // 3) 子任务合并后，即使 worktreeRemove 后 branchDelete 异常，依然完成归档落盘且上报 branchDeleted=false
+    childMerged = true
+    const res = await archiveTaskInternal(
+      {
+        ctx,
+        closeChatInternal,
+        archiveSubtaskLocal: subBody => dispatcher.subtaskHandlers.handleSubtaskArchive(subBody),
+      },
+      { chatId: parentId, force: false },
+    )
+    expect(res).toMatchObject({
+      archived: true,
+      cleanup: { worktreeRemoved: true, branchDeleted: false },
+    })
+    const parentAfter = await readChatMeta(root, parentId)
+    expect(parentAfter?.archived).toBe(true)
+    expect(parentAfter?.worktree?.cleanedAt).toBeDefined()
   })
 })

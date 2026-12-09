@@ -1,6 +1,15 @@
-import type { ProviderProxyMode } from '@starhive/protocol'
+import {
+  effectiveProvidersOf,
+  type EffectiveAgentConfig,
+  type ProviderConfig,
+  type ProviderProxyMode,
+} from '@starhive/protocol'
 
-import { readEnvValue } from './httpProxy.js'
+import {
+  formatProxyLabelForDisplay,
+  isSupportedProxyProtocol,
+  readEnvValue,
+} from './httpProxy.js'
 
 const LOOPBACK_NO_PROXY = ['127.0.0.1', 'localhost', '::1'] as const
 
@@ -154,6 +163,24 @@ export interface ResolvedProviderProxyTarget {
   error?: string
 }
 
+function validateResolvedProxyUrl(candidate: string): ResolvedProviderProxyTarget {
+  try {
+    const parsed = new URL(candidate)
+    if (!isSupportedProxyProtocol(parsed.protocol)) {
+      return {
+        bypassProxy: false,
+        error: `不支持的代理协议（${formatProxyLabelForDisplay(candidate)}），仅支持 http / https / socks5 / socks5h`,
+      }
+    }
+    return { bypassProxy: false, proxyUrl: candidate }
+  } catch {
+    return {
+      bypassProxy: false,
+      error: `无效的代理地址（${formatProxyLabelForDisplay(candidate)}）`,
+    }
+  }
+}
+
 /**
  * 解析访问指定 Provider URL 时应采用的代理目标（用于连通性测试与服务端直连请求）：
  * - direct：强制直连，不经代理；
@@ -163,7 +190,12 @@ export interface ResolvedProviderProxyTarget {
 export function resolveProviderProxyTarget(
   input: ResolveProviderProxyInput,
 ): ResolvedProviderProxyTarget {
-  const parsed = new URL(input.targetUrl)
+  let parsed: URL
+  try {
+    parsed = new URL(input.targetUrl)
+  } catch {
+    return { bypassProxy: false, error: '无效的目标服务地址' }
+  }
   const hostname = normalizeHostname(parsed.hostname)
   const mode: ProviderProxyMode = input.proxyMode ?? 'auto'
   const explicitProxy = input.proxyUrl?.trim()
@@ -174,7 +206,7 @@ export function resolveProviderProxyTarget(
 
   if (mode === 'proxy') {
     if (explicitProxy !== undefined && explicitProxy.length > 0) {
-      return { bypassProxy: false, proxyUrl: explicitProxy }
+      return validateResolvedProxyUrl(explicitProxy)
     }
     const envProxy =
       parsed.protocol === 'https:'
@@ -194,7 +226,7 @@ export function resolveProviderProxyTarget(
         error: '代理模式已设置为走代理，但未填写代理地址且设备上未检测到 http_proxy / https_proxy',
       }
     }
-    return { bypassProxy: false, proxyUrl: envProxy }
+    return validateResolvedProxyUrl(envProxy)
   }
 
   // auto 模式：内网 / ZeroTier / Tailnet / 本地地址自动直连，避免被系统代理误拦返回 503。
@@ -218,7 +250,7 @@ export function resolveProviderProxyTarget(
         )
       : readEnvValue(input.env, 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY')
   return envProxy !== undefined
-    ? { bypassProxy: false, proxyUrl: envProxy }
+    ? validateResolvedProxyUrl(envProxy)
     : { bypassProxy: true }
 }
 
@@ -233,8 +265,38 @@ export interface ApplyProviderProxyEnvInput {
 }
 
 /**
+ * 为已绑定旧 configRev 的对话叠加最新配置中的 Provider 网络代理设置（proxyMode / proxyUrl），
+ * 类似实时密钥，使既有对话在用户调整代理策略后可直接生效，无需新建会话。
+ */
+export function overlayLiveProviderProxy(
+  pinnedProvider: ProviderConfig,
+  currentConfig: EffectiveAgentConfig | null,
+): { proxyMode?: ProviderProxyMode; proxyUrl?: string } {
+  let effective = pinnedProvider
+  if (currentConfig !== null) {
+    const liveProviders = effectiveProvidersOf({
+      model: currentConfig.model ?? {
+        name: '未配置',
+        baseUrl: 'https://unused.invalid',
+        keySecret: { secretId: 'unused' },
+        defaultModels: {},
+      },
+      ...(currentConfig.providers !== undefined ? { providers: currentConfig.providers } : {}),
+      ...(currentConfig.engineAuth !== undefined ? { engineAuth: currentConfig.engineAuth } : {}),
+    })
+    const matched = liveProviders.find(item => item.id === pinnedProvider.id)
+    if (matched !== undefined) effective = matched
+  }
+  return {
+    ...(effective.proxyMode !== undefined ? { proxyMode: effective.proxyMode } : {}),
+    ...(effective.proxyUrl !== undefined ? { proxyUrl: effective.proxyUrl } : {}),
+  }
+}
+
+/**
  * 为引擎子进程环境（Codex / Claude / OpenCode）统一注入 Provider 代理策略：
- * - 先补齐缺失的 shell 代理环境变量（不覆盖已显式设置的项）；
+ * - 先清理空字符串代理键，避免空的大写 HTTP_PROXY / NO_PROXY 遮蔽非空小写变量（如 Rust hyper-util）；
+ * - 补齐缺失的 shell 代理环境变量（不覆盖已显式设置的项）；
  * - direct 或 auto+私网目标：将精确主机名加入 NO_PROXY / no_proxy，既绕过 env 代理也绕过 macOS 系统代理，
  *   同时不删除代理变量，确保引擎内工具（curl/git/npm/联网搜索）仍可正常使用设备代理；
  * - proxy：若配置了专用 proxyUrl 则覆写 HTTP(S)_PROXY，并从 NO_PROXY 中移除命中该目标的条目（保留回环直连）。
@@ -243,6 +305,10 @@ export function applyProviderProxyEnv(
   env: NodeJS.ProcessEnv,
   input: ApplyProviderProxyEnvInput,
 ): void {
+  for (const [lower, upper] of PROXY_PAIRS) {
+    if (env[lower] !== undefined && env[lower].trim().length === 0) delete env[lower]
+    if (env[upper] !== undefined && env[upper].trim().length === 0) delete env[upper]
+  }
   if (input.fallbackProxyEnv !== undefined) {
     for (const [lower, upper] of PROXY_PAIRS) {
       const hasExisting =

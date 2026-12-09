@@ -767,4 +767,96 @@ describe('agy 子代理跟踪、工具隔离与子会话历史解析', () => {
     expect(finalCard).toMatchObject({ status: 'succeeded', childRef: 'thr-child-1' })
     expect(typeof finalCard?.durationMs).toBe('number')
   })
+
+  it('流式 send_message 首次无 rawInput、后续 update 补齐 Recipient 时仍准确唤醒已完成子代理且不重复触发', async () => {
+    const brainRoot = await setupBrainRoot()
+    await writeSubagentMeta(brainRoot, CHILD_A, {
+      typeName: 'reviewer',
+      role: 'Code Reviewer',
+      spawnStepIndex: 10,
+    })
+    await writeChildTranscript(brainRoot, CHILD_A, [
+      {
+        step_index: 12,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-03T01:00:00Z',
+        content: '首轮审查完成',
+      },
+    ])
+
+    const tracker = new AgyToolTracker(60_000)
+    trackers.push(tracker)
+    const events: AdapterEvent[] = []
+    const cb = createCallbacks(events)
+
+    // 启动并完成子代理首轮
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_spawn_stream_wake',
+        name: 'invoke_subagent',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { TypeName: 'reviewer', Role: 'Code Reviewer' },
+        rawOutput: { conversationId: CHILD_A },
+      },
+      cb,
+    )
+    await tracker.pollSubagentsOnce()
+    expect(
+      events
+        .filter((e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.childRef === CHILD_A)
+        .at(-1)?.status,
+    ).toBe('succeeded')
+
+    // 1. 首次 send_message 流式事件 rawInput 为空
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_send_stream',
+        name: 'send_message',
+        kind: 'other',
+        status: 'in_progress',
+        rawInput: {},
+      },
+      cb,
+    )
+    expect(
+      events
+        .filter((e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.childRef === CHILD_A)
+        .at(-1)?.status,
+    ).toBe('succeeded')
+
+    // 2. 后续 update 补齐 Recipient，子代理必须被唤醒回 running
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_send_stream',
+        name: 'send_message',
+        kind: 'other',
+        status: 'in_progress',
+        rawInput: { Recipient: CHILD_A, Message: '请复查第二批改动' },
+      },
+      cb,
+    )
+    const afterWake = events.filter(
+      (e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.childRef === CHILD_A,
+    )
+    expect(afterWake.at(-1)?.status).toBe('running')
+    const countAfterWake = afterWake.length
+
+    // 3. 终态 update 不应重复触发 noteMessageToChild
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_send_stream',
+        name: 'send_message',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { Recipient: CHILD_A, Message: '请复查第二批改动' },
+      },
+      cb,
+    )
+    const afterDone = events.filter(
+      (e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.childRef === CHILD_A,
+    )
+    expect(afterDone).toHaveLength(countAfterWake)
+  })
 })

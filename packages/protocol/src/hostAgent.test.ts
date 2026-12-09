@@ -2,15 +2,32 @@ import { describe, expect, it } from 'vitest'
 
 import {
   BROKER_FEATURES,
+  HANDSHAKE_ONLY_FEATURES,
+  HOST_AGENT_REMOTE_V1_OPS,
   HOST_AGENT_V1_OPS,
   brokerOps,
   cronJobUpsertInputSchema,
+  hasHostAgentRemoteV1,
+  hasHostAgentRetryV1,
   hasHostAgentV1,
+  hasHostAgentV2,
   hostAgentScopeSchema,
+  hostAgentTaskDigestSchema,
   hostProposalSchema,
+  isHostAgentRemoteOp,
+  isHostAgentRemoteWriteOp,
   isHostAgentV1OnlyOp,
   parseBrokerFrame,
   parseUiFrame,
+  presenceSafeFeatures,
+  projectHostAgentEventWithoutRemoteV1,
+  projectHostAgentEventWithoutV2,
+  projectHostAgentRpcResultWithoutRemoteV1,
+  projectHostAgentRpcResultWithoutV2,
+  projectHostAgentStateBoardWithoutRemoteV1,
+  projectHostAgentStateBoardWithoutV2,
+  projectHostAgentTaskDigestWithoutV2,
+  projectLegacyUiEventBody,
   uiOps,
 } from './index.js'
 
@@ -100,5 +117,339 @@ describe('hostAgent.v1 protocol', () => {
       updatedAt: '2026-12-02T03:10:00.000Z',
     })
     expect(proposal.status).toBe('pending')
+  })
+
+  it('P3-1: projectLegacyUiEventBody drops hostAgent.event for unnegotiated legacy clients', () => {
+    expect(
+      projectLegacyUiEventBody('hostAgent.event', {
+        deviceId: 'dev-1',
+        hostId: 'device:self',
+        scope: { kind: 'device' },
+        event: { type: 'text_delta', delta: 'hello' },
+      }),
+    ).toBeUndefined()
+  })
+
+  it('validates hostAgent.send image attachments, reasoning_delta, and summary previewText', () => {
+    // 1. 纯图片（空文案）允许发送
+    const imageOnlyBroker = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'req-img-1',
+        op: 'hostAgent.send',
+        body: {
+          scope: { kind: 'project', projectPath: '/workspace/demo' },
+          text: '',
+          attachments: [
+            {
+              kind: 'image',
+              path: '/tmp/shot.png',
+              mimeType: 'image/png',
+            },
+          ],
+        },
+      }),
+    )
+    expect(imageOnlyBroker.ok).toBe(true)
+
+    const imageOnlyUi = parseUiFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'req-img-2',
+        op: 'hostAgent.send',
+        body: {
+          deviceId: 'dev-1',
+          scope: { kind: 'device' },
+          text: '   ',
+          attachments: [
+            {
+              kind: 'image',
+              path: '/tmp/shot.png',
+              mimeType: 'image/png',
+            },
+          ],
+        },
+      }),
+    )
+    expect(imageOnlyUi.ok).toBe(true)
+
+    // 2. 空文案且无图片拒绝
+    const emptyBoth = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'req-empty',
+        op: 'hostAgent.send',
+        body: {
+          scope: { kind: 'device' },
+          text: '   ',
+        },
+      }),
+    )
+    expect(emptyBoth.ok).toBe(false)
+
+    // 3. reasoning_delta 与 summary_updated.previewText 均合法
+    const reasoningEvt = parseBrokerFrame(
+      JSON.stringify({
+        t: 'evt',
+        op: 'hostAgent.event',
+        body: {
+          hostId: 'project:demo',
+          scope: { kind: 'project', projectPath: '/workspace/demo' },
+          event: { type: 'reasoning_delta', delta: '先排查 CI 失败原因' },
+        },
+      }),
+    )
+    expect(reasoningEvt.ok).toBe(true)
+
+    const summaryEvt = parseBrokerFrame(
+      JSON.stringify({
+        t: 'evt',
+        op: 'hostAgent.event',
+        body: {
+          hostId: 'project:demo',
+          scope: { kind: 'project', projectPath: '/workspace/demo' },
+          event: {
+            type: 'summary_updated',
+            summary: {
+              hostId: 'project:demo',
+              scope: { kind: 'project', projectPath: '/workspace/demo' },
+              title: 'demo Host Agent',
+              turnState: 'idle',
+              modelSelection: {},
+              lastSeq: 5,
+              pendingDecisionsCount: 1,
+              pendingProposalsCount: 0,
+              activeTasksCount: 1,
+              enabledCronsCount: 0,
+              compression: {
+                estimatedTokens: 0,
+                softBudgetTokens: 80000,
+                hardBudgetTokens: 120000,
+                compressedSpans: 0,
+                prunedToolResults: 0,
+                archiveDigestCount: 0,
+                memoryBytes: 0,
+              },
+              previewText: '等待你确认权限审批',
+              updatedAt: '2026-12-03T10:00:00.000Z',
+            },
+          },
+        },
+      }),
+    )
+    expect(summaryEvt.ok).toBe(true)
+  })
+
+  it('registers hostAgent.v2 and strips v2 digest fields for legacy v1 peers', () => {
+    expect(BROKER_FEATURES).toContain('hostAgent.v2')
+    expect(hasHostAgentV2(['hostAgent.v2'])).toBe(false)
+    expect(hasHostAgentV2(['chat.v3', 'tasks.v1', 'hostAgent.v1'])).toBe(false)
+    expect(hasHostAgentV2(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2'])).toBe(true)
+
+    const digestV2 = hostAgentTaskDigestSchema.parse({
+      chatId: 'task-1',
+      title: '自动合并与子任务',
+      engine: 'claude',
+      projectPath: '/workspace/demo',
+      turnState: 'idle',
+      runningSubagents: 2,
+      runningBgTasks: 1,
+      prNumber: 88,
+      prState: 'open',
+      prDraft: false,
+      ciState: 'running',
+      deliveryPhase: 'watching',
+      autoMerge: true,
+      autoMergeLocal: true,
+      autoMergeLocalStrategy: 'squash',
+      updatedAt: '2026-12-04T06:00:00.000Z',
+    })
+    expect(digestV2.runningSubagents).toBe(2)
+    expect(digestV2.autoMerge).toBe(true)
+    expect(digestV2.autoMergeLocal).toBe(true)
+    expect(digestV2.autoMergeLocalStrategy).toBe('squash')
+
+    const strippedDigest = projectHostAgentTaskDigestWithoutV2(digestV2)
+    expect('runningSubagents' in strippedDigest).toBe(false)
+    expect('runningBgTasks' in strippedDigest).toBe(false)
+    expect('prDraft' in strippedDigest).toBe(false)
+    expect('autoMerge' in strippedDigest).toBe(false)
+    expect('autoMergeLocal' in strippedDigest).toBe(false)
+    expect('autoMergeLocalStrategy' in strippedDigest).toBe(false)
+    expect(strippedDigest.prNumber).toBe(88)
+    expect(strippedDigest.deliveryPhase).toBe('watching')
+    // 无 v2 字段时原样返回避免冗余拷贝
+    expect(projectHostAgentTaskDigestWithoutV2(strippedDigest)).toBe(strippedDigest)
+
+    const board = {
+      generatedAt: '2026-12-04T06:00:00.000Z',
+      scope: { kind: 'device' as const },
+      activeTasks: [digestV2],
+      pendingDecisions: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+    const strippedBoard = projectHostAgentStateBoardWithoutV2(board)
+    expect(strippedBoard.activeTasks[0]).toEqual(strippedDigest)
+
+    const evtBody = {
+      hostId: 'device:self',
+      scope: { kind: 'device' as const },
+      event: { type: 'state_board' as const, board },
+    }
+    const strippedEvt = projectHostAgentEventWithoutV2(evtBody)
+    expect(strippedEvt.event.type === 'state_board' && strippedEvt.event.board.activeTasks[0]).toEqual(
+      strippedDigest,
+    )
+
+    const getRes = projectHostAgentRpcResultWithoutV2('hostAgent.get', { board, memory: '' }) as {
+      board: typeof board
+    }
+    expect(getRes.board.activeTasks[0]).toEqual(strippedDigest)
+
+    const subRes = projectHostAgentRpcResultWithoutV2('hostAgent.subscribe', {
+      hostId: 'device:self',
+      board,
+      entries: [],
+    }) as { board: typeof board }
+    expect(subRes.board.activeTasks[0]).toEqual(strippedDigest)
+  })
+})
+
+describe('hostAgent.retry.v1 protocol', () => {
+  it('turn_retrying 事件与 hostAgent.retry 请求可被解析；特性依赖 hostAgent.v1', () => {
+    expect(hasHostAgentRetryV1(['hostAgent.retry.v1'])).toBe(false)
+    expect(hasHostAgentRetryV1(['hostAgent.v1', 'hostAgent.retry.v1'])).toBe(true)
+    expect(isHostAgentV1OnlyOp('hostAgent.retry')).toBe(true)
+    const evt = parseBrokerFrame(
+      JSON.stringify({
+        t: 'evt',
+        op: 'hostAgent.event',
+        body: {
+          hostId: 'device',
+          scope: { kind: 'device' },
+          event: { type: 'turn_retrying', attempt: 1, maxRetries: 2, delayMs: 1500, message: 'HTTP 503', discardChars: 0 },
+        },
+      }),
+    )
+    expect(evt.ok).toBe(true)
+    const req = parseUiFrame(
+      JSON.stringify({ t: 'req', id: '1', op: 'hostAgent.retry', body: { deviceId: 'd1', scope: { kind: 'device' } } }),
+    )
+    expect(req.ok).toBe(true)
+  })
+
+  it('握手专用特性不写入签名 presence：旧端封闭枚举仍可解析新设备的特性集合', () => {
+    const legacyEnum = new Set<string>(BROKER_FEATURES.filter(f => !HANDSHAKE_ONLY_FEATURES.includes(f)))
+    const presence = presenceSafeFeatures([...BROKER_FEATURES])
+    expect(presence).not.toContain('hostAgent.retry.v1')
+    expect(presence).not.toContain('hostAgent.v2')
+    expect(presence).not.toContain('hostAgent.remote.v1')
+    expect(presence.every(feature => legacyEnum.has(feature))).toBe(true)
+  })
+})
+
+describe('hostAgent.remote.v1 protocol', () => {
+  it('registers hostAgent.remote.v1 ops and enforces read/write separation helpers', () => {
+    expect(BROKER_FEATURES).toContain('hostAgent.remote.v1')
+    expect(hasHostAgentRemoteV1(['hostAgent.remote.v1'])).toBe(false)
+    expect(hasHostAgentRemoteV1(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.remote.v1'])).toBe(true)
+    for (const op of HOST_AGENT_REMOTE_V1_OPS) {
+      expect(isHostAgentRemoteOp(op)).toBe(true)
+      expect(brokerOps[op].direction).toBe('gateway->broker')
+    }
+    expect(isHostAgentRemoteWriteOp('hostAgent.remote.board')).toBe(false)
+    expect(isHostAgentRemoteWriteOp('hostAgent.remote.taskDetail')).toBe(false)
+    expect(isHostAgentRemoteWriteOp('hostAgent.remote.taskCreate')).toBe(true)
+    expect(isHostAgentRemoteWriteOp('hostAgent.remote.delegate')).toBe(true)
+
+    const createFrame = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'rem-1',
+        op: 'hostAgent.remote.taskCreate',
+        body: {
+          projectPath: '/workspace/api',
+          title: '跨设备修复',
+          prompt: '修复健康检查',
+          idempotencyKey: 'idem-1',
+        },
+      }),
+    )
+    expect(createFrame.ok).toBe(true)
+  })
+
+  it('strips remote fields from state board for peers without hostAgent.remote.v1', () => {
+    const board = {
+      generatedAt: '2026-12-04T06:00:00.000Z',
+      scope: { kind: 'device' as const },
+      activeTasks: [
+        {
+          chatId: 'rem-t1',
+          title: '远端任务',
+          engine: 'claude' as const,
+          projectPath: '/workspace/api',
+          turnState: 'running',
+          deviceId: 'dev-b',
+          deviceHostname: 'VM-0-5-ubuntu',
+          isRemote: true,
+          orchestrator: {
+            deviceId: 'dev-a',
+            hostId: 'device:self',
+            hostname: 'macbook-pro',
+            boundAt: '2026-12-04T05:59:00.000Z',
+          },
+          updatedAt: '2026-12-04T06:00:00.000Z',
+        },
+      ],
+      pendingDecisions: [
+        {
+          chatId: 'rem-t1',
+          taskTitle: '远端任务',
+          projectPath: '/workspace/api',
+          kind: 'approval' as const,
+          requestId: 'abcd1234-1',
+          summary: '允许执行命令',
+          deviceId: 'dev-b',
+          deviceHostname: 'VM-0-5-ubuntu',
+          isRemote: true,
+          createdAt: '2026-12-04T06:00:00.000Z',
+        },
+      ],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+      clusterDevices: [
+        {
+          deviceId: 'dev-b',
+          hostname: 'VM-0-5-ubuntu',
+          isSelf: false,
+          online: true,
+          role: 'trusted' as const,
+          supportsRemoteHost: true,
+          canDispatch: true,
+          managedProjectsCount: 1,
+          activeTasksCount: 1,
+          blockedDecisionsCount: 1,
+        },
+      ],
+    }
+    const stripped = projectHostAgentStateBoardWithoutRemoteV1(board)
+    expect('clusterDevices' in stripped).toBe(false)
+    expect('deviceId' in stripped.activeTasks[0]!).toBe(false)
+    expect('orchestrator' in stripped.activeTasks[0]!).toBe(false)
+    expect('deviceId' in stripped.pendingDecisions[0]!).toBe(false)
+
+    const evtRes = projectHostAgentEventWithoutRemoteV1({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      event: { type: 'state_board', board },
+    })
+    expect(evtRes.event.type === 'state_board' && 'clusterDevices' in evtRes.event.board).toBe(false)
+
+    const rpcRes = projectHostAgentRpcResultWithoutRemoteV1('hostAgent.get', {
+      board,
+      memory: '',
+    }) as { board: typeof board }
+    expect('clusterDevices' in rpcRes.board).toBe(false)
   })
 })

@@ -1,7 +1,10 @@
 import {
   AGENT_PLUGINS,
+  ENGINE_NAMES,
   SYSTEM_SKILLS,
+  isSkillSubscribedOnDevice,
   renderSystemSkillBrief,
+  skillTargetDevices,
   type EngineName,
   type Skill,
 } from '@starhive/protocol'
@@ -13,6 +16,7 @@ import { Icon } from '../../../icons'
 import {
   AttachmentList,
   FieldRow,
+  ItemList,
   MarkdownField,
   OverrideBar,
   SegControl,
@@ -29,17 +33,28 @@ import {
   isValidSkillRelativePath,
   listFor,
   nameError,
+  nextItemId,
   textValue,
   withBuiltinSkillDeviceMode,
   withBuiltinSkillToggle,
+  withNewItem,
+  withOverrideMode,
   withoutOverrideField,
 } from '../../../state/agent'
+import { SkillEnvSection } from './SkillEnvSection'
+import {
+  SkillOverriddenDevicesFooter,
+  SkillScopeSection,
+  SkillUnsubscribedBanner,
+} from './SkillScopeSection'
 import { SkillSourcesSection } from './SkillSourcesSection'
 import {
+  compatFor,
   deleteButton,
+  deviceHost,
   engineSection,
   itemEditable,
-  ListPanel,
+  itemMode,
   overrideOf,
   setItemField,
   type AgentPanelContext,
@@ -48,8 +63,77 @@ import {
 const SYSTEM_SKILL_PREFIX = 'system:'
 const SKILL_SOURCES_SPECIAL_ID = '__skill_sources__'
 
+function buildSkillTags(ctx: AgentPanelContext, skill: Skill, subscribed: boolean): ReactNode {
+  const key = `skill:${skill.id}`
+  const mode = itemMode(ctx, skill, key)
+  const compat = mode === 'off' ? undefined : compatFor('skill', skill, overrideOf(ctx, key))
+  const tags: ReactNode[] = []
+  if (skill.source !== undefined) {
+    tags.push(
+      <span className="ovtag sys" key="repo">
+        {AGENT_UI.skills.repoManagedTag}
+      </span>,
+    )
+  }
+  if (!isGlobalScope(ctx.scope) && !subscribed) {
+    tags.push(
+      <span className="ovtag unsub" key="unsub">
+        {AGENT_UI.skills.unsubscribedTag}
+      </span>,
+    )
+  } else {
+    const targets = skillTargetDevices(skill)
+    if (targets !== undefined && targets.length === 1) {
+      tags.push(
+        <span className="ovtag only" key="only">
+          {AGENT_UI.override.onlyTag(deviceHost(ctx, targets[0]!))}
+        </span>,
+      )
+    } else if (targets !== undefined && targets.length > 1) {
+      tags.push(
+        <span className="ovtag only" key="only-multi">
+          {`${targets.length} 台设备`}
+        </span>,
+      )
+    } else if (mode === 'custom') {
+      tags.push(
+        <span className="ovtag c" key="custom">
+          {AGENT_UI.override.customTag}
+        </span>,
+      )
+    } else if (mode === 'off') {
+      tags.push(
+        <span className="ovtag x" key="off">
+          {AGENT_UI.override.offTag}
+        </span>,
+      )
+    }
+  }
+  if (compat !== undefined) {
+    for (const engine of ENGINE_NAMES) {
+      const level = compat[engine].level
+      if (level === 'full') continue
+      tags.push(
+        <span
+          className={`em ${level === 'confirm' ? 'ask' : level === 'partial' ? 'part' : 'off'}`}
+          key={engine}
+        >
+          <Icon name={engine} />
+          {level === 'confirm'
+            ? AGENT_UI.compat.confirm
+            : level === 'partial'
+              ? AGENT_UI.compat.partial
+              : AGENT_UI.compat.off}
+        </span>,
+      )
+    }
+  }
+  return tags.length === 0 ? undefined : <>{tags}</>
+}
+
 export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
   const [briefEngine, setBriefEngine] = useState<EngineName>(AGENT_PLUGINS[0]!.id)
+  const globalScope = isGlobalScope(ctx.scope)
 
   const skillSourcesCount = ctx.config.skillSources?.length ?? 0
   const sourcesRow: ItemListRow = {
@@ -86,38 +170,96 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
     }
   })
 
-  return (
-    <ListPanel
-      ctx={ctx}
-      kind="skill"
+  const subscribedSkills: Skill[] = []
+  const unsubscribedSkills: Skill[] = []
+  for (const skill of ctx.config.skills) {
+    if (globalScope || isSkillSubscribedOnDevice(ctx.config, skill, ctx.scope)) {
+      subscribedSkills.push(skill)
+    } else {
+      unsubscribedSkills.push(skill)
+    }
+  }
+
+  const skillToRow = (skill: Skill, subscribed: boolean, group?: string): ItemListRow => ({
+    id: skill.id,
+    name: skill.name,
+    description: skill.description,
+    tags: buildSkillTags(ctx, skill, subscribed),
+    off: subscribed && itemMode(ctx, skill, `skill:${skill.id}`) === 'off',
+    unsubscribed: !globalScope && !subscribed,
+    ...(group !== undefined ? { group } : {}),
+  })
+
+  const skillRows: ItemListRow[] = globalScope
+    ? subscribedSkills.map(s => skillToRow(s, true))
+    : [
+        ...subscribedSkills.map(s => skillToRow(s, true, AGENT_UI.skills.groupSubscribed)),
+        ...unsubscribedSkills.map(s => skillToRow(s, false, AGENT_UI.skills.groupUnsubscribed)),
+      ]
+
+  const prependRows: ItemListRow[] = [sourcesRow, ...builtinRows]
+  const rows: ItemListRow[] = [...prependRows, ...skillRows]
+  const allSkills = [...subscribedSkills, ...unsubscribedSkills]
+
+  const rawSelection = ctx.selection.skill
+  const specialSelected =
+    rawSelection !== undefined && prependRows.some(row => row.id === rawSelection)
+      ? rawSelection
+      : undefined
+  const selectedId =
+    specialSelected ??
+    allSkills.find(item => item.id === rawSelection)?.id ??
+    allSkills[0]?.id ??
+    prependRows[0]?.id
+  const selectedSkill =
+    selectedId === undefined ? undefined : allSkills.find(item => item.id === selectedId)
+
+  const list = (
+    <ItemList
       title={AGENT_UI.skills.title}
       newLabel={AGENT_UI.skills.newSkill}
-      baseId="new-skill"
-      icon="flask"
-      emptyIcon="flask"
-      emptyTitle={AGENT_UI.skills.emptyTitle}
-      emptyBody={AGENT_UI.skills.emptyBody}
-      description={item => (item as Skill).description}
-      prependRows={[sourcesRow, ...builtinRows]}
-      renderSpecial={selectedId => {
-        if (selectedId === SKILL_SOURCES_SPECIAL_ID) {
-          return <SkillSourcesSection ctx={ctx} />
-        }
-        const skillId = selectedId.startsWith(SYSTEM_SKILL_PREFIX)
-          ? selectedId.slice(SYSTEM_SKILL_PREFIX.length)
-          : selectedId
-        const skill = SYSTEM_SKILLS.find(item => item.id === skillId)
-        if (skill === undefined) return null
-        const state = builtinSkillStateInScope(ctx.config, ctx.scope, skill.id)
-        const globalScope = isGlobalScope(ctx.scope)
-        const editable = ctx.canWrite && (globalScope || state.overrideMode === 'custom')
-        const briefPlugin = AGENT_PLUGINS.find(p => p.id === briefEngine) ?? AGENT_PLUGINS[0]!
-        return (
-          <>
+      rows={rows}
+      selectedId={selectedId}
+      disabled={!ctx.canWrite}
+      onSelect={id => ctx.onSelect('skill', id)}
+      onNew={() => {
+        const id = nextItemId(ctx.config, 'skill', 'new-skill')
+        ctx.patch(draft => withNewItem(draft, 'skill', ctx.scope, id))
+        ctx.onSelect('skill', id)
+        ctx.onToast(
+          globalScope ? '已新建，保存后同步到所有设备' : `已新建，只在 ${ctx.host} 上使用`,
+        )
+      }}
+    />
+  )
+
+  if (selectedSkill === undefined) {
+    if (selectedId === SKILL_SOURCES_SPECIAL_ID) {
+      return (
+        <>
+          {list}
+          <div className="ed-body">
+            <SkillSourcesSection ctx={ctx} />
+          </div>
+        </>
+      )
+    }
+    const builtinId = selectedId?.startsWith(SYSTEM_SKILL_PREFIX)
+      ? selectedId.slice(SYSTEM_SKILL_PREFIX.length)
+      : selectedId
+    const builtinSkill = SYSTEM_SKILLS.find(item => item.id === builtinId)
+    if (builtinSkill !== undefined) {
+      const state = builtinSkillStateInScope(ctx.config, ctx.scope, builtinSkill.id)
+      const editable = ctx.canWrite && (globalScope || state.overrideMode === 'custom')
+      const briefPlugin = AGENT_PLUGINS.find(p => p.id === briefEngine) ?? AGENT_PLUGINS[0]!
+      return (
+        <>
+          {list}
+          <div className="ed-body">
             <div className="plugin-head-row">
               <h2>
                 <Icon name="flask" />
-                {skill.name}
+                {builtinSkill.name}
                 <span className="ovtag sys">{AGENT_UI.skills.builtinTag}</span>
               </h2>
               <span className="grow" />
@@ -129,10 +271,10 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
                     ['off', '全局停用'],
                   ]}
                   disabled={!ctx.canWrite}
-                  label={`${skill.name} 全局开关`}
+                  label={`${builtinSkill.name} 全局开关`}
                   onChange={choice =>
                     ctx.patch(draft =>
-                      withBuiltinSkillToggle(draft, 'global', skill.id, {
+                      withBuiltinSkillToggle(draft, 'global', builtinSkill.id, {
                         enabled: choice === 'on',
                       }),
                     )
@@ -143,12 +285,14 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
 
             {!globalScope ? (
               <OverrideBar
-                title={skill.name}
+                title={builtinSkill.name}
                 host={ctx.host}
                 mode={state.overrideMode}
                 disabled={!ctx.canWrite}
                 onChange={next =>
-                  ctx.patch(draft => withBuiltinSkillDeviceMode(draft, ctx.scope, skill.id, next))
+                  ctx.patch(draft =>
+                    withBuiltinSkillDeviceMode(draft, ctx.scope, builtinSkill.id, next),
+                  )
                 }
               />
             ) : null}
@@ -192,10 +336,10 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
                         ['off', '停用'],
                       ]}
                       disabled={!editable || !state.enabled}
-                      label={`${skill.name} 在 ${plugin.label} 的开关`}
+                      label={`${builtinSkill.name} 在 ${plugin.label} 的开关`}
                       onChange={choice =>
                         ctx.patch(draft =>
-                          withBuiltinSkillToggle(draft, ctx.scope, skill.id, {
+                          withBuiltinSkillToggle(draft, ctx.scope, builtinSkill.id, {
                             engine: plugin.id,
                             engineEnabled: choice === 'on',
                           }),
@@ -224,25 +368,23 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
                 ))}
               </select>
             </div>
-            <pre className="preview-box">{renderSystemSkillBrief(skill, briefPlugin)}</pre>
+            <pre className="preview-box">
+              {renderSystemSkillBrief(builtinSkill, briefPlugin) ||
+                '（按需静默挂载：不注入常驻指令，仅通过 SKILL.md 按需触发）'}
+            </pre>
 
             <div className="sect">
               基本信息
               <span className="grow" />
             </div>
             <FieldRow label={AGENT_UI.skills.name}>
-              <input
-                className="inp mono"
-                aria-label={AGENT_UI.skills.name}
-                value={skill.name}
-                disabled
-              />
+              <input className="inp mono" aria-label={AGENT_UI.skills.name} value={builtinSkill.name} disabled />
             </FieldRow>
             <FieldRow label={AGENT_UI.skills.description}>
               <input
                 className="inp"
                 aria-label={AGENT_UI.skills.description}
-                value={skill.description}
+                value={builtinSkill.description}
                 disabled
               />
             </FieldRow>
@@ -252,40 +394,88 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
             </div>
             <MarkdownField
               label={AGENT_UI.skills.body}
-              value={skill.body}
+              value={builtinSkill.body}
               disabled
               placeholder=""
               defaultPreview
               onChange={() => undefined}
             />
-          </>
-        )
-      }}
-      render={(raw, key) => {
-        const item = raw as Skill
-        const override = overrideOf(ctx, key)
-        const editable = itemEditable(ctx, item, key)
-        const repoSource = item.source
-        const linkedRepoSource =
-          repoSource !== undefined
-            ? ctx.config.skillSources?.find(s => s.id === repoSource.sourceId)
-            : undefined
-        const repoManaged = repoSource !== undefined
-        const repoSourceMissing = repoSource !== undefined && linkedRepoSource === undefined
-        const contentEditable = editable && !repoManaged
-        const repoSourceName = linkedRepoSource?.name ?? repoSource?.sourceId ?? ''
-        const name = fieldValue(item, override, 'name')
-        const description = fieldValue(item, override, 'description')
-        const body = textValue(fieldValue(item, override, 'body'))
-        const files = fieldValue(item, override, 'files')
-        const error = nameError('skill', name, listFor(ctx.config, 'skill'), item.id, {
-          empty: AGENT_UI.skills.nameErrorEmpty,
-          format: AGENT_UI.skills.nameErrorFormat,
-          duplicate: AGENT_UI.skills.nameErrorDuplicate,
-        })
-        const attachmentsEditable =
-          contentEditable && (isGlobalScope(ctx.scope) || item.onlyDevice === ctx.scope)
-        return (
+          </div>
+        </>
+      )
+    }
+
+    return (
+      <>
+        {list}
+        <div className="pempty">
+          <Icon name="flask" />
+          <b>{AGENT_UI.skills.emptyTitle}</b>
+          <p className="small" style={{ margin: 0, maxWidth: 320 }}>
+            {AGENT_UI.skills.emptyBody}
+          </p>
+        </div>
+      </>
+    )
+  }
+
+  const item = selectedSkill
+  const key = `skill:${item.id}`
+  const override = overrideOf(ctx, key)
+  const mode = itemMode(ctx, item, key)
+  const subscribed = globalScope || isSkillSubscribedOnDevice(ctx.config, item, ctx.scope)
+  const editable = itemEditable(ctx, item, key)
+  const repoSource = item.source
+  const linkedRepoSource =
+    repoSource !== undefined
+      ? ctx.config.skillSources?.find(s => s.id === repoSource.sourceId)
+      : undefined
+  const repoManaged = repoSource !== undefined
+  const repoSourceMissing = repoSource !== undefined && linkedRepoSource === undefined
+  const contentEditable = editable && !repoManaged && subscribed
+  const repoSourceName = linkedRepoSource?.name ?? repoSource?.sourceId ?? ''
+  const name = fieldValue(item, override, 'name')
+  const description = fieldValue(item, override, 'description')
+  const body = textValue(fieldValue(item, override, 'body'))
+  const files = fieldValue(item, override, 'files')
+  const error = nameError('skill', name, listFor(ctx.config, 'skill'), item.id, {
+    empty: AGENT_UI.skills.nameErrorEmpty,
+    format: AGENT_UI.skills.nameErrorFormat,
+    duplicate: AGENT_UI.skills.nameErrorDuplicate,
+  })
+  const attachmentsEditable =
+    contentEditable && (globalScope || item.onlyDevice === ctx.scope)
+  const envDisabled = !ctx.canWrite || !subscribed || mode === 'off'
+
+  return (
+    <>
+      {list}
+      <div className="ed-body">
+        <h2>
+          <Icon name="flask" />
+          {item.name}
+        </h2>
+
+        {!subscribed ? (
+          <SkillUnsubscribedBanner ctx={ctx} skill={item} linkedRepoSource={linkedRepoSource} />
+        ) : !globalScope && item.onlyDevice === undefined ? (
+          <OverrideBar
+            title={item.name}
+            host={ctx.host}
+            mode={mode}
+            disabled={!ctx.canWrite}
+            onChange={next => ctx.patch(draft => withOverrideMode(draft, ctx.scope, key, next))}
+          />
+        ) : null}
+
+        {mode === 'off' && subscribed ? (
+          <div className="cc err">
+            <div className="h">
+              <Icon name="warn" />
+              {AGENT_UI.override.offSub(item.name, ctx.host)}
+            </div>
+          </div>
+        ) : (
           <>
             {repoManaged ? (
               <div className="ovbar sys-skill-note" role="note">
@@ -297,7 +487,18 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
                 </div>
               </div>
             ) : null}
-            {engineSection(ctx, 'skill', item)}
+
+            <SkillScopeSection
+              ctx={ctx}
+              skill={item}
+              linkedRepoSource={linkedRepoSource}
+              onGoToSources={() => ctx.onSelect('skill', SKILL_SOURCES_SPECIAL_ID)}
+            />
+
+            {engineSection(subscribed ? ctx : { ...ctx, canWrite: false }, 'skill', item)}
+
+            <SkillEnvSection ctx={ctx} skill={item} override={override} disabled={envDisabled} />
+
             <div className="sect">
               基本信息
               <span className="grow" />
@@ -416,10 +617,13 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
                 })
               }}
             />
+
+            <SkillOverriddenDevicesFooter ctx={ctx} skill={item} />
+
             {repoManaged && !repoSourceMissing ? null : deleteButton(ctx, 'skill', item)}
           </>
-        )
-      }}
-    />
+        )}
+      </div>
+    </>
   )
 }

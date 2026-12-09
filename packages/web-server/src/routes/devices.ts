@@ -2,19 +2,11 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import {
-  ENGINE_NAMES,
   FEATURE_HEADER,
   createProjectResponseSchema,
   createSessionRequestSchema,
   createSessionResponseSchema,
   deleteProjectResponseSchema,
-  deviceEngineLoginCancelResponseSchema,
-  deviceEngineLoginPollResponseSchema,
-  deviceEngineLoginStartRequestSchema,
-  deviceEngineLoginStartResponseSchema,
-  deviceEngineLoginSubmitRequestSchema,
-  deviceEngineLoginSubmitResponseSchema,
-  deviceEnginesProbeAuthResponseSchema,
   deviceListQuerySchema,
   deviceListResponseSchema,
   execRequestSchema,
@@ -31,15 +23,12 @@ import {
   projectDeviceSummaryWithoutEngineAuth,
   projectDeviceSummaryWithoutMesh,
   projectDeviceSummaryWithoutSystemEngines,
-  projectEngineStatusMapWithoutAuth,
-  projectEngineStatusMapWithoutSystemEngines,
   projectLegacyDeviceSummary,
   projectListResponseSchema,
   projectRequestSchema,
   projectSessionsWithoutSystemEngines,
   type AuthPrincipal,
   type DeviceSummary,
-  type EngineName,
 } from '@starhive/protocol'
 
 import {
@@ -50,8 +39,9 @@ import {
   readJsonBody,
   sendJson,
 } from '../http/helpers.js'
-import type { PeerRouter, WorkspaceRuntimeInfo } from '../types.js'
+import type { PeerRouter, WorkspaceRuntimeInfo, ZeroHubWebController } from '../types.js'
 import type { MeshUiHub } from '../ui/hub.js'
+import { handleDeviceEngineRoutes } from './engines.js'
 
 export interface DeviceRouteContext {
   req: IncomingMessage
@@ -59,14 +49,37 @@ export interface DeviceRouteContext {
   url: URL
   pathname: string
   method: string
+  principal: AuthPrincipal
   router: PeerRouter
   uiHub: MeshUiHub
-  principal?: AuthPrincipal
   workspaceInfo?: WorkspaceRuntimeInfo
+  requireWorkspaceWrite?: boolean
+  controller?: ZeroHubWebController
+}
+
+/** 按 REST 请求头特性协商投影 DeviceSummary，兼容旧版 Web 客户端。 */
+export function projectDeviceSummaryForRest(
+  req: IncomingMessage,
+  device: DeviceSummary,
+): DeviceSummary {
+  const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
+  if (!restFeatures.includes('engines.v1')) {
+    return projectLegacyDeviceSummary(device) as unknown as DeviceSummary
+  }
+  let projected = hasEnginesV2(restFeatures)
+    ? device
+    : projectDeviceSummaryWithoutSystemEngines(device)
+  if (!hasAgentConfigV3(restFeatures)) {
+    projected = projectDeviceSummaryWithoutEngineAuth(projected)
+  }
+  if (!hasMeshV1(restFeatures)) {
+    projected = projectDeviceSummaryWithoutMesh(projected)
+  }
+  return projected
 }
 
 function assertCanWriteDevice(ctx: DeviceRouteContext, actionLabel: string): void {
-  const isUntrustedPrincipal = ctx.principal?.role === 'untrusted'
+  const isUntrustedPrincipal = ctx.principal.role === 'untrusted'
   const cannotWriteWorkspace = ctx.workspaceInfo !== undefined && !ctx.workspaceInfo.canWrite
   if (isUntrustedPrincipal || cannotWriteWorkspace) {
     throw new WebHttpError(
@@ -98,14 +111,7 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
     if (parsedQuery.data.status !== undefined) {
       devices = devices.filter(d => d.status === parsedQuery.data.status)
     }
-    const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
-    if (!restFeatures.includes('engines.v1')) {
-      devices = devices.map(projectLegacyDeviceSummary) as unknown as DeviceSummary[]
-    } else {
-      if (!hasEnginesV2(restFeatures)) devices = devices.map(projectDeviceSummaryWithoutSystemEngines)
-      if (!hasAgentConfigV3(restFeatures)) devices = devices.map(projectDeviceSummaryWithoutEngineAuth)
-      if (!hasMeshV1(restFeatures)) devices = devices.map(projectDeviceSummaryWithoutMesh)
-    }
+    devices = devices.map(device => projectDeviceSummaryForRest(req, device))
     sendJson(req, res, 200, deviceListResponseSchema.parse({ devices }))
     return true
   }
@@ -211,7 +217,13 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
       return true
     }
     if (method === 'PUT') {
-      assertCanWriteDevice(ctx, '修改节点 Web 服务配置')
+      if (ctx.principal.role === 'untrusted' || ctx.workspaceInfo?.canWrite !== true) {
+        throw new WebHttpError(
+          403,
+          'UNAUTHORIZED',
+          '当前会话或节点不具备管理写权限，无权修改节点 Web 服务配置',
+        )
+      }
       const body = parsePayload(nodeWebConfigSetBodySchema, await readJsonBody(req))
       const resBody = await router.request(deviceId, 'node.webConfig.set', body)
       sendJson(req, res, 200, nodeWebConfigResponseSchema.parse(resBody))
@@ -220,107 +232,17 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
     throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
   }
 
-  return handleDeviceEngineRoutes(ctx)
-}
-
-async function handleDeviceEngineRoutes(ctx: DeviceRouteContext): Promise<boolean> {
-  const { req, res, pathname, method, router } = ctx
-
-  const engineProbeAuthMatch = /^\/api\/devices\/([^/]+)\/engines\/probe-auth$/.exec(pathname)
-  if (engineProbeAuthMatch !== null) {
-    if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-    assertCanWriteDevice(ctx, '探测引擎认证状态')
-    const deviceId = decodeURIComponent(engineProbeAuthMatch[1] as string)
-    const probed = await router.request(deviceId, 'engines.probeAuth', {})
-    const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
-    let engines = hasEnginesV2(restFeatures)
-      ? probed.engines
-      : projectEngineStatusMapWithoutSystemEngines(probed.engines)
-    if (!hasAgentConfigV3(restFeatures)) {
-      engines = projectEngineStatusMapWithoutAuth(engines)
-    }
-    sendJson(req, res, 200, deviceEnginesProbeAuthResponseSchema.parse({ engines }))
-    return true
-  }
-
-  const engineLoginStartMatch = /^\/api\/devices\/([^/]+)\/engines\/([^/]+)\/login\/start$/.exec(
+  return handleDeviceEngineRoutes({
+    req,
+    res,
     pathname,
-  )
-  if (engineLoginStartMatch !== null) {
-    if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-    assertCanWriteDevice(ctx, '启动引擎登录')
-    const deviceId = decodeURIComponent(engineLoginStartMatch[1] as string)
-    const engine = decodeURIComponent(engineLoginStartMatch[2] as string)
-    if (!(ENGINE_NAMES as readonly string[]).includes(engine)) {
-      throw new WebHttpError(404, 'NOT_FOUND', `unknown engine ${engine}`)
-    }
-    const body = parsePayload(deviceEngineLoginStartRequestSchema, (await readJsonBody(req)) ?? {})
-    const resBody = await router.request(deviceId, 'engines.loginStart', {
-      engine: engine as EngineName,
-      ...(body.method !== undefined ? { method: body.method } : {}),
-    })
-    sendJson(req, res, 200, deviceEngineLoginStartResponseSchema.parse(resBody))
-    return true
-  }
-
-  const engineLoginSubmitMatch = /^\/api\/devices\/([^/]+)\/engines\/login\/([^/]+)\/submit$/.exec(
-    pathname,
-  )
-  if (engineLoginSubmitMatch !== null) {
-    if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-    assertCanWriteDevice(ctx, '提交引擎登录凭证')
-    const deviceId = decodeURIComponent(engineLoginSubmitMatch[1] as string)
-    const sessionId = decodeURIComponent(engineLoginSubmitMatch[2] as string)
-    const body = parsePayload(deviceEngineLoginSubmitRequestSchema, (await readJsonBody(req)) ?? {})
-    const resBody = await router.request(deviceId, 'engines.loginSubmit', {
-      sessionId,
-      input: body.input,
-    })
-    sendJson(req, res, 200, deviceEngineLoginSubmitResponseSchema.parse(resBody))
-    return true
-  }
-
-  const engineLoginCancelMatch = /^\/api\/devices\/([^/]+)\/engines\/login\/([^/]+)\/cancel$/.exec(
-    pathname,
-  )
-  if (engineLoginCancelMatch !== null) {
-    if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-    assertCanWriteDevice(ctx, '取消引擎登录')
-    const deviceId = decodeURIComponent(engineLoginCancelMatch[1] as string)
-    const sessionId = decodeURIComponent(engineLoginCancelMatch[2] as string)
-    await router.request(deviceId, 'engines.loginCancel', { sessionId })
-    sendJson(req, res, 200, deviceEngineLoginCancelResponseSchema.parse({ ok: true }))
-    return true
-  }
-
-  const engineLoginPollMatch = /^\/api\/devices\/([^/]+)\/engines\/login\/([^/]+)$/.exec(pathname)
-  if (engineLoginPollMatch !== null) {
-    if (method !== 'GET') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-    assertCanWriteDevice(ctx, '查看引擎登录状态')
-    const deviceId = decodeURIComponent(engineLoginPollMatch[1] as string)
-    const sessionId = decodeURIComponent(engineLoginPollMatch[2] as string)
-    const polled = await router.request(deviceId, 'engines.loginPoll', { sessionId })
-    const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
-    let engines = polled.engines
-    if (engines !== undefined) {
-      if (!hasEnginesV2(restFeatures)) {
-        engines = projectEngineStatusMapWithoutSystemEngines(engines)
-      }
-      if (!hasAgentConfigV3(restFeatures)) {
-        engines = projectEngineStatusMapWithoutAuth(engines)
-      }
-    }
-    sendJson(
-      req,
-      res,
-      200,
-      deviceEngineLoginPollResponseSchema.parse({
-        session: polled.session,
-        ...(engines !== undefined ? { engines } : {}),
-      }),
-    )
-    return true
-  }
-
-  return false
+    method,
+    principal: ctx.principal,
+    router,
+    ...(ctx.workspaceInfo !== undefined ? { workspaceInfo: ctx.workspaceInfo } : {}),
+    ...(ctx.requireWorkspaceWrite !== undefined
+      ? { requireWorkspaceWrite: ctx.requireWorkspaceWrite }
+      : {}),
+    ...(ctx.controller !== undefined ? { controller: ctx.controller } : {}),
+  })
 }

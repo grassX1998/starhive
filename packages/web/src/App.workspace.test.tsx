@@ -20,8 +20,6 @@ describe('项目布局持久化', () => {
     await waitForMain()
     await subscribe(first.sockets, [DEVICE])
 
-    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    await within(sidebar).findByText('starhive', { selector: '.lbl' })
     fireEvent.click(await screen.findByRole('button', { name: '收起对话列' }))
 
     const key = projectKey('d-1', PROJECT_A)
@@ -83,10 +81,12 @@ describe('项目布局持久化', () => {
       }
     })
 
-    // 初始位于项目本身时直接展示 Project Host Agent；点击侧栏「旧会话」切入该会话。
-    expect(screen.getByTestId('project-host-agent-view')).toBeInTheDocument()
-    expect(screen.queryByTestId('open-host-agent-btn')).toBeNull()
+    // 初始位于项目本身时展示新建任务草稿与前往本机 Host 入口；切到任务 Tab 点击「旧会话」切入该会话。
+    expect(screen.queryByTestId('project-host-agent-view')).toBeNull()
+    expect(screen.getByTestId('chat-column-open-device-host')).toBeInTheDocument()
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+    fireEvent.click(within(sidebar).getByRole('tab', { name: /任务/ }))
+    fireEvent.click(within(sidebar).getByRole('button', { name: '含会话' }))
     fireEvent.click(within(sidebar).getByText('旧会话'))
     await waitFor(() =>
       expect(
@@ -96,8 +96,15 @@ describe('项目布局持久化', () => {
       ).toBe(true),
     )
 
-    // 点击侧栏 starhive 项目右侧「+」直接进入新建草稿页（不弹出下拉菜单），切换为 Session 并发送创建。
-    fireEvent.click(within(sidebar).getByRole('button', { name: '在 starhive 中新建对话' }))
+    // 切回 Host Tab 点击设备进入设备总控，再点 starhive 项目卡片的「+ 任务」直接进入新建草稿页，切换为 Session 并发送创建。
+    fireEvent.click(within(sidebar).getByRole('tab', { name: /^Host/ }))
+    fireEvent.click(within(sidebar).getByTestId('host-queue-item-d-1'))
+    const overview = await screen.findByTestId('host-canvas-overview')
+    fireEvent.click(
+      within(within(overview).getByTestId('host-project-card-starhive')).getByRole('button', {
+        name: '+ 任务',
+      }),
+    )
     expect(screen.queryByRole('menu')).toBeNull()
     expect(screen.getByText('新建并行任务（延迟创建）')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('radio', { name: /Session · 主目录/ }))
@@ -128,14 +135,8 @@ describe('项目布局持久化', () => {
     const stored = JSON.parse(window.localStorage.getItem(workspaceStorageKey(key)) ?? '{}')
     expect(stored.activeChatId).toBe(newChatId)
 
-    // 点击侧栏项目行回到 Project Host Agent；再次点「+」进入草稿后点击项目行也可退出回到 Project Host Agent。
-    fireEvent.click(within(sidebar).getByRole('treeitem', { name: /^starhive/ }))
-    await waitFor(() => expect(screen.getByTestId('project-host-agent-view')).toBeInTheDocument())
-    fireEvent.click(within(sidebar).getByRole('button', { name: '在 starhive 中新建对话' }))
-    expect(screen.getByText('新建并行任务（延迟创建）')).toBeInTheDocument()
-    fireEvent.click(within(sidebar).getByRole('treeitem', { name: /^starhive/ }))
-    await waitFor(() => expect(screen.getByTestId('project-host-agent-view')).toBeInTheDocument())
-    fireEvent.click(within(sidebar).getByRole('treeitem', { name: /^alpha/ }))
+    // 点击侧栏 Host 设备卡片可随时切回单机 Device Host Agent 工作区。
+    fireEvent.click(within(sidebar).getByTestId('host-queue-item-d-1'))
     await waitFor(() => expect(screen.getByTestId('device-host-agent-view')).toBeInTheDocument())
   })
 })

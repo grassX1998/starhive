@@ -160,4 +160,76 @@ describe('runModelConnectivityTest', () => {
     expect(result.ok).toBe(true)
     expect(proxiedUrls).toEqual(['http://10.0.0.40:3425/v1/responses'])
   })
+
+  it('支持带查询串 URL、防大响应 OOM、脱敏环境变量代理密码且识别非法代理协议', async () => {
+    let seenUrl = ''
+    const baseUrl = await startServer(req => {
+      seenUrl = req.url
+      return { status: 500, body: 'X'.repeat(512 * 1024) }
+    })
+
+    const cfg: EffectiveAgentConfig = {
+      deviceId: 'dev-1',
+      rev: 1,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      model: {
+        name: 'Local',
+        baseUrl: `${baseUrl}/v1/messages?api-version=2025`,
+        keySecret: { secretId: 'k1' },
+        defaultModels: { claude: 'claude-sonnet' },
+      },
+      providers: [
+        {
+          id: 'p1',
+          name: 'Local',
+          baseUrl: `${baseUrl}/v1/messages?api-version=2025`,
+          protocols: ['anthropic-messages'],
+          keySecret: { secretId: 'k1' },
+        },
+      ],
+      engineAuth: {
+        claude: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-sonnet' },
+        codex: { mode: 'subscription' },
+        opencode: { mode: 'subscription' },
+      },
+      instructions: { text: '' },
+      skills: [],
+      mcp: [],
+      agents: [],
+      engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+    }
+
+    const res = await runModelConnectivityTest({
+      config: cfg,
+      secrets: new Map([['k1', 'sk-test']]),
+      now: () => Date.now(),
+      timeoutMs: 5000,
+    })
+    expect(res.ok).toBe(false)
+    expect(seenUrl).toBe('/v1/messages?api-version=2025')
+    expect((res.message ?? '').length).toBeLessThan(1000)
+
+    const envLeakRes = await runModelConnectivityTest({
+      config: {
+        ...cfg,
+        providers: [
+          {
+            id: 'p1',
+            name: 'Public',
+            baseUrl: 'https://api.example.com',
+            protocols: ['anthropic-messages'],
+            proxyMode: 'proxy',
+            keySecret: { secretId: 'k1' },
+          },
+        ],
+      },
+      secrets: new Map([['k1', 'sk-test']]),
+      env: { HTTPS_PROXY: 'ftp://proxyUser:EnvSecret999@proxy.invalid:21' },
+      now: () => Date.now(),
+      timeoutMs: 2000,
+    })
+    expect(envLeakRes.ok).toBe(false)
+    expect(envLeakRes.message).not.toContain('EnvSecret999')
+    expect(envLeakRes.message).not.toContain('proxyUser')
+  })
 })

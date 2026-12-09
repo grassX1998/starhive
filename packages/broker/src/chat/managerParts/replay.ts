@@ -37,7 +37,7 @@ export async function listSummarySignature(root: string, meta: ChatMeta): Promis
   const sn =
     snapshotInfo === null ? '-' : `${snapshotInfo.size}:${Math.trunc(snapshotInfo.mtimeMs)}`
   const rm = remoteInfo === null ? '-' : `${remoteInfo.size}:${Math.trunc(remoteInfo.mtimeMs)}`
-  return `${meta.updatedAt}|${meta.title ?? ''}|${meta.baseSeq}|${meta.mode}|${meta.closedAt ?? ''}|${meta.archived === true ? 1 : 0}|${meta.worktree?.branch ?? ''}|${meta.worktree?.cleanedAt ?? ''}|${ev}|${sn}|${rm}`
+  return `${meta.updatedAt}|${meta.title ?? ''}|${meta.baseSeq}|${meta.mode}|${meta.closedAt ?? ''}|${meta.archived === true ? 1 : 0}|${meta.worktree?.branch ?? ''}|${meta.worktree?.cleanedAt ?? ''}|${meta.workspace?.mode ?? ''}|${meta.workspace?.mergedLocallyAt ?? ''}|${meta.workspace?.cleanedAt ?? ''}|${ev}|${sn}|${rm}`
 }
 
 export function buildSummaryFromCached(
@@ -70,6 +70,7 @@ export function buildSummaryFromCached(
   if (meta.kind !== undefined) summary.kind = meta.kind
   if (meta.projectPath !== undefined) summary.projectPath = meta.projectPath
   if (meta.worktree !== undefined) summary.worktree = meta.worktree
+  if (meta.workspace !== undefined) summary.workspace = meta.workspace
   if (meta.archiveReason !== undefined) summary.archiveReason = meta.archiveReason
   if (meta.parentTask !== undefined) summary.parentTask = meta.parentTask
   if (meta.subtasks !== undefined && meta.subtasks.length > 0) summary.subtasks = meta.subtasks
@@ -139,10 +140,12 @@ export async function collectSnapshot(
         ...(meta.archived !== undefined ? { archived: meta.archived } : {}),
         ...(meta.archiveReason !== undefined ? { archiveReason: meta.archiveReason } : {}),
         ...(meta.worktree !== undefined ? { worktree: meta.worktree } : {}),
+        ...(meta.workspace !== undefined ? { workspace: meta.workspace } : {}),
         ...(meta.parentTask !== undefined ? { parentTask: meta.parentTask } : {}),
         ...(meta.subtasks !== undefined && meta.subtasks.length > 0
           ? { subtasks: meta.subtasks }
           : {}),
+        ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
       }
       if (Object.keys(brokerSummaryPatch).length > 0) {
         normalized.summary = { ...normalized.summary, ...brokerSummaryPatch }
@@ -302,6 +305,7 @@ export function createChatRuntime(chatId: string): ChatRuntime {
     hostVersion: undefined,
     recycling: null,
     recycleAttempted: false,
+    configRecyclePending: false,
   }
 }
 

@@ -242,8 +242,34 @@ export function deviceStatusText(
   return `离线 · ${relativeTime(device.lastSeenAt, now)}`
 }
 
-export function apiErrorText(status: number, code: string | undefined): string {
-  if (status === 401 || code === 'UNAUTHORIZED') return '登录已过期，请重新输入访问令牌。'
+const INTERNAL_API_ERROR_RE =
+  /^(?:request failed:|network request failed|unexpected .+ response|invalid JSON in )/i
+
+function sanitizeErrorDetail(detail: string | undefined): string | undefined {
+  if (detail === undefined) return undefined
+  const firstLine = detail.split(/\r?\n/, 1)[0]?.replace(/\s+/g, ' ').trim() ?? ''
+  if (firstLine === '' || INTERNAL_API_ERROR_RE.test(firstLine)) return undefined
+  return firstLine.length > 160 ? `${firstLine.slice(0, 159)}…` : firstLine
+}
+
+function containsCjk(text: string): boolean {
+  return /[\u4e00-\u9fff]/.test(text)
+}
+
+export function apiErrorText(
+  status: number,
+  code: string | undefined,
+  detail?: string,
+): string {
+  const safeDetail = sanitizeErrorDetail(detail)
+  if (status === 401) return '登录已过期，请重新输入访问令牌。'
+  if (status === 403 || code === 'FORBIDDEN') {
+    if (safeDetail !== undefined) {
+      return containsCjk(safeDetail) ? safeDetail : `请求被拒绝：${safeDetail}`
+    }
+    return '当前没有权限执行此操作。'
+  }
+  if (code === 'UNAUTHORIZED') return '登录已过期，请重新输入访问令牌。'
   if (code === 'BROKER_DISCONNECTED') return '设备离线，恢复后再试。'
   if (code === 'BROKER_UPDATING') return '设备正在更新，稍后再试。'
   if (code === 'SERVICE_UNAVAILABLE' || status === 503) return 'starhive 正在更新，稍后再试。'
@@ -252,7 +278,18 @@ export function apiErrorText(status: number, code: string | undefined): string {
   if (code === 'TIMEOUT') return '操作超时，请稍后再试。'
   if (code === 'PROTOCOL_UNSUPPORTED') return 'starhive 版本不兼容，请更新后再试。'
   if (code === 'UNSUPPORTED_BY_DEVICE') return '这台设备需要更新，更新后再试。'
+  if (status === 413) return '提交的内容过大，请精简后重试。'
+  if (status === 429) return '请求过于频繁，请稍后再试。'
+  if (status === 400 || code === 'BAD_REQUEST') {
+    if (safeDetail !== undefined) {
+      return containsCjk(safeDetail) ? safeDetail : `请求参数有误：${safeDetail}`
+    }
+    return '请求参数有误，请检查后重试。'
+  }
   if (status >= 500) return 'starhive 服务暂时不可用，稍后再试。'
+  if (safeDetail !== undefined) {
+    return containsCjk(safeDetail) ? safeDetail : `操作没有成功：${safeDetail}`
+  }
   return '操作没有成功，请稍后再试。'
 }
 
@@ -268,6 +305,85 @@ export function updateTone(status: UpdateStatus): UpdateTone {
   if (status === 'rolled_back' || status === 'failed') return 'warn'
   if (status === 'halted') return 'err'
   return 'idle'
+}
+
+const STRICT_SEMVER_RE =
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/i
+
+function parseSemverCore(ver: string): [number, number, number] | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(ver.trim())
+  if (m === null) return null
+  return [Number(m[1]), Number(m[2]), Number(m[3])]
+}
+
+/** 严格 SemVer 2.0.0 大小比较：仅当 `candidate` 严格大于 `current` 且两者均合法时返回 `true`。 */
+export function isNewerSemver(candidate: string | undefined, current: string | undefined): boolean {
+  if (candidate === undefined || current === undefined) return false
+  const ma = STRICT_SEMVER_RE.exec(candidate.trim())
+  const mb = STRICT_SEMVER_RE.exec(current.trim())
+  if (ma === null || mb === null) return false
+  for (let i = 1; i <= 3; i += 1) {
+    const diff = Number(ma[i]) - Number(mb[i])
+    if (diff !== 0) return diff > 0
+  }
+  const preA = ma[4] ? ma[4].split('.') : []
+  const preB = mb[4] ? mb[4].split('.') : []
+  if (preA.length === 0 && preB.length === 0) return false
+  if (preA.length === 0) return true
+  if (preB.length === 0) return false
+  const len = Math.max(preA.length, preB.length)
+  for (let i = 0; i < len; i += 1) {
+    const ai = preA[i]
+    const bi = preB[i]
+    if (ai === undefined) return false
+    if (bi === undefined) return true
+    if (ai === bi) continue
+    const an = /^\d+$/.test(ai) ? Number(ai) : null
+    const bn = /^\d+$/.test(bi) ? Number(bi) : null
+    if (an !== null && bn !== null) return an > bn
+    if (an !== null) return false
+    if (bn !== null) return true
+    return ai > bi
+  }
+  return false
+}
+
+function isVersionAtLeast(current: string, target: string): boolean {
+  if (current === target) return true
+  const a = parseSemverCore(current)
+  const b = parseSemverCore(target)
+  if (a === null || b === null) return current >= target
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i]! !== b[i]!) return a[i]! > b[i]!
+  }
+  return true
+}
+
+/**
+ * 判断一条更新记录是否已因设备当前运行版本而过期：
+ * - 失败/回滚/中断/未知告警：设备版本已不再停留在 `update.from`（例如已升级到目标或更高版本）时视为过期；
+ * - 进行中记录：设备版本已离开 `update.from` 且达到/超过 `update.to` 时视为已完成。
+ */
+export function isUpdateStaleForDevice(
+  update: UpdateRecord | undefined,
+  deviceVersion: string | undefined,
+): boolean {
+  if (update === undefined || deviceVersion === undefined || deviceVersion.trim() === '') {
+    return false
+  }
+  const current = deviceVersion.trim()
+  if (
+    update.status === 'failed' ||
+    update.status === 'rolled_back' ||
+    update.status === 'halted' ||
+    update.status === 'unknown'
+  ) {
+    return current !== update.from
+  }
+  if (update.status === 'pending' || update.status === 'running') {
+    return current !== update.from && isVersionAtLeast(current, update.to)
+  }
+  return false
 }
 
 /** 设备行/提示条的更新文案；hostname 缺省时用「设备」。 */

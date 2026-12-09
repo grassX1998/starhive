@@ -14,12 +14,14 @@ import { safeName, uniqueSafeNames } from '../shared/naming.js'
 import { createClaudeAdapter } from '../chat/adapters/claude.js'
 import {
   collectMcpSecretEnv,
+  collectSkillEnv,
   ensureHostSymlink,
   isRecord,
   mergeBuiltinMcpServers,
   readJsonObject,
   removeSymlinkIfPresent,
   resolveEngineProvider,
+  resolveProviderBaseUrl,
   secretEnvName,
 } from './shared/helpers.js'
 import {
@@ -122,7 +124,7 @@ function buildClaudeEnv(
   const model = resolved.defaultModel
   if (resolved.mode === 'provider' && resolved.provider !== undefined) {
     const key = secrets(resolved.provider.keySecret.secretId)
-    env.ANTHROPIC_BASE_URL = resolved.provider.baseUrl
+    env.ANTHROPIC_BASE_URL = resolveProviderBaseUrl(resolved.provider, 'claude')
     if (key !== undefined) env.ANTHROPIC_AUTH_TOKEN = key
     if (model !== undefined) env.ANTHROPIC_MODEL = model
   }
@@ -131,6 +133,7 @@ function buildClaudeEnv(
     secrets,
     env,
   )
+  collectSkillEnv(config.skills, 'claude', secrets, env)
   return { env, ...(model !== undefined ? { model } : {}) }
 }
 

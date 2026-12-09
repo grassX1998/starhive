@@ -2,7 +2,6 @@ import type { X509Certificate } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import type { Duplex } from 'node:stream'
-import type { TLSSocket } from 'node:tls'
 
 import {
   BROKER_FEATURES,
@@ -14,7 +13,6 @@ import {
   negotiateFeatures,
   parseBrokerFrame,
   parseFeatureHeader,
-  protocolError,
   type BrokerEvtBody,
   type BrokerEvtOp,
   type BrokerFeature,
@@ -23,23 +21,24 @@ import {
   type ProtocolError,
   type WorkspacePairStatusResponse,
   type WorkspacePairSubmitResponse,
-  type WorkspaceRole,
   type WorkspaceSyncMessage,
 } from '@starhive/protocol'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 
 import { silentLogger, type Logger } from '../log.js'
 import { toProtocolError } from '../rpc/router.js'
-import { extractDeviceIdFromCert, type DeviceTlsMaterial } from '../shared/tlsMaterial.js'
+import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import { rawToBuffer } from '../shared/wsFrame.js'
 import { PairingHttpError } from '../workspace/pairing.js'
-import type { EffectiveRole } from '../workspace/store.js'
+import { REVOKE_PROOF_HEADER, type PeerCertClassification } from '../workspace/tls.js'
+import {
+  classifyPeerFromSocket,
+  headerValue,
+  readBoundedJson,
+  rejectUpgrade,
+  safeParsePathname,
+} from './peerServerHttp.js'
 import type { DeviceRuntime, PeerSession } from './peerSession.js'
-
-export interface VerifiedPeerIdentity {
-  deviceId: string
-  role?: WorkspaceRole
-}
 
 /** `:8445` PeerServer 侧受限配对处理器（仅豁免 `/peer/pair/*` 的客户端证书检查）。 */
 export interface PeerPairingHandler {
@@ -59,10 +58,10 @@ export interface PeerServerOptions {
   isRevoked: (deviceId: string) => boolean
   getSummary: () => DeviceSummary
   supportedFeatures?: () => readonly BrokerFeature[]
-  /** Zero-Hub 模式：基于 Workspace NS1 公钥核验自签名对端证书，返回已认证 deviceId（及可选 role）。 */
-  verifyPeerCert?: (cert: X509Certificate) => string | VerifiedPeerIdentity | undefined
-  /** Zero-Hub 模式：实时解析已认证 Peer 的当前有效角色（用于 PeerSession RBAC 门控）。 */
-  resolvePeerRole?: (deviceId: string) => EffectiveRole | undefined
+  /** Zero-Hub 模式：基于 Workspace NS1 公钥核验自签名对端证书，返回已认证 deviceId。 */
+  verifyPeerCert?: (cert: X509Certificate) => string | undefined
+  /** Zero-Hub 模式：细粒度分类证书（区分已吊销附签名证明、未同步新成员 503 重试、非法证书）。 */
+  classifyPeerCert?: (cert: X509Certificate) => PeerCertClassification
   /** Zero-Hub 模式：新 Peer 建连后回调（用于立即触发 sync.hello 握手）。 */
   onPeerConnected?: (peerDeviceId: string) => void
   /** Zero-Hub 模式：收到对端 `workspace.sync` 帧时回调。 */
@@ -89,101 +88,6 @@ const WS_PER_MESSAGE_DEFLATE = {
   serverNoContextTakeover: true,
 } as const
 
-function rejectUpgrade(socket: Duplex, status: number, message: string): void {
-  socket.write(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\n\r\n`)
-  socket.destroy()
-}
-
-function headerValue(req: IncomingMessage, name: string): string | undefined {
-  const raw = req.headers[name]
-  if (raw === undefined) return undefined
-  return Array.isArray(raw) ? raw.join(',') : raw
-}
-
-function safeParsePathname(rawUrl: string | undefined): string | undefined {
-  try {
-    return new URL(rawUrl ?? '/', 'https://localhost').pathname
-  } catch {
-    return undefined
-  }
-}
-
-function readBoundedJson(req: IncomingMessage, maxBytes: number): Promise<unknown> {
-  const declared = Number(req.headers['content-length'])
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    req.resume()
-    return Promise.reject(new PairingHttpError(413, 'BAD_REQUEST', 'pairing request body too large'))
-  }
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = []
-    let size = 0
-    let settled = false
-    const finish = (fn: () => void): void => {
-      if (settled) return
-      settled = true
-      fn()
-    }
-    req.on('data', (chunk: Buffer) => {
-      if (settled) return
-      size += chunk.byteLength
-      if (size > maxBytes) {
-        chunks.length = 0
-        req.destroy()
-        finish(() =>
-          reject(new PairingHttpError(413, 'BAD_REQUEST', 'pairing request body too large')),
-        )
-        return
-      }
-      chunks.push(chunk)
-    })
-    req.on('end', () => {
-      const text = Buffer.concat(chunks).toString('utf8').trim()
-      if (text.length === 0) {
-        finish(() => resolve({}))
-        return
-      }
-      try {
-        const parsed = JSON.parse(text) as unknown
-        finish(() => resolve(parsed))
-      } catch {
-        finish(() => reject(new PairingHttpError(400, 'BAD_REQUEST', 'invalid JSON body')))
-      }
-    })
-    req.on('aborted', () => {
-      finish(() => reject(new PairingHttpError(400, 'BAD_REQUEST', 'request aborted')))
-    })
-    req.on('close', () => {
-      if (!req.complete) {
-        finish(() => reject(new PairingHttpError(400, 'BAD_REQUEST', 'request closed early')))
-      }
-    })
-    req.on('error', err =>
-      finish(() => reject(new PairingHttpError(400, 'BAD_REQUEST', err.message))),
-    )
-  })
-}
-
-function peerIdentityFromSocket(
-  req: IncomingMessage,
-  verifyPeerCert: ((cert: X509Certificate) => string | VerifiedPeerIdentity | undefined) | undefined,
-  allowLegacyCa: boolean,
-): VerifiedPeerIdentity | undefined {
-  const tlsSocket = req.socket as TLSSocket
-  if (typeof tlsSocket.getPeerX509Certificate !== 'function') return undefined
-  const peerCert = tlsSocket.getPeerX509Certificate()
-  if (peerCert === undefined) return undefined
-  if (verifyPeerCert !== undefined) {
-    const verified = verifyPeerCert(peerCert)
-    if (verified !== undefined) {
-      return typeof verified === 'string' ? { deviceId: verified } : verified
-    }
-    // 仅在显式配置了独立私有 CA 时允许双模兜底；纯 Zero-Hub 严禁信任系统默认根 CA。
-    if (!allowLegacyCa || !tlsSocket.authorized) return undefined
-  }
-  const deviceId = extractDeviceIdFromCert(peerCert)
-  return deviceId !== undefined ? { deviceId } : undefined
-}
-
 /**
  * 设备侧 mTLS Peer 直连服务端（默认监听 `:8445`）：
  * - 强制双向 TLS（`requestCert: true`），支持 Zero-Hub NS1 公钥直验与传统私有 CA 证书双模认证；
@@ -196,10 +100,8 @@ export class PeerServer {
   private readonly isRevoked: (deviceId: string) => boolean
   private readonly getSummary: () => DeviceSummary
   private readonly supportedFeatures: () => readonly BrokerFeature[]
-  private readonly verifyPeerCert?: (
-    cert: X509Certificate,
-  ) => string | VerifiedPeerIdentity | undefined
-  private readonly resolvePeerRole?: (deviceId: string) => EffectiveRole | undefined
+  private readonly verifyPeerCert?: (cert: X509Certificate) => string | undefined
+  private readonly classifyPeerCert?: (cert: X509Certificate) => PeerCertClassification
   private readonly onPeerConnected?: (peerDeviceId: string) => void
   private readonly onWorkspaceSync?: (peerDeviceId: string, message: WorkspaceSyncMessage) => void
   private readonly pairingHandler?: PeerPairingHandler
@@ -217,7 +119,7 @@ export class PeerServer {
     this.getSummary = options.getSummary
     this.supportedFeatures = options.supportedFeatures ?? (() => BROKER_FEATURES)
     this.verifyPeerCert = options.verifyPeerCert
-    this.resolvePeerRole = options.resolvePeerRole
+    this.classifyPeerCert = options.classifyPeerCert
     this.onPeerConnected = options.onPeerConnected
     this.onWorkspaceSync = options.onWorkspaceSync
     this.pairingHandler = options.pairingHandler
@@ -308,6 +210,15 @@ export class PeerServer {
     return [...ids]
   }
 
+  /** 返回指定入站 Peer 当前连接协商出的特性集合（用于跨版本 workspace.sync 兼容判断）。 */
+  getPeerFeatures(peerDeviceId: string): ReadonlySet<BrokerFeature> | undefined {
+    for (const conn of this.activeConns) {
+      if (conn.peerDeviceId !== peerDeviceId || conn.ws.readyState !== WebSocket.OPEN) continue
+      if (conn.session.negotiated.length > 0) return new Set(conn.session.negotiated)
+    }
+    return undefined
+  }
+
   /** 通过入站 Peer 连接发送一条 Zero-Hub `workspace.sync` 帧。 */
   sendWorkspaceSync(peerDeviceId: string, message: WorkspaceSyncMessage): boolean {
     for (const conn of this.activeConns) {
@@ -377,9 +288,13 @@ export class PeerServer {
         {
           key: this.tls.keyPem,
           cert: this.tls.certPem,
-          ...(this.verifyPeerCert === undefined ? { ca: this.tls.caPem } : this.tls.caPem !== this.tls.certPem ? { ca: this.tls.caPem } : {}),
+          ...(this.verifyPeerCert === undefined && this.classifyPeerCert === undefined
+            ? { ca: this.tls.caPem }
+            : this.tls.caPem !== this.tls.certPem
+              ? { ca: this.tls.caPem }
+              : {}),
           requestCert: true,
-          rejectUnauthorized: this.verifyPeerCert === undefined,
+          rejectUnauthorized: this.verifyPeerCert === undefined && this.classifyPeerCert === undefined,
           minVersion: 'TLSv1.2',
           honorCipherOrder: true,
         },
@@ -427,11 +342,30 @@ export class PeerServer {
       return
     }
     const allowLegacyCa = this.tls.caPem !== this.tls.certPem
-    const peerDeviceId = peerIdentityFromSocket(req, this.verifyPeerCert, allowLegacyCa)?.deviceId
-    if (peerDeviceId === undefined || this.isRevoked(peerDeviceId)) {
-      res.statusCode = 403
+    const auth = classifyPeerFromSocket(
+      req,
+      this.classifyPeerCert,
+      this.verifyPeerCert,
+      this.isRevoked,
+      allowLegacyCa,
+    )
+    if (auth.status !== 'ok') {
+      res.statusCode = auth.status === 'unknown_member' ? 503 : 403
+      if (auth.status === 'revoked' && auth.proofHeader !== undefined) {
+        res.setHeader(REVOKE_PROOF_HEADER, auth.proofHeader)
+      }
       res.setHeader('content-type', 'application/json; charset=utf-8')
-      res.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'peer certificate rejected' } }))
+      res.end(
+        JSON.stringify({
+          error: {
+            code: auth.status === 'unknown_member' ? 'SERVICE_UNAVAILABLE' : 'UNAUTHORIZED',
+            message:
+              auth.status === 'unknown_member'
+                ? 'peer membership not yet synced; retry later'
+                : 'peer certificate rejected',
+          },
+        }),
+      )
       return
     }
     if (req.method === 'GET' && pathname === '/peer/info') {
@@ -525,16 +459,35 @@ export class PeerServer {
       return
     }
     const allowLegacyCa = this.tls.caPem !== this.tls.certPem
-    const peerIdentity = peerIdentityFromSocket(req, this.verifyPeerCert, allowLegacyCa)
-    if (peerIdentity === undefined || this.isRevoked(peerIdentity.deviceId)) {
-      this.logger.warn(`rejected /ws/peer upgrade from ${peerIdentity?.deviceId ?? 'unknown cert'}`)
-      rejectUpgrade(socket, 403, 'Forbidden')
+    const auth = classifyPeerFromSocket(
+      req,
+      this.classifyPeerCert,
+      this.verifyPeerCert,
+      this.isRevoked,
+      allowLegacyCa,
+    )
+    if (auth.status !== 'ok') {
+      const label = auth.status === 'invalid' ? 'unknown cert' : `${auth.deviceId} (${auth.status})`
+      this.logger.warn(`rejected /ws/peer upgrade from ${label}`)
+      if (auth.status === 'unknown_member') {
+        rejectUpgrade(socket, 503, 'Service Unavailable')
+      } else {
+        rejectUpgrade(
+          socket,
+          403,
+          'Forbidden',
+          auth.status === 'revoked' && auth.proofHeader !== undefined
+            ? { [REVOKE_PROOF_HEADER]: auth.proofHeader }
+            : undefined,
+        )
+      }
       return
     }
+    const peerDeviceId = auth.deviceId
     const requested = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
     const negotiated = negotiateFeatures(requested, this.supportedFeatures()) as BrokerFeature[]
     this.wss.handleUpgrade(req, socket, head, ws => {
-      this.attachPeerSocket(ws, peerIdentity.deviceId, negotiated, peerIdentity.role)
+      this.attachPeerSocket(ws, peerDeviceId, negotiated)
     })
   }
 
@@ -542,15 +495,10 @@ export class PeerServer {
     ws: WebSocket,
     peerDeviceId: string,
     negotiated: readonly BrokerFeature[],
-    initialRole?: WorkspaceRole,
   ): void {
     const session = this.runtime.createSession({
       peerDeviceId,
       negotiated,
-      resolveCallerRole: () =>
-        this.resolvePeerRole?.(peerDeviceId) ??
-        this.runtime.deps.workspace?.getRoleOf(peerDeviceId) ??
-        initialRole,
       sink: {
         sendEvent: <Op extends BrokerEvtOp>(op: Op, body: BrokerEvtBody<Op>): boolean => {
           if (ws.readyState !== WebSocket.OPEN) return false
@@ -603,6 +551,9 @@ export class PeerServer {
       const text = rawToBuffer(data).toString('utf8')
       const parsed = parseBrokerFrame(text)
       if (!parsed.ok) {
+        this.logger.warn(
+          `closing peer ${peerDeviceId} (1002 BAD_REQUEST): ${parsed.error.message}`,
+        )
         ws.close(1002, 'BAD_REQUEST')
         return
       }

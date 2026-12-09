@@ -160,4 +160,82 @@ describe('DesktopClientUpdateCard & StatusBar desktop update indicator', () => {
     fireEvent.click(barBtn)
     expect(onInstall).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    { label: '降级版本不提示', desktopVersion: '0.56.0', gatewayVersion: '0.56.0', target: '0.55.0', expectVisible: false },
+    { label: '同版本不提示', desktopVersion: '0.56.0', gatewayVersion: '0.56.0', target: '0.56.0', expectVisible: false },
+    { label: '预发布降级不提示', desktopVersion: '0.56.0', gatewayVersion: '0.56.0', target: '0.56.0-rc.1', expectVisible: false },
+    { label: '非法版本号不提示', desktopVersion: '0.56.0', gatewayVersion: '0.56.0', target: 'invalid', expectVisible: false },
+    { label: '更高版本正常提示', desktopVersion: '0.56.0', gatewayVersion: '0.56.0', target: '0.57.0', expectVisible: true },
+    { label: '客户端版本低于服务端时仍按客户端版本升级并注明来源', desktopVersion: '0.54.0', gatewayVersion: '0.56.0', target: '0.55.0', expectVisible: true },
+  ])('StatusBar semver guard: $label', ({ desktopVersion, gatewayVersion, target, expectVisible }) => {
+    render(
+      <StatusBar
+        connection="open"
+        gatewayUpdating={false}
+        gatewayVersion={gatewayVersion}
+        gatewayUpdateAvailable={undefined}
+        deviceId={undefined}
+        projectPath={undefined}
+        devices={[]}
+        desktopVersion={desktopVersion}
+        desktopUpdate={{ status: 'downloaded', version: target, progress: 100, mode: 'hot' }}
+        onInstallDesktopUpdate={vi.fn()}
+        onOpenUpdates={vi.fn()}
+      />,
+    )
+    const btn = screen.queryByTestId('desktop-update-restart-btn')
+    if (expectVisible) {
+      expect(btn).not.toBeNull()
+      expect(btn?.textContent).toContain(`热更新客户端 v${target}`)
+      expect(btn?.getAttribute('title')).toContain(`当前客户端 v${desktopVersion} → v${target}`)
+    } else {
+      expect(btn).toBeNull()
+    }
+  })
+
+  it('DesktopClientUpdateCard suppresses downgrade and same-version hot update events', async () => {
+    let listener: ((state: DesktopUpdateState) => void) | null = null
+    window.__STARHIVE_DESKTOP__ = {
+      platform: 'darwin',
+      arch: 'arm64',
+      getBackendInfo: async () => ({
+        platform: 'darwin',
+        arch: 'arm64',
+        version: '0.56.0',
+        isPackaged: true,
+        wsBaseUrl: 'ws://127.0.0.1:9999',
+        mode: 'attached',
+        localBrokerAvailable: true,
+      }),
+      openExternal: async () => true,
+      probeLocalBroker: async () => ({ available: true, brokerRoot: '/tmp/b' }),
+      attachLocalBroker: async () => ({ ok: true }),
+      restartHost: async () => ({ ok: true }),
+      getUpdateState: async () => ({ status: 'downloaded', version: '0.55.0', progress: 100, mode: 'hot' }),
+      checkForUpdates: async () => ({ status: 'downloaded', version: '0.55.0', progress: 100, mode: 'hot' }),
+      installUpdate: vi.fn().mockResolvedValue(undefined),
+      onUpdateState: cb => {
+        listener = cb
+        return () => {
+          listener = null
+        }
+      },
+    }
+
+    render(<DesktopClientUpdateCard />)
+    expect(await screen.findByText(/桌面客户端 · v0\.56\.0/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /立即热更新/ })).toBeNull()
+    expect(screen.getByRole('button', { name: '检查更新' })).toBeTruthy()
+
+    act(() => {
+      listener?.({ status: 'downloaded', version: '0.56.0', progress: 100, mode: 'hot' })
+    })
+    expect(screen.queryByRole('button', { name: /立即热更新/ })).toBeNull()
+
+    act(() => {
+      listener?.({ status: 'downloaded', version: '0.57.0', progress: 100, mode: 'hot' })
+    })
+    expect(screen.getByRole('button', { name: /立即热更新 v0\.57\.0/ })).toBeTruthy()
+  })
 })

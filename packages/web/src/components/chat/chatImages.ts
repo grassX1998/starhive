@@ -150,10 +150,23 @@ export async function prepareChatImage(
 }
 
 // ---------------------------------------------------------------------------
-// 预览缓存：刚粘贴的图片直接复用本地 object URL；历史消息按需经 fs.read 拉取。
+// 预览缓存（有界 LRU + Blob URL 自动回收）：刚粘贴的图片直接复用本地 object URL；历史消息按需经 fs.read 拉取。
 // ---------------------------------------------------------------------------
 
-const previews = new Map<string, Promise<string>>()
+export const MAX_CHAT_IMAGE_PREVIEW_CACHE = 128
+
+interface PreviewCacheEntry {
+  promise: Promise<string>
+  url?: string
+}
+
+const previews = new Map<string, PreviewCacheEntry>()
+const previewEvictionListeners = new Set<(url: string) => void>()
+
+export function onChatImagePreviewEvicted(listener: (url: string) => void): () => void {
+  previewEvictionListeners.add(listener)
+  return () => previewEvictionListeners.delete(listener)
+}
 
 function previewKey(deviceId: string, path: string): string {
   return `${deviceId}\n${path}`
@@ -164,11 +177,38 @@ function createObjectUrl(blob: Blob): string | null {
   return URL.createObjectURL(blob)
 }
 
-export function rememberChatImagePreview(deviceId: string, path: string, url: string): void {
-  previews.set(previewKey(deviceId, path), Promise.resolve(url))
+function revokeObjectUrl(url: string | undefined): void {
+  if (url === undefined || !url.startsWith('blob:')) return
+  if (typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(url)
+  }
+  for (const listener of previewEvictionListeners) {
+    listener(url)
+  }
 }
 
-/** 读取设备上的图片并生成 object URL；同一路径只拉一次，失败后允许重试。 */
+function touchPreviewLru(key: string, entry: PreviewCacheEntry): void {
+  previews.delete(key)
+  previews.set(key, entry)
+  while (previews.size > MAX_CHAT_IMAGE_PREVIEW_CACHE) {
+    const oldestKey = previews.keys().next().value
+    if (oldestKey === undefined) break
+    const oldest = previews.get(oldestKey)
+    previews.delete(oldestKey)
+    if (oldest?.url !== undefined) revokeObjectUrl(oldest.url)
+  }
+}
+
+export function rememberChatImagePreview(deviceId: string, path: string, url: string): void {
+  const key = previewKey(deviceId, path)
+  const existing = previews.get(key)
+  if (existing?.url !== undefined && existing.url !== url) {
+    revokeObjectUrl(existing.url)
+  }
+  touchPreviewLru(key, { promise: Promise.resolve(url), url })
+}
+
+/** 读取设备上的图片并生成 object URL；同一路径命中 LRU 缓存，淘汰时自动 revokeObjectURL，失败后允许重试。 */
 export function loadChatImagePreview(
   connection: UiConnection,
   deviceId: string,
@@ -178,23 +218,39 @@ export function loadChatImagePreview(
 ): Promise<string> {
   const key = previewKey(deviceId, path)
   const cached = previews.get(key)
-  if (cached !== undefined) return cached
+  if (cached !== undefined) {
+    touchPreviewLru(key, cached)
+    return cached.promise
+  }
+  const entry: PreviewCacheEntry = {
+    promise: Promise.resolve(''),
+  }
   const loading = connection
     .readFileBytes(deviceId, path, maxBytes)
     .then(bytes => {
       const url = createObjectUrl(new Blob([bytes as BlobPart], { type: mimeType }))
       if (url === null) throw new Error('object URL unsupported')
+      if (previews.get(key) === entry) {
+        entry.url = url
+      } else {
+        // 加载期间已被淘汰或重置，直接回收避免孤儿 Blob URL 泄漏。
+        revokeObjectUrl(url)
+      }
       return url
     })
-  previews.set(key, loading)
+  entry.promise = loading
+  touchPreviewLru(key, entry)
   loading.catch(() => {
-    if (previews.get(key) === loading) previews.delete(key)
+    if (previews.get(key) === entry) previews.delete(key)
   })
   return loading
 }
 
-/** 测试用：清空预览缓存。 */
+/** 测试用：清空预览缓存并回收已创建的 Blob URL。 */
 export function resetChatImagePreviews(): void {
+  for (const entry of previews.values()) {
+    if (entry.url !== undefined) revokeObjectUrl(entry.url)
+  }
   previews.clear()
 }
 
@@ -237,12 +293,16 @@ export function useChatImages(options: {
   optionsRef.current = options
   const countRef = useRef(0)
   countRef.current = images.length
+  const ownedPreviewUrlsRef = useRef(new Set<string>())
   const mounted = useRef(true)
 
   useEffect(() => {
     mounted.current = true
+    const owned = ownedPreviewUrlsRef.current
     return () => {
       mounted.current = false
+      for (const url of owned) revokeObjectUrl(url)
+      owned.clear()
     }
   }, [])
 
@@ -294,6 +354,7 @@ export function useChatImages(options: {
       const entries = accepted.map(file => {
         imageCounter += 1
         const previewUrl = createObjectUrl(file)
+        if (previewUrl !== null) ownedPreviewUrlsRef.current.add(previewUrl)
         const entry: PendingChatImage = {
           id: `img-${imageCounter}`,
           name: file.name !== '' ? file.name : CHAT_UI.pastedImage,
@@ -309,10 +370,21 @@ export function useChatImages(options: {
   )
 
   const remove = useCallback((id: string) => {
-    setImages(current => current.filter(image => image.id !== id))
+    setImages(current => {
+      const target = current.find(image => image.id === id)
+      if (target?.previewUrl !== undefined) {
+        ownedPreviewUrlsRef.current.delete(target.previewUrl)
+        revokeObjectUrl(target.previewUrl)
+      }
+      return current.filter(image => image.id !== id)
+    })
   }, [])
 
-  const clear = useCallback(() => setImages([]), [])
+  const clear = useCallback(() => {
+    for (const url of ownedPreviewUrlsRef.current) revokeObjectUrl(url)
+    ownedPreviewUrlsRef.current.clear()
+    setImages([])
+  }, [])
 
   return {
     images,

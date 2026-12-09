@@ -3,14 +3,27 @@ import { describe, expect, it } from 'vitest'
 import {
   AGENT_PLUGINS,
   BROKER_FEATURES,
+  DEFAULT_AGY_BASE_MODEL,
+  DEFAULT_AGY_EFFORT,
+  DEFAULT_AGY_MODEL,
+  DEFAULT_AGY_MODEL_LABEL,
   ENGINE_NAMES,
   MANAGED_AGENT_PLUGINS,
+  STARHIVE_AGENT_CRON_CONFIG_SKILL,
+  STARHIVE_AGENT_CRON_CONFIG_SKILL_ID,
+  STARHIVE_NODE_GOVERNANCE_SKILL,
+  STARHIVE_NODE_GOVERNANCE_SKILL_ID,
   STARHIVE_PLAN_SKILL,
+  STARHIVE_PROMPT_SLIMMING_SKILL,
+  STARHIVE_PROMPT_SLIMMING_SKILL_ID,
+  STARHIVE_TAILNET_OPS_SKILL,
+  STARHIVE_TAILNET_OPS_SKILL_ID,
   STARHIVE_TASK_DELIVERY_SKILL,
   SYSTEM_AGENT_PLUGINS,
   SYSTEM_SKILLS,
   agentConfigSchema,
   getAgentPlugin,
+  getSystemSkill,
   hasAgentConfigV4,
   isBuiltinSkillEnabledInEffective,
   isEngineAutoUpdateEnabled,
@@ -104,6 +117,10 @@ describe('agentPlugins registry', () => {
     expect(getAgentPlugin('agy').capabilities.subagents.supported).toBe(true)
     expect(getAgentPlugin('claude').capabilities.subagents.supportsToolRestriction).toBe(true)
     expect(getAgentPlugin('codex').capabilities.subagents.supportsToolRestriction).toBe(false)
+    expect(DEFAULT_AGY_BASE_MODEL).toBe('gemini-4-neon')
+    expect(DEFAULT_AGY_EFFORT).toBe('medium')
+    expect(DEFAULT_AGY_MODEL).toBe('gemini-4-neon-medium')
+    expect(DEFAULT_AGY_MODEL_LABEL).toBe('Gemini 4 Neon (Medium)')
   })
 
   it('delegates compat checks to each plugin descriptor', () => {
@@ -141,8 +158,39 @@ describe('systemSkills pluginized rendering', () => {
     expect(claudeDelivery).toContain('原生问题卡')
     expect(agyDelivery).toContain('`ask_question`')
 
+    expect(getSystemSkill(STARHIVE_PROMPT_SLIMMING_SKILL_ID)).toBe(STARHIVE_PROMPT_SLIMMING_SKILL)
+    const onDemandSkills = [
+      STARHIVE_PROMPT_SLIMMING_SKILL,
+      STARHIVE_TAILNET_OPS_SKILL,
+      STARHIVE_NODE_GOVERNANCE_SKILL,
+      STARHIVE_AGENT_CRON_CONFIG_SKILL,
+    ]
+    for (const skill of onDemandSkills) {
+      expect(getSystemSkill(skill.id)).toBe(skill)
+      expect(skill.body.trim().split('\n').length).toBeLessThanOrEqual(120)
+      for (const engine of ENGINE_NAMES) {
+        expect(renderSystemSkillBrief(skill, engine)).toBe('')
+      }
+    }
+    const inlinePlugin = {
+      ...getAgentPlugin('claude'),
+      builtinSkillAdapter: {
+        ...getAgentPlugin('claude').builtinSkillAdapter,
+        referenceSkillFile: false,
+      },
+    }
+    expect(renderSystemSkillBrief(STARHIVE_PROMPT_SLIMMING_SKILL, inlinePlugin)).toBe('')
+
     const fp = systemSkillsFingerprintData()
     expect(fp).toHaveLength(SYSTEM_SKILLS.length)
+    for (const id of [
+      STARHIVE_PROMPT_SLIMMING_SKILL_ID,
+      STARHIVE_TAILNET_OPS_SKILL_ID,
+      STARHIVE_NODE_GOVERNANCE_SKILL_ID,
+      STARHIVE_AGENT_CRON_CONFIG_SKILL_ID,
+    ]) {
+      expect(fp.some(item => item.id === id)).toBe(true)
+    }
     expect(Object.keys(fp[0]!.briefs).sort()).toEqual([...ENGINE_NAMES].sort())
   })
 })
