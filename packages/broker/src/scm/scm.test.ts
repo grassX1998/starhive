@@ -14,12 +14,14 @@ import {
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { composeAgyInstructions } from '../chat/adapters/agy/helpers.js'
 import { writeChatMeta } from '../chat/log.js'
 import { createChatManager } from '../chat/manager.js'
 import type { ChatManagerSink } from '../chat/managerParts/types.js'
 import { createGitManager } from '../git/runner.js'
 import { silentLogger } from '../log.js'
 import { dispatchBrokerRequest, BrokerRequestError, type BrokerDispatchContext } from '../rpc/router.js'
+import { createTaskRuntimePatchResolver } from '../rpc/taskRuntimePatch.js'
 import { createGitHubAdapter } from './github.js'
 import { createGitLabAdapter } from './gitlab.js'
 import { withGitAuth } from '../git/gitAuth.js'
@@ -982,5 +984,96 @@ describe('broker scm.v1 模块', () => {
         body: { title: 'feat: refined PR title', body: '## Summary\n- updated via manager' },
       },
     ])
+  })
+
+  it('auto-restores ciMonitorEnabled when a local-only project adds a GitHub remote, and distinguishes unbound remote in task runtime env', async () => {
+    const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-scm-local2gh-'))
+    const repoDir = join(brokerRoot, 'repo')
+    cleanupDirs.push(brokerRoot)
+    await mkdir(repoDir, { recursive: true })
+    await gitCmd(repoDir, ['init', '-b', 'main'])
+    await gitCmd(repoDir, ['config', 'user.email', 'test@example.com'])
+    await gitCmd(repoDir, ['config', 'user.name', 'Test'])
+    await writeFile(join(repoDir, 'README.md'), '# hello\n', 'utf8')
+    await gitCmd(repoDir, ['add', 'README.md'])
+    await gitCmd(repoDir, ['commit', '-m', 'init'])
+
+    const git = createGitManager({ home: brokerRoot })
+    const scm = createScmManager({ brokerRoot, getGit: () => git })
+    const resolvePatch = createTaskRuntimePatchResolver({ scm, taskBridge: null })
+
+    // 1) 纯本地阶段曾保存过项目配置（模拟旧前端落盘 ciMonitorEnabled: false）
+    await scm.projectPut(repoDir, {
+      remoteName: 'origin',
+      setupCommand: 'echo ok',
+      ciMonitorEnabled: false,
+    })
+
+    const taskMeta = {
+      chatId: 'task-l2g',
+      engine: 'agy' as const,
+      cwd: repoDir,
+      mode: 'agent' as const,
+      kind: 'task' as const,
+      projectPath: repoDir,
+      worktree: { path: repoDir, branch: 'task/demo', baseBranch: 'main', managed: true },
+      workspace: { mode: 'worktree' as const, rootPath: repoDir, vcsKind: 'git-local' as const },
+      createdAt: '2026-12-09T00:00:00.000Z',
+      updatedAt: '2026-12-09T00:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    }
+
+    const localPatch = await resolvePatch(taskMeta)
+    expect(localPatch?.env).toMatchObject({
+      STARHIVE_TASK_VCS: 'git-local',
+      STARHIVE_TASK_DELIVERY_MODE: 'local-merge',
+      STARHIVE_TASK_SCM_BOUND: '0',
+      STARHIVE_TASK_DELIVERY_PROMPT: '0',
+    })
+
+    // 2) 运行期添加 GitHub remote（尚未绑定 SCM 账号）
+    await gitCmd(repoDir, ['remote', 'add', 'origin', 'https://github.com/org/demo.git'])
+    const projAfterRemote = await scm.projectGet(repoDir)
+    expect(projAfterRemote.vcsKind).toBe('git-remote')
+    expect(projAfterRemote.config.ciMonitorEnabled).toBe(true)
+
+    const unboundPatch = await resolvePatch(taskMeta)
+    expect(unboundPatch?.env).toMatchObject({
+      STARHIVE_TASK_VCS: 'git-remote',
+      STARHIVE_TASK_DELIVERY_MODE: 'pr',
+      STARHIVE_TASK_SCM_BOUND: '0',
+      STARHIVE_TASK_DELIVERY_PROMPT: '0',
+    })
+    const unboundPrompt = composeAgyInstructions(undefined, undefined, unboundPatch?.env)
+    expect(unboundPrompt).toContain('尚未在 Starhive 绑定对应 SCM 账号')
+    expect(unboundPrompt).not.toContain('纯本地 Git Worktree 会话')
+
+    // 3) 绑定 GitHub 账号后自动切换为完整 PR 交付确认模式
+    await scm.accountPut({
+      provider: 'github',
+      name: 'GH',
+      host: 'github.com',
+      token: 'ghp_demo_token',
+      proxyMode: 'direct',
+    })
+    const boundPatch = await resolvePatch(taskMeta)
+    expect(boundPatch?.env).toMatchObject({
+      STARHIVE_TASK_VCS: 'git-remote',
+      STARHIVE_TASK_DELIVERY_MODE: 'pr',
+      STARHIVE_TASK_SCM_BOUND: '1',
+      STARHIVE_TASK_DELIVERY_PROMPT: '1',
+    })
+
+    // 4) 若用户在已有 remote 后显式关闭 ciMonitorEnabled，则尊重用户设置不再自动翻回 true
+    await scm.projectPut(repoDir, {
+      remoteName: 'origin',
+      setupCommand: 'echo ok',
+      ciMonitorEnabled: false,
+    })
+    const explicitDisabled = await scm.projectGet(repoDir)
+    expect(explicitDisabled.config.ciMonitorEnabled).toBe(false)
   })
 })

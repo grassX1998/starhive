@@ -15,6 +15,7 @@ import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
+import type { ScmManager } from '../scm/manager.js'
 import { silentLogger, type Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import { KeyedLock } from '../shared/keyedLock.js'
@@ -55,14 +56,14 @@ export interface HostAgentManagerOptions {
   hostname?: string
   getChat: () => ChatManager | null
   getGit?: () => GitManager | undefined
+  getScm?: () => ScmManager | null
+  onTriggerTaskMonitorRepo?: (repoRoot: string) => void
   listManagedProjects: () => string[]
   localProjects?: LocalProjectsStore | null
   getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
   onAgentConfigChanged?: (rev: number) => void
   listLlmModels: () => HostAgentModelOption[]
-  resolveLlmRoute: (
-    selection?: HostAgentModelSelection,
-  ) => { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
+  resolveLlmRoute: (selection?: HostAgentModelSelection) => { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
   isLlmConfigPendingSync?: () => boolean
   publishEvent: (body: BrokerEvtBody<'hostAgent.event'>) => boolean
   getCronBridge?: () => HostCronBridge | null
@@ -125,17 +126,15 @@ export class HostAgentManager {
     }
     let remoteRef: HostRemoteCoordinator | null = null
     this.taskBridge = new HostTaskBridge({
-      brokerRoot: options.brokerRoot,
-      getChat: options.getChat,
+      brokerRoot: options.brokerRoot, getChat: options.getChat,
       ...(options.getGit ? { getGit: options.getGit } : {}),
-      listManagedProjects: options.listManagedProjects,
-      proposals: this.proposals,
-      confirmations: this.confirmations,
+      ...(options.getScm ? { getScm: options.getScm } : {}),
+      ...(options.onTriggerTaskMonitorRepo ? { onTriggerTaskMonitorRepo: options.onTriggerTaskMonitorRepo } : {}),
+      listManagedProjects: options.listManagedProjects, proposals: this.proposals, confirmations: this.confirmations,
       countEnabledCrons: scope => options.getCronBridge?.()?.countEnabled(scope) ?? 0,
       ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}),
       getExtraActiveChatIds: () => remoteRef?.trackedRemoteChatIds() ?? new Set<string>(),
-      checkArchiveOwnership: (meta, origin) =>
-        remoteRef?.ownerGuard.checkArchiveOwnership(meta, origin) ?? { allowed: true },
+      checkArchiveOwnership: (meta, origin) => remoteRef?.ownerGuard.checkArchiveOwnership(meta, origin) ?? { allowed: true },
       now: this.now,
     })
     this.remote = createRemoteCoordinatorForManager({

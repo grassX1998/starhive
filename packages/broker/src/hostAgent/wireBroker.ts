@@ -16,6 +16,7 @@ import { CronScheduler } from '../cron/scheduler.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import type { ScmManager } from '../scm/manager.js'
 import { scheduleDeviceWorkspaceWarmup } from './deviceWorkspace.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from './manager.js'
 import { normalizeProjectPath } from './store.js'
@@ -27,6 +28,8 @@ export interface CreateBrokerHostAgentInput {
   hostname?: string
   getChat: () => ChatManager | null
   git: GitManager
+  getScm?: () => ScmManager | null
+  onTriggerTaskMonitorRepo?: (repoRoot: string) => void
   agentConfig: AgentConfigManager | null
   localProjects?: LocalProjectsStore | null
   getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
@@ -59,6 +62,10 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
     getChat: input.getChat,
     getGit: () => input.git,
+    ...(input.getScm !== undefined ? { getScm: input.getScm } : {}),
+    ...(input.onTriggerTaskMonitorRepo !== undefined
+      ? { onTriggerTaskMonitorRepo: input.onTriggerTaskMonitorRepo }
+      : {}),
     listManagedProjects: listManaged,
     localProjects: input.localProjects ?? null,
     ...(input.getWorkspaceAgentConfig !== undefined
