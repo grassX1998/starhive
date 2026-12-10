@@ -25,6 +25,7 @@ import type { HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
+import { notifyTriggersFromRemoteStatus } from '../hostAgent/triggerWiring.js'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceBotRegistryService } from './registry.js'
@@ -283,12 +284,40 @@ export class BotManager {
     }
     const target = await this.resolveLocalEventTarget(body.chatId)
     target?.onChatEvent(body)
+    const deviceHost = this.deps.getDeviceHostAgent?.() ?? null
+    if (deviceHost !== null && target !== deviceHost) {
+      const mapped =
+        evType === 'error'
+          ? ('error' as const)
+          : evType === 'question_req' || evType === 'approval_req'
+            ? ('decision_needed' as const)
+            : evType === 'turn_state' &&
+                (body.event.state === 'idle' || body.event.state === 'interrupted')
+              ? ('completed' as const)
+              : null
+      if (mapped !== null) {
+        void deviceHost.triggers
+          .onTaskSignal({ chatId: body.chatId, event: mapped })
+          .catch(() => undefined)
+      }
+    }
   }
 
   /** 路由本地 Task PR/CI/Delivery 远端状态变化到发起方 Bot（或兜底设备级 Host Agent）。 */
   async onTaskRemoteStatus(chatId: string, status: TaskRemoteStatus): Promise<void> {
     const target = await this.resolveLocalEventTarget(chatId)
     target?.onTaskRemoteStatus(chatId, status)
+    const deviceHost = this.deps.getDeviceHostAgent?.() ?? null
+    if (deviceHost !== null && target !== deviceHost) {
+      notifyTriggersFromRemoteStatus(deviceHost.triggers, chatId, status)
+      if (status.delivery?.phase === 'paused') {
+        void deviceHost.triggers
+          .onTaskSignal({ chatId, event: 'delivery_paused' })
+          .catch(() => undefined)
+      } else if (status.pr?.state === 'open' && status.ci?.state === 'failed') {
+        void deviceHost.triggers.onTaskSignal({ chatId, event: 'ci_failed' }).catch(() => undefined)
+      }
+    }
   }
 
   /** 执行发往指定托管 Bot 的控制面 RPC（复刻并隔离 HostAgentManager 全套能力）。 */

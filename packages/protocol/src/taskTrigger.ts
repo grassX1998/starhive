@@ -24,6 +24,23 @@ export const MIN_TASK_TRIGGER_DELAY_SECONDS = 5
 export const DEFAULT_TASK_TRIGGER_GRACE_SECONDS = 1800
 export const DEFAULT_TASK_TRIGGER_EXPIRES_HOURS = 168
 
+export const MAX_SELF_WAKEUPS_PENDING_PER_TASK = 2
+export const MAX_SELF_WAKEUPS_TOTAL_PER_TASK = 6
+export const MIN_SELF_WAKEUP_DELAY_SECONDS = 30
+export const MAX_SELF_WAKEUP_DELAY_SECONDS = 86_400
+export const MIN_NODE_VERSION_TIMEOUT_SECONDS = 60
+export const DEFAULT_NODE_VERSION_TIMEOUT_SECONDS = 900
+export const MAX_SUBTASK_ALERT_REARMS = 5
+
+export const TASK_TRIGGER_CATEGORIES = [
+  'host',
+  'subtask_terminal',
+  'subtask_alert',
+  'self_wakeup',
+] as const
+export const taskTriggerCategorySchema = z.enum(TASK_TRIGGER_CATEGORIES)
+export type TaskTriggerCategory = z.infer<typeof taskTriggerCategorySchema>
+
 export const TASK_TRIGGER_EVENTS = [
   'completed',
   'pr_merged',
@@ -102,6 +119,15 @@ export const taskTriggerSourceSnapshotSchema = z
       })
       .strict()
       .optional(),
+    delivery: z
+      .object({
+        phase: nonEmptyStringSchema.max(32),
+        pausedReason: z.string().max(400).optional(),
+        conflictRounds: z.number().int().min(0).optional(),
+        ciFixRounds: z.number().int().min(0).optional(),
+      })
+      .strict()
+      .optional(),
     lastAssistantText: z.string().max(2000).optional(),
     changedFiles: z.array(nonEmptyStringSchema.max(512)).max(30).optional(),
   })
@@ -144,6 +170,14 @@ export const taskTriggerConditionSchema = z.discriminatedUnion('kind', [
       afterDelaySeconds: z.number().int().min(0).max(86_400).optional(),
       baselines: z.record(z.string(), taskTriggerBaselineSchema).optional(),
       satisfied: z.record(z.string(), taskTriggerBarrierHitSchema).default({}),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('node_version'),
+      nodeId: nonEmptyStringSchema.max(128).optional(),
+      baselineVersion: nonEmptyStringSchema.max(64),
+      expectedMinVersion: nonEmptyStringSchema.max(64).optional(),
     })
     .strict(),
 ])
@@ -216,10 +250,13 @@ export const taskTriggerRecordSchema = z
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
     expiresAt: timestampSchema.optional(),
-    onExpire: z.enum(['silent', 'wake_bot']).default('wake_bot'),
+    onExpire: z.enum(['silent', 'wake_bot', 'send_to_task']).default('wake_bot'),
     delayedUntil: timestampSchema.optional(),
     delayedSnapshots: z.array(taskTriggerSourceSnapshotSchema).optional(),
     idempotencyKey: nonEmptyStringSchema.max(128).optional(),
+    ownerChatId: nonEmptyStringSchema.max(128).optional(),
+    category: taskTriggerCategorySchema.optional(),
+    subtaskLinkId: nonEmptyStringSchema.max(128).optional(),
     chainId: nonEmptyStringSchema.max(128),
     chainDepth: z.number().int().min(0).max(MAX_TASK_TRIGGER_CHAIN_DEPTH).default(0),
     createdOrigin: z.enum(['user', 'event']).default('user'),
@@ -247,6 +284,8 @@ export const taskTriggerRunRecordSchema = z
     ]),
     summary: z.string().max(1000),
     affectedChatId: nonEmptyStringSchema.max(128).optional(),
+    ownerChatId: nonEmptyStringSchema.max(128).optional(),
+    category: taskTriggerCategorySchema.optional(),
     error: z.string().max(1000).optional(),
     chainId: nonEmptyStringSchema.max(128),
     chainDepth: z.number().int().min(0).max(MAX_TASK_TRIGGER_CHAIN_DEPTH),

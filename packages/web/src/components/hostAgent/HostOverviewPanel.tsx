@@ -31,7 +31,6 @@ import styles from './HostWorkspace.module.css'
 export type HostCanvasTabId =
   | 'overview'
   | 'memory'
-  | 'file'
   | `proposal:${string}`
   | `task:${string}`
 

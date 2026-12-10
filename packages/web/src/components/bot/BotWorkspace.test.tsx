@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -562,5 +562,243 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       })
     })
     await waitFor(() => expect(messagesEl).toHaveTextContent('集群全部节点运行正常。'))
+  })
+
+  it('BotWorkspace 点击子任务与文档入口均走居中模态弹窗，支持交互操作与叠层 Esc 分层关闭', async () => {
+    const rootDevice = makeDevice({ deviceId: 'root-node', hostname: 'root-box', status: 'online' })
+    const proxyBot = makeScenarioBot({
+      id: 'bot:scn_proxy',
+      name: 'Proxy Ops',
+      hostDeviceId: 'root-node',
+      scope: { mode: 'scoped', deviceIds: ['root-node'] },
+    })
+    const proj: Project = { deviceId: 'root-node', path: '/srv/caddy', addedAt: '2026-12-09T00:00:00Z' }
+
+    const summary: HostAgentSummary = {
+      hostId: 'bot:scn_proxy',
+      scope: { kind: 'device' },
+      title: 'Proxy Ops',
+      turnState: 'idle',
+      modelSelection: {},
+      activeTasksCount: 1,
+      pendingDecisionsCount: 1,
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+      compression: {
+        estimatedTokens: 200,
+        softBudgetTokens: 14000,
+        hardBudgetTokens: 24000,
+        compressedSpans: 0,
+        prunedToolResults: 0,
+        archiveDigestCount: 0,
+        memoryBytes: 0,
+      },
+      lastSeq: 1,
+      updatedAt: '2026-12-10T05:00:00.000Z',
+    }
+    const board = {
+      generatedAt: '2026-12-10T05:00:00.000Z',
+      scope: { kind: 'device' as const },
+      activeTasks: [
+        {
+          chatId: 't-cert',
+          title: '检查 TLS 证书续签',
+          engine: 'codex' as const,
+          projectPath: '/srv/caddy',
+          deviceId: 'root-node',
+          turnState: 'running' as const,
+          blockedKind: 'approval' as const,
+          blockedSummary: 'bash: caddy reload',
+          prNumber: 42,
+          prState: 'open' as const,
+          ciState: 'passed' as const,
+          updatedAt: '2026-12-10T05:00:00.000Z',
+          orchestrator: {
+            deviceId: 'root-node',
+            hostId: 'bot:scn_proxy',
+            botId: 'bot:scn_proxy',
+            botName: 'Proxy Ops',
+            boundAt: '2026-12-10T04:50:00.000Z',
+          },
+        },
+      ],
+      pendingDecisions: [
+        {
+          kind: 'approval' as const,
+          chatId: 't-cert',
+          projectPath: '/srv/caddy',
+          deviceId: 'root-node',
+          taskTitle: '检查 TLS 证书续签',
+          requestId: 'req-cert-1',
+          summary: 'bash: caddy reload',
+          tool: 'bash',
+          command: 'caddy reload',
+          choices: ['once', 'session', 'reject'] as const,
+          createdAt: '2026-12-10T05:00:00.000Z',
+        },
+      ],
+      pendingTaskConfirmations: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+
+    const sendChat = vi.fn(async () => undefined)
+    const interruptChat = vi.fn(async () => undefined)
+    const approveChat = vi.fn(async () => undefined)
+    const onOpenProjectChat = vi.fn()
+    const onOpenProject = vi.fn()
+
+    const listeners = new Set<(ev: ConnectionEvent) => void>()
+    const emit = (ev: ConnectionEvent): void => {
+      for (const fn of [...listeners]) fn(ev)
+    }
+
+    const connection = {
+      bot: {
+        listSummaries: vi.fn(async () => ({ summaries: { 'bot:scn_proxy': summary }, offlineBotIds: [] })),
+        get: vi.fn(async () => ({ summary, board, memory: '', projectMemories: {}, models: [] })),
+        configure: vi.fn(async () => ({ summary })),
+        subscribe: vi.fn(async () => ({
+          hostId: 'bot:scn_proxy',
+          summary,
+          board,
+          entries: [
+            {
+              seq: 1,
+              at: '2026-12-10T05:00:00.000Z',
+              kind: 'assistant' as const,
+              origin: 'user' as const,
+              text: '详见文档：[续签指南](/srv/caddy/README.md)',
+            },
+          ],
+          hasMore: false,
+          queue: [],
+        })),
+        unsubscribe: vi.fn(async () => ({})),
+        history: vi.fn(async () => ({ hostId: 'bot:scn_proxy', entries: [], hasMore: false })),
+        listProposals: vi.fn(async () => ({ proposals: [] })),
+        listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
+        listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
+      },
+      subscribe: (fn: (ev: ConnectionEvent) => void) => {
+        listeners.add(fn)
+        return () => {
+          listeners.delete(fn)
+        }
+      },
+      subscribeChat: vi.fn(async (deviceId: string, chatId: string) => {
+        queueMicrotask(() => {
+          emit({
+            type: 'chat-event',
+            deviceId,
+            chatId,
+            seq: 1,
+            event: {
+              type: 'message',
+              message: {
+                role: 'assistant',
+                id: 'a-cert-1',
+                text: '准备续签，参考 [证书说明](/srv/caddy/README.md)',
+                at: '2026-12-10T05:00:01.000Z',
+              },
+            },
+          })
+        })
+        return {
+          summary: {
+            chatId: 't-cert',
+            engine: 'codex',
+            cwd: '/srv/caddy',
+            projectPath: '/srv/caddy',
+            mode: 'ask',
+            title: '检查 TLS 证书续签',
+            turnState: 'running',
+            pendingApprovals: 1,
+            createdAt: '2026-12-10T05:00:00.000Z',
+            updatedAt: '2026-12-10T05:00:00.000Z',
+            lastSeq: 1,
+          },
+          replayed: 1,
+          hasMore: false,
+        }
+      }),
+      unsubscribeChat: vi.fn(async () => undefined),
+      sendChat,
+      interruptChat,
+      approveChat,
+      statFile: vi.fn(async () => ({
+        type: 'file',
+        isBinary: false,
+        size: 64,
+        sha256: 'sha-readme',
+      })),
+      readFile: vi.fn(async () => ({
+        content: '# 证书续签指南\n\n运行 caddy reload。',
+        totalSize: 64,
+      })),
+    } as unknown as UiConnection
+
+    render(
+      <BotWorkspace
+        bot={proxyBot}
+        allBots={[proxyBot]}
+        tags={emptyTags}
+        devices={[rootDevice]}
+        projects={[proj]}
+        connection={connection}
+        connectionOpen
+        canWrite
+        sidebarVisible
+        onShowSidebar={vi.fn()}
+        onOpenUpdates={vi.fn()}
+        onOpenProjectChat={onOpenProjectChat}
+        onOpenProject={onOpenProject}
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 1. 点击右侧子任务卡片 -> 弹出居中子 Task 弹窗，不整页跳转
+    const taskCard = await screen.findByTestId('host-control-task-t-cert')
+    fireEvent.click(taskCard)
+    const taskModal = await screen.findByTestId('bot-subtask-modal')
+    expect(taskModal).toHaveAttribute('role', 'dialog')
+    expect(taskModal).toHaveAttribute('aria-modal', 'true')
+    expect(document.body.style.overflow).toBe('hidden')
+    expect(onOpenProjectChat).not.toHaveBeenCalled()
+    expect(onOpenProject).not.toHaveBeenCalled()
+
+    // 2. 弹窗内支持发送补充指令、原位审批与停止
+    const composer = within(taskModal).getByRole('textbox', { name: '向子任务发送补充指令' })
+    fireEvent.change(composer, { target: { value: '顺便校验 OCSP stapling' } })
+    fireEvent.click(within(taskModal).getByTestId('bot-subtask-send-btn'))
+    await waitFor(() =>
+      expect(sendChat).toHaveBeenCalledWith('root-node', 't-cert', '顺便校验 OCSP stapling'),
+    )
+
+    fireEvent.click(within(taskModal).getByRole('button', { name: '允许本次' }))
+    await waitFor(() =>
+      expect(approveChat).toHaveBeenCalledWith('root-node', 't-cert', 'req-cert-1', 'once', {}),
+    )
+
+    fireEvent.click(within(taskModal).getByTestId('bot-subtask-stop-btn'))
+    await waitFor(() => expect(interruptChat).toHaveBeenCalledWith('root-node', 't-cert'))
+
+    // 3. 在子 Task 弹窗消息中点击文档链接 -> 叠开文档预览居中弹窗；按一次 Esc 仅关闭顶层文档弹窗
+    const docLink = await waitFor(() => within(taskModal).getByRole('link', { name: '证书说明' }))
+    fireEvent.click(docLink)
+    const docModal = await screen.findByTestId('host-agent-file-preview-modal')
+    await waitFor(() =>
+      expect(within(docModal).getByRole('heading', { name: '证书续签指南' })).toBeTruthy(),
+    )
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('host-agent-file-preview-modal')).toBeNull()
+    expect(screen.getByTestId('bot-subtask-modal')).toBeTruthy()
+    expect(document.body.style.overflow).toBe('hidden')
+
+    // 4. 再按一次 Esc 关闭底层子 Task 弹窗，body 滚动锁释放
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('bot-subtask-modal')).toBeNull()
+    expect(document.body.style.overflow).toBe('')
   })
 })

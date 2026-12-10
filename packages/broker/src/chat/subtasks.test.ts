@@ -210,6 +210,9 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
           'send_to_subtask',
           'stop_subtask',
           'archive_subtask',
+          'schedule_self_wakeup',
+          'list_self_wakeups',
+          'cancel_self_wakeup',
         ])
 
         const firstCreate = JSON.parse(

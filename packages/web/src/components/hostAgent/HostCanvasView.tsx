@@ -95,8 +95,6 @@ export interface HostCanvasViewProps {
   ) => Promise<void>
   onMemoryChange: (next: string, projectPath?: string) => void
   onSaveMemory: (projectPath?: string) => Promise<void>
-  /** 可选：非阻塞文件预览内嵌画布内容（activeTab === 'file' 时渲染）。 */
-  filePreviewSlot?: ReactNode
 }
 
 const ENGINES: readonly EngineName[] = ENGINE_NAMES
@@ -108,7 +106,6 @@ function viewTitleOf(
 ): string {
   if (tab === 'overview') return '态势总览'
   if (tab === 'memory') return '长期记忆 · memory.md'
-  if (tab === 'file') return '文件预览'
   if (tab.startsWith('proposal:')) {
     const id = tab.slice('proposal:'.length)
     const p = proposals.find(item => item.id === id)
@@ -140,13 +137,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
   const pendingProposals = props.proposals.filter(p => p.status === 'pending')
   const pendingConfirmations = (props.confirmations ?? []).filter(c => c.state === 'pending')
 
-  const isEmbeddedFilePreview = props.activeTab === 'file' && props.filePreviewSlot !== undefined
-
   const renderContent = (): ReactNode => {
-    if (isEmbeddedFilePreview) {
-      return props.filePreviewSlot
-    }
-
     if (props.activeTab.startsWith('proposal:')) {
       const id = props.activeTab.slice('proposal:'.length)
       const prop = props.proposals.find(p => p.id === id)
@@ -488,7 +479,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
 
   return (
     <main className={styles.canvas} data-testid="host-canvas-view">
-      {props.activeTab !== 'overview' && !isEmbeddedFilePreview ? (
+      {props.activeTab !== 'overview' ? (
         <div className={styles.tabsBar} data-testid="host-canvas-nav-bar">
           <button
             type="button"
@@ -524,9 +515,8 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
       ) : null}
       <div
         className={
-          isEmbeddedFilePreview ||
-          (props.activeTab.startsWith('task:') &&
-            props.tasks.some(t => t.chatId === props.activeTab.slice('task:'.length)))
+          props.activeTab.startsWith('task:') &&
+          props.tasks.some(t => t.chatId === props.activeTab.slice('task:'.length))
             ? styles.canvasBodyFlush
             : styles.canvasBody
         }

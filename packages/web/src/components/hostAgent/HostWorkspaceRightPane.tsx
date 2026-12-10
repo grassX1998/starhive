@@ -60,8 +60,6 @@ export interface HostWorkspaceRightPaneProps {
   onToast: (message: string) => void
   /** 可选：仅旧项目兼容模式传入，单机设备 Host 工作区不传。 */
   editorSlot?: ReactNode
-  /** 可选：非阻塞文件预览内嵌画布内容（canvasTab === 'file' 时交由 HostCanvasView 渲染）。 */
-  filePreviewSlot?: ReactNode
 }
 
 export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): ReactNode {
@@ -367,9 +365,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
             onSelectTab={openCanvasView}
             onOpenGovernance={() => props.onSideTabChange('governance')}
             {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
-            {...(props.filePreviewSlot !== undefined
-              ? { filePreviewSlot: props.filePreviewSlot }
-              : {})}
             loadImage={loadImage}
             onFocusDecision={props.onFocusDecision}
             onAnswerApproval={handleAnswerApproval}

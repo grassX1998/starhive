@@ -6,6 +6,7 @@ import type {
   TaskTriggerEvent,
 } from '@starhive/protocol'
 
+import type { SubtaskTriggerBackend } from '../chat/subtaskTriggers.js'
 import type { Logger } from '../log.js'
 import type { HostControlEvent } from './eventBus.js'
 import { DEVICE_HOST_SCOPE } from './storeHelpers.js'
@@ -17,6 +18,41 @@ import {
 import { TaskTriggerStore } from './triggerStore.js'
 
 export type { HostTriggerToolsBridge }
+
+export function createSubtaskTriggerBackendFromHost(
+  getHost: () => {
+    readonly triggers: TaskTriggerEngine
+    readonly remote: {
+      readonly tracker: {
+        track(input: {
+          deviceId: string
+          chatId: string
+          projectPath: string
+          title: string
+          relation: 'owner' | 'watched'
+        }): unknown
+        untrack(deviceId: string, chatId: string): boolean
+      }
+    }
+  } | null,
+  getNodeVersion: (nodeId?: string) => string | null,
+): SubtaskTriggerBackend | null {
+  const host = getHost()
+  if (host === null) return null
+  return {
+    upsertTrigger: (input, ctx) => host.triggers.upsertTrigger(input, ctx),
+    listTriggers: filter => host.triggers.store.list(filter),
+    countRuns: filter => host.triggers.store.countRuns(filter),
+    cancelTriggers: input => host.triggers.cancelTriggers(input),
+    getNodeVersion,
+    trackRemoteTask: input => {
+      host.remote.tracker.track({ ...input, relation: 'watched' })
+    },
+    untrackRemoteTask: (deviceId, chatId) => {
+      host.remote.tracker.untrack(deviceId, chatId)
+    },
+  }
+}
 
 export function createTriggerToolsBridge(engine: TaskTriggerEngine): HostTriggerToolsBridge {
   return {
@@ -190,10 +226,46 @@ export async function executeDirectTriggerAction(
   }
 }
 
+export interface NodeVersionSource {
+  selfDeviceId: string
+  getSelfSummary?: () => { version?: string } | undefined
+  getPeerPool?: () => { listSummaries(): ReadonlyArray<{ deviceId: string; version?: string }> } | null
+}
+
+export function resolveNodeVersionFromRemote(
+  remote: NodeVersionSource | undefined,
+  nodeId?: string,
+): string | null {
+  if (remote === undefined) return null
+  if (nodeId === undefined || nodeId === remote.selfDeviceId) {
+    return remote.getSelfSummary?.()?.version ?? null
+  }
+  const peer = remote
+    .getPeerPool?.()
+    ?.listSummaries()
+    .find(item => item.deviceId === nodeId)
+  return peer?.version ?? null
+}
+
+export function notifyTriggerArchived(
+  engine: TaskTriggerEngine,
+  chatId: string,
+  deviceId?: string,
+): void {
+  void engine
+    .onTaskSignal({
+      ...(deviceId !== undefined ? { deviceId } : {}),
+      chatId,
+      event: 'archived',
+    })
+    .catch(() => undefined)
+}
+
 export function createTriggerEngineForManager(input: {
   brokerRoot: string
   stateDir?: string
   getBackend: () => HostToolsBackend
+  getNodeVersion?: (nodeId?: string) => string | null
   publishWakeControlEvent: (event: HostControlEvent) => void
   now: () => Date
   logger: Logger
@@ -209,6 +281,7 @@ export function createTriggerEngineForManager(input: {
       input.getBackend().getTaskDetail(chatId, DEVICE_HOST_SCOPE, deviceId),
     executeDirectAction: (action, renderedText) =>
       executeDirectTriggerAction(input.getBackend(), action, renderedText),
+    ...(input.getNodeVersion !== undefined ? { getNodeVersion: input.getNodeVersion } : {}),
     publishWakeEvent: wake => {
       input.publishWakeControlEvent({
         scope: DEVICE_HOST_SCOPE,
