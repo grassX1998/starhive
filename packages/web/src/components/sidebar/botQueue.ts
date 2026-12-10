@@ -17,6 +17,8 @@ export interface BotQueueItem {
   lastSeq: number
   unread: boolean
   actionCount: number
+  managedTaskCount: number
+  runningTaskCount: number
   isRunning: boolean
   hasError: boolean
   snippet: string
@@ -160,6 +162,10 @@ export function selectSidebarBotQueue(options: {
       (summary?.pendingDecisionsCount ?? 0) +
       (summary?.unconfirmedTasksCount ?? 0) +
       (summary?.pendingProposalsCount ?? 0)
+    const managedTaskCount = hostOffline ? 0 : (summary?.activeTasksCount ?? 0)
+    const runningTaskCount = hostOffline
+      ? 0
+      : Math.min(managedTaskCount, summary?.runningTasksCount ?? 0)
     const isRunning = summary?.turnState === 'running'
     const hasError = summary?.turnState === 'error'
     const lastInteractionMs = parseTimeMs(summary?.updatedAt, bot.updatedAt)
@@ -175,6 +181,8 @@ export function selectSidebarBotQueue(options: {
       lastSeq,
       unread,
       actionCount,
+      managedTaskCount,
+      runningTaskCount,
       isRunning,
       hasError,
       snippet,
