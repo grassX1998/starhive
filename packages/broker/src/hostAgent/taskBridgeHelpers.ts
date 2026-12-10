@@ -136,7 +136,15 @@ export async function inspectProjectVcsStatus(
     inspected.remotes.find(item => item.name === 'origin') ?? inspected.remotes[0]
   const scmBound =
     inspected.hasRemotes && scm !== null && scm !== undefined
-      ? await scm.isProjectScmBound(projectPath).catch(() => false)
+      ? await scm
+          .isProjectScmBound(projectPath, {
+            detected: {
+              remotes: inspected.remotes,
+              ...(inspected.defaultBranch !== undefined ? { defaultBranch: inspected.defaultBranch } : {}),
+            },
+            mainRepoRoot: inspected.repoRoot ?? null,
+          })
+          .catch(() => false)
       : false
   return {
     vcsKind: inspected.vcsKind,
@@ -151,15 +159,21 @@ export async function inspectProjectsVcsMap(
   projectPaths: readonly string[],
   git: GitManager | undefined,
   scm: ScmManager | null | undefined,
+  opts?: { concurrency?: number },
 ): Promise<Map<string, LiveProjectVcsStatus>> {
   const result = new Map<string, LiveProjectVcsStatus>()
   if (git?.inspectDirectory === undefined || projectPaths.length === 0) return result
-  await Promise.all(
-    projectPaths.map(async proj => {
+  const uniquePaths = [...new Set(projectPaths)]
+  const concurrency = Math.max(1, opts?.concurrency ?? 4)
+  let cursor = 0
+  const workers = Array.from({ length: Math.min(concurrency, uniquePaths.length) }, async () => {
+    while (cursor < uniquePaths.length) {
+      const proj = uniquePaths[cursor++]!
       const status = await inspectProjectVcsStatus(proj, git, scm)
       if (status !== null) result.set(proj, status)
-    }),
-  )
+    }
+  })
+  await Promise.all(workers)
   return result
 }
 

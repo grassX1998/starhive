@@ -331,18 +331,18 @@ export async function dispatchBrokerRequest(
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires scm.v1 negotiation`)
       }
       const pushed = await ctx.git.push(frame.body)
-      ctx.taskMonitor?.triggerForRepo(frame.body.root)
+      ctx.hostAgent?.invalidateProjectVcsCache(frame.body.root); ctx.taskMonitor?.triggerForRepo(frame.body.root)
       return pushed
     }
     case 'scm.accountList':
       return { accounts: await requireScm(ctx, frame.op).accountList() }
     case 'scm.accountPut': {
       const account = await requireScm(ctx, frame.op).accountPut(frame.body)
-      ctx.taskMonitor?.triggerAll()
+      ctx.hostAgent?.invalidateProjectVcsCache(); ctx.taskMonitor?.triggerAll()
       return { account }
     }
     case 'scm.accountDelete':
-      await requireScm(ctx, frame.op).accountDelete(frame.body.accountId)
+      await requireScm(ctx, frame.op).accountDelete(frame.body.accountId); ctx.hostAgent?.invalidateProjectVcsCache()
       return {}
     case 'scm.accountTest':
       return requireScm(ctx, frame.op).accountTest(frame.body.accountId)
@@ -353,7 +353,7 @@ export async function dispatchBrokerRequest(
     }
     case 'scm.projectPut': {
       const saved = await requireScm(ctx, frame.op).projectPut(frame.body.projectPath, frame.body.config)
-      ctx.taskMonitor?.triggerForRepo(frame.body.projectPath)
+      ctx.hostAgent?.invalidateProjectVcsCache(frame.body.projectPath); ctx.taskMonitor?.triggerForRepo(frame.body.projectPath)
       return saved
     }
     case 'scm.prCreate': {

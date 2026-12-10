@@ -35,10 +35,11 @@ import {
   normalizeProjectPath,
   safeSliceChars,
 } from './storeHelpers.js'
+import { SharedStateBoardCache } from './stateBoardCache.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
   bindTaskBotOrchestrator, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
-  evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectsVcsMap, inspectProjectVcsStatus,
+  evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
   isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
   type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput,
 } from './taskBridgeHelpers.js'
@@ -59,6 +60,7 @@ export interface HostTaskBridgeDeps {
   getExtraActiveChatIds?: () => ReadonlySet<string>
   checkArchiveOwnership?: (meta: ChatMeta, origin: 'user' | 'event') => { allowed: boolean; reason?: string }
   botOwnership?: BotTaskOwnershipFilter & { botName: string; selfDeviceId: string; hostname?: string }
+  sharedBoardCache?: SharedStateBoardCache
   now?: () => Date
 }
 
@@ -66,16 +68,21 @@ export class HostTaskBridge {
   private readonly now: () => Date
   private readonly deviceWorkspacePath: string
   private readonly events: TaskBridgeEventTranslator
+  private readonly sharedCache: SharedStateBoardCache
 
   constructor(private readonly deps: HostTaskBridgeDeps) {
     this.now = deps.now ?? (() => new Date())
     this.deviceWorkspacePath = deviceWorkspacePathFor(deps.brokerRoot)
+    this.sharedCache = deps.sharedBoardCache ?? new SharedStateBoardCache({ now: this.now })
     this.events = new TaskBridgeEventTranslator({
       brokerRoot: deps.brokerRoot,
       ...(deps.isIgnoredChat !== undefined ? { isIgnoredChat: deps.isIgnoredChat } : {}),
       now: this.now,
     })
   }
+
+  invalidateStateBoardCache(): void { this.sharedCache.invalidateBoard() }
+  invalidateProjectVcsCache(projectPath?: string): void { this.sharedCache.invalidateVcs(projectPath) }
 
   async resolveTaskRef(
     chatId: string,
@@ -111,19 +118,24 @@ export class HostTaskBridge {
     return bg.runningSubagents > 0 || bg.runningBgTasks > 0
   }
 
-  async buildStateBoard(
-    scope: HostAgentScope,
-    projectPathFilter?: string,
-  ): Promise<HostAgentStateBoard> {
+  async buildStateBoard(scope: HostAgentScope, projectPathFilter?: string): Promise<HostAgentStateBoard> {
+    const filter = projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : scope.kind === 'project' ? normalizeProjectPath(scope.projectPath) : undefined
+    const key = `${this.deps.botOwnership?.botId ?? 'device'}|${scope.kind === 'project' ? `p:${normalizeProjectPath(scope.projectPath)}` : 'd'}|${projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : ''}`
+    const board = await this.sharedCache.getOrBuildBoard(key, () => this.buildStateBoardUncached(scope, projectPathFilter))
+    const pendingProposalsCount = filter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', filter).length : this.deps.proposals.list(DEVICE_HOST_ID, 'pending').length
+    const enabledCronsCount = filter !== undefined ? this.deps.countEnabledCrons({ kind: 'project', projectPath: filter }) : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
+    if (board.pendingProposalsCount === pendingProposalsCount && board.enabledCronsCount === enabledCronsCount) return board
+    return { ...board, pendingProposalsCount, enabledCronsCount }
+  }
+
+  private async buildStateBoardUncached(scope: HostAgentScope, projectPathFilter?: string): Promise<HostAgentStateBoard> {
     const nowIso = this.now().toISOString()
     const managedProjects = this.deps.listManagedProjects().map(normalizeProjectPath)
     const managedSet = new Set(managedProjects)
-    const projectVcsMap = await inspectProjectsVcsMap(
-      managedProjects.filter(p => p !== this.deviceWorkspacePath),
-      this.deps.getGit?.(),
-      this.deps.getScm?.(),
+    const projectVcsMap = await this.sharedCache.vcs.inspectMany(
+      managedProjects.filter(p => p !== this.deviceWorkspacePath), this.deps.getGit?.(), this.deps.getScm?.(),
     )
-    const metas = await listChatMetas(this.deps.brokerRoot)
+    const metas = await this.sharedCache.getChatMetas(this.deps.brokerRoot, () => listChatMetas(this.deps.brokerRoot))
     const allActiveChatIds = new Set<string>()
     const allPendingDecisions: HostAgentPendingDecision[] = []
     const activeTasks: HostAgentTaskDigest[] = []
@@ -139,12 +151,7 @@ export class HostTaskBridge {
       }
     }
 
-    const effectiveFilter =
-      projectPathFilter !== undefined
-        ? normalizeProjectPath(projectPathFilter)
-        : scope.kind === 'project'
-          ? normalizeProjectPath(scope.projectPath)
-          : undefined
+    const effectiveFilter = projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : scope.kind === 'project' ? normalizeProjectPath(scope.projectPath) : undefined
 
     for (const meta of metas) {
       if (meta.archived === true || meta.closedAt !== undefined) continue
@@ -154,11 +161,7 @@ export class HostTaskBridge {
       if (managedSet.size > 0 && !managedSet.has(proj) && proj !== this.deviceWorkspacePath) continue
       allActiveChatIds.add(meta.chatId)
 
-      const bucket = perProject.get(proj) ?? {
-        activeTasks: 0,
-        blockedDecisions: 0,
-        unconfirmedTasks: 0,
-      }
+      const bucket = perProject.get(proj) ?? { activeTasks: 0, blockedDecisions: 0, unconfirmedTasks: 0 }
       bucket.activeTasks += 1
       perProject.set(proj, bucket)
 
@@ -167,11 +170,7 @@ export class HostTaskBridge {
       const remote = await readTaskRemoteStatus(this.deps.brokerRoot, meta.chatId).catch(() => null)
       const delivery = await readTaskDeliveryState(this.deps.brokerRoot, meta.chatId).catch(() => null)
 
-      const { taskDecisions, blockedKind, blockedSummary } = collectTaskPendingDecisions(
-        meta,
-        proj,
-        state,
-      )
+      const { taskDecisions, blockedKind, blockedSummary } = collectTaskPendingDecisions(meta, proj, state)
       bucket.blockedDecisions += taskDecisions.length
 
       allPendingDecisions.push(...taskDecisions)
@@ -425,6 +424,7 @@ export class HostTaskBridge {
       })
     }
     const deliveryMode = deriveProjectDeliveryMode(liveVcs?.vcsKind, liveVcs?.scmBound, res.workspace?.mode)
+    this.invalidateStateBoardCache()
     return {
       chatId: res.chatId,
       projectPath: normalizedProj,
@@ -465,6 +465,7 @@ export class HostTaskBridge {
       ...(input.autoArchive === true ? { autoArchive: true } : {}),
     })) as Record<string, unknown>
     if (res.archived === true) this.events.clearTask(input.chatId)
+    this.invalidateStateBoardCache()
     return res
   }
 
@@ -522,6 +523,7 @@ export class HostTaskBridge {
         : {}),
       clientProto: 3,
     })
+    this.invalidateStateBoardCache()
     return { ok: true }
   }
 
@@ -533,6 +535,7 @@ export class HostTaskBridge {
       throw new Error(`任务不存在或越界：${chatId}`)
     }
     await chat.dispatch('chat.interrupt', { chatId })
+    this.invalidateStateBoardCache()
     return { ok: true }
   }
 
@@ -570,17 +573,16 @@ export class HostTaskBridge {
         }
       }
       this.events.clearTask(chatId)
+      this.invalidateStateBoardCache()
       return { ok: true, projectPath: proj }
     }
     if (origin === 'event' || !force) {
-      return {
-        ok: false,
-        reason: '非隔离 Task 普通会话不允许自动回收，请由用户显式确认或强制归档',
-      }
+      return { ok: false, reason: '非隔离 Task 普通会话不允许自动回收，请由用户显式确认或强制归档' }
     }
     await chat.dispatch('chat.close', { chatId }).catch(() => undefined)
     await chat.dispatch('chat.archive', { chatId, archived: true, clientProto: 3 })
     this.events.clearTask(chatId)
+    this.invalidateStateBoardCache()
     return { ok: true, projectPath: proj }
   }
 
@@ -608,16 +610,15 @@ export class HostTaskBridge {
         clientProto: 3,
       })
       this.events.clearDecisionPending(input.chatId, input.requestId)
+      this.invalidateStateBoardCache()
       return { ok: true }
     }
     const formattedAnswers = formatDecisionAnswers(input.answers)
     await chat.dispatch('chat.answer', {
-      chatId: input.chatId,
-      requestId: input.requestId,
-      answers: formattedAnswers,
-      clientProto: 3,
+      chatId: input.chatId, requestId: input.requestId, answers: formattedAnswers, clientProto: 3,
     })
     this.events.clearDecisionPending(input.chatId, input.requestId)
+    this.invalidateStateBoardCache()
     return { ok: true }
   }
 

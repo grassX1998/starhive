@@ -134,6 +134,7 @@ export class HostRemoteCoordinator {
       listManagedProjects: deps.listManagedProjects,
       delegateLocalHost: deps.delegateLocalHost,
       onBoardMutated: () => {
+        deps.taskBridge.invalidateStateBoardCache()
         deps.onBoardInvalidated({ kind: 'device' })
       },
       ...(r?.isAuthorizedBotCaller !== undefined
@@ -175,7 +176,10 @@ export class HostRemoteCoordinator {
 
     this.tracker.ensureAttached()
     const [clusterDevices, overlay] = await Promise.all([
-      this.cluster.listDevices(true, { backgroundRefresh: true }),
+      this.cluster.listDevices(true, {
+        backgroundRefresh: true,
+        ...(projectFilter === undefined ? { localBoard } : {}),
+      }),
       this.tracker.collectBoardOverlay(),
     ])
     const normFilter = projectFilter !== undefined ? normalizeProjectPath(projectFilter) : undefined
